@@ -323,4 +323,40 @@ mod tests {
         assert_eq!(snapshot_items(&["a".into(), "OLD".into()], "NEW")[1].status, Some("changed"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// Design answer 3 (USER 2026-11-29 19:01Z; integ-sol-d bounce m9fe826eb6512): harness-authored
+    /// text is marked, never returned. Only a block verified as the prompt Orgtree appends keeps its text.
+    #[test]
+    fn snapshot_harness_blocks_are_metadata_only_and_only_verified_orgtree_text_is_kept() {
+        let blocks: Vec<String> = vec!["harness base prompt".into(), "# Environment\nC:/x".into(), "APPENDED".into()];
+        let same = snapshot_items(&blocks, "APPENDED\n");
+        for i in &same[..2] {
+            assert!(!i.visible && i.seg.text.is_empty(), "{}: harness text must not be returned", i.seg.origin);
+            assert_eq!(i.seg.group, HARNESS);
+            assert!(i.seg.source_chars.is_some() && i.status.is_none());
+            assert!(i.note.as_deref().unwrap_or("").contains("not shown"));
+        }
+        assert_eq!(same[1].seg.source_chars, Some("# Environment\nC:/x".chars().count()));
+        assert!(same[2].visible && same[2].seg.text == "APPENDED", "verified Orgtree text stays");
+        let changed = snapshot_items(&blocks, "NEW PROMPT");
+        assert_eq!(changed[2].status, Some("changed"));
+        assert!(!changed[2].visible && changed[2].seg.text.is_empty(), "an unverified block is not Orgtree's for sure");
+        assert_eq!(changed[2].seg.group, HARNESS);
+        let meta = changed[2].meta("sp.3");
+        assert_eq!(meta["source_chars"], 8);
+    }
+
+    /// The byte ceiling holds while reading: an oversized record is never read past it.
+    #[test]
+    fn the_session_read_limit_is_enforced_inside_a_record() {
+        let dir = std::env::temp_dir().join(format!("ctx-inspect-cap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("s.jsonl");
+        let big = json!({"type":"attachment","attachment":{"type":"prompt_snapshot","systemPrompt":["x".repeat(5000)]}});
+        std::fs::write(&file, format!("{big}\n")).unwrap();
+        let r = read_claude_session(&file, 1000).unwrap();
+        assert!(r.read_bytes <= 1000, "read {} bytes", r.read_bytes);
+        assert!(!r.complete && r.system_prompt.is_none() && r.snapshots == 0, "a cut record is partial evidence, not parsed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
