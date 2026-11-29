@@ -300,6 +300,25 @@ pub fn envelope_item(text: &str) -> Item {
     Item::new(ENVELOPE, seg).status("unverified").note(
         "chosen because it opens with an ORG STATE block; there is no record that Orgtree sent it, so it is not attributed. view=now shows the envelope Orgtree would send")
 }
+
+/// The org-mailbox isolation of turn admission, as its query writes it
+/// (actor.rs, `WITH oldest AS (SELECT id FROM ot.mail WHERE ...`): outside mail
+/// and its copies are admitted only while the org mailbox is enabled. A test
+/// pins it to the admission query's own text (bounce m3c0e3cee472d).
+macro_rules! admission_visible { () => {
+    "((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL) OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb))"
+} }
+pub const ADMISSION_VISIBLE: &str = admission_visible!();
+/// Waiting mail as the next turn would admit it, oldest first, at most 50.
+/// Reads only: no claim, no lock.
+pub const PENDING_PREVIEW_SQL: &str = concat!("SELECT to_jsonb(ot.mail.*) FROM ot.mail WHERE ", admission_visible!(),
+    " AND recipient_agent_id = $1 AND state = 'pending' ORDER BY id LIMIT 50");
+
+/// The envelope preview's waiting mail (`PENDING_PREVIEW_SQL`).
+#[nolog]
+pub async fn pending_preview(client: &tokio_postgres::Client, agent_id: i64) -> anyhow::Result<Vec<Value>> {
+    Ok(client.query(PENDING_PREVIEW_SQL, &[&agent_id]).await?.iter().map(|r| r.get(0)).collect())
+}
 /// The org-text groups a caller may meet, for the response's legend.
 #[nolog]
 pub fn legend() -> Value {

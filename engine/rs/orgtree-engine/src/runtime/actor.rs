@@ -10105,8 +10105,8 @@ impl Actor {
         }
         let pending: Vec<Value> = {
             let client = self.engine.db.get().await?;
-            client.query("SELECT to_jsonb(m.*) FROM ot.mail m WHERE recipient_agent_id=$1 AND state='pending' ORDER BY id LIMIT 50",
-                &[&self.id]).await?.iter().map(|r| r.get(0)).collect()
+            // admitted exactly as a turn admits it (org-mailbox isolation), read only
+            ci::pending_preview(&client, self.id).await?
         };
         let mails: Vec<Mail> = pending.iter().map(mail_of).collect();
         let (notices, rest) = super::envelope::split_notices(&mails, None);
