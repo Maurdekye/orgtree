@@ -316,6 +316,11 @@ pub fn mail_entry(m: &Value) -> Value {
     if let Some(g) = x.get("megaphone").filter(|v| v.is_object()) {
         o.insert("megaphone".into(), json!({ "name": g["name"], "send": g["send"], "to": g["to"] }));
     }
+    // the messages the user forwarded with this mail, for the forwarded cards: `{note, items}` (domain/forward.rs).
+    // `body` stays the whole text an agent reads, so an older window shows the forward complete.
+    if let Some(f) = x.get("forward").filter(|v| v["items"].as_array().is_some_and(|a| !a.is_empty())) {
+        o.insert("forward".into(), f.clone());
+    }
     let mut q = serde_json::Map::new();
     if let Some(c) = x.get("claimed").filter(|v| v.is_object()) {
         q.insert("held_by".into(), c["by"].clone());

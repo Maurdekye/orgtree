@@ -384,8 +384,8 @@ async fn a_forward_is_one_mail_with_the_copies_and_the_files_in_the_destinations
     assert_eq!(w.uploads("beta"), vec![copy.clone()]);
     let recorded: i64 = w.c.query_one("SELECT count(*) FROM ot.uploads WHERE agent_id=$1 AND path=$2 AND bytes=11", &[&beta.id, &copy.to_string_lossy().to_string()]).await.unwrap().get(0);
     assert_eq!(recorded, 1);
-    // typed in the chats: the agent is told to answer by mail, as for any new message from there
-    assert_eq!(raw["extra"]["surface"], "dm");
+    // a notice expects no reply, so it carries no chats mark, forwarded or not
+    assert!(raw["extra"].get("surface").is_none());
     // the desktop's row
     assert_eq!(crate::feed::compute::mail_entry(&raw)["forward"]["items"].as_array().unwrap().len(), 3);
     // the agent's envelope shows the same text
@@ -411,6 +411,22 @@ async fn a_forward_is_one_mail_with_the_copies_and_the_files_in_the_destinations
     let org = w.org.clone();
     let quote = crate::http::nodes::resolve_target(&w.e, &org, &json!({ "kind": "mail", "id": id }), None).await.unwrap().unwrap();
     assert_eq!(quote["gist"], "see this");
+
+    // typed in the chats and not a notice: the agent is told to answer by mail, as for any new message from
+    // there. The destination is halted, so the mail is queued and no turn starts in this test.
+    let held = w.agent("held", "live").await;
+    w.c.execute("UPDATE ot.agents SET halt = $2 WHERE id = $1", &[&held.id, &json!({ "phase": "halted" })]).await.unwrap();
+    let typed = w.send(&held, json!({ "text": "/compact", "surface": "dm", "forward": [{ "kind": "mail", "id": "m-f-2" }] })).await.unwrap();
+    assert_eq!((typed["accepted"].as_bool(), typed["halted"].as_bool(), typed["notice"].as_bool()), (Some(true), Some(true), Some(false)));
+    let raw3: Value = w.c.query_one("SELECT to_jsonb(m) FROM ot.mail m WHERE uid=$1", &[&typed["id"].as_str().unwrap()]).await.unwrap().get(0);
+    assert_eq!(raw3["extra"]["surface"], "dm");
+    assert!(raw3["body"].as_str().unwrap().ends_with("
+[END OF FORWARDED MESSAGE]
+/compact"), "a note that looks like a command is a note");
+    let block = crate::runtime::envelope::mail_block(&[&crate::runtime::actor::mail_of(&raw3)], &std::collections::HashMap::new(), true);
+    assert!(block.contains("
+↳ Sent from the chats panel, reply with mail.
+[FORWARDED BY THE USER — 1 message"), "{block}");
 }
 
 /// The one route by which a message crosses chats reads only the user's own mailbox.

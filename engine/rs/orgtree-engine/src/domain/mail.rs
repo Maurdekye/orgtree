@@ -255,6 +255,7 @@ impl Outgoing {
         if self.dm_panel { extra["surface"] = json!("dm"); }
         else if self.desk { extra["surface"] = json!("desk"); }
         if let Some(m) = &self.megaphone { extra["megaphone"] = m.clone(); }
+        if let Some(f) = &self.forward { extra["forward"] = f.clone(); }
         extra
     }
 }
