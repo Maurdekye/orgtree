@@ -1050,7 +1050,7 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
   // button whenever it is not (@coordinator-opus m66f9dc335c98 on the user's
   // "visible while not stuck"; Hubchat waits for 300 px); whatever makes the content taller while pinned (a
   // message, the typing row, a picture that loads late) keeps the end in view.
-  // ⚠ The effect runs on the chat's messages (`all`), never on how many rows
+  // ⚠ The effect runs on the chat's messages (`heldKeys`), never on how many rows
   // are drawn: a long chat draws a fixed window of DM_PAGE rows, so a new
   // message did not change that number and the view was left behind (measured).
   const scroller = useRef<HTMLDivElement>(null)
@@ -1065,6 +1065,11 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
   const userMoves = () => { jumpHold.current = false }
   // (a menu open: the chat holds still, see `heldFirst` above)
   const count = entries.length
+  // WHICH messages the chat holds, not the array that carries them: every five-second read hands over a new
+  // array of the same messages, and an effect on that reference snapped a reader within 80 px of the end down
+  // to it each time (4.8.0 gate: the DM-panel kit's click on an answer landed on Skip). What grows in place
+  // (a picture, a resolved card) is the ResizeObserver's below.
+  const heldKeys = useMemo(() => all.map(e => e.key).join('\n'), [all])
   useLayoutEffect(() => {
     const el = scroller.current
     if (!el) return
@@ -1085,7 +1090,7 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
     }
     if (pinned.current && !menuOpen) el.scrollTop = el.scrollHeight
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [all, count, peer, replies.length, writing, menuOpen])
+  }, [heldKeys, count, peer, replies.length, writing, menuOpen])
   useEffect(() => {
     const el = scroller.current
     if (!el || typeof ResizeObserver === 'undefined') return
