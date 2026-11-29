@@ -9523,6 +9523,16 @@ html.mobile .popout-button { display: none; }
 /* a loaded source event shows whole, inside the quote, in a bounded region
    that scrolls (it is focusable for that); its own card chrome is dropped so
    the quote is the only frame */
+/* THE MESSAGES A MAIL FORWARDS (canvas/mail.tsx MailForwardCards): the quote's frame, with the whole text */
+.mail-forward { display: flex; flex-direction: column; gap: 6px; margin: 2px 0 6px; min-width: 0; }
+.mail-forward > .reply-preview { margin: 0; }
+.mail-forward-head { min-width: 0; }
+.mail-forward-head .sender, .mail-forward-head .tier { vertical-align: middle; }
+.mail-forward-text { margin-top: 5px; margin-bottom: 5px; font-size: 13px; overflow-wrap: anywhere; color: var(--ink); }
+.mail-forward-text > :first-child { margin-top: 0; }
+.mail-forward-text > :last-child { margin-bottom: 0; }
+.mail-forward .attach-row { margin-top: 5px; margin-bottom: 5px; }
+.mail-forward-missing { display: block; margin-bottom: 5px; font-size: 11px; }
 .reply-preview-content { max-height: 10rem; overflow: auto; overflow-wrap: anywhere; margin-top: 5px; margin-bottom: 5px; overscroll-behavior: contain; scrollbar-width: thin; }
 .reply-preview-content:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 .reply-source-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--dim); }

@@ -47,8 +47,8 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import type { DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import type { AskInfo, InboxPayload, MailEntry, ToastFn, TreePayload } from '../types'
 import {
-  audienceAction, broadcastMessage, clearInbox, deleteUserMail, fileBase, fileUrl, getAudiences, getMailById,
-  markRead, retractMail, runOp,
+  audienceAction, broadcastMessage, checkForward, clearInbox, deleteUserMail, fileBase, fileUrl, forwardMessages, getAudiences,
+  getMailById, markRead, retractMail, runOp,
 } from '../api'
 import type { MailTransfer } from '../api'
 import { useMessageTransfers } from '../canvas/transfers'
@@ -90,6 +90,9 @@ import { agentCopyEntry, contextMenuBelongsTo, copyToClipboard, useContextMenu, 
 import type { MenuEntry, MenuItem } from '../canvas/contextmenu'
 import { mailMenuEntries } from '../canvas/mailidentity'
 import { mailRowCopyText } from '../canvas/copytext'
+import { FORWARD_MAX_CHATS, FORWARD_MAX_MESSAGES, forwardBrief, forwardTargetOf, mailForward } from '../canvas/forwardmail'
+import type { ForwardTarget } from '../canvas/forwardmail'
+import { useComposerEnter } from '../enterkey'
 import type { CopyableMailRow } from '../canvas/copytext'
 import { refToken } from '../canvas/reflinks'
 import type { RefRoutes } from '../canvas/reflinks'
@@ -106,8 +109,8 @@ import { sendLinkedReply, sendPanelMessage } from '../events/reply'
 import type { ReplyTarget } from '../generated/events'
 import type { SelectionTarget } from '../replySelection'
 import {
-  ArrowDownIcon, CampaignIcon, ChatBubbleIcon, CheckIcon, ChipIcon, CloseIcon, CopyIcon, HearingIcon, NewChatIcon, ReplyIcon,
-  ScheduleIcon, SettingsIcon, WarnIcon,
+  ArrowDownIcon, CampaignIcon, ChatBubbleIcon, CheckIcon, ChipIcon, CloseIcon, CopyIcon, ForwardIcon, HearingIcon, NewChatIcon,
+  NotificationsIcon, NotificationsOffIcon, ReplyIcon, ScheduleIcon, SettingsIcon, WarnIcon,
 } from '../icons'
 import { fmtDay, fmtFull, fmtHm, fmtStamp, isToday } from '../timefmt'
 import { useSurfaceDocument } from '../popout'
@@ -198,6 +201,9 @@ const brief = (text: string | null | undefined) => plainWords(text ?? '').trim()
 /** One line that says what a mail is about: its typed event's summary, else
  *  its text, else its files (the classic list row's own rule). */
 function mailBrief(m: MailRow): string {
+  // a forward says its note or what it forwards (forwardmail.ts), never the frame its agent reads
+  const forwarded = forwardBrief(m)
+  if (forwarded !== null) return brief(forwarded)
   const decoded = decodeEventRow(m, PROFILE)
   const text = brief(decoded.kind === 'known' ? noticeSummary(decoded.event, m.from) : m.body)
   // the old placeholder of a files-only message is no text: its files say what it is (attachonly.ts)
@@ -552,21 +558,37 @@ export function DmPanel({ slug, tree, toast, refresh, close, jumpTo, jumpSeq, ju
   // part of this panel, in a window of its own too: never a second surface.
   const [picking, setPicking] = useState<'open' | 'closing' | null>(null)
   const mailer = useRef<HTMLDivElement | null>(null)
-  const openPicker = useCallback(() => {
-    setPicking('open')
-    // in a narrow panel the list is an overlay: bring it out, the sweep is in it
+  /** in a narrow panel the list is an overlay: bring it out, a sweep is in it */
+  const showList = useCallback(() => {
     const el = mailer.current
     if (el?.classList.contains('narrow-list') && !el.classList.contains('narrow-list-open')) {
       el.querySelector<HTMLButtonElement>('.mailer-listtoggle')?.click()
     }
   }, [])
+  // FORWARD SWEEPS OUT OVER THE CHAT LIST TOO (USER 2026-11-29 14:39:28Z mb59e62f8fe56): the agents list New chat
+  // is, with several picks, a note and Send (`DmForward`). One sweep at a time.
+  const [forwarding, setForwarding] = useState<{ items: DmForwardItem[]; from: string; done: () => void; seq: number } | null>(null)
+  const [fwdSweep, setFwdSweep] = useState<'open' | 'closing' | null>(null)
+  const forwardSeq = useRef(0)
+  const openPicker = useCallback(() => {
+    setFwdSweep(null)
+    setPicking('open')
+    showList()
+  }, [showList])
   const closePicker = useCallback(() => setPicking(p => p ? 'closing' : null), [])
+  const startForward = useCallback((from: string, items: DmForwardItem[], done: () => void) => {
+    setPicking(null)
+    setForwarding({ items, from, done, seq: ++forwardSeq.current })
+    setFwdSweep('open')
+    showList()
+  }, [showList])
+  const closeForward = useCallback(() => setFwdSweep(p => p ? 'closing' : null), [])
   // under the sweep the rows are not reachable (set by hand: React 18 has no prop for `inert`)
   const listRows = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    if (picking === 'open') listRows.current?.setAttribute('inert', '')
+    if (picking === 'open' || fwdSweep === 'open') listRows.current?.setAttribute('inert', '')
     else listRows.current?.removeAttribute('inert')
-  }, [picking])
+  }, [picking, fwdSweep])
   const startChat = useCallback((id: string) => {
     closePicker()
     const node = nodes.get(id)
@@ -647,6 +669,14 @@ export function DmPanel({ slug, tree, toast, refresh, close, jumpTo, jumpSeq, ju
       </div>
       {picking && <DmNewChat tree={tree} nodes={nodes} refs={refs} open={chats} closing={picking === 'closing'}
         close={closePicker} onClosed={() => setPicking(null)} onPick={startChat} />}
+      {fwdSweep && forwarding && <DmForward key={forwarding.seq} slug={slug} tree={tree} nodes={nodes} refs={refs} toast={toast}
+        items={forwarding.items} from={forwarding.from} closing={fwdSweep === 'closing'}
+        close={closeForward} onClosed={() => { setFwdSweep(null); setForwarding(null) }}
+        onSent={() => {
+          // the selection it came from is spent; each chat it went to has its new bubble at the next read
+          forwarding.done(); closeForward()
+          setReadBump(n => n + 1); setAudBump(n => n + 1); refresh?.()
+        }} />}
     </div>
   )
 
@@ -683,6 +713,7 @@ export function DmPanel({ slug, tree, toast, refresh, close, jumpTo, jumpSeq, ju
                   onCloseHover={on => closeHover(on ? current : null)}
                   onApprove={() => approve(current.peer)}
                   onAgentSettings={agentSettings} onViewClassic={onViewClassic}
+                  onForward={(items, done) => startForward(current.peer, items, done)}
                   readNow={readNow}
                   onMarkRead={() => markChatRead(current)}
                   markReadSeq={clearedMark?.peer === current.peer ? clearedMark.seq : 0}
@@ -893,7 +924,7 @@ function DmStanding({ chat, onFocusAgent }: { chat: DmChat; onFocusAgent?: (id: 
 }
 
 function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, flash, onFlash, writing, ownPages, hasMore, loadingMore, loadingOlder, historyMark,
-  onLoadMore, historyError, onRetryHistory, onClose, onCloseHover, onApprove, onAgentSettings, onViewClassic, readNow, onMarkRead, markReadSeq, onDelete, onRetract, onChanged }: {
+  onLoadMore, historyError, onRetryHistory, onClose, onCloseHover, onApprove, onAgentSettings, onViewClassic, onForward, readNow, onMarkRead, markReadSeq, onDelete, onRetract, onChanged }: {
   slug: string; tree: TreePayload; chat: DmChat; nodes: Map<string, DmNode>
   toast: ToastFn; refs: RefRoutes
   onFocusAgent?: (id: string) => void
@@ -916,6 +947,8 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
   onApprove: () => Promise<unknown>
   onAgentSettings: (id: string) => void
   onViewClassic?: (mailId: string) => void
+  /** forward these messages of this chat to other chats (the panel's Forward sweep); `done` once they went */
+  onForward?: (items: DmForwardItem[], done: () => void) => void
   readNow: (mails: MailEntry[]) => Promise<unknown>
   /** explicit "Mark read" on this chat from row or header menu */
   onMarkRead: () => void
@@ -1000,6 +1033,13 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
     boxRef.current?.querySelector<HTMLTextAreaElement>('textarea')?.focus()
   }
   useEsc(useCallback(() => setReplyIds([]), []), replyIds.length > 0)
+  // SELECTED MESSAGES, in the order they were picked: Hubchat's selection, as it is there (USER 2026-11-29
+  // 14:57:14Z m350d24bf7543, point 2 "several now in orgtree"; its src/components/Conversation.tsx `sel`,
+  // `toggleSel` and `.selbar`, MessageView.tsx Ctrl+click and Select). Ctrl+click a message or take Select
+  // from its menu; the bar over the message box replies to or forwards them all, and Escape clears them.
+  const [picked, setPicked] = useState<string[]>([])
+  const toggleSel = useCallback((key: string) => setPicked(s => s.includes(key) ? s.filter(k => k !== key) : [...s, key]), [])
+  useEsc(useCallback(() => setPicked([]), []), picked.length > 0)
 
   // PINNED TO THE NEWEST MESSAGE WHILE THE READER IS AT THE BOTTOM: Hubchat's
   // sticky logic as it is (USER 2026-11-25 m279ace747448: "use the same sticky
@@ -1498,6 +1538,30 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
     if (!there || there.kind === 'project') return undefined
     return () => onRetract({ id: m.id! }, there.id)
   }
+  /** what an entry forwards as (forwardmail.ts): never a message whose files are still on their way */
+  const forwardOf = (e: DmEntry): ForwardTarget | null => forwardTargetOf(e, { moving: !!(e.mail?.id && transfers.get(e.mail.id)) })
+  const forwardItem = (e: DmEntry): DmForwardItem | null => {
+    const target = forwardOf(e)
+    if (!target) return null
+    return { target, at: e.at, who: e.out ? 'You' : e.via ?? e.ask?.node ?? (chat.kind === 'system' ? 'System' : e.mail?.from ?? name),
+      brief: e.ask ? askBrief(e.ask) : e.mail ? mailBrief(e.mail) : '', files: e.mail ? (e.mail.attachments ?? []).length : 0 }
+  }
+  /** Forward the entries with these keys, in the order they stand in the chat whatever order they were picked in. */
+  const forward = (keys: readonly string[], done: () => void = () => {}) => {
+    if (!onForward) return
+    const items = all.filter(e => keys.includes(e.key)).map(forwardItem).filter((i): i is DmForwardItem => !!i)
+    if (!items.length) return
+    if (items.length > FORWARD_MAX_MESSAGES) { toast([`A forward holds at most ${FORWARD_MAX_MESSAGES} messages; ${items.length} are selected.`]); return }
+    onForward(items, done)
+  }
+  // a selected message that has gone (deleted, taken back) is not counted
+  const pickedEntries = all.filter(e => picked.includes(e.key))
+  const repliable = pickedEntries.filter(e => e.mail && canReplyTo(e, e.mail))
+  const replySel = () => {
+    if (!repliable.length) return
+    for (const e of repliable) addReply(e.mail!)
+    setPicked([])
+  }
   const rows: ReactNode[] = []
   let day = ''
   let prev: DmEntry | null = null
@@ -1512,7 +1576,9 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
       || Date.parse(e.at) - Date.parse(prev.at) > GROUP_GAP_MS
     if (e.ask) {
       rows.push(<DmAsk key={e.key} entry={e} slug={slug} tree={tree} node={nodes.get(e.ask.node)}
-        toast={toast} refs={refs} flash={flash?.key === e.key ? flash.seq : null} />)
+        toast={toast} refs={refs} flash={flash?.key === e.key ? flash.seq : null}
+        selected={picked.includes(e.key)} onSelect={forwardOf(e) ? () => toggleSel(e.key) : undefined}
+        onForward={onForward && forwardOf(e) ? () => forward([e.key]) : undefined} />)
     } else if (e.mail) {
       const m = e.mail
       rows.push(<DmBubble key={e.key} entry={e} m={m} first={first} slug={slug} refs={refs} toast={toast}
@@ -1524,6 +1590,8 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
            reply to myself"): in an agent's chat the reply goes to that agent with the user's earlier mail
            as its target; in a project's chat it follows up on that job */
         onReply={canReplyTo(e, m) ? () => addReply(m) : undefined} highlighted={hl === e.key}
+        selected={picked.includes(e.key)} onSelect={forwardOf(e) ? () => toggleSel(e.key) : undefined}
+        onForward={onForward && forwardOf(e) ? () => forward([e.key]) : undefined}
         onRead={e.unread ? () => { readNow([m as MailEntry]).catch((err: Error) => toast([`could not mark read: ${err.message}`])) } : undefined}
         onDelete={!e.out && m.id ? () => onDelete(m as MailEntry) : undefined}
         onRetract={retractOf(e, m)}
@@ -1625,6 +1693,15 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
       </div>
       {far && <button type="button" className="dm-jump" onClick={toBottom} title="Jump to the newest message" aria-label="Jump to the newest message"><ArrowDownIcon fontSize="inherit" /></button>}
       </div>
+      {/* Hubchat's selection bar (its Conversation.tsx `.selbar`): how many, how to change it, what to do with them */}
+      {pickedEntries.length > 0 && <div className="dm-selbar" role="toolbar" aria-label="Selected messages">
+        <span className="dm-selbar-n">{pickedEntries.length} selected</span>
+        <span className="dm-selbar-hint">Ctrl+click adds or removes a message</span>
+        {repliable.length > 0 && <button type="button" className="dm-selbar-act" onClick={replySel}><ReplyIcon fontSize="inherit" /> Reply</button>}
+        {onForward && <button type="button" className="dm-selbar-act" onClick={() => forward(picked, () => setPicked([]))}><ForwardIcon fontSize="inherit" /> Forward</button>}
+        <button type="button" className="iconbtn dm-selbar-clear" title="Clear selection (Esc)" aria-label="Clear selection"
+          onClick={() => setPicked([])}><CloseIcon fontSize="inherit" /></button>
+      </div>}
       <span className="dm-sr dm-walk-said" role="status" aria-live="polite">{walkSaid}</span>
       {/* Orgtree's own chat has no message box and no line in its place (USER 2026-11-26 m5ade5cb71f04
           "remove this"): its messages run to the bottom */}
@@ -1672,6 +1749,9 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
 /** A MESSAGE THE USER JUST SENT, before the engine's row for it (Hubchat's local outgoing message,
  *  USER 2026-11-25 m1454b39b8fd0): drawn at once with the clock; a refused one stays with "Not
  *  sent", Retry and Discard; once the engine has it, its own row replaces this one. */
+/** Where a Ctrl+click belongs to what is under it, not to the message's selection. */
+const SELECT_SKIP = 'button, a, input, textarea, select, video, audio, .attach-row, .reply-preview, [contenteditable="true"]'
+
 interface DmLocal {
   key: string
   peer: string
@@ -1689,8 +1769,14 @@ interface DmLocal {
 }
 
 function DmBubble({ entry, m, first, slug, refs, toast, flash, replying, system, sender, fileHref, mdBase,
-  locateMail, describeMail, views, onReply, onRead, onDelete, onRetract, onAckJob, highlighted, local, transfer }: {
+  locateMail, describeMail, views, onReply, onRead, onDelete, onRetract, onAckJob, highlighted, local, transfer, selected, onSelect, onForward }: {
   entry: DmEntry; m: MailRow; first: boolean; slug: string; refs: RefRoutes; toast: ToastFn
+  /** it is one of the selected messages (the conversation's selection bar) */
+  selected?: boolean
+  /** add it to, or take it out of, the selection; absent on a message that cannot be forwarded */
+  onSelect?: () => void
+  /** forward this one message to other chats */
+  onForward?: () => void
   /** the transfer carrying this message's files, while it is unfinished */
   transfer?: MailTransfer
   /** the user's own message the engine has not stored yet (DmLocal): its state and its two answers */
@@ -1732,6 +1818,8 @@ function DmBubble({ entry, m, first, slug, refs, toast, flash, replying, system,
   const notice = isMailNotice(m)
   const reply = REPLY_LABEL[variant] ?? null
   const label = KIND_LABEL[m.kind] ?? reply
+  // the messages this mail forwards are its cards (MailMessageBody); the bubble says what it is
+  const forwarded = mailForward(m)
   const mega = entry.megaphone
   const megaLabel = !mega ? null
     : mega.record ? `Megaphone · ${mega.to} agent${mega.to === 1 ? '' : 's'}` : `Megaphone · ${mega.project}`
@@ -1763,6 +1851,8 @@ function DmBubble({ entry, m, first, slug, refs, toast, flash, replying, system,
     return mailMenuEntries({
     leading: local?.state === 'failed' ? [{ label: 'Retry', onSelect: local.retry }, { label: 'Discard', onSelect: local.discard }] : [
       ...(onReply ? [{ label: 'Reply', onSelect: onReply }] : []),
+      ...(onForward ? [{ label: 'Forward…', onSelect: onForward }] : []),
+      ...(onSelect ? [{ label: selected ? 'Unselect' : 'Select', onSelect }] : []),
       ...(onRead ? [{ label: 'Mark as read', onSelect: onRead }] : []),
       ...(onDelete ? [{ label: 'Delete', onSelect: onDelete }] : []),
       ...(onRetract ? [{ label: 'Retract (undelivered)', onSelect: onRetract }] : []),
@@ -1775,8 +1865,14 @@ function DmBubble({ entry, m, first, slug, refs, toast, flash, replying, system,
   return (
     <div ref={ref} data-dm-entry={entry.key} data-dm-via={entry.via}
       className={'dm-msg ' + (entry.out ? 'out' : 'in') + (first ? ' first' : '') + (entry.unread ? ' unread' : '')
-        + (flash != null ? ' flash' : '') + (replying ? ' replying' : '') + (highlighted ? ' hl' : '')
-        + (local ? ' local' + (local.state === 'failed' ? ' failed' : '') : '')}>
+        + (flash != null ? ' flash' : '') + (replying ? ' replying' : '') + (highlighted ? ' hl' : '') + (selected ? ' sel' : '')
+        + (local ? ' local' + (local.state === 'failed' ? ' failed' : '') : '')}
+      aria-selected={onSelect ? !!selected : undefined}
+      /* Hubchat's Ctrl+click (its MessageView.tsx): never on a control, a link, a file or a quote */
+      onClick={onSelect ? (e: ReactMouseEvent<HTMLDivElement>) => {
+        if (!(e.ctrlKey || e.metaKey) || (e.target as Element).closest?.(SELECT_SKIP)) return
+        e.preventDefault(); onSelect()
+      } : undefined}>
       <div className="dm-msg-row">
         <div className={'dm-bubble' + (notice ? ' notice' : '') + (m.urgent ? ' urgent' : '') + (ordinary ? '' : ' typed')
           + (mega ? ' megaphone' : '')}
@@ -1806,7 +1902,10 @@ function DmBubble({ entry, m, first, slug, refs, toast, flash, replying, system,
           {system && !entry.out && <div className="dm-via dm-via-system"><span className="tier letter-chip t-system">S</span><b>System</b></div>}
           {/* a notice wears no label: its border says it (USER 2026-11-23
               mae2b1aa37a9b: "dont display the 'NOTICE' badge") */}
-          {(label || m.urgent || queued || megaLabel) && <div className="dm-labels">
+          {(label || m.urgent || queued || megaLabel || forwarded) && <div className="dm-labels">
+            {forwarded && <span className="dm-kind dm-kind-forward"
+              title={forwarded.items.length === 1 ? 'You forwarded a message here' : `You forwarded ${forwarded.items.length} messages here`}>
+              <ForwardIcon fontSize="inherit" /> Forwarded</span>}
             {/* the project's own mark: its icon and colour, as everywhere a project is named */}
             {mega && <span className="dm-kind dm-kind-megaphone" title={megaTitle}><CampaignIcon fontSize="inherit" /> {mega.record ? megaLabel
               : <>Megaphone · <TierChip tier="project" agentName={mega.project} />{mega.project}</>}</span>}
@@ -1818,7 +1917,7 @@ function DmBubble({ entry, m, first, slug, refs, toast, flash, replying, system,
           {m.urgent && m.urgent_reason && <div className="urgent-why">{m.urgent_reason}</div>}
           {/* the quote card says what is answered, and finds it in this chat: no "Context" fold (USER 2026-11-24 m78cc5cf2c677) */}
           <MailMessageBody m={m} standalone={!ordinary} org={slug} refs={refs} mdBase={mdBase} sender={sender}
-            locateMail={locateMail} describeMail={describeMail} context={false} />
+            locateMail={locateMail} describeMail={describeMail} context={false} fileHref={fileHref} />
           <MailAttachments m={m} fileHref={fileHref} transfer={transfer} />
           {onAckJob && needsAck(queued) && <JobAckPane job={queued} onAck={onAckJob} target={m.from} slug={slug} toast={toast} />}
           {job && <div className={'dm-job dm-job-' + job.state} title={jobTitle}>
@@ -1838,6 +1937,7 @@ function DmBubble({ entry, m, first, slug, refs, toast, flash, replying, system,
         <div className="dm-actions">
           {onReply && <button type="button" className="iconbtn" title={entry.out && job ? 'Follow up on this message' : 'Reply'}
             aria-label={entry.out && job ? 'Follow up on this message' : 'Reply'} onClick={onReply}><ReplyIcon fontSize="inherit" /></button>}
+          {onForward && <button type="button" className="iconbtn" title="Forward" aria-label="Forward" onClick={onForward}><ForwardIcon fontSize="inherit" /></button>}
           <button type="button" className="iconbtn" title="Copy message text" aria-label="Copy message text" onClick={copy}><CopyIcon fontSize="inherit" /></button>
         </div>
       </div>
@@ -1880,16 +1980,36 @@ function DmAudienceRequest({ peer, name, request, canWrite, onApprove, onDeny }:
 /** A request in the timeline: open, it is answered here exactly as on the
  *  agent's desk or in the classic mailbox (the same card, the same submit);
  *  resolved, it is the answered card. In a chat each tab is its own bubble. */
-function DmAsk({ entry, slug, tree, node, toast, refs, flash }: {
+function DmAsk({ entry, slug, tree, node, toast, refs, flash, selected, onSelect, onForward }: {
   entry: DmEntry; slug: string; tree: TreePayload; node?: DmNode
   toast: ToastFn; refs: RefRoutes; flash: number | null
+  /** a question can be selected and forwarded as a message can; it goes as its text, never as a card to answer
+   *  (USER 2026-11-29 m350d24bf7543, point 7). Absent on a request that asks no question. */
+  selected?: boolean
+  onSelect?: () => void
+  onForward?: () => void
 }) {
   const ask = entry.ask!
+  const menu = useContextMenu(toast)
   return (
     <div data-dm-entry={entry.key}
-      className={'dm-msg in first dm-ask' + (askIsOpen(ask) ? ' open' : ' done') + (flash != null ? ' flash' : '')}>
+      className={'dm-msg in first dm-ask' + (askIsOpen(ask) ? ' open' : ' done') + (flash != null ? ' flash' : '') + (selected ? ' sel' : '')}
+      aria-selected={onSelect ? !!selected : undefined}
+      onClick={onSelect ? (e: ReactMouseEvent<HTMLDivElement>) => {
+        if (!(e.ctrlKey || e.metaKey) || (e.target as Element).closest?.(SELECT_SKIP)) return
+        e.preventDefault(); onSelect()
+      } : undefined}
+      /* the card's own links keep their menus; anywhere else on it, the two things a bubble's menu also has */
+      onContextMenu={onForward || onSelect ? (e: ReactMouseEvent<HTMLDivElement>) => {
+        if (e.defaultPrevented || (e.target as Element).closest?.('a, input, textarea, [contenteditable="true"], [data-copy-agent-name]')) return
+        menu.open(e, () => [
+          ...(onForward ? [{ label: 'Forward…', onSelect: onForward }] : []),
+          ...(onSelect ? [{ label: selected ? 'Unselect' : 'Select', onSelect }] : []),
+        ])
+      } : undefined}>
       <InboxAskCard ask={ask} slug={slug} tree={tree} node={node} toast={toast} refs={refs} layout="messages" />
       <div className="dm-meta"><time dateTime={ask.at} title={fmtFull(ask.at)} aria-label={fmtFull(ask.at)}>{fmtHm(ask.at)}</time></div>
+      {menu.node}
     </div>
   )
 }
@@ -1965,6 +2085,163 @@ function DmNewChat({ tree, nodes, refs, open, closing, close, onClosed, onPick }
         rowProps={n => ({ 'data-dm-pick': n.id, 'data-dm-open': has.has(n.id) ? 'yes' : undefined })}
         onRowMenu={(e, n) => menu.open(e, () => registry?.current?.(n.id, e.currentTarget) ?? [])}
         empty={<div className="dim team-empty">no agents match these filters</div>} />
+      {menu.node}
+    </div>
+  )
+}
+
+/** What the Forward sweep says of one message it forwards. `target` is all the engine is given. */
+export interface DmForwardItem { target: ForwardTarget; who: string; at: string; brief: string; files: number }
+
+/** FORWARD TO (USER 2026-11-29 14:39:28Z mb59e62f8fe56; rulings 14:57:14Z m350d24bf7543): New chat's sweep, the
+ *  same agents list in the same panel box, where a press picks a chat or lets it go, up to ten. Under the list:
+ *  what is forwarded, a note, the composer's notice switch, and Send.
+ *
+ *  Every chat picked gets ONE mail from the user that carries the messages. The engine builds it from its own
+ *  rows: this window names the messages by identity and nothing more (engine domain/forward.rs). The mail is
+ *  ordinary user mail, so it wakes the agent unless it is a notice, it is a job in a project's queue, and an
+ *  agent that could not write to the user is given an audience by it, as by any message from the user.
+ *
+ *  ⚠ THE ENGINE IS ASKED FIRST what would go (`checkForward`), and Send waits for its answer. It names the files
+ *  that are gone and refuses what is over a limit before anything is sent; and an engine that does not know
+ *  forwarding (a remote organization's older one) refuses the question, where it would have sent the note alone.
+ *
+ *  It closes by its own close and Escape, never by a press beside it: a note half written is not lost to a click. */
+function DmForward({ slug, tree, nodes, refs, toast, items, from, closing, close, onClosed, onSent }: {
+  slug: string; tree: TreePayload; nodes: Map<string, DmNode>; refs: RefRoutes; toast: ToastFn
+  items: readonly DmForwardItem[]
+  /** the chat the messages are in: not a place to forward them to */
+  from: string
+  closing: boolean
+  close: () => void
+  onClosed: () => void
+  /** at least one chat took it */
+  onSent: (to: string[]) => void
+}) {
+  const [query, setQuery] = useState('')
+  const [archived, setArchived] = useState(false)
+  const [active, setActive] = useState(false)
+  const map = nodes as unknown as Map<string, CanvasNode>
+  const rows = trayRows(map, { query, archived, activeOnly: active })
+  const registry = useAgentNavRegistry()
+  const menu = useContextMenu()
+  const enterKey = useComposerEnter()
+  const [picked, setPicked] = useState<string[]>([])
+  const [note, setNote] = useState('')
+  const [notice, setNotice] = useState(false)
+  const [sending, setSending] = useState(false)
+  const targets = useMemo(() => items.map(i => i.target), [items])
+  const [check, setCheck] = useState<{ ok: true; missing: string[] } | { ok: false; why: string } | null>(null)
+  const nodesRef = useRef(nodes); nodesRef.current = nodes
+  useEffect(() => {
+    let live = true
+    const cannot = 'this organization\u2019s engine cannot forward messages yet'
+    const any = [...nodesRef.current.values()].find(n => n.state === 'live')?.id
+    if (!any) { setCheck({ ok: false, why: 'there is no live agent or project to forward to' }); return }
+    checkForward(slug, any, targets).then((r) => {
+      if (!live) return
+      if (r?.check !== true || !Array.isArray(r.forward?.items)) { setCheck({ ok: false, why: cannot }); return }
+      setCheck({ ok: true, missing: r.forward.items.flatMap(it => (it.files ?? []).filter(f => !f.present).map(f => f.name)) })
+    }).catch((e: Error) => { if (live) setCheck({ ok: false, why: /needs a body/.test(e.message) ? cannot : e.message }) })
+    return () => { live = false }
+  }, [slug, targets])
+  useEsc(close, !closing)
+  const el = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (!closing) el.current?.querySelector<HTMLInputElement>('.tray-filter')?.focus() }, [closing])
+  // it leaves when its slide back ends; where nothing slides (reduced motion), at once
+  useLayoutEffect(() => {
+    if (!closing) return
+    const node = el.current
+    const name = node ? (node.ownerDocument.defaultView ?? window).getComputedStyle(node).animationName : ''
+    if (!name || name === 'none') onClosed()
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [closing])
+  /** why a row cannot be picked, in the words its tooltip and the toast say */
+  const cannotPick = (id: string): string | null => {
+    const n = nodes.get(id)
+    if (!n || n.state !== 'live') return `${id} is retired and cannot be written to`
+    if (id === from) return items.length === 1 ? 'the message is already in this chat' : 'the messages are already in this chat'
+    return null
+  }
+  const pick = (id: string) => {
+    const why = cannotPick(id)
+    if (why) { toast([why]); return }
+    if (!picked.includes(id) && picked.length >= FORWARD_MAX_CHATS) { toast([`A forward goes to at most ${FORWARD_MAX_CHATS} chats at once.`]); return }
+    setPicked(p => p.includes(id) ? p.filter(x => x !== id) : [...p, id])
+  }
+  const ready = picked.length > 0 && !sending && check?.ok === true
+  const send = async () => {
+    if (!ready) return
+    setSending(true)
+    const sent: string[] = [], refused: string[] = []
+    const missing = new Set<string>()
+    for (const id of picked) {
+      try {
+        const r = await forwardMessages(slug, id, targets, note.trim(), notice)
+        if (r.accepted === false) throw new Error('the forward was not accepted')
+        sent.push(id)
+        for (const f of r.missing ?? []) missing.add(f.name)
+      } catch (e) { refused.push(`${id}: ${e instanceof Error ? e.message : String(e)}`) }
+    }
+    setSending(false)
+    const what = items.length === 1 ? 'forwarded' : `forwarded ${items.length} messages`
+    toast([`${what} to ${sent.length} of ${picked.length} chat${picked.length === 1 ? '' : 's'}` + (notice ? ' as a notice' : ''), ...refused,
+      ...(missing.size ? [`not forwarded, no longer available: ${[...missing].join(', ')}`] : [])])
+    if (sent.length) onSent(sent)
+  }
+  const first = items[0]
+  const count = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
+  const whatSaid = !first ? '' : first.brief || (first.files ? count(first.files, 'file') : 'a message')
+  const sendTitle = !picked.length ? 'Pick at least one chat' : check === null ? 'Checking what can be forwarded…'
+    : check.ok === false ? `Cannot forward: ${check.why}`
+    : `Forward ${count(items.length, 'message')} to ${count(picked.length, 'chat')}${notice ? ' as a notice' : ''} (${enterKey.hint})`
+  return (
+    <div ref={el} className={'tray-panel dm-forward' + (closing ? ' closing' : '')} role="dialog" aria-label="Forward to"
+      onAnimationEnd={(e) => { if (closing && e.target === e.currentTarget) onClosed() }}>
+      <div className="dm-newchat-bar">
+        <b className="dm-newchat-title" title="Pick the chats to forward to. Each gets one message from you that carries what you forward. An agent that cannot write to you yet is given an audience with you by it, as by any message you send.">
+          Forward to{picked.length ? ` · ${picked.length}` : ''}</b>
+        <ActiveAgentsFilter checked={active} onChange={setActive} />
+        <button type="button" className="iconbtn dm-newchat-close" title="Close (Esc)" aria-label="Close Forward"
+          onClick={close}><CloseIcon fontSize="inherit" /></button>
+      </div>
+      <AgentTray map={map} rows={rows} query={query} onQuery={setQuery}
+        archived={archived} onArchived={setArchived} onPick={pick}
+        filterLabel="Filter agents" refs={refs} compactAt={tree.compact_at}
+        showQueuedModelBadge={false}
+        listProps={{ 'aria-multiselectable': true }}
+        rowProps={n => ({ 'data-dm-pick': n.id, 'data-dm-picked': picked.includes(n.id) ? 'yes' : undefined,
+          'data-dm-nopick': cannotPick(n.id) ? 'yes' : undefined, 'aria-selected': picked.includes(n.id) })}
+        mainProps={n => ({ title: cannotPick(n.id) ?? (picked.includes(n.id) ? `do not forward to ${n.id}` : `forward to ${n.id}`),
+          'aria-disabled': cannotPick(n.id) ? true : undefined })}
+        onRowMenu={(e, n) => menu.open(e, () => registry?.current?.(n.id, e.currentTarget) ?? [])}
+        empty={<div className="dim team-empty">no agents match these filters</div>} />
+      <div className="dm-forward-foot">
+        <div className="dm-forward-what" title={items.map(i => `${i.who}: ${i.brief || 'a message'}`).join('\n')}>
+          <ForwardIcon fontSize="inherit" aria-hidden="true" />
+          <span className="dm-forward-what-text">{items.length === 1
+            ? <><b>{first!.who}</b>: {whatSaid}</>
+            : <><b>{items.length} messages</b> · {first!.who}: {whatSaid}</>}</span>
+        </div>
+        {check?.ok === true && check.missing.length > 0 && <div className="dm-forward-warn" role="status">
+          {check.missing.length === 1 ? `1 file is no longer available and will not be forwarded: ${check.missing[0]}`
+            : `${check.missing.length} files are no longer available and will not be forwarded: ${check.missing.join(', ')}`}</div>}
+        {check?.ok === false && <div className="dm-forward-warn failed" role="alert">Cannot forward: {check.why}</div>}
+        <textarea className="dm-forward-note" rows={2} placeholder="add a note (optional)…" aria-label="A note to send with what you forward"
+          value={note} onChange={e => setNote(e.target.value)}
+          onKeyDown={(e) => { if (enterKey.sends(e) && ready) { e.preventDefault(); void send() } }} />
+        <div className="dm-forward-acts">
+          {/* the composer's own notice switch (canvas/mail.tsx MailReplyBox): its class, icons and words */}
+          <button type="button" className={'cc-notice-toggle' + (notice ? ' armed' : '')}
+            aria-label={notice ? 'Notice-send armed: this forward arrives as a passive notice' : 'Notice-send: forward this as a passive notice'}
+            title={notice ? 'Notice-send armed: this forward will arrive as a passive notice without waking the recipient' : 'Forward this as a passive notice without waking the recipient'}
+            aria-pressed={notice} onClick={() => setNotice(v => !v)}>
+            {notice ? <NotificationsOffIcon fontSize="inherit" /> : <NotificationsIcon fontSize="inherit" />}
+          </button>
+          <button type="button" className="primary dm-forward-send" disabled={!ready} title={sendTitle} onClick={() => { void send() }}>
+            {sending ? 'Forwarding…' : picked.length > 1 ? `Forward to ${picked.length} chats` : 'Forward'}</button>
+        </div>
+      </div>
       {menu.node}
     </div>
   )

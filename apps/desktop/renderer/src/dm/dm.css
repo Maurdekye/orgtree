@@ -485,3 +485,65 @@
 .settings.dm-panel:not(.modalpin-win):not(.modalpin-detached) > .modalpin-bar { position: absolute; top: 8px; right: 10px; margin: 0; }
 /* a window of its own has the window's frame, not a panel's */
 .popout-mount .settings.dm-panel { border: 0; border-radius: 0; box-shadow: none; }
+
+/* ------------------------------------- selecting messages (USER 2026-11-29 m350d24bf7543, point 2)
+   Hubchat's selection as it is there (its styles/desktop.css `.msg.sel`, `.selbar`): the selected message
+   is tinted, and a bar over the message box says how many and what can be done with them. The tint is a light
+   wash of the accent, not `--accent-soft`: that is the colour of the user's own bubbles here, and a selected
+   row read as one wide bubble (measured in the capture). */
+.dm-msg.sel {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 14%, transparent); border-radius: 8px;
+}
+.dm-selbar {
+  display: flex; align-items: center; gap: 10px; flex: none; box-sizing: border-box;
+  max-width: 880px; width: calc(100% - 40px); margin: 0 auto 6px; padding: 5px 6px 5px 14px;
+  border-radius: 10px; background: var(--panel); border: 1px solid var(--line-soft); font: 13px/1.5 var(--sans);
+}
+.dm-selbar-n { font-weight: 700; color: var(--ink-strong); }
+.dm-selbar-hint { color: var(--dim); font-size: 12px; margin-right: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dm-panel .dm-selbar button.dm-selbar-act { display: inline-flex; align-items: center; gap: 5px; flex: none; height: 30px; padding: 0 12px; }
+.dm-panel .dm-selbar button.dm-selbar-clear {
+  width: 26px; height: 26px; padding: 0; font-size: 15px; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+
+/* ------------------------------------- forwarding (USER 2026-11-29 mb59e62f8fe56) */
+/* the bubble's own label, in the megaphone's and the reply tag's plain colours */
+.dm-kind.dm-kind-forward { gap: 4px; color: inherit; background: color-mix(in srgb, currentColor 12%, transparent); }
+/* Forward to is New chat's sweep with a foot under the agents list: the same box over the chat list, the same
+   slide, the same rule where nothing slides (the rules above, said again for its own class: New chat's are read
+   by name) */
+.dm-list > .tray-panel.dm-forward {
+  position: absolute; inset: 0; z-index: 3; box-sizing: border-box;
+  min-width: 0; max-width: none; max-height: none; border-radius: 0; border-width: 0 1px 0 0;
+  box-shadow: 8px 0 24px rgba(0, 0, 0, .35);
+  font: 13px/1.5 var(--sans);
+  animation: dm-sweep .18s ease-out;
+}
+.dm-list > .tray-panel.dm-forward.closing { animation: dm-sweep-back .16s ease-in forwards; }
+@media (prefers-reduced-motion: reduce) {
+  .dm-list > .tray-panel.dm-forward, .dm-list > .tray-panel.dm-forward.closing { animation: none; }
+}
+.dm-forward .tray-row[data-dm-picked] { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+/* a picked row's check, drawn (no glyph): after its main line */
+.dm-forward .tray-row[data-dm-picked] .tray-main::after {
+  content: ''; flex: none; width: 5px; height: 10px; margin: 0 6px 3px auto;
+  border: solid var(--accent); border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
+.dm-forward .tray-row[data-dm-nopick] { opacity: .5; cursor: not-allowed; }
+.dm-forward-foot { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 8px 6px 6px; border-top: 1px solid var(--line-soft); }
+.dm-forward-what { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12.5px; color: var(--dim); }
+.dm-forward-what > svg { flex: none; }
+.dm-forward-what-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dm-forward-what-text b { color: var(--ink-strong); }
+.dm-forward-warn { font-size: 12px; color: var(--warn); overflow-wrap: anywhere; }
+.dm-forward-warn.failed { color: var(--bad); }
+/* the column is narrow: the note takes its width, the notice switch and Send share the line under it */
+.dm-panel .dm-forward-foot textarea.dm-forward-note {
+  display: block; width: 100%; box-sizing: border-box; resize: none; min-height: 52px; max-height: 120px;
+  padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: inherit;
+}
+.dm-panel .dm-forward-foot textarea.dm-forward-note:focus-visible { outline: 2px solid var(--button-accent); outline-offset: 1px; }
+.dm-forward-acts { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.dm-panel .dm-forward-acts button.dm-forward-send { flex: none; height: 32px; padding: 0 12px; }

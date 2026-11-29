@@ -35,6 +35,7 @@ import { decodeEventRow } from '../events/decode'
 import type { EventProfile } from '../events/decode'
 import { humanSegmentEvent, isSegments } from '../events/segments'
 import type { ChatMessage, ToolChip } from '../types'
+import { forwardCopyText } from './forwardmail'
 
 export interface CopyableMailRow {
   id?: string | null
@@ -63,6 +64,10 @@ export function isMailByReferencePreview(text: string | null | undefined): boole
  *  byte-for-byte when non-empty. */
 export function mailRowCopyText(row: CopyableMailRow | null | undefined, profile: EventProfile = 'operator'): string {
   if (!row) return ''
+  // a forward: its messages under their "Forwarded from" lines, then the note (forwardmail.ts), not the frame
+  // the receiving agent reads
+  const forwarded = forwardCopyText(row as { forward?: unknown })
+  if (forwarded !== null) return forwarded
   if (typeof row.body === 'string' && row.body.trim() !== '') return row.body
   if (typeof row.content === 'string' && row.content.trim() !== '') return row.content
   if (row.ev !== undefined) {

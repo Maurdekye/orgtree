@@ -179,6 +179,8 @@ export interface MailAttachment {
   name?: string
   path?: string
   bytes?: number
+  /** a file of a forwarded message: the index of its message in the mail's `forward.items` (canvas/forwardmail.ts) */
+  forward?: number
   [k: string]: unknown
 }
 
@@ -230,6 +232,9 @@ export interface MailEntry {
   /** a project mail's place in its queue (user 2026-10-18 08:01Z): who was
    *  handed it and whether it is acked, released, or an ack record */
   queue?: MailQueueState
+  /** the messages the user forwarded with this mail: `{note, items}` (canvas/forwardmail.ts `mailForward` reads it;
+   *  USER 2026-11-29 mb59e62f8fe56). `body` is then the whole text the agent reads. Absent on any other mail. */
+  forward?: unknown
   [k: string]: unknown
 }
 

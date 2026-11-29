@@ -1799,6 +1799,33 @@ export const sendMessage = (
       ...(clientOp ? { client_op: clientOp } : {}),
       ...(notice ? { notice: true } : {}) }),
   })
+/** FORWARD messages of the user's own mailbox to `nid` (USER 2026-11-29 mb59e62f8fe56): the same route as a
+ *  message, with what to forward named by identity only. The engine reads the text, files, senders and times
+ *  from its own rows and sends ONE mail from the user; `note` is the user's own text under them. From the
+ *  chats it is a new message typed there (`surface: 'dm'`), unless it is a notice. */
+export interface ForwardResult extends SendMessageResult {
+  forwarded?: number
+  /** files that were no longer on disk and went unsent: `of` is their message's id */
+  missing?: { name: string; of: string }[]
+}
+export const forwardMessages = (slug: string, nid: string, forward: import('./canvas/forwardmail').ForwardTarget[], note: string,
+  notice?: boolean): Promise<ForwardResult> =>
+  req(`/api/orgs/${slug}/nodes/${nid}/message`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: note, forward, ...(notice ? { notice: true } : { surface: 'dm' }) }),
+  })
+/** What a forward would carry, and which of its files are still on disk; nothing is sent. `nid` is any node of
+ *  the org: the answer does not depend on where the forward goes. */
+export interface ForwardCheck {
+  check: boolean
+  forward: { items: { id: string; from: string; to: string; at: string; kind?: string; text_bytes: number
+    files: { name: string; bytes?: number; present: boolean }[]; label?: string; refs?: string[] }[] }
+}
+export const checkForward = (slug: string, nid: string, forward: import('./canvas/forwardmail').ForwardTarget[]): Promise<ForwardCheck> =>
+  req(`/api/orgs/${slug}/nodes/${nid}/message`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: '', forward, forward_check: true }),
+  })
 /** The project desk's message box (user 2026-10-18 07:33Z): one send to every
  *  live agent under the project, nested projects included; each recipient's
  *  outcome comes back. */

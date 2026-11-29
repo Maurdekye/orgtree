@@ -42,7 +42,7 @@ import type { MailTransfer } from '../api'
 import { AttachThumb, fmtBytes, isImg } from './img'
 import { fileTransferView, TransferPanel, type TransferSummary } from './transfers'
 import {
-  ArrowUpIcon, AttachIcon, BlockIcon, CampaignIcon, CloseIcon, DownloadIcon, FileIcon, HearingIcon,
+  ArrowUpIcon, AttachIcon, BlockIcon, CampaignIcon, CloseIcon, DownloadIcon, FileIcon, ForwardIcon, HearingIcon,
   MailIcon, NotificationsIcon, NotificationsOffIcon, PublicIcon, ScheduleIcon,
 } from '../icons'
 import {
@@ -88,6 +88,8 @@ import type { EventView } from '../events/project'
 import { EventCard, eventSurface } from '../events/card'
 import { MailReplyPreview, recordedMailReply } from './mailreply'
 import type { LocateMail } from './mailreply'
+import { ReplyPreviewFrame } from './replypreview'
+import { forwardBrief, forwardedFiles, mailForward, ownFiles } from './forwardmail'
 import { centerTranscriptTarget } from './deskscroll'
 import type { InboxSelectionRequest } from '../inboxselection'
 
@@ -1095,7 +1097,8 @@ export function MailRowView({ m, pile = 1, view, selected, outgoing, flash, part
           <TagChips tags={m.tags} onTag={onTag} preview filterTags={filterTags}/>
           <span className="mail-preview-text">{reply && <span className="dim" title={[reply.from, reply.at && fmtFull(reply.at), reply.gist].filter(Boolean).join(' · ')}>
             ↩ {briefLine(reply.gist || 'original unavailable')} · </span>}
-          {briefLine(view ? noticeSummary(view.event, m.from) : m.body)}</span></div>}
+          {/* a forward says its note or what it forwards, never the frame its agent reads (forwardmail.ts) */}
+          {briefLine(forwardBrief(m) ?? (view ? noticeSummary(view.event, m.from) : m.body))}</span></div>}
     </div>
   )
 }
@@ -1144,7 +1147,7 @@ export function MailReadPane({ cur, members, org, refs, mdBase, fileHref, sender
   }
   const S = sender
   const messageContent = (m: MailRow, standalone = false) =>
-    <MailMessageBody m={m} standalone={standalone} org={org} refs={refs} mdBase={mdBase} sender={S} />
+    <MailMessageBody m={m} standalone={standalone} org={org} refs={refs} mdBase={mdBase} sender={S} fileHref={fileHref} />
   const run = members && members.length > 1 ? members : null
   const metadata = <>
     <span className="dim">{run ? `${run.length} notices` : typed(cur) ? null : cur.kind}</span>
@@ -1230,12 +1233,14 @@ export function MailReadPane({ cur, members, org, refs, mdBase, fileHref, sender
  *  `standalone` draws a typed mail as its whole card, header included, and
  *  gives a plain notice its passive edge; without it only the body is drawn,
  *  for a host that shows the header itself. */
-export function MailMessageBody({ m, standalone = false, org, refs, mdBase, sender, locateMail, describeMail, context = true }: {
+export function MailMessageBody({ m, standalone = false, org, refs, mdBase, sender, locateMail, describeMail, context = true, fileHref }: {
   m: MailRow
   standalone?: boolean
   org?: string
   refs?: { world: RefWorld; onOpen?: (r: ResolvedRef) => void }
   mdBase?: (m: MailRow) => string
+  /** where a file of this mail is read from: the forwarded cards draw their own files (MailForwardCards) */
+  fileHref?: (path: string, m: MailRow) => string
   sender: (id: string, m: MailRow) => ReactNode
   /** the surface shows the quoted mail itself (the chats): see MailReplyPreview */
   locateMail?: LocateMail
@@ -1245,6 +1250,14 @@ export function MailMessageBody({ m, standalone = false, org, refs, mdBase, send
   context?: boolean
 }) {
   const profile = 'operator'
+  const forward = mailForward(m)
+  // A FORWARD is its messages as cards, then the user's note (USER 2026-11-29 mb59e62f8fe56). Its `body` is the
+  // whole text the receiving agent reads, frame included: that text is for the agent and for an older window.
+  if (forward) return <>
+    <MailForwardCards m={m} org={org ?? refs?.world.org ?? ''} refs={refs} mdBase={mdBase} sender={sender} fileHref={fileHref} locateMail={locateMail} />
+    {forward.note.trim() !== '' && <RefMdBody className="mailer-body md mail-forward-note" html={md(forward.note, mdBase?.(m) || undefined)}
+      world={refs?.world} onOpen={refs?.onOpen} />}
+  </>
   const decoded = decodeEventRow(m, profile)
   // A message that is only files has no text line (attachonly.ts). A plain message's card is its body alone, so
   // nothing of it is drawn; any other card drops its empty body itself and keeps the rest (a reply's context).
@@ -1264,6 +1277,54 @@ export function MailMessageBody({ m, standalone = false, org, refs, mdBase, send
   </>
 }
 
+/** THE MESSAGES A MAIL FORWARDS, one framed card each (USER 2026-11-29 14:39:28Z mb59e62f8fe56): who wrote it, when,
+ *  its whole text and its files. The frame is the reply quote's (`ReplyPreviewFrame`), so a forwarded message
+ *  and a quoted one read as the same kind of thing. The card is the way back: a click shows the original where
+ *  it is, in this chat or its own. The copy does not depend on the original; when that is gone the card says so.
+ *  A reference the original was about (`refs`: a ticket, a presentation) is written under its text, where the
+ *  text renderer makes it the live chip every reference is (USER m350d24bf7543, point 7). Drawn by
+ *  `MailMessageBody`, so the chats and the classic mailbox show the same card. */
+function MailForwardCards({ m, org, refs, mdBase, sender, fileHref, locateMail }: {
+  m: MailRow; org: string
+  refs?: { world: RefWorld; onOpen?: (r: ResolvedRef) => void }
+  mdBase?: (m: MailRow) => string
+  sender: (id: string, m: MailRow) => ReactNode
+  fileHref?: (path: string, m: MailRow) => string
+  locateMail?: LocateMail
+}) {
+  const forward = mailForward(m)
+  if (!forward) return null
+  const world: RefWorld = refs?.world ?? { org, handles: new Set() }
+  const onOpen = refs?.onOpen
+  return <div className="mail-forward" role="group" aria-label={forward.items.length === 1 ? 'Forwarded message' : `${forward.items.length} forwarded messages`}>
+    {forward.items.map((it, i) => {
+      const files = forwardedFiles(m, i)
+      // a question is no mail: it is found only where its card is on screen
+      const target = it.id && !it.id.startsWith('ask:') ? resolveRef({ kind: 'mail', org, box: 'user', id: it.id }, world) : null
+      const elsewhere = target?.outcome === 'ready' && onOpen ? () => onOpen(target) : undefined
+      const activate = (it.id && locateMail ? locateMail(it.id, it.from, elsewhere) : null) ?? elsewhere
+      const gone = !activate && target?.outcome === 'absent'
+      const text = it.text + (it.refs?.length ? `${it.text.trim() ? '\n\n' : ''}${it.refs.join(' ')}` : '')
+      return <ReplyPreviewFrame key={`${it.id}:${i}`} label="Forwarded message" onActivate={activate}
+        actionTitle={activate ? 'Show the original message' : undefined}
+        unavailable={gone ? 'The original is no longer in your mailbox; this is its copy.' : undefined}
+        action={<>
+          <ForwardIcon fontSize="inherit" aria-hidden="true" />
+          <span className="mail-forward-head" data-forward-of={it.id}>{it.label ?? 'Forwarded'} from {sender(it.from, m)}
+            {it.to && it.to !== USER && it.to !== 'user' ? <> to {sender(it.to, m)}</> : null}
+            {it.at ? <> · <time dateTime={it.at}>{fmtFull(it.at)}</time></> : null}</span>
+        </>}>
+        {text.trim() !== '' && <RefMdBody className="mail-forward-text md" html={md(text, mdBase?.(m) || undefined)}
+          world={refs?.world} onOpen={onOpen} />}
+        {files.length > 0 && <MailAttachments m={{ ...m, forward: undefined, attachments: files }} fileHref={fileHref} />}
+        {(it.missing?.length ?? 0) > 0 && <span className="dim mail-forward-missing">
+          {it.missing!.length === 1 ? `${it.missing![0]} was no longer available and was not forwarded.`
+            : `${it.missing!.length} files were no longer available and were not forwarded: ${it.missing!.join(', ')}.`}</span>}
+      </ReplyPreviewFrame>
+    })}
+  </div>
+}
+
 /** ONE MAIL'S FILES, as the reading pane has always shown them: a video or
  *  audio file as its player, an image viewable in place, any other file as a
  *  download chip, and one whose path cannot be reached as a plain chip. Shared
@@ -1275,13 +1336,15 @@ export function MailAttachments({ m, fileHref, transfer }: {
    *  unfinished file shows its progress and state, over a picture and on a file card */
   transfer?: MailTransfer
 }) {
-  if (!(m.attachments ?? []).length) return null
+  // the files of a forwarded message are drawn in its card (MailForwardCards); what is left is the mail's own
+  const own = ownFiles(m)
+  if (!own.length) return null
   return (
     <div className="attach-row">
       {/* extern-shaped attachments may lack `path` — a download
           link would point at "undefined"; show a plain chip.
           Images render viewable in place (user spec 2026-08-25). */}
-      {m.attachments!.map((a) => {
+      {own.map((a) => {
         const href = (a.path && fileHref?.(a.path, m)) || ''
         const name = a.name ?? a.path ?? 'file'
         const moving = fileTransferView(transfer, name)

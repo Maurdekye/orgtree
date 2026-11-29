@@ -63,6 +63,8 @@ export { default as PsychologyIcon } from '@mui/icons-material/Psychology'
 export { default as RetireIcon } from '@mui/icons-material/PowerSettingsNew'
 export { default as PublicIcon } from '@mui/icons-material/Public'
 export { default as ReplyIcon } from '@mui/icons-material/Reply'
+// forwarding a message: the classic partner of Reply
+export { default as ForwardIcon } from '@mui/icons-material/Forward'
 export { default as RemoveIcon } from '@mui/icons-material/Remove'
 export { default as SettingsIcon } from '@mui/icons-material/Settings'
 // a queued @net message: the clock Hubchat's tick shows (user 2026-10-29)
