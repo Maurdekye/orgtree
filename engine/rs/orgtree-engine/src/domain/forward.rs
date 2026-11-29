@@ -408,8 +408,16 @@ pub async fn stage(engine: &Arc<Engine>, org: &OrgHandle, dest_id: i64, dest: &s
         }
         Ok(staged)
     }).await??;
-    // the same record an upload leaves, so a Data location move finds these files
-    let client = engine.db.get().await?;
+    // the same record an upload leaves, so a Data location move finds these files. From here on every
+    // error path removes the copies: the caller never sees them, so nobody else could.
+    let client = match engine.db.get().await {
+        Ok(client) => client,
+        Err(error) => {
+            // no record was written and none can be removed: the files alone go
+            remove_copies(&copied).await;
+            return Err(error.into());
+        }
+    };
     for ((id, path), a) in copied.created.iter().zip(&copied.attachments) {
         let recorded = client.execute("INSERT INTO ot.uploads (id, org_id, agent_id, name, path, bytes) VALUES ($1, $2, $3, $4, $5, $6)",
             &[id, &org.id, &dest_id, &clean_name(a["name"].as_str().unwrap_or("file")), &path.to_string_lossy().to_string(), &(a["bytes"].as_u64().unwrap_or(0) as i64)]).await;
@@ -422,10 +430,16 @@ pub async fn stage(engine: &Arc<Engine>, org: &OrgHandle, dest_id: i64, dest: &s
     Ok(copied)
 }
 
+/// The copied files alone, without touching the database.
+#[nolog]
+async fn remove_copies(staged: &Staged) {
+    for (_, path) in &staged.created { let _ = tokio::fs::remove_file(path).await; }
+}
+
 /// A forward that was not sent leaves no copies behind.
 #[logged]
 pub async fn discard(engine: &Engine, staged: &Staged) {
-    for (_, path) in &staged.created { let _ = tokio::fs::remove_file(path).await; }
+    remove_copies(staged).await;
     let ids: Vec<&String> = staged.created.iter().map(|(id, _)| id).collect();
     if ids.is_empty() { return; }
     if let Ok(client) = engine.db.get().await {

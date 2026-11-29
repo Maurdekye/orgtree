@@ -265,6 +265,31 @@ fn an_inbound_forward_mark_is_validated_field_by_field() {
     assert_eq!(got.lines().count(), 2, "{got}");
 }
 
+/// A forward whose files were copied but whose record cannot be written leaves no copy behind
+/// (source review of 42112c5: the pool connection was acquired after the copy, and its failure returned
+/// before anything removed the files). No database: the engine for tests has a pool that connects nowhere.
+#[tokio::test]
+#[nolog]
+async fn a_forward_that_cannot_be_recorded_leaves_no_copy() {
+    // this test's own new folder, removed at the end by its exact path
+    let root = std::env::temp_dir().join(format!("orgtree-forward-stage-{}", uid("t")));
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    let engine = Engine::for_tests(root.clone());
+    let org = crate::orgs::provisional(1, "stage-fixture".into(), "stage-fixture".into(), "fixture".into());
+    let original = root.join("src").join("a.txt");
+    std::fs::write(&original, "abc").unwrap();
+    let sources = vec![Source { item: json!({ "id": "m-1" }), files: vec![json!({ "name": "a.txt", "path": original.to_string_lossy(), "bytes": 3 })] }];
+    let result = stage(&engine, &org, 7, "worker", sources).await;
+    let dir = root.join("uploads").join("stage-fixture").join("worker");
+    let left: Vec<PathBuf> = std::fs::read_dir(&dir).map(|d| d.filter_map(|e| e.ok().map(|e| e.path())).collect()).unwrap_or_default();
+    let kept = std::fs::read_to_string(&original).ok();
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(result.is_err(), "POSITIVE CONTROL: the pool of the engine for tests connects nowhere, so the record cannot be written");
+    assert!(dir.starts_with(&root), "the copies would be under this test's own root");
+    assert!(left.is_empty(), "no staged copy stays behind: {left:?}");
+    assert_eq!(kept.as_deref(), Some("abc"), "the original is untouched");
+}
+
 // ---------------------------------------------------------------- the database
 
 struct World {
