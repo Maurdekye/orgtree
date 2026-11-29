@@ -205,6 +205,10 @@ pub struct Outgoing {
     /// `megaphone_mark`): stored as `extra.megaphone`, so the user's chats can
     /// show the send once in the project's chat (USER 2026-11-23 mb52269db6058).
     pub megaphone: Option<Value>,
+    /// The messages the user forwarded with this mail (`domain/forward.rs`):
+    /// stored as `extra.forward`, `{note, items}`, for the desktop. The body
+    /// already holds the same content as the text an agent reads.
+    pub forward: Option<Value>,
 }
 
 #[logged]
@@ -233,6 +237,7 @@ impl Outgoing {
             dm_panel: false,
             desk: false,
             megaphone: None,
+            forward: None,
         }
     }
 
@@ -322,6 +327,7 @@ pub(crate) async fn send_with_notices(engine: &Arc<Engine>, org_id: i64, mut out
     if let Some(text) = &mut out.urgent_reason { if text.contains('\0') { text.retain(|c| c != '\0'); } }
     for v in &mut out.attachments { crate::util::pg_json_mut(v); }
     for v in &mut out.replies { crate::util::pg_json_mut(v); }
+    if let Some(v) = &mut out.forward { crate::util::pg_json_mut(v); }
     if !out.replies.is_empty() {
         if out.replies.len() > super::replies::MAX_REPLIES || out.replies.iter().any(|q| !q.is_object()) { refuse!(BadRequest, "a reply needs at most 50 qualified targets"); }
         super::replies::dedupe(&mut out.replies);
@@ -789,7 +795,7 @@ async fn reply_event(client: &tokio_postgres::Client, org_id: i64, org: &str, wh
                 json!({ "body":body }))))
         }
         "mail" => {
-            let r = client.query_opt("SELECT sender, created_at, body, recipient_kind, recipient_name FROM ot.mail WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL) OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb)) AND org_id=$1 AND uid=$2", &[&org_id,&id]).await?;
+            let r = client.query_opt("SELECT sender, created_at, body, recipient_kind, recipient_name, extra FROM ot.mail WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL) OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb)) AND org_id=$1 AND uid=$2", &[&org_id,&id]).await?;
             Ok(r.map(|r| {
                 let sender: String = r.get(0);
                 let at = crate::util::iso(r.get(1));
@@ -798,7 +804,8 @@ async fn reply_event(client: &tokio_postgres::Client, org_id: i64, org: &str, wh
                 crate::events::typed("reply.mail", who,
                     json!({ "kind":"mail", "org":org, "id":id, "sender":sender, "at":at,
                             "box":if kind == "agent" { "node" } else { "user" }, "node":if kind == "agent" { Some(target) } else { None } }),
-                    json!({ "body":body, "quote":{ "from":sender, "at":at, "gist":gist(&r.get::<_,String>(2),600) } }))
+                    json!({ "body":body, "quote":{ "from":sender, "at":at,
+                        "gist":gist(&super::forward::gist_source(&r.get::<_,String>(2), &r.get::<_,Option<Value>>(5).unwrap_or(Value::Null)),600) } }))
             }))
         }
         _ => Ok(None),
@@ -819,14 +826,15 @@ pub async fn agent_reply_quote(engine: &Engine, org_id: i64, agent_id: i64, agen
     let client = engine.db.get().await?;
     let r = client
         .query_opt(
-            "SELECT uid, sender, created_at, body, recipient_kind, recipient_name, net_id FROM ot.mail
+            "SELECT uid, sender, created_at, body, recipient_kind, recipient_name, net_id, extra FROM ot.mail
               WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL) OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb)) AND org_id = $1 AND uid = $2 AND (recipient_agent_id = $3 OR sender_agent_id = $3)",
             &[&org_id, &id, &agent_id],
         )
         .await?;
     if let Some(r) = r {
         let mut q = json!({ "kind": "mail", "id": r.get::<_, String>(0), "from": r.get::<_, String>(1),
-                            "at": crate::util::iso(r.get(2)), "gist": gist(&r.get::<_, String>(3), 600) });
+                            "at": crate::util::iso(r.get(2)),
+                            "gist": gist(&super::forward::gist_source(&r.get::<_, String>(3), &r.get::<_, Option<Value>>(7).unwrap_or(Value::Null)), 600) });
         if r.get::<_, String>(4) == "user" {
             q["box"] = json!("user");
         } else {
@@ -1004,6 +1012,16 @@ mod dm_panel_extra_tests {
         let mut out = Outgoing::new(From::User, "worker", "hello");
         out.desk = true;
         assert_eq!(out.delivery_extra(), json!({ "surface": "desk" }));
+    }
+
+    /// USER 2026-11-29 mb59e62f8fe56: a forward keeps its messages in structured form for the desktop.
+    #[test]
+    fn a_forward_stores_its_messages() {
+        let mut out = Outgoing::new(From::User, "worker", "the frame, the quote and the note");
+        let forward = json!({ "note": "see this", "items": [{ "id": "m1", "from": "alpha", "text": "hello" }] });
+        out.forward = Some(forward.clone());
+        out.dm_panel = true;
+        assert_eq!(out.delivery_extra(), json!({ "surface": "dm", "forward": forward }));
     }
 
     #[test]

@@ -10,6 +10,7 @@ pub(crate) mod audience_notices;
 pub mod docket;
 pub mod docs;
 pub mod expect;
+pub mod forward;
 pub mod deliveries;
 pub mod dnd;
 pub mod html_bundle;

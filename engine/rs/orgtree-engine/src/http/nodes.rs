@@ -199,6 +199,16 @@ pub struct MessageBody {
     /// value, and an older window that sends none, is ordinary mail.
     #[serde(default)]
     surface: Option<String>,
+    /// Messages of the user's own mailbox to forward with this mail, named by
+    /// identity only: `{kind: "mail" | "ask", id}`. The engine reads their
+    /// text, files, senders and times from its own rows (`domain/forward.rs`;
+    /// USER 2026-11-29 mb59e62f8fe56). `text` is then the user's note.
+    #[serde(default)]
+    forward: Vec<Value>,
+    /// With `forward`: answer what would be forwarded, and which files are
+    /// gone, and send nothing (the picker's check before Send).
+    #[serde(default)]
+    forward_check: bool,
 }
 
 /// Whether a user's message is marked as typed in their chats (the DM panel).
@@ -227,6 +237,10 @@ pub async fn message(
     let a = agent(&e, &org, &nid).await?;
     let text = b.text.trim_end().to_string();
     let to_project = crate::domain::projects::is_project(&**e.db.get().await?, a.id).await?;
+    // a forward is mail whatever its note says: "/compact" under a forwarded message is a note
+    if !b.forward.is_empty() {
+        return forward_message(&e, &org, &a, b, to_project).await;
+    }
     // slash commands go to the CLI as typed; a project has none
     if is_cli_command(&text, &b.attachments, to_project) {
         let cmd = text.clone();
@@ -277,6 +291,53 @@ pub async fn message(
         "accepted": true, "id": sent.uid, "ref": format!("@mail:{}", sent.uid),
         "deferred": sent.deferred, "delivery": sent.delivery, "recipient_state": sent.recipient_state,
         "halted": halted, "notice": b.notice, "dnd_held": sent.dnd_held, "audience_grant": audience,
+        "steering": !sent.dnd_held && e.agents.get(a.id).map(|h| h.view.load().get("busy").and_then(Value::as_bool).unwrap_or(false)).unwrap_or(false),
+    })))
+}
+
+/// The user forwards messages of their own mailbox to this agent or project:
+/// one new mail from the user that carries their copies (`domain/forward.rs`).
+/// It is ordinary user mail in every other way: it wakes the agent unless it
+/// is a notice, it is a job in a project's queue, and it grants what any user
+/// mail grants.
+#[logged]
+pub(crate) async fn forward_message(e: &Arc<Engine>, org: &Arc<OrgHandle>, a: &Agent, b: MessageBody, to_project: bool) -> ApiResult<Json<Value>> {
+    use crate::domain::forward;
+    if b.target.is_some() || b.targets.is_some() || b.reply_to.is_some() || b.replies.is_some() {
+        return Err(ApiError::bad_request("a forward is a new message: it cannot also be a reply"));
+    }
+    let sources = forward::resolve(e, org, &b.forward).await?;
+    if b.forward_check {
+        return Ok(Json(json!({ "accepted": false, "check": true, "forward": forward::preview(e, &sources) })));
+    }
+    let note = b.text.trim_end().to_string();
+    let own = user_attachments(&b.attachments)?;
+    let staged = forward::stage(e, org, a.id, &a.name, sources).await?;
+    let mut out = Outgoing::new(From::User, &a.name, &forward::compose_body(&staged.items, &note));
+    out.notice = b.notice;
+    out.urgent = b.urgent;
+    out.urgent_reason = b.urgent_reason.clone();
+    out.client_op = b.client_op.clone().filter(|s| !s.is_empty() && s.len() <= 200);
+    out.attachments = own.into_iter().chain(staged.attachments.iter().cloned()).collect();
+    out.forward = Some(json!({ "note": note, "items": staged.items }));
+    // a forward from the chats is a new message typed there: the agent answers by mail
+    out.dm_panel = dm_panel_mark(b.surface.as_deref(), b.notice, false);
+    out.desk = desk_mark(b.surface.as_deref(), b.notice);
+    let sent = match mail::send(e, org.id, out).await {
+        Ok(sent) => sent,
+        Err(error) => {
+            // a forward that was not sent leaves no copies in the destination's folder
+            forward::discard(e, &staged).await;
+            return Err(error.into());
+        }
+    };
+    let halted = sent.delivery.contains("is halted");
+    let audience = if to_project { Some(project_audience(e, org.id, a.id).await) } else { None };
+    Ok(Json(json!({
+        "accepted": true, "id": sent.uid, "ref": format!("@mail:{}", sent.uid),
+        "deferred": sent.deferred, "delivery": sent.delivery, "recipient_state": sent.recipient_state,
+        "halted": halted, "notice": b.notice, "dnd_held": sent.dnd_held, "audience_grant": audience,
+        "forwarded": staged.items.len(), "missing": staged.missing,
         "steering": !sent.dnd_held && e.agents.get(a.id).map(|h| h.view.load().get("busy").and_then(Value::as_bool).unwrap_or(false)).unwrap_or(false),
     })))
 }
@@ -550,7 +611,7 @@ pub(crate) async fn resolve_target(e: &Engine, org: &OrgHandle, t: &Value, trans
     match kind {
         "mail" => {
             let r = client
-                .query_opt("SELECT uid, sender, created_at, body FROM ot.mail m WHERE org_id = $1 AND uid = $2 AND ((m.sender NOT LIKE '@org:%' AND m.sender NOT LIKE '@net:%'
+                .query_opt("SELECT uid, sender, created_at, body, extra FROM ot.mail m WHERE org_id = $1 AND uid = $2 AND ((m.sender NOT LIKE '@org:%' AND m.sender NOT LIKE '@net:%'
                         AND COALESCE(m.ev->>'variant','') <> 'runtime.external_unroutable'
                         AND m.extra->>'transfer_failure' IS NULL)
                         OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=m.org_id
@@ -558,7 +619,8 @@ pub(crate) async fn resolve_target(e: &Engine, org: &OrgHandle, t: &Value, trans
                         AND ($3::bigint IS NULL OR recipient_agent_id=$3 OR sender_agent_id=$3)", &[&org.id, &id, &transcript_agent])
                 .await?;
             let Some(r) = r else { return Err(ApiError::not_found("the message being answered no longer exists")) };
-            let body: String = r.get(3);
+            // a reply to a forward quotes the user's note or the forwarded text, never the frame an agent reads
+            let body = crate::domain::forward::gist_source(&r.get::<_, String>(3), &r.get::<_, Option<Value>>(4).unwrap_or(Value::Null));
             Ok(Some(json!({ "id": r.get::<_, String>(0), "from": r.get::<_, String>(1), "at": iso(r.get(2)),
                             "gist": gist(&body, 600), "kind": "mail" })))
         }
@@ -1906,6 +1968,22 @@ mod stream_download_tests {
         assert!(r.is_err());
         let d = std::env::temp_dir();
         assert!(stream_download(&d).await.is_err(), "a folder is not a download");
+    }
+}
+
+#[cfg(test)]
+mod forward_body_tests {
+    use super::MessageBody;
+    use serde_json::json;
+
+    /// USER 2026-11-29 mb59e62f8fe56: the window names what it forwards by identity; the engine reads the rest.
+    #[test]
+    fn a_message_body_names_what_it_forwards_by_identity() {
+        let b: MessageBody = serde_json::from_value(json!({ "text": "/compact", "forward": [{ "kind": "mail", "id": "m1" }], "forward_check": true })).unwrap();
+        assert_eq!(b.forward, vec![json!({ "kind": "mail", "id": "m1" })]);
+        assert!(b.forward_check);
+        let plain: MessageBody = serde_json::from_value(json!({ "text": "hello" })).unwrap();
+        assert!(plain.forward.is_empty() && !plain.forward_check, "an older window forwards nothing");
     }
 }
 

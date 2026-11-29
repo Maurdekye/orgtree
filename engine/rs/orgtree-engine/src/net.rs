@@ -924,6 +924,13 @@ async fn publish_inbound(engine: &Arc<Engine>, p: &Part, hub_id: &str, addr: &st
             return Ok(());
         }
     }
+    // a forward's mark is the sender's claim (domain/forward.rs `inbound`): read against the body as it was sent,
+    // before anything is put in front of it. The original author is named only when this org's address book holds it.
+    let known: Vec<String> = {
+        let rosters = engine.net.rosters.pin();
+        p.hubs.iter().filter_map(|(_, a)| rosters.get(a)).flat_map(|r| r.iter().filter_map(|x| x["slug"].as_str().map(str::to_string)).collect::<Vec<_>>()).collect()
+    };
+    if let Some(marked) = crate::domain::forward::inbound(m.get("meta"), &body, from, &known) { body = marked; }
     if let Some(sent) = m["sent_at"].as_str().and_then(crate::util::parse_ts) {
         let age = (chrono::Utc::now() - sent).num_seconds();
         if age > STALE_AFTER_S {
