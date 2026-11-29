@@ -62,3 +62,9 @@ Then read one segment's text:
 ```json
 {"node": "builder-opus", "segment": "sp.14"}
 ```
+
+## See also
+
+- [orgtree-tool-state-inspect](../tool-state-inspect/SKILL.md)
+- [orgtree-tool-read-transcript](../tool-read-transcript/SKILL.md)
+- [orgtree-visibility](../visibility/SKILL.md)
