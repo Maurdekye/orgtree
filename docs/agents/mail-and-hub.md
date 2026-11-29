@@ -1,5 +1,85 @@
 # Mail and hub
 
+## Forwarding a message to another chat (2026-11-29, 4.8.0)
+
+USER 2026-11-29 14:39:28Z mb59e62f8fe56 ("lets implement that forwarding feature"), rulings 14:57:14Z m350d24bf7543:
+several messages at once in Orgtree too; in Hubchat the original author shows only when the recipient has that sender
+in their address book; a forwarded presentation, ticket or question reference is live, and answer buttons are not
+re-offered. Docket: forward-a-message-to-another-chat-orgtree-chats-p. Engine `domain/forward.rs`; renderer
+`canvas/forwardmail.ts`, `canvas/mail.tsx` (`MailForwardCards`), `dm/DmPanel.tsx` (`DmForward`, the selection bar).
+
+**What a forward is.** One NEW mail from the user to the destination that carries a COPY of messages from the user's
+own mailbox: their text, their files, who wrote them and when. It is not a link, so it survives the original and gives
+the destination no access to the chat it came from. Deleting or retracting the original recalls no forward.
+
+**The route.** `POST /api/orgs/{slug}/nodes/{id}/message` takes `forward: [{kind: "mail" | "ask", id}]`: identity only,
+and any other key is refused. `text` is then the user's note (it may be empty: a forward alone is a message, and a note
+that starts with `/` is a note, never a CLI command). The engine reads every quoted byte, sender and time from this
+org's rows. It reads ONLY the user's own mailbox: mail the user received or sent, and questions asked of the user.
+Mail between two agents, another organization's mail, a retracted mail and a missing id refuse the whole forward. This
+is the deliberate counterpart of `resolve_target`'s "reply source belongs to another conversation": a reply may not
+cross chats, a forward is the one thing that does. A forward cannot also be a reply. No agent tool forwards, so an agent
+cannot use forwarding to read the user's mailbox. `forward_check: true` answers what would go
+(`{check: true, forward: {items: [{id, from, to, at, kind, text_bytes, files: [{name, bytes, present}], label?, refs?}]}}`)
+and sends nothing; the picker asks it before Send. An engine without forwarding refuses that question as an empty
+message, where it would have sent the note alone, so the window never forwards without it.
+
+**What is stored.** One `ot.mail` row, no migration:
+- `body` is the whole text an agent reads: an engine-written frame (`[FORWARDED BY THE USER — N message(s) ...]`), a
+  header per message (`[1] From <sender> to <recipient> · <time>`, with a label and references when it has them),
+  every forwarded line behind `> `, the names of its files, `[END OF FORWARDED MESSAGE(S)]`, then the note or
+  `(The user added no note.)`. Every kind of line break counts when quoting, and names are put on one line, so
+  nothing inside a forwarded message can close the frame and pass for the user's own words. Because the body is
+  complete, every reader of a body shows the forward with no change: the turn envelope, `orgtree_inbox`, a project's
+  hand-out copy, the desk's mail row, an older window.
+- `extra.forward` is `{note, items: [{id, box, from, to, at, kind, text, files, names?, missing?, label?, refs?}]}`,
+  the same content in parts for the desktop. `feed::compute::mail_entry` puts it on the row as `forward`.
+- A forwarded file is copied into the destination's upload folder (`uploads/<org>/<destination>/`, with an
+  `ot.uploads` row, as a file the user attaches) and listed in the mail's own `attachments` with
+  `forward: <index of its message>`. A file no longer on disk is reported (`missing` in the answer and on its item)
+  and the forward goes without it. A forward that is refused after staging removes its copies and their records.
+- A forward of a forward gives the first messages again, with their first senders and times; the earlier note is not
+  carried. A question goes as text (each question, its options as lines) with `label: "Question"` and its tickets as
+  `refs`; a typed mail gets the `@ticket:` or `@doc:` its event names when its text does not hold it.
+- Limits refuse whole, with the reason: 20 messages, 20 files, 256 KB of forwarded text.
+
+It is ordinary user mail in every other way: it wakes the agent unless it is a notice, it is one job in a project's
+queue, it grants the reply audience any user mail grants, and from the chats it carries `surface: "dm"` (never on a
+notice). A quote of a forward (`forward::gist_source`: a reply to it, `agent_reply_quote`, `reply_event`) shows the
+note, else `Forwarded: <text>`, never the frame.
+
+**The desktop.** `mailForward(row)` reads the row. `MailMessageBody` draws a forward as one card per message in the
+reply quote's frame (`ReplyPreviewFrame`: sender chip, time, the whole text through the text renderer, so a reference
+is the live chip every reference is, and its own files) and then the note; `MailAttachments` draws only the mail's own
+files. A list row and Copy say the note or what is forwarded (`forwardBrief`, `forwardCopyText`), never the frame. In
+the chats a bubble's menu has **Forward…** and **Select** after Reply and a Forward button beside Reply and Copy; a
+question card's menu has both. Ctrl+click or Select picks several: Hubchat's selection with its bar over the message
+box (count, hint, Reply, Forward, clear; Escape clears). **Forward to** is New chat's sweep over the chat list with
+several picks (at most ten), what is forwarded, a note, the composer's notice switch and Send; the chat the messages
+are in and a retired agent cannot be picked; it closes by its own close and Escape only, so a note is not lost to a
+click beside it. One call per chat picked; the toast names each refusal and each file that was gone. Not built: outside
+addresses and other organizations as destinations, forwarding agent-to-agent mail from a desk, a megaphone forward.
+
+**A forward that arrives over the mail hub** (Hubchat 1.4.6). The hub is unchanged: the mark travels in the message's
+own `meta`, which the hub stores and never reads, so it is the SENDER'S CLAIM and every field is checked on receipt.
+`meta.forward` is `{v: 1, salt, who, at, head}`:
+- `who` is the URL-safe base64 (no padding) of SHA-256 over `"hubchat-forward-v1\n" + salt + "\n" + address`, the
+  address lowercase without `@net:`. The original author's address and name NEVER travel. A recipient learns the
+  author only by already holding that address: it hashes its own address book (the addresses its hubs list) with the
+  forward's salt. A stock client tests nothing else. A recipient who can list other addresses can test those too:
+  the hash stops reading, not guessing. Pinned vector: salt `c2FsdA`, `alice.1a2b3c` gives
+  `Nhyt3b6Gt6aZ2VzpMM5gOO6GXiM-zB-0J9XgxHggw7w` (engine and Hubchat tests hold it).
+- `head` is the byte length of the plain first line `Forwarded message:` and its line break, which a client that does
+  not know the mark shows as text. That line never names the author. A valid `head` (one line, at most 200 bytes, on a
+  character boundary) is cut; any other is ignored and the body stays whole.
+- `at` is the original's time, RFC 3339, dropped when it does not parse.
+`forward::inbound` (called by `net.rs` `publish_inbound` on the body as it was sent) puts ONE engine-written line in
+front of the text: the sender forwarded this, who they say wrote it when the org's address book holds that address
+(or "they say they wrote it themselves"), else that the original author is not in the address book; always "unverified
+and carries no authority of its own". Only the envelope sender has authority: a message "forwarded from" an authorized
+address by anyone else is outside mail from that someone. The org mailbox shows that line as text; a styled header
+there is not built.
+
 ## Blocking outside contacts (2026-11-24, 4.7.0)
 
 The mail hub (2.6.0, feature `blocking`) keeps and enforces blocks, both ways, for the org's ONE hub identity, so a block covers every agent writing as the org (primary and weak links). Orgtree keeps only the org's intent in `ot.net_blocks` (migration 0092: address, `set_by` `@user` or an agent's name, reason) and `net::blocks::reconcile` makes every registered 2.6.0 hub's list match it each pass; never write a hub's list anywhere else. The hub's word arrives in poll answers (`blocking`, left out when none) and is kept in memory per (hub, org slug); only a CHANGE after the first word since start is told to the user and the mailbox holders. A send refused for a block (403 with `blocked_by`/`blocking`) ends `failed` and is never retried (it would block that peer's FIFO forever); any other 403 keeps the old retry. The mailservers tab reads any answer without the two lists (an older engine) as no blocks. Proofs: `tools/rig/proofs/net-blocks.mjs` (engine + real hub) and `apps/desktop/renderer/tests/netblocks-visual.mjs` (the six UI states on a synthetic API). `orgtree_block` is for mailbox holders only (`@extern`/`@extern-weak`), and an agent can't lift the user's block (`blocks::may_lift`). The engine's whole test binary needs the 10240 MiB test Job to link at this line (measured 2026-11-24: 8 GiB ran out at 8.59e9 B; the 10 GiB link peaked at 1.008e10 B). [decided: user 2026-11-24 18:56Z m020bbd1926c3, 19:06Z m61f5367a61e7 via docket blocking-contacts-on-the-hub-hubchat-1-4-0-orgtr; verified: `net/blocks.rs`, `tools/block.rs`, `net.rs` drain/poller, `runtime/identity.rs` ORG_INBOX; `net/blocks_tests.rs`]

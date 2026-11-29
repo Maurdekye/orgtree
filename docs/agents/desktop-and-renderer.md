@@ -42,7 +42,12 @@ are a second view over the same reads and calls.
   finds the message whose tool chip carries the mail, else `data-reply-event="mail:<id>"`, pages older rows, and
   falls back to the row nearest in time with a toast; do not build a second jump. The mail's own row flashes once
   per request when the desk has centred it (`flashTranscriptRow` in deskscroll.ts puts the classic mailbox's `jflash`
-  on the call's `.tline`, else the message or the delivery row; never on the nearest-time row). A PROJECT CHAT'S
+  on the call's `.tline`, else the message or the delivery row; never on the nearest-time row). FORWARDING AND
+  SELECTION (4.8.0): the bubble's Forward… and Select, the selection bar (`.dm-selbar`, Hubchat's), the Forward to
+  sweep (`DmForward`, New chat's sweep with several picks; `.dm-forward` repeats `.dm-newchat`'s box rule under its
+  own class because New chat's is read by name) and the forwarded cards are in
+  [mail-and-hub](mail-and-hub.md#forwarding-a-message-to-another-chat-2026-11-29-480); the window sends identities
+  only and asks `forward_check` before Send. A PROJECT CHAT'S
   MEGAPHONE is `MailReplyBox`'s `broadcast` prop with `inbox: true` (the desk's words, `megaphoneWords` in
   inboxwarning.tsx, shared with projectdesk.tsx) and `onArmed`; the send is `broadcastMessage` to
   `projectBroadcastRecipients`, and the hint is the desk's `InboxNoListeners`. AGENT LINKS: a plain click

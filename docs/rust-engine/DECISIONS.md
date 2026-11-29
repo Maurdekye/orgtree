@@ -2857,3 +2857,17 @@ or a CRLF build wrote it (`CHARTERS_SHIPPED_EARLIER` lists both digests, http/se
 listing and at populate; an edited copy is never touched, and a deleted one comes back only by populate. The refresh reads through the listing's guarded, bounded reader and
 writes a temporary file renamed over the copy only if the copy still holds the judged bytes, so a failed write or an
 edit or deletion made meanwhile keeps the user's file (build-sol review meb74bf07605e).
+
+### Forwarding a message to another chat (USER 2026-11-29, 4.8.0)
+
+USER mb59e62f8fe56 "lets implement that forwarding feature on it, on a fable. high plan first"; answers to the design's
+seven decisions m350d24bf7543: "2 several now in orgtree 5 only show if the recipient has access to that sender in
+their addressbook, otherwise hide 7 their text would automatically become a live reference". Decisions 1, 3, 4 and 6
+stand as recommended (@coordinator-opus md0c244020c8f): from the chats and the classic mailbox to agents and projects
+of the same org, no outside addresses and no agent tool; an optional note; a forward is ordinary mail and wakes the
+agent, with the notice switch for an FYI; a Hubchat origin is shown as the forwarder states it, the hub unchanged.
+Built: the engine makes the copy from its own rows and frames it so quoted text cannot pass for the user's words;
+several messages are picked with Hubchat's selection; over the hub the original author is a salted hash, named only
+from the recipient's address book, and the plain first line names nobody. Mechanics:
+[mail-and-hub](../agents/mail-and-hub.md#forwarding-a-message-to-another-chat-2026-11-29-480).
+
