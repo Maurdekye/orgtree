@@ -1718,7 +1718,9 @@ mod startup_card_tests {
             // exactly the bytes of the new orgtree_block card; no other card was trimmed or grew for it
             // cap 14456 -> 14882 (USER 2026-11-25 13:26Z m0388b64a9372, docket org-mailbox-lockdown-allow-list-mode-that-denies): +426,
             // exactly the bytes of the new orgtree_lockdown card; no other card was trimmed or grew for it
-            assert!(total <= 14882,"description total {total}");
+            // cap 14882 -> 15251 (USER 2026-11-29 18:55:26Z m1774e8cba50e, docket agent-tool-inspect-an-agent-s-full-starting-cont): +369,
+            // exactly the bytes of the new orgtree_context_inspect card; no other card was trimmed or grew for it
+            assert!(total <= 15251,"description total {total}");
         }
     }
 
@@ -2470,9 +2472,11 @@ mod builder_stack_tests {
         // after them. No earlier card changed for it.
         // USER 2026-11-25 13:26Z m0388b64a9372 (docket org-mailbox-lockdown-allow-list-mode-that-denies): orgtree_lockdown,
         // after it. No earlier card changed for it.
-        let added: Vec<Value> = actual.iter().filter(|c| matches!(c["name"].as_str(), Some("orgtree_export" | "orgtree_import" | "orgtree_duplicate" | "orgtree_block" | "orgtree_lockdown"))).cloned().collect();
-        assert_eq!(added.iter().map(|c| c["name"].as_str().unwrap()).collect::<Vec<_>>(), ["orgtree_export", "orgtree_import", "orgtree_duplicate", "orgtree_block", "orgtree_lockdown"]);
-        assert_eq!(actual.len(), expected.as_array().unwrap().len() + 5, "only the five cards were added");
+        // USER 2026-11-29 18:55:26Z m1774e8cba50e (docket agent-tool-inspect-an-agent-s-full-starting-cont): orgtree_context_inspect,
+        // after it. No earlier card changed for it.
+        let added: Vec<Value> = actual.iter().filter(|c| matches!(c["name"].as_str(), Some("orgtree_export" | "orgtree_import" | "orgtree_duplicate" | "orgtree_block" | "orgtree_lockdown" | "orgtree_context_inspect"))).cloned().collect();
+        assert_eq!(added.iter().map(|c| c["name"].as_str().unwrap()).collect::<Vec<_>>(), ["orgtree_export", "orgtree_import", "orgtree_duplicate", "orgtree_block", "orgtree_lockdown", "orgtree_context_inspect"]);
+        assert_eq!(actual.len(), expected.as_array().unwrap().len() + 6, "only the six cards were added");
         expected.as_array_mut().unwrap().extend(added);
         assert!(serde_json::to_vec(&super::all()).unwrap() == serde_json::to_vec(&expected).unwrap(),
             "all() JSON differs from the pre-split capture beyond the approved project-presentation description");
