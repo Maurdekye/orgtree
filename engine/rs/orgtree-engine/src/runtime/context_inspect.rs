@@ -326,34 +326,41 @@ mod tests {
         assert!(r.complete);
         let cut = read_claude_session(&file, 10).unwrap();
         assert!(!cut.complete && cut.last_envelope.is_none());
-        let items = snapshot_items(r.system_prompt.as_ref().unwrap(), "APPENDED\n");
+        let items = snapshot_items(r.system_prompt.as_ref().unwrap(), "APPENDED\n", None);
         assert_eq!(items.iter().map(|i| (i.seg.group, i.seg.kind)).collect::<Vec<_>>(),
             [(HARNESS, K_HARNESS_PROMPT), (HARNESS, K_HARNESS_PROMPT), (HARNESS, K_HARNESS_ENV), (ORGTREE, super::super::identity::K_RULES)]);
         assert_eq!(items[3].status, Some("same"));
-        assert_eq!(snapshot_items(&["a".into(), "OLD".into()], "NEW")[1].status, Some("changed"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Design answer 3 (USER 2026-11-29 19:01Z; integ-sol-d bounce m9fe826eb6512): harness-authored
-    /// text is marked, never returned. Only a block verified as the prompt Orgtree appends keeps its text.
+    /// Coordinator ruling m33cbb8603caa on bounce m9fe826eb6512: the snapshot's text may be shown, but
+    /// Orgtree's block is found by CONTENT (the prompt it would append now, or the digest of what it sent
+    /// at launch), never by position. With a match the other blocks are harness, measured from the
+    /// snapshot; with none, every block is unattributed.
     #[test]
-    fn snapshot_harness_blocks_are_metadata_only_and_only_verified_orgtree_text_is_kept() {
-        let blocks: Vec<String> = vec!["harness base prompt".into(), "# Environment\nC:/x".into(), "APPENDED".into()];
-        let same = snapshot_items(&blocks, "APPENDED\n");
-        for i in &same[..2] {
-            assert!(!i.visible && i.seg.text.is_empty(), "{}: harness text must not be returned", i.seg.origin);
-            assert_eq!(i.seg.group, HARNESS);
-            assert!(i.seg.source_chars.is_some() && i.status.is_none());
-            assert!(i.note.as_deref().unwrap_or("").contains("not shown"));
+    fn snapshot_blocks_are_attributed_by_content_never_by_position() {
+        let blocks: Vec<String> = vec!["harness base".into(), "MINE now".into(), "# Environment\nC:/x".into()];
+        let now = snapshot_items(&blocks, "MINE now\n", None);
+        assert_eq!(now.iter().map(|i| (i.seg.group, i.status)).collect::<Vec<_>>(),
+            [(HARNESS, None), (ORGTREE, Some("same")), (HARNESS, None)], "the match, not the last place, is Orgtree's");
+        assert_eq!(now[2].seg.kind, K_HARNESS_ENV);
+        for i in [&now[0], &now[2]] {
+            assert!(i.visible && !i.seg.text.is_empty(), "measured harness text is shown");
+            assert_eq!(i.seg.delivered_by, HARNESS);
+            assert!(i.seg.origin.contains("from the session snapshot (measured)"), "{}", i.seg.origin);
         }
-        assert_eq!(same[1].seg.source_chars, Some("# Environment\nC:/x".chars().count()));
-        assert!(same[2].visible && same[2].seg.text == "APPENDED", "verified Orgtree text stays");
-        let changed = snapshot_items(&blocks, "NEW PROMPT");
-        assert_eq!(changed[2].status, Some("changed"));
-        assert!(!changed[2].visible && changed[2].seg.text.is_empty(), "an unverified block is not Orgtree's for sure");
-        assert_eq!(changed[2].seg.group, HARNESS);
-        let meta = changed[2].meta("sp.3");
-        assert_eq!(meta["source_chars"], 8);
+        // the block Orgtree sent at launch, changed since: its base digest matches the launch record
+        let sent = "OLD RULES\n\n[TEAM NOTES - t]\nn\n[END TEAM NOTES]".to_string();
+        let digest = hash12("OLD RULES");
+        let changed = snapshot_items(&["h".into(), sent.clone()], "NEW RULES", Some(&digest));
+        assert_eq!((changed[1].seg.group, changed[1].status), (ORGTREE, Some("changed")));
+        assert_eq!(changed[1].seg.text, sent);
+        assert_eq!(changed[0].seg.group, HARNESS);
+        // nothing matches: the last place proves nothing
+        let none = snapshot_items(&["h".into(), "OLD RULES".into()], "NEW RULES", Some("000000000000000000000000"));
+        assert!(none.iter().all(|i| i.seg.group == UNATTRIBUTED && i.seg.origin.contains("unattributed, from the session snapshot")),
+            "{:?}", none.iter().map(|i| (i.seg.group, &i.seg.origin)).collect::<Vec<_>>());
+        assert!(legend()[UNATTRIBUTED].is_string());
     }
 
     /// The byte ceiling holds while reading: an oversized record is never read past it.
