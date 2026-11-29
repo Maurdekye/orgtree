@@ -79,9 +79,40 @@ pub fn update(sections: &[Section], prior: Option<&Value>, sid: &str) -> Option<
     Some((out, record(sid, sections)))
 }
 
+/// Each section's text now against what the session holds
+/// (orgtree_context_inspect `view=last_sent`): `same` or `changed`, or
+/// `unknown` without a record for this session. Digests only: no text is kept.
+#[nolog]
+pub fn statuses(sections: &[Section], prior: Option<&Value>, sid: Option<&str>) -> Vec<Value> {
+    let held: Option<&Map<String, Value>> = prior
+        .filter(|p| sid.is_some() && p["sid"].as_str() == sid)
+        .and_then(|p| p["digests"].as_object());
+    sections.iter().map(|s| {
+        let status = match held.map(|h| h.get(s.key).and_then(Value::as_str)) {
+            None | Some(None) => "unknown",
+            Some(Some(d)) if d == digest(&s.text) => "same",
+            Some(Some(_)) => "changed",
+        };
+        json!({"key": s.key, "label": s.label, "status": status})
+    }).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn statuses_compare_each_section_with_the_sessions_record() {
+        let held = record("s1", &secs("A", "O"));
+        let now = secs("A\n", "changed");
+        let st = statuses(&now, Some(&held), Some("s1"));
+        let of = |k: &str| st.iter().find(|v| v["key"] == k).unwrap()["status"].as_str().unwrap().to_string();
+        assert_eq!((of("rules"), of("app"), of("org")), ("same".into(), "same".into(), "changed".into()));
+        // another session's record, or none, says nothing about this one
+        assert!(statuses(&now, Some(&held), Some("s2")).iter().all(|v| v["status"] == "unknown"));
+        assert!(statuses(&now, None, Some("s1")).iter().all(|v| v["status"] == "unknown"));
+        assert!(statuses(&now, Some(&held), None).iter().all(|v| v["status"] == "unknown"));
+    }
 
     fn secs(app: &str, org: &str) -> Vec<Section> {
         vec![

@@ -150,6 +150,7 @@ pub fn implemented() -> &'static [&'static str] {
         "orgtree_duplicate",
         "orgtree_block",
         "orgtree_lockdown",
+        "orgtree_context_inspect",
     ]
 }
 
@@ -212,7 +213,7 @@ fn deferred(name: &str) -> bool {
     matches!(name,
         "orgtree_apps" | "orgtree_files" | "orgtree_fast_defaults" | "orgtree_org_logo" | "orgtree_transfers" | "orgtree_list_orgs" |
         "orgtree_halt" | "orgtree_unhalt" | "orgtree_thaw" | "orgtree_continue_on" |
-        "orgtree_account_mark" | "orgtree_withdraw_ask" | "orgtree_project" | "orgtree_read_reply_source" |
+        "orgtree_account_mark" | "orgtree_withdraw_ask" | "orgtree_project" | "orgtree_read_reply_source" | "orgtree_context_inspect" |
         "orgtree_retire" | "orgtree_dissolve" | "orgtree_retool" | "orgtree_switch_model" |
         "orgtree_move" | "orgtree_rename" | "orgtree_reorder" | "orgtree_reallocate" |
         "orgtree_cheap_compact" | "orgtree_compact" | "orgtree_request_credits" | "orgtree_request_scope" |
@@ -615,6 +616,7 @@ fn all() -> Vec<Value> {
         build_tool_duplicate(),
         build_tool_block(),
         build_tool_lockdown(),
+        build_tool_context_inspect(),
     ]
 }
 
@@ -740,6 +742,26 @@ fn build_tool_state_inspect() -> Value {
             "activity": { "type": "boolean", "description": "default false; with exactly one node, add its state-history page (spans, 24h/7d totals, cursor)" },
             "activity_limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "spans per page, default 20" },
             "activity_cursor": { "type": "string", "description": "activity.next_cursor from the previous page" },
+        }),
+        &[],
+    )
+}
+
+#[inline(never)]
+#[nolog]
+fn build_tool_context_inspect() -> Value {
+    tool(
+        "orgtree_context_inspect",
+        "Read your own or a descendant's starting context as attributed segments: system prompt, tool descriptions, inherited charters/notes, first-turn envelope. Each names its group (harness/orgtree/org), exact origin, size, truncation; harness text Orgtree can't see is marked. Index first; segment=<id> reads text. Flags duplicate lines.",
+        json!({
+            "node": { "type": "string", "description": "agent to inspect; default yourself" },
+            "view": { "type": "string", "enum": ["now", "last_sent"], "description": "now (default): as the next launch would start; last_sent: what the running session holds, compared" },
+            "part": { "type": "string", "enum": ["system_prompt", "tools", "envelope"], "description": "only this part" },
+            "segment": { "type": "string", "description": "one segment id from the index: returns its text" },
+            "chunk": { "type": "integer", "minimum": 0, "description": "with segment: zero-based 16000-character chunk" },
+            "text": { "type": "boolean", "description": "include each listed segment's text (limit up to 20)" },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "index page size, default 200" },
+            "cursor": { "type": "string", "description": "next_cursor from the previous page" },
         }),
         &[],
     )

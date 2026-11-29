@@ -32,6 +32,12 @@ impl Instructions {
         });
     }
 
+    /// Every listed file as (path, source), in key order. No text is held.
+    #[nolog]
+    pub fn files(&self) -> Vec<(String, String)> {
+        self.0.values().map(|f| (f.path.clone(), f.source.clone())).collect()
+    }
+
     /// A present path omitted from discovery can have become unreadable or
     /// stopped participating (for example a native override). Never call it
     /// removed merely because a read failed.

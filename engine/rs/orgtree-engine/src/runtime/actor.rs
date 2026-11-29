@@ -2311,6 +2311,9 @@ impl Actor {
             AgentMsg::NextTurn(reply) => {
                 let _ = reply.send(boxed(|| self.next_turn()).await);
             }
+            AgentMsg::Context { last_sent, reply } => {
+                let _ = reply.send(boxed(|| self.starting_context(last_sent)).await);
+            }
             AgentMsg::Stop(reply) => {
                 // engine shutdown: a running turn's mail stays claimed and
                 // inflight_at stays set, so the next start resumes it. A seat
@@ -3278,7 +3281,7 @@ impl Actor {
     /// standing notes). Reads the
     /// agent's own and its granted folders' AGENTS.md and legacy CLAUDE.md; no side effects.
     #[nolog] // snapshot and return value contain private instruction text
-    fn identity(&self, ctx: &Ctx, external: &[String], own_notes: &startup::Notes, folder_notes: &startup::Notes, bare: bool) -> (String, String) {
+    fn identity(&self, ctx: &Ctx, external: &[String], own_notes: &startup::Notes, folder_notes: &startup::Notes, bare: bool) -> (Vec<prompt::Segment>, Vec<prompt::Segment>) {
         let lane = skill_lane(ctx);
         let tools = &ctx.effective["tools"];
         let pm = ctx.effective["permission_mode"].as_str().unwrap_or("acceptEdits");
@@ -3287,7 +3290,7 @@ impl Actor {
         // a read-only seat without the OS sandbox is held by the approval policy instead
         let sandbox = if sb.approval == "untrusted" { "untrusted" } else { sb.mode };
         let skills = crate::rig::home_dir().map(|h| h.join(".claude").join("skills").to_string_lossy().to_string()).unwrap_or_default();
-        prompt::identity_parts(&prompt::Identity {
+        prompt::identity_segments(&prompt::Identity {
             name: &ctx.name,
             title: &ctx.title,
             org_name: &ctx.org_name,
@@ -3317,6 +3320,12 @@ impl Actor {
     /// Everything a launch needs, computed without side effects (the cache
     /// forecast compares these without starting anything).
     fn plan(&self, ctx: &Ctx) -> Plan {
+        self.plan_into(ctx, None)
+    }
+
+    /// `plan`, also writing the system prompt's attributed segments to `out`
+    /// in prompt order (orgtree_context_inspect): joined they are `identity`.
+    fn plan_into(&self, ctx: &Ctx, out: Option<&mut Vec<prompt::Segment>>) -> Plan {
 
         let tools = &ctx.effective["tools"];
         let on = |k: &str| tools.get(k).and_then(Value::as_bool).unwrap_or(true);
@@ -3344,8 +3353,9 @@ impl Actor {
             .filter(|d| !scope::is_shared(d))
             .filter_map(|d| d["path"].as_str()).map(PathBuf::from).collect();
         let (own_notes, folder_notes) = startup.standing_notes(&ctx.scratch, &folders);
-        let (rules, standing) = self.identity(ctx, &external, &own_notes, &folder_notes, false);
-        let (bare_rules, _) = self.identity(ctx, &external, &own_notes, &folder_notes, true);
+        let (rule_segs, standing_segs) = self.identity(ctx, &external, &own_notes, &folder_notes, false);
+        let (rules, standing) = (prompt::joined(&rule_segs), prompt::joined(&standing_segs));
+        let bare_rules = prompt::joined(&self.identity(ctx, &external, &own_notes, &folder_notes, true).0);
         let rules_len = rules.len();
         let base = rules + &standing;
         let mut instructions = startup.instructions.clone();
@@ -3375,6 +3385,22 @@ impl Actor {
             .map(|(file, label, text)| prompt::team_notes(&file.to_string_lossy(), label, text.as_deref())).collect();
         let notes = format!("{team_notes}{}", prompt::org_notes(&notes_file.to_string_lossy(), ctx.org_notes.as_deref()));
         let identity = format!("{base}{}{notes}", startup.global_notes);
+        if let Some(out) = out {
+            out.extend(rule_segs);
+            out.extend(standing_segs);
+            out.push(prompt::Segment::new(super::identity::ORGTREE, super::identity::K_MIRRORED, "personal global instructions shared across harnesses")
+                .with(startup.global_notes.clone()));
+            for (file, label, text) in &ctx.team_notes {
+                let kind = if label.starts_with("project ") { super::identity::K_PROJECT_NOTES } else { super::identity::K_TEAM_NOTES };
+                out.push(prompt::Segment::new(super::identity::ORG, kind, format!("{} ({label})", file.display()))
+                    .with(prompt::team_notes(&file.to_string_lossy(), label, text.as_deref()))
+                    .cut(text.as_deref().map(|t| t.trim().chars().count()).unwrap_or(0), super::identity::NOTES_MAX));
+            }
+            out.push(prompt::Segment::new(super::identity::ORG, super::identity::K_ORG_NOTES, notes_file.display().to_string())
+                .with(prompt::org_notes(&notes_file.to_string_lossy(), ctx.org_notes.as_deref()))
+                .cut(ctx.org_notes.as_deref().map(|t| t.trim().chars().count()).unwrap_or(0), super::identity::NOTES_MAX));
+            out.retain(|s| !s.text.is_empty());
+        }
         let mcp = json!({ "mcpServers": servers });
         let mut allowed: Vec<String> = servers.keys().map(|k| format!("mcp__{k}")).collect();
         if on("bash") {
@@ -9989,6 +10015,168 @@ impl Actor {
                AND extra->'next_turn_baseline'->>'provider'=provider", &[&self.id],
         ).await?;
         Ok(())
+    }
+
+    /// orgtree_context_inspect (USER 2026-11-29 18:55:26Z m1774e8cba50e): what
+    /// this seat starts with, segment by segment, each naming who supplies it.
+    /// The system prompt comes from the same launch plan a real launch uses,
+    /// so its segments join to that prompt (`exact`). `last_sent` adds what the
+    /// running session holds: stored digests only (no text is kept), and for
+    /// Claude the CLI's own session file. A read: no turn, process, mail claim
+    /// or configuration is touched.
+    #[nolog]
+    async fn starting_context(&self, last_sent: bool) -> Result<Value> {
+        use super::context_inspect::{self as ci, Item};
+        use super::identity as idn;
+        let ctx = self.load_ctx().await?;
+        let mut segs = Vec::new();
+        let plan = self.plan_into(&ctx, Some(&mut segs));
+        let exact = prompt::joined(&segs) == plan.identity;
+        let lane = skill_lane(&ctx);
+        let harness = ctx.harness.clone().unwrap_or_else(|| match lane {
+            prompt::Lane::Claude => "claude-code", prompt::Lane::Codex => "codex-cli", prompt::Lane::Antigravity => "antigravity",
+            prompt::Lane::Muse => "muse", prompt::Lane::OpenCode => "opencode",
+        }.to_string());
+        let claude = lane == prompt::Lane::Claude;
+        let mut items: Vec<Item> = Vec::new();
+
+        // ---- system prompt: the harness's own, the files it reads, then Orgtree's appended prompt
+        items.push(Item::hidden(ci::SYSTEM_PROMPT, ci::K_HARNESS_PROMPT, format!("{harness} built-in system prompt"),
+            if claude { "Claude Code writes its own system prompt ahead of the one Orgtree appends; Orgtree does not see it at launch. view=last_sent shows the copy the running session holds (its prompt_snapshot)." }
+            else { "the harness's own instructions; Orgtree does not see them" }));
+        if matches!(lane, prompt::Lane::Claude | prompt::Lane::Codex) {
+            items.push(Item::hidden(ci::SYSTEM_PROMPT, ci::K_HARNESS_ENV, format!("{harness} environment block"),
+                "the harness describes the working folder, platform, shell and date itself"));
+        }
+        let manifest = plan.print.instructions.as_ref().map(|m| m.files()).unwrap_or_default();
+        for (path, _) in manifest.iter().filter(|(_, s)| s == "native_startup") {
+            let memory = path.ends_with("MEMORY.md");
+            let mut seg = prompt::Segment::new(idn::HARNESS, if memory { ci::K_HARNESS_MEMORY } else { ci::K_HARNESS_FILES }, path.clone());
+            seg.delivered_by = idn::HARNESS;
+            let item = match std::fs::read_to_string(path) {
+                Ok(text) => Item::new(ci::SYSTEM_PROMPT, seg.with(text)).note(if memory {
+                    "the harness reads it itself at start (at most the first 200 lines / 25 KiB); shown as the file reads now"
+                } else { "the harness reads it itself at start; shown as the file reads now" }),
+                Err(_) => { let mut i = Item::new(ci::SYSTEM_PROMPT, seg); i.visible = false; i.note("listed at launch but unreadable now") }
+            };
+            items.push(item);
+        }
+        if claude {
+            items.push(Item::hidden(ci::SYSTEM_PROMPT, ci::K_HARNESS_HOOKS, "Claude Code hooks",
+                "Orgtree's own PostToolUse hook only delivers mid-turn mail; output of any other configured hook is not visible to Orgtree"));
+        }
+        items.extend(segs.into_iter().map(|s| Item::new(ci::SYSTEM_PROMPT, s)));
+        let skills = plan.skills.public();
+        let names: Vec<String> = skills["skills"].as_array().into_iter().flatten()
+            .map(|s| format!("{} ({})", s["name"].as_str().unwrap_or("?"),
+                s["sources"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default()))
+            .collect();
+        if !names.is_empty() {
+            let mut item = Item::new(ci::SYSTEM_PROMPT, prompt::Segment::new(idn::ORGTREE, ci::K_SKILLS,
+                format!("shared skills snapshot {}", plan.skills.digest)).with(names.join("\n")));
+            item.seg.delivered_by = idn::HARNESS;
+            item.visible = false;
+            items.push(item.note("the skill names and sources Orgtree supplies; the harness lists them (with each skill's description) in its own words"));
+        }
+        items.push(Item::hidden(ci::SYSTEM_PROMPT, ci::K_HARNESS_SKILLS, format!("{harness} natively discovered skills"),
+            "skills the harness finds in its own folders are listed by the harness; Orgtree does not see that listing"));
+
+        // ---- tools: Orgtree's cards as served, then the harness's own
+        for card in crate::tools::defs::scoped(&ctx.effective["tools"]) {
+            let name = card["name"].as_str().unwrap_or("?").to_string();
+            let text = serde_json::to_string_pretty(&card).unwrap_or_default();
+            items.push(Item::new(ci::TOOLS, prompt::Segment::new(idn::ORGTREE, ci::K_ORGTREE_TOOLS, name).with(text))
+                .note("the card as Orgtree serves it; the harness formats it for the model"));
+        }
+        items.push(Item::hidden(ci::TOOLS, ci::K_HARNESS_TOOLS, format!("{harness} native tools"), if claude {
+            format!("descriptions are the harness's own. Orgtree allows: {}; disallows: {}", plan.allowed.join(", "), plan.disallowed.join(", "))
+        } else { "the harness's own tools and descriptions; Orgtree does not see them".to_string() }));
+        for server in &plan.external {
+            items.push(Item::hidden(ci::TOOLS, ci::K_HARNESS_SKILLS, format!("MCP server {server}"),
+                "its tools and instructions come from the server itself; Orgtree does not see them"));
+        }
+
+        // ---- envelope, as the next turn would get it (nothing is claimed or recorded)
+        let (state, _, _, update) = self.turn_context(&ctx).await;
+        items.push(Item::new(ci::ENVELOPE, prompt::Segment::new(idn::ORGTREE, ci::K_ENVELOPE, "ORG STATE and PROVIDER USAGE").with(state))
+            .note("as the next turn would get it; within a session ORG STATE may be sent as a delta against the last full snapshot"));
+        if let Some((block, _)) = update {
+            items.push(Item::new(ci::ENVELOPE, prompt::Segment::new(idn::ORGTREE, ci::K_ENVELOPE, "SYSTEM PROMPT UPDATE (changed sections)").with(block)));
+        }
+        let pending: Vec<Value> = {
+            let client = self.engine.db.get().await?;
+            client.query("SELECT to_jsonb(m.*) FROM ot.mail m WHERE recipient_agent_id=$1 AND state='pending' ORDER BY id LIMIT 50",
+                &[&self.id]).await?.iter().map(|r| r.get(0)).collect()
+        };
+        let mails: Vec<Mail> = pending.iter().map(mail_of).collect();
+        let (notices, rest) = super::envelope::split_notices(&mails, None);
+        if !notices.is_empty() {
+            items.push(Item::new(ci::ENVELOPE, prompt::Segment::new(idn::ORGTREE, ci::K_ENVELOPE,
+                format!("ORG NOTICES ({} pending)", notices.len())).with(super::envelope::notices_block(&notices))));
+        }
+        if !rest.is_empty() {
+            let owned: Vec<Mail> = rest.iter().map(|m| (*m).clone()).collect();
+            let rels = self.rels_of(&owned).await;
+            items.push(Item::new(ci::ENVELOPE, prompt::Segment::new(idn::ORGTREE, ci::K_ENVELOPE,
+                format!("MAIL ({} pending, not claimed)", rest.len())).with(super::envelope::mail_block(&rest, &rels, true)))
+                .note("waiting mail as the next turn would show it (first 50); this read claims nothing. Mail bodies are their senders' text"));
+        }
+
+        let mut out = json!({
+            "harness": harness, "provider": ctx.provider, "model": ctx.model, "tier": ctx.tier,
+            "session_id": ctx.session_id, "generation": ctx.generation, "exact": exact,
+            "manifest": manifest.iter().map(|(p, s)| json!({"path": p, "source": s})).collect::<Vec<_>>(),
+        });
+        if last_sent {
+            let (baseline, prior): (Value, Option<Value>) = {
+                let client = self.engine.db.get().await?;
+                let row = client.query_one("SELECT coalesce(extra->'next_turn_baseline','null'::jsonb), extra->'envelope'->'prompt_sections'
+                    FROM ot.agents WHERE id=$1", &[&self.id]).await?;
+                (row.get(0), row.get::<_, Option<Value>>(1).filter(|v| !v.is_null()))
+            };
+            let saved = Fingerprint::from_json(&baseline["print"]);
+            let files = plan.print.instructions.as_ref()
+                .map(|m| m.compare(saved.as_ref().and_then(|p| p.instructions.as_ref()))).unwrap_or_default();
+            let changed = saved.as_ref().or(self.sent_print.as_ref()).map(|p| plan.print.changed(p));
+            let sections = super::prompt_sections::statuses(&plan.sections, prior.as_ref(), ctx.session_id.as_deref());
+            let mut sent: Vec<Item> = Vec::new();
+            let mut snapshot = Value::Null;
+            if let (true, Some(sid), startup::Inputs::Claude { cwd, config, .. }) = (claude, ctx.session_id.clone(), self.native_startup_inputs(&ctx)) {
+                let path = config.join("projects").join(claude::project_dir(&cwd)).join(format!("{sid}.jsonl"));
+                let at = path.clone();
+                match tokio::task::spawn_blocking(move || ci::read_claude_session(&at, ci::SESSION_READ_MAX)).await? {
+                    Ok(read) => {
+                        if let Some(blocks) = &read.system_prompt { sent.extend(ci::snapshot_items(blocks, &plan.identity)); }
+                        if let Some(env) = &read.last_envelope {
+                            sent.push(Item::new(ci::ENVELOPE, prompt::Segment::new(idn::ORGTREE, ci::K_ENVELOPE,
+                                "the last turn envelope the session was sent").with(env.clone())).status("as_sent"));
+                        }
+                        snapshot = json!({"path": path, "found": read.system_prompt.is_some(), "snapshots": read.snapshots,
+                            "read_bytes": read.read_bytes, "complete": read.complete});
+                    }
+                    Err(e) => snapshot = json!({"path": path, "found": false, "error": e.kind().to_string()}),
+                }
+            }
+            out["last_sent"] = json!({
+                "baseline_recorded": saved.is_some(),
+                "changed_parts": changed,
+                "files": files,
+                "sections": sections,
+                "claude_session": snapshot,
+                "retained_text": if claude { "the Claude session file's prompt_snapshot and its last envelope; Orgtree itself keeps digests only" }
+                    else { "none: Orgtree keeps digests only, and this harness keeps no prompt copy Orgtree reads" },
+            });
+            items = sent;
+        }
+        let ids = ci::ids(&items);
+        out["totals"] = ci::totals(&items);
+        out["duplicates"] = json!(ci::duplicates(&items, &ids));
+        out["items"] = json!(items.iter().zip(&ids).map(|(i, id)| {
+            let mut v = i.meta(id);
+            v["text"] = json!(i.seg.text);
+            v
+        }).collect::<Vec<_>>());
+        Ok(out)
     }
 
     /// One point-in-time read of this actor's current prefix and policy. No

@@ -13,6 +13,7 @@ mod org_inbox;
 pub(crate) use project_inbox::VISIBLE_SQL as PROJECT_MAIL_VISIBLE_SQL;
 pub(crate) use mailtools::typing_peers;
 mod orgview;
+mod context_inspect;
 mod session;
 pub(crate) mod treetools;
 pub(crate) mod usage;
@@ -273,6 +274,7 @@ async fn dispatch(engine: &Arc<Engine>, caller: &Caller, name: &str, args: &Valu
         "orgtree_inbox" => boxed(|| mailtools::inbox(engine, caller, args)).await,
         "orgtree_chart" => boxed(|| orgview::chart(engine, caller, args)).await,
         "orgtree_state_inspect" => boxed(|| orgview::state_inspect(engine, caller, args)).await,
+        "orgtree_context_inspect" => boxed(|| context_inspect::run(engine, caller, args)).await,
         "orgtree_usage" => boxed(|| usage::usage(engine, caller, args)).await,
         "orgtree_list_tiers" => boxed(|| orgview::list_tiers(engine, args)).await,
         "orgtree_list_orgs" => boxed(|| orgview::list_orgs(engine, caller)).await,

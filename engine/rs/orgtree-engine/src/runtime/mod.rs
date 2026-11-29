@@ -14,6 +14,7 @@ pub mod claude_thinking;
 pub mod codex;
 pub mod codex_thinking;
 pub mod context_reset;
+pub mod context_inspect;
 pub mod elicitation;
 pub mod native_questions;
 pub mod convo;
@@ -148,6 +149,9 @@ pub enum AgentMsg {
     Live(oneshot::Sender<actor::LiveView>),
     /// Self-only read; never schedules a turn or applies pending configuration.
     NextTurn(oneshot::Sender<anyhow::Result<Value>>),
+    /// orgtree_context_inspect: the attributed starting context of the next
+    /// launch. A read: never schedules a turn or applies pending configuration.
+    Context { last_sent: bool, reply: oneshot::Sender<anyhow::Result<Value>> },
     /// retire/delete/shutdown: end everything and stop
     Stop(oneshot::Sender<()>),
     /// the machine-wide idle-process cap wants this agent's parked CLI closed
@@ -203,6 +207,7 @@ impl std::fmt::Debug for AgentMsg {
             Self::ProcExited { .. } => "ProcExited",
             Self::Live(..) => "Live",
             Self::NextTurn(..) => "NextTurn",
+            Self::Context { .. } => "Context",
             Self::Stop(..) => "Stop",
             Self::CloseIdle => "CloseIdle",
             Self::ToolCard(..) => "ToolCard",

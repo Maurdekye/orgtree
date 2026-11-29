@@ -1,0 +1,326 @@
+//! orgtree_context_inspect: an agent's starting context, piece by piece,
+//! with who supplies each piece (USER 2026-11-29 18:55:26Z m1774e8cba50e;
+//! taxonomy 18:59Z; the five design answers 19:01Z: self + descendants,
+//! last_sent with no new storage, harness text marked when not visible,
+//! duplicates flagged, desktop later). docs/rust-engine/context-inspect.md.
+//!
+//! The pure parts live here: the segment record the tool pages through, the
+//! bounded read of a Claude session file (its `prompt_snapshot` and the last
+//! envelope it was sent), and the duplicate finder. The actor assembles the
+//! segments from the same launch plan a real launch uses
+//! (`Actor::starting_context`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::BufRead;
+use std::path::Path;
+
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use super::identity::{Segment, HARNESS, ORG, ORGTREE};
+
+/// The parts of a starting context, in the order a model meets them.
+pub const SYSTEM_PROMPT: &str = "system_prompt";
+pub const TOOLS: &str = "tools";
+pub const ENVELOPE: &str = "envelope";
+pub const PARTS: [&str; 3] = [SYSTEM_PROMPT, TOOLS, ENVELOPE];
+
+/// subcategories outside the appended prompt (taxonomy 2026-11-29 18:59Z)
+pub const K_HARNESS_PROMPT: &str = "system prompt";
+pub const K_HARNESS_TOOLS: &str = "tool descriptions";
+pub const K_HARNESS_FILES: &str = "AGENTS.md/CLAUDE.md/GEMINI.md files the harness pulls directly";
+pub const K_HARNESS_MEMORY: &str = "harness memory (MEMORY.md)";
+pub const K_HARNESS_ENV: &str = "environment block";
+pub const K_HARNESS_SKILLS: &str = "harness-discovered skills and MCP server instructions";
+pub const K_HARNESS_HOOKS: &str = "hook-injected context";
+pub const K_ORGTREE_TOOLS: &str = "tool descriptions";
+pub const K_SKILLS: &str = "skills/glossary listing";
+pub const K_ENVELOPE: &str = "first-turn envelope";
+
+/// A Claude session file is read at most this far (a long session's file runs
+/// to many MiB; what was not read is reported, never guessed).
+pub const SESSION_READ_MAX: u64 = 64 * 1024 * 1024;
+/// One `segment` read returns at most this many characters per chunk.
+pub const CHUNK_CHARS: usize = 16_000;
+/// Lines shorter than this are too common to call a duplicate.
+const DUP_MIN_CHARS: usize = 48;
+const DUP_MAX: usize = 50;
+
+/// One entry of the inspection: a prompt segment and where it sits.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    pub part: &'static str,
+    pub seg: Segment,
+    /// false when the text is the harness's own and Orgtree cannot see it:
+    /// `text` is then empty and `note` says what is missing
+    pub visible: bool,
+    pub note: Option<String>,
+    /// view=last_sent: same / changed / unknown / not_retained
+    pub status: Option<&'static str>,
+}
+
+impl Item {
+    pub fn new(part: &'static str, seg: Segment) -> Self { Item { part, seg, visible: true, note: None, status: None } }
+    pub fn hidden(part: &'static str, kind: &'static str, origin: impl Into<String>, note: impl Into<String>) -> Self {
+        let mut seg = Segment::new(HARNESS, kind, origin);
+        seg.delivered_by = HARNESS;
+        Item { part, seg, visible: false, note: Some(note.into()), status: None }
+    }
+    pub fn note(mut self, note: impl Into<String>) -> Self { self.note = Some(note.into()); self }
+    pub fn status(mut self, status: &'static str) -> Self { self.status = Some(status); self }
+
+    /// The index row: everything but the text.
+    #[nolog]
+    pub fn meta(&self, id: &str) -> Value {
+        let chars = self.seg.text.chars().count();
+        let mut v = json!({
+            "id": id, "part": self.part, "group": self.seg.group, "kind": self.seg.kind, "origin": self.seg.origin,
+            "delivered_by": self.seg.delivered_by, "visible": self.visible, "chars": chars,
+            "approx_tokens": approx_tokens(chars), "truncated": self.seg.truncated, "digest": digest(&self.seg.text),
+        });
+        if let Some(n) = self.seg.source_chars { v["source_chars"] = json!(n); }
+        if let Some(n) = &self.note { v["note"] = json!(n); }
+        if let Some(s) = self.status { v["status"] = json!(s); }
+        v
+    }
+}
+
+/// A byte-free size estimate: about four characters per token. Not a
+/// provider count; the response says so.
+#[nolog]
+pub fn approx_tokens(chars: usize) -> usize { chars.div_ceil(4) }
+
+#[nolog]
+pub fn digest(text: &str) -> String { hex::encode(&Sha256::digest(text.as_bytes())[..6]) }
+
+/// Ids are the part's prefix and the item's place in that part.
+#[nolog]
+pub fn ids(items: &[Item]) -> Vec<String> {
+    let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+    items.iter().map(|i| {
+        let n = seen.entry(i.part).or_insert(0);
+        *n += 1;
+        let prefix = match i.part { SYSTEM_PROMPT => "sp", TOOLS => "tool", _ => "env" };
+        format!("{prefix}.{}", *n)
+    }).collect()
+}
+
+/// Totals per part and per group, in characters and estimated tokens.
+#[nolog]
+pub fn totals(items: &[Item]) -> Value {
+    let mut by_part: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    let mut by_group: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for i in items {
+        let c = i.seg.text.chars().count();
+        for (map, key) in [(&mut by_part, i.part), (&mut by_group, i.seg.group)] {
+            let e = map.entry(key).or_insert((0, 0));
+            e.0 += 1;
+            e.1 += c;
+        }
+    }
+    let shape = |m: BTreeMap<&str, (usize, usize)>| -> Value {
+        m.into_iter().map(|(k, (n, c))| (k.to_string(), json!({"segments": n, "chars": c, "approx_tokens": approx_tokens(c)}))).collect()
+    };
+    json!({"by_part": shape(by_part), "by_group": shape(by_group),
+           "hidden_segments": items.iter().filter(|i| !i.visible).count()})
+}
+
+/// Lines (and sentences of long lines) that appear in more than one segment
+/// of DIFFERENT origins: the duplicated instructions the user wants found.
+/// Whitespace and case are ignored; short lines are not counted.
+#[nolog]
+pub fn duplicates(items: &[Item], ids: &[String]) -> Vec<Value> {
+    let mut found: BTreeMap<String, (String, BTreeSet<usize>)> = BTreeMap::new();
+    for (n, item) in items.iter().enumerate() {
+        if !item.visible { continue; }
+        for piece in item.seg.text.lines().flat_map(|l| l.split(". ")) {
+            let norm = piece.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+            let norm = norm.trim_matches(|c: char| c == '.' || c == '-' || c == '*').trim().to_string();
+            if norm.chars().count() < DUP_MIN_CHARS { continue; }
+            let e = found.entry(norm).or_insert_with(|| (piece.trim().to_string(), BTreeSet::new()));
+            e.1.insert(n);
+        }
+    }
+    let mut out: Vec<Value> = found.into_values()
+        .filter(|(_, at)| at.iter().map(|n| &items[*n].seg.origin).collect::<BTreeSet<_>>().len() > 1)
+        .map(|(text, at)| {
+            let shown: String = text.chars().take(200).collect();
+            json!({"text": shown, "segments": at.iter().map(|n| ids[*n].clone()).collect::<Vec<_>>(),
+                   "origins": at.iter().map(|n| items[*n].seg.origin.clone()).collect::<Vec<_>>()})
+        }).collect();
+    out.sort_by_key(|v| std::cmp::Reverse(v["segments"].as_array().map_or(0, Vec::len)));
+    out.truncate(DUP_MAX);
+    out
+}
+
+/// What a Claude session file says about what the session was sent.
+#[derive(Debug, Default, PartialEq)]
+pub struct SessionRead {
+    /// the first `prompt_snapshot`'s systemPrompt blocks
+    pub system_prompt: Option<Vec<String>>,
+    /// the text of the last user message that carried a turn envelope
+    pub last_envelope: Option<String>,
+    pub snapshots: usize,
+    pub read_bytes: u64,
+    pub complete: bool,
+}
+
+/// Read a Claude Code session file (`<config>/projects/<cwd>/<session>.jsonl`)
+/// line by line, at most `max` bytes. Nothing is written.
+#[nolog]
+pub fn read_claude_session(path: &Path, max: u64) -> std::io::Result<SessionRead> {
+    let file = std::fs::File::open(path)?;
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut reader = std::io::BufReader::new(file);
+    let mut out = SessionRead::default();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let n = reader.read_line(&mut line)?;
+        if n == 0 { break; }
+        out.read_bytes += n as u64;
+        if line.contains("\"prompt_snapshot\"") {
+            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                if v["attachment"]["type"] == "prompt_snapshot" {
+                    out.snapshots += 1;
+                    if out.system_prompt.is_none() {
+                        out.system_prompt = v["attachment"]["systemPrompt"].as_array()
+                            .map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect());
+                    }
+                }
+            }
+        } else if line.contains("[ORG STATE") && line.contains("\"type\":\"user\"") {
+            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                if let Some(t) = user_text(&v["message"]["content"]).filter(|t| t.contains("[ORG STATE")) {
+                    out.last_envelope = Some(t);
+                }
+            }
+        }
+        if out.read_bytes >= max { break; }
+    }
+    out.complete = out.read_bytes >= len;
+    Ok(out)
+}
+
+#[nolog]
+fn user_text(content: &Value) -> Option<String> {
+    match content {
+        Value::String(s) => Some(s.clone()),
+        Value::Array(a) => {
+            let t: Vec<&str> = a.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect();
+            (!t.is_empty()).then(|| t.join("\n"))
+        }
+        _ => None,
+    }
+}
+
+/// The snapshot's blocks attributed: the last block is the prompt Orgtree
+/// appended (compared with the one it would append now); the others are the
+/// harness's own.
+#[nolog]
+pub fn snapshot_items(blocks: &[String], appended_now: &str) -> Vec<Item> {
+    let last = blocks.len().saturating_sub(1);
+    blocks.iter().enumerate().map(|(n, b)| {
+        if n == last && !blocks.is_empty() {
+            let same = b.trim() == appended_now.trim();
+            let mut seg = Segment::new(ORGTREE, super::identity::K_RULES, "appended system prompt as the session holds it").with(b.clone());
+            seg.delivered_by = ORGTREE;
+            Item::new(SYSTEM_PROMPT, seg).status(if same { "same" } else { "changed" })
+                .note(if same { "identical to the prompt the next launch would append; its attributed segments are in view=now" }
+                      else { "differs from the prompt the next launch would append; view=now shows the current attributed text" })
+        } else if b == "__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__" {
+            let mut seg = Segment::new(HARNESS, K_HARNESS_PROMPT, "harness cache boundary marker").with(b.clone());
+            seg.delivered_by = HARNESS;
+            Item::new(SYSTEM_PROMPT, seg)
+        } else {
+            let kind = if b.starts_with("# Environment") { K_HARNESS_ENV }
+                else if b.starts_with("# Memory") { K_HARNESS_MEMORY }
+                else { K_HARNESS_PROMPT };
+            let mut seg = Segment::new(HARNESS, kind, format!("Claude Code system prompt block {}", n + 1)).with(b.clone());
+            seg.delivered_by = HARNESS;
+            Item::new(SYSTEM_PROMPT, seg).status("same")
+        }
+    }).collect()
+}
+
+/// The org-text groups a caller may meet, for the response's legend.
+#[nolog]
+pub fn legend() -> Value {
+    json!({
+        HARNESS: "the CLI's own text: its system prompt, tool descriptions, files it reads itself (AGENTS.md/CLAUDE.md/GEMINI.md, MEMORY.md), environment block, skills and MCP instructions it discovers, hook output",
+        ORGTREE: "text Orgtree writes: system rules, Orgtree tool descriptions, app-wide instructions, the turn envelope, the skills listing, scope facts and the wrappers of mirrored notes",
+        ORG: "the organization's own text: charters, team and standing charters, org.md and the AGENTS.md/CLAUDE.md files of scratch, team, project, shared and granted folders",
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seg(group: &'static str, origin: &str, text: &str) -> Segment {
+        Segment::new(group, "k", origin).with(text)
+    }
+
+    #[test]
+    fn ids_number_each_part_and_meta_carries_no_text() {
+        let items = vec![
+            Item::new(SYSTEM_PROMPT, seg(ORGTREE, "rules.a", "abcd")),
+            Item::new(TOOLS, seg(ORGTREE, "orgtree_chart", "{}")),
+            Item::new(SYSTEM_PROMPT, seg(ORG, "charter of w", "Your charter: x\n")),
+            Item::hidden(TOOLS, K_HARNESS_TOOLS, "Claude Code native tools", "not visible to Orgtree"),
+        ];
+        assert_eq!(ids(&items), ["sp.1", "tool.1", "sp.2", "tool.2"]);
+        let m = items[0].meta("sp.1");
+        assert_eq!((m["chars"].as_u64(), m["approx_tokens"].as_u64()), (Some(4), Some(1)));
+        assert!(m.get("text").is_none());
+        let h = items[3].meta("tool.2");
+        assert_eq!((h["visible"].as_bool(), h["group"].as_str(), h["delivered_by"].as_str()), (Some(false), Some(HARNESS), Some(HARNESS)));
+        let t = totals(&items);
+        assert_eq!(t["by_part"][SYSTEM_PROMPT]["segments"], 2);
+        assert_eq!(t["by_group"][ORG]["chars"], 16);
+        assert_eq!(t["hidden_segments"], 1);
+    }
+
+    #[test]
+    fn duplicates_are_lines_repeated_across_different_origins() {
+        let rule = "Never end a turn with background work still running, the idle watchdog kills it.";
+        let items = vec![
+            Item::new(SYSTEM_PROMPT, seg(ORGTREE, "rules.background", &format!("{rule}\nshort line"))),
+            Item::new(SYSTEM_PROMPT, seg(ORG, "E:/team/AGENTS.md", &format!("- {}\n", rule.to_uppercase()))),
+            Item::new(SYSTEM_PROMPT, seg(ORG, "E:/team/AGENTS.md", "short line")),
+            Item::new(SYSTEM_PROMPT, seg(ORG, "same origin twice", &format!("{0}\n{0}", "a line long enough to count as a duplicate if it were elsewhere"))),
+        ];
+        let d = duplicates(&items, &ids(&items));
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0]["segments"], json!(["sp.1", "sp.2"]));
+        assert_eq!(d[0]["origins"], json!(["rules.background", "E:/team/AGENTS.md"]));
+    }
+
+    #[test]
+    fn a_claude_session_file_gives_its_first_snapshot_and_last_envelope() {
+        let dir = std::env::temp_dir().join(format!("ctx-inspect-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("s.jsonl");
+        let lines = [
+            json!({"type":"attachment","attachment":{"type":"prompt_snapshot","systemPrompt":["base","__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__","# Environment\nx","APPENDED"]}}),
+            json!({"type":"user","message":{"role":"user","content":"[ORG STATE #1]\nfirst"}}),
+            json!({"type":"assistant","message":{"content":[{"type":"text","text":"[ORG STATE quoted by the model"}]}}),
+            json!({"type":"attachment","attachment":{"type":"prompt_snapshot","systemPrompt":["later"]}}),
+            json!({"type":"user","message":{"role":"user","content":[{"type":"text","text":"[ORG STATE #2]\nsecond"}]}}),
+        ];
+        std::fs::write(&file, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        let r = read_claude_session(&file, SESSION_READ_MAX).unwrap();
+        assert_eq!(r.system_prompt.as_deref(), Some(&["base".to_string(), "__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__".into(), "# Environment\nx".into(), "APPENDED".into()][..]));
+        assert_eq!(r.snapshots, 2);
+        assert_eq!(r.last_envelope.as_deref(), Some("[ORG STATE #2]\nsecond"));
+        assert!(r.complete);
+        let cut = read_claude_session(&file, 10).unwrap();
+        assert!(!cut.complete && cut.last_envelope.is_none());
+        let items = snapshot_items(r.system_prompt.as_ref().unwrap(), "APPENDED\n");
+        assert_eq!(items.iter().map(|i| (i.seg.group, i.seg.kind)).collect::<Vec<_>>(),
+            [(HARNESS, K_HARNESS_PROMPT), (HARNESS, K_HARNESS_PROMPT), (HARNESS, K_HARNESS_ENV), (ORGTREE, super::super::identity::K_RULES)]);
+        assert_eq!(items[3].status, Some("same"));
+        assert_eq!(snapshot_items(&["a".into(), "OLD".into()], "NEW")[1].status, Some("changed"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

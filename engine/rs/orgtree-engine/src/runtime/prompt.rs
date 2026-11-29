@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use crate::runtime::envelope;
 
-pub use super::identity::{builtin_skills_lane, identity_parts, org_notes, team_notes, Identity, Lane};
+pub use super::identity::{builtin_skills_lane, identity_parts, identity_segments, joined, org_notes, team_notes, Identity, Lane, Segment};
 #[cfg(test)]
 use super::identity::identity;
 
