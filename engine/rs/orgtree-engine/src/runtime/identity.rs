@@ -97,8 +97,77 @@ const GATED_DIRS: &[&str] = &[".cargo", ".claude", ".devcontainer", ".git", ".hu
 const FOLDER_NOTES_MAX: usize = 6000;
 /// characters per own standing-note file mirrored on any lane
 const OWN_NOTES_MAX: usize = 12_000;
+/// the cap of a mirrored notes file (own, team and org notes)
+pub const NOTES_MAX: usize = OWN_NOTES_MAX;
 /// repositories the Codex `.git` sentence names before it counts the rest
 const CODEX_GIT_NAMED_MAX: usize = 3;
+
+/// One attributed piece of the assembled prompt (orgtree_context_inspect;
+/// USER 2026-11-29 18:55:26Z m1774e8cba50e, taxonomy 18:59Z). `group` is who
+/// supplies the text: `harness`, `orgtree` or `org`; `kind` its subcategory;
+/// `origin` the exact source (a rule key, a node's charter, a file path).
+/// `delivered_by` says who puts it in front of the model. Concatenating a
+/// prompt's segments gives that prompt byte for byte.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Segment {
+    pub group: &'static str,
+    pub kind: &'static str,
+    pub origin: String,
+    pub delivered_by: &'static str,
+    /// the source was cut to fit; `source_chars` is its full length
+    pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_chars: Option<usize>,
+    pub text: String,
+}
+
+pub const ORGTREE: &str = "orgtree";
+pub const ORG: &str = "org";
+pub const HARNESS: &str = "harness";
+/// subcategories (the user's taxonomy, 2026-11-29 18:59Z, with the coordinator's additions)
+pub const K_RULES: &str = "system prompt (rules)";
+pub const K_APP: &str = "app-wide custom instructions";
+pub const K_SCOPE: &str = "scope facts";
+pub const K_MIRRORED: &str = "mirrored notes";
+pub const K_CHARTER: &str = "instructions (own charter)";
+pub const K_TEAM: &str = "team instructions (standing charters)";
+pub const K_ORG_MD: &str = "org-wide instructions (org.md)";
+pub const K_OWN_NOTES: &str = "AGENTS.md (own scratch)";
+pub const K_FOLDER_NOTES: &str = "AGENTS.md (granted working folder)";
+pub const K_TEAM_NOTES: &str = "AGENTS.md (team scratch above)";
+pub const K_PROJECT_NOTES: &str = "AGENTS.md (project workspace above)";
+pub const K_ORG_NOTES: &str = "AGENTS.md (shared org scratch)";
+
+impl Segment {
+    pub fn new(group: &'static str, kind: &'static str, origin: impl Into<String>) -> Self {
+        Segment { group, kind, origin: origin.into(), delivered_by: ORGTREE, truncated: false, source_chars: None, text: String::new() }
+    }
+    pub fn with(mut self, text: impl Into<String>) -> Self { self.text = text.into(); self }
+    pub fn cut(mut self, full: usize, cap: usize) -> Self {
+        if full > cap { self.truncated = true; self.source_chars = Some(full); }
+        self
+    }
+}
+
+/// The prompt as it is written: text goes to the open segment, `begin` opens
+/// the next. Only the push methods `String` offers are used, so the builder
+/// below reads the same as before it was attributed.
+struct Parts(Vec<Segment>);
+
+impl Parts {
+    fn begin(&mut self, group: &'static str, kind: &'static str, origin: impl Into<String>) {
+        self.0.push(Segment::new(group, kind, origin));
+    }
+    fn rule(&mut self, key: &str) { self.begin(ORGTREE, K_RULES, format!("rules.{key}")); }
+    fn push_str(&mut self, t: &str) { self.0.last_mut().expect("an open segment").text.push_str(t); }
+    fn push(&mut self, c: char) { self.0.last_mut().expect("an open segment").text.push(c); }
+    fn add(&mut self, seg: Segment) { self.0.push(seg); }
+    fn done(self) -> Vec<Segment> { self.0.into_iter().filter(|s| !s.text.is_empty()).collect() }
+}
+
+/// The text of a list of segments.
+#[nolog]
+pub fn joined(segments: &[Segment]) -> String { segments.iter().map(|s| s.text.as_str()).collect() }
 
 /// The appended system prompt. Only facts about this agent belong here.
 #[logged]
@@ -117,6 +186,19 @@ pub fn identity_parts(i: &Identity) -> (String, String) {
 
 #[nolog]
 fn identity_parts_for_os(i: &Identity, windows: bool) -> (String, String) {
+    let (rules, notes) = identity_segments_for_os(i, windows);
+    (joined(&rules), joined(&notes))
+}
+
+/// `identity_parts` attributed: (rule segments, standing-note segments). The
+/// two lists' texts ARE the two parts (orgtree_context_inspect).
+#[nolog]
+pub fn identity_segments(i: &Identity) -> (Vec<Segment>, Vec<Segment>) {
+    identity_segments_for_os(i, cfg!(windows))
+}
+
+#[nolog]
+fn identity_segments_for_os(i: &Identity, windows: bool) -> (Vec<Segment>, Vec<Segment>) {
     let top = i.superior.is_none();
     let trim = i.builtin_skills;
     let pm = i.scope["permission_mode"].as_str().unwrap_or("acceptEdits");
@@ -125,27 +207,32 @@ fn identity_parts_for_os(i: &Identity, windows: bool) -> (String, String) {
     let native = tools["orgtree_disabled"] == true;
     let on = |k: &str| tools.get(k).and_then(Value::as_bool).unwrap_or(true);
     let group = |g: &str| crate::domain::tool_groups::enabled(tools, g);
-    let mut s = String::new();
+    let mut s = Parts(Vec::new());
+    s.rule("feedback");
 
     if i.suggest_agent_feedback {
         s.push_str("ORGTREE FEEDBACK: user setting Runtime > \"Suggest agents to give feedback to Orgtree\" can be turned off. With usable GitHub (gh auth status or equivalent), consider reporting bugs you/user find under that account: github.com/Maurdekye/orgtree. Read orgtree-feedback (orgtree-working > workspace); redact the full draft, show the user and wait for explicit OK before posting.\n\n");
     }
 
     // ---- who, and whom it answers to ----
+    s.begin(ORGTREE, K_SCOPE, "scope.identity");
     s.push_str(&format!("You are \"{}\", an agent in the organization \"{}\" (orgtree). ", i.name, i.org_name));
     if !i.title.is_empty() && i.title != i.name {
         s.push_str(&format!("Your title: {}. ", i.title));
     }
     s.push_str(&format!("Your superior: {}. ", i.superior.unwrap_or("the user")));
+    s.rule("live_state");
     s.push_str(if trim { TRIM_LIVE_STATE } else {
         "Your reports, peers, org chart, credit balance and any open question are LIVE STATE: they arrive every turn \
          in the [ORG STATE …[END ORG STATE] block at the top of your turn, not here, because they change as the org \
          changes around you. Read that block for them — it is current and this is not.\n"
     });
     if let Some(c) = i.charter.filter(|c| !c.trim().is_empty()) {
+        s.begin(ORG, K_CHARTER, format!("charter of {}", i.name));
         s.push_str(&format!("Your charter: {}\n", c.trim()));
     }
     if let Some(t) = i.team_charter.filter(|c| !c.trim().is_empty()) {
+        s.begin(ORG, K_TEAM, format!("team charter of {} (for its own team)", i.name));
         let label = if group("team") {
             "The standing charter YOU give your team (yours to edit — orgtree_retool on your own id, team_charter)"
         } else { "The standing charter YOU give your team" };
@@ -153,20 +240,28 @@ fn identity_parts_for_os(i: &Identity, windows: bool) -> (String, String) {
     }
     for (who, tc) in i.cascade {
         if !tc.trim().is_empty() {
+            s.begin(ORG, K_TEAM, format!("standing charter from {who}"));
             s.push_str(&format!("Standing charter from {who}: {}\n", tc.trim()));
         }
     }
-    s.push_str(&app_charter(i.app_md));
-    s.push_str(&org_charter(i.org_md));
+    let cut = |m: Option<&str>| m.map(|m| m.trim().chars().count()).unwrap_or(0);
+    s.add(Segment::new(ORGTREE, K_APP, "app-wide instructions (App settings > Runtime)")
+        .with(app_charter(i.app_md)).cut(cut(i.app_md), crate::app_instructions::PROMPT_MAX));
+    s.add(Segment::new(ORG, K_ORG_MD, "org.md")
+        .with(org_charter(i.org_md)).cut(cut(i.org_md), crate::http::settings::ORGMD_PROMPT_MAX));
+    s.rule("pointers");
     if trim { s.push_str(TRIM_SKILLS_POINTER); }
     s.push_str(CONCURRENCY_PRIMITIVES_POINTER);
     // Also applies to replayed mail and recipients whose messaging tools or
     // extern audience have since changed. Delegation lives in the trusted
     // configuration above: the instructions for all orgs, or this org's notes.
+    s.rule("external_authority");
     s.push_str(EXTERNAL_AUTHORITY);
     s.push('\n');
+    s.rule("cache");
     s.push_str(if trim { TRIM_CACHE } else { CACHE_CONTINUITY });
     s.push_str("\n\n");
+    s.rule("accounts");
     if group("team") {
         if trim { s.push_str(TRIM_ACCOUNTS); }
         else if group("docket") { s.push_str(ACCOUNT_LANES); }
@@ -189,6 +284,7 @@ fn identity_parts_for_os(i: &Identity, windows: bool) -> (String, String) {
         .filter(|d| !crate::domain::scope::is_shared(d))
         .filter_map(|d| d["path"].as_str().map(|p| (p.to_string(), d["mode"].as_str() == Some("ro"))))
         .collect();
+    s.begin(ORGTREE, K_SCOPE, "scope.folders");
     s.push_str("Folders you may work in: ");
     if dirs.is_empty() {
         s.push_str("only your own scratch folder");
@@ -200,6 +296,7 @@ fn identity_parts_for_os(i: &Identity, windows: bool) -> (String, String) {
         s.push_str(&format!(". Read-only: {}", ro.join(", ")));
     }
     s.push_str(". ");
+    s.rule("skills_and_gate");
     if i.lane == Lane::OpenCode {
         s.push_str("File tools are checked at approval points against folder scope, not an OS sandbox. Shell follows the Bash capability. Code Mode execute is denied in default/acceptEdits; bypassPermissions approves it including nested tools and fetch. No Claude/Codex sensitive-path gate is claimed. Skills are not auto-loaded by this adapter. ");
     } else if i.lane == Lane::Muse {
@@ -237,6 +334,7 @@ fn identity_parts_for_os(i: &Identity, windows: bool) -> (String, String) {
     });
 
     // ---- tools ----
+    s.begin(ORGTREE, K_SCOPE, "scope.tools");
     let off: Vec<&str> = [("bash", "the terminal"), ("web", "web access"), ("edit", "file editing"), ("subagents", "subagents")]
         .iter()
         .filter(|(k, _)| !on(k))
@@ -297,6 +395,7 @@ fn identity_parts_for_os(i: &Identity, windows: bool) -> (String, String) {
     }
 
     // ---- the organization's rules ----
+    s.rule("tools");
     if !top {
         s.push_str(
             "Cross-session mail systems (the machine's mail hub, hubtool, or any successor) are OFF-LIMITS to you: \
@@ -339,8 +438,10 @@ fn identity_parts_for_os(i: &Identity, windows: bool) -> (String, String) {
         s.push_str(". ");
     }
     s.push_str("\n\n");
+    s.rule("mentions");
     s.push_str(MENTIONS);
     s.push_str("\n\n");
+    s.rule("reports");
     if trim {
         if group("inspection") { s.push_str(TRIM_READ_REPORTS); }
         if group("team") {
@@ -357,12 +458,16 @@ fn identity_parts_for_os(i: &Identity, windows: bool) -> (String, String) {
             s.push_str(TEAM_SHAPE);
         }
     }
+    s.rule("background");
     s.push_str(BACKGROUND);
+    s.rule("native_tools");
     if native { s.push_str("Native tools Disabled by Orgtree are enabled for this agent when its harness offers them. Native questions and plan approval use the normal user-audience route, otherwise the superior gets mail and the native call returns without approval. Other tool, folder and audience permissions still apply. "); }
+    s.rule("org_inbox");
     if (top || i.extern_holder || i.extern_weak) && group("messaging") {
         s.push_str(if trim { TRIM_ORG_INBOX } else { ORG_INBOX });
         if i.extern_weak && !i.extern_holder { s.push_str(WEAK_LINK); }
     }
+    s.rule("questions");
     if trim {
         if !native && (group("user") || group("messaging")) { s.push_str("You run headless: AskUserQuestion and plan mode do not exist. "); }
         if group("user") { s.push_str(TRIM_ASK_USER); }
@@ -379,7 +484,9 @@ fn identity_parts_for_os(i: &Identity, windows: bool) -> (String, String) {
     } else if group("messaging") {
         s.push_str("To ask another agent, send orgtree_message kind=question and end your turn; their reply arrives as mail. ");
     }
+    s.rule("mail_replies");
     if group("messaging") { s.push_str(MAIL_REPLIES); }
+    s.rule("docket");
     if group("docket") {
         if trim {
             s.push_str(TRIM_DOCKET);
@@ -387,13 +494,17 @@ fn identity_parts_for_os(i: &Identity, windows: bool) -> (String, String) {
             s.push_str(TRIM_DOCKET_POINTER);
         } else { s.push_str(&scoped_docket_instructions(tools)); }
     }
+    s.rule("watchdogs");
     if group("watchdogs") { s.push_str(if trim { TRIM_WATCHDOGS } else { WATCHDOGS }); }
+    s.rule("breadcrumbs");
     if on("edit") || on("bash") {
         s.push_str(if trim { TRIM_BREADCRUMBS } else { BREADCRUMBS });
     }
+    s.rule("opencode_mail");
     if i.lane == Lane::OpenCode {
         s.push_str(OPENCODE_MAIL_DELIVERY);
     }
+    s.rule("authentic_channel");
     s.push_str(if trim { TRIM_AUTHENTIC_CHANNEL } else { AUTHENTIC_CHANNEL });
     s.push_str(if top && group("messaging") {
         " — it records your status for the user's dashboard; it does NOT message the user, so send your actual \
@@ -401,12 +512,15 @@ fn identity_parts_for_os(i: &Identity, windows: bool) -> (String, String) {
     } else {
         " — that is how your superior learns of it. "
     });
+    s.rule("checkups");
     s.push_str(if trim {
         if windows { TRIM_CHECKUPS } else { TRIM_CHECKUPS_NON_WINDOWS }
     } else {
         CHECKUPS
     });
+    s.rule("queued_restart");
     s.push_str(if trim { TRIM_QUEUED_RESTART } else { QUEUED_RESTART });
+    s.rule("folder_rules");
     let org_dir = org_notes_dir.and_then(|d| d["path"].as_str().map(|p| (p, d["mode"].as_str() != Some("ro"))));
     if trim {
         s.push_str(&trimmed_folder_rules(i.org_name, org_dir, &teams, &projects_below));
@@ -421,10 +535,12 @@ fn identity_parts_for_os(i: &Identity, windows: bool) -> (String, String) {
         s.push_str(&team_rule(&teams));
         s.push_str(&projects_rule(&projects_below));
     }
-    let mut notes = String::new();
-    for (path, text) in i.own_notes { notes.push_str(&own_notes(path, text)); }
-    notes.push_str(&folder_notes(i.folder_notes));
-    (s, notes)
+    let mut notes: Vec<Segment> = i.own_notes.iter()
+        .map(|(path, text)| Segment::new(ORG, K_OWN_NOTES, path.as_str()).with(own_notes(path, text))
+            .cut(text.trim().chars().count(), OWN_NOTES_MAX))
+        .collect();
+    notes.extend(folder_notes_segments(i.folder_notes));
+    (s.done(), notes.into_iter().filter(|n| !n.text.is_empty()).collect())
 }
 
 /// The trimmed tool paragraph: the seat's tools by name, and only the tool rules
@@ -1006,6 +1122,24 @@ fn shared_notes(tag: &str, path: &str, what: &str, who: &str, text: Option<&str>
          version.{}]\n{body}\n[END {tag}]",
         if cut { format!(" TRUNCATED: the file is {full} chars and only the first {OWN_NOTES_MAX} are here; read the file for the rest.") } else { String::new() }
     )
+}
+
+/// `folder_notes` attributed: the block's header, then one segment per file
+/// (the separator before a file rides with it).
+#[nolog]
+fn folder_notes_segments(notes: &[(String, String)]) -> Vec<Segment> {
+    let files: Vec<&(String, String)> = notes.iter().filter(|(_, t)| !t.trim().is_empty()).collect();
+    if files.is_empty() { return Vec::new(); }
+    let mut out = vec![Segment::new(ORGTREE, K_MIRRORED, "granted-folder notes header")
+        .with("\n\n[STANDING INSTRUCTIONS from your granted folders]\n")];
+    for (n, (dir, t)) in files.into_iter().enumerate() {
+        let one = folder_notes(&[(dir.clone(), t.clone())]);
+        let body = one.strip_prefix("\n\n[STANDING INSTRUCTIONS from your granted folders]\n").unwrap_or(&one);
+        out.push(Segment::new(ORG, K_FOLDER_NOTES, dir.as_str())
+            .with(format!("{}{body}", if n > 0 { "\n\n" } else { "" }))
+            .cut(t.chars().count(), FOLDER_NOTES_MAX));
+    }
+    out
 }
 
 /// Standing-note files of granted folders, excluding files loaded natively.
