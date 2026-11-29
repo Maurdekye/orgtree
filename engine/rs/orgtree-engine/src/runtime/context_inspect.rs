@@ -171,18 +171,26 @@ pub struct SessionRead {
 pub fn read_claude_session(path: &Path, max: u64) -> std::io::Result<SessionRead> {
     let file = std::fs::File::open(path)?;
     let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-    let mut reader = std::io::BufReader::new(file);
+    read_session(file, len, max)
+}
+
+/// `read_claude_session` over any source of `len` bytes. The ceiling wraps the
+/// SOURCE, below the buffer, so no more than `max` bytes are ever pulled from
+/// it (bounce m5345d0fad386); lines are bytes, so a cut inside a character is
+/// not an error.
+#[nolog]
+pub fn read_session(source: impl std::io::Read, len: u64, max: u64) -> std::io::Result<SessionRead> {
+    let mut reader = std::io::BufReader::new(source.take(max));
     let mut out = SessionRead::default();
     let mut buf: Vec<u8> = Vec::new();
     loop {
         buf.clear();
-        // the ceiling bounds the read itself, inside a record too (bytes, so a
-        // cut inside a character is not an error)
-        let n = (&mut reader).take(max.saturating_sub(out.read_bytes)).read_until(b'\n', &mut buf)?;
+        let n = reader.read_until(b'\n', &mut buf)?;
         if n == 0 { break; }
         out.read_bytes += n as u64;
-        // a record cut at the ceiling is partial evidence: never parsed
-        if buf.last() != Some(&b'\n') && out.read_bytes >= max { break; }
+        // a newline-less record is whole only at the end of the source; one cut
+        // at the ceiling is partial evidence and never parsed
+        if buf.last() != Some(&b'\n') && out.read_bytes < len { break; }
         let Ok(line) = std::str::from_utf8(&buf) else { continue };
         if line.contains("\"prompt_snapshot\"") {
             if let Ok(v) = serde_json::from_str::<Value>(&line) {
