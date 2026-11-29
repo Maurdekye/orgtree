@@ -478,6 +478,20 @@ export function DmPanel({ slug, tree, toast, refresh, close, jumpTo, jumpSeq, ju
     })
   }, [slug, inbox, chatPages, refresh])
 
+  // "Mark read" in a chat row or header menu: uses the exact same read path as
+  // viewing the chat, without opening, switching or scrolling anything.
+  const [clearedMark, setClearedMark] = useState<{ peer: string; seq: number } | null>(null)
+  const selRef = useRef(sel)
+  selRef.current = sel
+  const markChatRead = useCallback((chat: DmChat) => {
+    const unread = chat.entries.filter(e => e.unread && e.mail).map(e => e.mail as MailEntry)
+    if (!unread.length) return
+    const peer = chat.peer
+    readNow(unread)
+      .then(() => { if (selRef.current === peer) setClearedMark(c => ({ peer, seq: (c?.seq ?? 0) + 1 })) })
+      .catch((e: Error) => toast([`could not mark read: ${e.message}`]))
+  }, [readNow, toast])
+
   // USER m1454e651500e, ruling 2: no confirmation. The existing revoke.
   const revoke = useCallback((peer: string, stays: boolean, target: string) => {
     setLosing(null)
@@ -623,6 +637,7 @@ export function DmPanel({ slug, tree, toast, refresh, close, jumpTo, jumpSeq, ju
             child={!!c.parent && listed.has(c.parent)} hidden={hidden(c)}
             onAcquire={c.parent ? () => { approve(c.peer).catch((e: Error) => toast([`error: ${e.message}`])) } : undefined}
             fold={c.kids > 0 ? { folded: folded.has(c.peer), locked: !!q, toggle: () => toggleFold(c.peer) } : undefined}
+            onMarkRead={() => markChatRead(c)}
             onOpen={() => select(c.peer)} onClose={() => closeChat(c)} onCloseHover={on => closeHover(on ? c : null)} />)}
       {waiting.unread > 0 && <div className="dm-list-foot">
         <button onClick={() => clearInbox(slug)
@@ -669,6 +684,8 @@ export function DmPanel({ slug, tree, toast, refresh, close, jumpTo, jumpSeq, ju
                   onApprove={() => approve(current.peer)}
                   onAgentSettings={agentSettings} onViewClassic={onViewClassic}
                   readNow={readNow}
+                  onMarkRead={() => markChatRead(current)}
+                  markReadSeq={clearedMark?.peer === current.peer ? clearedMark.seq : 0}
                   onDelete={(m) => {
                     if (!m.id || !window.confirm(DELETE_USER_MAIL_CONFIRM)) return
                     deleteUserMail(slug, m.id)
@@ -745,8 +762,8 @@ function DmTypingDots() {
   return <span className="dm-typing-dots" aria-hidden="true"><i /><i /><i /></span>
 }
 
-function DmRow({ chat, selected, losing, toast, child, hidden, fold, writing, onOpen, onClose, onCloseHover, onAcquire }: {
-  chat: DmChat; selected: boolean; losing: boolean; toast: ToastFn; onOpen: () => void; onClose: () => void
+function DmRow({ chat, selected, losing, toast, child, hidden, fold, writing, onMarkRead, onOpen, onClose, onCloseHover, onAcquire }: {
+  chat: DmChat; selected: boolean; losing: boolean; toast: ToastFn; onMarkRead: () => void; onOpen: () => void; onClose: () => void
   /** the agent is writing to the user now */
   writing: boolean
   onCloseHover: (hover: boolean) => void
@@ -781,6 +798,7 @@ function DmRow({ chat, selected, losing, toast, child, hidden, fold, writing, on
       : lifted && lifted !== 'sep' ? lifted
       : { label: 'Acquire audience', title: 'Grant this agent the user audience', onSelect: onAcquire }
     return [
+      ...(chat.unread > 0 ? [{ label: 'Mark read', onSelect: onMarkRead }] : []),
       { label: 'Open chat', onSelect: onOpen },
       ...(acquire ? [acquire] : []),
       ...(rule.can ? [{ label: rule.deny ? 'Deny the audience request' : rule.project ? 'Revoke the project\u2019s audience'
@@ -875,7 +893,7 @@ function DmStanding({ chat, onFocusAgent }: { chat: DmChat; onFocusAgent?: (id: 
 }
 
 function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, flash, onFlash, writing, ownPages, hasMore, loadingMore, loadingOlder, historyMark,
-  onLoadMore, historyError, onRetryHistory, onClose, onCloseHover, onApprove, onAgentSettings, onViewClassic, readNow, onDelete, onRetract, onChanged }: {
+  onLoadMore, historyError, onRetryHistory, onClose, onCloseHover, onApprove, onAgentSettings, onViewClassic, readNow, onMarkRead, markReadSeq, onDelete, onRetract, onChanged }: {
   slug: string; tree: TreePayload; chat: DmChat; nodes: Map<string, DmNode>
   toast: ToastFn; refs: RefRoutes
   onFocusAgent?: (id: string) => void
@@ -899,6 +917,10 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
   onAgentSettings: (id: string) => void
   onViewClassic?: (mailId: string) => void
   readNow: (mails: MailEntry[]) => Promise<unknown>
+  /** explicit "Mark read" on this chat from row or header menu */
+  onMarkRead: () => void
+  /** increments after explicit "Mark read" succeeds on this open chat, clearing `.dm-newmark` without scrolling */
+  markReadSeq: number
   onDelete: (m: MailEntry) => void
   /** take the user's own unread mail back from agent `nid` (the desk's retract) */
   onRetract: (m: { id: string }, nid: string) => void
@@ -913,8 +935,9 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
 
   // WHERE THE UNREAD MAIL BEGAN when the chat opened: the "new messages" line
   // stays there while the chat is on screen, though the mail below it is read
-  // as soon as it is seen.
-  const [newFrom] = useState(() => all.find(e => e.unread && e.mail)?.key ?? null)
+  // as soon as it is seen. Explicit "Mark read" clears it without scrolling.
+  const [newFrom, setNewFrom] = useState(() => all.find(e => e.unread && e.mail)?.key ?? null)
+  useEffect(() => { if (markReadSeq > 0) setNewFrom(null) }, [markReadSeq])
 
   // ONLY A WINDOW OF IT IS DRAWN (DM_PAGE): the newest page when the chat
   // opens, wide enough to hold where the unread mail begins. `older` widens it.
@@ -1021,7 +1044,8 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
       }
     }
     if (pinned.current && !menuOpen) el.scrollTop = el.scrollHeight
-  }, [all, count, peer, newFrom, replies.length, writing, menuOpen])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [all, count, peer, replies.length, writing, menuOpen])
   useEffect(() => {
     const el = scroller.current
     if (!el || typeof ResizeObserver === 'undefined') return
@@ -1536,11 +1560,16 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
   const agent = chat.kind === 'agent' && chat.live ? chat.node as CanvasNode | null : null
   return (
     <>
-      {/* THE HEADER'S MENU, Hubchat's (USER 2026-11-25 m1454b39b8fd0): the chat's mention; a
-          press on the name link keeps that link's own menu */}
+      {/* THE HEADER'S MENU, Hubchat's (USER 2026-11-25 m1454b39b8fd0): Mark read when unread, then
+          the chat's mention; a press on the name link keeps that link's own menu */}
       <div className="dm-head" data-dm-peer={peer}
-        onContextMenu={chat.kind === 'system' ? undefined : (e: ReactMouseEvent<HTMLDivElement>) => {
-          const anchor = e.currentTarget; headMenu.open(e, () => [agentCopyEntry(anchor, peer, toast)]) }}>
+        onContextMenu={chat.kind === 'system' && chat.unread <= 0 ? undefined : (e: ReactMouseEvent<HTMLDivElement>) => {
+          const anchor = e.currentTarget
+          headMenu.open(e, () => [
+            ...(chat.unread > 0 ? [{ label: 'Mark read', onSelect: onMarkRead }] : []),
+            ...(chat.kind !== 'system' ? [agentCopyEntry(anchor, peer, toast)] : []),
+          ])
+        }}>
         <DmAvatar chat={chat} />
         <div className="dm-who">
           <div className="dm-who-l1">
