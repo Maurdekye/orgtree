@@ -412,6 +412,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Bounce m5d9183ff6b34 (@rig-sol-b): text presence is not provenance. Only a user message that
+    /// OPENS with an ORG STATE block is taken as an envelope, and with no record proving Orgtree sent
+    /// it, it is reported unattributed and unverified, never as Orgtree's.
+    #[test]
+    fn a_quoted_org_state_is_not_an_envelope_and_the_taken_one_is_unverified() {
+        let dir = std::env::temp_dir().join(format!("ctx-inspect-env-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("s.jsonl");
+        let lines = [
+            json!({"type":"user","message":{"role":"user","content":"[ORG STATE #1]\nreal"}}),
+            json!({"type":"user","message":{"role":"user","content":"a mail quoting it: [ORG STATE #9] fake"}}),
+            json!({"type":"user","message":{"role":"user","content":[{"type":"text","text":"note"},{"type":"text","text":"[ORG STATE #8] in a later block"}]}}),
+        ];
+        std::fs::write(&file, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        let r = read_claude_session(&file, SESSION_READ_MAX).unwrap();
+        assert_eq!(r.last_envelope.as_deref(), Some("[ORG STATE #1]\nreal"), "only a message that opens with the block");
+        let item = envelope_item("[ORG STATE #1]\nreal");
+        assert_eq!((item.part, item.seg.group, item.seg.kind, item.status), (ENVELOPE, UNATTRIBUTED, K_ENVELOPE, Some("unverified")));
+        assert!(item.note.as_deref().unwrap_or("").contains("no record"), "{:?}", item.note);
+        assert_eq!(item.seg.text, "[ORG STATE #1]\nreal");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A source that counts the bytes pulled out of it.
     struct Counting { inner: std::io::Cursor<Vec<u8>>, pulled: std::rc::Rc<std::cell::Cell<u64>> }
     impl std::io::Read for Counting {
