@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 use tokio::time::sleep_until;
 
@@ -1126,7 +1125,8 @@ impl Fingerprint {
 /// arguments that can be credentials) included; the digest is what is kept.
 #[nolog]
 fn hash(s: &str) -> String {
-    hex::encode(&Sha256::digest(s.as_bytes())[..12])
+    // one definition: orgtree_context_inspect matches a session snapshot against this digest
+    super::context_inspect::hash12(s)
 }
 
 /// Launch, idle recheck and forecast must compare the same startup namespace.
@@ -10042,7 +10042,7 @@ impl Actor {
 
         // ---- system prompt: the harness's own, the files it reads, then Orgtree's appended prompt
         items.push(Item::hidden(ci::SYSTEM_PROMPT, ci::K_HARNESS_PROMPT, format!("{harness} built-in system prompt"),
-            if claude { "Claude Code writes its own system prompt ahead of the one Orgtree appends; Orgtree does not see it at launch. Its text is never shown; view=last_sent lists the session's copy (prompt_snapshot) by size and compares Orgtree's part." }
+            if claude { "Claude Code writes its own system prompt ahead of the one Orgtree appends; Orgtree does not see it at launch. view=last_sent shows the copy the running session holds (its prompt_snapshot), with Orgtree's block found by content." }
             else { "the harness's own instructions; Orgtree does not see them" }));
         if matches!(lane, prompt::Lane::Claude | prompt::Lane::Codex) {
             items.push(Item::hidden(ci::SYSTEM_PROMPT, ci::K_HARNESS_ENV, format!("{harness} environment block"),
@@ -10146,7 +10146,10 @@ impl Actor {
                 let at = path.clone();
                 match tokio::task::spawn_blocking(move || ci::read_claude_session(&at, ci::SESSION_READ_MAX)).await? {
                     Ok(read) => {
-                        if let Some(blocks) = &read.system_prompt { sent.extend(ci::snapshot_items(blocks, &plan.identity)); }
+                        if let Some(blocks) = &read.system_prompt {
+                            let sent_digest = saved.as_ref().and_then(|p| p.parts.iter().find(|(k, _)| *k == "system_prompt").map(|(_, v)| v.clone()));
+                            sent.extend(ci::snapshot_items(blocks, &plan.identity, sent_digest.as_deref()));
+                        }
                         if let Some(env) = &read.last_envelope {
                             sent.push(Item::new(ci::ENVELOPE, prompt::Segment::new(idn::ORGTREE, ci::K_ENVELOPE,
                                 "the last turn envelope the session was sent").with(env.clone())).status("as_sent"));

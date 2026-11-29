@@ -219,36 +219,62 @@ fn user_text(content: &Value) -> Option<String> {
     }
 }
 
-/// The snapshot's blocks attributed: the last block is the prompt Orgtree
-/// appended (compared with the one it would append now); the others are the
-/// harness's own.
+/// Text of a snapshot block no launch record can claim (ruling m33cbb8603caa).
+pub const UNATTRIBUTED: &str = "unattributed";
+
+/// The launch digest of the system prompt (`Fingerprint` part `system_prompt`,
+/// the actor's `hash`): the first 12 bytes of its SHA-256, in hex.
 #[nolog]
-pub fn snapshot_items(blocks: &[String], appended_now: &str) -> Vec<Item> {
-    let last = blocks.len().saturating_sub(1);
-    // Design answer 3 (USER 2026-11-29 19:01Z): harness text is marked, never
-    // returned (bounce m9fe826eb6512). Its size is metadata; the text is not.
-    let hidden = |kind: &'static str, origin: String, chars: usize, note: &str| {
-        let mut i = Item::hidden(SYSTEM_PROMPT, kind, origin, note);
-        i.seg.source_chars = Some(chars);
-        i
+pub fn hash12(s: &str) -> String { hex::encode(&Sha256::digest(s.as_bytes())[..12]) }
+
+/// The part of Orgtree's block the launch digest covers: the rules and the
+/// standing notes, before the personal globals and the team and org notes.
+#[nolog]
+fn sent_base(block: &str) -> &str {
+    ["\n\n[PERSONAL GLOBAL INSTRUCTIONS", "\n\n[TEAM NOTES - ", "\n\n[ORG SHARED NOTES - "].iter()
+        .filter_map(|m| block.find(m)).min().map_or(block, |k| &block[..k])
+}
+
+/// The snapshot's blocks attributed BY CONTENT, never by position (coordinator
+/// ruling m33cbb8603caa on bounce m9fe826eb6512): Orgtree's block is the one
+/// equal to the prompt it would append now (`same`), else the one whose base
+/// matches `sent_digest`, the launch record of what it sent (`changed`). With a
+/// match, every other block is the harness's, measured from the snapshot; with
+/// none, every block is unattributed. The text is shown: it is what the session
+/// itself holds.
+#[nolog]
+pub fn snapshot_items(blocks: &[String], appended_now: &str, sent_digest: Option<&str>) -> Vec<Item> {
+    let same = blocks.iter().position(|b| b.trim() == appended_now.trim());
+    let sent = if same.is_some() { None } else {
+        sent_digest.and_then(|d| blocks.iter().position(|b| hash12(sent_base(b)) == d))
     };
+    let mine = same.or(sent);
     blocks.iter().enumerate().map(|(n, b)| {
-        let chars = b.chars().count();
-        if n == last && b.trim() == appended_now.trim() {
-            // verified: byte for byte the prompt Orgtree appends now
-            let seg = Segment::new(ORGTREE, super::identity::K_RULES, "appended system prompt as the session holds it").with(b.clone());
-            Item::new(SYSTEM_PROMPT, seg).status("same")
-                .note("identical to the prompt the next launch would append; its attributed segments are in view=now")
-        } else if n == last {
-            // position alone does not prove Orgtree wrote it, so its text is not shown
-            hidden(K_HARNESS_PROMPT, "last system prompt block (where Orgtree's appended prompt goes)".into(), chars,
-                "differs from the prompt the next launch would append, so it cannot be verified as Orgtree's; text not shown. view=now shows the current attributed text").status("changed")
+        if Some(n) == mine {
+            let seg = Segment::new(ORGTREE, super::identity::K_RULES,
+                "appended system prompt as the session holds it (matched by content)").with(b.clone());
+            if same.is_some() {
+                Item::new(SYSTEM_PROMPT, seg).status("same")
+                    .note("identical to the prompt the next launch would append; its attributed segments are in view=now")
+            } else {
+                Item::new(SYSTEM_PROMPT, seg).status("changed")
+                    .note("matches the launch record of what Orgtree sent; it differs from the prompt the next launch would append (view=now)")
+            }
         } else {
             let kind = if b.starts_with("# Environment") { K_HARNESS_ENV }
                 else if b.starts_with("# Memory") { K_HARNESS_MEMORY }
                 else { K_HARNESS_PROMPT };
-            hidden(kind, format!("Claude Code system prompt block {}", n + 1), chars,
-                "the harness's own text, kept in its session file; not shown (only its size)")
+            let (group, origin) = if mine.is_some() {
+                (HARNESS, format!("Claude Code system prompt block {}: harness, from the session snapshot (measured)", n + 1))
+            } else {
+                (UNATTRIBUTED, format!("system prompt block {}: unattributed, from the session snapshot", n + 1))
+            };
+            let mut seg = Segment::new(group, kind, origin).with(b.clone());
+            seg.delivered_by = HARNESS;
+            let item = Item::new(SYSTEM_PROMPT, seg);
+            if mine.is_some() { item } else {
+                item.note("no block matches the prompt Orgtree would append now or its launch record, so none is attributed")
+            }
         }
     }).collect()
 }
@@ -260,6 +286,7 @@ pub fn legend() -> Value {
         HARNESS: "the CLI's own text: its system prompt, tool descriptions, files it reads itself (AGENTS.md/CLAUDE.md/GEMINI.md, MEMORY.md), environment block, skills and MCP instructions it discovers, hook output",
         ORGTREE: "text Orgtree writes: system rules, Orgtree tool descriptions, app-wide instructions, the turn envelope, the skills listing, scope facts and the wrappers of mirrored notes",
         ORG: "the organization's own text: charters, team and standing charters, org.md and the AGENTS.md/CLAUDE.md files of scratch, team, project, shared and granted folders",
+        UNATTRIBUTED: "a block of a Claude session snapshot that no launch record lets Orgtree attribute; shown as the session holds it",
     })
 }
 
