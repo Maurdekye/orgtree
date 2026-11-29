@@ -1,0 +1,21 @@
+# Starting-context inspection (`orgtree_context_inspect`)
+
+Added for 4.8.0 (docket `agent-tool-inspect-an-agent-s-full-starting-cont`).
+
+USER 2026-11-29 18:55:26Z m1774e8cba50e, verbatim: "need a way of agents inspecting in detail an agent's full starting context in the tree, including system prompt, tool descriptions, standing instructions inherited from all nodes in the hierarchy above them, and first turn envelope context, and attributing where each piece comes from: the harness, orgtree, and the org's notes and instructions". The user proposed the three-group taxonomy at 18:59Z (the coordinator added the subcategories marked + in the ticket). On 19:01Z the user accepted the five design recommendations: self and descendants only; `last_sent` with no new storage; harness text marked when it isn't visible; duplicates flagged; a desktop view later.
+
+## Contract
+
+- **One source of truth.** `runtime/identity.rs` writes the appended prompt as attributed `Segment`s (`identity_segments`). `identity_parts` joins them, so the inspected text IS the prompt. `segments_tests.rs` pins the join across every lane, both OS texts, top and non-top, trimmed and full, all groups on and off. The actor's `plan_into` adds the team, project and org notes and the personal globals in launch order, and the tool reports `exact` (joined segments == the plan's identity) live.
+- **Groups.** `harness`, `orgtree`, `org`, each with a subcategory `kind`, an exact `origin` and `delivered_by`. Mirrored notes keep `group: org` (the org wrote them) with `delivered_by: orgtree`. App-wide instructions are `orgtree` (the user's taxonomy).
+- **Access.** Self plus descendants (`tools::downward`), the read_transcript rule. Projects and non-live agents are refused. The actor is asked through `AgentMsg::Context`; it is started on demand, as the desktop's own node queries already do, and the read schedules no turn, claims no mail, applies no pending configuration and writes nothing.
+- **now.** The system prompt has: hidden harness rows (base prompt, environment block, hooks, natively discovered skills); the native startup files read from disk (`native_startup` in the instruction manifest; MEMORY.md as harness memory); the appended prompt's segments; and the skills listing. The tools part has the Orgtree cards as `defs::scoped` serves them, the native tools as a hidden row naming what Orgtree allows and disallows, and one hidden row per external MCP server. The envelope part has `turn_context` (ORG STATE and PROVIDER USAGE as the next turn would get them, plus the SYSTEM PROMPT UPDATE block a resumed Claude session would get) and the waiting mail (at most 50, `split_notices`, `notices_block`, `mail_block`), read without claiming.
+- **last_sent.** No prompt text is stored. Comparisons come from what already exists: `next_turn_baseline` (changed launch parts, per-file statuses), `prompt_sections::statuses` (per section, same/changed/unknown for this session). For Claude seats the CLI's session file (`<config>/projects/<project_dir(cwd)>/<session>.jsonl`, at most 64 MiB read, `read_claude_session`) gives the first `prompt_snapshot`'s `systemPrompt` blocks. Its last block is the appended prompt, marked `same` or `changed` against now; the other blocks are the harness's own, attributed. The file also gives the last turn envelope it was sent. MEASURED 2026-11-29 on a live Claude Code session: the snapshot held 12 blocks, the harness's base prompt and sections plus Orgtree's appended prompt last. So the harness's own system prompt IS visible in `last_sent` for Claude. Tool descriptions are not in the snapshot.
+- **Size.** The index has no text by default (200 rows a page, at most 500). `segment=<id>` reads one segment in 16000-character chunks; `text=true` allows at most 20 rows a page. `approx_tokens` is characters/4.
+- **Duplicates.** Lines (and the sentences of long lines) of 48 characters or more, normalized for case and whitespace, found in segments of more than one origin. At most 50.
+
+## Not covered
+
+- The desktop view (user: later).
+- Codex, Antigravity, Muse and OpenCode keep no prompt copy that Orgtree reads, so their `last_sent` has digest comparisons only.
+- Adding a tool card changes every agent's tool list once (a `tools` part change at the next launch after the upgrade).

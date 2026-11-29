@@ -625,3 +625,7 @@ verified: engine/docs/charters/developer.md, templates/heavy-dev-shop.json]
 ## Instructions for all orgs (2026-10-31)
 
 One app-wide block (App settings > Runtime) every agent in every org receives right before org.md, on every lane; it holds the Connect your phone note. Stored in `ot.kv`, written only by the editor and Connect your phone. See [app-instructions](../rust-engine/app-instructions.md). [decided: user 2026-10-31 m187a259a848d, m4322b3a92f0c; verified: `app_instructions.rs`, `runtime/identity.rs`, `phone.rs`]
+
+## Starting-context inspection (2026-11-29, 4.8.0)
+
+The appended prompt is built as attributed segments (`runtime/identity.rs` `Segment`, `identity_segments`); `identity_parts` is their join, and `identity/segments_tests.rs` pins the join on every lane and profile. When you add prompt text, open a segment for it with `s.rule("<key>")` (or `s.begin(group, kind, origin)` for org text) so `orgtree_context_inspect` attributes it; text pushed without one joins the segment before it. Full contract: [context-inspect](../rust-engine/context-inspect.md). [decided: user 2026-11-29 m1774e8cba50e]

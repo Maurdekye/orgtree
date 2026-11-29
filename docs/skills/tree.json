@@ -5,10 +5,10 @@
  "counts": {
   "categories": 3,
   "sections": 19,
-  "leaves": 196,
-  "tools": 53,
+  "leaves": 197,
+  "tools": 54,
   "concepts": 58,
-  "total": 218
+  "total": 219
  },
  "leaves_per_writer": {
   "org-sol": 33,
@@ -33,7 +33,8 @@
   "canvas-sol": 2,
   "presets-docs-sonnet": 2,
   "remote-org-fable": 6,
-  "mailhub-opus": 1
+  "mailhub-opus": 1,
+  "ui-canvas-overlay-opus": 1
  },
  "nodes": [
   {
@@ -2319,6 +2320,7 @@
    "children": [
     "tool-chart",
     "tool-state-inspect",
+    "tool-context-inspect",
     "tool-read-transcript",
     "tool-read-scratch",
     "visibility",
@@ -2387,6 +2389,39 @@
    "see_also": [
     "visibility",
     "reading-reports"
+   ]
+  },
+  {
+   "path": "orgtree-working/inspection/tool-context-inspect",
+   "name": "orgtree-tool-context-inspect",
+   "level": 3,
+   "kind": "tool",
+   "covers": [
+    "orgtree_context_inspect"
+   ],
+   "tool_group": "inspection",
+   "purpose": "An agent's starting context, segment by segment, with who supplies each piece.",
+   "must_cover": [
+    "when to use it and when not",
+    "every parameter/action with defaults and limits from the definition",
+    "refusals and error texts agents hit",
+    "top-level vs. non-top-level differences",
+    "a minimal correct example call"
+   ],
+   "sources": [
+    "engine/rs/orgtree-engine/src/tools/defs.rs build_tool_context_inspect",
+    "engine/rs/orgtree-engine/src/tools/context_inspect.rs",
+    "engine/rs/orgtree-engine/src/runtime/context_inspect.rs",
+    "engine/rs/orgtree-engine/src/runtime/identity.rs Segment",
+    "engine/rs/orgtree-engine/src/domain/tool_groups.rs required()"
+   ],
+   "writer": "ui-canvas-overlay-opus",
+   "status": "fixed",
+   "registered": false,
+   "see_also": [
+    "tool-state-inspect",
+    "tool-read-transcript",
+    "visibility"
    ]
   },
   {

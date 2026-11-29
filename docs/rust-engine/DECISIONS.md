@@ -2871,3 +2871,14 @@ several messages are picked with Hubchat's selection; over the hub the original 
 from the recipient's address book, and the plain first line names nobody. Mechanics:
 [mail-and-hub](../agents/mail-and-hub.md#forwarding-a-message-to-another-chat-2026-11-29-480).
 
+
+### Agents can inspect a starting context, attributed piece by piece (USER 2026-11-29, 4.8.0)
+
+USER m1774e8cba50e: "need a way of agents inspecting in detail an agent's full starting context in the tree,
+including system prompt, tool descriptions, standing instructions inherited from all nodes in the hierarchy above
+them, and first turn envelope context, and attributing where each piece comes from: the harness, orgtree, and the
+org's notes and instructions". The user's taxonomy (18:59Z) groups each piece as harness, orgtree or org. The five
+design answers (19:01Z): self and descendants only; `last_sent` stores nothing new; harness text Orgtree can't see is
+marked, not guessed; duplicate lines are flagged; a desktop view comes later. Built: `orgtree_context_inspect`
+(inspection group). The prompt builder writes attributed segments that join to the exact prompt, pinned on every lane.
+Mechanics: [context-inspect](context-inspect.md).
