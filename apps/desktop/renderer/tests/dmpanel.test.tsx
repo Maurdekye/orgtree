@@ -2278,6 +2278,27 @@ test('Hubchat\'s jump button: there whenever the chat is not stuck (80 px up), a
   assert.match(css, /\.dm-conv \.dm-jump \{ position: absolute; right: 22px; bottom: 16px; width: 40px; height: 40px; border-radius: 50%; border: 1px solid var\(--line\); background: var\(--panel\); color: var\(--ink\);/)
 })
 
+// THE FIVE-SECOND READ THAT BRINGS NOTHING NEW MOVES NOTHING (4.8.0 gate @ticket:orgtree/4-8-0-gate-dm-panel-kit-loses-the-second-questio;
+// cause traced by @windows-wording-neon ma271bdde338c): each read hands the chat a new array of the same
+// messages, and the pinned layout effect ran on that reference, snapping a reader within 80 px of the end down
+// to it every five seconds. In the DM-panel kit that moved a question's Skip under a click meant for its answer.
+test('a read that brings nothing new leaves a reader near the end where they are', async (t) => {
+  const height = layOut(t)
+  const world: World = { audiences: [grant('worker')], delivered: many(60) }
+  const s = await setup(t, world, { active: false })
+  await s.openChat('worker')
+  await scrollTo(4950)   // 50 px above the end: stuck
+  assert.equal(timeline().scrollTop, 4950, 'POSITIVE CONTROL: the reader is 50 px above the end')
+  world.delivered = [...world.delivered!]   // the same messages, read again
+  await nextRead()
+  assert.equal(timeline().scrollTop, 4950, 'nothing arrived: the view does not move')
+  // POSITIVE CONTROL: something that does arrive still takes the stuck view to it
+  height.scroll = 5100
+  world.delivered = [...world.delivered!, mail('fresh', 'worker', '2026-11-21T09:00:00Z')]
+  await nextRead()
+  assert.equal(timeline().scrollTop, 5100, 'a new message is followed')
+})
+
 test('Hubchat\'s jump button stays round in a settings-sized window: its rule outweighs `.settings button`', async () => {
   // the chats panel is a `.settings` window, whose button rule (styles.css, weight 0-1-1) set the button's corners
   // to 6px, its padding to 7px 15px and its glyph to 14px (measured by the 4.7.0 integrator, 2026-11-25)
