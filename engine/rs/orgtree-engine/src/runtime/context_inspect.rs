@@ -403,4 +403,33 @@ mod tests {
         assert!(!r.complete && r.system_prompt.is_none() && r.snapshots == 0, "a cut record is partial evidence, not parsed");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// A source that counts the bytes pulled out of it.
+    struct Counting { inner: std::io::Cursor<Vec<u8>>, pulled: std::rc::Rc<std::cell::Cell<u64>> }
+    impl std::io::Read for Counting {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.pulled.set(self.pulled.get() + n as u64);
+            Ok(n)
+        }
+    }
+
+    /// Bounce m5345d0fad386 (@integ-sol-c): the ceiling bounds what is read from the FILE, below any
+    /// buffer, and a final record without a newline that ends exactly at the file's end is whole.
+    #[test]
+    fn the_ceiling_bounds_the_source_and_a_final_record_at_eof_is_whole() {
+        let big = format!("{}\n", json!({"type":"attachment","attachment":{"type":"prompt_snapshot","systemPrompt":["x".repeat(20_000)]}}));
+        let pulled = std::rc::Rc::new(std::cell::Cell::new(0));
+        let src = Counting { inner: std::io::Cursor::new(big.clone().into_bytes()), pulled: pulled.clone() };
+        let r = read_session(src, big.len() as u64, 1000).unwrap();
+        assert!(pulled.get() <= 1000, "pulled {} bytes from the source past a 1000-byte ceiling", pulled.get());
+        assert!(!r.complete && r.system_prompt.is_none());
+        let last = json!({"type":"attachment","attachment":{"type":"prompt_snapshot","systemPrompt":["base","MINE"]}}).to_string();
+        for max in [last.len() as u64, last.len() as u64 + 50] {
+            let src = std::io::Cursor::new(last.clone().into_bytes());
+            let r = read_session(src, last.len() as u64, max).unwrap();
+            assert!(r.complete, "max {max}: the whole file was read");
+            assert_eq!(r.system_prompt.as_deref(), Some(&["base".to_string(), "MINE".into()][..]), "max {max}: the final record is whole");
+        }
+    }
 }
