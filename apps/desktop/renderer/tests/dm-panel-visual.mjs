@@ -261,7 +261,8 @@ if (flag === '--expect') {
     onScreen(s.composer, `${theme} message box`)
     checked.push(theme)
   }
-  assert.deepEqual(v.hover, ['Reply', 'Copy message text'])
+  // Forward joined them (USER 2026-11-29 mb59e62f8fe56; dm-forward-visual.mjs walks it)
+  assert.deepEqual(v.hover, ['Reply', 'Forward', 'Copy message text'])
 
   // ---- seeing a chat reads it, once the window has the user
   assert.deepEqual(v.read.inactive, { hasFocus: false, visibility: 'visible', badge: '2', bell: '1', reads: [] }, 'nothing is read while the window is not the user\'s')
