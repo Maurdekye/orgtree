@@ -10151,8 +10151,7 @@ impl Actor {
                             sent.extend(ci::snapshot_items(blocks, &plan.identity, sent_digest.as_deref()));
                         }
                         if let Some(env) = &read.last_envelope {
-                            sent.push(Item::new(ci::ENVELOPE, prompt::Segment::new(idn::ORGTREE, ci::K_ENVELOPE,
-                                "the last turn envelope the session was sent").with(env.clone())).status("as_sent"));
+                            sent.push(ci::envelope_item(env));
                         }
                         snapshot = json!({"path": path, "found": read.system_prompt.is_some(), "snapshots": read.snapshots,
                             "read_bytes": read.read_bytes, "complete": read.complete});

@@ -204,7 +204,8 @@ pub fn read_session(source: impl std::io::Read, len: u64, max: u64) -> std::io::
             }
         } else if line.contains("[ORG STATE") && line.contains("\"type\":\"user\"") {
             if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                if let Some(t) = user_text(&v["message"]["content"]).filter(|t| t.contains("[ORG STATE")) {
+                // an envelope OPENS with its ORG STATE block; one quoted inside other text is not one
+                if let Some(t) = user_text(&v["message"]["content"]).filter(|t| t.trim_start().starts_with("[ORG STATE")) {
                     out.last_envelope = Some(t);
                 }
             }
@@ -287,6 +288,18 @@ pub fn snapshot_items(blocks: &[String], appended_now: &str, sent_digest: Option
     }).collect()
 }
 
+
+/// The last envelope a Claude session file shows. Nothing Orgtree keeps proves
+/// it sent that message (bounce m5d9183ff6b34), so it is unattributed and
+/// unverified, shown as the session holds it.
+#[nolog]
+pub fn envelope_item(text: &str) -> Item {
+    let mut seg = Segment::new(UNATTRIBUTED, K_ENVELOPE,
+        "the last user message of the session that opens with an ORG STATE block").with(text);
+    seg.delivered_by = HARNESS;
+    Item::new(ENVELOPE, seg).status("unverified").note(
+        "chosen because it opens with an ORG STATE block; there is no record that Orgtree sent it, so it is not attributed. view=now shows the envelope Orgtree would send")
+}
 /// The org-text groups a caller may meet, for the response's legend.
 #[nolog]
 pub fn legend() -> Value {
@@ -294,7 +307,7 @@ pub fn legend() -> Value {
         HARNESS: "the CLI's own text: its system prompt, tool descriptions, files it reads itself (AGENTS.md/CLAUDE.md/GEMINI.md, MEMORY.md), environment block, skills and MCP instructions it discovers, hook output",
         ORGTREE: "text Orgtree writes: system rules, Orgtree tool descriptions, app-wide instructions, the turn envelope, the skills listing, scope facts and the wrappers of mirrored notes",
         ORG: "the organization's own text: charters, team and standing charters, org.md and the AGENTS.md/CLAUDE.md files of scratch, team, project, shared and granted folders",
-        UNATTRIBUTED: "a block of a Claude session snapshot that no launch record lets Orgtree attribute; shown as the session holds it",
+        UNATTRIBUTED: "text from a Claude session file that no Orgtree record attributes (a snapshot block no launch record matches, or the last envelope-like message); shown as the session holds it",
     })
 }
 
