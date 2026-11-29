@@ -11,7 +11,7 @@
 //! (`Actor::starting_context`).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{BufRead, Read};
+use std::io::BufRead;
 use std::path::Path;
 
 use serde_json::{json, Value};
