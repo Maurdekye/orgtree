@@ -448,6 +448,49 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Bounce m3c0e3cee472d (@build-sol): the envelope preview admits mail exactly as a turn does.
+    /// The predicate is the turn-admission query's own text, so the two cannot drift apart.
+    #[test]
+    fn the_preview_predicate_is_the_turn_admission_predicate() {
+        let actor = include_str!("actor.rs");
+        let admission = actor.find("WITH oldest AS (SELECT id FROM ot.mail WHERE ").expect("turn admission query");
+        let rest = &actor[admission + "WITH oldest AS (SELECT id FROM ot.mail WHERE ".len()..];
+        assert!(rest.starts_with(ADMISSION_VISIBLE), "turn admission no longer opens with ADMISSION_VISIBLE");
+        assert!(PENDING_PREVIEW_SQL.contains(ADMISSION_VISIBLE) && PENDING_PREVIEW_SQL.contains("LIMIT"));
+        let (Some(filter), Some(limit)) = (PENDING_PREVIEW_SQL.find(ADMISSION_VISIBLE), PENDING_PREVIEW_SQL.find("LIMIT")) else { unreachable!() };
+        assert!(filter < limit, "eligibility applies before the limit");
+        assert!(!PENDING_PREVIEW_SQL.contains("UPDATE") && !PENDING_PREVIEW_SQL.contains("FOR UPDATE"), "the preview claims and locks nothing");
+    }
+
+    /// The same, against a database: with the org mailbox disabled, retained outside copies stay out
+    /// and same-org mail shows; enabled, both show. Needs the isolated orginbox_queue_fixture database:
+    /// `cargo test -p orgtree-engine -- --ignored --test-threads=1 runtime::context_inspect`.
+    #[tokio::test]
+    #[ignore = "requires an isolated orginbox_queue_fixture database"]
+    #[nolog]
+    async fn the_preview_hides_outside_copies_while_the_org_mailbox_is_disabled() {
+        let url = std::env::var("ORGTREE_ORGINBOX_TEST_URL").expect("explicit synthetic fixture URL");
+        let cfg: tokio_postgres::Config = url.parse().unwrap();
+        assert_eq!(cfg.get_dbname(), Some("orginbox_queue_fixture"));
+        assert_eq!(cfg.get_user(), Some("orginbox_queue_fixture"));
+        let (mut c, connection) = cfg.connect(tokio_postgres::NoTls).await.unwrap();
+        tokio::spawn(async move { let _ = connection.await; });
+        c.batch_execute("DROP SCHEMA IF EXISTS ot CASCADE; DROP TABLE IF EXISTS public.ot_migrations").await.unwrap();
+        crate::migrate::run(&mut c, &|_| {}).await.unwrap();
+        let org: i64 = c.query_one("INSERT INTO ot.orgs(uuid,slug,name,settings) VALUES(gen_random_uuid(),'ctx-preview','fixture','{\"org_inbox_enabled\":false}') RETURNING id", &[]).await.unwrap().get(0);
+        let agent: i64 = c.query_one("INSERT INTO ot.agents(org_id,name,tier,state,born) VALUES($1,'boss','sol','live','2026-11-29') RETURNING id", &[&org]).await.unwrap().get(0);
+        for (uid, sender) in [("p-local", "mate"), ("p-net", "@net:someone"), ("p-org", "@org:other")] {
+            c.execute("INSERT INTO ot.mail(uid,org_id,sender,recipient_kind,recipient_agent_id,recipient_name,body,state)
+                VALUES($1,$2,$3,'agent',$4,'boss','hello','pending')", &[&uid, &org, &sender, &agent]).await.unwrap();
+        }
+        let uids = |rows: Vec<Value>| rows.iter().map(|r| r["uid"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(uids(pending_preview(&c, agent).await.unwrap()), ["p-local"], "disabled: only same-org mail");
+        c.execute("UPDATE ot.orgs SET settings='{}' WHERE id=$1", &[&org]).await.unwrap();
+        assert_eq!(uids(pending_preview(&c, agent).await.unwrap()), ["p-local", "p-net", "p-org"], "enabled: all of it");
+        let states: Vec<String> = c.query("SELECT state FROM ot.mail ORDER BY id", &[]).await.unwrap().iter().map(|r| r.get(0)).collect();
+        assert!(states.iter().all(|s| s == "pending"), "nothing claimed: {states:?}");
+    }
+
     /// A source that counts the bytes pulled out of it.
     struct Counting { inner: std::io::Cursor<Vec<u8>>, pulled: std::rc::Rc<std::cell::Cell<u64>> }
     impl std::io::Read for Counting {
