@@ -16,6 +16,9 @@ mod compression_tests;
 #[cfg(test)]
 #[path = "identity/app_tests.rs"]
 mod app_tests;
+#[cfg(test)]
+#[path = "identity/segments_tests.rs"]
+mod segments_tests;
 
 /// Which CLI the agent runs: decides tool naming, the sandbox text and
 /// which standing-note files the CLI reads itself.
