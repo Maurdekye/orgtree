@@ -209,7 +209,14 @@ module.exports = async (page) => {
   await shot('04-top-level-chat-cannot-close-request-one-bubble-per-tab')
   // each control is brought into the pane before its click, as a reader scrolls to it
   await page.click({ selector: '.dm-ask .ask-message[data-ask-tab="0"] .ask-row-pick', index: 0, scroll: true })
-  await page.click({ selector: '.dm-ask .ask-message[data-ask-tab="1"] .ask-free-response-input', scroll: true })
+  // tab 0's Other box closes with that pick, and the cards under it move up: aim only once it is gone, and
+  // record where the click went and what took it (a click that landed on Skip cleared this answer, 4.8.0 gate)
+  await page.waitFor('.dm-ask .ask-message[data-ask-tab="0"] .ask-other', { gone: true })
+  const answerAt = await page.click({ selector: '.dm-ask .ask-message[data-ask-tab="1"] .ask-free-response-input', scroll: true })
+  v.request.answerClick = { x: Math.round(answerAt.x), y: Math.round(answerAt.y),
+    focused: await page.eval(() => { const a = document.activeElement; return a ? `${a.tagName.toLowerCase()}.${String(a.className)}` : null }) }
+  page.log('answer click', v.request.answerClick)
+  if (!/ask-free-response-input/.test(v.request.answerClick.focused ?? '')) throw new Error(`the answer click did not reach the answer box: ${JSON.stringify(v.request.answerClick)}`)
   await page.type('the classic switch')
   await page.click({ selector: '.dm-ask .ask-message[data-ask-tab="2"] button.ask-row', index: 0, scroll: true })
   v.request.afterAnswers = await askState()
