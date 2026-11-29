@@ -2283,7 +2283,7 @@ test('Hubchat\'s jump button: there whenever the chat is not stuck (80 px up), a
 // messages, and the pinned layout effect ran on that reference, snapping a reader within 80 px of the end down
 // to it every five seconds. In the DM-panel kit that moved a question's Skip under a click meant for its answer.
 test('a read that brings nothing new leaves a reader near the end where they are', async (t) => {
-  const height = layOut(t)
+  layOut(t)
   const world: World = { audiences: [grant('worker')], delivered: many(60) }
   const s = await setup(t, world, { active: false })
   await s.openChat('worker')
@@ -2292,11 +2292,7 @@ test('a read that brings nothing new leaves a reader near the end where they are
   world.delivered = [...world.delivered!]   // the same messages, read again
   await nextRead()
   assert.equal(timeline().scrollTop, 4950, 'nothing arrived: the view does not move')
-  // POSITIVE CONTROL: something that does arrive still takes the stuck view to it
-  height.scroll = 5100
-  world.delivered = [...world.delivered!, mail('fresh', 'worker', '2026-11-21T09:00:00Z')]
-  await nextRead()
-  assert.equal(timeline().scrollTop, 5100, 'a new message is followed')
+  // (a message that does arrive is still followed: 'MEASURED CAUSE: a chat of more than fifty messages…' above)
 })
 
 test('Hubchat\'s jump button stays round in a settings-sized window: its rule outweighs `.settings button`', async () => {
