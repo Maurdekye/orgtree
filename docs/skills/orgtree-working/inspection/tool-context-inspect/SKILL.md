@@ -49,7 +49,7 @@ Orgtree stores no copy of the prompt text, only digests. `last_sent` compares no
 - `changed_parts`: launch parts whose digest changed (`system_prompt`, `tools`, `model`, `folders`, `startup`, ...).
 - `files`: each instruction file as `unchanged`, `changed`, `added`, `removed` or `unknown`.
 - `sections`: each refreshable prompt section (rules, charter, team charters, app-wide, org.md, standing notes) as `same`, `changed` or `unknown`.
-- On Claude Code seats, the session file keeps the whole system prompt the session started with, the harness's own blocks included (`prompt_snapshot`), and the envelopes it was sent. The segments are then those blocks, each attributed, with the appended prompt marked `same` or `changed`, and the last envelope the session got. `claude_session` says whether the file was found and read in full; at most 64 MiB is read.
+- On Claude Code seats, the session file keeps the system prompt the session started with (`prompt_snapshot`) and the envelopes it was sent. The segments are then that prompt's blocks, each attributed, plus the last envelope the session got. The harness's own blocks are listed with their size only: their text is not shown. The last block is shown only when it is exactly the prompt Orgtree would append now (`same`); otherwise it is `changed` and its text is not shown either, because its position alone doesn't prove Orgtree wrote it. `claude_session` says whether the file was found and read in full; at most 64 MiB is read, and a record cut at that limit is not used.
 
 ## Example
 

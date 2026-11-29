@@ -11,7 +11,7 @@
 //! (`Actor::starting_context`).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::BufRead;
+use std::io::{BufRead, Read};
 use std::path::Path;
 
 use serde_json::{json, Value};
@@ -173,12 +173,17 @@ pub fn read_claude_session(path: &Path, max: u64) -> std::io::Result<SessionRead
     let len = file.metadata().map(|m| m.len()).unwrap_or(0);
     let mut reader = std::io::BufReader::new(file);
     let mut out = SessionRead::default();
-    let mut line = String::new();
+    let mut buf: Vec<u8> = Vec::new();
     loop {
-        line.clear();
-        let n = reader.read_line(&mut line)?;
+        buf.clear();
+        // the ceiling bounds the read itself, inside a record too (bytes, so a
+        // cut inside a character is not an error)
+        let n = (&mut reader).take(max.saturating_sub(out.read_bytes)).read_until(b'\n', &mut buf)?;
         if n == 0 { break; }
         out.read_bytes += n as u64;
+        // a record cut at the ceiling is partial evidence: never parsed
+        if buf.last() != Some(&b'\n') && out.read_bytes >= max { break; }
+        let Ok(line) = std::str::from_utf8(&buf) else { continue };
         if line.contains("\"prompt_snapshot\"") {
             if let Ok(v) = serde_json::from_str::<Value>(&line) {
                 if v["attachment"]["type"] == "prompt_snapshot" {
@@ -220,25 +225,30 @@ fn user_text(content: &Value) -> Option<String> {
 #[nolog]
 pub fn snapshot_items(blocks: &[String], appended_now: &str) -> Vec<Item> {
     let last = blocks.len().saturating_sub(1);
+    // Design answer 3 (USER 2026-11-29 19:01Z): harness text is marked, never
+    // returned (bounce m9fe826eb6512). Its size is metadata; the text is not.
+    let hidden = |kind: &'static str, origin: String, chars: usize, note: &str| {
+        let mut i = Item::hidden(SYSTEM_PROMPT, kind, origin, note);
+        i.seg.source_chars = Some(chars);
+        i
+    };
     blocks.iter().enumerate().map(|(n, b)| {
-        if n == last && !blocks.is_empty() {
-            let same = b.trim() == appended_now.trim();
-            let mut seg = Segment::new(ORGTREE, super::identity::K_RULES, "appended system prompt as the session holds it").with(b.clone());
-            seg.delivered_by = ORGTREE;
-            Item::new(SYSTEM_PROMPT, seg).status(if same { "same" } else { "changed" })
-                .note(if same { "identical to the prompt the next launch would append; its attributed segments are in view=now" }
-                      else { "differs from the prompt the next launch would append; view=now shows the current attributed text" })
-        } else if b == "__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__" {
-            let mut seg = Segment::new(HARNESS, K_HARNESS_PROMPT, "harness cache boundary marker").with(b.clone());
-            seg.delivered_by = HARNESS;
-            Item::new(SYSTEM_PROMPT, seg)
+        let chars = b.chars().count();
+        if n == last && b.trim() == appended_now.trim() {
+            // verified: byte for byte the prompt Orgtree appends now
+            let seg = Segment::new(ORGTREE, super::identity::K_RULES, "appended system prompt as the session holds it").with(b.clone());
+            Item::new(SYSTEM_PROMPT, seg).status("same")
+                .note("identical to the prompt the next launch would append; its attributed segments are in view=now")
+        } else if n == last {
+            // position alone does not prove Orgtree wrote it, so its text is not shown
+            hidden(K_HARNESS_PROMPT, "last system prompt block (where Orgtree's appended prompt goes)".into(), chars,
+                "differs from the prompt the next launch would append, so it cannot be verified as Orgtree's; text not shown. view=now shows the current attributed text").status("changed")
         } else {
             let kind = if b.starts_with("# Environment") { K_HARNESS_ENV }
                 else if b.starts_with("# Memory") { K_HARNESS_MEMORY }
                 else { K_HARNESS_PROMPT };
-            let mut seg = Segment::new(HARNESS, kind, format!("Claude Code system prompt block {}", n + 1)).with(b.clone());
-            seg.delivered_by = HARNESS;
-            Item::new(SYSTEM_PROMPT, seg).status("same")
+            hidden(kind, format!("Claude Code system prompt block {}", n + 1), chars,
+                "the harness's own text, kept in its session file; not shown (only its size)")
         }
     }).collect()
 }

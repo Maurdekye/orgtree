@@ -10042,7 +10042,7 @@ impl Actor {
 
         // ---- system prompt: the harness's own, the files it reads, then Orgtree's appended prompt
         items.push(Item::hidden(ci::SYSTEM_PROMPT, ci::K_HARNESS_PROMPT, format!("{harness} built-in system prompt"),
-            if claude { "Claude Code writes its own system prompt ahead of the one Orgtree appends; Orgtree does not see it at launch. view=last_sent shows the copy the running session holds (its prompt_snapshot)." }
+            if claude { "Claude Code writes its own system prompt ahead of the one Orgtree appends; Orgtree does not see it at launch. Its text is never shown; view=last_sent lists the session's copy (prompt_snapshot) by size and compares Orgtree's part." }
             else { "the harness's own instructions; Orgtree does not see them" }));
         if matches!(lane, prompt::Lane::Claude | prompt::Lane::Codex) {
             items.push(Item::hidden(ci::SYSTEM_PROMPT, ci::K_HARNESS_ENV, format!("{harness} environment block"),
