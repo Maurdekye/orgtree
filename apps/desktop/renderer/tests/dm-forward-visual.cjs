@@ -94,6 +94,18 @@ module.exports = async (page) => {
   await page.sleep(200)
   await shot('03-two-selected-the-selection-bar')
 
+  // ------------------------------------------------ 3a. New chat's agents list, the rows Forward to's must match
+  // (USER 2026-11-30 mfad42ee7fd6e: Forward to's rows were taller)
+  const rowHeights = (frame) => page.eval((sel) => [...document.querySelectorAll(sel + ' .tray-row')]
+    .map(r => ({ id: r.dataset.dmPick, h: Math.round(r.getBoundingClientRect().height * 10) / 10 })), frame)
+  await page.click('.dm-list-head .dm-new')
+  await page.waitFor('.dm-newchat .tray-row')
+  await page.sleep(400)
+  v.newchatRows = await rowHeights('.dm-newchat')
+  await shot('03b-new-chat-the-agents-list')
+  await page.click('.dm-newchat .dm-newchat-close')
+  await until('New chat to go back', async () => !(await page.eval(() => !!document.querySelector('.dm-newchat'))))
+
   // ------------------------------------------------ 3. Forward to
   await clickText('.dm-selbar button', 'Forward')
   await page.waitFor('.dm-forward')
@@ -120,11 +132,18 @@ module.exports = async (page) => {
       foot: box(sweep.querySelector('.dm-forward-foot')), tray: box(sweep.querySelector('.tray')), note: box(sweep.querySelector('.dm-forward-note')),
     }
   })
+  v.forwardRows = await rowHeights('.dm-forward')
   await shot('04-forward-to-two-chats-with-a-note')
   await page.click('.dm-forward-send')
   await until('the sweep to go back', async () => !(await page.eval(() => !!document.querySelector('.dm-forward'))))
   v.sent = await page.eval(() => ({ toasts: window.__dm.toasts.slice(), sweep: !!document.querySelector('.dm-forward'),
     selected: document.querySelectorAll('.dm-msg.sel').length }))
+  // USER 2026-11-30 m3651f9ed3a31: the first chat picked opens, at the forward
+  await until('the chat forwarded to to open', async () => (await page.eval(() => document.querySelector('.dm-head')?.getAttribute('data-dm-peer'))) === 'solo')
+  await page.sleep(600)
+  v.jump = await page.eval(() => ({ peer: document.querySelector('.dm-head')?.getAttribute('data-dm-peer') ?? null,
+    flashed: [...document.querySelectorAll('.dm-msg.flash')].map(m => !!m.querySelector('.mail-forward')) }))
+  await shot('04b-after-forward-the-chat-it-went-to')
 
   // ------------------------------------------------ 4. the forwarded card, where it went
   const card = () => page.eval(() => {

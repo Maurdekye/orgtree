@@ -193,6 +193,14 @@ if (flag === '--expect') {
   eq(v.sent.toasts, ['the messages are already in this chat', 'forwarded 2 messages to 2 of 2 chats', 'not forwarded, no longer available: summary.pdf'])
   eq(v.sent.sweep, false, 'the sweep went back')
   eq(v.sent.selected, 0, 'and what was forwarded is no longer selected')
+  // the rows are New chat's, row for row (USER 2026-11-30 mfad42ee7fd6e)
+  const byId = (rows) => Object.fromEntries(rows.map(r => [r.id, r.h]))
+  const nc = byId(v.newchatRows), fw = byId(v.forwardRows)
+  ok(Object.keys(nc).length >= 3, 'POSITIVE CONTROL: New chat\'s rows were measured')
+  for (const id of Object.keys(nc)) if (id in fw) ok(Math.abs(nc[id] - fw[id]) <= 0.5, `${id}: Forward to's row is New chat's height (${fw[id]} vs ${nc[id]})`)
+  // the chat it went to opens, at the forward (USER 2026-11-30 m3651f9ed3a31)
+  eq(v.jump.peer, 'solo', 'the first chat picked opens')
+  eq(v.jump.flashed, [true], 'with the forward shown')
   // 4. the forwarded card, in the chat it went to
   for (const where of ['chat', 'light']) {
     const c = v.card[where]
@@ -218,6 +226,6 @@ if (flag === '--expect') {
   eq(v.classic.note, 'Both of these are for the release notes.')
   ok(!/AGENT FRAME|FORWARDED BY THE USER/.test(v.classic.all), 'nor there')
   ok(/^Both of these are for the release notes\./.test(v.classic.row) || /Both of these/.test(v.classic.row), 'its list row says the note')
-  eq(v.shots.length, 8)
+  eq(v.shots.length, 10)
 }
 console.log(JSON.stringify({ ok: true, expect: flag === '--expect', checked, shots: result.shots?.length, session: result.session, guards: result.guards, out: evidence }))
