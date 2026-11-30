@@ -98,7 +98,5 @@ export function forwardTargetOf(
   return { kind: 'mail', id: m.id }
 }
 
-/** The most chats one forward goes to (the limit a message to several recipients has). */
-export const FORWARD_MAX_CHATS = 10
 /** The most messages one forward holds (the engine's `MAX_MESSAGES`). */
 export const FORWARD_MAX_MESSAGES = 20

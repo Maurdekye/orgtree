@@ -4945,11 +4945,12 @@ main.solo { width: 100%; }
    window holds one (the user's chats: dm/DmPanel.tsx). Both are the canvas's
    own pieces and must look as they do there; these three rules used to
    restyle their buttons and fields (square 14px buttons, a padded 70px text
-   box, 14px names). `:where()` keeps each rule's weight exactly what it was
+   box, 14px names). Forward to is New chat's list too (USER 2026-11-30
+   mfad42ee7fd6e: its rows were taller). `:where()` keeps each rule's weight exactly what it was
    for everything else (USER 2026-11-24 m15c78be3a1db, m01b34826d073). */
-.settings button:where(:not(.cc-composer *, .dm-newchat *)) { font-size: 14px; padding: 7px 15px; border-radius: 6px; }
+.settings button:where(:not(.cc-composer *, .dm-newchat *, .dm-forward *)) { font-size: 14px; padding: 7px 15px; border-radius: 6px; }
 .settings .iconbtn { padding: 7px 11px; }
-.settings input:where(:not(.cc-composer *, .dm-newchat *)), .settings select, .settings textarea:where(:not(.cc-composer *)) {
+.settings input:where(:not(.cc-composer *, .dm-newchat *, .dm-forward *)), .settings select, .settings textarea:where(:not(.cc-composer *)) {
   font-size: 14.5px; padding: 8px 11px; border-radius: 6px;
   min-width: 0; max-width: 100%; box-sizing: border-box;
 }

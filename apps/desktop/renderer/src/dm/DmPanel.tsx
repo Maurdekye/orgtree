@@ -90,9 +90,10 @@ import { agentCopyEntry, contextMenuBelongsTo, copyToClipboard, useContextMenu, 
 import type { MenuEntry, MenuItem } from '../canvas/contextmenu'
 import { mailMenuEntries } from '../canvas/mailidentity'
 import { mailRowCopyText } from '../canvas/copytext'
-import { FORWARD_MAX_CHATS, FORWARD_MAX_MESSAGES, forwardBrief, forwardTargetOf, mailForward } from '../canvas/forwardmail'
+import { FORWARD_MAX_MESSAGES, forwardBrief, forwardTargetOf, mailForward } from '../canvas/forwardmail'
 import type { ForwardTarget } from '../canvas/forwardmail'
 import { useComposerEnter } from '../enterkey'
+import { composerSendKey } from '../composerkeys'
 import type { CopyableMailRow } from '../canvas/copytext'
 import { refToken } from '../canvas/reflinks'
 import type { RefRoutes } from '../canvas/reflinks'
@@ -444,33 +445,37 @@ export function DmPanel({ slug, tree, toast, refresh, close, jumpTo, jumpSeq, ju
   // mailbox asks (`getMailById`), and joins its chat's timeline.
   const [flash, setFlash] = useState<{ key: string; seq: number } | null>(null)
   const jumped = useRef<string | null>(null)
+  /** open the chat holding mail `id` and show it there; `peer` names the chat of the user's own mail (it names
+   *  no recipient when read back by id); `current` says the asker still wants it when the read comes back */
+  const showMail = useCallback((id: string, peer: string | undefined, current: () => boolean) => {
+    // a copy the queue made of a message is that message (dm/model.ts folds it)
+    for (const c of chats) {
+      const e = c.entries.find(x => x.key === id || x.copies?.includes(id))
+      if (e) { select(c.peer); setFlash({ key: e.key, seq: Date.now() }); return }
+    }
+    if (id.startsWith('ask:')) return
+    getMailById(slug, 'user', id).then((r) => {
+      if (!current()) return
+      const mail = r.mail
+      if (!mail) { toast(['That message is not in your mailbox any more.']); return }
+      // the user's own message joins its chat's sent mail, under the recipient the asker named (View in chat);
+      // without one there is no chat to show it in
+      const chat = mail.from === USER ? peer : mail.from
+      if (!chat) { toast(['That message is not in a chat.']); return }
+      const row = mail.from === USER ? { ...mail, to: chat } as MailEntry : mail
+      setLooked(old => [...old.filter(l => !(l.slug === slug && l.mail.id === row.id)), { slug, mail: row }])
+      select(chat); setFlash({ key: id, seq: Date.now() })
+    }).catch((e: Error) => { if (current()) toast([`could not open that message: ${e.message}`]) })
+  }, [chats, slug, select, toast])
   useEffect(() => {
     const request = jumpKey(jumpTo, jumpSeq)
     if (!jumpTo || !box || jumped.current === request) return
     jumped.current = request
     if (jumpTo === '@user') return
-    const show = (peer: string) => { select(peer); setFlash({ key: jumpTo, seq: Date.now() }) }
-    // a copy the queue made of a message is that message (dm/model.ts folds it)
-    for (const c of chats) {
-      const e = c.entries.find(x => x.key === jumpTo || x.copies?.includes(jumpTo))
-      if (e) { select(c.peer); setFlash({ key: e.key, seq: Date.now() }); return }
-    }
-    if (jumpTo.startsWith('ask:')) return
     let live = true
-    getMailById(slug, 'user', jumpTo).then((r) => {
-      if (!live || jumped.current !== request) return
-      const mail = r.mail
-      if (!mail) { toast(['That message is not in your mailbox any more.']); return }
-      // the user's own message joins its chat's sent mail, under the recipient the asker named (View in chat);
-      // without one there is no chat to show it in
-      const peer = mail.from === USER ? jumpPeer : mail.from
-      if (!peer) { toast(['That message is not in a chat.']); return }
-      const row = mail.from === USER ? { ...mail, to: peer } as MailEntry : mail
-      setLooked(old => [...old.filter(l => !(l.slug === slug && l.mail.id === row.id)), { slug, mail: row }])
-      show(peer)
-    }).catch((e: Error) => { if (live) toast([`could not open that message: ${e.message}`]) })
+    showMail(jumpTo, jumpPeer, () => live && jumped.current === request)
     return () => { live = false }
-  }, [jumpTo, jumpSeq, jumpPeer, box, chats, slug, select, toast])
+  }, [jumpTo, jumpSeq, jumpPeer, box, showMail])
 
   const readNow = useCallback((mails: MailEntry[]) => {
     const fresh = mails.filter(m => m.id && !readLocally(slug, m.id))
@@ -672,10 +677,17 @@ export function DmPanel({ slug, tree, toast, refresh, close, jumpTo, jumpSeq, ju
       {fwdSweep && forwarding && <DmForward key={forwarding.seq} slug={slug} tree={tree} nodes={nodes} refs={refs} toast={toast}
         items={forwarding.items} from={forwarding.from} closing={fwdSweep === 'closing'}
         close={closeForward} onClosed={() => { setFwdSweep(null); setForwarding(null) }}
-        onSent={() => {
+        onSent={(to) => {
           // the selection it came from is spent; each chat it went to has its new bubble at the next read
           forwarding.done(); closeForward()
           setReadBump(n => n + 1); setAudBump(n => n + 1); refresh?.()
+          // USER 2026-11-30 m3651f9ed3a31: the chat it went to opens at the forward; with several, the first picked
+          // that took it (coordinator); a forward the engine named no id for opens its chat alone
+          const first = to[0]
+          if (first) {
+            if (first.id) showMail(first.id, first.peer, () => true)
+            else select(first.peer)
+          }
         }} />}
     </div>
   )
@@ -2099,8 +2111,9 @@ function DmNewChat({ tree, nodes, refs, open, closing, close, onClosed, onPick }
 export interface DmForwardItem { target: ForwardTarget; who: string; at: string; brief: string; files: number }
 
 /** FORWARD TO (USER 2026-11-29 14:39:28Z mb59e62f8fe56; rulings 14:57:14Z m350d24bf7543): New chat's sweep, the
- *  same agents list in the same panel box, where a press picks a chat or lets it go, up to ten. Under the list:
- *  what is forwarded, a note, the composer's notice switch, and Send.
+ *  same agents list in the same panel box, where a press picks a chat or lets it go, any number of them. Under the
+ *  list: what is forwarded, a note, the composer's notice switch, and Send. Ctrl+Enter (Command+Enter) sends from
+ *  anywhere in it, the composer's own deliberate send key; a plain Enter keeps its place's meaning.
  *
  *  Every chat picked gets ONE mail from the user that carries the messages. The engine builds it from its own
  *  rows: this window names the messages by identity and nothing more (engine domain/forward.rs). The mail is
@@ -2120,8 +2133,8 @@ function DmForward({ slug, tree, nodes, refs, toast, items, from, closing, close
   closing: boolean
   close: () => void
   onClosed: () => void
-  /** at least one chat took it */
-  onSent: (to: string[]) => void
+  /** at least one chat took it: those that did, in the order picked, with the mail each was sent */
+  onSent: (to: { peer: string; id?: string }[]) => void
 }) {
   const [query, setQuery] = useState('')
   const [archived, setArchived] = useState(false)
@@ -2171,20 +2184,19 @@ function DmForward({ slug, tree, nodes, refs, toast, items, from, closing, close
   const pick = (id: string) => {
     const why = cannotPick(id)
     if (why) { toast([why]); return }
-    if (!picked.includes(id) && picked.length >= FORWARD_MAX_CHATS) { toast([`A forward goes to at most ${FORWARD_MAX_CHATS} chats at once.`]); return }
     setPicked(p => p.includes(id) ? p.filter(x => x !== id) : [...p, id])
   }
   const ready = picked.length > 0 && !sending && check?.ok === true
   const send = async () => {
     if (!ready) return
     setSending(true)
-    const sent: string[] = [], refused: string[] = []
+    const sent: { peer: string; id?: string }[] = [], refused: string[] = []
     const missing = new Set<string>()
     for (const id of picked) {
       try {
         const r = await forwardMessages(slug, id, targets, note.trim(), notice)
         if (r.accepted === false) throw new Error('the forward was not accepted')
-        sent.push(id)
+        sent.push({ peer: id, id: typeof r.id === 'string' ? r.id : undefined })
         for (const f of r.missing ?? []) missing.add(f.name)
       } catch (e) { refused.push(`${id}: ${e instanceof Error ? e.message : String(e)}`) }
     }
@@ -2202,6 +2214,13 @@ function DmForward({ slug, tree, nodes, refs, toast, items, from, closing, close
     : `Forward ${count(items.length, 'message')} to ${count(picked.length, 'chat')}${notice ? ' as a notice' : ''} (${enterKey.hint})`
   return (
     <div ref={el} className={'tray-panel dm-forward' + (closing ? ' closing' : '')} role="dialog" aria-label="Forward to"
+      onKeyDownCapture={(e) => {
+        // Ctrl+Enter (Command+Enter) from the filter, a row or the note: the composer's send key with Enter set to
+        // make a new line, so a plain Enter never sends from here. Taken before the row's button reads it as a press.
+        if (!composerSendKey(e, 'newline')) return
+        e.preventDefault(); e.stopPropagation()
+        void send()
+      }}
       onAnimationEnd={(e) => { if (closing && e.target === e.currentTarget) onClosed() }}>
       <div className="dm-newchat-bar">
         <b className="dm-newchat-title" title="Pick the chats to forward to. Each gets one message from you that carries what you forward. An agent that cannot write to you yet is given an audience with you by it, as by any message you send.">

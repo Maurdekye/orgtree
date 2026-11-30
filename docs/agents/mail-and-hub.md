@@ -55,7 +55,8 @@ files. A list row and Copy say the note or what is forwarded (`forwardBrief`, `f
 the chats a bubble's menu has **Forward…** and **Select** after Reply and a Forward button beside Reply and Copy; a
 question card's menu has both. Ctrl+click or Select picks several: Hubchat's selection with its bar over the message
 box (count, hint, Reply, Forward, clear; Escape clears). **Forward to** is New chat's sweep over the chat list with
-several picks (at most ten), what is forwarded, a note, the composer's notice switch and Send; the chat the messages
+any number of picks, what is forwarded, a note, the composer's notice switch and Send (Ctrl/Command+Enter sends from
+anywhere in it); after a forward the first chat that took it opens at the forward; the chat the messages
 are in and a retired agent cannot be picked; it closes by its own close and Escape only, so a note is not lost to a
 click beside it. One call per chat picked; the toast names each refusal and each file that was gone. Not built: outside
 addresses and other organizations as destinations, forwarding agent-to-agent mail from a desk, a megaphone forward.
