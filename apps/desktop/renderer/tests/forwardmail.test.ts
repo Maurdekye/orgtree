@@ -7,9 +7,10 @@ import './harness'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  FORWARD_MAX_CHATS, FORWARD_MAX_MESSAGES, forwardBrief, forwardCopyText, forwardedFiles, forwardParty, forwardTargetOf,
+  FORWARD_MAX_MESSAGES, forwardBrief, forwardCopyText, forwardedFiles, forwardParty, forwardTargetOf,
   mailForward, ownFiles,
 } from '../src/canvas/forwardmail'
+import * as forwardModule from '../src/canvas/forwardmail'
 import { mailRowCopyText } from '../src/canvas/copytext'
 
 const item = (extra: Record<string, unknown> = {}) =>
@@ -81,6 +82,7 @@ test('what can be forwarded: a stored message and a question, by identity', () =
   assert.equal(forwardTargetOf({ ask: { id: 'c1', tabs: [{ kind: 'credits' }, { kind: 'scope' }] } }), null, 'a credit or access request is not forwarded')
   assert.equal(forwardTargetOf({ ask: { id: 'q4', question: 'x' } }, { moving: true }), null)
   // the engine's limits, said before it is asked
-  assert.equal(FORWARD_MAX_CHATS, 10)
   assert.equal(FORWARD_MAX_MESSAGES, 20)
+  // a forward goes to any number of chats, one message each (USER 2026-11-30 mfad42ee7fd6e)
+  assert.equal('FORWARD_MAX_CHATS' in forwardModule, false)
 })

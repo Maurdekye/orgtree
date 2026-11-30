@@ -81,8 +81,16 @@ function engine(world: World) {
           files: world.gone?.[f.id] ? [{ name: world.gone[f.id], bytes: 5, present: false }] : [] })) } })
       }
       if (world.refuse?.includes(to)) return json({ detail: `${to} cannot be reached (its session is lost); nothing was sent` }, 409)
+      // the engine keeps the forward as the user's sent mail, readable by id at once
+      ;(world.sent ??= []).push(sent(`m-fwd-${to}`, to, '2026-11-20T11:00:00Z', { body: String(body?.text ?? '') }))
       return json({ accepted: true, id: `m-fwd-${to}`, ref: `@mail:m-fwd-${to}`, forwarded: forward.length,
         missing: forward.filter(f => world.gone?.[f.id]).map(f => ({ name: world.gone![f.id], of: f.id })) })
+    }
+    const byId = path.match(/\/mail\/user\/([^/?]+)/)
+    if (byId) {
+      const id = decodeURIComponent(byId[1]!)
+      const found = [...(world.sent ?? []), ...(world.delivered ?? [])].find(m => (m as { id: string }).id === id) ?? null
+      return json({ found: !!found, mail: found })
     }
     if (/\/nodes\/[^/]+\/chat(\?|$)/.test(path)) return json({ messages: [], live: [], pending_mail: [], busy: false, responding: false,
       windowed: true, has_older: false, before: null, draft_epoch: 'synthetic:0' })
@@ -240,7 +248,10 @@ test('forwarding sends one message to each chat picked, naming what it forwards 
   for (const c of sentTo) assert.deepEqual(c.body, { text: 'see this', forward: [{ kind: 'mail', id: 'm1' }], surface: 'dm' })
   assert.deepEqual(s.state.toasts, ['forwarded to 2 of 2 chats'])
   assert.equal(document.querySelector('.dm-forward:not(.closing)') === null, true, 'the sweep went back')
-  assert.equal(document.querySelector('.dm-head')?.getAttribute('data-dm-peer'), 'lead', 'and the chat on screen stays')
+  // USER 2026-11-30 m3651f9ed3a31: it jumps to the chat forwarded to (several: the first picked), at the forward
+  await inAct(async () => { await flush(12) })
+  assert.equal(document.querySelector('.dm-head')?.getAttribute('data-dm-peer'), 'solo', 'the first chat picked opens')
+  assert.deepEqual(s.all<HTMLElement>('.dm-msg.flash').map(m => m.dataset.dmEntry), ['m-fwd-solo'], 'with the forward shown in it')
 })
 
 test('a forward alone is a message, and the notice switch sends it as a notice with no chats mark', async (t) => {
@@ -294,6 +305,10 @@ test('Ctrl+click and Select pick several messages; the bar forwards them in the 
   assert.deepEqual(s.state.toasts.slice(said), ['forwarded 3 messages to 1 of 1 chat'])
   assert.equal(document.querySelector('.dm-selbar') === null, true, 'what was forwarded is no longer selected')
   assert.equal(s.all('.dm-msg.sel').length, 0)
+  // the forward opened the chat it went to; back to the chat the messages are in
+  await inAct(async () => { await flush(12) })
+  assert.equal(document.querySelector('.dm-head')?.getAttribute('data-dm-peer'), 'solo')
+  await s.openChat('lead')
 
   // the bar's Reply answers every selected message, as Hubchat's does
   await s.click(s.msg('m1')!.querySelector('.dm-bubble'), 'm1', { ctrlKey: true })
@@ -308,7 +323,7 @@ test('Ctrl+click and Select pick several messages; the bar forwards them in the 
   assert.equal(document.querySelector('.dm-selbar') === null, true)
 })
 
-test('the chat the messages are in and a retired agent cannot be picked, and a forward goes to at most ten chats', async (t) => {
+test('the chat the messages are in and a retired agent cannot be picked, and a forward goes to any number of chats', async (t) => {
   const many = ['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 'a8', 'a9', 'a10', 'a11']
   const big = tree()
   ;(big.roots as unknown[]).push(...many.map(id => node(id)))
@@ -325,11 +340,13 @@ test('the chat the messages are in and a retired agent cannot be picked, and a f
   assert.equal(s.pickRow('old')!.dataset.dmNopick, 'yes')
   await s.click(s.pickRow('old')!.querySelector('.tray-main'), 'old\'s row')
   assert.equal(s.state.toasts.at(-1), 'old is retired and cannot be written to')
-  for (const id of many.slice(0, 10)) await s.click(s.pickRow(id)!.querySelector('.tray-main'), `${id}'s row`)
-  assert.equal(s.all('.dm-forward .tray-row[data-dm-picked]').length, 10)
-  await s.click(s.pickRow('a11')!.querySelector('.tray-main'), 'an eleventh row')
-  assert.equal(s.all('.dm-forward .tray-row[data-dm-picked]').length, 10)
-  assert.equal(s.state.toasts.at(-1), 'A forward goes to at most 10 chats at once.')
+  // USER 2026-11-30 mfad42ee7fd6e: no cap; each chat is its own message
+  for (const id of many) await s.click(s.pickRow(id)!.querySelector('.tray-main'), `${id}'s row`)
+  assert.equal(s.all('.dm-forward .tray-row[data-dm-picked]').length, 11)
+  assert.equal(s.state.toasts.at(-1), 'old is retired and cannot be written to', 'no limit is said')
+  assert.equal(s.sendButton()!.textContent, 'Forward to 11 chats')
+  await s.click(s.sendButton(), 'Forward')
+  assert.deepEqual(s.forwards().map(c => c.path.match(/\/nodes\/([^/]+)\/message$/)![1]), many)
 })
 
 test('a chat that refuses is named; a file that is gone is named before Send and after; nobody taking it leaves the sweep open', async (t) => {
@@ -341,11 +358,14 @@ test('a chat that refuses is named; a file that is gone is named before Send and
   await s.click(s.sendButton(), 'Forward')
   assert.deepEqual(s.state.toasts, ['forwarded to 0 of 1 chat', 'solo: solo cannot be reached (its session is lost); nothing was sent'])
   assert.equal(document.querySelector('.dm-forward:not(.closing)') !== null, true, 'nothing went: the picks and the note are still there')
+  assert.equal(document.querySelector('.dm-head')?.getAttribute('data-dm-peer'), 'lead', 'and the chat on screen stays')
   await s.click(s.pickRow('worker')!.querySelector('.tray-main'), 'worker\'s row')
   await s.click(s.sendButton(), 'Forward')
   assert.deepEqual(s.state.toasts.slice(2), ['forwarded to 1 of 2 chats', 'solo: solo cannot be reached (its session is lost); nothing was sent',
     'not forwarded, no longer available: gone.txt'])
   assert.equal(document.querySelector('.dm-forward:not(.closing)') === null, true, 'one chat took it: the sweep went back')
+  await inAct(async () => { await flush(12) })
+  assert.equal(document.querySelector('.dm-head')?.getAttribute('data-dm-peer'), 'worker', 'the first chat that took it opens, not the one that refused')
 })
 
 test('an engine that does not know forwarding is never sent the note alone', async (t) => {
@@ -435,4 +455,49 @@ test('a forward with no note says what it forwards in the chat\'s row, and can i
   assert.match(s.all<HTMLElement>('.dm-row').find(r => r.dataset.dmChat === 'solo')!.querySelector('.dm-row-prev')?.textContent ?? '', /^You:\s*Forwarded: The plan is ready\.$/)
   await s.choose(s.msg('f1')!.querySelector('.dm-bubble'), 'Forward…')
   assert.deepEqual(s.checks().at(-1)!.body!.forward, [{ kind: 'mail', id: 'f1' }], 'by its own id: the engine opens it up')
+})
+
+// USER 2026-11-30 m25a965cc0984: Ctrl+Enter (Command+Enter) forwards from anywhere in Forward to, as Send does
+test('Ctrl+Enter forwards from the filter, a row or the note; plain Enter does not, and nothing happens with nothing picked', async (t) => {
+  const s = await setup(t, world())
+  await s.openChat('lead')
+  await s.choose(s.msg('m1')!.querySelector('.dm-bubble'), 'Forward…')
+  const key = async (el: Element | null | undefined, init: KeyboardEventInit, what: string) => {
+    assert.ok(el, `${what} is on screen`)
+    await inAct(async () => { el.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true, ...init })); await flush(8) })
+  }
+  const filter = () => document.querySelector<HTMLInputElement>('.dm-forward .tray-filter')
+  const to = () => s.forwards().map(c => c.path.match(/\/nodes\/([^/]+)\/message$/)![1])
+  await key(filter(), { ctrlKey: true }, 'the filter')
+  assert.equal(s.forwards().length, 0, 'nothing picked: nothing goes')
+  assert.equal(document.querySelector('.dm-forward:not(.closing)') !== null, true)
+  await s.click(s.pickRow('solo')!.querySelector('.tray-main'), 'solo\'s row')
+  await key(filter(), {}, 'the filter')
+  assert.equal(s.forwards().length, 0, 'plain Enter in the filter does not send')
+  await key(filter(), { ctrlKey: true }, 'the filter')
+  assert.deepEqual(to(), ['solo'], 'Ctrl+Enter in the filter forwards')
+  assert.equal(document.querySelector('.dm-forward:not(.closing)') === null, true, 'the sweep went back')
+
+  // again, from a picked row with Command+Enter: one forward, and the key does not let the row go first
+  await inAct(async () => { await flush(12) })
+  await s.openChat('lead')
+  await s.choose(s.msg('m2')!.querySelector('.dm-bubble'), 'Forward…')
+  await s.click(s.pickRow('worker')!.querySelector('.tray-main'), 'worker\'s row')
+  await key(s.pickRow('worker')!.querySelector('.tray-main'), { metaKey: true }, 'worker\'s row')
+  assert.deepEqual(to(), ['solo', 'worker'], 'Command+Enter on a row forwards')
+  assert.deepEqual(s.forwards()[1]!.body!.forward, [{ kind: 'mail', id: 'm2' }])
+})
+
+// USER 2026-11-30 mfad42ee7fd6e: Forward to's agents list is New chat's, row for row; the settings window's
+// button and field rules must leave both alone (styles.css "NOT THE DESK'S MESSAGE BOX AND NOT THE AGENTS LIST")
+test('the settings window restyles neither New chat\'s agents list nor Forward to\'s', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { default: path } = await import('node:path')
+  const css = readFileSync(path.join(__SRC_DIR__, 'styles.css'), 'utf8')
+  const rules = [...css.matchAll(/^\.settings (button|input):where\(:not\(([^)]*)\)\)/gm)]
+  assert.equal(rules.length, 2, 'POSITIVE CONTROL: the button and field rules are read')
+  for (const r of rules) {
+    assert.match(r[2]!, /\.dm-newchat \*/, `${r[1]}: New chat is left alone`)
+    assert.match(r[2]!, /\.dm-forward \*/, `${r[1]}: Forward to is left alone too`)
+  }
 })
