@@ -47,8 +47,13 @@ pub async fn read(State(engine):State<Arc<Engine>>,Path(slug):Path<String>,axum:
 /// USER 2026-12-01 mb295f9ed07af "A + members can grant": members host panels and answer prompts.
 #[nolog]
 pub(super) fn native_user(engine:&Engine,headers:&axum::http::HeaderMap,scope:Option<&Scope>,org_uuid:&str)->Result<(),super::error::ApiError>{
-    let _=(scope,org_uuid);
-    if !super::token_ok_headers(&engine.cfg.desktop_token,false,headers){return Err(super::error::ApiError::forbidden("app host and permission operations require the desktop user credential"));}Ok(())
+    if super::token_ok_headers(&engine.cfg.desktop_token,false,headers){return Ok(());}
+    match scope{
+        // only the remote door makes a member scope (remote_access::admit), after its own org check; checked again here
+        Some(Scope::Member{orgs,..}) if orgs.iter().any(|o|o==org_uuid)=>Ok(()),
+        Some(Scope::Full) if engine.cfg.standalone=>Ok(()),
+        _=>Err(super::error::ApiError::forbidden("app host and permission operations require the desktop user credential")),
+    }
 }
 
 #[nolog]
