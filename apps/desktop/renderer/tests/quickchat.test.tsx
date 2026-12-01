@@ -147,12 +147,13 @@ test('the Quick chat position is Top by default, kept, and only top/bottom/none'
   localStorage.clear()
 })
 
-test('the model with no history prefers Opus, then Sol, then Argon, then Wonder, then anything hireable', () => {
+test('the model with no history prefers Opus, then Sol, then Wonder, then anything hireable; never a legacy tier (Argon, USER 2026-12-01 m01c92487688f)', () => {
   assert.equal(quickChatTier(undefined, ['haiku', 'sonnet', 'opus', 'sol']), 'opus')
   assert.equal(quickChatTier(undefined, ['luna', 'sol', 'flash']), 'sol')
   assert.equal(quickChatTier(undefined, ['flash', 'wonder', 'argon', 'sol', 'opus']), 'opus')
   assert.equal(quickChatTier(undefined, ['flash', 'wonder', 'argon', 'sol']), 'sol')
-  assert.equal(quickChatTier(undefined, ['flash', 'wonder', 'argon']), 'argon')
+  assert.equal(quickChatTier(undefined, ['flash', 'wonder', 'argon']), 'wonder')
+  assert.equal(quickChatTier(undefined, ['argon', 'flash']), 'argon', 'Argon only as the first hireable, like any tier')
   assert.equal(quickChatTier(undefined, ['flash', 'wonder']), 'wonder')
   assert.equal(quickChatTier(undefined, ['terra', 'flash']), 'terra', 'first available when no preferred tier can be hired')
   assert.equal(quickChatTier(undefined, ['terra']), 'terra')
