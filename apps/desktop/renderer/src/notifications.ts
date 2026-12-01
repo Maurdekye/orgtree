@@ -116,10 +116,18 @@ export function useNativeNotifications(open: (notice: DesktopNotice) => void,
   const ready = feed.status === 'current' || feed.status === 'unsupported'
   const wake = useRef<(() => void) | null>(null)
   // Completing an empty inventory must establish the document baseline too.
-  const noticeMembership = feed.state.registry?.records.filter(row => row.body.state === 'active')
-    .map(row => [row.id, row.body.slug, row.body.org_uuid,
-      feed.state.notices.get(row.id)?.value?.org_uuid === row.body.org_uuid])
-  const noticeVersion = JSON.stringify([feed.status, noticeMembership, feed.state.allNotices()])
+  // ⚠ STAMPS, NOT CONTENT. This key used to be `JSON.stringify` of every active organization's
+  // notices, rebuilt on EVERY render of the host (App, which re-renders on every app-feed frame) —
+  // a cost that grew with every organization and notice (perf check 4.8.0: one 8.1 s stall had it
+  // as its nearest app frame). An org's notice entry is replaced only by a newer frame
+  // (`AppFeedState.put`), so its seq moves whenever its notices can have changed. A frame with the
+  // same content now wakes the pass once more; the pass de-duplicates, so it delivers nothing new.
+  const noticeVersion = [feed.status, ...(feed.state.registry?.records ?? [])
+    .filter(row => row.body.state === 'active')
+    .map(row => {
+      const entry = feed.state.notices.get(row.id)
+      return `${row.id}:${row.body.slug}:${row.body.org_uuid}:${entry?.value?.org_uuid === row.body.org_uuid}:${entry?.seq ?? -1}`
+    })].join('|')
   useEffect(() => { wake.current?.() }, [noticeVersion])
   useEffect(() => {
     if (!bridge?.notify || !ready) return
