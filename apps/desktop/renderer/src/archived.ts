@@ -66,20 +66,22 @@ export function hydrateTree(tree: TreePayload): TreePayload {
   // never true after a `.map`, so every node was copied on every frame and `shareTree` had to
   // deep-compare all of them back. Children are compared one by one, and a summary's hydrated copy
   // is remembered for that summary object and these defaults.
+  //  A node whose children hydrated to new objects (any ancestor of a summary) is remembered too,
+  //  or every such ancestor would still be copied on every frame.
+  const same = (a: readonly TreeNode[], b: readonly TreeNode[]) => a.length === b.length && a.every((c, i) => c === b[i])
   const walk = (n: TreeNode): TreeNode => {
     const old = n.children || []
     const mapped = old.map(walk)
-    const children = n.children && mapped.every((c, i) => c === old[i]) ? n.children : mapped
+    const summary = isSummary(n)
+    if (!summary && n.children && same(mapped, old)) return n
+    const last = hydrated.get(n)
+    if (last && (!summary || last.defaults === defaults) && same(last.children, mapped)) return last.node
+    const children = n.children && same(mapped, old) ? n.children : mapped
     // ⚠ the summary's own values win over the defaults: `frozen`, `last_status`
     // and the rest are REAL on an archived card and are not omitted.
-    if (isSummary(n)) {
-      const last = hydrated.get(n)
-      if (last && last.defaults === defaults && last.children === children) return last.node
-      const node = { ...defaults, ...n, children } as TreeNode
-      hydrated.set(n, { defaults, children, node })
-      return node
-    }
-    return children === n.children ? n : { ...n, children }
+    const node = (summary ? { ...defaults, ...n, children } : { ...n, children }) as TreeNode
+    hydrated.set(n, { defaults, children, node })
+    return node
   }
   return { ...tree, roots: (tree.roots || []).map(walk) }
 }
