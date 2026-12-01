@@ -7,8 +7,9 @@ use crate::engine::Engine;
 use super::{error::{ApiError,ApiResult},orgs::org};
 
 #[nolog]
-pub async fn native(State(engine):State<Arc<Engine>>,Path(slug):Path<String>,headers:HeaderMap,Json(input):Json<Value>)->ApiResult<Json<Value>>{
-    super::apps::native_user(&engine,&headers)?;let org=org(&engine,&slug)?;
+pub async fn native(State(engine):State<Arc<Engine>>,Path(slug):Path<String>,headers:HeaderMap,scope:Option<axum::Extension<crate::client_tokens::Scope>>,Json(input):Json<Value>)->ApiResult<Json<Value>>{
+    // the same guard as the app bridge: a member's file decisions browse the host, where it is trusted (USER 2026-11-14)
+    let org=org(&engine,&slug)?;super::apps::native_user(&engine,&headers,scope.as_ref().map(|s|&s.0),&org.uuid)?;
     Ok(Json(crate::domain::apps::file_access::native(&engine,&org,&input).await?))
 }
 #[derive(serde::Deserialize)]

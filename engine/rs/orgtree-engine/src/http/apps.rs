@@ -1,13 +1,14 @@
 //! Authenticated user entry point. HTML never receives this route's credential.
 use std::sync::Arc;
-use axum::{Json, extract::{Path, State}};
+use axum::{Extension, Json, extract::{Path, State}};
+use crate::client_tokens::Scope;
 use serde_json::Value;
 use crate::engine::Engine;
 use super::{error::ApiResult, orgs::org};
 #[nolog]
-pub async fn request(State(engine):State<Arc<Engine>>,Path(slug):Path<String>,headers:axum::http::HeaderMap,Json(input):Json<Value>)->ApiResult<Json<Value>> {
-    if input["action"]=="permission_set"{native_user(&engine,&headers)?;}
+pub async fn request(State(engine):State<Arc<Engine>>,Path(slug):Path<String>,headers:axum::http::HeaderMap,scope:Option<Extension<Scope>>,Json(input):Json<Value>)->ApiResult<Json<Value>> {
     let org=org(&engine,&slug)?;
+    if input["action"]=="permission_set"{native_user(&engine,&headers,scope.as_ref().map(|s|&s.0),&org.uuid)?;}
     Ok(Json(crate::domain::apps::run(&engine,&org,None,&input).await?))
 }
 
@@ -39,20 +40,26 @@ pub async fn read(State(engine):State<Arc<Engine>>,Path(slug):Path<String>,axum:
     }
 }
 
-/// Scoped standalone client/agent tokens never decide native app grants.
+/// Who may host an app panel and decide its grants: a person at a desktop, never an agent, a
+/// viewer token or app code. That is this engine's own desktop (its token header), a computer the
+/// owner let in through the remote door for one of its organizations (`Scope::Member`: trusted with
+/// the organization as its owner is, USER 2026-11-14), or a full client of a standalone engine.
+/// USER 2026-12-01 mb295f9ed07af "A + members can grant": members host panels and answer prompts.
 #[nolog]
-pub(super) fn native_user(engine:&Engine,headers:&axum::http::HeaderMap)->Result<(),super::error::ApiError>{
+pub(super) fn native_user(engine:&Engine,headers:&axum::http::HeaderMap,scope:Option<&Scope>,org_uuid:&str)->Result<(),super::error::ApiError>{
+    let _=(scope,org_uuid);
     if !super::token_ok_headers(&engine.cfg.desktop_token,false,headers){return Err(super::error::ApiError::forbidden("app host and permission operations require the desktop user credential"));}Ok(())
 }
+
 #[nolog]
-pub async fn bridge(State(engine):State<Arc<Engine>>,Path(slug):Path<String>,headers:axum::http::HeaderMap,Json(input):Json<Value>)->ApiResult<Json<Value>>{
-    native_user(&engine,&headers)?;let org=org(&engine,&slug)?;
+pub async fn bridge(State(engine):State<Arc<Engine>>,Path(slug):Path<String>,headers:axum::http::HeaderMap,scope:Option<Extension<Scope>>,Json(input):Json<Value>)->ApiResult<Json<Value>>{
+    let org=org(&engine,&slug)?;native_user(&engine,&headers,scope.as_ref().map(|s|&s.0),&org.uuid)?;
     Ok(Json(crate::domain::apps::bridge::run(&engine,&org,&input).await?))
 }
 /// Desktop windows report which panels they actually run, never authority.
 #[nolog]
-pub async fn runtime(State(engine):State<Arc<Engine>>,Path(slug):Path<String>,headers:axum::http::HeaderMap,Json(input):Json<Value>)->ApiResult<Json<Value>>{
-    native_user(&engine,&headers)?;let org=org(&engine,&slug)?;
+pub async fn runtime(State(engine):State<Arc<Engine>>,Path(slug):Path<String>,headers:axum::http::HeaderMap,scope:Option<Extension<Scope>>,Json(input):Json<Value>)->ApiResult<Json<Value>>{
+    let org=org(&engine,&slug)?;native_user(&engine,&headers,scope.as_ref().map(|s|&s.0),&org.uuid)?;
     Ok(Json(crate::domain::apps::runtime::native(&engine,&org,&input).await?))
 }
 
@@ -61,8 +68,34 @@ pub async fn runtime(State(engine):State<Arc<Engine>>,Path(slug):Path<String>,he
         let mut engine=crate::engine::Engine::for_tests(std::path::PathBuf::new());
         std::sync::Arc::get_mut(&mut engine).unwrap().cfg.desktop_token="root-test-secret".into();
         let mut headers=axum::http::HeaderMap::new();
-        headers.insert("x-orgtree-desktop-token","scoped-client-secret".parse().unwrap());assert!(super::native_user(&engine,&headers).is_err());
-        headers.clear();headers.insert("authorization","Bearer root-test-secret".parse().unwrap());assert!(super::native_user(&engine,&headers).is_err());
-        headers.insert("x-orgtree-desktop-token","root-test-secret".parse().unwrap());assert!(super::native_user(&engine,&headers).is_ok());
+        headers.insert("x-orgtree-desktop-token","scoped-client-secret".parse().unwrap());assert!(super::native_user(&engine,&headers,None,"org-a").is_err());
+        headers.clear();headers.insert("authorization","Bearer root-test-secret".parse().unwrap());assert!(super::native_user(&engine,&headers,None,"org-a").is_err(),"a Bearer carrying the desktop token on a desktop engine");
+        headers.insert("x-orgtree-desktop-token","root-test-secret".parse().unwrap());assert!(super::native_user(&engine,&headers,None,"org-a").is_ok());
+    }
+    /// USER 2026-12-01 mb295f9ed07af "A + members can grant (Rec.)": a computer let in through the remote door
+    /// hosts the panels of an organization it was given and answers their prompts; nobody else without the
+    /// desktop token does. The guard is the same for bridge (session, call, decide), runtime and permission_set.
+    #[test] fn custom_apps_native_guard_admits_a_member_of_this_org_only(){
+        use crate::client_tokens::Scope;
+        let mut engine=crate::engine::Engine::for_tests(std::path::PathBuf::new());
+        std::sync::Arc::get_mut(&mut engine).unwrap().cfg.desktop_token="root-test-secret".into();
+        let none=axum::http::HeaderMap::new();
+        let member=Scope::Member{orgs:vec!["org-a".into(),"org-b".into()],client_id:"frame".into()};
+        assert!(super::native_user(&engine,&none,Some(&member),"org-a").is_ok(),"a member of this org hosts and grants");
+        assert!(super::native_user(&engine,&none,Some(&member),"org-b").is_ok(),"each org it was given");
+        let err=super::native_user(&engine,&none,Some(&member),"org-c").unwrap_err();
+        assert_eq!(err.status,axum::http::StatusCode::FORBIDDEN,"an org it was not given");
+        assert!(super::native_user(&engine,&none,Some(&Scope::Viewer{org:"org-a".into(),client_id:"v".into()}),"org-a").is_err(),"a viewer never hosts");
+        assert!(super::native_user(&engine,&none,Some(&Scope::Invitation{org:"org-a".into()}),"org-a").is_err(),"a one-time code never hosts");
+        // an agent or credential-bridge token arrives as a bare header with no scope of its own
+        let mut agent=axum::http::HeaderMap::new();agent.insert("authorization","Bearer agent-bridge-secret".parse().unwrap());
+        assert!(super::native_user(&engine,&agent,None,"org-a").is_err(),"an agent or bridge token");
+        let mut bearer=axum::http::HeaderMap::new();bearer.insert("authorization","Bearer root-test-secret".parse().unwrap());
+        assert!(super::native_user(&engine,&bearer,Some(&Scope::Full),"org-a").is_err(),"a full scope on a desktop engine (not standalone) adds nothing");
+        // a standalone engine's full client is the person at that engine's desktop
+        std::sync::Arc::get_mut(&mut engine).unwrap().cfg.standalone=true;
+        assert!(super::native_user(&engine,&none,Some(&Scope::Full),"org-a").is_ok(),"a full client of a standalone engine");
+        assert!(super::native_user(&engine,&none,Some(&Scope::Viewer{org:"org-a".into(),client_id:"v".into()}),"org-a").is_err(),"a standalone viewer");
+        assert!(super::native_user(&engine,&none,None,"org-a").is_err(),"no credential at all");
     }
 }
