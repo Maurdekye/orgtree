@@ -2147,4 +2147,19 @@ mod neon_tests {
         assert!(!catalog::tier("neon").unwrap().legacy);
         assert!(catalog::tier("pro").unwrap().legacy && catalog::tier("flash").unwrap().legacy);
     }
+
+    /// USER 2026-12-01 09:15:44Z m01c92487688f "mark argon as permanently legacy": out of every list of current
+    /// tiers (staffing options, list_tiers), with no condition. Its Antigravity row stays in the providers payload
+    /// while agy lists it: that row is the desktop's evidence it can run, which "Show legacy models" still needs.
+    #[test]
+    fn argon_is_permanently_legacy_and_its_row_stays_as_availability() {
+        let argon = catalog::tier("argon").unwrap();
+        assert!(argon.legacy, "Argon is legacy");
+        assert!(argon.conditional, "and still offered only while agy lists it");
+        let google = super::tier_rows(catalog::GOOGLE, false);
+        assert!(google.iter().any(|r| r["tier"] == "argon"), "the availability row stays");
+        for gone in ["pro", "flash"] {
+            assert!(!google.iter().any(|r| r["tier"] == gone), "POSITIVE CONTROL: legacy {gone} has no row, as before");
+        }
+    }
 }
