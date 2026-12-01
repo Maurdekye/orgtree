@@ -86,7 +86,8 @@ test('§1 argon is a conditional Antigravity tier; hydrogen and pro are not', (t
   assert.equal(antigravityTierOffer(google(false), 'argon'), 'hide')
   assert.equal(antigravityTierOffer(google(true), 'argon'), 'offer')
   // the family verdict still applies once listed
-  assert.equal(antigravityTierOffer({ ...google(true), enabled: false }, 'argon'), 'disable')
+  // …but a legacy tier whose harness cannot hire leaves the tokens instead of sitting greyed (USER 2026-12-01 mc5d4db0ad799)
+  assert.equal(antigravityTierOffer({ ...google(true), enabled: false }, 'argon'), 'hide')
   assert.equal(antigravityTierOffer({ ...google(true), userEnabled: false }, 'argon'), 'hide')
   // Hydrogen and opted-in Pro do not require a conditional catalog offer.
   assert.equal(antigravityTierOffer(google(false), 'hydrogen'), 'offer')

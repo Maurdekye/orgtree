@@ -3,6 +3,9 @@
 // harness isnt signed in" (@ticket:orgtree/argon-permanently-legacy-legacy-tiers-hidden-not). A legacy tier whose
 // harness cannot hire (not signed in, not enabled) LEAVES the hire tokens even with "Show legacy models" on; a
 // current tier keeps its greyed token, and so does a legacy tier greyed only because its accounts are spent.
+// the harness gives the window its localStorage, where the "Show legacy models" switch lives: without it the
+// switch always reads off, and every hide below would pass for the wrong reason
+import { installFetch, FakeServer } from './harness'
 import test from 'node:test'
 import type { TestContext } from 'node:test'
 import assert from 'node:assert/strict'
@@ -14,7 +17,10 @@ import { QUICK_MODEL_PREFERENCE } from '../src/quickchat'
 
 const offered = (...tiers: string[]) => setOfferedConditionalTiers(tiers.map(tier => ({ tier })))
 function legacyOn(t: TestContext) {
+  localStorage.clear()
+  installFetch(new FakeServer())
   setShowLegacyModelsOn(true)
+  assert.equal(localStorage.getItem('orgtree-show-legacy-models'), '1', 'POSITIVE CONTROL: the switch is on')
   offered('argon', 'krypton')
   t.after(() => { offered(); setShowLegacyModelsOn(false) })
 }
