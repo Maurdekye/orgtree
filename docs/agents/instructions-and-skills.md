@@ -81,7 +81,7 @@ Heavy dev shop has fifteen agents and one three-slot project, with operational
 practice in inherited notes and short role-focused charters. Shared policy is
 not restated in team/project/personal notes; lower layers add only reader-specific
 procedures or refer upward. The Developer preset summarizes its combined role;
-implementation and review mechanics live once in development-team notes. Its eleven developer
+implementation and review mechanics live once in development-team notes. Its twelve developer
 seats resolve the bundled Developer preset, combining assigned author and
 reviewer roles; the author retains fixes and operational policy stays in notes.
 Leadership and five developers use medium; the three Sol developers and Argon
