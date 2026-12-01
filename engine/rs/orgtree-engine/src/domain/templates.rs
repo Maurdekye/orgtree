@@ -1707,7 +1707,7 @@ mod tests {
             ("devteam-codex.json", "ce1ef5b21152cd6f582ec4051d1749ce0e930b102899efc6a39de2efa3ee4908"),
             ("devteam-muse.json", "993cec32790eee02e632500e89c9c3c701a80013d666570eb0a925315f99fba9"),
             ("devteam-antigravity.json", "562e7c0e19bbfd9c43ebeee998edc1a4e17a7437f34f4546cfa4b995cf01cf83"),
-            ("heavy-dev-shop.json", "159d5de9d97f62b7215680b2fa85e1239b8030853bac6efc48a3bf43c55f6ce9"),
+            ("heavy-dev-shop.json", "f91da6eaeed90cf27e6f4010a30dece124e8c23c72eee94cd07e426a87320efa"),
         ];
         assert_eq!(CURRENT.len(), BUNDLED.len());
         for ((f, body), (pinned_file, pinned)) in BUNDLED.iter().zip(CURRENT) {
