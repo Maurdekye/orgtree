@@ -1,4 +1,3 @@
-### Models
-
 - **Gemini 4 Argon is permanently a legacy model.** It shows only with **Show legacy models** on, marked legacy, whatever else Antigravity offers. Agents should not get it as a current model: `orgtree_list_tiers` and the staffing options leave it out, and Quick chat no longer picks it as a default. Agents already on Argon keep running, with their letter, colour and seat.
 - **Legacy models leave the hire tokens when their provider can't hire.** If a provider isn't signed in or isn't enabled, its legacy models (Gemini Pro, Gemini Flash, Gemini Argon, and Gemini Carbon while Neon is available) are hidden instead of shown greyed out, even with **Show legacy models** on. Current models keep their greyed token, and a legacy model greyed only because its accounts are at their limit stays greyed.
+- **Heavy dev shop's Gemini developer is now Krypton.** The template's Argon developer seat is `developer-krypton` (same seat cost and effort). A template saved earlier that still names Argon shows "argon is a legacy model and is no longer offered" for that seat until you pick another model.

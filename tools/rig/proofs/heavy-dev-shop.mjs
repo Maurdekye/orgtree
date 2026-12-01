@@ -5,13 +5,13 @@ import {fileURLToPath} from 'node:url'
 import {Proof} from '../proof.mjs'
 export async function setup() { return {name:'heavy-dev-shop',fixture:'none',prepare:({dir})=>{
   const fake=path.join(dir,'fakecli');fs.mkdirSync(fake,{recursive:true})
-  fs.writeFileSync(path.join(fake,'agy-models.txt'),'gemini-4-argon-high\tGemini 4 Argon (High)\n')
+  fs.writeFileSync(path.join(fake,'agy-models.txt'),'gemini-4-krypton-high\tGemini 4 Krypton (High)\n')
 }} }
 export default async function(rig) {
   const p=new Proof('heavy-dev-shop')
   const source=JSON.parse(fs.readFileSync(fileURLToPath(new URL('../../../engine/docs/templates/heavy-dev-shop.json',import.meta.url)),'utf8'))
   await rig.api('POST','/api/providers/agy-models/refresh')
-  await rig.waitFor(async()=>((await rig.api('GET','/api/providers')).providers??[]).find(p=>p.id==='google')?.tiers?.some(t=>t.tier==='argon'),{what:'synthetic conditional Argon discovery',timeout:60000})
+  await rig.waitFor(async()=>((await rig.api('GET','/api/providers')).providers??[]).find(p=>p.id==='google')?.tiers?.some(t=>t.tier==='krypton'),{what:'synthetic conditional Krypton discovery',timeout:60000})
   await rig.waitFor(async()=>!(await rig.api('GET','/api/templates')).loading,{what:'synthetic model availability',timeout:30000})
   const plan=await rig.api('POST','/api/templates/resolve',{id:source.id,name:'Heavy proof',dirs:[]})
   p.check('the shipped template resolves all fifteen seats and one free project',plan.ok&&plan.agents.length===16&&plan.top_grant===80&&plan.standing_notes===7,plan)
@@ -28,7 +28,7 @@ export default async function(rig) {
   const developer=fs.readFileSync(fileURLToPath(new URL('../../../engine/docs/charters/developer.md',import.meta.url)),'utf8')
   const developers=rows.filter(r=>r.name.startsWith('developer-'))
   p.check('all eleven created developers receive the complete Developer preset (normal hire trimming)',developers.length===11&&developers.every(r=>r.charter===developer.trim()))
-  p.check('medium leadership, five medium developers, Sol/Argon high and exactly one Opus plus one Astra at max are stored',rows[0].scope.effort==='medium'&&rows[1].scope.effort==='medium'&&developers.filter(r=>r.scope.effort==='medium').length===5&&JSON.stringify(developers.filter(r=>r.scope.effort==='high').map(r=>r.name).sort())===JSON.stringify(['developer-argon','developer-sol-1','developer-sol-2','developer-sol-3'])&&JSON.stringify(developers.filter(r=>r.scope.effort==='max').map(r=>[r.name,r.tier]).sort())===JSON.stringify([['developer-astra-max','astra'],['developer-opus-max','opus']])&&rows.filter(r=>['test-rig','curator'].includes(r.name)).every(r=>r.tier==='sol'&&r.scope.effort==='high'))
+  p.check('medium leadership, five medium developers, Sol/Krypton high and exactly one Opus plus one Astra at max are stored',rows[0].scope.effort==='medium'&&rows[1].scope.effort==='medium'&&developers.filter(r=>r.scope.effort==='medium').length===5&&JSON.stringify(developers.filter(r=>r.scope.effort==='high').map(r=>r.name).sort())===JSON.stringify(['developer-krypton','developer-sol-1','developer-sol-2','developer-sol-3'])&&JSON.stringify(developers.filter(r=>r.scope.effort==='max').map(r=>[r.name,r.tier]).sort())===JSON.stringify([['developer-astra-max','astra'],['developer-opus-max','opus']])&&rows.filter(r=>['test-rig','curator'].includes(r.name)).every(r=>r.tier==='sol'&&r.scope.effort==='high'))
   const scratch=path.join(rig.data,'scratch',slug)
   const byName=Object.fromEntries(rows.map(r=>[r.name,r]))
   let count=0,allNotes=true
