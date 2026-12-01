@@ -23,7 +23,7 @@ import { useAgentMentions, useOrgMentionCandidates } from './canvas/agentmention
 import { composerTarget, ObjectReplyDraft, useObjectComposer } from './canvas/composerobjects'
 import type { ComposerObject } from './canvas/composerobjects'
 import { sendLinkedReply } from './events/reply'
-import { useAppFeed, useAppRead } from './appfeed'
+import { useAppRead, useAppValuesVersion } from './appfeed'
 import { useOrgHireProviders } from './orghire'
 import { getAccountRegistry, getProviders, sendMessage, uploadFile } from './api'
 import { ActiveAgentsFilter, AgentTray, SwitchboardMark, trayRows, type TrayRow } from './canvas/agenttray'
@@ -125,7 +125,9 @@ export function QuickChat({ slug, tree, op, toast, onHired, agentList, label = '
   // a signed-in registered account makes Claude and Codex hirable, as on the canvas (`providersWithAccounts`)
   const accounts = useAppRead('accounts', getAccountRegistry)
   const orgHireProviders = useOrgHireProviders(slug)
-  const { version: feedVersion } = useAppFeed()
+  // staffing availability follows the machine's accounts/usage (the feed's VALUES), not every
+  // organization's notices or summary: those refetched it on every feed frame (4.8.1 perf fix 2)
+  const feedVersion = useAppValuesVersion()
   const hires = useMemo(() => {
     const entries = providersWithAccounts(providers?.providers ?? [], accounts?.accounts)
     const of = (id: string) => hireOf(entries.find(p => p.id === id),

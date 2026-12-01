@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { getAccountRegistry, getProviders, saveScope } from '../api'
 import { userGesture } from '../historyapi'
 import { primaryAccount } from '../accountidentity'
-import { useAppFeed, useAppRead } from '../appfeed'
+import { useAppRead, useAppValuesVersion } from '../appfeed'
 import { historyEnabled, historyUndo } from '../historyregistry'
 import { useOrgHireProviders } from '../orghire'
 import type { ToastFn } from '../types'
@@ -31,7 +31,8 @@ export function DeskModelButton({node, slug, op, toast}: {
   const providers = useAppRead('providers', getProviders)
   const accounts = useAppRead('accounts', getAccountRegistry)
   const orgProviders = useOrgHireProviders(slug)
-  const {version: feedVersion} = useAppFeed()
+  // availability follows the feed's VALUES (accounts, usage), not every organization frame (4.8.1 perf fix 2)
+  const feedVersion = useAppValuesVersion()
   const [availability,setAvailability] = useState<{slug:string;value:StaffingOptions}|null>(null)
   // Warm on mount/feed, never defer the first availability request to a click.
   useEffect(()=>{

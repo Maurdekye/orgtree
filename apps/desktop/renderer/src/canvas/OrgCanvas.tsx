@@ -52,7 +52,7 @@ import { newHirePlacement, useNewHirePosition } from '../hireposition'
 // HUD and agent tray, and the modal wiring. Extracted verbatim from
 // Canvas.tsx in the phase-3 split.
 
-import { Fragment, useCallback, useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, Fragment, useCallback, useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { ReactNode } from 'react'
 import type { AccountRegistryPayload, AudienceGrant, OpResult, ProviderInfo, ToastFn, TreeNode, TreePayload, Watchdog } from '../types'
@@ -577,7 +577,13 @@ function DocOpening({ slug, docId, close, onLoaded }: {
 /** how long a spark waits for the org mailbox node to appear (first outside mail) */
 const BOX_SPARK_HOLD_MS = 10_000
 
-export function OrgCanvas({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPresentations, onOrgSettings, onWorkItem,
+/** ⚠ MEMOIZED (4.8.1 perf fix 2). App re-renders on every app-feed frame (its org list, native
+ *  notifications); without `memo` each of those re-rendered this whole canvas and every card in it.
+ *  App passes stable props (`useStableFn` handlers, a `useCallback` render prop): an inline closure
+ *  added there silently brings that back. */
+export const OrgCanvas = memo(OrgCanvasView)
+
+function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPresentations, onOrgSettings, onWorkItem,
   onAccounts, focusAgent, focusAgentDesk, onFocusAgentHandled, openMailAt,
   onOpenMailHandled, openDocAt, onOpenDocHandled, openDogAt, onOpenDogHandled, canvasShortcuts,
   renderOrgSlot, canvasContent = 'shown', agentList, activeAgentsOnly = false,

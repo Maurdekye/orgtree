@@ -69,8 +69,41 @@ export function useAppFeed(active = true) {
     version, refresh }
 }
 
+/** ONE KEY'S SUBSCRIPTION. The feed's `revision` moves on EVERY frame: any organization's notices,
+ *  summary or working count, any account's usage. A component that reads one value re-rendered on
+ *  all of them, and `App` (usage peeks) and `OrgCanvas` (providers, accounts) read values — so every
+ *  feed frame re-rendered the whole canvas (perf check 4.8.0, 2026-12-01: 97% of the user's stall
+ *  time was in a window re-rendering for feed frames it did not show). The snapshot here is what the
+ *  reader can see: the connection's status/error, the epoch and this key's own stamp. An entry is
+ *  replaced only when its frame is newer (`AppFeedState.put`), so an unchanged stamp is an
+ *  unchanged value. */
+function keySnapshot(key: string): string {
+  const entry = connection.state.values.get(key)
+  return `${connection.status}|${connection.error ?? ''}|${connection.state.epoch ?? ''}|${entry?.seq ?? -1}`
+}
+export function useAppKey(key: string, active = true) {
+  const get = useCallback(() => keySnapshot(key), [key])
+  const stamp = useSyncExternalStore(active ? subscribe : inactive, get, get)
+  const refresh = useCallback(() => connection.refresh(), [])
+  return { state: connection.state, status: connection.status, error: connection.error,
+    version: stamp, refresh }
+}
+
+/** The values (providers, accounts, usage…) as a whole, without the per-organization frames: moves
+ *  when any VALUE changes, not on an organization's notices, summary or working count. For readers
+ *  whose answer depends on the machine's accounts and usage, not on what an organization is doing
+ *  (staffing availability). */
+function valuesSnapshot(): string {
+  let stamp = `${connection.status}|${connection.state.epoch ?? ''}`
+  for (const [key, entry] of connection.state.values) stamp += `|${key}=${entry.seq}`
+  return stamp
+}
+export function useAppValuesVersion(): string {
+  return useSyncExternalStore(subscribe, valuesSnapshot, valuesSnapshot)
+}
+
 export function useAppValue<T>(key: string, active = true): T | undefined {
-  return useAppFeed(active).state.value<T>(key)
+  return useAppKey(key, active).state.value<T>(key)
 }
 
 /** Pushed app values with an explicit manual refresh. Only an older/switched-off
@@ -78,7 +111,7 @@ export function useAppValue<T>(key: string, active = true): T | undefined {
  * and reconnects through the shared connection. */
 export function useAppReadout<T>(key: string, fetcher: (force?: boolean) => Promise<T>,
   member?: string, liveBumps = false) {
-  const feed = useAppFeed()
+  const feed = useAppKey(key)
   const entry = feed.state.values.get(key)
   const whole = entry?.value?.value
   const pushed = member === undefined ? whole as T | undefined

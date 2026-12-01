@@ -36,7 +36,8 @@ import { HistorySurface, useUserHistory } from './historyui'
 import { Onboarding, onboardingCreate, showOnboarding } from './canvas/onboarding'
 import type { NativePreferences } from './desktop'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ReactElement, ReactNode } from 'react'
+import { useStableFn } from './stablefn'
+import type { ComponentProps, ReactElement, ReactNode } from 'react'
 import {
   audienceAction, clearInbox, createOrg, deleteOrg, deleteUserMail,
   fileBase, fileUrl, getAudiences, getDefaults, getHost,
@@ -1765,7 +1766,11 @@ export default function App() {
   // canvas owner's slot closure below. Absent means unknown on their side,
   // which is safe for a stage and wrong as a shipped experience — so this is
   // supplied rather than left to the default.
-  const treeStatus = treeStatusOf(treeRead, tree, slug)
+  // memoized on what it reads: a new object every render made `renderOrgSlot` (below) new on every App
+  // render, and with it the memoized canvas (4.8.1 perf fix 2)
+  const treeHeld = !!tree && tree.slug === slug
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const treeStatus = useMemo(() => treeStatusOf(treeRead, tree, slug), [treeRead, treeHeld, slug])
   // which organizations already hold a window, so a Homepage row can say
   // "Already open" before it is clicked. A LABEL ONLY — `requestOrg` decides
   // atomically in the native registry either way (shell/openorgs.ts).
@@ -1859,6 +1864,57 @@ export default function App() {
         <SettingsIcon fontSize="inherit" /> Default org settings</button>
     </>
   )
+
+  // ⚠ STABLE PROPS FOR THE MEMOIZED CANVAS (4.8.1 perf fix 2). `OrgCanvas` is `memo`: App re-renders on
+  // every app-feed frame (the org list's summaries, native notifications), and an inline handler made
+  // each of those re-render the whole canvas and every card. Handlers are stable trampolines to their
+  // latest closure; state and data props were already stable.
+  const canvasOnFocusAgentHandled = useStableFn(() => { setFocusAgent(null); setFocusAgentDesk(false) })
+  const canvasOnOpenMailHandled = useStableFn(() => setMailJump(null))
+  const canvasOnOpenDocHandled = useStableFn(() => setDocJump(null))
+  const canvasOnOpenDogHandled = useStableFn(() => setDogJump(null))
+  const canvasOnOrgSettings = useStableFn((keepOpen?: boolean) => toggleSurface('org-settings', showSettings, setShowSettings, keepOpen))
+  const canvasOnDocket = useStableFn((keepOpen?: boolean) => toggleSurface('docket', showDocket, setShowDocket, keepOpen))
+  const canvasOnPresentations = useStableFn((keepOpen?: boolean) => toggleSurface('gallery', showGallery, setShowGallery, keepOpen))
+  const canvasOnInbox = useStableFn((jump: unknown, keepOpen?: boolean) => {
+    if (jump === '@user' || keepOpen) {
+      setInboxJump(null)
+      setShowInbox(true)
+      raisePinnedModal('inbox', slug)
+    } else if (typeof jump === 'string') {
+      // a targeted jump opens AND surfaces a pinned window —
+      // landing behind another surface reads as a dead click
+      setInboxJump(jumpTo(jump)); setShowInbox(true)
+      raisePinnedModal('inbox', slug)
+    } else {
+      setInboxJump(null)
+      toggleSurface('inbox', showInbox, setShowInbox)
+    }
+  })
+  const canvasOnWorkItem = useStableFn((item: string) => {
+    setDocketJump(jumpTo(item))
+    setShowDocket(true)
+    raisePinnedModal('docket', slug)
+  })
+  const canvasOnAccounts = useStableFn(openAccounts)
+  // the Attention slot is a RENDER PROP: its output must follow App state, so it is a real
+  // useCallback over what it reads, never a stable trampoline (`useStableFn`)
+  const renderOrgSlotFn = useCallback((ctx: Parameters<NonNullable<ComponentProps<typeof OrgCanvas>['renderOrgSlot']>>[0]) => (
+    <AttentionView slug={ctx.slug} tree={ctx.tree} op={ctx.op}
+      toast={ctx.toast} map={ctx.map} posOf={ctx.posOf}
+      attentionDraft={ctx.attentionDraft}
+      attentionDeskActiveAgentsOnly={attentionDeskActiveAgentsOnly}
+      onAttentionDeskActiveAgentsOnly={setAttentionDeskActiveAgentsOnly}
+      onOpenItem={ctx.onOpenItem} onFocusAgent={ctx.onFocusAgent}
+      onOpenDoc={ctx.onOpenDoc} onOpenMail={ctx.onOpenMail}
+      onNotificationFocus={registerAttentionNotification}
+      deskExtras={ctx.deskExtras} projectDesk={ctx.projectDesk}
+      /* the freshness of the ONE tree read this component
+         already makes — not a second poller and not a copy of
+         the tree, which is the whole reason it can be believed */
+      treeStatus={treeStatus} />
+  ), [attentionDeskActiveAgentsOnly, setAttentionDeskActiveAgentsOnly, registerAttentionNotification, treeStatus])
+  const renderOrgSlot = v3 ? renderOrgSlotFn : undefined
 
   return (
     <CurrentOrg.Provider value={slug}><OrgRecordContext.Provider value={recordMode ? { slug, session: recordSession?.slug === slug ? recordSession.session : null, status: treeStatus } : null}><AgentNavProvider><ObjectNavProvider><ObjectMenuBoundary className="app" style={buttonColours} toast={toast}>
@@ -2229,62 +2285,30 @@ export default function App() {
                    It hides its own stage when it is not the presented view —
                    that decision is `useOrgView`'s, inside the view, and not
                    this closure's to duplicate. */
-                renderOrgSlot={v3 ? (ctx) => (
-                  <AttentionView slug={ctx.slug} tree={ctx.tree} op={ctx.op}
-                    toast={ctx.toast} map={ctx.map} posOf={ctx.posOf}
-                    attentionDraft={ctx.attentionDraft}
-                    attentionDeskActiveAgentsOnly={attentionDeskActiveAgentsOnly}
-                    onAttentionDeskActiveAgentsOnly={setAttentionDeskActiveAgentsOnly}
-                    onOpenItem={ctx.onOpenItem} onFocusAgent={ctx.onFocusAgent}
-                    onOpenDoc={ctx.onOpenDoc} onOpenMail={ctx.onOpenMail}
-                    onNotificationFocus={registerAttentionNotification}
-                    deskExtras={ctx.deskExtras} projectDesk={ctx.projectDesk}
-                    /* the freshness of the ONE tree read this component
-                       already makes — not a second poller and not a copy of
-                       the tree, which is the whole reason it can be believed */
-                    treeStatus={treeStatus} />
-                ) : undefined}
+                renderOrgSlot={renderOrgSlot}
                 agentList={agentList}
                 attract={attractOn}
                 onAttractPanel={attractPanel}
                 attractDocket={attractPanels.docket}
                 focusAgent={focusAgent}
                 focusAgentDesk={focusAgentDesk}
-                onFocusAgentHandled={() => { setFocusAgent(null); setFocusAgentDesk(false) }}
+                onFocusAgentHandled={canvasOnFocusAgentHandled}
                 openMailAt={mailJump}
-                onOpenMailHandled={() => setMailJump(null)}
+                onOpenMailHandled={canvasOnOpenMailHandled}
                 openDocAt={docJump}
-                onOpenDocHandled={() => setDocJump(null)}
+                onOpenDocHandled={canvasOnOpenDocHandled}
                 openDogAt={dogJump}
-                onOpenDogHandled={() => setDogJump(null)}
-                onAccounts={openAccounts}
+                onOpenDogHandled={canvasOnOpenDogHandled}
+                onAccounts={canvasOnAccounts}
                 /* the eye's ⚙ and its context menu open the WHOLE settings
                    modal (user ruling 2026-09-11), not the Hire defaults tab
                    directly — so it is the same call the chrome's gear makes,
                    and lands on whichever tab was last open. */
-                onOrgSettings={(keepOpen) => toggleSurface('org-settings', showSettings, setShowSettings, keepOpen)}
-                onDocket={(keepOpen) => toggleSurface('docket', showDocket, setShowDocket, keepOpen)}
-                onPresentations={(keepOpen) => toggleSurface('gallery', showGallery, setShowGallery, keepOpen)}
-                onInbox={(jump: unknown, keepOpen) => {
-                  if (jump === '@user' || keepOpen) {
-                    setInboxJump(null)
-                    setShowInbox(true)
-                    raisePinnedModal('inbox', slug)
-                  } else if (typeof jump === 'string') {
-                    // a targeted jump opens AND surfaces a pinned window —
-                    // landing behind another surface reads as a dead click
-                    setInboxJump(jumpTo(jump)); setShowInbox(true)
-                    raisePinnedModal('inbox', slug)
-                  } else {
-                    setInboxJump(null)
-                    toggleSurface('inbox', showInbox, setShowInbox)
-                  }
-                }}
-                onWorkItem={(item: string) => {
-                  setDocketJump(jumpTo(item))
-                  setShowDocket(true)
-                  raisePinnedModal('docket', slug)
-                }} />
+                onOrgSettings={canvasOnOrgSettings}
+                onDocket={canvasOnDocket}
+                onPresentations={canvasOnPresentations}
+                onInbox={canvasOnInbox}
+                onWorkItem={canvasOnWorkItem} />
               {desktop() && <div className="window-drag-margin" aria-hidden="true" />}
               </div>
               {/* the approved bottom strip: the whole chip run that used to
