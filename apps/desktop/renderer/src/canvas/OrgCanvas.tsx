@@ -1980,10 +1980,12 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       if (!compactRef.current && isBox(from) !== isBox(to) && !targetRef.current.has(INBOX)
         && (norm(other) === USER || mapRef.current.has(norm(other)))) {
         pendingBoxSparkRef.current = { from, to, at: performance.now() }
+        wakeSprings()
       }
       return
     }
     sparksRef.current.push({ id: ++sparkId.current, from, to, segs, start: performance.now(), segDur: 420 })
+    wakeSprings()
     if (!glActiveRef.current) setFrame((f) => f + 1)   // GL: the frame loop draws it
   }, [sparkSegs])
 
@@ -2080,10 +2082,31 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   }, [map, slug, tree.slug, toast, nodeKnowledge])
 
   // ------------------------------------------------------- the spring engine
+  // ⚠ THE LOOP SLEEPS AT REST (4.8.1 perf fix 3). It used to call requestAnimationFrame again on every
+  // frame, forever: an idle window paid a tick per frame, and the tick's scroll check forced a style
+  // flush each time something had dirtied styles (perf check 4.8.0: 300 recalculations per quiet 10 s
+  // in a Primordial Engine window). It now stops after a frame with nothing to do and `wakeSprings`
+  // starts it again. EVERY COMMIT wakes it (the effect after this one: new layout targets, fold
+  // ghosts and the focused id all arrive by render), and so does every writer of a ref it reads
+  // outside a render: a spark, a held box spark, a node drag, a hire's seed or desk. A new writer of
+  // such a ref must call `wakeSprings()` too, or its change waits for the next commit.
+  const springWakeRef = useRef<() => void>(() => {})
+  const wakeSprings = useCallback(() => springWakeRef.current(), [])
   useEffect(() => {
-    let raf: number, last = performance.now()
+    let raf = 0, last = performance.now(), running = false, disposed = false
+    // the native-scroll self-heal below is told by the viewport's own scroll event, not by reading
+    // scrollLeft every frame (a forced style flush); the first tick after each wake still checks once
+    let scrolled = true, listened: HTMLElement | null = null
+    const onScroll = () => { scrolled = true; wake() }
+    const wake = () => {
+      if (running || disposed) return
+      running = true; scrolled = true
+      last = performance.now()
+      raf = requestAnimationFrame(tick)
+    }
+    springWakeRef.current = wake
     const tick = (t: number) => {
-      const dt = Math.min(0.033, (t - last) / 1000); last = t
+      const dt = Math.min(0.033, Math.max(0, t - last) / 1000); last = t
       let active = false
       // one engine frame (foldghost.ts advanceSprings): ordinary springs to their layout targets; a collapsing member glides to
       // its collapsed node's stack on its kept spring and goes once at rest — and is NOT also pulled to its layout target
@@ -2114,9 +2137,17 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       // the browser scroll the overflow:hidden box — which shears the HUD and
       // tray off the canvas and corrupts every centerOn until reload
       const vpEl = viewportRef.current
-      if (vpEl && (vpEl.scrollLeft || vpEl.scrollTop)) {
-        vpEl.scrollLeft = 0
-        vpEl.scrollTop = 0
+      if (vpEl !== listened) {
+        listened?.removeEventListener('scroll', onScroll)
+        vpEl?.addEventListener('scroll', onScroll, { passive: true })
+        listened = vpEl; scrolled = true
+      }
+      if (scrolled) {
+        scrolled = false
+        if (vpEl && (vpEl.scrollLeft || vpEl.scrollTop)) {
+          vpEl.scrollLeft = 0
+          vpEl.scrollTop = 0
+        }
       }
       // №25: the camera rides the focused desk. A hire ANYWHERE re-anchors
       // the whole layout (eye at x=6000), which used to slide the desk you
@@ -2144,6 +2175,10 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       // what keeps №25 intact; a node that is still travelling is simply left
       // alone to finish, and the camera holds still while it lands.
       const fid = focusRef.current
+      // a focused node the follow has not engaged on yet keeps the loop awake until it does
+      // (also while a pan or a glide holds the follow off: it engages the moment they end, which may
+      // bring no commit to wake the loop)
+      let followPending = !!fid && (animBusyRef.current || !!panRef.current) && followRef.current?.id !== fid
       if (fid && !animBusyRef.current && !panRef.current) {
         const s = springs.current.get(fid)
         const tgt = targetRef.current.get(fid)
@@ -2158,7 +2193,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
             followRef.current = { id: fid, x: s.x, y: s.y }
           } else if (atRest(s, tgt)) {
             followRef.current = { id: fid, x: s.x, y: s.y }
-          }
+          } else followPending = true
         }
       } else {
         followRef.current = null
@@ -2229,11 +2264,24 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       }
       if (active || nodeDrag.current?.moved) setFrame((f) => f + 1)   // the commit redraws GL too
       else if (hadSparks && glActiveRef.current) glDrawRef.current?.()   // incl. the frame that clears the last one
-      raf = requestAnimationFrame(tick)
+      // anything still moving or waiting keeps the next frame; otherwise sleep until a wake
+      // (`hadSparks` is read BEFORE the filter, so the frame that clears the last spark still runs)
+      const busy = active || hadSparks || followPending || !!nodeDrag.current
+        || seedRef.current.size > 0 || !!pendingBoxSparkRef.current || !!hireDeskRef.current
+        || foldGhosts.current.size > 0
+      if (busy && !disposed) raf = requestAnimationFrame(tick)
+      else running = false
     }
-    raf = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(raf)
+    wake()
+    return () => {
+      disposed = true; running = false
+      cancelAnimationFrame(raf)
+      listened?.removeEventListener('scroll', onScroll)
+      springWakeRef.current = () => {}
+    }
   }, [])
+  // every commit may bring new layout targets, fold ghosts or a focused id: one tick looks
+  useEffect(() => { wakeSprings() })
 
   // ------------------------------------------------------------- camera math
 
@@ -3419,6 +3467,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
     if (mapRef.current.get(id)?.isBearerOf) {   // lineage cards are not org nodes
       e.stopPropagation()
       nodeDrag.current = { id, sx: e.clientX, sy: e.clientY, bases: new Map(), moved: false }
+      wakeSprings()
       return
     }
     e.stopPropagation()
@@ -3460,11 +3509,13 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
         top: Math.min(...points.map(p => p.y)) - 32,
         bottom: Math.max(...points.map(p => p.y)) + NODE_H + 32,
       } : undefined }
+    wakeSprings()
     e.currentTarget.setPointerCapture(e.pointerId)
   }
   const moveNodeDrag = (e: React.PointerEvent<HTMLDivElement>, id: string) => {
     const d = nodeDrag.current
     if (!d || d.id !== id) return
+    wakeSprings()   // (a no-op while the drag keeps the loop running; restarts it if anything let it sleep)
     const z = viewRef.current.z
     // №23: edge-pan — in a wide org, drag source and target don't fit one
     // screen and the drag used to dead-stop at the window edge. Nearing an
@@ -4359,7 +4410,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
         // camera. Only the submitting draft can hand its position to this card.
         if (ownsDraft()) {
           const ds = springs.current.get(DRAFT)
-          if (ds) seedRef.current.set(born, { x: ds.x, y: ds.y, at: performance.now() })
+          if (ds) { seedRef.current.set(born, { x: ds.x, y: ds.y, at: performance.now() }); wakeSprings() }
           draftOrigin.current = null
           draftReturn.current = null
           if (draftTimer.current !== null) clearTimeout(draftTimer.current)
@@ -4454,6 +4505,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
           superior: draft!.parent ?? null, effort: scope?.effort || undefined })
         if (typeof born === 'string' && born && ds) {
           seedRef.current.set(born, { x: ds.x, y: ds.y, at: performance.now() })
+          wakeSprings()
         }
         // user feature 2026-08-26: initializing an agent walks you to its
         // desk. A hire is only half the gesture — the agent sits idle until
@@ -4466,6 +4518,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
         // for something the user did not initiate is a different feature.
         if (typeof born === 'string' && born && hireAutoFocusOn()) {
           hireDeskRef.current = { id: born, at: performance.now() }
+          wakeSprings()
         }
         // F-03: pin the ordering the side chip promised. Best-effort — the
         // hire itself already succeeded, and reorder is cosmetic (its own
