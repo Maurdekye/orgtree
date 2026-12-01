@@ -680,6 +680,10 @@ pub fn plan(t: &Template, choices: &Choices, av: &Avail, org_dirs: &[Value]) -> 
                     Some(x) => (Some(x.clone()), Some(format!("{} → {x}: {} is not available", s.tier, s.tier))),
                     None if catalog::is_langserver(&s.tier) => (None, Some(format!(
                         "{} cannot run on this computer now (no language model server here offers it, or its server is turned off)", s.tier))),
+                    // a legacy tier (Argon since USER 2026-12-01 m01c92487688f) is no offer whatever the sign-in: say so
+                    // (@coordinator-opus mc642bc04cc1f) rather than blame a sign-in that may be fine
+                    None if catalog::tier(&s.tier).is_some_and(|t| t.legacy) => (None, Some(format!(
+                        "{} is a legacy model and is no longer offered", s.tier))),
                     None if checking(av, &s.tier) => (None, Some(checking_note(&s.tier))),
                     None => (None, Some(format!("{} cannot run on this computer now ({} is not signed in or turned off)",
                         s.tier, catalog::provider_label(catalog::provider_of(&s.tier))))),
