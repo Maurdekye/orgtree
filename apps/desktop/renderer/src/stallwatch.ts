@@ -175,6 +175,7 @@ export class StallWatch {
   private keys = new TimeRing(64)
   private selections = new TimeRing(64)
   private small = 0
+  private hidden = 0
   private readonly cap = new RateCap()
   constructor(private readonly env: StallEnv) {}
 
@@ -186,6 +187,13 @@ export class StallWatch {
   /** one long-animation-frame entry; below 500 ms it is only counted */
   onLoaf(entry: Any): void {
     if (!(entry.duration >= STALL_MIN_MS)) { if (entry.duration >= 50) this.small++; return }
+    // ⚠ A HIDDEN WINDOW'S FRAMES ARE THROTTLED, NOT STALLED (4.8.1 perf fix 8). Chromium runs a hidden
+    // or occluded window at about one frame a second, so every frame there reads as a ~1 s long
+    // frame with little script and a late render start; the user's log held runs of them, one a
+    // second, from a window nobody was looking at (perf check 4.8.0, 2026-12-01 12:20Z). They are
+    // counted, never sent. A long frame that WAITED in a VISIBLE window is still a stall (the 4.6.1
+    // GPU hang looked exactly like that) and is still recorded.
+    if (this.env.doc?.visibilityState === 'hidden') { this.hidden++; return }
     const t0 = this.env.now()
     const start = Number(entry.startTime), end = start + Number(entry.duration)
     const all: Any[] = Array.isArray(entry.scripts) ? [...entry.scripts] : []
@@ -237,9 +245,11 @@ export class StallWatch {
         scans: scansIn.slice(-32).map(x => ({ ...x, start: x.start - start })),
       } : { on: false },
       loaf_50_500: this.small,
+      vis: this.env.doc?.visibilityState ?? null, hidden_frames: this.hidden,
       canvas_bg: canvasBgOf(this.env.doc),
     }
     this.small = 0
+    this.hidden = 0
     record.capture_ms = this.env.now() - t0
     const gate = this.cap.take(this.env.now())
     if (!gate.ok) return

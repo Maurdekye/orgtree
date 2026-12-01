@@ -153,6 +153,8 @@ function body(src: StallSrc, r: Record<string, unknown>): Record<string, unknown
           trigger: oneOf(k.trigger, TRIGGERS), mutations: int(k.mutations), nodes_walked: int(k.nodes_walked), text_nodes: int(k.text_nodes),
           text_chars: int(k.text_chars), ranges_after: int(k.ranges_after) }) }) }),
       loaf_50_500: int(r.loaf_50_500), capture_ms: num(r.capture_ms), gpu: gpu(r.gpu), canvas_bg: canvasBg(r.canvas_bg),
+      // the window's visibility, and long frames it skipped while hidden (throttled, not stalled: 4.8.1 perf fix 8)
+      vis: r.vis === undefined ? undefined : oneOf(r.vis, ['visible', 'hidden', 'prerender']), hidden_frames: int(r.hidden_frames),
     })
   }
   if (src === 'stall-trace') {
