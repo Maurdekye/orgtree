@@ -200,3 +200,26 @@ test('ST15 v2: the frame splits into before-render and render, each script carri
   assert.equal(sent[1].loaf.render_at, null); assert.equal(sent[1].loaf.style_layout_at, null)
   assert.equal(sent[1].loaf.scripts_ms, 0); assert.equal(sent[1].loaf.scripts_n, 0)
 })
+
+test('ST16 a hidden window\'s ~1 s frames are counted, never sent; the next visible stall carries the count and the visibility', () => {
+  // 4.8.1 perf fix 8: Chromium throttles a hidden/occluded window to about one frame a second, so each
+  // of its frames read as a 1 s long frame with little script and a late render start (the user's
+  // log, 2026-12-01 12:20Z: one a second from a window nobody was looking at)
+  let vis = 'hidden'
+  const doc = new Proxy(document, { get: (t, k) => k === 'visibilityState' ? vis : Reflect.get(t, k, t) as unknown })
+  const w = new StallWatch(baseEnv({ doc }))
+  for (let i = 0; i < 5; i++) {
+    clock += 1000
+    w.onLoaf(loaf({ duration: 1000, blockingDuration: 40, renderStart: clock - 10, styleAndLayoutStart: clock - 9, scripts: [] }))
+  }
+  assert.equal(sent.length, 0, `a hidden window sent ${sent.length} throttled frames as stalls`)
+  vis = 'visible'
+  clock += 1000
+  w.onLoaf(loaf({ duration: 900 }))
+  assert.equal(sent.length, 1, 'positive control: a visible stall is still sent')
+  assert.equal(sent[0].vis, 'visible')
+  assert.equal(sent[0].hidden_frames, 5, 'the skipped frames are reported with the next record')
+  clock += 1000
+  w.onLoaf(loaf({ duration: 900 }))
+  assert.equal(sent[1].hidden_frames, 0, 'the count resets once reported')
+})

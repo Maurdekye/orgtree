@@ -203,3 +203,16 @@ test('ST16 attract lines never crowd out freeze evidence: their own rate bucket,
   await settle()
   assert.ok(!fs.existsSync(file + '.1'), 'and the freeze file did not rotate')
 })
+
+test('a long-frame record keeps the window visibility and its skipped hidden frames; an older record gains neither (4.8.1 perf fix 8)', async () => {
+  const file = path.join(fresh(), STALL_LOG), t = { now: Date.parse('2026-12-01T12:20:00Z') }
+  const log = new StallLog({ file: () => file, clock: clockAt(t) })
+  log.write('renderer-loaf', { ms: 900, vis: 'visible', hidden_frames: 5 })
+  log.write('renderer-loaf', { ms: 900, vis: 'sideways' })
+  log.write('renderer-loaf', { ms: 900 })
+  const [a, b, c] = await lines(file)
+  assert.equal(a.vis, 'visible'); assert.equal(a.hidden_frames, 5)
+  assert.equal(b.vis, 'other', 'a value outside the enum becomes other')
+  assert.equal('vis' in c, false, 'a record from an older renderer gains no vis')
+  assert.equal('hidden_frames' in c, false)
+})
