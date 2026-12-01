@@ -1493,25 +1493,25 @@ mod tests {
         let t=bundled("heavy-dev-shop");
         assert!(validate(&t).is_empty(),"{:?}",validate(&t));
         let mut av=claude_only();
-        for (tier,cost,provider) in [("astra",8.0,"openai"),("sol",2.0,"openai"),("krypton",2.0,"google"),("fable",8.0,"claude")] {
+        for (tier,cost,provider) in [("astra",8.0,"openai"),("sol",2.0,"openai"),("neon",3.0,"google"),("fable",8.0,"claude")] {
             av.tiers.insert(tier.into(),offer(cost,provider));
         }
         let (p,b)=plan(&t,&Choices::default(),&av,&[]).unwrap();
         assert!(b.is_empty());
         // user 2026-11-13 m99b4b994b8f0 "add at least one fable to the heavy dev shop preset": one Fable developer
-        // at medium; Fable costs 8 (user 2026-11-13 md539ddd936f9), so sixteen seats and 66 credits at the catalog's Astra 8 (catalog.rs)
+        // at medium; Fable costs 8 (user 2026-11-13 md539ddd936f9), so sixteen seats and 67 credits at catalog rates (Astra 8, Neon 3)
         assert_eq!(p.len(),17); // sixteen seats plus one project, below the 24-node limit
         assert_eq!(p.iter().filter(|p| !p.slot.project()).count(),16);
-        assert_eq!(p.iter().map(|p|p.seat).sum::<f64>(),66.0);
+        assert_eq!(p.iter().map(|p|p.seat).sum::<f64>(),67.0);
         assert_eq!(p[0].name,"liaison");
-        assert_eq!(p[0].grant,82.0);
-        assert_eq!(p[1].grant,74.0);
+        assert_eq!(p[0].grant,83.0);
+        assert_eq!(p[1].grant,75.0);
         let developers:Vec<_>=p.iter().filter(|p|p.name.starts_with("developer-")).collect();
         assert_eq!(developers.len(),12);
         for tier in ["opus","sol","astra"] { assert_eq!(developers.iter().filter(|p|p.tier.as_deref()==Some(tier)).count(),3); }
-        // Argon left for Krypton when it became permanently legacy (USER 2026-12-01 m01c92487688f; @coordinator-opus
-        // mc642bc04cc1f chose the swap: same seat 2, same effort, no fallback)
-        for tier in ["sonnet","krypton","fable"] { assert_eq!(developers.iter().filter(|p|p.tier.as_deref()==Some(tier)).count(),1); }
+        // Argon left when it became permanently legacy (USER 2026-12-01 m01c92487688f); its seat is Neon (USER 2026-12-01
+        // ma3a41ef31361 "switch to neon": high effort, no fallback, Neon's catalog seat 3)
+        for tier in ["sonnet","neon","fable"] { assert_eq!(developers.iter().filter(|p|p.tier.as_deref()==Some(tier)).count(),1); }
         let fable=developers.iter().find(|p|p.name=="developer-fable").expect("the Fable developer");
         assert_eq!((fable.tier.as_deref(),fable.slot.effort.as_deref(),fable.slot.charter.preset.as_deref(),fable.seat),(Some("fable"),Some("medium"),Some("developer"),8.0));
         assert_eq!(developers.iter().filter(|p|p.slot.effort.as_deref()==Some("medium")).count(),6);
@@ -1527,7 +1527,7 @@ mod tests {
         assert_eq!(p[2].slot.peer_mail,Some(true));
         assert!(p[3..].iter().all(|p|p.parent.as_deref()==Some("build-slot")));
         for p in p.iter().filter(|p|!p.slot.project()) {
-            let expected=match p.name.as_str() {"developer-opus-max"|"developer-astra-max"=>"max","developer-sol-1"|"developer-sol-2"|"developer-sol-3"|"developer-krypton"|"test-rig"|"curator"=>"high",_=>"medium"};
+            let expected=match p.name.as_str() {"developer-opus-max"|"developer-astra-max"=>"max","developer-sol-1"|"developer-sol-2"|"developer-sol-3"|"developer-neon"|"test-rig"|"curator"=>"high",_=>"medium"};
             assert_eq!(p.slot.effort.as_deref(),Some(expected));
             if p.name.starts_with("developer-") {
                 assert_eq!(p.slot.charter.preset.as_deref(),Some("developer"));
@@ -1551,7 +1551,7 @@ mod tests {
         fn to_argon(v: &mut Value) {
             match v {
                 Value::Object(m) => {
-                    if m.get("name") == Some(&json!("developer-krypton")) { m.insert("tier".into(), json!("argon")); }
+                    if m.get("name") == Some(&json!("developer-neon")) { m.insert("tier".into(), json!("argon")); }
                     m.values_mut().for_each(to_argon);
                 }
                 Value::Array(a) => a.iter_mut().for_each(to_argon),
@@ -1561,12 +1561,12 @@ mod tests {
         to_argon(&mut v);
         let t = parse(&v.to_string()).unwrap();
         let mut av = claude_only();
-        for (tier, cost, provider) in [("astra", 8.0, "openai"), ("sol", 2.0, "openai"), ("krypton", 2.0, "google"), ("fable", 8.0, "claude")] {
+        for (tier, cost, provider) in [("astra", 8.0, "openai"), ("sol", 2.0, "openai"), ("neon", 3.0, "google"), ("fable", 8.0, "claude")] {
             av.tiers.insert(tier.into(), offer(cost, provider));
         }
         let (p, blocked) = plan(&t, &Choices::default(), &av, &[]).unwrap();
-        assert_eq!(blocked, vec!["developer-krypton".to_string()], "POSITIVE CONTROL: only the Argon seat blocks");
-        let seat = p.iter().find(|x| x.name == "developer-krypton").unwrap();
+        assert_eq!(blocked, vec!["developer-neon".to_string()], "POSITIVE CONTROL: only the Argon seat blocks");
+        let seat = p.iter().find(|x| x.name == "developer-neon").unwrap();
         assert_eq!(seat.note.as_deref(), Some("argon is a legacy model and is no longer offered"));
         // choosing the legacy tier for a seat by hand gets the same reason (integrator review m37f73d506d5a)
         let mut ch = Choices::default();
@@ -1578,7 +1578,7 @@ mod tests {
         fn add_fallback(v: &mut Value) {
             match v {
                 Value::Object(m) => {
-                    if m.get("name") == Some(&json!("developer-krypton")) { m.insert("fallback".into(), json!(["sol"])); }
+                    if m.get("name") == Some(&json!("developer-neon")) { m.insert("fallback".into(), json!(["sol"])); }
                     m.values_mut().for_each(add_fallback);
                 }
                 Value::Array(a) => a.iter_mut().for_each(add_fallback),
@@ -1588,7 +1588,7 @@ mod tests {
         add_fallback(&mut v);
         let (p, blocked) = plan(&parse(&v.to_string()).unwrap(), &Choices::default(), &av, &[]).unwrap();
         assert!(blocked.is_empty(), "{blocked:?}");
-        let seat = p.iter().find(|x| x.name == "developer-krypton").unwrap();
+        let seat = p.iter().find(|x| x.name == "developer-neon").unwrap();
         assert_eq!((seat.tier.as_deref(), seat.note.as_deref()), (Some("sol"), Some("argon → sol: argon is a legacy model and is no longer offered")));
     }
 
