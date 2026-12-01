@@ -32,6 +32,9 @@ export function sameValue(a: unknown, b: unknown): boolean {
 
 function shareNode(prev: TreeNode | undefined, next: TreeNode, byId: Map<string, TreeNode>): TreeNode {
   const old = prev && prev.id === next.id ? prev : byId.get(next.id)
+  // the projection hands back the very node it built last frame for an unchanged record (4.8.1 perf
+  // fix 6): the same object is equal, children and all, with nothing to compare
+  if (old === next) return next
   const kids = next.children ?? []
   const children = kids.map((c, i) => shareNode(old?.children?.[i], c, byId))
   if (!old) return children.every((c, i) => c === kids[i]) ? next : { ...next, children }

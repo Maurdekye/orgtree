@@ -36,6 +36,17 @@ function header(records: RecordTable): Omit<TreePayload, 'roots'> {
 /** Bodies are set-independent Python display values. Topology/counts are
  * projected from the DISTINCT held records, including subscription-only seats.
  */
+// ⚠ AN UNCHANGED RECORD PROJECTS TO THE SAME NODE OBJECT (4.8.1 perf fix 6). The record store keeps
+// each body's object until that record changes, and the runtime overlay keeps each agent's value
+// until its next frame; every frame used to project every node afresh anyway, and `shareTree` then
+// deep-compared all of them back (treeshare.ts: 5.1% of the user's blocked time, perf check 4.8.0).
+// A node is reused only when EVERYTHING it is built from is the same: its body, its overlay value,
+// its resolved parent, its held-retired count and each child node. Nothing downstream mutates a
+// projected node (hydrateTree, applyPrimedAsks, treeHere and shareTree all copy).
+interface Projected { overlay: unknown; parent: string | null; held: number | undefined; children: TreeNode[]; node: TreeNode }
+const projected = new WeakMap<object, Projected>()
+const sameNodes = (a: readonly TreeNode[], b: readonly TreeNode[]) => a.length === b.length && a.every((n, i) => n === b[i])
+
 export function projectTree(records: RecordTable, inputs: TreeRecordInputs = {}): TreePayload {
   const top = header(records)
   const nodes = records.get('agent') ?? new Map()
@@ -80,12 +91,20 @@ export function projectTree(records: RecordTable, inputs: TreeRecordInputs = {})
     const { parent_id: _parent, sibling_order: _order, retired_children_total: total,
       name: _name, ...fields } = row
     const parent = row.parent_id === null ? null : (nodes.get(row.parent_id) as AgentRecord | undefined)?.id ?? null
-    const overlay: Readonly<Record<string, unknown>> = inputs.runtime?.get(id) ?? {}
+    const source = inputs.runtime?.get(id)
+    const held = total === undefined ? undefined : heldRetired.get(id) ?? 0
+    const kids = (children.get(id) ?? []).map(build)
+    const last = projected.get(row)
+    if (last && last.overlay === source && last.parent === parent && last.held === held && sameNodes(last.children, kids))
+      return last.node
+    const overlay: Readonly<Record<string, unknown>> = source ?? {}
     const { epoch: _epoch, seq: _seq, ask_linger_visible: linger, ...runtime } = overlay ?? {}
-    return { ...fields, ...runtime, ...(linger === false ? { ask: null } : {}), parent,
+    const node = { ...fields, ...runtime, ...(linger === false ? { ask: null } : {}), parent,
       ui_order: row.ui_order ?? row.sibling_order ?? 0,
-      ...(total === undefined ? {} : { hidden_retired_children: hidden(total, heldRetired.get(id) ?? 0) }),
-      children: (children.get(id) ?? []).map(build) } as TreeNode
+      ...(total === undefined ? {} : { hidden_retired_children: hidden(total, held ?? 0) }),
+      children: kids } as TreeNode
+    projected.set(row, { overlay: source, parent, held, children: kids, node })
+    return node
   }
   const roots = (children.get(null) ?? []).map(build)
   const { retired_roots_total: total, ...fields } = top as typeof top & { retired_roots_total?: number }

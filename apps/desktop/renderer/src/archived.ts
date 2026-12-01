@@ -49,6 +49,7 @@ export interface Summarisable {
  *  as complete — which it is. */
 export const isSummary = (n: Summarisable): boolean => n.detail === false
 
+const hydrated = new WeakMap<TreeNode, { defaults: unknown; children: TreeNode[]; node: TreeNode }>()
 export function hydrateTree(tree: TreePayload): TreePayload {
   // every tree goes through here, in every window: the one place the
   // by-name project themes (projecttheme.ts) stay current
@@ -61,13 +62,24 @@ export function hydrateTree(tree: TreePayload): TreePayload {
   const defaults = (tree as { archived_defaults?: Partial<TreeNode> })
     .archived_defaults
   if (!defaults) return tree            // older engine: nothing was omitted
+  // ⚠ AN UNCHANGED NODE STAYS THE SAME OBJECT (4.8.1 perf fix 6). `children === n.children` was
+  // never true after a `.map`, so every node was copied on every frame and `shareTree` had to
+  // deep-compare all of them back. Children are compared one by one, and a summary's hydrated copy
+  // is remembered for that summary object and these defaults.
   const walk = (n: TreeNode): TreeNode => {
-    const children = (n.children || []).map(walk)
+    const old = n.children || []
+    const mapped = old.map(walk)
+    const children = n.children && mapped.every((c, i) => c === old[i]) ? n.children : mapped
     // ⚠ the summary's own values win over the defaults: `frozen`, `last_status`
     // and the rest are REAL on an archived card and are not omitted.
-    return isSummary(n)
-      ? { ...defaults, ...n, children } as TreeNode
-      : (children === n.children ? n : { ...n, children })
+    if (isSummary(n)) {
+      const last = hydrated.get(n)
+      if (last && last.defaults === defaults && last.children === children) return last.node
+      const node = { ...defaults, ...n, children } as TreeNode
+      hydrated.set(n, { defaults, children, node })
+      return node
+    }
+    return children === n.children ? n : { ...n, children }
   }
   return { ...tree, roots: (tree.roots || []).map(walk) }
 }
