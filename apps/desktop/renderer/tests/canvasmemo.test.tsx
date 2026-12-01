@@ -18,10 +18,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { OrgCanvas } from '../src/canvas/OrgCanvas'
 
-const HERE = path.dirname(fileURLToPath(import.meta.url))
+// the bundled test runs from a temporary folder: run.mjs defines the renderer's src folder
+declare const __SRC_DIR__: string
 
 test('CM1 OrgCanvas is a memo component', () => {
   assert.equal((OrgCanvas as unknown as { $$typeof?: symbol }).$$typeof, Symbol.for('react.memo'),
@@ -29,7 +29,7 @@ test('CM1 OrgCanvas is a memo component', () => {
 })
 
 test('CM2 App passes OrgCanvas no inline closure', () => {
-  const app = readFileSync(path.join(HERE, '..', 'src', 'App.tsx'), 'utf8')
+  const app = readFileSync(path.join(__SRC_DIR__, 'App.tsx'), 'utf8')
   const start = app.indexOf('<OrgCanvas ')
   assert.ok(start > 0, 'positive control: App renders <OrgCanvas')
   const end = app.indexOf('/>', app.indexOf('onWorkItem=', start))
