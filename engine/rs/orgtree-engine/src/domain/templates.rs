@@ -41,6 +41,8 @@ const SHIPPED_EARLIER: &[(&str, &[&str])] = &[
         "92e68a608d7e7879b94a52ece90e6d8d37f75cf0c00b11455b831150ac04fdc8",
     ]),
     ("heavy-dev-shop.json", &[
+        // before Argon became legacy (USER 2026-12-01 m01c92487688f): its developer-argon seat
+        "c5f745df977628a634e49a2df98e733f67fc0215ebda9c4dbe3ba1c0ad83323d",
         "3865d44d8aeed485f60cbb27ac5700478afea39609c7e0f1bc2c7da3d4d22fa3",
         "c65e1780a70f88945fbdbcb2227e4d8254ffb05a1a6200c2be46026eda2e271d",
         "6ef93b215713a287f3c50fe97c3ff5e0dba7e8982565c305e24eda4e2963a064",
@@ -1673,7 +1675,7 @@ mod tests {
             ("devteam-codex.json", "ce1ef5b21152cd6f582ec4051d1749ce0e930b102899efc6a39de2efa3ee4908"),
             ("devteam-muse.json", "993cec32790eee02e632500e89c9c3c701a80013d666570eb0a925315f99fba9"),
             ("devteam-antigravity.json", "562e7c0e19bbfd9c43ebeee998edc1a4e17a7437f34f4546cfa4b995cf01cf83"),
-            ("heavy-dev-shop.json", "c5f745df977628a634e49a2df98e733f67fc0215ebda9c4dbe3ba1c0ad83323d"),
+            ("heavy-dev-shop.json", "2bf77ab93ba0c82422859800836c6f53800e73dd510ff0481a5f6959a05b7170"),
         ];
         assert_eq!(CURRENT.len(), BUNDLED.len());
         for ((f, body), (pinned_file, pinned)) in BUNDLED.iter().zip(CURRENT) {
