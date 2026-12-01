@@ -969,7 +969,14 @@ timers (Background panels). A powered-off panel reconstructs from committed stat
 
 The engine now owns ephemeral host sessions at POST /api/orgs/{slug}/apps/bridge.
 This route and permission_set require the exact desktop root header, not an agent
-or standalone client token/bearer. Request/response bodies under apps and every
+or standalone client token/bearer. Since 4.8.1 (USER 2026-12-01 mb295f9ed07af "A + members
+can grant (Rec.)") the same guard (`http::apps::native_user`, also on apps/runtime and the
+apps/files decisions) also admits a computer let in through a hosting desktop's remote door
+for an organization it was given (`Scope::Member`), and a full client of a standalone engine
+(`Scope::Full`): both are a person at a desktop. Before, every remote window was refused
+("app host and permission operations require the desktop user credential"), since the door
+and the relay never carry the desktop token. Viewer tokens, one-time codes, agent and bridge
+tokens, and a Bearer carrying the desktop token on a desktop engine stay refused. Request/response bodies under apps and every
 descendant are excluded from HTTP body logging, including malformed refusals.
 Sessions are bound to org, panel and app code revision, expire after30 minutes,
 and revoke on host close, power off (panel close until 2026-10-26), panel delete

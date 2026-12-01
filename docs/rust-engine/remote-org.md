@@ -803,6 +803,14 @@ stays where it was shared and nothing app-wide changes by accident. It is worksp
 `shown.rs` is courtesy privacy (the owner's e-mail addresses stay out of lists). Neither is a
 security boundary against a member.
 
+- **Custom app panels (4.8.1, USER 2026-12-01 mb295f9ed07af "A + members can grant (Rec.)").** A
+  member's window hosts the app panels of an organization it was given: the host session
+  (`apps/bridge`), the runtime lease (`apps/runtime`) and the app file decisions (`apps/files`),
+  and it answers permission prompts and sets permissions (`permission_set`) as the owner does.
+  Internet and file actions run on the hosting computer, under each app's stored permission. The
+  host's desktop token never leaves it; `http::apps::native_user` admits `Scope::Member` for this
+  organization instead. One window hosts a running panel at a time, across every window of every
+  computer (the runtime lease); another window showing it is told to stop, as two local windows are.
 - An organization that is not the member's and one that does not exist are refused alike (403, code
   `E17`, "This belongs to <computer>."), so a member's window is not shown what else the desktop has.
 - An organization it was given whose switch is off is 403 with code `E16`.
@@ -1152,8 +1160,11 @@ when it was last seen) and come back, with both in the history; after a restart 
 computers are as they were, the door is open, and this desktop comes back with the token it has; a
 revoked computer is out at once while the other stays, and both histories say so; "Stop all remote
 access" turns every switch off and takes the door away while the lists stay; and every kind of
-record `remote_access::record` writes is read back from the two histories. 31 checks, 42 s
-measured (2026-11-13).
+record `remote_access::record` writes is read back from the two histories. Since 4.8.1 a custom app
+panel of the shared organization is also hosted through this desktop's relay: its host session
+opens, the member sets its permission to ask and answers the prompt with Always (stored as allow
+on the hosting desktop), and the runtime heartbeat takes the lease. 32 checks; 31 checks, 42 s
+measured (2026-11-13) before the app check.
 
 With a renderer bundle (`--ui <bundle>`, Session 0 only) two windows follow, one after the other,
 with the page script `tools/rig/desktop/remote-host.cjs`: first a window of the HOSTING desktop (the

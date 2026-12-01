@@ -181,6 +181,24 @@ export default async function (rig) {
       && row?.via?.name === ME && row?.via?.on === client(ME), row ? { from: row.from, via: row.via, taken: !!taken } : { status: sent.status, detail: sent.json?.detail })
     proof.check('the agent still reads "user": the name is for people', far.fakeLog('lead').some(l => JSON.stringify(l).includes('a message from the other computer'))
       && !far.fakeLog('lead').some(l => JSON.stringify(l).includes(ME)), { lines: far.fakeLog('lead').length })
+    // A custom app panel of the shared organization, hosted in this desktop's window (USER 2026-12-01 mb295f9ed07af
+    // "A + members can grant"): its host session, a grant the member decides, and the runtime lease all pass the door.
+    const made = await host('POST', `/api/orgs/${lab}/apps`, { action: 'app_create', definition: { name: 'Remote proof', description: 'A synthetic app panel for the hosting proof',
+      html: '<p>remote</p>', initial_state: {}, capabilities: ['org.read'], width: 320, height: 240 } })
+    const shown = made.json?.id ? await host('POST', `/api/orgs/${lab}/apps`, { action: 'panel_open', app: made.json.id, new: true, label: 'Remote' }) : null
+    const appsAt = `/api/orgs/${await alias(lab)}/apps`
+    const hostSession = await asMe('POST', appsAt + '/bridge', { action: 'session_open', panel: shown?.json?.id })
+    const setAsk = await asMe('POST', appsAt, { action: 'permission_set', app: made.json?.id, expected_rev: made.json?.rev,
+      expected_permission_rev: (await host('POST', `/api/orgs/${lab}/apps`, { action: 'app_get', app: made.json?.id })).json?.permission_rev, capability: 'org.read', permission: 'ask' })
+    const call = await asMe('POST', appsAt + '/bridge', { action: 'call', session: hostSession.json?.session, request: { action: 'org.read', limit: 1 } })
+    const decided = await asMe('POST', appsAt + '/bridge', { action: 'decide', session: hostSession.json?.session, challenge: call.json?.permission_required?.challenge, choice: 'always' })
+    const lease = await asMe('POST', appsAt + '/runtime', { action: 'heartbeat', owner: 'window-remote-host-proof', hosts: [{ panel: shown?.json?.id, generation: hostSession.json?.run_generation }] })
+    const stored = (await host('POST', `/api/orgs/${lab}/apps`, { action: 'app_get', app: made.json?.id })).json?.permissions?.['org.read']
+    proof.check('a custom app panel of the organization is hosted in a window of this desktop: its host session opens, the member sets and answers its permission, and the runtime lease is taken',
+      made.status === 200 && shown?.status === 200 && hostSession.status === 200 && !!hostSession.json?.session && setAsk.status === 200 && !!call.json?.permission_required
+      && decided.status === 200 && Array.isArray(decided.json?.items) && stored === 'allow' && lease.status === 200 && Array.isArray(lease.json?.stop) && lease.json.stop.length === 0,
+      { made: [made.status, made.json?.detail ?? null], shown: [shown?.status, shown?.json?.detail ?? null], session: [hostSession.status, hostSession.json?.detail ?? null], set: [setAsk.status, setAsk.json?.detail ?? null],
+        call: [call.status, !!call.json?.permission_required], decided: [decided.status, decided.json?.detail ?? null], stored, lease: [lease.status, lease.json?.detail ?? lease.json?.stop ?? null] })
     /** what the organization's history says of remote access, oldest first */
     const records = async slug => ((await host('GET', `/api/orgs/${slug}/events?last=200`)).json?.events ?? []).filter(e => e.op === 'remote_access')
     const written = await until('the records of remote access', async () => { const w = (await records(lab)).map(e => e.detail?.what); return ['on', 'code', 'computer_added', 'connected'].every(x => w.includes(x)) ? w : null }, 20000)
