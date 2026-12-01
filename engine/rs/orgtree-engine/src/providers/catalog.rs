@@ -97,9 +97,12 @@ pub static TIERS: &[Tier] = &[
     Tier { tier: "pro", provider: GOOGLE, seat: 2.0, model: "gemini-3.1-pro",
         versions: &[("3.1", "gemini-3.1-pro")], letter: "P",
         context: Some(1_000_000), live_effort: false, legacy: true, conditional: false, prices: None },
+    // Argon is LEGACY, permanently and with no condition (USER 2026-12-01 09:15:44Z m01c92487688f "mark argon as
+    // permanently legacy"): out of list_tiers and the staffing options, behind "Show legacy models" on the desktop.
+    // Still conditional: its agy row (tier_rows) is the evidence it can run. Seats on it keep running.
     Tier { tier: "argon", provider: GOOGLE, seat: 2.0, model: "gemini-4-argon",
         versions: &[("4", "gemini-4-argon")], letter: "A",
-        context: Some(1_000_000), live_effort: false, legacy: false, conditional: true, prices: None },
+        context: Some(1_000_000), live_effort: false, legacy: true, conditional: true, prices: None },
     Tier { tier: "krypton", provider: GOOGLE, seat: 2.0, model: "gemini-4-krypton",
         versions: &[("4", "gemini-4-krypton")], letter: "K",
         context: Some(1_000_000), live_effort: false, legacy: false, conditional: true, prices: None },

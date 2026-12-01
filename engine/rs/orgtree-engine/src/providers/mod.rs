@@ -1062,7 +1062,9 @@ fn tier_rows(provider: &str, legacy_ok: bool) -> Vec<Value> {
     catalog::listed()
         .iter()
         .copied()
-        .filter(|t| t.provider == provider && (legacy_ok || !t.legacy))
+        // a legacy CONDITIONAL tier (Argon) keeps its row: there it is the evidence the account can run it, which the
+        // desktop needs to offer it behind "Show legacy models"; no list of current tiers is built from these rows
+        .filter(|t| t.provider == provider && (legacy_ok || !t.legacy || t.conditional))
         .map(|t| {
             let display_versions: std::collections::HashMap<&str, String> = t.versions.iter()
                 .filter_map(|(version, _)| catalog::display_name(t, Some(version))
