@@ -25,7 +25,7 @@ Orgtree does not include model access. Your provider's subscription, API charges
 
 For older catalog choices, **App settings > Runtime > Show legacy models** controls visibility in hire/model menus: with it on, Gemini Pro appears there marked legacy. The Providers model list and the docket **Staff…** menu never list it. It starts off and is saved in the local desktop/browser profile. It does not change existing agents or create access to a model your account cannot use.
 
-Gemini 4 Argon is a legacy model: it shows only with this setting on, marked legacy. When Gemini Neon is available, Gemini 4 Carbon is a legacy model too.
+Gemini 4 Argon is a legacy model: it shows only with this setting on, marked legacy. When Gemini Neon is available, Gemini 4 Carbon is a legacy model too. A legacy model whose provider is not signed in or not enabled is hidden from the hire tokens, not greyed, even with this setting on.
 
 Claude Mythos appears as a Claude model only while one of your signed-in Claude accounts provides it (from 4.6.5). Orgtree reads this from the model list that account's own Claude Code reports when an agent starts on it; an account without Mythos never shows it, and it is hidden again when the account signs out. It costs 8 credits, like Fable. After Orgtree restarts, Mythos shows once an agent has started on an account that has it. If your account gained Mythos after you signed in, sign in again (or run Claude Code on that account once) so its model list is current.
 

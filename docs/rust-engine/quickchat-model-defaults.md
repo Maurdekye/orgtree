@@ -7,7 +7,7 @@ from the Agents-list module. The final list styling makes the mark 16 px;
 the selected control matches that size, colour and 8 px label gap. Agent and
 project superior identity cards keep their existing rendering.
 
-With no usable saved choice, model preference is Opus, Sol, Argon, Wonder,
+With no usable saved choice, model preference is Opus, Sol, Wonder (Argon left it when it became permanently legacy, USER 2026-12-01 m01c92487688f),
 then the first hireable tier. Quick chat reads the existing shared staffing
 availability instead of treating provider presence as eligibility. Managed
 account rows already exclude disabled, signed-out and model-exhausted accounts.

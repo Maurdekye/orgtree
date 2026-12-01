@@ -95,7 +95,7 @@ Latest resolves to version 4, and version 4 may be pinned. Neon offers low,
 medium, high and xhigh like Hydrogen. Antigravity's acceptance of Neon's
 effort levels is inferred from Hydrogen's mapping.
 Gemini 4 Argon shows only with **Show legacy models** on, marked legacy.
-When Gemini Neon is available, Gemini 4 Carbon is a legacy model too.
+When Gemini Neon is available, Gemini 4 Carbon is a legacy model too. A legacy model whose provider is not signed in or not enabled is hidden from the hire tokens, not greyed, even with this setting on.
 Its tier colour is neon-sign red-orange `#ff3a1f`, on all six tier surfaces.
 
 When adding a Gemini tier, offer low, medium, high and xhigh using Hydrogen's
@@ -147,7 +147,7 @@ at most five attempts, then the failure is reported once. Claude, gateways and M
   name. A saved template with a Flash seat has that seat blocked until a current model is picked, as one with a Gemini
   Pro seat always had. [decided: user 2026-11-13 md16909f83245 "Now"; verified: `providers/catalog.rs`,
   `domain/staffing/menu_availability_tests.rs`, `domain/templates.rs` tests]
-  Gemini 4 Argon is a legacy model: it shows only with this setting on, marked legacy. When Gemini Neon is available, Gemini 4 Carbon is a legacy model too.
+  Gemini 4 Argon is a legacy model: it shows only with this setting on, marked legacy. When Gemini Neon is available, Gemini 4 Carbon is a legacy model too. A legacy model whose provider is not signed in or not enabled is hidden from the hire tokens, not greyed, even with this setting on.
 - **The built-in Antigravity team** is Hydrogen for the coordinator, redteam and curator and Carbon for the
   implementer; Quick chat starts on Hydrogen. Carbon is conditional: where agy does not list it only the implementer
   blocks until another model is picked. [decided: user 2026-11-13 mb720ed1d4d06; verified:
@@ -234,7 +234,7 @@ legacy tier is marked legacy); coordinator 2026-10-26 (fix in 4.5.0); verified:
 `canvas/agentmenu.tsx`, `canvas/shared.ts`, `providers/mod.rs`,
 `domain/staffing.rs`]
 
-Gemini 4 Argon is a legacy model: it shows only with this setting on, marked legacy. When Gemini Neon is available, Gemini 4 Carbon is a legacy model too.
+Gemini 4 Argon is a legacy model: it shows only with this setting on, marked legacy. When Gemini Neon is available, Gemini 4 Carbon is a legacy model too. A legacy model whose provider is not signed in or not enabled is hidden from the hire tokens, not greyed, even with this setting on.
 
 ## GPT-6.1 Terra (2026-10-26)
 
@@ -257,7 +257,7 @@ ruling. [decided: user 2026-10-26 18:19Z "get 4.4.6 out with this", "make sure
 to take terra out of the legacy models checkbox"; verified: `providers/catalog.rs`,
 `runtime/actor.rs`, `canvas/shared.ts`, `canvas/accounts.tsx`]
 
-Gemini 4 Argon is a legacy model: it shows only with this setting on, marked legacy. When Gemini Neon is available, Gemini 4 Carbon is a legacy model too.
+Gemini 4 Argon is a legacy model: it shows only with this setting on, marked legacy. When Gemini Neon is available, Gemini 4 Carbon is a legacy model too. A legacy model whose provider is not signed in or not enabled is hidden from the hire tokens, not greyed, even with this setting on.
 
 ## Native limit fallback (2026-10-24)
 
@@ -408,7 +408,7 @@ Original section: AGENTS.md — working on Orgtree. Source lines 978–987.
 
 <!-- preserved:e-ff8b88dacd68cab6 -->
 - Quick chat shares the Agents-list switchboard mark for the selected top-level
-  superior and its option row. Default models prefer Opus, Sol, Argon, Wonder,
+  superior and its option row. Default models prefer Opus, Sol, Wonder (Argon left as legacy, 2026-12-01),
   then any hireable tier; shared staffing availability gates account/model-spent
   usage, with `native_ok` separate from the existing `default_ok` host flag.
   Credit checks follow user cascade/project transparency and the top grant cap.

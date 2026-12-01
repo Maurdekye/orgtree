@@ -3364,7 +3364,7 @@
    "covers": [
     "screen:quick-chat"
    ],
-   "purpose": "The quick chat box: hiring and starting a new agent, with the top-level eye and eligible Opus/Sol/Argon/Wonder defaults.",
+   "purpose": "The quick chat box: hiring and starting a new agent, with the top-level eye and eligible Opus/Sol/Wonder defaults.",
    "must_cover": [
     "superior/model/files popovers",
     "placement setting"
