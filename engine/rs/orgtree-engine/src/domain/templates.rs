@@ -629,6 +629,14 @@ fn checking(av: &Avail, tier: &str) -> bool {
     av.checking && matches!(catalog::provider_of(tier), catalog::CLAUDE | catalog::OPENAI)
 }
 
+/// A legacy tier (Argon since USER 2026-12-01 m01c92487688f) is never offered, whatever the sign-in.
+#[nolog]
+fn is_legacy(tier: &str) -> bool { catalog::tier(tier).is_some_and(|t| t.legacy) }
+
+/// The planner's reason for a legacy tier, chosen or stored (@coordinator-opus mc642bc04cc1f).
+#[nolog]
+fn legacy_note(tier: &str) -> String { format!("{tier} is a legacy model and is no longer offered") }
+
 #[nolog]
 fn checking_note(tier: &str) -> String {
     format!("{tier}: checking the {} sign-in; this updates in a moment", catalog::provider_label(catalog::provider_of(tier)))
@@ -675,17 +683,19 @@ pub fn plan(t: &Template, choices: &Choices, av: &Avail, org_dirs: &[Value]) -> 
             }
             let (tier, note) = match ch.tier.as_deref().filter(|x| !x.is_empty()) {
                 Some(x) if av.tiers.contains_key(x) => (Some(x.to_string()), (x != s.tier).then(|| "chosen by you".to_string())),
+                Some(x) if is_legacy(x) => (None, Some(legacy_note(x))),
                 Some(x) if checking(av, x) => (None, Some(checking_note(x))),
                 Some(x) => (None, Some(format!("{x} cannot run on this computer now"))),
                 None => match std::iter::once(&s.tier).chain(&s.fallback).find(|x| av.tiers.contains_key(*x)) {
                     Some(x) if *x == s.tier => (Some(x.clone()), None),
+                    // a legacy stored tier still takes the template's own fallback, like any unavailable tier; the note says why
+                    Some(x) if is_legacy(&s.tier) => (Some(x.clone()), Some(format!("{} → {x}: {}", s.tier, legacy_note(&s.tier)))),
                     Some(x) => (Some(x.clone()), Some(format!("{} → {x}: {} is not available", s.tier, s.tier))),
                     None if catalog::is_langserver(&s.tier) => (None, Some(format!(
                         "{} cannot run on this computer now (no language model server here offers it, or its server is turned off)", s.tier))),
                     // a legacy tier (Argon since USER 2026-12-01 m01c92487688f) is no offer whatever the sign-in: say so
                     // (@coordinator-opus mc642bc04cc1f) rather than blame a sign-in that may be fine
-                    None if catalog::tier(&s.tier).is_some_and(|t| t.legacy) => (None, Some(format!(
-                        "{} is a legacy model and is no longer offered", s.tier))),
+                    None if is_legacy(&s.tier) => (None, Some(legacy_note(&s.tier))),
                     None if checking(av, &s.tier) => (None, Some(checking_note(&s.tier))),
                     None => (None, Some(format!("{} cannot run on this computer now ({} is not signed in or turned off)",
                         s.tier, catalog::provider_label(catalog::provider_of(&s.tier))))),
@@ -1558,6 +1568,28 @@ mod tests {
         assert_eq!(blocked, vec!["developer-krypton".to_string()], "POSITIVE CONTROL: only the Argon seat blocks");
         let seat = p.iter().find(|x| x.name == "developer-krypton").unwrap();
         assert_eq!(seat.note.as_deref(), Some("argon is a legacy model and is no longer offered"));
+        // choosing the legacy tier for a seat by hand gets the same reason (integrator review m37f73d506d5a)
+        let mut ch = Choices::default();
+        ch.overrides.insert("developer-sol-1".into(), SlotChoice { tier: Some("argon".into()), name: None, ..Default::default() });
+        let (p, blocked) = plan(&t, &ch, &av, &[]).unwrap();
+        assert!(blocked.contains(&"developer-sol-1".to_string()), "{blocked:?}");
+        assert_eq!(p.iter().find(|x| x.name == "developer-sol-1").unwrap().note.as_deref(), Some("argon is a legacy model and is no longer offered"));
+        // a stored legacy tier with an offered fallback takes the fallback, as any unavailable tier does, and says why
+        fn add_fallback(v: &mut Value) {
+            match v {
+                Value::Object(m) => {
+                    if m.get("name") == Some(&json!("developer-krypton")) { m.insert("fallback".into(), json!(["sol"])); }
+                    m.values_mut().for_each(add_fallback);
+                }
+                Value::Array(a) => a.iter_mut().for_each(add_fallback),
+                _ => {}
+            }
+        }
+        add_fallback(&mut v);
+        let (p, blocked) = plan(&parse(&v.to_string()).unwrap(), &Choices::default(), &av, &[]).unwrap();
+        assert!(blocked.is_empty(), "{blocked:?}");
+        let seat = p.iter().find(|x| x.name == "developer-krypton").unwrap();
+        assert_eq!((seat.tier.as_deref(), seat.note.as_deref()), (Some("sol"), Some("argon → sol: argon is a legacy model and is no longer offered")));
     }
 
     #[test]
