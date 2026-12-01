@@ -3,7 +3,7 @@ import { useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { RefWorld, ResolvedRef } from './reflinks'
 import { RefMdBody } from './refmd'
-import { measureInto, NO_FOLD } from './foldlines'
+import { measureInto, NO_FOLD, watchFold } from './foldlines'
 import { useFold } from './foldstate'
 
 /** Received mail folds at five rendered lines. The measurement itself is
@@ -56,18 +56,9 @@ export function ReceivedMailBody({ html, world, onOpen, foldKey, children }: {
     // that comparison for both fold surfaces — this one used to do it inline
     // and the docket description forgot to, which is precisely why it is no
     // longer something a call site can forget.
-    const measure = () => setMeasure(measureInto(body, MAIL_FOLD_LINES))
-    measure()
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
-    observer?.observe(body)
-    const mutations = typeof MutationObserver === 'undefined' ? null : new MutationObserver(measure)
-    mutations?.observe(body, { childList: true, subtree: true, characterData: true })
-    const ownerWindow = ownerDocument.defaultView
-    ownerWindow?.addEventListener('resize', measure)
-    return () => {
-      observer?.disconnect(); mutations?.disconnect()
-      ownerWindow?.removeEventListener('resize', measure)
-    }
+    // `watchFold` measures now, then on a real size change, a content change
+    // or a window resize — and skips the observer's same-size deliveries.
+    return watchFold(body, () => setMeasure(measureInto(body, MAIL_FOLD_LINES)), ownerDocument.defaultView, true)
   }, [html?.__html, ownerDocument])
   const long = limit !== null
   const folded = long && !expanded

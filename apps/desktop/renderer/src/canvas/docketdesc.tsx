@@ -30,7 +30,7 @@ import { useSurfaceDocument } from '../popout'
 import { md } from './shared'
 import { RefMdBody } from './refmd'
 import { useHistoricalWorkReferences } from './workrefresolve'
-import { measureInto, NO_FOLD } from './foldlines'
+import { measureInto, NO_FOLD, watchFold } from './foldlines'
 import type { RefWorld, ResolvedRef } from './reflinks'
 import type { MentionIndex } from './workrefs'
 
@@ -74,15 +74,9 @@ export function DocketDescription({ text, slug, world: baseWorld, onOpen, index:
     // ten commits). The docket pane is resizable, sits on a zoomable canvas
     // and re-measures on window resize, so that was not a rare path; and
     // re-measuring walks every text node of a spec that has no length limit.
-    const measure = () => setMeasure(measureInto(body, DESC_FOLD_LINES))
-    measure()
     // the docket pane is resizable and lives on a zoomable canvas, so the
-    // answer changes without the text changing
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
-    observer?.observe(body)
-    const ownerWindow = ownerDocument.defaultView
-    ownerWindow?.addEventListener('resize', measure)
-    return () => { observer?.disconnect(); ownerWindow?.removeEventListener('resize', measure) }
+    // answer changes without the text changing (`watchFold`: size + window resize)
+    return watchFold(body, () => setMeasure(measureInto(body, DESC_FOLD_LINES)), ownerDocument.defaultView)
   }, [html.__html, ownerDocument])
   const long = limit !== null
   const folded = long && !expanded

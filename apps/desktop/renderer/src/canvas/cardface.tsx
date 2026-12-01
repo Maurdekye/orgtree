@@ -11,7 +11,9 @@ export function CardFace({ children, fit = true }: { children: ReactNode; fit?: 
 // write; measured one after another, N faces forced N layouts. Mounting a zoom level's faces at once
 // (a glide crossing into near zoom) did that for every visible card. Here all writes, then all reads,
 // then all writes: two layouts for any number of faces.
-interface Face { host: HTMLElement; inner: HTMLElement; mutation: MutationObserver | null }
+interface Face { host: HTMLElement; inner: HTMLElement; mutation: MutationObserver | null
+  /** the sizes the last fit saw: host client box, inner offset box (pre-transform) */
+  fitted?: { w: number; h: number; iw: number; ih: number } }
 const waiting = new Set<Face>()
 function fitSoon(face: Face): void {
   if (!waiting.size) queueMicrotask(fitAll)
@@ -31,10 +33,13 @@ function fitAll(): void {
   const hidden = boxes.map(({ f }) => [...f.inner.querySelectorAll<HTMLElement>('[data-card-fit-overlay]')].map(el => ({
     el, display: el.style.getPropertyValue('display'), priority: el.style.getPropertyPriority('display'),
   })))
-  const sizes: { width: number; height: number }[] = []
+  const sizes: { width: number; height: number; iw: number; ih: number }[] = []
   try {
     for (const list of hidden) for (const { el } of list) el.style.setProperty('display', 'none', 'important')
-    for (const { f } of boxes) sizes.push({ width: Math.max(f.inner.offsetWidth, f.inner.scrollWidth), height: Math.max(f.inner.offsetHeight, f.inner.scrollHeight) })
+    for (const { f } of boxes) {
+      const iw = f.inner.offsetWidth, ih = f.inner.offsetHeight
+      sizes.push({ width: Math.max(iw, f.inner.scrollWidth), height: Math.max(ih, f.inner.scrollHeight), iw, ih })
+    }
   } finally {
     for (const list of hidden) for (const { el, display, priority } of list) {
       if (display) el.style.setProperty('display', display, priority)
@@ -43,6 +48,7 @@ function fitAll(): void {
   }
   boxes.forEach(({ f, w, h }, i) => {
     if (!sizes[i]) return
+    f.fitted = { w, h, iw: sizes[i].iw, ih: sizes[i].ih }
     const scale = Math.min(1, w / Math.max(1, sizes[i].width), h / Math.max(1, sizes[i].height))
     const transform = scale < 1 ? `scale(${scale})` : 'none'
     if (f.inner.style.transform !== transform) f.inner.style.transform = transform
@@ -71,7 +77,18 @@ function FittedFace({ children }: { children: ReactNode }) {
     const win = host?.ownerDocument.defaultView
     if (!host || !inner || !win) return
     const Resize = win.ResizeObserver, Mutation = win.MutationObserver
-    const resize = Resize ? new Resize(measure) : null
+    // ⚠ A RESIZE DELIVERY WITH UNCHANGED SIZES IS NOT A CHANGE. The observer always delivers once
+    // right after `observe` (for the host AND the inner box), with the sizes the mount fit just used —
+    // so every face fitted twice on mount, and a fit is a forced layout (perf check 4.8.0,
+    // 2026-12-01: `fitAll` was a top app frame of desk opens and zooms). The sizes are read inside
+    // the observer callback, where layout is already clean. Content changes that keep the box (a
+    // longer title overflowing) still refit through the MutationObserver below.
+    const resize = Resize ? new Resize(() => {
+      const f = face.current?.fitted
+      if (f && host.clientWidth === f.w && host.clientHeight === f.h
+        && inner.offsetWidth === f.iw && inner.offsetHeight === f.ih) return
+      measure()
+    }) : null
     resize?.observe(host); resize?.observe(inner)
     const mutation = Mutation ? new Mutation(measure) : null
     mutation?.observe(inner, { subtree: true, childList: true, characterData: true, attributes: true })

@@ -71,6 +71,35 @@ export function measureInto(body: HTMLElement, maxLines: number):
   }
 }
 
+/** THE ONLY WAY TO WATCH A FOLDED BODY. Calls `measure` once now, then again
+ *  when the body's box changes size (ResizeObserver), when its content changes
+ *  without moving its box (MutationObserver, with `mutations`), and on window
+ *  resize. Returns the cleanup.
+ *
+ *  ⚠ A RESIZE DELIVERY WITH AN UNCHANGED SIZE IS NOT A CHANGE. A ResizeObserver
+ *  always delivers once right after `observe`, with the size the synchronous
+ *  measurement just read — so every fold measured TWICE on mount, and a desk
+ *  mounts every received-mail row of its transcript at once (perf check 4.8.0,
+ *  2026-12-01: `foldAt` was the top app frame of desk opens, 34-87 ms each).
+ *  The size is read where layout is already clean (inside the observer
+ *  callback), so the gate costs nothing; the body is unclipped (the fold clips
+ *  its wrapper), so a fold toggle never reads as a size change either. */
+export function watchFold(body: HTMLElement, measure: () => void,
+  ownerWindow: Window | null, mutations = false): () => void {
+  let width = -1, height = -1
+  const run = () => { width = body.offsetWidth; height = body.offsetHeight; measure() }
+  run()
+  const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+    if (body.offsetWidth === width && body.offsetHeight === height) return
+    run()
+  })
+  resize?.observe(body)
+  const mutation = mutations && typeof MutationObserver !== 'undefined' ? new MutationObserver(run) : null
+  mutation?.observe(body, { childList: true, subtree: true, characterData: true })
+  ownerWindow?.addEventListener('resize', run)
+  return () => { resize?.disconnect(); mutation?.disconnect(); ownerWindow?.removeEventListener('resize', run) }
+}
+
 /** Measure `body` and, if it runs past `maxLines`, say where to clip it. */
 export function foldAt(body: HTMLElement, maxLines: number): FoldMeasure {
   const box = body.getBoundingClientRect()
