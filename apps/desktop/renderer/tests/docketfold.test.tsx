@@ -164,6 +164,9 @@ test('§3 …but a resize that DOES move the answer still re-renders',
           x: (i % 2) * 200, y: Math.floor(i / 2) * LINE, toJSON: () => ({}) } as DOMRect
         ] as unknown as DOMRectList
       }
+      // …because the body really widened: a resize delivery with an unchanged
+      // size is skipped before measuring (`watchFold`, 4.8.1 perf fix 1)
+      Object.defineProperty(win.HTMLElement.prototype, 'offsetWidth', { configurable: true, get: () => 800 })
       await inAct(async () => { fireResize(b); await flush(2) })
       assert.ok(m.commits() >= 1,
         'a genuinely different measurement was swallowed — the guard froze the fold')
