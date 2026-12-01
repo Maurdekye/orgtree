@@ -38,15 +38,26 @@ export const browserZone = (): string => {
  *  drive Asia/Jerusalem, a DST boundary and a date rollover through the very
  *  same functions the screen uses, rather than through a parallel copy that
  *  could agree with itself while disagreeing with the app. */
+type Parts = Record<string, string>
 let override: string | null = null
 let zoneKnown = false
 let resolvedZone: string | undefined
 const formatters = new Map<string, Intl.DateTimeFormat>()
 let formatterZone: string | undefined
+// ⚠ FORMATTED PARTS ARE CACHED (4.8.1 perf fix 5). Every row re-render formatted its stamps again —
+// `formatToParts` plus a fresh object per call — for timestamps that had not moved: `timefmt.ts` was
+// 6.9% of the user's blocked time (perf check 4.8.0). Keyed by the options OBJECT (this module's
+// fixed shapes, see the constants below) and the instant; cleared with the formatters on a zone
+// change, and wholesale when it reaches PARTS_MAX so it never grows without bound.
+const PARTS_MAX = 4096
+const partsCache = new Map<Intl.DateTimeFormatOptions, Map<number, Readonly<Parts>>>()
+let partsSize = 0
+const clearParts = () => { partsCache.clear(); partsSize = 0 }
 export const setDisplayZone = (tz: string | null): void => {
   override = tz
   zoneKnown = false
   formatters.clear()
+  clearParts()
 }
 
 /** The zone every formatter below resolves against.
@@ -90,13 +101,17 @@ const parse = (at: string | number | null | undefined): Date | null => {
   return Number.isFinite(d.getTime()) ? d : null
 }
 
-type Parts = Record<string, string>
-const partsOf = (d: Date, opts: Intl.DateTimeFormatOptions): Parts => {
+const partsOf = (d: Date, opts: Intl.DateTimeFormatOptions): Readonly<Parts> => {
   const zone = displayZone()
   if (zone !== formatterZone) {
     formatters.clear()
+    clearParts()
     formatterZone = zone
   }
+  const ms = d.getTime()
+  let byInstant = partsCache.get(opts)
+  const hit = byInstant?.get(ms)
+  if (hit) return hit
   // Only this module's fixed format shapes enter the cache. Retain one
   // zone's formatters, not a growing history of zones or formatted dates.
   const key = JSON.stringify(opts)
@@ -107,6 +122,9 @@ const partsOf = (d: Date, opts: Intl.DateTimeFormatOptions): Parts => {
   }
   const out: Parts = {}
   for (const p of fmt.formatToParts(d)) out[p.type] = p.value
+  if (partsSize >= PARTS_MAX) { clearParts(); byInstant = undefined }
+  if (!byInstant) { byInstant = new Map(); partsCache.set(opts, byInstant) }
+  byInstant.set(ms, Object.freeze(out)); partsSize++
   return out
 }
 
@@ -119,6 +137,13 @@ const NUM: Intl.DateTimeFormatOptions = {
   year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 }
+// the other fixed shapes, as constants: the parts cache is keyed by the options object
+const NUM_FULL: Intl.DateTimeFormatOptions = { ...NUM, second: '2-digit', timeZoneName: 'short' }
+const CLOCK12: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit', hour12: true }
+const MONTH_DAY: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' }
+const YMD: Intl.DateTimeFormatOptions = { year: 'numeric', month: '2-digit', day: '2-digit' }
+const HM24: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }
+const YEAR_MONTH: Intl.DateTimeFormatOptions = { year: 'numeric', month: 'short' }
 
 /** `2026-09-05 04:11` — the everyday absolute stamp, local.
  *  Replaces `at.slice(0, 16).replace('T', ' ')`. */
@@ -150,7 +175,7 @@ export const fmtShort = (at: string | number | null | undefined): string => {
 export const fmtFull = (at: string | number | null | undefined): string => {
   const d = parse(at)
   if (!d) return ''
-  const p = partsOf(d, { ...NUM, second: '2-digit', timeZoneName: 'short' })
+  const p = partsOf(d, NUM_FULL)
   return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`
     + `${p.timeZoneName ? ` ${p.timeZoneName}` : ''}`
 }
@@ -164,7 +189,7 @@ export const fmtFull = (at: string | number | null | undefined): string => {
 export const fmtClock = (at: string | number | null | undefined): string => {
   const d = parse(at)
   if (!d) return ''
-  const p = partsOf(d, { hour: 'numeric', minute: '2-digit', hour12: true })
+  const p = partsOf(d, CLOCK12)
   return `${p.hour}:${p.minute}${p.dayPeriod ? ` ${p.dayPeriod}` : ''}`
 }
 
@@ -176,7 +201,7 @@ export const fmtClock = (at: string | number | null | undefined): string => {
 export const fmtDay = (at: string | number | null | undefined): string => {
   const d = parse(at)
   if (!d) return ''
-  const p = partsOf(d, { month: 'short', day: 'numeric' })
+  const p = partsOf(d, MONTH_DAY)
   return `${p.month} ${p.day}`
 }
 
@@ -189,7 +214,7 @@ export const isToday = (at: string | number | null | undefined): boolean => {
   const d = parse(at)
   if (!d) return false
   const day = (x: Date) => {
-    const p = partsOf(x, { year: 'numeric', month: '2-digit', day: '2-digit' })
+    const p = partsOf(x, YMD)
     return `${p.year}-${p.month}-${p.day}`
   }
   return day(d) === day(new Date())
@@ -199,7 +224,7 @@ export const isToday = (at: string | number | null | undefined): boolean => {
 export const fmtHm = (at: string | number | null | undefined): string => {
   const d = parse(at)
   if (!d) return ''
-  const p = partsOf(d, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+  const p = partsOf(d, HM24)
   return `${p.hour}:${p.minute}`
 }
 
@@ -207,7 +232,7 @@ export const fmtHm = (at: string | number | null | undefined): string => {
 export const fmtMonth = (at: string | number | null | undefined): string => {
   const d = parse(at)
   if (!d) return ''
-  const p = partsOf(d, { year: 'numeric', month: 'short' })
+  const p = partsOf(d, YEAR_MONTH)
   return `${p.month} ${p.year}`
 }
 
