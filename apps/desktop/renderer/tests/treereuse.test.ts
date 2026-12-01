@@ -61,8 +61,10 @@ test('TR3 hydrateTree keeps unchanged nodes, including archived summaries, as th
   const tree = { slug: 'org', roots: [boss], archived_defaults: defaults } as unknown as TreePayload
   const a = byId(hydrateTree(tree)), b = byId(hydrateTree(tree))
   assert.equal(a.get('kid'), leaf, 'a full node with unchanged children is the input object itself')
-  assert.equal(a.get('boss'), boss, 'and so is its parent when every child is unchanged')
   assert.equal(b.get('gone'), a.get('gone'), 'a summary hydrates to the same object while it and the defaults are unchanged')
+  assert.equal(b.get('boss'), a.get('boss'), 'and so does its parent (a copy for the hydrated child), not a new copy each call')
+  const plain = { id: 'p', children: [leaf] } as unknown as TreeNode
+  assert.equal(byId(hydrateTree({ ...tree, roots: [plain] } as unknown as TreePayload)).get('p'), plain, 'a full node with unchanged children is the input object itself')
   assert.equal((a.get('gone') as unknown as { charter: string }).charter, '(omitted)', 'positive control: the defaults were applied')
   const c = byId(hydrateTree({ ...tree, archived_defaults: { charter: 'other' } } as unknown as TreePayload))
   assert.notEqual(c.get('gone'), a.get('gone'), 'new defaults hydrate afresh')

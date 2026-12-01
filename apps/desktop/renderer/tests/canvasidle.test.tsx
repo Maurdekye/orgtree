@@ -4,7 +4,8 @@
 // viewport's scrollLeft (a forced style flush whenever anything had dirtied styles): an idle
 // Primordial Engine window did 300 style recalculations per quiet 10 s (perf check 4.8.0).
 //
-// The harness's requestAnimationFrame is a 16 ms fake timer; this suite counts its calls.
+// The harness's requestAnimationFrame is a 16 ms fake timer; this suite counts its calls, moving the
+// clock in 16 ms steps inside each counted window (one fake-timer tick fires one frame).
 // ANTI-VACUITY: CI2 is the positive control on the counter (a new node wakes the loop and its card
 // arrives); CI3 checks the native-scroll self-heal still runs from a scroll event while asleep.
 //
@@ -77,21 +78,23 @@ test('CI1 a settled canvas requests no animation frames', async (t) => {
   const c = await canvas(t)
   await advance(3000)                       // births and the first layout settle
   c.calls.n = 0
-  await advance(2000)
+  await advance(2000, 16)
   assert.ok(c.calls.n <= 2, `an idle canvas requested ${c.calls.n} frames in 2 s (the loop never sleeps)`)
 })
 
 test('CI2 a new node wakes the loop, its card arrives, and the loop sleeps again', async (t) => {
   const c = await canvas(t)
   await advance(3000)
+  assert.equal(c.host.querySelector('[data-first-use-agent="newbie"]'), null, 'positive control: no newbie card before the tree changes')
+  assert.ok(c.host.querySelector('[data-first-use-agent="kid"]'), 'positive control: the reader finds an existing card')
   c.calls.n = 0
   await c.setTree(tree([{ id: 'boss', children: [{ id: 'kid' }, { id: 'newbie' }] }]))
-  await advance(500)
+  await advance(500, 16)
   assert.ok(c.calls.n > 5, `positive control: a new node animated with only ${c.calls.n} frames`)
-  assert.ok([...c.host.querySelectorAll('.sq .name')].some((n) => n.textContent === 'newbie'), 'the new card rendered')
+  assert.ok(c.host.querySelector('[data-first-use-agent="newbie"]'), 'the new card rendered')
   await advance(3000)
   c.calls.n = 0
-  await advance(2000)
+  await advance(2000, 16)
   assert.ok(c.calls.n <= 2, `after settling again the canvas requested ${c.calls.n} frames in 2 s`)
 })
 
