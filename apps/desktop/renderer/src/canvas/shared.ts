@@ -836,7 +836,7 @@ export const hireOf = (p: ProviderInfo | null | undefined, absenceKnown = false,
  *  2026-09-24) follow the family verdict. A known tier outside that set
  *  would be a conditional rollout and fail closed unless the backend's fresh
  *  account inventory put it in the provider's tier rows; none exists today. */
-export const codexTierOffer = (
+const codexTierOfferBase = (
   h: HireState | null | undefined, tier: string,
 ): FamilyOffer => {
   if (tierHiddenAsLegacy(tier)) return 'hide'
@@ -850,7 +850,7 @@ export const codexTierOffer = (
  *  hides while "show legacy models" is off, and a CONDITIONAL tier (Argon, Krypton, Neon and Carbon)
  *  hides until the payload's tier rows include it — no evidence, no offer.
  *  Everything else follows the family verdict. */
-export const antigravityTierOffer = (
+const antigravityTierOfferBase = (
   h: HireState | null | undefined, tier: string,
 ): FamilyOffer => {
   if (optInLegacyHidden(tier)) return 'hide'
@@ -863,7 +863,7 @@ export const antigravityTierOffer = (
 /** Offer verdict for one Claude tier: a CONDITIONAL tier (Mythos) hides until the payload's Claude rows
  *  include it — no evidence, no offer, also while the family itself is hirable or signed out. Every other
  *  Claude tier follows the family verdict, as before. */
-export const claudeTierOffer = (
+const claudeTierOfferBase = (
   h: HireState | null | undefined, tier: string,
 ): FamilyOffer => {
   if (optInLegacyHidden(tier)) return 'hide'
@@ -873,10 +873,26 @@ export const claudeTierOffer = (
 
 /** Offer verdict for one Muse tier: every Muse tier is conditional — no
  *  evidence (the tier is not among the payload's Muse rows), no offer. */
-export const museTierOffer = (
+const museTierOfferBase = (
   h: HireState | null | undefined, tier: string,
 ): FamilyOffer => (signedOutHire(h) ? 'disable'
   : !h?.offeredTiers?.includes(tier) ? 'hide' : familyOffer(h))
+
+/** A LEGACY TIER LEAVES THE HIRE TOKENS WHEN ITS HARNESS CANNOT HIRE (USER 2026-12-01 09:16:17Z mc5d4db0ad799 "also
+ *  dont show legacy models that are permanently disabled in the disabled hire tokens when the associated provider
+ *  harness isnt signed in"): where a current tier would sit greyed (not signed in, not enabled), an opt-in legacy
+ *  tier is hidden, even with "Show legacy models" on. Greying for spent accounts (`spentGate`, after this) stays.
+ *  Every family verdict goes through it, so every hire surface agrees. */
+export const legacyWithoutHarness = (tier: string, verdict: FamilyOffer): FamilyOffer =>
+  verdict === 'disable' && isOptInLegacy(tier) ? 'hide' : verdict
+export const codexTierOffer = (h: HireState | null | undefined, tier: string): FamilyOffer =>
+  legacyWithoutHarness(tier, codexTierOfferBase(h, tier))
+export const antigravityTierOffer = (h: HireState | null | undefined, tier: string): FamilyOffer =>
+  legacyWithoutHarness(tier, antigravityTierOfferBase(h, tier))
+export const claudeTierOffer = (h: HireState | null | undefined, tier: string): FamilyOffer =>
+  legacyWithoutHarness(tier, claudeTierOfferBase(h, tier))
+export const museTierOffer = (h: HireState | null | undefined, tier: string): FamilyOffer =>
+  legacyWithoutHarness(tier, museTierOfferBase(h, tier))
 
 /** One tier's verdict by its family and the per-tier rollout gates alone. A
  *  chooser with its own list of what can run reads this one (the desk's model
@@ -888,7 +904,7 @@ export const modelTierOffer = (provider: string, hire: HireState | null | undefi
     : provider === 'antigravity' ? antigravityTierOffer(hire, tier)
     : provider === 'muse' ? museTierOffer(hire, tier)
     : provider === 'claude' ? claudeTierOffer(hire, tier)
-    : optInLegacyHidden(tier) ? 'hide' : familyOffer(hire)
+    : optInLegacyHidden(tier) ? 'hide' : legacyWithoutHarness(tier, familyOffer(hire))
 
 /** Shared hire-sheet and context-menu eligibility: `modelTierOffer`, and a
  *  tier every signed-in account is at its limit for is greyed. */
