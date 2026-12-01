@@ -1477,7 +1477,7 @@ mod tests {
         let t=bundled("heavy-dev-shop");
         assert!(validate(&t).is_empty(),"{:?}",validate(&t));
         let mut av=claude_only();
-        for (tier,cost,provider) in [("astra",10.0,"openai"),("sol",2.0,"openai"),("argon",2.0,"google"),("fable",8.0,"claude")] {
+        for (tier,cost,provider) in [("astra",10.0,"openai"),("sol",2.0,"openai"),("krypton",2.0,"google"),("fable",8.0,"claude")] {
             av.tiers.insert(tier.into(),offer(cost,provider));
         }
         let (p,b)=plan(&t,&Choices::default(),&av,&[]).unwrap();
@@ -1493,7 +1493,9 @@ mod tests {
         let developers:Vec<_>=p.iter().filter(|p|p.name.starts_with("developer-")).collect();
         assert_eq!(developers.len(),12);
         for tier in ["opus","sol","astra"] { assert_eq!(developers.iter().filter(|p|p.tier.as_deref()==Some(tier)).count(),3); }
-        for tier in ["sonnet","argon","fable"] { assert_eq!(developers.iter().filter(|p|p.tier.as_deref()==Some(tier)).count(),1); }
+        // Argon left for Krypton when it became permanently legacy (USER 2026-12-01 m01c92487688f; @coordinator-opus
+        // mc642bc04cc1f chose the swap: same seat 2, same effort, no fallback)
+        for tier in ["sonnet","krypton","fable"] { assert_eq!(developers.iter().filter(|p|p.tier.as_deref()==Some(tier)).count(),1); }
         let fable=developers.iter().find(|p|p.name=="developer-fable").expect("the Fable developer");
         assert_eq!((fable.tier.as_deref(),fable.slot.effort.as_deref(),fable.slot.charter.preset.as_deref(),fable.seat),(Some("fable"),Some("medium"),Some("developer"),8.0));
         assert_eq!(developers.iter().filter(|p|p.slot.effort.as_deref()==Some("medium")).count(),6);
@@ -1509,7 +1511,7 @@ mod tests {
         assert_eq!(p[2].slot.peer_mail,Some(true));
         assert!(p[3..].iter().all(|p|p.parent.as_deref()==Some("build-slot")));
         for p in p.iter().filter(|p|!p.slot.project()) {
-            let expected=match p.name.as_str() {"developer-opus-max"|"developer-astra-max"=>"max","developer-sol-1"|"developer-sol-2"|"developer-sol-3"|"developer-argon"|"test-rig"|"curator"=>"high",_=>"medium"};
+            let expected=match p.name.as_str() {"developer-opus-max"|"developer-astra-max"=>"max","developer-sol-1"|"developer-sol-2"|"developer-sol-3"|"developer-krypton"|"test-rig"|"curator"=>"high",_=>"medium"};
             assert_eq!(p.slot.effort.as_deref(),Some(expected));
             if p.name.starts_with("developer-") {
                 assert_eq!(p.slot.charter.preset.as_deref(),Some("developer"));
@@ -1522,6 +1524,34 @@ mod tests {
         assert_eq!(plan_json(&t,&p,&[])["standing_notes"],7);
         assert!(t.description.contains("develop Orgtree itself"));
         assert!(!Include::default().standing_notes);
+    }
+
+    #[test]
+    fn a_legacy_tier_in_a_saved_template_says_it_is_no_longer_offered() {
+        // a template saved before Argon became legacy (USER 2026-12-01 m01c92487688f): its seat blocks, and the reason
+        // says why instead of blaming a sign-in that is fine (@coordinator-opus mc642bc04cc1f)
+        let raw = BUNDLED.iter().map(|(_, b)| *b).find(|b| parse(b).unwrap().id == "heavy-dev-shop").unwrap();
+        let mut v: Value = serde_json::from_str(raw).unwrap();
+        fn to_argon(v: &mut Value) {
+            match v {
+                Value::Object(m) => {
+                    if m.get("name") == Some(&json!("developer-krypton")) { m.insert("tier".into(), json!("argon")); }
+                    m.values_mut().for_each(to_argon);
+                }
+                Value::Array(a) => a.iter_mut().for_each(to_argon),
+                _ => {}
+            }
+        }
+        to_argon(&mut v);
+        let t = parse(&v.to_string()).unwrap();
+        let mut av = claude_only();
+        for (tier, cost, provider) in [("astra", 10.0, "openai"), ("sol", 2.0, "openai"), ("krypton", 2.0, "google"), ("fable", 8.0, "claude")] {
+            av.tiers.insert(tier.into(), offer(cost, provider));
+        }
+        let (p, blocked) = plan(&t, &Choices::default(), &av, &[]).unwrap();
+        assert_eq!(blocked, vec!["developer-krypton".to_string()], "POSITIVE CONTROL: only the Argon seat blocks");
+        let seat = p.iter().find(|x| x.name == "developer-krypton").unwrap();
+        assert_eq!(seat.note.as_deref(), Some("argon is a legacy model and is no longer offered"));
     }
 
     #[test]
