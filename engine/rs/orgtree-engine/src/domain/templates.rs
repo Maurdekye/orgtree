@@ -1493,19 +1493,19 @@ mod tests {
         let t=bundled("heavy-dev-shop");
         assert!(validate(&t).is_empty(),"{:?}",validate(&t));
         let mut av=claude_only();
-        for (tier,cost,provider) in [("astra",10.0,"openai"),("sol",2.0,"openai"),("krypton",2.0,"google"),("fable",8.0,"claude")] {
+        for (tier,cost,provider) in [("astra",8.0,"openai"),("sol",2.0,"openai"),("krypton",2.0,"google"),("fable",8.0,"claude")] {
             av.tiers.insert(tier.into(),offer(cost,provider));
         }
         let (p,b)=plan(&t,&Choices::default(),&av,&[]).unwrap();
         assert!(b.is_empty());
         // user 2026-11-13 m99b4b994b8f0 "add at least one fable to the heavy dev shop preset": one Fable developer
-        // at medium; Fable costs 8 (user 2026-11-13 md539ddd936f9), so sixteen seats and 72 credits
+        // at medium; Fable costs 8 (user 2026-11-13 md539ddd936f9), so sixteen seats and 66 credits at the catalog's Astra 8 (catalog.rs)
         assert_eq!(p.len(),17); // sixteen seats plus one project, below the 24-node limit
         assert_eq!(p.iter().filter(|p| !p.slot.project()).count(),16);
-        assert_eq!(p.iter().map(|p|p.seat).sum::<f64>(),72.0);
+        assert_eq!(p.iter().map(|p|p.seat).sum::<f64>(),66.0);
         assert_eq!(p[0].name,"liaison");
-        assert_eq!(p[0].grant,88.0);
-        assert_eq!(p[1].grant,80.0);
+        assert_eq!(p[0].grant,82.0);
+        assert_eq!(p[1].grant,74.0);
         let developers:Vec<_>=p.iter().filter(|p|p.name.starts_with("developer-")).collect();
         assert_eq!(developers.len(),12);
         for tier in ["opus","sol","astra"] { assert_eq!(developers.iter().filter(|p|p.tier.as_deref()==Some(tier)).count(),3); }
@@ -1561,7 +1561,7 @@ mod tests {
         to_argon(&mut v);
         let t = parse(&v.to_string()).unwrap();
         let mut av = claude_only();
-        for (tier, cost, provider) in [("astra", 10.0, "openai"), ("sol", 2.0, "openai"), ("krypton", 2.0, "google"), ("fable", 8.0, "claude")] {
+        for (tier, cost, provider) in [("astra", 8.0, "openai"), ("sol", 2.0, "openai"), ("krypton", 2.0, "google"), ("fable", 8.0, "claude")] {
             av.tiers.insert(tier.into(), offer(cost, provider));
         }
         let (p, blocked) = plan(&t, &Choices::default(), &av, &[]).unwrap();
@@ -1707,7 +1707,7 @@ mod tests {
             ("devteam-codex.json", "ce1ef5b21152cd6f582ec4051d1749ce0e930b102899efc6a39de2efa3ee4908"),
             ("devteam-muse.json", "993cec32790eee02e632500e89c9c3c701a80013d666570eb0a925315f99fba9"),
             ("devteam-antigravity.json", "562e7c0e19bbfd9c43ebeee998edc1a4e17a7437f34f4546cfa4b995cf01cf83"),
-            ("heavy-dev-shop.json", "2bf77ab93ba0c82422859800836c6f53800e73dd510ff0481a5f6959a05b7170"),
+            ("heavy-dev-shop.json", "159d5de9d97f62b7215680b2fa85e1239b8030853bac6efc48a3bf43c55f6ce9"),
         ];
         assert_eq!(CURRENT.len(), BUNDLED.len());
         for ((f, body), (pinned_file, pinned)) in BUNDLED.iter().zip(CURRENT) {
