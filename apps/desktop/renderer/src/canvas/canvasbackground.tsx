@@ -101,7 +101,7 @@ export function bgGeometry(theme: CanvasBackgroundTheme, view: View): {
   }
 }
 
-export function CanvasBackground({ view, viewRef, hidden }: {
+export function CanvasBackground({ view, viewRef, hidden, applyRef }: {
   /** The camera as state — CSS themes repaint with OrgCanvas's own renders,
    *  exactly as the inline dot-grid div did. */
   view: View
@@ -109,11 +109,39 @@ export function CanvasBackground({ view, viewRef, hidden }: {
   viewRef: { current: View }
   /** The canvas world is put away (another view is presented). */
   hidden: boolean
+  /** Optional direct-DOM updater for camera glides so intermediate frames move
+   *  the backdrop without re-rendering React (4.8.1 Issue 9). */
+  applyRef?: { current: ((v: View) => void) | null }
 }) {
   const pref = useCanvasBackground()
   const intensity = pref.intensities[pref.theme] ?? DEFAULT_CANVAS_INTENSITIES[pref.theme] ?? 1
+  const elRef = useRef<HTMLDivElement | null>(null)
+  const themeRef = useRef(pref.theme)
+  themeRef.current = pref.theme
+  useLayoutEffect(() => {
+    if (!applyRef || pref.theme === 'ascii') return
+    applyRef.current = (v: View) => {
+      const el = elRef.current
+      if (!el) return
+      const th = themeRef.current
+      const g = bgGeometry(th, v)
+      if (g.maskSize) {
+        el.style.maskPosition = g.maskPosition ?? ''
+        el.style.maskSize = g.maskSize
+        el.style.webkitMaskPosition = g.maskPosition ?? ''
+        el.style.webkitMaskSize = g.maskSize
+      } else {
+        el.style.backgroundPosition = g.backgroundPosition
+        el.style.backgroundSize = g.backgroundSize
+      }
+      if (th === 'dots' || th === 'hex-dots') {
+        el.style.setProperty('--dot-r', `${Math.max(1, 1.1 * v.z).toFixed(2)}px`)
+      }
+    }
+    return () => { applyRef.current = null }
+  }, [applyRef, pref.theme])
   if (pref.theme === 'ascii') {
-    return <AsciiLayer view={view} viewRef={viewRef} hidden={hidden} intensity={intensity} />
+    return <AsciiLayer view={view} viewRef={viewRef} hidden={hidden} intensity={intensity} applyRef={applyRef} />
   }
   const geo = bgGeometry(pref.theme, view)
   const style: CSSProperties = {
@@ -127,7 +155,7 @@ export function CanvasBackground({ view, viewRef, hidden }: {
       ? { '--dot-r': `${Math.max(1, 1.1 * view.z).toFixed(2)}px` } : {}),
     ...(intensity < 1 ? { opacity: intensity } : {}),
   }
-  return <div className="canvas-bg"
+  return <div ref={elRef} className="canvas-bg"
     data-canvas-bg={pref.theme === 'dots' ? undefined : pref.theme} style={style} />
 }
 
@@ -248,13 +276,14 @@ export function watchRootColours(doc: Document, schedule: () => void): () => voi
   return () => mo.disconnect()
 }
 
-export function AsciiLayer({ view, viewRef, hidden, intensity, pin, onReady }: {
+export function AsciiLayer({ view, viewRef, hidden, intensity, pin, onReady, applyRef }: {
   view: View
   viewRef: { current: View }
   hidden: boolean
   intensity: number
   pin?: AsciiPin
   onReady?: (api: AsciiTestApi) => void
+  applyRef?: { current: ((v: View) => void) | null }
 }) {
   const hostRef = useRef<HTMLDivElement>(null)
   const live = useRef({ hidden, intensity })
@@ -269,6 +298,14 @@ export function AsciiLayer({ view, viewRef, hidden, intensity, pin, onReady }: {
   // Between the layer's own redraws (a 40 ms timer, about 3 displayed frames) the canvas follows the committed camera in the
   // same commit as the cards: a compositor-only transform on the stale bitmap, cleared by the next draw.
   useLayoutEffect(() => { trackRef.current?.() }, [view])
+  useLayoutEffect(() => {
+    if (!applyRef) return
+    applyRef.current = (v: View) => {
+      committed.current = v
+      trackRef.current?.()
+    }
+    return () => { applyRef.current = null }
+  }, [applyRef])
   const [reduced] = useState(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
     && window.matchMedia('(prefers-reduced-motion: reduce)').matches)

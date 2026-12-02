@@ -464,13 +464,18 @@ export function PinLayer(props: PinLayerProps) {
   const [ghosts, setGhosts] = useState<Ghost[]>([])
   const ghostKey = useRef(0)
   // a viewport resize can strand a window with no gesture to follow it, so
-  // clamping happens at render time against the CURRENT size — and this tick
-  // is what makes a resize a render
-  const [, setVpTick] = useState(0)
+  // measure the viewport padding box on mount/resize/geometry events rather
+  // than forcing getBoundingClientRect + getComputedStyle on every OrgCanvas
+  // render (4.8.1 Issue 9).
+  const [vpMeasured, setVpMeasured] = useState<{ w: number; h: number } | null>(null)
   useEffect(() => {
-    const bump = () => setVpTick((n) => n + 1)
-    const unwatch = onViewportGeometry(window, bump)
-    const observer = new ResizeObserver(bump)
+    const measure = () => {
+      const next = vpSize(viewportRef)
+      setVpMeasured((cur) => (cur && next && cur.w === next.w && cur.h === next.h) || cur === next ? cur : next)
+    }
+    measure()
+    const unwatch = onViewportGeometry(window, measure)
+    const observer = new ResizeObserver(measure)
     if (viewportRef.current) observer.observe(viewportRef.current)
     return () => { unwatch(); observer.disconnect() }
   }, [viewportRef])
@@ -488,7 +493,10 @@ export function PinLayer(props: PinLayerProps) {
     setTimeout(() => setGhosts((g) => g.filter((x) => x.key !== key)), PIN_GHOST_MS + 60)
   }, [slug, targetOf, viewportRef, toast])
 
-  const vp = vpSize(viewportRef)
+  // Fall back to a live read only when pins are present and ResizeObserver has
+  // not yet delivered a non-null size (e.g. jsdom tests that stub
+  // getBoundingClientRect after mount without firing ResizeObserver).
+  const vp = pins.length > 0 ? (vpMeasured ?? vpSize(viewportRef)) : vpMeasured
   return createPortal(
     <>
       {pins.map((pin) => {
