@@ -62,6 +62,41 @@ test('every endless animation animates only opacity or transform, unless named w
     + painted.map(([n, p]) => `${n} (${p.join(', ')})`).join('; '))
 })
 
+// Opacity-only endless pulses that intentionally keep continuous easing (e.g. locked by another test).
+const CONTINUOUS_OPACITY_ALLOWED = new Map([
+  ['proc-relaunch-pulse', 'transient relaunch cue locked to ease-in-out by warmprocess.test.tsx'],
+])
+
+/** `@keyframes name { ... }` -> array of stop blocks `{ pcts, opacity }` */
+function keyframeStops(text) {
+  const out = new Map()
+  for (const m of text.matchAll(/@keyframes\s+([\w-]+)\s*\{/g)) {
+    let i = m.index + m[0].length, depth = 1
+    while (depth && i < text.length) { if (text[i] === '{') depth++; else if (text[i] === '}') depth--; i++ }
+    const body = text.slice(m.index + m[0].length, i - 1)
+    const stops = []
+    for (const s of body.matchAll(/([^{}]+)\{([^{}]+)\}/g)) {
+      const pcts = [...s[1].matchAll(/(\d+(?:\.\d+)?)%/g)].map(x => Number(x[1]))
+      const op = s[2].match(/opacity\s*:\s*([0-9.]+)/)
+      if (pcts.length && op) stops.push({ pcts, opacity: Number(op[1]) })
+    }
+    out.set(m[1], stops)
+  }
+  return out
+}
+
+/** all `animation` declarations with `infinite`, mapped to `[keyframeName, declaration]` */
+function endlessDecls(text, names) {
+  const found = []
+  for (const m of text.matchAll(/animation\s*:\s*([^;}]+)/g)) {
+    if (!/\binfinite\b/.test(m[1])) continue
+    for (const w of m[1].match(/[\w-]+/g) ?? []) {
+      if (names.has(w)) { found.push([w, m[1].trim()]); break }
+    }
+  }
+  return found
+}
+
 test('the ask and usage glows keep their signal: drawn once on their own layer, whose opacity pulses', () => {
   for (const [host, name] of [['.sq.asking', 'askglow'], ['.eye-count.asks', 'askpip'], ['.ask-bell.glow', 'askbell'],
     ['.update-notice button.update-now.glow', 'askbell'], ['.iconbtn.u-crit', 'usagealarm']]) {
@@ -70,5 +105,30 @@ test('the ask and usage glows keep their signal: drawn once on their own layer, 
     assert.match(pulse, new RegExp(`animation:\\s*${name}\\s`), `${host}::after runs ${name}`)
     const rules = [...css.matchAll(new RegExp(`(?:^|[,}\\s])${esc}(?![\\w-]|::|:not|\\.)[^{]*\\{([^}]*)\\}`, 'g'))].map(m => m[1]).join(';')
     assert.match(rules + pulse, /box-shadow\s*:/, `${host} still draws its glow`)
+  }
+})
+
+test('slow endless opacity pulses pace updates with steps(1, end) so idle windows do not swap at 165 Hz', () => {
+  const frames = keyframes(css)
+  const stops = keyframeStops(css)
+  const decls = endlessDecls(css, frames)
+  const opacityOnly = decls.filter(([name]) => {
+    const props = frames.get(name)
+    return props && props.size === 1 && props.has('opacity') && !CONTINUOUS_OPACITY_ALLOWED.has(name)
+  })
+  assert.ok(opacityOnly.length >= 10, `positive control: found ${opacityOnly.length} endless opacity-only pulse declarations`)
+
+  const unpaced = opacityOnly.filter(([, decl]) => !/steps\(\s*1\s*,\s*end\s*\)/.test(decl))
+  assert.deepEqual(unpaced, [],
+    'continuous opacity pulses force 130-165 Hz GPU swaps at idle; use cosine-sampled keyframes with steps(1, end): '
+    + unpaced.map(([n, d]) => `${n} (${d})`).join('; '))
+
+  const seen = new Set(opacityOnly.map(([n]) => n))
+  for (const name of seen) {
+    const list = stops.get(name) ?? []
+    assert.ok(list.length >= 16, `${name} must have >= 16 cosine-sampled stops for smooth stepped pulsing (got ${list.length})`)
+    const vals = list.map(s => s.opacity)
+    const spread = Math.max(...vals) - Math.min(...vals)
+    assert.ok(spread >= 0.35, `${name} keeps its visible pulse range (spread=${spread.toFixed(3)})`)
   }
 })
