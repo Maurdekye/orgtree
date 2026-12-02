@@ -84,13 +84,24 @@ export const PAGED_CAP = 10 * (CHAT_WINDOW + STREAM_SLACK)
  *    cut are forgotten (they are re-fetched on the way down). */
 function boundTranscript(e: Entry, chat: ChatPayload, paged = e.s.paged): ChatPayload {
   if (paged) {
-    if (chat.messages.length <= PAGED_CAP) return chat
+    if (chat.messages.length <= PAGED_CAP && e.following === false) return chat
     // A paged desk is not always a reader up in history: the desk's own
     // viewport fill pages while the reader still follows the live end. That
     // reader must keep the NEWEST rows (cut the oldest), or the tail goes stale
     // with no jump-to-bottom shown (Session 0 capture, int-credit-sol-2).
     if (e.following !== false) {
-      const kept = retainTail(chat, PAGED_CAP)
+      // ⚠ A FOLLOWING READER KEEPS WHAT THE FILL NEEDED, NOT PAGED_CAP (4.8.1 item 7). A desk the viewport
+      // fill paged once, whose reader still follows the live end, kept every new row up to PAGED_CAP (400):
+      // a pinned desk on a busy agent grew by every event for hours (soak 2026-12-02: +8 event rows per
+      // cycle on each pinned desk, the DOM growth of the user's long sessions). It now keeps the rows the
+      // fill held plus STREAM_SLACK, newest rows in, so what filled the viewport always stays (no re-fill
+      // loop). A reader up in history (following false) still holds up to PAGED_CAP, as before.
+      // (never while a page is in flight, as at the bottom below: cutting the tail then would open a gap
+      // between it and the older page that lands on top of it)
+      const keep = e.s.loadingOlder || e.pageInFlight ? PAGED_CAP
+        : Math.min(PAGED_CAP, Math.max(e.filled ?? 0, e.s.win, CHAT_WINDOW) + STREAM_SLACK)
+      if (chat.messages.length <= keep) return chat
+      const kept = retainTail(chat, keep)
       const oldest = kept.messages[0]?.seq
       if (typeof oldest === 'number') {
         for (const [id, row] of e.committedRows) if (typeof row.seq === 'number' && row.seq < oldest) e.committedRows.delete(id)
@@ -291,6 +302,8 @@ interface Entry {
    *  the desk through setFollowing; default true. Decides which end of a paged
    *  transcript is cut when it passes PAGED_CAP (see boundTranscript). */
   following?: boolean
+  /** rows held when the last history page settled: what the desk's viewport fill needed (4.8.1 item 7) */
+  filled?: number
   outputAt?: number
   tokenAt?: number
   historyRetry?: HistoryRetry
@@ -1502,6 +1515,9 @@ export function loadOlder(slug: string, nid: string, rows = CHAT_WINDOW, _viewpo
       }
       const added = page.messages.filter(row => row.assistant_id || !ids.has(row.row_id ?? row.event_id ?? row.seq))
       cancelHistoryRetry(e)
+      // what this page brought in is what the reader (or the viewport fill) asked to see: a following
+      // desk's later bounds keep at least this many rows (boundTranscript)
+      e.filled = Math.min(PAGED_CAP, added.length + current.messages.length)
       patchEntry(e, { paged: true, loadingOlder: false, olderError: false,
         chat: boundTranscript(e, mergeCommitted(e, { ...current, messages: [...added, ...current.messages],
           before: page.before, has_older: page.has_older },
