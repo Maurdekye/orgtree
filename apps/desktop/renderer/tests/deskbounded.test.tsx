@@ -124,3 +124,30 @@ test('a desk the viewport fill has paged, whose reader still follows the live en
   assert.ok(rows.length <= PAGED_CAP, `bounded (${rows.length})`)
   assert.equal(rows.at(-1)?.seq, 100 + total - 1, 'the newest row is the last one shown')
 })
+
+test('DB4 a viewport-filled desk that follows the live end keeps what the fill held plus the slack, not PAGED_CAP', { timeout: 180000 }, async t => {
+  // 4.8.1 item 7 (soak 2026-12-02): a pinned desk on a busy agent grew by every event toward PAGED_CAP (400
+  // rows) after its viewport fill had paged once: the DOM growth of the user's long sessions
+  useFakeClock()
+  localStorage.clear(); resetConvos()
+  const server = new FakeServer(); server.cursorPages = true
+  const base = server.chat.bind(server); server.chat = last => ({ ...base(last), conversation_id: 'a1' })
+  for (let i = 0; i < 30; i++) server.messages.push({ role: 'assistant', text: `old ${i}`, seq: i, event_id: `old-${i}` })
+  installFetch(server)
+  let snapshot: Convo | null = null
+  const Probe = () => { snapshot = useConvo('org', 'writer'); return null }
+  const view = await mountView(<><Probe />
+    <DeskChat node={writer} map={new Map([[writer.id, writer]])} slug="org" op={async () => ({})} toast={() => {}} bare /></>, el => el)
+  t.after(async () => { await view.unmount(); resetConvos(); realClock() })
+  await inAct(async () => { await refreshConvo('org', 'writer'); await flush(5) })
+  await inAct(async () => { loadOlder('org', 'writer', 8, true); await flush(8) })   // viewport fill: paged, still following
+  const filled = snapshot!.chat!.messages.length
+  assert.ok(filled > CHAT_WINDOW, `positive control: the fill paged older rows in (${filled})`)
+  await feed(server, 0, 200)
+  const rows = snapshot!.chat!.messages
+  const bound = filled + STREAM_SLACK + 8
+  assert.ok(rows.length <= bound, `a following desk held ${rows.length} rows after 200 new ones (fill ${filled}, bound ${bound})`)
+  assert.ok(view.el.querySelectorAll('[data-transcript-row]').length <= bound, 'and renders no more than that')
+  assert.equal(rows.at(-1)?.seq, 100 + 199, 'the newest row is the last one shown')
+  assert.ok(rows.length >= filled, `it never holds fewer rows than the fill needed (${rows.length} < ${filled})`)
+})
