@@ -408,3 +408,140 @@ test('§8 the debug path is recognised, and nowhere else', () => {
   assert.equal(isFreezeLogPath('/debug/freezes-not'), false)
   assert.equal(isFreezeLogPath('/'), false)
 })
+
+/** Fake PerformanceObserver with long-animation-frame support (Chromium/Electron). */
+function loafRig(opts: { thresholdMs?: number; cap?: number } = {}) {
+  let t = 1000
+  let pending: ((t: number) => void) | null = null
+  let rafCalls = 0
+  const observers: Array<{ types: string[]; cb: (list: { getEntries: () => unknown[] }) => void; disconnected: boolean }> = []
+  class FakePO {
+    static supportedEntryTypes = ['long-animation-frame', 'longtask']
+    private rec: (typeof observers)[number]
+    constructor(cb: (list: { getEntries: () => unknown[] }) => void) {
+      this.rec = { types: [], cb, disconnected: false }
+      observers.push(this.rec)
+    }
+    observe(o: { type?: string; entryTypes?: string[] }) {
+      this.rec.types = o.entryTypes ? [...o.entryTypes] : (o.type ? [o.type] : [])
+    }
+    disconnect() { this.rec.disconnected = true }
+  }
+  const win = new Proxy(window, {
+    get(target, prop) {
+      if (prop === 'PerformanceObserver') return FakePO
+      const v = Reflect.get(target, prop, target) as unknown
+      return typeof v === 'function' ? v.bind(target) : v
+    },
+  })
+  Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+  const stop = installFreezeLog({
+    ...opts,
+    win,
+    now: () => t,
+    raf: (cb) => { rafCalls++; pending = cb; return rafCalls },
+    caf: () => { pending = null },
+  })
+  active.push(stop)
+  const emitLoaf = (entry: { startTime: number; duration: number }) => {
+    for (const o of observers) {
+      if (!o.disconnected && o.types.includes('long-animation-frame')) {
+        o.cb({ getEntries: () => [entry] })
+      }
+    }
+  }
+  const tick = (ms: number) => {
+    t += ms
+    const cb = pending
+    pending = null
+    cb?.(t)
+  }
+  const advance = (ms: number) => { t += ms }
+  return {
+    tick, advance, emitLoaf, stop,
+    rafCalls: () => rafCalls,
+    hasPendingFrame: () => pending !== null,
+    observers: () => observers,
+  }
+}
+
+test('§10 with long-animation-frame support, installFreezeLog runs NO continuous idle rAF loop', () => {
+  const r = loafRig({ thresholdMs: 250 })
+  assert.equal(r.rafCalls(), 0, `expected 0 idle rAF requests on install, got ${r.rafCalls()}`)
+  assert.equal(r.hasPendingFrame(), false, 'idle recorder must not hold a pending animation frame')
+  assert.ok(r.observers().some((o) => !o.disconnected && o.types.includes('long-animation-frame')),
+    'positive control: a long-animation-frame observer is attached')
+  r.stop()
+})
+
+test('§10b long-animation-frame entries record identical gap rows (threshold, hidden filter, and pre-hide stall)', () => {
+  const r = loafRig({ thresholdMs: 250 })
+  r.emitLoaf({ startTime: 1000, duration: 249 })
+  assert.deepEqual(readFreezeLog().map((e) => e.kind), ['start'], 'sub-threshold LoAF records nothing')
+
+  r.emitLoaf({ startTime: 1300, duration: 250 })
+  r.emitLoaf({ startTime: 1700, duration: 842.6 })
+  let log = readFreezeLog()
+  assert.equal(log.length, 3)
+  assert.equal(log[1]!.kind, 'gap')
+  assert.equal(log[1]!.ms, 250)
+  assert.equal(log[1]!.detail, '250ms between frames')
+  assert.equal(log[1]!.vis, 'visible')
+  assert.ok(log[1]!.tab.length > 0)
+  assert.equal(log[2]!.kind, 'gap')
+  assert.equal(log[2]!.ms, 843)
+  assert.equal(log[2]!.detail, '843ms between frames')
+
+  // Hide at t=2000: a LoAF starting AFTER hide (2100) is hidden throttling and ignored,
+  // while one that started BEFORE hide (1900) is a real pre-hide freeze and is recorded.
+  r.advance(1000)   // t = 2000
+  Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+  document.dispatchEvent(new Event('visibilitychange'))
+  r.emitLoaf({ startTime: 2100, duration: 1000 })
+  log = readFreezeLog()
+  assert.equal(log.filter((e) => e.kind === 'gap').length, 2, 'hidden-only LoAF must not record a gap')
+
+  r.emitLoaf({ startTime: 1900, duration: 900 })
+  log = readFreezeLog()
+  const preHide = log[log.length - 1]!
+  assert.equal(preHide.kind, 'gap')
+  assert.equal(preHide.ms, 900)
+  assert.equal(preHide.detail, '900ms before the tab was hidden')
+  assert.equal(r.rafCalls(), 0, 'LoAF recording never arms a rAF loop')
+  r.stop()
+})
+
+test('§10c returning to visible or resuming uses a single one-shot rAF probe and never loops', () => {
+  const r = loafRig({ thresholdMs: 250 })
+  Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+  document.dispatchEvent(new Event('visibilitychange'))
+  assert.equal(r.hasPendingFrame(), false, 'hiding does not arm a frame probe')
+  r.advance(60_000)
+
+  Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+  document.dispatchEvent(new Event('visibilitychange'))
+  assert.equal(r.rafCalls(), 1, 'returning to visible arms one frame probe')
+  assert.equal(r.hasPendingFrame(), true)
+  r.tick(3000)
+  const back = readFreezeLog().pop()!
+  assert.equal(back.kind, 'gap')
+  assert.equal(back.ms, 3000)
+  assert.equal(back.detail, '3000ms from visibility visible to the first frame')
+  assert.equal(r.hasPendingFrame(), false, 'one-shot probe must NOT re-arm into a continuous loop')
+
+  // Healthy resume arms one probe, records nothing, and stops.
+  window.dispatchEvent(new Event('resume'))
+  assert.equal(r.rafCalls(), 2)
+  r.tick(16)
+  assert.equal(r.hasPendingFrame(), false)
+  assert.equal(readFreezeLog().filter((e) => e.kind === 'gap').length, 1)
+
+  // stop() disconnects the LoAF observer and cancels any pending one-shot probe.
+  window.dispatchEvent(new Event('resume'))
+  assert.equal(r.hasPendingFrame(), true)
+  r.stop()
+  assert.equal(r.hasPendingFrame(), false)
+  assert.ok(r.observers().every((o) => o.disconnected))
+  r.emitLoaf({ startTime: 70_000, duration: 999 })
+  assert.equal(readFreezeLog().filter((e) => e.kind === 'gap').length, 1)
+})
