@@ -2983,20 +2983,37 @@ button.cc-name:focus-visible {
    on the user. Bright, pulsing, and the ONLY thing in the chrome that does. */
 .sq.asking {
   border-color: color-mix(in srgb, var(--accent) 80%, var(--line));
+}
+.sq.asking::after, .sq.locked.asking::after {
+  box-shadow: 0 0 26px color-mix(in srgb, var(--accent) 80%, transparent),
+    0 0 0 8px color-mix(in srgb, var(--accent) 14%, transparent);
   animation: askglow 2s ease-in-out infinite;
 }
-@keyframes askglow {
-  0%, 100% {
-    box-shadow: var(--aud-glow, 0 0 0 0 transparent),
-      0 0 12px color-mix(in srgb, var(--accent) 55%, transparent),
-      0 0 0 0 color-mix(in srgb, var(--accent) 35%, transparent);
-  }
-  50% {
-    box-shadow: var(--aud-glow, 0 0 0 0 transparent),
-      0 0 26px color-mix(in srgb, var(--accent) 80%, transparent),
-      0 0 0 8px color-mix(in srgb, var(--accent) 14%, transparent);
-  }
+/* ⚠ A PULSING GLOW IS AN OPACITY ANIMATION ON ITS OWN LAYER (4.8.1 requirement 9, 2026-12-02).
+   These pulses used to animate `box-shadow`. A shadow is PAINTED, so every frame of the pulse
+   repainted and re-rastered, forever, in every window showing a waiting ask: on the Orgtree copy
+   with a real GPU, ~160 raster tiles/s at rest (GPU raster 16 ms + flushes 36 ms per 250 ms) and a
+   third more GPU raster through each zoom into or out of a desk. The user's windows share the GPU
+   with a VR compositor, where that steady load turned each zoom into 0.6-0.9 s frames in every
+   Orgtree window at once. Now the glow is drawn ONCE, at the pulse's bright end, on the host's
+   `::after`, and the pulse is that layer's opacity between .5 (the old dim end: each pulse's dim
+   shadow was about half its bright one) and 1: opacity runs on the compositor, no paint. The
+   host's own shadow is left to its own rules (a desk's, a stack's), as it was under the old glow.
+   tests/composited-pulses.test.mjs keeps every endless animation composited. The layer sits
+   under the host's content (`isolation` + `z-index: -1`): a glow drawn over the bell's dot or the
+   card's text would not be the same glow. */
+.sq.asking, .eye-inbox .count.asks, .eye-count.asks,
+.ask-bell.glow, .docket-bell.glow, .mention-bell.glow, .apps-button.glow,
+.update-notice button.update-now.glow, .h1-usage.u-crit, .iconbtn.u-crit { isolation: isolate; }
+/* only hosts that no other rule positions (`:where` adds no specificity) */
+:where(.eye-count.asks, .update-notice button.update-now.glow, .h1-usage.u-crit, .iconbtn.u-crit) { position: relative; }
+.sq.asking::after, .sq.locked.asking::after, .eye-inbox .count.asks::after, .eye-count.asks::after,
+.ask-bell.glow::after, .docket-bell.glow::after, .mention-bell.glow::after, .apps-button.glow::after,
+.update-notice button.update-now.glow::after, .h1-usage.u-crit::after, .iconbtn.u-crit::after {
+  content: ''; position: absolute; inset: -1px; border-radius: inherit;
+  pointer-events: none; z-index: -1; opacity: 0;
 }
+@keyframes askglow { 0%, 100% { opacity: .5; } 50% { opacity: 1; } }
 /* ⚠ NO RED FOR API-KEY BILLING (2026-09-12 redesign). The V1 `.onfallback`
    border and glow are gone with the org-key path they described: an API-key
    account is an ordinary account mode, not an alarm state, and dressing it in
@@ -3098,13 +3115,14 @@ button.cc-name:focus-visible {
 }
 .eye-inbox .count.asks, .eye-count.asks {
   background: var(--accent); color: var(--agent-accent-ink, #fff);
+}
+/* the pulse is the pip's ::after's opacity (see the composited-glow note at .sq.asking) */
+.eye-inbox .count.asks::after, .eye-count.asks::after {
+  box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 90%, transparent),
+    0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
   animation: askpip 2s ease-in-out infinite;
 }
-@keyframes askpip {
-  0%, 100% { box-shadow: 0 0 5px color-mix(in srgb, var(--accent) 55%, transparent); }
-  50% { box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 90%, transparent),
-                    0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
-}
+@keyframes askpip { 0%, 100% { opacity: .5; } 50% { opacity: 1; } }
 
 /* ------------------------------------ the ask system (F-04 + F-05 cards) */
 .askcard {
@@ -3424,12 +3442,13 @@ textarea.ask-free-response-input { resize: vertical; }
 .ask-bell.glow, .docket-bell.glow, .mention-bell.glow, .apps-button.glow {
   color: var(--agent-accent-text, var(--accent));
   border-color: color-mix(in srgb, var(--accent) 70%, var(--line));
+}
+/* the pulse is the bell's ::after's opacity (see the composited-glow note at .sq.asking) */
+.ask-bell.glow::after, .docket-bell.glow::after, .mention-bell.glow::after, .apps-button.glow::after {
+  box-shadow: 0 0 16px color-mix(in srgb, var(--accent) 80%, transparent);
   animation: askbell 2s ease-in-out infinite;
 }
-@keyframes askbell {
-  0%, 100% { box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 40%, transparent); }
-  50% { box-shadow: 0 0 16px color-mix(in srgb, var(--accent) 80%, transparent); }
-}
+@keyframes askbell { 0%, 100% { opacity: .5; } 50% { opacity: 1; } }
 /* A DOWNLOADED UPDATE WAITING TO INSTALL (user 2026-09-11: "make the Update
    now button glow"). It is the same kind of claim on the reader's attention
    as an unanswered ask — something is waiting on them — so it is said in the
@@ -3443,6 +3462,9 @@ textarea.ask-free-response-input { resize: vertical; }
 .update-notice button.update-now.glow {
   color: var(--agent-accent-text, var(--accent));
   border-color: color-mix(in srgb, var(--accent) 70%, var(--line));
+}
+.update-notice button.update-now.glow::after {
+  box-shadow: 0 0 16px color-mix(in srgb, var(--accent) 80%, transparent);
   animation: askbell 2s ease-in-out infinite;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -3456,6 +3478,7 @@ textarea.ask-free-response-input { resize: vertical; }
     animation: none;
     box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 70%, transparent);
   }
+  .update-notice button.update-now.glow::after { animation: none; }
 }
 /* ------------------------------- the mail interface (webmail two-pane layout):
    list on the left (sender · time · truncated brief), reading pane on the
@@ -6389,17 +6412,17 @@ button:not(.danger):not(.stop):not(.kill-btn):not(.kill-release):not(.kill-latch
 .h1-usage.u-warn, .iconbtn.u-warn { box-shadow: 0 0 9px rgba(232, 176, 75, .45); }
 .iconbtn.u-warn { border-color: color-mix(in srgb, var(--tier-fable) 70%, var(--line)); }
 .iconbtn.u-crit { border-color: color-mix(in srgb, var(--bad) 70%, var(--line)); }
-.h1-usage.u-crit, .iconbtn.u-crit {
+/* the pulse is the button's ::after's opacity (see the composited-glow note at .sq.asking) */
+.h1-usage.u-crit::after, .iconbtn.u-crit::after {
+  box-shadow: 0 0 18px rgba(241, 76, 76, .85);
   animation: usagealarm 2.4s ease-in-out infinite;
 }
-@keyframes usagealarm {
-  0%, 100% { box-shadow: 0 0 7px rgba(241, 76, 76, .45); }
-  50% { box-shadow: 0 0 18px rgba(241, 76, 76, .85); }
-}
+@keyframes usagealarm { 0%, 100% { opacity: .5; } 50% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
   .h1-usage.u-crit, .iconbtn.u-crit {
     animation: none; box-shadow: 0 0 14px rgba(241, 76, 76, .7);
   }
+  .h1-usage.u-crit::after, .iconbtn.u-crit::after { animation: none; }
 }
 
 /* -------------------------------------------------------------------- toasts */

@@ -62,7 +62,7 @@ test('every endless animation animates only opacity or transform, unless named w
     + painted.map(([n, p]) => `${n} (${p.join(', ')})`).join('; '))
 })
 
-test('the ask and usage glows keep their signal: a resting glow on the element, the pulse on its own layer', () => {
+test('the ask and usage glows keep their signal: drawn once on their own layer, whose opacity pulses', () => {
   for (const [host, name] of [['.sq.asking', 'askglow'], ['.eye-count.asks', 'askpip'], ['.ask-bell.glow', 'askbell'],
     ['.update-notice button.update-now.glow', 'askbell'], ['.iconbtn.u-crit', 'usagealarm']]) {
     const esc = host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')

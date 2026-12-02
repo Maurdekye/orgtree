@@ -165,10 +165,15 @@ test('the glow is the SAME treatment as the unread-ask bell, in the active '
   const css = fs.readFileSync(path.join(root, 'apps/desktop/renderer/src/styles.css'), 'utf8')
   const rule = css.match(/\.update-notice button\.update-now\.glow\s*\{([^}]*)\}/)
   assert.ok(rule, 'the glow class has no rule in styles.css - the markup is inert')
-  assert.match(rule[1], /animation:\s*askbell /,
-    'it must reuse the ask-bell keyframes, not declare its own')
   assert.match(rule[1], /var\(--accent\)/,
     'the colour must be the theme accent, which follows the active provider')
+  // the pulse is drawn on the button's ::after and pulses its opacity (4.8.1: an endless
+  // box-shadow animation repainted every frame; tests/composited-pulses.test.mjs)
+  const pulse = css.match(/\.update-notice button\.update-now\.glow::after\s*\{([^}]*)\}/)
+  assert.ok(pulse, 'the glow has no pulse layer')
+  assert.match(pulse[1], /animation:\s*askbell /,
+    'it must reuse the ask-bell keyframes, not declare its own')
+  assert.match(pulse[1], /var\(--accent\)/, 'and glow in the theme accent')
   // …and the keyframes it names really exist, so the animation is not a
   // reference to nothing
   assert.match(css, /@keyframes askbell\s*\{/)
@@ -176,7 +181,7 @@ test('the glow is the SAME treatment as the unread-ask bell, in the active '
   // the bell rule may share its declaration with other glowing bells
   // (.docket-bell.glow joined the selector list); the treatment, not the
   // selector list's exact shape, is what this asserts
-  const bell = css.match(/\.ask-bell\.glow[^{]*\{([^}]*)\}/)
+  const bell = css.match(/\.ask-bell\.glow::after[^{]*\{([^}]*animation[^}]*)\}/)
   assert.ok(bell, 'the ask-bell glow this is modelled on has gone')
   assert.match(bell[1], /animation:\s*askbell /)
 })
