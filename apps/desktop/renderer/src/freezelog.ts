@@ -266,37 +266,76 @@ export function installFreezeLog(opts: FreezeLogOptions = {}): () => void {
   record('start', win.location.pathname)
 
   // ---- frame gaps
-  // `last` is the start of the interval being measured. A visibility or
-  // lifecycle event RESETS it, so the time the tab spent hidden (no frames
-  // are painted while hidden) is never measured as a gap — and the first
-  // interval after the tab returns IS measured, from the event to the first
-  // frame, and recorded with the event named: "I switched back and it hung
-  // for three seconds" is one of the shapes this exists to catch (redteam-
-  // opus FL2, 2026-09-07; the first cut threw that interval away). A frame
-  // that somehow arrives while the document is hidden only resets the start.
+  // When the browser supports Long Animation Frames (Chromium/Electron),
+  // observe 'long-animation-frame' passively instead of keeping an endless
+  // requestAnimationFrame loop running at the display refresh rate while the
+  // window is idle (4.8.1 Issue 9: 165 Hz idle rAF across 3-4 windows kept the
+  // compositor submitting frames nonstop). Visibility-return and lifecycle
+  // resumes still arm ONE single one-shot rAF probe (never re-arming) so
+  // "switched back and it hung before first frame" keeps its exact attribution.
+  // Browsers without 'long-animation-frame' keep the original rAF loop.
   let last = now()
   let sinceEvent: string | null = null   // the event the current interval started at
   let stopped = false
   let handle = 0
+  let lastHiddenAt: number | null = doc.visibilityState === 'hidden' ? last : null
+  let lastVisibleAt = -Infinity
+  let probeStart = -1
+  let probeEnd = -1
+
+  let loafObserver: PerformanceObserver | null = null
+  try {
+    const PO = (win as unknown as { PerformanceObserver?: typeof PerformanceObserver }).PerformanceObserver
+    if (PO && (PO.supportedEntryTypes ?? []).includes('long-animation-frame')) {
+      loafObserver = new PO((list) => {
+        for (const e of list.getEntries()) {
+          if (stopped) return
+          const dur = e.duration
+          if (!(dur >= threshold)) continue
+          if (probeStart >= 0 && e.startTime <= probeEnd && e.startTime + dur >= probeStart) continue
+          if (doc.visibilityState === 'hidden') {
+            if (lastHiddenAt !== null && e.startTime < lastHiddenAt) {
+              record('gap', `${Math.round(dur)}ms before the tab was hidden`, dur)
+            }
+            continue
+          }
+          if (lastHiddenAt !== null && e.startTime >= lastHiddenAt && e.startTime < lastVisibleAt) continue
+          record('gap', `${Math.round(dur)}ms between frames`, dur)
+        }
+      })
+      loafObserver.observe({ entryTypes: ['long-animation-frame'] })
+    }
+  } catch {
+    loafObserver = null
+  }
+  const useLoaf = loafObserver !== null
+
   const frame = (): void => {
+    handle = 0
     if (stopped) return
     const t = now()
     if (doc.visibilityState !== 'hidden') {   // 'visible' — or jsdom's 'prerender' under test
       const gap = t - last
       if (gap >= threshold) {
+        if (useLoaf) { probeStart = last; probeEnd = t }
         record('gap', `${Math.round(gap)}ms ${sinceEvent ? `from ${sinceEvent} to the first frame` : 'between frames'}`, gap)
       }
     }
     sinceEvent = null
     last = t
-    handle = raf(frame)
+    if (!useLoaf) handle = raf(frame)
   }
-  handle = raf(frame)
+  if (!useLoaf) handle = raf(frame)
 
   // ---- visibility and lifecycle
   const mark = (name: string): void => {
     sinceEvent = name
     last = now()
+  }
+  const armReturnProbe = (name: string): void => {
+    mark(name)
+    if (handle) { caf(handle); handle = 0 }
+    if (!stopped && doc.visibilityState !== 'hidden') handle = raf(frame)
   }
   const onVisibility = (): void => {
     // going HIDDEN: the interval since the last frame was a VISIBLE interval,
@@ -305,18 +344,35 @@ export function installFreezeLog(opts: FreezeLogOptions = {}): () => void {
     // the time the next one could run. Measure it here, on the hide side only
     // (on the show side the interval is the hidden time itself).
     if (doc.visibilityState === 'hidden') {
-      const gap = now() - last
-      if (gap >= threshold) record('gap', `${Math.round(gap)}ms before the tab was hidden`, gap)
+      if (useLoaf) {
+        lastHiddenAt = now()
+        if (handle) { caf(handle); handle = 0 }
+      } else {
+        const gap = now() - last
+        if (gap >= threshold) record('gap', `${Math.round(gap)}ms before the tab was hidden`, gap)
+      }
+    } else if (useLoaf) {
+      lastVisibleAt = now()
     }
     record('visibility', doc.visibilityState)
-    mark(`visibility ${doc.visibilityState}`)
+    if (useLoaf && doc.visibilityState !== 'hidden') armReturnProbe(`visibility ${doc.visibilityState}`)
+    else mark(`visibility ${doc.visibilityState}`)
   }
   doc.addEventListener('visibilitychange', onVisibility)
   const lifecycle = ['pagehide', 'pageshow', 'freeze', 'resume'] as const
   const onLifecycle = (e: Event): void => {
     const persisted = (e as { persisted?: boolean }).persisted
     record('lifecycle', e.type + (persisted === undefined ? '' : ` persisted=${persisted}`))
-    mark(e.type)
+    if (useLoaf) {
+      if (e.type === 'pageshow' || e.type === 'resume') armReturnProbe(e.type)
+      else {
+        lastHiddenAt = now()
+        if (handle) { caf(handle); handle = 0 }
+        mark(e.type)
+      }
+    } else {
+      mark(e.type)
+    }
   }
   for (const ev of lifecycle) win.addEventListener(ev, onLifecycle)
 
@@ -340,9 +396,10 @@ export function installFreezeLog(opts: FreezeLogOptions = {}): () => void {
 
   return () => {
     stopped = true
-    caf(handle)
+    if (handle) { caf(handle); handle = 0 }
     doc.removeEventListener('visibilitychange', onVisibility)
     for (const ev of lifecycle) win.removeEventListener(ev, onLifecycle)
+    loafObserver?.disconnect()
     observer?.disconnect()
   }
 }
