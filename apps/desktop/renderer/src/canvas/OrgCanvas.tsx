@@ -2395,6 +2395,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
     // Pre-mount destination cards before a zoom-out or pan glide so they never
     // pop in at k = 1, while skipping any start commit on zoom-in.
     const vpSz = viewportSizeRef.current
+    let nextLod: 'mini' | null = null
     if (vpSz.w > 0 && vpSz.h > 0) {
       const fromR = worldViewport(from, vpSz.w, vpSz.h)
       const toR = worldViewport(to, vpSz.w, vpSz.h)
@@ -2414,11 +2415,11 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
         glideRectRef.current = null
         setGlideRect(null)
       }
+      // Zooming out to a far overview (z < Z_MINI) on a measured viewport:
+      // mount destination cards directly in mini LOD instead of mounting full
+      // norm CardFaces only to unmount them at settle.
+      if (from.z >= Z_MINI && to.z < Z_MINI) nextLod = 'mini'
     }
-    // Zooming out to a far overview (z < Z_MINI): mount destination cards
-    // directly in mini LOD instead of mounting full norm CardFaces only to
-    // unmount them 460 ms later at settle.
-    const nextLod: 'mini' | null = from.z >= Z_MINI && to.z < Z_MINI ? 'mini' : null
     if (glideLodRef.current !== nextLod) {
       glideLodRef.current = nextLod
       setGlideLod(nextLod)

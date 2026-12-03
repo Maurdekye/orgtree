@@ -154,11 +154,15 @@ test('§7 zoomed in it is a live control again, and opens its document',
 test('§8 the gate reuses the canvas threshold rather than inventing one',
   async () => {
     // OrgCanvas computes `lod` ONCE from Z_MINI and hands the same string to
-    // every card. If a future edit gives the doc chips their own zoom number,
-    // the two rules can disagree about what "zoomed out" means.
+    // every card (including `glideLod`, which pre-mounts zoom-out targets in
+    // mini LOD using the same Z_MINI threshold). If a future edit gives the
+    // doc chips their own zoom number, the two rules can disagree about what
+    // "zoomed out" means.
     const src = readFileSync(path.join(__SRC_DIR__, 'canvas/OrgCanvas.tsx'), 'utf8')
-    assert.match(src, /const lod = view\.z < Z_MINI \? 'mini' : 'norm'/,
+    assert.match(src, /const lod = glideLod \?\? \(view\.z < Z_MINI \? 'mini' : 'norm'\)/,
       'the single lod rule has moved or changed shape')
+    assert.match(src, /if \(from\.z >= Z_MINI && to\.z < Z_MINI\) nextLod = 'mini'/,
+      'glideLod must reuse Z_MINI rather than inventing a second threshold')
     const cards = readFileSync(path.join(__SRC_DIR__, 'canvas/cards.tsx'), 'utf8')
     assert.match(cards, /lod !== 'mini'[^\n]+\n\s*<DocChips/,
       'the document attachment must use the shared lod value')
