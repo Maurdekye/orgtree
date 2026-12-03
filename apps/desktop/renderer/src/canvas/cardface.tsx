@@ -30,18 +30,25 @@ function fitAll(): void {
   // still enlarge scrollWidth, so measure the resting layout without them.
   // Hide/restore synchronously before paint: the reveal stays in place and
   // real badge/title changes still refit (USER 2026-10-21 17:35Z).
-  const hidden = boxes.map(({ f }) => [...f.inner.querySelectorAll<HTMLElement>('[data-card-fit-overlay]')].map(el => ({
-    el, display: el.style.getPropertyValue('display'), priority: el.style.getPropertyPriority('display'),
-  })))
+  const hidden: Array<Array<{ el: HTMLElement; display: string; priority: string }>> = []
+  let hasOverlay = false
+  for (const { f } of boxes) {
+    const found = f.inner.querySelectorAll<HTMLElement>('[data-card-fit-overlay]')
+    if (!found.length) continue
+    hasOverlay = true
+    hidden.push([...found].map(el => ({
+      el, display: el.style.getPropertyValue('display'), priority: el.style.getPropertyPriority('display'),
+    })))
+  }
   const sizes: { width: number; height: number; iw: number; ih: number }[] = []
   try {
-    for (const list of hidden) for (const { el } of list) el.style.setProperty('display', 'none', 'important')
+    if (hasOverlay) for (const list of hidden) for (const { el } of list) el.style.setProperty('display', 'none', 'important')
     for (const { f } of boxes) {
       const iw = f.inner.offsetWidth, ih = f.inner.offsetHeight
       sizes.push({ width: Math.max(iw, f.inner.scrollWidth), height: Math.max(ih, f.inner.scrollHeight), iw, ih })
     }
   } finally {
-    for (const list of hidden) for (const { el, display, priority } of list) {
+    if (hasOverlay) for (const list of hidden) for (const { el, display, priority } of list) {
       if (display) el.style.setProperty('display', display, priority)
       else el.style.removeProperty('display')
     }
@@ -52,10 +59,29 @@ function fitAll(): void {
     const scale = Math.min(1, w / Math.max(1, sizes[i].width), h / Math.max(1, sizes[i].height))
     const transform = scale < 1 ? `scale(${scale})` : 'none'
     if (f.inner.style.transform !== transform) f.inner.style.transform = transform
-    f.host.dataset.cardScale = String(scale)
+    const nextScale = String(scale)
+    if (f.host.dataset.cardScale !== nextScale) f.host.dataset.cardScale = nextScale
   })
   // our own style writes are not content changes: drop them from each face's mutation queue
   for (const f of faces) f.mutation?.takeRecords()
+}
+
+function isOverlayNode(node: Node | null): boolean {
+  if (!node) return false
+  const el = node.nodeType === 1 ? (node as Element) : node.parentElement
+  return !!el?.closest?.('[data-card-fit-overlay]')
+}
+
+function hasLayoutMutation(records: readonly MutationRecord[]): boolean {
+  for (const m of records) {
+    if (isOverlayNode(m.target)) continue
+    if (m.type === 'childList') {
+      const added = [...m.addedNodes], removed = [...m.removedNodes]
+      if (added.every(isOverlayNode) && removed.every(isOverlayNode)) continue
+    }
+    return true
+  }
+  return false
 }
 
 function FittedFace({ children }: { children: ReactNode }) {
@@ -90,8 +116,9 @@ function FittedFace({ children }: { children: ReactNode }) {
       measure()
     }) : null
     resize?.observe(host); resize?.observe(inner)
-    const mutation = Mutation ? new Mutation(measure) : null
-    mutation?.observe(inner, { subtree: true, childList: true, characterData: true, attributes: true })
+    const mutation = Mutation ? new Mutation((records) => { if (hasLayoutMutation(records)) measure() }) : null
+    // Only layout-relevant attributes: ignore title, aria-*, data-* and style ticks.
+    mutation?.observe(inner, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'hidden'] })
     if (face.current) face.current.mutation = mutation
     return () => { resize?.disconnect(); mutation?.disconnect(); if (face.current) face.current.mutation = null }
   }, [measure])

@@ -3866,20 +3866,26 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
     composerRO.current = null
     taRef.current = el
     if (!el) return
-    if (!bare && !compact && !el.dataset.f) {
-      el.dataset.f = '1'
-      focusComposerAutomatically(el)
-    }
     if (typeof ResizeObserver === 'undefined') return
     let width = -1
     const ro = new ResizeObserver(() => {
-      if (el.clientWidth === width) return
-      width = el.clientWidth
+      const w = el.clientWidth
+      if (width < 0) { width = w; return }
+      if (w === width) return
+      width = w
       grow()
     })
     composerRO.current = ro
     ro.observe(el)
-  }, [bare, compact, grow])
+  }, [grow])
+  // Auto-focus after layout effects and paint instead of inside the mount ref
+  // callback, where synchronous el.focus() forced an extra full-desk layout.
+  useEffect(() => {
+    const el = taRef.current
+    if (!el || bare || compact || el.dataset.f) return
+    el.dataset.f = '1'
+    focusComposerAutomatically(el)
+  }, [bare, compact, node.id])
   const mentionCandidates = useOrgMentionCandidates(slug, null, map)
   const transcriptTexts = useCallback((): string[] => {
     const out: string[] = []

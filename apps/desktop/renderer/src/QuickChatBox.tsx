@@ -174,32 +174,49 @@ export function QuickChat({ slug, tree, op, toast, onHired, agentList, label = '
   const group = useId()
   const rootRef = useRef<HTMLDivElement | null>(null)
   const needRef = useRef(0)
+  const needDirtyRef = useRef(true)
+  const lastWidthRef = useRef(-1)
   const [compact, setCompact] = useState(false)
-  const fit = useCallback(() => {
+  // the name the agent will get, previewed as the user types — by the same
+  // rule `send` uses (a collision with a name this window has not seen still
+  // takes the next suffix at send; nothing else can differ)
+  const [preview, setPreview] = useState('')
+  const fit = useCallback((remeasureNeed: boolean) => {
     const root = rootRef.current
-    if (!root) return
-    const need = rowNeed(root)
-    if (need > 0) needRef.current = need
+    if (!root || !root.isConnected) return
     const width = root.getBoundingClientRect().width
+    const needDirty = remeasureNeed || needDirtyRef.current || needRef.current <= 0
+    if (!needDirty && width === lastWidthRef.current) return
+    lastWidthRef.current = width
+    if (needDirty) {
+      needDirtyRef.current = false
+      const need = rowNeed(root)
+      if (need > 0) needRef.current = need
+    }
     setCompact(c => quickCompact(c, width, needRef.current))
   }, [])
   useLayoutEffect(() => {
     const root = rootRef.current
     if (!root || typeof ResizeObserver === 'undefined') return
-    const sizes = new ResizeObserver(fit)
+    const sizes = new ResizeObserver(() => fit(false))
     sizes.observe(root)
     return () => sizes.disconnect()
   }, [fit])
   // also when the row's own content changes: its width follows the model, the superior's name and the
-  // typed name. NOT after every render: each measure is a forced style and layout pass, and Quick chat
-  // re-renders with every tree the feed publishes (4.6.1-alpha.3 desk-load hang). A mutation callback is
-  // a microtask after React's commit, so the refit still lands before paint.
-  useLayoutEffect(fit, [fit, text, compact])
+  // previewed name (not every raw keystroke). NOT after every render: each measure is a forced style
+  // and layout pass, and Quick chat re-renders with every tree the feed publishes.
+  useLayoutEffect(() => { fit(true) }, [fit, preview, compact])
   useLayoutEffect(() => {
     const root = rootRef.current
     const Mutation = root?.ownerDocument.defaultView?.MutationObserver
     if (!root || !Mutation) return
-    const changes = new Mutation(fit)
+    let scheduled = false
+    const changes = new Mutation(() => {
+      needDirtyRef.current = true
+      if (scheduled) return
+      scheduled = true
+      queueMicrotask(() => { scheduled = false; fit(true) })
+    })
     changes.observe(root, { subtree: true, childList: true, characterData: true })
     return () => changes.disconnect()
   }, [fit])
@@ -289,10 +306,6 @@ export function QuickChat({ slug, tree, op, toast, onHired, agentList, label = '
     return () => clearTimeout(t)
   }, [pop])
 
-  // the name the agent will get, previewed as the user types — by the same
-  // rule `send` uses (a collision with a name this window has not seen still
-  // takes the next suffix at send; nothing else can differ)
-  const [preview, setPreview] = useState('')
   useEffect(() => {
     const message = text.trim()
     if (!message) { setPreview(''); return }

@@ -4,6 +4,9 @@ export const COMPOSER_EXTRA_LINES = 30
 
 export function resizeComposer(el: HTMLTextAreaElement | null): void {
   if (!el) return
+  // An untouched empty composer already sits at its CSS `rows` height: avoid
+  // forcing style+layout on desk mount until text or an inline height exists.
+  if (!el.value && !el.style.height) return
   const style = el.ownerDocument.defaultView!.getComputedStyle(el)
   const px = (value: string): number => Number.parseFloat(value) || 0
   const line = px(style.lineHeight) || (px(style.fontSize) || 14) * 1.4

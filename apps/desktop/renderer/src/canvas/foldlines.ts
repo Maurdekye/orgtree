@@ -84,26 +84,70 @@ export function measureInto(body: HTMLElement, maxLines: number):
  *  The size is read where layout is already clean (inside the observer
  *  callback), so the gate costs nothing; the body is unclipped (the fold clips
  *  its wrapper), so a fold toggle never reads as a size change either. */
+// Batch initial and observer-driven fold measurements into one microtask so all
+// newly mounted mail rows / docket descriptions read layout together after React
+// commits without interleaving writes and reads.
+const pendingFolds = new Set<() => void>()
+function scheduleFold(task: () => void): void {
+  if (!pendingFolds.size) queueMicrotask(flushFolds)
+  pendingFolds.add(task)
+}
+function flushFolds(): void {
+  const tasks = [...pendingFolds]
+  pendingFolds.clear()
+  for (const task of tasks) task()
+}
+
 export function watchFold(body: HTMLElement, measure: () => void,
   ownerWindow: Window | null, mutations = false): () => void {
-  let width = -1, height = -1
-  const run = () => { width = body.offsetWidth; height = body.offsetHeight; measure() }
-  run()
+  let width = -1, height = -1, alive = true
+  const run = () => {
+    if (!alive || !body.isConnected) return
+    width = body.offsetWidth; height = body.offsetHeight; measure()
+  }
+  const soon = () => { if (alive) scheduleFold(run) }
+  soon()
   const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+    if (!alive || !body.isConnected) return
     if (body.offsetWidth === width && body.offsetHeight === height) return
-    run()
+    soon()
   })
   resize?.observe(body)
-  const mutation = mutations && typeof MutationObserver !== 'undefined' ? new MutationObserver(run) : null
+  const mutation = mutations && typeof MutationObserver !== 'undefined' ? new MutationObserver(soon) : null
   mutation?.observe(body, { childList: true, subtree: true, characterData: true })
-  ownerWindow?.addEventListener('resize', run)
-  return () => { resize?.disconnect(); mutation?.disconnect(); ownerWindow?.removeEventListener('resize', run) }
+  ownerWindow?.addEventListener('resize', soon)
+  return () => {
+    alive = false
+    pendingFolds.delete(run)
+    resize?.disconnect(); mutation?.disconnect(); ownerWindow?.removeEventListener('resize', soon)
+  }
 }
+
+const FOLD_CACHE_MAX = 256
+const FOLD_CACHE_HTML_MAX = 32_768
+const foldCache = new Map<string, Readonly<FoldMeasure>>()
 
 /** Measure `body` and, if it runs past `maxLines`, say where to clip it. */
 export function foldAt(body: HTMLElement, maxLines: number): FoldMeasure {
   const box = body.getBoundingClientRect()
-  if (!box.width || !body.offsetWidth) return NO_FOLD
+  const ow = body.offsetWidth
+  if (!box.width || !ow) return NO_FOLD
+  const oh = body.offsetHeight
+  // Range rects include the canvas/desk transform; CSS height does not.
+  const scale = box.width / ow
+  let cacheKey: string | null = null
+  if (oh > 0) {
+    const html = body.innerHTML
+    if (html.length <= FOLD_CACHE_HTML_MAX) {
+      cacheKey = `${maxLines}|${ow}|${oh}|${Math.round(scale * 1000)}|${html}`
+      const hit = foldCache.get(cacheKey)
+      if (hit) {
+        foldCache.delete(cacheKey)
+        foldCache.set(cacheKey, hit)
+        return hit
+      }
+    }
+  }
   const fragments: DOMRect[] = []
   const walk = body.ownerDocument.createTreeWalker(body, 4 /* SHOW_TEXT */)
   const range = body.ownerDocument.createRange()
@@ -115,14 +159,21 @@ export function foldAt(body: HTMLElement, maxLines: number): FoldMeasure {
   }
   fragments.sort((a, b) => a.top - b.top || a.left - b.left)
   const rows = mergeRows(fragments)
-  if (rows.length <= maxLines) return { limit: null, lines: rows.length }
-  // Range rects include the canvas/desk transform; CSS height does not.
-  const scale = box.width / body.offsetWidth
-  const last = rows[maxLines - 1]!, next = rows[maxLines]!
-  return {
-    limit: (last.bottom + Math.max(0, next.top - last.bottom) / 2 - box.top) / scale,
-    lines: rows.length,
+  let result: FoldMeasure
+  if (rows.length <= maxLines) {
+    result = { limit: null, lines: rows.length }
+  } else {
+    const last = rows[maxLines - 1]!, next = rows[maxLines]!
+    result = {
+      limit: (last.bottom + Math.max(0, next.top - last.bottom) / 2 - box.top) / scale,
+      lines: rows.length,
+    }
   }
+  if (cacheKey) {
+    if (foldCache.size >= FOLD_CACHE_MAX) foldCache.delete(foldCache.keys().next().value!)
+    foldCache.set(cacheKey, result)
+  }
+  return result
 }
 
 /** Collapse client rects into visual rows. Exported for its own test: the
