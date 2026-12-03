@@ -11,6 +11,10 @@ temporary, remembered and implicit file authority. Code replacement preserves
 restrictive Ask/Deny choices while clearing external grants and old host sessions.
 Native Permissions displays effective defaults separately from stored choices.
 
+Members opening a shared organization from another computer can run its panels,
+answer its permission and file prompts, and change app permissions within their
+access. File and internet actions run on the computer hosting the panel.
+
 Import warns that apps from outside this org have full access to the org and its
 state, and that untrustworthy apps are dangerous. Authority is derived locally;
 exported permissions, paths and references never grant it. The user accepts that

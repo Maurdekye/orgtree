@@ -8,6 +8,8 @@ The canvas is a place to build a team. This page covers everyday navigation, fin
 
 The homepage lists your organizations, with hired and active agent counts. Choose one to open it; an organization already open in another main window is brought forward. With a longer list, use the name filter. A loading or unavailable row is different from an empty organization: use its Retry action if the read failed.
 
+When you close an organization window, its **Already open** label clears, even while an app panel continues in the background. The last window can still be restored from the tray when **Exit on close** is off.
+
 The **Orgtree** application menu provides **New window**, **Open organization**, **Create new organization**, **App settings**, **Usage** and **Usage history**. You can switch organizations through that menu without returning to the homepage. App settings apply across the application; Organization settings apply to the selected organization.
 
 ## Read the canvas
@@ -37,6 +39,8 @@ To fold a busy branch away yourself, use the chevron on any agent or project tha
 ## Move around
 
 Drag empty canvas space to pan, and use the wheel over the canvas to zoom. Middle-drag also pans when you begin over a card or desk. The wheel inside a scrollable desk or list scrolls that surface instead. Pinned windows keep their screen position while the canvas moves.
+
+On a zoom-out glide to the far overview, the cards there switch to their compact form at the start of the glide.
 
 Every panel you can close (settings, the inbox, Docket, Presented documents, app panels and the like) ends the buttons in its title row with an **X**, to the right of pin and pop-out, that closes it. While a panel sits centred, Escape and a click on the backdrop close it too; a pinned window ignores Escape. A popped-out window closes with its own window × at the far right. An X shows only where the panel can be closed: the Attention view's two panels have none in their places in the view, and a dialog that is saving or adding an account disables its X until the request finishes.
 
