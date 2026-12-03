@@ -207,3 +207,50 @@ test('§7 shortcuts keep their near-only, unfocused threshold through the fitted
       'all four hire strips stay mounted regardless of the shortcut threshold')
   }
 })
+
+// USER 2026-12-03 m1fd6a7b1604e: on touch (Steam Frame, Windows through Virtual Desktop) "when zoomed out
+// far enough ... 99% of clicks hit one of the hire token expanders". Measured in headless Edge with CDP touch
+// (radius 12 and 20 px): a tap 25% in from the card's bottom edge, at z .24 and .5, arrives with the compact
+// arrow as its TARGET — Chromium's touch adjustment snaps a finger to the small button beside the card — while
+// clientX/Y stay where the finger really was, inside the card. The strip stopped that pointerdown, so the card
+// never started its press (no centerOn) and the click opened the tier menu instead. Mouse is not adjusted.
+// So: a touch whose real point is on the card body and not on the control belongs to the card.
+function rect(el: Element, l: number, t: number, w: number, h: number) {
+  (el as HTMLElement).getBoundingClientRect = () => ({ left: l, top: t, right: l + w, bottom: t + h, width: w,
+    height: h, x: l, y: t, toJSON: () => ({}) }) as DOMRect
+}
+function press(target: Element, type: string, x: number, y: number, pointerType: string) {
+  const ev = new (W().MouseEvent)(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y })
+  Object.defineProperty(ev, 'pointerType', { value: pointerType })
+  target.dispatchEvent(ev)
+}
+async function farCard(sink: Sink) {
+  const view = await card('mini', sink)
+  const sq = view.el.querySelector('.sq') as HTMLElement
+  const arrow = view.el.querySelector('.hsof:not(.side) .hire-expand') as HTMLElement
+  rect(sq, 100, 100, 30, 30)        // the card at z=.24 is 29.8px
+  rect(arrow, 104, 129, 22, 22)     // the arrow stands off its bottom edge
+  return { view, sq, arrow }
+}
+test('§8 touch: a tap on the card body that touch adjustment hands to the hire arrow focuses the card', async (t) => {
+  const sink: Sink = { spawned: [], downs: [] }
+  const { view, arrow } = await farCard(sink)
+  t.after(() => view.unmount())
+  await inAct(() => { press(arrow, 'pointerdown', 115, 122, 'touch'); press(arrow, 'click', 115, 122, 'touch') })
+  assert.deepEqual(sink.downs, ['target'], 'the card starts its press, so its release walks to the desk')
+  assert.equal(view.el.querySelectorAll('.hsof.is-expanded').length, 0, 'the tier menu stays closed')
+})
+test('§9 touch on the arrow itself, and mouse anywhere, keep the arrow', async (t) => {
+  const sink: Sink = { spawned: [], downs: [] }
+  const { view, arrow } = await farCard(sink)
+  t.after(() => view.unmount())
+  await inAct(() => { press(arrow, 'pointerdown', 115, 140, 'touch'); press(arrow, 'click', 115, 140, 'touch') })
+  assert.deepEqual(sink.downs, [], 'a finger on the arrow (below the card) presses the arrow')
+  assert.equal(view.el.querySelectorAll('.hsof.is-expanded').length, 1, 'and opens its tiers')
+  await inAct(() => { press(arrow, 'click', 115, 140, 'touch') })
+  assert.equal(view.el.querySelectorAll('.hsof.is-expanded').length, 0, 'closed again')
+  // a mouse is never adjusted: whatever it hits is what it is over (unchanged behaviour)
+  await inAct(() => { press(arrow, 'pointerdown', 115, 122, 'mouse'); press(arrow, 'click', 115, 122, 'mouse') })
+  assert.deepEqual(sink.downs, [], 'a mouse press on the arrow is the arrow\'s')
+  assert.equal(view.el.querySelectorAll('.hsof.is-expanded').length, 1)
+})
