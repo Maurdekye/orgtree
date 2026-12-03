@@ -13,10 +13,16 @@ export function CardName({ text, hovered, layoutKey, ...props }: {
 } & HTMLAttributes<HTMLSpanElement>) {
   const ref = useRef<HTMLSpanElement>(null)
   const [at, setAt] = useState<{ left: number; top: number } | null>(null)
+  const atRef = useRef<{ left: number; top: number } | null>(null)
+  atRef.current = at
   useLayoutEffect(() => {
     const el = ref.current
-    setAt(hovered && el && el.scrollWidth > el.clientWidth
-      ? { left: el.offsetLeft, top: el.offsetTop } : null)
+    const next = hovered && el && el.scrollWidth > el.clientWidth
+      ? { left: el.offsetLeft, top: el.offsetTop } : null
+    const cur = atRef.current
+    if (cur === next || (cur && next && cur.left === next.left && cur.top === next.top)) return
+    atRef.current = next
+    setAt(next)
   }, [hovered, text, layoutKey])
   return <>
     <span {...props} ref={ref} className="name">{text}</span>

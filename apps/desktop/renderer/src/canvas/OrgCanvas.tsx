@@ -1588,6 +1588,8 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   const glideRectRef = useRef<WorldRect | null>(null)
   const [glideLod, setGlideLod] = useState<'mini' | null>(null)
   const glideLodRef = useRef<'mini' | null>(null)
+  const [glideUnfocus, setGlideUnfocus] = useState(false)
+  const glideUnfocusRef = useRef(false)
   const baseVisibleRect = worldViewport(view, viewportSize.w, viewportSize.h)
   const visibleRect = baseVisibleRect && glideRect
     ? {
@@ -1603,7 +1605,12 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   const fitGeometry = useRef<{ slug: string; canvas: string; whole: string; fitPins: boolean } | null>(null)
   const animBusyRef = useRef(false)  // a camera animation owns the view
   const glidingInRef = useRef(false) // zoom-in glide from zoomed-out view (.space.gliding-in)
-  if (!animBusyRef.current) viewRef.current = view
+  const wheelBusyRef = useRef(false) // a direct-DOM wheel zoom burst owns the view until settle
+  const wheelTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const committedZoomRef = useRef(view.z)
+  committedZoomRef.current = view.z
+  const committedLodRef = useRef<'mini' | 'norm'>('norm')
+  if (!animBusyRef.current && !wheelBusyRef.current) viewRef.current = view
   const focusRef = useRef<string | null>(null)   // №25: the desk the camera rides with
   const keyboardDestination = useRef<string | null>(null)
   const navigationDesks = useRef(new NavigationDeskMemory())
@@ -2207,8 +2214,8 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       // a focused node the follow has not engaged on yet keeps the loop awake until it does
       // (also while a pan or a glide holds the follow off: it engages the moment they end, which may
       // bring no commit to wake the loop)
-      let followPending = !!fid && (animBusyRef.current || !!panRef.current) && followRef.current?.id !== fid
-      if (fid && !animBusyRef.current && !panRef.current) {
+      let followPending = !!fid && (animBusyRef.current || wheelBusyRef.current || !!panRef.current) && followRef.current?.id !== fid
+      if (fid && !animBusyRef.current && !wheelBusyRef.current && !panRef.current) {
         const s = springs.current.get(fid)
         const tgt = targetRef.current.get(fid)
         if (s && tgt) {
@@ -2264,7 +2271,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
             hireDeskRef.current = null
             setSheetId(hd.id)
           }
-        } else if (!animBusyRef.current && !panRef.current) {
+        } else if (!animBusyRef.current && !wheelBusyRef.current && !panRef.current) {
           // (the spring loop at the top of this same tick has already created
           // a spring for every laid-out id, so a target with no spring means
           // the card is not real yet — wait, don't centre on a phantom)
@@ -2350,6 +2357,17 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
     glDrawViewRef.current?.(nv)
   }, [])
 
+  const cancelWheel = useCallback((syncView: boolean) => {
+    if (wheelTimerRef.current !== null) {
+      clearTimeout(wheelTimerRef.current)
+      wheelTimerRef.current = null
+    }
+    const wasBusy = wheelBusyRef.current
+    wheelBusyRef.current = false
+    if (wasBusy && syncView) setView(viewRef.current)
+    if (wasBusy && (focusRef.current || hireDeskRef.current)) wakeSprings()
+  }, [wakeSprings])
+
   const cancelGlide = useCallback((syncView: boolean) => {
     if (animRef.current !== null) {
       cancelAnimationFrame(animRef.current)
@@ -2367,6 +2385,10 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       glideLodRef.current = null
       setGlideLod(null)
     }
+    if (glideUnfocusRef.current) {
+      glideUnfocusRef.current = false
+      setGlideUnfocus(false)
+    }
     if (wasBusy && syncView) setView(viewRef.current)
     if (wasBusy && (focusRef.current || hireDeskRef.current)) wakeSprings()
   }, [wakeSprings])
@@ -2376,12 +2398,17 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
     animRef.current = null
     animBusyRef.current = false
     glidingInRef.current = false
+    glideUnfocusRef.current = false
+    if (wheelTimerRef.current !== null) clearTimeout(wheelTimerRef.current)
+    wheelTimerRef.current = null
+    wheelBusyRef.current = false
   }, [])
 
   const animateTo = useCallback((to: View, ms = 460) => {
     // every glide drops the intent; the command that ordered it re-asserts
     // afterwards, so an UNCLAIMED camera move releases the follow
     camIntent.current = null
+    cancelWheel(false)
     if (animRef.current !== null) {
       cancelAnimationFrame(animRef.current)
       animRef.current = null
@@ -2424,6 +2451,15 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       glideLodRef.current = nextLod
       setGlideLod(nextLod)
     }
+    // Zooming out from an open desk (or redirecting a mid-flight zoom-out that
+    // already passed below Z_DESK): unmount the desk on frame 0 so the closing
+    // transcript layers are never rasterized across the glide while the card
+    // face and destination cards appear in the same commit.
+    const nextUnfocus = (from.z >= Z_DESK && to.z < Z_DESK) || (glideUnfocusRef.current && from.z < Z_DESK)
+    if (glideUnfocusRef.current !== nextUnfocus) {
+      glideUnfocusRef.current = nextUnfocus
+      setGlideUnfocus(nextUnfocus)
+    }
     const t0 = performance.now()
     const step = (t: number) => {
       const k = Math.min(1, (t - t0) / ms), e = ease(k)
@@ -2453,12 +2489,16 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
           glideLodRef.current = null
           setGlideLod(null)
         }
+        if (glideUnfocusRef.current) {
+          glideUnfocusRef.current = false
+          setGlideUnfocus(false)
+        }
         setView(nv)
         if (focusRef.current || hireDeskRef.current) wakeSprings()
       }
     }
     animRef.current = requestAnimationFrame(step)
-  }, [rebasePan, applyGlideDom, wakeSprings])
+  }, [rebasePan, applyGlideDom, cancelWheel, wakeSprings])
 
   // w14aace89: the region every camera command aims at — the largest pin-free
   // rectangle of the viewport, chosen by AREA and INDEPENDENT of what is being
@@ -3197,13 +3237,18 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   // because a pan DURING the mismatched window is still real state the org
   // on screen must keep.
   const savedSlug = tree.slug
+  const savedSlugRef = useRef(savedSlug)
+  savedSlugRef.current = savedSlug
   const saveRef = useRef<{ slug: string; view: View; t: ReturnType<typeof setTimeout> } | null>(null)
   const flushSave = useCallback(() => {
     const p = saveRef.current
-    if (!p) return
-    clearTimeout(p.t)
-    saveRef.current = null
-    saveView(p.slug, p.view)
+    if (p) {
+      clearTimeout(p.t)
+      saveRef.current = null
+      saveView(p.slug, wheelBusyRef.current ? viewRef.current : p.view)
+    } else if (wheelBusyRef.current) {
+      saveView(savedSlugRef.current, viewRef.current)
+    }
   }, [])
   useEffect(() => {
     const p = saveRef.current
@@ -3248,7 +3293,8 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       if ((e.target as Element | null)?.closest?.('.popout-recovery')) return
       e.preventDefault()
       camIntent.current = null
-      cancelGlide(false)
+      const wasGlide = animBusyRef.current
+      if (wasGlide) cancelGlide(false)
       const v = viewRef.current
       const factor = Math.exp(-e.deltaY * 0.0012)
       const z = Math.min(Z_MAX, Math.max(minZoomRef.current(), v.z * factor))
@@ -3256,6 +3302,10 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       const mx = e.clientX - r.left, my = e.clientY - r.top
       const wx = (mx - v.x) / v.z, wy = (my - v.y) / v.z
       const nv = { x: mx - wx * z, y: my - wy * z, z }
+      if (nv.x === v.x && nv.y === v.y && nv.z === v.z) {
+        if (wasGlide) setView(v)
+        return
+      }
       // zooming MID-DRAG: keep the pan's origin agreeing with the camera this
       // zoom just wrote, or the next pointermove reverts it — see the camera
       // invariant above rebasePan. This is the doorway the user's bug came in.
@@ -3264,11 +3314,41 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       // wheel events can land inside one commit, and each must zoom off the
       // LAST write rather than the last render or the notches cancel out
       viewRef.current = nv
-      setView(nv)
+      // Drive wheel bursts straight on .space / background / WebGL wires so a
+      // rapid zoom-out burst does not cascade --invz style recalcs or CardFace
+      // fitAll() layouts on every notch; commit immediately when leaving a desk
+      // or crossing Z_MINI, and settle 110ms after the last notch.
+      applyGlideDom(nv)
+      const curZ = committedZoomRef.current
+      const curLod = committedLodRef.current
+      const nextLod: 'mini' | 'norm' = nv.z < Z_MINI ? 'mini' : 'norm'
+      const leavingDesk = curZ >= Z_DESK && nv.z < Z_DESK
+      const crossingMini = nextLod !== curLod
+      const miniExpand = curLod === 'mini' && nextLod === 'mini' && nv.z < curZ * 0.7
+      if (wasGlide || leavingDesk || crossingMini || miniExpand) {
+        if (wheelTimerRef.current !== null) {
+          clearTimeout(wheelTimerRef.current)
+          wheelTimerRef.current = null
+        }
+        wheelBusyRef.current = false
+        committedZoomRef.current = nv.z
+        committedLodRef.current = nextLod
+        setView(nv)
+      } else {
+        wheelBusyRef.current = true
+        if (wheelTimerRef.current !== null) clearTimeout(wheelTimerRef.current)
+        wheelTimerRef.current = setTimeout(() => {
+          wheelTimerRef.current = null
+          if (!wheelBusyRef.current) return
+          wheelBusyRef.current = false
+          setView(viewRef.current)
+          if (focusRef.current || hireDeskRef.current) wakeSprings()
+        }, 110)
+      }
     }
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
-  }, [rebasePan, cancelGlide])   // stable (useCallback) — the listener still attaches once
+  }, [rebasePan, cancelGlide, applyGlideDom, wakeSprings])   // stable (useCallback) — the listener still attaches once
 
   const toWorld = (e: { clientX: number; clientY: number }): Pt => {
     const r = viewportRef.current!.getBoundingClientRect()
@@ -3282,6 +3362,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
     if (e.button !== 0 && e.button !== 1) return
     camIntent.current = null
     cancelGlide(true)
+    cancelWheel(true)
     if (isMobile) {
       pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
       if (pointersRef.current.size === 2) {
@@ -3336,6 +3417,11 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       // synchronous ref coherence (§2-⑥b): several moves land per commit at
       // 120Hz, and each must compute from the LAST write, not the last render
       viewRef.current = nv
+      if (wheelTimerRef.current !== null) {
+        clearTimeout(wheelTimerRef.current)
+        wheelTimerRef.current = null
+      }
+      wheelBusyRef.current = false
       setView(nv)
       return
     }
@@ -3349,7 +3435,12 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
     if (d.moved) {
       const nv = { x: d.ox + dx, y: d.oy + dy, z: viewRef.current.z }
       viewRef.current = nv
-      if (animBusyRef.current) applyGlideDom(nv)
+      if (animBusyRef.current || wheelBusyRef.current) applyGlideDom(nv)
+      if (wheelTimerRef.current !== null) {
+        clearTimeout(wheelTimerRef.current)
+        wheelTimerRef.current = null
+      }
+      wheelBusyRef.current = false
       setView(nv)
     }
   }
@@ -3883,7 +3974,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   // zoom the focus radius is 1.6 cards, so skipping would hand focus to the
   // pinned card's NEIGHBOUR — zooming into A would open B's desk.
   const nearestId = useMemo(() => {
-    if (view.z < Z_DESK) return null
+    if (glideUnfocus || view.z < Z_DESK) return null
     const vp = viewportSize.w > 0 && viewportSize.h > 0
       ? { width: viewportSize.w, height: viewportSize.h }
       : viewportRef.current?.getBoundingClientRect()
@@ -3935,7 +4026,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
     // eye's fill threshold WITHOUT the camera moving, and `view` alone would
     // leave this memo holding a verdict computed against the old free space.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, target, hidden, pins, viewportSize])
+  }, [view, target, hidden, pins, viewportSize, glideUnfocus])
   const focusId = nearestId
   focusRef.current = focusId
   // Wake the spring loop only when targets, folds, drafts, hires, org, or focused desk change
@@ -3950,7 +4041,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   const camDesk = camId && map.get(camId)?.tier ? camId : null
   useEffect(() => {
     // Animated intermediate desks are not visits. Overview preserves memory.
-    if (worldHidden || animBusyRef.current || panRef.current) return
+    if (worldHidden || animBusyRef.current || wheelBusyRef.current || panRef.current) return
     const previous = navigationCamera.current
     if (previous?.org === slug && previous.id === camId) return
     navigationCamera.current = { org: slug, id: camId }
@@ -4351,6 +4442,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   }, [focusId, map, target, hidden, view, compact, pins, freeRegionOf, chartLayout, zoomHudRect, viewportSize])
 
   const lod = glideLod ?? (view.z < Z_MINI ? 'mini' : 'norm')
+  committedLodRef.current = lod
 
   const bounds = useMemo(() => {
     let mx = 900, my = 700
@@ -5021,7 +5113,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   // Frames where only sparks move draw through `glDrawRef` from the tick loop
   // instead, and direct-DOM camera glides draw through `glDrawViewRef` with no
   // commit and no wire re-upload at all.
-  const activeView = animBusyRef.current ? viewRef.current : view
+  const activeView = (animBusyRef.current || wheelBusyRef.current) ? viewRef.current : view
   useLayoutEffect(() => {
     committedViewRef.current = activeView
     publishEpicCanvas(wiresRef.current, targetRef.current, sizeOf)
@@ -5029,14 +5121,18 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
     if (!glWires.active || !layer) { glDrawRef.current = null; glDrawViewRef.current = null; return }
     const svg = edgesSvgRef.current
     const root = document.documentElement
-    const sig = [glProbeClasses.join(','), root.className, root.getAttribute('style') ?? '',
+    const themeSig = [root.className, root.getAttribute('style') ?? '',
       document.body?.className ?? '', svg?.closest('.viewport')?.className ?? '', glWires.themeRev].join('|')
-    if (glStylesRef.current?.sig !== sig) {
-      const styles = readWireStyles(svg)
+    const cached = glStylesRef.current
+    const sameTheme = cached?.sig === themeSig
+    const allKnown = sameTheme && glProbeClasses.every(cls => cached.styles.byClass.has(cls))
+    if (!allKnown) {
+      const base = sameTheme && cached.styles.byClass.size + glProbeClasses.length <= 32 ? cached.styles : null
+      const styles = readWireStyles(svg, base)
       if (!styles) { glDrawRef.current = null; glDrawViewRef.current = null; glWires.fail(); return }
-      glStylesRef.current = { sig, styles }
+      glStylesRef.current = { sig: themeSig, styles }
     }
-    const styles = glStylesRef.current.styles
+    const styles = glStylesRef.current!.styles
     const size = glWires.size
     const draw = () => {
       const l = glWires.layerRef.current

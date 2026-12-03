@@ -158,8 +158,9 @@ export function UserNode({ pos, isDrop, stats, pip, seats, codexHire, claudeHire
   // Cleared on zoom change so a cluster can't be left floating after the
   // camera moves, same as NodeSquare.
   const [expandedHire, setExpandedHire] = useState(false)
+  const expandedHireRef = useRef(false); expandedHireRef.current = expandedHire
   const guideHire = useFirstUse(slug)?.step === 'token'
-  useEffect(() => { setExpandedHire(false) }, [zoom])
+  useEffect(() => { if (expandedHireRef.current) setExpandedHire(false) }, [zoom])
   // The ✉ and ⚙ came BACK on 2026-09-11, but conditionally: the user asked
   // for them "only when Show agent card shortcuts is enabled", and that
   // setting's default stays OFF. It is the SAME flag that governs every
@@ -924,12 +925,11 @@ export const SpawnChips = memo(function SpawnChips({ onSpawn, seats, side, soleH
   const widestFamilyPx = Math.max(0, ...fams.map((f) =>
     f.tiers.length * HIRE_BUTTON_PX + Math.max(0, f.tiers.length - 1) * HIRE_GAP_PX))
   const fitDelta = (zoom == null ? Infinity : NODE_W * zoom - widestFamilyPx)
-  const [farCompact, setFarCompact] = useState(() => fitDelta <= 0)
-  useEffect(() => {
-    setFarCompact((wasCompact) => wasCompact
-      ? fitDelta < FIT_DEADBAND_PX
-      : fitDelta <= -FIT_DEADBAND_PX)
-  }, [fitDelta])
+  const farCompactRef = useRef(fitDelta <= 0)
+  const farCompact = farCompactRef.current
+    ? fitDelta < FIT_DEADBAND_PX
+    : fitDelta <= -FIT_DEADBAND_PX
+  farCompactRef.current = farCompact
   if (!hasFamilies) return null
   const direction = side === 'left' ? '←' : side === 'right' ? '→'
     : side === 'top' ? '↑' : '↓'
@@ -1689,9 +1689,11 @@ export const NodeSquare = memo(function NodeSquare({ node, pos, lod, focused: de
   const [edge, setEdge] = useState<'b' | 'l' | 'r' | 't'>('b')
   const [expandedHireEdge, setExpandedHireEdge] =
     useState<'b' | 'l' | 'r' | 't' | null>(null)
+  const expandedHireEdgeRef = useRef<'b' | 'l' | 'r' | 't' | null>(null)
+  expandedHireEdgeRef.current = expandedHireEdge
   // A cluster cannot remain floating over a card after the camera moves. This
   // also clears it when zooming back into the unchanged, direct-chip path.
-  useEffect(() => { setExpandedHireEdge(null) }, [zoom])
+  useEffect(() => { if (expandedHireEdgeRef.current !== null) setExpandedHireEdge(null) }, [zoom])
   // THE CARD'S CONTEXT MENU (contextmenu.tsx). Every entry is one of the
   // card's own controls — the same callbacks, the same eligibility tests, the
   // same ConfirmModal for retire/dissolve. The LIST of entries is no longer
@@ -1828,9 +1830,12 @@ export const NodeSquare = memo(function NodeSquare({ node, pos, lod, focused: de
   const hoverEligible = !focused && !mapMode
   const [nameHover, setNameHover] = useState(false)
   const [nameFocus, setNameFocus] = useState(false)
+  const nameHoverRef = useRef(false); nameHoverRef.current = nameHover
+  const nameFocusRef = useRef(false); nameFocusRef.current = nameFocus
   useEffect(() => {
-    setNameHover(hoverEligible ? hoveredRef.current : false)
-    if (!farEligible) setNameFocus(false)
+    const nextHover = hoverEligible ? hoveredRef.current : false
+    if (nameHoverRef.current !== nextHover) setNameHover(nextHover)
+    if (!farEligible && nameFocusRef.current) setNameFocus(false)
   }, [hoverEligible, farEligible])
   // The menu is a React child of the card, and closing it removes the element
   // under the pointer (or the focus), so no pointerleave / blur ever arrives: drop both on close.

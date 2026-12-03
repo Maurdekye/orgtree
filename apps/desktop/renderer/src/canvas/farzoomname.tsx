@@ -16,21 +16,24 @@ export function useFarZoomReveal(eligible: boolean, wanted: boolean) {
   wanted = wanted && eligible
   const [mounted, setMounted] = useState(false)
   const [on, setOn] = useState(false)
+  const mountedRef = useRef(false); mountedRef.current = mounted
+  const onRef = useRef(false); onRef.current = on
   const ref = useRef<HTMLSpanElement>(null)
   useLayoutEffect(() => {
     if (!eligible) {
-      setMounted(false)
-      setOn(false)
+      if (mountedRef.current) { mountedRef.current = false; setMounted(false) }
+      if (onRef.current) { onRef.current = false; setOn(false) }
       return
     }
     if (wanted) {
-      setMounted(true)
+      if (!mountedRef.current) { mountedRef.current = true; setMounted(true) }
       void ref.current?.offsetWidth // lay out the resting look before the lift/fade
-      setOn(true)
+      if (!onRef.current) { onRef.current = true; setOn(true) }
       return
     }
-    setOn(false)
-    const timer = setTimeout(() => setMounted(false), 260)
+    if (onRef.current) { onRef.current = false; setOn(false) }
+    if (!mountedRef.current) return
+    const timer = setTimeout(() => { mountedRef.current = false; setMounted(false) }, 260)
     return () => clearTimeout(timer)
   }, [wanted, eligible])
   return { visible: eligible && (wanted || mounted), on: on && wanted, ref }

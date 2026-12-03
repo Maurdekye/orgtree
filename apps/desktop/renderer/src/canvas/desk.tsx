@@ -245,12 +245,17 @@ export const pulseAgeClock = () => {
   ageClockSecond = next
   for (const fn of [...ageClockSubs]) fn()
 }
-/** the shared second, for a `useSyncExternalStore` snapshot */
-export const ageClockNow = () => ageClockSecond
+/** the shared second, for a `useSyncExternalStore` snapshot. When no subscriber
+ *  is active yet, refresh `ageClockSecond` lazily before returning so the first
+ *  subscriber's `subscribeAgeClock -> pulseAgeClock` never sees a stale snapshot
+ *  tear and forces a synchronous nested re-render of every newly-mounted card. */
+export const ageClockNow = () => {
+  if (!ageClockSubs.size) ageClockSecond = Math.floor(Date.now() / 1000)
+  return ageClockSecond
+}
 export const subscribeAgeClock = (fn: () => void) => {
   ageClockSubs.add(fn)
-  if (ageClockSubs.size === 1) {
-    pulseAgeClock()
+  if (ageClockSubs.size === 1 && !ageClockTimer) {
     ageClockTimer = setInterval(pulseAgeClock, 1000)
   }
   return () => {
@@ -400,8 +405,7 @@ export function LastTurnAge({ turn, busy = false, variant = 'badge' }: {
    *  beside its label — same value, same clock */
   variant?: 'badge' | 'map' | 'inline'
 }) {
-  useSyncExternalStore(subscribeAgeClock, () => ageClockSecond,
-    () => ageClockSecond)
+  useSyncExternalStore(subscribeAgeClock, ageClockNow, ageClockNow)
   if (!turn || busy) return null
   const title = turnEndedTitle(turn)
   const cls = variant === 'map' ? 'map-ago'
@@ -681,8 +685,7 @@ export function AgentWorkstate(props: Parameters<typeof AgentWorkstateBody>[0]) 
 function AgentWorkstateBody({ node, turn, live = true }: {
   node: CanvasNode; turn?: TurnStat | null; live?: boolean
 }) {
-  useSyncExternalStore(subscribeAgeClock, () => ageClockSecond,
-    () => ageClockSecond)
+  useSyncExternalStore(subscribeAgeClock, ageClockNow, ageClockNow)
   const visual = deriveAgentVisualState(node)
   if (visual.kind === 'halted' && node.halt) {
     const haltedAt = node.halt.phase === 'halted'
@@ -764,8 +767,7 @@ function AgentWorkstateBody({ node, turn, live = true }: {
 export function TrayStatus({ node, turn, live = true }: {
   node: CanvasNode; turn?: TurnStat | null; live?: boolean
 }) {
-  useSyncExternalStore(subscribeAgeClock, () => ageClockSecond,
-    () => ageClockSecond)
+  useSyncExternalStore(subscribeAgeClock, ageClockNow, ageClockNow)
   const state = deriveTurnState(node)
   if (node.halt) {
     const halt = node.halt
@@ -888,8 +890,7 @@ export function MapModeIndicator({ node }: { node: CanvasNode }) {
 
 /** Unified mapMode age chip subscribing to ageClockSecond. */
 export function MapTurnAge({ node, turn }: { node: CanvasNode; turn?: TurnStat | null }) {
-  useSyncExternalStore(subscribeAgeClock, () => ageClockSecond,
-    () => ageClockSecond)
+  useSyncExternalStore(subscribeAgeClock, ageClockNow, ageClockNow)
   const state = deriveTurnState(node)
   if (node.halt) return null
   if (isUsageFrozen(node) && node.frozen) return <UsageFreezeStatus frozen={node.frozen} variant="map" />
@@ -924,8 +925,7 @@ export function TurnStatusBanner({ state, turn, inflightAt, halted = false, halt
   tasks?: number | null; reportedSummary?: string | null; recordedState?: string | null;
   tier?: string | null
 }) {
-  useSyncExternalStore(subscribeAgeClock, () => ageClockSecond,
-    () => ageClockSecond)
+  useSyncExternalStore(subscribeAgeClock, ageClockNow, ageClockNow)
   if (frozen) return <UsageFreezeStatus frozen={frozen} variant="banner" />
   const active = state !== 'idle'
   const reference = active ? inflightAt : halted ? haltedAt : turn?.at
@@ -1408,7 +1408,7 @@ function useCountdown(expiresAt: number | null): number | null {
   // functions are module-level constants, so swapping between them is a real
   // re-subscribe and never a render-loop.
   useSyncExternalStore(expiresAt === null ? noAgeClock : subscribeAgeClock,
-    () => ageClockSecond, () => ageClockSecond)
+    ageClockNow, ageClockNow)
   // Derived from the wall clock on every pulse rather than decremented, so a
   // throttled background tab, a sleeping machine or a stepped clock lands on
   // the truth at the next pulse instead of drifting by however long it was

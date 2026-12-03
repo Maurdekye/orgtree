@@ -173,11 +173,14 @@ export const ProjectSquare = memo(function ProjectSquare({ node, pos, lod, focus
   const hoveredRef = useRef(false)
   const [nameHover, setNameHover] = useState(false)
   const [nameFocus, setNameFocus] = useState(false)
+  const nameHoverRef = useRef(false); nameHoverRef.current = nameHover
+  const nameFocusRef = useRef(false); nameFocusRef.current = nameFocus
   const farEligible = lod === 'mini' && !focused
   const hoverEligible = !focused
   useEffect(() => {
-    setNameHover(hoverEligible ? hoveredRef.current : false)
-    if (!farEligible) setNameFocus(false)
+    const nextHover = hoverEligible ? hoveredRef.current : false
+    if (nameHoverRef.current !== nextHover) setNameHover(nextHover)
+    if (!farEligible && nameFocusRef.current) setNameFocus(false)
   }, [hoverEligible, farEligible])
   const farReveal = useFarZoomReveal(farEligible, farEligible && (nameHover || nameFocus))
   // The card carries the same folder-then-name group as the floating plate, as

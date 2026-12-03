@@ -149,23 +149,29 @@ export interface WireStyle {
 export interface SparkStyle { fill: RGBA; glows: Shadow[] }
 export interface WireStyles { byClass: Map<string, WireStyle>; spark: SparkStyle }
 
-/** Reads every probe in `root` (`[data-glprobe]`). Null = something could not
- *  be parsed; the caller must then stay on SVG. */
-export function readWireStyles(root: Element | null): WireStyles | null {
+/** Reads every probe in `root` (`[data-glprobe]`). When `known` is supplied for
+ *  an unchanged theme, already-cached probe classes are reused without extra
+ *  `getComputedStyle` reads. Null = something could not be parsed; the caller
+ *  must then stay on SVG. */
+export function readWireStyles(root: Element | null, known?: WireStyles | null): WireStyles | null {
   if (!root || typeof getComputedStyle !== 'function') return null
-  const byClass = new Map<string, WireStyle>()
-  let spark: SparkStyle | null = null
+  const byClass = new Map<string, WireStyle>(known?.byClass)
+  let spark: SparkStyle | null = known?.spark ?? null
   for (const el of root.querySelectorAll('[data-glprobe]')) {
-    const cs = getComputedStyle(el)
     const which = el.getAttribute('data-glprobe')!
-    const shadows = parseDropShadows(cs.filter)
-    if (!shadows) return null
     if (which === '@spark') {
+      if (spark) continue
+      const cs = getComputedStyle(el)
+      const shadows = parseDropShadows(cs.filter)
       const fill = parseCssColor(cs.fill)
-      if (!fill) return null
+      if (!shadows || !fill) return null
       spark = { fill, glows: shadows }
       continue
     }
+    if (byClass.has(which)) continue
+    const cs = getComputedStyle(el)
+    const shadows = parseDropShadows(cs.filter)
+    if (!shadows) return null
     const color = parseCssColor(cs.stroke)
     const width = parseFloat(cs.strokeWidth)
     const opacity = parseFloat(cs.opacity)
