@@ -17,6 +17,8 @@
 //   §13 a spent watchdog wire stays in SVG, where its CSS fade runs
 //   §14 the SVG fallback draws audience lines in AND out in the old direction
 //   §15 the GL canvas is never a hit target (styles.css)
+//   §16 shrinking/restoring the active probe set under an unchanged theme
+//       reuses cached wire styles without re-reading getComputedStyle
 //
 // ⚠ WHAT jsdom CANNOT DO: run a shader. §6–§9 drive OrgCanvas against a FAKE
 // layer through `__setGlWiresFactory`; the real WebGL2 path (compile, draw,
@@ -453,4 +455,56 @@ test('§15 the GL canvas is never a hit target (styles.css)', () => {
   const m = /(?:^|\})\s*\.glwires\s*\{([^}]*)\}/m.exec(css)
   assert.ok(m, 'no ".glwires" rule found in styles.css')
   assert.match(m![1]!, /pointer-events:\s*none/, 'every press belongs to the card or the pan beneath')
+})
+
+// ------------------------------------------------------------------ §16
+test('§16 shrinking or restoring probe classes under an unchanged theme reuses cached wire styles', async (t) => {
+  reset(); t.after(reset)
+  const G = globalThis as unknown as { MutationObserver?: unknown; window: { MutationObserver: unknown } }
+  const hadMO = 'MutationObserver' in G, prevMO = G.MutationObserver
+  G.MutationObserver = G.window.MutationObserver
+  t.after(() => { if (hadMO) G.MutationObserver = prevMO; else delete G.MutationObserver })
+
+  const log = fakeLayer()
+  let stroke = 'rgb(58, 64, 74)'
+  let probeReads = 0
+  const g = globalThis as unknown as { getComputedStyle: (el: Element) => CSSStyleDeclaration; window: { getComputedStyle: unknown } }
+  const real = g.getComputedStyle
+  const fake = (el: Element) => {
+    if (!el.hasAttribute?.('data-glprobe')) return real(el)
+    probeReads++
+    const spark = el.getAttribute('data-glprobe') === '@spark'
+    return { stroke, fill: spark ? 'rgb(255, 217, 168)' : 'none', strokeWidth: '1.6px', opacity: '0.8',
+      strokeDasharray: 'none', filter: 'none' } as unknown as CSSStyleDeclaration
+  }
+  g.getComputedStyle = fake; g.window.getComputedStyle = fake
+  t.after(() => { g.getComputedStyle = real; g.window.getComputedStyle = real; document.documentElement.removeAttribute('style') })
+
+  const withDog = tree({ watchdogs: [dog('d2', 'a1', false)] } as Partial<TreePayload>)
+  const withoutDog = tree({ watchdogs: [] } as Partial<TreePayload>)
+  const v = await canvas(t, undefined, withDog)
+  const initialReads = probeReads
+  const initialStyles = log.styles
+  assert.ok(initialReads > 0, 'positive control: initial mount probed wire styles')
+  assert.ok(initialStyles?.byClass.has('edge tether wd'), 'positive control: watchdog tether style cached')
+
+  // Shrinking glProbeClasses (same as norm -> mini hiding watchdog tethers): 0 new getComputedStyle reads!
+  await v.render(canvasEl(withoutDog))
+  await inAct(async () => { await flush(5) })
+  assert.equal(probeReads, initialReads,
+    `shrinking glProbeClasses under the same theme must not re-read getComputedStyle (got +${probeReads - initialReads} reads)`)
+  assert.equal(log.styles, initialStyles, 'cached WireStyles object identity is preserved')
+
+  // Restoring the previously-seen class under the same theme: still 0 new getComputedStyle reads!
+  await v.render(canvasEl(withDog))
+  await inAct(async () => { await flush(5) })
+  assert.equal(probeReads, initialReads,
+    `restoring a previously-cached probe class under the same theme must not re-read getComputedStyle (got +${probeReads - initialReads} reads)`)
+
+  // Positive control: a real theme change STILL re-reads styles and updates the colour.
+  stroke = 'rgb(200, 10, 10)'
+  await inAct(async () => { document.documentElement.setAttribute('style', '--line: #c80a0a'); await flush(5) })
+  assert.ok(probeReads > initialReads, 'positive control: theme mutation still triggers style re-read')
+  assert.deepEqual(log.styles!.byClass.get('edge')!.color.slice(0, 3).map(x => Math.round(x * 255)), [200, 10, 10],
+    'theme mutation delivers the updated colour to GL')
 })

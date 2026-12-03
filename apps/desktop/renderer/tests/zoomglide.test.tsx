@@ -11,6 +11,10 @@
 //      continuous with zero jump-back and clears the .gliding class
 // ZG5  zooming out from a desk pre-mounts destination cards before the glide
 //      finishes so surrounding cards do not pop in at k = 1
+// ZG8  zooming out from a desk unmounts .desk-over at glide start (frame 0)
+//      while showing the underlying card face / mini icon and pre-mounted cards
+// ZG9  wheel zoom-out burst from an open desk updates DOM directly without
+//      per-notch commits and unmounts .desk-over immediately on crossing Z_DESK
 //
 // Run:  node apps/desktop/renderer/tests/run.mjs zoomglide
 
@@ -408,4 +412,135 @@ test('ZG7 zooming in from overview promotes .space.gliding-in with zero mid-glid
   assert.ok(cam(s.el).z >= 1.5, `positive control: settled at desk zoom (z=${cam(s.el).z})`)
   assert.equal(space.classList.contains('gliding'), false, 'card zoom-in clears .gliding at settle')
   assert.equal(space.classList.contains('gliding-in'), false, 'card zoom-in clears .gliding-in at settle')
+})
+
+test('ZG8 zooming out from a desk unmounts .desk-over at glide start without blanking the card', async (t) => {
+  const ids = Array.from({ length: 16 }, (_, i) => `a${i + 1}`)
+  const s = await setup(t, ids)
+
+  // Focus a1 so its desk opens (z >= Z_DESK = 2.1) and distant a16 is culled.
+  const a1 = s.el.querySelector('.sq[data-copy-agent-name="a1"]') as HTMLElement
+  assert.ok(a1, 'a1 card rendered')
+  await inAct(() => {
+    a1.dispatchEvent(pointer('pointerdown', 100, 100))
+    a1.dispatchEvent(pointer('pointerup', 100, 100))
+  })
+  await advance(600, 16)
+  const atDesk = cam(s.el)
+  assert.ok(atDesk.z >= 2.1, `positive control: zoomed into a1 desk (z=${atDesk.z})`)
+  assert.ok(s.el.querySelector('.desk-over'), 'positive control: desk-over is mounted while focused')
+  assert.equal(s.el.querySelector('.sq[data-copy-agent-name="a16"]'), null,
+    'positive control: distant card a16 is culled at desk zoom')
+
+  // Case A: Fit to mini overview — desk must unmount on frame 0 while a1 shows mini icon and a16 is already mounted.
+  const fit = s.el.querySelector('.zoomhud > button:nth-of-type(2)') as HTMLButtonElement
+  assert.ok(fit, 'fit button rendered')
+  s.resetCommits()
+  await inAct(() => { fit.click() })
+  await advance(16, 16)
+  const mid = cam(s.el)
+  assert.ok(mid.z < atDesk.z, `positive control: zoom-out glide started (${atDesk.z} -> ${mid.z})`)
+  assert.equal(s.el.querySelector('.desk-over'), null,
+    'zoom-out glide must unmount .desk-over at glide start instead of rasterizing the closing desk until k=1')
+  const a1Card = s.el.querySelector('.sq[data-first-use-agent="a1"]') as HTMLElement | null
+  assert.ok(a1Card, 'a1 card remains mounted during zoom-out (no blank frame)')
+  assert.equal(a1Card!.classList.contains('desk'), false, 'a1 card clears .desk at glide start')
+  assert.ok(a1Card!.querySelector('.sq-far-tier'),
+    'a1 immediately shows its far-zoom card face at glide start (no blank card)')
+  const a16Mid = s.el.querySelector('.sq[data-copy-agent-name="a16"]') as HTMLElement | null
+  assert.ok(a16Mid && a16Mid.classList.contains('mini'),
+    'destination card a16 is already mounted in mini LOD at frame 1 of zoom-out')
+
+  // Interrupting mid-zoom-out (once z < Z_DESK) by focusing a2 must NOT flash a1's desk back open.
+  await advance(180, 16)
+  assert.ok(cam(s.el).z < 2.1, `positive control: mid-glide z dropped below Z_DESK (z=${cam(s.el).z})`)
+  const a2Mid = s.el.querySelector('.sq[data-copy-agent-name="a2"]') as HTMLElement | null
+  assert.ok(a2Mid, 'a2 card present mid-glide')
+  await inAct(() => {
+    a2Mid!.dispatchEvent(pointer('pointerdown', 100, 100))
+    a2Mid!.dispatchEvent(pointer('pointerup', 100, 100))
+  })
+  await advance(32, 16)
+  assert.equal(s.el.querySelector('.desk-over'), null,
+    'interrupting zoom-out below Z_DESK to focus a2 must not flash a1 desk back open mid-glide')
+  await advance(600, 16)
+  assert.ok(cam(s.el).z >= 2.1, 'settled on a2 desk')
+  assert.ok(s.el.querySelector('.sq[data-first-use-agent="a2"] .desk-over'),
+    'a2 desk opens cleanly at settle')
+
+  // Case B: Zoom-out glide crossing Z_DESK into norm LOD (z between Z_MINI and Z_DESK) —
+  // desk unmounts at glide start and card immediately renders normal CardFace (.sq-head).
+  const zout = s.el.querySelector('button[title="zoom out"]') as HTMLButtonElement
+  assert.ok(zout, 'zoom out button rendered')
+  // Step down via HUD zoom-out until just above Z_DESK, then one more click crosses below Z_DESK into norm.
+  for (let i = 0; i < 12 && cam(s.el).z >= 2.73; i++) {
+    await inAct(() => { zout.click() })
+    await advance(300, 16)
+  }
+  assert.ok(cam(s.el).z >= 2.1 && cam(s.el).z < 2.73,
+    `positive control: positioned just above Z_DESK (z=${cam(s.el).z})`)
+  assert.ok(s.el.querySelector('.desk-over'), 'positive control: desk still open just above Z_DESK')
+  await inAct(() => { zout.click() })
+  await advance(16, 16)
+  assert.equal(s.el.querySelector('.desk-over'), null,
+    'crossing Z_DESK into norm LOD via zoom-out button must unmount .desk-over at glide start')
+  const a2Norm = s.el.querySelector('.sq[data-first-use-agent="a2"]') as HTMLElement | null
+  assert.ok(a2Norm && a2Norm.querySelector('.sq-head'),
+    'a2 immediately shows its normal CardFace (.sq-head) when zooming out to norm LOD (no blank frame)')
+  await advance(300, 16)
+  assert.ok(cam(s.el).z >= 0.55 && cam(s.el).z < 2.1, `settled in norm LOD (z=${cam(s.el).z})`)
+})
+
+test('ZG9 wheel zoom-out burst from open desk updates DOM directly without per-notch commits and closes desk at Z_DESK', async (t) => {
+  const ids = Array.from({ length: 16 }, (_, i) => `a${i + 1}`)
+  const s = await setup(t, ids)
+
+  const a1 = s.el.querySelector('.sq[data-copy-agent-name="a1"]') as HTMLElement
+  assert.ok(a1, 'a1 card rendered')
+  await inAct(() => {
+    a1.dispatchEvent(pointer('pointerdown', 100, 100))
+    a1.dispatchEvent(pointer('pointerup', 100, 100))
+  })
+  await advance(600, 16)
+  const start = cam(s.el)
+  assert.ok(start.z >= 3.0, `positive control: started well inside desk zoom (z=${start.z})`)
+  assert.ok(s.el.querySelector('.desk-over'), 'positive control: desk open before wheel burst')
+
+  // Wheel notches while still >= Z_DESK: transform must advance smoothly with 0 React commits.
+  s.resetCommits()
+  let prevZ = start.z
+  for (let i = 0; i < 4; i++) {
+    await inAct(() => { s.viewport.dispatchEvent(wheel(500, 400, 60)) })
+    await advance(16, 16)
+    const cur = cam(s.el)
+    assert.ok(cur.z < prevZ && cur.z >= 2.1,
+      `positive control: notch ${i + 1} zoomed smoothly inside desk band (${prevZ} -> ${cur.z})`)
+    prevZ = cur.z
+  }
+  assert.equal(s.commits(), 0,
+    `in-desk wheel notches must update .space transform directly without per-notch commits (got ${s.commits()})`)
+
+  // Continue wheeling out past Z_DESK and past Z_MINI without pausing for settle:
+  let crossedDeskChecked = false
+  let notches = 4
+  while (cam(s.el).z > 0.35 && notches < 35) {
+    await inAct(() => { s.viewport.dispatchEvent(wheel(500, 400, 120)) })
+    await advance(16, 16)
+    notches++
+    if (!crossedDeskChecked && cam(s.el).z < 2.1) {
+      crossedDeskChecked = true
+      assert.equal(s.el.querySelector('.desk-over'), null,
+        'crossing Z_DESK during a wheel zoom-out burst must immediately unmount .desk-over')
+    }
+  }
+  assert.equal(crossedDeskChecked, true, 'positive control: wheel burst crossed Z_DESK')
+  assert.ok(cam(s.el).z < 0.55, `positive control: wheel burst reached mini overview (z=${cam(s.el).z})`)
+  assert.ok(s.commits() <= 4,
+    `entire ${notches}-notch wheel zoom-out burst must commit <= 4 times, not per notch (got ${s.commits()})`)
+
+  // After wheel settle timeout, final camera commits and surrounding cards in viewport are mounted in mini LOD.
+  await advance(200, 16)
+  const a6 = s.el.querySelector('.sq[data-copy-agent-name="a6"]') as HTMLElement | null
+  assert.ok(a6 && a6.classList.contains('mini'),
+    'after wheel zoom-out settles, destination overview cards are mounted in mini LOD')
 })
