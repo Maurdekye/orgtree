@@ -11251,3 +11251,12 @@ button.remote-files-name:hover, button.remote-files-name:focus-visible { color: 
 .dataloc-actions {
   display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px;
 }
+
+/* Pause CSS animations in natively hidden/minimized main windows (e.g. keepForPanels
+   with backgroundThrottling=false) so off-screen windows stop driving compositor swaps
+   while JS timers in hidden custom panels and popped-out windows remain awake. */
+html.win-hidden *,
+html.win-hidden *::before,
+html.win-hidden *::after {
+  animation-play-state: paused !important;
+}

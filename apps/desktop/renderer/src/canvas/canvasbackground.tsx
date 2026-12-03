@@ -40,6 +40,7 @@ import { ASCII_CONFIG, createTouch, pickLook, smooth01, visitFromSeed, zoomGridF
 import type { AsciiTouchFrame, AsciiVisit, GlyphPoolKey } from './asciifield'
 import { createAsciiRenderer } from './asciigl'
 import type { AsciiLayout, AsciiRenderer } from './asciigl'
+import { mainWindowShown, onMainWindowShown } from '../mainwindow'
 
 /* The ORIGINAL dot grid's pan rate relative to the foreground's (user
  * feature 2026-09-03, moved here from OrgCanvas with the layer): kept close
@@ -517,7 +518,7 @@ export function AsciiLayer({ view, viewRef, hidden, intensity, pin, onReady, app
     const resumeFade = (): number => smooth01((animTime - resumeStart) / cfg.power.resumeS)
     const revealNow = (): number => (still ? 1 : smooth01((animTime - revealStart) / cfg.wind.revealS) * settleFade())
     const visibleNow = (): boolean =>
-      !doc.hidden && !live.current.hidden && host.clientWidth > 0 && host.isConnected
+      !doc.hidden && mainWindowShown() && !live.current.hidden && host.clientWidth > 0 && host.isConnected
     const intervalMs = (): number =>
       busyWhy ? cfg.power.backoffFrameMs
         : touch.rippling(touchNow()) ? cfg.power.rippleFrameMs : cfg.power.frameMs
@@ -752,6 +753,7 @@ export function AsciiLayer({ view, viewRef, hidden, intensity, pin, onReady, app
       else win.setTimeout(resolve, Math.min(ms, 50))
     })
 
+    let offMainShown: (() => void) | null = null
     void (async () => {
       const family = win.getComputedStyle(host).fontFamily || 'monospace'
       try { await doc.fonts?.load(`400 16px ${family}`, '.') } catch { /* fall through */ }
@@ -771,6 +773,7 @@ export function AsciiLayer({ view, viewRef, hidden, intensity, pin, onReady, app
       win.matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', scheduleColours)
       doc.addEventListener('visibilitychange', onVisibleReturn)
       win.addEventListener('focus', onVisibleReturn)
+      offMainShown = onMainWindowShown((shown) => { if (shown) onVisibleReturn(); else stopLoop() })
       if (parent) {
         parent.addEventListener('pointermove', onPointerMove, { passive: true })
         parent.addEventListener('pointerdown', onPointerDown, { passive: true })
@@ -840,6 +843,7 @@ export function AsciiLayer({ view, viewRef, hidden, intensity, pin, onReady, app
       stopRootWatch?.()
       doc.removeEventListener('visibilitychange', onVisibleReturn)
       win.removeEventListener('focus', onVisibleReturn)
+      offMainShown?.()
       if (parent) {
         parent.removeEventListener('pointermove', onPointerMove)
         parent.removeEventListener('pointerdown', onPointerDown)

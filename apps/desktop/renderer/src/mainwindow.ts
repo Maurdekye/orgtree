@@ -15,23 +15,66 @@
 import { desktop } from './desktop'
 
 let shown = true
+let watchCount = 0
+let watchGen = 0
+let bridgeOff: (() => void) | null = null
+const listeners = new Set<(shown: boolean) => void>()
+
+const syncHiddenClass = (): void => {
+  try { document?.documentElement?.classList?.toggle('win-hidden', !shown) } catch { /* non-DOM */ }
+}
+
+const setShown = (next: boolean): void => {
+  const changed = next !== shown
+  shown = next
+  syncHiddenClass()
+  if (changed) {
+    for (const fn of [...listeners]) {
+      try { fn(shown) } catch { /* never let one listener break visibility fanout */ }
+    }
+  }
+}
 
 const apply = (state: unknown): void => {
   const s = state as { visible?: unknown; minimized?: unknown } | null | undefined
   // minimized counts as not on screen: its canvas is as unreachable as a hidden window's
-  if (s && typeof s.visible === 'boolean') shown = s.visible && s.minimized !== true
+  if (s && typeof s.visible === 'boolean') setShown(s.visible && s.minimized !== true)
 }
 
 /** false only when the native side has said the main window is hidden or minimized */
 export const mainWindowShown = (): boolean => shown
 
-/** Follow the native side's reports for as long as the caller is mounted. Returns the unsubscribe, which also puts
- *  the answer back to "shown" (nothing is listening any more, so nothing would ever correct a stale "hidden"). */
+/** Subscribe to native main-window visibility changes (called only on transitions). */
+export function onMainWindowShown(fn: (shown: boolean) => void): () => void {
+  listeners.add(fn)
+  return () => { listeners.delete(fn) }
+}
+
+/** Follow the native side's reports for as long as any caller is mounted (ref-counted).
+ *  When the last caller unsubscribes, disconnects the bridge listener and puts the answer
+ *  back to "shown" (nothing is listening any more, so nothing would correct a stale "hidden"). */
 export function watchMainWindow(): () => void {
   const bridge = desktop()
   if (!bridge?.onEvent) return () => {}
-  let alive = true
-  void bridge.getWindowControlsState?.().then((state) => { if (alive) apply(state) }).catch(() => {})
-  const off = bridge.onEvent((event) => { if (alive && event.type === 'window-state') apply(event.data) })
-  return () => { alive = false; off(); shown = true }
+  let released = false
+  if (watchCount++ === 0) {
+    const gen = ++watchGen
+    void bridge.getWindowControlsState?.().then((state) => {
+      if (watchCount > 0 && watchGen === gen) apply(state)
+    }).catch(() => {})
+    bridgeOff = bridge.onEvent((event) => {
+      if (event.type === 'window-state') apply(event.data)
+    })
+  }
+  return () => {
+    if (released) return
+    released = true
+    if (--watchCount <= 0) {
+      watchCount = 0
+      watchGen++
+      bridgeOff?.()
+      bridgeOff = null
+      setShown(true)
+    }
+  }
 }

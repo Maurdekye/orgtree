@@ -1,4 +1,5 @@
 // Freeze log — a passive in-page recorder of the moments the UI stopped
+import { mainWindowShown, onMainWindowShown } from './mainwindow'
 // painting, kept so that a freeze the user felt can be lined up with the
 // host-side memory sampler and Chrome's own GPU-process crash dumps
 // (docket: diagnose-ui-lag-freezes-and-browser-crashes, user approval
@@ -278,7 +279,8 @@ export function installFreezeLog(opts: FreezeLogOptions = {}): () => void {
   let sinceEvent: string | null = null   // the event the current interval started at
   let stopped = false
   let handle = 0
-  let lastHiddenAt: number | null = doc.visibilityState === 'hidden' ? last : null
+  const isHidden = (): boolean => doc.visibilityState === 'hidden' || !mainWindowShown()
+  let lastHiddenAt: number | null = isHidden() ? last : null
   let lastVisibleAt = -Infinity
   let probeStart = -1
   let probeEnd = -1
@@ -293,7 +295,7 @@ export function installFreezeLog(opts: FreezeLogOptions = {}): () => void {
           const dur = e.duration
           if (!(dur >= threshold)) continue
           if (probeStart >= 0 && e.startTime <= probeEnd && e.startTime + dur >= probeStart) continue
-          if (doc.visibilityState === 'hidden') {
+          if (isHidden()) {
             if (lastHiddenAt !== null && e.startTime < lastHiddenAt) {
               record('gap', `${Math.round(dur)}ms before the tab was hidden`, dur)
             }
@@ -314,7 +316,7 @@ export function installFreezeLog(opts: FreezeLogOptions = {}): () => void {
     handle = 0
     if (stopped) return
     const t = now()
-    if (doc.visibilityState !== 'hidden') {   // 'visible' — or jsdom's 'prerender' under test
+    if (!isHidden()) {   // 'visible' — or jsdom's 'prerender' under test
       const gap = t - last
       if (gap >= threshold) {
         if (useLoaf) { probeStart = last; probeEnd = t }
@@ -335,7 +337,7 @@ export function installFreezeLog(opts: FreezeLogOptions = {}): () => void {
   const armReturnProbe = (name: string): void => {
     mark(name)
     if (handle) { caf(handle); handle = 0 }
-    if (!stopped && doc.visibilityState !== 'hidden') handle = raf(frame)
+    if (!stopped && !isHidden()) handle = raf(frame)
   }
   const onVisibility = (): void => {
     // going HIDDEN: the interval since the last frame was a VISIBLE interval,
@@ -343,7 +345,7 @@ export function installFreezeLog(opts: FreezeLogOptions = {}): () => void {
     // mid-block, which no frame will ever measure because the tab is hidden by
     // the time the next one could run. Measure it here, on the hide side only
     // (on the show side the interval is the hidden time itself).
-    if (doc.visibilityState === 'hidden') {
+    if (isHidden()) {
       if (useLoaf) {
         lastHiddenAt = now()
         if (handle) { caf(handle); handle = 0 }
@@ -355,10 +357,21 @@ export function installFreezeLog(opts: FreezeLogOptions = {}): () => void {
       lastVisibleAt = now()
     }
     record('visibility', doc.visibilityState)
-    if (useLoaf && doc.visibilityState !== 'hidden') armReturnProbe(`visibility ${doc.visibilityState}`)
+    if (useLoaf && !isHidden()) armReturnProbe(`visibility ${doc.visibilityState}`)
     else mark(`visibility ${doc.visibilityState}`)
   }
   doc.addEventListener('visibilitychange', onVisibility)
+  const offMainShown = onMainWindowShown((shown) => {
+    if (!shown) {
+      lastHiddenAt = now()
+      if (handle) { caf(handle); handle = 0 }
+      mark('visibility hidden')
+    } else if (!isHidden()) {
+      lastVisibleAt = now()
+      if (useLoaf) armReturnProbe('visibility visible')
+      else mark('visibility visible')
+    }
+  })
   const lifecycle = ['pagehide', 'pageshow', 'freeze', 'resume'] as const
   const onLifecycle = (e: Event): void => {
     const persisted = (e as { persisted?: boolean }).persisted
@@ -398,6 +411,7 @@ export function installFreezeLog(opts: FreezeLogOptions = {}): () => void {
     stopped = true
     if (handle) { caf(handle); handle = 0 }
     doc.removeEventListener('visibilitychange', onVisibility)
+    offMainShown()
     for (const ev of lifecycle) win.removeEventListener(ev, onLifecycle)
     loafObserver?.disconnect()
     observer?.disconnect()

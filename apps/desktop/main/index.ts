@@ -65,7 +65,7 @@ import { HarnessCache, harnessSetupMenu, type HarnessSetup } from './harnesses'
 import { NativeNotifications, anyOrgtreeWindowFocused } from './notifications'
 import { revealInOrgWindow, revealOnly } from './window-reveal'
 import { WINDOW_EVENTS_LOG, WindowEventLog, watchWindowEvents } from './window-events'
-import { STALL_LOG, StallLog } from './stall-log'
+import { STALL_LOG, StallLog, shouldRecordRendererLoaf } from './stall-log'
 import { StallTracer, TRACE_DIR, processTrace } from './stall-trace'
 import { startShaderWarmup } from './shader-warmup-window'
 import { recordStartupFailure, reportStartupFailure } from './startup-failure'
@@ -619,7 +619,7 @@ else {
     ipcMain.on('diag:stall', (event, record) => {
       const id = stallWindowOf?.(event) ?? ''
       if (id && (record as { src?: unknown } | null)?.src === 'attract') stallLog.write('attract', record, { id, org: windows.get(id)?.kind === 'org' })   // the attract trace: no stack worker, no GPU
-      else if (id) {
+      else if (id && shouldRecordRendererLoaf(BrowserWindow.fromWebContents(event.sender) ?? records.get(id)?.window)) {
         stackWorker.wake(); stallLog.write('renderer-loaf', withGpu(record), { id, org: windows.get(id)?.kind === 'org' })
         void stallTracer?.onStall('renderer-loaf', record, id)
       }

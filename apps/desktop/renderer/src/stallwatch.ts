@@ -8,6 +8,7 @@
    Everything is passive: observers and counters, no timer of its own, nothing written while nothing stalls. */
 import { RateCap, STALL_MIN_MS } from '../../../../packages/contracts/stall'
 import { readStreamerStats } from './streamerstats'
+import { mainWindowShown } from './mainwindow'
 import type { StallContext, StallCountGetters } from '../../../../packages/contracts/stall'
 
 type Any = Record<string, any>
@@ -155,6 +156,7 @@ export interface StallEnv {
   streamer: () => StreamerStatsLike | null
   heapMb?: () => number | null
   highlightRanges?: () => number
+  isHidden?: () => boolean
 }
 const FIELDS = ['invoker', 'invokerType', 'sourceFunctionName', 'sourceURL', 'sourceCharPosition', 'duration', 'forcedStyleAndLayoutDuration'] as const
 
@@ -193,7 +195,10 @@ export class StallWatch {
     // second, from a window nobody was looking at (perf check 4.8.0, 2026-12-01 12:20Z). They are
     // counted, never sent. A long frame that WAITED in a VISIBLE window is still a stall (the 4.6.1
     // GPU hang looked exactly like that) and is still recorded.
-    if (this.env.doc?.visibilityState === 'hidden') { this.hidden++; return }
+    const hiddenNow = this.env.isHidden
+      ? this.env.isHidden()
+      : (this.env.doc?.visibilityState === 'hidden' || !mainWindowShown())
+    if (hiddenNow) { this.hidden++; return }
     const t0 = this.env.now()
     const start = Number(entry.startTime), end = start + Number(entry.duration)
     const all: Any[] = Array.isArray(entry.scripts) ? [...entry.scripts] : []
@@ -274,6 +279,7 @@ export function installStallWatch(win: Any = window as Any): StallWatch | null {
     commits: installReactHook(win), streamer: readStreamerStats,
     heapMb: () => { const m = win.performance?.memory?.usedJSHeapSize; return typeof m === 'number' ? Math.round(m / 1048576) : null },
     highlightRanges: () => { let n = 0; try { win.CSS?.highlights?.forEach((h: { size: number }) => { n += h.size }) } catch { /* none */ } return n },
+    isHidden: () => doc?.visibilityState === 'hidden' || !mainWindowShown(),
   })
   try {
     new win.PerformanceObserver((list: Any) => { for (const e of list.getEntries()) watch.onLoaf(e) }).observe({ type: 'long-animation-frame', buffered: false })

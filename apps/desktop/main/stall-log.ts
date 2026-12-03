@@ -205,6 +205,16 @@ function shrink(line: Record<string, unknown>, max: number): Record<string, unkn
   return line
 }
 
+/** Defense-in-depth gate for `diag:stall` renderer-loaf IPC (4.8.1 Issue #8):
+ *  a natively hidden/minimized window with backgroundThrottling=false keeps JS timers awake
+ *  for popped-out panels, so Chromium reports visibilityState='visible' while throttling its
+ *  compositor; drop renderer-loaf records from windows that are not visible on screen. */
+export function shouldRecordRendererLoaf(
+  win: { isDestroyed(): boolean; isVisible(): boolean; isMinimized(): boolean } | null | undefined,
+): boolean {
+  return Boolean(win && !win.isDestroyed() && win.isVisible() && !win.isMinimized())
+}
+
 export interface StallLogOptions {
   file: () => string | undefined
   clock?: () => Date

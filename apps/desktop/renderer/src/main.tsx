@@ -25,6 +25,7 @@ import { startEpicSync } from './epic/sync'
 import { startHeldEvents } from './events/heldbus'
 import { startStreamerMode } from './streamer'
 import { installSelectKeys } from './selectkeys'
+import { watchMainWindow } from './mainwindow'
 
 // ⚠ THE WINDOW'S FIRST CAPTURE LISTENER, so before React and before every effect that listens on the window: an open
 // dropdown list must be the first to see its own keys, wheel and presses (selectkeys.ts).
@@ -40,6 +41,7 @@ installSelectKeys(window)
 // have not run yet. This keeps them instead. See events/heldbus.ts.
 startHeldEvents()
 startStreamerMode()
+watchMainWindow()
 
 startThemeSync()
 startContrastSync()
