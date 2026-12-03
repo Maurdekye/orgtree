@@ -91,3 +91,16 @@ test('power controls still work while a running panel keeps saving its state',as
  await inAct(async()=>{power.click();await tick()});assert.equal(f.panel.running,false,'row Power off refused on a stale revision')
  assert.ok(f.calls.filter(c=>c.action==='panel_start'||c.action==='panel_stop').every(c=>!('expected_rev' in c)),'power changes send no revision')
 })
+
+test('AppsWorkspace syncs native panel runtime count after initial load: 0 clears stale main count, 1 never flashes 0',async t=>{
+ const counts:number[]=[],w=window as unknown as {orgtreeDesktop?:unknown},prev=w.orgtreeDesktop
+ w.orgtreeDesktop={setPanelRuntime:async(n:number)=>{counts.push(n)}}
+ t.after(()=>{w.orgtreeDesktop=prev})
+
+ await workspace(t,'reload-zero-panels',false,false)
+ assert.deepEqual(counts,[0],'an org reloaded with zero running panels must report 0 so a hidden keptForPanels window can finish closing')
+
+ counts.length=0
+ await workspace(t,'reload-one-hidden-panel',false,true)
+ assert.ok(counts.length>=1&&counts.every(n=>n===1),`expected only count 1 while a hidden panel runs, got ${JSON.stringify(counts)}`)
+})

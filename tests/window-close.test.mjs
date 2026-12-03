@@ -245,3 +245,24 @@ test('KEPT FOR PANELS controls: no panels tears down; a quit tears down; exit-on
   assert.equal(performClose(inputs({ exitOnClose: true, hostsRunningPanels: true }), last), 'quit',
     'the exit-on-close preference is not overridden')
 })
+
+test('FINISHING BACKGROUND CLOSE: a closed background window tears down even when no other main window is visible', () => {
+  const trayPref = host()
+  assert.equal(
+    performClose(inputs({ otherMainsVisible: false, exitOnClose: false, finishingBackgroundClose: true }), trayPref),
+    'proceed',
+    'finishing a deferred close must not re-hide into the tray when no other main window is visible',
+  )
+  assert.equal(trayPref.state.prevented, false)
+  assert.equal(trayPref.state.hidden, false)
+  assert.equal(trayPref.state.tearingDown, true)
+
+  const exitPref = host()
+  assert.equal(
+    performClose(inputs({ otherMainsVisible: false, exitOnClose: true, otherViews: 0, finishingBackgroundClose: true }), exitPref),
+    'proceed',
+    'finishing a deferred close must not quit the app when exitOnClose is on',
+  )
+  assert.equal(exitPref.state.quit, false)
+  assert.equal(exitPref.state.tearingDown, true)
+})
