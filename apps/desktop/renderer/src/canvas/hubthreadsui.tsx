@@ -13,9 +13,8 @@
 //   "Open a thread…" for an agent under "ask each time" (`tileThreadChoice`), then a create-and-bind dialog.
 // THREADS-TODO(orgtree-desktop): desktopsettings.tsx: the drag setting's hint should say that it also decides
 //   what dropping on a thread chip does (sentence case; keep its label and option texts, weaklinks W7 pins them).
-// THREADS-TODO(orgtree-desktop): templates.tsx: the "Include threads" checkbox (not ticked at first; api.ts
-//   `saveOrgTemplate(..., includeThreads)`) with its preview (`threadPresetPreview`, `presetLinksWords`);
-//   shell/templatepicker.tsx: list `plan.thread_presets`, each preset its own row.
+// THREADS-TODO(orgtree-desktop): shell/templatepicker.tsx: list `plan.thread_presets`, each preset its own row
+//   (the "Include threads" checkbox and its preview are in templates.tsx).
 // THREADS-TODO(orgtree-desktop): mail.tsx: MailRowView / MailReadPane should show a `ThreadLink` label from
 //   `mailRowThread` (org rows carry `_thread` already; project job rows `extra.org_inbox.hub_thread`); the row
 //   needs the org's slug for the link. The mail tab should have a "threads" row under holders and weak links.

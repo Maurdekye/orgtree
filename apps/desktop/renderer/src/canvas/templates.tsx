@@ -11,6 +11,7 @@ import type { SavedTemplate, TemplateInclude } from '../api'
 import { quickChatSnapshot } from '../quickchat'
 import { localFolder, remoteFolderText, useRemoteHere } from '../remotehere'
 import type { TreeNode, TreePayload } from '../types'
+import { presetLinksWords, threadPresetPreview } from './hubthreads'
 import { ModalOverPins } from './modalpin'
 import { SetGroup, SetRow } from './settingskit'
 import { useEsc } from './shared'
@@ -119,6 +120,9 @@ export function SaveTemplateModal({ slug, orgName, tree, close }: { slug: string
   const [name, setName] = useState(`${orgName} layout`)
   const [description, setDescription] = useState('')
   const [include, setInclude] = useState<TemplateInclude>(DEFAULT_INCLUDE)
+  // "Include threads" (hub-threads.md section 10): off unless ticked; presets carry a thread's name and its links,
+  // never the contact
+  const [includeThreads, setIncludeThreads] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [exists, setExists] = useState(false)
@@ -128,7 +132,7 @@ export function SaveTemplateModal({ slug, orgName, tree, close }: { slug: string
     setBusy(true); setError(''); setExists(false)
     const live = liveNames(tree)
     saveOrgTemplate(slug, name.trim(), include, replace, description.trim(),
-      quickChatSnapshot(slug, tree?.quick_chat, (n) => live.has(n)))
+      quickChatSnapshot(slug, tree?.quick_chat, (n) => live.has(n)), includeThreads)
       .then(setSaved)
       .catch((e: Error) => {
         setError(e.message)
@@ -136,6 +140,9 @@ export function SaveTemplateModal({ slug, orgName, tree, close }: { slug: string
       })
       .finally(() => setBusy(false))
   }
+  // what "Include threads" would save, shown before the save (the engine decides; this is the same rule)
+  const savedNames = includeThreads ? liveNames(tree) : null
+  const threadPreview = savedNames ? threadPresetPreview(tree?.org_inbox, (n) => savedNames.has(n)) : null
   return (
     <ModalOverPins><div className="overlay" onClick={close} onPointerDown={(e) => e.stopPropagation()}>
       <div className="settings content-height save-template" role="dialog" aria-modal="true"
@@ -162,6 +169,20 @@ export function SaveTemplateModal({ slug, orgName, tree, close }: { slug: string
                 <span className="save-template-label">{g.label}{g.hint && <span className="dim"> · {g.hint}</span>}</span>
               </label>
             ))}
+            <label className="row org-check">
+              <input type="checkbox" checked={includeThreads} onChange={(e) => setIncludeThreads(e.target.checked)} />
+              <span className="save-template-label">Include threads<span className="dim"> · off by default; each thread's
+                name with its binder and weak links, as presets. Never the contact: a preset binds nobody until it is
+                used with one</span></span>
+            </label>
+            {threadPreview && (
+              <div className="save-template-threads dim" role="status">
+                {threadPreview.presets.length === 0
+                  ? 'No open thread has a binder or a weak link among these agents and projects, so no preset would be saved.'
+                  : threadPreview.presets.map((p, i) => <div key={`${p.name}/${i}`}>{p.name} {presetLinksWords(p)}</div>)}
+                {threadPreview.dropped > 0 && <div>{threadPreview.dropped} more would be left out: a template holds 25 presets.</div>}
+              </div>
+            )}
           </div>
           <p className="dim">Never saved: mail, docket items, transcripts or watchdog credentials.
             Anything unticked takes the normal hire defaults when the template is used.</p>
@@ -177,7 +198,8 @@ export function SaveTemplateModal({ slug, orgName, tree, close }: { slug: string
           <p>Saved <b>{saved.file}</b> with {saved.agents} agent{saved.agents === 1 ? '' : 's'} to your templates
             folder. It is offered under Starting layout when you create an organization.</p>
           <p className="dim save-template-path">{saved.path}</p>
-          <p className="dim">{saved.watchdogs ?? 0} watchdogs · {saved.audiences ?? 0} explicit audience grants</p>
+          <p className="dim">{saved.watchdogs ?? 0} watchdogs · {saved.audiences ?? 0} explicit audience grants
+            {saved.thread_presets ? ` · ${saved.thread_presets} thread preset${saved.thread_presets === 1 ? '' : 's'}` : ''}</p>
           {!!saved.warnings?.length && <div className="ask-warn" role="alert">{saved.warnings.join('; ')}</div>}
           {saved.problems.length > 0 && (
             <div className="ask-warn" role="alert">This template cannot be used as saved: {saved.problems.join('; ')}</div>)}

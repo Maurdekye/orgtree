@@ -52,3 +52,5 @@ tr.tp-blocked td { background: rgba(255, 120, 90, .06); }
 .save-template-path { word-break: break-all; font-size: 12px; }
 /* Machine watchdogs are an opt-in within the watchdog include choice. */
 .save-template-subchoice { margin-left: 22px; }
+/* what "Include threads" would save: one line per preset, under its checkbox */
+.save-template-threads { margin: 2px 0 4px 22px; }
