@@ -60,7 +60,7 @@ Use fetched IDs with [orgtree_message](../tool-message/SKILL.md) for replies. A 
 
 ## Hub threads
 
-Outside mail that is in a hub thread says so. Its header names the thread right after the outside-party tag, as in `FROM @net:alex.3f9c2a (outside party · see EXTERNAL) · thread auth-fix · …`, in previews and in fetched mail. Mail that names no thread is the main conversation. Add `thread=<name>` to `list`, or to `conversation` with that `@net:` contact as `peer`, to see only that thread's mail. A reply to thread mail stays in its thread. Who receives a thread's mail is in [the org mailbox](../org-mailbox/SKILL.md#threads-direct-contact-with-one-agent), and threads are managed with [orgtree_thread](../tool-thread/SKILL.md).
+Outside mail that is in a hub thread says so. Its header names the thread right after the outside-party tag, as in `FROM @net:alex.3f9c2a (outside party · see EXTERNAL) · thread auth-fix · …`, in previews and in fetched mail. Mail that names no thread is the main conversation. Add `thread=<name>` to `list` to see only that thread's mail. A reply to thread mail stays in its thread. Who receives a thread's mail is in [the org mailbox](../org-mailbox/SKILL.md#threads-direct-contact-with-one-agent), and threads are managed with [orgtree_thread](../tool-thread/SKILL.md).
 
 ## Explicit reads during Do Not Disturb
 

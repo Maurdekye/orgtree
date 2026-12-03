@@ -87,7 +87,7 @@ An organization created from a template saved with **Include threads** has prese
 
 `orgtree_thread action=create peer=<contact> preset=<name>`
 
-That is an ordinary create-and-bind with the links filled in. The rules above are checked then, against the tree as it is then. A node that no longer exists is skipped with a warning. An existing thread of that name is never taken over silently. When two presets share a name, the call must say which one is meant and is refused as ambiguous otherwise. If a preset's binder was left out of the template, the user chooses a replacement binder, or the default mailbox routing, before the preset can be applied. See `orgtree-org-templates` (orgtree-app › org-settings).
+That is an ordinary create-and-bind with the links filled in. The rules above are checked then, against the tree as it is then. A node that no longer exists is skipped with a warning. An existing thread of that name is never taken over silently. When two presets share a name, the call must say which one is meant and is refused as ambiguous otherwise: write `preset=<name>#<id>`, as `list` shows it. If a preset's binder was left out of the template, the user chooses a replacement binder, or the default mailbox routing, before the preset can be applied: `agent=` or `project=` names the replacement, and `agent=@extern` means the default mailbox routing. See `orgtree-org-templates` (orgtree-app › org-settings).
 
 ## Refusals
 

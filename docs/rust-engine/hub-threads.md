@@ -242,3 +242,66 @@ filters by it. An agent's FROM line names the thread after the outside-party tag
 - An org on 4.8 or older on a 2.7 hub gets thread mail as ordinary org-mailbox mail.
 - Going back to 4.8 after 4.9 upgraded the built-in hub's database needs the database from before (hub schema 19
   is one-way).
+
+## 14. As built: choices and deviations (first full draft, 2026-12-03)
+
+Where the code differs from the sections above, the code is described here. Reviewers: these are the decisions
+made where the plan leaves room.
+
+Modules and signatures
+- `thread_gone`, `node_gone` and `nodes_gone` live in `domain/hub_thread_ops.rs` (section 3 lists them under
+  `domain/hub_threads.rs`). `net::threads` is a public module: the control path calls `create` and `set_state`.
+- `hub_threads::list` and `get` take any `GenericClient`. `orginbox::queue`, `queue_row` and `publish_copies`
+  gained a last parameter for the thread; `deliver_inbound_replies` keeps its signature as a wrapper around
+  `deliver_inbound_in(.., thread)`.
+- A new engine-event scope `Scope::Thread` carries the visibility check, so matching and delivery share it.
+
+Mail path
+- `via_thread_weak` is recorded whenever the sender holds a live weak link on the thread, even when the right it
+  used was a holder's or a top-level agent's.
+- A snapshot of the catalog read from the beginning emits no `thread.created`.
+- A project job's right to answer in its thread is tied to the exact link id: jobs from before an unbind lose it.
+- A holder who is itself the binder still sees its own thread's held mail in a pull.
+- The drain keeps one outgoing queue per conversation (contact plus thread).
+- A waiting row of an unbound thread that is bound later, while the mailbox has no holder, is NOT handed to the
+  new binder (gap).
+
+Control path
+- `list` for an agent without standing shows only threads linked to it or to a node below it (and, with an
+  org-mailbox weak link, open unbound threads). A binder outside its branch shows as
+  `{name: null, kind, pending, elsewhere: true}` and foreign weak links as a count, so listing cannot reveal who
+  holds a thread.
+- The feed's `thread_requests` lists EVERY pending request with `decider` ("user" or the deciding agent's name);
+  the tool's `list` gives `requests` (those the caller decides) and `your_requests`.
+- `create` on an existing name is a refusal that names `grant`. `grant` of primary to a node holding a weak link,
+  and of weak to the binder, is refused: nothing converts silently.
+- "Close or reopen" is read narrowly: the user, a top-level agent, a primary holder, the bound agent, and whoever
+  may bind the binder.
+- A request's answer never names the decider; a denial names nobody and carries no card. A top-level agent or a
+  primary holder that asks is told to make the grant itself. A request the user decides also puts a mail with the
+  "Audience requested" card into the user's inbox.
+- `revoke` works while the org mailbox is closed off (it only removes); everything else is refused then.
+- When a node is retired, dissolved or deleted its links end (`nodes_gone`); open requests of a gone grantee or
+  requester are settled as denied by `@system`; requests whose decider is gone fall to the user.
+- A preset is applied with `preset=<name>` or `preset=<name>#<id>` when two share a name; `agent=@extern` means no
+  binder (the default mailbox routing); the preset stays after use.
+- `orgtree_message thread=` is refused per recipient unless it has exactly one `@net:` recipient; nothing is sent.
+- `orgtree_inbox thread=` filters `list` only.
+- Event payloads take keys from an allow-list (by, binder, kind, replaced, agent, requester, role, route, side,
+  state), scalars only. A weak thread link sees the thread's state events and events about itself;
+  `thread.removed` reaches former link holders for an hour.
+- Audit operations: thread_create, thread_bind, thread_unbind, thread_weak_add, thread_weak_remove, thread_close,
+  thread_reopen, thread_request, thread_deny.
+- Standing instructions grow by 67 bytes on every profile (the `@thread:` form), 383 with messaging, 721 with
+  the org-mailbox text; an agent holding only a thread link gets a further 410 (binder) or 520 (weak link). The
+  tool-card cap rose by the new card's 521 bytes.
+
+Known gaps (marked `THREADS-TODO` in the code)
+- `settle_pending` drops pending links older than 5 minutes instead of promoting them, and nothing periodic calls
+  it yet.
+- A batch send given `thread` ignores it instead of refusing.
+- The watchdog filter rule for thread events is applied when a template is saved, not when an organization is
+  created from a template file made elsewhere.
+- Inbox `fetch` and `conversation` are not thread-aware; the chart header does not show thread links.
+- Hub rows in the feed carry no `features`, so the desktop cannot say in advance that a hub has no threads.
+- The database fixture tests of both paths are not written; only pure unit tests exist.
