@@ -17,6 +17,7 @@ The root guide contains only before-work constraints. These topic references ret
 | [Export, import and duplicate](org-tree-and-tools.md#export-import-and-duplicate-2026-11-23-470) | What an import may and may not do, the transcript rows it writes, and the marks it must not use (2026-11-23, 4.7.0). |
 | [Projects and concurrency](projects-and-concurrency.md) | Project folders, policy, slots, listeners, watchdogs, queues and coordination. |
 | [Mail and hub](mail-and-hub.md) | Delivery, mentions, inboxes, outside authority, files, Hubchat and hub transport. |
+| [Hub threads](mail-and-hub.md#hub-threads-490) | Threads with one hub contact: the binder and weak links, where the rules live, the routing order and what never leaves the org (2026-12-03, 4.9.0). |
 | [Docket and presentations](docket-and-presentations.md) | Work records, questions, documents, attachments, viewers and attention. |
 | [Desktop and renderer](desktop-and-renderer.md) | Canvas, desks, links, menus, windows, geometry, rendering and visual behavior. |
 | [Startup and release](startup-and-release.md) | Boot, shutdown, placement, installers, native integration, updates and release evidence. |

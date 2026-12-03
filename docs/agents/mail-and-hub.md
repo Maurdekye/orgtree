@@ -1,5 +1,89 @@
 # Mail and hub
 
+## Hub threads (4.9.0)
+
+USER 2026-12-03 15:57Z (the request: several conversations at once with one contact, each a thread with a readable
+name that can be linked to one agent), with two clarifications the same day: threads will likely replace weak
+org-mailbox links for talking to one agent, which stay, and each thread shows whether an agent is listening.
+Amendment 1 (17:45Z): a project as binder, and weak thread links. Amendment 2 (18:39Z): events, requests,
+references, "active now" and template presets. The committee plan with both amendments was approved 19:41:26Z
+m3bdf028e3871 ([decision 110](../rust-engine/DECISIONS.md)). Dockets: threads-committee-plan-for-hubchat-1-6-0-mail-hu
+(the plan), implement-threads-mail-hub-2-7-0-hubchat-1-6-0-o (the build). The contract is
+[hub-threads.md](../rust-engine/hub-threads.md). The hub's side is the mail hub's `docs/v2-additions.md`, section
+"Threads" (Mail hub 2.7.0, feature `threads`, schema 19). Agents read the rule in the glossary's
+[org-mailbox](../skills/orgtree-working/mail/org-mailbox/SKILL.md#threads-direct-contact-with-one-agent) page and
+the call contract in [tool-thread](../skills/orgtree-working/mail/tool-thread/SKILL.md).
+
+**What it is.** A thread is a named side conversation between two hub addresses, keyed by the pair and a name
+(`^[a-z0-9]+(-[a-z0-9]+)*$`, 1 to 64 characters). Mail that names no thread is the main conversation, as all mail
+was before. In code and in the schema it is a HUB THREAD (`hub_thread`). "Thread" in `orginbox_jobs::threaded`
+(D13/D14) is reply ownership, a different thing, which is why the glossary's "Replies keep their thread" became
+"Replies go back to their owner". User-facing text says "thread".
+
+**Where the rules live** (the contract's section 3):
+- `migrations/0095_hub_threads.sql`: `ot.hub_threads` (what each hub says of the org's threads there, from thread
+  news), `ot.hub_thread_links` (who handles a thread: `primary` is the binder, an agent or a project, at most one
+  live row per thread; `weak` is an agent, any number; keyed by node id, so a rename or a move keeps the link),
+  `ot.hub_thread_requests`, `ot.hub_thread_presets`, and `ot.org_inbox.hub_thread`, `via_thread_weak` and
+  `thread_held`.
+- `net/threads.rs`: the hub calls (create, state, the thread send route), the poll body and the news and status
+  answers. A thread row is sent only through `POST /api/threads/send`. A hub without that route (404) fails the row
+  with a clear error. It is never retried as a plain send.
+- `domain/hub_threads.rs`: catalog writes from news, the read API every other module uses, routing in
+  (`route_in`), the send plan (`plan_send`), the status report (`status_report`) and lifecycle (`node_gone`,
+  `thread_gone`).
+- `domain/hub_thread_ops.rs`: the permission table and the operations (create, create-and-bind, grant, revoke,
+  move, close, reopen, request, deny, presets). Never write a link anywhere else.
+- `domain/hub_thread_events.rs`: the thirteen `thread.*` events, their payload allow-list (`peer`, `thread` and a
+  few short scalars, never message text) and who sees each (`Sight`), asked through the one authorizer
+  (`events::authorize`) when an event is matched and again when its line is delivered.
+- `tools/thread.rs`: `orgtree_thread`, a deferred card and the only way to bind. `http/hub_threads.rs`: the
+  desktop's routes, each the same operation with the user as the actor.
+- `runtime/identity.rs`: the standing rule DIRECT CONTACT WITH ONE AGENT, its short form, and the notes for an
+  agent that holds a thread or a weak thread link and no mailbox link. The texts are in
+  [INSTRUCTIONS-TRIM](../skills/INSTRUCTIONS-TRIM.md#19-hub-threads-2026-12-03).
+
+**Routing.** `orginbox_jobs::publish` calls `hub_threads::route_in` FIRST, after the org's own gates (closed
+mailbox, lockdown, Org Do not disturb) and before `threaded` and `route_tx`, for a received row whose thread has a
+binder or weak links. A reply to a live weak thread link's sent row goes to that agent (an agent binder gets one
+passive copy, a project binder no job). A thread bound to an agent goes to that agent alone: no holder copy, no
+failover, no promotion, and it waits for a halted or frozen agent. A thread bound to a project becomes a job under
+the queue's own rules. A thread with neither goes on as before, with one change: D13/D14 look only at rows of the
+same conversation (the same peer and the same `hub_thread`, NULL included). Outgoing, `plan_send` decides whether
+the sender may write to `(peer, thread)`. A binding adds no other outside right, and a worker's reply right
+(`reply_right`) is rechecked in the send's transaction, so it ends at once when the thread is unbound or moved.
+
+**What never leaves the org.** The hub is told the thread's name and nothing else. `via_thread_weak`, the binder,
+the weak links and `delivered_to` never ride the wire, and the other side learns only two yes/no values per thread
+(`listening`, `active_now`), never a reason or an agent's name. A thread and its name grant reach only, never
+authority: the FROM line keeps the exact sender and the outside-party tag and names the thread after it
+(`FROM @net:alex.3f9c2a (outside party · see EXTERNAL) · thread auth-fix · …`).
+
+**Status.** `status_report` goes out with the presence report (`net/presence.rs`): when it changes, on a new
+connection and every 5 minutes, to every hub that lists `threads`. It carries a default and per-thread overrides,
+each `{listening, active_now}`. The hub keeps it in memory only and drops it when the org goes offline or misses
+two refreshes (630 s). Weak thread links never count. "Active now" changes are not events.
+
+**Compatibility and risks.**
+- A hub without `threads` (2.6 or older) gets no thread calls. The tool and the desktop say why, and a message
+  meant for a thread is never sent through it. An org on 4.8 or older on a 2.7 hub gets thread mail as ordinary
+  org-mailbox mail, answers into the main conversation, can bind nothing and shows no thread status.
+- Orgtree 4.9.0 carries Mail hub 2.7.0 and upgrades its built-in hub's database to schema 19 on first start.
+  Schema 19 is one-way, as the earlier hub schema steps were: going back to 4.8 needs the hub database from before
+  the upgrade. Name it in the release notes.
+- The new card, the `thread` field of `orgtree_message` and the standing text change every seat's prompt prefix
+  once, at its first start after the upgrade. The cost has not been measured, and no cache hit is promised.
+- Two things users see: a status disappears when a report lapses, and a closed, empty thread is removed after the
+  hub's retention period, or after 30 days when none is set. The release notes say so.
+- `route_in` sits next to failover (`acting_weak`) and the release of held mail (`release_after`, `thread_held`).
+  Each neighbour needs its own test.
+- Nothing of a thread is exported, duplicated or imported. A template may carry presets (a name and its links, no
+  contact) when "Include threads" is ticked.
+
+[decided: user 2026-12-03 19:41:26Z m3bdf028e3871, DECISIONS 110. The module names are the contract's
+(`docs/rust-engine/hub-threads.md` section 3), written before the code: check them against source before relying
+on one]
+
 ## Forwarding a message to another chat (2026-11-29, 4.8.0)
 
 USER 2026-11-29 14:39:28Z mb59e62f8fe56 ("lets implement that forwarding feature"), rulings 14:57:14Z m350d24bf7543:

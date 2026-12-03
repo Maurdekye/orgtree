@@ -41,6 +41,7 @@ For precise definitions of **superior**, **report / subordinate**, **descendant*
 | Distinguish agent review, attention and questions | [orgtree-docket](docket/SKILL.md) |
 | Send mail, passive notices or several replies | [orgtree-mail](mail/SKILL.md) |
 | Request an audience or handle outside authority | [orgtree-mail](mail/SKILL.md) |
+| Give the user direct contact with one agent over the hub (a thread) | [orgtree-mail](mail/SKILL.md) |
 | Read earlier correspondence | [orgtree-mail](mail/SKILL.md) |
 | Ask a desktop question or request access | [orgtree-user](user/SKILL.md) |
 | Present a document or deliver a file | [orgtree-user](user/SKILL.md) |

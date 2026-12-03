@@ -2882,3 +2882,57 @@ design answers (19:01Z): self and descendants only; `last_sent` stores nothing n
 marked, not guessed; duplicate lines are flagged; a desktop view comes later. Built: `orgtree_context_inspect`
 (inspection group). The prompt builder writes attributed segments that join to the exact prompt, pinned on every lane.
 Mechanics: [context-inspect](context-inspect.md).
+
+110. **Hub threads: several named conversations with one contact, each of which can be bound to one agent or
+    project** (USER 2026-12-03 15:57Z, the request; the committee plan approved 19:41:26Z m3bdf028e3871 with its
+    Amendments 1 and 2; plan docket threads-committee-plan-for-hubchat-1-6-0-mail-hu, build docket
+    implement-threads-mail-hub-2-7-0-hubchat-1-6-0-o; Orgtree 4.9.0, Mail hub 2.7.0, Hubchat 1.6.0). A thread is a
+    named side conversation between two hub addresses. Mail that names no thread is the main conversation, as all
+    mail was before. In code and in the schema it is a hub thread (`hub_thread`), because "thread" already means
+    reply ownership in the org mailbox. Mechanics and the module map: [hub-threads.md](hub-threads.md) and
+    [mail-and-hub](../agents/mail-and-hub.md#hub-threads-490).
+    THE TEN ANSWERS (all as recommended). (1) Closing a thread closes it for both sides and on all devices. Either
+    side closes or reopens. "Close DM" on a contact stays per device. (2) A message into a closed thread reopens
+    it, if the message would be accepted anyway. (3) A closed thread keeps its binder: the chip hides, and the next
+    message reaches the same binder. (4) A superior with no org-mailbox link of its own may create a new outside
+    thread and bind its report in the one create-and-bind step. The mailbox holders are told each time. (5) A
+    retired binder ends the binding: the thread's mail goes to the mailbox holders, who are told. A halted or
+    frozen binder keeps its thread and the mail waits. (6) A newly bound agent reads only mail from its binding
+    onward. (7) The slug is a thread's only name in these releases. (8) One binder per thread, plus weak links for
+    agents. Hub mail only: no threads for `@org:` mail. (9) Active and inactive: a thread nobody is bound to follows
+    the org's routing, a bound thread follows its own binder, an agent's own Do not disturb does not count, and a
+    thread with a person or with anything that reports nothing shows no status. (10) Older apps show thread mail
+    in the contact's one chat and what they send goes to the main conversation. Limits: 500 threads per pair of
+    addresses (the hub's operator can raise it) and 30 new threads per address per minute. Confirmed with them:
+    Org Do not disturb holds bound-thread mail too, and the other side learns only whether someone is listening,
+    never which agent.
+    AMENDMENT 1 (A1 to A9). A1: the one binder is an agent or a project. A project's workers take the thread's
+    mail as jobs, and its members get nothing from the binding itself. A2: weak thread links are for agents only,
+    any number per thread, on bound and unbound threads. A3: a weak link never stands in when the binder can't
+    run. The mail waits and the thread shows Inactive. A4: a reply to a weak-link agent's message goes to that
+    agent, with one passive copy to an agent binder and no job for a project binder. A5: in a project-bound thread
+    the queue's existing rules decide, with no new rule that keeps a conversation with one worker. A6: when a
+    thread is unbound or moved while a worker holds a job from it, the worker's right to answer there ends at once
+    and a send already accepted finishes. A7: a weak link is added on an unbound thread by anyone who may bind that
+    agent, and on a bound thread by someone with that right over both the agent and the binder. An agent binder
+    may add its own reports. A8: listening counts workers that can run, reached through relays, for a project-bound
+    thread and for an unbound thread when a project holds the mailbox. The org's own dot keeps its rule. A9: nine
+    small symmetries with existing features are included (the plan lists them) and the rest are deferred. Weak
+    links survive a change of binder.
+    AMENDMENT 2 (B1 to B5). B1: thirteen `thread.*` events for the existing event watchdog, none with message text.
+    That mail arrived is told only to an agent that actually receives that mail. B2: `orgtree_thread
+    action=request` asks for a link. The requester's nearest ancestor that may make exactly that grant decides,
+    otherwise the user. Only a matching grant settles it. No docket entry. B3: a readable reference,
+    `@thread:<org>/<contact address>/<name>`, opens the org mailbox window at that thread. In Hubchat the reader's
+    own thread opens in Hubchat. B4: "active now" means the agent that handles the thread is in a turn. Orgs only.
+    Weak thread links and people never count. It is the one addition that touches the hub contract: the status
+    report carries two values per thread. B5: a template may carry thread presets (a name and its links, no
+    contact, at most 25, off by default), applied to a contact later by someone with the right. A watchdog
+    filtered to one thread or contact is left out of a template with a warning. Export, duplicate and import
+    carry no thread links.
+    WHAT DOES NOT CHANGE. Thread mail is outside mail from its exact sender. A thread and its name grant reach
+    only, never authority, and a name never binds anyone. The hub is told a thread's name and nothing else: which
+    agent received or wrote a message stays inside the org (the 2026-10-30 ruling). `orgtree_thread` is the only
+    way to bind, and its card is deferred. Every seat's tool list and standing text change, so each starts a new
+    prompt-cache prefix at its first start after the upgrade. That cost has not been measured. The hub's schema 19
+    is one-way: going back to 4.8 needs the hub database from before the upgrade.

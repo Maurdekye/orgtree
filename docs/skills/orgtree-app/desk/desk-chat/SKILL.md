@@ -138,7 +138,8 @@ trusted HTML links, and a formula's macro definitions do not affect later math.
 ## Where formatted text appears
 
 These surfaces render the same formatting as a Chat message: Markdown, math,
-and mentions and `@ticket:` (or the older `@item:`)/`@doc:`/`@mail:` links as clickable chips:
+and mentions and `@ticket:` (or the older `@item:`)/`@doc:`/`@mail:`/`@thread:` links as clickable chips
+(a `@thread:<org>/<contact address>/<name>` chip opens the org mailbox window at that hub thread, 4.9.0):
 
 - in Chat: messages, thoughts and compaction summaries (the summary has a
   Copy control that copies its source text);

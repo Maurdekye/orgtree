@@ -111,6 +111,8 @@ Choosing **Change location…** (or **Use default location…** when a custom fo
 
 With no holder yet, every choice makes the dropped agent the holder. Dropping the current holder changes nothing. A project keeps the old drop whatever the choice: it asks first when it would replace the one holder, it is added as a holder at once when several are allowed, and it never gets a weak link. Under the weak-link choice, an agent on an engine that doesn't offer weak links is handled as under **Ask each time**. While an agent is dragged over the tile, a label under the tile says what dropping it will do. See [orgtree-org-mailbox-tile](../../canvas/org-mailbox-tile/SKILL.md).
 
+The same setting governs a drop on a thread chip under the tile (4.9.0). **Make it the holder** makes the dropped agent or project that thread's binder. **Ask each time** asks. **Add a weak link if it already has a holder** gives a dropped agent a weak thread link. A project can't hold a weak link, so under that choice a dropped project asks first and never becomes the binder silently. Under **Ask each time**, a drop on the tile itself also offers **Open a thread…**. See [thread chips](../../canvas/org-mailbox-tile/SKILL.md#thread-chips).
+
 ## See also
 
 - [orgtree-tray-and-windows](../../app-shell/tray-and-windows/SKILL.md).

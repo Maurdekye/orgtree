@@ -58,6 +58,10 @@ Disabling the organization's outside mailbox hides its outside history/related c
 
 Use fetched IDs with [orgtree_message](../tool-message/SKILL.md) for replies. A manual read records an explicit content read; it does not prove understanding or human acceptance.
 
+## Hub threads
+
+Outside mail that is in a hub thread says so. Its header names the thread right after the outside-party tag, as in `FROM @net:alex.3f9c2a (outside party · see EXTERNAL) · thread auth-fix · …`, in previews and in fetched mail. Mail that names no thread is the main conversation. Add `thread=<name>` to `list`, or to `conversation` with that `@net:` contact as `peer`, to see only that thread's mail. A reply to thread mail stays in its thread. Who receives a thread's mail is in [the org mailbox](../org-mailbox/SKILL.md#threads-direct-contact-with-one-agent), and threads are managed with [orgtree_thread](../tool-thread/SKILL.md).
+
 ## Explicit reads during Do Not Disturb
 
 During DND, the same explicit content-read rule excludes returned held messages from the end-of-turn batch and changes sender status to read. `list` and `conversation` previews stay held and unread. Project mailbox inspection remains non-consuming. See [orgtree-do-not-disturb](../../runtime/do-not-disturb/SKILL.md).
@@ -74,6 +78,8 @@ These agent calls require the current **extern audience**, plus the usual messag
 
 Pull returns up to 256 KiB of body content, each initial chunk at most 64 KiB at a UTF-8 boundary. Each item contains its new personal `message_id`, ordinary `delivery_id`, and original `org_message_id`. For cut bodies use ordinary `chunk` with that personal ID/handle or fetch the personal ID again. Full retained bodies and attachments stay available without duplicate holder delivery. Successful pulls enter the caller's transcript once through normal read receipts; previews and human viewing do not extract mail. Closed refuses list/pull and retains data.
 
+Hub threads change what a pull takes. A holder's pull never takes mail of a bound thread, nor a reply that belongs to a weak thread link. The agent bound to a thread may pull its own thread's mail, and nothing else, without holding the extern audience. A bound project, its workers and weak-link agents do not pull: their mail reaches them when Org Do not disturb ends.
+
 Agents cannot change the mode, including top-level agents and extern holders. A configure attempt refuses: **org mailbox mode changes are user-only; ask your superior or the user**. Standalone **user** MCP supports `action=settings` and `action=configure mode=normal|dnd|closed`, through the desktop policy writer. Its authority comes from the user token, never an agent audience. Ordinary list/fetch there still read the user's personal inbox.
 
 ## See also
@@ -82,3 +88,4 @@ Agents cannot change the mode, including top-level agents and extern holders. A 
 - [orgtree-chain-and-audiences](../chain-and-audiences/SKILL.md)
 - [orgtree-external-mail](../external-mail/SKILL.md)
 - [orgtree-org-mailbox](../org-mailbox/SKILL.md)
+- [orgtree-tool-thread](../tool-thread/SKILL.md)

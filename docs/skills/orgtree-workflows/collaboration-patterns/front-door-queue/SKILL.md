@@ -34,12 +34,22 @@ A worker replies with `orgtree_message to=<the outside sender> reply_to=<the job
 ## Conversations
 
 - The outside person's **reply to a worker's message** goes straight to that worker (never the queue), and the worker keeps its reply right while the job allows it. A reply to a halted worker waits for it. If the worker was retired, the reply goes to every holder.
-- Their **follow-up to their own earlier message** goes to whoever received that message: bundled with the job if it has not been handed out yet, straight to the worker who holds it (ACK mode, not yet acked), or as a new threaded job if it was acked, handed out in round-robin, or lost.
-- `@org:` mail threads the same way, through a stable message id that both orgs keep.
+- Their **follow-up to their own earlier message** goes to whoever received that message: bundled with the job if it has not been handed out yet, straight to the worker who holds it (ACK mode, not yet acked), or as a new job linked to that message if it was acked, handed out in round-robin, or lost.
+- `@org:` mail links replies the same way, through a stable message id that both orgs keep.
 
 Internal mail works the same way: a worker answers the agent or user that sent the job, and that sender's follow-ups reach the same worker while the job is open (the job route, `orgtree-tool-message`).
 
 A front door can feed team projects through relays: each team project Q relays the front door P (`create kind=fair_queue project=Q target=P`), so P's jobs are spread across teams while P stays the one address outsiders know.
+
+## A thread bound to a project
+
+A front-door project takes all of the org's outside mail. A hub thread gives a project one named conversation with one contact instead, whether or not that project holds the org mailbox (orgtree-org-mailbox, orgtree-working › mail).
+
+For a team that should share a thread's mail, bind a project instead of an agent (`project=<name>`). Each new message in the thread becomes a job in the project's queue, except a reply quoting a weak-link agent's message, which goes to that agent and makes no job. A worker answers through its job and the answer goes out in that thread. Projects that relay the project receive its jobs in turn. The project's members get no outside right from the binding itself. For direct contact with one subordinate, bind the agent, not a project.
+
+To let one more agent contribute to a thread and hear the answers to its own messages, grant it a weak thread link (`role=weak`). New mail in the thread still goes to its binder, or to the mailbox holders when nobody is bound. A reply quoting the weak-link agent's message goes to that agent; an agent binder gets one passive copy, a project binder gets no job. A weak link never stands in for the binder.
+
+Bind with `orgtree_thread action=create peer=<@net: address> thread=<name> project=<name>` (orgtree-tool-thread, orgtree-working › mail). The thread's jobs follow this page's queue rules: ACK or round-robin, relays, a reply to the worker who wrote, follow-ups and dead letters. Each job carries the thread's name, and a worker's answer goes out in that thread only. That reply right ends at once when the thread is unbound or moved, or the project is retired. No mailbox holder gets a copy and nothing fails over. The thread shows Active while a worker that can run listens on the project, or on a project reached from it through relays. With no listener the binding stays, the jobs wait, and the no-listener warning is given when the thread is bound and when mail arrives.
 
 ## When to choose it
 
@@ -66,4 +76,4 @@ A front door can feed team projects through relays: each team project Q relays t
 
 ## See also
 
-[orgtree-work-queues](../work-queues/SKILL.md) · orgtree-org-mailbox (orgtree-working › mail) · orgtree-external-mail (orgtree-working › mail) · orgtree-team-shape (orgtree-working › team)
+[orgtree-work-queues](../work-queues/SKILL.md) · orgtree-org-mailbox (orgtree-working › mail) · orgtree-tool-thread (orgtree-working › mail) · orgtree-external-mail (orgtree-working › mail) · orgtree-team-shape (orgtree-working › team)

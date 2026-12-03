@@ -176,7 +176,7 @@ message/fire limits below. Fire-action results have their own truncation.
 
 ## Restart and resume schedules
 
-Save as template can include standing watchdog definitions. Portable dogs remap to the new org's nodes; event names and usage filters retain their meaning. Machine-specific dogs are a separate off-by-default choice and restore paused. Template import stages every dog paused without smoke or immediate effects, then arms eligible portable dogs after all imports exist. Runtime output, clocks, events and leases are omitted. Credentials and credential-file paths are never saved, including inside fire actions: an affected whole action is removed with a warning and its parent dog stays paused, marked needs credentials. Recreate it with credentials before use; resume refuses while that marker stands. Lists and the desktop show the pause reason. See orgtree-org-templates (orgtree-app > org-settings) for fields, warnings and preview behavior. Ordinary tool creation below retains its smoke and ready-once behavior.
+Save as template can include standing watchdog definitions. Portable dogs remap to the new org's nodes; event names and usage filters retain their meaning. A thread-event dog whose filter names a thread or a contact is left out, with a warning (see Thread events). Machine-specific dogs are a separate off-by-default choice and restore paused. Template import stages every dog paused without smoke or immediate effects, then arms eligible portable dogs after all imports exist. Runtime output, clocks, events and leases are omitted. Credentials and credential-file paths are never saved, including inside fire actions: an affected whole action is removed with a warning and its parent dog stays paused, marked needs credentials. Recreate it with credentials before use; resume refuses while that marker stands. Lists and the desktop show the pause reason. See orgtree-org-templates (orgtree-app > org-settings) for fields, warnings and preview behavior. Ordinary tool creation below retains its smoke and ready-once behavior.
 
 Polling and silence deadlines survive engine restarts. A future slot stays put;
 an overdue slot runs/fires at most once immediately, then the first original
@@ -436,12 +436,33 @@ Events are pushed. Creation smoke reports current exact conditions where availab
 | `app.event` | Retired with panel links (user 2026-10-26): Orgtree no longer emits it, so a watcher on it never fires. Follow a saved panel with an `app_listener` watchdog for its declared events instead; read its data with Apps tools. |
 | `documents.created`, `documents.updated`, `documents.changed` | Presentation create/update/feed change, without document body. |
 | `audience.requested`, `audience.granted`, `audience.denied`, `audience.revoked` | Committed audience changes. |
+| `thread.created`, `thread.closed`, `thread.reopened`, `thread.removed` | A hub thread appears in this org's list, its shared open or closed state changes, or the hub removes it. Payload: `peer`, `thread`, and for the first three `by` (`us` or `them`). See Thread events below. |
+| `thread.bound`, `thread.unbound` | A thread's binder is set, moved or removed. Payload: `peer`, `thread`, `binder`, `kind` (agent or project), `replaced`. |
+| `thread.weak.added`, `thread.weak.removed` | A weak thread link is added or removed. Payload: `peer`, `thread`, `agent`. |
+| `thread.audience.requested`, `thread.audience.granted`, `thread.audience.denied` | A thread link is asked for, or that request is decided. Payload: `peer`, `thread`, `requester`, `role`. |
+| `thread.mail.waiting` | Incoming mail in a thread becomes deliverable to its recipient. Payload: `peer`, `thread`, `route` (`binder`, `project`, `weak` or `mailbox`). Only an agent that receives that mail sees it. |
+| `thread.listening.changed` | Either side's listening state changes. Payload: `peer`, `thread`, `side` (`us` or `them`), `state` (`active`, `inactive` or `unavailable`). |
 | `cli.started`, `cli.ready`, `cli.cold`, `cli.evicted` | Another visible agent's process/warmth transitions. |
 | `agents.active`, `agents.live` | Visible active-turn/live-agent membership count changes. |
 
 Machine startup/credential events are available to watchers across orgs. Agent-subject events respect same-org effective visibility; org-wide settings/hub events are hidden from self-only watchers. Item-scoped docket events require docket read access. The answered-question notification is agent-scoped and follows agent visibility. Restricted account events remain in their origin org. Authorization is rechecked before delayed delivery; hidden events are not exposed in payloads or summary counts.
 
 Watchdog-generated alert mail is excluded from the event adapters. A turn carrying watchdog mail suppresses its own owner's event dogs through settlement; other owners still observe it. Your own `cli.*` events are always excluded to prevent a cold/eviction → wake loop. Two agents watching one another can still cause mutual wakes; use one-shot or passive notices when that fits the task.
+
+### Thread events
+
+The thirteen `thread.*` events report what happens to hub threads, the named side conversations of [the org mailbox](../../mail/org-mailbox/SKILL.md#threads-direct-contact-with-one-agent). Watch them like any engine event: an exact name, or a prefix such as `thread.*` or `thread.weak.*`, with an optional `pattern` on the payload. Every payload has `peer` (the contact's address) and `thread` (the thread's name). No event carries message text, a quote, a file name or a reason.
+
+- **`thread.mail.waiting` is seen only by an agent that actually receives that mail:** the bound agent, the worker that takes the job, a weak-link agent for a reply to its own message, an agent binder for its passive copy of such a reply, and a primary mailbox holder for a thread nobody is bound to. It is not fired for outgoing mail, and not while Org Do not disturb holds the mail. The existing `mail.waiting` event is unchanged.
+- **The other thread events** are seen by agents linked to the thread, agents that may manage its links, primary mailbox holders and top-level agents. An agent with a weak thread link sees its own link's changes and the thread's state. A requester sees the decision on its own request, and a former grantee sees the event that ends its own link. An agent with only an org-mailbox weak link sees threads nobody is bound to.
+- The check is made when an event is matched and again when it is delivered. An agent that lost its access gets nothing that was still pending.
+- "Active now" changes are not events: they would fire on every turn.
+
+```json
+{"action":"create","name":"auth-fix-mail","kind":"event","target":"thread.mail.waiting","pattern":"auth-fix"}
+```
+
+A thread-event watchdog whose filter names a thread or a contact is left out of a template, with a warning, because the filter would carry an outside address. It is never restored without its filter. One without such a filter travels as other watchdogs do.
 
 ### Count thresholds
 

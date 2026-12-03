@@ -21,6 +21,10 @@ Rulings (docket `hubchat-render-orgtree-mentions-as-chips-linking`):
   `hubchat-orgtree-chips-and-info-link-for-remote-o`): "this PC's orgs" in
   those rules now reads "an org this PC's Orgtree can open", so a remote org
   saved in this PC's Orgtree counts (Orgtree 4.6.7 and later).
+- USER 2026-12-03 19:41:26Z m3bdf028e3871 (decision 110, point B3; the contract
+  is [hub-threads.md](hub-threads.md), section 9): a hub thread has a readable
+  reference, `@thread:<org>/<contact address>/<name>`, and its link
+  (Orgtree 4.9.0, Hubchat 1.6.0).
 
 ## The link shapes
 
@@ -39,6 +43,7 @@ the kind:
 | `orgtree://project/<org>/<name>` | `@project:<org>/<name>` | the project node |
 | `orgtree://mail/<org>/user/<id>`, `…/org/<id>` | `@mail:<org>/user/<id>`, `@mail:<org>/org/<id>` | the mail |
 | `orgtree://mail/<org>/node/<node>/<id>` | `@mail:<org>/node/<node>/<id>` | the mail |
+| `orgtree://thread/<org>/<contact address>/<name>` | `@thread:<org>/<contact address>/<name>` | the org mailbox window at that hub thread (4.9.0) |
 | `orgtree://org/<org>` | (none) | the org's own window only |
 
 A bare `@name` in Hubchat is sent as `orgtree://agent/<org>/<name>`, the
@@ -47,7 +52,10 @@ generic node form, with the org resolved as described in "Which org" below.
 Orgtree refuses everything else (`main/orgtree-link.ts` `orgtreeLink`):
 - characters outside `[a-z0-9@/-]` after `orgtree://`. That rules out
   capitals, a query, a fragment, a port, credentials, percent-escapes, spaces
-  and quotes;
+  and quotes. A thread link alone also admits `.` and `_`, only under
+  `thread/` and never with `@`, because its contact is a hub address
+  (`alex.3f9c2a`). The token parser still decides each segment: the address
+  may not start with a dot, and the thread's name admits neither character;
 - links longer than 400 characters;
 - an unknown kind;
 - a path that, rebuilt as `@<kind>:<path>`, does not pass the renderer's own
@@ -160,6 +168,31 @@ the link over as a command-line argument, so nothing else may get through.
   same hint, when the chip cannot open.
 - **Phone.** Chips are display-only. A tap shows the hint, and there is no
   menu entry.
+
+## Thread links (4.9.0)
+
+A hub thread is named by its contact and its name:
+`@thread:<org>/<contact address>/<name>`. `<contact address>` is a hub address
+(`[a-z0-9][a-z0-9._-]{0,127}`), the one segment of the reference family that
+admits dots and underscores. `<name>` is the thread grammar: lowercase letters
+and digits in groups joined by single hyphens, 1 to 64 characters. The same
+start and end rules as the other references apply, so a malformed reference is
+plain text and never opens something else.
+
+- **In Orgtree** the reference is a chip in mail, docket text, presented
+  documents and transcripts, and the link opens the org mailbox window at that
+  thread. It resolves against the thread that has that contact and name now:
+  an unknown or removed thread is shown as unavailable, and a thread created
+  again under the same name is the one that opens. It never creates, reopens,
+  binds or requests anything, and it never falls back to the main
+  conversation. It grants nothing: opening it checks the reader's own access
+  each time.
+- **In Hubchat** (1.6.0) the reference is a chip like the others. A reference
+  to the reader's own thread with that org opens it in Hubchat, on every
+  platform. Any other one follows the chip rules above.
+- **Older apps** show the reference as plain text.
+- The reference contains the contact's address. Writing it into mail for
+  someone else tells them that address and the thread's name.
 
 ## Verification
 

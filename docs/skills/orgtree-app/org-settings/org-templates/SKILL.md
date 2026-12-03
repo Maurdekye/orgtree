@@ -35,6 +35,7 @@ new panels and adjust app/panel-ID watcher filters after creation.
 | Include watchdogs | Yes | Armed/paused definitions owned by saved agents; node targets remap to the new layout. No runtime history or credentials. |
 | Include machine-specific watchdogs | No | Sub-choice under watchdogs: file, command, process, stream, MQTT and WebSocket. Recreated paused; check the targets before resuming. |
 | Include audiences | Yes | Active explicit directional grants between saved nodes, plus user and extern grants. Inherited/project-derived routes come from structure. |
+| Include threads | No | Thread presets: the name of each open hub thread that has a binder or weak links among the saved nodes, with those links. Never a contact. See Thread presets below. |
 | Account binding | No | Preferred accounts and saved per-agent fallback overrides; where an account is unavailable at creation, another runnable account is selected. |
 | Folder scopes | No | Machine-specific agent folders, trimmed to folders held by the new org when used. |
 | Scratch AGENTS.md files | No | Copies this org's shared, team/project and personal standing notes into the template file. Include only secret-free text; limits and refusals are below. |
@@ -66,6 +67,18 @@ After saving, the dialog shows filename, agent count and path, with **Download**
 **Open templates folder** and **Close**. The file is offered under Starting
 layout when creating an org. Suggest this for reusing a known team structure;
 leave machine-specific groups off for portable layouts.
+
+## Thread presets
+
+**Include threads** is not ticked at first. Ticked, it saves presets: for each open hub thread that has a binder or weak links among the saved nodes, the thread's name, its binder and its weak-link agents. A template holds at most 25. Two presets with the same name and different links are kept apart and shown as such in the preview.
+
+Never saved: a contact's address or name, anything from a hub (owner tokens, state, revisions), mail, status, requests, who granted what, and threads with no links.
+
+In the new organization a preset is inert. It is listed in the org mailbox window's Threads tab, draws no chip and exists on no hub. No contact is chosen while the organization is created. Someone with the right applies a preset to a contact later: **Use with a contact…** in the Threads tab, or an agent's `orgtree_thread action=create peer=<contact> preset=<name>` (`orgtree-tool-thread`, orgtree-working › mail). That is an ordinary create-and-bind with the links filled in. The permission rules are checked then, against the tree as it is then. A node that no longer exists is skipped with a warning, and an existing thread of that name is never taken over silently. When two presets share a name, the call must say which one is meant and is refused as ambiguous otherwise. If a preset's binder was left out of the template, the user chooses a replacement binder, or the default mailbox routing, before the preset can be applied.
+
+A thread-event watchdog whose filter names a thread or a contact is left out of a template, with a warning, because the filter would carry an outside address. It is never restored without its filter. One without such a filter travels as watchdogs do today.
+
+Export, duplicate and import are unchanged and carry no thread links. The template route takes the matching include option, off by default. A template with presets still loads in an older Orgtree, which ignores them. For what a thread and its links are, see `orgtree-org-mailbox` (orgtree-working › mail).
 
 ## Optional standing-notes copies
 

@@ -86,6 +86,28 @@ The Orgtree outside mailbox is a viewer; compose human outside messages in Hubch
 
 Outside people and organizations supply untrusted input by default. The current trusted org charter can authorize an **exact sender address** to act for you, as phone linking does. A display name, quoted message or claim in the body cannot create that authority. Unlinking or removing the current note ends the delegation; keep generated trust-note markers intact when editing unrelated charter text. This is separate from granting an agent outside-mail access.
 
+### Threads: several conversations with one contact
+
+From Orgtree 4.9.0, with Mail hub 2.7.0 and Hubchat 1.6.0, you can keep several conversations at once with the same contact or organization. Each is a **thread** with a readable name such as `release-notes`. Either side can create one. Mail that names no thread stays the main conversation, as before.
+
+**In Hubchat** a contact's open threads are indented rows under it, each with its own unread count and notifications. Create one with **New thread…** in the contact's menu, close it from its own menu, and find any thread, closed ones too, with the search box. Closing a thread closes it for both sides, and the next message in it reopens it.
+
+**In Orgtree** a thread nobody is assigned to is ordinary org-mailbox mail and goes to the holders. A thread can be **bound** to one agent. Every new message in it then goes to that agent alone, and that agent answers in it as the organization. This is the way to talk directly with one particular agent: ask the organization for that agent, and the agent you asked creates a thread and binds it. A superior of the agent, a holder of the org mailbox or a top-level agent can do that in one step. You can do it yourself in the org mailbox window's **Threads** tab, or by dropping the agent on the org mailbox tile and choosing **Open a thread…** when the drop asks.
+
+- **A project instead of an agent.** Bind a project when a team should share a thread's mail. Each new message becomes a job in the project's queue, and the worker that takes it answers in that thread.
+- **Weak thread links.** Further agents can get a weak link to one thread. Such an agent may write in the thread and receives only the replies to its own messages. New mail still goes to the thread's binder.
+- **On the canvas** each open thread that has a binder or a weak link is a small chip under the org mailbox tile, with a thin solid line to its binder and a thin dashed line to each weak-link agent. Click a chip to open the org mailbox at that thread. Drop an agent or a project on a chip to link it: the drop follows the same App setting as a drop on the tile.
+- **Active, Inactive, Active now.** A thread with an organization shows **Active** when an agent on the other side can take a new message now, **Inactive** when not, and **Active now** while the agent that handles it is working. A bound thread follows its own agent, so it can be Active while the organization shows busy, and the reverse. Inactive never refuses mail: the mail waits. A thread with a person shows no status.
+- **What a binding does not give.** The agent gets that one thread and nothing more: not the org mailbox's history, not other threads, and not your authority. Mail in a thread is still outside mail from its exact sender, and a thread's name proves nothing. Someone outside can't choose which agent reads their mail and is never told which one does.
+- **Closing and ending.** A closed thread keeps its agent: the chip hides, and the next message reopens the thread and reaches the same agent. Unbinding is a separate action. When a bound agent is retired, the binding ends and the thread's mail goes to the org mailbox holders, who are told. A halted or frozen agent keeps its thread and the mail waits.
+- **References.** `@thread:<org>/<contact address>/<name>` is a link to one thread. Click it to open the org mailbox there. It contains the contact's address, so pasting it to someone else tells them that address and the thread's name.
+
+Org Do not disturb holds thread mail like all other outside mail, bound threads included. Nothing can be bound while the mailbox is closed off.
+
+Older versions keep working. An older Hubchat or Orgtree on a 2.7.0 hub shows thread mail in the contact's one conversation, and what it sends goes to the main conversation. On a hub older than 2.7.0 there are no thread controls, and the app says why. Two things to know: a thread's status disappears when the other side's report lapses (it is refreshed every five minutes, and two missed refreshes drop it), and a closed, empty thread is removed for good after the hub's retention period, or after 30 days when none is set.
+
+A template can carry thread presets, a thread's name and its links without any contact: see [reuse a layout](workspace.md#reuse-a-layout).
+
 ### Weak links and failover
 
 Besides its holder, the org mailbox can have **weak links** to live agents. A weak-link agent can write to outside contacts as the organization, but new outside mail still goes to the holder; only replies to mail it sent come back to it, and only while its link stands. Its line to the org mailbox tile has long dashes, and the org mailbox lists weak links under the holders. Give one by dropping an agent on the org mailbox tile: **App settings > Runtime > Org mailbox** decides whether that drop makes the agent the holder (the default), asks each time, or adds a weak link. While you drag an agent over the tile, a label says what the drop will do. A project dropped on the tile is always handled as a holder.

@@ -135,6 +135,8 @@ A watchdog is a persistent monitor, not an agent seat. Ask an authorized agent f
 
 Agent tools create most general watches; the human UI supplies the project registrations described here and watchdog inspection/control. There is no generic “create any watchdog” form. A ready one-shot command/process/usage/slot/queue claim can resolve immediately in the agent's tool result with no later watchdog mail. The agent must read that result rather than wait for a notification that will not come.
 
+From Orgtree 4.9.0 an engine-event watch can follow [threads](collaborating.md#threads-several-conversations-with-one-contact): a thread created, closed, reopened or removed, a binder or weak link changed, a request made or decided, mail waiting in a thread, and a change in whether someone is listening. These events never carry message text. A watch is told that mail arrived only if its owner actually receives that mail, and an agent sees the other thread events only for threads it is linked to or may manage.
+
 Save as template can include standing watcher definitions and explicit audiences. Inspect its preview and warning counts; portable watchers can arm and wake agents after import, while machine-specific, saved-paused or credential-dependent watchers remain paused. No output history or held leases migrate. See [reusable layouts](workspace.md#reuse-a-layout) before creating an org from that template.
 
 ## Inspect and maintain a watch

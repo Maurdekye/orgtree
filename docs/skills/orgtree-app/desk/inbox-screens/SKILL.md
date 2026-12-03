@@ -213,6 +213,18 @@ A link into the org mailbox opens Received or Sent, whichever holds the message,
 
 Contacts are shown as network contact links: click to open in Hubchat, right-click for more. **Open in org mailbox** on any outside address link (a mail header, a message, a contact list) opens this viewer on that address: filtered to it, on the folder of the newest mail exchanged with it, with that mail selected. Edit or clear the filter to see everything again. While the org mailbox is closed off, the entry says so. Your own account's link is the exception: it opens your chat with the org it is shown in, never your Hubchat settings.
 
+### Threads in the org mailbox
+
+A hub thread is a named side conversation with one contact, and it can be bound to one agent or one project (`orgtree-org-mailbox`, orgtree-working › mail). The window shows threads in three places:
+
+- **The threads row.** Under the holders and the weak links, a **threads** row names the threads that have a binder or weak links.
+- **The Threads tab** lists every thread, open and closed, with its contact, its state, its binder (an agent or a project), its weak links (each with ✕ to remove) and both sides' status: Active, Inactive or Active now, and nothing for a side that reports none. Here the user creates a thread, binds it to an agent or a project, moves or unbinds it, and closes or reopens it.
+- **A thread label on each message** that is in a thread. Click it to filter the list to that thread. A project's job rows carry the thread's name too.
+
+The Threads tab also shows pending thread requests to whoever decides them, to grant or deny, and the presets that came from a template. **Use with a contact…** on a preset applies it to a contact as an ordinary create-and-bind, checked against the tree as it is then.
+
+A `@thread:<org>/<contact address>/<name>` reference in mail, docket text, presented documents or transcripts is a chip that opens this window at that thread. An unknown or removed thread shows as unavailable, and the chip never creates, reopens or binds anything. The window's link into Hubchat opens the exact thread. For a hub older than Mail hub 2.7.0 there are no thread controls, and the window says why. Chips and lines on the canvas are in [the org mailbox tile](../../canvas/org-mailbox-tile/SKILL.md#thread-chips), and the agent-side calls in `orgtree-tool-thread` (orgtree-working › mail).
+
 Human outside composition has moved to Hubchat: the org mailbox is a viewer, not a hidden second compose window. Do not suggest a removed reply/composer action. External sender authority belongs to current trust rules; a delivery/read badge does not make content authoritative. See `orgtree-mail-basics` (orgtree-working › mail) for the communication rules.
 
 ## Attachment transfers

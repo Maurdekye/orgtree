@@ -5,10 +5,10 @@
  "counts": {
   "categories": 3,
   "sections": 19,
-  "leaves": 197,
-  "tools": 54,
+  "leaves": 198,
+  "tools": 55,
   "concepts": 58,
-  "total": 219
+  "total": 220
  },
  "leaves_per_writer": {
   "org-sol": 33,
@@ -34,7 +34,8 @@
   "presets-docs-sonnet": 2,
   "remote-org-fable": 6,
   "mailhub-opus": 1,
-  "ui-canvas-overlay-opus": 1
+  "ui-canvas-overlay-opus": 1,
+  "threads-fable": 1
  },
  "nodes": [
   {
@@ -1091,6 +1092,7 @@
     "tool-transfers",
     "tool-block",
     "tool-lockdown",
+    "tool-thread",
     "tool-list-orgs",
     "mail-basics",
     "chain-and-audiences",
@@ -1122,7 +1124,8 @@
     "eight",
     "first committed",
     "non-user",
-    "user-mention mail shares urgent attention without urgency; one needs-attention entry cleared by read"
+    "user-mention mail shares urgent attention without urgency; one needs-attention entry cleared by read",
+    "hub threads: the thread field for mail to one @net: contact, replies stay in their thread, who may write where, the refusal that lists a thread-only agent's threads"
    ],
    "sources": [
     "engine/rs/orgtree-engine/src/tools/defs.rs:170",
@@ -1131,7 +1134,9 @@
     "engine/rs/orgtree-engine/src/domain/peer_mail.rs",
     "engine/rs/orgtree-engine/src/domain/mail_tags.rs",
     "engine/rs/orgtree-engine/src/domain/mail_attention.rs",
-    "apps/desktop/renderer/src/mailattention.ts"
+    "apps/desktop/renderer/src/mailattention.ts",
+    "engine/rs/orgtree-engine/src/domain/hub_threads.rs plan_send",
+    "docs/rust-engine/hub-threads.md"
    ],
    "writer": "comms-sol",
    "status": "fixed",
@@ -1143,7 +1148,8 @@
     "org-mailbox",
     "committee-mode",
     "dev-team",
-    "do-not-disturb"
+    "do-not-disturb",
+    "tool-thread"
    ]
   },
   {
@@ -1193,12 +1199,14 @@
     "every parameter/action with defaults and limits from the definition",
     "refusals and error texts agents hit",
     "top-level vs. non-top-level differences",
-    "a minimal correct example call"
+    "a minimal correct example call",
+    "hub threads: each message's thread, the thread filter, and what a pull takes under Org Do not disturb"
    ],
    "sources": [
     "engine/rs/orgtree-engine/src/tools/defs.rs:296",
     "engine/rs/orgtree-engine/src/tools/mailtools.rs inbox",
-    "engine/rs/orgtree-engine/src/domain/tool_groups.rs required()"
+    "engine/rs/orgtree-engine/src/domain/tool_groups.rs required()",
+    "docs/rust-engine/hub-threads.md"
    ],
    "writer": "comms-sol",
    "status": "fixed",
@@ -1208,7 +1216,8 @@
     "chain-and-audiences",
     "external-mail",
     "org-mailbox",
-    "do-not-disturb"
+    "do-not-disturb",
+    "tool-thread"
    ]
   },
   {
@@ -1227,7 +1236,8 @@
     "refusals and error texts agents hit",
     "top-level vs. non-top-level differences",
     "a minimal correct example call",
-    "direct-child peer-mail setting and directional audience exception"
+    "direct-child peer-mail setting and directional audience exception",
+    "hub thread links are granted with orgtree_thread, never here, and are listed among an agent's audiences"
    ],
    "sources": [
     "engine/rs/orgtree-engine/src/tools/defs.rs:556",
@@ -1244,7 +1254,8 @@
     "external-mail",
     "org-mailbox",
     "committee-mode",
-    "dev-team"
+    "dev-team",
+    "tool-thread"
    ]
   },
   {
@@ -1342,6 +1353,49 @@
    ]
   },
   {
+   "path": "orgtree-working/mail/tool-thread",
+   "name": "orgtree-tool-thread",
+   "level": 3,
+   "kind": "tool",
+   "covers": [
+    "orgtree_thread"
+   ],
+   "tool_group": "messaging",
+   "purpose": "Hub threads with one outside contact: create, close, reopen, bind one agent or project, weak thread links, requests and presets.",
+   "must_cover": [
+    "when to use it and when not",
+    "every parameter/action with defaults and limits from the definition",
+    "refusals and error texts agents hit",
+    "top-level vs. non-top-level differences",
+    "a minimal correct example call",
+    "create and bind in one step: pending until both are done, an existing name is never taken over silently",
+    "who may bind, move, add a weak link, close and reopen; requests and who decides them; template presets",
+    "what a binding gives and does not give"
+   ],
+   "sources": [
+    "docs/rust-engine/hub-threads.md",
+    "engine/rs/orgtree-engine/src/tools/thread.rs",
+    "engine/rs/orgtree-engine/src/domain/hub_thread_ops.rs",
+    "engine/rs/orgtree-engine/src/domain/hub_threads.rs",
+    "engine/rs/orgtree-engine/src/tools/defs.rs orgtree_thread",
+    "User 2026-12-03 19:41:26Z m3bdf028e3871 (threads plan approved with Amendments 1 and 2)"
+   ],
+   "writer": "threads-fable",
+   "status": "fixed",
+   "registered": false,
+   "see_also": [
+    "org-mailbox",
+    "external-mail",
+    "tool-message",
+    "tool-inbox",
+    "tool-audience",
+    "tool-watchdog",
+    "front-door-queue",
+    "org-mailbox-tile",
+    "inbox-screens"
+   ]
+  },
+  {
    "path": "orgtree-working/mail/tool-list-orgs",
    "name": "orgtree-tool-list-orgs",
    "level": 3,
@@ -1387,7 +1441,7 @@
     "reply_to/replies threading",
     "mail delivered mid-task and its marker",
     "never wait for replies inside a turn",
-    "MENTIONS: agent, project and docket item mentions in all reader-facing text; no code spans; @mail:<org>/<box>/<id> message links; @user attention-only",
+    "MENTIONS: agent, project and docket item mentions in all reader-facing text; no code spans; @mail:<org>/<box>/<id> message links; @thread:<org>/<contact address>/<name> hub thread links; @user attention-only",
     "user-mention mail shares urgent attention without urgency; one needs-attention entry cleared by read"
    ],
    "sources": [
@@ -1447,7 +1501,8 @@
     "untrusted by default",
     "the exact-sender org.md authorization and its scope",
     "envelope sender vs claimed sender",
-    "Unlink removes authority"
+    "Unlink removes authority",
+    "hub threads: the thread on the FROM line; a thread and its name grant reach only; a thread reference reveals the contact's address"
    ],
    "sources": [
     "engine/rs/orgtree-engine/src/runtime/identity.rs EXTERNAL_AUTHORITY",
@@ -1469,21 +1524,26 @@
    "kind": "concept",
    "registered": false,
    "covers": [],
-   "purpose": "The org mailbox: outside mail to the org, holding its audience, and multiple holders.",
+   "purpose": "The org mailbox: outside mail to the org, holding its audience, multiple holders, weak links, and hub threads bound to one agent or project.",
    "must_cover": [
     "what lands there",
     "extern audience",
-    "policies that enable it"
+    "policies that enable it",
+    "threads, direct contact with one agent: the canonical rule, the routing order, who may bind, what a bound agent can't do, active/inactive/active now, and the comparison of org-mailbox weak links, bound threads and weak thread links"
    ],
    "sources": [
     "engine/rs/orgtree-engine/src/runtime/identity.rs ORG_INBOX",
     "engine/rs/orgtree-engine/src/domain/orginbox.rs",
-    "docs/rust-engine/org-inbox-isolation.md"
+    "docs/rust-engine/org-inbox-isolation.md",
+    "docs/rust-engine/hub-threads.md",
+    "engine/rs/orgtree-engine/src/domain/hub_threads.rs",
+    "engine/rs/orgtree-engine/src/domain/hub_thread_ops.rs"
    ],
    "see_also": [
     "external-mail",
     "org-policies-mailbox",
-    "front-door-queue"
+    "front-door-queue",
+    "tool-thread"
    ],
    "writer": "comms-sol",
    "status": "fixed"
@@ -2265,14 +2325,17 @@
     "every parameter/action with defaults and limits from the definition",
     "refusals and error texts agents hit",
     "top-level vs. non-top-level differences",
-    "a minimal correct example call"
+    "a minimal correct example call",
+    "the thirteen thread.* events, their payloads and who may see each; no message text; active now changes are not events"
    ],
    "sources": [
     "engine/rs/orgtree-engine/src/tools/defs.rs:573",
     "engine/rs/orgtree-engine/src/tools/mod.rs dog_tool -> domain/watchdogs.rs",
     "engine/rs/orgtree-engine/src/domain/tool_groups.rs required()",
     "docs/rust-engine/mqtt-watchdogs.md",
-    "docs/rust-engine/websocket-watchdogs.md"
+    "docs/rust-engine/websocket-watchdogs.md",
+    "docs/rust-engine/hub-threads.md",
+    "engine/rs/orgtree-engine/src/domain/hub_thread_events.rs"
    ],
    "writer": "runtime-sol",
    "status": "fixed",
@@ -3757,16 +3820,19 @@
    "covers": [
     "screen:org-mailbox-tile"
    ],
-   "purpose": "The org mailbox tile on the canvas and its hub status dots.",
+   "purpose": "The org mailbox tile on the canvas, its hub status dots and the thread chips under it.",
    "must_cover": [
-    "when shown"
+    "when shown",
+    "thread chips: one per open thread with a binder or weak link, the thin solid line to the binder, the long-dashed weak thread line, the chip menu and what a drop on a chip does"
    ],
    "sources": [
-    "apps/desktop/renderer/src/canvas/OrgCanvas.tsx:~3955"
+    "apps/desktop/renderer/src/canvas/OrgCanvas.tsx:~3955",
+    "docs/rust-engine/hub-threads.md"
    ],
    "see_also": [
     "inbox-screens",
-    "org-mailbox"
+    "org-mailbox",
+    "tool-thread"
    ],
    "writer": "org-sol",
    "status": "fixed"
@@ -4090,7 +4156,8 @@
     "bounded",
     "Retry",
     "user-mention mail shares urgent attention without urgency; one needs-attention entry cleared by read",
-    "the chats view: which chats are listed, the close rules and their tooltips, New chat, requests as one bubble per tab, the classic switch"
+    "the chats view: which chats are listed, the close rules and their tooltips, New chat, requests as one bubble per tab, the classic switch",
+    "org mailbox threads: the threads row, the Threads tab (state, binder, weak links, both sides' status, requests, presets and Use with a contact), the thread label on messages and its filter"
    ],
    "sources": [
     "apps/desktop/renderer/src/App.tsx:2631",
@@ -4305,7 +4372,7 @@
     "run on boot: the engine at boot in Session 0, agents in the signed-in session while the user is signed in; \"run on sign-in\" where Orgtree cannot start at boot",
     "Run as admin: one switch and one prompt per change for the Session 0 engine and the sign-in helper, always together, applied at once; no Run this session as admin in 4.4.0",
     "Data location: <userData>/data-location.json, ORGTREE_V2_DATA override, non-empty Orgtree data subfolder rule, owner-only ACL and ancestor trust, offline verified copy and rollback, unticked delete checkbox and Delete previous folder, crash-resumable path relocation",
-    "Org mailbox: Dragging an agent onto the org mailbox, its three choices (Make it the holder default, Ask each time, Add a weak link if it already has a holder), the no-holder/holder/already-weak/project edges and the drag label"
+    "Org mailbox: Dragging an agent onto the org mailbox, its three choices (Make it the holder default, Ask each time, Add a weak link if it already has a holder), the no-holder/holder/already-weak/project edges and the drag label; the same setting for a drop on a thread chip (binder, ask, weak thread link) and Open a thread under Ask each time"
    ],
    "sources": [
     "apps/desktop/renderer/src/canvas/desktopsettings.tsx:50",
@@ -5975,7 +6042,8 @@
     "include options",
     "Heavy dev shop seats, coordinator user audience and generic inherited practices",
     "project containers and transparent funding",
-    "opt-in shared/team/personal AGENTS.md copies, UTF-8/size/credential guards and create-new seeding warnings"
+    "opt-in shared/team/personal AGENTS.md copies, UTF-8/size/credential guards and create-new seeding warnings",
+    "Include threads (off by default): thread presets, what is never saved, applying a preset to a contact, and the thread-event watchdog rule"
    ],
    "sources": [
     "apps/desktop/renderer/src/canvas/templates.tsx:66-184",
@@ -8068,7 +8136,8 @@
    "purpose": "Hubchat, the human chat client for people and orgs on a mail hub (used from a phone or browser).",
    "must_cover": [
     "what the user sees and can do",
-    "how it maps to org mail and @net: addresses"
+    "how it maps to org mail and @net: addresses",
+    "threads: indented rows under a contact, create, close, reopen and search, Active, Inactive and Active now, and Orgtree's link opening the exact thread"
    ],
    "sources": [
     "docs/team-setup.md",
@@ -8785,7 +8854,8 @@
     "ACK on or off: custody and dead letters against fire-and-forget; reply right until the ack, unlimited without ACK mode; the ack sends nothing outside",
     "conversations: a hub reply goes to the worker who wrote; a follow-up is bundled, sent to the holder, or a new job; @org: threads by message id",
     "when to choose it and its limits",
-    "setup recipe"
+    "setup recipe",
+    "a hub thread bound to a project: its mail as jobs, the worker's answer in that thread, relays, and weak thread links"
    ],
    "sources": [
     "User 2026-11-03 m99ee62b87e70, mdf5da6c51202, m896fa990fc53, m63e16cf45188, m75a647c6e3d8 (org mailbox project queue; document a queue project in place of a coordinator)",
@@ -8797,7 +8867,8 @@
     "work-queues",
     "org-mailbox",
     "external-mail",
-    "team-shape"
+    "team-shape",
+    "tool-thread"
    ],
    "writer": "project-dogs-sonnet",
    "status": "fixed"

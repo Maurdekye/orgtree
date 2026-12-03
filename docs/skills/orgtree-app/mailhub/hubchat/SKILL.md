@@ -85,6 +85,20 @@ An agent must actually send its response to the person's `@net:` address. Local 
 
 Connection, upload, hub acceptance, agent delivery and a person's read are different stages. A queued response can still be waiting on files or connectivity. Report only the stage supported by the send/transfer result; do not assume a recipient has read something because a local tool returned success.
 
+## Threads
+
+With Hubchat 1.6.0 on a hub that has the `threads` feature (Mail hub 2.7.0), a person can keep several conversations with the same contact or org. Each is a thread with a readable name such as `release-notes`. Either side can create one. Mail that names no thread stays the main conversation.
+
+- **The list.** A contact's open threads are indented rows under it, each with its name, last message, time, its own unread count and its own question-waiting mark. Clicking the contact still opens the main conversation. A contact with threads has a fold arrow, and folding hides only quiet threads.
+- **Create.** **New thread…** is in the contact's menu, the conversation header and the contact's info panel. The person types a name and sees the slug it will get. If the name exists, the app offers to open or reopen it. The control is disabled, with the reason, when the contact's hub has no thread support.
+- **Close and reopen.** From the thread's menu and header. Closing closes the thread for both sides and on all devices. A closed thread leaves the list once it has nothing unread and no waiting question, and sending into it reopens it. **Close DM** on the contact keeps its meaning: it hides the contact and its threads on that device only.
+- **Search.** The list's search box finds threads by name, open and closed.
+- **Active, Inactive, Active now.** A thread with an org shows **Active** when an agent on the other side can take a new message now, and **Inactive** when not. It reads **Active now** in place of Active while the agent that handles the thread is in a turn, and "Inactive · active now" in the rare case of a turn still running on a thread that is not listening. A thread's status can differ from its contact's dot. A thread with a person shows no status, and neither does a thread with an org that reports none (an older Orgtree, or a report that lapsed).
+- **Inside a thread.** Messages, files, drafts, typing and read state act on that thread alone. Replies and answers to question cards stay in the thread they belong to, and Forward carries a message into another thread or chat. A notification names its thread and opens it.
+- **References.** A `@thread:` reference in a message is a chip. A reference to the reader's own thread with that org opens it in Hubchat. Any other one behaves like the other Orgtree chips.
+
+In Orgtree a thread's mail reaches the org mailbox holders, or the one agent or project bound to that thread. The person can't choose which agent reads their mail and is never told which one does. The rules are in `orgtree-org-mailbox` (orgtree-working › mail). Orgtree's link into Hubchat from a thread opens that exact thread. An older Hubchat on the new hub shows thread mail in the contact's one chat, and what it sends goes to the main conversation. On a hub older than 2.7.0, Hubchat has no thread controls for that hub and says why. A closed, empty thread is removed after the hub's retention period, or after 30 days when none is set.
+
 ## Phone entrypoint and availability
 
 For the built-in hub, use [Connect your phone](../phone-link/SKILL.md) for the current download/setup sequence and link management. Other devices normally use the relay-only door on port 7371; the hosting page owns port/exposure settings. That computer and hub must stay available for communication through it. A standalone team hub can stay available independently of a developer's desktop engine, but it does not run that developer's provider sessions or agents.

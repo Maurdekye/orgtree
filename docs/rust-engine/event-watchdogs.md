@@ -30,6 +30,7 @@ of identifiers and state labels, never raw change-log details or feed bodies.
 | `project.event` | A project's event was fired to its listeners (`domain::listeners::fire`, user 2026-10-19); scope Agent(org, project), reach-checked like DEAD_LETTER. Payload: project, project_id, by, delivered, has_message — never the message text. |
 | `documents.created`, `documents.updated`, `documents.changed` | Presentation created/replaced, or document feed change; document/agent ID only |
 | `audience.requested`, `audience.granted`, `audience.denied`, `audience.revoked` | Existing audience transaction committed; identities only |
+| `thread.created`, `thread.closed`, `thread.reopened`, `thread.removed`, `thread.bound`, `thread.unbound`, `thread.weak.added`, `thread.weak.removed`, `thread.audience.requested`, `thread.audience.granted`, `thread.audience.denied`, `thread.mail.waiting`, `thread.listening.changed` | Hub threads (4.9.0): thirteen events with `peer` and `thread` in every payload and never message text, a quote, a file name or a reason. They have their own visibility rule, not the agent predicate below: see [hub threads](hub-threads.md), section 7 |
 | `cli.started`, `cli.ready`, `cli.cold`, `cli.evicted` | Existing process/warmth publication and eviction seams; agent ID |
 | `agents.active`, `agents.live` | Mid-turn or live membership changed; count, previous count and scope |
 

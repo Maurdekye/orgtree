@@ -62,6 +62,10 @@ notice. Your own ORG STATE lists effective audiences and their explicit/project
 sources without inspection rights. Passive notices announce when inherited
 access starts or ends, including joining/leaving a project with an audience.
 
+## Hub threads use orgtree_thread
+
+A binding to an outside hub thread (direct audience to one thread with one `@net:` contact) and a weak thread link are not granted here. [orgtree_thread](../tool-thread/SKILL.md) is the only tool that grants, revokes, requests and denies them, and it has its own rules for who may. `extern` and `extern-weak` still mean the org mailbox as a whole. Your ORG STATE lists your thread bindings and weak thread links among your audiences. For direct contact between the user and one agent over the hub, use a thread, not a weak org-mailbox link: see [the org mailbox](../org-mailbox/SKILL.md#threads-direct-contact-with-one-agent). Save as template's Include audiences choice never captures thread links. Its separate Include threads choice saves presets without a contact: see `orgtree-org-templates` (orgtree-app › org-settings).
+
 ## Refusals to act on
 
 Missing target/from/grantee fields are reported with the action that needs them. Other common refusals are no live named agent, self-request/self-grant, already-held audience, no request waiting on you, grantee outside the allowed relationship for that grant, non-top-level user grant, invalid grantor relationship, no current grant to revoke, or disabled outside mailbox. Apply the pending-request exceptions above before treating an outside-subtree grantee as forbidden. Correct the relationship/party field or ask the actual holder; changing an audience is not a way to expand your own tools or settings authority.
@@ -85,5 +89,6 @@ A project's nearest real-agent superior manages its audience requests and decisi
 - [orgtree-chain-and-audiences](../chain-and-audiences/SKILL.md)
 - [orgtree-external-mail](../external-mail/SKILL.md)
 - [orgtree-org-mailbox](../org-mailbox/SKILL.md)
+- [orgtree-tool-thread](../tool-thread/SKILL.md)
 
 For suggested team patterns, see `orgtree-committee-mode` and `orgtree-dev-team` (orgtree-workflows › collaboration-patterns).
