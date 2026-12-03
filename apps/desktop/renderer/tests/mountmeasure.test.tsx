@@ -19,10 +19,22 @@ import './harness'
 import { fireResize, flush, inAct, mountView, resizeWatchers } from './harness'
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { useLayoutEffect } from 'react'
 import { ReceivedMailBody } from '../src/canvas/mailpreview'
 import { DocketDescription } from '../src/canvas/docketdesc'
 import { CardFace } from '../src/canvas/cardface'
+import { foldAt } from '../src/canvas/foldlines'
+import { resizeComposer } from '../src/composerautosize'
+import { DeskChat } from '../src/canvas/desk'
+import { QuickChat } from '../src/QuickChatBox'
+import { resetConvos } from '../src/convo'
+import { resetStaffingOptionsForTests } from '../src/canvas/staffingoptions'
+import { composerAgent, seedComposer } from './composerfocus-fixture'
+import { legacyAppBackend } from './appfeed-fixture'
+import { FakeServer, installFetch, useFakeClock, realClock } from './harness'
+import type { CanvasNode } from '../src/canvas/shared'
 import type { RefWorld } from '../src/canvas/reflinks'
+import type { TreePayload } from '../src/types'
 
 const WORLD: RefWorld = { org: 'org1', items: new Map(), agents: new Map() }
 const win = () => (globalThis as unknown as { window: Window & typeof globalThis }).window
@@ -127,4 +139,192 @@ test('MM3 a card face fits once at mount, not again for the observer\'s first de
   await inAct(async () => { fireResize(frame); await flush(2) })
   assert.equal(fits, 2, 'a real host resize still refits')
   assert.equal(Number(frame.dataset.cardScale), .5)
+})
+
+test('MM4 cardface ignores non-layout attributes and overlay mounts, while still refitting real content changes', async t => {
+  const proto = HTMLElement.prototype, saved = new Map<string, PropertyDescriptor | undefined>()
+  let fits = 0, wide = 110
+  for (const key of ['clientWidth', 'clientHeight', 'offsetWidth', 'offsetHeight', 'scrollWidth', 'scrollHeight']) {
+    saved.set(key, Object.getOwnPropertyDescriptor(proto, key))
+    Object.defineProperty(proto, key, { configurable: true, get(this: HTMLElement) {
+      if (this.classList.contains('card-face')) return 110
+      if (this.classList.contains('card-face-inner')) { if (key === 'scrollWidth') { fits++; return wide } return 110 }
+      return saved.get(key)?.get?.call(this) ?? 0
+    } })
+  }
+  t.after(() => { for (const [key, d] of saved) if (d) Object.defineProperty(proto, key, d); else delete (proto as unknown as Record<string, unknown>)[key] })
+  const view = (title: string, overlay: boolean, text = 'worker') => (
+    <CardFace>
+      <div className="sq-title" title={title} aria-label={title} data-ping={title}>
+        <span>{text}</span>
+        {overlay && <span className="name-full" data-card-fit-overlay="true">{text}</span>}
+      </div>
+    </CardFace>
+  )
+  const v = await mountView(view('a', false), el => el); t.after(() => v.unmount())
+  await inAct(async () => { await flush(4) })
+  assert.equal(fits, 1, 'positive control: initial mount fits once')
+  await v.render(view('b', false))
+  await v.render(view('c', true))
+  await v.render(view('d', false))
+  await inAct(async () => { await flush(4) })
+  assert.equal(fits, 1, `non-layout attribute and overlay-only changes triggered ${fits - 1} extra fitAll() passes`)
+  wide = 220
+  await v.render(view('d', false, 'a much longer worker name'))
+  await inAct(async () => { await flush(4) })
+  assert.equal(fits, 2, 'real text growth still refits')
+  assert.equal(Number(v.el.querySelector<HTMLElement>('.card-face')!.dataset.cardScale), .5)
+})
+
+test('MM5 foldAt caches measured bodies with real height across remounts and misses on width change', async t => {
+  const w = win(), proto = w.HTMLElement.prototype
+  let width = 400, height = 240, rangeCalls = 0
+  const realRect = proto.getBoundingClientRect
+  const realW = Object.getOwnPropertyDescriptor(proto, 'offsetWidth')
+  const realH = Object.getOwnPropertyDescriptor(proto, 'offsetHeight')
+  const realRects = w.Range.prototype.getClientRects
+  const seen = new Map<string, number>()
+  proto.getBoundingClientRect = function () {
+    return { top: 0, left: 0, right: width, bottom: height, width, height, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+  }
+  Object.defineProperty(proto, 'offsetWidth', { configurable: true, get: () => width })
+  Object.defineProperty(proto, 'offsetHeight', { configurable: true, get: () => height })
+  w.Range.prototype.getClientRects = function (this: Range) {
+    rangeCalls++
+    const text = this.startContainer.textContent ?? ''
+    if (!seen.has(text)) seen.set(text, seen.size)
+    const i = seen.get(text)!
+    return [{ top: i * 20, bottom: i * 20 + 16, left: 0, right: 200, width: 200, height: 16, x: 0, y: i * 20,
+      toJSON: () => ({}) } as DOMRect] as unknown as DOMRectList
+  }
+  t.after(() => {
+    proto.getBoundingClientRect = realRect
+    if (realW) Object.defineProperty(proto, 'offsetWidth', realW); else delete (proto as unknown as Record<string, unknown>).offsetWidth
+    if (realH) Object.defineProperty(proto, 'offsetHeight', realH); else delete (proto as unknown as Record<string, unknown>).offsetHeight
+    w.Range.prototype.getClientRects = realRects
+  })
+  const make = () => {
+    const el = document.createElement('div')
+    el.innerHTML = LONG
+    return el
+  }
+  const first = foldAt(make(), 5)
+  assert.ok(first.limit !== null && first.lines === 12, 'positive control: first call measures 12 lines and folds')
+  assert.ok(rangeCalls >= 12, 'positive control: first call walked text nodes')
+  const afterFirst = rangeCalls
+  const second = foldAt(make(), 5)
+  assert.deepEqual(second, first, 'cached measurement matches exact limit and lines')
+  assert.equal(rangeCalls - afterFirst, 0, `second measurement of identical body walked ${rangeCalls - afterFirst} text nodes`)
+  width = 800
+  const wider = foldAt(make(), 5)
+  assert.equal(wider.lines, 12)
+  assert.ok(rangeCalls > afterFirst, 'a width change misses the cache and re-measures')
+})
+
+test('MM6 resizeComposer skips forced layout on untouched empty composer, still grows and shrinks on edits', () => {
+  const ta = document.createElement('textarea')
+  ta.rows = 2
+  document.body.append(ta)
+  let reads = 0
+  Object.defineProperty(ta, 'scrollHeight', { configurable: true, get: () => { reads++; return ta.value ? 120 : 40 } })
+  try {
+    resizeComposer(ta)
+    assert.equal(reads, 0, 'untouched empty composer must not force scrollHeight layout')
+    assert.equal(ta.style.height, '', 'untouched empty composer keeps natural CSS height')
+    ta.value = 'line 1\nline 2\nline 3'
+    resizeComposer(ta)
+    assert.equal(reads, 1, 'non-empty composer measures scrollHeight')
+    assert.ok(ta.style.height.endsWith('px'), 'non-empty composer sets inline height')
+    ta.value = ''
+    resizeComposer(ta)
+    assert.equal(reads, 2, 'clearing a previously grown composer still measures and shrinks it back')
+  } finally { ta.remove() }
+})
+
+test('MM7 desk composer defers auto-focus out of ref callback and ignores initial ResizeObserver delivery', async t => {
+  useFakeClock(); resetConvos(); installFetch(new FakeServer()); seedComposer()
+  const w = win()
+  const proto = w.HTMLTextAreaElement.prototype
+  const hProto = w.HTMLElement.prototype
+  const realFocus = proto.focus
+  const realScroll = Object.getOwnPropertyDescriptor(hProto, 'scrollHeight')
+  const realClientW = Object.getOwnPropertyDescriptor(hProto, 'clientWidth')
+  let width = 320, scrollReads = 0, focusedDuringLayout = false, layoutEffectsDone = false
+  Object.defineProperty(hProto, 'scrollHeight', { configurable: true, get(this: HTMLElement) {
+    if (this.tagName === 'TEXTAREA') scrollReads++
+    return 44
+  } })
+  Object.defineProperty(hProto, 'clientWidth', { configurable: true, get(this: HTMLElement) {
+    return this.tagName === 'TEXTAREA' ? width : (realClientW?.get?.call(this) ?? 0)
+  } })
+  proto.focus = function (this: HTMLTextAreaElement, opts?: FocusOptions) {
+    if (!layoutEffectsDone) focusedDuringLayout = true
+    return realFocus.call(this, opts)
+  }
+  const node = { ...composerAgent, id: 'desk-mm7' } as CanvasNode
+  let v: Awaited<ReturnType<typeof mountView>> | undefined
+  t.after(async () => {
+    proto.focus = realFocus
+    if (realScroll) Object.defineProperty(hProto, 'scrollHeight', realScroll)
+    else delete (hProto as unknown as Record<string, unknown>).scrollHeight
+    if (realClientW) Object.defineProperty(hProto, 'clientWidth', realClientW)
+    else delete (hProto as unknown as Record<string, unknown>).clientWidth
+    await v?.unmount(); resetConvos(); realClock()
+  })
+  const Probe = () => {
+    useLayoutEffect(() => { layoutEffectsDone = true }, [])
+    return <DeskChat node={node} map={new Map([[node.id, node]])} slug="synthetic-mm7" op={async () => ({})} toast={() => {}} />
+  }
+  v = await mountView(<Probe />, el => el)
+  await inAct(async () => { await flush(5) })
+  const ta = v.el.querySelector<HTMLTextAreaElement>('textarea')!
+  assert.ok(ta, 'positive control: desk composer mounted')
+  assert.equal(document.activeElement, ta, 'composer still auto-focuses after mount effects')
+  assert.equal(focusedDuringLayout, false, 'auto-focus must run in useEffect after layout effects, not synchronously in ref callback')
+  ta.value = 'draft'
+  ta.style.height = '60px'
+  const beforeRO = scrollReads
+  await inAct(async () => { fireResize(ta); await flush(2) })
+  assert.equal(scrollReads - beforeRO, 0, 'initial ResizeObserver delivery on unchanged width must not force grow()')
+  width = 480
+  await inAct(async () => { fireResize(ta); await flush(2) })
+  assert.equal(scrollReads - beforeRO, 1, 'real width resize still calls grow()')
+})
+
+test('MM8 QuickChat skips redundant rowNeed layout reads on same-width resize and non-preview typing', async t => {
+  localStorage.clear(); resetStaffingOptionsForTests()
+  const prevFetch = globalThis.fetch
+  globalThis.fetch = legacyAppBackend((async (input: RequestInfo | URL) => {
+    const p = new URL(String(input), 'http://localhost').pathname
+    return p.endsWith('/staffing-options') ? new Response(JSON.stringify({}), { status: 200 })
+      : new Response(JSON.stringify({ providers: [] }), { headers: { 'content-type': 'application/json' } })
+  }) as typeof fetch)
+  const proto = win().HTMLElement.prototype
+  const realRect = proto.getBoundingClientRect
+  let boxW = 900, controlRects = 0
+  proto.getBoundingClientRect = function (this: HTMLElement) {
+    if (this.matches('.quickchat-model')) controlRects++
+    const w = this.matches('.quickchat') ? boxW
+      : this.matches('.quickchat-model, .quickchat-superior, .effort-bar, .quickchat-attach, .quickchat-send') ? 60 : 0
+    return { width: w, height: 22, top: 0, left: 0, right: w, bottom: 22, x: 0, y: 0, toJSON() {} } as DOMRect
+  }
+  const tree = { slug: 'mm8', roots: [], default_top_grant: 50 } as unknown as TreePayload
+  let v: Awaited<ReturnType<typeof mountView>> | undefined
+  t.after(async () => {
+    await v?.unmount(); proto.getBoundingClientRect = realRect; globalThis.fetch = prevFetch
+    localStorage.clear(); resetStaffingOptionsForTests()
+  })
+  v = await mountView(<QuickChat slug="mm8" tree={tree} op={async () => ({})} toast={() => {}} onHired={() => {}} />, el => el)
+  await inAct(async () => { await flush(10) })
+  const root = v.el.querySelector<HTMLElement>('.quickchat')!
+  assert.ok(controlRects >= 1, 'positive control: mount measured rowNeed')
+  const afterMount = controlRects
+  // pure container resize (no DOM content change): uses cached needRef instead of re-running rowNeed
+  boxW = 860
+  await inAct(async () => { fireResize(root); await flush(4) })
+  assert.equal(controlRects - afterMount, 0, `pure container resize re-ran rowNeed ${controlRects - afterMount} times`)
+  // real squeeze below cached need still collapses into dropdown
+  boxW = 200
+  await inAct(async () => { fireResize(root); await flush(4) })
+  assert.ok(v.el.querySelector('.quickchat-options'), 'squeeze below cached rowNeed still collapses')
 })
