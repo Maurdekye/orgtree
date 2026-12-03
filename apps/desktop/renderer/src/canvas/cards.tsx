@@ -1821,12 +1821,17 @@ export const NodeSquare = memo(function NodeSquare({ node, pos, lod, focused: de
   const cardRef = useRef<HTMLDivElement>(null)
   const hoveredRef = useRef(false)
   const farEligible = lod === 'mini' && !focused && !mapMode
+  // `nameHover` drives both the far-zoom plate (`lod === 'mini'`) and the
+  // medium-zoom truncated-name `<CardName>` overlay (`lod === 'norm'`), so keep
+  // it active for every unfocused non-map card (including across mini <-> norm
+  // transitions under a stationary pointer).
+  const hoverEligible = !focused && !mapMode
   const [nameHover, setNameHover] = useState(false)
   const [nameFocus, setNameFocus] = useState(false)
   useEffect(() => {
-    setNameHover(farEligible ? hoveredRef.current : false)
+    setNameHover(hoverEligible ? hoveredRef.current : false)
     if (!farEligible) setNameFocus(false)
-  }, [farEligible])
+  }, [hoverEligible, farEligible])
   // The menu is a React child of the card, and closing it removes the element
   // under the pointer (or the focus), so no pointerleave / blur ever arrives: drop both on close.
   // A pointer still over the card puts it back with its next move.
@@ -1844,15 +1849,13 @@ export const NodeSquare = memo(function NodeSquare({ node, pos, lod, focused: de
       let over = false
       try { over = !!el?.matches(':hover') } catch { /* no :hover support */ }
       hoveredRef.current = over
-      if (farEligible) {
-        setNameHover(over)
-        setNameFocus(!!el && el.contains(el.ownerDocument.activeElement))
-      }
+      if (hoverEligible) setNameHover(over)
+      if (farEligible) setNameFocus(!!el && el.contains(el.ownerDocument.activeElement))
     }
     settle()
     const t = setTimeout(settle, 120)
     return () => clearTimeout(t)
-  }, [nameMenuOpen, farEligible])
+  }, [nameMenuOpen, hoverEligible, farEligible])
   // FAR-ZOOM NAME ABOVE EVERY CARD. At mini the hovered card is deliberately
   // painted UNDER its neighbours (styles.css `.sq.mini:hover { z-index: 0 }`, so
   // the hire token never steals a neighbour's press), and the name reveal lives
@@ -1928,16 +1931,16 @@ export const NodeSquare = memo(function NodeSquare({ node, pos, lod, focused: de
       }}
       onFocus={(e) => { if (farEligible && e.currentTarget.contains(e.target as Node)) setNameFocus(true) }}
       onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setNameFocus(false) }}
-      onPointerEnter={() => { hoveredRef.current = true; if (farEligible) setNameHover(true) }}
+      onPointerEnter={() => { hoveredRef.current = true; if (hoverEligible) setNameHover(true) }}
       onPointerMove={(e) => {
-        if (e.buttons === 0) { hoveredRef.current = true; if (farEligible) setNameHover(true) }
+        if (e.buttons === 0) { hoveredRef.current = true; if (hoverEligible) setNameHover(true) }
         trackEdge(e); onDragMove(e, node.id)
       }}
       onPointerUp={(e) => onDragEnd(e, node.id, node, focused)}
       onPointerLeave={() => {
         hoveredRef.current = false
         setExpandedHireEdge(null)
-        if (farEligible) setNameHover(false)
+        setNameHover(false)
       }}
       /* the card's context menu — NOT at desk zoom: the open desk is its own
          surface (chat text, mail rows, its own header controls), and a

@@ -174,10 +174,11 @@ export const ProjectSquare = memo(function ProjectSquare({ node, pos, lod, focus
   const [nameHover, setNameHover] = useState(false)
   const [nameFocus, setNameFocus] = useState(false)
   const farEligible = lod === 'mini' && !focused
+  const hoverEligible = !focused
   useEffect(() => {
-    setNameHover(farEligible ? hoveredRef.current : false)
+    setNameHover(hoverEligible ? hoveredRef.current : false)
     if (!farEligible) setNameFocus(false)
-  }, [farEligible])
+  }, [hoverEligible, farEligible])
   const farReveal = useFarZoomReveal(farEligible, farEligible && (nameHover || nameFocus))
   // The card carries the same folder-then-name group as the floating plate, as
   // an agent card carries its own: hidden while the plate shows, it is the CSS
@@ -197,15 +198,13 @@ export const ProjectSquare = memo(function ProjectSquare({ node, pos, lod, focus
       let over = false
       try { over = !!el?.matches(':hover') } catch { /* no :hover support */ }
       hoveredRef.current = over
-      if (farEligible) {
-        setNameHover(over)
-        setNameFocus(!!el && el.contains(el.ownerDocument.activeElement))
-      }
+      if (hoverEligible) setNameHover(over)
+      if (farEligible) setNameFocus(!!el && el.contains(el.ownerDocument.activeElement))
     }
     settle()
     const timer = setTimeout(settle, 120)
     return () => clearTimeout(timer)
-  }, [menu.isOpen, farEligible])
+  }, [menu.isOpen, hoverEligible, farEligible])
   const cls = ['sq', 'project', node.state, deskOpen ? 'desk' : lod, 'edge-' + edge]
   // subtree fold rollup, the agent card's own classes (subtreefold.ts): a
   // collapsed project whose hidden member is mid-turn or needs the user
@@ -261,11 +260,11 @@ export const ProjectSquare = memo(function ProjectSquare({ node, pos, lod, focus
       aria-label={`project ${node.id}`}
       onFocus={(e) => { if (farEligible && e.currentTarget.contains(e.target as Node)) setNameFocus(true) }}
       onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setNameFocus(false) }}
-      onPointerEnter={() => { hoveredRef.current = true; if (farEligible) setNameHover(true) }}
-      onPointerLeave={() => { hoveredRef.current = false; setExpandedHire(null); if (farEligible) setNameHover(false) }}
+      onPointerEnter={() => { hoveredRef.current = true; if (hoverEligible) setNameHover(true) }}
+      onPointerLeave={() => { hoveredRef.current = false; setExpandedHire(null); setNameHover(false) }}
       // a desk's own presses pan the canvas or work its controls, as an agent desk's do
       onPointerDown={(e) => { if (!deskOpen) onDragStart(e, node.id) }}
-      onPointerMove={(e) => { if (e.buttons === 0) { hoveredRef.current = true; if (farEligible) setNameHover(true) } trackEdge(e); onDragMove(e, node.id) }}
+      onPointerMove={(e) => { if (e.buttons === 0) { hoveredRef.current = true; if (hoverEligible) setNameHover(true) } trackEdge(e); onDragMove(e, node.id) }}
       onPointerUp={(e) => onDragEnd(e, node.id, node, false)}
       onPointerCancel={(e) => onDragCancel(e, node.id)}
       onClick={(e) => {
