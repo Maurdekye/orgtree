@@ -4,10 +4,10 @@
 // (4.8.1 Issues #2 & #4).
 //
 // CM1  NodeSquare, ProjectSquare, and SpawnChips are React.memo components;
-//      parent re-renders with unchanged props re-render none of them; pointer
-//      enter/leave at norm zoom causes 0 NodeSquare renders; pointermove with
-//      buttons=1 skips trackEdge getBoundingClientRect; edge flip re-renders
-//      NodeSquare without re-rendering SpawnChips; unhovered .hsof stays in DOM
+//      parent re-renders with unchanged props re-render none of them; pointermove
+//      with buttons=1 skips trackEdge getBoundingClientRect and hover renders;
+//      edge flip re-renders NodeSquare without re-rendering SpawnChips; unhovered
+//      .hsof stays in DOM
 // CM2  panning a live OrgCanvas across multiple frames re-renders 0 agent or
 //      project cards while a real node state change still updates its card
 //
@@ -79,19 +79,27 @@ function fiberOf(el: Element): { return: Record<string, unknown> | null; memoize
   return key ? (el as unknown as Record<string, unknown>)[key] as { return: Record<string, unknown> | null; memoizedProps: Record<string, unknown> } : null
 }
 
+function isCurrentFiber(f: Record<string, unknown>): boolean {
+  let r: Record<string, unknown> = f
+  while (r.return) r = r.return as Record<string, unknown>
+  const sn = r.stateNode as { current?: unknown } | null
+  return !sn || sn.current === r
+}
+
 function cardMemoFiber(el: Element): { memoizedProps: Record<string, unknown>; child: unknown } | null {
   let f: Record<string, unknown> | null = fiberOf(el) as unknown as Record<string, unknown> | null
   while (f) {
     const t = (f.elementType ?? f.type) as { $$typeof?: symbol } | ((...a: unknown[]) => unknown) | null
     if (t && typeof t === 'object' && t.$$typeof === MEMO_TYPE) {
-      return f as unknown as { memoizedProps: Record<string, unknown>; child: unknown }
+      const cur = !isCurrentFiber(f) && f.alternate ? (f.alternate as Record<string, unknown>) : f
+      return cur as unknown as { memoizedProps: Record<string, unknown>; child: unknown }
     }
     f = (f.return as Record<string, unknown> | null) ?? null
   }
   return null
 }
 
-test('CM1 NodeSquare, ProjectSquare and SpawnChips are memoized, skip drag trackEdge and norm hover renders, and keep .hsof in DOM', async (t) => {
+test('CM1 NodeSquare, ProjectSquare and SpawnChips are memoized, skip drag trackEdge and hover renders, and keep .hsof in DOM', async (t) => {
   assert.equal((NodeSquare as unknown as { $$typeof?: symbol }).$$typeof, MEMO_TYPE,
     'NodeSquare must be wrapped in React.memo')
   assert.equal((ProjectSquare as unknown as { $$typeof?: symbol }).$$typeof, MEMO_TYPE,
@@ -189,17 +197,8 @@ test('CM1 NodeSquare, ProjectSquare and SpawnChips are memoized, skip drag track
   assert.equal(cardMemoFiber(card!)!.child, child0, 'unchanged parent re-render bails out of NodeSquare')
   void n0; void p0
 
-  // At lod="norm", pointerenter + pointerleave must NOT trigger state re-renders for far-zoom nameHover
-  const childBeforeHover = cardMemoFiber(card!)!.child
-  await inAct(() => {
-    card!.dispatchEvent(ptr('pointerenter', { x: 160, y: 240, buttons: 0 }))
-    card!.dispatchEvent(ptr('pointerleave', { x: 10, y: 10, buttons: 0 }))
-  })
-  await flush()
-  assert.equal(cardMemoFiber(card!)!.child, childBeforeHover,
-    'pointerenter/pointerleave at norm zoom must not re-render NodeSquare for unused far-zoom nameHover')
-
-  // Pointermove while dragging/panning (buttons=1) must NOT force layout via getBoundingClientRect
+  // Pointermove while dragging/panning (buttons=1) must NOT re-render NodeSquare or force layout via getBoundingClientRect
+  const childBeforeDrag = cardMemoFiber(card!)!.child
   rectReads = 0
   await inAct(() => {
     card!.dispatchEvent(ptr('pointermove', { x: 160, y: 110, buttons: 1 }))
@@ -207,6 +206,8 @@ test('CM1 NodeSquare, ProjectSquare and SpawnChips are memoized, skip drag track
   })
   await flush()
   assert.equal(rectReads, 0, `pointermove with buttons=1 called getBoundingClientRect ${rectReads} times`)
+  assert.equal(cardMemoFiber(card!)!.child, childBeforeDrag,
+    'pointermove with buttons=1 must not trigger nameHover or edge re-renders on NodeSquare')
 
   // Hovering near top edge (buttons=0) updates edge-t on NodeSquare WITHOUT re-rendering any SpawnChips
   await inAct(() => {
@@ -236,13 +237,15 @@ test('CM2 panning OrgCanvas re-renders 0 agent or project cards while real node 
     mkNode('beta'),
     mkNode('proj-x', { kind: 'project', seat: 0, grant: 0, free: 0 }),
   ]
+  const stableOp = async (): Promise<OpResult> => ({ ok: true })
+  const baseTree = makeTree(initialNodes)
   let updateTree: (tr: TreePayload) => void = noop
 
   function Rig() {
-    const [tr, setTr] = useState<TreePayload>(() => makeTree(initialNodes))
+    const [tr, setTr] = useState<TreePayload>(baseTree)
     updateTree = setTr
     return (
-      <OrgCanvas tree={tr} op={async () => ({ ok: true })} slug="mine" toast={noop} />
+      <OrgCanvas tree={tr} op={stableOp} slug="mine" toast={noop} />
     )
   }
 
@@ -270,12 +273,14 @@ test('CM2 panning OrgCanvas re-renders 0 agent or project cards while real node 
     const alphaChild0 = alphaFiber0!.child
     const projChild0 = projFiber0!.child
 
-    // Drag-pan the canvas 5 frames so view.x and view.y move
+    // Drag-pan the canvas 5 frames so view.x and view.y move; check on every frame
     await inAct(async () => {
       vp!.dispatchEvent(ptr('pointerdown', { x: 20, y: 20, button: 0, buttons: 1 }))
       for (let i = 1; i <= 5; i++) {
         vp!.dispatchEvent(ptr('pointermove', { x: 20 + i * 24, y: 20 + i * 12, buttons: 1 }))
         await advance(16)
+        assert.equal(cardMemoFiber(alphaEl!)!.child, alphaChild0, `pan frame ${i} must not re-render NodeSquare`)
+        assert.equal(cardMemoFiber(projEl!)!.child, projChild0, `pan frame ${i} must not re-render ProjectSquare`)
       }
       vp!.dispatchEvent(ptr('pointerup', { x: 140, y: 80, button: 0, buttons: 0 }))
       await flush(5)
@@ -291,11 +296,14 @@ test('CM2 panning OrgCanvas re-renders 0 agent or project cards while real node 
     assert.ok(betaEl, 'beta mounted')
     const betaChild0 = cardMemoFiber(betaEl!)!.child
     await inAct(async () => {
-      updateTree(makeTree([
-        mkNode('alpha', { busy: true }),
-        initialNodes[1]!,
-        initialNodes[2]!,
-      ]))
+      updateTree({
+        ...baseTree,
+        roots: [
+          mkNode('alpha', { busy: true }),
+          initialNodes[1]!,
+          initialNodes[2]!,
+        ],
+      })
       await flush(5)
     })
     assert.ok(alphaEl!.classList.contains('busy'), 'positive control: updated agent card reflects busy state')

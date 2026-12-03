@@ -2150,15 +2150,23 @@ export function withDraftTree(tree: TreePayload, draft: DraftState | null, posit
     const at = b!.side === 'right' ? i + 1 : i     // nUIA: i ≥ 0 ⇒ b matched
     return [...kids.slice(0, at), draftNode(), ...kids.slice(at)]
   }
-  const mk = (n: TreeNode): CanvasNode => ({
-    ...n,
-    children: draft && draft.parent === n.id
-      ? place(n.children.map(mk)) : n.children.map(mk),
-  })
+  if (!draft) {
+    return {
+      id: USER, title: 'you', tier: null, state: 'user',
+      hidden_retired_children: tree.foreground?.hidden_retired_roots,
+      children: tree.roots as CanvasNode[],
+    }
+  }
+  const mk = (n: TreeNode): CanvasNode => {
+    const mapped = n.children.map(mk)
+    const kids = draft.parent === n.id ? place(mapped) : mapped
+    const same = kids.length === n.children.length && kids.every((c, i) => c === n.children[i])
+    return same ? (n as CanvasNode) : { ...n, children: kids }
+  }
   return {
     id: USER, title: 'you', tier: null, state: 'user',
     hidden_retired_children: tree.foreground?.hidden_retired_roots,
-    children: draft && draft.parent === null
+    children: draft.parent === null
       ? place(tree.roots.map(mk)) : tree.roots.map(mk),
   }
 }
@@ -2258,10 +2266,14 @@ export function orgPxc(tree: TreePayload): number {
   return Math.min((NODE_H * 1.25) / avg, (NODE_H * 1.6) / max)
 }
 
+const flattenedNode = new WeakMap<CanvasNode, { parent: string | null; out: CanvasNode }>()
 export function flatten(root: CanvasNode, _seats: Record<string, number>): Map<string, CanvasNode> {
   const map = new Map<string, CanvasNode>()
   const walk = (n: CanvasNode, parent: string | null) => {
-    map.set(n.id, { ...n, parent })
+    const prev = flattenedNode.get(n)
+    const out = prev && prev.parent === parent ? prev.out : { ...n, parent }
+    if (!prev || prev.out !== out) flattenedNode.set(n, { parent, out })
+    map.set(n.id, out)
     // NO lineage pseudo-cards (D-120, final form). The org axis and the
     // pseudo-card path must carry DISJOINT id sets — same id from both lets
     // sibling order decide which card wins, silently — and after the ruling's

@@ -43,13 +43,17 @@ export function pruneRetiredView(root: CanvasNode, hideRetired: boolean,
 }
 
 export function canonPiles(n: CanvasNode): CanvasNode {
-    const kids = (n.children ?? []).map(canonPiles)
+    const raw = n.children ?? []
+    const kids = raw.map(canonPiles)
+    const same = (a: readonly CanvasNode[], b: readonly CanvasNode[]) =>
+      a.length === b.length && a.every((c, i) => c === b[i])
     const arch = kids.filter((c) => c.state === 'archived')
-    if (arch.length < 2) return { ...n, children: kids }
+    if (arch.length < 2) return n.children && same(kids, n.children) ? n : { ...n, children: kids }
     const at = kids.findIndex((c) => c.state === 'archived')
     const before = kids.slice(0, at).filter((c) => c.state !== 'archived')
     const after = kids.slice(at).filter((c) => c.state !== 'archived')
-    return { ...n, children: [...before, ...arch, ...after] }
+    const ordered = [...before, ...arch, ...after]
+    return n.children && same(ordered, n.children) ? n : { ...n, children: ordered }
   }
 
 export function viewPiles(vroot: CanvasNode, pileFront: Record<string, string>, crowdPiles: boolean, hideRetired: boolean, shownRetired: ReadonlySet<string>) {   // pile key ("<parent>|a"/"<parent>|c") → pile

@@ -5331,7 +5331,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
               tree={projFocused ? tree : undefined} map={projFocused ? map : undefined}
               treeRef={treeRef} mapRef={mapRef}
               headerFacts={projMeta!.facts} deskTabs={projMeta!.tabs}
-              refs={canvasRefs} onJump={centerOn}
+              refs={projFocused ? canvasRefs : undefined} onJump={centerOn}
               onPin={!isMobile ? h.onPin : undefined}
               dragging={nodeDrag.current?.id === n.id && nodeDrag.current!.moved}
               isDrop={dropId === n.id}
