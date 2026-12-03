@@ -35,7 +35,7 @@ import type { Toast } from './toasts'
 import { HistorySurface, useUserHistory } from './historyui'
 import { Onboarding, onboardingCreate, showOnboarding } from './canvas/onboarding'
 import type { NativePreferences } from './desktop'
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createContext, Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useStableFn } from './stablefn'
 import type { ComponentProps, ReactElement, ReactNode } from 'react'
 import {
@@ -449,14 +449,35 @@ const bootMuseUsagePeek = afterBootGate(getMuseUsagePeek)
 const bootOpenRouterUsagePeek = afterBootGate(getOpenRouterUsagePeek)
 const bootProviders = afterBootGate(getProviders)
 
-// Isolated usage indicator button: subscribes to the cache-only usage peeks and
-// provider list inside this leaf button so usage/provider ticks do not re-render
-// App or OrgCanvas (and in v3 org windows, where no header usage button mounts,
-// none of these subscriptions run at all).
-const UsageButton = memo(function UsageButton({ className, onClick }: {
-  className: string
-  onClick: () => void
-}) {
+type UsageIndicator = { sev: string | null; title: string }
+interface UsageIndicatorStore {
+  value: UsageIndicator
+  listeners: Set<() => void>
+  subscribe: (fn: () => void) => () => void
+  get: () => UsageIndicator
+  publish: (next: UsageIndicator) => void
+}
+function createUsageIndicatorStore(): UsageIndicatorStore {
+  const store: UsageIndicatorStore = {
+    value: { sev: null, title: usageTitle(presenceOfPayload(null)) },
+    listeners: new Set(),
+    subscribe: (fn) => { store.listeners.add(fn); return () => { store.listeners.delete(fn) } },
+    get: () => store.value,
+    publish: (next) => {
+      if (store.value.sev === next.sev && store.value.title === next.title) return
+      store.value = next
+      for (const fn of store.listeners) fn()
+    },
+  }
+  return store
+}
+const UsageIndicatorContext = createContext<UsageIndicatorStore | null>(null)
+
+// Always-mounted isolated host for the six boot-gated side readouts (five
+// cache-only usage peeks + providers): mounts for the full lifetime of App so
+// openBootGate() releases them even when the initial tree read fails (slug &&
+// !tree), without duplicating fetches or re-rendering App / OrgCanvas on ticks.
+const UsageSideReadouts = memo(function UsageSideReadouts({ store }: { store: UsageIndicatorStore }) {
   const usagePeek = useAppRead('usage_peek', bootUsagePeek)
   const codexUsagePeek = useAppRead('codex_usage_peek', bootCodexUsagePeek)
   const agyUsagePeek = useAppRead('antigravity_usage_peek', bootAntigravityUsagePeek)
@@ -466,9 +487,26 @@ const UsageButton = memo(function UsageButton({ className, onClick }: {
     () => usagePeak(usagePeek, codexUsagePeek, agyUsagePeek, orrUsagePeek, museUsagePeek),
     [usagePeek, codexUsagePeek, agyUsagePeek, orrUsagePeek, museUsagePeek])
   const provPresence = presenceOfPayload(useAppRead('providers', bootProviders))
+  const sev = usageAlert?.sev ?? null
+  const title = usageAlert?.title ?? usageTitle(provPresence)
+  useLayoutEffect(() => {
+    store.publish({ sev, title })
+  }, [store, sev, title])
+  return null
+})
+
+// Isolated usage indicator button: reads only the derived `{ sev, title }`
+// snapshot from the per-App store so usage/provider ticks never re-render App
+// or OrgCanvas and never duplicate fallback requests across mount transitions.
+const UsageButton = memo(function UsageButton({ className, onClick }: {
+  className: string
+  onClick: () => void
+}) {
+  const store = useContext(UsageIndicatorContext)!
+  const indicator = useSyncExternalStore(store.subscribe, store.get, store.get)
   return (
-    <button className={className + (usageAlert ? ' u-' + usageAlert.sev : '')}
-      title={usageAlert?.title ?? usageTitle(provPresence)}
+    <button className={className + (indicator.sev ? ' u-' + indicator.sev : '')}
+      title={indicator.title}
       onClick={onClick}>
       <DataUsageIcon fontSize="inherit" /></button>
   )
@@ -1924,8 +1962,13 @@ export default function App() {
   ), [attentionDeskActiveAgentsOnly, setAttentionDeskActiveAgentsOnly, registerAttentionNotification, treeStatus])
   const renderOrgSlot = v3 ? renderOrgSlotFn : undefined
 
+  const usageStoreRef = useRef<UsageIndicatorStore | null>(null)
+  if (!usageStoreRef.current) usageStoreRef.current = createUsageIndicatorStore()
+  const usageStore = usageStoreRef.current
+
   return (
-    <CurrentOrg.Provider value={slug}><OrgRecordContext.Provider value={recordMode ? { slug, session: recordSession?.slug === slug ? recordSession.session : null, status: treeStatus } : null}><AgentNavProvider><ObjectNavProvider><ObjectMenuBoundary className="app" style={buttonColours} toast={toast}>
+    <CurrentOrg.Provider value={slug}><UsageIndicatorContext.Provider value={usageStore}><OrgRecordContext.Provider value={recordMode ? { slug, session: recordSession?.slug === slug ? recordSession.session : null, status: treeStatus } : null}><AgentNavProvider><ObjectNavProvider><ObjectMenuBoundary className="app" style={buttonColours} toast={toast}>
+      <UsageSideReadouts store={usageStore} />
       <NativeNotificationBridge owner={notifyOwner} onOpen={handleNativeNotice} />
       <RestartNotice />
       {/* Developer › engine debug view: off by default; while off nothing polls */}
@@ -2477,7 +2520,7 @@ export default function App() {
       </WindowMirrors>
       {/* the in-app folder picker: LAST so it stacks above every modal */}
       <FolderPickerHost />
-    </ObjectMenuBoundary></ObjectNavProvider></AgentNavProvider></OrgRecordContext.Provider></CurrentOrg.Provider>
+    </ObjectMenuBoundary></ObjectNavProvider></AgentNavProvider></OrgRecordContext.Provider></UsageIndicatorContext.Provider></CurrentOrg.Provider>
   )
 }
 
