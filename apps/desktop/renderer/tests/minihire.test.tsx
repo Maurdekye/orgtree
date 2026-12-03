@@ -34,8 +34,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { inAct, mountView } from './harness'
 import { NodeSquare } from '../src/canvas/cards'
+import { ProjectSquare } from '../src/canvas/projectcard'
 import { AGENT_SHORTCUTS_KEY, setAgentShortcutsOn } from '../src/canvas/shared'
-import type { CanvasNode } from '../src/canvas/shared'
+import type { CanvasNode, HireProviders } from '../src/canvas/shared'
 import type { OpResult } from '../src/types'
 
 declare const __SRC_DIR__: string
@@ -253,4 +254,211 @@ test('§9 touch on the arrow itself, and mouse anywhere, keep the arrow', async 
   await inAct(() => { press(arrow, 'pointerdown', 115, 122, 'mouse'); press(arrow, 'click', 115, 122, 'mouse') })
   assert.deepEqual(sink.downs, [], 'a mouse press on the arrow is the arrow\'s')
   assert.equal(view.el.querySelectorAll('.hsof.is-expanded').length, 1)
+})
+
+function stubElementsFromPoint(fn: (x: number, y: number) => Element[]): () => void {
+  const orig = Object.getOwnPropertyDescriptor(document, 'elementsFromPoint')
+  Object.defineProperty(document, 'elementsFromPoint', { configurable: true, writable: true, value: fn })
+  return () => {
+    if (orig) Object.defineProperty(document, 'elementsFromPoint', orig)
+    else delete (document as unknown as Record<string, unknown>).elementsFromPoint
+  }
+}
+
+function stubPointerCapture() {
+  const proto = window.HTMLElement.prototype as unknown as {
+    setPointerCapture?: (id: number) => void
+    releasePointerCapture?: (id: number) => void
+    hasPointerCapture?: (id: number) => boolean
+  }
+  const orig = { s: proto.setPointerCapture, r: proto.releasePointerCapture, h: proto.hasPointerCapture }
+  let captured: Element | null = null
+  proto.setPointerCapture = function (this: Element) { captured = this }
+  proto.releasePointerCapture = noop
+  proto.hasPointerCapture = function (this: Element) { return captured === this }
+  return {
+    get: () => captured,
+    reset: () => { captured = null },
+    restore: () => { proto.setPointerCapture = orig.s; proto.releasePointerCapture = orig.r; proto.hasPointerCapture = orig.h },
+  }
+}
+
+function makeNode(id: string, kind?: 'project'): CanvasNode {
+  return {
+    ...node(),
+    id, title: id,
+    ...(kind ? { kind } : {}),
+  } as unknown as CanvasNode
+}
+
+interface MultiSink { spawned: string[]; downs: string[]; downTargets: string[] }
+
+async function twoFarCards(sink: MultiSink) {
+  const centre = makeNode('centre')
+  const right = makeNode('right')
+  const map = new Map<string, CanvasNode>([[centre.id, centre], [right.id, right]])
+  const mkCard = (nd: CanvasNode, x: number) => (
+    <NodeSquare key={nd.id} node={nd} pos={{ x, y: 200 }} lod="mini" focused={false}
+      dragging={false} isDrop={false} seats={seats} codexHire={hire}
+      antigravityHire={hire} claudeHire={hire}
+      map={map} op={op} slug="org" toast={noop}
+      pxc={1} zoom={0.24} compactAt={0.8} maxTop={0} cascadeAlloc
+      onSpawn={(t) => sink.spawned.push(`${nd.id}:b:${t}`)}
+      onSpawnSide={(t, side) => sink.spawned.push(`${nd.id}:${side}:${t}`)}
+      onSpawnTop={(t) => sink.spawned.push(`${nd.id}:t:${t}`)}
+      onConfig={noop} onInbox={noop} onLineage={noop} onOpenDoc={noop}
+      onRecenter={noop} onJump={noop} onMailLink={noop}
+      onDragStart={(e, id) => { sink.downs.push(id); sink.downTargets.push((e.target as Element).className) }}
+      onDragMove={noop} onDragEnd={noop} onDragCancel={noop} />
+  )
+  const view = await mountView(<div className="space">{mkCard(centre, 186)}{mkCard(right, 372)}</div>, (el) => el)
+  const centreSq = view.el.querySelector<HTMLElement>('.sq[data-first-use-agent="centre"]')!
+  const rightSq = view.el.querySelector<HTMLElement>('.sq[data-first-use-agent="right"]')!
+  const centreBridgeR = centreSq.querySelector<HTMLElement>(':scope > .hsof-bridge.bridge-r')!
+  const rightBridgeL = rightSq.querySelector<HTMLElement>(':scope > .hsof-bridge.bridge-l')!
+  const rightArrowL = rightSq.querySelector<HTMLButtonElement>('.hsof.side-l .hire-expand')!
+  rect(centreSq, 100, 100, 30, 30)
+  rect(centreBridgeR, 130, 100, 2, 30)
+  rect(rightSq, 145, 100, 30, 30)
+  rect(rightBridgeL, 140, 100, 5, 30)
+  rect(rightArrowL, 118, 104, 22, 22)
+  return { view, centreSq, rightSq, centreBridgeR, rightBridgeL, rightArrowL }
+}
+
+test('§10 touch on .hsof-bridge resolves via elementsFromPoint to the card under the finger, never the neighbour; empty canvas does nothing; mouse unchanged', async (t) => {
+  const sink: MultiSink = { spawned: [], downs: [], downTargets: [] }
+  const { view, centreSq, centreBridgeR, rightBridgeL } = await twoFarCards(sink)
+  const cap = stubPointerCapture()
+  let stack: Element[] = []
+  const unefp = stubElementsFromPoint(() => stack)
+  t.after(() => { unefp(); cap.restore(); return view.unmount() })
+
+  // 10a. Finger 10% inside centre's right edge -> Chromium adjusts to right's bridge-l.
+  stack = [rightBridgeL, centreSq]
+  cap.reset()
+  await inAct(() => { press(rightBridgeL, 'pointerdown', 127, 115, 'touch') })
+  assert.deepEqual(sink.downs, ['centre'], 'resolves to centre, never the neighbour right')
+  assert.equal(sink.downTargets[0]?.includes('hsof-bridge'), false,
+    'redispatched target is the card itself so OrgCanvas.startNodeDrag accepts it')
+  assert.equal(cap.get() === centreSq, true, 'pointer capture moves to centre so pointerup lands there')
+
+  // 10b. Finger in the empty gap (no card under point) on right's bridge-l -> does nothing.
+  sink.downs.length = 0; sink.downTargets.length = 0; cap.reset()
+  stack = [rightBridgeL, view.el.querySelector('.space')!]
+  await inAct(() => { press(rightBridgeL, 'pointerdown', 142, 115, 'touch') })
+  assert.deepEqual(sink.downs, [], 'empty canvas under a bridge focuses neither card')
+
+  // 10c. Own bridge with finger on centre -> presses centre with clean card target (not .hsof-bridge).
+  sink.downs.length = 0; sink.downTargets.length = 0; cap.reset()
+  stack = [centreBridgeR, centreSq]
+  await inAct(() => { press(centreBridgeR, 'pointerdown', 127, 115, 'touch') })
+  assert.deepEqual(sink.downs, ['centre'], 'own bridge resolves to centre')
+  assert.equal(sink.downTargets[0]?.includes('hsof-bridge'), false,
+    'target is the card body, not .hsof-bridge (which OrgCanvas.startNodeDrag rejects)')
+
+  // 10d. Mouse on right's bridge-l keeps existing behaviour (no touch redirect to centre).
+  sink.downs.length = 0; sink.downTargets.length = 0; cap.reset()
+  stack = [rightBridgeL, centreSq]
+  await inAct(() => { press(rightBridgeL, 'pointerdown', 127, 115, 'mouse') })
+  assert.deepEqual(sink.downs, ['right'], 'mouse press is never redirected to another card')
+  assert.equal(sink.downTargets[0]?.includes('hsof-bridge'), true, 'mouse keeps original bridge target')
+})
+
+test('§11 touch adjusted onto a neighbour hire arrow (even with rect overlapping behind centre) focuses centre and drops neighbour click', async (t) => {
+  const sink: MultiSink = { spawned: [], downs: [], downTargets: [] }
+  const { view, centreSq, rightSq, rightArrowL } = await twoFarCards(sink)
+  const cap = stubPointerCapture()
+  let stack: Element[] = []
+  const unefp = stubElementsFromPoint(() => stack)
+  t.after(() => { unefp(); cap.restore(); return view.unmount() })
+
+  // At mini zoom, right's hovered arrow (z-index 0) sits UNDER centre (z-index 1), so elementsFromPoint
+  // has centreSq above rightArrowL even though (124, 115) lies inside rightArrowL's 2D rect.
+  stack = [centreSq, rightArrowL]
+  cap.reset()
+  await inAct(() => {
+    press(rightArrowL, 'pointerdown', 124, 115, 'touch')
+    press(rightArrowL, 'click', 124, 115, 'touch')
+  })
+  assert.deepEqual(sink.downs, ['centre'], 'redirects to centre, never neighbour right')
+  assert.equal(sink.downTargets[0]?.includes('hire-expand'), false,
+    'redispatched target is the card, not a button (which OrgCanvas.startNodeDrag rejects)')
+  assert.equal(cap.get() === centreSq, true, 'pointer capture moves to centre')
+  assert.equal(rightSq.querySelectorAll('.hsof.is-expanded').length, 0, 'neighbour hire menu stays closed')
+
+  // Control: genuine touch on exposed part of rightArrowL (topmost in elementsFromPoint) opens tiers.
+  sink.downs.length = 0; sink.downTargets.length = 0; cap.reset()
+  stack = [rightArrowL]
+  await inAct(() => {
+    press(rightArrowL, 'pointerdown', 136, 115, 'touch')
+    press(rightArrowL, 'click', 136, 115, 'touch')
+  })
+  assert.deepEqual(sink.downs, [], 'direct tap on exposed arrow presses the arrow')
+  assert.equal(rightSq.querySelectorAll('.hsof.is-expanded').length, 1, 'opens neighbour hire tiers')
+})
+
+test('§12 ProjectSquare shares bridge/arrow touch redirect, and a cancelled touch never poisons a later keyboard/programmatic arrow click', async (t) => {
+  const sink: MultiSink = { spawned: [], downs: [], downTargets: [] }
+  const proj = makeNode('proj', 'project')
+  const right = makeNode('right')
+  const map = new Map<string, CanvasNode>([[proj.id, proj], [right.id, right]])
+  const projHire: HireProviders = { claudeHire: hire, codexHire: hire, antigravityHire: hire }
+  const view = await mountView(
+    <div className="space">
+      <ProjectSquare node={proj} pos={{ x: 186, y: 200 }} lod="mini" focused={false}
+        dragging={false} isDrop={false} op={op} slug="org" toast={noop} zoom={0.24}
+        hire={projHire} seats={seats} onHire={noop} onNewProject={noop}
+        onSpawnSide={noop} onSpawnTop={noop} onInbox={noop}
+        onDragStart={(e, id) => { sink.downs.push(id); sink.downTargets.push((e.target as Element).className) }}
+        onDragMove={noop} onDragEnd={noop} onDragCancel={noop} />
+      <NodeSquare node={right} pos={{ x: 372, y: 200 }} lod="mini" focused={false}
+        dragging={false} isDrop={false} seats={seats} codexHire={hire}
+        antigravityHire={hire} claudeHire={hire} map={map} op={op} slug="org" toast={noop}
+        pxc={1} zoom={0.24} compactAt={0.8} maxTop={0} cascadeAlloc
+        onSpawn={noop} onSpawnSide={noop} onSpawnTop={noop}
+        onConfig={noop} onInbox={noop} onLineage={noop} onOpenDoc={noop}
+        onRecenter={noop} onJump={noop} onMailLink={noop}
+        onDragStart={(e, id) => { sink.downs.push(id); sink.downTargets.push((e.target as Element).className) }}
+        onDragMove={noop} onDragEnd={noop} onDragCancel={noop} />
+    </div>,
+    (el) => el,
+  )
+  const projSq = view.el.querySelector<HTMLElement>('.sq.project')!
+  const rightSq = view.el.querySelector<HTMLElement>('.sq[data-first-use-agent="right"]')!
+  const rightBridgeL = rightSq.querySelector<HTMLElement>(':scope > .hsof-bridge.bridge-l')!
+  const projArrow = projSq.querySelector<HTMLButtonElement>('.hsof:not(.side) .hire-expand')!
+  rect(projSq, 100, 100, 30, 30)
+  rect(rightSq, 145, 100, 30, 30)
+  rect(rightBridgeL, 140, 100, 5, 30)
+  rect(projArrow, 104, 129, 22, 22)
+
+  const cap = stubPointerCapture()
+  let stack: Element[] = [rightBridgeL, projSq]
+  const unefp = stubElementsFromPoint(() => stack)
+  t.after(() => { unefp(); cap.restore(); return view.unmount() })
+
+  // Neighbour bridge tap with finger on ProjectSquare -> redirects to ProjectSquare.
+  await inAct(() => { press(rightBridgeL, 'pointerdown', 127, 115, 'touch') })
+  assert.deepEqual(sink.downs, ['proj'], 'project card receives the redirected bridge press')
+  assert.equal(cap.get() === projSq, true, 'pointer capture moves to project card')
+
+  // Cancelled/dragged touch on projArrow (no click follows) must not eat a later keyboard/programmatic .click().
+  stack = [projSq]
+  await inAct(() => { press(projArrow, 'pointerdown', 115, 122, 'touch') })
+  await inAct(() => { projArrow.click() })
+  assert.equal(projSq.querySelectorAll('.hsof.is-expanded').length, 1,
+    'keyboard/programmatic click still opens tiers after a cancelled redirected touch')
+})
+
+test('§13 touch on bridge/hire-strip never pierces an overlay sitting above the card', async (t) => {
+  const sink: MultiSink = { spawned: [], downs: [], downTargets: [] }
+  const { view, centreSq, rightBridgeL } = await twoFarCards(sink)
+  const overlay = document.createElement('div')
+  overlay.className = 'overlay'
+  view.el.appendChild(overlay)
+  const unefp = stubElementsFromPoint(() => [rightBridgeL, overlay, centreSq])
+  t.after(() => { unefp(); return view.unmount() })
+
+  await inAct(() => { press(rightBridgeL, 'pointerdown', 127, 115, 'touch') })
+  assert.deepEqual(sink.downs, [], 'overlay above the card blocks touch redirect through to the card')
 })
