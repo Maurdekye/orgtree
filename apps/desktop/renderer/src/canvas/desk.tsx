@@ -27,7 +27,7 @@ import { CompactingLine, formatDuration, formatSeconds, newerStamp, RunningTurnC
 import { ToolRefs } from './toolrefs'
 import { StructuredJson, parseStructured } from './structuredjson'
 import { useRecordsEnabled } from '../recordpanelhooks'
-import { transcriptViewport } from '../transcriptViewport'
+import { rowOffsetTop, transcriptViewport } from '../transcriptViewport'
 import { centerTranscriptTarget, flashTranscriptRow } from './deskscroll'
 import { setButtonAgent } from '../buttoncolours'
 import { orgNavigationTooltip } from '../shell/orgnavigationbindings'
@@ -2210,8 +2210,27 @@ const AGENT_DESK_TABS = ['chat', 'inbox', 'docket', 'presented', 'files', 'team'
  *  pure prepend; a row's own offset is invariant for both. */
 function readerAnchor(el: HTMLElement): { row: HTMLElement; offset: number } | null {
   const top = el.scrollTop
-  for (const row of el.querySelectorAll<HTMLElement>('[data-transcript-row]')) {
-    if (row.offsetTop + row.offsetHeight > top) return { row, offset: row.offsetTop - top }
+  const scrollerParent = el.offsetParent
+  for (let child = el.firstElementChild as HTMLElement | null; child; child = child.nextElementSibling as HTMLElement | null) {
+    if (child.hasAttribute('data-transcript-row')) {
+      const y = rowOffsetTop(child, el, scrollerParent)
+      if (y + child.offsetHeight > top) return { row: child, offset: y - top }
+    } else if (child.tagName === 'DETAILS' && child.classList.contains('transcript-system-run')) {
+      if ((child as HTMLDetailsElement).open) {
+        for (const row of child.querySelectorAll<HTMLElement>('[data-transcript-row]')) {
+          const y = rowOffsetTop(row, el, scrollerParent)
+          if (y + row.offsetHeight > top) return { row, offset: y - top }
+        }
+      } else {
+        const h = child.offsetHeight
+        if (h > 0) {
+          const y = rowOffsetTop(child, el, scrollerParent)
+          // Anchor directly on the collapsed <details> summary bar instead of
+          // walking hidden rows inside it and forcing layout reads on each.
+          if (y + h > top) return { row: child, offset: y - top }
+        }
+      }
+    }
   }
   return null
 }
@@ -3038,7 +3057,7 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
     }
     const alive = !!anchor.row && anchor.row.isConnected
     const want = alive
-      ? anchor.row!.offsetTop - anchor.offset
+      ? rowOffsetTop(anchor.row!, el) - anchor.offset
       : el.scrollHeight - anchor.fromBottom
     if (Math.abs(el.scrollTop - want) > 1) {
       const clamped = Math.max(0, Math.min(want, el.scrollHeight - el.clientHeight))
@@ -3088,23 +3107,19 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
     // the offset this render STARTED with, before the hold below moved the
     // reader back to where they were reading. Measured: 1600px from the
     // newest message before a page settled, 2400px after.
-    holdAnchor()
+    if (!growAnchor.current) return
     if (stickRef.current) {
       // ⚠ AND THE ANCHOR DIES HERE (user bug 2026-09-12: "scrolling up forces
       // the view back to the bottom"). While the reader is stuck at the tail
       // there is nothing to preserve — the pin below is the whole behaviour —
       // but the branch used to `return` without clearing it, so an anchor
       // captured at the bottom simply waited, and the reader's first upward
-      // scroll was restored straight back to the bottom it had recorded. Tall
-      // desks hit this on the FIRST scroll, because `fillViewport` issues a
-      // `loadOlder` for every screen it still needs while the reader sits at
-      // the tail. An anchor that outlives the visit it belongs to is not an
-      // anchor, it is a trap.
+      // scroll was restored straight back to the bottom it had recorded.
       growAnchor.current = null
       stopSettle()
-      pin(); calcPin(); return
+      return
     }
-    calcPin()   // FR-20: content growth moves the target without a scroll event
+    holdAnchor()
   })
   // seq is the PRE-slice ordinal, so a non-zero first seq means older rows exist
   const hasOlder = chat?.has_older ?? ((chat?.messages[0]?.seq ?? 0) > 0)
@@ -3265,12 +3280,25 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
     const el = scroller.current
     return el ? transcriptViewport(el, chat?.messages.length).page : CHAT_WINDOW
   }
+  const pinRafRef = useRef<number | null>(null)
+  const cancelCalcPin = () => {
+    if (pinRafRef.current !== null) { cancelAnimationFrame(pinRafRef.current); pinRafRef.current = null }
+  }
+  const scheduleCalcPin = () => {
+    if (pinRafRef.current !== null) return
+    pinRafRef.current = requestAnimationFrame(() => {
+      pinRafRef.current = null
+      calcPinRef.current()
+    })
+  }
+  useEffect(() => cancelCalcPin, [])
   const toBottom = () => {
     cancelMentionScroll()
+    cancelCalcPin()
     scrollIntent.current = null
     scrollbarPointer.current = null
     followTop.current = null   // explicit jump wins over unreported movement
-    setStuck(true); pin()
+    setStuck(true); pin(); calcPinRef.current()
     // jumping to the tail LEAVES history — the expanded poll window goes
     // back to what this desk is drawing (perf-review round 2; bounded by the
     // viewport since 2026-09-12 so the jump-to-tail is not also a collapse)
@@ -3306,6 +3334,7 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
   // reader who scrolled UP past every user turn has them all BELOW, and a
   // chip that points the wrong way is jumpbottom's territory, not this one's.
   const calcPin = () => {
+    cancelCalcPin()
     syncJump()
     const el = scroller.current
     let v: number | null = null
@@ -3412,6 +3441,27 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
   }, [])
   const pinTarget = pinSeq == null ? null
     : userTurns.find((u) => u.seq === pinSeq) ?? null
+  // Re-pin and re-measure the top user-turn chip only when transcript content
+  // or visibility changes — never on unrelated renders such as composer typing
+  // or hover. Non-React layout changes ride ResizeObserver above.
+  useLayoutEffect(() => {
+    if (stickRef.current) {
+      growAnchor.current = null
+      stopSettle()
+      pin()
+    }
+    calcPin()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slug, node.id, node.generation, view, historyVisible, convo.loaded, convo.olderError,
+    convo.retryingHistory, convo.win, chat?.messages, chat?.pending_mail, chat?.transient,
+    live_feed, pending, convo.draft, convo.thinking, chat?.last_error, revealSeq,
+    node.busy, chat?.busy, loadingOlder])
+  // Measure `.pinuser-t` clipping when the chip mounts or its label changes,
+  // without re-walking `userTurns` or re-reading scroller geometry.
+  useLayoutEffect(() => {
+    const t = pinTextRef.current
+    setPinClip(!!t && t.scrollHeight - t.clientHeight > 1)
+  }, [pinSeq, pinTarget?.label, setPinClip])
   const loadOlder = (count?: number) => {
     const el = scroller.current
     if (!el) return
@@ -4503,7 +4553,7 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
             // round 2 — the mounted-desk case), but never below what this
             // desk is drawing (user report 2026-09-12)
             if (!wasStuck && stickRef.current) collapseWindow(slug, node.id, viewportRows())
-            calcPin()
+            scheduleCalcPin()
             // an armed anchor follows the READER, not the request. A scroll
             // event that is not our own hold's echo is the reader moving:
             // while the flight is up, re-capture at their new place so the

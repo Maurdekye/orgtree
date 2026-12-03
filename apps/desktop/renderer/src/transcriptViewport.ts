@@ -1,3 +1,24 @@
+/** Top offset of `row` in `scroller`'s layout coordinate space (CSS layout
+ *  pixels, unaffected by ancestor canvas transforms). Fast path: when `row`
+ *  shares `scroller`'s offsetParent (the common case, and jsdom where both are
+ *  null), this is a single `row.offsetTop` read. If an intermediate ancestor
+ *  inside `scroller` ever becomes an offsetParent (positioned, transformed, or
+ *  layout-contained), walk up to `scroller` or `scroller.offsetParent` so
+ *  nested rows stay in the same coordinate space as `scroller.scrollTop`. */
+export function rowOffsetTop(
+  row: HTMLElement,
+  scroller: HTMLElement,
+  scrollerParent: Element | null = scroller.offsetParent,
+): number {
+  let top = row.offsetTop
+  let cur = row.offsetParent as HTMLElement | null
+  while (cur && cur !== scrollerParent && cur !== scroller && scroller.contains(cur)) {
+    top += cur.offsetTop + cur.clientTop
+    cur = cur.offsetParent as HTMLElement | null
+  }
+  return top
+}
+
 /** Measure laid-out rows, not character counts or assumed message heights. */
 export function transcriptViewport(el: HTMLElement, messageCount?: number) {
   if (el.clientHeight <= 0) return { more: 0, page: 8 }
@@ -24,9 +45,10 @@ export function transcriptViewport(el: HTMLElement, messageCount?: number) {
     }
   }
   if (!first || !last || !visibleItems) return { more: 0, page: 8 }
-  // All top-level items share the same offset parent. offset* uses
-  // layout pixels, unaffected by the canvas camera's CSS scale.
-  const height = (last as HTMLElement).offsetTop + (last as HTMLElement).offsetHeight - (first as HTMLElement).offsetTop
+  // Normalize via rowOffsetTop so offset* uses layout pixels (unaffected by
+  // canvas camera CSS scale) even if an intermediate wrapper is an offsetParent.
+  const scrollerParent = el.offsetParent
+  const height = rowOffsetTop(last, el, scrollerParent) + (last as HTMLElement).offsetHeight - rowOffsetTop(first, el, scrollerParent)
   if (height <= 0) return { more: 0, page: 8 }
   // Pagination fetches ChatMessages (turns), not flattened notice rows. When a
   // multi-mail manager turn fans out into many visible rows, size demand by the
