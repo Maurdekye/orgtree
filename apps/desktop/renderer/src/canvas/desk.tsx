@@ -34,6 +34,7 @@ import { orgNavigationTooltip } from '../shell/orgnavigationbindings'
 import { agentNavProps, agentTooltipProps } from './agentnav'
 import { RetiredBadge } from './retiredbadge'
 import { objectNavProps } from './objectnav'
+import { HeldThreadChips } from './hubthreadsui'
 import { mailTargetIdentity } from './mailidentity'
 import { MailRefChip } from './mailchip'
 import { dismissUserMention, hasUnseenUserMention, markMentionJumpServed, useAgentMentions, useDeskMentionScope, useFreshMentionHighlight, useOrgMentionCandidates, useSeenMentions } from './agentmentions'
@@ -4351,6 +4352,9 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
           <span className={'badge ' + (node.bearer_state === 'preserving' ? 'dim' : '')}>
             {node.bearer_state}</span>}
         <HeldAudienceChips node={node} map={map} slug={slug} toast={toast} onJump={onJump ? (id) => onJump(id) : undefined} />
+        {/* the hub threads it holds (4.9.0): one small chip each with ✕ to unbind; a weak thread link in the
+            weak-link badge's dotted border */}
+        <HeldThreadChips org={slug} id={node.id} toast={toast} />
         <SpendBadge node={node} />
         {/* its project slots, held and waiting, right after the $ chip
             (user 2026-10-18 10:52:50Z) */}

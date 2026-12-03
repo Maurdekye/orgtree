@@ -52,8 +52,10 @@ const RETRY_MS = 10_000
 
 export const refKey = (kind: RefKind, id: string) => `${kind}:${id}`
 /** What a reader is asked for: the id, and for a mail also its box and node, since a message is read from one mailbox
- *  (`box/node/id`, the node empty outside a node's box). */
-export const refTarget = (ref: TypedRef): string => ref.kind === 'mail' ? `${ref.box ?? ''}/${ref.node ?? ''}/${ref.id}` : ref.id
+ *  (`box/node/id`, the node empty outside a node's box). A hub thread is its contact and its name
+ *  (`<contact address>/<name>`, hubthreads.ts `threadKey`). */
+export const refTarget = (ref: TypedRef): string => ref.kind === 'mail' ? `${ref.box ?? ''}/${ref.node ?? ''}/${ref.id}`
+  : ref.kind === 'thread' ? `${ref.contact ?? ''}/${ref.id}` : ref.id
 const split = (key: string) => { const at = key.indexOf(':'); return { kind: key.slice(0, at) as RefKind, id: key.slice(at + 1) } }
 
 class RefNames {

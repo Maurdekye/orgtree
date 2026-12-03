@@ -782,6 +782,40 @@ main {
 /* a weak link to the org mailbox (USER 2026-11-24 m020bbd1926c3): the holder's line in long dashes, the longest on the
    canvas (USER 2026-11-25 m70add47eb0b6 "much longer dashes": was 2 5) */
 .edge.aud-line.weak { stroke-dasharray: 10 8; stroke-linecap: round; }
+/* HUB THREADS (4.9.0). A thread's line from its chip to its binder: the org-mailbox line's colour, solid and thinner;
+   to a weak-link agent the same thin line in the mailbox weak link's long dashes (no dash here is longer than the
+   mailbox weak line's). One drop-shadow at most, colours the GL wire layer can read (glwires.ts). */
+.edge.thread-line {
+  stroke: #a9c2d8; stroke-width: 1.3px; opacity: .5;
+  filter: drop-shadow(0 0 3px rgba(169, 194, 216, .5));
+}
+.edge.thread-line.weak { stroke-dasharray: 10 8; stroke-linecap: round; }
+.edge.thread-line.pending { opacity: .3; }
+/* the chip under the org mailbox tile: a watchdog chip in the mailbox's steel; dimmed while nobody here listens */
+.wd-chip.thread-chip { border-color: #6d8496; color: var(--fg); }
+.wd-chip.thread-chip .wd-glyph { display: inline-flex; color: #a9c2d8; }
+.wd-chip.thread-chip.off { opacity: .45; }
+.wd-chip.thread-chip.weak-only { border-style: dashed; }
+.wd-chip.thread-chip.pending { border-style: dotted; }
+.wd-chip.thread-chip.drop { border-color: #a9c2d8; }
+.wd-chip.thread-chip.thread-fold { justify-content: center; font-family: var(--mono); }
+/* a link to a thread outside running text (hubthreadsui.tsx ThreadLink) is a button with the reference chip's look */
+button.ref-chip.ref-thread { font: inherit; cursor: pointer; }
+.badge.thread-held { display: inline-flex; align-items: center; gap: 3px; }
+/* the org mailbox window: the Threads tab and the bar of a thread's view */
+.org-threads { display: flex; flex-direction: column; gap: 8px; }
+.org-threads-new, .org-threads-request, .org-threads-preset, .org-thread-view {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+}
+.org-threads-rows { display: flex; flex-direction: column; }
+.org-threads-row {
+  display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.2fr) minmax(0, 1.4fr) auto; gap: 8px;
+  align-items: center; padding: 5px 0; border-top: 1px solid var(--line); font-size: 12.5px;
+}
+.org-threads-row.closed { color: var(--dim); }
+.org-threads-name, .org-threads-links, .org-threads-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0;
+}
 .badge.weak-link { border-style: dotted; }
 .badge .aud-via-link { display: inline-flex; align-items: center; gap: 3px; padding: 0; border: 0; background: none;
   color: inherit; font: inherit; cursor: pointer; }

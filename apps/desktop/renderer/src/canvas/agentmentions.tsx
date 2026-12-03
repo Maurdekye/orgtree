@@ -17,6 +17,7 @@ import type { SearchKind } from './mentionsearch'
 import { RefMark } from './refmarks'
 import type { MentionRow } from '../api'
 import { NetMark, NetName, isCurrentOrgAddress, ensureNetPicture, netRosterEntries, hubAddressTitle, netChipClass, netChipLabel, netMention, orgNetAddress, splitScheme, useNetMentionState } from './netmentions'
+import { touchHubThreads } from './hubthreads'
 
 export interface MentionCandidate {
   id: string
@@ -921,8 +922,10 @@ export function isHubchatInstalled(): boolean {
   return hubchatPcInstalled
 }
 
-export function hubchatDeepLink(address: string): string {
-  return `hubchat://chat?to=${encodeURIComponent(address)}`
+/** THE link into Hubchat: a contact's chat, or with `thread` (a hub thread's name, 4.9.0) that exact thread of the
+ *  chat. A Hubchat that does not know threads opens the chat. */
+export function hubchatDeepLink(address: string, thread?: string | null): string {
+  return `hubchat://chat?to=${encodeURIComponent(address)}` + (thread ? `&thread=${encodeURIComponent(thread)}` : '')
 }
 
 export const HUBCHAT_NOT_INSTALLED_TOOLTIP = "Hubchat isn't installed"
@@ -950,9 +953,12 @@ function isUserAccount(address: string): boolean {
   return userAccount !== null && a === userAccount
 }
 
+/** `thread`: the link is shown IN a hub thread with that contact (a message of it in the org mailbox window, its
+ *  row on the Threads tab), so it opens that exact thread in Hubchat and its hover says so. Without one, the chat. */
 export function resolveHubAddressAction(
   address: string,
   extraLocalOrgs?: ReadonlySet<string> | null,
+  thread?: string | null,
 ): { kind: 'org'; slug: string; title: string } | { kind: 'hubchat'; url: string; title: string } | { kind: 'inert'; title: string } {
   if (address.startsWith('@org:')) {
     const slug = address.slice('@org:'.length).trim()
@@ -965,15 +971,17 @@ export function resolveHubAddressAction(
     // remounts every surface), the place a DM with it starts when none exists; USER 2026-10-27 m17f65d1effdf.
     if (isUserAccount(address)) {
       const org = orgNetAddress()
-      return org ? { kind: 'hubchat', url: hubchatDeepLink(org), title: OWN_ACCOUNT_CHAT_TOOLTIP } : { kind: 'inert', title: NO_ORG_ADDRESS_TOOLTIP }
+      return org ? { kind: 'hubchat', url: hubchatDeepLink(org, thread),
+        title: thread ? `Open your thread ${thread} with this org in Hubchat` : OWN_ACCOUNT_CHAT_TOOLTIP } : { kind: 'inert', title: NO_ORG_ADDRESS_TOOLTIP }
     }
-    return { kind: 'hubchat', url: hubchatDeepLink(address), title: `Open ${address} in Hubchat` }
+    return { kind: 'hubchat', url: hubchatDeepLink(address, thread),
+      title: thread ? `Open the thread ${thread} with ${address} in Hubchat` : `Open ${address} in Hubchat` }
   }
   return { kind: 'inert', title: HUBCHAT_NOT_INSTALLED_TOOLTIP }
 }
 
-export function triggerHubAddress(address: string, extraLocalOrgs?: ReadonlySet<string> | null): boolean {
-  const action = resolveHubAddressAction(address, extraLocalOrgs)
+export function triggerHubAddress(address: string, extraLocalOrgs?: ReadonlySet<string> | null, thread?: string | null): boolean {
+  const action = resolveHubAddressAction(address, extraLocalOrgs, thread)
   if (action.kind === 'org') {
     requestOpenOrg(action.slug)
     return true
@@ -992,14 +1000,33 @@ export const isHubAddress = (id: string): boolean => id.startsWith('@net:') || i
  *  "these addresses should also be embedded hubchat / outbox links"). The canvas that owns this
  *  window's org mailbox panel registers it; pins and pop-outs render in the same realm, so every
  *  surface of the window reaches it. `closed` is the org's Closed off mailbox mode. */
-export interface OrgInboxOpener { closed: boolean; open: (address: string) => void }
+/** `openThread`: the same window at ONE hub thread (4.9.0), by its contact (`@net:<address>`) and its name: where
+ *  every link to a thread goes (a chip, a `@thread:` reference, a thread's menu). The window checks what it is
+ *  asked for itself: a thread the org does not have shows as unavailable, never as the main conversation. */
+export interface OrgInboxOpener { closed: boolean; open: (address: string) => void; openThread?: (address: string, name: string) => void }
 let orgInboxOpener: OrgInboxOpener | null = null
 export const ORG_INBOX_CLOSED_TOOLTIP = 'The org mailbox is closed off'
 
 /** Register this window's org mailbox; the returned function unregisters it. The latest registration wins. */
 export function registerOrgInboxOpener(opener: OrgInboxOpener): () => void {
   orgInboxOpener = opener
-  return () => { if (orgInboxOpener === opener) orgInboxOpener = null }
+  // a thread link is judged by whether its window can open it: decide the ones on screen again
+  touchHubThreads()
+  return () => { if (orgInboxOpener === opener) { orgInboxOpener = null; touchHubThreads() } }
+}
+
+/** Can this window open its org mailbox at a thread: `none` where no canvas registered one that can. */
+export function orgInboxThreadRoute(): 'ready' | 'closed' | 'none' {
+  if (!orgInboxOpener?.openThread) return 'none'
+  return orgInboxOpener.closed ? 'closed' : 'ready'
+}
+/** Open this window's org mailbox at the thread `name` with `address`; false when it cannot (no mailbox here, or
+ *  it is closed off). It only navigates: nothing is created, reopened, bound or requested. */
+export function openOrgInboxThread(address: string, name: string): boolean {
+  const opener = orgInboxOpener
+  if (!opener?.openThread || opener.closed) return false
+  opener.openThread(address, name)
+  return true
 }
 
 /** One contact identity menu, including its local-org resolution. Mention is
@@ -1008,14 +1035,15 @@ export function registerOrgInboxOpener(opener: OrgInboxOpener): () => void {
  * mailbox: a window without one (no org on screen) has no inbox to open, so the
  * entry is left out there instead of shown dead. A local org keeps its own
  * org menu. */
-export function hubAddressMenuEntries(anchor: Element, address: string): MenuEntry[] {
-  const action = resolveHubAddressAction(address)
+export function hubAddressMenuEntries(anchor: Element, address: string, thread?: string | null): MenuEntry[] {
+  const action = resolveHubAddressAction(address, null, thread)
   if (action.kind === 'org') return orgMenuEntries(anchor, action.slug, () => { triggerHubAddress(address) })
   const mention = captureDeskMentionAt(anchor, address)
   const inbox = orgInboxOpener
   return [...(mention ? [{ label: 'Mention', onSelect: mention }] : []),
-    { label: 'Open in Hubchat', disabled: action.kind === 'inert', title: action.kind === 'inert' ? action.title : undefined,
-      onSelect: () => { triggerHubAddress(address) } },
+    // shown in a hub thread, the entry opens that thread, as the link's click does (its title says which)
+    { label: 'Open in Hubchat', disabled: action.kind === 'inert', title: action.kind === 'inert' || thread ? action.title : undefined,
+      onSelect: () => { triggerHubAddress(address, null, thread) } },
     ...(inbox ? [{ label: 'Open in org mailbox', disabled: inbox.closed, title: inbox.closed ? ORG_INBOX_CLOSED_TOOLTIP : undefined,
       onSelect: () => { if (!inbox.closed) inbox.open(address) } }] : []),
     { label: 'Copy identity', title: address, onSelect: () => { void copyToClipboard(anchor, address) } }]
@@ -1036,12 +1064,14 @@ export function useHubAddressState(): number {
   return tick
 }
 
-export function HubContactChip({ address, className }: { address: string; className?: string }) {
+export function HubContactChip({ address, className, thread }: { address: string; className?: string
+  /** the hub thread this link is shown in (a message of it, its Threads row): Hubchat opens at that thread */
+  thread?: string | null }) {
   const menu = useContextMenu()
   useHubAddressState()
   useNetMentionState()
   useEffect(() => { ensureNetPicture(address) })
-  const action = resolveHubAddressAction(address)
+  const action = resolveHubAddressAction(address, null, thread)
   const inert = action.kind === 'inert'
   const info = netMention(address)
   const [scheme, rest] = splitScheme(address)
@@ -1050,7 +1080,7 @@ export function HubContactChip({ address, className }: { address: string; classN
     <><button
       type="button"
       className={cls}
-      onContextMenu={e => menu.open(e, hubAddressMenuEntries(e.currentTarget, address))}
+      onContextMenu={e => menu.open(e, hubAddressMenuEntries(e.currentTarget, address, thread))}
       data-hub-address={address}
       data-streamer-field={isCurrentOrgAddress(address) ? undefined : 'external'}
       data-streamer-visible={isCurrentOrgAddress(address) ? '' : undefined}
@@ -1059,10 +1089,10 @@ export function HubContactChip({ address, className }: { address: string; classN
       data-net-icon={info.icon}
       aria-disabled={inert ? 'true' : undefined}
       aria-label={netChipLabel(info)}
-      title={hubAddressTitle(address)}
+      title={hubAddressTitle(address, thread)}
       onClick={e => {
         e.stopPropagation()
-        if (!inert) triggerHubAddress(address)
+        if (!inert) triggerHubAddress(address, null, thread)
       }}
     >
       <NetMark info={info} />

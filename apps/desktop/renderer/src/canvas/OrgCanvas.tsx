@@ -92,6 +92,8 @@ import { ForegroundViewContext, mailRefTarget, useRefRoutes } from './reflinks'
 import type { ResolvedRef } from './reflinks'
 import type { TypedRef } from './workrefs'
 import { hasUnseenUserMention, liveMentionCandidatesFromTree, noteKnownOrg, registerOrgInboxOpener, setOrgMentionCandidates, useSeenMentions } from './agentmentions'
+import { THREAD_FOLD, setHubThreads, threadChipId, threadChips, threadLines, threadPeer } from './hubthreads'
+import { HubThreadChips } from './hubthreadsui'
 import { setNetRoster } from './netmentions'
 import { NodeInboxModal, OrgInboxModal } from './mail'
 import { AgentDocketModal } from './agentdocket'
@@ -670,6 +672,8 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   // "Open in org mailbox" on a Hub contact link: the panel's view of one
   // address, also a REQUEST. A jump and an address view replace each other.
   const [oiParty, setOiParty] = useState<{ address: string; seq: number } | null>(null)
+  // the org mailbox window at ONE hub thread (4.9.0): a thread chip, a `@thread:` reference, any thread link
+  const [oiThread, setOiThread] = useState<{ peer: string; name: string; seq: number } | null>(null)
   // the lineage panel is not rendered in Orgtree 4 (ledger B1), so its one
   // id stays the single-target toggle it always was
   const toggleLineage = useCallback((id: string, keepOpen = false) => {
@@ -1248,10 +1252,23 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
     closed: orgInboxClosed,
     open: (address) => {
       setOiJump(null)
+      setOiThread(null)
       setOiParty({ address, seq: jumpTo(address).seq })
       toggleOrRaiseModal('org-inbox', true, setOiOpen, slug, true)
     },
+    // a thread link opens the window AT that thread: its mail only, never the contact's main conversation
+    openThread: (address, name) => {
+      const peer = threadPeer(address)
+      if (!peer) return
+      setOiJump(null)
+      setOiParty(null)
+      setOiThread((was) => ({ peer, name, seq: (was?.seq ?? 0) + 1 }))
+      toggleOrRaiseModal('org-inbox', true, setOiOpen, slug, true)
+    },
   }), [slug, orgInboxClosed])
+  // every surface of this window reads the org's hub threads from ONE store (hubthreads.ts): the chips, a desk
+  // header's chips, a thread link's hover and menu, a `@thread:` reference's verdict
+  useEffect(() => { if (tree.slug === slug) setHubThreads(slug, tree.org_inbox) }, [slug, tree.slug, tree.org_inbox])
   usePersistedModalOpen('org-inbox', slug, oiOpen)
   usePersistedModalOpen('agent-list', slug, trayOpen)
   useEffect(() => {
@@ -5102,6 +5119,39 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
         { x: x1, y: y1 }, { x: x1 + (left ? -bulge : bulge), y: y1 },
         { x: x2 + (left ? bulge : -bulge), y: y2 }, { x: x2, y: y2 }] } })
     }
+    // HUB THREADS (4.9.0). A short tether from each chip up to the tile, as a watchdog chip's to its owner, then
+    // the thread lines (hubthreads.ts `threadLines`): chip to binder solid and thinner than the mailbox line, chip
+    // to a weak-link agent the same in long dashes. With the chips hidden (far zoom, the compact map) the thin
+    // lines run from the tile itself, so the links stay visible.
+    // THREADS-TODO(orgtree-desktop): selecting a chip should add ` thread-hot` to the queue and relay lines below a
+    // project binder (hubthreads.ts `threadQueueLinks` is ready; the fq `bowed` calls above do not read it yet).
+    const threadFar = compact || lod === 'mini'
+    if (!threadFar) {
+      const tc = threadChips(tree.org_inbox)
+      const a = posOf(INBOX)!, ga = sizeOf(INBOX)
+      for (const t of tc.folded ? tc.threads.slice(0, 1) : tc.threads) {
+        const id = tc.folded ? THREAD_FOLD : threadChipId(t)
+        const p = posOf(id)
+        if (!p) continue
+        const g = sizeOf(id)
+        const cx = p.x + g.w / 2
+        wires.push({ key: 'tt:' + id, cls: 'edge tether wd' + (!tc.folded && !t.listening ? ' off' : ''), seg: { kind: 'l', pts: [
+          { x: cx, y: p.y + 4 }, { x: Math.min(Math.max(cx, a.x + 8), a.x + ga.w - 8), y: a.y + ga.h - 2 }] } })
+      }
+    }
+    for (const l of threadLines(tree.org_inbox, threadFar, INBOX)) {
+      if (!map.has(l.to) || !posOf(l.to) || !posOf(l.from)) continue
+      const a = posOf(l.from)!, b = posOf(l.to)!
+      const ga = sizeOf(l.from), gb = sizeOf(l.to)
+      const left = (b.x + gb.w / 2) < (a.x + ga.w / 2)
+      const x1 = left ? a.x : a.x + ga.w
+      const x2 = left ? b.x + gb.w : b.x
+      const y1 = a.y + ga.h / 2, y2 = b.y + gb.h / 2
+      const bulge = 64 + Math.abs(y2 - y1) * 0.12
+      wires.push({ key: l.key, cls: l.cls, seg: { kind: 'c', pts: [
+        { x: x1, y: y1 }, { x: x1 + (left ? -bulge : bulge), y: y1 },
+        { x: x2 + (left ? bulge : -bulge), y: y2 }, { x: x2, y: y2 }] } })
+    }
   }
   wiresRef.current = wires
   // the classes the GL layer needs a style probe for (hidden `data-glprobe`
@@ -5543,6 +5593,15 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
         {!compact && lod !== 'mini' && <WatchdogCanvasCards dogs={tree.watchdogs ?? []} counts={tree.watchdog_counts} org={slug}
           position={id=>posOf('dog:'+id)} visible={(owner,p)=>!hidden.has(owner)&&intersectsViewport(p,visibleRect)}
           onOpen={(id, dog) => routeDog(id, false, dog)}/>}
+        {/* HUB THREADS (4.9.0): one chip per open, linked thread under the org mailbox tile, built like a watchdog
+            chip and hidden with them at far zoom, where the thread lines run from the tile instead.
+            THREADS-TODO(orgtree-desktop): dropping an agent or a project on a chip is not wired (dropTargetAt,
+            moveNodeDrag's hint and endNodeDrag do not know `thread:` ids yet; hubthreads.ts `threadChipDropAction`
+            and `threadDropHint` hold the decision, HubThreadChips takes `dropId` and `dropHint`). */}
+        {!compact && lod !== 'mini' && tree.org_inbox?.enabled !== false && tree.org_inbox?.visible && posOf(INBOX) && (
+          <HubThreadChips org={slug} inbox={tree.org_inbox} position={posOf}
+            onFold={() => toggleOrRaiseModal('org-inbox', true, setOiOpen, slug, true)} />
+        )}
         {(tree.org_inbox?.enabled !== false && tree.org_inbox?.visible) && posOf(INBOX) && (
           <div className={'sq orginbox' + (lod === 'mini' ? ' orginbox-far' : '') + (dropId === INBOX ? ' drop' : '')}
             data-drop-hint={dropId === INBOX && inboxHint ? inboxHint : undefined}
@@ -5888,11 +5947,11 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       )}
       {oiOpen && tree.org_inbox?.enabled !== false && (
         <MaybePortal><OrgInboxModal inbox={tree.org_inbox} net={tree.net} map={map} slug={slug} toast={toast}
-          jumpTo={oiJump?.id ?? null} jumpSeq={oiJump?.seq} party={oiParty}
+          jumpTo={oiJump?.id ?? null} jumpSeq={oiJump?.seq} party={oiParty} thread={oiThread}
           refs={canvasRefs}
           onFocusAgent={centerOn}
           close={() => {
-            setOiOpen(false); setOiJump(null); setOiParty(null)
+            setOiOpen(false); setOiJump(null); setOiParty(null); setOiThread(null)
             // closing the panel acknowledges the whole log (same idiom as the
             // eye's glow: opening acknowledges attention)
             if (tree.org_inbox?.unread) orgInboxRead(slug).catch(() => {})

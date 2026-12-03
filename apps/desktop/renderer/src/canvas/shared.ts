@@ -1,5 +1,6 @@
 import { useSurfaceDocument } from '../popout'
 import { isUserName } from './username'
+import { THREAD_CHIP, THREAD_CHIP_LIMIT, THREAD_FOLD, THREAD_FOLD_W } from './hubthreads'
 import type { ListenerLive } from './listeners'
 import { projectBunches, contractBunches, expandBunches, layoutBunchRows } from './projectbunch'
 import { creditSegments } from './creditsegments'
@@ -1504,6 +1505,8 @@ export type MailRow = MailEntry & {
   _wait0?: boolean              // org-mailbox pre-split unread flag
   _by?: string                  // org-mailbox outbound attribution
   _delivered?: string[]         // org-mailbox received: the agents it was delivered to
+  /** the hub thread an org-mailbox row is in (4.9.0, the entry's `thread`); absent for the main conversation */
+  _thread?: string
   /** an ASK riding the inbox as its own mail row (user ruling 2026-08-04):
    *  the reading pane renders the response UI as the body instead of the
    *  reply UI. Never sent to markRead — it is not a real mail id. */
@@ -2616,7 +2619,33 @@ export function sizeOf(id: string): { w: number; h: number } {
   if (id === USER) return { w: USER_W, h: USER_H }
   if (id === INBOX) return { w: USER_W, h: INBOX_H }
   if (id.startsWith('dog:')) return { w: DOG_W, h: DOG_H }
+  // a hub thread's chip under the org mailbox tile is built like a watchdog chip; its fold like a watchdog group
+  if (id.startsWith(THREAD_CHIP)) return { w: id === THREAD_FOLD ? THREAD_FOLD_W : DOG_W, h: DOG_H }
   return { w: NODE_W, h: NODE_H }
+}
+
+/** The room the thread chips take UNDER the org mailbox tile (canvaslayout.ts places them): rows of three like an
+ *  owner's watchdog chips, 8 px under the tile, 4 px apart. `count` chips, or the one fold chip past the limit. */
+export const THREAD_ROW = 3, THREAD_GAP_X = 6, THREAD_GAP_Y = 4, THREAD_DROP = 8
+export function threadChipsHeight(count: number): number {
+  if (count <= 0) return 0
+  const rows = count > THREAD_CHIP_LIMIT ? 1 : Math.ceil(count / THREAD_ROW)
+  return THREAD_DROP + rows * DOG_H + (rows - 1) * THREAD_GAP_Y
+}
+/** Where each thread chip goes under the tile at `p` (top-left): `ids` in chip order, or the fold's one id. */
+export function placeThreadChips(p: Pt, ids: readonly string[]): Map<string, Pt> {
+  const out = new Map<string, Pt>()
+  if (ids.length === 1 && ids[0] === THREAD_FOLD) {
+    out.set(THREAD_FOLD, { x: p.x + USER_W / 2 - THREAD_FOLD_W / 2, y: p.y + INBOX_H + THREAD_DROP })
+    return out
+  }
+  ids.forEach((id, i) => {
+    const row = Math.floor(i / THREAD_ROW), col = i % THREAD_ROW
+    const inRow = Math.min(THREAD_ROW, ids.length - row * THREAD_ROW)
+    const rowW = inRow * DOG_W + (inRow - 1) * THREAD_GAP_X
+    out.set(id, { x: p.x + USER_W / 2 - rowW / 2 + col * (DOG_W + THREAD_GAP_X), y: p.y + INBOX_H + THREAD_DROP + row * (DOG_H + THREAD_GAP_Y) })
+  })
+  return out
 }
 
 /** World px kept clear between the org mailbox and any other card: room for a
@@ -2666,7 +2695,9 @@ export function cardFurniture(id: string, p: Pt, pxc: number,
 }
 
 export function placeOrgInbox(t: Map<string, Pt>,
-  furniture: (id: string, p: Pt) => Box[] = () => []): Pt | null {
+  furniture: (id: string, p: Pt) => Box[] = () => [],
+  /** world px the panel also keeps clear BELOW itself: its thread chips (`threadChipsHeight`); 0 without any */
+  below = 0): Pt | null {
   const eye = t.get(USER)
   if (!eye) return null
   const usual = { x: eye.x + USER_W + 260, y: eye.y - INBOX_H - 96 }
@@ -2676,8 +2707,9 @@ export function placeOrgInbox(t: Map<string, Pt>,
   const spans: [number, number][] = []
   const block = (b: Box) => {
     // the panel's centre must stay out of this box, grown by half the panel and the margin
+    // (and, above the box, by what hangs under the panel)
     const x0 = b.x - iw / 2 - INBOX_CLEAR, x1 = b.x + b.w + iw / 2 + INBOX_CLEAR
-    const y0 = b.y - ih / 2 - INBOX_CLEAR, y1 = b.y + b.h + ih / 2 + INBOX_CLEAR
+    const y0 = b.y - ih / 2 - INBOX_CLEAR - below, y1 = b.y + b.h + ih / 2 + INBOX_CLEAR
     let lo = -Infinity, hi = Infinity
     for (const [o, d, a, c] of [[ox, dx, x0, x1], [oy, dy, y0, y1]] as const) {
       if (Math.abs(d) < 1e-12) { if (o <= a || o >= c) { lo = Infinity; break } continue }

@@ -313,9 +313,10 @@ export function netStatusLine(info: NetMention): string | null {
  *  its name, the hub's description of it and its address; any other leads
  *  with its kind. An org on this PC keeps the org identity's own hover, which
  *  its rows and links share everywhere (orgidentity.ts). */
-export function hubAddressTitle(address: string): string {
+export function hubAddressTitle(address: string, thread?: string | null): string {
   const info = netMention(address)
-  const action = resolveHubAddressAction(info.address).title
+  // shown in a hub thread, the click opens that thread in Hubchat, and the last line says so
+  const action = resolveHubAddressAction(info.address, null, thread).title
   if (info.local) return action
   const name = shownName(info)
   const status = netStatusLine(info)

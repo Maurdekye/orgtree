@@ -286,6 +286,51 @@ export interface OrgInboxEntry {
    *  none was recorded: old mail between two orgs of one engine, or mail
    *  held under Do not disturb that nobody has pulled yet. */
   delivered_to?: string[]
+  /** the hub thread this message is in, by name (4.9.0, Mail hub 2.7.0); absent: the main conversation */
+  thread?: string | null
+}
+
+/** A hub thread as the org mailbox carries it (docs/rust-engine/hub-threads.md section 11): a named side
+ *  conversation with one contact. `peer` is `@net:<address>`. `known`: a hub has told the engine of it.
+ *  `listening`/`active_now` are this org's own side as it reports it; `peer_listening` is what the other side
+ *  reports (null: nothing reported, so no status is shown for it). */
+export interface HubThread {
+  peer: string
+  name: string
+  open: boolean
+  hubs: string[]
+  known: boolean
+  /** who gets its mail: an agent or a project; `pending` while a create-and-bind waits for the hub */
+  binder: { name: string; kind: 'agent' | 'project'; pending?: boolean } | null
+  /** agents that may write in it and get the replies to their own messages */
+  weak: { name: string }[]
+  listening: boolean
+  active_now: boolean
+  peer_listening: boolean | null
+  peer_active_now: boolean
+  /** which side closed or reopened it last */
+  state_by?: string | null
+}
+/** A thread audience request the viewer decides (hub-threads.md section 8). */
+export interface HubThreadRequest {
+  id: string | number
+  peer: string
+  thread: string
+  grantee: string
+  kind: 'agent' | 'project'
+  role: 'primary' | 'weak'
+  requested_by: string
+  reason?: string | null
+  at?: string
+}
+/** What a template brought (hub-threads.md section 10): a thread's name and its links, no contact. */
+export interface HubThreadPreset {
+  id: string | number
+  name: string
+  binder: { name: string; kind: 'agent' | 'project' } | null
+  /** its binder was left out of the template: one is chosen when the preset is applied */
+  binder_missing?: boolean
+  weak: { name: string }[]
 }
 
 // F-06: net.py status_block — hub config + live connectivity (never secrets)
@@ -343,6 +388,9 @@ export interface NetHub {
   /** Mail hub 2.6.0 lockdown: contacts in lockdown as this org sees them there:
    *  `open` (the org is on their list) or `closed` (it is not: only the lock shows) */
   locked?: Record<string, 'open' | 'closed'>
+  /** what the hub says it can do (its `/healthz` features), when the engine passes it on; `threads` from Mail hub
+   *  2.7.0. Absent: not known here, and nothing is concluded from it (canvas/hubthreads.ts `hubThreadsSupport`). */
+  features?: string[]
 }
 /** The lockdown as the tree carries it (USER 2026-11-25 13:26Z m0388b64a9372; setting 14:10:49Z m405b44961ff5). */
 export interface NetLockdownSummary {
@@ -1169,6 +1217,13 @@ export interface TreePayload {
     org_choice?: 'normal' | 'closed'
     /** the org mailbox lockdown (Mail hub 2.6.0 `lockdown`); missing on older engines */
     lockdown?: NetLockdownSummary
+    /** hub threads (4.9.0): every thread that is open or has a link, at most 500. Missing on older engines: no
+     *  thread UI at all, as with `weak`. The whole list, closed ones too, is `getOrgThreads`. */
+    threads?: HubThread[]
+    /** the pending thread audience requests this viewer decides */
+    thread_requests?: HubThreadRequest[]
+    /** thread presets a template brought, inert until applied to a contact */
+    thread_presets?: HubThreadPreset[]
     multi_holder_enabled: boolean
     visible: boolean
   }

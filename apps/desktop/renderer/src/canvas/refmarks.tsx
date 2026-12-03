@@ -21,6 +21,9 @@ export const REF_MARK_PATHS = {
   panel: 'M19 4H5c-1.11 0-2 .9-2 2v12c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.89-2-2-2m0 14H5V8h14z',
   // MailIcon (MailOutlined): a mailbox's rows and the "open" button of a sent mail, now the @mail: link's own mark
   mail: 'M22 6c0-1.1-.9-2-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2zm-2 0-8 4.99L4 6zm0 12H4V8l8 5 8-5z',
+  // ForumOutlined: a hub thread (4.9.0), a side conversation with one contact. The one mark of every link to a
+  // thread: its chip under the org mailbox tile, a desk header chip, a message's label, a @thread: reference
+  thread: 'M15 4v7H5.17L4 12.17V4zm1-2H3c-.55 0-1 .45-1 1v14l4-4h10c.55 0 1-.45 1-1V3c0-.55-.45-1-1-1m5 4h-2v9H6v2c0 .55.45 1 1 1h11l4 4V7c0-.55-.45-1-1-1',
 } as const
 export type RefMarkKind = keyof typeof REF_MARK_PATHS
 

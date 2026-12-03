@@ -21,9 +21,9 @@
 // one of the two is a lie that appears while the page is still loading — which
 // is exactly when a user is most likely to read it.
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
-import { HubContactChip } from './agentmentions'
+import { HubContactChip, ORG_INBOX_CLOSED_TOOLTIP, openOrgInboxThread, orgInboxThreadRoute } from './agentmentions'
 import { NodeLink, nodeTierOf } from './identity'
 import { UserIdentityLink } from './useridentity'
 import { ObjectMentionButton } from './mentionwrap'
@@ -39,6 +39,9 @@ import { useAgentLinkChat } from './agentnav'
 import './itemrefs'
 import './docrefs'
 import './mailrefs'
+import { threadRefAnswer } from './threadrefs'
+import type { ThreadRefAnswer } from './threadrefs'
+import { hubThreadsVersion, subscribeHubThreads, threadKey } from './hubthreads'
 import { useRefNames } from './refnames'
 import type { RefFlare, RefNameAnswer } from './refnames'
 import { agentReferences } from '../api'
@@ -88,6 +91,11 @@ export interface RefWorld {
    *  say: an app or panel chip stays clickable, labelled with its ID, and the
    *  engine refuses a target that has gone; a ticket shows its slug. */
   refName?: (ref: TypedRef) => RefNameAnswer | undefined
+  /** a hub thread (`@thread:<org>/<contact address>/<name>`, 4.9.0), judged against the thread that has that
+   *  contact and name NOW, and against whether this window can open its org mailbox at all (threadrefs.ts
+   *  `threadRefAnswer`; `useThreadRefs` builds it). Omitted means this surface cannot say: the chip stays a
+   *  control and the org mailbox window reports what it finds. */
+  thread?: (ref: TypedRef) => ThreadRefAnswer
   /** THE AGENT WHOSE SURFACE THIS IS, when the surface has one.
    *
    *  A reference to the agent whose focused desk you are already reading is
@@ -144,7 +152,7 @@ export interface ResolvedRef {
 export const isMessageRef = (r: Pick<ResolvedRef, 'ref'>): boolean => r.ref.kind === 'mail' && r.ref.id !== '@user'
 
 const KIND_WORD: Record<TypedRef['kind'], string> = {
-  item: 'docket item', doc: 'document', agent: 'agent', mail: 'mail', app: 'app', panel: 'panel',
+  item: 'docket item', doc: 'document', agent: 'agent', mail: 'mail', app: 'app', panel: 'panel', thread: 'thread',
 }
 
 function boxWord(ref: TypedRef): string {
@@ -183,6 +191,19 @@ export function resolveRef(ref: TypedRef, world: RefWorld): ResolvedRef {
       ...(ref.kind === 'item' && world.itemTitles?.has(ref.id)
         ? { copyTitle: world.itemTitles.get(ref.id)! } : {}),
       why: `this ${kind} is not opened from this panel` }
+  }
+  // A HUB THREAD (4.9.0) is shown by its name, with its contact in the hover and in the token. It is judged
+  // against the thread that has that contact and that name NOW: an unknown or removed thread is unavailable, and
+  // nothing ever stands in for it (not the contact's main conversation, not another thread). Its hover is the one
+  // every link to a thread shows (hubthreads.ts `threadTitle`; one link, one behaviour).
+  if (ref.kind === 'thread') {
+    const contact = `@net:${ref.contact ?? ''}`
+    const answer = world.thread?.(ref) ?? { outcome: 'ready' as const }
+    return { ref, token, outcome: answer.outcome, label: ref.id,
+      why: answer.title ?? (answer.outcome === 'ready' ? `open the thread ${ref.id} with ${contact} in the org mailbox`
+        : answer.outcome === 'pending' ? `still finding this org's threads`
+          : answer.outcome === 'elsewhere' ? `this thread is not opened from this panel`
+            : `no thread ${ref.id} with ${contact} in this org`) }
   }
   // AN APP OR A PANEL is shown by its current name, and its hover text is the
   // one its Apps menu row shows (USER 2026-10-27 m449dc0a35cbe; one link, one
@@ -276,6 +297,8 @@ export function refToken(ref: TypedRef): string {
   if (ref.kind === 'agent' && ref.as === 'project') return `@project:${org}/${ref.id}`
   // a ticket is written in its ticket form (4.7.0); the older @item: form is still read (reference-tokens.ts)
   if (ref.kind === 'item') return `@ticket:${org}/${ref.id}`
+  // a hub thread: its contact's address, then its name
+  if (ref.kind === 'thread') return `@thread:${org}/${ref.contact ?? ''}/${ref.id}`
   if (ref.kind !== 'mail') return `@${ref.kind}:${org}/${ref.id}`
   if (ref.box === 'node') {
     return `@mail:${org}/node/${ref.node}/${ref.id}`
@@ -367,6 +390,21 @@ export function useAgentOutcome(org: string, agents: ReadonlyMap<string, unknown
   }, [org, agents, view, answers])   // eslint-disable-line react-hooks/exhaustive-deps
 }
 
+/** A surface's verdict on a hub thread reference of `org` (`RefWorld.thread`). It changes identity when the
+ *  org's threads change, when this window's org mailbox registers or closes, and when the name reader answers,
+ *  so a world built from it does too and the chips on screen are decided again. */
+export function useThreadRefs(org: string, refName?: (ref: TypedRef) => RefNameAnswer | undefined): (ref: TypedRef) => ThreadRefAnswer {
+  const threadsNow = useSyncExternalStore(subscribeHubThreads, hubThreadsVersion)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useMemo(() => (ref: TypedRef) => threadRefAnswer(org, ref, orgInboxThreadRoute(), ORG_INBOX_CLOSED_TOOLTIP, refName), [org, refName, threadsNow])
+}
+
+/** What clicking a hub thread reference does: this window's org mailbox, at that thread. It only navigates, and
+ *  the window checks the thread itself each time it is opened. */
+export function openThreadRef(ref: TypedRef): void {
+  if (ref.kind === 'thread') openOrgInboxThread('@net:' + (ref.contact ?? ''), ref.id)
+}
+
 /** An agent reference of this organization, written as an agent (not `@project:`): the agent-link rule
  *  decides (true when its chat took the click). */
 export const agentChat = (r: ResolvedRef, org: string, chat: (id: string) => boolean): boolean =>
@@ -400,6 +438,7 @@ export function useRefRoutes(org: string, agents: ReadonlyMap<string, unknown> |
   const view = 'view' in routes ? routes.view : inherited
   const agentOutcome = useAgentOutcome(org, agents, view)
   const refName = useRefNames(org)
+  const thread = useThreadRefs(org, refName)
   const world = useMemo<RefWorld>(() => {
     const handles = new Set<RefKind>()
     if (onOpenItem) handles.add('item')
@@ -410,6 +449,10 @@ export function useRefRoutes(org: string, agents: ReadonlyMap<string, unknown> |
     // needs only the org, and the copy shows wherever its own window lives.
     handles.add('app')
     handles.add('panel')
+    // A HUB THREAD OPENS IN THE WINDOW'S ORG MAILBOX, which every surface of the window reaches through the one
+    // the canvas registered (agentmentions.tsx `openOrgInboxThread`). A window without one says so per chip
+    // (`thread` below answers "not from here"), so the kind is never advertised by a surface that cannot open it.
+    handles.add('thread')
     return {
       org,
       agents: agents
@@ -417,6 +460,7 @@ export function useRefRoutes(org: string, agents: ReadonlyMap<string, unknown> |
         : 'loading',
       ...(agentOutcome ? { agentOutcome } : {}),
       refName,
+      thread,
       mail: (r) => (r.box !== 'node' ? 'ready'
         : !agents ? 'pending'
           : agentOutcome ? agentOutcome(String(r.node ?? ''))
@@ -426,7 +470,7 @@ export function useRefRoutes(org: string, agents: ReadonlyMap<string, unknown> |
       handles,
     }
   }, [org, agents, onOpenItem, onFocusAgent, onOpenDoc, onOpenMail,
-    destination, effectiveTierOf, agentOutcome, refName])
+    destination, effectiveTierOf, agentOutcome, refName, thread])
   // an @agent chip in written text is an agent link too: its chat first, when the agent holds a user
   // audience (mailboxpref.ts `agentLinkChat`; USER 2026-11-25 m1038dab63302 clicked one in prose)
   const chat = useAgentLinkChat()
@@ -441,6 +485,7 @@ export function useRefRoutes(org: string, agents: ReadonlyMap<string, unknown> |
     else if (r.ref.kind === 'doc') onOpenDoc?.(r.ref.id)
     else if (r.ref.kind === 'mail') onOpenMail?.(r.ref)
     else if (r.ref.kind === 'app' || r.ref.kind === 'panel') openAppRef(org, r.ref)
+    else if (r.ref.kind === 'thread') openThreadRef(r.ref)
   }, [org, onOpenItem, onFocusAgent, onOpenDoc, onOpenMail, chat])
   // ⚠ CALLERS PASS INLINE ARROWS, so `routes` is a fresh object each render
   // and this memo recomputes with it. Downstream compares by rendered
@@ -685,6 +730,7 @@ export function RefChip({ r, onOpen }: {
         {...(r.ref.kind === 'item' ? objectNavProps('ticket', r.ref.id, r.ref.org)
           : r.ref.kind === 'doc' ? objectNavProps('document', r.ref.id, r.ref.org)
           : r.ref.kind === 'app' || r.ref.kind === 'panel' ? objectNavProps(r.ref.kind, r.ref.id, r.ref.org)
+          : r.ref.kind === 'thread' ? objectNavProps('thread', threadKey(r.ref.contact ?? '', r.ref.id), r.ref.org)
           : r.ref.kind === 'mail' && r.ref.box ? mailLinkProps({ ...r.ref, box: r.ref.box }) : {})}
         className={cls} title={refChipTitle(r)}
         onMouseDown={(e) => { if (e.button !== 0) e.stopPropagation() }}

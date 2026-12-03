@@ -1,8 +1,9 @@
 // Shared display projection for the canvas and reparent landing ghosts.
 import type { TreePayload } from '../types'
-import { DRAFT, DOG_W, DOG_H, NODE_W, NODE_H, INBOX, ROOT_BADGE_H, USER, canvasOwner, layout, placeOrgInbox, cardFurniture } from './shared'
+import { DRAFT, DOG_W, DOG_H, NODE_W, NODE_H, INBOX, ROOT_BADGE_H, USER, canvasOwner, layout, placeOrgInbox, cardFurniture, placeThreadChips, threadChipsHeight } from './shared'
 import type { CanvasNode, Pile, ChartLayout } from './shared'
 import { WATCHDOG_CARD_LIMIT, WATCHDOG_GROUP_W } from './watchdoggroup'
+import { THREAD_FOLD, threadChipId, threadChips } from './hubthreads'
 
 /** hide-retired's DISPLAY prune of the layout tree (pure — the canvas memos
  *  it; tests call it directly). Removes archived subtrees from the children
@@ -193,6 +194,10 @@ export function canvasTargets(vroot: CanvasNode, map: ReadonlyMap<string, Canvas
     // view's rings can grow round to its usual place) and of what they always
     // draw beside them: credit bars (as tall as the holding) and document chips
     if ((tree.org_inbox?.enabled !== false && tree.org_inbox?.visible)) {
+      // HUB THREADS (4.9.0): one chip per open thread that has a binder or a weak link, in rows under the tile
+      // like an owner's watchdog chips; more than eight fold into one. The tile keeps their room clear too.
+      const chips = threadChips(tree.org_inbox)
+      const chipIds = chips.folded ? [THREAD_FOLD] : chips.threads.map(threadChipId)
       const at = placeOrgInbox(t, (id, p) => {
         const n = map.get(id)
         return cardFurniture(id, p, inboxPxc, {
@@ -200,8 +205,11 @@ export function canvasTargets(vroot: CanvasNode, map: ReadonlyMap<string, Canvas
             : n && n.state === 'live' && !n.isBearerOf ? n.seat! + n.grant! : undefined,
           docs: n?.documents?.length ?? 0,
         })
-      })
-      if (at) t.set(INBOX, at)
+      }, threadChipsHeight(chips.threads.length))
+      if (at) {
+        t.set(INBOX, at)
+        for (const [id, p] of placeThreadChips(at, chipIds)) t.set(id, p)
+      }
     }
     let minY = Infinity
     for (const p of t.values()) minY = Math.min(minY, p.y)

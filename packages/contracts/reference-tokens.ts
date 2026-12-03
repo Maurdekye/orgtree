@@ -21,13 +21,18 @@
 // `@item:<org>/<slug>` is the older form and is read for ever. Both parse to the kind `item`, so nothing
 // downstream can treat them as two things. Text is never rewritten from one form to the other: a scan hit
 // keeps the token as written (`RefHit.token`).
-export type RefKind = 'item' | 'doc' | 'agent' | 'mail' | 'app' | 'panel'
+//
+// ⚠ A HUB THREAD IS NAMED BY ITS CONTACT AND ITS NAME (4.9.0; docs/rust-engine/hub-threads.md section 9):
+// `@thread:<org>/<contact address>/<name>`. The contact is a hub address, the one segment of the family that
+// admits dots and underscores; the name is the thread grammar (lowercase letters and digits in groups joined by
+// single hyphens, 1 to 64). A reference only names a thread: it never creates, reopens, binds or requests one.
+export type RefKind = 'item' | 'doc' | 'agent' | 'mail' | 'app' | 'panel' | 'thread'
 export type MailBox = 'user' | 'org' | 'node'
 
 export interface TypedRef {
   kind: RefKind
   org: string
-  /** item slug · document id · node id · mail id · app id · panel id */
+  /** item slug · document id · node id · mail id · app id · panel id · thread name */
   id: string
   /** a node written in its project form, `@project:<org>/<name>` (USER
    *  2026-10-27 md30a04a62550): it names a project or nothing, so one that
@@ -37,6 +42,8 @@ export interface TypedRef {
   box?: MailBox
   /** mail in a node's box only */
   node?: string
+  /** thread only: the contact's hub address, bare (no `@net:`) */
+  contact?: string
 }
 
 /** org slugs, item slugs, document ids and mail ids */
@@ -47,6 +54,12 @@ const SEG = '[a-z0-9-]+'
  *  address the LIVE agent instead of the bearer — the wrong-target failure
  *  this format exists to prevent. The generation is part of the segment. */
 const NODE = '[a-z0-9-]+(?:@[0-9]+)?'
+/** A HUB ADDRESS, the contact of a thread: 1 to 128 characters, and the one segment where a dot or an underscore
+ *  is part of the id (`alex.3f9c2a`). It never ends the token: the thread's name follows it. */
+const ADDRESS = '[a-z0-9][a-z0-9._-]{0,127}'
+/** A THREAD'S NAME: lowercase letters and digits in groups joined by single hyphens, 1 to 64 characters. The
+ *  lookahead is the length bound: a longer run of name characters is not a name cut short, it is not a name. */
+const THREAD = '(?=[a-z0-9-]{1,64}(?![a-z0-9-]))[a-z0-9]+(?:-[a-z0-9]+)*'
 
 /** ⚠ A TOKEN ENDS AT A BOUNDARY, or it is not a token. Without this a
  *  malformed token does not fail — it TRUNCATES, and the prefix that survives
@@ -60,14 +73,17 @@ const NODE = '[a-z0-9-]+(?:@[0-9]+)?'
  *  (so a match cannot be the prefix of a longer name), and a bare `@` — except
  *  when it opens another canonical token, because `…/alpha@item:org/beta` is
  *  two adjacent references and both must survive. */
-const END = '(?![A-Za-z0-9_/-])(?!@(?!(?:item|ticket|doc|agent|project|mail|app|panel):))'
+const END = '(?![A-Za-z0-9_/-])(?!@(?!(?:item|ticket|doc|agent|project|mail|app|panel|thread):))'
 
 /** the family, for scanning prose. Only the node positions admit `@`, and
- *  only as `@<digits>`, so a following `@item:…` is never swallowed. */
+ *  only as `@<digits>`, so a following `@item:…` is never swallowed. A thread's
+ *  contact is the only position that admits `.` and `_`, and it is never the
+ *  token's last segment, so the end rule above is the same for every kind. */
 export const REF_TOKEN_RE = new RegExp(
   `@(?:(item|ticket|doc|app|panel):(${SEG}/${SEG})`
   + `|(agent|project):(${SEG}/${NODE})`
-  + `|(mail):(${SEG}/(?:user|org)/${SEG}|${SEG}/node/${NODE}/${SEG}))`
+  + `|(mail):(${SEG}/(?:user|org)/${SEG}|${SEG}/node/${NODE}/${SEG})`
+  + `|(thread):(${SEG}/${ADDRESS}/${THREAD}))`
   + END, 'g')
 
 /** ⚠ AND A TOKEN STARTS AT A BOUNDARY TOO. `x@agent:org/alpha` inside an
@@ -123,7 +139,9 @@ export function findRefs(text: string): [string, string][] {
       ? `${ref.org}/node/${ref.node}/${ref.id}`
       : ref.kind === 'mail'
         ? `${ref.org}/${ref.box}/${ref.id}`
-        : `${ref.org}/${ref.id}`,
+        : ref.kind === 'thread'
+          ? `${ref.org}/${ref.contact}/${ref.id}`
+          : `${ref.org}/${ref.id}`,
   ])
 }
 
@@ -132,10 +150,12 @@ export function findRefs(text: string): [string, string][] {
 export function parseRef(token: string): TypedRef | null {
   const m = new RegExp(`^${REF_TOKEN_RE.source}$`).exec(String(token ?? ''))
   if (!m) return null
-  const written = m[1] ?? m[3] ?? m[5]
-  const seg = String(m[2] ?? m[4] ?? m[6]).split('/')
+  const written = m[1] ?? m[3] ?? m[5] ?? m[7]
+  const seg = String(m[2] ?? m[4] ?? m[6] ?? m[8]).split('/')
   // a project's long form is a node reference that must name a project
   if (written === 'project') return { kind: 'agent', org: seg[0] as string, id: seg[1] as string, as: 'project' }
+  // a thread is named by its contact and its name; neither segment holds a `/`
+  if (written === 'thread') return { kind: 'thread', org: seg[0] as string, contact: seg[1] as string, id: seg[2] as string }
   // a ticket's two forms are one kind
   const kind = (written === 'ticket' ? 'item' : written) as RefKind
   if (kind !== 'mail') {

@@ -30,6 +30,7 @@ import { resolveHubAddressAction, triggerHubAddress, useHubAddressState, hubAddr
 import { createNodeLinkEl } from './identity'
 import { objectNavProps } from './objectnav'
 import { mailLinkProps } from './mailidentity'
+import { threadKey } from './hubthreads'
 import { useEffect, useRef } from 'react'
 import { isMessageRef, projectFormPlain, refChipTitle, resolveRef, refToken, scanInlineMentions } from './reflinks'
 import type { RefOutcome, RefWorld, ResolvedRef } from './reflinks'
@@ -180,6 +181,10 @@ function chipEl(doc: Document, r: ResolvedRef,
     if (value !== undefined) el.setAttribute(key, value)
   }
   if (live && r.ref.kind === 'mail' && r.ref.box) for (const [key, value] of Object.entries(mailLinkProps({ ...r.ref, box: r.ref.box }))) {
+    if (value !== undefined) el.setAttribute(key, value)
+  }
+  // a hub thread's link raises the thread's own menu, as its chip on the canvas does (objectnavhost.tsx)
+  if (live && r.ref.kind === 'thread') for (const [key, value] of Object.entries(objectNavProps('thread', threadKey(r.ref.contact ?? '', r.ref.id), r.ref.org))) {
     if (value !== undefined) el.setAttribute(key, value)
   }
   if (r.copyTitle !== undefined) el.setAttribute('data-copy-ticket-title', r.copyTitle)

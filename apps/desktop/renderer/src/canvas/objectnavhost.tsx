@@ -20,6 +20,7 @@ import { refNames } from './refnames'
 import { askForMailbox, chatPeerOf, isChatMail, viewMailIn } from '../mailboxpref'
 import { isMailboxViewLabel, mailboxViewEntries, mailPlaceAt } from './mailboxviews'
 import { requestTranscriptMail } from './agentmentions'
+import { hubThreadMenuEntries } from './hubthreadsui'
 
 /** The current org's existing routes, shared by links and direct object menus. */
 export function ObjectNavHost({ org, dogs, openDog, openTicket, openDocument, openMail, focusAgent, toast, isProject, isNode }:
@@ -115,6 +116,9 @@ export function ObjectNavHost({ org, dogs, openDog, openTicket, openDocument, op
     }
     // App/panel links and Apps rows share their management menu. A missing
     // target has no actions; deletion re-reads it before showing a confirmation.
+    // A hub thread (4.9.0): every link to one (chip, desk header, Threads row, message label, `@thread:` reference)
+    // raises this one menu. Its id is `<contact address>/<name>` (hubthreads.ts `threadKey`).
+    if (kind === 'thread') return hubThreadMenuEntries(org, id, anchor, toast, focusAgent)
     if (kind === 'app') {
       const row = appRefRow(org, id)
       return row ? appLinkMenu(org, row.id, anchor, toast) : []

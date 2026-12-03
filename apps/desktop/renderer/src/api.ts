@@ -27,7 +27,7 @@ import type {
   LangServer, LangServerDoc, LangServerProbe, LangServerRepriced,
   HarnessesDoc, McpServersPayload, NodeHarness, OpenRouterDoc, OpenRouterModelsPage, OpenRouterSort,
   OpRequest, OpResult, OrgListEntry, OrgMdPayload, AppInstructionsPayload,
-  OrgInboxEntry, OrgNetReveal, NetRecent, HubConnections, ProvidersPayload, ReorderRequest,
+  OrgInboxEntry, OrgNetReveal, NetRecent, HubConnections, HubThread, HubThreadPreset, ProvidersPayload, ReorderRequest,
   RuntimeSettingsPayload,
   ScopeRequest,
   SendMessageResult,
@@ -354,6 +354,9 @@ export interface TemplatePlan {
   warnings?: string[]
   harnesses?: string[]
   fast_tiers?: string[]
+  /** the thread presets the template carries (4.9.0): each a thread's name and its links, never a contact. Two with
+   *  one name and different links are two presets. Absent from a template without any and from an older engine. */
+  thread_presets?: HubThreadPreset[]
 }
 export interface TemplateInclude {
   charters: boolean; credits: boolean; effort: boolean; tools: boolean
@@ -371,6 +374,8 @@ export interface TemplateInclude {
 export interface SavedTemplate {
   id: string; file: string; path: string; content: string; agents: number; problems: string[]
   watchdogs?: number; audiences?: number; warnings?: string[]
+  /** how many thread presets were saved ("Include threads"); absent from an engine without them */
+  thread_presets?: number
 }
 export const listTemplates = (name = ''): Promise<{ templates: TemplateSummary[]; dir: string; folder_error?: string | null; loading?: boolean }> =>
   req('/api/templates' + (name ? `?name=${encodeURIComponent(name)}` : ''))
@@ -392,13 +397,16 @@ export const openTemplatesFolder = async (): Promise<{ ok: boolean; path?: strin
     return { ok: false, error: err instanceof Error ? err.message : String(err) }
   }
 }
+/** `includeThreads` ("Include threads", off unless ticked; hub-threads.md section 10): the body's own
+ *  `include_threads`, beside `include`, sent only when ticked so an engine without threads gets the body it knows. */
 export const saveOrgTemplate = (slug: string, name: string, include: TemplateInclude, replace = false, description = '',
-  quickChat?: QuickChatDefaults): Promise<SavedTemplate> =>
+  quickChat?: QuickChatDefaults, includeThreads = false): Promise<SavedTemplate> =>
   req(`/api/orgs/${encodeURIComponent(slug)}/template`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name, include, replace, ...(description ? { description } : {}),
-      ...(quickChat && include.quick_chat ? { quick_chat: quickChat } : {}) }),
+      ...(quickChat && include.quick_chat ? { quick_chat: quickChat } : {}),
+      ...(includeThreads ? { include_threads: true } : {}) }),
   })
 // §4.8: archived seats arrive without their runtime fields; `hydrateTree`
 // refills them from the payload's own `archived_defaults` before anything
@@ -1661,11 +1669,35 @@ export const saveDefaults = (body: SettingsRequest): Promise<DefaultsPayload> =>
   })
 // F-06: the org mailbox itself, fetched when the panel OPENS. The tree
 // payload carries only a preview (see TreePayload['org_inbox']).
-export const getOrgInbox = (slug: string): Promise<{
+// `thread`: the list of ONE hub thread (4.9.0): its name and its contact, `@net:<address>`. The engine filters;
+// a thread it does not have answers with no rows, never with the main conversation.
+export const getOrgInbox = (slug: string, thread?: { peer: string; name: string } | null): Promise<{
   entries: OrgInboxEntry[]; total: number; unread: number
-}> => req(`/api/orgs/${slug}/org_inbox`)
+}> => req(`/api/orgs/${slug}/org_inbox`
+  + (thread ? `?thread=${encodeURIComponent(thread.name)}&peer=${encodeURIComponent(thread.peer)}` : ''))
 export const orgInboxRead = (slug: string): Promise<{ ok: boolean }> =>
   req(`/api/orgs/${slug}/org_inbox/read`, { method: 'POST' })
+/** Hub threads (4.9.0, docs/rust-engine/hub-threads.md section 11): the org's whole list, open and closed, with
+ *  links. The tree's `org_inbox.threads` holds only those that are open or linked. */
+export const getOrgThreads = (slug: string): Promise<{ threads: HubThread[] }> =>
+  req<{ threads?: HubThread[] } | HubThread[]>(`/api/orgs/${slug}/org_inbox/threads`)
+    .then((r) => ({ threads: Array.isArray(r) ? r : Array.isArray(r?.threads) ? r.threads : [] }))
+/** One thread operation as the user: the same operation `orgtree_thread` runs for an agent. `grant` with
+ *  `role: 'primary'` binds (or moves) the thread to an agent or a project, with `role: 'weak'` adds an agent's weak
+ *  link; `revoke` ends that link; `create` with a node creates and binds in one step; `deny` refuses a request;
+ *  `apply_preset` uses a template's preset with a contact. */
+export interface OrgThreadAction {
+  action: 'create' | 'grant' | 'revoke' | 'close' | 'reopen' | 'deny' | 'apply_preset'
+  peer: string
+  thread: string
+  agent?: string
+  project?: string
+  role?: 'primary' | 'weak'
+  preset?: string | number
+  reason?: string
+}
+export const orgThreadAction = (slug: string, body: OrgThreadAction): Promise<{ warnings?: string[]; [k: string]: unknown }> =>
+  req(`/api/orgs/${slug}/org_inbox/threads`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 export interface UploadProgress { sent: number; total: number; phase: 'preparing' | 'uploading' | 'confirming' }
 export interface UploadOptions { draft?: string; signal?: AbortSignal; progress?: (value: UploadProgress) => void }
 /** Mail hub 2.6.0: the org's blocks, and the contacts that block it. */

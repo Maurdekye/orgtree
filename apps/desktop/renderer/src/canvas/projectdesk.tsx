@@ -48,6 +48,8 @@ import { AgentTeamView, liveTeamCount } from './team'
 import { PopoutButton, PopoutWindowControls, useSurface } from '../popout'
 import type { RefRoutes } from './reflinks'
 import { ageClockNow, DeskReportRow, HeldAudienceChips, LastTurnAge, NavChip, subscribeAgeClock } from './desk'
+import { heldHubThreads } from './hubthreads'
+import { HeldThreadChips } from './hubthreadsui'
 import { PresentationCard, recentDocumentChips } from './docs'
 import { DocIcon } from '../icons'
 import { subtreeAgents } from './bulkcompact'
@@ -740,6 +742,10 @@ export function ProjectDesk({ node, slug, tree, map, op, toast, refs, bare, focu
   // repainted every outlined card.
   const headCards = listenerHeaderCards.length > 0 || !!queue || slots.total > 0
     || (node.audiences_held?.length ?? 0) > 0
+    // the hub threads it is bound to (4.9.0) are header chips too. Read from the window's store without a
+    // subscription: the store is fed from the same tree that re-renders this desk, so the row can trail the
+    // chips by one feed at most (HeldThreadChips itself subscribes).
+    || heldHubThreads(slug, node.id).length > 0
   // the superior's cards are NOT among them: they are the agent desk's up row,
   // their own `.desk-nav` under the header on every tab (user 2026-10-19
   // 21:05:53Z "superior jump cards go in a different row than the header
@@ -837,6 +843,8 @@ export function ProjectDesk({ node, slug, tree, map, op, toast, refs, bare, focu
           {/* no holder links here (user 2026-10-19 17:12Z): the holders are on the slots tab */}
           {/* the audiences it holds, as on the agent desk's header (G15) */}
           <HeldAudienceChips node={node} map={map} slug={slug} toast={toast} onJump={onJump ? (id) => onJump(id) : undefined} />
+          {/* the hub threads bound to it (4.9.0), each with ✕ to unbind, as on the agent desk's header */}
+          <HeldThreadChips org={slug} id={node.id} toast={toast} />
         </DeskMetaRow>} />
       {upRow}
       {/* Own-only header chips (user 2026-10-20 18:58Z), matching its Presented tab. */}

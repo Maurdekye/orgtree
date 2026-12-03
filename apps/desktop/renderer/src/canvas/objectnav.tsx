@@ -3,7 +3,8 @@ import type { ReactNode } from 'react'
 import type { MenuEntry } from './contextmenu'
 import { objectTooltipProps, registerObjectNativeTooltipDocument } from './objecttooltip'
 
-export type ObjectKind = 'ticket' | 'watchdog' | 'document' | 'mail' | 'app' | 'panel'
+/** `thread`: a hub thread (4.9.0), with the id `<contact address>/<name>` (hubthreads.ts `threadKey`) */
+export type ObjectKind = 'ticket' | 'watchdog' | 'document' | 'mail' | 'app' | 'panel' | 'thread'
 export const OBJECT_NAV_ATTR = 'data-object-nav'
 export const OBJECT_ID_ATTR = 'data-object-id'
 export const OBJECT_ORG_ATTR = 'data-object-org'

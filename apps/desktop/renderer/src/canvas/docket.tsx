@@ -65,7 +65,7 @@ import { useWorkItems, useSelectedWork } from './useworkitems'
 import { fmtAge, fmtFull } from '../timefmt'
 import { buildMentionIndex } from './workrefs'
 import type { MentionIndex } from './workrefs'
-import { ForegroundViewContext, agentChat, refToken, resolveRef, useAgentOutcome } from './reflinks'
+import { ForegroundViewContext, agentChat, openThreadRef, refToken, resolveRef, useAgentOutcome, useThreadRefs } from './reflinks'
 import { DocketDescription } from './docketdesc'
 import { useContextMenu } from './contextmenu'
 import { useRowCopy } from './rowcopy'
@@ -1232,9 +1232,11 @@ export function DocketModal({ slug, toast, close, tree, onFocusAgent,
   const settled = useMemo(() => new Map([...facts].filter(([, f]) => !f.unresolved)), [facts])
   const agentOutcome = useAgentOutcome(slug, settled, tree?.foreground)
   const refName = useRefNames(slug)
+  const threadRefs = useThreadRefs(slug, refName)
   const refWorld = useMemo<RefWorld>(() => {
-    // apps and panels open from anywhere (`useRefRoutes`): one engine request
-    const handles = new Set<RefKind>(['item', 'agent', 'doc', 'app', 'panel'])
+    // apps and panels open from anywhere (`useRefRoutes`): one engine request; a hub thread opens in the window's
+    // org mailbox, and its own verdict says "not from here" where the window has none (`thread` below)
+    const handles = new Set<RefKind>(['item', 'agent', 'doc', 'app', 'panel', 'thread'])
     if (onOpenMail) handles.add('mail')
     return {
       org: slug,
@@ -1245,6 +1247,7 @@ export function DocketModal({ slug, toast, close, tree, onFocusAgent,
       agents: new Map([...facts.keys()].map((id) => [id, id])),
       ...(agentOutcome ? { agentOutcome } : {}),
       refName,
+      thread: threadRefs,
       // ⚠ A NODE'S INBOX IS ONLY REAL IF THE NODE IS. The user's box and the
       // org's box always exist; a NODE box named after somebody this org has
       // never had (or who was dissolved out of the tree) does not, and the
@@ -1257,7 +1260,7 @@ export function DocketModal({ slug, toast, close, tree, onFocusAgent,
           : facts.has(String(r.node ?? '')) ? 'ready' : 'absent'),
       handles,
     }
-  }, [slug, data, allKnown, facts, onOpenMail, agentOutcome, refName])
+  }, [slug, data, allKnown, facts, onOpenMail, agentOutcome, refName, threadRefs])
   const [flash, setFlash] = useState<string | null>(null)
   const rows = useRef(new Map<string, HTMLDivElement>())
   const captureRow = useCallback((id: string, el: HTMLDivElement | null) => {
@@ -1361,6 +1364,7 @@ export function DocketModal({ slug, toast, close, tree, onFocusAgent,
     }
     else if (r.ref.kind === 'mail') onOpenMail?.(r.ref)
     else if (r.ref.kind === 'app' || r.ref.kind === 'panel') openAppRef(slug, r.ref)
+    else if (r.ref.kind === 'thread') openThreadRef(r.ref)
   }, [goToItem, onFocusAgent, onOpenMail, onOpenDoc, slug, linkChat])
 
   // the flash is a hint, not a state: it clears itself and never survives to

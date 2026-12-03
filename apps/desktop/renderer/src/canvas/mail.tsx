@@ -53,6 +53,8 @@ import { AgentLink, AgentName } from './identity'
 import { megaphoneWords } from './inboxwarning'
 import { WatchdogLink } from './watchdoglink'
 import { HubContactChip, requestTranscriptMail, useAgentMentions, useOrgMentionCandidates } from './agentmentions'
+import { threadChips, threadsKnown } from './hubthreads'
+import { OrgThreadsTab, ThreadLink } from './hubthreadsui'
 import { ConnectionList, NO_RECENCY, UnblockCheck, hubDotTitle } from './connectionlist'
 import { hubListControls, useOrgBlocks } from './orgblocks'
 import { LockdownPanel } from './lockdownpanel'
@@ -2309,6 +2311,8 @@ interface OrgInboxModalProps {
   slug: string
   toast: ToastFn
   close: () => void
+  /** open AT one hub thread (4.9.0): its mail only. `seq` is the request's identity, as `jumpSeq` is a jump's */
+  thread?: { peer: string; name: string; seq: number } | null
   jumpTo?: string | null
   /** the REQUEST's identity: a repeat click on the same target is a new
    *  request, an unrelated repoll is not (`jumpKey`) */
@@ -2336,6 +2340,8 @@ function orgInboxRow(e: OrgInboxEntry, slug: string, unread: boolean): MailRow {
     // read by id, an inbound row names its holders' copies and which were read (mailboxviews.ts)
     ...((e as { copies?: unknown }).copies ? { copies: (e as { copies?: unknown }).copies } : {}),
     kind: e.dir === 'in' ? 'message' : 'reply', _wait0: unread,
+    // the hub thread it is in (4.9.0); hubthreads.ts `mailRowThread` reads it
+    _thread: e.thread ?? undefined,
     _state: e.state, _state_at: e.state_at, _tries: e.tries, _err: e.last_err,
     attachments: e.attachments?.map((a) => ({ ...a, path: a.name })),
     relationship: e.dir === 'in'
@@ -2391,10 +2397,21 @@ function DeliveredTo({ names, map, slug, onFocus }: {
 }
 
 export function OrgInboxModal({ inbox, net, map, slug, toast, close, jumpTo,
-  jumpSeq, refs, onFocusAgent, party }: OrgInboxModalProps) {
+  jumpSeq, refs, onFocusAgent, party, thread }: OrgInboxModalProps) {
   // reworked (user spec 2026-08-05): no blurb, mailservers on their own TAB,
   // holders as bare chips with a drag-to-grant tip
-  const [tab, setTab] = useState<'mail' | 'servers'>('mail')
+  const [tab, setTab] = useState<'mail' | 'servers' | 'threads'>('mail')
+  // THE WINDOW AT ONE HUB THREAD (4.9.0). A thread link opens it here (`thread`); the list is then that thread's
+  // mail only, read with `?thread=&peer=`. It is never the contact's main conversation and never the tree's
+  // preview, and "show all mail" leaves the view.
+  const [view, setView] = useState<{ peer: string; name: string } | null>(
+    thread ? { peer: thread.peer, name: thread.name } : null)
+  const threadSeq = thread?.seq ?? 0, threadPeerAt = thread?.peer ?? '', threadNameAt = thread?.name ?? ''
+  useEffect(() => {
+    setView(threadPeerAt && threadNameAt ? { peer: threadPeerAt, name: threadNameAt } : null)
+    if (threadPeerAt && threadNameAt) setTab('mail')
+  }, [threadSeq, threadPeerAt, threadNameAt])
+  const viewKey = view ? `${view.peer}/${view.name}` : ''
   // TRANSFERS IS ITS OWN TAB beside inbox and sent (USER 2026-11-25
   // m7202711b8122, placed 09:34Z m1a3bfa49d5b8 "make it a tab next to inbox
   // and sent"), offered while the mailbox has any transfers or it is open
@@ -2420,7 +2437,7 @@ export function OrgInboxModal({ inbox, net, map, slug, toast, close, jumpTo,
   // ⚠ THE PREVIEW IS THE INITIAL PAINT, NOT A BLANK. `full ?? preview` means
   // opening the panel shows the newest mail immediately and then fills in;
   // it must never show an empty mailbox that has mail in it.
-  const [full, setFull] = useState<{ rows: OrgInboxEntry[]; total: number } | null>(null)
+  const [fullState, setFull] = useState<{ rows: OrgInboxEntry[]; total: number; view: string } | null>(null)
   // ⚠ THE ORG LOG IS WINDOWED AT 100, so a reference to an older row landed
   // on 'not in this folder' — a claim about the message made from a slice.
   // One id, asked once, only when that happens.
@@ -2448,19 +2465,28 @@ export function OrgInboxModal({ inbox, net, map, slug, toast, close, jumpTo,
   useEffect(() => {
     let dead = false          // a close mid-flight must not set state
     setLoadErr(null)
-    getOrgInbox(slug)
-      .then((r) => { if (!dead) setFull({ rows: r.entries, total: r.total }) })
+    getOrgInbox(slug, viewKey ? view : null)
+      .then((r) => { if (!dead) setFull({ rows: r.entries, total: r.total, view: viewKey }) })
       .catch((e: Error) => { if (!dead) setLoadErr(e.message || 'failed') })
     return () => { dead = true }
-  }, [slug, reload, liveKey])
-  const entries = full?.rows ?? inbox?.entries ?? []
+    // `view` is read through `viewKey`, its identity
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slug, reload, liveKey, viewKey])
+  // the fetched list of THIS view only: the whole log's rows are not a thread's, nor a thread's the whole log's
+  const full = fullState && fullState.view === viewKey ? fullState : null
+  // ⚠ A THREAD'S VIEW NEVER SHOWS THE PREVIEW: the tree's newest rows are mail of any conversation
+  // THREADS-TODO(orgtree-desktop): a thread the org does not have (hubthreads.ts `threadViewState` answers
+  // `absent`) should say "this thread is unavailable" here; today its list is simply empty. The unread mark
+  // below is in whole-log coordinates and is not right for a thread's list either: rows there should all read
+  // as read. The message rows do not show their thread's label yet (`mailRowThread`, `OrgInboxEntry.thread`).
+  const entries = full?.rows ?? (view ? [] : inbox?.entries ?? [])
   // ⚠ LOG LENGTH, never `entries.length`. `entries` is a TAIL of the log
   // whose length now CHANGES mid-session — the preview first, the fetched
   // rows a moment later — so every count and every boundary below is kept in
   // log coordinates and converted at the point of use. Deriving any of them
   // from the rendered slice would silently move the unread line when the
   // fetch landed.
-  const logLen = full?.total ?? inbox?.total ?? entries.length
+  const logLen = full?.total ?? (view ? entries.length : inbox?.total ?? entries.length)
   const hubsVisible = (net?.hubs ?? []).some((h) => !h.hidden)
   // the org mailbox tracks read state as ONE high-water mark over the log — the
   // tail beyond it renders as unread; any read action clears the whole mark
@@ -2586,15 +2612,33 @@ export function OrgInboxModal({ inbox, net, map, slug, toast, close, jumpTo,
     <PinFrame kind="org-inbox" title="The org mailbox" panel="settings wide"
       close={close}>
         <h3><PublicIcon fontSize="inherit" /> The org mailbox</h3>
-        {hubsVisible && (
+        {(hubsVisible || threadsKnown(inbox)) && (
           <div className="adv-tabs">
             <button className={'adv-tab' + (tab === 'mail' ? ' on' : '')}
               onClick={() => setTab('mail')}>mail</button>
-            <button className={'adv-tab' + (tab === 'servers' ? ' on' : '')}
-              onClick={() => setTab('servers')}>mailservers</button>
+            {/* hub threads (4.9.0): only an engine that lists threads has the tab (hubthreads.ts threadsKnown) */}
+            {threadsKnown(inbox) && (
+              <button className={'adv-tab' + (tab === 'threads' ? ' on' : '')}
+                onClick={() => setTab('threads')}>threads</button>
+            )}
+            {hubsVisible && (
+              <button className={'adv-tab' + (tab === 'servers' ? ' on' : '')}
+                onClick={() => setTab('servers')}>mailservers</button>
+            )}
           </div>
         )}
-        {tab === 'mail' ? (<>
+        {tab === 'threads' ? (
+          <OrgThreadsTab slug={slug} inbox={inbox} net={net} nodes={[...map.values()]} toast={toast}
+            onFocusAgent={focusAgent} />
+        ) : tab === 'mail' ? (<>
+          {view && (
+            <div className="org-thread-view" role="status">
+              <span className="dim">thread</span>
+              <ThreadLink org={slug} peer={view.peer} name={view.name} />
+              <HubContactChip address={view.peer.replace(/^@net:/, '')} thread={view.name} />
+              <button type="button" onClick={() => setView(null)}>show all mail</button>
+            </div>
+          )}
           <div className="org-audience-holders">
             <AudienceHolderRows ids={holders} nodes={map}
               foldLabel="org mailbox audience holders" alert audienceTarget={EXTERN}
@@ -2606,6 +2650,17 @@ export function OrgInboxModal({ inbox, net, map, slug, toast, close, jumpTo,
               onRemove={(h) => audienceAction(slug, 'revoke', h, EXTERN_WEAK)
                 .then(() => toast([`weak link for ${h} rescinded`]))
                 .catch((e: Error) => toast([`error: ${e.message}`]))} />
+            {/* hub threads (4.9.0): the open threads that have a binder or a weak link, each the one thread link
+                (click: this window at that thread; right-click: the thread's menu); the Threads tab lists all.
+                THREADS-TODO(orgtree-desktop): fold a long row as AudienceHolderRows folds its chips. */}
+            {threadChips(inbox).threads.length > 0 && (
+              <div className="org-thread-view" aria-label="threads">
+                <span className="dim">threads</span>
+                {threadChips(inbox).threads.map((t) => (
+                  <ThreadLink key={`${t.peer}/${t.name}`} org={slug} peer={t.peer} name={t.name} />
+                ))}
+              </div>
+            )}
             <span className="dim" style={{ fontSize: 11.5 }}>
               {holders.length === 0
                 ? 'inbound mail auto-grants the senior top-level agent — or drag an agent or a project onto the mailbox to choose who gets it'

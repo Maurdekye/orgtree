@@ -1,0 +1,502 @@
+// canvas/hubthreads.ts — hub threads (Orgtree 4.9.0, Mail hub 2.7.0) as the desktop decides them.
+//
+// A thread is a named side conversation between this org and ONE hub contact (docs/rust-engine/hub-threads.md;
+// the engine calls it a hub thread, the user reads "thread"). Mail in a thread that nobody is bound to is ordinary
+// org-mailbox mail. A thread may have one BINDER, an agent or a project, which then gets its mail, and any number
+// of WEAK LINKS, agents that may write in it and get the replies to their own messages.
+//
+// This file holds every decision the desktop makes about threads, as small pure functions, and the one store
+// every surface reads a thread from: the chips under the org mailbox tile and their lines (OrgCanvas), the desk
+// header chips, the org mailbox window's Threads tab, a message's thread label and a `@thread:` reference all
+// name a thread through `threadKey`, show the SAME hover (`threadTitle`) and raise the SAME menu
+// (objectnavhost.tsx, kind `thread`). One link, one behaviour.
+//
+// ⚠ NO RUNTIME IMPORTS, on purpose: types only. The canvas's leaf module (shared.ts) reads the chip constants
+// from here, and the decisions stay checkable without a DOM or a bundle.
+//
+// ⚠ THE FEED SAYS WHETHER THERE ARE THREADS AT ALL. `org_inbox.threads` is an ARRAY on an engine that knows
+// threads and absent on an older one: without it the desktop offers no thread UI, as with `org_inbox.weak`.
+import type { HubThread, HubThreadPreset, HubThreadRequest, NetHub } from '../types'
+import type { TypedRef } from '../../../../../packages/contracts/reference-tokens'
+import type { InboxDragMode } from './shared'
+
+/** The org mailbox as far as threads read it (the tree's `org_inbox`). */
+export interface ThreadInbox {
+  threads?: HubThread[] | null
+  thread_requests?: HubThreadRequest[] | null
+  thread_presets?: HubThreadPreset[] | null
+}
+
+// ------------------------------------------------------------------ names, contacts, identity
+
+export const THREAD_NAME_MAX = 64
+const NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+/** The hub's own rule for a thread's name: lowercase letters and digits in groups joined by single hyphens, 1 to
+ *  64 characters. */
+export const validThreadName = (name: string): boolean =>
+  typeof name === 'string' && name.length >= 1 && name.length <= THREAD_NAME_MAX && NAME_RE.test(name)
+
+/** The name a typed title would get, shown before a thread is created ("Release notes!" -> `release-notes`):
+ *  accents dropped, anything that is not a letter or a digit becomes one hyphen, cut to 64 characters. Empty when
+ *  nothing usable was typed, which is not a name. */
+export function threadSlug(text: string): string {
+  const s = String(text ?? '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+  return s.slice(0, THREAD_NAME_MAX).replace(/-+$/, '')
+}
+
+const ADDRESS_RE = /^[a-z0-9][a-z0-9._-]{0,127}$/
+/** A contact's bare hub address, lower case, from `@net:x`, `net:x` or `x`; empty when it is not a hub address
+ *  (threads are hub mail only: an `@org:` address is not one). */
+export function threadAddress(contact: string): string {
+  const a = String(contact ?? '').trim().toLowerCase().replace(/^@?net:/, '')
+  return ADDRESS_RE.test(a) ? a : ''
+}
+/** The same contact as the engine names it, `@net:<address>`; empty when it is not a hub address. */
+export function threadPeer(contact: string): string {
+  const a = threadAddress(contact)
+  return a ? '@net:' + a : ''
+}
+
+/** A thread's identity inside one org: `<contact address>/<name>`. Neither part holds a slash, so it splits
+ *  again exactly. It is the id every link to the thread carries (`objectNavProps('thread', key, org)`). */
+export const threadKey = (contact: string, name: string): string => `${threadAddress(contact)}/${name}`
+export function parseThreadKey(key: string): { peer: string; name: string } | null {
+  const at = String(key ?? '').indexOf('/')
+  if (at <= 0) return null
+  const peer = threadPeer(key.slice(0, at)), name = key.slice(at + 1)
+  return peer && validThreadName(name) ? { peer, name } : null
+}
+/** The reference a thread is written as, `@thread:<org>/<contact address>/<name>` (reflinks.tsx `refToken`
+ *  writes it); null for a contact or a name that could not be one. */
+export function threadRef(org: string, contact: string, name: string): TypedRef | null {
+  const address = threadAddress(contact)
+  return address && validThreadName(name) ? { kind: 'thread', org, contact: address, id: name } : null
+}
+export const sameThread = (t: Pick<HubThread, 'peer' | 'name'>, contact: string, name: string): boolean =>
+  t.name === name && threadAddress(t.peer) === threadAddress(contact)
+
+// ------------------------------------------------------------------ what the engine and the hubs can do
+
+/** The engine knows threads: its feed lists them. */
+export const threadsKnown = (inbox: ThreadInbox | null | undefined): boolean => Array.isArray(inbox?.threads)
+
+export const NO_THREADS_HUB = 'This mail hub has no threads yet (it needs Mail hub 2.7.0 or later)'
+
+/** `none`: this engine has no threads, so there is no thread UI at all. `hub`: it has, but no hub of the org can
+ *  hold one, so what needs a hub (create, close, reopen) is disabled with `NO_THREADS_HUB`. `ok` otherwise.
+ *  A hub says what it can do in `features`; one that says nothing here is not counted against threads, because
+ *  nothing is known of it, and neither is an org whose hubs are not in the feed. */
+export type ThreadSupport = 'none' | 'hub' | 'ok'
+export function hubThreadsSupport(inbox: ThreadInbox | null | undefined,
+  hubs?: readonly Pick<NetHub, 'features' | 'enabled'>[] | null): ThreadSupport {
+  if (!threadsKnown(inbox)) return 'none'
+  if (!hubs) return 'ok'
+  const on = hubs.filter((h) => h.enabled !== false)
+  if (on.some((h) => !Array.isArray(h.features) || h.features.includes('threads'))) return 'ok'
+  return 'hub'
+}
+
+// ------------------------------------------------------------------ the canvas: chips and lines
+
+/** Chips under the org mailbox tile fold into one past this many, as an owner's watchdog chips do. */
+export const THREAD_CHIP_LIMIT = 8
+/** A chip's id in the canvas layout: `thread:<key>`; the fold's is `thread:*`, no thread's key. */
+export const THREAD_CHIP = 'thread:'
+export const THREAD_FOLD = 'thread:*'
+/** The fold chip's width: the watchdog group card's (watchdoggroup.tsx WATCHDOG_GROUP_W). */
+export const THREAD_FOLD_W = 104
+export const threadChipId = (t: Pick<HubThread, 'peer' | 'name'>): string => THREAD_CHIP + threadKey(t.peer, t.name)
+
+export const threadLinked = (t: Pick<HubThread, 'binder' | 'weak'>): boolean => !!t.binder || (t.weak?.length ?? 0) > 0
+
+export interface ThreadChips {
+  /** the threads that have a chip, by name then contact, so a chip keeps its place between feeds */
+  threads: HubThread[]
+  /** more than THREAD_CHIP_LIMIT: one "N threads" chip stands for all of them */
+  folded: boolean
+}
+/** ONE CHIP PER OPEN THREAD THAT HAS A BINDER OR A WEAK LINK. A thread with neither is ordinary org-mailbox mail
+ *  and draws nothing; a closed one keeps its links and hides its chip until the next message reopens it. An
+ *  engine without threads has none. */
+export function threadChips(inbox: ThreadInbox | null | undefined): ThreadChips {
+  if (!threadsKnown(inbox)) return { threads: [], folded: false }
+  const threads = inbox!.threads!.filter((t) => t.open && threadLinked(t)).slice().sort((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : a.peer < b.peer ? -1 : a.peer > b.peer ? 1 : 0)
+  return { threads, folded: threads.length > THREAD_CHIP_LIMIT }
+}
+
+/** The chip is a watchdog chip in the mailbox's steel (styles.css `.thread-chip`). It shows the org's OWN side:
+ *  dimmed (`off`) while nobody here can take a new message in the thread. */
+export const threadChipClass = (t: Pick<HubThread, 'listening' | 'binder'>): string =>
+  'wd-chip thread-chip' + (t.listening ? '' : ' off') + (t.binder?.kind === 'project' ? ' project' : '')
+  + (t.binder ? '' : ' weak-only') + (t.binder?.pending ? ' pending' : '')
+
+export interface ThreadLine {
+  key: string
+  /** where the line starts: the thread's chip, the fold chip, or the tile while the chips are hidden */
+  from: string
+  /** the binder's or the weak-link agent's card */
+  to: string
+  cls: string
+}
+/** THE THREAD LINES. To the binder (an agent's or a project's card): the org-mailbox line's colour, solid and
+ *  thinner (`edge thread-line`). To a weak-link agent: the same thinner line in the mailbox weak link's long
+ *  dashes (`edge thread-line weak`). The mailbox's own lines are `orgInboxLines` and do not change.
+ *  `far`: the chips are hidden (far zoom, the compact map), so every line runs from the tile (`tile`, the
+ *  mailbox's layout id) and the links stay visible. Several threads can then share one path: each node gets one
+ *  line per kind, and a solid one stands for a dashed one on the same path. */
+export function threadLines(inbox: ThreadInbox | null | undefined, far: boolean, tile: string): ThreadLine[] {
+  const { threads, folded } = threadChips(inbox)
+  const solid = new Map<string, ThreadLine>(), dashed = new Map<string, ThreadLine>()
+  for (const t of threads) {
+    const from = far ? tile : folded ? THREAD_FOLD : threadChipId(t)
+    if (t.binder) {
+      const path = `${from}>${t.binder.name}`, had = solid.get(path)
+      // a binding the hub has not confirmed yet is drawn fainter; a confirmed one on the same path wins
+      if (!had || (had.cls.endsWith(' pending') && !t.binder.pending)) {
+        solid.set(path, { key: 'tl:' + path, from, to: t.binder.name, cls: 'edge thread-line' + (t.binder.pending ? ' pending' : '') })
+      }
+    }
+    for (const w of t.weak ?? []) {
+      const path = `${from}>${w.name}`
+      if (!dashed.has(path)) dashed.set(path, { key: 'tw:' + path, from, to: w.name, cls: 'edge thread-line weak' })
+    }
+  }
+  return [...solid.values(), ...[...dashed].filter(([path]) => !solid.has(path)).map(([, line]) => line)]
+}
+
+/** A queue line as the canvas draws it (shared.ts `FairQueueLink`): `owner` listens on `project`'s mail queue.
+ *  An owner that is itself a project is a RELAY: it passes the job on into its own queue. */
+export interface QueueLinkLike { key: string; owner: string; project: string; paused?: boolean }
+/** A relay chain holds at most this many projects (engine `projects/relay.rs`). */
+export const RELAY_CHAIN_MAX = 8
+/** THROUGH PROJECTS, NOTHING NEW IS DRAWN: the queue and relay lines already show where a project-bound thread's
+ *  mail goes. Selecting its chip highlights them, from the bound project down to the listening workers. A paused
+ *  listener is not listening: its line is neither highlighted nor followed. */
+export function threadQueueLinks(project: string, links: readonly QueueLinkLike[],
+  isProject: (name: string) => boolean): Set<string> {
+  const hot = new Set<string>(), seen = new Set<string>([project])
+  let level = [project]
+  for (let depth = 0; depth <= RELAY_CHAIN_MAX && level.length; depth++) {
+    const next: string[] = []
+    for (const p of level) for (const l of links) {
+      if (l.project !== p || l.paused) continue
+      hot.add(l.key)
+      if (isProject(l.owner) && !seen.has(l.owner)) { seen.add(l.owner); next.push(l.owner) }
+    }
+    level = next
+  }
+  return hot
+}
+
+// ------------------------------------------------------------------ dropping a node on a chip or on the tile
+
+/** What dropping node `id` on a thread's chip does. It follows the App setting for dragging an agent onto the org
+ *  mailbox, read for a thread: `holder` makes it the binder at once (a move when another node holds the thread),
+ *  `ask` asks each time, `weak` adds an agent's weak link at once. A PROJECT CANNOT BE A WEAK LINK, so under
+ *  `weak` a dropped project asks first and never becomes the binder silently. A node is never both binder and
+ *  weak link of one thread. */
+export type ThreadDropAction =
+  | { kind: 'bind'; replaces: string | null }
+  | { kind: 'weak' }
+  | { kind: 'ask'; weakOk: boolean; replaces: string | null }
+  | { kind: 'noop'; why: string }
+export function threadChipDropAction(thread: Pick<HubThread, 'name' | 'binder' | 'weak'>, id: string,
+  kind: string | undefined, mode: InboxDragMode): ThreadDropAction {
+  if (thread.binder?.name === id) return { kind: 'noop', why: `${id} already holds the thread ${thread.name}` }
+  const project = kind === 'project'
+  const weakNow = (thread.weak ?? []).some((w) => w.name === id)
+  const replaces = thread.binder?.name ?? null
+  if (mode === 'holder') return { kind: 'bind', replaces }
+  if (mode === 'weak' && !project) {
+    return weakNow ? { kind: 'noop', why: `${id} already has a weak link to the thread ${thread.name}` } : { kind: 'weak' }
+  }
+  // `ask`, and a project under `weak`: a weak link is offered to an agent that has none here yet
+  return { kind: 'ask', weakOk: !project && !weakNow, replaces }
+}
+/** What the chip says while node `id` is dragged over it: what the drop will do. */
+export function threadDropHint(thread: Pick<HubThread, 'name' | 'binder' | 'weak'>, id: string,
+  kind: string | undefined, mode: InboxDragMode): string {
+  const a = threadChipDropAction(thread, id, kind, mode)
+  if (a.kind === 'noop') return a.why
+  if (a.kind === 'weak') return `Drop: ${id} gets a weak link to ${thread.name}`
+  const binds = a.replaces ? `becomes the binder of ${thread.name}, replacing ${a.replaces}` : `becomes the binder of ${thread.name}`
+  if (a.kind === 'bind') return `Drop: ${id} ${binds}`
+  return `Drop to choose: ${id} ${binds}${a.weakOk ? ', or gets a weak link' : ''}`
+}
+
+/** THE TILE'S FOURTH CHOICE. Dropping an AGENT on the org mailbox tile, where the setting asks each time, also
+ *  offers "Open a thread…" (a contact and a name, then create-and-bind). Only beside the question the drop
+ *  already asks: the drop that grants at once is unchanged, and so is a project's. `disabled` is the reason no
+ *  hub of the org can hold a thread yet. */
+export function tileThreadChoice(inbox: ThreadInbox | null | undefined,
+  hubs: readonly Pick<NetHub, 'features' | 'enabled'>[] | null | undefined, kind: string | undefined):
+  { offer: boolean; disabled?: string } {
+  if (kind === 'project') return { offer: false }
+  const support = hubThreadsSupport(inbox, hubs)
+  if (support === 'none') return { offer: false }
+  return support === 'hub' ? { offer: true, disabled: NO_THREADS_HUB } : { offer: true }
+}
+
+// ------------------------------------------------------------------ status
+
+/** One side's status in words. `listening`: an agent that can run is there to take a new message in the thread.
+ *  `activeNow`: the agent that handles it is in a turn right now, which reads "Active now" in place of "Active";
+ *  a turn that is still running on a thread that is not listening reads "Inactive · active now". A side that
+ *  reports nothing (`null`) has no status. */
+export function threadSideStatus(listening: boolean | null | undefined, activeNow: boolean | null | undefined): string | null {
+  if (listening === null || listening === undefined) return null
+  if (listening) return activeNow ? 'Active now' : 'Active'
+  return activeNow ? 'Inactive · active now' : 'Inactive'
+}
+export interface ThreadStatus {
+  state: 'open' | 'closed'
+  /** this org's own side, as it reports it */
+  ours: string | null
+  /** the contact's side, as heard; null when it reports nothing */
+  theirs: string | null
+}
+/** Open or closed is the thread's lifecycle, which somebody chooses; Active or Inactive is computed. A closed
+ *  thread shows "closed" and no status. */
+export function threadStatus(t: Pick<HubThread, 'open' | 'listening' | 'active_now' | 'peer_listening' | 'peer_active_now'>): ThreadStatus {
+  if (!t.open) return { state: 'closed', ours: null, theirs: null }
+  return { state: 'open', ours: threadSideStatus(!!t.listening, t.active_now), theirs: threadSideStatus(t.peer_listening, t.peer_active_now) }
+}
+
+/** How a link names its node: a project says so. */
+export const threadNodeWords = (link: { name: string; kind?: string }): string =>
+  link.kind === 'project' ? `project ${link.name}` : link.name
+
+/** THE hover of every link to a thread (the chip, a desk header chip, a Threads row, a message's label, a
+ *  `@thread:` reference): what it is, its state, who handles it. `thread` is the feed's row, absent for a thread
+ *  the window does not hold (then only its name and contact are said). */
+export function threadTitle(thread: HubThread | null | undefined, contact: string, name: string): string {
+  const head = `Thread ${name} with ${threadPeer(contact) || contact}`
+  if (!thread) return head
+  const s = threadStatus(thread)
+  const state = s.state === 'closed' ? 'Closed: the next message in it reopens it'
+    : [`This org: ${s.ours}`, s.theirs ? `the contact: ${s.theirs}` : null].filter(Boolean).join(' · ')
+  const binder = thread.binder
+    ? `Bound to ${threadNodeWords(thread.binder)}${thread.binder.pending ? ' (pending: the hub has not made the thread yet)' : ''}`
+    : "Nobody is bound: its mail goes to the org mailbox's holders"
+  const weak = (thread.weak ?? []).length ? `Weak links: ${thread.weak.map((w) => w.name).join(', ')}` : null
+  return [head, state, binder, weak].filter(Boolean).join('\n')
+}
+
+// ------------------------------------------------------------------ the Threads tab
+
+export interface ThreadRow {
+  key: string
+  thread: HubThread
+  status: ThreadStatus
+  /** a create-and-bind the hub has not answered yet */
+  pending: boolean
+}
+/** Every thread of the org, open and closed (the engine's whole list): open ones first, then by contact and
+ *  name. */
+export function threadRows(list: readonly HubThread[] | null | undefined): ThreadRow[] {
+  return (list ?? []).slice().sort((a, b) =>
+    a.open !== b.open ? (a.open ? -1 : 1)
+      : a.peer < b.peer ? -1 : a.peer > b.peer ? 1 : a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+    .map((thread) => ({ key: threadKey(thread.peer, thread.name), thread, status: threadStatus(thread),
+      pending: !thread.known && !!thread.binder?.pending }))
+}
+
+export type ThreadRowAction = 'bind' | 'move' | 'unbind' | 'weak' | 'close' | 'reopen'
+export interface ThreadRowActions {
+  /** what the row offers, in the order it is drawn */
+  actions: ThreadRowAction[]
+  /** an offered action that cannot run now, with the reason its control shows */
+  disabled: Partial<Record<ThreadRowAction, string>>
+}
+export const THREAD_NOT_ON_HUB = 'The hub has not made this thread yet'
+/** WHICH ACTIONS A THREAD'S ROW OFFERS. A thread with a binder can be moved to another or unbound; one without
+ *  can be bound. A weak link can always be added (its own row removes it). An open thread can be closed and a
+ *  closed one reopened; both stay bound, since a closed thread keeps its links. Closing and reopening go to the
+ *  hub, so they wait for a hub that has threads and for a thread the hub has made. */
+export function threadRowActions(t: Pick<HubThread, 'open' | 'known' | 'binder'>, support: ThreadSupport): ThreadRowActions {
+  const actions: ThreadRowAction[] = [...(t.binder ? ['move', 'unbind'] as const : ['bind'] as const), 'weak', t.open ? 'close' : 'reopen']
+  const disabled: Partial<Record<ThreadRowAction, string>> = {}
+  const state: ThreadRowAction = t.open ? 'close' : 'reopen'
+  if (support !== 'ok') disabled[state] = NO_THREADS_HUB
+  else if (!t.known) disabled[state] = THREAD_NOT_ON_HUB
+  return { actions, disabled }
+}
+
+/** The window's whole list of threads: the engine's (`all`, open and closed, read when the Threads tab or a
+ *  thread's view opens) with the feed's rows over it. The feed lists only the open and the linked threads, but it
+ *  is the newer word on those (a status moves between two reads of the list). Before the list has arrived the
+ *  feed's rows stand alone. */
+export function mergeThreads(all: readonly HubThread[] | null | undefined, feed: readonly HubThread[] | null | undefined): HubThread[] {
+  const out = new Map<string, HubThread>()
+  for (const t of all ?? []) out.set(threadKey(t.peer, t.name), t)
+  for (const t of feed ?? []) out.set(threadKey(t.peer, t.name), t)
+  return [...out.values()]
+}
+
+/** THE WINDOW AT ONE THREAD: what it may show. `ready`: the org has that thread now (open or closed), so its mail
+ *  is listed. `absent`: the whole list arrived without it; the window says the thread is unavailable and lists
+ *  NOTHING, never the contact's main conversation. `loading` and `failed`: the list has not answered, which is not
+ *  an answer about the thread. An engine without threads has none (`absent`). */
+export type ThreadViewState = 'ready' | 'loading' | 'failed' | 'absent'
+export function threadViewState(list: readonly HubThread[], known: boolean, loaded: boolean, failed: boolean,
+  contact: string, name: string): ThreadViewState {
+  if (!known) return 'absent'
+  if (list.some((t) => sameThread(t, contact, name))) return 'ready'
+  return failed ? 'failed' : loaded ? 'absent' : 'loading'
+}
+
+/** A node as the dialogs choose from them (the canvas's flattened map holds these fields). */
+export interface ThreadNode { id: string; state?: string | null; kind?: string | null; tier?: string | null; isBearerOf?: string | null }
+/** WHO A THREAD CAN BE LINKED TO: live agents and projects as its binder, live agents as a weak link (a project
+ *  cannot hold one). Never the node that already holds that link, and never the binder as a weak link: a node is
+ *  not both on one thread. By name. The engine still decides who may be granted what. */
+export function threadNodeChoices(nodes: Iterable<ThreadNode>, want: 'binder' | 'weak',
+  thread?: Pick<HubThread, 'binder' | 'weak'> | null): { id: string; project: boolean }[] {
+  const out: { id: string; project: boolean }[] = []
+  for (const n of nodes) {
+    const project = n.kind === 'project'
+    if (n.state !== 'live' || n.isBearerOf || (!project && !n.tier)) continue
+    if (want === 'weak' && project) continue
+    if (thread?.binder?.name === n.id) continue
+    if (want === 'weak' && (thread?.weak ?? []).some((w) => w.name === n.id)) continue
+    out.push({ id: n.id, project })
+  }
+  return out.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+}
+
+/** The contacts a new thread can be opened with, for the dialog's suggestions: every address the org's enabled
+ *  hubs list, except its own, each once, by address. Any hub address may still be typed. */
+export function threadContacts(net: { slug?: string | null; hubs?: readonly { enabled?: boolean; roster?: readonly { slug: string; org_name?: string | null; username?: string | null }[] }[] } | null | undefined):
+  { address: string; name: string | null }[] {
+  const own = threadAddress(net?.slug ?? ''), seen = new Map<string, string | null>()
+  for (const h of net?.hubs ?? []) {
+    if (h.enabled === false) continue
+    for (const p of h.roster ?? []) {
+      const address = threadAddress(p.slug)
+      if (!address || address === own) continue
+      if (!seen.get(address)) seen.set(address, p.org_name || p.username || null)
+    }
+  }
+  return [...seen].map(([address, name]) => ({ address, name })).sort((a, b) => a.address < b.address ? -1 : a.address > b.address ? 1 : 0)
+}
+
+/** THE THREAD A MAIL ROW IS IN, where the row says: an org-mailbox entry by its own `_thread` (the entry's
+ *  `thread`), and a project's job row made from outside mail by `extra.org_inbox.hub_thread`. The contact is the
+ *  row's outside party (`from` on received mail, `to` on a sent row). Null for mail of the main conversation and
+ *  for a row that names no hub contact. */
+export function mailRowThread(m: { from?: unknown; to?: unknown; _thread?: unknown; extra?: unknown } | null | undefined,
+  outgoing = false): { peer: string; name: string } | null {
+  if (!m) return null
+  const extra = m.extra && typeof m.extra === 'object' ? (m.extra as { org_inbox?: unknown }).org_inbox : undefined
+  const job = extra && typeof extra === 'object' ? (extra as { hub_thread?: unknown }).hub_thread : undefined
+  const name = typeof m._thread === 'string' && m._thread ? m._thread : typeof job === 'string' ? job : ''
+  if (!validThreadName(name)) return null
+  const party = [outgoing ? m.to : m.from, outgoing ? m.from : m.to].find((p) => typeof p === 'string' && p.startsWith('@net:'))
+  const peer = typeof party === 'string' ? threadPeer(party) : ''
+  return peer ? { peer, name } : null
+}
+
+/** A pending request in words: who asks, for what. Asking gives nothing; only a matching grant settles it. */
+export function threadRequestWords(r: Pick<HubThreadRequest, 'grantee' | 'kind' | 'role' | 'thread' | 'peer'>): string {
+  const who = r.kind === 'project' ? `Project ${r.grantee}` : r.grantee
+  const what = r.role === 'weak' ? 'asks for a weak link to' : 'asks to be the binder of'
+  return `${who} ${what} the thread ${r.thread} with ${threadPeer(r.peer) || r.peer}`
+}
+
+// ------------------------------------------------------------------ templates
+
+/** A template carries at most this many thread presets. */
+export const THREAD_PRESET_MAX = 25
+export interface ThreadPresetRow {
+  name: string
+  binder: { name: string; kind: 'agent' | 'project' } | null
+  weak: string[]
+}
+/** A preset's links in words: `-> scout`, `-> project intake, weak links: kid, lee`, `no binder, weak links: kid`. */
+export function presetLinksWords(p: { binder?: { name: string; kind?: string } | null; binder_missing?: boolean; weak?: readonly ({ name: string } | string)[] | null }): string {
+  const weak = (p.weak ?? []).map((w) => typeof w === 'string' ? w : w.name)
+  const binder = p.binder ? `→ ${threadNodeWords(p.binder)}` : p.binder_missing ? 'its binder was left out' : 'no binder'
+  return weak.length ? `${binder}, weak links: ${weak.join(', ')}` : binder
+}
+/** WHAT "INCLUDE THREADS" WOULD SAVE, for the Save as template dialog: one preset per open thread that has a
+ *  binder or weak links among the saved nodes, holding its name and those links and NEVER the contact. Threads
+ *  that differ only in their contact are therefore one preset; two with one name and different links stay two.
+ *  The engine decides what is saved; this is the same rule, shown before the save. */
+export function threadPresetPreview(inbox: ThreadInbox | null | undefined, saved: (name: string) => boolean):
+  { presets: ThreadPresetRow[]; dropped: number } {
+  const seen = new Set<string>(), all: ThreadPresetRow[] = []
+  for (const t of threadChips(inbox).threads) {
+    const binder = t.binder && saved(t.binder.name) ? { name: t.binder.name, kind: t.binder.kind } : null
+    const weak = (t.weak ?? []).map((w) => w.name).filter(saved).sort()
+    if (!binder && !weak.length) continue
+    const sig = JSON.stringify([t.name, binder?.kind ?? '', binder?.name ?? '', weak])
+    if (seen.has(sig)) continue
+    seen.add(sig)
+    all.push({ name: t.name, binder, weak })
+  }
+  return { presets: all.slice(0, THREAD_PRESET_MAX), dropped: Math.max(0, all.length - THREAD_PRESET_MAX) }
+}
+
+// ------------------------------------------------------------------ the store
+
+interface OrgThreads { known: boolean; source: unknown; sig: string; list: HubThread[]; byKey: Map<string, HubThread> }
+const orgs = new Map<string, OrgThreads>()
+const listeners = new Set<() => void>()
+const changed = new Set<(org: string) => void>()
+let version = 0
+
+const rowSig = (t: HubThread): string => [t.peer, t.name, t.open ? 1 : 0, t.known ? 1 : 0,
+  t.binder ? `${t.binder.kind}:${t.binder.name}:${t.binder.pending ? 1 : 0}` : '', (t.weak ?? []).map((w) => w.name).join(','),
+  t.listening ? 1 : 0, t.active_now ? 1 : 0, t.peer_listening === null || t.peer_listening === undefined ? '' : t.peer_listening ? 1 : 0,
+  t.peer_active_now ? 1 : 0].join('|')
+/** Everything a list of threads shows, as one string: two lists with the same signature draw the same. */
+export const threadsSig = (list: readonly HubThread[] | null | undefined): string => (list ?? []).map(rowSig).join('\n')
+
+/** THE ORG ON SCREEN FEEDS ITS THREADS HERE (OrgCanvas, from the tree's `org_inbox`), so that every surface of
+ *  the window, pins and pop-outs too, reads one list: a desk header's chips, a link's hover, a reference's
+ *  verdict. Cheap to call with an unchanged feed. */
+export function setHubThreads(org: string, inbox: ThreadInbox | null | undefined): void {
+  if (!org) return
+  const known = threadsKnown(inbox)
+  const source = known ? inbox!.threads : null
+  const prev = orgs.get(org)
+  if (prev && prev.known === known && prev.source === source) return
+  const list = known ? inbox!.threads! : []
+  const sig = threadsSig(list)
+  if (prev && prev.known === known && prev.sig === sig) { prev.source = source; return }
+  orgs.set(org, { known, source, sig, list, byKey: new Map(list.map((t) => [threadKey(t.peer, t.name), t])) })
+  touchHubThreads()
+  for (const fn of [...changed]) fn(org)
+}
+/** Something a thread link is judged by changed without the list changing (the window's org mailbox registered). */
+export function touchHubThreads(): void {
+  version++
+  for (const fn of [...listeners]) fn()
+}
+export const subscribeHubThreads = (fn: () => void): (() => void) => { listeners.add(fn); return () => { listeners.delete(fn) } }
+export const hubThreadsVersion = (): number => version
+/** Called with the org whose list changed (a kept answer about one of its threads may be stale). */
+export const onHubThreadsChanged = (fn: (org: string) => void): (() => void) => { changed.add(fn); return () => { changed.delete(fn) } }
+
+/** What this window knows of `org`'s threads: null before its canvas fed anything; `known: false` for an engine
+ *  without threads. The list holds the open and the linked threads only (the feed's). */
+export function hubThreadsOf(org: string): { known: boolean; list: readonly HubThread[] } | null {
+  const o = orgs.get(org)
+  return o ? { known: o.known, list: o.list } : null
+}
+export function hubThreadOf(org: string, contact: string, name: string): HubThread | undefined {
+  return orgs.get(org)?.byKey.get(threadKey(contact, name))
+}
+/** The threads node `id` holds, for its desk header: as the binder (`primary`), then its weak links. */
+export function heldHubThreads(org: string, id: string): { thread: HubThread; role: 'primary' | 'weak' }[] {
+  const list = orgs.get(org)?.list ?? []
+  return [...list.filter((t) => t.binder?.name === id).map((thread) => ({ thread, role: 'primary' as const })),
+    ...list.filter((t) => (t.weak ?? []).some((w) => w.name === id)).map((thread) => ({ thread, role: 'weak' as const }))]
+}
+/** Test hook: forget every org. */
+export function resetHubThreads(): void {
+  orgs.clear()
+  touchHubThreads()
+}

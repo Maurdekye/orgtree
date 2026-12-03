@@ -24,9 +24,13 @@ const PREFIX = 'orgtree://'
 /** Longer than any real token; a bound, not a feature. */
 const LINK_MAX = 400
 const SHAPE = /^orgtree:\/\/[a-z0-9@/-]+$/
+// A THREAD'S LINK ALONE ADMITS `.` AND `_` (4.9.0, docs/rust-engine/hub-threads.md section 9): its contact is a hub
+// address (`alex.3f9c2a`). Only under `thread/`, and never `@`: every other kind keeps the narrower set above, and
+// the token parser still decides each segment (the address may not start with a dot, the name admits neither).
+const THREAD_SHAPE = /^orgtree:\/\/thread\/[a-z0-9/._-]+$/
 const SEG = /^[a-z0-9-]+$/
 // `ticket` and `item` are one ticket's two forms (packages/contracts/reference-tokens.ts)
-const KINDS = new Set(['item', 'ticket', 'doc', 'app', 'panel', 'agent', 'project', 'mail'])
+const KINDS = new Set(['item', 'ticket', 'doc', 'app', 'panel', 'agent', 'project', 'mail', 'thread'])
 
 /** Counted case-insensitively so that `ORGTREE://…` is refused rather than
  *  passed over: a command line holding a link names that link's destination. */
@@ -37,7 +41,7 @@ export function isOrgtreeLinkArg(arg: string): boolean {
 /** The destination a link names, or null for anything that is not exactly one
  *  of the documented shapes. Never a guess. */
 export function orgtreeLink(value: unknown): OrgtreeLink | null {
-  if (typeof value !== 'string' || value.length > LINK_MAX || !SHAPE.test(value)) return null
+  if (typeof value !== 'string' || value.length > LINK_MAX || !(SHAPE.test(value) || THREAD_SHAPE.test(value))) return null
   const [kind, ...rest] = value.slice(PREFIX.length).split('/')
   if (kind === 'org') return rest.length === 1 && SEG.test(rest[0]!) ? { kind: 'org', org: rest[0]! } : null
   if (!kind || !KINDS.has(kind) || rest.length < 2) return null
