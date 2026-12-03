@@ -1,4 +1,5 @@
-import { Fragment, useState } from 'react'
+import { Fragment, useLayoutEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import type { ReactNode } from 'react'
 import type { Segment } from '../generated/events'
 import { HUMAN_HIDDEN_VARIANTS } from '../generated/events'
@@ -101,18 +102,113 @@ export function systemRuns<T extends SystemEntry>(entries: T[]): [T, ...T[]][] {
   return runs
 }
 
-function SystemRun({ entries, children, onToggle }: {
-  entries: SystemEntry[]; children: ReactNode; onToggle?: () => void
+type RevealHandler = (sync: boolean) => boolean
+const systemRunExpanders = new WeakMap<HTMLDetailsElement, RevealHandler>()
+
+/** Lightweight semantic placeholder for a collapsed system-notice segment.
+ *  Preserves jump anchors ([data-mail-id], [data-reply-event], [data-event-variant]),
+ *  timestamps (<time>), and plain searchable text for browser Ctrl+F (beforematch)
+ *  without mounting MailMessage/EventCard/RefMdBody/DOMPurify/watchFold trees. */
+export function collapsedStubForSegment(segment: Segment, annotation = false): ReactNode {
+  if (segment.kind === 'mail') {
+    return <>{segment.rows.map((row, j) => {
+      const decoded = decodeEventRow(row, 'operator')
+      const variant = decoded.kind === 'known' ? decoded.event.variant : undefined
+      const id = typeof row.id === 'string' && row.id ? row.id : undefined
+      const text = row.body || (decoded.kind === 'known' ? projectEvent(decoded.event, row.from).title : '')
+      return <div key={id ?? j} data-system-run-stub=""
+        data-mail-id={annotation ? undefined : id}
+        data-reply-mail={annotation ? undefined : id}
+        data-reply-event={!annotation && id ? `mail:${id}` : undefined}
+        data-event-variant={variant}
+        data-reply-sender={row.from}
+        data-reply-quote={row.body}>
+        {row.at && <time>{row.at}</time>}
+        {text}
+      </div>
+    })}</>
+  }
+  if (segment.kind === 'notices') {
+    return <>{segment.rows.map((row, j) => {
+      const decoded = decodeEventRow({ ...row, notice: true }, 'operator')
+      const variant = decoded.kind === 'known' ? decoded.event.variant : undefined
+      const text = row.text || (decoded.kind === 'known' ? projectEvent(decoded.event, '@system').title : '')
+      return <div key={j} data-system-run-stub="" data-event-variant={variant}>
+        {row.at && <time>{row.at}</time>}
+        {text}
+      </div>
+    })}</>
+  }
+  const row = 'event' in segment ? { ev: segment.event, text: segment.text } : { text: segment.text }
+  const decoded = decodeEventRow(row, 'operator')
+  const variant = decoded.kind === 'known' ? decoded.event.variant : undefined
+  return <div data-system-run-stub="" data-event-variant={variant}>{segment.text}</div>
+}
+
+export function collapsedStubForMessage(message: ChatMessage): ReactNode {
+  if (message.role === 'user' && isSegments(message.segments, 'operator')) {
+    return <>{message.segments.map((seg, i) => <Fragment key={i}>{collapsedStubForSegment(seg)}</Fragment>)}</>
+  }
+  const decoded = decodeEventRow(message, 'operator')
+  const variant = decoded.kind === 'known' ? decoded.event.variant : undefined
+  const text = message.text || (decoded.kind === 'known' ? projectEvent(decoded.event, '@system').title : '')
+  return <div data-system-run-stub="" data-event-variant={variant}>
+    {message.ts && <time>{message.ts}</time>}
+    {text}
+  </div>
+}
+
+function SystemRun<T extends SystemEntry>({ entries, render, renderCollapsed, onToggle, onReveal }: {
+  entries: T[]
+  render: (entry: T) => ReactNode
+  renderCollapsed?: (entry: T) => ReactNode
+  onToggle?: () => void
+  onReveal?: () => void
 }) {
   const [expanded, setExpanded] = useState(false)
+  const detailsRef = useRef<HTMLDetailsElement | null>(null)
+  const mountedKeys = useRef(new Set<string>())
   const collapsible = entries.length > 1
+  const open = !collapsible || expanded
+  const collapsibleRef = useRef(collapsible); collapsibleRef.current = collapsible
+  const expandedRef = useRef(expanded); expandedRef.current = expanded
+  const onRevealRef = useRef(onReveal); onRevealRef.current = onReveal
+  if (open) {
+    for (const entry of entries) mountedKeys.current.add(entry.key)
+  }
+  useLayoutEffect(() => {
+    const el = detailsRef.current
+    if (!el) return
+    const expand: RevealHandler = (sync) => {
+      if (!collapsibleRef.current || expandedRef.current) return false
+      expandedRef.current = true
+      if (sync) {
+        try { flushSync(() => setExpanded(true)) }
+        catch { setExpanded(true) }
+      } else {
+        setExpanded(true)
+      }
+      onRevealRef.current?.()
+      return true
+    }
+    systemRunExpanders.set(el, expand)
+    const onBeforeMatch = () => {
+      expand(true)
+      if (!el.open) el.open = true
+    }
+    el.addEventListener('beforematch', onBeforeMatch)
+    return () => {
+      systemRunExpanders.delete(el)
+      el.removeEventListener('beforematch', onBeforeMatch)
+    }
+  }, [])
   const kinds = [...new Set(entries.map(e => e.label))].join(' · ')
   // what each folded change notice changed, one per line (USER 2026-10-30 mc5d2672d3cc9)
   const changes = entries.filter(e => e.change).map(e => `${e.label}: ${e.change}`)
   // Keep the wrapper even for one entry: crossing the threshold cannot
   // remount cards, discard a nested fold, or lose a reply anchor.
-  return <details className={'transcript-system-run' + (entries.some(e => e.restart) ? ' has-restart' : '')}
-    open={!collapsible || expanded} onToggle={e => {
+  return <details ref={detailsRef} className={'transcript-system-run' + (entries.some(e => e.restart) ? ' has-restart' : '')}
+    open={open} onToggle={e => {
       if (e.target !== e.currentTarget) return
       if (collapsible) setExpanded(e.currentTarget.open)
       onToggle?.()
@@ -122,22 +218,38 @@ function SystemRun({ entries, children, onToggle }: {
       <span className="noticekind">{entries.length} system notices</span>{' '}
       <span className="system-run-kinds" title={[kinds, ...changes].join('\n')}>{kinds}</span>
     </summary>
-    <div className="system-run-rows">{children}</div>
+    <div className="system-run-rows">
+      {entries.map(entry => {
+        const showFull = open || mountedKeys.current.has(entry.key) || !renderCollapsed
+        return <Fragment key={entry.key}>{showFull ? render(entry) : renderCollapsed(entry)}</Fragment>
+      })}
+    </div>
   </details>
 }
 
-export function SystemRuns<T extends SystemEntry>({ entries, render, onToggle }: {
-  entries: T[]; render: (entry: T) => ReactNode; onToggle?: () => void
+export function SystemRuns<T extends SystemEntry>({ entries, render, renderCollapsed, onToggle, onReveal }: {
+  entries: T[]
+  render: (entry: T) => ReactNode
+  renderCollapsed?: (entry: T) => ReactNode
+  onToggle?: () => void
+  onReveal?: () => void
 }) {
   return <>{systemRuns(entries).map(run => run[0].system
-    ? <SystemRun key={run[0].key} entries={run} onToggle={onToggle}>
-      {run.map(entry => <Fragment key={entry.key}>{render(entry)}</Fragment>)}
-    </SystemRun>
+    ? <SystemRun key={run[0].key} entries={run} render={render} renderCollapsed={renderCollapsed}
+        onToggle={onToggle} onReveal={onReveal} />
     : <Fragment key={run[0].key}>{render(run[0])}</Fragment>)}</>
 }
 
-export function revealSystemRuns(element: HTMLElement): void {
+export function revealSystemRuns(element: HTMLElement, options?: { sync?: boolean }): boolean {
+  const sync = options?.sync ?? true
+  let revealed = false
   for (let parent = element.parentElement; parent; parent = parent.parentElement) {
-    if (parent.matches('details.transcript-system-run')) (parent as HTMLDetailsElement).open = true
+    if (parent.matches('details.transcript-system-run')) {
+      const details = parent as HTMLDetailsElement
+      const expand = systemRunExpanders.get(details)
+      if (expand?.(sync)) revealed = true
+      if (!details.open) details.open = true
+    }
   }
+  return revealed
 }

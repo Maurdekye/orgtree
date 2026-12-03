@@ -74,27 +74,62 @@ export function isEvent(value: unknown): value is Event {
   return record(value) && typeof value.variant === 'string'
     && matches(value, privateLeaves.get(value.variant), { left: 200000 })
 }
+interface DecodeCacheEntry {
+  hasEv: boolean; ev: unknown; evV: unknown; evVariant: unknown; evObject: unknown; evBody: unknown
+  hasEvError: boolean; evError: unknown; hasEvRaw: boolean; evRaw: unknown
+  from: unknown; body: unknown; text: unknown
+  result: DecodeResult<Event>
+}
+const decodeCache = new WeakMap<object, DecodeCacheEntry>()
+
 export function decodeEventRow(row: unknown, _profile: EventProfile): DecodeResult<Event> {
-  const fallback = record(row)
-    ? typeof row.body === 'string' ? row.body : typeof row.text === 'string' ? row.text : '' : ''
-  if (!record(row)) return { kind: 'unsupported', fallback, code: 'invalid' }
-  if (!own(row, 'ev')) return own(row, 'ev_error') || own(row, 'ev_raw')
-    ? { kind: 'unsupported', fallback, code: 'invalid' } : { kind: 'legacy', fallback }
-  let value = row.ev
-  if (!record(value)) return { kind: 'unsupported', fallback, code: 'invalid' }
-  if (value.v !== 1) return { kind: 'unsupported', fallback, code: 'version' }
-  if (typeof value.variant !== 'string' || !privateLeaves.has(value.variant))
-    return { kind: 'unsupported', fallback, code: 'variant' }
-  // Historical project notices carried a NodeRef where ordinary.notice permits
-  // only null. Repair this one engine shape in a copy, then validate normally.
-  // isEvent remains strict; all other schema errors still fail closed.
-  if (value.variant === 'ordinary.notice' && (value.engine_authored === true || row.from === '@system')
-    && typeof value.body === 'string' && projectLifecycleNotice(value.body)
-    && matches(value.object, defs.NodeRef, { left: 200000 }, 0)) {
-    value = { ...value, object: null }
+  if (!record(row)) return { kind: 'unsupported', fallback: '', code: 'invalid' }
+  const hasEv = own(row, 'ev')
+  const ev = hasEv ? row.ev : undefined
+  const evObj = record(ev) ? ev : null
+  const evV = evObj ? evObj.v : undefined
+  const evVariant = evObj ? evObj.variant : undefined
+  const evObject = evObj ? evObj.object : undefined
+  const evBody = evObj ? evObj.body : undefined
+  const hasEvError = own(row, 'ev_error')
+  const evError = hasEvError ? row.ev_error : undefined
+  const hasEvRaw = own(row, 'ev_raw')
+  const evRaw = hasEvRaw ? row.ev_raw : undefined
+  const from = row.from, body = row.body, text = row.text
+  const cached = decodeCache.get(row)
+  if (cached && cached.hasEv === hasEv && cached.ev === ev && cached.evV === evV
+    && cached.evVariant === evVariant && cached.evObject === evObject && cached.evBody === evBody
+    && cached.hasEvError === hasEvError && cached.evError === evError
+    && cached.hasEvRaw === hasEvRaw && cached.evRaw === evRaw
+    && cached.from === from && cached.body === body && cached.text === text) {
+    return cached.result
   }
-  if (isEvent(value)) return { kind: 'known', event: value, fallback }
-  return { kind: 'unsupported', fallback, code: 'invalid' }
+  const fallback = typeof body === 'string' ? body : typeof text === 'string' ? text : ''
+  let result: DecodeResult<Event>
+  if (!hasEv) {
+    result = hasEvError || hasEvRaw
+      ? { kind: 'unsupported', fallback, code: 'invalid' } : { kind: 'legacy', fallback }
+  } else if (!evObj) {
+    result = { kind: 'unsupported', fallback, code: 'invalid' }
+  } else if (evV !== 1) {
+    result = { kind: 'unsupported', fallback, code: 'version' }
+  } else if (typeof evVariant !== 'string' || !privateLeaves.has(evVariant)) {
+    result = { kind: 'unsupported', fallback, code: 'variant' }
+  } else {
+    // Historical project notices carried a NodeRef where ordinary.notice permits
+    // only null. Repair this one engine shape in a copy, then validate normally.
+    // isEvent remains strict; all other schema errors still fail closed.
+    let value: Record<string, unknown> = evObj
+    if (evVariant === 'ordinary.notice' && (evObj.engine_authored === true || from === '@system')
+      && typeof evBody === 'string' && projectLifecycleNotice(evBody)
+      && matches(evObject, defs.NodeRef, { left: 200000 }, 0)) {
+      value = { ...evObj, object: null }
+    }
+    result = isEvent(value) ? { kind: 'known', event: value, fallback }
+      : { kind: 'unsupported', fallback, code: 'invalid' }
+  }
+  decodeCache.set(row, { hasEv, ev, evV, evVariant, evObject, evBody, hasEvError, evError, hasEvRaw, evRaw, from, body, text, result })
+  return result
 }
 
 /** Transport sender USER also carries engine work; only explicit origin is authorship. */

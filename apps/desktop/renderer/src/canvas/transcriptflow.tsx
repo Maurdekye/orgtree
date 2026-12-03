@@ -5,18 +5,22 @@ import { SystemRuns, transcriptEntries, noticeMailKey } from '../events/systemru
 import type { SystemEntry, TranscriptEntry } from '../events/systemruns'
 import { PendingRun } from './pendingrun'
 
-interface FlowEntry extends SystemEntry { content: ReactNode }
+interface FlowEntry extends SystemEntry {
+  render: () => ReactNode
+  renderCollapsed?: () => ReactNode
+}
 
 /** Delivered system notices retain their history grouping. Current-turn input
  * and live output are always visible; all undelivered rows share one disclosure. */
 export function TranscriptFlow({ messages, now, later, live, hasLive, divider,
-  waitingCount, pendingTail, renderMessage, renderPending, onToggle }: {
+  waitingCount, pendingTail, renderMessage, renderPending, onToggle, onReveal }: {
   messages: ChatMessage[]; now: PendingMail[]; later: PendingMail[]
   live: ReactNode; hasLive: boolean; divider: ReactNode
   waitingCount: number; pendingTail: ReactNode
-  renderMessage: (entry: TranscriptEntry) => ReactNode
+  renderMessage: (entry: TranscriptEntry, collapsed?: boolean) => ReactNode
   renderPending: (mail: PendingMail) => ReactNode
   onToggle: () => void
+  onReveal?: () => void
 }) {
   // Another row may grow while the earlier mail carrier is unchanged. Keep
   // its segmented message objects too, not just the outer list's projection.
@@ -30,14 +34,18 @@ export function TranscriptFlow({ messages, now, later, live, hasLive, divider,
     return item.entries
   }), [messages])
   const entries: FlowEntry[] = projected.map(entry => ({
-    ...entry, content: renderMessage(entry),
+    ...entry,
+    render: () => renderMessage(entry, false),
+    renderCollapsed: () => renderMessage(entry, true),
   }))
   now.forEach((mail, i) => entries.push({ key: noticeMailKey(mail) ?? `now/${i}`,
-    system: false, label: '', content: renderPending(mail) }))
-  if (hasLive) entries.push({ key: 'live-tail', system: false, label: '', content: live })
+    system: false, label: '', render: () => renderPending(mail) }))
+  if (hasLive) entries.push({ key: 'live-tail', system: false, label: '', render: () => live })
   if (waitingCount > 0) entries.push({ key: 'pending/undelivered', system: false, label: '',
-    content: <PendingRun count={waitingCount} divider={divider} onToggle={onToggle}>
+    render: () => <PendingRun count={waitingCount} divider={divider} onToggle={onToggle}>
       {later.map(renderPending)}{pendingTail}
     </PendingRun> })
-  return <SystemRuns entries={entries} render={entry => entry.content} onToggle={onToggle} />
+  return <SystemRuns entries={entries} render={entry => entry.render()}
+    renderCollapsed={entry => (entry.renderCollapsed ?? entry.render)()}
+    onToggle={onToggle} onReveal={onReveal} />
 }

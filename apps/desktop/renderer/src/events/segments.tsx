@@ -1,6 +1,6 @@
 import { TranscriptSelection } from '../canvas/transcriptselection'
 import { ReplySelectionSurface } from '../canvas/replyselection'
-import { SystemRuns, segmentEntries } from './systemruns'
+import { SystemRuns, collapsedStubForSegment, segmentEntries } from './systemruns'
 import type { SegmentEntry } from './systemruns'
 import { HUMAN_HIDDEN_VARIANTS } from '../generated/events'
 import type { ReactNode } from 'react'
@@ -130,7 +130,9 @@ export function SegmentList({ segments, profile, slug, nid, world, onOpen, actor
     return unhandled
   }
   return <div className="turn-mail-batch">{bundle
-    ? <SystemRuns entries={entries} render={render} /> : entries.map(render)}</div>
+    ? <SystemRuns entries={entries} render={render}
+        renderCollapsed={entry => collapsedStubForSegment(entry.segment, annotation)} />
+    : entries.map(render)}</div>
 }
 
 /** Pending and delivered mail share the same card, metadata and attachments.

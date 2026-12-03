@@ -10,7 +10,7 @@ import { creditSegments } from './creditsegments'
 import { DndBadge, DndControl, UrgentAgentOptions, type UrgentAgentMail } from './dnd'
 import { AgentCompactConfirm } from './agentcompact'
 import { historyEnabled, historyUndo } from '../historyregistry'
-import { SystemRuns, transcriptEntries, revealSystemRuns } from '../events/systemruns'
+import { SystemRuns, collapsedStubForMessage, transcriptEntries, revealSystemRuns } from '../events/systemruns'
 import { livePartials } from '../livePartials'
 import { revealPendingRun } from './pendingrun'
 import { TranscriptFlow } from './transcriptflow'
@@ -2566,16 +2566,24 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
   }, [chat?.messages, chat?.transient, chat?.pending_mail, live_feed,
     convo.draft, convo.draftEventId, convo.thinking, convo.thinkingEventId])
   const [pendingReplyJump,setPendingReplyJump]=useState<ReplyContext|null>(null)
-  const replyLoaded = (r: ReplyContext) => sameReplyIdentity(r) &&
+  const [revealSeq, setRevealSeq] = useState(0)
+  const onRunReveal = useCallback(() => setRevealSeq(n => n + 1), [])
+  const transientRef = useRef(transient)
+  transientRef.current = transient
+  const replyLoaded = useCallback((r: ReplyContext) => sameReplyIdentity(r) &&
     ((r.docId && (Boolean(onOpenDoc) || (node.documents ?? []).some(d => d.id === r.docId)
       || Boolean(surfaceDocument.querySelector(`[data-doc-id="${r.docId}"]`))))
       || (r.mailId && (chat?.pending_mail?.some(m => m.id === r.mailId) || chat?.messages?.some(m =>
         isSegments(m.segments, 'operator') && m.segments.some(s => s.kind === 'mail' && s.rows.some(row => row.id === r.mailId)))))
-      || sourceIds.has(r.eventId) || transient.some(row => row.event_id === r.eventId)
-      || r.eventId === convo.draftEventId || r.eventId === convo.thinkingEventId)
-  const canPageReply=(r:ReplyContext)=>sameReplyIdentity(r)&&!r.docId&&!r.workItemId
-    &&(chat?.has_older??((chat?.messages[0]?.seq??0)>0))
-  const replyAvailable=(r:ReplyContext)=>!!r.workItemId||replyLoaded(r)||canPageReply(r)
+      || sourceIds.has(r.eventId) || transientRef.current.some(row => row.event_id === r.eventId)
+      || r.eventId === convo.draftEventId || r.eventId === convo.thinkingEventId),
+    [sameReplyIdentity, onOpenDoc, node.documents, surfaceDocument, chat?.pending_mail, chat?.messages,
+      chat?.transient, sourceIds, convo.draftEventId, convo.thinkingEventId])
+  const canPageReply = useCallback((r: ReplyContext) => sameReplyIdentity(r) && !r.docId && !r.workItemId
+    && (chat?.has_older ?? ((chat?.messages[0]?.seq ?? 0) > 0)),
+    [sameReplyIdentity, chat?.has_older, chat?.messages])
+  const replyAvailable = useCallback((r: ReplyContext) => !!r.workItemId || replyLoaded(r) || canPageReply(r),
+    [replyLoaded, canPageReply])
   const replySources = useMemo(() => indexReplySources({
     messages: chat?.messages, pending: chat?.pending_mail, live: live_feed, transient: chat?.transient,
     draft: convo.draft, draftId: convo.draftEventId, thinking: convo.thinking, thinkingId: convo.thinkingEventId,
@@ -2593,33 +2601,42 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
     if (m.event_id && m.native_event_id) durableOf.set(m.event_id, m.native_event_id)
     if (m.event_id && m.assistant_id) assistantOf.set(m.event_id, m.assistant_id)
   }
-  const locateReplyNow = (r: ReplyContext) => {
-    if (!sameReplyIdentity(r)) return
-    if (r.workItemId) { onWorkLink?.({ slug: r.workItemId }); return }
+  const locateReplyNow = (r: ReplyContext, deferReveal = false): boolean => {
+    if (!sameReplyIdentity(r)) return true
+    if (r.workItemId) { onWorkLink?.({ slug: r.workItemId }); return true }
     const list = scroller.current
     if (r.docId) {
       onOpenDoc?.(r.docId)
       const docEl = [...(list?.querySelectorAll<HTMLElement>('[data-doc-id]') ?? [])]
         .find(el => el.dataset.docId === r.docId)
       centerTranscriptTarget(list, docEl ?? null)
-      return
+      return true
     }
-    if (!list) return
-    const rows = [...list.querySelectorAll<HTMLElement>('[data-reply-event]')]
-    const durable = durableOf.get(r.eventId)
-    const element = rows.find(el => el.dataset.replyEvent === r.eventId)
-      ?? (durable
-        ? [...list.querySelectorAll<HTMLElement>('[data-native-event]')]
-          .find(el => el.dataset.nativeEvent === durable)
-        : undefined)
+    if (!list) return true
+    const findTarget = () => {
+      const rows = [...list.querySelectorAll<HTMLElement>('[data-reply-event]')]
+      const durable = durableOf.get(r.eventId)
+      return rows.find(el => el.dataset.replyEvent === r.eventId)
+        ?? (durable
+          ? [...list.querySelectorAll<HTMLElement>('[data-native-event]')]
+            .find(el => el.dataset.nativeEvent === durable)
+          : undefined)
+    }
+    const element = findTarget()
     if (element) {
       revealPendingRun(element)
-      revealSystemRuns(element)
+      revealSystemRuns(element, { sync: !deferReveal })
       leaveBottom()
+      const rowHost = element.closest<HTMLElement>('[data-transcript-row]') ?? element
+      if (deferReveal && (rowHost.hasAttribute('data-system-run-stub') || rowHost.querySelector('[data-system-run-stub]'))) {
+        return false
+      }
     }
-    centerTranscriptTarget(list, element ?? null)
+    const liveElement = element && !element.isConnected ? findTarget() : element
+    centerTranscriptTarget(list, liveElement ?? null)
+    return true
   }
-  const locateReplyHandler = useRef(locateReplyNow)
+  const locateReplyHandler = useRef<(r: ReplyContext) => void>(() => {})
   locateReplyHandler.current = r=>{
     cancelMentionScroll()
     if(replyLoaded(r)){
@@ -3072,7 +3089,6 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
     // reader back to where they were reading. Measured: 1600px from the
     // newest message before a page settled, 2400px after.
     holdAnchor()
-    fillViewportRef.current()
     if (stickRef.current) {
       // ⚠ AND THE ANCHOR DIES HERE (user bug 2026-09-12: "scrolling up forces
       // the view back to the bottom"). While the reader is stuck at the tail
@@ -3092,6 +3108,11 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
   })
   // seq is the PRE-slice ordinal, so a non-zero first seq means older rows exist
   const hasOlder = chat?.has_older ?? ((chat?.messages[0]?.seq ?? 0) > 0)
+  // Run viewport fill right after holdAnchor() only when transcript paging
+  // inputs actually change, never on unrelated renders (composer typing, hover).
+  useLayoutEffect(() => {
+    fillViewportRef.current()
+  }, [historyVisible, hasOlder, loadingOlder, convo.olderError, chat?.messages, view, convo.loaded])
   /** the "View in transcript" request whose row has flashed (one flash for one request) */
   const flashedMailRef = useRef<string | null>(null)
   const centerMentionRef = useRef<() => void>(() => {})
@@ -3174,20 +3195,32 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
     // exhausted history must never redirect an old click to a newer mention.
     if (!target) return
     const rowEl = target.closest<HTMLElement>('[data-transcript-row], .reply-event, .msg') ?? target
-    const msgEl = rowEl.querySelector<HTMLElement>('.msg.assistant, .msg') ?? rowEl
-    const blocks = [...rowEl.querySelectorAll<HTMLElement>('p, li, blockquote, pre')]
-      .filter(el => /(^|[^0-9A-Za-z._%+-])@user(?![0-9A-Za-z_@/-]|\.[0-9A-Za-z])/i.test(el.textContent ?? ''))
-    const lineEl = blocks[0] ?? rowEl.querySelector<HTMLElement>('.md') ?? msgEl
     const firstSeq = chat.messages[0]?.seq ?? null
     const prependedWhileHolding = mentionCenterHoldRef.current === scrollKey
       && firstSeq !== null
       && scrolledMentionSeqRef.current !== null
       && firstSeq < scrolledMentionSeqRef.current
+    // Reveal any collapsed run BEFORE querying rich inner elements (.msg, .md,
+    // <p>@user</p>, MailMessage for .jflash). Inside useLayoutEffect we expand
+    // via state (sync: false) so React flushes the full card synchronously
+    // before paint and re-runs this effect via revealSeq before centering.
+    if (scrolledMentionRef.current !== scrollKey || prependedWhileHolding) {
+      revealPendingRun(rowEl)
+      revealSystemRuns(rowEl, { sync: false })
+      if (rowEl.hasAttribute('data-system-run-stub') || rowEl.querySelector('[data-system-run-stub]')) {
+        leaveBottom()
+        growAnchor.current = null
+        stopSettle()
+        return
+      }
+    }
+    const msgEl = rowEl.querySelector<HTMLElement>('.msg.assistant, .msg') ?? rowEl
+    const blocks = [...rowEl.querySelectorAll<HTMLElement>('p, li, blockquote, pre')]
+      .filter(el => /(^|[^0-9A-Za-z._%+-])@user(?![0-9A-Za-z_@/-]|\.[0-9A-Za-z])/i.test(el.textContent ?? ''))
+    const lineEl = blocks[0] ?? rowEl.querySelector<HTMLElement>('.md') ?? msgEl
     // Attention selects the scroll destination only. Msg/live content owns
     // its permanent single-layer styling, independently of dismissal.
     if (scrolledMentionRef.current !== scrollKey || prependedWhileHolding) {
-      revealPendingRun(rowEl)
-      revealSystemRuns(rowEl)
       leaveBottom()
       growAnchor.current = null
       stopSettle()
@@ -3223,14 +3256,14 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
   }
   useLayoutEffect(() => {
     centerMentionRef.current()
-  }, [mentionHighlight, view, convo.loaded, chat?.messages, chat?.before, chat?.has_older, loadingOlder, convo.olderError, live_feed])
+  }, [mentionHighlight, view, convo.loaded, chat?.messages, chat?.before, chat?.has_older, loadingOlder, convo.olderError, live_feed, revealSeq])
   /** the rows this desk needs to fill itself — the floor a window collapse
    *  must never cut below, or it takes away what is on screen. A tall pinned
    *  desk needs many more than CHAT_WINDOW, which is the whole reason the
    *  send-time collapse was visible (user report 2026-09-12). */
   const viewportRows = () => {
     const el = scroller.current
-    return el ? transcriptViewport(el).page : CHAT_WINDOW
+    return el ? transcriptViewport(el, chat?.messages.length).page : CHAT_WINDOW
   }
   const toBottom = () => {
     cancelMentionScroll()
@@ -3386,7 +3419,7 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
     // cleared above: a reader at the tail is pinned there, so the only thing
     // this anchor could ever hold them to is the bottom they never left.
     growAnchor.current = stickRef.current ? null : captureAnchor()
-    const accepted = storeLoadOlder(slug, node.id, count ?? transcriptViewport(el).page, count !== undefined)
+    const accepted = storeLoadOlder(slug, node.id, count ?? transcriptViewport(el, chat?.messages.length).page, count !== undefined)
     if (growAnchor.current && (accepted || loadingOlderRef.current)) armSettle()
     else if (!accepted) {
       // nothing took the request and nothing is in the air: an armed anchor
@@ -3413,17 +3446,21 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
     if(!pendingReplyJump)return
     if(!sameReplyIdentity(pendingReplyJump)){setPendingReplyJump(null);return}
     if(replyLoaded(pendingReplyJump)){
-      growAnchor.current=null;stopSettle();locateReplyNow(pendingReplyJump);setPendingReplyJump(null)
+      growAnchor.current=null;stopSettle()
+      if (locateReplyNow(pendingReplyJump, true)) setPendingReplyJump(null)
     }else if(convo.olderError||!hasOlder){
       setPendingReplyJump(null);toast([convo.olderError?'Could not load the original message':'Original message is no longer available'])
     }else if(!loadingOlder)loadOlder()
-  },[pendingReplyJump,chat?.messages,chat?.pending_mail,chat?.before,chat?.has_older,loadingOlder,convo.olderError,slug,node.id,node.generation])
+  },[pendingReplyJump,chat?.messages,chat?.pending_mail,chat?.before,chat?.has_older,loadingOlder,convo.olderError,slug,node.id,node.generation,revealSeq])
 
   const fillViewportRef = useRef<() => void>(() => {})
   fillViewportRef.current = () => {
     const el = scroller.current
     if (!historyVisible || !el || !hasOlder || loadingOlder || convo.olderError) return
-    const { more } = transcriptViewport(el)
+    // O(1) fast path when the scroller already holds more than two viewports
+    // plus status-bar headroom, avoiding per-row offsetHeight walks.
+    if (el.clientHeight <= 0 || el.scrollHeight >= el.clientHeight * 2 + 64) return
+    const { more } = transcriptViewport(el, chat?.messages.length)
     if (more) loadOlder(more)
   }
 
@@ -4545,10 +4582,11 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
             ))}
             hasLive={viewLive.length > 0 || viewTransient.length > 0 || showTurnStarting}
             onToggle={() => { if (stickRef.current) pin(); calcPin() }}
-            renderMessage={({ message: m, sourceIndex: i, first, key }) => {
+            onReveal={onRunReveal}
+            renderMessage={({ message: m, sourceIndex: i, first, key }, collapsed) => {
             // №15: one dim divider per idle gap — never per-message timestamps
             const prev = viewMessages[i - 1]
-            const gap = gapDividerText(prev, m, Boolean(first))
+            const gap = collapsed ? '' : gapDividerText(prev, m, Boolean(first))
             return (
               // seq = the server's pre-slice ordinal: index keys over the
               // sliding CHAT_WINDOW-row window remounted every row (and collapsed
@@ -4570,15 +4608,17 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
                     if (el) userRowEls.current.set(seq, el)
                     else userRowEls.current.delete(seq)
                   } : undefined}>
-                {gap && <div className="msg sys" data-reply-event="" data-streamer-structured="">— {gap} later —</div>}
-                {/* a sent multi-reply folds as the sent previews do (UX symmetry #37) */}
-                {first && (m.replies?.length
-                  ? <ReplyPreviewDisclosure count={m.replies.length}>{visible =>
-                    m.replies!.slice(0, visible).map((r, i) => <div key={i}>{renderReply(r)}</div>)}</ReplyPreviewDisclosure>
-                  : renderReply(m.reply_to))}
-                <Msg systemPart m={m} slug={slug} nid={node.id} onMailLink={onMailLink}
-                  onWorkLink={onWorkLink} refs={deskRefs}
-                  replyAvailable={replyAvailable} onLocateReply={locateReply} />
+                {collapsed ? collapsedStubForMessage(m) : <>
+                  {gap && <div className="msg sys" data-reply-event="" data-streamer-structured="">— {gap} later —</div>}
+                  {/* a sent multi-reply folds as the sent previews do (UX symmetry #37) */}
+                  {first && (m.replies?.length
+                    ? <ReplyPreviewDisclosure count={m.replies.length}>{visible =>
+                      m.replies!.slice(0, visible).map((r, i) => <div key={i}>{renderReply(r)}</div>)}</ReplyPreviewDisclosure>
+                    : renderReply(m.reply_to))}
+                  <Msg systemPart m={m} slug={slug} nid={node.id} onMailLink={onMailLink}
+                    onWorkLink={onWorkLink} refs={deskRefs}
+                    replyAvailable={replyAvailable} onLocateReply={locateReply} />
+                </>}
               </div>
             )
           }} live={<>
@@ -5229,7 +5269,8 @@ export function LineagePanel({ node, op, slug, presence = ALL_PRESENT,
                             never share an id set with the desk above it. */}
                         <SystemRuns entries={transcriptEntries(eventDedup().list(mergeAssistantRows(readChat.messages.slice(-80)),
                           (m) => eventKey(m.assistant_id ?? m.native_event_id ?? m.event_id)))}
-                          render={({ message }) => <Msg systemPart m={message} slug={slug} nid={b.id} />} />
+                          render={({ message }) => <Msg systemPart m={message} slug={slug} nid={b.id} />}
+                          renderCollapsed={({ message }) => collapsedStubForMessage(message)} />
                       </AgentDirectoryProvider>
                     )
                     : <div className="dim pad">no transcript found</div>}
