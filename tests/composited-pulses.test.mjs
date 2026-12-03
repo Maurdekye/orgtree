@@ -132,3 +132,11 @@ test('slow endless opacity pulses pace updates with steps(1, end) so idle window
     assert.ok(spread >= 0.35, `${name} keeps its visible pulse range (spread=${spread.toFixed(3)})`)
   }
 })
+
+test('natively hidden main windows pause CSS animations via html.win-hidden without throttling panel JS timers', () => {
+  const m = css.match(/html\.win-hidden\s*\*[\s\S]*?\{([^}]*)\}/)
+  assert.ok(m, 'styles.css must define an html.win-hidden animation-pause rule')
+  assert.match(m[0], /html\.win-hidden\s*\*::before/, 'pauses ::before pseudo-element pulses too')
+  assert.match(m[0], /html\.win-hidden\s*\*::after/, 'pauses ::after pseudo-element glow pulses too')
+  assert.match(m[1], /animation-play-state\s*:\s*paused\s*!important/, 'pauses animations with !important')
+})

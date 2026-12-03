@@ -11,7 +11,7 @@ import { build } from 'esbuild'
 const temp = fs.mkdtempSync(path.join(tmpdir(), 'orgtree-stall-log-'))
 const bundle = path.join(temp, 'stall-log.cjs')
 await build({ entryPoints: ['apps/desktop/main/stall-log.ts'], outfile: bundle, bundle: true, platform: 'node', format: 'cjs' })
-const { StallLog, STALL_LOG, redactFree, redactRoute, redactUrl } = createRequire(import.meta.url)(bundle)
+const { StallLog, STALL_LOG, redactFree, redactRoute, redactUrl, shouldRecordRendererLoaf } = createRequire(import.meta.url)(bundle)
 test.after(() => fs.rmSync(temp, { recursive: true, force: true }))
 
 let roots = 0
@@ -215,4 +215,22 @@ test('a long-frame record keeps the window visibility and its skipped hidden fra
   assert.equal(b.vis, 'other', 'a value outside the enum becomes other')
   assert.equal('vis' in c, false, 'a record from an older renderer gains no vis')
   assert.equal('hidden_frames' in c, false)
+})
+
+test('ST18 main diag:stall drops renderer-loaf from natively hidden/minimized windows while keeping panel JS timers awake', () => {
+  assert.equal(typeof shouldRecordRendererLoaf, 'function', 'stall-log.ts exports shouldRecordRendererLoaf')
+  const mkWin = (visible, minimized = false, destroyed = false) => ({
+    isDestroyed: () => destroyed,
+    isVisible: () => visible,
+    isMinimized: () => minimized,
+  })
+  assert.equal(shouldRecordRendererLoaf(mkWin(true, false, false)), true, 'visible non-minimized window records stalls')
+  assert.equal(shouldRecordRendererLoaf(mkWin(false, false, false)), false, 'natively hidden window (keepForPanels) drops renderer-loaf')
+  assert.equal(shouldRecordRendererLoaf(mkWin(true, true, false)), false, 'minimized window drops renderer-loaf')
+  assert.equal(shouldRecordRendererLoaf(mkWin(true, false, true)), false, 'destroyed window drops renderer-loaf')
+  assert.equal(shouldRecordRendererLoaf(null), false, 'missing window drops renderer-loaf')
+  const mainSrc = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'apps/desktop/main/index.ts'), 'utf8')
+  assert.match(mainSrc, /shouldRecordRendererLoaf\(/, 'main/index.ts gates diag:stall renderer-loaf on native window visibility')
+  const windowsSrc = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'apps/desktop/main/windows.ts'), 'utf8')
+  assert.match(windowsSrc, /setBackgroundThrottling\(!panelsAwake\.get\(window\)/, 'USER 2026-10-26: hidden panel JS timers stay unthrottled')
 })

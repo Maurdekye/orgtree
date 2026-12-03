@@ -10,7 +10,7 @@
  *  ST6  40 stalls in a minute: 30 sent, the next record carries dropped:10
  *  ST13 streamer evidence derived from the accessor's scans and masks (stubbed until the freeze fix lands)
  *  Run:  node apps/desktop/renderer/tests/run.mjs stallwatch */
-import { mountView } from './harness'
+import { flush, mountView } from './harness'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import React from 'react'
@@ -18,6 +18,7 @@ import {
   StallWatch, domCensus, focusedFieldLength, installReactHook, noteDraftSave, setStallContext, registerStallCounts, stallTarget, wrapFetch,
 } from '../src/stallwatch'
 import type { StallEnv, StreamerStatsLike } from '../src/stallwatch'
+import * as mainwin from '../src/mainwindow'
 
 let clock = 100_000
 const sent: any[] = []
@@ -222,4 +223,79 @@ test('ST16 a hidden window\'s ~1 s frames are counted, never sent; the next visi
   clock += 1000
   w.onLoaf(loaf({ duration: 900 }))
   assert.equal(sent[1].hidden_frames, 0, 'the count resets once reported')
+})
+
+test('ST17 natively hidden window with visibilityState=visible (keepForPanels) sets html.win-hidden, pauses stall reporting, and ref-counts watchers', async (t) => {
+  const listeners = new Set<(e: { type: string; data?: unknown }) => void>()
+  const savedBridge = (window as unknown as { orgtreeDesktop?: unknown }).orgtreeDesktop
+  ;(window as unknown as { orgtreeDesktop?: unknown }).orgtreeDesktop = {
+    getWindowControlsState: async () => ({ visible: true, minimized: false }),
+    onEvent: (fn: (e: { type: string; data?: unknown }) => void) => {
+      listeners.add(fn)
+      return () => { listeners.delete(fn) }
+    },
+  }
+  const off1 = mainwin.watchMainWindow()
+  const off2 = mainwin.watchMainWindow()
+  const seenShown: boolean[] = []
+  const onShown = (mainwin as unknown as { onMainWindowShown?: (fn: (s: boolean) => void) => () => void }).onMainWindowShown
+  assert.equal(typeof onShown, 'function', 'mainwindow.ts exports onMainWindowShown(fn)')
+  const offShown = onShown!((s) => seenShown.push(s))
+  t.after(() => {
+    offShown()
+    off1()
+    off2()
+    if (savedBridge === undefined) delete (window as unknown as { orgtreeDesktop?: unknown }).orgtreeDesktop
+    else (window as unknown as { orgtreeDesktop?: unknown }).orgtreeDesktop = savedBridge
+  })
+  await flush()
+  assert.equal(listeners.size, 1, 'ref-counted watchMainWindow shares one bridge listener across callers')
+  assert.equal(document.documentElement.classList.contains('win-hidden'), false)
+
+  // Chromium reports visibilityState='visible' while backgroundThrottling=false (keepForPanels)
+  const doc = new Proxy(document, { get: (target, k) => k === 'visibilityState' ? 'visible' : Reflect.get(target, k, target) as unknown })
+  const w = new StallWatch(baseEnv({ doc }))
+
+  const emit = (visible: boolean, minimized = false) => {
+    for (const fn of [...listeners]) fn({ type: 'window-state', data: { visible, minimized } })
+  }
+  emit(false, false)
+  assert.equal(mainwin.mainWindowShown(), false)
+  assert.equal(document.documentElement.classList.contains('win-hidden'), true, 'natively hidden window stamps html.win-hidden')
+  assert.deepEqual(seenShown, [false])
+
+  // Releasing only the first watcher must keep the native listener and hidden state intact
+  off1()
+  assert.equal(listeners.size, 1, 'releasing one of two watchers keeps the bridge listener active')
+  assert.equal(mainwin.mainWindowShown(), false, 'releasing one watcher must not clobber shown=true')
+  assert.equal(document.documentElement.classList.contains('win-hidden'), true)
+
+  for (let i = 0; i < 4; i++) {
+    clock += 1000
+    w.onLoaf(loaf({ duration: 900 }))
+  }
+  assert.equal(sent.length, 0, `natively hidden keepForPanels window sent ${sent.length} stalls while visibilityState=visible`)
+
+  // Native show clears html.win-hidden and resumes stall reporting with the skipped hidden_frames count
+  emit(true, false)
+  assert.equal(mainwin.mainWindowShown(), true)
+  assert.equal(document.documentElement.classList.contains('win-hidden'), false)
+  assert.deepEqual(seenShown, [false, true])
+  clock += 1000
+  w.onLoaf(loaf({ duration: 900 }))
+  assert.equal(sent.length, 1, 'positive control: visible stall reports once window returns')
+  assert.equal(sent[0].hidden_frames, 4)
+
+  // Minimizing also counts as natively hidden
+  emit(true, true)
+  assert.equal(document.documentElement.classList.contains('win-hidden'), true)
+  clock += 1000
+  w.onLoaf(loaf({ duration: 900 }))
+  assert.equal(sent.length, 1, 'minimized window suppresses stalls too')
+
+  // Last watcher unsubscribing restores shown=true, clears win-hidden, and removes bridge listener
+  off2()
+  assert.equal(mainwin.mainWindowShown(), true)
+  assert.equal(document.documentElement.classList.contains('win-hidden'), false)
+  assert.equal(listeners.size, 0)
 })
