@@ -1575,6 +1575,8 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   const bgApplyRef = useRef<((v: View) => void) | null>(null)
   const [glideRect, setGlideRect] = useState<WorldRect | null>(null)
   const glideRectRef = useRef<WorldRect | null>(null)
+  const [glideLod, setGlideLod] = useState<'mini' | null>(null)
+  const glideLodRef = useRef<'mini' | null>(null)
   const baseVisibleRect = worldViewport(view, viewportSize.w, viewportSize.h)
   const visibleRect = baseVisibleRect && glideRect
     ? {
@@ -2348,6 +2350,10 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       glideRectRef.current = null
       setGlideRect(null)
     }
+    if (glideLodRef.current !== null) {
+      glideLodRef.current = null
+      setGlideLod(null)
+    }
     if (wasBusy && syncView) setView(viewRef.current)
     if (wasBusy && (focusRef.current || hireDeskRef.current)) wakeSprings()
   }, [wakeSprings])
@@ -2391,6 +2397,14 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
         glideRectRef.current = null
         setGlideRect(null)
       }
+    }
+    // Zooming out to a far overview (z < Z_MINI): mount destination cards
+    // directly in mini LOD instead of mounting full norm CardFaces only to
+    // unmount them 460 ms later at settle.
+    const nextLod: 'mini' | null = from.z >= Z_MINI && to.z < Z_MINI ? 'mini' : null
+    if (glideLodRef.current !== nextLod) {
+      glideLodRef.current = nextLod
+      setGlideLod(nextLod)
     }
     const t0 = performance.now()
     const step = (t: number) => {
@@ -4307,7 +4321,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusId, map, target, hidden, view, compact, pins, freeRegionOf, chartLayout, zoomHudRect, viewportSize])
 
-  const lod = view.z < Z_MINI ? 'mini' : 'norm'
+  const lod = glideLod ?? (view.z < Z_MINI ? 'mini' : 'norm')
 
   const bounds = useMemo(() => {
     let mx = 900, my = 700

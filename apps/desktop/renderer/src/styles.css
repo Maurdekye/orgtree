@@ -658,9 +658,6 @@ main {
 .space {
   position: absolute; transform-origin: 0 0;
 }
-.space.gliding {
-  will-change: transform;
-}
 /* THE CANVAS WORLD, AND HOW IT IS PUT AWAY (`canvasContent="hidden"`, set by
    the shell when the organization presents a different view).
 
