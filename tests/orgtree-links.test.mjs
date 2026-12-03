@@ -36,8 +36,33 @@ test('each kind has exactly one link shape, and it names the canonical token', (
     ['orgtree://mail/alpha/user/ab12cd34', reference('alpha', '@mail:alpha/user/ab12cd34')],
     ['orgtree://mail/alpha/org/ab12cd34', reference('alpha', '@mail:alpha/org/ab12cd34')],
     ['orgtree://mail/alpha/node/luna-reserve/ab12cd34', reference('alpha', '@mail:alpha/node/luna-reserve/ab12cd34')],
+    // a hub thread (4.9.0): its contact's address is the one segment with dots and underscores
+    ['orgtree://thread/alpha/alex.3f9c2a/auth-fix', reference('alpha', '@thread:alpha/alex.3f9c2a/auth-fix')],
+    ['orgtree://thread/alpha/alex_3f.9c-2a/x1', reference('alpha', '@thread:alpha/alex_3f.9c-2a/x1')],
+    ['orgtree://thread/alpha/acme/release-notes', reference('alpha', '@thread:alpha/acme/release-notes')],
     ['orgtree://org/alpha', { kind: 'org', org: 'alpha' }],
   ]) assert.deepEqual(plain(orgtreeLink(url)), expected, url)
+})
+
+test('a thread link is refused unless it is exactly one thread: the dot and underscore open nothing else', () => {
+  for (const url of ['orgtree://thread', 'orgtree://thread/alpha', 'orgtree://thread/alpha/alex.3f9c2a',
+    'orgtree://thread/alpha/alex.3f9c2a/', 'orgtree://thread/alpha//auth-fix', 'orgtree://thread/alpha/alex.3f9c2a/auth-fix/extra',
+    'orgtree://thread/alpha/.alex/auth-fix', 'orgtree://thread/alpha/../auth-fix', 'orgtree://thread/alpha/alex.3f9c2a/..',
+    'orgtree://thread/alpha/alex.3f9c2a/auth.fix', 'orgtree://thread/alpha/alex.3f9c2a/auth_fix',
+    'orgtree://thread/alpha/alex.3f9c2a/auth-', 'orgtree://thread/alpha/alex.3f9c2a/-auth', 'orgtree://thread/alpha/alex.3f9c2a/auth--fix',
+    'orgtree://thread/alpha/alex@4/auth-fix', 'orgtree://thread/alpha/alex.3f9c2a/auth-fix@4',
+    'orgtree://thread/Alpha/alex/auth-fix', 'orgtree://thread/alpha/Alex/auth-fix', 'orgtree://thread/alpha/alex/Auth',
+    'orgtree://thread/alpha/alex.3f9c2a/auth-fix?thread=x', 'orgtree://thread/alpha/alex.3f9c2a/auth-fix#top',
+    'orgtree://thread/alpha/alex.3f9c2a/auth%2dfix', 'orgtree://thread/alpha/alex.3f9c2a/auth-fix ',
+    'orgtree://thread/alpha/alex.3f9c2a/' + 'a'.repeat(65), 'orgtree://thread/alpha/' + 'a'.repeat(129) + '/x',
+    // the wider characters belong to a thread's contact alone: no other kind gains them
+    'orgtree://item/alpha/one.two', 'orgtree://item/alpha/one_two', 'orgtree://agent/alpha/luna.reserve',
+    'orgtree://mail/alpha/user/ab12.cd34', 'orgtree://org/alpha.beta', 'orgtree://org/alpha_beta', 'orgtree://doc/al.pha/d1',
+  ]) assert.equal(orgtreeLink(url), null, JSON.stringify(url))
+  // the bounds themselves are links
+  const name = 'a'.repeat(64), address = 'a'.repeat(128)
+  assert.deepEqual(plain(orgtreeLink(`orgtree://thread/alpha/alex.3f9c2a/${name}`)), reference('alpha', `@thread:alpha/alex.3f9c2a/${name}`))
+  assert.deepEqual(plain(orgtreeLink(`orgtree://thread/alpha/${address}/x`)), reference('alpha', `@thread:alpha/${address}/x`))
 })
 
 test('anything else is refused: no query, fragment, port, credentials, escapes, capitals or extra parts', () => {
@@ -57,16 +82,18 @@ test('anything else is refused: no query, fragment, port, credentials, escapes, 
 })
 
 test('a link means exactly what its token means to the renderer parser (shared fixture)', () => {
-  let checked = 0
+  let checked = 0, threads = 0
   for (const [token, parsed] of Object.entries(fixture.parse)) {
-    const m = /^@(item|doc|agent|mail|app|panel|project):(.*)$/s.exec(token)
+    const m = /^@(item|doc|agent|mail|app|panel|project|thread):(.*)$/s.exec(token)
     if (!m) continue
     const link = orgtreeLink(`orgtree://${m[1]}/${m[2]}`)
     if (parsed === null) assert.equal(link, null, token)
     else assert.deepEqual(plain(link), reference(parsed.org, token), token)
     checked++
+    if (m[1] === 'thread') threads++
   }
   assert.ok(checked >= 20, `fixture rows checked: ${checked}`)
+  assert.ok(threads >= 20, `thread rows of the fixture checked: ${threads}`)
 })
 
 test('the command line carries one destination: a link or a taskbar entry, never both', () => {

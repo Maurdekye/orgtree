@@ -1,0 +1,221 @@
+// Hub threads (Orgtree 4.9.0): the desktop's decisions, which are small pure functions in
+// src/canvas/hubthreads.ts. Run only through this folder's runner:
+//   node apps/desktop/renderer/tests/run.mjs hubthreads --test-name-pattern "T5"
+// WRITTEN WITHOUT BEING RUN (2026-12-03: no test runs were possible); read a first failure as a possible
+// mistake in the test before one in the code.
+import './harness'
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import type { HubThread } from '../src/types'
+import { orgInboxLines } from '../src/canvas/shared'
+import {
+  NO_THREADS_HUB, THREAD_CHIP_LIMIT, THREAD_FOLD, THREAD_NOT_ON_HUB, hubThreadsSupport, mailRowThread, mergeThreads,
+  parseThreadKey, threadChipClass, threadChipDropAction, threadChipId, threadChips, threadDropHint, threadKey,
+  threadLines, threadNodeChoices, threadPresetPreview, threadQueueLinks, threadRef, threadRowActions, threadRows,
+  threadSideStatus, threadSlug, threadStatus, threadTitle, threadViewState, threadsKnown, tileThreadChoice,
+  validThreadName,
+} from '../src/canvas/hubthreads'
+
+const PEER = '@net:alex.3f9c2a'
+const th = (over: Partial<HubThread> = {}): HubThread => ({
+  peer: PEER, name: 'auth-fix', open: true, hubs: ['h1'], known: true,
+  binder: { name: 'scout', kind: 'agent', pending: false }, weak: [],
+  listening: true, active_now: false, peer_listening: null, peer_active_now: false, state_by: null, ...over,
+} as unknown as HubThread)
+const TILE = '__orginbox__'
+
+test('T1 one chip per open thread with a binder or a weak link; none without the threads array', () => {
+  const threads = [
+    th({ name: 'zeta' }),
+    th({ name: 'alpha', binder: null, weak: [{ name: 'kid' }] }),
+    th({ name: 'unlinked', binder: null, weak: [] }),
+    th({ name: 'shut', open: false }),
+  ]
+  const chips = threadChips({ threads })
+  assert.deepEqual(chips.threads.map((t) => t.name), ['alpha', 'zeta'])
+  assert.equal(chips.folded, false)
+  assert.equal(threadChipId(chips.threads[0]!), 'thread:alex.3f9c2a/alpha')
+  // an engine that knows no threads sends no array: no chips, no thread UI at all
+  assert.equal(threadsKnown({}), false)
+  assert.equal(threadsKnown({ threads: [] }), true)
+  assert.deepEqual(threadChips({}), { threads: [], folded: false })
+  assert.deepEqual(threadChips(null), { threads: [], folded: false })
+})
+
+test('T2 more than eight chips fold into one', () => {
+  const many = (n: number) => Array.from({ length: n }, (_, i) => th({ name: 'thread-' + String(i).padStart(2, '0') }))
+  assert.equal(THREAD_CHIP_LIMIT, 8)
+  assert.equal(threadChips({ threads: many(8) }).folded, false)
+  const nine = threadChips({ threads: many(9) })
+  assert.equal(nine.folded, true)
+  assert.equal(nine.threads.length, 9)
+  // folded: every line starts at the fold chip, one per node and kind
+  const lines = threadLines({ threads: many(9) }, false, TILE)
+  assert.deepEqual(lines.map((l) => [l.from, l.to, l.cls]), [[THREAD_FOLD, 'scout', 'edge thread-line']])
+})
+
+test('T3 the chip is dimmed while nobody here listens; a project binder, a weak-only and a pending thread say so', () => {
+  assert.equal(threadChipClass(th()), 'wd-chip thread-chip')
+  assert.equal(threadChipClass(th({ listening: false })), 'wd-chip thread-chip off')
+  assert.equal(threadChipClass(th({ binder: { name: 'intake', kind: 'project', pending: false } })), 'wd-chip thread-chip project')
+  assert.equal(threadChipClass(th({ binder: null, weak: [{ name: 'kid' }] })), 'wd-chip thread-chip weak-only')
+  assert.equal(threadChipClass(th({ binder: { name: 'scout', kind: 'agent', pending: true } })), 'wd-chip thread-chip pending')
+})
+
+test('T4 line kinds: chip to binder solid and thin, chip to weak link dashed; from the tile when the chips are hidden', () => {
+  const inbox = { threads: [th({ weak: [{ name: 'kid' }] }), th({ name: 'docs', binder: { name: 'intake', kind: 'project', pending: true }, weak: [] })] }
+  const near = threadLines(inbox, false, TILE)
+  assert.deepEqual(near.map((l) => [l.from, l.to, l.cls]), [
+    ['thread:alex.3f9c2a/auth-fix', 'scout', 'edge thread-line'],
+    ['thread:alex.3f9c2a/docs', 'intake', 'edge thread-line pending'],
+    ['thread:alex.3f9c2a/auth-fix', 'kid', 'edge thread-line weak'],
+  ])
+  assert.equal(new Set(near.map((l) => l.key)).size, near.length)
+  // far zoom: the chips are hidden and the lines run from the tile; one line per path, solid over dashed
+  const far = threadLines({ threads: [th({ weak: [{ name: 'kid' }] }), th({ name: 'docs', binder: { name: 'kid', kind: 'agent', pending: false }, weak: [{ name: 'scout' }] })] }, true, TILE)
+  assert.deepEqual(far.map((l) => [l.from, l.to, l.cls]).sort(), [
+    [TILE, 'kid', 'edge thread-line'],
+    [TILE, 'scout', 'edge thread-line'],
+  ])
+  // closed and unlinked threads draw nothing, and so does an engine without threads
+  assert.deepEqual(threadLines({ threads: [th({ open: false }), th({ binder: null })] }, false, TILE), [])
+  assert.deepEqual(threadLines({}, false, TILE), [])
+  // the mailbox's own lines do not change with threads
+  const base = { enabled: true, visible: true, holders: ['scout'], weak: ['kid'] }
+  assert.deepEqual(orgInboxLines({ ...base, threads: inbox.threads } as never), orgInboxLines(base as never))
+})
+
+test('T4b through projects nothing new is drawn: the queue and relay lines below the bound project are picked', () => {
+  const links = [
+    { key: 'fq:1', owner: 'worker-a', project: 'intake' },
+    { key: 'fq:2', owner: 'relay', project: 'intake' },
+    { key: 'fq:3', owner: 'worker-b', project: 'relay' },
+    { key: 'fq:4', owner: 'worker-c', project: 'relay', paused: true },
+    { key: 'fq:5', owner: 'worker-d', project: 'other' },
+  ]
+  const hot = threadQueueLinks('intake', links, (name) => name === 'intake' || name === 'relay' || name === 'other')
+  assert.deepEqual([...hot].sort(), ['fq:1', 'fq:2', 'fq:3'])
+})
+
+test('T5 dropping on a chip follows the drag setting; a project is never a weak link and never binds silently under "weak"', () => {
+  const free = th({ binder: null, weak: [{ name: 'kid' }] }), bound = th()
+  // setting x agent/project
+  assert.deepEqual(threadChipDropAction(free, 'lee', 'agent', 'holder'), { kind: 'bind', replaces: null })
+  assert.deepEqual(threadChipDropAction(bound, 'lee', 'agent', 'holder'), { kind: 'bind', replaces: 'scout' })
+  assert.deepEqual(threadChipDropAction(bound, 'intake', 'project', 'holder'), { kind: 'bind', replaces: 'scout' })
+  assert.deepEqual(threadChipDropAction(bound, 'lee', 'agent', 'ask'), { kind: 'ask', weakOk: true, replaces: 'scout' })
+  assert.deepEqual(threadChipDropAction(bound, 'intake', 'project', 'ask'), { kind: 'ask', weakOk: false, replaces: 'scout' })
+  assert.deepEqual(threadChipDropAction(bound, 'lee', 'agent', 'weak'), { kind: 'weak' })
+  assert.deepEqual(threadChipDropAction(bound, 'intake', 'project', 'weak'), { kind: 'ask', weakOk: false, replaces: 'scout' })
+  // a node is never both: the binder dropped again does nothing, a weak link is not offered a second one
+  assert.equal(threadChipDropAction(bound, 'scout', 'agent', 'holder').kind, 'noop')
+  assert.equal(threadChipDropAction(bound, 'scout', 'agent', 'weak').kind, 'noop')
+  assert.equal(threadChipDropAction(free, 'kid', 'agent', 'weak').kind, 'noop')
+  assert.deepEqual(threadChipDropAction(free, 'kid', 'agent', 'ask'), { kind: 'ask', weakOk: false, replaces: null })
+  assert.deepEqual(threadChipDropAction(free, 'kid', 'agent', 'holder'), { kind: 'bind', replaces: null })
+  // the hint says what the drop will do
+  assert.equal(threadDropHint(bound, 'lee', 'agent', 'holder'), 'Drop: lee becomes the binder of auth-fix, replacing scout')
+  assert.equal(threadDropHint(bound, 'lee', 'agent', 'weak'), 'Drop: lee gets a weak link to auth-fix')
+  assert.equal(threadDropHint(bound, 'lee', 'agent', 'ask'), 'Drop to choose: lee becomes the binder of auth-fix, replacing scout, or gets a weak link')
+  assert.equal(threadDropHint(bound, 'intake', 'project', 'weak'), 'Drop to choose: intake becomes the binder of auth-fix, replacing scout')
+})
+
+test('T5b the tile offers "Open a thread" to an agent only, and only where threads exist; a hub without them gives the reason', () => {
+  const ok = { threads: [] }
+  assert.deepEqual(tileThreadChoice(ok, [{ enabled: true, features: ['threads'] }], 'agent'), { offer: true })
+  assert.deepEqual(tileThreadChoice(ok, [{ enabled: true, features: ['threads'] }], 'project'), { offer: false })
+  assert.deepEqual(tileThreadChoice({}, [{ enabled: true, features: ['threads'] }], 'agent'), { offer: false })
+  assert.deepEqual(tileThreadChoice(ok, [{ enabled: true, features: [] }], 'agent'), { offer: true, disabled: NO_THREADS_HUB })
+  assert.equal(NO_THREADS_HUB, 'This mail hub has no threads yet (it needs Mail hub 2.7.0 or later)')
+  // what the hubs can do: a disabled hub does not count, one that reports nothing is not counted against threads
+  assert.equal(hubThreadsSupport(ok, [{ enabled: false, features: ['threads'] }, { enabled: true, features: ['blocks'] }]), 'hub')
+  assert.equal(hubThreadsSupport(ok, [{ enabled: true }]), 'ok')
+  assert.equal(hubThreadsSupport(ok, null), 'ok')
+  assert.equal(hubThreadsSupport({}, [{ enabled: true, features: ['threads'] }]), 'none')
+})
+
+test('T6 status wording: Active, Active now, Inactive, Inactive with a running turn, nothing for a silent side, closed', () => {
+  assert.equal(threadSideStatus(true, false), 'Active')
+  assert.equal(threadSideStatus(true, true), 'Active now')
+  assert.equal(threadSideStatus(false, false), 'Inactive')
+  assert.equal(threadSideStatus(false, true), 'Inactive · active now')
+  assert.equal(threadSideStatus(null, true), null)
+  assert.deepEqual(threadStatus(th({ listening: true, active_now: true, peer_listening: false, peer_active_now: false })),
+    { state: 'open', ours: 'Active now', theirs: 'Inactive' })
+  assert.deepEqual(threadStatus(th({ peer_listening: null })), { state: 'open', ours: 'Active', theirs: null })
+  assert.deepEqual(threadStatus(th({ open: false, listening: true, peer_listening: true })), { state: 'closed', ours: null, theirs: null })
+  // the one hover names the thread, its state and who handles it
+  const title = threadTitle(th({ weak: [{ name: 'kid' }] }), PEER, 'auth-fix')
+  assert.equal(title.split('\n')[0], 'Thread auth-fix with @net:alex.3f9c2a')
+  assert.ok(title.includes('Bound to scout') && title.includes('Weak links: kid'))
+  assert.equal(threadTitle(null, 'alex.3f9c2a', 'auth-fix'), 'Thread auth-fix with @net:alex.3f9c2a')
+})
+
+test('T7 the Threads tab lists every thread, open first; each row offers what its state allows', () => {
+  const list = [th({ name: 'shut', open: false }), th({ name: 'zeta' }), th({ name: 'new', known: false, binder: { name: 'scout', kind: 'agent', pending: true } }),
+    th({ name: 'loose', binder: null })]
+  const rows = threadRows(list)
+  assert.deepEqual(rows.map((r) => [r.thread.name, r.status.state, r.pending]),
+    [['loose', 'open', false], ['new', 'open', true], ['zeta', 'open', false], ['shut', 'closed', false]])
+  assert.equal(rows[0]!.key, threadKey(PEER, 'loose'))
+  assert.deepEqual(threadRowActions(th(), 'ok'), { actions: ['move', 'unbind', 'weak', 'close'], disabled: {} })
+  assert.deepEqual(threadRowActions(th({ binder: null }), 'ok'), { actions: ['bind', 'weak', 'close'], disabled: {} })
+  assert.deepEqual(threadRowActions(th({ open: false }), 'ok'), { actions: ['move', 'unbind', 'weak', 'reopen'], disabled: {} })
+  assert.deepEqual(threadRowActions(th(), 'hub').disabled, { close: NO_THREADS_HUB })
+  assert.deepEqual(threadRowActions(th({ open: false }), 'hub').disabled, { reopen: NO_THREADS_HUB })
+  assert.deepEqual(threadRowActions(th({ known: false }), 'ok').disabled, { close: THREAD_NOT_ON_HUB })
+  // the feed's row is the newer word on a thread the whole list also holds
+  const merged = mergeThreads([th({ listening: false }), th({ name: 'shut', open: false })], [th({ listening: true })])
+  assert.deepEqual(merged.map((t) => [t.name, t.listening]), [['auth-fix', true], ['shut', true]])
+  // who can be linked: live agents and projects as binder, live agents as weak link, never the holder of that link
+  const nodes = [{ id: 'scout', state: 'live', tier: 'a' }, { id: 'kid', state: 'live', tier: 'a' }, { id: 'lee', state: 'live', tier: 'a' },
+    { id: 'intake', state: 'live', kind: 'project' }, { id: 'gone', state: 'retired', tier: 'a' }]
+  const t = th({ weak: [{ name: 'kid' }] })
+  assert.deepEqual(threadNodeChoices(nodes, 'binder', t).map((c) => c.id), ['intake', 'kid', 'lee'])
+  assert.deepEqual(threadNodeChoices(nodes, 'weak', t).map((c) => c.id), ['lee'])
+  // the window at one thread never falls back: an answered list without the thread is "absent"
+  assert.equal(threadViewState([th()], true, true, false, PEER, 'auth-fix'), 'ready')
+  assert.equal(threadViewState([], true, false, false, PEER, 'auth-fix'), 'loading')
+  assert.equal(threadViewState([], true, true, false, PEER, 'auth-fix'), 'absent')
+  assert.equal(threadViewState([], true, false, true, PEER, 'auth-fix'), 'failed')
+  assert.equal(threadViewState([th()], false, true, false, PEER, 'auth-fix'), 'absent')
+  // a mail row names its thread: an org-mailbox entry by `_thread`, a project's job row by extra.org_inbox.hub_thread
+  assert.deepEqual(mailRowThread({ from: PEER, to: '@org', _thread: 'auth-fix' }), { peer: PEER, name: 'auth-fix' })
+  assert.deepEqual(mailRowThread({ from: PEER, to: 'intake', extra: { org_inbox: { hub_thread: 'auth-fix' } } }), { peer: PEER, name: 'auth-fix' })
+  assert.equal(mailRowThread({ from: PEER, to: '@org' }), null)
+  assert.equal(mailRowThread({ from: 'scout', to: 'kid', _thread: 'auth-fix' }), null)
+})
+
+test('T8 "Include threads" would save one preset per name and links, never the contact', () => {
+  const saved = (name: string) => name !== 'gone'
+  const inbox = { threads: [
+    th({ name: 'auth-fix', peer: '@net:alex.3f9c2a' }),
+    th({ name: 'auth-fix', peer: '@net:acme' }),                                   // same name and links, another contact: one preset
+    th({ name: 'auth-fix', peer: '@net:acme.two', weak: [{ name: 'kid' }] }),      // same name, other links: its own preset
+    th({ name: 'lost', binder: { name: 'gone', kind: 'agent', pending: false } }), // nothing saved holds it: no preset
+    th({ name: 'shut', open: false }),
+  ] }
+  const { presets, dropped } = threadPresetPreview(inbox, saved)
+  assert.equal(dropped, 0)
+  assert.equal(presets.length, 2)
+  assert.deepEqual(presets.map((p) => p.name), ['auth-fix', 'auth-fix'])
+  assert.deepEqual(presets.map((p) => p.weak).sort(), [[], ['kid']])
+  assert.ok(presets.every((p) => !JSON.stringify(p).includes('alex') && !JSON.stringify(p).includes('acme')))
+  assert.deepEqual(threadPresetPreview({}, saved), { presets: [], dropped: 0 })
+})
+
+test('T9 names and identity: the slug shown before creating, the key every link carries, the reference', () => {
+  assert.equal(threadSlug('Release notes!'), 'release-notes')
+  assert.equal(threadSlug('  Déjà vu -- 2 '), 'deja-vu-2')
+  assert.equal(threadSlug('!!!'), '')
+  assert.equal(threadSlug('a'.repeat(80)).length, 64)
+  assert.equal(validThreadName('auth-fix'), true)
+  for (const bad of ['', 'Auth', '-auth', 'auth-', 'auth--fix', 'auth_fix', 'auth.fix', 'a'.repeat(65)]) assert.equal(validThreadName(bad), false, bad)
+  assert.equal(validThreadName('a'.repeat(64)), true)
+  assert.equal(threadKey('@net:Alex.3f9c2a', 'auth-fix'), 'alex.3f9c2a/auth-fix')
+  assert.deepEqual(parseThreadKey('alex.3f9c2a/auth-fix'), { peer: '@net:alex.3f9c2a', name: 'auth-fix' })
+  assert.equal(parseThreadKey('alex.3f9c2a'), null)
+  assert.equal(parseThreadKey('alex.3f9c2a/Auth'), null)
+  assert.deepEqual(threadRef('acme', PEER, 'auth-fix'), { kind: 'thread', org: 'acme', contact: 'alex.3f9c2a', id: 'auth-fix' })
+  assert.equal(threadRef('acme', '@org:other', 'auth-fix'), null)
+})
