@@ -335,3 +335,67 @@ test('invalid tree projection leaves both records and cursor at their previous b
   await settle()
   assert.equal(projectTree(feed.records).roots[0].id, 'a')
 })
+
+test('projectTree and hydrateTree preserve top-level identity for unchanged net, tiers, models, foreground, watchdogs, and roots', () => {
+  const watchdogs = [{ id: 'w1', name: 'dog1' }]
+  const links = [{ id: 'w2', name: 'dog2' }]
+  const orgRows: FeedRecord[] = [
+    { entity: 'org', id: 'settings', body: { slug: 'org', name: 'Org', archived_defaults: { busy: false } } },
+    { entity: 'org', id: 'tiers', body: { tiers: { sonnet: 1 }, models: { sonnet: { label: 'Sonnet' } } } },
+    { entity: 'org', id: 'cost', body: { cost_usd_total: 0 } },
+    { entity: 'org', id: 'audit', body: {} },
+    { entity: 'org', id: 'foreground', body: { retired_total: 0 } },
+    { entity: 'org', id: 'asks', body: {} },
+    { entity: 'org', id: 'audiences', body: {} },
+    { entity: 'org', id: 'watchdogs', body: { watchdogs, watchdog_project_links: links } },
+    { entity: 'org', id: 'inbox_summary', body: {} },
+    { entity: 'org', id: 'org_inbox', body: {} },
+    { entity: 'org', id: 'net', body: { net: { hubs: [{ id: 'h1', address: 'a1', status: 'ok' }] } } },
+    { entity: 'org', id: 'work_summary', body: {} },
+  ]
+  const agents: FeedRecord[] = [
+    agent('1', 'ceo', null, 0),
+    ...Array.from({ length: 12 }, (_, i) => agent(String(i + 2), `w${i}`, '1', i)),
+  ]
+  const records = table([...orgRows, ...agents])
+  const netRuntime = { hubs: [{ id: 'h1', address: 'a1', last_ok: '2026-12-03T00:00:00Z' }] }
+  const favourites = { tiers: { opus: 2 }, models: { opus: { label: 'Opus' } } }
+  const inputs = { netRuntime, favourites, cursor: cursor(1) }
+
+  const t1 = projectTree(records, inputs)
+  const t2 = projectTree(records, inputs)
+  assert.equal(t2.net, t1.net, 'unchanged net + netRuntime must return identical net reference')
+  assert.equal(t2.tiers, t1.tiers, 'unchanged tiers + favourites must return identical tiers reference')
+  assert.equal(t2.models, t1.models, 'unchanged models + favourites must return identical models reference')
+  assert.equal(t2.foreground, t1.foreground, 'unchanged cursor + agent ids must return identical foreground reference')
+  assert.equal(t2.foreground?.present, t1.foreground?.present, 'unchanged agent ids must reuse present array')
+  assert.equal(t2.watchdogs, t1.watchdogs, 'unchanged watchdogs + watchdog_project_links must return identical watchdogs reference')
+  assert.equal(t2.roots, t1.roots, 'unchanged roots must reuse roots array')
+
+  // Updating one agent body (same agent id set) still reuses present[], net, tiers, models, watchdogs
+  const records2 = table([
+    ...orgRows,
+    { ...agents[0], body: { ...(agents[0].body as object), status: 'working' } },
+    ...agents.slice(1),
+  ])
+  const t3 = projectTree(records2, { ...inputs, cursor: cursor(2) })
+  assert.equal(t3.foreground?.present, t1.foreground?.present,
+    'agent status update with unchanged id set must reuse foreground.present array')
+  assert.equal(t3.foreground?.catalog_revision, 'org:first:2')
+  assert.equal(t3.net, t1.net)
+  assert.equal(t3.tiers, t1.tiers)
+  assert.equal(t3.models, t1.models)
+  assert.equal(t3.watchdogs, t1.watchdogs)
+
+  // Positive controls: changing inputs updates the derived field
+  const t4 = projectTree(records, {
+    ...inputs,
+    netRuntime: { hubs: [{ id: 'h1', address: 'a1', last_ok: '2026-12-03T00:05:00Z' }] },
+    favourites: { tiers: { opus: 3 }, models: { opus: { label: 'Opus 2' } } },
+  })
+  assert.notEqual(t4.net, t1.net)
+  assert.equal((t4.net?.hubs[0] as unknown as { last_ok: string }).last_ok, '2026-12-03T00:05:00Z')
+  assert.notEqual(t4.tiers, t1.tiers)
+  assert.equal((t4.tiers as Record<string, number>).opus, 3)
+  assert.notEqual(t4.models, t1.models)
+})

@@ -68,3 +68,25 @@ test('TS5 the feed publish and the desk use it: the tree is shared before setTre
   const desk = fs.readFileSync('src/canvas/desk.tsx', 'utf8')
   assert.match(desk, /const sourceIds = useMemo\(/)
 })
+
+test('TS6 shareTree skips indexing prev.roots when root references are already identical', () => {
+  const a = org()
+  const lead0 = a.roots[0].children[0]
+  const realChildren = lead0.children
+  let childReads = 0
+  Object.defineProperty(lead0, 'children', {
+    configurable: true,
+    enumerable: true,
+    get() { childReads++; return realChildren },
+  })
+  const b = {
+    ...a,
+    roots: [...a.roots],
+    net: { hubs: [{ id: 'h', address: 'x', last_ok: '2026-11-17T10:00:09Z' }] },
+  } as unknown as TreePayload
+  const s = shareTree(a, b)
+  assert.equal(s.roots, a.roots)
+  assert.notEqual(s.net, a.net)
+  assert.equal(childReads, 0,
+    `shareTree must not traverse prev.roots when root references already match (read children ${childReads} times)`)
+})
