@@ -91,6 +91,8 @@ pub async fn resolve(State(e): State<Arc<Engine>>, Json(b): Json<ResolveBody>) -
     let slug = crate::util::slugify(&b.name, 200);
     let (t, planned, blocked) = plan_pick(&e, &b.pick, &slug, &org_dirs(&b.dirs))?;
     let mut out = templates::plan_json(&t, &planned, &blocked);
+    // the preview shows the thread presets the template brings; two of one name with different links stay apart
+    out["thread_presets"] = json!(t.thread_presets);
     let av = templates::avail(&e, &slug);
     out["offered"] = json!(av.listed().into_iter()
         .map(|(k, o)| json!({ "tier": k, "seat": o.seat, "provider": o.provider })).collect::<Vec<_>>());
@@ -110,6 +112,9 @@ pub struct SaveBody {
     description: Option<String>,
     #[serde(default)]
     include: Include,
+    /// "Include threads" as its own switch (off by default); the same as `include.threads`
+    #[serde(default)]
+    include_threads: bool,
     #[serde(default)]
     replace: bool,
     /// what Quick chat shows for this org now (the renderer keeps its memory)
@@ -154,6 +159,24 @@ pub async fn save(State(e): State<Arc<Engine>>, Path(slug): Path<String>, Json(b
     let settings: Value = e.db.get().await?.query_one("SELECT settings FROM ot.orgs WHERE id = $1", &[&o.id]).await?.get(0);
     let mut t = templates::from_rows(&id, &name, b.description.as_deref(), &rows, org_md, b.quick_chat.as_ref(), &settings, &b.include).map_err(ApiError::unprocessable)?;
     crate::domain::template_links::capture(&e, o.id, &rows, &b.include, &mut t.root).await?;
+    // Hub threads (USER 2026-12-03 m3bdf028e3871, plan section 4.9): "Include threads" keeps presets, a thread's name and
+    // the saved nodes it links for each open thread linked to one; at most 25; never a contact or anything from a hub.
+    if b.include.threads || b.include_threads {
+        let saved: std::collections::HashSet<String> = rows.iter().map(|r| r.name.clone()).collect();
+        let client = e.db.get().await?;
+        let c: &tokio_postgres::Client = &client;
+        let (presets, over) = crate::domain::hub_thread_ops::capture_presets(c, o.id, &saved).await?;
+        if !presets.is_empty() {
+            t.root["thread_presets"] = json!(presets);
+        }
+        if over > 0 {
+            let note = json!(format!("{over} more thread presets were left out: a template keeps at most {}.", crate::domain::hub_thread_ops::PRESET_MAX));
+            match t.root["warnings"].as_array_mut() {
+                Some(list) => list.push(note),
+                None => t.root["warnings"] = json!([note]),
+            }
+        }
+    }
     if b.include.standing_notes {
         crate::domain::template_notes::capture_layout(&e.cfg.scratch_root(&slug), &locations, &mut t)
             .map_err(ApiError::unprocessable)?;
@@ -167,5 +190,5 @@ pub async fn save(State(e): State<Arc<Engine>>, Path(slug): Path<String>, Json(b
     })?;
     Ok(Json(json!({ "id": id, "file": format!("{id}.json"), "path": path.to_string_lossy(), "content": body,
                     "agents": rows.iter().filter(|r| r.tier != crate::domain::projects::TIER).count(), "problems": problems,
-                    "watchdogs": parsed.watchdogs.len(), "audiences": parsed.audiences.len(), "apps":parsed.apps.len(), "warnings": parsed.warnings })))
+                    "watchdogs": parsed.watchdogs.len(), "audiences": parsed.audiences.len(), "apps":parsed.apps.len(), "thread_presets": parsed.thread_presets.len(), "warnings": parsed.warnings })))
 }

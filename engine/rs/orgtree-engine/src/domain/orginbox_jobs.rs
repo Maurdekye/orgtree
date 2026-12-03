@@ -28,6 +28,19 @@ pub(super) struct Published {
     pub copies: Vec<(i64, String, String, bool)>,
     pub jobs: Vec<Job>,
     pub changed: bool,
+    /// kept back while its hub thread's create-and-bind is pending (`thread_held`): nobody was told
+    pub held: bool,
+    /// the row lies in a hub thread: who it reached and by which route, for `thread.mail.waiting` after commit
+    pub thread_mail: Vec<crate::domain::hub_threads::ThreadMail>,
+}
+
+/// What `thread.mail.waiting` says of a row that lies in a hub thread (none for the main conversation).
+#[logged]
+fn in_thread(row: &Value, route: &'static str, only: Vec<i64>) -> Vec<crate::domain::hub_threads::ThreadMail> {
+    match (row["peer"].as_str(), row["hub_thread"].as_str()) {
+        (Some(peer), Some(thread)) => vec![crate::domain::hub_threads::ThreadMail { peer: peer.to_string(), thread: thread.to_string(), route, only }],
+        _ => Vec::new(),
+    }
 }
 
 /// Route and publish one received `org_inbox` row (D5 steps 2-4).
@@ -35,6 +48,12 @@ pub(super) struct Published {
 pub(super) async fn publish(engine: &Engine, tx: &Transaction<'_>, org: i64, raw: &Value, row: &Value) -> Result<Published> {
     // threaded is decided once, before routing (review item 3): a reply whose references resolve never reaches the
     // acting weak link; with every owner cut off it waits for the holders
+    // A hub thread with a handler inside the org comes first: its mail goes to that handler and never to the
+    // mailbox's holders (USER 2026-12-03 m3bdf028e3871, plan section 4). An unbound thread routes as the mailbox
+    // always did, D13/D14 within that one conversation (`thread_owners`).
+    if let Some(way) = crate::domain::hub_threads::route_in(tx, org, row).await? {
+        return publish_thread(tx, org, row, way).await;
+    }
     let (threads, resolved) = threaded(tx, org, row).await?;
     if let Some(p) = threads {
         return Ok(p);
@@ -44,7 +63,147 @@ pub(super) async fn publish(engine: &Engine, tx: &Transaction<'_>, org: i64, raw
     let copies = publish_row(tx, org, &route.to, row).await?;
     let jobs = publish_jobs(tx, org, &route.projects, row).await?;
     record_projects(tx, row, &copies, &jobs).await?;
-    Ok(Published { route, copies, jobs, changed })
+    let thread_mail = in_thread(row, "mailbox", copies.iter().map(|c| c.0).collect());
+    Ok(Published { route, copies, jobs, changed, held: false, thread_mail })
+}
+
+/// Whether this job (its mail's uid) was made under this binding of its hub thread.
+#[logged]
+async fn job_of_link(tx: &Transaction<'_>, org: i64, job: &str, link: i64) -> Result<bool> {
+    Ok(tx
+        .query_opt("SELECT 1 FROM ot.mail WHERE org_id=$1 AND uid=$2 AND extra->'org_inbox'->>'thread_link' = $3::text", &[&org, &job, &link.to_string()])
+        .await?
+        .is_some())
+}
+
+/// A row in a hub thread that has a handler inside the org (`hub_threads::route_in` decided how; USER 2026-12-03
+/// m3bdf028e3871, plan section 4). No copy goes to the mailbox's holders.
+#[logged]
+async fn publish_thread(tx: &Transaction<'_>, org: i64, row: &Value, way: crate::domain::hub_threads::In) -> Result<Published> {
+    use crate::domain::hub_threads::In;
+    match way {
+        // create-and-bind is pending: kept back, in order, until that is settled (`super::release_thread_held`)
+        In::Held => {
+            tx.execute("UPDATE ot.org_inbox SET thread_held=true WHERE uid=$1", &[&row["uid"].as_str().unwrap_or("")]).await?;
+            let route = Route { to: Vec::new(), waiting: false, projects: Vec::new() };
+            Ok(Published { route, copies: Vec::new(), jobs: Vec::new(), changed: false, held: true, thread_mail: Vec::new() })
+        }
+        // the binder alone; a halted or frozen binder's copy waits in its own mailbox
+        In::Agent { id, name } => {
+            let to = vec![name];
+            let copies = publish_row(tx, org, &to, row).await?;
+            let thread_mail = in_thread(row, "binder", vec![id]);
+            Ok(Published { route: Route { to, waiting: false, projects: Vec::new() }, copies, jobs: Vec::new(), changed: false, held: false, thread_mail })
+        }
+        // a reply to what weak thread links wrote: to them; an agent binder reads along (one passive copy)
+        In::Weak { agents, binder } => {
+            let to: Vec<String> = agents.iter().map(|a| a.1.clone()).collect();
+            let mut copies = publish_row(tx, org, &to, row).await?;
+            if let Some((bid, bname)) = binder {
+                let mail = passive_copy(tx, org, (bid, bname.as_str()), row, &to).await?;
+                let names: Vec<&str> = to.iter().map(String::as_str).collect();
+                let mut after = row.clone();
+                after["delivered_to"] = delivered_with(row, &names);
+                record_delivered(tx, &after, &[bname.as_str()]).await?;
+                // never a wake: it is a copy to read at the binder's next turn
+                copies.push((bid, bname, mail, false));
+            }
+            let thread_mail = in_thread(row, "weak", agents.iter().map(|a| a.0).collect());
+            Ok(Published { route: Route { to, waiting: false, projects: Vec::new() }, copies, jobs: Vec::new(), changed: false, held: false, thread_mail })
+        }
+        // the project's queue, by its own rules within this thread: D13 (the worker whose job reply is answered) and
+        // D14 (a follow-up to a message the project already has a job for) count only for jobs made under this
+        // binding; anything else is one new job
+        In::Project { id, name, link } => {
+            // the job carries the binding (`insert_job`): a worker's right to write in the thread comes with it
+            let mut row = row.clone();
+            row["thread_link"] = json!(link);
+            let (owners, _) = thread_owners(tx, org, &row).await?;
+            let mut copies = Vec::new();
+            let mut jobs = Vec::new();
+            let mut agents: Vec<String> = Vec::new();
+            let mut followed = false;
+            for owner in owners {
+                match owner {
+                    Owner::Sent { name: worker, job: Some(job) } => {
+                        if !job_of_link(tx, org, &job, link).await? {
+                            continue;
+                        }
+                        let c = publish_row(tx, org, std::slice::from_ref(&worker), &row).await?;
+                        row["delivered_to"] = delivered_with(&row, &[worker.as_str()]);
+                        stamp_outside_job(tx, &c, &job).await?;
+                        copies.extend(c);
+                        agents.push(worker);
+                    }
+                    Owner::Got { id: nid, kind, o_uid, .. } => {
+                        if followed || kind == "agent" || nid != id {
+                            continue;
+                        }
+                        let under = tx
+                            .query_opt(
+                                "SELECT 1 FROM ot.mail WHERE org_id=$1 AND recipient_agent_id=$2 AND extra->'org_inbox'->>'uid' = $3 AND extra->'org_inbox'->>'thread_link' = $4::text LIMIT 1",
+                                &[&org, &id, &o_uid, &link.to_string()],
+                            )
+                            .await?
+                            .is_some();
+                        if !under {
+                            continue;
+                        }
+                        follow_up(tx, org, id, &name, &row, &o_uid, &mut copies, &mut jobs).await?;
+                        followed = true;
+                    }
+                    Owner::Sent { .. } => {}
+                }
+            }
+            if copies.is_empty() && jobs.is_empty() && !followed {
+                // one job per message no earlier one covers (D8), the project row locked as `publish_jobs` locks it
+                let live = tx
+                    .query_opt("SELECT 1 FROM ot.agents WHERE id=$1 AND org_id=$2 AND kind='project' AND state='live' FOR NO KEY UPDATE", &[&id, &org])
+                    .await?
+                    .is_some();
+                if live {
+                    let mail = insert_job(tx, org, id, &name, &row, "pending", json!({})).await?;
+                    jobs.push(Job { project: id, name: name.clone(), mail });
+                }
+            }
+            let via_project = followed || !jobs.is_empty();
+            if via_project {
+                // recorded like any job: the agents, then the project
+                let all: Vec<&str> = agents.iter().map(String::as_str).chain(std::iter::once(name.as_str())).collect();
+                let blank = json!({ "uid": row["uid"], "delivered_to": row["delivered_to"] });
+                record_delivered(tx, &blank, &all).await?;
+            }
+            // workers told directly hear `thread.mail.waiting` now; a queued job says it when it is handed out
+            let thread_mail = in_thread(&row, "project", copies.iter().map(|c| c.0).collect());
+            let projects = if via_project { vec![name] } else { Vec::new() };
+            Ok(Published { route: Route { to: agents, waiting: false, projects }, copies, jobs, changed: false, held: false, thread_mail })
+        }
+    }
+}
+
+/// One passive copy of a reply in a hub thread for the thread's agent binder, when the reply itself went to the
+/// weak thread links it answers (`to`): a notice to read, never a wake. The outside peer stays its sender, and
+/// `extra.thread_copy` says why the binder holds it (`hub_threads::copy_note` words the wrapper line).
+#[logged]
+async fn passive_copy(tx: &Transaction<'_>, org: i64, binder: (i64, &str), row: &Value, to: &[String]) -> Result<String> {
+    let quotes = replies::snapshots(row.get("reply_to"), row.get("replies"));
+    let reply = quotes.first().cloned();
+    let peer = row["peer"].as_str().unwrap_or("");
+    let body = row["body"].as_str().unwrap_or("");
+    let kind = row["kind"].as_str().unwrap_or("message");
+    let ev = crate::events::ordinary(peer, kind, true, body);
+    let extra = json!({ "org_inbox_source": row["uid"], "hub_thread": row["hub_thread"], "thread_copy": { "dir": "in", "to": to.join(", ") } });
+    let mail_uid = uid("m");
+    tx.execute(
+        "INSERT INTO ot.mail(uid,org_id,sender,recipient_kind,recipient_agent_id,recipient_name,kind,body,attachments,reply_to,ev,state,net_id,net_hub,replies,extra,notice)
+         VALUES($1,$2,$3,'agent',$4,$5,$6,$7,$8,$9,$10,'pending',$11,$12,$13,$14,true)",
+        &[&mail_uid, &org, &peer, &binder.0, &binder.1, &kind, &crate::util::pg_text(body).as_ref(),
+          &crate::util::pg_json(&row["attachments"]).as_ref(), &crate::util::pg_json_option(&reply).as_ref(),
+          &crate::util::pg_json(&ev).as_ref(), &row["net_id"].as_str(), &row["hub"].as_str(),
+          &json!(quotes), &extra],
+    )
+    .await?;
+    Ok(mail_uid)
 }
 
 /// `delivered_to` also names the projects that got a job, after the agents (delivery order).
@@ -91,6 +250,14 @@ async fn insert_job(tx: &Transaction<'_>, org: i64, project: i64, name: &str, ro
     let kind = row["kind"].as_str().unwrap_or("message");
     let ev = crate::events::ordinary(peer, kind, false, body);
     let mut extra = json!({ "org_inbox": { "uid": row["uid"], "peer": peer } });
+    // A job of mail in a hub thread names the thread and, for a project-bound thread, the binding it came by
+    // (`publish_thread`): inside `org_inbox`, so a relayed child job carries both (USER 2026-12-03 m3bdf028e3871).
+    if let Some(thread) = row["hub_thread"].as_str() {
+        extra["org_inbox"]["hub_thread"] = json!(thread);
+        if let Some(link) = row["thread_link"].as_i64() {
+            extra["org_inbox"]["thread_link"] = json!(link);
+        }
+    }
     if let (Some(x), Some(m)) = (extra.as_object_mut(), more.as_object()) {
         for (k, v) in m {
             x.insert(k.clone(), v.clone());
@@ -206,12 +373,15 @@ async fn thread_owners(tx: &Transaction<'_>, org: i64, row: &Value) -> Result<(V
     if !peer.starts_with("@net:") && !peer.starts_with("@org:") {
         return Ok((owners, false));
     }
+    // D13 and D14 never cross conversations: a reply follows only messages of its own hub thread, or of the main
+    // conversation when it lies in none (NULL on both sides; USER 2026-12-03 m3bdf028e3871)
+    let thread = row["hub_thread"].as_str();
     for id in &org_refs(row) {
         // D13: one of this org's own sent messages
         if let Some(sent) = tx
             .query_opt(
-                "SELECT sender_agent_id, via_job, via_weak FROM ot.org_inbox WHERE org_id=$1 AND uid=$2 AND dir='out' AND peer=$3",
-                &[&org, id, &peer],
+                "SELECT sender_agent_id, via_job, via_weak FROM ot.org_inbox WHERE org_id=$1 AND uid=$2 AND dir='out' AND peer=$3 AND hub_thread IS NOT DISTINCT FROM $4::text",
+                &[&org, id, &peer, &thread],
             )
             .await?
         {
@@ -232,8 +402,8 @@ async fn thread_owners(tx: &Transaction<'_>, org: i64, row: &Value) -> Result<(V
         // D14: the sender's own earlier message
         let Some(orig) = tx
             .query_opt(
-                "SELECT uid, net_id, delivered_to, pulled_by FROM ot.org_inbox WHERE org_id=$1 AND uid=$2 AND dir='in' AND peer=$3 AND set_aside_at IS NULL",
-                &[&org, id, &peer],
+                "SELECT uid, net_id, delivered_to, pulled_by FROM ot.org_inbox WHERE org_id=$1 AND uid=$2 AND dir='in' AND peer=$3 AND set_aside_at IS NULL AND hub_thread IS NOT DISTINCT FROM $4::text",
+                &[&org, id, &peer, &thread],
             )
             .await?
         else {
@@ -273,6 +443,13 @@ async fn thread_owners(tx: &Transaction<'_>, org: i64, row: &Value) -> Result<(V
 /// owners when Do not disturb ends.
 #[logged]
 pub(crate) async fn pullable(tx: &Transaction<'_>, org: i64, row: &Value, puller: &str) -> Result<bool> {
+    // mail of a hub thread with a handler is that handler's: an agent binder may pull it, nobody else (USER
+    // 2026-12-03 m3bdf028e3871, plan section 4)
+    match crate::domain::hub_threads::route_in(tx, org, row).await? {
+        Some(crate::domain::hub_threads::In::Agent { name, .. }) => return Ok(name == puller),
+        Some(_) => return Ok(false),
+        None => {}
+    }
     let (owners, resolved) = thread_owners(tx, org, row).await?;
     Ok(!resolved || owners.is_empty() || owners.iter().any(|o| o.name() == puller))
 }
@@ -347,7 +524,9 @@ async fn threaded(tx: &Transaction<'_>, org: i64, row: &Value) -> Result<(Option
         let blank = json!({ "uid": row["uid"], "delivered_to": row["delivered_to"] });
         record_delivered(tx, &blank, &all).await?;
     }
-    Ok((Some(Published { route: Route { to: reached, waiting: false, projects: Vec::new() }, copies, jobs, changed: false }), true))
+    // an unbound hub thread's reply reached its owners by the mailbox's own rules
+    let thread_mail = in_thread(&row, "mailbox", copies.iter().map(|c| c.0).collect());
+    Ok((Some(Published { route: Route { to: reached, waiting: false, projects: Vec::new() }, copies, jobs, changed: false, held: false, thread_mail }), true))
 }
 
 /// D14 for one project recipient: bundle with a job not yet handed out; send straight to the holder of

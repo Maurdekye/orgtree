@@ -183,8 +183,11 @@ impl Carrier {
     /// Carry one poll (`wait` seconds) for the members whose joined
     /// `X-Org-Auth` is `auth`: over the stream when the hub offers it and the
     /// schedule allows, else tell the poller to use HTTP.
+    ///
+    /// `ask`: the body of a poll that asks for thread news (`net/threads.rs`, `{"threads": {..}}`); None is
+    /// today's poll.
     #[nolog]
-    pub(super) async fn poll(&mut self, addr: &str, auth: &str, wait: u64) -> Polled {
+    pub(super) async fn poll(&mut self, addr: &str, auth: &str, wait: u64, ask: Option<&serde_json::Value>) -> Polled {
         let mut handshake_403 = false;
         loop {
             if !self.probed || (!self.listed && self.probed_at.is_some_and(|t| t.elapsed() >= self.scaled(REPROBE))) {
@@ -225,7 +228,7 @@ impl Carrier {
                 }
                 continue;
             }
-            match self.trip(wait).await {
+            match self.trip(wait, ask).await {
                 Trip::Answer(status, body) => {
                     // a new version in an answer: look at /healthz again after it (spec 9.3)
                     if body["version"].as_str().is_some() && body["version"].as_str() != self.version.as_deref() {
@@ -360,10 +363,16 @@ impl Carrier {
 
     /// One poll over the open stream and its answer (spec 5.1, 7.1).
     #[nolog]
-    async fn trip(&mut self, wait: u64) -> Trip {
+    async fn trip(&mut self, wait: u64, ask: Option<&serde_json::Value>) -> Trip {
         self.next_id += 1;
         let id = self.next_id;
-        let frame = json!({ "type": "poll", "id": id, "body": { "wait": wait } });
+        let mut frame = json!({ "type": "poll", "id": id, "body": { "wait": wait } });
+        // A poll that asks for thread news (Mail hub 2.7.0; USER 2026-12-03 m3bdf028e3871): the frame's body carries
+        // the `threads` map the HTTP poll's body does. A poll that does not ask is today's frame, byte for byte.
+        // THREADS-TODO(orgtree-mail): check against the hub's stream spec that a poll frame takes `threads` in `body`
+        if let Some(threads) = ask.and_then(|a| a.get("threads")) {
+            frame["body"]["threads"] = threads.clone();
+        }
         let deadline = Duration::from_secs(wait) + ANSWER_SLACK;
         let outcome = {
             let conn = self.conn.as_mut().expect("an open stream");

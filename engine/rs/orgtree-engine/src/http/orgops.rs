@@ -171,6 +171,12 @@ pub async fn create(State(e): State<Arc<Engine>>, Json(b): Json<CreateOrg>) -> A
         }
         pending_notes = crate::domain::template_notes::pending(&e.cfg.scratch_root(&slug), template, planned, &locations);
         crate::domain::apps::templates::restore(&tx,id,&template.apps).await?;
+        // Hub thread presets (USER 2026-12-03 m3bdf028e3871, plan section 4.9): inert rows, on no hub and binding nobody,
+        // until someone applies one to a contact. No contact is chosen while the org is created.
+        if !template.thread_presets.is_empty() {
+            let by_name: std::collections::HashMap<String, i64> = locations.iter().map(|l| (l.name.clone(), l.id)).collect();
+            crate::domain::hub_thread_ops::restore_presets(&*tx, id, &template.thread_presets, &by_name).await?;
+        }
         template_links = crate::domain::template_links::plan(template, planned);
         for grant in &template_links.audiences {
             crate::domain::audiences::grant_tx(&e, &*tx, &pending, &Actor::User, &grant.grantee, Some(&grant.grantor), "restored from template").await?;

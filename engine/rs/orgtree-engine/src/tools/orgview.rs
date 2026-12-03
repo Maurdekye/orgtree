@@ -490,6 +490,16 @@ pub async fn state_inspect(engine: &Arc<Engine>, caller: &Caller, args: &Value) 
         let held = audiences.get(row["name"].as_str().unwrap_or("")).cloned().unwrap_or_default();
         if let Some(o) = row.as_object_mut() { crate::domain::audiences::project_fields(o, &held); }
     }
+    // An agent's hub thread links are listed among its audiences (USER 2026-12-03 m3bdf028e3871, plan section 4.2): on
+    // its own record only, and only when it holds one. A link is no audience and grants no reach inside the org.
+    let mine = crate::domain::hub_threads::links_of(&*tx, caller.org_id, caller.agent_id).await?;
+    if !mine.is_empty() {
+        for (_, row) in &mut records {
+            if row["name"].as_str() == Some(caller.name.as_str()) {
+                row["thread_links"] = serde_json::json!(mine.iter().map(|(peer, name, role)| serde_json::json!({"peer": peer, "thread": name, "role": role})).collect::<Vec<_>>());
+            }
+        }
+    }
     tx.commit().await?;
     drop(client);
     let providers = engine.providers.state.load();

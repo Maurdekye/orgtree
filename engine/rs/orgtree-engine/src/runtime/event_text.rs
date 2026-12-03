@@ -947,6 +947,11 @@ your own scope.",
 fn r_audience_requested(ev: &Value) -> Option<String> {
     let frm = f(ev, "from_node")?;
     let target = f(ev, "target")?;
+    // a hub thread's request (USER 2026-12-03 m3bdf028e3871, plan section 4.9) is answered with orgtree_thread, not
+    // orgtree_audience: the mail's own text says so, and the card stays for the desktop (`domain::hub_thread_ops`)
+    if target.starts_with("@thread:") {
+        return None;
+    }
     let reason_v = req(ev, "reason")?;
     let stage = req(ev, "stage")?;
     let reason = py_str(reason_v);

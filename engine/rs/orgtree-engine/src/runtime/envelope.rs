@@ -326,8 +326,15 @@ pub async fn org_state(engine: &Arc<Engine>, agent_id: i64) -> Result<OrgState> 
     // though the roster and supervisory guidance use the agent graph.
     let policy_parent: Option<String> = me.get(14);
     // An agent's own routes are visible independently of inspection/tool grants.
-    let audiences = crate::domain::audience_notices::self_audiences(
+    let mut audiences = crate::domain::audience_notices::self_audiences(
         &crate::domain::audience_notices::self_held(&**client,org_id,&my_name).await?);
+    // An agent's hub thread links are listed among its audiences (USER 2026-12-03 m3bdf028e3871, plan section 4.2): the
+    // contact, the thread and the role. Nothing is added for an agent that holds none, so its ORG STATE stays byte for
+    // byte what it was; a change of links is reported like any change of this line.
+    if let Some(line) = crate::domain::hub_thread_ops::links_line(&crate::domain::hub_threads::links_of(&**client, org_id, agent_id).await?) {
+        audiences.push(' ');
+        audiences.push_str(&line);
+    }
     let peer_policy = crate::domain::peer_mail::describe(policy_parent.as_deref(),
         crate::domain::peer_mail::enabled(parent_scope.as_ref().unwrap_or(&Value::Null)));
     let rows: Vec<Row> = client
@@ -726,13 +733,20 @@ pub fn mail_block(mail: &[&Mail], rels: &HashMap<String, String>, turn_start: bo
         let at = iso(m.at);
         // the id an answer names (orgtree_message `reply_to`)
         let id = if m.uid.is_empty() { String::new() } else { format!(" · id {}", m.uid) };
+        // outside mail in a hub thread names it (`· thread <name>`), so its reader knows which conversation an
+        // answer goes out in; other mail's line is as it always was (USER 2026-12-03 m3bdf028e3871)
+        let thread = m.hub_thread.as_deref().map(|t| format!(" · thread {t}")).unwrap_or_default();
         let mut b = if m.notice {
-            format!("NOTICE FROM {from} ({rel}{tag}) · {at}{id} — informational, delivered passively; no reply is expected")
+            format!("NOTICE FROM {from} ({rel}{tag}){thread} · {at}{id} — informational, delivered passively; no reply is expected")
         } else {
-            format!("FROM {from} ({rel}{tag}) · {} · {at}{id}", crate::domain::mail::shown_kind(&m.kind))
+            format!("FROM {from} ({rel}{tag}){thread} · {} · {at}{id}", crate::domain::mail::shown_kind(&m.kind))
         };
         if m.urgent {
             b.push_str(" · URGENT");
+        }
+        // a passive copy of thread mail says why its reader holds it
+        if let Some(note) = &m.thread_note {
+            b.push_str(&format!("\n↳ {note}"));
         }
         if m.one_time {
             b.push_str("\nONE-TIME MESSAGE — do not reply; no reply audience was granted by this message");

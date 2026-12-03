@@ -621,6 +621,8 @@ pub(super) async fn submit(
     let org_id = me.org_id;
     let sender = me.id;
     let mut letter = Letter {
+        // THREADS-TODO(orgtree-control): a batch given `thread` should be refused, not sent outside the thread; today the field is ignored here
+        thread: None,
         tags: Vec::new(),
         me,
         body: String::new(),

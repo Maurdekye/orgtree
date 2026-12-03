@@ -133,6 +133,10 @@ struct Ctx {
     extern_holder: bool,
     /// holds a weak link to the org mailbox
     extern_weak: bool,
+    /// is the binder of one or more hub threads (`ot.hub_thread_links`; a pending link does not count yet)
+    thread_binder: bool,
+    /// holds a weak link to one or more hub threads
+    thread_weak: bool,
     org_md: Option<String>,
     /// the instructions for all orgs, as published now (nonblank only)
     app_md: Option<String>,
@@ -3051,7 +3055,9 @@ impl Actor {
                         a.occupancy, a.context_window, a.occupancy_est, a.compacted_unrun, a.limit_locked,
                         coalesce((a.extra->>'harness_pin')::boolean, false), a.extra->>'harness_pin_to',
                         EXISTS (SELECT 1 FROM ot.audiences au WHERE au.org_id = a.org_id AND au.grantee = a.name
-                                   AND au.grantor = '@extern-weak' AND au.revoked_at IS NULL)
+                                   AND au.grantor = '@extern-weak' AND au.revoked_at IS NULL),
+                        EXISTS (SELECT 1 FROM ot.hub_thread_links l WHERE l.node_id = a.id AND l.role = 'primary' AND l.ended_at IS NULL AND NOT l.pending),
+                        EXISTS (SELECT 1 FROM ot.hub_thread_links l WHERE l.node_id = a.id AND l.role = 'weak' AND l.ended_at IS NULL AND NOT l.pending)
                    FROM ot.agents a JOIN ot.orgs o ON o.id = a.org_id
                    -- the superior is the nearest AGENT above: a project is
                    -- transparent for reporting (docs/rust-engine/PROJECT-NODES.md)
@@ -3216,7 +3222,7 @@ impl Actor {
             own_team_charter: r.get(22),
             superior: r.get(23),
             extern_holder: r.get(24),
-            extern_weak: r.get(32),
+            extern_weak: r.get(32), thread_binder: r.get(33), thread_weak: r.get(34),
             cascade,
         })
     }
@@ -3308,7 +3314,7 @@ impl Actor {
             codex_sandbox: if lane == prompt::Lane::Codex { Some(sandbox) } else { None },
             mcp_servers: external,
             extern_holder: ctx.extern_holder,
-            extern_weak: ctx.extern_weak,
+            extern_weak: ctx.extern_weak, thread_binder: ctx.thread_binder, thread_weak: ctx.thread_weak,
             folder_notes,
             own_notes,
             skills_dir: &skills,
@@ -10400,6 +10406,15 @@ pub(crate) fn mail_of(m: &Value) -> Mail {
         dm_panel: m["extra"]["surface"].as_str() == Some("dm"),
         desk: m["extra"]["surface"].as_str() == Some("desk"),
         private_app: crate::trace::private_app_content(m),
+        // Outside mail in a hub thread (USER 2026-12-03 m3bdf028e3871): the FROM line names the thread (a copy
+        // carries it in `extra.hub_thread`, a job in `extra.org_inbox`), and a passive copy says why its reader
+        // holds it.
+        hub_thread: m["extra"]["hub_thread"]
+            .as_str()
+            .or_else(|| m["extra"]["org_inbox"]["hub_thread"].as_str())
+            .filter(|t| crate::domain::hub_threads::valid_name(t))
+            .map(str::to_string),
+        thread_note: crate::domain::hub_threads::copy_note(&m["extra"]),
     }
 }
 

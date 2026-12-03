@@ -2419,6 +2419,11 @@ async fn retire(org: &Arc<OrgHandle>, tx: &Transaction<'_>, actor: &Actor, req: 
     let kids: Vec<i64> = rows.iter().map(|r| r.get::<_, i64>(0)).filter(|id| *id != n.id).collect();
     moot_asks(tx, &ids, fx).await?;
     user_regs::clear_on_departing(org, tx, actor, &ids, fx).await?;
+    // hub threads (USER 2026-12-03 m3bdf028e3871, plan section 4.2): a retired node's thread links end, later mail of those
+    // threads goes to the mailbox holders, and they are told. A halt or a freeze keeps the links: the mail waits.
+    let threads = super::hub_thread_ops::nodes_gone(tx, org.id, &ids, "its node was retired").await?;
+    fx.mailboxes.extend(threads.notify);
+    fx.pulses.extend(threads.changes);
     fx.slot_rechecks.extend(super::slots::departing_projects(tx, org.id, &ids).await?);
     fx.dogs_off.extend(crate::runtime::watchdogs::pause_owned(tx, &ids).await?);
     let mut clawed = 0.0;
@@ -2482,6 +2487,10 @@ async fn dissolve(org: &Arc<OrgHandle>, tx: &Transaction<'_>, actor: &Actor, req
     let done: Vec<i64> = rows.iter().map(|r| r.get(0)).collect();
     moot_asks(tx, &done, fx).await?;
     user_regs::clear_on_departing(org, tx, actor, &done, fx).await?;
+    // hub threads: a dissolved project's binding, and its members' links, end like a retired node's
+    let threads = super::hub_thread_ops::nodes_gone(tx, org.id, &done, "its node was dissolved").await?;
+    fx.mailboxes.extend(threads.notify);
+    fx.pulses.extend(threads.changes);
     fx.slot_rechecks.extend(super::slots::departing_projects(tx, org.id, &done).await?);
     fx.dogs_off.extend(crate::runtime::watchdogs::pause_owned(tx, &done).await?);
     event(tx, org.id, "dissolve", actor, Some(n.id), json!({ "node": n.name, "nodes": done.len() }), fx).await?;
@@ -2508,6 +2517,10 @@ async fn delete(org: &Arc<OrgHandle>, tx: &Transaction<'_>, actor: &Actor, req: 
         &[&ids],
     )
     .await?;
+    // hub threads: a deleted node's links end (a node archived before lost them then)
+    let threads = super::hub_thread_ops::nodes_gone(tx, org.id, &ids, "its node was deleted").await?;
+    fx.mailboxes.extend(threads.notify);
+    fx.pulses.extend(threads.changes);
     tx.execute(
         "UPDATE ot.mail SET state = 'retracted' WHERE recipient_agent_id = ANY($1) AND state IN ('pending', 'delivering')",
         &[&ids],

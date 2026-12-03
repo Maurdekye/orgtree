@@ -40,6 +40,7 @@ const ORG_TOOLS: &[&str] = &[
     "orgtree_inbox", "orgtree_work", "orgtree_hire", "orgtree_retire", "orgtree_interrupt",
     "orgtree_answer", "orgtree_create_org", "orgtree_move", "orgtree_reorder", "orgtree_retool",
     "orgtree_rehire", "orgtree_reallocate", "orgtree_questions", "orgtree_settings", "orgtree_accounts",
+    "orgtree_thread",
 ];
 
 /// One JSON-RPC message from a remote MCP client → its response, the same
@@ -97,6 +98,13 @@ fn cards(org_scoped: bool) -> Vec<Value> {
                     json!({"metadata":{"type":"object","properties":metadata,"required":["to"],"additionalProperties":false},
                         "body":{"type":"string"}}), &["metadata","body"]);
             }
+            // hub threads (USER 2026-12-03 m3bdf028e3871, plan section 4.4): the agents' operations with the user as the actor.
+            // The user grants, so it never asks: no `request`.
+            "orgtree_thread" => *card = user_card("orgtree_thread",
+                "Hub threads as the user: named side conversations with one @net: contact. list; create (optionally with agent or project to bind in the same step, role=weak for an agent's weak link, or preset=<template preset>); grant binds an existing thread or adds a weak link; revoke; close, reopen; deny refuses an agent's request. A binding gives that thread's mail and nothing else; a thread's name grants nothing.",
+                json!({"action":{"type":"string","enum":["list","create","grant","revoke","close","reopen","deny"]},
+                    "peer":{"type":"string"},"thread":{"type":"string"},"agent":{"type":"string"},"project":{"type":"string"},
+                    "role":{"type":"string","enum":["primary","weak"]},"preset":{"type":"string"},"reason":{"type":"string"}}), &["action"]),
             "orgtree_inbox" => *card = user_card("orgtree_inbox",
                 "Read the user's own inbox. list (default): limit 1–200 per pending/delivered/sent list, default 50. fetch: 1–20 message_ids. settings reads the org outside-mailbox mode; configure with mode normal|dnd|closed changes it as the user. Each action accepts only its own fields; no project/org-mailbox pulls, chunk or conversation reads.",
                 json!({"action":{"type":"string","enum":["list","fetch","settings","configure"]},
@@ -304,6 +312,12 @@ async fn dispatch(engine: &Arc<Engine>, org: Option<&Arc<OrgHandle>>, name: &str
         "orgtree_message" => message(engine, org, args, false).await,
         "orgtree_send_notice" => message(engine, org, args, true).await,
         "orgtree_inbox" => inbox(engine, org, args).await,
+        "orgtree_thread" => {
+            let input: crate::domain::hub_thread_ops::Args = serde_json::from_value(args.clone())
+                .map_err(|_| UserError::BadRequest("expected action (list, create, grant, revoke, close, reopen or deny) with peer, thread, agent or project, role, preset and reason as text".into()))?;
+            let user = Actor::User;
+            Done::json(&crate::util::boxed(|| crate::domain::hub_thread_ops::run(engine, org.id, &user, &input)).await?)
+        }
         "orgtree_work" => super::work_with(engine, org, &Who::User, args).await,
         "orgtree_hire" => crate::util::boxed(||tree_op(engine, org, "hire", args)).await,
         "orgtree_retire" => crate::util::boxed(||tree_op(engine, org, "retire", args)).await,

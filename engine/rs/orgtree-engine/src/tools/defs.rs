@@ -151,6 +151,7 @@ pub fn implemented() -> &'static [&'static str] {
         "orgtree_block",
         "orgtree_lockdown",
         "orgtree_context_inspect",
+        "orgtree_thread",
     ]
 }
 
@@ -218,7 +219,7 @@ fn deferred(name: &str) -> bool {
         "orgtree_move" | "orgtree_rename" | "orgtree_reorder" | "orgtree_reallocate" |
         "orgtree_cheap_compact" | "orgtree_compact" | "orgtree_request_credits" | "orgtree_request_scope" |
         "orgtree_swap" | "orgtree_self_subjugate" |
-        "orgtree_export" | "orgtree_import" | "orgtree_duplicate" | "orgtree_block" | "orgtree_lockdown")
+        "orgtree_export" | "orgtree_import" | "orgtree_duplicate" | "orgtree_block" | "orgtree_lockdown" | "orgtree_thread")
 }
 
 #[logged]
@@ -403,6 +404,7 @@ fn message_meta() -> Value {
                      "description": "kind question to @net: addresses only: 2-10 preset answers (one line each, up to 100 characters). Hubchat shows them as buttons under the question; the answer comes back as mail with \"Answer: <option>\". The person can also reply in their own words, or skip (a reply with no text). Their first answer or skip is final: to ask again, send a new question" },
         "multiple": { "type": "boolean", "description": "with options: they may pick more than one" },
         "tags": { "type":"array", "maxItems":8, "items":{"type":"string","minLength":1,"maxLength":32}, "description":"Optional custom tags, only on mail to the user; up to 8, case-insensitive. Example: alpha build." },
+        "thread": { "type": "string", "description": "Mail to one @net: contact only: the hub thread it goes into (its name). A reply stays in its mail's thread without it." },
         "jobs": { "type": "array", "maxItems": 1000, "items": { "type": "string" },
                   "description": "Batch only: up to 1000 job bodies queued on one project's mail queue, each as its own mail; body must be empty. Give exactly one of jobs, rows, jobs_file." },
         "rows": { "type": "array", "maxItems": 1000, "items": { "type": "object" },
@@ -617,6 +619,7 @@ fn all() -> Vec<Value> {
         build_tool_block(),
         build_tool_lockdown(),
         build_tool_context_inspect(),
+        build_tool_thread(),
     ]
 }
 
@@ -700,6 +703,7 @@ fn build_tool_inbox() -> Value {
         json!({
             "action": { "type": "string", "enum": ["list", "fetch", "chunk", "conversation", "settings", "pull"] },
             "org_inbox": {"type":"boolean","description":"list only: true previews held outside mail; current extern audience required; previews do not consume"},
+            "thread": {"type":"string","description":"list only: mail of this hub thread (its name)"},
             "project": { "type": "string", "description": "list/fetch/chunk: project name; current project reach required on every read" },
             "folder": {"type":"string","enum":["inbox","sent"],"description":"project reads: explicit folder selects full history; omitted list defaults waiting inbox"},
             "status": {"type":"string","enum":["waiting","delivered","claimed","acked","dead-letter"],"description":"project reads: optional queue stage filter; keep folder/status unchanged across cursor pages"},
@@ -1427,6 +1431,27 @@ fn build_tool_import() -> Value {
     )
 }
 
+/// `orgtree_thread` (USER 2026-12-03 m3bdf028e3871, plan section 4.4): deferred like the block and lockdown cards.
+#[inline(never)]
+#[nolog]
+fn build_tool_thread() -> Value {
+    tool(
+        "orgtree_thread",
+        "Hub threads: named side conversations with one @net: contact. list; create (optionally with agent or project to bind in the same step, role=weak for an agent's weak link, or preset=<template preset>); grant binds an existing thread or adds a weak link (moving it needs the right over both binders); revoke; close, reopen; request asks whoever may grant; deny refuses a request. The only way to bind a thread. A binding gives that thread's mail and nothing else; a thread's name grants nothing.",
+        json!({
+            "action": { "type": "string", "enum": ["list", "create", "grant", "revoke", "close", "reopen", "request", "deny"] },
+            "peer": { "type": "string", "description": "the contact, @net:<address>" },
+            "thread": { "type": "string", "description": "the thread's name: lowercase letters and digits joined by single hyphens" },
+            "agent": { "type": "string", "description": "the agent a link is for" },
+            "project": { "type": "string", "description": "the project to bind (never role=weak)" },
+            "role": { "type": "string", "enum": ["primary", "weak"], "description": "primary (default): the binder; weak: a weak link" },
+            "preset": { "type": "string", "description": "create: a template preset to apply to peer" },
+            "reason": { "type": "string", "description": "request, deny: why" },
+        }),
+        &["action"],
+    )
+}
+
 #[inline(never)]
 #[nolog]
 fn build_tool_block() -> Value {
@@ -1742,7 +1767,9 @@ mod startup_card_tests {
             // exactly the bytes of the new orgtree_lockdown card; no other card was trimmed or grew for it
             // cap 14882 -> 15251 (USER 2026-11-29 18:55:26Z m1774e8cba50e, docket agent-tool-inspect-an-agent-s-full-starting-cont): +369,
             // exactly the bytes of the new orgtree_context_inspect card; no other card was trimmed or grew for it
-            assert!(total <= 15251,"description total {total}");
+            // cap 15251 -> 15772 (USER 2026-12-03 m3bdf028e3871, docket implement-threads-mail-hub-2-7-0-hubchat-1-6-0-o, plan
+            // section 4.4): +521, exactly the bytes of the new orgtree_thread card; no other card was trimmed or grew for it
+            assert!(total <= 15772,"description total {total}");
         }
     }
 
@@ -1858,7 +1885,9 @@ mod mail_shape_tests {
         let meta = message_meta();
         message["inputSchema"]["properties"]["reply_to"] = meta["reply_to"].clone();
         message["inputSchema"]["properties"]["replies"] = meta["replies"].clone();
-        for f in ["jobs", "rows", "jobs_file", "batch_key"] {
+        // "thread" (USER 2026-12-03 m3bdf028e3871, plan section 4.4: mail to one @net: contact goes into a hub thread) sits
+        // after "tags" and before the batch fields
+        for f in ["thread", "jobs", "rows", "jobs_file", "batch_key"] {
             message["inputSchema"]["properties"][f] = meta[f].clone();
         }
         let notice = json!({
@@ -2183,7 +2212,8 @@ mod builder_stack_tests {
             "Store passive mail for the recipient's next turn; wakes nobody. Accepts to, one_time and body; use orgtree_message notice=true for attachments, kind or replies. Always write metadata (`to`) before body: metadata first, body last.\nGuide: orgtree-tool-send-notice.");
         // Approved project tool parity: only these added/changed schema keys
         // differ from the earlier captured tool contract.
-        for (name,keys) in [("orgtree_inbox",vec!["project","folder","status","org_inbox"]),
+        // "thread" on orgtree_inbox: USER 2026-12-03 m3bdf028e3871 (plan section 4.4: the inbox tool filters by a hub thread)
+        for (name,keys) in [("orgtree_inbox",vec!["project","folder","status","org_inbox","thread"]),
             ("orgtree_project",vec!["index","above","chunk_index","body_revision","urgent","urgent_reason","reply_to","replies"]),
             ("orgtree_message",vec!["reply_to","replies"])] {
             let want=expected.as_array_mut().unwrap().iter_mut().find(|c|c["name"]==name).unwrap();
@@ -2218,7 +2248,9 @@ mod builder_stack_tests {
         let got_props=got["inputSchema"]["properties"]["metadata"]["properties"].as_object().unwrap();
         let mut ordered=serde_json::Map::new();
         for k in got_props.keys() {
-            let v=if ["jobs","rows","jobs_file","batch_key"].contains(&k.as_str()) { got_props[k].clone() } else { want_props.get(k).cloned().expect("captured message field") };
+            // "thread": USER 2026-12-03 m3bdf028e3871 (docket implement-threads-mail-hub-2-7-0-hubchat-1-6-0-o, plan section 4.4), added
+            // after the capture like the four batch fields; no captured field changed for it
+            let v=if ["jobs","rows","jobs_file","batch_key","thread"].contains(&k.as_str()) { got_props[k].clone() } else { want_props.get(k).cloned().expect("captured message field") };
             ordered.insert(k.clone(),v);
         }
         message["inputSchema"]["properties"]["metadata"]["properties"]=serde_json::Value::Object(ordered);
@@ -2496,9 +2528,10 @@ mod builder_stack_tests {
         // after it. No earlier card changed for it.
         // USER 2026-11-29 18:55:26Z m1774e8cba50e (docket agent-tool-inspect-an-agent-s-full-starting-cont): orgtree_context_inspect,
         // after it. No earlier card changed for it.
-        let added: Vec<Value> = actual.iter().filter(|c| matches!(c["name"].as_str(), Some("orgtree_export" | "orgtree_import" | "orgtree_duplicate" | "orgtree_block" | "orgtree_lockdown" | "orgtree_context_inspect"))).cloned().collect();
-        assert_eq!(added.iter().map(|c| c["name"].as_str().unwrap()).collect::<Vec<_>>(), ["orgtree_export", "orgtree_import", "orgtree_duplicate", "orgtree_block", "orgtree_lockdown", "orgtree_context_inspect"]);
-        assert_eq!(actual.len(), expected.as_array().unwrap().len() + 6, "only the six cards were added");
+        let added: Vec<Value> = actual.iter().filter(|c| matches!(c["name"].as_str(), Some("orgtree_export" | "orgtree_import" | "orgtree_duplicate" | "orgtree_block" | "orgtree_lockdown" | "orgtree_context_inspect" | "orgtree_thread"))).cloned().collect();
+        assert_eq!(added.iter().map(|c| c["name"].as_str().unwrap()).collect::<Vec<_>>(), ["orgtree_export", "orgtree_import", "orgtree_duplicate", "orgtree_block", "orgtree_lockdown", "orgtree_context_inspect", "orgtree_thread"]);
+        // USER 2026-12-03 m3bdf028e3871 (docket implement-threads-mail-hub-2-7-0-hubchat-1-6-0-o): orgtree_thread, after it.
+        assert_eq!(actual.len(), expected.as_array().unwrap().len() + 7, "only the seven cards were added");
         expected.as_array_mut().unwrap().extend(added);
         assert!(serde_json::to_vec(&super::all()).unwrap() == serde_json::to_vec(&expected).unwrap(),
             "all() JSON differs from the pre-split capture beyond the approved project-presentation description");

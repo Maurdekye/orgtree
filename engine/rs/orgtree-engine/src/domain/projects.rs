@@ -433,6 +433,9 @@ struct Step {
     spent: bool,
     /// the project this step relayed a job into (its queue runs next; nobody is woken)
     relayed: Option<i64>,
+    /// the hub thread the handed job lies in: `(peer, name, bound)`, bound when it came by the thread's project
+    /// binding (`thread.mail.waiting` for its worker; USER 2026-12-03 m3bdf028e3871)
+    thread: Option<(String, String, bool)>,
 }
 
 /// Hand the project's waiting mail out: oldest first, bounded assignment
@@ -513,6 +516,11 @@ fn notify_handed(engine: &Arc<Engine>, org_id: i64, project: i64, steps: Vec<Ste
                         json!({ "agent_id": watcher_id, "mail_id": step.handed.copy }),
                     )));
                     *wakes.entry(watcher_id).or_default() |= !step.notice;
+                    // a job of mail in a hub thread reached its worker (USER 2026-12-03 m3bdf028e3871)
+                    if let Some((peer, thread, bound)) = step.thread.clone() {
+                        let route = if bound { "project" } else { "mailbox" };
+                        crate::domain::hub_threads::mail_waiting(engine, org_id, vec![crate::domain::hub_threads::ThreadMail { peer, thread, route, only: vec![watcher_id] }]);
+                    }
                 }
                 // the user's job arrives in their inbox: nobody to wake
                 None => ch.push(Change::UserMail),
@@ -733,17 +741,24 @@ async fn hand_batch_in(tx: &impl GenericClient, org_id: i64, project: i64, limit
             }
             steps.push(Step {
                 handed: Handed { mail: mail_uid, copy: child, watcher: w.owner_name.clone(), dog: w.uid.clone() },
-                project: pname.clone(), watcher_id: None, notice: true, dog_row: w.row, spent: false, relayed: w.owner,
+                project: pname.clone(), watcher_id: None, notice: true, dog_row: w.row, spent: false, relayed: w.owner, thread: None,
             });
             continue;
         }
         let mut via = json!({ "via_project": { "id": project, "name": pname, "mail": mail_uid, "dog": w.uid, "ack": ack,
                                             "waited_from": iso(waited_from), "mail_waited_from": iso(mail_waited_from) } });
         if m.get::<_,Option<Value>>(18).is_some_and(|v|v==true) { via["one_time"]=json!(true); }
+        // The hub thread the job lies in, if any (`orginbox_jobs::insert_job` keeps it in `extra.org_inbox`; USER
+        // 2026-12-03 m3bdf028e3871): `(peer, name, bound)`, bound when the job came by the thread's project binding.
+        let job_thread: Option<(String, String, bool)> = m.get::<_, Option<Value>>(21).and_then(|o| {
+            Some((o["peer"].as_str()?.to_string(), o["hub_thread"].as_str()?.to_string(), o["thread_link"].is_i64()))
+        });
         if outside {
             // D8: the copy names its job, so the worker may reply to the sender until the ACK (D10)
             via["via_project"]["outside"] = json!(true);
             via["outside_job"] = json!(mail_uid);
+            // the worker's copy names the thread: its FROM line shows it, and its answer goes out in it
+            if let Some((_, name, _)) = &job_thread { via["hub_thread"] = json!(name); }
         }
         // an agent's copy lands in its mailbox; the user's in their inbox
         // (recipient_kind 'user', named '@user', as mail to the user is stored)
@@ -789,7 +804,12 @@ async fn hand_batch_in(tx: &impl GenericClient, org_id: i64, project: i64, limit
                 // a follow-up never asks for its own ack: the worker acks the JOB, which closes its follow-ups
                 let mut b_via = json!({ "via_project": { "id": project, "name": pname, "mail": b.get::<_, String>(1), "dog": w.uid, "ack": false,
                                     "waited_from": iso(waited_from), "mail_waited_from": iso(mail_waited_from), "bundled": true, "job": mail_uid } });
-                if outside { b_via["via_project"]["outside"] = json!(true); b_via["outside_job"] = json!(mail_uid); }
+                if outside {
+                    b_via["via_project"]["outside"] = json!(true);
+                    b_via["outside_job"] = json!(mail_uid);
+                    // a follow-up handed with its job lies in the job's hub thread
+                    if let Some((_, name, _)) = &job_thread { b_via["hub_thread"] = json!(name); }
+                }
                 tx.execute(
                     "INSERT INTO ot.mail (uid, org_id, sender, recipient_kind, recipient_agent_id, recipient_name, kind, notice, body,
                                           attachments, reply_to, ev, state, net_id, net_hub, replies, extra)
@@ -836,6 +856,7 @@ async fn hand_batch_in(tx: &impl GenericClient, org_id: i64, project: i64, limit
             dog_row: w.row,
             spent: w.once,
             relayed: None,
+            thread: job_thread,
         });
     }
     // A one-shot accepts its whole available batch; becoming spent is atomic

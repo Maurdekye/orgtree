@@ -39,6 +39,10 @@ pub enum Scope {
     NamedAgent(i64, String),
     Docket(i64, String),
     Account(Option<String>),
+    /// A hub thread's event (`domain::hub_thread_events`; USER 2026-12-03 m3bdf028e3871, plan section 4.9): the org, the
+    /// contact and the thread's name. `only`: the agents that receive that mail (`thread.mail.waiting`), nobody else sees
+    /// it. `about`: the nodes the change is about (a link's node, a request's grantee and requester).
+    Thread { org: i64, peer: String, thread: String, only: Option<Vec<i64>>, about: Vec<i64> },
 }
 
 #[derive(Clone)]
@@ -182,6 +186,8 @@ pub(crate) struct Access {
     credits: Value,
     /// projects (of the batch's `project.dead_letter`/`project.event` events) the owner is above or below
     reach: HashSet<i64>,
+    /// what the owner may see of the batch's `thread.*` events (its links, its standing, the nodes below it)
+    threads: crate::domain::hub_thread_events::Sight,
 }
 #[logged]
 impl Access {
@@ -214,8 +220,9 @@ impl Access {
                 if org==me.org_id && !reach.contains(&project) && crate::domain::projects::reaches(&**c,me.id,project).await? {reach.insert(project);}
             }
         }
+        let threads=crate::domain::hub_thread_events::sight(&**c,me.org_id,me.id,&me.name,events).await?;
         let org_slug=engine.orgs.by_id(me.org_id).map(|o|o.slug.clone()).unwrap_or_default();
-        Ok(Self{me,org_slug,visible,names,ids,live,down,docket,credits,reach})
+        Ok(Self{me,org_slug,visible,names,ids,live,down,docket,credits,reach,threads})
     }
     pub(crate) fn visibility(&self)->&str{&self.me.visibility}
     pub(crate) fn sees(&self,e:&Event)->bool {
@@ -231,6 +238,9 @@ impl Access {
             Scope::Agent(org,id)=>{if *org!=self.me.org_id{return false;}*id},
             Scope::NamedAgent(org,n)=>{if *org!=self.me.org_id{return false;}let Some(id)=self.names.get(n)else{return false;};*id},
             Scope::Docket(org,slug)=>return *org==self.me.org_id && self.docket.contains(slug),
+            // a thread's events have their own audience (hub-threads.md section 7), not the owner's org visibility:
+            // the same answer when the event is matched and when its line is delivered
+            Scope::Thread{org,..}=>return *org==self.me.org_id && self.threads.sees(self.me.id,e),
         };
         // CLI teardown happens long after the alert-turn guard is gone. Own
         // CLI events are never useful wake triggers: watch another agent instead.
@@ -598,7 +608,7 @@ pub(crate) fn health(engine:&Engine,row:i64)->Option<String>{engine.dogs.event_h
             let diagnostic=e.diagnostic_line();
             tracing::info!(last_output=%diagnostic,"persisted diagnostic state");
             app_event_scope(e.private,async move{
-                let access=Access{me:crate::tools::Me{id:1,org_id:3,name:"owner".into(),superior_id:None,generation:0,visibility:"full".into()},org_slug:"fixture".into(),visible:None,names:HashMap::new(),ids:HashSet::from([2]),live:HashSet::from([2]),down:HashSet::from([2]),docket:HashSet::new(),credits:json!({}),reach:HashSet::new()};
+                let access=Access{me:crate::tools::Me{id:1,org_id:3,name:"owner".into(),superior_id:None,generation:0,visibility:"full".into()},org_slug:"fixture".into(),visible:None,names:HashMap::new(),ids:HashSet::from([2]),live:HashSet::from([2]),down:HashSet::from([2]),docket:HashSet::new(),credits:json!({}),reach:HashSet::new(),threads:Default::default()};
                 let mut pending=Pending::default();pending.add(e);let lines=pending.lines(&access);
                 tracing::info!(?lines,"authorized delivery lines");lines
             }).await

@@ -259,6 +259,10 @@ pub fn entry(r: &Value) -> Value {
     }
     let all = super::replies::value(r.get("reply_to"),r.get("replies"));
     if all.as_array().is_some_and(|a| !a.is_empty()) { o.insert("replies".into(),all); }
+    // the hub thread the row lies in (absent: the main conversation; USER 2026-12-03 m3bdf028e3871)
+    if let Some(t) = r.get("hub_thread").filter(|v| v.is_string()) {
+        o.insert("thread".into(), t.clone());
+    }
     // who got a copy: only a received row has one, and only when the engine recorded it
     if r["dir"] == "in" {
         if let Some(names) = r.get("delivered_to").filter(|v| v.as_array().is_some_and(|a| !a.is_empty())) {
@@ -288,6 +292,8 @@ pub fn sent_entry(r: &Value) -> Value {
     if let Some(q) = r.get("reply_to").filter(|v| v.is_object()) { o.insert("reply_to".into(), q.clone()); }
     let all = super::replies::value(r.get("reply_to"), r.get("replies"));
     if all.as_array().is_some_and(|a| !a.is_empty()) { o.insert("replies".into(), all); }
+    // the hub thread it went out in (absent: the main conversation)
+    if let Some(t) = r.get("hub_thread").filter(|v| v.is_string()) { o.insert("thread".into(), t.clone()); }
     Value::Object(o)
 }
 
@@ -443,14 +449,36 @@ pub async fn send_extern(engine: &Arc<Engine>, org_id: i64, out: &Outgoing) -> R
     let by = match &out.from { From::User => "user".to_string(), f => f.name() };
     let mut via_job: Option<String> = None;
     let mut via_weak = false;
+    // Hub threads (USER 2026-12-03 m3bdf028e3871, plan section 4): a message in a thread goes out by the thread's
+    // rights (`hub_threads::plan_send`: its job, the mailbox's holders and top-level agents, its binder, a weak
+    // thread link, or a weak mailbox link while the thread has no handler). Mail in no thread is as it always was.
+    let thread = super::hub_threads::thread_of_send(engine, org_id, out, to).await?;
+    let mut plan: Option<super::hub_threads::SendPlan> = None;
     if let From::Agent { id, name, .. } = &out.from {
-        match jobs::reply_right(engine, org_id, *id, out).await? {
-            jobs::Reply::Allowed(job) => via_job = Some(job),
-            jobs::Reply::NotApplicable => { ensure_holders(engine, org_id, Some((*id, name.as_str()))).await?; }
-            // a holder or top-level agent keeps its own right; anyone else gets the job-specific refusal
-            jobs::Reply::Refused => {
-                if ensure_holders(engine, org_id, Some((*id, name.as_str()))).await.is_err() {
-                    return Err(jobs::reply_refusal(to));
+        let job = jobs::reply_right(engine, org_id, *id, out).await?;
+        if let Some(t) = &thread {
+            let allowed = match &job { jobs::Reply::Allowed(j) => Some(j.as_str()), _ => None };
+            let p = super::hub_threads::plan_send(engine, org_id, (*id, name.as_str()), t, allowed, matches!(job, jobs::Reply::Refused)).await?;
+            if p.by_job() {
+                if let jobs::Reply::Allowed(j) = job { via_job = Some(j); }
+            }
+            // by the mailbox's own right: its audience stands as for any send
+            if p.mailbox { ensure_holders(engine, org_id, Some((*id, name.as_str()))).await?; }
+            plan = Some(p);
+        } else {
+            match job {
+                jobs::Reply::Allowed(job) => via_job = Some(job),
+                jobs::Reply::NotApplicable => {
+                    // an agent that may write only in hub threads is told which ones
+                    if let Err(refusal) = ensure_holders(engine, org_id, Some((*id, name.as_str()))).await {
+                        return Err(super::hub_threads::only_threads(engine, org_id, *id, refusal).await);
+                    }
+                }
+                // a holder or top-level agent keeps its own right; anyone else gets the job-specific refusal
+                jobs::Reply::Refused => {
+                    if ensure_holders(engine, org_id, Some((*id, name.as_str()))).await.is_err() {
+                        return Err(jobs::reply_refusal(to));
+                    }
                 }
             }
         }
@@ -459,6 +487,9 @@ pub async fn send_extern(engine: &Arc<Engine>, org_id: i64, out: &Outgoing) -> R
             let c = engine.db.get().await?;
             via_weak = mailbox_link(&**c, org_id, name).await? == Some("weak");
         }
+    } else if let Some(t) = &thread {
+        // the user's own send, or the engine's: any thread the org has with that contact
+        plan = Some(super::hub_threads::plan_free(engine, org_id, t).await?);
     }
     if let Some(peer) = to.strip_prefix("net:") {
         // lockdown: the org may still write to an unlisted address, warned; a question to one is refused (Q4, I8)
@@ -467,7 +498,9 @@ pub async fn send_extern(engine: &Arc<Engine>, org_id: i64, out: &Outgoing) -> R
         // D10: the reply remembers its job (written in the queueing transaction itself, after the right is re-checked
         // there), so the peer's answer can route back into the worker's thread (D13)
         let job_reply = match (&via_job, &out.from) { (Some(job), From::Agent { id, .. }) => Some(JobReply { agent: *id, job: job.as_str(), out }), _ => None };
-        let (uid, to, transfer_ids) = crate::net::queue(engine, org_id, peer, &out.body, &by, sender, &out.kind, &out.attachments, out.reply_to.as_ref(), &out.replies, job_reply.as_ref(), via_weak).await?;
+        let (uid, to, transfer_ids) = crate::net::queue(engine, org_id, peer, &out.body, &by, sender, &out.kind, &out.attachments, out.reply_to.as_ref(), &out.replies, job_reply.as_ref(), via_weak, plan.as_ref()).await?;
+        // which thread it went out in, and whether anyone is listening there (empty for the main conversation)
+        let thread_note = match &plan { Some(p) => super::hub_threads::sent_note(engine, org_id, p).await, None => String::new() };
         let mut ch = vec![Change::OrgInbox, Change::Spark { from: out.from.spark(), to: "org_inbox".into() }];
         // it is in the sender's Sent too (sent_entry)
         if let From::Agent { id, .. } = &out.from { ch.push(Change::Mailbox(*id)); }
@@ -479,7 +512,7 @@ pub async fn send_extern(engine: &Arc<Engine>, org_id: i64, out: &Outgoing) -> R
             recipient_state: "remote".into(),
             delivery: {
                 let queued = "Queued for the mail hub. The message waits until all files are uploaded; inspect transfer_ids with orgtree_transfers (the org mailbox also shows progress).";
-                match lockdown_warning { Some(w) => format!("{queued} {w}"), None => queued.to_string() }
+                match lockdown_warning { Some(w) => format!("{queued}{thread_note} {w}"), None => format!("{queued}{thread_note}") }
             },
             deferred: false,
         });
@@ -545,7 +578,7 @@ pub async fn send_extern(engine: &Arc<Engine>, org_id: i64, out: &Outgoing) -> R
     // delivered here and now: a weak link's send moves the org's last seen (USER meb7815aff52d)
     if via_weak { weak_sent(&*tx, org_id).await?; }
     let (published, held) = publish_new(engine,&tx,dst.id,&in_uid).await?;
-    let jobs::Published { route, copies: delivered, jobs: queued, changed: audience_changed } = published;
+    let jobs::Published { route, copies: delivered, jobs: queued, changed: audience_changed, .. } = published;
     let holders = &route.to;
     let mut mention_rows=[(org_id,out_uid.as_str()),(dst.id,in_uid.as_str())];
     mention_rows.sort_by_key(|row|row.0);
@@ -1131,6 +1164,16 @@ pub async fn deliver_inbound(
 #[logged]
 pub async fn deliver_inbound_replies(engine: &Arc<Engine>, org_id:i64, peer:&str, body:&str,
     attachments:Vec<Value>, net_id:&str, hub:&str, references:&[String]) -> Result<bool> {
+    deliver_inbound_in(engine,org_id,peer,body,attachments,net_id,hub,references,None).await
+}
+
+/// `deliver_inbound_replies` for mail that may lie in a hub thread (`thread`: its name, already checked with
+/// `hub_threads::valid_name`; None is the main conversation). The row keeps the thread (`hub_thread`), and
+/// `jobs::publish` routes it by the thread's links first (USER 2026-12-03 m3bdf028e3871, plan section 4).
+#[allow(clippy::too_many_arguments)]
+#[logged]
+pub async fn deliver_inbound_in(engine: &Arc<Engine>, org_id:i64, peer:&str, body:&str,
+    attachments:Vec<Value>, net_id:&str, hub:&str, references:&[String], thread:Option<&str>) -> Result<bool> {
     let Some(org) = engine.orgs.by_id(org_id) else { return Ok(false) };
     // The org row serializes mode changes, extraction and publication.
     let mut client = engine.db.get().await?;
@@ -1153,21 +1196,23 @@ pub async fn deliver_inbound_replies(engine: &Arc<Engine>, org_id:i64, peer:&str
     admit(&tx, &[org_id]).await?;
     let mention_mail_uid=uid("x");
     let n = tx.execute(
-        "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, attachments, net_id, hub, reply_to, replies)
-         SELECT $1, $2, 'in', $3, $4, $5, $6, $7, $8, $9
+        "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, attachments, net_id, hub, reply_to, replies, hub_thread)
+         SELECT $1, $2, 'in', $3, $4, $5, $6, $7, $8, $9, $10::text
           WHERE NOT EXISTS (SELECT 1 FROM ot.org_inbox WHERE org_id=$2 AND dir='in' AND net_id=$6)",
         &[&mention_mail_uid, &org_id, &peer, &crate::util::pg_text(body).as_ref(),
           &crate::util::pg_json(&Value::Array(attachments.clone())).as_ref(), &net_id, &hub,
-          &crate::util::pg_json_option(&stored).as_ref(), &json!(quotes)],
+          &crate::util::pg_json_option(&stored).as_ref(), &json!(quotes), &thread],
     ).await?;
     if n == 0 { return Ok(false); }
     let (published, held) = publish_new(engine,&tx,org_id,&mention_mail_uid).await?;
-    let jobs::Published { route, copies: delivered, jobs: queued, changed: audience_changed } = published;
+    let jobs::Published { route, copies: delivered, jobs: queued, changed: audience_changed, thread_mail, .. } = published;
     let holders = &route.to;
     super::mention_navigation::record_org_mail(&*tx,org_id,&mention_mail_uid,body).await?;
     tx.commit().await?;
     drop(client);
     wake_copies(engine, org_id, delivered);
+    // mail in a hub thread says `thread.mail.waiting` to whoever it reached (never while Org Do not disturb holds it)
+    super::hub_threads::mail_waiting(engine, org_id, thread_mail);
     let to_projects = !route.projects.is_empty();
     jobs::wake_jobs(engine, org_id, queued);
     if audience_changed { changes::notify(engine,&org,vec![Change::Audiences,Change::Events]); }
@@ -1188,10 +1233,14 @@ async fn publish_new(engine:&Engine,tx:&tokio_postgres::Transaction<'_>,org:i64,
     let backlog=tx.query_opt("SELECT 1 FROM ot.org_inbox WHERE org_id=$1 AND dnd_held LIMIT 1",&[&org]).await?.is_some();
     if mode(&raw)=="dnd" || backlog {
         tx.execute("UPDATE ot.org_inbox SET dnd_held=true WHERE uid=$1",&[&uid]).await?;
-        return Ok((jobs::Published{route:Route{to:Vec::new(),waiting:false,projects:Vec::new()},copies:Vec::new(),jobs:Vec::new(),changed:false},true));
+        return Ok((jobs::Published{route:Route{to:Vec::new(),waiting:false,projects:Vec::new()},copies:Vec::new(),jobs:Vec::new(),changed:false,held:false,thread_mail:Vec::new()},true));
     }
     let row:Value=tx.query_one("SELECT to_jsonb(i) FROM ot.org_inbox i WHERE uid=$1",&[&uid]).await?.get(0);
-    Ok((jobs::publish(engine,tx,org,&raw,&row).await?,false))
+    let p=jobs::publish(engine,tx,org,&raw,&row).await?;
+    // a row kept back while its hub thread's create-and-bind is pending (`hub_threads::route_in`) is held like the
+    // backlog: nobody is told, and no "nobody could take it" notice follows (USER 2026-12-03 m3bdf028e3871)
+    let held=p.held;
+    Ok((p,held))
 }
 
 #[path = "orginbox_jobs.rs"]
@@ -1203,7 +1252,7 @@ async fn publish_row(tx:&tokio_postgres::Transaction<'_>,org:i64,holders:&[Strin
     let quotes=super::replies::snapshots(row.get("reply_to"),row.get("replies"));
     let copies=publish_copies(tx,org,holders,row["peer"].as_str().unwrap_or(""),row["body"].as_str().unwrap_or(""),
         row["kind"].as_str().unwrap_or("message"),&row["attachments"],&quotes,
-        row["net_id"].as_str(),row["hub"].as_str(),row["uid"].as_str().unwrap_or("")).await?;
+        row["net_id"].as_str(),row["hub"].as_str(),row["uid"].as_str().unwrap_or(""),row["hub_thread"].as_str()).await?;
     let names:Vec<&str>=copies.iter().map(|c|c.1.as_str()).collect();
     record_delivered(tx,row,&names).await?;
     Ok(copies)
@@ -1234,7 +1283,9 @@ pub(crate) async fn record_delivered(tx:&tokio_postgres::Transaction<'_>,row:&Va
 /// org-mailbox holder existed (USER 2026-11-09 m01535356a9d7; docket
 /// `org-mail-that-arrives-before-any-mailbox-holder-e`). The partial indexes `org_inbox_dnd_held` and
 /// `org_inbox_waiting` serve the two halves, so an idle org costs two index probes.
-const RELEASABLE: &str = "(set_aside_at IS NULL AND (dnd_held OR (dir='in' AND NOT read AND pulled_by IS NULL AND delivered_to='[]'::jsonb)))";
+// `NOT thread_held`: a row kept back for its hub thread's pending create-and-bind is not waiting mail; it goes on
+// through `release_thread_held` alone (USER 2026-12-03 m3bdf028e3871).
+const RELEASABLE: &str = "(set_aside_at IS NULL AND (dnd_held OR (dir='in' AND NOT read AND pulled_by IS NULL AND delivered_to='[]'::jsonb AND NOT thread_held)))";
 
 /// One bounded transaction. Retained inactive history is never scanned.
 #[logged]
@@ -1269,11 +1320,13 @@ async fn release_after(engine:&Arc<Engine>,org:i64,after:i64) -> Result<(usize,i
     let mut queued=Vec::new();
     let mut changed=false;
     let mut last=after;
+    let mut thread_mail=Vec::new();
     for row in &rows {
         let p=jobs::publish(engine,&tx,org,&raw,row).await?;
         changed|=p.changed;
         copies.extend(p.copies);
         queued.extend(p.jobs);
+        thread_mail.extend(p.thread_mail);
         tx.execute("UPDATE ot.org_inbox SET dnd_held=false WHERE uid=$1",&[&row["uid"].as_str().unwrap()]).await?;
         last=row["id"].as_i64().unwrap_or(last);
     }
@@ -1282,6 +1335,7 @@ async fn release_after(engine:&Arc<Engine>,org:i64,after:i64) -> Result<(usize,i
     if changed {changes::notify_id(engine,org,vec![Change::Audiences,Change::Events]);}
     wake_copies(engine,org,copies);
     jobs::wake_jobs(engine,org,queued);
+    super::hub_threads::mail_waiting(engine,org,thread_mail);
     Ok((rows.len(),last))
 }
 
@@ -1299,13 +1353,106 @@ pub async fn resume_pending(engine:&Arc<Engine>,org:i64) {
     }
 }
 
+/// Mail kept back while its hub thread's create-and-bind was pending (`thread_held`; USER 2026-12-03 m3bdf028e3871,
+/// plan section 4.9) goes on, oldest first and each row once: to the thread's handler when the link settled, by the
+/// mailbox's own rules when it was dropped. Nothing moves while a link is still pending. A closed mailbox hands
+/// nothing out (the rows stay, as waiting mail); Org Do not disturb takes them into its backlog. How many went on.
+#[logged]
+pub(crate) async fn release_thread_held(engine: &Arc<Engine>, org: i64, peer: &str, name: &str) -> Result<usize> {
+    let mut total = 0usize;
+    loop {
+        let mut c = engine.db.get().await?;
+        let tx = c.transaction().await?;
+        // the org row first: it serializes publication, as in `release_after`
+        let raw: Value = tx.query_one("SELECT settings FROM ot.orgs WHERE id=$1 FOR UPDATE", &[&org]).await?.get(0);
+        if tx.query_opt("SELECT 1 FROM ot.hub_thread_links WHERE org_id=$1 AND peer=$2 AND name=$3 AND pending AND ended_at IS NULL LIMIT 1", &[&org, &peer, &name]).await?.is_some() {
+            return Ok(total);
+        }
+        let rows = tx.query("SELECT to_jsonb(i) FROM ot.org_inbox i WHERE org_id=$1 AND peer=$2 AND hub_thread=$3 AND thread_held ORDER BY id LIMIT 100 FOR UPDATE", &[&org, &peer, &name]).await?;
+        if rows.is_empty() {
+            return Ok(total);
+        }
+        let rows: Vec<Value> = rows.iter().map(|r| r.get(0)).collect();
+        let shut = !enabled(&raw);
+        // a Do not disturb backlog is never overtaken (`publish_new`)
+        let dnd = mode(&raw) == "dnd" || tx.query_opt("SELECT 1 FROM ot.org_inbox WHERE org_id=$1 AND dnd_held LIMIT 1", &[&org]).await?.is_some();
+        let mut copies = Vec::new();
+        let mut queued = Vec::new();
+        let mut changed = false;
+        let mut thread_mail = Vec::new();
+        for held in &rows {
+            let row_uid = held["uid"].as_str().unwrap_or("");
+            tx.execute("UPDATE ot.org_inbox SET thread_held=false, dnd_held=$2 WHERE uid=$1", &[&row_uid, &(dnd && !shut)]).await?;
+            if shut || dnd {
+                continue;
+            }
+            let mut row = held.clone();
+            row["thread_held"] = json!(false);
+            let p = jobs::publish(engine, &tx, org, &raw, &row).await?;
+            changed |= p.changed;
+            copies.extend(p.copies);
+            queued.extend(p.jobs);
+            thread_mail.extend(p.thread_mail);
+        }
+        let n = rows.len();
+        tx.commit().await?;
+        drop(c);
+        if changed { changes::notify_id(engine, org, vec![Change::Audiences, Change::Events]); }
+        wake_copies(engine, org, copies);
+        jobs::wake_jobs(engine, org, queued);
+        super::hub_threads::mail_waiting(engine, org, thread_mail);
+        total += n;
+        if n < 100 {
+            return Ok(total);
+        }
+    }
+}
+
+/// Would mail to the org mailbox reach someone who can take it now: what the org reports as `listening` for the
+/// main conversation and for every hub thread without a handler (`hub_threads::status_report`; USER 2026-12-03
+/// m3bdf028e3871, plan section 6). An agent holder that can run; a project holder with a listener that can run;
+/// the acting weak link; and, with no holder at all, a top-level agent that can run (the fallback delivery).
+#[logged]
+pub(crate) async fn would_reach<C: tokio_postgres::GenericClient + Sync>(client: &C, org_id: i64, multi: bool) -> Result<bool> {
+    let all = holder_rows(client, org_id, multi).await?;
+    let agents: Vec<String> = all.iter().filter(|r| r.1 == "agent").map(|r| r.0.clone()).collect();
+    if !runnable(client, org_id, &agents).await?.is_empty() {
+        return Ok(true);
+    }
+    let projects: Vec<String> = all.iter().filter(|r| r.1 == "project").map(|r| r.0.clone()).collect();
+    if !projects.is_empty() {
+        let ids: Vec<i64> = client
+            .query("SELECT id FROM ot.agents WHERE org_id = $1 AND name = ANY($2) AND kind = 'project' AND state = 'live'", &[&org_id, &projects])
+            .await?
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        if super::hub_threads::listened(client, org_id, &ids).await? {
+            return Ok(true);
+        }
+    }
+    if acting_weak(client, org_id, multi).await?.is_some() {
+        return Ok(true);
+    }
+    if !all.is_empty() {
+        return Ok(false);
+    }
+    Ok(client
+        .query_opt(
+            "SELECT 1 FROM ot.agents WHERE org_id = $1 AND ot.outside_top_level(id) AND state = 'live' AND kind = 'agent' AND halt IS NULL AND frozen IS NULL LIMIT 1",
+            &[&org_id],
+        )
+        .await?
+        .is_some())
+}
+
 /// Both local and hub delivery publish the retained row and holder copies in
 /// the same transaction; a setting change cannot split a fanout.
 #[allow(clippy::too_many_arguments)]
 #[logged]
 pub(crate) async fn publish_copies(tx: &tokio_postgres::Transaction<'_>, org_id: i64, holders: &[String],
     peer: &str, body: &str, kind: &str, attachments: &Value, quotes: &[Value],
-    net_id: Option<&str>, hub: Option<&str>, org_row: &str) -> Result<Vec<(i64, String, String, bool)>> {
+    net_id: Option<&str>, hub: Option<&str>, org_row: &str, thread: Option<&str>) -> Result<Vec<(i64, String, String, bool)>> {
     let mut delivered = Vec::new();
     for h in holders {
         let target = tx.query_opt(
@@ -1329,10 +1476,12 @@ pub(crate) async fn publish_copies(tx: &tokio_postgres::Transaction<'_>, org_id:
             // `org_inbox_source`: the org mailbox row this copy came from, so the two can open each other (docket
             // mail-link-context-menus-open-in-recipient-s-inbo; the same key a pulled copy already carried)
             "INSERT INTO ot.mail(uid,org_id,sender,recipient_kind,recipient_agent_id,recipient_name,kind,body,attachments,reply_to,ev,state,net_id,net_hub,replies,extra)
-             VALUES($1,$2,$3,'agent',$4,$5,$12,$6,$7,$8,$9,'pending',$10,$11,$13,jsonb_build_object('org_inbox_source',$14::text))",
+             VALUES($1,$2,$3,'agent',$4,$5,$12,$6,$7,$8,$9,'pending',$10,$11,$13,jsonb_strip_nulls(jsonb_build_object('org_inbox_source',$14::text,'hub_thread',$15::text)))",
+            // `hub_thread`: the hub thread the row lies in (absent: the main conversation), read back for the agent's
+            // FROM line (`· thread <name>`; USER 2026-12-03 m3bdf028e3871)
             &[&mail_uid,&org_id,&peer,&target_id,h,&crate::util::pg_text(body).as_ref(),
               &crate::util::pg_json(attachments).as_ref(),
-              &crate::util::pg_json_option(&reply).as_ref(),&crate::util::pg_json(&ev).as_ref(),&net_id,&hub,&kind,&json!(replies),&org_row],
+              &crate::util::pg_json_option(&reply).as_ref(),&crate::util::pg_json(&ev).as_ref(),&net_id,&hub,&kind,&json!(replies),&org_row,&thread],
         ).await?;
         if state == "live" && !halted {
             // Keep the transactional outside-mail reset identical to recovery::forget_hard_fail.
@@ -1551,11 +1700,16 @@ mod delivered_to_stays_inside_the_org {
         let net = include_str!("../net.rs");
         let payload = between(net, "fn outgoing_payload", "    Ok(payload)");
         assert!(!payload.contains("delivered_to") && !payload.contains("via_job"), "the job a worker replied from never rides the hub wire");
+        // Hub threads (USER 2026-12-03 m3bdf028e3871): a row in a thread names the thread (`thread_id`) and nothing
+        // else of it. The weak thread link it went out over and who handles the thread inside the org never ride
+        // the wire.
+        assert!(!payload.contains("via_thread_weak") && !payload.contains("binder") && !payload.contains("hub_thread_links"), "who handles a thread stays inside the org");
+        assert!(payload.contains("row.try_get::<_, Option<String>>(\"hub_thread\")"), "`thread_id` is the row's own thread: a row in none has no such key");
         for key in ["\"id\": net_id", "\"to\":", "\"body\":", "\"kind\":", "\"sent_at\":", "\"from\": from", "\"attachments\": attachments"] {
             assert!(payload.contains(key), "the payload keeps {key}");
         }
         let assigned: BTreeSet<&str> = payload.split("payload[\"").skip(1).filter_map(|s| s.split('"').next()).collect();
-        assert_eq!(assigned, BTreeSet::from(["reply_to", "meta", "body"]), "the keys added after the literal");
+        assert_eq!(assigned, BTreeSet::from(["reply_to", "meta", "body", "thread_id"]), "the keys added after the literal");
         assert!(net.contains("&outgoing_payload(&r, &net_id, &p.net_slug, att_ids)?"), "`from` is the org's hub address, not an agent");
     }
     #[test] fn receipts_and_acks_carry_only_ids_states_and_times() {

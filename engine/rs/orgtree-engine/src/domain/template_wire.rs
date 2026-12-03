@@ -22,6 +22,7 @@ pub(crate) struct Wire {
     #[serde(default)] audiences: Vec<super::template_links::Grant>,
     #[serde(default)] warnings: Vec<String>,
     #[serde(default)] apps: Vec<super::apps::templates::App>,
+    #[serde(default)] thread_presets: Vec<super::hub_thread_ops::ThreadPreset>,
 }
 #[nolog]
 fn one() -> u64 { 1 }
@@ -101,7 +102,7 @@ impl TryFrom<Wire> for Template {
         warnings.extend(dropped);
         Ok(Template { id:w.id, name:w.name, description:w.description, org_md, agents,
             shared_agents_md:w.shared_agents_md, quick_chat:w.quick_chat, settings:w.settings,
-            watchdogs:w.watchdogs, audiences:w.audiences, warnings, apps:w.apps })
+            watchdogs:w.watchdogs, audiences:w.audiences, warnings, apps:w.apps, thread_presets:w.thread_presets })
     }
 }
 

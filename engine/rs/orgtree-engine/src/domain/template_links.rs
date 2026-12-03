@@ -103,6 +103,11 @@ pub fn saved_dog(raw: &Value, names: &HashMap<String, bool>, inc: &Include, warn
     if node_target(kind) && !names.contains_key(target.trim_start_matches('@')) {
         warnings.push(format!("Dropped watchdog owned by {owner}: its node target is outside the saved layout.")); return None;
     }
+    // A thread-event watchdog whose filter names a thread or a contact stays behind (USER 2026-12-03 m3bdf028e3871, plan
+    // section 4.9): the filter would carry an outside address, and the dog is never restored without its filter.
+    if kind == "event" && crate::domain::hub_thread_ops::dog_names_a_thread(target, raw["pattern"].as_str(), &names.keys().cloned().collect()) {
+        warnings.push(format!("Dropped watchdog owned by {owner}: its thread-event filter names a thread or a contact, which never travels with a template.")); return None;
+    }
     let memo = &raw["memo"];
     let mut args = json!({});
     for key in ["name", "kind", "target", "pattern", "shell", "interval_s", "fire_mode", "quiet_period_s", "once"] {

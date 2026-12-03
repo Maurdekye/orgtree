@@ -275,6 +275,7 @@ pub async fn group(engine: &Engine, client: &Client, org: &Value, name: &str) ->
             if !crate::domain::orginbox::enabled(&org["settings"]) {
                 return Ok(json!({"org_inbox": {"enabled": false, "mode":"closed", "visible": false,
                     "entries": [], "total": 0, "unread": 0, "holders": [], "weak": [],
+                    "threads": [], "thread_requests": [], "thread_presets": [],
                     "multi_holder_enabled": settings["org_inbox_multi_holder"].as_bool().unwrap_or(false)}}));
             }
             let preview = client
@@ -305,6 +306,9 @@ pub async fn group(engine: &Engine, client: &Client, org: &Value, name: &str) ->
             let total: i64 = counts.get(0);
             // lockdown and Org decides (USER 2026-11-25 14:10Z): the user's value, the org's choice, the lockdown
             let lockdown = crate::net::lockdown::summary(client, org_id).await?;
+            // hub threads (USER 2026-12-03 m3bdf028e3871, plan section 4.6): those that are open or have a link (at most 500),
+            // the pending requests and the template presets; the `threads` array tells the desktop this engine knows threads
+            let threads = crate::domain::hub_thread_ops::feed(client, org_id, false).await?;
             json!({ "org_inbox": {
                 "mode": crate::domain::orginbox::mode(&org["settings"]),
                 "setting": crate::domain::orginbox::user_mode(&org["settings"]),
@@ -317,6 +321,9 @@ pub async fn group(engine: &Engine, client: &Client, org: &Value, name: &str) ->
                 "holder_projects": holder_projects,
                 "weak": weak,
                 "acting": acting,
+                "threads": threads["threads"],
+                "thread_requests": threads["thread_requests"],
+                "thread_presets": threads["thread_presets"],
                 "multi_holder_enabled": settings["org_inbox_multi_holder"].as_bool().unwrap_or(false),
                 "enabled": settings["org_inbox_enabled"].as_bool().unwrap_or(true), "visible": settings["org_inbox_enabled"].as_bool().unwrap_or(true) && (total > 0 || !holders.is_empty() || !weak.is_empty()),
             }})

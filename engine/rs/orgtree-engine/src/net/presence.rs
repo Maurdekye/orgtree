@@ -81,8 +81,15 @@ pub(crate) struct Said {
 #[derive(Default)]
 pub(crate) struct State {
     said: papaya::HashMap<(i64, String), Said>,
-    last_active: papaya::HashMap<(i64, String), (bool, Instant)>,
+    /// (org id, hub id) → the features its `/healthz` lists (`Features`), and when they were read
+    features: papaya::HashMap<(i64, String), (Features, Instant)>,
     in_charge: papaya::HashMap<i64, i64>,
+    /// Hub threads (Mail hub 2.7.0; USER 2026-12-03 m3bdf028e3871): (org id, hub id) → the `thread_status` that
+    /// hub was last told
+    thread_said: papaya::HashMap<(i64, String), std::sync::Arc<Value>>,
+    /// agent id → org id: the agents whose turns move what an org says of its hub threads (a thread's binder, a
+    /// worker holding a thread's job), as the last pass found them
+    thread_agents: papaya::HashMap<i64, i64>,
 }
 
 impl State {
@@ -92,7 +99,28 @@ impl State {
     #[nolog]
     pub(crate) fn forget(&self, org_id: i64, hub_id: &str) {
         self.said.pin().remove(&(org_id, hub_id.to_string()));
-        self.last_active.pin().remove(&(org_id, hub_id.to_string()));
+        self.features.pin().remove(&(org_id, hub_id.to_string()));
+        self.thread_said.pin().remove(&(org_id, hub_id.to_string()));
+    }
+
+    /// The agents whose turns move what `org_id` says of its hub threads are now `ids` (none: no hub of the org
+    /// lists `threads`): the others of that org leave the map, other orgs' entries stay.
+    #[nolog]
+    pub(crate) fn set_thread_agents(&self, org_id: i64, ids: &[i64]) {
+        let map = self.thread_agents.pin();
+        let stale: Vec<i64> = map.iter().filter(|(id, org)| **org == org_id && !ids.contains(id)).map(|(id, _)| *id).collect();
+        for id in stale {
+            map.remove(&id);
+        }
+        for id in ids {
+            map.insert(*id, org_id);
+        }
+    }
+
+    /// Whether the agent's turns move what its org says of a hub thread.
+    #[nolog]
+    pub(crate) fn moves_thread(&self, agent_id: i64) -> bool {
+        self.thread_agents.pin().contains_key(&agent_id)
     }
 
     /// The agents in charge of `org_id`'s org mailbox are now `ids` (none:
@@ -159,7 +187,9 @@ pub(crate) fn running(engine: &Engine, agent_id: i64) -> bool {
 /// once, so the org says it (USER med2518611a95).
 #[nolog]
 pub(crate) fn turn_edge(engine: &Engine, agent_id: i64, old: &Value, new: &Value) {
-    if old.get("busy") != new.get("busy") && engine.net.presence.is_in_charge(agent_id) {
+    // also the turns of a hub thread's binder and of a worker holding a thread's job: they move the thread's
+    // "active now" (USER 2026-12-03 m3bdf028e3871, plan section 6)
+    if old.get("busy") != new.get("busy") && (engine.net.presence.is_in_charge(agent_id) || engine.net.presence.moves_thread(agent_id)) {
         super::kick(engine);
     }
 }
@@ -248,32 +278,75 @@ pub(crate) fn after_read(cached: Option<(bool, Instant)>, read: Option<bool>, no
 /// each `REFRESH`, waiting `FEATURES_TIMEOUT` at most (`after_read`).
 #[logged]
 pub(crate) async fn hub_last_active(engine: &Engine, org_id: i64, hub_id: &str, addr: &str) -> bool {
+    hub_features(engine, org_id, hub_id, addr).await.last_active
+}
+
+/// What a hub's `/healthz` lists of the features this client asks about.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Features {
+    /// `last_active` (Mail hub 2.6.0)
+    pub last_active: bool,
+    /// `threads` (Mail hub 2.7.0): named side conversations (`net/threads.rs`)
+    pub threads: bool,
+}
+
+/// The hub's features, read from its `/healthz` once per connection (`State::forget` clears them) and again at
+/// each `REFRESH`, waiting `FEATURES_TIMEOUT` at most. None: never read on this connection and unreadable now
+/// (`after_read`'s rule: a failed read keeps the cached answer until the next refresh). The poller must know
+/// the difference: it never polls a hub plainly while the hub may have threads (`threads::Asker`).
+#[logged]
+pub(crate) async fn hub_features_known(engine: &Engine, org_id: i64, hub_id: &str, addr: &str) -> Option<Features> {
     let key = (org_id, hub_id.to_string());
-    let cached = engine.net.presence.last_active.pin().get(&key).copied();
+    let cached = engine.net.presence.features.pin().get(&key).copied();
     let now = Instant::now();
-    if !features_due(cached, now) {
-        return cached.is_some_and(|c| c.0);
+    // `features_due` and `after_read` judge by the time of the read alone
+    if !features_due(cached.map(|c| (true, c.1)), now) {
+        return cached.map(|c| c.0);
     }
-    let read = super::transport::healthz(addr, FEATURES_TIMEOUT)
-        .await
-        .map(|health| health["features"].as_array().is_some_and(|f| f.iter().any(|x| x == "last_active")));
-    let (yes, keep) = after_read(cached, read, now);
-    if let Some(keep) = keep {
-        engine.net.presence.last_active.pin().insert(key, keep);
+    let read = super::transport::healthz(addr, FEATURES_TIMEOUT).await.map(|health| {
+        let lists = |name: &str| health["features"].as_array().is_some_and(|f| f.iter().any(|x| x == name));
+        Features { last_active: lists("last_active"), threads: lists("threads") }
+    });
+    let (_, keep) = after_read(cached.map(|c| (true, c.1)), read.map(|_| true), now);
+    let known = read.or(cached.map(|c| c.0));
+    if let (Some(features), Some((_, at))) = (known, keep) {
+        engine.net.presence.features.pin().insert(key, (features, at));
     }
-    yes
+    known
+}
+
+/// `hub_features_known`, a hub that cannot be read counting as one without the features.
+#[logged]
+pub(crate) async fn hub_features(engine: &Engine, org_id: i64, hub_id: &str, addr: &str) -> Features {
+    hub_features_known(engine, org_id, hub_id, addr).await.unwrap_or_default()
 }
 
 /// Tell each of these hubs (hub id, address, whether it lists `last_active`)
 /// what the org says, when due.
 #[logged]
 pub(crate) async fn tell(engine: &Engine, p: &Part, hubs: &[(&str, &str, bool)], says: Says) {
+    tell_with(engine, p, hubs, says, &std::collections::HashMap::new()).await
+}
+
+/// `tell`, and to each hub with an entry in `threads` (hub id → its `thread_status`; `threads::status` makes
+/// one only for hubs that list `threads`) also what the org says of its hub threads: when that changed, on a new
+/// connection, and with every refresh (the hub lets it lapse otherwise). A hub without an entry gets exactly the
+/// body it always got (USER 2026-12-03 m3bdf028e3871, plan section 6).
+#[logged]
+pub(crate) async fn tell_with(engine: &Engine, p: &Part, hubs: &[(&str, &str, bool)], says: Says, threads: &std::collections::HashMap<String, Value>) {
     for (hid, addr, last_active) in hubs {
         let key = (p.org_id, hid.to_string());
         let says = for_hub(says, *last_active);
         let now = Instant::now();
-        if !due(engine.net.presence.said.pin().get(&key).copied(), says, now) {
+        let report = threads.get(*hid);
+        let told = engine.net.presence.thread_said.pin().get(&key).cloned();
+        let moved = report.is_some_and(|r| told.as_deref() != Some(r));
+        if !moved && !due(engine.net.presence.said.pin().get(&key).copied(), says, now) {
             continue;
+        }
+        let mut post = body(&p.net_slug, says, *last_active, chrono::Utc::now());
+        if let Some(r) = report {
+            post["thread_status"] = r.clone();
         }
         let res = request(
             engine,
@@ -281,18 +354,41 @@ pub(crate) async fn tell(engine: &Engine, p: &Part, hubs: &[(&str, &str, bool)],
             HTTP.post(format!("{addr}/api/presence"))
                 .timeout(Duration::from_secs(10))
                 .header("X-Org-Auth", p.auth())
-                .json(&body(&p.net_slug, says, *last_active, chrono::Utc::now())),
+                .json(&post),
         )
         .await;
         // `Said` keeps what this engine sent, never the hub's answer (it
         // echoes the time moved onto its clock)
         match res {
             Ok(r) if r.status().is_success() => {
-                engine.net.presence.said.pin().insert(key, Said { says, at: now, unsupported: false });
+                engine.net.presence.said.pin().insert(key.clone(), Said { says, at: now, unsupported: false });
+                if let Some(r) = report {
+                    engine.net.presence.thread_said.pin().insert(key, std::sync::Arc::new(r.clone()));
+                }
             }
             // a hub older than 2.3.0: no such route; its addresses show online, as before
             Ok(r) if r.status() == reqwest::StatusCode::NOT_FOUND => {
                 engine.net.presence.said.pin().insert(key, Said { says, at: now, unsupported: true });
+            }
+            // A hub that will not take the thread report must not lose the org's plain presence over it: the
+            // report counts as said (not sent again until it changes), and the body it always got goes at once.
+            Ok(r) if report.is_some() && r.status().as_u16() == 422 => {
+                tracing::warn!(org = %p.slug, hub = %hid, "the hub refused what the org says of its threads");
+                if let Some(r) = report {
+                    engine.net.presence.thread_said.pin().insert(key.clone(), std::sync::Arc::new(r.clone()));
+                }
+                let plain = request(
+                    engine,
+                    &[p.org_id],
+                    HTTP.post(format!("{addr}/api/presence"))
+                        .timeout(Duration::from_secs(10))
+                        .header("X-Org-Auth", p.auth())
+                        .json(&body(&p.net_slug, says, *last_active, chrono::Utc::now())),
+                )
+                .await;
+                if plain.is_ok_and(|r| r.status().is_success()) {
+                    engine.net.presence.said.pin().insert(key, Said { says, at: now, unsupported: false });
+                }
             }
             Ok(r) => tracing::warn!(org = %p.slug, hub = %hid, status = r.status().as_u16(), "the hub refused the org's busy"),
             Err(e) => tracing::debug!(org = %p.slug, hub = %hid, error = %format!("{e:#}"), "could not tell the hub whether the org is busy"),
@@ -307,11 +403,18 @@ pub(crate) async fn tell(engine: &Engine, p: &Part, hubs: &[(&str, &str, bool)],
 pub(super) async fn declare(engine: &Engine, parts: &[Part]) {
     for p in parts {
         let mut hubs: Vec<(&str, &str, bool)> = Vec::new();
+        // the hubs that list `threads` (Mail hub 2.7.0): only they are told what the org says of its threads
+        let mut threaded: Vec<&str> = Vec::new();
         for (hid, addr) in p.hubs.iter().filter(|(hid, _)| p.registered.contains(hid) && connected(engine, p.org_id, hid)) {
-            hubs.push((hid.as_str(), addr.as_str(), hub_last_active(engine, p.org_id, hid, addr).await));
+            let features = hub_features(engine, p.org_id, hid, addr).await;
+            hubs.push((hid.as_str(), addr.as_str(), features.last_active));
+            if features.threads {
+                threaded.push(hid.as_str());
+            }
         }
         if hubs.is_empty() {
             engine.net.presence.set_in_charge(p.org_id, &[]);
+            engine.net.presence.set_thread_agents(p.org_id, &[]);
             continue;
         }
         let says = match org_presence(engine, p.org_id, hubs.iter().any(|h| h.2)).await {
@@ -321,7 +424,9 @@ pub(super) async fn declare(engine: &Engine, parts: &[Part]) {
                 continue;
             }
         };
-        tell(engine, p, &hubs, says).await;
+        // who is listening on each hub thread, for the hubs that list them (none: nothing is computed or sent)
+        let threads = super::threads::status(engine, p, &threaded).await;
+        tell_with(engine, p, &hubs, says, &threads).await;
     }
 }
 

@@ -107,6 +107,11 @@ pub struct Template {
     /// Provisional: inert definitions/initial JSON only, never saved copies or grants.
     #[serde(default)]
     pub apps: Vec<super::apps::templates::App>,
+    /// Hub thread presets ("Include threads"; USER 2026-12-03 m3bdf028e3871, plan section 4.9): a thread's name and the
+    /// saved nodes it links, never a contact. Inert in the new org until applied to a contact. An additive field: an
+    /// older Orgtree loads the file and skips it.
+    #[serde(default)]
+    pub thread_presets: Vec<super::hub_thread_ops::ThreadPreset>,
 }
 
 /// The org settings a template may carry: every Org settings key except
@@ -972,6 +977,10 @@ pub struct Include {
     pub machine_watchdogs: bool,
     #[serde(default = "yes")]
     pub audiences: bool,
+    /// Opt-in ("Include threads"): hub thread presets, a name and its links for each open thread linked to a saved node.
+    /// Never a contact, hub data, mail, status, requests or who granted what.
+    #[serde(default)]
+    pub threads: bool,
 }
 
 #[nolog]
@@ -981,7 +990,7 @@ fn yes() -> bool {
 
 impl Default for Include {
     fn default() -> Self {
-        Include { charters: true, credits: true, effort: true, tools: true, org_md: true, accounts: false, folders: false, quick_chat: true, settings: true, standing_notes: false, watchdogs: true, machine_watchdogs: false, audiences: true }
+        Include { charters: true, credits: true, effort: true, tools: true, org_md: true, accounts: false, folders: false, quick_chat: true, settings: true, standing_notes: false, watchdogs: true, machine_watchdogs: false, audiences: true, threads: false }
     }
 }
 
@@ -1368,7 +1377,7 @@ mod tests {
     #[test]
     fn unticked_groups_are_left_out() {
         let rows = vec![row(1, None, "lead", "opus", 4.0, 10.0)];
-        let inc = Include { charters: false, credits: false, effort: false, tools: false, org_md: false, accounts: false, folders: false, quick_chat: false, settings: false, standing_notes: false, watchdogs: false, machine_watchdogs: false, audiences: false };
+        let inc = Include { charters: false, credits: false, effort: false, tools: false, org_md: false, accounts: false, folders: false, quick_chat: false, settings: false, standing_notes: false, watchdogs: false, machine_watchdogs: false, audiences: false, threads: false };
         let v = from_rows("t", "T", None, &rows, Some("x".into()), None, &Value::Null, &inc);
         let a = &v["agents"][0];
         assert!(a["charter"].is_null() && a["effort"].is_null() && a["tools"].is_null() && v["org_md"].is_null());

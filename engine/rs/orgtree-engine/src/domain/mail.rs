@@ -209,6 +209,9 @@ pub struct Outgoing {
     /// stored as `extra.forward`, `{note, items}`, for the desktop. The body
     /// already holds the same content as the text an agent reads.
     pub forward: Option<Value>,
+    /// The hub thread a message to an `@net:` contact goes out in (`domain/hub_threads.rs`; USER 2026-12-03
+    /// m3bdf028e3871): None is the answered mail's thread, or the main conversation.
+    pub thread: Option<String>,
 }
 
 #[logged]
@@ -238,6 +241,7 @@ impl Outgoing {
             desk: false,
             megaphone: None,
             forward: None,
+            thread: None,
         }
     }
 
@@ -442,6 +446,11 @@ pub(crate) async fn send_with_notices(engine: &Arc<Engine>, org_id: i64, mut out
         }
         refuse!(NotFound, "no agent named {to} in this organization; nothing was sent");
     };
+    // a hub thread is a conversation with a mail hub contact: mail inside the org lies in none (USER 2026-12-03
+    // m3bdf028e3871)
+    if out.thread.as_deref().is_some_and(|t| !t.trim().is_empty()) {
+        refuse!(BadRequest, "thread is only for mail to a mail hub contact (@net:<address>); nothing was sent");
+    }
     let target_id: i64 = target.get(0);
     let state: String = target.get(1);
     let halted: bool = target.get(3);

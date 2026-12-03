@@ -59,6 +59,8 @@ pub(super) struct Letter {
     pub(super) replies: Vec<Value>,
     /// Batch jobs only: the derived idempotency stamp (mailbatch::client_op).
     pub(super) client_op: Option<String>,
+    /// The hub thread this mail goes into (USER 2026-12-03 m3bdf028e3871, plan section 4.4): mail to one `@net:` contact only.
+    pub(super) thread: Option<String>,
 }
 
 /// One recipient's delivery.
@@ -156,7 +158,10 @@ async fn message_impl(engine:&Arc<Engine>,caller:&Caller,args:&Value,force_notic
     }
     let attachments = args["attachments"].as_array().cloned().unwrap_or_default();
     if attachments.len() > 10 { crate::refuse!(BadRequest, "at most 10 attachments"); }
+    // a hub thread with one @net: contact; `send_one` refuses any other recipient, `domain::hub_threads::plan_send` decides the right
+    let thread = arg_str(args, "thread").map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
     let mut letter = Letter {
+        thread,
         tags, me, body, kind: kind.to_string(), urgent_reason, attachments, reply: None, replies: Vec::new(),
         notice: force_notice || args["notice"].as_bool().unwrap_or(false),
         one_time,
@@ -244,7 +249,7 @@ fn list_notes(letter: &Letter, list: &[String]) -> Vec<String> {
 
 /// What a message tool's `metadata` may hold: every argument but `body`.
 /// The last four turn a send into a batch (mailbatch::BATCH_KEYS).
-const META_KEYS: &[&str] = &["to", "kind", "notice", "one_time", "attachments", "urgent", "urgent_reason", "reply_to", "replies", "options", "multiple", "tags", "jobs", "rows", "jobs_file", "batch_key"];
+const META_KEYS: &[&str] = &["to", "kind", "notice", "one_time", "attachments", "urgent", "urgent_reason", "reply_to", "replies", "options", "multiple", "tags", "thread", "jobs", "rows", "jobs_file", "batch_key"];
 
 #[logged]
 fn one_time_arg(args: &Value) -> Result<bool> {
@@ -456,12 +461,19 @@ fn local_attachment_reference(path: &Path) -> String {
 #[logged]
 pub(super) async fn send_one(engine: &Arc<Engine>, letter: &Letter, to: &str, single: bool, reply_to: Option<&str>) -> Result<Delivered> {
     crate::domain::mail_tags::recipient(to,&letter.tags)?;
+    if let Some(thread) = &letter.thread {
+        // a thread is a side conversation with ONE hub contact: never a list, an agent, the user or @org: (threads are hub mail only)
+        if !single || !to.trim().trim_start_matches('@').starts_with("net:") {
+            crate::refuse!(BadRequest, "thread names a hub thread with one contact: it needs exactly one @net: recipient (to=@net:<address> thread={thread}); nothing was sent");
+        }
+    }
     if single && letter.replies.iter().any(|q| !plural_quote_belongs(q,to)) {
         crate::refuse!(BadRequest,"the replies targets are outside your conversation with {to}; nothing was sent");
     }
     let me = &letter.me;
     let mut out = Outgoing::new(From::Agent { id: me.id, name: me.name.clone(), generation: me.generation }, to, &letter.body);
     out.client_op = letter.client_op.clone();
+    out.thread = letter.thread.clone();
     out.tags = letter.tags.clone();
     out.kind = letter.kind.clone();
     out.notice = letter.notice;
@@ -697,7 +709,7 @@ pub async fn inbox(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Resul
         return super::org_inbox::read(engine,caller,args).await;
     }
     let allowed = match action {
-        "list" => vec!["action", "cursor", "limit", "project", "folder", "status"], "fetch" => vec!["action", "message_ids", "project", "folder", "status"],
+        "list" => vec!["action", "cursor", "limit", "project", "folder", "status", "thread"], "fetch" => vec!["action", "message_ids", "project", "folder", "status"],
         "chunk" => vec!["action", "delivery_id", "message_id", "chunk_index", "project", "folder", "status"],
         "conversation" => vec!["action", "peer", "cursor", "limit"],
         _ => crate::refuse!(BadRequest, "action must be list, fetch, chunk or conversation"),
@@ -729,14 +741,19 @@ pub async fn inbox(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Resul
                 values[1].parse::<i64>().ok().filter(|x| *x >= 0).ok_or_else(|| anyhow::Error::new(crate::domain::UserError::BadRequest("invalid inbox cursor".into())))?
             }
         };
-        let rows = client.query("SELECT id, uid, sender, kind, state, created_at, body, notice FROM ot.mail
-            WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL) OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb)) AND recipient_agent_id = $1 AND state IN ('pending','delivering') AND id > $2 ORDER BY id LIMIT $3",
-            &[&me.id, &after, &(limit + 1)]).await?;
+        // a hub thread's mail names its thread, and `thread` narrows the list to one (USER 2026-12-03 m3bdf028e3871, plan section 4.4)
+        let thread = arg_str(args, "thread").map(str::trim).filter(|t| !t.is_empty());
+        let rows = client.query("SELECT id, uid, sender, kind, state, created_at, body, notice, extra->>'hub_thread' FROM ot.mail
+            WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL) OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb)) AND recipient_agent_id = $1 AND state IN ('pending','delivering') AND id > $2 AND ($4::text IS NULL OR extra->>'hub_thread' = $4) ORDER BY id LIMIT $3",
+            &[&me.id, &after, &(limit + 1), &thread]).await?;
         let has_more = rows.len() > limit as usize;
         let rows = &rows[..rows.len().min(limit as usize)];
-        let items: Vec<Value> = rows.iter().map(|r| json!({"id":r.get::<_,String>(1), "message_id":r.get::<_,String>(1),
+        let items: Vec<Value> = rows.iter().map(|r| { let mut item = json!({"id":r.get::<_,String>(1), "message_id":r.get::<_,String>(1),
             "from":r.get::<_,String>(2), "kind":crate::domain::mail::shown_kind(&r.get::<_,String>(3)), "state":r.get::<_,String>(4),
-            "at":iso(r.get(5)), "preview":gist(&r.get::<_,String>(6),200), "notice":r.get::<_,bool>(7)})).collect();
+            "at":iso(r.get(5)), "preview":gist(&r.get::<_,String>(6),200), "notice":r.get::<_,bool>(7)});
+            // only mail of a hub thread carries the field: every other item stays as it was
+            if let Some(t) = r.get::<_,Option<String>>(8) { item["thread"] = json!(t); }
+            item }).collect();
         let cursor = if has_more { rows.last().map(|r| format!("{}:{}", me.id, r.get::<_,i64>(0))) } else { None };
         return Done::json(&json!({"messages":items, "next_cursor":cursor, "has_more":has_more}));
     }

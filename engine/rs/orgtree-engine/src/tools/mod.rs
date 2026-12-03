@@ -21,6 +21,7 @@ mod apps;
 mod logo;
 mod block;
 mod lockdown;
+mod thread;
 mod next_turn;
 mod portable;
 pub(crate) mod result_timing;
@@ -265,6 +266,7 @@ async fn dispatch(engine: &Arc<Engine>, caller: &Caller, name: &str, args: &Valu
         "orgtree_org_logo" => boxed(|| logo::run(engine, caller, args)).await,
         "orgtree_block" => boxed(|| block::run(engine, caller, args)).await,
         "orgtree_lockdown" => boxed(|| lockdown::run(engine, caller, args)).await,
+        "orgtree_thread" => boxed(|| thread::run(engine, caller, args)).await,
         "orgtree_message" => boxed(|| mailtools::message(engine, caller, args, false)).await,
         "orgtree_send_notice" => boxed(|| mailtools::message(engine, caller, args, true)).await,
         "orgtree_status" => boxed(|| mailtools::status(engine, caller, args)).await,
@@ -713,6 +715,10 @@ async fn audience_tool(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> R
     let me = Actor::Agent { id: caller.agent_id, name: caller.name.clone() };
     let s = |k: &str| args[k].as_str().map(str::trim).filter(|v| !v.is_empty());
     let reason = s("reason").unwrap_or("");
+    // thread links are not audiences (USER 2026-12-03 m3bdf028e3871, plan section 4.4): orgtree_thread is the only way to bind
+    if ["target", "from"].iter().any(|k| s(*k).is_some_and(|v| v.trim_start_matches('@').starts_with("thread:"))) {
+        crate::refuse!(BadRequest, "thread links are not audiences: use orgtree_thread (action=grant, revoke, request or deny, with peer=<@net:address> thread=<name> agent=<name>)");
+    }
     let v = match args["action"].as_str().unwrap_or("") {
         "request" => {
             let Some(t) = s("target") else {

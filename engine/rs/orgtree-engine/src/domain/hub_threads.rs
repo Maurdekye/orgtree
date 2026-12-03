@@ -1,0 +1,1429 @@
+//! Hub threads (Orgtree 4.9.0, Mail hub 2.7.0 feature `threads`; USER 2026-12-03 15:57Z, plan approved 19:41Z
+//! m3bdf028e3871 with Amendments 1 and 2; docket implement-threads-mail-hub-2-7-0-hubchat-1-6-0-o; the contract is
+//! docs/rust-engine/hub-threads.md). A thread is a named side conversation between this org and one hub contact;
+//! mail that names none is the main conversation, as all mail was before. In code the thing is a HUB thread:
+//! "thread" already means reply ownership in the org mailbox (`orginbox_jobs::threaded`, D13/D14).
+//!
+//! This module is the catalog and the mail path:
+//! - what each hub says of the org's threads (`hear_news`, `hear_status`; `net/threads.rs` carries the wire);
+//! - the read API other modules use (`list`, `get`, `binder`, `weak_links`, `links_of`, `view_json`);
+//! - routing in (`route_in`: the decision; `orginbox_jobs::publish` carries it out, and alone writes jobs), and the
+//!   rows held while a create-and-bind is pending (`release_held`);
+//! - the send plan (`thread_of_send`, `plan_send`, `recheck_send`, `copy_to_binder`);
+//! - who is listening (`our_side`, `status_report`; `net/presence.rs` sends it).
+//!
+//! ⚠ AUTHORITY: a thread's name is text the other side may have chosen. It grants nothing and binds nobody, even
+//! when it equals an agent's name: only a row of `ot.hub_thread_links`, written by `hub_thread_ops`, links a node
+//! to a thread. Thread mail keeps its exact envelope sender and the unchanged outside-party tag (plan section 4.3).
+//! Which node handles a thread never leaves the org (USER 2026-10-30 mc1739129bbfa): a hub is told the thread's
+//! name and nothing else.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use anyhow::Result;
+use chrono::{DateTime, Utc};
+use serde_json::{json, Value};
+use tokio_postgres::GenericClient;
+
+use crate::changes::{self, Change};
+use crate::domain::mail::Outgoing;
+use crate::domain::UserError;
+use crate::engine::Engine;
+use crate::net::threads::HubThread;
+use crate::util::uid;
+
+// ------------------------------------------------------------ names
+
+/// The name rule, in the hub's words.
+pub const NAME_RULE: &str = "a thread's name is 1 to 64 characters: lowercase letters and digits in groups joined by single hyphens";
+
+/// A thread's name: `^[a-z0-9]+(-[a-z0-9]+)*$`, 1 to 64 characters (the hub's grammar). Anything else names no
+/// thread: such mail is the main conversation.
+#[nolog]
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name.split('-').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()))
+}
+
+/// A hub address: `[a-z0-9][a-z0-9._-]{0,127}`.
+#[nolog]
+pub(crate) fn valid_address(address: &str) -> bool {
+    let first = address.bytes().next();
+    first.is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && address.len() <= 128
+        && address.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'_' || b == b'-')
+}
+
+/// `@net:<address>` from `@net:x`, `net:x` or a bare address; refuses `@org:` (threads are hub mail only).
+#[nolog]
+pub fn peer_of(to: &str) -> Result<String> {
+    let t = to.trim();
+    let bare = t.strip_prefix('@').unwrap_or(t);
+    if bare.starts_with("org:") {
+        crate::refuse!(BadRequest, "threads are for mail over a mail hub (@net:<address>); mail between organizations on this computer (@org:) has none");
+    }
+    let address = bare.strip_prefix("net:").unwrap_or(bare).trim();
+    if !valid_address(address) {
+        crate::refuse!(BadRequest, "a thread's contact is a mail hub address: @net:<address>");
+    }
+    Ok(format!("@net:{address}"))
+}
+
+// ------------------------------------------------------------ who handles a thread
+
+/// One live row of `ot.hub_thread_links`, with its node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    pub id: i64,
+    pub node_id: i64,
+    pub node: String,
+    /// `agent` or `project`
+    pub kind: String,
+    /// `primary` (the binder) or `weak`
+    pub role: String,
+    pub granted_by: String,
+    /// create-and-bind is noted and the hub has not made the thread yet
+    pub pending: bool,
+}
+
+/// One thread with one contact, merged over the hubs that hold it, with its links.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThreadView {
+    /// `@net:<address>`
+    pub peer: String,
+    pub name: String,
+    /// open on any hub that holds it
+    pub open: bool,
+    /// the ids of the hubs that list it
+    pub hubs: Vec<String>,
+    /// some hub lists it now
+    pub known: bool,
+    /// the binder, a pending one included (`Link::pending`)
+    pub binder: Option<Link>,
+    pub weak: Vec<Link>,
+    /// our side, as section 5 computes it
+    pub listening: bool,
+    pub active_now: bool,
+    /// the other side, as heard; None: it reports nothing
+    pub peer_listening: Option<bool>,
+    pub peer_active_now: bool,
+    pub created_by: Option<String>,
+    pub state_by: Option<String>,
+    pub state_at: Option<DateTime<Utc>>,
+}
+
+/// The desktop's and the tool's form of a thread (contract section 11).
+#[nolog]
+pub fn view_json(t: &ThreadView) -> Value {
+    json!({
+        "peer": t.peer, "name": t.name, "open": t.open, "hubs": t.hubs, "known": t.known,
+        "binder": t.binder.as_ref().map(|b| json!({ "name": b.node, "kind": b.kind, "pending": b.pending })),
+        "weak": t.weak.iter().map(|w| json!({ "name": w.node })).collect::<Vec<_>>(),
+        "listening": t.listening, "active_now": t.active_now,
+        "peer_listening": t.peer_listening, "peer_active_now": t.peer_active_now,
+        "state_by": t.state_by,
+    })
+}
+
+// ------------------------------------------------------------ reads
+
+const LINK_COLS: &str = "l.id, l.node_id, a.name, a.kind, l.role, l.granted_by, l.pending, l.peer, l.name";
+
+#[nolog]
+fn link_of(r: &tokio_postgres::Row) -> (String, String, Link) {
+    (r.get(7), r.get(8), Link { id: r.get(0), node_id: r.get(1), node: r.get(2), kind: r.get(3), role: r.get(4), granted_by: r.get(5), pending: r.get(6) })
+}
+
+/// The live links of one thread, of one contact's threads or of the whole org, as `(peer, name, link)`, pending
+/// ones included. A link whose node is no longer live counts as absent: `hub_thread_ops::node_gone` ends it.
+#[logged]
+async fn links(c: &impl GenericClient, org: i64, peer: Option<&str>, name: Option<&str>) -> Result<Vec<(String, String, Link)>> {
+    let rows = c
+        .query(
+            &format!(
+                "SELECT {LINK_COLS} FROM ot.hub_thread_links l JOIN ot.agents a ON a.id = l.node_id AND a.state = 'live'
+                  WHERE l.org_id = $1 AND l.ended_at IS NULL AND ($2::text IS NULL OR l.peer = $2) AND ($3::text IS NULL OR l.name = $3)
+                  ORDER BY l.peer, l.name, l.id"
+            ),
+            &[&org, &peer, &name],
+        )
+        .await?;
+    Ok(rows.iter().map(link_of).collect())
+}
+
+/// The thread's binder: its one live `primary` link that is settled (not pending).
+#[logged]
+pub async fn binder(c: &impl GenericClient, org: i64, peer: &str, name: &str) -> Result<Option<Link>> {
+    Ok(links(c, org, Some(peer), Some(name)).await?.into_iter().map(|l| l.2).find(|l| l.role == "primary" && !l.pending))
+}
+
+/// The thread's settled weak links.
+#[logged]
+pub async fn weak_links(c: &impl GenericClient, org: i64, peer: &str, name: &str) -> Result<Vec<Link>> {
+    Ok(links(c, org, Some(peer), Some(name)).await?.into_iter().map(|l| l.2).filter(|l| l.role == "weak" && !l.pending).collect())
+}
+
+/// Every settled live link of a node, as `(peer, name, role)` (its audiences list, the desk header, ORG STATE).
+#[logged]
+pub async fn links_of(c: &impl GenericClient, org: i64, node_id: i64) -> Result<Vec<(String, String, String)>> {
+    let rows = c
+        .query(
+            "SELECT l.peer, l.name, l.role FROM ot.hub_thread_links l
+              WHERE l.org_id = $1 AND l.node_id = $2 AND l.ended_at IS NULL AND NOT l.pending ORDER BY l.peer, l.name, l.id",
+            &[&org, &node_id],
+        )
+        .await?;
+    Ok(rows.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect())
+}
+
+/// Every thread of the org (or of one contact), merged over the hubs, with its links: also a thread that has live
+/// links and no hub row (`known` false: its create is pending, or its news has not come yet).
+/// Our side's status is read from the database alone: "in a turn" is `ot.agents.inflight_at`, and several
+/// mailbox holders count unless the org's own settings say one (the report to the hubs, `status_report`, reads the
+/// live runtime and the effective settings).
+#[logged]
+pub async fn list(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>) -> Result<Vec<ThreadView>> {
+    views(c, org, peer, None).await
+}
+
+/// One thread, as `list` shows it.
+#[logged]
+pub async fn get(c: &(impl GenericClient + Sync), org: i64, peer: &str, name: &str) -> Result<Option<ThreadView>> {
+    Ok(views(c, org, Some(peer), Some(name)).await?.into_iter().next())
+}
+
+#[nolog]
+fn blank(peer: &str, name: &str, known: bool) -> ThreadView {
+    ThreadView {
+        peer: peer.to_string(), name: name.to_string(), open: false, hubs: Vec::new(), known, binder: None, weak: Vec::new(),
+        listening: false, active_now: false, peer_listening: None, peer_active_now: false, created_by: None, state_by: None, state_at: None,
+    }
+}
+
+/// What several hubs heard of the other side, as one answer: listening on any is listening; a report that is not
+/// listening is "not listening"; none is none.
+#[nolog]
+pub(crate) fn merged_listening(a: Option<bool>, b: Option<bool>) -> Option<bool> {
+    match (a, b) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (None, None) => None,
+        _ => Some(false),
+    }
+}
+
+#[logged]
+async fn views(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>, name: Option<&str>) -> Result<Vec<ThreadView>> {
+    let rows = c
+        .query(
+            "SELECT peer, name, hub, open, created_by, state_by, state_at, peer_listening, peer_active_now
+               FROM ot.hub_threads WHERE org_id = $1 AND ($2::text IS NULL OR peer = $2) AND ($3::text IS NULL OR name = $3)
+              ORDER BY peer, name, hub",
+            &[&org, &peer, &name],
+        )
+        .await?;
+    let mut out: BTreeMap<(String, String), ThreadView> = BTreeMap::new();
+    for r in &rows {
+        let key: (String, String) = (r.get(0), r.get(1));
+        let v = out.entry(key.clone()).or_insert_with(|| blank(&key.0, &key.1, true));
+        let (hub, open): (String, bool) = (r.get(2), r.get(3));
+        let (created_by, state_by): (Option<String>, Option<String>) = (r.get(4), r.get(5));
+        let state_at: Option<DateTime<Utc>> = r.get(6);
+        let (listening, active): (Option<bool>, Option<bool>) = (r.get(7), r.get(8));
+        // open while any hub that holds it says so
+        v.open |= open;
+        v.hubs.push(hub);
+        if v.created_by.is_none() {
+            v.created_by = created_by;
+        }
+        // who changed it last, as the hub that saw the latest change says
+        if v.state_by.is_none() || (state_at.is_some() && state_at > v.state_at) {
+            v.state_by = state_by;
+            v.state_at = state_at;
+        }
+        v.peer_listening = merged_listening(v.peer_listening, listening);
+        v.peer_active_now |= active == Some(true);
+    }
+    for (p, n, link) in links(c, org, peer, name).await? {
+        let v = out.entry((p.clone(), n.clone())).or_insert_with(|| blank(&p, &n, false));
+        if link.role == "primary" {
+            if v.binder.is_none() {
+                v.binder = Some(link);
+            }
+        } else {
+            v.weak.push(link);
+        }
+    }
+    if out.is_empty() {
+        return Ok(Vec::new());
+    }
+    let raw: Value = c.query_one("SELECT settings FROM ot.orgs WHERE id = $1", &[&org]).await?.get(0);
+    let multi = raw["org_inbox_multi_holder"].as_bool().unwrap_or(true);
+    let busy: BTreeSet<i64> = c
+        .query("SELECT id FROM ot.agents WHERE org_id = $1 AND state = 'live' AND kind = 'agent' AND inflight_at IS NOT NULL", &[&org])
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    let ours = our_side(c, org, multi, &busy).await?;
+    for (key, v) in out.iter_mut() {
+        let (listening, active_now) = ours.bound.get(key).copied().unwrap_or(ours.default);
+        v.listening = listening;
+        v.active_now = active_now;
+    }
+    Ok(out.into_values().collect())
+}
+
+// ------------------------------------------------------------ what the hubs say
+
+/// One entry of a hub's thread news.
+#[derive(Clone, Debug, PartialEq)]
+pub enum News {
+    /// the thread as it is now
+    Is(HubThread),
+    /// the hub removed it (`id`: the hub's id of the thread that went)
+    Gone { id: String, with: String, thread: String },
+}
+
+/// A poll answer's place in a hub's thread news: the cursor is kept once the news is stored.
+#[derive(Clone, Copy, Debug)]
+pub struct Heard<'a> {
+    /// the cursor to ask from next time
+    pub cursor: &'a str,
+    /// the hub has more to give at once
+    pub more: bool,
+    /// the news starts over (asked from the beginning, or the hub said `reset`): every row of this hub is stale
+    /// until it is named again
+    pub start: bool,
+}
+
+/// One hub's row of a thread, as the merge reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Known {
+    pub hub: String,
+    pub peer: String,
+    pub name: String,
+    pub hub_ref: String,
+    pub open: bool,
+    pub rev: i64,
+}
+
+/// One write of the merge, in the news' own order.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Op {
+    /// insert or replace this hub's row
+    Put(HubThread),
+    /// delete this hub's row of `(peer, name)`
+    Drop(String, String),
+}
+
+/// What a batch of thread news comes to.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Merge {
+    pub ops: Vec<Op>,
+    /// `(peer, name)` of the threads whose last hub row went: their links end (`hub_thread_ops::thread_gone`)
+    pub gone: Vec<(String, String)>,
+    /// `(event, peer, name, by)`: created, closed and reopened say who (`us` or `them`); removed says nothing
+    pub events: Vec<(&'static str, String, String, Option<&'static str>)>,
+}
+
+/// Thread news of one hub against what the catalog holds (every hub's rows of the threads the news names).
+/// A thread is one row per hub and open while any hub says so. The same name under another id is another thread:
+/// the one that was known is gone, and its links with it. News older than what a direct answer already told
+/// (`rev`) changes nothing. `fresh`: the catalog is being read from the beginning, so a thread it did not hold is
+/// no news (no `thread.created`); a removal and a change of state still are.
+#[nolog]
+pub(crate) fn merge(known: &[Known], hub: &str, ours: &str, news: &[News], fresh: bool) -> Merge {
+    let mut state: Vec<Known> = known.to_vec();
+    let mut out = Merge::default();
+    let by = |who: Option<&str>| if who == Some(ours) { Some("us") } else { Some("them") };
+    for n in news {
+        match n {
+            News::Is(t) => {
+                let peer = format!("@net:{}", t.with);
+                let any_before = state.iter().any(|k| k.peer == peer && k.name == t.thread);
+                let open_before = state.iter().any(|k| k.peer == peer && k.name == t.thread && k.open);
+                let mine = state.iter().position(|k| k.hub == hub && k.peer == peer && k.name == t.thread);
+                let mut another = false;
+                if let Some(i) = mine {
+                    if state[i].hub_ref != t.id {
+                        state.remove(i);
+                        another = true;
+                        if !state.iter().any(|k| k.peer == peer && k.name == t.thread) {
+                            out.gone.push((peer.clone(), t.thread.clone()));
+                            out.events.push(("thread.removed", peer.clone(), t.thread.clone(), None));
+                        }
+                    } else if t.rev < state[i].rev {
+                        continue;
+                    } else {
+                        state.remove(i);
+                    }
+                }
+                state.push(Known { hub: hub.to_string(), peer: peer.clone(), name: t.thread.clone(), hub_ref: t.id.clone(), open: t.open, rev: t.rev });
+                out.ops.push(Op::Put(t.clone()));
+                let open_after = state.iter().any(|k| k.peer == peer && k.name == t.thread && k.open);
+                if another || !any_before {
+                    if !fresh {
+                        out.events.push(("thread.created", peer, t.thread.clone(), by(t.created_by.as_deref())));
+                    }
+                } else if open_before && !open_after {
+                    out.events.push(("thread.closed", peer, t.thread.clone(), by(t.state_by.as_deref())));
+                } else if !open_before && open_after {
+                    out.events.push(("thread.reopened", peer, t.thread.clone(), by(t.state_by.as_deref())));
+                }
+            }
+            News::Gone { id, with, thread } => {
+                let peer = format!("@net:{with}");
+                // a removal of an earlier thread of that name says nothing of the one held now
+                let Some(i) = state.iter().position(|k| k.hub == hub && k.peer == peer && k.name == *thread && k.hub_ref == *id) else { continue };
+                state.remove(i);
+                out.ops.push(Op::Drop(peer.clone(), thread.clone()));
+                if !state.iter().any(|k| k.peer == peer && k.name == *thread) {
+                    out.gone.push((peer.clone(), thread.clone()));
+                    out.events.push(("thread.removed", peer, thread.clone(), None));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Store what one hub says of the org's threads: a poll answer's news (`heard`: its cursor is kept in the same
+/// transaction, so news is never skipped), or one thread a direct call answered with (`heard` None). `ours` is
+/// the org's hub address. The lifecycle events go out once it is committed.
+#[logged]
+pub async fn hear_news(engine: &Engine, org_id: i64, hub: &str, ours: &str, news: &[News], heard: Option<Heard<'_>>) -> Result<()> {
+    let start = heard.is_some_and(|h| h.start);
+    let mut c = engine.db.get().await?;
+    let tx = c.transaction().await?;
+    // the org row first, as every writer of the org mailbox takes it: the cursor is written under it, and
+    // `thread_gone` ends links and queues notices inside this transaction
+    tx.execute("SELECT 1 FROM ot.orgs WHERE id = $1 FOR NO KEY UPDATE", &[&org_id]).await?;
+    let mut touched = false;
+    if start {
+        touched |= tx.execute("UPDATE ot.hub_threads SET stale = true WHERE org_id = $1 AND hub = $2", &[&org_id, &hub]).await? > 0;
+    }
+    let (peers, names): (Vec<String>, Vec<String>) = news
+        .iter()
+        .map(|n| match n {
+            News::Is(t) => (format!("@net:{}", t.with), t.thread.clone()),
+            News::Gone { with, thread, .. } => (format!("@net:{with}"), thread.clone()),
+        })
+        .unzip();
+    let known: Vec<Known> = if peers.is_empty() {
+        Vec::new()
+    } else {
+        tx.query(
+            "SELECT DISTINCT h.hub, h.peer, h.name, h.hub_ref, h.open, h.rev FROM ot.hub_threads h
+               JOIN unnest($2::text[], $3::text[]) AS n(peer, name) ON n.peer = h.peer AND n.name = h.name
+              WHERE h.org_id = $1",
+            &[&org_id, &peers, &names],
+        )
+        .await?
+        .iter()
+        .map(|r| Known { hub: r.get(0), peer: r.get(1), name: r.get(2), hub_ref: r.get(3), open: r.get(4), rev: r.get(5) })
+        .collect()
+    };
+    let plan = merge(&known, hub, ours, news, start);
+    for op in &plan.ops {
+        touched = true;
+        match op {
+            // what the other side reported belongs to the thread it reported it for: another id starts with none
+            Op::Put(t) => {
+                tx.execute(
+                    "INSERT INTO ot.hub_threads AS t (org_id, hub, peer, name, hub_ref, open, rev, created_by, created_at, state_by, state_at, stale)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, false)
+                     ON CONFLICT (org_id, hub, peer, name) DO UPDATE SET
+                       peer_listening = CASE WHEN t.hub_ref = EXCLUDED.hub_ref THEN t.peer_listening END,
+                       peer_active_now = CASE WHEN t.hub_ref = EXCLUDED.hub_ref THEN t.peer_active_now END,
+                       hub_ref = EXCLUDED.hub_ref, open = EXCLUDED.open, rev = EXCLUDED.rev, created_by = EXCLUDED.created_by,
+                       created_at = EXCLUDED.created_at, state_by = EXCLUDED.state_by, state_at = EXCLUDED.state_at, stale = false",
+                    &[&org_id, &hub, &format!("@net:{}", t.with), &t.thread, &t.id, &t.open, &t.rev, &t.created_by, &t.created_at, &t.state_by, &t.state_at],
+                )
+                .await?;
+            }
+            Op::Drop(peer, name) => {
+                tx.execute("DELETE FROM ot.hub_threads WHERE org_id = $1 AND hub = $2 AND peer = $3 AND name = $4", &[&org_id, &hub, peer, name]).await?;
+            }
+        }
+    }
+    let mut gone = plan.gone;
+    let mut events = plan.events;
+    if let Some(h) = heard {
+        if !h.more {
+            // the end of the news: what this hub did not name again since it started over is not there any more
+            let dropped = tx.query("DELETE FROM ot.hub_threads WHERE org_id = $1 AND hub = $2 AND stale RETURNING peer, name", &[&org_id, &hub]).await?;
+            for r in &dropped {
+                touched = true;
+                let (peer, name): (String, String) = (r.get(0), r.get(1));
+                if tx.query_opt("SELECT 1 FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3 LIMIT 1", &[&org_id, &peer, &name]).await?.is_none() {
+                    events.push(("thread.removed", peer.clone(), name.clone(), None));
+                    gone.push((peer, name));
+                }
+            }
+        }
+        tx.execute(
+            "UPDATE ot.orgs SET net = jsonb_set(CASE WHEN jsonb_typeof(net->'thread_cursors') = 'object' THEN net ELSE net || '{\"thread_cursors\":{}}' END,
+                                                ARRAY['thread_cursors', $2], to_jsonb($3::text), true)
+              WHERE id = $1",
+            &[&org_id, &hub, &h.cursor],
+        )
+        .await?;
+    }
+    // a thread the hub removed: its links end and the holders are told; one made later under the same name does
+    // not get them back (plan section 4.2)
+    let mut told: Vec<i64> = Vec::new();
+    for (peer, name) in &gone {
+        told.extend(crate::domain::hub_thread_ops::thread_gone(&tx, org_id, peer, name).await?);
+    }
+    tx.commit().await?;
+    drop(c);
+    if touched || !told.is_empty() {
+        let mut ch = vec![Change::OrgInbox];
+        ch.extend(told.iter().map(|id| Change::Mailbox(*id)));
+        changes::notify_id(engine, org_id, ch);
+        for id in told {
+            // a running agent reads a notice at its next tool boundary; nobody is woken for one
+            if let Some(h) = engine.agents.get(id) {
+                h.send(crate::runtime::AgentMsg::Wake);
+            }
+        }
+    }
+    for (event, peer, name, by) in events {
+        let extra = match by {
+            Some(b) => json!({ "by": b }),
+            None => json!({}),
+        };
+        crate::domain::hub_thread_events::emit(engine, org_id, event, &peer, &name, extra, None);
+    }
+    Ok(())
+}
+
+#[nolog]
+fn listening_word(state: Option<bool>) -> &'static str {
+    match state {
+        Some(true) => "active",
+        Some(false) => "inactive",
+        None => "unavailable",
+    }
+}
+
+#[nolog]
+fn heard_listening(rows: &[tokio_postgres::Row]) -> BTreeMap<(String, String), Option<bool>> {
+    rows.iter()
+        .map(|r| {
+            let (any, said): (Option<bool>, Option<bool>) = (r.get(2), r.get(3));
+            let state = if any == Some(true) { Some(true) } else if said == Some(true) { Some(false) } else { None };
+            ((r.get(0), r.get(1)), state)
+        })
+        .collect()
+}
+
+/// What the other side reports of the org's open threads on one hub: the whole map of a poll answer (a thread not
+/// in it has no status). Written only where it differs. `quiet`: the first word on a connection is no news;
+/// later, a thread whose listening changed (over all the hubs that hold it) says `thread.listening.changed`.
+#[logged]
+pub async fn hear_status(engine: &Engine, org_id: i64, hub: &str, status: &BTreeMap<(String, String), (bool, bool)>, quiet: bool) -> Result<()> {
+    let mut c = engine.db.get().await?;
+    let had = c
+        .query(
+            "SELECT peer, name, peer_listening, peer_active_now FROM ot.hub_threads
+              WHERE org_id = $1 AND hub = $2 AND (peer_listening IS NOT NULL OR peer_active_now IS NOT NULL)",
+            &[&org_id, &hub],
+        )
+        .await?;
+    let mut set: Vec<(String, String, Option<(bool, bool)>)> = Vec::new();
+    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+    for r in &had {
+        let key: (String, String) = (r.get(0), r.get(1));
+        let was: (Option<bool>, Option<bool>) = (r.get(2), r.get(3));
+        match status.get(&key) {
+            Some(now) if was == (Some(now.0), Some(now.1)) => {}
+            Some(now) => set.push((key.0.clone(), key.1.clone(), Some(*now))),
+            None => set.push((key.0.clone(), key.1.clone(), None)),
+        }
+        seen.insert(key);
+    }
+    for (key, now) in status {
+        if !seen.contains(key) {
+            set.push((key.0.clone(), key.1.clone(), Some(*now)));
+        }
+    }
+    if set.is_empty() {
+        return Ok(());
+    }
+    const MERGED: &str = "SELECT h.peer, h.name, bool_or(coalesce(h.peer_listening, false)), bool_or(h.peer_listening IS NOT NULL)
+          FROM ot.hub_threads h
+          JOIN (SELECT DISTINCT * FROM unnest($2::text[], $3::text[]) AS u(peer, name)) n ON n.peer = h.peer AND n.name = h.name
+         WHERE h.org_id = $1 GROUP BY h.peer, h.name";
+    let (peers, names): (Vec<String>, Vec<String>) = set.iter().map(|s| (s.0.clone(), s.1.clone())).unzip();
+    let tx = c.transaction().await?;
+    let before = heard_listening(&tx.query(MERGED, &[&org_id, &peers, &names]).await?);
+    let mut written = 0;
+    for (peer, name, now) in &set {
+        written += tx
+            .execute(
+                "UPDATE ot.hub_threads SET peer_listening = $5, peer_active_now = $6 WHERE org_id = $1 AND hub = $2 AND peer = $3 AND name = $4",
+                &[&org_id, &hub, peer, name, &now.map(|s| s.0), &now.map(|s| s.1)],
+            )
+            .await?;
+    }
+    let after = heard_listening(&tx.query(MERGED, &[&org_id, &peers, &names]).await?);
+    tx.commit().await?;
+    drop(c);
+    if written == 0 {
+        return Ok(());
+    }
+    changes::notify_id(engine, org_id, vec![Change::OrgInbox]);
+    if !quiet {
+        for (key, now) in &after {
+            if before.get(key).copied().flatten() != *now {
+                crate::domain::hub_thread_events::emit(engine, org_id, "thread.listening.changed", &key.0, &key.1, json!({ "side": "them", "state": listening_word(*now) }), None);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A hub's connection went down: what the other side reported there is the hub's memory, and no longer known.
+#[logged]
+pub async fn forget_status(engine: &Engine, org_id: i64, hub: &str) -> Result<()> {
+    let n = engine
+        .db
+        .get()
+        .await?
+        .execute(
+            "UPDATE ot.hub_threads SET peer_listening = NULL, peer_active_now = NULL
+              WHERE org_id = $1 AND hub = $2 AND (peer_listening IS NOT NULL OR peer_active_now IS NOT NULL)",
+            &[&org_id, &hub],
+        )
+        .await?;
+    if n > 0 {
+        changes::notify_id(engine, org_id, vec![Change::OrgInbox]);
+    }
+    Ok(())
+}
+
+/// At the engine's start: nothing a former run heard of the other sides is known any more (each hub says it
+/// again with its first poll answer).
+#[logged]
+pub async fn clear_statuses(engine: &Engine) -> Result<()> {
+    engine
+        .db
+        .get()
+        .await?
+        .execute("UPDATE ot.hub_threads SET peer_listening = NULL, peer_active_now = NULL WHERE peer_listening IS NOT NULL OR peer_active_now IS NOT NULL", &[])
+        .await?;
+    Ok(())
+}
+
+// ------------------------------------------------------------ routing in
+
+/// Where a received row of a thread goes (contract section 4, "In"), when its thread has a binder or weak links.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum In {
+    /// its thread's create-and-bind is pending: held, and handed on once when that is settled or dropped
+    Held,
+    /// a reply to a weak thread link's message: those agents; an agent binder gets one passive copy, a project
+    /// binder no job
+    Weak { agents: Vec<(i64, String)>, binder: Option<(i64, String)> },
+    /// bound to an agent: that agent alone, waiting for it when it is halted or frozen
+    Agent { id: i64, name: String },
+    /// bound to a project: its queue's own rules, within this thread (`link`: the binding)
+    Project { id: i64, name: String, link: i64 },
+}
+
+/// Decide where a received `org_inbox` row goes because of its thread; None: it is routed as mail always was
+/// (no thread, or a thread with neither a binder nor a weak link that the row answers). Decides only: the
+/// caller (`orginbox_jobs::publish`, and the Do not disturb pull) acts on it.
+#[logged]
+pub(crate) async fn route_in(c: &impl GenericClient, org: i64, row: &Value) -> Result<Option<In>> {
+    let (Some(peer), Some(name)) = (row["peer"].as_str(), row["hub_thread"].as_str()) else { return Ok(None) };
+    if !peer.starts_with("@net:") || !valid_name(name) {
+        return Ok(None);
+    }
+    // a create-and-bind is on its way, or mail held for one still waits ahead of this row
+    let held: bool = c
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM ot.hub_thread_links WHERE org_id = $1 AND peer = $2 AND name = $3 AND ended_at IS NULL AND pending)
+                 OR EXISTS (SELECT 1 FROM ot.org_inbox WHERE org_id = $1 AND thread_held AND peer = $2 AND hub_thread = $3 AND id < $4)",
+            &[&org, &peer, &name, &row["id"].as_i64().unwrap_or(0)],
+        )
+        .await?
+        .get(0);
+    if held {
+        return Ok(Some(In::Held));
+    }
+    let all: Vec<Link> = links(c, org, Some(peer), Some(name)).await?.into_iter().map(|l| l.2).filter(|l| !l.pending).collect();
+    if all.is_empty() {
+        return Ok(None);
+    }
+    let binder = all.iter().find(|l| l.role == "primary");
+    // 1. a reply to a weak thread link's message: the row quotes one of this org's sent rows of the same contact
+    //    and thread that went out over a link that still stands
+    let weak: Vec<&Link> = all.iter().filter(|l| l.role == "weak" && l.kind == "agent").collect();
+    if !weak.is_empty() {
+        let refs: Vec<String> = crate::domain::replies::snapshots(row.get("reply_to"), row.get("replies"))
+            .iter()
+            .filter(|q| q["box"] == "org")
+            .filter_map(|q| q["id"].as_str().map(str::to_string))
+            .collect();
+        if !refs.is_empty() {
+            let sent = c
+                .query(
+                    "SELECT uid, via_thread_weak FROM ot.org_inbox
+                      WHERE org_id = $1 AND uid = ANY($2) AND dir = 'out' AND peer = $3 AND hub_thread = $4 AND via_thread_weak IS NOT NULL",
+                    &[&org, &refs, &peer, &name],
+                )
+                .await?;
+            let mut agents: Vec<(i64, String)> = Vec::new();
+            for id in &refs {
+                let Some(via) = sent.iter().find(|r| r.get::<_, String>(0) == *id).map(|r| r.get::<_, i64>(1)) else { continue };
+                if let Some(l) = weak.iter().find(|l| l.id == via) {
+                    if !agents.iter().any(|a| a.0 == l.node_id) {
+                        agents.push((l.node_id, l.node.clone()));
+                    }
+                }
+            }
+            if !agents.is_empty() {
+                let binder = binder.filter(|b| b.kind == "agent").map(|b| (b.node_id, b.node.clone()));
+                return Ok(Some(In::Weak { agents, binder }));
+            }
+        }
+    }
+    // 2. bound to an agent; 3. bound to a project. Neither: as mail always went
+    Ok(binder.map(|b| {
+        if b.kind == "project" {
+            In::Project { id: b.node_id, name: b.node.clone(), link: b.id }
+        } else {
+            In::Agent { id: b.node_id, name: b.node.clone() }
+        }
+    }))
+}
+
+/// Whether this agent is the binder of any thread (the Do not disturb pull admits it for its own threads' mail).
+#[logged]
+pub(crate) async fn binds_any(c: &impl GenericClient, org: i64, node_id: i64) -> Result<bool> {
+    Ok(c
+        .query_opt(
+            "SELECT 1 FROM ot.hub_thread_links WHERE org_id = $1 AND node_id = $2 AND role = 'primary' AND ended_at IS NULL AND NOT pending LIMIT 1",
+            &[&org, &node_id],
+        )
+        .await?
+        .is_some())
+}
+
+/// The recipients of one thread row, for `thread.mail.waiting` once its delivery is committed (contract section
+/// 7): the event is seen only by an agent that got that mail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ThreadMail {
+    pub peer: String,
+    pub thread: String,
+    /// `binder`, `project`, `weak` or `mailbox`
+    pub route: &'static str,
+    pub only: Vec<i64>,
+}
+
+/// Say `thread.mail.waiting` for these deliveries (never for outgoing mail, never while Org Do not disturb holds
+/// the row: a held row is not delivered, so it is not here).
+#[logged]
+pub(crate) fn mail_waiting(engine: &Engine, org_id: i64, mails: Vec<ThreadMail>) {
+    for m in mails {
+        if m.only.is_empty() {
+            continue;
+        }
+        crate::domain::hub_thread_events::emit(engine, org_id, "thread.mail.waiting", &m.peer, &m.thread, json!({ "route": m.route }), Some(m.only));
+    }
+}
+
+/// The rows held while this thread's create-and-bind was pending are published now, in arrival order, by the
+/// ordinary path, to whoever is entitled now; each once. Called when the pending link is settled or dropped
+/// (`hub_thread_ops`), and by the network pass for rows nobody released (`sweep_held`). How many it handled.
+#[logged]
+pub async fn release_held(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str) -> Result<usize> {
+    crate::domain::orginbox::release_thread_held(engine, org_id, peer, name).await
+}
+
+/// Each network pass: held rows whose thread has no pending link any more are released (a create-and-bind that
+/// ended while the engine stopped, or whose caller never got to release them). One probe of a partial index
+/// that is empty unless a create-and-bind is under way.
+#[logged]
+pub async fn sweep_held(engine: &Arc<Engine>) -> Result<()> {
+    let rows = {
+        let c = engine.db.get().await?;
+        c.query(
+            "SELECT DISTINCT i.org_id, i.peer, i.hub_thread FROM ot.org_inbox i
+              WHERE i.thread_held AND i.hub_thread IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM ot.hub_thread_links l WHERE l.org_id = i.org_id AND l.peer = i.peer AND l.name = i.hub_thread
+                                   AND l.ended_at IS NULL AND l.pending)
+              LIMIT 50",
+            &[],
+        )
+        .await?
+    };
+    for r in rows {
+        let (org, peer, name): (i64, String, String) = (r.get(0), r.get(1), r.get(2));
+        release_held(engine, org, &peer, &name).await?;
+    }
+    Ok(())
+}
+
+/// The wrapper line of a passive copy of thread mail (`ot.mail.extra.thread_copy`), or None for any other mail:
+/// what someone else wrote in a thread bound to the reader, or a reply that went to a weak link's agent.
+#[nolog]
+pub(crate) fn copy_note(extra: &Value) -> Option<String> {
+    let copy = extra.get("thread_copy")?;
+    let thread = extra["hub_thread"].as_str().filter(|t| valid_name(t))?;
+    match copy["dir"].as_str()? {
+        "out" => {
+            let peer = copy["peer"].as_str()?;
+            let by = match copy["by"].as_str() {
+                Some("user") | None => "the user",
+                Some(agent) => agent,
+            };
+            Some(format!("Passive copy: {by} wrote this to {peer} in thread {thread}, which is bound to you. No reply is expected."))
+        }
+        "in" => {
+            let to = copy["to"].as_str()?;
+            Some(format!("Passive copy: this reply in thread {thread}, which is bound to you, answers a message {to} sent over a weak link to the thread; {to} received it."))
+        }
+        _ => None,
+    }
+}
+
+// ------------------------------------------------------------ the send plan
+
+/// The thread an outside send is in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct InThread {
+    /// `@net:<address>`
+    pub peer: String,
+    pub name: String,
+    /// the message named it (else it is the thread of the mail it answers)
+    pub named: bool,
+}
+
+/// The right an outside send in a thread rests on (contract section 4, "Out"), rechecked in the queueing
+/// transaction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Right {
+    /// the user, a primary mailbox holder or a top-level agent: any thread
+    Any,
+    /// the thread's agent binder (its link)
+    Binder(i64),
+    /// a weak thread link (its link)
+    Weak(i64),
+    /// an org-mailbox weak link: a thread nobody is bound to
+    MailboxWeak,
+    /// a worker through its job (D10): the binding the job came through, or none for a job of a thread nobody
+    /// was bound to
+    Job(Option<i64>),
+}
+
+/// One outside send in a thread, as `plan_send` decided it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SendPlan {
+    /// `@net:<address>`
+    pub peer: String,
+    /// the thread it goes out in
+    pub thread: String,
+    /// the weak thread link it goes out over (`ot.org_inbox.via_thread_weak`): a reply quoting it comes back to
+    /// that agent while the link stands
+    pub via_weak: Option<i64>,
+    /// the sender is a primary mailbox holder or a top-level agent: its standing in the org mailbox is taken as
+    /// for any outside send (`orginbox::ensure_holders`)
+    pub mailbox: bool,
+    right: Right,
+}
+
+impl SendPlan {
+    /// The send rests on the sender's job (D10): the sent row records the job, as any job reply does.
+    #[nolog]
+    pub(crate) fn by_job(&self) -> bool {
+        matches!(self.right, Right::Job(_))
+    }
+}
+
+/// The thread an outside send is in (contract section 4, "Out"): the one the message names, or the one of the
+/// mail it answers. A reply stays in its thread: naming another one than the answered mail's is refused. None:
+/// the main conversation. `to` is the bare recipient (`net:<address>` or `org:<slug>`).
+#[logged]
+pub(crate) async fn thread_of_send(engine: &Engine, org_id: i64, out: &Outgoing, to: &str) -> Result<Option<InThread>> {
+    let named = out.thread.as_deref().map(str::trim).filter(|t| !t.is_empty());
+    let Some(address) = to.strip_prefix("net:") else {
+        if named.is_some() {
+            crate::refuse!(BadRequest, "a thread is for mail to one mail hub contact (@net:<address>); mail between organizations on this computer has no threads; nothing was sent");
+        }
+        return Ok(None);
+    };
+    if let Some(n) = named {
+        if !valid_name(n) {
+            crate::refuse!(BadRequest, "{NAME_RULE}; nothing was sent");
+        }
+    }
+    let peer = format!("@net:{}", address.trim());
+    let agent: Option<i64> = match &out.from {
+        crate::domain::mail::From::Agent { id, .. } => Some(*id),
+        _ => None,
+    };
+    let quotes = crate::domain::replies::snapshots(out.reply_to.as_ref(), Some(&json!(out.replies)));
+    let mut answered: Vec<String> = Vec::new();
+    if !quotes.is_empty() {
+        let c = engine.db.get().await?;
+        for q in &quotes {
+            let Some(id) = q["id"].as_str() else { continue };
+            let found: Option<String> = if q["box"] == "org" {
+                // one of the org mailbox's own rows of this contact
+                c.query_opt("SELECT hub_thread FROM ot.org_inbox WHERE org_id = $1 AND uid = $2 AND peer = $3", &[&org_id, &id, &peer]).await?.and_then(|r| r.get(0))
+            } else {
+                // the sender's own copy of thread mail from this contact (or its passive copy of mail to it)
+                c.query_opt(
+                    "SELECT extra->>'hub_thread' FROM ot.mail
+                      WHERE org_id = $1 AND uid = $2 AND (sender = $3 OR extra->'thread_copy'->>'peer' = $3)
+                        AND ($4::bigint IS NULL OR recipient_agent_id = $4 OR sender_agent_id = $4)",
+                    &[&org_id, &id, &peer, &agent],
+                )
+                .await?
+                .and_then(|r| r.get(0))
+            };
+            if let Some(t) = found.filter(|t| valid_name(t)) {
+                if !answered.contains(&t) {
+                    answered.push(t);
+                }
+            }
+        }
+    }
+    if answered.len() > 1 {
+        crate::refuse!(BadRequest, "the messages you answer are in different threads ({}); a reply stays in one thread; nothing was sent", answered.join(", "));
+    }
+    let name = match (named, answered.into_iter().next()) {
+        (Some(n), Some(a)) if n != a => {
+            crate::refuse!(BadRequest, "the message you answer is in thread {a} with {peer}: a reply stays in its thread (you named {n}); nothing was sent")
+        }
+        (Some(n), _) => (n.to_string(), true),
+        (None, Some(a)) => (a, false),
+        (None, None) => return Ok(None),
+    };
+    Ok(Some(InThread { peer, name: name.0, named: name.1 }))
+}
+
+#[nolog]
+fn threads_line(mine: &[(String, String, String)]) -> String {
+    mine.iter()
+        .map(|(peer, name, role)| format!("{name} with {peer} ({})", if role == "primary" { "binder" } else { "weak link" }))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// A typing mistake never starts a conversation: a thread a message names must be one the org's hubs list (or one
+/// that has a settled link: its news is on the way). The thread of answered mail needs no such check.
+#[logged]
+async fn must_exist(c: &impl GenericClient, org_id: i64, t: &InThread, linked: bool) -> Result<()> {
+    if !t.named || linked {
+        return Ok(());
+    }
+    if c.query_opt("SELECT 1 FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3 LIMIT 1", &[&org_id, &t.peer, &t.name]).await?.is_none() {
+        crate::refuse!(
+            NotFound,
+            "no thread named {} with {} on this organization's mail hubs; nothing was sent (orgtree_thread action=list shows the threads, action=create makes one)",
+            t.name,
+            t.peer
+        );
+    }
+    Ok(())
+}
+
+/// Whether this agent may write to the contact in this thread, and how (contract section 4, "Out"; plan section
+/// 4.1), in this order: a worker through its job, while the binding the job came through stands; a primary
+/// mailbox holder or a top-level agent, in any thread; the thread's agent binder; a weak thread link; an
+/// org-mailbox weak link, in a thread nobody is bound to. Anyone else is refused, and the refusal lists the
+/// sender's own threads. `job`: the job right `orginbox_jobs::reply_right` found for this very send;
+/// `job_named`: it names a job copy whose right is gone.
+#[logged]
+pub(crate) async fn plan_send(engine: &Engine, org_id: i64, sender: (i64, &str), t: &InThread, job: Option<&str>, job_named: bool) -> Result<SendPlan> {
+    let c = engine.db.get().await?;
+    let all: Vec<Link> = links(&**c, org_id, Some(t.peer.as_str()), Some(t.name.as_str())).await?.into_iter().map(|l| l.2).filter(|l| !l.pending).collect();
+    must_exist(&**c, org_id, t, !all.is_empty()).await?;
+    let binder = all.iter().find(|l| l.role == "primary");
+    let weak = all.iter().find(|l| l.role == "weak" && l.node_id == sender.0).map(|l| l.id);
+    let plan = |right: Right, via_weak: Option<i64>| SendPlan { peer: t.peer.clone(), thread: t.name.clone(), via_weak, mailbox: right == Right::Any, right };
+    // 1. a worker through its job: the answer goes out in the job's thread and nowhere else
+    let mut job_ended = job_named;
+    if let Some(job) = job {
+        let j = c
+            .query_opt("SELECT extra->'org_inbox'->>'hub_thread', (extra->'org_inbox'->>'thread_link')::bigint FROM ot.mail WHERE org_id = $1 AND uid = $2", &[&org_id, &job])
+            .await?;
+        let (of, through): (Option<String>, Option<i64>) = match &j {
+            Some(r) => (r.get(0), r.get(1)),
+            None => (None, None),
+        };
+        if of.as_deref() == Some(t.name.as_str()) {
+            // A6: the right ends at once when the thread is unbound or moved; a job of a thread nobody was bound
+            // to ends when somebody is bound
+            let stands = match through {
+                Some(l) => binder.is_some_and(|b| b.id == l && b.kind == "project"),
+                None => binder.is_none(),
+            };
+            if stands {
+                return Ok(plan(Right::Job(through), None));
+            }
+        }
+        job_ended = true;
+    }
+    // 2. a primary mailbox holder or a top-level agent: any thread
+    let raw: Value = c.query_one("SELECT settings FROM ot.orgs WHERE id = $1", &[&org_id]).await?.get(0);
+    let multi = crate::feed::groups::effective_settings(&raw, &engine.settings.defaults())["org_inbox_multi_holder"].as_bool().unwrap_or(false);
+    let holder = crate::domain::orginbox::holder_agents(&**c, org_id, multi).await?.iter().any(|h| h == sender.1);
+    let top = !holder
+        && c.query_opt(
+            "SELECT 1 FROM ot.agents WHERE id = $1 AND org_id = $2 AND state = 'live' AND kind = 'agent' AND ot.outside_top_level(id)",
+            &[&sender.0, &org_id],
+        )
+        .await?
+        .is_some();
+    if holder || top {
+        return Ok(plan(Right::Any, weak));
+    }
+    // 3. the thread's agent binder
+    if let Some(b) = binder.filter(|b| b.node_id == sender.0 && b.kind == "agent") {
+        return Ok(plan(Right::Binder(b.id), None));
+    }
+    // 4. a weak thread link
+    if let Some(l) = weak {
+        return Ok(plan(Right::Weak(l), Some(l)));
+    }
+    // 5. an org-mailbox weak link: a thread nobody is bound to, never a bound one
+    if binder.is_none() && crate::domain::orginbox::weak_agents(&**c, org_id).await?.iter().any(|h| h == sender.1) {
+        return Ok(plan(Right::MailboxWeak, None));
+    }
+    let mine = links_of(&**c, org_id, sender.0).await?;
+    let own = if mine.is_empty() { String::new() } else { format!(" Your threads: {}.", threads_line(&mine)) };
+    if job_ended {
+        crate::refuse!(
+            Forbidden,
+            "your job no longer lets you answer {} in thread {}: the thread was unbound or moved, or the job is acked or no longer yours; nothing was sent.{own}",
+            t.peer,
+            t.name
+        );
+    }
+    if binder.is_some() {
+        crate::refuse!(
+            Forbidden,
+            "thread {} with {} is bound: its binder, an agent with a weak link to it, a primary org-mailbox holder or a top-level agent may write in it; nothing was sent (orgtree_thread action=request asks for a link).{own}",
+            t.name,
+            t.peer
+        );
+    }
+    crate::refuse!(
+        Forbidden,
+        "writing in thread {} with {} needs a link to that thread or the org-mailbox audience; nothing was sent (orgtree_thread action=request asks for a link).{own}",
+        t.name,
+        t.peer
+    );
+}
+
+/// The user's own send in a thread (or the engine's): no right to check; the thread a message names must exist.
+#[logged]
+pub(crate) async fn plan_free(engine: &Engine, org_id: i64, t: &InThread) -> Result<SendPlan> {
+    let c = engine.db.get().await?;
+    must_exist(&**c, org_id, t, false).await?;
+    Ok(SendPlan { peer: t.peer.clone(), thread: t.name.clone(), via_weak: None, mailbox: false, right: Right::Any })
+}
+
+/// Inside the queueing transaction: the right the plan rests on must still hold, its link row locked `FOR
+/// SHARE`, so an unbind or a move that commits first refuses the send and one that comes after finds the send
+/// accepted (A6: "a send already accepted finishes").
+#[logged]
+pub(crate) async fn recheck_send(tx: &impl GenericClient, org_id: i64, plan: &SendPlan, sender: Option<i64>) -> Result<()> {
+    let bound_now = "SELECT 1 FROM ot.hub_thread_links l JOIN ot.agents a ON a.id = l.node_id AND a.state = 'live'
+          WHERE l.org_id = $1 AND l.peer = $2 AND l.name = $3 AND l.role = 'primary' AND l.ended_at IS NULL AND NOT l.pending LIMIT 1";
+    let stands = match &plan.right {
+        Right::Any => true,
+        Right::Binder(l) | Right::Weak(l) => {
+            let role = if matches!(plan.right, Right::Binder(_)) { "primary" } else { "weak" };
+            tx.query_opt(
+                "SELECT 1 FROM ot.hub_thread_links l JOIN ot.agents a ON a.id = l.node_id AND a.state = 'live'
+                  WHERE l.id = $1 AND l.org_id = $2 AND l.node_id = $3 AND l.role = $4 AND l.ended_at IS NULL AND NOT l.pending
+                    FOR SHARE OF l",
+                &[l, &org_id, &sender.unwrap_or(0), &role],
+            )
+            .await?
+            .is_some()
+        }
+        Right::Job(Some(l)) => tx
+            .query_opt(
+                "SELECT 1 FROM ot.hub_thread_links l JOIN ot.agents a ON a.id = l.node_id AND a.state = 'live' AND a.kind = 'project'
+                  WHERE l.id = $1 AND l.org_id = $2 AND l.role = 'primary' AND l.ended_at IS NULL FOR SHARE OF l",
+                &[l, &org_id],
+            )
+            .await?
+            .is_some(),
+        Right::MailboxWeak | Right::Job(None) => tx.query_opt(bound_now, &[&org_id, &plan.peer, &plan.thread]).await?.is_none(),
+    };
+    if !stands {
+        crate::refuse!(
+            Forbidden,
+            "thread {} with {} was unbound, moved or bound while this message was being sent, and with that your right to write in it ended; nothing was sent",
+            plan.thread,
+            plan.peer
+        );
+    }
+    Ok(())
+}
+
+/// Inside the queueing transaction, once the sent row is stored: when someone other than the thread's agent
+/// binder writes in a bound thread, the binder gets one passive copy (a notice from the engine: it wakes nobody),
+/// so it sees everything written in its thread while it is bound (plan section 4.1). A project binder gets no
+/// job for it. Returns the binder, for the notification after the commit.
+#[logged]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn copy_to_binder(tx: &impl GenericClient, org_id: i64, plan: &SendPlan, by: &str, sender: Option<i64>, org_row: &str, body: &str, attachments: &[Value]) -> Result<Option<i64>> {
+    let Some(b) = tx
+        .query_opt(
+            "SELECT a.id, a.name FROM ot.hub_thread_links l JOIN ot.agents a ON a.id = l.node_id AND a.state = 'live' AND a.kind = 'agent'
+              WHERE l.org_id = $1 AND l.peer = $2 AND l.name = $3 AND l.role = 'primary' AND l.ended_at IS NULL AND NOT l.pending",
+            &[&org_id, &plan.peer, &plan.thread],
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    let (id, name): (i64, String) = (b.get(0), b.get(1));
+    if sender == Some(id) {
+        return Ok(None);
+    }
+    // from the engine, never from the writer: the writer's Sent box holds its one message, the org mailbox's row
+    tx.execute(
+        "INSERT INTO ot.mail (uid, org_id, sender, recipient_kind, recipient_agent_id, recipient_name, kind, notice, body, attachments, state, extra)
+         VALUES ($1, $2, '@system', 'agent', $3, $4, 'system', true, $5, $6, 'pending', $7)",
+        &[
+            &uid("m"), &org_id, &id, &name, &crate::util::pg_text(body).as_ref(),
+            &crate::util::pg_json(&Value::Array(attachments.to_vec())).as_ref(),
+            &json!({ "hub_thread": plan.thread, "thread_copy": { "dir": "out", "peer": plan.peer, "by": by, "org_row": org_row } }),
+        ],
+    )
+    .await?;
+    Ok(Some(id))
+}
+
+/// The refusal for an agent whose only outside right is a thread link and that names no thread and answers no
+/// thread mail: it lists its threads (contract section 4, "Out"). An agent with no link, or a refusal that is no
+/// matter of rights, gets the refusal as it was.
+#[logged]
+pub(crate) async fn only_threads(engine: &Engine, org_id: i64, agent: i64, refusal: anyhow::Error) -> anyhow::Error {
+    if !matches!(refusal.downcast_ref::<UserError>(), Some(UserError::Forbidden(_))) {
+        return refusal;
+    }
+    let mine = match engine.db.get().await {
+        Ok(c) => links_of(&**c, org_id, agent).await.unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+    if mine.is_empty() {
+        return refusal;
+    }
+    anyhow::Error::new(UserError::Forbidden(format!(
+        "you hold a thread audience, not the org mailbox: name the thread (thread=<name>) or reply to mail from it (reply_to); nothing was sent. Your threads: {}.",
+        threads_line(&mine)
+    )))
+}
+
+/// What the sender is told beside "Queued": the thread, that a closed one is reopened by the message, and that
+/// nobody is listening on the other side when the hub says so (plan section 4.5: Inactive never refuses mail).
+#[logged]
+pub(crate) async fn sent_note(engine: &Engine, org_id: i64, plan: &SendPlan) -> String {
+    let mut note = format!(" It goes out in thread {}.", plan.thread);
+    let Ok(c) = engine.db.get().await else { return note };
+    let Ok(rows) = c.query("SELECT open, peer_listening FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3", &[&org_id, &plan.peer, &plan.thread]).await else {
+        return note;
+    };
+    let heard = rows.iter().fold(None, |all, r| merged_listening(all, r.get::<_, Option<bool>>(1)));
+    if !rows.is_empty() && !rows.iter().any(|r| r.get::<_, bool>(0)) {
+        note.push_str(" The thread is closed: this message reopens it.");
+    } else if heard == Some(false) {
+        note.push_str(&format!(" Nobody is listening on it at {} right now (it shows Inactive there); the message waits.", plan.peer));
+    }
+    note
+}
+
+// ------------------------------------------------------------ who is listening
+
+/// The org's gate over every thread (contract section 5, the table's last row).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Gate {
+    /// outside mail is delivered
+    Open,
+    /// Org Do not disturb: nothing listens; a turn already running finishes
+    Dnd,
+    /// a closed mailbox or the kill switch: nothing listens, nothing counts as active
+    Shut,
+}
+
+#[nolog]
+pub(crate) fn gate(settings: &Value, killed: bool) -> Gate {
+    if killed || !crate::domain::orginbox::enabled(settings) {
+        Gate::Shut
+    } else if crate::domain::orginbox::mode(settings) == "dnd" {
+        Gate::Dnd
+    } else {
+        Gate::Open
+    }
+}
+
+/// Contract section 5 for one thread: `(listening, active_now)` from whether whoever handles it can take a new
+/// message (`can_take`) and is in a turn (`in_turn`). Under Org Do not disturb nothing listens, but a turn that
+/// is already running finishes ("Inactive · active now"); a closed mailbox or the kill switch says neither.
+#[nolog]
+pub(crate) fn status_rule(gate: Gate, can_take: bool, in_turn: bool) -> (bool, bool) {
+    match gate {
+        Gate::Open => (can_take, in_turn),
+        Gate::Dnd => (false, in_turn),
+        Gate::Shut => (false, false),
+    }
+}
+
+/// SQL: `reach(id)`, the projects `$2` and every live project that relays one of them, at any depth (`$1` the
+/// org). A relay "Q on P" is a `fair_queue` dog owned by project Q that takes P's jobs (`projects/relay.rs`).
+const RELAYED: &str = "reach(id) AS (
+        SELECT unnest($2::bigint[])
+        UNION
+        SELECT w.owner_agent_id FROM ot.watchdogs w
+          JOIN reach r ON CASE WHEN w.kind = 'fair_queue' THEN (w.memo->>'target_id')::bigint END = r.id
+          JOIN ot.agents q ON q.id = w.owner_agent_id AND q.kind = 'project' AND q.state = 'live'
+         WHERE w.org_id = $1 AND w.kind = 'fair_queue' AND w.owner_kind = 'project' AND w.state = 'armed')";
+
+/// Whether an agent that can run has an armed `fair_queue` listener on one of these projects, or on a project
+/// reached from one of them through relays (plan section 4.5, A8). A relay into a project nobody listens on
+/// does not count.
+#[logged]
+pub(crate) async fn listened(c: &impl GenericClient, org: i64, projects: &[i64]) -> Result<bool> {
+    if projects.is_empty() {
+        return Ok(false);
+    }
+    Ok(c
+        .query_one(
+            &format!(
+                "WITH RECURSIVE {RELAYED}
+                 SELECT EXISTS (SELECT 1 FROM ot.watchdogs w
+                                  JOIN reach r ON CASE WHEN w.kind = 'fair_queue' THEN (w.memo->>'target_id')::bigint END = r.id
+                                  JOIN ot.agents a ON a.id = w.owner_agent_id AND a.state = 'live' AND a.kind = 'agent' AND a.halt IS NULL AND a.frozen IS NULL
+                                 WHERE w.org_id = $1 AND w.kind = 'fair_queue' AND w.state = 'armed')"
+            ),
+            &[&org, &projects],
+        )
+        .await?
+        .get(0))
+}
+
+/// The agents listening on these projects or on the projects relaying them (armed or paused): the ones a job of
+/// a thread bound there goes to, so their turns move its "active now".
+#[logged]
+async fn listeners(c: &impl GenericClient, org: i64, projects: &[i64]) -> Result<Vec<i64>> {
+    let rows = c
+        .query(
+            &format!(
+                "WITH RECURSIVE {RELAYED}
+                 SELECT DISTINCT a.id FROM ot.watchdogs w
+                   JOIN reach r ON CASE WHEN w.kind = 'fair_queue' THEN (w.memo->>'target_id')::bigint END = r.id
+                   JOIN ot.agents a ON a.id = w.owner_agent_id AND a.state = 'live' AND a.kind = 'agent'
+                  WHERE w.org_id = $1 AND w.kind = 'fair_queue' AND w.state IN ('armed', 'paused') ORDER BY 1"
+            ),
+            &[&org, &projects],
+        )
+        .await?;
+    Ok(rows.iter().map(|r| r.get(0)).collect())
+}
+
+/// Of these agents (the ones in a turn), who holds a job of a project-bound thread, as `(worker, binding)`: in
+/// ACK mode a job that is open, in round-robin one whose copy was delivered in the turn that is still running
+/// (plan section 4.9). Read from each worker's newest 200 mails, so the cost never grows with a queue's history.
+#[logged]
+async fn thread_workers(c: &impl GenericClient, org: i64, turning: &[i64]) -> Result<Vec<(i64, i64)>> {
+    let rows = c
+        .query(
+            "SELECT DISTINCT w.id, (j.extra->'org_inbox'->>'thread_link')::bigint
+               FROM unnest($2::bigint[]) AS w(id)
+              CROSS JOIN LATERAL (SELECT m.extra, m.turn_id FROM ot.mail m
+                                   WHERE m.recipient_agent_id = w.id AND m.recipient_kind = 'agent' ORDER BY m.id DESC LIMIT 200) c
+               JOIN ot.mail j ON j.uid = c.extra->>'outside_job' AND j.org_id = $1
+              WHERE c.extra ? 'hub_thread' AND c.extra ? 'outside_job'
+                AND j.state = 'read' AND (j.extra->'claimed'->>'by_id')::bigint = w.id
+                AND j.extra->'org_inbox' ? 'thread_link'
+                AND NOT (j.extra ? 'dead_letter') AND coalesce(j.extra->>'revoked', '') <> 'true'
+                AND ((j.extra->'claimed'->>'ack' = 'true' AND j.extra->'claimed'->>'acked_at' IS NULL)
+                  OR (coalesce(j.extra->'claimed'->>'ack', 'false') <> 'true' AND c.turn_id IS NOT NULL
+                      AND EXISTS (SELECT 1 FROM ot.turns t WHERE t.id = c.turn_id AND t.ended_at IS NULL)))",
+            &[&org, &turning],
+        )
+        .await?;
+    Ok(rows.iter().filter_map(|r| r.get::<_, Option<i64>>(1).map(|link| (r.get::<_, i64>(0), link))).collect())
+}
+
+/// Our side of the org's threads (contract section 5).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct OurSide {
+    /// a thread nobody is bound to: it follows the org mailbox
+    pub default: (bool, bool),
+    /// `(peer, name)` of each thread with a settled binder: its own `(listening, active_now)`
+    pub bound: BTreeMap<(String, String), (bool, bool)>,
+    /// the agents whose turns move any of it: those in charge of the mailbox, bound agents, and the workers of
+    /// bound projects
+    pub agents: Vec<i64>,
+}
+
+/// Compute our side. `busy`: the agents in a turn now, as the caller knows it (the live runtime for the report to
+/// the hubs; `inflight_at` for a read from the database alone). Weak links never count, and a bound agent's own
+/// Do not disturb does not either.
+#[logged]
+pub(crate) async fn our_side(c: &(impl GenericClient + Sync), org: i64, multi: bool, busy: &BTreeSet<i64>) -> Result<OurSide> {
+    let o = c.query_one("SELECT settings, killswitch IS NOT NULL FROM ot.orgs WHERE id = $1", &[&org]).await?;
+    let g = gate(&o.get::<_, Value>(0), o.get(1));
+    // not bound: today's routing would hand a new outside message to an agent that can run; active now while
+    // whoever holds the mailbox's mail is in a turn
+    let in_charge = crate::domain::orginbox::in_charge(c, org, multi).await?;
+    let reach = g == Gate::Open && crate::domain::orginbox::would_reach(c, org, multi).await?;
+    let default = status_rule(g, reach, in_charge.iter().any(|id| busy.contains(id)));
+    let mut agents: BTreeSet<i64> = in_charge.into_iter().collect();
+    let binders = c
+        .query(
+            "SELECT l.id, l.peer, l.name, a.id, a.kind, a.halt IS NULL AND a.frozen IS NULL
+               FROM ot.hub_thread_links l JOIN ot.agents a ON a.id = l.node_id AND a.state = 'live'
+              WHERE l.org_id = $1 AND l.role = 'primary' AND l.ended_at IS NULL AND NOT l.pending
+              ORDER BY l.id LIMIT 2000",
+            &[&org],
+        )
+        .await?;
+    let mut projects: Vec<i64> = binders.iter().filter(|r| r.get::<_, String>(4) == "project").map(|r| r.get::<_, i64>(3)).collect();
+    projects.sort_unstable();
+    projects.dedup();
+    let mut holding: Vec<(i64, i64)> = Vec::new();
+    if !projects.is_empty() {
+        agents.extend(listeners(c, org, &projects).await?);
+        let turning: Vec<i64> = busy.iter().copied().collect();
+        if !turning.is_empty() {
+            holding = thread_workers(c, org, &turning).await?;
+        }
+    }
+    let mut heard: BTreeMap<i64, bool> = BTreeMap::new();
+    let mut bound = BTreeMap::new();
+    for r in &binders {
+        let (link, peer, name): (i64, String, String) = (r.get(0), r.get(1), r.get(2));
+        let (node, kind, able): (i64, String, bool) = (r.get(3), r.get(4), r.get(5));
+        let (takes, in_turn) = if kind == "project" {
+            // listening while an agent that can run listens on it, or on a project its relays reach
+            let cached = heard.get(&node).copied();
+            let takes = match cached {
+                Some(yes) => yes,
+                None => {
+                    let yes = g == Gate::Open && listened(c, org, &[node]).await?;
+                    heard.insert(node, yes);
+                    yes
+                }
+            };
+            (takes, holding.iter().any(|h| h.1 == link))
+        } else {
+            // live, not halted, not frozen; an available mailbox holder does not stand in for it
+            agents.insert(node);
+            (able, busy.contains(&node))
+        };
+        bound.insert((peer, name), status_rule(g, takes, in_turn));
+    }
+    agents.extend(holding.iter().map(|h| h.0));
+    Ok(OurSide { default, bound, agents: agents.into_iter().collect() })
+}
+
+/// The most overrides one report carries (the hub's own cap).
+pub(crate) const MAX_OVERRIDES: usize = 2000;
+
+/// What an org tells its hubs of its threads (`POST /api/presence` `thread_status`; contract section 5).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Report {
+    pub default: (bool, bool),
+    /// `(hub, with, thread, status)`: an open bound thread on that hub whose status differs from the default
+    pub threads: Vec<(String, String, String, (bool, bool))>,
+    /// `(peer, name)` of every open thread: the listening reported for it (`thread.listening.changed`)
+    pub listening: BTreeMap<(String, String), bool>,
+    /// the agents whose turns move it: they kick the network pass, as the agents in charge of the mailbox do
+    pub agents: Vec<i64>,
+}
+
+impl Report {
+    /// The `thread_status` of the presence post to one hub: the default, and that hub's overrides.
+    #[nolog]
+    pub fn for_hub(&self, hub: &str) -> Value {
+        let mut threads = serde_json::Map::new();
+        let mut said = 0;
+        for (h, with, name, s) in &self.threads {
+            if h != hub || said >= MAX_OVERRIDES {
+                continue;
+            }
+            let of_peer = threads.entry(with.clone()).or_insert_with(|| json!({}));
+            of_peer[name.as_str()] = json!({ "listening": s.0, "active_now": s.1 });
+            said += 1;
+        }
+        json!({ "default": { "listening": self.default.0, "active_now": self.default.1 }, "threads": threads })
+    }
+}
+
+/// The report of one org, from the live runtime (who is in a turn) and its effective settings. Only overrides
+/// that differ from the default are said, for open threads with a binder.
+#[logged]
+pub async fn status_report(engine: &Engine, org_id: i64) -> Result<Report> {
+    let c = engine.db.get().await?;
+    let raw: Value = c.query_one("SELECT settings FROM ot.orgs WHERE id = $1", &[&org_id]).await?.get(0);
+    let multi = crate::feed::groups::effective_settings(&raw, &engine.settings.defaults())["org_inbox_multi_holder"].as_bool().unwrap_or(false);
+    // mid-turn as the chart shows it, not a turn row an engine stop may have left open (`net::presence::running`)
+    let busy: BTreeSet<i64> = {
+        let map = engine.agents.map.pin();
+        map.iter()
+            .filter(|(_, h)| h.org_id == org_id && h.view.load().get("busy").and_then(Value::as_bool).unwrap_or(false))
+            .map(|(id, _)| *id)
+            .collect()
+    };
+    let ours = our_side(&**c, org_id, multi, &busy).await?;
+    let rows = c.query("SELECT hub, peer, name FROM ot.hub_threads WHERE org_id = $1 AND open ORDER BY peer, name, hub LIMIT 5000", &[&org_id]).await?;
+    let mut threads = Vec::new();
+    let mut listening = BTreeMap::new();
+    for r in &rows {
+        let (hub, peer, name): (String, String, String) = (r.get(0), r.get(1), r.get(2));
+        let own = ours.bound.get(&(peer.clone(), name.clone())).copied();
+        listening.insert((peer.clone(), name.clone()), own.unwrap_or(ours.default).0);
+        if let Some(s) = own.filter(|s| *s != ours.default) {
+            threads.push((hub, peer.trim_start_matches("@net:").to_string(), name, s));
+        }
+    }
+    Ok(Report { default: ours.default, threads, listening, agents: ours.agents })
+}
+
+// ------------------------------------------------------------ notices
+
+/// One passive notice from the engine to each live agent that holds the primary org mailbox link (every bind,
+/// move, unbind and weak-link change is told to them, naming who did it; plan section 4.3). Returns the agents,
+/// for the caller's `Change::Mailbox` after its commit. A notice wakes nobody.
+#[logged]
+pub async fn tell_holders(tx: &tokio_postgres::Transaction<'_>, org_id: i64, text: &str) -> Result<Vec<i64>> {
+    let holders = tx
+        .query(
+            "SELECT a.id, a.name FROM ot.audiences au JOIN ot.agents a ON a.org_id = au.org_id AND a.name = au.grantee
+              WHERE au.org_id = $1 AND au.grantor = '@extern' AND au.revoked_at IS NULL AND NOT au.paused AND a.state = 'live' AND a.kind = 'agent'
+              GROUP BY a.id, a.name ORDER BY a.id LIMIT 10000",
+            &[&org_id],
+        )
+        .await?;
+    let mut told = Vec::with_capacity(holders.len());
+    for h in &holders {
+        let (id, name): (i64, String) = (h.get(0), h.get(1));
+        tx.execute(
+            "INSERT INTO ot.mail (uid, org_id, sender, recipient_kind, recipient_agent_id, recipient_name, kind, notice, body, state)
+             VALUES ($1, $2, '@system', 'agent', $3, $4, 'system', true, $5, 'pending')",
+            &[&uid("m"), &org_id, &id, &name, &text],
+        )
+        .await?;
+        told.push(id);
+    }
+    Ok(told)
+}
+
+#[cfg(test)]
+#[path = "hub_threads_tests.rs"]
+mod tests;

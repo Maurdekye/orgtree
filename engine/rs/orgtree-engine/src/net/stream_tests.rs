@@ -179,7 +179,7 @@ fn msg(n: usize) -> Value {
 }
 
 async fn poll(c: &mut Carrier, f: &Fake, wait: u64) -> Polled {
-    tokio::time::timeout(Duration::from_secs(5), c.poll(&f.addr, "ann.fake:secret", wait)).await.expect("poll finished")
+    tokio::time::timeout(Duration::from_secs(5), c.poll(&f.addr, "ann.fake:secret", wait, None)).await.expect("poll finished")
 }
 
 fn answer(p: Polled) -> (u16, Value) {

@@ -35,6 +35,7 @@ mod transfers;
 pub mod blocks;
 pub mod lockdown;
 mod stream;
+pub mod threads;
 mod incoming;
 pub mod control;
 mod failures;
@@ -214,6 +215,8 @@ pub struct Net {
     pub(crate) presence: presence::State,
     /// What each org last sent each hub as its display name (`profile`).
     pub(crate) profile: profile::State,
+    /// Hub threads (Mail hub 2.7.0 `threads`): what the client keeps in memory about them.
+    pub(crate) threads: threads::State,
     /// Blocking (Mail hub 2.6.0): (hub address, org's hub slug) → the hub's
     /// last word (whom the org blocks there, who blocks the org there).
     pub(crate) blocks: papaya::HashMap<(String, String), (Vec<String>, Vec<String>)>,
@@ -523,6 +526,8 @@ fn set_status(engine: &Engine, org_id: i64, hub_id: &str, connected: bool, error
     // a hub that comes back may have restarted and forgotten the org's busy
     if prev.connected && !connected {
         engine.net.presence.forget(org_id, hub_id);
+        // nor is what the other side said of its threads there known any longer (`net/threads.rs`)
+        engine.net.threads.forget(org_id, hub_id);
     }
     if prev.connected != connected {crate::runtime::watchdogs::events::emit(engine,crate::runtime::watchdogs::events::event(if connected{"hub.up"}else{"hub.down"},crate::runtime::watchdogs::events::Scope::Org(org_id),json!({"hub":hub_id})));}
     if changed {
@@ -638,6 +643,8 @@ async fn pass(engine: &Arc<Engine>) -> Result<()> {
     let parts = participants(engine).await?;
     engine.net.parts.store(Arc::new(parts.clone()));
     reconcile_pollers(engine, &parts);
+    // hub threads: forget what was heard over lost connections, hand on mail held for a settled create-and-bind
+    threads::pass(engine).await;
     presence::declare(engine, &parts).await;
     drain(engine, &parts).await?;
     flush_receipts(engine, &parts).await;
@@ -681,6 +688,9 @@ async fn register_pending(engine: &Arc<Engine>, parts: &[Part]) {
                         tracing::warn!(error = %format!("{e:#}"), "registration could not be recorded");
                         continue;
                     }
+                    // a hub that had to register the org again may be a rebuilt one: its thread news is read from
+                    // the beginning (`net/threads.rs`)
+                    threads::registered(engine, p.org_id, hid).await;
                     set_status(engine, p.org_id, hid, true, None);
                     succeeded(engine, addr);
                 }
@@ -753,6 +763,10 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
     let mut wait = 0;
     // one stream per poller; dropping the poller (its members changed) closes it
     let mut carrier = stream::Carrier::new();
+    // hub threads (Mail hub 2.7.0; `net/threads.rs`): what this poller asks its hub, and whether the hub said it
+    // has more thread news to give at once
+    let mut asker = threads::Asker::default();
+    let mut more = false;
     while !stop.is_cancelled() {
         let parts = engine.net.parts.load_full();
         let members: Vec<(Part, String)> = parts
@@ -768,18 +782,39 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
         }
         let auth = members.iter().map(|(p, _)| p.auth()).collect::<Vec<_>>().join(" ");
         let member_ids: Vec<_> = members.iter().map(|(p,_)|p.org_id).collect();
+        // A hub that lists `threads` is asked for thread news with each poll, and then names each message's
+        // thread. A hub that does not sees today's poll, byte for byte. While the hub's features are not known the
+        // poll waits: a thread message polled without asking would arrive as main-conversation mail.
+        let (ask, sent, quick) = match asker.ask(&engine, &members, &addr).await {
+            threads::Ask::Later => {
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                    _ = stop.cancelled() => break,
+                }
+                continue;
+            }
+            threads::Ask::Plain => (None, Vec::new(), false),
+            threads::Ask::Threads { body, sent, quick } => (Some(body), sent, quick),
+        };
+        if quick || std::mem::take(&mut more) {
+            wait = 0;
+        }
         // the hub's stream when it offers one (Mail hub 2.5.0), else the HTTP long poll
         let polled = tokio::select! {
-            p = carrier.poll(&addr, &auth, wait) => p,
+            p = carrier.poll(&addr, &auth, wait, ask.as_ref()) => p,
             _ = stop.cancelled() => break,
         };
         let (code, data) = match polled {
             stream::Polled::Answer(code, data) => (code, Some(data)),
             stream::Polled::Http => {
-                let req = request(&engine, &member_ids, HTTP
+                let mut post = HTTP
                     .post(format!("{addr}/api/poll?wait={wait}"))
                     .timeout(Duration::from_secs(POLL_WAIT_S + 15))
-                    .header("X-Org-Auth", auth));
+                    .header("X-Org-Auth", auth);
+                if let Some(body) = &ask {
+                    post = post.json(body);
+                }
+                let req = request(&engine, &member_ids, post);
                 let res = tokio::select! {
                     r = req => r,
                     _ = stop.cancelled() => break,
@@ -798,6 +833,12 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
                 (code, if code == 200 { r.json::<Value>().await.ok() } else { None })
             }
         };
+        // a hub refuses a poll that asks about an address it does not know (HTTP 422): the connection is fine; that
+        // member is found and the others are asked for (`threads::Asker`)
+        if code == 422 && !sent.is_empty() {
+            asker.refused_poll(&sent);
+            continue;
+        }
         if code != 200 {
             failed(&engine, &addr);
             for (p, hid) in &members {
@@ -839,6 +880,12 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
             if !forgotten.contains(&p.org_id) {
                 set_status(&engine, p.org_id, hid, true, None);
             }
+        }
+        // thread news and the other side's statuses, before the answer's mail: a message then finds its thread and
+        // the thread's links as the hub has them now
+        if !sent.is_empty() {
+            asker.answered(&sent);
+            more = threads::heard(&engine, &members, &data, &sent).await;
         }
         // inbound: deliver first, then acknowledge custody
         for (p, hid) in &members {
@@ -943,7 +990,10 @@ async fn publish_inbound(engine: &Arc<Engine>, p: &Part, hub_id: &str, addr: &st
     // agents read the message (and their charter already names it)
     crate::phone::on_inbound(engine, p.org_id, from, &body, mid).await;
     let references = crate::domain::replies::incoming(reply_to,m.get("meta"));
-    let fresh = crate::domain::orginbox::deliver_inbound_replies(engine, p.org_id, &format!("@net:{from}"), &body, attachments, mid, hub_id, &references).await?;
+    // the hub thread the message is in (a poll that asked names it; `net/threads.rs`): a name the engine would
+    // not take is no thread, and the message is the main conversation's
+    let thread = m["thread"].as_str().filter(|t| crate::domain::hub_threads::valid_name(t));
+    let fresh = crate::domain::orginbox::deliver_inbound_in(engine, p.org_id, &format!("@net:{from}"), &body, attachments, mid, hub_id, &references, thread).await?;
     let _ = fresh;
     engine.net.owed.pin().insert((p.org_id, mid.to_string(), "delivered"), addr.to_string());
     Ok(())
@@ -1017,9 +1067,12 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
         let client = engine.db.get().await?;
         client
             .query(
-                "SELECT id, org_id, peer, body, at, attachments, net_id, last_err, kind, reply_to, hub, replies FROM ot.org_inbox i
+                // one queue per conversation: the main one with a contact, and each hub thread with it (a thread
+                // message never waits behind main-conversation mail, nor the other way round)
+                "SELECT id, org_id, peer, body, at, attachments, net_id, last_err, kind, reply_to, hub, replies, hub_thread FROM ot.org_inbox i
                   WHERE dir = 'out' AND state = 'queued' AND org_id = ANY($1)
                     AND NOT EXISTS (SELECT 1 FROM ot.org_inbox earlier WHERE earlier.org_id=i.org_id AND earlier.peer=i.peer
+                        AND earlier.hub_thread IS NOT DISTINCT FROM i.hub_thread
                         AND earlier.dir='out' AND earlier.state='queued' AND earlier.id<i.id) ORDER BY (id<=$2),id LIMIT 100",
                 &[&ids,&cursor],
             )
@@ -1034,7 +1087,20 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
         let last_err: Option<String> = r.get(7);
         let net_id: String = r.get::<_, Option<String>>(6).unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
         let pinned: Option<String> = r.get(10);
-        let selected = match pinned { Some(ref id) => p.hubs.iter().find(|(h,_)| h==id).cloned(), None => pick_hub(engine,p,&peer) };
+        // the hub thread the message is in (USER 2026-12-03 m3bdf028e3871): it goes through a hub that holds the
+        // thread (`threads::hub_for`), to the thread route
+        let thread: Option<String> = r.get(12);
+        let selected = match (&pinned, &thread) {
+            (Some(id), _) => p.hubs.iter().find(|(h,_)| h==id).cloned(),
+            (None, Some(name)) => match threads::hub_for(engine, p, &peer, name).await? {
+                Ok(hub) => Some(hub),
+                Err(why) => {
+                    stamp(engine, org_id, row_id, last_err.as_deref(), &why, false).await?;
+                    continue;
+                }
+            },
+            (None, None) => pick_hub(engine,p,&peer),
+        };
         let Some((hid, addr)) = selected else {
             stamp(engine, org_id, row_id, last_err.as_deref(), "no mail hub is enabled for this organization", false).await?;
             continue;
@@ -1062,8 +1128,11 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
             }
         };
         engine.db.get().await?.execute("UPDATE ot.org_inbox SET net_id=$2 WHERE id=$1 AND net_id IS NULL", &[&row_id,&net_id]).await?;
+        // a thread message never takes the plain send: a hub without threads must refuse it, not deliver it into the
+        // main conversation
+        let url = match &thread { Some(_) => format!("{addr}/api/threads/send"), None => format!("{addr}/api/send") };
         let res = request(engine, &[org_id], HTTP
-            .post(format!("{addr}/api/send"))
+            .post(url)
             .timeout(Duration::from_secs(30))
             .header("X-Org-Auth", p.auth())
             .json(&outgoing_payload(&r, &net_id, &p.net_slug, att_ids)?)).await;
@@ -1102,9 +1171,23 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
                     stamp(engine, org_id, row_id, last_err.as_deref(), "HTTP 403", true).await?;
                 }
             }
+            // A hub that can never take this thread message ends the row (failed, never retried, never sent as a
+            // plain message; its sender is told): an older hub has no such route (404), or the hub has no thread
+            // of that name with this contact (422 `unknown_thread`).
+            Ok(resp) if thread.is_some() && resp.status().as_u16() == 404 => {
+                threads::refused(engine, org_id, row_id, &peer, thread.as_deref().unwrap_or(""), "that mail hub has no threads yet (it needs Mail hub 2.7.0 or later)").await?;
+            }
             Ok(resp) if resp.status().as_u16() == 422 => {
-                let detail = resp.json::<Value>().await.ok().and_then(|v| v["detail"].as_str().map(str::to_string)).unwrap_or_else(|| "unknown recipient".into());
-                stamp(engine, org_id, row_id, last_err.as_deref(), &detail, true).await?;
+                let answer = resp.json::<Value>().await.unwrap_or(Value::Null);
+                match &thread {
+                    Some(name) if answer["unknown_thread"].is_string() => {
+                        threads::refused(engine, org_id, row_id, &peer, name, "the mail hub has no thread of that name with this contact (it was removed, or never made there)").await?;
+                    }
+                    _ => {
+                        let detail = answer["detail"].as_str().map(str::to_string).unwrap_or_else(|| "unknown recipient".into());
+                        stamp(engine, org_id, row_id, last_err.as_deref(), &detail, true).await?;
+                    }
+                }
             }
             Ok(resp) => {
                 stamp(engine, org_id, row_id, last_err.as_deref(), &format!("HTTP {}", resp.status().as_u16()), true).await?;
@@ -1149,6 +1232,12 @@ fn outgoing_payload(row: &tokio_postgres::Row, net_id: &str, from: &str, attachm
     }
     if payload.get("meta").is_some_and(|m| serde_json::to_vec(m).map_or(true,|b| b.len()>crate::domain::replies::META_MAX)) {
         crate::refuse!(BadRequest,"combined question/reply metadata exceeds 4096 bytes");
+    }
+    // A message in a hub thread names the thread, and `POST /api/threads/send` takes it there (`net/threads.rs`;
+    // USER 2026-12-03 m3bdf028e3871). The name is all a hub is told: who handles the thread inside this org never
+    // rides the wire.
+    if let Ok(Some(thread)) = row.try_get::<_, Option<String>>("hub_thread") {
+        payload["thread_id"] = json!(thread);
     }
     Ok(payload)
 }
@@ -1254,6 +1343,7 @@ pub async fn queue(
     replies: &[Value],
     job: Option<&crate::domain::orginbox::JobReply<'_>>,
     via_weak: bool,
+    thread: Option<&crate::domain::hub_threads::SendPlan>,
 ) -> Result<(String, String, Vec<String>)> {
     crate::domain::orginbox::require_enabled(engine, org_id).await?;
     if offline() {
@@ -1294,7 +1384,7 @@ pub async fn queue(
         for a in attachments { limit.check(a["bytes"].as_u64().unwrap_or(0))?; }
         limit.check_message(wire_body.len() as u64, attachments.iter().map(|a| a["bytes"].as_u64().unwrap_or(0)).sum())?;
     }
-    queue_row(engine, org_id, peer, body, by, sender, kind, attachments, reply_to, replies, job, via_weak).await
+    queue_row(engine, org_id, peer, body, by, sender, kind, attachments, reply_to, replies, job, via_weak, thread).await
 }
 
 /// Persist only; callers perform the transport/audience checks first.
@@ -1313,6 +1403,7 @@ async fn queue_row(
     replies: &[Value],
     job: Option<&crate::domain::orginbox::JobReply<'_>>,
     via_weak: bool,
+    thread: Option<&crate::domain::hub_threads::SendPlan>,
 ) -> Result<(String, String, Vec<String>)> {
     let uid = crate::util::uid("x");
     let net_id = uuid::Uuid::new_v4().simple().to_string();
@@ -1327,17 +1418,34 @@ async fn queue_row(
         crate::domain::orginbox::recheck_job_reply(&*tx, org_id, j).await?;
     }
     let via_job: Option<&str> = job.map(|j| j.job);
+    // A message in a hub thread (USER 2026-12-03 m3bdf028e3871, plan section 4): the sender's right to write there
+    // is checked again in this transaction, the row keeps the thread and the weak thread link it went out over (so
+    // the reply finds its sender), and an agent binder that is not the sender reads along (one passive copy).
+    if let Some(plan) = thread {
+        crate::domain::hub_threads::recheck_send(&*tx, org_id, plan, sender_id).await?;
+    }
+    let hub_thread: Option<&str> = thread.map(|p| p.thread.as_str());
+    let thread_weak: Option<i64> = thread.and_then(|p| p.via_weak);
     let row = tx
         .query_one(
-            "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, by_name, state, state_at, net_id, attachments, kind, reply_to, sender_agent_id, sender_generation, replies, via_job, via_weak)
-             VALUES ($1, $2, 'out', $3, $4, $5, 'queued', now(), $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id",
-            &[&uid, &org_id, &to, &crate::util::pg_text(body).as_ref(), &by, &net_id, &crate::util::pg_json(&Value::Array(attachments.to_vec())).as_ref(), &kind, &reply, &sender_id, &sender_generation, &json!(replies), &via_job, &via_weak],
+            "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, by_name, state, state_at, net_id, attachments, kind, reply_to, sender_agent_id, sender_generation, replies, via_job, via_weak, hub_thread, via_thread_weak)
+             VALUES ($1, $2, 'out', $3, $4, $5, 'queued', now(), $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING id",
+            &[&uid, &org_id, &to, &crate::util::pg_text(body).as_ref(), &by, &net_id, &crate::util::pg_json(&Value::Array(attachments.to_vec())).as_ref(), &kind, &reply, &sender_id, &sender_generation, &json!(replies), &via_job, &via_weak, &hub_thread, &thread_weak],
         )
         .await?;
     let ids = transfers::plan(&tx, org_id, row.get(0), "", "", attachments).await?;
+    let copied = match thread {
+        Some(plan) => crate::domain::hub_threads::copy_to_binder(&*tx, org_id, plan, by, sender_id, &uid, body, attachments).await?,
+        None => None,
+    };
     crate::domain::mention_navigation::record_org_mail(&*tx,org_id,&uid,body).await?;
     tx.commit().await?;
     drop(client);
+    if let Some(binder) = copied {
+        // a copy to read, never a wake: the binder's mailbox shows it, and a binder already in a turn picks it up
+        changes::notify_id(engine, org_id, vec![Change::Mailbox(binder)]);
+        if let Some(h) = engine.agents.get(binder) { h.send(crate::runtime::AgentMsg::Wake); }
+    }
     kick(engine);
     Ok((uid, to, ids))
 }
@@ -1348,7 +1456,7 @@ async fn queue_row(
 pub async fn rig_outgoing(engine: &Engine, org_id: i64, kind: &str, body: &str, replies:Option<&Value>) -> Result<Value> {
     anyhow::ensure!(crate::rig::active(), "rig mode required");
     let quotes=replies.and_then(Value::as_array).cloned().unwrap_or_default();
-    let (uid, _, _) = queue_row(engine, org_id, "peer.rig", body, "agent", None, kind, &[], quotes.first(), &quotes, None, false).await?;
+    let (uid, _, _) = queue_row(engine, org_id, "peer.rig", body, "agent", None, kind, &[], quotes.first(), &quotes, None, false, None).await?;
     let client = engine.db.get().await?;
     let row = client.query_one(
         "SELECT id,org_id,peer,body,at,attachments,net_id,last_err,kind,reply_to,replies FROM ot.org_inbox WHERE uid=$1", &[&uid],

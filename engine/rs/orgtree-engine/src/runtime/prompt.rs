@@ -50,6 +50,15 @@ pub struct Mail {
     /// mail by its id alone. Absent from ordinary mail's serialization.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub private_app: bool,
+    /// The hub thread this outside mail lies in (`ot.mail.extra.hub_thread`; USER 2026-12-03 m3bdf028e3871): the
+    /// FROM line names it, so the reader knows which conversation an answer goes out in. Absent from other mail's
+    /// serialization.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hub_thread: Option<String>,
+    /// Why the reader holds a passive copy of thread mail (`hub_threads::copy_note`): a wrapper line. Absent from
+    /// other mail's serialization.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_note: Option<String>,
 }
 
 // Bodies, reply snapshots and attachment paths must never enter tracing args.
@@ -328,7 +337,7 @@ x
     fn mail(uid: &str, sender: &str, body: &str) -> Mail {
         Mail { uid: uid.into(), sender: sender.into(), kind: "message".into(), body: body.into(),
             at: chrono::DateTime::from_timestamp(0, 0).unwrap(), attachments: json!([]), notice: false, one_time: false, urgent: false,
-            reply_to: json!({}), replies: json!([]), ev: json!({}), via_project: None, via_project_ack: false, via_project_outside: false, uncertain_mid_turn: false, dm_panel: false, desk: false, private_app: false }
+            reply_to: json!({}), replies: json!([]), ev: json!({}), via_project: None, via_project_ack: false, via_project_outside: false, uncertain_mid_turn: false, dm_panel: false, desk: false, private_app: false, hub_thread: None, thread_note: None }
     }
     /// User 2026-10-27 m7c48d80b13f4, m90b8a18987ea: each message counts as if it were
     /// sent alone, with its framing; the conditional parts sent with it are listed apart.
@@ -369,7 +378,7 @@ mod mail_size_tests {
     fn mail(body: String) -> Mail {
         Mail { uid: "large-mail".into(), sender: "sender".into(), kind: "message".into(), body,
             at: chrono::DateTime::from_timestamp(0, 0).unwrap(), attachments: json!([]),
-            notice: false, one_time: false, urgent: false, reply_to: json!({}), replies: json!([]), ev: json!({}), via_project: None, via_project_ack: false, via_project_outside: false, uncertain_mid_turn: false, dm_panel: false, desk: false, private_app: false }
+            notice: false, one_time: false, urgent: false, reply_to: json!({}), replies: json!([]), ev: json!({}), via_project: None, via_project_ack: false, via_project_outside: false, uncertain_mid_turn: false, dm_panel: false, desk: false, private_app: false, hub_thread: None, thread_note: None }
     }
 
     #[test]
@@ -500,7 +509,7 @@ mod phone_authority_tests {
             name: "worker", title: "", org_name: org, org_slug: org, scratch: "D:/fixture",
             charter: None, team_charter: None, cascade: &[], superior: Some("lead"),
             org_md: notes, app_md: None, lane, scope: &json!({"tools":{"orgtree":{"messaging":messaging}}}),
-            codex_sandbox: None, mcp_servers: &[], extern_holder: messaging, extern_weak: false,
+            codex_sandbox: None, mcp_servers: &[], extern_holder: messaging, extern_weak: false, thread_binder: false, thread_weak: false,
             folder_notes: &[], own_notes: &[], skills_dir: "D:/fixture-skills", builtin_skills: false, suggest_agent_feedback: true,
         })
     }
@@ -548,7 +557,7 @@ mod phone_authority_tests {
             name: "worker", title: "", org_name: org, org_slug: org, scratch: "D:/fixture",
             charter: None, team_charter: None, cascade: &[], superior: Some("lead"),
             org_md: notes, app_md: Some(app), lane, scope: &json!({"tools":{"orgtree":{"messaging":true}}}),
-            codex_sandbox: None, mcp_servers: &[], extern_holder: true, extern_weak: false,
+            codex_sandbox: None, mcp_servers: &[], extern_holder: true, extern_weak: false, thread_binder: false, thread_weak: false,
             folder_notes: &[], own_notes: &[], skills_dir: "D:/fixture-skills", builtin_skills: false, suggest_agent_feedback: true,
         })
     }
@@ -599,6 +608,8 @@ mod phone_authority_tests {
                 dm_panel: false,
                 desk: false,
                 private_app: false,
+                hub_thread: None,
+                thread_note: None,
             };
             let mail = [m];
             for text in [turn_text(&mail, "", &HashMap::new(), None), replay_text(&mail, &HashMap::new()), steer_text(&mail, &HashMap::new())] {

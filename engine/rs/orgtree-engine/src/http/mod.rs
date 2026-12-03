@@ -14,6 +14,7 @@ pub mod docket;
 pub mod history;
 pub mod langserver;
 pub mod orginbox;
+pub mod hub_threads;
 pub mod reports;
 pub mod retired;
 pub mod error;
@@ -128,6 +129,7 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .route("/api/orgs/{slug}/nodes/{nid}/batch", post(asks::batch))
         .route("/api/orgs/{slug}/watchdogs", get(dogs::watchdogs_get).post(dogs::watchdog))
         .route("/api/orgs/{slug}/org_inbox", get(orginbox::list))
+        .route("/api/orgs/{slug}/org_inbox/threads", get(hub_threads::list).post(hub_threads::act))
         .route("/api/orgs/{slug}/transfers", get(orginbox::transfers))
         .route("/api/orgs/{slug}/transfers/{id}", post(orginbox::transfer_change))
         .route("/api/orgs/{slug}/net", get(orginbox::net))

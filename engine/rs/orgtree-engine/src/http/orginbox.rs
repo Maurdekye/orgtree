@@ -15,12 +15,18 @@ use crate::http::orgs::org;
 /// The newest 100 rows (oldest first), with the log's real size and unread count.
 // Retained outside mail bodies must not enter handler return diagnostics.
 #[nolog]
-pub async fn list(State(e): State<Arc<Engine>>, Path(slug): Path<String>) -> ApiResult<Json<Value>> {
+pub async fn list(State(e): State<Arc<Engine>>, Path(slug): Path<String>, Query(q): Query<ListQuery>) -> ApiResult<Json<Value>> {
     let o = org(&e, &slug)?;
     orginbox::require_enabled(&e, o.id).await?;
     let client = e.db.get().await?;
+    // `?thread=<name>&peer=<@net:address>` narrows the list to one hub thread (USER 2026-12-03 m3bdf028e3871, plan section 4.6)
+    let thread = q.thread.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let peer = q.peer.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let rows = client
-        .query("SELECT to_jsonb(i) FROM ot.org_inbox i WHERE org_id = $1 ORDER BY id DESC LIMIT 100", &[&o.id])
+        .query(
+            "SELECT to_jsonb(i) FROM ot.org_inbox i WHERE org_id = $1 AND ($2::text IS NULL OR hub_thread = $2) AND ($3::text IS NULL OR peer = $3) ORDER BY id DESC LIMIT 100",
+            &[&o.id, &thread, &peer],
+        )
         .await?;
     let counts = client
         .query_one(
@@ -40,6 +46,15 @@ pub async fn list(State(e): State<Arc<Engine>>, Path(slug): Path<String>) -> Api
         .collect();
     entries.reverse();
     Ok(Json(json!({ "entries": entries, "total": counts.get::<_, i64>(0), "unread": counts.get::<_, i64>(1) })))
+}
+
+/// The org mailbox list's filter: one hub thread, by its name and its contact.
+#[derive(Deserialize, Default)]
+pub struct ListQuery {
+    #[serde(default)]
+    thread: Option<String>,
+    #[serde(default)]
+    peer: Option<String>,
 }
 
 /// The user opened the panel: everything that came in is read.

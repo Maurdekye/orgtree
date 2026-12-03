@@ -43,7 +43,7 @@ fn ident<'a>(f: &'a Fixture, scope: &'a Value, lane: Lane, top: bool, trim: bool
         charter: Some("Build the thing."), team_charter: Some("Team, test first."), cascade: &f.cascade,
         superior: if top { None } else { Some("lead") }, org_md: Some(&f.org_md), app_md: Some(&f.app_md), lane, scope,
         codex_sandbox: if lane == Lane::Codex { Some("workspace-write") } else { None }, mcp_servers: &[],
-        extern_holder: top, extern_weak: false, folder_notes: &f.folders, own_notes: &f.own,
+        extern_holder: top, extern_weak: false, thread_binder: false, thread_weak: false, folder_notes: &f.folders, own_notes: &f.own,
         skills_dir: "D:/skills", builtin_skills: trim, suggest_agent_feedback: true,
     }
 }

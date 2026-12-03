@@ -1,0 +1,206 @@
+//! Tests of the hub-thread rules inside the engine (`domain/hub_threads.rs`; USER 2026-12-03 m3bdf028e3871).
+//!
+//! NOTHING here was run when it was written (the machine could not build that day): the tests below were read
+//! against the code only. They are pure and need no database:
+//! `cargo test -p orgtree-engine domain::hub_threads::tests`.
+//!
+//! THREADS-TODO(orgtree-mail): the fixture tests are not written. They belong here, ignored, in the style of
+//! `orginbox_weak_tests.rs` and `orginbox_queue_tests.rs` (database and user `orginbox_queue_fixture`, env
+//! `ORGTREE_ORGINBOX_TEST_URL` and `ORGTREE_ORGINBOX_TEST_ROOT`; `cargo test -p orgtree-engine -- --ignored
+//! --test-threads=1 domain::hub_threads::tests`), and are to cover: mail of a bound thread goes to its agent alone
+//! and no holder gets a copy; it waits for a halted binder; a reply quoting a holder's message in a bound thread
+//! still goes to the binder; a reply to a weak thread link's message goes to that agent, with one passive copy to
+//! an agent binder and no job for a project binder; a project-bound thread makes one job per unquoted message and
+//! follows D13 and D14 inside the thread; an unbound thread routes as the mailbox does; D13 and D14 never cross
+//! conversations; the send plan's rights and refusals (holder, top-level, binder, weak thread link, weak mailbox
+//! link in a bound and in an unbound thread, a worker through its job, the refusal that lists the sender's
+//! threads); the passive copy to an agent binder when someone else writes; the pull rule; a held row released
+//! once; the status report (Org Do not disturb, a closed mailbox). A fixture test that names the org mailbox's
+//! delivery record must be added to the allowed files of `orginbox.rs`'s guard test
+//! `only_the_delivery_and_the_local_views_name_the_column`.
+
+use super::*;
+
+const PEER: &str = "@net:alex.3f9c2a";
+const OURS: &str = "acme.user.abc123";
+
+#[nolog]
+fn thread(id: &str, open: bool, rev: i64) -> HubThread {
+    HubThread {
+        id: id.into(),
+        with: "alex.3f9c2a".into(),
+        thread: "auth-fix".into(),
+        open,
+        rev,
+        created_by: Some("alex.3f9c2a".into()),
+        created_at: None,
+        state_by: Some(OURS.into()),
+        state_at: None,
+    }
+}
+
+#[nolog]
+fn known(hub: &str, id: &str, open: bool, rev: i64) -> Known {
+    Known { hub: hub.into(), peer: PEER.into(), name: "auth-fix".into(), hub_ref: id.into(), open, rev }
+}
+
+#[nolog]
+fn at(event: &'static str, by: Option<&'static str>) -> (&'static str, String, String, Option<&'static str>) {
+    (event, PEER.to_string(), "auth-fix".to_string(), by)
+}
+
+#[test]
+#[nolog]
+fn a_thread_name_follows_the_hubs_grammar() {
+    let longest = "a".repeat(64);
+    for good in ["a", "7", "auth-fix", "a1-b2-c3", longest.as_str()] {
+        assert!(valid_name(good), "{good:?}");
+    }
+    let too_long = "a".repeat(65);
+    for bad in ["", "Auth", "auth_fix", "auth fix", "a--b", "-a", "a-", "é", "auth.fix", too_long.as_str()] {
+        assert!(!valid_name(bad), "{bad:?}: such mail is the main conversation");
+    }
+}
+
+#[test]
+#[nolog]
+fn a_threads_contact_is_a_hub_address() {
+    for to in ["@net:alex.3f9c2a", "net:alex.3f9c2a", "alex.3f9c2a", "  @net:alex.3f9c2a  "] {
+        assert_eq!(peer_of(to).unwrap(), PEER, "{to:?}");
+    }
+    for bad in ["@org:acme", "org:acme", "@net:Not A Slug", "@net:", "", "@net:.dot-first"] {
+        assert!(peer_of(bad).is_err(), "{bad:?}");
+    }
+    assert!(valid_address("a") && valid_address("acme.user_1-x") && !valid_address("") && !valid_address("-a") && !valid_address(&"a".repeat(129)));
+}
+
+#[test]
+#[nolog]
+fn a_thread_on_several_hubs_is_listened_to_when_any_hub_says_so() {
+    assert_eq!(merged_listening(None, None), None, "no hub says anything: nothing is shown");
+    assert_eq!(merged_listening(Some(true), Some(false)), Some(true));
+    assert_eq!(merged_listening(None, Some(true)), Some(true));
+    assert_eq!(merged_listening(Some(false), None), Some(false));
+    assert_eq!(merged_listening(Some(false), Some(false)), Some(false));
+}
+
+#[test]
+#[nolog]
+fn thread_news_makes_closes_and_reopens_a_thread() {
+    // new, made by the other side
+    let made = merge(&[], "h1", OURS, &[News::Is(thread("17", true, 1))], false);
+    assert_eq!(made.ops, vec![Op::Put(thread("17", true, 1))]);
+    assert_eq!(made.events, vec![at("thread.created", Some("them"))]);
+    assert!(made.gone.is_empty());
+    // a snapshot read from the beginning says nothing was created: it lists what was there
+    let listed = merge(&[], "h1", OURS, &[News::Is(thread("17", true, 1))], true);
+    assert_eq!(listed.ops.len(), 1);
+    assert!(listed.events.is_empty());
+    // closed by this org (`state_by` is its own address), then reopened
+    let closed = merge(&[known("h1", "17", true, 1)], "h1", OURS, &[News::Is(thread("17", false, 2))], false);
+    assert_eq!(closed.events, vec![at("thread.closed", Some("us"))]);
+    let reopened = merge(&[known("h1", "17", false, 2)], "h1", OURS, &[News::Is(thread("17", true, 3))], false);
+    assert_eq!(reopened.events, vec![at("thread.reopened", Some("us"))]);
+    // the same state again is stored and says nothing
+    let same = merge(&[known("h1", "17", true, 3)], "h1", OURS, &[News::Is(thread("17", true, 3))], false);
+    assert_eq!(same.ops.len(), 1);
+    assert!(same.events.is_empty() && same.gone.is_empty());
+}
+
+#[test]
+#[nolog]
+fn older_news_is_skipped_and_a_thread_is_open_while_any_hub_says_so() {
+    let stale = merge(&[known("h1", "17", true, 5)], "h1", OURS, &[News::Is(thread("17", false, 2))], false);
+    assert_eq!(stale, Merge::default(), "an older revision changes nothing");
+    // closed on one hub, still open on another: stored, and no `thread.closed`
+    let one = merge(&[known("h1", "17", true, 1), known("h2", "9", true, 1)], "h1", OURS, &[News::Is(thread("17", false, 2))], false);
+    assert_eq!(one.ops.len(), 1);
+    assert!(one.events.is_empty());
+}
+
+#[test]
+#[nolog]
+fn a_name_made_again_is_another_thread() {
+    // the hub's id changed under the same name: the old thread is gone (its links end), the new one is created
+    let again = merge(&[known("h1", "17", true, 3)], "h1", OURS, &[News::Is(thread("18", true, 0))], false);
+    assert_eq!(again.gone, vec![(PEER.to_string(), "auth-fix".to_string())]);
+    assert_eq!(again.events, vec![at("thread.removed", None), at("thread.created", Some("them"))]);
+    assert_eq!(again.ops, vec![Op::Put(thread("18", true, 0))]);
+}
+
+#[test]
+#[nolog]
+fn a_removal_ends_the_thread_only_when_no_hub_holds_it() {
+    let gone = News::Gone { id: "17".into(), with: "alex.3f9c2a".into(), thread: "auth-fix".into() };
+    let last = merge(&[known("h1", "17", true, 1)], "h1", OURS, std::slice::from_ref(&gone), false);
+    assert_eq!(last.ops, vec![Op::Drop(PEER.to_string(), "auth-fix".to_string())]);
+    assert_eq!(last.gone, vec![(PEER.to_string(), "auth-fix".to_string())]);
+    assert_eq!(last.events, vec![at("thread.removed", None)]);
+    // another hub still holds it: this hub's row goes, the thread and its links stay
+    let held = merge(&[known("h1", "17", true, 1), known("h2", "9", true, 1)], "h1", OURS, std::slice::from_ref(&gone), false);
+    assert_eq!(held.ops.len(), 1);
+    assert!(held.gone.is_empty() && held.events.is_empty());
+    // the removal of an earlier thread of that name says nothing of the one held now
+    let earlier = merge(&[known("h1", "18", true, 1)], "h1", OURS, std::slice::from_ref(&gone), false);
+    assert_eq!(earlier, Merge::default());
+}
+
+#[test]
+#[nolog]
+fn nothing_listens_under_org_do_not_disturb_or_a_closed_mailbox() {
+    assert!(matches!(gate(&json!({}), false), Gate::Open));
+    assert!(matches!(gate(&json!({ "org_inbox_mode": "dnd" }), false), Gate::Dnd));
+    assert!(matches!(gate(&json!({ "org_inbox_enabled": false }), false), Gate::Shut));
+    assert!(matches!(gate(&json!({ "org_inbox_enabled": false, "org_inbox_mode": "dnd" }), false), Gate::Shut));
+    assert!(matches!(gate(&json!({}), true), Gate::Shut), "the kill switch");
+    // (listening, active now) from (someone can take the mail, someone is in a turn)
+    assert_eq!(status_rule(Gate::Open, true, true), (true, true));
+    assert_eq!(status_rule(Gate::Open, true, false), (true, false));
+    assert_eq!(status_rule(Gate::Open, false, true), (false, true), "halted or frozen: not listening");
+    assert_eq!(status_rule(Gate::Dnd, true, true), (false, true), "Org Do not disturb: nothing listens; a turn already running shows");
+    assert_eq!(status_rule(Gate::Dnd, true, false), (false, false));
+    assert_eq!(status_rule(Gate::Shut, true, true), (false, false), "a closed mailbox: nothing listens, nothing is active");
+}
+
+#[test]
+#[nolog]
+fn a_passive_copy_says_why_its_reader_holds_it() {
+    let out = json!({ "hub_thread": "auth-fix", "thread_copy": { "dir": "out", "peer": PEER, "by": "dev", "org_row": "x1" } });
+    let note = copy_note(&out).expect("a copy of what someone else wrote");
+    assert!(note.contains("dev wrote this to @net:alex.3f9c2a in thread auth-fix"), "{note}");
+    let by_user = json!({ "hub_thread": "auth-fix", "thread_copy": { "dir": "out", "peer": PEER, "by": "user" } });
+    assert!(copy_note(&by_user).unwrap().contains("the user wrote this"));
+    let reply = json!({ "hub_thread": "auth-fix", "thread_copy": { "dir": "in", "to": "dev" } });
+    let note = copy_note(&reply).expect("a copy of a reply that went to a weak link");
+    assert!(note.contains("thread auth-fix") && note.contains("dev received it"), "{note}");
+    // ordinary thread mail has no wrapper line; nor has a copy whose thread is no name
+    assert_eq!(copy_note(&json!({ "hub_thread": "auth-fix" })), None);
+    assert_eq!(copy_note(&json!({ "hub_thread": "Not A Name", "thread_copy": { "dir": "in", "to": "dev" } })), None);
+    assert_eq!(copy_note(&json!({ "hub_thread": "auth-fix", "thread_copy": { "dir": "sideways" } })), None);
+}
+
+#[test]
+#[nolog]
+fn each_hub_is_told_its_own_threads_and_never_more_than_it_takes() {
+    let report = Report {
+        default: (true, false),
+        threads: vec![
+            ("h1".into(), "alex.3f9c2a".into(), "auth-fix".into(), (false, false)),
+            ("h2".into(), "alex.3f9c2a".into(), "notes".into(), (true, true)),
+        ],
+        listening: BTreeMap::new(),
+        agents: Vec::new(),
+    };
+    assert_eq!(
+        report.for_hub("h1"),
+        json!({ "default": { "listening": true, "active_now": false }, "threads": { "alex.3f9c2a": { "auth-fix": { "listening": false, "active_now": false } } } })
+    );
+    assert_eq!(report.for_hub("h3"), json!({ "default": { "listening": true, "active_now": false }, "threads": {} }), "a hub that holds none of them: the default alone");
+    let many = Report {
+        default: (false, false),
+        threads: (0..MAX_OVERRIDES + 1).map(|i| ("h1".to_string(), "alex.3f9c2a".to_string(), format!("t{i}"), (true, false))).collect(),
+        listening: BTreeMap::new(),
+        agents: Vec::new(),
+    };
+    assert_eq!(many.for_hub("h1")["threads"]["alex.3f9c2a"].as_object().map(|o| o.len()), Some(MAX_OVERRIDES), "the hub takes 2000 overrides");
+}

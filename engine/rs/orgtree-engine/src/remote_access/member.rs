@@ -46,6 +46,7 @@ pub const ORG: &[&str] = &[
     "/api/orgs/{slug}/net/lockdown/set-aside",
     "/api/orgs/{slug}/net/lockdown/set-aside/{id}",
     "/api/orgs/{slug}/org_inbox/read",
+    "/api/orgs/{slug}/org_inbox/threads",
     "/api/orgs/{slug}/audiences",
     "/api/orgs/{slug}/reply-source",
     "/api/orgs/{slug}/documents",
