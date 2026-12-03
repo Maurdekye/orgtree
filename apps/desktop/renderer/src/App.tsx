@@ -35,7 +35,7 @@ import type { Toast } from './toasts'
 import { HistorySurface, useUserHistory } from './historyui'
 import { Onboarding, onboardingCreate, showOnboarding } from './canvas/onboarding'
 import type { NativePreferences } from './desktop'
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useStableFn } from './stablefn'
 import type { ComponentProps, ReactElement, ReactNode } from 'react'
 import {
@@ -449,6 +449,42 @@ const bootMuseUsagePeek = afterBootGate(getMuseUsagePeek)
 const bootOpenRouterUsagePeek = afterBootGate(getOpenRouterUsagePeek)
 const bootProviders = afterBootGate(getProviders)
 
+// Isolated usage indicator button: subscribes to the cache-only usage peeks and
+// provider list inside this leaf button so usage/provider ticks do not re-render
+// App or OrgCanvas (and in v3 org windows, where no header usage button mounts,
+// none of these subscriptions run at all).
+const UsageButton = memo(function UsageButton({ className, onClick }: {
+  className: string
+  onClick: () => void
+}) {
+  const usagePeek = useAppRead('usage_peek', bootUsagePeek)
+  const codexUsagePeek = useAppRead('codex_usage_peek', bootCodexUsagePeek)
+  const agyUsagePeek = useAppRead('antigravity_usage_peek', bootAntigravityUsagePeek)
+  const orrUsagePeek = useAppRead('openrouter_usage_peek', bootOpenRouterUsagePeek)
+  const museUsagePeek = useAppRead('muse_usage_peek', bootMuseUsagePeek)
+  const usageAlert = useMemo(
+    () => usagePeak(usagePeek, codexUsagePeek, agyUsagePeek, orrUsagePeek, museUsagePeek),
+    [usagePeek, codexUsagePeek, agyUsagePeek, orrUsagePeek, museUsagePeek])
+  const provPresence = presenceOfPayload(useAppRead('providers', bootProviders))
+  return (
+    <button className={className + (usageAlert ? ' u-' + usageAlert.sev : '')}
+      title={usageAlert?.title ?? usageTitle(provPresence)}
+      onClick={onClick}>
+      <DataUsageIcon fontSize="inherit" /></button>
+  )
+})
+
+// Isolated native-notification host: holds the narrow notices app-feed
+// subscription outside App so cross-org notice arrivals never re-render App or
+// the canvas.
+const NativeNotificationBridge = memo(function NativeNotificationBridge({ owner, onOpen }: {
+  owner: boolean
+  onOpen: (notice: DesktopNotice) => void
+}) {
+  useNativeNotifications(onOpen, owner)
+  return null
+})
+
 const slugFromPath = () => {
   const m = location.pathname.match(/^\/o\/([a-z0-9@-]+)/)
   return m ? m[1]! : null // nUIA: group 1 is unconditional in the regex
@@ -734,31 +770,6 @@ export default function App() {
   // the canvas's own route, and opens the dog through the canvas (dogJump)
   const appsDogs = useMemo<DeskDogs>(() => ({ org: slug ?? undefined, dogs: tree?.watchdogs ?? [],
     counts: tree?.watchdog_counts, open: (id) => setDogJump(id) }), [slug, tree?.watchdogs, tree?.watchdog_counts])
-  // the usage button GLOWS once a lane nears its wall (user feature
-  // 2026-08-19), so a freeze stops being the first notice. It rides
-  // the cache-only usage peek because this reader runs whether
-  // or not the modal was ever opened, and an always-on indicator must not be
-  // able to add an upstream request; the server's warm loop is what keeps
-  // that cache worth reading. The host publishes it through the app feed.
-  const usagePeek = useAppRead('usage_peek', bootUsagePeek)
-  const codexUsagePeek = useAppRead('codex_usage_peek', bootCodexUsagePeek)
-  // the Antigravity standing is observed from turns (a wall + its reset),
-  // never fetched — the same cache-only contract, so it may ride the glow
-  const agyUsagePeek = useAppRead('antigravity_usage_peek', bootAntigravityUsagePeek)
-  // OpenRouter: a prepaid credit balance, cache-only here too — see
-  // openrouter_limits's module docstring for why a plain key never earns a
-  // percentage without a spend cap, which is also why this lane rarely glows
-  const orrUsagePeek = useAppRead('openrouter_usage_peek', bootOpenRouterUsagePeek)
-  // Muse: the standing Muse itself last dated, cache-only like the rest
-  const museUsagePeek = useAppRead('muse_usage_peek', bootMuseUsagePeek)
-  const usageAlert = useMemo(
-    () => usagePeak(usagePeek, codexUsagePeek, agyUsagePeek, orrUsagePeek, museUsagePeek),
-    [usagePeek, codexUsagePeek, agyUsagePeek, orrUsagePeek, museUsagePeek])
-  // D-202: which providers this machine actually has, for the usage button's
-  // label. Polled rather than fetched once so installing a CLI mid-session is
-  // picked up; unresolved is ALL_PRESENT, i.e. exactly today's wording.
-  const provPresence = presenceOfPayload(
-    useAppRead('providers', bootProviders))
   // mobile compact orgbar (D-125 ruling 2026-08-14, 'one row, banner→chip'):
   // the detail chips + resume banner collapse behind a ⋯ toggle
   const [barMore, setBarMore] = useState(false)
@@ -773,7 +784,7 @@ export default function App() {
   // exactly one live window carries the app-wide notification duties; every
   // window still handles the click aimed at it (see notifications.ts)
   const notifyOwner = ownsNotifications(identity)
-  useNativeNotifications(notice => {
+  const handleNativeNotice = useStableFn((notice: DesktopNotice) => {
     setNativeTarget(notice)
     // ⚠ A v3 WINDOW NEVER RE-AIMS ITSELF. Native delivers an org-scoped
     // notification only to that organization's own window, so a notice for a
@@ -782,7 +793,7 @@ export default function App() {
     // away this window's organization. One window carrying them all is the v2
     // world, and that is the only world this line is for.
     if (!nativeWindows() && notice.org !== slug) setSlug(notice.org)
-  }, notifyOwner)
+  })
   // …and the aggregate behind the standing dot is mirrored from the owner, so
   // a window that does not poll still says truthfully whether something is
   // waiting on the user somewhere
@@ -1828,10 +1839,7 @@ export default function App() {
         <a className="gh-link h1-gh" href="https://github.com/Maurdekye/orgtree"
           target="_blank" rel="noreferrer" title="Orgtree on GitHub">
           <GitHubIcon fontSize="inherit" /></a>
-        <button className={'h1-usage' + (usageAlert ? ' u-' + usageAlert.sev : '')}
-          title={usageAlert?.title ?? usageTitle(provPresence)}
-          onClick={toggleUsage}>
-          <DataUsageIcon fontSize="inherit" /></button>
+        <UsageButton className="h1-usage" onClick={toggleUsage} />
         {/* the accounts panel (machine-local routing, 2026-08-25). Beside
             the usage bars deliberately — they answer the same question
             ("which account is paying, and how close is it to a wall?") and
@@ -1918,6 +1926,7 @@ export default function App() {
 
   return (
     <CurrentOrg.Provider value={slug}><OrgRecordContext.Provider value={recordMode ? { slug, session: recordSession?.slug === slug ? recordSession.session : null, status: treeStatus } : null}><AgentNavProvider><ObjectNavProvider><ObjectMenuBoundary className="app" style={buttonColours} toast={toast}>
+      <NativeNotificationBridge owner={notifyOwner} onOpen={handleNativeNotice} />
       <RestartNotice />
       {/* Developer › engine debug view: off by default; while off nothing polls */}
       {engineDebug && <EngineDebugPanel onClose={() => setEngineDebugOn(false)} />}
@@ -2102,7 +2111,7 @@ export default function App() {
                     credit totals live on the eye's bar */}
                 {!tree.audit.no_overdraft &&
                   <span className="chip bad"><WarnIcon fontSize="inherit" /> {tree.audit.problems.join(', ')}</span>}
-                <ActiveAgentSummary tree={tree} orgs={orgs} />
+                <ActiveAgentSummary tree={tree} orgs={orgs} liveOtherOrgs={!orgListOpen} />
                 {showCost(tree) &&
                   <span className="chip" title={costTitle(tree)}>
                     {costLabel(tree)}</span>}
@@ -2235,10 +2244,7 @@ export default function App() {
                   onClick={() => setBarMore((v) => !v)}>⋯</button>
                 {/* host subscription usage (the Claude Code /usage bars) —
                     the host account's own standing */}
-                <button className={'iconbtn' + (usageAlert ? ' u-' + usageAlert.sev : '')}
-                  title={usageAlert?.title ?? usageTitle(provPresence)}
-                  onClick={toggleUsage}>
-                  <DataUsageIcon fontSize="inherit" /></button>
+                <UsageButton className="iconbtn" onClick={toggleUsage} />
                 {/* a browser has no Orgtree menu, where Usage history sits
                     under Usage; it gets the same door beside the usage button */}
                 <button className="iconbtn usage-history-btn" title="Usage history" aria-label="Usage history"
@@ -2314,7 +2320,7 @@ export default function App() {
               {/* the approved bottom strip: the whole chip run that used to
                   live in the header's `.bar-detail`, with every visibility
                   rule, tooltip and click-through intact (shell/statusbar.tsx) */}
-              {v3 && <OrgStatusBar tree={tree} orgs={orgs} error={error}
+              {v3 && <OrgStatusBar tree={tree} orgs={orgs} liveOtherOrgs={!orgListOpen} error={error}
                 lead={<><RemoteChip slug={slug} /><SharedChip slug={slug} onOpen={() => {
                   setSettingsInitialTab('mailserver')
                   if (!showSettings) toggleSurface('org-settings', showSettings, setShowSettings)

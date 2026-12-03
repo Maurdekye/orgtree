@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { req } from './api'
-import { useAppFeed } from './appfeed'
+import { useAppNoticesFeed } from './appfeed'
 import { onLiveBump } from './livebus'
 import { desktop } from './desktop'
 import { onHeldEvent } from './events/heldbus'
@@ -111,7 +111,7 @@ export function useNativeNotifications(open: (notice: DesktopNotice) => void,
   owner = true) {
   const target = useRef(open); target.current = open
   const bridge = desktop()
-  const feed = useAppFeed(Boolean(bridge?.notify))
+  const feed = useAppNoticesFeed(Boolean(bridge?.notify))
   const feedRef = useRef(feed); feedRef.current = feed
   const ready = feed.status === 'current' || feed.status === 'unsupported'
   const wake = useRef<(() => void) | null>(null)

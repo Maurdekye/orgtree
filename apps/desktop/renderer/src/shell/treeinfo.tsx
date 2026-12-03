@@ -11,6 +11,7 @@
 // there keep working and the move is invisible to anything but the import
 // graph.
 import { ALL_TIERS, isLangServerTier, isOpenRouterTier, TIER_LETTER, tierLabel } from '../canvas/shared'
+import { useAppOrgActivity } from '../appfeed'
 import type { OrgListEntry, TreeNode, TreePayload } from '../types'
 import { AutorenewIcon } from '../icons'
 
@@ -93,12 +94,17 @@ export const activeOrgTitle = (tree: TreePayload, orgs: OrgActivity[] = []): str
  * nothing without being asked. Hiding a live Codex agent's own letter because
  * the CLI went missing would make the header lie about what is running —
  * the count is an inventory, and an inventory reports what is there. */
-export function ActiveAgentSummary({ tree, orgs = [] }: {
+export function ActiveAgentSummary({ tree, orgs = [], liveOtherOrgs = false }: {
   tree: TreePayload
   orgs?: OrgActivity[]
+  /** when true (org list closed), subscribe narrowly to other active orgs'
+   *  working counts here so the host App does not re-render on cross-org work */
+  liveOtherOrgs?: boolean
 }) {
+  const live = useAppOrgActivity(tree.slug, liveOtherOrgs)
+  const effectiveOrgs = liveOtherOrgs && live.current ? live.orgs : orgs
   const c = liveCounts(tree)
-  const title = activeOrgTitle(tree, orgs)
+  const title = activeOrgTitle(tree, effectiveOrgs)
   return (
     <span className="chip agents"
       role="img" tabIndex={0} aria-label={title} title={title}>

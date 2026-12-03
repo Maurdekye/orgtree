@@ -42,6 +42,8 @@ export interface OrgStatusBarProps {
   tree: TreePayload
   /** the cross-organization list, for the activity chip's tooltip */
   orgs: Pick<OrgListEntry, 'name' | 'working'>[]
+  /** subscribe narrowly inside ActiveAgentSummary while the org list is closed */
+  liveOtherOrgs?: boolean
   /** the connectivity/save error, or null */
   error: string | null
   /** open Org settings at Connections — the mail-hub chip's click-through */
@@ -58,7 +60,7 @@ export interface OrgStatusBarProps {
   lead?: ReactNode
 }
 
-export function OrgStatusBar({ tree, orgs, error, onOpenConnections, appVersion, quick, lead }: OrgStatusBarProps) {
+export function OrgStatusBar({ tree, orgs, liveOtherOrgs, error, onOpenConnections, appVersion, quick, lead }: OrgStatusBarProps) {
   const centred = useEqualSides(!!quick)
   const hubs = (tree.net?.hubs ?? []).filter((h) => h.enabled && !h.hidden)
   const up = hubs.filter((h) => h.connected).length
@@ -74,7 +76,7 @@ export function OrgStatusBar({ tree, orgs, error, onOpenConnections, appVersion,
             totals live on the eye's bar */}
         {!tree.audit.no_overdraft &&
           <span className="chip bad"><WarnIcon fontSize="inherit" /> {tree.audit.problems.join(', ')}</span>}
-        <ActiveAgentSummary tree={tree} orgs={orgs} />
+        <ActiveAgentSummary tree={tree} orgs={orgs} liveOtherOrgs={liveOtherOrgs} />
         {showCost(tree) &&
           <span className="chip" title={costTitle(tree)}>{costLabel(tree)}</span>}
         {tree.fable_lock &&

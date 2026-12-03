@@ -47,9 +47,9 @@
 // and keep the last rows marked stale on an error rather than blanking them.
 // The names and ordering still render throughout — that is navigation, not
 // status.
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { listOrgs } from './api'
-import { useAppFeed } from './appfeed'
+import { useAppOrgsFeed } from './appfeed'
 import { setKnownOrgs } from './canvas/agentmentions'
 import { projectOrgs } from './recordprojection'
 import type { OrgListEntry } from './types'
@@ -147,10 +147,12 @@ export interface OrgStatus {
 export function useOrgStatus(opts: OrgStatusOptions): OrgStatus {
   const { active, load, pollMs = ORG_POLL_MS, staleAfterMs = ORG_STALE_MS,
     onOk, onError } = opts
-  const appFeed = useAppFeed(!load)
+  const appFeed = useAppOrgsFeed(active, !load)
   const legacy = Boolean(load) || appFeed.status === 'unsupported'
   const feedRef = useRef({ appFeed, legacy })
   feedRef.current = { appFeed, legacy }
+  const lastCurrentAt = useRef(0)
+  if (!legacy && appFeed.status === 'current') lastCurrentAt.current = Date.now()
   const [snapshot, setSnapshot] = useState<OrgSnapshot>(EMPTY_SNAPSHOT)
   const [known, setKnown] = useState(false)
   // the moment the surface became visible. 0 while it is not.
@@ -215,18 +217,22 @@ export function useOrgStatus(opts: OrgStatusOptions): OrgStatus {
     if (appFeed.status === 'current') {
       cbs.current.onOk?.()
       setKnown(true)
-      setNow(Date.now())
     } else if (appFeed.error) cbs.current.onError?.(new Error(appFeed.error))
   }, [legacy, appFeed.status, appFeed.error, appFeed.version])
 
-  if (!legacy) {
+  const projectedOrgs = useMemo(() => {
+    if (legacy) return null
     const records = new Map([['registry_org', new Map((appFeed.state.registry?.records ?? [])
       .map(row => [row.id, row.body]))]])
     const orgs = projectOrgs(records, appFeed.state)
     if (appFeed.state.registry) setKnownOrgs(orgs.map(r => r.slug))
-    return { orgs, known: !!appFeed.state.registry,
+    return orgs
+  }, [legacy, appFeed.version])
+
+  if (!legacy) {
+    return { orgs: projectedOrgs ?? [], known: !!appFeed.state.registry,
       freshness: appFeed.status === 'current' ? 'current' : appFeed.state.registry ? 'stale' : 'loading',
-      ageMs: appFeed.status === 'current' ? 0 : Math.max(0, Date.now() - now),
+      ageMs: appFeed.status === 'current' ? 0 : lastCurrentAt.current ? Math.max(0, Date.now() - lastCurrentAt.current) : 0,
       error: appFeed.error, refresh }
   }
 

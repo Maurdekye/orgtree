@@ -1,5 +1,5 @@
 /** One socket per renderer document, shared by every app-wide consumer. */
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { AppFeedConnection } from '../../../../packages/contracts/app-feed-connection'
 import type { AppSnapshot } from '../../../../packages/contracts/app-feed'
 import { req } from './api'
@@ -100,6 +100,96 @@ function valuesSnapshot(): string {
 }
 export function useAppValuesVersion(): string {
   return useSyncExternalStore(subscribe, valuesSnapshot, valuesSnapshot)
+}
+
+/** Narrow notices subscription for native desktop notifications: moves only on
+ *  connection/registry state or an active organization's notice sequence, never
+ *  on org summaries, working counts, or app values. */
+function noticesSnapshot(): string {
+  const reg = connection.state.registry
+  let stamp = `${connection.status}|${connection.error ?? ''}|${connection.state.epoch ?? ''}|${reg?.cursor.rev ?? -1}`
+  for (const row of reg?.records ?? []) {
+    if (row.body.state !== 'active') continue
+    const entry = connection.state.notices.get(row.id)
+    stamp += `|${row.id}:${row.body.slug}:${row.body.org_uuid}:${entry?.value?.org_uuid === row.body.org_uuid ? 1 : 0}:${entry?.seq ?? -1}`
+  }
+  return stamp
+}
+export function useAppNoticesFeed(active = true) {
+  const version = useSyncExternalStore(active ? subscribe : inactive, noticesSnapshot, noticesSnapshot)
+  const refresh = useCallback(() => connection.refresh(), [])
+  return { state: connection.state, status: connection.status, error: connection.error,
+    version, refresh }
+}
+
+/** Narrow organization-list subscription: when `detail` is false (the org list
+ *  is closed), tracks only connection state and registry membership — ignoring
+ *  every org_summary, working count, org_notices and value frame. When `detail`
+ *  is true (list open), tracks summaries and working counts too, still ignoring
+ *  org_notices and values. */
+function orgRegistrySnapshot(): string {
+  const reg = connection.state.registry
+  return `${connection.status}|${connection.error ?? ''}|${connection.state.epoch ?? ''}|${reg?.cursor.rev ?? -1}`
+}
+function orgListSnapshot(): string {
+  const reg = connection.state.registry
+  let stamp = `${connection.status}|${connection.error ?? ''}|${connection.state.epoch ?? ''}|${reg?.cursor.rev ?? -1}`
+  for (const row of reg?.records ?? []) {
+    if (row.body.state === 'trashed') continue
+    const s = connection.state.summaries.get(row.id)
+    const w = connection.state.working.get(row.id)
+    stamp += `|${row.id}:${s?.seq ?? -1}:${w?.seq ?? -1}`
+  }
+  return stamp
+}
+export function useAppOrgsFeed(detail: boolean, active = true) {
+  const get = detail ? orgListSnapshot : orgRegistrySnapshot
+  const version = useSyncExternalStore(active ? subscribe : inactive, get, get)
+  const refresh = useCallback(() => connection.refresh(), [])
+  return { state: connection.state, status: connection.status, error: connection.error,
+    version, refresh }
+}
+
+/** Narrow cross-organization activity subscription for `<ActiveAgentSummary>`:
+ *  moves only when another active organization's non-zero working count or its
+ *  display name changes. */
+function orgActivitySnapshot(excludeSlug: string | undefined): string {
+  const reg = connection.state.registry
+  if (connection.status !== 'current' || !reg) return `${connection.status}|`
+  let stamp = 'current'
+  for (const row of reg.records) {
+    if (row.body.state !== 'active' || row.body.slug === excludeSlug) continue
+    const w = connection.state.working.get(row.id)?.value?.working
+    if (typeof w === 'number' && w > 0) {
+      const name = connection.state.summary(row.body)?.name || row.body.slug
+      stamp += `|${row.body.slug}=${name}:${w}`
+    }
+  }
+  return stamp
+}
+export function useAppOrgActivity(excludeSlug: string | undefined, active = true): {
+  current: boolean
+  orgs: { slug: string; name: string; working: number }[]
+} {
+  const get = useCallback(() => orgActivitySnapshot(excludeSlug), [excludeSlug])
+  const stamp = useSyncExternalStore(active ? subscribe : inactive, get, get)
+  return useMemo(() => {
+    if (!active || !stamp.startsWith('current')) return { current: false, orgs: [] }
+    const reg = connection.state.registry
+    const orgs: { slug: string; name: string; working: number }[] = []
+    for (const row of reg?.records ?? []) {
+      if (row.body.state !== 'active' || row.body.slug === excludeSlug) continue
+      const w = connection.state.working.get(row.id)?.value?.working
+      if (typeof w === 'number' && w > 0) {
+        orgs.push({
+          slug: row.body.slug,
+          name: connection.state.summary(row.body)?.name || row.body.slug,
+          working: w,
+        })
+      }
+    }
+    return { current: true, orgs }
+  }, [active, stamp, excludeSlug])
 }
 
 export function useAppValue<T>(key: string, active = true): T | undefined {
