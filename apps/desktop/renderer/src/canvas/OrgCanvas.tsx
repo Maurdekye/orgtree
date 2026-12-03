@@ -1602,6 +1602,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   const camIntent = useRef<CamIntent | null>(null)
   const fitGeometry = useRef<{ slug: string; canvas: string; whole: string; fitPins: boolean } | null>(null)
   const animBusyRef = useRef(false)  // a camera animation owns the view
+  const glidingInRef = useRef(false) // zoom-in glide from zoomed-out view (.space.gliding-in)
   if (!animBusyRef.current) viewRef.current = view
   const focusRef = useRef<string | null>(null)   // №25: the desk the camera rides with
   const keyboardDestination = useRef<string | null>(null)
@@ -2356,7 +2357,8 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
     }
     const wasBusy = animBusyRef.current
     animBusyRef.current = false
-    spaceRef.current?.classList.remove('gliding')
+    glidingInRef.current = false
+    spaceRef.current?.classList.remove('gliding', 'gliding-in')
     if (glideRectRef.current !== null) {
       glideRectRef.current = null
       setGlideRect(null)
@@ -2373,6 +2375,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
     if (animRef.current !== null) cancelAnimationFrame(animRef.current)
     animRef.current = null
     animBusyRef.current = false
+    glidingInRef.current = false
   }, [])
 
   const animateTo = useCallback((to: View, ms = 460) => {
@@ -2383,9 +2386,12 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       cancelAnimationFrame(animRef.current)
       animRef.current = null
     }
-    animBusyRef.current = true
-    spaceRef.current?.classList.add('gliding')
     const from = { ...viewRef.current }
+    const glidingIn = to.z > from.z && from.z < Z_DESK
+    animBusyRef.current = true
+    glidingInRef.current = glidingIn
+    spaceRef.current?.classList.add('gliding')
+    spaceRef.current?.classList.toggle('gliding-in', glidingIn)
     // Pre-mount destination cards before a zoom-out or pan glide so they never
     // pop in at k = 1, while skipping any start commit on zoom-in.
     const vpSz = viewportSizeRef.current
@@ -2436,10 +2442,15 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       } else {
         animRef.current = null
         animBusyRef.current = false
-        spaceRef.current?.classList.remove('gliding')
+        glidingInRef.current = false
+        spaceRef.current?.classList.remove('gliding', 'gliding-in')
         if (glideRectRef.current !== null) {
           glideRectRef.current = null
           setGlideRect(null)
+        }
+        if (glideLodRef.current !== null) {
+          glideLodRef.current = null
+          setGlideLod(null)
         }
         setView(nv)
         if (focusRef.current || hireDeskRef.current) wakeSprings()
@@ -5140,7 +5151,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       {/* WebGL2 wires and sparks (canvas/glwires.ts): screen-space, under
           `.space` exactly where the SVG layer painted, and never a hit target */}
       {glWires.mount && <canvas ref={glWires.canvasRef} className="glwires" aria-hidden="true" />}
-      <div ref={spaceRef} className={animBusyRef.current ? 'space gliding' : 'space'} style={{
+      <div ref={spaceRef} className={animBusyRef.current ? (glidingInRef.current ? 'space gliding gliding-in' : 'space gliding') : 'space'} style={{
         width: bounds.w, height: bounds.h,
         transform: `translate(${activeView.x}px, ${activeView.y}px) scale(${activeView.z})`,
         '--invz': Math.min(2.4, Math.max(1 / Z_MAX, 1 / view.z)).toFixed(3),

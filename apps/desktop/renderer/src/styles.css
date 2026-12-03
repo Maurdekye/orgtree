@@ -658,6 +658,13 @@ main {
 .space {
   position: absolute; transform-origin: 0 0;
 }
+/* Promote .space ONLY during a zoom-in glide from a zoomed-out view (small
+   starting scale, no newly mounted cards) so the compositor scales the overview
+   without main-thread raster LoAFs. Never promote on zoom-out glides (where a
+   high-scale world plus newly mounted cards stalls raster). */
+.space.gliding-in {
+  will-change: transform;
+}
 /* THE CANVAS WORLD, AND HOW IT IS PUT AWAY (`canvasContent="hidden"`, set by
    the shell when the organization presents a different view).
 
