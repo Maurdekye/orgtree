@@ -10,7 +10,7 @@ import {useContextMenu,type MenuEntry} from '../contextmenu'
 import {windowExitStarted} from '../../windowlayout'
 import {customAppsRequest} from '../../api'
 import {activateApps,changeApps,createdAt,isRunning,loadAppsMenu,markAppsSeen,useApps} from './store'
-import {samplePanels,usePanelCpu} from './runtime'
+import {samplePanels,syncPanelRuntime,usePanelCpu} from './runtime'
 import {PanelHtml} from './host'
 import {usePanelMotion,type PanelMotion} from './motion'
 import {AppSettings,PanelSettings} from './settings'
@@ -297,6 +297,11 @@ export function AppsWorkspace({slug,refs,toast}:{slug:string;refs?:RefRoutes;toa
   },[slug])
   // Running copies, plus a visible one that just stopped while it zooms out.
   const shown=usePanelMotion(data.panels,data.apps,data.loaded)
+  // Report 0 after initial load when no panel is running (e.g. a reloaded
+  // hidden window whose panels stopped on the engine) without flashing 0
+  // before MovableSurface/PanelHtml mounts a running panel's host.
+  const hasRunningPanels=data.panels.some(p=>isRunning(p)&&(p.run_generation??0)>0)
+  useEffect(()=>{if(data.loaded&&!hasRunningPanels)syncPanelRuntime()},[slug,data.loaded,hasRunningPanels])
   useEffect(()=>{const failure=(e:Event)=>{const d=(e as CustomEvent).detail;if(d?.slug===slug)setError(d.error)};window.addEventListener('custom-app-error',failure);return()=>window.removeEventListener('custom-app-error',failure)},[slug])
   return <AppsRefRoutes.Provider value={refs??null}>{current?.slug===slug&&<AppsMenu slug={slug} current={current} manage={app=>manageAppLink(slug,'app',app.id,current.anchor)} managePanel={(_app,panel)=>manageAppLink(slug,'panel',panel.id,current.anchor)} importApp={(bundle,owner)=>setImported({bundle,owner})} toast={toast}/>}
     {shown.map(({panel,app,motion})=><PanelWindow key={panel.id} slug={slug} panel={panel} app={app} motion={motion}/>)}

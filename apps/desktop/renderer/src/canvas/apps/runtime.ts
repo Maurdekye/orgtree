@@ -26,6 +26,9 @@ function org(slug:string):OrgRuntime{
 function publish(o:OrgRuntime){for(const fn of o.subs)fn()}
 /** Running hosts in this whole window: native keeps its timers unthrottled. */
 function nativeCount(){let n=0;for(const o of orgs.values())n+=o.hosts.size;void desktop()?.setPanelRuntime?.(n).catch(()=>{})}
+/** Report the current running-host count once an org's app listing loads, so a
+ *  reloaded hidden window with 0 running panels clears any stale main count. */
+export function syncPanelRuntime(){nativeCount()}
 
 async function heartbeat(slug:string){
   const o=org(slug);if(!o.hosts.size)return
