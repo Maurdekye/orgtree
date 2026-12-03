@@ -345,3 +345,67 @@ test('ZG6 zooming out to mini overview mounts destination cards directly in mini
   await advance(500, 16)
   assert.ok(cam(s.el).z < 0.55, `positive control: fit landed in mini LOD (z=${cam(s.el).z})`)
 })
+
+test('ZG7 zooming in from overview promotes .space.gliding-in with zero mid-glide commits while zoom-out stays unpromoted and clears glideLod at settle', async (t) => {
+  const css = fs.readFileSync(path.resolve('src/styles.css'), 'utf8')
+  const glidingIn = css.match(/\.space\.gliding-in\s*\{([^}]*)\}/)
+  assert.ok(glidingIn && /will-change\s*:\s*transform/.test(glidingIn[1]),
+    '.space.gliding-in must set will-change:transform so zoom-in glides composite smoothly without main-thread raster LoAFs')
+
+  const ids = Array.from({ length: 16 }, (_, i) => `a${i + 1}`)
+  const s = await setup(t, ids)
+  const space = s.el.querySelector('.space') as HTMLElement
+  assert.ok(space, '.space rendered')
+
+  // First zoom into center card a8 so we start above Z_MINI (>= Z_DESK)
+  const a8 = s.el.querySelector('.sq[data-copy-agent-name="a8"]') as HTMLElement
+  assert.ok(a8, 'a8 card rendered')
+  await inAct(() => {
+    a8.dispatchEvent(pointer('pointerdown', 100, 100))
+    a8.dispatchEvent(pointer('pointerup', 100, 100))
+  })
+  await advance(600, 16)
+  assert.ok(cam(s.el).z >= 1.5, `positive control: zoomed into a8 (z=${cam(s.el).z})`)
+
+  // Fit to mini overview (zoom-out glide from desk -> z < Z_MINI, sets glideLod='mini')
+  const fit = s.el.querySelector('.zoomhud > button:nth-of-type(2)') as HTMLButtonElement
+  assert.ok(fit, 'fit button rendered')
+  await inAct(() => { fit.click() })
+  await advance(48, 16)
+  assert.equal(space.classList.contains('gliding'), true, 'zoom-out sets .gliding')
+  assert.equal(space.classList.contains('gliding-in'), false, 'zoom-out must NOT set .gliding-in')
+  await advance(500, 16)
+  assert.equal(space.classList.contains('gliding'), false, 'zoom-out clears .gliding at settle')
+  assert.equal(space.classList.contains('gliding-in'), false, 'zoom-out leaves .gliding-in clear at settle')
+  assert.ok(cam(s.el).z < 0.55, `positive control: landed in mini LOD (z=${cam(s.el).z})`)
+
+  // Zoom in from mini overview via zoom-in button: must set .gliding-in and cause 0 commits mid-glide
+  // (if glideLod was leaked past fit settle, animateTo would fire a spurious setGlideLod(null) commit here)
+  const zin = s.el.querySelector('button[title="zoom in"]') as HTMLButtonElement
+  assert.ok(zin, 'zoom in button rendered')
+  s.resetCommits()
+  await inAct(() => { zin.click() })
+  await advance(80, 16)
+  assert.equal(space.classList.contains('gliding'), true, 'zoom-in sets .gliding')
+  assert.equal(space.classList.contains('gliding-in'), true, 'zoom-in from overview sets .gliding-in')
+  assert.equal(s.commits(), 0,
+    `zoom-in after fit must not trigger a start/mid-glide commit (glideLod must clear at fit settle); got ${s.commits()}`)
+  await advance(300, 16)
+  assert.equal(space.classList.contains('gliding'), false, 'zoom-in clears .gliding at settle')
+  assert.equal(space.classList.contains('gliding-in'), false, 'zoom-in clears .gliding-in at settle')
+
+  // Click a8 from overview to zoom into its desk: must also set .gliding-in and clear at settle
+  const a8Again = s.el.querySelector('.sq[data-copy-agent-name="a8"]') as HTMLElement
+  assert.ok(a8Again, 'a8 card still rendered')
+  await inAct(() => {
+    a8Again.dispatchEvent(pointer('pointerdown', 100, 100))
+    a8Again.dispatchEvent(pointer('pointerup', 100, 100))
+  })
+  await advance(160, 16)
+  assert.equal(space.classList.contains('gliding'), true, 'card zoom-in sets .gliding')
+  assert.equal(space.classList.contains('gliding-in'), true, 'card zoom-in from overview sets .gliding-in')
+  await advance(500, 16)
+  assert.ok(cam(s.el).z >= 1.5, `positive control: settled at desk zoom (z=${cam(s.el).z})`)
+  assert.equal(space.classList.contains('gliding'), false, 'card zoom-in clears .gliding at settle')
+  assert.equal(space.classList.contains('gliding-in'), false, 'card zoom-in clears .gliding-in at settle')
+})
