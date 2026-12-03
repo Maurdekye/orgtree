@@ -47,6 +47,7 @@ import { useAgentSurfaceRoutes } from './panelcorner'
 import { FarZoomName, useFarZoomReveal } from './farzoomname'
 import { CardName } from './cardname'
 import { chatTargetFor } from '../mailboxpref'
+import { handleTouchBridgePointerDown } from './touchhit'
 
 export function isProject(node: Pick<CanvasNode, 'kind'> | null | undefined): boolean {
   return node?.kind === 'project'
@@ -266,7 +267,10 @@ export const ProjectSquare = memo(function ProjectSquare({ node, pos, lod, focus
       onPointerEnter={() => { hoveredRef.current = true; if (hoverEligible) setNameHover(true) }}
       onPointerLeave={() => { hoveredRef.current = false; setExpandedHire(null); setNameHover(false) }}
       // a desk's own presses pan the canvas or work its controls, as an agent desk's do
-      onPointerDown={(e) => { if (!deskOpen) onDragStart(e, node.id) }}
+      onPointerDown={(e) => {
+        if (handleTouchBridgePointerDown(e)) return
+        if (!deskOpen) onDragStart(e, node.id)
+      }}
       onPointerMove={(e) => { if (e.buttons === 0) { hoveredRef.current = true; if (hoverEligible) setNameHover(true) } trackEdge(e); onDragMove(e, node.id) }}
       onPointerUp={(e) => onDragEnd(e, node.id, node, false)}
       onPointerCancel={(e) => onDragCancel(e, node.id)}
