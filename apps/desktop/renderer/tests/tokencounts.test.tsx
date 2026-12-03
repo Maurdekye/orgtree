@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { ToolTimes } from '../src/canvas/toolclock'
 import { Msg } from '../src/canvas/desk'
 import type { ChatMessage, ToolChip } from '../src/types'
-import { LiveTokenContext, TokenCount } from '../src/canvas/tokencount'
+import { LiveTokenContext, MessageTokens, TokenCount, ToolInputCount } from '../src/canvas/tokencount'
 import { contextReading } from '../src/tokenmetrics'
 import { ingestStream, resetConvos, useConvo } from '../src/convo'
 import type { Convo } from '../src/convo'
@@ -133,4 +133,31 @@ test('runtime occupancy patches affect only the named agent and keep provider nu
   assert.equal(next.values.get('one')!.occupancy, 71)
   assert.equal(next.values.get('one')!.occupancy_est, false)
   assert.equal(next.values.get('two'), original.values.get('two'))
+})
+
+test('TokenCount, ToolInputCount, and MessageTokens format via shared Intl.NumberFormat without Number.prototype.toLocaleString', async t => {
+  const orig = Number.prototype.toLocaleString
+  let localeCalls = 0
+  Number.prototype.toLocaleString = function (...args: Parameters<typeof orig>) {
+    localeCalls++
+    return orig.apply(this, args)
+  }
+  const view = await mountView(<>
+    <TokenCount count={4321} />
+    <ToolInputCount count={12345} estimated={false} />
+    <MessageTokens own={{ count: 2345, estimated: true }}
+      envelope={{ extra: 6789, extras: [{ label: 'mail', count: 1234 }] }} />
+  </>, text)
+  t.after(async () => {
+    Number.prototype.toLocaleString = orig
+    await view.unmount()
+  })
+  assert.match(view.el.querySelector('.tool-output-tokens')?.getAttribute('title') ?? '', /4,321t/)
+  assert.match(view.el.querySelector('.tool-input-tokens')?.getAttribute('title') ?? '', /12,345 tokens/)
+  assert.match(view.el.querySelector('.own-tokens')?.getAttribute('title') ?? '', /2,345 tokens/)
+  const envTitle = view.el.querySelector('.envelope-tokens')?.getAttribute('title') ?? ''
+  assert.match(envTitle, /\+6,789 tokens/)
+  assert.match(envTitle, /mail: about 1,234/)
+  assert.equal(localeCalls, 0,
+    `tokencount formatting must reuse a shared Intl.NumberFormat instead of calling toLocaleString (${localeCalls} calls)`)
 })

@@ -64,25 +64,146 @@ test('reuses formatters across a long list of timestamps', () => {
   } finally { Intl.DateTimeFormat = Original }
 })
 
-test('refreshes a changed browser zone on the next job', async () => {
+test('caches browser zone across microtasks within TTL and refreshes on focus, offset change, or TTL expiry', async (t) => {
   const Original = Intl.DateTimeFormat
+  const origOffset = Date.prototype.getTimezoneOffset
+  let offset = -180
   let browser = JERUSALEM
+  let zoneProbes = 0
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-09-05T12:00:00.000Z') })
+  Date.prototype.getTimezoneOffset = function () { return offset }
   Intl.DateTimeFormat = new Proxy(Original, {
     apply(target, receiver, args) {
-      return args.length ? Reflect.apply(target, receiver, args)
-        : new Original('en-US', { timeZone: browser })
+      if (!args.length) {
+        zoneProbes++
+        return new Original('en-US', { timeZone: browser })
+      }
+      return Reflect.apply(target, receiver, args)
+    },
+    construct(target, args) {
+      if (!args.length) {
+        zoneProbes++
+        return new Original('en-US', { timeZone: browser })
+      }
+      return Reflect.construct(target, args)
     },
   })
   try {
     setDisplayZone(null)
     assert.equal(fmtStamp(INSTANT), '2026-09-05 04:11')
+    const warmProbes = zoneProbes
+    assert.equal(warmProbes, 1, 'positive control: initial resolution probed browser zone once')
+
+    // 100 separate microtask turns within the 30s TTL must not re-probe Intl.DateTimeFormat()
+    for (let i = 0; i < 100; i++) {
+      t.mock.timers.tick(100)
+      await Promise.resolve()
+      assert.equal(fmtStamp(INSTANT), '2026-09-05 04:11')
+    }
+    assert.equal(zoneProbes, warmProbes,
+      `microtasks within TTL must reuse cached browser zone (got ${zoneProbes - warmProbes} extra probes)`)
+
+    // Returning focus refreshes immediately
     browser = NEW_YORK
-    await Promise.resolve()
+    window.dispatchEvent(new window.Event('focus'))
     assert.equal(fmtStamp(INSTANT), '2026-09-04 21:11')
+
+    // TTL expiry (> 30s) refreshes even without focus
     browser = KOLKATA
-    await Promise.resolve()
+    t.mock.timers.tick(31_000)
     assert.equal(fmtStamp(INSTANT), '2026-09-05 06:41')
-  } finally { Intl.DateTimeFormat = Original }
+
+    // System timezone offset change refreshes immediately within TTL
+    browser = JERUSALEM
+    offset = -120
+    assert.equal(fmtStamp(INSTANT), '2026-09-05 04:11')
+  } finally {
+    Date.prototype.getTimezoneOffset = origOffset
+    Intl.DateTimeFormat = Original
+    setDisplayZone(null)
+  }
+})
+
+test('partsCache buckets minute/second keys and isToday does not churn or evict warm timestamps', (t) => {
+  const origParts = Intl.DateTimeFormat.prototype.formatToParts
+  let calls = 0
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-09-05T12:00:00.000Z') })
+  Intl.DateTimeFormat.prototype.formatToParts = function (date?: Date | number) {
+    calls++
+    return origParts.call(this, date)
+  }
+  try {
+    setDisplayZone(JERUSALEM)
+    // Warm every minute/second shape plus isToday/fmtWhen
+    assert.equal(fmtStamp(INSTANT), '2026-09-05 04:11')
+    assert.equal(fmtShort(INSTANT), '09-05 04:11')
+    assert.equal(fmtClock(INSTANT), '4:11 AM')
+    assert.equal(fmtHm(INSTANT), '04:11')
+    assert.equal(fmtDay(INSTANT), 'Sep 5')
+    assert.equal(fmtMonth(INSTANT), 'Sep 2026')
+    const full27 = fmtFull(INSTANT)
+    assert.ok(full27.startsWith('2026-09-05 04:11:27'), full27)
+    assert.equal(isToday(INSTANT), true)
+    assert.equal(fmtWhen(INSTANT), '4:11 AM')
+    const warmCalls = calls
+    assert.ok(warmCalls > 0, 'positive control: warm pass called formatToParts')
+
+    // 5,000 isToday/fmtWhen calls across advancing ms within the same minute must hit cache
+    // and never evict warm entries (old code blew past PARTS_MAX=4096 and wiped partsCache)
+    for (let i = 0; i < 5000; i++) {
+      t.mock.timers.tick(10)
+      assert.equal(isToday(INSTANT), true)
+      assert.equal(fmtWhen(INSTANT), '4:11 AM')
+    }
+    // Same-minute instants hit minute-bucketed cache; same-second instants hit second-bucketed cache
+    assert.equal(fmtStamp('2026-09-05T01:11:02.000Z'), '2026-09-05 04:11')
+    assert.equal(fmtStamp('2026-09-05T01:11:59.999Z'), '2026-09-05 04:11')
+    assert.equal(fmtFull('2026-09-05T01:11:27.001Z'), full27)
+    assert.equal(fmtFull('2026-09-05T01:11:27.999Z'), full27)
+    assert.equal(calls, warmCalls,
+      `warm minute/second buckets and 5,000 isToday/fmtWhen calls must make 0 extra formatToParts calls (got ${calls - warmCalls})`)
+
+    // Positive controls: distinct seconds/minutes and local midnight rollover still compute fresh values
+    assert.ok(fmtFull('2026-09-05T01:11:28.000Z').startsWith('2026-09-05 04:11:28'))
+    assert.equal(fmtStamp('2026-09-05T01:12:00.000Z'), '2026-09-05 04:12')
+    t.mock.timers.setTime(Date.parse('2026-09-06T00:05:00.000Z')) // next day in Asia/Jerusalem
+    assert.equal(isToday(INSTANT), false)
+    assert.equal(fmtWhen(INSTANT), 'Sep 5 4:11 AM')
+  } finally {
+    Intl.DateTimeFormat.prototype.formatToParts = origParts
+    setDisplayZone(null)
+  }
+})
+
+test('historical sub-minute UTC offsets preserve distinct local minute and date in both lookup orders', () => {
+  // Africa/Monrovia observed UTC-00:44:30 until 1972: two instants inside the same UTC minute
+  // (00:44:20Z and 00:44:40Z on 1971-01-01) cross local midnight and must never share a cache key.
+  const before = '1971-01-01T00:44:20Z'
+  const after = '1971-01-01T00:44:40Z'
+  for (const order of [[before, after], [after, before]] as const) {
+    setDisplayZone('Africa/Monrovia')
+    const out = new Map<string, { when: string; stamp: string; day: string; clock: string }>()
+    for (const iso of order) {
+      out.set(iso, {
+        when: fmtWhen(iso),
+        stamp: fmtStamp(iso),
+        day: fmtDay(iso),
+        clock: fmtClock(iso),
+      })
+    }
+    assert.deepEqual(out.get(before), {
+      when: 'Dec 31 11:59 PM',
+      stamp: '1970-12-31 23:59',
+      day: 'Dec 31',
+      clock: '11:59 PM',
+    })
+    assert.deepEqual(out.get(after), {
+      when: 'Jan 1 12:00 AM',
+      stamp: '1971-01-01 00:00',
+      day: 'Jan 1',
+      clock: '12:00 AM',
+    })
+  }
 })
 
 // ⚠ THE INERTNESS GATE. jsdom runs on node's own ICU. A build with only
