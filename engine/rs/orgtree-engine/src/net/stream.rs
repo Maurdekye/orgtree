@@ -369,7 +369,7 @@ impl Carrier {
         let mut frame = json!({ "type": "poll", "id": id, "body": { "wait": wait } });
         // A poll that asks for thread news (Mail hub 2.7.0; USER 2026-12-03 m3bdf028e3871): the frame's body carries
         // the `threads` map the HTTP poll's body does. A poll that does not ask is today's frame, byte for byte.
-        // THREADS-TODO(orgtree-mail): check against the hub's stream spec that a poll frame takes `threads` in `body`
+        // [verified: mail hub hub/src/api/stream.rs, the poll frame reads `body.threads` and hands it to the poll]
         if let Some(threads) = ask.and_then(|a| a.get("threads")) {
             frame["body"]["threads"] = threads.clone();
         }
