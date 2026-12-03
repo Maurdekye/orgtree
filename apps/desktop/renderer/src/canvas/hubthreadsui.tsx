@@ -270,12 +270,18 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent }: 
           {/* THREADS-TODO(orgtree-desktop): draw each request with the "Audience requested" card (events/card.tsx
               EventCard, variant access.audience_requested) instead of this plain row. */}
           {requests.map((r) => {
-            const body = { peer: r.peer, thread: r.thread, ...linkArg({ name: r.grantee, kind: r.kind }), role: r.role as OrgThreadAction['role'] }
+            const body = { peer: r.peer, thread: r.thread, ...linkArg({ name: r.node, kind: r.kind }), role: r.role as OrgThreadAction['role'] }
+            // the feed lists every pending request with who decides it: only the user's own are answered here
+            const mine = !r.decider || r.decider === 'user'
             return (
               <div key={r.id} className="org-threads-request row">
                 <span>{threadRequestWords(r)}{r.reason ? <span className="dim"> · {r.reason}</span> : null}</span>
-                <button type="button" onClick={() => sendThread(slug, toast, { action: 'grant', ...body }, `Granted: ${threadRequestWords(r)}`, again)}>Grant</button>
-                <button type="button" onClick={() => sendThread(slug, toast, { action: 'deny', ...body }, `Denied: ${threadRequestWords(r)}`, again)}>Deny</button>
+                {mine
+                  ? <>
+                      <button type="button" onClick={() => sendThread(slug, toast, { action: 'grant', ...body }, `Granted: ${threadRequestWords(r)}`, again)}>Grant</button>
+                      <button type="button" onClick={() => sendThread(slug, toast, { action: 'deny', ...body }, `Denied: ${threadRequestWords(r)}`, again)}>Deny</button>
+                    </>
+                  : <span className="dim">waits for {r.decider}</span>}
               </div>
             )
           })}
@@ -355,7 +361,7 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent }: 
                 {/* THREADS-TODO(orgtree-desktop): a preset whose binder was left out (`binder_missing`) should ask for
                     a replacement binder here before it is used. */}
                 <button type="button" disabled={!to || support !== 'ok'} title={hubWhy}
-                  onClick={() => sendThread(slug, toast, { action: 'apply_preset', peer: to, thread: p.name, preset: p.id },
+                  onClick={() => sendThread(slug, toast, { action: 'apply_preset', peer: to, thread: p.name, preset: p.ref ?? `${p.name}#${p.id}` },
                     `Thread ${p.name} opened with ${to}`, again)}>Use</button>
               </div>
             )

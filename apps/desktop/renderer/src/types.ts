@@ -316,16 +316,23 @@ export interface HubThreadRequest {
   id: string | number
   peer: string
   thread: string
-  grantee: string
+  /** the agent or project the link is asked for (its name) */
+  node: string
   kind: 'agent' | 'project'
   role: 'primary' | 'weak'
   requested_by: string
   reason?: string | null
   at?: string
+  /** who decides it: 'user', or the name of the agent whose grant settles it (the feed lists every pending one) */
+  decider?: string | null
 }
 /** What a template brought (hub-threads.md section 10): a thread's name and its links, no contact. */
 export interface HubThreadPreset {
   id: string | number
+  /** `<name>#<id>`: what `apply_preset` takes as `preset`, so two presets of one name stay apart */
+  ref?: string
+  /** another preset has the same name */
+  ambiguous?: boolean
   name: string
   binder: { name: string; kind: 'agent' | 'project' } | null
   /** its binder was left out of the template: one is chosen when the preset is applied */

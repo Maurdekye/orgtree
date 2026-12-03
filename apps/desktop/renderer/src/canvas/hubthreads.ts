@@ -399,8 +399,8 @@ export function mailRowThread(m: { from?: unknown; to?: unknown; _thread?: unkno
 }
 
 /** A pending request in words: who asks, for what. Asking gives nothing; only a matching grant settles it. */
-export function threadRequestWords(r: Pick<HubThreadRequest, 'grantee' | 'kind' | 'role' | 'thread' | 'peer'>): string {
-  const who = r.kind === 'project' ? `Project ${r.grantee}` : r.grantee
+export function threadRequestWords(r: Pick<HubThreadRequest, 'node' | 'kind' | 'role' | 'thread' | 'peer'>): string {
+  const who = r.kind === 'project' ? `Project ${r.node}` : r.node
   const what = r.role === 'weak' ? 'asks for a weak link to' : 'asks to be the binder of'
   return `${who} ${what} the thread ${r.thread} with ${threadPeer(r.peer) || r.peer}`
 }
