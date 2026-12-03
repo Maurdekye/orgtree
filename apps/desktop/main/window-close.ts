@@ -39,6 +39,10 @@ export interface CloseInputs {
   /** Its renderer runs app panels (user 2026-10-26: hidden panels keep
    *  running). Tearing it down would stop them, so it hides instead. */
   hostsRunningPanels?: boolean
+  /** This window was already closed by the user (kept hidden only for panels
+   *  or superseded after being tucked into the tray) and is now finishing its
+   *  deferred teardown — never consult the last-window tray/exit rule. */
+  finishingBackgroundClose?: boolean
 }
 
 export type CloseOutcome =
@@ -69,6 +73,10 @@ export interface CloseHost {
 }
 
 export function performClose(input: CloseInputs, host: CloseHost): CloseOutcome {
+  if (input.finishingBackgroundClose) {
+    host.teardown()
+    return 'proceed'
+  }
   // ⚠ A SHUTDOWN DOES NOT STOP TO ASK. The quit has already confirmed every
   // unfinished form, once, before it began; asking again here would put the
   // same question up a second time per window.

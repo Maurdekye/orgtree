@@ -268,6 +268,12 @@ else {
     runningPanels: number
     /** A close was turned into a hide only to keep those panels running. */
     keptForPanels: boolean
+    /** Closed as the last visible main window while exitOnClose is off; stays
+     *  tucked in the tray until revealed or superseded by another visible main. */
+    trayHidden: boolean
+    /** Set while finishing the deferred close of a keptForPanels or superseded
+     *  trayHidden window so performClose tears it down unconditionally. */
+    finishingBackgroundClose: boolean
   }
   const records = new Map<string, MainWindowRecord>()
   // Assigned once the engine session exists, because a window cannot be built
@@ -424,7 +430,9 @@ else {
    *  session-end cannot await a renderer flush. Its caller latches quitting,
    *  so later final session events cannot shrink the complete snapshot. */
   const captureOpenWindowsForShutdown = () => {
-    const open = [...records.values()].filter(record => !record.window.isDestroyed())
+    const liveRecords = [...records.values()].filter(record => !record.window.isDestroyed() && !record.keptForPanels)
+    const nonTray = liveRecords.filter(record => !record.trayHidden)
+    const open = nonTray.length ? nonTray : liveRecords
     for (const record of open) savePlacement(record)
     try {
       placement?.beginShutdown(open.map(record => record.placementKey)
@@ -674,11 +682,48 @@ else {
     windows.activate(record.id)
     sendTo(record.id, { type: 'main-window-shown', data: windowState(record) })
   }
-  const lastUsed = () => { const entry = windows.lastActivated(); return entry ? records.get(entry.id) : undefined }
-  const openOrgs = () => windows.list().filter(entry => entry.kind === 'org' && entry.org).map(entry => entry.org as string)
+  const lastUsed = () => {
+    let best: MainWindowRecord | undefined
+    let bestAt = -1
+    for (const entry of windows.list()) {
+      const record = records.get(entry.id)
+      if (!record || record.keptForPanels || record.window.isDestroyed()) continue
+      if (entry.activated > bestAt) { bestAt = entry.activated; best = record }
+    }
+    return best
+  }
+  const openOrgs = () => windows.list()
+    .filter(entry => entry.kind === 'org' && entry.org && !records.get(entry.id)?.keptForPanels && !records.get(entry.id)?.trayHidden)
+    .map(entry => entry.org as string)
   /** The set changed: a window bound itself, opened or closed. App-wide,
    *  because every Homepage shows the same list. */
   const publishOpenOrgs = () => broadcastAll({ type: 'open-orgs', data: openOrgs() })
+  /** A last window hidden into the tray stays tucked there only while no other
+   *  main window is visible. Once the user opens another main window, finish
+   *  closing any superseded tray-hidden window (or convert it to keptForPanels
+   *  if it hosts running panels, or spare it while it owns a visible popout). */
+  const closeSupersededTrayHidden = (except: MainWindowRecord) => {
+    let changed = false
+    for (const other of [...records.values()]) {
+      if (other === except || !other.trayHidden || other.window.isDestroyed() || other.window.isVisible()) continue
+      const hasVisibleOwned = [...other.owned].some(child => !child.isDestroyed() && child.isVisible())
+      if (other.runningPanels > 0) {
+        other.trayHidden = false
+        other.keptForPanels = true
+        if (other.placementKey && !quitting) placement?.closedWindow(other.placementKey)
+        changed = true
+      } else if (!hasVisibleOwned) {
+        other.trayHidden = false
+        other.finishingBackgroundClose = true
+        other.window.close()
+        changed = true
+      } else if (other.placementKey && !quitting) {
+        placement?.closedWindow(other.placementKey)
+        changed = true
+      }
+    }
+    if (changed) publishOpenOrgs()
+  }
   /** WHAT THE TRAY'S DOUBLE-CLICK AND A SECOND INSTANCE MEAN NOW: restore the
    *  window the user was last in, or open a Homepage when there is none. */
   const showLastUsedOrHomepage = async () => {
@@ -2209,6 +2254,7 @@ else {
       for (const child of caller.owned) if (!child.isDestroyed()) setPanelsAwake(child, awake)
       if (!awake && caller.keptForPanels && !caller.window.isDestroyed() && !caller.window.isVisible()) {
         caller.keptForPanels = false
+        caller.finishingBackgroundClose = true
         caller.window.close()
       }
     })
@@ -3113,6 +3159,8 @@ else {
           org: string | undefined
           bounds: Electron.Rectangle
           visible: boolean
+          keptForPanels?: boolean
+          trayHidden?: boolean
         }> = []
         try {
           return await orchestrateDesktopDataMove({
@@ -3142,6 +3190,8 @@ else {
                   org: windows.get(record.id)?.org,
                   bounds: record.window.getBounds(),
                   visible: record.window.isVisible(),
+                  keptForPanels: record.keptForPanels,
+                  trayHidden: record.trayHidden,
                 }))
               captureOpenWindowsForShutdown()
               if (poll) { clearInterval(poll); poll = undefined }
@@ -3283,13 +3333,20 @@ else {
               dataMoveAbort = null
               restartPoll?.()
               rebuildTray()
-              const toReopen = savedWindows.length ? savedWindows : [{ kind: 'homepage' as OrgWindowKind, org: undefined, bounds: undefined, visible: true }]
+              const toReopen = savedWindows.length ? savedWindows : [{ kind: 'homepage' as OrgWindowKind, org: undefined, bounds: undefined, visible: true, keptForPanels: false, trayHidden: false }]
               for (const win of toReopen) {
                 try {
                   const reopened = await createMainWindow?.({ kind: win.kind, org: win.org })
                   if (reopened) {
                     if (win.bounds) reopened.window.setBounds(win.bounds)
-                    if (win.visible) revealWindow(reopened)
+                    if (win.keptForPanels) {
+                      reopened.keptForPanels = true
+                      if (reopened.placementKey && !quitting) placement?.closedWindow(reopened.placementKey)
+                      publishOpenOrgs()
+                    } else if (win.trayHidden) {
+                      reopened.trayHidden = true
+                      publishOpenOrgs()
+                    } else if (win.visible) revealWindow(reopened)
                   }
                 } catch (err) {
                   console.warn('Could not reopen window after cancelled/failed data move', err)
@@ -3387,7 +3444,7 @@ else {
             additionalArguments: [`--orgtree-ui-origin=${windowOrigin}`, `--orgtree-window-id=${id}`,
               ...(stallOn ? [] : ['--orgtree-stallwatch=0'])] } })
         const record: MainWindowRecord = {
-          id, window, owned: new Set(), tearingDown: false, documentToken: '', runningPanels: 0, keptForPanels: false,
+          id, window, owned: new Set(), tearingDown: false, documentToken: '', runningPanels: 0, keptForPanels: false, trayHidden: false, finishingBackgroundClose: false,
           outbox: windowOutbox<DesktopEvent>({ hold: type => HELD_EVENT_TYPES.has(type as DesktopEvent['type']) }),
           restoreMaximized: saved?.maximized ?? false, placementKey: key,
           popouts: popoutRegistry<BrowserWindow>(state => sendTo(id, { type: 'popout-state',
@@ -3414,7 +3471,16 @@ else {
         window.on('minimize', publish)
         window.on('restore', publish)
         window.on('show', publish)
-        window.on('show', () => { record.keptForPanels = false })
+        window.on('show', () => {
+          const reopened = record.keptForPanels || record.trayHidden
+          record.keptForPanels = false
+          record.trayHidden = false
+          if (reopened) {
+            if (record.placementKey && !quitting) placement?.openedWindow(record.placementKey)
+            publishOpenOrgs()
+          }
+          closeSupersededTrayHidden(record)
+        })
         window.on('hide', publish)
         const eventLifecycle = attachWindowEventLifecycle(window.webContents, record,
           event => sendTo(id, event))
@@ -3423,7 +3489,16 @@ else {
         window.on('focus', () => { windows.activate(id); taskbarAttention.focused(window) })
         configureWindow(window, () => engine.origin, true, register, openArtifact, undefined, (name, child) => {
           record.owned.add(child)
-          child.once('closed', () => record.owned.delete(child))
+          child.once('closed', () => {
+            record.owned.delete(child)
+            if (record.trayHidden && !record.window.isDestroyed() && !record.window.isVisible() && record.runningPanels === 0
+              && ![...record.owned].some(other => !other.isDestroyed() && other.isVisible())
+              && [...records.values()].some(other => other !== record && !other.window.isDestroyed() && other.window.isVisible())) {
+              record.trayHidden = false
+              record.finishingBackgroundClose = true
+              record.window.close()
+            }
+          })
           record.popouts.track(name, child)
           setPanelsAwake(child, record.runningPanels > 0)
         })
@@ -3460,6 +3535,7 @@ else {
           savePlacement(record)
           performClose({
             quitting,
+            finishingBackgroundClose: record.finishingBackgroundClose,
             creation: quitting ? 'close' : windows.beginClose(id),
             otherMainsVisible: [...records.values()].some(other => other !== record && !other.window.isDestroyed() && other.window.isVisible()),
             exitOnClose: preferences.get().exitOnClose,
@@ -3467,8 +3543,8 @@ else {
             hostsRunningPanels: record.runningPanels > 0,
           }, {
             preventDefault: () => event.preventDefault(),
-            hide: () => { windowEvents.record(id, windowFacts(id), { action: 'close-hide' }); window.hide() },
-            keepForPanels: () => { record.keptForPanels = true; windowEvents.record(id, windowFacts(id), { action: 'close-hide' }); window.hide() },
+            hide: () => { record.trayHidden = true; publishOpenOrgs(); windowEvents.record(id, windowFacts(id), { action: 'close-hide' }); window.hide() },
+            keepForPanels: () => { record.keptForPanels = true; if (record.placementKey && !quitting) placement?.closedWindow(record.placementKey); publishOpenOrgs(); windowEvents.record(id, windowFacts(id), { action: 'close-hide' }); window.hide() },
             quit: () => app.quit(),
             confirmDiscard: () => {
               void dialog.showMessageBox(window, CREATION_DISCARD_DIALOG).then(({ response }) => {
@@ -3619,8 +3695,13 @@ else {
           // Rebuild only browser windows for a changed preload origin. Electron
           // main (tray, recovery ownership, settings) remains the SAME process.
           await bounded(saveWindowLayout(), UPDATE_LAYOUT_MS)
-          const replace = [...records.values()].map(record => ({record, identity: windows.get(record.id)}))
-          for (const {record, identity} of replace) {
+          const replace = [...records.values()].map(record => ({
+            record,
+            identity: windows.get(record.id),
+            keptForPanels: record.keptForPanels,
+            trayHidden: record.trayHidden,
+          }))
+          for (const {record, identity, keptForPanels, trayHidden} of replace) {
             if (!identity) continue
             const bounds = record.window.getBounds()
             const visible = record.window.isVisible()
@@ -3629,12 +3710,23 @@ else {
             record.window.destroy()
             const next = await openWindow({kind: identity.kind, org: identity.org})
             next.window.setBounds(bounds)
-            if (visible) revealWindow(next)
+            if (keptForPanels) {
+              next.keptForPanels = true
+              if (next.placementKey && !quitting) placement?.closedWindow(next.placementKey)
+              publishOpenOrgs()
+            } else if (trayHidden) {
+              next.trayHidden = true
+              publishOpenOrgs()
+            } else if (visible) revealWindow(next)
           }
         }
       }, app.isPackaged)
 
       requestOrgWindow = async (org: unknown, callerId: string | null): Promise<OrgOpenOutcome> => {
+        const existing = windows.byOrg?.(org)
+        const existingRecord = existing ? records.get(existing.id) : undefined
+        const wasBackgroundClosed = !!existingRecord && (existingRecord.keptForPanels || existingRecord.trayHidden)
+        const callerWasHomepage = !!callerId && windows.get?.(callerId)?.kind === 'homepage'
         const outcome = await openOrg(windows, org, callerId, {
           focus: entry => { const record = records.get(entry.id); if (record) revealWindow(record) },
           // ⚠ CONSTRUCT ONLY: NOT REGISTERED, NOT LOADED. openOrg registers
@@ -3674,6 +3766,13 @@ else {
           if (record) { adoptIdentity(record); revealWindow(record) }
         }
         if (outcome.action === 'opened' || outcome.action === 'focused' || outcome.action === 'bound') rememberOrgOpen(outcome.org)
+        if (outcome.action === 'focused' && wasBackgroundClosed) {
+          if (callerWasHomepage && callerId && callerId !== outcome.windowId) {
+            const callerRecord = records.get(callerId)
+            if (callerRecord && !callerRecord.window.isDestroyed() && callerRecord.owned.size === 0) callerRecord.window.close()
+          }
+          return { action: 'opened', windowId: outcome.windowId, org: outcome.org }
+        }
         return outcome
       }
       /** WHAT AN ORDINARY LAUNCH OPENS (settled behavior; the alternative is

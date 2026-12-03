@@ -217,8 +217,8 @@ test('nothing in the main process minimizes or hides a window except that window
   //   is unchanged (USER m49226c1da1fb; kept, liaison m4a40dd353655).
   assert.deepEqual(sites(/\.hide\(\)/), [
     "index.ts: handle('desktop:popout-hide', (caller, name) => { caller.popouts.window(name)?.hide() })",
-    "index.ts: hide: () => { windowEvents.record(id, windowFacts(id), { action: 'close-hide' }); window.hide() },",
-    "index.ts: keepForPanels: () => { record.keptForPanels = true; windowEvents.record(id, windowFacts(id), { action: 'close-hide' }); window.hide() },",
+    "index.ts: hide: () => { record.trayHidden = true; publishOpenOrgs(); windowEvents.record(id, windowFacts(id), { action: 'close-hide' }); window.hide() },",
+    "index.ts: keepForPanels: () => { record.keptForPanels = true; if (record.placementKey && !quitting) placement?.closedWindow(record.placementKey); publishOpenOrgs(); windowEvents.record(id, windowFacts(id), { action: 'close-hide' }); window.hide() },",
     "window-close.ts: if (action === 'hide') { host.preventDefault(); host.hide(); return 'hide' }",
   ], 'a window hides only itself: the close of the last visible window, a window closed while its panels run, and a hidden app panel\'s own pop-out')
   const reveal = readFileSync(path.join(dir, 'window-reveal.ts'), 'utf8')
