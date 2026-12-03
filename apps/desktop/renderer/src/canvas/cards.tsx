@@ -930,6 +930,21 @@ export const SpawnChips = memo(function SpawnChips({ onSpawn, seats, side, soleH
     ? fitDelta < FIT_DEADBAND_PX
     : fitDelta <= -FIT_DEADBAND_PX
   farCompactRef.current = farCompact
+  // A FINGER ON THE CARD IS THE CARD'S (USER 2026-12-03 m1fd6a7b1604e, touch at far zoom). Chromium's touch
+  // adjustment hands a tap near the card's edge to the small button standing beside it: the pointerdown and
+  // the click TARGET this strip although clientX/Y, the real finger, are on the card body. The strip stops
+  // its pointerdowns (a token press must not drag the card), so such a tap never reached the card's
+  // press → centerOn and opened the tiers instead. A touch whose own point is inside the card and outside the
+  // control it was handed to goes on to the card, and its click is dropped here. Mouse input is never
+  // adjusted and keeps exactly what it hits.
+  const cardTouch = useRef(false)
+  const touchIsTheCards = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.pointerType !== 'touch') return false
+    const sq = e.currentTarget.closest('.sq')
+    if (!sq) return false
+    const inside = (r: DOMRect) => e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom
+    return inside(sq.getBoundingClientRect()) && !inside((e.target as Element).getBoundingClientRect())
+  }
   if (!hasFamilies) return null
   const direction = side === 'left' ? '←' : side === 'right' ? '→'
     : side === 'top' ? '↑' : '↓'
@@ -940,7 +955,6 @@ export const SpawnChips = memo(function SpawnChips({ onSpawn, seats, side, soleH
     <button className="hire-expand letter-chip" type="button" aria-expanded={expanded}
       title={expanded ? 'hide hire tiers' : 'show hire tiers'}
       aria-label={expanded ? 'hide hire tiers' : 'show hire tiers'}
-      onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => { e.stopPropagation(); onToggleExpanded?.() }}>
       {direction}
     </button>
@@ -949,7 +963,8 @@ export const SpawnChips = memo(function SpawnChips({ onSpawn, seats, side, soleH
     <div className={'hsof' + (side ? ` side side-${side[0]}` : '')
       + (farCompact ? ' hire-compact' : '')
       + (farCompact && expanded ? ' is-expanded' : '')}
-      onPointerDown={(e) => e.stopPropagation()}
+      onPointerDown={(e) => { cardTouch.current = touchIsTheCards(e); if (!cardTouch.current) e.stopPropagation() }}
+      onClickCapture={(e) => { if (cardTouch.current) { cardTouch.current = false; e.stopPropagation(); e.preventDefault() } }}
       /* a PRESS must not focus a token (user report 2026-10-01): the card
          reveals its far-zoom name while anything in it has focus (nameFocus,
          `.sq.mini:focus-within`), so a pressed arrow kept the name up after
