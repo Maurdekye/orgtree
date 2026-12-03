@@ -87,5 +87,6 @@ test('main/index.ts logs every main window and each Orgtree cause before it acts
     'every main window is watched from the moment it is built')
   assert.match(main, /windowEvents\.record\(record\.id, windowFacts\(record\.id\), \{ action: 'reveal' \}\)\s*revealOnly\(record\)/, 'a reveal is logged before it happens')
   assert.match(main, /windowEvents\.record\(caller\.id, windowFacts\(caller\.id\), \{ action: 'minimize-button' \}\)\s*caller\.window\.minimize\(\)/, 'so is the minimize button')
-  assert.match(main, /hide: \(\) => \{ windowEvents\.record\(id, windowFacts\(id\), \{ action: 'close-hide' \}\); window\.hide\(\) \}/, 'and the close that hides')
+  assert.match(main, /hide: \(\) => \{(?:(?!window\.hide\()[^\n}])*windowEvents\.record\(id, windowFacts\(id\), \{ action: 'close-hide' \}\);\s*window\.hide\(\)\s*\}/, 'and the close that hides')
+  assert.match(main, /keepForPanels: \(\) => \{(?:(?!window\.hide\()[^\n}])*windowEvents\.record\(id, windowFacts\(id\), \{ action: 'close-hide' \}\);\s*window\.hide\(\)\s*\}/, 'and the panel close that hides')
 })
