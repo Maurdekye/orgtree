@@ -4,7 +4,8 @@ import type { OwnTokens, RowTokens, ToolTokenCount } from '../types'
 
 export const LiveTokenContext = createContext<Record<string, ToolTokenCount>>({})
 
-const full = (n: number) => n.toLocaleString('en-US')
+const numFmt = new Intl.NumberFormat('en-US')
+const full = (n: number) => numFmt.format(n)
 /** `820t`, `1.2kt`: the compact form every token count uses. */
 export const compactTokens = (n: number) => n < 1000 ? `${n}t`
   : `${(n / 1000).toFixed(1).replace(/\.0$/, '')}kt`
@@ -22,11 +23,12 @@ export function TokenCount({ count, estimated = false, thinking = false }:
   { count?: number; estimated?: boolean; thinking?: boolean; sampled?: boolean }) {
   if (!counted(count)) return null
   const n = count
+  const formatted = full(n)
   const kind = thinking ? 'thinking' : 'output'
-  const label = `${estimated ? 'approximately ' : ''}${full(n)} ${kind} tokens`
-  const detail = thinking ? `${full(n)} thinking tokens reported for this response`
-    : estimated ? '' : `${full(n)} output tokens reported for this result`
-  const title = `${thinking ? 'thinking' : 'tool output'}: ${estimated ? '~' : ''}${full(n)}t${detail ? `\n${detail}` : ''}`
+  const label = `${estimated ? 'approximately ' : ''}${formatted} ${kind} tokens`
+  const detail = thinking ? `${formatted} thinking tokens reported for this response`
+    : estimated ? '' : `${formatted} output tokens reported for this result`
+  const title = `${thinking ? 'thinking' : 'tool output'}: ${estimated ? '~' : ''}${formatted}t${detail ? `\n${detail}` : ''}`
   return <span className={`dim token-count ${thinking ? 'thinking-tokens' : 'tool-output-tokens'}`}
     title={title} aria-label={label}>
     {' · '}<TokenGlyph /> {estimated ? '~' : ''}{compactTokens(n)}
@@ -60,14 +62,16 @@ export function MessageTokens({ own, envelope }: { own?: OwnTokens; envelope?: R
   const extra = envelope?.extra
   const plus = counted(extra) && extra > 0 ? extra : undefined
   if (!mine && plus === undefined) return null
-  const ownTitle = mine ? [`this message: about ${full(mine.count)} tokens, estimated`, 'its text with the framing that always comes with it',
+  const ownFull = mine ? full(mine.count) : ''
+  const plusFull = plus !== undefined ? full(plus) : ''
+  const ownTitle = mine ? [`this message: about ${ownFull} tokens, estimated`, 'its text with the framing that always comes with it',
     ...(mine.sampled ? ['counted from the start and end of a long text'] : [])].join('\n') : ''
-  const plusTitle = plus === undefined ? '' : [`+${full(plus)} tokens, estimated: surrounding data hidden in the turn envelope, sent with this message but not part of it`,
+  const plusTitle = plus === undefined ? '' : [`+${plusFull} tokens, estimated: surrounding data hidden in the turn envelope, sent with this message but not part of it`,
     ...(envelope?.extras ?? []).filter(part => counted(part.count)).map(part => `${part.label}: about ${full(part.count)}`)].join('\n')
   return <span className="dim token-count msg-tokens">{' · '}<TokenGlyph />
-    {mine && <span className="own-tokens" title={ownTitle} aria-label={`this message: about ${full(mine.count)} tokens`}>
+    {mine && <span className="own-tokens" title={ownTitle} aria-label={`this message: about ${ownFull} tokens`}>
       {' '}{mine.estimated !== false ? '~' : ''}{compactTokens(mine.count)}</span>}
-    {plus !== undefined && <span className="envelope-tokens" title={plusTitle} aria-label={`plus about ${full(plus)} tokens of surrounding data hidden in the turn envelope`}>
+    {plus !== undefined && <span className="envelope-tokens" title={plusTitle} aria-label={`plus about ${plusFull} tokens of surrounding data hidden in the turn envelope`}>
       {' '}+{compactTokens(plus)}</span>}
   </span>
 }

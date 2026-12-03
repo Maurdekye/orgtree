@@ -42,20 +42,54 @@ type Parts = Record<string, string>
 let override: string | null = null
 let zoneKnown = false
 let resolvedZone: string | undefined
-const formatters = new Map<string, Intl.DateTimeFormat>()
+const ZONE_TTL_MS = 30_000
+let zoneCheckedAt = 0
+let zoneOffset = NaN
+let zoneListenersBound = false
+const invalidateZone = () => { zoneKnown = false }
+const bindZoneListeners = () => {
+  if (zoneListenersBound) return
+  zoneListenersBound = true
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('focus', invalidateZone)
+  }
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') invalidateZone()
+    })
+  }
+}
+const formatters = new Map<Intl.DateTimeFormatOptions, Intl.DateTimeFormat>()
 let formatterZone: string | undefined
 // ⚠ FORMATTED PARTS ARE CACHED (4.8.1 perf fix 5). Every row re-render formatted its stamps again —
 // `formatToParts` plus a fresh object per call — for timestamps that had not moved: `timefmt.ts` was
 // 6.9% of the user's blocked time (perf check 4.8.0). Keyed by the options OBJECT (this module's
-// fixed shapes, see the constants below) and the instant; cleared with the formatters on a zone
-// change, and wholesale when it reaches PARTS_MAX so it never grows without bound.
+// fixed shapes, see the constants below) and minute/second-bucketed instant; cleared with the
+// formatters on a zone change, and wholesale when it reaches PARTS_MAX so it never grows without bound.
 const PARTS_MAX = 4096
+// Every IANA timezone on Earth switched to whole-minute UTC offsets by May 1972
+// (Africa/Monrovia held UTC-00:44:30 until 1972). Bucket only modern instants
+// (>= 1980-01-01T00:00:00Z) in millisecond space (`Math.floor(ms / step) * step`)
+// so modern bucket keys (>= WHOLE_MIN_EPOCH) are strictly disjoint from exact
+// historical millisecond keys (< WHOLE_MIN_EPOCH) and can never collide.
+const WHOLE_MIN_EPOCH = Date.UTC(1980, 0, 1)
 const partsCache = new Map<Intl.DateTimeFormatOptions, Map<number, Readonly<Parts>>>()
 let partsSize = 0
-const clearParts = () => { partsCache.clear(); partsSize = 0 }
+let todayMin = NaN
+let todayZone: string | undefined
+let todayYmd = ''
+const clearParts = () => {
+  partsCache.clear()
+  partsSize = 0
+  todayMin = NaN
+  todayZone = undefined
+  todayYmd = ''
+}
 export const setDisplayZone = (tz: string | null): void => {
   override = tz
   zoneKnown = false
+  zoneCheckedAt = 0
+  zoneOffset = NaN
   formatters.clear()
   clearParts()
 }
@@ -65,16 +99,25 @@ export const setDisplayZone = (tz: string | null): void => {
  *  An override the browser cannot load is dropped, not honoured. `undefined`
  *  hands `Intl` its own default — the browser's local zone. Still local. */
 export const displayZone = (): string | undefined => {
+  if (override === null) {
+    bindZoneListeners()
+    const now = Date.now()
+    const off = new Date(now).getTimezoneOffset()
+    if (zoneKnown && off === zoneOffset && now >= zoneCheckedAt && (now - zoneCheckedAt) < ZONE_TTL_MS) {
+      return resolvedZone
+    }
+    zoneKnown = true
+    zoneCheckedAt = now
+    zoneOffset = off
+    const tz = browserZone()
+    resolvedZone = tz || undefined
+    return resolvedZone
+  }
   if (zoneKnown) return resolvedZone
   zoneKnown = true
   resolvedZone = undefined
-  // Resolve the browser zone once per synchronous render, not once per row.
-  // Recheck on the next job so changing the system zone does not leave a
-  // long-lived renderer formatting against the zone it started in.
-  if (override === null) queueMicrotask(() => { zoneKnown = false })
-  const tz = override ?? browserZone()
+  const tz = override
   if (!tz) return undefined
-  if (override === null) return (resolvedZone = tz)
   try {
     // does this browser actually know the zone? constructing is the only
     // honest test — a name check would accept "Mars/Olympus" and throw later
@@ -109,22 +152,23 @@ const partsOf = (d: Date, opts: Intl.DateTimeFormatOptions): Readonly<Parts> => 
     formatterZone = zone
   }
   const ms = d.getTime()
+  const step = opts === NUM_FULL ? 1000 : 60_000
+  const bucket = ms >= WHOLE_MIN_EPOCH ? Math.floor(ms / step) * step : ms
   let byInstant = partsCache.get(opts)
-  const hit = byInstant?.get(ms)
+  const hit = byInstant?.get(bucket)
   if (hit) return hit
   // Only this module's fixed format shapes enter the cache. Retain one
   // zone's formatters, not a growing history of zones or formatted dates.
-  const key = JSON.stringify(opts)
-  let fmt = formatters.get(key)
+  let fmt = formatters.get(opts)
   if (!fmt) {
     fmt = new Intl.DateTimeFormat('en-US', { ...opts, timeZone: zone })
-    formatters.set(key, fmt)
+    formatters.set(opts, fmt)
   }
   const out: Parts = {}
   for (const p of fmt.formatToParts(d)) out[p.type] = p.value
   if (partsSize >= PARTS_MAX) { clearParts(); byInstant = undefined }
   if (!byInstant) { byInstant = new Map(); partsCache.set(opts, byInstant) }
-  byInstant.set(ms, Object.freeze(out)); partsSize++
+  byInstant.set(bucket, Object.freeze(out)); partsSize++
   return out
 }
 
@@ -205,6 +249,23 @@ export const fmtDay = (at: string | number | null | undefined): string => {
   return `${p.month} ${p.day}`
 }
 
+const ymdOf = (d: Date): string => {
+  const p = partsOf(d, YMD)
+  return `${p.year}-${p.month}-${p.day}`
+}
+const isTodayDate = (d: Date): boolean => {
+  const zone = displayZone()
+  const now = Date.now()
+  if (now < WHOLE_MIN_EPOCH) return ymdOf(d) === ymdOf(new Date(now))
+  const min = Math.floor(now / 60_000)
+  if (min !== todayMin || zone !== todayZone) {
+    todayYmd = ymdOf(new Date(min * 60_000))
+    todayMin = min
+    todayZone = zone
+  }
+  return ymdOf(d) === todayYmd
+}
+
 /** "today in the user's zone?" — `toDateString()` reads the browser's zone,
  *  which ignores an override (including in the tests).
  *
@@ -212,12 +273,7 @@ export const fmtDay = (at: string | number | null | undefined): string => {
  *  `clock` rendering must key on the rendered text (see `md()`). */
 export const isToday = (at: string | number | null | undefined): boolean => {
   const d = parse(at)
-  if (!d) return false
-  const day = (x: Date) => {
-    const p = partsOf(x, YMD)
-    return `${p.year}-${p.month}-${p.day}`
-  }
-  return day(d) === day(new Date())
+  return d ? isTodayDate(d) : false
 }
 
 /** `04:11` — 24-hour wall clock, for a row where the day is already implied. */
@@ -241,7 +297,11 @@ export const fmtMonth = (at: string | number | null | undefined): string => {
 export const fmtWhen = (at: string | number | null | undefined): string => {
   const d = parse(at)
   if (!d) return ''
-  return isToday(d.toISOString()) ? fmtClock(at) : `${fmtDay(at)} ${fmtClock(at)}`
+  const c = partsOf(d, CLOCK12)
+  const clock = `${c.hour}:${c.minute}${c.dayPeriod ? ` ${c.dayPeriod}` : ''}`
+  if (isTodayDate(d)) return clock
+  const day = partsOf(d, MONTH_DAY)
+  return `${day.month} ${day.day} ${clock}`
 }
 
 /** `45s` · `12m` · `5h` · `3d` · `2w` · `4mo` · `2y` — how long ago, for a list
