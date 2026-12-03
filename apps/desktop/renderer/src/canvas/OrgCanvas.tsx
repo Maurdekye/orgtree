@@ -67,14 +67,15 @@ import {
   FullscreenIcon, PublicIcon, RemoveIcon, ViewListIcon,
 } from '../icons'
 import {
-  ALL_TIER_SEAT, hireTierOffer, anyTierSeat, attentionPip, setOfferedConditionalTiers, setOfferedClaudeTiers, setMuseProvider, useMuseHire, MUSE_TIERS, bySeatDesc, orderAntigravityTiers, MUSE_TIER_LETTER, MUSE_TIER_SEAT, CODEX_TIER_LETTER, CODEX_TIER_SEAT, CODEX_TIERS, DOG_H, DOG_W, DRAFT, ease, edgeJumpPlacement, type EJForm, EXTERN, EXTERN_WEAK, familyOffer, inboxDropAction, inboxDropHint, type InboxDragMode, orgInboxLines, orgInboxTileTitle, orgInboxActingLine, providersWithAccounts, flatten, fmtCredits, ANTIGRAVITY_TIER_LETTER, ANTIGRAVITY_TIER_SEAT, ANTIGRAVITY_TIERS, hireOf, INBOX, INBOX_H, modelChoiceLabel, modelChoiceTitle, useShowLegacyModels, jumpTo, layout, NODE_H, NODE_W, noteTierModels, langserverTierIds, openrouterTierIds, orgPxc, presenceOfHires, segD, setLangServerTiers, setOpenRouterTiers,
+  ALL_TIER_SEAT, hireTierOffer, anyTierSeat, attentionPip, setOfferedConditionalTiers, setOfferedClaudeTiers, setMuseProvider, useMuseHire, MUSE_TIERS, bySeatDesc, orderAntigravityTiers, MUSE_TIER_LETTER, MUSE_TIER_SEAT, CODEX_TIER_LETTER, CODEX_TIER_SEAT, CODEX_TIERS, DOG_H, DOG_W, DRAFT, ease, edgeJumpPlacement, type EJForm, EXTERN, EXTERN_WEAK, familyOffer, inboxDropAction, inboxDropHint, type InboxDragMode, isTopLevel, orgInboxLines, orgInboxTileTitle, orgInboxActingLine, providersWithAccounts, flatten, fmtCredits, ANTIGRAVITY_TIER_LETTER, ANTIGRAVITY_TIER_SEAT, ANTIGRAVITY_TIERS, hireOf, INBOX, INBOX_H, modelChoiceLabel, modelChoiceTitle, useShowLegacyModels, jumpTo, layout, NODE_H, NODE_W, noteTierModels, langserverTierIds, openrouterTierIds, orgPxc, presenceOfHires, segD, setLangServerTiers, setOpenRouterTiers,
   cardFurniture, draftOpeningGrant, placeOrgInbox, providerOf, PROVIDER_LABEL, savedView, saveView, segPoint, sizeOf, smooth, SPRING_C, SPRING_K, startView, startZoomOn, TIER_LETTER, TIER_SEAT, tierLabel, TIERS, chartLayoutOf, useChartLayout, useCrowdPiles, useHideRetired, USER, USER_H,
   canvasOwner, fairQueueLinks, peerLinkPairs, peerOrder, ringInsertSide, treeParents, USER_W, withDraftTree, withPendingMoves, Z_DESK, Z_MAX, Z_MINI, EJ_FULL, EJ_H, type EJRect,
 } from './shared'
 import type {
-  CanvasNode, DraftScope, DraftState, FamilyOffer, MailEvent, MailLinkFn,
+  CanvasNode, DraftScope, DraftState, FamilyOffer, HireProviders, MailEvent, MailLinkFn,
   HireState, OpFn, Pile, Pt, Seg, Spring, StreamEvent, View, WorkLinkFn,
 } from './shared'
+import { grantLimits } from './creditgrant'
 import { DeskChat, DestinationBusy, OrgKillswitchContext, TrayStatus } from './desk'
 import type { DeskChatProps } from './desk'
 import { readQuickChat, rememberHire } from '../quickchat'
@@ -100,7 +101,7 @@ import { AgentSurfaceRoutesProvider } from './panelcorner'
 import { DeskDogsProvider } from './deskdogs'
 import type { DeskDogs } from './deskdogs'
 import type { AgentPanelKind, AgentSurfaceRoutes } from './panelcorner'
-import { TeamListNavigation, TeamListOrder, TeamModal } from './team'
+import { liveTeamCount, TeamListNavigation, TeamListOrder, TeamModal } from './team'
 import { NodeConfig, PilePicker, WatchdogPanel } from './modals'
 import { draftHarness } from './agentharness'
 import { chooseAccountText, hireAccount, hireAwaitsAccount, hireNeedsChoice } from './hireaccount'
@@ -129,7 +130,8 @@ import { contextMenuBelongsTo, ObjectMenuBoundary, useContextMenu } from './cont
 import type { ContextMenuHandle, MenuEntry } from './contextmenu'
 import { AgentRetireConfirm, agentMenuEntries, continueFrozenOnAccount } from './agentmenu'
 import { isProject, ProjectSquare } from './projectcard'
-import { ProjectDesk, ProjectDeskModal, ProjectInboxModal } from './projectdesk'
+import { ProjectDesk, projectDeskTabs, ProjectDeskModal, ProjectInboxModal } from './projectdesk'
+import type { ProjectDeskTab } from './projectdesk'
 import { PROJECT_DRAFT, ProjectDraftNode, projectDraftSteps } from './newproject'
 import { scratchFolderAction } from '../scratch-folder'
 import { AgentNavProvider, agentNavProps, agentTooltipProps, useProvideAgentNav } from './agentnav'
@@ -783,7 +785,13 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   const museProvider = providerEntries.find(
     (v) => v.id === 'muse') ?? null
   useEffect(() => { setMuseProvider(museProvider) }, [museProvider])
-  const museHire = hireOf(museProvider, false, orgHireProviders?.has('muse'))
+  const allowMuse = orgHireProviders?.has('muse')
+  const allowOpenAI = orgHireProviders?.has('openai')
+  const allowGoogle = orgHireProviders?.has('google')
+  const allowClaude = orgHireProviders?.has('claude')
+  const allowOpenRouter = orgHireProviders?.has('openrouter')
+  const allowLangServer = orgHireProviders?.has('langserver')
+  const museHire = useMemo(() => hireOf(museProvider, false, allowMuse), [museProvider, allowMuse])
   // …and the org doc's own tier→model table, so a node still running on a
   // favorite that was since deselected is named by its model, not its slug
   useEffect(() => { noteTierModels(tree.models) }, [tree.models])
@@ -801,11 +809,14 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   // D-202 moved `hireOf` into shared.ts when the accounts panel and the two
   // dropdown surfaces started asking the same question.
   const absenceKnown = providerPayload?.checking === false
-  const codexHire = hireOf(codexProvider, absenceKnown, orgHireProviders?.has('openai'))
-  const antigravityHire = hireOf(antigravityProvider, absenceKnown, orgHireProviders?.has('google'))
-  const claudeHire = hireOf(claudeProvider, absenceKnown, orgHireProviders?.has('claude'))
-  const openrouterHire = hireOf(openrouterProvider, false, orgHireProviders?.has('openrouter'))
-  const langserverHire = hireOf(langserverProvider, false, orgHireProviders?.has('langserver'))
+  const codexHire = useMemo(() => hireOf(codexProvider, absenceKnown, allowOpenAI), [codexProvider, absenceKnown, allowOpenAI])
+  const antigravityHire = useMemo(() => hireOf(antigravityProvider, absenceKnown, allowGoogle), [antigravityProvider, absenceKnown, allowGoogle])
+  const claudeHire = useMemo(() => hireOf(claudeProvider, absenceKnown, allowClaude), [claudeProvider, absenceKnown, allowClaude])
+  const openrouterHire = useMemo(() => hireOf(openrouterProvider, false, allowOpenRouter), [openrouterProvider, allowOpenRouter])
+  const langserverHire = useMemo(() => hireOf(langserverProvider, false, allowLangServer), [langserverProvider, allowLangServer])
+  const projectHire = useMemo<HireProviders>(() => ({
+    claudeHire, codexHire, antigravityHire, openrouterHire, langserverHire, museHire,
+  }), [claudeHire, codexHire, antigravityHire, openrouterHire, langserverHire, museHire])
   // D-202: which families exist on this machine at all, for the surfaces that
   // are not hire strips (the model-switch dropdown, the lineage rehire
   // dropdown). Same verdict the chips use — see `providerShown`.
@@ -2883,17 +2894,23 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   // ⚠ `centerRef`, NOT `centerOn`. The camera takes (id, zoom) and reads
   // `zoom ?? fit`, so anything non-null in the second argument becomes the
   // zoom; every route here passes exactly one.
+  const onWorkItemRef = useRef(onWorkItem); onWorkItemRef.current = onWorkItem
+  const hasWorkItemRoute = Boolean(onWorkItem)
+  const canvasRefOpenItem = useMemo(() => hasWorkItemRoute ? (s: string) => onWorkItemRef.current?.(s) : undefined, [hasWorkItemRoute])
+  const canvasRefFocusAgent = useCallback((id: string) => { centerRef.current?.(id) }, [])
+  const canvasRefOpenMail = useCallback((r: TypedRef) => { openMailRef.current?.(mailRefTarget(r)) }, [])
+  const canvasRefTierOf = useCallback((id: string) => {
+    const n = mapRef.current.get(id)
+    return n?.kind === 'project' ? 'project' : n?.tier
+  }, [])
   const canvasRefs = useRefRoutes(slug, map, {
-    onOpenItem: onWorkItem ? (s: string) => onWorkItem(s) : undefined,
-    onFocusAgent: (id: string) => { centerRef.current?.(id) },
-    onOpenDoc: (id: string) => openDocView(id),
-    onOpenMail: (r: TypedRef) => { openMailRef.current?.(mailRefTarget(r)) },
+    onOpenItem: canvasRefOpenItem,
+    onFocusAgent: canvasRefFocusAgent,
+    onOpenDoc: openDocView,
+    onOpenMail: canvasRefOpenMail,
     // the canvas is not AT any agent, so every name here is somewhere to
     // go; it can say what each one is running
-    tierOf: (id: string) => {
-      const n = map.get(id)
-      return n?.kind === 'project' ? 'project' : n?.tier
-    },
+    tierOf: canvasRefTierOf,
     view: tree.foreground,
   })
   // A PROJECT'S DESK wherever a desk surface shows a project: a pinned window
@@ -4720,6 +4737,109 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   }, [openReader, openAgentDocket, openProjectSlots, openProjectListeners, openTeam, openInbox, toggleLineage, toggleConfig])
   // every desk's watchdog cards open the SAME modal the satellite chip does
   // (canvas/deskdogs.tsx)
+  // Stable per-card callbacks and cached immutable positions/project-facts so
+  // React.memo(NodeSquare / ProjectSquare) skips re-renders on pan, hover, and
+  // unrelated agent updates.
+  const cardOpsRef = useRef({
+    setRetiredOpen, toggleFold, pinDesk, showPin, vpSizeNow, spawn, spawnBeside,
+    spawnAbove, spawnProject, spawnProjectAt, toggleConfig, openInbox, toggleLineage,
+    openTeam, openAgentDocket, centerOn, dismissRetiredAgent, openProjectDesk,
+    setNodeInboxFolder, slug, map, startNodeDrag, moveNodeDrag, endNodeDrag, abortNodeDrag,
+  })
+  cardOpsRef.current = {
+    setRetiredOpen, toggleFold, pinDesk, showPin, vpSizeNow, spawn, spawnBeside,
+    spawnAbove, spawnProject, spawnProjectAt, toggleConfig, openInbox, toggleLineage,
+    openTeam, openAgentDocket, centerOn, dismissRetiredAgent, openProjectDesk,
+    setNodeInboxFolder, slug, map, startNodeDrag, moveNodeDrag, endNodeDrag, abortNodeDrag,
+  }
+  const stableDragStart = useCallback((e: React.PointerEvent<HTMLDivElement>, id: string) => cardOpsRef.current.startNodeDrag(e, id), [])
+  const stableDragMove = useCallback((e: React.PointerEvent<HTMLDivElement>, id: string) => cardOpsRef.current.moveNodeDrag(e, id), [])
+  const stableDragEnd = useCallback((e: React.PointerEvent<HTMLDivElement>, id: string, node: CanvasNode, focused: boolean) => cardOpsRef.current.endNodeDrag(e, id, node, focused), [])
+  const stableDragCancel = useCallback((e: React.PointerEvent<HTMLDivElement>, id: string) => cardOpsRef.current.abortNodeDrag(e, id), [])
+  const cardHandlersRef = useRef(new Map<string, {
+    onRetired: () => void
+    onToggleFold: () => void
+    onPin: () => void
+    onShowPin: () => void
+    onSpawn: (t: string) => void
+    onSpawnSide: (t: string, side: 'left' | 'right') => void
+    onSpawnTop: (t: string) => void
+    onConfig: (keepOpen?: boolean) => void
+    onInbox: (keepOpen?: boolean) => void
+    onProjectInbox: (keepOpen?: boolean, folder?: string) => void
+    onLineage: (keepOpen?: boolean) => void
+    onTeam: (keepOpen?: boolean) => void
+    onDocket: (keepOpen?: boolean) => void
+    onTeamDocket: (keepOpen?: boolean) => void
+    onRecenter: () => void
+    onNewProject: () => void
+    onNewProjectAt: (edge: 'b' | 'l' | 'r' | 't') => void
+    onOpenProjectTemp: () => void
+    onPopoutProject: () => void
+    onDismiss: () => void
+  }>())
+  const handlersFor = (id: string) => {
+    let h = cardHandlersRef.current.get(id)
+    if (!h) {
+      h = {
+        onRetired: () => cardOpsRef.current.setRetiredOpen(id),
+        onToggleFold: () => cardOpsRef.current.toggleFold(id),
+        onPin: () => { cardOpsRef.current.pinDesk(id) },
+        onShowPin: () => cardOpsRef.current.showPin(cardOpsRef.current.slug, id, cardOpsRef.current.vpSizeNow()),
+        onSpawn: (t) => cardOpsRef.current.spawn(id, t),
+        onSpawnSide: (t, side) => { const n = cardOpsRef.current.map.get(id); if (n) cardOpsRef.current.spawnBeside(n, t, side) },
+        onSpawnTop: (t) => { const n = cardOpsRef.current.map.get(id); if (n) cardOpsRef.current.spawnAbove(n, t) },
+        onConfig: (keepOpen) => cardOpsRef.current.toggleConfig(id, keepOpen),
+        onInbox: (keepOpen) => cardOpsRef.current.openInbox(id, { ensureOpen: keepOpen }),
+        onProjectInbox: (keepOpen, folder) => {
+          if (folder) cardOpsRef.current.setNodeInboxFolder((f) => ({ agent: id, folder, seq: (f?.seq ?? 0) + 1 }))
+          cardOpsRef.current.openInbox(id, { ensureOpen: keepOpen })
+        },
+        onLineage: (keepOpen) => cardOpsRef.current.toggleLineage(id, keepOpen),
+        onTeam: (keepOpen) => cardOpsRef.current.openTeam(id, { ensureOpen: keepOpen }),
+        onDocket: (keepOpen) => cardOpsRef.current.openAgentDocket(id, { keepOpen }),
+        onTeamDocket: (keepOpen) => cardOpsRef.current.openAgentDocket(id, { team: true, keepOpen }),
+        onRecenter: () => cardOpsRef.current.centerOn(id),
+        onNewProject: () => cardOpsRef.current.spawnProject(id),
+        onNewProjectAt: (edge) => { const n = cardOpsRef.current.map.get(id); if (n) cardOpsRef.current.spawnProjectAt(n, edge) },
+        onOpenProjectTemp: () => cardOpsRef.current.openProjectDesk(id),
+        onPopoutProject: () => cardOpsRef.current.openProjectDesk(id, true),
+        onDismiss: () => cardOpsRef.current.dismissRetiredAgent(id),
+      }
+      cardHandlersRef.current.set(id, h)
+    }
+    return h
+  }
+  const posCacheRef = useRef(new Map<string, Pt>())
+  const stablePos = (id: string, p: Pt): Pt => {
+    const c = posCacheRef.current.get(id)
+    if (c && c.x === p.x && c.y === p.y) return c
+    const next = { x: p.x, y: p.y }
+    posCacheRef.current.set(id, next)
+    return next
+  }
+  const liveListeners = useMemo(() => listenersLive(map), [map])
+  const projectMetaCacheRef = useRef(new Map<string, {
+    sig: string
+    facts: ReturnType<typeof projectHeaderFacts>
+    tabs: ProjectDeskTab[]
+  }>())
+  const stableProjectMeta = (n: CanvasNode) => {
+    const facts = projectHeaderFacts(n, tree, liveListeners)
+    const tabs = projectDeskTabs(n, map)
+    const sig = JSON.stringify([facts, tabs])
+    const prev = projectMetaCacheRef.current.get(n.id)
+    if (prev && prev.sig === sig) return prev
+    const next = { sig, facts, tabs }
+    projectMetaCacheRef.current.set(n.id, next)
+    return next
+  }
+  useEffect(() => {
+    for (const id of cardHandlersRef.current.keys()) if (!map.has(id)) cardHandlersRef.current.delete(id)
+    for (const id of posCacheRef.current.keys()) if (!map.has(id)) posCacheRef.current.delete(id)
+    for (const id of projectMetaCacheRef.current.keys()) if (!map.has(id)) projectMetaCacheRef.current.delete(id)
+  }, [map])
+
   const deskDogs = useMemo((): DeskDogs => ({ org: slug, dogs: tree.watchdogs ?? [], counts: tree.watchdog_counts, slotLeases: tree.slot_leases ?? [], open: (id, dog) => routeDog(id, false, dog) }),
     [slug, tree.watchdogs, tree.watchdog_counts, tree.slot_leases, routeDog])
 
@@ -5184,78 +5304,85 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
           }
           if (hidden.has(n.id) && !foldGhosts.current.has(n.id)) return null   // piled-away: no card, no space (a collapsing member is still drawn)
           const pileHere = pileByFront.get(n.id)
+          const h = handlersFor(n.id)
+          const sp = stablePos(n.id, p)
+          const canDismiss = hideRetired && n.state === 'archived' && shownRetired.has(n.id)
+          const projFocused = n.id === focusId && !worldHidden && !projectDesks.ids.includes(n.id)
+          const projMeta = isProject(n) ? stableProjectMeta(n) : null
           const square = isProject(n)
-            ? <ProjectSquare retiredCount={retiredCounts.get(n.id)} onRetired={() => setRetiredOpen(n.id)} fold={foldInfo.get(n.id)} onToggleFold={() => toggleFold(n.id)} key={n.id} node={n} pos={p} lod={lod} slug={slug} toast={toast} op={op}
+            ? <ProjectSquare retiredCount={retiredCounts.get(n.id)} onRetired={h.onRetired} fold={foldInfo.get(n.id)} onToggleFold={h.onToggleFold} key={n.id} node={n} pos={sp} lod={lod} slug={slug} toast={toast} op={op}
               zoom={view.z}
-              focused={n.id === focusId && !worldHidden && !projectDesks.ids.includes(n.id)}
+              focused={projFocused}
               pinned={pinnedIds.has(n.id)}
-              onFocus={() => centerOn(n.id)}
-              onShowPin={() => showPin(slug, n.id, vpSizeNow())}
-              tree={tree} map={map} refs={canvasRefs} onJump={centerOn}
-              onPin={!isMobile ? () => { pinDesk(n.id) } : undefined}
+              onFocus={h.onRecenter}
+              onShowPin={h.onShowPin}
+              tree={projFocused ? tree : undefined} map={projFocused ? map : undefined}
+              treeRef={treeRef} mapRef={mapRef}
+              headerFacts={projMeta!.facts} deskTabs={projMeta!.tabs}
+              refs={canvasRefs} onJump={centerOn}
+              onPin={!isMobile ? h.onPin : undefined}
               dragging={nodeDrag.current?.id === n.id && nodeDrag.current!.moved}
               isDrop={dropId === n.id}
-              hire={{ claudeHire, codexHire, antigravityHire, openrouterHire, langserverHire, museHire }}
+              hire={projectHire}
               seats={seats}
-              onHire={(t) => spawn(n.id, t)}
-              onNewProject={() => spawnProject(n.id)}
-              onSpawnSide={(t, side) => spawnBeside(n, t, side)}
-              onSpawnTop={(t) => spawnAbove(n, t)}
-              onNewProjectAt={(edge) => spawnProjectAt(n, edge)}
-              onSettings={(keepOpen) => toggleConfig(n.id, keepOpen)}
-              onInbox={(keepOpen, folder) => {
-                if (folder) setNodeInboxFolder((f) => ({ agent: n.id, folder, seq: (f?.seq ?? 0) + 1 }))
-                openInbox(n.id, { ensureOpen: keepOpen })
-              }}
-              onTeam={(keepOpen) => openTeam(n.id, { ensureOpen: keepOpen })}
-              onDocket={(keepOpen) => openAgentDocket(n.id, { keepOpen })}
+              onHire={h.onSpawn}
+              onNewProject={h.onNewProject}
+              onSpawnSide={h.onSpawnSide}
+              onSpawnTop={h.onSpawnTop}
+              onNewProjectAt={h.onNewProjectAt}
+              onSettings={h.onConfig}
+              onInbox={h.onProjectInbox}
+              onTeam={h.onTeam}
+              onDocket={h.onDocket}
               onOpenDoc={openDocView}
               onOpenGallery={openReader}
-              onOpenTemporary={!isMobile ? () => openProjectDesk(n.id) : undefined}
-              onPopout={!isMobile ? () => openProjectDesk(n.id, true) : undefined}
-              onDismiss={hideRetired && n.state === 'archived' && shownRetired.has(n.id)
-                ? () => dismissRetiredAgent(n.id) : undefined}
-              onDragStart={startNodeDrag} onDragMove={moveNodeDrag}
-              onDragEnd={endNodeDrag} onDragCancel={abortNodeDrag} />
-            : <NodeSquare retiredCount={retiredCounts.get(n.id)} onRetired={() => setRetiredOpen(n.id)} fold={foldInfo.get(n.id)} onToggleFold={() => toggleFold(n.id)} key={n.id} node={n} pos={p} lod={lod} focused={n.id === focusId}
+              onOpenTemporary={!isMobile ? h.onOpenProjectTemp : undefined}
+              onPopout={!isMobile ? h.onPopoutProject : undefined}
+              onDismiss={canDismiss ? h.onDismiss : undefined}
+              onDragStart={stableDragStart} onDragMove={stableDragMove}
+              onDragEnd={stableDragEnd} onDragCancel={stableDragCancel} />
+            : <NodeSquare retiredCount={retiredCounts.get(n.id)} onRetired={h.onRetired} fold={foldInfo.get(n.id)} onToggleFold={h.onToggleFold} key={n.id} node={n} pos={sp} lod={lod} focused={n.id === focusId}
               quickChatDefaults={tree.quick_chat}
               deskEligible={!worldHidden}
               pinned={pinnedIds.has(n.id)}
-              onPin={!isMobile ? () => pinDesk(n.id) : undefined}
-              onShowPin={() => showPin(slug, n.id, vpSizeNow())}
+              onPin={!isMobile ? h.onPin : undefined}
+              onShowPin={h.onShowPin}
               onOpenTemporary={setTempDeskId}
               dragging={nodeDrag.current?.id === n.id && nodeDrag.current!.moved}
               isDrop={dropId === n.id}
               seats={seats} codexHire={codexHire} antigravityHire={antigravityHire}
               openrouterHire={openrouterHire} langserverHire={langserverHire} museHire={museHire}
               claudeHire={claudeHire} onNoHarness={onAccounts}
-              map={map} op={op} slug={slug} toast={toast}
+              map={n.id === focusId ? map : undefined} mapRef={mapRef}
+              maxGrant={Math.floor(grantLimits(n, map, { max_top_grant: tree.max_top_grant ?? 1000, cascade_alloc: tree.cascade_alloc !== false }).max)}
+              maxGhost={tree.cascade_alloc === false && !isTopLevel(n, map)}
+              hasLiveTeam={liveTeamCount(map, n.id) > 0}
+              op={op} slug={slug} toast={toast}
               pxc={pxPerCredit} zoom={view.z}
-              onSpawn={(t) => spawn(n.id, t)}
-              onSpawnSide={(t, side) => spawnBeside(n, t, side)}
-              onSpawnTop={(t) => spawnAbove(n, t)}
-              onConfig={(keepOpen) => toggleConfig(n.id, keepOpen)}
-              onInbox={(keepOpen) => openInbox(n.id, { ensureOpen: keepOpen })} onLineage={(keepOpen) => toggleLineage(n.id, keepOpen)}
-              onTeam={(keepOpen) => openTeam(n.id, { ensureOpen: keepOpen })}
-              onDocket={(keepOpen) => openAgentDocket(n.id, { keepOpen })}
-              onTeamDocket={(keepOpen) => openAgentDocket(n.id, { team: true, keepOpen })}
+              onSpawn={h.onSpawn}
+              onSpawnSide={h.onSpawnSide}
+              onSpawnTop={h.onSpawnTop}
+              onConfig={h.onConfig}
+              onInbox={h.onInbox} onLineage={h.onLineage}
+              onTeam={h.onTeam}
+              onDocket={h.onDocket}
+              onTeamDocket={h.onTeamDocket}
               onOpenDoc={openDocView}
               onOpenAgentGallery={openReader}
               onMailLink={openMail} onWorkLink={openWork}
-              onRecenter={() => centerOn(n.id)}   /* recenter AND re-zoom to fill */
-              onNewProject={() => spawnProject(n.id)}
-              onNewProjectAt={(edge) => spawnProjectAt(n, edge)}
+              onRecenter={h.onRecenter}           /* recenter AND re-zoom to fill */
+              onNewProject={h.onNewProject}
+              onNewProjectAt={h.onNewProjectAt}
               onJump={centerOn}                   /* F-01 nav chips */
               cascadeAlloc={tree.cascade_alloc !== false}
               maxTop={tree.max_top_grant ?? 1000}
               pile={pileHere} compactAt={tree.compact_at}
-              onDragStart={startNodeDrag} onDragMove={moveNodeDrag}
-              onDragEnd={endNodeDrag} onDragCancel={abortNodeDrag}
+              onDragStart={stableDragStart} onDragMove={stableDragMove}
+              onDragEnd={stableDragEnd} onDragCancel={stableDragCancel}
               mapMode={compact} dogs={dogsByOwner[n.id]?.total ?? 0}
               oneShotDogs={dogsByOwner[n.id]?.oneShot ?? 0}
               slotHolds={slotsByHolder[n.id]}
-              onDismiss={hideRetired && n.state === 'archived' && shownRetired.has(n.id)
-                ? () => dismissRetiredAgent(n.id) : undefined} />
+              onDismiss={canDismiss ? h.onDismiss : undefined} />
           if (!pileHere) return square
           // the pile's stack layers render BEHIND the front card as real
           // elements (box-shadows can't be clicked): the exposed margin is

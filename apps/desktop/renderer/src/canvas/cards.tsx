@@ -19,7 +19,7 @@ import { toggleAgentHalt } from './haltcontrol'
 
 import { askHidden, useSubmittedAsks } from '../asksubmitted'
 import { hasUnseenUserMention, useSeenMentions } from './agentmentions'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { ToastFn, TreePayload } from '../types'
@@ -717,7 +717,7 @@ const costBadge = (seat: number): string => {
   return n === '0' ? '(free)' : `(-${n})`
 }
 
-export function SpawnChips({ onSpawn, seats, side, soleHire,
+export const SpawnChips = memo(function SpawnChips({ onSpawn, seats, side, soleHire,
   codexHire, antigravityHire, claudeHire, openrouterHire, langserverHire, museHire: museHireProp, onNoHarness, zoom,
   expanded = false, onToggleExpanded, selected, tokenTitle, allowedTiers, onProject }: SpawnChipsProps) {
   // re-render on the "show legacy models" flip — `codexTierOffer` reads it
@@ -961,7 +961,7 @@ export function SpawnChips({ onSpawn, seats, side, soleHire,
       {!away && rows}
     </div>
   )
-}
+})
 // Every credit bar is DIRECTLY drag-adjustable (user ruling — no ± buttons):
 // draft bars set the pending grant, live bars commit a reallocate on release.
 // `min` floors a live bar at its committed amount; `max` caps at parent free.
@@ -1438,7 +1438,13 @@ interface NodeSquareProps {
   museHire?: HireState | null
   /** D-199: route out of the no-harness state (opens the accounts panel). */
   onNoHarness?: () => void
-  map: Map<string, CanvasNode>
+  map?: Map<string, CanvasNode>
+  /** ref to the live node map when `map` is omitted for unfocused cards so
+   *  unrelated agent status updates do not invalidate memoized cards */
+  mapRef?: { readonly current: Map<string, CanvasNode> }
+  maxGrant?: number
+  maxGhost?: boolean
+  hasLiveTeam?: boolean
   op: OpFn
   slug: string
   toast: ToastFn
@@ -1645,13 +1651,16 @@ export function FarZoomStateIcon({ node, hiddenWorking = false }: {
   </>
 }
 
-export function NodeSquare({ node, pos, lod, focused: deskOpen, dragging, isDrop, seats, codexHire, antigravityHire, claudeHire, openrouterHire, langserverHire, museHire, onNoHarness, map, op, slug, quickChatDefaults,
+const EMPTY_NODE_MAP = new Map<string, CanvasNode>()
+
+export const NodeSquare = memo(function NodeSquare({ node, pos, lod, focused: deskOpen, dragging, isDrop, seats, codexHire, antigravityHire, claudeHire, openrouterHire, langserverHire, museHire, onNoHarness, map, mapRef, maxGrant, maxGhost: maxGhostProp, hasLiveTeam, op, slug, quickChatDefaults,
   toast, pxc, zoom, onSpawn, onSpawnSide, onSpawnTop, onConfig, onInbox, onTeam, onDocket, onTeamDocket, onLineage, onOpenDoc, onOpenAgentGallery,
   onRecenter, onJump, onNewProject, onNewProjectAt, cascadeAlloc, maxTop, pile, compactAt,
   onMailLink, onWorkLink, onDragStart, onDragMove, onDragEnd, onDragCancel,
   mapMode, deskEligible = true, dogs, oneShotDogs, slotHolds, pinned, onPin, onShowPin,
   onOpenTemporary,
   onDismiss, retiredCount = 0, onRetired, fold, onToggleFold }: NodeSquareProps) {
+  const liveMap = () => map ?? mapRef?.current ?? EMPTY_NODE_MAP
   // `focused` below is the card's LAYOUT state — desk-sized, head hidden, no
   // drag — which a pinned placeholder shares with an open desk. Only the
   // DeskChat mount itself keys on `deskOpen`.
@@ -1736,11 +1745,13 @@ export function NodeSquare({ node, pos, lod, focused: deskOpen, dragging, isDrop
       onNewProject,
       onDismiss,
       onContinueOn: (account) => void continueFrozenOnAccount(slug, node.id, account, toast),
-    }, { pinned, piled: !!pile, detached: desk.detached, chat: chatTargetFor(map, node),
+    }, { pinned, piled: !!pile, detached: desk.detached, chat: chatTargetFor(liveMap(), node),
       quickChatTier: readQuickChat(slug, quickChatDefaults).tier,
       claudeHire, codexHire, antigravityHire, openrouterHire, langserverHire, museHire })
   }
+  const live = node.state === 'live'
   const trackEdge = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.buttons !== 0 || !live || node.isBearerOf || node.bearer_state) return
     const r = e.currentTarget.getBoundingClientRect()
     if (!r.width || !r.height) return
     const x = (e.clientX - r.left) / r.width
@@ -1750,7 +1761,6 @@ export function NodeSquare({ node, pos, lod, focused: deskOpen, dragging, isDrop
     if (edge !== next) setExpandedHireEdge(null)
     setEdge((cur) => cur === next ? cur : next)
   }
-  const live = node.state === 'live'
   const cls = ['sq', node.state, focused ? 'desk' : lod, 'tier-' + node.tier,
                'edge-' + edge]
   // A plain press on every non-draft, unfocused agent card walks to that
@@ -1798,19 +1808,25 @@ export function NodeSquare({ node, pos, lod, focused: deskOpen, dragging, isDrop
   if (fold?.collapsed && fold.attention && !cls.includes('asking')) cls.push('asking')
   if (node.audiences_held?.length) cls.push('aud')
   if (pinned) cls.push('pinned')
-  const toggleCompactHire = (which: 'b' | 'l' | 'r' | 't') =>
-    setExpandedHireEdge((open) => open === which ? null : which)
-  // MEDIUM-ZOOM FULL NAME (docket show-full-truncated-agent-name-on-hover-at-
-  // mediu): at `lod === 'norm'` a long name is cut to an ellipsis by the card
-  // width. While the card is hovered, and only when the rendered name really
-  // IS cut (scrollWidth > clientWidth — layout widths, so the canvas zoom does
-  // not change the answer), a backdrop-backed copy is laid exactly over it
-  // and runs on past the card edge. It stays where the name is: no lift and
-  // no motion, unlike the far-zoom `.sq-far-name` reveal, which is untouched.
-  // `nameHover` is kept at every lod, so a card hovered at mini and zoomed into
-  // norm under a still pointer is measured on arrival without a fresh enter.
+  const toggleHireB = useCallback(() => setExpandedHireEdge((open) => open === 'b' ? null : 'b'), [])
+  const toggleHireL = useCallback(() => setExpandedHireEdge((open) => open === 'l' ? null : 'l'), [])
+  const toggleHireR = useCallback(() => setExpandedHireEdge((open) => open === 'r' ? null : 'r'), [])
+  const toggleHireT = useCallback(() => setExpandedHireEdge((open) => open === 't' ? null : 't'), [])
+  const onSpawnLeft = useCallback((t: string) => onSpawnSide?.(t, 'left'), [onSpawnSide])
+  const onSpawnRight = useCallback((t: string) => onSpawnSide?.(t, 'right'), [onSpawnSide])
+  const onProjectB = useMemo(() => onNewProjectAt ? () => onNewProjectAt('b') : undefined, [onNewProjectAt])
+  const onProjectL = useMemo(() => onNewProjectAt ? () => onNewProjectAt('l') : undefined, [onNewProjectAt])
+  const onProjectR = useMemo(() => onNewProjectAt ? () => onNewProjectAt('r') : undefined, [onNewProjectAt])
+  const onProjectT = useMemo(() => onNewProjectAt ? () => onNewProjectAt('t') : undefined, [onNewProjectAt])
   const cardRef = useRef<HTMLDivElement>(null)
+  const hoveredRef = useRef(false)
+  const farEligible = lod === 'mini' && !focused && !mapMode
   const [nameHover, setNameHover] = useState(false)
+  const [nameFocus, setNameFocus] = useState(false)
+  useEffect(() => {
+    setNameHover(farEligible ? hoveredRef.current : false)
+    if (!farEligible) setNameFocus(false)
+  }, [farEligible])
   // The menu is a React child of the card, and closing it removes the element
   // under the pointer (or the focus), so no pointerleave / blur ever arrives: drop both on close.
   // A pointer still over the card puts it back with its next move.
@@ -1827,21 +1843,22 @@ export function NodeSquare({ node, pos, lod, focused: deskOpen, dragging, isDrop
       const el = cardRef.current
       let over = false
       try { over = !!el?.matches(':hover') } catch { /* no :hover support */ }
-      setNameHover(over)
-      setNameFocus(!!el && el.contains(el.ownerDocument.activeElement))
+      hoveredRef.current = over
+      if (farEligible) {
+        setNameHover(over)
+        setNameFocus(!!el && el.contains(el.ownerDocument.activeElement))
+      }
     }
     settle()
     const t = setTimeout(settle, 120)
     return () => clearTimeout(t)
-  }, [nameMenuOpen])
+  }, [nameMenuOpen, farEligible])
   // FAR-ZOOM NAME ABOVE EVERY CARD. At mini the hovered card is deliberately
   // painted UNDER its neighbours (styles.css `.sq.mini:hover { z-index: 0 }`, so
   // the hire token never steals a neighbour's press), and the name reveal lives
   // inside that card's stacking context, so a neighbour covered it. The label
   // is click-through, so a copy in the world layer, above every card, costs no
   // hit-testing; the in-card copy is hidden while it shows.
-  const [nameFocus, setNameFocus] = useState(false)
-  const farEligible = lod === 'mini' && !focused && !mapMode
   const farWant = farEligible && (nameHover || nameFocus)
   const farReveal = useFarZoomReveal(farEligible, farWant)
   const farGhost = farReveal.visible
@@ -1909,12 +1926,19 @@ export function NodeSquare({ node, pos, lod, focused: deskOpen, dragging, isDrop
         downAt.current = { x: e.clientX, y: e.clientY }
         if (!focused) onDragStart(e, node.id)
       }}
-      onFocus={(e) => { if (e.currentTarget.contains(e.target as Node)) setNameFocus(true) }}
+      onFocus={(e) => { if (farEligible && e.currentTarget.contains(e.target as Node)) setNameFocus(true) }}
       onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setNameFocus(false) }}
-      onPointerEnter={() => setNameHover(true)}
-      onPointerMove={(e) => { setNameHover(true); trackEdge(e); onDragMove(e, node.id) }}
+      onPointerEnter={() => { hoveredRef.current = true; if (farEligible) setNameHover(true) }}
+      onPointerMove={(e) => {
+        if (e.buttons === 0) { hoveredRef.current = true; if (farEligible) setNameHover(true) }
+        trackEdge(e); onDragMove(e, node.id)
+      }}
       onPointerUp={(e) => onDragEnd(e, node.id, node, focused)}
-      onPointerLeave={() => { setExpandedHireEdge(null); setNameHover(false) }}
+      onPointerLeave={() => {
+        hoveredRef.current = false
+        setExpandedHireEdge(null)
+        if (farEligible) setNameHover(false)
+      }}
       /* the card's context menu — NOT at desk zoom: the open desk is its own
          surface (chat text, mail rows, its own header controls), and a
          right-click on its content must keep the browser's or the row's menu */
@@ -1938,8 +1962,8 @@ export function NodeSquare({ node, pos, lod, focused: deskOpen, dragging, isDrop
         <CreditBar seat={seat} grant={grant} committed={grant - free}
           segments={creditSegments(node.children)}   /* unrecoverable still holds */
           min={grant - free}
-          max={Math.floor(grantLimits(node, map, {max_top_grant: maxTop, cascade_alloc: cascadeAlloc}).max)}
-          maxGhost={cascadeAlloc === false && !isTopLevel(node, map)}
+          max={maxGrant ?? Math.floor(grantLimits(node, liveMap(), {max_top_grant: maxTop, cascade_alloc: cascadeAlloc}).max)}
+          maxGhost={maxGhostProp ?? (cascadeAlloc === false && !isTopLevel(node, liveMap()))}
           onCommit={(delta) => op({ op: 'reallocate', node: node.id, delta })
             .then(() => toast(
               [`${node.id} grant ${delta > 0 ? '+' : ''}${fmtCredits(delta)}`],
@@ -2054,7 +2078,7 @@ export function NodeSquare({ node, pos, lod, focused: deskOpen, dragging, isDrop
           </button>}
         {/* its team while it has a live report, as its desk's Team tab (user
             2026-10-20 09:25Z); last, so no shortcut before it moves */}
-        {onTeam && liveTeamCount(map, node.id) > 0 &&
+        {onTeam && (hasLiveTeam ?? (liveTeamCount(liveMap(), node.id) > 0)) &&
           <button className="mailbtn teambtn" aria-label={`team of ${node.id}`}
             title={`open the team of ${node.id}: its reports and everyone under them`}
             onPointerDown={(e) => e.stopPropagation()}
@@ -2186,7 +2210,7 @@ export function NodeSquare({ node, pos, lod, focused: deskOpen, dragging, isDrop
       {/* the norm stack is the card's child, not the badge row's (a scaled, inset .card-face is a containing block) */}
       {!focused && lod !== 'mini' && fold && onToggleFold && <FoldStack id={node.id} fold={fold} onToggle={onToggleFold} />}
       {deskOpen && (
-        <DeskChat node={node} map={map} op={op} slug={slug}
+        <DeskChat node={node} map={liveMap()} op={op} slug={slug}
           eligible={deskEligible} openIn="card"
           toast={toast}
           onLineage={onLineage} onConfig={onConfig} compactAt={compactAt}
@@ -2218,8 +2242,8 @@ export function NodeSquare({ node, pos, lod, focused: deskOpen, dragging, isDrop
           claudeHire={claudeHire} onNoHarness={onNoHarness}
           openrouterHire={openrouterHire} langserverHire={langserverHire} museHire={museHire}
           zoom={focused ? undefined : zoom} expanded={expandedHireEdge === 'b'}
-          onProject={onNewProjectAt ? () => onNewProjectAt('b') : undefined}
-          onToggleExpanded={() => toggleCompactHire('b')} />}
+          onProject={onProjectB}
+          onToggleExpanded={toggleHireB} />}
       {/* Presented markdown and HTML chips disappear at mini
           (user 2026-10-13). Unmount only this side attachment surface:
           documents remain in the tree and return at normal zoom; desks,
@@ -2242,22 +2266,22 @@ export function NodeSquare({ node, pos, lod, focused: deskOpen, dragging, isDrop
               doc chips, so they take nothing else's clicks. */}
           <div className="hsof-bridge bridge-l" aria-hidden="true" />
           <div className="hsof-bridge bridge-r" aria-hidden="true" />
-          <SpawnChips side="left" onSpawn={(t) => onSpawnSide(t, 'left')}
+          <SpawnChips side="left" onSpawn={onSpawnLeft}
             seats={seats}
             codexHire={codexHire} antigravityHire={antigravityHire}
             openrouterHire={openrouterHire} langserverHire={langserverHire} museHire={museHire}
             claudeHire={claudeHire} onNoHarness={onNoHarness}
             zoom={focused ? undefined : zoom} expanded={expandedHireEdge === 'l'}
-            onProject={onNewProjectAt ? () => onNewProjectAt('l') : undefined}
-            onToggleExpanded={() => toggleCompactHire('l')} />
-          <SpawnChips side="right" onSpawn={(t) => onSpawnSide(t, 'right')}
+            onProject={onProjectL}
+            onToggleExpanded={toggleHireL} />
+          <SpawnChips side="right" onSpawn={onSpawnRight}
             seats={seats}
             codexHire={codexHire} antigravityHire={antigravityHire}
             openrouterHire={openrouterHire} langserverHire={langserverHire} museHire={museHire}
             claudeHire={claudeHire} onNoHarness={onNoHarness}
             zoom={focused ? undefined : zoom} expanded={expandedHireEdge === 'r'}
-            onProject={onNewProjectAt ? () => onNewProjectAt('r') : undefined}
-            onToggleExpanded={() => toggleCompactHire('r')} />
+            onProject={onProjectR}
+            onToggleExpanded={toggleHireR} />
         </>
       )}
       {/* FR-25: top-edge chips SPLICE a new superior above this node — the
@@ -2265,14 +2289,14 @@ export function NodeSquare({ node, pos, lod, focused: deskOpen, dragging, isDrop
           dashed both ways), and the confirmed hire splices in server-side
           atomically. Same pile/bearer exclusions as the side chips. */}
       {live && !node.isBearerOf && !node.bearer_state && !pile && onSpawnTop && (
-        <SpawnChips side="top" onSpawn={(t) => onSpawnTop(t)}
+        <SpawnChips side="top" onSpawn={onSpawnTop}
           seats={seats}
           codexHire={codexHire} antigravityHire={antigravityHire}
           openrouterHire={openrouterHire} langserverHire={langserverHire} museHire={museHire}
           claudeHire={claudeHire} onNoHarness={onNoHarness}
           zoom={focused ? undefined : zoom} expanded={expandedHireEdge === 't'}
-          onProject={onNewProjectAt ? () => onNewProjectAt('t') : undefined}
-          onToggleExpanded={() => toggleCompactHire('t')} />
+          onProject={onProjectT}
+          onToggleExpanded={toggleHireT} />
       )}
       {/* portal to <body>: the card lives inside the world transform, where
           position:fixed would resolve against the scaled ancestor (same
@@ -2288,4 +2312,4 @@ export function NodeSquare({ node, pos, lod, focused: deskOpen, dragging, isDrop
         icon={<TierChip tier={node.tier} />} />
     </div>
   )
-}
+})

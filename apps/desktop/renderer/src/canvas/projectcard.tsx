@@ -20,7 +20,7 @@ import type { FoldInfo } from './subtreefold'
 // retirement. Agents and projects hang under it like under any card; dropping
 // a card on it moves that card in.
 
-import { useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { audienceAction } from '../api'
 import { createPortal } from 'react-dom'
 import type { ToastFn, TreePayload } from '../types'
@@ -73,6 +73,12 @@ interface ProjectSquareProps {
    *  canvas's reference routes; without them a focused card stays a card */
   tree?: TreePayload
   map?: Map<string, CanvasNode>
+  /** refs and precomputed facts when `tree`/`map` are omitted on unfocused
+   *  cards so unrelated agent updates do not invalidate memoized cards */
+  treeRef?: { readonly current: TreePayload }
+  mapRef?: { readonly current: Map<string, CanvasNode> }
+  headerFacts?: ReturnType<typeof projectHeaderFacts>
+  deskTabs?: ProjectDeskTab[]
   refs?: RefRoutes
   onJump?: (id: string) => void
   onPin?: () => void
@@ -115,7 +121,7 @@ interface ProjectSquareProps {
   onDragCancel: (e: React.PointerEvent<HTMLDivElement>, id: string) => void
 }
 
-export function ProjectSquare({ node, pos, lod, focused, pinned, onFocus, onShowPin, tree, map, refs, onJump, onPin, dragging, isDrop, op, slug, toast, zoom, hire, seats,
+export const ProjectSquare = memo(function ProjectSquare({ node, pos, lod, focused, pinned, onFocus, onShowPin, tree, map, treeRef, mapRef, headerFacts: headerFactsProp, deskTabs: deskTabsProp, refs, onJump, onPin, dragging, isDrop, op, slug, toast, zoom, hire, seats,
   onHire, onNewProject, onSpawnSide, onSpawnTop, onNewProjectAt, onInbox, onTeam, onSettings, onDocket, onOpenDoc, onOpenGallery,
   onOpenTemporary, onPopout, onDismiss, retiredCount = 0, onRetired, fold, onToggleFold, onDragStart, onDragMove, onDragEnd, onDragCancel }: ProjectSquareProps) {
   const menu = useContextMenu()
@@ -128,6 +134,7 @@ export function ProjectSquare({ node, pos, lod, focused, pinned, onFocus, onShow
   // the nearest edge shows its strip, as on an agent card (NodeSquare.trackEdge)
   const [edge, setEdge] = useState<'b' | 'l' | 'r' | 't'>('b')
   const trackEdge = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.buttons !== 0 || node.state !== 'live') return
     const r = e.currentTarget.getBoundingClientRect()
     if (!r.width || !r.height) return
     const x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height
@@ -135,13 +142,22 @@ export function ProjectSquare({ node, pos, lod, focused, pinned, onFocus, onShow
     const next = d === 1 - y ? 'b' : d === y ? 't' : d === x ? 'l' : 'r'
     if (next !== edge) { setExpandedHire(null); setEdge(next) }
   }
-  const toggle = (which: 'b' | 'l' | 'r' | 't') => setExpandedHire((v) => v === which ? null : which)
+  const toggleB = useCallback(() => setExpandedHire((v) => v === 'b' ? null : 'b'), [])
+  const toggleL = useCallback(() => setExpandedHire((v) => v === 'l' ? null : 'l'), [])
+  const toggleR = useCallback(() => setExpandedHire((v) => v === 'r' ? null : 'r'), [])
+  const toggleT = useCallback(() => setExpandedHire((v) => v === 't' ? null : 't'), [])
+  const onSpawnLeft = useCallback((t: string) => onSpawnSide?.(t, 'left'), [onSpawnSide])
+  const onSpawnRight = useCallback((t: string) => onSpawnSide?.(t, 'right'), [onSpawnSide])
+  const onProjectL = useMemo(() => onNewProjectAt ? () => onNewProjectAt('l') : undefined, [onNewProjectAt])
+  const onProjectR = useMemo(() => onNewProjectAt ? () => onNewProjectAt('r') : undefined, [onNewProjectAt])
+  const onProjectT = useMemo(() => onNewProjectAt ? () => onNewProjectAt('t') : undefined, [onNewProjectAt])
   const waiting = node.mail_pending ?? 0
   // its OWN presentations (point 27): the subtree's are its team presentations
   const docs = node.documents_count ?? node.documents?.length ?? 0
   // its slots at a glance, while it has a count: filled when full, outlined
   // with a slot free (the approved slots mockup, user 2026-10-18)
-  const { slots, slotBadge, listenerBadges, queue } = projectHeaderFacts(node, tree, map ? listenersLive(map) : undefined)
+  const { slots, slotBadge, listenerBadges, queue } = headerFactsProp
+    ?? projectHeaderFacts(node, tree, map ? listenersLive(map) : undefined)
   const slotTitle = `${heldSlotCount(slots)} of ${slots.total} concurrency slot${slots.total === 1 ? '' : 's'} held`
     + (slots.held.length ? ' by ' + slots.held.map((l) => l.agent).join(', ') : '')
     + (slots.line.length ? `; in line: ${slots.line.map((w) => w.agent).join(', ')}` : '')
@@ -152,11 +168,16 @@ export function ProjectSquare({ node, pos, lod, focused, pinned, onFocus, onShow
   const shortcuts = showShortcuts && !deskOpen
   // Team, Slots and Listeners shortcuts exactly while the desk offers those
   // tabs (user 2026-10-20 09:24Z)
-  const deskTabs: ProjectDeskTab[] = shortcuts ? projectDeskTabs(node, map ?? new Map()) : []
+  const deskTabs: ProjectDeskTab[] = shortcuts ? (deskTabsProp ?? projectDeskTabs(node, map ?? new Map())) : []
   const cardRef = useRef<HTMLDivElement>(null)
+  const hoveredRef = useRef(false)
   const [nameHover, setNameHover] = useState(false)
   const [nameFocus, setNameFocus] = useState(false)
   const farEligible = lod === 'mini' && !focused
+  useEffect(() => {
+    setNameHover(farEligible ? hoveredRef.current : false)
+    if (!farEligible) setNameFocus(false)
+  }, [farEligible])
   const farReveal = useFarZoomReveal(farEligible, farEligible && (nameHover || nameFocus))
   // The card carries the same folder-then-name group as the floating plate, as
   // an agent card carries its own: hidden while the plate shows, it is the CSS
@@ -175,13 +196,16 @@ export function ProjectSquare({ node, pos, lod, focused, pinned, onFocus, onShow
       const el = cardRef.current
       let over = false
       try { over = !!el?.matches(':hover') } catch { /* no :hover support */ }
-      setNameHover(over)
-      setNameFocus(!!el && el.contains(el.ownerDocument.activeElement))
+      hoveredRef.current = over
+      if (farEligible) {
+        setNameHover(over)
+        setNameFocus(!!el && el.contains(el.ownerDocument.activeElement))
+      }
     }
     settle()
     const timer = setTimeout(settle, 120)
     return () => clearTimeout(timer)
-  }, [menu.isOpen])
+  }, [menu.isOpen, farEligible])
   const cls = ['sq', 'project', node.state, deskOpen ? 'desk' : lod, 'edge-' + edge]
   // subtree fold rollup, the agent card's own classes (subtreefold.ts): a
   // collapsed project whose hidden member is mid-turn or needs the user
@@ -230,18 +254,18 @@ export function ProjectSquare({ node, pos, lod, focused, pinned, onFocus, onShow
     onOpenDesk: onFocus,
     onPin,
     onShowPin,
-  }, { ...hire, pinned, quickChatTier: readQuickChat(slug, tree?.quick_chat).tier, chat: chatTargetFor(map ?? new Map(), node) })
+  }, { ...hire, pinned, quickChatTier: readQuickChat(slug, (tree ?? treeRef?.current)?.quick_chat).tier, chat: chatTargetFor(map ?? mapRef?.current ?? new Map(), node) })
   return (
     <div ref={cardRef} data-copy-agent-name={node.id}
       {...agentTooltipProps(deskOpen ? undefined : node.id)} className={cls.join(' ')} style={style}
       aria-label={`project ${node.id}`}
-      onFocus={(e) => { if (e.currentTarget.contains(e.target as Node)) setNameFocus(true) }}
+      onFocus={(e) => { if (farEligible && e.currentTarget.contains(e.target as Node)) setNameFocus(true) }}
       onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setNameFocus(false) }}
-      onPointerEnter={() => setNameHover(true)}
-      onPointerLeave={() => { setExpandedHire(null); setNameHover(false) }}
+      onPointerEnter={() => { hoveredRef.current = true; if (farEligible) setNameHover(true) }}
+      onPointerLeave={() => { hoveredRef.current = false; setExpandedHire(null); if (farEligible) setNameHover(false) }}
       // a desk's own presses pan the canvas or work its controls, as an agent desk's do
       onPointerDown={(e) => { if (!deskOpen) onDragStart(e, node.id) }}
-      onPointerMove={(e) => { setNameHover(true); trackEdge(e); onDragMove(e, node.id) }}
+      onPointerMove={(e) => { if (e.buttons === 0) { hoveredRef.current = true; if (farEligible) setNameHover(true) } trackEdge(e); onDragMove(e, node.id) }}
       onPointerUp={(e) => onDragEnd(e, node.id, node, false)}
       onPointerCancel={(e) => onDragCancel(e, node.id)}
       onClick={(e) => {
@@ -368,7 +392,7 @@ export function ProjectSquare({ node, pos, lod, focused, pinned, onFocus, onShow
         <SpawnChips onSpawn={onHire} seats={seats}
           claudeHire={hire.claudeHire} codexHire={hire.codexHire} antigravityHire={hire.antigravityHire}
           openrouterHire={hire.openrouterHire} langserverHire={hire.langserverHire} museHire={hire.museHire}
-          zoom={zoom} expanded={expandedHire === 'b'} onToggleExpanded={() => toggle('b')}
+          zoom={zoom} expanded={expandedHire === 'b'} onToggleExpanded={toggleB}
           onProject={onNewProject} />
       )}
       {/* the agent card's transparent hover bridges (cards.tsx, styles.css .hsof-bridge): the coworker columns stand off
@@ -379,19 +403,24 @@ export function ProjectSquare({ node, pos, lod, focused, pinned, onFocus, onShow
         <div className="hsof-bridge bridge-l" aria-hidden="true" />
         <div className="hsof-bridge bridge-r" aria-hidden="true" />
       </>}
-      {node.state === 'live' && onSpawnSide && (['left', 'right'] as const).map((s) => (
-        <SpawnChips key={s} side={s} onSpawn={(t) => onSpawnSide(t, s)} seats={seats}
+      {node.state === 'live' && onSpawnSide && <>
+        <SpawnChips side="left" onSpawn={onSpawnLeft} seats={seats}
           claudeHire={hire.claudeHire} codexHire={hire.codexHire} antigravityHire={hire.antigravityHire}
           openrouterHire={hire.openrouterHire} langserverHire={hire.langserverHire} museHire={hire.museHire}
-          zoom={zoom} expanded={expandedHire === s[0]} onToggleExpanded={() => toggle(s[0] as 'l' | 'r')}
-          onProject={onNewProjectAt ? () => onNewProjectAt(s[0] as 'l' | 'r') : undefined} />
-      ))}
+          zoom={zoom} expanded={expandedHire === 'l'} onToggleExpanded={toggleL}
+          onProject={onProjectL} />
+        <SpawnChips side="right" onSpawn={onSpawnRight} seats={seats}
+          claudeHire={hire.claudeHire} codexHire={hire.codexHire} antigravityHire={hire.antigravityHire}
+          openrouterHire={hire.openrouterHire} langserverHire={hire.langserverHire} museHire={hire.museHire}
+          zoom={zoom} expanded={expandedHire === 'r'} onToggleExpanded={toggleR}
+          onProject={onProjectR} />
+      </>}
       {node.state === 'live' && onSpawnTop && (
         <SpawnChips side="top" onSpawn={onSpawnTop} seats={seats}
           claudeHire={hire.claudeHire} codexHire={hire.codexHire} antigravityHire={hire.antigravityHire}
           openrouterHire={hire.openrouterHire} langserverHire={hire.langserverHire} museHire={hire.museHire}
-          zoom={zoom} expanded={expandedHire === 't'} onToggleExpanded={() => toggle('t')}
-          onProject={onNewProjectAt ? () => onNewProjectAt('t') : undefined} />
+          zoom={zoom} expanded={expandedHire === 't'} onToggleExpanded={toggleT}
+          onProject={onProjectT} />
       )}
       {deskOpen && (
         <ProjectDesk node={node} slug={slug} tree={tree!} map={map ?? new Map()} toast={toast} refs={refs!}
@@ -409,4 +438,4 @@ export function ProjectSquare({ node, pos, lod, focused, pinned, onFocus, onShow
       <FarZoomName reveal={farReveal} cardRef={cardRef} pos={pos} name={node.id} icon={farIcon} />
     </div>
   )
-}
+})
