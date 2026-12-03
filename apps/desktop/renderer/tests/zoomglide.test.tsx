@@ -21,6 +21,8 @@ import {
 import test from 'node:test'
 import type { TestContext } from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
 import { Profiler, useEffect, useState } from 'react'
 import { OrgCanvas } from '../src/canvas/OrgCanvas'
 import { resetConvos } from '../src/convo'
@@ -312,4 +314,34 @@ test('ZG5 zooming out from a desk pre-mounts destination cards before the glide 
   const end = cam(s.el)
   assert.ok(end.z < mid2.z, 'zoom-out glide finished')
   assert.ok(s.commits() <= 4, `zoom-out glide caused ${s.commits()} total commits (expected <= 4, not ~22)`)
+})
+
+test('ZG6 zooming out to mini overview mounts destination cards directly in mini LOD and avoids will-change:transform on .space.gliding', async (t) => {
+  const css = fs.readFileSync(path.resolve('src/styles.css'), 'utf8')
+  const gliding = css.match(/\.space\.gliding\s*\{([^}]*)\}/)
+  assert.equal(Boolean(gliding && /will-change\s*:\s*transform/.test(gliding[1])), false,
+    '.space.gliding must not set will-change:transform (promoting a 3.2x scaled world container stalls zoom-out commits)')
+
+  const ids = Array.from({ length: 16 }, (_, i) => `a${i + 1}`)
+  const s = await setup(t, ids)
+  const a1 = s.el.querySelector('.sq[data-copy-agent-name="a1"]') as HTMLElement
+  assert.ok(a1, 'a1 card rendered')
+  await inAct(() => {
+    a1.dispatchEvent(pointer('pointerdown', 100, 100))
+    a1.dispatchEvent(pointer('pointerup', 100, 100))
+  })
+  await advance(600, 16)
+  assert.ok(cam(s.el).z >= 1.5, 'positive control: zoomed into a1')
+  assert.equal(s.el.querySelector('.sq[data-copy-agent-name="a16"]'), null,
+    'positive control: distant card a16 is culled while zoomed into a1')
+
+  const fit = s.el.querySelector('.zoomhud > button:nth-of-type(2)') as HTMLButtonElement
+  await inAct(() => { fit.click() })
+  await advance(48, 16)
+  const a16 = s.el.querySelector('.sq[data-copy-agent-name="a16"]') as HTMLElement | null
+  assert.ok(a16, 'destination card a16 pre-mounted during zoom-out glide')
+  assert.equal(a16!.classList.contains('mini'), true,
+    'zoom-out to a mini overview must pre-mount destination cards directly in mini LOD (no transient norm CardFace churn)')
+  await advance(500, 16)
+  assert.ok(cam(s.el).z < 0.55, `positive control: fit landed in mini LOD (z=${cam(s.el).z})`)
 })
