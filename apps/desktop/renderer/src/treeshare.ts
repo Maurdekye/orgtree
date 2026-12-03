@@ -51,12 +51,21 @@ function shareNode(prev: TreeNode | undefined, next: TreeNode, byId: Map<string,
 /** `next` with every part equal by value to `prev` replaced by prev's object; `prev` itself when all is equal */
 export function shareTree(prev: TreePayload | null | undefined, next: TreePayload): TreePayload {
   if (!prev || prev === next) return next
-  const byId = new Map<string, TreeNode>()
-  const index = (n: TreeNode) => { byId.set(n.id, n); for (const c of n.children ?? []) index(c) }
-  for (const r of prev.roots ?? []) index(r)
   const nextRoots = next.roots ?? []
-  const roots = nextRoots.map((r, i) => shareNode(prev.roots?.[i], r, byId))
-  const sameRoots = prev.roots?.length === roots.length && roots.every((r, i) => r === prev.roots[i])
+  const sameRootRefs = !!prev.roots && prev.roots.length === nextRoots.length
+    && nextRoots.every((r, i) => r === prev.roots[i])
+  let roots: TreeNode[]
+  let sameRoots: boolean
+  if (sameRootRefs) {
+    roots = prev.roots
+    sameRoots = true
+  } else {
+    const byId = new Map<string, TreeNode>()
+    const index = (n: TreeNode) => { byId.set(n.id, n); for (const c of n.children ?? []) index(c) }
+    for (const r of prev.roots ?? []) index(r)
+    roots = nextRoots.map((r, i) => shareNode(prev.roots?.[i], r, byId))
+    sameRoots = prev.roots?.length === roots.length && roots.every((r, i) => r === prev.roots[i])
+  }
   const out: Record<string, unknown> = { ...next, roots: sameRoots ? prev.roots : roots }
   let same = sameRoots
   for (const k of Object.keys(out)) {

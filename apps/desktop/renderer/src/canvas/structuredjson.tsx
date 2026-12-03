@@ -22,7 +22,31 @@ function SelectScalar({source,pointer,role,text,children}:{source?:JsonSelection
 const isContainer = (v: Json): v is Record<string, Json> | Json[] =>
   v !== null && typeof v === 'object'
 
-let lastParse: { text: string; repair: boolean; value: Json | undefined } | undefined
+const PARSE_LRU_MAX = 64
+const PARSE_MAX_BYTES = 131_072
+const strictParseCache = new Map<string, Json | undefined>()
+const repairParseCache = new Map<string, Json | undefined>()
+
+/** True when `text`'s UTF-8 encoding is at most `maxBytes` bytes.
+ *  Fast O(1) bounds skip scanning whenever UTF-16 length alone decides the cap
+ *  (each UTF-16 code unit encodes to 1..3 UTF-8 bytes; surrogate pairs are 2 -> 4). */
+function fitsUtf8ByteLimit(text: string, maxBytes: number): boolean {
+  if (text.length > maxBytes) return false
+  if (text.length * 3 <= maxBytes) return true
+  let bytes = 0
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    if (c < 0x80) bytes += 1
+    else if (c < 0x800) bytes += 2
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) { bytes += 4; i++ }
+      else bytes += 3
+    } else bytes += 3
+    if (bytes > maxBytes) return false
+  }
+  return true
+}
 
 /** Close a JSON text the engine clipped (tool results are cut at a few KB):
  *  keep everything up to the last point where the open containers can be
@@ -51,10 +75,17 @@ function closeTruncated(s: string): Json | undefined {
 
 /** Parse tool output text; only an object or array counts as structured.
  *  `repair`: the text was clipped, so a cut-off tail is closed instead of
- *  refusing the whole thing. Memoised on the last text (called per render). */
+ *  refusing the whole thing. Memoised in a bounded 64-entry LRU per mode
+ *  (skipping payloads over 131,072 UTF-8 bytes so they cannot evict hot tool chips). */
 export function parseStructured(text: string | undefined | null, repair = false): Json | undefined {
   if (!text) return undefined
-  if (lastParse && lastParse.text === text && lastParse.repair === repair) return lastParse.value
+  const cache = repair ? repairParseCache : strictParseCache
+  if (text.length <= PARSE_MAX_BYTES && cache.has(text)) {
+    const hit = cache.get(text)
+    cache.delete(text)
+    cache.set(text, hit)
+    return hit
+  }
   const s = text.trim()
   let value: Json | undefined
   if (s[0] === '{' || s[0] === '[') {
@@ -63,7 +94,13 @@ export function parseStructured(text: string | undefined | null, repair = false)
       value = isContainer(v) ? v : undefined
     } catch { value = repair ? closeTruncated(s) : undefined }
   }
-  lastParse = { text, repair, value }
+  if (fitsUtf8ByteLimit(text, PARSE_MAX_BYTES)) {
+    if (cache.size >= PARSE_LRU_MAX) {
+      const oldest = cache.keys().next().value
+      if (oldest !== undefined) cache.delete(oldest)
+    }
+    cache.set(text, value)
+  }
   return value
 }
 

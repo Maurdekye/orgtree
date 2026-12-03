@@ -50,14 +50,25 @@ export interface Summarisable {
 export const isSummary = (n: Summarisable): boolean => n.detail === false
 
 const hydrated = new WeakMap<TreeNode, { defaults: unknown; children: TreeNode[]; node: TreeNode }>()
+const mergedWatchdogs = new WeakMap<object, { base: unknown; out: NonNullable<TreePayload['watchdogs']> }>()
 export function hydrateTree(tree: TreePayload): TreePayload {
   // every tree goes through here, in every window: the one place the
   // by-name project themes (projecttheme.ts) stay current
   noteProjectThemes(tree)
   if (tree.watchdog_project_links?.length) {
-    const dogs=new Map((tree.watchdogs??[]).map(w=>[w.id,w]))
-    for(const dog of tree.watchdog_project_links) if(!dogs.has(dog.id))dogs.set(dog.id,dog)
-    tree={...tree,watchdogs:[...dogs.values()]}
+    const links = tree.watchdog_project_links
+    const base = tree.watchdogs
+    const prev = mergedWatchdogs.get(links)
+    let watchdogs: NonNullable<TreePayload['watchdogs']>
+    if (prev && prev.base === base) {
+      watchdogs = prev.out
+    } else {
+      const dogs = new Map((base ?? []).map(w => [w.id, w]))
+      for (const dog of links) if (!dogs.has(dog.id)) dogs.set(dog.id, dog)
+      watchdogs = [...dogs.values()]
+      mergedWatchdogs.set(links, { base, out: watchdogs })
+    }
+    tree = { ...tree, watchdogs }
   }
   const defaults = (tree as { archived_defaults?: Partial<TreeNode> })
     .archived_defaults
@@ -83,7 +94,10 @@ export function hydrateTree(tree: TreePayload): TreePayload {
     hydrated.set(n, { defaults, children, node })
     return node
   }
-  return { ...tree, roots: (tree.roots || []).map(walk) }
+  const oldRoots = tree.roots || []
+  const nextRoots = oldRoots.map(walk)
+  const roots = tree.roots && same(nextRoots, oldRoots) ? tree.roots : nextRoots
+  return roots === tree.roots ? tree : { ...tree, roots }
 }
 
 /* ── what a card asks while it is being drawn ────────────────────────────────

@@ -46,6 +46,57 @@ function header(records: RecordTable): Omit<TreePayload, 'roots'> {
 interface Projected { overlay: unknown; parent: string | null; held: number | undefined; children: TreeNode[]; node: TreeNode }
 const projected = new WeakMap<object, Projected>()
 const sameNodes = (a: readonly TreeNode[], b: readonly TreeNode[]) => a.length === b.length && a.every((n, i) => n === b[i])
+const rootsByRecords = new WeakMap<RecordTable, { roots: TreeNode[] }>()
+const netCache = new WeakMap<object, { runtime: unknown; out: NonNullable<TreePayload['net']> }>()
+const tiersCache = new WeakMap<object, { fav: unknown; out: Record<string, unknown> }>()
+const modelsCache = new WeakMap<object, { fav: unknown; out: Record<string, unknown> }>()
+const presentByRecords = new WeakMap<RecordTable, string[]>()
+const lastPresentByOrg = new Map<string, string[]>()
+const PRESENT_ORG_MAX = 32
+const EMPTY_MISSING: string[] = Object.freeze([]) as unknown as string[]
+const fgByPresent = new WeakMap<object, {
+  rev: string
+  hidden: number | undefined
+  retired: number | undefined
+  out: NonNullable<TreePayload['foreground']>
+}>()
+
+function mergeRecordObj<T extends Record<string, unknown>>(
+  cache: WeakMap<object, { fav: unknown; out: Record<string, unknown> }>,
+  fav: T | undefined,
+  base: T | undefined,
+): T {
+  if (!fav && base) return base
+  if (fav && !base) return fav
+  if (!fav && !base) return {} as T
+  const prev = cache.get(base!)
+  if (prev && prev.fav === fav) return prev.out as T
+  const out = { ...fav, ...base }
+  cache.set(base!, { fav, out })
+  return out as T
+}
+
+function stablePresentIds(records: RecordTable, nodes: ReadonlyMap<string, unknown>, orgKey: string): string[] {
+  const cached = presentByRecords.get(records)
+  if (cached) return cached
+  const ids: string[] = []
+  for (const body of nodes.values()) ids.push((body as AgentRecord).id)
+  let out = ids
+  if (orgKey) {
+    const prev = lastPresentByOrg.get(orgKey)
+    if (prev && prev.length === ids.length && prev.every((id, i) => id === ids[i])) {
+      out = prev
+    } else {
+      if (lastPresentByOrg.size >= PRESENT_ORG_MAX) {
+        const oldest = lastPresentByOrg.keys().next().value
+        if (oldest !== undefined) lastPresentByOrg.delete(oldest)
+      }
+      lastPresentByOrg.set(orgKey, ids)
+    }
+  }
+  presentByRecords.set(records, out)
+  return out
+}
 
 export function projectTree(records: RecordTable, inputs: TreeRecordInputs = {}): TreePayload {
   const top = header(records)
@@ -106,26 +157,61 @@ export function projectTree(records: RecordTable, inputs: TreeRecordInputs = {})
     projected.set(row, { overlay: source, parent, held, children: kids, node })
     return node
   }
-  const roots = (children.get(null) ?? []).map(build)
+  const builtRoots = (children.get(null) ?? []).map(build)
+  const prevRoots = rootsByRecords.get(records)
+  const roots = prevRoots && sameNodes(prevRoots.roots, builtRoots) ? prevRoots.roots : builtRoots
+  if (!prevRoots || prevRoots.roots !== roots) rootsByRecords.set(records, { roots })
   const { retired_roots_total: total, ...fields } = top as typeof top & { retired_roots_total?: number }
   const groups = records.get('org')?.has('settings')
+  let netVal: TreePayload['net'] | undefined
+  if (inputs.netRuntime && top.net) {
+    const prevNet = netCache.get(top.net)
+    if (prevNet && prevNet.runtime === inputs.netRuntime) {
+      netVal = prevNet.out
+    } else {
+      const nextNet = { ...top.net, hubs: top.net.hubs.map(hub => {
+        const live = (inputs.netRuntime!.hubs as Record<string, unknown>[]).find(row =>
+          row.id === hub.id && row.address === hub.address)
+        if (!live) return hub
+        const { id: _id, address: _address, ...values } = live
+        return { ...hub, ...values }
+      }) }
+      netCache.set(top.net, { runtime: inputs.netRuntime, out: nextNet })
+      netVal = nextNet
+    }
+  }
+  let foregroundVal: TreePayload['foreground'] | undefined
+  if (groups) {
+    const rev = inputs.cursor
+      ? `${inputs.cursor.org_uuid}:${inputs.cursor.incarnation}:${inputs.cursor.rev}` : 'records'
+    const orgKey = inputs.cursor?.org_uuid || top.slug || ''
+    const present = stablePresentIds(records, nodes, orgKey)
+    const hiddenRoots = total === undefined ? undefined : hidden(total, heldRetired.get(null) ?? 0)
+    const retiredTotal = (top as typeof top & { retired_total?: number }).retired_total
+    const prevFg = fgByPresent.get(present)
+    if (prevFg && prevFg.rev === rev && prevFg.hidden === hiddenRoots && prevFg.retired === retiredTotal) {
+      foregroundVal = prevFg.out
+    } else {
+      const nextFg = {
+        catalog_revision: rev,
+        present,
+        missing: EMPTY_MISSING,
+        ...(hiddenRoots === undefined ? {} : { hidden_retired_roots: hiddenRoots }),
+        retired_total: retiredTotal,
+      } as NonNullable<TreePayload['foreground']>
+      fgByPresent.set(present, { rev, hidden: hiddenRoots, retired: retiredTotal, out: nextFg })
+      foregroundVal = nextFg
+    }
+  }
   return hydrateTree({ ...fields, roots,
-    ...(inputs.netRuntime && top.net ? { net: { ...top.net, hubs: top.net.hubs.map(hub => {
-      const live = (inputs.netRuntime!.hubs as Record<string, unknown>[]).find(row =>
-        row.id === hub.id && row.address === hub.address)
-      if (!live) return hub
-      const { id: _id, address: _address, ...values } = live
-      return { ...hub, ...values }
-    }) } } : {}),
+    ...(netVal ? { net: netVal } : {}),
     ...(inputs.favourites ? {
-      tiers: { ...inputs.favourites.tiers, ...top.tiers },
-      models: { ...inputs.favourites.models, ...top.models },
+      tiers: mergeRecordObj(tiersCache, inputs.favourites.tiers as Record<string, unknown> | undefined,
+        top.tiers as Record<string, unknown> | undefined),
+      models: mergeRecordObj(modelsCache, inputs.favourites.models,
+        top.models as Record<string, unknown> | undefined),
     } : {}),
-    ...(groups ? { foreground: { catalog_revision: inputs.cursor
-      ? `${inputs.cursor.org_uuid}:${inputs.cursor.incarnation}:${inputs.cursor.rev}` : 'records',
-      present: [...nodes.values()].map(body => (body as AgentRecord).id), missing: [],
-      ...(total === undefined ? {} : { hidden_retired_roots: hidden(total, heldRetired.get(null) ?? 0) }),
-      retired_total: (top as typeof top & { retired_total?: number }).retired_total } } : {}),
+    ...(foregroundVal ? { foreground: foregroundVal } : {}),
     ...(inputs.cursor ? { org_rev: inputs.cursor.rev } : {}),
   } as TreePayload)
 }
