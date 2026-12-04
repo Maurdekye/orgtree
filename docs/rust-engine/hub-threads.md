@@ -300,8 +300,6 @@ Control path
   tool-card cap rose by the new card's 521 bytes.
 
 Known gaps (marked `THREADS-TODO` in the code)
-- The watchdog filter rule for thread events is applied when a template is saved, not when an organization is
-  created from a template file made elsewhere.
 - Inbox `fetch` and `conversation` are not thread-aware; the chart header does not show thread links.
 - Hub rows in the feed carry no `features`, so the desktop cannot say in advance that a hub has no threads.
 - The database fixture tests of both paths are not written; only pure unit tests exist.

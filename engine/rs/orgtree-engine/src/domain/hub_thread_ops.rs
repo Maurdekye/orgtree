@@ -1977,9 +1977,8 @@ pub async fn restore_presets<C: GenericClient + Sync>(c: &C, org_id: i64, preset
 /// out of a template, with a warning: its filter would carry an outside address, and it is never restored
 /// without its filter. A filter that only uses the payload's own words (keys and their fixed values) and the
 /// names of saved nodes travels; anything else is taken for a thread's name or an address.
-/// Used by `domain/template_links.rs::saved_dog` when a template is saved.
-/// THREADS-TODO(orgtree-control): `template_links::plan` (creating an organization from a template file made
-/// elsewhere, or edited by hand) does not apply it yet: such a file could still bring a thread-event dog with a filter.
+/// Used by `domain/template_links.rs`: `saved_dog` when a template is saved, and `plan` when an organization is
+/// created from a template file, whoever made that file.
 #[nolog]
 pub fn dog_names_a_thread(target: &str, pattern: Option<&str>, saved: &HashSet<String>) -> bool {
     if !(target.starts_with("thread.") && crate::runtime::watchdogs::events::valid_target(target)) {

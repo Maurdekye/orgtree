@@ -39,6 +39,29 @@ pub(super) fn check_args(args:&Value)->Result<()> {
     Ok(())
 }
 
+/// The held rows that are `name`'s to list and pull, oldest first after `after`, at most `want`: within the
+/// caller's `scope` (a holder: not a thread bound to someone else; a binder: its own threads), of `thread` when one
+/// is asked for, and passing `jobs::pullable` (never another agent's reply). Rows that are not the caller's are
+/// passed over, page by page, so they never end a page early; the scan is bounded.
+#[nolog]
+async fn eligible(tx:&tokio_postgres::Transaction<'_>,org_id:i64,name:&str,scope:&str,after:i64,thread:Option<&str>,want:usize,lock:bool)->Result<Vec<Value>> {
+    const PAGE:i64=100;const SCAN_MAX:usize=2000;
+    let mut out=Vec::new();let mut from=after;let mut seen=0usize;
+    while out.len()<want && seen<SCAN_MAX {
+        let page=tx.query(&format!("SELECT to_jsonb(i) FROM ot.org_inbox i WHERE org_id=$1 AND dnd_held AND id>$2 AND ($3::text IS NULL OR hub_thread=$3) AND {scope} ORDER BY id LIMIT $4{}",
+            if lock {" FOR UPDATE"} else {""}),&[&org_id,&from,&thread,&PAGE]).await?;
+        if page.is_empty() {break;}
+        seen+=page.len();
+        for r in &page {
+            let row:Value=r.get(0);
+            from=row["id"].as_i64().unwrap_or(from);
+            if out.len()<want && orginbox::jobs::pullable(tx,org_id,&row,name).await? {out.push(row);}
+        }
+        if (page.len() as i64)<PAGE {break;}
+    }
+    Ok(out)
+}
+
 // Full mail bodies and chunks must not enter method diagnostics.
 #[nolog]
 pub async fn read(engine:&Arc<Engine>,caller:&Caller,args:&Value)->Result<Done> {
@@ -69,28 +92,30 @@ pub async fn read(engine:&Arc<Engine>,caller:&Caller,args:&Value)->Result<Done> 
             Value::String(t) if crate::domain::hub_threads::valid_name(t)=>Some(t.as_str()),
             _=>crate::refuse!(BadRequest,"{}",crate::domain::hub_threads::NAME_RULE),
         };
-        let rows=tx.query(&format!("SELECT id,uid,peer,kind,at,left(body,201),hub_thread FROM ot.org_inbox i WHERE org_id=$1 AND dnd_held AND id>$2 AND ($4::text IS NULL OR hub_thread=$4) AND {scope} ORDER BY id LIMIT $3"),
-            &[&who.org_id,&cursor,&(max+1),&thread]).await?;
+        // THE LIST SHOWS WHAT A PULL WOULD GIVE: the same rows in the same order. A held reply that is another
+        // agent's (`jobs::pullable`: it answers a weak link's own message) is neither previewed nor counted, and the
+        // page is filled from the rows after it (review 2026-12-04, finding 6: the list applied only the binder
+        // rule, and a run of rows that were not the caller's ended a page early).
+        let rows=eligible(&tx,who.org_id,&who.name,&scope,cursor,thread,max as usize+1,false).await?;
         let mut items=Vec::new();let mut budget=16000usize;let mut last=cursor;
-        for r in rows.iter().take(max as usize) {
-            let preview=crate::util::gist(&r.get::<_,String>(5),200);
+        for row in rows.iter().take(max as usize) {
+            let preview=crate::util::gist(&row["body"].as_str().unwrap_or("").chars().take(201).collect::<String>(),200);
             if !items.is_empty() && preview.len()>budget {break;}
-            budget=budget.saturating_sub(preview.len());last=r.get(0);
-            let mut item=json!({"id":r.get::<_,String>(1),"from":r.get::<_,String>(2),"kind":r.get::<_,String>(3),
-                "at":crate::util::iso(r.get(4)),"preview":preview,"state":"held"});
+            budget=budget.saturating_sub(preview.len());last=row["id"].as_i64().unwrap_or(last);
+            let mut item=json!({"id":row["uid"],"from":row["peer"],"kind":row["kind"],
+                "at":crate::domain::tree::ts(&row["at"]),"preview":preview,"state":"held"});
             // the hub thread it lies in (absent: the main conversation)
-            if let Some(thread)=r.get::<_,Option<String>>(6) {item["thread"]=json!(thread);}
+            if row["hub_thread"].is_string() {item["thread"]=row["hub_thread"].clone();}
             items.push(item);
         }
         let more=rows.len()>items.len();
         return Done::json(&json!({"messages":items,"has_more":more,"next_cursor":if more {Some(format!("oi1:{}:{}:{last}",who.org_id,who.id))}else{None},"consumed":false}));
     }
-    let rows=tx.query(&format!("SELECT to_jsonb(i) FROM ot.org_inbox i WHERE org_id=$1 AND dnd_held AND {scope} ORDER BY id LIMIT $2 FOR UPDATE"),&[&who.org_id,&max]).await?;
-    let mut items=Vec::new();let mut budget=256*1024usize;let mut receipts=Vec::new();let mut kept=0i64;
-    for r in &rows {
-        let row:Value=r.get(0);
-        // F (USER 2026-11-25 mff1aa564451b): never another agent's reply; it waits for its owner until DND ends
-        if !orginbox::jobs::pullable(&tx,who.org_id,&row,&who.name).await? {kept+=1;continue;}
+    // F (USER 2026-11-25 mff1aa564451b): never another agent's reply; it waits for its owner until DND ends. The
+    // rows that ARE the caller's are found past those (`eligible`), so a pull is never empty while one waits.
+    let rows=eligible(&tx,who.org_id,&who.name,&scope,0,None,max as usize,true).await?;
+    let mut items=Vec::new();let mut budget=256*1024usize;let mut receipts=Vec::new();
+    for row in &rows {
         let body=row["body"].as_str().unwrap_or("");
         let mut item=mailtools::mail_chunk(body,0)?;
         let bytes=item["content"].as_str().unwrap().len();
@@ -111,8 +136,8 @@ pub async fn read(engine:&Arc<Engine>,caller:&Caller,args:&Value)->Result<Done> 
         item["reply_to"]=row["reply_to"].clone();item["replies"]=row["replies"].clone();
         items.push(item);
     }
-    let held:i64=tx.query_one("SELECT count(*) FROM ot.org_inbox WHERE org_id=$1 AND dnd_held",&[&who.org_id]).await?.get(0);
-    let more=held>kept;
+    // more of the caller's own still held (what it just took is no longer held)
+    let more=!eligible(&tx,who.org_id,&who.name,&scope,0,None,1,false).await?.is_empty();
     tx.commit().await?;drop(c);
     crate::domain::mail::consumed(engine,&receipts);
     if !items.is_empty() {changes::notify_id(engine,who.org_id,vec![Change::OrgInbox,Change::Mailbox(who.id)]);}

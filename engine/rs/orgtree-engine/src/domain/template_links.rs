@@ -164,6 +164,15 @@ pub fn plan(t: &Template, planned: &[Planned]) -> Plan {
     for d in &t.watchdogs {
         let Some(owner) = names.get(&d.owner) else { out.warnings.push(format!("Dropped watchdog: owner {} was left out.", d.owner)); continue; };
         let mut dog = d.clone(); dog.owner = owner.clone();
+        // The rule `saved_dog` applies when a template is saved holds for a template file made elsewhere or edited
+        // by hand too (plan section 4.9; review 2026-12-04, OT-7): a thread-event watchdog whose filter names a
+        // thread or a contact is dropped with a warning, never restored with or without its filter.
+        if d.args["kind"].as_str() == Some("event")
+            && crate::domain::hub_thread_ops::dog_names_a_thread(d.args["target"].as_str().unwrap_or_default(), d.args["pattern"].as_str(), &names.keys().cloned().collect())
+        {
+            out.warnings.push(format!("Dropped watchdog owned by {owner}: its thread-event filter names a thread or a contact, which never travels with a template."));
+            continue;
+        }
         if node_target(d.args["kind"].as_str().unwrap_or_default()) {
             let target = d.args["target"].as_str().unwrap_or_default().trim_start_matches('@');
             let Some(target) = names.get(target) else { out.warnings.push(format!("Dropped watchdog owned by {owner}: target was left out.")); continue; };
@@ -330,6 +339,18 @@ mod tests {
         assert_eq!(p.dogs[6].args["accounts"], json!(["openai-1"]));
         assert_eq!(p.audiences.len(), 4); assert_eq!(p.audiences[1], Grant {grantee:"jobs".into(),grantor:"builder".into()});
         assert_eq!(p.audiences[2].grantor,"@user"); assert_eq!(p.audiences[3].grantor,"@extern"); assert_eq!(p.warnings.len(),1);
+        // a template file made elsewhere, or edited by hand, may carry a thread-event watchdog whose filter names a
+        // thread: it is dropped here as it would have been when saved (review 2026-12-04, OT-7)
+        let mut hand = t.watchdogs[5].clone();
+        hand.args["target"] = json!("thread.closed"); hand.args["pattern"] = json!("auth-fix");
+        t.watchdogs.push(hand);
+        let with_thread = plan(&t, &planned(&t, &ch));
+        assert_eq!(with_thread.dogs.len(), 7);
+        assert_eq!(with_thread.warnings.iter().filter(|w| w.contains("thread-event filter names a thread or a contact")).count(), 1);
+        // POSITIVE CONTROL: the same watchdog without a filter travels
+        t.watchdogs.last_mut().unwrap().args.as_object_mut().unwrap().remove("pattern");
+        assert_eq!(plan(&t, &planned(&t, &ch)).dogs.len(), 8);
+        t.watchdogs.pop();
         ch.removed.push("worker".into());
         let removed = plan(&t, &planned(&t, &ch));
         assert!(removed.dogs.is_empty()); assert!(removed.audiences.is_empty()); assert_eq!(removed.warnings.len(),12);
