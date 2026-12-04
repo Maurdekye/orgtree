@@ -119,23 +119,23 @@ test('a shortened cell ends in an ellipsis on one line and keeps its whole text 
 // content in view with no wrapping"). The capture (projectnode-visual.cjs, PROJECTNODE_VISUAL_ONLY=listener-rows)
 // measures the rows at 980, 840, 740 and 640px.
 test('the Mail tab listeners: every cell one line, columns sized to their content, only the previews shortened', () => {
-  const table = find('.slots-table.mail-listeners-table')
+  const table = find('.slots-table.fit-rows')
   assert.ok(table.some((r) => decl(r, 'table-layout') === 'auto'), 'columns take their content\'s width, not the shared fixed widths')
-  for (const selector of ['.slots-table.mail-listeners-table', '.slots-table.mail-listeners-table.ack'])
+  for (const selector of ['.slots-table.fit-rows', '.slots-table.mail-listeners-table', '.slots-table.mail-listeners-table.ack'])
     for (const r of find(selector)) { const floor = decl(r, 'min-width'); if (floor) assert.equal(floor, '0', `${selector}: no floor to scroll past`) }
-  const cells = one('.mail-listeners-table .listener-row > *')
+  const cells = one('.slots-table.fit-rows .slot-row > *')
   assert.equal(decl(cells, 'white-space'), 'nowrap', 'no cell wraps')
   assert.equal(decl(cells, 'font-size'), '11px', 'body text at the header\'s and buttons\' 11px')
-  const preview = one('.mail-listeners-table .listener-row > :is(.listener-mail, .listener-ack)')
+  const preview = one('.fit-rows .slot-row > :is(.listener-mail, .listener-ack, .fit-fill)')
   assert.equal(decl(preview, 'max-width'), '0', 'the previews take only the width left over')
-  assert.equal(decl(one('.project-mail-listeners .slots-table-scroll'), 'overflow-x'), 'hidden', 'never a sideways scroll')
+  assert.equal(decl(one('.slots-table-scroll:has(> .fit-rows)'), 'overflow-x'), 'hidden', 'never a sideways scroll')
 })
 
 test("the Mail tab listeners' compact step shows the short forms and hides only what a tooltip still holds", () => {
-  assert.equal(decl(one('.mail-listeners-table.fit-4 .listener-dog-cell .watchdog-link-name'), 'display'), 'none', 'the chip is its glyph')
-  assert.equal(decl(one('.mail-listeners-table.fit-4 .listener-action-label'), 'display'), 'none', 'take back is its icon')
-  assert.equal(decl(one('.mail-listeners-table .listener-action-icon'), 'display'), 'none', 'the icon only in the compact step')
-  assert.match(decl(one('.mail-listeners-table.fit-4 .slot-time[data-short]::after'), 'content') ?? '', /attr\(data-short\)/)
+  assert.equal(decl(one('.fit-rows.fit-4 .listener-dog-cell .watchdog-link-name'), 'display'), 'none', 'the chip is its glyph')
+  assert.equal(decl(one('.fit-rows.fit-4 .listener-action-label'), 'display'), 'none', 'take back is its icon')
+  assert.equal(decl(one('.fit-rows .listener-action-icon'), 'display'), 'none', 'the icon only in the compact step')
+  assert.match(decl(one('.fit-rows.fit-4 .slot-time[data-short]::after'), 'content') ?? '', /attr\(data-short\)/)
   // the header row stays one shared style: the short header is the desk tables' own rule, not this host's
   assert.match(decl(one('.slots-table.fit-4 thead th[data-short]::after'), 'content') ?? '', /attr\(data-short\)/)
 })
@@ -144,7 +144,7 @@ test("the Mail tab listeners' compact step shows the short forms and hides only 
 // steps down before they vanish; (2) the header shrink follows the fitting table's own step, not the pane's width,
 // so the slots and event-listener tables (which do not step) keep their headers.
 test('listener previews keep a measured minimum; only a stepping table shrinks its header row', () => {
-  const floor = one('.mail-listeners-table .listener-row > :is(.listener-mail, .listener-ack) :is(.listener-mail-link, .ending-word)')
+  const floor = one('.fit-rows .slot-row > :is(.listener-mail, .listener-ack, .fit-fill) :is(.listener-mail-link, .ending-word, .fit-preview)')
   assert.match(decl(floor, 'min-width') ?? '', /^\d+ch$/, 'a minimum in characters, so it scales with each step')
   assert.ok(Number(decl(floor, 'min-width')!.replace('ch', '')) >= 8)
   const paneShrinks = all.filter((r) => r.at.startsWith('@container') && r.selectors.some((s) => /thead th/.test(s)))

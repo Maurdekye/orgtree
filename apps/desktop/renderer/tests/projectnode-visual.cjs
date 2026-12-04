@@ -813,6 +813,71 @@ module.exports = async (page) => {
   // integration-queue rows (docket project-desk-listeners-tab-table-rows-bunch-up-a, USER 2026-12-04 md5dc5a4533a3,
   // m55891a0263d9 no sideways scrolling, m386b75c14f50 "keep all the content in view with no wrapping"): at each desk
   // width every listener row is one line, nothing scrolls sideways, and only the Mail/Ack previews are shortened.
+  // PROJECTNODE_VISUAL_ONLY=fit-tabs: the project desk's Slots, Event listeners and Mail listeners tables at desk widths 980 to
+  // 400 (docket restyle-the-slots-and-event-listeners-tabs-like-m): one line a row, no sideways scroll, nothing cut but
+  // the previews (each at least its floor, the whole in a tooltip), and the model chip beside a name against the name's
+  // size (16px beside an 11px row before the rows' text stepped down, USER me88cbf6e502d "now too large").
+  if (only === 'fit-tabs') {
+    const details = {}, screenshots = []
+    const measure = (sel) => page.eval((q) => {
+      const t = document.querySelector(q)
+      if (!t) return null
+      const pane = t.closest('.slots-table-scroll'), r = (el) => el.getBoundingClientRect()
+      const own = (el) => { const c = el.cloneNode(true); c.querySelectorAll('.tier, .project-mark, .wd-glyph, .wd-once, svg').forEach((x) => x.remove())
+        return c.textContent.replace(/\s+/g, ' ').trim() }
+      const PREVIEW = '.listener-mail, .listener-ack, .fit-fill'
+      const rows = [...t.querySelectorAll('tbody tr.slot-row')].filter((row) => !row.querySelector('.fired-message.open'))
+      const cut = []
+      for (const cell of [...rows.flatMap((row) => [...row.children]), ...t.querySelectorAll('thead th')]) {
+        if (cell.matches(PREVIEW)) continue
+        for (const el of [cell, ...cell.querySelectorAll('*')]) {
+          if (el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflowX !== 'visible' && own(el)) cut.push(own(el))
+        }
+      }
+      const previews = [...t.querySelectorAll('tbody tr.slot-row > :is(.listener-mail, .listener-ack, .fit-fill) :is(.listener-mail-link, .ending-word, .fit-preview)')]
+        .filter((p) => own(p)).map((p) => {
+          const cell = p.closest('td'), cs = getComputedStyle(cell)
+          const shown = Math.min(r(p).width, cell.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight))
+          const floor = parseFloat(getComputedStyle(p).minWidth) || 0
+          const titled = [p, ...p.querySelectorAll('[title]'), p.closest('[title]')].filter(Boolean).map((e) => e.title).join(' ')
+          return { w: Math.round(shown), floor: Math.round(floor), readable: floor > 0 && shown + 0.5 >= floor,
+            tooltip: titled.includes(own(p).replace(/…$/, '').slice(0, 20)), text: own(p).slice(0, 30) }
+        })
+      // the model chip beside each name: its box against the name's text size
+      const chips = [...t.querySelectorAll('tbody tr.slot-row .slot-agent .ref-chip > :is(.tier, .project-mark)')].map((c) => {
+        const name = c.parentElement
+        return { chip: Math.round(r(c).height * 10) / 10, name: parseFloat(getComputedStyle(name).fontSize), row: parseFloat(getComputedStyle(name.closest('th, td')).fontSize) }
+      })
+      const line = r(t.querySelector('thead tr')).height
+      return { fit: t.className, pane: Math.round(pane.clientWidth), table: Math.round(r(t).width), sideways: pane.scrollWidth - pane.clientWidth,
+        line: Math.round(line), maxRow: Math.max(0, ...rows.map((x) => Math.round(r(x).height))), rows: rows.length, cut, previews, chips,
+        heads: [...t.querySelectorAll('thead th')].map((h) => getComputedStyle(h, '::after').content !== 'none' && h.dataset.short ? h.dataset.short : h.textContent) }
+    }, sel)
+    const TABS = [['slots', 'slots', '#desk-inbox .project-slots .slots-table'], ['events', 'listeners', '#desk-inbox .listeners-table'],
+      ['mail', 'inbox', '#desk-inbox .mail-listeners-table']]
+    for (const w of [980, 740, 520, 400]) {
+      await page.resize(`${w + 20}x700`)
+      await page.goto(`/?scene=deskinbox&mode=history&w=${w}&iq=1`)
+      await page.waitFor('#desk-inbox .project-desk .cc-tabs', { timeout: 15000 })
+      for (const [name, tab, sel] of TABS) {
+        await page.eval(async (t) => {
+          document.querySelector(`#desk-inbox .cc-tabs button[data-tab="${t}"]`).click()
+          await new Promise((r) => setTimeout(r, 600))
+          if (t === 'inbox') {
+            [...document.querySelectorAll('#desk-inbox .mail-folders button')].find((b) => b.textContent.startsWith('listeners')).click()
+            await new Promise((r) => setTimeout(r, 900))
+          }
+        }, tab)
+        await settle()
+        const m = await measure(sel)
+        if (m) m.ok = m.sideways <= 0 && m.maxRow <= m.line + 6 && !m.cut.length && m.previews.every((p) => p.readable && p.tooltip)
+          && m.chips.every((c) => c.chip <= c.row * 16 / 11 + 0.6)
+        details[`${name}-w${w}`] = m
+        screenshots.push(await page.screenshot(`${prefix}-fit-tabs-${name}-${w + 20}x700`))
+      }
+    }
+    return { details, screenshots }
+  }
   if (only === 'listener-rows') {
     const details = {}, screenshots = []
     const measure = () => page.eval(() => {
