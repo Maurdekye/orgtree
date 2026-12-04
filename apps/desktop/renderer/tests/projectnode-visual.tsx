@@ -449,6 +449,18 @@ const LONG: Record<string, string> = {
 }
 const lengthen = <T,>(x: T): T => JSON.parse(JSON.stringify(x)
   .replace(new RegExp(`\\b(${Object.keys(LONG).join('|')})\\b`, 'g'), (m) => LONG[m]!)) as T
+/** &iq=1: the user's integration-queue rows (USER 2026-12-04 md5dc5a4533a3): integrator names, its two
+ *  listener dogs and the long job/ack texts that wrapped to 3-4 lines on the project desk node */
+const IQ: Record<string, string> = { dev1: 'integrator-7', dev2: 'integrator-13', lead: 'integrator-9', boss: 'integrator-1',
+  'mail-a': 'take-jobs', 'mail-b': 'integration-jobs', 'mail-c': 'take-jobs', 'mail-d': 'integration-jobs' }
+const iqText = (t: string) => /^(Docs|Plan)/.test(t) ? 'ACK GREEN hand-in for the inherited audience badges, receipt verification.json'
+  : 'INTEGRATION JOB item: @item:orgtree/project-desk-listeners-tab-table-rows-bunch-up-a implementer: @desk-parity-opus'
+const integrationQueue = <T,>(x: T): T => {
+  const walk = (v: unknown): unknown => Array.isArray(v) ? v.map(walk) : v && typeof v === 'object'
+    ? Object.fromEntries(Object.entries(v).map(([k, w]) => [k, (k === 'gist' || k === 'ack_gist') && typeof w === 'string' ? iqText(w) : walk(w)]))
+    : v
+  return walk(JSON.parse(JSON.stringify(x).replace(new RegExp(`\\b(${Object.keys(IQ).join('|')})\\b`, 'g'), (m) => IQ[m]!))) as T
+}
 const kept = (owner: string, name: string, kind: string, gone = false) => ({ id: `${owner}/${name}`, owner, name, kind, once: kind === 'slot', state: gone ? 'spent' : 'armed', gone })
 function historyAnswer(b: OpRequest, rr: boolean): unknown {
   if (b.op === 'mail_queue_history') {
@@ -930,7 +942,7 @@ createRoot(document.getElementById('root')!).render(scene === 'cards' ? <Cards /
       const rr = mode === 'historyrr'
       const q = new URLSearchParams(location.search)
       const width = Number(q.get('w')) || 980
-      const named = q.get('long') === '1' ? lengthen : <T,>(x: T) => x
+      const named = q.get('iq') === '1' ? integrationQueue : q.get('long') === '1' ? lengthen : <T,>(x: T) => x
       return <main style={{ position: 'relative', width: width + 20, height: 700, background: 'var(--bg)' }}>
         <HeadDesk set={named(rr ? historySets.rr : historySets.ack)} top={10} height={680} width={width} id="desk-inbox" route
           answer={(b) => named(historyAnswer(b, rr))} />

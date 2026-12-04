@@ -809,6 +809,56 @@ module.exports = async (page) => {
   // it, keeps each chip inside its cell and each agent's name on one line,
   // keeps the whole text of every shortened cell in a tooltip, and wears
   // the shared header style.
+  // PROJECTNODE_VISUAL_ONLY=listener-rows: the Mail tab's listeners on the project desk node with the user's
+  // integration-queue rows (docket project-desk-listeners-tab-table-rows-bunch-up-a, USER 2026-12-04 md5dc5a4533a3,
+  // m55891a0263d9 no sideways scrolling, m386b75c14f50 "keep all the content in view with no wrapping"): at each desk
+  // width every listener row is one line, nothing scrolls sideways, and only the Mail/Ack previews are shortened.
+  if (only === 'listener-rows') {
+    const details = {}, screenshots = []
+    const measure = () => page.eval(() => {
+      const t = document.querySelector('#desk-inbox .mail-listeners-table'), pane = t.closest('.slots-table-scroll')
+      const r = (el) => el.getBoundingClientRect()
+      const own = (el) => { const c = el.cloneNode(true); c.querySelectorAll('.tier, .project-mark, .wd-glyph, .wd-once, svg').forEach((x) => x.remove())
+        return c.textContent.replace(/\s+/g, ' ').trim() }
+      const line = r(t.querySelector('thead tr')).height
+      const rows = [...t.querySelectorAll('tbody tr.listener-row')].map((row) => ({ h: Math.round(r(row).height), cells: [...row.children].map(own) }))
+      // shortened content outside the Mail and Ack previews: an element whose text overflows its box
+      const cut = []
+      for (const cell of t.querySelectorAll('tbody tr.listener-row > *, thead th')) {
+        if (cell.matches('.listener-mail, .listener-ack')) continue
+        for (const el of [cell, ...cell.querySelectorAll('*')]) {
+          if (el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflowX !== 'visible' && own(el)) cut.push(own(el))
+        }
+      }
+      // previews: one line, with the whole text in a tooltip
+      const previews = [...t.querySelectorAll('tbody .listener-mail .listener-mail-link, tbody .listener-ack .listener-mail-link')].map((p) => {
+        const titled = [p, ...p.querySelectorAll('[title]')].map((e) => e.title).join(' ')
+        return { h: Math.round(r(p).height), text: own(p).slice(0, 40), tooltip: titled.length > 0 }
+      })
+      const font = (el) => el ? getComputedStyle(el).fontSize : null
+      return { pane: Math.round(pane.clientWidth), table: Math.round(r(t).width), sideways: pane.scrollWidth - pane.clientWidth,
+        line: Math.round(line), maxRow: Math.max(...rows.map((x) => x.h)), rows, cut, previews,
+        fonts: { td: font(t.querySelector('tbody tr.listener-row td.slot-wait')), agent: font(t.querySelector('tbody tr.listener-row .slot-agent')),
+          head: font(t.querySelector('thead th')), button: font(t.querySelector('td.slot-action button')) } }
+    })
+    for (const w of [980, 840, 740, 640]) {
+      await page.resize(`${w + 20}x700`)
+      await page.goto(`/?scene=deskinbox&mode=history&w=${w}&iq=1`)
+      await page.waitFor('#desk-inbox .project-desk .cc-tabs', { timeout: 15000 })
+      await page.eval(async () => {
+        document.querySelector('#desk-inbox .cc-tabs button[data-tab="inbox"]').click()
+        await new Promise((r) => setTimeout(r, 500));
+        [...document.querySelectorAll('#desk-inbox .mail-folders button')].find((b) => b.textContent.startsWith('listeners')).click()
+        await new Promise((r) => setTimeout(r, 900))
+      })
+      await settle()
+      const m = await measure()
+      m.ok = m.sideways <= 0 && m.maxRow <= m.line + 6 && !m.cut.length && m.previews.every((p) => p.tooltip)
+      details['w' + w] = m
+      screenshots.push(await page.screenshot(`${prefix}-listener-rows-${w + 20}x700`))
+    }
+    return { details, screenshots }
+  }
   if (only === 'history') {
     const table = (sel) => page.eval((q) => {
       const t = document.querySelector(q)
