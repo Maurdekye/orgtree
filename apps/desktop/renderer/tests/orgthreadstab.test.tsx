@@ -94,6 +94,8 @@ test('§1 one bar, then one row per thread: thread and contact, who handles it, 
   assert.ok(chips.length >= 2, 'POSITIVE CONTROL: a binder and a weak link are drawn')
   for (const c of chips) {
     assert.ok(c.classList.contains('aud-badge') && c.classList.contains('free'), c.className)
+    // (mounted review of 7ddbe14, @threads-neon: `.badge.thread-held` gave these a 3 px gap, the holders have 5)
+    assert.ok(!c.classList.contains('thread-held'), c.className)
     assert.equal(c.querySelector('.ref-chip'), null, 'no link chip inside the badge')
     assert.ok(c.querySelector(':scope > svg'), 'the hearing mark')
     assert.ok(c.querySelector(':scope > .cc-name'), "the name is the badge's own text")
@@ -214,4 +216,15 @@ test('§4 a contact only a hub without threads reaches: create and a preset are 
   assert.equal(use.title, why)
   await typeInto(to, 'both.1b2c3d')
   assert.equal(use.disabled, false)
+})
+
+// Mounted review of 7ddbe14 (@threads-neon, Low): a project that handles a thread is named as among the mailbox's
+// holders, by its mark and its name, with no "project " before it.
+test('§5 a project binder wears its mark and its bare name', async (t) => {
+  engine(t)
+  const { view } = await mount(t, NET, { threads: [...THREADS, th({ name: 'intake', binder: { name: 'queue', kind: 'project', pending: false } as HubThread['binder'] })] })
+  const chip = [...view.el.querySelectorAll('.org-threads-links .badge')].find((c) => c.querySelector('.project-mark'))
+  assert.ok(chip, 'POSITIVE CONTROL: the project binder is drawn with its mark')
+  assert.equal(chip.querySelector('.cc-name')!.textContent, 'queue')
+  assert.equal(chip.querySelector('button.chip-x')!.getAttribute('aria-label'), 'Unbind project queue', 'the ✕ still says what it is')
 })

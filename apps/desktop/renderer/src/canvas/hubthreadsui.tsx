@@ -339,13 +339,15 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
                   </span>
                   <span className="org-threads-links">
                     {t.binder ? (
-                      <span className="badge aud-badge free thread-held">
+                      <span className="badge aud-badge free">
                         {/* THE CHIP OF THE MAILBOX'S OWN HOLDERS (HolderChips in mail.tsx, the Mailbox tab beside this
                             one): the audience badge with the hearing mark, the tier chip, the name as the badge's own
                             text and the icon ✕. USER 2026-12-04 md23462e065a1: "these chips on the org mailbox threads
                             tab look wrong": a link chip inside a plain badge took the settings button's bold 14 px. */}
                         <HearingIcon fontSize="inherit" />
-                        <AgentName id={t.binder.name} prefix={t.binder.kind === 'project' ? 'project ' : undefined} onFocus={onFocusAgent}
+                        {/* a project is named by its mark alone, as among the mailbox's holders (no "project " before it);
+                            and no `thread-held` here: its 3 px gap is the desk's thread chip's, not this badge's 5 px */}
+                        <AgentName id={t.binder.name} onFocus={onFocusAgent}
                           tier={t.binder.kind === 'project' ? 'project' : tierOf.get(t.binder.name)} />
                         <button type="button" className="chip-x" title={`Unbind ${threadNodeWords(t.binder)}`} aria-label={`Unbind ${threadNodeWords(t.binder)}`}
                           onClick={() => sendThread(slug, toast, { action: 'revoke', ...base, ...linkArg(t.binder!), role: 'primary' },
@@ -353,7 +355,7 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
                       </span>
                     ) : <span className="org-threads-nobinder">no binder</span>}
                     {(t.weak ?? []).map((w) => (
-                      <span key={w.name} className="badge aud-badge free thread-held weak-link">
+                      <span key={w.name} className="badge aud-badge free weak-link">
                         <HearingIcon fontSize="inherit" />
                         <AgentName id={w.name} tier={tierOf.get(w.name)} onFocus={onFocusAgent} />
                         <button type="button" className="chip-x" title={`Remove ${w.name}'s weak link`} aria-label={`Remove ${w.name}'s weak link`}
