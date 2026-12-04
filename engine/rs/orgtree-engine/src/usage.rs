@@ -2074,8 +2074,15 @@ fn lane_state(engine: &Engine, key: &str) -> (f64, bool) {
 #[nolog]
 fn lane_due(engine: &Engine, last: &mut std::collections::HashMap<&'static str, Instant>,
             misses: &mut std::collections::HashMap<&'static str, u8>, lane: &'static str, key: &str, idle_cap: u64) -> bool {
+    lane_due_at(engine, last, misses, lane, key, idle_cap, crate::appfeed::windows_open() > 0)
+}
+
+#[nolog]
+fn lane_due_at(engine: &Engine, last: &mut std::collections::HashMap<&'static str, Instant>,
+               misses: &mut std::collections::HashMap<&'static str, u8>, lane: &'static str, key: &str, idle_cap: u64,
+               window_open: bool) -> bool {
     let (pressure, passed) = lane_state(engine, key);
-    let every = lane_every(pressure, crate::appfeed::windows_open() > 0, idle_cap);
+    let every = lane_every(pressure, window_open, idle_cap);
     let since = last.get(lane).map(|t| t.elapsed());
     let Some(since) = since else { return true };
     if since >= Duration::from_secs(every) {
@@ -2603,6 +2610,59 @@ mod agy_tests {
         assert!(agy_result(&raw, "").is_err());
         raw["usage"] = json!({});
         assert!(agy_result(&raw, "").is_err());
+    }
+
+    #[test]
+    fn agy_epoch_zero_reset_does_not_thrash_and_low_pressure_paces_by_window() {
+        let engine = crate::engine::Engine::for_tests(std::path::PathBuf::new());
+        let now = chrono::Utc::now();
+        let future = crate::util::iso(now + chrono::Duration::minutes(40));
+        let reading = json!({
+            "available": true,
+            "account": "google/primary",
+            "provider": "google",
+            "observed_at": crate::util::iso(now),
+            "limits": [
+                {"kind": "session", "group": "gemini-5h", "percent": 9.0, "resets_at": future, "label": "Gemini Models · Five Hour"},
+                {"kind": "session", "group": "3p-5h", "percent": 0.0, "resets_at": "1970-01-01T00:00:00.000Z", "label": "Claude and GPT models · Five Hour"},
+            ]
+        });
+        engine.usage.put("agy", &reading);
+
+        // 1970-01-01T00:00:00Z (unstarted 0% window) must NOT count as a passed reset.
+        let (pressure, passed) = super::lane_state(&engine, "agy");
+        assert_eq!(pressure, 9.0);
+        assert!(!passed, "epoch-0 unstarted window must not trigger 10s reset-recheck thrashing");
+
+        // Even with a desktop window open, low-pressure AGY waits out its 300 s window cadence (not 60 s).
+        let mut last = std::collections::HashMap::new();
+        let mut misses = std::collections::HashMap::new();
+        last.insert("google", std::time::Instant::now() - std::time::Duration::from_secs(75));
+        assert!(!super::lane_due_at(&engine, &mut last, &mut misses, "google", "agy", 300, true),
+            "low-pressure AGY with 40m until reset must not re-spawn agy.exe every 60s");
+
+        // High pressure (>=95%) or a window resetting within 2 min still probes promptly.
+        let soon = crate::util::iso(now + chrono::Duration::seconds(90));
+        let soon_reading = json!({
+            "available": true, "account": "google/primary", "provider": "google", "observed_at": crate::util::iso(now),
+            "limits": [{"kind": "session", "group": "gemini-5h", "percent": 25.0, "resets_at": soon, "label": "Gemini Models · Five Hour"}]
+        });
+        engine.usage.put("agy", &soon_reading);
+        assert!(super::lane_due_at(&engine, &mut last, &mut misses, "google", "agy", 300, true),
+            "AGY window resetting within 2 minutes should probe at 60s");
+
+        // And the usage board must not stamp an epoch-0 unstarted window as "reset passed, awaiting reading".
+        engine.providers.state.rcu(|cur| {
+            let mut st = crate::providers::State::clone(cur);
+            st.agy.installed = true;
+            st.agy.connected = true;
+            st
+        });
+        engine.usage.put("agy", &reading);
+        let snap = super::turn_snapshot(&engine, "google", None, "neon", "synthetic", "s", &serde_json::Value::Null);
+        assert!(snap.text.contains("Claude and GPT models · Five Hour"), "control: board rendered the unstarted row: {}", snap.text);
+        assert!(!snap.text.contains("reset passed, awaiting reading"),
+            "unstarted 1970-01-01 window must not report reset passed: {}", snap.text);
     }
 }
 

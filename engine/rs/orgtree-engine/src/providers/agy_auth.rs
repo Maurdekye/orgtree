@@ -658,6 +658,18 @@ pub fn version(exe: &Path) -> BoxFuture<'static, Option<String>> {
     })
 }
 
+/// Cached `agy --version`, keyed by binary path, modification time and size.
+#[nolog]
+pub fn version_cached<'a>(engine: &'a Engine, exe: &'a Path) -> BoxFuture<'a, Option<String>> {
+    version_cached_with(engine, exe, version)
+}
+
+#[nolog]
+fn version_cached_with<'a, F>(_engine: &'a Engine, exe: &'a Path, read: F) -> BoxFuture<'a, Option<String>>
+where F: FnOnce(&Path) -> BoxFuture<'static, Option<String>> + Send + 'a {
+    read(exe)
+}
+
 /// One short line starting with a digit, as AGY prints it; anything else is
 /// not a version and is never shown as one.
 #[nolog]
@@ -830,6 +842,12 @@ async fn file_preflight(engine: &Engine, exe: &Path, login: &Login, stamp: Stamp
 
 #[nolog]
 async fn preflight_inner(engine: &Engine, exe: &Path, login: &Login) -> Result<(Stamp, Option<String>), Failure> {
+    preflight_inner_with(engine, exe, login, uses_file_token(login), |cmd| capture(cmd, Duration::from_secs(8))).await
+}
+
+#[nolog]
+async fn preflight_inner_with<R>(engine: &Engine, exe: &Path, login: &Login, use_file_token: bool, mut run_check: R) -> Result<(Stamp, Option<String>), Failure>
+where R: FnMut(Command) -> BoxFuture<'static, Result<Output, Failure>> {
     let _check = engine.providers.agy_auth.check.lock().await;
     let stamp = match metadata_for(engine, login) {
         Ok(Some(s)) => s,
@@ -845,8 +863,8 @@ async fn preflight_inner(engine: &Engine, exe: &Path, login: &Login) -> Result<(
     if let Some(kind) = holding(engine, login, stamp) {
         return Err(if kind == Refusal::NotIsolated { Failure::NotIsolated } else { Failure::SignedOut });
     }
-    if uses_file_token(login) { return file_preflight(engine, exe, login, stamp).await; }
-    let result = capture(check_command(exe, login), Duration::from_secs(8)).await;
+    if use_file_token { return file_preflight(engine, exe, login, stamp).await; }
+    let result = run_check(check_command(exe, login)).await;
     match result {
         Ok(output) if check_passed(&output) => {
             // A credential changed while checking: don't authorize the old result.
@@ -1191,6 +1209,109 @@ mod tests {
         assert_eq!(v["not_isolated"], true);
         assert!(v.get("reauth_required").is_none(), "not isolated is not a sign-out");
         assert!(Failure::NotIsolated.to_string().contains("same Google account"));
+    }
+
+    #[tokio::test]
+    async fn agy_version_cache_reuses_same_binary_and_invalidates_on_change() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = std::env::temp_dir().join(format!("orgtree-agy-ver-{}", crate::util::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("fake-agy.exe");
+        std::fs::write(&exe, b"v1").unwrap();
+        let engine = Engine::for_tests(dir.clone());
+        let calls = AtomicUsize::new(0);
+
+        // Failure (None) is never cached.
+        let miss = version_cached_with(&engine, &exe, |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { None })
+        }).await;
+        assert_eq!(miss, None);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // First success populates the cache; second call on unchanged binary does not spawn.
+        let v1 = version_cached_with(&engine, &exe, |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Some("1.5.9".to_string()) })
+        }).await;
+        assert_eq!(v1.as_deref(), Some("1.5.9"));
+        let v1_again = version_cached_with(&engine, &exe, |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Some("1.5.9".to_string()) })
+        }).await;
+        assert_eq!(v1_again.as_deref(), Some("1.5.9"));
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "second read on unchanged binary must hit version cache");
+
+        // Replacing the binary (different size/mtime) invalidates the cache.
+        std::fs::write(&exe, b"v2-upgraded-binary").unwrap();
+        let v2 = version_cached_with(&engine, &exe, |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Some("1.6.0".to_string()) })
+        }).await;
+        assert_eq!(v2.as_deref(), Some("1.6.0"));
+        assert_eq!(calls.load(Ordering::SeqCst), 3, "binary change must re-read version");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn agy_preflight_cache_reuses_pass_within_ttl_and_invalidates_on_stamp_refusal_or_recheck() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = std::env::temp_dir().join(format!("orgtree-agy-pf-{}", crate::util::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("fake-agy.exe");
+        std::fs::write(&exe, b"agy").unwrap();
+        let engine = Engine::for_tests(dir.clone());
+        catalog_test_metadata(&engine, Ok(Some(Stamp(100))));
+        let calls = AtomicUsize::new(0);
+        let ok_reply = || output(0, b"Already authenticated as user@example.invalid\n", b"");
+
+        let (s1, who1) = preflight_inner_with(&engine, &exe, &Login::Primary, false, |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let o = ok_reply();
+            Box::pin(async move { Ok(o) })
+        }).await.unwrap();
+        assert_eq!(s1, Stamp(100));
+        assert_eq!(who1.as_deref(), Some("user@example.invalid"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Repeat on the same stamp within TTL: reuses cached pass with zero subprocesses.
+        let (s2, who2) = preflight_inner_with(&engine, &exe, &Login::Primary, false, |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let o = ok_reply();
+            Box::pin(async move { Ok(o) })
+        }).await.unwrap();
+        assert_eq!((s2, who2.as_deref()), (Stamp(100), Some("user@example.invalid")));
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "unchanged stamp inside TTL must reuse passing preflight");
+
+        // User forced recheck invalidates the pass cache.
+        user_recheck(&engine);
+        let _ = preflight_inner_with(&engine, &exe, &Login::Primary, false, |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let o = ok_reply();
+            Box::pin(async move { Ok(o) })
+        }).await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "user_recheck must force a fresh silent check");
+
+        // New credential metadata stamp invalidates the pass cache immediately.
+        catalog_test_metadata(&engine, Ok(Some(Stamp(101))));
+        let (s3, _) = preflight_inner_with(&engine, &exe, &Login::Primary, false, |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let o = ok_reply();
+            Box::pin(async move { Ok(o) })
+        }).await.unwrap();
+        assert_eq!(s3, Stamp(101));
+        assert_eq!(calls.load(Ordering::SeqCst), 3, "new credential stamp must bypass prior pass cache");
+
+        // Refusal clears the pass cache and latches the stamp.
+        refuse_for(&engine, &Login::Primary, Stamp(101), Refusal::Untrusted);
+        let refused = preflight_inner_with(&engine, &exe, &Login::Primary, false, |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let o = ok_reply();
+            Box::pin(async move { Ok(o) })
+        }).await;
+        assert!(matches!(refused, Err(Failure::SignedOut)));
+        assert_eq!(calls.load(Ordering::SeqCst), 3, "refused stamp must stay blocked without spawning");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
