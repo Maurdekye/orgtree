@@ -474,13 +474,28 @@ pub async fn hear_news(engine: &Engine, org_id: i64, hub: &str, ours: &str, news
     // a thread the hub removed: its links end and the holders are told; one made later under the same name does
     // not get them back (plan section 4.2)
     let mut told: Vec<i64> = Vec::new();
+    // (each kind of change once, however many threads went)
+    let (mut links_ended, mut user_told) = (false, false);
     for (peer, name) in &gone {
-        told.extend(crate::domain::hub_thread_ops::thread_gone(&tx, org_id, peer, name).await?);
+        let g = crate::domain::hub_thread_ops::thread_gone(&tx, org_id, peer, name).await?;
+        told.extend(g.notify);
+        for ch in g.changes {
+            match ch {
+                Change::UserMail => user_told = true,
+                _ => links_ended = true,
+            }
+        }
     }
     tx.commit().await?;
     drop(c);
-    if touched || !told.is_empty() {
+    if touched || !told.is_empty() || links_ended || user_told {
         let mut ch = vec![Change::OrgInbox];
+        if links_ended {
+            ch.push(Change::Audiences);
+        }
+        if user_told {
+            ch.push(Change::UserMail);
+        }
         ch.extend(told.iter().map(|id| Change::Mailbox(*id)));
         changes::notify_id(engine, org_id, ch);
         for id in told {

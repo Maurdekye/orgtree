@@ -714,10 +714,13 @@ async fn note_intent(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &st
 /// against that binder; with no link at all, the right to create a thread nobody is bound to.
 #[nolog]
 async fn check_links<C: GenericClient + Sync>(c: &C, actor: &Actor, st: Standing, want: &[(Node, Role)]) -> Result<()> {
+    // a thread with no binder is an UNBOUND thread, whatever weak links it starts with: a weak link takes none
+    // of its new mail, which waits at the org level. Only who may create an unbound thread may make one (review
+    // 2026-12-04, OT-1: a weak link on the create was a way around this for any manager of the linked agent)
+    if !want.iter().any(|w| w.1 == Role::Primary) && !may_create_unbound(st) {
+        refuse!(Forbidden, "creating a thread without binding anyone needs a top-level agent, a primary org-mailbox holder or the user. To create one for a subordinate, name it: orgtree_thread action=create peer=<@net:address> thread=<name> agent=<name>");
+    }
     if want.is_empty() {
-        if !may_create_unbound(st) {
-            refuse!(Forbidden, "creating a thread without binding anyone needs a top-level agent, a primary org-mailbox holder or the user. To create one for a subordinate, name it: orgtree_thread action=create peer=<@net:address> thread=<name> agent=<name>");
-        }
         return Ok(());
     }
     let mut binder = None;
@@ -1585,17 +1588,19 @@ pub async fn run(engine: &Arc<Engine>, org_id: i64, actor: &Actor, a: &Args) -> 
 /// holders. Returns agent ids to notify after commit. A thread made later under the same name does not get
 /// the links back: an ended link is never reused.
 #[logged]
-pub async fn thread_gone(tx: &tokio_postgres::Transaction<'_>, org_id: i64, peer: &str, name: &str) -> anyhow::Result<Vec<i64>> {
+pub(crate) async fn thread_gone(tx: &tokio_postgres::Transaction<'_>, org_id: i64, peer: &str, name: &str) -> anyhow::Result<Gone> {
+    // a PENDING link is left alone: it belongs to a create that is on its way to the hub, for the thread that
+    // is made NEXT under this name, not for the one that went (review 2026-12-04, OT-4)
     let rows = tx
         .query(
             "UPDATE ot.hub_thread_links l SET ended_at = now(), ended_why = $4 FROM ot.agents a
-              WHERE l.org_id = $1 AND l.peer = $2 AND l.name = $3 AND l.ended_at IS NULL AND a.id = l.node_id
+              WHERE l.org_id = $1 AND l.peer = $2 AND l.name = $3 AND l.ended_at IS NULL AND NOT l.pending AND a.id = l.node_id
               RETURNING l.node_id, a.name, a.kind, l.role, l.pending",
             &[&org_id, &peer, &name, &WHY_THREAD_GONE],
         )
         .await?;
     if rows.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Gone::default());
     }
     let mut after = After::default();
     let mut parts = Vec::new();
@@ -1613,7 +1618,12 @@ pub async fn thread_gone(tx: &tokio_postgres::Transaction<'_>, org_id: i64, peer
     }
     let told = hub_threads::tell_holders(tx, org_id, &format!("Thread {name} with {peer} was removed on the hub: its links ended ({}). A thread made later under that name does not get them back.", parts.join(", "))).await?;
     after.holders(told);
-    Ok(after.mailboxes)
+    // the links of a top-level project's thread are told to the user: their mail list changes too
+    let mut changes = vec![Change::Audiences];
+    if after.user_mail {
+        changes.push(Change::UserMail);
+    }
+    Ok(Gone { notify: after.mailboxes, changes })
 }
 
 /// What ended links tell after the caller's commit: the agents with a new note, and the changes to publish.
@@ -1934,10 +1944,13 @@ mod table_tests {
     }
 }
 
-// THREADS-TODO(orgtree-control): the DB tests are not written. They belong in `src/domain/hub_thread_ops_tests.rs`,
-// declared here as `#[cfg(test)] #[path = "hub_thread_ops_tests.rs"] mod tests;`, on the fixture of
-// `orginbox_weak_tests.rs` (isolated `orginbox_queue_fixture` database), each test inside
-// `FAKE_HUB.scope(Arc::new(Mutex::new(vec![..answers, popped from the end; empty = Made::New..])), async { .. })`:
-// the permission table row by row through `run`, create-and-bind (pending, exists, hub failure), move, weak rules,
-// requests and the decider, deny, lifecycle (`thread_gone`, `nodes_gone`), holder notices, presets. Run later with
-// `cargo test -p orgtree-engine -- --ignored --test-threads=1 domain::hub_thread_ops::tests`.
+// The database tests (isolated `orginbox_queue_fixture` database, each under `FAKE_HUB`): create-and-bind, the
+// hub refusing, who may create and bind, grant, move and revoke, weak links, requests and their decider, close
+// and reopen, the lifecycle (`thread_gone`, `nodes_gone`), a closed mailbox, what `list` shows, and where
+// arriving mail of a thread goes. Run with
+// `cargo test -p orgtree-engine --bin orgtree-engine -- --ignored --test-threads=1 domain::hub_thread_ops::fixture_tests`.
+// THREADS-TODO(orgtree-control): still without a database test: presets (`restore_presets`, `apply_preset`), the
+// pending state of a create whose record could not be written, and `settle_pending`.
+#[cfg(test)]
+#[path = "hub_thread_ops_tests.rs"]
+mod fixture_tests;

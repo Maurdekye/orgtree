@@ -1,0 +1,456 @@
+//! Hub threads against a database (USER 2026-12-03 m3bdf028e3871; docs/rust-engine/hub-threads.md): the control
+//! path through `run` (what the tool, the user's tool and the desktop route call), the catalog as hub news
+//! stores it, and where arriving mail of a thread goes.
+//! Same isolated `orginbox_queue_fixture` database as `orginbox::queue_tests`; run them one at a time:
+//! `cargo test -p orgtree-engine --bin orgtree-engine -- --ignored --test-threads=1 domain::hub_thread_ops::fixture_tests`.
+//! Every test runs under `FAKE_HUB`: no hub is called and no agent is woken. A thread the fake hub "made" is
+//! not in the catalog until `known` stores it, as the hub's answer or its news does outside tests.
+use std::sync::{Arc, Mutex};
+
+use serde_json::{json, Value};
+use tokio_postgres::NoTls;
+
+use super::*;
+use crate::domain::hub_threads::News;
+use crate::net::threads::HubThread;
+
+const PEER: &str = "@net:alex.3f9c2a";
+const WITH: &str = "alex.3f9c2a";
+const HUB: &str = "hub1";
+const OURS: &str = "acme.user.abc123";
+
+struct World {
+    e: Arc<Engine>,
+    c: tokio_postgres::Client,
+    org: i64,
+    boss: i64,
+    front: i64,
+    scout: i64,
+    kid: i64,
+    mid: i64,
+    leaf: i64,
+}
+
+/// Top-level `boss`; under it `front` (the primary mailbox holder), `scout` (with report `kid`) and `mid` (with
+/// report `leaf`). So `scout` and `mid` are two branches, and neither has a mailbox link.
+#[nolog]
+async fn world() -> World {
+    let url = std::env::var("ORGTREE_ORGINBOX_TEST_URL").expect("explicit synthetic fixture URL");
+    let cfg: tokio_postgres::Config = url.parse().unwrap();
+    assert_eq!(cfg.get_dbname(), Some("orginbox_queue_fixture"));
+    assert_eq!(cfg.get_user(), Some("orginbox_queue_fixture"));
+    let (mut c, connection) = cfg.connect(NoTls).await.unwrap();
+    tokio::spawn(async move { let _ = connection.await; });
+    c.batch_execute("DROP SCHEMA IF EXISTS ot CASCADE; DROP TABLE IF EXISTS public.ot_migrations").await.unwrap();
+    crate::migrate::run(&mut c, &|_| {}).await.unwrap();
+    let org: i64 = c.query_one("INSERT INTO ot.orgs(uuid,slug,name,settings) VALUES(gen_random_uuid(),'thread-a','a','{}') RETURNING id", &[]).await.unwrap().get(0);
+    let mut engine = Engine::for_tests(std::path::PathBuf::from(std::env::var("ORGTREE_ORGINBOX_TEST_ROOT").expect("owned engine root")));
+    let mgr = deadpool_postgres::Manager::from_config(cfg, NoTls, deadpool_postgres::ManagerConfig { recycling_method: deadpool_postgres::RecyclingMethod::Fast });
+    Arc::get_mut(&mut engine).unwrap().db = deadpool_postgres::Pool::builder(mgr).max_size(4).runtime(deadpool_postgres::Runtime::Tokio1).build().unwrap();
+    engine.orgs.insert(crate::orgs::provisional(org, "thread-a".into(), "thread-a".into(), "thread-a".into()));
+    let agent = |name: &'static str, parent: Option<i64>| {
+        let c = &c;
+        async move {
+            c.query_one("INSERT INTO ot.agents(org_id,name,parent_id,tier,state,born) VALUES($1,$2,$3,'sol','live','2026-12-03') RETURNING id", &[&org, &name, &parent])
+                .await.unwrap().get::<_, i64>(0)
+        }
+    };
+    let boss = agent("boss", None).await;
+    let front = agent("front", Some(boss)).await;
+    let scout = agent("scout", Some(boss)).await;
+    let kid = agent("kid", Some(scout)).await;
+    let mid = agent("mid", Some(boss)).await;
+    let leaf = agent("leaf", Some(mid)).await;
+    c.execute("INSERT INTO ot.audiences (org_id, grantee, grantor, reason) VALUES ($1,'front','@extern','fixture')", &[&org]).await.unwrap();
+    World { e: engine, c, org, boss, front, scout, kid, mid, leaf }
+}
+
+#[nolog]
+fn who(id: i64, name: &str) -> Actor {
+    Actor::Agent { id, name: name.into() }
+}
+
+impl World {
+    /// One call of the thread operations, as the tool makes it.
+    #[nolog]
+    async fn run(&self, actor: &Actor, args: Value) -> Result<Value> {
+        let a: Args = serde_json::from_value(args).expect("the fields the tool takes");
+        run(&self.e, self.org, actor, &a).await
+    }
+    /// The hub says the thread is there (its answer to a create, or its news).
+    #[nolog]
+    async fn known(&self, id: &str, name: &str, open: bool, rev: i64) {
+        let t = HubThread { id: id.into(), with: WITH.into(), thread: name.into(), open, rev, created_by: Some(OURS.into()), created_at: None, state_by: Some(OURS.into()), state_at: None };
+        hub_threads::hear_news(&self.e, self.org, HUB, OURS, &[News::Is(t)], None).await.unwrap();
+    }
+    #[nolog]
+    async fn binder(&self, name: &str) -> Option<String> {
+        hub_threads::binder(&self.c, self.org, PEER, name).await.unwrap().map(|l| l.node)
+    }
+    #[nolog]
+    async fn weak(&self, name: &str) -> Vec<String> {
+        hub_threads::weak_links(&self.c, self.org, PEER, name).await.unwrap().into_iter().map(|l| l.node).collect()
+    }
+    /// How many mails `agent` holds whose text contains `part`.
+    #[nolog]
+    async fn mails(&self, agent: i64, part: &str) -> i64 {
+        self.c.query_one("SELECT count(*) FROM ot.mail WHERE org_id=$1 AND recipient_agent_id=$2 AND position($3 in body) > 0", &[&self.org, &agent, &part]).await.unwrap().get(0)
+    }
+    /// Who holds a copy of the arrived mail with this hub id, by name, sorted.
+    #[nolog]
+    async fn got(&self, net_id: &str) -> Vec<String> {
+        let mut names: Vec<String> = self.c.query("SELECT recipient_name FROM ot.mail WHERE org_id=$1 AND net_id=$2", &[&self.org, &net_id]).await.unwrap().iter().map(|r| r.get(0)).collect();
+        names.sort();
+        names
+    }
+}
+
+/// Run `body` with a hub that answers each create from `answers` (taken from the end; none left: it makes the
+/// thread).
+#[nolog]
+async fn faked<F: std::future::Future>(answers: Vec<std::result::Result<Made, String>>, body: F) -> F::Output {
+    FAKE_HUB.scope(Arc::new(Mutex::new(answers)), body).await
+}
+
+#[nolog]
+fn said(e: &anyhow::Error) -> String {
+    format!("{e:#}")
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn create_and_bind_gives_the_thread_to_one_agent_and_tells_the_holders() {
+    faked(vec![], async {
+        let w = world().await;
+        let out = w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "auth-fix", "agent": "scout"})).await.unwrap();
+        assert_eq!((out["created"].clone(), out["pending"].clone(), out["binder"]["name"].clone(), out["binder"]["kind"].clone()), (json!(true), json!(false), json!("scout"), json!("agent")), "{out}");
+        let link = hub_threads::binder(&w.c, w.org, PEER, "auth-fix").await.unwrap().expect("POSITIVE CONTROL: the binding is recorded");
+        assert_eq!((link.node.as_str(), link.kind.as_str(), link.role.as_str(), link.pending), ("scout", "agent", "primary", false));
+        assert_eq!(w.mails(w.front, "bound thread auth-fix with @net:alex.3f9c2a to scout").await, 1, "the mailbox holder is told, once");
+        assert_eq!(w.mails(w.scout, "bound thread auth-fix with @net:alex.3f9c2a to you").await, 1, "the bound agent is told");
+        assert_eq!(w.mails(w.boss, "bound thread auth-fix").await, 0, "nobody else is");
+        // the link lists the thread before any hub names it; the hub's word makes it known
+        let before = hub_threads::get(&w.c, w.org, PEER, "auth-fix").await.unwrap().expect("listed by its link");
+        assert!(!before.known, "no hub has named it yet");
+        w.known("7", "auth-fix", true, 1).await;
+        let after = hub_threads::get(&w.c, w.org, PEER, "auth-fix").await.unwrap().expect("listed");
+        assert!(after.known && after.open);
+        assert_eq!(after.binder.as_ref().map(|b| b.node.as_str()), Some("scout"));
+        assert_eq!(after.hubs, vec![HUB.to_string()]);
+        // the same name again is never taken over: binding an existing thread is `grant`
+        let again = w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "auth-fix", "agent": "kid"})).await.unwrap_err();
+        assert!(said(&again).contains("grant"), "{}", said(&again));
+        assert_eq!(w.binder("auth-fix").await.as_deref(), Some("scout"), "and the refused create changed nothing");
+        // the audit names the create and the bind
+        let ops: Vec<String> = w.c.query("SELECT op FROM ot.events WHERE org_id=$1 AND op LIKE 'thread_%' ORDER BY id", &[&w.org]).await.unwrap().iter().map(|r| r.get(0)).collect();
+        assert!(ops.contains(&"thread_bind".to_string()) && ops.contains(&"thread_create".to_string()), "{ops:?}");
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_hub_that_refuses_or_has_the_name_leaves_no_link_behind() {
+    faked(vec![Ok(Made::Exists), Err("the hub's limit of threads with that address is reached".into())], async {
+        let w = world().await;
+        // answers are taken from the end: first the refusal, then "that name exists"
+        let refused = w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "one", "agent": "scout"})).await.unwrap_err();
+        assert!(said(&refused).contains("limit"), "the hub's own words reach the caller: {}", said(&refused));
+        assert_eq!(w.binder("one").await, None);
+        let taken = w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "one", "agent": "scout"})).await.unwrap_err();
+        assert!(said(&taken).contains("grant"), "{}", said(&taken));
+        let left: i64 = w.c.query_one("SELECT count(*) FROM ot.hub_thread_links WHERE org_id=$1", &[&w.org]).await.unwrap().get(0);
+        assert_eq!(left, 0, "no pending link outlives a create that did not happen");
+        // POSITIVE CONTROL: with a hub that makes it, the same call binds
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "one", "agent": "scout"})).await.unwrap();
+        assert_eq!(w.binder("one").await.as_deref(), Some("scout"));
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn who_may_create_and_bind() {
+    faked(vec![], async {
+        let w = world().await;
+        let (boss, front, scout, mid, leaf) = (who(w.boss, "boss"), who(w.front, "front"), who(w.scout, "scout"), who(w.mid, "mid"), who(w.leaf, "leaf"));
+        // a thread nobody is bound to: a top-level agent, a primary holder, the user; nobody else
+        for (actor, name) in [(&scout, "free-a"), (&mid, "free-b"), (&leaf, "free-c")] {
+            let e = w.run(actor, json!({"action": "create", "peer": PEER, "thread": name})).await.unwrap_err();
+            assert!(said(&e).contains("without binding anyone"), "{name}: {}", said(&e));
+        }
+        for (actor, name) in [(&boss, "free-top"), (&front, "free-holder"), (&Actor::User, "free-user")] {
+            let out = w.run(actor, json!({"action": "create", "peer": PEER, "thread": name})).await.unwrap();
+            assert_eq!((out["created"].clone(), out["binder"].clone()), (json!(true), Value::Null), "{name}: {out}");
+        }
+        // a weak link is no binder: a create with only a weak link is still an unbound thread, so it takes the
+        // same right (review 2026-12-04, OT-1), also for a superior of the linked agent
+        let e = w.run(&scout, json!({"action": "create", "peer": PEER, "thread": "weak-only", "agent": "kid", "role": "weak"})).await.unwrap_err();
+        assert!(said(&e).contains("without binding anyone"), "{}", said(&e));
+        assert_eq!((w.binder("weak-only").await, w.weak("weak-only").await), (None, vec![]), "nothing is left of it");
+        let out = w.run(&boss, json!({"action": "create", "peer": PEER, "thread": "weak-top", "agent": "kid", "role": "weak"})).await.unwrap();
+        assert_eq!((out["created"].clone(), w.binder("weak-top").await, w.weak("weak-top").await), (json!(true), None, vec!["kid".to_string()]), "POSITIVE CONTROL, who may create an unbound thread: {out}");
+        // binding: any superior of the agent, a primary holder, a top-level agent, the user
+        assert!(w.run(&scout, json!({"action": "create", "peer": PEER, "thread": "own-report", "agent": "kid"})).await.is_ok(), "a superior binds its report, with no mailbox link of its own");
+        assert!(w.run(&front, json!({"action": "create", "peer": PEER, "thread": "by-holder", "agent": "leaf"})).await.is_ok(), "a primary holder binds anyone");
+        assert!(w.run(&boss, json!({"action": "create", "peer": PEER, "thread": "by-top", "agent": "leaf"})).await.is_ok(), "a top-level agent binds anyone");
+        // not: another branch's agent, one's own superior, oneself
+        for (actor, name, target) in [(&scout, "other-branch", "leaf"), (&leaf, "upwards", "mid"), (&leaf, "itself", "leaf")] {
+            let e = w.run(actor, json!({"action": "create", "peer": PEER, "thread": name, "agent": target})).await.unwrap_err();
+            assert_eq!(w.binder(name).await, None, "{name}: refused ({})", said(&e));
+        }
+        // an unknown node, a project named as an agent, a malformed name, a peer that is no hub address
+        assert!(w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "x", "agent": "nobody"})).await.is_err());
+        assert!(w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "Not A Name"})).await.is_err());
+        assert!(w.run(&Actor::User, json!({"action": "create", "peer": "@org:elsewhere", "thread": "x"})).await.is_err());
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn grant_binds_an_existing_thread_moves_it_and_revoke_unbinds() {
+    faked(vec![], async {
+        let w = world().await;
+        let (boss, mid, leaf) = (who(w.boss, "boss"), who(w.mid, "mid"), who(w.leaf, "leaf"));
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "ops"})).await.unwrap();
+        w.known("3", "ops", true, 1).await;
+        let g = w.run(&boss, json!({"action": "grant", "peer": PEER, "thread": "ops", "agent": "scout"})).await.unwrap();
+        assert_eq!((g["granted"].clone(), g["role"].clone(), g["node"].clone()), (json!(true), json!("primary"), json!("scout")), "{g}");
+        assert_eq!(w.binder("ops").await.as_deref(), Some("scout"));
+        // the same grant again changes nothing and says so
+        let same = w.run(&boss, json!({"action": "grant", "peer": PEER, "thread": "ops", "agent": "scout"})).await.unwrap();
+        assert_eq!((same["granted"].clone(), same["already"].clone()), (json!(false), json!(true)), "{same}");
+        // the binder is never also a weak link: nothing converts silently
+        assert!(w.run(&boss, json!({"action": "grant", "peer": PEER, "thread": "ops", "agent": "scout", "role": "weak"})).await.is_err());
+        // moving needs the right over both binders: `mid` has it over `leaf`, not over `scout`
+        let e = w.run(&mid, json!({"action": "grant", "peer": PEER, "thread": "ops", "agent": "leaf"})).await.unwrap_err();
+        assert_eq!(w.binder("ops").await.as_deref(), Some("scout"), "a manager cannot take another branch's thread: {}", said(&e));
+        let moved = w.run(&boss, json!({"action": "grant", "peer": PEER, "thread": "ops", "agent": "leaf"})).await.unwrap();
+        assert_eq!((moved["granted"].clone(), moved["node"].clone(), moved["replaced"]["name"].clone()), (json!(true), json!("leaf"), json!("scout")), "{moved}");
+        assert_eq!(w.binder("ops").await.as_deref(), Some("leaf"));
+        assert_eq!(w.mails(w.scout, "moved thread ops").await, 1, "the former binder is told");
+        assert_eq!(w.mails(w.front, "bound thread ops").await, 2, "the holder hears of the bind and of the move");
+        // the bound agent may give its own binding back; later mail goes to the holders
+        let r = w.run(&leaf, json!({"action": "revoke", "peer": PEER, "thread": "ops", "agent": "leaf"})).await.unwrap();
+        assert_eq!((r["revoked"].clone(), r["role"].clone()), (json!(true), json!("primary")), "{r}");
+        assert_eq!(w.binder("ops").await, None);
+        // a thread no hub has named cannot be granted: there is nothing to bind
+        assert!(w.run(&boss, json!({"action": "grant", "peer": PEER, "thread": "never-made", "agent": "scout"})).await.is_err());
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn weak_thread_links() {
+    faked(vec![], async {
+        let w = world().await;
+        let (scout, kid, mid) = (who(w.scout, "scout"), who(w.kid, "kid"), who(w.mid, "mid"));
+        let project: i64 = w.c.query_one("INSERT INTO ot.agents(org_id,name,kind,tier,state,scope,born) VALUES($1,'intake','project','project','live','{}','2026-12-03') RETURNING id", &[&w.org]).await.unwrap().get(0);
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "notes"})).await.unwrap();
+        w.known("4", "notes", true, 1).await;
+        // on a thread nobody is bound to: anyone who may bind that agent
+        assert!(w.run(&mid, json!({"action": "grant", "peer": PEER, "thread": "notes", "agent": "kid", "role": "weak"})).await.is_err(), "another branch's agent");
+        let g = w.run(&scout, json!({"action": "grant", "peer": PEER, "thread": "notes", "agent": "kid", "role": "weak"})).await.unwrap();
+        assert_eq!((g["granted"].clone(), g["role"].clone()), (json!(true), json!("weak")), "{g}");
+        assert_eq!(w.weak("notes").await, vec!["kid"]);
+        assert_eq!(w.binder("notes").await, None, "a weak link binds nobody");
+        assert_eq!(w.mails(w.front, "gave kid a weak link to thread notes").await, 1, "the holders are told");
+        // a project is never a weak link
+        assert!(project > 0);
+        let e = w.run(&Actor::User, json!({"action": "grant", "peer": PEER, "thread": "notes", "project": "intake", "role": "weak"})).await.unwrap_err();
+        assert!(said(&e).contains("project"), "{}", said(&e));
+        // a weak-link agent cannot be made the binder on top of it
+        assert!(w.run(&Actor::User, json!({"action": "grant", "peer": PEER, "thread": "notes", "agent": "kid"})).await.is_err());
+        // on a bound thread the grantor needs the right over the binder too
+        w.run(&Actor::User, json!({"action": "grant", "peer": PEER, "thread": "notes", "agent": "leaf"})).await.unwrap();
+        assert!(w.run(&scout, json!({"action": "grant", "peer": PEER, "thread": "notes", "agent": "scout", "role": "weak"})).await.is_err(), "no right over the binder `leaf`");
+        // a project binds as the binder
+        let p = w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "front-door", "project": "intake"})).await.unwrap();
+        assert_eq!(p["binder"]["kind"], json!("project"), "{p}");
+        // the weak-link agent gives its own link back
+        let r = w.run(&kid, json!({"action": "revoke", "peer": PEER, "thread": "notes", "agent": "kid", "role": "weak"})).await.unwrap();
+        assert_eq!(r["revoked"], json!(true), "{r}");
+        assert!(w.weak("notes").await.is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_request_goes_to_the_nearest_agent_that_may_grant_it() {
+    faked(vec![], async {
+        let w = world().await;
+        let (scout, kid) = (who(w.scout, "scout"), who(w.kid, "kid"));
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "release"})).await.unwrap();
+        w.known("5", "release", true, 1).await;
+        let asked = w.run(&kid, json!({"action": "request", "peer": PEER, "thread": "release", "role": "weak", "reason": "I wrote the changelog"})).await.unwrap();
+        assert_eq!((asked["requested"].clone(), asked["status"].clone()), (json!(true), json!("pending")), "{asked}");
+        assert!(asked.get("decider").is_none() && !asked.to_string().contains("scout"), "asking reveals nothing of who decides: {asked}");
+        assert!(w.weak("release").await.is_empty(), "asking gives nothing");
+        let pending = requests_json(&w.c, w.org, None).await.unwrap();
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        assert_eq!((pending[0]["node"].clone(), pending[0]["role"].clone(), pending[0]["decider"].clone()), (json!("kid"), json!("weak"), json!("scout")), "its superior may make exactly that grant: {pending:?}");
+        // a denial settles it and gives nothing
+        let denied = w.run(&scout, json!({"action": "deny", "peer": PEER, "thread": "release", "agent": "kid", "role": "weak", "reason": "not now"})).await.unwrap();
+        assert_eq!(denied["denied"], json!(true), "{denied}");
+        assert!(requests_json(&w.c, w.org, None).await.unwrap().is_empty());
+        assert!(w.weak("release").await.is_empty());
+        // asked again, the matching grant settles it and the link stands
+        w.run(&kid, json!({"action": "request", "peer": PEER, "thread": "release", "role": "weak", "reason": "again"})).await.unwrap();
+        w.run(&scout, json!({"action": "grant", "peer": PEER, "thread": "release", "agent": "kid", "role": "weak"})).await.unwrap();
+        assert_eq!(w.weak("release").await, vec!["kid"]);
+        assert!(requests_json(&w.c, w.org, None).await.unwrap().is_empty(), "the grant settled the request");
+        let outcomes: Vec<String> = w.c.query("SELECT outcome FROM ot.hub_thread_requests WHERE org_id=$1 ORDER BY id", &[&w.org]).await.unwrap().iter().map(|r| r.get(0)).collect();
+        assert_eq!(outcomes, vec!["denied", "granted"]);
+        // a request nobody below the user can grant falls to the user
+        let top = who(w.boss, "boss");
+        let own = w.run(&top, json!({"action": "request", "peer": PEER, "thread": "release", "role": "primary", "reason": "mine"})).await;
+        assert!(own.is_err(), "a top-level agent is told to make the grant itself");
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn close_and_reopen_are_for_those_who_manage_the_thread() {
+    faked(vec![], async {
+        let w = world().await;
+        let (scout, kid, leaf) = (who(w.scout, "scout"), who(w.kid, "kid"), who(w.leaf, "leaf"));
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "billing", "agent": "kid"})).await.unwrap();
+        w.known("6", "billing", true, 1).await;
+        // a stranger, and a weak link, learn nothing and change nothing
+        assert!(w.run(&leaf, json!({"action": "close", "peer": PEER, "thread": "billing"})).await.is_err());
+        // the bound agent closes; the catalog follows the hub's word
+        let closed = w.run(&kid, json!({"action": "close", "peer": PEER, "thread": "billing"})).await.unwrap();
+        assert_eq!((closed["changed"].clone(), closed["open"].clone()), (json!(true), json!(false)), "{closed}");
+        w.known("6", "billing", false, 2).await;
+        let view = hub_threads::get(&w.c, w.org, PEER, "billing").await.unwrap().expect("still listed: it has a link");
+        assert!(!view.open && view.known);
+        assert_eq!(w.binder("billing").await.as_deref(), Some("kid"), "closing ends no link");
+        let again = w.run(&kid, json!({"action": "close", "peer": PEER, "thread": "billing"})).await.unwrap();
+        assert_eq!(again["changed"], json!(false), "already closed: {again}");
+        // whoever may bind the binder reopens
+        let open = w.run(&scout, json!({"action": "reopen", "peer": PEER, "thread": "billing"})).await.unwrap();
+        assert_eq!((open["changed"].clone(), open["open"].clone()), (json!(true), json!(true)), "{open}");
+        // a thread no hub knows cannot be closed
+        assert!(w.run(&Actor::User, json!({"action": "close", "peer": PEER, "thread": "no-such"})).await.is_err());
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn links_end_with_the_thread_and_with_the_node() {
+    faked(vec![], async {
+        let mut w = world().await;
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "gone-soon", "agent": "kid"})).await.unwrap();
+        w.known("8", "gone-soon", true, 1).await;
+        w.run(&Actor::User, json!({"action": "grant", "peer": PEER, "thread": "gone-soon", "agent": "leaf", "role": "weak"})).await.unwrap();
+        assert_eq!((w.binder("gone-soon").await.as_deref(), w.weak("gone-soon").await), (Some("kid"), vec!["leaf".to_string()]), "POSITIVE CONTROL");
+        // the hub removed the thread: its links end and the holders are told
+        hub_threads::hear_news(&w.e, w.org, HUB, OURS, &[News::Gone { id: "8".into(), with: WITH.into(), thread: "gone-soon".into() }], None).await.unwrap();
+        assert_eq!((w.binder("gone-soon").await, w.weak("gone-soon").await), (None, Vec::<String>::new()));
+        assert!(hub_threads::get(&w.c, w.org, PEER, "gone-soon").await.unwrap().is_none(), "nothing is left to list");
+        // a thread made later under the same name gets no old link back
+        w.known("9", "gone-soon", true, 1).await;
+        assert_eq!(w.binder("gone-soon").await, None);
+        // a node that goes takes its links with it
+        w.run(&Actor::User, json!({"action": "grant", "peer": PEER, "thread": "gone-soon", "agent": "kid"})).await.unwrap();
+        assert_eq!(w.binder("gone-soon").await.as_deref(), Some("kid"), "POSITIVE CONTROL");
+        let kid = w.kid;
+        let org = w.org;
+        let tx = w.c.transaction().await.unwrap();
+        nodes_gone(&tx, org, &[kid], "retired").await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(w.binder("gone-soon").await, None);
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_closed_mailbox_binds_nothing_but_still_lets_go() {
+    faked(vec![], async {
+        let w = world().await;
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "held", "agent": "kid"})).await.unwrap();
+        w.known("10", "held", true, 1).await;
+        w.c.execute("UPDATE ot.orgs SET settings = settings || '{\"org_inbox_enabled\": false}'::jsonb WHERE id=$1", &[&w.org]).await.unwrap();
+        assert!(w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "later", "agent": "scout"})).await.is_err());
+        assert!(w.run(&Actor::User, json!({"action": "grant", "peer": PEER, "thread": "held", "agent": "scout"})).await.is_err());
+        assert_eq!(w.binder("held").await.as_deref(), Some("kid"));
+        let r = w.run(&Actor::User, json!({"action": "revoke", "peer": PEER, "thread": "held", "agent": "kid"})).await.unwrap();
+        assert_eq!(r["revoked"], json!(true), "removing a link is always allowed: {r}");
+        assert_eq!(w.binder("held").await, None);
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn list_shows_an_agent_only_the_threads_it_is_linked_to() {
+    faked(vec![], async {
+        let w = world().await;
+        let (boss, scout, leaf) = (who(w.boss, "boss"), who(w.scout, "scout"), who(w.leaf, "leaf"));
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "for-kid", "agent": "kid"})).await.unwrap();
+        w.known("11", "for-kid", true, 1).await;
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "for-leaf", "agent": "leaf"})).await.unwrap();
+        w.known("12", "for-leaf", true, 1).await;
+        let names = |v: &Value| -> Vec<String> { v["threads"].as_array().map(|a| a.iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect()).unwrap_or_default() };
+        let all = w.run(&boss, json!({"action": "list"})).await.unwrap();
+        assert_eq!(names(&all), vec!["for-kid", "for-leaf"], "a top-level agent sees every thread: {all}");
+        let mine = w.run(&leaf, json!({"action": "list"})).await.unwrap();
+        assert_eq!(names(&mine), vec!["for-leaf"], "an agent sees its own: {mine}");
+        let below = w.run(&scout, json!({"action": "list"})).await.unwrap();
+        assert_eq!(names(&below), vec!["for-kid"], "and those of the nodes below it: {below}");
+        assert!(!below.to_string().contains("for-leaf"), "listing reveals no other branch's thread");
+        // the desktop's feed has every open or linked thread, with the requests and the presets beside it
+        let fed = feed(&w.c, w.org, false).await.unwrap();
+        assert_eq!(names(&fed), vec!["for-kid", "for-leaf"], "{fed}");
+        assert!(fed["thread_requests"].is_array() && fed["thread_presets"].is_array(), "{fed}");
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn mail_of_a_bound_thread_goes_to_its_binder_alone() {
+    faked(vec![], async {
+        let w = world().await;
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "auth-fix", "agent": "kid"})).await.unwrap();
+        w.known("13", "auth-fix", true, 1).await;
+        // POSITIVE CONTROL: mail in no thread goes to the mailbox holder
+        assert!(crate::domain::orginbox::deliver_inbound_in(&w.e, w.org, PEER, "plain hello", vec![], "in-main", HUB, &[], None).await.unwrap());
+        assert_eq!(w.got("in-main").await, vec!["front"], "POSITIVE CONTROL: the main conversation is the mailbox's");
+        // mail in the bound thread: its agent, and no holder gets a copy
+        assert!(crate::domain::orginbox::deliver_inbound_in(&w.e, w.org, PEER, "about the fix", vec![], "in-thread", HUB, &[], Some("auth-fix")).await.unwrap());
+        assert_eq!(w.got("in-thread").await, vec!["kid"]);
+        let kept: Option<String> = w.c.query_one("SELECT hub_thread FROM ot.org_inbox WHERE org_id=$1 AND net_id='in-thread'", &[&w.org]).await.unwrap().get(0);
+        assert_eq!(kept.as_deref(), Some("auth-fix"), "the row keeps its thread");
+        // a thread nobody is bound to routes as the mailbox does, and still says its thread
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "loose"})).await.unwrap();
+        w.known("14", "loose", true, 1).await;
+        assert!(crate::domain::orginbox::deliver_inbound_in(&w.e, w.org, PEER, "anyone?", vec![], "in-loose", HUB, &[], Some("loose")).await.unwrap());
+        assert_eq!(w.got("in-loose").await, vec!["front"]);
+        // another contact's thread of the same name is another thread
+        assert!(crate::domain::orginbox::deliver_inbound_in(&w.e, w.org, "@net:bob.1", "same name", vec![], "in-other", HUB, &[], Some("auth-fix")).await.unwrap());
+        assert_eq!(w.got("in-other").await, vec!["front"], "a binding is for one contact's thread");
+        // unbound again: later mail goes to the holders
+        w.run(&Actor::User, json!({"action": "revoke", "peer": PEER, "thread": "auth-fix", "agent": "kid"})).await.unwrap();
+        assert!(crate::domain::orginbox::deliver_inbound_in(&w.e, w.org, PEER, "still there?", vec![], "in-after", HUB, &[], Some("auth-fix")).await.unwrap());
+        assert_eq!(w.got("in-after").await, vec!["front"]);
+    })
+    .await;
+}
