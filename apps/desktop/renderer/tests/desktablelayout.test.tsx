@@ -111,3 +111,21 @@ test('a shortened cell ends in an ellipsis on one line and keeps its whole text 
   assert.equal(decl(chip, 'box-sizing'), 'border-box')
   assert.equal(decl(one('.slots-table .listener-dog-cell .watchdog-link-name'), 'min-width'), '0', 'the name shrinks inside the chip')
 })
+
+// THE MAIL TAB'S LISTENERS: ONE LINE A ROW, NO SIDEWAYS SCROLL (docket project-desk-listeners-tab-table-rows-bunch-up-a;
+// USER 2026-12-04 md5dc5a4533a3 rows "bunched up and overflow to 3 or 4 row heights", m55891a0263d9 "i do not want
+// sideways scrolling", m386b75c14f50 "remove padding and margins, shrink content, whatever is needed to keep all the
+// content in view with no wrapping"). The capture (projectnode-visual.cjs, PROJECTNODE_VISUAL_ONLY=listener-rows)
+// measures the rows at 980, 840, 740 and 640px.
+test('the Mail tab listeners: every cell one line, columns sized to their content, only the previews shortened', () => {
+  const table = find('.slots-table.mail-listeners-table')
+  assert.ok(table.some((r) => decl(r, 'table-layout') === 'auto'), 'columns take their content\'s width, not the shared fixed widths')
+  for (const selector of ['.slots-table.mail-listeners-table', '.slots-table.mail-listeners-table.ack'])
+    for (const r of find(selector)) { const floor = decl(r, 'min-width'); if (floor) assert.equal(floor, '0', `${selector}: no floor to scroll past`) }
+  const cells = one('.mail-listeners-table .listener-row > *')
+  assert.equal(decl(cells, 'white-space'), 'nowrap', 'no cell wraps')
+  assert.equal(decl(cells, 'font-size'), '11px', 'body text at the header\'s and buttons\' 11px')
+  const preview = one('.mail-listeners-table .listener-row > :is(.listener-mail, .listener-ack)')
+  assert.equal(decl(preview, 'max-width'), '0', 'the previews take only the width left over')
+  assert.equal(decl(one('.project-mail-listeners .slots-table-scroll'), 'overflow-x'), 'hidden', 'never a sideways scroll')
+})

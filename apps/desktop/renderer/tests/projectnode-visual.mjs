@@ -50,7 +50,7 @@ const server = createServer((req, res) => {
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
 try {
   const result = await runDesktop(
-    { dir: evidence, url: `http://127.0.0.1:${server.address().port}`, token: '', org: '' },
+    { dir: evidence, url: `http://127.0.0.1:${server.address().port}`, token: '', org: '', run: { ui: 'fixture' } },
     path.join(here, 'projectnode-visual.cjs'), {
       out: path.join(evidence, 'desktop'),
       timeout: 100000,
