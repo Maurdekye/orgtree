@@ -122,6 +122,14 @@ fn older_news_is_skipped_and_a_thread_is_open_while_any_hub_says_so() {
 #[nolog]
 fn a_name_made_again_is_another_thread() {
     // the hub's id changed under the same name: the old thread is gone (its links end), the new one is created
+    // a hub's late answer to a close of thread 17, after the poll stored thread 18 under the name: it is about a
+    // thread that is gone, and changes nothing (review 2026-12-04)
+    let late = merge(&[known("h1", "18", true, 0)], "h1", OURS, &[News::Was(thread("17", false, 4))], false);
+    assert_eq!(late, Merge::default(), "no row put back, no link ended, no event");
+    // POSITIVE CONTROL: the answer for the thread that is held applies
+    let held = merge(&[known("h1", "17", true, 3)], "h1", OURS, &[News::Was(thread("17", false, 4))], false);
+    assert_eq!(held.ops.len(), 1);
+    assert_eq!(held.events.iter().map(|e| e.0).collect::<Vec<_>>(), ["thread.closed"]);
     let again = merge(&[known("h1", "17", true, 3)], "h1", OURS, &[News::Is(thread("18", true, 0))], false);
     assert_eq!(again.gone, vec![(PEER.to_string(), "auth-fix".to_string())]);
     assert_eq!(again.events, vec![at("thread.removed", None), at("thread.created", Some("them"))]);

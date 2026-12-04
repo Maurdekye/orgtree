@@ -65,9 +65,6 @@ pub(crate) struct State {
     lost: papaya::HashSet<(i64, String)>,
     /// connections whose status map was heard since they came up: the first word is no news
     heard: papaya::HashSet<(i64, String)>,
-    /// connections whose thread news started over and has more pages to come: the pages that follow belong to
-    /// the same first reading (in memory only: after a restart in the middle, the later pages read as news)
-    reading: papaya::HashSet<(i64, String)>,
     /// the engine's first pass cleared what a former run had heard
     started: AtomicBool,
     /// org id → what it last reported of its threads: a change redraws the desktop's list and says
@@ -298,7 +295,7 @@ pub(super) async fn registered(engine: &Engine, org_id: i64, hub_id: &str) {
             .db
             .get()
             .await?
-            .execute("UPDATE ot.orgs SET net = net #- ARRAY['thread_cursors', $2::text] WHERE id = $1 AND net->'thread_cursors' ? $2::text", &[&org_id, &hub_id])
+            .execute("UPDATE ot.orgs SET net = (net #- ARRAY['thread_cursors', $2::text]) #- ARRAY['thread_reading', $2::text] WHERE id = $1 AND (net->'thread_cursors' ? $2::text OR net->'thread_reading' ? $2::text)", &[&org_id, &hub_id])
             .await?;
         Ok::<(), anyhow::Error>(())
     }
@@ -326,18 +323,10 @@ pub(super) async fn heard(engine: &Arc<Engine>, members: &[(Part, String)], data
             // asked from the beginning, or the hub says its news starts over (a cursor from another history)
             let start = asked.is_empty() || news["reset"] == true;
             let again = news["more"] == true && cursor != asked.as_str();
-            let reading = (p.org_id, hid.clone());
-            let rest = !start && engine.net.threads.reading.pin().contains(&reading);
             if !changes.is_empty() || start || cursor != asked.as_str() {
-                match hub_threads::hear_news(engine, p.org_id, hid, &p.net_slug, &changes, Some(Heard { cursor, more: again, start, rest })).await {
+                match hub_threads::hear_news(engine, p.org_id, hid, &p.net_slug, &changes, Some(Heard { cursor, more: again, start })).await {
                     Ok(()) => {
                         more |= again;
-                        // a first reading goes on while the hub has more pages of it
-                        if again && (start || rest) {
-                            engine.net.threads.reading.pin().insert(reading);
-                        } else {
-                            engine.net.threads.reading.pin().remove(&reading);
-                        }
                         // more news of this hub is still to come: a thread named by this answer's mail may be
                         // in it, so that mail waits for the next answer too
                         if !again {
@@ -461,7 +450,24 @@ pub async fn create(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str, h
     let parts = engine.net.parts.load_full();
     let found = parts.iter().find(|p| p.org_id == org_id).and_then(|p| p.hubs.iter().find(|(h, _)| h == hid).map(|(_, addr)| (p.clone(), addr.clone())));
     let Some((p, addr)) = found else {
-        // the hub is no longer one of this organization's: nothing can be asked of it again
+        // Not among the hubs this pass polls. While the organization still HAS that hub (it is switched off for
+        // now, or the org mailbox is closed) the question waits: the hub may have made the thread, and its links
+        // are not dropped for not being able to ask (review 2026-12-04, OT-22). Only a hub the organization no
+        // longer has can never answer.
+        if again {
+            let c = engine.db.get().await?;
+            let has: bool = c
+                .query_one(
+                    "SELECT EXISTS (SELECT 1 FROM ot.orgs o, jsonb_array_elements(CASE WHEN jsonb_typeof(o.net->'hubs') = 'array' THEN o.net->'hubs' ELSE '[]'::jsonb END) h
+                                     WHERE o.id = $1 AND h->>'id' = $2)",
+                    &[&org_id, &hid],
+                )
+                .await?
+                .get(0);
+            if has {
+                return Ok(Created::Unknown("the mail hub is switched off for this organization right now".to_string()));
+            }
+        }
         crate::refuse!(Unprocessable, "the mail hub this thread was to be made on is no longer connected for this organization; nothing was created");
     };
     if again && !(p.registered.contains(hid) && connected(engine, org_id, hid)) {
@@ -589,7 +595,7 @@ pub async fn set_state(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str
         match code {
             200 => match parse(&answer["thread"]) {
                 Some(t) => {
-                    hub_threads::hear_news(engine, org_id, hid, &p.net_slug, &[News::Is(t)], None).await?;
+                    hub_threads::hear_news(engine, org_id, hid, &p.net_slug, &[News::Was(t)], None).await?;
                     done += 1;
                 }
                 None => failed.push(format!("{label} (its answer named no thread)")),
@@ -599,7 +605,7 @@ pub async fn set_state(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str
                 let now = match parse(&answer["thread"]) {
                     Some(t) => {
                         let word = if t.open { "open" } else { "closed" };
-                        hub_threads::hear_news(engine, org_id, hid, &p.net_slug, &[News::Is(t)], None).await?;
+                        hub_threads::hear_news(engine, org_id, hid, &p.net_slug, &[News::Was(t)], None).await?;
                         format!("it is {word} now")
                     }
                     None => "orgtree_thread action=list shows its state".to_string(),
@@ -647,20 +653,19 @@ pub(super) fn hub_for(engine: &Engine, p: &Part, peer: &str, name: &str, refs: &
 /// Why a queued thread message ends when its thread went first.
 pub(super) const GONE_BEFORE_SENT: &str = "the thread was removed on the mail hub before this was sent; it was not sent anywhere";
 
-/// A row queued before any hub had named its thread takes the thread of that name this organization knows now,
-/// once (None: still none; the row waits).
+/// Hub `hub_id` answered that it has no such thread for queued row `row_id`: its id leaves the row's
+/// `thread_refs`. True when another hub that held the thread at admission is left to try.
 #[logged]
-pub(super) async fn adopt(engine: &Arc<Engine>, org_id: i64, row_id: i64, peer: &str, name: &str) -> Result<Option<Value>> {
+pub(super) async fn retire_ref(engine: &Arc<Engine>, org_id: i64, row_id: i64, hub_id: &str) -> Result<bool> {
     let c = engine.db.get().await?;
-    Ok(c.query_opt(
-        "UPDATE ot.org_inbox i SET thread_refs = f.refs
-           FROM (SELECT jsonb_object_agg(t.hub, t.hub_ref) AS refs FROM ot.hub_threads t WHERE t.org_id = $1 AND t.peer = $3 AND t.name = $4 AND t.hub_ref <> '') f
-          WHERE i.id = $2 AND i.org_id = $1 AND i.state = 'queued' AND i.thread_refs IS NULL AND f.refs IS NOT NULL
-          RETURNING i.thread_refs",
-        &[&org_id, &row_id, &peer, &name],
-    )
-    .await?
-    .map(|r| r.get(0)))
+    let left: Option<Value> = c
+        .query_opt(
+            "UPDATE ot.org_inbox SET thread_refs = thread_refs - $3::text WHERE id = $2 AND org_id = $1 AND state = 'queued' AND thread_refs IS NOT NULL RETURNING thread_refs",
+            &[&org_id, &row_id, &hub_id],
+        )
+        .await?
+        .map(|r| r.get(0));
+    Ok(left.as_ref().and_then(|v| v.as_object()).is_some_and(|m| !m.is_empty()))
 }
 
 /// Queued thread mail whose thread is on no hub any more (`hub_threads::hear_news` took the last of its

@@ -742,7 +742,12 @@ async fn note_intent(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &st
     }
     // made here, before the first request: what the hub is asked again is this very create
     let op = uuid::Uuid::new_v4().simple().to_string();
-    tx.execute("UPDATE ot.hub_thread_links SET create_op = $2 WHERE id = ANY($1)", &[&ids, &op]).await?;
+    // ...and who asked, by id: the settling checks THAT node's right again, whatever it is called by then
+    let asker: Option<i64> = match actor {
+        Actor::User => None,
+        Actor::Agent { id, .. } => Some(*id),
+    };
+    tx.execute("UPDATE ot.hub_thread_links SET create_op = $2, create_by = $3 WHERE id = ANY($1)", &[&ids, &op, &asker]).await?;
     dtx.commit().await?;
     Ok((ids, op))
 }
@@ -937,6 +942,8 @@ pub async fn settle_pending(engine: &Arc<Engine>, org_id: i64) -> Result<usize> 
         by: String,
         op: Option<String>,
         hub: Option<String>,
+        /// the agent that asked, by id (None with `by` "@user": the user)
+        asker: Option<i64>,
         want: Vec<(Node, Role)>,
         noted: Vec<i64>,
     }
@@ -946,7 +953,7 @@ pub async fn settle_pending(engine: &Arc<Engine>, org_id: i64) -> Result<usize> 
         let rows = c
             .query(
                 &format!(
-                    "SELECT l.id, l.peer, l.name, l.node_id, a.name, a.kind, l.role, l.granted_by, l.create_op, l.create_hub
+                    "SELECT l.id, l.peer, l.name, l.node_id, a.name, a.kind, l.role, l.granted_by, l.create_op, l.create_hub, l.create_by
                        FROM ot.hub_thread_links l JOIN ot.agents a ON a.id = l.node_id
                       WHERE l.org_id = $1 AND l.pending AND l.ended_at IS NULL AND l.granted_at < now() - interval '{PENDING_STALE}'
                       ORDER BY l.id"
@@ -963,7 +970,7 @@ pub async fn settle_pending(engine: &Arc<Engine>, org_id: i64) -> Result<usize> 
                     s.want.push((node, role));
                     s.noted.push(r.get(0));
                 }
-                None => creates.push(Stale { peer, name, by, op: r.get(8), hub: r.get(9), want: vec![(node, role)], noted: vec![r.get(0)] }),
+                None => creates.push(Stale { peer, name, by, op: r.get(8), hub: r.get(9), asker: r.get(10), want: vec![(node, role)], noted: vec![r.get(0)] }),
             }
         }
     }
@@ -977,13 +984,17 @@ pub async fn settle_pending(engine: &Arc<Engine>, org_id: i64) -> Result<usize> 
         let end = match (&s.op, &s.hub) {
             (Some(op), Some(hub)) => match hub_create(engine, org_id, &s.peer, &s.name, op, &[], Some(hub)).await {
                 Ok((Made::New, _)) => {
-                    let actor = if s.by == "@user" {
-                        Some(Actor::User)
-                    } else {
-                        let c = engine.db.get().await?;
-                        c.query_opt("SELECT id FROM ot.agents WHERE org_id = $1 AND name = $2 AND state = 'live' AND kind = 'agent'", &[&org_id, &s.by])
-                            .await?
-                            .map(|r| Actor::Agent { id: r.get(0), name: s.by.clone() })
+                    // the node that asked, by its id, under the name it has now (review 2026-12-04: by its name a
+                    // rename dropped a valid create, or gave it to whoever took the name)
+                    let actor = match (s.by.as_str(), s.asker) {
+                        ("@user", None) => Some(Actor::User),
+                        (_, Some(id)) => {
+                            let c = engine.db.get().await?;
+                            c.query_opt("SELECT name FROM ot.agents WHERE org_id = $1 AND id = $2 AND state = 'live' AND kind = 'agent'", &[&org_id, &id])
+                                .await?
+                                .map(|r| Actor::Agent { id, name: r.get(0) })
+                        }
+                        _ => None,
                     };
                     match actor {
                         // whoever asked is gone: nobody's right stands behind the links
@@ -1014,7 +1025,13 @@ pub async fn settle_pending(engine: &Arc<Engine>, org_id: i64) -> Result<usize> 
             _ => End::Drop,
         };
         match end {
-            End::Wait => continue,
+            End::Wait => {
+                // asked again no sooner than `PENDING_STALE` from now: a hub that cannot say (or limits the rate)
+                // is not asked on every network pass (review 2026-12-04, OT-22)
+                let c = engine.db.get().await?;
+                c.execute("UPDATE ot.hub_thread_links SET granted_at = now() WHERE id = ANY($1) AND pending", &[&s.noted]).await?;
+                continue;
+            }
             End::Drop => {
                 let c = engine.db.get().await?;
                 c.execute("DELETE FROM ot.hub_thread_links WHERE id = ANY($1) AND pending", &[&s.noted]).await?;

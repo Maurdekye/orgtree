@@ -488,6 +488,9 @@ async fn an_unclear_create_waits_for_the_hubs_word_on_that_operation() {
         // the hub still cannot say: nothing is dropped for not knowing, however old
         assert_eq!(settle_pending(&w.e, w.org).await.unwrap(), 0);
         assert_eq!(pending("one").await, vec![(true, true, Some("fixture".to_string()))]);
+        // (a question that got no answer is not asked again at once: the links are young again)
+        assert_eq!(settle_pending(&w.e, w.org).await.unwrap(), 0);
+        age("one").await;
         // the hub answers that operation as made: the link stands
         assert_eq!(settle_pending(&w.e, w.org).await.unwrap(), 1);
         assert_eq!((w.binder("one").await.as_deref(), pending("one").await[0].0), (Some("scout"), false));
@@ -503,6 +506,16 @@ async fn an_unclear_create_waits_for_the_hubs_word_on_that_operation() {
         w.c.execute("INSERT INTO ot.hub_thread_links (org_id, peer, name, node_id, role, granted_by, pending, create_op, granted_at) VALUES ($1,$2,'three',$3,'primary','@user',true,'op3', now() - interval '10 minutes')", &[&w.org, &PEER, &w.scout]).await.unwrap();
         assert_eq!(settle_pending(&w.e, w.org).await.unwrap(), 1);
         assert_eq!(pending("three").await, vec![]);
+
+        // who asked is kept by id: an agent that was renamed before its create settled still gets its links
+        // (review 2026-12-04; by name the links were dropped, or went to whoever took the name)
+        let scout = who(w.scout, "scout");
+        FAKE_HUB.with(|f| f.lock().unwrap().push(Ok(Made::Unknown)));
+        w.run(&scout, json!({"action": "create", "peer": PEER, "thread": "four", "agent": "kid"})).await.unwrap_err();
+        w.c.execute("UPDATE ot.agents SET name = 'pathfinder' WHERE id = $1", &[&w.scout]).await.unwrap();
+        age("four").await;
+        assert_eq!(settle_pending(&w.e, w.org).await.unwrap(), 1);
+        assert_eq!((w.binder("four").await.as_deref(), pending("four").await[0].0), (Some("kid"), false));
     })
     .await;
 }

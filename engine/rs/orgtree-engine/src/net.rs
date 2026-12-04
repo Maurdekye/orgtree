@@ -1108,19 +1108,15 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
         // A thread message is for the thread it was written for: the hubs that held it when the row was queued,
         // each with its id of the thread (`thread_refs`, kept current by `hub_threads::hear_news`). It goes only
         // to one of those, as that thread; a hub that has since removed it is no longer among them, and a row
-        // with none left ends here, before anything is sent. A row queued before any hub had named its thread
-        // takes the first thread of the name this organization hears of, once, and waits until then (review
-        // 2026-12-04, second batch, finding 2; OT-18).
+        // with none left ends here, before anything is sent. A row with no destination at all (none is queued
+        // so any more) ends too: it never takes a thread by its name (review 2026-12-04, second batch, finding 2;
+        // OT-18; OT-20).
         let mut refs: serde_json::Map<String, Value> = serde_json::Map::new();
         if let Some(name) = &thread {
             let kept: Option<Value> = r.get(13);
-            let kept = match kept {
-                Some(v) => Some(v),
-                None => threads::adopt(engine, org_id, row_id, &r.get::<_, String>(2), name).await?,
-            };
             match kept.as_ref().and_then(|v| v.as_object()) {
                 None => {
-                    stamp(engine, org_id, row_id, last_err.as_deref(), &format!("waiting for the mail hub to name thread {name}"), false).await?;
+                    threads::refused(engine, org_id, row_id, &peer, name, "it was queued for a thread no mail hub had named; it was not sent anywhere").await?;
                     continue;
                 }
                 Some(m) if m.is_empty() => {
@@ -1239,7 +1235,14 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
                 let answer = resp.json::<Value>().await.unwrap_or(Value::Null);
                 match &thread {
                     Some(name) if answer["unknown_thread"].is_string() => {
-                        threads::refused(engine, org_id, row_id, &peer, name, "the mail hub has no thread of that name with this contact (it was removed, or never made there)").await?;
+                        // THAT hub no longer holds the thread the row was queued for: its id leaves the row, and
+                        // the row goes on to another hub that still holds it. Only with none left does it end
+                        // (review 2026-12-04, OT-21).
+                        if threads::retire_ref(engine, org_id, row_id, &hid).await? {
+                            stamp(engine, org_id, row_id, last_err.as_deref(), "that mail hub no longer has the thread; trying another hub that holds it", true).await?;
+                        } else {
+                            threads::refused(engine, org_id, row_id, &peer, name, "the mail hub has no thread of that name with this contact (it was removed, or never made there)").await?;
+                        }
                     }
                     _ => {
                         let detail = answer["detail"].as_str().map(str::to_string).unwrap_or_else(|| "unknown recipient".into());
@@ -1484,14 +1487,28 @@ async fn queue_row(
     }
     let hub_thread: Option<&str> = thread.map(|p| p.thread.as_str());
     let thread_weak: Option<i64> = thread.and_then(|p| p.via_weak);
+    // THE DESTINATION OF A THREAD MESSAGE is fixed here, under the org row: every hub that holds the thread now,
+    // with its id of it. A thread no hub holds takes nothing (it went between the caller's check and this
+    // transaction): the row is never queued to wait for a thread of that name (review 2026-12-04, OT-20).
+    let thread_refs: Option<Value> = match hub_thread {
+        None => None,
+        Some(name) => {
+            let refs: Option<Value> = tx
+                .query_one("SELECT jsonb_object_agg(t.hub, t.hub_ref) FROM ot.hub_threads t WHERE t.org_id = $1 AND t.peer = $2 AND t.name = $3 AND t.hub_ref <> ''", &[&org_id, &to, &name])
+                .await?
+                .get(0);
+            if !refs.as_ref().and_then(|v| v.as_object()).is_some_and(|m| !m.is_empty()) {
+                crate::refuse!(NotFound, "thread {name} with {to} is on none of this organization's mail hubs any more; nothing was sent");
+            }
+            refs
+        }
+    };
     let row = tx
         .query_one(
-            // `thread_refs`: every hub that holds the thread now, with its id of it (NULL: none has named it yet);
-            // the drain sends the row only as that thread (review 2026-12-04, second batch, finding 2)
+            // `thread_refs`: read above; the drain sends the row only as that thread (second batch, finding 2)
             "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, by_name, state, state_at, net_id, attachments, kind, reply_to, sender_agent_id, sender_generation, replies, via_job, via_weak, hub_thread, via_thread_weak, thread_refs)
-             VALUES ($1, $2, 'out', $3, $4, $5, 'queued', now(), $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::text, $16,
-                     (SELECT jsonb_object_agg(t.hub, t.hub_ref) FROM ot.hub_threads t WHERE t.org_id = $2 AND t.peer = $3 AND t.name = $15::text AND t.hub_ref <> '')) RETURNING id",
-            &[&uid, &org_id, &to, &crate::util::pg_text(body).as_ref(), &by, &net_id, &crate::util::pg_json(&Value::Array(attachments.to_vec())).as_ref(), &kind, &reply, &sender_id, &sender_generation, &json!(replies), &via_job, &via_weak, &hub_thread, &thread_weak],
+             VALUES ($1, $2, 'out', $3, $4, $5, 'queued', now(), $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING id",
+            &[&uid, &org_id, &to, &crate::util::pg_text(body).as_ref(), &by, &net_id, &crate::util::pg_json(&Value::Array(attachments.to_vec())).as_ref(), &kind, &reply, &sender_id, &sender_generation, &json!(replies), &via_job, &via_weak, &hub_thread, &thread_weak, &thread_refs],
         )
         .await?;
     let ids = transfers::plan(&tx, org_id, row.get(0), "", "", attachments).await?;

@@ -284,6 +284,10 @@ async fn views(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>, na
 pub enum News {
     /// the thread as it is now
     Is(HubThread),
+    /// a hub's direct answer to a close or reopen of the thread with THIS id: it says something only while the
+    /// catalog still holds that id for the hub. One that comes after the poll has stored another thread under
+    /// the name is about a thread that is gone: it restores nothing and ends no link (review 2026-12-04)
+    Was(HubThread),
     /// the hub removed it (`id`: the hub's id of the thread that went)
     Gone { id: String, with: String, thread: String },
 }
@@ -298,9 +302,6 @@ pub struct Heard<'a> {
     /// the news starts over (asked from the beginning, or the hub said `reset`): every row of this hub is stale
     /// until it is named again
     pub start: bool,
-    /// a later page of news that started over: its threads are part of the same first reading, so they are no
-    /// news either (no `thread.created`), though nothing is marked stale again (review 2026-12-04, OT-10)
-    pub rest: bool,
 }
 
 /// One hub's row of a thread, as the merge reads it.
@@ -345,8 +346,11 @@ pub(crate) fn merge(known: &[Known], hub: &str, ours: &str, news: &[News], fresh
     let by = |who: Option<&str>| if who == Some(ours) { Some("us") } else { Some("them") };
     for n in news {
         match n {
-            News::Is(t) => {
+            News::Is(t) | News::Was(t) => {
                 let peer = format!("@net:{}", t.with);
+                if matches!(n, News::Was(_)) && !state.iter().any(|k| k.hub == hub && k.peer == peer && k.name == t.thread && k.hub_ref == t.id) {
+                    continue;
+                }
                 let any_before = state.iter().any(|k| k.peer == peer && k.name == t.thread);
                 let open_before = state.iter().any(|k| k.peer == peer && k.name == t.thread && k.open);
                 let mine = state.iter().position(|k| k.hub == hub && k.peer == peer && k.name == t.thread);
@@ -412,7 +416,7 @@ pub async fn hear_news(engine: &std::sync::Arc<Engine>, org_id: i64, hub: &str, 
     let (peers, names): (Vec<String>, Vec<String>) = news
         .iter()
         .map(|n| match n {
-            News::Is(t) => (format!("@net:{}", t.with), t.thread.clone()),
+            News::Is(t) | News::Was(t) => (format!("@net:{}", t.with), t.thread.clone()),
             News::Gone { with, thread, .. } => (format!("@net:{with}"), thread.clone()),
         })
         .unzip();
@@ -430,7 +434,15 @@ pub async fn hear_news(engine: &std::sync::Arc<Engine>, org_id: i64, hub: &str, 
         .map(|r| Known { hub: r.get(0), peer: r.get(1), name: r.get(2), hub_ref: r.get(3), open: r.get(4), rev: r.get(5) })
         .collect()
     };
-    let plan = merge(&known, hub, ours, news, start || heard.is_some_and(|h| h.rest));
+    // A LATER PAGE OF NEWS THAT STARTED OVER is part of the same first reading: its threads are no news either (no
+    // `thread.created`), though nothing is marked stale again. That a first reading is under way is kept with the
+    // cursor (`net -> 'thread_reading'`), so it holds across an engine restart between pages (review 2026-12-04,
+    // OT-10 and its follow-up).
+    let rest = match heard {
+        Some(h) if !h.start => tx.query_one("SELECT coalesce(net->'thread_reading' ? $2, false) FROM ot.orgs WHERE id = $1", &[&org_id, &hub]).await?.get::<_, bool>(0),
+        _ => false,
+    };
+    let plan = merge(&known, hub, ours, news, start || rest);
     for op in &plan.ops {
         touched = true;
         match op {
@@ -475,6 +487,18 @@ pub async fn hear_news(engine: &std::sync::Arc<Engine>, org_id: i64, hub: &str, 
             &[&org_id, &hub, &h.cursor],
         )
         .await?;
+        // the first reading goes on while the hub has more pages of it, and ends with its last page
+        if (h.start || rest) && h.more {
+            tx.execute(
+                "UPDATE ot.orgs SET net = jsonb_set(CASE WHEN jsonb_typeof(net->'thread_reading') = 'object' THEN net ELSE net || '{\"thread_reading\":{}}' END,
+                                                    ARRAY['thread_reading', $2], 'true'::jsonb, true)
+                  WHERE id = $1",
+                &[&org_id, &hub],
+            )
+            .await?;
+        } else {
+            tx.execute("UPDATE ot.orgs SET net = net #- ARRAY['thread_reading', $2::text] WHERE id = $1 AND net->'thread_reading' ? $2::text", &[&org_id, &hub]).await?;
+        }
     }
     // Queued mail is for the thread it was queued for: a hub's id of the thread that is no longer what this
     // organization holds for that hub (removed there, or another thread has the name) leaves the row's
@@ -960,17 +984,17 @@ fn threads_line(mine: &[(String, String, String)]) -> String {
         .join(", ")
 }
 
-/// A typing mistake never starts a conversation: a thread a message names must be one the org's hubs list (or one
-/// that has a settled link: its news is on the way). The thread of answered mail needs no such check.
+/// A message goes into a thread a hub of the org holds NOW, whoever names it and however: a name typed in the
+/// call, or the thread of the mail it answers. A typing mistake never starts a conversation, and an answer to
+/// mail of a thread that was removed is not kept for whatever is made under that name later (review 2026-12-04,
+/// OT-20: such a row waited without a destination and was then taken by the next thread of the name). `_linked`
+/// no longer excuses the check: a link is to a name, the destination is a hub's thread.
 #[logged]
-async fn must_exist(c: &impl GenericClient, org_id: i64, t: &InThread, linked: bool) -> Result<()> {
-    if !t.named || linked {
-        return Ok(());
-    }
-    if c.query_opt("SELECT 1 FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3 LIMIT 1", &[&org_id, &t.peer, &t.name]).await?.is_none() {
+async fn must_exist(c: &impl GenericClient, org_id: i64, t: &InThread, _linked: bool) -> Result<()> {
+    if c.query_opt("SELECT 1 FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3 AND hub_ref <> '' LIMIT 1", &[&org_id, &t.peer, &t.name]).await?.is_none() {
         crate::refuse!(
             NotFound,
-            "no thread named {} with {} on this organization's mail hubs; nothing was sent (orgtree_thread action=list shows the threads, action=create makes one)",
+            "no thread named {} with {} on this organization's mail hubs now; nothing was sent (orgtree_thread action=list shows the threads, action=create makes one; a thread that was just created shows once its hub has named it)",
             t.name,
             t.peer
         );

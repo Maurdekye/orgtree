@@ -38,8 +38,10 @@ CREATE INDEX hub_threads_by_peer ON ot.hub_threads (org_id, peer, name);
 -- it. pending: create-and-bind is noted and the hub has not made the thread
 -- yet; create_op is the operation id that create goes to the hub under and
 -- create_hub the hub it was sent to (NULL: nothing was sent yet), so an
--- unclear answer is settled by asking that hub about that operation. A link
--- ends (ended_at, ended_why) and is never reused.
+-- unclear answer is settled by asking that hub about that operation;
+-- create_by is the agent that asked for it (NULL: the user), by id, so a
+-- rename between the create and its settling changes nothing. A link ends
+-- (ended_at, ended_why) and is never reused.
 CREATE TABLE ot.hub_thread_links (
   id          bigserial PRIMARY KEY,
   org_id      bigint NOT NULL REFERENCES ot.orgs (id) ON DELETE CASCADE,
@@ -52,6 +54,7 @@ CREATE TABLE ot.hub_thread_links (
   pending     boolean NOT NULL DEFAULT false,
   create_op   text,
   create_hub  text,
+  create_by   bigint,
   ended_at    timestamptz,
   ended_why   text
 );

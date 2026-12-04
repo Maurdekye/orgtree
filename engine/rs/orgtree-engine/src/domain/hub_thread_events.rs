@@ -113,7 +113,8 @@ pub(crate) struct Seen {
     pub binder: bool,
     /// it holds a weak link to the thread
     pub weak: bool,
-    /// a node below it holds a link to the thread: it may manage that link
+    /// it may manage a link of the thread: the binder is below it, or a weak link is below it on a thread
+    /// nobody is bound to (on a bound thread a weak link below it is not enough, `sight`)
     pub manages: bool,
     /// the thread has a binder
     pub bound: bool,
@@ -217,6 +218,8 @@ pub(crate) async fn sight<C: tokio_postgres::GenericClient + Sync>(c: &C, org_id
             &[&org_id, &peers, &names, &super::hub_thread_ops::WHY_THREAD_GONE],
         )
         .await?;
+    // threads with a weak link below the owner: whether that gives it sight is settled once the binder is known
+    let mut weak_below: HashSet<(String, String)> = HashSet::new();
     for r in rows {
         let key: (String, String) = (r.get(0), r.get(1));
         let Some(seen) = s.threads.get_mut(&key) else {
@@ -229,9 +232,23 @@ pub(crate) async fn sight<C: tokio_postgres::GenericClient + Sync>(c: &C, org_id
             seen.bound |= primary;
             seen.binder |= primary && mine;
             seen.weak |= !primary && mine;
-            seen.manages |= under;
+            // MANAGING A LINK IS HAVING THE RIGHT TO REMOVE IT (plan section 4.3, `hub_thread_ops::may_drop_weak`;
+            // ruling coordinator-opus 2026-12-04 08:44Z on review finding OT-15): the binder below the owner is
+            // its to manage. A weak link below it is only when the thread has no binder, or the binder is below
+            // it too (then the line above already says so): on a bound thread the right needs both endpoints,
+            // and being above the weak-link agent alone gives no sight of what others do there. (An owner here is
+            // neither top-level nor a primary holder: those see everything, above.)
+            seen.manages |= primary && under;
+            if !primary && under {
+                weak_below.insert(key);
+            }
         } else {
             seen.lost |= mine || under;
+        }
+    }
+    for key in weak_below {
+        if let Some(seen) = s.threads.get_mut(&key) {
+            seen.manages |= !seen.bound;
         }
     }
     Ok(s)
