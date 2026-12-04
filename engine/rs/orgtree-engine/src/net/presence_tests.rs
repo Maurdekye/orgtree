@@ -315,3 +315,23 @@ fn a_hubs_features_are_news_to_the_feed_when_first_known_or_changed() {
     assert!(!features_news(Some(new), Some(new)), "the same again");
     assert!(!features_news(Some(new), None) && !features_news(None, None), "a failed read says nothing");
 }
+
+/// Review 2026-12-04 (@threads-astra): two reads of one hub overlap. A read that fails does not put back what
+/// it saw when it began over what another read wrote meanwhile, and the feed is told by what was really replaced.
+#[test]
+#[nolog]
+fn a_failed_read_keeps_a_newer_answer_of_a_hubs_features() {
+    let (old, new) = (Features { last_active: true, threads: false }, Features { last_active: true, threads: true });
+    let t = Instant::now();
+    let (mid, later) = (t + Duration::from_secs(1), t + Duration::from_secs(2));
+    // alone: a success is written; a failure keeps the cached answer until the next refresh; nothing known stays so
+    assert_eq!(after_features(Some((old, t)), Some((old, t)), Some(new), later), (Some(new), Some((new, later))));
+    assert_eq!(after_features(Some((old, t)), Some((old, t)), None, later), (Some(old), Some((old, later))));
+    assert_eq!(after_features(None, None, None, later), (None, None));
+    // overlapping: another read wrote `new` at `mid`; this one began with `old` and failed
+    assert_eq!(after_features(Some((old, t)), Some((new, mid)), None, later), (Some(new), None), "the newer answer stays, with its own time");
+    assert_eq!(after_features(None, Some((new, mid)), None, later), (Some(new), None));
+    // ... or succeeded with what the other already wrote: written, and no news (decided by what it replaces)
+    assert_eq!(after_features(Some((old, t)), Some((new, mid)), Some(new), later), (Some(new), Some((new, later))));
+    assert!(!features_news(Some(new), Some(new)) && features_news(Some(old), Some(new)));
+}

@@ -323,17 +323,33 @@ pub(crate) async fn hub_features_known(engine: &Engine, org_id: i64, hub_id: &st
         let lists = |name: &str| health["features"].as_array().is_some_and(|f| f.iter().any(|x| x == name));
         Features { last_active: lists("last_active"), threads: lists("threads") }
     });
-    let (_, keep) = after_read(cached.map(|c| (true, c.1)), read.map(|_| true), now);
-    let known = read.or(cached.map(|c| c.0));
-    if let (Some(features), Some((_, at))) = (known, keep) {
-        engine.net.presence.features.pin().insert(key, (features, at));
+    // Another read of the same hub may have finished while this one waited (review 2026-12-04, @threads-astra):
+    // what is in the cache NOW is what this read replaces or keeps, not what was there when it began.
+    let features = engine.net.presence.features.pin();
+    let current = features.get(&key).copied();
+    let (known, write) = after_features(cached, current, read, now);
+    if let Some(entry) = write {
+        features.insert(key, entry);
     }
     // the feed's hub rows carry them (`net::block`): the desktop reads again when they are first known or have
-    // changed, and hears nothing of a refresh that says the same (review 2026-12-04, @threads-astra)
-    if features_news(cached.map(|c| c.0), read) {
+    // changed, and hears nothing of a refresh that says the same
+    if features_news(current.map(|c| c.0), read) {
         crate::changes::notify_id(engine, org_id, vec![crate::changes::Change::Net]);
     }
     known
+}
+
+/// What a read of a hub's features leaves: the answer, and what to write to the cache (None: leave it).
+/// `began`: the entry when the read began; `current`: the entry now. A read that succeeded is written. A read
+/// that failed keeps the cached answer until the next refresh (`after_read`'s rule) only when nobody wrote
+/// since it began: a newer entry stays as it is, and is the answer.
+#[nolog]
+pub(crate) fn after_features(began: Option<(Features, Instant)>, current: Option<(Features, Instant)>, read: Option<Features>, now: Instant) -> (Option<Features>, Option<(Features, Instant)>) {
+    match (read, current) {
+        (Some(f), _) => (Some(f), Some((f, now))),
+        (None, Some(c)) if began.is_some_and(|b| b.1 == c.1) => (Some(c.0), Some((c.0, now))),
+        (None, c) => (c.map(|c| c.0), None),
+    }
 }
 
 /// Is what a hub just said of its features news to the feed: read now, and not what was known before?
