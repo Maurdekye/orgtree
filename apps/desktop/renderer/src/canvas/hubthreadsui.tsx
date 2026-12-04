@@ -26,7 +26,7 @@ import { ORG_INBOX_NOT_HERE } from './threadrefs'
 import {
   NO_THREADS_HUB, THREAD_FOLD, THREAD_FOLD_W, heldHubThreads, hubThreadOf, hubThreadsOf, hubThreadsSupport,
   hubThreadsVersion, mergeThreads, parseThreadKey, presetLinksWords, subscribeHubThreads, threadAddress, threadChipClass,
-  threadChipId, threadChips, threadContacts, threadKey, threadNodeChoices, threadNodeWords, threadPeer, threadRef,
+  newThreadOff, threadChipId, threadChips, threadContacts, threadKey, threadNodeChoices, threadNodeWords, threadPeer, threadRef,
   presetBinderArg, threadRequestRow, threadRequestWords, threadRowActions, threadRows, threadNameNote, threadSlug, threadTitle, threadsSig, validThreadName,
 } from './hubthreads'
 import type { ThreadInbox, ThreadNode } from './hubthreads'
@@ -257,13 +257,16 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
   const rows = threadRows(mergeThreads(all, inbox?.threads))
   const contacts = threadContactOptions(threadContacts(net), mailAt)
   const peer = threadPeer(contact), slugName = threadSlug(title)
-  const canCreate = support === 'ok' && !!peer && validThreadName(slugName)
+  // per contact: off when every hub that reaches the one typed says it has no threads (hubthreads.ts `newThreadOff`)
+  const contactWhy = support === 'ok' ? newThreadOff(contact, net?.hubs ?? null) : null
+  const canCreate = support === 'ok' && !contactWhy && !!peer && validThreadName(slugName)
   const binders = threadNodeOptions(threadNodeChoices(nodes, 'binder'), nodes)
   const hubWhy = support === 'hub' ? NO_THREADS_HUB : undefined
   const requests = inbox?.thread_requests ?? [], presets = inbox?.thread_presets ?? []
   return (
     <div className="org-threads">
       {support === 'hub' && <div className="dim org-threads-note" role="note">{NO_THREADS_HUB}</div>}
+      {contactWhy && <div className="dim org-threads-note" role="note">{contactWhy}</div>}
       <form className="org-threads-new" aria-label="New thread" onSubmit={(e) => {
         e.preventDefault()
         if (!canCreate) return
@@ -287,7 +290,7 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
         <PickField label="Binder of the new thread" none="no binder" value={binder ? binderId(binder) : ''} options={binders}
           disabled={support !== 'ok'} title={hubWhy} onPick={(o) => setBinder(binderKey(o))} />
         <button type="submit" disabled={!canCreate}
-          title={hubWhy ?? (canCreate ? undefined : 'Give a contact and a name')}>{binder ? 'Create and bind' : 'Create thread'}</button>
+          title={hubWhy ?? contactWhy ?? (canCreate ? undefined : 'Give a contact and a name')}>{binder ? 'Create and bind' : 'Create thread'}</button>
       </form>
       {requests.length > 0 && (
         <div className="org-threads-requests">
@@ -391,6 +394,7 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
             const to = threadPeer(presetContact[p.id] ?? '')
             // a preset whose binder was left out of the template is used only once someone is chosen for it
             const binderArg = presetBinderArg(p, presetBinder[p.id])
+            const toWhy = support === 'ok' ? newThreadOff(presetContact[p.id] ?? '', net?.hubs ?? null) : null
             return (
               <div key={p.id} className="org-threads-preset">
                 <span><code>{p.name}</code> <span className="dim">{presetLinksWords(p)}</span></span>
@@ -401,8 +405,8 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
                     options={[{ id: '@extern', label: 'no binder (the org mailbox)', kind: 'plain', pin: true }, ...binders]}
                     onPick={(o) => setPresetBinder((m) => ({ ...m, [p.id]: binderKey(o) }))} />
                 )}
-                <button type="button" disabled={!to || support !== 'ok' || !binderArg}
-                  title={hubWhy ?? (!binderArg ? 'Its binder was left out of the template: choose one first' : undefined)}
+                <button type="button" disabled={!to || support !== 'ok' || !!toWhy || !binderArg}
+                  title={hubWhy ?? toWhy ?? (!binderArg ? 'Its binder was left out of the template: choose one first' : undefined)}
                   onClick={() => sendThread(slug, toast, { action: 'apply_preset', peer: to, thread: p.name, preset: p.ref ?? `${p.name}#${p.id}`, ...(binderArg ?? {}) },
                     `Thread ${p.name} opened with ${to}`, again)}>Use</button>
               </div>

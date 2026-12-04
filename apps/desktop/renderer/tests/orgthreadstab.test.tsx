@@ -51,9 +51,9 @@ function engine(t: TestContext): Sent[] {
   t.after(() => { globalThis.fetch = old })
   return sent
 }
-const mount = async (t: TestContext) => {
+const mount = async (t: TestContext, net: unknown = NET, inbox: Record<string, unknown> = { threads: THREADS }) => {
   const toasts: string[] = []
-  const view = await mountView(<OrgThreadsTab slug="acme" inbox={{ threads: THREADS }} net={NET as never} nodes={NODES} toast={(lines) => { toasts.push(...lines) }} />, (el) => el)
+  const view = await mountView(<OrgThreadsTab slug="acme" inbox={inbox as never} net={net as never} nodes={NODES} toast={(lines) => { toasts.push(...lines) }} />, (el) => el)
   t.after(() => view.unmount())
   await inAct(async () => { await flush(8) })
   return { view, toasts }
@@ -166,4 +166,52 @@ test('a long name in a chip of the Threads tab ends in an ellipsis', () => {
   for (const part of ['min-width: 0', 'flex: 0 1 auto', 'white-space: nowrap']) assert.ok(name.includes(part), `${part} in: ${name}`)
   assert.match(css, /\.org-threads-links \.badge \{[^}]*overflow: hidden/, 'and the chip itself clips')
   assert.doesNotMatch(css, /\.org-threads-links[^{]*\.ref-chip/, 'no rule for a link chip that is no longer there')
+})
+
+// USER 2026-12-04 17:48Z mbbad86631ed1: "opening threads should be refused on a mailhub that doesn't support them",
+// and 17:50Z m2950bea2b35d: "if there are multiple hubs an identity is reachable through, but only one of them
+// supports threads, then prefer that one and don't refuse because any hub doesnt support it". The tab says so for
+// the contact that was chosen, before anything is sent: one hub of the org has threads here, the other has not.
+test('§4 a contact only a hub without threads reaches: create and a preset are off, and the hub is named', async (t) => {
+  const sent = engine(t)
+  const net = { slug: 'acme', hubs: [
+    { enabled: true, name: 'office', version: '2.7.0', features: ['threads'], roster: [{ slug: 'alex.3f9c2a', username: 'Alex' }, { slug: 'both.1b2c3d' }] },
+    { enabled: true, name: 'depot', version: '2.6.1', features: ['blocks'], roster: [{ slug: 'sam.77aa01' }, { slug: 'both.1b2c3d' }] },
+  ] }
+  const preset = { id: 7, name: 'triage', ref: 'triage#7', binder: { name: 'scout', kind: 'agent' }, weak: [] }
+  const { view } = await mount(t, net, { threads: THREADS, thread_presets: [preset] })
+  const form = view.el.querySelector('form.org-threads-new')!
+  const create = form.querySelector<HTMLButtonElement>('button[type="submit"]')!
+  const contact = by(form, 'Contact') as HTMLInputElement
+  const why = 'Mail hub depot (Mail hub 2.6.1) has no thread support: threads need Mail hub 2.7.0 or later.'
+  await typeInto(by(form, 'Thread name') as HTMLInputElement, 'release-notes')
+  // POSITIVE CONTROL: with a contact a hub with threads reaches, the thread can be made
+  await typeInto(contact, 'alex.3f9c2a')
+  assert.equal(create.disabled, false)
+  assert.equal(view.el.querySelector('.org-threads-note'), null)
+  // sam is on depot alone
+  await typeInto(contact, 'sam.77aa01')
+  assert.equal(create.disabled, true)
+  assert.equal(create.title, why)
+  assert.equal(view.el.querySelector('.org-threads-note')?.textContent, why, 'said in the tab, not only on hover')
+  await inAct(() => { form.dispatchEvent(new (W().Event)('submit', { bubbles: true, cancelable: true })) })
+  assert.deepEqual(sent, [], 'and nothing is sent')
+  // reachable through both: the hub with threads is the way, so nothing is refused
+  await typeInto(contact, 'both.1b2c3d')
+  assert.equal(create.disabled, false)
+  assert.equal(view.el.querySelector('.org-threads-note'), null)
+  // an address no hub lists is the engine's to judge
+  await typeInto(contact, 'new.000000')
+  assert.equal(create.disabled, false)
+  // the preset's Use, per the contact typed for it
+  const row = view.el.querySelector('.org-threads-preset')!
+  const use = [...row.querySelectorAll('button')].find((b) => b.textContent === 'Use') as HTMLButtonElement
+  const to = by(row, 'Contact for the preset triage') as HTMLInputElement
+  await typeInto(to, 'alex.3f9c2a')
+  assert.equal(use.disabled, false, 'POSITIVE CONTROL')
+  await typeInto(to, 'sam.77aa01')
+  assert.equal(use.disabled, true)
+  assert.equal(use.title, why)
+  await typeInto(to, 'both.1b2c3d')
+  assert.equal(use.disabled, false)
 })

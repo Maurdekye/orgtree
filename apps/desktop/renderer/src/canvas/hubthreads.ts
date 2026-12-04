@@ -111,6 +111,23 @@ export function hubThreadsSupport(inbox: ThreadInbox | null | undefined,
   return 'hub'
 }
 
+/** WHY NO THREAD CAN BE MADE WITH THIS CONTACT, or null when one can (USER 2026-12-04 mbbad86631ed1: "opening
+ *  threads should be refused on a mailhub that doesn't support them"; m2950bea2b35d: "if there are multiple hubs
+ *  an identity is reachable through, but only one of them supports threads, then prefer that one and don't refuse
+ *  because any hub doesnt support it"). The engine makes the thread on a hub that lists the contact and has
+ *  threads (net/threads.rs `hub_to_create`), so it is off only when every enabled hub that lists the contact says
+ *  it has none; the reason names those hubs. A hub that tells no features is not counted against threads, and an
+ *  address no hub lists is the engine's to judge. */
+export function newThreadOff(contact: string,
+  hubs?: readonly (Pick<NetHub, 'features' | 'enabled'> & { name?: string | null; version?: string | null; address?: string; roster?: readonly { slug: string }[] })[] | null): string | null {
+  const address = threadAddress(contact)
+  if (!address || !hubs) return null
+  const reach = hubs.filter((h) => h.enabled !== false && (h.roster ?? []).some((p) => threadAddress(p.slug) === address))
+  if (!reach.length || reach.some((h) => !Array.isArray(h.features) || h.features.includes('threads'))) return null
+  const names = reach.map((h) => (h.name || h.address || 'this one') + (h.version ? ` (Mail hub ${h.version.replace(/^v/, '')})` : ''))
+  return `Mail hub${names.length > 1 ? 's' : ''} ${names.join(' and ')} ${names.length > 1 ? 'have' : 'has'} no thread support: threads need Mail hub 2.7.0 or later.`
+}
+
 // ------------------------------------------------------------------ the canvas: chips and lines
 
 /** Chips under the org mailbox tile fold into one past this many, as an owner's watchdog chips do. */

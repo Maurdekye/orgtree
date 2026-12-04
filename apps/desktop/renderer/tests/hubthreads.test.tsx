@@ -332,3 +332,23 @@ test('a drop on a thread chip that asks first: bind or replace, or a weak link f
   await inAct(() => { buttons().find((b) => b.textContent === 'Bind')!.click() })
   assert.equal(bound, 1)
 })
+
+// USER 2026-12-04 mbbad86631ed1 and m2950bea2b35d: a thread is refused only when no hub that reaches the contact has
+// threads; the reason names the hubs.
+test('newThreadOff: per contact, any hub with threads is enough; a hub that says nothing is not counted against', async () => {
+  const { newThreadOff } = await import('../src/canvas/hubthreads')
+  const old = { enabled: true, name: 'depot', version: 'v2.6.1', address: 'http://d:8765', features: ['blocks'], roster: [{ slug: 'Sam.77aa01' }, { slug: 'both.1b2c3d' }] }
+  const cap = { enabled: true, name: 'office', version: '2.7.0', address: 'http://o:8765', features: ['threads'], roster: [{ slug: 'alex.3f9c2a' }, { slug: 'both.1b2c3d' }] }
+  assert.equal(newThreadOff('alex.3f9c2a', [old, cap]), null)
+  assert.equal(newThreadOff('both.1b2c3d', [old, cap]), null, 'the capable hub is the way')
+  assert.equal(newThreadOff('@net:sam.77aa01', [old, cap]), 'Mail hub depot (Mail hub 2.6.1) has no thread support: threads need Mail hub 2.7.0 or later.')
+  // two hubs without, one with no name and no version (a v1 hub): by its address
+  const v1 = { enabled: true, address: 'http://h:8765', features: [], roster: [{ slug: 'sam.77aa01' }] }
+  assert.equal(newThreadOff('sam.77aa01', [old, v1]), 'Mail hubs depot (Mail hub 2.6.1) and http://h:8765 have no thread support: threads need Mail hub 2.7.0 or later.')
+  // not counted against threads: a hub whose features are not told, a hub switched off, an address nobody lists
+  assert.equal(newThreadOff('sam.77aa01', [old, { enabled: true, roster: [{ slug: 'sam.77aa01' }] }]), null)
+  assert.equal(newThreadOff('sam.77aa01', [{ ...cap, roster: old.roster, enabled: false }, old]), 'Mail hub depot (Mail hub 2.6.1) has no thread support: threads need Mail hub 2.7.0 or later.')
+  assert.equal(newThreadOff('new.000000', [old, cap]), null)
+  assert.equal(newThreadOff('', [old]), null)
+  assert.equal(newThreadOff('sam.77aa01', null), null)
+})
