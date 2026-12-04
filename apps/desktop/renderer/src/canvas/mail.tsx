@@ -54,7 +54,7 @@ import { AgentLink, AgentName } from './identity'
 import { megaphoneWords } from './inboxwarning'
 import { WatchdogLink } from './watchdoglink'
 import { HubContactChip, requestTranscriptMail, useAgentMentions, useOrgMentionCandidates } from './agentmentions'
-import { hubThreadsOf, mailRowThread, threadChips, threadPeer, threadViewState, threadsKnown } from './hubthreads'
+import { hubThreadsOf, mailRowThread, threadChips, threadPeer, threadViewState, threadsKnown, threadsSig } from './hubthreads'
 import { OrgThreadsTab, ThreadLink } from './hubthreadsui'
 import { ConnectionList, NO_RECENCY, UnblockCheck, hubDotTitle } from './connectionlist'
 import { hubListControls, useOrgBlocks } from './orgblocks'
@@ -2494,14 +2494,19 @@ export function OrgInboxModal({ inbox, net, map, slug, toast, close, jumpTo,
   // (the org's whole list of threads is read for it: the feed holds only the open, linked ones, and a closed
   // thread nobody is linked to is still a thread the org has)
   const [viewAll, setViewAll] = useState<{ key: string; list: HubThread[] | null } | null>(null)
+  // Read again for every request to open a thread (`threadSeq`: the same reference clicked again is a new
+  // request) and whenever the feed's threads change, and never answered from the reading before: a thread that
+  // went since must not read as available from an old list (review 2026-12-04, measured by threads-astra).
+  const viewFeedSig = threadsSig(inbox?.threads)
   useEffect(() => {
-    if (!viewKey) { setViewAll(null); return }
+    setViewAll(null)
+    if (!viewKey) return
     let dead = false
     getOrgThreads(slug)
       .then((r) => { if (!dead) setViewAll({ key: viewKey, list: r.threads }) })
       .catch(() => { if (!dead) setViewAll({ key: viewKey, list: null }) })
     return () => { dead = true }
-  }, [slug, viewKey])
+  }, [slug, viewKey, threadSeq, viewFeedSig])
   const viewList = viewAll && viewAll.key === viewKey ? viewAll : null
   const viewState = view
     ? threadViewState(viewList?.list ?? hubThreadsOf(slug)?.list ?? [], threadsKnown(inbox), Boolean(viewList?.list),

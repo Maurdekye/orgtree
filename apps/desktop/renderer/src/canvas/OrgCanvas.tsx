@@ -92,7 +92,7 @@ import { ForegroundViewContext, mailRefTarget, useRefRoutes } from './reflinks'
 import type { ResolvedRef } from './reflinks'
 import type { TypedRef } from './workrefs'
 import { hasUnseenUserMention, liveMentionCandidatesFromTree, noteKnownOrg, registerOrgInboxOpener, setOrgMentionCandidates, useSeenMentions } from './agentmentions'
-import { THREAD_FOLD, setHubThreads, threadChipDropAction, threadChipId, threadChips, threadDropHint, threadLines, threadPeer, threadQueueLinks, tileThreadChoice } from './hubthreads'
+import { THREAD_CHIP, THREAD_FOLD, setHubThreads, threadChipDropAction, threadChipId, threadChips, threadDropHint, threadLines, threadPeer, threadQueueLinks, tileThreadChoice } from './hubthreads'
 import { HubThreadChips } from './hubthreadsui'
 import { setNetRoster } from './netmentions'
 import { NodeInboxModal, OrgInboxModal } from './mail'
@@ -1523,7 +1523,9 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   const surfaceBody = useSurfaceDocument().body
   useEffect(() => {
     if (tree.org_inbox?.enabled === false || !tree.org_inbox?.visible) {
-      setDropId(current => current === INBOX ? null : current)
+      // (the tile and the thread chips under it go together: a drop target, hint or lit chip of theirs goes too)
+      setDropId(current => current === INBOX || current?.startsWith(THREAD_CHIP) ? null : current)
+      setThreadHint(null); setHotThread(null)
     }
   }, [tree.org_inbox?.enabled, tree.org_inbox?.visible])
   // FR-3: desks pinned to screenspace (pins.tsx). Desktop only — the mobile
@@ -3682,8 +3684,10 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
     .catch((err: Error) => toast([`error: ${err.message}`]))
 
   /** The thread chip under a point, while the chips are drawn (not at far zoom, not folded into "N threads"). */
-  const threadChipAt = (world: Pt) => {
+  const threadChipAt = (world: Pt, dragId?: string) => {
     if (compact || lod === 'mini' || tree.org_inbox?.enabled === false || !tree.org_inbox?.visible) return null
+    // only a live node is linked to a thread: a retired one is offered no chip (the engine would refuse it)
+    if (dragId !== undefined && mapRef.current.get(dragId)?.state !== 'live') return null
     const chips = threadChips(tree.org_inbox)
     if (chips.folded) return null
     for (const t of chips.threads) {
@@ -3704,7 +3708,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
     const banned = descendantsOf(dragId); banned.add(dragId); banned.add(DRAFT)
     // a thread chip sits under the mailbox tile and is a target of its own (checked first: it is the smaller one)
     {
-      const chip = threadChipAt(world)
+      const chip = threadChipAt(world, dragId)
       if (chip) return threadChipId(chip)
     }
     // C0: the org-mailbox panel is a drop target too — dropping an agent on it
@@ -5157,8 +5161,14 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   // A PROJECT-BOUND THREAD DRAWS NOTHING NEW (plan section 4.6): its mail goes where the project's queue and relay
   // lines already run. While its chip is hovered or focused those lines are lit, from the bound project down to
   // the listening workers (hubthreads.ts `threadQueueLinks`; review 2026-12-04, OT-14).
-  const hotQueue = hotThread?.binder?.kind === 'project'
-    ? threadQueueLinks(hotThread.binder.name, fqLinks, isProjectId) : null
+  // (only while that chip is still drawn, and by what the feed says of the thread NOW: a chip that went away under
+  // the pointer, at far zoom, folded into "N threads", closed or unbound, fires no leave; review 2026-12-04, OT-23)
+  const hotChips = hotThread && !compact && lod !== 'mini' && tree.org_inbox?.enabled !== false && tree.org_inbox?.visible
+    ? threadChips(tree.org_inbox) : null
+  const hotNow = hotThread && hotChips && !hotChips.folded
+    ? hotChips.threads.find((t) => threadChipId(t) === threadChipId(hotThread)) ?? null : null
+  const hotQueue = hotNow?.binder?.kind === 'project'
+    ? threadQueueLinks(hotNow.binder.name, fqLinks, isProjectId) : null
   for (const l of fqLinks) bowed(l.key, l.owner, l.project, 'edge fq-line' + (l.paused ? ' off' : '') + (hotQueue?.has(l.key) ? ' thread-hot' : ''))
   for (const l of slLinks) bowed(l.key, l.owner, l.project, 'edge slot-line' + (l.holding ? '' : ' wait'))
   // a project event listener's cyan line completes the CMY triplet (user
