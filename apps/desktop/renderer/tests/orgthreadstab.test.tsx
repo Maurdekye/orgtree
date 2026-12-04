@@ -13,6 +13,8 @@
 // Run:  cd apps/desktop/renderer && node tests/run.mjs orgthreadstab
 import { flush, inAct, mountView } from './harness'
 import test from 'node:test'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import type { TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import type { HubThread } from '../src/types'
@@ -136,4 +138,17 @@ test('§3 a new thread: its contact typed or taken from the list, its binder cho
   assert.equal(create.textContent, 'Create and bind')
   await inAct(async () => { create.click(); await flush(4) })
   assert.deepEqual(sent, [{ action: 'create', peer: PEER, thread: 'release-notes', agent: 'kid', role: 'primary' }])
+})
+
+declare const __SRC_DIR__: string
+
+// Review 2026-12-04 (@threads-neon, mounted at e7ca474): a chip too long for its column was clipped mid-letter.
+// An ellipsis is drawn only in a block: the name's link in a chip of the Threads tab is one, on one line.
+test('a long name in a chip of the Threads tab ends in an ellipsis', () => {
+  const css = readFileSync(path.join(__SRC_DIR__, 'styles.css'), 'utf8')
+  const rule = /\.org-threads-links \.badge \.ref-chip\.ref-chip \{([^}]*)\}/.exec(css)?.[1] ?? ''
+  for (const part of ['display: block', 'overflow: hidden', 'text-overflow: ellipsis', 'white-space: nowrap', 'min-width: 0']) {
+    assert.ok(rule.replace(/\/\*[\s\S]*?\*\//g, '').includes(part), `${part} in: ${rule}`)
+  }
+  assert.match(css, /\.org-threads-links \.badge \{[^}]*overflow: hidden/, 'and the chip itself clips')
 })
