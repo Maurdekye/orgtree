@@ -58,6 +58,10 @@ fn in_thread(row: &Value, route: &'static str, only: Vec<i64>) -> Vec<crate::dom
 #[logged]
 pub(super) async fn bind_thread(engine: &Engine, tx: &Transaction<'_>, org: i64, raw: &Value, row: &Value) -> Result<Vec<Change>> {
     let (Some(peer), Some(name)) = (row["peer"].as_str(), row["hub_thread"].as_str()) else { return Ok(Vec::new()) };
+    // mail of a thread that was removed never binds the thread that took its name
+    if !crate::domain::hub_threads::row_in_todays_thread(tx, org, row).await? {
+        return Ok(Vec::new());
+    }
     let multi = crate::feed::groups::effective_settings(raw, &engine.settings.defaults())["org_inbox_multi_holder"].as_bool().unwrap_or(false);
     crate::domain::hub_thread_ops::bind_on_first_mail(tx, org, peer, name, row["id"].as_i64().unwrap_or(0), multi).await
 }

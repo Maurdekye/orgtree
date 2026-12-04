@@ -125,6 +125,16 @@ the mailbox's mail does (`threaded`, then `route_tx`), D13/D14 looking only at r
 (same peer and the same `hub_thread`, NULL included). Mail that names a thread no hub has told the org of binds
 nothing.
 
+- **Only today's thread.** A row records the thread it came in (`thread_refs`). Mail of a thread that was removed,
+  handled after another thread took its name (it was held, or waited), neither binds that thread nor is delivered
+  into it (`hub_threads::row_in_todays_thread`, checked by `bind_thread` and `route_in`): it goes as the
+  mailbox's mail does, and an answer to it is refused as before.
+- **A request for that binding is settled** by it as granted (`settled_by` `@system`), with
+  `thread.audience.granted`, and the agent that asked is told when it is not the binder's own desk.
+- **Waiting thread mail with no mailbox holder** is looked at by every release pass: the thread is bound once
+  somebody can be (a top-level agent that joined), and the mail handed over; a thread row that still has no
+  handler stays waiting, and the pass grants no mailbox audience (plain waiting mail still waits for a holder).
+
 `delivered_to` is written as for any row. `thread.mail.waiting` is emitted for each real recipient (section 7).
 
 A row that arrives while its thread's create-and-bind is `pending` is stored with `thread_held` and released once,

@@ -1344,8 +1344,13 @@ async fn release_after(engine:&Arc<Engine>,org:i64,after:i64) -> Result<(usize,i
     // pass returned before looking at any row). Only such rows go on in this pass, and they are chosen in SQL, before
     // the page is cut: the recurring pass always starts from the first row, so a page of 100 waiting rows of other
     // conversations would otherwise hide a bound thread's row behind it for good (review 2026-12-04, OT-25).
-    let bound_now="SELECT 1 FROM ot.hub_thread_links l JOIN ot.agents a ON a.id=l.node_id AND a.state='live'
-          WHERE l.org_id=$1 AND l.role='primary' AND l.ended_at IS NULL AND NOT l.pending";
+    //
+    // A waiting row of a thread that has NO binder yet goes on too, once it can get one (USER 2026-12-04
+    // m3f1af8bc29a9: a thread's first mail binds it): it arrived when nobody could be bound (no holder, no weak
+    // mailbox link, no top-level agent) and would otherwise stay stranded after one joined (review 2026-12-04,
+    // @threads-astra). So every waiting thread row is looked at; each is bound if it can be, and one that still has
+    // no handler stays waiting (`holderless` below).
+    let mut holderless=false;
     if !rows.iter().any(|r|r["dnd_held"]==true) {
         let settings=crate::feed::groups::effective_settings(&raw,&engine.settings.defaults());
         let multi=settings["org_inbox_multi_holder"].as_bool().unwrap_or(false);
@@ -1354,10 +1359,11 @@ async fn release_after(engine:&Arc<Engine>,org:i64,after:i64) -> Result<(usize,i
             // this page had none, but one behind it (a bound thread's row that arrived during Do not disturb, say)
             // must not be hidden by it either (review 2026-12-04, after OT-25).
             let bound=tx.query(&format!("SELECT to_jsonb(i) FROM ot.org_inbox i WHERE org_id=$1 AND id>$2 AND {RELEASABLE}
-                  AND (dnd_held OR (i.hub_thread IS NOT NULL AND EXISTS ({bound_now} AND l.peer=i.peer AND l.name=i.hub_thread)))
+                  AND (dnd_held OR i.hub_thread IS NOT NULL)
                 ORDER BY id LIMIT 100 FOR UPDATE"),&[&org,&after]).await?;
             if bound.is_empty() {return Ok((0,after));}
             rows=bound.iter().map(|r|r.get(0)).collect();
+            holderless=true;
         }
     }
     // no pre-routing here: it could write a grant before any row's own thread is known (review A6); each row's
@@ -1370,6 +1376,13 @@ async fn release_after(engine:&Arc<Engine>,org:i64,after:i64) -> Result<(usize,i
     let mut bound=Vec::new();
     for row in &rows {
         last=row["id"].as_i64().unwrap_or(last);
+        if holderless && row["dnd_held"]!=true {
+            // with no mailbox holder only a thread's own handler takes its mail: bind the thread if it can be
+            // bound now, and leave the row waiting when it still has no handler (it never reaches the mailbox's
+            // router here, which would grant the audience)
+            bound.extend(jobs::bind_thread(engine,&tx,org,&raw,row).await?);
+            if super::hub_threads::route_in(&*tx,org,row).await?.is_none() {continue;}
+        }
         let p=jobs::publish(engine,&tx,org,&raw,row).await?;
         changed|=p.changed;
         // each row's copies keep where their spark starts: a thread's node or the mailbox

@@ -1950,6 +1950,19 @@ pub(crate) async fn bind_on_first_mail(tx: &tokio_postgres::Transaction<'_>, org
     }
     after.holders(told);
     after.events.extend(thread_events::change(org_id, "thread.bound", peer, name, json!({"binder": node.name, "kind": node.kind, "replaced": false}), vec![node.id]));
+    // an open request for exactly this binding is answered by it, as a grant answers it (`bound`): settled, the
+    // event said, and the agent that asked told when it is not the one already told above (review 2026-12-04,
+    // @threads-astra: the request stayed open and a later explicit grant only said "already")
+    if let Some(r) = settle_request(tx, org_id, peer, name, node.id, Role::Primary, "granted", BY).await? {
+        let requester = requester_name(tx, r).await?;
+        after.events.extend(thread_events::change(org_id, "thread.audience.granted", peer, name, json!({"requester": requester, "role": "primary"}), vec![node.id, r]));
+        let already = matches!(&desk, Desk::Agent(id, _) if *id == r) || after.mailboxes.contains(&r);
+        if !already && !requester.is_empty() {
+            let to = Desk::Agent(r, requester);
+            post(tx, org_id, &to, &format!("Your request to bind thread {name} with {peer} to {} is settled: the thread had no binder when mail arrived in it, so it was bound to it.", node.called()), true, None).await?;
+            after.told(&to, false);
+        }
+    }
     after.agents.push(node.id);
     audit(tx, org_id, "thread_bind", BY, Some(node.id), json!({"peer": peer, "thread": name, "node": node.name, "kind": node.kind, "replaced": Value::Null, "auto": "first mail"})).await?;
     let mut ch = vec![Change::OrgInbox, Change::Audiences, Change::Events];

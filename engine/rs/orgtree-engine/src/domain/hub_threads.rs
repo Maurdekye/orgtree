@@ -702,6 +702,26 @@ pub(crate) enum In {
     Project { id: i64, name: String, link: i64 },
 }
 
+/// Whether a received row lies in the thread that has its name TODAY. The row records which thread it came in
+/// (`thread_refs`, `{hub: id}`, written when it arrived). When that thread was removed and another was made under
+/// the same name, mail of the old one that is only handled now (it was held, or waited) is not the new thread's:
+/// it neither binds it nor is delivered into it (review 2026-12-04, @threads-astra: binding and routing went by
+/// peer and name alone). A row with no recorded thread (none of its hub's catalog rows had an id when it arrived)
+/// is taken by its name, as before.
+#[logged]
+pub(crate) async fn row_in_todays_thread(c: &impl GenericClient, org: i64, row: &Value) -> Result<bool> {
+    let (Some(peer), Some(name)) = (row["peer"].as_str(), row["hub_thread"].as_str()) else { return Ok(true) };
+    let came_in = ref_pairs(row.get("thread_refs").filter(|v| !v.is_null()).cloned());
+    if came_in.is_empty() {
+        return Ok(true);
+    }
+    let today: Option<Value> = c
+        .query_one("SELECT jsonb_object_agg(hub, hub_ref) FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3 AND hub_ref <> ''", &[&org, &peer, &name])
+        .await?
+        .get(0);
+    Ok(still_that_thread(&[came_in], today.as_ref()))
+}
+
 /// Decide where a received `org_inbox` row goes because of its thread; None: it is routed as mail always was
 /// (no thread, or a thread with neither a binder nor a weak link that the row answers). Decides only: the
 /// caller (`orginbox_jobs::publish`, and the Do not disturb pull) acts on it.
@@ -709,6 +729,10 @@ pub(crate) enum In {
 pub(crate) async fn route_in(c: &impl GenericClient, org: i64, row: &Value) -> Result<Option<In>> {
     let (Some(peer), Some(name)) = (row["peer"].as_str(), row["hub_thread"].as_str()) else { return Ok(None) };
     if !peer.starts_with("@net:") || !valid_name(name) {
+        return Ok(None);
+    }
+    // mail of a thread that was removed, handled only now: the thread that has the name today is another one
+    if !row_in_todays_thread(c, org, row).await? {
         return Ok(None);
     }
     // a create-and-bind is on its way, or mail held for one still waits ahead of this row

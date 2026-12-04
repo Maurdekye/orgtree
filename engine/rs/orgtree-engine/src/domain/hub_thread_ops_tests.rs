@@ -602,6 +602,125 @@ async fn first_mail_during_org_do_not_disturb_binds_its_thread_on_arrival() {
     .await;
 }
 
+/// Review 2026-12-04 (@threads-astra, High): mail of a thread that was removed, handled only later, must not bind
+/// the thread that took its name, nor be delivered into it. The row records the thread it came in (`thread_refs`).
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn old_mail_of_a_removed_thread_neither_binds_nor_enters_the_thread_that_took_its_name() {
+    faked(vec![], async {
+        let w = world().await;
+        // the thread that has the name today is hub id 41; nobody is bound to it
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "again"})).await.unwrap();
+        w.known("41", "again", true, 1).await;
+        assert_eq!(w.binder("again").await, None, "POSITIVE CONTROL: no binder yet");
+        let waiting = |uid: &'static str, id: &'static str| {
+            let w = &w;
+            async move {
+                w.c.execute(
+                    "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, net_id, hub, hub_thread, thread_refs) VALUES ($1, $2, 'in', $3, 'x', $1, $4, 'again', $5)",
+                    &[&uid, &w.org, &PEER, &HUB, &json!({ HUB: id })],
+                )
+                .await
+                .unwrap();
+            }
+        };
+        // a waiting row of the thread that had the name BEFORE (hub id 40), released now
+        waiting("old-row", "40").await;
+        crate::domain::orginbox::release_page(&w.e, w.org).await.unwrap();
+        assert_eq!(w.binder("again").await, None, "old mail does not bind the thread that took the name");
+        assert_eq!(w.got("old-row").await, vec!["front"], "it goes as the mailbox's mail does, to the holder");
+        assert_eq!(w.mails(w.front, "had no binder when mail arrived").await, 0);
+        // bound to somebody else now: old mail still does not go to that binder
+        w.run(&Actor::User, json!({"action": "grant", "peer": PEER, "thread": "again", "agent": "kid"})).await.unwrap();
+        waiting("old-row-2", "40").await;
+        crate::domain::orginbox::release_page(&w.e, w.org).await.unwrap();
+        assert_eq!(w.got("old-row-2").await, vec!["front"], "nor is it delivered into the replacement's binder");
+        // POSITIVE CONTROL: mail of today's thread goes to its binder
+        waiting("new-row", "41").await;
+        crate::domain::orginbox::release_page(&w.e, w.org).await.unwrap();
+        assert_eq!(w.got("new-row").await, vec!["kid"]);
+        // and with no binder, mail of today's thread binds it
+        w.run(&Actor::User, json!({"action": "revoke", "peer": PEER, "thread": "again", "agent": "kid"})).await.unwrap();
+        waiting("new-row-2", "41").await;
+        crate::domain::orginbox::release_page(&w.e, w.org).await.unwrap();
+        assert_eq!(w.binder("again").await.as_deref(), Some("front"), "POSITIVE CONTROL: today's mail binds");
+    })
+    .await;
+}
+
+/// Review 2026-12-04 (@threads-astra, Medium): thread mail that arrived when nobody could be bound (no mailbox
+/// holder, no weak mailbox link, no top-level agent) waits; once a top-level agent is there, the release pass binds
+/// the thread to it and hands the mail over. Plain waiting mail of the main conversation still waits for a holder.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn waiting_thread_mail_is_bound_and_handed_over_once_somebody_can_be_bound() {
+    faked(vec![], async {
+        let w = world().await;
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "stranded"})).await.unwrap();
+        w.known("51", "stranded", true, 1).await;
+        // nobody is left: no mailbox holder, and no live agent at all
+        w.c.execute("UPDATE ot.audiences SET revoked_at = now() WHERE org_id=$1 AND grantor='@extern'", &[&w.org]).await.unwrap();
+        w.c.execute("UPDATE ot.agents SET state='archived' WHERE org_id=$1", &[&w.org]).await.unwrap();
+        assert!(crate::domain::orginbox::deliver_inbound_in(&w.e, w.org, PEER, "anyone?", vec![], "in-stranded", HUB, &[], Some("stranded")).await.unwrap());
+        assert!(crate::domain::orginbox::deliver_inbound_in(&w.e, w.org, PEER, "plain", vec![], "in-plain", HUB, &[], None).await.unwrap());
+        assert_eq!((w.binder("stranded").await, w.got("in-stranded").await), (None, Vec::<String>::new()), "POSITIVE CONTROL: nobody to bind, the mail waits");
+        crate::domain::orginbox::release_page(&w.e, w.org).await.unwrap();
+        assert_eq!(w.binder("stranded").await, None, "still nobody");
+        // a top-level agent joins
+        let chief: i64 = w.c.query_one("INSERT INTO ot.agents(org_id,name,parent_id,tier,state,born) VALUES($1,'chief',NULL,'sol','live','2026-12-04') RETURNING id", &[&w.org]).await.unwrap().get(0);
+        crate::domain::orginbox::release_page(&w.e, w.org).await.unwrap();
+        assert_eq!(w.binder("stranded").await.as_deref(), Some("chief"), "the waiting thread is bound to the agent that can take it now");
+        assert_eq!(w.got("in-stranded").await, vec!["chief"]);
+        assert_eq!(w.mails(chief, "bound to you").await, 1);
+        // the release pass grants no mailbox audience: the main conversation's waiting mail still waits
+        assert_eq!(w.got("in-plain").await, Vec::<String>::new(), "plain waiting mail waits for a holder, as before");
+        let holders: i64 = w.c.query_one("SELECT count(*) FROM ot.audiences WHERE org_id=$1 AND grantor='@extern' AND revoked_at IS NULL", &[&w.org]).await.unwrap().get(0);
+        assert_eq!(holders, 0, "no audience was granted by the release");
+    })
+    .await;
+}
+
+/// Review 2026-12-04 (@threads-astra, Medium): the automatic binding answers an open request for exactly that
+/// binding, as an explicit grant does: the request is settled as granted and `thread.audience.granted` is said.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn the_automatic_binding_settles_a_pending_request_for_it() {
+    faked(vec![], async {
+        let w = world().await;
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "wanted"})).await.unwrap();
+        w.known("61", "wanted", true, 1).await;
+        // the mailbox has no holder; `scout` holds a weak link to it, so first mail will bind the thread to scout.
+        // (An agent that may make the grant itself, a holder or a top-level agent, cannot file a request.)
+        w.c.execute("UPDATE ot.audiences SET revoked_at = now() WHERE org_id=$1 AND grantor='@extern'", &[&w.org]).await.unwrap();
+        w.c.execute("INSERT INTO ot.audiences (org_id, grantee, grantor, reason) VALUES ($1,'scout','@extern-weak','fixture')", &[&w.org]).await.unwrap();
+        // scout asks for the thread, and so does kid: both wait for a decider
+        w.run(&who(w.scout, "scout"), json!({"action": "request", "peer": PEER, "thread": "wanted", "role": "primary", "reason": "mine"})).await.unwrap();
+        w.run(&who(w.kid, "kid"), json!({"action": "request", "peer": PEER, "thread": "wanted", "role": "primary", "reason": "or mine"})).await.unwrap();
+        let requests = || {
+            let w = &w;
+            async move {
+                let rows = w.c.query("SELECT a.name, r.outcome, r.settled_by FROM ot.hub_thread_requests r JOIN ot.agents a ON a.id = r.grantee_id WHERE r.org_id=$1 AND r.name='wanted' ORDER BY a.name", &[&w.org]).await.unwrap();
+                rows.iter().map(|r| (r.get::<_, String>(0), r.get::<_, Option<String>>(1), r.get::<_, Option<String>>(2))).collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(requests().await, vec![("kid".to_string(), None, None), ("scout".to_string(), None, None)], "POSITIVE CONTROL: both requests are open");
+        assert!(crate::domain::orginbox::deliver_inbound_in(&w.e, w.org, PEER, "hello", vec![], "in-wanted", HUB, &[], Some("wanted")).await.unwrap());
+        assert_eq!(w.binder("wanted").await.as_deref(), Some("scout"));
+        assert_eq!(
+            requests().await,
+            vec![("kid".to_string(), None, None), ("scout".to_string(), Some("granted".to_string()), Some("@system".to_string()))],
+            "the request for the binding that was made is settled; another agent's request stays for its decider"
+        );
+        // an explicit grant of the same binding now has nothing left to do
+        let again = w.run(&Actor::User, json!({"action": "grant", "peer": PEER, "thread": "wanted", "agent": "scout"})).await.unwrap();
+        assert_eq!(again["already"], json!(true), "{again}");
+    })
+    .await;
+}
+
 /// OT-26: a reply knows which thread the answered mail was in for every kind of copy an agent can answer: a
 /// worker's copy of a project job, the binder's passive copy of a sent message, and a direct copy. After the
 /// thread went and another took its name, none of them is of the thread that is there.
