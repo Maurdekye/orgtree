@@ -595,6 +595,7 @@ async fn a_pending_request_goes_on_to_the_next_decider_when_its_decider_is_retir
         assert_eq!(pending[0]["decider"], json!("boss"), "the next agent that may make that grant: {pending:?}");
         assert_eq!(w.mails(w.boss, "asks for a weak link to thread release").await, 1, "and it has the request on its desk");
         assert!(gone.notify.contains(&w.boss), "its desk is told of the new mail");
+        assert!(gone.wake.contains(&w.boss), "and its turn is started: the request is mail to act on");
         // with the same "Audience requested" card as the first asking, and the request is the same one
         async fn cards(c: &tokio_postgres::Client, org: i64, to: Option<i64>) -> i64 {
             c.query_one(

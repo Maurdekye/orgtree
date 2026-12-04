@@ -31,7 +31,7 @@ ownership in the org mailbox (`orginbox_jobs::threaded`, D13/D14). User-facing t
   Memory only on the hub; it lapses after 600 s without a refresh and when the org goes offline.
 - History, conversation list and delete take `thread=<name>` or `main=1`. Typing may carry `thread`.
 
-## 2. Storage (migration 0095)
+## 2. Storage (migrations 0095 and 0096)
 
 - `ot.hub_threads`: what each hub says of the threads this org has there (thread news), one row per
   `(org_id, hub, peer, name)`; `peer` is `@net:<address>` as in `ot.org_inbox.peer`; `hub_ref` is the hub's id of
@@ -58,7 +58,8 @@ ownership in the org mailbox (`orginbox_jobs::threaded`, D13/D14). User-facing t
 
 | Module | Holds |
 | --- | --- |
-| `migrations/0095_hub_threads.sql` | the schema above |
+| `migrations/0095_hub_threads.sql` | the schema above. Frozen as the 4.9.0 alpha shipped it: a database made by the alpha records its checksum |
+| `migrations/0096_outside_job_copies.sql` | the index of outside job copies by recipient and turn (`mail_outside_job_copies`), which replaces 0095's `mail_thread_job_copies` |
 | `net/threads.rs` | the hub calls (create, state, send route), the poll body and the news/status answers |
 | `domain/hub_threads.rs` | catalog writes from news; the read API below; routing in (`route_in`); the send plan (`plan_send`); the status report (`status_report`); lifecycle (`node_gone`, `thread_gone`) |
 | `domain/hub_thread_ops.rs` | the permission table (section 6) and the operations: create, create-and-bind, grant, revoke, move, close, reopen, request, deny, presets |
@@ -285,7 +286,10 @@ Control path
   "Audience requested" card into the user's inbox.
 - `revoke` works while the org mailbox is closed off (it only removes); everything else is refused then.
 - When a node is retired, dissolved or deleted its links end (`nodes_gone`); open requests of a gone grantee or
-  requester are settled as denied by `@system`; requests whose decider is gone fall to the user.
+  requester are settled as denied by `@system`; a request whose decider is gone goes on to the next agent that may
+  decide it (found as at the first asking, with each candidate's relation to the grantee as it is now), and to the
+  user only when there is none. Whoever decides it gets the same notice and "Audience requested" card as at the
+  first asking, the agent's turn is started, and no second `thread.audience.requested` event is published.
 - A preset is applied with `preset=<name>` or `preset=<name>#<id>` when two share a name; `agent=@extern` means no
   binder (the default mailbox routing); the preset stays after use.
 - `orgtree_message thread=` is refused per recipient unless it has exactly one `@net:` recipient; nothing is sent.

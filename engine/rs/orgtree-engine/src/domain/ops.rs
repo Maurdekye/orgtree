@@ -2423,6 +2423,7 @@ async fn retire(org: &Arc<OrgHandle>, tx: &Transaction<'_>, actor: &Actor, req: 
     // threads goes to the mailbox holders, and they are told. A halt or a freeze keeps the links: the mail waits.
     let threads = super::hub_thread_ops::nodes_gone(tx, org.id, &ids, "its node was retired").await?;
     fx.mailboxes.extend(threads.notify);
+    fx.wake.extend(threads.wake);
     fx.pulses.extend(threads.changes);
     fx.slot_rechecks.extend(super::slots::departing_projects(tx, org.id, &ids).await?);
     fx.dogs_off.extend(crate::runtime::watchdogs::pause_owned(tx, &ids).await?);
@@ -2490,6 +2491,7 @@ async fn dissolve(org: &Arc<OrgHandle>, tx: &Transaction<'_>, actor: &Actor, req
     // hub threads: a dissolved project's binding, and its members' links, end like a retired node's
     let threads = super::hub_thread_ops::nodes_gone(tx, org.id, &done, "its node was dissolved").await?;
     fx.mailboxes.extend(threads.notify);
+    fx.wake.extend(threads.wake);
     fx.pulses.extend(threads.changes);
     fx.slot_rechecks.extend(super::slots::departing_projects(tx, org.id, &done).await?);
     fx.dogs_off.extend(crate::runtime::watchdogs::pause_owned(tx, &done).await?);
@@ -2520,6 +2522,7 @@ async fn delete(org: &Arc<OrgHandle>, tx: &Transaction<'_>, actor: &Actor, req: 
     // hub threads: a deleted node's links end (a node archived before lost them then)
     let threads = super::hub_thread_ops::nodes_gone(tx, org.id, &ids, "its node was deleted").await?;
     fx.mailboxes.extend(threads.notify);
+    fx.wake.extend(threads.wake);
     fx.pulses.extend(threads.changes);
     tx.execute(
         "UPDATE ot.mail SET state = 'retracted' WHERE recipient_agent_id = ANY($1) AND state IN ('pending', 'delivering')",

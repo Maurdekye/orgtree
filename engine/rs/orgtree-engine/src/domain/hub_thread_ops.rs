@@ -1848,7 +1848,7 @@ pub(crate) async fn thread_gone(tx: &tokio_postgres::Transaction<'_>, org_id: i6
     if after.user_mail {
         changes.push(Change::UserMail);
     }
-    Ok(Gone { notify: after.mailboxes, changes })
+    Ok(Gone { notify: after.mailboxes, changes, wake: Vec::new() })
 }
 
 /// What ended links tell after the caller's commit: the agents with a new note, and the changes to publish.
@@ -1856,6 +1856,10 @@ pub(crate) async fn thread_gone(tx: &tokio_postgres::Transaction<'_>, org_id: i6
 pub(crate) struct Gone {
     pub notify: Vec<i64>,
     pub changes: Vec<Change>,
+    /// The agents that got mail they must act on (a request handed on to them to decide): their turn is started,
+    /// as any mail that is no notice starts one. `notify` alone only refreshes a mailbox on screen (review
+    /// 2026-12-04: an idle next decider was never woken).
+    pub wake: Vec<i64>,
 }
 
 /// Nodes were retired, dissolved or deleted (never halted or frozen: those keep their links and the mail
@@ -1941,8 +1945,10 @@ pub(crate) async fn nodes_gone(tx: &tokio_postgres::Transaction<'_>, org_id: i64
     if !parts.is_empty() {
         gone.notify = hub_threads::tell_holders(tx, org_id, &format!("Thread links ended ({why}): {}.", parts.join("; "))).await?;
     }
-    // (the agents a request was handed on to have new mail too, and so has the user)
-    gone.notify.extend(handed);
+    // (the agents a request was handed on to have new mail too, and so has the user: their mailbox shows it, and
+    // the request starts their turn)
+    gone.notify.extend(handed.iter().copied());
+    gone.wake.extend(handed);
     if to_user {
         gone.changes.push(Change::UserMail);
     }
