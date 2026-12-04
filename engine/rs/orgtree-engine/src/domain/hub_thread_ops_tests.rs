@@ -823,6 +823,53 @@ async fn typing_finds_the_thread_of_the_mail_a_call_answers() {
     .await;
 }
 
+/// USER 2026-12-04 ma758eaa414bb ("these notifications for thread binding need particular styling") and review
+/// 2026-12-04 (@threads-astra): a link notice carries the typed event the desktop draws as a card, and an agent
+/// still reads the notice's own text: for a passive note to the mailbox's holder, and for the note that wakes
+/// an agent whose request was granted.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_link_notice_carries_its_card_and_is_still_read_by_its_own_text() {
+    faked(vec![], async {
+        let w = world().await;
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "auth-fix"})).await.unwrap();
+        w.known("13", "auth-fix", true, 1).await;
+        // kid asks for the thread; boss (top-level) grants it: kid's note wakes it, front's (the holder) is passive
+        w.run(&who(w.kid, "kid"), json!({"action": "request", "peer": PEER, "thread": "auth-fix", "role": "primary", "reason": "mine"})).await.unwrap();
+        w.run(&who(w.boss, "boss"), json!({"action": "grant", "peer": PEER, "thread": "auth-fix", "agent": "kid"})).await.unwrap();
+        let note = |agent: i64, part: &'static str| {
+            let w = &w;
+            async move {
+                let r = w.c.query_one("SELECT body, notice, ev FROM ot.mail WHERE org_id=$1 AND recipient_agent_id=$2 AND sender='@system' AND position($3 in body) > 0 ORDER BY id DESC LIMIT 1", &[&w.org, &agent, &part]).await.unwrap();
+                (r.get::<_, String>(0), r.get::<_, bool>(1), r.get::<_, Option<Value>>(2))
+            }
+        };
+        // the grantee: woken (its request was answered), told how to answer in the thread, and carded
+        let (body, notice, ev) = note(w.kid, "bound thread auth-fix").await;
+        assert!(!notice, "POSITIVE CONTROL: the note that answers a request wakes the agent that asked");
+        assert!(body.contains("comes to you alone") && body.contains("orgtree_message"), "{body}");
+        let ev = ev.expect("the grantee's note carries the card's event");
+        assert_eq!((ev["variant"].clone(), ev["outcome"].clone(), ev["object"]["name"].clone(), ev["target"].clone()),
+            (json!("access.audience_changed"), json!("thread_bound"), json!("kid"), json!("@thread:thread-a/alex.3f9c2a/auth-fix")));
+        assert!(crate::runtime::event_text::render_agent(&ev).is_none(), "an agent reads the body, not a line made from the event");
+        // the mailbox's holder: a passive note with the same card, and its own words
+        let (body, notice, ev) = note(w.front, "bound thread auth-fix").await;
+        assert!(notice, "the holders' note wakes nobody");
+        assert!(body.contains("to agent kid") && body.contains("not to the mailbox holders"), "{body}");
+        let ev = ev.expect("the holder's note carries the card's event too");
+        assert_eq!((ev["outcome"].clone(), ev["object"]["name"].clone()), (json!("thread_bound"), json!("kid")));
+        assert!(crate::runtime::event_text::render_agent(&ev).is_none());
+        // a move tells the old binder with the card of an unbinding that names where it went
+        w.run(&Actor::User, json!({"action": "grant", "peer": PEER, "thread": "auth-fix", "agent": "scout"})).await.unwrap();
+        let (body, _, ev) = note(w.kid, "moved thread auth-fix").await;
+        assert!(body.contains("no longer comes to you"), "{body}");
+        let ev = ev.expect("the old binder's note is carded");
+        assert_eq!((ev["outcome"].clone(), ev["object"]["name"].clone(), ev["other"].clone()), (json!("thread_unbound"), json!("kid"), json!("scout")));
+    })
+    .await;
+}
+
 /// OT-26: a reply knows which thread the answered mail was in for every kind of copy an agent can answer: a
 /// worker's copy of a project job, the binder's passive copy of a sent message, and a direct copy. After the
 /// thread went and another took its name, none of them is of the thread that is there.

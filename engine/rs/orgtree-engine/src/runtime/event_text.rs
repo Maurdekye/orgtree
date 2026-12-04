@@ -987,6 +987,14 @@ Forward, deny, or handle it."
 #[nolog]
 fn r_audience_changed(ev: &Value) -> Option<String> {
     let oc = req(ev, "outcome")?;
+    // A hub thread link notice (`thread_*`, `hub_thread_ops::link_ev`) is read by ITS OWN TEXT: the event is only how
+    // the desktop draws it. The stored body says which node, whom it replaced, why first mail bound it and how the
+    // recipient answers or moves the thread, differently for a holder, the node and a requester; one line made here
+    // would drop all of that (review 2026-12-04, @threads-astra: `envelope::event_text_of` prefers this text over
+    // the body whenever it is given). None sends the envelope to the body.
+    if oc.as_str().is_some_and(|o| o.starts_with("thread_")) {
+        return None;
+    }
     let by_v = req(ev, "by")?;
     let target_v = req(ev, "target")?;
     let other = py_str(opt(ev, "other"));
@@ -1038,14 +1046,6 @@ action=grant target=extern; revoke your own with action=revoke."
         "You gave up your ORG-MAILBOX audience — outside mail addressed to the \
 org no longer reaches you."
             .into()
-    } else if is(oc, "thread_bound") {
-        format!("{who} bound hub thread {target} to its node: its mail goes there alone.")
-    } else if is(oc, "thread_unbound") {
-        format!("{who} ended the binding of hub thread {target}.")
-    } else if is(oc, "thread_weak_added") {
-        format!("{who} added a weak link to hub thread {target}.")
-    } else if is(oc, "thread_weak_removed") {
-        format!("{who} removed a weak link to hub thread {target}.")
     } else if is(oc, "declined") {
         "The user declined your audience request.".into()
     } else {
@@ -2526,6 +2526,21 @@ pub fn render_agent(ev: &serde_json::Value) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Review 2026-12-04 (@threads-astra): a hub thread link notice carries an event for the desktop's card, and an
+    /// agent must still read the notice's own text. `render_agent` gives none for the four outcomes, so the envelope
+    /// (`envelope::event_text_of`) falls back to the stored body.
+    #[test]
+    fn a_hub_thread_link_notice_is_read_by_its_own_text_not_by_its_event() {
+        for outcome in ["thread_bound", "thread_unbound", "thread_weak_added", "thread_weak_removed"] {
+            let ev = crate::events::audience_changed("acme", "kid", 1, outcome, "boss", "@thread:acme/alex.3f9c2a/auth-fix", Some("scout")).expect("a known outcome");
+            assert_eq!(ev["outcome"], json!(outcome));
+            assert!(render_agent(&ev).is_none(), "{outcome}: the stored body is what an agent reads");
+        }
+        // POSITIVE CONTROL: another audience change is still read by its event's text
+        let granted = crate::events::audience_changed("acme", "kid", 1, "org_inbox", "boss", "@extern", None).unwrap();
+        assert!(render_agent(&granted).is_some_and(|t| !t.is_empty()));
+    }
 
     #[test]
     fn custom_apps_docket_assignment_discloses_app_origin_without_changing_user_assignments(){
