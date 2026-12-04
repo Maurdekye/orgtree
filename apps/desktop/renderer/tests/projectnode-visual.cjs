@@ -817,6 +817,66 @@ module.exports = async (page) => {
   // 400 (docket restyle-the-slots-and-event-listeners-tabs-like-m): one line a row, no sideways scroll, nothing cut but
   // the previews (each at least its floor, the whole in a tooltip), and the model chip beside a name against the name's
   // size (16px beside an 11px row before the rows' text stepped down, USER me88cbf6e502d "now too large").
+  // PROJECTNODE_VISUAL_ONLY=older-pages: the project desk's Slots, Event listeners and Mail listeners tables with a short first
+  // page and older pages a row each (&older=1; docket restyle-the-slots-and-event-listeners-tabs-like-m, USER 2026-12-04
+  // "scroll for older holds is now broken"): with nothing to scroll, every older page is read by itself until the history
+  // ends, and the older line is a button while one remains.
+  if (only === 'older-pages') {
+    const details = {}, screenshots = []
+    const TABS = [['slots', 'slots', 'slot_history', '#desk-inbox .project-slots'], ['events', 'listeners', 'listener_history', '#desk-inbox .project-listeners'],
+      ['mail', 'inbox', 'mail_queue_history', '#desk-inbox .project-mail-listeners']]
+    for (const [name, tab, op, sel] of TABS) {
+      await page.resize('760x700')
+      await page.goto('/?scene=deskinbox&mode=history&w=740&older=1')
+      await page.waitFor('#desk-inbox .project-desk .cc-tabs', { timeout: 15000 })
+      const firstLook = await page.eval(async (t) => {
+        document.querySelector(`#desk-inbox .cc-tabs button[data-tab="${t}"]`).click()
+        await new Promise((r) => setTimeout(r, 300))
+        if (t === 'inbox') {
+          [...document.querySelectorAll('#desk-inbox .mail-folders button')].find((b) => b.textContent.startsWith('listeners')).click()
+          await new Promise((r) => setTimeout(r, 300))
+        }
+        const more = document.querySelector('#desk-inbox .slot-history-more button[data-action="load-older"]')
+        return { button: !!more, buttonTabbable: !!more && more.tabIndex >= 0 }
+      }, tab)
+      await new Promise((r) => setTimeout(r, 2500))
+      await settle()
+      const m = await page.eval((q) => {
+        const root = document.querySelector(q.sel), scroll = root && root.querySelector('.slots-table-scroll')
+        const reads = (window.__olderReads || []).filter((x) => x.startsWith(q.op + ':')).map((x) => x.slice(q.op.length + 1))
+        const more = root && root.querySelector('.slot-history-more')
+        return { reads, moreLeft: more ? more.textContent.trim() : null, rows: root ? root.querySelectorAll('tbody tr.slot-row').length : 0,
+          scrolls: scroll ? scroll.scrollHeight > scroll.clientHeight + 1 : null, foldButton: !!(root && root.querySelector('[data-action="show-more"]')) }
+      }, { sel, op })
+      Object.assign(m, firstLook)
+      // a row left below the fold: where it is, which ancestor scrolls, and whether scrolling to it reads on
+      if (m.moreLeft) {
+        m.below = await page.eval(async (q) => {
+          const row = document.querySelector(q + ' .slot-history-more'), r = row.getBoundingClientRect()
+          const scrollers = []
+          for (let el = row.parentElement; el; el = el.parentElement) {
+            if (el.scrollHeight > el.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(el).overflowY)) scrollers.push(el.className.toString().slice(0, 40))
+          }
+          row.scrollIntoView({ block: 'end' })
+          await new Promise((res) => setTimeout(res, 2500))
+          return { top: Math.round(r.top), viewport: innerHeight, scrollers }
+        }, sel)
+        await settle()
+        Object.assign(m, await page.eval((q) => {
+          const reads = (window.__olderReads || []).filter((x) => x.startsWith(q.op + ':')).map((x) => x.slice(q.op.length + 1))
+          const more = document.querySelector(q.sel + ' .slot-history-more')
+          return { readsAfterScroll: reads, moreLeft: more ? more.textContent.trim() : null }
+        }, { sel, op }))
+        if (m.moreLeft === null) m.reads = m.readsAfterScroll
+      }
+      // read on to the end of the history (p1, p2, p3), or stop where a "Show more" fold waits for the reader, with the older
+      // line then not yet shown (Mail listeners' fold rule)
+      m.ok = (m.reads.join(',') === 'p1,p2,p3' && m.moreLeft === null) || (m.foldButton && m.reads.length === 0)
+      details[name] = m
+      screenshots.push(await page.screenshot(`${prefix}-older-pages-${name}-760x700`))
+    }
+    return { details, screenshots }
+  }
   if (only === 'fit-tabs') {
     const details = {}, screenshots = []
     const measure = (sel) => page.eval((q) => {

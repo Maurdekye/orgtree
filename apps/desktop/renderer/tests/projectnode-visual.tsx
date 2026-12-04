@@ -462,6 +462,34 @@ const integrationQueue = <T,>(x: T): T => {
   return walk(JSON.parse(JSON.stringify(x).replace(new RegExp(`\\b(${Object.keys(IQ).join('|')})\\b`, 'g'), (m) => IQ[m]!))) as T
 }
 const kept = (owner: string, name: string, kind: string, gone = false) => ({ id: `${owner}/${name}`, owner, name, kind, once: kind === 'slot', state: gone ? 'spent' : 'armed', gone })
+/** &older=1: every history table's first page is short and has older pages, each a row long, the last ending the history
+ *  (docket restyle-the-slots-and-event-listeners-tabs-like-m: USER 2026-12-04 "scroll for older holds is now broken").
+ *  Every older read is logged in window.__olderReads. */
+function olderAnswer(b: OpRequest, rr: boolean): unknown {
+  const before = (b as { history_before?: string }).history_before
+  const reads = ((window as unknown as { __olderReads?: string[] }).__olderReads ??= [])
+  if (before) reads.push(`${b.op}:${before}`)
+  const step = (cursor: string | undefined) => cursor === 'p1' ? 'p2' : cursor === 'p2' ? 'p3' : null
+  if (b.op === 'slot_status' || b.op === 'slot_history') {
+    const hold = (n: number) => ({ lease: `old${n}`, agent: 'lead', slots: 1, reason: `older-build-${n}`, since: ago(9000 + n * 600),
+      ended: ago(8800 + n * 600), how: 'released', dog: kept('lead', `older-build-${n}`, 'slot', true) })
+    if (b.op === 'slot_history') return { history: [hold(before === 'p1' ? 1 : before === 'p2' ? 2 : 3)], history_next: step(before) }
+    return { ...(historyAnswer(b, rr) as object), history_next: 'p1' }
+  }
+  if (before && b.op === 'listener_history') {
+    const n = before === 'p1' ? 9 : before === 'p2' ? 8 : 7
+    return { project: 'relay', history: [{ id: n, at: ago(9000 - n * 100), kind: 'event', by: 'lead', message: `older fire ${n}`, listeners: [] }],
+      history_next: step(before) }
+  }
+  if (before && b.op === 'mail_queue_history') {
+    const n = before === 'p1' ? 900 : before === 'p2' ? 800 : 700
+    return { project: 'relay', ack: !rr, history: [{ id: n, mail: `m${n}`, gist: `Older job ${n}`, copy: `c${n}`, agent: 'dev1',
+      dog: kept('dev1', 'mail-a', 'fair_queue'), how: 'acked', attempt: 1, waited_from: ago(20000 + n), held_at: ago(19000 + n),
+      ended_at: ago(18000 + n) }], history_next: step(before) }
+  }
+  const first = historyAnswer(b, rr) as { history_next?: string | null }
+  return first && typeof first === 'object' && 'history_next' in first ? { ...first, history_next: 'p1' } : first
+}
 function historyAnswer(b: OpRequest, rr: boolean): unknown {
   if (b.op === 'mail_queue_history') {
     if (rr) {
@@ -945,7 +973,7 @@ createRoot(document.getElementById('root')!).render(scene === 'cards' ? <Cards /
       const named = q.get('iq') === '1' ? integrationQueue : q.get('long') === '1' ? lengthen : <T,>(x: T) => x
       return <main style={{ position: 'relative', width: width + 20, height: 700, background: 'var(--bg)' }}>
         <HeadDesk set={named(rr ? historySets.rr : historySets.ack)} top={10} height={680} width={width} id="desk-inbox" route
-          answer={(b) => named(historyAnswer(b, rr))} />
+          answer={(b) => named(q.get('older') === '1' ? olderAnswer(b, rr) : historyAnswer(b, rr))} />
       </main>
     }
     return <main style={{ position: 'relative', width: 1000, height: 700, background: 'var(--bg)' }}>
