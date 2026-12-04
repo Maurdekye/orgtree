@@ -761,6 +761,68 @@ async fn the_automatic_binding_settles_a_pending_request_for_it() {
     .await;
 }
 
+/// USER 2026-12-04 md16eebd940f2 ("if youre typing in a thread, then that thread should get the typing indicator")
+/// and review 2026-12-04 (@threads-astra): the typing heartbeat finds the thread of the mail a call answers where
+/// the send finds it: the org mailbox's own row (a holder answers by the row's id), the agent's own copy, and a
+/// worker's job copy; mail of the main conversation, and another agent's copy, name no thread.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn typing_finds_the_thread_of_the_mail_a_call_answers() {
+    faked(vec![], async {
+        use crate::net::typing::{written_in, Conversation, Written};
+        let w = world().await;
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "auth-fix", "agent": "kid"})).await.unwrap();
+        w.known("13", "auth-fix", true, 1).await;
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "loose"})).await.unwrap();
+        w.known("14", "loose", true, 1).await;
+        assert!(crate::domain::orginbox::deliver_inbound_in(&w.e, w.org, PEER, "about the fix", vec![], "in-thread", HUB, &[], Some("auth-fix")).await.unwrap());
+        assert!(crate::domain::orginbox::deliver_inbound_in(&w.e, w.org, PEER, "anyone?", vec![], "in-loose", HUB, &[], Some("loose")).await.unwrap());
+        assert!(crate::domain::orginbox::deliver_inbound_in(&w.e, w.org, PEER, "plain", vec![], "in-main", HUB, &[], None).await.unwrap());
+        let copy = |net_id: &'static str, agent: i64| {
+            let w = &w;
+            async move { w.c.query_one("SELECT uid FROM ot.mail WHERE org_id=$1 AND net_id=$2 AND recipient_agent_id=$3", &[&w.org, &net_id, &agent]).await.unwrap().get::<_, String>(0) }
+        };
+        let row = |net_id: &'static str| {
+            let w = &w;
+            async move { w.c.query_one("SELECT uid FROM ot.org_inbox WHERE org_id=$1 AND net_id=$2 AND dir='in'", &[&w.org, &net_id]).await.unwrap().get::<_, String>(0) }
+        };
+        let answers = |id: String| Conversation { thread: None, answers: Some(id) };
+        let thread_of = |agent: i64, c: Conversation| {
+            let w = &w;
+            async move { written_in(&w.e, w.org, agent, Some(WITH), &c).await.unwrap() }
+        };
+        let in_thread = |name: &str| Written { thread: Some(name.to_string()), job: false };
+        // the binder answers its own copy of thread mail
+        assert_eq!(thread_of(w.kid, answers(copy("in-thread", w.kid).await)).await, in_thread("auth-fix"), "POSITIVE CONTROL: the agent's own copy");
+        // the mailbox holder (the thread's binder since its first mail) answers the ORG MAILBOX's row by its id
+        assert_eq!(w.binder("loose").await.as_deref(), Some("front"));
+        assert_eq!(thread_of(w.front, answers(row("in-loose").await)).await, in_thread("loose"), "a mailbox row's id names its thread");
+        assert_eq!(thread_of(w.front, answers(copy("in-loose", w.front).await)).await, in_thread("loose"));
+        // the main conversation names none, by the row and by the copy
+        assert_eq!(thread_of(w.front, answers(row("in-main").await)).await, Written::default());
+        assert_eq!(thread_of(w.front, answers(copy("in-main", w.front).await)).await, Written::default());
+        // another agent's copy says nothing to this agent
+        assert_eq!(thread_of(w.leaf, answers(copy("in-thread", w.kid).await)).await, Written::default(), "a copy that is not the caller's");
+        // a thread the call names is taken as named; an unknown id names nothing
+        assert_eq!(thread_of(w.front, Conversation { thread: Some("loose".into()), answers: None }).await, in_thread("loose"));
+        assert_eq!(thread_of(w.front, answers("m-none".into())).await, Written::default());
+        // another contact's row of that id is not this contact's conversation
+        let r = written_in(&w.e, w.org, w.front, Some("bob.1"), &answers(row("in-loose").await)).await.unwrap();
+        assert_eq!(r, Written::default(), "the row is with another contact than the call is to");
+        // a worker's copy of a project job: its thread, and the job it holds
+        w.c.execute(
+            "INSERT INTO ot.mail (uid, org_id, sender, recipient_kind, recipient_agent_id, recipient_name, kind, notice, body, state, extra)
+             VALUES ('job-copy', $1, $2, 'agent', $3, 'leaf', 'message', false, 'x', 'read', $4)",
+            &[&w.org, &PEER, &w.leaf, &json!({"hub_thread": "auth-fix", "outside_job": "job-1", "via_project": {"mail": "job-1", "outside": true}})],
+        )
+        .await
+        .unwrap();
+        assert_eq!(thread_of(w.leaf, answers("job-copy".into())).await, Written { thread: Some("auth-fix".into()), job: true });
+    })
+    .await;
+}
+
 /// OT-26: a reply knows which thread the answered mail was in for every kind of copy an agent can answer: a
 /// worker's copy of a project job, the binder's passive copy of a sent message, and a direct copy. After the
 /// thread went and another took its name, none of them is of the thread that is there.

@@ -251,20 +251,39 @@ impl Conversation {
     }
 }
 
-/// The thread a call's heartbeats name: the one it names, else the thread of the mail it answers (the agent's own
-/// copy of thread mail records it, `extra.hub_thread`). None: the main conversation.
+/// Where a call is written, resolved: the thread its heartbeats name, and whether the mail it answers is a job
+/// the agent holds (a worker of a project answers outside mail through its job and has no other outside right).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Written {
+    pub thread: Option<String>,
+    pub job: bool,
+}
+
+/// The thread a call's heartbeats name: the one it names, else the thread of the mail it answers, read where the
+/// send reads it (`hub_threads::thread_of_send`): the ORG MAILBOX's own row of that id with this contact (a holder
+/// answers a mailbox message by its row's id; review 2026-12-04, @threads-astra: only the agent's copy was looked
+/// up, so a holder's reply signalled in the main conversation, as the user saw), or the agent's own copy of thread
+/// mail, a job copy included (`extra.hub_thread`, or the job's `extra.org_inbox.hub_thread`). None: the main
+/// conversation. `peer`: the one `@net:` contact the call is to, as an address; a call to several is in no thread.
 #[logged]
-async fn thread_of(engine: &Engine, org_id: i64, agent_id: i64, c: &Conversation) -> anyhow::Result<Option<String>> {
-    if c.thread.is_some() {
-        return Ok(c.thread.clone());
-    }
-    let Some(id) = &c.answers else { return Ok(None) };
+pub(crate) async fn written_in(engine: &Engine, org_id: i64, agent_id: i64, peer: Option<&str>, c: &Conversation) -> anyhow::Result<Written> {
+    let Some(id) = &c.answers else { return Ok(Written { thread: c.thread.clone(), job: false }) };
     let db = engine.db.get().await?;
-    let found: Option<String> = db
-        .query_opt("SELECT extra->>'hub_thread' FROM ot.mail WHERE org_id = $1 AND uid = $2 AND recipient_agent_id = $3", &[&org_id, id, &agent_id])
-        .await?
-        .and_then(|r| r.get(0));
-    Ok(found.filter(|t| crate::domain::hub_threads::valid_name(t)))
+    let contact = peer.map(|p| format!("@net:{p}"));
+    let r = db
+        .query_one(
+            "SELECT COALESCE(
+                      (SELECT i.hub_thread FROM ot.org_inbox i WHERE i.org_id = $1 AND i.uid = $2 AND i.peer = $4),
+                      (SELECT COALESCE(m.extra->>'hub_thread', m.extra->'org_inbox'->>'hub_thread') FROM ot.mail m
+                        WHERE m.org_id = $1 AND m.uid = $2 AND (m.recipient_agent_id = $3 OR m.sender_agent_id = $3))),
+                    EXISTS (SELECT 1 FROM ot.mail m WHERE m.org_id = $1 AND m.uid = $2 AND m.recipient_agent_id = $3
+                             AND (m.extra ? 'outside_job' OR m.extra ? 'via_project' OR m.extra ? 'org_inbox'))",
+            &[&org_id, id, &agent_id, &contact],
+        )
+        .await?;
+    let answered: Option<String> = r.get(0);
+    let thread = c.thread.clone().or(answered.filter(|t| crate::domain::hub_threads::valid_name(t)));
+    Ok(Written { thread, job: r.get(1) })
 }
 
 /// A message tool call's `metadata` is whole: the org heartbeats to its
@@ -289,17 +308,42 @@ pub(crate) fn begin(engine: &Arc<Engine>, org_id: i64, agent_id: i64, agent: &st
 /// the call stops or `CAP`.
 #[logged]
 async fn run(engine: &Arc<Engine>, org_id: i64, agent_id: i64, agent: &str, call: &str, peers: Vec<String>, conversation: Conversation) -> anyhow::Result<()> {
-    let thread = thread_of(engine, org_id, agent_id, &conversation).await?;
+    let one = if peers.len() == 1 { Some(peers[0].as_str()) } else { None };
+    let Written { thread, job } = written_in(engine, org_id, agent_id, one, &conversation).await?;
+    // a thread is with one contact: a call to several is in none
+    let thread = thread.filter(|_| one.is_some());
     if !crate::domain::orginbox::may_send_extern(engine, org_id, agent_id, agent).await? {
-        // an agent with no mailbox right writes outside only in a thread it is linked to, to that thread's contact
-        let Some(t) = &thread else { return Ok(()) };
+        // an agent with no mailbox right writes outside only in a thread: one it is linked to, or one whose job it
+        // holds and answers (a project's worker), to that thread's contact
+        let (Some(t), Some(peer)) = (&thread, one) else { return Ok(()) };
         let db = engine.db.get().await?;
         let mine = crate::domain::hub_threads::links_of(&**db, org_id, agent_id).await?;
-        if !(peers.len() == 1 && mine.iter().any(|(peer, name, _)| name == t && peer.strip_prefix("@net:") == Some(peers[0].as_str()))) {
+        let linked = mine.iter().any(|(p, name, _)| name == t && p.strip_prefix("@net:") == Some(peer));
+        if !linked && !job {
             return Ok(());
         }
     }
-    let by_hub = hubs_for(engine, org_id, &peers);
+    // a thread's heartbeat goes through a hub that HOLDS the thread, as its messages do (`threads::hub_for`); the
+    // contact's roster alone could pick a hub that has no such thread
+    let holds: Option<serde_json::Map<String, Value>> = match (&thread, one) {
+        (Some(t), Some(peer)) => {
+            let db = engine.db.get().await?;
+            let refs: Option<Value> = db
+                .query_one(
+                    "SELECT jsonb_object_agg(hub, hub_ref) FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3 AND hub_ref <> ''",
+                    &[&org_id, &format!("@net:{peer}"), t],
+                )
+                .await?
+                .get(0);
+            match refs.and_then(|v| v.as_object().cloned()).filter(|m| !m.is_empty()) {
+                Some(m) => Some(m),
+                // no hub holds that thread: nothing is written there, so nothing is signalled
+                None => return Ok(()),
+            }
+        }
+        _ => None,
+    };
+    let by_hub = hubs_for(engine, org_id, &peers, thread.as_deref().zip(holds.as_ref()));
     if by_hub.is_empty() {
         return Ok(());
     }
@@ -330,11 +374,13 @@ async fn run(engine: &Arc<Engine>, org_id: i64, agent_id: i64, agent: &str, call
     Ok(())
 }
 
-/// The hubs this org's send to each peer would use (`pick_hub`), with their
-/// peers: registered hubs only, peers a cached roster lists (never a fetch
-/// here), hubs not known to lack the feature.
+/// The hubs this org's send to each peer would use (`pick_hub`; for a call
+/// written in a thread, `threads::hub_for` among the hubs that hold the
+/// thread, `thread`: its name and `{hub: id}`), with their peers: registered
+/// hubs only, peers a cached roster lists (never a fetch here), hubs not
+/// known to lack the feature.
 #[logged]
-fn hubs_for(engine: &Engine, org_id: i64, peers: &[String]) -> BTreeMap<String, Vec<String>> {
+fn hubs_for(engine: &Engine, org_id: i64, peers: &[String], thread: Option<(&str, &serde_json::Map<String, Value>)>) -> BTreeMap<String, Vec<String>> {
     let parts = engine.net.parts.load_full();
     let Some(p) = parts.iter().find(|p| p.org_id == org_id) else { return BTreeMap::new() };
     let rosters = engine.net.rosters.pin();
@@ -343,7 +389,11 @@ fn hubs_for(engine: &Engine, org_id: i64, peers: &[String]) -> BTreeMap<String, 
         if !rosters.iter().any(|(_, r)| r.iter().any(|x| x["slug"].as_str() == Some(peer.as_str()))) {
             continue;
         }
-        let Some((hid, addr)) = pick_hub(engine, p, peer) else { continue };
+        let picked = match thread {
+            Some((name, refs)) => super::threads::hub_for(engine, p, peer, name, refs).ok(),
+            None => pick_hub(engine, p, peer),
+        };
+        let Some((hid, addr)) = picked else { continue };
         if !p.registered.contains(&hid) || engine.net.typing.lacks_feature(&addr) {
             continue;
         }
