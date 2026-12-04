@@ -32,6 +32,9 @@ pub(super) struct Published {
     pub held: bool,
     /// the row lies in a hub thread: who it reached and by which route, for `thread.mail.waiting` after commit
     pub thread_mail: Vec<crate::domain::hub_threads::ThreadMail>,
+    /// the row's hub thread had no binder and got one (`hub_thread_ops::bind_on_first_mail`): what that tells
+    /// after the commit (`super::thread_bound`); empty otherwise
+    pub after: Vec<Change>,
 }
 
 /// What `thread.mail.waiting` says of a row that lies in a hub thread (none for the main conversation).
@@ -51,11 +54,21 @@ pub(super) async fn publish(engine: &Engine, tx: &Transaction<'_>, org: i64, raw
     // A hub thread with a handler inside the org comes first: its mail goes to that handler and never to the
     // mailbox's holders (USER 2026-12-03 m3bdf028e3871, plan section 4). An unbound thread routes as the mailbox
     // always did, D13/D14 within that one conversation (`thread_owners`).
+    // A thread nobody is bound to gets its binder now, before the row is routed (USER 2026-12-04 m3f1af8bc29a9):
+    // every thread that carries mail has a binder, and with it a node on the canvas.
+    let mut after = Vec::new();
+    if let (Some(peer), Some(name)) = (row["peer"].as_str(), row["hub_thread"].as_str()) {
+        let multi = crate::feed::groups::effective_settings(raw, &engine.settings.defaults())["org_inbox_multi_holder"].as_bool().unwrap_or(false);
+        after = crate::domain::hub_thread_ops::bind_on_first_mail(tx, org, peer, name, row["id"].as_i64().unwrap_or(0), multi).await?;
+    }
     if let Some(way) = crate::domain::hub_threads::route_in(tx, org, row).await? {
-        return publish_thread(tx, org, row, way).await;
+        let mut p = publish_thread(tx, org, row, way).await?;
+        p.after = after;
+        return Ok(p);
     }
     let (threads, resolved) = threaded(tx, org, row).await?;
-    if let Some(p) = threads {
+    if let Some(mut p) = threads {
+        p.after = after;
         return Ok(p);
     }
     let arrival = if resolved { super::Arrival::Thread } else { super::Arrival::New };
@@ -64,7 +77,7 @@ pub(super) async fn publish(engine: &Engine, tx: &Transaction<'_>, org: i64, raw
     let jobs = publish_jobs(tx, org, &route.projects, row).await?;
     record_projects(tx, row, &copies, &jobs).await?;
     let thread_mail = in_thread(row, "mailbox", copies.iter().map(|c| c.0).collect());
-    Ok(Published { route, copies, jobs, changed, held: false, thread_mail })
+    Ok(Published { route, copies, jobs, changed, held: false, thread_mail, after })
 }
 
 /// Whether this job (its mail's uid) was made under this binding of its hub thread.
@@ -86,14 +99,14 @@ async fn publish_thread(tx: &Transaction<'_>, org: i64, row: &Value, way: crate:
         In::Held => {
             tx.execute("UPDATE ot.org_inbox SET thread_held=true WHERE uid=$1", &[&row["uid"].as_str().unwrap_or("")]).await?;
             let route = Route { to: Vec::new(), waiting: false, projects: Vec::new() };
-            Ok(Published { route, copies: Vec::new(), jobs: Vec::new(), changed: false, held: true, thread_mail: Vec::new() })
+            Ok(Published { route, copies: Vec::new(), jobs: Vec::new(), changed: false, held: true, thread_mail: Vec::new(), after: Vec::new() })
         }
         // the binder alone; a halted or frozen binder's copy waits in its own mailbox
         In::Agent { id, name } => {
             let to = vec![name];
             let copies = publish_row(tx, org, &to, row).await?;
             let thread_mail = in_thread(row, "binder", vec![id]);
-            Ok(Published { route: Route { to, waiting: false, projects: Vec::new() }, copies, jobs: Vec::new(), changed: false, held: false, thread_mail })
+            Ok(Published { route: Route { to, waiting: false, projects: Vec::new() }, copies, jobs: Vec::new(), changed: false, held: false, thread_mail, after: Vec::new() })
         }
         // a reply to what weak thread links wrote: to them; an agent binder reads along (one passive copy)
         In::Weak { agents, binder } => {
@@ -117,7 +130,7 @@ async fn publish_thread(tx: &Transaction<'_>, org: i64, row: &Value, way: crate:
                 copies.push((bid, bname, mail, false));
             }
             let thread_mail = in_thread(row, "weak", told);
-            Ok(Published { route: Route { to, waiting: false, projects: Vec::new() }, copies, jobs: Vec::new(), changed: false, held: false, thread_mail })
+            Ok(Published { route: Route { to, waiting: false, projects: Vec::new() }, copies, jobs: Vec::new(), changed: false, held: false, thread_mail, after: Vec::new() })
         }
         // the project's queue, by its own rules within this thread: D13 (the worker whose job reply is answered) and
         // D14 (a follow-up to a message the project already has a job for) count only for jobs made under this
@@ -184,7 +197,7 @@ async fn publish_thread(tx: &Transaction<'_>, org: i64, row: &Value, way: crate:
             // workers told directly hear `thread.mail.waiting` now; a queued job says it when it is handed out
             let thread_mail = in_thread(&row, "project", copies.iter().map(|c| c.0).collect());
             let projects = if via_project { vec![name] } else { Vec::new() };
-            Ok(Published { route: Route { to: agents, waiting: false, projects }, copies, jobs, changed: false, held: false, thread_mail })
+            Ok(Published { route: Route { to: agents, waiting: false, projects }, copies, jobs, changed: false, held: false, thread_mail, after: Vec::new() })
         }
     }
 }
@@ -534,7 +547,7 @@ async fn threaded(tx: &Transaction<'_>, org: i64, row: &Value) -> Result<(Option
     }
     // an unbound hub thread's reply reached its owners by the mailbox's own rules
     let thread_mail = in_thread(&row, "mailbox", copies.iter().map(|c| c.0).collect());
-    Ok((Some(Published { route: Route { to: reached, waiting: false, projects: Vec::new() }, copies, jobs, changed: false, held: false, thread_mail }), true))
+    Ok((Some(Published { route: Route { to: reached, waiting: false, projects: Vec::new() }, copies, jobs, changed: false, held: false, thread_mail, after: Vec::new() }), true))
 }
 
 /// D14 for one project recipient: bundle with a job not yet handed out; send straight to the holder of

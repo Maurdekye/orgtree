@@ -104,8 +104,23 @@ FIRST, before `threaded` (D13/D14) and `route_tx`:
    `follow_up`), anything else is one new job in the project's queue (`extra.org_inbox` carries `hub_thread`).
    No holder copy.
 
-A thread with neither goes on as today (`threaded`, then `route_tx`), with one change: D13/D14 look only at rows
-of the same conversation (same peer and the same `hub_thread`, NULL included).
+**A thread without a binder is bound first** (USER 2026-12-04 m3f1af8bc29a9; this replaces the plan's "unbound
+threads go to the mailbox holders"). Before the cases above are looked at, `hub_thread_ops::bind_on_first_mail`
+gives a thread that the catalog has, and that has neither a binder nor a pending create-and-bind, its binder, in
+the same transaction, as `@system`:
+
+1. the org mailbox's holder, agent or project (`orginbox::holder_rows`: the newest grant first);
+2. else an agent with a weak link to the mailbox (one that can run first, then the earliest grant: the promotion
+   order of `route_tx`);
+3. else a top-level agent (one that can run first, then by its place among its siblings).
+
+A node that holds a weak link to this very thread is passed over. The holders get one note and the new binder one
+(a holder that became the binder gets one, not two), `thread.bound` is emitted and `thread_bind` is audited with
+`auto: "first mail"`. The mail is then routed by the binder like any other. With nobody to bind (no holder, no
+weak link, no top-level agent that is not a weak link of the thread) nothing is written, and the row goes on as
+the mailbox's mail does (`threaded`, then `route_tx`), D13/D14 looking only at rows of the same conversation
+(same peer and the same `hub_thread`, NULL included). Mail that names a thread no hub has told the org of binds
+nothing.
 
 `delivered_to` is written as for any row. `thread.mail.waiting` is emitted for each real recipient (section 7).
 
@@ -118,12 +133,16 @@ to whoever is then entitled, when the pending link is settled or dropped.
 
 - the message names a thread (`thread`), or it replies (`reply_to`) to a row or copy that is in a thread: then the
   reply stays in that thread. Naming another thread than the answered mail's is refused.
-- a mailbox holder (primary) or a top-level agent: any thread.
+- **the thread has no binder: refused for everyone** (USER 2026-12-04 m3f1af8bc29a9: "you should not have been
+  able to reply to this thread without a binder"), the user's own send included (`plan_free`). The refusal says
+  how the thread gets one: `orgtree_thread action=grant`, or the contact's own mail in it. `recheck_send` holds
+  the binder's row `FOR SHARE` in the queueing transaction for every right.
+- a mailbox holder (primary) or a top-level agent: any thread that has a binder.
 - the thread's agent binder: its thread. A worker of the bound project: only through its job (D10 `reply_right`),
   and the answer goes out in the job's thread; the right ends when the thread is unbound, moved or the project
   retired (rechecked in the send's transaction).
 - a weak thread link: its thread; the row records `via_thread_weak`.
-- an org-mailbox weak link: threads nobody is bound to, never a bound one.
+- an org-mailbox weak link: no thread (it wrote in threads nobody was bound to; nobody writes there now).
 - an agent whose only outside right is a thread link and that names no thread and replies to no thread mail is
   refused, and the refusal lists its threads.
 

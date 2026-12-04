@@ -1209,11 +1209,12 @@ pub async fn deliver_inbound_in(engine: &Arc<Engine>, org_id:i64, peer:&str, bod
     ).await?;
     if n == 0 { return Ok(false); }
     let (published, held) = publish_new(engine,&tx,org_id,&mention_mail_uid).await?;
-    let jobs::Published { route, copies: delivered, jobs: queued, changed: audience_changed, thread_mail, .. } = published;
+    let jobs::Published { route, copies: delivered, jobs: queued, changed: audience_changed, thread_mail, after: bound, .. } = published;
     let holders = &route.to;
     super::mention_navigation::record_org_mail(&*tx,org_id,&mention_mail_uid,body).await?;
     tx.commit().await?;
     drop(client);
+    thread_bound(engine, org_id, bound);
     wake_copies(engine, org_id, delivered);
     // mail in a hub thread says `thread.mail.waiting` to whoever it reached (never while Org Do not disturb holds it)
     super::hub_threads::mail_waiting(engine, org_id, thread_mail);
@@ -1229,6 +1230,17 @@ pub async fn deliver_inbound_in(engine: &Arc<Engine>, org_id:i64, peer:&str, bod
     Ok(true)
 }
 
+/// After the commit of a routing that gave a hub thread its binder (`hub_thread_ops::bind_on_first_mail`): the
+/// feed, the mailboxes and the event watchers learn of it, and the hubs are told at once who listens there.
+#[logged]
+fn thread_bound(engine: &Arc<Engine>, org_id: i64, after: Vec<Change>) {
+    if after.is_empty() {
+        return;
+    }
+    changes::notify_id(engine, org_id, after);
+    crate::net::kick(engine);
+}
+
 /// A held backlog also queues new Normal-mode arrivals, so none overtake it.
 #[logged]
 async fn publish_new(engine:&Engine,tx:&tokio_postgres::Transaction<'_>,org:i64,uid:&str)
@@ -1237,7 +1249,7 @@ async fn publish_new(engine:&Engine,tx:&tokio_postgres::Transaction<'_>,org:i64,
     let backlog=tx.query_opt("SELECT 1 FROM ot.org_inbox WHERE org_id=$1 AND dnd_held LIMIT 1",&[&org]).await?.is_some();
     if mode(&raw)=="dnd" || backlog {
         tx.execute("UPDATE ot.org_inbox SET dnd_held=true WHERE uid=$1",&[&uid]).await?;
-        return Ok((jobs::Published{route:Route{to:Vec::new(),waiting:false,projects:Vec::new()},copies:Vec::new(),jobs:Vec::new(),changed:false,held:false,thread_mail:Vec::new()},true));
+        return Ok((jobs::Published{route:Route{to:Vec::new(),waiting:false,projects:Vec::new()},copies:Vec::new(),jobs:Vec::new(),changed:false,held:false,thread_mail:Vec::new(),after:Vec::new()},true));
     }
     let row:Value=tx.query_one("SELECT to_jsonb(i) FROM ot.org_inbox i WHERE uid=$1",&[&uid]).await?.get(0);
     let p=jobs::publish(engine,tx,org,&raw,&row).await?;
@@ -1341,6 +1353,7 @@ async fn release_after(engine:&Arc<Engine>,org:i64,after:i64) -> Result<(usize,i
     let mut changed=false;
     let mut last=after;
     let mut thread_mail=Vec::new();
+    let mut bound=Vec::new();
     for row in &rows {
         last=row["id"].as_i64().unwrap_or(last);
         let p=jobs::publish(engine,&tx,org,&raw,row).await?;
@@ -1348,10 +1361,12 @@ async fn release_after(engine:&Arc<Engine>,org:i64,after:i64) -> Result<(usize,i
         copies.extend(p.copies);
         queued.extend(p.jobs);
         thread_mail.extend(p.thread_mail);
+        bound.extend(p.after);
         tx.execute("UPDATE ot.org_inbox SET dnd_held=false WHERE uid=$1",&[&row["uid"].as_str().unwrap()]).await?;
     }
     tx.commit().await?;
     drop(c);
+    thread_bound(engine,org,bound);
     if changed {changes::notify_id(engine,org,vec![Change::Audiences,Change::Events]);}
     wake_copies(engine,org,copies);
     jobs::wake_jobs(engine,org,queued);
@@ -1400,6 +1415,7 @@ pub(crate) async fn release_thread_held(engine: &Arc<Engine>, org: i64, peer: &s
         let mut queued = Vec::new();
         let mut changed = false;
         let mut thread_mail = Vec::new();
+        let mut bound = Vec::new();
         for held in &rows {
             let row_uid = held["uid"].as_str().unwrap_or("");
             tx.execute("UPDATE ot.org_inbox SET thread_held=false, dnd_held=$2 WHERE uid=$1", &[&row_uid, &(dnd && !shut)]).await?;
@@ -1413,10 +1429,12 @@ pub(crate) async fn release_thread_held(engine: &Arc<Engine>, org: i64, peer: &s
             copies.extend(p.copies);
             queued.extend(p.jobs);
             thread_mail.extend(p.thread_mail);
+            bound.extend(p.after);
         }
         let n = rows.len();
         tx.commit().await?;
         drop(c);
+        thread_bound(engine, org, bound);
         if changed { changes::notify_id(engine, org, vec![Change::Audiences, Change::Events]); }
         wake_copies(engine, org, copies);
         jobs::wake_jobs(engine, org, queued);

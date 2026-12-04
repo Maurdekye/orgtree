@@ -439,18 +439,122 @@ async fn mail_of_a_bound_thread_goes_to_its_binder_alone() {
         assert_eq!(w.got("in-thread").await, vec!["kid"]);
         let kept: Option<String> = w.c.query_one("SELECT hub_thread FROM ot.org_inbox WHERE org_id=$1 AND net_id='in-thread'", &[&w.org]).await.unwrap().get(0);
         assert_eq!(kept.as_deref(), Some("auth-fix"), "the row keeps its thread");
-        // a thread nobody is bound to routes as the mailbox does, and still says its thread
+        // a thread nobody is bound to is bound by its first mail, to the mailbox's holder, and still says its
+        // thread (USER 2026-12-04 m3f1af8bc29a9; before, it routed as the mailbox does and stayed unbound)
         w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "loose"})).await.unwrap();
         w.known("14", "loose", true, 1).await;
         assert!(crate::domain::orginbox::deliver_inbound_in(&w.e, w.org, PEER, "anyone?", vec![], "in-loose", HUB, &[], Some("loose")).await.unwrap());
         assert_eq!(w.got("in-loose").await, vec!["front"]);
+        assert_eq!(w.binder("loose").await.as_deref(), Some("front"));
         // another contact's thread of the same name is another thread
         assert!(crate::domain::orginbox::deliver_inbound_in(&w.e, w.org, "@net:bob.1", "same name", vec![], "in-other", HUB, &[], Some("auth-fix")).await.unwrap());
         assert_eq!(w.got("in-other").await, vec!["front"], "a binding is for one contact's thread");
-        // unbound again: later mail goes to the holders
+        // unbound again: the next mail binds it anew, to the mailbox's holder
         w.run(&Actor::User, json!({"action": "revoke", "peer": PEER, "thread": "auth-fix", "agent": "kid"})).await.unwrap();
+        assert_eq!(w.binder("auth-fix").await, None, "POSITIVE CONTROL: the revoke left it without a binder");
         assert!(crate::domain::orginbox::deliver_inbound_in(&w.e, w.org, PEER, "still there?", vec![], "in-after", HUB, &[], Some("auth-fix")).await.unwrap());
         assert_eq!(w.got("in-after").await, vec!["front"]);
+        assert_eq!(w.binder("auth-fix").await.as_deref(), Some("front"));
+    })
+    .await;
+}
+
+/// USER 2026-12-04 m3f1af8bc29a9: "you should not have been able to reply to this thread without a binder; all
+/// active threads that are ready to message need a binder to exist (and thus a node on the canvas). when sending
+/// the first message in an unbound thread it locates and binds to a new recipient (prioritizing the primary
+/// mailbox link if it exists, then the first weak link, then the first eligible top level agent, like a newly
+/// claimed primary inbox audience)". Nobody on the org's side writes in a thread without a binder; the contact's
+/// first mail binds it, in that order; a node with a weak link to the thread is never made its binder.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn the_first_mail_in_an_unbound_thread_binds_it_and_nobody_writes_there_before() {
+    faked(vec![], async {
+        let w = world().await;
+        let make = |id: &'static str, name: &'static str| {
+            let w = &w;
+            async move {
+                w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": name})).await.unwrap();
+                w.known(id, name, true, 1).await;
+                assert_eq!(w.binder(name).await, None, "POSITIVE CONTROL: {name} is created without a binder");
+            }
+        };
+        let arrive = |net_id: &'static str, name: &'static str| {
+            let w = &w;
+            async move { assert!(crate::domain::orginbox::deliver_inbound_in(&w.e, w.org, PEER, "hello", vec![], net_id, HUB, &[], Some(name)).await.unwrap()) }
+        };
+        // what the send path decides for an agent that names the thread
+        let write = |id: i64, name: &'static str, thread: &'static str| {
+            let w = &w;
+            async move {
+                let mut out = crate::domain::mail::Outgoing::new(crate::domain::mail::From::Agent { id, name: name.into(), generation: 1 }, PEER, "hi");
+                out.thread = Some(thread.into());
+                let t = hub_threads::thread_of_send(&w.e, w.org, &out, &format!("net:{WITH}")).await.unwrap().expect("the send names a thread");
+                hub_threads::plan_send(&w.e, w.org, (id, name), &t, None, false).await.map(|_| ())
+            }
+        };
+        let user_writes = |thread: &'static str| {
+            let w = &w;
+            async move {
+                let mut out = crate::domain::mail::Outgoing::new(crate::domain::mail::From::User, PEER, "hi");
+                out.thread = Some(thread.into());
+                let t = hub_threads::thread_of_send(&w.e, w.org, &out, &format!("net:{WITH}")).await.unwrap().expect("the send names a thread");
+                hub_threads::plan_free(&w.e, w.org, &t).await.map(|_| ())
+            }
+        };
+
+        // 1. nobody writes in a thread without a binder: the holder, a top-level agent, the user
+        make("21", "loose").await;
+        for (id, name) in [(w.front, "front"), (w.boss, "boss")] {
+            let e = write(id, name, "loose").await.expect_err("a send into a thread without a binder is refused");
+            assert!(said(&e).contains("has no binder") && said(&e).contains("action=grant"), "{name}: {}", said(&e));
+        }
+        let e = user_writes("loose").await.expect_err("the user's own send too");
+        assert!(said(&e).contains("has no binder"), "{}", said(&e));
+
+        // 2. the contact's first mail binds it to the mailbox's holder, who gets the mail and one note
+        arrive("in-first", "loose").await;
+        assert_eq!(w.binder("loose").await.as_deref(), Some("front"), "the primary mailbox link comes first");
+        assert_eq!(w.got("in-first").await, vec!["front"]);
+        assert_eq!(w.mails(w.front, "had no binder when mail arrived").await, 1, "one note, not the holders' and the binder's");
+        let by: String = w.c.query_one("SELECT granted_by FROM ot.hub_thread_links WHERE org_id=$1 AND name='loose' AND ended_at IS NULL", &[&w.org]).await.unwrap().get(0);
+        assert_eq!(by, "@system");
+        let audited: i64 = w.c.query_one("SELECT count(*) FROM ot.events WHERE org_id=$1 AND op='thread_bind' AND detail->>'auto'='first mail' AND detail->>'thread'='loose'", &[&w.org]).await.unwrap().get(0);
+        assert_eq!(audited, 1);
+        // now it has a binder: the holder and a top-level agent may write, by the rights they always had
+        write(w.front, "front", "loose").await.expect("POSITIVE CONTROL: the binder writes in its thread");
+        write(w.boss, "boss", "loose").await.expect("a top-level agent writes in a bound thread");
+        user_writes("loose").await.expect("and the user");
+        // more mail binds nothing again
+        arrive("in-second", "loose").await;
+        assert_eq!((w.binder("loose").await.as_deref(), w.mails(w.front, "had no binder when mail arrived").await), (Some("front"), 1));
+
+        // 3. no holder: the agent with a weak link to the mailbox
+        w.c.execute("UPDATE ot.audiences SET revoked_at = now() WHERE org_id=$1 AND grantor='@extern'", &[&w.org]).await.unwrap();
+        w.c.execute("INSERT INTO ot.audiences (org_id, grantee, grantor, reason) VALUES ($1,'scout','@extern-weak','fixture')", &[&w.org]).await.unwrap();
+        make("22", "for-weak").await;
+        arrive("in-weak", "for-weak").await;
+        assert_eq!(w.binder("for-weak").await.as_deref(), Some("scout"), "then the first weak link to the mailbox");
+        assert_eq!(w.got("in-weak").await, vec!["scout"]);
+        assert_eq!(w.mails(w.scout, "bound to you").await, 1, "the binder is told why it got the thread");
+
+        // 4. no holder and no weak link: the first top-level agent
+        w.c.execute("UPDATE ot.audiences SET revoked_at = now() WHERE org_id=$1 AND grantor='@extern-weak'", &[&w.org]).await.unwrap();
+        make("23", "for-top").await;
+        arrive("in-top", "for-top").await;
+        assert_eq!(w.binder("for-top").await.as_deref(), Some("boss"), "then the first top-level agent");
+        assert_eq!(w.got("in-top").await, vec!["boss"]);
+
+        // 5. a node with a weak link to the thread is never made its binder: with nobody else, it stays unbound
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "weak-only", "agent": "boss", "role": "weak"})).await.unwrap();
+        w.known("24", "weak-only", true, 1).await;
+        assert_eq!(w.weak("weak-only").await, vec!["boss".to_string()], "POSITIVE CONTROL: the weak link stands");
+        arrive("in-weak-only", "weak-only").await;
+        assert_eq!(w.binder("weak-only").await, None);
+
+        // 6. mail naming a thread no hub has told the org of binds nothing
+        arrive("in-unknown", "never-made").await;
+        assert_eq!(w.binder("never-made").await, None);
     })
     .await;
 }

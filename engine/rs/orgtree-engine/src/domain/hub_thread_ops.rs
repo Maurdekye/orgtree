@@ -1851,6 +1851,117 @@ pub(crate) async fn thread_gone(tx: &tokio_postgres::Transaction<'_>, org_id: i6
     Ok(Gone { notify: after.mailboxes, changes, wake: Vec::new() })
 }
 
+/// A thread nobody is bound to gets its binder when mail arrives in it (USER 2026-12-04 m3f1af8bc29a9: "all
+/// active threads that are ready to message need a binder to exist (and thus a node on the canvas). when
+/// sending the first message in an unbound thread it locates and binds to a new recipient (prioritizing the
+/// primary mailbox link if it exists, then the first weak link, then the first eligible top level agent, like
+/// a newly claimed primary inbox audience)"). This replaces plan section 4.1 item 3 for threads: an unbound
+/// thread's mail no longer goes to the mailbox holders as such.
+///
+/// The order, each as the org mailbox itself orders them: the mailbox's holder, agent or project
+/// (`orginbox::holder_rows`: the newest grant first); else an agent with a weak link to the mailbox (the
+/// promotion order of `orginbox::route_tx`: one that can run first, then the earliest grant); else a top-level
+/// agent (one that can run first, then by its place among its siblings). A node that holds a weak link to
+/// this very thread is passed over: a node is never both binder and weak link. With nobody to bind, nothing
+/// is written and the mail is routed as before (it waits).
+///
+/// Called by `orginbox_jobs::publish` inside the routing transaction, which holds the org's row lock
+/// (`orginbox::admit`), so it is ordered against every other link writer. A thread whose create-and-bind is
+/// pending, or that has mail held for one, is left to that. Returns what to publish after the commit (empty:
+/// nothing was bound).
+#[logged]
+pub(crate) async fn bind_on_first_mail(tx: &tokio_postgres::Transaction<'_>, org_id: i64, peer: &str, name: &str, row_id: i64, multi: bool) -> Result<Vec<Change>> {
+    if !peer.starts_with("@net:") || !hub_threads::valid_name(name) {
+        return Ok(Vec::new());
+    }
+    // only a thread the catalog has: mail naming a thread no hub has told us of is not a thread to bind
+    if tx.query_opt("SELECT 1 FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3 LIMIT 1", &[&org_id, &peer, &name]).await?.is_none() {
+        return Ok(Vec::new());
+    }
+    let held = links(tx, org_id, peer, name).await?;
+    if held.iter().any(|h| h.pending || h.role == Role::Primary) {
+        return Ok(Vec::new());
+    }
+    if tx.query_opt("SELECT 1 FROM ot.org_inbox WHERE org_id = $1 AND thread_held AND peer = $2 AND hub_thread = $3 AND id < $4 LIMIT 1", &[&org_id, &peer, &name, &row_id]).await?.is_some() {
+        return Ok(Vec::new());
+    }
+    let weak_here: Vec<i64> = held.iter().map(|h| h.node.id).collect();
+    let weak_names: Vec<String> = held.iter().map(|h| h.node.name.clone()).collect();
+    let mut found: Option<(Node, &'static str)> = None;
+    // 1. the mailbox's holder
+    for (holder, kind) in super::orginbox::holder_rows(tx, org_id, multi).await? {
+        if let Some(r) = tx.query_opt("SELECT id FROM ot.agents WHERE org_id = $1 AND name = $2 AND state = 'live' AND kind = $3", &[&org_id, &holder, &kind]).await? {
+            let id: i64 = r.get(0);
+            if !weak_here.contains(&id) {
+                found = Some((Node { id, name: holder, kind }, "it holds the org mailbox"));
+                break;
+            }
+        }
+    }
+    // 2. a weak link to the mailbox
+    if found.is_none() {
+        let rows = tx
+            .query(
+                "SELECT a.id, a.name FROM ot.audiences au JOIN ot.agents a ON a.org_id = au.org_id AND a.name = au.grantee
+                  WHERE au.org_id = $1 AND au.grantor = '@extern-weak' AND au.revoked_at IS NULL AND NOT au.paused AND a.state = 'live' AND a.kind = 'agent'
+                  GROUP BY a.id, a.name, a.halt, a.frozen ORDER BY (a.halt IS NULL AND a.frozen IS NULL) DESC, min(au.id)",
+                &[&org_id],
+            )
+            .await?;
+        found = rows.iter().map(|r| (r.get::<_, i64>(0), r.get::<_, String>(1))).find(|(id, _)| !weak_here.contains(id)).map(|(id, name)| (Node { id, name, kind: "agent".into() }, "it holds a weak link to the org mailbox, which has no holder"));
+    }
+    // 3. a top-level agent
+    if found.is_none() {
+        let rows = tx
+            .query(
+                "SELECT id, name FROM ot.agents WHERE org_id = $1 AND ot.outside_top_level(id) AND state = 'live' AND kind = 'agent'
+                  ORDER BY (halt IS NULL AND frozen IS NULL) DESC, sibling_order, id",
+                &[&org_id],
+            )
+            .await?;
+        found = rows.iter().map(|r| (r.get::<_, i64>(0), r.get::<_, String>(1))).find(|(id, _)| !weak_here.contains(id)).map(|(id, name)| (Node { id, name, kind: "agent".into() }, "the org mailbox has no holder and it is the first top-level agent"));
+    }
+    let Some((node, why)) = found else { return Ok(Vec::new()) };
+    const BY: &str = "@system";
+    insert_link(tx, org_id, peer, name, node.id, Role::Primary, BY, false).await?;
+    let mut after = After::default();
+    let goes = if node.agent() { "new mail in that thread goes to it alone" } else { "each new message in that thread becomes a job in its queue" };
+    let told = hub_threads::tell_holders(
+        tx,
+        org_id,
+        &format!(
+            "Thread {name} with {peer} had no binder when mail arrived in it, so it was bound to {} ({why}): {goes}, not to the mailbox holders. orgtree_thread action=grant moves it to another agent or project.{}",
+            node.called(),
+            weak_tail(&weak_names)
+        ),
+    )
+    .await?;
+    let desk = desk_of(tx, &node).await?;
+    // a holder that became the binder has the holders' note: one note, not two
+    if !matches!(&desk, Desk::Agent(id, _) if told.contains(id)) {
+        let body = if node.agent() {
+            format!("Thread {name} with {peer} had no binder when mail arrived in it, so it was bound to you ({why}): new mail in that thread comes to you alone, and you answer there as the org with orgtree_message (to={peer} thread={name}, or reply_to). It gives that thread and no other outside right; the thread's name grants nothing. orgtree_thread action=grant moves it to another agent or project.")
+        } else {
+            format!("Thread {name} with {peer} had no binder when mail arrived in it, so it was bound to project {} ({why}): each new message in that thread becomes a job in its queue, and a worker answers through its job. orgtree_thread action=grant moves it.", node.name)
+        };
+        // passive: the mail that arrived is what starts a turn
+        post(tx, org_id, &desk, &body, true, None).await?;
+        after.told(&desk, false);
+    }
+    after.holders(told);
+    after.events.extend(thread_events::change(org_id, "thread.bound", peer, name, json!({"binder": node.name, "kind": node.kind, "replaced": false}), vec![node.id]));
+    after.agents.push(node.id);
+    audit(tx, org_id, "thread_bind", BY, Some(node.id), json!({"peer": peer, "thread": name, "node": node.name, "kind": node.kind, "replaced": Value::Null, "auto": "first mail"})).await?;
+    let mut ch = vec![Change::OrgInbox, Change::Audiences, Change::Events];
+    ch.extend(after.agents.iter().map(|id| Change::Agent(*id)));
+    ch.extend(after.mailboxes.iter().map(|id| Change::Mailbox(*id)));
+    if after.user_mail {
+        ch.push(Change::UserMail);
+    }
+    ch.extend(after.events);
+    Ok(ch)
+}
+
 /// What ended links tell after the caller's commit: the agents with a new note, and the changes to publish.
 #[derive(Default)]
 pub(crate) struct Gone {

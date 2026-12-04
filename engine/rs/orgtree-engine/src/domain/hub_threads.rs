@@ -909,11 +909,8 @@ enum Right {
     Binder(i64),
     /// a weak thread link (its link)
     Weak(i64),
-    /// an org-mailbox weak link: a thread nobody is bound to
-    MailboxWeak,
-    /// a worker through its job (D10): the binding the job came through, or none for a job of a thread nobody
-    /// was bound to
-    Job(Option<i64>),
+    /// a worker through its job (D10): the binding the job came through
+    Job(i64),
 }
 
 /// One outside send in a thread, as `plan_send` decided it.
@@ -1049,6 +1046,22 @@ pub(crate) fn threads_line(mine: &[(String, String, String)]) -> String {
         .join(", ")
 }
 
+/// Nobody writes in a thread that has no binder (USER 2026-12-04 m3f1af8bc29a9: "you should not have been able
+/// to reply to this thread without a binder; all active threads that are ready to message need a binder to
+/// exist (and thus a node on the canvas)"). This replaces plan section 4.1's "mailbox holders and top-level
+/// agents may write in any thread" and "a weak link may write in threads nobody is bound to" for a thread
+/// without a binder. The refusal says how the thread gets one.
+#[nolog]
+fn unbound_refusal(t: &InThread) -> anyhow::Error {
+    crate::domain::user_err(
+        crate::domain::UserError::Conflict,
+        format!(
+            "thread {0} with {1} has no binder, and nobody writes in a thread without one; nothing was sent. Bind it first: orgtree_thread action=grant peer={1} thread={0} agent=<name> (or project=<name>). Mail that {1} writes in it also binds it, to the org mailbox's holder.",
+            t.name, t.peer
+        ),
+    )
+}
+
 /// A message goes into a thread a hub of the org holds NOW, whoever names it and however: a name typed in the
 /// call, or the thread of the mail it answers. A typing mistake never starts a conversation, and an answer to
 /// mail of a thread that was removed is not kept for whatever is made under that name later (review 2026-12-04,
@@ -1093,7 +1106,9 @@ pub(crate) async fn plan_send(engine: &Engine, org_id: i64, sender: (i64, &str),
     let c = engine.db.get().await?;
     let all: Vec<Link> = links(&**c, org_id, Some(t.peer.as_str()), Some(t.name.as_str())).await?.into_iter().map(|l| l.2).filter(|l| !l.pending).collect();
     must_exist(&**c, org_id, t, !all.is_empty()).await?;
-    let binder = all.iter().find(|l| l.role == "primary");
+    // no binder: nobody writes there, whatever right the sender has elsewhere
+    let Some(binder) = all.iter().find(|l| l.role == "primary") else { return Err(unbound_refusal(t)) };
+    let binder = Some(binder);
     let weak = all.iter().find(|l| l.role == "weak" && l.node_id == sender.0).map(|l| l.id);
     let plan = |right: Right, via_weak: Option<i64>| SendPlan { peer: t.peer.clone(), thread: t.name.clone(), via_weak, mailbox: right == Right::Any, origin: t.origin.clone(), right };
     // 1. a worker through its job: the answer goes out in the job's thread and nowhere else
@@ -1107,14 +1122,10 @@ pub(crate) async fn plan_send(engine: &Engine, org_id: i64, sender: (i64, &str),
             None => (None, None),
         };
         if of.as_deref() == Some(t.name.as_str()) {
-            // A6: the right ends at once when the thread is unbound or moved; a job of a thread nobody was bound
-            // to ends when somebody is bound
-            let stands = match through {
-                Some(l) => binder.is_some_and(|b| b.id == l && b.kind == "project"),
-                None => binder.is_none(),
-            };
-            if stands {
-                return Ok(plan(Right::Job(through), None));
+            // A6: the right ends at once when the thread is unbound or moved. A job made while nobody was bound
+            // (before 2026-12-04 a thread could carry mail without a binder) ended when somebody was bound.
+            if let Some(l) = through.filter(|l| binder.is_some_and(|b| b.id == *l && b.kind == "project")) {
+                return Ok(plan(Right::Job(l), None));
             }
         }
         job_ended = true;
@@ -1141,10 +1152,7 @@ pub(crate) async fn plan_send(engine: &Engine, org_id: i64, sender: (i64, &str),
     if let Some(l) = weak {
         return Ok(plan(Right::Weak(l), Some(l)));
     }
-    // 5. an org-mailbox weak link: a thread nobody is bound to, never a bound one
-    if binder.is_none() && crate::domain::orginbox::weak_agents(&**c, org_id).await?.iter().any(|h| h == sender.1) {
-        return Ok(plan(Right::MailboxWeak, None));
-    }
+    // (an org-mailbox weak link wrote in threads nobody was bound to; no thread is written in without a binder now)
     let mine = links_of(&**c, org_id, sender.0).await?;
     let own = if mine.is_empty() { String::new() } else { format!(" Your threads: {}.", threads_line(&mine)) };
     if job_ended {
@@ -1155,17 +1163,9 @@ pub(crate) async fn plan_send(engine: &Engine, org_id: i64, sender: (i64, &str),
             t.name
         );
     }
-    if binder.is_some() {
-        crate::refuse!(
-            Forbidden,
-            "thread {} with {} is bound: its binder, an agent with a weak link to it, a primary org-mailbox holder or a top-level agent may write in it; nothing was sent (orgtree_thread action=request asks for a link).{own}",
-            t.name,
-            t.peer
-        );
-    }
     crate::refuse!(
         Forbidden,
-        "writing in thread {} with {} needs a link to that thread or the org-mailbox audience; nothing was sent (orgtree_thread action=request asks for a link).{own}",
+        "thread {} with {} is bound: its binder, an agent with a weak link to it, a primary org-mailbox holder or a top-level agent may write in it; nothing was sent (orgtree_thread action=request asks for a link).{own}",
         t.name,
         t.peer
     );
@@ -1176,6 +1176,10 @@ pub(crate) async fn plan_send(engine: &Engine, org_id: i64, sender: (i64, &str),
 pub(crate) async fn plan_free(engine: &Engine, org_id: i64, t: &InThread) -> Result<SendPlan> {
     let c = engine.db.get().await?;
     must_exist(&**c, org_id, t, false).await?;
+    // the user's own send too: a thread without a binder has no node on the canvas to write from
+    if binder(&**c, org_id, &t.peer, &t.name).await?.is_none() {
+        return Err(unbound_refusal(t));
+    }
     Ok(SendPlan { peer: t.peer.clone(), thread: t.name.clone(), via_weak: None, mailbox: false, origin: t.origin.clone(), right: Right::Any })
 }
 
@@ -1184,9 +1188,11 @@ pub(crate) async fn plan_free(engine: &Engine, org_id: i64, t: &InThread) -> Res
 /// accepted (A6: "a send already accepted finishes").
 #[logged]
 pub(crate) async fn recheck_send(tx: &impl GenericClient, org_id: i64, plan: &SendPlan, sender: Option<i64>) -> Result<()> {
+    // the binder must still stand for every right (its row locked like the right's own: an unbind that commits
+    // first refuses the send, one that comes after finds the send accepted)
     let bound_now = "SELECT 1 FROM ot.hub_thread_links l JOIN ot.agents a ON a.id = l.node_id AND a.state = 'live'
-          WHERE l.org_id = $1 AND l.peer = $2 AND l.name = $3 AND l.role = 'primary' AND l.ended_at IS NULL AND NOT l.pending LIMIT 1";
-    let stands = match &plan.right {
+          WHERE l.org_id = $1 AND l.peer = $2 AND l.name = $3 AND l.role = 'primary' AND l.ended_at IS NULL AND NOT l.pending LIMIT 1 FOR SHARE OF l";
+    let stands = tx.query_opt(bound_now, &[&org_id, &plan.peer, &plan.thread]).await?.is_some() && match &plan.right {
         Right::Any => true,
         Right::Binder(l) | Right::Weak(l) => {
             let role = if matches!(plan.right, Right::Binder(_)) { "primary" } else { "weak" };
@@ -1199,7 +1205,7 @@ pub(crate) async fn recheck_send(tx: &impl GenericClient, org_id: i64, plan: &Se
             .await?
             .is_some()
         }
-        Right::Job(Some(l)) => tx
+        Right::Job(l) => tx
             .query_opt(
                 "SELECT 1 FROM ot.hub_thread_links l JOIN ot.agents a ON a.id = l.node_id AND a.state = 'live' AND a.kind = 'project'
                   WHERE l.id = $1 AND l.org_id = $2 AND l.role = 'primary' AND l.ended_at IS NULL FOR SHARE OF l",
@@ -1207,7 +1213,6 @@ pub(crate) async fn recheck_send(tx: &impl GenericClient, org_id: i64, plan: &Se
             )
             .await?
             .is_some(),
-        Right::MailboxWeak | Right::Job(None) => tx.query_opt(bound_now, &[&org_id, &plan.peer, &plan.thread]).await?.is_none(),
     };
     if !stands {
         crate::refuse!(
