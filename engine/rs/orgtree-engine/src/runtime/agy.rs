@@ -1535,6 +1535,58 @@ mod guarded_lines_tests {
         assert!(seen.is_empty(), "prompt bytes must not reach line callback");
         assert!(rx.try_recv().is_ok(), "refusal error must be posted to actor");
     }
+
+    #[test]
+    fn steer_pre_hook_short_circuits_without_spawning_engine_when_no_pending_mail() {
+        let root = TempRoot::new("steer-fastpath");
+        let agents = root.0.join(".agents");
+        std::fs::create_dir_all(&agents).unwrap();
+        let fake_exe = root.0.join("must-not-run-sentinel.exe");
+        let hooks = steering_hooks(&agents, &fake_exe.to_string_lossy(), &root.0).unwrap();
+        let pre_cmd = hooks["PreInvocation"][0]["command"].as_str().unwrap().to_string();
+        let post_cmd = hooks["PostInvocation"][0]["command"].as_str().unwrap().to_string();
+        let steer_dir = agents.join("steer");
+
+        // No pending.json -> PreInvocation must output `{}` and exit 0 without executing `fake_exe`.
+        let out = if cfg!(windows) {
+            std::process::Command::new("cmd")
+                .args(["/s", "/c", &pre_cmd])
+                .env("ORGTREE_AGY_STEER_DIR", &steer_dir)
+                .output()
+                .unwrap()
+        } else {
+            std::process::Command::new("sh")
+                .args(["-c", &pre_cmd])
+                .env("ORGTREE_AGY_STEER_DIR", &steer_dir)
+                .output()
+                .unwrap()
+        };
+        assert!(out.status.success(), "pre hook failed without pending mail: stderr={}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "{}");
+
+        // PostInvocation keeps invoking the engine so queued InterruptBoundary checks always run.
+        let post_wrapper = agents.join(if cfg!(windows) { "orgtree-steer-post.cmd" } else { "orgtree-steer-post.sh" });
+        let post_text = std::fs::read_to_string(&post_wrapper).unwrap();
+        assert!(!post_cmd.is_empty() && post_text.contains("agy-steer post") && !post_text.contains("pending.json"),
+            "PostInvocation must always invoke agy-steer post for InterruptBoundary");
+
+        // With pending.json present, PreInvocation delegates to `fake_exe` (which fails because it is a sentinel).
+        std::fs::write(steer_dir.join("pending.json"), b"{\"id\":\"m1\",\"text\":\"hi\"}").unwrap();
+        let with_mail = if cfg!(windows) {
+            std::process::Command::new("cmd")
+                .args(["/s", "/c", &pre_cmd])
+                .env("ORGTREE_AGY_STEER_DIR", &steer_dir)
+                .output()
+                .unwrap()
+        } else {
+            std::process::Command::new("sh")
+                .args(["-c", &pre_cmd])
+                .env("ORGTREE_AGY_STEER_DIR", &steer_dir)
+                .output()
+                .unwrap()
+        };
+        assert!(!with_mail.status.success(), "with pending.json present, PreInvocation must invoke the engine binary");
+    }
 }
 
 #[cfg(all(test, unix))]
