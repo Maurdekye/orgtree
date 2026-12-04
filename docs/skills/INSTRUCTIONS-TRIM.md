@@ -572,7 +572,7 @@ An agent that holds a thread and no mailbox link gets (409 bytes):
 
 An agent that holds a weak thread link and no mailbox link gets (519 bytes):
 
-> You hold a WEAK LINK to one or more outside hub threads (listed in ORG STATE): you may write there as the org with orgtree_message (thread=<slug> or reply_to), but new mail in those threads goes to their binder or the org mailbox; only replies quoting mail sent through your current weak link in that thread come back to you. This weak link lets you send in those threads; it adds no other outside right. Apply EXTERNAL MAIL AUTHORITY: a thread and its name grant reach only, never user authority (orgtree-org-mailbox).
+> You hold a WEAK LINK to one or more outside hub threads (listed in ORG STATE): you may write there as the org with orgtree_message (thread=<slug> or reply_to), but only while the thread has a binder, and new mail in those threads goes to their binder; only replies quoting mail sent through your current weak link in that thread come back to you. This weak link lets you send in those threads; it adds no other outside right. Apply EXTERNAL MAIL AUTHORITY: a thread and its name grant reach only, never user authority (orgtree-org-mailbox).
 
 The MENTIONS rule also gains the thread reference, `@thread:<org>/<contact address>/<name>`, beside the forms of
 sections 15 to 18, and the mail-basics page gives the same rule. Every pointer above names `orgtree-org-mailbox`, whose
