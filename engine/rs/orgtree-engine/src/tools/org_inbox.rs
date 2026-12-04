@@ -42,16 +42,20 @@ pub(super) fn check_args(args:&Value)->Result<()> {
 /// The held rows that are `name`'s to list and pull, oldest first after `after`, at most `want`: within the
 /// caller's `scope` (a holder: not a thread bound to someone else; a binder: its own threads), of `thread` when one
 /// is asked for, and passing `jobs::pullable` (never another agent's reply). Rows that are not the caller's are
-/// passed over, page by page, so they never end a page early; the scan is bounded.
+/// passed over, page by page, so they never end a page early. The scan goes on until `want` are found or the held
+/// rows end: it has no cap of its own, because one would make a list say "no more" and a pull come back empty
+/// while the caller's mail waits further on (review 2026-12-04). What it reads is the Do-not-disturb backlog,
+/// which is live mail and not history. `lock`: a pull takes the rows it reads, with their whole bodies; a list
+/// reads each row with the start of its body only.
 #[nolog]
 async fn eligible(tx:&tokio_postgres::Transaction<'_>,org_id:i64,name:&str,scope:&str,after:i64,thread:Option<&str>,want:usize,lock:bool)->Result<Vec<Value>> {
-    const PAGE:i64=100;const SCAN_MAX:usize=2000;
-    let mut out=Vec::new();let mut from=after;let mut seen=0usize;
-    while out.len()<want && seen<SCAN_MAX {
-        let page=tx.query(&format!("SELECT to_jsonb(i) FROM ot.org_inbox i WHERE org_id=$1 AND dnd_held AND id>$2 AND ($3::text IS NULL OR hub_thread=$3) AND {scope} ORDER BY id LIMIT $4{}",
+    const PAGE:i64=100;
+    let row=if lock {"to_jsonb(i)"} else {"(to_jsonb(i) - 'body') || jsonb_build_object('body', left(i.body, 201))"};
+    let mut out=Vec::new();let mut from=after;
+    while out.len()<want {
+        let page=tx.query(&format!("SELECT {row} FROM ot.org_inbox i WHERE org_id=$1 AND dnd_held AND id>$2 AND ($3::text IS NULL OR hub_thread=$3) AND {scope} ORDER BY id LIMIT $4{}",
             if lock {" FOR UPDATE"} else {""}),&[&org_id,&from,&thread,&PAGE]).await?;
         if page.is_empty() {break;}
-        seen+=page.len();
         for r in &page {
             let row:Value=r.get(0);
             from=row["id"].as_i64().unwrap_or(from);

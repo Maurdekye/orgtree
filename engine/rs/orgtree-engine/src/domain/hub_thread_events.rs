@@ -118,7 +118,7 @@ pub(crate) struct Seen {
     pub manages: bool,
     /// the thread has a binder
     pub bound: bool,
-    /// a link of its own, or of a node below it, ended because the hub removed the thread
+    /// a link of its own (or of a project it manages) ended because the hub removed the thread
     pub lost: bool,
 }
 
@@ -133,15 +133,20 @@ pub(crate) struct Sight {
     pub mailbox_weak: bool,
     /// every node below the owner, agents and projects: it may manage their links
     pub below: HashSet<i64>,
+    /// the projects the owner manages (it is their nearest agent superior): a project has no desk, so what is
+    /// about a project is about its manager
+    pub projects: HashSet<i64>,
     pub threads: HashMap<(String, String), Seen>,
 }
 
 impl Sight {
     /// Section 7's rule. `thread.mail.waiting`: its recipients only. The others: a top-level agent
-    /// and a primary holder; the thread's agent binder; whoever is above a linked node; a node the
-    /// change is about and whoever is above it (a requester sees the decision on its own request, a
-    /// former grantee the event that ends its link, a weak-link agent its own link's changes); a
-    /// weak-link agent the thread's state; an org-mailbox weak link the state of unbound threads.
+    /// and a primary holder; the thread's agent binder; whoever may manage a link of the thread NOW
+    /// (`Seen::manages`: the right to remove it, plan section 4.3); a node the change is about, itself
+    /// (a requester sees the decision on its own request, a former grantee the event that ends its
+    /// link, a weak-link agent its own link's changes), and for a project its manager; a weak-link
+    /// agent the thread's state; an org-mailbox weak link the state of unbound threads. Being above a
+    /// node an event is about gives no sight by itself (ruling 2026-12-04 08:44Z; review of 70c2182).
     #[nolog]
     pub(crate) fn sees(&self, owner: i64, e: &Event) -> bool {
         let Scope::Thread { peer, thread, only, about, .. } = &e.scope else {
@@ -153,7 +158,7 @@ impl Sight {
         if e.name == MAIL_WAITING {
             return false;
         }
-        if self.all || about.iter().any(|id| *id == owner || self.below.contains(id)) {
+        if self.all || about.iter().any(|id| *id == owner || self.projects.contains(id)) {
             return true;
         }
         let seen = self.threads.get(&(peer.clone(), thread.clone())).copied().unwrap_or_default();
@@ -206,13 +211,24 @@ pub(crate) async fn sight<C: tokio_postgres::GenericClient + Sync>(c: &C, org_id
         )
         .await?;
     s.below = below.iter().map(|r| r.get(0)).collect();
+    let managed = c
+        .query(
+            "WITH RECURSIVE p(id, depth) AS (
+               SELECT id, 1 FROM ot.agents WHERE parent_id = $1 AND org_id = $2 AND kind = 'project'
+               UNION ALL SELECT a.id, p.depth + 1 FROM ot.agents a JOIN p ON a.parent_id = p.id WHERE a.org_id = $2 AND a.kind = 'project' AND p.depth < 1024)
+             SELECT id FROM p",
+            &[&owner, &org_id],
+        )
+        .await?;
+    s.projects = managed.iter().map(|r| r.get(0)).collect();
     let peers: Vec<String> = keys.iter().map(|k| k.0.clone()).collect::<HashSet<_>>().into_iter().collect();
     let names: Vec<String> = keys.iter().map(|k| k.1.clone()).collect::<HashSet<_>>().into_iter().collect();
     let rows = c
         .query(
             &format!(
+                // (a pending link is not a link yet: its create has not settled, and it gives no sight)
                 "SELECT peer, name, node_id, role, ended_at IS NULL FROM ot.hub_thread_links
-                  WHERE org_id = $1 AND peer = ANY($2) AND name = ANY($3)
+                  WHERE org_id = $1 AND peer = ANY($2) AND name = ANY($3) AND NOT pending
                     AND (ended_at IS NULL OR (ended_why = $4 AND ended_at > now() - interval '{LOST_WINDOW}'))"
             ),
             &[&org_id, &peers, &names, &super::hub_thread_ops::WHY_THREAD_GONE],
@@ -226,7 +242,8 @@ pub(crate) async fn sight<C: tokio_postgres::GenericClient + Sync>(c: &C, org_id
             continue;
         };
         let node: i64 = r.get(2);
-        let (mine, under) = (node == owner, s.below.contains(&node));
+        // "mine": the owner's own link, or that of a project it manages
+        let (mine, under) = (node == owner || s.projects.contains(&node), s.below.contains(&node));
         if r.get::<_, bool>(4) {
             let primary = r.get::<_, String>(3) == "primary";
             seen.bound |= primary;
@@ -243,7 +260,8 @@ pub(crate) async fn sight<C: tokio_postgres::GenericClient + Sync>(c: &C, org_id
                 weak_below.insert(key);
             }
         } else {
-            seen.lost |= mine || under;
+            // the former grantee itself, not everyone above it
+            seen.lost |= mine;
         }
     }
     for key in weak_below {
@@ -357,7 +375,7 @@ mod tests {
     }
 
     #[test]
-    fn a_node_the_change_is_about_and_whoever_is_above_it_see_it() {
+    fn a_node_the_change_is_about_sees_it_and_a_project_s_manager_for_the_project() {
         let nobody = sight(Seen { bound: true, ..Seen::default() });
         // a weak-link agent sees its own link's changes; a former grantee the event that ends its link;
         // a requester the decision on its own request
@@ -365,11 +383,18 @@ mod tests {
             assert!(nobody.sees(9, &ev(name, None, vec![9])), "{name}");
             assert!(!nobody.sees(9, &ev(name, None, vec![8])), "{name}: another node's");
         }
-        // its superior (and a project's manager, for the project)
+        // a project's manager, for the project (a project has no desk of its own)
+        let manager = Sight { below: HashSet::from([8]), projects: HashSet::from([8]), ..nobody.clone() };
+        assert!(manager.sees(9, &ev("thread.unbound", None, vec![8])));
+        assert!(manager.sees(9, &ev("thread.audience.requested", None, vec![3, 8])));
+        assert!(!manager.sees(9, &ev("thread.unbound", None, vec![3])));
+        // being above an agent the change is about gives no sight by itself (review 2026-12-04): only the right
+        // to manage a link of the thread now does (`Seen::manages`)
         let above = Sight { below: HashSet::from([8]), ..nobody.clone() };
-        assert!(above.sees(9, &ev("thread.unbound", None, vec![8])));
-        assert!(above.sees(9, &ev("thread.audience.requested", None, vec![3, 8])));
-        assert!(!above.sees(9, &ev("thread.unbound", None, vec![3])));
+        assert!(!above.sees(9, &ev("thread.unbound", None, vec![8])));
+        assert!(!above.sees(9, &ev("thread.audience.requested", None, vec![3, 8])));
+        let managing = Sight { below: HashSet::from([8]), ..sight(Seen { manages: true, bound: true, ..Seen::default() }) };
+        assert!(managing.sees(9, &ev("thread.unbound", None, vec![8])), "POSITIVE CONTROL");
         // another org's event is not this module's to see (`Access::sees` compares the org first); a
         // scope that is not a thread is never seen here
         assert!(!Sight { all: true, ..Sight::default() }.sees(9, &events::event("thread.bound", Scope::Org(7), json!({}))));

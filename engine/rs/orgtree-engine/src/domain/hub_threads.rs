@@ -870,6 +870,26 @@ pub(crate) struct InThread {
     pub name: String,
     /// the message named it (else it is the thread of the mail it answers)
     pub named: bool,
+    /// WHICH thread the answered mail was in: `(hub, that hub's id of the thread)` as the mail's own row
+    /// recorded it (`ot.org_inbox.thread_refs`). Empty: nothing was answered, or the answered mail is from
+    /// before rows recorded it. A reply goes only into a thread that is still one of these (review 2026-12-04:
+    /// the quoted row gave only the name, so a reply to mail of a removed thread took the next of that name).
+    pub origin: Vec<(String, String)>,
+}
+
+/// `(hub, id)` pairs of a row's `thread_refs`.
+#[nolog]
+fn ref_pairs(refs: Option<Value>) -> Vec<(String, String)> {
+    refs.as_ref()
+        .and_then(|v| v.as_object())
+        .map(|m| m.iter().filter_map(|(k, v)| v.as_str().map(|id| (k.clone(), id.to_string()))).collect())
+        .unwrap_or_default()
+}
+
+/// Whether one of `origin`'s threads is still what the catalog holds: `refs` is today's `{hub: id}`.
+#[nolog]
+pub(crate) fn still_that_thread(origin: &[(String, String)], refs: Option<&Value>) -> bool {
+    origin.is_empty() || origin.iter().any(|(hub, id)| refs.and_then(|r| r.get(hub)).and_then(|v| v.as_str()) == Some(id.as_str()))
 }
 
 /// The right an outside send in a thread rests on (contract section 4, "Out"), rechecked in the queueing
@@ -902,6 +922,8 @@ pub struct SendPlan {
     /// the sender is a primary mailbox holder or a top-level agent: its standing in the org mailbox is taken as
     /// for any outside send (`orginbox::ensure_holders`)
     pub mailbox: bool,
+    /// `InThread::origin`: the queueing transaction takes the message only into one of these threads
+    pub(crate) origin: Vec<(String, String)>,
     right: Right,
 }
 
@@ -937,25 +959,35 @@ pub(crate) async fn thread_of_send(engine: &Engine, org_id: i64, out: &Outgoing,
     };
     let quotes = crate::domain::replies::snapshots(out.reply_to.as_ref(), Some(&json!(out.replies)));
     let mut answered: Vec<String> = Vec::new();
+    let mut origin: Vec<(String, String)> = Vec::new();
     if !quotes.is_empty() {
         let c = engine.db.get().await?;
         for q in &quotes {
             let Some(id) = q["id"].as_str() else { continue };
-            let found: Option<String> = if q["box"] == "org" {
+            // the thread's name, and which thread it was: the org mailbox row's own record (a copy names its row)
+            let found: Option<(Option<String>, Option<Value>)> = if q["box"] == "org" {
                 // one of the org mailbox's own rows of this contact
-                c.query_opt("SELECT hub_thread FROM ot.org_inbox WHERE org_id = $1 AND uid = $2 AND peer = $3", &[&org_id, &id, &peer]).await?.and_then(|r| r.get(0))
+                c.query_opt("SELECT hub_thread, thread_refs FROM ot.org_inbox WHERE org_id = $1 AND uid = $2 AND peer = $3", &[&org_id, &id, &peer]).await?.map(|r| (r.get(0), r.get(1)))
             } else {
                 // the sender's own copy of thread mail from this contact (or its passive copy of mail to it)
                 c.query_opt(
-                    "SELECT extra->>'hub_thread' FROM ot.mail
-                      WHERE org_id = $1 AND uid = $2 AND (sender = $3 OR extra->'thread_copy'->>'peer' = $3)
-                        AND ($4::bigint IS NULL OR recipient_agent_id = $4 OR sender_agent_id = $4)",
+                    "SELECT m.extra->>'hub_thread',
+                            (SELECT i.thread_refs FROM ot.org_inbox i WHERE i.org_id = m.org_id AND i.uid = m.extra->>'org_inbox_source')
+                       FROM ot.mail m
+                      WHERE m.org_id = $1 AND m.uid = $2 AND (m.sender = $3 OR m.extra->'thread_copy'->>'peer' = $3)
+                        AND ($4::bigint IS NULL OR m.recipient_agent_id = $4 OR m.sender_agent_id = $4)",
                     &[&org_id, &id, &peer, &agent],
                 )
                 .await?
-                .and_then(|r| r.get(0))
+                .map(|r| (r.get(0), r.get(1)))
             };
+            let (found, refs) = found.unwrap_or((None, None));
             if let Some(t) = found.filter(|t| valid_name(t)) {
+                for pair in ref_pairs(refs) {
+                    if !origin.contains(&pair) {
+                        origin.push(pair);
+                    }
+                }
                 if !answered.contains(&t) {
                     answered.push(t);
                 }
@@ -973,7 +1005,7 @@ pub(crate) async fn thread_of_send(engine: &Engine, org_id: i64, out: &Outgoing,
         (None, Some(a)) => (a, false),
         (None, None) => return Ok(None),
     };
-    Ok(Some(InThread { peer, name: name.0, named: name.1 }))
+    Ok(Some(InThread { peer, name: name.0, named: name.1, origin }))
 }
 
 #[nolog]
@@ -991,12 +1023,27 @@ fn threads_line(mine: &[(String, String, String)]) -> String {
 /// no longer excuses the check: a link is to a name, the destination is a hub's thread.
 #[logged]
 async fn must_exist(c: &impl GenericClient, org_id: i64, t: &InThread, _linked: bool) -> Result<()> {
-    if c.query_opt("SELECT 1 FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3 AND hub_ref <> '' LIMIT 1", &[&org_id, &t.peer, &t.name]).await?.is_none() {
+    let refs: Option<Value> = c
+        .query_one("SELECT jsonb_object_agg(hub, hub_ref) FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3 AND hub_ref <> ''", &[&org_id, &t.peer, &t.name])
+        .await?
+        .get(0);
+    if !refs.as_ref().and_then(|v| v.as_object()).is_some_and(|m| !m.is_empty()) {
         crate::refuse!(
             NotFound,
             "no thread named {} with {} on this organization's mail hubs now; nothing was sent (orgtree_thread action=list shows the threads, action=create makes one; a thread that was just created shows once its hub has named it)",
             t.name,
             t.peer
+        );
+    }
+    // the mail being answered was in ANOTHER thread of this name, which is gone: the one there now is not its
+    // conversation, and an answer is never moved into it
+    if !still_that_thread(&t.origin, refs.as_ref()) {
+        crate::refuse!(
+            NotFound,
+            "the thread {} with {} that this mail was in has been removed; another thread has that name now, and a reply is not moved into it. Nothing was sent: write to the new thread without reply_to (thread={}) if that is what you mean",
+            t.name,
+            t.peer,
+            t.name
         );
     }
     Ok(())
@@ -1015,7 +1062,7 @@ pub(crate) async fn plan_send(engine: &Engine, org_id: i64, sender: (i64, &str),
     must_exist(&**c, org_id, t, !all.is_empty()).await?;
     let binder = all.iter().find(|l| l.role == "primary");
     let weak = all.iter().find(|l| l.role == "weak" && l.node_id == sender.0).map(|l| l.id);
-    let plan = |right: Right, via_weak: Option<i64>| SendPlan { peer: t.peer.clone(), thread: t.name.clone(), via_weak, mailbox: right == Right::Any, right };
+    let plan = |right: Right, via_weak: Option<i64>| SendPlan { peer: t.peer.clone(), thread: t.name.clone(), via_weak, mailbox: right == Right::Any, origin: t.origin.clone(), right };
     // 1. a worker through its job: the answer goes out in the job's thread and nowhere else
     let mut job_ended = job_named;
     if let Some(job) = job {
@@ -1096,7 +1143,7 @@ pub(crate) async fn plan_send(engine: &Engine, org_id: i64, sender: (i64, &str),
 pub(crate) async fn plan_free(engine: &Engine, org_id: i64, t: &InThread) -> Result<SendPlan> {
     let c = engine.db.get().await?;
     must_exist(&**c, org_id, t, false).await?;
-    Ok(SendPlan { peer: t.peer.clone(), thread: t.name.clone(), via_weak: None, mailbox: false, right: Right::Any })
+    Ok(SendPlan { peer: t.peer.clone(), thread: t.name.clone(), via_weak: None, mailbox: false, origin: t.origin.clone(), right: Right::Any })
 }
 
 /// Inside the queueing transaction: the right the plan rests on must still hold, its link row locked `FOR

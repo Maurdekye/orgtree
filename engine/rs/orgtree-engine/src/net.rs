@@ -1500,6 +1500,10 @@ async fn queue_row(
             if !refs.as_ref().and_then(|v| v.as_object()).is_some_and(|m| !m.is_empty()) {
                 crate::refuse!(NotFound, "thread {name} with {to} is on none of this organization's mail hubs any more; nothing was sent");
             }
+            // ...and, for an answer, still the thread the answered mail was in (`SendPlan::origin`)
+            if !thread.is_some_and(|p| crate::domain::hub_threads::still_that_thread(&p.origin, refs.as_ref())) {
+                crate::refuse!(NotFound, "thread {name} with {to} is no longer the thread this mail was in; nothing was sent");
+            }
             refs
         }
     };
