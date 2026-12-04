@@ -609,6 +609,13 @@ pub async fn set_state(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str
             failed.push(format!("{label} (not connected)"));
             continue;
         };
+        // a hub that says it has no threads is not asked (USER 2026-12-04 mbbad86631ed1; review, @threads-astra:
+        // a row kept from before the endpoint changed made a request to it). The others still are; a hub that
+        // cannot be read now is asked, and answers for itself.
+        if presence::hub_features_known(engine, org_id, hid, addr).await.is_some_and(|f| !f.threads) {
+            failed.push(format!("{label} (it has no thread support: threads need Mail hub 2.7.0 or later)"));
+            continue;
+        }
         let mut ask = json!({ "with": address, "thread": name, "state": word, "slug": p.net_slug });
         // (a hub's revisions start at 1: 0 is a row whose revision was never heard)
         if *rev > 0 {
