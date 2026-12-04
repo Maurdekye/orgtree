@@ -506,3 +506,28 @@ async fn an_unclear_create_waits_for_the_hubs_word_on_that_operation() {
     })
     .await;
 }
+
+/// Review 2026-12-04, OT-1b: granting a weak link on a thread that does not exist yet creates a thread nobody
+/// is bound to, so the request goes to someone who may do that, never to a superior who could only be refused.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_weak_request_for_a_thread_not_made_yet_goes_to_one_who_may_make_it() {
+    faked(vec![], async {
+        let w = world().await;
+        let (boss, kid) = (who(w.boss, "boss"), who(w.kid, "kid"));
+        w.run(&kid, json!({"action": "request", "peer": PEER, "thread": "not-yet", "role": "weak", "reason": "to start it"})).await.unwrap();
+        let pending = requests_json(&w.c, w.org, None).await.unwrap();
+        assert_eq!((pending[0]["node"].clone(), pending[0]["decider"].clone()), (json!("kid"), json!("boss")), "not scout, kid's own superior, who may not make an unbound thread: {pending:?}");
+        // its decider's grant is create-and-link, and stands
+        let out = w.run(&boss, json!({"action": "grant", "peer": PEER, "thread": "not-yet", "agent": "kid", "role": "weak"})).await.unwrap();
+        assert_eq!(w.weak("not-yet").await, vec!["kid"], "{out}");
+        assert!(requests_json(&w.c, w.org, None).await.unwrap().is_empty());
+        // POSITIVE CONTROL: for a thread that exists, the nearest superior still decides
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "there"})).await.unwrap();
+        w.known("6", "there", true, 1).await;
+        w.run(&kid, json!({"action": "request", "peer": PEER, "thread": "there", "role": "weak", "reason": "x"})).await.unwrap();
+        assert_eq!(requests_json(&w.c, w.org, None).await.unwrap()[0]["decider"], json!("scout"));
+    })
+    .await;
+}

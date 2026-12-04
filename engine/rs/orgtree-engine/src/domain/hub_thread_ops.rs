@@ -515,6 +515,9 @@ impl After {
         }
         ch.extend(self.events);
         changes::notify_id(engine, org_id, ch);
+        // who is bound changed: what the org says of its threads goes to the hubs now, not with the next pass
+        // (at most 3 seconds later, net.rs `start`; review 2026-12-04, OT-8)
+        crate::net::kick(engine);
         for id in self.wake {
             // a fixture test (it runs under a fake hub) checks the stored mail; it starts no agent
             #[cfg(test)]
@@ -1248,9 +1251,12 @@ pub fn first_grantable(candidates: &[(Standing, Rel, Option<(Rel, bool)>)], role
 }
 
 /// Who decides a request (section 8): the requester's nearest ancestor that may make exactly that grant,
-/// else nobody here: the user.
+/// else nobody here: the user. `makes_unbound`: the thread does not exist yet and the request is for a weak
+/// link, so granting it creates a thread nobody is bound to: only a seat that may do that (`may_create_unbound`,
+/// what `check_links` asks of the grant) can decide it. A nearer superior that may give its report a weak link
+/// in an existing thread could only be refused (review 2026-12-04, OT-1b).
 #[nolog]
-async fn decider<C: GenericClient + Sync>(c: &C, org_id: i64, requester: i64, role: Role, held: &[Held]) -> Result<Option<(i64, String)>> {
+async fn decider<C: GenericClient + Sync>(c: &C, org_id: i64, requester: i64, role: Role, held: &[Held], makes_unbound: bool) -> Result<Option<(i64, String)>> {
     let binder = held.iter().find(|h| h.role == Role::Primary);
     let mut seats = Vec::new();
     let mut table = Vec::new();
@@ -1259,6 +1265,9 @@ async fn decider<C: GenericClient + Sync>(c: &C, org_id: i64, requester: i64, ro
             continue;
         }
         let st = standing(c, org_id, &Actor::Agent { id, name: name.clone() }).await?;
+        if makes_unbound && !may_create_unbound(st) {
+            continue;
+        }
         let b = match binder {
             Some(h) => Some((rel_of(c, id, &h.node).await?, h.node.agent())),
             None => None,
@@ -1310,7 +1319,8 @@ async fn request_once(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &s
     if held.iter().any(|h| h.node.id == grantee.id && h.role == role && !h.pending) {
         refuse!(Conflict, "{} already holds that link", if project.is_some() { grantee.called() } else { "you".to_string() });
     }
-    let decides = decider(tx, org_id, *my_id, role, &held).await?;
+    let makes_unbound = role == Role::Weak && !held.iter().any(|h| h.role == Role::Primary) && !hub_threads::get(tx, org_id, peer, name).await?.is_some_and(|v| v.known);
+    let decides = decider(tx, org_id, *my_id, role, &held, makes_unbound).await?;
     let decider_id = decides.as_ref().map(|d| d.0);
     let updated = tx
         .execute(

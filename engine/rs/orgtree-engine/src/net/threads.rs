@@ -28,7 +28,7 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
-use super::presence::{self, Features};
+use super::presence;
 use super::{connected, kick, pick_hub, request, request_error, set_registered, Part, HTTP};
 use crate::changes::{self, Change};
 use crate::domain::hub_threads::{self, Heard, News, Report};
@@ -160,6 +160,20 @@ pub(super) struct Asker {
     probe: Vec<i64>,
     /// polls put off because the hub's features could not be read
     unknown: u32,
+    /// a poll answer of this hub named a version that has threads (`version_has_threads`): it is asked for
+    /// thread news whatever its `/healthz` says or fails to say
+    has_threads: bool,
+}
+
+/// Does a hub of this version (a poll answer's `version`) have threads (Mail hub 2.7.0)? None, or words that
+/// are no version, is a hub from before versions were told: it has none.
+#[nolog]
+pub(super) fn version_has_threads(version: Option<&str>) -> bool {
+    let mut parts = version.unwrap_or("").trim().trim_start_matches('v').split(|c: char| !c.is_ascii_digit()).map(|p| p.parse::<u32>().ok());
+    match (parts.next().flatten(), parts.next().flatten()) {
+        (Some(major), Some(minor)) => (major, minor) >= (2, 7),
+        _ => false,
+    }
 }
 
 /// What a poll asks.
@@ -178,19 +192,21 @@ impl Asker {
     /// What the next poll of these members on this hub address asks.
     pub(super) async fn ask(&mut self, engine: &Engine, members: &[(Part, String)], addr: &str) -> Ask {
         let Some((first, hid)) = members.first() else { return Ask::Plain };
-        let features = match presence::hub_features_known(engine, first.org_id, hid, addr).await {
+        let threads = match presence::hub_features_known(engine, first.org_id, hid, addr).await {
             Some(f) => {
                 self.unknown = 0;
-                f
+                f.threads
             }
+            None if self.has_threads => true,
             None if self.unknown < UNKNOWN_TRIES => {
                 self.unknown += 1;
                 return Ask::Later;
             }
-            // a hub whose `/healthz` cannot be read while its poll can: as one without the feature
-            None => Features::default(),
+            // a hub whose `/healthz` cannot be read while its poll can: as one without the feature. Its poll
+            // answer says its version; `plain_answer` tells when that was wrong, before any mail is taken
+            None => false,
         };
-        if !features.threads {
+        if !(threads || self.has_threads) {
             return Ask::Plain;
         }
         while let Some(one) = self.probe.last().copied() {
@@ -242,6 +258,17 @@ impl Asker {
         }
     }
 
+    /// A PLAIN poll was answered by a hub of this `version`. True: the hub has threads, so its answer does not
+    /// say which of its mail lies in one, and none of it may be taken; the next poll asks for thread news
+    /// (review 2026-12-04, second batch, finding 4).
+    #[nolog]
+    pub(super) fn plain_answer(&mut self, version: Option<&str>) -> bool {
+        if version_has_threads(version) {
+            self.has_threads = true;
+        }
+        self.has_threads
+    }
+
     /// A poll that asked was answered: a member asked for alone is one the hub knows.
     #[nolog]
     pub(super) fn answered(&mut self, sent: &[(i64, String)]) {
@@ -279,14 +306,15 @@ pub(super) async fn registered(engine: &Engine, org_id: i64, hub_id: &str) {
 }
 
 /// One poll answer's thread news and statuses, for the members that asked: stored before the answer's mail is
-/// delivered, so a message finds its thread's links as the hub has them now. Whether a hub has more news to
-/// give at once.
+/// delivered, so a message finds its thread's links as the hub has them now. Returns whether a hub has more
+/// news to give at once, and the organizations whose catalog is PROVEN whole for this answer: asked for, answered
+/// with a cursor, stored, and nothing more to come. Only their thread mail of this answer is taken; anyone
+/// else's stays on the hub and comes again (a member that was not asked for, an answer without its news, a
+/// catalog that could not be written, another page outstanding; second batch, finding 4).
 #[logged]
 pub(super) async fn heard(engine: &Arc<Engine>, members: &[(Part, String)], data: &Value, sent: &[(i64, String)]) -> (bool, Vec<i64>) {
     let mut more = false;
-    // the organizations whose thread news could not be stored: their thread mail of this answer is not taken
-    // (the caller leaves it on the hub), so no message is filed before its thread is known as the hub has it
-    let mut unheard = Vec::new();
+    let mut whole = Vec::new();
     for (org_id, asked) in sent {
         let Some((p, hid)) = members.iter().find(|(p, _)| p.org_id == *org_id) else { continue };
         let news = &data["threads"][p.net_slug.as_str()];
@@ -301,16 +329,20 @@ pub(super) async fn heard(engine: &Arc<Engine>, members: &[(Part, String)], data
                         more |= again;
                         // more news of this hub is still to come: a thread named by this answer's mail may be
                         // in it, so that mail waits for the next answer too
-                        if again {
-                            unheard.push(p.org_id);
+                        if !again {
+                            whole.push(p.org_id);
                         }
                     }
                     Err(e) => {
                         tracing::warn!(org = %p.slug, error = %format!("{e:#}"), "thread news could not be stored; this answer's thread mail stays on the hub");
-                        unheard.push(p.org_id);
                     }
                 }
+            } else {
+                // nothing new since the cursor this organization holds: its catalog is as the hub has it
+                whole.push(p.org_id);
             }
+        } else {
+            tracing::warn!(org = %p.slug, "a poll answer came without this organization's thread news; its thread mail stays on the hub");
         }
         // the whole map of what the other side says: a thread not in it has no status
         let status = status_map(&data["thread_status"][p.net_slug.as_str()]);
@@ -323,7 +355,7 @@ pub(super) async fn heard(engine: &Arc<Engine>, members: &[(Part, String)], data
             Err(e) => tracing::warn!(org = %p.slug, error = %format!("{e:#}"), "thread statuses could not be stored"),
         }
     }
-    (more, unheard)
+    (more, whole)
 }
 
 // ------------------------------------------------------------ calls
@@ -753,6 +785,21 @@ mod tests {
     fn thread(id: &str, state: &str) -> Value {
         json!({ "id": id, "with": "alex.3f9c2a", "peer_owner": "tok", "thread": "auth-fix", "state": state, "rev": 2,
                 "created_by": "alex.3f9c2a", "created_at": "2026-12-03T10:00:00.000Z", "state_by": "acme.user.abc123", "state_at": "2026-12-03T11:00:00.000Z" })
+    }
+
+    /// Second review batch, finding 4: a plain poll's answer is taken only from a hub that is proven to have
+    /// no threads; the version in the answer is that proof.
+    #[test]
+    #[nolog]
+    fn a_plain_answer_from_a_hub_with_threads_is_not_taken() {
+        for (v, has) in [(Some("2.7.0"), true), (Some("2.7.0-alpha.3"), true), (Some("v2.10.1"), true), (Some("3.0.0"), true),
+                         (Some("2.6.9"), false), (Some("1.12.0"), false), (Some(""), false), (Some("dev"), false), (None, false)] {
+            assert_eq!(version_has_threads(v), has, "{v:?}");
+        }
+        let mut a = Asker::default();
+        assert!(!a.plain_answer(Some("2.6.0")), "POSITIVE CONTROL: an older hub's plain answer is taken as before");
+        assert!(a.plain_answer(Some("2.7.0")));
+        assert!(a.plain_answer(None), "once seen, the hub is asked for thread news from then on");
     }
 
     #[test]

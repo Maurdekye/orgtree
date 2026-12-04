@@ -883,24 +883,32 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
         }
         // thread news and the other side's statuses, before the answer's mail: a message then finds its thread and
         // the thread's links as the hub has them now
-        let mut unheard: Vec<i64> = Vec::new();
+        let mut whole: Vec<i64> = Vec::new();
+        // a plain poll answered by a hub that HAS threads (its features could not be read, its answer says its
+        // version): the answer does not say which mail lies in a thread, so none of its mail is taken or
+        // acknowledged; the next poll asks for thread news and the hub gives the mail again, labelled
+        let unlabelled = sent.is_empty() && asker.plain_answer(data["version"].as_str());
         if !sent.is_empty() {
             asker.answered(&sent);
-            (more, unheard) = threads::heard(&engine, &members, &data, &sent).await;
+            (more, whole) = threads::heard(&engine, &members, &data, &sent).await;
+        }
+        if unlabelled {
+            wait = 0;
         }
         // inbound: deliver first, then acknowledge custody
         for (p, hid) in &members {
             let mine: Vec<&Value> =
                 data["messages"].as_array().map(|ms| ms.iter().filter(|m| m["to"].as_str() == Some(p.net_slug.as_str())).collect()).unwrap_or_default();
-            if mine.is_empty() {
+            if mine.is_empty() || unlabelled {
                 continue;
             }
             let mut ack = Vec::new();
             for m in mine {
-                // its thread's news was not stored: the message is neither stored nor acknowledged, so the hub
-                // gives it again with the next answer, after the news (review 2026-12-04, OT-6). Mail of the
-                // main conversation is not held up by it.
-                if unheard.contains(&p.org_id) && m["thread"].is_string() {
+                // Thread mail is taken only on proof that this organization's catalog is whole for this answer
+                // (`threads::heard`). Otherwise the message is neither stored nor acknowledged, so the hub gives
+                // it again with the next answer, after the news (review 2026-12-04, OT-6; second batch, finding
+                // 4). Mail of the main conversation is not held up by it. A hub without threads labels nothing.
+                if m["thread"].is_string() && !whole.contains(&p.org_id) {
                     continue;
                 }
                 match deliver_inbound(&engine, p, hid, &addr, m).await {

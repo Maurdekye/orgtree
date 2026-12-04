@@ -28,7 +28,8 @@ pub(super) fn check_args(args:&Value)->Result<()> {
     let allowed:&[&str]=match args["action"].as_str() {
         Some("settings")=>&["action"],
         Some("configure")=>crate::refuse!(Forbidden,"org mailbox mode changes are user-only here; under the user's Org decides, holders open or close it with orgtree_lockdown action=outside; otherwise ask your superior or the user"),
-        Some("list") if args["org_inbox"]==true=>&["action","org_inbox","limit","cursor"],
+        // `thread`: only the held mail of that hub thread (the tool's card says so; review 2026-12-04, OT-13)
+        Some("list") if args["org_inbox"]==true=>&["action","org_inbox","limit","cursor","thread"],
         Some("pull")=>&["action","limit"],
         _=>crate::refuse!(BadRequest,"org mailbox supports settings, list with org_inbox=true, or pull"),
     };
@@ -63,8 +64,13 @@ pub async fn read(engine:&Arc<Engine>,caller:&Caller,args:&Value)->Result<Done> 
     let max=limit(args,pull)?;
     if !pull {
         let cursor=after(args,who.org_id,who.id)?;
-        let rows=tx.query(&format!("SELECT id,uid,peer,kind,at,left(body,201),hub_thread FROM ot.org_inbox i WHERE org_id=$1 AND dnd_held AND id>$2 AND {scope} ORDER BY id LIMIT $3"),
-            &[&who.org_id,&cursor,&(max+1)]).await?;
+        let thread:Option<&str>=match &args["thread"] {
+            Value::Null=>None,
+            Value::String(t) if crate::domain::hub_threads::valid_name(t)=>Some(t.as_str()),
+            _=>crate::refuse!(BadRequest,"{}",crate::domain::hub_threads::NAME_RULE),
+        };
+        let rows=tx.query(&format!("SELECT id,uid,peer,kind,at,left(body,201),hub_thread FROM ot.org_inbox i WHERE org_id=$1 AND dnd_held AND id>$2 AND ($4::text IS NULL OR hub_thread=$4) AND {scope} ORDER BY id LIMIT $3"),
+            &[&who.org_id,&cursor,&(max+1),&thread]).await?;
         let mut items=Vec::new();let mut budget=16000usize;let mut last=cursor;
         for r in rows.iter().take(max as usize) {
             let preview=crate::util::gist(&r.get::<_,String>(5),200);
