@@ -92,7 +92,7 @@ import { ForegroundViewContext, mailRefTarget, useRefRoutes } from './reflinks'
 import type { ResolvedRef } from './reflinks'
 import type { TypedRef } from './workrefs'
 import { hasUnseenUserMention, liveMentionCandidatesFromTree, noteKnownOrg, registerOrgInboxOpener, setOrgMentionCandidates, useSeenMentions } from './agentmentions'
-import { THREAD_CHIP, THREAD_FOLD, setHubThreads, threadChipDropAction, threadChipId, threadChips, threadDropHint, threadLines, threadPeer, threadQueueLinks, tileThreadChoice } from './hubthreads'
+import { THREAD_CHIP, THREAD_FOLD, setHubThreads, sparkBoxNode, threadChipDropAction, threadChipId, threadChips, threadDropHint, threadLines, threadPeer, threadQueueLinks, tileThreadChoice } from './hubthreads'
 import { HubThreadChips } from './hubthreadsui'
 import { setNetRoster } from './netmentions'
 import { NodeInboxModal, OrgInboxModal } from './mail'
@@ -1872,6 +1872,8 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   const refreshSparksRef = useRef<() => void>(() => {})
   const launchSparkRef = useRef<(from: string, to: string) => void>(() => {})
   const pendingBoxSparkRef = useRef<{ from: string; to: string; at: number } | null>(null)
+  // the thread chips are not drawn at far zoom: a thread's spark then rides from the mailbox tile
+  const threadChipsHiddenRef = useRef(false)
   const audSetRef = useRef(new Set<string>())
   audSetRef.current = new Set((tree.audiences ?? []).map((a) => a.grantor + '→' + a.grantee))
 
@@ -1927,13 +1929,18 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
     const norm = (x: string) => (!x || x === 'user' || x === 'user_inbox' || x === USER) ? USER : x
     // org-mailbox mail (user spec 2026-08-05): a spark rides the mailbox↔node
     // curve — the same facing-sides geometry the audience lines to holders
-    // draw — in whichever direction the mail travels
-    const isBox = (x: string) => x === 'org_inbox' || x === INBOX
-    if (isBox(from) !== isBox(to)) {
-      const other = norm(isBox(from) ? to : from)
-      const at = posOf(INBOX), bt = posOf(other)
+    // draw — in whichever direction the mail travels. Mail in a hub thread
+    // rides from (or to) the THREAD'S node instead of the mailbox tile (user
+    // 2026-12-04; hubthreads.ts `sparkBoxNode`, which falls back to the tile
+    // when the thread has no node on the canvas).
+    const boxOf = (x: string) => sparkBoxNode(x, INBOX, (id) => !threadChipsHiddenRef.current && posOf(id) !== undefined)
+    const fromBox = boxOf(from), toBox = boxOf(to)
+    if ((fromBox !== null) !== (toBox !== null)) {
+      const box = (fromBox ?? toBox)!
+      const other = norm(fromBox !== null ? to : from)
+      const at = posOf(box), bt = posOf(other)
       if (!at || !bt || (other !== USER && !m.has(other))) return null
-      const ga = sizeOf(INBOX), gb = sizeOf(other)
+      const ga = sizeOf(box), gb = sizeOf(other)
       const left = (bt.x + gb.w / 2) < (at.x + ga.w / 2)
       const x1 = left ? at.x : at.x + ga.w
       const x2 = left ? bt.x + gb.w : bt.x
@@ -1942,7 +1949,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       return [{ kind: 'c', pts: [
         { x: x1, y: y1 }, { x: x1 + (left ? -bulge : bulge), y: y1 },
         { x: x2 + (left ? bulge : -bulge), y: y2 }, { x: x2, y: y2 }],
-        rev: !isBox(from) }]
+        rev: fromBox === null }]
     }
     const a = norm(from), b = norm(to)
     if (a === b) return null
@@ -2041,7 +2048,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       // the tree refresh that makes the inbox node exist, so there is nothing
       // to spark into yet. Hold it; the frame loop plays it once the node is
       // laid out (user 2026-11-07: "no spark" on the first outside mail)
-      const isBox = (x: string) => x === 'org_inbox' || x === INBOX
+      const isBox = (x: string) => sparkBoxNode(x, INBOX, () => false) !== null
       const other = isBox(from) ? to : from
       const norm = (x: string) => (!x || x === 'user' || x === 'user_inbox' || x === USER) ? USER : x
       if (!compactRef.current && isBox(from) !== isBox(to) && !targetRef.current.has(INBOX)
@@ -4523,6 +4530,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   }, [focusId, map, target, hidden, view, compact, pins, freeRegionOf, chartLayout, zoomHudRect, viewportSize])
 
   const lod = glideLod ?? (view.z < Z_MINI ? 'mini' : 'norm')
+  threadChipsHiddenRef.current = lod === 'mini'
   committedLodRef.current = lod
 
   const bounds = useMemo(() => {

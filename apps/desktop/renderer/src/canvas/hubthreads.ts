@@ -108,6 +108,18 @@ export const THREAD_FOLD = 'thread:*'
 export const THREAD_FOLD_W = 104
 export const threadChipId = (t: Pick<HubThread, 'peer' | 'name'>): string => THREAD_CHIP + threadKey(t.peer, t.name)
 
+/** Where a mail spark's MAILBOX END sits on the canvas (user 2026-12-04, alpha.1: "the spark for threads start from
+ *  the position of the org mailbox instead of the position of the thread node"). The engine names that end
+ *  `org_inbox` for the main conversation and `thread:<address>/<name>` for mail in a thread, which is the thread
+ *  chip's own layout id. A thread's spark starts or ends at its chip; at the fold chip when the chips are folded
+ *  into one; at the mailbox tile when the thread has no node on the canvas (not linked, closed, or the chips are
+ *  hidden at far zoom). null: `end` is no mailbox end at all (an agent, the user, a watchdog). */
+export function sparkBoxNode(end: string, tile: string, placed: (id: string) => boolean): string | null {
+  if (end === 'org_inbox' || end === tile) return tile
+  if (!end.startsWith(THREAD_CHIP) || end === THREAD_FOLD) return null
+  return placed(end) ? end : placed(THREAD_FOLD) ? THREAD_FOLD : tile
+}
+
 export const threadLinked = (t: Pick<HubThread, 'binder' | 'weak'>): boolean => !!t.binder || (t.weak?.length ?? 0) > 0
 
 export interface ThreadChips {

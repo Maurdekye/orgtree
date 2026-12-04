@@ -10,7 +10,7 @@ import type { HubThread } from '../src/types'
 import { orgInboxLines } from '../src/canvas/shared'
 import {
   NO_THREADS_HUB, THREAD_CHIP_LIMIT, THREAD_FOLD, THREAD_NOT_ON_HUB, hubThreadsSupport, mailRowThread, mergeThreads,
-  parseThreadKey, threadChipClass, threadChipDropAction, threadChipId, threadChips, threadDropHint, threadKey,
+  parseThreadKey, sparkBoxNode, threadChipClass, threadChipDropAction, threadChipId, threadChips, threadDropHint, threadKey,
   threadLines, threadNodeChoices, threadPresetPreview, threadQueueLinks, threadRef, threadRowActions, threadRows,
   threadSideStatus, threadSlug, threadStatus, threadTitle, threadViewState, threadsKnown, tileThreadChoice,
   validThreadName,
@@ -95,6 +95,22 @@ test('T4b through projects nothing new is drawn: the queue and relay lines below
   ]
   const hot = threadQueueLinks('intake', links, (name) => name === 'intake' || name === 'relay' || name === 'other')
   assert.deepEqual([...hot].sort(), ['fq:1', 'fq:2', 'fq:3'])
+})
+
+// user 2026-12-04 (alpha.1): "the spark for threads start from the position of the org mailbox instead of the
+// position of the thread node"
+test('T4c a thread mail spark sits at the thread chip, at the fold when folded, at the tile when the thread has no node', () => {
+  const chip = threadChipId(th())
+  assert.equal(chip, 'thread:alex.3f9c2a/auth-fix', 'POSITIVE CONTROL: the id the engine names (hub_threads::spark_end)')
+  const placed = (...ids: string[]) => (id: string) => ids.includes(id)
+  assert.equal(sparkBoxNode(chip, TILE, placed(chip, TILE)), chip, 'the thread has a chip: the spark is there')
+  assert.equal(sparkBoxNode(chip, TILE, placed(THREAD_FOLD, TILE)), THREAD_FOLD, 'folded into one chip')
+  assert.equal(sparkBoxNode(chip, TILE, placed(TILE)), TILE, 'no node (not linked, closed, far zoom): the mailbox')
+  // mail of the main conversation is the mailbox's, as before
+  assert.equal(sparkBoxNode('org_inbox', TILE, placed(chip, TILE)), TILE)
+  assert.equal(sparkBoxNode(TILE, TILE, placed()), TILE)
+  // not a mailbox end at all
+  for (const end of ['scout', 'user', '@user', 'dog:scout/w1', THREAD_FOLD, '']) assert.equal(sparkBoxNode(end, TILE, placed(chip)), null, end)
 })
 
 test('T5 dropping on a chip follows the drag setting; a project is never a weak link and never binds silently under "weak"', () => {

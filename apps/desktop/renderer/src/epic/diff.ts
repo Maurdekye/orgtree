@@ -299,7 +299,8 @@ export function sparkEvent(frame: unknown): EpicEvent | null {
 }
 
 export const isUserEnd = (s: string): boolean => s === '' || s === 'user' || s === '@user' || s === 'user_inbox'
-export const isInboxEnd = (s: string): boolean => s === 'org_inbox' || s === '__orginbox__'
+// (a hub thread's mail names its thread's node as the mailbox end, `thread:<address>/<name>`: still the mailbox's)
+export const isInboxEnd = (s: string): boolean => s === 'org_inbox' || s === '__orginbox__' || s.startsWith('thread:')
 
 /** A `node_event` pulse frame, read as an event. */
 export function pulseEvent(frame: unknown): EpicEvent | null {
