@@ -991,21 +991,21 @@ struct Route {
 /// finds for the mail it answers), read as it stands at this moment. Typing in a thread asks this (known issue
 /// 15, review 2026-12-04 @threads-astra at 03a434a: it took a project-mail MARKER on the answered copy for a job
 /// right, so a worker whose job was finished, taken back or whose project lost the thread still showed as
-/// typing there). `named`: the call names the thread; `answers`: the id of the mail it answers.
-/// Not asked here: whether the answered mail was in a thread of this name that has since been removed and
-/// replaced (the send refuses that from the mail's own record of its thread).
+/// typing there). `t`: the conversation as `hub_threads::conversation_of` found it, with the record of which
+/// thread each answered mail was in (so mail of a removed thread is not answered into the one that took its
+/// name); `job_mail`: the mail the call answers when that is its ONE reply target (a job right is for a reply to
+/// the job mail alone, as the send counts it), else None.
 #[logged]
-pub(crate) async fn may_write_in_thread(engine: &Engine, org_id: i64, agent: (i64, &str), peer: &str, thread: &str, named: bool, answers: Option<&str>) -> Result<bool> {
-    let job = match answers {
+pub(crate) async fn may_write_in_thread(engine: &Engine, org_id: i64, agent: (i64, &str), t: &super::hub_threads::InThread, job_mail: Option<&str>) -> Result<bool> {
+    let job = match job_mail {
         Some(id) => {
             let c = engine.db.get().await?;
-            jobs::reply_right_of(&**c, org_id, agent.0, id, peer).await?
+            jobs::reply_right_of(&**c, org_id, agent.0, id, &t.peer).await?
         }
-        None => jobs::Reply::NotApplicable,
+        _ => jobs::Reply::NotApplicable,
     };
-    let t = super::hub_threads::InThread { peer: peer.to_string(), name: thread.to_string(), named, origin: Vec::new() };
     let allowed = match &job { jobs::Reply::Allowed(j) => Some(j.as_str()), _ => None };
-    match super::hub_threads::plan_send(engine, org_id, agent, &t, allowed, matches!(job, jobs::Reply::Refused)).await {
+    match super::hub_threads::plan_send(engine, org_id, agent, t, allowed, matches!(job, jobs::Reply::Refused)).await {
         Ok(_) => Ok(true),
         // a refusal is the answer; anything else is a failure to ask
         Err(e) if e.downcast_ref::<crate::domain::UserError>().is_some() => Ok(false),

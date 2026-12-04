@@ -52,6 +52,10 @@ use crate::engine::Engine;
 const BEAT: Duration = Duration::from_millis(500);
 /// the longest one call heartbeats, whatever happens (a safety)
 const CAP: Duration = Duration::from_secs(120);
+/// how often a call that is still being written is asked again whether it may be (`route`): a job that is acked,
+/// a thread that is unbound or moved, a link that ends while the agent writes stops its heartbeats within this
+/// long (review 2026-12-04, @threads-astra: the right was read once and the call signalled for up to `CAP`)
+const RECHECK: Duration = Duration::from_secs(5);
 /// recipients per heartbeat (the hub's limit)
 const MAX_RECIPIENTS: usize = 10;
 const NO_FEATURE_RETRY: Duration = Duration::from_secs(600);
@@ -231,22 +235,50 @@ impl ToUser {
     }
 }
 
-/// Which conversation a message call is written in, as far as its `metadata` says: the thread it names, or the
-/// mail it answers (whose thread the engine then looks up, as the send does). Neither: the main conversation.
+/// Which conversation a message call is written in, as far as its `metadata` says: the thread it names, and the
+/// mail it answers (whose threads the engine then looks up, as the send does). Neither: the main conversation.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Conversation {
     /// `metadata.thread`, when it is a thread's name
     pub thread: Option<String>,
-    /// the id of the first mail it answers (`reply_to`, else the first of `replies`), when that is a mail id
-    pub answers: Option<String>,
+    /// the ids of EVERY mail it answers (`reply_to` and `replies`), in order, each once. What is no mail (a
+    /// document, a docket item) is left out: a document quoted before thread mail does not make the call one of
+    /// the main conversation (review 2026-12-04, @threads-astra: only the first target was read).
+    pub answers: Vec<String>,
+    /// how many reply targets the call gives in all, mail or not. A worker's job right is for a reply to its job
+    /// mail ALONE (`orginbox_jobs::reply_right_tx` counts every target), so a document quoted beside the job
+    /// mail leaves no job right, for typing as for the send (review 2026-12-04, @threads-astra).
+    pub targets: usize,
+    /// `metadata.thread` is given and is no thread's name: the send refuses the call, so nothing is signalled
+    /// (it was read as a call of the main conversation)
+    pub bad_thread: bool,
 }
 
 impl Conversation {
     #[nolog]
     pub(crate) fn of(meta: &Value) -> Self {
         let thread = meta["thread"].as_str().map(str::trim).filter(|t| crate::domain::hub_threads::valid_name(t)).map(str::to_string);
-        let answers = mail_id(&meta["reply_to"]).or_else(|| meta["replies"].as_array().and_then(|a| a.first()).and_then(mail_id));
-        Conversation { thread, answers }
+        // given, and not a name: a string that is not empty, or anything that is no string
+        let bad_thread = thread.is_none()
+            && match &meta["thread"] {
+                Value::Null => false,
+                Value::String(t) => !t.trim().is_empty(),
+                _ => true,
+            };
+        let mut answers: Vec<String> = Vec::new();
+        let mut given: Vec<&Value> = Vec::new();
+        for v in std::iter::once(&meta["reply_to"]).chain(meta["replies"].as_array().into_iter().flatten()) {
+            if v.is_null() {
+                continue;
+            }
+            if !given.contains(&v) {
+                given.push(v);
+            }
+            if let Some(id) = mail_id(v).filter(|id| !answers.contains(id)) {
+                answers.push(id);
+            }
+        }
+        Conversation { thread, answers, targets: given.len(), bad_thread }
     }
 }
 
@@ -267,38 +299,86 @@ fn mail_id(v: &Value) -> Option<String> {
     }
 }
 
-/// Where a call is written, resolved: the thread its heartbeats name. `refused`: the call names one thread and
-/// answers mail of another, which the send refuses (a reply stays in its thread), so nothing is signalled.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Written {
-    pub thread: Option<String>,
-    pub refused: bool,
+/// Where a call is written and whether it may be, AS THE SEND WOULD FIND BOTH NOW: the conversation from the thread
+/// the call names and every mail it answers (`hub_threads::conversation_of`, the send's own resolution: the org
+/// mailbox's row of an id, the agent's own copy, a worker's job copy), then the right to write there
+/// (`orginbox::may_write_in_thread` in a thread, the mailbox's right in the main conversation).
+/// `Some(thread)`: heartbeats go, naming that thread (None inside: the main conversation). `None`: the send would
+/// be refused, so nothing is signalled. `one`: the single `@net:` contact the call is to, as an address; a call
+/// to several is in no thread.
+#[logged]
+pub(crate) async fn route(engine: &Arc<Engine>, org_id: i64, agent_id: i64, agent: &str, one: Option<&str>, c: &Conversation) -> anyhow::Result<Option<Option<String>>> {
+    // call shapes the send refuses outright signal nothing: a thread field that is no thread's name, and a thread
+    // named for a call to several recipients (`tools/mailtools.rs send_one`)
+    if c.bad_thread || (c.thread.is_some() && one.is_none()) {
+        return Ok(None);
+    }
+    let t = match one {
+        Some(peer) => {
+            let quotes: Vec<crate::domain::hub_threads::Quoted> = c.answers.iter().map(|id| crate::domain::hub_threads::Quoted { id: id.clone(), org_box: None }).collect();
+            match crate::domain::hub_threads::conversation_of(engine, org_id, format!("@net:{peer}"), Some(agent_id), c.thread.as_deref(), &quotes).await {
+                Ok(t) => t,
+                // the send's refusal (mail of two conversations, another thread named than the answered mail's)
+                Err(e) if e.downcast_ref::<crate::domain::UserError>().is_some() => return Ok(None),
+                Err(e) => return Err(e),
+            }
+        }
+        None => None,
+    };
+    let may = match &t {
+        // In a thread, the send's own rule as it stands NOW: the thread has a binder and a hub holds it, and the
+        // agent is its binder, holds a weak link to it, holds the mailbox or is top-level, or answers a job it
+        // still holds from the project the thread is still bound to. A marker on old mail is no right (known issue
+        // 15), and nobody types in a thread nobody may write in.
+        // (the job right: only for a reply to the job mail alone, as the send counts it)
+        Some(t) => {
+            let job_mail = if c.targets == 1 { c.answers.first().map(String::as_str) } else { None };
+            crate::domain::orginbox::may_write_in_thread(engine, org_id, (agent_id, agent), t, job_mail).await?
+        }
+        // the main conversation: the mailbox's own right, as before
+        None => crate::domain::orginbox::may_send_extern(engine, org_id, agent_id, agent).await?,
+    };
+    Ok(may.then(|| t.map(|t| t.name)))
 }
 
-/// The thread a call's heartbeats name: the one it names, else the thread of the mail it answers, read where the
-/// send reads it (`hub_threads::thread_of_send`): the ORG MAILBOX's own row of that id with this contact (a holder
-/// answers a mailbox message by its row's id; review 2026-12-04, @threads-astra: only the agent's copy was looked
-/// up, so a holder's reply signalled in the main conversation, as the user saw), or the agent's own copy of thread
-/// mail, a job copy included (`extra.hub_thread`, or the job's `extra.org_inbox.hub_thread`). None: the main
-/// conversation. `peer`: the one `@net:` contact the call is to, as an address; a call to several is in no thread.
+/// The way a call's heartbeats go: the thread they name (None: the main conversation), which thread that is on
+/// each hub that holds it (`{hub: id}`), and the hubs with the peers each is told of. Two ways are the same only
+/// when all of it is.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Way {
+    pub thread: Option<String>,
+    pub holds: Option<serde_json::Map<String, Value>>,
+    pub by_hub: BTreeMap<String, Vec<String>>,
+}
+
+/// `route`, then the hubs: None when the send would be refused, when no hub holds the thread, or when no hub
+/// would be told. Read whole when the call begins and again every `RECHECK`.
 #[logged]
-pub(crate) async fn written_in(engine: &Engine, org_id: i64, agent_id: i64, peer: Option<&str>, c: &Conversation) -> anyhow::Result<Written> {
-    let Some(id) = &c.answers else { return Ok(Written { thread: c.thread.clone(), refused: false }) };
-    let db = engine.db.get().await?;
-    let contact = peer.map(|p| format!("@net:{p}"));
-    let r = db
-        .query_one(
-            "SELECT COALESCE(
-                      (SELECT i.hub_thread FROM ot.org_inbox i WHERE i.org_id = $1 AND i.uid = $2 AND i.peer = $4),
-                      (SELECT COALESCE(m.extra->>'hub_thread', m.extra->'org_inbox'->>'hub_thread') FROM ot.mail m
-                        WHERE m.org_id = $1 AND m.uid = $2 AND (m.recipient_agent_id = $3 OR m.sender_agent_id = $3)))",
-            &[&org_id, id, &agent_id, &contact],
-        )
-        .await?;
-    let answered: Option<String> = r.get::<_, Option<String>>(0).filter(|t| crate::domain::hub_threads::valid_name(t));
-    // a reply stays in its thread: naming another one than the answered mail's is refused by the send
-    let refused = matches!((&c.thread, &answered), (Some(n), Some(a)) if n != a);
-    Ok(Written { thread: c.thread.clone().or(answered), refused })
+async fn find_way(engine: &Arc<Engine>, org_id: i64, agent_id: i64, agent: &str, peers: &[String], c: &Conversation) -> anyhow::Result<Option<Way>> {
+    let one = if peers.len() == 1 { Some(peers[0].as_str()) } else { None };
+    let Some(thread) = route(engine, org_id, agent_id, agent, one, c).await? else { return Ok(None) };
+    // a thread's heartbeat goes through a hub that HOLDS the thread, as its messages do (`threads::hub_for`); the
+    // contact's roster alone could pick a hub that has no such thread
+    let holds: Option<serde_json::Map<String, Value>> = match (&thread, one) {
+        (Some(t), Some(peer)) => {
+            let db = engine.db.get().await?;
+            let refs: Option<Value> = db
+                .query_one(
+                    "SELECT jsonb_object_agg(hub, hub_ref) FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3 AND hub_ref <> ''",
+                    &[&org_id, &format!("@net:{peer}"), t],
+                )
+                .await?
+                .get(0);
+            match refs.and_then(|v| v.as_object().cloned()).filter(|m| !m.is_empty()) {
+                Some(m) => Some(m),
+                // no hub holds that thread: nothing is written there, so nothing is signalled
+                None => return Ok(None),
+            }
+        }
+        _ => None,
+    };
+    let by_hub = hubs_for(engine, org_id, peers, thread.as_deref().zip(holds.as_ref()));
+    Ok((!by_hub.is_empty()).then_some(Way { thread, holds, by_hub }))
 }
 
 /// A message tool call's `metadata` is whole: the org heartbeats to its
@@ -323,54 +403,7 @@ pub(crate) fn begin(engine: &Arc<Engine>, org_id: i64, agent_id: i64, agent: &st
 /// the call stops or `CAP`.
 #[logged]
 async fn run(engine: &Arc<Engine>, org_id: i64, agent_id: i64, agent: &str, call: &str, peers: Vec<String>, conversation: Conversation) -> anyhow::Result<()> {
-    let one = if peers.len() == 1 { Some(peers[0].as_str()) } else { None };
-    let Written { thread, refused } = written_in(engine, org_id, agent_id, one, &conversation).await?;
-    if refused {
-        return Ok(());
-    }
-    // a thread is with one contact: a call to several is in none
-    let thread = thread.filter(|_| one.is_some());
-    match (&thread, one) {
-        // In a thread, the send's own rule as it stands NOW (`orginbox::may_write_in_thread`): the thread has a
-        // binder and a hub holds it, and the agent is its binder, holds a weak link to it, holds the mailbox or is
-        // top-level, or answers a job it still holds from the project the thread is still bound to. A marker on
-        // old mail is no right (known issue 15), and nobody types in a thread nobody may write in.
-        (Some(t), Some(peer)) => {
-            if !crate::domain::orginbox::may_write_in_thread(engine, org_id, (agent_id, agent), &format!("@net:{peer}"), t, conversation.thread.is_some(), conversation.answers.as_deref()).await? {
-                return Ok(());
-            }
-        }
-        // the main conversation: the mailbox's own right, as before
-        _ => {
-            if !crate::domain::orginbox::may_send_extern(engine, org_id, agent_id, agent).await? {
-                return Ok(());
-            }
-        }
-    }
-    // a thread's heartbeat goes through a hub that HOLDS the thread, as its messages do (`threads::hub_for`); the
-    // contact's roster alone could pick a hub that has no such thread
-    let holds: Option<serde_json::Map<String, Value>> = match (&thread, one) {
-        (Some(t), Some(peer)) => {
-            let db = engine.db.get().await?;
-            let refs: Option<Value> = db
-                .query_one(
-                    "SELECT jsonb_object_agg(hub, hub_ref) FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3 AND hub_ref <> ''",
-                    &[&org_id, &format!("@net:{peer}"), t],
-                )
-                .await?
-                .get(0);
-            match refs.and_then(|v| v.as_object().cloned()).filter(|m| !m.is_empty()) {
-                Some(m) => Some(m),
-                // no hub holds that thread: nothing is written there, so nothing is signalled
-                None => return Ok(()),
-            }
-        }
-        _ => None,
-    };
-    let by_hub = hubs_for(engine, org_id, &peers, thread.as_deref().zip(holds.as_ref()));
-    if by_hub.is_empty() {
-        return Ok(());
-    }
+    let Some(way) = find_way(engine, org_id, agent_id, agent, &peers, &conversation).await? else { return Ok(()) };
     let stop = CancellationToken::new();
     if !engine.net.typing.register(call, agent_id, &stop) {
         return Ok(()); // the call already ended
@@ -379,6 +412,7 @@ async fn run(engine: &Arc<Engine>, org_id: i64, agent_id: i64, agent: &str, call
     let mut tick = tokio::time::interval(BEAT);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut beats = 0u32;
+    let mut asked = Instant::now();
     loop {
         tokio::select! {
             _ = stop.cancelled() => break,
@@ -388,8 +422,19 @@ async fn run(engine: &Arc<Engine>, org_id: i64, agent_id: i64, agent: &str, call
         if Instant::now() >= until {
             break;
         }
-        for (addr, peers) in &by_hub {
-            beat(engine, org_id, addr, peers, thread.as_deref()).await;
+        // The whole way is asked again while the call is written: what was true when it began (a job held, a
+        // thread bound to this agent, a link) may have ended, the conversation may have gone (its thread removed),
+        // and the hub the beats go through may hold that thread no more (or under another id) while another hub
+        // still has the name (review 2026-12-04, @threads-astra). Anything but the same answer ends the
+        // heartbeats; a failure to ask ends them too. The hub's own short display expiry follows the last beat.
+        if asked.elapsed() >= RECHECK {
+            asked = Instant::now();
+            if !matches!(find_way(engine, org_id, agent_id, agent, &peers, &conversation).await, Ok(Some(now)) if now == way) {
+                break;
+            }
+        }
+        for (addr, peers) in &way.by_hub {
+            beat(engine, org_id, addr, peers, way.thread.as_deref()).await;
         }
         beats += 1;
     }
@@ -641,24 +686,33 @@ mod tests {
     #[test]
     fn a_call_says_its_conversation_by_the_thread_it_names_or_the_mail_it_answers() {
         let of = |m: Value| Conversation::of(&m);
-        assert_eq!(of(json!({ "to": "@net:alice.k3x9", "thread": "auth-fix" })), Conversation { thread: Some("auth-fix".into()), answers: None });
-        assert_eq!(of(json!({ "to": "@net:alice.k3x9", "reply_to": "m1234" })), Conversation { thread: None, answers: Some("m1234".into()) });
-        assert_eq!(of(json!({ "to": "@net:alice.k3x9", "replies": ["m1", "m2"] })).answers.as_deref(), Some("m1"));
+        assert_eq!(of(json!({ "to": "@net:alice.k3x9", "thread": "auth-fix" })), Conversation { thread: Some("auth-fix".into()), ..Default::default() });
+        assert_eq!(of(json!({ "to": "@net:alice.k3x9", "reply_to": "m1234" })), Conversation { thread: None, answers: vec!["m1234".into()], targets: 1, bad_thread: false });
+        assert_eq!(of(json!({ "to": "@net:alice.k3x9", "replies": ["m1", "m2"] })).answers, ["m1", "m2"]);
+        // every mail it answers, each once, whatever comes before it (review 2026-12-04: a document quoted first
+        // hid the thread mail quoted after it)
+        assert_eq!(of(json!({ "reply_to": "m1", "replies": ["m1", { "kind": "document", "org": "acme", "id": "d1" }, "m2"] })).answers, ["m1", "m2"]);
+        assert_eq!(of(json!({ "replies": [{ "kind": "document", "org": "acme", "id": "d1" }, "m7"] })).answers, ["m7"]);
         assert_eq!(of(json!({ "to": "@net:alice.k3x9" })), Conversation::default(), "POSITIVE CONTROL: the main conversation");
         // what is no thread's name, or no mail id, is not taken
-        assert_eq!(of(json!({ "thread": "Not A Name", "reply_to": { "kind": "document" } })), Conversation::default());
+        assert_eq!(of(json!({ "thread": "Not A Name", "reply_to": { "kind": "document" } })), Conversation { targets: 1, bad_thread: true, ..Default::default() });
+        // a thread field that is given and is no name is a call the send refuses; an empty one is none given
+        assert!(of(json!({ "thread": 7 })).bad_thread && !of(json!({ "thread": "  " })).bad_thread && !of(json!({ "thread": null })).bad_thread);
+        // every reply target is counted, mail or not, each once: a job right needs the job mail alone
+        assert_eq!(of(json!({ "replies": [{ "kind": "document", "org": "acme", "id": "d1" }, "m7"] })).targets, 2);
+        assert_eq!(of(json!({ "reply_to": "m1", "replies": ["m1"] })).targets, 1);
         // every form of a mail reply target names its mail (known issue 15: a quoted SELECTED passage was not read)
         let sel = json!({ "start": 0, "end": 4 });
-        assert_eq!(of(json!({ "reply_to": { "target": "m1234", "selection": sel } })).answers.as_deref(), Some("m1234"));
-        assert_eq!(of(json!({ "reply_to": { "kind": "mail", "org": "acme", "id": "m77" } })).answers.as_deref(), Some("m77"));
-        assert_eq!(of(json!({ "reply_to": { "target": { "kind": "mail", "org": "acme", "id": "m78" }, "selection": sel } })).answers.as_deref(), Some("m78"));
-        assert_eq!(of(json!({ "replies": [{ "target": "m9", "selection": sel }, "m10"] })).answers.as_deref(), Some("m9"));
+        assert_eq!(of(json!({ "reply_to": { "target": "m1234", "selection": sel } })).answers, ["m1234"]);
+        assert_eq!(of(json!({ "reply_to": { "kind": "mail", "org": "acme", "id": "m77" } })).answers, ["m77"]);
+        assert_eq!(of(json!({ "reply_to": { "target": { "kind": "mail", "org": "acme", "id": "m78" }, "selection": sel } })).answers, ["m78"]);
+        assert_eq!(of(json!({ "replies": [{ "target": "m9", "selection": sel }, "m10"] })).answers, ["m9", "m10"]);
         let row = json!({ "org": "acme", "agent": "kid", "generation": 1, "eventId": "e1" });
-        assert_eq!(of(json!({ "reply_to": { "source_event_ref": row, "mail_id": "m5" } })).answers.as_deref(), Some("m5"));
+        assert_eq!(of(json!({ "reply_to": { "source_event_ref": row, "mail_id": "m5" } })).answers, ["m5"]);
         // POSITIVE CONTROL: what is not mail names none, wrapped or not
-        assert_eq!(of(json!({ "reply_to": { "source_event_ref": row } })).answers, None);
-        assert_eq!(of(json!({ "reply_to": { "target": { "kind": "document", "org": "acme", "id": "d1" }, "selection": sel } })).answers, None);
-        assert_eq!(of(json!({ "reply_to": { "kind": "work_item", "org": "acme", "slug": "x" } })).answers, None);
+        assert!(of(json!({ "reply_to": { "source_event_ref": row } })).answers.is_empty());
+        assert!(of(json!({ "reply_to": { "target": { "kind": "document", "org": "acme", "id": "d1" }, "selection": sel } })).answers.is_empty());
+        assert!(of(json!({ "reply_to": { "kind": "work_item", "org": "acme", "slug": "x" } })).answers.is_empty());
         assert_eq!(of(json!({ "thread": "  auth-fix " })).thread.as_deref(), Some("auth-fix"));
     }
 }

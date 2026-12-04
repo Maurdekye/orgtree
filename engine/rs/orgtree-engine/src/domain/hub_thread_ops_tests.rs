@@ -777,7 +777,7 @@ async fn the_automatic_binding_settles_a_pending_request_for_it() {
 #[nolog]
 async fn typing_finds_the_thread_of_the_mail_a_call_answers() {
     faked(vec![], async {
-        use crate::net::typing::{written_in, Conversation, Written};
+        use crate::domain::hub_threads::{conversation_of, Quoted};
         let w = world().await;
         w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "auth-fix", "agent": "kid"})).await.unwrap();
         w.known("13", "auth-fix", true, 1).await;
@@ -794,30 +794,36 @@ async fn typing_finds_the_thread_of_the_mail_a_call_answers() {
             let w = &w;
             async move { w.c.query_one("SELECT uid FROM ot.org_inbox WHERE org_id=$1 AND net_id=$2 AND dir='in'", &[&w.org, &net_id]).await.unwrap().get::<_, String>(0) }
         };
-        let answers = |id: String| Conversation { thread: None, answers: Some(id) };
-        let thread_of = |agent: i64, c: Conversation| {
+        // what typing knows of a call: the ids it answers (never which box they are of) and the thread it names
+        let find = |agent: i64, with: &'static str, named: Option<&'static str>, ids: Vec<String>| {
             let w = &w;
-            async move { written_in(&w.e, w.org, agent, Some(WITH), &c).await.unwrap() }
+            async move {
+                let quotes: Vec<Quoted> = ids.into_iter().map(|id| Quoted { id, org_box: None }).collect();
+                conversation_of(&w.e, w.org, with.to_string(), Some(agent), named, &quotes).await
+            }
         };
-        let in_thread = |name: &str| Written { thread: Some(name.to_string()), refused: false };
+        let thread_of = |agent: i64, ids: Vec<String>| {
+            let find = &find;
+            async move { find(agent, PEER, None, ids).await.unwrap().map(|t| t.name) }
+        };
         // the binder answers its own copy of thread mail
-        assert_eq!(thread_of(w.kid, answers(copy("in-thread", w.kid).await)).await, in_thread("auth-fix"), "POSITIVE CONTROL: the agent's own copy");
+        assert_eq!(thread_of(w.kid, vec![copy("in-thread", w.kid).await]).await.as_deref(), Some("auth-fix"), "POSITIVE CONTROL: the agent's own copy");
         // the mailbox holder (the thread's binder since its first mail) answers the ORG MAILBOX's row by its id
         assert_eq!(w.binder("loose").await.as_deref(), Some("front"));
-        assert_eq!(thread_of(w.front, answers(row("in-loose").await)).await, in_thread("loose"), "a mailbox row's id names its thread");
-        assert_eq!(thread_of(w.front, answers(copy("in-loose", w.front).await)).await, in_thread("loose"));
+        assert_eq!(thread_of(w.front, vec![row("in-loose").await]).await.as_deref(), Some("loose"), "a mailbox row's id names its thread");
+        assert_eq!(thread_of(w.front, vec![copy("in-loose", w.front).await]).await.as_deref(), Some("loose"));
         // the main conversation names none, by the row and by the copy
-        assert_eq!(thread_of(w.front, answers(row("in-main").await)).await, Written::default());
-        assert_eq!(thread_of(w.front, answers(copy("in-main", w.front).await)).await, Written::default());
+        assert_eq!(thread_of(w.front, vec![row("in-main").await]).await, None);
+        assert_eq!(thread_of(w.front, vec![copy("in-main", w.front).await]).await, None);
         // another agent's copy says nothing to this agent
-        assert_eq!(thread_of(w.leaf, answers(copy("in-thread", w.kid).await)).await, Written::default(), "a copy that is not the caller's");
+        assert_eq!(thread_of(w.leaf, vec![copy("in-thread", w.kid).await]).await, None, "a copy that is not the caller's");
         // a thread the call names is taken as named; an unknown id names nothing
-        assert_eq!(thread_of(w.front, Conversation { thread: Some("loose".into()), answers: None }).await, in_thread("loose"));
-        assert_eq!(thread_of(w.front, answers("m-none".into())).await, Written::default());
+        let named = find(w.front, PEER, Some("loose"), vec![]).await.unwrap().unwrap();
+        assert_eq!((named.name.as_str(), named.named), ("loose", true));
+        assert_eq!(thread_of(w.front, vec!["m-none".into()]).await, None);
         // another contact's row of that id is not this contact's conversation
-        let r = written_in(&w.e, w.org, w.front, Some("bob.1"), &answers(row("in-loose").await)).await.unwrap();
-        assert_eq!(r, Written::default(), "the row is with another contact than the call is to");
-        // a worker's copy of a project job: its thread, and the job it holds
+        assert!(find(w.front, "@net:bob.1", None, vec![row("in-loose").await]).await.unwrap().is_none(), "the row is with another contact than the call is to");
+        // a worker's copy of a project job: its thread
         w.c.execute(
             "INSERT INTO ot.mail (uid, org_id, sender, recipient_kind, recipient_agent_id, recipient_name, kind, notice, body, state, extra)
              VALUES ('job-copy', $1, $2, 'agent', $3, 'leaf', 'message', false, 'x', 'read', $4)",
@@ -825,10 +831,18 @@ async fn typing_finds_the_thread_of_the_mail_a_call_answers() {
         )
         .await
         .unwrap();
-        assert_eq!(thread_of(w.leaf, answers("job-copy".into())).await, in_thread("auth-fix"));
-        // naming another thread than the answered mail's is what the send refuses: nothing is signalled
-        let other = thread_of(w.kid, Conversation { thread: Some("loose".into()), answers: Some(copy("in-thread", w.kid).await) }).await;
-        assert_eq!(other, Written { thread: Some("loose".into()), refused: true });
+        assert_eq!(thread_of(w.leaf, vec!["job-copy".into()]).await.as_deref(), Some("auth-fix"));
+        // EVERY answered mail is read (review 2026-12-04, @threads-astra): something that is no mail of this
+        // conversation before the thread mail does not hide it, and the record of which thread it was in comes too
+        let both = find(w.kid, PEER, None, vec!["m-none".into(), copy("in-thread", w.kid).await]).await.unwrap().unwrap();
+        assert_eq!(both.name, "auth-fix");
+        assert_eq!(both.origin, vec![vec![(HUB.to_string(), "13".to_string())]], "which thread the answered mail was in");
+        // what the send refuses names no conversation to signal in: mail of the main conversation together with
+        // thread mail, mail of two threads, and another thread named than the answered mail's
+        assert!(find(w.front, PEER, None, vec![row("in-main").await, row("in-loose").await]).await.is_err());
+        assert!(find(w.front, PEER, None, vec![row("in-thread").await, row("in-loose").await]).await.is_err());
+        assert!(find(w.kid, PEER, Some("loose"), vec![copy("in-thread", w.kid).await]).await.is_err());
+        assert!(find(w.front, PEER, Some("loose"), vec![row("in-main").await]).await.is_err(), "a known main-conversation quote, with a thread named");
     })
     .await;
 }
@@ -840,44 +854,66 @@ async fn typing_finds_the_thread_of_the_mail_a_call_answers() {
 #[nolog]
 async fn typing_in_a_thread_is_for_who_may_write_there_now() {
     faked(vec![], async {
+        use crate::domain::hub_threads::{conversation_of, InThread, Quoted};
         use crate::domain::orginbox::may_write_in_thread;
+        use crate::net::typing::{route, Conversation};
         let w = world().await;
         w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "auth-fix", "agent": "kid"})).await.unwrap();
         w.known("13", "auth-fix", true, 1).await;
         w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "loose"})).await.unwrap();
         w.known("14", "loose", true, 1).await;
         w.run(&Actor::User, json!({"action": "grant", "peer": PEER, "thread": "auth-fix", "agent": "scout", "role": "weak"})).await.unwrap();
-        let may = |agent: i64, name: &'static str, thread: &'static str, answers: Option<&'static str>| {
-            let w = &w;
-            async move { may_write_in_thread(&w.e, w.org, (agent, name), PEER, thread, answers.is_none(), answers).await.unwrap() }
+        let named = |thread: &str| InThread { peer: PEER.to_string(), name: thread.to_string(), named: true, origin: Vec::new() };
+        let may = |agent: i64, name: &'static str, thread: &'static str| {
+            let (w, named) = (&w, &named);
+            async move { may_write_in_thread(&w.e, w.org, (agent, name), &named(thread), None).await.unwrap() }
         };
         // POSITIVE CONTROLS: the binder, a weak thread link, the mailbox's holder and a top-level agent may write
-        assert!(may(w.kid, "kid", "auth-fix", None).await, "the binder");
-        assert!(may(w.scout, "scout", "auth-fix", None).await, "a weak link to the thread");
-        assert!(may(w.front, "front", "auth-fix", None).await, "the mailbox's holder");
-        assert!(may(w.boss, "boss", "auth-fix", None).await, "a top-level agent");
+        assert!(may(w.kid, "kid", "auth-fix").await, "the binder");
+        assert!(may(w.scout, "scout", "auth-fix").await, "a weak link to the thread");
+        assert!(may(w.front, "front", "auth-fix").await, "the mailbox's holder");
+        assert!(may(w.boss, "boss", "auth-fix").await, "a top-level agent");
         // an agent with no right in the thread
-        assert!(!may(w.leaf, "leaf", "auth-fix", None).await);
-        // THE ISSUE: leaf's copy carries a project-mail marker, and the job it names is not one it holds (it is
-        // gone). The marker alone showed leaf as typing; the send refuses this reply, and so does typing now.
+        assert!(!may(w.leaf, "leaf", "auth-fix").await);
+        // THE ISSUE: leaf's copy of thread mail carries a project-mail marker, and the job it names is not one it
+        // holds (it is gone). The marker alone showed leaf as typing; the send refuses this reply, and so does
+        // typing now. The copy names the mailbox row it is of, so the thread it was in is on record and is still
+        // the one there: the refusal is the job's, nothing else's.
+        assert!(crate::domain::orginbox::deliver_inbound_in(&w.e, w.org, PEER, "about the fix", vec![], "in-thread", HUB, &[], Some("auth-fix")).await.unwrap());
+        let row: String = w.c.query_one("SELECT uid FROM ot.org_inbox WHERE org_id=$1 AND net_id='in-thread' AND dir='in'", &[&w.org]).await.unwrap().get(0);
         w.c.execute(
             "INSERT INTO ot.mail (uid, org_id, sender, recipient_kind, recipient_agent_id, recipient_name, kind, notice, body, state, extra)
              VALUES ('job-copy', $1, $2, 'agent', $3, 'leaf', 'message', false, 'x', 'read', $4)",
-            &[&w.org, &PEER, &w.leaf, &json!({"hub_thread": "auth-fix", "outside_job": "job-1", "via_project": {"mail": "job-1", "outside": true}})],
+            &[&w.org, &PEER, &w.leaf, &json!({"hub_thread": "auth-fix", "org_inbox_source": row, "outside_job": "job-1", "via_project": {"mail": "job-1", "outside": true}})],
         )
         .await
         .unwrap();
-        assert!(!may(w.leaf, "leaf", "auth-fix", Some("job-copy")).await, "a marker on old mail is no right");
+        let answered = conversation_of(&w.e, w.org, PEER.to_string(), Some(w.leaf), None, &[Quoted { id: "job-copy".into(), org_box: None }]).await.unwrap().unwrap();
+        assert_eq!((answered.name.as_str(), answered.origin.clone()), ("auth-fix", vec![vec![(HUB.to_string(), "13".to_string())]]), "POSITIVE CONTROL: the copy's thread is found and is today's");
+        assert!(!may_write_in_thread(&w.e, w.org, (w.leaf, "leaf"), &answered, Some("job-copy")).await.unwrap(), "a marker on old mail is no right");
+        // the whole question as a call asks it (and asks it again while it is written): the binder answering its own
+        // copy signals in the thread; the worker without its job signals nowhere
+        let kid_copy: String = w.c.query_one("SELECT uid FROM ot.mail WHERE org_id=$1 AND net_id='in-thread' AND recipient_agent_id=$2", &[&w.org, &w.kid]).await.unwrap().get(0);
+        let kid_call = Conversation { answers: vec![kid_copy], targets: 1, ..Default::default() };
+        assert_eq!(route(&w.e, w.org, w.kid, "kid", Some(WITH), &kid_call).await.unwrap(), Some(Some("auth-fix".to_string())));
+        assert_eq!(route(&w.e, w.org, w.leaf, "leaf", Some(WITH), &Conversation { answers: vec!["job-copy".into()], targets: 1, ..Default::default() }).await.unwrap(), None);
+        // call shapes the send refuses signal nothing either: a thread field that is no name, and a thread named for
+        // a call to several recipients
+        assert_eq!(route(&w.e, w.org, w.kid, "kid", Some(WITH), &Conversation { bad_thread: true, ..Default::default() }).await.unwrap(), None);
+        assert_eq!(route(&w.e, w.org, w.kid, "kid", None, &Conversation { thread: Some("auth-fix".into()), ..Default::default() }).await.unwrap(), None);
+        assert_eq!(route(&w.e, w.org, w.kid, "kid", Some(WITH), &Conversation { thread: Some("auth-fix".into()), ..Default::default() }).await.unwrap(), Some(Some("auth-fix".to_string())), "POSITIVE CONTROL: the same thread, named for its one contact");
         // nobody writes in a thread without a binder, so nobody types there: not its weak link, not the holder
         assert_eq!(w.binder("loose").await, None, "POSITIVE CONTROL: no mail has bound it yet");
         w.run(&Actor::User, json!({"action": "grant", "peer": PEER, "thread": "loose", "agent": "scout", "role": "weak"})).await.unwrap();
-        assert!(!may(w.scout, "scout", "loose", None).await);
-        assert!(!may(w.front, "front", "loose", None).await);
-        // a thread no hub holds, and one that does not exist
-        assert!(!may(w.front, "front", "never-made", None).await);
-        // the right ends with the link: unbound, kid may not write there any more
+        assert!(!may(w.scout, "scout", "loose").await);
+        assert!(!may(w.front, "front", "loose").await);
+        // a thread that does not exist
+        assert!(!may(w.front, "front", "never-made").await);
+        // THE RIGHT ENDS WITH THE LINK, also for a call that began while it stood: the same question, asked again
+        // (every `RECHECK` while the call is written), is answered no once kid is unbound
         w.run(&Actor::User, json!({"action": "revoke", "peer": PEER, "thread": "auth-fix", "agent": "kid", "role": "primary"})).await.unwrap();
-        assert!(!may(w.kid, "kid", "auth-fix", None).await);
+        assert!(!may(w.kid, "kid", "auth-fix").await);
+        assert_eq!(route(&w.e, w.org, w.kid, "kid", Some(WITH), &kid_call).await.unwrap(), None, "the heartbeats of that call stop");
     })
     .await;
 }

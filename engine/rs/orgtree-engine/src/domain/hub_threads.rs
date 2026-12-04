@@ -1011,7 +1011,30 @@ pub(crate) async fn thread_of_send(engine: &Engine, org_id: i64, out: &Outgoing,
         crate::domain::mail::From::Agent { id, .. } => Some(*id),
         _ => None,
     };
-    let quotes = crate::domain::replies::snapshots(out.reply_to.as_ref(), Some(&json!(out.replies)));
+    let quotes: Vec<Quoted> = crate::domain::replies::snapshots(out.reply_to.as_ref(), Some(&json!(out.replies)))
+        .iter()
+        .filter_map(|q| q["id"].as_str().map(|id| Quoted { id: id.to_string(), org_box: Some(q["box"] == "org") }))
+        .collect();
+    conversation_of(engine, org_id, peer, agent, named, &quotes).await
+}
+
+/// One answered mail, by its id. `org_box`: whether it is one of the org mailbox's own rows (the send knows, from
+/// the quote it resolved) or the sender's own copy; None when only the id is known (typing reads a call's
+/// arguments before anything is resolved): the mailbox's row of that id with this contact is looked for first,
+/// then the sender's copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Quoted {
+    pub id: String,
+    pub org_box: Option<bool>,
+}
+
+/// The conversation a message to `peer` (`@net:<address>`) is in, from the thread it names and EVERY mail it
+/// answers: `thread_of_send`'s rule, apart from the `Outgoing` it is usually read from, so that what follows the
+/// send without being one decides alike (typing, `net/typing.rs`; review 2026-12-04, @threads-astra: it read the
+/// first reply target only and did not tell a known main-conversation quote from one that was not found).
+/// None: the main conversation. A refusal is the send's refusal.
+#[logged]
+pub(crate) async fn conversation_of(engine: &Engine, org_id: i64, peer: String, agent: Option<i64>, named: Option<&str>, quotes: &[Quoted]) -> Result<Option<InThread>> {
     let mut answered: Vec<String> = Vec::new();
     let mut origin: Vec<Vec<(String, String)>> = Vec::new();
     // an answered message that is KNOWN to lie in the main conversation with this contact (its row or copy was
@@ -1019,15 +1042,17 @@ pub(crate) async fn thread_of_send(engine: &Engine, org_id: i64, out: &Outgoing,
     let mut main = false;
     if !quotes.is_empty() {
         let c = engine.db.get().await?;
-        for q in &quotes {
-            let Some(id) = q["id"].as_str() else { continue };
+        for q in quotes {
+            let id = q.id.as_str();
             // the thread's name, and which thread it was: the org mailbox row's own record (a copy names its row)
-            let found: Option<(Option<String>, Option<Value>)> = if q["box"] == "org" {
+            let mut found: Option<(Option<String>, Option<Value>)> = None;
+            if q.org_box != Some(false) {
                 // one of the org mailbox's own rows of this contact
-                c.query_opt("SELECT hub_thread, thread_refs FROM ot.org_inbox WHERE org_id = $1 AND uid = $2 AND peer = $3", &[&org_id, &id, &peer]).await?.map(|r| (r.get(0), r.get(1)))
-            } else {
+                found = c.query_opt("SELECT hub_thread, thread_refs FROM ot.org_inbox WHERE org_id = $1 AND uid = $2 AND peer = $3", &[&org_id, &id, &peer]).await?.map(|r| (r.get(0), r.get(1)));
+            }
+            if found.is_none() && q.org_box != Some(true) {
                 // the sender's own copy of thread mail from this contact (or its passive copy of mail to it)
-                c.query_opt(
+                found = c.query_opt(
                     // The org mailbox row a copy is of, wherever that kind of copy keeps it (OT-26: only the first
                     // was read, so the others had no origin and passed): a direct, pulled or passive inbound copy
                     // names it (`org_inbox_source`); the binder's passive copy of a sent message too
@@ -1045,8 +1070,8 @@ pub(crate) async fn thread_of_send(engine: &Engine, org_id: i64, out: &Outgoing,
                     &[&org_id, &id, &peer, &agent],
                 )
                 .await?
-                .map(|r| (r.get(0), r.get(1)))
-            };
+                .map(|r| (r.get(0), r.get(1)));
+            }
             let Some((found, refs)) = found else { continue };
             match found.filter(|t| valid_name(t)) {
                 Some(t) => {
@@ -1106,7 +1131,7 @@ fn unbound_refusal(t: &InThread) -> anyhow::Error {
     crate::domain::user_err(
         crate::domain::UserError::Conflict,
         format!(
-            "thread {0} with {1} has no binder, and nobody writes in a thread without one; nothing was sent. Bind it first: orgtree_thread action=grant peer={1} thread={0} agent=<name> (or project=<name>). Mail that {1} writes in it also binds it, to the org mailbox's holder.",
+            "thread {0} with {1} has no binder, and nobody writes in a thread without one; nothing was sent. Bind it first: orgtree_thread action=grant peer={1} thread={0} agent=<name> (or project=<name>). Mail that {1} writes in it also binds it: to the org mailbox's holder, else to an agent with a weak link to the mailbox, else to the first top-level agent; with none of them it waits.",
             t.name, t.peer
         ),
     )
