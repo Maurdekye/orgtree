@@ -11,6 +11,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { listTemplates, openTemplatesFolder, resolveTemplate } from '../api'
 import type { TemplatePick, TemplatePlan, TemplateSummary } from '../api'
+import { presetLinksWords } from '../canvas/hubthreads'
 import './templatepicker.css'
 
 export interface LayoutChoice {
@@ -218,6 +219,13 @@ export function TemplatePicker({ choice, onChange, plan, onPlan, orgName, dirs }
         <button type="button" disabled={shownPage === lastPage} onClick={() => setPage(shownPage + 1)}>Next 100</button>
       </div>}
       {!!plan.warnings?.length && <div className="ask-warn" role="alert">{plan.warnings.join('; ')}</div>}
+      {/* the thread presets the template carries (4.9.0): each its own row, a name and its links, never a contact.
+          They do nothing until one is used with a contact (the org mailbox window's Threads tab). */}
+      {!!plan.thread_presets?.length && <div className="tp-threads" aria-label="thread presets">
+        <span className="dim">Thread presets ({plan.thread_presets.length}), used with a contact later:</span>
+        {plan.thread_presets.map((p) => <div key={p.id} className="tp-thread">
+          <code>{p.name}</code> <span className="dim">{presetLinksWords(p)}</span></div>)}
+      </div>}
       <div className="tp-foot">
         <span>{choice.removed.length > 0 && <button type="button" className="tp-link"
           onClick={() => onChange({ ...choice, removed: [] })}>bring back {choice.removed.length} left out</button>}

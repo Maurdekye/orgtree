@@ -219,3 +219,42 @@ test('T9 names and identity: the slug shown before creating, the key every link 
   assert.deepEqual(threadRef('acme', PEER, 'auth-fix'), { kind: 'thread', org: 'acme', contact: 'alex.3f9c2a', id: 'auth-fix' })
   assert.equal(threadRef('acme', '@org:other', 'auth-fix'), null)
 })
+
+// Review 2026-12-04, OT-14: a pending thread request is drawn with THE "Audience requested" card. The row made
+// for it must be an event the card's decoder accepts, or the card falls back to plain text.
+test('a thread request is the audience-requested event the shared card reads', async () => {
+  const { threadRequestRow } = await import('../src/canvas/hubthreads')
+  const { decodeEventRow } = await import('../src/events/decode')
+  const { projectEvent } = await import('../src/events/project')
+  const req = { id: 7, peer: PEER, thread: 'auth-fix', node: 'kid', kind: 'agent' as const, role: 'weak' as const,
+    requested_by: 'kid', reason: 'I wrote the changelog', decider: 'scout' }
+  const row = threadRequestRow(req, 'acme')
+  const decoded = decodeEventRow(row, 'operator')
+  assert.equal(decoded.kind, 'known', JSON.stringify(decoded))
+  if (decoded.kind !== 'known') return
+  assert.equal(decoded.event.variant, 'access.audience_requested')
+  assert.equal(projectEvent(decoded.event, 'kid').title, 'Audience requested')
+  const ev = row.ev as { stage: string; target: string; reason: string; from_node: string }
+  assert.deepEqual([ev.stage, ev.from_node, ev.reason], ['target', 'kid', 'I wrote the changelog'])
+  assert.equal(ev.target, 'a weak link to the thread auth-fix with @net:alex.3f9c2a')
+  // the user's own to decide, for a project its manager asked for
+  const mine = threadRequestRow({ ...req, node: 'ops', kind: 'project', role: 'primary', decider: 'user', reason: null }, 'acme')
+  const e2 = mine.ev as { stage: string; target: string; reason: string }
+  assert.deepEqual([e2.stage, e2.target, e2.reason], ['user', 'the binding of the thread auth-fix with @net:alex.3f9c2a, for the project ops', ''])
+  assert.equal(decodeEventRow(mine, 'operator').kind, 'known')
+  // NEGATIVE CONTROL: the decoder does refuse a row that is not that event
+  assert.equal(decodeEventRow({ ...row, ev: { ...(row.ev as object), stage: 'nowhere' } }, 'operator').kind, 'unsupported')
+})
+
+// Review 2026-12-04, OT-14: a preset whose binder was left out of its template is used only with a chosen one.
+test('a preset whose binder was left out owes a choice before it is used', async () => {
+  const { presetBinderArg } = await import('../src/canvas/hubthreads')
+  assert.deepEqual(presetBinderArg({}, undefined), {}, 'POSITIVE CONTROL: a preset that has its binder, or never had one, owes none')
+  assert.deepEqual(presetBinderArg({ binder_missing: false }, 'a:scout'), {}, 'and no choice replaces a binder that is there')
+  assert.equal(presetBinderArg({ binder_missing: true }, undefined), null)
+  assert.equal(presetBinderArg({ binder_missing: true }, ''), null)
+  assert.deepEqual(presetBinderArg({ binder_missing: true }, '@extern'), { agent: '@extern' }, 'nobody is bound: the org mailbox')
+  assert.deepEqual(presetBinderArg({ binder_missing: true }, 'a:scout'), { agent: 'scout' })
+  assert.deepEqual(presetBinderArg({ binder_missing: true }, 'p:ops'), { project: 'ops' })
+  for (const bad of ['a:', 'p:', 'x:scout', 'scout']) assert.equal(presetBinderArg({ binder_missing: true }, bad), null, bad)
+})

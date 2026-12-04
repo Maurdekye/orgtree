@@ -837,6 +837,8 @@ button.ref-chip.ref-chip.ref-chip.ref-ready.ref-thread:is(:hover, :focus-visible
 .org-threads-new, .org-threads-request, .org-threads-preset, .org-thread-view {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
 }
+/* a pending request: the shared "Audience requested" card, then its two answers */
+.org-threads-request { flex-direction: column; align-items: stretch; }
 .org-threads-rows { display: flex; flex-direction: column; }
 .org-threads-row {
   display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.2fr) minmax(0, 1.4fr) auto; gap: 8px;

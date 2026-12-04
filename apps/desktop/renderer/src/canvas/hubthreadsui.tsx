@@ -13,8 +13,6 @@
 //   "Open a thread…" for an agent under "ask each time" (`tileThreadChoice`), then a create-and-bind dialog.
 // THREADS-TODO(orgtree-desktop): desktopsettings.tsx: the drag setting's hint should say that it also decides
 //   what dropping on a thread chip does (sentence case; keep its label and option texts, weaklinks W7 pins them).
-// THREADS-TODO(orgtree-desktop): shell/templatepicker.tsx: list `plan.thread_presets`, each preset its own row
-//   (the "Include threads" checkbox and its preview are in templates.tsx).
 // THREADS-TODO(orgtree-desktop): mail.tsx: MailRowView / MailReadPane should show a `ThreadLink` label from
 //   `mailRowThread` (org rows carry `_thread` already; project job rows `extra.org_inbox.hub_thread`); the row
 //   needs the org's slug for the link. The mail tab should have a "threads" row under holders and weak links.
@@ -26,6 +24,7 @@ import type { HubThread, NetHub, ToastFn } from '../types'
 import { HubContactChip, ORG_INBOX_CLOSED_TOOLTIP, openOrgInboxThread, orgInboxThreadRoute, triggerHubAddress } from './agentmentions'
 import { copyToClipboard } from './contextmenu'
 import { NodeLink } from './identity'
+import { EventCard, eventSurface } from '../events/card'
 import type { MenuEntry } from './contextmenu'
 import { objectNavProps } from './objectnav'
 import { RefMark } from './refmarks'
@@ -36,7 +35,7 @@ import {
   NO_THREADS_HUB, THREAD_FOLD, THREAD_FOLD_W, heldHubThreads, hubThreadOf, hubThreadsOf, hubThreadsSupport,
   hubThreadsVersion, mergeThreads, parseThreadKey, presetLinksWords, subscribeHubThreads, threadAddress, threadChipClass,
   threadChipId, threadChips, threadContacts, threadKey, threadNodeChoices, threadNodeWords, threadPeer, threadRef,
-  threadRequestWords, threadRowActions, threadRows, threadSlug, threadTitle, threadsSig, validThreadName,
+  presetBinderArg, threadRequestRow, threadRequestWords, threadRowActions, threadRows, threadSlug, threadTitle, threadsSig, validThreadName,
 } from './hubthreads'
 import type { ThreadInbox, ThreadNode } from './hubthreads'
 
@@ -230,6 +229,7 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent }: 
   const [title, setTitle] = useState('')
   const [binder, setBinder] = useState('')
   const [presetContact, setPresetContact] = useState<Record<string, string>>({})
+  const [presetBinder, setPresetBinder] = useState<Record<string, string>>({})
   if (support === 'none') return null
   const rows = threadRows(mergeThreads(all, inbox?.threads))
   const contacts = threadContacts(net)
@@ -267,21 +267,24 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent }: 
       </form>
       {requests.length > 0 && (
         <div className="org-threads-requests">
-          {/* THREADS-TODO(orgtree-desktop): draw each request with the "Audience requested" card (events/card.tsx
-              EventCard, variant access.audience_requested) instead of this plain row. */}
           {requests.map((r) => {
             const body = { peer: r.peer, thread: r.thread, ...linkArg({ name: r.node, kind: r.kind }), role: r.role as OrgThreadAction['role'] }
             // the feed lists every pending request with who decides it: only the user's own are answered here
             const mine = !r.decider || r.decider === 'user'
+            // THE "Audience requested" card every other audience request is drawn with (hubthreads.ts
+            // `threadRequestRow`), then this request's own answers
+            const row = threadRequestRow(r, slug)
             return (
-              <div key={r.id} className="org-threads-request row">
-                <span>{threadRequestWords(r)}{r.reason ? <span className="dim"> · {r.reason}</span> : null}</span>
+              <div key={r.id} className="org-threads-request" title={threadRequestWords(r)}>
+                <div {...eventSurface(row, 'operator')}><EventCard row={row} profile="operator" org={slug} embedded /></div>
+                <div className="row">
                 {mine
                   ? <>
                       <button type="button" onClick={() => sendThread(slug, toast, { action: 'grant', ...body }, `Granted: ${threadRequestWords(r)}`, again)}>Grant</button>
                       <button type="button" onClick={() => sendThread(slug, toast, { action: 'deny', ...body }, `Denied: ${threadRequestWords(r)}`, again)}>Deny</button>
                     </>
                   : <span className="dim">waits for {r.decider}</span>}
+                </div>
               </div>
             )
           })}
@@ -355,15 +358,24 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent }: 
           <div className="dim">Thread presets from the template</div>
           {presets.map((p) => {
             const to = threadPeer(presetContact[p.id] ?? '')
+            // a preset whose binder was left out of the template is used only once someone is chosen for it
+            const binderArg = presetBinderArg(p, presetBinder[p.id])
             return (
               <div key={p.id} className="org-threads-preset row">
                 <span><code>{p.name}</code> <span className="dim">{presetLinksWords(p)}</span></span>
                 <input aria-label={`Contact for the preset ${p.name}`} placeholder="Use with a contact…" list={`thread-contacts-${slug}`}
                   value={presetContact[p.id] ?? ''} onChange={(e) => setPresetContact((m) => ({ ...m, [p.id]: e.target.value }))} />
-                {/* THREADS-TODO(orgtree-desktop): a preset whose binder was left out (`binder_missing`) should ask for
-                    a replacement binder here before it is used. */}
-                <button type="button" disabled={!to || support !== 'ok'} title={hubWhy}
-                  onClick={() => sendThread(slug, toast, { action: 'apply_preset', peer: to, thread: p.name, preset: p.ref ?? `${p.name}#${p.id}` },
+                {p.binder_missing && (
+                  <select aria-label={`Binder for the preset ${p.name}`} value={presetBinder[p.id] ?? ''}
+                    onChange={(e) => setPresetBinder((m) => ({ ...m, [p.id]: e.target.value }))}>
+                    <option value="">choose a binder…</option>
+                    <option value="@extern">no binder (the org mailbox)</option>
+                    {binders.map((c) => <option key={c.id} value={(c.project ? 'p:' : 'a:') + c.id}>{c.project ? `project ${c.id}` : c.id}</option>)}
+                  </select>
+                )}
+                <button type="button" disabled={!to || support !== 'ok' || !binderArg}
+                  title={hubWhy ?? (!binderArg ? 'Its binder was left out of the template: choose one first' : undefined)}
+                  onClick={() => sendThread(slug, toast, { action: 'apply_preset', peer: to, thread: p.name, preset: p.ref ?? `${p.name}#${p.id}`, ...(binderArg ?? {}) },
                     `Thread ${p.name} opened with ${to}`, again)}>Use</button>
               </div>
             )

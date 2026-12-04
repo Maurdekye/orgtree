@@ -405,6 +405,27 @@ export function threadRequestWords(r: Pick<HubThreadRequest, 'node' | 'kind' | '
   return `${who} ${what} the thread ${r.thread} with ${threadPeer(r.peer) || r.peer}`
 }
 
+/** A PENDING REQUEST AS THE "AUDIENCE REQUESTED" CARD READS IT (events/card.tsx EventCard, variant
+ *  `access.audience_requested`): asking for a thread is asking for an audience over it, so it is drawn with the
+ *  card every other audience request has, not a row of its own (UX symmetry, USER 2026-10-29 mb6da9f3ee862; review
+ *  2026-12-04, OT-14). `stage`: who it waits for, the user or the agent that decides it. The row is made here, in
+ *  the window: the engine sends no such mail for a thread request, the feed lists them. */
+export function threadRequestRow(r: HubThreadRequest, org: string): Record<string, unknown> {
+  const what = r.role === 'weak' ? 'a weak link to' : 'the binding of'
+  const target = `${what} the thread ${r.thread} with ${threadPeer(r.peer) || r.peer}`
+    + (r.kind === 'project' ? `, for the project ${r.node}` : '')
+  return {
+    id: `thread-request-${r.id}`, from: r.requested_by, to: r.decider && r.decider !== 'user' ? r.decider : '@user',
+    body: threadRequestWords(r), ...(r.at ? { at: r.at } : {}),
+    ev: {
+      v: 1, variant: 'access.audience_requested', actor: { kind: 'agent', id: r.requested_by }, engine_authored: true,
+      object: { kind: 'audience_request', org, node: r.node, target },
+      stage: !r.decider || r.decider === 'user' ? 'user' : 'target',
+      from_node: r.requested_by, target, reason: r.reason ?? '',
+    },
+  }
+}
+
 // ------------------------------------------------------------------ templates
 
 /** A template carries at most this many thread presets. */
@@ -420,6 +441,19 @@ export function presetLinksWords(p: { binder?: { name: string; kind?: string } |
   const binder = p.binder ? `→ ${threadNodeWords(p.binder)}` : p.binder_missing ? 'its binder was left out' : 'no binder'
   return weak.length ? `${binder}, weak links: ${weak.join(', ')}` : binder
 }
+/** WHO BINDS A PRESET WHOSE BINDER WAS LEFT OUT of its template (`binder_missing`), as the Threads tab's choice
+ *  says it: '' is no choice yet (the preset cannot be used), '@extern' the org mailbox (nobody is bound: the mail
+ *  goes to its holders), `a:<name>` an agent, `p:<name>` a project. Returns what `apply_preset` takes, or null
+ *  while a choice is still owed. A preset that has its binder, or never had one, owes none. */
+export function presetBinderArg(p: { binder_missing?: boolean }, choice: string | undefined): { agent?: string; project?: string } | null {
+  if (!p.binder_missing) return {}
+  if (!choice) return null
+  if (choice === '@extern') return { agent: '@extern' }
+  const name = choice.slice(2)
+  if (!name) return null
+  return choice.startsWith('p:') ? { project: name } : choice.startsWith('a:') ? { agent: name } : null
+}
+
 /** WHAT "INCLUDE THREADS" WOULD SAVE, for the Save as template dialog: one preset per open thread that has a
  *  binder or weak links among the saved nodes, holding its name and those links and NEVER the contact. Threads
  *  that differ only in their contact are therefore one preset; two with one name and different links stay two.
