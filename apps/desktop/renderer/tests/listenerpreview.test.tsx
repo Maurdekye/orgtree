@@ -46,12 +46,18 @@ test('a shortened Mail or Ack preview keeps its whole text in its hover, before 
   }
 })
 
+/** the Dead Letter Line's Last fired time: a dead-letter watchdog of the project that has fired */
+const deadDog = { id: 'boss/dead-watch', owner: 'boss', name: 'dead-watch', kind: 'event', target: 'project.iq.dead_letter',
+  interval_s: 5, state: 'armed', at: '2026-12-04T07:00:00.000Z', fired: 1, last_fired: '2026-12-04T07:30:00.000Z', once: false,
+  spent: false } as unknown as Watchdog
+
 // THE COMPACT STEP (coordinator m1f33f65a956a, after the 8px step still clipped below about 500px): the table carries short
 // forms the last fit step shows, each with the whole in a tooltip: abbreviated headers, times in their largest unit,
 // the take back button as its icon, the watchdog chip as its glyph (its tooltip names the dog). The visible text of every
 // step above it is unchanged.
 test('the compact step: every header, time and action carries its short form, the whole stays in reach', async (t) => {
-  const op = async () => ({ project: 'iq', ack: true, history: finished, history_next: null, working }) as unknown as OpResult
+  const op = async () => ({ project: 'iq', ack: true, history: finished, history_next: null, working,
+    dead_letter_listeners: [deadDog] }) as unknown as OpResult
   const view = await mountView(<DeskDogsProvider value={{ org: 'org', dogs: [dog], open: noop }}>
     <MailListenersView node={map.get('iq')!} state={mailListenerState('iq', [dog])} map={map} rows={[]} ack dogs={[dog]}
       onOpenMail={noop} op={op} toast={noop} />
@@ -66,6 +72,7 @@ test('the compact step: every header, time and action carries its short form, th
     assert.ok(th.title.startsWith(label), `${label}'s tooltip names it in full: ${th.title}`)
   }
   const times = [...view.el.querySelectorAll<HTMLElement>(`${T} tbody .slot-time`)]
+  assert.ok(view.el.querySelector(`${T} .mail-dead-line .slot-time`), "the Dead Letter Line's Last fired is among them")
   assert.ok(times.length >= 4)
   for (const time of times) {
     const short = time.dataset.short ?? ''
