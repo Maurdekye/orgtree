@@ -24,7 +24,7 @@ import {
   NO_THREADS_HUB, THREAD_FOLD, THREAD_FOLD_W, heldHubThreads, hubThreadOf, hubThreadsOf, hubThreadsSupport,
   hubThreadsVersion, mergeThreads, parseThreadKey, presetLinksWords, subscribeHubThreads, threadAddress, threadChipClass,
   threadChipId, threadChips, threadContacts, threadKey, threadNodeChoices, threadNodeWords, threadPeer, threadRef,
-  presetBinderArg, threadRequestRow, threadRequestWords, threadRowActions, threadRows, threadSlug, threadTitle, threadsSig, validThreadName,
+  presetBinderArg, threadRequestRow, threadRequestWords, threadRowActions, threadRows, threadNameNote, threadSlug, threadTitle, threadsSig, validThreadName,
 } from './hubthreads'
 import type { ThreadInbox, ThreadNode } from './hubthreads'
 
@@ -247,9 +247,14 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
         <datalist id={`thread-contacts-${slug}`}>
           {contacts.map((c) => <option key={c.address} value={c.address}>{c.name ?? c.address}</option>)}
         </datalist>
-        <input aria-label="Thread name" placeholder="thread name" value={title}
-          disabled={support !== 'ok'} title={hubWhy} onChange={(e) => setTitle(e.target.value)} />
-        <span className="dim org-threads-slug" aria-live="polite">{slugName ? <>name: <code>{slugName}</code></> : 'lowercase letters, digits and hyphens'}</span>
+        {/* no standing hint: the rule of a name shows only while what was typed holds something a name cannot
+            have, drawn OVER what lies below so the form does not move (user 2026-12-04; hubthreads.ts
+            `threadNameNote`, as Hubchat's draft row does it) */}
+        <span className="org-threads-name">
+          <input aria-label="Thread name" placeholder="thread name" value={title}
+            disabled={support !== 'ok'} title={hubWhy} onChange={(e) => setTitle(e.target.value)} />
+          {threadNameNote(title) && <span className="org-threads-rule" role="status">{threadNameNote(title)}</span>}
+        </span>
         <select aria-label="Binder of the new thread" value={binder} disabled={support !== 'ok'} title={hubWhy}
           onChange={(e) => setBinder(e.target.value)}>
           <option value="">no binder</option>

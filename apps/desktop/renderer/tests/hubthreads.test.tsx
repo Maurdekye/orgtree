@@ -10,7 +10,7 @@ import type { HubThread } from '../src/types'
 import { orgInboxLines } from '../src/canvas/shared'
 import {
   NO_THREADS_HUB, THREAD_CHIP_LIMIT, THREAD_FOLD, THREAD_NOT_ON_HUB, hubThreadsSupport, mailRowThread, mergeThreads,
-  parseThreadKey, sparkBoxNode, threadChipClass, threadChipDropAction, threadChipId, threadChips, threadDropHint, threadKey,
+  THREAD_NAME_RULE, parseThreadKey, sparkBoxNode, threadChipClass, threadNameNote, threadChipDropAction, threadChipId, threadChips, threadDropHint, threadKey,
   threadLines, threadNodeChoices, threadPresetPreview, threadQueueLinks, threadRef, threadRowActions, threadRows,
   threadSideStatus, threadSlug, threadStatus, threadTitle, threadViewState, threadsKnown, tileThreadChoice,
   validThreadName,
@@ -225,6 +225,13 @@ test('T9 names and identity: the slug shown before creating, the key every link 
   assert.equal(threadSlug('  Déjà vu -- 2 '), 'deja-vu-2')
   assert.equal(threadSlug('!!!'), '')
   assert.equal(threadSlug('a'.repeat(80)).length, 64)
+  // the create form has no standing hint: the rule shows only for what a name cannot have (user 2026-12-04)
+  assert.equal(threadNameNote(''), '', 'an empty field says nothing')
+  assert.equal(threadNameNote('release-notes'), '', 'a valid name says nothing')
+  assert.equal(threadNameNote('  release-notes '), '')
+  assert.equal(threadNameNote('Release notes!'), `${THREAD_NAME_RULE} It will be named release-notes.`, 'POSITIVE CONTROL: an invalid character brings the rule')
+  assert.equal(threadNameNote('!!!'), THREAD_NAME_RULE, 'nothing of it can be kept: the rule alone')
+  assert.ok(THREAD_NAME_RULE.includes('64'))
   assert.equal(validThreadName('auth-fix'), true)
   for (const bad of ['', 'Auth', '-auth', 'auth-', 'auth--fix', 'auth_fix', 'auth.fix', 'a'.repeat(65)]) assert.equal(validThreadName(bad), false, bad)
   assert.equal(validThreadName('a'.repeat(64)), true)

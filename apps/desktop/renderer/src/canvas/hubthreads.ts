@@ -45,6 +45,20 @@ export function threadSlug(text: string): string {
   return s.slice(0, THREAD_NAME_MAX).replace(/-+$/, '')
 }
 
+/** The rule of a thread's name, in Hubchat's own words (its `DRAFT_HINT`). */
+export const THREAD_NAME_RULE = `Lowercase letters, numbers and “-”, up to ${THREAD_NAME_MAX} characters.`
+/** What the create form says about the name being typed. Nothing while the field is empty or holds a name as it
+ *  will be made: there is no standing hint (user 2026-12-04, alpha.1: "remove this text on thread creation, only
+ *  show an annotation that renders overtop when an invalid character is entered"). While what was typed holds
+ *  something a name cannot have: the rule, and the name the thread will get when one can be made of it. */
+export function threadNameNote(title: string): string {
+  const typed = String(title ?? '').trim()
+  if (!typed) return ''
+  const name = threadSlug(typed)
+  if (!name) return THREAD_NAME_RULE
+  return name === typed ? '' : `${THREAD_NAME_RULE} It will be named ${name}.`
+}
+
 const ADDRESS_RE = /^[a-z0-9][a-z0-9._-]{0,127}$/
 /** A contact's bare hub address, lower case, from `@net:x`, `net:x` or `x`; empty when it is not a hub address
  *  (threads are hub mail only: an `@org:` address is not one). */
