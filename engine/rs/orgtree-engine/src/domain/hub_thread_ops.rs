@@ -1753,14 +1753,9 @@ pub async fn run(engine: &Arc<Engine>, org_id: i64, actor: &Actor, a: &Args) -> 
         refuse!(BadRequest, "action is list, create, grant, revoke, close, reopen, request or deny, not {action:?}");
     }
     let peer = peer_arg(a)?;
-    // not before a create either: a create that is refused (no hub can hold the thread, no right to the link)
-    // must change nothing, and settling replays an older create (review 2026-12-04, @threads-astra). The other
-    // actions and the list settle what is stale.
-    if !matches!(action, "revoke" | "create" | "apply_preset") {
-        if let Err(e) = settle_pending(engine, org_id).await {
-            tracing::warn!(org_id, error = %format!("{e:#}"), "stale pending thread links were not settled");
-        }
-    }
+    // NO ACTION SETTLES STALE CREATES HERE (review 2026-12-04, @threads-astra): settling replays an older create,
+    // and a call that is refused must change nothing. A grant can become a create too (`Granted::Create`), and a
+    // reopen is no reason to touch another thread. The recurring sweep settles them (`settle_stale`), and the list.
     if let Some(preset) = given(&a.preset) {
         if !matches!(action, "create" | "apply_preset") {
             refuse!(BadRequest, "preset goes with action=create: orgtree_thread action=create peer={peer} preset={preset}");

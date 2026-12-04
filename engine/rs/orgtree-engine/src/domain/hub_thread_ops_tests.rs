@@ -1714,6 +1714,16 @@ async fn a_hub_without_threads_refuses_a_new_thread_before_anything_is_written()
     let kept: Vec<i64> = w.c.query("SELECT id FROM ot.hub_thread_links WHERE pending AND create_op = 'op-earlier'", &[]).await.unwrap().iter().map(|r| r.get(0)).collect();
     assert_eq!(kept, vec![stale], "the older intent stands as it was");
     assert_eq!(old_asked.load(SeqCst), 0, "and its hub was not asked about it");
+    // ... and a GRANT that becomes a create (a request waits for a thread that is not made yet) is refused the
+    // same way and settles nothing either (the request is asked under the fake hub so that nobody is started)
+    let kid = who(w.kid, "kid");
+    faked(vec![], async { w.run(&kid, json!({"action": "request", "peer": PEER, "thread": "wanted", "role": "primary", "reason": "mine to answer"})).await.unwrap() }).await;
+    let granted = w.run(&Actor::User, json!({"action": "grant", "peer": PEER, "thread": "wanted", "agent": "kid"})).await.unwrap_err().to_string();
+    assert_eq!(granted, refused);
+    let kept: Vec<i64> = w.c.query("SELECT id FROM ot.hub_thread_links WHERE pending AND create_op = 'op-earlier'", &[]).await.unwrap().iter().map(|r| r.get(0)).collect();
+    assert_eq!(kept, vec![stale], "the older intent stands after the grant too");
+    let linked: i64 = w.c.query_one("SELECT count(*) FROM ot.hub_thread_links WHERE name = 'wanted'", &[]).await.unwrap().get(0);
+    assert_eq!((linked, old_asked.load(SeqCst)), (0, 0), "nothing was noted for the refused grant, and no hub was asked");
     // a caller with no right to the link is told so, whatever the hubs can do (the right is read first)
     let no_right = w.run(&who(w.leaf, "leaf"), json!({"action": "create", "peer": PEER, "thread": "auth-fix", "agent": "scout"})).await.unwrap_err().to_string();
     assert!(!no_right.contains("thread support"), "{no_right}");
