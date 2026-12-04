@@ -8,7 +8,10 @@
 // spawn the installer proof already uses; no native module, no PowerShell).
 // The state machine below is pure apart from its injected list/prefs/apply, so
 // every transition is tested with a faked process list.
+import fs from 'node:fs/promises'
+import path from 'node:path'
 import { execFile } from './probe-host'
+import { TOKEN_HEADER } from './policy'
 
 /** Discord's own Streamer Mode list, read from its client by the liaison
  *  (docket item note, 2026-11-03 m3669936358cc): it matches the process path's
@@ -49,12 +52,91 @@ export function parsePs(listing: string): Set<string> | null {
   for (const line of listing.split(/\r?\n/)) { const name = line.trim().split(/[\\/]/).pop(); if (name) names.add(name.toLowerCase()) }
   return names.size ? names : null
 }
-export function listProcessNames(): Promise<Set<string> | null> {
+/** Linux: read process names asynchronously from /proc without spawning `ps`. */
+export async function listProcProcessNames(procDir = '/proc'): Promise<Set<string> | null> {
+  let entries: string[]
+  try { entries = await fs.readdir(procDir) } catch { return null }
+  const names = new Set<string>()
+  const pids = entries.filter(e => /^\d+$/.test(e))
+  if (!pids.length) return null
+  await Promise.all(pids.map(async pid => {
+    try {
+      const raw = (await fs.readFile(path.join(procDir, pid, 'comm'), 'utf8')).trim()
+      if (raw) names.add(raw.toLowerCase())
+      // Linux comm is capped at 15 chars; check exe basename when at that boundary.
+      if (raw.length >= 15) {
+        try {
+          const target = await fs.readlink(path.join(procDir, pid, 'exe'))
+          const base = target.replace(/ \(deleted\)$/, '').split(/[\\/]/).pop()
+          if (base) names.add(base.toLowerCase())
+        } catch { /* unreadable exe symlink */ }
+      }
+    } catch { /* process exited or unreadable */ }
+  }))
+  return names.size ? names : null
+}
+
+export async function listProcessNames(): Promise<Set<string> | null> {
+  if (process.platform === 'linux') {
+    const procNames = await listProcProcessNames()
+    if (procNames) return procNames
+  }
   const win = process.platform === 'win32'
   return new Promise(resolve => {
     execFile(win ? 'tasklist' : 'ps', win ? ['/NH', '/FO', 'CSV'] : ['-A', '-o', 'comm='], { windowsHide: true, timeout: 4000, maxBuffer: 8 << 20 },
       (error, stdout) => resolve(error ? null : (win ? parseTasklist : parsePs)(String(stdout))))
   })
+}
+
+export interface ProcessListerOptions {
+  fallback?: () => Promise<ReadonlySet<string> | null>
+  fetchImpl?: typeof fetch
+}
+
+/** Steady-state process lister: asks the attached local engine to match
+ *  `STREAMING_APPS` in-process (Win32 ToolHelp / Linux /proc, zero child
+ *  processes), falling back to `listProcessNames` only before attach, on an
+ *  older/unsupported engine (404/501), or while the engine is unreachable. */
+export function createProcessLister(
+  endpoint: () => { origin: string; token: string },
+  options: ProcessListerOptions = {},
+): () => Promise<ReadonlySet<string> | null> {
+  const fallback = options.fallback ?? listProcessNames
+  const doFetch = options.fetchImpl ?? fetch
+  return async () => {
+    const { origin, token } = endpoint()
+    if (!origin || !token) return fallback()
+    let parsed: URL
+    try { parsed = new URL(origin) } catch { return fallback() }
+    if (parsed.protocol !== 'http:' || parsed.hostname !== '127.0.0.1') return fallback()
+    let response: Response
+    try {
+      response = await doFetch(origin + '/api/desktop/processes', {
+        method: 'POST',
+        redirect: 'error',
+        signal: AbortSignal.timeout(4000),
+        headers: { [TOKEN_HEADER]: token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ names: STREAMING_APPS }),
+      })
+    } catch {
+      return fallback()
+    }
+    if (response.status === 404 || response.status === 501 || response.status === 401 || response.status === 403) {
+      return fallback()
+    }
+    if (!response.ok) return null
+    try {
+      const data = await response.json() as { matched?: unknown }
+      if (!data || !Array.isArray(data.matched)) return null
+      const names = new Set<string>()
+      for (const item of data.matched) {
+        if (typeof item === 'string' && item.trim()) names.add(item.trim().toLowerCase())
+      }
+      return names
+    } catch {
+      return null
+    }
+  }
 }
 
 export interface AutoPrefs { streamerMode?: boolean; streamerAuto?: boolean; streamerAutoActive?: boolean; streamerAutoApp?: string }

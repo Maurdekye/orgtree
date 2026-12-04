@@ -737,6 +737,7 @@ test('early login path: macOS alternate root with OBS present makes zero setLogi
     fs.mkdirSync(path.join(userData, 'data'), { recursive: true })
     let prefs = { startAtLogin: storedStartAtLogin, streamerMode: false }
     const loginCalls = []
+    const willQuit = []
     const declarations = sliceMain('  const loginPreference = () => {', '  // "RUN ON BOOT"')
     const order = sliceMain("    app.on('will-quit', () => preferences.flushSync())\n", '    void reconcileRunOnStartup()')
     const snippet = transformSync([
@@ -756,7 +757,7 @@ test('early login path: macOS alternate root with OBS present makes zero setLogi
       identity: { appId: 'com.maurdekye.orgtree', ownDataRootOnly: false },
       app: {
         isPackaged: true,
-        on: () => {},
+        on: (event, fn) => { if (event === 'will-quit') willQuit.push(fn) },
         getPath: name => { assert.equal(name, 'userData'); return userData },
         setLoginItemSettings: opts => { loginCalls.push(opts.openAtLogin) },
       },
@@ -764,11 +765,14 @@ test('early login path: macOS alternate root with OBS present makes zero setLogi
         get: () => ({ ...prefs }),
         set: patch => { prefs = { ...prefs, ...patch }; return { ...prefs } },
       },
+      engine: { origin: '', token: '' },
       resolveUnixStartupOwnership: boot.resolveUnixStartupOwnership,
       isNonDefaultDataRoot: boot.isNonDefaultDataRoot,
       StreamerAuto: streamerAutoMod.StreamerAuto,
       settleStartupVerdict: streamerAutoMod.settleStartupVerdict,
-      listProcessNames: async () => new Set(processes),
+      createProcessLister: endpoint => streamerAutoMod.createProcessLister(endpoint, {
+        fallback: async () => new Set(processes),
+      }),
       nativeStreamerOn: () => prefs.streamerMode === true,
       setNativeStreamer: () => {},
       closeTrayPopup: () => {},
@@ -778,8 +782,12 @@ test('early login path: macOS alternate root with OBS present makes zero setLogi
       console,
     }
     vm.runInNewContext(snippet, ctx)
-    const state = await ctx.run()
-    return { loginCalls, prefs, unixStartupDisabled: state.unixStartupDisabled }
+    try {
+      const state = await ctx.run()
+      return { loginCalls, prefs, unixStartupDisabled: state.unixStartupDisabled }
+    } finally {
+      for (const fn of willQuit) fn()
+    }
   }
 
   const altMac = fs.realpathSync.native(fs.mkdtempSync(path.join(dir, 'alt-mac-obs-')))

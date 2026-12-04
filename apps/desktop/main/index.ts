@@ -9,7 +9,7 @@ import { app, BrowserWindow, WebContentsView, contentTracing, crashReporter, dia
 import { protectOpaqueDocument, protectOpaqueWindow } from './streamer-opaque'
 import { nativeStreamerOn, protectNativeDialogs, protectNativeMenus, protectNativeTitle, setNativeStreamer, trackStreamerNotice } from './streamer-native'
 import { nativeScreenText } from '../../../packages/contracts/streamer'
-import { listProcessNames, settleStartupVerdict, StreamerAuto } from './streamer-auto'
+import { createProcessLister, settleStartupVerdict, StreamerAuto } from './streamer-auto'
 const dialog = protectNativeDialogs(rawDialog), Menu = protectNativeMenus(rawMenu)
 import path from 'node:path'
 import os from 'node:os'
@@ -2218,7 +2218,11 @@ else {
     // Streamer mode while a streaming app (OBS, Streamlabs, XSplit) runs, decided
     // BEFORE any window exists, so nothing can paint unmasked first. Native
     // masking stays on (its default) until this first verdict is in.
-    const streamerAuto = new StreamerAuto({ list: listProcessNames, prefs: () => preferences.get(), apply: patch => { setPreferences(patch) } })
+    const streamerAuto = new StreamerAuto({
+      list: createProcessLister(() => ({ origin: engine.origin, token: engine.token })),
+      prefs: () => preferences.get(),
+      apply: patch => { setPreferences(patch) },
+    })
     await settleStartupVerdict(streamerAuto, () => preferences.get(), setNativeStreamer)
     streamerAuto.start()
     app.on('will-quit', () => streamerAuto.stop())
