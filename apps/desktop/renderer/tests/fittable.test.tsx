@@ -64,9 +64,10 @@ test('a text change inside the table does not re-measure it; a new row does', as
     return <div ref={pane}><table ref={table}><tbody>
       {Array.from({ length: rows }, (_, i) => <tr key={i}><td>{text}</td></tr>)}</tbody></table></div>
   }
-  const orig = HTMLTableElement.prototype.getBoundingClientRect
-  HTMLTableElement.prototype.getBoundingClientRect = function () { measures++; return orig.call(this) }
-  t.after(() => { HTMLTableElement.prototype.getBoundingClientRect = orig })
+  const proto = (document.defaultView as unknown as { HTMLTableElement: typeof HTMLTableElement }).HTMLTableElement.prototype
+  const orig = proto.getBoundingClientRect
+  proto.getBoundingClientRect = function (this: HTMLTableElement) { measures++; return orig.call(this) }
+  t.after(() => { proto.getBoundingClientRect = orig })
   const view = await mountView(<Table rows={2} text="4m" />, (el) => el)
   t.after(() => view.unmount())
   await inAct(async () => { await flush(2) })
