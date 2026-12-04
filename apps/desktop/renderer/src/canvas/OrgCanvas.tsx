@@ -57,7 +57,7 @@ import { memo, Fragment, useCallback, useLayoutEffect, useEffect, useMemo, useRe
 import { createPortal } from 'react-dom'
 import type { ReactNode } from 'react'
 import type { AccountRegistryPayload, AudienceGrant, OpResult, ProviderInfo, ToastFn, TreeNode, TreePayload, Watchdog } from '../types'
-import { audienceAction, getAccountRegistry, getProviders, orgInboxRead, reorderNode } from '../api'
+import { audienceAction, getAccountRegistry, getProviders, orgInboxRead, orgThreadAction, reorderNode } from '../api'
 import { useAgyModelsRefresh, museEffortLevels } from './shared'
 import { ringReorderSlot, type RingReorderSlot } from './ringreorder'
 import { ReorderMarker, rowReorderSlot } from './reorderpreview'
@@ -92,7 +92,7 @@ import { ForegroundViewContext, mailRefTarget, useRefRoutes } from './reflinks'
 import type { ResolvedRef } from './reflinks'
 import type { TypedRef } from './workrefs'
 import { hasUnseenUserMention, liveMentionCandidatesFromTree, noteKnownOrg, registerOrgInboxOpener, setOrgMentionCandidates, useSeenMentions } from './agentmentions'
-import { THREAD_FOLD, setHubThreads, threadChipId, threadChips, threadLines, threadPeer } from './hubthreads'
+import { THREAD_FOLD, setHubThreads, threadChipDropAction, threadChipId, threadChips, threadDropHint, threadLines, threadPeer, tileThreadChoice } from './hubthreads'
 import { HubThreadChips } from './hubthreadsui'
 import { setNetRoster } from './netmentions'
 import { NodeInboxModal, OrgInboxModal } from './mail'
@@ -148,7 +148,7 @@ import { WatchdogLink } from './watchdoglink'
 import type { RetireKind } from './agentmenu'
 import { openPortable } from '../portable'
 import { useSurfaceDocument } from '../popout'
-import { InboxReplaceConfirm } from './inboxreplace'
+import { InboxReplaceConfirm, ThreadDropConfirm } from './inboxreplace'
 import { setAttentionLayout } from '../attention/mode'
 import { mainWindowShown, watchMainWindow } from '../mainwindow'
 import type { CanvasShortcutRef } from '../shell/appshortcuts'
@@ -676,6 +676,8 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   const [oiThread, setOiThread] = useState<{ peer: string; name: string; seq: number } | null>(null)
   // the "N threads" chip opens the org mailbox window on its Threads tab (review 2026-12-04, OT-14)
   const [oiThreadsTab, setOiThreadsTab] = useState(0)
+  // ...with this agent chosen as the binder of the thread about to be made (the tile's "Open a thread…")
+  const [oiNewBinder, setOiNewBinder] = useState<string | null>(null)
   // the lineage panel is not rendered in Orgtree 4 (ledger B1), so its one
   // id stays the single-target toggle it always was
   const toggleLineage = useCallback((id: string, keepOpen = false) => {
@@ -1506,9 +1508,15 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   const edgesSvgRef = useRef<SVGSVGElement | null>(null)
   const glStylesRef = useRef<{ sig: string; styles: WireStyles } | null>(null)
   const [dropId, setDropId] = useState<string | null>(null)
-  const [replaceHolder, setReplaceHolder] = useState<{ id: string; current: string; multi: boolean; weakOk: boolean } | null>(null)
+  const [replaceHolder, setReplaceHolder] = useState<{ id: string; current: string; multi: boolean; weakOk: boolean
+    /** the tile's fourth choice, "Open a thread…" (`tileThreadChoice`): offered to an agent; `why` when it is off */
+    thread?: { why?: string } } | null>(null)
   // while a node is over the org mailbox: what dropping it will do (App settings > Org mailbox)
   const [inboxHint, setInboxHint] = useState<string | null>(null)
+  // A NODE DROPPED ON A THREAD CHIP (4.9.0, plan section 4.6): what the chip says while the node hovers it, and the
+  // question the drop asks where the App setting says to ask first (review 2026-12-04, OT-14)
+  const [threadHint, setThreadHint] = useState<string | null>(null)
+  const [threadDrop, setThreadDrop] = useState<{ id: string; project: boolean; peer: string; name: string; replaces: string | null; weakOk: boolean } | null>(null)
   const inboxDragModeRef = useRef(inboxDragMode); inboxDragModeRef.current = inboxDragMode
   const surfaceBody = useSurfaceDocument().body
   useEffect(() => {
@@ -3671,8 +3679,32 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       () => audienceAction(slug, 'revoke', id, EXTERN).catch(() => {})))
     .catch((err: Error) => toast([`error: ${err.message}`]))
 
+  /** The thread chip under a point, while the chips are drawn (not at far zoom, not folded into "N threads"). */
+  const threadChipAt = (world: Pt) => {
+    if (compact || lod === 'mini' || tree.org_inbox?.enabled === false || !tree.org_inbox?.visible) return null
+    const chips = threadChips(tree.org_inbox)
+    if (chips.folded) return null
+    for (const t of chips.threads) {
+      const p = posOf(threadChipId(t))
+      if (p && world.x >= p.x && world.x <= p.x + DOG_W && world.y >= p.y && world.y <= p.y + DOG_H) return t
+    }
+    return null
+  }
+  const threadOfChip = (chipId: string | null) => chipId
+    ? threadChips(tree.org_inbox).threads.find((t) => threadChipId(t) === chipId) ?? null : null
+  /** Bind the thread to the node, or give it a weak link; the toast says which, a refusal says the engine's words. */
+  const linkThread = (id: string, project: boolean, peer: string, name: string, role: 'primary' | 'weak') =>
+    orgThreadAction(slug, { action: 'grant', peer, thread: name, ...(project ? { project: id } : { agent: id }), role })
+      .then((r) => toast([role === 'weak' ? `${id} has a weak link to the thread ${name}` : `${id} is the binder of the thread ${name}`,
+        ...(r.warnings ?? [])]))
+      .catch((e: Error) => toast([`error: ${e.message}`]))
   const dropTargetAt = (world: Pt, dragId: string): string | null => {
     const banned = descendantsOf(dragId); banned.add(dragId); banned.add(DRAFT)
+    // a thread chip sits under the mailbox tile and is a target of its own (checked first: it is the smaller one)
+    {
+      const chip = threadChipAt(world)
+      if (chip) return threadChipId(chip)
+    }
     // C0: the org-mailbox panel is a drop target too — dropping an agent on it
     // GRANTS the org-mailbox audience (reorder-style interaction, user ruling).
     // posOf(INBOX) exists only while the panel is laid out (= visible), which
@@ -3803,6 +3835,10 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
     const drop = dropTargetAt(toWorld(e), id)
     setDropId(drop)
     setInboxHint(drop === INBOX ? inboxDropHint(tree.org_inbox, id, mapRef.current.get(id)?.kind, inboxDragModeRef.current) : null)
+    {
+      const chip = threadOfChip(drop)
+      setThreadHint(chip ? threadDropHint(chip, id, mapRef.current.get(id)?.kind, inboxDragModeRef.current) : null)
+    }
     d.reorder = undefined
     const parent = mapRef.current.get(id)?.parent
     if (!drop || drop === parent) {
@@ -3879,6 +3915,24 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       } catch (error) { toast([`error: ${(error as Error).message}`]); finish() }
       return
     }
+    {
+      // dropping on a thread chip links the node to that thread, never reparents it. What it does is the App
+      // setting's, as for the tile: bind at once, ask first, or a weak link (hubthreads.ts `threadChipDropAction`)
+      const chip = threadOfChip(drop)
+      if (chip) {
+        setThreadHint(null)
+        const project = mapRef.current.get(id)?.kind === 'project'
+        const action = threadChipDropAction(chip, id, mapRef.current.get(id)?.kind, inboxDragModeRef.current)
+        if (action.kind === 'noop') { toast([action.why]); finish(); return }
+        if (action.kind === 'ask') {
+          setThreadDrop({ id, project, peer: chip.peer, name: chip.name, replaces: action.replaces, weakOk: action.weakOk })
+          finish()
+          return
+        }
+        void linkThread(id, project, chip.peer, chip.name, action.kind === 'weak' ? 'weak' : 'primary').finally(finish)
+        return
+      }
+    }
     if (drop === INBOX) {
       if (!targetRef.current.has(INBOX)) { finish(); return }
       // dropping on the mailbox grants an org-mailbox audience, never reparents. What it grants is the App
@@ -3886,7 +3940,9 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       // or a weak link when the mailbox already has a holder.
       const action = inboxDropAction(tree.org_inbox, id, mapRef.current.get(id)?.kind, inboxDragModeRef.current)
       if (action.kind === 'ask') {
-        setReplaceHolder({ id, current: action.current, multi: action.multi, weakOk: action.weakOk })
+        const fourth = tileThreadChoice(tree.org_inbox, tree.net?.hubs, mapRef.current.get(id)?.kind)
+        setReplaceHolder({ id, current: action.current, multi: action.multi, weakOk: action.weakOk,
+          thread: fourth.offer ? { why: fourth.disabled } : undefined })
         finish()
         return
       }
@@ -5213,7 +5269,18 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       multi={replaceHolder.multi}
       onConfirm={() => { const id = replaceHolder.id; setReplaceHolder(null); void grantInbox(id) }}
       onWeak={replaceHolder.weakOk ? () => { const id = replaceHolder.id; setReplaceHolder(null); void grantWeak(id) } : undefined}
+      onThread={replaceHolder.thread ? () => {
+        // the window's Threads tab, with this agent as the new thread's binder: the one form that makes a thread
+        const id = replaceHolder.id
+        setReplaceHolder(null); setOiThread(null); setOiNewBinder(id); setOiThreadsTab((n) => n + 1)
+        toggleOrRaiseModal('org-inbox', true, setOiOpen, slug, true)
+      } : undefined}
+      threadWhy={replaceHolder.thread?.why}
       close={() => setReplaceHolder(null)} />, surfaceBody)}
+    {threadDrop && createPortal(<ThreadDropConfirm id={threadDrop.id} thread={threadDrop.name} replaces={threadDrop.replaces}
+      onBind={() => { const d = threadDrop; setThreadDrop(null); void linkThread(d.id, d.project, d.peer, d.name, 'primary') }}
+      onWeak={threadDrop.weakOk ? () => { const d = threadDrop; setThreadDrop(null); void linkThread(d.id, d.project, d.peer, d.name, 'weak') } : undefined}
+      close={() => setThreadDrop(null)} />, surfaceBody)}
     {/* THE ORG'S ORDINARY THINKING EFFORT, for the non-default effort card on
         the canvas cards and the desk headers. Provided once, here, because
         this subtree contains every mount site of both surfaces — canvas
@@ -5597,12 +5664,11 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
           onOpen={(id, dog) => routeDog(id, false, dog)}/>}
         {/* HUB THREADS (4.9.0): one chip per open, linked thread under the org mailbox tile, built like a watchdog
             chip and hidden with them at far zoom, where the thread lines run from the tile instead.
-            THREADS-TODO(orgtree-desktop): dropping an agent or a project on a chip is not wired (dropTargetAt,
-            moveNodeDrag's hint and endNodeDrag do not know `thread:` ids yet; hubthreads.ts `threadChipDropAction`
-            and `threadDropHint` hold the decision, HubThreadChips takes `dropId` and `dropHint`). */}
+            An agent or a project dragged onto a chip is linked to that thread (dropTargetAt, moveNodeDrag's hint,
+            endNodeDrag; hubthreads.ts `threadChipDropAction` and `threadDropHint` hold the decision). */}
         {!compact && lod !== 'mini' && tree.org_inbox?.enabled !== false && tree.org_inbox?.visible && posOf(INBOX) && (
-          <HubThreadChips org={slug} inbox={tree.org_inbox} position={posOf}
-            onFold={() => { setOiThread(null); setOiThreadsTab((n) => n + 1); toggleOrRaiseModal('org-inbox', true, setOiOpen, slug, true) }} />
+          <HubThreadChips org={slug} inbox={tree.org_inbox} position={posOf} dropId={dropId} dropHint={threadHint}
+            onFold={() => { setOiThread(null); setOiNewBinder(null); setOiThreadsTab((n) => n + 1); toggleOrRaiseModal('org-inbox', true, setOiOpen, slug, true) }} />
         )}
         {(tree.org_inbox?.enabled !== false && tree.org_inbox?.visible) && posOf(INBOX) && (
           <div className={'sq orginbox' + (lod === 'mini' ? ' orginbox-far' : '') + (dropId === INBOX ? ' drop' : '')}
@@ -5949,11 +6015,11 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       )}
       {oiOpen && tree.org_inbox?.enabled !== false && (
         <MaybePortal><OrgInboxModal inbox={tree.org_inbox} net={tree.net} map={map} slug={slug} toast={toast}
-          jumpTo={oiJump?.id ?? null} jumpSeq={oiJump?.seq} party={oiParty} thread={oiThread} threadsTabSeq={oiThreadsTab}
+          jumpTo={oiJump?.id ?? null} jumpSeq={oiJump?.seq} party={oiParty} thread={oiThread} threadsTabSeq={oiThreadsTab} newThreadBinder={oiNewBinder}
           refs={canvasRefs}
           onFocusAgent={centerOn}
           close={() => {
-            setOiOpen(false); setOiJump(null); setOiParty(null); setOiThread(null); setOiThreadsTab(0)
+            setOiOpen(false); setOiJump(null); setOiParty(null); setOiThread(null); setOiThreadsTab(0); setOiNewBinder(null)
             // closing the panel acknowledges the whole log (same idiom as the
             // eye's glow: opening acknowledges attention)
             if (tree.org_inbox?.unread) orgInboxRead(slug).catch(() => {})

@@ -5,17 +5,6 @@
 // ⚠ ONE LINK, ONE BEHAVIOUR. Whatever shows a thread carries `objectNavProps('thread', threadKey, org)`, the hover
 // `threadTitle` and the default click `openOrgInboxThread`; its right-click menu is `hubThreadMenuEntries`, raised
 // by objectnavhost.tsx for the kind `thread`. A new surface uses `ThreadLink`, it does not build its own.
-//
-// NOT BUILT YET, in files that carry no mark of their own (the decisions named here exist in hubthreads.ts):
-// THREADS-TODO(orgtree-desktop): OrgCanvas.tsx dropTargetAt / moveNodeDrag / endNodeDrag: a node dropped on a
-//   thread chip (`threadChipDropAction`, `threadDropHint`), with a confirm dialog for `ask`.
-// THREADS-TODO(orgtree-desktop): inboxreplace.tsx + modals.tsx ConfirmModal: the tile's fourth choice
-//   "Open a thread…" for an agent under "ask each time" (`tileThreadChoice`), then a create-and-bind dialog.
-// THREADS-TODO(orgtree-desktop): desktopsettings.tsx: the drag setting's hint should say that it also decides
-//   what dropping on a thread chip does (sentence case; keep its label and option texts, weaklinks W7 pins them).
-// THREADS-TODO(orgtree-desktop): mail.tsx: MailRowView / MailReadPane should show a `ThreadLink` label from
-//   `mailRowThread` (org rows carry `_thread` already; project job rows `extra.org_inbox.hub_thread`); the row
-//   needs the org's slug for the link. The mail tab should have a "threads" row under holders and weak links.
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import { getOrgThreads, orgThreadAction } from '../api'
@@ -208,9 +197,11 @@ function NodeSelect({ label, choices, onPick, disabled, title }: {
  *  the feed's newer rows over it), with its state, its binder, its weak links and both sides' status; creating,
  *  binding, moving, unbinding, weak links, closing and reopening; the pending requests; the template's presets.
  *  The window stays a viewer: nothing is written to a contact from here. */
-export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent }: {
+export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, newBinder, newBinderSeq = 0 }: {
   slug: string; inbox: ThreadInbox | null | undefined; net?: ThreadNet; nodes: readonly ThreadNode[]
-  toast: ToastFn; onFocusAgent?: (id: string) => void }) {
+  toast: ToastFn; onFocusAgent?: (id: string) => void
+  /** the agent to offer as the new thread's binder (the tile's "Open a thread…"); `newBinderSeq` is the request */
+  newBinder?: string | null; newBinderSeq?: number }) {
   const support = hubThreadsSupport(inbox, net?.hubs ?? null)
   const tierOf = new Map(nodes.map((n) => [n.id, n.tier] as const))
   const feedSig = threadsSig(inbox?.threads)
@@ -230,6 +221,8 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent }: 
   const [binder, setBinder] = useState('')
   const [presetContact, setPresetContact] = useState<Record<string, string>>({})
   const [presetBinder, setPresetBinder] = useState<Record<string, string>>({})
+  // "Open a thread…" on the tile: the create form opens with that agent as the binder
+  useEffect(() => { if (newBinder) setBinder('a:' + newBinder) }, [newBinder, newBinderSeq])
   if (support === 'none') return null
   const rows = threadRows(mergeThreads(all, inbox?.threads))
   const contacts = threadContacts(net)

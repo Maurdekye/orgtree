@@ -2323,6 +2323,8 @@ interface OrgInboxModalProps {
   thread?: { peer: string; name: string; seq: number } | null
   /** open ON the Threads tab (the "N threads" chip under the tile): a request's identity, as `thread.seq` is */
   threadsTabSeq?: number
+  /** ...with this agent as the binder of the thread about to be made (the tile's "Open a thread…") */
+  newThreadBinder?: string | null
   jumpTo?: string | null
   /** the REQUEST's identity: a repeat click on the same target is a new
    *  request, an unrelated repoll is not (`jumpKey`) */
@@ -2407,7 +2409,7 @@ function DeliveredTo({ names, map, slug, onFocus }: {
 }
 
 export function OrgInboxModal({ inbox, net, map, slug, toast, close, jumpTo,
-  jumpSeq, refs, onFocusAgent, party, thread, threadsTabSeq = 0 }: OrgInboxModalProps) {
+  jumpSeq, refs, onFocusAgent, party, thread, threadsTabSeq = 0, newThreadBinder = null }: OrgInboxModalProps) {
   // reworked (user spec 2026-08-05): no blurb, mailservers on their own TAB,
   // holders as bare chips with a drag-to-grant tip
   const [tab, setTab] = useState<'mail' | 'servers' | 'threads'>(threadsTabSeq > 0 && !thread ? 'threads' : 'mail')
@@ -2656,7 +2658,7 @@ export function OrgInboxModal({ inbox, net, map, slug, toast, close, jumpTo,
         )}
         {tab === 'threads' ? (
           <OrgThreadsTab slug={slug} inbox={inbox} net={net} nodes={[...map.values()]} toast={toast}
-            onFocusAgent={focusAgent} />
+            onFocusAgent={focusAgent} newBinder={newThreadBinder} newBinderSeq={threadsTabSeq} />
         ) : tab === 'mail' ? (<>
           {view && (
             <div className="org-thread-view" role="status">

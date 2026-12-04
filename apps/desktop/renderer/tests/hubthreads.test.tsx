@@ -258,3 +258,54 @@ test('a preset whose binder was left out owes a choice before it is used', async
   assert.deepEqual(presetBinderArg({ binder_missing: true }, 'p:ops'), { project: 'ops' })
   for (const bad of ['a:', 'p:', 'x:scout', 'scout']) assert.equal(presetBinderArg({ binder_missing: true }, bad), null, bad)
 })
+
+// Review 2026-12-04, OT-14 item 1: the tile's fourth choice and the question a drop on a thread chip asks. Both are
+// the org mailbox's own dialog (ConfirmModal), mounted here.
+test('the tile question offers "Open a thread…" to an agent, and says why when no hub has threads', async (t) => {
+  const { flush, inAct, mountView } = await import('./harness')
+  const { InboxReplaceConfirm } = await import('../src/canvas/inboxreplace')
+  const buttons = () => [...document.querySelectorAll<HTMLButtonElement>('button')]
+  let opened = 0, replaced = 0
+  const view = await mountView(<InboxReplaceConfirm id="scout" current="front" onConfirm={() => { replaced++ }}
+    onWeak={() => {}} onThread={() => { opened++ }} close={() => {}} />, (el) => el)
+  await flush()
+  const open = buttons().find((b) => b.textContent === 'Open a thread…')
+  assert.ok(open && !open.disabled, buttons().map((b) => b.textContent).join('|'))
+  await inAct(() => { open.click() })
+  assert.deepEqual([opened, replaced], [1, 0], 'it neither replaces the holder nor adds a weak link')
+  view.unmount()
+  const off = await mountView(<InboxReplaceConfirm id="scout" current="front" onConfirm={() => {}}
+    onThread={() => { opened++ }} threadWhy={NO_THREADS_HUB} close={() => {}} />, (el) => el)
+  await flush()
+  const disabled = buttons().find((b) => b.textContent === 'Open a thread…')!
+  assert.deepEqual([disabled.disabled, disabled.title], [true, NO_THREADS_HUB])
+  off.unmount()
+  // NEGATIVE CONTROL: a project's drop, and an older engine, are asked what they always were
+  const plain = await mountView(<InboxReplaceConfirm id="intake" current="front" onConfirm={() => {}} close={() => {}} />, (el) => el)
+  t.after(() => plain.unmount())
+  await flush()
+  assert.ok(!buttons().some((b) => b.textContent === 'Open a thread…'))
+})
+
+test('a drop on a thread chip that asks first: bind or replace, or a weak link for an agent', async (t) => {
+  const { flush, inAct, mountView } = await import('./harness')
+  const { ThreadDropConfirm } = await import('../src/canvas/inboxreplace')
+  const buttons = () => [...document.querySelectorAll<HTMLButtonElement>('button')]
+  let bound = 0, weak = 0
+  const view = await mountView(<ThreadDropConfirm id="kid" thread="auth-fix" replaces="scout"
+    onBind={() => { bound++ }} onWeak={() => { weak++ }} close={() => {}} />, (el) => el)
+  await flush()
+  assert.match(document.body.textContent ?? '', /Replace scout as the binder of the thread auth-fix with kid\?/)
+  assert.match(document.body.textContent ?? '', /Or give kid a weak link: it may write in the thread and gets the replies to its own messages, and new mail still goes to scout\./)
+  await inAct(() => { buttons().find((b) => b.textContent === 'Add a weak link')!.click() })
+  assert.deepEqual([bound, weak], [0, 1])
+  view.unmount()
+  // a thread nobody is bound to, and a project (no weak link is offered)
+  const free = await mountView(<ThreadDropConfirm id="ops" thread="auth-fix" replaces={null} onBind={() => { bound++ }} close={() => {}} />, (el) => el)
+  t.after(() => free.unmount())
+  await flush()
+  assert.match(document.body.textContent ?? '', /Bind the thread auth-fix to ops\?/)
+  assert.ok(!buttons().some((b) => b.textContent === 'Add a weak link'))
+  await inAct(() => { buttons().find((b) => b.textContent === 'Bind')!.click() })
+  assert.equal(bound, 1)
+})

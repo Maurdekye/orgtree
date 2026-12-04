@@ -95,6 +95,12 @@ export interface ConfirmModalProps {
    *  harness compact). Both run through close-then-act like onConfirm. */
   altLabel?: ReactNode
   onAlt?: () => void
+  /** a THIRD way through, not a destructive one (the org mailbox's drop question offers "Open a thread…" beside
+   *  holder and weak link): a plain button, close-then-act like the others. `thirdTitle` says why it is off. */
+  thirdLabel?: ReactNode
+  onThird?: () => void
+  thirdDisabled?: boolean
+  thirdTitle?: string
 }
 
 // The controls a keyboard can reach inside a dialog box, in document order,
@@ -123,7 +129,7 @@ function tabbablesIn(root: HTMLElement): HTMLElement[] {
 // destructive (delete, retire, dissolve, rescind, dissolve-all, cross-provider
 // reset, compaction), so Enter must not fire it by accident.
 export function ConfirmModal({ title, body, confirmLabel, onConfirm, close,
-  altLabel, onAlt, confirmDisabled, confirmTitle, altDisabled, form }: ConfirmModalProps) {
+  altLabel, onAlt, confirmDisabled, confirmTitle, altDisabled, form, thirdLabel, onThird, thirdDisabled, thirdTitle }: ConfirmModalProps) {
   const ownerDocument = useSurfaceDocument()
   useEsc(close)
   const boxRef = useRef<HTMLDivElement>(null)
@@ -187,6 +193,9 @@ export function ConfirmModal({ title, body, confirmLabel, onConfirm, close,
           {altLabel && onAlt &&
             <button className="danger" disabled={altDisabled}
               onClick={() => { close(); onAlt() }}>{altLabel}</button>}
+          {thirdLabel && onThird &&
+            <button disabled={thirdDisabled} title={thirdTitle}
+              onClick={() => { close(); onThird() }}>{thirdLabel}</button>}
           <button ref={cancelRef} onClick={close}>cancel</button>
         </div>
       </div>
