@@ -902,9 +902,24 @@ fn steering_hooks(agents: &Path, exe: &str, data_root: &Path) -> Result<Value> {
     for (stage, event) in [("pre", "PreInvocation"), ("post", "PostInvocation")] {
         let wrapper = agents.join(format!("orgtree-steer-{stage}{}", if cfg!(windows) { ".cmd" } else { ".sh" }));
         if cfg!(windows) {
-            std::fs::write(&wrapper, format!("@echo off\r\n\"{exe}\" agy-steer {stage}\r\n"))?;
+            let body = if stage == "pre" {
+                format!(
+                    "@echo off\r\nif \"%ORGTREE_AGY_STEER_DIR%\"==\"\" (echo {{}}&exit /b 0)\r\nif not exist \"%ORGTREE_AGY_STEER_DIR%\\pending.json\" (echo {{}}&exit /b 0)\r\n\"{exe}\" agy-steer pre\r\n"
+                )
+            } else {
+                format!("@echo off\r\n\"{exe}\" agy-steer {stage}\r\n")
+            };
+            std::fs::write(&wrapper, body)?;
         } else {
-            std::fs::write(&wrapper, format!("#!/bin/sh\nexec {} agy-steer {stage}\n", sh_quote(exe)))?;
+            let body = if stage == "pre" {
+                format!(
+                    "#!/bin/sh\n[ -n \"$ORGTREE_AGY_STEER_DIR\" ] && [ -f \"$ORGTREE_AGY_STEER_DIR/pending.json\" ] || {{ printf '{{}}\\n'; exit 0; }}\nexec {} agy-steer pre\n",
+                    sh_quote(exe)
+                )
+            } else {
+                format!("#!/bin/sh\nexec {} agy-steer {stage}\n", sh_quote(exe))
+            };
+            std::fs::write(&wrapper, body)?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
