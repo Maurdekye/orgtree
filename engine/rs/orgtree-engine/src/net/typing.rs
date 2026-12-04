@@ -15,8 +15,17 @@
 //! nothing here can leave it standing. Stopping when the block ends also
 //! means no heartbeat follows the message itself.
 //!
-//! Only addresses leave the engine, never content; no push and no
-//! notification. Nothing here changes the org. A hub without the feature
+//! IN A HUB THREAD (4.9.0; USER 2026-12-04 md16eebd940f2: "if youre typing in
+//! a thread, then that thread should get the typing indicator. right now only
+//! the main chat gets a typing indicator"): a call that names a thread
+//! (`metadata.thread`), or answers mail of one (`metadata.reply_to`, a mail
+//! id), heartbeats with that thread's name (the hub's `thread` field, Mail hub
+//! 2.7.0), so the recipient's Hubchat shows it on that thread and not on the
+//! main conversation. An agent whose only outside right is its link to the
+//! thread heartbeats there too.
+//!
+//! Only addresses and a thread's name leave the engine, never content; no
+//! push and no notification. Nothing here changes the org. A hub without the feature
 //! answers 404 and is not asked again for `NO_FEATURE_RETRY`. Hubchat users'
 //! own heartbeats reach the org's address too; the engine's polls never ask
 //! for them, so it ignores them (user 2026-10-13 22:33Z).
@@ -222,6 +231,42 @@ impl ToUser {
     }
 }
 
+/// Which conversation a message call is written in, as far as its `metadata` says: the thread it names, or the
+/// mail it answers (whose thread the engine then looks up, as the send does). Neither: the main conversation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Conversation {
+    /// `metadata.thread`, when it is a thread's name
+    pub thread: Option<String>,
+    /// the id of the first mail it answers (`reply_to`, else the first of `replies`), when that is a mail id
+    pub answers: Option<String>,
+}
+
+impl Conversation {
+    #[nolog]
+    pub(crate) fn of(meta: &Value) -> Self {
+        let thread = meta["thread"].as_str().map(str::trim).filter(|t| crate::domain::hub_threads::valid_name(t)).map(str::to_string);
+        let id = |v: &Value| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let answers = id(&meta["reply_to"]).or_else(|| meta["replies"].as_array().and_then(|a| a.first()).and_then(id));
+        Conversation { thread, answers }
+    }
+}
+
+/// The thread a call's heartbeats name: the one it names, else the thread of the mail it answers (the agent's own
+/// copy of thread mail records it, `extra.hub_thread`). None: the main conversation.
+#[logged]
+async fn thread_of(engine: &Engine, org_id: i64, agent_id: i64, c: &Conversation) -> anyhow::Result<Option<String>> {
+    if c.thread.is_some() {
+        return Ok(c.thread.clone());
+    }
+    let Some(id) = &c.answers else { return Ok(None) };
+    let db = engine.db.get().await?;
+    let found: Option<String> = db
+        .query_opt("SELECT extra->>'hub_thread' FROM ot.mail WHERE org_id = $1 AND uid = $2 AND recipient_agent_id = $3", &[&org_id, id, &agent_id])
+        .await?
+        .and_then(|r| r.get(0));
+    Ok(found.filter(|t| crate::domain::hub_threads::valid_name(t)))
+}
+
 /// A message tool call's `metadata` is whole: the org heartbeats to its
 /// `@net:` peers while the call is written, once the send's own checks
 /// pass. Runs off the stream.
@@ -232,8 +277,9 @@ pub(crate) fn begin(engine: &Arc<Engine>, org_id: i64, agent_id: i64, agent: &st
         return;
     }
     let (engine, agent, call) = (engine.clone(), agent.to_string(), call.to_string());
+    let conversation = Conversation::of(metadata);
     tokio::spawn(async move {
-        if let Err(e) = run(&engine, org_id, agent_id, &agent, &call, peers).await {
+        if let Err(e) = run(&engine, org_id, agent_id, &agent, &call, peers, conversation).await {
             tracing::debug!(agent = %agent, error = %format!("{e:#}"), "typing not shown");
         }
     });
@@ -242,9 +288,16 @@ pub(crate) fn begin(engine: &Arc<Engine>, org_id: i64, agent_id: i64, agent: &st
 /// One call's heartbeats: checked, then one to each hub every `BEAT` until
 /// the call stops or `CAP`.
 #[logged]
-async fn run(engine: &Arc<Engine>, org_id: i64, agent_id: i64, agent: &str, call: &str, peers: Vec<String>) -> anyhow::Result<()> {
+async fn run(engine: &Arc<Engine>, org_id: i64, agent_id: i64, agent: &str, call: &str, peers: Vec<String>, conversation: Conversation) -> anyhow::Result<()> {
+    let thread = thread_of(engine, org_id, agent_id, &conversation).await?;
     if !crate::domain::orginbox::may_send_extern(engine, org_id, agent_id, agent).await? {
-        return Ok(());
+        // an agent with no mailbox right writes outside only in a thread it is linked to, to that thread's contact
+        let Some(t) = &thread else { return Ok(()) };
+        let db = engine.db.get().await?;
+        let mine = crate::domain::hub_threads::links_of(&**db, org_id, agent_id).await?;
+        if !(peers.len() == 1 && mine.iter().any(|(peer, name, _)| name == t && peer.strip_prefix("@net:") == Some(peers[0].as_str()))) {
+            return Ok(());
+        }
     }
     let by_hub = hubs_for(engine, org_id, &peers);
     if by_hub.is_empty() {
@@ -268,7 +321,7 @@ async fn run(engine: &Arc<Engine>, org_id: i64, agent_id: i64, agent: &str, call
             break;
         }
         for (addr, peers) in &by_hub {
-            beat(engine, org_id, addr, peers).await;
+            beat(engine, org_id, addr, peers, thread.as_deref()).await;
         }
         beats += 1;
     }
@@ -302,14 +355,14 @@ fn hubs_for(engine: &Engine, org_id: i64, peers: &[String]) -> BTreeMap<String, 
     out
 }
 
-/// One heartbeat to one hub: `{"to": peers}` and nothing else. Best effort:
-/// one that fails is simply missing. Hot (every `BEAT`), so not logged.
+/// One heartbeat to one hub: `{"to": peers}`, with the thread's name for a call written in one, and nothing else.
+/// Best effort: one that fails is simply missing. Hot (every `BEAT`), so not logged.
 #[nolog]
-async fn beat(engine: &Arc<Engine>, org_id: i64, addr: &str, peers: &[String]) {
+async fn beat(engine: &Arc<Engine>, org_id: i64, addr: &str, peers: &[String], thread: Option<&str>) {
     let parts = engine.net.parts.load_full();
     let Some(p) = parts.iter().find(|p| p.org_id == org_id) else { return };
     for to in peers.chunks(MAX_RECIPIENTS) {
-        let req = HTTP.post(format!("{addr}/api/typing")).timeout(Duration::from_secs(2)).header("X-Org-Auth", p.auth()).json(&body(to));
+        let req = HTTP.post(format!("{addr}/api/typing")).timeout(Duration::from_secs(2)).header("X-Org-Auth", p.auth()).json(&body(to, thread));
         if let Ok(r) = request(engine, &[org_id], req).await {
             if r.status() == reqwest::StatusCode::NOT_FOUND {
                 engine.net.typing.no_feature.pin().insert(addr.to_string(), Instant::now() + NO_FEATURE_RETRY);
@@ -319,10 +372,14 @@ async fn beat(engine: &Arc<Engine>, org_id: i64, addr: &str, peers: &[String]) {
     }
 }
 
-/// A heartbeat's body: the addresses, never a word of the message.
+/// A heartbeat's body: the addresses, and the thread's name when the call is written in a thread (absent for the
+/// main conversation, as before threads); never a word of the message.
 #[nolog]
-fn body(to: &[String]) -> Value {
-    json!({ "to": to })
+fn body(to: &[String], thread: Option<&str>) -> Value {
+    match thread {
+        Some(t) => json!({ "to": to, "thread": t }),
+        None => json!({ "to": to }),
+    }
 }
 
 /// The call `call` is no longer being written: its block ended, or its tool
@@ -496,6 +553,26 @@ mod tests {
     #[test]
     fn a_heartbeat_carries_the_addresses_and_nothing_else() {
         let to = ["alice.k3x9".to_string(), "bob.p2q7".to_string()];
-        assert_eq!(body(&to), json!({ "to": ["alice.k3x9", "bob.p2q7"] }));
+        assert_eq!(body(&to, None), json!({ "to": ["alice.k3x9", "bob.p2q7"] }));
+    }
+
+    /// USER 2026-12-04 md16eebd940f2: typing in a thread shows on that thread, not on the main chat.
+    #[test]
+    fn a_heartbeat_of_a_call_written_in_a_thread_names_the_thread() {
+        let to = ["alice.k3x9".to_string()];
+        assert_eq!(body(&to, Some("auth-fix")), json!({ "to": ["alice.k3x9"], "thread": "auth-fix" }));
+        assert_eq!(body(&to, None), json!({ "to": ["alice.k3x9"] }), "POSITIVE CONTROL: the main conversation names none");
+    }
+
+    #[test]
+    fn a_call_says_its_conversation_by_the_thread_it_names_or_the_mail_it_answers() {
+        let of = |m: Value| Conversation::of(&m);
+        assert_eq!(of(json!({ "to": "@net:alice.k3x9", "thread": "auth-fix" })), Conversation { thread: Some("auth-fix".into()), answers: None });
+        assert_eq!(of(json!({ "to": "@net:alice.k3x9", "reply_to": "m1234" })), Conversation { thread: None, answers: Some("m1234".into()) });
+        assert_eq!(of(json!({ "to": "@net:alice.k3x9", "replies": ["m1", "m2"] })).answers.as_deref(), Some("m1"));
+        assert_eq!(of(json!({ "to": "@net:alice.k3x9" })), Conversation::default(), "POSITIVE CONTROL: the main conversation");
+        // what is no thread's name, or no mail id, is not taken
+        assert_eq!(of(json!({ "thread": "Not A Name", "reply_to": { "kind": "document" } })), Conversation::default());
+        assert_eq!(of(json!({ "thread": "  auth-fix " })).thread.as_deref(), Some("auth-fix"));
     }
 }
