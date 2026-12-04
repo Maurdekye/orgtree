@@ -833,7 +833,10 @@ module.exports = async (page) => {
       // previews: one line, with the whole text in a tooltip
       const previews = [...t.querySelectorAll('tbody .listener-mail .listener-mail-link, tbody .listener-ack .listener-mail-link')].map((p) => {
         const titled = [p, ...p.querySelectorAll('[title]')].map((e) => e.title).join(' ')
-        return { h: Math.round(r(p).height), text: own(p).slice(0, 40), tooltip: titled.includes(own(p).replace(/…$/, '')), title: titled.slice(0, 120) }
+        // readable: at least about 8 characters wide (review m016c5b5a243b), in the preview's own font
+        const ch = parseFloat(getComputedStyle(p).fontSize) * 0.6
+        return { h: Math.round(r(p).height), w: Math.round(r(p).width), readable: r(p).width >= 7.5 * ch, text: own(p).slice(0, 40),
+          tooltip: titled.includes(own(p).replace(/…$/, '')), title: titled.slice(0, 120) }
       })
       const font = (el) => el ? getComputedStyle(el).fontSize : null
       return { fit: t.className, cols: Object.fromEntries([...t.querySelectorAll('thead th')].map((h) => [h.textContent, Math.round(r(h).width)])),
@@ -867,7 +870,7 @@ module.exports = async (page) => {
         }, wrap)
         await settle()
         const m = await measure()
-        m.ok = m.sideways <= 0 && m.maxRow <= m.line + 6 && !m.cut.length && m.previews.every((p) => p.tooltip && p.h <= 20)
+        m.ok = m.sideways <= 0 && m.maxRow <= m.line + 6 && !m.cut.length && m.previews.every((p) => p.tooltip && p.h <= 20 && p.readable)
         details['w' + w + (set === 'long' ? '-long' : '') + (wrap ? '-wrap' : '')] = m
         screenshots.push(await page.screenshot(`${prefix}-listener-rows-${set === 'long' ? 'long-' : ''}${wrap ? 'wrap-' : ''}${w + 20}x700`))
       }

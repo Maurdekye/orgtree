@@ -4,10 +4,11 @@
 // (projectnode-visual.cjs, PROJECTNODE_VISUAL_ONLY=listener-rows) measures the real thing.
 //
 // Run:  cd apps/desktop/renderer && node tests/run.mjs fittable
-import './harness'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { FIT_LEVELS, fitLevel } from '../src/canvas/fittable'
+import { useRef } from 'react'
+import { flush, inAct, mountView } from './harness'
+import { FIT_LEVELS, fitLevel, useFitLevel } from '../src/canvas/fittable'
 
 const stub = (paneWidth: number, widths: number[]) => {
   const pane = document.createElement('div'), table = document.createElement('table')
@@ -51,4 +52,27 @@ test('a wider pane steps back up', () => {
   Object.defineProperty(pane, 'clientWidth', { get: () => 980 })
   assert.equal(fitLevel(pane, table), 0)
   assert.equal(table.className, '')
+})
+
+// review m016c5b5a243b (3): the per-second age clock rewrites a time's text; that alone must not re-measure the table
+// (each measure forces up to five layouts). Rows added or removed, and size changes, still do.
+test('a text change inside the table does not re-measure it; a new row does', async (t) => {
+  let measures = 0
+  function Table({ rows, text }: { rows: number; text: string }) {
+    const pane = useRef<HTMLDivElement>(null), table = useRef<HTMLTableElement>(null)
+    useFitLevel(pane, table)
+    return <div ref={pane}><table ref={table}><tbody>
+      {Array.from({ length: rows }, (_, i) => <tr key={i}><td>{text}</td></tr>)}</tbody></table></div>
+  }
+  const orig = HTMLTableElement.prototype.getBoundingClientRect
+  HTMLTableElement.prototype.getBoundingClientRect = function () { measures++; return orig.call(this) }
+  t.after(() => { HTMLTableElement.prototype.getBoundingClientRect = orig })
+  const view = await mountView(<Table rows={2} text="4m" />, (el) => el)
+  t.after(() => view.unmount())
+  await inAct(async () => { await flush(2) })
+  const after = measures
+  await inAct(async () => { view.el.querySelector('td')!.firstChild!.nodeValue = '5m'; await flush(2) })
+  assert.equal(measures, after, 'a clock tick re-measures nothing')
+  await inAct(async () => { view.el.querySelector('tbody')!.append(view.el.querySelector('tr')!.cloneNode(true)); await flush(2) })
+  assert.ok(measures > after, 'a new row is measured')
 })

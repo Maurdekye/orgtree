@@ -139,3 +139,16 @@ test("the Mail tab listeners' compact step shows the short forms and hides only 
   // the header row stays one shared style: the short header is the desk tables' own rule, not this host's
   assert.match(decl(one('.slots-table.fit-4 thead th[data-short]::after'), 'content') ?? '', /attr\(data-short\)/)
 })
+
+// review ui-canvas-overlay-opus m016c5b5a243b: (1) the previews keep a readable minimum the fit measures, so the table
+// steps down before they vanish; (2) the header shrink follows the fitting table's own step, not the pane's width,
+// so the slots and event-listener tables (which do not step) keep their headers.
+test('listener previews keep a measured minimum; only a stepping table shrinks its header row', () => {
+  const floor = one('.mail-listeners-table .listener-row > :is(.listener-mail, .listener-ack) :is(.listener-mail-link, .ending-word)')
+  assert.match(decl(floor, 'min-width') ?? '', /^\d+ch$/, 'a minimum in characters, so it scales with each step')
+  assert.ok(Number(decl(floor, 'min-width')!.replace('ch', '')) >= 8)
+  const paneShrinks = all.filter((r) => r.at.startsWith('@container') && r.selectors.some((s) => /thead th/.test(s)))
+  assert.deepEqual(paneShrinks.map((r) => r.at + ' ' + r.selectors.join(', ')), [], 'no width query shrinks every desk table's header')
+  for (const level of [1, 2, 3, 4]) assert.ok(find(`.slots-table.fit-${level} thead th`).length + find(`.slots-table:is(.fit-3, .fit-4) thead th`).length > 0,
+    `fit-${level} has its header size`)
+})
