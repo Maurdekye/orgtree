@@ -69,6 +69,7 @@ import { slotTimeStyle } from './slottime'
 import { ConfirmModal } from './modals'
 import { HistoryDog } from './historydog'
 import { useLoadWhenSeen } from './loadmore'
+import { OlderRow } from './olderrow'
 import type { DogIdentity } from './historydog'
 import { fmtFull } from '../timefmt'
 import { UserMention, isUserName } from './usermention'
@@ -318,7 +319,7 @@ export function MailListenersView({ node, state, map, onJump, rows, waiting: wai
     if (el.scrollHeight > el.clientHeight && el.scrollHeight - el.clientHeight - el.scrollTop < 160) loadOlder()
   }
   const moreRef = useRef<HTMLTableRowElement>(null)
-  useLoadWhenSeen(moreRef, hist?.history_next, loadOlder)
+  useLoadWhenSeen(moreRef, failed ? null : hist?.history_next, loadOlder)
   const working = ack ? hist?.working ?? [] : []
   const list = mailListenerRows(state, map, working, ack, rows)
   const line = list.filter((r) => r.out !== 'holding')
@@ -548,11 +549,8 @@ export function MailListenersView({ node, state, map, onJump, rows, waiting: wai
               {shown > HISTORY_FOLD && <button type="button" data-action="show-fewer"
                 onClick={() => setShown(HISTORY_FOLD)}>Show fewer</button>}
             </td></tr>}
-            {hidden === 0 && (loading || failed || hist?.history_next) && <tr ref={moreRef}><td colSpan={n} className="slot-history-more" role="status">
-              {loading ? 'Loading older mail…' : failed ? <>
-                Could not load older mail. <button type="button" onClick={loadOlder}>Retry</button>
-              </> : 'Scroll for older mail'}
-            </td></tr>}
+            {hidden === 0 && (loading || failed || hist?.history_next) && <OlderRow rowRef={moreRef} colSpan={n} what="mail"
+              loading={loading} failed={failed} onLoad={loadOlder} />}
           </>)}
         </table>
       </div>

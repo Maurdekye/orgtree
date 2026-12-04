@@ -52,6 +52,7 @@ import { CloseIcon } from '../icons'
 import { slotTimeStyle } from './slottime'
 import { HistoryDog } from './historydog'
 import { useLoadWhenSeen } from './loadmore'
+import { OlderRow } from './olderrow'
 import { RefChip, resolveRef } from './reflinks'
 import type { RefRoutes } from './reflinks'
 import { fmtFull } from '../timefmt'
@@ -168,7 +169,7 @@ export function ListenersView({ node, dogs, map, onJump, op, toast, refs, action
     if (el.scrollHeight > el.clientHeight && el.scrollHeight - el.clientHeight - el.scrollTop < 160) loadOlder()
   }
   const moreRef = useRef<HTMLTableRowElement>(null)
-  useLoadWhenSeen(moreRef, hist?.history_next, loadOlder)
+  useLoadWhenSeen(moreRef, failed ? null : hist?.history_next, loadOlder)
   const fires = hist?.history ?? []
   const watching = state.watches.length > 0 || fires.some((f) => f.kind === 'watch')
   const mailing = fires.some((f) => f.listeners.some((l) => l.mail))
@@ -371,11 +372,8 @@ export function ListenersView({ node, dogs, map, onJump, op, toast, refs, action
             <tr className="slot-section"><th colSpan={n} scope="rowgroup"><h4>Recently Fired</h4></th></tr>
             {fires.length === 0 && <tr><td colSpan={n} className="dim slot-empty">No event has been fired on this project yet.</td></tr>}
             {fires.flatMap(fireRows)}
-            {(loading || failed || hist?.history_next) && <tr ref={moreRef}><td colSpan={n} className="slot-history-more" role="status">
-              {loading ? 'Loading older fires…' : failed ? <>
-                Could not load older fires. <button type="button" onClick={loadOlder}>Retry</button>
-              </> : 'Scroll for older fires'}
-            </td></tr>}
+            {(loading || failed || hist?.history_next) && <OlderRow rowRef={moreRef} colSpan={n} what="fires"
+              loading={loading} failed={failed} onLoad={loadOlder} />}
           </tbody>
         </table>
       </div>

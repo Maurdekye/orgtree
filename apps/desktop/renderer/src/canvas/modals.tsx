@@ -77,6 +77,7 @@ import { ProjectMark, ProjectThemeFields, projectIconUpload } from './projectthe
 import type { ProjectPolicySettings } from '../types'
 import { eventListenersOn } from './listeners'
 import { getRetiredPage, useRetiredPages } from './retiredpages'
+import { useCheckWhenShort } from './loadmore'
 
 export interface ConfirmModalProps {
   title: ReactNode
@@ -2309,6 +2310,10 @@ export function PilePicker({ pile, map, onPick, close, op, toast, ready = true, 
   const crowd = pile.kind === 'c'
   const paged = !crowd && !!org
   const pages = useRetiredPages(org, pile.parent === USER ? '' : pile.parent, paged, reports)
+  // a page too short to scroll reads on (loadmore.ts useCheckWhenShort; USER 2026-12-04 "check that this isnt broken anywhere else")
+  const pileRows = useRef<HTMLDivElement>(null)
+  const pageOn = (el: HTMLElement) => { if (el.clientHeight > 0 && el.scrollHeight - el.scrollTop - el.clientHeight < 160) pages.loadMore() }
+  useCheckWhenShort(pileRows, paged && pages.next && !pages.error ? `${pages.next}:${pages.rows.length}` : null, pageOn)
   const rowMap = paged ? new Map(pages.rows.map(n => [n.id, n])) : map
   const rowIds = paged ? pages.rows.map(n => n.id) : ready ? pileOrder(pile.list, map) : []
   const total = pile.total ?? pile.list.length
@@ -2376,10 +2381,7 @@ export function PilePicker({ pile, map, onPick, close, op, toast, ready = true, 
             untouched: this is the list, not the deck. */}
         {paged && <input type="search" className="pile-search" aria-label="Search retired agents" placeholder="Search by name…"
           maxLength={128} value={pages.query} disabled={wiping} onChange={e => pages.setQuery(e.target.value)} />}
-        <div className={paged ? 'pile-rows' : 'pile-local-rows'} key={paged ? pages.query : 'local'} onScroll={e => {
-          const el = e.currentTarget
-          if (el.scrollHeight - el.scrollTop - el.clientHeight < 160) pages.loadMore()
-        }}>
+        <div className={paged ? 'pile-rows' : 'pile-local-rows'} key={paged ? pages.query : 'local'} ref={pileRows} onScroll={e => pageOn(e.currentTarget)}>
         {(!paged && !ready) && <div role="status" className="hint">Loading retired agents…</div>}
         {rowIds.map((id) => {
           const n = rowMap.get(id)

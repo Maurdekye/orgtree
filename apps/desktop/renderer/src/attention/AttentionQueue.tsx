@@ -38,6 +38,7 @@ import { notificationInboxTarget } from '../notifications'
 import type { DesktopNotice } from '../notifications'
 import { useSubmittedAsks } from '../asksubmitted'
 import { markReadNow, readLocally, useLocalReads } from '../mailread'
+import { useCheckWhenShort } from '../canvas/loadmore'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useWorkItems } from '../canvas/useworkitems'
 import { deleteUserMail, fileBase, fileUrl, markRead } from '../api'
@@ -329,6 +330,9 @@ export function AttentionQueue({
 
   // ---- keyboard: the list is a real listbox, so selection is reachable
   const listRef = useRef<HTMLDivElement>(null)
+  // a page too short to scroll reads on (loadmore.ts useCheckWhenShort; USER 2026-12-04 "check that this isnt broken anywhere else")
+  const pageOn = (box: HTMLElement) => { if (box.clientHeight > 0 && box.scrollHeight-box.scrollTop-box.clientHeight < 160) workFeed.paging.loadMore() }
+  useCheckWhenShort(listRef, workFeed.paging.more ? String(workFeed.paging.loaded) : null, pageOn)
   const detailRef = useRef<HTMLDivElement>(null)
   // "Reply" opens the row, then puts the caret in the reply box once the
   // pane has rendered it, as the Inbox's Reply does
@@ -464,10 +468,7 @@ export function AttentionQueue({
           role="status">{gapPhrase}</div>}
       <div className="mailer attn-mailer">
         <div className="mailer-list attn-mlist" role="listbox" aria-label="Needs attention"
-          tabIndex={0} ref={listRef} onKeyDown={onListKey} onScroll={e => {
-            const box=e.currentTarget
-            if (box.scrollHeight-box.scrollTop-box.clientHeight < 160) workFeed.paging.loadMore()
-          }}>
+          tabIndex={0} ref={listRef} onKeyDown={onListKey} onScroll={e => pageOn(e.currentTarget)}>
           {workFeed.paging.more && <button type="button" onClick={workFeed.paging.loadMore} disabled={workFeed.paging.loadingMore}>
             Load more tickets ({workFeed.paging.loaded} of {workFeed.paging.total})</button>}
           {/* ⚠ THE CONFIDENT SENTENCE IS GATED ON `complete`. Everything else

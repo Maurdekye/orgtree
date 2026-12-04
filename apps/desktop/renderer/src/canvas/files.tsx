@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCheckWhenShort } from './loadmore'
 import { fileUrl, getDeliveredFiles, type DeliveredFile, type DeliveredFilesPage } from '../api'
 import { onLiveBump } from '../livebus'
 import { useOrgRecordCursor } from '../recordsession'
@@ -86,6 +87,10 @@ export function AgentFilesView({ slug, nid }: { slug: string; nid: string }) {
     // the mounted history and scroll ownership; runtime-only frames keep R.
     if (cursor && previous.load === load && previous.cursor !== cursor) void load('live')
   }, [load, cursor])
+  // older files load near the top on scroll; a page too short to scroll (nothing above to reach) reads on as pages land or
+  // the box resizes (loadmore.ts useCheckWhenShort; USER 2026-12-04 "check that this isnt broken anywhere else")
+  const olderOn = (host: HTMLElement) => { if (host.clientHeight > 0 && host.scrollHeight <= host.clientHeight + 1) void load('older') }
+  useCheckWhenShort(scroller, page?.next_cursor && !error ? `${page.next_cursor}:${page.files.length}` : null, olderOn)
   return <section className="agent-files" aria-label={`${nid}'s files`}>
     <div className="agent-files-head"><span className="dim">Delivered files</span>
       <button disabled={busy} onClick={() => void load()}>Refresh</button></div>

@@ -47,6 +47,8 @@ import type { RefRoutes } from './reflinks'
 import { DeskCount, bringCount, countOf } from './deskcount'
 import { FIT_FLOORS, headProps, useFitLevel } from './fittable'
 import { FitAction } from './fitaction'
+import { useLoadWhenSeen } from './loadmore'
+import { OlderRow } from './olderrow'
 import { CloseIcon, LockOpenIcon } from '../icons'
 
 interface Holder { lease: string; agent: string; slot?: number; slots?: number; reason?: string | null; queued?: string | null; since: string; reminders?: number; dog?: DogIdentity | null }
@@ -169,6 +171,11 @@ export function SlotsView({ node, state, map, onJump, op, toast, actions, refs }
     const el = event.target as HTMLElement
     if (el.scrollHeight > el.clientHeight && el.scrollHeight-el.clientHeight-el.scrollTop < 160) loadOlder()
   }
+  // the older row loads as it comes into view, whichever ancestor scrolls, and a page too short to scroll reads on (it
+  // paged on scroll only, and stopped once the fitting rows made the first page fit: USER 2026-12-04 "scroll for older
+  // holds is now broken"), as on the Event and Mail listeners tabs
+  const moreRef = useRef<HTMLTableRowElement>(null)
+  useLoadWhenSeen(moreRef, historyError ? null : status?.history_next, loadOlder)
   // the claim's name is its reason (the line lists its dog; the tree has its name); a claim is
   // told by its own id, since the user may wait with several requests at once
   const treeDog = (w: Waiter) => state.line.find((x) => x.dog === `${w.agent}/${w.dog}`) ?? state.line.find((x) => x.agent === w.agent)
@@ -309,11 +316,8 @@ export function SlotsView({ node, state, map, onJump, op, toast, actions, refs }
             <td className="slot-action slot-how" title={h.how ?? undefined}>{holdEndLabel(h.how)}</td>
           </tr>
         ))}
-        {(historyLoading || historyError || status?.history_next) && <tr><td colSpan={9} className="slot-history-more" role="status">
-          {historyLoading ? 'Loading older holds…' : historyError ? <>
-            Could not load older holds. <button type="button" onClick={loadOlder}>Retry</button>
-          </> : 'Scroll for older holds'}
-        </td></tr>}
+        {(historyLoading || historyError || status?.history_next) && <OlderRow rowRef={moreRef} colSpan={9} what="holds"
+          loading={historyLoading} failed={historyError} onLoad={loadOlder} />}
       </tbody>
       </table>
       </div>

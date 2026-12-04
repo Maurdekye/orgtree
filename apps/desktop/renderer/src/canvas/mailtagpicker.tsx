@@ -1,4 +1,5 @@
 import { useCallback,useEffect,useId,useLayoutEffect,useRef,useState } from 'react'
+import { useCheckWhenShort } from './loadmore'
 import { createPortal } from 'react-dom'
 import type { CSSProperties,ReactNode } from 'react'
 import { useSurfaceDocument } from '../popout'
@@ -27,7 +28,10 @@ export interface MailTagPickerProps {
 export function MailTagPicker({selected,choices,onChange,onSearch,onLoadMore,hasMore,loading,error,onRetry,children}:MailTagPickerProps&{children?:ReactNode}) {
   const [open,setOpen]=useState(false),[query,setQuery]=useState('')
   const root=useRef<HTMLDivElement>(null),trigger=useRef<HTMLButtonElement>(null),search=useRef<HTMLInputElement>(null)
-  const control=useRef<HTMLDivElement>(null)
+  const control=useRef<HTMLDivElement>(null),optionsBox=useRef<HTMLDivElement>(null)
+  // a page too short to scroll reads on (loadmore.ts useCheckWhenShort; USER 2026-12-04 "check that this isnt broken anywhere else")
+  const pageOn=(box:HTMLElement)=>{if(hasMore&&!loading&&box.clientHeight>0&&box.scrollTop+box.clientHeight>=box.scrollHeight-40)onLoadMore?.()}
+  useCheckWhenShort(optionsBox,open&&hasMore&&!error?`${choices.length}:${loading}`:null,pageOn)
   const ownerDocument=useSurfaceDocument(),id=useId(),popover=useRef<HTMLDivElement>(null)
   const closePointer=useCallback(()=>setOpen(false),[])
   useTagPointerDismiss(open,query,ownerDocument,control,popover,closePointer)
@@ -71,9 +75,7 @@ export function MailTagPicker({selected,choices,onChange,onSearch,onLoadMore,has
     {open&&createPortal(<div className="mail-tag-popover settings" id={id} ref={popover} style={position}>
       <input ref={search} aria-label="Search tags" placeholder="Search tags" value={query}
         onChange={e=>{setQuery(e.target.value);onSearch?.(e.target.value)}}/>
-      <div className="mail-tag-options" role="group" aria-label="Tag choices" onScroll={e=>{
-        const box=e.currentTarget;if(hasMore&&!loading&&box.scrollTop+box.clientHeight>=box.scrollHeight-40)onLoadMore?.()
-      }}>
+      <div className="mail-tag-options" role="group" aria-label="Tag choices" ref={optionsBox} onScroll={e=>pageOn(e.currentTarget)}>
         {options.map(tag=>{const on=chosen.has(mailTagKey(tag))
           return <button type="button" className="mail-tag mail-tag-choice" aria-pressed={on} style={pill(tag)}
             key={mailTagKey(tag)} title={tag} onClick={()=>toggle(tag)}>{on&&<CheckIcon className="mail-tag-check" fontSize="inherit"/>}{tag}</button>})}

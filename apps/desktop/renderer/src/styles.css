@@ -4100,13 +4100,15 @@ button.project-slots-badge, button.project-listeners-badge, button.project-queue
 .listeners-table .fired-message-text:hover { background: none; text-decoration: underline dotted; }
 .listeners-table .fired-message.open .fired-message-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .listeners-table .fired-by { font-size: 12px; }
-.listeners-table .slot-history-more { color: var(--dim); font-size: 11px; }
+.slots-table .slot-history-more { color: var(--dim); font-size: 11px; }
 /* "Show N more" / "Show fewer" under Recently Finished/Delivered: a text link in the dim history-row style,
    as the cache warning's .cache-turn-off is (the app has no global .link rule, so a bare button would draw as a grey bordered button) */
 .mail-listeners-table .history-fold { color: var(--dim); font-size: 11px; }
-.mail-listeners-table .history-fold button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
-  text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
-.mail-listeners-table .history-fold button:hover { background: none; text-decoration-thickness: 2px; }
+/* ...and the older row's own line (olderrow.tsx), which loads the next page by click or keyboard where nothing scrolls */
+.mail-listeners-table .history-fold button, .slots-table .slot-history-more > button.history-older { font: inherit; color: inherit;
+  background: none; border: 0; padding: 0; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.mail-listeners-table .history-fold button:hover, .slots-table .slot-history-more > button.history-older:hover {
+  background: none; text-decoration-thickness: 2px; }
 .mail-listeners-table .history-fold button + button { margin-left: 12px; }
 .project-listeners code { font-size: 11px; }
 /* the desk's Dead letters tab */

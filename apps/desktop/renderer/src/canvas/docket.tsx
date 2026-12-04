@@ -24,6 +24,7 @@ import { MentionLanding } from './mentionlanding'
 // look up and for the "who is asking" header — never to answer directly.
 
 import { beginOpen, useOpenCommit } from '../opentiming'
+import { useCheckWhenShort } from './loadmore'
 import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useDocketWindow } from './docketwindow'
 import { usePanelSteps } from './panelsteps'
@@ -1435,6 +1436,11 @@ export function DocketModal({ slug, toast, close, tree, onFocusAgent,
   const steps = usePanelSteps(windowSections.filter(section => !section.folded)
     .flatMap(section => section.rows.map(row => row.item.slug)), selId, setSelId, '.docket-row')
   const rowWindow = useDocketWindow(windowSections, steps.reveal ?? flash)
+  // a page too short to scroll reads on (loadmore.ts useCheckWhenShort; USER 2026-12-04 "check that this isnt broken anywhere else")
+  const listBox = useRef<HTMLDivElement | null>(null)
+  const listRef = useCallback((el: HTMLDivElement | null) => { listBox.current = el; rowWindow.ref(el) }, [rowWindow.ref])
+  const pageOn = (box: HTMLElement) => { if (box.clientHeight > 0 && box.scrollHeight - box.scrollTop - box.clientHeight < 160) work.paging.loadMore() }
+  useCheckWhenShort(listBox, work.paging.more ? String(work.paging.loaded) : null, pageOn)
   const ageTick = Math.floor(Date.now() / 60_000)
 
   /** The FIRST ROW ACTUALLY ON SCREEN — what Enter in the search box opens.
@@ -1537,10 +1543,9 @@ export function DocketModal({ slug, toast, close, tree, onFocusAgent,
                 : <div className="dim pad">no work items yet</div>
               : (
                 <div className="mailer" tabIndex={-1} ref={steps.rootRef} onKeyDown={steps.onKeyDown} onContextMenu={steps.onContextMenu}>
-                  <div className="mailer-list" ref={rowWindow.ref} onScroll={e => {
+                  <div className="mailer-list" ref={listRef} onScroll={e => {
                     rowWindow.onScroll()
-                    const box = e.currentTarget
-                    if (box.scrollHeight - box.scrollTop - box.clientHeight < 160) work.paging.loadMore()
+                    pageOn(e.currentTarget)
                   }}>
                     {rowWindow.before > 0 && <div aria-hidden="true" style={{ height: rowWindow.before }} />}
                     {rowWindow.windows.map((s) => {
@@ -1993,6 +1998,11 @@ export function AgentDocketView({ slug, nid, mine, facts, toast, onFocusAgent,
   const steps = usePanelSteps(windowSections.filter(section => !section.folded)
     .flatMap(section => section.rows.map(row => row.item.slug)), selId, setSelId, '.docket-row')
   const rowWindow = useDocketWindow(windowSections, selId)
+  // a page too short to scroll reads on (loadmore.ts useCheckWhenShort; USER 2026-12-04 "check that this isnt broken anywhere else")
+  const listBox = useRef<HTMLDivElement | null>(null)
+  const listRef = useCallback((el: HTMLDivElement | null) => { listBox.current = el; rowWindow.ref(el) }, [rowWindow.ref])
+  const pageOn = (box: HTMLElement) => { if (box.clientHeight > 0 && box.scrollHeight - box.scrollTop - box.clientHeight < 160) paging?.loadMore() }
+  useCheckWhenShort(listBox, paging?.more ? String(paging.loaded) : null, pageOn)
   useEffect(() => {
     if (mine === null || opening.current.consumed) return
     opening.current.consumed = true // an empty first load also consumes opening
@@ -2044,10 +2054,9 @@ export function AgentDocketView({ slug, nid, mine, facts, toast, onFocusAgent,
             </div>
           : (
             <div className="mailer" tabIndex={-1} ref={steps.rootRef} onKeyDown={steps.onKeyDown} onContextMenu={steps.onContextMenu}>
-              <div className="mailer-list" ref={rowWindow.ref} onScroll={e => {
+              <div className="mailer-list" ref={listRef} onScroll={e => {
                 rowWindow.onScroll()
-                const box=e.currentTarget
-                if (box.scrollHeight-box.scrollTop-box.clientHeight < 160) paging?.loadMore()
+                pageOn(e.currentTarget)
               }}>
                 {rowWindow.before > 0 && <div aria-hidden="true" style={{ height: rowWindow.before }} />}
                 {rowWindow.windows.map(section => {

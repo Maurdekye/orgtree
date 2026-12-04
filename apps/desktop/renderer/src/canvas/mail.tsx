@@ -30,6 +30,7 @@ import { useStaging, StagingRows } from './staging'
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent, MutableRefObject, ReactNode } from 'react'
+import { useCheckWhenShort } from './loadmore'
 import { mailTagKey, mailTagHue, mailMatchesTags, toggleMailTag } from './mailtags'
 import { MailTagPicker } from './mailtagpicker'
 import type { MailTagPickerProps } from './mailtagpicker'
@@ -770,6 +771,16 @@ export function MailList({ org, pending = [], delivered = [], waitLabel, sender,
   // cannot stand as the answer to a reference. An explicit jump renders its
   // own outcome below (found, still asking, or absent) even with nothing in
   // the window; with no jump, this is the whole of what there is to say.
+  // the next window, then the next page, within 240px of the end: on scroll, and as rows land or the box resizes, so a
+  // first page too short to scroll reads on (loadmore.ts useCheckWhenShort; USER 2026-12-04 "check that this isnt broken
+  // anywhere else")
+  const listBox = useRef<HTMLDivElement>(null)
+  const pageOn = (el: HTMLElement) => {
+    if (el.clientHeight <= 0 || el.scrollHeight - el.scrollTop - el.clientHeight >= 240) return
+    if (vis < piles.length && !paging.current) { paging.current = true; setVis((v) => v + MAIL_WINDOW) }
+    else if (vis >= piles.length && hasMore && !loadingMore) onLoadMore?.()
+  }
+  useCheckWhenShort(listBox, vis < piles.length || hasMore ? `${Math.min(vis, piles.length)}:${piles.length}` : null, pageOn)
   if (!all.length && !jumpTo && !tagFilter) return <div className="dim pad">no mail yet</div>
   // the text filter: inside the tag field when this list has one, else the field
   const filterBox = <input className="mail-filter" placeholder="filter…" value={q}
@@ -788,17 +799,7 @@ export function MailList({ org, pending = [], delivered = [], waitLabel, sender,
           grows and is guarded against `shown.length`, so it cannot thrash and
           stops once everything is on screen; the `paging` latch keeps ONE
           gesture to ONE window (see above). */
-      <div className="mailer-list"
-        onScroll={(e) => {
-          const el = e.currentTarget
-          if (el.scrollHeight - el.scrollTop - el.clientHeight < 240
-            && vis < piles.length && !paging.current) {
-            paging.current = true
-            setVis((v) => v + MAIL_WINDOW)
-          } else if (el.scrollHeight - el.scrollTop - el.clientHeight < 240 && vis >= piles.length && hasMore && !loadingMore) {
-            onLoadMore?.()
-          }
-        }}>
+      <div className="mailer-list" ref={listBox} onScroll={(e) => pageOn(e.currentTarget)}>
         {(tagFilter || all.length > 4 || q) && (
           <div className="mail-list-controls">
             {tagFilter ? <MailTagPicker {...tagFilter}>{filterBox}</MailTagPicker> : filterBox}
