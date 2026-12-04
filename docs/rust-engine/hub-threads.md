@@ -344,6 +344,10 @@ Control path
   tool-card cap rose by the new card's 521 bytes.
 
 Known gaps (marked `THREADS-TODO` in the code)
-- Hub rows in the feed carry no `features`, so the desktop cannot say in advance that a hub has no threads.
+- (closed 2026-12-04) A hub row in the feed carries `features` (`last_active`, `threads`) once the hub's
+  `/healthz` was read on the connection, so the desktop says beforehand, per contact, that a hub has no
+  threads. A create is refused before anything is written, with the hub named (`net/threads.rs`
+  `no_thread_hub`); the hub it is made on is the one a plain message takes when it has threads, else another
+  connected hub that lists the contact and has them.
 - (closed 2026-12-04) Inbox `fetch`, `chunk` and `conversation` know threads; `orgtree_chart` shows the caller's
   own thread links under its header line; database fixtures exist in `hub_thread_ops_tests.rs`.

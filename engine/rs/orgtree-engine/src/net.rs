@@ -1813,6 +1813,12 @@ pub async fn block(engine: &Engine, client: &tokio_postgres::Client, org: &Value
                 "queued": if mine { queued } else { 0 },
                 "roster": roster,
             });
+            // what the hub said it can do, once read on this connection (absent: not known, which the desktop
+            // does not count against threads). USER 2026-12-04 mbbad86631ed1: the desktop says beforehand that a
+            // thread cannot be opened on a hub without them (hubthreads.ts `newThreadOff`, `hubThreadsSupport`)
+            if let Some(f) = engine.net.presence.features_read(org_id, &id) {
+                v["features"] = json!(f.names());
+            }
             // whom the org blocks there and who blocks it there (Mail hub 2.6.0)
             if let Some((b, by)) = engine.net.blocks.pin().get(&(polled.clone(), own.clone())) {
                 v["blocks"] = json!(b);

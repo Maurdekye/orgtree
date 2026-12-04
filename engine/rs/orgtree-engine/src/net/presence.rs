@@ -93,6 +93,13 @@ pub(crate) struct State {
 }
 
 impl State {
+    /// What this hub last said it can do, when it was read on this connection (None: not read yet). Read
+    /// from memory alone: the feed's hub rows tell the desktop (`net::block`), and nothing is asked for it.
+    #[nolog]
+    pub(crate) fn features_read(&self, org_id: i64, hub_id: &str) -> Option<Features> {
+        self.features.pin().get(&(org_id, hub_id.to_string())).map(|c| c.0)
+    }
+
     /// The org's connection to this hub went down: say it again once it is
     /// back (a hub that restarted has forgotten it), and read its features
     /// again (it may have been upgraded meanwhile).
@@ -288,6 +295,15 @@ pub(crate) struct Features {
     pub last_active: bool,
     /// `threads` (Mail hub 2.7.0): named side conversations (`net/threads.rs`)
     pub threads: bool,
+}
+
+impl Features {
+    /// The features as the hub's `/healthz` names them, those the engine acts on: a hub row of the feed
+    /// carries them once they were read, so the desktop can say beforehand that a hub has no threads.
+    #[nolog]
+    pub(crate) fn names(self) -> Vec<&'static str> {
+        [(self.last_active, "last_active"), (self.threads, "threads")].into_iter().filter(|f| f.0).map(|f| f.1).collect()
+    }
 }
 
 /// The hub's features, read from its `/healthz` once per connection (`State::forget` clears them) and again at

@@ -285,3 +285,20 @@ async fn the_pass_tells_a_hub_with_last_active_the_turn_and_an_older_hub_only_a_
     assert_eq!(new_rx.try_recv().expect("the turn end is said")["active_at"], json!("2025-11-24T16:01:40.000Z"));
     assert!(old_rx.try_recv().is_err(), "an older hub's traffic stays as it was: a turn is no news to it");
 }
+
+/// USER 2026-12-04 mbbad86631ed1: the feed's hub rows tell the desktop what a hub can do, in the hub's own words,
+/// so a thread is not offered on a hub without them. A hub that was read and has neither says so with an empty list.
+#[test]
+#[nolog]
+fn a_hubs_features_are_named_as_its_healthz_names_them() {
+    assert_eq!(Features { last_active: true, threads: true }.names(), ["last_active", "threads"]);
+    assert_eq!(Features { last_active: true, threads: false }.names(), ["last_active"]);
+    assert!(Features::default().names().is_empty());
+    let state = State::default();
+    assert_eq!(state.features_read(1, "office"), None, "not read yet: nothing is said of it");
+    state.features.pin().insert((1, "office".to_string()), (Features { last_active: true, threads: false }, std::time::Instant::now()));
+    assert_eq!(state.features_read(1, "office"), Some(Features { last_active: true, threads: false }));
+    assert_eq!(state.features_read(2, "office"), None);
+    state.forget(1, "office");
+    assert_eq!(state.features_read(1, "office"), None, "a lost connection forgets them");
+}
