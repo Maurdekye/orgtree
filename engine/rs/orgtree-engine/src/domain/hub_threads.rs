@@ -395,7 +395,7 @@ pub(crate) fn merge(known: &[Known], hub: &str, ours: &str, news: &[News], fresh
 /// transaction, so news is never skipped), or one thread a direct call answered with (`heard` None). `ours` is
 /// the org's hub address. The lifecycle events go out once it is committed.
 #[logged]
-pub async fn hear_news(engine: &Engine, org_id: i64, hub: &str, ours: &str, news: &[News], heard: Option<Heard<'_>>) -> Result<()> {
+pub async fn hear_news(engine: &std::sync::Arc<Engine>, org_id: i64, hub: &str, ours: &str, news: &[News], heard: Option<Heard<'_>>) -> Result<()> {
     let start = heard.is_some_and(|h| h.start);
     let mut c = engine.db.get().await?;
     let tx = c.transaction().await?;
@@ -505,6 +505,12 @@ pub async fn hear_news(engine: &Engine, org_id: i64, hub: &str, ours: &str, news
             if let Some(h) = engine.agents.get(id) {
                 h.send(crate::runtime::AgentMsg::Wake);
             }
+        }
+    }
+    // what was still queued for a thread that is gone ends with it
+    for (peer, name) in &gone {
+        if let Err(e) = crate::net::threads::gone_queued(engine, org_id, peer, name).await {
+            tracing::warn!(org_id, error = %format!("{e:#}"), "mail queued for a removed thread was not ended now; the hub refuses it when it is sent");
         }
     }
     for (event, peer, name, by) in events {

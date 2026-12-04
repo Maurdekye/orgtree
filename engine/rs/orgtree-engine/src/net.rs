@@ -1138,11 +1138,28 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
         // a thread message never takes the plain send: a hub without threads must refuse it, not deliver it into the
         // main conversation
         let url = match &thread { Some(_) => format!("{addr}/api/threads/send"), None => format!("{addr}/api/send") };
+        let mut payload = outgoing_payload(&r, &net_id, &p.net_slug, att_ids)?;
+        // the id of the thread this organization knows on that hub goes with the message (`thread_ref`): a hub
+        // that has removed it and made another under the name refuses the message as for an unknown thread,
+        // and the row ends there (below). Mail queued for a thread whose removal this organization has heard
+        // of is ended when the news comes (`threads::gone_queued`). Review 2026-12-04.
+        if let Some(name) = &thread {
+            let known: Option<String> = engine
+                .db
+                .get()
+                .await?
+                .query_opt("SELECT hub_ref FROM ot.hub_threads WHERE org_id = $1 AND hub = $2 AND peer = $3 AND name = $4", &[&org_id, &hid, &r.get::<_, String>(2), name])
+                .await?
+                .map(|x| x.get(0));
+            if let Some(id) = known.filter(|i| !i.is_empty()) {
+                payload["thread_ref"] = json!(id);
+            }
+        }
         let res = request(engine, &[org_id], HTTP
             .post(url)
             .timeout(Duration::from_secs(30))
             .header("X-Org-Auth", p.auth())
-            .json(&outgoing_payload(&r, &net_id, &p.net_slug, att_ids)?)).await;
+            .json(&payload)).await;
         match res {
             Ok(resp) if resp.status().is_success() => {
                 let client = engine.db.get().await?;

@@ -579,6 +579,26 @@ pub(super) async fn hub_for(engine: &Engine, p: &Part, peer: &str, name: &str) -
     Ok(picked.map(|h| (h.0.clone(), h.1.clone())).ok_or_else(|| format!("the mail hub that holds thread {name} is not enabled for this organization")))
 }
 
+/// A thread was removed on every hub that held it: what is still queued for it was written for THAT thread and
+/// ends here (failed, its sender told). A thread made later under the same name takes none of it, and the links
+/// that let its senders write there have ended with the thread.
+#[logged]
+pub(crate) async fn gone_queued(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str) -> Result<()> {
+    let ids: Vec<i64> = engine
+        .db
+        .get()
+        .await?
+        .query("SELECT id FROM ot.org_inbox WHERE org_id = $1 AND dir = 'out' AND state = 'queued' AND peer = $2 AND hub_thread = $3 ORDER BY id", &[&org_id, &peer, &name])
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    for id in ids {
+        refused(engine, org_id, id, peer.trim_start_matches("@net:"), name, "the thread was removed on the mail hub before this was sent; it was not sent anywhere").await?;
+    }
+    Ok(())
+}
+
 /// A hub that can never take this thread message (an older hub: no such route; or it has no such thread): the
 /// row ends `failed`, is never retried and never sent as a plain message, and its sender is told (as a send a
 /// block refuses is).
