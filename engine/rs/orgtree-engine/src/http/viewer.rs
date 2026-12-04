@@ -48,6 +48,7 @@ pub const DENIED_FOR_VIEWER: &[&str] = &[
     "/api/desktop/credential-bridge",
     "/api/agent-credential",
     "/api/desktop/alive",
+    "/api/desktop/processes",
     "/api/desktop/status",
     "/api/desktop/shutdown",
     "/api/desktop/hub",

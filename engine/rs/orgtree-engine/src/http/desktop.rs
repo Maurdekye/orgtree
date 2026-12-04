@@ -229,6 +229,124 @@ pub async fn phone_tailscale_login() -> crate::http::error::ApiResult<Json<Value
     crate::phone::tailscale_login().await.map(Json)
 }
 
+#[derive(serde::Deserialize, Debug)]
+pub struct ProcessMatchBody {
+    #[serde(default)]
+    names: Vec<String>,
+}
+
+/// `POST /api/desktop/processes`: local-desktop-only native check returning
+/// which of the caller-supplied process image names (max 64) are currently
+/// running, without spawning `tasklist`/`ps`.
+#[nolog]
+pub async fn processes(State(e): State<Arc<Engine>>, Json(b): Json<ProcessMatchBody>) -> ApiResult<Json<Value>> {
+    use crate::http::error::ApiError;
+    if e.cfg.standalone {
+        return Err(ApiError::not_found("not available in standalone mode"));
+    }
+    if b.names.len() > 64 {
+        return Err(ApiError::bad_request("at most 64 process names may be checked at once"));
+    }
+    let mut wanted = std::collections::HashSet::with_capacity(b.names.len());
+    for raw in b.names {
+        let name = raw.trim();
+        if name.is_empty() { continue; }
+        if name.len() > 128 || name.chars().any(|c| c.is_control() || c == '/' || c == '\\') {
+            return Err(ApiError::bad_request("invalid process image name"));
+        }
+        wanted.insert(name.to_ascii_lowercase());
+    }
+    if wanted.is_empty() {
+        return Ok(Json(json!({ "matched": [] })));
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        let matched = tokio::task::spawn_blocking(move || match_running_processes(&wanted))
+            .await
+            .map_err(|_| ApiError::unavailable("process enumeration task failed"))?
+            .ok_or_else(|| ApiError::unavailable("could not enumerate running processes"))?;
+        Ok(Json(json!({ "matched": matched })))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = wanted;
+        Err(ApiError::not_implemented("native process enumeration is not implemented on this platform"))
+    }
+}
+
+#[cfg(windows)]
+#[nolog]
+fn match_running_processes(wanted: &std::collections::HashSet<String>) -> Option<Vec<String>> {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    };
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap.is_null() || snap == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    struct Guard(HANDLE);
+    impl Drop for Guard {
+        #[nolog]
+        fn drop(&mut self) { unsafe { CloseHandle(self.0); } }
+    }
+    let _guard = Guard(snap);
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    if unsafe { Process32FirstW(snap, &mut entry) } == 0 {
+        return None;
+    }
+    let mut total = 0usize;
+    let mut found = std::collections::BTreeSet::new();
+    loop {
+        total += 1;
+        let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+        let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_ascii_lowercase();
+        if wanted.contains(&name) {
+            found.insert(name);
+        }
+        if unsafe { Process32NextW(snap, &mut entry) } == 0 {
+            break;
+        }
+    }
+    (total > 0).then(|| found.into_iter().collect())
+}
+
+#[cfg(target_os = "linux")]
+#[nolog]
+fn match_running_processes(wanted: &std::collections::HashSet<String>) -> Option<Vec<String>> {
+    let entries = std::fs::read_dir("/proc").ok()?;
+    let mut total = 0usize;
+    let mut found = std::collections::BTreeSet::new();
+    for entry in entries.flatten() {
+        let pid_name = entry.file_name();
+        let Some(pid_str) = pid_name.to_str() else { continue };
+        if !pid_str.bytes().all(|b| b.is_ascii_digit()) { continue; }
+        let dir = entry.path();
+        if let Ok(comm) = std::fs::read_to_string(dir.join("comm")) {
+            let trimmed = comm.trim();
+            if !trimmed.is_empty() {
+                total += 1;
+                let lower = trimmed.to_ascii_lowercase();
+                if wanted.contains(&lower) {
+                    found.insert(lower);
+                }
+                if trimmed.len() >= 15 {
+                    if let Ok(exe) = std::fs::read_link(dir.join("exe")) {
+                        if let Some(base) = exe.file_name().and_then(|n| n.to_str()) {
+                            let clean = base.strip_suffix(" (deleted)").unwrap_or(base).to_ascii_lowercase();
+                            if wanted.contains(&clean) {
+                                found.insert(clean);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (total > 0).then(|| found.into_iter().collect())
+}
+
 #[cfg(test)]
 mod processes_tests {
     use super::*;

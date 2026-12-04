@@ -63,6 +63,7 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .route("/api/desktop/credential-bridge", post(crate::credential_bridge::dispatch))
         .route("/api/agent-credential", post(crate::credential_bridge::dispatch))
         .route("/api/desktop/alive", get(desktop::alive))
+        .route("/api/desktop/processes", post(desktop::processes))
         .route("/api/desktop/status", get(desktop::status))
         .route("/api/desktop/shutdown", post(desktop::shutdown))
         .route("/api/desktop/hub", get(desktop::hub_get).put(desktop::hub_put))

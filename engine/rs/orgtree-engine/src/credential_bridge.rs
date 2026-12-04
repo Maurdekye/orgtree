@@ -560,10 +560,25 @@ pub fn codex_overrides(env: &[(String, String)]) -> Vec<String> {
 }
 
 /// The JSON payload returned to the desktop's authenticated core-lifecycle
-/// heartbeat/action request.
+/// heartbeat/action request. For a healthy `desktop` heartbeat whose on-disk
+/// journal still belongs to this engine's generation, includes the lifecycle
+/// snapshot and watcher health so the desktop skips spawning `core-control
+/// status` and `core-recovery arm` every tick.
 #[nolog]
-pub(crate) fn core_action_reply(_engine: &Engine, _action: &str, _pid: u32, stopping: bool) -> Value {
-    json!({"stopped": stopping})
+pub(crate) fn core_action_reply(engine: &Engine, action: &str, pid: u32, stopping: bool) -> Value {
+    let mut reply = json!({"stopped": stopping});
+    if action == "desktop" && !stopping {
+        if let Some(s) = engine.core.state.load_full() {
+            let disk_same = crate::core_state::read(&engine.cfg.data_root)
+                .is_some_and(|disk| disk.generation == s.generation);
+            if disk_same {
+                reply["generation"] = json!(s.generation);
+                reply["transitioning"] = json!(crate::core_state::recovery_deferred(&s));
+                reply["watcherAlive"] = json!(crate::core_recovery::watcher_alive(&engine.cfg.data_root, pid));
+            }
+        }
+    }
+    reply
 }
 
 #[nolog]

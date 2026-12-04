@@ -194,6 +194,7 @@ pub const REFUSED: &[&str] = &[
     "/api/desktop/identity",
     "/api/desktop/credential-bridge",
     "/api/agent-credential",
+    "/api/desktop/processes",
     "/api/desktop/status",
     "/api/desktop/shutdown",
     "/api/desktop/hub",

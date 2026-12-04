@@ -1,13 +1,21 @@
 //! Independent Windows recovery. No provider state, raw stderr or network I/O.
 //! The desktop owns engine launch/attach; a detached native watcher replaces a
 //! dead desktop. Native handles, not HTTP failures or reused PIDs, prove death.
+use std::path::Path;
 use std::process::ExitCode;
-#[cfg(windows)] use std::path::Path;
 
 #[nolog]
 pub fn cli(args: &[String]) -> ExitCode {
     #[cfg(windows)] { return win::cli(args); }
     #[cfg(not(windows))] { let _ = args; ExitCode::from(2) }
+}
+
+/// Whether the detached desktop recovery watcher for `desktop_pid` is currently
+/// alive according to `core-recovery-watcher.json` and stamped OS process identity.
+#[nolog]
+pub fn watcher_alive(root: &Path, desktop_pid: u32) -> bool {
+    #[cfg(windows)] { return win::watcher_alive(root, desktop_pid); }
+    #[cfg(not(windows))] { let _ = (root, desktop_pid); false }
 }
 
 #[cfg(windows)]
@@ -113,6 +121,14 @@ mod win {
         let Ok(bytes) = serde_json::to_vec(&times) else { return false; };
         let Ok(mut f) = fs::OpenOptions::new().write(true).create(true).truncate(true).open(file) else { return false; };
         f.write_all(&bytes).and_then(|_| f.sync_all()).is_ok()
+    }
+
+    #[nolog]
+    pub fn watcher_alive(root: &Path, desktop_pid: u32) -> bool {
+        let Some(who) = core_process::identity(desktop_pid) else { return false; };
+        read_json(&root.join("core-recovery-watcher.json"))
+            .and_then(|v| serde_json::from_value::<(Identity, Identity)>(v).ok())
+            .is_some_and(|(d, w)| d == who && core_process::life(&w) == Life::Alive)
     }
 
     #[nolog]
