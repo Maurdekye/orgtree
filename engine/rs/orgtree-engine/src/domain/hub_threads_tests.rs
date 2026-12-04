@@ -55,8 +55,11 @@ fn at(event: &'static str, by: Option<&'static str>) -> (&'static str, String, S
 fn a_reply_stays_with_the_thread_each_answered_message_was_in() {
     let pair = |hub: &str, id: &str| (hub.to_string(), id.to_string());
     let now = json!({"h1": "2", "h2": "9"});
-    // nothing answered, or mail from before rows recorded their thread: nothing to compare
+    // nothing answered: nothing to compare
     assert!(still_that_thread(&[], Some(&now)));
+    // an answered thread message whose thread is not recorded any more: not known to be today's thread
+    assert!(!still_that_thread(&[vec![]], Some(&now)));
+    assert!(!still_that_thread(&[vec![pair("h1", "2")], vec![]], Some(&now)), "nor when quoted with one that is");
     // one hub still holds the thread under the id the answered mail had
     assert!(still_that_thread(&[vec![pair("h1", "1"), pair("h2", "9")]], Some(&now)), "POSITIVE CONTROL");
     // the thread it was in is gone from every hub

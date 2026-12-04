@@ -529,6 +529,32 @@ async fn a_reply_to_any_copy_of_a_removed_threads_mail_is_not_of_its_replacement
         for id in ["c-direct", "c-job", "c-sent"] {
             assert!(!hub_threads::still_that_thread(&origin_of(vec![id]).await, today().await.as_ref()), "{id}: not the thread that has the name now");
         }
+        // a copy of thread mail whose row's references are gone (pruned when its thread went): its thread is not
+        // recorded, so it is not known to be the thread that is there
+        w.c.execute("UPDATE ot.org_inbox SET thread_refs = '{}'::jsonb WHERE org_id = $1 AND uid = 'row-out'", &[&w.org]).await.unwrap();
+        assert_eq!(origin_of(vec!["c-sent"]).await, vec![Vec::<(String, String)>::new()]);
+        assert!(!hub_threads::still_that_thread(&origin_of(vec!["c-sent"]).await, today().await.as_ref()));
+        // the main conversation is one too: mail of it is not answered into a thread, alone or mixed
+        w.c.execute(
+            "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, net_id, hub) VALUES ('row-main', $1, 'in', $2, 'x', 'row-main', $3)",
+            &[&w.org, &PEER, &HUB],
+        )
+        .await
+        .unwrap();
+        copy("c-main", PEER, json!({"org_inbox_source": "row-main"})).await;
+        let send = |quoted: Vec<&'static str>, thread: Option<&'static str>| {
+            let w = &w;
+            async move {
+                let mut out = crate::domain::mail::Outgoing::new(crate::domain::mail::From::Agent { id: w.kid, name: "kid".into(), generation: 1 }, PEER, "reply");
+                out.reply_to = Some(json!({ "id": quoted[0], "from": PEER }));
+                out.replies = quoted.iter().map(|id| json!({ "id": id, "from": PEER })).collect();
+                out.thread = thread.map(str::to_string);
+                hub_threads::thread_of_send(&w.e, w.org, &out, &format!("net:{WITH}")).await
+            }
+        };
+        assert!(send(vec!["c-main"], None).await.unwrap().is_none(), "POSITIVE CONTROL: answered in the main conversation");
+        assert!(said(&send(vec!["c-main"], Some("auth-fix")).await.unwrap_err()).contains("main conversation"));
+        assert!(said(&send(vec!["c-main", "c-direct"], None).await.unwrap_err()).contains("main conversation"));
         // mail of the new thread quoted together with mail of the old one is refused as a whole
         w.c.execute(
             "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, net_id, hub, hub_thread, thread_refs) VALUES ('row-new', $1, 'in', $2, 'x', 'row-new', $3, 'auth-fix', $4)",

@@ -874,8 +874,11 @@ pub(crate) struct InThread {
     /// recorded it (`ot.org_inbox.thread_refs`). Empty: nothing was answered, or the answered mail is from
     /// before rows recorded it. A reply goes only into a thread that is still one of these (review 2026-12-04:
     /// the quoted row gave only the name, so a reply to mail of a removed thread took the next of that name).
-    /// One entry for each answered message: every one of them must still be in the thread that is there, so
-    /// mail of a removed thread quoted together with mail of its replacement is refused too (OT-26).
+    /// One entry for each answered message that lies in a thread: every one of them must still be in the thread
+    /// that is there, so mail of a removed thread quoted together with mail of its replacement is refused too
+    /// (OT-26). An entry with no pair is an answered thread message whose thread is not recorded any more (its
+    /// row's references were pruned when the thread went): nothing says it was in today's thread, and a reply
+    /// to it is refused (review 2026-12-04: it was dropped and the reply passed). Empty: nothing answered.
     pub origin: Vec<Vec<(String, String)>>,
 }
 
@@ -889,10 +892,11 @@ fn ref_pairs(refs: Option<Value>) -> Vec<(String, String)> {
 }
 
 /// Whether the thread every answered message was in is still what the catalog holds: `refs` is today's
-/// `{hub: id}`. Each answered message needs one hub that still holds its thread under the id it had.
+/// `{hub: id}`. Each answered message needs one hub that still holds its thread under the id it had; one whose
+/// thread is not recorded (no pair) has none.
 #[nolog]
 pub(crate) fn still_that_thread(origin: &[Vec<(String, String)>], refs: Option<&Value>) -> bool {
-    origin.iter().all(|one| one.is_empty() || one.iter().any(|(hub, id)| refs.and_then(|r| r.get(hub)).and_then(|v| v.as_str()) == Some(id.as_str())))
+    origin.iter().all(|one| one.iter().any(|(hub, id)| refs.and_then(|r| r.get(hub)).and_then(|v| v.as_str()) == Some(id.as_str())))
 }
 
 /// The right an outside send in a thread rests on (contract section 4, "Out"), rechecked in the queueing
@@ -963,6 +967,9 @@ pub(crate) async fn thread_of_send(engine: &Engine, org_id: i64, out: &Outgoing,
     let quotes = crate::domain::replies::snapshots(out.reply_to.as_ref(), Some(&json!(out.replies)));
     let mut answered: Vec<String> = Vec::new();
     let mut origin: Vec<Vec<(String, String)>> = Vec::new();
+    // an answered message that is KNOWN to lie in the main conversation with this contact (its row or copy was
+    // found, and names no thread). An answered message that was not found here says nothing either way.
+    let mut main = false;
     if !quotes.is_empty() {
         let c = engine.db.get().await?;
         for q in &quotes {
@@ -993,20 +1000,35 @@ pub(crate) async fn thread_of_send(engine: &Engine, org_id: i64, out: &Outgoing,
                 .await?
                 .map(|r| (r.get(0), r.get(1)))
             };
-            let (found, refs) = found.unwrap_or((None, None));
-            if let Some(t) = found.filter(|t| valid_name(t)) {
-                let pairs = ref_pairs(refs);
-                if !pairs.is_empty() {
-                    origin.push(pairs);
+            let Some((found, refs)) = found else { continue };
+            match found.filter(|t| valid_name(t)) {
+                Some(t) => {
+                    // (kept when empty too: an answered thread message with no recorded thread is not "no quote")
+                    origin.push(ref_pairs(refs));
+                    if !answered.contains(&t) {
+                        answered.push(t);
+                    }
                 }
-                if !answered.contains(&t) {
-                    answered.push(t);
-                }
+                None => main = true,
             }
         }
     }
     if answered.len() > 1 {
         crate::refuse!(BadRequest, "the messages you answer are in different threads ({}); a reply stays in one thread; nothing was sent", answered.join(", "));
+    }
+    // The main conversation is a conversation too: a reply to mail of it stays there. Answering it together with
+    // mail of a thread, or naming a thread for it, is refused before anything is queued (review 2026-12-04: a
+    // known main-conversation quote was passed over like one that was not found).
+    if main {
+        if let Some(a) = answered.first() {
+            crate::refuse!(BadRequest, "the messages you answer are in the main conversation with {peer} and in thread {a}; a reply stays in one conversation; nothing was sent");
+        }
+        if let Some(n) = named {
+            crate::refuse!(
+                BadRequest,
+                "the message you answer is in the main conversation with {peer}, not in thread {n}: a reply stays in its conversation; nothing was sent (leave out reply_to to write in thread {n}, or leave out thread to answer in the main conversation)"
+            );
+        }
     }
     let name = match (named, answered.into_iter().next()) {
         (Some(n), Some(a)) if n != a => {
@@ -1051,7 +1073,7 @@ async fn must_exist(c: &impl GenericClient, org_id: i64, t: &InThread, _linked: 
     if !still_that_thread(&t.origin, refs.as_ref()) {
         crate::refuse!(
             NotFound,
-            "the thread {} with {} that this mail was in has been removed; another thread has that name now, and a reply is not moved into it. Nothing was sent: write to the new thread without reply_to (thread={}) if that is what you mean",
+            "the thread {} with {} that this mail was in has been removed; the thread that has that name now is another one, and a reply is not moved into it. Nothing was sent: write to the thread that is there without reply_to (thread={}) if that is what you mean",
             t.name,
             t.peer,
             t.name
