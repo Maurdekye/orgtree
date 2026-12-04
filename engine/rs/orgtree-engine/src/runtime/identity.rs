@@ -1585,7 +1585,7 @@ respect normal turn-admission limits; they are not a precise timer or a guarante
 // names the skill page that holds the rest (docs/skills/INSTRUCTIONS-TRIM.md on the
 // design branch; every user ruling's full text lives on the page named here).
 
-const MENTIONS: &str = "MENTIONS: whenever you name an agent, project, docket item or presentation in text a person or agent will read (your replies, mail, docket descriptions, presentations), write @name, @ticket:<org>/<slug> (the older @item:<org>/<slug> still works) or @doc:<org>/<slug> as plain text, never in backticks or code spans. A bare name is wrong. Point the user at an app or one of its panels with @app:<org>/<slug> or @panel:<org>/<slug>. Point at a mail with @mail:<org>/<box>/<id>: <id> is the id of a mail you sent or received, <box> its mailbox (user, org or node/<agent>). Point at a hub thread with @thread:<org>/<contact address>/<name>.";
+const MENTIONS: &str = "MENTIONS: whenever you name an agent, project, docket item or presentation in text a person or agent will read (your replies, mail, docket descriptions, presentations), write @name, @ticket:<org>/<slug> (the older @item:<org>/<slug> still works) or @doc:<org>/<slug> as plain text, never in backticks or code spans. A bare name is wrong. Point the user at an app or one of its panels with @app:<org>/<slug> or @panel:<org>/<slug>. Point at a mail with @mail:<org>/<box>/<id>: <id> is the id of a mail you sent or received, <box> its mailbox (user, org or node/<agent>). Point at a hub thread with @thread:<org>/<contact address>/<name>; the contact is its bare hub address, never with @net: in front (@thread:acme/alex.3f9c2a/auth-fix).";
 
 const TRIM_LIVE_STATE: &str = "Read your reports, peers, chart, credits and open question from this turn's [ORG STATE], not here.\n";
 
@@ -1738,7 +1738,7 @@ mod trim_tests {
 
     #[test]
     fn mentions_rule_is_exact_and_unconditional_on_every_profile() {
-        let expected = "MENTIONS: whenever you name an agent, project, docket item or presentation in text a person or agent will read (your replies, mail, docket descriptions, presentations), write @name, @ticket:<org>/<slug> (the older @item:<org>/<slug> still works) or @doc:<org>/<slug> as plain text, never in backticks or code spans. A bare name is wrong. Point the user at an app or one of its panels with @app:<org>/<slug> or @panel:<org>/<slug>. Point at a mail with @mail:<org>/<box>/<id>: <id> is the id of a mail you sent or received, <box> its mailbox (user, org or node/<agent>). Point at a hub thread with @thread:<org>/<contact address>/<name>.";
+        let expected = "MENTIONS: whenever you name an agent, project, docket item or presentation in text a person or agent will read (your replies, mail, docket descriptions, presentations), write @name, @ticket:<org>/<slug> (the older @item:<org>/<slug> still works) or @doc:<org>/<slug> as plain text, never in backticks or code spans. A bare name is wrong. Point the user at an app or one of its panels with @app:<org>/<slug> or @panel:<org>/<slug>. Point at a mail with @mail:<org>/<box>/<id>: <id> is the id of a mail you sent or received, <box> its mailbox (user, org or node/<agent>). Point at a hub thread with @thread:<org>/<contact address>/<name>; the contact is its bare hub address, never with @net: in front (@thread:acme/alex.3f9c2a/auth-fix).";
         for lane in [Lane::Claude, Lane::Codex, Lane::Antigravity, Lane::Muse, Lane::OpenCode] {
             for top in [false, true] {
                 for trim in [false, true] {
