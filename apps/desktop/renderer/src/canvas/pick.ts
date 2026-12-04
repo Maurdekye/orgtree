@@ -26,6 +26,11 @@ export interface PickOption {
    *  the list while nothing is typed, whatever the others' recency (review 2026-12-04, @threads-neon: ten active
    *  nodes pushed it out of sight) */
   pin?: boolean
+  /** listed, and not to be picked (a recipient that is gone): the mouse and Enter leave it */
+  disabled?: boolean
+  /** the row's hover text and its name for a screen reader, when the caller has more to say than the label */
+  title?: string
+  ariaLabel?: string
 }
 
 /** How many entries a picker lists at once (the user's "top 10"). */

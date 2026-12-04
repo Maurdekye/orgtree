@@ -31,8 +31,7 @@ import { usePendingAttention } from '../pending-attention'
 import { askSubmitted, useSubmittedAsks } from '../asksubmitted'
 import { dismissAttention, flaggedNow, manualNow, useDismissedAttention } from '../attndismiss'
 import type { ComponentProps, InputHTMLAttributes, KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject } from 'react'
-import Select from '@mui/material/Select'
-import MenuItem from '@mui/material/MenuItem'
+import { PickField } from './pickfield'
 import type {
   AskInfo, ToastFn, TreeNode, TreePayload, WorkActor, WorkItem, WorkItemsPayload, WorkReceipt,
 } from '../types'
@@ -57,7 +56,7 @@ import { DocketSelection, DocketSelectionContext } from './docketselection'
 import { MailReplyBox } from './mail'
 import { sendLinkedReply } from '../events/reply'
 import { replySentOnObject } from '../mailboxpref'
-import { inlineMd, jumpKey, md, useEsc } from './shared'
+import { inlineMd, jumpKey, md } from './shared'
 import { RefMdBody } from './refmd'
 import type { MentionWorld } from './refmd'
 import { ageTitle, ListAge } from './listage'
@@ -2846,10 +2845,6 @@ function FullDocketPane({ slug, item, toast, asksById, onDismiss, close, onFocus
     ? item.manual_attention.by.node : undefined
   const [replyTo, setReplyTo] = useState(flagRaiser ?? assignee?.node ?? '')
   const [replyBusy, setReplyBusy] = useState(false)
-  const [recipientOpen, setRecipientOpen] = useState(false)
-  const recipientSearch = useRef({ text: '', at: 0 })
-  // Join the owning window's overlay stack: Escape closes this menu first.
-  useEsc(() => setRecipientOpen(false), recipientOpen)
   const currentOwner = useRef(assignee?.node ?? '')
   currentOwner.current = assignee?.node ?? ''
   const recipient = recipients.find((r) => r.node === replyTo)
@@ -3065,51 +3060,28 @@ function FullDocketPane({ slug, item, toast, asksById, onDismiss, close, onFocus
             {showRecipientPicker ? (
               <div className="docket-reply-picker">
                 Reply to
-                <Select className="docket-reply-select" variant="standard" disableUnderline
-                  displayEmpty value={replyTo} disabled={replyBusy}
-                  open={recipientOpen} onOpen={() => { recipientSearch.current = { text: '', at: 0 }; setRecipientOpen(true) }}
-                  onClose={() => setRecipientOpen(false)}
-                  inputProps={{ 'aria-label': 'Reply to' }}
-                  SelectDisplayProps={{ 'aria-description': recipient
+                {/* THE searchable picker wherever an agent is chosen (USER 2026-12-04; pickfield.tsx; @coordinator-opus
+                    2026-12-04: this selector is one of those places). Each recipient is drawn as every agent name
+                    is, with its hover card and its menu; one that is gone is listed and cannot be picked. Typing
+                    narrows the list, which replaces the old type-ahead. Escape closes the list first. */}
+                <PickField className="docket-reply-select" label="Reply to" placeholder="Choose a recipient" value={replyTo} disabled={replyBusy}
+                  describe={recipient
                     ? `${recipient.role === 'owner' ? 'Assignee' : recipient.role === 'attention_raiser' ? 'Attention flag raiser' : 'Participant'}${recipient.state === 'retired'
                       ? ' — retired; waits for rehire' : recipient.state === 'missing' ? ' — unavailable' : ''}`
-                    : replyTo ? 'Unavailable recipient' : 'Choose a recipient' }}
-                  renderValue={(node) => node ? <span className="docket-reply-identity" {...agentNavProps(node)}>
-                    {node}
-                  </span> : 'Choose a recipient'}
-                  MenuProps={{ disablePortal: true, slotProps: {
-                    paper: { className: 'docket-reply-menu' },
-                    list: { onKeyDownCapture: (e: ReactKeyboardEvent<HTMLUListElement>) => {
-                      // The badge has a letter too; typeahead must use the slug.
-                      if (e.key.length !== 1 || e.key === ' ' || e.ctrlKey || e.metaKey || e.altKey) return
-                      e.preventDefault(); e.stopPropagation()
-                      const now = Date.now(), search = recipientSearch.current
-                      const prefix = (now - search.at < 500 ? search.text : '') + e.key.toLowerCase()
-                      recipientSearch.current = { text: prefix, at: now }
-                      const match = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="option"]')]
-                        .find((option) => option.getAttribute('aria-disabled') !== 'true'
-                          && option.dataset.value?.toLowerCase().startsWith(prefix))
-                      match?.focus()
-                    } },
-                  } }}
-                  onChange={(e) => setReplyTo(e.target.value)}>
-                  {!replyTo && <MenuItem value="" disabled>Choose a recipient</MenuItem>}
-                  {replyTo && !recipient && (
-                    <MenuItem value={replyTo} disabled aria-label={`${replyTo} — unavailable`}>
-                      <AgentName id={replyTo} tier={facts.get(replyTo)?.tier} />
-                    </MenuItem>
-                  )}
-                  {recipients.map((r) => (
-                    <MenuItem key={r.node} value={r.node} disabled={r.state === 'missing'}
-                      {...agentNavProps(r.node)}
-                      title={`${r.role === 'owner' ? 'Assignee' : r.role === 'attention_raiser' ? 'Attention flag raiser' : 'Participant'}${r.state === 'retired'
-                        ? ' — retired; waits for rehire' : r.state === 'missing' ? ' — unavailable' : ''}`}
-                      aria-label={`${r.node}, ${r.role === 'owner' ? 'assignee' : r.role === 'attention_raiser' ? 'attention flag raiser' : 'participant'}${r.state === 'retired'
-                        ? ', retired; waits for rehire' : r.state === 'missing' ? ', unavailable' : ''}`}>
-                      <AgentName id={r.node} tier={r.state === 'missing' ? undefined : facts.get(r.node)?.tier} />
-                    </MenuItem>
-                  ))}
-                </Select>
+                    : replyTo ? 'Unavailable recipient' : 'Choose a recipient'}
+                  options={[
+                    ...(replyTo && !recipient ? [{ id: replyTo, kind: 'agent' as const, tier: facts.get(replyTo)?.tier, disabled: true, ariaLabel: `${replyTo} — unavailable` }] : []),
+                    ...recipients.map((r) => ({
+                      id: r.node, kind: 'agent' as const, tier: r.state === 'missing' ? undefined : facts.get(r.node)?.tier, disabled: r.state === 'missing',
+                      title: `${r.role === 'owner' ? 'Assignee' : r.role === 'attention_raiser' ? 'Attention flag raiser' : 'Participant'}${r.state === 'retired'
+                        ? ' — retired; waits for rehire' : r.state === 'missing' ? ' — unavailable' : ''}`,
+                      ariaLabel: `${r.node}, ${r.role === 'owner' ? 'assignee' : r.role === 'attention_raiser' ? 'attention flag raiser' : 'participant'}${r.state === 'retired'
+                        ? ', retired; waits for rehire' : r.state === 'missing' ? ', unavailable' : ''}`,
+                    })),
+                  ]}
+                  optionProps={(o) => agentNavProps(o.id)}
+                  renderOption={(o) => <span className="docket-reply-identity"><AgentName id={o.id} tier={o.tier ?? undefined} /></span>}
+                  onPick={(o) => { if (o.id) setReplyTo(o.id) }} />
               </div>
             ) : <>
               Reply to{' '}

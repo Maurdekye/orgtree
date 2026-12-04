@@ -63,17 +63,25 @@ async function setup(t: TestContext, items: WorkItem[], opts: { agentNav?: boole
   await flush()
   return { el: view.el, sent, toasts, server }
 }
-const picker = (el: HTMLElement) => el.querySelector('.docket-reply-select input') as HTMLInputElement
-const trigger = (el: HTMLElement) => el.querySelector('[role="combobox"][aria-label="Reply to"]') as HTMLElement
+// The recipient control is THE searchable picker (pickfield.tsx; USER 2026-12-04: "do this for all locations in
+// the app where an agent may be selected"): a button that names the chosen recipient and opens as a search box.
+const trigger = (el: HTMLElement) => el.querySelector('.docket-reply-select button[aria-label="Reply to"]') as HTMLButtonElement
+/** What is chosen and whether it can be changed; null when the ticket shows no picker. */
+const picker = (el: HTMLElement) => {
+  const field = el.querySelector('.docket-reply-select')
+  return field ? { value: field.getAttribute('data-value') ?? '', disabled: field.querySelector<HTMLButtonElement | HTMLInputElement>('button.pick-trigger, input.pick-input')!.disabled } : null
+}
 async function openPicker(el: HTMLElement) {
-  await inAct(() => trigger(el).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })))
+  await inAct(() => trigger(el).click())
   await flush()
 }
+/** The left button goes DOWN on an entry: that picks it (the field keeps the keyboard). */
+const press = (target: Element) => inAct(() => { target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })) })
 const area = (el: HTMLElement) => el.querySelector('.mail-reply textarea') as HTMLTextAreaElement
 const button = (el: HTMLElement) => el.querySelector('.mail-reply-send') as HTMLButtonElement
 async function choose(el: HTMLElement, value: string) {
   await openPicker(el)
-  await inAct(() => { (document.querySelector(`[role="option"][data-value="${value}"]`) as HTMLElement).click() })
+  await press(document.querySelector(`[role="option"][data-value="${value}"]`)!)
   await flush()
 }
 async function type(el: HTMLElement, value = 'Keep this draft') {
@@ -87,10 +95,16 @@ async function send(el: HTMLElement) { await inAct(() => button(el).click()); aw
 
 test('participant display and default owner; hidden retired predecessor selectable, gone disabled', async (t) => {
   const { el, toasts } = await setup(t, [fixture()])
-  assert.equal(picker(el).value, 'owner')
+  assert.equal(picker(el)!.value, 'owner')
   await openPicker(el)
   const options = document.querySelectorAll('[role="option"]')
   assert.equal(options.length, 4)
+  // one that is gone is listed and cannot be picked
+  await press(options[3]!)
+  assert.equal(document.querySelectorAll('[role="option"]').length, 4, 'the list stays open')
+  assert.equal(document.querySelector('.docket-reply-select input')!.getAttribute('aria-label'), 'Reply to', 'opened, it is a search box')
+  await inAct(() => { document.querySelector('.docket-reply-select input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+  assert.equal(picker(el)!.value, 'owner', 'nothing was picked')
   assert.notEqual(options[2]!.getAttribute('aria-disabled'), 'true')
   assert.equal(options[3]!.getAttribute('aria-disabled'), 'true')
   assert.match(options[2]!.getAttribute('aria-label')!, /retired; waits for rehire/)
@@ -98,7 +112,7 @@ test('participant display and default owner; hidden retired predecessor selectab
   assert.ok(el.querySelector('.docket-participant .fit-retired'))
   await choose(el, 'retired'); await type(el); await send(el)
   assert.match(toasts.at(-1)!, /retired is archived — the reply waits for rehire/)
-  assert.equal(picker(el).value, 'owner')
+  assert.equal(picker(el)!.value, 'owner')
 })
 
 test('reply recipient options share agent tooltip, badge hover and right-click menu above the dropdown', async (t) => {
@@ -127,13 +141,14 @@ test('reply recipient options share agent tooltip, badge hover and right-click m
   assert.ok([...contextMenu.querySelectorAll('[role="menuitem"]')]
     .some(item => item.textContent?.includes('Focus')),
     'the menu contains the agent action')
-  const dropdown = document.querySelector<HTMLElement>('.docket-reply-menu')!.closest('.MuiPopover-root') as HTMLElement
-  assert.ok(Number(contextMenu.style.zIndex) > Number(getComputedStyle(dropdown).zIndex),
+  const dropdown = document.querySelector<HTMLElement>('.pick-list')!
+  assert.ok(dropdown, 'the right button did not pick or close anything')
+  assert.ok(Number(contextMenu.style.zIndex) > Number(dropdown.style.zIndex),
     'the agent context menu paints above the open dropdown/popover')
-  assert.equal(picker(el).value, 'owner', 'right-click does not change the recipient')
+  assert.equal(picker(el)!.value, 'owner', 'right-click does not change the recipient')
 
-  await inAct(() => option.click()); await flush()
-  assert.equal(picker(el).value, 'collaborator', 'left-click still selects the recipient')
+  await press(document.querySelector('[role="option"][data-value="collaborator"]')!); await flush()
+  assert.equal(picker(el)!.value, 'collaborator', 'left-click still selects the recipient')
   assert.equal(toasts.includes('focus:collaborator'), false, 'opening the context menu invokes no action')
 })
 
@@ -143,13 +158,13 @@ test('rejection keeps selection and draft; retry sends exactly the chosen partic
   server.fail = true
   await send(el)
   assert.equal(area(el).value, 'Keep this draft')
-  assert.equal(picker(el).value, 'collaborator')
+  assert.equal(picker(el)!.value, 'collaborator')
   assert.match(toasts[0]!, /reply was not sent/)
   assert.deepEqual(sent, [{ body: 'Keep this draft', to: 'collaborator' }])
   server.fail = false
   await send(el)
   assert.equal(area(el).value, '')
-  assert.equal(picker(el).value, 'owner')
+  assert.equal(picker(el)!.value, 'owner')
   assert.equal(toasts.at(-1), 'sent to collaborator')
   assert.equal(sent.length, 2)
 })
@@ -161,7 +176,7 @@ test('removing all participants during draft preserves unavailable choice and bl
   item.participants = []
   item.reply_recipients = [{ node: 'owner', role: 'owner', state: 'live' }]
   await advance(5100); await flush()
-  assert.equal(picker(el).value, 'collaborator')
+  assert.equal(picker(el)!.value, 'collaborator')
   assert.match(trigger(el).getAttribute('aria-description')!, /Unavailable recipient/)
   assert.equal(area(el).value, 'Keep this draft')
   assert.equal(area(el).disabled, false)
@@ -181,13 +196,13 @@ test('opening another ticket resets selection; reassignment does not redirect it
   const { el } = await setup(t, [first, second])
   await choose(el, 'collaborator')
   await inAct(() => (el.querySelectorAll('.mailrow.docket-row')[1] as HTMLElement).click()); await flush()
-  assert.equal(picker(el).value, 'owner')
+  assert.equal(picker(el)!.value, 'owner')
   await type(el)
   second.owner = { node: 'new-owner', generation: 0 }
   second.participants = []
   second.reply_recipients = [{ node: 'new-owner', role: 'owner', state: 'live' }]
   await advance(5100); await flush()
-  assert.equal(picker(el).value, 'owner')
+  assert.equal(picker(el)!.value, 'owner')
   assert.equal(area(el).value, 'Keep this draft')
   assert.equal(button(el).disabled, true)
 })
@@ -208,7 +223,7 @@ test('ownerless ticket requires explicit participant selection', async (t) => {
   item.participants = ['collaborator']
   const { el } = await setup(t, [item])
   await type(el)
-  assert.equal(picker(el).value, '')
+  assert.equal(picker(el)!.value, '')
   assert.equal(button(el).disabled, true)
   await choose(el, 'collaborator')
   assert.equal(button(el).disabled, false)
@@ -222,7 +237,7 @@ test('in-flight reply locks recipient and resets to latest observed owner after 
   let release!: () => void
   server.holdReply = new Promise<void>((resolve) => { release = resolve })
   await send(el)
-  assert.equal(picker(el).disabled, true)
+  assert.equal(picker(el)!.disabled, true)
   // the reply leaves the box ON THE CLICK (docket v3-sending-a-reply-to-a-
   // mail-takes-about-half-a, 7628df6): the box used to stay locked on the
   // typed text until the server answered. The recipient stays locked, the
@@ -232,11 +247,11 @@ test('in-flight reply locks recipient and resets to latest observed owner after 
   item.owner = { node: 'new-owner', generation: 0 }
   item.reply_recipients![0] = { node: 'new-owner', role: 'owner', state: 'live' }
   await advance(5100); await flush()
-  assert.equal(picker(el).value, 'collaborator')
+  assert.equal(picker(el)!.value, 'collaborator')
   await inAct(() => { release() }); await flush()
   assert.equal(sent[0]!.to, 'collaborator')
   assert.equal(toasts.at(-1), 'sent to collaborator')
-  assert.equal(picker(el).value, 'new-owner')
-  assert.equal(picker(el).disabled, false)
+  assert.equal(picker(el)!.value, 'new-owner')
+  assert.equal(picker(el)!.disabled, false)
   assert.equal(area(el).value, '')
 })

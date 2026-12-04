@@ -37,6 +37,15 @@ export interface PickFieldProps {
   disabled?: boolean
   title?: string
   className?: string
+  /** a choice: what its button says while nothing is chosen, when that is not the control's name */
+  placeholder?: string
+  /** a choice: more about what is chosen, for a screen reader (the button's `aria-description`) */
+  describe?: string
+  /** how an entry is drawn in its row and on the button, when the caller has its own drawing of it (the docket
+   *  draws a recipient as every agent name is drawn); default: its mark and its label */
+  renderOption?: (o: PickOption) => ReactNode
+  /** more attributes for an entry's row and for the button's name of it (an agent's hover card and menu) */
+  optionProps?: (o: PickOption) => Record<string, unknown>
 }
 
 /** How an entry's row is marked: as the @ list marks the same thing. */
@@ -60,7 +69,7 @@ function placeList(field: DOMRect, view: { width: number; height: number }): { l
     : { left, minWidth: field.width, maxHeight: Math.max(80, Math.min(LIST_MAX_H, above)), bottom: view.height - field.top + GAP }
 }
 
-export function PickField({ label, options, onPick, value, none, free, disabled, title, className }: PickFieldProps) {
+export function PickField({ label, options, onPick, value, none, free, disabled, title, className, placeholder, describe, renderOption, optionProps }: PickFieldProps) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(free ? -1 : 0)
@@ -92,6 +101,7 @@ export function PickField({ label, options, onPick, value, none, free, disabled,
   // whole org mailbox through the open list).
   useEsc(() => { if (!free) refocus.current = true; shut() }, open, wrap.current?.ownerDocument)
   const pick = (o: PickOption) => {
+    if (o.disabled) return
     if (free) free.onText(o.id)
     onPick(o)
     shut()
@@ -127,6 +137,20 @@ export function PickField({ label, options, onPick, value, none, free, disabled,
     const el = listEl.current
     if (el) keepMentionItemInView(el, el.querySelector<HTMLElement>('.agent-mention-item.active'))
   })
+  // while an entry's menu has the keyboard the field's blur does not close the list: a press outside the field,
+  // the list and that menu does
+  useEffect(() => {
+    if (!open) return
+    const doc = wrap.current?.ownerDocument
+    if (!doc) return
+    const away = (e: MouseEvent) => {
+      const to = e.target as Node | null
+      if (!to || wrap.current?.contains(to) || listEl.current?.contains(to) || (to as Element).closest?.('.ctxmenu')) return
+      shut()
+    }
+    doc.addEventListener('mousedown', away, true)
+    return () => doc.removeEventListener('mousedown', away, true)
+  }, [open])
   // a choice's search box takes the keyboard as it opens, and its button takes it back when the keyboard closed it
   useEffect(() => {
     if (free) return
@@ -164,18 +188,21 @@ export function PickField({ label, options, onPick, value, none, free, disabled,
           // a press on the list's own scrollbar or on its "N more" line is not a press elsewhere: the field keeps
           // the keyboard and the list stays (OT-A3-5: it closed)
           onMouseDown={(e) => e.preventDefault()}
-          style={{ position: 'fixed', zIndex: 10000, left: at.left, minWidth: at.minWidth, maxHeight: at.maxHeight, ...(at.top !== undefined ? { top: at.top } : { bottom: at.bottom }) }}>
+          // above every window and under a context menu (contextmenu.tsx, 1600): an entry's own menu shows over it
+          style={{ position: 'fixed', zIndex: 1500, left: at.left, minWidth: at.minWidth, maxHeight: at.maxHeight, ...(at.top !== undefined ? { top: at.top } : { bottom: at.bottom }) }}>
           {rows.map((o, i) => (
             <button key={o.kind === 'plain' && !o.id ? ' none' : `${o.kind ?? ''}:${o.id}`} type="button" role="option"
-              aria-selected={i === on}
+              aria-selected={i === on} aria-disabled={o.disabled ? true : undefined} aria-label={o.ariaLabel}
+              data-value={o.id}
               data-streamer-field={o.kind === 'net' ? 'external' : undefined}
-              title={o.kind === 'net' ? o.id : undefined}
-              className={'agent-mention-item' + (i === on ? ' active on' : '') + (value && o.id === value ? ' pick-chosen' : '') + (o.id ? '' : ' pick-none')}
-              // mouse DOWN picks, so the field never loses the keyboard to the list
-              onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); pick(o) }}
+              title={o.title ?? (o.kind === 'net' ? o.id : undefined)}
+              {...(o.id && optionProps ? optionProps(o) : {})}
+              className={'agent-mention-item' + (i === on ? ' active on' : '') + (value && o.id === value ? ' pick-chosen' : '') + (o.id ? '' : ' pick-none') + (o.disabled ? ' pick-disabled' : '')}
+              // the LEFT button DOWN picks, so the field never loses the keyboard to the list; the right button is
+              // the entry's own menu
+              onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); if (e.button === 0) pick(o) }}
               onMouseEnter={() => setActive(i)}>
-              <PickMark o={o} />
-              <span className="agent-mention-name">{o.label ?? o.id}</span>
+              {renderOption && o.id ? renderOption(o) : <><PickMark o={o} /><span className="agent-mention-name">{o.label ?? o.id}</span></>}
               {o.hint && <span className="pick-hint">{o.hint}</span>}
             </button>
           ))}
@@ -200,18 +227,23 @@ export function PickField({ label, options, onPick, value, none, free, disabled,
       }}
       onFocus={() => { if (free) setOpen(true) }}
       onMouseDown={() => { if (free && !open) setOpen(true) }}
-      onBlur={shut}
+      // leaving the field closes the list, except into an entry's own menu (a right-click on a row): the list
+      // stays under that menu, and a press anywhere else closes it (the effect above)
+      onBlur={(e) => { if (!(e.relatedTarget as Element | null)?.closest?.('.ctxmenu')) shut() }}
       onKeyDown={onKeyDown} />
   )
   return (
-    <span ref={wrap} className={'pick-field' + (free ? ' free' : '') + (open ? ' open' : '') + (className ? ' ' + className : '')}>
+    <span ref={wrap} data-value={free ? undefined : value ?? undefined} className={'pick-field' + (free ? ' free' : '') + (open ? ' open' : '') + (className ? ' ' + className : '')}>
       {free || open ? box : (
         <button ref={trigger} type="button" className="pick-trigger" aria-label={label} aria-haspopup="listbox" aria-expanded={false}
+          aria-description={describe}
           data-streamer-field={chosen?.kind === 'net' ? 'external' : undefined}
           disabled={disabled} title={title} onClick={() => setOpen(true)}
           onKeyDown={(e) => { if (e.key === 'ArrowDown') { e.preventDefault(); setOpen(true) } }}>
-          {chosen ? <><PickMark o={chosen} /><span className="pick-trigger-name">{chosen.label ?? chosen.id}</span></>
-            : <span className="pick-trigger-name">{value === undefined ? label : none ?? label}</span>}
+          {chosen ? (renderOption
+              ? <span className="pick-trigger-name" {...(optionProps ? optionProps(chosen) : {})}>{renderOption(chosen)}</span>
+              : <><PickMark o={chosen} /><span className="pick-trigger-name">{chosen.label ?? chosen.id}</span></>)
+            : <span className="pick-trigger-name">{placeholder ?? (value === undefined ? label : none ?? label)}</span>}
           <span className="pick-caret" aria-hidden="true">▾</span>
         </button>
       )}
