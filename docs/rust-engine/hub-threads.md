@@ -16,7 +16,7 @@ ownership in the org mailbox (`orginbox_jobs::threaded`, D13/D14). User-facing t
 - A thread's key is the pair of addresses and a name: `^[a-z0-9]+(-[a-z0-9]+)*$`, 1 to 64 characters.
 - Thread object: `{id, with, peer_owner, thread, state: "open"|"closed", rev, created_by, created_at, state_by, state_at}`.
 - `POST /api/threads {with, thread, op}` creates (200 `{thread, created}`; same `op` again: `duplicate`; the name
-  exists: 409 `{detail, thread}`). `POST /api/threads/state {with, thread, state}` closes or reopens (200 `{thread}`).
+  exists: 409 `{detail, thread}`). `POST /api/threads/state {with, thread, state, if_rev}` closes or reopens (200 `{thread}`). The engine sends `if_rev`, the revision it knows of that hub's copy: a thread the other side changed in the meantime answers 409 `{detail, thread}`, keeps its state, is recorded as the hub has it, and the caller is told (review 2026-12-04).
   `GET /api/threads?with=&state=open|closed|all&q=&after=&limit=` lists with `unread`, `last`, `status`.
 - `POST /api/threads/send`: the ordinary send body with the thread's name in `thread_id`. Unknown thread: 422 with
   `unknown_thread`. A 404 on this route means an older hub. Plain `POST /api/send` always files into the main

@@ -1801,10 +1801,22 @@ pub fn dog_names_a_thread(target: &str, pattern: Option<&str>, saved: &HashSet<S
     if pattern.contains("@net:") || pattern.contains("peer") || pattern.contains("thread") {
         return true;
     }
-    pattern
+    // a regex escape (`\d`, `\s`, `\.`) is no word of the filter: without it a thread named by one character
+    // still counts (a thread's name may be one letter or digit; review 2026-12-04, OT-7)
+    let mut plain = String::with_capacity(pattern.len());
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            chars.next();
+            plain.push(' ');
+        } else {
+            plain.push(c);
+        }
+    }
+    plain
         .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
         .map(|w| w.trim_matches(|c| matches!(c, '-' | '_' | '.')))
-        .filter(|w| w.len() >= 2)
+        .filter(|w| !w.is_empty())
         .any(|w| !WORDS.contains(&w) && !saved.contains(w))
 }
 
@@ -1852,6 +1864,9 @@ mod table_tests {
         let saved: HashSet<String> = ["dev"].iter().map(|s| s.to_string()).collect();
         // no filter, or a filter of the payload's own words and saved node names: travels as watchdogs do today
         assert!(!dog_names_a_thread("thread.*", None, &saved));
+        // a name of one character is a name; a regex escape is not
+        assert!(dog_names_a_thread("thread.mail.waiting", Some(r#""binder":"x""#), &saved));
+        assert!(!dog_names_a_thread("thread.mail.waiting", Some(r#""route":"\w+""#), &saved));
         assert!(!dog_names_a_thread("thread.mail.waiting", Some("  "), &saved));
         assert!(!dog_names_a_thread("thread.mail.waiting", Some(r#""route":"binder""#), &saved));
         assert!(!dog_names_a_thread("thread.bound", Some(r#""binder":"dev""#), &saved));

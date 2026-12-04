@@ -259,7 +259,9 @@ async fn views(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>, na
         return Ok(Vec::new());
     }
     let raw: Value = c.query_one("SELECT settings FROM ot.orgs WHERE id = $1", &[&org]).await?.get(0);
-    let multi = raw["org_inbox_multi_holder"].as_bool().unwrap_or(true);
+    // (unset is OFF, the product's default, as the two other readers below take it; review 2026-12-04, OT-8.
+    // This reader has no engine at hand, so an app-wide default that was changed is not read here yet)
+    let multi = raw["org_inbox_multi_holder"].as_bool().unwrap_or(false);
     let busy: BTreeSet<i64> = c
         .query("SELECT id FROM ot.agents WHERE org_id = $1 AND state = 'live' AND kind = 'agent' AND inflight_at IS NOT NULL", &[&org])
         .await?

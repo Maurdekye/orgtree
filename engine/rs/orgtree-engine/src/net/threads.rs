@@ -436,12 +436,15 @@ pub async fn set_state(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str
     if super::offline() {
         crate::refuse!(Unprocessable, "network mail (@net:) is paused for this run (the engine started in safe start)");
     }
-    let held: Vec<(String, String)> = {
+    // with the revision this organization knows of each hub's copy: the hub applies the change only to the state
+    // the caller decided on (review 2026-12-04, finding 3). A thread the other side closed or reopened meanwhile
+    // keeps the state it has, and the caller is told
+    let held: Vec<(String, String, i64)> = {
         let c = engine.db.get().await?;
-        c.query("SELECT hub, hub_ref FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3 ORDER BY hub", &[&org_id, &peer, &name])
+        c.query("SELECT hub, hub_ref, rev FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3 ORDER BY hub", &[&org_id, &peer, &name])
             .await?
             .iter()
-            .map(|r| (r.get(0), r.get(1)))
+            .map(|r| (r.get(0), r.get(1), r.get(2)))
             .collect()
     };
     if held.is_empty() {
@@ -454,19 +457,21 @@ pub async fn set_state(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str
     let word = if open { "open" } else { "closed" };
     let mut done = 0usize;
     let mut failed: Vec<String> = Vec::new();
-    for (hid, hub_ref) in &held {
+    for (hid, hub_ref, rev) in &held {
         let label = hub_label(engine, p, hid);
         let Some((_, addr)) = p.hubs.iter().find(|(h, _)| h == hid).filter(|(h, _)| p.registered.contains(h)) else {
             failed.push(format!("{label} (not connected)"));
             continue;
         };
+        let mut ask = json!({ "with": address, "thread": name, "state": word, "slug": p.net_slug });
+        // (a hub's revisions start at 1: 0 is a row whose revision was never heard)
+        if *rev > 0 {
+            ask["if_rev"] = json!(rev);
+        }
         let res = request(
             engine,
             &[org_id],
-            HTTP.post(format!("{addr}/api/threads/state"))
-                .timeout(Duration::from_secs(15))
-                .header("X-Org-Auth", p.auth())
-                .json(&json!({ "with": address, "thread": name, "state": word, "slug": p.net_slug })),
+            HTTP.post(format!("{addr}/api/threads/state")).timeout(Duration::from_secs(15)).header("X-Org-Auth", p.auth()).json(&ask),
         )
         .await;
         let resp = match res {
@@ -486,6 +491,18 @@ pub async fn set_state(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str
                 }
                 None => failed.push(format!("{label} (its answer named no thread)")),
             },
+            // it changed there since this organization last heard of it: the hub's state stays, and is recorded
+            409 => {
+                let now = match parse(&answer["thread"]) {
+                    Some(t) => {
+                        let word = if t.open { "open" } else { "closed" };
+                        hub_threads::hear_news(engine, org_id, hid, &p.net_slug, &[News::Is(t)], None).await?;
+                        format!("it is {word} now")
+                    }
+                    None => "orgtree_thread action=list shows its state".to_string(),
+                };
+                failed.push(format!("{label} (the thread changed there in the meantime, so nothing was changed: {now}. Ask again if you still want it {word})"));
+            }
             // the hub no longer has it: on that hub it is gone
             422 if answer["unknown_thread"].is_string() => {
                 let gone = News::Gone { id: hub_ref.clone(), with: address.clone(), thread: name.to_string() };
