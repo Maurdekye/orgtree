@@ -1609,16 +1609,27 @@ async fn http_hub(features: &'static [&'static str]) -> (String, Arc<std::sync::
                 let mut buf = vec![0u8; 8192];
                 let n = socket.read(&mut buf).await.unwrap_or(0);
                 got.extend_from_slice(&buf[..n]);
-                if n == 0 || String::from_utf8_lossy(&got).contains("\r\n\r\n") {
+                let text = String::from_utf8_lossy(&got).to_string();
+                let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                    if n == 0 { break } else { continue }
+                };
+                let want = head.to_ascii_lowercase().split("content-length:").nth(1).and_then(|v| v.split_whitespace().next().and_then(|v| v.parse::<usize>().ok())).unwrap_or(0);
+                if body.len() >= want || n == 0 {
                     break;
                 }
             }
-            let health = String::from_utf8_lossy(&got).starts_with("GET /healthz");
-            let (status, body) = if health {
+            let text = String::from_utf8_lossy(&got).to_string();
+            let asked: Value = text.split_once("\r\n\r\n").and_then(|(_, b)| serde_json::from_str(b).ok()).unwrap_or(Value::Null);
+            let (status, body) = if text.starts_with("GET /healthz") {
                 ("200 OK", json!({ "ok": true, "features": features }).to_string())
             } else {
                 count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                ("404 Not Found", "{\"detail\":\"Not Found\"}".to_string())
+                if features.contains(&"threads") && text.starts_with("POST /api/threads ") {
+                    // a hub with threads makes the thread it is asked for
+                    ("200 OK", json!({ "thread": { "id": "t-made", "with": asked["with"], "thread": asked["thread"], "state": "open", "rev": 1, "created_by": asked["slug"] } }).to_string())
+                } else {
+                    ("404 Not Found", "{\"detail\":\"Not Found\"}".to_string())
+                }
             };
             let _ = socket.write_all(format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
             let _ = socket.shutdown().await;
@@ -1684,6 +1695,36 @@ async fn a_hub_without_threads_refuses_a_new_thread_before_anything_is_written()
     assert_eq!(unasked, format!("mail hub silent (Mail hub 2.7.0) could not be asked whether it has threads (try again shortly). No other connected mail hub of this organization reaches {contact}; nothing was created"));
     assert_eq!(drawn().await, (0, None));
     assert_eq!((old_asked.load(SeqCst), new_asked.load(SeqCst)), (0, 0), "no hub was asked to make anything in all of this");
+    let before_control = drawn().await.1;
+
+    // 4. a refused create settles no OTHER create (review 2026-12-04, @threads-astra): an older create's intent,
+    //    stale by now and noted for the old hub, is neither asked about again nor dropped
+    crate::net::fixture_hubs(&w.e, w.org, OURS, &[("office", &old, Some("2.6.1"), &[contact])]);
+    let stale: i64 = w.c
+        .query_one(
+            "INSERT INTO ot.hub_thread_links (org_id, peer, name, node_id, role, granted_by, pending, create_op, create_hub, granted_at)
+             VALUES ($1,$2,'earlier',$3,'primary','@user',true,'op-earlier','office', now() - interval '10 minutes') RETURNING id",
+            &[&w.org, &PEER, &w.scout],
+        )
+        .await.unwrap().get(0);
+    let later = w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "auth-fix", "agent": "scout"})).await.unwrap_err().to_string();
+    assert_eq!(later, refused);
+    let kept: Vec<i64> = w.c.query("SELECT id FROM ot.hub_thread_links WHERE pending AND create_op = 'op-earlier'", &[]).await.unwrap().iter().map(|r| r.get(0)).collect();
+    assert_eq!(kept, vec![stale], "the older intent stands as it was");
+    assert_eq!(old_asked.load(SeqCst), 0, "and its hub was not asked about it");
+    // a caller with no right to the link is told so, whatever the hubs can do (the right is read first)
+    let no_right = w.run(&who(w.leaf, "leaf"), json!({"action": "create", "peer": PEER, "thread": "auth-fix", "agent": "scout"})).await.unwrap_err().to_string();
+    assert!(!no_right.contains("thread support"), "{no_right}");
+    w.c.execute("DELETE FROM ot.hub_thread_links WHERE id = $1", &[&stale]).await.unwrap();
+
+    // 5. ONE CREATE THROUGH THE TOOL with two hubs: made on the hub with threads, chosen once, and the older hub
+    //    (the one a plain message takes) is asked for nothing. Nobody is bound, so nobody is told or started.
+    crate::net::fixture_hubs(&w.e, w.org, OURS, &[("old-first", &old, Some("2.6.1"), &[contact]), ("new-second", &new, Some("2.7.0"), &[contact])]);
+    let made = w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "release-notes"})).await.unwrap();
+    assert_eq!((made["created"].clone(), made["thread"].clone()), (json!(true), json!("release-notes")), "{made}");
+    assert_eq!((old_asked.load(SeqCst), new_asked.load(SeqCst)), (0, 1), "one request, to the hub with threads");
+    let on: Vec<String> = w.c.query("SELECT hub FROM ot.hub_threads WHERE org_id=$1 AND name='release-notes'", &[&w.org]).await.unwrap().iter().map(|r| r.get(0)).collect();
+    assert_eq!(on, vec!["new-second".to_string()]);
 
     // CONTROL: the measure sees an intent that is written and taken away (a hub that says no after it was asked)
     faked(vec![Err("the hub said no".into())], async {
@@ -1691,6 +1732,7 @@ async fn a_hub_without_threads_refuses_a_new_thread_before_anything_is_written()
         assert!(no.contains("the hub said no"), "{no}");
     })
     .await;
+    // (case 4 put one row in by hand: the control must draw past it)
     let (rows, last) = drawn().await;
-    assert!(rows == 0 && last.is_some(), "the sequence was drawn from: {rows} {last:?}");
+    assert!(rows == 0 && last > Some(1) && before_control.is_none(), "the sequence was drawn from: {rows} {last:?}");
 }

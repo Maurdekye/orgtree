@@ -657,27 +657,29 @@ tokio::task_local! {
 /// written on the `noted` links BEFORE anything is sent (a failure to write it sends nothing). `on` Some is
 /// the same operation asked again of the hub it went to (`settle_pending`): the hub answers as it did the
 /// first time, or `Exists` when the name is another's.
-/// Refuses when no hub of the org can hold a new thread with `peer` now (`net::threads::create_hub` says
-/// why, naming the hub). Nothing is sent and nothing is written.
+/// The hub a new thread with `peer` is made on, chosen ONCE for a create: refused when no hub of the org can
+/// hold one now (`net::threads::create_hub` says why, naming the hub). Nothing is sent and nothing is written.
 #[nolog]
-async fn can_create(engine: &Arc<Engine>, org_id: i64, peer: &str) -> Result<()> {
+async fn hub_to_make_on(engine: &Arc<Engine>, org_id: i64, peer: &str) -> Result<String> {
     #[cfg(test)]
     {
         if FAKE_HUB.try_with(|_| ()).is_ok() {
-            return Ok(());
+            return Ok("fixture".to_string());
         }
     }
-    crate::net::threads::create_hub(engine, org_id, peer).await.map(|_| ())
+    crate::net::threads::create_hub(engine, org_id, peer).await
 }
 
+/// Ask hub `on` to make the thread as operation `op`. `again`: the settling of a create whose answer was
+/// unclear asks about that very operation; otherwise the hub is written on the intent before anything is sent.
 #[nolog]
-async fn hub_create(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str, op: &str, noted: &[i64], on: Option<&str>) -> Result<(Made, String)> {
+async fn hub_create(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str, op: &str, noted: &[i64], on: &str, again: bool) -> Result<(Made, String)> {
+    if !again {
+        sent_to(engine, noted, on).await?;
+    }
     #[cfg(test)]
     {
         if let Ok(fake) = FAKE_HUB.try_with(|f| f.clone()) {
-            if on.is_none() {
-                sent_to(engine, noted, "fixture").await?;
-            }
             let next = fake.lock().unwrap().pop();
             return match next {
                 Some(Ok(made)) => Ok((made, if made == Made::Unknown { "the mail hub did not answer (fixture)".to_string() } else { String::new() })),
@@ -686,15 +688,7 @@ async fn hub_create(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str, o
             };
         }
     }
-    let hid = match on {
-        Some(h) => h.to_string(),
-        None => {
-            let h = crate::net::threads::create_hub(engine, org_id, peer).await?;
-            sent_to(engine, noted, &h).await?;
-            h
-        }
-    };
-    Ok(match crate::net::threads::create(engine, org_id, peer, name, &hid, op, on.is_some()).await? {
+    Ok(match crate::net::threads::create(engine, org_id, peer, name, on, op, again).await? {
         crate::net::threads::Created::Made(_) => (Made::New, String::new()),
         crate::net::threads::Created::Exists(_) => (Made::Exists, String::new()),
         crate::net::threads::Created::Unknown(why) => (Made::Unknown, why),
@@ -881,10 +875,19 @@ async fn settle(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &str, na
 #[logged]
 async fn create(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &str, name: &str, want: Vec<(Node, Role)>, mut warnings: Vec<String>) -> Result<Value> {
     // USER 2026-12-04 mbbad86631ed1: "opening threads should be refused on a mailhub that doesn't support them".
-    // Whether a hub can hold the thread is asked BEFORE the intent is noted: a refusal writes nothing here.
-    can_create(engine, org_id, peer).await?;
+    // In this order (review 2026-12-04, @threads-astra): the caller's right to make these links, read only (it
+    // is checked again in `note_intent`'s transaction); then the hub, chosen once and used for the intent and
+    // the request; only then is anything written. A refusal here writes nothing and sends nothing, and settles
+    // no other create (`run` leaves `settle_pending` to the other actions).
+    {
+        let c = engine.db.get().await?;
+        let c: &tokio_postgres::Client = &c;
+        let st = standing(c, org_id, actor).await?;
+        check_links(c, actor, st, &want).await?;
+    }
+    let hub = hub_to_make_on(engine, org_id, peer).await?;
     let (noted, op) = retry!("thread create", note_intent(engine, org_id, actor, peer, name, &want))?;
-    let (made, unclear) = match hub_create(engine, org_id, peer, name, &op, &noted, None).await {
+    let (made, unclear) = match hub_create(engine, org_id, peer, name, &op, &noted, &hub, false).await {
         Ok((m, why)) => (Ok(m), why),
         Err(e) => (Err(e), String::new()),
     };
@@ -1013,7 +1016,7 @@ pub async fn settle_pending(engine: &Arc<Engine>, org_id: i64) -> Result<usize> 
     let mut ended = 0;
     for s in &creates {
         let end = match (&s.op, &s.hub) {
-            (Some(op), Some(hub)) => match hub_create(engine, org_id, &s.peer, &s.name, op, &[], Some(hub)).await {
+            (Some(op), Some(hub)) => match hub_create(engine, org_id, &s.peer, &s.name, op, &[], hub, true).await {
                 Ok((Made::New, _)) => {
                     // the node that asked, by its id, under the name it has now (review 2026-12-04: by its name a
                     // rename dropped a valid create, or gave it to whoever took the name)
@@ -1750,7 +1753,10 @@ pub async fn run(engine: &Arc<Engine>, org_id: i64, actor: &Actor, a: &Args) -> 
         refuse!(BadRequest, "action is list, create, grant, revoke, close, reopen, request or deny, not {action:?}");
     }
     let peer = peer_arg(a)?;
-    if action != "revoke" {
+    // not before a create either: a create that is refused (no hub can hold the thread, no right to the link)
+    // must change nothing, and settling replays an older create (review 2026-12-04, @threads-astra). The other
+    // actions and the list settle what is stale.
+    if !matches!(action, "revoke" | "create" | "apply_preset") {
         if let Err(e) = settle_pending(engine, org_id).await {
             tracing::warn!(org_id, error = %format!("{e:#}"), "stale pending thread links were not settled");
         }
