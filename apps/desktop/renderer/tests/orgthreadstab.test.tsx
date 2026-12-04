@@ -228,3 +228,18 @@ test('§5 a project binder wears its mark and its bare name', async (t) => {
   assert.equal(chip.querySelector('.cc-name')!.textContent, 'queue')
   assert.equal(chip.querySelector('button.chip-x')!.getAttribute('aria-label'), 'Unbind project queue', 'the ✕ still says what it is')
 })
+
+// Review 2026-12-04 (@threads-astra): when NO hub of the org has threads, the tab named no hub ("This mail hub has
+// no threads yet"). It names them, in the note, on Create and on a preset's Use.
+test('§6 no hub of the org has threads: the hubs are named on Create and on a preset', async (t) => {
+  engine(t)
+  const net = { slug: 'acme', hubs: [{ enabled: true, connected: true, name: 'depot', version: '2.6.1', features: ['blocks'], roster: [{ slug: 'sam.77aa01' }] }] }
+  const preset = { id: 7, name: 'triage', ref: 'triage#7', binder: { name: 'scout', kind: 'agent' }, weak: [] }
+  const { view } = await mount(t, net, { threads: THREADS, thread_presets: [preset] })
+  const why = 'Mail hub depot (Mail hub 2.6.1) has no thread support: threads need Mail hub 2.7.0 or later.'
+  assert.deepEqual([...view.el.querySelectorAll('.org-threads-note')].map((n) => n.textContent), [why])
+  const create = view.el.querySelector<HTMLButtonElement>('form.org-threads-new button[type="submit"]')!
+  assert.deepEqual([create.disabled, create.title], [true, why])
+  const use = [...view.el.querySelectorAll('.org-threads-preset button')].find((b) => b.textContent === 'Use') as HTMLButtonElement
+  assert.deepEqual([use.disabled, use.title], [true, why])
+})

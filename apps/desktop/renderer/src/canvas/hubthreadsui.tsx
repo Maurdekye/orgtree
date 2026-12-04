@@ -26,7 +26,7 @@ import { ORG_INBOX_NOT_HERE } from './threadrefs'
 import {
   NO_THREADS_HUB, THREAD_FOLD, THREAD_FOLD_W, heldHubThreads, hubThreadOf, hubThreadsOf, hubThreadsSupport,
   hubThreadsVersion, mergeThreads, parseThreadKey, presetLinksWords, subscribeHubThreads, threadAddress, threadChipClass,
-  newThreadOff, threadChipId, threadChips, threadContacts, threadKey, threadNodeChoices, threadNodeWords, threadPeer, threadRef,
+  newThreadOff, noThreadsHubWhy, threadChipId, threadChips, threadContacts, threadKey, threadNodeChoices, threadNodeWords, threadPeer, threadRef,
   presetBinderArg, threadRequestRow, threadRequestWords, threadRowActions, threadRows, threadNameNote, threadSlug, threadTitle, threadsSig, validThreadName,
 } from './hubthreads'
 import type { ThreadInbox, ThreadNode } from './hubthreads'
@@ -261,11 +261,12 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
   const contactWhy = support === 'ok' ? newThreadOff(contact, net?.hubs ?? null) : null
   const canCreate = support === 'ok' && !contactWhy && !!peer && validThreadName(slugName)
   const binders = threadNodeOptions(threadNodeChoices(nodes, 'binder'), nodes)
-  const hubWhy = support === 'hub' ? NO_THREADS_HUB : undefined
+  // no hub of the org has threads: said with the hubs named, on Create and on a preset's Use alike
+  const hubWhy = support === 'hub' ? noThreadsHubWhy(net?.hubs ?? null) : undefined
   const requests = inbox?.thread_requests ?? [], presets = inbox?.thread_presets ?? []
   return (
     <div className="org-threads">
-      {support === 'hub' && <div className="dim org-threads-note" role="note">{NO_THREADS_HUB}</div>}
+      {hubWhy && <div className="dim org-threads-note" role="note">{hubWhy}</div>}
       {contactWhy && <div className="dim org-threads-note" role="note">{contactWhy}</div>}
       <form className="org-threads-new" aria-label="New thread" onSubmit={(e) => {
         e.preventDefault()

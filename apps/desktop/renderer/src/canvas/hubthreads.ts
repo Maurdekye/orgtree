@@ -118,14 +118,29 @@ export function hubThreadsSupport(inbox: ThreadInbox | null | undefined,
  *  threads (net/threads.rs `hub_to_create`), so it is off only when every enabled hub that lists the contact says
  *  it has none; the reason names those hubs. A hub that tells no features is not counted against threads, and an
  *  address no hub lists is the engine's to judge. */
-export function newThreadOff(contact: string,
-  hubs?: readonly (Pick<NetHub, 'features' | 'enabled'> & { name?: string | null; version?: string | null; address?: string; roster?: readonly { slug: string }[] })[] | null): string | null {
+type ThreadHub = Pick<NetHub, 'features' | 'enabled'> & { name?: string | null; version?: string | null; address?: string; connected?: boolean; roster?: readonly { slug: string }[] }
+
+export function newThreadOff(contact: string, hubs?: readonly ThreadHub[] | null): string | null {
   const address = threadAddress(contact)
   if (!address || !hubs) return null
-  const reach = hubs.filter((h) => h.enabled !== false && (h.roster ?? []).some((p) => threadAddress(p.slug) === address))
+  // as the engine chooses: among the hubs that are CONNECTED (a hub that is away makes no thread, whatever it
+  // listed or could do when it was last heard; review 2026-12-04, @threads-astra). One whose connection is not
+  // told counts as connected.
+  const reach = hubs.filter((h) => h.enabled !== false && h.connected !== false && (h.roster ?? []).some((p) => threadAddress(p.slug) === address))
   if (!reach.length || reach.some((h) => !Array.isArray(h.features) || h.features.includes('threads'))) return null
-  const names = reach.map((h) => (h.name || h.address || 'this one') + (h.version ? ` (Mail hub ${h.version.replace(/^v/, '')})` : ''))
+  return hubsWithoutThreads(reach)
+}
+
+/** The sentence that names hubs without threads, each with the version it told. */
+export function hubsWithoutThreads(hubs: readonly ThreadHub[]): string {
+  const names = hubs.map((h) => (h.name || h.address || 'this one') + (h.version ? ` (Mail hub ${h.version.replace(/^v/, '')})` : ''))
   return `Mail hub${names.length > 1 ? 's' : ''} ${names.join(' and ')} ${names.length > 1 ? 'have' : 'has'} no thread support: threads need Mail hub 2.7.0 or later.`
+}
+
+/** Why NO thread can be made in this org at all (`hubThreadsSupport` says `hub`): its enabled hubs, named. */
+export function noThreadsHubWhy(hubs?: readonly ThreadHub[] | null): string {
+  const on = (hubs ?? []).filter((h) => h.enabled !== false)
+  return on.length ? hubsWithoutThreads(on) : NO_THREADS_HUB
 }
 
 // ------------------------------------------------------------------ the canvas: chips and lines

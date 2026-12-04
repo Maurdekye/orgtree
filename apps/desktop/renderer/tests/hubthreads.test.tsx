@@ -351,4 +351,15 @@ test('newThreadOff: per contact, any hub with threads is enough; a hub that says
   assert.equal(newThreadOff('new.000000', [old, cap]), null)
   assert.equal(newThreadOff('', [old]), null)
   assert.equal(newThreadOff('sam.77aa01', null), null)
+  // Review 2026-12-04 (@threads-astra): as the engine, only CONNECTED hubs count. A hub that is away and had
+  // threads (or told nothing) does not keep Create on when the only connected hub that reaches the contact is old
+  const away = { ...cap, roster: old.roster, connected: false }
+  assert.equal(newThreadOff('sam.77aa01', [{ ...old, connected: true }, away]), 'Mail hub depot (Mail hub 2.6.1) has no thread support: threads need Mail hub 2.7.0 or later.')
+  assert.equal(newThreadOff('sam.77aa01', [{ ...old, connected: true }, { enabled: true, connected: false, roster: old.roster }]), 'Mail hub depot (Mail hub 2.6.1) has no thread support: threads need Mail hub 2.7.0 or later.')
+  assert.equal(newThreadOff('sam.77aa01', [{ ...old, connected: true }, { ...away, connected: true }]), null, 'POSITIVE CONTROL: connected, it is the way')
+  assert.equal(newThreadOff('sam.77aa01', [{ ...old, connected: false }]), null, 'nothing connected reaches it: the engine says so')
+  // no hub of the org has threads: the hubs are named there too
+  const { noThreadsHubWhy } = await import('../src/canvas/hubthreads')
+  assert.equal(noThreadsHubWhy([old, { ...v1, enabled: false }]), 'Mail hub depot (Mail hub 2.6.1) has no thread support: threads need Mail hub 2.7.0 or later.')
+  assert.equal(noThreadsHubWhy(null), NO_THREADS_HUB)
 })
