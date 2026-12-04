@@ -833,17 +833,18 @@ module.exports = async (page) => {
       // previews: one line, with the whole text in a tooltip
       const previews = [...t.querySelectorAll('tbody .listener-mail .listener-mail-link, tbody .listener-ack .listener-mail-link')].map((p) => {
         const titled = [p, ...p.querySelectorAll('[title]')].map((e) => e.title).join(' ')
-        return { h: Math.round(r(p).height), text: own(p).slice(0, 40), tooltip: titled.length > 0 }
+        return { h: Math.round(r(p).height), text: own(p).slice(0, 40), tooltip: titled.includes(own(p).replace(/…$/, '')), title: titled.slice(0, 120) }
       })
       const font = (el) => el ? getComputedStyle(el).fontSize : null
-      return { pane: Math.round(pane.clientWidth), table: Math.round(r(t).width), sideways: pane.scrollWidth - pane.clientWidth,
+      return { fit: t.className, cols: Object.fromEntries([...t.querySelectorAll('thead th')].map((h) => [h.textContent, Math.round(r(h).width)])),
+        pane: Math.round(pane.clientWidth), table: Math.round(r(t).width), sideways: pane.scrollWidth - pane.clientWidth,
         line: Math.round(line), maxRow: Math.max(...rows.map((x) => x.h)), rows, cut, previews,
         fonts: { td: font(t.querySelector('tbody tr.listener-row td.slot-wait')), agent: font(t.querySelector('tbody tr.listener-row .slot-agent')),
           head: font(t.querySelector('thead th')), button: font(t.querySelector('td.slot-action button')) } }
     })
-    for (const w of [980, 840, 740, 640]) {
+    for (const [w, set] of [[980, 'iq'], [840, 'iq'], [740, 'iq'], [640, 'iq'], [600, 'iq'], [520, 'iq'], [440, 'iq'], [740, 'long'], [520, 'long']]) {
       await page.resize(`${w + 20}x700`)
-      await page.goto(`/?scene=deskinbox&mode=history&w=${w}&iq=1`)
+      await page.goto(`/?scene=deskinbox&mode=history&w=${w}&${set}=1`)
       await page.waitFor('#desk-inbox .project-desk .cc-tabs', { timeout: 15000 })
       await page.eval(async () => {
         document.querySelector('#desk-inbox .cc-tabs button[data-tab="inbox"]').click()
@@ -851,11 +852,25 @@ module.exports = async (page) => {
         [...document.querySelectorAll('#desk-inbox .mail-folders button')].find((b) => b.textContent.startsWith('listeners')).click()
         await new Promise((r) => setTimeout(r, 900))
       })
-      await settle()
-      const m = await measure()
-      m.ok = m.sideways <= 0 && m.maxRow <= m.line + 6 && !m.cut.length && m.previews.every((p) => p.tooltip)
-      details['w' + w] = m
-      screenshots.push(await page.screenshot(`${prefix}-listener-rows-${w + 20}x700`))
+      // both mention layouts: the default, and the opt-in "wrap object mentions" the user's rows wrapped in
+      for (const wrap of [false, true]) {
+        // the setting's two parts: the root class, and each mail chip as the fragmentable span ObjectMentionButton
+        // renders while it is on (mentionwrap.tsx; same classes and children, only the tag differs)
+        await page.eval((on) => {
+          document.documentElement.classList.toggle('wrap-object-mentions', on)
+          if (on) for (const b of document.querySelectorAll('#desk-inbox .listener-mail-link > button.ref-chip')) {
+            const span = document.createElement('span')
+            for (const a of b.attributes) if (a.name !== 'type') span.setAttribute(a.name, a.value)
+            span.setAttribute('role', 'button'); span.tabIndex = 0
+            span.append(...b.childNodes); b.replaceWith(span)
+          }
+        }, wrap)
+        await settle()
+        const m = await measure()
+        m.ok = m.sideways <= 0 && m.maxRow <= m.line + 6 && !m.cut.length && m.previews.every((p) => p.tooltip && p.h <= 20)
+        details['w' + w + (set === 'long' ? '-long' : '') + (wrap ? '-wrap' : '')] = m
+        screenshots.push(await page.screenshot(`${prefix}-listener-rows-${set === 'long' ? 'long-' : ''}${wrap ? 'wrap-' : ''}${w + 20}x700`))
+      }
     }
     return { details, screenshots }
   }
@@ -889,7 +904,8 @@ module.exports = async (page) => {
       const own = (el) => { const c = el.cloneNode(true); c.querySelectorAll('.tier, .project-mark, .wd-glyph, .wd-once').forEach((x) => x.remove())
         return c.textContent.replace(/\s+/g, ' ').trim() }
       // reachable: a tooltip on it, inside its cell, or under it holds the whole text, or it unfolds (aria-expanded)
-      const reachable = (el, text) => {
+      const reachable = (el, full) => {
+        const text = full.replace(/…$/, '')
         const cell = el.closest('td, th')
         for (let a = el; a && cell.contains(a); a = a.parentElement) if ((a.title || '').includes(text) || a.hasAttribute('aria-expanded')) return true
         return [...el.querySelectorAll('[title], [aria-expanded]')].some((d) => (d.title || '').includes(text) || d.hasAttribute('aria-expanded'))

@@ -82,7 +82,8 @@ test('a desk table fits the desk at its normal widths; only below its floor does
   for (const selector of ['.slots-table.listeners-table', '.slots-table.mail-listeners-table', '.slots-table.mail-listeners-table.ack']) {
     for (const r of find(selector)) {
       const floor = decl(r, 'min-width')
-      if (floor) assert.ok(px(floor) <= 680, `${selector} min-width ${floor}`)
+      // no floor at all (0) is the Mail tab listeners' since USER 2026-12-04 m55891a0263d9: it never scrolls sideways
+      if (floor) assert.ok(floor === '0' || px(floor) <= 680, `${selector} min-width ${floor}`)
     }
   }
   assert.equal(decl(one('.slots-table-scroll'), 'container-type'), 'inline-size', 'the table pane is a size container')
