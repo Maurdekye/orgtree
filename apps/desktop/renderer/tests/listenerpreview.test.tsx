@@ -45,3 +45,38 @@ test('a shortened Mail or Ack preview keeps its whole text in its hover, before 
     assert.equal(chip.getAttribute('data-mail-action-label'), `“${full}”`, 'the fresh read keeps it as the first line')
   }
 })
+
+// THE COMPACT STEP (coordinator m1f33f65a956a, after the 8px step still clipped below about 500px): the table carries short
+// forms the last fit step shows, each with the whole in a tooltip: abbreviated headers, times in their largest unit,
+// the take back button as its icon, the watchdog chip as its glyph (its tooltip names the dog). The visible text of every
+// step above it is unchanged.
+test('the compact step: every header, time and action carries its short form, the whole stays in reach', async (t) => {
+  const op = async () => ({ project: 'iq', ack: true, history: finished, history_next: null, working }) as unknown as OpResult
+  const view = await mountView(<DeskDogsProvider value={{ org: 'org', dogs: [dog], open: noop }}>
+    <MailListenersView node={map.get('iq')!} state={mailListenerState('iq', [dog])} map={map} rows={[]} ack dogs={[dog]}
+      onOpenMail={noop} op={op} toast={noop} />
+  </DeskDogsProvider>, (el) => el)
+  t.after(() => view.unmount())
+  await inAct(async () => { await flush(4) })
+  const T = '.mail-listeners-table'
+  for (const th of view.el.querySelectorAll<HTMLElement>(`${T} thead th`)) {
+    const label = th.textContent ?? ''
+    if (label === 'Agent' || label === 'Mail' || label === 'Ack' || label === 'Held') continue
+    assert.ok(th.dataset.short && th.dataset.short.length < label.length, `${label} has a shorter form: ${th.dataset.short}`)
+    assert.ok(th.title.startsWith(label), `${label}'s tooltip names it in full: ${th.title}`)
+  }
+  const times = [...view.el.querySelectorAll<HTMLElement>(`${T} tbody .slot-time`)]
+  assert.ok(times.length >= 4)
+  for (const time of times) {
+    const short = time.dataset.short ?? ''
+    assert.match(short, /^(<1m|\d+[mhd])$/, `${time.textContent} has a one-unit short form: ${short}`)
+    assert.ok(time.title, 'its whole time is in its tooltip')
+  }
+  const back = view.el.querySelector<HTMLButtonElement>(`${T} button[data-action="take-back"]`)!
+  assert.equal(back.textContent, 'take back', 'the label is unchanged above the compact step')
+  assert.ok(back.querySelector('svg.listener-action-icon'), 'and the button carries its icon for the compact step')
+  assert.ok(back.querySelector('.listener-action-label'))
+  assert.match(back.title, /take this job back/)
+  const chip = view.el.querySelector<HTMLElement>(`${T} .listener-dog-cell .watchdog-link`)!
+  assert.match(chip.title || chip.getAttribute('aria-label') || '', /take-jobs/, 'the chip names its dog without its label')
+})

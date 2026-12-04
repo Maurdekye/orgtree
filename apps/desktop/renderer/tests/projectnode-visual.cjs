@@ -842,7 +842,7 @@ module.exports = async (page) => {
         fonts: { td: font(t.querySelector('tbody tr.listener-row td.slot-wait')), agent: font(t.querySelector('tbody tr.listener-row .slot-agent')),
           head: font(t.querySelector('thead th')), button: font(t.querySelector('td.slot-action button')) } }
     })
-    for (const [w, set] of [[980, 'iq'], [840, 'iq'], [740, 'iq'], [640, 'iq'], [600, 'iq'], [520, 'iq'], [440, 'iq'], [740, 'long'], [520, 'long']]) {
+    for (const [w, set] of [[980, 'iq'], [840, 'iq'], [740, 'iq'], [640, 'iq'], [600, 'iq'], [520, 'iq'], [440, 'iq'], [400, 'iq'], [740, 'long'], [520, 'long'], [400, 'long']]) {
       await page.resize(`${w + 20}x700`)
       await page.goto(`/?scene=deskinbox&mode=history&w=${w}&${set}=1`)
       await page.waitFor('#desk-inbox .project-desk .cc-tabs', { timeout: 15000 })
