@@ -30,7 +30,10 @@ use crate::engine::Engine;
 
 /// How long one reading of `tailscale status` is reused: the panel asks
 /// every few seconds while it is open ("this page updates when it's done").
-const TS_FRESH: Duration = Duration::from_secs(2);
+pub(crate) const TS_FRESH: Duration = Duration::from_secs(2);
+/// Longer cache TTL shared by background door/remote-access checks when no
+/// panel needs fresh status and no address change is being confirmed.
+pub(crate) const TS_BG_FRESH: Duration = TS_FRESH;
 const TS_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The firewall rule's name (one rule; turning phone access on again replaces it).
@@ -203,6 +206,12 @@ pub fn parse_status(v: &Value) -> Tailscale {
     }
 }
 
+/// Parse a Tailscale LocalAPI HTTP/1.0 200 OK JSON object response.
+#[nolog]
+fn parse_localapi_http(_raw: &[u8]) -> Option<Value> {
+    None
+}
+
 /// Ask the CLI now.
 #[logged]
 async fn read_tailscale() -> Tailscale {
@@ -233,12 +242,24 @@ async fn read_tailscale() -> Tailscale {
 /// The PC's Tailscale state, at most `TS_FRESH` old.
 #[logged]
 pub async fn tailscale(engine: &Engine) -> Tailscale {
+    tailscale_cached(engine, TS_FRESH).await
+}
+
+/// The PC's Tailscale state, reusing any cached reading younger than `max_age`.
+#[logged]
+pub async fn tailscale_cached(engine: &Engine, max_age: Duration) -> Tailscale {
+    tailscale_cached_with(engine, max_age, read_tailscale).await
+}
+
+#[nolog]
+async fn tailscale_cached_with<F, Fut>(engine: &Engine, _max_age: Duration, fetch: F) -> Tailscale
+where F: FnOnce() -> Fut, Fut: std::future::Future<Output = Tailscale> {
     if let Some(c) = engine.phone.ts.load_full() {
         if c.0.elapsed() < TS_FRESH {
             return c.1.clone();
         }
     }
-    let t = read_tailscale().await;
+    let t = fetch().await;
     engine.phone.ts.store(Some(Arc::new((Instant::now(), t.clone()))));
     t
 }
@@ -2247,5 +2268,68 @@ mod linux_hubchat_tests {
             "That setup code didn't work: it was already used, replaced by a newer one, or more than 10 minutes old. \
              On your computer, click New code and scan again.\n\nSetup code: ABCD-EFGH expired"
         );
+    }
+}
+
+#[cfg(test)]
+mod tailscale_localapi_tests {
+    use super::*;
+
+    #[test]
+    fn tailscale_localapi_http_response_parses_status_json_and_rejects_errors() {
+        let body = json!({
+            "BackendState": "Running",
+            "Self": {
+                "HostName": "workstation",
+                "DNSName": "workstation.tail123.ts.net.",
+                "UserID": 42,
+                "TailscaleIPs": ["100.64.191.126", "fd7a:115c:a1e0::1"],
+                "KeyExpiry": "2027-06-01T00:00:00Z"
+            },
+            "User": { "42": { "LoginName": "user@example.invalid" } },
+            "CurrentTailnet": { "Name": "example.invalid" }
+        });
+        let raw = format!(
+            "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nTailscale-Cap: 148\r\n\r\n{}",
+            body
+        );
+        let parsed = parse_localapi_http(raw.as_bytes()).expect("valid 200 JSON LocalAPI reply");
+        let ts = parse_status(&parsed);
+        assert_eq!(ts.state, "T2");
+        assert_eq!(ts.ipv4.as_deref(), Some("100.64.191.126"));
+        assert_eq!(ts.dns.as_deref(), Some("workstation.tail123.ts.net"));
+        assert_eq!(ts.account.as_deref(), Some("user@example.invalid"));
+
+        assert!(parse_localapi_http(b"HTTP/1.1 401 Unauthorized\r\n\r\nauthentication failed").is_none());
+        assert!(parse_localapi_http(b"HTTP/1.0 500 Internal Server Error\r\n\r\n{}").is_none());
+        assert!(parse_localapi_http(b"HTTP/1.0 200 OK\r\nContent-Type: application/json").is_none());
+        assert!(parse_localapi_http(b"HTTP/1.0 200 OK\r\n\r\nnot-json").is_none());
+        assert!(parse_localapi_http(b"HTTP/1.0 200 OK\r\n\r\n[1,2,3]").is_none());
+    }
+
+    #[tokio::test]
+    async fn tailscale_background_cache_reuses_longer_ttl_while_panel_and_confirm_refresh() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        assert!(TS_BG_FRESH >= Duration::from_secs(60), "background TTL must exceed 60s to deduplicate 30s loops");
+        let engine = Engine::for_tests(std::path::PathBuf::new());
+        let old = Tailscale { state: "T2", ipv4: Some("100.64.0.1".into()), ..Default::default() };
+        engine.phone.ts.store(Some(Arc::new((Instant::now() - Duration::from_secs(30), old.clone()))));
+        let calls = AtomicUsize::new(0);
+
+        // Background check with TS_BG_FRESH reuses the 30 s old reading with zero fetches.
+        let got = tailscale_cached_with(&engine, TS_BG_FRESH, || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Tailscale { state: "T2", ipv4: Some("100.64.0.2".into()), ..Default::default() }
+        }).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "background check must reuse cache within TS_BG_FRESH");
+        assert_eq!(got.ipv4.as_deref(), Some("100.64.0.1"));
+
+        // Interactive panel / confirm check with TS_FRESH (2 s) refreshes the 30 s old reading.
+        let fresh = tailscale_cached_with(&engine, TS_FRESH, || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Tailscale { state: "T2", ipv4: Some("100.64.0.2".into()), ..Default::default() }
+        }).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "panel/confirm check must refresh stale reading");
+        assert_eq!(fresh.ipv4.as_deref(), Some("100.64.0.2"));
     }
 }
