@@ -328,7 +328,18 @@ pub(crate) async fn hub_features_known(engine: &Engine, org_id: i64, hub_id: &st
     if let (Some(features), Some((_, at))) = (known, keep) {
         engine.net.presence.features.pin().insert(key, (features, at));
     }
+    // the feed's hub rows carry them (`net::block`): the desktop reads again when they are first known or have
+    // changed, and hears nothing of a refresh that says the same (review 2026-12-04, @threads-astra)
+    if features_news(cached.map(|c| c.0), read) {
+        crate::changes::notify_id(engine, org_id, vec![crate::changes::Change::Net]);
+    }
     known
+}
+
+/// Is what a hub just said of its features news to the feed: read now, and not what was known before?
+#[nolog]
+pub(crate) fn features_news(cached: Option<Features>, read: Option<Features>) -> bool {
+    read.is_some() && read != cached
 }
 
 /// `hub_features_known`, a hub that cannot be read counting as one without the features.

@@ -302,3 +302,16 @@ fn a_hubs_features_are_named_as_its_healthz_names_them() {
     state.forget(1, "office");
     assert_eq!(state.features_read(1, "office"), None, "a lost connection forgets them");
 }
+
+/// Review 2026-12-04 (@threads-astra): the feed is told when a hub's features are first known or change, and not
+/// by a refresh that says the same or by a read that failed.
+#[test]
+#[nolog]
+fn a_hubs_features_are_news_to_the_feed_when_first_known_or_changed() {
+    let (old, new) = (Features { last_active: true, threads: false }, Features { last_active: true, threads: true });
+    assert!(features_news(None, Some(old)), "first known");
+    assert!(features_news(Some(old), Some(new)), "upgraded in place");
+    assert!(features_news(Some(new), Some(old)));
+    assert!(!features_news(Some(new), Some(new)), "the same again");
+    assert!(!features_news(Some(new), None) && !features_news(None, None), "a failed read says nothing");
+}
