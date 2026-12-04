@@ -27,14 +27,16 @@ export function useFitLevel(pane: RefObject<HTMLElement | null>, table: RefObjec
     if (!p || !t) return
     const fit = () => setLevel(fitLevel(p, t))
     fit()
-    const RO = p.ownerDocument.defaultView?.ResizeObserver
-    if (!RO) return
-    // the pane's width, and the table's rows (a new name or job changes what fits)
-    const watch = new RO(fit)
-    watch.observe(p)
-    const rows = new (p.ownerDocument.defaultView!.MutationObserver)(fit)
-    rows.observe(t, { childList: true, subtree: true, characterData: true })
-    return () => { watch.disconnect(); rows.disconnect() }
+    const view = p.ownerDocument.defaultView
+    // the pane's width and the table's own size (a longer name or time grows it), and rows coming and going. Not text
+    // edits: the age clock rewrites a time every second, and each measure forces up to five layouts (review m016c5b5a243b);
+    // a time that grows the table is a size change the resize observer sees.
+    const RO = view?.ResizeObserver
+    const watch = RO ? new RO(fit) : null
+    watch?.observe(p); watch?.observe(t)
+    const rows = view?.MutationObserver ? new view.MutationObserver(fit) : null
+    rows?.observe(t, { childList: true, subtree: true })
+    return () => { watch?.disconnect(); rows?.disconnect() }
   }, [pane, table])
   return level
 }

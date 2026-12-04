@@ -3950,12 +3950,15 @@ button.project-slots-badge, button.project-listeners-badge, button.project-queue
 .project-mail-listeners .slots-table-scroll { overflow-x: hidden; }
 .mail-listeners-table .listener-row > * { white-space: nowrap; font-size: 11px; padding: 2px 3px; }
 .mail-listeners-table .listener-row > :is(.listener-mail, .listener-ack) { width: 50%; max-width: 0; }
+/* ...but never below about nine characters: the table measures this floor and steps down before a preview vanishes
+   (review m016c5b5a243b) */
+.mail-listeners-table .listener-row > :is(.listener-mail, .listener-ack) :is(.listener-mail-link, .ending-word) { min-width: 9ch; }
 .mail-listeners-table .slot-no { min-width: 0; }
 .mail-listeners-table .listener-dog-cell .watchdog-link { gap: 3px; padding: 0 4px; font-size: 10.5px; }
 .mail-listeners-table .listener-dog-cell .watchdog-link-name { min-width: auto; overflow: visible; }
 .mail-listeners-table .slot-action > button { min-height: 0; padding: 1px 6px; }
 /* a table that still does not fit steps its body down a size at a time (fittable.ts: .fit-1 .. .fit-3, then the compact .fit-4; the smallest
-   that fits), and a narrow pane shrinks the shared header row of every desk table the same way */
+   that fits), its header row with it */
 .mail-listeners-table.fit-1 .listener-row > * { font-size: 10px; padding: 1px 2px; }
 .mail-listeners-table.fit-1 .listener-dog-cell .watchdog-link { font-size: 9.5px; padding: 0 3px; }
 .mail-listeners-table.fit-1 .slot-action > button { font-size: 10px; padding: 1px 4px; }
@@ -3976,9 +3979,11 @@ button.project-slots-badge, button.project-listeners-badge, button.project-queue
 .mail-listeners-table.fit-4 .slot-time[data-short]::after { content: attr(data-short); font-size: 8px; }
 .slots-table.fit-4 thead th[data-short] { font-size: 0; }
 .slots-table.fit-4 thead th[data-short]::after { content: attr(data-short); font-size: 8px; }
-@container (max-width: 699px) { .slots-table thead th { font-size: 10px; padding: 3px 2px; } }
-@container (max-width: 579px) { .slots-table thead th { font-size: 9px; padding: 2px 1px; } }
-@container (max-width: 519px) { .slots-table thead th { font-size: 8px; padding: 2px 1px; } }
+/* the header row steps with its own table (review m016c5b5a243b: a pane-width query also shrank the slots and event-listener
+   tables, which do not step); keyed to the fit classes, so the desk tables keep one header style */
+.slots-table.fit-1 thead th { font-size: 10px; padding: 3px 2px; }
+.slots-table.fit-2 thead th { font-size: 9px; padding: 2px 1px; }
+.slots-table:is(.fit-3, .fit-4) thead th { font-size: 8px; padding: 2px 1px; }
 .mail-listeners-table .listener-via { font-size: 11px; opacity: .6; margin-top: 2px; }
 .listeners-table .listener-mail-link { color: var(--listener); }
 .listeners-table .listener-mail-link.unavailable { color: var(--dim); cursor: default; text-decoration: none; }
