@@ -148,7 +148,7 @@ test('listener previews keep a measured minimum; only a stepping table shrinks i
   assert.match(decl(floor, 'min-width') ?? '', /^\d+ch$/, 'a minimum in characters, so it scales with each step')
   assert.ok(Number(decl(floor, 'min-width')!.replace('ch', '')) >= 8)
   const paneShrinks = all.filter((r) => r.at.startsWith('@container') && r.selectors.some((s) => /thead th/.test(s)))
-  assert.deepEqual(paneShrinks.map((r) => r.at + ' ' + r.selectors.join(', ')), [], 'no width query shrinks every desk table's header')
+  assert.deepEqual(paneShrinks.map((r) => r.at + ' ' + r.selectors.join(', ')), [], "no width query shrinks every desk table's header")
   for (const level of [1, 2, 3, 4]) assert.ok(find(`.slots-table.fit-${level} thead th`).length + find(`.slots-table:is(.fit-3, .fit-4) thead th`).length > 0,
     `fit-${level} has its header size`)
 })
