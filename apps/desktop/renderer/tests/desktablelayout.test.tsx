@@ -131,7 +131,7 @@ test('the Mail tab listeners: every cell one line, columns sized to their conten
   assert.equal(decl(one('.project-mail-listeners .slots-table-scroll'), 'overflow-x'), 'hidden', 'never a sideways scroll')
 })
 
-test('the Mail tab listeners' compact step shows the short forms and hides only what a tooltip still holds', () => {
+test("the Mail tab listeners' compact step shows the short forms and hides only what a tooltip still holds", () => {
   assert.equal(decl(one('.mail-listeners-table.fit-4 .listener-dog-cell .watchdog-link-name'), 'display'), 'none', 'the chip is its glyph')
   assert.equal(decl(one('.mail-listeners-table.fit-4 .listener-action-label'), 'display'), 'none', 'take back is its icon')
   assert.equal(decl(one('.mail-listeners-table .listener-action-icon'), 'display'), 'none', 'the icon only in the compact step')
