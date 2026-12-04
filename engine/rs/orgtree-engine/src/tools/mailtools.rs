@@ -711,12 +711,13 @@ pub async fn inbox(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Resul
     let allowed = match action {
         "list" => vec!["action", "cursor", "limit", "project", "folder", "status", "thread"], "fetch" => vec!["action", "message_ids", "project", "folder", "status"],
         "chunk" => vec!["action", "delivery_id", "message_id", "chunk_index", "project", "folder", "status"],
-        "conversation" => vec!["action", "peer", "cursor", "limit"],
+        // `thread`: with an @net: peer, only the mail of that hub thread (review 2026-12-04, finding 9)
+        "conversation" => vec!["action", "peer", "cursor", "limit", "thread"],
         _ => crate::refuse!(BadRequest, "action must be list, fetch, chunk or conversation"),
     };
     if args.as_object().map(|a| a.keys().any(|k| !allowed.contains(&k.as_str()))).unwrap_or(true) {
         if action == "conversation" {
-            crate::refuse!(BadRequest, "conversation reads your own mail with one correspondent; it takes peer, cursor and limit only");
+            crate::refuse!(BadRequest, "conversation reads your own mail with one correspondent; it takes peer, cursor, limit and (for an @net: peer) thread only");
         }
         crate::refuse!(BadRequest, "the manual inbox reads your own mailbox, or a project's mail with project=<name>; it takes no agent, node, org or mailbox argument");
     }
@@ -850,7 +851,12 @@ async fn conversation(engine: &Arc<Engine>, client: &tokio_postgres::Client, me:
         None => None,
         Some(v) => Some(c::Cursor::decode(me.id, v.as_str().unwrap_or(""))?),
     };
-    let (rows, older) = c::page(client, &who, &peer, cursor.as_ref(), limit).await?;
+    let thread = match args.get("thread").filter(|v| !v.is_null()) {
+        None => None,
+        Some(Value::String(t)) if crate::domain::hub_threads::valid_name(t) => Some(t.as_str()),
+        Some(_) => crate::refuse!(BadRequest, "{}", crate::domain::hub_threads::NAME_RULE),
+    };
+    let (rows, older) = c::page_in(client, &who, &peer, thread, cursor.as_ref(), limit).await?;
     // newest first until the page's character budget is spent (always one)
     let mut shown: Vec<(Value, c::Cursor)> = Vec::new();
     let mut spent = 0usize;

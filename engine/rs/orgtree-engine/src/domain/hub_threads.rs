@@ -1304,12 +1304,27 @@ async fn listeners(c: &impl GenericClient, org: i64, projects: &[i64]) -> Result
 
 /// Of these agents (the ones in a turn), who holds a job of a project-bound thread, as `(worker, binding)`: in
 /// ACK mode a job that is open, in round-robin one whose copy was delivered in the turn that is still running
-/// (plan section 4.9). Read from each worker's newest 200 mails, so the cost never grows with a queue's history.
+/// (plan section 4.9).
+///
+/// An open ACK job is read from the claim itself, through the index of open claims by claimer
+/// (`mail_checkup_page`, migration 0057), so it counts however much mail the worker got since: it used to be
+/// looked for among the worker's newest 200 mails and dropped out after enough of them (review 2026-12-04,
+/// finding 8). A round-robin job counts only for the turn its copy came in, which is still running, so that
+/// copy is among the worker's newest mail; that half keeps the bounded look. Neither read grows with a queue's
+/// history.
 #[logged]
 async fn thread_workers(c: &impl GenericClient, org: i64, turning: &[i64]) -> Result<Vec<(i64, i64)>> {
     let rows = c
         .query(
-            "SELECT DISTINCT w.id, (j.extra->'org_inbox'->>'thread_link')::bigint
+            "SELECT (j.extra->'claimed'->>'by_id')::bigint, (j.extra->'org_inbox'->>'thread_link')::bigint
+               FROM ot.mail j
+              WHERE (j.extra->'claimed'->>'by_id')::bigint = ANY($2)
+                AND j.state = 'read' AND coalesce((j.extra->'claimed'->>'ack')::boolean, false)
+                AND j.extra->'claimed'->>'acked_at' IS NULL
+                AND j.org_id = $1 AND j.extra->'org_inbox' ? 'thread_link'
+                AND NOT (j.extra ? 'dead_letter') AND coalesce(j.extra->>'revoked', '') <> 'true'
+             UNION
+             SELECT w.id, (j.extra->'org_inbox'->>'thread_link')::bigint
                FROM unnest($2::bigint[]) AS w(id)
               CROSS JOIN LATERAL (SELECT m.extra, m.turn_id FROM ot.mail m
                                    WHERE m.recipient_agent_id = w.id AND m.recipient_kind = 'agent' ORDER BY m.id DESC LIMIT 200) c
@@ -1318,13 +1333,15 @@ async fn thread_workers(c: &impl GenericClient, org: i64, turning: &[i64]) -> Re
                 AND j.state = 'read' AND (j.extra->'claimed'->>'by_id')::bigint = w.id
                 AND j.extra->'org_inbox' ? 'thread_link'
                 AND NOT (j.extra ? 'dead_letter') AND coalesce(j.extra->>'revoked', '') <> 'true'
-                AND ((j.extra->'claimed'->>'ack' = 'true' AND j.extra->'claimed'->>'acked_at' IS NULL)
-                  OR (coalesce(j.extra->'claimed'->>'ack', 'false') <> 'true' AND c.turn_id IS NOT NULL
-                      AND EXISTS (SELECT 1 FROM ot.turns t WHERE t.id = c.turn_id AND t.ended_at IS NULL)))",
+                AND coalesce(j.extra->'claimed'->>'ack', 'false') <> 'true' AND c.turn_id IS NOT NULL
+                AND EXISTS (SELECT 1 FROM ot.turns t WHERE t.id = c.turn_id AND t.ended_at IS NULL)",
             &[&org, &turning],
         )
         .await?;
-    Ok(rows.iter().filter_map(|r| r.get::<_, Option<i64>>(1).map(|link| (r.get::<_, i64>(0), link))).collect())
+    Ok(rows.iter().filter_map(|r| match (r.get::<_, Option<i64>>(0), r.get::<_, Option<i64>>(1)) {
+        (Some(worker), Some(link)) => Some((worker, link)),
+        _ => None,
+    }).collect())
 }
 
 /// Our side of the org's threads (contract section 5).

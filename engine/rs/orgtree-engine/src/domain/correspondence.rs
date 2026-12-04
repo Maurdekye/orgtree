@@ -157,6 +157,8 @@ pub struct Msg {
     pub attachments: Value,
     pub reply_to: Option<Value>,
     pub replies: Value,
+    /// the hub thread it lies in (None: the main conversation, and all mail that is not hub mail)
+    pub thread: Option<String>,
 }
 
 /// One side of a conversation (one direction, one table), newest first:
@@ -172,9 +174,9 @@ async fn side(
     n: i64,
 ) -> Result<Vec<Msg>> {
     let (cols, table, t) = if src == 0 {
-        ("uid, created_at, sender, recipient_name, kind, notice, state, left(body, $H), length(body)::int8, attachments, reply_to, id, replies", "ot.mail", "created_at")
+        ("uid, created_at, sender, recipient_name, kind, notice, state, left(body, $H), length(body)::int8, attachments, reply_to, id, replies, extra->>'hub_thread'", "ot.mail", "created_at")
     } else {
-        ("uid, at, coalesce(by_name, 'user'), peer, kind, false, state, left(body, $H), length(body)::int8, attachments, reply_to, id, replies", "ot.org_inbox", "at")
+        ("uid, at, coalesce(by_name, 'user'), peer, kind, false, state, left(body, $H), length(body)::int8, attachments, reply_to, id, replies, hub_thread", "ot.org_inbox", "at")
     };
     let mut args: Vec<&(dyn ToSql + Sync)> = params.to_vec();
     let mut sql = format!("SELECT {cols} FROM {table} WHERE {cond}");
@@ -211,6 +213,7 @@ async fn side(
             attachments: r.get(9),
             reply_to: r.get(10),
             replies: r.get(12),
+            thread: r.get(13),
         })
         .collect())
 }
@@ -219,6 +222,16 @@ async fn side(
 /// (the newest when none), newest first, and whether older ones exist.
 #[logged]
 pub async fn page(client: &impl GenericClient, me: &Me, peer: &Peer, cursor: Option<&Cursor>, n: i64) -> Result<(Vec<Msg>, bool)> {
+    page_in(client, me, peer, None, cursor, n).await
+}
+
+/// `page`, of one hub thread with an outside contact when `thread` names one (its mail only: never the main
+/// conversation's, nor another thread's). A thread is hub mail: with any other correspondent it is refused.
+#[logged]
+pub async fn page_in(client: &impl GenericClient, me: &Me, peer: &Peer, thread: Option<&str>, cursor: Option<&Cursor>, n: i64) -> Result<(Vec<Msg>, bool)> {
+    if thread.is_some() && !matches!(peer, Peer::Outside(_)) {
+        crate::refuse!(BadRequest, "thread narrows the mail with one @net: contact; other correspondents have no threads");
+    }
     let more = n + 1;
     let (received, sent) = match peer {
         Peer::Agent { id, .. } => (
@@ -236,8 +249,8 @@ pub async fn page(client: &impl GenericClient, me: &Me, peer: &Peer, cursor: Opt
             // caller existed (a deleted namesake's mail is not its own)
             let born: DateTime<Utc> = client.query_one("SELECT created_at FROM ot.agents WHERE id = $1", &[&me.id]).await?.get(0);
             (
-                side(client, 0, false, "recipient_agent_id = $1 AND sender_agent_id IS NULL AND sender = $2 AND state <> 'retracted'", &[&me.id, address], cursor, more).await?,
-                side(client, 1, true, "org_id = $1 AND dir = 'out' AND by_name = $2 AND peer = $3 AND at >= $4", &[&me.org_id, &me.name, address, &born], cursor, more).await?,
+                side(client, 0, false, "recipient_agent_id = $1 AND sender_agent_id IS NULL AND sender = $2 AND state <> 'retracted' AND ($3::text IS NULL OR extra->>'hub_thread' = $3)", &[&me.id, address, &thread], cursor, more).await?,
+                side(client, 1, true, "org_id = $1 AND dir = 'out' AND by_name = $2 AND peer = $3 AND at >= $4 AND ($5::text IS NULL OR hub_thread = $5)", &[&me.org_id, &me.name, address, &born, &thread], cursor, more).await?,
             )
         }
     };
@@ -274,6 +287,10 @@ pub fn shown(m: &Msg) -> (Value, usize) {
     }
     if let Some(s) = &m.state {
         o["state"] = json!(s);
+    }
+    // the hub thread it lies in (absent: the main conversation), so a reader answers in the same one
+    if let Some(t) = &m.thread {
+        o["thread"] = json!(t);
     }
     if let Some(q) = m.reply_to.as_ref().filter(|q| q.is_object()) {
         let mut r = json!({});

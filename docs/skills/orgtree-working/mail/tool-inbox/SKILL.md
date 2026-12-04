@@ -20,7 +20,7 @@ Use to recover your own mail context, especially after a fresh session or compac
 | Action | Fields and defaults | Returned content |
 | --- | --- | --- |
 | `list` | Optional `limit`, default 50, clamped to 1–200; optional `cursor`; optional `project`, with `folder`/`status` for project reads. | Your pending/delivering mail in ID order, or project history newest first, with IDs and previews. |
-| `conversation` | Required `peer`; optional `limit`, default 20, clamped to 1–100; optional `cursor`. | Both directions with one correspondent, newest page first, oldest to newest within that page. Previews only. |
+| `conversation` | Required `peer`; optional `limit`, default 20, clamped to 1–100; optional `cursor`; optional `thread` with an `@net:` peer. | Both directions with one correspondent, newest page first, oldest to newest within that page. Previews only. |
 | `fetch` | Required `message_ids`, one to twenty strings; duplicate IDs collapse; optional `project`, with `folder`/`status` for project reads. | First content chunk plus metadata; own-mail reads include attachments and replies, project reads include queue metadata and attachments. |
 | `chunk` | Required `delivery_id`, `message_id`, zero-based nonnegative `chunk_index`; repeat `project`, `folder` and `status` for project reads. | One content chunk from the immutable fetched message. |
 
@@ -60,7 +60,7 @@ Use fetched IDs with [orgtree_message](../tool-message/SKILL.md) for replies. A 
 
 ## Hub threads
 
-Outside mail that is in a hub thread says so. Its header names the thread right after the outside-party tag, as in `FROM @net:alex.3f9c2a (outside party · see EXTERNAL) · thread auth-fix · …`, in previews and in fetched mail. Mail that names no thread is the main conversation. Add `thread=<name>` to `list` to see only that thread's mail. A reply to thread mail stays in its thread. Who receives a thread's mail is in [the org mailbox](../org-mailbox/SKILL.md#threads-direct-contact-with-one-agent), and threads are managed with [orgtree_thread](../tool-thread/SKILL.md).
+Outside mail that is in a hub thread says so. Its header names the thread right after the outside-party tag, as in `FROM @net:alex.3f9c2a (outside party · see EXTERNAL) · thread auth-fix · …`, in previews and in fetched mail. Mail that names no thread is the main conversation. Add `thread=<name>` to `list`, or to `conversation` with an `@net:` peer, to see only that thread's mail; a `conversation` without it shows each message's thread. A reply to thread mail stays in its thread. Who receives a thread's mail is in [the org mailbox](../org-mailbox/SKILL.md#threads-direct-contact-with-one-agent), and threads are managed with [orgtree_thread](../tool-thread/SKILL.md).
 
 ## Explicit reads during Do Not Disturb
 

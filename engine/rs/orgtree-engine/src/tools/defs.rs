@@ -703,7 +703,7 @@ fn build_tool_inbox() -> Value {
         json!({
             "action": { "type": "string", "enum": ["list", "fetch", "chunk", "conversation", "settings", "pull"] },
             "org_inbox": {"type":"boolean","description":"list only: true previews held outside mail; current extern audience required; previews do not consume"},
-            "thread": {"type":"string","description":"list only: mail of this hub thread (its name)"},
+            "thread": {"type":"string","description":"list/conversation: mail of a hub thread (name)"},
             "project": { "type": "string", "description": "list/fetch/chunk: project name; current project reach required on every read" },
             "folder": {"type":"string","enum":["inbox","sent"],"description":"project reads: explicit folder selects full history; omitted list defaults waiting inbox"},
             "status": {"type":"string","enum":["waiting","delivered","claimed","acked","dead-letter"],"description":"project reads: optional queue stage filter; keep folder/status unchanged across cursor pages"},
