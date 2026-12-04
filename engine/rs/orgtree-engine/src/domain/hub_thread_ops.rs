@@ -1228,7 +1228,13 @@ async fn set_open(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &str, 
         let Some(view) = hub_threads::get(c, org_id, peer, name).await?.filter(|v| v.known) else {
             refuse!(NotFound, "no thread named {name} is known with {peer} (orgtree_thread action=list shows the threads)");
         };
-        if view.open == open {
+        // nothing to do only when EVERY hub's copy is that already: a thread open on one hub and closed on another
+        // reads open, and a reopen must still reach the closed copy (review 2026-12-04, OT-15)
+        let all_so: bool = c
+            .query_one("SELECT coalesce(bool_and(open = $4), false) FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3", &[&org_id, &peer, &name, &open])
+            .await?
+            .get(0);
+        if view.open == open && all_so {
             return Ok(json!({"changed": false, "peer": peer, "thread": name, "open": open, "note": format!("The thread is already {}.", if open { "open" } else { "closed" })}));
         }
     }

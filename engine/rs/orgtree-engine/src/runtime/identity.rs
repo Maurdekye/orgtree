@@ -482,7 +482,9 @@ fn identity_segments_for_os(i: &Identity, windows: bool) -> (Vec<Segment>, Vec<S
     if group("messaging") && (trim || !mailbox_text) { s.push_str(THREAD_RULE_SHORT); }
     // An agent that holds a thread, or a weak link to one, and no mailbox link gets a short standing note saying what it
     // may and may not do (plan section 5). Its threads are listed in ORG STATE, so the note itself never names one.
-    if group("messaging") && !i.extern_holder && !i.extern_weak {
+    // (`mailbox_text`: a top-level agent has the org-mailbox text too, with rights the note would deny; review
+    // 2026-12-04, OT-15)
+    if group("messaging") && !mailbox_text {
         if i.thread_binder { s.push_str(THREAD_AUDIENCE); }
         if i.thread_weak { s.push_str(THREAD_WEAK_LINK); }
     }
