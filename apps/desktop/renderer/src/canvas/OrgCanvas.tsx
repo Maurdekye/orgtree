@@ -674,6 +674,8 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   const [oiParty, setOiParty] = useState<{ address: string; seq: number } | null>(null)
   // the org mailbox window at ONE hub thread (4.9.0): a thread chip, a `@thread:` reference, any thread link
   const [oiThread, setOiThread] = useState<{ peer: string; name: string; seq: number } | null>(null)
+  // the "N threads" chip opens the org mailbox window on its Threads tab (review 2026-12-04, OT-14)
+  const [oiThreadsTab, setOiThreadsTab] = useState(0)
   // the lineage panel is not rendered in Orgtree 4 (ledger B1), so its one
   // id stays the single-target toggle it always was
   const toggleLineage = useCallback((id: string, keepOpen = false) => {
@@ -5600,7 +5602,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
             and `threadDropHint` hold the decision, HubThreadChips takes `dropId` and `dropHint`). */}
         {!compact && lod !== 'mini' && tree.org_inbox?.enabled !== false && tree.org_inbox?.visible && posOf(INBOX) && (
           <HubThreadChips org={slug} inbox={tree.org_inbox} position={posOf}
-            onFold={() => toggleOrRaiseModal('org-inbox', true, setOiOpen, slug, true)} />
+            onFold={() => { setOiThread(null); setOiThreadsTab((n) => n + 1); toggleOrRaiseModal('org-inbox', true, setOiOpen, slug, true) }} />
         )}
         {(tree.org_inbox?.enabled !== false && tree.org_inbox?.visible) && posOf(INBOX) && (
           <div className={'sq orginbox' + (lod === 'mini' ? ' orginbox-far' : '') + (dropId === INBOX ? ' drop' : '')}
@@ -5947,11 +5949,11 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       )}
       {oiOpen && tree.org_inbox?.enabled !== false && (
         <MaybePortal><OrgInboxModal inbox={tree.org_inbox} net={tree.net} map={map} slug={slug} toast={toast}
-          jumpTo={oiJump?.id ?? null} jumpSeq={oiJump?.seq} party={oiParty} thread={oiThread}
+          jumpTo={oiJump?.id ?? null} jumpSeq={oiJump?.seq} party={oiParty} thread={oiThread} threadsTabSeq={oiThreadsTab}
           refs={canvasRefs}
           onFocusAgent={centerOn}
           close={() => {
-            setOiOpen(false); setOiJump(null); setOiParty(null); setOiThread(null)
+            setOiOpen(false); setOiJump(null); setOiParty(null); setOiThread(null); setOiThreadsTab(0)
             // closing the panel acknowledges the whole log (same idiom as the
             // eye's glow: opening acknowledges attention)
             if (tree.org_inbox?.unread) orgInboxRead(slug).catch(() => {})

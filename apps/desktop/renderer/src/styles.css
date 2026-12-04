@@ -801,6 +801,36 @@ main {
 .wd-chip.thread-chip.thread-fold { justify-content: center; font-family: var(--mono); }
 /* a link to a thread outside running text (hubthreadsui.tsx ThreadLink) is a button with the reference chip's look */
 button.ref-chip.ref-thread { font: inherit; cursor: pointer; }
+/* A THREAD LINK IS AN OBJECT LINK (UX symmetry, USER 2026-10-29 mb6da9f3ee862; review 2026-12-04, OT-14): the same
+   look as a ticket, presentation, app, panel or message link, whose rules are
+   `.ref-chip.ref-chip.ref-ready:is(.ref-item, .ref-doc, .ref-app, .ref-panel, .ref-message)` further down. Those lines
+   are pinned by tests as text and stay as they are; these repeat each of them for `.ref-thread`, with one more
+   `.ref-chip` so they win wherever they sit in the file. */
+.ref-chip.ref-chip.ref-chip.ref-ready.ref-thread {
+  display: inline-flex; align-items: baseline; gap: 0.3em;
+  vertical-align: baseline; max-width: 100%;
+  color: var(--ink-strong); text-decoration: none; margin-block: -2px;
+}
+button.ref-chip.ref-chip.ref-chip.ref-ready.ref-thread:is(:hover, :focus-visible) {
+  color: var(--agent-accent-text, var(--accent));
+  text-decoration: underline; text-underline-offset: 2px;
+}
+.wrap-object-mentions .ref-chip.ref-chip.ref-chip.ref-ready.ref-thread {
+  display: inline; white-space: normal; overflow-wrap: anywhere; word-break: normal;
+  box-decoration-break: clone; -webkit-box-decoration-break: clone; line-height: 0;
+}
+.ask-fold-line > .ref-chip.ref-chip.ref-chip.ref-ready.ref-thread,
+.wrap-object-mentions .ask-fold-line > .ref-chip.ref-chip.ref-chip.ref-ready.ref-thread {
+  display: block; flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.ask-q-head > .ref-chip.ref-chip.ref-chip.ref-ready.ref-thread,
+.wrap-object-mentions .ask-q-head > .ref-chip.ref-chip.ref-chip.ref-ready.ref-thread {
+  display: block; flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  overflow-wrap: normal; line-height: inherit; margin-block: 0;
+}
+.wrap-object-mentions :is(.tray-sum, .ask-fold-text) .ref-chip.ref-chip.ref-chip.ref-ready.ref-thread {
+  white-space: nowrap; overflow-wrap: normal;
+}
 .badge.thread-held { display: inline-flex; align-items: center; gap: 3px; }
 /* the org mailbox window: the Threads tab and the bar of a thread's view */
 .org-threads { display: flex; flex-direction: column; gap: 8px; }

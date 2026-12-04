@@ -18,9 +18,6 @@
 // THREADS-TODO(orgtree-desktop): mail.tsx: MailRowView / MailReadPane should show a `ThreadLink` label from
 //   `mailRowThread` (org rows carry `_thread` already; project job rows `extra.org_inbox.hub_thread`); the row
 //   needs the org's slug for the link. The mail tab should have a "threads" row under holders and weak links.
-// THREADS-TODO(orgtree-desktop): styles.css: `.ref-thread` should get the object-link rules `.ref-item` etc. have
-//   (add separate rules; the existing `:is(.ref-item, .ref-doc, .ref-app, .ref-panel, .ref-message)` lines are
-//   pinned by tests as text and must stay as they are).
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import { getOrgThreads, orgThreadAction } from '../api'
@@ -28,6 +25,7 @@ import type { OrgThreadAction } from '../api'
 import type { HubThread, NetHub, ToastFn } from '../types'
 import { HubContactChip, ORG_INBOX_CLOSED_TOOLTIP, openOrgInboxThread, orgInboxThreadRoute, triggerHubAddress } from './agentmentions'
 import { copyToClipboard } from './contextmenu'
+import { NodeLink } from './identity'
 import type { MenuEntry } from './contextmenu'
 import { objectNavProps } from './objectnav'
 import { RefMark } from './refmarks'
@@ -215,6 +213,7 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent }: 
   slug: string; inbox: ThreadInbox | null | undefined; net?: ThreadNet; nodes: readonly ThreadNode[]
   toast: ToastFn; onFocusAgent?: (id: string) => void }) {
   const support = hubThreadsSupport(inbox, net?.hubs ?? null)
+  const tierOf = new Map(nodes.map((n) => [n.id, n.tier] as const))
   const feedSig = threadsSig(inbox?.threads)
   const [all, setAll] = useState<HubThread[] | null>(null)
   const [err, setErr] = useState<string | null>(null)
@@ -309,7 +308,9 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent }: 
                   <span className="org-threads-links">
                     {t.binder ? (
                       <span className="badge thread-held">
-                        <button type="button" className="aud-via-link" onClick={() => onFocusAgent?.(t.binder!.name)}>{threadNodeWords(t.binder)}</button>
+                        {/* THE node link every surface uses (identity.tsx): tier chip, hover card, menu, click */}
+                        <NodeLink id={t.binder.name} label={threadNodeWords(t.binder)} onFocus={onFocusAgent}
+                          tier={t.binder.kind === 'project' ? 'project' : tierOf.get(t.binder.name)} />
                         <button type="button" className="chip-x" title={`Unbind ${threadNodeWords(t.binder)}`} aria-label={`Unbind ${threadNodeWords(t.binder)}`}
                           onClick={() => sendThread(slug, toast, { action: 'revoke', ...base, ...linkArg(t.binder!), role: 'primary' },
                             `${threadNodeWords(t.binder!)} no longer holds the thread ${t.name}`, again)}>✕</button>
@@ -317,7 +318,7 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent }: 
                     ) : <span className="dim">no binder</span>}
                     {(t.weak ?? []).map((w) => (
                       <span key={w.name} className="badge thread-held weak-link">
-                        <button type="button" className="aud-via-link" onClick={() => onFocusAgent?.(w.name)}>{w.name}</button>
+                        <NodeLink id={w.name} tier={tierOf.get(w.name)} onFocus={onFocusAgent} />
                         <button type="button" className="chip-x" title={`Remove ${w.name}'s weak link`} aria-label={`Remove ${w.name}'s weak link`}
                           onClick={() => sendThread(slug, toast, { action: 'revoke', ...base, agent: w.name, role: 'weak' },
                             `${w.name} no longer has a weak link to ${t.name}`, again)}>✕</button>
