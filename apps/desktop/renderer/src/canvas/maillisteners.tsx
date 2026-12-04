@@ -474,7 +474,7 @@ export function MailListenersView({ node, state, map, onJump, rows, waiting: wai
               <td className="slot-wait">{w.state === 'armed' && <ListenerTime from={latest(w.at, w.last_fired) ?? w.at} />}</td>
               {ack && <td className="slot-held"/>}
               <td className="slot-ended" title={!w.once && w.last_fired ? `last told of a dead letter ${fmtFull(w.last_fired)}` : undefined}>
-                {w.once ? null : w.last_fired ? <SlotTime from={w.last_fired} ended /> : <span className="dim">—</span>}</td>
+                {w.once ? null : w.last_fired ? <SlotTime from={w.last_fired} ended short={oneUnit(Math.max(0, (Date.now() - Date.parse(w.last_fired)) / 1000))} /> : <span className="dim">—</span>}</td>
               <td className="listener-mail"/>
               {ack && <td className="listener-ack"/>}
               <td className="listener-batch"/>
