@@ -289,7 +289,9 @@ Control path
 - A preset is applied with `preset=<name>` or `preset=<name>#<id>` when two share a name; `agent=@extern` means no
   binder (the default mailbox routing); the preset stays after use.
 - `orgtree_message thread=` is refused per recipient unless it has exactly one `@net:` recipient; nothing is sent.
-- `orgtree_inbox thread=` filters `list` only.
+- `orgtree_inbox thread=` filters `list`, and `conversation` with one `@net:` contact (its hint for the next page,
+  its note and its result keep the thread); it is refused for any other correspondent. `fetch` and `chunk` return
+  each message's `thread`.
 - Event payloads take keys from an allow-list (by, binder, kind, replaced, agent, requester, role, route, side,
   state), scalars only. A weak thread link sees the thread's state events and events about itself;
   `thread.removed` reaches former link holders for an hour.
@@ -300,6 +302,6 @@ Control path
   tool-card cap rose by the new card's 521 bytes.
 
 Known gaps (marked `THREADS-TODO` in the code)
-- Inbox `fetch` and `conversation` are not thread-aware; the chart header does not show thread links.
 - Hub rows in the feed carry no `features`, so the desktop cannot say in advance that a hub has no threads.
-- The database fixture tests of both paths are not written; only pure unit tests exist.
+- (closed 2026-12-04) Inbox `fetch`, `chunk` and `conversation` know threads; `orgtree_chart` shows the caller's
+  own thread links under its header line; database fixtures exist in `hub_thread_ops_tests.rs`.

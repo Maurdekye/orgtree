@@ -1865,8 +1865,44 @@ pub(crate) async fn nodes_gone(tx: &tokio_postgres::Transaction<'_>, org_id: i64
               WHERE org_id = $1 AND settled_at IS NULL AND (grantee_id = ANY($2) OR requested_by = ANY($2))",
             &[&org_id, &ids],
         )
-        .await?
-        + tx.execute("UPDATE ot.hub_thread_requests SET decider_id = NULL WHERE org_id = $1 AND settled_at IS NULL AND decider_id = ANY($2)", &[&org_id, &ids]).await?;
+        .await?;
+    // A PENDING REQUEST WHOSE DECIDER IS GONE goes to the next agent that may decide it, found as when it was
+    // first asked (`decider`, which passes over nodes that are no longer live); only when there is none does it
+    // fall to the user (review 2026-12-04: it always fell to the user). The new decider gets the request on its
+    // desk, as the first one did.
+    let orphaned = tx
+        .query(
+            "UPDATE ot.hub_thread_requests SET decider_id = NULL WHERE org_id = $1 AND settled_at IS NULL AND decider_id = ANY($2)
+             RETURNING id, peer, name, grantee_id, role, requested_by, reason",
+            &[&org_id, &ids],
+        )
+        .await?;
+    let asked = asked + orphaned.len() as u64;
+    let mut handed: Vec<i64> = Vec::new();
+    for q in &orphaned {
+        let (qid, peer, name, grantee_id): (i64, String, String, i64) = (q.get(0), q.get(1), q.get(2), q.get(3));
+        let (role, requester, reason): (String, i64, String) = (q.get(4), q.get(5), q.get(6));
+        let role = if role == "weak" { Role::Weak } else { Role::Primary };
+        let held = links(tx, org_id, &peer, &name).await?;
+        let makes_unbound = role == Role::Weak && !held.iter().any(|h| h.role == Role::Primary) && !hub_threads::get(tx, org_id, &peer, &name).await?.is_some_and(|v| v.known);
+        let Some((id, decider_name)) = decider(tx, org_id, requester, role, &held, makes_unbound).await? else { continue };
+        if ids.contains(&id) {
+            continue;
+        }
+        let Some(g) = tx.query_opt("SELECT name, kind FROM ot.agents WHERE id = $1 AND state = 'live'", &[&grantee_id]).await? else { continue };
+        let (grantee, kind): (String, String) = (g.get(0), g.get(1));
+        tx.execute("UPDATE ot.hub_thread_requests SET decider_id = $2 WHERE id = $1 AND settled_at IS NULL", &[&qid, &id]).await?;
+        let asker = requester_name(tx, requester).await?;
+        let whom = if kind == "project" { format!("{asker} (for project {grantee})") } else { asker };
+        let because = if reason.is_empty() { String::new() } else { format!(": {reason}") };
+        let body = format!(
+            "{whom} asks for {} thread {name} with {peer}{because}\nAnswer with orgtree_thread: action=grant peer={peer} thread={name} {kind}={grantee}{} - or action=deny with the same fields. Asking gave nothing. (It comes to you because the agent first asked to decide it is gone.)",
+            asked_for(role),
+            if role == Role::Weak { " role=weak" } else { "" }
+        );
+        post(tx, org_id, &Desk::Agent(id, decider_name), &body, false, None).await?;
+        handed.push(id);
+    }
     if rows.is_empty() && asked == 0 {
         return Ok(gone);
     }
@@ -1886,6 +1922,8 @@ pub(crate) async fn nodes_gone(tx: &tokio_postgres::Transaction<'_>, org_id: i64
     if !parts.is_empty() {
         gone.notify = hub_threads::tell_holders(tx, org_id, &format!("Thread links ended ({why}): {}.", parts.join("; "))).await?;
     }
+    // (the agents a request was handed on to have new mail too)
+    gone.notify.extend(handed);
     Ok(gone)
 }
 

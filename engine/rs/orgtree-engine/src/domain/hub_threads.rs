@@ -1042,7 +1042,7 @@ pub(crate) async fn thread_of_send(engine: &Engine, org_id: i64, out: &Outgoing,
 }
 
 #[nolog]
-fn threads_line(mine: &[(String, String, String)]) -> String {
+pub(crate) fn threads_line(mine: &[(String, String, String)]) -> String {
     mine.iter()
         .map(|(peer, name, role)| format!("{name} with {peer} ({})", if role == "primary" { "binder" } else { "weak link" }))
         .collect::<Vec<_>>()

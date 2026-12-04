@@ -216,6 +216,15 @@ pub async fn chart(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Resul
             "You are {} (visibility: {}). Credits: grant {}, seat {}, free {}.\n\n",
             m.name, me.visibility, m.grant, m.seat, crate::util::round2(m.grant - m.hold)
         ));
+        // The caller's own hub thread links, as its standing instructions, state inspection and desk header show
+        // them (plan section 4.2; review 2026-12-04: the chart left them out). Its own only: a link is no
+        // audience, and other agents' links are not the caller's to read here.
+        let client = engine.db.get().await?;
+        let links = crate::domain::hub_threads::links_of(&**client, me.org_id, me.id).await?;
+        if !links.is_empty() {
+            out.truncate(out.len() - 1);
+            out.push_str(&format!("Your hub threads: {}.\n\n", crate::domain::hub_threads::threads_line(&links)));
+        }
     }
     out.push_str("user\n");
     let mut lines = 0usize;

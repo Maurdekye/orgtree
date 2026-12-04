@@ -569,6 +569,40 @@ async fn a_reply_to_any_copy_of_a_removed_threads_mail_is_not_of_its_replacement
     .await;
 }
 
+/// A pending request whose decider is retired goes to the next agent that may decide it, with the request on
+/// its desk; it falls to the user only when there is none (review 2026-12-04).
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_pending_request_goes_on_to_the_next_decider_when_its_decider_is_retired() {
+    faked(vec![], async {
+        let mut w = world().await;
+        let kid = who(w.kid, "kid");
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "release"})).await.unwrap();
+        w.known("5", "release", true, 1).await;
+        w.run(&kid, json!({"action": "request", "peer": PEER, "thread": "release", "role": "weak", "reason": "I wrote the changelog"})).await.unwrap();
+        let pending = requests_json(&w.c, w.org, None).await.unwrap();
+        assert_eq!(pending[0]["decider"], json!("scout"), "POSITIVE CONTROL: its superior decides: {pending:?}");
+        assert_eq!(w.mails(w.boss, "asks for a weak link to thread release").await, 0, "POSITIVE CONTROL: nobody else was asked");
+        // the decider is retired
+        let (org, scout) = (w.org, w.scout);
+        let tx = w.c.transaction().await.unwrap();
+        tx.execute("UPDATE ot.agents SET state = 'archived' WHERE id = $1", &[&scout]).await.unwrap();
+        let gone = nodes_gone(&tx, org, &[scout], "retired").await.unwrap();
+        tx.commit().await.unwrap();
+        let pending = requests_json(&w.c, w.org, None).await.unwrap();
+        assert_eq!(pending.len(), 1, "the request stays open: {pending:?}");
+        assert_eq!(pending[0]["decider"], json!("boss"), "the next agent that may make that grant: {pending:?}");
+        assert_eq!(w.mails(w.boss, "asks for a weak link to thread release").await, 1, "and it has the request on its desk");
+        assert!(gone.notify.contains(&w.boss), "its desk is told of the new mail");
+        // it can decide it
+        w.run(&who(w.boss, "boss"), json!({"action": "grant", "peer": PEER, "thread": "release", "agent": "kid", "role": "weak"})).await.unwrap();
+        assert_eq!(w.weak("release").await, vec!["kid"]);
+        assert!(requests_json(&w.c, w.org, None).await.unwrap().is_empty());
+    })
+    .await;
+}
+
 /// Plan section 4.9, "Not bound": a thread nobody is bound to is "active now" while whoever actually holds the
 /// mailbox's mail is in a turn. An agent holder; or a worker holding a job made of the mailbox's mail, also one
 /// that reached it through a relay (the job keeps its origin). A job of a bound thread is that thread's own.
