@@ -559,6 +559,49 @@ async fn the_first_mail_in_an_unbound_thread_binds_it_and_nobody_writes_there_be
     .await;
 }
 
+/// Review 2026-12-04 (@threads-astra, High): the first mail of an unbound thread that arrives during Org Do not
+/// disturb is kept back, and a holder's pull could then take it, mark it read and so keep it from ever being
+/// routed: the thread stayed without a binder and nobody could answer in it. The thread is bound when the mail
+/// ARRIVES; the held row is then its binder's alone to pull, the binder may answer, and the end of Do not disturb
+/// hands it to the binder.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn first_mail_during_org_do_not_disturb_binds_its_thread_on_arrival() {
+    faked(vec![], async {
+        let w = world().await;
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "quiet"})).await.unwrap();
+        w.known("31", "quiet", true, 1).await;
+        assert_eq!(w.binder("quiet").await, None, "POSITIVE CONTROL: created without a binder");
+        w.c.execute("UPDATE ot.orgs SET settings = settings || '{\"org_inbox_mode\":\"dnd\"}' WHERE id=$1", &[&w.org]).await.unwrap();
+        assert!(crate::domain::orginbox::deliver_inbound_in(&w.e, w.org, PEER, "are you there?", vec![], "in-dnd", HUB, &[], Some("quiet")).await.unwrap());
+        // kept back: nobody has a copy, and the row waits
+        assert_eq!(w.got("in-dnd").await, Vec::<String>::new(), "POSITIVE CONTROL: Do not disturb delivers nothing");
+        let row: Value = w.c.query_one("SELECT to_jsonb(i) FROM ot.org_inbox i WHERE org_id=$1 AND net_id='in-dnd'", &[&w.org]).await.unwrap().get(0);
+        assert_eq!(row["dnd_held"], json!(true), "POSITIVE CONTROL: the row is held");
+        // but the thread has its binder already
+        assert_eq!(w.binder("quiet").await.as_deref(), Some("front"), "bound on arrival, not when Do not disturb ends");
+        // the held row is the binder's to pull, and nobody else's
+        {
+            let mut c = w.e.db.get().await.unwrap();
+            let tx = c.transaction().await.unwrap();
+            assert!(crate::domain::orginbox::jobs::pullable(&tx, w.org, &row, "front").await.unwrap(), "the binder may pull its thread's held mail");
+            assert!(!crate::domain::orginbox::jobs::pullable(&tx, w.org, &row, "boss").await.unwrap(), "a top-level agent that is not the binder may not");
+        }
+        // and the binder may answer in the thread
+        let mut out = crate::domain::mail::Outgoing::new(crate::domain::mail::From::Agent { id: w.front, name: "front".into(), generation: 1 }, PEER, "yes");
+        out.thread = Some("quiet".into());
+        let t = hub_threads::thread_of_send(&w.e, w.org, &out, &format!("net:{WITH}")).await.unwrap().expect("the send names a thread");
+        hub_threads::plan_send(&w.e, w.org, (w.front, "front"), &t, None, false).await.expect("the binder answers in its thread");
+        // the end of Do not disturb hands the row to the binder
+        w.c.execute("UPDATE ot.orgs SET settings = settings || '{\"org_inbox_mode\":\"normal\"}' WHERE id=$1", &[&w.org]).await.unwrap();
+        crate::domain::orginbox::release_page(&w.e, w.org).await.unwrap();
+        assert_eq!(w.got("in-dnd").await, vec!["front"]);
+        assert_eq!(w.mails(w.front, "had no binder when mail arrived").await, 1, "bound once");
+    })
+    .await;
+}
+
 /// OT-26: a reply knows which thread the answered mail was in for every kind of copy an agent can answer: a
 /// worker's copy of a project job, the binder's passive copy of a sent message, and a direct copy. After the
 /// thread went and another took its name, none of them is of the thread that is there.

@@ -1258,11 +1258,14 @@ async fn publish_new(engine:&Engine,tx:&tokio_postgres::Transaction<'_>,org:i64,
     -> Result<(jobs::Published,bool)> {
     let raw:Value=tx.query_one("SELECT settings FROM ot.orgs WHERE id=$1",&[&org]).await?.get(0);
     let backlog=tx.query_opt("SELECT 1 FROM ot.org_inbox WHERE org_id=$1 AND dnd_held LIMIT 1",&[&org]).await?.is_some();
-    if mode(&raw)=="dnd" || backlog {
-        tx.execute("UPDATE ot.org_inbox SET dnd_held=true WHERE uid=$1",&[&uid]).await?;
-        return Ok((jobs::Published{route:Route{to:Vec::new(),waiting:false,projects:Vec::new()},copies:Vec::new(),jobs:Vec::new(),changed:false,held:false,thread_mail:Vec::new(),after:Vec::new()},true));
-    }
     let row:Value=tx.query_one("SELECT to_jsonb(i) FROM ot.org_inbox i WHERE uid=$1",&[&uid]).await?.get(0);
+    if mode(&raw)=="dnd" || backlog {
+        // kept back, but its thread gets its binder NOW (`jobs::bind_thread`): a held row is then its binder's to
+        // pull and to be handed when Do not disturb ends, never a holder's to consume unbound
+        let after=jobs::bind_thread(engine,tx,org,&raw,&row).await?;
+        tx.execute("UPDATE ot.org_inbox SET dnd_held=true WHERE uid=$1",&[&uid]).await?;
+        return Ok((jobs::Published{route:Route{to:Vec::new(),waiting:false,projects:Vec::new()},copies:Vec::new(),jobs:Vec::new(),changed:false,held:false,thread_mail:Vec::new(),after},true));
+    }
     let p=jobs::publish(engine,tx,org,&raw,&row).await?;
     // a row kept back while its hub thread's create-and-bind is pending (`hub_threads::route_in`) is held like the
     // backlog: nobody is told, and no "nobody could take it" notice follows (USER 2026-12-03 m3bdf028e3871)
@@ -1431,11 +1434,16 @@ pub(crate) async fn release_thread_held(engine: &Arc<Engine>, org: i64, peer: &s
         for held in &rows {
             let row_uid = held["uid"].as_str().unwrap_or("");
             tx.execute("UPDATE ot.org_inbox SET thread_held=false, dnd_held=$2 WHERE uid=$1", &[&row_uid, &(dnd && !shut)]).await?;
-            if shut || dnd {
-                continue;
-            }
             let mut row = held.clone();
             row["thread_held"] = json!(false);
+            if shut {
+                continue;
+            }
+            if dnd {
+                // it goes on waiting for Do not disturb to end, but its thread is bound now (`jobs::bind_thread`)
+                bound.extend(jobs::bind_thread(engine, &tx, org, &raw, &row).await?);
+                continue;
+            }
             let p = jobs::publish(engine, &tx, org, &raw, &row).await?;
             changed |= p.changed;
             copies.extend(p.copies);

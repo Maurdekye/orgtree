@@ -105,7 +105,10 @@ FIRST, before `threaded` (D13/D14) and `route_tx`:
    No holder copy.
 
 **A thread without a binder is bound first** (USER 2026-12-04 m3f1af8bc29a9; this replaces the plan's "unbound
-threads go to the mailbox holders"). Before the cases above are looked at, `hub_thread_ops::bind_on_first_mail`
+threads go to the mailbox holders"). It happens when the row ARRIVES (`orginbox_jobs::bind_thread`), also when the
+row is then kept back for Org Do not disturb or behind a backlog: a held row is its binder's to pull and to be
+handed when Do not disturb ends, never a holder's to take unbound (review 2026-12-04). Before the cases above are
+looked at, `hub_thread_ops::bind_on_first_mail`
 gives a thread that the catalog has, and that has neither a binder nor a pending create-and-bind, its binder, in
 the same transaction, as `@system`:
 

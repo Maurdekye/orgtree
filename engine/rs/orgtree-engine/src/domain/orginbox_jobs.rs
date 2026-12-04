@@ -49,6 +49,19 @@ fn in_thread(row: &Value, route: &'static str, only: Vec<i64>) -> Vec<crate::dom
     }
 }
 
+/// A row of a hub thread nobody is bound to gives the thread its binder (`hub_thread_ops::bind_on_first_mail`; USER
+/// 2026-12-04 m3f1af8bc29a9). Called for every received row at the moment the org first holds it, WHETHER OR NOT
+/// it is delivered now: before it is routed (`publish`), and before it is kept back for Org Do not disturb or
+/// behind a backlog (`super::publish_new`, `super::release_thread_held`). A row kept back and never bound could be
+/// pulled by a holder, marked read and so never routed, which left the thread without a binder and the holder
+/// unable to answer in it (review 2026-12-04, @threads-astra). Returns what to publish after the commit.
+#[logged]
+pub(super) async fn bind_thread(engine: &Engine, tx: &Transaction<'_>, org: i64, raw: &Value, row: &Value) -> Result<Vec<Change>> {
+    let (Some(peer), Some(name)) = (row["peer"].as_str(), row["hub_thread"].as_str()) else { return Ok(Vec::new()) };
+    let multi = crate::feed::groups::effective_settings(raw, &engine.settings.defaults())["org_inbox_multi_holder"].as_bool().unwrap_or(false);
+    crate::domain::hub_thread_ops::bind_on_first_mail(tx, org, peer, name, row["id"].as_i64().unwrap_or(0), multi).await
+}
+
 /// Route and publish one received `org_inbox` row (D5 steps 2-4).
 #[logged]
 pub(super) async fn publish(engine: &Engine, tx: &Transaction<'_>, org: i64, raw: &Value, row: &Value) -> Result<Published> {
@@ -59,11 +72,7 @@ pub(super) async fn publish(engine: &Engine, tx: &Transaction<'_>, org: i64, raw
     // always did, D13/D14 within that one conversation (`thread_owners`).
     // A thread nobody is bound to gets its binder now, before the row is routed (USER 2026-12-04 m3f1af8bc29a9):
     // every thread that carries mail has a binder, and with it a node on the canvas.
-    let mut after = Vec::new();
-    if let (Some(peer), Some(name)) = (row["peer"].as_str(), row["hub_thread"].as_str()) {
-        let multi = crate::feed::groups::effective_settings(raw, &engine.settings.defaults())["org_inbox_multi_holder"].as_bool().unwrap_or(false);
-        after = crate::domain::hub_thread_ops::bind_on_first_mail(tx, org, peer, name, row["id"].as_i64().unwrap_or(0), multi).await?;
-    }
+    let after = bind_thread(engine, tx, org, raw, row).await?;
     if let Some(way) = crate::domain::hub_threads::route_in(tx, org, row).await? {
         let mut p = publish_thread(tx, org, row, way).await?;
         p.after = after;
