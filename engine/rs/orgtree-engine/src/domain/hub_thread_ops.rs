@@ -618,13 +618,13 @@ async fn requester_name<C: GenericClient + Sync>(c: &C, id: i64) -> Result<Strin
 async fn weak_added(tx: &tokio_postgres::Transaction<'_>, org_id: i64, actor: &Actor, peer: &str, name: &str, node: &Node, after: &mut After) -> Result<()> {
     let (by, who) = (label(actor), spoken(actor));
     let card = link_ev(tx, org_id, "thread_weak_added", &by, peer, name, node, None).await?;
-    let told = hub_threads::tell_holders(tx, org_id, &format!("{who} gave {} a weak link to thread {name} with {peer}: it may write there as the org and gets the replies to its own messages; new mail still goes to the binder.", node.name), card.as_ref()).await?;
+    let told = hub_threads::tell_holders(tx, org_id, &format!("{who} gave {} a weak link to thread {name} with {peer}: it may write there as the org while the thread has a binder, and gets the replies to its own messages. New mail goes to the binder; in a thread without one, the contact's next message binds it first.", node.name), card.as_ref()).await?;
     after.holders(told);
     let asked = settle_request(tx, org_id, peer, name, node.id, Role::Weak, "granted", &by).await?;
     if !matches!(actor, Actor::Agent { id, .. } if *id == node.id) {
         let desk = Desk::Agent(node.id, node.name.clone());
         let wakes = asked == Some(node.id);
-        post(tx, org_id, &desk, &format!("{who} gave you a weak link to thread {name} with {peer}: you may write there as the org with orgtree_message (to={peer} thread={name}, or reply_to). New mail in the thread goes to its binder or the mailbox holders; only replies quoting mail you sent through this link come back to you. It gives no other outside right."), !wakes, card.clone()).await?;
+        post(tx, org_id, &desk, &format!("{who} gave you a weak link to thread {name} with {peer}: once the thread has a binder you may write there as the org with orgtree_message (to={peer} thread={name}, or reply_to); nobody writes in a thread without one. New mail in the thread goes to its binder, and in a thread without one the contact's next message binds it first; only replies quoting mail you sent through this link come back to you. It gives no other outside right."), !wakes, card.clone()).await?;
         after.told(&desk, wakes);
     }
     after.events.extend(thread_events::change(org_id, "thread.weak.added", peer, name, json!({"agent": node.name}), vec![node.id]));
@@ -1173,7 +1173,7 @@ async fn grant_once(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &str
         "weak": weak, "warnings": warnings,
         "note": match role {
             Role::Primary => "New mail in this thread goes to its binder from now on; the binding gives that thread and nothing more.",
-            Role::Weak => "The agent may write in this thread as the org and gets the replies to its own messages; new mail still goes to the binder or the mailbox holders.",
+            Role::Weak => "The agent may write in this thread as the org once it has a binder (nobody writes in a thread without one) and gets the replies to its own messages; new mail goes to the binder, and in a thread without one the contact's next message binds it first.",
         },
     });
     Ok(Granted::Done(out, after))
@@ -1223,7 +1223,7 @@ async fn revoke_once(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &st
     let weak: Vec<String> = held.iter().filter(|h| h.role == Role::Weak && h.id != target.id).map(|h| h.node.name.clone()).collect();
     let (text, note, event, extra, op) = match target.role {
         Role::Primary => (
-            format!("{who} unbound thread {name} with {peer} from {}: nobody can write in it now, and the next message {peer} writes there binds it again, to the org mailbox's holder.{}", target.node.called(), weak_tail(&weak)),
+            format!("{who} unbound thread {name} with {peer} from {}: nobody can write in it now, and the next message {peer} writes there binds it again in the usual order (the org mailbox's holder, else an agent with a weak link to the mailbox, else the first top-level agent) and waits if nobody can be bound.{}", target.node.called(), weak_tail(&weak)),
             if target.node.agent() { format!("{who} ended your binding of thread {name} with {peer}: its mail no longer comes to you.") } else { format!("{who} unbound thread {name} with {peer} from project {}.", target.node.name) },
             "thread.unbound", json!({"binder": target.node.name, "kind": target.node.kind, "replaced": false}), "thread_unbind",
         ),
