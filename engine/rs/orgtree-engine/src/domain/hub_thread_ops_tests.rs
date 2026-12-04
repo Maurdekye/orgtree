@@ -754,6 +754,13 @@ async fn the_automatic_binding_settles_a_pending_request_for_it() {
             vec![("kid".to_string(), None, None), ("scout".to_string(), Some("granted".to_string()), Some("@system".to_string()))],
             "the request for the binding that was made is settled; another agent's request stays for its decider"
         );
+        // Known issue 14 (plan section 4.9): the agent that asked gets ONE WAKING answer. scout asked for itself, so
+        // its answer is its own note of the binding, which is mail that starts a turn here (it is passive when
+        // nobody asked: `the_first_mail_in_an_unbound_thread_binds_it_and_nobody_writes_there_before`).
+        let notes = w.c.query("SELECT notice FROM ot.mail WHERE org_id=$1 AND recipient_agent_id=$2 AND sender='@system' AND position('had no binder when mail arrived' in body) > 0", &[&w.org, &w.scout]).await.unwrap();
+        assert_eq!(notes.iter().map(|r| r.get::<_, bool>(0)).collect::<Vec<_>>(), vec![false], "one note, and it wakes");
+        assert_eq!(w.mails(w.scout, "Your request to bind thread wanted").await, 0, "not answered twice");
+        assert_eq!(w.mails(w.kid, "is granted").await, 0, "POSITIVE CONTROL: the other request was not answered");
         // an explicit grant of the same binding now has nothing left to do
         let again = w.run(&Actor::User, json!({"action": "grant", "peer": PEER, "thread": "wanted", "agent": "scout"})).await.unwrap();
         assert_eq!(again["already"], json!(true), "{again}");

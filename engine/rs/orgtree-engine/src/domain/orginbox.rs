@@ -1271,12 +1271,14 @@ pub async fn deliver_inbound_in(engine: &Arc<Engine>, org_id:i64, peer:&str, bod
 /// After the commit of a routing that gave a hub thread its binder (`hub_thread_ops::bind_on_first_mail`): the
 /// feed, the mailboxes and the event watchers learn of it, and the hubs are told at once who listens there.
 #[logged]
-fn thread_bound(engine: &Arc<Engine>, org_id: i64, after: Vec<Change>) {
+fn thread_bound(engine: &Arc<Engine>, org_id: i64, after: super::hub_thread_ops::FirstBound) {
     if after.is_empty() {
         return;
     }
-    changes::notify_id(engine, org_id, after);
+    changes::notify_id(engine, org_id, after.changes);
     crate::net::kick(engine);
+    // the agent whose request the binding answered: its answer is mail that starts its turn (known issue 14)
+    super::hub_thread_ops::wake_answered(engine, org_id, after.wake);
 }
 
 /// A held backlog also queues new Normal-mode arrivals, so none overtake it.
@@ -1400,7 +1402,7 @@ async fn release_after(engine:&Arc<Engine>,org:i64,after:i64) -> Result<(usize,i
     let mut changed=false;
     let mut last=after;
     let mut thread_mail=Vec::new();
-    let mut bound=Vec::new();
+    let mut bound=super::hub_thread_ops::FirstBound::default();
     for row in &rows {
         last=row["id"].as_i64().unwrap_or(last);
         if holderless && row["dnd_held"]!=true {
@@ -1470,7 +1472,7 @@ pub(crate) async fn release_thread_held(engine: &Arc<Engine>, org: i64, peer: &s
         let mut queued = Vec::new();
         let mut changed = false;
         let mut thread_mail = Vec::new();
-        let mut bound = Vec::new();
+        let mut bound = super::hub_thread_ops::FirstBound::default();
         for held in &rows {
             let row_uid = held["uid"].as_str().unwrap_or("");
             tx.execute("UPDATE ot.org_inbox SET thread_held=false, dnd_held=$2 WHERE uid=$1", &[&row_uid, &(dnd && !shut)]).await?;

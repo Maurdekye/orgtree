@@ -1886,20 +1886,20 @@ pub(crate) async fn thread_gone(tx: &tokio_postgres::Transaction<'_>, org_id: i6
 /// pending, or that has mail held for one, is left to that. Returns what to publish after the commit (empty:
 /// nothing was bound).
 #[logged]
-pub(crate) async fn bind_on_first_mail(tx: &tokio_postgres::Transaction<'_>, org_id: i64, peer: &str, name: &str, row_id: i64, multi: bool) -> Result<Vec<Change>> {
+pub(crate) async fn bind_on_first_mail(tx: &tokio_postgres::Transaction<'_>, org_id: i64, peer: &str, name: &str, row_id: i64, multi: bool) -> Result<FirstBound> {
     if !peer.starts_with("@net:") || !hub_threads::valid_name(name) {
-        return Ok(Vec::new());
+        return Ok(FirstBound::default());
     }
     // only a thread the catalog has: mail naming a thread no hub has told us of is not a thread to bind
     if tx.query_opt("SELECT 1 FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3 LIMIT 1", &[&org_id, &peer, &name]).await?.is_none() {
-        return Ok(Vec::new());
+        return Ok(FirstBound::default());
     }
     let held = links(tx, org_id, peer, name).await?;
     if held.iter().any(|h| h.pending || h.role == Role::Primary) {
-        return Ok(Vec::new());
+        return Ok(FirstBound::default());
     }
     if tx.query_opt("SELECT 1 FROM ot.org_inbox WHERE org_id = $1 AND thread_held AND peer = $2 AND hub_thread = $3 AND id < $4 LIMIT 1", &[&org_id, &peer, &name, &row_id]).await?.is_some() {
-        return Ok(Vec::new());
+        return Ok(FirstBound::default());
     }
     let weak_here: Vec<i64> = held.iter().map(|h| h.node.id).collect();
     let weak_names: Vec<String> = held.iter().map(|h| h.node.name.clone()).collect();
@@ -1937,7 +1937,7 @@ pub(crate) async fn bind_on_first_mail(tx: &tokio_postgres::Transaction<'_>, org
             .await?;
         found = rows.iter().map(|r| (r.get::<_, i64>(0), r.get::<_, String>(1))).find(|(id, _)| !weak_here.contains(id)).map(|(id, name)| (Node { id, name, kind: "agent".into() }, "the org mailbox has no holder and it is the first top-level agent"));
     }
-    let Some((node, why)) = found else { return Ok(Vec::new()) };
+    let Some((node, why)) = found else { return Ok(FirstBound::default()) };
     const BY: &str = "@system";
     insert_link(tx, org_id, peer, name, node.id, Role::Primary, BY, false).await?;
     let mut after = After::default();
@@ -1954,6 +1954,13 @@ pub(crate) async fn bind_on_first_mail(tx: &tokio_postgres::Transaction<'_>, org
         card.as_ref(),
     )
     .await?;
+    // An open request for exactly this binding is answered by it, as a grant answers it (`bound`): settled, the
+    // event said, and THE AGENT THAT ASKED GETS ONE WAKING ANSWER (plan section 4.9; known issue 14, review
+    // 2026-12-04 @threads-astra at a5a1b2a: it was told by a passive note only, and a manager that asked for a
+    // project was not woken). The answer is the new binder's own note when it is the one that asked, else a note
+    // of its own.
+    let asked = settle_request(tx, org_id, peer, name, node.id, Role::Primary, "granted", BY).await?;
+    let mut answered = false;
     let desk = desk_of(tx, &node).await?;
     // a holder that became the binder has the holders' note: one note, not two
     if !matches!(&desk, Desk::Agent(id, _) if told.contains(id)) {
@@ -1962,23 +1969,23 @@ pub(crate) async fn bind_on_first_mail(tx: &tokio_postgres::Transaction<'_>, org
         } else {
             format!("Thread {name} with {peer} had no binder when mail arrived in it, so it was bound to project {} ({why}): each new message in that thread becomes a job in its queue, and a worker answers through its job. orgtree_thread action=grant moves it.", node.name)
         };
-        // passive: the mail that arrived is what starts a turn
-        post(tx, org_id, &desk, &body, true, card.clone()).await?;
-        after.told(&desk, false);
+        // passive (the mail that arrived is what starts a turn), unless this note answers the agent's own request:
+        // the mail may be held (Org Do not disturb binds on arrival and hands over later), the answer is not
+        let wakes = matches!((&desk, asked), (Desk::Agent(id, _), Some(r)) if *id == r);
+        post(tx, org_id, &desk, &body, !wakes, card.clone()).await?;
+        after.told(&desk, wakes);
+        answered = wakes;
     }
     after.holders(told);
     after.events.extend(thread_events::change(org_id, "thread.bound", peer, name, json!({"binder": node.name, "kind": node.kind, "replaced": false}), vec![node.id]));
-    // an open request for exactly this binding is answered by it, as a grant answers it (`bound`): settled, the
-    // event said, and the agent that asked told when it is not the one already told above (review 2026-12-04,
-    // @threads-astra: the request stayed open and a later explicit grant only said "already")
-    if let Some(r) = settle_request(tx, org_id, peer, name, node.id, Role::Primary, "granted", BY).await? {
+    if let Some(r) = asked {
         let requester = requester_name(tx, r).await?;
         after.events.extend(thread_events::change(org_id, "thread.audience.granted", peer, name, json!({"requester": requester, "role": "primary"}), vec![node.id, r]));
-        let already = matches!(&desk, Desk::Agent(id, _) if *id == r) || after.mailboxes.contains(&r);
-        if !already && !requester.is_empty() {
+        if !answered && !requester.is_empty() {
+            // somebody asked for another node (a manager for its project or its report): its answer, which wakes it
             let to = Desk::Agent(r, requester);
-            post(tx, org_id, &to, &format!("Your request to bind thread {name} with {peer} to {} is settled: the thread had no binder when mail arrived in it, so it was bound to it.", node.called()), true, None).await?;
-            after.told(&to, false);
+            post(tx, org_id, &to, &format!("Your request to bind thread {name} with {peer} to {} is granted: the thread had no binder when mail arrived in it, so it was bound to it.", node.called()), false, None).await?;
+            after.told(&to, true);
         }
     }
     after.agents.push(node.id);
@@ -1990,7 +1997,48 @@ pub(crate) async fn bind_on_first_mail(tx: &tokio_postgres::Transaction<'_>, org
         ch.push(Change::UserMail);
     }
     ch.extend(after.events);
-    Ok(ch)
+    Ok(FirstBound { changes: ch, wake: after.wake })
+}
+
+/// What a first-mail binding leaves for after the commit of the routing that made it (`orginbox::thread_bound`):
+/// the changes to publish, and the agents whose turn starts (the one whose request the binding answered).
+#[derive(Default)]
+pub(crate) struct FirstBound {
+    pub changes: Vec<Change>,
+    pub wake: Vec<i64>,
+}
+
+/// Start the turn of each agent a first-mail binding answered, after the commit (as `After::publish` wakes whom
+/// an explicit grant answered).
+#[logged]
+pub(crate) fn wake_answered(engine: &Arc<Engine>, org_id: i64, ids: Vec<i64>) {
+    for id in ids {
+        // a fixture test (it runs under a fake hub) checks the stored mail; it starts no agent
+        #[cfg(test)]
+        {
+            if FAKE_HUB.try_with(|_| ()).is_ok() {
+                continue;
+            }
+        }
+        crate::runtime::wake(engine, org_id, id);
+    }
+}
+
+impl FirstBound {
+    #[nolog]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.changes.is_empty() && self.wake.is_empty()
+    }
+    /// Several rows may bind in one pass (a release of waiting mail): what they leave is published together.
+    #[nolog]
+    pub(crate) fn extend(&mut self, other: FirstBound) {
+        self.changes.extend(other.changes);
+        for id in other.wake {
+            if !self.wake.contains(&id) {
+                self.wake.push(id);
+            }
+        }
+    }
 }
 
 /// What ended links tell after the caller's commit: the agents with a new note, and the changes to publish.
