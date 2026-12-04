@@ -1378,3 +1378,107 @@ async fn a_weak_request_for_a_thread_not_made_yet_goes_to_one_who_may_make_it() 
     })
     .await;
 }
+
+/// USER 2026-12-04 me36ddb36bd70: `main_only` on `orgtree_inbox` list and conversation gives only the mail that
+/// is in no hub thread. Mixed main and thread mail, both directions, both actions, across cursors.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn main_only_reads_leave_thread_mail_out() {
+    faked(vec![], async {
+        let w = world().await;
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "auth-fix", "agent": "front"})).await.unwrap();
+        w.known("13", "auth-fix", true, 1).await;
+        for (net_id, body, thread) in [("i1", "main-in-1", None), ("i2", "thread-in-1", Some("auth-fix")), ("i3", "main-in-2", None), ("i4", "thread-in-2", Some("auth-fix")), ("i5", "main-in-3", None)] {
+            assert!(crate::domain::orginbox::deliver_inbound_in(&w.e, w.org, PEER, body, vec![], net_id, HUB, &[], thread).await.unwrap());
+        }
+        for (uid, body, thread) in [("o1", "main-out-1", None::<&str>), ("o2", "thread-out-1", Some("auth-fix")), ("o3", "main-out-2", None)] {
+            w.c.execute(
+                "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, by_name, hub_thread, at) VALUES ($1, $2, 'out', $3, $4, 'front', $5, clock_timestamp())",
+                &[&uid, &w.org, &PEER, &body, &thread],
+            )
+            .await
+            .unwrap();
+        }
+        let caller = crate::runtime::Caller { org_id: w.org, org_slug: "thread-a".into(), agent_id: w.front, name: "front".into() };
+        let call = |args: Value| {
+            let (w, caller) = (&w, &caller);
+            async move {
+                let (ok, text) = crate::tools::call_tool(&w.e, caller, "orgtree_inbox", &args, None).await;
+                (ok, serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text)))
+            }
+        };
+        let bodies = |v: &Value| -> Vec<String> {
+            let text = v["messages"].to_string();
+            ["main-in-1", "main-in-2", "main-in-3", "thread-in-1", "thread-in-2", "main-out-1", "main-out-2", "thread-out-1"].iter().filter(|b| text.contains(**b)).map(|b| b.to_string()).collect()
+        };
+        // CONVERSATION. POSITIVE CONTROL: all eight without it, the thread's three with thread=
+        let (ok, all) = call(json!({"action": "conversation", "peer": PEER, "limit": 100})).await;
+        assert!(ok, "{all}");
+        assert_eq!(bodies(&all).len(), 8, "POSITIVE CONTROL: {all}");
+        let (_, of_thread) = call(json!({"action": "conversation", "peer": PEER, "thread": "auth-fix", "limit": 100})).await;
+        assert_eq!(bodies(&of_thread), vec!["thread-in-1", "thread-in-2", "thread-out-1"], "{of_thread}");
+        // main_only, two to a page: 2 + 2 + 1, never a thread's mail, and the way on keeps main_only
+        let mut seen: Vec<String> = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut pages = 0;
+        loop {
+            let mut args = json!({"action": "conversation", "peer": PEER, "main_only": true, "limit": 2});
+            if let Some(c) = &cursor {
+                args["cursor"] = json!(c);
+            }
+            let (ok, page) = call(args).await;
+            assert!(ok, "{page}");
+            pages += 1;
+            assert_eq!(page["main_only"], json!(true), "{page}");
+            let note = page["note"].as_str().unwrap();
+            assert!(note.contains("in the main chat only"), "{note}");
+            assert!(page["messages"].as_array().unwrap().iter().all(|m| m.get("thread").is_none()), "{page}");
+            seen.extend(bodies(&page));
+            match page["next_cursor"].as_str() {
+                Some(c) => {
+                    assert!(note.contains(&format!("main_only=true cursor={c}")), "{note}");
+                    cursor = Some(c.to_string());
+                }
+                None => break,
+            }
+            assert!(pages < 6, "the pages end");
+        }
+        seen.sort();
+        assert_eq!(seen, vec!["main-in-1", "main-in-2", "main-in-3", "main-out-1", "main-out-2"]);
+        assert_eq!(pages, 3);
+        // with a thread it is refused
+        let (ok, both) = call(json!({"action": "conversation", "peer": PEER, "main_only": true, "thread": "auth-fix"})).await;
+        assert!(!ok && both.to_string().contains("cannot go together"), "{both}");
+        // LIST. POSITIVE CONTROL: the waiting mail has the thread's two
+        let (ok, waiting) = call(json!({"action": "list", "limit": 200})).await;
+        assert!(ok, "{waiting}");
+        assert_eq!(waiting["messages"].as_array().unwrap().iter().filter(|m| m["thread"] == json!("auth-fix")).count(), 2, "POSITIVE CONTROL: {waiting}");
+        let (_, main) = call(json!({"action": "list", "main_only": true, "limit": 200})).await;
+        let whole: Vec<String> = main["messages"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_string()).collect();
+        assert_eq!(bodies(&main), vec!["main-in-1", "main-in-2", "main-in-3"], "{main}");
+        assert!(main["messages"].as_array().unwrap().iter().all(|m| m.get("thread").is_none()));
+        assert_eq!(whole.len() + 2, waiting["messages"].as_array().unwrap().len(), "everything but the two of the thread");
+        assert!(main["note"].as_str().unwrap().starts_with("Main chat only"), "{main}");
+        // one to a page, across every cursor: the same mail in the same order
+        let (mut paged, mut cursor) = (Vec::new(), None::<String>);
+        loop {
+            let mut args = json!({"action": "list", "main_only": true, "limit": 1});
+            if let Some(c) = &cursor {
+                args["cursor"] = json!(c);
+            }
+            let (ok, page) = call(args).await;
+            assert!(ok, "{page}");
+            paged.extend(page["messages"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_string()));
+            match page["next_cursor"].as_str() {
+                Some(c) => cursor = Some(c.to_string()),
+                None => break,
+            }
+            assert!(paged.len() <= whole.len(), "the pages end");
+        }
+        assert_eq!(paged, whole);
+        let (ok, both) = call(json!({"action": "list", "main_only": true, "thread": "auth-fix"})).await;
+        assert!(!ok && both.to_string().contains("cannot go together"), "{both}");
+    })
+    .await;
+}

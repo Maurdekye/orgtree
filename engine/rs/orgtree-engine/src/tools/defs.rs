@@ -704,6 +704,7 @@ fn build_tool_inbox() -> Value {
             "action": { "type": "string", "enum": ["list", "fetch", "chunk", "conversation", "settings", "pull"] },
             "org_inbox": {"type":"boolean","description":"list only: true previews held outside mail; current extern audience required; previews do not consume"},
             "thread": {"type":"string","description":"list/conversation: mail of a hub thread (name)"},
+            "main_only": {"type":"boolean","description":"list/conversation: only mail outside every hub thread; never with thread"},
             "project": { "type": "string", "description": "list/fetch/chunk: project name; current project reach required on every read" },
             "folder": {"type":"string","enum":["inbox","sent"],"description":"project reads: explicit folder selects full history; omitted list defaults waiting inbox"},
             "status": {"type":"string","enum":["waiting","delivered","claimed","acked","dead-letter"],"description":"project reads: optional queue stage filter; keep folder/status unchanged across cursor pages"},
@@ -2213,7 +2214,8 @@ mod builder_stack_tests {
         // Approved project tool parity: only these added/changed schema keys
         // differ from the earlier captured tool contract.
         // "thread" on orgtree_inbox: USER 2026-12-03 m3bdf028e3871 (plan section 4.4: the inbox tool filters by a hub thread)
-        for (name,keys) in [("orgtree_inbox",vec!["project","folder","status","org_inbox","thread"]),
+        // "main_only" on orgtree_inbox: USER 2026-12-04 me36ddb36bd70 (only the mail outside every hub thread)
+        for (name,keys) in [("orgtree_inbox",vec!["project","folder","status","org_inbox","thread","main_only"]),
             ("orgtree_project",vec!["index","above","chunk_index","body_revision","urgent","urgent_reason","reply_to","replies"]),
             ("orgtree_message",vec!["reply_to","replies"])] {
             let want=expected.as_array_mut().unwrap().iter_mut().find(|c|c["name"]==name).unwrap();

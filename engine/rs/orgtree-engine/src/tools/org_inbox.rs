@@ -29,7 +29,7 @@ pub(super) fn check_args(args:&Value)->Result<()> {
         Some("settings")=>&["action"],
         Some("configure")=>crate::refuse!(Forbidden,"org mailbox mode changes are user-only here; under the user's Org decides, holders open or close it with orgtree_lockdown action=outside; otherwise ask your superior or the user"),
         // `thread`: only the held mail of that hub thread (the tool's card says so; review 2026-12-04, OT-13)
-        Some("list") if args["org_inbox"]==true=>&["action","org_inbox","limit","cursor","thread"],
+        Some("list") if args["org_inbox"]==true=>&["action","org_inbox","limit","cursor","thread","main_only"],
         Some("pull")=>&["action","limit"],
         _=>crate::refuse!(BadRequest,"org mailbox supports settings, list with org_inbox=true, or pull"),
     };
@@ -48,13 +48,13 @@ pub(super) fn check_args(args:&Value)->Result<()> {
 /// which is live mail and not history. `lock`: a pull takes the rows it reads, with their whole bodies; a list
 /// reads each row with the start of its body only.
 #[nolog]
-async fn eligible(tx:&tokio_postgres::Transaction<'_>,org_id:i64,name:&str,holder:bool,scope:&str,after:i64,thread:Option<&str>,want:usize,lock:bool)->Result<Vec<Value>> {
+async fn eligible(tx:&tokio_postgres::Transaction<'_>,org_id:i64,name:&str,holder:bool,scope:&str,after:i64,thread:Option<&str>,main_only:bool,want:usize,lock:bool)->Result<Vec<Value>> {
     const PAGE:i64=100;
     let row=if lock {"to_jsonb(i)"} else {"(to_jsonb(i) - 'body') || jsonb_build_object('body', left(i.body, 201))"};
     let mut out=Vec::new();let mut from=after;
     while out.len()<want {
-        let page=tx.query(&format!("SELECT {row} FROM ot.org_inbox i WHERE org_id=$1 AND dnd_held AND id>$2 AND ($3::text IS NULL OR hub_thread=$3) AND {scope} ORDER BY id LIMIT $4{}",
-            if lock {" FOR UPDATE"} else {""}),&[&org_id,&from,&thread,&PAGE]).await?;
+        let page=tx.query(&format!("SELECT {row} FROM ot.org_inbox i WHERE org_id=$1 AND dnd_held AND id>$2 AND ($3::text IS NULL OR hub_thread=$3) AND (NOT $5::bool OR hub_thread IS NULL) AND {scope} ORDER BY id LIMIT $4{}",
+            if lock {" FOR UPDATE"} else {""}),&[&org_id,&from,&thread,&PAGE,&main_only]).await?;
         if page.is_empty() {break;}
         for r in &page {
             let row:Value=r.get(0);
@@ -105,7 +105,9 @@ pub async fn read(engine:&Arc<Engine>,caller:&Caller,args:&Value)->Result<Done> 
         // agent's (`jobs::pullable`: it answers a weak link's own message) is neither previewed nor counted, and the
         // page is filled from the rows after it (review 2026-12-04, finding 6: the list applied only the binder
         // rule, and a run of rows that were not the caller's ended a page early).
-        let rows=eligible(&tx,who.org_id,&who.name,holder,&scope,cursor,thread,max as usize+1,false).await?;
+        // `main_only`: the held mail that is in no hub thread (USER 2026-12-04 me36ddb36bd70)
+        let main_only=mailtools::main_only_arg(args)?;
+        let rows=eligible(&tx,who.org_id,&who.name,holder,&scope,cursor,thread,main_only,max as usize+1,false).await?;
         let mut items=Vec::new();let mut budget=16000usize;let mut last=cursor;
         for row in rows.iter().take(max as usize) {
             let preview=crate::util::gist(&row["body"].as_str().unwrap_or("").chars().take(201).collect::<String>(),200);
@@ -118,11 +120,16 @@ pub async fn read(engine:&Arc<Engine>,caller:&Caller,args:&Value)->Result<Done> 
             items.push(item);
         }
         let more=rows.len()>items.len();
-        return Done::json(&json!({"messages":items,"has_more":more,"next_cursor":if more {Some(format!("oi1:{}:{}:{last}",who.org_id,who.id))}else{None},"consumed":false}));
+        let mut out=json!({"messages":items,"has_more":more,"next_cursor":if more {Some(format!("oi1:{}:{}:{last}",who.org_id,who.id))}else{None},"consumed":false});
+        if main_only {
+            out["main_only"]=json!(true);
+            out["note"]=json!(if more {mailtools::MAIN_ONLY_LIST_MORE} else {mailtools::MAIN_ONLY_LIST});
+        }
+        return Done::json(&out);
     }
     // F (USER 2026-11-25 mff1aa564451b): never another agent's reply; it waits for its owner until DND ends. The
     // rows that ARE the caller's are found past those (`eligible`), so a pull is never empty while one waits.
-    let rows=eligible(&tx,who.org_id,&who.name,holder,&scope,0,None,max as usize,true).await?;
+    let rows=eligible(&tx,who.org_id,&who.name,holder,&scope,0,None,false,max as usize,true).await?;
     let mut items=Vec::new();let mut budget=256*1024usize;let mut receipts=Vec::new();
     for row in &rows {
         let body=row["body"].as_str().unwrap_or("");
@@ -146,7 +153,7 @@ pub async fn read(engine:&Arc<Engine>,caller:&Caller,args:&Value)->Result<Done> 
         items.push(item);
     }
     // more of the caller's own still held (what it just took is no longer held)
-    let more=!eligible(&tx,who.org_id,&who.name,holder,&scope,0,None,1,false).await?.is_empty();
+    let more=!eligible(&tx,who.org_id,&who.name,holder,&scope,0,None,false,1,false).await?.is_empty();
     tx.commit().await?;drop(c);
     crate::domain::mail::consumed(engine,&receipts);
     if !items.is_empty() {changes::notify_id(engine,who.org_id,vec![Change::OrgInbox,Change::Mailbox(who.id)]);}

@@ -709,15 +709,16 @@ pub async fn inbox(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Resul
         return super::org_inbox::read(engine,caller,args).await;
     }
     let allowed = match action {
-        "list" => vec!["action", "cursor", "limit", "project", "folder", "status", "thread"], "fetch" => vec!["action", "message_ids", "project", "folder", "status"],
+        "list" => vec!["action", "cursor", "limit", "project", "folder", "status", "thread", "main_only"], "fetch" => vec!["action", "message_ids", "project", "folder", "status"],
         "chunk" => vec!["action", "delivery_id", "message_id", "chunk_index", "project", "folder", "status"],
         // `thread`: with an @net: peer, only the mail of that hub thread (review 2026-12-04, finding 9)
-        "conversation" => vec!["action", "peer", "cursor", "limit", "thread"],
+        // `main_only`: only the mail that is in no hub thread (USER 2026-12-04 me36ddb36bd70)
+        "conversation" => vec!["action", "peer", "cursor", "limit", "thread", "main_only"],
         _ => crate::refuse!(BadRequest, "action must be list, fetch, chunk or conversation"),
     };
     if args.as_object().map(|a| a.keys().any(|k| !allowed.contains(&k.as_str()))).unwrap_or(true) {
         if action == "conversation" {
-            crate::refuse!(BadRequest, "conversation reads your own mail with one correspondent; it takes peer, cursor, limit and (for an @net: peer) thread only");
+            crate::refuse!(BadRequest, "conversation reads your own mail with one correspondent; it takes peer, cursor, limit, main_only and (for an @net: peer) thread only");
         }
         crate::refuse!(BadRequest, "the manual inbox reads your own mailbox, or a project's mail with project=<name>; it takes no agent, node, org or mailbox argument");
     }
@@ -729,6 +730,7 @@ pub async fn inbox(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Resul
     if args.get("folder").is_some() || args.get("status").is_some() {
         crate::refuse!(BadRequest,"folder and status require project=<name>");
     }
+    let main_only = main_only_arg(args)?;
     if action == "conversation" {
         return conversation(engine, &client, &me, args).await;
     }
@@ -743,10 +745,11 @@ pub async fn inbox(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Resul
             }
         };
         // a hub thread's mail names its thread, and `thread` narrows the list to one (USER 2026-12-03 m3bdf028e3871, plan section 4.4)
+        // `main_only`: the mail that is in no hub thread, an agent's and the user's included (USER 2026-12-04 me36ddb36bd70)
         let thread = arg_str(args, "thread").map(str::trim).filter(|t| !t.is_empty());
         let rows = client.query("SELECT id, uid, sender, kind, state, created_at, body, notice, extra->>'hub_thread' FROM ot.mail
-            WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL) OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb)) AND recipient_agent_id = $1 AND state IN ('pending','delivering') AND id > $2 AND ($4::text IS NULL OR extra->>'hub_thread' = $4) ORDER BY id LIMIT $3",
-            &[&me.id, &after, &(limit + 1), &thread]).await?;
+            WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL) OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb)) AND recipient_agent_id = $1 AND state IN ('pending','delivering') AND id > $2 AND ($4::text IS NULL OR extra->>'hub_thread' = $4) AND (NOT $5::bool OR extra->>'hub_thread' IS NULL) ORDER BY id LIMIT $3",
+            &[&me.id, &after, &(limit + 1), &thread, &main_only]).await?;
         let has_more = rows.len() > limit as usize;
         let rows = &rows[..rows.len().min(limit as usize)];
         let items: Vec<Value> = rows.iter().map(|r| { let mut item = json!({"id":r.get::<_,String>(1), "message_id":r.get::<_,String>(1),
@@ -756,7 +759,12 @@ pub async fn inbox(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Resul
             if let Some(t) = r.get::<_,Option<String>>(8) { item["thread"] = json!(t); }
             item }).collect();
         let cursor = if has_more { rows.last().map(|r| format!("{}:{}", me.id, r.get::<_,i64>(0))) } else { None };
-        return Done::json(&json!({"messages":items, "next_cursor":cursor, "has_more":has_more}));
+        let mut out = json!({"messages":items, "next_cursor":cursor, "has_more":has_more});
+        if main_only {
+            out["main_only"] = json!(true);
+            out["note"] = json!(if has_more { MAIN_ONLY_LIST_MORE } else { MAIN_ONLY_LIST });
+        }
+        return Done::json(&out);
     }
     let ids: Vec<String> = if action == "chunk" { vec![need_str(args,"message_id")?.to_string()] } else {
         let a = args["message_ids"].as_array().ok_or_else(|| anyhow::anyhow!("fetch needs message_ids"))?;
@@ -859,7 +867,12 @@ async fn conversation(engine: &Arc<Engine>, client: &tokio_postgres::Client, me:
         Some(Value::String(t)) if crate::domain::hub_threads::valid_name(t) => Some(t.as_str()),
         Some(_) => crate::refuse!(BadRequest, "{}", crate::domain::hub_threads::NAME_RULE),
     };
-    let (rows, older) = c::page_in(client, &who, &peer, thread, cursor.as_ref(), limit).await?;
+    let within = match (thread, main_only_arg(args)?) {
+        (Some(t), _) => c::Within::Thread(t),
+        (None, true) => c::Within::Main,
+        (None, false) => c::Within::All,
+    };
+    let (rows, older) = c::page_in(client, &who, &peer, within, cursor.as_ref(), limit).await?;
     // newest first until the page's character budget is spent (always one)
     let mut shown: Vec<(Value, c::Cursor)> = Vec::new();
     let mut spent = 0usize;
@@ -875,13 +888,15 @@ async fn conversation(engine: &Arc<Engine>, client: &tokio_postgres::Client, me:
     let has_more = older || budget_cut;
     // one hub thread's mail is named as such everywhere below, and the way on keeps the thread (OT-27: the hint
     // for the next page dropped it, so page 2 was of the whole conversation)
-    let label = match thread {
-        Some(t) => format!("{} in thread {t}", peer.label()),
-        None => peer.label(),
+    let label = match within {
+        c::Within::Thread(t) => format!("{} in thread {t}", peer.label()),
+        c::Within::Main => format!("{} in the main chat only (mail in a hub thread is left out)", peer.label()),
+        c::Within::All => peer.label(),
     };
-    let more_args = match thread {
-        Some(t) => format!("peer={} thread={t}", peer.label()),
-        None => format!("peer={}", peer.label()),
+    let more_args = match within {
+        c::Within::Thread(t) => format!("peer={} thread={t}", peer.label()),
+        c::Within::Main => format!("peer={} main_only=true", peer.label()),
+        c::Within::All => format!("peer={}", peer.label()),
     };
     let next = if has_more { shown.last().map(|(_, k)| k.encode(me.id)) } else { None };
     let cut = shown.iter().any(|(v, _)| v["cut"].as_bool() == Some(true));
@@ -909,12 +924,42 @@ async fn conversation(engine: &Arc<Engine>, client: &tokio_postgres::Client, me:
     if let Some(t) = thread {
         out["thread"] = json!(t);
     }
+    if within == c::Within::Main {
+        out["main_only"] = json!(true);
+    }
     Done::json(&out)
+}
+
+pub(super) const MAIN_ONLY_LIST: &str = "Main chat only: mail in a hub thread is left out.";
+pub(super) const MAIN_ONLY_LIST_MORE: &str = "Main chat only: mail in a hub thread is left out. Keep main_only=true with next_cursor for the next page.";
+
+/// `main_only` on a list or a conversation: only the mail that is in no hub thread (USER 2026-12-04
+/// me36ddb36bd70). A boolean, and never beside `thread`: the two name different mail.
+#[nolog]
+pub(super) fn main_only_arg(args: &Value) -> Result<bool> {
+    let on = match args.get("main_only") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => crate::refuse!(BadRequest, "main_only must be true or false"),
+    };
+    if on && args.get("thread").is_some_and(|t| !t.is_null()) {
+        crate::refuse!(BadRequest, "main_only and thread cannot go together: main_only=true is the mail outside every thread, thread=<name> the mail of one; give one of them");
+    }
+    Ok(on)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn main_only_is_a_boolean_and_never_beside_a_thread() {
+        assert!(!main_only_arg(&json!({})).unwrap() && !main_only_arg(&json!({"main_only": null})).unwrap());
+        assert!(main_only_arg(&json!({"main_only": true})).unwrap() && !main_only_arg(&json!({"main_only": false, "thread": "auth-fix"})).unwrap());
+        assert!(main_only_arg(&json!({"main_only": true, "thread": null})).unwrap());
+        assert!(main_only_arg(&json!({"main_only": "true"})).unwrap_err().to_string().contains("main_only must be true or false"));
+        assert!(main_only_arg(&json!({"main_only": true, "thread": "auth-fix"})).unwrap_err().to_string().contains("cannot go together"));
+    }
 
     #[test]
     fn one_time_defaults_false_and_rejects_non_booleans() {

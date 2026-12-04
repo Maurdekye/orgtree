@@ -222,13 +222,28 @@ async fn side(
 /// (the newest when none), newest first, and whether older ones exist.
 #[logged]
 pub async fn page(client: &impl GenericClient, me: &Me, peer: &Peer, cursor: Option<&Cursor>, n: i64) -> Result<(Vec<Msg>, bool)> {
-    page_in(client, me, peer, None, cursor, n).await
+    page_in(client, me, peer, Within::All, cursor, n).await
+}
+
+/// Which of the mail with a correspondent a page is of: all of it, the main conversation alone (mail that is in
+/// no hub thread; USER 2026-12-04 me36ddb36bd70), or one hub thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Within<'a> {
+    All,
+    Main,
+    Thread(&'a str),
 }
 
 /// `page`, of one hub thread with an outside contact when `thread` names one (its mail only: never the main
 /// conversation's, nor another thread's). A thread is hub mail: with any other correspondent it is refused.
 #[logged]
-pub async fn page_in(client: &impl GenericClient, me: &Me, peer: &Peer, thread: Option<&str>, cursor: Option<&Cursor>, n: i64) -> Result<(Vec<Msg>, bool)> {
+pub async fn page_in(client: &impl GenericClient, me: &Me, peer: &Peer, within: Within<'_>, cursor: Option<&Cursor>, n: i64) -> Result<(Vec<Msg>, bool)> {
+    // (the main conversation alone: with a correspondent that has no threads it is all the mail there is)
+    let (thread, main) = match within {
+        Within::All => (None, false),
+        Within::Main => (None, true),
+        Within::Thread(t) => (Some(t), false),
+    };
     // (an `@org:` organization on this computer is an outside correspondent too, and has no threads)
     if thread.is_some() && !matches!(peer, Peer::Outside(a) if a.starts_with("@net:")) {
         crate::refuse!(BadRequest, "thread narrows the mail with one @net: contact; other correspondents have no threads");
@@ -250,8 +265,8 @@ pub async fn page_in(client: &impl GenericClient, me: &Me, peer: &Peer, thread: 
             // caller existed (a deleted namesake's mail is not its own)
             let born: DateTime<Utc> = client.query_one("SELECT created_at FROM ot.agents WHERE id = $1", &[&me.id]).await?.get(0);
             (
-                side(client, 0, false, "recipient_agent_id = $1 AND sender_agent_id IS NULL AND sender = $2 AND state <> 'retracted' AND ($3::text IS NULL OR extra->>'hub_thread' = $3)", &[&me.id, address, &thread], cursor, more).await?,
-                side(client, 1, true, "org_id = $1 AND dir = 'out' AND by_name = $2 AND peer = $3 AND at >= $4 AND ($5::text IS NULL OR hub_thread = $5)", &[&me.org_id, &me.name, address, &born, &thread], cursor, more).await?,
+                side(client, 0, false, "recipient_agent_id = $1 AND sender_agent_id IS NULL AND sender = $2 AND state <> 'retracted' AND ($3::text IS NULL OR extra->>'hub_thread' = $3) AND (NOT $4::bool OR extra->>'hub_thread' IS NULL)", &[&me.id, address, &thread, &main], cursor, more).await?,
+                side(client, 1, true, "org_id = $1 AND dir = 'out' AND by_name = $2 AND peer = $3 AND at >= $4 AND ($5::text IS NULL OR hub_thread = $5) AND (NOT $6::bool OR hub_thread IS NULL)", &[&me.org_id, &me.name, address, &born, &thread, &main], cursor, more).await?,
             )
         }
     };
