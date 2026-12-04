@@ -841,7 +841,8 @@ module.exports = async (page) => {
           const floor = parseFloat(getComputedStyle(p).minWidth) || 0
           const titled = [p, ...p.querySelectorAll('[title]'), p.closest('[title]')].filter(Boolean).map((e) => e.title).join(' ')
           return { w: Math.round(shown), floor: Math.round(floor), readable: floor > 0 && shown + 0.5 >= floor,
-            tooltip: titled.includes(own(p).replace(/…$/, '').slice(0, 20)), text: own(p).slice(0, 30) }
+            // reachable as the history check counts it: in a tooltip, or it unfolds on click (an event's message)
+            tooltip: titled.includes(own(p).replace(/…$/, '').slice(0, 20)) || p.hasAttribute('aria-expanded'), text: own(p).slice(0, 30) }
         })
       // the model chip beside each name: its box against the name's text size
       const chips = [...t.querySelectorAll('tbody tr.slot-row .slot-agent .ref-chip > :is(.tier, .project-mark)')].map((c) => {
