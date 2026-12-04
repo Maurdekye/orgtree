@@ -4,7 +4,7 @@ import vm from 'node:vm'
 import {buildSync} from 'esbuild'
 
 const source=buildSync({entryPoints:['apps/desktop/main/core-lifecycle.ts'],bundle:true,platform:'node',format:'cjs',write:false}).outputFiles[0].text
-function fixture({native={stopped:false}, nativeError=null, stderr='', bridgeResult=false}={}) {
+function fixture({native={stopped:false}, nativeError=null, stderr='', bridgeResult=false, coreStatusResult}={}) {
   const calls=[], records=[], module={exports:{}}
   let stopped=0, now=1000
   vm.runInNewContext(source,{module,exports:module.exports,require:name=>{
@@ -16,6 +16,14 @@ function fixture({native={stopped:false}, nativeError=null, stderr='', bridgeRes
     }}
   },process:{pid:123},Date:{now:()=>now},setInterval:()=>({unref(){}}),clearInterval(){}})
   const bridge={core:async(...args)=>{calls.push({bridge:args});if(bridgeResult instanceof Error)throw bridgeResult;return bridgeResult}}
+  if (coreStatusResult !== undefined) {
+    bridge.coreStatus = async (...args) => {
+      calls.push({bridgeStatus: args})
+      const r = typeof coreStatusResult === 'function' ? coreStatusResult(args) : coreStatusResult
+      if (r instanceof Error) throw r
+      return r
+    }
+  }
   const core=new module.exports.CoreLifecycle('engine.exe','rig-root',bridge,()=>({origin:'http://127.0.0.1:1234',token:'rig-only'}),()=>stopped++,
     failure=>records.push(failure))
   return {core,calls,records,stopped:()=>stopped,advance:ms=>{now+=ms}}
@@ -147,4 +155,122 @@ test('a failed recovery control is recorded and Quit stays retryable',async()=>{
   await assert.rejects(f.core.cancelRecovery(),/Native recovery control failed/)
   assert.deepEqual([f.records[0].command,f.records[0].action,f.records[0].exit],['core-recovery','quit',1])
   assert.equal(f.records.length,1)
+})
+
+test('healthy coreStatus heartbeat skips core-control status and core-recovery arm subprocesses',async()=>{
+  const f=fixture({coreStatusResult:{stopped:false,generation:'g1',engineGone:false,transitioning:false,watcherAlive:true}})
+  f.core.configureRecovery(async()=>{},true)
+  await f.core.tick()
+  f.advance(2000);await f.core.tick()
+  f.advance(65000);await f.core.tick()
+  assert.equal(f.calls.filter(c=>c.binary).length,0,'no core-control status or core-recovery arm spawned while healthy')
+  assert.equal(f.calls.filter(c=>c.bridgeStatus).length,3,'authenticated heartbeat runs on every tick')
+  assert.equal(f.calls.filter(c=>c.bridge).length,0,'does not double-call bridge.core on the same tick')
+  assert.equal(f.stopped(),0)
+})
+
+test('coreStatus stopped:true ends desktop without spawning core-control status',async()=>{
+  const f=fixture({coreStatusResult:{stopped:true}})
+  await f.core.tick()
+  assert.equal(f.stopped(),1)
+  assert.equal(f.calls.filter(c=>c.binary).length,0)
+})
+
+test('coreStatus watcherAlive:false arms desktop recovery immediately and throttles failed retries',async()=>{
+  let watcherAlive=false
+  const f=fixture({
+    coreStatusResult:()=>({stopped:false,generation:'g1',engineGone:false,transitioning:false,watcherAlive}),
+    native:args=>args[0]==='core-recovery'?{armed:false}:{stopped:false},
+  })
+  f.core.configureRecovery(async()=>{},true)
+  f.advance(10000)
+  await f.core.tick()
+  assert.equal(f.calls.filter(c=>c.args?.[0]==='core-recovery'&&c.args?.[1]==='arm').length,1,'arms immediately when watcher is absent')
+  assert.equal(f.calls.filter(c=>c.args?.[0]==='core-control').length,0,'still no core-control status spawn')
+  f.advance(2000);await f.core.tick()
+  assert.equal(f.calls.filter(c=>c.args?.[0]==='core-recovery'&&c.args?.[1]==='arm').length,1,'failed arm retries are throttled')
+  f.advance(10000);await f.core.tick()
+  assert.equal(f.calls.filter(c=>c.args?.[0]==='core-recovery'&&c.args?.[1]==='arm').length,2,'retries after throttle interval')
+  watcherAlive=true
+  f.advance(120000);await f.core.tick()
+  assert.equal(f.calls.filter(c=>c.args?.[0]==='core-recovery'&&c.args?.[1]==='arm').length,2,'no arm once watcher is alive')
+})
+
+test('coreStatus HTTP failure falls back to native status and preserves recovery semantics',async()=>{
+  const slow=fixture({coreStatusResult:new Error('timeout'),native:{generation:'g1',engineGone:false}})
+  await slow.core.tick()
+  assert.equal(slow.stopped(),0,'HTTP timeout alone never becomes process death')
+  assert.equal(slow.calls.filter(c=>c.args?.[0]==='core-control'&&c.args?.[1]==='status').length,1)
+  assert.equal(slow.calls.filter(c=>c.bridge).length,0,'does not repeat a failed HTTP heartbeat on the same tick')
+
+  const dead=fixture({
+    coreStatusResult:new Error('ECONNREFUSED'),
+    native:args=>args[0]==='core-recovery'?{admitted:true}:{generation:'g1',engineGone:true},
+  })
+  let recovered=0
+  dead.core.configureRecovery(async()=>recovered++,false)
+  await dead.core.tick();assert.equal(recovered,0)
+  dead.advance(5000);await dead.core.tick()
+  assert.equal(recovered,1,'recovers after native engineGone + admission')
+  assert.equal(dead.stopped(),0)
+})
+
+test('coreStatus generation change reattaches without spawning core-control status',async()=>{
+  let generation='old'
+  const f=fixture({
+    native:()=>({generation,engineGone:false}),
+    coreStatusResult:()=>({stopped:false,generation,engineGone:false,transitioning:false,watcherAlive:true}),
+  })
+  const modes=[]
+  f.core.configureRecovery(async allowSpawn=>modes.push(allowSpawn),false)
+  await f.core.complete()
+  const nativeBefore=f.calls.filter(c=>c.binary).length
+  generation='new'
+  await f.core.tick();await f.core.tick()
+  assert.deepEqual(modes,[false])
+  assert.equal(f.calls.filter(c=>c.binary).length,nativeBefore,'zero extra native spawns during reattach ticks')
+})
+
+test('older engine coreStatus without generation falls back to native status without double HTTP call',async()=>{
+  const f=fixture({coreStatusResult:{stopped:false},native:{stopped:false,generation:'g1',engineGone:false}})
+  await f.core.tick()
+  assert.equal(f.calls.filter(c=>c.bridgeStatus).length,1)
+  assert.equal(f.calls.filter(c=>c.bridge).length,0,'did not duplicate bridge.core after coreStatus succeeded')
+  assert.equal(f.calls.filter(c=>c.args?.[0]==='core-control'&&c.args?.[1]==='status').length,1,'fell back to native status')
+})
+
+test('CredentialBridge.coreStatus parses engine lifecycle fields and stays backward compatible',async()=>{
+  const bridgeSrc=buildSync({entryPoints:['apps/desktop/main/credential-bridge.ts'],bundle:true,platform:'node',format:'cjs',write:false}).outputFiles[0].text
+  const responses=[
+    {stopped:false,generation:'a'.repeat(32),transitioning:false,watcherAlive:true},
+    {stopped:true},
+    {stopped:false},
+  ]
+  const sent=[]
+  const module={exports:{}}
+  vm.runInNewContext(bridgeSrc,{
+    module,exports:module.exports,require:(name)=>{
+      if(name==='node:net') return {createServer:()=>({once(){},on(){},removeListener(){},off(){},close(){},unref(){},listen(_p,cb){cb()}})}
+      if(name==='node:crypto') return {randomBytes:()=>Buffer.alloc(16,1),timingSafeEqual:()=>true}
+      if(name==='node:child_process') return {execFile(){}}
+      if(name==='node:fs') return {promises:{access:async()=>{}}}
+      if(name==='node:path') return {delimiter:';',join:(...p)=>p.join('/'),isAbsolute:()=>true}
+      if(name==='node:os') return {homedir:()=>'C:/tmp'}
+      throw new Error('unexpected require '+name)
+    },
+    process:{platform:'win32',pid:456,env:{}},
+    Buffer,URL,AbortSignal,
+    fetch:async(url,init)=>{
+      sent.push({url,body:JSON.parse(init.body)})
+      const payload=responses.shift()
+      return {ok:true,json:async()=>payload}
+    },
+  })
+  const b=new module.exports.CredentialBridge()
+  assert.equal(typeof b.coreStatus,'function','CredentialBridge exposes coreStatus')
+  const first=await b.coreStatus('http://127.0.0.1:4321','tok')
+  assert.deepEqual(JSON.parse(JSON.stringify(first)),{stopped:false,generation:'a'.repeat(32),engineGone:false,transitioning:false,watcherAlive:true})
+  assert.equal(sent[0].body.core,'desktop')
+  assert.deepEqual(JSON.parse(JSON.stringify(await b.coreStatus('http://127.0.0.1:4321','tok'))),{stopped:true})
+  assert.deepEqual(JSON.parse(JSON.stringify(await b.coreStatus('http://127.0.0.1:4321','tok'))),{stopped:false})
 })
