@@ -77,10 +77,12 @@ export function span(from: string, to?: string | null): string {
 
 /** A time in the shared slot colours: a span, or with `ended` how long ago
  *  (the Ended column; the listeners tab's Last fired reads it too). */
-export function SlotTime({ from, to, ended = false }: { from: string; to?: string | null; ended?: boolean }) {
+export function SlotTime({ from, to, ended = false, short }: { from: string; to?: string | null; ended?: boolean
+  /** a one-unit form a table's compact step shows in its place (maillisteners.tsx) */
+  short?: string }) {
   const seconds = Math.max(0, ((to ? Date.parse(to) : Date.now()) - Date.parse(from)) / 1000)
   return <span className="slot-time" style={ended ? slotEndedTimeStyle(seconds) : slotTimeStyle(seconds)}
-    title={ended ? ageTitle(from) : undefined}>
+    title={ended ? ageTitle(from) : undefined} data-short={short}>
     {ended ? `${fmtAge(from)} ago` : span(from, to)}</span>
 }
 

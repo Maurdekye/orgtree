@@ -63,6 +63,8 @@ export { default as PsychologyIcon } from '@mui/icons-material/Psychology'
 export { default as RetireIcon } from '@mui/icons-material/PowerSettingsNew'
 export { default as PublicIcon } from '@mui/icons-material/Public'
 export { default as ReplyIcon } from '@mui/icons-material/Reply'
+// a mail queue job taken back from its listener (the listener table's compact step)
+export { default as UndoIcon } from '@mui/icons-material/Undo'
 // forwarding a message: the classic partner of Reply
 export { default as ForwardIcon } from '@mui/icons-material/Forward'
 export { default as RemoveIcon } from '@mui/icons-material/Remove'

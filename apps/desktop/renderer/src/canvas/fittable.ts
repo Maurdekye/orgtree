@@ -2,11 +2,12 @@
 // project-desk-listeners-tab-table-rows-bunch-up-a; USER 2026-12-04 m55891a0263d9 "i do not want sideways scrolling",
 // m386b75c14f50 "remove padding and margins, shrink content, whatever is needed to keep all the content in view with no
 // wrapping"). Width breakpoints cannot know how long the names in a table are, so the table measures itself: level 0 is
-// its normal size, and each level up (CSS `.fit-1` .. `.fit-3`) is a size smaller, the smallest level that fits.
+// its normal size, and each level up (CSS `.fit-1` .. `.fit-3`) is a size smaller, and `.fit-4` the compact
+// step (short forms in place of the whole, which tooltips keep); the smallest level that fits.
 import { useLayoutEffect, useState } from 'react'
 import type { RefObject } from 'react'
 
-export const FIT_LEVELS = 3
+export const FIT_LEVELS = 4
 
 export function fitLevel(pane: HTMLElement, table: HTMLElement): number {
   const apply = (level: number) => { for (let i = 1; i <= FIT_LEVELS; i++) table.classList.toggle('fit-' + i, i === level) }

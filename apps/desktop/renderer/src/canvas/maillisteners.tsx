@@ -54,7 +54,7 @@ import type { ReactNode, UIEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useFitLevel } from './fittable'
 import type { ToastFn, Watchdog } from '../types'
-import { CloseIcon } from '../icons'
+import { CloseIcon, UndoIcon } from '../icons'
 import type { CanvasNode, MailRow, OpFn } from './shared'
 import { AgentLink, nodeTierOf } from './identity'
 import { useDogRoute, WatchdogRow } from './deskdogs'
@@ -205,14 +205,22 @@ const endingClass = (how: string) => how === 'dead_letter' ? ' ending-dead' : ho
  *  one counts up with the shared second clock */
 function ListenerTime({ from, to }: Stretch) {
   const seconds = Math.max(0, ((to ? Date.parse(to) : Date.now()) - Date.parse(from)) / 1000)
-  return <span className={'slot-time' + (to ? '' : ' live')} style={slotTimeStyle(seconds)}
+  return <span className={'slot-time' + (to ? '' : ' live')} style={slotTimeStyle(seconds)} data-short={oneUnit(seconds)}
     title={to ? `${fmtFull(from)} to ${fmtFull(to)}` : `since ${fmtFull(from)}, still going`}>{span(from, to)}</span>
 }
 
+/** a time in its largest unit, seconds dropped ("3h" for 3h 10m): the compact step's form (coordinator m1f33f65a956a) */
+export const oneUnit = (seconds: number): string => seconds < 60 ? '<1m' : seconds < 3600 ? `${Math.floor(seconds / 60)}m`
+  : seconds < 172800 ? `${Math.floor(seconds / 3600)}h` : `${Math.floor(seconds / 86400)}d`
+
 /** how long ago, as the slots table's Ended */
 function Ago({ at, what }: { at: string; what: string }) {
-  return <span title={`${what} ${fmtFull(at)}`}><SlotTime from={at} ended /></span>
+  return <span title={`${what} ${fmtFull(at)}`}><SlotTime from={at} ended short={oneUnit(Math.max(0, (Date.now() - Date.parse(at)) / 1000))} /></span>
 }
+
+/** the column headers' short forms, shown by the compact step; each header's tooltip names it in full */
+const HEAD_SHORT: Record<string, string> = { Position: '#', 'Mail waited': 'M.w.', 'Agent waited': 'A.w.', Acked: 'Ackd',
+  Delivered: 'Dlvd', Batch: 'B', Handed: 'Hd', Watchdog: 'Dog', Action: 'Act' }
 
 function uniqueRows<T extends { id: number }>(rows: T[]): T[] {
   const seen = new Set<number>()
@@ -392,7 +400,7 @@ export function MailListenersView({ node, state, map, onJump, rows, waiting: wai
             <col className="slot-col-quantity"/><col className="listener-col-fired"/><col className="listener-col-dog"/>
             {actions && <col className="slot-col-action"/>}</colgroup>
           <thead><tr>{cols.map((label) => <th key={label} scope="col" className={label === 'Action' ? 'slot-action' : undefined}
-            title={WAIT_TITLE[label]}>{label}</th>)}</tr></thead>
+            title={WAIT_TITLE[label] ? `${label}: ${WAIT_TITLE[label]}` : label} data-short={HEAD_SHORT[label]}>{label}</th>)}</tr></thead>
           {ack && section('Working', 'mail-working', <>
             {working.length === 0 && empty('Nobody is working on a mail of this project.')}
             {working.map((j) => {
@@ -420,7 +428,8 @@ export function MailListenersView({ node, state, map, onJump, rows, waiting: wai
                         {myDog && leaveButton()}</span>
                     : <button type="button" className="danger" data-action="take-back"
                         title={`take this job back from ${j.agent}: it goes to the front of the queue, for another listener first`}
-                        onClick={() => setAsking(j)}>take back</button>}</td>
+                        onClick={() => setAsking(j)}><UndoIcon className="listener-action-icon" fontSize="inherit" />
+                        <span className="listener-action-label">take back</span></button>}</td>
                 </tr>
               )
             })}

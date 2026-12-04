@@ -3954,7 +3954,7 @@ button.project-slots-badge, button.project-listeners-badge, button.project-queue
 .mail-listeners-table .listener-dog-cell .watchdog-link { gap: 3px; padding: 0 4px; font-size: 10.5px; }
 .mail-listeners-table .listener-dog-cell .watchdog-link-name { min-width: auto; overflow: visible; }
 .mail-listeners-table .slot-action > button { min-height: 0; padding: 1px 6px; }
-/* a table that still does not fit steps its body down a size at a time (fittable.ts: .fit-1 .. .fit-3, the smallest
+/* a table that still does not fit steps its body down a size at a time (fittable.ts: .fit-1 .. .fit-3, then the compact .fit-4; the smallest
    that fits), and a narrow pane shrinks the shared header row of every desk table the same way */
 .mail-listeners-table.fit-1 .listener-row > * { font-size: 10px; padding: 1px 2px; }
 .mail-listeners-table.fit-1 .listener-dog-cell .watchdog-link { font-size: 9.5px; padding: 0 3px; }
@@ -3962,10 +3962,20 @@ button.project-slots-badge, button.project-listeners-badge, button.project-queue
 .mail-listeners-table.fit-2 .listener-row > * { font-size: 9px; padding: 1px; }
 .mail-listeners-table.fit-2 .listener-dog-cell .watchdog-link { font-size: 8.5px; padding: 0 2px; gap: 2px; }
 .mail-listeners-table.fit-2 .slot-action > button { font-size: 9px; padding: 0 3px; }
-.mail-listeners-table.fit-3 .listener-row > * { font-size: 8px; padding: 1px; }
-.mail-listeners-table.fit-3 .listener-dog-cell .watchdog-link { font-size: 7.5px; padding: 0 1px; gap: 1px; }
-.mail-listeners-table.fit-3 .slot-action > button { font-size: 8px; padding: 0 2px; }
+.mail-listeners-table:is(.fit-3, .fit-4) .listener-row > * { font-size: 8px; padding: 1px; }
+.mail-listeners-table:is(.fit-3, .fit-4) .listener-dog-cell .watchdog-link { font-size: 7.5px; padding: 0 1px; gap: 1px; }
+.mail-listeners-table:is(.fit-3, .fit-4) .slot-action > button { font-size: 8px; padding: 0 2px; }
 .slots-table.mail-listeners-table :is(.listener-mail-link, .listener-via) { font-size: inherit; }
+/* the compact step, for the narrowest desks (a pinned desk's 400px floor; coordinator m1f33f65a956a): the watchdog chip is
+   its glyph, take back is its icon, each time its largest unit and each header its short form; tooltips keep the whole */
+.mail-listeners-table .listener-action-icon { display: none; }
+.mail-listeners-table.fit-4 .listener-action-icon { display: inline-block; vertical-align: middle; }
+.mail-listeners-table.fit-4 .listener-action-label { display: none; }
+.mail-listeners-table.fit-4 .listener-dog-cell .watchdog-link-name { display: none; }
+.mail-listeners-table.fit-4 .slot-time[data-short] { font-size: 0; }
+.mail-listeners-table.fit-4 .slot-time[data-short]::after { content: attr(data-short); font-size: 8px; }
+.slots-table.fit-4 thead th[data-short] { font-size: 0; }
+.slots-table.fit-4 thead th[data-short]::after { content: attr(data-short); font-size: 8px; }
 @container (max-width: 699px) { .slots-table thead th { font-size: 10px; padding: 3px 2px; } }
 @container (max-width: 579px) { .slots-table thead th { font-size: 9px; padding: 2px 1px; } }
 @container (max-width: 519px) { .slots-table thead th { font-size: 8px; padding: 2px 1px; } }
