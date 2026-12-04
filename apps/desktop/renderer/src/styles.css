@@ -3326,10 +3326,12 @@ html.mobile .askcard button.ask-fold { min-width: 28px; min-height: 28px; }
    agent chip's). `.ref-chip.ref-chip` outranks the shared reset's `margin: 0`. */
 .ask-fold-line > .ref-chip.ref-chip, .idle-ticket > .ref-chip.ref-chip { margin-block: -2px; }
 .ask-fold-line > .ref-chip.ref-chip.ref-ready:is(.ref-item, .ref-doc, .ref-app, .ref-panel, .ref-message),
-.wrap-object-mentions .ask-fold-line > .ref-chip.ref-chip.ref-ready:is(.ref-item, .ref-doc, .ref-app, .ref-panel, .ref-message) {
+.wrap-object-mentions .ask-fold-line > .ref-chip.ref-chip.ref-ready:is(.ref-item, .ref-doc, .ref-app, .ref-panel, .ref-message),
+.listener-mail-link > .ref-chip.ref-chip.ref-ready:is(.ref-item, .ref-doc, .ref-app, .ref-panel, .ref-message),
+.wrap-object-mentions .listener-mail-link > .ref-chip.ref-chip.ref-ready:is(.ref-item, .ref-doc, .ref-app, .ref-panel, .ref-message) {
   display: block; flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
-.ask-fold-line > .ref-chip > .ref-mark { margin-right: 0.3em; }
+.ask-fold-line > .ref-chip > .ref-mark, .listener-mail-link > .ref-chip > .ref-mark { margin-right: 0.3em; }
 .ask-fold-text {
   flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
   color: var(--ink);
@@ -3901,7 +3903,7 @@ button.project-slots-badge, button.project-listeners-badge, button.project-queue
 /* the ack table's eleven columns: its own floor, an Action column as wide
    as its one button, take back, and in a narrow pane a narrower Agent (the
    other tables keep theirs: their names have the room) */
-.slots-table.mail-listeners-table.ack { min-width: 660px; }
+.slots-table.mail-listeners-table.ack { min-width: 0; }
 /* the two waits, Mail waited and Agent waited, side by side in every section (USER 2026-11-27 m74c2267e6f07) */
 .mail-listeners-table .listener-col-wait { width: 84px; }
 .mail-listeners-table .slot-col-action { width: 82px; }
@@ -3927,7 +3929,7 @@ button.project-slots-badge, button.project-listeners-badge, button.project-queue
 /* a tinted row's sticky Action cell stays opaque over data scrolled beneath it */
 .mail-listeners-table .listener-row:is(.held-job, .ending-failed, .ending-dead) > .slot-action {
   background: linear-gradient(var(--row-tint), var(--row-tint)), var(--panel); }
-.mail-listeners-table .ending-word { display: block; font-size: 11px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mail-listeners-table .ending-word { display: block; font-size: inherit; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mail-listeners-table .ending-word.ending-failed, .mail-listeners-table .ending-word.ending-taken_back { color: var(--warn, #e5c07b); }
 .mail-listeners-table .ending-word.ending-dead_letter { color: color-mix(in srgb, var(--dead-letter) 70%, var(--ink)); }
 /* the Dead Letter Line: the dead-letter listeners, marked in their colour */
@@ -3937,6 +3939,36 @@ button.project-slots-badge, button.project-listeners-badge, button.project-queue
   font: inherit; font-size: 11px; color: var(--fq-line); text-align: left; cursor: pointer;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 :is(.mail-listeners-table, .listeners-table) .listener-mail-link:hover { background: none; text-decoration: underline; }
+/* ONE LINE A ROW, NO SIDEWAYS SCROLL (docket project-desk-listeners-tab-table-rows-bunch-up-a; USER 2026-12-04
+   md5dc5a4533a3 rows wrapped to 3-4 heights on the project desk node, m55891a0263d9 "i do not want sideways
+   scrolling", m386b75c14f50 "remove padding and margins, shrink content, whatever is needed to keep all the content
+   in view with no wrapping"). Every column takes its own content's width, no cell wraps, the body text, chips and
+   buttons are compact, and the Mail and Ack previews take only what is left, shortened with their tooltips. The
+   shared fixed widths and floor stay on the other desk tables. */
+.slots-table.mail-listeners-table { min-width: 0; table-layout: auto; }
+.slots-table.mail-listeners-table col[class] { width: auto; }
+.project-mail-listeners .slots-table-scroll { overflow-x: hidden; }
+.mail-listeners-table .listener-row > * { white-space: nowrap; font-size: 11px; padding: 2px 3px; }
+.mail-listeners-table .listener-row > :is(.listener-mail, .listener-ack) { width: 50%; max-width: 0; }
+.mail-listeners-table .slot-no { min-width: 0; }
+.mail-listeners-table .listener-dog-cell .watchdog-link { gap: 3px; padding: 0 4px; font-size: 10.5px; }
+.mail-listeners-table .listener-dog-cell .watchdog-link-name { min-width: auto; overflow: visible; }
+.mail-listeners-table .slot-action > button { min-height: 0; padding: 1px 6px; }
+/* a table that still does not fit steps its body down a size at a time (fittable.ts: .fit-1 .. .fit-3, the smallest
+   that fits), and a narrow pane shrinks the shared header row of every desk table the same way */
+.mail-listeners-table.fit-1 .listener-row > * { font-size: 10px; padding: 1px 2px; }
+.mail-listeners-table.fit-1 .listener-dog-cell .watchdog-link { font-size: 9.5px; padding: 0 3px; }
+.mail-listeners-table.fit-1 .slot-action > button { font-size: 10px; padding: 1px 4px; }
+.mail-listeners-table.fit-2 .listener-row > * { font-size: 9px; padding: 1px; }
+.mail-listeners-table.fit-2 .listener-dog-cell .watchdog-link { font-size: 8.5px; padding: 0 2px; gap: 2px; }
+.mail-listeners-table.fit-2 .slot-action > button { font-size: 9px; padding: 0 3px; }
+.mail-listeners-table.fit-3 .listener-row > * { font-size: 8px; padding: 1px; }
+.mail-listeners-table.fit-3 .listener-dog-cell .watchdog-link { font-size: 7.5px; padding: 0 1px; gap: 1px; }
+.mail-listeners-table.fit-3 .slot-action > button { font-size: 8px; padding: 0 2px; }
+.slots-table.mail-listeners-table :is(.listener-mail-link, .listener-via) { font-size: inherit; }
+@container (max-width: 699px) { .slots-table thead th { font-size: 10px; padding: 3px 2px; } }
+@container (max-width: 579px) { .slots-table thead th { font-size: 9px; padding: 2px 1px; } }
+@container (max-width: 519px) { .slots-table thead th { font-size: 8px; padding: 2px 1px; } }
 .mail-listeners-table .listener-via { font-size: 11px; opacity: .6; margin-top: 2px; }
 .listeners-table .listener-mail-link { color: var(--listener); }
 .listeners-table .listener-mail-link.unavailable { color: var(--dim); cursor: default; text-decoration: none; }

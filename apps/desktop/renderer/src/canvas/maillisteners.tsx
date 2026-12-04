@@ -52,6 +52,7 @@
 import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode, UIEvent } from 'react'
 import { createPortal } from 'react-dom'
+import { useFitLevel } from './fittable'
 import type { ToastFn, Watchdog } from '../types'
 import { CloseIcon } from '../icons'
 import type { CanvasNode, MailRow, OpFn } from './shared'
@@ -239,6 +240,9 @@ export function MailListenersView({ node, state, map, onJump, rows, waiting: wai
   /** the surface's references: the user's chip opens their inbox */
   refs?: RefRoutes
 }) {
+  // one line a row, never a sideways scroll: the table steps its body down until it fits (fittable.ts)
+  const fitPane = useRef<HTMLDivElement>(null), fitTable = useRef<HTMLTableElement>(null)
+  const fit = useFitLevel(fitPane, fitTable)
   useSyncExternalStore(subscribeAgeClock, ageClockNow, ageClockNow)
   const route = useDogRoute()
   // the org a mail link names: the surface's own references, else the org this window is showing
@@ -331,7 +335,7 @@ export function MailListenersView({ node, state, map, onJump, rows, waiting: wai
   // a surface that cannot open it shows the gist as text
   const mailLink = (id: string | null | undefined, text: string | null | undefined, title: string) => id
     ? (onOpenMail
-      ? <span className="listener-mail-link" data-mail={id}><MailRefChip mail={{ org: orgSlug, id, box: 'node', node: node.id }} hint={text} onOpen={() => onOpenMail(id)} /></span>
+      ? <span className="listener-mail-link" data-mail={id}><MailRefChip mail={{ org: orgSlug, id, box: 'node', node: node.id }} hint={text} full={text} onOpen={() => onOpenMail(id)} /></span>
       : <span className="listener-mail-link" data-mail={id} title={text ? `“${text}” — ${title}` : title}>{text || id}</span>)
     : null
   // the user's own dog has no detail panel or menu to open: its chip only says what it is
@@ -380,8 +384,8 @@ export function MailListenersView({ node, state, map, onJump, rows, waiting: wai
     : map.has(from) ? agentLink(from) : <span>{from}</span>
   return (
     <div className="project-mail-listeners" onScroll={onScroll}>
-      <div className="slots-table-scroll" role="region" aria-label={`Mail listeners of project ${node.id}`} tabIndex={0} onScroll={onScroll}>
-        <table className={'slots-table mail-listeners-table' + (ack ? ' ack' : ' round-robin')}>
+      <div ref={fitPane} className="slots-table-scroll" role="region" aria-label={`Mail listeners of project ${node.id}`} tabIndex={0} onScroll={onScroll}>
+        <table ref={fitTable} className={'slots-table mail-listeners-table' + (ack ? ' ack' : ' round-robin') + (fit ? ' fit-' + fit : '')}>
           <colgroup><col className="slot-col-position"/><col className="slot-col-agent"/><col className="listener-col-wait"/><col className="listener-col-wait"/>
             {ack && <col className="slot-col-time"/>}<col className="slot-col-ended"/>
             <col className="listener-col-mail"/>{ack && <col className="listener-col-mail"/>}

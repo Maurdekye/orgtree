@@ -136,6 +136,9 @@ export interface ResolvedRef {
   copyTitle?: string
   /** why, in words, for the tooltip and for the unavailable chip */
   why: string
+  /** a mail link's first hover line, kept above the fresh read's sender, time and id (objecttooltip.ts): the
+   *  whole text a one-line surface shortened (MailRefChip `full`) */
+  hoverLead?: string
   /** an AGENT's current model, when the surface can say. Absent = no icon,
    *  never a guess, and never a reason to withhold the control. */
   tier?: string | null
@@ -731,7 +734,7 @@ export function RefChip({ r, onOpen }: {
           : r.ref.kind === 'doc' ? objectNavProps('document', r.ref.id, r.ref.org)
           : r.ref.kind === 'app' || r.ref.kind === 'panel' ? objectNavProps(r.ref.kind, r.ref.id, r.ref.org)
           : r.ref.kind === 'thread' ? objectNavProps('thread', threadKey(r.ref.contact ?? '', r.ref.id), r.ref.org)
-          : r.ref.kind === 'mail' && r.ref.box ? mailLinkProps({ ...r.ref, box: r.ref.box }) : {})}
+          : r.ref.kind === 'mail' && r.ref.box ? mailLinkProps({ ...r.ref, box: r.ref.box }, r.hoverLead) : {})}
         className={cls} title={refChipTitle(r)}
         onMouseDown={(e) => { if (e.button !== 0) e.stopPropagation() }}
         onClick={(e) => { e.stopPropagation(); onOpen(r) }}>
