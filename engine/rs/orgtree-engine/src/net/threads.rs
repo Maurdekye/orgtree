@@ -398,25 +398,67 @@ async fn hub_to_create(engine: &Engine, org_id: i64, address: &str) -> Result<(P
         crate::refuse!(Unprocessable, "no mail hub is connected for this organization (its org mailbox is closed, or no hub is enabled); nothing was created");
     };
     let up = |hid: &str| p.registered.contains(hid) && connected(engine, org_id, hid);
-    let mut first: Option<String> = None;
-    if let Some((hid, addr)) = pick_hub(engine, p, address) {
-        if up(&hid) && presence::hub_features(engine, org_id, &hid, &addr).await.threads {
-            return Ok((p.clone(), hid, addr));
-        }
-        first = Some(hid);
-    }
-    for (hid, addr) in &p.hubs {
-        if first.as_deref() == Some(hid.as_str()) || !up(hid) || !lists(engine, addr, address) {
+    // USER 2026-12-04 m2950bea2b35d: "if there are multiple hubs an identity is reachable through, but only one
+    // of them supports threads, then prefer that one and don't refuse because any hub doesnt support it". The
+    // hub a plain message would take is asked first, then every other connected hub that lists the contact.
+    let mut tried: Vec<Tried> = Vec::new();
+    let first = pick_hub(engine, p, address);
+    let rest = p.hubs.iter().filter(|(hid, addr)| first.as_ref().map(|f| f.0.as_str()) != Some(hid.as_str()) && lists(engine, addr, address));
+    for (hid, addr) in first.iter().chain(rest) {
+        if !up(hid) {
             continue;
         }
-        if presence::hub_features(engine, org_id, hid, addr).await.threads {
+        let known = presence::hub_features_known(engine, org_id, hid, addr).await;
+        if known.is_some_and(|f| f.threads) {
             return Ok((p.clone(), hid.clone(), addr.clone()));
         }
+        tried.push(Tried { label: hub_label(engine, p, hid), version: engine.net.versions.pin().get(addr).cloned(), asked: known.is_some() });
     }
-    if !p.hubs.iter().any(|(hid, _)| up(hid)) {
-        crate::refuse!(Unprocessable, "no mail hub is connected for this organization right now; nothing was created");
+    let any_up = p.hubs.iter().any(|(hid, _)| up(hid));
+    crate::refuse!(Unprocessable, "{}", no_thread_hub(address, &tried, any_up));
+}
+
+/// A connected hub that reaches the contact and cannot hold a new thread: how it is named, the version it
+/// told (a v1 hub tells none), and whether its `/healthz` could be read at all.
+pub(super) struct Tried {
+    pub label: String,
+    pub version: Option<String>,
+    pub asked: bool,
+}
+
+/// Why no thread can be made with `address` now (USER 2026-12-04 mbbad86631ed1: "opening threads should be
+/// refused on a mailhub that doesn't support them"): the refusal names each hub and what it lacks. A hub that
+/// could not be asked is not said to lack threads.
+#[nolog]
+pub(super) fn no_thread_hub(address: &str, tried: &[Tried], any_up: bool) -> String {
+    if !any_up {
+        return "no mail hub is connected for this organization right now; nothing was created".to_string();
     }
-    crate::refuse!(Unprocessable, "this contact's hub has no threads yet (it needs Mail hub 2.7.0 or later)");
+    if tried.is_empty() {
+        return format!("no connected mail hub of this organization reaches {address} right now; nothing was created");
+    }
+    let named = |t: &Tried| match &t.version {
+        Some(v) => format!("{} (Mail hub {})", t.label, v.trim_start_matches('v')),
+        None => t.label.clone(),
+    };
+    let without: Vec<String> = tried.iter().filter(|t| t.asked).map(named).collect();
+    let silent: Vec<String> = tried.iter().filter(|t| !t.asked).map(named).collect();
+    let mut out = String::new();
+    if !without.is_empty() {
+        out.push_str(&format!(
+            "{} {} no thread support: threads need Mail hub 2.7.0 or later",
+            without.join(" and "),
+            if without.len() == 1 { "has" } else { "have" }
+        ));
+    }
+    if !silent.is_empty() {
+        if !out.is_empty() {
+            out.push_str("; ");
+        }
+        out.push_str(&format!("{} could not be asked whether {} threads (try again shortly)", silent.join(" and "), if silent.len() == 1 { "it has" } else { "they have" }));
+    }
+    out.push_str(&format!(". No other connected mail hub of this organization reaches {address}; nothing was created"));
+    out
 }
 
 /// The hub a new thread with this contact is made on (`hub_to_create`). The caller writes it down with
@@ -514,7 +556,7 @@ pub async fn create(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str, h
             crate::refuse!(Unprocessable, "the mail hub did not recognize this organization; it is registering again, try again shortly. Nothing was created");
         }
         403 => crate::refuse!(Forbidden, "{}; nothing was created", forbidden(&address, &answer)),
-        404 => crate::refuse!(Unprocessable, "this contact's hub has no threads yet (it needs Mail hub 2.7.0 or later)"),
+        404 => crate::refuse!(Unprocessable, "{} has no thread support: threads need Mail hub 2.7.0 or later; nothing was created", hub_label(engine, &p, &hid)),
         429 => crate::refuse!(
             Unprocessable,
             "the mail hub takes 30 new threads a minute from one address; try again in {} seconds. Nothing was created",
@@ -797,6 +839,32 @@ pub(super) async fn pass(engine: &Arc<Engine>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// USER 2026-12-04 mbbad86631ed1: "opening threads should be refused on a mailhub that doesn't support
+    /// them". The refusal names the hub and what it lacks; a hub that could not be asked is not said to lack it.
+    #[test]
+    #[nolog]
+    fn the_refusal_of_a_new_thread_names_the_hub_and_what_it_lacks() {
+        let hub = |label: &str, version: Option<&str>, asked: bool| Tried { label: format!("mail hub {label}"), version: version.map(str::to_string), asked };
+        assert_eq!(
+            no_thread_hub("alex.3f9c2a", &[hub("office", Some("2.6.1"), true)], true),
+            "mail hub office (Mail hub 2.6.1) has no thread support: threads need Mail hub 2.7.0 or later. No other connected mail hub of this organization reaches alex.3f9c2a; nothing was created"
+        );
+        // a v1 hub tells no version; two hubs are both named
+        assert_eq!(
+            no_thread_hub("alex.3f9c2a", &[hub("office", Some("v2.6.1"), true), hub("http://h:8765", None, true)], true),
+            "mail hub office (Mail hub 2.6.1) and mail hub http://h:8765 have no thread support: threads need Mail hub 2.7.0 or later. No other connected mail hub of this organization reaches alex.3f9c2a; nothing was created"
+        );
+        // a hub whose features could not be read: asked again, never called a hub without threads
+        let silent = no_thread_hub("alex.3f9c2a", &[hub("office", Some("2.7.0"), false)], true);
+        assert_eq!(silent, "mail hub office (Mail hub 2.7.0) could not be asked whether it has threads (try again shortly). No other connected mail hub of this organization reaches alex.3f9c2a; nothing was created");
+        assert!(!silent.contains("no thread support"));
+        let both = no_thread_hub("alex.3f9c2a", &[hub("old", Some("2.6.0"), true), hub("far", None, false)], true);
+        assert!(both.starts_with("mail hub old (Mail hub 2.6.0) has no thread support: threads need Mail hub 2.7.0 or later; mail hub far could not be asked whether it has threads (try again shortly). "), "{both}");
+        // nothing reaches the contact, or nothing is connected
+        assert_eq!(no_thread_hub("alex.3f9c2a", &[], true), "no connected mail hub of this organization reaches alex.3f9c2a right now; nothing was created");
+        assert_eq!(no_thread_hub("alex.3f9c2a", &[hub("office", None, true)], false), "no mail hub is connected for this organization right now; nothing was created");
+    }
 
     fn thread(id: &str, state: &str) -> Value {
         json!({ "id": id, "with": "alex.3f9c2a", "peer_owner": "tok", "thread": "auth-fix", "state": state, "rev": 2,

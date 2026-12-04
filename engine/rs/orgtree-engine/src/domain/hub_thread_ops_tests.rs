@@ -1591,3 +1591,106 @@ async fn a_projects_list_keeps_main_only_and_thread_apart() {
     })
     .await;
 }
+
+/// A hub that answers `/healthz` with these features and 404 to anything else, as a hub from before the thread
+/// routes does, and counts what else it was asked.
+#[nolog]
+async fn http_hub(features: &'static [&'static str]) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = asked.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else { return };
+            let mut got = Vec::new();
+            loop {
+                let mut buf = vec![0u8; 8192];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                got.extend_from_slice(&buf[..n]);
+                if n == 0 || String::from_utf8_lossy(&got).contains("\r\n\r\n") {
+                    break;
+                }
+            }
+            let health = String::from_utf8_lossy(&got).starts_with("GET /healthz");
+            let (status, body) = if health {
+                ("200 OK", json!({ "ok": true, "features": features }).to_string())
+            } else {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                ("404 Not Found", "{\"detail\":\"Not Found\"}".to_string())
+            };
+            let _ = socket.write_all(format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+            let _ = socket.shutdown().await;
+        }
+    });
+    (address, asked)
+}
+
+/// USER 2026-12-04 17:48Z mbbad86631ed1: "opening threads should be refused on a mailhub that doesn't support
+/// them", and 17:50Z m2950bea2b35d: "if there are multiple hubs an identity is reachable through, but only one of
+/// them supports threads, then prefer that one and don't refuse because any hub doesnt support it".
+///
+/// Real hubs over HTTP stand in here (no `faked`): one from before Mail hub 2.7.0 (its `/healthz` lists no
+/// `threads`, its thread routes are 404) and one that has threads.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_hub_without_threads_refuses_a_new_thread_before_anything_is_written() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let w = world().await;
+    let contact = PEER.trim_start_matches("@net:");
+    let (old, old_asked) = http_hub(&["busy", "dnd", "last_active"]).await;
+    let (new, new_asked) = http_hub(&["busy", "dnd", "last_active", "threads"]).await;
+    // what would show a link row written and taken away again: the table's id sequence was never drawn from
+    let drawn = || async {
+        let rows: i64 = w.c.query_one("SELECT count(*) FROM ot.hub_thread_links", &[]).await.unwrap().get(0);
+        let last: Option<i64> = w.c.query_one("SELECT pg_sequence_last_value(pg_get_serial_sequence('ot.hub_thread_links','id')::regclass)", &[]).await.unwrap().get(0);
+        (rows, last)
+    };
+    assert_eq!(drawn().await, (0, None), "POSITIVE CONTROL: a fresh table");
+
+    // 1. the only hub that reaches the contact has no threads: create is refused, and so is a preset
+    crate::net::fixture_hubs(&w.e, w.org, OURS, &[("office", &old, Some("2.6.1"), &[contact])]);
+    let refused = w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "auth-fix", "agent": "scout"})).await.unwrap_err().to_string();
+    assert_eq!(refused, format!("mail hub office (Mail hub 2.6.1) has no thread support: threads need Mail hub 2.7.0 or later. No other connected mail hub of this organization reaches {contact}; nothing was created"));
+    let bare = w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "auth-fix"})).await.unwrap_err().to_string();
+    assert_eq!(bare, refused, "a thread nobody is bound to is refused the same way");
+    w.c.execute("INSERT INTO ot.hub_thread_presets (org_id, name, binder_id, binder_missing, weak_ids) VALUES ($1,'triage',$2,false,$3)", &[&w.org, &w.scout, &vec![w.kid]]).await.unwrap();
+    let preset = w.run(&Actor::User, json!({"action": "create", "peer": PEER, "preset": "triage"})).await.unwrap_err().to_string();
+    assert_eq!(preset, refused, "a preset makes its thread the same way");
+    assert_eq!(drawn().await, (0, None), "nothing was written, not even an intent that was taken away again");
+    assert_eq!(old_asked.load(SeqCst), 0, "and the hub was asked for nothing but its features");
+
+    // 2. a second hub reaches the contact and has threads: it is taken, though a plain message takes the first
+    //    (hub ids differ per case: a hub's features are remembered per id)
+    crate::net::fixture_hubs(&w.e, w.org, OURS, &[("old-first", &old, Some("2.6.1"), &[contact]), ("new-second", &new, Some("2.7.0"), &[contact])]);
+    assert_eq!(crate::net::threads::create_hub(&w.e, w.org, PEER).await.unwrap(), "new-second");
+    // ... and when it is the one a plain message takes
+    crate::net::fixture_hubs(&w.e, w.org, OURS, &[("new-first", &new, Some("2.7.0"), &[contact]), ("old-second", &old, Some("2.6.1"), &[contact])]);
+    assert_eq!(crate::net::threads::create_hub(&w.e, w.org, PEER).await.unwrap(), "new-first");
+    // a hub with threads that does not reach the contact is no way to it
+    crate::net::fixture_hubs(&w.e, w.org, OURS, &[("old-lists", &old, None, &[contact]), ("new-other", &new, Some("2.7.0"), &["sam.77aa01"])]);
+    let apart = crate::net::threads::create_hub(&w.e, w.org, PEER).await.unwrap_err().to_string();
+    assert!(apart.starts_with("mail hub old-lists (Mail hub 2.6.1) has no thread support: threads need Mail hub 2.7.0 or later. No other connected mail hub"), "{apart}");
+
+    // 3. a hub that cannot be asked is not called a hub without threads
+    let gone = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", l.local_addr().unwrap())
+    };
+    crate::net::fixture_hubs(&w.e, w.org, OURS, &[("silent", &gone, Some("2.7.0"), &[contact])]);
+    let unasked = w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "auth-fix", "agent": "scout"})).await.unwrap_err().to_string();
+    assert_eq!(unasked, format!("mail hub silent (Mail hub 2.7.0) could not be asked whether it has threads (try again shortly). No other connected mail hub of this organization reaches {contact}; nothing was created"));
+    assert_eq!(drawn().await, (0, None));
+    assert_eq!((old_asked.load(SeqCst), new_asked.load(SeqCst)), (0, 0), "no hub was asked to make anything in all of this");
+
+    // CONTROL: the measure sees an intent that is written and taken away (a hub that says no after it was asked)
+    faked(vec![Err("the hub said no".into())], async {
+        let no = w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "auth-fix", "agent": "scout"})).await.unwrap_err().to_string();
+        assert!(no.contains("the hub said no"), "{no}");
+    })
+    .await;
+    let (rows, last) = drawn().await;
+    assert!(rows == 0 && last.is_some(), "the sequence was drawn from: {rows} {last:?}");
+}

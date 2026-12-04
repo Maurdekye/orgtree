@@ -657,6 +657,19 @@ tokio::task_local! {
 /// written on the `noted` links BEFORE anything is sent (a failure to write it sends nothing). `on` Some is
 /// the same operation asked again of the hub it went to (`settle_pending`): the hub answers as it did the
 /// first time, or `Exists` when the name is another's.
+/// Refuses when no hub of the org can hold a new thread with `peer` now (`net::threads::create_hub` says
+/// why, naming the hub). Nothing is sent and nothing is written.
+#[nolog]
+async fn can_create(engine: &Arc<Engine>, org_id: i64, peer: &str) -> Result<()> {
+    #[cfg(test)]
+    {
+        if FAKE_HUB.try_with(|_| ()).is_ok() {
+            return Ok(());
+        }
+    }
+    crate::net::threads::create_hub(engine, org_id, peer).await.map(|_| ())
+}
+
 #[nolog]
 async fn hub_create(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str, op: &str, noted: &[i64], on: Option<&str>) -> Result<(Made, String)> {
     #[cfg(test)]
@@ -867,6 +880,9 @@ async fn settle(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &str, na
 /// exact thread is held. An existing name is never taken over.
 #[logged]
 async fn create(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &str, name: &str, want: Vec<(Node, Role)>, mut warnings: Vec<String>) -> Result<Value> {
+    // USER 2026-12-04 mbbad86631ed1: "opening threads should be refused on a mailhub that doesn't support them".
+    // Whether a hub can hold the thread is asked BEFORE the intent is noted: a refusal writes nothing here.
+    can_create(engine, org_id, peer).await?;
     let (noted, op) = retry!("thread create", note_intent(engine, org_id, actor, peer, name, &want))?;
     let (made, unclear) = match hub_create(engine, org_id, peer, name, &op, &noted, None).await {
         Ok((m, why)) => (Ok(m), why),

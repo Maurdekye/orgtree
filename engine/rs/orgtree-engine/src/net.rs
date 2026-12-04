@@ -246,6 +246,30 @@ pub fn offline() -> bool {
     (crate::mailhub::safe_start() && !crate::rig::hub()) || std::env::var("ORGTREE_NET_OFFLINE").as_deref() == Ok("1")
 }
 
+/// Fixtures: the organization takes part with these hubs (id, address, the version it told, the addresses on
+/// its roster), each registered and connected. No pass runs and nothing is polled.
+#[cfg(test)]
+#[nolog]
+pub(crate) fn fixture_hubs(engine: &Engine, org_id: i64, net_slug: &str, hubs: &[(&str, &str, Option<&str>, &[&str])]) {
+    for (id, addr, version, roster) in hubs {
+        engine.net.status.pin().insert((org_id, id.to_string()), Status { connected: true, ..Default::default() });
+        engine.net.rosters.pin().insert(addr.to_string(), Arc::new(roster.iter().map(|s| serde_json::json!({ "slug": s })).collect()));
+        engine.net.names.pin().insert(addr.to_string(), id.to_string());
+        if let Some(v) = version {
+            engine.net.versions.pin().insert(addr.to_string(), v.to_string());
+        }
+    }
+    engine.net.parts.store(Arc::new(vec![Part {
+        org_id,
+        slug: "fixture".into(),
+        name: "fixture".into(),
+        net_slug: net_slug.into(),
+        secret: "s3cret".into(),
+        hubs: hubs.iter().map(|h| (h.0.to_string(), h.1.to_string())).collect(),
+        registered: hubs.iter().map(|h| h.0.to_string()).collect(),
+    }]));
+}
+
 /// Wake the sender now (a send queued a row, settings changed, the hub came up).
 #[logged]
 pub fn kick(engine: &Engine) {
