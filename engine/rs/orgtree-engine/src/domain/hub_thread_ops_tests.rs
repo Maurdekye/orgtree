@@ -1379,6 +1379,52 @@ async fn a_weak_request_for_a_thread_not_made_yet_goes_to_one_who_may_make_it() 
     .await;
 }
 
+/// USER 2026-12-04 m3291f61b821d: an org sending a message to a closed thread reopens it.
+/// The hub reopens a closed thread for a new message (mail hub `api/mail.rs`, its own tests). The engine's part:
+/// the send is neither refused nor held, the sender is told, and no link moves; the hub's news then opens the row.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_send_into_a_closed_thread_goes_out_and_the_thread_opens_again() {
+    faked(vec![], async {
+        let w = world().await;
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "billing", "agent": "kid"})).await.unwrap();
+        w.known("6", "billing", true, 1).await;
+        w.run(&Actor::User, json!({"action": "grant", "peer": PEER, "thread": "billing", "agent": "leaf", "role": "weak"})).await.unwrap();
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "gone-soon", "agent": "kid"})).await.unwrap();
+        w.known("7", "gone-soon", true, 1).await;
+        let plan = |thread: &'static str| {
+            let w = &w;
+            async move {
+                let mut out = crate::domain::mail::Outgoing::new(crate::domain::mail::From::Agent { id: w.kid, name: "kid".into(), generation: 1 }, PEER, "hi");
+                out.thread = Some(thread.into());
+                let t = hub_threads::thread_of_send(&w.e, w.org, &out, &format!("net:{WITH}")).await?.ok_or_else(|| anyhow::anyhow!("no thread"))?;
+                hub_threads::plan_send(&w.e, w.org, (w.kid, "kid"), &t, None, false).await
+            }
+        };
+        // POSITIVE CONTROL: open, the receipt says nothing of reopening
+        let open = plan("billing").await.expect("the binder writes in its open thread");
+        assert!(!hub_threads::sent_note(&w.e, w.org, &open).await.contains("reopens"), "POSITIVE CONTROL: an open thread");
+        // closed by the hub's word
+        w.known("6", "billing", false, 2).await;
+        assert!(!hub_threads::get(&w.c, w.org, PEER, "billing").await.unwrap().unwrap().open);
+        let closed = plan("billing").await.expect("a closed thread refuses no send");
+        hub_threads::recheck_send(&w.c, w.org, &closed, Some(w.kid)).await.expect("nor does the check the send makes as it is written");
+        let note = hub_threads::sent_note(&w.e, w.org, &closed).await;
+        assert!(note.contains("It goes out in thread billing.") && note.contains("The thread is closed: this message reopens it."), "{note}");
+        // the hub reopened it for the message: its news opens the row, and every link is as it was
+        w.known("6", "billing", true, 3).await;
+        assert!(hub_threads::get(&w.c, w.org, PEER, "billing").await.unwrap().unwrap().open);
+        assert_eq!(w.binder("billing").await.as_deref(), Some("kid"));
+        assert_eq!(w.weak("billing").await, vec!["leaf"]);
+        assert!(!hub_threads::sent_note(&w.e, w.org, &plan("billing").await.unwrap()).await.contains("reopens"));
+        // CONTROL: a REMOVED thread is another matter: nothing is written there
+        hub_threads::hear_news(&w.e, w.org, HUB, OURS, &[News::Gone { id: "7".into(), with: WITH.into(), thread: "gone-soon".into() }], None).await.unwrap();
+        assert!(plan("gone-soon").await.is_err(), "a removed thread takes no mail");
+    })
+    .await;
+}
+
 /// USER 2026-12-04 me36ddb36bd70: `main_only` on `orgtree_inbox` list and conversation gives only the mail that
 /// is in no hub thread. Mixed main and thread mail, both directions, both actions, across cursors.
 #[tokio::test]
