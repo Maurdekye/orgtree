@@ -585,8 +585,9 @@ async fn first_mail_during_org_do_not_disturb_binds_its_thread_on_arrival() {
         {
             let mut c = w.e.db.get().await.unwrap();
             let tx = c.transaction().await.unwrap();
-            assert!(crate::domain::orginbox::jobs::pullable(&tx, w.org, &row, "front").await.unwrap(), "the binder may pull its thread's held mail");
-            assert!(!crate::domain::orginbox::jobs::pullable(&tx, w.org, &row, "boss").await.unwrap(), "a top-level agent that is not the binder may not");
+            assert!(crate::domain::orginbox::jobs::pullable(&tx, w.org, &row, "front", true).await.unwrap(), "the binder may pull its thread's held mail");
+            assert!(crate::domain::orginbox::jobs::pullable(&tx, w.org, &row, "front", false).await.unwrap(), "by its binding alone, without the mailbox");
+            assert!(!crate::domain::orginbox::jobs::pullable(&tx, w.org, &row, "boss", true).await.unwrap(), "a top-level agent that is not the binder may not");
         }
         // and the binder may answer in the thread
         let mut out = crate::domain::mail::Outgoing::new(crate::domain::mail::From::Agent { id: w.front, name: "front".into(), generation: 1 }, PEER, "yes");
@@ -636,6 +637,45 @@ async fn old_mail_of_a_removed_thread_neither_binds_nor_enters_the_thread_that_t
         waiting("old-row-2", "40").await;
         crate::domain::orginbox::release_page(&w.e, w.org).await.unwrap();
         assert_eq!(w.got("old-row-2").await, vec!["front"], "nor is it delivered into the replacement's binder");
+        // Held under Do not disturb, the old row is the mailbox's to pull and never the replacement's binder's: by
+        // the pull's own rule, and by the condition its list and pull choose rows with
+        w.c.execute("UPDATE ot.orgs SET settings = settings || '{\"org_inbox_mode\":\"dnd\"}' WHERE id=$1", &[&w.org]).await.unwrap();
+        w.c.execute(
+            "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, net_id, hub, hub_thread, thread_refs, dnd_held) VALUES ('old-held', $1, 'in', $2, 'x', 'old-held', $3, 'again', $4, true),
+                                                                                                           ('new-held', $1, 'in', $2, 'x', 'new-held', $3, 'again', $5, true),
+                                                                                                           ('bare-held', $1, 'in', $2, 'x', 'bare-held', $3, 'again', NULL, true)",
+            &[&w.org, &PEER, &HUB, &json!({ HUB: "40" }), &json!({ HUB: "41" })],
+        )
+        .await
+        .unwrap();
+        {
+            let mut c = w.e.db.get().await.unwrap();
+            let tx = c.transaction().await.unwrap();
+            let held = |uid: &'static str| {
+                let tx = &tx;
+                let org = w.org;
+                async move { tx.query_one("SELECT to_jsonb(i) FROM ot.org_inbox i WHERE org_id=$1 AND uid=$2", &[&org, &uid]).await.unwrap().get::<_, Value>(0) }
+            };
+            let (old, new, bare) = (held("old-held").await, held("new-held").await, held("bare-held").await);
+            let pull = crate::domain::orginbox::jobs::pullable;
+            assert!(pull(&tx, w.org, &new, "kid", false).await.unwrap(), "POSITIVE CONTROL: the binder pulls its thread's held mail");
+            assert!(!pull(&tx, w.org, &new, "front", true).await.unwrap(), "POSITIVE CONTROL: the holder does not pull a bound thread's mail");
+            assert!(!pull(&tx, w.org, &old, "kid", false).await.unwrap(), "the replacement's binder is never offered the old thread's mail");
+            assert!(pull(&tx, w.org, &old, "front", true).await.unwrap(), "it is the mailbox's: the holder may pull it");
+            assert!(!pull(&tx, w.org, &bare, "kid", false).await.unwrap(), "a row with no recorded thread is not the binder's on its name alone");
+            assert!(pull(&tx, w.org, &bare, "front", true).await.unwrap(), "it stays the mailbox's, as history");
+            // the SQL condition says the same of the three rows
+            let todays: Vec<String> = tx
+                .query(&format!("SELECT i.uid FROM ot.org_inbox i WHERE i.org_id=$1 AND i.dnd_held AND {} ORDER BY i.uid", hub_threads::ROW_IN_TODAYS_THREAD), &[&w.org])
+                .await
+                .unwrap()
+                .iter()
+                .map(|r| r.get(0))
+                .collect();
+            assert_eq!(todays, vec!["new-held".to_string()], "only the row that came in today's thread is that thread's");
+        }
+        w.c.execute("DELETE FROM ot.org_inbox WHERE org_id=$1 AND uid IN ('old-held','new-held','bare-held')", &[&w.org]).await.unwrap();
+        w.c.execute("UPDATE ot.orgs SET settings = settings || '{\"org_inbox_mode\":\"normal\"}' WHERE id=$1", &[&w.org]).await.unwrap();
         // POSITIVE CONTROL: mail of today's thread goes to its binder
         waiting("new-row", "41").await;
         crate::domain::orginbox::release_page(&w.e, w.org).await.unwrap();
@@ -957,8 +997,8 @@ async fn a_bound_threads_waiting_mail_is_found_behind_a_page_of_other_waiting_ma
         .await
         .unwrap();
         w.c.execute(
-            "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, net_id, hub, hub_thread) VALUES ('wait-thread', $1, 'in', $2, 'about the fix', 'wait-thread', $3, 'auth-fix')",
-            &[&w.org, &PEER, &HUB],
+            "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, net_id, hub, hub_thread, thread_refs) VALUES ('wait-thread', $1, 'in', $2, 'about the fix', 'wait-thread', $3, 'auth-fix', $4)",
+            &[&w.org, &PEER, &HUB, &json!({ HUB: "13" })],
         )
         .await
         .unwrap();
@@ -970,8 +1010,8 @@ async fn a_bound_threads_waiting_mail_is_found_behind_a_page_of_other_waiting_ma
         // the same for a bound thread's row that arrived while the organization was on Do not disturb and is
         // still marked held now that it is back to normal (review 2026-12-04: the second query left held rows out)
         w.c.execute(
-            "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, net_id, hub, hub_thread, dnd_held) VALUES ('wait-held', $1, 'in', $2, 'held meanwhile', 'wait-held', $3, 'auth-fix', true)",
-            &[&w.org, &PEER, &HUB],
+            "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, net_id, hub, hub_thread, thread_refs, dnd_held) VALUES ('wait-held', $1, 'in', $2, 'held meanwhile', 'wait-held', $3, 'auth-fix', $4, true)",
+            &[&w.org, &PEER, &HUB, &json!({ HUB: "13" })],
         )
         .await
         .unwrap();

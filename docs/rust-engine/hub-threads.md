@@ -125,10 +125,14 @@ the mailbox's mail does (`threaded`, then `route_tx`), D13/D14 looking only at r
 (same peer and the same `hub_thread`, NULL included). Mail that names a thread no hub has told the org of binds
 nothing.
 
-- **Only today's thread.** A row records the thread it came in (`thread_refs`). Mail of a thread that was removed,
-  handled after another thread took its name (it was held, or waited), neither binds that thread nor is delivered
-  into it (`hub_threads::row_in_todays_thread`, checked by `bind_thread` and `route_in`): it goes as the
-  mailbox's mail does, and an answer to it is refused as before.
+- **Only today's thread, and only when proven.** A row records the thread it came in (`thread_refs`). Mail of a
+  thread that was removed, handled after another thread took its name (it was held, or waited), neither binds
+  that thread nor is delivered into it (`hub_threads::row_in_todays_thread`, checked by `bind_thread` and
+  `route_in`): it goes as the mailbox's mail does, and an answer to it is refused as before. A row with NO
+  recorded thread proves nothing: it is never bound or delivered through a current thread on its name alone and
+  stays the mailbox's, as history (@coordinator-opus and @threads-astra 2026-12-04). The Do not disturb list and
+  pull (`tools/org_inbox.rs`) choose rows by the same rule in SQL (`ROW_IN_TODAYS_THREAD`), and
+  `jobs::pullable` gives an agent that is there only as a binder nothing but its own thread's proven mail.
 - **A request for that binding is settled** by it as granted (`settled_by` `@system`), with
   `thread.audience.granted`, and the agent that asked is told when it is not the binder's own desk.
 - **Waiting thread mail with no mailbox holder** is looked at by every release pass: the thread is bound once

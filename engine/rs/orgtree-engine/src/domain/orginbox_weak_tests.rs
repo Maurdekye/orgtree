@@ -814,9 +814,9 @@ async fn f_a_pull_under_do_not_disturb_never_takes_another_agents_reply() {
     let row = |body: &str| format!("SELECT to_jsonb(i) FROM ot.org_inbox i WHERE org_id={} AND dir='in' AND body='{body}'", w.org);
     let reply: Value = tx.query_one(&row("re: q"), &[]).await.unwrap().get(0);
     let news: Value = tx.query_one(&row("plain news"), &[]).await.unwrap().get(0);
-    assert!(!jobs::pullable(&tx, w.org, &reply, "front").await.unwrap(), "scout's reply stays for scout");
-    assert!(jobs::pullable(&tx, w.org, &news, "front").await.unwrap(), "unthreaded mail can be pulled");
-    assert!(jobs::pullable(&tx, w.org, &reply, "scout").await.unwrap(), "its owner may");
+    assert!(!jobs::pullable(&tx, w.org, &reply, "front", true).await.unwrap(), "scout's reply stays for scout");
+    assert!(jobs::pullable(&tx, w.org, &news, "front", true).await.unwrap(), "unthreaded mail can be pulled");
+    assert!(jobs::pullable(&tx, w.org, &reply, "scout", true).await.unwrap(), "its owner may");
     let source = include_str!("../tools/org_inbox.rs");
     assert!(source.contains("jobs_pullable(") || source.contains("pullable("), "the pull checks each row");
 }

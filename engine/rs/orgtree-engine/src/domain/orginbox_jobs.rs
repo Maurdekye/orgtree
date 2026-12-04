@@ -478,14 +478,23 @@ async fn thread_owners(tx: &Transaction<'_>, org: i64, row: &Value) -> Result<(V
 /// F (USER 2026-11-25 mff1aa564451b): a holder pulling during the org's Do not disturb never takes another agent's
 /// reply: a held row whose thread has owners is pullable only by one of them; those rows are delivered to their
 /// owners when Do not disturb ends.
+///
+/// `mailbox`: the puller may take the mailbox's own mail (it holds the mailbox). An agent that is here only as a
+/// thread's binder takes that thread's mail and nothing else: a row that no thread of today owns (the main
+/// conversation, a thread nobody is bound to, or mail of a thread that was removed and whose name another thread
+/// has now, which `route_in` passes by) is the mailbox's, never the binder's (review 2026-12-04, @threads-astra:
+/// such a row passed as "ordinary mail" for a replacement thread's binder).
 #[logged]
-pub(crate) async fn pullable(tx: &Transaction<'_>, org: i64, row: &Value, puller: &str) -> Result<bool> {
+pub(crate) async fn pullable(tx: &Transaction<'_>, org: i64, row: &Value, puller: &str, mailbox: bool) -> Result<bool> {
     // mail of a hub thread with a handler is that handler's: an agent binder may pull it, nobody else (USER
     // 2026-12-03 m3bdf028e3871, plan section 4)
     match crate::domain::hub_threads::route_in(tx, org, row).await? {
         Some(crate::domain::hub_threads::In::Agent { name, .. }) => return Ok(name == puller),
         Some(_) => return Ok(false),
         None => {}
+    }
+    if !mailbox {
+        return Ok(false);
     }
     let (owners, resolved) = thread_owners(tx, org, row).await?;
     Ok(!resolved || owners.is_empty() || owners.iter().any(|o| o.name() == puller))

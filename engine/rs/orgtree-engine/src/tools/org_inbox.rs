@@ -48,7 +48,7 @@ pub(super) fn check_args(args:&Value)->Result<()> {
 /// which is live mail and not history. `lock`: a pull takes the rows it reads, with their whole bodies; a list
 /// reads each row with the start of its body only.
 #[nolog]
-async fn eligible(tx:&tokio_postgres::Transaction<'_>,org_id:i64,name:&str,scope:&str,after:i64,thread:Option<&str>,want:usize,lock:bool)->Result<Vec<Value>> {
+async fn eligible(tx:&tokio_postgres::Transaction<'_>,org_id:i64,name:&str,holder:bool,scope:&str,after:i64,thread:Option<&str>,want:usize,lock:bool)->Result<Vec<Value>> {
     const PAGE:i64=100;
     let row=if lock {"to_jsonb(i)"} else {"(to_jsonb(i) - 'body') || jsonb_build_object('body', left(i.body, 201))"};
     let mut out=Vec::new();let mut from=after;
@@ -59,7 +59,7 @@ async fn eligible(tx:&tokio_postgres::Transaction<'_>,org_id:i64,name:&str,scope
         for r in &page {
             let row:Value=r.get(0);
             from=row["id"].as_i64().unwrap_or(from);
-            if out.len()<want && orginbox::jobs::pullable(tx,org_id,&row,name).await? {out.push(row);}
+            if out.len()<want && orginbox::jobs::pullable(tx,org_id,&row,name,holder).await? {out.push(row);}
         }
         if (page.len() as i64)<PAGE {break;}
     }
@@ -84,7 +84,12 @@ pub async fn read(engine:&Arc<Engine>,caller:&Caller,args:&Value)->Result<Done> 
         crate::refuse!(Forbidden,"reading the org mailbox requires its current extern audience; fallback delivery grants no audience");
     }
     let bound="SELECT 1 FROM ot.hub_thread_links l WHERE l.org_id=i.org_id AND l.peer=i.peer AND l.name=i.hub_thread AND l.role='primary' AND l.ended_at IS NULL";
-    let scope=if holder {format!("NOT EXISTS ({bound} AND l.node_id<>{})",who.id)} else {format!("EXISTS ({bound} AND NOT l.pending AND l.node_id={})",who.id)};
+    // A row is a thread's only when it is proven to lie in the thread that has its name today
+    // (`hub_threads::ROW_IN_TODAYS_THREAD`, the rule `jobs::pullable` applies through `route_in`). Mail of a thread
+    // that was removed, or with no recorded thread, is the mailbox's: a holder may take it though another thread
+    // of that name is bound to someone else, and that thread's binder is never offered it (review 2026-12-04).
+    let todays=crate::domain::hub_threads::ROW_IN_TODAYS_THREAD;
+    let scope=if holder {format!("NOT ({todays} AND EXISTS ({bound} AND l.node_id<>{}))",who.id)} else {format!("({todays} AND EXISTS ({bound} AND NOT l.pending AND l.node_id={}))",who.id)};
     if action=="settings" {return Done::json(&json!({"mode":orginbox::mode(&raw),"enabled":orginbox::enabled(&raw),"can_configure":false}));}
     orginbox::check(&raw)?;
     let pull=action=="pull";
@@ -100,7 +105,7 @@ pub async fn read(engine:&Arc<Engine>,caller:&Caller,args:&Value)->Result<Done> 
         // agent's (`jobs::pullable`: it answers a weak link's own message) is neither previewed nor counted, and the
         // page is filled from the rows after it (review 2026-12-04, finding 6: the list applied only the binder
         // rule, and a run of rows that were not the caller's ended a page early).
-        let rows=eligible(&tx,who.org_id,&who.name,&scope,cursor,thread,max as usize+1,false).await?;
+        let rows=eligible(&tx,who.org_id,&who.name,holder,&scope,cursor,thread,max as usize+1,false).await?;
         let mut items=Vec::new();let mut budget=16000usize;let mut last=cursor;
         for row in rows.iter().take(max as usize) {
             let preview=crate::util::gist(&row["body"].as_str().unwrap_or("").chars().take(201).collect::<String>(),200);
@@ -117,7 +122,7 @@ pub async fn read(engine:&Arc<Engine>,caller:&Caller,args:&Value)->Result<Done> 
     }
     // F (USER 2026-11-25 mff1aa564451b): never another agent's reply; it waits for its owner until DND ends. The
     // rows that ARE the caller's are found past those (`eligible`), so a pull is never empty while one waits.
-    let rows=eligible(&tx,who.org_id,&who.name,&scope,0,None,max as usize,true).await?;
+    let rows=eligible(&tx,who.org_id,&who.name,holder,&scope,0,None,max as usize,true).await?;
     let mut items=Vec::new();let mut budget=256*1024usize;let mut receipts=Vec::new();
     for row in &rows {
         let body=row["body"].as_str().unwrap_or("");
@@ -141,7 +146,7 @@ pub async fn read(engine:&Arc<Engine>,caller:&Caller,args:&Value)->Result<Done> 
         items.push(item);
     }
     // more of the caller's own still held (what it just took is no longer held)
-    let more=!eligible(&tx,who.org_id,&who.name,&scope,0,None,1,false).await?.is_empty();
+    let more=!eligible(&tx,who.org_id,&who.name,holder,&scope,0,None,1,false).await?.is_empty();
     tx.commit().await?;drop(c);
     crate::domain::mail::consumed(engine,&receipts);
     if !items.is_empty() {changes::notify_id(engine,who.org_id,vec![Change::OrgInbox,Change::Mailbox(who.id)]);}

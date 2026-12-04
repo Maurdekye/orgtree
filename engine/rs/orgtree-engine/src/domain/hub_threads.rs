@@ -706,14 +706,15 @@ pub(crate) enum In {
 /// (`thread_refs`, `{hub: id}`, written when it arrived). When that thread was removed and another was made under
 /// the same name, mail of the old one that is only handled now (it was held, or waited) is not the new thread's:
 /// it neither binds it nor is delivered into it (review 2026-12-04, @threads-astra: binding and routing went by
-/// peer and name alone). A row with no recorded thread (none of its hub's catalog rows had an id when it arrived)
-/// is taken by its name, as before.
+/// peer and name alone). A row with NO recorded thread (the catalog had no id for it when it arrived) proves
+/// nothing either: a name alone never makes it today's thread's mail. It stays the mailbox's, as history
+/// (@coordinator-opus 2026-12-04 m26e6b5da7917). `ROW_IN_TODAYS_THREAD` is the same rule in SQL.
 #[logged]
 pub(crate) async fn row_in_todays_thread(c: &impl GenericClient, org: i64, row: &Value) -> Result<bool> {
-    let (Some(peer), Some(name)) = (row["peer"].as_str(), row["hub_thread"].as_str()) else { return Ok(true) };
+    let (Some(peer), Some(name)) = (row["peer"].as_str(), row["hub_thread"].as_str()) else { return Ok(false) };
     let came_in = ref_pairs(row.get("thread_refs").filter(|v| !v.is_null()).cloned());
     if came_in.is_empty() {
-        return Ok(true);
+        return Ok(false);
     }
     let today: Option<Value> = c
         .query_one("SELECT jsonb_object_agg(hub, hub_ref) FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3 AND hub_ref <> ''", &[&org, &peer, &name])
@@ -721,6 +722,12 @@ pub(crate) async fn row_in_todays_thread(c: &impl GenericClient, org: i64, row: 
         .get(0);
     Ok(still_that_thread(&[came_in], today.as_ref()))
 }
+
+/// `row_in_todays_thread` as a condition on `ot.org_inbox i`, for the queries that choose rows by who owns them
+/// (the Do not disturb list and pull, `tools/org_inbox.rs`): a hub that still holds the thread under the id the
+/// row recorded for it. Keep the two alike.
+pub(crate) const ROW_IN_TODAYS_THREAD: &str = "(i.hub_thread IS NOT NULL AND i.thread_refs IS NOT NULL AND EXISTS (SELECT 1 FROM ot.hub_threads ht \
+     WHERE ht.org_id = i.org_id AND ht.peer = i.peer AND ht.name = i.hub_thread AND ht.hub_ref <> '' AND i.thread_refs->>ht.hub = ht.hub_ref))";
 
 /// Decide where a received `org_inbox` row goes because of its thread; None: it is routed as mail always was
 /// (no thread, or a thread with neither a binder nor a weak link that the row answers). Decides only: the
