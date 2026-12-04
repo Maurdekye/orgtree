@@ -847,6 +847,68 @@ async fn typing_finds_the_thread_of_the_mail_a_call_answers() {
     .await;
 }
 
+/// Known issue 13 (review 2026-12-04, @threads-astra at a5a1b2a): with no mailbox holder, the recurring release
+/// started at the first waiting row on every pass, so a page of thread rows that cannot be handed over hid a row
+/// behind it that can. Rows that are not proven to lie in today's thread are no longer in that page at all, and
+/// the pass goes on where its last full page ended.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn the_recurring_release_reaches_a_row_behind_a_page_that_cannot_go_on() {
+    faked(vec![], async {
+        let w = world().await;
+        // `stuck`: a thread nobody can be bound to. Nobody holds the mailbox, nobody has a weak link to it, and
+        // the only top-level agent holds a weak link to this very thread, so first mail passes it over.
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "stuck"})).await.unwrap();
+        w.known("21", "stuck", true, 1).await;
+        w.run(&Actor::User, json!({"action": "grant", "peer": PEER, "thread": "stuck", "agent": "boss", "role": "weak"})).await.unwrap();
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "auth-fix", "agent": "kid"})).await.unwrap();
+        w.known("13", "auth-fix", true, 1).await;
+        w.c.execute("DELETE FROM ot.audiences WHERE org_id=$1 AND grantor='@extern'", &[&w.org]).await.unwrap();
+        // what a stopped engine left, oldest first: 30 rows of a thread of that name from BEFORE rows recorded their
+        // thread (never proven), 100 proven rows of `stuck`, and then one row of the bound thread
+        w.c.execute(
+            "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, net_id, hub, hub_thread)
+             SELECT 'old-' || g, $1, 'in', $2, 'old ' || g, 'old-' || g, $3, 'stuck' FROM generate_series(1, 30) g",
+            &[&w.org, &PEER, &HUB],
+        )
+        .await
+        .unwrap();
+        w.c.execute(
+            "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, net_id, hub, hub_thread, thread_refs)
+             SELECT 'stuck-' || g, $1, 'in', $2, 'stuck ' || g, 'stuck-' || g, $3, 'stuck', $4 FROM generate_series(1, 100) g",
+            &[&w.org, &PEER, &HUB, &json!({ HUB: "21" })],
+        )
+        .await
+        .unwrap();
+        w.c.execute(
+            "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, net_id, hub, hub_thread, thread_refs) VALUES ('behind', $1, 'in', $2, 'about the fix', 'behind', $3, 'auth-fix', $4)",
+            &[&w.org, &PEER, &HUB, &json!({ HUB: "13" })],
+        )
+        .await
+        .unwrap();
+        // POSITIVE CONTROL, the old pass: it starts at the first row each time and never gets past the page
+        assert_eq!(crate::domain::orginbox::release_page(&w.e, w.org).await.unwrap(), 100, "a full page, of rows that are proven only (the 30 old ones are not in it)");
+        assert_eq!(w.binder("stuck").await, None, "nobody could be bound");
+        assert!(w.got("behind").await.is_empty(), "the row behind the page was not reached");
+        assert_eq!(crate::domain::orginbox::release_page(&w.e, w.org).await.unwrap(), 100, "and the same page again");
+        assert!(w.got("behind").await.is_empty());
+        // the recurring pass keeps its place: the second pass goes on behind the first page and hands the row over
+        let mut at = 0i64;
+        assert_eq!(crate::domain::orginbox::release_page_from(&w.e, w.org, &mut at).await.unwrap(), 100);
+        assert!(at > 0, "a full page: the next pass goes on behind it");
+        assert!(w.got("behind").await.is_empty());
+        assert_eq!(crate::domain::orginbox::release_page_from(&w.e, w.org, &mut at).await.unwrap(), 1);
+        assert_eq!(w.got("behind").await, vec!["kid"], "reached on the second pass");
+        assert_eq!(at, 0, "the end was reached: the next pass starts over");
+        // and it does start over: the stuck rows are looked at again (they go on as soon as somebody can be bound)
+        assert_eq!(crate::domain::orginbox::release_page_from(&w.e, w.org, &mut at).await.unwrap(), 100);
+        let waiting: i64 = w.c.query_one("SELECT count(*) FROM ot.org_inbox WHERE org_id=$1 AND hub_thread='stuck' AND NOT read AND delivered_to='[]'::jsonb", &[&w.org]).await.unwrap().get(0);
+        assert_eq!(waiting, 130, "nothing of the stuck thread was handed to anybody or lost");
+    })
+    .await;
+}
+
 /// Known issue 15 (review 2026-12-04, @threads-astra at 03a434a): typing in a thread follows the send's own rule as
 /// it stands NOW. A project-mail marker on the answered copy is no right: a worker whose job is gone shows nothing.
 #[tokio::test]

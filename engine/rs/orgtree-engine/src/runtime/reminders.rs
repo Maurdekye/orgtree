@@ -78,6 +78,8 @@ pub fn start(engine: &Arc<Engine>) {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         tick.tick().await; // the first tick is immediate: let startup settle
         let mut scans: HashMap<i64, pages::Sweep> = HashMap::new();
+        // where each org's recurring release of waiting outside mail goes on (`orginbox::release_page_from`)
+        let mut released: HashMap<i64, i64> = HashMap::new();
         loop {
             tokio::select! {
                 _ = engine.shutdown.cancelled() => break,
@@ -86,9 +88,10 @@ pub fn start(engine: &Arc<Engine>) {
             let sw = switches(&engine);
             let orgs = engine.orgs.all();
             scans.retain(|id,_| orgs.iter().any(|org| org.id == *id));
+            released.retain(|id,_| orgs.iter().any(|org| org.id == *id));
             for org in orgs {
                 let span = crate::trace::request(&format!("reminders:{}", org.slug));
-                tracing::Instrument::instrument(tick_org(&engine, &org, sw, scans.entry(org.id).or_default()), span).await;
+                tracing::Instrument::instrument(tick_org(&engine, &org, sw, scans.entry(org.id).or_default(), released.entry(org.id).or_default()), span).await;
             }
         }
     });
@@ -97,8 +100,8 @@ pub fn start(engine: &Arc<Engine>) {
 /// One org's automatic wakes for this tick, in 3.x's order. Recovery is
 /// independent of the optional switches, as in the 3.x keeper.
 #[logged]
-async fn tick_org(engine: &Arc<Engine>, org: &Arc<OrgHandle>, sw: Switches, scan: &mut pages::Sweep) {
-    if let Err(e)=crate::domain::orginbox::release_page(engine,org.id).await {
+async fn tick_org(engine: &Arc<Engine>, org: &Arc<OrgHandle>, sw: Switches, scan: &mut pages::Sweep, released: &mut i64) {
+    if let Err(e)=crate::domain::orginbox::release_page_from(engine,org.id,released).await {
         tracing::warn!(org=%org.slug,%e,"org mailbox release recovery failed; retry next pass");
     }
     if let Err(e) = crate::domain::docket::recover_abandoned(engine, org).await {

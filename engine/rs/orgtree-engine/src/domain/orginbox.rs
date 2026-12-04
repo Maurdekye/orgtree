@@ -1352,6 +1352,25 @@ pub async fn release_page(engine:&Arc<Engine>,org:i64) -> Result<usize> {
     Ok(release_after(engine,org,0).await?.0)
 }
 
+/// THE RECURRING PASS (`runtime/reminders.rs`): one bounded page like `release_page`, but it GOES ON WHERE THE LAST
+/// FULL PAGE ENDED instead of starting at the first waiting row each time. `at` is the caller's place for this
+/// org, 0 to start. A full page moves it behind that page; anything less means the end was reached, and the next
+/// pass starts over.
+///
+/// Known issue 13 (review 2026-12-04, @threads-astra at a5a1b2a): with no mailbox holder a page of 100 waiting
+/// thread rows that cannot be handed over (nobody can be bound to their thread) was looked at again on every pass,
+/// and a row behind it that could go on was never reached until some other event drained further. Each pass still
+/// costs one page; every waiting row is reached within as many passes as there are pages.
+#[logged]
+pub async fn release_page_from(engine:&Arc<Engine>,org:i64,at:&mut i64) -> Result<usize> {
+    let (n,last)=release_after(engine,org,*at).await?;
+    *at=if n==RELEASE_PAGE {last} else {0};
+    Ok(n)
+}
+
+/// Rows one release pass looks at (`release_after`'s `LIMIT`).
+const RELEASE_PAGE: usize = 100;
+
 /// `release_page` for the rows after `after` (their id): how many it handled, and the last id seen.
 /// Waiting mail goes only to a holder that already exists: this pass never grants the audience
 /// (only a Do not disturb backlog keeps the auto-grant it always had).
@@ -1387,9 +1406,13 @@ async fn release_after(engine:&Arc<Engine>,org:i64,after:i64) -> Result<(usize,i
             // Rows held by the organization's Do not disturb are released as they always were, wherever they lie:
             // this page had none, but one behind it (a bound thread's row that arrived during Do not disturb, say)
             // must not be hidden by it either (review 2026-12-04, after OT-25).
+            // Of thread rows, only those that are PROVEN to lie in the thread that has the name today
+            // (`ROW_IN_TODAYS_THREAD`): a row from before rows recorded their thread, or of a thread that was
+            // removed, is mailbox mail here (`route_in` and `bind_thread` both pass it over), waits for a holder
+            // like the main conversation's, and must not fill this page pass after pass (known issue 13).
             let bound=tx.query(&format!("SELECT to_jsonb(i) FROM ot.org_inbox i WHERE org_id=$1 AND id>$2 AND {RELEASABLE}
-                  AND (dnd_held OR i.hub_thread IS NOT NULL)
-                ORDER BY id LIMIT 100 FOR UPDATE"),&[&org,&after]).await?;
+                  AND (dnd_held OR {})
+                ORDER BY id LIMIT 100 FOR UPDATE",super::hub_threads::ROW_IN_TODAYS_THREAD),&[&org,&after]).await?;
             if bound.is_empty() {return Ok((0,after));}
             rows=bound.iter().map(|r|r.get(0)).collect();
             holderless=true;
