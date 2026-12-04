@@ -392,7 +392,7 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
                   free={{ text: presetContact[p.id] ?? '', onText: (text) => setPresetContact((m) => ({ ...m, [p.id]: text })), placeholder: 'Use with a contact…' }} />
                 {p.binder_missing && (
                   <PickField label={`Binder for the preset ${p.name}`} none="choose a binder…" value={presetBinder[p.id] ? binderId(presetBinder[p.id]!) : ''}
-                    options={[{ id: '@extern', label: 'no binder (the org mailbox)', kind: 'plain' }, ...binders]}
+                    options={[{ id: '@extern', label: 'no binder (the org mailbox)', kind: 'plain', pin: true }, ...binders]}
                     onPick={(o) => setPresetBinder((m) => ({ ...m, [p.id]: binderKey(o) }))} />
                 )}
                 <button type="button" disabled={!to || support !== 'ok' || !binderArg}

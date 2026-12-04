@@ -22,6 +22,10 @@ export interface PickOption {
   tier?: string | null
   /** when it was last active or used (ms): the more recent, the more relevant. Unknown: 0 */
   at?: number
+  /** an entry of the caller's own that is no agent, project or contact ("no binder (the org mailbox)"): it leads
+   *  the list while nothing is typed, whatever the others' recency (review 2026-12-04, @threads-neon: ten active
+   *  nodes pushed it out of sight) */
+  pin?: boolean
 }
 
 /** How many entries a picker lists at once (the user's "top 10"). */
@@ -51,7 +55,8 @@ export function pickMatches(options: readonly PickOption[], query: string, max: 
     const begins = !!bare && ((o.label ?? o.id).toLowerCase().startsWith(bare) || o.id.toLowerCase().startsWith(bare))
     hits.push({ o, begins, at: o.at ?? 0, i })
   })
-  hits.sort((a, b) => Number(b.begins) - Number(a.begins) || b.at - a.at || a.i - b.i)
+  const pinned = (o: PickOption): number => (!q && o.pin ? 1 : 0)
+  hits.sort((a, b) => pinned(b.o) - pinned(a.o) || Number(b.begins) - Number(a.begins) || b.at - a.at || a.i - b.i)
   return { shown: hits.slice(0, Math.max(0, max)).map((h) => h.o), more: Math.max(0, hits.length - Math.max(0, max)) }
 }
 

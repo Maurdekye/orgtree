@@ -17,6 +17,7 @@ import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { keepMentionItemInView } from './agentmentions'
 import { TierChip } from './identity'
+import { useEsc } from './shared'
 import { NetMark, netMention } from './netmentions'
 import { PICK_MAX, pickMatches, pickMoreLine, pickStep } from './pick'
 import type { PickOption } from './pick'
@@ -46,7 +47,8 @@ function PickMark({ o }: { o: PickOption }): ReactNode {
   return null
 }
 
-const LIST_MAX_H = 320, GAP = 4
+// ten entries, the one that chooses nothing and the "N more" line fit without scrolling (measured 363 px)
+const LIST_MAX_H = 380, GAP = 4
 
 /** Where the list goes: under its field, or over it when there is more room there. */
 function placeList(field: DOMRect, view: { width: number; height: number }): { left: number; minWidth: number; maxHeight: number; top?: number; bottom?: number } {
@@ -63,6 +65,8 @@ export function PickField({ label, options, onPick, value, none, free, disabled,
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(free ? -1 : 0)
   const [at, setAt] = useState<ReturnType<typeof placeList> | null>(null)
+  // a choice's search box is as wide as the button it replaces, so what stands beside it does not move
+  const [width, setWidth] = useState<number | null>(null)
   const wrap = useRef<HTMLSpanElement | null>(null)
   const input = useRef<HTMLInputElement | null>(null)
   const listEl = useRef<HTMLDivElement | null>(null)
@@ -78,8 +82,15 @@ export function PickField({ label, options, onPick, value, none, free, disabled,
   const rows: PickOption[] = none && !free && !typed.trim() ? [{ id: '', label: none, kind: 'plain' }, ...shown] : shown
   const chosen = value ? options.find((o) => o.id === value) ?? { id: value } : null
   const on = Math.min(active, rows.length - 1)
+  // a free-text field over contacts holds a contact's address
+  const outside = !!free && options.some((o) => o.kind === 'net')
 
   const shut = () => { setOpen(false); setQuery(''); setActive(free ? -1 : 0) }
+  // ESCAPE CLOSES THE LIST, NOT THE WINDOW AROUND IT. The windows listen for Escape on their document in the
+  // capture phase (shared.ts `useEsc`), before this field's own key handler: the open list takes its place on that
+  // stack, as a context menu does (review 2026-12-04, @threads-neon OT-A3-1: in a centred window Escape closed the
+  // whole org mailbox through the open list).
+  useEsc(() => { if (!free) refocus.current = true; shut() }, open, wrap.current?.ownerDocument)
   const pick = (o: PickOption) => {
     if (free) free.onText(o.id)
     onPick(o)
@@ -92,10 +103,22 @@ export function PickField({ label, options, onPick, value, none, free, disabled,
     if (!el || !win) return
     const place = () => setAt(placeList(el.getBoundingClientRect(), { width: win.innerWidth, height: win.innerHeight }))
     place()
+    setWidth(trigger.current ? Math.max(110, Math.round(trigger.current.getBoundingClientRect().width)) : null)
     win.addEventListener('resize', place)
     win.addEventListener('scroll', place, true)
     return () => { win.removeEventListener('resize', place); win.removeEventListener('scroll', place, true) }
   }, [open])
+  // The list is as wide as its longest entry, which is known only once it is drawn: one that would pass the
+  // window's right edge is moved left to fit (review 2026-12-04, @threads-neon OT-A3-4: 17 px were cut off).
+  useLayoutEffect(() => {
+    const el = listEl.current, win = el?.ownerDocument?.defaultView
+    if (!el || !win || !at) return
+    const r = el.getBoundingClientRect()
+    if (r.width > 0 && r.right > win.innerWidth - 8) {
+      const left = Math.max(8, win.innerWidth - 8 - r.width)
+      if (Math.abs(left - at.left) > 0.5) setAt({ ...at, left })
+    }
+  })
   // The marked entry stays in view as the arrow keys move it, as in the @ list (review 2026-12-04,
   // @threads-astra: in a list shorter than its entries the mark went out of sight).
   useLayoutEffect(() => {
@@ -138,6 +161,9 @@ export function PickField({ label, options, onPick, value, none, free, disabled,
   const list = open && at && body && (rows.length > 0 || !free)
     ? createPortal(
         <div ref={listEl} className="agent-mentions pick-list" role="listbox" aria-label={label}
+          // a press on the list's own scrollbar or on its "N more" line is not a press elsewhere: the field keeps
+          // the keyboard and the list stays (OT-A3-5: it closed)
+          onMouseDown={(e) => e.preventDefault()}
           style={{ position: 'fixed', zIndex: 10000, left: at.left, minWidth: at.minWidth, maxHeight: at.maxHeight, ...(at.top !== undefined ? { top: at.top } : { bottom: at.bottom }) }}>
           {rows.map((o, i) => (
             <button key={o.kind === 'plain' && !o.id ? ' none' : `${o.kind ?? ''}:${o.id}`} type="button" role="option"
@@ -163,7 +189,10 @@ export function PickField({ label, options, onPick, value, none, free, disabled,
   const box = (
     <input ref={input} className="pick-input" role="combobox" aria-label={label} aria-expanded={open} aria-autocomplete="list"
       autoComplete="off" spellCheck={false} disabled={disabled} title={title}
-      placeholder={free ? free.placeholder : label} value={typed}
+      // streamer mode hides a contact's address in the field as it does in the list and on every chip (OT-A3-3)
+      data-streamer-field={outside ? 'external' : undefined}
+      style={!free && width ? { width } : undefined}
+      placeholder={free ? free.placeholder : 'Search…'} value={typed}
       onChange={(e) => {
         if (free) free.onText(e.target.value); else setQuery(e.target.value)
         setOpen(true)
@@ -178,6 +207,7 @@ export function PickField({ label, options, onPick, value, none, free, disabled,
     <span ref={wrap} className={'pick-field' + (free ? ' free' : '') + (open ? ' open' : '') + (className ? ' ' + className : '')}>
       {free || open ? box : (
         <button ref={trigger} type="button" className="pick-trigger" aria-label={label} aria-haspopup="listbox" aria-expanded={false}
+          data-streamer-field={chosen?.kind === 'net' ? 'external' : undefined}
           disabled={disabled} title={title} onClick={() => setOpen(true)}
           onKeyDown={(e) => { if (e.key === 'ArrowDown') { e.preventDefault(); setOpen(true) } }}>
           {chosen ? <><PickMark o={chosen} /><span className="pick-trigger-name">{chosen.label ?? chosen.id}</span></>

@@ -18,6 +18,7 @@ import { useState } from 'react'
 import { PICK_MAX, pickMatches, pickMoreLine, pickStep } from '../src/canvas/pick'
 import type { PickOption } from '../src/canvas/pick'
 import { PickField } from '../src/canvas/pickfield'
+import { useEsc } from '../src/canvas/shared'
 import { threadContactOptions, threadNodeOptions } from '../src/canvas/hubthreadsui'
 
 const W = () => document.defaultView!
@@ -40,6 +41,13 @@ test('§1 the top ten, most recent first; typing narrows; a name that begins wit
     { id: 'threads-fable', at: 9 }, { id: 'fable-a', at: 1 }, { id: 'fable-b', at: 5 }, { id: 'zed', label: 'Fable Zed', at: 0 }, { id: 'opus', hint: 'fable team', at: 100 },
   ]
   assert.deepEqual(pickMatches(mixed, 'fable').shown.map((o) => o.id), ['fable-b', 'fable-a', 'zed', 'opus', 'threads-fable'])
+  // an entry of the caller's own that is pinned leads while nothing is typed, whatever the others' recency
+  // (review 2026-12-04, @threads-neon OT-A3-6: "no binder (the org mailbox)" fell behind ten active nodes)
+  const withOwn: PickOption[] = [{ id: '@extern', label: 'no binder (the org mailbox)', kind: 'plain', pin: true }, ...many]
+  assert.equal(pickMatches(many.concat(withOwn[0]!), '').shown.some((o) => o.id === '@extern'), true)
+  assert.deepEqual(pickMatches(withOwn, '').shown.slice(0, 2).map((o) => o.id), ['@extern', 'agent-24'])
+  assert.equal(pickMatches(withOwn.map((o) => ({ ...o, pin: false })), '').shown.some((o) => o.id === '@extern'), false, 'POSITIVE CONTROL: unpinned it is out of the ten')
+  assert.deepEqual(pickMatches(withOwn, 'agent-07').shown.map((o) => o.id), ['agent-07'], 'typed text narrows it away like any entry')
   // entries with no known time keep the caller's order
   assert.deepEqual(pickMatches([{ id: 'b' }, { id: 'a' }, { id: 'c' }], '').shown.map((o) => o.id), ['b', 'a', 'c'])
   // a contact is found by its name or its address
@@ -215,4 +223,55 @@ test('§6 the arrow keys keep the marked entry in view', async (t) => {
   assert.equal(el.scrollTop, 20)
   await inAct(() => { el.querySelectorAll('.agent-mention-item')[0]!.dispatchEvent(new (W().MouseEvent)('mouseover', { bubbles: true })) })
   assert.equal(el.scrollTop, 20)
+})
+
+// Review 2026-12-04 (@threads-neon, mounted): OT-A3-1 High, in a centred window Escape closed the WHOLE window
+// through an open picker: the windows take Escape in the capture phase on their document (shared.ts `useEsc`),
+// before the field's own key handler ran.
+test('§7 Escape closes the open list and not the window around it', async (t) => {
+  let closed = 0
+  function Window() {
+    useEsc(() => { closed++ })
+    return <><PickField label="Binder" none="no binder" value="" options={many} onPick={() => {}} />
+      <PickField label="Contact" options={[{ id: 'alex.3f9c2a', kind: 'net' }]} onPick={() => {}} free={{ text: '', onText: () => {} }} /></>
+  }
+  const view = await mountView(<Window />, (el) => el)
+  t.after(() => view.unmount())
+  const esc = async () => { await inAct(() => { (document.activeElement ?? document.body).dispatchEvent(new (W().KeyboardEvent)('keydown', { key: 'Escape', bubbles: true, cancelable: true })) }) }
+  // a choice
+  await inAct(() => { view.el.querySelector<HTMLButtonElement>('button.pick-trigger')!.click() })
+  assert.ok(list(), 'POSITIVE CONTROL: the list is open')
+  await esc()
+  assert.equal(list(), null, 'the list closed')
+  assert.equal(closed, 0, 'and the window did not')
+  // free text
+  await inAct(() => { view.el.querySelector<HTMLInputElement>('.pick-field.free input')!.focus() })
+  assert.ok(list())
+  await esc()
+  assert.deepEqual([list(), closed], [null, 0])
+  // POSITIVE CONTROL: with no list open, Escape is the window's
+  await esc()
+  assert.equal(closed, 1)
+})
+
+test('§8 the list keeps the keyboard when its own edge is pressed; a contact field is a streamer field', async (t) => {
+  const contacts: PickOption[] = [{ id: 'alex.3f9c2a', label: 'Alex', kind: 'net' }]
+  const view = await mountView(<><PickField label="Agent" options={many} onPick={() => {}} />
+    <PickField label="Contact" options={contacts} onPick={() => {}} free={{ text: 'alex.3f9c2a', onText: () => {} }} />
+    <PickField label="Held by" value="alex.3f9c2a" options={contacts} onPick={() => {}} /></>, (el) => el)
+  t.after(() => view.unmount())
+  await inAct(() => { view.el.querySelector<HTMLButtonElement>('button.pick-trigger')!.click() })
+  // OT-A3-5: a press on the list itself (its scrollbar) or on the "N more" line is not a press elsewhere
+  for (const target of [list()!, list()!.querySelector('.pick-more')!]) {
+    const press = new (W().MouseEvent)('mousedown', { bubbles: true, cancelable: true })
+    await inAct(() => { target.dispatchEvent(press) })
+    assert.equal(press.defaultPrevented, true, 'the field keeps the keyboard')
+    assert.ok(list(), 'and the list stays')
+  }
+  // a choice's search box does not repeat the control's name as its hint
+  assert.equal(view.el.querySelector<HTMLInputElement>('.pick-field:not(.free) input')!.placeholder, 'Search…')
+  // OT-A3-3: the address in a contact field is hidden in streamer mode like every contact chip
+  assert.equal(view.el.querySelector('.pick-field.free input')!.getAttribute('data-streamer-field'), 'external')
+  assert.equal([...view.el.querySelectorAll('button.pick-trigger')].at(-1)!.getAttribute('data-streamer-field'), 'external', 'and on the button that names a chosen contact')
+  assert.equal(view.el.querySelector('.pick-field:not(.free) input')!.getAttribute('data-streamer-field'), null, 'POSITIVE CONTROL: an agent field is not')
 })

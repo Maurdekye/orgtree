@@ -833,7 +833,7 @@ button.ref-chip.ref-chip.ref-chip.ref-ready.ref-thread:is(:hover, :focus-visible
 }
 .badge.thread-held { display: inline-flex; align-items: center; gap: 3px; }
 /* the org mailbox window: the Threads tab and the bar of a thread's view */
-.org-threads { display: flex; flex-direction: column; gap: 12px; }
+.org-threads { display: flex; flex-direction: column; gap: 12px; container-type: inline-size; }
 .org-threads-new, .org-threads-request, .org-threads-preset, .org-thread-view {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
 }
@@ -864,9 +864,12 @@ button.ref-chip.ref-chip.ref-chip.ref-ready.ref-thread:is(:hover, :focus-visible
 .org-threads-name:not(:focus-within) > .org-threads-rule { display: none; }
 /* a pending request: the shared "Audience requested" card, then its two answers */
 .org-threads-request { flex-direction: column; align-items: stretch; }
-.org-threads-rows { display: flex; flex-direction: column; }
+/* ONE grid for the head and every row (each is a subgrid of it), so the head stands over its columns and the
+   actions column is as wide as its widest row's (review 2026-12-04, @threads-neon OT-A3-2: each row was a grid of
+   its own, and "handled by" stood 139 px to the right of what it names). */
+.org-threads-rows { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.3fr) auto; column-gap: 12px; }
 .org-threads-head, .org-threads-row {
-  display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.3fr) auto; column-gap: 12px; align-items: center;
+  display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center;
   padding: 0 8px;
 }
 .org-threads-head { padding-bottom: 4px; font-size: 11.5px; color: var(--dim); }
@@ -881,6 +884,27 @@ button.ref-chip.ref-chip.ref-chip.ref-ready.ref-thread:is(:hover, :focus-visible
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0;
 }
 .org-threads-actions { justify-content: flex-end; flex-wrap: nowrap; }
+/* a chip holds its words on one line, and its ✕ is the chip's small mark, not a settings button (`.settings
+   button` gave it 7px 15px of padding and a 14 px font: a chip 44 px tall) */
+.org-threads-links .badge { white-space: nowrap; max-width: 100%; }
+.settings .org-threads-links button.chip-x {
+  padding: 0 0 0 2px; margin: 0; border: none; border-radius: 0; background: none; color: inherit;
+  font-size: inherit; line-height: 1; height: auto; opacity: .7; flex: none;
+}
+.settings .org-threads-links button.chip-x:hover { opacity: 1; color: var(--bad); background: none; }
+/* A NARROW WINDOW (a pinned org mailbox goes down to 360 px): the actions take a line of their own under the
+   thread and who handles it, and narrower still each part takes its own line. Nothing is squeezed to a column of
+   single letters. */
+@container (max-width: 700px) {
+  .org-threads-rows { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .org-threads-head > :last-child { display: none; }
+  .org-threads-actions { grid-column: 1 / -1; justify-content: flex-start; flex-wrap: wrap; padding-top: 4px; }
+}
+@container (max-width: 460px) {
+  .org-threads-rows { grid-template-columns: minmax(0, 1fr); }
+  .org-threads-head { display: none; }
+  .org-threads-row { row-gap: 4px; }
+}
 .org-threads-state, .org-threads-nobinder {
   padding: 1px 7px; border-radius: 9px; border: 1px solid var(--line); color: var(--dim); font-size: 11px; white-space: nowrap;
 }
@@ -905,11 +929,13 @@ button.ref-chip.ref-chip.ref-chip.ref-ready.ref-thread:is(:hover, :focus-visible
 .pick-trigger-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pick-caret { flex: none; color: var(--dim); font-size: 10px; }
 .pick-field:not(.free) .pick-input { width: 170px; }
-.pick-list { max-height: 320px; max-width: min(420px, calc(100vw - 16px)); }
+.pick-list { max-height: 380px; max-width: min(420px, calc(100vw - 16px)); }
 .pick-list .pick-hint { margin-left: auto; padding-left: 12px; color: var(--dim); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pick-list .pick-none .agent-mention-name { color: var(--dim); }
 .pick-list .pick-chosen .agent-mention-name { font-weight: 600; }
 .pick-list .pick-more, .pick-list .pick-empty { flex: none; padding: 4px 8px; color: var(--dim); font-size: 11px; }
+/* the "N more" line stays in sight when a short window makes the list scroll */
+.pick-list .pick-more { position: sticky; bottom: -4px; background: var(--panel); }
 .badge.weak-link { border-style: dotted; }
 .badge .aud-via-link { display: inline-flex; align-items: center; gap: 3px; padding: 0; border: 0; background: none;
   color: inherit; font: inherit; cursor: pointer; }
