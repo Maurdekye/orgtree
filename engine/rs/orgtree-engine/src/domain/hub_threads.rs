@@ -1676,9 +1676,10 @@ pub async fn status_report(engine: &Engine, org_id: i64) -> Result<Report> {
 
 /// One passive notice from the engine to each live agent that holds the primary org mailbox link (every bind,
 /// move, unbind and weak-link change is told to them, naming who did it; plan section 4.3). Returns the agents,
-/// for the caller's `Change::Mailbox` after its commit. A notice wakes nobody.
+/// for the caller's `Change::Mailbox` after its commit. A notice wakes nobody. `ev`: the typed event the desktop
+/// draws the note as (`hub_thread_ops::link_ev`), when the change has one.
 #[logged]
-pub async fn tell_holders(tx: &tokio_postgres::Transaction<'_>, org_id: i64, text: &str) -> Result<Vec<i64>> {
+pub async fn tell_holders(tx: &tokio_postgres::Transaction<'_>, org_id: i64, text: &str, ev: Option<&Value>) -> Result<Vec<i64>> {
     let holders = tx
         .query(
             "SELECT a.id, a.name FROM ot.audiences au JOIN ot.agents a ON a.org_id = au.org_id AND a.name = au.grantee
@@ -1691,9 +1692,9 @@ pub async fn tell_holders(tx: &tokio_postgres::Transaction<'_>, org_id: i64, tex
     for h in &holders {
         let (id, name): (i64, String) = (h.get(0), h.get(1));
         tx.execute(
-            "INSERT INTO ot.mail (uid, org_id, sender, recipient_kind, recipient_agent_id, recipient_name, kind, notice, body, state)
-             VALUES ($1, $2, '@system', 'agent', $3, $4, 'system', true, $5, 'pending')",
-            &[&uid("m"), &org_id, &id, &name, &text],
+            "INSERT INTO ot.mail (uid, org_id, sender, recipient_kind, recipient_agent_id, recipient_name, kind, notice, body, ev, state)
+             VALUES ($1, $2, '@system', 'agent', $3, $4, 'system', true, $5, $6, 'pending')",
+            &[&uid("m"), &org_id, &id, &name, &text, &crate::util::pg_json_option(&ev.cloned()).as_ref()],
         )
         .await?;
         told.push(id);

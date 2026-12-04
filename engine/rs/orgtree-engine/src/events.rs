@@ -222,6 +222,10 @@ pub fn node_ref(org: &str, name: &str, generation: i64) -> Value {
 const AUDIENCE_OUTCOMES: &[&str] = &[
     "user_audience", "audience_with", "audience_from", "user_audience_seen", "org_inbox", "org_inbox_auto", "org_inbox_released",
     "rescinded", "declined",
+    // Hub thread links (4.9.0; USER 2026-12-04 ma758eaa414bb: "these notifications for thread binding need
+    // particular styling"): `object` is the node the link is of, `target` the thread's reference
+    // (`@thread:<org>/<contact address>/<name>`), `other` the binder it replaced or passed to, when there is one.
+    "thread_bound", "thread_unbound", "thread_weak_added", "thread_weak_removed",
 ];
 
 /// `access.audience_changed`: what a grant or revoke means for `node`.

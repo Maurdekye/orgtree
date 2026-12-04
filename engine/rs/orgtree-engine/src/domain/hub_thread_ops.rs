@@ -531,6 +531,18 @@ impl After {
     }
 }
 
+/// The typed event a link notice is drawn as (USER 2026-12-04 ma758eaa414bb: "these notifications for thread
+/// binding need particular styling"): `access.audience_changed` with a `thread_*` outcome, about `node` (the link's
+/// node) and the thread's reference, so the desktop draws the same card it draws for every other audience change
+/// instead of a plain system line. `other`: the binder it replaced, or the one it passed to. The notice keeps its
+/// own text; an agent reads that. None when the node is gone (the note is then plain, as before).
+#[nolog]
+async fn link_ev<C: GenericClient + Sync>(c: &C, org_id: i64, outcome: &str, by: &str, peer: &str, name: &str, node: &Node, other: Option<&str>) -> Result<Option<Value>> {
+    let Some(r) = c.query_opt("SELECT o.slug, a.generation FROM ot.agents a JOIN ot.orgs o ON o.id = a.org_id WHERE a.id = $1 AND a.org_id = $2", &[&node.id, &org_id]).await? else { return Ok(None) };
+    let (slug, generation): (String, i32) = (r.get(0), r.get(1));
+    Ok(crate::events::audience_changed(&slug, &node.name, generation as i64, outcome, by, &reference(&slug, peer, name), other))
+}
+
 /// A matching open request is settled by the grant (or the refusal) that answers it. Returns the agent
 /// that asked.
 #[nolog]
@@ -558,7 +570,8 @@ async fn bound(tx: &tokio_postgres::Transaction<'_>, org_id: i64, actor: &Actor,
     let mut warnings = Vec::new();
     let was = replaced.map(|o| format!(", replacing {}", o.called())).unwrap_or_default();
     let goes = if node.agent() { "new mail in that thread goes to it alone" } else { "each new message in that thread becomes a job in its queue" };
-    let told = hub_threads::tell_holders(tx, org_id, &format!("{who} bound thread {name} with {peer} to {}{was}: {goes}, not to the mailbox holders.{}", node.called(), weak_tail(weak))).await?;
+    let card = link_ev(tx, org_id, "thread_bound", &by, peer, name, node, replaced.map(|o| o.name.as_str())).await?;
+    let told = hub_threads::tell_holders(tx, org_id, &format!("{who} bound thread {name} with {peer} to {}{was}: {goes}, not to the mailbox holders.{}", node.called(), weak_tail(weak)), card.as_ref()).await?;
     after.holders(told);
     let asked = settle_request(tx, org_id, peer, name, node.id, Role::Primary, "granted", &by).await?;
     let desk = desk_of(tx, node).await?;
@@ -570,7 +583,7 @@ async fn bound(tx: &tokio_postgres::Transaction<'_>, org_id: i64, actor: &Actor,
             format!("{who} bound thread {name} with {peer} to project {}: each new message in that thread becomes a job in its queue, and a worker answers through its job.", node.name)
         };
         let wakes = matches!((&desk, asked), (Desk::Agent(id, _), Some(r)) if *id == r);
-        post(tx, org_id, &desk, &body, !wakes, None).await?;
+        post(tx, org_id, &desk, &body, !wakes, card.clone()).await?;
         after.told(&desk, wakes);
     }
     if !node.agent() && !super::projects::watched(tx, org_id, node.id).await? && super::projects::queue_state(tx, org_id, node.id, None).await?.paused == 0 {
@@ -579,7 +592,8 @@ async fn bound(tx: &tokio_postgres::Transaction<'_>, org_id: i64, actor: &Actor,
     if let Some(old) = replaced {
         let desk = desk_of(tx, old).await?;
         let body = if old.agent() { format!("{who} moved thread {name} with {peer} from you to {}: its mail no longer comes to you.", node.called()) } else { format!("{who} moved thread {name} with {peer} from project {} to {}.", old.name, node.called()) };
-        post(tx, org_id, &desk, &body, true, None).await?;
+        let moved = link_ev(tx, org_id, "thread_unbound", &by, peer, name, old, Some(node.name.as_str())).await?;
+        post(tx, org_id, &desk, &body, true, moved).await?;
         after.told(&desk, false);
         after.events.extend(thread_events::change(org_id, "thread.unbound", peer, name, json!({"binder": old.name, "kind": old.kind, "replaced": true}), vec![old.id]));
         after.agents.push(old.id);
@@ -603,13 +617,14 @@ async fn requester_name<C: GenericClient + Sync>(c: &C, id: i64) -> Result<Strin
 #[nolog]
 async fn weak_added(tx: &tokio_postgres::Transaction<'_>, org_id: i64, actor: &Actor, peer: &str, name: &str, node: &Node, after: &mut After) -> Result<()> {
     let (by, who) = (label(actor), spoken(actor));
-    let told = hub_threads::tell_holders(tx, org_id, &format!("{who} gave {} a weak link to thread {name} with {peer}: it may write there as the org and gets the replies to its own messages; new mail still goes to the binder or the mailbox holders.", node.name)).await?;
+    let card = link_ev(tx, org_id, "thread_weak_added", &by, peer, name, node, None).await?;
+    let told = hub_threads::tell_holders(tx, org_id, &format!("{who} gave {} a weak link to thread {name} with {peer}: it may write there as the org and gets the replies to its own messages; new mail still goes to the binder.", node.name), card.as_ref()).await?;
     after.holders(told);
     let asked = settle_request(tx, org_id, peer, name, node.id, Role::Weak, "granted", &by).await?;
     if !matches!(actor, Actor::Agent { id, .. } if *id == node.id) {
         let desk = Desk::Agent(node.id, node.name.clone());
         let wakes = asked == Some(node.id);
-        post(tx, org_id, &desk, &format!("{who} gave you a weak link to thread {name} with {peer}: you may write there as the org with orgtree_message (to={peer} thread={name}, or reply_to). New mail in the thread goes to its binder or the mailbox holders; only replies quoting mail you sent through this link come back to you. It gives no other outside right."), !wakes, None).await?;
+        post(tx, org_id, &desk, &format!("{who} gave you a weak link to thread {name} with {peer}: you may write there as the org with orgtree_message (to={peer} thread={name}, or reply_to). New mail in the thread goes to its binder or the mailbox holders; only replies quoting mail you sent through this link come back to you. It gives no other outside right."), !wakes, card.clone()).await?;
         after.told(&desk, wakes);
     }
     after.events.extend(thread_events::change(org_id, "thread.weak.added", peer, name, json!({"agent": node.name}), vec![node.id]));
@@ -1208,8 +1223,8 @@ async fn revoke_once(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &st
     let weak: Vec<String> = held.iter().filter(|h| h.role == Role::Weak && h.id != target.id).map(|h| h.node.name.clone()).collect();
     let (text, note, event, extra, op) = match target.role {
         Role::Primary => (
-            format!("{who} unbound thread {name} with {peer} from {}: its mail goes to the mailbox holders again.{}", target.node.called(), weak_tail(&weak)),
-            if target.node.agent() { format!("{who} ended your binding of thread {name} with {peer}: its mail goes to the mailbox holders again.") } else { format!("{who} unbound thread {name} with {peer} from project {}.", target.node.name) },
+            format!("{who} unbound thread {name} with {peer} from {}: nobody can write in it now, and the next message {peer} writes there binds it again, to the org mailbox's holder.{}", target.node.called(), weak_tail(&weak)),
+            if target.node.agent() { format!("{who} ended your binding of thread {name} with {peer}: its mail no longer comes to you.") } else { format!("{who} unbound thread {name} with {peer} from project {}.", target.node.name) },
             "thread.unbound", json!({"binder": target.node.name, "kind": target.node.kind, "replaced": false}), "thread_unbind",
         ),
         Role::Weak => (
@@ -1218,12 +1233,13 @@ async fn revoke_once(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &st
             "thread.weak.removed", json!({"agent": target.node.name}), "thread_weak_remove",
         ),
     };
-    let told = hub_threads::tell_holders(tx, org_id, &text).await?;
+    let card = link_ev(tx, org_id, if target.role == Role::Primary { "thread_unbound" } else { "thread_weak_removed" }, &by, peer, name, &target.node, None).await?;
+    let told = hub_threads::tell_holders(tx, org_id, &text, card.as_ref()).await?;
     after.holders(told);
     if !own {
         let desk = desk_of(tx, &target.node).await?;
         if !matches!((&desk, actor), (Desk::Agent(id, _), Actor::Agent { id: me, .. }) if id == me) {
-            post(tx, org_id, &desk, &note, true, None).await?;
+            post(tx, org_id, &desk, &note, true, card.clone()).await?;
             after.told(&desk, false);
         }
     }
@@ -1841,7 +1857,7 @@ pub(crate) async fn thread_gone(tx: &tokio_postgres::Transaction<'_>, org_id: i6
         post(tx, org_id, &desk, &body, true, None).await?;
         after.told(&desk, false);
     }
-    let told = hub_threads::tell_holders(tx, org_id, &format!("Thread {name} with {peer} was removed on the hub: its links ended ({}). A thread made later under that name does not get them back.", parts.join(", "))).await?;
+    let told = hub_threads::tell_holders(tx, org_id, &format!("Thread {name} with {peer} was removed on the hub: its links ended ({}). A thread made later under that name does not get them back.", parts.join(", ")), None).await?;
     after.holders(told);
     // the links of a top-level project's thread are told to the user: their mail list changes too
     let mut changes = vec![Change::Audiences];
@@ -1926,6 +1942,7 @@ pub(crate) async fn bind_on_first_mail(tx: &tokio_postgres::Transaction<'_>, org
     insert_link(tx, org_id, peer, name, node.id, Role::Primary, BY, false).await?;
     let mut after = After::default();
     let goes = if node.agent() { "new mail in that thread goes to it alone" } else { "each new message in that thread becomes a job in its queue" };
+    let card = link_ev(tx, org_id, "thread_bound", BY, peer, name, &node, None).await?;
     let told = hub_threads::tell_holders(
         tx,
         org_id,
@@ -1934,6 +1951,7 @@ pub(crate) async fn bind_on_first_mail(tx: &tokio_postgres::Transaction<'_>, org
             node.called(),
             weak_tail(&weak_names)
         ),
+        card.as_ref(),
     )
     .await?;
     let desk = desk_of(tx, &node).await?;
@@ -1945,7 +1963,7 @@ pub(crate) async fn bind_on_first_mail(tx: &tokio_postgres::Transaction<'_>, org
             format!("Thread {name} with {peer} had no binder when mail arrived in it, so it was bound to project {} ({why}): each new message in that thread becomes a job in its queue, and a worker answers through its job. orgtree_thread action=grant moves it.", node.name)
         };
         // passive: the mail that arrived is what starts a turn
-        post(tx, org_id, &desk, &body, true, None).await?;
+        post(tx, org_id, &desk, &body, true, card.clone()).await?;
         after.told(&desk, false);
     }
     after.holders(told);
@@ -2062,12 +2080,12 @@ pub(crate) async fn nodes_gone(tx: &tokio_postgres::Transaction<'_>, org_id: i64
             parts.push(format!("thread {name} with {peer} lost the weak link of {node}"));
             gone.changes.extend(thread_events::change(org_id, "thread.weak.removed", &peer, &name, json!({"agent": node}), vec![id]));
         } else {
-            parts.push(format!("thread {name} with {peer} lost its binder, {kind} {node}: its mail goes to the mailbox holders again"));
+            parts.push(format!("thread {name} with {peer} lost its binder, {kind} {node}: the next message there binds it again"));
             gone.changes.extend(thread_events::change(org_id, "thread.unbound", &peer, &name, json!({"binder": node, "kind": kind, "replaced": false}), vec![id]));
         }
     }
     if !parts.is_empty() {
-        gone.notify = hub_threads::tell_holders(tx, org_id, &format!("Thread links ended ({why}): {}.", parts.join("; "))).await?;
+        gone.notify = hub_threads::tell_holders(tx, org_id, &format!("Thread links ended ({why}): {}.", parts.join("; ")), None).await?;
     }
     // (the agents a request was handed on to have new mail too, and so has the user: their mailbox shows it, and
     // the request starts their turn)

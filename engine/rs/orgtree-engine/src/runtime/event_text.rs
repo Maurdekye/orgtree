@@ -1038,6 +1038,14 @@ action=grant target=extern; revoke your own with action=revoke."
         "You gave up your ORG-MAILBOX audience — outside mail addressed to the \
 org no longer reaches you."
             .into()
+    } else if is(oc, "thread_bound") {
+        format!("{who} bound hub thread {target} to its node: its mail goes there alone.")
+    } else if is(oc, "thread_unbound") {
+        format!("{who} ended the binding of hub thread {target}.")
+    } else if is(oc, "thread_weak_added") {
+        format!("{who} added a weak link to hub thread {target}.")
+    } else if is(oc, "thread_weak_removed") {
+        format!("{who} removed a weak link to hub thread {target}.")
     } else if is(oc, "declined") {
         "The user declined your audience request.".into()
     } else {
