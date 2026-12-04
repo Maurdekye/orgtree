@@ -67,6 +67,10 @@ fn spec(args: &Value) -> Result<Spec> {
     if args["urgent"].as_bool() == Some(true) {
         crate::refuse!(BadRequest, "urgent needs an agent currently in Do Not Disturb; a batch goes to a project queue");
     }
+    // never sent outside the thread it was meant for (review 2026-12-04)
+    if args.get("thread").is_some_and(|v| !v.is_null()) {
+        crate::refuse!(BadRequest, "a batch does not take thread: a hub thread is a conversation with an outside contact, and a batch goes to a project queue. Send thread mail as ordinary messages: orgtree_message to=<@net:address> thread=<name>");
+    }
     let given = |k: &str| args.get(k).filter(|v| !v.is_null());
     let sources = ["jobs", "rows", "jobs_file"].iter().filter(|k| given(k).is_some()).count();
     if sources == 0 {
@@ -621,7 +625,7 @@ pub(super) async fn submit(
     let org_id = me.org_id;
     let sender = me.id;
     let mut letter = Letter {
-        // THREADS-TODO(orgtree-control): a batch given `thread` should be refused, not sent outside the thread; today the field is ignored here
+        // (a batch given `thread` is refused in `spec`)
         thread: None,
         tags: Vec::new(),
         me,

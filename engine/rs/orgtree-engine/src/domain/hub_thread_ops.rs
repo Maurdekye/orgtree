@@ -1369,7 +1369,9 @@ pub async fn requests_json<C: GenericClient + Sync>(c: &C, org_id: i64, decider:
 pub async fn presets_json<C: GenericClient + Sync>(c: &C, org_id: i64) -> Result<Vec<Value>> {
     let rows = c
         .query(
-            "SELECT p.id, p.name, b.name, b.kind, coalesce(b.state = 'live', false), p.binder_missing,
+            "SELECT p.id, p.name, b.name, b.kind, coalesce(b.state = 'live', false),
+                    -- a preset saved with a binder whose node is gone or no longer live; one saved with none has none missing
+                    p.binder_missing OR (p.binder_id IS NOT NULL AND coalesce(b.state <> 'live', true)),
                     coalesce((SELECT array_agg(w.name ORDER BY w.name) FROM ot.agents w WHERE w.id = ANY(p.weak_ids) AND w.state = 'live' AND w.kind = 'agent'), '{}'::text[]),
                     (SELECT count(*) FROM ot.hub_thread_presets o WHERE o.org_id = p.org_id AND o.name = p.name) > 1
                FROM ot.hub_thread_presets p LEFT JOIN ot.agents b ON b.id = p.binder_id
@@ -1387,7 +1389,7 @@ pub async fn presets_json<C: GenericClient + Sync>(c: &C, org_id: i64) -> Result
                 _ => Value::Null,
             };
             let weak: Vec<Value> = r.get::<_, Vec<String>>(6).into_iter().map(|n| json!({"name": n})).collect();
-            json!({"id": id, "ref": format!("{name}#{id}"), "name": name, "binder": binder, "binder_missing": r.get::<_, bool>(5) || !live, "weak": weak, "ambiguous": r.get::<_, bool>(7)})
+            json!({"id": id, "ref": format!("{name}#{id}"), "name": name, "binder": binder, "binder_missing": r.get::<_, bool>(5), "weak": weak, "ambiguous": r.get::<_, bool>(7)})
         })
         .collect())
 }
@@ -1413,7 +1415,8 @@ pub async fn feed<C: GenericClient + Sync>(c: &C, org_id: i64, all: bool) -> Res
 /// is bound to); a binder outside its branch is not named. Listing is no way to learn which threads exist.
 #[logged]
 async fn list(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: Option<&str>) -> Result<Value> {
-    super::orginbox::require_enabled(engine, org_id).await?;
+    // also while the org mailbox is closed: `revoke` works then, and its caller must be able to see what is
+    // linked (review 2026-12-04). Listing changes nothing.
     if let Err(e) = settle_pending(engine, org_id).await {
         tracing::warn!(org_id, error = %format!("{e:#}"), "stale pending thread links were not settled");
     }

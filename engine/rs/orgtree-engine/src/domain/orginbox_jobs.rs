@@ -99,6 +99,14 @@ async fn publish_thread(tx: &Transaction<'_>, org: i64, row: &Value, way: crate:
         In::Weak { agents, binder } => {
             let to: Vec<String> = agents.iter().map(|a| a.1.clone()).collect();
             let mut copies = publish_row(tx, org, &to, row).await?;
+            // the event names everyone who got this mail: the weak links, and the agent binder with its passive
+            // copy, once (review 2026-12-04, finding 6). A project binder gets no copy, so it is not named.
+            let mut told: Vec<i64> = agents.iter().map(|a| a.0).collect();
+            if let Some((bid, _)) = &binder {
+                if !told.contains(bid) {
+                    told.push(*bid);
+                }
+            }
             if let Some((bid, bname)) = binder {
                 let mail = passive_copy(tx, org, (bid, bname.as_str()), row, &to).await?;
                 let names: Vec<&str> = to.iter().map(String::as_str).collect();
@@ -108,7 +116,7 @@ async fn publish_thread(tx: &Transaction<'_>, org: i64, row: &Value, way: crate:
                 // never a wake: it is a copy to read at the binder's next turn
                 copies.push((bid, bname, mail, false));
             }
-            let thread_mail = in_thread(row, "weak", agents.iter().map(|a| a.0).collect());
+            let thread_mail = in_thread(row, "weak", told);
             Ok(Published { route: Route { to, waiting: false, projects: Vec::new() }, copies, jobs: Vec::new(), changed: false, held: false, thread_mail })
         }
         // the project's queue, by its own rules within this thread: D13 (the worker whose job reply is answered) and

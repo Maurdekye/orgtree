@@ -325,7 +325,10 @@ pub async fn group(engine: &Engine, client: &Client, org: &Value, name: &str) ->
                 "thread_requests": threads["thread_requests"],
                 "thread_presets": threads["thread_presets"],
                 "multi_holder_enabled": settings["org_inbox_multi_holder"].as_bool().unwrap_or(false),
-                "enabled": settings["org_inbox_enabled"].as_bool().unwrap_or(true), "visible": settings["org_inbox_enabled"].as_bool().unwrap_or(true) && (total > 0 || !holders.is_empty() || !weak.is_empty()),
+                "enabled": settings["org_inbox_enabled"].as_bool().unwrap_or(true), "visible": settings["org_inbox_enabled"].as_bool().unwrap_or(true)
+                    && (total > 0 || !holders.is_empty() || !weak.is_empty()
+                        // an org that has only threads, requests for them or a template's presets has a mailbox to show too
+                        || ["threads", "thread_requests", "thread_presets"].iter().any(|k| threads[*k].as_array().is_some_and(|a| !a.is_empty()))),
             }})
         }
         "net" => {
