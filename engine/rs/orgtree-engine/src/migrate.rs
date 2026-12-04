@@ -103,6 +103,7 @@ pub(crate) const MIGRATIONS: &[(&str, &str)] = &[
     ("0093_net_lockdown", include_str!("../migrations/0093_net_lockdown.sql")),
     ("0094_mail_waited_from", include_str!("../migrations/0094_mail_waited_from.sql")),
     ("0095_hub_threads", include_str!("../migrations/0095_hub_threads.sql")),
+    ("0096_outside_job_copies", include_str!("../migrations/0096_outside_job_copies.sql")),
 ];
 
 #[cfg(test)]
@@ -119,6 +120,8 @@ mod fire_body_tests;
 mod panel_message_tests;
 #[cfg(test)]
 mod latest_version_tests;
+#[cfg(test)]
+mod outside_job_copies_tests;
 
 #[logged]
 fn checksum(sql: &str) -> String {

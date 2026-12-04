@@ -595,10 +595,30 @@ async fn a_pending_request_goes_on_to_the_next_decider_when_its_decider_is_retir
         assert_eq!(pending[0]["decider"], json!("boss"), "the next agent that may make that grant: {pending:?}");
         assert_eq!(w.mails(w.boss, "asks for a weak link to thread release").await, 1, "and it has the request on its desk");
         assert!(gone.notify.contains(&w.boss), "its desk is told of the new mail");
-        // it can decide it
-        w.run(&who(w.boss, "boss"), json!({"action": "grant", "peer": PEER, "thread": "release", "agent": "kid", "role": "weak"})).await.unwrap();
-        assert_eq!(w.weak("release").await, vec!["kid"]);
-        assert!(requests_json(&w.c, w.org, None).await.unwrap().is_empty());
+        // with the same "Audience requested" card as the first asking, and the request is the same one
+        async fn cards(c: &tokio_postgres::Client, org: i64, to: Option<i64>) -> i64 {
+            c.query_one(
+                "SELECT count(*) FROM ot.mail WHERE org_id = $1 AND ev IS NOT NULL AND position('asks for a weak link to thread release' in body) > 0
+                    AND (($2::bigint IS NULL AND recipient_kind = 'user') OR recipient_agent_id = $2)",
+                &[&org, &to],
+            )
+            .await
+            .unwrap()
+            .get(0)
+        }
+        assert_eq!((cards(&w.c, org, Some(w.scout)).await, cards(&w.c, org, Some(w.boss)).await, cards(&w.c, org, None).await), (1, 1, 0), "one card each for the first decider and the next, none for the user");
+        let rows: i64 = w.c.query_one("SELECT count(*) FROM ot.hub_thread_requests WHERE org_id = $1", &[&w.org]).await.unwrap().get(0);
+        assert_eq!(rows, 1, "the same request, not a new one");
+        // the next decider goes too and nobody else may decide: the user gets the notice and the card
+        let boss = w.boss;
+        let tx = w.c.transaction().await.unwrap();
+        tx.execute("UPDATE ot.agents SET state = 'archived' WHERE id = $1", &[&boss]).await.unwrap();
+        let gone = nodes_gone(&tx, org, &[boss], "retired").await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(cards(&w.c, org, None).await, 1, "the user has the request with its card");
+        assert!(gone.changes.iter().any(|c| matches!(c, Change::UserMail)), "and is told of the new mail");
+        let pending = requests_json(&w.c, w.org, None).await.unwrap();
+        assert_eq!(pending.len(), 1, "still open: {pending:?}");
     })
     .await;
 }

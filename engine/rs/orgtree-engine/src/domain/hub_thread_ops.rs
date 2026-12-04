@@ -1286,8 +1286,12 @@ pub fn first_grantable(candidates: &[(Standing, Rel, Option<(Rel, bool)>)], role
 /// link, so granting it creates a thread nobody is bound to: only a seat that may do that (`may_create_unbound`,
 /// what `check_links` asks of the grant) can decide it. A nearer superior that may give its report a weak link
 /// in an existing thread could only be refused (review 2026-12-04, OT-1b).
+/// `grantee`: None when the request is being made (an ancestor of the requester is above the grantee then: the
+/// requester itself, or the project it manages). Some for a request handed on later (`nodes_gone`): the grantee
+/// may have moved since, a project to another branch, so each candidate's relation to it is read as it is now,
+/// as the grant itself will check it (review 2026-12-04).
 #[nolog]
-async fn decider<C: GenericClient + Sync>(c: &C, org_id: i64, requester: i64, role: Role, held: &[Held], makes_unbound: bool) -> Result<Option<(i64, String)>> {
+async fn decider<C: GenericClient + Sync>(c: &C, org_id: i64, requester: i64, role: Role, held: &[Held], makes_unbound: bool, grantee: Option<&Node>) -> Result<Option<(i64, String)>> {
     let binder = held.iter().find(|h| h.role == Role::Primary);
     let mut seats = Vec::new();
     let mut table = Vec::new();
@@ -1303,11 +1307,40 @@ async fn decider<C: GenericClient + Sync>(c: &C, org_id: i64, requester: i64, ro
             Some(h) => Some((rel_of(c, id, &h.node).await?, h.node.agent())),
             None => None,
         };
-        // an ancestor of the requester is above the grantee: the requester itself, or the project it manages
-        table.push((st, Rel { is: false, above: true, inside: false }, b));
+        let to_grantee = match grantee {
+            Some(node) => rel_of(c, id, node).await?,
+            // an ancestor of the requester is above the grantee: the requester itself, or the project it manages
+            None => Rel { is: false, above: true, inside: false },
+        };
+        table.push((st, to_grantee, b));
         seats.push((id, name));
     }
     Ok(first_grantable(&table, role).map(|i| seats[i].clone()))
+}
+
+/// The decision notice of a thread request, put on the desk of whoever decides it: the agent `decides`, or the
+/// user when there is none. It is the existing "Audience requested" card (an agent reads the body;
+/// runtime/event_text.rs yields for an `@thread:` target). One path for the first asking (`request_once`) and for
+/// a request handed on because its decider is gone (`nodes_gone`), so both desks get the same notice and card.
+/// Returns the desk it went to.
+#[nolog]
+#[allow(clippy::too_many_arguments)]
+async fn ask_to_decide<C: GenericClient + Sync>(c: &C, org_id: i64, slug: &str, whom: &str, grantee_kind: &str, grantee_name: &str, role: Role, peer: &str, name: &str, reason: &str, decides: Option<&(i64, String)>) -> Result<Desk> {
+    let why = if reason.is_empty() { String::new() } else { format!(": {reason}") };
+    let target = format!("{}{}", reference(slug, peer, name), if role == Role::Weak { " (weak link)" } else { "" });
+    let mut ev = crate::events::audience_requested(slug, grantee_name, &target, reason);
+    let (desk, body) = match decides {
+        Some((id, n)) => (
+            Desk::Agent(*id, n.clone()),
+            format!("{whom} asks for {} thread {name} with {peer}{why}\nAnswer with orgtree_thread: action=grant peer={peer} thread={name} {grantee_kind}={grantee_name}{} - or action=deny with the same fields. Asking gave nothing.", asked_for(role), if role == Role::Weak { " role=weak" } else { "" }),
+        ),
+        None => {
+            ev["stage"] = json!("user");
+            (Desk::User, format!("{whom} asks for {} thread {name} with {peer}{why}\nDecide it in the org mailbox window's Threads tab.", asked_for(role)))
+        }
+    };
+    post(c, org_id, &desk, &body, false, Some(ev)).await?;
+    Ok(desk)
 }
 
 #[nolog]
@@ -1351,7 +1384,7 @@ async fn request_once(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &s
         refuse!(Conflict, "{} already holds that link", if project.is_some() { grantee.called() } else { "you".to_string() });
     }
     let makes_unbound = role == Role::Weak && !held.iter().any(|h| h.role == Role::Primary) && !hub_threads::get(tx, org_id, peer, name).await?.is_some_and(|v| v.known);
-    let decides = decider(tx, org_id, *my_id, role, &held, makes_unbound).await?;
+    let decides = decider(tx, org_id, *my_id, role, &held, makes_unbound, None).await?;
     let decider_id = decides.as_ref().map(|d| d.0);
     let updated = tx
         .execute(
@@ -1368,23 +1401,9 @@ async fn request_once(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &s
         .await?;
     }
     let slug = engine.orgs.by_id(org_id).map(|o| o.slug.clone()).unwrap_or_default();
-    let why = if reason.is_empty() { String::new() } else { format!(": {reason}") };
     let whom = if project.is_some() { format!("{my_name} (for project {})", grantee.name) } else { my_name.clone() };
-    let target = format!("{}{}", reference(&slug, peer, name), if role == Role::Weak { " (weak link)" } else { "" });
-    // the existing "Audience requested" card; an agent reads the body (runtime/event_text.rs yields for an @thread: target)
-    let mut ev = crate::events::audience_requested(&slug, &grantee.name, &target, reason);
     let mut after = After::default();
-    let (desk, body) = match &decides {
-        Some((id, n)) => (
-            Desk::Agent(*id, n.clone()),
-            format!("{whom} asks for {} thread {name} with {peer}{why}\nAnswer with orgtree_thread: action=grant peer={peer} thread={name} {}={}{} - or action=deny with the same fields. Asking gave nothing.", asked_for(role), grantee.kind, grantee.name, if role == Role::Weak { " role=weak" } else { "" }),
-        ),
-        None => {
-            ev["stage"] = json!("user");
-            (Desk::User, format!("{whom} asks for {} thread {name} with {peer}{why}\nDecide it in the org mailbox window's Threads tab.", asked_for(role)))
-        }
-    };
-    post(tx, org_id, &desk, &body, false, Some(ev)).await?;
+    let desk = ask_to_decide(tx, org_id, &slug, &whom, &grantee.kind, &grantee.name, role, peer, name, reason, decides.as_ref()).await?;
     after.told(&desk, true);
     after.events.extend(thread_events::change(org_id, "thread.audience.requested", peer, name, json!({"requester": my_name, "role": role.as_str()}),
         // about the grantee, the requester and the agent asked to decide (it has the request on its desk; being above
@@ -1868,8 +1887,10 @@ pub(crate) async fn nodes_gone(tx: &tokio_postgres::Transaction<'_>, org_id: i64
         .await?;
     // A PENDING REQUEST WHOSE DECIDER IS GONE goes to the next agent that may decide it, found as when it was
     // first asked (`decider`, which passes over nodes that are no longer live); only when there is none does it
-    // fall to the user (review 2026-12-04: it always fell to the user). The new decider gets the request on its
-    // desk, as the first one did.
+    // fall to the user (review 2026-12-04: it always fell to the user). Whoever decides it now, agent or user,
+    // gets the same notice and "Audience requested" card as at the first asking (`ask_to_decide`; second review:
+    // an agent got plain mail and the user nothing). It is the same request (its row and id stay), and it was
+    // announced when it was made: no second `thread.audience.requested` event.
     let orphaned = tx
         .query(
             "UPDATE ot.hub_thread_requests SET decider_id = NULL WHERE org_id = $1 AND settled_at IS NULL AND decider_id = ANY($2)
@@ -1879,29 +1900,27 @@ pub(crate) async fn nodes_gone(tx: &tokio_postgres::Transaction<'_>, org_id: i64
         .await?;
     let asked = asked + orphaned.len() as u64;
     let mut handed: Vec<i64> = Vec::new();
+    let mut to_user = false;
     for q in &orphaned {
         let (qid, peer, name, grantee_id): (i64, String, String, i64) = (q.get(0), q.get(1), q.get(2), q.get(3));
         let (role, requester, reason): (String, i64, String) = (q.get(4), q.get(5), q.get(6));
         let role = if role == "weak" { Role::Weak } else { Role::Primary };
         let held = links(tx, org_id, &peer, &name).await?;
         let makes_unbound = role == Role::Weak && !held.iter().any(|h| h.role == Role::Primary) && !hub_threads::get(tx, org_id, &peer, &name).await?.is_some_and(|v| v.known);
-        let Some((id, decider_name)) = decider(tx, org_id, requester, role, &held, makes_unbound).await? else { continue };
-        if ids.contains(&id) {
-            continue;
-        }
         let Some(g) = tx.query_opt("SELECT name, kind FROM ot.agents WHERE id = $1 AND state = 'live'", &[&grantee_id]).await? else { continue };
         let (grantee, kind): (String, String) = (g.get(0), g.get(1));
-        tx.execute("UPDATE ot.hub_thread_requests SET decider_id = $2 WHERE id = $1 AND settled_at IS NULL", &[&qid, &id]).await?;
+        let node = Node { id: grantee_id, name: grantee.clone(), kind: kind.clone() };
+        let next = decider(tx, org_id, requester, role, &held, makes_unbound, Some(&node)).await?.filter(|(id, _)| !ids.contains(id));
+        if let Some((id, _)) = &next {
+            tx.execute("UPDATE ot.hub_thread_requests SET decider_id = $2 WHERE id = $1 AND settled_at IS NULL", &[&qid, id]).await?;
+        }
         let asker = requester_name(tx, requester).await?;
         let whom = if kind == "project" { format!("{asker} (for project {grantee})") } else { asker };
-        let because = if reason.is_empty() { String::new() } else { format!(": {reason}") };
-        let body = format!(
-            "{whom} asks for {} thread {name} with {peer}{because}\nAnswer with orgtree_thread: action=grant peer={peer} thread={name} {kind}={grantee}{} - or action=deny with the same fields. Asking gave nothing. (It comes to you because the agent first asked to decide it is gone.)",
-            asked_for(role),
-            if role == Role::Weak { " role=weak" } else { "" }
-        );
-        post(tx, org_id, &Desk::Agent(id, decider_name), &body, false, None).await?;
-        handed.push(id);
+        let slug: String = tx.query_one("SELECT slug FROM ot.orgs WHERE id = $1", &[&org_id]).await?.get(0);
+        match ask_to_decide(tx, org_id, &slug, &whom, &kind, &grantee, role, &peer, &name, &reason, next.as_ref()).await? {
+            Desk::Agent(id, _) => handed.push(id),
+            Desk::User => to_user = true,
+        }
     }
     if rows.is_empty() && asked == 0 {
         return Ok(gone);
@@ -1922,8 +1941,11 @@ pub(crate) async fn nodes_gone(tx: &tokio_postgres::Transaction<'_>, org_id: i64
     if !parts.is_empty() {
         gone.notify = hub_threads::tell_holders(tx, org_id, &format!("Thread links ended ({why}): {}.", parts.join("; "))).await?;
     }
-    // (the agents a request was handed on to have new mail too)
+    // (the agents a request was handed on to have new mail too, and so has the user)
     gone.notify.extend(handed);
+    if to_user {
+        gone.changes.push(Change::UserMail);
+    }
     Ok(gone)
 }
 

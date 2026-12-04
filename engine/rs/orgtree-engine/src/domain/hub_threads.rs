@@ -1390,7 +1390,7 @@ async fn listeners(c: &impl GenericClient, org: i64, projects: &[i64]) -> Result
 /// (`mail_checkup_page`, migration 0057), so it counts however much mail the worker got since: it used to be
 /// looked for among the worker's newest 200 mails and dropped out after enough of them (review 2026-12-04,
 /// finding 8). A round-robin job counts only for the turn its copy came in, which is still running: that copy
-/// is read by its turn, through the index of thread job copies by recipient and turn (migration 0095), so it
+/// is read by its turn, through the index of outside job copies by recipient and turn (migration 0096), so it
 /// counts however much mail came in the same turn (it was looked for among the newest 200 too). Neither read
 /// grows with a queue's history.
 #[logged]
