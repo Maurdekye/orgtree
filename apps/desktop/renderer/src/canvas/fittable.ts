@@ -9,23 +9,38 @@ import type { RefObject } from 'react'
 
 export const FIT_LEVELS = 4
 
-export function fitLevel(pane: HTMLElement, table: HTMLElement): number {
+/** Whether every `floors` element's cell is at least as wide as the element's own min-width: a cell that takes only the
+ *  leftover width (a preview's) clips what it cannot hold, so the table's width alone cannot tell it is squeezed. */
+function floorsHold(table: HTMLElement, floors?: string): boolean {
+  if (!floors) return true
+  const view = table.ownerDocument.defaultView
+  if (!view) return true
+  return [...table.querySelectorAll<HTMLElement>(floors)].every((el) => {
+    const floor = parseFloat(view.getComputedStyle(el).minWidth) || 0
+    const cell = el.closest<HTMLElement>('td, th')
+    if (!floor || !cell) return true
+    const cs = view.getComputedStyle(cell)
+    return cell.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0) + 0.5 >= floor
+  })
+}
+
+export function fitLevel(pane: HTMLElement, table: HTMLElement, floors?: string): number {
   const apply = (level: number) => { for (let i = 1; i <= FIT_LEVELS; i++) table.classList.toggle('fit-' + i, i === level) }
   for (let level = 0; level < FIT_LEVELS; level++) {
     apply(level)
-    if (table.getBoundingClientRect().width <= pane.clientWidth + 0.5) return level
+    if (table.getBoundingClientRect().width <= pane.clientWidth + 0.5 && floorsHold(table, floors)) return level
   }
   apply(FIT_LEVELS)
   return FIT_LEVELS
 }
 
 /** The fit level for `table` inside `pane`, kept as the pane resizes and the table's rows change. */
-export function useFitLevel(pane: RefObject<HTMLElement | null>, table: RefObject<HTMLElement | null>): number {
+export function useFitLevel(pane: RefObject<HTMLElement | null>, table: RefObject<HTMLElement | null>, floors?: string): number {
   const [level, setLevel] = useState(0)
   useLayoutEffect(() => {
     const p = pane.current, t = table.current
     if (!p || !t) return
-    const fit = () => setLevel(fitLevel(p, t))
+    const fit = () => setLevel(fitLevel(p, t, floors))
     fit()
     const view = p.ownerDocument.defaultView
     // the pane's width and the table's own size (a longer name or time grows it), and rows coming and going. Not text
@@ -37,6 +52,6 @@ export function useFitLevel(pane: RefObject<HTMLElement | null>, table: RefObjec
     const rows = view?.MutationObserver ? new view.MutationObserver(fit) : null
     rows?.observe(t, { childList: true, subtree: true })
     return () => { watch?.disconnect(); rows?.disconnect() }
-  }, [pane, table])
+  }, [pane, table, floors])
   return level
 }

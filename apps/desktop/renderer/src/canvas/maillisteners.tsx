@@ -250,7 +250,8 @@ export function MailListenersView({ node, state, map, onJump, rows, waiting: wai
 }) {
   // one line a row, never a sideways scroll: the table steps its body down until it fits (fittable.ts)
   const fitPane = useRef<HTMLDivElement>(null), fitTable = useRef<HTMLTableElement>(null)
-  const fit = useFitLevel(fitPane, fitTable)
+  // the previews' readable floor counts too: a preview cell clips below it rather than widening the table
+  const fit = useFitLevel(fitPane, fitTable, '.listener-row > :is(.listener-mail, .listener-ack) :is(.listener-mail-link, .ending-word)')
   useSyncExternalStore(subscribeAgeClock, ageClockNow, ageClockNow)
   const route = useDogRoute()
   // the org a mail link names: the surface's own references, else the org this window is showing
