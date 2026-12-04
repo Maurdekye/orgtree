@@ -40,6 +40,8 @@ function engine(t: TestContext): Sent[] {
   const sent: Sent[] = [], old = globalThis.fetch
   globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
     const path = new URL(String(url), 'http://localhost').pathname
+    // the newest mail with each contact (the picker's order): sam was written to last, alex never
+    if (path === '/api/orgs/acme/net/recent') return new Response(JSON.stringify({ recent: { 'sam.77aa01': '2026-12-04T09:00:00Z' } }))
     if (path !== '/api/orgs/acme/org_inbox/threads') return new Response('unexpected', { status: 500 })
     if ((init?.method ?? 'GET') === 'POST') { sent.push(JSON.parse(String(init!.body)) as Sent); return new Response('{}') }
     return new Response(JSON.stringify({ threads: THREADS }))
@@ -121,8 +123,8 @@ test('§3 a new thread: its contact typed or taken from the list, its binder cho
   assert.equal(create.disabled, true, 'POSITIVE CONTROL: nothing to create yet')
   const contact = by(form, 'Contact') as HTMLInputElement
   await inAct(() => { contact.focus() })
-  assert.deepEqual(offered(), ['Alex', 'sam.77aa01'], 'the contacts the hubs know, by name')
-  await down(document.querySelector('.pick-list .agent-mention-item')!)
+  assert.deepEqual(offered(), ['sam.77aa01', 'Alex'], 'the contacts the hubs know, the one last written with first')
+  await down(document.querySelectorAll('.pick-list .agent-mention-item')[1]!)
   assert.equal(contact.value, 'alex.3f9c2a')
   await typeInto(by(form, 'Thread name') as HTMLInputElement, 'release-notes')
   assert.equal(create.textContent, 'Create thread')

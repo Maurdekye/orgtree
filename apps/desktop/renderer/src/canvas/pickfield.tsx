@@ -15,6 +15,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { keepMentionItemInView } from './agentmentions'
 import { TierChip } from './identity'
 import { NetMark, netMention } from './netmentions'
 import { PICK_MAX, pickMatches, pickMoreLine, pickStep } from './pick'
@@ -64,6 +65,9 @@ export function PickField({ label, options, onPick, value, none, free, disabled,
   const [at, setAt] = useState<ReturnType<typeof placeList> | null>(null)
   const wrap = useRef<HTMLSpanElement | null>(null)
   const input = useRef<HTMLInputElement | null>(null)
+  const listEl = useRef<HTMLDivElement | null>(null)
+  // the arrow keys moved the mark: the list follows it (the mouse never scrolls the list under itself)
+  const keyMoved = useRef(false)
   const typed = free ? free.text : query
   const { shown, more } = pickMatches(options, typed, PICK_MAX)
   // the entry that chooses nothing leads the list while nothing is typed
@@ -88,6 +92,14 @@ export function PickField({ label, options, onPick, value, none, free, disabled,
     win.addEventListener('scroll', place, true)
     return () => { win.removeEventListener('resize', place); win.removeEventListener('scroll', place, true) }
   }, [open])
+  // The marked entry stays in view as the arrow keys move it, as in the @ list (review 2026-12-04,
+  // @threads-astra: in a list shorter than its entries the mark went out of sight).
+  useLayoutEffect(() => {
+    if (!keyMoved.current) return
+    keyMoved.current = false
+    const el = listEl.current
+    if (el) keepMentionItemInView(el, el.querySelector<HTMLElement>('.agent-mention-item.active'))
+  })
   // a choice's search box takes the keyboard as it opens
   useEffect(() => { if (open && !free) input.current?.focus() }, [open, free])
 
@@ -95,6 +107,7 @@ export function PickField({ label, options, onPick, value, none, free, disabled,
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault()
       if (!open) { setOpen(true); return }
+      keyMoved.current = true
       setActive(pickStep(on, e.key, rows.length))
     } else if (e.key === 'Enter') {
       // free text with nothing marked: Enter is the form's (what was typed is the value)
@@ -114,7 +127,7 @@ export function PickField({ label, options, onPick, value, none, free, disabled,
   const body = wrap.current?.ownerDocument?.body ?? (typeof document !== 'undefined' ? document.body : null)
   const list = open && at && body && (rows.length > 0 || !free)
     ? createPortal(
-        <div className="agent-mentions pick-list" role="listbox" aria-label={label}
+        <div ref={listEl} className="agent-mentions pick-list" role="listbox" aria-label={label}
           style={{ position: 'fixed', zIndex: 10000, left: at.left, minWidth: at.minWidth, maxHeight: at.maxHeight, ...(at.top !== undefined ? { top: at.top } : { bottom: at.bottom }) }}>
           {rows.map((o, i) => (
             <button key={o.kind === 'plain' && !o.id ? ' none' : `${o.kind ?? ''}:${o.id}`} type="button" role="option"

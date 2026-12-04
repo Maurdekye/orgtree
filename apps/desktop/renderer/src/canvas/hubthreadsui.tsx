@@ -7,7 +7,7 @@
 // by objectnavhost.tsx for the kind `thread`. A new surface uses `ThreadLink`, it does not build its own.
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
-import { getOrgThreads, orgThreadAction } from '../api'
+import { getNetRecent, getOrgThreads, orgThreadAction } from '../api'
 import type { OrgThreadAction } from '../api'
 import type { HubThread, NetHub, ToastFn } from '../types'
 import { HubContactChip, ORG_INBOX_CLOSED_TOOLTIP, nodeActivity, openOrgInboxThread, orgInboxThreadRoute, triggerHubAddress } from './agentmentions'
@@ -191,6 +191,12 @@ export function threadNodeOptions(choices: readonly { id: string; project: boole
       hint: c.project ? 'project' : undefined, at: n ? nodeActivity(n as Parameters<typeof nodeActivity>[0]) : 0 }
   })
 }
+/** The contacts a thread can be opened with, as the picker lists them: by name with the address beside it, the one
+ *  the org exchanged mail with most recently first (`mailAt`: address -> ms, the engine's net/recent read). */
+export function threadContactOptions(contacts: readonly { address: string; name: string | null }[], mailAt: ReadonlyMap<string, number>): PickOption[] {
+  return contacts.map((c) => ({ id: c.address, kind: 'net' as const, label: c.name ?? c.address, hint: c.name ? c.address : undefined,
+    at: mailAt.get(c.address.toLowerCase()) ?? 0 }))
+}
 const pickedLink = (o: PickOption): Link => ({ name: o.id, kind: o.kind === 'project' ? 'project' : 'agent' })
 /** The stored form of a chosen binder (`a:<agent>`, `p:<project>`, hubthreads.ts `presetBinderArg`), and back. */
 const binderKey = (o: PickOption): string => !o.id ? '' : o.id === '@extern' ? '@extern' : (o.kind === 'project' ? 'p:' : 'a:') + o.id
@@ -228,6 +234,17 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
     return () => { dead = true }
   }, [slug, feedSig, seq])
   const again = () => setSeq((n) => n + 1)
+  // When the org last exchanged mail with each contact, read as the tab opens (what the @ list reads for its own
+  // order): the contact picker lists the most recent first (review 2026-12-04, @threads-astra: it listed the
+  // first ten by address).
+  const [mailAt, setMailAt] = useState<ReadonlyMap<string, number>>(new Map())
+  useEffect(() => {
+    let dead = false
+    getNetRecent(slug)
+      .then((r) => { if (!dead) setMailAt(new Map(Object.entries(r?.recent ?? {}).map(([a, at]) => [a.toLowerCase(), Date.parse(at) || 0] as const))) })
+      .catch(() => { /* keep what is known: the order is then by address */ })
+    return () => { dead = true }
+  }, [slug])
   const [contact, setContact] = useState('')
   const [title, setTitle] = useState('')
   const [binder, setBinder] = useState('')
@@ -237,7 +254,7 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
   useEffect(() => { if (newBinder) setBinder('a:' + newBinder) }, [newBinder, newBinderSeq])
   if (support === 'none') return null
   const rows = threadRows(mergeThreads(all, inbox?.threads))
-  const contacts: PickOption[] = threadContacts(net).map((c) => ({ id: c.address, kind: 'net', label: c.name ?? c.address, hint: c.name ? c.address : undefined }))
+  const contacts = threadContactOptions(threadContacts(net), mailAt)
   const peer = threadPeer(contact), slugName = threadSlug(title)
   const canCreate = support === 'ok' && !!peer && validThreadName(slugName)
   const binders = threadNodeOptions(threadNodeChoices(nodes, 'binder'), nodes)

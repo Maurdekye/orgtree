@@ -18,7 +18,7 @@ import { useState } from 'react'
 import { PICK_MAX, pickMatches, pickMoreLine, pickStep } from '../src/canvas/pick'
 import type { PickOption } from '../src/canvas/pick'
 import { PickField } from '../src/canvas/pickfield'
-import { threadNodeOptions } from '../src/canvas/hubthreadsui'
+import { threadContactOptions, threadNodeOptions } from '../src/canvas/hubthreadsui'
 
 const W = () => document.defaultView!
 const many: PickOption[] = Array.from({ length: 25 }, (_, i) => ({ id: `agent-${String(i).padStart(2, '0')}`, kind: 'agent' as const, tier: 'opus', at: i }))
@@ -174,4 +174,35 @@ test('§5 the Threads tab offers each node with its tier and its latest activity
     { id: 'scout', kind: 'agent', tier: 'opus', hint: undefined, at: Date.parse('2026-12-04T10:00:00Z') },
   ])
   assert.deepEqual(pickMatches(got, '').shown.map((o) => o.id), ['scout', 'queue', 'kid'], 'the one that worked last leads')
+  // contacts: the one the org exchanged mail with last leads; with no mail at all, by address as before
+  const people = [{ address: 'alex.3f9c2a', name: 'Alex' }, { address: 'bo.111111', name: null }, { address: 'sam.77aa01', name: null }]
+  const recent = threadContactOptions(people, new Map([['sam.77aa01', 20], ['bo.111111', 10]]))
+  assert.deepEqual(recent[0], { id: 'alex.3f9c2a', kind: 'net', label: 'Alex', hint: 'alex.3f9c2a', at: 0 })
+  assert.deepEqual(pickMatches(recent, '').shown.map((o) => o.id), ['sam.77aa01', 'bo.111111', 'alex.3f9c2a'])
+  assert.deepEqual(pickMatches(threadContactOptions(people, new Map()), '').shown.map((o) => o.id), ['alex.3f9c2a', 'bo.111111', 'sam.77aa01'], 'POSITIVE CONTROL: no mail known')
+})
+
+test('§6 the arrow keys keep the marked entry in view', async (t) => {
+  const view = await mountView(<PickField label="Agent" options={many} onPick={() => {}} />, (el) => el)
+  t.after(() => view.unmount())
+  await inAct(() => { view.el.querySelector<HTMLButtonElement>('button.pick-trigger')!.click() })
+  const box = view.el.querySelector<HTMLInputElement>('input.pick-input')!
+  const el = list() as HTMLElement
+  // jsdom lays nothing out: give the list a height of three entries of 20 px
+  Object.defineProperty(el, 'clientHeight', { value: 60, configurable: true })
+  ;[...el.querySelectorAll<HTMLElement>('.agent-mention-item')].forEach((b, i) => {
+    Object.defineProperty(b, 'offsetTop', { value: i * 20, configurable: true })
+    Object.defineProperty(b, 'offsetHeight', { value: 20, configurable: true })
+  })
+  assert.equal(el.scrollTop, 0, 'POSITIVE CONTROL: at the top, the first entry marked')
+  for (let i = 0; i < 5; i++) await key(box, 'ArrowDown')
+  assert.equal(marked('[aria-selected="true"]'), 'agent-19')
+  assert.equal(el.scrollTop, 60, 'the sixth entry ends at 120 px: the list shows 60 to 120')
+  for (let i = 0; i < 5; i++) await key(box, 'ArrowUp')
+  assert.equal(el.scrollTop, 0, 'and back up with it')
+  // the mouse marking an entry never scrolls the list under itself
+  await key(box, 'ArrowDown'); await key(box, 'ArrowDown'); await key(box, 'ArrowDown')
+  assert.equal(el.scrollTop, 20)
+  await inAct(() => { el.querySelectorAll('.agent-mention-item')[0]!.dispatchEvent(new (W().MouseEvent)('mouseover', { bubbles: true })) })
+  assert.equal(el.scrollTop, 20)
 })

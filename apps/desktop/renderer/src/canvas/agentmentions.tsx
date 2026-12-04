@@ -293,7 +293,8 @@ export function filterMentionCandidates(
 /** entries drawn at first, and added each time the reader nears the end */
 const MENU_STEP = 20
 
-function keepMentionItemInView(listEl: HTMLElement, activeEl: HTMLElement | null): void {
+/** Scroll a list just far enough that its marked entry shows (the @ list, and the picker that looks like it). */
+export function keepMentionItemInView(listEl: HTMLElement, activeEl: HTMLElement | null): void {
   if (!activeEl) return
   if (listEl.clientHeight > 0 && activeEl.offsetHeight > 0) {
     const itemTop = activeEl.offsetTop
