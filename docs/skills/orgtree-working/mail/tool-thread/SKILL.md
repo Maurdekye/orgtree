@@ -18,7 +18,7 @@ New mail in that thread then goes to that agent alone, and it answers there as t
 
 For a team that should share a thread's mail, bind a project instead of an agent (`project=<name>`). Each new message in the thread becomes a job in the project's queue, except a reply quoting a weak-link agent's message, which goes to that agent and makes no job. A worker answers through its job and the answer goes out in that thread. Projects that relay the project receive its jobs in turn. The project's members get no outside right from the binding itself. For direct contact with one subordinate, bind the agent, not a project.
 
-To let one more agent contribute to a thread and hear the answers to its own messages, grant it a weak thread link (`role=weak`). New mail in the thread still goes to its binder, or to the mailbox holders when nobody is bound. A reply quoting the weak-link agent's message goes to that agent; an agent binder gets one passive copy, a project binder gets no job. A weak link never stands in for the binder.
+To let one more agent contribute to a thread and hear the answers to its own messages, grant it a weak thread link (`role=weak`). New mail in the thread still goes to its binder; a thread nobody is bound to gets a binder with its first mail. A reply quoting the weak-link agent's message goes to that agent; an agent binder gets one passive copy, a project binder gets no job. A weak link never stands in for the binder.
 
 ## Actions and parameters
 
@@ -35,9 +35,9 @@ To let one more agent contribute to a thread and hear the answers to its own mes
 | Action | What it does |
 |---|---|
 | `list` | Lists the threads you are linked to or may manage, for one `peer` or for all: the name, open or closed, the binder and its kind, the weak links, each side's status, links still pending, requests waiting on your decision, and template presets. |
-| `create` | Makes an open, empty thread with `peer`, named `thread`. The contact sees it at once. With `agent` or `project` it also binds that node in the same step. With `agent` and `role=weak` it adds that agent as a weak link instead. With neither, the thread has no binder and its mail goes to the mailbox holders. With `preset` it applies a template preset to that contact. |
+| `create` | Makes an open, empty thread with `peer`, named `thread`. The contact sees it at once. With `agent` or `project` it also binds that node in the same step. With `agent` and `role=weak` it adds that agent as a weak link instead. With neither, the thread has no binder yet: nobody on the org's side can write in it, and the contact's first message binds it automatically, to the org mailbox's holder (else an agent with a weak link to the mailbox, else the first top-level agent). With `preset` it applies a template preset to that contact. |
 | `grant` | Binds an existing thread to `agent` or `project` (`role=primary`), or adds a weak link for `agent` (`role=weak`). A primary grant on a thread that already has another binder moves the thread to the new one. A grant that matches a pending request settles it. |
-| `revoke` | Unbinds the binder, or removes a weak link. Later mail of an unbound thread goes to the mailbox holders. An agent may revoke its own link. |
+| `revoke` | Unbinds the binder, or removes a weak link. An unbound thread takes no mail from the org's side, and the next message the contact writes in it binds it again, to the org mailbox's holder. An agent may revoke its own link. |
 | `close`, `reopen` | Closes or reopens the thread for both sides and on all devices. Nothing is deleted or marked read, and a binding stays. A new message in a closed thread reopens it. |
 | `request` | Asks for a link: `role=primary` or `role=weak` for yourself, or as its manager for a `project` (binder only). See Requests. |
 | `deny` | Refuses a pending request, named by `peer`, `thread`, the requester and `role`. |
