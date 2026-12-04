@@ -623,6 +623,8 @@ async fn weak_added(tx: &tokio_postgres::Transaction<'_>, org_id: i64, actor: &A
 pub(crate) enum Made {
     New,
     Exists,
+    /// the hub did not answer clearly: the thread may or may not be there
+    Unknown,
 }
 
 #[cfg(test)]
@@ -632,21 +634,22 @@ tokio::task_local! {
 }
 
 #[nolog]
-async fn hub_create(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str) -> Result<Made> {
+async fn hub_create(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str) -> Result<(Made, String)> {
     #[cfg(test)]
     {
         if let Ok(fake) = FAKE_HUB.try_with(|f| f.clone()) {
             let next = fake.lock().unwrap().pop();
             return match next {
-                Some(Ok(made)) => Ok(made),
+                Some(Ok(made)) => Ok((made, if made == Made::Unknown { "the mail hub did not answer (fixture)".to_string() } else { String::new() })),
                 Some(Err(why)) => Err(crate::domain::user_err(crate::domain::UserError::Conflict, why)),
-                None => Ok(Made::New),
+                None => Ok((Made::New, String::new())),
             };
         }
     }
     Ok(match crate::net::threads::create(engine, org_id, peer, name).await? {
-        crate::net::threads::Created::Made(_) => Made::New,
-        crate::net::threads::Created::Exists(_) => Made::Exists,
+        crate::net::threads::Created::Made(_) => (Made::New, String::new()),
+        crate::net::threads::Created::Exists(_) => (Made::Exists, String::new()),
+        crate::net::threads::Created::Unknown(why) => (Made::Unknown, why),
     })
 }
 
@@ -811,7 +814,21 @@ async fn settle(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &str, na
 #[logged]
 async fn create(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &str, name: &str, want: Vec<(Node, Role)>, mut warnings: Vec<String>) -> Result<Value> {
     let noted = retry!("thread create", note_intent(engine, org_id, actor, peer, name, &want))?;
-    let made = hub_create(engine, org_id, peer, name).await;
+    let (made, unclear) = match hub_create(engine, org_id, peer, name).await {
+        Ok((m, why)) => (Ok(m), why),
+        Err(e) => (Err(e), String::new()),
+    };
+    if matches!(made, Ok(Made::Unknown)) {
+        // the hub may have made the thread: the intent is KEPT, so mail of that thread stays held and no second
+        // create runs beside it (a retry is refused while it is pending). The hub's thread news says which it
+        // was; `settle_stale` then lets the links stand, after the right is checked again, or drops them and
+        // releases what was held (review 2026-12-04, finding 5)
+        changes::notify_id(engine, org_id, vec![Change::OrgInbox]);
+        if noted.is_empty() {
+            refuse!(Unprocessable, "{unclear}. It is not known whether thread {name} with {peer} was created: orgtree_thread action=list shows it once the hub says so. Create it again only if it is not there.");
+        }
+        refuse!(Unprocessable, "{unclear}. It is not known whether thread {name} with {peer} was created. Its links stay noted for up to {PENDING_STALE}: they stand if the hub made the thread, after your right is checked again, and are dropped if it did not. orgtree_thread action=list shows which; do not create it again meanwhile.");
+    }
     if !matches!(made, Ok(Made::New)) {
         // the hub refused or the name is taken: the intent goes, and anything held for it is released once
         if !noted.is_empty() {
@@ -868,21 +885,67 @@ async fn released(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str) {
 }
 
 /// Pending link rows whose create never finished (the engine stopped between the hub call and the
-/// record): dropped, and the mail held for them released. The thread, if the hub made it, stays with
-/// nobody bound; binding it is `grant`.
-/// THREADS-TODO(orgtree-control): promote instead of drop when the thread is known and `granted_by` still
-/// has the right (design in the handoff note, section 2.3); and have the mail path's periodic sweep call this.
+/// record, or the hub's answer was unclear), once they are `PENDING_STALE` old. When the hub's news has
+/// named the thread since, the hub did make it: the links stand if whoever asked for them still may give
+/// them (the same second check as the create's own last step), and any other is dropped. A thread the
+/// hub never named was not made: its links are dropped. Either way the mail held for it is released once.
 #[logged]
 pub async fn settle_pending(engine: &Arc<Engine>, org_id: i64) -> Result<usize> {
     let c = engine.db.get().await?;
     let rows = c
         .query(
-            &format!("DELETE FROM ot.hub_thread_links WHERE org_id = $1 AND pending AND ended_at IS NULL AND granted_at < now() - interval '{PENDING_STALE}' RETURNING peer, name"),
+            &format!(
+                "SELECT l.id, l.peer, l.name, l.node_id, a.name, a.kind, l.role, l.granted_by
+                   FROM ot.hub_thread_links l JOIN ot.agents a ON a.id = l.node_id
+                  WHERE l.org_id = $1 AND l.pending AND l.ended_at IS NULL AND l.granted_at < now() - interval '{PENDING_STALE}'
+                  ORDER BY l.id"
+            ),
             &[&org_id],
         )
         .await?;
+    // one create is one thread and one asker
+    let mut creates: Vec<((String, String, String), Vec<(Node, Role)>, Vec<i64>)> = Vec::new();
+    for r in &rows {
+        let key: (String, String, String) = (r.get(1), r.get(2), r.get(7));
+        let node = Node { id: r.get(3), name: r.get(4), kind: r.get(5) };
+        let role = if r.get::<_, String>(6) == "weak" { Role::Weak } else { Role::Primary };
+        match creates.iter_mut().find(|c| c.0 == key) {
+            Some(c) => {
+                c.1.push((node, role));
+                c.2.push(r.get(0));
+            }
+            None => creates.push((key, vec![(node, role)], vec![r.get(0)])),
+        }
+    }
+    let mut threads: HashSet<(String, String)> = HashSet::new();
+    for ((peer, name, by), want, noted) in &creates {
+        let known = hub_threads::get(&**c, org_id, peer, name).await?.is_some_and(|v| v.known);
+        let actor = if by == "@user" {
+            Some(Actor::User)
+        } else {
+            c.query_opt("SELECT id FROM ot.agents WHERE org_id = $1 AND name = $2 AND state = 'live' AND kind = 'agent'", &[&org_id, by])
+                .await?
+                .map(|r| Actor::Agent { id: r.get(0), name: by.clone() })
+        };
+        let stood = match (known, actor) {
+            (true, Some(actor)) => match settle(engine, org_id, &actor, peer, name, want, noted).await {
+                Ok((_, after)) => {
+                    after.publish(engine, org_id);
+                    true
+                }
+                Err(e) => {
+                    tracing::warn!(org_id, error = %format!("{e:#}"), "a pending thread create could not be finished; its links are dropped");
+                    false
+                }
+            },
+            _ => false,
+        };
+        if !stood {
+            c.execute("DELETE FROM ot.hub_thread_links WHERE id = ANY($1) AND pending", &[noted]).await?;
+        }
+        threads.insert((peer.clone(), name.clone()));
+    }
     drop(c);
-    let threads: HashSet<(String, String)> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
     for (peer, name) in &threads {
         released(engine, org_id, peer, name).await;
     }
@@ -890,6 +953,29 @@ pub async fn settle_pending(engine: &Arc<Engine>, org_id: i64) -> Result<usize> 
         changes::notify_id(engine, org_id, vec![Change::OrgInbox]);
     }
     Ok(threads.len())
+}
+
+/// `settle_pending` for every organization that has a stale pending create (each network pass).
+#[logged]
+pub async fn settle_stale(engine: &Arc<Engine>) {
+    let orgs: Vec<i64> = match engine.db.get().await {
+        Ok(c) => match c
+            .query(&format!("SELECT DISTINCT org_id FROM ot.hub_thread_links WHERE pending AND ended_at IS NULL AND granted_at < now() - interval '{PENDING_STALE}'"), &[])
+            .await
+        {
+            Ok(rows) => rows.iter().map(|r| r.get(0)).collect(),
+            Err(e) => {
+                tracing::warn!(error = %e, "pending thread creates could not be read");
+                return;
+            }
+        },
+        Err(_) => return,
+    };
+    for org_id in orgs {
+        if let Err(e) = settle_pending(engine, org_id).await {
+            tracing::warn!(org_id, error = %format!("{e:#}"), "a pending thread create was not settled; the next pass tries again");
+        }
+    }
 }
 
 // ------------------------------------------------------------------ grant, move

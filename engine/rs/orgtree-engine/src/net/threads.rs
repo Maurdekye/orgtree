@@ -54,6 +54,8 @@ pub struct HubThread {
 pub enum Created {
     Made(HubThread),
     Exists(HubThread),
+    /// the hub did not answer clearly: the thread may or may not exist there (the words say what happened)
+    Unknown(String),
 }
 
 /// What the client keeps in memory about threads; the catalog itself is `ot.hub_threads`.
@@ -280,8 +282,11 @@ pub(super) async fn registered(engine: &Engine, org_id: i64, hub_id: &str) {
 /// delivered, so a message finds its thread's links as the hub has them now. Whether a hub has more news to
 /// give at once.
 #[logged]
-pub(super) async fn heard(engine: &Arc<Engine>, members: &[(Part, String)], data: &Value, sent: &[(i64, String)]) -> bool {
+pub(super) async fn heard(engine: &Arc<Engine>, members: &[(Part, String)], data: &Value, sent: &[(i64, String)]) -> (bool, Vec<i64>) {
     let mut more = false;
+    // the organizations whose thread news could not be stored: their thread mail of this answer is not taken
+    // (the caller leaves it on the hub), so no message is filed before its thread is known as the hub has it
+    let mut unheard = Vec::new();
     for (org_id, asked) in sent {
         let Some((p, hid)) = members.iter().find(|(p, _)| p.org_id == *org_id) else { continue };
         let news = &data["threads"][p.net_slug.as_str()];
@@ -292,8 +297,18 @@ pub(super) async fn heard(engine: &Arc<Engine>, members: &[(Part, String)], data
             let again = news["more"] == true && cursor != asked.as_str();
             if !changes.is_empty() || start || cursor != asked.as_str() {
                 match hub_threads::hear_news(engine, p.org_id, hid, &p.net_slug, &changes, Some(Heard { cursor, more: again, start })).await {
-                    Ok(()) => more |= again,
-                    Err(e) => tracing::warn!(org = %p.slug, error = %format!("{e:#}"), "thread news could not be stored"),
+                    Ok(()) => {
+                        more |= again;
+                        // more news of this hub is still to come: a thread named by this answer's mail may be
+                        // in it, so that mail waits for the next answer too
+                        if again {
+                            unheard.push(p.org_id);
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(org = %p.slug, error = %format!("{e:#}"), "thread news could not be stored; this answer's thread mail stays on the hub");
+                        unheard.push(p.org_id);
+                    }
                 }
             }
         }
@@ -308,7 +323,7 @@ pub(super) async fn heard(engine: &Arc<Engine>, members: &[(Part, String)], data
             Err(e) => tracing::warn!(org = %p.slug, error = %format!("{e:#}"), "thread statuses could not be stored"),
         }
     }
-    more
+    (more, unheard)
 }
 
 // ------------------------------------------------------------ calls
@@ -392,18 +407,24 @@ pub async fn create(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str) -
     .await;
     let resp = match res {
         Ok(r) => r,
-        Err(e) => crate::refuse!(Unprocessable, "the mail hub can't be reached right now ({}); nothing was created", request_error(&e)),
+        // the request may have reached the hub: whether the thread was made is not known (review 2026-12-04,
+        // finding 5). The caller keeps its intent until the hub's news says which
+        Err(e) => return Ok(Created::Unknown(format!("the mail hub did not answer ({})", request_error(&e)))),
     };
     let code = resp.status().as_u16();
     let answer = resp.json::<Value>().await.unwrap_or(Value::Null);
     match code {
         200 | 409 => {
             let Some(t) = parse(&answer["thread"]) else {
-                crate::refuse!(Unprocessable, "the mail hub's answer named no thread (HTTP {code}); look at orgtree_thread action=list before trying again");
+                return Ok(Created::Unknown(format!("the mail hub's answer named no thread (HTTP {code})")));
             };
-            hub_threads::hear_news(engine, org_id, &hid, &p.net_slug, &[News::Is(t.clone())], None).await?;
+            // the hub's answer stands whether or not it could be written down now: its news brings it again
+            if let Err(e) = hub_threads::hear_news(engine, org_id, &hid, &p.net_slug, &[News::Is(t.clone())], None).await {
+                tracing::warn!(org_id, error = %format!("{e:#}"), "a created thread was not recorded now; the hub's thread news records it");
+            }
             Ok(if code == 200 { Created::Made(t) } else { Created::Exists(t) })
         }
+        500..=599 => Ok(Created::Unknown(format!("the mail hub failed while it answered (HTTP {code})"))),
         401 => {
             let _ = set_registered(engine, org_id, &hid, None).await;
             kick(engine);
@@ -652,6 +673,8 @@ pub(super) async fn pass(engine: &Arc<Engine>) {
             tracing::warn!(org_id = key.0, hub = %key.1, error = %format!("{e:#}"), "a lost hub's thread statuses could not be cleared");
         }
     }
+    // a create-and-bind whose outcome was never recorded: its links stand or go, and its held mail moves on
+    crate::domain::hub_thread_ops::settle_stale(engine).await;
     if let Err(e) = hub_threads::sweep_held(engine).await {
         tracing::warn!(error = %format!("{e:#}"), "mail held for a thread could not be released");
     }

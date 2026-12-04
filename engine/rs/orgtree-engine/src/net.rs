@@ -883,9 +883,10 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
         }
         // thread news and the other side's statuses, before the answer's mail: a message then finds its thread and
         // the thread's links as the hub has them now
+        let mut unheard: Vec<i64> = Vec::new();
         if !sent.is_empty() {
             asker.answered(&sent);
-            more = threads::heard(&engine, &members, &data, &sent).await;
+            (more, unheard) = threads::heard(&engine, &members, &data, &sent).await;
         }
         // inbound: deliver first, then acknowledge custody
         for (p, hid) in &members {
@@ -896,6 +897,12 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
             }
             let mut ack = Vec::new();
             for m in mine {
+                // its thread's news was not stored: the message is neither stored nor acknowledged, so the hub
+                // gives it again with the next answer, after the news (review 2026-12-04, OT-6). Mail of the
+                // main conversation is not held up by it.
+                if unheard.contains(&p.org_id) && m["thread"].is_string() {
+                    continue;
+                }
                 match deliver_inbound(&engine, p, hid, &addr, m).await {
                     Ok(Some(id)) => ack.push(id),
                     Ok(None) => {}
