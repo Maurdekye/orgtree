@@ -224,7 +224,7 @@ async function drag(el: HTMLElement, id: string, onto: string) {
   const p1 = client(el, { x: to.x + NODE_W / 2, y: to.y + NODE_H / 2 })
   const c = card(el, id)!
   const fire = (type: string, p: { clientX: number; clientY: number }) => inAct(() => {
-    c.dispatchEvent(new W.PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, ...p }))
+    c.dispatchEvent(new W.PointerEvent(type, { bubbles: true, button: 0, buttons: type === 'pointerup' ? 0 : 1, pointerId: 1, ...p }))
   })
   await fire('pointerdown', p0)
   await fire('pointermove', { clientX: (p0.clientX + p1.clientX) / 2, clientY: (p0.clientY + p1.clientY) / 2 })
@@ -568,7 +568,7 @@ for (const mode of ['row', 'circular'] as const) for (const onto of ['b', USER])
     const end = client(m.el, { x: to.x + NODE_W / 2, y: to.y + NODE_H / 2 })
     const c = card(m.el, 'x')!
     const fire = (type: string, point: typeof start) => inAct(() => {
-      c.dispatchEvent(new W.PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, ...point }))
+      c.dispatchEvent(new W.PointerEvent(type, { bubbles: true, button: 0, buttons: type === 'pointerup' ? 0 : 1, pointerId: 1, ...point }))
     })
     await fire('pointerdown', start)
     await fire('pointermove', end)
@@ -600,7 +600,7 @@ for (const mode of ['row', 'circular'] as const) test(`${mode}: invalid hover, l
   const point = (p: typeof from) => client(m.el, { x: p.x + NODE_W / 2, y: p.y + NODE_H / 2 })
   const c = card(m.el, 'x')!
   const fire = (type: string, p: ReturnType<typeof point>) => inAct(() => {
-    c.dispatchEvent(new W.PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, ...p }))
+    c.dispatchEvent(new W.PointerEvent(type, { bubbles: true, button: 0, buttons: type === 'pointerup' ? 0 : 1, pointerId: 1, ...p }))
   })
   await fire('pointerdown', point(from))
   await fire('pointermove', point(child)); await flush(2)
@@ -762,7 +762,7 @@ test('sibling reorder previews its slot while the reorder request is unresolved'
   const source = card(m.el, 'x')!
   for (const [type, point] of [['pointerdown', start], ['pointermove', end], ['pointerup', end]] as const)
     await inAct(() => source.dispatchEvent(new W.PointerEvent(type, {
-      bubbles: true, button: 0, pointerId: 1, ...point,
+      bubbles: true, button: 0, buttons: type === 'pointerup' ? 0 : 1, pointerId: 1, ...point,
     })))
   assert.deepEqual(requests, [{ after: 'c' }], 'the real reorder route is held pending')
   assert.ok(!near(was, want), 'fixture changes the slot')
@@ -811,7 +811,7 @@ async function dragSibling(el: HTMLElement, id: string, anchor: string,
   const end = client(el, endWorld), source = card(el, id)!
   for (const [type, point] of [['pointerdown', start], ['pointermove', end], ['pointerup', end]] as const)
     await inAct(() => { source.dispatchEvent(new W.PointerEvent(type, {
-      bubbles: true, button: 0, pointerId: 1, ...point,
+      bubbles: true, button: 0, buttons: type === 'pointerup' ? 0 : 1, pointerId: 1, ...point,
     })) })
   await flush(2)
 }

@@ -92,7 +92,10 @@ async function drag(el: HTMLElement, id: string, world: { x: number; y: number }
   const p = at(el, id), c = card(el, id)!
   const start = client(el, { x: p.x + 62, y: p.y + 62 }), finish = client(el, world)
   for (const [type, point] of [['pointerdown', start], ['pointermove', finish], [cancel ? 'pointercancel' : 'pointerup', finish]] as const) {
-    await inAct(() => c.dispatchEvent(new W.PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, ...point })))
+    // the primary button is held through the moves, as in a real drag (a move with buttons 0 is a missed release that
+    // cancels the drag: src/canvas/dragrelease.ts)
+    await inAct(() => c.dispatchEvent(new W.PointerEvent(type, { bubbles: true, button: 0,
+      buttons: type === 'pointerdown' || type === 'pointermove' ? 1 : 0, pointerId: 1, ...point })))
     if (type === 'pointermove') await during?.()
   }
   await flush()
