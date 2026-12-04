@@ -234,7 +234,14 @@ test('the scan reaches the real bindings (not a vacuous pass)', () => {
   assert.deepEqual([...scan.get('renderer/src/historyui.tsx') ?? []].sort(), ['y', 'z'], 'durable undo/redo listener')
   assert.ok(scan.get('main/editmenu.ts')?.has('c'), 'edit menu accelerator')
   assert.ok(scan.get('main/index.ts')?.has('Escape'), 'tray pop-up Escape')
-  assert.ok(scan.get('renderer/src/canvas/docket.tsx')?.has(TYPEAHEAD), 'recipient typeahead')
+  // the docket's Reply to recipient is a PickField since 59d77b2 (search narrows the list in place of the old first-letter
+  // typeahead): its keys are the shared picker's, and the docket really uses that picker
+  const picker = scan.get('renderer/src/canvas/pickfield.tsx')
+  for (const key of ['ArrowDown', 'ArrowUp', 'Enter', 'Escape', 'Tab'])
+    assert.ok(picker?.has(key), `recipient picker binding ${JSON.stringify(key)}`)
+  const docket = readFileSync(path.join(DESKTOP, 'renderer/src/canvas/docket.tsx'), 'utf8')
+  assert.ok(/import\s*\{[^}]*\bPickField\b[^}]*\}\s*from\s*['"]\.\/pickfield['"]/.test(docket) && /<PickField\b/.test(docket),
+    'the docket recipient uses the picker')
   const navigation = scan.get('renderer/src/shell/appshortcuts.ts')!
   for (const key of ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Backspace', ' ', 's'])
     assert.ok(navigation.has(key), `imported navigation binding ${JSON.stringify(key)}`)
