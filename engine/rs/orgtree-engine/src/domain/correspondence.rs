@@ -229,7 +229,8 @@ pub async fn page(client: &impl GenericClient, me: &Me, peer: &Peer, cursor: Opt
 /// conversation's, nor another thread's). A thread is hub mail: with any other correspondent it is refused.
 #[logged]
 pub async fn page_in(client: &impl GenericClient, me: &Me, peer: &Peer, thread: Option<&str>, cursor: Option<&Cursor>, n: i64) -> Result<(Vec<Msg>, bool)> {
-    if thread.is_some() && !matches!(peer, Peer::Outside(_)) {
+    // (an `@org:` organization on this computer is an outside correspondent too, and has no threads)
+    if thread.is_some() && !matches!(peer, Peer::Outside(a) if a.starts_with("@net:")) {
         crate::refuse!(BadRequest, "thread narrows the mail with one @net: contact; other correspondents have no threads");
     }
     let more = n + 1;

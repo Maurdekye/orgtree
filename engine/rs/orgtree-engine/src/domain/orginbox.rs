@@ -1324,10 +1324,11 @@ async fn release_after(engine:&Arc<Engine>,org:i64,after:i64) -> Result<(usize,i
         let settings=crate::feed::groups::effective_settings(&raw,&engine.settings.defaults());
         let multi=settings["org_inbox_multi_holder"].as_bool().unwrap_or(false);
         if holder_rows(&*tx,org,multi).await?.is_empty() {
-            // (no thread of the organization has a binder: nothing here can go on, as before)
-            if tx.query_opt(&format!("{bound_now} LIMIT 1"),&[&org]).await?.is_none() {return Ok((0,after));}
-            let bound=tx.query(&format!("SELECT to_jsonb(i) FROM ot.org_inbox i WHERE org_id=$1 AND id>$2 AND {RELEASABLE} AND NOT dnd_held
-                  AND i.hub_thread IS NOT NULL AND EXISTS ({bound_now} AND l.peer=i.peer AND l.name=i.hub_thread)
+            // Rows held by the organization's Do not disturb are released as they always were, wherever they lie:
+            // this page had none, but one behind it (a bound thread's row that arrived during Do not disturb, say)
+            // must not be hidden by it either (review 2026-12-04, after OT-25).
+            let bound=tx.query(&format!("SELECT to_jsonb(i) FROM ot.org_inbox i WHERE org_id=$1 AND id>$2 AND {RELEASABLE}
+                  AND (dnd_held OR (i.hub_thread IS NOT NULL AND EXISTS ({bound_now} AND l.peer=i.peer AND l.name=i.hub_thread)))
                 ORDER BY id LIMIT 100 FOR UPDATE"),&[&org,&after]).await?;
             if bound.is_empty() {return Ok((0,after));}
             rows=bound.iter().map(|r|r.get(0)).collect();

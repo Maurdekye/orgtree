@@ -109,3 +109,9 @@ ALTER TABLE ot.org_inbox ADD COLUMN via_thread_weak bigint;
 ALTER TABLE ot.org_inbox ADD COLUMN thread_held boolean NOT NULL DEFAULT false;
 CREATE INDEX org_inbox_hub_thread ON ot.org_inbox (org_id, peer, hub_thread) WHERE hub_thread IS NOT NULL;
 CREATE INDEX org_inbox_thread_held ON ot.org_inbox (org_id) WHERE thread_held;
+
+-- A worker's copy of a project job that lies in a hub thread, by the turn it
+-- was delivered in: "is this worker handling thread mail in its running
+-- turn" is read from here, never from a window of its newest mail.
+CREATE INDEX mail_thread_job_copies ON ot.mail (recipient_agent_id, turn_id)
+  WHERE extra ? 'hub_thread' AND extra ? 'outside_job';

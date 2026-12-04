@@ -455,6 +455,94 @@ async fn mail_of_a_bound_thread_goes_to_its_binder_alone() {
     .await;
 }
 
+/// OT-26: a reply knows which thread the answered mail was in for every kind of copy an agent can answer: a
+/// worker's copy of a project job, the binder's passive copy of a sent message, and a direct copy. After the
+/// thread went and another took its name, none of them is of the thread that is there.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_reply_to_any_copy_of_a_removed_threads_mail_is_not_of_its_replacement() {
+    faked(vec![], async {
+        let w = world().await;
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "auth-fix", "agent": "kid"})).await.unwrap();
+        w.known("13", "auth-fix", true, 1).await;
+        let refs = json!({ HUB: "13" });
+        // the org mailbox rows: one received, one sent, both in thread 13
+        for (uid, dir) in [("row-in", "in"), ("row-out", "out")] {
+            w.c.execute(
+                "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, net_id, hub, hub_thread, thread_refs) VALUES ($1, $2, $3, $4, 'x', $1, $5, 'auth-fix', $6)",
+                &[&uid, &w.org, &dir, &PEER, &HUB, &refs],
+            )
+            .await
+            .unwrap();
+        }
+        // the copies `kid` holds, each naming its row the way that kind of copy does
+        let copy = |uid: &'static str, sender: &'static str, extra: Value| {
+            let c = &w.c;
+            let (org, kid) = (w.org, w.kid);
+            async move {
+                c.execute(
+                    "INSERT INTO ot.mail (uid, org_id, sender, recipient_kind, recipient_agent_id, recipient_name, kind, notice, body, state, extra)
+                     VALUES ($1, $2, $3, 'agent', $4, 'kid', 'message', false, 'x', 'read', $5)",
+                    &[&uid, &org, &sender, &kid, &extra],
+                )
+                .await
+                .unwrap();
+            }
+        };
+        // (the project job mail a worker's copy names; it names the row)
+        w.c.execute(
+            "INSERT INTO ot.mail (uid, org_id, sender, recipient_kind, recipient_agent_id, recipient_name, kind, notice, body, state, extra)
+             VALUES ('job-1', $1, $2, 'agent', $3, 'scout', 'message', false, 'x', 'read', $4)",
+            &[&w.org, &PEER, &w.scout, &json!({"org_inbox": {"uid": "row-in", "peer": PEER, "hub_thread": "auth-fix"}})],
+        )
+        .await
+        .unwrap();
+        copy("c-direct", PEER, json!({"hub_thread": "auth-fix", "org_inbox_source": "row-in"})).await;
+        copy("c-job", PEER, json!({"hub_thread": "auth-fix", "outside_job": "job-1", "via_project": {"mail": "job-1", "outside": true}})).await;
+        copy("c-sent", "@system", json!({"hub_thread": "auth-fix", "thread_copy": {"dir": "out", "peer": PEER, "by": "front", "org_row": "row-out"}})).await;
+        let origin_of = |quoted: Vec<&'static str>| {
+            let w = &w;
+            async move {
+                let mut out = crate::domain::mail::Outgoing::new(crate::domain::mail::From::Agent { id: w.kid, name: "kid".into(), generation: 1 }, PEER, "reply");
+                out.reply_to = Some(json!({ "id": quoted[0], "from": PEER }));
+                out.replies = quoted.iter().map(|id| json!({ "id": id, "from": PEER })).collect();
+                hub_threads::thread_of_send(&w.e, w.org, &out, &format!("net:{WITH}")).await.unwrap().expect("a reply in the thread").origin
+            }
+        };
+        let today = || {
+            let c = &w.c;
+            let org = w.org;
+            async move {
+                c.query_one("SELECT jsonb_object_agg(hub, hub_ref) FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = 'auth-fix' AND hub_ref <> ''", &[&org, &PEER]).await.unwrap().get::<_, Option<Value>>(0)
+            }
+        };
+        let thirteen = vec![(HUB.to_string(), "13".to_string())];
+        for id in ["c-direct", "c-job", "c-sent"] {
+            let origin = origin_of(vec![id]).await;
+            assert_eq!(origin, vec![thirteen.clone()], "{id}: the copy leads to its row's thread");
+            assert!(hub_threads::still_that_thread(&origin, today().await.as_ref()), "POSITIVE CONTROL: {id} answers in the thread that is there");
+        }
+        // the thread goes and another takes its name
+        hub_threads::hear_news(&w.e, w.org, HUB, OURS, &[News::Gone { id: "13".into(), with: WITH.into(), thread: "auth-fix".into() }], None).await.unwrap();
+        w.known("14", "auth-fix", true, 1).await;
+        for id in ["c-direct", "c-job", "c-sent"] {
+            assert!(!hub_threads::still_that_thread(&origin_of(vec![id]).await, today().await.as_ref()), "{id}: not the thread that has the name now");
+        }
+        // mail of the new thread quoted together with mail of the old one is refused as a whole
+        w.c.execute(
+            "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, net_id, hub, hub_thread, thread_refs) VALUES ('row-new', $1, 'in', $2, 'x', 'row-new', $3, 'auth-fix', $4)",
+            &[&w.org, &PEER, &HUB, &json!({ HUB: "14" })],
+        )
+        .await
+        .unwrap();
+        copy("c-new", PEER, json!({"hub_thread": "auth-fix", "org_inbox_source": "row-new"})).await;
+        assert!(hub_threads::still_that_thread(&origin_of(vec!["c-new"]).await, today().await.as_ref()), "POSITIVE CONTROL: the new thread's mail is answered there");
+        assert!(!hub_threads::still_that_thread(&origin_of(vec!["c-new", "c-direct"]).await, today().await.as_ref()));
+    })
+    .await;
+}
+
 /// Review 2026-12-04 (OT-25): after a quiet restart with no mailbox holder, the recurring pass starts at the first
 /// waiting row every time. A bound thread's row behind a full page of the main conversation's waiting rows is
 /// still handed to its binder; the main rows go on waiting.
@@ -484,9 +572,21 @@ async fn a_bound_threads_waiting_mail_is_found_behind_a_page_of_other_waiting_ma
         .unwrap();
         assert_eq!(crate::domain::orginbox::release_page(&w.e, w.org).await.unwrap(), 1, "the one row that has someone to go to");
         assert_eq!(w.got("wait-thread").await, vec!["kid"]);
-        let main: i64 = w.c.query_one("SELECT count(*) FROM ot.org_inbox WHERE org_id=$1 AND hub_thread IS NULL AND delivered_to='[]'::jsonb AND NOT read", &[&w.org]).await.unwrap().get(0);
+        let main: i64 = w.c.query_one("SELECT count(*) FROM ot.org_inbox i WHERE org_id=$1 AND hub_thread IS NULL AND NOT read AND NOT EXISTS (SELECT 1 FROM ot.mail m WHERE m.org_id=i.org_id AND m.net_id=i.net_id)", &[&w.org]).await.unwrap().get(0);
         assert_eq!(main, 100, "POSITIVE CONTROL: the main conversation's mail still waits for a holder");
         assert_eq!(crate::domain::orginbox::release_page(&w.e, w.org).await.unwrap(), 0, "handed over once");
+        // the same for a bound thread's row that arrived while the organization was on Do not disturb and is
+        // still marked held now that it is back to normal (review 2026-12-04: the second query left held rows out)
+        w.c.execute(
+            "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, net_id, hub, hub_thread, dnd_held) VALUES ('wait-held', $1, 'in', $2, 'held meanwhile', 'wait-held', $3, 'auth-fix', true)",
+            &[&w.org, &PEER, &HUB],
+        )
+        .await
+        .unwrap();
+        assert_eq!(crate::domain::orginbox::release_page(&w.e, w.org).await.unwrap(), 1);
+        assert_eq!(w.got("wait-held").await, vec!["kid"]);
+        let main: i64 = w.c.query_one("SELECT count(*) FROM ot.org_inbox i WHERE org_id=$1 AND hub_thread IS NULL AND NOT read AND NOT EXISTS (SELECT 1 FROM ot.mail m WHERE m.org_id=i.org_id AND m.net_id=i.net_id)", &[&w.org]).await.unwrap().get(0);
+        assert_eq!(main, 100, "the main conversation's mail still waits");
     })
     .await;
 }

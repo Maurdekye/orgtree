@@ -767,10 +767,10 @@ pub async fn inbox(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Resul
     };
     // mail you received or sent, and outside mail you sent from the org mailbox
     // (what conversation lists; the same mail reply_to accepts)
-    let rows = client.query("SELECT uid, sender, kind, state, created_at, body, attachments, coalesce(recipient_agent_id = $1, false), recipient_name, reply_to, replies, extra->'one_time'
+    let rows = client.query("SELECT uid, sender, kind, state, created_at, body, attachments, coalesce(recipient_agent_id = $1, false), recipient_name, reply_to, replies, extra->'one_time', extra->>'hub_thread'
           FROM ot.mail WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL) OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb)) AND uid = ANY($2) AND (recipient_agent_id = $1 OR sender_agent_id = $1)
         UNION ALL
-        SELECT o.uid, coalesce(o.by_name, 'user'), o.kind, coalesce(o.state, 'queued'), o.at, o.body, o.attachments, false, o.peer, o.reply_to, o.replies, NULL::jsonb
+        SELECT o.uid, coalesce(o.by_name, 'user'), o.kind, coalesce(o.state, 'queued'), o.at, o.body, o.attachments, false, o.peer, o.reply_to, o.replies, NULL::jsonb, o.hub_thread
           FROM ot.org_inbox o JOIN ot.agents a ON a.id = $1
          WHERE NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=o.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb) AND o.uid = ANY($2) AND o.org_id = a.org_id AND o.dir = 'out' AND o.by_name = a.name AND o.at >= a.created_at
         LIMIT 40", &[&me.id,&ids]).await?;
@@ -797,6 +797,9 @@ pub async fn inbox(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Resul
         if let Some(q)=first.as_ref() { item["reply_to"]=q.clone(); }
         item["replies"]=crate::domain::replies::value(first.as_ref(),Some(&r.get::<_,Value>(10)));
         item["one_time"]=json!(r.get::<_,Option<Value>>(11).is_some_and(|v|v==true));
+        // the hub thread it lies in (absent: the main conversation), as list and conversation show it: a reader
+        // of the whole text answers in the same thread (review 2026-12-04)
+        if let Some(t)=r.get::<_,Option<String>>(12) { item["thread"]=json!(t); }
         if r.get::<_,bool>(7) {
             item["direction"] = json!("received");
             item["will_redeliver"] = json!(false);
@@ -870,7 +873,16 @@ async fn conversation(engine: &Arc<Engine>, client: &tokio_postgres::Client, me:
     }
     let budget_cut = shown.len() < rows.len();
     let has_more = older || budget_cut;
-    let label = peer.label();
+    // one hub thread's mail is named as such everywhere below, and the way on keeps the thread (OT-27: the hint
+    // for the next page dropped it, so page 2 was of the whole conversation)
+    let label = match thread {
+        Some(t) => format!("{} in thread {t}", peer.label()),
+        None => peer.label(),
+    };
+    let more_args = match thread {
+        Some(t) => format!("peer={} thread={t}", peer.label()),
+        None => format!("peer={}", peer.label()),
+    };
     let next = if has_more { shown.last().map(|(_, k)| k.encode(me.id)) } else { None };
     let cut = shown.iter().any(|(v, _)| v["cut"].as_bool() == Some(true));
     let mut note = if shown.is_empty() {
@@ -882,7 +894,7 @@ async fn conversation(engine: &Arc<Engine>, client: &tokio_postgres::Client, me:
         note.push_str(&format!(" This page stopped there to stay within {} characters of previews.", c::PAGE_CHARS));
     }
     if let Some(n) = &next {
-        note.push_str(&format!(" Older mail with {label} exists: orgtree_inbox action=conversation peer={label} cursor={n} gives the page before these."));
+        note.push_str(&format!(" Older mail with {label} exists: orgtree_inbox action=conversation {more_args} cursor={n} gives the page before these."));
     } else if !shown.is_empty() {
         note.push_str(&format!(" This is the start of your mail with {label}."));
     }
@@ -893,7 +905,11 @@ async fn conversation(engine: &Arc<Engine>, client: &tokio_postgres::Client, me:
         ));
     }
     let messages: Vec<Value> = shown.into_iter().rev().map(|(v, _)| v).collect();
-    Done::json(&json!({ "peer": label, "messages": messages, "has_more": has_more, "next_cursor": next, "note": note }))
+    let mut out = json!({ "peer": peer.label(), "messages": messages, "has_more": has_more, "next_cursor": next, "note": note });
+    if let Some(t) = thread {
+        out["thread"] = json!(t);
+    }
+    Done::json(&out)
 }
 
 #[cfg(test)]

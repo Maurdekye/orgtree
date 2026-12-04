@@ -874,7 +874,9 @@ pub(crate) struct InThread {
     /// recorded it (`ot.org_inbox.thread_refs`). Empty: nothing was answered, or the answered mail is from
     /// before rows recorded it. A reply goes only into a thread that is still one of these (review 2026-12-04:
     /// the quoted row gave only the name, so a reply to mail of a removed thread took the next of that name).
-    pub origin: Vec<(String, String)>,
+    /// One entry for each answered message: every one of them must still be in the thread that is there, so
+    /// mail of a removed thread quoted together with mail of its replacement is refused too (OT-26).
+    pub origin: Vec<Vec<(String, String)>>,
 }
 
 /// `(hub, id)` pairs of a row's `thread_refs`.
@@ -886,10 +888,11 @@ fn ref_pairs(refs: Option<Value>) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-/// Whether one of `origin`'s threads is still what the catalog holds: `refs` is today's `{hub: id}`.
+/// Whether the thread every answered message was in is still what the catalog holds: `refs` is today's
+/// `{hub: id}`. Each answered message needs one hub that still holds its thread under the id it had.
 #[nolog]
-pub(crate) fn still_that_thread(origin: &[(String, String)], refs: Option<&Value>) -> bool {
-    origin.is_empty() || origin.iter().any(|(hub, id)| refs.and_then(|r| r.get(hub)).and_then(|v| v.as_str()) == Some(id.as_str()))
+pub(crate) fn still_that_thread(origin: &[Vec<(String, String)>], refs: Option<&Value>) -> bool {
+    origin.iter().all(|one| one.is_empty() || one.iter().any(|(hub, id)| refs.and_then(|r| r.get(hub)).and_then(|v| v.as_str()) == Some(id.as_str())))
 }
 
 /// The right an outside send in a thread rests on (contract section 4, "Out"), rechecked in the queueing
@@ -923,7 +926,7 @@ pub struct SendPlan {
     /// for any outside send (`orginbox::ensure_holders`)
     pub mailbox: bool,
     /// `InThread::origin`: the queueing transaction takes the message only into one of these threads
-    pub(crate) origin: Vec<(String, String)>,
+    pub(crate) origin: Vec<Vec<(String, String)>>,
     right: Right,
 }
 
@@ -959,7 +962,7 @@ pub(crate) async fn thread_of_send(engine: &Engine, org_id: i64, out: &Outgoing,
     };
     let quotes = crate::domain::replies::snapshots(out.reply_to.as_ref(), Some(&json!(out.replies)));
     let mut answered: Vec<String> = Vec::new();
-    let mut origin: Vec<(String, String)> = Vec::new();
+    let mut origin: Vec<Vec<(String, String)>> = Vec::new();
     if !quotes.is_empty() {
         let c = engine.db.get().await?;
         for q in &quotes {
@@ -971,8 +974,17 @@ pub(crate) async fn thread_of_send(engine: &Engine, org_id: i64, out: &Outgoing,
             } else {
                 // the sender's own copy of thread mail from this contact (or its passive copy of mail to it)
                 c.query_opt(
+                    // The org mailbox row a copy is of, wherever that kind of copy keeps it (OT-26: only the first
+                    // was read, so the others had no origin and passed): a direct, pulled or passive inbound copy
+                    // names it (`org_inbox_source`); the binder's passive copy of a sent message too
+                    // (`thread_copy.org_row`); a worker's copy of a project job, or of a follow-up bundled with
+                    // it, names its job mail, which names the row (`extra.org_inbox.uid`).
                     "SELECT m.extra->>'hub_thread',
-                            (SELECT i.thread_refs FROM ot.org_inbox i WHERE i.org_id = m.org_id AND i.uid = m.extra->>'org_inbox_source')
+                            (SELECT i.thread_refs FROM ot.org_inbox i
+                              WHERE i.org_id = m.org_id
+                                AND i.uid = COALESCE(m.extra->>'org_inbox_source', m.extra->'thread_copy'->>'org_row',
+                                                     (SELECT j.extra->'org_inbox'->>'uid' FROM ot.mail j
+                                                       WHERE j.org_id = m.org_id AND j.uid = COALESCE(m.extra->'via_project'->>'mail', m.extra->>'outside_job'))))
                        FROM ot.mail m
                       WHERE m.org_id = $1 AND m.uid = $2 AND (m.sender = $3 OR m.extra->'thread_copy'->>'peer' = $3)
                         AND ($4::bigint IS NULL OR m.recipient_agent_id = $4 OR m.sender_agent_id = $4)",
@@ -983,10 +995,9 @@ pub(crate) async fn thread_of_send(engine: &Engine, org_id: i64, out: &Outgoing,
             };
             let (found, refs) = found.unwrap_or((None, None));
             if let Some(t) = found.filter(|t| valid_name(t)) {
-                for pair in ref_pairs(refs) {
-                    if !origin.contains(&pair) {
-                        origin.push(pair);
-                    }
+                let pairs = ref_pairs(refs);
+                if !pairs.is_empty() {
+                    origin.push(pairs);
                 }
                 if !answered.contains(&t) {
                     answered.push(t);
@@ -1356,9 +1367,10 @@ async fn listeners(c: &impl GenericClient, org: i64, projects: &[i64]) -> Result
 /// An open ACK job is read from the claim itself, through the index of open claims by claimer
 /// (`mail_checkup_page`, migration 0057), so it counts however much mail the worker got since: it used to be
 /// looked for among the worker's newest 200 mails and dropped out after enough of them (review 2026-12-04,
-/// finding 8). A round-robin job counts only for the turn its copy came in, which is still running, so that
-/// copy is among the worker's newest mail; that half keeps the bounded look. Neither read grows with a queue's
-/// history.
+/// finding 8). A round-robin job counts only for the turn its copy came in, which is still running: that copy
+/// is read by its turn, through the index of thread job copies by recipient and turn (migration 0095), so it
+/// counts however much mail came in the same turn (it was looked for among the newest 200 too). Neither read
+/// grows with a queue's history.
 #[logged]
 async fn thread_workers(c: &impl GenericClient, org: i64, turning: &[i64]) -> Result<Vec<(i64, i64)>> {
     let rows = c
@@ -1373,15 +1385,13 @@ async fn thread_workers(c: &impl GenericClient, org: i64, turning: &[i64]) -> Re
              UNION
              SELECT w.id, (j.extra->'org_inbox'->>'thread_link')::bigint
                FROM unnest($2::bigint[]) AS w(id)
-              CROSS JOIN LATERAL (SELECT m.extra, m.turn_id FROM ot.mail m
-                                   WHERE m.recipient_agent_id = w.id AND m.recipient_kind = 'agent' ORDER BY m.id DESC LIMIT 200) c
+               JOIN ot.turns t ON t.agent_id = w.id AND t.ended_at IS NULL
+               JOIN ot.mail c ON c.recipient_agent_id = w.id AND c.turn_id = t.id AND c.extra ? 'hub_thread' AND c.extra ? 'outside_job'
                JOIN ot.mail j ON j.uid = c.extra->>'outside_job' AND j.org_id = $1
-              WHERE c.extra ? 'hub_thread' AND c.extra ? 'outside_job'
-                AND j.state = 'read' AND (j.extra->'claimed'->>'by_id')::bigint = w.id
+              WHERE j.state = 'read' AND (j.extra->'claimed'->>'by_id')::bigint = w.id
                 AND j.extra->'org_inbox' ? 'thread_link'
                 AND NOT (j.extra ? 'dead_letter') AND coalesce(j.extra->>'revoked', '') <> 'true'
-                AND coalesce(j.extra->'claimed'->>'ack', 'false') <> 'true' AND c.turn_id IS NOT NULL
-                AND EXISTS (SELECT 1 FROM ot.turns t WHERE t.id = c.turn_id AND t.ended_at IS NULL)",
+                AND coalesce(j.extra->'claimed'->>'ack', 'false') <> 'true'",
             &[&org, &turning],
         )
         .await?;

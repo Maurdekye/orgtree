@@ -49,6 +49,24 @@ fn at(event: &'static str, by: Option<&'static str>) -> (&'static str, String, S
     (event, PEER.to_string(), "auth-fix".to_string(), by)
 }
 
+/// OT-26: every answered message must still be in the thread that is there now.
+#[test]
+#[nolog]
+fn a_reply_stays_with_the_thread_each_answered_message_was_in() {
+    let pair = |hub: &str, id: &str| (hub.to_string(), id.to_string());
+    let now = json!({"h1": "2", "h2": "9"});
+    // nothing answered, or mail from before rows recorded their thread: nothing to compare
+    assert!(still_that_thread(&[], Some(&now)));
+    // one hub still holds the thread under the id the answered mail had
+    assert!(still_that_thread(&[vec![pair("h1", "1"), pair("h2", "9")]], Some(&now)), "POSITIVE CONTROL");
+    // the thread it was in is gone from every hub
+    assert!(!still_that_thread(&[vec![pair("h1", "1")]], Some(&now)));
+    assert!(!still_that_thread(&[vec![pair("h1", "1")]], None));
+    // mail of the removed thread quoted together with mail of its replacement: refused as a whole
+    assert!(!still_that_thread(&[vec![pair("h1", "1")], vec![pair("h1", "2")]], Some(&now)));
+    assert!(still_that_thread(&[vec![pair("h1", "2")], vec![pair("h2", "9")]], Some(&now)), "POSITIVE CONTROL: both of today's thread");
+}
+
 #[test]
 #[nolog]
 fn a_thread_name_follows_the_hubs_grammar() {
