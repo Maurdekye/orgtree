@@ -18,6 +18,7 @@ import { mailListenerState } from '../src/canvas/listeners'
 import { MailList } from '../src/canvas/mail'
 import { MailTagPicker } from '../src/canvas/mailtagpicker'
 import { PilePicker } from '../src/canvas/modals'
+import { AgentFilesView } from '../src/canvas/files'
 import type { CanvasNode, OpRequest, OpResult } from '../src/canvas/shared'
 import type { Watchdog } from '../src/types'
 
@@ -48,9 +49,10 @@ function tallBox(t: TestContext, selector: string) {
   const box = (el: HTMLElement, tall: number, other: number) => el.matches?.(selector) ? tall : other
   Object.defineProperty(proto, 'clientHeight', { configurable: true, get() { return box(this, 600, 0) } })
   Object.defineProperty(proto, 'scrollHeight', { configurable: true, get() { return box(this, 200, 0) } })
+  // the getters live on Element.prototype: take the stand-ins off HTMLElement.prototype again
   t.after(() => {
-    if (had.client) Object.defineProperty(proto, 'clientHeight', had.client)
-    if (had.scroll) Object.defineProperty(proto, 'scrollHeight', had.scroll)
+    if (had.client) Object.defineProperty(proto, 'clientHeight', had.client); else delete (proto as unknown as Record<string, unknown>).clientHeight
+    if (had.scroll) Object.defineProperty(proto, 'scrollHeight', had.scroll); else delete (proto as unknown as Record<string, unknown>).scrollHeight
   })
 }
 
@@ -185,6 +187,22 @@ test('the retired pile: a short first page reads the next without a scroll', asy
   t.after(async () => { await v.unmount(); globalThis.fetch = old })
   await settle(); await settle()
   assert.deepEqual(urls.map((u) => u.searchParams.get('cursor')), [null, 'page2'], 'the second page is read; the list then ends')
+})
+
+test('the files list: a first page too short to scroll reads the older files', async (t) => {
+  tallBox(t, '.agent-files-scroll')
+  const calls: string[] = []
+  const old = globalThis.fetch
+  const file = (id: string) => ({ delivery_id: id, name: `${id}.log`, path: `C:/snapshot/${id}.log`, bytes: 1, at: '2026-12-04T10:00:00Z' })
+  globalThis.fetch = (async (input: unknown) => {
+    const url = String(input); calls.push(url)
+    return new Response(JSON.stringify(url.includes('before=') ? { node: 'maker', files: [file('f1')], next_cursor: null }
+      : { node: 'maker', files: [file('f2')], next_cursor: 'c1' }), { headers: { 'content-type': 'application/json' } })
+  }) as typeof fetch
+  const v = await mountView(<AgentFilesView slug="fixture" nid="maker" />, (el) => el)
+  t.after(async () => { await v.unmount(); globalThis.fetch = old })
+  await settle(); await settle()
+  assert.equal(calls.filter((u) => u.includes('before=c1')).length, 1, 'the older page is read once, then the list ends')
 })
 
 // --- every scroll-paged list has a way on when nothing scrolls -----------------------------------------------------
