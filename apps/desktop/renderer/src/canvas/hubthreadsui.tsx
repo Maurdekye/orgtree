@@ -273,7 +273,7 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
       }}>
         <span className="field-label">new thread</span>
         {/* any hub address may be typed; the list suggests the contacts the org's hubs know */}
-        <PickField label="Contact" options={contacts} disabled={support !== 'ok'} title={hubWhy} onPick={() => {}}
+        <PickField label="Contact" streamerField="external" options={contacts} disabled={support !== 'ok'} title={hubWhy} onPick={() => {}}
           free={{ text: contact, onText: setContact, placeholder: 'contact (hub address)' }} />
         {/* no standing hint: the rule of a name shows only while what was typed holds something a name cannot
             have, drawn OVER what lies below so the form does not move (user 2026-12-04; hubthreads.ts
@@ -388,7 +388,7 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
             return (
               <div key={p.id} className="org-threads-preset">
                 <span><code>{p.name}</code> <span className="dim">{presetLinksWords(p)}</span></span>
-                <PickField label={`Contact for the preset ${p.name}`} options={contacts} onPick={() => {}}
+                <PickField label={`Contact for the preset ${p.name}`} streamerField="external" options={contacts} onPick={() => {}}
                   free={{ text: presetContact[p.id] ?? '', onText: (text) => setPresetContact((m) => ({ ...m, [p.id]: text })), placeholder: 'Use with a contact…' }} />
                 {p.binder_missing && (
                   <PickField label={`Binder for the preset ${p.name}`} none="choose a binder…" value={presetBinder[p.id] ? binderId(presetBinder[p.id]!) : ''}

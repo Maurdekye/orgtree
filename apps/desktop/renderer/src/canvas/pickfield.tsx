@@ -41,6 +41,9 @@ export interface PickFieldProps {
   placeholder?: string
   /** a choice: more about what is chosen, for a screen reader (the button's `aria-description`) */
   describe?: string
+  /** free text: what the field holds is hidden in streamer mode as this kind of thing (`external`: a contact's
+   *  address), also while no contact is listed; default: `external` when the list has a contact */
+  streamerField?: 'external'
   /** how an entry is drawn in its row and on the button, when the caller has its own drawing of it (the docket
    *  draws a recipient as every agent name is drawn); default: its mark and its label */
   renderOption?: (o: PickOption) => ReactNode
@@ -69,7 +72,7 @@ function placeList(field: DOMRect, view: { width: number; height: number }): { l
     : { left, minWidth: field.width, maxHeight: Math.max(80, Math.min(LIST_MAX_H, above)), bottom: view.height - field.top + GAP }
 }
 
-export function PickField({ label, options, onPick, value, none, free, disabled, title, className, placeholder, describe, renderOption, optionProps }: PickFieldProps) {
+export function PickField({ label, options, onPick, value, none, free, disabled, title, className, placeholder, describe, renderOption, optionProps, streamerField }: PickFieldProps) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(free ? -1 : 0)
@@ -92,7 +95,8 @@ export function PickField({ label, options, onPick, value, none, free, disabled,
   const chosen = value ? options.find((o) => o.id === value) ?? { id: value } : null
   const on = Math.min(active, rows.length - 1)
   // a free-text field over contacts holds a contact's address
-  const outside = !!free && options.some((o) => o.kind === 'net')
+  // (or says so itself: with no contact listed yet, a typed address is one all the same, OT-A3-3b)
+  const outside = !!free && (streamerField === 'external' || options.some((o) => o.kind === 'net'))
 
   const shut = () => { setOpen(false); setQuery(''); setActive(free ? -1 : 0) }
   // ESCAPE CLOSES THE LIST, NOT THE WINDOW AROUND IT. The windows listen for Escape on their document in the
@@ -100,6 +104,13 @@ export function PickField({ label, options, onPick, value, none, free, disabled,
   // stack, as a context menu does (review 2026-12-04, @threads-neon OT-A3-1: in a centred window Escape closed the
   // whole org mailbox through the open list).
   useEsc(() => { if (!free) refocus.current = true; shut() }, open, wrap.current?.ownerDocument)
+  // A choice opens: its button is measured FIRST, while it is still there (the search box replaces it in the same
+  // render, so an effect on `open` found no button: OT-A3-7b, the box was 170 px and moved what stood beside it).
+  const openChoice = () => {
+    const w = trigger.current?.getBoundingClientRect().width ?? 0
+    setWidth(w > 0 ? Math.max(110, Math.round(w)) : null)
+    setOpen(true)
+  }
   const pick = (o: PickOption) => {
     if (o.disabled) return
     if (free) free.onText(o.id)
@@ -113,7 +124,6 @@ export function PickField({ label, options, onPick, value, none, free, disabled,
     if (!el || !win) return
     const place = () => setAt(placeList(el.getBoundingClientRect(), { width: win.innerWidth, height: win.innerHeight }))
     place()
-    setWidth(trigger.current ? Math.max(110, Math.round(trigger.current.getBoundingClientRect().width)) : null)
     win.addEventListener('resize', place)
     win.addEventListener('scroll', place, true)
     return () => { win.removeEventListener('resize', place); win.removeEventListener('scroll', place, true) }
@@ -135,7 +145,15 @@ export function PickField({ label, options, onPick, value, none, free, disabled,
     if (!keyMoved.current) return
     keyMoved.current = false
     const el = listEl.current
-    if (el) keepMentionItemInView(el, el.querySelector<HTMLElement>('.agent-mention-item.active'))
+    if (!el) return
+    const item = el.querySelector<HTMLElement>('.agent-mention-item.active')
+    keepMentionItemInView(el, item)
+    // the "N more" line stays at the list's lower edge while it scrolls (styles.css `.pick-more`, sticky): the
+    // marked entry stays above it (OT-A3-4b: the line covered the entry the arrow keys had reached)
+    const foot = el.querySelector<HTMLElement>('.pick-more')?.offsetHeight ?? 0
+    if (item && foot > 0 && el.clientHeight > 0 && item.offsetTop + item.offsetHeight > el.scrollTop + el.clientHeight - foot) {
+      el.scrollTop = item.offsetTop + item.offsetHeight - el.clientHeight + foot
+    }
   })
   // while an entry's menu has the keyboard the field's blur does not close the list: a press outside the field,
   // the list and that menu does
@@ -238,8 +256,8 @@ export function PickField({ label, options, onPick, value, none, free, disabled,
         <button ref={trigger} type="button" className="pick-trigger" aria-label={label} aria-haspopup="listbox" aria-expanded={false}
           aria-description={describe}
           data-streamer-field={chosen?.kind === 'net' ? 'external' : undefined}
-          disabled={disabled} title={title} onClick={() => setOpen(true)}
-          onKeyDown={(e) => { if (e.key === 'ArrowDown') { e.preventDefault(); setOpen(true) } }}>
+          disabled={disabled} title={title} onClick={openChoice}
+          onKeyDown={(e) => { if (e.key === 'ArrowDown') { e.preventDefault(); openChoice() } }}>
           {chosen ? (renderOption
               ? <span className="pick-trigger-name" {...(optionProps ? optionProps(chosen) : {})}>{renderOption(chosen)}</span>
               : <><PickMark o={chosen} /><span className="pick-trigger-name">{chosen.label ?? chosen.id}</span></>)

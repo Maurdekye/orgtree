@@ -886,7 +886,13 @@ button.ref-chip.ref-chip.ref-chip.ref-ready.ref-thread:is(:hover, :focus-visible
 .org-threads-actions { justify-content: flex-end; flex-wrap: nowrap; }
 /* a chip holds its words on one line, and its ✕ is the chip's small mark, not a settings button (`.settings
    button` gave it 7px 15px of padding and a 14 px font: a chip 44 px tall) */
-.org-threads-links .badge { white-space: nowrap; max-width: 100%; }
+.org-threads-links .badge { white-space: nowrap; max-width: 100%; min-width: 0; box-sizing: border-box; overflow: hidden; }
+/* a name longer than its column ends in an ellipsis inside its chip; the ✕ stays whole (OT-A3-2b: a long binder's
+   chip ran over "Move to…" and past the window's right edge) */
+.org-threads-links .badge .ref-chip.ref-chip {
+  flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.org-threads-links .badge .ref-chip .tier, .org-threads-links .badge .ref-chip .project-mark { flex: none; }
 .settings .org-threads-links button.chip-x {
   padding: 0 0 0 2px; margin: 0; border: none; border-radius: 0; background: none; color: inherit;
   font-size: inherit; line-height: 1; height: auto; opacity: .7; flex: none;

@@ -223,6 +223,23 @@ test('§6 the arrow keys keep the marked entry in view', async (t) => {
   assert.equal(el.scrollTop, 20)
   await inAct(() => { el.querySelectorAll('.agent-mention-item')[0]!.dispatchEvent(new (W().MouseEvent)('mouseover', { bubbles: true })) })
   assert.equal(el.scrollTop, 20)
+  // OT-A3-4b (@threads-neon, mounted): the "N more" line stays at the list's lower edge, and the marked entry
+  // stays ABOVE it (24 of the entry's 28 px were under the line)
+  Object.defineProperty(el.querySelector('.pick-more')!, 'offsetHeight', { value: 20, configurable: true })
+  for (let i = 0; i < 3; i++) await key(box, 'ArrowDown')
+  assert.equal(marked('[aria-selected="true"]')!.length > 0, true)
+  assert.equal(el.scrollTop, 40, 'the fourth entry ends at 80 px: the list shows 40 to 100, its last 20 px under the line')
+})
+
+// OT-A3-7b (@threads-neon, mounted): the search box of a choice is as wide as the button it replaces. The button
+// is gone by the time an effect on `open` runs, so it is measured as it opens.
+test('§6b the search box of a choice takes the width of its button', async (t) => {
+  const view = await mountView(<PickField label="Agent" options={many} onPick={() => {}} />, (el) => el)
+  t.after(() => view.unmount())
+  const b = view.el.querySelector<HTMLButtonElement>('button.pick-trigger')!
+  b.getBoundingClientRect = () => ({ width: 141.6, height: 24, top: 0, left: 0, right: 141.6, bottom: 24, x: 0, y: 0, toJSON: () => ({}) })
+  await inAct(() => { b.click() })
+  assert.equal(view.el.querySelector<HTMLInputElement>('input.pick-input')!.style.width, '142px')
 })
 
 // Review 2026-12-04 (@threads-neon, mounted): OT-A3-1 High, in a centred window Escape closed the WHOLE window
@@ -274,4 +291,14 @@ test('§8 the list keeps the keyboard when its own edge is pressed; a contact fi
   assert.equal(view.el.querySelector('.pick-field.free input')!.getAttribute('data-streamer-field'), 'external')
   assert.equal([...view.el.querySelectorAll('button.pick-trigger')].at(-1)!.getAttribute('data-streamer-field'), 'external', 'and on the button that names a chosen contact')
   assert.equal(view.el.querySelector('.pick-field:not(.free) input')!.getAttribute('data-streamer-field'), null, 'POSITIVE CONTROL: an agent field is not')
+})
+
+// OT-A3-3b (@threads-neon, mounted): with no contact on the roster the typed address showed in streamer mode
+test('§8b a contact field with nobody listed is a streamer field when it says so', async (t) => {
+  const view = await mountView(<><PickField label="Contact" streamerField="external" options={[]} onPick={() => {}} free={{ text: '@net:secret.123456', onText: () => {} }} />
+    <PickField label="Other" options={[]} onPick={() => {}} free={{ text: 'x', onText: () => {} }} /></>, (el) => el)
+  t.after(() => view.unmount())
+  const [contact, other] = [...view.el.querySelectorAll('.pick-field.free input')]
+  assert.equal(contact!.getAttribute('data-streamer-field'), 'external')
+  assert.equal(other!.getAttribute('data-streamer-field'), null, 'POSITIVE CONTROL: a free field over an empty list that says nothing is not')
 })
