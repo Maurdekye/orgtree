@@ -64,7 +64,12 @@ test('a text change inside the table does not re-measure it; a new row does', as
     return <div ref={pane}><table ref={table}><tbody>
       {Array.from({ length: rows }, (_, i) => <tr key={i}><td>{text}</td></tr>)}</tbody></table></div>
   }
-  const proto = (document.defaultView as unknown as { HTMLTableElement: typeof HTMLTableElement }).HTMLTableElement.prototype
+  // a window with a ResizeObserver, as Chromium has (jsdom has none): sizes never change here, so it never fires
+  const win = document.defaultView as unknown as { ResizeObserver?: unknown; HTMLTableElement: typeof HTMLTableElement }
+  const hadRO = win.ResizeObserver
+  win.ResizeObserver = class { observe() {} disconnect() {} }
+  t.after(() => { win.ResizeObserver = hadRO })
+  const proto = win.HTMLTableElement.prototype
   const orig = proto.getBoundingClientRect
   proto.getBoundingClientRect = function (this: HTMLTableElement) { measures++; return orig.call(this) }
   t.after(() => { proto.getBoundingClientRect = orig })
