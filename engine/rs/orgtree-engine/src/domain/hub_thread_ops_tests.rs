@@ -1528,3 +1528,66 @@ async fn main_only_reads_leave_thread_mail_out() {
     })
     .await;
 }
+
+/// Review 2026-12-04 (@threads-astra, Medium): a project's list ignored `main_only` (and `thread`), so a thread's
+/// job showed among its main mail, and the two together were not refused there. Through the public tool.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_projects_list_keeps_main_only_and_thread_apart() {
+    faked(vec![], async {
+        let w = world().await;
+        let pool: i64 = w.c.query_one("INSERT INTO ot.agents(org_id,name,parent_id,kind,tier,state,scope,born) VALUES($1,'pool',$2,'project','project','live','{}','2026-12-03') RETURNING id", &[&w.org, &w.boss]).await.unwrap().get(0);
+        for (uid, body, extra) in [
+            ("p-main-1", "main-job-1", json!({"org_inbox": {"uid": "r1", "peer": PEER}})),
+            ("p-thread", "thread-job", json!({"org_inbox": {"uid": "r2", "peer": PEER, "hub_thread": "auth-fix"}})),
+            ("p-main-2", "main-job-2", json!({"org_inbox": {"uid": "r3", "peer": PEER}})),
+            ("p-plain", "from-an-agent", json!({})),
+        ] {
+            w.c.execute(
+                "INSERT INTO ot.mail(uid,org_id,sender,recipient_kind,recipient_agent_id,recipient_name,body,state,extra) VALUES($1,$2,'front','agent',$3,'pool',$4,'pending',$5)",
+                &[&uid, &w.org, &pool, &body, &extra],
+            )
+            .await
+            .unwrap();
+        }
+        let caller = crate::runtime::Caller { org_id: w.org, org_slug: "thread-a".into(), agent_id: w.boss, name: "boss".into() };
+        let call = |args: Value| {
+            let (w, caller) = (&w, &caller);
+            async move {
+                let (ok, text) = crate::tools::call_tool(&w.e, caller, "orgtree_inbox", &args, None).await;
+                (ok, serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text)))
+            }
+        };
+        let ids = |v: &Value| -> Vec<String> { v["messages"].as_array().unwrap().iter().map(|m| m["message_id"].as_str().unwrap().to_string()).collect() };
+        // POSITIVE CONTROL: all four wait, newest first, and the thread's job names its thread
+        let (ok, all) = call(json!({"action": "list", "project": "pool"})).await;
+        assert!(ok, "{all}");
+        assert_eq!(ids(&all), vec!["p-plain", "p-main-2", "p-thread", "p-main-1"], "POSITIVE CONTROL: {all}");
+        assert_eq!(all["messages"][2]["thread"], json!("auth-fix"), "{all}");
+        // main_only: everything but the thread's job
+        let (ok, main) = call(json!({"action": "list", "project": "pool", "main_only": true})).await;
+        assert!(ok, "{main}");
+        assert_eq!(ids(&main), vec!["p-plain", "p-main-2", "p-main-1"], "{main}");
+        assert_eq!(main["main_only"], json!(true));
+        assert!(main["note"].as_str().unwrap().contains("Main chat only"), "{main}");
+        // thread: that job alone
+        let (ok, of) = call(json!({"action": "list", "project": "pool", "thread": "auth-fix"})).await;
+        assert!(ok, "{of}");
+        assert_eq!(ids(&of), vec!["p-thread"], "{of}");
+        // the filter is applied before the page is cut, and the cursor keeps it
+        let (_, first) = call(json!({"action": "list", "project": "pool", "main_only": true, "limit": 2})).await;
+        assert_eq!(ids(&first), vec!["p-plain", "p-main-2"], "{first}");
+        let cursor = first["next_cursor"].as_str().expect("a third main mail waits").to_string();
+        let (ok, second) = call(json!({"action": "list", "project": "pool", "main_only": true, "limit": 2, "cursor": cursor})).await;
+        assert!(ok, "{second}");
+        assert_eq!(ids(&second), vec!["p-main-1"], "{second}");
+        assert!(second["next_cursor"].is_null());
+        let (ok, other) = call(json!({"action": "list", "project": "pool", "limit": 2, "cursor": cursor})).await;
+        assert!(!ok && other.to_string().contains("another caller, project or filter"), "a cursor of a filtered list is for that filter: {other}");
+        // both together are refused here too
+        let (ok, both) = call(json!({"action": "list", "project": "pool", "main_only": true, "thread": "auth-fix"})).await;
+        assert!(!ok && both.to_string().contains("cannot go together"), "{both}");
+    })
+    .await;
+}

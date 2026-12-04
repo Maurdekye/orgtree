@@ -17,10 +17,19 @@ const STATUS_SQL: &str = "CASE
  WHEN m.state IN ('read','delivered') THEN 'delivered'
  ELSE m.state END";
 
+/// The hub thread a project's mail lies in: a job of outside mail names it inside `org_inbox`
+/// (`orginbox_jobs`), mail an agent holds names it at the top.
+const THREAD_SQL: &str = "COALESCE(m.extra->>'hub_thread', m.extra->'org_inbox'->>'hub_thread')";
+
 #[derive(Debug)]
 struct Filter {
     folder: String,
     status: String,
+    /// list: only the mail of this hub thread
+    thread: Option<String>,
+    /// list: only the mail that is in no hub thread (USER 2026-12-04 me36ddb36bd70; review @threads-astra: a
+    /// project's list ignored it and showed a thread's job as main mail)
+    main_only: bool,
 }
 impl Filter {
     #[nolog]
@@ -52,12 +61,26 @@ impl Filter {
             ),
         }
         .to_string();
-        Ok(Self { folder, status })
+        // refused together, as in the caller's own mailbox
+        let main_only = super::mailtools::main_only_arg(args)?;
+        let thread = match args.get("thread").filter(|v| !v.is_null()) {
+            None => None,
+            Some(Value::String(t)) if crate::domain::hub_threads::valid_name(t) => Some(t.clone()),
+            Some(_) => crate::refuse!(BadRequest, "{}", crate::domain::hub_threads::NAME_RULE),
+        };
+        Ok(Self { folder, status, thread, main_only })
     }
     #[nolog]
     fn cursor(&self, caller: i64, project: i64, row: i64) -> String {
+        // the thread filters are part of what a cursor is for: one made with a filter goes on only with the same
+        // (a cursor without either reads as it always did)
+        let within = match (&self.thread, self.main_only) {
+            (Some(t), _) => format!(":t.{t}"),
+            (None, true) => ":main".to_string(),
+            (None, false) => String::new(),
+        };
         format!(
-            "p1:{caller}:{project}:{}:{}:{row}",
+            "p1:{caller}:{project}:{}:{}{within}:{row}",
             self.folder, self.status
         )
     }
@@ -134,11 +157,12 @@ pub(super) async fn read(
             'created_at',m.created_at,'body',left(m.body,301),'notice',m.notice,'urgent',m.urgent,
             'urgent_reason',m.urgent_reason,'recipient_name',m.recipient_name,'extra',m.extra,'project_status',({STATUS_SQL}))
             FROM ot.mail m WHERE m.org_id=$1 AND {} AND {VISIBLE_SQL} AND m.id<$3 AND ($4='' OR ({STATUS_SQL})=$4)
+            AND ($6::text IS NULL OR {THREAD_SQL}=$6) AND (NOT $7::bool OR {THREAD_SQL} IS NULL)
             ORDER BY m.id DESC LIMIT $5",filter.predicate());
         let rows = client
             .query(
                 &sql,
-                &[&me.org_id, &p.id, &before, &filter.status, &(limit + 1)],
+                &[&me.org_id, &p.id, &before, &filter.status, &(limit + 1), &filter.thread, &filter.main_only],
             )
             .await?;
         let more = rows.len() > limit as usize;
@@ -150,6 +174,10 @@ pub(super) async fn read(
                 let mut item = shown(&raw, &filter.folder);
                 item.as_object_mut().unwrap().remove("body");
                 item["preview"] = json!(crate::util::gist(raw["body"].as_str().unwrap_or(""), 300));
+                // the hub thread it lies in (absent: no thread), as the caller's own list shows it
+                if let Some(t) = raw["extra"]["hub_thread"].as_str().or_else(|| raw["extra"]["org_inbox"]["hub_thread"].as_str()) {
+                    item["thread"] = json!(t);
+                }
                 item
             })
             .collect();
@@ -161,12 +189,18 @@ pub(super) async fn read(
         let waiting:i64=client.query_one(&format!("SELECT count(*) FROM ot.mail m WHERE m.recipient_agent_id=$1 AND m.state='pending' AND {VISIBLE_SQL}"),&[&p.id]).await?.get(0);
         let watchers:i64=client.query_one("SELECT count(*) FROM ot.watchdogs WHERE kind='fair_queue' AND state='armed' AND memo->>'target_id'=$1",&[&p.id.to_string()]).await?.get(0);
         let state=projects::queue_state(client,me.org_id,p.id,None).await?;
-        return Done::json(
-            &json!({"project":p.name,"folder":filter.folder,"status":if filter.status.is_empty(){None}else{Some(&filter.status)},
+        let mut out = json!({"project":p.name,"folder":filter.folder,"status":if filter.status.is_empty(){None}else{Some(&filter.status)},
             "waiting":waiting,"fair_queue_watchers":watchers,
             "queue":projects::wait_note(&p.name,&projects::QueueState {position:(waiting>0).then_some(1),..state}),
-            "messages":messages,"has_more":more,"next_cursor":next,"note":NOTE}),
-        );
+            "messages":messages,"has_more":more,"next_cursor":next,"note":NOTE});
+        if let Some(t) = &filter.thread {
+            out["thread"] = json!(t);
+        }
+        if filter.main_only {
+            out["main_only"] = json!(true);
+            out["note"] = json!(format!("{NOTE} {}", if more { super::mailtools::MAIN_ONLY_LIST_MORE } else { super::mailtools::MAIN_ONLY_LIST }));
+        }
+        return Done::json(&out);
     }
     let ids = if action == "chunk" {
         vec![super::need_str(args, "message_id")?.to_string()]
@@ -287,8 +321,19 @@ mod project_agent_tool_tests {
             let changed = Filter {
                 folder: folder.into(),
                 status: "acked".into(),
+                thread: None,
+                main_only: false,
             };
             assert!(changed.before(&json!({"cursor":cursor}), 1, 2).is_err());
+            // the thread filters are part of a cursor too: one made with a filter goes on only with the same
+            let main = Filter::parse(&json!({"action":"list","folder":folder,"main_only":true})).unwrap();
+            let of = Filter::parse(&json!({"action":"list","folder":folder,"thread":"auth-fix"})).unwrap();
+            let (mc, tc) = (main.cursor(1, 2, 41), of.cursor(1, 2, 41));
+            assert_eq!(main.before(&json!({"cursor":mc}), 1, 2).unwrap(), 41);
+            assert_eq!(of.before(&json!({"cursor":tc}), 1, 2).unwrap(), 41);
+            assert!(f.before(&json!({"cursor":mc}), 1, 2).is_err() && main.before(&json!({"cursor":cursor}), 1, 2).is_err());
+            assert!(main.before(&json!({"cursor":tc}), 1, 2).is_err() && of.before(&json!({"cursor":mc}), 1, 2).is_err());
+            assert!(Filter::parse(&json!({"action":"list","main_only":true,"thread":"auth-fix"})).is_err());
         }
         for bad in [
             json!({"folder":"other"}),
