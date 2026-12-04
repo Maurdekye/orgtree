@@ -1423,17 +1423,13 @@ pub async fn antigravity_account(engine: &Engine, a: &crate::accounts::AccountIn
 
 #[nolog]
 async fn agy_usage(engine: &Engine, exe: &Path, login: &crate::providers::agy_auth::Login) -> Result<Value, String> {
-    // only builds verified to answer /usage without a model turn
-    let version = {
-        let mut cmd = tokio::process::Command::new(exe);
-        cmd.arg("--version").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
-        crate::winproc::no_window(&mut cmd);
-        let o = match crate::providers::agy_auth::checked_output_for(engine, exe, cmd, Duration::from_secs(20), login).await {
-            Ok(o) => o,
-            Err(e) => return Ok(e.reading()),
-        };
-        String::from_utf8_lossy(&o.stdout).to_string()
-    };
+    // Run guarded silent auth check first (reuses recent passing check within TTL;
+    // on a fresh/revalidated stamp, ensures check precedes version and /usage).
+    if let Err(e) = crate::providers::agy_auth::preflight_for(engine, exe, login).await {
+        return Ok(e.reading());
+    }
+    // only builds verified to answer /usage without a model turn (cached per binary path + mtime)
+    let version = crate::providers::agy_auth::version_cached(engine, exe).await.unwrap_or_default();
     let parts: Vec<u64> = version
         .split(|c: char| !c.is_ascii_digit())
         .filter(|s| !s.is_empty())
@@ -2053,6 +2049,38 @@ fn lane_every(pressure: f64, window_open: bool, idle_cap: u64) -> u64 {
     if window_open { paced.min(60) } else { paced }
 }
 
+/// Whether `resets_at` is a real (post-epoch) reset timestamp that has passed.
+/// Unstarted 0% Antigravity windows carry `1970-01-01T00:00:00Z` (epoch 0),
+/// which is not an expired window waiting for a fresh reading.
+#[nolog]
+fn is_passed_reset(resets_at: Option<&str>, grace_secs: i64, now: DateTime<Utc>) -> bool {
+    resets_at
+        .and_then(crate::util::parse_ts)
+        .is_some_and(|t| t.timestamp() > 0 && t + chrono::Duration::seconds(grace_secs) <= now)
+}
+
+/// Subprocess-backed Antigravity lane cadence: pace by what its windows need
+/// rather than forcing a 60 s subprocess spawn whenever a window is open.
+#[nolog]
+fn agy_lane_every(pressure: f64, reset_soon: bool, idle_cap: u64) -> u64 {
+    let paced = if pressure >= 95.0 { 45 } else if reset_soon { 60 } else if pressure >= 80.0 { 120 } else { 300 };
+    paced.min(idle_cap)
+}
+
+/// Whether any active (percent > 0) window on `key` has a real reset within
+/// `within_secs` from now.
+#[nolog]
+fn lane_reset_soon(engine: &Engine, key: &str, within_secs: i64) -> bool {
+    let pin = engine.usage.cache.pin();
+    let Some(c) = pin.get(key) else { return false };
+    let now = Utc::now();
+    let horizon = now + chrono::Duration::seconds(within_secs);
+    c.data["limits"].as_array().into_iter().flatten().any(|l| {
+        l["percent"].as_f64().is_some_and(|p| p > 0.0)
+            && l["resets_at"].as_str().and_then(crate::util::parse_ts).is_some_and(|t| t.timestamp() > 0 && t > now && t <= horizon)
+    })
+}
+
 /// The lane's cached readout: its highest used percent, and whether a window
 /// it showed has already reset (a reset five seconds past, 3.x `RESET_LAG`).
 #[nolog]
@@ -2062,9 +2090,7 @@ fn lane_state(engine: &Engine, key: &str) -> (f64, bool) {
     let now = Utc::now();
     let limits = c.data["limits"].as_array().cloned().unwrap_or_default();
     let pressure = limits.iter().filter_map(|l| l["percent"].as_f64()).fold(0.0, f64::max);
-    let passed = limits.iter().any(|l| {
-        l["resets_at"].as_str().and_then(crate::util::parse_ts).is_some_and(|t| t + chrono::Duration::seconds(5) <= now)
-    });
+    let passed = limits.iter().any(|l| is_passed_reset(l["resets_at"].as_str(), 5, now));
     (pressure, passed)
 }
 
@@ -2082,7 +2108,11 @@ fn lane_due_at(engine: &Engine, last: &mut std::collections::HashMap<&'static st
                misses: &mut std::collections::HashMap<&'static str, u8>, lane: &'static str, key: &str, idle_cap: u64,
                window_open: bool) -> bool {
     let (pressure, passed) = lane_state(engine, key);
-    let every = lane_every(pressure, window_open, idle_cap);
+    let every = if lane == "google" {
+        agy_lane_every(pressure, lane_reset_soon(engine, key, 120), idle_cap)
+    } else {
+        lane_every(pressure, window_open, idle_cap)
+    };
     let since = last.get(lane).map(|t| t.elapsed());
     let Some(since) = since else { return true };
     if since >= Duration::from_secs(every) {
@@ -2423,7 +2453,7 @@ fn turn_board_parts(engine: &Engine, provider: &str, account: Option<&str>, tier
             let span = reset_span(l["kind"].as_str().unwrap_or(""));
             let reset_at = l["resets_at"].as_str().and_then(crate::util::parse_ts)
                 .map(|t| ((t.timestamp() + 30) / 60 * 60 + span / 2).div_euclid(span));
-            let reset_passed = l["resets_at"].as_str().and_then(crate::util::parse_ts).is_some_and(|t| t <= now);
+            let reset_passed = is_passed_reset(l["resets_at"].as_str(), 0, now);
             let secondary_stop = lane == "openai-1" && l["kind"].as_str().is_some_and(|k| k.starts_with("weekly")) && pct.is_some_and(|p| p >= 80.0);
             let freshness = if age < BOARD_FRESH { "fresh" } else { "stale" };
             if secondary_stop { if let Some(line) = lines.last_mut() { line.push_str("; openai-1 weekly >=80%: ineligible by policy"); } }

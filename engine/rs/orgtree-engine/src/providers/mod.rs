@@ -440,7 +440,7 @@ async fn discover_status(engine: &Engine, scope: status_refresh::Scope) {
             let prev = engine.providers.state.load().agy.clone();
             // The version never depends on sign-in (Settings → Harnesses showed
             // "unknown" for every signed-out or latched install).
-            let version = agy_auth::version(&p).await
+            let version = agy_auth::version_cached(engine, &p).await
                 .or_else(|| prev.version.clone().filter(|_| prev.path.as_deref() == Some(p.as_path())));
             let auth = agy_auth::preflight(engine, &p).await;
             st.agy_signed_out = match &auth {

@@ -100,6 +100,26 @@ const FORCED_RECHECK: Duration = Duration::from_secs(30);
 /// Without user action a `Refused` latch is revalidated after this long
 /// (the usage loop's own five-minute cadence then performs the check).
 const CADENCE_RECHECK: Duration = Duration::from_secs(300);
+/// How long a passing silent check is reused while credential metadata and
+/// binary path are unchanged (cleared immediately on stamp change, refusal, or
+/// user forced recheck).
+const PREFLIGHT_PASS_TTL: Duration = Duration::from_secs(120);
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct VersionKey {
+    path: PathBuf,
+    mtime_nanos: u128,
+    len: u64,
+}
+
+#[derive(Clone)]
+struct PreflightPass {
+    exe: PathBuf,
+    stamp: Stamp,
+    primary_stamp: Option<Stamp>,
+    who: Option<String>,
+    at: std::time::Instant,
+}
 
 #[derive(Default)]
 pub struct AuthGate {
@@ -121,6 +141,11 @@ pub struct AuthGate {
     // and when: reused for FILE_PASS_TTL while the stamp is unchanged. Only a
     // pass is cached, never a refusal; a latch or a new stamp ends it.
     file_pass: Mutex<Option<(Stamp, std::time::Instant)>>,
+    // Cached `agy --version` per binary path, modification time and size.
+    version_cache: Mutex<HashMap<VersionKey, String>>,
+    // Last PASSING silent preflight per login key, reused within PREFLIGHT_PASS_TTL
+    // while credential metadata and binary path are unchanged. Never logged or persisted.
+    preflight_pass: Mutex<HashMap<String, PreflightPass>>,
     #[cfg(test)]
     catalog_test_metadata: Mutex<Option<Result<Option<Stamp>, Failure>>>,
 }
@@ -437,10 +462,13 @@ fn latched(engine: &Engine, login: &Login, stamp: Stamp) -> bool {
 }
 
 /// A user asked for a fresh reading: a `Refused` latch at least
-/// `FORCED_RECHECK` old may be revalidated by the next silent check.
+/// `FORCED_RECHECK` old may be revalidated by the next silent check, and any
+/// cached passing preflight is cleared so the forced read checks live.
 #[nolog]
 pub fn user_recheck(engine: &Engine) {
-    *engine.providers.agy_auth.forced.lock().unwrap_or_else(|p| p.into_inner()) = Some(SystemTime::now());
+    let gate = &engine.providers.agy_auth;
+    *gate.forced.lock().unwrap_or_else(|p| p.into_inner()) = Some(SystemTime::now());
+    gate.preflight_pass.lock().unwrap_or_else(|p| p.into_inner()).clear();
 }
 
 /// Poll only metadata, not the CLI. Used to invalidate cached usage after an
@@ -497,6 +525,7 @@ pub fn refuse_for(engine: &Engine, login: &Login, stamp: Stamp, kind: Refusal) {
     // An old process must not latch a different login that just replaced it.
     if metadata_for(engine, login).ok().flatten() != Some(stamp) { return; }
     let gate = &engine.providers.agy_auth;
+    gate.preflight_pass.lock().unwrap_or_else(|p| p.into_inner()).remove(login_cache_key(login));
     match login {
         Login::Primary => {
             *gate.refused.lock().unwrap_or_else(|p| p.into_inner()) = Some((stamp, kind, SystemTime::now()));
@@ -658,6 +687,24 @@ pub fn version(exe: &Path) -> BoxFuture<'static, Option<String>> {
     })
 }
 
+#[nolog]
+fn login_cache_key(login: &Login) -> &str {
+    match login {
+        Login::Primary => "",
+        Login::Profile { id, .. } => id.as_str(),
+    }
+}
+
+#[nolog]
+fn version_key(exe: &Path) -> Option<VersionKey> {
+    let m = std::fs::metadata(exe).ok()?;
+    let mtime_nanos = m.modified().ok()
+        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some(VersionKey { path: exe.to_path_buf(), mtime_nanos, len: m.len() })
+}
+
 /// Cached `agy --version`, keyed by binary path, modification time and size.
 #[nolog]
 pub fn version_cached<'a>(engine: &'a Engine, exe: &'a Path) -> BoxFuture<'a, Option<String>> {
@@ -665,9 +712,23 @@ pub fn version_cached<'a>(engine: &'a Engine, exe: &'a Path) -> BoxFuture<'a, Op
 }
 
 #[nolog]
-fn version_cached_with<'a, F>(_engine: &'a Engine, exe: &'a Path, read: F) -> BoxFuture<'a, Option<String>>
+fn version_cached_with<'a, F>(engine: &'a Engine, exe: &'a Path, read: F) -> BoxFuture<'a, Option<String>>
 where F: FnOnce(&Path) -> BoxFuture<'static, Option<String>> + Send + 'a {
-    read(exe)
+    Box::pin(async move {
+        let key = version_key(exe);
+        if let Some(ref k) = key {
+            if let Some(cached) = engine.providers.agy_auth.version_cache.lock().unwrap_or_else(|p| p.into_inner()).get(k).cloned() {
+                return Some(cached);
+            }
+        }
+        let ver = read(exe).await?;
+        if let Some(k) = key.or_else(|| version_key(exe)) {
+            let mut cache = engine.providers.agy_auth.version_cache.lock().unwrap_or_else(|p| p.into_inner());
+            if cache.len() >= 16 { cache.clear(); }
+            cache.insert(k, ver.clone());
+        }
+        Some(ver)
+    })
 }
 
 /// One short line starting with a digit, as AGY prints it; anything else is
@@ -864,6 +925,27 @@ where R: FnMut(Command) -> BoxFuture<'static, Result<Output, Failure>> {
         return Err(if kind == Refusal::NotIsolated { Failure::NotIsolated } else { Failure::SignedOut });
     }
     if use_file_token { return file_preflight(engine, exe, login, stamp).await; }
+    let primary_stamp = if *login == Login::Primary {
+        Some(stamp)
+    } else {
+        metadata(engine).ok().flatten()
+    };
+    let cached_who = {
+        let cache = engine.providers.agy_auth.preflight_pass.lock().unwrap_or_else(|p| p.into_inner());
+        cache.get(login_cache_key(login)).and_then(|p| {
+            let ttl = if stamp == Stamp(0) { FILE_PASS_TTL } else { PREFLIGHT_PASS_TTL };
+            (p.exe == exe && p.stamp == stamp && p.primary_stamp == primary_stamp && p.at.elapsed() < ttl)
+                .then(|| p.who.clone())
+        })
+    };
+    if let Some(who) = cached_who {
+        release(engine, login);
+        if *login == Login::Primary {
+            record_catalog_identity(engine, stamp, who.as_deref());
+            connected(engine, true);
+        }
+        return Ok((stamp, who));
+    }
     let result = run_check(check_command(exe, login)).await;
     match result {
         Ok(output) if check_passed(&output) => {
@@ -883,6 +965,11 @@ where R: FnMut(Command) -> BoxFuture<'static, Result<Output, Failure>> {
                     return Err(Failure::NotIsolated);
                 }
             }
+            let primary_after = if *login == Login::Primary { Some(stamp) } else { metadata(engine).ok().flatten() };
+            engine.providers.agy_auth.preflight_pass.lock().unwrap_or_else(|p| p.into_inner()).insert(
+                login_cache_key(login).to_string(),
+                PreflightPass { exe: exe.to_path_buf(), stamp, primary_stamp: primary_after, who: who.clone(), at: std::time::Instant::now() },
+            );
             release(engine, login);
             if *login == Login::Primary {
                 record_catalog_identity(engine, stamp, who.as_deref());
