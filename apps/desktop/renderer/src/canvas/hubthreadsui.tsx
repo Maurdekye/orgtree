@@ -74,7 +74,9 @@ export function hubThreadMenuEntries(org: string, key: string, anchor: Element, 
   const entries: MenuEntry[] = [
     { label: 'Open thread', onSelect: () => { openOrgInboxThread(address, name) }, disabled: route !== 'ready',
       title: route === 'closed' ? ORG_INBOX_CLOSED_TOOLTIP : route === 'none' ? ORG_INBOX_NOT_HERE : threadTitle(thread, peer, name) },
-    { label: 'Open in Hubchat', onSelect: () => { void triggerHubAddress(address, undefined, name) } },
+    // the engine's own name of the contact, `@net:<address>`: what the address helpers compare with (the user's
+    // own account opens the thread with THIS org; review 2026-12-04, OT-2)
+    { label: 'Open in Hubchat', onSelect: () => { void triggerHubAddress(threadPeer(peer), undefined, name) } },
   ]
   if (thread) {
     // THREADS-TODO(orgtree-desktop): the menu does not know the hubs' features (the store holds threads only), so
@@ -298,7 +300,7 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent }: 
                 <div key={key} role="listitem" className={'org-threads-row' + (t.open ? '' : ' closed')}>
                   <span className="org-threads-name">
                     <ThreadLink org={slug} peer={t.peer} name={t.name} />
-                    <HubContactChip address={threadAddress(t.peer)} thread={t.name} />
+                    <HubContactChip address={threadPeer(t.peer)} thread={t.name} />
                   </span>
                   <span className="org-threads-state">
                     {status.state === 'closed' ? 'closed'

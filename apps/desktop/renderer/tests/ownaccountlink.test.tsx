@@ -3,6 +3,8 @@ import test from 'node:test'
 import type { TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { HubContactChip, setHubchatInstalled } from '../src/canvas/agentmentions'
+import { hubThreadMenuEntries } from '../src/canvas/hubthreadsui'
+import { threadKey } from '../src/canvas/hubthreads'
 import { RefMdBody } from '../src/canvas/refmd'
 import { RefProse } from '../src/canvas/reflinks'
 import { resetNetMentions, setNetRoster } from '../src/canvas/netmentions'
@@ -145,4 +147,21 @@ test('only the linked account counts: unlinked, or without Hubchat, the link beh
   assert.match(own.title, /Hubchat isn't installed/)
   await click(own)
   assert.equal(f.opened.length, 3)
+})
+
+// Review 2026-12-04 (OT-2): a thread's own links name its contact as the engine does, `@net:<address>`. A bare
+// address is never the user's account to the helpers, so "Open in Hubchat" on the user's own thread went to
+// `hubchat://chat?to=<their own address>&thread=...`, a thread Hubchat does not have.
+test("a thread with the user's own account opens in Hubchat as the thread with this org", async t => {
+  const f = fixture(t)
+  setNetRoster('alpha', net('alpha.111111'))
+  const view = await mountView(<div><HubContactChip address={'@net:' + ME} /></div>, h => h)
+  t.after(() => view.unmount())
+  await inAct(async () => { await flush(5) })
+  const inHubchat = (contact: string) => hubThreadMenuEntries('alpha', threadKey(contact, 'plans'), view.el, () => {})
+    .find(e => 'label' in e && e.label === 'Open in Hubchat') as { onSelect: () => void }
+  await inAct(async () => { inHubchat('@net:' + ME).onSelect(); await flush(2) })
+  await inAct(async () => { inHubchat('@net:alice.123456').onSelect(); await flush(2) })
+  assert.deepEqual(f.opened, [dm('@net:alpha.111111') + '&thread=plans', dm('@net:alice.123456') + '&thread=plans'],
+    "own account: this org's thread; POSITIVE CONTROL, someone else: their own thread")
 })

@@ -28,7 +28,7 @@ ownership in the org mailbox (`orginbox_jobs::threaded`, D13/D14). User-facing t
   takes the same `threads` in its body. A caller that does not ask gets exactly the 2.6 answers.
 - An org reports with `POST /api/presence`:
   `"thread_status": {"default": {"listening": b, "active_now": b}, "threads": {"<with>": {"<thread>": {"listening": b, "active_now": b}}}}`.
-  Memory only on the hub; it lapses after 630 s without a refresh and when the org goes offline.
+  Memory only on the hub; it lapses after 600 s without a refresh and when the org goes offline.
 - History, conversation list and delete take `thread=<name>` or `main=1`. Typing may carry `thread`.
 
 ## 2. Storage (migration 0095)

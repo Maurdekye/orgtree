@@ -53,7 +53,7 @@ import { AgentLink, AgentName } from './identity'
 import { megaphoneWords } from './inboxwarning'
 import { WatchdogLink } from './watchdoglink'
 import { HubContactChip, requestTranscriptMail, useAgentMentions, useOrgMentionCandidates } from './agentmentions'
-import { threadChips, threadsKnown } from './hubthreads'
+import { threadChips, threadPeer, threadsKnown } from './hubthreads'
 import { OrgThreadsTab, ThreadLink } from './hubthreadsui'
 import { ConnectionList, NO_RECENCY, UnblockCheck, hubDotTitle } from './connectionlist'
 import { hubListControls, useOrgBlocks } from './orgblocks'
@@ -2635,7 +2635,7 @@ export function OrgInboxModal({ inbox, net, map, slug, toast, close, jumpTo,
             <div className="org-thread-view" role="status">
               <span className="dim">thread</span>
               <ThreadLink org={slug} peer={view.peer} name={view.name} />
-              <HubContactChip address={view.peer.replace(/^@net:/, '')} thread={view.name} />
+              <HubContactChip address={threadPeer(view.peer)} thread={view.name} />
               <button type="button" onClick={() => setView(null)}>show all mail</button>
             </div>
           )}
