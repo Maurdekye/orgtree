@@ -74,6 +74,14 @@ async function lookup(value: Record<string, unknown>): Promise<string> {
   return `username=${username}\npassword=${password}\n\n`
 }
 
+export interface CoreStatus {
+  stopped: boolean
+  generation?: string
+  engineGone?: boolean
+  transitioning?: boolean
+  watcherAlive?: boolean
+}
+
 export class CredentialBridge {
   private server?: Server
   private secret = randomBytes(32).toString('hex')
@@ -150,6 +158,34 @@ export class CredentialBridge {
     if (!response.ok) throw new Error('The engine could not confirm the application lifecycle operation.')
     const result = await response.json() as {stopped?: boolean}
     return result.stopped === true
+  }
+  /** Authenticated desktop-membership heartbeat that also reads the engine's
+   *  in-process lifecycle snapshot, avoiding spawning `core-control status`
+   *  every 2 s while healthy. Older engines return `{stopped}` only. */
+  async coreStatus(origin: string, token: string): Promise<CoreStatus> {
+    if (process.platform !== 'win32') return {stopped: false}
+    if (!origin || !token) throw new Error('The engine is not available for this operation.')
+    const url = new URL(origin)
+    if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1') throw new Error('Invalid engine address')
+    await this.start()
+    const response = await fetch(origin + '/api/desktop/credential-bridge', {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(7000),
+      headers: {[TOKEN_HEADER]: token, 'Content-Type': 'application/json'},
+      body: JSON.stringify({pipe: this.pipe, secret: this.secret, pid: process.pid, core: 'desktop'}),
+    })
+    if (!response.ok) throw new Error('The engine could not confirm the application lifecycle operation.')
+    const result = await response.json() as Record<string, unknown>
+    if (result.stopped === true) return {stopped: true}
+    const generation = typeof result.generation === 'string' && result.generation.length > 0 ? result.generation : undefined
+    return {
+      stopped: false,
+      ...(generation ? {
+        generation,
+        engineGone: false,
+        transitioning: result.transitioning === true,
+        ...(typeof result.watcherAlive === 'boolean' ? {watcherAlive: result.watcherAlive} : {}),
+      } : {}),
+    }
   }
   /** Quitting: hand the bridge to the sign-in broker (orgtree-credential-broker)
    *  now instead of at its next poll. The engine releases only the holder:

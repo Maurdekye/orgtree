@@ -54,6 +54,7 @@ export class CoreLifecycle {
   private watchDesktop = false
   private armed = false
   private armedAt = 0
+  private lastArmAttemptAt = -Infinity
   private armedGeneration?: string
   private failure?: {generation: string; since: number; attempted: boolean}
   private noted?: {key: string; at: number}
@@ -153,12 +154,43 @@ export class CoreLifecycle {
     if (this.busy || this.cancelled) return
     this.busy = true
     try {
-      // The local journal also covers the engine disappearing before the HTTP
-      // registration can answer. No retry is allowed to clear its stop record.
-      const state = await this.native('status')
-      if (state.stopped) { this.shutdown(); return }
-      if (state.generation !== this.armedGeneration || Date.now() - this.armedAt >= 60000) this.armed = false
-      if (this.watchDesktop && !this.armed && !state.engineGone) {
+      const e = this.endpoint()
+      let state: {stopped?: boolean; generation?: string; engineGone?: boolean; transitioning?: boolean; watcherAlive?: boolean} | undefined
+      let httpChecked = false
+      // Healthy steady state: reuse the authenticated 2 s engine heartbeat to
+      // confirm liveness, stop state, generation and watcher health in-process
+      // instead of spawning `core-control status` (and conhost) every 2 s.
+      // Any HTTP error, missing generation, or active failure recovery falls
+      // back to the stamped native OS probe; HTTP timeout alone never proves death.
+      if (!this.failure && e.origin && e.token && typeof this.bridge.coreStatus === 'function') {
+        try {
+          const remote = await this.bridge.coreStatus(e.origin, e.token)
+          httpChecked = true
+          if (remote.stopped) { this.shutdown(); return }
+          if (remote.generation) state = remote
+        } catch {
+          httpChecked = true
+        }
+      }
+      if (!state) {
+        // The local journal also covers the engine disappearing before the HTTP
+        // registration can answer. No retry is allowed to clear its stop record.
+        state = await this.native('status')
+        if (state.stopped) { this.shutdown(); return }
+      }
+      const now = Date.now()
+      if (state.watcherAlive === true && state.generation) {
+        this.armed = true
+        this.armedAt = now
+        this.armedGeneration = state.generation
+      } else if (state.watcherAlive === false) {
+        this.armed = false
+      } else if (state.generation !== this.armedGeneration || now - this.armedAt >= 60000) {
+        this.armed = false
+      }
+      const armThrottleOk = state.watcherAlive !== false || now - this.lastArmAttemptAt >= 10000
+      if (this.watchDesktop && !this.armed && !state.engineGone && armThrottleOk) {
+        this.lastArmAttemptAt = now
         this.armed = (await this.command('arm')).armed === true
         this.armedAt = Date.now(); this.armedGeneration = state.generation
       }
@@ -180,8 +212,7 @@ export class CoreLifecycle {
         return
       }
       if (!state.engineGone) this.failure = undefined
-      const e = this.endpoint()
-      if (e.origin && await this.bridge.core(e.origin, e.token)) this.shutdown()
+      if (!httpChecked && e.origin && await this.bridge.core(e.origin, e.token)) this.shutdown()
     } catch { /* uncertain probes retry; they do not declare process death */ }
     finally { this.busy = false }
   }
