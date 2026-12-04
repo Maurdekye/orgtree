@@ -93,7 +93,8 @@ test('an answer without an agents list is an empty list: the group still renders
       await inAct(async () => { await flush(10) })
       assert.ok(seen.some(s => s.path === '/api/app-settings/live-feed/agents'), 'the agents were asked for')
       assert.ok(q('Live feed status'), 'the group is still there: ' + JSON.stringify(body))
-      assert.equal(q<HTMLSelectElement>('Token agent').options.length, 0)
+      // the agent picker (pickfield.tsx) offers nothing, so it cannot be opened
+      assert.equal(q<HTMLButtonElement>('Token agent').disabled, true)
     } finally { await view.unmount(); restore() }
   }
 })
@@ -108,7 +109,7 @@ test('a new token is shown once, then only its row remains; revoke calls DELETE'
   const seen: Seen[] = []; t.after(stub(seen))
   const v = await mountView(<LiveFeedSetting />, h => h); t.after(() => v.unmount()); await flush()
   await typeInto(q<HTMLInputElement>('Token label'), 'overlay')
-  assert.equal(q<HTMLSelectElement>('Token agent').value, 'A', 'the first live agent of the org is chosen')
+  assert.equal(q<HTMLButtonElement>('Token agent').querySelector('.pick-trigger-name')?.textContent, 'A', 'the first live agent of the org is chosen')
   const create = [...document.querySelectorAll('button')].find(b => b.textContent === 'New token')!
   await inAct(() => { create.click() }); await flush()
   assert.deepEqual(seen.find(s => s.method === 'POST')?.body, { label: 'overlay', org: 'o1', agent: 'A' })

@@ -2666,12 +2666,13 @@ export function OrgInboxModal({ inbox, net, map, slug, toast, close, jumpTo,
             onFocusAgent={focusAgent} newBinder={newThreadBinder} newBinderSeq={threadsTabSeq} />
         ) : tab === 'mail' ? (<>
           {view && (
-            <div className="org-thread-view" role="status">
-              <span className="dim">thread</span>
+            <div className="org-thread-view org-thread-banner" role="status">
+              <span className="field-label">showing the thread</span>
               <ThreadLink org={slug} peer={view.peer} name={view.name} />
+              <span className="dim">with</span>
               <HubContactChip address={threadPeer(view.peer)} thread={view.name} />
-              <button type="button" onClick={() => setView(null)}>show all mail</button>
               {viewState === 'absent' && <span className="dim" role="status">this thread is unavailable</span>}
+              <button type="button" className="org-thread-all" onClick={() => setView(null)}>show all mail</button>
             </div>
           )}
           <div className="org-audience-holders">
@@ -2689,11 +2690,14 @@ export function OrgInboxModal({ inbox, net, map, slug, toast, close, jumpTo,
                 (click: this window at that thread; right-click: the thread's menu); the Threads tab lists all.
                 THREADS-TODO(orgtree-desktop): fold a long row as AudienceHolderRows folds its chips. */}
             {threadChips(inbox).threads.length > 0 && (
-              <div className="org-thread-view" aria-label="threads">
-                <span className="dim">threads</span>
-                {threadChips(inbox).threads.map((t) => (
-                  <ThreadLink key={`${t.peer}/${t.name}`} org={slug} peer={t.peer} name={t.name} />
-                ))}
+              // labelled and laid out as the two rows of holders above it are (AudienceHolderRows)
+              <div className="org-thread-chips" aria-label="threads">
+                <div className="field-label">threads</div>
+                <div className="org-thread-view">
+                  {threadChips(inbox).threads.map((t) => (
+                    <ThreadLink key={`${t.peer}/${t.name}`} org={slug} peer={t.peer} name={t.name} />
+                  ))}
+                </div>
               </div>
             )}
             <span className="dim" style={{ fontSize: 11.5 }}>

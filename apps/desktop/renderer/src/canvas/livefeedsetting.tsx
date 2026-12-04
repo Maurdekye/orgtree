@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { listOrgs, req } from '../api'
 import type { OrgListEntry, RuntimeSettingsPayload } from '../types'
 import { SetBlock, SetGroup, SetRow, SetToggle } from './settingskit'
+import { PickField } from './pickfield'
 
 type Feed = Pick<RuntimeSettingsPayload, 'live_feed_enabled' | 'live_feed_port' | 'live_feed_status'>
 export type FeedToken = { id: string; label: string; org: string; agent: string; created_at: string; last_used: string | null; agent_live?: boolean }
@@ -92,9 +93,9 @@ export function LiveFeedSetting() {
         <select aria-label="Token organization" value={org} disabled={busy} onChange={e => setOrg(e.target.value)}>
           {orgs.map(o => <option key={o.slug} value={o.slug}>{o.name || o.slug}</option>)}
         </select>
-        <select aria-label="Token agent" value={agent} disabled={busy} onChange={e => setAgent(e.target.value)}>
-          {agents.map(a => <option key={a} value={a}>{a}</option>)}
-        </select>
+        {/* THE searchable picker wherever an agent is chosen (USER 2026-12-04; pickfield.tsx) */}
+        <PickField label="Token agent" value={agent} disabled={busy || !agents.length} onPick={o => setAgent(o.id)}
+          options={agents.map(a => ({ id: a, kind: 'plain' as const }))} />
         <button type="button" disabled={busy || !label.trim() || !org || !agent.trim()} onClick={create}>New token</button>
       </SetRow>
       {fresh && <SetRow label={`Token for ${fresh.label}`} hint="Copy it now. It is not shown again.">

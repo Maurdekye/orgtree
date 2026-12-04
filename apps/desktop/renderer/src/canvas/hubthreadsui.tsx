@@ -10,7 +10,9 @@ import type { ReactNode } from 'react'
 import { getOrgThreads, orgThreadAction } from '../api'
 import type { OrgThreadAction } from '../api'
 import type { HubThread, NetHub, ToastFn } from '../types'
-import { HubContactChip, ORG_INBOX_CLOSED_TOOLTIP, openOrgInboxThread, orgInboxThreadRoute, triggerHubAddress } from './agentmentions'
+import { HubContactChip, ORG_INBOX_CLOSED_TOOLTIP, nodeActivity, openOrgInboxThread, orgInboxThreadRoute, triggerHubAddress } from './agentmentions'
+import { PickField } from './pickfield'
+import type { PickOption } from './pick'
 import { copyToClipboard } from './contextmenu'
 import { NodeLink } from './identity'
 import { EventCard, eventSurface } from '../events/card'
@@ -178,18 +180,28 @@ export function HeldThreadChips({ org, id, toast }: { org: string; id: string; t
 
 type ThreadNet = { slug?: string | null; hubs?: readonly NetHub[] } | null | undefined
 
-/** A node picker as one `select`: choosing a node sends the action at once. */
-function NodeSelect({ label, choices, onPick, disabled, title }: {
-  label: string; choices: { id: string; project: boolean }[]; onPick: (l: Link) => void; disabled?: boolean; title?: string }) {
+/** The nodes a thread can be linked to, as THE searchable picker lists them (pickfield.tsx; USER 2026-12-04: a
+ *  plain dropdown of every agent is unwieldy in a large org): an agent by its tier chip, a project by its mark, the
+ *  most recently active first. `nodes` is the canvas's map, which knows each node's tier and when it last worked. */
+export function threadNodeOptions(choices: readonly { id: string; project: boolean }[], nodes: readonly ThreadNode[]): PickOption[] {
+  const of = new Map(nodes.map((n) => [n.id, n] as const))
+  return choices.map((c) => {
+    const n = of.get(c.id)
+    return { id: c.id, kind: c.project ? 'project' as const : 'agent' as const, tier: c.project ? 'project' : n?.tier ?? null,
+      hint: c.project ? 'project' : undefined, at: n ? nodeActivity(n as Parameters<typeof nodeActivity>[0]) : 0 }
+  })
+}
+const pickedLink = (o: PickOption): Link => ({ name: o.id, kind: o.kind === 'project' ? 'project' : 'agent' })
+/** The stored form of a chosen binder (`a:<agent>`, `p:<project>`, hubthreads.ts `presetBinderArg`), and back. */
+const binderKey = (o: PickOption): string => !o.id ? '' : o.id === '@extern' ? '@extern' : (o.kind === 'project' ? 'p:' : 'a:') + o.id
+const binderId = (key: string): string => key === '@extern' ? key : key.slice(2)
+
+/** A node picker: choosing a node sends the action at once. */
+function NodePick({ label, choices, nodes, onPick, disabled, title }: {
+  label: string; choices: { id: string; project: boolean }[]; nodes: readonly ThreadNode[]; onPick: (l: Link) => void; disabled?: boolean; title?: string }) {
   return (
-    <select value="" aria-label={label} title={title} disabled={disabled || !choices.length}
-      onChange={(e) => {
-        const v = e.target.value
-        if (v) onPick({ name: v.slice(2), kind: v.startsWith('p:') ? 'project' : 'agent' })
-      }}>
-      <option value="">{label}</option>
-      {choices.map((c) => <option key={c.id} value={(c.project ? 'p:' : 'a:') + c.id}>{c.project ? `project ${c.id}` : c.id}</option>)}
-    </select>
+    <PickField label={label} title={title} disabled={disabled || !choices.length} options={threadNodeOptions(choices, nodes)}
+      onPick={(o) => { if (o.id) onPick(pickedLink(o)) }} />
   )
 }
 
@@ -225,16 +237,16 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
   useEffect(() => { if (newBinder) setBinder('a:' + newBinder) }, [newBinder, newBinderSeq])
   if (support === 'none') return null
   const rows = threadRows(mergeThreads(all, inbox?.threads))
-  const contacts = threadContacts(net)
+  const contacts: PickOption[] = threadContacts(net).map((c) => ({ id: c.address, kind: 'net', label: c.name ?? c.address, hint: c.name ? c.address : undefined }))
   const peer = threadPeer(contact), slugName = threadSlug(title)
   const canCreate = support === 'ok' && !!peer && validThreadName(slugName)
-  const binders = threadNodeChoices(nodes, 'binder')
+  const binders = threadNodeOptions(threadNodeChoices(nodes, 'binder'), nodes)
   const hubWhy = support === 'hub' ? NO_THREADS_HUB : undefined
   const requests = inbox?.thread_requests ?? [], presets = inbox?.thread_presets ?? []
   return (
     <div className="org-threads">
       {support === 'hub' && <div className="dim org-threads-note" role="note">{NO_THREADS_HUB}</div>}
-      <form className="org-threads-new row" onSubmit={(e) => {
+      <form className="org-threads-new" aria-label="New thread" onSubmit={(e) => {
         e.preventDefault()
         if (!canCreate) return
         const to: Link | null = binder ? { name: binder.slice(2), kind: binder.startsWith('p:') ? 'project' : 'agent' } : null
@@ -242,11 +254,10 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
           to ? `Thread ${slugName} created and bound to ${threadNodeWords(to)}` : `Thread ${slugName} created`,
           () => { setTitle(''); again() })
       }}>
-        <input aria-label="Contact" placeholder="contact (hub address)" value={contact} list={`thread-contacts-${slug}`}
-          disabled={support !== 'ok'} title={hubWhy} onChange={(e) => setContact(e.target.value)} />
-        <datalist id={`thread-contacts-${slug}`}>
-          {contacts.map((c) => <option key={c.address} value={c.address}>{c.name ?? c.address}</option>)}
-        </datalist>
+        <span className="field-label">new thread</span>
+        {/* any hub address may be typed; the list suggests the contacts the org's hubs know */}
+        <PickField label="Contact" options={contacts} disabled={support !== 'ok'} title={hubWhy} onPick={() => {}}
+          free={{ text: contact, onText: setContact, placeholder: 'contact (hub address)' }} />
         {/* no standing hint: the rule of a name shows only while what was typed holds something a name cannot
             have, drawn OVER what lies below so the form does not move (user 2026-12-04; hubthreads.ts
             `threadNameNote`, as Hubchat's draft row does it) */}
@@ -255,11 +266,8 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
             disabled={support !== 'ok'} title={hubWhy} onChange={(e) => setTitle(e.target.value)} />
           {threadNameNote(title) && <span className="org-threads-rule" role="status">{threadNameNote(title)}</span>}
         </span>
-        <select aria-label="Binder of the new thread" value={binder} disabled={support !== 'ok'} title={hubWhy}
-          onChange={(e) => setBinder(e.target.value)}>
-          <option value="">no binder</option>
-          {binders.map((c) => <option key={c.id} value={(c.project ? 'p:' : 'a:') + c.id}>{c.project ? `project ${c.id}` : c.id}</option>)}
-        </select>
+        <PickField label="Binder of the new thread" none="no binder" value={binder ? binderId(binder) : ''} options={binders}
+          disabled={support !== 'ok'} title={hubWhy} onPick={(o) => setBinder(binderKey(o))} />
         <button type="submit" disabled={!canCreate}
           title={hubWhy ?? (canCreate ? undefined : 'Give a contact and a name')}>{binder ? 'Create and bind' : 'Create thread'}</button>
       </form>
@@ -293,18 +301,20 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
         ? <div className="dim org-threads-empty">{all || err ? 'No threads yet.' : 'Loading threads…'}</div>
         : (
           <div className="org-threads-rows" role="list">
-            {rows.map(({ key, thread: t, status, pending }) => {
+            {/* what each column holds, said once (the rows carry no labels of their own) */}
+            <div className="org-threads-head" aria-hidden="true"><span>thread</span><span>handled by</span><span /></div>
+            {rows.map(({ key, thread: t, pending }, i) => {
               const { actions, disabled } = threadRowActions(t, support)
               const base = { peer: t.peer, thread: t.name }
               return (
-                <div key={key} role="listitem" className={'org-threads-row' + (t.open ? '' : ' closed')}>
-                  <span className="org-threads-name">
+                <div key={key} role="listitem" className={'org-threads-row' + (t.open ? '' : ' closed') + (!t.open && rows[i - 1]?.thread.open !== false ? ' first-closed' : '')}>
+                  <span className="org-threads-id">
                     <ThreadLink org={slug} peer={t.peer} name={t.name} />
                     <HubContactChip address={threadPeer(t.peer)} thread={t.name} />
-                  </span>
-                  <span className="org-threads-state">
-                    {status.state === 'closed' ? 'closed'
-                      : <>{pending ? 'pending · ' : ''}this org: {status.ours}{status.theirs ? <> · contact: {status.theirs}</> : null}</>}
+                    {/* its lifecycle only: open says nothing, and no side's activity is listed here (USER
+                        2026-12-04, on Hubchat's list: "just remove the whole "active / active now" labels from
+                        threads generally"); the link's hover still tells both sides' status */}
+                    {!t.open ? <span className="org-threads-state">closed</span> : pending ? <span className="org-threads-state">pending</span> : null}
                   </span>
                   <span className="org-threads-links">
                     {t.binder ? (
@@ -316,7 +326,7 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
                           onClick={() => sendThread(slug, toast, { action: 'revoke', ...base, ...linkArg(t.binder!), role: 'primary' },
                             `${threadNodeWords(t.binder!)} no longer holds the thread ${t.name}`, again)}>✕</button>
                       </span>
-                    ) : <span className="dim">no binder</span>}
+                    ) : <span className="org-threads-nobinder">no binder</span>}
                     {(t.weak ?? []).map((w) => (
                       <span key={w.name} className="badge thread-held weak-link">
                         <NodeLink id={w.name} tier={tierOf.get(w.name)} onFocus={onFocusAgent} />
@@ -328,12 +338,12 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
                   </span>
                   <span className="org-threads-actions">
                     {(actions.includes('bind') || actions.includes('move')) && (
-                      <NodeSelect label={t.binder ? 'Move to…' : 'Bind to…'} choices={threadNodeChoices(nodes, 'binder', t)}
+                      <NodePick label={t.binder ? 'Move to…' : 'Bind to…'} nodes={nodes} choices={threadNodeChoices(nodes, 'binder', t)}
                         onPick={(l) => sendThread(slug, toast, { action: 'grant', ...base, ...linkArg(l), role: 'primary' },
                           `${threadNodeWords(l)} now holds the thread ${t.name}`, again)} />
                     )}
                     {actions.includes('weak') && (
-                      <NodeSelect label="Add weak link…" choices={threadNodeChoices(nodes, 'weak', t)}
+                      <NodePick label="Add weak link…" nodes={nodes} choices={threadNodeChoices(nodes, 'weak', t)}
                         onPick={(l) => sendThread(slug, toast, { action: 'grant', ...base, agent: l.name, role: 'weak' },
                           `${l.name} has a weak link to ${t.name}`, again)} />
                     )}
@@ -353,23 +363,20 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
         )}
       {presets.length > 0 && (
         <div className="org-threads-presets">
-          <div className="dim">Thread presets from the template</div>
+          <div className="field-label">thread presets from the template</div>
           {presets.map((p) => {
             const to = threadPeer(presetContact[p.id] ?? '')
             // a preset whose binder was left out of the template is used only once someone is chosen for it
             const binderArg = presetBinderArg(p, presetBinder[p.id])
             return (
-              <div key={p.id} className="org-threads-preset row">
+              <div key={p.id} className="org-threads-preset">
                 <span><code>{p.name}</code> <span className="dim">{presetLinksWords(p)}</span></span>
-                <input aria-label={`Contact for the preset ${p.name}`} placeholder="Use with a contact…" list={`thread-contacts-${slug}`}
-                  value={presetContact[p.id] ?? ''} onChange={(e) => setPresetContact((m) => ({ ...m, [p.id]: e.target.value }))} />
+                <PickField label={`Contact for the preset ${p.name}`} options={contacts} onPick={() => {}}
+                  free={{ text: presetContact[p.id] ?? '', onText: (text) => setPresetContact((m) => ({ ...m, [p.id]: text })), placeholder: 'Use with a contact…' }} />
                 {p.binder_missing && (
-                  <select aria-label={`Binder for the preset ${p.name}`} value={presetBinder[p.id] ?? ''}
-                    onChange={(e) => setPresetBinder((m) => ({ ...m, [p.id]: e.target.value }))}>
-                    <option value="">choose a binder…</option>
-                    <option value="@extern">no binder (the org mailbox)</option>
-                    {binders.map((c) => <option key={c.id} value={(c.project ? 'p:' : 'a:') + c.id}>{c.project ? `project ${c.id}` : c.id}</option>)}
-                  </select>
+                  <PickField label={`Binder for the preset ${p.name}`} none="choose a binder…" value={presetBinder[p.id] ? binderId(presetBinder[p.id]!) : ''}
+                    options={[{ id: '@extern', label: 'no binder (the org mailbox)', kind: 'plain' }, ...binders]}
+                    onPick={(o) => setPresetBinder((m) => ({ ...m, [p.id]: binderKey(o) }))} />
                 )}
                 <button type="button" disabled={!to || support !== 'ok' || !binderArg}
                   title={hubWhy ?? (!binderArg ? 'Its binder was left out of the template: choose one first' : undefined)}

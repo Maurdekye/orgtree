@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { req } from './api'
 import { DocumentDownload } from './canvas/download'
+import { PickField } from './canvas/pickfield'
 import { MockupOpen } from './canvas/docs'
 import { AutorenewIcon } from './icons'
 import { isNoticeRow } from './events/decode'
@@ -50,9 +51,11 @@ export function HistoryView({ slug }: { slug: string }) {
       <label>Records <select aria-label="History records" value={section} onChange={e => {
         setSection(e.target.value); setCursors([''])
       }}>{sources?.collections?.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}</select></label>
-      {needsNode && <label>Agent <select aria-label="History agent" value={node} onChange={e => {
-        setNode(e.target.value); setCursors([''])
-      }}>{sources?.nodes?.map(n => <option key={n.id} value={n.id}>{n.id}{n.state === 'live' ? '' : ` (${n.state})`}</option>)}</select></label>}
+      {/* THE searchable picker wherever an agent is chosen (USER 2026-12-04; pickfield.tsx): an org's history
+          lists every agent it ever had */}
+      {needsNode && <label>Agent <PickField label="History agent" value={node}
+        options={(sources?.nodes ?? []).map(n => ({ id: n.id, kind: 'plain' as const, label: n.state === 'live' ? n.id : `${n.id} (${n.state})` }))}
+        onPick={o => { setNode(o.id); setCursors(['']) }} /></label>}
       <button type="button" className="iconbtn" aria-label="Refresh history" title="Refresh history" onClick={restart}><AutorenewIcon fontSize="inherit" /></button>
     </div>
     <p className="dim">Records are kept until manually removed. Newest entries appear first.</p>

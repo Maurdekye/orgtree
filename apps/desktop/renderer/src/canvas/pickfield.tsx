@@ -1,0 +1,168 @@
+// canvas/pickfield.tsx: THE searchable picker, wherever an agent, a project or a contact is chosen from a list.
+//
+// USER 2026-12-04 13:01Z (4.9.0-alpha.1): "these dropdowns get super unwieldly to work with when there are many
+// agents, make it a "searchable" custom dropdwon component that works somewhat like the @ mention list: show only
+// the top 10 most relevant entries, and allow typing to filter it down. do this for all locations in the app where
+// an agent may be selected." 13:34Z: "same rework for this contact selection menu".
+//
+// It IS the @ list to look at: the same panel and rows (styles.css `.agent-mentions`, `.agent-mention-item`), an
+// agent by its tier chip, a project by its mark, a contact by its picture. What it lists is decided in pick.ts.
+//
+// Two shapes, one list:
+//   - a CHOICE (no `free`): a button that names what is chosen (or what picking does); opened, it is a search box.
+//   - FREE text (`free`): a text field whose own text is the value, with the list as suggestions (a hub address may
+//     always be typed in full).
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import { TierChip } from './identity'
+import { NetMark, netMention } from './netmentions'
+import { PICK_MAX, pickMatches, pickMoreLine, pickStep } from './pick'
+import type { PickOption } from './pick'
+
+export interface PickFieldProps {
+  /** the control's name (aria-label), and what a choice's button says while nothing is chosen */
+  label: string
+  options: readonly PickOption[]
+  /** an entry was picked; the "nothing" entry gives `{ id: '' }` */
+  onPick: (o: PickOption) => void
+  /** a choice: the id that is chosen now (its row is marked and the button names it) */
+  value?: string | null
+  /** a choice: the words of an entry that chooses nothing ("no binder"), listed first while nothing is typed */
+  none?: string
+  /** free text: the field's own text is the value, and the list suggests */
+  free?: { text: string; onText: (text: string) => void; placeholder?: string }
+  disabled?: boolean
+  title?: string
+  className?: string
+}
+
+/** How an entry's row is marked: as the @ list marks the same thing. */
+function PickMark({ o }: { o: PickOption }): ReactNode {
+  if (o.kind === 'project') return <TierChip tier="project" agentName={o.id} />
+  if (o.kind === 'agent') return <TierChip tier={o.tier} />
+  if (o.kind === 'net') return <span className="mention-net-mark" aria-hidden="true"><NetMark info={netMention(o.id.startsWith('@') ? o.id : '@net:' + o.id)} /></span>
+  return null
+}
+
+const LIST_MAX_H = 320, GAP = 4
+
+/** Where the list goes: under its field, or over it when there is more room there. */
+function placeList(field: DOMRect, view: { width: number; height: number }): { left: number; minWidth: number; maxHeight: number; top?: number; bottom?: number } {
+  const below = view.height - field.bottom - GAP - 8, above = field.top - GAP - 8
+  const under = below >= Math.min(LIST_MAX_H, 180) || below >= above
+  const left = Math.max(8, Math.min(field.left, view.width - 8 - Math.max(field.width, 200)))
+  return under
+    ? { left, minWidth: field.width, maxHeight: Math.max(80, Math.min(LIST_MAX_H, below)), top: field.bottom + GAP }
+    : { left, minWidth: field.width, maxHeight: Math.max(80, Math.min(LIST_MAX_H, above)), bottom: view.height - field.top + GAP }
+}
+
+export function PickField({ label, options, onPick, value, none, free, disabled, title, className }: PickFieldProps) {
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [active, setActive] = useState(free ? -1 : 0)
+  const [at, setAt] = useState<ReturnType<typeof placeList> | null>(null)
+  const wrap = useRef<HTMLSpanElement | null>(null)
+  const input = useRef<HTMLInputElement | null>(null)
+  const typed = free ? free.text : query
+  const { shown, more } = pickMatches(options, typed, PICK_MAX)
+  // the entry that chooses nothing leads the list while nothing is typed
+  const rows: PickOption[] = none && !free && !typed.trim() ? [{ id: '', label: none, kind: 'plain' }, ...shown] : shown
+  const chosen = value ? options.find((o) => o.id === value) ?? { id: value } : null
+  const on = Math.min(active, rows.length - 1)
+
+  const shut = () => { setOpen(false); setQuery(''); setActive(free ? -1 : 0) }
+  const pick = (o: PickOption) => {
+    if (free) free.onText(o.id)
+    onPick(o)
+    shut()
+  }
+  // the list follows its field: placed when it opens and whenever the page scrolls or the window changes size
+  useLayoutEffect(() => {
+    if (!open) { setAt(null); return }
+    const el = wrap.current, win = el?.ownerDocument?.defaultView
+    if (!el || !win) return
+    const place = () => setAt(placeList(el.getBoundingClientRect(), { width: win.innerWidth, height: win.innerHeight }))
+    place()
+    win.addEventListener('resize', place)
+    win.addEventListener('scroll', place, true)
+    return () => { win.removeEventListener('resize', place); win.removeEventListener('scroll', place, true) }
+  }, [open])
+  // a choice's search box takes the keyboard as it opens
+  useEffect(() => { if (open && !free) input.current?.focus() }, [open, free])
+
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      if (!open) { setOpen(true); return }
+      setActive(pickStep(on, e.key, rows.length))
+    } else if (e.key === 'Enter') {
+      // free text with nothing marked: Enter is the form's (what was typed is the value)
+      const o = open ? rows[on] : undefined
+      if (!o) { if (!free) e.preventDefault(); return }
+      e.preventDefault()
+      pick(o)
+    } else if (e.key === 'Escape') {
+      if (!open) return
+      // the list closes; the window around it stays
+      e.preventDefault()
+      e.stopPropagation()
+      shut()
+    } else if (e.key === 'Tab') shut()
+  }
+
+  const body = wrap.current?.ownerDocument?.body ?? (typeof document !== 'undefined' ? document.body : null)
+  const list = open && at && body && (rows.length > 0 || !free)
+    ? createPortal(
+        <div className="agent-mentions pick-list" role="listbox" aria-label={label}
+          style={{ position: 'fixed', zIndex: 10000, left: at.left, minWidth: at.minWidth, maxHeight: at.maxHeight, ...(at.top !== undefined ? { top: at.top } : { bottom: at.bottom }) }}>
+          {rows.map((o, i) => (
+            <button key={o.kind === 'plain' && !o.id ? ' none' : `${o.kind ?? ''}:${o.id}`} type="button" role="option"
+              aria-selected={i === on}
+              data-streamer-field={o.kind === 'net' ? 'external' : undefined}
+              title={o.kind === 'net' ? o.id : undefined}
+              className={'agent-mention-item' + (i === on ? ' active on' : '') + (value && o.id === value ? ' pick-chosen' : '') + (o.id ? '' : ' pick-none')}
+              // mouse DOWN picks, so the field never loses the keyboard to the list
+              onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); pick(o) }}
+              onMouseEnter={() => setActive(i)}>
+              <PickMark o={o} />
+              <span className="agent-mention-name">{o.label ?? o.id}</span>
+              {o.hint && <span className="pick-hint">{o.hint}</span>}
+            </button>
+          ))}
+          {rows.length === 0 && <div className="pick-empty" role="status">Nothing matches</div>}
+          {more > 0 && <div className="pick-more" role="status">{pickMoreLine(more)}</div>}
+        </div>,
+        body,
+      )
+    : null
+
+  const box = (
+    <input ref={input} className="pick-input" role="combobox" aria-label={label} aria-expanded={open} aria-autocomplete="list"
+      autoComplete="off" spellCheck={false} disabled={disabled} title={title}
+      placeholder={free ? free.placeholder : label} value={typed}
+      onChange={(e) => {
+        if (free) free.onText(e.target.value); else setQuery(e.target.value)
+        setOpen(true)
+        setActive(free ? -1 : 0)
+      }}
+      onFocus={() => { if (free) setOpen(true) }}
+      onMouseDown={() => { if (free && !open) setOpen(true) }}
+      onBlur={shut}
+      onKeyDown={onKeyDown} />
+  )
+  return (
+    <span ref={wrap} className={'pick-field' + (free ? ' free' : '') + (open ? ' open' : '') + (className ? ' ' + className : '')}>
+      {free || open ? box : (
+        <button type="button" className="pick-trigger" aria-label={label} aria-haspopup="listbox" aria-expanded={false}
+          disabled={disabled} title={title} onClick={() => setOpen(true)}
+          onKeyDown={(e) => { if (e.key === 'ArrowDown') { e.preventDefault(); setOpen(true) } }}>
+          {chosen ? <><PickMark o={chosen} /><span className="pick-trigger-name">{chosen.label ?? chosen.id}</span></>
+            : <span className="pick-trigger-name">{value === undefined ? label : none ?? label}</span>}
+          <span className="pick-caret" aria-hidden="true">▾</span>
+        </button>
+      )}
+      {list}
+    </span>
+  )
+}
