@@ -1625,7 +1625,7 @@ async fn http_hub(features: &'static [&'static str]) -> (String, Arc<std::sync::
             } else {
                 count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if features.contains(&"threads") && text.starts_with("POST /api/threads/state ") {
-                    ("200 OK", json!({ "thread": { "id": "t-made", "with": asked["with"], "thread": asked["thread"], "state": asked["state"], "rev": 2, "state_by": asked["slug"] } }).to_string())
+                    ("200 OK", json!({ "thread": { "id": asked["thread_ref"], "with": asked["with"], "thread": asked["thread"], "state": asked["state"], "rev": 2, "state_by": asked["slug"] } }).to_string())
                 } else if features.contains(&"threads") && text.starts_with("POST /api/threads ") {
                     // a hub with threads makes the thread it is asked for
                     ("200 OK", json!({ "thread": { "id": "t-made", "with": asked["with"], "thread": asked["thread"], "state": "open", "rev": 1, "created_by": asked["slug"] } }).to_string())
@@ -1744,9 +1744,15 @@ async fn a_hub_without_threads_refuses_a_new_thread_before_anything_is_written()
         let t = HubThread { id: "t-held".into(), with: contact.into(), thread: "kept".into(), open: false, rev: 1, created_by: Some(OURS.into()), created_at: None, state_by: Some(OURS.into()), state_at: None };
         hub_threads::hear_news(&w.e, w.org, hub, OURS, &[News::Is(t)], None).await.unwrap();
     }
-    let partly = crate::net::threads::set_state(&w.e, w.org, PEER, "kept", true).await.unwrap_err().to_string();
-    assert_eq!(partly, format!("thread kept with {PEER} was reopened on 1 mail hub(s), but not on: mail hub old-first (it has no thread support: threads need Mail hub 2.7.0 or later)"));
+    let held = || async {
+        w.c.query("SELECT hub, open FROM ot.hub_threads WHERE org_id=$1 AND name='kept' ORDER BY hub", &[&w.org]).await.unwrap().iter().map(|r| (r.get::<_, String>(0), r.get::<_, bool>(1))).collect::<Vec<_>>()
+    };
+    assert_eq!(held().await, vec![("new-second".to_string(), false), ("old-first".to_string(), false)], "POSITIVE CONTROL: closed on both");
+    // through the tool; the hub answers with the thread it was asked about (its `thread_ref`), which is recorded
+    let partly = w.run(&Actor::User, json!({"action": "reopen", "peer": PEER, "thread": "kept"})).await.unwrap_err().to_string();
+    assert!(partly.contains("was reopened on 1 mail hub(s), but not on: mail hub old-first (it has no thread support: threads need Mail hub 2.7.0 or later)"), "{partly}");
     assert_eq!((old_asked.load(SeqCst), new_asked.load(SeqCst)), (0, 2), "the hub with threads was asked, the other was not");
+    assert_eq!(held().await, vec![("new-second".to_string(), true), ("old-first".to_string(), false)], "open where it could be reopened, as it was on the older hub");
 
     // CONTROL: the measure sees an intent that is written and taken away (a hub that says no after it was asked)
     faked(vec![Err("the hub said no".into())], async {
