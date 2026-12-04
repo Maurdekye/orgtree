@@ -127,7 +127,7 @@ async fn create_and_bind_gives_the_thread_to_one_agent_and_tells_the_holders() {
         assert_eq!((out["created"].clone(), out["pending"].clone(), out["binder"]["name"].clone(), out["binder"]["kind"].clone()), (json!(true), json!(false), json!("scout"), json!("agent")), "{out}");
         let link = hub_threads::binder(&w.c, w.org, PEER, "auth-fix").await.unwrap().expect("POSITIVE CONTROL: the binding is recorded");
         assert_eq!((link.node.as_str(), link.kind.as_str(), link.role.as_str(), link.pending), ("scout", "agent", "primary", false));
-        assert_eq!(w.mails(w.front, "bound thread auth-fix with @net:alex.3f9c2a to scout").await, 1, "the mailbox holder is told, once");
+        assert_eq!(w.mails(w.front, "bound thread auth-fix with @net:alex.3f9c2a to agent scout").await, 1, "the mailbox holder is told, once");
         assert_eq!(w.mails(w.scout, "bound thread auth-fix with @net:alex.3f9c2a to you").await, 1, "the bound agent is told");
         assert_eq!(w.mails(w.boss, "bound thread auth-fix").await, 0, "nobody else is");
         // the link lists the thread before any hub names it; the hub's word makes it known

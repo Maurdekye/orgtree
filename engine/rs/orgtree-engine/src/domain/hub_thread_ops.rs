@@ -1016,9 +1016,17 @@ pub async fn settle_pending(engine: &Arc<Engine>, org_id: i64) -> Result<usize> 
                     tracing::debug!(org_id, why = %why, "a pending thread create is still not known");
                     End::Wait
                 }
-                Err(e) => {
+                // ONLY A REFUSAL ENDS IT. A refusal is the hub's word, or ours that the hub is no longer the
+                // organization's (`UserError`). Anything else is a failure on this side (the database, the pool): it
+                // says nothing about what the hub did with the operation, so the links and their operation id stay
+                // and the same question is asked again (review 2026-12-04: every error dropped the links).
+                Err(e) if e.chain().any(|c| c.downcast_ref::<crate::domain::UserError>().is_some()) => {
                     tracing::warn!(org_id, error = %format!("{e:#}"), "the hub refused a pending thread create; its links are dropped");
                     End::Drop
+                }
+                Err(e) => {
+                    tracing::warn!(org_id, error = %format!("{e:#}"), "a pending thread create could not be asked about now; it is kept and asked again");
+                    End::Wait
                 }
             },
             // nothing was sent to any hub for it

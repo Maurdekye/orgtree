@@ -1168,24 +1168,24 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
         // a thread message never takes the plain send: a hub without threads must refuse it, not deliver it into the
         // main conversation
         let url = match &thread { Some(_) => format!("{addr}/api/threads/send"), None => format!("{addr}/api/send") };
-        let mut payload = outgoing_payload(&r, &net_id, &p.net_slug, att_ids)?;
         // that hub's id of the thread the row was queued for goes with the message (`thread_ref`): a hub that
         // has removed it and made another under the name refuses the message as for an unknown thread, and the
         // row ends there (below). Never sent by its name alone.
-        if let Some(name) = &thread {
-            match refs.get(&hid).and_then(|v| v.as_str()).filter(|i| !i.is_empty()) {
-                Some(id) => payload["thread_ref"] = json!(id),
+        let thread_ref = match &thread {
+            None => None,
+            Some(name) => match refs.get(&hid).and_then(|v| v.as_str()).filter(|i| !i.is_empty()) {
+                Some(id) => Some(id.to_string()),
                 None => {
                     stamp(engine, org_id, row_id, last_err.as_deref(), &format!("the mail hub chosen for thread {name} does not hold the thread this was written for"), false).await?;
                     continue;
                 }
-            }
-        }
+            },
+        };
         let res = request(engine, &[org_id], HTTP
             .post(url)
             .timeout(Duration::from_secs(30))
             .header("X-Org-Auth", p.auth())
-            .json(&payload)).await;
+            .json(&outgoing_payload(&r, &net_id, &p.net_slug, att_ids, thread_ref.as_deref())?)).await;
         match res {
             Ok(resp) if resp.status().is_success() => {
                 let client = engine.db.get().await?;
@@ -1265,7 +1265,7 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
 
 /// The exact hub wire payload, shared with the isolated engine proof.
 #[logged]
-fn outgoing_payload(row: &tokio_postgres::Row, net_id: &str, from: &str, attachments: Vec<String>) -> Result<Value> {
+fn outgoing_payload(row: &tokio_postgres::Row, net_id: &str, from: &str, attachments: Vec<String>, thread_ref: Option<&str>) -> Result<Value> {
     let at: chrono::DateTime<chrono::Utc> = row.get(4);
     let mut payload = json!({ "id": net_id, "to": row.get::<_, String>(2).trim_start_matches("@net:"),
         "body": row.get::<_, String>(3), "kind": row.get::<_, String>(8),
@@ -1299,6 +1299,11 @@ fn outgoing_payload(row: &tokio_postgres::Row, net_id: &str, from: &str, attachm
     // rides the wire.
     if let Ok(Some(thread)) = row.try_get::<_, Option<String>>("hub_thread") {
         payload["thread_id"] = json!(thread);
+    }
+    // ...and the receiving hub's own id of that thread, so it is never taken by its name alone. Every key of the
+    // wire is set in this function: the drain adds none after it.
+    if let Some(id) = thread_ref {
+        payload["thread_ref"] = json!(id);
     }
     Ok(payload)
 }
@@ -1543,7 +1548,7 @@ pub async fn rig_outgoing(engine: &Engine, org_id: i64, kind: &str, body: &str, 
     let row = client.query_one(
         "SELECT id,org_id,peer,body,at,attachments,net_id,last_err,kind,reply_to,replies FROM ot.org_inbox WHERE uid=$1", &[&uid],
     ).await?;
-    outgoing_payload(&row, &row.get::<_, String>(6), "sender.rig", vec![])
+    outgoing_payload(&row, &row.get::<_, String>(6), "sender.rig", vec![], None)
 }
 
 #[cfg(debug_assertions)]

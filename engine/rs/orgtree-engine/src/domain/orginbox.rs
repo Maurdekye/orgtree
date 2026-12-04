@@ -1728,8 +1728,9 @@ mod delivered_to_stays_inside_the_org {
             assert!(payload.contains(key), "the payload keeps {key}");
         }
         let assigned: BTreeSet<&str> = payload.split("payload[\"").skip(1).filter_map(|s| s.split('"').next()).collect();
-        assert_eq!(assigned, BTreeSet::from(["reply_to", "meta", "body", "thread_id"]), "the keys added after the literal");
-        assert!(net.contains("&outgoing_payload(&r, &net_id, &p.net_slug, att_ids)?"), "`from` is the org's hub address, not an agent");
+        assert_eq!(assigned, BTreeSet::from(["reply_to", "meta", "body", "thread_id", "thread_ref"]), "the keys added after the literal");
+        assert!(net.contains(".json(&outgoing_payload(&r, &net_id, &p.net_slug, att_ids, thread_ref.as_deref())?)"), "the drain sends what the function made, and adds no key");
+        assert!(net.contains("&outgoing_payload(&r, &net_id, &p.net_slug, att_ids, "), "`from` is the org's hub address, not an agent");
     }
     #[test] fn receipts_and_acks_carry_only_ids_states_and_times() {
         let net = include_str!("../net.rs");
