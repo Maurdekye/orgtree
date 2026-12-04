@@ -318,6 +318,17 @@ pub(crate) fn typing_peers(meta: &Value) -> Option<Vec<String>> {
         Some(k) => k.as_str()?,
     };
     let kind = stored_kind(kind)?;
+    // A named thread is for ONE recipient, counted before the local ones are left out below: with an agent beside
+    // the contact the send refuses (`send_one`), and one peer would have looked like a call the thread takes
+    // (review 2026-12-04, @threads-astra). A list of one is one.
+    let names_thread = match obj.get("thread") {
+        None | Some(Value::Null) => false,
+        Some(Value::String(t)) => !t.trim().is_empty(),
+        Some(_) => true,
+    };
+    if names_thread && list.len() != 1 {
+        return None;
+    }
     let net = |t: &str| t.trim().trim_start_matches('@').strip_prefix("net:").map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
     match obj.get("options").filter(|v| !v.is_null()) {
         Some(o) => {
@@ -951,6 +962,20 @@ pub(super) fn main_only_arg(args: &Value) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_named_thread_shows_typing_for_one_recipient_only() {
+        let peers = |m: Value| typing_peers(&m);
+        let one = Some(vec!["a.1".to_string()]);
+        assert_eq!(peers(json!({ "to": "@net:a.1", "thread": "auth-fix" })), one);
+        assert_eq!(peers(json!({ "to": ["@net:a.1"], "thread": "auth-fix" })), one, "a list of one is one");
+        // an agent beside the contact: the send refuses the thread, so nothing is signalled
+        assert_eq!(peers(json!({ "to": ["@net:a.1", "scout"], "thread": "auth-fix" })), None);
+        assert_eq!(peers(json!({ "to": ["@net:a.1", "@net:b.2"], "thread": "auth-fix" })), None);
+        // POSITIVE CONTROL: without a thread the same list signals to its one outside peer
+        assert_eq!(peers(json!({ "to": ["@net:a.1", "scout"] })), one);
+        assert_eq!(peers(json!({ "to": ["@net:a.1", "scout"], "thread": "  " })), one, "an empty thread field names none");
+    }
 
     #[test]
     fn main_only_is_a_boolean_and_never_beside_a_thread() {
