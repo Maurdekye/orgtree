@@ -228,3 +228,73 @@ pub async fn phone_dismiss(State(e): State<Arc<Engine>>) -> crate::http::error::
 pub async fn phone_tailscale_login() -> crate::http::error::ApiResult<Json<Value>> {
     crate::phone::tailscale_login().await.map(Json)
 }
+
+#[cfg(test)]
+mod processes_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    async fn call(engine: Arc<Engine>, token: Option<&str>, body: Value) -> (StatusCode, Value) {
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri("/api/desktop/processes")
+            .header("content-type", "application/json");
+        if let Some(tok) = token {
+            builder = builder.header(crate::http::TOKEN_HEADER, tok);
+        }
+        let req = builder.body(Body::from(body.to_string())).unwrap();
+        let resp = crate::http::router(engine).oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let json = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&bytes).to_string() }));
+        (status, json)
+    }
+
+    #[tokio::test]
+    async fn desktop_processes_endpoint_matches_running_image_without_spawning() {
+        let mut engine = Engine::for_tests(std::path::PathBuf::new());
+        Arc::get_mut(&mut engine).unwrap().cfg.desktop_token = "proc-test-token".into();
+
+        // Classified as local-only and refused to viewers and remote members.
+        assert!(crate::http::viewer::DENIED_FOR_VIEWER.contains(&"/api/desktop/processes"));
+        assert!(crate::remote::routes::LOCAL.contains(&"/api/desktop/processes"));
+        assert!(crate::remote_access::member::REFUSED.contains(&"/api/desktop/processes"));
+
+        // Unauthenticated requests are rejected.
+        let (unauth, _) = call(engine.clone(), None, json!({ "names": ["obs64.exe"] })).await;
+        assert!(matches!(unauth, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN), "unauth got {unauth}");
+
+        // Matches our own running test binary image name case-insensitively and ignores absent names.
+        let own = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().to_string();
+        let (status, body) = call(
+            engine.clone(),
+            Some("proc-test-token"),
+            json!({ "names": [own.to_uppercase(), "definitely-not-running-orgtree-probe.exe"] }),
+        ).await;
+        assert_eq!(status, StatusCode::OK, "body={body}");
+        assert_eq!(body["matched"], json!([own.to_ascii_lowercase()]));
+
+        // Empty list returns empty matched array.
+        let (empty_status, empty_body) = call(engine.clone(), Some("proc-test-token"), json!({ "names": [] })).await;
+        assert_eq!(empty_status, StatusCode::OK);
+        assert_eq!(empty_body["matched"], json!([]));
+
+        // Over-limit list is refused cleanly with 400.
+        let too_many: Vec<String> = (0..65).map(|i| format!("p{i}.exe")).collect();
+        let (bad_status, _) = call(engine.clone(), Some("proc-test-token"), json!({ "names": too_many })).await;
+        assert_eq!(bad_status, StatusCode::BAD_REQUEST);
+
+        // Standalone engine does not expose local desktop process checks.
+        let mut standalone = Engine::for_tests(std::path::PathBuf::new());
+        {
+            let cfg = &mut Arc::get_mut(&mut standalone).unwrap().cfg;
+            cfg.desktop_token = "proc-test-token".into();
+            cfg.standalone = true;
+        }
+        let (sa_status, _) = call(standalone, Some("proc-test-token"), json!({ "names": [own] })).await;
+        assert!(matches!(sa_status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND), "standalone got {sa_status}");
+    }
+}

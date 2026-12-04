@@ -559,6 +559,13 @@ pub fn codex_overrides(env: &[(String, String)]) -> Vec<String> {
     args
 }
 
+/// The JSON payload returned to the desktop's authenticated core-lifecycle
+/// heartbeat/action request.
+#[nolog]
+pub(crate) fn core_action_reply(_engine: &Engine, _action: &str, _pid: u32, stopping: bool) -> Value {
+    json!({"stopped": stopping})
+}
+
 #[nolog]
 pub fn route(path: &str) -> bool {
     path == REGISTER || path == REQUEST
@@ -770,7 +777,7 @@ async fn handle(engine: &Engine, req: Request) -> Result<Vec<u8>, Fail> {
             let stopping = engine.is_stopping() || engine.core.state.load().as_ref()
                 .is_some_and(|s| crate::core_state::stopped(&engine.cfg.data_root, s));
             if !accepted && !stopping { return Err(Fail::Denied); }
-            return Ok(json!({"stopped":stopping}).to_string().into_bytes());
+            return Ok(core_action_reply(engine, action, pid, stopping).to_string().into_bytes());
         }
         let host_only = match value.get("role").and_then(Value::as_str) {
             None if value.get("role").is_none() => false,
@@ -1702,5 +1709,67 @@ mod host_lease_tests {
         assert!(!same_rights(false, Some(true)), "an unelevated engine refuses an elevated helper");
         assert!(same_rights(false, None), "a helper that does not say is an unelevated one");
         assert!(!same_rights(true, None));
+    }
+
+    #[test]
+    fn core_desktop_heartbeat_includes_snapshot_and_watcher_health() {
+        let dir = std::env::temp_dir().join(format!("orgtree-core-hb-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = Engine::for_tests(dir.clone());
+        let pid = std::process::id();
+        let me = crate::core_process::identity(pid).unwrap();
+        let gone = crate::core_process::Identity { pid: u32::MAX, created: "0".into() };
+        let generation = "a".repeat(32);
+        let mut snap = crate::core_state::Snapshot {
+            generation: generation.clone(),
+            engine: me.clone(),
+            host: None,
+            desktop: Some(me.clone()),
+            helper: None,
+            sessions: vec![],
+            transition_until: 0,
+            transition_desktop: None,
+            installing: false,
+            completion_requested: false,
+        };
+        crate::core_state::write(&dir, &snap).unwrap();
+        engine.core.state.store(Some(Arc::new(snap.clone())));
+
+        // No watcher file yet -> watcherAlive is false, generation and transitioning included.
+        let r1 = core_action_reply(&engine, "desktop", pid, false);
+        assert_eq!(r1["stopped"], json!(false));
+        assert_eq!(r1["generation"], json!(generation));
+        assert_eq!(r1["transitioning"], json!(false));
+        assert_eq!(r1["watcherAlive"], json!(false));
+
+        // Live watcher matching this desktop -> watcherAlive is true.
+        std::fs::write(dir.join("core-recovery-watcher.json"), serde_json::to_vec(&(me.clone(), me.clone())).unwrap()).unwrap();
+        let r2 = core_action_reply(&engine, "desktop", pid, false);
+        assert_eq!(r2["watcherAlive"], json!(true));
+
+        // Dead watcher -> watcherAlive is false.
+        std::fs::write(dir.join("core-recovery-watcher.json"), serde_json::to_vec(&(me.clone(), gone)).unwrap()).unwrap();
+        let r3 = core_action_reply(&engine, "desktop", pid, false);
+        assert_eq!(r3["watcherAlive"], json!(false));
+
+        // Active transition is reflected.
+        snap.transition_until = crate::core_state::now() + 60_000;
+        crate::core_state::write(&dir, &snap).unwrap();
+        engine.core.state.store(Some(Arc::new(snap.clone())));
+        assert_eq!(core_action_reply(&engine, "desktop", pid, false)["transitioning"], json!(true));
+
+        // Non-desktop action or stopping omits snapshot fields.
+        assert!(core_action_reply(&engine, "complete", pid, false).get("generation").is_none());
+        let stopped = core_action_reply(&engine, "desktop", pid, true);
+        assert_eq!(stopped["stopped"], json!(true));
+        assert!(stopped.get("generation").is_none());
+
+        // Replacement generation on disk -> omit generation so desktop falls back to native probe.
+        let mut newer = snap.clone();
+        newer.generation = "b".repeat(32);
+        crate::core_state::write(&dir, &newer).unwrap();
+        assert!(core_action_reply(&engine, "desktop", pid, false).get("generation").is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
