@@ -298,6 +298,9 @@ pub struct Heard<'a> {
     /// the news starts over (asked from the beginning, or the hub said `reset`): every row of this hub is stale
     /// until it is named again
     pub start: bool,
+    /// a later page of news that started over: its threads are part of the same first reading, so they are no
+    /// news either (no `thread.created`), though nothing is marked stale again (review 2026-12-04, OT-10)
+    pub rest: bool,
 }
 
 /// One hub's row of a thread, as the merge reads it.
@@ -427,7 +430,7 @@ pub async fn hear_news(engine: &std::sync::Arc<Engine>, org_id: i64, hub: &str, 
         .map(|r| Known { hub: r.get(0), peer: r.get(1), name: r.get(2), hub_ref: r.get(3), open: r.get(4), rev: r.get(5) })
         .collect()
     };
-    let plan = merge(&known, hub, ours, news, start);
+    let plan = merge(&known, hub, ours, news, start || heard.is_some_and(|h| h.rest));
     for op in &plan.ops {
         touched = true;
         match op {

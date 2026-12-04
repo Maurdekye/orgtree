@@ -65,6 +65,9 @@ pub(crate) struct State {
     lost: papaya::HashSet<(i64, String)>,
     /// connections whose status map was heard since they came up: the first word is no news
     heard: papaya::HashSet<(i64, String)>,
+    /// connections whose thread news started over and has more pages to come: the pages that follow belong to
+    /// the same first reading (in memory only: after a restart in the middle, the later pages read as news)
+    reading: papaya::HashSet<(i64, String)>,
     /// the engine's first pass cleared what a former run had heard
     started: AtomicBool,
     /// org id → what it last reported of its threads: a change redraws the desktop's list and says
@@ -323,10 +326,18 @@ pub(super) async fn heard(engine: &Arc<Engine>, members: &[(Part, String)], data
             // asked from the beginning, or the hub says its news starts over (a cursor from another history)
             let start = asked.is_empty() || news["reset"] == true;
             let again = news["more"] == true && cursor != asked.as_str();
+            let reading = (p.org_id, hid.clone());
+            let rest = !start && engine.net.threads.reading.pin().contains(&reading);
             if !changes.is_empty() || start || cursor != asked.as_str() {
-                match hub_threads::hear_news(engine, p.org_id, hid, &p.net_slug, &changes, Some(Heard { cursor, more: again, start })).await {
+                match hub_threads::hear_news(engine, p.org_id, hid, &p.net_slug, &changes, Some(Heard { cursor, more: again, start, rest })).await {
                     Ok(()) => {
                         more |= again;
+                        // a first reading goes on while the hub has more pages of it
+                        if again && (start || rest) {
+                            engine.net.threads.reading.pin().insert(reading);
+                        } else {
+                            engine.net.threads.reading.pin().remove(&reading);
+                        }
                         // more news of this hub is still to come: a thread named by this answer's mail may be
                         // in it, so that mail waits for the next answer too
                         if !again {
