@@ -36,15 +36,19 @@ const words = (query: string): string[] => query.toLowerCase().split(/[-_./\s@:]
  *
  *  - Nothing typed: everything matches. The most recently active come first, then the caller's own order.
  *  - Typed words (split at spaces and `-_./@:`) must ALL be found in the entry's label, id or hint, as the @ list
- *    matches. An entry whose label or id BEGINS with what was typed comes before one that only contains it; within
- *    each, the most recently active first, then the caller's order. */
+ *    matches. An entry whose label or id BEGINS with what was typed (a leading `@` or `@net:` aside) comes before
+ *    one that only contains it; within each, the most recently active first, then the caller's order. */
 export function pickMatches(options: readonly PickOption[], query: string, max: number = PICK_MAX): { shown: PickOption[]; more: number } {
   const q = query.trim().toLowerCase(), need = words(q)
+  // what a name is compared with for "begins with": the text without the mark of its full form, so `@net:alex.3f`
+  // and `@scout` lead to the same entry first as `alex.3f` and `scout` do (review 2026-12-04, @threads-astra: the
+  // qualified form of an address dropped its own contact out of the first ten)
+  const bare = q.replace(/^@?(net:)?/, '')
   const hits: { o: PickOption; begins: boolean; at: number; i: number }[] = []
   options.forEach((o, i) => {
     const hay = text(o)
     if (!need.every((w) => hay.includes(w))) return
-    const begins = !!q && ((o.label ?? o.id).toLowerCase().startsWith(q) || o.id.toLowerCase().startsWith(q))
+    const begins = !!bare && ((o.label ?? o.id).toLowerCase().startsWith(bare) || o.id.toLowerCase().startsWith(bare))
     hits.push({ o, begins, at: o.at ?? 0, i })
   })
   hits.sort((a, b) => Number(b.begins) - Number(a.begins) || b.at - a.at || a.i - b.i)

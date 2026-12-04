@@ -66,6 +66,10 @@ export function PickField({ label, options, onPick, value, none, free, disabled,
   const wrap = useRef<HTMLSpanElement | null>(null)
   const input = useRef<HTMLInputElement | null>(null)
   const listEl = useRef<HTMLDivElement | null>(null)
+  const trigger = useRef<HTMLButtonElement | null>(null)
+  // the keyboard closed a choice (Enter picked, Escape cancelled): its button takes the keyboard back, so the next
+  // key is not the page's (review 2026-12-04, @threads-astra). Tab and the mouse go where they were going.
+  const refocus = useRef(false)
   // the arrow keys moved the mark: the list follows it (the mouse never scrolls the list under itself)
   const keyMoved = useRef(false)
   const typed = free ? free.text : query
@@ -100,8 +104,12 @@ export function PickField({ label, options, onPick, value, none, free, disabled,
     const el = listEl.current
     if (el) keepMentionItemInView(el, el.querySelector<HTMLElement>('.agent-mention-item.active'))
   })
-  // a choice's search box takes the keyboard as it opens
-  useEffect(() => { if (open && !free) input.current?.focus() }, [open, free])
+  // a choice's search box takes the keyboard as it opens, and its button takes it back when the keyboard closed it
+  useEffect(() => {
+    if (free) return
+    if (open) input.current?.focus()
+    else if (refocus.current) { refocus.current = false; trigger.current?.focus() }
+  }, [open, free])
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -114,12 +122,14 @@ export function PickField({ label, options, onPick, value, none, free, disabled,
       const o = open ? rows[on] : undefined
       if (!o) { if (!free) e.preventDefault(); return }
       e.preventDefault()
+      refocus.current = true
       pick(o)
     } else if (e.key === 'Escape') {
       if (!open) return
       // the list closes; the window around it stays
       e.preventDefault()
       e.stopPropagation()
+      refocus.current = true
       shut()
     } else if (e.key === 'Tab') shut()
   }
@@ -167,7 +177,7 @@ export function PickField({ label, options, onPick, value, none, free, disabled,
   return (
     <span ref={wrap} className={'pick-field' + (free ? ' free' : '') + (open ? ' open' : '') + (className ? ' ' + className : '')}>
       {free || open ? box : (
-        <button type="button" className="pick-trigger" aria-label={label} aria-haspopup="listbox" aria-expanded={false}
+        <button ref={trigger} type="button" className="pick-trigger" aria-label={label} aria-haspopup="listbox" aria-expanded={false}
           disabled={disabled} title={title} onClick={() => setOpen(true)}
           onKeyDown={(e) => { if (e.key === 'ArrowDown') { e.preventDefault(); setOpen(true) } }}>
           {chosen ? <><PickMark o={chosen} /><span className="pick-trigger-name">{chosen.label ?? chosen.id}</span></>

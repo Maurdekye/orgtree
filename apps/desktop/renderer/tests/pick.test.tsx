@@ -46,6 +46,13 @@ test('§1 the top ten, most recent first; typing narrows; a name that begins wit
   const contacts: PickOption[] = [{ id: 'alex.3f9c2a', label: 'Alex', hint: 'alex.3f9c2a', kind: 'net' }, { id: 'sam.77aa01', kind: 'net' }]
   assert.deepEqual(pickMatches(contacts, '3f9').shown.map((o) => o.id), ['alex.3f9c2a'])
   assert.deepEqual(pickMatches(contacts, '@net:sam').shown.map((o) => o.id), ['sam.77aa01'])
+  // the full form of an address leads to its contact first, as the bare address does (review 2026-12-04: among
+  // twelve contacts that all contain the typed text, the qualified form left the one that begins with it out)
+  const twelve: PickOption[] = [...Array.from({ length: 11 }, (_, i) => ({ id: `team.zed${i}.aaaaaa`, kind: 'net' as const, at: 50 + i })), { id: 'zed.3f9c2a', kind: 'net' as const, at: 0 }]
+  assert.equal(pickMatches(twelve, 'zed').shown[0]!.id, 'zed.3f9c2a', 'POSITIVE CONTROL: the bare prefix')
+  assert.equal(pickMatches(twelve, '@net:zed').shown[0]!.id, 'zed.3f9c2a')
+  assert.equal(pickMatches(twelve, '@zed').shown[0]!.id, 'zed.3f9c2a')
+  assert.equal(pickMatches(twelve, 'net:zed.3f').shown[0]!.id, 'zed.3f9c2a')
 })
 
 test('§2 the arrow keys stop at the ends', () => {
@@ -102,6 +109,7 @@ test('§3 a choice: a button that opens as a search box; typing filters; Enter o
   assert.deepEqual(picked, ['agent-07'])
   assert.equal(list(), null, 'picking closes the list')
   assert.equal(trigger()!.querySelector('.pick-trigger-name')!.textContent, 'agent-07', 'the button names what is chosen')
+  assert.equal(document.activeElement, trigger(), 'Enter closed it: the button has the keyboard again')
   // the arrows move the mark, a click (mouse down) picks, and the chosen entry is marked in the list
   await inAct(() => { trigger()!.click() })
   await typeInto(box(), 'agent-0')
@@ -111,6 +119,7 @@ test('§3 a choice: a button that opens as a search box; typing filters; Enter o
   assert.equal(marked('[aria-selected="true"]'), 'agent-08')
   await down(list()!.querySelectorAll('.agent-mention-item')[3]!)
   assert.deepEqual(picked, ['agent-07', 'agent-06'])
+  assert.notEqual(document.activeElement, trigger(), 'the mouse picked: focus is not moved for it')
   // Escape closes the list and goes no further (the window around it stays); nothing is picked
   await inAct(() => { trigger()!.click() })
   let reached = false
@@ -121,6 +130,7 @@ test('§3 a choice: a button that opens as a search box; typing filters; Enter o
   assert.equal(esc.defaultPrevented, true)
   assert.equal(reached, false, 'the key stops at the picker')
   assert.equal(list(), null)
+  assert.equal(document.activeElement, trigger(), 'Escape closed it: the button has the keyboard again')
   assert.deepEqual(picked, ['agent-07', 'agent-06'])
   // nothing matches: it says so, and Enter picks nothing
   await inAct(() => { trigger()!.click() })
