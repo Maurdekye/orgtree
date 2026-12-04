@@ -26,7 +26,9 @@ function compile() {
 try {
   mkdirSync(path.join(temp, 'events'))
   mkdirSync(path.join(temp, 'generated'))
-  for (const file of ['events/project.ts', 'events/value.ts', 'events/decode.ts', 'generated/events.ts', 'generated/events.schema.json'])
+  // every file the projection imports: project.ts and decode.ts read events/projectnotice.ts (review 2026-12-04,
+  // @threads-astra: without it the unmodified projection stopped at TS2307, before exhaustiveness was tested)
+  for (const file of ['events/project.ts', 'events/projectnotice.ts', 'events/value.ts', 'events/decode.ts', 'generated/events.ts', 'generated/events.schema.json'])
     copyFileSync(path.join(frontend, 'src', file), path.join(temp, file))
   writeFileSync(path.join(temp, 'tsconfig.json'), JSON.stringify({ compilerOptions: {
     strict: true, noUncheckedIndexedAccess: true, module: 'ESNext', target: 'ESNext',
