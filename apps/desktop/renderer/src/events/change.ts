@@ -98,9 +98,25 @@ function scopeParts(e: Of<'access.scope_changed'>): ChangePart[] {
   return parts
 }
 
+/** A hub thread as a link notice names it: `@thread:<org>/<contact address>/<name>` read as "<name> with <address>"
+ *  (the reference itself when it is not one). */
+export function threadWords(reference: string): string {
+  const m = /^@thread:[^/]+\/([^/]+)\/([^/]+)$/.exec(reference)
+  return m ? `${m[2]} with ${m[1]}` : reference
+}
+
 function audienceParts(e: Of<'access.audience_changed'>): ChangePart[] {
   const other = e.other ?? ''
+  // hub thread links (4.9.0; user 2026-12-04: "these notifications for thread binding need particular styling"):
+  // `object` is the link's node, `target` the thread's reference, `other` the binder it replaced or passed to
+  const node = agent(e.object.name), thread = threadWords(e.target)
   switch (e.outcome) {
+    case 'thread_bound': return [part('audience', `Bound: thread ${thread} to `, node),
+      ...(other ? [part('route', 'replacing ', agent(other))] : [])]
+    case 'thread_unbound': return [part('audience', `Unbound: thread ${thread} from `, node),
+      ...(other ? [part('route', 'moved to ', agent(other))] : [])]
+    case 'thread_weak_added': return [part('audience', 'Weak link: ', node, ` on thread ${thread}`)]
+    case 'thread_weak_removed': return [part('audience', 'Weak link removed: ', node, ` on thread ${thread}`)]
     case 'user_audience': return [part('audience', 'Granted: audience with the user')]
     case 'audience_with': return [part('audience', 'Granted: audience with ', party(e.target))]
     case 'audience_from': return [part('audience', 'Granted: ', agent(other), ' may message you')]

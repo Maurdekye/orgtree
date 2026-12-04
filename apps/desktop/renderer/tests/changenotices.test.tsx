@@ -24,6 +24,8 @@ const fixture = (name: string) => JSON.parse(readFileSync(path.resolve(__SRC_DIR
 const ev = (variant: string, fields: Record<string, unknown>, actor?: unknown) =>
   ({ ...fixture(variant), ...(actor ? { actor } : {}), ...fields }) as KnownEvent
 const USER = { kind: 'user', id: '@user' }
+/** the node a hub thread link notice is about */
+const WORKER = { kind: 'node', org: 'acme', id: 'worker', name: 'worker', generation: 1 }
 const flat = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim()
 
 async function card(t: test.TestContext, event: unknown) {
@@ -74,6 +76,19 @@ const LINES: [string, KnownEvent, string][] = [
     'Granted: the org mailbox'],
   ['org mailbox released', ev('access.audience_changed', { outcome: 'org_inbox_released', by: 'worker', target: '@extern', other: null }),
     'Released: the org mailbox'],
+  // hub thread links (4.9.0; user 2026-12-04: "these notifications for thread binding need particular styling")
+  ['thread bound', ev('access.audience_changed', { object: WORKER, outcome: 'thread_bound', by: 'boss', target: '@thread:acme/alex.3f9c2a/auth-fix', other: null }),
+    'Bound: thread auth-fix with alex.3f9c2a to @worker'],
+  ['thread moved here', ev('access.audience_changed', { object: WORKER, outcome: 'thread_bound', by: '@user', target: '@thread:acme/alex.3f9c2a/auth-fix', other: 'scout' }),
+    'Bound: thread auth-fix with alex.3f9c2a to @worker · replacing @scout'],
+  ['thread unbound', ev('access.audience_changed', { object: WORKER, outcome: 'thread_unbound', by: '@user', target: '@thread:acme/alex.3f9c2a/auth-fix', other: null }),
+    'Unbound: thread auth-fix with alex.3f9c2a from @worker'],
+  ['thread moved away', ev('access.audience_changed', { object: WORKER, outcome: 'thread_unbound', by: '@user', target: '@thread:acme/alex.3f9c2a/auth-fix', other: 'scout' }),
+    'Unbound: thread auth-fix with alex.3f9c2a from @worker · moved to @scout'],
+  ['weak thread link', ev('access.audience_changed', { object: WORKER, outcome: 'thread_weak_added', by: 'boss', target: '@thread:acme/alex.3f9c2a/auth-fix', other: null }),
+    'Weak link: @worker on thread auth-fix with alex.3f9c2a'],
+  ['weak thread link removed', ev('access.audience_changed', { object: WORKER, outcome: 'thread_weak_removed', by: 'boss', target: '@thread:acme/alex.3f9c2a/auth-fix', other: null }),
+    'Weak link removed: @worker on thread auth-fix with alex.3f9c2a'],
   ['rescinded, project route remains', ev('access.audience_changed', { outcome: 'rescinded', by: 'boss', target: '@user', other: 'build-slot' }),
     'Rescinded: audience with the user · still reachable through project @build-slot'],
   ['rescinded, nothing remains', ev('access.audience_changed', { outcome: 'rescinded', by: 'boss', target: 'rig', other: '' }),

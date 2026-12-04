@@ -2551,7 +2551,11 @@
             "org_inbox_auto",
             "org_inbox_released",
             "rescinded",
-            "declined"
+            "declined",
+            "thread_bound",
+            "thread_unbound",
+            "thread_weak_added",
+            "thread_weak_removed"
           ]
         },
         "by": {
