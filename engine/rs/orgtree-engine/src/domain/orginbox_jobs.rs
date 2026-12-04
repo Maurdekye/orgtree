@@ -736,6 +736,14 @@ pub(super) async fn reply_right_tx(client: &impl tokio_postgres::GenericClient, 
     let Some(id) = out.reply_to.as_ref().and_then(|q| q["id"].as_str()).or_else(|| out.replies.first().and_then(|q| q["id"].as_str())) else {
         return Ok(Reply::NotApplicable);
     };
+    reply_right_of(client, org, agent, id, &out.to).await
+}
+
+/// D10's check for ONE answered mail (`id`) and the contact the answer is to (`to`, with or without its `@`): what
+/// `reply_right_tx` decides for a send, also asked by what must follow the send's rule without being one (typing
+/// in a thread, `orginbox::may_write_in_thread`). It reads the job as it is NOW: its claim, its ack, its project.
+#[logged]
+pub(super) async fn reply_right_of(client: &impl tokio_postgres::GenericClient, org: i64, agent: i64, id: &str, to: &str) -> Result<Reply> {
     let Some(copy) = client
         .query_opt("SELECT sender, extra->>'outside_job' FROM ot.mail WHERE org_id=$1 AND uid=$2 AND recipient_agent_id=$3", &[&org, &id, &agent])
         .await?
@@ -744,7 +752,7 @@ pub(super) async fn reply_right_tx(client: &impl tokio_postgres::GenericClient, 
     };
     let (sender, job): (String, Option<String>) = (copy.get(0), copy.get(1));
     let Some(job) = job else { return Ok(Reply::NotApplicable) };
-    if bare(&sender) != bare(&out.to) {
+    if bare(&sender) != bare(to) {
         return Ok(Reply::Refused);
     }
     let Some(j) = client

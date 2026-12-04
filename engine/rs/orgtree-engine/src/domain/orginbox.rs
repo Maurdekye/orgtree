@@ -986,6 +986,33 @@ struct Route {
     projects: Vec<String>,
 }
 
+/// Whether a message this agent writes NOW to `peer` (`@net:<address>`) in the thread `thread` would be let out,
+/// changing nothing: the send's own rule (`hub_threads::plan_send`, with the job right `jobs::reply_right_of`
+/// finds for the mail it answers), read as it stands at this moment. Typing in a thread asks this (known issue
+/// 15, review 2026-12-04 @threads-astra at 03a434a: it took a project-mail MARKER on the answered copy for a job
+/// right, so a worker whose job was finished, taken back or whose project lost the thread still showed as
+/// typing there). `named`: the call names the thread; `answers`: the id of the mail it answers.
+/// Not asked here: whether the answered mail was in a thread of this name that has since been removed and
+/// replaced (the send refuses that from the mail's own record of its thread).
+#[logged]
+pub(crate) async fn may_write_in_thread(engine: &Engine, org_id: i64, agent: (i64, &str), peer: &str, thread: &str, named: bool, answers: Option<&str>) -> Result<bool> {
+    let job = match answers {
+        Some(id) => {
+            let c = engine.db.get().await?;
+            jobs::reply_right_of(&**c, org_id, agent.0, id, peer).await?
+        }
+        None => jobs::Reply::NotApplicable,
+    };
+    let t = super::hub_threads::InThread { peer: peer.to_string(), name: thread.to_string(), named, origin: Vec::new() };
+    let allowed = match &job { jobs::Reply::Allowed(j) => Some(j.as_str()), _ => None };
+    match super::hub_threads::plan_send(engine, org_id, agent, &t, allowed, matches!(job, jobs::Reply::Refused)).await {
+        Ok(_) => Ok(true),
+        // a refusal is the answer; anything else is a failure to ask
+        Err(e) if e.downcast_ref::<crate::domain::UserError>().is_some() => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Whether `ensure_holders` would let this agent send outside mail now,
 /// changing nothing: the org mailbox is enabled, and the agent holds its
 /// audience or is a live top-level agent (whom a send auto-grants). Typing

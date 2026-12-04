@@ -792,7 +792,7 @@ async fn typing_finds_the_thread_of_the_mail_a_call_answers() {
             let w = &w;
             async move { written_in(&w.e, w.org, agent, Some(WITH), &c).await.unwrap() }
         };
-        let in_thread = |name: &str| Written { thread: Some(name.to_string()), job: false };
+        let in_thread = |name: &str| Written { thread: Some(name.to_string()), refused: false };
         // the binder answers its own copy of thread mail
         assert_eq!(thread_of(w.kid, answers(copy("in-thread", w.kid).await)).await, in_thread("auth-fix"), "POSITIVE CONTROL: the agent's own copy");
         // the mailbox holder (the thread's binder since its first mail) answers the ORG MAILBOX's row by its id
@@ -818,7 +818,59 @@ async fn typing_finds_the_thread_of_the_mail_a_call_answers() {
         )
         .await
         .unwrap();
-        assert_eq!(thread_of(w.leaf, answers("job-copy".into())).await, Written { thread: Some("auth-fix".into()), job: true });
+        assert_eq!(thread_of(w.leaf, answers("job-copy".into())).await, in_thread("auth-fix"));
+        // naming another thread than the answered mail's is what the send refuses: nothing is signalled
+        let other = thread_of(w.kid, Conversation { thread: Some("loose".into()), answers: Some(copy("in-thread", w.kid).await) }).await;
+        assert_eq!(other, Written { thread: Some("loose".into()), refused: true });
+    })
+    .await;
+}
+
+/// Known issue 15 (review 2026-12-04, @threads-astra at 03a434a): typing in a thread follows the send's own rule as
+/// it stands NOW. A project-mail marker on the answered copy is no right: a worker whose job is gone shows nothing.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn typing_in_a_thread_is_for_who_may_write_there_now() {
+    faked(vec![], async {
+        use crate::domain::orginbox::may_write_in_thread;
+        let w = world().await;
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "auth-fix", "agent": "kid"})).await.unwrap();
+        w.known("13", "auth-fix", true, 1).await;
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "loose"})).await.unwrap();
+        w.known("14", "loose", true, 1).await;
+        w.run(&Actor::User, json!({"action": "grant", "peer": PEER, "thread": "auth-fix", "agent": "scout", "role": "weak"})).await.unwrap();
+        let may = |agent: i64, name: &'static str, thread: &'static str, answers: Option<&'static str>| {
+            let w = &w;
+            async move { may_write_in_thread(&w.e, w.org, (agent, name), PEER, thread, answers.is_none(), answers).await.unwrap() }
+        };
+        // POSITIVE CONTROLS: the binder, a weak thread link, the mailbox's holder and a top-level agent may write
+        assert!(may(w.kid, "kid", "auth-fix", None).await, "the binder");
+        assert!(may(w.scout, "scout", "auth-fix", None).await, "a weak link to the thread");
+        assert!(may(w.front, "front", "auth-fix", None).await, "the mailbox's holder");
+        assert!(may(w.boss, "boss", "auth-fix", None).await, "a top-level agent");
+        // an agent with no right in the thread
+        assert!(!may(w.leaf, "leaf", "auth-fix", None).await);
+        // THE ISSUE: leaf's copy carries a project-mail marker, and the job it names is not one it holds (it is
+        // gone). The marker alone showed leaf as typing; the send refuses this reply, and so does typing now.
+        w.c.execute(
+            "INSERT INTO ot.mail (uid, org_id, sender, recipient_kind, recipient_agent_id, recipient_name, kind, notice, body, state, extra)
+             VALUES ('job-copy', $1, $2, 'agent', $3, 'leaf', 'message', false, 'x', 'read', $4)",
+            &[&w.org, &PEER, &w.leaf, &json!({"hub_thread": "auth-fix", "outside_job": "job-1", "via_project": {"mail": "job-1", "outside": true}})],
+        )
+        .await
+        .unwrap();
+        assert!(!may(w.leaf, "leaf", "auth-fix", Some("job-copy")).await, "a marker on old mail is no right");
+        // nobody writes in a thread without a binder, so nobody types there: not its weak link, not the holder
+        assert_eq!(w.binder("loose").await, None, "POSITIVE CONTROL: no mail has bound it yet");
+        w.run(&Actor::User, json!({"action": "grant", "peer": PEER, "thread": "loose", "agent": "scout", "role": "weak"})).await.unwrap();
+        assert!(!may(w.scout, "scout", "loose", None).await);
+        assert!(!may(w.front, "front", "loose", None).await);
+        // a thread no hub holds, and one that does not exist
+        assert!(!may(w.front, "front", "never-made", None).await);
+        // the right ends with the link: unbound, kid may not write there any more
+        w.run(&Actor::User, json!({"action": "revoke", "peer": PEER, "thread": "auth-fix", "agent": "kid", "role": "primary"})).await.unwrap();
+        assert!(!may(w.kid, "kid", "auth-fix", None).await);
     })
     .await;
 }
