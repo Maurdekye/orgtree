@@ -305,7 +305,8 @@ export function threadTitle(thread: HubThread | null | undefined, contact: strin
     : [`This org: ${s.ours}`, s.theirs ? `the contact: ${s.theirs}` : null].filter(Boolean).join(' · ')
   const binder = thread.binder
     ? `Bound to ${threadNodeWords(thread.binder)}${thread.binder.pending ? ' (pending: the hub has not made the thread yet)' : ''}`
-    : "Nobody is bound: its mail goes to the org mailbox's holders"
+    // (USER 2026-12-04 m3f1af8bc29a9: a thread's first mail binds it; nobody writes in it before)
+    : "Nobody is bound yet: the contact's first message binds it, to the org mailbox's holder"
   const weak = (thread.weak ?? []).length ? `Weak links: ${thread.weak.map((w) => w.name).join(', ')}` : null
   return [head, state, binder, weak].filter(Boolean).join('\n')
 }

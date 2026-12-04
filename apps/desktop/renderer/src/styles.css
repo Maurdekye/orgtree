@@ -841,7 +841,7 @@ button.ref-chip.ref-chip.ref-chip.ref-ready.ref-thread:is(:hover, :focus-visible
 .org-threads-name { position: relative; display: inline-flex; }
 .org-threads-rule {
   position: absolute; z-index: 5; top: calc(100% + 4px); left: 0; width: max-content; max-width: 320px;
-  padding: 5px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel);
+  padding: 5px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel);
   color: var(--dim); font-size: 12px; line-height: 1.35; box-shadow: 0 6px 18px rgba(0, 0, 0, .35);
 }
 /* a pending request: the shared "Audience requested" card, then its two answers */
