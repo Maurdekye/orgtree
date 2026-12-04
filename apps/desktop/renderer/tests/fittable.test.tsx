@@ -82,3 +82,16 @@ test('a text change inside the table does not re-measure it; a new row does', as
   await inAct(async () => { view.el.querySelector('tbody')!.append(view.el.querySelector('tr')!.cloneNode(true)); await flush(2) })
   assert.ok(measures > after, 'a new row is measured')
 })
+
+// review m016c5b5a243b (1), measured at 5ea50b3: a preview's 9ch floor is clipped by its cell (the cell takes only the
+// leftover width), so the table's own width cannot tell; the fit also steps down while a floor's cell is narrower than it.
+test('a floor whose cell is narrower than it makes the table step down until the cell holds it', () => {
+  const { pane, table } = stub(700, [690, 640, 600, 560, 520])
+  const cell = document.createElement('td'), floor = document.createElement('span')
+  floor.className = 'floor'; floor.style.minWidth = '60px'; cell.append(floor); table.append(cell)
+  const cellWidths = [40, 50, 62, 70, 80]
+  Object.defineProperty(cell, 'clientWidth', { get: () => cellWidths[Number([...table.classList].map((c) => /^fit-(\d)$/.exec(c)?.[1]).find(Boolean) ?? 0)] })
+  assert.equal(fitLevel(pane, table), 0, 'without floors only the width counts')
+  assert.equal(fitLevel(pane, table, '.floor'), 2, 'the first step whose cell holds 60px')
+  assert.equal(table.className, 'fit-2')
+})

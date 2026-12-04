@@ -831,11 +831,14 @@ module.exports = async (page) => {
         }
       }
       // previews: one line, with the whole text in a tooltip
-      const previews = [...t.querySelectorAll('tbody .listener-mail .listener-mail-link, tbody .listener-ack .listener-mail-link')].map((p) => {
+      const previews = [...t.querySelectorAll('tbody .listener-mail .listener-mail-link, tbody .listener-ack .listener-mail-link, tbody .listener-ack .ending-word')].map((p) => {
         const titled = [p, ...p.querySelectorAll('[title]')].map((e) => e.title).join(' ')
         // readable: at least about 8 characters wide (review m016c5b5a243b), in the preview's own font
-        const ch = parseFloat(getComputedStyle(p).fontSize) * 0.6
-        return { h: Math.round(r(p).height), w: Math.round(r(p).width), readable: r(p).width >= 7.5 * ch, text: own(p).slice(0, 40),
+        // the width actually shown: the cell's inner width (the cell clips what is wider)
+        const cell = p.closest('td'), cs = getComputedStyle(cell)
+        const shown = Math.min(r(p).width, cell.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight))
+        const floor = parseFloat(getComputedStyle(p).minWidth) || 0
+        return { h: Math.round(r(p).height), w: Math.round(shown), floor: Math.round(floor), readable: floor > 0 && shown + 0.5 >= floor, text: own(p).slice(0, 40),
           tooltip: titled.includes(own(p).replace(/…$/, '')), title: titled.slice(0, 120) }
       })
       const font = (el) => el ? getComputedStyle(el).fontSize : null
