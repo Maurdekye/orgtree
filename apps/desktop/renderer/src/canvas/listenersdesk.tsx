@@ -45,7 +45,10 @@ import { WatchdogGroup, WATCHDOG_CARD_LIMIT } from './watchdoggroup'
 import { WatchdogLink } from './watchdoglink'
 import { ageClockNow, subscribeAgeClock } from './desk'
 import { fireActionTools, listeningSince, listenersLive, projectListenerState } from './listeners'
-import { span, SlotTime } from './slotsdesk'
+import { oneUnit, span, SlotTime } from './slotsdesk'
+import { FIT_FLOORS, headProps, useFitLevel } from './fittable'
+import { FitAction } from './fitaction'
+import { CloseIcon } from '../icons'
 import { slotTimeStyle } from './slottime'
 import { HistoryDog } from './historydog'
 import { useLoadWhenSeen } from './loadmore'
@@ -84,7 +87,7 @@ function uniqueFires(rows: FiredRow[]): FiredRow[] {
 function Waited({ from, to }: { from?: string | null; to?: string | null }) {
   if (!from) return null
   const seconds = Math.max(0, ((to ? Date.parse(to) : Date.now()) - Date.parse(from)) / 1000)
-  return <span className={'slot-time' + (to ? '' : ' live')} style={slotTimeStyle(seconds)}
+  return <span className={'slot-time' + (to ? '' : ' live')} style={slotTimeStyle(seconds)} data-short={oneUnit(seconds)}
     title={to ? `listened from ${fmtFull(from)} to ${fmtFull(to)}` : `listening since ${fmtFull(from)}`}>{span(from, to)}</span>
 }
 
@@ -98,7 +101,7 @@ function FireMail({ agent, mail, gone, refs }: { agent: string; mail?: string; g
     ? { kind: 'mail', org: refs.world.org, box: 'user', id: mail }
     : { kind: 'mail', org: refs.world.org, box: 'node', node: agent, id: mail }, refs.world) : null
   // the @mail: chip (USER 2026-10-31 m4ad918885ce9, mf1a79901405e: every button that opens a mail is the mail link now)
-  if (!gone && r && r.outcome === 'ready' && refs?.onOpen) return <span className="fire-mail" data-mail={mail}><RefChip r={r} onOpen={refs.onOpen} /></span>
+  if (!gone && r && r.outcome === 'ready' && refs?.onOpen) return <span className="fire-mail fit-preview" data-mail={mail}><RefChip r={r} onOpen={refs.onOpen} /></span>
   // its words lead the tooltip, since a narrow desk may shorten them (user 2026-10-20 09:00Z)
   return <span className="listener-mail-link fire-mail unavailable" data-mail={mail} aria-disabled="true"
     title={`fire mail · unavailable: ${gone ? `it is no longer in ${agent}'s mailbox` : r ? r.why : 'mail is not opened from here'}`}>fire mail · unavailable</span>
@@ -113,6 +116,9 @@ export function ListenersView({ node, dogs, map, onJump, op, toast, refs, action
   actions?: ReactNode
 }) {
   useSyncExternalStore(subscribeAgeClock, ageClockNow, ageClockNow)
+  // one line a row, never a sideways scroll: the Mail tab listeners' fitting table (fittable.ts)
+  const fitPane = useRef<HTMLDivElement>(null), fitTable = useRef<HTMLTableElement>(null)
+  const fit = useFitLevel(fitPane, fitTable, FIT_FLOORS)
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [hist, setHist] = useState<FireHistory | null>(null)
@@ -240,14 +246,14 @@ export function ListenersView({ node, dogs, map, onJump, op, toast, refs, action
           title={watch ? `${state.armed.length} of ${w.count ?? '?'} event listeners armed; the watch fires when ${w.count ?? '?'} are` : undefined}>
           {watch ? `${state.armed.length}/${w.count ?? '?'}` : null}</td>}
         <td className="listener-fired">{w.once ? null : w.fired}</td>
-        {firing && <td className="listener-actions"
+        {firing && <td className="listener-actions fit-fill"
           title={tools.length ? 'tool calls this watchdog runs as its owner when it fires; results ride its fire mail' : undefined}>
-          {tools.join(', ')}</td>}
+          {tools.length > 0 && <span className="fit-preview" title={tools.join(', ')}>{tools.join(', ')}</span>}</td>}
         <td className="listener-dog-cell" title={w.pattern ? `filter: ${w.pattern}` : undefined}><WatchdogLink dog={w} className="listener-dog" atDestination={mine} />
           {w.notice && <span className="dim"> passive</span>}</td>
         {ownRows && <td className="slot-action">{mine && <button type="button" data-action="remove-registration"
           title={`remove this ${watch ? 'listener watch' : 'event listener'}: it stops listening on project ${node.id}`}
-          onClick={() => removeOwn(w)}>remove</button>}</td>}
+          onClick={() => removeOwn(w)}><FitAction Icon={CloseIcon} label="remove" /></button>}</td>}
     </>)
     // the user's registration has no menu or detail to open (its owner is no agent); a
     // watchdog row opens the dog's menu away from its links
@@ -306,10 +312,10 @@ export function ListenersView({ node, dogs, map, onJump, op, toast, refs, action
           : firer(f.by)}</th>
         <td className="slot-wait"/>
         <td className="slot-ended" title={`fired ${fmtFull(f.at)}`}><SlotTime from={f.at} ended /></td>
-        <td colSpan={afterLast} className={'fired-message' + (expanded ? ' open' : '')}>
+        <td colSpan={afterLast} className={'fired-message fit-fill' + (expanded ? ' open' : '')}>
           {f.message_truncated && <span className="dim" title="the first 2000 characters; the whole text is in each listener's fire mail"> …</span>}
           {f.message
-            ? <button type="button" className="fired-message-text" aria-expanded={expanded}
+            ? <button type="button" className="fired-message-text fit-preview" aria-expanded={expanded}
                 title={expanded ? 'click to fold the message' : 'click to read the whole message'} onClick={toggle}>{f.message}</button>
             : <span className="dim">no message</span>}
           {f.listeners.length === 0 && <span className="dim fired-count"> · nobody was listening</span>}
@@ -332,13 +338,14 @@ export function ListenersView({ node, dogs, map, onJump, op, toast, refs, action
           title={`fire project ${node.id}'s event now: every armed project_listener on it receives it at once`}
           onClick={fire}>fire event</button>
       </div>
-      <div className="slots-table-scroll" role="region" aria-label={`Event listeners of project ${node.id}`} tabIndex={0} onScroll={onScroll}>
-        <table className="slots-table listeners-table">
+      <div ref={fitPane} className="slots-table-scroll" role="region" aria-label={`Event listeners of project ${node.id}`} tabIndex={0} onScroll={onScroll}>
+        <table ref={fitTable} className={'slots-table fit-rows listeners-table' + (fit ? ' fit-' + fit : '')}>
           <colgroup><col className="slot-col-position"/><col className="slot-col-agent"/><col className="slot-col-time"/><col className="slot-col-ended"/>
             {mailing && <col className="listener-col-mail"/>}{watching && <col className="listener-col-count"/>}<col className="listener-col-fired"/>
             {firing && <col className="listener-col-actions"/>}<col className="listener-col-dog"/>
             {ownRows && <col className="slot-col-action"/>}</colgroup>
-          <thead><tr>{cols.map((label) => <th key={label} scope="col">{label}</th>)}</tr></thead>
+          <thead><tr>{cols.map((label) => <th key={label} scope="col" className={label === 'Action' ? 'slot-action' : undefined}
+            {...headProps(label)}>{label}</th>)}</tr></thead>
           {sources.length > 0 && <tbody className="listeners-sources">
             <tr className="slot-section"><th colSpan={n} scope="rowgroup"><h4>Event sources</h4></th></tr>
             {(sourceTotal > WATCHDOG_CARD_LIMIT ? sources.slice(0, WATCHDOG_CARD_LIMIT - 1) : sources).map(sourceRow)}

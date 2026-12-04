@@ -45,6 +45,9 @@ import type { DogIdentity } from './historydog'
 import { UserMention, isUserName } from './usermention'
 import type { RefRoutes } from './reflinks'
 import { DeskCount, bringCount, countOf } from './deskcount'
+import { FIT_FLOORS, headProps, useFitLevel } from './fittable'
+import { FitAction } from './fitaction'
+import { CloseIcon, LockOpenIcon } from '../icons'
 
 interface Holder { lease: string; agent: string; slot?: number; slots?: number; reason?: string | null; queued?: string | null; since: string; reminders?: number; dog?: DogIdentity | null }
 interface Waiter { position: number; agent: string; dog: string; slots?: number; since?: string | null }
@@ -75,15 +78,28 @@ export function span(from: string, to?: string | null): string {
   return `${Math.floor(m / 60)}h ${m % 60}m`
 }
 
+/** a time in its largest unit, seconds dropped ("3h" for 3h 10m): the fitting tables' compact step shows it (coordinator
+ *  m1f33f65a956a) */
+export const oneUnit = (seconds: number): string => seconds < 60 ? '<1m' : seconds < 3600 ? `${Math.floor(seconds / 60)}m`
+  : seconds < 172800 ? `${Math.floor(seconds / 3600)}h` : `${Math.floor(seconds / 86400)}d`
+
 /** A time in the shared slot colours: a span, or with `ended` how long ago
  *  (the Ended column; the listeners tab's Last fired reads it too). */
 export function SlotTime({ from, to, ended = false, short }: { from: string; to?: string | null; ended?: boolean
-  /** a one-unit form a table's compact step shows in its place (maillisteners.tsx) */
+  /** a one-unit form a table's compact step shows in its place (default: the time's largest unit) */
   short?: string }) {
   const seconds = Math.max(0, ((to ? Date.parse(to) : Date.now()) - Date.parse(from)) / 1000)
   return <span className="slot-time" style={ended ? slotEndedTimeStyle(seconds) : slotTimeStyle(seconds)}
-    title={ended ? ageTitle(from) : undefined} data-short={short}>
+    title={ended ? ageTitle(from) : undefined} data-short={short ?? oneUnit(seconds)}>
     {ended ? `${fmtAge(from)} ago` : span(from, to)}</span>
+}
+
+/** a hold's reason, lease and reminders: one preview line, the whole in its tooltip */
+function leaseLine(reason: string | null | undefined, lease: string, reminders?: number | null) {
+  const more = (reminders ?? 0) > 0 ? `${reminders} reminder${reminders === 1 ? '' : 's'}` : ''
+  return <span className="fit-preview" title={[reason, lease, more].filter(Boolean).join(' ')}>
+    {reason && <><span className="slot-reason">{reason}</span>{' '}</>}<span className="dim mono slot-lease">{lease}</span>
+    {more && <span className="dim">{' ' + more}</span>}</span>
 }
 
 export function SlotsView({ node, state, map, onJump, op, toast, actions, refs }: {
@@ -93,6 +109,9 @@ export function SlotsView({ node, state, map, onJump, op, toast, actions, refs }
   refs?: RefRoutes
 }) {
   useSyncExternalStore(subscribeAgeClock, ageClockNow, ageClockNow)
+  // one line a row, never a sideways scroll: the Mail tab listeners' fitting table (fittable.ts)
+  const fitPane = useRef<HTMLDivElement>(null), fitTable = useRef<HTMLTableElement>(null)
+  const fit = useFitLevel(fitPane, fitTable, FIT_FLOORS)
   const [status, setStatus] = useState<SlotStatus | null>(null)
   const [statusAt,setStatusAt]=useState('')
   const [holdError,setHoldError]=useState<string|null>(null)
@@ -205,12 +224,12 @@ export function SlotsView({ node, state, map, onJump, op, toast, actions, refs }
     <div className="desk-tabpanel project-slots" onScroll={scrollHistory}>
       {(holdControl || actions) && <div className="team-tab-toolbar" role="toolbar" aria-label="Slots view controls">{holdControl}{actions}</div>}
       {holdError&&<div className="hint" role="alert">{holdError}</div>}
-      <div className="slots-table-scroll" role="region" aria-label="Concurrency slot records" tabIndex={0} onScroll={scrollHistory}>
-      <table className="slots-table">
+      <div ref={fitPane} className="slots-table-scroll" role="region" aria-label="Concurrency slot records" tabIndex={0} onScroll={scrollHistory}>
+      <table ref={fitTable} className={'slots-table fit-rows' + (fit ? ' fit-' + fit : '')}>
         <colgroup><col className="slot-col-position"/><col className="slot-col-agent"/><col className="slot-col-time"/><col className="slot-col-time"/>
           <col className="slot-col-ended"/><col/><col className="slot-col-quantity"/><col className="listener-col-dog"/><col className="slot-col-action"/></colgroup>
         <thead><tr>{['Position', 'Agent', 'Waited', 'Held', 'Ended', 'Lease', 'Slots', 'Watchdog', 'Action'].map(label =>
-          <th key={label} scope="col" className={label === 'Action' ? 'slot-action' : undefined}>{label}</th>)}</tr></thead>
+          <th key={label} scope="col" className={label === 'Action' ? 'slot-action' : undefined} {...headProps(label)}>{label}</th>)}</tr></thead>
       <tbody className="slots-holding">
         <tr className="slot-section"><th colSpan={9} scope="rowgroup"><h4>Holding</h4></th></tr>
         {holders.length === 0 && <tr><td colSpan={9} className="dim slot-empty">Nobody holds a concurrency slot. An agent above or below the project claims one
@@ -223,18 +242,16 @@ export function SlotsView({ node, state, map, onJump, op, toast, actions, refs }
               {h.queued ? <SlotTime from={h.queued} to={h.since}/> : ''}</td>
             <td className="slot-held" title={'since ' + h.since}><SlotTime from={h.since}/></td>
             <td className="slot-ended"/>
-            <td className="slot-rest">{!h.dog && h.reason && <span className="slot-reason">{h.reason}</span>}
-              <span className="dim mono slot-lease">{h.lease}</span>
-              {(h.reminders ?? 0) > 0 && <span className="dim"> {h.reminders} reminder{h.reminders === 1 ? '' : 's'}</span>}</td>
+            <td className="slot-rest fit-fill">{leaseLine(h.dog ? null : h.reason, h.lease, h.reminders)}</td>
             <td className="slot-quantity">{slotUnits(h.slots)}</td>
             <td className="listener-dog-cell"><HistoryDog dog={h.dog} className="slot-dog" /></td>
             <td className="slot-action">{isUserName(h.agent)
               ? <button type="button" data-action="release"
                   title={`release all ${slotUnits(h.slots)} slot(s) held: the next in line is granted when all it asks for are free`}
-                  onClick={() => releaseOwn(h)}>release</button>
+                  onClick={() => releaseOwn(h)}><FitAction Icon={LockOpenIcon} label="release" /></button>
               : <button type="button" className="danger" data-action="force-release"
                   title={`take all ${slotUnits(h.slots)} reserved slot(s) back from ${h.agent}; check the FIFO queue`}
-                  onClick={() => setAsking(h)}>force release</button>}</td>
+                  onClick={() => setAsking(h)}><FitAction Icon={LockOpenIcon} label="force release" /></button>}</td>
           </tr>
         ))}
         {holders.length>shownHolds&&<tr><td colSpan={9}><button type="button" onClick={()=>setShownHolds(n=>n+100)}>Show more holds ({holders.length-shownHolds} remaining)</button></td></tr>}
@@ -251,7 +268,7 @@ export function SlotsView({ node, state, map, onJump, op, toast, actions, refs }
               {w.since ? <SlotTime from={w.since}/> : ''}</td>
             <td className="slot-held" />
             <td className="slot-ended" />
-            <td className="slot-rest"/>
+            <td className="slot-rest fit-fill"/>
             <td className="slot-quantity">{slotUnits(w.slots)}</td>
             <td className="listener-dog-cell">{mine
               // the user's own dog has no detail panel or menu to open: its chip only says what it is
@@ -259,13 +276,13 @@ export function SlotsView({ node, state, map, onJump, op, toast, actions, refs }
               : <WatchdogLink id={treeDog(w)?.dog ?? w.dog} owner={w.agent} name={nameOf(w) ?? w.dog} className="slot-dog"/>}</td>
             <td className="slot-action">{mine
               ? <button type="button" data-action="cancel-request" title="cancel this request: it leaves the line and is not granted"
-                  onClick={() => cancelOwn(w)}>cancel request</button>
+                  onClick={() => cancelOwn(w)}><FitAction Icon={CloseIcon} label="cancel request" /></button>
               : <button type="button" data-action="unqueue" title={`remove ${w.agent}'s claim: it leaves the line and is not granted`}
                   onClick={() => {
                     op({ op: 'slot_unqueue', node: node.id, agent: w.agent })
                       .then(() => { toast([`${w.agent} removed from project ${node.id}'s concurrency slot line`]); reread() })
                       .catch(() => {})
-                  }}>remove from line</button>}</td>
+                  }}><FitAction Icon={CloseIcon} label="remove from line" /></button>}</td>
           </>
           // a watchdog row: away from its links it opens the dog's menu; the
           // user's request has none (its owner is no agent)
@@ -286,7 +303,7 @@ export function SlotsView({ node, state, map, onJump, op, toast, actions, refs }
               {h.queued ? <SlotTime from={h.queued} to={h.since}/> : ''}</td>
             <td className="slot-held" title={`held from ${h.since} to ${h.ended ?? '?'}`}><SlotTime from={h.since} to={h.ended}/></td>
             <td className="slot-ended">{h.ended ? <SlotTime from={h.ended} ended/> : ''}</td>
-            <td className="slot-rest">{!h.dog && h.reason && <span className="slot-reason">{h.reason}</span>}<span className="dim mono slot-lease">{h.lease}</span></td>
+            <td className="slot-rest fit-fill">{leaseLine(h.dog ? null : h.reason, h.lease)}</td>
             <td className="slot-quantity">{slotUnits(h.slots)}</td>
             <td className="listener-dog-cell"><HistoryDog dog={h.dog} className="slot-dog" /></td>
             <td className="slot-action slot-how" title={h.how ?? undefined}>{holdEndLabel(h.how)}</td>

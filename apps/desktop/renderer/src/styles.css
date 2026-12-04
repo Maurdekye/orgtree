@@ -3328,10 +3328,12 @@ html.mobile .askcard button.ask-fold { min-width: 28px; min-height: 28px; }
 .ask-fold-line > .ref-chip.ref-chip.ref-ready:is(.ref-item, .ref-doc, .ref-app, .ref-panel, .ref-message),
 .wrap-object-mentions .ask-fold-line > .ref-chip.ref-chip.ref-ready:is(.ref-item, .ref-doc, .ref-app, .ref-panel, .ref-message),
 .listener-mail-link > .ref-chip.ref-chip.ref-ready:is(.ref-item, .ref-doc, .ref-app, .ref-panel, .ref-message),
-.wrap-object-mentions .listener-mail-link > .ref-chip.ref-chip.ref-ready:is(.ref-item, .ref-doc, .ref-app, .ref-panel, .ref-message) {
+.wrap-object-mentions .listener-mail-link > .ref-chip.ref-chip.ref-ready:is(.ref-item, .ref-doc, .ref-app, .ref-panel, .ref-message),
+.fit-preview > .ref-chip.ref-chip.ref-ready:is(.ref-item, .ref-doc, .ref-app, .ref-panel, .ref-message),
+.wrap-object-mentions .fit-preview > .ref-chip.ref-chip.ref-ready:is(.ref-item, .ref-doc, .ref-app, .ref-panel, .ref-message) {
   display: block; flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
-.ask-fold-line > .ref-chip > .ref-mark, .listener-mail-link > .ref-chip > .ref-mark { margin-right: 0.3em; }
+.ask-fold-line > .ref-chip > .ref-mark, .listener-mail-link > .ref-chip > .ref-mark, .fit-preview > .ref-chip > .ref-mark { margin-right: 0.3em; }
 .ask-fold-text {
   flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
   color: var(--ink);
@@ -3943,44 +3945,53 @@ button.project-slots-badge, button.project-listeners-badge, button.project-queue
    md5dc5a4533a3 rows wrapped to 3-4 heights on the project desk node, m55891a0263d9 "i do not want sideways
    scrolling", m386b75c14f50 "remove padding and margins, shrink content, whatever is needed to keep all the content
    in view with no wrapping"). Every column takes its own content's width, no cell wraps, the body text, chips and
-   buttons are compact, and the Mail and Ack previews take only what is left, shortened with their tooltips. The
-   shared fixed widths and floor stay on the other desk tables. */
-.slots-table.mail-listeners-table { min-width: 0; table-layout: auto; }
-.slots-table.mail-listeners-table col[class] { width: auto; }
-.project-mail-listeners .slots-table-scroll { overflow-x: hidden; }
-.mail-listeners-table .listener-row > * { white-space: nowrap; font-size: 11px; padding: 2px 3px; }
-.mail-listeners-table .listener-row > :is(.listener-mail, .listener-ack) { width: 50%; max-width: 0; }
-/* ...but never below about nine characters: the table measures this floor and steps down before a preview vanishes
-   (review m016c5b5a243b) */
-.mail-listeners-table .listener-row > :is(.listener-mail, .listener-ack) :is(.listener-mail-link, .ending-word) { min-width: 9ch; }
+   buttons are compact, and the previews (the Mail tab's Mail and Ack, the Slots lease, an event's message, a
+   listener's On fire tools: `.fit-fill`) take only what is left, shortened with their tooltips. One fitting table for
+   the project desk's Mail listeners, Slots and Event listeners (.fit-rows; docket
+   restyle-the-slots-and-event-listeners-tabs-like-m, USER me88cbf6e502d "restyle the slots and event listeners tabs
+   similarly to the mail listeners"). */
+.slots-table.fit-rows { min-width: 0; table-layout: auto; }
+.slots-table.fit-rows col[class] { width: auto; }
+.slots-table-scroll:has(> .fit-rows) { overflow-x: hidden; }
+.slots-table.fit-rows .slot-row > * { white-space: nowrap; font-size: 11px; padding: 2px 3px; }
+.fit-rows .slot-row > :is(.listener-mail, .listener-ack, .fit-fill) { width: 50%; max-width: 0; }
+/* ...but never below about nine characters: the table measures this floor (fittable.ts FIT_FLOORS) and steps down before
+   a preview vanishes (review m016c5b5a243b) */
+.fit-rows .slot-row > :is(.listener-mail, .listener-ack, .fit-fill) :is(.listener-mail-link, .ending-word, .fit-preview) { min-width: 9ch; }
+.fit-rows .fit-preview { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fit-rows .fit-preview :is(.slot-reason, .slot-lease) { display: inline; }
 .mail-listeners-table .slot-no { min-width: 0; }
-.mail-listeners-table .listener-dog-cell .watchdog-link { gap: 3px; padding: 0 4px; font-size: 10.5px; }
-.mail-listeners-table .listener-dog-cell .watchdog-link-name { min-width: auto; overflow: visible; }
-.mail-listeners-table .slot-action > button { min-height: 0; padding: 1px 6px; }
+.fit-rows .listener-dog-cell .watchdog-link { gap: 3px; padding: 0 4px; font-size: 10.5px; }
+.fit-rows .listener-dog-cell .watchdog-link-name { min-width: auto; overflow: visible; }
+.fit-rows .slot-action > button { min-height: 0; padding: 1px 6px; }
+/* the model chip beside a name scales with the row's text: 16px with its letter at 9.5px at the 11px body, as everywhere
+   else, and a size smaller with each step (it stayed 16px while the rows stepped down to 8px, USER me88cbf6e502d "the
+   model icon card next to agent names ... is now too large"); the name's link is 0.92em of its cell */
+.fit-rows .slot-row .ref-chip > :is(.tier, .project-mark) { font-size: 0.94em; width: 1.7em; height: 1.7em; }
 /* a table that still does not fit steps its body down a size at a time (fittable.ts: .fit-1 .. .fit-3, then the compact .fit-4; the smallest
    that fits), its header row with it */
-.mail-listeners-table.fit-1 .listener-row > * { font-size: 10px; padding: 1px 2px; }
-.mail-listeners-table.fit-1 .listener-dog-cell .watchdog-link { font-size: 9.5px; padding: 0 3px; }
-.mail-listeners-table.fit-1 .slot-action > button { font-size: 10px; padding: 1px 4px; }
-.mail-listeners-table.fit-2 .listener-row > * { font-size: 9px; padding: 1px; }
-.mail-listeners-table.fit-2 .listener-dog-cell .watchdog-link { font-size: 8.5px; padding: 0 2px; gap: 2px; }
-.mail-listeners-table.fit-2 .slot-action > button { font-size: 9px; padding: 0 3px; }
-.mail-listeners-table:is(.fit-3, .fit-4) .listener-row > * { font-size: 8px; padding: 1px; }
-.mail-listeners-table:is(.fit-3, .fit-4) .listener-dog-cell .watchdog-link { font-size: 7.5px; padding: 0 1px; gap: 1px; }
-.mail-listeners-table:is(.fit-3, .fit-4) .slot-action > button { font-size: 8px; padding: 0 2px; }
-.slots-table.mail-listeners-table :is(.listener-mail-link, .listener-via) { font-size: inherit; }
+.fit-rows.fit-1 .slot-row > * { font-size: 10px; padding: 1px 2px; }
+.fit-rows.fit-1 .listener-dog-cell .watchdog-link { font-size: 9.5px; padding: 0 3px; }
+.fit-rows.fit-1 .slot-action > button { font-size: 10px; padding: 1px 4px; }
+.fit-rows.fit-2 .slot-row > * { font-size: 9px; padding: 1px; }
+.fit-rows.fit-2 .listener-dog-cell .watchdog-link { font-size: 8.5px; padding: 0 2px; gap: 2px; }
+.fit-rows.fit-2 .slot-action > button { font-size: 9px; padding: 0 3px; }
+.fit-rows:is(.fit-3, .fit-4) .slot-row > * { font-size: 8px; padding: 1px; }
+.fit-rows:is(.fit-3, .fit-4) .listener-dog-cell .watchdog-link { font-size: 7.5px; padding: 0 1px; gap: 1px; }
+.fit-rows:is(.fit-3, .fit-4) .slot-action > button { font-size: 8px; padding: 0 2px; }
+.slots-table.fit-rows :is(.listener-mail-link, .listener-via, .fit-preview, .fired-by) { font-size: inherit; }
 /* the compact step, for the narrowest desks (a pinned desk's 400px floor; coordinator m1f33f65a956a): the watchdog chip is
-   its glyph, take back is its icon, each time its largest unit and each header its short form; tooltips keep the whole */
-.mail-listeners-table .listener-action-icon { display: none; }
-.mail-listeners-table.fit-4 .listener-action-icon { display: inline-block; vertical-align: middle; }
-.mail-listeners-table.fit-4 .listener-action-label { display: none; }
-.mail-listeners-table.fit-4 .listener-dog-cell .watchdog-link-name { display: none; }
-.mail-listeners-table.fit-4 .slot-time[data-short] { font-size: 0; }
-.mail-listeners-table.fit-4 .slot-time[data-short]::after { content: attr(data-short); font-size: 8px; }
+   its glyph, each action its icon, each time its largest unit and each header its short form; tooltips keep the whole */
+.fit-rows .listener-action-icon { display: none; }
+.fit-rows.fit-4 .listener-action-icon { display: inline-block; vertical-align: middle; }
+.fit-rows.fit-4 .listener-action-label { display: none; }
+.fit-rows.fit-4 .listener-dog-cell .watchdog-link-name { display: none; }
+.fit-rows.fit-4 .slot-time[data-short] { font-size: 0; }
+.fit-rows.fit-4 .slot-time[data-short]::after { content: attr(data-short); font-size: 8px; }
 .slots-table.fit-4 thead th[data-short] { font-size: 0; }
 .slots-table.fit-4 thead th[data-short]::after { content: attr(data-short); font-size: 8px; }
-/* the header row steps with its own table (review m016c5b5a243b: a pane-width query also shrank the slots and event-listener
-   tables, which do not step); keyed to the fit classes, so the desk tables keep one header style */
+/* the header row steps with its own table (review m016c5b5a243b), keyed to the fit classes, so the desk tables keep one
+   header style */
 .slots-table.fit-1 thead th { font-size: 10px; padding: 3px 2px; }
 .slots-table.fit-2 thead th { font-size: 9px; padding: 2px 1px; }
 .slots-table:is(.fit-3, .fit-4) thead th { font-size: 8px; padding: 2px 1px; }

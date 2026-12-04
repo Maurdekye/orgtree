@@ -9,6 +9,20 @@ import type { RefObject } from 'react'
 
 export const FIT_LEVELS = 4
 
+/** The desk tables' column headers' short forms, shown by the compact step; each header's tooltip names it in full. One map
+ *  for the Mail listeners, Slots and Event listeners tables (docket restyle-the-slots-and-event-listeners-tabs-like-m). */
+export const HEAD_SHORT: Record<string, string> = { Position: '#', 'Mail waited': 'M.w.', 'Agent waited': 'A.w.', Acked: 'Ackd',
+  Delivered: 'Dlvd', Batch: 'B', Handed: 'Hd', Watchdog: 'Dog', Action: 'Act',
+  Waited: 'Wtd', Ended: 'End', Slots: 'Sl', 'Last fired': 'Last', Fired: 'Fd', Armed: 'Arm', 'On fire': 'OnF' }
+
+/** a column header's tooltip (its whole name, with what it means) and its short form */
+export const headProps = (label: string, means?: string) =>
+  ({ title: means ? `${label}: ${means}` : label, 'data-short': HEAD_SHORT[label] })
+
+/** The previews a fitting table keeps readable: the text cells that take the leftover width (`.fit-fill`, and the Mail tab's
+ *  Mail and Ack), each preview's floor measured (CSS min-width) so the table steps down before one vanishes. */
+export const FIT_FLOORS = '.slot-row > :is(.listener-mail, .listener-ack, .fit-fill) :is(.listener-mail-link, .ending-word, .fit-preview)'
+
 /** Whether every `floors` element's cell is at least as wide as the element's own min-width: a cell that takes only the
  *  leftover width (a preview's) clips what it cannot hold, so the table's width alone cannot tell it is squeezed. */
 function floorsHold(table: HTMLElement, floors?: string): boolean {
