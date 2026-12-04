@@ -36,7 +36,10 @@ CREATE INDEX hub_threads_by_peer ON ot.hub_threads (org_id, peer, name);
 -- messages there. Keyed by the node's id, so a rename or a move keeps the
 -- link, and by (peer, name), so it covers the thread on every hub that holds
 -- it. pending: create-and-bind is noted and the hub has not made the thread
--- yet. A link ends (ended_at, ended_why) and is never reused.
+-- yet; create_op is the operation id that create goes to the hub under and
+-- create_hub the hub it was sent to (NULL: nothing was sent yet), so an
+-- unclear answer is settled by asking that hub about that operation. A link
+-- ends (ended_at, ended_why) and is never reused.
 CREATE TABLE ot.hub_thread_links (
   id          bigserial PRIMARY KEY,
   org_id      bigint NOT NULL REFERENCES ot.orgs (id) ON DELETE CASCADE,
@@ -47,6 +50,8 @@ CREATE TABLE ot.hub_thread_links (
   granted_by  text NOT NULL,
   granted_at  timestamptz NOT NULL DEFAULT now(),
   pending     boolean NOT NULL DEFAULT false,
+  create_op   text,
+  create_hub  text,
   ended_at    timestamptz,
   ended_why   text
 );
@@ -91,8 +96,12 @@ CREATE INDEX hub_thread_presets_by_org ON ot.hub_thread_presets (org_id, name);
 
 -- The thread a received or sent org-mailbox row is in (NULL: the main
 -- conversation); the weak thread link a sent row went out over; a received
--- row held while its thread's create-and-bind is pending.
+-- row held while its thread's create-and-bind is pending; for a sent row,
+-- thread_refs is the thread it was written for: {"<hub>": "<the hub's id of
+-- the thread>"} for every hub that held it when the row was queued. It is
+-- sent only to one of those, as that thread.
 ALTER TABLE ot.org_inbox ADD COLUMN hub_thread text;
+ALTER TABLE ot.org_inbox ADD COLUMN thread_refs jsonb;
 ALTER TABLE ot.org_inbox ADD COLUMN via_thread_weak bigint;
 ALTER TABLE ot.org_inbox ADD COLUMN thread_held boolean NOT NULL DEFAULT false;
 CREATE INDEX org_inbox_hub_thread ON ot.org_inbox (org_id, peer, hub_thread) WHERE hub_thread IS NOT NULL;

@@ -28,9 +28,10 @@ use crate::refuse;
 /// Why a link ended when the hub removed its thread. `hub_thread_events::sight` reads it: the former
 /// holders of such a link still see `thread.removed`.
 pub const WHY_THREAD_GONE: &str = "thread removed on the hub";
-/// A create-and-bind noted this long ago and never finished (the engine stopped between the hub call and
-/// the record) is dropped by `settle_pending`.
-const PENDING_STALE: &str = "5 minutes";
+/// A create-and-bind noted this long ago and not finished (the engine stopped between the hub call and
+/// the record, or the hub's answer was unclear) is settled by `settle_pending`. Longer than a create's own
+/// hub call and record take, so the two do not run side by side.
+const PENDING_STALE: &str = "1 minute";
 const LIST_CAP: usize = 500;
 const WEAK_PROJECT: &str = "a project cannot hold a weak thread link: bind it (role=primary), or give the weak link to an agent";
 
@@ -634,10 +635,18 @@ tokio::task_local! {
 }
 
 #[nolog]
-async fn hub_create(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str) -> Result<(Made, String)> {
+/// Ask the hub to make the thread as operation `op`. `on` None is the create itself: the hub is chosen and
+/// written on the `noted` links BEFORE anything is sent (a failure to write it sends nothing). `on` Some is
+/// the same operation asked again of the hub it went to (`settle_pending`): the hub answers as it did the
+/// first time, or `Exists` when the name is another's.
+#[nolog]
+async fn hub_create(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str, op: &str, noted: &[i64], on: Option<&str>) -> Result<(Made, String)> {
     #[cfg(test)]
     {
         if let Ok(fake) = FAKE_HUB.try_with(|f| f.clone()) {
+            if on.is_none() {
+                sent_to(engine, noted, "fixture").await?;
+            }
             let next = fake.lock().unwrap().pop();
             return match next {
                 Some(Ok(made)) => Ok((made, if made == Made::Unknown { "the mail hub did not answer (fixture)".to_string() } else { String::new() })),
@@ -646,11 +655,30 @@ async fn hub_create(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str) -
             };
         }
     }
-    Ok(match crate::net::threads::create(engine, org_id, peer, name).await? {
+    let hid = match on {
+        Some(h) => h.to_string(),
+        None => {
+            let h = crate::net::threads::create_hub(engine, org_id, peer).await?;
+            sent_to(engine, noted, &h).await?;
+            h
+        }
+    };
+    Ok(match crate::net::threads::create(engine, org_id, peer, name, &hid, op, on.is_some()).await? {
         crate::net::threads::Created::Made(_) => (Made::New, String::new()),
         crate::net::threads::Created::Exists(_) => (Made::Exists, String::new()),
         crate::net::threads::Created::Unknown(why) => (Made::Unknown, why),
     })
+}
+
+/// The hub a pending create is about to be sent to, on its links.
+#[nolog]
+async fn sent_to(engine: &Arc<Engine>, noted: &[i64], hub: &str) -> Result<()> {
+    if noted.is_empty() {
+        return Ok(());
+    }
+    let c = engine.db.get().await?;
+    c.execute("UPDATE ot.hub_thread_links SET create_hub = $2 WHERE id = ANY($1) AND pending", &[&noted, &hub]).await?;
+    Ok(())
 }
 
 #[nolog]
@@ -688,10 +716,10 @@ fn no_right(node: &Node) -> String {
 
 // ------------------------------------------------------------------ create, create-and-bind
 
-/// Step 1 of create: the refusals, then the intent noted as `pending` link rows. Returns their ids, in
-/// the order of `want`.
+/// Step 1 of create: the refusals, then the intent noted as `pending` link rows with the operation id the
+/// create goes to the hub under. Returns their ids, in the order of `want`, and that id.
 #[logged]
-async fn note_intent(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &str, name: &str, want: &[(Node, Role)]) -> Result<Vec<i64>> {
+async fn note_intent(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &str, name: &str, want: &[(Node, Role)]) -> Result<(Vec<i64>, String)> {
     let mut client = engine.db.get().await?;
     let dtx = client.build_transaction().isolation_level(tokio_postgres::IsolationLevel::Serializable).start().await?;
     let tx: &tokio_postgres::Transaction<'_> = &dtx;
@@ -709,8 +737,11 @@ async fn note_intent(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &st
     for (node, role) in want {
         ids.push(insert_link(tx, org_id, peer, name, node.id, *role, &by, true).await?);
     }
+    // made here, before the first request: what the hub is asked again is this very create
+    let op = uuid::Uuid::new_v4().simple().to_string();
+    tx.execute("UPDATE ot.hub_thread_links SET create_op = $2 WHERE id = ANY($1)", &[&ids, &op]).await?;
     dtx.commit().await?;
-    Ok(ids)
+    Ok((ids, op))
 }
 
 /// Every link of one create against the table: the binder by `may_bind`, each weak link by `may_weak`
@@ -813,21 +844,21 @@ async fn settle(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &str, na
 /// exact thread is held. An existing name is never taken over.
 #[logged]
 async fn create(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &str, name: &str, want: Vec<(Node, Role)>, mut warnings: Vec<String>) -> Result<Value> {
-    let noted = retry!("thread create", note_intent(engine, org_id, actor, peer, name, &want))?;
-    let (made, unclear) = match hub_create(engine, org_id, peer, name).await {
+    let (noted, op) = retry!("thread create", note_intent(engine, org_id, actor, peer, name, &want))?;
+    let (made, unclear) = match hub_create(engine, org_id, peer, name, &op, &noted, None).await {
         Ok((m, why)) => (Ok(m), why),
         Err(e) => (Err(e), String::new()),
     };
     if matches!(made, Ok(Made::Unknown)) {
         // the hub may have made the thread: the intent is KEPT, so mail of that thread stays held and no second
-        // create runs beside it (a retry is refused while it is pending). The hub's thread news says which it
-        // was; `settle_stale` then lets the links stand, after the right is checked again, or drops them and
-        // releases what was held (review 2026-12-04, finding 5)
+        // create runs beside it (a retry is refused while it is pending). `settle_stale` asks the hub about
+        // this very operation until it answers; the links then stand, after the right is checked again, or
+        // are dropped, and what was held is released (review 2026-12-04, finding 5; second batch, finding 3)
         changes::notify_id(engine, org_id, vec![Change::OrgInbox]);
         if noted.is_empty() {
             refuse!(Unprocessable, "{unclear}. It is not known whether thread {name} with {peer} was created: orgtree_thread action=list shows it once the hub says so. Create it again only if it is not there.");
         }
-        refuse!(Unprocessable, "{unclear}. It is not known whether thread {name} with {peer} was created. Its links stay noted for up to {PENDING_STALE}: they stand if the hub made the thread, after your right is checked again, and are dropped if it did not. orgtree_thread action=list shows which; do not create it again meanwhile.");
+        refuse!(Unprocessable, "{unclear}. It is not known whether thread {name} with {peer} was created. Its links stay noted until the hub says what became of this create (it is asked again once it can be reached): they stand if the hub made the thread, after your right is checked again, and are dropped if it did not. orgtree_thread action=list shows which; do not create it again meanwhile.");
     }
     if !matches!(made, Ok(Made::New)) {
         // the hub refused or the name is taken: the intent goes, and anything held for it is released once
@@ -884,75 +915,116 @@ async fn released(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str) {
     }
 }
 
-/// Pending link rows whose create never finished (the engine stopped between the hub call and the
-/// record, or the hub's answer was unclear), once they are `PENDING_STALE` old. When the hub's news has
-/// named the thread since, the hub did make it: the links stand if whoever asked for them still may give
-/// them (the same second check as the create's own last step), and any other is dropped. A thread the
-/// hub never named was not made: its links are dropped. Either way the mail held for it is released once.
+/// Pending link rows whose create did not finish (the engine stopped between the hub call and the record,
+/// or the hub's answer was unclear), once they are `PENDING_STALE` old. The hub the create went to is asked
+/// about that very operation (`create_op` on `create_hub`): it made the thread for it, so the links stand
+/// if whoever asked for them still may give them (the same second check as the create's own last step);
+/// or the name is another's, or the hub refuses, so they are dropped. A hub that cannot be asked now, or a
+/// record that cannot be written now, leaves everything as it is for the next pass: an intent is never
+/// dropped for not knowing. Links nothing was sent for (no `create_hub`) are dropped. Mail held for the
+/// thread is released once the links stand or are dropped.
+///
+/// No database connection is held while the hub is asked or `settle` runs (review 2026-12-04, OT-16).
 #[logged]
 pub async fn settle_pending(engine: &Arc<Engine>, org_id: i64) -> Result<usize> {
-    let c = engine.db.get().await?;
-    let rows = c
-        .query(
-            &format!(
-                "SELECT l.id, l.peer, l.name, l.node_id, a.name, a.kind, l.role, l.granted_by
-                   FROM ot.hub_thread_links l JOIN ot.agents a ON a.id = l.node_id
-                  WHERE l.org_id = $1 AND l.pending AND l.ended_at IS NULL AND l.granted_at < now() - interval '{PENDING_STALE}'
-                  ORDER BY l.id"
-            ),
-            &[&org_id],
-        )
-        .await?;
     // one create is one thread and one asker
-    let mut creates: Vec<((String, String, String), Vec<(Node, Role)>, Vec<i64>)> = Vec::new();
-    for r in &rows {
-        let key: (String, String, String) = (r.get(1), r.get(2), r.get(7));
-        let node = Node { id: r.get(3), name: r.get(4), kind: r.get(5) };
-        let role = if r.get::<_, String>(6) == "weak" { Role::Weak } else { Role::Primary };
-        match creates.iter_mut().find(|c| c.0 == key) {
-            Some(c) => {
-                c.1.push((node, role));
-                c.2.push(r.get(0));
+    struct Stale {
+        peer: String,
+        name: String,
+        by: String,
+        op: Option<String>,
+        hub: Option<String>,
+        want: Vec<(Node, Role)>,
+        noted: Vec<i64>,
+    }
+    let mut creates: Vec<Stale> = Vec::new();
+    {
+        let c = engine.db.get().await?;
+        let rows = c
+            .query(
+                &format!(
+                    "SELECT l.id, l.peer, l.name, l.node_id, a.name, a.kind, l.role, l.granted_by, l.create_op, l.create_hub
+                       FROM ot.hub_thread_links l JOIN ot.agents a ON a.id = l.node_id
+                      WHERE l.org_id = $1 AND l.pending AND l.ended_at IS NULL AND l.granted_at < now() - interval '{PENDING_STALE}'
+                      ORDER BY l.id"
+                ),
+                &[&org_id],
+            )
+            .await?;
+        for r in &rows {
+            let (peer, name, by): (String, String, String) = (r.get(1), r.get(2), r.get(7));
+            let node = Node { id: r.get(3), name: r.get(4), kind: r.get(5) };
+            let role = if r.get::<_, String>(6) == "weak" { Role::Weak } else { Role::Primary };
+            match creates.iter_mut().find(|s| s.peer == peer && s.name == name && s.by == by) {
+                Some(s) => {
+                    s.want.push((node, role));
+                    s.noted.push(r.get(0));
+                }
+                None => creates.push(Stale { peer, name, by, op: r.get(8), hub: r.get(9), want: vec![(node, role)], noted: vec![r.get(0)] }),
             }
-            None => creates.push((key, vec![(node, role)], vec![r.get(0)])),
         }
     }
-    let mut threads: HashSet<(String, String)> = HashSet::new();
-    for ((peer, name, by), want, noted) in &creates {
-        let known = hub_threads::get(&**c, org_id, peer, name).await?.is_some_and(|v| v.known);
-        let actor = if by == "@user" {
-            Some(Actor::User)
-        } else {
-            c.query_opt("SELECT id FROM ot.agents WHERE org_id = $1 AND name = $2 AND state = 'live' AND kind = 'agent'", &[&org_id, by])
-                .await?
-                .map(|r| Actor::Agent { id: r.get(0), name: by.clone() })
-        };
-        let stood = match (known, actor) {
-            (true, Some(actor)) => match settle(engine, org_id, &actor, peer, name, want, noted).await {
-                Ok((_, after)) => {
-                    after.publish(engine, org_id);
-                    true
+    enum End {
+        Stand,
+        Drop,
+        Wait,
+    }
+    let mut ended = 0;
+    for s in &creates {
+        let end = match (&s.op, &s.hub) {
+            (Some(op), Some(hub)) => match hub_create(engine, org_id, &s.peer, &s.name, op, &[], Some(hub)).await {
+                Ok((Made::New, _)) => {
+                    let actor = if s.by == "@user" {
+                        Some(Actor::User)
+                    } else {
+                        let c = engine.db.get().await?;
+                        c.query_opt("SELECT id FROM ot.agents WHERE org_id = $1 AND name = $2 AND state = 'live' AND kind = 'agent'", &[&org_id, &s.by])
+                            .await?
+                            .map(|r| Actor::Agent { id: r.get(0), name: s.by.clone() })
+                    };
+                    match actor {
+                        // whoever asked is gone: nobody's right stands behind the links
+                        None => End::Drop,
+                        Some(actor) => match settle(engine, org_id, &actor, &s.peer, &s.name, &s.want, &s.noted).await {
+                            Ok((_, after)) => {
+                                after.publish(engine, org_id);
+                                End::Stand
+                            }
+                            Err(e) => {
+                                tracing::warn!(org_id, error = %format!("{e:#}"), "a pending thread create was not finished now; the next pass tries again");
+                                End::Wait
+                            }
+                        },
+                    }
+                }
+                Ok((Made::Exists, _)) => End::Drop,
+                Ok((Made::Unknown, why)) => {
+                    tracing::debug!(org_id, why = %why, "a pending thread create is still not known");
+                    End::Wait
                 }
                 Err(e) => {
-                    tracing::warn!(org_id, error = %format!("{e:#}"), "a pending thread create could not be finished; its links are dropped");
-                    false
+                    tracing::warn!(org_id, error = %format!("{e:#}"), "the hub refused a pending thread create; its links are dropped");
+                    End::Drop
                 }
             },
-            _ => false,
+            // nothing was sent to any hub for it
+            _ => End::Drop,
         };
-        if !stood {
-            c.execute("DELETE FROM ot.hub_thread_links WHERE id = ANY($1) AND pending", &[noted]).await?;
+        match end {
+            End::Wait => continue,
+            End::Drop => {
+                let c = engine.db.get().await?;
+                c.execute("DELETE FROM ot.hub_thread_links WHERE id = ANY($1) AND pending", &[&s.noted]).await?;
+            }
+            End::Stand => {}
         }
-        threads.insert((peer.clone(), name.clone()));
+        released(engine, org_id, &s.peer, &s.name).await;
+        ended += 1;
     }
-    drop(c);
-    for (peer, name) in &threads {
-        released(engine, org_id, peer, name).await;
-    }
-    if !threads.is_empty() {
+    if ended > 0 {
         changes::notify_id(engine, org_id, vec![Change::OrgInbox]);
     }
-    Ok(threads.len())
+    Ok(ended)
 }
 
 /// `settle_pending` for every organization that has a stale pending create (each network pass).

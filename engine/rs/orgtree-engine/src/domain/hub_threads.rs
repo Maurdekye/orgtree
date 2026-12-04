@@ -473,6 +473,24 @@ pub async fn hear_news(engine: &std::sync::Arc<Engine>, org_id: i64, hub: &str, 
         )
         .await?;
     }
+    // Queued mail is for the thread it was queued for: a hub's id of the thread that is no longer what this
+    // organization holds for that hub (removed there, or another thread has the name) leaves the row's
+    // `thread_refs`, in this transaction, under the org row every send is admitted under. A row left with none
+    // ends once this is committed (`net::threads::orphaned`); one queued afterwards has the ids of the thread
+    // that is there then (review 2026-12-04, second batch, finding 2).
+    if touched {
+        tx.execute(
+            "UPDATE ot.org_inbox i SET thread_refs = coalesce(
+                    (SELECT jsonb_object_agg(e.key, e.value) FROM jsonb_each(i.thread_refs) e
+                       JOIN ot.hub_threads t ON t.org_id = i.org_id AND t.peer = i.peer AND t.name = i.hub_thread AND t.hub = e.key AND to_jsonb(t.hub_ref) = e.value),
+                    '{}'::jsonb)
+              WHERE i.org_id = $1 AND i.dir = 'out' AND i.state = 'queued' AND i.hub_thread IS NOT NULL AND i.thread_refs IS NOT NULL
+                AND EXISTS (SELECT 1 FROM jsonb_each(i.thread_refs) e WHERE NOT EXISTS (
+                        SELECT 1 FROM ot.hub_threads t WHERE t.org_id = i.org_id AND t.peer = i.peer AND t.name = i.hub_thread AND t.hub = e.key AND to_jsonb(t.hub_ref) = e.value))",
+            &[&org_id],
+        )
+        .await?;
+    }
     // a thread the hub removed: its links end and the holders are told; one made later under the same name does
     // not get them back (plan section 4.2)
     let mut told: Vec<i64> = Vec::new();
@@ -507,10 +525,10 @@ pub async fn hear_news(engine: &std::sync::Arc<Engine>, org_id: i64, hub: &str, 
             }
         }
     }
-    // what was still queued for a thread that is gone ends with it
-    for (peer, name) in &gone {
-        if let Err(e) = crate::net::threads::gone_queued(engine, org_id, peer, name).await {
-            tracing::warn!(org_id, error = %format!("{e:#}"), "mail queued for a removed thread was not ended now; the hub refuses it when it is sent");
+    // what was still queued for a thread that is on no hub any more ends with it
+    if touched {
+        if let Err(e) = crate::net::threads::orphaned(engine, org_id).await {
+            tracing::warn!(org_id, error = %format!("{e:#}"), "mail queued for a removed thread was not ended now; the drain ends it");
         }
     }
     for (event, peer, name, by) in events {

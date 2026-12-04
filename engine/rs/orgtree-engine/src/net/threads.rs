@@ -387,18 +387,45 @@ async fn hub_to_create(engine: &Engine, org_id: i64, address: &str) -> Result<(P
     crate::refuse!(Unprocessable, "this contact's hub has no threads yet (it needs Mail hub 2.7.0 or later)");
 }
 
-/// Create a thread with a contact on one of the org's hubs. The hub's answer is in the catalog before this
-/// returns. A name that exists is never taken over: `Created::Exists` carries the thread as it stands.
+/// The hub a new thread with this contact is made on (`hub_to_create`). The caller writes it down with
+/// its intent BEFORE `create` sends anything, so an unclear answer is settled on that hub.
 #[logged]
-pub async fn create(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str) -> Result<Created> {
+pub async fn create_hub(engine: &Arc<Engine>, org_id: i64, peer: &str) -> Result<String> {
+    let peer = hub_threads::peer_of(peer)?;
+    Ok(hub_to_create(engine, org_id, peer.trim_start_matches("@net:")).await?.1)
+}
+
+/// Create a thread with a contact on hub `hid` of the org, as operation `op`. The hub's answer is in the
+/// catalog before this returns. A name that exists is never taken over: `Created::Exists` carries the thread
+/// as it stands. The hub answers a repeat of `op` by the same organization as it answered the first
+/// (`Created::Made`), and a thread of that name made by anything else as `Exists`: that is how `again`, the
+/// settling of a create whose answer was unclear, learns what became of it (review 2026-12-04, second batch,
+/// finding 3). With `again` everything that may pass (hub not connected, 401, 429) is `Unknown`, never a
+/// refusal.
+#[logged]
+pub async fn create(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str, hid: &str, op: &str, again: bool) -> Result<Created> {
     let peer = hub_threads::peer_of(peer)?;
     let address = peer.trim_start_matches("@net:").to_string();
     if !hub_threads::valid_name(name) {
         crate::refuse!(BadRequest, "{}", hub_threads::NAME_RULE);
     }
-    let (p, hid, addr) = hub_to_create(engine, org_id, &address).await?;
-    // `op` makes a repeat of this very create answer as the first did
-    let body = json!({ "with": address, "thread": name, "op": uuid::Uuid::new_v4().simple().to_string(), "slug": p.net_slug });
+    if super::offline() {
+        if again {
+            return Ok(Created::Unknown("network mail (@net:) is paused for this run".to_string()));
+        }
+        crate::refuse!(Unprocessable, "network mail (@net:) is paused for this run (the engine started in safe start)");
+    }
+    let parts = engine.net.parts.load_full();
+    let found = parts.iter().find(|p| p.org_id == org_id).and_then(|p| p.hubs.iter().find(|(h, _)| h == hid).map(|(_, addr)| (p.clone(), addr.clone())));
+    let Some((p, addr)) = found else {
+        // the hub is no longer one of this organization's: nothing can be asked of it again
+        crate::refuse!(Unprocessable, "the mail hub this thread was to be made on is no longer connected for this organization; nothing was created");
+    };
+    if again && !(p.registered.contains(hid) && connected(engine, org_id, hid)) {
+        return Ok(Created::Unknown("the mail hub is not connected right now".to_string()));
+    }
+    let hid = hid.to_string();
+    let body = json!({ "with": address, "thread": name, "op": op, "slug": p.net_slug });
     let res = request(
         engine,
         &[org_id],
@@ -425,6 +452,13 @@ pub async fn create(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str) -
             Ok(if code == 200 { Created::Made(t) } else { Created::Exists(t) })
         }
         500..=599 => Ok(Created::Unknown(format!("the mail hub failed while it answered (HTTP {code})"))),
+        401 | 429 if again => {
+            if code == 401 {
+                let _ = set_registered(engine, org_id, &hid, None).await;
+                kick(engine);
+            }
+            Ok(Created::Unknown(format!("the mail hub did not take the question now (HTTP {code})")))
+        }
         401 => {
             let _ = set_registered(engine, org_id, &hid, None).await;
             kick(engine);
@@ -556,45 +590,52 @@ pub async fn set_state(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str
 
 // ------------------------------------------------------------ sending
 
-/// The hub a queued thread message goes through: one that holds the thread, chosen among those as `pick_hub`
-/// chooses (one whose roster holds the contact, else a connected one, else the first). A thread no hub lists yet
-/// (its news is on the way) is asked of the hub a message to that contact would take: the hub itself says
-/// whether it has it. The inner `Err` says why the row waits for now.
-#[logged]
-pub(super) async fn hub_for(engine: &Engine, p: &Part, peer: &str, name: &str) -> Result<std::result::Result<(String, String), String>> {
-    let held: Vec<String> = {
-        let c = engine.db.get().await?;
-        c.query("SELECT hub FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3", &[&p.org_id, &format!("@net:{peer}"), &name])
-            .await?
-            .iter()
-            .map(|r| r.get(0))
-            .collect()
-    };
-    if held.is_empty() {
-        return Ok(pick_hub(engine, p, peer).ok_or_else(|| "no mail hub is enabled for this organization".to_string()));
-    }
-    let pool: Vec<&(String, String)> = p.hubs.iter().filter(|(hid, _)| held.contains(hid)).collect();
+/// The hub a queued thread message goes through: one of those that hold the thread it was queued for (`refs`,
+/// the row's `thread_refs`), chosen among those as `pick_hub` chooses (one whose roster holds the contact, else a
+/// connected one, else the first). The `Err` says why the row waits for now.
+#[nolog]
+pub(super) fn hub_for(engine: &Engine, p: &Part, peer: &str, name: &str, refs: &serde_json::Map<String, Value>) -> std::result::Result<(String, String), String> {
+    let pool: Vec<&(String, String)> = p.hubs.iter().filter(|(hid, _)| refs.contains_key(hid)).collect();
     let on_roster = pool.iter().find(|(_, addr)| lists(engine, addr, peer));
     let picked = on_roster.or_else(|| pool.iter().find(|(hid, _)| connected(engine, p.org_id, hid))).or_else(|| pool.first());
-    Ok(picked.map(|h| (h.0.clone(), h.1.clone())).ok_or_else(|| format!("the mail hub that holds thread {name} is not enabled for this organization")))
+    picked.map(|h| (h.0.clone(), h.1.clone())).ok_or_else(|| format!("the mail hub that holds thread {name} is not enabled for this organization"))
 }
 
-/// A thread was removed on every hub that held it: what is still queued for it was written for THAT thread and
-/// ends here (failed, its sender told). A thread made later under the same name takes none of it, and the links
-/// that let its senders write there have ended with the thread.
+/// Why a queued thread message ends when its thread went first.
+pub(super) const GONE_BEFORE_SENT: &str = "the thread was removed on the mail hub before this was sent; it was not sent anywhere";
+
+/// A row queued before any hub had named its thread takes the thread of that name this organization knows now,
+/// once (None: still none; the row waits).
 #[logged]
-pub(crate) async fn gone_queued(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str) -> Result<()> {
-    let ids: Vec<i64> = engine
+pub(super) async fn adopt(engine: &Arc<Engine>, org_id: i64, row_id: i64, peer: &str, name: &str) -> Result<Option<Value>> {
+    let c = engine.db.get().await?;
+    Ok(c.query_opt(
+        "UPDATE ot.org_inbox i SET thread_refs = f.refs
+           FROM (SELECT jsonb_object_agg(t.hub, t.hub_ref) AS refs FROM ot.hub_threads t WHERE t.org_id = $1 AND t.peer = $3 AND t.name = $4 AND t.hub_ref <> '') f
+          WHERE i.id = $2 AND i.org_id = $1 AND i.state = 'queued' AND i.thread_refs IS NULL AND f.refs IS NOT NULL
+          RETURNING i.thread_refs",
+        &[&org_id, &row_id, &peer, &name],
+    )
+    .await?
+    .map(|r| r.get(0)))
+}
+
+/// Queued thread mail whose thread is on no hub any more (`hub_threads::hear_news` took the last of its
+/// `thread_refs`): it was written for THAT thread and ends here (failed, its sender told). A row queued for a
+/// thread made later under the same name has that thread's ids and is not touched.
+#[logged]
+pub(crate) async fn orphaned(engine: &Arc<Engine>, org_id: i64) -> Result<()> {
+    let rows: Vec<(i64, String, String)> = engine
         .db
         .get()
         .await?
-        .query("SELECT id FROM ot.org_inbox WHERE org_id = $1 AND dir = 'out' AND state = 'queued' AND peer = $2 AND hub_thread = $3 ORDER BY id", &[&org_id, &peer, &name])
+        .query("SELECT id, peer, hub_thread FROM ot.org_inbox WHERE org_id = $1 AND dir = 'out' AND state = 'queued' AND hub_thread IS NOT NULL AND thread_refs = '{}'::jsonb ORDER BY id", &[&org_id])
         .await?
         .iter()
-        .map(|r| r.get(0))
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
         .collect();
-    for id in ids {
-        refused(engine, org_id, id, peer.trim_start_matches("@net:"), name, "the thread was removed on the mail hub before this was sent; it was not sent anywhere").await?;
+    for (id, peer, name) in rows {
+        refused(engine, org_id, id, peer.trim_start_matches("@net:"), &name, GONE_BEFORE_SENT).await?;
     }
     Ok(())
 }

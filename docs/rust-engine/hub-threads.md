@@ -41,6 +41,9 @@ ownership in the org mailbox (`orginbox_jobs::threaded`, D13/D14). User-facing t
 - `ot.hub_thread_links`: who handles a thread inside the org. `(org_id, peer, name, node_id, role)`, `role`
   `primary` (the binder: an agent or a project, at most one live row per thread) or `weak` (an agent, any number);
   `granted_by`, `granted_at`; `pending` (create-and-bind noted, the hub has not made the thread yet);
+  `create_op`, `create_hub` (the operation id a pending create goes to the hub under, and the hub it was sent to:
+  `settle_pending` asks that hub about that operation each network pass once the links are a minute old; made: the
+  links stand after the asker's right is checked again; another's name or a refusal: dropped; no clear answer: kept);
   `ended_at`, `ended_why`. Keyed by the node's id: a rename or a move keeps the link. A node is never both binder
   and weak link of one thread. A link is by `(peer, name)`, so it covers the thread on every hub that holds it.
 - `ot.hub_thread_requests`: thread audience requests (section 8), keyed by `(org_id, peer, name, grantee_id, role)`.
@@ -297,9 +300,6 @@ Control path
   tool-card cap rose by the new card's 521 bytes.
 
 Known gaps (marked `THREADS-TODO` in the code)
-- `settle_pending` drops pending links older than 5 minutes instead of promoting them, and nothing periodic calls
-  it yet.
-- A batch send given `thread` ignores it instead of refusing.
 - The watchdog filter rule for thread events is applied when a template is saved, not when an organization is
   created from a template file made elsewhere.
 - Inbox `fetch` and `conversation` are not thread-aware; the chart header does not show thread links.

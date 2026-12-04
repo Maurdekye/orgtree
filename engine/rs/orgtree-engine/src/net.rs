@@ -1076,7 +1076,7 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
             .query(
                 // one queue per conversation: the main one with a contact, and each hub thread with it (a thread
                 // message never waits behind main-conversation mail, nor the other way round)
-                "SELECT id, org_id, peer, body, at, attachments, net_id, last_err, kind, reply_to, hub, replies, hub_thread FROM ot.org_inbox i
+                "SELECT id, org_id, peer, body, at, attachments, net_id, last_err, kind, reply_to, hub, replies, hub_thread, thread_refs FROM ot.org_inbox i
                   WHERE dir = 'out' AND state = 'queued' AND org_id = ANY($1)
                     AND NOT EXISTS (SELECT 1 FROM ot.org_inbox earlier WHERE earlier.org_id=i.org_id AND earlier.peer=i.peer
                         AND earlier.hub_thread IS NOT DISTINCT FROM i.hub_thread
@@ -1097,9 +1097,35 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
         // the hub thread the message is in (USER 2026-12-03 m3bdf028e3871): it goes through a hub that holds the
         // thread (`threads::hub_for`), to the thread route
         let thread: Option<String> = r.get(12);
+        // A thread message is for the thread it was written for: the hubs that held it when the row was queued,
+        // each with its id of the thread (`thread_refs`, kept current by `hub_threads::hear_news`). It goes only
+        // to one of those, as that thread; a hub that has since removed it is no longer among them, and a row
+        // with none left ends here, before anything is sent. A row queued before any hub had named its thread
+        // takes the first thread of the name this organization hears of, once, and waits until then (review
+        // 2026-12-04, second batch, finding 2; OT-18).
+        let mut refs: serde_json::Map<String, Value> = serde_json::Map::new();
+        if let Some(name) = &thread {
+            let kept: Option<Value> = r.get(13);
+            let kept = match kept {
+                Some(v) => Some(v),
+                None => threads::adopt(engine, org_id, row_id, &r.get::<_, String>(2), name).await?,
+            };
+            match kept.as_ref().and_then(|v| v.as_object()) {
+                None => {
+                    stamp(engine, org_id, row_id, last_err.as_deref(), &format!("waiting for the mail hub to name thread {name}"), false).await?;
+                    continue;
+                }
+                Some(m) if m.is_empty() => {
+                    threads::refused(engine, org_id, row_id, &peer, name, threads::GONE_BEFORE_SENT).await?;
+                    continue;
+                }
+                Some(m) => refs = m.clone(),
+            }
+        }
         let selected = match (&pinned, &thread) {
-            (Some(id), _) => p.hubs.iter().find(|(h,_)| h==id).cloned(),
-            (None, Some(name)) => match threads::hub_for(engine, p, &peer, name).await? {
+            (Some(id), None) => p.hubs.iter().find(|(h,_)| h==id).cloned(),
+            (Some(id), Some(_)) if refs.contains_key(id) => p.hubs.iter().find(|(h,_)| h==id).cloned(),
+            (_, Some(name)) => match threads::hub_for(engine, p, &peer, name, &refs) {
                 Ok(hub) => Some(hub),
                 Err(why) => {
                     stamp(engine, org_id, row_id, last_err.as_deref(), &why, false).await?;
@@ -1139,20 +1165,16 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
         // main conversation
         let url = match &thread { Some(_) => format!("{addr}/api/threads/send"), None => format!("{addr}/api/send") };
         let mut payload = outgoing_payload(&r, &net_id, &p.net_slug, att_ids)?;
-        // the id of the thread this organization knows on that hub goes with the message (`thread_ref`): a hub
-        // that has removed it and made another under the name refuses the message as for an unknown thread,
-        // and the row ends there (below). Mail queued for a thread whose removal this organization has heard
-        // of is ended when the news comes (`threads::gone_queued`). Review 2026-12-04.
+        // that hub's id of the thread the row was queued for goes with the message (`thread_ref`): a hub that
+        // has removed it and made another under the name refuses the message as for an unknown thread, and the
+        // row ends there (below). Never sent by its name alone.
         if let Some(name) = &thread {
-            let known: Option<String> = engine
-                .db
-                .get()
-                .await?
-                .query_opt("SELECT hub_ref FROM ot.hub_threads WHERE org_id = $1 AND hub = $2 AND peer = $3 AND name = $4", &[&org_id, &hid, &r.get::<_, String>(2), name])
-                .await?
-                .map(|x| x.get(0));
-            if let Some(id) = known.filter(|i| !i.is_empty()) {
-                payload["thread_ref"] = json!(id);
+            match refs.get(&hid).and_then(|v| v.as_str()).filter(|i| !i.is_empty()) {
+                Some(id) => payload["thread_ref"] = json!(id),
+                None => {
+                    stamp(engine, org_id, row_id, last_err.as_deref(), &format!("the mail hub chosen for thread {name} does not hold the thread this was written for"), false).await?;
+                    continue;
+                }
             }
         }
         let res = request(engine, &[org_id], HTTP
@@ -1165,11 +1187,15 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
                 let client = engine.db.get().await?;
                 let weak: Option<bool> = client
                     .query_opt(
-                        "UPDATE ot.org_inbox SET state = 'sent', state_at = now(), hub = $2, last_err = NULL, tries = 0 WHERE id = $1 RETURNING via_weak",
+                        // only the row this pass took, still queued: what ended it meanwhile stands
+                        "UPDATE ot.org_inbox SET state = 'sent', state_at = now(), hub = $2, last_err = NULL, tries = 0 WHERE id = $1 AND state = 'queued' RETURNING via_weak",
                         &[&row_id, &hid],
                     )
                     .await?
                     .map(|r| r.get(0));
+                if weak.is_none() {
+                    tracing::warn!(org_id, row_id, "the mail hub took a message whose row had ended meanwhile; the row keeps how it ended");
+                }
                 // the hub took it: a weak link's send moves the org's last seen (USER meb7815aff52d)
                 if weak == Some(true) {
                     crate::domain::orginbox::weak_sent(&**client, org_id).await?;
@@ -1452,8 +1478,11 @@ async fn queue_row(
     let thread_weak: Option<i64> = thread.and_then(|p| p.via_weak);
     let row = tx
         .query_one(
-            "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, by_name, state, state_at, net_id, attachments, kind, reply_to, sender_agent_id, sender_generation, replies, via_job, via_weak, hub_thread, via_thread_weak)
-             VALUES ($1, $2, 'out', $3, $4, $5, 'queued', now(), $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING id",
+            // `thread_refs`: every hub that holds the thread now, with its id of it (NULL: none has named it yet);
+            // the drain sends the row only as that thread (review 2026-12-04, second batch, finding 2)
+            "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, by_name, state, state_at, net_id, attachments, kind, reply_to, sender_agent_id, sender_generation, replies, via_job, via_weak, hub_thread, via_thread_weak, thread_refs)
+             VALUES ($1, $2, 'out', $3, $4, $5, 'queued', now(), $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::text, $16,
+                     (SELECT jsonb_object_agg(t.hub, t.hub_ref) FROM ot.hub_threads t WHERE t.org_id = $2 AND t.peer = $3 AND t.name = $15::text AND t.hub_ref <> '')) RETURNING id",
             &[&uid, &org_id, &to, &crate::util::pg_text(body).as_ref(), &by, &net_id, &crate::util::pg_json(&Value::Array(attachments.to_vec())).as_ref(), &kind, &reply, &sender_id, &sender_generation, &json!(replies), &via_job, &via_weak, &hub_thread, &thread_weak],
         )
         .await?;

@@ -454,3 +454,55 @@ async fn mail_of_a_bound_thread_goes_to_its_binder_alone() {
     })
     .await;
 }
+
+/// Review 2026-12-04, second batch (finding 3) and OT-16: an unclear create is settled by asking its hub
+/// about that very operation, not by a clock or by a name in the catalog.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn an_unclear_create_waits_for_the_hubs_word_on_that_operation() {
+    // taken from the end: one's create (unclear), asked again (unclear, then made); two's create (unclear),
+    // asked again (the name is another's)
+    faked(vec![Ok(Made::Exists), Ok(Made::Unknown), Ok(Made::New), Ok(Made::Unknown), Ok(Made::Unknown)], async {
+        let w = world().await;
+        let pending = |name: &'static str| {
+            let w = &w;
+            async move {
+                w.c.query("SELECT pending, create_op IS NOT NULL, create_hub FROM ot.hub_thread_links WHERE org_id=$1 AND name=$2 AND ended_at IS NULL", &[&w.org, &name])
+                    .await.unwrap().iter().map(|r| (r.get::<_, bool>(0), r.get::<_, bool>(1), r.get::<_, Option<String>>(2))).collect::<Vec<_>>()
+            }
+        };
+        let age = |name: &'static str| {
+            let w = &w;
+            async move { w.c.execute("UPDATE ot.hub_thread_links SET granted_at = now() - interval '10 minutes' WHERE org_id=$1 AND name=$2", &[&w.org, &name]).await.unwrap() }
+        };
+        let e = w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "one", "agent": "scout"})).await.unwrap_err();
+        assert!(said(&e).contains("not known"), "{}", said(&e));
+        assert_eq!(pending("one").await, vec![(true, true, Some("fixture".to_string()))], "the intent is kept, with its operation and the hub it went to");
+        let again = w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "one", "agent": "kid"})).await.unwrap_err();
+        assert!(said(&again).contains("pending"), "no second create runs beside it: {}", said(&again));
+        // not yet old enough to be anyone's but the create's own
+        assert_eq!(settle_pending(&w.e, w.org).await.unwrap(), 0);
+        assert_eq!(pending("one").await.len(), 1);
+        age("one").await;
+        // the hub still cannot say: nothing is dropped for not knowing, however old
+        assert_eq!(settle_pending(&w.e, w.org).await.unwrap(), 0);
+        assert_eq!(pending("one").await, vec![(true, true, Some("fixture".to_string()))]);
+        // the hub answers that operation as made: the link stands
+        assert_eq!(settle_pending(&w.e, w.org).await.unwrap(), 1);
+        assert_eq!((w.binder("one").await.as_deref(), pending("one").await[0].0), (Some("scout"), false));
+
+        // the name turned out to be another's thread: the links go
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "two", "agent": "scout"})).await.unwrap_err();
+        age("two").await;
+        assert_eq!(settle_pending(&w.e, w.org).await.unwrap(), 1);
+        assert_eq!(pending("two").await, vec![]);
+
+        // an intent nothing was sent for (the engine stopped before the hub was chosen) is dropped without
+        // asking any hub: the fake hub would answer "made" (no answers are left) and the link would stand
+        w.c.execute("INSERT INTO ot.hub_thread_links (org_id, peer, name, node_id, role, granted_by, pending, create_op, granted_at) VALUES ($1,$2,'three',$3,'primary','@user',true,'op3', now() - interval '10 minutes')", &[&w.org, &PEER, &w.scout]).await.unwrap();
+        assert_eq!(settle_pending(&w.e, w.org).await.unwrap(), 1);
+        assert_eq!(pending("three").await, vec![]);
+    })
+    .await;
+}
