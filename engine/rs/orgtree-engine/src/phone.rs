@@ -33,8 +33,11 @@ use crate::engine::Engine;
 pub(crate) const TS_FRESH: Duration = Duration::from_secs(2);
 /// Longer cache TTL shared by background door/remote-access checks when no
 /// panel needs fresh status and no address change is being confirmed.
-pub(crate) const TS_BG_FRESH: Duration = TS_FRESH;
+pub(crate) const TS_BG_FRESH: Duration = Duration::from_secs(120);
 const TS_TIMEOUT: Duration = Duration::from_secs(5);
+const LOCALAPI_MAX_BYTES: u64 = 512 * 1024;
+const LOCALAPI_STATUS_REQ: &[u8] =
+    b"GET /localapi/v0/status?peers=false HTTP/1.0\r\nHost: local-tailscaled.sock\r\nSec-Tailscale: localapi\r\n\r\n";
 
 /// The firewall rule's name (one rule; turning phone access on again replaces it).
 pub const RULE_NAME: &str = "Orgtree phone access";
@@ -208,13 +211,94 @@ pub fn parse_status(v: &Value) -> Tailscale {
 
 /// Parse a Tailscale LocalAPI HTTP/1.0 200 OK JSON object response.
 #[nolog]
-fn parse_localapi_http(_raw: &[u8]) -> Option<Value> {
+fn parse_localapi_http(raw: &[u8]) -> Option<Value> {
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = std::str::from_utf8(&raw[..split]).ok()?;
+    let status = head.lines().next()?;
+    if !(status.starts_with("HTTP/1.0 200") || status.starts_with("HTTP/1.1 200")) {
+        return None;
+    }
+    let v: Value = serde_json::from_slice(&raw[split + 4..]).ok()?;
+    v.is_object().then_some(v)
+}
+
+/// Read Tailscale status directly from the local daemon's IPC pipe/socket
+/// (zero subprocesses, zero conhost). Never runs in rig mode.
+#[nolog]
+async fn read_tailscale_localapi() -> Option<Tailscale> {
+    if crate::rig::active() {
+        return None;
+    }
+    let raw = tokio::time::timeout(TS_TIMEOUT, localapi_raw_status()).await.ok()??;
+    let v = parse_localapi_http(&raw)?;
+    Some(parse_status(&v))
+}
+
+#[cfg(windows)]
+#[nolog]
+async fn localapi_raw_status() -> Option<Vec<u8>> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::windows::named_pipe::ClientOptions;
+    use windows_sys::Win32::Storage::FileSystem::{SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT};
+
+    const PIPE: &str = r"\\.\pipe\ProtectedPrefix\Administrators\Tailscale\tailscaled";
+    const ERROR_PIPE_BUSY: i32 = 231;
+
+    let started = Instant::now();
+    let mut pipe = loop {
+        match ClientOptions::new()
+            .security_qos_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
+            .open(PIPE)
+        {
+            Ok(p) => break p,
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && started.elapsed() < Duration::from_millis(500) => {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            Err(_) => return None,
+        }
+    };
+    pipe.write_all(LOCALAPI_STATUS_REQ).await.ok()?;
+    pipe.flush().await.ok()?;
+    let mut buf = Vec::new();
+    pipe.take(LOCALAPI_MAX_BYTES + 1).read_to_end(&mut buf).await.ok()?;
+    (buf.len() as u64 <= LOCALAPI_MAX_BYTES).then_some(buf)
+}
+
+#[cfg(unix)]
+#[nolog]
+async fn localapi_raw_status() -> Option<Vec<u8>> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::UnixStream;
+
+    let mut sock = None;
+    for path in ["/var/run/tailscale/tailscaled.sock", "/run/tailscale/tailscaled.sock"] {
+        if let Ok(s) = UnixStream::connect(path).await {
+            sock = Some(s);
+            break;
+        }
+    }
+    let mut sock = sock?;
+    sock.write_all(LOCALAPI_STATUS_REQ).await.ok()?;
+    sock.flush().await.ok()?;
+    let mut buf = Vec::new();
+    sock.take(LOCALAPI_MAX_BYTES + 1).read_to_end(&mut buf).await.ok()?;
+    (buf.len() as u64 <= LOCALAPI_MAX_BYTES).then_some(buf)
+}
+
+#[cfg(not(any(windows, unix)))]
+#[nolog]
+async fn localapi_raw_status() -> Option<Vec<u8>> {
     None
 }
 
-/// Ask the CLI now.
+/// Ask Tailscale now: prefer the local daemon IPC API (no child process),
+/// falling back to the `tailscale status --json` CLI in rig mode or when the
+/// local socket/pipe is unavailable.
 #[logged]
 async fn read_tailscale() -> Tailscale {
+    if let Some(ts) = read_tailscale_localapi().await {
+        return ts;
+    }
     let Some(bin) = tailscale_bin() else { return Tailscale { state: "T0", ..Default::default() } };
     let mut cmd = tokio::process::Command::new(&bin);
     cmd.args(["status", "--json"]).stdin(std::process::Stdio::null()).kill_on_drop(true);
@@ -252,10 +336,10 @@ pub async fn tailscale_cached(engine: &Engine, max_age: Duration) -> Tailscale {
 }
 
 #[nolog]
-async fn tailscale_cached_with<F, Fut>(engine: &Engine, _max_age: Duration, fetch: F) -> Tailscale
+async fn tailscale_cached_with<F, Fut>(engine: &Engine, max_age: Duration, fetch: F) -> Tailscale
 where F: FnOnce() -> Fut, Fut: std::future::Future<Output = Tailscale> {
     if let Some(c) = engine.phone.ts.load_full() {
-        if c.0.elapsed() < TS_FRESH {
+        if c.0.elapsed() < max_age {
             return c.1.clone();
         }
     }
@@ -406,11 +490,11 @@ pub fn access(hosting: &Value) -> &'static str {
 /// stopped), None unknown (Tailscale did not answer, or no LAN address) and
 /// nothing is done. Only the "tailnet" and "lan" scopes follow an address.
 #[logged]
-async fn door_wanted(engine: &Engine, scope: &str) -> Option<Option<String>> {
+async fn door_wanted(engine: &Engine, scope: &str, confirming: bool) -> Option<Option<String>> {
     match scope {
         "tailnet" => {
-            let t = read_tailscale().await;
-            engine.phone.ts.store(Some(Arc::new((Instant::now(), t.clone()))));
+            let ttl = if confirming { TS_FRESH } else { TS_BG_FRESH };
+            let t = tailscale_cached(engine, ttl).await;
             // a CLI that timed out or a service that does not answer says
             // nothing about the address
             if t.error.is_some() || t.backend.as_deref() == Some("NoDaemon") {
@@ -446,7 +530,8 @@ pub async fn reconcile_door(engine: &Arc<Engine>) {
         *engine.phone.door_miss.lock().unwrap_or_else(|p| p.into_inner()) = None;
         return;
     }
-    let Some(want) = door_wanted(engine, &scope).await else {
+    let confirming = engine.phone.door_miss.lock().unwrap_or_else(|p| p.into_inner()).is_some();
+    let Some(want) = door_wanted(engine, &scope, confirming).await else {
         *engine.phone.door_miss.lock().unwrap_or_else(|p| p.into_inner()) = None;
         return;
     };
@@ -1666,9 +1751,9 @@ async fn org_view(engine: &Arc<Engine>, slug: &str, link: &Value) -> Value {
 /// panel shows (`org`: the org it was opened from).
 #[nolog]
 pub async fn state(engine: &Arc<Engine>, org: Option<&str>) -> Value {
-    // the panel is open: the background check looks at the door now
-    engine.phone.nudge.notify_one();
     let ts = tailscale(engine).await;
+    // the panel is open: the background check looks at the door now (reusing `ts` above)
+    engine.phone.nudge.notify_one();
     let hub = crate::mailhub::hosting(engine).await;
     let settings = settings(engine);
     let link = settings["link"].clone();

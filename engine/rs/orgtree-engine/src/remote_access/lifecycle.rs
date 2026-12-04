@@ -234,6 +234,11 @@ pub(super) async fn rest(engine: &Engine, wait: Duration) -> bool {
 /// listens beyond this computer.
 #[nolog]
 pub async fn read(engine: &Engine) -> Reading {
+    read_with(engine, crate::phone::TS_FRESH).await
+}
+
+#[nolog]
+async fn read_with(engine: &Engine, max_age: Duration) -> Reading {
     if let Some(reading) = engine.access.doors.fixed() {
         return reading;
     }
@@ -244,7 +249,7 @@ pub async fn read(engine: &Engine) -> Reading {
         let rig = std::env::var("ORGTREE_RIG_REMOTE_DOOR").ok().and_then(|at| at.parse::<IpAddr>().ok()).filter(IpAddr::is_loopback);
         return Reading { rig: if cfg!(debug_assertions) { rig } else { None }, ..Reading::default() };
     }
-    let tailscale = crate::phone::tailscale(engine).await;
+    let tailscale = crate::phone::tailscale_cached(engine, max_age).await;
     let answered = tailscale.error.is_none() && tailscale.backend.as_deref() != Some("NoDaemon");
     Reading {
         tailscale: answered.then(|| tailscale.ipv4.as_deref().and_then(|ip| ip.parse().ok())),
@@ -273,8 +278,13 @@ pub fn way_in(reading: &Reading, listen: Listen) -> Result<(), &'static str> {
 /// is from now.
 #[nolog]
 pub async fn refresh(engine: &Arc<Engine>) {
+    refresh_with(engine, crate::phone::TS_FRESH).await;
+}
+
+#[nolog]
+async fn refresh_with(engine: &Arc<Engine>, max_age: Duration) {
     let _one = engine.access.doors.step.lock().await;
-    let reading = read(engine).await;
+    let reading = read_with(engine, max_age).await;
     step(engine, reading).await;
 }
 
@@ -457,7 +467,8 @@ pub fn start(engine: &Arc<Engine>) {
             if (open || standing) && due {
                 read_at = Some(tokio::time::Instant::now());
                 let before = engine.access.doors.standing();
-                refresh(&engine).await;
+                let ttl = if confirming { crate::phone::TS_FRESH } else { crate::phone::TS_BG_FRESH };
+                refresh_with(&engine, ttl).await;
                 if before != engine.access.doors.standing() {
                     publish(&engine);
                 }
