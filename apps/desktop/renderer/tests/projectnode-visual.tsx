@@ -113,7 +113,7 @@ import { noteProjectThemes } from '../src/projecttheme'
 import type { FoldInfo } from '../src/canvas/subtreefold'
 import { AgentDeskPanel } from '../src/attention/AgentDeskPanel'
 import { setAttentionLayout } from '../src/attention/mode'
-import { InboxView, MailRowView } from '../src/canvas/mail'
+import { InboxView, MailList, MailRowView } from '../src/canvas/mail'
 import { MentionRowView } from '../src/attention/mentionrow'
 import { AgentSurfaceRoutesProvider, PanelCorner } from '../src/canvas/panelcorner'
 import { WatchdogSatellite } from '../src/canvas/watchdogchip'
@@ -966,6 +966,14 @@ createRoot(document.getElementById('root')!).render(scene === 'cards' ? <Cards /
       return <ListenerSetting on={mode === 'lson'} inbox={new URLSearchParams(location.search).get('inbox') !== '0'} />
     }
     if (mode === 'resolution') return <ResolutionFrames />
+    // &mode=maillist: an inbox of 200 mails in a 600px pane, the real-browser control for the list's paging (one scroll near
+    // the end renders one window; release gate render.test §7.3, coordinator mecaa49bc3853)
+    if (mode === 'maillist') {
+      const mails = Array.from({ length: 200 }, (_, i) => ({ id: `m${i}`, from: 'agent', kind: 'message', body: `mail body ${i}`,
+        at: new Date(1_700_000_000_000 - i * 60_000).toISOString() }))
+      return <main style={{ position: 'relative', width: 1000, height: 600, display: 'flex', background: 'var(--bg)' }}>
+        <MailList delivered={mails as never} /></main>
+    }
     if (mode === 'history' || mode === 'historyrr') {
       const rr = mode === 'historyrr'
       const q = new URLSearchParams(location.search)

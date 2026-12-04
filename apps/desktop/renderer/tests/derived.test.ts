@@ -206,7 +206,11 @@ test('⑦  drift guard: the constants the behavioural suites assume', () => {
   assert.equal(/const MAIL_WINDOW = (\d+)/.exec(read('canvas/mail.tsx'))?.[1], '40')
   assert.ok(/scrollTop < Math\.min\(240, e\.currentTarget\.clientHeight \/ 2\) && hasOlder/.test(read('canvas/desk.tsx')),
     'the chat still pages on scroll (D-56)')
-  assert.ok(/scrollHeight - el\.scrollTop - el\.clientHeight < 240/.test(read('canvas/mail.tsx')),
+  // the mail list's near-the-end test (240px) is one function, run on scroll and as rows land (useCheckWhenShort, d1ee5fb)
+  const mail = read('canvas/mail.tsx')
+  assert.ok(/el\.scrollHeight - el\.scrollTop - el\.clientHeight >= 240\) return/.test(mail)
+    && /className="mailer-list"[^>]*onScroll=\{\(e\) => pageOn\(e\.currentTarget\)\}/.test(mail)
+    && /useCheckWhenShort\(listBox, .*, pageOn\)/.test(mail),
     'the mail list still pages on scroll (D-56)')
 })
 

@@ -327,18 +327,27 @@ domTest('§7.3 the mail list pages on scroll, only grows, and stops', async () =
     assert.equal(count(), 40, 'one window to start')
     assert.ok(txt(v.el).includes('160 earlier'), 'and a status line, not a button')
     assert.equal(v.el.querySelectorAll('.mailer-list button.loadolder').length, 0)
-    // scroll to the bottom: the next window renders
-    geometry(list, { top: 1000, height: 1700, client: 600 })
+    // LIVE geometry, as a browser has it: the list is as tall as its rendered rows (50px each) in a 600px pane, and each
+    // gesture brings the reader to 100px above the end. A frozen scrollHeight made every landed window look "near the end"
+    // to the on-land check (loadmore.ts useCheckWhenShort, d1ee5fb) and paged through everything with no reader at all;
+    // a Session 0 control with real geometry pages one window a gesture, as before that change (coordinator mecaa49bc3853)
+    let top = 0
+    Object.defineProperty(list, 'scrollHeight', { configurable: true, get: () => count() * 50 })
+    Object.defineProperty(list, 'clientHeight', { configurable: true, value: 600 })
+    Object.defineProperty(list, 'scrollTop', { configurable: true, get: () => top, set: (v: number) => { top = v } })
+    const toEnd = () => { top = Math.max(0, list.scrollHeight - 600 - 100) }
+    toEnd()
     await scroll(list)
     assert.ok(count() > 40, `paging on scroll did nothing (${count()} rows)`)
     const oneGesture = count()
     assert.ok(oneGesture <= 80, `one scroll event paged ${oneGesture} rows`)
     // a flick emits a burst of events before React can re-render
+    toEnd()
     await scroll(list, 8)
     assert.ok(count() <= oneGesture + 40,
       `a burst of 8 scroll events paged ${count() - oneGesture} extra rows in one gesture`)
     // page all the way and stop
-    for (let i = 0; i < 40; i++) await scroll(list)
+    for (let i = 0; i < 40; i++) { toEnd(); await scroll(list) }
     assert.equal(count(), 200, 'everything is shown')
     assert.ok(!txt(v.el).includes('earlier'), 'and the status line is gone')
     await scroll(list, 5)

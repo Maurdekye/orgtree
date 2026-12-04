@@ -821,6 +821,26 @@ module.exports = async (page) => {
   // page and older pages a row each (&older=1; docket restyle-the-slots-and-event-listeners-tabs-like-m, USER 2026-12-04
   // "scroll for older holds is now broken"): with nothing to scroll, every older page is read by itself until the history
   // ends, and the older line is a button while one remains.
+  // PROJECTNODE_VISUAL_ONLY=mail-paging: the inbox's paging with real geometry (&mode=maillist): rows at load, then the rows
+  // after each scroll near the end; one gesture must render one 40-row window, and the list must not page on by itself
+  if (only === 'mail-paging') {
+    await page.resize('1000x600')
+    await page.goto('/?scene=deskinbox&mode=maillist')
+    await page.waitFor('.mailer-list .mailrow', { timeout: 15000 })
+    const look = () => page.eval(async () => {
+      await new Promise((r) => setTimeout(r, 1200))
+      const l = document.querySelector('.mailer-list')
+      return { rows: document.querySelectorAll('.mailrow').length, scrollHeight: l.scrollHeight, clientHeight: l.clientHeight, scrollTop: Math.round(l.scrollTop) }
+    })
+    const steps = [{ step: 'load', ...(await look()) }]
+    for (let i = 0; i < 6; i++) {
+      await page.eval(() => { const l = document.querySelector('.mailer-list'); l.scrollTop = l.scrollHeight - l.clientHeight - 100 })
+      steps.push({ step: `scroll ${i + 1}`, ...(await look()) })
+    }
+    const grew = steps.slice(1).map((s, i) => s.rows - steps[i].rows)
+    const ok = steps[0].rows === 40 && grew.every((g) => g <= 40) && steps[steps.length - 1].rows <= 200
+    return { details: { steps, grew, ok }, screenshots: [await page.screenshot(`${prefix}-mail-paging-1000x600`)] }
+  }
   if (only === 'older-pages') {
     const details = {}, screenshots = []
     const TABS = [['slots', 'slots', 'slot_history', '#desk-inbox .project-slots'], ['events', 'listeners', 'listener_history', '#desk-inbox .project-listeners'],
