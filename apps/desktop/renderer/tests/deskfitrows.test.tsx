@@ -130,8 +130,8 @@ test('Event listeners: the fired message takes the leftover width as a preview w
 
 const css = readFileSync(path.join(__SRC_DIR__, 'styles.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
 test('the model chip beside an agent name in a fitting row scales with the row text (16px at the 11px body, as before)', () => {
-  const rule = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].find((m) => m[1]!.split(',').some((s) =>
-    s.replace(/\s+/g, ' ').trim() === '.fit-rows .slot-row .ref-chip > :is(.tier, .project-mark)'))
+  const rule = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].find((m) =>
+    m[1]!.replace(/\s+/g, ' ').trim() === '.fit-rows .slot-row .ref-chip > :is(.tier, .project-mark)')
   assert.ok(rule, 'a chip rule for the fitting rows')
   const get = (p: string) => rule![2]!.match(new RegExp(`(?:^|;)\\s*${p}\\s*:\\s*([^;]+)`))?.[1]?.trim()
   const font = Number(get('font-size')?.replace('em', '')), side = Number(get('width')?.replace('em', ''))
