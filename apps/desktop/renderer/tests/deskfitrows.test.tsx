@@ -136,6 +136,8 @@ test('the model chip beside an agent name in a fitting row scales with the row t
   const get = (p: string) => rule![2]!.match(new RegExp(`(?:^|;)\\s*${p}\\s*:\\s*([^;]+)`))?.[1]?.trim()
   const font = Number(get('font-size')?.replace('em', '')), side = Number(get('width')?.replace('em', ''))
   assert.ok(get('width')?.endsWith('em') && get('height') === get('width'), 'a square in em')
-  assert.ok(Math.abs(11 * font * side - 16) < 0.5, `16px at an 11px row: ${11 * font * side}`)
-  assert.ok(Math.abs(11 * font - 9.5) < 0.5, `its letter at 9.5px there: ${11 * font}`)
+  // its parent is the name's link, 0.92em of the cell (.ref-chip.ref-chip)
+  const name = 11 * 0.92
+  assert.ok(Math.abs(name * font * side - 16) < 0.5, `16px at an 11px row: ${name * font * side}`)
+  assert.ok(Math.abs(name * font - 9.5) < 0.5, `its letter at 9.5px there: ${name * font}`)
 })
