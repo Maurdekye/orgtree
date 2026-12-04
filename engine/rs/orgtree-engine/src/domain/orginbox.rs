@@ -1312,20 +1312,25 @@ async fn release_after(engine:&Arc<Engine>,org:i64,after:i64) -> Result<(usize,i
     if mode(&raw)!="normal" {return Ok((0,after));}
     let rows=tx.query(&format!("SELECT to_jsonb(i) FROM ot.org_inbox i WHERE org_id=$1 AND id>$2 AND {RELEASABLE} ORDER BY id LIMIT 100 FOR UPDATE"),&[&org,&after]).await?;
     if rows.is_empty() {return Ok((0,after));}
-    let rows:Vec<Value>=rows.iter().map(|r|r.get(0)).collect();
+    let mut rows:Vec<Value>=rows.iter().map(|r|r.get(0)).collect();
     // WITH NO HOLDER, WAITING MAIL WAITS. Except mail of a hub thread that has a binder: its binder takes it without
     // any mailbox holder (plan section 4), so that mail must not wait for one (review 2026-12-04, finding 5: this
-    // pass returned before looking at any row). `bound_only`: only such rows go on in this pass.
+    // pass returned before looking at any row). Only such rows go on in this pass, and they are chosen in SQL, before
+    // the page is cut: the recurring pass always starts from the first row, so a page of 100 waiting rows of other
+    // conversations would otherwise hide a bound thread's row behind it for good (review 2026-12-04, OT-25).
     let bound_now="SELECT 1 FROM ot.hub_thread_links l JOIN ot.agents a ON a.id=l.node_id AND a.state='live'
           WHERE l.org_id=$1 AND l.role='primary' AND l.ended_at IS NULL AND NOT l.pending";
-    let mut bound_only=false;
     if !rows.iter().any(|r|r["dnd_held"]==true) {
         let settings=crate::feed::groups::effective_settings(&raw,&engine.settings.defaults());
         let multi=settings["org_inbox_multi_holder"].as_bool().unwrap_or(false);
         if holder_rows(&*tx,org,multi).await?.is_empty() {
             // (no thread of the organization has a binder: nothing here can go on, as before)
             if tx.query_opt(&format!("{bound_now} LIMIT 1"),&[&org]).await?.is_none() {return Ok((0,after));}
-            bound_only=true;
+            let bound=tx.query(&format!("SELECT to_jsonb(i) FROM ot.org_inbox i WHERE org_id=$1 AND id>$2 AND {RELEASABLE} AND NOT dnd_held
+                  AND i.hub_thread IS NOT NULL AND EXISTS ({bound_now} AND l.peer=i.peer AND l.name=i.hub_thread)
+                ORDER BY id LIMIT 100 FOR UPDATE"),&[&org,&after]).await?;
+            if bound.is_empty() {return Ok((0,after));}
+            rows=bound.iter().map(|r|r.get(0)).collect();
         }
     }
     // no pre-routing here: it could write a grant before any row's own thread is known (review A6); each row's
@@ -1337,13 +1342,6 @@ async fn release_after(engine:&Arc<Engine>,org:i64,after:i64) -> Result<(usize,i
     let mut thread_mail=Vec::new();
     for row in &rows {
         last=row["id"].as_i64().unwrap_or(last);
-        if bound_only {
-            let bound=match (row["peer"].as_str(),row["hub_thread"].as_str()) {
-                (Some(peer),Some(name))=>tx.query_opt(&format!("{bound_now} AND l.peer=$2 AND l.name=$3 LIMIT 1"),&[&org,&peer,&name]).await?.is_some(),
-                _=>false,
-            };
-            if !bound {continue;}
-        }
         let p=jobs::publish(engine,&tx,org,&raw,row).await?;
         changed|=p.changed;
         copies.extend(p.copies);

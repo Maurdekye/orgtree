@@ -1378,7 +1378,11 @@ async fn request_once(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &s
     };
     post(tx, org_id, &desk, &body, false, Some(ev)).await?;
     after.told(&desk, true);
-    after.events.extend(thread_events::change(org_id, "thread.audience.requested", peer, name, json!({"requester": my_name, "role": role.as_str()}), vec![grantee.id, *my_id]));
+    after.events.extend(thread_events::change(org_id, "thread.audience.requested", peer, name, json!({"requester": my_name, "role": role.as_str()}),
+        // about the grantee, the requester and the agent asked to decide (it has the request on its desk; being above
+        // either of the others gives no sight, review 2026-12-04 OT-24)
+        [grantee.id, *my_id].into_iter().chain(decider_id).collect(),
+    ));
     audit(tx, org_id, "thread_request", my_name, Some(grantee.id), json!({"peer": peer, "thread": name, "node": grantee.name, "role": role.as_str(), "reason": reason})).await?;
     dtx.commit().await?;
     // the answer is the same whatever the thread is and whoever decides: asking is no way to probe

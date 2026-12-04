@@ -455,6 +455,42 @@ async fn mail_of_a_bound_thread_goes_to_its_binder_alone() {
     .await;
 }
 
+/// Review 2026-12-04 (OT-25): after a quiet restart with no mailbox holder, the recurring pass starts at the first
+/// waiting row every time. A bound thread's row behind a full page of the main conversation's waiting rows is
+/// still handed to its binder; the main rows go on waiting.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_bound_threads_waiting_mail_is_found_behind_a_page_of_other_waiting_mail() {
+    faked(vec![], async {
+        let w = world().await;
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "auth-fix", "agent": "kid"})).await.unwrap();
+        w.known("13", "auth-fix", true, 1).await;
+        // nobody holds the mailbox now
+        w.c.execute("DELETE FROM ot.audiences WHERE org_id=$1 AND grantor='@extern'", &[&w.org]).await.unwrap();
+        // what a stopped engine left: 100 waiting rows of the main conversation, then one of the bound thread
+        w.c.execute(
+            "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, net_id, hub)
+             SELECT 'wait-' || g, $1, 'in', $2, 'main ' || g, 'wait-' || g, $3 FROM generate_series(1, 100) g",
+            &[&w.org, &PEER, &HUB],
+        )
+        .await
+        .unwrap();
+        w.c.execute(
+            "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, net_id, hub, hub_thread) VALUES ('wait-thread', $1, 'in', $2, 'about the fix', 'wait-thread', $3, 'auth-fix')",
+            &[&w.org, &PEER, &HUB],
+        )
+        .await
+        .unwrap();
+        assert_eq!(crate::domain::orginbox::release_page(&w.e, w.org).await.unwrap(), 1, "the one row that has someone to go to");
+        assert_eq!(w.got("wait-thread").await, vec!["kid"]);
+        let main: i64 = w.c.query_one("SELECT count(*) FROM ot.org_inbox WHERE org_id=$1 AND hub_thread IS NULL AND delivered_to='[]'::jsonb AND NOT read", &[&w.org]).await.unwrap().get(0);
+        assert_eq!(main, 100, "POSITIVE CONTROL: the main conversation's mail still waits for a holder");
+        assert_eq!(crate::domain::orginbox::release_page(&w.e, w.org).await.unwrap(), 0, "handed over once");
+    })
+    .await;
+}
+
 /// Review 2026-12-04, second batch (finding 3) and OT-16: an unclear create is settled by asking its hub
 /// about that very operation, not by a clock or by a name in the catalog.
 #[tokio::test]
