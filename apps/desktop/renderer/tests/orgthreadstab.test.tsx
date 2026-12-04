@@ -87,6 +87,20 @@ test('§1 one bar, then one row per thread: thread and contact, who handles it, 
   assert.match(rows[0]!.querySelector('.org-threads-links')!.textContent ?? '', /scout/)
   assert.equal(rows[1]!.querySelector('.org-threads-nobinder')!.textContent, 'no binder')
   assert.match(rows[1]!.querySelector('.weak-link')!.textContent ?? '', /kid/)
+  // USER 2026-12-04 md23462e065a1 ("these chips on the org mailbox threads tab look wrong"): they are the chips of
+  // the mailbox's own holders (HolderChips in mail.tsx): the audience badge, the hearing mark, the tier chip and the
+  // name as the badge's own text, and the icon ✕. No link chip inside a badge, and no bare settings button.
+  const chips = [...view.el.querySelectorAll('.org-threads-links .badge')]
+  assert.ok(chips.length >= 2, 'POSITIVE CONTROL: a binder and a weak link are drawn')
+  for (const c of chips) {
+    assert.ok(c.classList.contains('aud-badge') && c.classList.contains('free'), c.className)
+    assert.equal(c.querySelector('.ref-chip'), null, 'no link chip inside the badge')
+    assert.ok(c.querySelector(':scope > svg'), 'the hearing mark')
+    assert.ok(c.querySelector(':scope > .cc-name'), "the name is the badge's own text")
+    assert.ok(c.querySelector(':scope > button.chip-x > svg'), 'the icon ✕, not a letter')
+    assert.doesNotMatch(c.textContent ?? '', /✕/)
+  }
+  assert.ok(rows[0]!.querySelector('.org-threads-links .badge > .tier, .org-threads-links .badge > .project-mark'), 'the tier chip')
   // what can be done, per row
   const acts = (r: Element) => [...r.querySelectorAll('.org-threads-actions button')].map((b) => b.getAttribute('aria-label') ?? b.textContent)
   assert.deepEqual(acts(rows[0]!), ['Move to…', 'Add weak link…', 'Close'])
@@ -143,12 +157,13 @@ test('§3 a new thread: its contact typed or taken from the list, its binder cho
 declare const __SRC_DIR__: string
 
 // Review 2026-12-04 (@threads-neon, mounted at e7ca474): a chip too long for its column was clipped mid-letter.
-// An ellipsis is drawn only in a block: the name's link in a chip of the Threads tab is one, on one line.
+// The name is a flex item of the audience badge, a block of its own: it ends in an ellipsis, and the ✕ stays whole.
 test('a long name in a chip of the Threads tab ends in an ellipsis', () => {
   const css = readFileSync(path.join(__SRC_DIR__, 'styles.css'), 'utf8')
-  const rule = /\.org-threads-links \.badge \.ref-chip\.ref-chip \{([^}]*)\}/.exec(css)?.[1] ?? ''
-  for (const part of ['display: block', 'overflow: hidden', 'text-overflow: ellipsis', 'white-space: nowrap', 'min-width: 0']) {
-    assert.ok(rule.replace(/\/\*[\s\S]*?\*\//g, '').includes(part), `${part} in: ${rule}`)
-  }
+  const rule = /\.org-threads-links \.aud-badge \.cc-name \{([^}]*)\}/.exec(css)?.[1] ?? ''
+  for (const part of ['overflow: hidden', 'text-overflow: ellipsis']) assert.ok(rule.includes(part), `${part} in: ${rule}`)
+  const name = /\.aud-badge \.cc-name,\s*\.settings \.aud-badge button\.cc-name \{([^}]*)\}/.exec(css)?.[1] ?? ''
+  for (const part of ['min-width: 0', 'flex: 0 1 auto', 'white-space: nowrap']) assert.ok(name.includes(part), `${part} in: ${name}`)
   assert.match(css, /\.org-threads-links \.badge \{[^}]*overflow: hidden/, 'and the chip itself clips')
+  assert.doesNotMatch(css, /\.org-threads-links[^{]*\.ref-chip/, 'no rule for a link chip that is no longer there')
 })

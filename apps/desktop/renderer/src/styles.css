@@ -884,22 +884,14 @@ button.ref-chip.ref-chip.ref-chip.ref-ready.ref-thread:is(:hover, :focus-visible
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0;
 }
 .org-threads-actions { justify-content: flex-end; flex-wrap: nowrap; }
-/* a chip holds its words on one line, and its ✕ is the chip's small mark, not a settings button (`.settings
-   button` gave it 7px 15px of padding and a 14 px font: a chip 44 px tall) */
+/* WHO HANDLES A THREAD IS DRAWN AS THE MAILBOX'S HOLDERS ARE: `.badge.aud-badge` (below, "Audience holder
+   chips") gives the hearing mark, the tier chip, the name and the ✕ their sizes and resets the settings button.
+   Only what a table column adds is said here: the chip never grows past its column. */
 .org-threads-links .badge { white-space: nowrap; max-width: 100%; min-width: 0; box-sizing: border-box; overflow: hidden; }
 /* a name longer than its column ends in an ellipsis inside its chip; the ✕ stays whole (OT-A3-2b: a long binder's
-   chip ran over "Move to…" and past the window's right edge) */
-.org-threads-links .badge .ref-chip.ref-chip {
-  /* a block: an ellipsis is not drawn in a flex container (the chip clipped mid-letter); as `.slots-table
-     .slot-agent .ref-agent` does it */
-  display: block; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.org-threads-links .badge .ref-chip > :is(.tier, .project-mark) { margin-right: 4px; vertical-align: -2px; }
-.settings .org-threads-links button.chip-x {
-  padding: 0 0 0 2px; margin: 0; border: none; border-radius: 0; background: none; color: inherit;
-  font-size: inherit; line-height: 1; height: auto; opacity: .7; flex: none;
-}
-.settings .org-threads-links button.chip-x:hover { opacity: 1; color: var(--bad); background: none; }
+   chip ran over "Move to…" and past the window's right edge). The name is a flex item, a block of its own. */
+.org-threads-links .aud-badge .cc-name { overflow: hidden; text-overflow: ellipsis; }
+.org-threads-links .aud-badge .project-mark { flex: none; }
 /* A NARROW WINDOW (a pinned org mailbox goes down to 360 px): the actions take a line of their own under the
    thread and who handles it, and narrower still each part takes its own line. Nothing is squeezed to a column of
    single letters. */

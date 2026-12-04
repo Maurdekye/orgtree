@@ -14,7 +14,8 @@ import { HubContactChip, ORG_INBOX_CLOSED_TOOLTIP, nodeActivity, openOrgInboxThr
 import { PickField } from './pickfield'
 import type { PickOption } from './pick'
 import { copyToClipboard } from './contextmenu'
-import { NodeLink } from './identity'
+import { AgentName } from './identity'
+import { CloseIcon, HearingIcon } from '../icons'
 import { EventCard, eventSurface } from '../events/card'
 import type { MenuEntry } from './contextmenu'
 import { objectNavProps } from './objectnav'
@@ -335,21 +336,26 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
                   </span>
                   <span className="org-threads-links">
                     {t.binder ? (
-                      <span className="badge thread-held">
-                        {/* THE node link every surface uses (identity.tsx): tier chip, hover card, menu, click */}
-                        <NodeLink id={t.binder.name} label={threadNodeWords(t.binder)} onFocus={onFocusAgent}
+                      <span className="badge aud-badge free thread-held">
+                        {/* THE CHIP OF THE MAILBOX'S OWN HOLDERS (HolderChips in mail.tsx, the Mailbox tab beside this
+                            one): the audience badge with the hearing mark, the tier chip, the name as the badge's own
+                            text and the icon ✕. USER 2026-12-04 md23462e065a1: "these chips on the org mailbox threads
+                            tab look wrong": a link chip inside a plain badge took the settings button's bold 14 px. */}
+                        <HearingIcon fontSize="inherit" />
+                        <AgentName id={t.binder.name} prefix={t.binder.kind === 'project' ? 'project ' : undefined} onFocus={onFocusAgent}
                           tier={t.binder.kind === 'project' ? 'project' : tierOf.get(t.binder.name)} />
                         <button type="button" className="chip-x" title={`Unbind ${threadNodeWords(t.binder)}`} aria-label={`Unbind ${threadNodeWords(t.binder)}`}
                           onClick={() => sendThread(slug, toast, { action: 'revoke', ...base, ...linkArg(t.binder!), role: 'primary' },
-                            `${threadNodeWords(t.binder!)} no longer holds the thread ${t.name}`, again)}>✕</button>
+                            `${threadNodeWords(t.binder!)} no longer holds the thread ${t.name}`, again)}><CloseIcon fontSize="inherit" /></button>
                       </span>
                     ) : <span className="org-threads-nobinder">no binder</span>}
                     {(t.weak ?? []).map((w) => (
-                      <span key={w.name} className="badge thread-held weak-link">
-                        <NodeLink id={w.name} tier={tierOf.get(w.name)} onFocus={onFocusAgent} />
+                      <span key={w.name} className="badge aud-badge free thread-held weak-link">
+                        <HearingIcon fontSize="inherit" />
+                        <AgentName id={w.name} tier={tierOf.get(w.name)} onFocus={onFocusAgent} />
                         <button type="button" className="chip-x" title={`Remove ${w.name}'s weak link`} aria-label={`Remove ${w.name}'s weak link`}
                           onClick={() => sendThread(slug, toast, { action: 'revoke', ...base, agent: w.name, role: 'weak' },
-                            `${w.name} no longer has a weak link to ${t.name}`, again)}>✕</button>
+                            `${w.name} no longer has a weak link to ${t.name}`, again)}><CloseIcon fontSize="inherit" /></button>
                       </span>
                     ))}
                   </span>
