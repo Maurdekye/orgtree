@@ -20,6 +20,9 @@ pub(super) struct Job {
     pub project: i64,
     pub name: String,
     pub mail: String,
+    /// where its spark starts on the canvas: the thread's node for a job of thread mail, else the org mailbox
+    /// (`hub_threads::spark_end_of`)
+    pub spark: String,
 }
 
 /// What a routed row produced, for the post-commit wakes.
@@ -184,7 +187,7 @@ async fn publish_thread(tx: &Transaction<'_>, org: i64, row: &Value, way: crate:
                     .is_some();
                 if live {
                     let mail = insert_job(tx, org, id, &name, &row, "pending", json!({})).await?;
-                    jobs.push(Job { project: id, name: name.clone(), mail });
+                    jobs.push(Job { project: id, name: name.clone(), mail, spark: crate::domain::hub_threads::spark_end_of(&row) });
                 }
             }
             let via_project = followed || !jobs.is_empty();
@@ -256,7 +259,7 @@ async fn publish_jobs(tx: &Transaction<'_>, org: i64, projects: &[String], row: 
     for r in rows {
         let (id, name): (i64, String) = (r.get(0), r.get(1));
         let mail = insert_job(tx, org, id, &name, row, "pending", json!({})).await?;
-        jobs.push(Job { project: id, name, mail });
+        jobs.push(Job { project: id, name, mail, spark: crate::domain::hub_threads::spark_end_of(row) });
     }
     Ok(jobs)
 }
@@ -618,7 +621,7 @@ async fn follow_up(tx: &Transaction<'_>, org: i64, project: i64, name: &str, row
         }
     }
     let mail = insert_job(tx, org, project, name, row, "pending", json!({})).await?;
-    jobs.push(Job { project, name: name.to_string(), mail });
+    jobs.push(Job { project, name: name.to_string(), mail, spark: crate::domain::hub_threads::spark_end_of(row) });
     Ok(())
 }
 
@@ -650,7 +653,7 @@ pub(super) fn wake_jobs(engine: &Arc<Engine>, org_id: i64, jobs: Vec<Job>) {
     let mut projects: Vec<(i64, String)> = Vec::new();
     for j in &jobs {
         ch.push(Change::Mailbox(j.project));
-        ch.push(Change::Spark { from: "org_inbox".into(), to: j.name.clone() });
+        ch.push(Change::Spark { from: j.spark.clone(), to: j.name.clone() });
         ch.push(Change::EngineEvent(crate::runtime::watchdogs::events::event(
             "mail.waiting",
             crate::runtime::watchdogs::events::Scope::Agent(org_id, j.project),

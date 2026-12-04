@@ -782,6 +782,25 @@ pub(crate) async fn binds_any(c: &impl GenericClient, org: i64, node_id: i64) ->
         .is_some())
 }
 
+/// Where a mail spark of this conversation starts (mail that arrived) or ends (mail that goes out) on the canvas:
+/// the thread's own node for mail in a thread, the org mailbox otherwise (USER 2026-12-04 m63e1c725651a: "the
+/// spark for threads start from the position of the org mailbox instead of the position of the thread node").
+/// The thread's end is `thread:<address>/<name>`, the id the desktop gives the thread's chip (`threadChipId`); the
+/// desktop falls back to the mailbox when the thread has no node.
+#[nolog]
+pub(crate) fn spark_end(peer: &str, thread: Option<&str>) -> String {
+    match (peer.strip_prefix("@net:"), thread.filter(|t| valid_name(t))) {
+        (Some(address), Some(name)) if !address.is_empty() => format!("thread:{address}/{name}"),
+        _ => "org_inbox".into(),
+    }
+}
+
+/// The same for a stored `org_inbox` row.
+#[nolog]
+pub(crate) fn spark_end_of(row: &Value) -> String {
+    spark_end(row["peer"].as_str().unwrap_or(""), row["hub_thread"].as_str())
+}
+
 /// The recipients of one thread row, for `thread.mail.waiting` once its delivery is committed (contract section
 /// 7): the event is seen only by an agent that got that mail.
 #[derive(Clone, Debug, PartialEq, Eq)]

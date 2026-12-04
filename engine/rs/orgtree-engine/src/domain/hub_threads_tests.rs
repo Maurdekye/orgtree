@@ -21,6 +21,19 @@
 
 use super::*;
 
+/// USER 2026-12-04 m63e1c725651a: the spark of thread mail starts or ends at the thread's node, named as the desktop
+/// names its chip; mail of the main conversation, and anything that is no hub thread, keeps the mailbox.
+#[test]
+fn a_thread_mails_spark_names_the_threads_node_and_other_mail_the_mailbox() {
+    assert_eq!(spark_end("@net:alex.3f9c2a", Some("auth-fix")), "thread:alex.3f9c2a/auth-fix");
+    assert_eq!(spark_end("@net:alex.3f9c2a", None), "org_inbox", "POSITIVE CONTROL: the main conversation");
+    assert_eq!(spark_end("@org:elsewhere", Some("auth-fix")), "org_inbox", "another org on this computer has no threads");
+    assert_eq!(spark_end("@net:alex.3f9c2a", Some("Not A Name")), "org_inbox");
+    assert_eq!(spark_end("@net:", Some("auth-fix")), "org_inbox");
+    assert_eq!(spark_end_of(&json!({"peer": "@net:alex.3f9c2a", "hub_thread": "auth-fix"})), "thread:alex.3f9c2a/auth-fix");
+    assert_eq!(spark_end_of(&json!({"peer": "@net:alex.3f9c2a", "hub_thread": null})), "org_inbox");
+}
+
 const PEER: &str = "@net:alex.3f9c2a";
 const OURS: &str = "acme.user.abc123";
 

@@ -33,7 +33,7 @@ async fn stall_alert_outside_delivery_resets_live_holder_but_not_halted() {
         assert_eq!(published.copies[0].3, !halted);
         let actual: Value = w.c.query_one("SELECT extra FROM ot.agents WHERE id=$1", &[&target]).await.unwrap().get(0);
         assert_eq!(actual, if halted { seeded } else { other.clone() });
-        super::wake_copies(&w.e, w.org, published.copies);
+        super::wake_copies(&w.e, w.org, published.copies, "org_inbox");
         let mut wakes = 0;
         while let Ok(envelope) = rx.try_recv() {
             assert!(matches!(envelope.msg, crate::runtime::AgentMsg::Wake));

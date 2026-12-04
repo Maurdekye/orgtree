@@ -510,7 +510,9 @@ pub async fn send_extern(engine: &Arc<Engine>, org_id: i64, out: &Outgoing) -> R
         let (uid, to, transfer_ids) = crate::net::queue(engine, org_id, peer, &out.body, &by, sender, &out.kind, &out.attachments, out.reply_to.as_ref(), &out.replies, job_reply.as_ref(), via_weak, plan.as_ref()).await?;
         // which thread it went out in, and whether anyone is listening there (empty for the main conversation)
         let thread_note = match &plan { Some(p) => super::hub_threads::sent_note(engine, org_id, p).await, None => String::new() };
-        let mut ch = vec![Change::OrgInbox, Change::Spark { from: out.from.spark(), to: "org_inbox".into() }];
+        // the spark ends at the thread's node for mail in a thread, at the mailbox otherwise
+        let spark_to = match &plan { Some(p) => super::hub_threads::spark_end(&p.peer, Some(&p.thread)), None => "org_inbox".into() };
+        let mut ch = vec![Change::OrgInbox, Change::Spark { from: out.from.spark(), to: spark_to }];
         // it is in the sender's Sent too (sent_entry)
         if let From::Agent { id, .. } = &out.from { ch.push(Change::Mailbox(*id)); }
         changes::notify(engine, &src, ch);
@@ -604,7 +606,7 @@ pub async fn send_extern(engine: &Arc<Engine>, org_id: i64, out: &Outgoing) -> R
     changes::notify(engine, &src, ch);
     changes::notify(engine, &dst, vec![Change::OrgInbox]);
     if audience_changed { changes::notify(engine,&dst,vec![Change::Audiences,Change::Events]); }
-    wake_copies(engine, dst.id, delivered);
+    wake_copies(engine, dst.id, delivered, "org_inbox");
     let to_projects = !route.projects.is_empty();
     jobs::wake_jobs(engine, dst.id, queued);
     if !held && !to_projects && (holders.is_empty() || route.waiting) {
@@ -1224,7 +1226,7 @@ pub async fn deliver_inbound_in(engine: &Arc<Engine>, org_id:i64, peer:&str, bod
     tx.commit().await?;
     drop(client);
     thread_bound(engine, org_id, bound);
-    wake_copies(engine, org_id, delivered);
+    wake_copies(engine, org_id, delivered, &super::hub_threads::spark_end(peer, thread));
     // mail in a hub thread says `thread.mail.waiting` to whoever it reached (never while Org Do not disturb holds it)
     super::hub_threads::mail_waiting(engine, org_id, thread_mail);
     let to_projects = !route.projects.is_empty();
@@ -1367,7 +1369,8 @@ async fn release_after(engine:&Arc<Engine>,org:i64,after:i64) -> Result<(usize,i
         last=row["id"].as_i64().unwrap_or(last);
         let p=jobs::publish(engine,&tx,org,&raw,row).await?;
         changed|=p.changed;
-        copies.extend(p.copies);
+        // each row's copies keep where their spark starts: a thread's node or the mailbox
+        copies.push((super::hub_threads::spark_end_of(row),p.copies));
         queued.extend(p.jobs);
         thread_mail.extend(p.thread_mail);
         bound.extend(p.after);
@@ -1377,7 +1380,7 @@ async fn release_after(engine:&Arc<Engine>,org:i64,after:i64) -> Result<(usize,i
     drop(c);
     thread_bound(engine,org,bound);
     if changed {changes::notify_id(engine,org,vec![Change::Audiences,Change::Events]);}
-    wake_copies(engine,org,copies);
+    for (from,c) in copies { wake_copies(engine,org,c,&from); }
     jobs::wake_jobs(engine,org,queued);
     super::hub_threads::mail_waiting(engine,org,thread_mail);
     Ok((rows.len(),last))
@@ -1445,7 +1448,7 @@ pub(crate) async fn release_thread_held(engine: &Arc<Engine>, org: i64, peer: &s
         drop(c);
         thread_bound(engine, org, bound);
         if changed { changes::notify_id(engine, org, vec![Change::Audiences, Change::Events]); }
-        wake_copies(engine, org, copies);
+        wake_copies(engine, org, copies, &super::hub_threads::spark_end(peer, Some(name)));
         jobs::wake_jobs(engine, org, queued);
         super::hub_threads::mail_waiting(engine, org, thread_mail);
         total += n;
@@ -1539,12 +1542,14 @@ pub(crate) async fn publish_copies(tx: &tokio_postgres::Transaction<'_>, org_id:
     Ok(delivered)
 }
 
+/// `from`: where the copies' spark starts on the canvas (`hub_threads::spark_end`): the thread's node for thread
+/// mail, the org mailbox otherwise.
 #[logged]
-fn wake_copies(engine: &Arc<Engine>, org_id: i64, delivered: Vec<(i64, String, String, bool)>) {
+fn wake_copies(engine: &Arc<Engine>, org_id: i64, delivered: Vec<(i64, String, String, bool)>, from: &str) {
     let mut ch = vec![Change::OrgInbox];
     for (id,name,mail_uid,wake) in delivered {
         ch.push(Change::Mailbox(id));
-        ch.push(Change::Spark { from: "org_inbox".into(), to: name });
+        ch.push(Change::Spark { from: from.to_string(), to: name });
         ch.push(Change::EngineEvent(crate::runtime::watchdogs::events::event(
             "mail.waiting",crate::runtime::watchdogs::events::Scope::Agent(org_id,id),json!({"agent_id":id,"mail_id":mail_uid}),
         )));
