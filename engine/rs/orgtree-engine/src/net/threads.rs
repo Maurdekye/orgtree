@@ -489,6 +489,11 @@ pub async fn set_state(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str
         if *rev > 0 {
             ask["if_rev"] = json!(rev);
         }
+        // and the id of the thread this organization knows there: a thread made later under the same name is
+        // another one, and is not changed by a decision about this one
+        if !hub_ref.is_empty() {
+            ask["thread_ref"] = json!(hub_ref);
+        }
         let res = request(
             engine,
             &[org_id],
