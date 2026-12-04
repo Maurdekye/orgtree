@@ -436,11 +436,20 @@ pub(crate) async fn recheck_job_reply(client: &impl tokio_postgres::GenericClien
     jobs::recheck(client, org_id, j.agent, j.out, j.job, j.out.to.trim().trim_start_matches('@')).await
 }
 
+const USER_NEVER_WRITES_OUTSIDE: &str = "the user does not write to an outside party as the organization: outside mail goes out through an agent (the org mailbox's holder, or a thread's binder); nothing was sent";
+
 /// Mail to the outside: `@org:<slug>` (another org on this machine: one
 /// transaction into both inboxes, then the receiving org's holders are
 /// woken) or `@net:<slug>` (the mail hub).
 #[logged]
 pub async fn send_extern(engine: &Arc<Engine>, org_id: i64, out: &Outgoing) -> Result<Sent> {
+    // The user never writes to an outside party as the org, in the main conversation or in a thread (USER
+    // 2026-12-04 m20523d325eef: "the user shouldnt be able to send into the org mailbox or a thread directly at
+    // all"; meac7bee64dc7: "that feature was removed a long time ago"). The desktop offers no such send; this is
+    // the backstop for any caller that builds one. Before anything is read: it needs no database.
+    if matches!(out.from, From::User) {
+        crate::refuse!(Forbidden, "{USER_NEVER_WRITES_OUTSIDE}");
+    }
     require_enabled(engine, org_id).await?;
     let to = out.to.trim().trim_start_matches('@');
     let Some(src) = engine.orgs.by_id(org_id) else {
@@ -488,7 +497,7 @@ pub async fn send_extern(engine: &Arc<Engine>, org_id: i64, out: &Outgoing) -> R
             via_weak = mailbox_link(&**c, org_id, name).await? == Some("weak");
         }
     } else if let Some(t) = &thread {
-        // the user's own send, or the engine's: any thread the org has with that contact
+        // the engine's own send (never the user's: refused above): any thread of that contact that has a binder
         plan = Some(super::hub_threads::plan_free(engine, org_id, t).await?);
     }
     if let Some(peer) = to.strip_prefix("net:") {
@@ -1544,6 +1553,33 @@ fn wake_copies(engine: &Arc<Engine>, org_id: i64, delivered: Vec<(i64, String, S
     }
     changes::notify_id(engine, org_id, ch);
  }
+
+#[cfg(test)]
+mod user_send_tests {
+    use super::*;
+    /// USER 2026-12-04 m20523d325eef: "the user shouldnt be able to send into the org mailbox or a thread directly
+    /// at all". The engine refuses a user-origin outside send before it reads anything, so this needs no database:
+    /// the engine here has an unconnected pool, and any other path would fail with a connection error instead of
+    /// this refusal.
+    #[tokio::test]
+    async fn a_user_origin_send_to_an_outside_party_is_refused_before_anything_is_read() {
+        let root = std::env::temp_dir().join(format!("orgtree-user-send-{}", uid("t")));
+        std::fs::create_dir_all(&root).unwrap();
+        let engine = Engine::for_tests(root.clone());
+        for to in ["@net:alex.3f9c2a", "@org:elsewhere"] {
+            for thread in [None, Some("auth-fix")] {
+                let mut out = Outgoing::new(From::User, to, "hello");
+                out.thread = thread.map(str::to_string);
+                let refused = match send_extern(&engine, 1, &out).await {
+                    Ok(_) => panic!("a user-origin send to {to} (thread {thread:?}) was accepted"),
+                    Err(e) => format!("{e:#}"),
+                };
+                assert_eq!(refused, USER_NEVER_WRITES_OUTSIDE, "to {to}, thread {thread:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
 
 #[cfg(test)]
 mod org_dnd_tests {

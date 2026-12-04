@@ -1171,12 +1171,13 @@ pub(crate) async fn plan_send(engine: &Engine, org_id: i64, sender: (i64, &str),
     );
 }
 
-/// The user's own send in a thread (or the engine's): no right to check; the thread a message names must exist.
+/// The engine's own send in a thread (a user-origin outside send is refused in `orginbox::send_extern`): no right
+/// to check; the thread a message names must exist and have a binder.
 #[logged]
 pub(crate) async fn plan_free(engine: &Engine, org_id: i64, t: &InThread) -> Result<SendPlan> {
     let c = engine.db.get().await?;
     must_exist(&**c, org_id, t, false).await?;
-    // the user's own send too: a thread without a binder has no node on the canvas to write from
+    // a thread without a binder has no node on the canvas to write from
     if binder(&**c, org_id, &t.peer, &t.name).await?.is_none() {
         return Err(unbound_refusal(t));
     }

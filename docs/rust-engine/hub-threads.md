@@ -134,7 +134,9 @@ to whoever is then entitled, when the pending link is settled or dropped.
 - the message names a thread (`thread`), or it replies (`reply_to`) to a row or copy that is in a thread: then the
   reply stays in that thread. Naming another thread than the answered mail's is refused.
 - **the thread has no binder: refused for everyone** (USER 2026-12-04 m3f1af8bc29a9: "you should not have been
-  able to reply to this thread without a binder"), the user's own send included (`plan_free`). The refusal says
+  able to reply to this thread without a binder"), the engine's own send included (`plan_free`). A user-origin
+  outside send is refused before that, in `orginbox::send_extern`, thread or not (USER 2026-12-04 m20523d325eef:
+  "the user shouldnt be able to send into the org mailbox or a thread directly at all"). The refusal says
   how the thread gets one: `orgtree_thread action=grant`, or the contact's own mail in it. `recheck_send` holds
   the binder's row `FOR SHARE` in the queueing transaction for every right.
 - a mailbox holder (primary) or a top-level agent: any thread that has a binder.

@@ -509,7 +509,7 @@ async fn the_first_mail_in_an_unbound_thread_binds_it_and_nobody_writes_there_be
             let e = write(id, name, "loose").await.expect_err("a send into a thread without a binder is refused");
             assert!(said(&e).contains("has no binder") && said(&e).contains("action=grant"), "{name}: {}", said(&e));
         }
-        let e = user_writes("loose").await.expect_err("the user's own send too");
+        let e = user_writes("loose").await.expect_err("a send with no agent behind it too (the engine's own)");
         assert!(said(&e).contains("has no binder"), "{}", said(&e));
 
         // 2. the contact's first mail binds it to the mailbox's holder, who gets the mail and one note
@@ -524,7 +524,7 @@ async fn the_first_mail_in_an_unbound_thread_binds_it_and_nobody_writes_there_be
         // now it has a binder: the holder and a top-level agent may write, by the rights they always had
         write(w.front, "front", "loose").await.expect("POSITIVE CONTROL: the binder writes in its thread");
         write(w.boss, "boss", "loose").await.expect("a top-level agent writes in a bound thread");
-        user_writes("loose").await.expect("and the user");
+        user_writes("loose").await.expect("and a send with no agent behind it");
         // more mail binds nothing again
         arrive("in-second", "loose").await;
         assert_eq!((w.binder("loose").await.as_deref(), w.mails(w.front, "had no binder when mail arrived").await), (Some("front"), 1));
