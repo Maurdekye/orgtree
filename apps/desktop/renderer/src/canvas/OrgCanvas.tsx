@@ -56,7 +56,7 @@ import { newHirePlacement, useNewHirePosition } from '../hireposition'
 import { memo, Fragment, useCallback, useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { ReactNode } from 'react'
-import type { AccountRegistryPayload, AudienceGrant, OpResult, ProviderInfo, ToastFn, TreeNode, TreePayload, Watchdog } from '../types'
+import type { AccountRegistryPayload, AudienceGrant, HubThread, OpResult, ProviderInfo, ToastFn, TreeNode, TreePayload, Watchdog } from '../types'
 import { audienceAction, getAccountRegistry, getProviders, orgInboxRead, orgThreadAction, reorderNode } from '../api'
 import { useAgyModelsRefresh, museEffortLevels } from './shared'
 import { ringReorderSlot, type RingReorderSlot } from './ringreorder'
@@ -92,7 +92,7 @@ import { ForegroundViewContext, mailRefTarget, useRefRoutes } from './reflinks'
 import type { ResolvedRef } from './reflinks'
 import type { TypedRef } from './workrefs'
 import { hasUnseenUserMention, liveMentionCandidatesFromTree, noteKnownOrg, registerOrgInboxOpener, setOrgMentionCandidates, useSeenMentions } from './agentmentions'
-import { THREAD_FOLD, setHubThreads, threadChipDropAction, threadChipId, threadChips, threadDropHint, threadLines, threadPeer, tileThreadChoice } from './hubthreads'
+import { THREAD_FOLD, setHubThreads, threadChipDropAction, threadChipId, threadChips, threadDropHint, threadLines, threadPeer, threadQueueLinks, tileThreadChoice } from './hubthreads'
 import { HubThreadChips } from './hubthreadsui'
 import { setNetRoster } from './netmentions'
 import { NodeInboxModal, OrgInboxModal } from './mail'
@@ -1516,6 +1516,8 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   // A NODE DROPPED ON A THREAD CHIP (4.9.0, plan section 4.6): what the chip says while the node hovers it, and the
   // question the drop asks where the App setting says to ask first (review 2026-12-04, OT-14)
   const [threadHint, setThreadHint] = useState<string | null>(null)
+  // the chip under the pointer or focused: a project-bound thread lights its project's queue and relay lines
+  const [hotThread, setHotThread] = useState<HubThread | null>(null)
   const [threadDrop, setThreadDrop] = useState<{ id: string; project: boolean; peer: string; name: string; replaces: string | null; weakOk: boolean } | null>(null)
   const inboxDragModeRef = useRef(inboxDragMode); inboxDragModeRef.current = inboxDragMode
   const surfaceBody = useSurfaceDocument().body
@@ -5152,7 +5154,12 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
     wires.push({ key, cls, seg: { kind: 'c', pts: [
       { x: x1, y: y1 }, { x: far, y: y1 }, { x: far, y: y2 }, { x: x2, y: y2 }] } })
   }
-  for (const l of fqLinks) bowed(l.key, l.owner, l.project, 'edge fq-line' + (l.paused ? ' off' : ''))
+  // A PROJECT-BOUND THREAD DRAWS NOTHING NEW (plan section 4.6): its mail goes where the project's queue and relay
+  // lines already run. While its chip is hovered or focused those lines are lit, from the bound project down to
+  // the listening workers (hubthreads.ts `threadQueueLinks`; review 2026-12-04, OT-14).
+  const hotQueue = hotThread?.binder?.kind === 'project'
+    ? threadQueueLinks(hotThread.binder.name, fqLinks, isProjectId) : null
+  for (const l of fqLinks) bowed(l.key, l.owner, l.project, 'edge fq-line' + (l.paused ? ' off' : '') + (hotQueue?.has(l.key) ? ' thread-hot' : ''))
   for (const l of slLinks) bowed(l.key, l.owner, l.project, 'edge slot-line' + (l.holding ? '' : ' wait'))
   // a project event listener's cyan line completes the CMY triplet (user
   // 2026-10-19): the listener's solid, its watch's dashed, paused dimmed
@@ -5181,8 +5188,6 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
     // the thread lines (hubthreads.ts `threadLines`): chip to binder solid and thinner than the mailbox line, chip
     // to a weak-link agent the same in long dashes. With the chips hidden (far zoom, the compact map) the thin
     // lines run from the tile itself, so the links stay visible.
-    // THREADS-TODO(orgtree-desktop): selecting a chip should add ` thread-hot` to the queue and relay lines below a
-    // project binder (hubthreads.ts `threadQueueLinks` is ready; the fq `bowed` calls above do not read it yet).
     const threadFar = compact || lod === 'mini'
     if (!threadFar) {
       const tc = threadChips(tree.org_inbox)
@@ -5668,6 +5673,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
             endNodeDrag; hubthreads.ts `threadChipDropAction` and `threadDropHint` hold the decision). */}
         {!compact && lod !== 'mini' && tree.org_inbox?.enabled !== false && tree.org_inbox?.visible && posOf(INBOX) && (
           <HubThreadChips org={slug} inbox={tree.org_inbox} position={posOf} dropId={dropId} dropHint={threadHint}
+            onHot={setHotThread}
             onFold={() => { setOiThread(null); setOiNewBinder(null); setOiThreadsTab((n) => n + 1); toggleOrRaiseModal('org-inbox', true, setOiOpen, slug, true) }} />
         )}
         {(tree.org_inbox?.enabled !== false && tree.org_inbox?.visible) && posOf(INBOX) && (

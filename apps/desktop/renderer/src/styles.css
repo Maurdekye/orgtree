@@ -873,6 +873,8 @@ button.ref-chip.ref-chip.ref-chip.ref-ready.ref-thread:is(:hover, :focus-visible
    dashed and dimmed (user 2026-10-17 22:48Z) */
 .edge.fq-line { stroke: var(--fq-line); stroke-width: 1.8px; opacity: .85; }
 .edge.fq-line.off { stroke-dasharray: 5 4; opacity: .4; }
+/* the queue and relay lines a project-bound thread's mail takes, while its chip is hovered or focused */
+.edge.fq-line.thread-hot { stroke-width: 3px; opacity: 1; }
 /* project slots (the approved mockup's option A): a holder's line solid, a waiter's dashed */
 .edge.slot-line { stroke: var(--slot); stroke-width: 2.5px; opacity: .9; }
 .edge.slot-line.wait { stroke-width: 1.8px; stroke-dasharray: 5 4; opacity: .7; }
