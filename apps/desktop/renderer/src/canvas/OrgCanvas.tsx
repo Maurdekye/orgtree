@@ -92,6 +92,7 @@ import { ForegroundViewContext, mailRefTarget, useRefRoutes } from './reflinks'
 import type { ResolvedRef } from './reflinks'
 import type { TypedRef } from './workrefs'
 import { hasUnseenUserMention, liveMentionCandidatesFromTree, noteKnownOrg, registerOrgInboxOpener, setOrgMentionCandidates, useSeenMentions } from './agentmentions'
+import { dragReleaseMissed } from './dragrelease'
 import { THREAD_CHIP, THREAD_FOLD, setHubThreads, sparkBoxNode, threadChipDropAction, threadChipId, threadChips, threadDropHint, threadLines, threadPeer, threadQueueLinks, tileThreadChoice } from './hubthreads'
 import { HubThreadChips } from './hubthreadsui'
 import { setNetRoster } from './netmentions'
@@ -1872,6 +1873,12 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   const refreshSparksRef = useRef<() => void>(() => {})
   const launchSparkRef = useRef<(from: string, to: string) => void>(() => {})
   const pendingBoxSparkRef = useRef<{ from: string; to: string; at: number } | null>(null)
+  const abortNodeDragRef = useRef<(e: unknown, id: string) => void>(() => {})
+  useEffect(() => {
+    const lost = () => { const d = nodeDrag.current; if (d) abortNodeDragRef.current(null, d.id) }
+    window.addEventListener('blur', lost)
+    return () => window.removeEventListener('blur', lost)
+  }, [])   // eslint-disable-line react-hooks/exhaustive-deps
   // the thread chips are not drawn at far zoom: a thread's spark then rides from the mailbox tile
   const threadChipsHiddenRef = useRef(false)
   const audSetRef = useRef(new Set<string>())
@@ -3804,6 +3811,8 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   const moveNodeDrag = (e: React.PointerEvent<HTMLDivElement>, id: string) => {
     const d = nodeDrag.current
     if (!d || d.id !== id) return
+    // the release happened where this window could not hear it: the drag is over, as a cancel (dragrelease.ts)
+    if (dragReleaseMissed(e.type, e.buttons)) { abortNodeDrag(e, id); return }
     wakeSprings()   // (a no-op while the drag keeps the loop running; restarts it if anything let it sleep)
     const z = viewRef.current.z
     // №23: edge-pan — in a wide org, drag source and target don't fit one
@@ -3871,7 +3880,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   // when one sorted last (the Unity org's shader-editing project, USER 2026-11-17 m61a1e8d5f01a) the last slot
   // asked for { after: <retired> } and every drop there was refused.
   const liveSibling = (k: string) => mapRef.current.get(k)?.state === 'live'
-  const abortNodeDrag = (_e: React.PointerEvent<HTMLDivElement>, id: string) => {
+  const abortNodeDrag = (_e: unknown, id: string) => {
     // pointercancel path: restore the recorded bases and commit NOTHING —
     // see the NodeSquare comment (a cancel routed through endNodeDrag's
     // no-drop branch issued an unconditional reorder POST)
@@ -3885,6 +3894,8 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
     }
     setFrame((f) => f + 1)
   }
+  // the window lost the focus in the middle of a drag: its release will not come here (dragrelease.ts)
+  abortNodeDragRef.current = abortNodeDrag
   const endNodeDrag = (e: React.PointerEvent<HTMLDivElement>, id: string,
     node: CanvasNode, focused: boolean) => {
     const d = nodeDrag.current
@@ -5695,7 +5706,9 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
             onFold={() => { setOiThread(null); setOiNewBinder(null); setOiThreadsTab((n) => n + 1); toggleOrRaiseModal('org-inbox', true, setOiOpen, slug, true) }} />
         )}
         {(tree.org_inbox?.enabled !== false && tree.org_inbox?.visible) && posOf(INBOX) && (
-          <div className={'sq orginbox' + (lod === 'mini' ? ' orginbox-far' : '') + (dropId === INBOX ? ' drop' : '')}
+          <div className={'sq orginbox' + (lod === 'mini' ? ' orginbox-far' : '') + (dropId === INBOX ? ' drop' : '')
+            // the thread chips sit right under the tile: the drop note is drawn above it then, not over them
+            + (!compact && lod !== 'mini' && threadChips(tree.org_inbox).threads.length > 0 ? ' hint-above' : '')}
             data-drop-hint={dropId === INBOX && inboxHint ? inboxHint : undefined}
             style={{
               transform: `translate(${posOf(INBOX)!.x}px, ${posOf(INBOX)!.y}px)`,

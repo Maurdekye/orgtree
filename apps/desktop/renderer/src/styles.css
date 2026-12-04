@@ -6766,6 +6766,9 @@ svg.MuiSvgIcon-root {
   pointer-events: none; z-index: 5; box-shadow: 0 2px 8px rgba(0, 0, 0, .35);
 }
 .sq.orginbox-far[data-drop-hint]::after { font-size: 30px; padding: 8px 16px; top: calc(100% + 14px); }
+/* with thread chips under the tile the note is drawn above it: under it, it covered them (user 2026-12-04:
+   "when dragging a node onto the org mailbox, the annotation overlaps with thread nodes that may be below it") */
+.sq.orginbox.hint-above[data-drop-hint]::after { top: auto; bottom: calc(100% + 8px); }
 .sq.orginbox-far {
   align-items: center; justify-content: center; padding: 0;
   color: var(--dim); font-size: 48px;
