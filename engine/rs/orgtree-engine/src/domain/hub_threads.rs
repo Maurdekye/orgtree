@@ -1423,6 +1423,38 @@ async fn thread_workers(c: &impl GenericClient, org: i64, turning: &[i64]) -> Re
     }).collect())
 }
 
+/// Of these agents (the ones in a turn), who holds a job made of the org mailbox's own mail: mail of the main
+/// conversation or of a thread nobody is bound to, handed to a project that holds the mailbox and, through
+/// relays, to the projects behind it (a job keeps where it came from, `extra.org_inbox`, through every relay).
+/// The same two custody rules as `thread_workers`: an open ACK job, or a round-robin job whose copy came in the
+/// turn that is still running. Jobs of a bound thread are that thread's own and do not count here.
+#[logged]
+async fn mailbox_workers(c: &impl GenericClient, org: i64, turning: &[i64]) -> Result<Vec<i64>> {
+    let rows = c
+        .query(
+            "SELECT (j.extra->'claimed'->>'by_id')::bigint
+               FROM ot.mail j
+              WHERE (j.extra->'claimed'->>'by_id')::bigint = ANY($2)
+                AND j.state = 'read' AND coalesce((j.extra->'claimed'->>'ack')::boolean, false)
+                AND j.extra->'claimed'->>'acked_at' IS NULL
+                AND j.org_id = $1 AND j.extra ? 'org_inbox' AND NOT (j.extra->'org_inbox' ? 'thread_link')
+                AND NOT (j.extra ? 'dead_letter') AND coalesce(j.extra->>'revoked', '') <> 'true'
+             UNION
+             SELECT w.id
+               FROM unnest($2::bigint[]) AS w(id)
+               JOIN ot.turns t ON t.agent_id = w.id AND t.ended_at IS NULL
+               JOIN ot.mail c ON c.recipient_agent_id = w.id AND c.turn_id = t.id AND c.extra ? 'outside_job'
+               JOIN ot.mail j ON j.uid = c.extra->>'outside_job' AND j.org_id = $1
+              WHERE j.state = 'read' AND (j.extra->'claimed'->>'by_id')::bigint = w.id
+                AND j.extra ? 'org_inbox' AND NOT (j.extra->'org_inbox' ? 'thread_link')
+                AND NOT (j.extra ? 'dead_letter') AND coalesce(j.extra->>'revoked', '') <> 'true'
+                AND coalesce(j.extra->'claimed'->>'ack', 'false') <> 'true'",
+            &[&org, &turning],
+        )
+        .await?;
+    Ok(rows.iter().filter_map(|r| r.get::<_, Option<i64>>(0)).collect())
+}
+
 /// Our side of the org's threads (contract section 5).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct OurSide {
@@ -1446,8 +1478,34 @@ pub(crate) async fn our_side(c: &(impl GenericClient + Sync), org: i64, multi: b
     // whoever holds the mailbox's mail is in a turn
     let in_charge = crate::domain::orginbox::in_charge(c, org, multi).await?;
     let reach = g == Gate::Open && crate::domain::orginbox::would_reach(c, org, multi).await?;
-    let default = status_rule(g, reach, in_charge.iter().any(|id| busy.contains(id)));
+    // WHO ACTUALLY HOLDS THE MAILBOX'S MAIL (plan section 4.9, "Not bound"): an agent that holds the mailbox, or
+    // acts for its holders, in a turn; or a worker in a turn that holds a job made of the mailbox's mail, also
+    // one that reached it through a relay. A listener on a holding project that is in a turn over something
+    // else does not make the threads "active now", and a relayed worker does (review 2026-12-04: the org's
+    // "in charge" set was used, which counts the first and leaves out the second).
+    let holders = crate::domain::orginbox::holder_rows(c, org, multi).await?;
+    let mut names: Vec<String> = holders.iter().filter(|h| h.1 == "agent").map(|h| h.0.clone()).collect();
+    names.extend(crate::domain::orginbox::acting_weak(c, org, multi).await?);
+    let held_by_projects: Vec<String> = holders.iter().filter(|h| h.1 == "project").map(|h| h.0.clone()).collect();
+    let named = c
+        .query("SELECT id, kind FROM ot.agents WHERE org_id = $1 AND state = 'live' AND ((kind = 'agent' AND name = ANY($2)) OR (kind = 'project' AND name = ANY($3)))", &[&org, &names, &held_by_projects])
+        .await?;
+    let holding_agents: Vec<i64> = named.iter().filter(|r| r.get::<_, String>(1) == "agent").map(|r| r.get(0)).collect();
+    let holding_projects: Vec<i64> = named.iter().filter(|r| r.get::<_, String>(1) == "project").map(|r| r.get(0)).collect();
+    let turning: Vec<i64> = busy.iter().copied().collect();
+    let mut at_work = holding_agents.iter().any(|id| busy.contains(id));
     let mut agents: BTreeSet<i64> = in_charge.into_iter().collect();
+    if !holding_projects.is_empty() {
+        // the workers behind the holding projects, relays included: their turns move the default
+        agents.extend(listeners(c, org, &holding_projects).await?);
+    }
+    if !turning.is_empty() {
+        // (a job stays with its worker after the project stopped holding the mailbox: asked whoever holds it now)
+        let workers = mailbox_workers(c, org, &turning).await?;
+        at_work |= !workers.is_empty();
+        agents.extend(workers);
+    }
+    let default = status_rule(g, reach, at_work);
     let binders = c
         .query(
             "SELECT l.id, l.peer, l.name, a.id, a.kind, a.halt IS NULL AND a.frozen IS NULL
@@ -1463,7 +1521,6 @@ pub(crate) async fn our_side(c: &(impl GenericClient + Sync), org: i64, multi: b
     let mut holding: Vec<(i64, i64)> = Vec::new();
     if !projects.is_empty() {
         agents.extend(listeners(c, org, &projects).await?);
-        let turning: Vec<i64> = busy.iter().copied().collect();
         if !turning.is_empty() {
             holding = thread_workers(c, org, &turning).await?;
         }

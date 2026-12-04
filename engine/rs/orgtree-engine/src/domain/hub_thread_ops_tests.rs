@@ -569,6 +569,51 @@ async fn a_reply_to_any_copy_of_a_removed_threads_mail_is_not_of_its_replacement
     .await;
 }
 
+/// Plan section 4.9, "Not bound": a thread nobody is bound to is "active now" while whoever actually holds the
+/// mailbox's mail is in a turn. An agent holder; or a worker holding a job made of the mailbox's mail, also one
+/// that reached it through a relay (the job keeps its origin). A job of a bound thread is that thread's own.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn an_unbound_threads_active_now_follows_who_holds_the_mailboxs_mail() {
+    let w = world().await;
+    let busy = |ids: &[i64]| ids.iter().copied().collect::<std::collections::BTreeSet<i64>>();
+    let active = |ids: Vec<i64>| {
+        let w = &w;
+        let set = busy(&ids);
+        async move { hub_threads::our_side(&w.c, w.org, false, &set).await.unwrap().default.1 }
+    };
+    assert!(active(vec![w.front]).await, "POSITIVE CONTROL: the agent that holds the mailbox is in a turn");
+    assert!(!active(vec![w.kid]).await, "an agent with no part in the mailbox");
+    // a project holds the mailbox instead
+    w.c.execute("INSERT INTO ot.agents(org_id,name,kind,tier,state,scope,born) VALUES($1,'pool','project','project','live','{}','2026-12-03')", &[&w.org]).await.unwrap();
+    w.c.execute("UPDATE ot.audiences SET grantee='pool' WHERE org_id=$1 AND grantor='@extern'", &[&w.org]).await.unwrap();
+    assert!(!active(vec![w.front]).await, "no longer the holder");
+    assert!(!active(vec![w.kid]).await, "POSITIVE CONTROL: nobody holds a job yet");
+    // `kid` holds an open ACK job made of the mailbox's mail, handed on by a relay
+    let job = |uid: &'static str, extra: Value| {
+        let c = &w.c;
+        let (org, scout) = (w.org, w.scout);
+        async move {
+            c.execute(
+                "INSERT INTO ot.mail (uid, org_id, sender, recipient_kind, recipient_agent_id, recipient_name, kind, notice, body, state, extra)
+                 VALUES ($1, $2, $3, 'agent', $4, 'scout', 'message', false, 'x', 'read', $5)",
+                &[&uid, &org, &PEER, &scout, &extra],
+            )
+            .await
+            .unwrap();
+        }
+    };
+    job("job-main", json!({"org_inbox": {"uid": "r1", "peer": PEER}, "relayed_from": {"name": "pool"}, "claimed": {"by_id": w.kid, "ack": true}})).await;
+    assert!(active(vec![w.kid]).await, "the relayed worker that holds the job is in a turn");
+    assert!(!active(vec![w.leaf]).await, "another agent's turn is not the mailbox's");
+    w.c.execute("UPDATE ot.mail SET extra = jsonb_set(extra, '{claimed,acked_at}', to_jsonb(now())) WHERE uid='job-main'", &[]).await.unwrap();
+    assert!(!active(vec![w.kid]).await, "acknowledged: the job is over");
+    // a job of a bound thread is that thread's own, not the default's
+    job("job-thread", json!({"org_inbox": {"uid": "r2", "peer": PEER, "hub_thread": "auth-fix", "thread_link": 1}, "claimed": {"by_id": w.kid, "ack": true}})).await;
+    assert!(!active(vec![w.kid]).await);
+}
+
 /// Review 2026-12-04 (OT-25): after a quiet restart with no mailbox holder, the recurring pass starts at the first
 /// waiting row every time. A bound thread's row behind a full page of the main conversation's waiting rows is
 /// still handed to its binder; the main rows go on waiting.
