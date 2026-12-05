@@ -300,8 +300,8 @@ fn send_retry_uses_original_hub_received_at_adjusted_for_clock_offset() {
     let future = json!({ "id": "m3", "received_at": "2026-12-05T16:05:00.000Z", "duplicate": false });
     assert_eq!(send_activity_at(&future, 0, retry_now), Some(retry_now));
 
-    // Fresh send from an older hub omitting received_at falls back to local now
-    let plain = json!({ "id": "m4" });
+    // Explicit fresh send omitting received_at falls back to local now; ambiguous receipt without duplicate returns None
+    let plain = json!({ "id": "m4", "duplicate": false });
     assert_eq!(send_activity_at(&plain, 0, retry_now), Some(retry_now));
 }
 

@@ -698,16 +698,21 @@ pub async fn clear_statuses(engine: &Engine) -> Result<()> {
 
 /// Derive the local-clock activity timestamp from a hub's `POST /api/threads/send` 2xx JSON body
 /// (`{received_at, duplicate}`), adjusting `received_at` by `hub_offset_ms` (`hub_now - local_now`) and
-/// clamping at `now`. On a duplicate retry that omits `received_at`, returns `None` so a delayed retry never
-/// fabricates fresh activity at retry time.
+/// clamping at `now`. Leaves last seen alone (`None`) on unreadable (`Value::Null` / non-object), ambiguous
+/// (missing both `received_at` and explicit `duplicate: false`), or duplicate receipts without `received_at`
+/// so a delayed or truncated retry never fabricates fresh activity at retry time.
 #[nolog]
 pub(crate) fn send_activity_at(body: &Value, hub_offset_ms: i64, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    let duplicate = body["duplicate"].as_bool().unwrap_or(false);
-    if let Some(raw) = body["received_at"].as_str().and_then(crate::util::parse_ts) {
+    let obj = body.as_object()?;
+    if let Some(raw) = obj.get("received_at").and_then(Value::as_str).and_then(crate::util::parse_ts) {
         let local = raw - chrono::Duration::milliseconds(hub_offset_ms);
         return Some(local.min(now));
     }
-    if duplicate { None } else { Some(now) }
+    if obj.get("duplicate").and_then(Value::as_bool) == Some(false) {
+        Some(now)
+    } else {
+        None
+    }
 }
 
 /// An outbound thread message was accepted by a hub at `at`: raise this thread's monotonic `our_active_at`
