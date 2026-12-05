@@ -2233,3 +2233,160 @@ async fn persisted_hub_clock_offset_survives_restart_while_fast_hub_is_offline()
         "after restart with fast hub offline, persisted +10m offset must keep genuinely newer h-true (12:05Z) ahead of raw h-fast (12:10Z)"
     );
 }
+
+/// Follow-up #6: if a saved completed turn for a bound-project worker (ACK or round-robin) or
+/// unbound mailbox holder exists without its `ot.hub_threads.our_active_at` mark (e.g. crash/restart
+/// or replay), `status_report` must idempotently catch up those real turn ends while ignoring
+/// recovery-closed turns and turns earlier than a thread's creation.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn status_report_catches_up_saved_worker_and_holder_turns_excluding_recovery() {
+    let w = world().await;
+    let ts = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc);
+    let t0 = ts("2026-12-05T10:00:00.000Z");
+    let t1_start = ts("2026-12-05T10:01:00.000Z");
+    let t1 = ts("2026-12-05T10:02:00.000Z");
+    let t2_start = ts("2026-12-05T10:03:00.000Z");
+    let t2 = ts("2026-12-05T10:04:00.000Z");
+    let t3_start = ts("2026-12-05T10:05:00.000Z");
+    let t3 = ts("2026-12-05T10:06:00.000Z");
+    let t4 = ts("2026-12-05T10:10:00.000Z");
+    let t5_start = ts("2026-12-05T10:11:00.000Z");
+    let t5 = ts("2026-12-05T10:12:00.000Z");
+
+    let project: i64 = w.c
+        .query_one(
+            "INSERT INTO ot.agents(org_id,name,kind,tier,state,scope,born) VALUES($1,'intake','project','project','live','{}','2026-12-03') RETURNING id",
+            &[&w.org],
+        )
+        .await
+        .unwrap()
+        .get(0);
+
+    // Insert 4 open hub threads with our_active_at = NULL
+    w.c.execute(
+        "INSERT INTO ot.hub_threads (org_id, hub, peer, name, hub_ref, open, rev, created_at)
+         VALUES ($1, $2, $3, 'proj-ack', '1', true, 1, $4),
+                ($1, $2, $3, 'proj-rr', '2', true, 1, $4),
+                ($1, $2, $3, 'unbound-ok', '3', true, 1, $4),
+                ($1, $2, $3, 'unbound-recovery', '4', true, 1, $5)",
+        &[&w.org, &HUB, &PEER, &t0, &t4],
+    )
+    .await
+    .unwrap();
+
+    let ack_link: i64 = w.c
+        .query_one(
+            "INSERT INTO ot.hub_thread_links (org_id, peer, name, node_id, role, granted_by, granted_at, pending)
+             VALUES ($1, $2, 'proj-ack', $3, 'primary', '@user', $4, false) RETURNING id",
+            &[&w.org, &PEER, &project, &t0],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let rr_link: i64 = w.c
+        .query_one(
+            "INSERT INTO ot.hub_thread_links (org_id, peer, name, node_id, role, granted_by, granted_at, pending)
+             VALUES ($1, $2, 'proj-rr', $3, 'primary', '@user', $4, false) RETURNING id",
+            &[&w.org, &PEER, &project, &t0],
+        )
+        .await
+        .unwrap()
+        .get(0);
+
+    // 1. ACK worker (scout) finished turn at t1 on ack_link
+    let _scout_turn: i64 = w.c
+        .query_one(
+            "INSERT INTO ot.turns (agent_id, started_at, ended_at, killed) VALUES ($1, $2, $3, false) RETURNING id",
+            &[&w.scout, &t1_start, &t1],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    w.c.execute(
+        "INSERT INTO ot.mail (uid, org_id, sender, recipient_kind, recipient_agent_id, recipient_name, body, state, extra)
+         VALUES ('job-ack', $1, $2, 'agent', $3, 'intake', 'ack work', 'read', $4)",
+        &[
+            &w.org,
+            &PEER,
+            &project,
+            &json!({
+                "org_inbox": { "thread_link": ack_link },
+                "claimed": { "by_id": w.scout, "ack": true, "at": crate::util::iso(t1_start), "acked_at": crate::util::iso(t1) }
+            }),
+        ],
+    )
+    .await
+    .unwrap();
+
+    // 2. Round-robin worker (kid) finished turn at t2 on rr_link
+    let kid_turn: i64 = w.c
+        .query_one(
+            "INSERT INTO ot.turns (agent_id, started_at, ended_at, killed) VALUES ($1, $2, $3, false) RETURNING id",
+            &[&w.kid, &t2_start, &t2],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    w.c.execute(
+        "INSERT INTO ot.mail (uid, org_id, sender, recipient_kind, recipient_agent_id, recipient_name, body, state, extra)
+         VALUES ('job-rr', $1, $2, 'agent', $3, 'intake', 'rr work', 'read', $4)",
+        &[
+            &w.org,
+            &PEER,
+            &project,
+            &json!({
+                "org_inbox": { "thread_link": rr_link },
+                "claimed": { "by_id": w.kid, "ack": false }
+            }),
+        ],
+    )
+    .await
+    .unwrap();
+    w.c.execute(
+        "INSERT INTO ot.mail (uid, org_id, sender, recipient_kind, recipient_agent_id, recipient_name, body, state, turn_id, extra)
+         VALUES ('copy-rr', $1, $2, 'agent', $3, 'kid', 'rr work', 'delivered', $4, $5)",
+        &[
+            &w.org,
+            &PEER,
+            &w.kid,
+            &kid_turn,
+            &json!({ "hub_thread": "proj-rr", "outside_job": "job-rr" }),
+        ],
+    )
+    .await
+    .unwrap();
+
+    // 3. Unbound mailbox holder (front): real turn at t3 + later recovery-closed turn at t5
+    w.c.execute(
+        "INSERT INTO ot.turns (agent_id, started_at, ended_at, killed, error)
+         VALUES ($1, $2, $3, false, NULL),
+                ($1, $4, $5, true, 'the engine stopped during this turn')",
+        &[&w.front, &t3_start, &t3, &t5_start, &t5],
+    )
+    .await
+    .unwrap();
+
+    let report = hub_threads::status_report(&w.e, w.org).await.unwrap();
+    let payload = report.active_for_hub(HUB);
+    assert_eq!(
+        payload[WITH]["proj-ack"]["active_at"],
+        json!(crate::util::iso(t1)),
+        "ACK bound-project worker completed turn must be caught up: {payload}"
+    );
+    assert_eq!(
+        payload[WITH]["proj-rr"]["active_at"],
+        json!(crate::util::iso(t2)),
+        "round-robin bound-project worker completed turn must be caught up: {payload}"
+    );
+    assert_eq!(
+        payload[WITH]["unbound-ok"]["active_at"],
+        json!(crate::util::iso(t3)),
+        "unbound mailbox holder completed turn must be caught up (excluding recovery turn t5): {payload}"
+    );
+    assert!(
+        payload[WITH].get("unbound-recovery").is_none(),
+        "recovery-closed turn t5 and pre-creation turn t3 must not stamp unbound-recovery: {payload}"
+    );
+}
