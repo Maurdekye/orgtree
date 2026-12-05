@@ -274,6 +274,13 @@ async fn views(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>, na
                 }
             }
         }
+        if let Some(map) = net.get("hub_clock_offsets").and_then(Value::as_object) {
+            for (hub_id, v) in map {
+                if let Some(off) = v.as_i64() {
+                    effective_ctx.clock_offsets_ms.entry(hub_id.clone()).or_insert(off);
+                }
+            }
+        }
     }
     let rows = c
         .query(

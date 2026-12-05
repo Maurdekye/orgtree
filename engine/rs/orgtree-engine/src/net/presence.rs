@@ -330,12 +330,20 @@ pub(crate) async fn hub_features_known(engine: &Engine, org_id: i64, hub_id: &st
         return cached.map(|c| c.0);
     }
     let asked_ms = chrono::Utc::now().timestamp_millis();
-    let read = super::transport::healthz(addr, FEATURES_TIMEOUT).await.map(|health| {
-        let answered_ms = chrono::Utc::now().timestamp_millis();
-        super::record_clock_offset(engine, addr, health["now"].as_i64(), (asked_ms + answered_ms) / 2);
-        let lists = |name: &str| health["features"].as_array().is_some_and(|f| f.iter().any(|x| x == name));
-        Features { last_active: lists("last_active"), threads: lists("threads"), client_kinds: lists("client_kinds") }
-    });
+    let health = super::transport::healthz(addr, FEATURES_TIMEOUT).await;
+    let answered_ms = chrono::Utc::now().timestamp_millis();
+    let read = match health {
+        Some(health) => {
+            if let Some((off, true)) = super::record_clock_offset(engine, addr, health["now"].as_i64(), (asked_ms + answered_ms) / 2) {
+                if let Ok(c) = engine.db.get().await {
+                    let _ = super::persist_clock_offset(&**c, org_id, hub_id, off).await;
+                }
+            }
+            let lists = |name: &str| health["features"].as_array().is_some_and(|f| f.iter().any(|x| x == name));
+            Some(Features { last_active: lists("last_active"), threads: lists("threads"), client_kinds: lists("client_kinds") })
+        }
+        None => None,
+    };
     // Another read of the same hub may have finished while this one waited (review 2026-12-04, @threads-astra):
     // what is in the cache NOW is what this read replaces or keeps, not what was there when it began.
     let features = engine.net.presence.features.pin();

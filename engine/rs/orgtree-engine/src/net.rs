@@ -886,7 +886,13 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
         succeeded(&engine, &addr);
         wait = POLL_WAIT_S;
         let Some(data) = data else { continue };
-        record_clock_offset(&engine, &addr, data["now"].as_i64(), chrono::Utc::now().timestamp_millis());
+        if let Some((off, true)) = record_clock_offset(&engine, &addr, data["now"].as_i64(), chrono::Utc::now().timestamp_millis()) {
+            if let Ok(c) = engine.db.get().await {
+                for (p, hid) in &members {
+                    let _ = persist_clock_offset(&**c, p.org_id, hid, off).await;
+                }
+            }
+        }
         set_roster(&engine, &addr, data["name"].as_str(), data["version"].as_str(), data["roster"].as_array().cloned().unwrap_or_default());
         // whom each member blocks and who blocks it (Mail hub 2.6.0)
         blocks::heard(&engine, &addr, &members, &data).await;
@@ -1221,8 +1227,12 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
         match res {
             Ok(resp) if resp.status().is_success() => {
                 let answer = resp.json::<Value>().await.unwrap_or(Value::Null);
-                let hub_offset = engine.net.clock_offsets.pin().get(&addr).copied().unwrap_or(0);
                 let client = engine.db.get().await?;
+                let mem_offset = engine.net.clock_offsets.pin().get(&addr).copied();
+                let hub_offset = match mem_offset {
+                    Some(off) => off,
+                    None => persisted_clock_offset(&**client, org_id, &hid).await.unwrap_or(0),
+                };
                 let weak: Option<bool> = client
                     .query_opt(
                         // only the row this pass took, still queued: what ended it meanwhile stands
@@ -1704,11 +1714,50 @@ pub async fn local_roster(engine: &Engine, org_id: i64) -> Option<(Vec<Value>, O
 }
 
 /// Record a hub's clock offset (`hub_now_ms - local_ref_ms`) from `/healthz` or `/api/poll`.
+/// Returns `Some((offset_ms, should_persist))` where `should_persist` is true on first observation
+/// or when the offset shifted by at least 1 second (avoiding DB writes on steady network jitter).
 #[nolog]
-pub(crate) fn record_clock_offset(engine: &Engine, addr: &str, hub_now_ms: Option<i64>, local_ref_ms: i64) {
-    if let Some(hub_now) = hub_now_ms {
-        engine.net.clock_offsets.pin().insert(addr.to_string(), hub_now - local_ref_ms);
-    }
+pub(crate) fn record_clock_offset(engine: &Engine, addr: &str, hub_now_ms: Option<i64>, local_ref_ms: i64) -> Option<(i64, bool)> {
+    let hub_now = hub_now_ms?;
+    let off = hub_now - local_ref_ms;
+    let prev = engine.net.clock_offsets.pin().insert(addr.to_string(), off).copied();
+    let persist = prev.is_none_or(|p| (off - p).abs() >= 1_000);
+    Some((off, persist))
+}
+
+/// Persist `hub_id`'s estimated clock offset (`hub_now_ms - local_now_ms`) in
+/// `ot.orgs.net -> 'hub_clock_offsets'` so restart preserves cross-hub timestamp ordering
+/// even while a skewed-clock hub stays offline.
+#[logged]
+pub(crate) async fn persist_clock_offset<C: tokio_postgres::GenericClient + Sync>(
+    c: &C,
+    org_id: i64,
+    hub_id: &str,
+    offset_ms: i64,
+) -> Result<()> {
+    c.execute(
+        "UPDATE ot.orgs SET net = jsonb_set(
+            CASE WHEN jsonb_typeof(net->'hub_clock_offsets') = 'object' THEN net ELSE coalesce(net, '{}'::jsonb) || '{\"hub_clock_offsets\":{}}' END,
+            ARRAY['hub_clock_offsets', $2], to_jsonb($3::bigint), true)
+          WHERE id = $1",
+        &[&org_id, &hub_id, &offset_ms],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Read the last persisted clock offset for `(org_id, hub_id)` from `ot.orgs.net -> 'hub_clock_offsets'`.
+#[nolog]
+pub(crate) async fn persisted_clock_offset<C: tokio_postgres::GenericClient + Sync>(
+    c: &C,
+    org_id: i64,
+    hub_id: &str,
+) -> Option<i64> {
+    c.query_opt("SELECT (net->'hub_clock_offsets'->>$2)::bigint FROM ot.orgs WHERE id = $1", &[&org_id, &hub_id])
+        .await
+        .ok()
+        .flatten()
+        .and_then(|r| r.get::<_, Option<i64>>(0))
 }
 
 /// Build the per-org live [`crate::domain::hub_threads::ViewContext`] (closed-lockdown `(hub_id, peer)` pairs
