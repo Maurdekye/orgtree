@@ -480,6 +480,9 @@ fn identity_segments_for_os(i: &Identity, windows: bool) -> (Vec<Segment>, Vec<S
     // org-mailbox text: a superior without a mailbox link may bind, so it must know how, and the instructions never depend
     // on whether an agent has reports (that protects the prompt cache), so the sentence is not limited to superiors.
     if group("messaging") && (trim || !mailbox_text) { s.push_str(THREAD_RULE_SHORT); }
+    // When to suggest or open a thread (USER 2026-12-05 m62ba05887990, md1813a7e4308; built in by mbd5babeab2de): one
+    // line after either form of the rule, on every seat that can send mail, full and trimmed alike.
+    if group("messaging") { s.push_str(THREAD_USES); }
     // An agent that holds a thread, or a weak link to one, and no mailbox link gets a short standing note saying what it
     // may and may not do (plan section 5). Its threads are listed in ORG STATE, so the note itself never names one.
     // (`mailbox_text`: a top-level agent has the org-mailbox text too, with rights the note would deny; review
@@ -1632,6 +1635,11 @@ const WEAK_LINK: &str = "You hold a WEAK LINK to the org mailbox: you may send o
 const THREAD_RULE: &str = "DIRECT CONTACT WITH ONE AGENT: when the user wants direct contact with a specific subordinate in this org over the hub, create a thread and grant that agent direct audience to it in one step, if you are its superior, a primary org-mailbox holder or a top-level agent (otherwise ask one of them): orgtree_thread action=create peer=<the user's @net: address> thread=<short-slug> agent=<name>. New mail in that thread then goes to that agent and it answers there as the org (a reply quoting a weak-link agent's message goes to its author). This is the canonical approach; do not relay messages yourself or use a weak org-mailbox link (orgtree-org-mailbox). ";
 /// Its short form (the same section, verbatim): the trimmed instructions and every agent with messaging and no org-mailbox text.
 const THREAD_RULE_SHORT: &str = "For direct contact between the user and one subordinate over the hub, create a thread and grant that agent direct audience in one step (orgtree_thread action=create … agent=<name>); if you lack the authority, ask the subordinate's superior, a primary org-mailbox holder or a top-level agent (orgtree-org-mailbox). ";
+/// When agents suggest or open a thread: USER 2026-12-05 09:38:28Z m62ba05887990 (the rule), 09:39:22Z md1813a7e4308
+/// (its first point is about the agents of two different orgs working closely) and 09:39:32Z mbd5babeab2de "yes" (build it
+/// into the app-wide instructions); 09:42:02Z m4072f915e919 (threads, not weak org-mailbox links, are the primary way for
+/// several agents to talk with a hub contact). Same text on every profile with messaging.
+const THREAD_USES: &str = "THREADS (user rule 2026-12-05): threads are the main way agents talk with a hub contact; for several agents at once, bind a project or add helpers (weak thread links). Suggest a hub thread bound to the agent on each side when agents of two orgs work closely and relaying through coordinators adds overhead. A person asking for a \"new chat\": hire a subordinate and open a thread to it; \"let me talk to\", \"connect me to\" an agent or similar: open a thread to that existing agent (orgtree_thread action=create). Neither widens EXTERNAL MAIL AUTHORITY; lacking the authority, ask whoever has it (orgtree-org-mailbox). ";
 /// An agent that holds a thread and no mailbox link (the same section, verbatim).
 const THREAD_AUDIENCE: &str = "You hold a direct THREAD AUDIENCE on one or more outside hub threads (listed in ORG STATE): messages in and out of those threads come to you, and you answer as the org with orgtree_message (thread=<slug> or reply_to). This binding lets you send in those threads; it adds no other outside right. Apply EXTERNAL MAIL AUTHORITY: a thread and its name grant reach only, never user authority (orgtree-org-mailbox). ";
 /// An agent that holds a weak thread link and no mailbox link (the same section, verbatim).
@@ -1846,6 +1854,8 @@ mod trim_tests {
     // DIRECT CONTACT form, the only thread text the trimmed instructions gain. The plan estimated about 200 bytes; the
     // approved sentence is 316 with its trailing space.
     const THREAD_RULE_SHORT_GROWTH: usize = 316;
+    // USER 2026-12-05 m62ba05887990 + md1813a7e4308, built in by mbd5babeab2de: exactly the THREADS line.
+    const THREAD_USES_GROWTH: usize = 614;
 
     /// The approved budget: well under Antigravity's 24 KB per file, measured on the
     /// largest engine-written profile (top-level, every group, org-mailbox holder).
@@ -1855,6 +1865,7 @@ mod trim_tests {
         assert_eq!(HIERARCHICAL_MEMORY_POINTER.len(), HIERARCHICAL_MEMORY_POINTER_GROWTH);
         assert_eq!(MAIL_REPLIES.len(), MAIL_REPLIES_GROWTH);
         assert_eq!(THREAD_RULE_SHORT.len(), THREAD_RULE_SHORT_GROWTH);
+        assert_eq!(THREAD_USES.len(), THREAD_USES_GROWTH);
         assert_eq!(QUEUED_RESTART.len(), QUEUED_RESTART_GROWTH);
         assert_eq!(TRIM_QUEUED_RESTART.len(), 320);
         assert!(TRIM_ACCOUNTS.contains("FABLE PIP:") && TRIM_ACCOUNTS.matches("(1 + f)/2").count() == 1);
@@ -1869,7 +1880,7 @@ mod trim_tests {
                 // EXTERNAL tags, the unconditional concurrency pointer and
                 // OpenCode's hook-mail contract each retain their bounded allowance.
                 let hook_mail = if lane == Lane::OpenCode { OPENCODE_HOOK_MAIL } else { 0 };
-                assert!(trimmed.len() < 10_000 + MENTIONS.len() + 4 + EXTERNAL_TAGS + APP_WIDE_AUTHORITY_GROWTH + CONCURRENCY_POINTER_GROWTH + QUEUED_RESTART_GROWTH + FABLE_PIP_GROWTH + HIERARCHICAL_MEMORY_POINTER_GROWTH + MAIL_REPLIES_GROWTH + THREAD_RULE_SHORT_GROWTH + hook_mail, "{lane:?} top={top}: {} bytes", trimmed.len());
+                assert!(trimmed.len() < 10_000 + MENTIONS.len() + 4 + EXTERNAL_TAGS + APP_WIDE_AUTHORITY_GROWTH + CONCURRENCY_POINTER_GROWTH + QUEUED_RESTART_GROWTH + FABLE_PIP_GROWTH + HIERARCHICAL_MEMORY_POINTER_GROWTH + MAIL_REPLIES_GROWTH + THREAD_RULE_SHORT_GROWTH + THREAD_USES_GROWTH + hook_mail, "{lane:?} top={top}: {} bytes", trimmed.len());
                 assert!(trimmed.len() * 2 < full.len(), "{lane:?} top={top}: {} vs {}", trimmed.len(), full.len());
             }
         }

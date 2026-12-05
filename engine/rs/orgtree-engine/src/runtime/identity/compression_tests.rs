@@ -124,7 +124,8 @@ fn legacy_profiles_change_only_approved_mentions_and_claude_loading() {
         // USER 2026-12-03 m3bdf028e3871 (docket implement-threads-mail-hub-2-7-0-hubchat-1-6-0-o, plan section 5): the DIRECT
         // CONTACT rule after the org-mailbox passage, or its short form for an agent with messaging that gets no org-mailbox
         // text; nothing else. Undone before the renaming below, which would rewrite the rule's own words.
-        let text = text.replace(THREAD_RULE, "").replace(THREAD_RULE_SHORT, "");
+        // USER 2026-12-05 mbd5babeab2de: the THREADS line after either form (it names orgtree-org-mailbox), nothing else.
+        let text = text.replace(THREAD_RULE, "").replace(THREAD_RULE_SHORT, "").replace(THREAD_USES, "");
         // USER 2026-11-07 mb0175e053ee5: the org inbox became the org mailbox; the name is the only change.
         let text = text.replace("ORG MAILBOX", "ORG INBOX").replace("ORG-MAILBOX", "ORG-INBOX")
             .replace("org mailbox", "org inbox").replace("org-mailbox", "org-inbox").replace("Org mailbox", "Org inbox");
