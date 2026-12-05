@@ -2173,3 +2173,63 @@ async fn status_report_emits_hub_thread_ref_on_active_and_inactive_entries() {
     })
     .await;
 }
+
+/// Follow-up #10: a hub's clock offset learned from `/healthz` or `/api/poll` must persist in
+/// PostgreSQL so restarting the engine while a fast-clock hub remains offline still normalizes
+/// its cached `peer_active_at` instead of falling back to offset 0 and outranking a genuinely
+/// newer observation from another hub.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn persisted_hub_clock_offset_survives_restart_while_fast_hub_is_offline() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let w = world().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fast_url = format!("http://{}", listener.local_addr().unwrap());
+    let srv = tokio::spawn(async move {
+        if let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = [0u8; 2048];
+            let _ = stream.read(&mut buf).await;
+            let fast_now = chrono::Utc::now().timestamp_millis() + 600_000; // +10 minutes fast
+            let body = format!(
+                r#"{{"ok":true,"name":"fast","version":"2.8.0","features":["last_active","threads","client_kinds"],"now":{fast_now}}}"#
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    // Learn +10m clock offset for h-fast via production /healthz reader
+    let feats = crate::net::presence::hub_features_known(&w.e, w.org, "h-fast", &fast_url).await;
+    assert!(feats.is_some_and(|f| f.client_kinds), "expected healthz features from fast hub stub");
+    srv.abort();
+
+    let ts = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc);
+    // h-fast (+10m) reported 12:10Z (= 12:00Z real); h-true (0ms) reported 12:05Z (= 12:05Z real, 5m newer)
+    w.c.execute(
+        "INSERT INTO ot.hub_threads (org_id, hub, peer, name, hub_ref, open, rev, peer_active_now, peer_active_at)
+         VALUES ($1, 'h-fast', $2, 'skew', '1', true, 1, false, $3),
+                ($1, 'h-true', $2, 'skew', '2', true, 1, false, $4)",
+        &[&w.org, &PEER, &ts("2026-12-05T12:10:00.000Z"), &ts("2026-12-05T12:05:00.000Z")],
+    )
+    .await
+    .unwrap();
+
+    // Simulate engine restart while h-fast stays offline: in-memory clock_offsets is empty,
+    // only h-true (0ms) is live in ctx.
+    w.e.net.clock_offsets.pin().clear();
+    let mut ctx = crate::domain::hub_threads::ViewContext::default();
+    ctx.clock_offsets_ms.insert("h-true".into(), 0);
+
+    let listed = hub_threads::list_with(&w.c, w.org, Some(PEER), &ctx).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        listed[0].peer_active_at,
+        Some(ts("2026-12-05T12:05:00.000Z")),
+        "after restart with fast hub offline, persisted +10m offset must keep genuinely newer h-true (12:05Z) ahead of raw h-fast (12:10Z)"
+    );
+}
