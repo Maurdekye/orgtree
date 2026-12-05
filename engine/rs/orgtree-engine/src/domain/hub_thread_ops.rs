@@ -2270,6 +2270,10 @@ pub struct ThreadPreset {
     pub binder_missing: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub weak: Vec<String>,
+    /// the thread's other saved binders, after `binder` (several while the org allowed several org-mailbox
+    /// holders; Orgtree 4.9.1). An older Orgtree skips the field and binds the first only
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more_binders: Vec<String>,
 }
 
 /// At most this many presets per template.
@@ -2277,7 +2281,8 @@ pub const PRESET_MAX: usize = 25;
 
 /// One thread as the selection reads it: `(name, open, binder, weak-link agents)`, links by node name; a pending
 /// binder is no binder yet.
-pub type PresetSource = (String, bool, Option<String>, Vec<String>);
+/// The last: the thread's other binders, after the first (several while several holders are allowed).
+pub type PresetSource = (String, bool, Option<String>, Vec<String>, Vec<String>);
 
 /// The presets of a template: one per OPEN thread that has a binder or weak links among the saved nodes.
 /// Threads of one name with the same links (two contacts) are one preset; with different links they are kept
@@ -2286,7 +2291,7 @@ pub type PresetSource = (String, bool, Option<String>, Vec<String>);
 #[nolog]
 pub fn select_presets(threads: &[PresetSource], saved: &HashSet<String>) -> (Vec<ThreadPreset>, usize) {
     let mut out: Vec<ThreadPreset> = Vec::new();
-    for (name, open, binder, weak) in threads {
+    for (name, open, binder, weak, _more) in threads {
         if !open {
             continue;
         }
@@ -2297,7 +2302,7 @@ pub fn select_presets(threads: &[PresetSource], saved: &HashSet<String>) -> (Vec
         if kept.is_none() && links.is_empty() {
             continue;
         }
-        let preset = ThreadPreset { name: name.clone(), binder_missing: binder.is_some() && kept.is_none(), binder: kept, weak: links };
+        let preset = ThreadPreset { name: name.clone(), binder_missing: binder.is_some() && kept.is_none(), binder: kept, weak: links, more_binders: Vec::new() };
         if !out.contains(&preset) {
             out.push(preset);
         }
@@ -2316,7 +2321,7 @@ pub async fn capture_presets<C: GenericClient + Sync>(c: &C, org_id: i64, saved:
     let threads: Vec<PresetSource> = hub_threads::list(c, org_id, None)
         .await?
         .iter()
-        .map(|t| (t.name.clone(), t.open, t.binder.as_ref().filter(|b| !b.pending).map(|b| b.node.clone()), t.weak.iter().filter(|w| !w.pending).map(|w| w.node.clone()).collect()))
+        .map(|t| (t.name.clone(), t.open, t.binder.as_ref().filter(|b| !b.pending).map(|b| b.node.clone()), t.weak.iter().filter(|w| !w.pending).map(|w| w.node.clone()).collect(), Vec::new()))
         .collect();
     Ok(select_presets(&threads, saved))
 }
@@ -2392,7 +2397,7 @@ mod table_tests {
     #[test]
     fn a_template_keeps_open_threads_with_saved_links_and_never_a_contact() {
         let saved: HashSet<String> = ["dev", "qa", "front"].iter().map(|s| s.to_string()).collect();
-        let t = |name: &str, open: bool, binder: Option<&str>, weak: &[&str]| -> PresetSource { (name.to_string(), open, binder.map(str::to_string), weak.iter().map(|w| w.to_string()).collect()) };
+        let t = |name: &str, open: bool, binder: Option<&str>, weak: &[&str]| -> PresetSource { (name.to_string(), open, binder.map(str::to_string), weak.iter().map(|w| w.to_string()).collect(), Vec::new()) };
         let threads = vec![
             t("auth-fix", true, Some("dev"), &["qa", "outsider"]),
             // the same name with another contact and the same links: one preset
@@ -2409,9 +2414,9 @@ mod table_tests {
         let (presets, over) = select_presets(&threads, &saved);
         assert_eq!(over, 0);
         assert_eq!(presets, vec![
-            ThreadPreset { name: "auth-fix".into(), binder: Some("dev".into()), binder_missing: false, weak: vec!["qa".into()] },
-            ThreadPreset { name: "auth-fix".into(), binder: Some("front".into()), binder_missing: false, weak: vec![] },
-            ThreadPreset { name: "notes".into(), binder: None, binder_missing: true, weak: vec!["qa".into()] },
+            ThreadPreset { name: "auth-fix".into(), binder: Some("dev".into()), binder_missing: false, weak: vec!["qa".into()], more_binders: vec![] },
+            ThreadPreset { name: "auth-fix".into(), binder: Some("front".into()), binder_missing: false, weak: vec![], more_binders: vec![] },
+            ThreadPreset { name: "notes".into(), binder: None, binder_missing: true, weak: vec!["qa".into()], more_binders: vec![] },
         ]);
         // what is written names nodes only: an older Orgtree skips the field, and no address can ride in it
         assert_eq!(serde_json::to_value(&presets[0]).unwrap(), json!({"name": "auth-fix", "binder": "dev", "weak": ["qa"]}));
@@ -2422,6 +2427,25 @@ mod table_tests {
         let (kept, over) = select_presets(&many, &saved);
         assert_eq!((kept.len(), over), (PRESET_MAX, 5));
         assert_eq!(kept[0].name, "t00");
+    }
+
+    /// USER 2026-12-05 m626fc33b89af (Q10, @coordinator-opus m9bd3b8f6ee80): a preset saves EVERY binder of a thread
+    /// with several, the saved ones only; `more_binders` rides the template beside `binder`, absent when empty.
+    #[test]
+    fn a_template_keeps_every_saved_binder_of_a_thread() {
+        let saved: HashSet<String> = ["dev", "qa", "front"].iter().map(|s| s.to_string()).collect();
+        let threads: Vec<PresetSource> = vec![
+            ("pair".into(), true, Some("dev".into()), vec![], vec!["front".into(), "outsider".into()]),
+            // its first binder is not saved, the second is: the saved one leads, nothing is missing
+            ("lead".into(), true, Some("outsider".into()), vec!["qa".into()], vec!["front".into()]),
+        ];
+        let (presets, _) = select_presets(&threads, &saved);
+        assert_eq!(presets, vec![
+            ThreadPreset { name: "lead".into(), binder: Some("front".into()), binder_missing: false, weak: vec!["qa".into()], more_binders: vec![] },
+            ThreadPreset { name: "pair".into(), binder: Some("dev".into()), binder_missing: false, weak: vec![], more_binders: vec!["front".into()] },
+        ]);
+        assert_eq!(serde_json::to_value(&presets[1]).unwrap(), json!({"name": "pair", "binder": "dev", "more_binders": ["front"]}));
+        assert_eq!(serde_json::to_value(&presets[0]).unwrap(), json!({"name": "lead", "binder": "front", "weak": ["qa"]}), "absent when empty");
     }
 
     #[test]

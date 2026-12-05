@@ -7,3 +7,5 @@
 DROP INDEX IF EXISTS ot.hub_thread_links_binder;
 CREATE INDEX IF NOT EXISTS hub_thread_links_binders ON ot.hub_thread_links (org_id, peer, name)
   WHERE role = 'primary' AND ended_at IS NULL;
+-- A template preset keeps every binder: the first in binder_id, the others here.
+ALTER TABLE ot.hub_thread_presets ADD COLUMN IF NOT EXISTS more_binder_ids bigint[] NOT NULL DEFAULT '{}';

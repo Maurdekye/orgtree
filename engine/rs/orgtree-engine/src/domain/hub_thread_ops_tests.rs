@@ -2059,3 +2059,44 @@ async fn with_several_holders_each_agent_holder_hears_what_the_others_send() {
     // POSITIVE CONTROL, one holder allowed: nothing
     assert_eq!(crate::domain::orginbox::copy_to_holders(&w.c, w.org, false, PEER, "front", Some(w.front), "h4", "hello", &[]).await.unwrap(), Vec::<i64>::new());
 }
+
+/// Q10, @coordinator-opus m9bd3b8f6ee80: a template preset with several binders binds them all where several
+/// holders are allowed; with one allowed, it needs agent= or project= to name the one binder, and is refused
+/// otherwise. The Threads tab's list shows every binder of a preset.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_preset_with_several_binders_binds_them_all_or_asks_for_the_one() {
+    faked(vec![], async {
+        let w = world().await;
+        let preset = |name: &'static str| {
+            let w = &w;
+            async move {
+                w.c.execute(
+                    "INSERT INTO ot.hub_thread_presets (org_id, name, binder_id, binder_missing, weak_ids, more_binder_ids) VALUES ($1,$2,$3,false,'{}',$4)",
+                    &[&w.org, &name, &w.scout, &vec![w.leaf]],
+                )
+                .await
+                .unwrap();
+            }
+        };
+        preset("pair").await;
+        let listed = presets_json(&w.c, w.org).await.unwrap();
+        let names: Vec<&str> = listed[0]["binders"].as_array().expect("every binder of the preset").iter().filter_map(|b| b["name"].as_str()).collect();
+        assert_eq!(names, vec!["scout", "leaf"]);
+        // several holders allowed: both are bound
+        w.multi(true).await;
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "preset": "pair"})).await.unwrap();
+        w.known("41", "pair", true, 1).await;
+        assert_eq!(w.binders("pair").await, vec!["leaf", "scout"]);
+        // one allowed: refused unless the one binder is named
+        w.multi(false).await;
+        preset("solo").await;
+        let e = w.run(&Actor::User, json!({"action": "create", "peer": PEER, "preset": "solo"})).await.unwrap_err();
+        assert!(said(&e).contains("2 binders") && said(&e).contains("agent=<name> or project=<name>"), "{}", said(&e));
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "preset": "solo", "agent": "leaf"})).await.unwrap();
+        w.known("42", "solo", true, 1).await;
+        assert_eq!(w.binders("solo").await, vec!["leaf"]);
+    })
+    .await;
+}
