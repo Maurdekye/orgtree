@@ -836,15 +836,16 @@ async fn check_links<C: GenericClient + Sync>(c: &C, actor: &Actor, st: Standing
     if want.is_empty() {
         return Ok(());
     }
-    let mut binder = None;
-    for (node, role) in want.iter().filter(|w| w.1 == Role::Primary) {
+    let mut each = Vec::new();
+    for (node, _) in want.iter().filter(|w| w.1 == Role::Primary) {
         let r = rel(c, actor, node).await?;
         if !may_bind(st, r) {
             refuse!(Forbidden, "{}", no_right(node));
         }
-        binder = Some((r, node.agent()));
-        let _ = role;
+        each.push((r, node.agent()));
     }
+    // several binders (a preset's, while several holders are allowed) count together
+    let binder = combined(&each);
     for (node, _) in want.iter().filter(|w| w.1 == Role::Weak) {
         if !node.agent() {
             refuse!(BadRequest, "{WEAK_PROJECT}");
@@ -901,7 +902,8 @@ async fn settle(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &str, na
     for (node, role) in &stood {
         match role {
             Role::Primary => {
-                let more = bound(tx, org_id, actor, peer, name, node, None, &weak, &[], &mut after).await?;
+                let others: Vec<String> = stood.iter().filter(|(n, r)| *r == Role::Primary && n.id != node.id).map(|(n, _)| n.called()).collect();
+                let more = bound(tx, org_id, actor, peer, name, node, None, &weak, &others, &mut after).await?;
                 warnings.extend(more);
             }
             Role::Weak => weak_added(tx, org_id, actor, peer, name, node, &mut after).await?,
@@ -1607,7 +1609,9 @@ pub async fn presets_json<C: GenericClient + Sync>(c: &C, org_id: i64) -> Result
                     -- a preset saved with a binder whose node is gone or no longer live; one saved with none has none missing
                     p.binder_missing OR (p.binder_id IS NOT NULL AND coalesce(b.state <> 'live', true)),
                     coalesce((SELECT array_agg(w.name ORDER BY w.name) FROM ot.agents w WHERE w.id = ANY(p.weak_ids) AND w.state = 'live' AND w.kind = 'agent'), '{}'::text[]),
-                    (SELECT count(*) FROM ot.hub_thread_presets o WHERE o.org_id = p.org_id AND o.name = p.name) > 1
+                    (SELECT count(*) FROM ot.hub_thread_presets o WHERE o.org_id = p.org_id AND o.name = p.name) > 1,
+                    coalesce((SELECT jsonb_agg(jsonb_build_object('name', m.name, 'kind', m.kind) ORDER BY array_position(p.more_binder_ids, m.id))
+                                FROM ot.agents m WHERE m.id = ANY(p.more_binder_ids) AND m.state = 'live'), '[]'::jsonb)
                FROM ot.hub_thread_presets p LEFT JOIN ot.agents b ON b.id = p.binder_id
               WHERE p.org_id = $1 ORDER BY p.name, p.id",
             &[&org_id],
@@ -1623,7 +1627,10 @@ pub async fn presets_json<C: GenericClient + Sync>(c: &C, org_id: i64) -> Result
                 _ => Value::Null,
             };
             let weak: Vec<Value> = r.get::<_, Vec<String>>(6).into_iter().map(|n| json!({"name": n})).collect();
-            json!({"id": id, "ref": format!("{name}#{id}"), "name": name, "binder": binder, "binder_missing": r.get::<_, bool>(5), "weak": weak, "ambiguous": r.get::<_, bool>(7)})
+            // every binder, the first first (several while the org that saved it allowed several holders)
+            let mut binders: Vec<Value> = if binder.is_null() { Vec::new() } else { vec![binder.clone()] };
+            binders.extend(r.get::<_, Value>(8).as_array().cloned().unwrap_or_default());
+            json!({"id": id, "ref": format!("{name}#{id}"), "name": name, "binder": binder, "binders": binders, "binder_missing": r.get::<_, bool>(5), "weak": weak, "ambiguous": r.get::<_, bool>(7)})
         })
         .collect())
 }
@@ -1754,7 +1761,7 @@ async fn apply_preset(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &s
         let c: &tokio_postgres::Client = &c;
         let rows = c
             .query(
-                "SELECT id, binder_id, binder_missing, weak_ids FROM ot.hub_thread_presets WHERE org_id = $1 AND name = $2 AND ($3::bigint IS NULL OR id = $3) ORDER BY id",
+                "SELECT id, binder_id, binder_missing, weak_ids, more_binder_ids FROM ot.hub_thread_presets WHERE org_id = $1 AND name = $2 AND ($3::bigint IS NULL OR id = $3) ORDER BY id",
                 &[&org_id, &wanted, &pick],
             )
             .await?;
@@ -1765,7 +1772,21 @@ async fn apply_preset(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &s
             let which: Vec<String> = rows.iter().map(|r| format!("preset={wanted}#{}", r.get::<_, i64>(0))).collect();
             refuse!(Conflict, "{} presets are named {wanted}, with different links: say which one ({}); orgtree_thread action=list shows their links", rows.len(), which.join(" or "));
         }
-        let (binder_id, missing, weak_ids): (Option<i64>, bool, Vec<i64>) = (rows[0].get(1), rows[0].get(2), rows[0].get(3));
+        let (binder_id, missing, weak_ids, more_ids): (Option<i64>, bool, Vec<i64>, Vec<i64>) = (rows[0].get(1), rows[0].get(2), rows[0].get(3), rows[0].get(4));
+        // its other binders (several while several org-mailbox holders are allowed), unless one is named instead
+        let mut more: Vec<Node> = Vec::new();
+        if replacement.is_none() && !mailbox && !more_ids.is_empty() {
+            let found = c.query("SELECT id, name, kind FROM ot.agents WHERE id = ANY($1) AND org_id = $2 AND state = 'live'", &[&more_ids, &org_id]).await?;
+            for id in &more_ids {
+                match found.iter().find(|r| r.get::<_, i64>(0) == *id) {
+                    Some(r) => more.push(Node { id: r.get(0), name: r.get(1), kind: r.get(2) }),
+                    None => warnings.push("a binder of the preset no longer exists and was skipped".to_string()),
+                }
+            }
+        }
+        if !more.is_empty() && !multi_holder(c, org_id).await? {
+            refuse!(Unprocessable, "preset {wanted} has {} binders, and this organization allows one (several only while several org-mailbox holders are allowed): name the one binder with agent=<name> or project=<name>", more.len() + 1);
+        }
         let binder = match &replacement {
             Some(w) => Some(find(c, org_id, w).await?),
             None if mailbox => None,
@@ -1791,15 +1812,17 @@ async fn apply_preset(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &s
             let node = Node { id: row.get(0), name: row.get(1), kind: row.get(2) };
             if !row.get::<_, bool>(3) || !node.agent() {
                 warnings.push(format!("{} is no longer a live agent: its weak link was skipped", node.name));
-            } else if binder.as_ref().is_some_and(|b| b.id == node.id) {
-                warnings.push(format!("{} is the binder: its weak link was skipped (a node is never both)", node.name));
+            } else if binder.as_ref().is_some_and(|b| b.id == node.id) || more.iter().any(|b| b.id == node.id) {
+                warnings.push(format!("{} is a binder: its weak link was skipped (a node is never both)", node.name));
             } else {
                 links.push((node, Role::Weak));
             }
         }
-        if let Some(b) = binder {
-            links.insert(0, (b, Role::Primary));
-        }
+        // the binders first, the first saved first
+        let mut first: Vec<(Node, Role)> = binder.into_iter().chain(more.into_iter().filter(|m| Some(m.id) != binder_id || replacement.is_some())).map(|n| (n, Role::Primary)).collect();
+        first.dedup_by(|a, b| a.0.id == b.0.id);
+        first.extend(links);
+        links = first;
     }
     create(engine, org_id, actor, peer, wanted, links, warnings).await
 }
@@ -2291,23 +2314,26 @@ pub type PresetSource = (String, bool, Option<String>, Vec<String>, Vec<String>)
 #[nolog]
 pub fn select_presets(threads: &[PresetSource], saved: &HashSet<String>) -> (Vec<ThreadPreset>, usize) {
     let mut out: Vec<ThreadPreset> = Vec::new();
-    for (name, open, binder, weak, _more) in threads {
+    for (name, open, binder, weak, more) in threads {
         if !open {
             continue;
         }
-        let kept = binder.as_ref().filter(|b| saved.contains(*b)).cloned();
-        let mut links: Vec<String> = weak.iter().filter(|w| saved.contains(*w)).cloned().collect();
+        // every saved binder, the first granted first: the first saved one leads, the rest ride `more_binders`
+        let mut binders: Vec<String> = binder.iter().chain(more.iter()).filter(|b| saved.contains(*b)).cloned().collect();
+        binders.dedup();
+        let kept = if binders.is_empty() { None } else { Some(binders.remove(0)) };
+        let mut links: Vec<String> = weak.iter().filter(|w| saved.contains(*w) && !binders.contains(*w)).cloned().collect();
         links.sort();
         links.dedup();
         if kept.is_none() && links.is_empty() {
             continue;
         }
-        let preset = ThreadPreset { name: name.clone(), binder_missing: binder.is_some() && kept.is_none(), binder: kept, weak: links, more_binders: Vec::new() };
+        let preset = ThreadPreset { name: name.clone(), binder_missing: binder.is_some() && kept.is_none(), binder: kept, weak: links, more_binders: binders };
         if !out.contains(&preset) {
             out.push(preset);
         }
     }
-    out.sort_by(|a, b| (&a.name, &a.binder, &a.weak).cmp(&(&b.name, &b.binder, &b.weak)));
+    out.sort_by(|a, b| (&a.name, &a.binder, &a.weak, &a.more_binders).cmp(&(&b.name, &b.binder, &b.weak, &b.more_binders)));
     let over = out.len().saturating_sub(PRESET_MAX);
     out.truncate(PRESET_MAX);
     (out, over)
@@ -2321,7 +2347,14 @@ pub async fn capture_presets<C: GenericClient + Sync>(c: &C, org_id: i64, saved:
     let threads: Vec<PresetSource> = hub_threads::list(c, org_id, None)
         .await?
         .iter()
-        .map(|t| (t.name.clone(), t.open, t.binder.as_ref().filter(|b| !b.pending).map(|b| b.node.clone()), t.weak.iter().filter(|w| !w.pending).map(|w| w.node.clone()).collect(), Vec::new()))
+        .map(|t| {
+            let settled: Vec<String> = t.binders.iter().filter(|b| !b.pending).map(|b| b.node.clone()).collect();
+            let (first, more) = match settled.split_first() {
+                Some((f, rest)) => (Some(f.clone()), rest.to_vec()),
+                None => (None, Vec::new()),
+            };
+            (t.name.clone(), t.open, first, t.weak.iter().filter(|w| !w.pending).map(|w| w.node.clone()).collect(), more)
+        })
         .collect();
     Ok(select_presets(&threads, saved))
 }
@@ -2335,14 +2368,16 @@ pub async fn restore_presets<C: GenericClient + Sync>(c: &C, org_id: i64, preset
     let mut made = 0;
     for p in presets.iter().filter(|p| hub_threads::valid_name(&p.name)).take(PRESET_MAX) {
         let binder = p.binder.as_ref().and_then(|n| ids.get(n)).copied();
-        let weak: Vec<i64> = p.weak.iter().filter_map(|n| ids.get(n)).copied().filter(|id| Some(*id) != binder).collect();
+        let mut more: Vec<i64> = p.more_binders.iter().filter_map(|n| ids.get(n)).copied().filter(|id| Some(*id) != binder).collect();
+        more.dedup();
+        let weak: Vec<i64> = p.weak.iter().filter_map(|n| ids.get(n)).copied().filter(|id| Some(*id) != binder && !more.contains(id)).collect();
         let missing = p.binder_missing || (p.binder.is_some() && binder.is_none());
-        if binder.is_none() && weak.is_empty() && !missing {
+        if binder.is_none() && more.is_empty() && weak.is_empty() && !missing {
             continue;
         }
         c.execute(
-            "INSERT INTO ot.hub_thread_presets (org_id, name, binder_id, binder_missing, weak_ids) VALUES ($1,$2,$3,$4,$5)",
-            &[&org_id, &p.name, &binder, &missing, &weak],
+            "INSERT INTO ot.hub_thread_presets (org_id, name, binder_id, binder_missing, weak_ids, more_binder_ids) VALUES ($1,$2,$3,$4,$5,$6)",
+            &[&org_id, &p.name, &binder, &missing, &weak, &more],
         )
         .await?;
         made += 1;
