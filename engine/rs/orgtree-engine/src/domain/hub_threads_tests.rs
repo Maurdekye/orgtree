@@ -248,3 +248,36 @@ fn each_hub_is_told_its_own_active_threads_and_never_more_than_it_takes() {
     };
     assert_eq!(many.active_for_hub("h1")["alex.3f9c2a"].as_object().map(|o| o.len()), Some(MAX_OVERRIDES), "the hub takes 2000 entries");
 }
+
+#[test]
+#[nolog]
+fn lockdown_masks_peer_activity_and_clock_offsets_normalize_merge() {
+    let ts = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+    let mut ctx = ViewContext::default();
+    ctx.locked_closed.insert(("h-locked".into(), "alex.3f9c2a".into()));
+    ctx.clock_offsets_ms.insert("h-fast".into(), 600_000); // +10m fast
+    ctx.clock_offsets_ms.insert("h-true".into(), 0);       // on time
+
+    let mut now = false;
+    let mut at = None;
+    // Locked-down hub is masked completely (both active_now and cached active_at)
+    merge_peer_activity("h-locked", PEER, Some(true), Some(ts("2026-12-05T12:30:00.000Z")), &ctx, &mut now, &mut at);
+    assert!(!now && at.is_none(), "locked-down hub activity must be masked");
+
+    // Fast hub (+10m) reports 12:10Z (= 12:00Z real); true hub reports 12:05Z (= 12:05Z real, 5m newer!)
+    merge_peer_activity("h-fast", PEER, Some(false), Some(ts("2026-12-05T12:10:00.000Z")), &ctx, &mut now, &mut at);
+    assert_eq!(at, Some(ts("2026-12-05T12:00:00.000Z")));
+    merge_peer_activity("h-true", PEER, Some(false), Some(ts("2026-12-05T12:05:00.000Z")), &ctx, &mut now, &mut at);
+    assert_eq!(at, Some(ts("2026-12-05T12:05:00.000Z")), "genuinely newer true hub must beat +10m fast hub");
+
+    // Reverse order yields the same winner
+    let (mut now2, mut at2) = (false, None);
+    merge_peer_activity("h-true", PEER, Some(false), Some(ts("2026-12-05T12:05:00.000Z")), &ctx, &mut now2, &mut at2);
+    merge_peer_activity("h-fast", PEER, Some(false), Some(ts("2026-12-05T12:10:00.000Z")), &ctx, &mut now2, &mut at2);
+    assert_eq!(at2, Some(ts("2026-12-05T12:05:00.000Z")));
+
+    // Unmasking lockdown immediately reveals that hub's activity
+    ctx.locked_closed.clear();
+    merge_peer_activity("h-locked", PEER, Some(true), Some(ts("2026-12-05T12:30:00.000Z")), &ctx, &mut now, &mut at);
+    assert_eq!((now, at), (true, Some(ts("2026-12-05T12:30:00.000Z"))));
+}

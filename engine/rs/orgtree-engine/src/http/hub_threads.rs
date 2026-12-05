@@ -24,7 +24,7 @@ pub async fn list(State(e): State<Arc<Engine>>, Path(slug): Path<String>) -> Api
     orginbox::require_enabled(&e, o.id).await?;
     let client = e.db.get().await?;
     let c: &tokio_postgres::Client = &client;
-    Ok(Json(hub_thread_ops::feed(c, o.id, true).await?))
+    Ok(Json(hub_thread_ops::feed_with(c, o.id, true, &crate::net::thread_view_context(&e, o.id)).await?))
 }
 
 /// `POST /api/orgs/{slug}/org_inbox/threads` `{action, peer, thread, agent?, project?, role?, preset?, reason?}`,

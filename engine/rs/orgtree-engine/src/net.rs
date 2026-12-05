@@ -198,6 +198,8 @@ pub struct Net {
     names: papaya::HashMap<String, String>,
     /// hub address → the version it reports (a v1 hub reports none)
     versions: papaya::HashMap<String, String>,
+    /// hub address → estimated `(hub_now_ms - local_now_ms)` clock offset from `/healthz` and `/api/poll`
+    pub(crate) clock_offsets: papaya::HashMap<String, i64>,
     /// hub address → (not before, consecutive failures)
     backoff: papaya::HashMap<String, (Instant, u32)>,
     /// receipts owed: (org id, hub message id, state) → hub address
@@ -884,6 +886,7 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
         succeeded(&engine, &addr);
         wait = POLL_WAIT_S;
         let Some(data) = data else { continue };
+        record_clock_offset(&engine, &addr, data["now"].as_i64(), chrono::Utc::now().timestamp_millis());
         set_roster(&engine, &addr, data["name"].as_str(), data["version"].as_str(), data["roster"].as_array().cloned().unwrap_or_default());
         // whom each member blocks and who blocks it (Mail hub 2.6.0)
         blocks::heard(&engine, &addr, &members, &data).await;
@@ -1694,6 +1697,41 @@ pub async fn local_roster(engine: &Engine, org_id: i64) -> Option<(Vec<Value>, O
     let roster = v["roster"].as_array().cloned().unwrap_or_default();
     set_roster(engine, addr, v["name"].as_str(), v["version"].as_str(), roster.clone());
     Some((roster, v["name"].as_str().filter(|n| !n.is_empty()).map(str::to_string)))
+}
+
+/// Record a hub's clock offset (`hub_now_ms - local_ref_ms`) from `/healthz` or `/api/poll`.
+#[nolog]
+pub(crate) fn record_clock_offset(engine: &Engine, addr: &str, hub_now_ms: Option<i64>, local_ref_ms: i64) {
+    if let Some(hub_now) = hub_now_ms {
+        engine.net.clock_offsets.pin().insert(addr.to_string(), hub_now - local_ref_ms);
+    }
+}
+
+/// Build the per-org live [`crate::domain::hub_threads::ViewContext`] (closed-lockdown `(hub_id, peer)` pairs
+/// and per-hub clock offsets) so `hub_threads::list_with` masks locked-down peers and normalizes timestamps
+/// across hubs with skewed clocks.
+#[nolog]
+pub(crate) fn thread_view_context(engine: &Engine, org_id: i64) -> crate::domain::hub_threads::ViewContext {
+    let mut ctx = crate::domain::hub_threads::ViewContext::default();
+    let parts = engine.net.parts.load_full();
+    let Some(p) = parts.iter().find(|p| p.org_id == org_id) else {
+        return ctx;
+    };
+    let offsets = engine.net.clock_offsets.pin();
+    let locked = engine.net.locked.pin();
+    for (hid, addr) in &p.hubs {
+        if let Some(&off) = offsets.get(addr) {
+            ctx.clock_offsets_ms.insert(hid.clone(), off);
+        }
+        if let Some(view) = locked.get(&(addr.clone(), p.net_slug.clone())) {
+            for (peer, state) in view {
+                if state == "closed" {
+                    ctx.locked_closed.insert((hid.clone(), peer.clone()));
+                }
+            }
+        }
+    }
+    ctx
 }
 
 /// Is `address` the hub address of one of this PC's own organizations?

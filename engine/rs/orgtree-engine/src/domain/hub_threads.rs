@@ -18,7 +18,7 @@
 //! Which node handles a thread never leaves the org (USER 2026-10-30 mc1739129bbfa): a hub is told the thread's
 //! name and nothing else.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -188,15 +188,58 @@ pub async fn links_of(c: &impl GenericClient, org: i64, node_id: i64) -> Result<
 /// Our side's status is read from the database alone: "in a turn" is `ot.agents.inflight_at`, and several
 /// mailbox holders count unless the org's own settings say one (the report to the hubs, `status_report`, reads the
 /// live runtime and the effective settings).
+/// Per-org live view context applied when merging hub thread rows:
+/// - `locked_closed`: `(hub_id, bare_peer_slug)` where that hub's current lockdown view is `"closed"` to this org;
+///   peer activity (`peer_active_now`, `peer_active_at`) from those hub rows is masked even when cached in DB.
+/// - `clock_offsets_ms`: `hub_id -> (hub_now_ms - local_now_ms)` so `peer_active_at` is normalized to this
+///   machine's clock before comparing across hubs and before emitting to callers.
+#[derive(Clone, Debug, Default)]
+pub struct ViewContext {
+    pub locked_closed: HashSet<(String, String)>,
+    pub clock_offsets_ms: HashMap<String, i64>,
+}
+
+/// Fold one hub row's peer activity into the merged `(peer_active_now, peer_active_at)` under `ctx`.
+#[nolog]
+pub(crate) fn merge_peer_activity(
+    hub: &str,
+    peer: &str,
+    active: Option<bool>,
+    active_at: Option<DateTime<Utc>>,
+    ctx: &ViewContext,
+    best_now: &mut bool,
+    best_at: &mut Option<DateTime<Utc>>,
+) {
+    let bare = peer.trim_start_matches("@net:");
+    if ctx.locked_closed.contains(&(hub.to_string(), bare.to_string())) {
+        return;
+    }
+    *best_now |= active == Some(true);
+    if let Some(raw_at) = active_at {
+        let offset_ms = ctx.clock_offsets_ms.get(hub).copied().unwrap_or(0);
+        let normalized = raw_at - chrono::Duration::milliseconds(offset_ms);
+        if best_at.is_none_or(|cur| normalized > cur) {
+            *best_at = Some(normalized);
+        }
+    }
+}
+
+/// Every thread the org knows, with its links and both sides' status.
 #[logged]
 pub async fn list(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>) -> Result<Vec<ThreadView>> {
-    views(c, org, peer, None).await
+    views(c, org, peer, None, &ViewContext::default()).await
+}
+
+/// Like [`list`], applying live per-hub lockdown masking and hub clock-offset normalization.
+#[logged]
+pub async fn list_with(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>, ctx: &ViewContext) -> Result<Vec<ThreadView>> {
+    views(c, org, peer, None, ctx).await
 }
 
 /// One thread, as `list` shows it.
 #[logged]
 pub async fn get(c: &(impl GenericClient + Sync), org: i64, peer: &str, name: &str) -> Result<Option<ThreadView>> {
-    Ok(views(c, org, Some(peer), Some(name)).await?.into_iter().next())
+    Ok(views(c, org, Some(peer), Some(name), &ViewContext::default()).await?.into_iter().next())
 }
 
 #[nolog]
@@ -208,7 +251,7 @@ fn blank(peer: &str, name: &str, known: bool) -> ThreadView {
 }
 
 #[logged]
-async fn views(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>, name: Option<&str>) -> Result<Vec<ThreadView>> {
+async fn views(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>, name: Option<&str>, ctx: &ViewContext) -> Result<Vec<ThreadView>> {
     let rows = c
         .query(
             "SELECT peer, name, hub, open, created_by, state_by, state_at, peer_active_now, peer_active_at
@@ -228,6 +271,7 @@ async fn views(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>, na
         let active_at: Option<DateTime<Utc>> = r.get(8);
         // open while any hub that holds it says so
         v.open |= open;
+        merge_peer_activity(&hub, &key.0, active, active_at, ctx, &mut v.peer_active_now, &mut v.peer_active_at);
         v.hubs.push(hub);
         if v.created_by.is_none() {
             v.created_by = created_by;
@@ -236,10 +280,6 @@ async fn views(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>, na
         if v.state_by.is_none() || (state_at.is_some() && state_at > v.state_at) {
             v.state_by = state_by;
             v.state_at = state_at;
-        }
-        v.peer_active_now |= active == Some(true);
-        if active_at.is_some() && active_at > v.peer_active_at {
-            v.peer_active_at = active_at;
         }
     }
     for (p, n, link) in links(c, org, peer, name).await? {

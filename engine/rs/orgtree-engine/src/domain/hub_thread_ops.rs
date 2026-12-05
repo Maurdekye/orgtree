@@ -1639,7 +1639,13 @@ pub async fn presets_json<C: GenericClient + Sync>(c: &C, org_id: i64) -> Result
 /// pending request with who decides it, and the presets.
 #[nolog]
 pub async fn feed<C: GenericClient + Sync>(c: &C, org_id: i64, all: bool) -> Result<Value> {
-    let threads: Vec<Value> = hub_threads::list(c, org_id, None)
+    feed_with(c, org_id, all, &hub_threads::ViewContext::default()).await
+}
+
+/// Like [`feed`], applying live per-hub lockdown masking and hub clock-offset normalization.
+#[nolog]
+pub async fn feed_with<C: GenericClient + Sync>(c: &C, org_id: i64, all: bool, ctx: &hub_threads::ViewContext) -> Result<Value> {
+    let threads: Vec<Value> = hub_threads::list_with(c, org_id, None, ctx)
         .await?
         .iter()
         .filter(|t| all || t.open || t.binder.is_some() || !t.weak.is_empty())
@@ -1683,8 +1689,9 @@ async fn list(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: Option<&st
         below = rows.iter().map(|r| r.get(0)).collect();
         mailbox_weak = super::orginbox::mailbox_link(c, org_id, name).await? == Some("weak");
     }
+    let ctx = crate::net::thread_view_context(engine, org_id);
     let (mut threads, mut more) = (Vec::new(), 0usize);
-    for t in &hub_threads::list(c, org_id, peer).await? {
+    for t in &hub_threads::list_with(c, org_id, peer, &ctx).await? {
         let mine = |l: &hub_threads::Link| Some(l.node_id) == me;
         let near = |l: &hub_threads::Link| mine(l) || below.contains(&l.node_id);
         let mut v = hub_threads::view_json(t);

@@ -325,7 +325,10 @@ pub(crate) async fn hub_features_known(engine: &Engine, org_id: i64, hub_id: &st
     if !features_due(cached.map(|c| (true, c.1)), now) {
         return cached.map(|c| c.0);
     }
+    let asked_ms = chrono::Utc::now().timestamp_millis();
     let read = super::transport::healthz(addr, FEATURES_TIMEOUT).await.map(|health| {
+        let answered_ms = chrono::Utc::now().timestamp_millis();
+        super::record_clock_offset(engine, addr, health["now"].as_i64(), (asked_ms + answered_ms) / 2);
         let lists = |name: &str| health["features"].as_array().is_some_and(|f| f.iter().any(|x| x == name));
         Features { last_active: lists("last_active"), threads: lists("threads"), client_kinds: lists("client_kinds") }
     });

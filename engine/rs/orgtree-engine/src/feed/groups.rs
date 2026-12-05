@@ -308,7 +308,7 @@ pub async fn group(engine: &Engine, client: &Client, org: &Value, name: &str) ->
             let lockdown = crate::net::lockdown::summary(client, org_id).await?;
             // hub threads (USER 2026-12-03 m3bdf028e3871, plan section 4.6): those that are open or have a link (at most 500),
             // the pending requests and the template presets; the `threads` array tells the desktop this engine knows threads
-            let threads = crate::domain::hub_thread_ops::feed(client, org_id, false).await?;
+            let threads = crate::domain::hub_thread_ops::feed_with(client, org_id, false, &crate::net::thread_view_context(engine, org_id)).await?;
             json!({ "org_inbox": {
                 "mode": crate::domain::orginbox::mode(&org["settings"]),
                 "setting": crate::domain::orginbox::user_mode(&org["settings"]),
