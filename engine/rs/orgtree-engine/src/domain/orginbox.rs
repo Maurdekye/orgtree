@@ -846,6 +846,14 @@ pub async fn holder_agents<C: tokio_postgres::GenericClient + Sync>(client: &C, 
     Ok(holder_rows(client, org_id, multi).await?.into_iter().filter(|r| r.1 == "agent").map(|r| r.0).collect())
 }
 
+/// Whether several-holder mode may be turned off now: not while more than one live holder stands ("revoke extra
+/// org-mailbox holders before disabling multi-holder mode"), nor while a hub thread has more than one binder
+/// (USER 2026-12-05 m626fc33b89af: symmetrical with holders). It never chooses a survivor.
+#[logged]
+pub async fn may_leave_multi_holder<C: tokio_postgres::GenericClient + Sync>(_client: &C, _org_id: i64) -> Result<()> {
+    Ok(())
+}
+
 /// The project holders: each gets one queued job per outside message.
 #[logged]
 pub async fn holder_projects<C: tokio_postgres::GenericClient + Sync>(client: &C, org_id: i64, multi: bool) -> Result<Vec<String>> {

@@ -1764,3 +1764,265 @@ async fn a_hub_without_threads_refuses_a_new_thread_before_anything_is_written()
     let (rows, last) = drawn().await;
     assert!(rows == 0 && last > Some(1) && before_control.is_none(), "the sequence was drawn from: {rows} {last:?}");
 }
+
+// ------------------------------------------------------------------ several binders (multiple holders allowed)
+//
+// USER 2026-12-05 11:11:21Z mbfc246671045: "also the setting that enables multiple primary org inbox holders should
+// also allow multiple bound agents to a single thread"; m626fc33b89af: "should be symmetrical with how multiple
+// primary inbox holders function" (docket threads-allow-several-bound-agents-per-thread-wh). With
+// `org_inbox_multi_holder` on, a thread's binders work as the mailbox's holders do.
+
+impl World {
+    /// Allow several org-mailbox holders, and with them several binders per thread.
+    #[nolog]
+    async fn multi(&self, on: bool) {
+        self.c.execute("UPDATE ot.orgs SET settings = settings || jsonb_build_object('org_inbox_multi_holder', $2::bool) WHERE id=$1", &[&self.org, &on]).await.unwrap();
+    }
+    /// Every binder of the thread, by name, sorted.
+    #[nolog]
+    async fn binders(&self, name: &str) -> Vec<String> {
+        let v = hub_threads::get(&self.c, self.org, PEER, name).await.unwrap().expect("the thread is known");
+        let mut names: Vec<String> = v.binders.iter().map(|l| l.node.clone()).collect();
+        names.sort();
+        names
+    }
+    #[nolog]
+    async fn arrive(&self, net_id: &str, name: &str, quoting: &[&str]) {
+        let refs: Vec<String> = quoting.iter().map(|s| s.to_string()).collect();
+        assert!(crate::domain::orginbox::deliver_inbound_in(&self.e, self.org, PEER, "hello", vec![], net_id, HUB, &refs, Some(name)).await.unwrap());
+    }
+    #[nolog]
+    async fn halt(&self, id: i64, on: bool) {
+        let h = if on { Some(json!({"by": "fixture"})) } else { None };
+        self.c.execute("UPDATE ot.agents SET halt = $2 WHERE id = $1", &[&id, &h]).await.unwrap();
+    }
+    /// One of this org's sent messages in the thread, as the send path stores it (`net_id` = `uid`).
+    #[nolog]
+    async fn sent(&self, uid: &str, name: &str, hub_ref: &str, sender: i64) {
+        self.c
+            .execute(
+                "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, net_id, hub, hub_thread, thread_refs, sender_agent_id, state) VALUES ($1, $2, 'out', $3, 'x', $1, $4, $5, $6, $7, 'sent')",
+                &[&uid, &self.org, &PEER, &HUB, &name, &json!({ HUB: hub_ref }), &sender],
+            )
+            .await
+            .unwrap();
+    }
+}
+
+/// Q1, Q7, Q10, Q11: a grant ADDS a binder (no right over the others needed); each binder that can run gets the
+/// mail, a halted one only when none can run (then nobody stands in: the thread rule, @coordinator-opus
+/// m228aaa56e13c); a revoke names its binder; a binder giving up its own leaves the rest bound. Off: a grant
+/// moves, as before.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn with_several_holders_allowed_a_grant_adds_a_binder_and_each_gets_the_mail() {
+    faked(vec![], async {
+        let w = world().await;
+        w.multi(true).await;
+        let (mid, leaf) = (who(w.mid, "mid"), who(w.leaf, "leaf"));
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "pair", "agent": "scout"})).await.unwrap();
+        w.known("31", "pair", true, 1).await;
+        // `mid` has no right over `scout`: adding `leaf` beside it displaces nobody, so it needs none
+        let g = w.run(&mid, json!({"action": "grant", "peer": PEER, "thread": "pair", "agent": "leaf"})).await.unwrap();
+        assert_eq!((g["granted"].clone(), g["replaced"].clone()), (json!(true), Value::Null), "{g}");
+        assert_eq!(w.binders("pair").await, vec!["leaf", "scout"]);
+        assert_eq!(w.mails(w.scout, "moved thread pair").await, 0, "nobody was moved");
+        // every binder gets the mail; the holder gets none
+        w.arrive("in-both", "pair", &[]).await;
+        assert_eq!(w.got("in-both").await, vec!["leaf", "scout"]);
+        // a halted binder gets no copy while another can run (as a halted holder)
+        w.halt(w.leaf, true).await;
+        w.arrive("in-one", "pair", &[]).await;
+        assert_eq!(w.got("in-one").await, vec!["scout"]);
+        // none can run: every binder keeps a waiting copy, nobody stands in
+        w.halt(w.scout, true).await;
+        w.arrive("in-wait", "pair", &[]).await;
+        assert_eq!(w.got("in-wait").await, vec!["leaf", "scout"]);
+        w.halt(w.leaf, false).await;
+        w.halt(w.scout, false).await;
+        // the view lists them all, the first granted first
+        let v = hub_threads::get(&w.c, w.org, PEER, "pair").await.unwrap().unwrap();
+        assert_eq!(v.binders.iter().map(|l| l.node.as_str()).collect::<Vec<_>>(), vec!["scout", "leaf"]);
+        assert_eq!(v.binder.as_ref().map(|l| l.node.as_str()), Some("scout"), "`binder` stays the first, for older readers");
+        assert_eq!(hub_threads::view_json(&v)["binders"].as_array().map(|a| a.len()), Some(2));
+        // a revoke that names no node is refused when there are several
+        let e = w.run(&Actor::User, json!({"action": "revoke", "peer": PEER, "thread": "pair"})).await.unwrap_err();
+        assert!(said(&e).contains("several binders"), "{}", said(&e));
+        // a binder gives up its own: the others stay bound
+        w.run(&leaf, json!({"action": "revoke", "peer": PEER, "thread": "pair", "agent": "leaf"})).await.unwrap();
+        assert_eq!(w.binders("pair").await, vec!["scout"]);
+        w.arrive("in-after", "pair", &[]).await;
+        assert_eq!(w.got("in-after").await, vec!["scout"]);
+        // POSITIVE CONTROL, one binder allowed: a grant is a move and needs the right over both
+        w.multi(false).await;
+        assert!(w.run(&mid, json!({"action": "grant", "peer": PEER, "thread": "pair", "agent": "leaf"})).await.is_err());
+        let moved = w.run(&Actor::User, json!({"action": "grant", "peer": PEER, "thread": "pair", "agent": "leaf"})).await.unwrap();
+        assert_eq!(moved["replaced"]["name"], json!("scout"), "{moved}");
+        assert_eq!(w.binders("pair").await, vec!["leaf"]);
+    })
+    .await;
+}
+
+/// Q2: "replies go back to their owner", as in the mailbox. Among the binders: a reply quoting what a binder sent
+/// goes to that binder; quoting the contact's own earlier mail, to the binders that got it; quoting what someone
+/// else wrote (a holder), to every binder.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn with_several_binders_a_reply_goes_back_to_whoever_wrote_or_got_what_it_quotes() {
+    faked(vec![], async {
+        let w = world().await;
+        w.multi(true).await;
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "pair", "agent": "scout"})).await.unwrap();
+        w.known("32", "pair", true, 1).await;
+        w.run(&Actor::User, json!({"action": "grant", "peer": PEER, "thread": "pair", "agent": "leaf"})).await.unwrap();
+        w.arrive("in-plain", "pair", &[]).await;
+        assert_eq!(w.got("in-plain").await, vec!["leaf", "scout"], "POSITIVE CONTROL: unquoted mail reaches both");
+        // what `scout` wrote: the reply is scout's alone
+        w.sent("out-scout", "pair", "32", w.scout).await;
+        w.arrive("re-scout", "pair", &["out-scout"]).await;
+        assert_eq!(w.got("re-scout").await, vec!["scout"]);
+        // the contact's own mail that only `leaf` got (scout was halted then)
+        w.halt(w.scout, true).await;
+        w.arrive("in-leaf", "pair", &[]).await;
+        w.halt(w.scout, false).await;
+        assert_eq!(w.got("in-leaf").await, vec!["leaf"], "POSITIVE CONTROL");
+        w.arrive("re-leaf", "pair", &["in-leaf"]).await;
+        assert_eq!(w.got("re-leaf").await, vec!["leaf"]);
+        // what the holder wrote in the thread: no binder owns it, so every binder gets the reply
+        w.sent("out-front", "pair", "32", w.front).await;
+        w.arrive("re-front", "pair", &["out-front"]).await;
+        assert_eq!(w.got("re-front").await, vec!["leaf", "scout"]);
+        // a binder that is no longer one owns nothing: the reply goes to those bound now
+        w.run(&Actor::User, json!({"action": "revoke", "peer": PEER, "thread": "pair", "agent": "scout"})).await.unwrap();
+        w.run(&Actor::User, json!({"action": "grant", "peer": PEER, "thread": "pair", "agent": "kid"})).await.unwrap();
+        w.arrive("re-gone", "pair", &["out-scout"]).await;
+        assert_eq!(w.got("re-gone").await, vec!["kid", "leaf"]);
+    })
+    .await;
+}
+
+/// Q3, USER 2026-12-05 m8d0e03a58e71: "do send bound agents copies of each other's outbound mail in both threads
+/// and the main org inbox". What a binder writes in its thread reaches every OTHER agent binder as one passive
+/// copy, and what anyone else writes there (a holder) reaches every agent binder. Each agent binder may write.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn every_agent_binder_hears_what_the_others_write_in_its_thread() {
+    faked(vec![], async {
+        let w = world().await;
+        w.multi(true).await;
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "pair", "agent": "scout"})).await.unwrap();
+        w.known("33", "pair", true, 1).await;
+        w.run(&Actor::User, json!({"action": "grant", "peer": PEER, "thread": "pair", "agent": "leaf"})).await.unwrap();
+        let plan = |id: i64, name: &'static str| {
+            let w = &w;
+            async move {
+                let mut out = crate::domain::mail::Outgoing::new(crate::domain::mail::From::Agent { id, name: name.into(), generation: 1 }, PEER, "hi");
+                out.thread = Some("pair".into());
+                let t = hub_threads::thread_of_send(&w.e, w.org, &out, &format!("net:{WITH}")).await.unwrap().expect("the send names a thread");
+                hub_threads::plan_send(&w.e, w.org, (id, name), &t, None, false).await
+            }
+        };
+        let copied = |id: i64, name: &'static str, row: &'static str| {
+            let w = &w;
+            async move {
+                let p = plan(id, name).await.unwrap_or_else(|e| panic!("{name} writes in its thread: {}", said(&e)));
+                let mut to = hub_threads::copy_to_binder(&w.c, w.org, &p, name, Some(id), row, "hi", &[]).await.unwrap();
+                to.sort();
+                to
+            }
+        };
+        assert_eq!(copied(w.scout, "scout", "o1").await, vec![w.leaf], "a binder's mail: one passive copy to the other binder, none to itself");
+        assert_eq!(copied(w.leaf, "leaf", "o2").await, vec![w.scout], "and the other way");
+        let mut both = vec![w.scout, w.leaf];
+        both.sort();
+        assert_eq!(copied(w.front, "front", "o3").await, both, "the holder's mail: one passive copy to each binder");
+        assert!(plan(w.kid, "kid").await.is_err(), "POSITIVE CONTROL: no link, no write");
+    })
+    .await;
+}
+
+/// Q4: with several holders allowed, every holder gets the mailbox's mail, so the first mail of an unbound thread
+/// binds every holder (one with a weak link to the thread is passed over).
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn with_several_holders_the_first_mail_binds_every_holder() {
+    faked(vec![], async {
+        let w = world().await;
+        w.multi(true).await;
+        w.c.execute("INSERT INTO ot.audiences (org_id, grantee, grantor, reason) VALUES ($1,'mid','@extern','fixture')", &[&w.org]).await.unwrap();
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "loose"})).await.unwrap();
+        w.known("34", "loose", true, 1).await;
+        w.arrive("in-first", "loose", &[]).await;
+        assert_eq!(w.binders("loose").await, vec!["front", "mid"]);
+        assert_eq!(w.got("in-first").await, vec!["front", "mid"]);
+        assert_eq!(w.mails(w.mid, "had no binder when mail arrived").await, 1, "each new binder is told once");
+        // a holder with a weak link to the thread is passed over
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "loose-2", "agent": "mid", "role": "weak"})).await.unwrap();
+        w.known("35", "loose-2", true, 1).await;
+        w.arrive("in-first-2", "loose-2", &[]).await;
+        assert_eq!(w.binders("loose-2").await, vec!["front"]);
+        // POSITIVE CONTROL, one holder allowed: one binder, as before
+        w.multi(false).await;
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "loose-3"})).await.unwrap();
+        w.known("36", "loose-3", true, 1).await;
+        w.arrive("in-first-3", "loose-3", &[]).await;
+        assert_eq!(w.binders("loose-3").await.len(), 1);
+    })
+    .await;
+}
+
+/// Q5: listening while ANY binder can take the mail; active now while ANY binder is in a turn.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_thread_with_several_binders_listens_while_any_of_them_can() {
+    faked(vec![], async {
+        let w = world().await;
+        w.multi(true).await;
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "pair", "agent": "scout"})).await.unwrap();
+        w.known("37", "pair", true, 1).await;
+        w.run(&Actor::User, json!({"action": "grant", "peer": PEER, "thread": "pair", "agent": "leaf"})).await.unwrap();
+        let side = |busy: Vec<i64>| {
+            let w = &w;
+            async move {
+                let set: std::collections::BTreeSet<i64> = busy.into_iter().collect();
+                hub_threads::our_side(&w.c, w.org, true, &set).await.unwrap().bound[&(PEER.to_string(), "pair".to_string())]
+            }
+        };
+        w.halt(w.scout, true).await;
+        assert_eq!(side(vec![w.leaf]).await, (true, true), "the first binder is halted; the second can run and is in a turn");
+        assert_eq!(side(vec![]).await, (true, false));
+        w.halt(w.leaf, true).await;
+        assert!(!side(vec![]).await.0, "POSITIVE CONTROL: neither can run");
+    })
+    .await;
+}
+
+/// Q8: as with holders, several-holder mode is not turned off while a thread still has several binders: the
+/// refusal names them, and the engine never picks a survivor.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn several_holder_mode_stays_on_while_a_thread_has_several_binders() {
+    faked(vec![], async {
+        let w = world().await;
+        w.multi(true).await;
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "pair", "agent": "scout"})).await.unwrap();
+        w.known("38", "pair", true, 1).await;
+        assert!(hub_threads::several_binders(&w.c, w.org).await.unwrap().is_empty(), "POSITIVE CONTROL: one binder");
+        w.run(&Actor::User, json!({"action": "grant", "peer": PEER, "thread": "pair", "agent": "leaf"})).await.unwrap();
+        let many = hub_threads::several_binders(&w.c, w.org).await.unwrap();
+        assert_eq!(many, vec![format!("pair with {PEER} (2 binders)")]);
+        let e = crate::domain::orginbox::may_leave_multi_holder(&w.c, w.org).await.unwrap_err();
+        assert!(said(&e).contains("revoke extra thread binders before disabling multi-holder mode") && said(&e).contains("pair with"), "{}", said(&e));
+        w.run(&Actor::User, json!({"action": "revoke", "peer": PEER, "thread": "pair", "agent": "leaf"})).await.unwrap();
+        crate::domain::orginbox::may_leave_multi_holder(&w.c, w.org).await.expect("one binder each: it may be turned off");
+        assert_eq!(w.binders("pair").await, vec!["scout"], "nothing was chosen for anyone");
+    })
+    .await;
+}
+

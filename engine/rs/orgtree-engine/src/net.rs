@@ -1547,12 +1547,12 @@ async fn queue_row(
     let ids = transfers::plan(&tx, org_id, row.get(0), "", "", attachments).await?;
     let copied = match thread {
         Some(plan) => crate::domain::hub_threads::copy_to_binder(&*tx, org_id, plan, by, sender_id, &uid, body, attachments).await?,
-        None => None,
+        None => Vec::new(),
     };
     crate::domain::mention_navigation::record_org_mail(&*tx,org_id,&uid,body).await?;
     tx.commit().await?;
     drop(client);
-    if let Some(binder) = copied {
+    for binder in copied {
         // a copy to read, never a wake: the binder's mailbox shows it, and a binder already in a turn picks it up
         changes::notify_id(engine, org_id, vec![Change::Mailbox(binder)]);
         if let Some(h) = engine.agents.get(binder) { h.send(crate::runtime::AgentMsg::Wake); }

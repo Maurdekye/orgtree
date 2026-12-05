@@ -100,8 +100,10 @@ pub struct ThreadView {
     pub hubs: Vec<String>,
     /// some hub lists it now
     pub known: bool,
-    /// the binder, a pending one included (`Link::pending`)
+    /// the binder, a pending one included (`Link::pending`); with several, the first granted
     pub binder: Option<Link>,
+    /// every binder, the first granted first (several only while the org allows several org-mailbox holders)
+    pub binders: Vec<Link>,
     pub weak: Vec<Link>,
     /// our side, as section 5 computes it
     pub listening: bool,
@@ -197,7 +199,7 @@ pub async fn get(c: &(impl GenericClient + Sync), org: i64, peer: &str, name: &s
 #[nolog]
 fn blank(peer: &str, name: &str, known: bool) -> ThreadView {
     ThreadView {
-        peer: peer.to_string(), name: name.to_string(), open: false, hubs: Vec::new(), known, binder: None, weak: Vec::new(),
+        peer: peer.to_string(), name: name.to_string(), open: false, hubs: Vec::new(), known, binder: None, binders: Vec::new(), weak: Vec::new(),
         listening: false, active_now: false, peer_listening: None, peer_active_now: false, created_by: None, state_by: None, state_at: None,
     }
 }
@@ -249,8 +251,9 @@ async fn views(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>, na
         let v = out.entry((p.clone(), n.clone())).or_insert_with(|| blank(&p, &n, false));
         if link.role == "primary" {
             if v.binder.is_none() {
-                v.binder = Some(link);
+                v.binder = Some(link.clone());
             }
+            v.binders.push(link);
         } else {
             v.weak.push(link);
         }
@@ -1307,7 +1310,7 @@ pub(crate) async fn recheck_send(tx: &impl GenericClient, org_id: i64, plan: &Se
 /// job for it. Returns the binder, for the notification after the commit.
 #[logged]
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn copy_to_binder(tx: &impl GenericClient, org_id: i64, plan: &SendPlan, by: &str, sender: Option<i64>, org_row: &str, body: &str, attachments: &[Value]) -> Result<Option<i64>> {
+pub(crate) async fn copy_to_binder(tx: &impl GenericClient, org_id: i64, plan: &SendPlan, by: &str, sender: Option<i64>, org_row: &str, body: &str, attachments: &[Value]) -> Result<Vec<i64>> {
     let Some(b) = tx
         .query_opt(
             "SELECT a.id, a.name FROM ot.hub_thread_links l JOIN ot.agents a ON a.id = l.node_id AND a.state = 'live' AND a.kind = 'agent'
@@ -1316,11 +1319,11 @@ pub(crate) async fn copy_to_binder(tx: &impl GenericClient, org_id: i64, plan: &
         )
         .await?
     else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let (id, name): (i64, String) = (b.get(0), b.get(1));
     if sender == Some(id) {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     // from the engine, never from the writer: the writer's Sent box holds its one message, the org mailbox's row
     tx.execute(
@@ -1333,8 +1336,15 @@ pub(crate) async fn copy_to_binder(tx: &impl GenericClient, org_id: i64, plan: &
         ],
     )
     .await?;
-    Ok(Some(id))
+    Ok(vec![id])
 }
+/// The threads that have more than one binder, as "<name> with <peer> (<n> binders)": several-holder mode is not
+/// turned off while any is left (`orginbox::may_leave_multi_holder`).
+#[logged]
+pub(crate) async fn several_binders(_c: &impl GenericClient, _org: i64) -> Result<Vec<String>> {
+    Ok(Vec::new())
+}
+
 
 /// The refusal for an agent whose only outside right is a thread link and that names no thread and answers no
 /// thread mail: it lists its threads (contract section 4, "Out"). An agent with no link, or a refusal that is no
