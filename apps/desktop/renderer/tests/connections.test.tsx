@@ -7,7 +7,7 @@ import { flush, inAct, mountView } from './harness'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { useState } from 'react'
-import { Connections } from '../src/canvas/connections'
+import { Connections, peerKindText } from '../src/canvas/connections'
 import { setNetRoster } from '../src/canvas/netmentions'
 import { checkContactList } from './net-contact-lists.check'
 import type { TreePayload } from '../src/types'
@@ -99,4 +99,21 @@ test('removing a working connection states its scope first; cancel changes nothi
     assert.match(asked[0]!, /3 queued outgoing message/)
     assert.equal(saved, 0, 'cancelling the confirm must not write anything')
   } finally { await view.unmount(); window.confirm = confirm; delete g.fetch }
+})
+
+test('peerKindText derives from parseNetKind without emitting empty-subtype parens', () => {
+  assert.equal(peerKindText(undefined), '')
+  assert.equal(peerKindText(''), '')
+  assert.equal(peerKindText('org'), '')
+  assert.equal(peerKindText('agent/org'), '')
+  assert.equal(peerKindText('agent/org/ops'), ' (ops)')
+  assert.equal(peerKindText('agent/org/'), '')
+  assert.equal(peerKindText('agent'), ' (agent)')
+  assert.equal(peerKindText('chat'), ' (agent)')
+  assert.equal(peerKindText('agent/claude-code'), ' (claude-code)')
+  assert.equal(peerKindText('agent/'), ' (agent)')
+  assert.equal(peerKindText('person'), ' (person)')
+  assert.equal(peerKindText('person/vip'), ' (vip)')
+  assert.equal(peerKindText('person/'), ' (person)')
+  assert.equal(peerKindText('my-service'), ' (my-service)')
 })

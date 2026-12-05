@@ -6,7 +6,7 @@ import type { TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { HubContactChip, setHubchatInstalled, setKnownOrgs } from '../src/canvas/agentmentions'
 import { RefMdBody } from '../src/canvas/refmd'
-import { netMention, resetNetMentions, setNetRoster } from '../src/canvas/netmentions'
+import { netKindLabel, netMention, resetNetMentions, setNetRoster } from '../src/canvas/netmentions'
 import type { NetBlock, NetPeer } from '../src/types'
 
 // USER 2026-10-27 m08fbc691a349 / mc96766993067: network mentions get their
@@ -258,9 +258,13 @@ test('client_kinds: agent/org, subtypes, custom kinds and agent profile pictures
   assert.ok(els[3]!.classList.contains('net-custom'))
   assert.ok(els[3]!.querySelector('.net-av-custom'))
   assert.equal(els[0]!.title, 'Online · org\nBeta Org\n@net:org2.111111\nOpen @net:org2.111111 in Hubchat')
-  assert.equal(els[1]!.title, 'Online · org · research\nGamma\n@net:orgsub.222222\nOpen @net:orgsub.222222 in Hubchat')
-  assert.equal(els[2]!.title, 'Online · agent · claude-code\nClaude\n@net:alice-agent.333333\nOpen @net:alice-agent.333333 in Hubchat')
+  assert.equal(els[1]!.title, 'Online · org · agent/org/research\nGamma\n@net:orgsub.222222\nOpen @net:orgsub.222222 in Hubchat')
+  assert.equal(els[2]!.title, 'Online · agent · agent/claude-code\nClaude\n@net:alice-agent.333333\nOpen @net:alice-agent.333333 in Hubchat')
   assert.equal(els[3]!.title, 'Online · my-service\nMy Service\n@net:svc.444444\nOpen @net:svc.444444 in Hubchat')
+  assert.equal(netKindLabel(netMention('@net:org2.111111')), 'Orgtree org')
+  assert.equal(netKindLabel(netMention('@net:orgsub.222222')), 'Orgtree org · agent/org/research')
+  assert.equal(netKindLabel(netMention('@net:alice-agent.333333')), 'Agent · agent/claude-code')
+  assert.equal(netKindLabel(netMention('@net:svc.444444')), 'my-service')
   assert.ok(f.pictures().some(u => u.includes('alice-agent.333333')), 'agent picture is fetched when advertised')
 })
 
