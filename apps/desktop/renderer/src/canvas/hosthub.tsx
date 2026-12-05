@@ -303,9 +303,9 @@ function TranslationGroup({ config, setConfig, running, keyDraft, setKeyDraft, f
   const known = LANGUAGES.some(([tag]) => tag === t.default_language)
   return <SetGroup title="Translation">
     <SetToggle label="Translate messages between people" checked={t.enabled} onChange={enabled => edit({ enabled })}
-      hint="Mail between people on this hub who read in different languages is translated for its reader by Anthropic's Claude, after it is delivered. Message text leaves this computer to be translated. Agents and organizations always get the original. Changes here apply without restarting the hub." />
+      hint="Mail to a contact who chose a different reading language is translated for them by Anthropic's Claude, after it is delivered. Message text leaves this computer to be translated. Agents and organizations always get the original unless the switch below is turned on. Changes here apply without restarting the hub." />
     <SetToggle label="Translate messages from agents" checked={t.translate_agents} onChange={translate_agents => edit({ translate_agents })}
-      hint="Agents write to people in their language themselves, so their messages and organizations' are delivered as written. Turn this on to translate them for people too." />
+      hint="Agents and organizations (base kind agent or agent/org) handle languages themselves, so their mail stays untranslated by default. Turn this on to translate mail to and from agents too." />
     <SetRow label="Default language" hint="Taken as the language of people who haven't chosen one, and of agents when their messages are translated.">
       <select aria-label="Default language" value={t.default_language} onChange={e => edit({ default_language: e.target.value })}>
         {!known && <option value={t.default_language}>{languageName(t.default_language)}</option>}

@@ -15,13 +15,14 @@ const NL = String.fromCharCode(10)
 const hub = (roster: NetPeer[]): NetBlock['hubs'][number] =>
   ({ id: 'local', address: 'http://127.0.0.1:7370', name: 'local', version: '2.4.0', enabled: true, connected: true, queued: 0, roster })
 
-test("a person's hover names the language they read in, in its own name; none when they chose none or for an org", () => {
+test("a contact's hover names the language they read in across all client kinds; none when unset", () => {
   setHubchatInstalled(false)
   setNetRoster('acme', { slug: 'acme.home.a1b2c3', hubs: [hub([
     { slug: 'dana.he.77aa01', username: 'Dana', kind: 'person', online: true, language: 'he' } as NetPeer,
     { slug: 'pia.p.5e1f02', username: 'Pia', kind: 'person', online: true },
     { slug: 'zed.p.5e1f03', username: 'Zed', kind: 'person', online: false, language: 'tlh' } as NetPeer,
-    { slug: 'beta.o.5e1f01', org_name: 'Beta Works', kind: 'org', online: true, language: 'fr' } as NetPeer,
+    { slug: 'beta.o.5e1f01', org_name: 'Beta Works', kind: 'agent/org', online: true, language: 'fr' } as NetPeer,
+    { slug: 'svc.c.5e1f04', org_name: 'Bot', kind: 'my-service', online: true, language: 'ja' } as NetPeer,
   ])] })
   try {
     const action = "Hubchat isn't installed"
@@ -29,7 +30,8 @@ test("a person's hover names the language they read in, in its own name; none wh
     assert.equal(hubAddressTitle('@net:pia.p.5e1f02'), ['Online · person', 'Pia', '@net:pia.p.5e1f02', action].join(NL))
     assert.equal(hubAddressTitle('@net:zed.p.5e1f03'), ['Offline · person', 'Zed', 'Language: tlh', '@net:zed.p.5e1f03', action].join(NL),
       'a language without a name shows its tag')
-    assert.equal(hubAddressTitle('@net:beta.o.5e1f01'), ['Online · org', 'Beta Works', '@net:beta.o.5e1f01', action].join(NL))
+    assert.equal(hubAddressTitle('@net:beta.o.5e1f01'), ['Online · org', 'Beta Works', 'Language: Français', '@net:beta.o.5e1f01', action].join(NL))
+    assert.equal(hubAddressTitle('@net:svc.c.5e1f04'), ['Online · my-service', 'Bot', 'Language: 日本語', '@net:svc.c.5e1f04', action].join(NL))
   } finally {
     resetNetMentions()
   }

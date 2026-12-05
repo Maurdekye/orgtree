@@ -292,8 +292,8 @@ export interface OrgInboxEntry {
 
 /** A hub thread as the org mailbox carries it (docs/rust-engine/hub-threads.md section 11): a named side
  *  conversation with one contact. `peer` is `@net:<address>`. `known`: a hub has told the engine of it.
- *  `listening`/`active_now` are this org's own side as it reports it; `peer_listening` is what the other side
- *  reports (null: nothing reported, so no status is shown for it). */
+ *  `listening`/`active_now` are this org's own local side (canvas dimming); `peer_active_now`/`peer_active_at`
+ *  are the contact's per-thread last-seen activity (Mail hub 2.8.0 `client_kinds`). */
 export interface HubThread {
   peer: string
   name: string
@@ -311,8 +311,8 @@ export interface HubThread {
   weak: { name: string }[]
   listening: boolean
   active_now: boolean
-  peer_listening: boolean | null
   peer_active_now: boolean
+  peer_active_at?: string | null
   /** which side closed or reopened it last */
   state_by?: string | null
 }
@@ -363,8 +363,12 @@ export interface NetPeer {
    *  none. */
   dnd?: boolean
   last_seen?: string | null
-  kind?: 'org' | 'chat' | 'person'  // FR-06: independent chats are clients too; person: a Hubchat user (mail hub v2)
-  /** mail hub 2.4.0: the language a person reads in (a BCP 47 tag), when they chose one */
+  /** Client kind string (Mail hub 2.8.0 `client_kinds`): canonical `person`, `agent`, `agent/org`,
+   *  subtypes (`<base>/<X>`), legacy `chat`/`org`, or any custom kind string. */
+  kind?: string
+  /** Mail hub 2.8.0 (`client_kinds`): unix ms timestamp of the last kind update (LWW). */
+  kind_at?: number | null
+  /** mail hub 2.4.0 (all kinds since 2.8.0): the language the contact reads in (a BCP 47 tag), when chosen */
   language?: string | null
   /** mail hub 2.2: the identity's picture metadata (no bytes; a removal has
    *  no sha256) and the owner token pictures are bound to */

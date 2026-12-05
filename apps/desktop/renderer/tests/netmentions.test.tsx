@@ -6,7 +6,7 @@ import type { TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { HubContactChip, setHubchatInstalled, setKnownOrgs } from '../src/canvas/agentmentions'
 import { RefMdBody } from '../src/canvas/refmd'
-import { resetNetMentions, setNetRoster } from '../src/canvas/netmentions'
+import { netMention, resetNetMentions, setNetRoster } from '../src/canvas/netmentions'
 import type { NetBlock, NetPeer } from '../src/types'
 
 // USER 2026-10-27 m08fbc691a349 / mc96766993067: network mentions get their
@@ -92,7 +92,7 @@ test('each network kind wears its own chip; the icon is the picture, else the DM
     // a listed address leads with its presence and type (USER 2026-10-29 m822daec481cc, me07459d92f6d)
     assert.equal(alice!.title, "Online · person\nAlice\n@net:alice.77ded7\nHubchat isn't installed")
     assert.equal(acme!.title, "Offline · org\nAcme Labs\n@net:acme.12ab34\nHubchat isn't installed")
-    assert.equal(claude!.title, "Online · independent chat\nclaude-code\n@net:claude.5e55\nHubchat isn't installed")
+    assert.equal(claude!.title, "Online · agent\nclaude-code\n@net:claude.5e55\nHubchat isn't installed")
     assert.equal(stranger!.title, "Network address\nHubchat isn't installed")
     assert.equal(elsewhere!.title, "Orgtree org\nHubchat isn't installed")
     assert.equal(local!.title, 'Open organization local-org in a new window', 'a local org keeps the org identity hover')
@@ -148,10 +148,12 @@ test("the avatar's tints are Hubchat's, dark and light", () => {
     '--net-av-org: #e3896b; --net-av-org-bg: rgba(217, 119, 87, .20);',
     '--net-av-chat: #7cc0ff; --net-av-chat-bg: rgba(124, 192, 255, .17);',
     '--net-av-person: #d4d4d4; --net-av-person-bg: #3a3a3d;',
+    '--net-av-custom: #c09cf7; --net-av-custom-bg: rgba(192, 156, 247, .17);',
     '--net-av-me: #f2c2b0; --net-av-me-bg: #6b3a2c;',
     '--net-av-org: #b04f2c; --net-av-org-bg: rgba(217, 119, 87, .18);',
     '--net-av-chat: #23679e; --net-av-chat-bg: rgba(35, 103, 158, .13);',
     '--net-av-person: #3b4450; --net-av-person-bg: #dde2e8;',
+    '--net-av-custom: #6e44b5; --net-av-custom-bg: rgba(110, 68, 181, .13);',
     '--net-av-me: #7a3420; --net-av-me-bg: #f3c9b8;',
   ]) assert.ok(css.includes(pair), pair)
 })
@@ -227,4 +229,57 @@ test('a named chip shows the roster name; its text, every copy and its hover kee
   await inAct(async () => { setNetRoster('home', { ...named, hubs: [{ ...named.hubs![0]!, roster: [...named.hubs![0]!.roster!] }] }); await flush(4) })
   assert.deepEqual(['react', 'md'].map(scope => chips(scope as 'react' | 'md')[0]!.querySelector('.net-name')?.getAttribute('data-net-name')),
     ['Alice Liddell', 'Alice Liddell'])
+})
+
+test('client_kinds: agent/org, subtypes, custom kinds and agent profile pictures render symmetrically', async t => {
+  const f = fixture(t)
+  setHubchatInstalled(true)
+  setNetRoster('home', {
+    slug: 'home.000001',
+    hubs: [{ id: 'local', address: 'http://127.0.0.1:7370', enabled: true, connected: true, queued: 0, roster: [
+      { slug: 'org2.111111', org_name: 'Beta Org', online: true, kind: 'agent/org', picture_owner: 'o1' },
+      { slug: 'orgsub.222222', org_name: 'Gamma', online: true, kind: 'agent/org/research', picture_owner: 'o2' },
+      { slug: 'alice-agent.333333', username: 'Claude', online: true, kind: 'agent/claude-code', picture: pic(1), picture_owner: 'o3' },
+      { slug: 'svc.444444', org_name: 'My Service', online: true, kind: 'my-service', picture_owner: 'o4' },
+    ] }],
+  })
+  const view = await mountView(<div>
+    {['@net:org2.111111', '@net:orgsub.222222', '@net:alice-agent.333333', '@net:svc.444444'].map(a => <HubContactChip key={a} address={a} />)}
+  </div>, h => h)
+  t.after(() => view.unmount())
+  await inAct(async () => { await flush(6) })
+  const els = [...view.el.querySelectorAll<HTMLElement>('[data-hub-address]')]
+  assert.deepEqual(els.map(e => [e.dataset.netKind, e.dataset.netIcon]), [
+    ['org', 'letters'],
+    ['org', 'letters'],
+    ['chat', 'picture'],
+    ['custom', 'letters'],
+  ])
+  assert.ok(els[3]!.classList.contains('net-custom'))
+  assert.ok(els[3]!.querySelector('.net-av-custom'))
+  assert.equal(els[0]!.title, 'Online · org\nBeta Org\n@net:org2.111111\nOpen @net:org2.111111 in Hubchat')
+  assert.equal(els[1]!.title, 'Online · org · research\nGamma\n@net:orgsub.222222\nOpen @net:orgsub.222222 in Hubchat')
+  assert.equal(els[2]!.title, 'Online · agent · claude-code\nClaude\n@net:alice-agent.333333\nOpen @net:alice-agent.333333 in Hubchat')
+  assert.equal(els[3]!.title, 'Online · my-service\nMy Service\n@net:svc.444444\nOpen @net:svc.444444 in Hubchat')
+  assert.ok(f.pictures().some(u => u.includes('alice-agent.333333')), 'agent picture is fetched when advertised')
+})
+
+test('client_kinds: multi-hub rosters prefer client_kinds hubs and newer kind_at over legacy hubs', () => {
+  setHubchatInstalled(false)
+  setNetRoster('home', {
+    slug: 'home.000001',
+    hubs: [
+      { id: 'old', address: 'http://127.0.0.1:7370', enabled: true, connected: true, queued: 0, features: ['threads'], roster: [
+        { slug: 'svc.444444', org_name: 'My Service', online: true, kind: 'org' },
+        { slug: 'bot.555555', org_name: 'Bot', online: true, kind: 'agent/old', kind_at: 1000 },
+      ] },
+      { id: 'new', address: 'http://127.0.0.1:7372', enabled: true, connected: true, queued: 0, features: ['threads', 'client_kinds'], roster: [
+        { slug: 'svc.444444', org_name: 'My Service', online: true, kind: 'my-service' },
+        { slug: 'bot.555555', org_name: 'Bot', online: true, kind: 'agent/new', kind_at: 2000 },
+      ] },
+    ],
+  })
+  assert.equal(netMention('@net:svc.444444').kind, 'custom')
+  assert.equal(netMention('@net:svc.444444').rawKind, 'my-service')
+  assert.equal(netMention('@net:bot.555555').subtype, 'new')
 })

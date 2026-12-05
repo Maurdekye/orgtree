@@ -324,29 +324,42 @@ export function tileThreadChoice(inbox: ThreadInbox | null | undefined,
   return support === 'hub' ? { offer: true, disabled: NO_THREADS_HUB } : { offer: true }
 }
 
-// ------------------------------------------------------------------ status
+// ------------------------------------------------------------------ status (lifecycle + per-thread last seen)
 
-/** One side's status in words. `listening`: an agent that can run is there to take a new message in the thread.
- *  `activeNow`: the agent that handles it is in a turn right now, which reads "Active now" in place of "Active";
- *  a turn that is still running on a thread that is not listening reads "Inactive · active now". A side that
- *  reports nothing (`null`) has no status. */
-export function threadSideStatus(listening: boolean | null | undefined, activeNow: boolean | null | undefined): string | null {
-  if (listening === null || listening === undefined) return null
-  if (listening) return activeNow ? 'Active now' : 'Active'
-  return activeNow ? 'Inactive · active now' : 'Inactive'
+/** Relative elapsed time for a per-thread last-seen timestamp (compact, matching Hubchat's `ago`). */
+function threadAgo(iso: string, nowMs = Date.now()): string | null {
+  const t = Date.parse(iso)
+  if (!Number.isFinite(t)) return null
+  const s = Math.max(0, Math.floor((nowMs - t) / 1000))
+  if (s < 60) return 'just now'
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`
+  if (s < 7 * 86400) return `${Math.floor(s / 86400)}d ago`
+  return new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
 }
+
+/** The contact's per-thread activity line (Mail hub 2.8.0 `client_kinds`): "Contact active now",
+ *  "Contact last seen <ago>", or null when the hub reported neither. Legacy Active/Inactive listening labels
+ *  are retired. */
+export function threadLastSeen(peerActiveNow: boolean | null | undefined, peerActiveAt: string | null | undefined, nowMs = Date.now()): string | null {
+  if (peerActiveNow) return 'Contact active now'
+  if (peerActiveAt) {
+    const a = threadAgo(peerActiveAt, nowMs)
+    if (a) return a === 'just now' ? 'Contact last seen just now' : `Contact last seen ${a}`
+  }
+  return null
+}
+
 export interface ThreadStatus {
   state: 'open' | 'closed'
-  /** this org's own side, as it reports it */
-  ours: string | null
-  /** the contact's side, as heard; null when it reports nothing */
-  theirs: string | null
+  /** the contact's per-thread activity ("Contact active now" / "Contact last seen …"), or null */
+  peer: string | null
 }
-/** Open or closed is the thread's lifecycle, which somebody chooses; Active or Inactive is computed. A closed
- *  thread shows "closed" and no status. */
-export function threadStatus(t: Pick<HubThread, 'open' | 'listening' | 'active_now' | 'peer_listening' | 'peer_active_now'>): ThreadStatus {
-  if (!t.open) return { state: 'closed', ours: null, theirs: null }
-  return { state: 'open', ours: threadSideStatus(!!t.listening, t.active_now), theirs: threadSideStatus(t.peer_listening, t.peer_active_now) }
+/** Open or closed is the thread's lifecycle, which somebody chooses; for open threads, `peer` carries the
+ *  contact's per-thread last-seen activity when known. */
+export function threadStatus(t: Pick<HubThread, 'open' | 'peer_active_now' | 'peer_active_at'>, nowMs = Date.now()): ThreadStatus {
+  if (!t.open) return { state: 'closed', peer: null }
+  return { state: 'open', peer: threadLastSeen(t.peer_active_now, t.peer_active_at, nowMs) }
 }
 
 /** How a link names its node: a project says so. */
@@ -354,14 +367,14 @@ export const threadNodeWords = (link: { name: string; kind?: string }): string =
   link.kind === 'project' ? `project ${link.name}` : link.name
 
 /** THE hover of every link to a thread (the chip, a desk header chip, a Threads row, a message's label, a
- *  `@thread:` reference): what it is, its state, who handles it. `thread` is the feed's row, absent for a thread
- *  the window does not hold (then only its name and contact are said). */
-export function threadTitle(thread: HubThread | null | undefined, contact: string, name: string): string {
+ *  `@thread:` reference): what it is, its state (and contact per-thread last-seen when known), who handles it.
+ *  `thread` is the feed's row, absent for a thread the window does not hold (then only its name and contact
+ *  are said). */
+export function threadTitle(thread: HubThread | null | undefined, contact: string, name: string, nowMs = Date.now()): string {
   const head = `Thread ${name} with ${threadPeer(contact) || contact}`
   if (!thread) return head
-  const s = threadStatus(thread)
-  const state = s.state === 'closed' ? 'Closed: the next message in it reopens it'
-    : [`This org: ${s.ours}`, s.theirs ? `the contact: ${s.theirs}` : null].filter(Boolean).join(' · ')
+  const s = threadStatus(thread, nowMs)
+  const state = s.state === 'closed' ? 'Closed: the next message in it reopens it' : s.peer
   const all = threadBinders(thread)
   const binder = all.length
     ? `Bound to ${binderWords(all)}${all.some((b) => b.pending) ? ' (pending: the hub has not made the thread yet)' : ''}`
@@ -584,8 +597,7 @@ let version = 0
 
 const rowSig = (t: HubThread): string => [t.peer, t.name, t.open ? 1 : 0, t.known ? 1 : 0,
   threadBinders(t).map((b) => `${b.kind}:${b.name}:${b.pending ? 1 : 0}`).join(','), (t.weak ?? []).map((w) => w.name).join(','),
-  t.listening ? 1 : 0, t.active_now ? 1 : 0, t.peer_listening === null || t.peer_listening === undefined ? '' : t.peer_listening ? 1 : 0,
-  t.peer_active_now ? 1 : 0].join('|')
+  t.listening ? 1 : 0, t.active_now ? 1 : 0, t.peer_active_now ? 1 : 0, t.peer_active_at ?? ''].join('|')
 /** Everything a list of threads shows, as one string: two lists with the same signature draw the same. */
 export const threadsSig = (list: readonly HubThread[] | null | undefined): string => (list ?? []).map(rowSig).join('\n')
 

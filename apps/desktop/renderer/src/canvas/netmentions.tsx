@@ -40,15 +40,19 @@ import { isHubchatInstalled, resolveHubAddressAction } from './agentmentions'
 import './netmentions.css'
 import { isLanguageTag, languageName } from './languages'
 
-export type NetKind = 'org' | 'person' | 'chat' | 'unknown'
+export type NetKind = 'org' | 'person' | 'chat' | 'custom' | 'unknown'
 export type NetIcon = 'picture' | 'letters' | 'terminal' | 'dot' | 'globe'
 /** The avatar's tint, as Hubchat's kinds and its own avatar (tokens.css --k-*). */
-export type NetAvatar = 'org' | 'person' | 'chat' | 'me'
+export type NetAvatar = 'org' | 'person' | 'chat' | 'custom' | 'me'
 
 export interface NetMention {
   /** the address, lowercased */
   address: string
   kind: NetKind
+  /** the hub's raw kind string (e.g. `agent/org`, `agent/claude-code`, `person/bot`, custom string), or null */
+  rawKind: string | null
+  /** subtype suffix after the built-in prefix (`person/<X>`, `agent/<X>`, `agent/org/<X>`), or null */
+  subtype: string | null
   /** an org on this PC (Open goes to it rather than to Hubchat) */
   local: boolean
   /** the roster's name for it, when it gives one */
@@ -73,11 +77,11 @@ export interface NetMention {
   dnd: boolean | null
   /** the hub's description of it (its blurb), when it gives one */
   about: string | null
-  /** mail hub 2.4.0: the language a person reads in, when they chose one */
+  /** mail hub 2.4.0 (all kinds since 2.8.0): the language the contact reads in, when chosen */
   language: string | null
 }
 
-interface RosterEntry { kind: NetKind; name: string | null; picture: string | null; online: boolean; busy: boolean; dnd: boolean; about: string | null; language: string | null }
+interface RosterEntry { kind: NetKind; rawKind: string; subtype: string | null; kindAt: number | null; name: string | null; picture: string | null; online: boolean; busy: boolean; dnd: boolean; about: string | null; language: string | null }
 
 /** An address's presence as the hubs list it: online, busy (mail hub 2.3.0:
  *  online, but no one can answer now: an org none of whose org-mailbox holders
@@ -118,8 +122,26 @@ function notify() {
   for (const fn of listeners) fn()
 }
 
-const kindOf = (kind: NetPeer['kind'] | undefined): NetKind =>
-  kind === 'person' ? 'person' : kind === 'chat' ? 'chat' : 'org'
+/** Classify a hub client kind string (Mail hub 2.8.0 `client_kinds`):
+ *  - `org` / `agent/org` / `org/<X>` / `agent/org/<X>` -> `org` (subtype `<X>`)
+ *  - `person` / `person/<X>` -> `person` (subtype `<X>`)
+ *  - `chat` / `agent` / `chat/<X>` / `agent/<X>` -> `chat` (subtype `<X>`)
+ *  - any other non-empty string -> `custom`
+ *  - omitted / empty on a roster row -> `org` (legacy default) */
+export function parseNetKind(kind: string | undefined): { kind: Exclude<NetKind, 'unknown'>; rawKind: string; subtype: string | null } {
+  const raw = (kind ?? '').trim()
+  if (!raw) return { kind: 'org', rawKind: 'agent/org', subtype: null }
+  const lower = raw.toLowerCase()
+  if (lower === 'org' || lower === 'agent/org') return { kind: 'org', rawKind: raw, subtype: null }
+  if (lower.startsWith('agent/org/')) return { kind: 'org', rawKind: raw, subtype: raw.slice('agent/org/'.length) || null }
+  if (lower.startsWith('org/')) return { kind: 'org', rawKind: raw, subtype: raw.slice('org/'.length) || null }
+  if (lower === 'person') return { kind: 'person', rawKind: raw, subtype: null }
+  if (lower.startsWith('person/')) return { kind: 'person', rawKind: raw, subtype: raw.slice('person/'.length) || null }
+  if (lower === 'agent' || lower === 'chat') return { kind: 'chat', rawKind: raw, subtype: null }
+  if (lower.startsWith('agent/')) return { kind: 'chat', rawKind: raw, subtype: raw.slice('agent/'.length) || null }
+  if (lower.startsWith('chat/')) return { kind: 'chat', rawKind: raw, subtype: raw.slice('chat/'.length) || null }
+  return { kind: 'custom', rawKind: raw, subtype: null }
+}
 
 /** A hub description longer than this is cut in the hover. */
 const ABOUT_MAX = 200
@@ -141,22 +163,42 @@ function indexRoster(peers: Iterable<NetPeer>): Map<string, RosterEntry> {
     const online = !!peer.online || !!seen?.online
     const best = seen && PRESENCE_RANK[peerPresence(seen)] < PRESENCE_RANK[peerPresence(peer)] ? peerPresence(seen) : peerPresence(peer)
     const busy = best === 'busy', dnd = best === 'dnd'
-    // a person's language: the first hub that lists a well-formed one (a
-    // roster can come from someone else's hub)
-    const language = kindOf(peer.kind) === 'person' && isLanguageTag(peer.language) ? peer.language : null
+    // reading language is symmetric for every client kind (Mail hub 2.8.0 `client_kinds`):
+    // the first hub that lists a well-formed BCP 47 tag wins
+    const language = isLanguageTag(peer.language) ? peer.language : null
+    const parsed = parseNetKind(peer.kind)
+    const kindAt = typeof peer.kind_at === 'number' && Number.isFinite(peer.kind_at) ? peer.kind_at : null
     if (seen && (seen.picture ?? '') >= (picture ?? '')) {
-      next.set(address, { ...seen, online, busy, dnd, about: seen.about ?? about, language: seen.language ?? language })
+      const upgradeKind = (kindAt !== null && (seen.kindAt === null || kindAt > seen.kindAt))
+        || (seen.kindAt === null && kindAt === null && !seen.subtype && seen.kind !== 'custom' && (parsed.subtype !== null || parsed.kind === 'custom'))
+      next.set(address, {
+        ...seen,
+        ...(upgradeKind ? { kind: parsed.kind, rawKind: parsed.rawKind, subtype: parsed.subtype, kindAt } : {}),
+        online, busy, dnd, about: seen.about ?? about, language: seen.language ?? language,
+      })
       continue
     }
-    next.set(address, { kind: kindOf(peer.kind), name: (peer.org_name || peer.username || '').trim() || null, picture,
+    const keepSeenKind = seen
+      && ((seen.kindAt !== null && (kindAt === null || seen.kindAt > kindAt))
+        || (seen.kindAt === null && kindAt === null && (seen.subtype !== null || seen.kind === 'custom') && !parsed.subtype && parsed.kind !== 'custom'))
+    next.set(address, {
+      kind: keepSeenKind ? seen.kind : parsed.kind,
+      rawKind: keepSeenKind ? seen.rawKind : parsed.rawKind,
+      subtype: keepSeenKind ? seen.subtype : parsed.subtype,
+      kindAt: keepSeenKind ? seen.kindAt : kindAt,
+      name: (peer.org_name || peer.username || '').trim() || null, picture,
       online, busy, dnd, about: about ?? seen?.about ?? null, language: seen?.language ?? language })
   }
   return next
 }
 
-/** Index the on-screen org's hub rosters (tree.net). */
+/** Index the on-screen org's hub rosters (tree.net), preferring hubs that
+ *  advertise `client_kinds` so canonical subtypes and custom kinds win over
+ *  legacy hubs that fold unknown kinds into `org`. */
 export function setNetRoster(org: string, net: NetBlock | null | undefined): void {
-  const next = indexRoster((net?.hubs ?? []).flatMap(hub => hub.roster ?? []))
+  const hubs = [...(net?.hubs ?? [])].sort((a, b) =>
+    Number(!!b.features?.includes('client_kinds')) - Number(!!a.features?.includes('client_kinds')))
+  const next = indexRoster(hubs.flatMap(hub => hub.roster ?? []))
   const own = net?.slug ? `@net:${net.slug.toLowerCase()}` : null
   const ownPic = net?.picture_revision ?? null
   if (org === viewOrg && own === ownAddress && ownPic === ownPicture && sameRoster(next, roster)) return
@@ -214,8 +256,9 @@ function sameRoster(a: Map<string, RosterEntry>, b: Map<string, RosterEntry>): b
   if (a.size !== b.size) return false
   for (const [k, v] of a) {
     const w = b.get(k)
-    if (!w || w.kind !== v.kind || w.name !== v.name || w.picture !== v.picture || w.online !== v.online || w.busy !== v.busy
-      || w.dnd !== v.dnd || w.about !== v.about) return false
+    if (!w || w.kind !== v.kind || w.rawKind !== v.rawKind || w.subtype !== v.subtype || w.kindAt !== v.kindAt || w.name !== v.name
+      || w.picture !== v.picture || w.online !== v.online || w.busy !== v.busy
+      || w.dnd !== v.dnd || w.about !== v.about || w.language !== v.language) return false
   }
   return true
 }
@@ -241,18 +284,22 @@ export function netMention(address: string): NetMention {
   const local = resolveHubAddressAction(a).kind === 'org'
   const row = a.startsWith('@net:') ? listed(a) : undefined
   const kind: NetKind = a.startsWith('@org:') || a === ownAddress ? 'org' : row?.kind ?? 'unknown'
+  const rawKind = a.startsWith('@org:') || a === ownAddress ? 'agent/org' : row?.rawKind ?? null
+  const subtype = a.startsWith('@org:') || a === ownAddress ? null : row?.subtype ?? null
   const want = wanted(a, local, row)
   const have = want !== null && viewOrg ? pictures.get(`${viewOrg}|${a}`) : undefined
   const picture = have?.data ?? null
+  // All kinds can set profile pictures (Mail hub 2.8.0 `client_kinds`); an agent falls back to the terminal icon
+  // only when no picture is set.
   const icon: NetIcon = !isHubchatInstalled() ? (picture ? 'picture' : 'globe')
-    : kind === 'chat' ? 'terminal'
-      : picture ? 'picture'
+    : picture ? 'picture'
+      : kind === 'chat' ? 'terminal'
         : kind === 'unknown' && !local ? 'dot' : 'letters'
   const avatar: NetAvatar | null = icon === 'terminal' ? 'chat'
     : icon !== 'letters' ? null
-      : a === ownAddress ? 'me' : kind === 'person' ? 'person' : 'org'
+      : a === ownAddress ? 'me' : kind === 'person' ? 'person' : kind === 'custom' ? 'custom' : 'org'
   const name = row?.name ?? null
-  return { address: a, kind, local, name, icon, picture, pictureKey: picture ? have!.want : null,
+  return { address: a, kind, rawKind, subtype, local, name, icon, picture, pictureKey: picture ? have!.want : null,
     avatar, initials: icon === 'letters' ? netInitials(name || splitScheme(a)[1]) : null,
     online: row ? row.online : null, busy: row ? row.busy : null, dnd: row ? row.dnd : null, about: row?.about ?? null,
     language: row?.language ?? null }
@@ -286,26 +333,30 @@ export function ensureNetPicture(address: string): void {
   })
 }
 
-const KIND_LABEL: Record<NetKind, string> = {
-  org: 'Orgtree org', person: 'Person', chat: 'Agent session', unknown: 'Network address',
+const KIND_LABEL: Record<Exclude<NetKind, 'custom'>, string> = {
+  org: 'Orgtree org', person: 'Person', chat: 'Agent', unknown: 'Network address',
 }
 
-/** The kind as the tooltip names it. */
+/** The kind as the tooltip names it (explaining subtypes and custom kinds in full). */
 export function netKindLabel(info: NetMention): string {
-  return KIND_LABEL[info.kind]
+  if (info.kind === 'custom') return info.rawKind || 'Custom'
+  const base = KIND_LABEL[info.kind]
+  return info.subtype ? `${base} (${info.subtype})` : base
 }
 
-/** A listed address's type, in the user's words (USER 2026-10-29
- *  me07459d92f6d "(org, person, independent chat)"). */
-const TYPE_WORD: Record<NetKind, string> = {
-  org: 'org', person: 'person', chat: 'independent chat', unknown: 'network address',
+/** A listed address's type word in hover lines (`Online · <type>`). */
+const TYPE_WORD: Record<Exclude<NetKind, 'custom'>, string> = {
+  org: 'org', person: 'person', chat: 'agent', unknown: 'network address',
 }
 
-/** "Online · independent chat": the presence and type of an address a hub
- *  lists (USER m822daec481cc "online status and chat type"; "Busy · org" and
- *  "Do not disturb · org" with mail hub 2.3.0); null when none lists it. */
+/** "Online · agent" (or "Online · agent · claude-code", "Online · my-service"):
+ *  the presence and type of an address a hub lists; null when none lists it. */
 export function netStatusLine(info: NetMention): string | null {
-  return info.online === null ? null : `${NET_PRESENCE_WORD[peerPresence(info)]} · ${TYPE_WORD[info.kind]}`
+  if (info.online === null) return null
+  const kindWord = info.kind === 'custom'
+    ? (info.rawKind || 'custom')
+    : info.subtype ? `${TYPE_WORD[info.kind]} · ${info.subtype}` : TYPE_WORD[info.kind]
+  return `${NET_PRESENCE_WORD[peerPresence(info)]} · ${kindWord}`
 }
 
 /** THE tooltip of every link to a network address: what it is, then what a
@@ -345,7 +396,7 @@ export function netChipClass(info: NetMention): string {
 
 /** What the Markdown walk compares before rebuilding a chip. */
 export function netChipSig(info: NetMention): string {
-  return [info.kind, info.local ? 1 : 0, info.icon, info.pictureKey ?? '', shownName(info) ?? '',
+  return [info.kind, info.rawKind ?? '', info.local ? 1 : 0, info.icon, info.pictureKey ?? '', shownName(info) ?? '',
     info.avatar ?? '', info.initials ?? ''].join(':')
 }
 

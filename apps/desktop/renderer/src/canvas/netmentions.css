@@ -13,31 +13,35 @@
   --net-org: #e3896b; --net-org-bg: rgba(217, 119, 87, .20);
   --net-chat: #7cc0ff; --net-chat-bg: rgba(124, 192, 255, .17);
   --net-person: #d4d4d4; --net-person-bg: rgba(212, 212, 212, .14);
+  --net-custom: #c09cf7; --net-custom-bg: rgba(192, 156, 247, .17);
 }
 :root:is(.contrast-light, .contrast-solarized-light) {
   --net-org: #b04f2c; --net-org-bg: rgba(217, 119, 87, .18);
   --net-chat: #23679e; --net-chat-bg: rgba(35, 103, 158, .13);
   --net-person: #3b4450; --net-person-bg: rgba(59, 68, 80, .11);
+  --net-custom: #6e44b5; --net-custom-bg: rgba(110, 68, 181, .13);
 }
 /* WITH HUBCHAT, THE MARK IS HUBCHAT'S DM-LIST AVATAR (USER 2026-10-29
    m019c9500d23a "A2 use the lettering on the colored background as the icon
    instead of the hubchat icon when hubchat is connected for both"; agreed
-   with @hubchat-design-opus): the initials, or an agent session's terminal,
-   on the kind's avatar tint, exactly Hubchat's tokens.css --k-<kind> on
-   --k-<kind>-bg (a person's avatar is solid, unlike its pill); the org's own
-   address on the own-avatar tint (--k-me). Person and own are round, org and
-   session squared off at 28%; the letters are weight 600 at .55em, as
-   Hubchat's .mmark. */
+   with @hubchat-design-opus): the initials, or an agent's terminal fallback
+   when no picture is set, on the kind's avatar tint, exactly Hubchat's
+   tokens.css --k-<kind> on --k-<kind>-bg (a person's avatar is solid, unlike
+   its pill); the org's own address on the own-avatar tint (--k-me). Person
+   and own are round, org, agent and custom squared off at 28%; the letters
+   are weight 600 at .55em, as Hubchat's .mmark. */
 :root {
   --net-av-org: #e3896b; --net-av-org-bg: rgba(217, 119, 87, .20);
   --net-av-chat: #7cc0ff; --net-av-chat-bg: rgba(124, 192, 255, .17);
   --net-av-person: #d4d4d4; --net-av-person-bg: #3a3a3d;
+  --net-av-custom: #c09cf7; --net-av-custom-bg: rgba(192, 156, 247, .17);
   --net-av-me: #f2c2b0; --net-av-me-bg: #6b3a2c;
 }
 :root:is(.contrast-light, .contrast-solarized-light) {
   --net-av-org: #b04f2c; --net-av-org-bg: rgba(217, 119, 87, .18);
   --net-av-chat: #23679e; --net-av-chat-bg: rgba(35, 103, 158, .13);
   --net-av-person: #3b4450; --net-av-person-bg: #dde2e8;
+  --net-av-custom: #6e44b5; --net-av-custom-bg: rgba(110, 68, 181, .13);
   --net-av-me: #7a3420; --net-av-me-bg: #f3c9b8;
 }
 /* Four classes outrank `.ref-chip.ref-chip`'s reset and `.settings button`. */
@@ -55,6 +59,11 @@
 .ref-chip.ref-chip.ref-hub.net-org { --net-bg: var(--net-org-bg); --net-fg: var(--net-org); }
 .ref-chip.ref-chip.ref-hub.net-chat { --net-bg: var(--net-chat-bg); --net-fg: var(--net-chat); }
 .ref-chip.ref-chip.ref-hub.net-person { --net-bg: var(--net-person-bg); --net-fg: var(--net-person); border-radius: 999px; padding-left: .15em; }
+.ref-chip.ref-chip.ref-hub.net-custom {
+  --net-bg: var(--net-custom-bg); --net-fg: var(--net-custom);
+  outline: 1px dashed color-mix(in srgb, var(--net-custom) 65%, transparent); outline-offset: -1px;
+}
+.ref-chip.ref-chip.ref-hub.net-custom.net-named { box-shadow: none; }
 .ref-chip.ref-chip.ref-hub.net-unknown {
   outline: 1px dashed color-mix(in srgb, var(--dim) 70%, transparent); outline-offset: -1px;
 }
@@ -94,6 +103,7 @@ button.ref-chip.ref-chip.ref-hub.net-chip.live:is(:hover, :focus-visible) {
 .net-mark.net-av-org { color: var(--net-av-org); background: var(--net-av-org-bg); border-radius: 28%; }
 .net-mark.net-av-chat { color: var(--net-av-chat); background: var(--net-av-chat-bg); border-radius: 28%; }
 .net-mark.net-av-person { color: var(--net-av-person); background: var(--net-av-person-bg); border-radius: 50%; }
+.net-mark.net-av-custom { color: var(--net-av-custom); background: var(--net-av-custom-bg); border-radius: 28%; }
 .net-mark.net-av-me { color: var(--net-av-me); background: var(--net-av-me-bg); border-radius: 50%; }
 /* no letter-spacing: two letters would sit right of centre (.letter-chip's initials rule) */
 .net-mark-letters::before { content: attr(data-initials); font-size: .55em; font-weight: 600; letter-spacing: 0; }

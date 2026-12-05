@@ -12,7 +12,7 @@ import {
   NO_THREADS_HUB, THREAD_CHIP_LIMIT, THREAD_FOLD, THREAD_NOT_ON_HUB, hubThreadsSupport, mailRowThread, mergeThreads,
   THREAD_NAME_RULE, parseThreadKey, sparkBoxNode, threadChipClass, threadNameNote, threadChipDropAction, threadChipId, threadChips, threadDropHint, threadKey,
   presetBinderArg, presetLinksWords, threadLines, threadNodeChoices, threadPresetPreview, threadQueueLinks, threadRef, threadRowActions, threadRows,
-  threadSideStatus, threadSlug, threadStatus, threadTitle, threadViewState, threadsKnown, threadsSig, tileThreadChoice,
+  threadLastSeen, threadSlug, threadStatus, threadTitle, threadViewState, threadsKnown, threadsSig, tileThreadChoice,
   validThreadName,
 } from '../src/canvas/hubthreads'
 
@@ -20,7 +20,7 @@ const PEER = '@net:alex.3f9c2a'
 const th = (over: Partial<HubThread> = {}): HubThread => ({
   peer: PEER, name: 'auth-fix', open: true, hubs: ['h1'], known: true,
   binder: { name: 'scout', kind: 'agent', pending: false }, weak: [],
-  listening: true, active_now: false, peer_listening: null, peer_active_now: false, state_by: null, ...over,
+  listening: true, active_now: false, peer_active_now: false, peer_active_at: null, state_by: null, ...over,
 } as unknown as HubThread)
 const TILE = '__orginbox__'
 
@@ -150,21 +150,22 @@ test('T5b the tile offers "Open a thread" to an agent only, and only where threa
   assert.equal(hubThreadsSupport({}, [{ enabled: true, features: ['threads'] }]), 'none')
 })
 
-test('T6 status wording: Active, Active now, Inactive, Inactive with a running turn, nothing for a silent side, closed', () => {
-  assert.equal(threadSideStatus(true, false), 'Active')
-  assert.equal(threadSideStatus(true, true), 'Active now')
-  assert.equal(threadSideStatus(false, false), 'Inactive')
-  assert.equal(threadSideStatus(false, true), 'Inactive · active now')
-  assert.equal(threadSideStatus(null, true), null)
-  assert.deepEqual(threadStatus(th({ listening: true, active_now: true, peer_listening: false, peer_active_now: false })),
-    { state: 'open', ours: 'Active now', theirs: 'Inactive' })
-  assert.deepEqual(threadStatus(th({ peer_listening: null })), { state: 'open', ours: 'Active', theirs: null })
-  assert.deepEqual(threadStatus(th({ open: false, listening: true, peer_listening: true })), { state: 'closed', ours: null, theirs: null })
-  // the one hover names the thread, its state and who handles it
-  const title = threadTitle(th({ weak: [{ name: 'kid' }] }), PEER, 'auth-fix')
+test('T6 thread hover shows lifecycle and per-thread contact last-seen, never Active/Inactive labels', () => {
+  const now = Date.parse('2026-12-05T15:00:00.000Z')
+  assert.equal(threadLastSeen(true, null, now), 'Contact active now')
+  assert.equal(threadLastSeen(false, '2026-12-05T14:55:00.000Z', now), 'Contact last seen 5m ago')
+  assert.equal(threadLastSeen(false, '2026-12-05T14:59:45.000Z', now), 'Contact last seen just now')
+  assert.equal(threadLastSeen(false, null, now), null)
+  assert.deepEqual(threadStatus(th({ peer_active_now: true }), now), { state: 'open', peer: 'Contact active now' })
+  assert.deepEqual(threadStatus(th({ peer_active_at: '2026-12-05T14:50:00.000Z' }), now), { state: 'open', peer: 'Contact last seen 10m ago' })
+  assert.deepEqual(threadStatus(th({}), now), { state: 'open', peer: null })
+  assert.deepEqual(threadStatus(th({ open: false, peer_active_now: true }), now), { state: 'closed', peer: null })
+  // the one hover names the thread, contact last-seen when known, and who handles it (never Active/Inactive)
+  const title = threadTitle(th({ weak: [{ name: 'kid' }], peer_active_at: '2026-12-05T14:55:00.000Z' }), PEER, 'auth-fix', now)
   assert.equal(title.split('\n')[0], 'Thread auth-fix with @net:alex.3f9c2a')
-  assert.ok(title.includes('Bound to scout') && title.includes('Weak links: kid'))
-  assert.equal(threadTitle(null, 'alex.3f9c2a', 'auth-fix'), 'Thread auth-fix with @net:alex.3f9c2a')
+  assert.ok(title.includes('Contact last seen 5m ago') && title.includes('Bound to scout') && title.includes('Weak links: kid'))
+  assert.ok(!/This org:|Inactive|Active now/i.test(title), title)
+  assert.equal(threadTitle(null, 'alex.3f9c2a', 'auth-fix', now), 'Thread auth-fix with @net:alex.3f9c2a')
 })
 
 test('T7 the Threads tab lists every thread, open first; each row offers what its state allows', () => {

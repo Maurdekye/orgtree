@@ -186,7 +186,7 @@ test('mail hosting turns translation on, keeps the key write-only, and says what
     const agents = q<HTMLInputElement>('[aria-label="Translate messages from agents"]')
     assert.ok(agents, 'a Translate messages from agents switch')
     assert.equal(agents.checked, false, 'off by default')
-    assert.match(group.textContent!, /Agents write to people in their language themselves/)
+    assert.match(group.textContent!, /Agents and organizations \(base kind agent or agent\/org\) handle languages themselves/)
     assert.match(group.textContent!, /people who haven't chosen one, and of agents when their messages are translated/,
       'the default language says whom it is taken for')
     const key = q<HTMLInputElement>('[aria-label="Anthropic API key"]')

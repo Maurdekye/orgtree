@@ -25,7 +25,7 @@ const PEER = '@net:alex.3f9c2a'
 const th = (over: Partial<HubThread> = {}): HubThread => ({
   peer: PEER, name: 'auth-fix', open: true, hubs: ['h1'], known: true,
   binder: { name: 'scout', kind: 'agent', pending: false }, weak: [],
-  listening: true, active_now: true, peer_listening: true, peer_active_now: false, state_by: null, ...over,
+  listening: true, active_now: true, peer_active_now: false, peer_active_at: null, state_by: null, ...over,
 } as unknown as HubThread)
 const THREADS = [th(), th({ name: 'billing', binder: null, weak: [{ name: 'kid' }] as HubThread['weak'] }), th({ name: 'old', open: false })]
 const NODES = [

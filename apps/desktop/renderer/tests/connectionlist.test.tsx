@@ -187,10 +187,10 @@ test("the chip's hover gives the presence and the type, then its name, the hub's
   const off = "Hubchat isn't installed"
   assert.equal(hubAddressTitle('@net:alice.p.77ded7'), `Online · person\nAlice\n@net:alice.p.77ded7\n${off}`)
   assert.equal(hubAddressTitle('@net:acme2.o.12ab34'), `Offline · org\nAcme Labs\n@net:acme2.o.12ab34\n${off}`)
-  assert.equal(hubAddressTitle('@net:cc.c.5e55'), `Online · independent chat\nindependent Claude Code chat\n${off}`,
+  assert.equal(hubAddressTitle('@net:cc.c.5e55'), `Online · agent\nindependent Claude Code chat\n${off}`,
     'an unnamed chip shows its address, so the hover leaves it out')
   assert.equal(hubAddressTitle('@net:link.19356f'),
-    `Offline · independent chat\nPenelope\nWaiting to be linked to a Hubchat identity\n@net:link.19356f\n${off}`)
+    `Offline · agent\nPenelope\nWaiting to be linked to a Hubchat identity\n@net:link.19356f\n${off}`)
   assert.equal(hubAddressTitle('@net:both.o.9999'), `Online · org\nBoth\n@net:both.o.9999\n${off}`, 'online on any hub that lists it')
   assert.equal(hubAddressTitle('@net:stranger.999999'), `Network address\n${off}`, 'an address no hub lists keeps its kind line')
 })
@@ -278,7 +278,7 @@ test("App settings › Mail hub: the hub's status, then everyone on the hub; no 
   assert.ok(urls.includes('/api/desktop/hub/connections'), "the list is the hub's own, read through the engine")
   assert.deepEqual(rows(view.el).map(addressOf), ['@net:neoja.p.3', '@net:home.o.2', '@net:chat.c.1'],
     'online first by newest mail, then offline')
-  assert.equal(rows(view.el)[2]!.querySelector<HTMLElement>('[data-hub-address]')!.title.split('\n')[0], 'Offline · independent chat',
+  assert.equal(rows(view.el)[2]!.querySelector<HTMLElement>('[data-hub-address]')!.title.split('\n')[0], 'Offline · agent',
     "the hub's rows describe their chips where no org's rosters list them")
   const status = view.el.querySelector('[role="status"]')!, rowsList = list(view.el)
   const phone = view.el.querySelector('.phone-settings')!, hosting = view.el.querySelector('[aria-label="Mail hub name"]')!

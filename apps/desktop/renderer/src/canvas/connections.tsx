@@ -44,9 +44,21 @@ export const hubStatusText = (h: NetHub): string =>
  *  reports none (mail hub v1) reads as unknown. */
 export const hubVersionText = (h: NetHub): string => `hub version ${h.version || 'unknown'}`
 
-/** A roster entry's client kind, when it is not an organization. */
-export const peerKindText = (kind?: string): string =>
-  kind === 'chat' ? ' (chat)' : kind === 'person' ? ' (person)' : ''
+/** A roster entry's client kind suffix, when it is not a bare organization. */
+export const peerKindText = (kind?: string): string => {
+  const raw = (kind ?? '').trim()
+  if (!raw) return ''
+  const lower = raw.toLowerCase()
+  if (lower === 'org' || lower === 'agent/org') return ''
+  if (lower.startsWith('agent/org/')) return ` (${raw.slice('agent/org/'.length)})`
+  if (lower.startsWith('org/')) return ` (${raw.slice('org/'.length)})`
+  if (lower === 'chat' || lower === 'agent') return ' (agent)'
+  if (lower.startsWith('agent/')) return ` (${raw.slice('agent/'.length)})`
+  if (lower.startsWith('chat/')) return ` (${raw.slice('chat/'.length)})`
+  if (lower === 'person') return ' (person)'
+  if (lower.startsWith('person/')) return ` (${raw.slice('person/'.length)})`
+  return ` (${raw})`
+}
 
 /** The newest mail this org exchanged with each address its hubs list: the
  *  Connections lists' sort key (USER 2026-10-29 m3e3829f0bf18 "ordered by most

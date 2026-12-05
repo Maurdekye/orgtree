@@ -88,7 +88,7 @@ app.whenReady().then(async()=>{
           record.hover=await evalJs(`(()=>{const c=document.querySelector('[data-hub-address="${target.address}"]');const row=c.closest('[role="listitem"]');const r=c.getBoundingClientRect();const tip=document.createElement('div');tip.id='hover-text';tip.textContent=c.title;
             const light=document.documentElement.classList.contains('contrast-light');Object.assign(tip.style,{position:'fixed',left:r.left+'px',top:(r.bottom+6)+'px',zIndex:99999,whiteSpace:'pre',font:'12px Segoe UI, sans-serif',padding:'5px 8px',borderRadius:'3px',border:'1px solid '+(light?'#c5ccd4':'#454545'),background:light?'#ffffff':'#252526',color:light?'#2d333b':'#cccccc',boxShadow:'0 2px 8px rgba(0,0,0,.36)'});document.body.append(tip);
             return{address:c.dataset.hubAddress,title:c.title,dotTitle:row.querySelector('.presence-dot').title,underline:getComputedStyle(c).textDecorationLine}})()`)
-          assert.match(record.hover.title,/^(Online|Offline) · independent chat\n/);assert.match(record.hover.underline,/underline/)
+          assert.match(record.hover.title,/^(Online|Offline) · agent\n/);assert.match(record.hover.underline,/underline/)
           await paint();record.hoverPng=await shot(`tip-connections-${theme}-hover`)
           await evalJs(`document.getElementById('hover-text').remove()`)
           await wc.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseMoved',x:2,y:2});await paint()
