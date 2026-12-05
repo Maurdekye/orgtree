@@ -11,7 +11,7 @@ import { orgInboxLines } from '../src/canvas/shared'
 import {
   NO_THREADS_HUB, THREAD_CHIP_LIMIT, THREAD_FOLD, THREAD_NOT_ON_HUB, hubThreadsSupport, mailRowThread, mergeThreads,
   THREAD_NAME_RULE, parseThreadKey, sparkBoxNode, threadChipClass, threadNameNote, threadChipDropAction, threadChipId, threadChips, threadDropHint, threadKey,
-  threadLines, threadNodeChoices, threadPresetPreview, threadQueueLinks, threadRef, threadRowActions, threadRows,
+  presetBinderArg, presetLinksWords, threadLines, threadNodeChoices, threadPresetPreview, threadQueueLinks, threadRef, threadRowActions, threadRows,
   threadSideStatus, threadSlug, threadStatus, threadTitle, threadViewState, threadsKnown, threadsSig, tileThreadChoice,
   validThreadName,
 } from '../src/canvas/hubthreads'
@@ -395,4 +395,19 @@ test('T10 several binders: a solid line to each, the chip, the drop adds, the ro
   assert.match(threadTitle(two, PEER, 'auth-fix'), /Bound to scout and project intake \(pending/)
   // the list signature sees the second binder
   assert.notEqual(threadsSig([two]), threadsSig([th()]))
+})
+
+// Q10 (@coordinator-opus m9bd3b8f6ee80): a template preset keeps every binder; one with several, applied where one
+// binder is allowed, asks which one first.
+test('T11 presets with several binders: the preview keeps every saved binder, the row names them, one allowed asks for the one', () => {
+  const two = th({ name: 'pair', binders: [{ name: 'scout', kind: 'agent' }, { name: 'leaf', kind: 'agent' }, { name: 'outsider', kind: 'agent' }] } as Partial<HubThread>)
+  const { presets } = threadPresetPreview({ threads: [two] }, (n) => n !== 'outsider')
+  assert.deepEqual(presets.map((p) => [p.name, p.binder?.name, (p as { more_binders?: string[] }).more_binders]), [['pair', 'scout', ['leaf']]])
+  const p = { binder: { name: 'scout', kind: 'agent' as const }, binders: [{ name: 'scout', kind: 'agent' as const }, { name: 'leaf', kind: 'agent' as const }], weak: [] }
+  assert.equal(presetLinksWords(p), '→ scout and leaf')
+  // several holders allowed: nothing to choose; one allowed: the one binder is chosen first
+  assert.deepEqual(presetBinderArg(p, undefined, true), {})
+  assert.equal(presetBinderArg(p, undefined, false), null)
+  assert.deepEqual(presetBinderArg(p, 'a:leaf', false), { agent: 'leaf' })
+  assert.deepEqual(presetBinderArg({ binder: p.binder, weak: [] }, undefined, false), {}, 'POSITIVE CONTROL: one binder owes no choice')
 })
