@@ -582,3 +582,19 @@ The byte counts are those of the texts as quoted, in UTF-8. The plan had estimat
 The new `orgtree_thread` card, the `thread` field of `orgtree_message` and these texts change every agent's prompt
 prefix once, at its first start on the build that ships them. The cost for prompt caching has not been measured, and no
 cache hit is promised.
+
+## 20. When to use a thread (2026-12-05)
+
+USER 2026-12-05 09:38:28Z m62ba05887990 set the rule, 09:39:22Z md1813a7e4308 narrowed its first point to the agents of
+two different orgs working closely, 09:39:32Z mbd5babeab2de said to build it into the app-wide instructions, and
+09:42:02Z m4072f915e919 made threads, not weak org-mailbox links, the primary way for several agents to talk with a hub
+contact. Every agent with messaging, full and trimmed, gets one line right after either form of the DIRECT CONTACT rule
+of section 19 (614 bytes):
+
+> THREADS (user rule 2026-12-05): threads are the main way agents talk with a hub contact; for several agents at once, bind a project or add helpers (weak thread links). Suggest a hub thread bound to the agent on each side when agents of two orgs work closely and relaying through coordinators adds overhead. A person asking for a "new chat": hire a subordinate and open a thread to it; "let me talk to", "connect me to" an agent or similar: open a thread to that existing agent (orgtree_thread action=create). Neither widens EXTERNAL MAIL AUTHORITY; lacking the authority, ask whoever has it (orgtree-org-mailbox).
+
+The built-in text has two mentions of weak org-mailbox links, and neither competes with threads, so both stay: the
+WEAK LINK note, which only an agent holding such a link gets and which says what it may do, and the DIRECT CONTACT
+rule's "do not relay messages yourself or use a weak org-mailbox link". The rule's home is `orgtree-org-mailbox`,
+section "When to use a thread"; that page marks weak org-mailbox links as legacy. This line changes the prompt prefix
+of every agent with messaging once, at its first start on the build that ships it. No cache hit is promised.

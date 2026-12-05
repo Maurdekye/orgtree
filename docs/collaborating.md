@@ -108,7 +108,16 @@ Older versions keep working. An older Hubchat or Orgtree on a 2.7.0 hub shows th
 
 A template can carry thread presets, a thread's name and its links without any contact: see [reuse a layout](workspace.md#reuse-a-layout).
 
+**Asking for a thread.** From Orgtree 4.9.1, agents are told to use threads in these cases:
+- Ask the org for a **"new chat"** and an agent that may hire takes on a new agent and opens a new thread between you and it.
+- Say **"let me talk to X"**, **"let me chat with X"** or **"connect me to X"**, and an agent opens a new thread between you and the existing agent X.
+- When an agent here works closely with an agent of another organization, it suggests a thread bound to the agent on each side, so the two talk directly instead of through the coordinators.
+
+Threads are the main way for agents to talk with a contact. For several agents at once, bind a project to the thread or give agents weak links to the thread. A thread grants no authority: an agent still treats your mail by the same outside-mail rules.
+
 ### Weak links and failover
+
+Weak links to the org mailbox are a **legacy** feature, kept for now. For new setups, use [threads](#threads-several-conversations-with-one-contact) instead.
 
 Besides its holder, the org mailbox can have **weak links** to live agents. A weak-link agent can write to outside contacts as the organization, but new outside mail still goes to the holder; only replies to mail it sent come back to it, and only while its link stands. Its line to the org mailbox tile has long dashes, and the org mailbox lists weak links under the holders. Give one by dropping an agent on the org mailbox tile: **App settings > Runtime > Org mailbox** decides whether that drop makes the agent the holder (the default), asks each time, or adds a weak link. While you drag an agent over the tile, a label says what the drop will do. A project dropped on the tile is always handled as a holder.
 
