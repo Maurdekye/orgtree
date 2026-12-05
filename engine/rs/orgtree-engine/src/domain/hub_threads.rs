@@ -909,6 +909,12 @@ pub async fn sweep_held(engine: &Arc<Engine>) -> Result<()> {
 /// what someone else wrote in a thread bound to the reader, or a reply that went to a weak link's agent.
 #[nolog]
 pub(crate) fn copy_note(extra: &Value) -> Option<String> {
+    // several org-mailbox holders: what another holder sent outside (USER 2026-12-05 m8d0e03a58e71)
+    if let Some(copy) = extra.get("holder_copy") {
+        let peer = copy["peer"].as_str()?;
+        let by = copy["by"].as_str().filter(|b| *b != "user")?;
+        return Some(format!("Passive copy: {by} wrote this to {peer} from the org mailbox, which you hold with it. No reply is expected."));
+    }
     let copy = extra.get("thread_copy")?;
     let thread = extra["hub_thread"].as_str().filter(|t| valid_name(t))?;
     match copy["dir"].as_str()? {

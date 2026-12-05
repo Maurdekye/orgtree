@@ -1547,7 +1547,13 @@ async fn queue_row(
     let ids = transfers::plan(&tx, org_id, row.get(0), "", "", attachments).await?;
     let copied = match thread {
         Some(plan) => crate::domain::hub_threads::copy_to_binder(&*tx, org_id, plan, by, sender_id, &uid, body, attachments).await?,
-        None => Vec::new(),
+        // the main conversation: with several holders allowed, the other agent holders get a passive copy of a
+        // holder's send (USER 2026-12-05 m8d0e03a58e71)
+        None => {
+            let raw: Value = tx.query_one("SELECT settings FROM ot.orgs WHERE id = $1", &[&org_id]).await?.get(0);
+            let multi = crate::feed::groups::effective_settings(&raw, &engine.settings.defaults())["org_inbox_multi_holder"].as_bool().unwrap_or(false);
+            crate::domain::orginbox::copy_to_holders(&*tx, org_id, multi, &to, by, sender_id, &uid, body, attachments).await?
+        }
     };
     crate::domain::mention_navigation::record_org_mail(&*tx,org_id,&uid,body).await?;
     tx.commit().await?;

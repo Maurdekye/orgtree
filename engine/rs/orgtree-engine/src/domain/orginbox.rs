@@ -586,6 +586,13 @@ pub async fn send_extern(engine: &Arc<Engine>, org_id: i64, out: &Outgoing) -> R
         )
         .await?;
     tx.execute("UPDATE ot.org_inbox SET kind=$2 WHERE uid=$1", &[&in_uid,&out.kind]).await?;
+    // several holders allowed: the other agent holders get a passive copy of a holder's send (USER 2026-12-05
+    // m8d0e03a58e71)
+    let src_multi = {
+        let raw: Value = tx.query_one("SELECT settings FROM ot.orgs WHERE id = $1", &[&org_id]).await?.get(0);
+        crate::feed::groups::effective_settings(&raw, &engine.settings.defaults())["org_inbox_multi_holder"].as_bool().unwrap_or(false)
+    };
+    let held_copies = copy_to_holders(&*tx, org_id, src_multi, &dst_peer, &by, sender_agent, &out_uid, &out.body, attachments.as_array().map(Vec::as_slice).unwrap_or(&[])).await?;
     // delivered here and now: a weak link's send moves the org's last seen (USER meb7815aff52d)
     if via_weak { weak_sent(&*tx, org_id).await?; }
     let (published, held) = publish_new(engine,&tx,dst.id,&in_uid).await?;
@@ -603,6 +610,8 @@ pub async fn send_extern(engine: &Arc<Engine>, org_id: i64, out: &Outgoing) -> R
     let mut ch = vec![Change::OrgInbox, Change::Spark { from: out.from.spark(), to: "org_inbox".into() }];
     // it is in the sender's Sent too (sent_entry)
     if let From::Agent { id, .. } = &out.from { ch.push(Change::Mailbox(*id)); }
+    // a passive copy to read, never a wake
+    ch.extend(held_copies.iter().map(|id| Change::Mailbox(*id)));
     changes::notify(engine, &src, ch);
     changes::notify(engine, &dst, vec![Change::OrgInbox]);
     if audience_changed { changes::notify(engine,&dst,vec![Change::Audiences,Change::Events]); }
@@ -866,8 +875,37 @@ pub async fn may_leave_multi_holder<C: tokio_postgres::GenericClient + Sync>(cli
 /// (`extra.holder_copy`, worded by `hub_threads::copy_note`). No job for a project holder. Returns who got one.
 #[logged]
 #[allow(clippy::too_many_arguments)]
-pub async fn copy_to_holders<C: tokio_postgres::GenericClient + Sync>(_client: &C, _org_id: i64, _multi: bool, _peer: &str, _by: &str, _sender: Option<i64>, _org_row: &str, _body: &str, _attachments: &[Value]) -> Result<Vec<i64>> {
-    Ok(Vec::new())
+pub async fn copy_to_holders<C: tokio_postgres::GenericClient + Sync>(client: &C, org_id: i64, multi: bool, peer: &str, by: &str, sender: Option<i64>, org_row: &str, body: &str, attachments: &[Value]) -> Result<Vec<i64>> {
+    let Some(sender) = sender.filter(|_| multi) else { return Ok(Vec::new()) };
+    let names: Vec<String> = holder_rows(client, org_id, true).await?.into_iter().filter(|h| h.1 == "agent").map(|h| h.0).collect();
+    let holders = client
+        .query("SELECT id, name FROM ot.agents WHERE org_id = $1 AND name = ANY($2) AND kind = 'agent' AND state = 'live' ORDER BY id", &[&org_id, &names])
+        .await?;
+    // only a primary holder's send: a top-level agent or a weak link that writes outside holds nothing to share
+    if !holders.iter().any(|r| r.get::<_, i64>(0) == sender) {
+        return Ok(Vec::new());
+    }
+    let mut told = Vec::new();
+    for r in &holders {
+        let (id, name): (i64, String) = (r.get(0), r.get(1));
+        if id == sender {
+            continue;
+        }
+        // from the engine, never from the writer: the writer's Sent box holds its one message
+        client
+            .execute(
+                "INSERT INTO ot.mail (uid, org_id, sender, recipient_kind, recipient_agent_id, recipient_name, kind, notice, body, attachments, state, extra)
+                 VALUES ($1, $2, '@system', 'agent', $3, $4, 'system', true, $5, $6, 'pending', $7)",
+                &[
+                    &uid("m"), &org_id, &id, &name, &crate::util::pg_text(body).as_ref(),
+                    &crate::util::pg_json(&Value::Array(attachments.to_vec())).as_ref(),
+                    &json!({ "holder_copy": { "dir": "out", "peer": peer, "by": by, "org_row": org_row } }),
+                ],
+            )
+            .await?;
+        told.push(id);
+    }
+    Ok(told)
 }
 
 /// The project holders: each gets one queued job per outside message.
