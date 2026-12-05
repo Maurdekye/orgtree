@@ -84,12 +84,12 @@ pub(crate) struct State {
     /// (org id, hub id) → the features its `/healthz` lists (`Features`), and when they were read
     features: papaya::HashMap<(i64, String), (Features, Instant)>,
     in_charge: papaya::HashMap<i64, i64>,
-    /// Hub threads (Mail hub 2.8.0 `client_kinds`): (org id, hub id) → the live `active: true` `(with, thread)`
-    /// set last accepted by that hub
-    thread_live_said: papaya::HashMap<(i64, String), std::sync::Arc<std::collections::BTreeSet<(String, String)>>>,
-    /// Hub threads (Mail hub 2.8.0 `client_kinds`): (org id, hub id) → `(with, thread) -> active_at` timestamps
-    /// already acknowledged by that hub on the current connection (cleared in `forget` on reconnect)
-    thread_acked: papaya::HashMap<(i64, String), std::sync::Arc<std::collections::BTreeMap<(String, String), chrono::DateTime<chrono::Utc>>>>,
+    /// Hub threads (Mail hub 2.8.0 `client_kinds`): (org id, hub id) → the live `active: true`
+    /// `(with, thread, hub_ref)` set last accepted by that hub
+    thread_live_said: papaya::HashMap<(i64, String), std::sync::Arc<std::collections::BTreeSet<crate::domain::hub_threads::ThreadKey>>>,
+    /// Hub threads (Mail hub 2.8.0 `client_kinds`): (org id, hub id) → `(with, thread, hub_ref) -> active_at`
+    /// timestamps already acknowledged by that hub on the current connection (cleared in `forget` on reconnect)
+    thread_acked: papaya::HashMap<(i64, String), std::sync::Arc<std::collections::BTreeMap<crate::domain::hub_threads::ThreadKey, chrono::DateTime<chrono::Utc>>>>,
     /// agent id → org id: the agents whose turns move what an org says of its hub threads (a thread's binder, a
     /// worker holding a thread's job), as the last pass found them
     thread_agents: papaya::HashMap<i64, i64>,
@@ -384,7 +384,7 @@ const MAX_THREAD_PAGES_PER_PASS: usize = 8;
 /// live `active: true` set changed, or at least one unacknowledged `our_active_at` timestamp is ready.
 #[nolog]
 pub(crate) fn thread_page_due(
-    prev_live: Option<&std::collections::BTreeSet<(String, String)>>,
+    prev_live: Option<&std::collections::BTreeSet<crate::domain::hub_threads::ThreadKey>>,
     page: &crate::domain::hub_threads::ThreadActivePage,
 ) -> bool {
     prev_live != Some(&page.live) || page.unacked_count > 0

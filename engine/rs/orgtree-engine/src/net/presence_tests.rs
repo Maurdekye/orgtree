@@ -346,8 +346,9 @@ fn a_failed_read_keeps_a_newer_answer_of_a_hubs_features() {
 #[test]
 #[nolog]
 fn thread_page_due_tracks_live_changes_unacked_timestamps_and_forget() {
+    use crate::domain::hub_threads::ThreadKey;
     use std::collections::{BTreeMap, BTreeSet};
-    let live: BTreeSet<(String, String)> = [("alex.3f9c2a".into(), "t1".into())].into_iter().collect();
+    let live: BTreeSet<ThreadKey> = [("alex.3f9c2a".into(), "t1".into(), Some("101".into()))].into_iter().collect();
     let steady = crate::domain::hub_threads::ThreadActivePage {
         payload: json!({}),
         live: live.clone(),
@@ -357,6 +358,9 @@ fn thread_page_due_tracks_live_changes_unacked_timestamps_and_forget() {
     };
     assert!(thread_page_due(None, &steady), "first post on connection is always due");
     assert!(!thread_page_due(Some(&live), &steady), "unchanged live set and zero unacked timestamps needs no post");
+    let new_gen: BTreeSet<ThreadKey> = [("alex.3f9c2a".into(), "t1".into(), Some("202".into()))].into_iter().collect();
+    let recreated = crate::domain::hub_threads::ThreadActivePage { live: new_gen, ..steady.clone() };
+    assert!(thread_page_due(Some(&live), &recreated), "new thread_ref generation makes post due");
     let with_ts = crate::domain::hub_threads::ThreadActivePage { unacked_count: 1, ..steady.clone() };
     assert!(thread_page_due(Some(&live), &with_ts), "new unacked timestamp makes post due");
     let empty_live = crate::domain::hub_threads::ThreadActivePage { live: BTreeSet::new(), ..steady };

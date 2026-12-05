@@ -1727,12 +1727,27 @@ pub(crate) async fn our_side(c: &(impl GenericClient + Sync), org: i64, multi: b
 /// The most thread entries one `thread_active` report carries (the hub's own cap).
 pub(crate) const MAX_OVERRIDES: usize = 2000;
 
+/// Key for per-thread presence tracking on a single hub: `(with, thread, hub_ref)`.
+/// Carrying `hub_ref` ensures a thread deleted and recreated under the same name is treated as a fresh generation.
+pub type ThreadKey = (String, String, Option<String>);
+
+/// One open thread's activity entry for a single `client_kinds` hub.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActiveThread {
+    pub hub: String,
+    pub with: String,
+    pub thread: String,
+    pub hub_ref: Option<String>,
+    pub active: bool,
+    pub active_at: Option<DateTime<Utc>>,
+}
+
 /// What an org tracks locally and reports to `client_kinds` hubs (`POST /api/presence {thread_active}`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Report {
-    /// `(hub, with, thread, active_now, active_at)`: open threads on that hub that are active now or have a
-    /// recorded last-seen time (`our_active_at`)
-    pub active_threads: Vec<(String, String, String, bool, Option<DateTime<Utc>>)>,
+    /// Open threads on each hub that are active now or have a recorded last-seen time (`our_active_at`),
+    /// carrying that hub's originating `hub_ref` for `thread_ref` on the wire.
+    pub active_threads: Vec<ActiveThread>,
     /// `(peer, name)` of every open thread: the local listening flag (canvas dimming + local `thread.listening.changed`)
     pub listening: BTreeMap<(String, String), bool>,
     /// `(peer, name)` of every open thread that is active right now (used on the next pass to notice turn ends)
@@ -1748,10 +1763,10 @@ pub struct Report {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThreadActivePage {
     pub payload: Value,
-    /// `(with, thread)` pairs currently `active: true` in this page.
-    pub live: BTreeSet<(String, String)>,
-    /// `(with, thread) -> active_at` timestamps carried in this page, recorded as acknowledged on 2xx.
-    pub sent_times: Vec<((String, String), DateTime<Utc>)>,
+    /// `(with, thread, hub_ref)` entries currently `active: true` in this page.
+    pub live: BTreeSet<ThreadKey>,
+    /// `(with, thread, hub_ref) -> active_at` timestamps carried in this page, recorded as acknowledged on 2xx.
+    pub sent_times: Vec<(ThreadKey, DateTime<Utc>)>,
     /// Number of entries in this page carrying a timestamp strictly newer than `acked`.
     pub unacked_count: usize,
     /// True when more unacknowledged `our_active_at` timestamps remain for a subsequent page.
@@ -1761,36 +1776,40 @@ pub struct ThreadActivePage {
 impl Report {
     /// Build one `thread_active` page for `hub`, keeping every live (`active: true`) thread first and filling
     /// remaining slots (up to `MAX_OVERRIDES`) with inactive threads whose `our_active_at` is strictly newer
-    /// than `acked`, ordered newest first.
+    /// than `acked`, ordered newest first. Emits `thread_ref` whenever `hub_ref` is known.
     #[nolog]
-    pub fn active_page_for_hub(&self, hub: &str, acked: &BTreeMap<(String, String), DateTime<Utc>>) -> ThreadActivePage {
-        let mut live_entries: Vec<(&str, &str, Option<DateTime<Utc>>)> = Vec::new();
-        let mut unacked_inactive: Vec<(&str, &str, DateTime<Utc>)> = Vec::new();
-        for (h, with, name, active, active_at) in &self.active_threads {
-            if h != hub {
+    pub fn active_page_for_hub(&self, hub: &str, acked: &BTreeMap<ThreadKey, DateTime<Utc>>) -> ThreadActivePage {
+        let mut live_entries: Vec<(&str, &str, Option<&str>, Option<DateTime<Utc>>)> = Vec::new();
+        let mut unacked_inactive: Vec<(&str, &str, Option<&str>, DateTime<Utc>)> = Vec::new();
+        for item in &self.active_threads {
+            if item.hub != hub {
                 continue;
             }
-            if *active {
-                live_entries.push((with.as_str(), name.as_str(), *active_at));
-            } else if let Some(at) = *active_at {
-                let key = (with.clone(), name.clone());
+            let href = item.hub_ref.as_deref().filter(|r| !r.is_empty());
+            if item.active {
+                live_entries.push((item.with.as_str(), item.thread.as_str(), href, item.active_at));
+            } else if let Some(at) = item.active_at {
+                let key = (item.with.clone(), item.thread.clone(), href.map(str::to_string));
                 if acked.get(&key).is_none_or(|prev| at > *prev) {
-                    unacked_inactive.push((with.as_str(), name.as_str(), at));
+                    unacked_inactive.push((item.with.as_str(), item.thread.as_str(), href, at));
                 }
             }
         }
-        live_entries.sort_unstable_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
-        unacked_inactive.sort_unstable_by(|a, b| b.2.cmp(&a.2).then_with(|| (a.0, a.1).cmp(&(b.0, b.1))));
+        live_entries.sort_unstable_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
+        unacked_inactive.sort_unstable_by(|a, b| b.3.cmp(&a.3).then_with(|| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2))));
 
         let mut by_peer = serde_json::Map::new();
         let mut live = BTreeSet::new();
         let mut sent_times = Vec::new();
         let mut unacked_count = 0usize;
 
-        for (with, name, active_at) in live_entries.iter().take(MAX_OVERRIDES) {
-            let key = ((*with).to_string(), (*name).to_string());
+        for (with, name, href, active_at) in live_entries.iter().take(MAX_OVERRIDES) {
+            let key: ThreadKey = ((*with).to_string(), (*name).to_string(), href.map(str::to_string));
             live.insert(key.clone());
             let mut entry = json!({ "active": true });
+            if let Some(r) = href {
+                entry["thread_ref"] = json!(r);
+            }
             if let Some(at) = *active_at {
                 entry["active_at"] = json!(crate::util::iso(at));
                 if acked.get(&key).is_none_or(|prev| at > *prev) {
@@ -1803,10 +1822,15 @@ impl Report {
         }
 
         let cap_for_inactive = MAX_OVERRIDES.saturating_sub(live.len());
-        for (with, name, at) in unacked_inactive.iter().take(cap_for_inactive) {
+        for (with, name, href, at) in unacked_inactive.iter().take(cap_for_inactive) {
+            let key: ThreadKey = ((*with).to_string(), (*name).to_string(), href.map(str::to_string));
+            let mut entry = json!({ "active": false, "active_at": crate::util::iso(*at) });
+            if let Some(r) = href {
+                entry["thread_ref"] = json!(r);
+            }
             let of_peer = by_peer.entry((*with).to_string()).or_insert_with(|| json!({}));
-            of_peer[*name] = json!({ "active": false, "active_at": crate::util::iso(*at) });
-            sent_times.push((((*with).to_string(), (*name).to_string()), *at));
+            of_peer[*name] = entry;
+            sent_times.push((key, *at));
             unacked_count += 1;
         }
         let has_more = cap_for_inactive > 0 && unacked_inactive.len() > cap_for_inactive;
@@ -1814,7 +1838,7 @@ impl Report {
     }
 
     /// The `thread_active` object of the presence post to one `client_kinds` hub:
-    /// `{ "<with>": { "<thread>": { "active": bool, "active_at"?: RFC3339 } } }`.
+    /// `{ "<with>": { "<thread>": { "active": bool, "active_at"?: RFC3339, "thread_ref"?: "<id>" } } }`.
     #[nolog]
     pub fn active_for_hub(&self, hub: &str) -> Value {
         self.active_page_for_hub(hub, &BTreeMap::new()).payload
@@ -1968,7 +1992,7 @@ pub async fn status_report(engine: &Engine, org_id: i64) -> Result<Report> {
     let ours = our_side(&**c, org_id, multi, &busy).await?;
     let rows = c
         .query(
-            "SELECT hub, peer, name, our_active_at FROM ot.hub_threads WHERE org_id = $1 AND open ORDER BY peer, name, hub",
+            "SELECT hub, peer, name, hub_ref, our_active_at FROM ot.hub_threads WHERE org_id = $1 AND open ORDER BY peer, name, hub",
             &[&org_id],
         )
         .await?;
@@ -1989,7 +2013,7 @@ pub async fn status_report(engine: &Engine, org_id: i64) -> Result<Report> {
     let mut stored_at: BTreeMap<(String, String), Option<DateTime<Utc>>> = BTreeMap::new();
     for r in &rows {
         let key: (String, String) = (r.get(1), r.get(2));
-        let at: Option<DateTime<Utc>> = r.get(3);
+        let at: Option<DateTime<Utc>> = r.get(4);
         let slot = stored_at.entry(key).or_insert(None);
         if at.is_some() && at > *slot {
             *slot = at;
@@ -2041,12 +2065,19 @@ pub async fn status_report(engine: &Engine, org_id: i64) -> Result<Report> {
     }
     let mut active_threads = Vec::new();
     for r in &rows {
-        let (hub, peer, name): (String, String, String) = (r.get(0), r.get(1), r.get(2));
+        let (hub, peer, name, hub_ref): (String, String, String, String) = (r.get(0), r.get(1), r.get(2), r.get(3));
         let key = (peer.clone(), name.clone());
         let is_active = active_now.contains(&key);
         let at = effective_at.get(&key).copied().flatten();
         if is_active || at.is_some() {
-            active_threads.push((hub, peer.trim_start_matches("@net:").to_string(), name, is_active, at));
+            active_threads.push(ActiveThread {
+                hub,
+                with: peer.trim_start_matches("@net:").to_string(),
+                thread: name,
+                hub_ref: (!hub_ref.is_empty()).then_some(hub_ref),
+                active: is_active,
+                active_at: at,
+            });
         }
     }
     Ok(Report { active_threads, listening, active_now, agents: ours.agents })

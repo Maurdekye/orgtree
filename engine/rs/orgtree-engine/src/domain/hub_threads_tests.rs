@@ -218,9 +218,9 @@ fn each_hub_is_told_its_own_active_threads_and_never_more_than_it_takes() {
     let t1 = DateTime::parse_from_rfc3339("2026-12-05T14:00:00.000Z").unwrap().with_timezone(&Utc);
     let report = Report {
         active_threads: vec![
-            ("h1".into(), "alex.3f9c2a".into(), "auth-fix".into(), true, Some(t1)),
-            ("h1".into(), "alex.3f9c2a".into(), "notes".into(), false, Some(t1)),
-            ("h2".into(), "alex.3f9c2a".into(), "billing".into(), true, None),
+            ActiveThread { hub: "h1".into(), with: "alex.3f9c2a".into(), thread: "auth-fix".into(), hub_ref: Some("11".into()), active: true, active_at: Some(t1) },
+            ActiveThread { hub: "h1".into(), with: "alex.3f9c2a".into(), thread: "notes".into(), hub_ref: Some("12".into()), active: false, active_at: Some(t1) },
+            ActiveThread { hub: "h2".into(), with: "alex.3f9c2a".into(), thread: "billing".into(), hub_ref: None, active: true, active_at: None },
         ],
         listening: BTreeMap::new(),
         active_now: BTreeSet::new(),
@@ -230,8 +230,8 @@ fn each_hub_is_told_its_own_active_threads_and_never_more_than_it_takes() {
         report.active_for_hub("h1"),
         json!({
             "alex.3f9c2a": {
-                "auth-fix": { "active": true, "active_at": "2026-12-05T14:00:00.000Z" },
-                "notes": { "active": false, "active_at": "2026-12-05T14:00:00.000Z" }
+                "auth-fix": { "active": true, "active_at": "2026-12-05T14:00:00.000Z", "thread_ref": "11" },
+                "notes": { "active": false, "active_at": "2026-12-05T14:00:00.000Z", "thread_ref": "12" }
             }
         })
     );
@@ -241,7 +241,9 @@ fn each_hub_is_told_its_own_active_threads_and_never_more_than_it_takes() {
     );
     assert_eq!(report.active_for_hub("h3"), json!({}), "a hub with no active threads gets an empty object");
     let many = Report {
-        active_threads: (0..MAX_OVERRIDES + 1).map(|i| ("h1".to_string(), "alex.3f9c2a".to_string(), format!("t{i}"), true, None)).collect(),
+        active_threads: (0..MAX_OVERRIDES + 1)
+            .map(|i| ActiveThread { hub: "h1".to_string(), with: "alex.3f9c2a".to_string(), thread: format!("t{i}"), hub_ref: Some(format!("{i}")), active: true, active_at: None })
+            .collect(),
         listening: BTreeMap::new(),
         active_now: BTreeSet::new(),
         agents: Vec::new(),
@@ -339,10 +341,10 @@ fn live_active_threads_are_prioritized_ahead_of_historical_inactive_threads() {
     let mut active_threads = Vec::new();
     for i in 0..(MAX_OVERRIDES + 5) {
         let ts = base + chrono::Duration::seconds(i as i64);
-        active_threads.push(("h1".to_string(), "alex.3f9c2a".to_string(), format!("a-{i:04}"), false, Some(ts)));
+        active_threads.push(ActiveThread { hub: "h1".to_string(), with: "alex.3f9c2a".to_string(), thread: format!("a-{i:04}"), hub_ref: Some(format!("ref-{i}")), active: false, active_at: Some(ts) });
     }
-    active_threads.push(("h1".into(), "zoe.999999".into(), "z-live-1".into(), true, None));
-    active_threads.push(("h1".into(), "zoe.999999".into(), "z-live-2".into(), true, Some(base)));
+    active_threads.push(ActiveThread { hub: "h1".into(), with: "zoe.999999".into(), thread: "z-live-1".into(), hub_ref: Some("z1".into()), active: true, active_at: None });
+    active_threads.push(ActiveThread { hub: "h1".into(), with: "zoe.999999".into(), thread: "z-live-2".into(), hub_ref: Some("z2".into()), active: true, active_at: Some(base) });
     let report = Report { active_threads, listening: BTreeMap::new(), active_now: BTreeSet::new(), agents: Vec::new() };
     let payload = report.active_for_hub("h1");
     assert_eq!(payload["zoe.999999"]["z-live-1"]["active"], json!(true), "live thread z-live-1 must never be dropped past MAX_OVERRIDES");
