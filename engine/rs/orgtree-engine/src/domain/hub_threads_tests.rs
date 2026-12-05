@@ -307,6 +307,33 @@ fn send_retry_uses_original_hub_received_at_adjusted_for_clock_offset() {
 
 #[test]
 #[nolog]
+fn truncated_or_ambiguous_send_receipt_leaves_last_seen_alone() {
+    let ts = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+    let retry_now = ts("2026-12-05T16:00:00.000Z");
+
+    // Truncated/unreadable 2xx body yields Value::Null: must NEVER fabricate fresh activity
+    assert_eq!(
+        send_activity_at(&Value::Null, 0, retry_now),
+        None,
+        "truncated 2xx receipt (Value::Null) must leave last seen alone"
+    );
+    // Ambiguous JSON object lacking both received_at and duplicate: must leave last seen alone
+    assert_eq!(
+        send_activity_at(&json!({ "id": "m-ambiguous" }), 0, retry_now),
+        None,
+        "ambiguous receipt without received_at or duplicate flag must leave last seen alone"
+    );
+    // Non-object JSON body: must leave last seen alone
+    assert_eq!(send_activity_at(&json!("ok"), 0, retry_now), None);
+    // Explicit fresh receipt without received_at still falls back to local now
+    assert_eq!(
+        send_activity_at(&json!({ "id": "m-fresh", "duplicate": false }), 0, retry_now),
+        Some(retry_now)
+    );
+}
+
+#[test]
+#[nolog]
 fn live_active_threads_are_prioritized_ahead_of_historical_inactive_threads() {
     let base = DateTime::parse_from_rfc3339("2026-12-05T10:00:00.000Z").unwrap().with_timezone(&Utc);
     let mut active_threads = Vec::new();
