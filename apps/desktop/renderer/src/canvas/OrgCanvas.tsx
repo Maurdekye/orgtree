@@ -3859,7 +3859,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
     setInboxHint(drop === INBOX ? inboxDropHint(tree.org_inbox, id, mapRef.current.get(id)?.kind, inboxDragModeRef.current) : null)
     {
       const chip = threadOfChip(drop)
-      setThreadHint(chip ? threadDropHint(chip, id, mapRef.current.get(id)?.kind, inboxDragModeRef.current) : null)
+      setThreadHint(chip ? threadDropHint(chip, id, mapRef.current.get(id)?.kind, inboxDragModeRef.current, tree.org_inbox?.multi_holder_enabled === true) : null)
     }
     d.reorder = undefined
     const parent = mapRef.current.get(id)?.parent
@@ -3946,7 +3946,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       if (chip) {
         setThreadHint(null)
         const project = mapRef.current.get(id)?.kind === 'project'
-        const action = threadChipDropAction(chip, id, mapRef.current.get(id)?.kind, inboxDragModeRef.current)
+        const action = threadChipDropAction(chip, id, mapRef.current.get(id)?.kind, inboxDragModeRef.current, tree.org_inbox?.multi_holder_enabled === true)
         if (action.kind === 'noop') { toast([action.why]); finish(); return }
         if (action.kind === 'ask') {
           setThreadDrop({ id, project, peer: chip.peer, name: chip.name, replaces: action.replaces, weakOk: action.weakOk })

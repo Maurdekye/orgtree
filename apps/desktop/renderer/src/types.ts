@@ -300,8 +300,13 @@ export interface HubThread {
   open: boolean
   hubs: string[]
   known: boolean
-  /** who gets its mail: an agent or a project; `pending` while a create-and-bind waits for the hub */
+  /** who gets its mail: an agent or a project; `pending` while a create-and-bind waits for the hub. With several
+   *  binders, the first granted (`binders` lists them all) */
   binder: { name: string; kind: 'agent' | 'project'; pending?: boolean } | null
+  /** every binder, the first granted first: several while the org allows several org-mailbox holders (USER
+   *  2026-12-05 m626fc33b89af). An engine before 4.9.1 sends none: then `binder` is the only one. A binder outside
+   *  the reader's branch has no name (`elsewhere`) */
+  binders?: { name: string | null; kind: 'agent' | 'project'; pending?: boolean; elsewhere?: boolean }[]
   /** agents that may write in it and get the replies to their own messages */
   weak: { name: string }[]
   listening: boolean

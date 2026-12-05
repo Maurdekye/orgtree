@@ -23,6 +23,8 @@ import type { InboxDragMode } from './shared'
 /** The org mailbox as far as threads read it (the tree's `org_inbox`). */
 export interface ThreadInbox {
   threads?: HubThread[] | null
+  /** the org allows several org-mailbox holders, and with them several binders per thread */
+  multi_holder_enabled?: boolean
   thread_requests?: HubThreadRequest[] | null
   thread_presets?: HubThreadPreset[] | null
 }
@@ -168,6 +170,23 @@ export function sparkBoxNode(end: string, tile: string, placed: (id: string) => 
 
 export const threadLinked = (t: Pick<HubThread, 'binder' | 'weak'>): boolean => !!t.binder || (t.weak?.length ?? 0) > 0
 
+/** A BINDER AS THE DESKTOP DRAWS IT: one that has a name here. */
+export type ThreadBinder = { name: string; kind: 'agent' | 'project'; pending?: boolean }
+/** EVERY BINDER OF A THREAD, the first granted first: several while the org allows several org-mailbox holders
+ *  (USER 2026-12-05 m626fc33b89af, "symmetrical with how multiple primary inbox holders function"). An engine
+ *  before 4.9.1 sends only `binder`. A binder whose name the reader may not see is left out. */
+export function threadBinders(t: Pick<HubThread, 'binder'> & { binders?: HubThread['binders'] }): ThreadBinder[] {
+  if (t.binders && t.binders.length) {
+    return t.binders.filter((b): b is ThreadBinder => !!b.name).map((b) => ({ name: b.name, kind: b.kind, pending: b.pending }))
+  }
+  return t.binder && t.binder.name ? [t.binder] : []
+}
+/** Several binders in words: "scout and project intake", "a, b and c". */
+export const binderWords = (list: readonly ThreadBinder[]): string => {
+  const words = list.map((b) => threadNodeWords(b))
+  return words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`
+}
+
 export interface ThreadChips {
   /** the threads that have a chip, by name then contact, so a chip keeps its place between feeds */
   threads: HubThread[]
@@ -186,9 +205,12 @@ export function threadChips(inbox: ThreadInbox | null | undefined): ThreadChips 
 
 /** The chip is a watchdog chip in the mailbox's steel (styles.css `.thread-chip`). It shows the org's OWN side:
  *  dimmed (`off`) while nobody here can take a new message in the thread. */
-export const threadChipClass = (t: Pick<HubThread, 'listening' | 'binder'>): string =>
-  'wd-chip thread-chip' + (t.listening ? '' : ' off') + (t.binder?.kind === 'project' ? ' project' : '')
-  + (t.binder ? '' : ' weak-only') + (t.binder?.pending ? ' pending' : '')
+export const threadChipClass = (t: Pick<HubThread, 'listening' | 'binder' | 'binders'>): string => {
+  const all = threadBinders(t)
+  // tinted as a project only when every binder is one; pending while any binding waits for the hub
+  return 'wd-chip thread-chip' + (t.listening ? '' : ' off') + (all.length && all.every((b) => b.kind === 'project') ? ' project' : '')
+    + (t.binder ? '' : ' weak-only') + (all.some((b) => b.pending) ? ' pending' : '')
+}
 
 export interface ThreadLine {
   key: string
@@ -209,11 +231,12 @@ export function threadLines(inbox: ThreadInbox | null | undefined, far: boolean,
   const solid = new Map<string, ThreadLine>(), dashed = new Map<string, ThreadLine>()
   for (const t of threads) {
     const from = far ? tile : folded ? THREAD_FOLD : threadChipId(t)
-    if (t.binder) {
-      const path = `${from}>${t.binder.name}`, had = solid.get(path)
+    // a solid line to EACH binder (several while the org allows several holders)
+    for (const b of threadBinders(t)) {
+      const path = `${from}>${b.name}`, had = solid.get(path)
       // a binding the hub has not confirmed yet is drawn fainter; a confirmed one on the same path wins
-      if (!had || (had.cls.endsWith(' pending') && !t.binder.pending)) {
-        solid.set(path, { key: 'tl:' + path, from, to: t.binder.name, cls: 'edge thread-line' + (t.binder.pending ? ' pending' : '') })
+      if (!had || (had.cls.endsWith(' pending') && !b.pending)) {
+        solid.set(path, { key: 'tl:' + path, from, to: b.name, cls: 'edge thread-line' + (b.pending ? ' pending' : '') })
       }
     }
     for (const w of t.weak ?? []) {
@@ -260,12 +283,13 @@ export type ThreadDropAction =
   | { kind: 'weak' }
   | { kind: 'ask'; weakOk: boolean; replaces: string | null }
   | { kind: 'noop'; why: string }
-export function threadChipDropAction(thread: Pick<HubThread, 'name' | 'binder' | 'weak'>, id: string,
-  kind: string | undefined, mode: InboxDragMode): ThreadDropAction {
-  if (thread.binder?.name === id) return { kind: 'noop', why: `${id} already holds the thread ${thread.name}` }
+export function threadChipDropAction(thread: Pick<HubThread, 'name' | 'binder' | 'binders' | 'weak'>, id: string,
+  kind: string | undefined, mode: InboxDragMode, multi = false): ThreadDropAction {
+  if (threadBinders(thread).some((b) => b.name === id)) return { kind: 'noop', why: `${id} already holds the thread ${thread.name}` }
   const project = kind === 'project'
   const weakNow = (thread.weak ?? []).some((w) => w.name === id)
-  const replaces = thread.binder?.name ?? null
+  // `multi`: the org allows several holders, so a binder is ADDED, as a drop on the tile adds a holder
+  const replaces = multi ? null : thread.binder?.name ?? null
   if (mode === 'holder') return { kind: 'bind', replaces }
   if (mode === 'weak' && !project) {
     return weakNow ? { kind: 'noop', why: `${id} already has a weak link to the thread ${thread.name}` } : { kind: 'weak' }
@@ -274,12 +298,15 @@ export function threadChipDropAction(thread: Pick<HubThread, 'name' | 'binder' |
   return { kind: 'ask', weakOk: !project && !weakNow, replaces }
 }
 /** What the chip says while node `id` is dragged over it: what the drop will do. */
-export function threadDropHint(thread: Pick<HubThread, 'name' | 'binder' | 'weak'>, id: string,
-  kind: string | undefined, mode: InboxDragMode): string {
-  const a = threadChipDropAction(thread, id, kind, mode)
+export function threadDropHint(thread: Pick<HubThread, 'name' | 'binder' | 'binders' | 'weak'>, id: string,
+  kind: string | undefined, mode: InboxDragMode, multi = false): string {
+  const a = threadChipDropAction(thread, id, kind, mode, multi)
   if (a.kind === 'noop') return a.why
   if (a.kind === 'weak') return `Drop: ${id} gets a weak link to ${thread.name}`
-  const binds = a.replaces ? `becomes the binder of ${thread.name}, replacing ${a.replaces}` : `becomes the binder of ${thread.name}`
+  const others = threadBinders(thread)
+  const binds = a.replaces ? `becomes the binder of ${thread.name}, replacing ${a.replaces}`
+    : multi && others.length ? `becomes a binder of ${thread.name}, beside ${binderWords(others)}`
+      : `becomes the binder of ${thread.name}`
   if (a.kind === 'bind') return `Drop: ${id} ${binds}`
   return `Drop to choose: ${id} ${binds}${a.weakOk ? ', or gets a weak link' : ''}`
 }
@@ -335,8 +362,9 @@ export function threadTitle(thread: HubThread | null | undefined, contact: strin
   const s = threadStatus(thread)
   const state = s.state === 'closed' ? 'Closed: the next message in it reopens it'
     : [`This org: ${s.ours}`, s.theirs ? `the contact: ${s.theirs}` : null].filter(Boolean).join(' · ')
-  const binder = thread.binder
-    ? `Bound to ${threadNodeWords(thread.binder)}${thread.binder.pending ? ' (pending: the hub has not made the thread yet)' : ''}`
+  const all = threadBinders(thread)
+  const binder = all.length
+    ? `Bound to ${binderWords(all)}${all.some((b) => b.pending) ? ' (pending: the hub has not made the thread yet)' : ''}`
     // (USER 2026-12-04 m3f1af8bc29a9: a thread's first mail binds it; nobody writes in it before)
     : "Nobody is bound yet: the contact's first message binds it, to the org mailbox's holder"
   const weak = (thread.weak ?? []).length ? `Weak links: ${thread.weak.map((w) => w.name).join(', ')}` : null
@@ -374,8 +402,10 @@ export const THREAD_NOT_ON_HUB = 'The hub has not made this thread yet'
  *  can be bound. A weak link can always be added (its own row removes it). An open thread can be closed and a
  *  closed one reopened; both stay bound, since a closed thread keeps its links. Closing and reopening go to the
  *  hub, so they wait for a hub that has threads and for a thread the hub has made. */
-export function threadRowActions(t: Pick<HubThread, 'open' | 'known' | 'binder'>, support: ThreadSupport): ThreadRowActions {
-  const actions: ThreadRowAction[] = [...(t.binder ? ['move', 'unbind'] as const : ['bind'] as const), 'weak', t.open ? 'close' : 'reopen']
+export function threadRowActions(t: Pick<HubThread, 'open' | 'known' | 'binder'>, support: ThreadSupport, multi = false): ThreadRowActions {
+  // `multi`: the org allows several holders, so a bound thread is offered ANOTHER binder (a grant adds), not a move
+  const bound: ThreadRowAction[] = multi ? ['bind', 'unbind'] : ['move', 'unbind']
+  const actions: ThreadRowAction[] = [...(t.binder ? bound : ['bind'] as const), 'weak', t.open ? 'close' : 'reopen']
   const disabled: Partial<Record<ThreadRowAction, string>> = {}
   const state: ThreadRowAction = t.open ? 'close' : 'reopen'
   if (support !== 'ok') disabled[state] = NO_THREADS_HUB
@@ -412,13 +442,14 @@ export interface ThreadNode { id: string; state?: string | null; kind?: string |
  *  cannot hold one). Never the node that already holds that link, and never the binder as a weak link: a node is
  *  not both on one thread. By name. The engine still decides who may be granted what. */
 export function threadNodeChoices(nodes: Iterable<ThreadNode>, want: 'binder' | 'weak',
-  thread?: Pick<HubThread, 'binder' | 'weak'> | null): { id: string; project: boolean }[] {
+  thread?: Pick<HubThread, 'binder' | 'binders' | 'weak'> | null): { id: string; project: boolean }[] {
+  const binding = new Set(thread ? threadBinders(thread).map((b) => b.name) : [])
   const out: { id: string; project: boolean }[] = []
   for (const n of nodes) {
     const project = n.kind === 'project'
     if (n.state !== 'live' || n.isBearerOf || (!project && !n.tier)) continue
     if (want === 'weak' && project) continue
-    if (thread?.binder?.name === n.id) continue
+    if (binding.has(n.id)) continue
     if (want === 'weak' && (thread?.weak ?? []).some((w) => w.name === n.id)) continue
     out.push({ id: n.id, project })
   }
@@ -541,7 +572,7 @@ const changed = new Set<(org: string) => void>()
 let version = 0
 
 const rowSig = (t: HubThread): string => [t.peer, t.name, t.open ? 1 : 0, t.known ? 1 : 0,
-  t.binder ? `${t.binder.kind}:${t.binder.name}:${t.binder.pending ? 1 : 0}` : '', (t.weak ?? []).map((w) => w.name).join(','),
+  threadBinders(t).map((b) => `${b.kind}:${b.name}:${b.pending ? 1 : 0}`).join(','), (t.weak ?? []).map((w) => w.name).join(','),
   t.listening ? 1 : 0, t.active_now ? 1 : 0, t.peer_listening === null || t.peer_listening === undefined ? '' : t.peer_listening ? 1 : 0,
   t.peer_active_now ? 1 : 0].join('|')
 /** Everything a list of threads shows, as one string: two lists with the same signature draw the same. */
@@ -585,7 +616,7 @@ export function hubThreadOf(org: string, contact: string, name: string): HubThre
 /** The threads node `id` holds, for its desk header: as the binder (`primary`), then its weak links. */
 export function heldHubThreads(org: string, id: string): { thread: HubThread; role: 'primary' | 'weak' }[] {
   const list = orgs.get(org)?.list ?? []
-  return [...list.filter((t) => t.binder?.name === id).map((thread) => ({ thread, role: 'primary' as const })),
+  return [...list.filter((t) => threadBinders(t).some((b) => b.name === id)).map((thread) => ({ thread, role: 'primary' as const })),
     ...list.filter((t) => (t.weak ?? []).some((w) => w.name === id)).map((thread) => ({ thread, role: 'weak' as const }))]
 }
 /** Test hook: forget every org. */

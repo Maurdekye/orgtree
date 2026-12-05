@@ -26,7 +26,7 @@ import { ORG_INBOX_NOT_HERE } from './threadrefs'
 import {
   NO_THREADS_HUB, THREAD_FOLD, THREAD_FOLD_W, heldHubThreads, hubThreadOf, hubThreadsOf, hubThreadsSupport,
   hubThreadsVersion, mergeThreads, parseThreadKey, presetLinksWords, subscribeHubThreads, threadAddress, threadChipClass,
-  newThreadOff, noThreadsHubWhy, threadChipId, threadChips, threadContacts, threadKey, threadNodeChoices, threadNodeWords, threadPeer, threadRef,
+  newThreadOff, noThreadsHubWhy, threadBinders, threadChipId, threadChips, threadContacts, threadKey, threadNodeChoices, threadNodeWords, threadPeer, threadRef,
   presetBinderArg, threadRequestRow, threadRequestWords, threadRowActions, threadRows, threadNameNote, threadSlug, threadTitle, threadsSig, validThreadName,
 } from './hubthreads'
 import type { ThreadInbox, ThreadNode } from './hubthreads'
@@ -71,15 +71,16 @@ export function hubThreadMenuEntries(org: string, key: string, anchor: Element, 
     // THREADS-TODO(orgtree-desktop): the menu does not know the hubs' features (the store holds threads only), so
     // Close and Reopen are not disabled with NO_THREADS_HUB here; the engine's refusal is shown as a toast.
     const { disabled } = threadRowActions(thread, 'ok')
-    const binder = thread.binder
+    // every binder (several while the org allows several holders): one "Go to" and one "Unbind" each
+    const binders = threadBinders(thread)
     entries.push('sep')
-    if (binder && focusAgent) entries.push({ label: `Go to ${threadNodeWords(binder)}`, onSelect: () => focusAgent(binder.name) })
+    if (focusAgent) for (const b of binders) entries.push({ label: `Go to ${threadNodeWords(b)}`, onSelect: () => focusAgent(b.name) })
     // THREADS-TODO(orgtree-desktop): "Bind…" / "Move to another binder…" and "Add a weak link…" need a node picker
     // dialog here; until then they are offered on the thread's row of the Threads tab only.
-    if (binder) {
-      entries.push({ label: `Unbind ${threadNodeWords(binder)}`,
-        onSelect: () => sendThread(org, toast, { action: 'revoke', peer, thread: name, ...linkArg(binder), role: 'primary' },
-          `${threadNodeWords(binder)} no longer holds the thread ${name}`) })
+    for (const b of binders) {
+      entries.push({ label: `Unbind ${threadNodeWords(b)}`,
+        onSelect: () => sendThread(org, toast, { action: 'revoke', peer, thread: name, ...linkArg(b), role: 'primary' },
+          `${threadNodeWords(b)} no longer holds the thread ${name}`) })
     }
     if (thread.open) {
       entries.push({ label: 'Close thread', disabled: !!disabled.close, title: disabled.close,
@@ -171,7 +172,7 @@ export function HeldThreadChips({ org, id, toast }: { org: string; id: string; t
           <ThreadLink org={org} peer={t.peer} name={t.name} />
           <button type="button" className="chip-x" title={what} aria-label={what}
             onClick={() => sendThread(org, toast,
-              { action: 'revoke', peer: t.peer, thread: t.name, ...linkArg(role === 'weak' ? { name: id } : t.binder ?? { name: id }), role },
+              { action: 'revoke', peer: t.peer, thread: t.name, ...linkArg(role === 'weak' ? { name: id } : threadBinders(t).find((b) => b.name === id) ?? { name: id }), role },
               role === 'weak' ? `${id} no longer has a weak link to ${t.name}` : `${id} no longer holds the thread ${t.name}`)}>✕</button>
         </span>
       )
@@ -222,6 +223,8 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
   /** the agent to offer as the new thread's binder (the tile's "Open a thread…"); `newBinderSeq` is the request */
   newBinder?: string | null; newBinderSeq?: number }) {
   const support = hubThreadsSupport(inbox, net?.hubs ?? null)
+  // several holders allowed: a thread may have several binders, and a grant adds one (USER 2026-12-05 m626fc33b89af)
+  const multi = inbox?.multi_holder_enabled === true
   const tierOf = new Map(nodes.map((n) => [n.id, n.tier] as const))
   const feedSig = threadsSig(inbox?.threads)
   const [all, setAll] = useState<HubThread[] | null>(null)
@@ -326,7 +329,8 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
             {/* what each column holds, said once (the rows carry no labels of their own) */}
             <div className="org-threads-head" aria-hidden="true"><span>thread</span><span>handled by</span><span /></div>
             {rows.map(({ key, thread: t, pending }, i) => {
-              const { actions, disabled } = threadRowActions(t, support)
+              const { actions, disabled } = threadRowActions(t, support, multi)
+              const binders = threadBinders(t)
               const base = { peer: t.peer, thread: t.name }
               return (
                 <div key={key} role="listitem" className={'org-threads-row' + (t.open ? '' : ' closed') + (!t.open && rows[i - 1]?.thread.open !== false ? ' first-closed' : '')}>
@@ -339,8 +343,8 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
                     {!t.open ? <span className="org-threads-state">closed</span> : pending ? <span className="org-threads-state">pending</span> : null}
                   </span>
                   <span className="org-threads-links">
-                    {t.binder ? (
-                      <span className="badge aud-badge free">
+                    {binders.length ? binders.map((b) => (
+                      <span key={b.kind + ':' + b.name} className="badge aud-badge free">
                         {/* THE CHIP OF THE MAILBOX'S OWN HOLDERS (HolderChips in mail.tsx, the Mailbox tab beside this
                             one): the audience badge with the hearing mark, the tier chip, the name as the badge's own
                             text and the icon ✕. USER 2026-12-04 md23462e065a1: "these chips on the org mailbox threads
@@ -348,13 +352,13 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
                         <HearingIcon fontSize="inherit" />
                         {/* a project is named by its mark alone, as among the mailbox's holders (no "project " before it);
                             and no `thread-held` here: its 3 px gap is the desk's thread chip's, not this badge's 5 px */}
-                        <AgentName id={t.binder.name} onFocus={onFocusAgent}
-                          tier={t.binder.kind === 'project' ? 'project' : tierOf.get(t.binder.name)} />
-                        <button type="button" className="chip-x" title={`Unbind ${threadNodeWords(t.binder)}`} aria-label={`Unbind ${threadNodeWords(t.binder)}`}
-                          onClick={() => sendThread(slug, toast, { action: 'revoke', ...base, ...linkArg(t.binder!), role: 'primary' },
-                            `${threadNodeWords(t.binder!)} no longer holds the thread ${t.name}`, again)}><CloseIcon fontSize="inherit" /></button>
+                        <AgentName id={b.name} onFocus={onFocusAgent}
+                          tier={b.kind === 'project' ? 'project' : tierOf.get(b.name)} />
+                        <button type="button" className="chip-x" title={`Unbind ${threadNodeWords(b)}`} aria-label={`Unbind ${threadNodeWords(b)}`}
+                          onClick={() => sendThread(slug, toast, { action: 'revoke', ...base, ...linkArg(b), role: 'primary' },
+                            `${threadNodeWords(b)} no longer holds the thread ${t.name}`, again)}><CloseIcon fontSize="inherit" /></button>
                       </span>
-                    ) : <span className="org-threads-nobinder">no binder</span>}
+                    )) : <span className="org-threads-nobinder">no binder</span>}
                     {(t.weak ?? []).map((w) => (
                       <span key={w.name} className="badge aud-badge free weak-link">
                         <HearingIcon fontSize="inherit" />
@@ -367,9 +371,9 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
                   </span>
                   <span className="org-threads-actions">
                     {(actions.includes('bind') || actions.includes('move')) && (
-                      <NodePick label={t.binder ? 'Move to…' : 'Bind to…'} nodes={nodes} choices={threadNodeChoices(nodes, 'binder', t)}
+                      <NodePick label={!t.binder ? 'Bind to…' : multi ? 'Add a binder…' : 'Move to…'} nodes={nodes} choices={threadNodeChoices(nodes, 'binder', t)}
                         onPick={(l) => sendThread(slug, toast, { action: 'grant', ...base, ...linkArg(l), role: 'primary' },
-                          `${threadNodeWords(l)} now holds the thread ${t.name}`, again)} />
+                          `${threadNodeWords(l)} ${multi && t.binder ? 'also holds' : 'now holds'} the thread ${t.name}`, again)} />
                     )}
                     {actions.includes('weak') && (
                       <NodePick label="Add weak link…" nodes={nodes} choices={threadNodeChoices(nodes, 'weak', t)}
