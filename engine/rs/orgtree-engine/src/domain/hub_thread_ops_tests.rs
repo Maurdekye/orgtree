@@ -2107,3 +2107,69 @@ async fn a_preset_with_several_binders_binds_them_all_or_asks_for_the_one() {
     })
     .await;
 }
+
+/// Follow-up #1a: `status_report` / `active_for_hub` must emit each hub's originating `thread_ref`
+/// (`ot.hub_threads.hub_ref`) on both live (`active: true`) and inactive (`active: false`) entries so
+/// delayed reports for a reused thread name are dropped end-to-end.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn status_report_emits_hub_thread_ref_on_active_and_inactive_entries() {
+    faked(vec![], async {
+        let w = world().await;
+        w.known("101", "live-t", true, 1).await;
+        w.known("202", "idle-t", true, 1).await;
+        w.c.execute(
+            "INSERT INTO ot.hub_thread_links (org_id, peer, name, node_id, role, granted_by, pending)
+             VALUES ($1, $2, 'live-t', $3, 'primary', '@user', false),
+                    ($1, $2, 'idle-t', $4, 'primary', '@user', false)",
+            &[&w.org, &PEER, &w.scout, &w.mid],
+        )
+        .await
+        .unwrap();
+        let mark = chrono::DateTime::parse_from_rfc3339("2026-12-05T14:00:00.000Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        w.c.execute(
+            "UPDATE ot.hub_threads SET our_active_at = $2 WHERE org_id = $1 AND name IN ('live-t', 'idle-t')",
+            &[&w.org, &mark],
+        )
+        .await
+        .unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        w.e.agents.map.pin().insert(
+            w.scout,
+            Arc::new(crate::runtime::AgentHandle {
+                id: w.scout,
+                org_id: w.org,
+                tx,
+                view: arc_swap::ArcSwap::from_pointee(json!({ "busy": true })),
+                helpers: arc_swap::ArcSwap::from_pointee(json!({ "count": 0, "items": [], "truncated": false })),
+            }),
+        );
+
+        let report = hub_threads::status_report(&w.e, w.org).await.unwrap();
+        let payload = report.active_for_hub(HUB);
+        assert_eq!(
+            payload[WITH]["live-t"]["active"],
+            json!(true),
+            "live-t must be reported active: {payload}"
+        );
+        assert_eq!(
+            payload[WITH]["live-t"]["thread_ref"],
+            json!("101"),
+            "live-t must carry originating hub_ref as thread_ref: {payload}"
+        );
+        assert_eq!(
+            payload[WITH]["idle-t"]["active"],
+            json!(false),
+            "idle-t must be reported inactive with active_at: {payload}"
+        );
+        assert_eq!(
+            payload[WITH]["idle-t"]["thread_ref"],
+            json!("202"),
+            "idle-t must carry originating hub_ref as thread_ref: {payload}"
+        );
+    })
+    .await;
+}
