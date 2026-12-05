@@ -84,7 +84,7 @@ pub(crate) struct State {
     /// (org id, hub id) → the features its `/healthz` lists (`Features`), and when they were read
     features: papaya::HashMap<(i64, String), (Features, Instant)>,
     in_charge: papaya::HashMap<i64, i64>,
-    /// Hub threads (Mail hub 2.7.0; USER 2026-12-03 m3bdf028e3871): (org id, hub id) → the `thread_status` that
+    /// Hub threads (Mail hub 2.8.0 `client_kinds`): (org id, hub id) → the `thread_active` that
     /// hub was last told
     thread_said: papaya::HashMap<(i64, String), std::sync::Arc<Value>>,
     /// agent id → org id: the agents whose turns move what an org says of its hub threads (a thread's binder, a
@@ -295,6 +295,8 @@ pub(crate) struct Features {
     pub last_active: bool,
     /// `threads` (Mail hub 2.7.0): named side conversations (`net/threads.rs`)
     pub threads: bool,
+    /// `client_kinds` (Mail hub 2.8.0): symmetric client kinds (`agent/org` register, `thread_active` last seen)
+    pub client_kinds: bool,
 }
 
 impl Features {
@@ -302,7 +304,11 @@ impl Features {
     /// carries them once they were read, so the desktop can say beforehand that a hub has no threads.
     #[nolog]
     pub(crate) fn names(self) -> Vec<&'static str> {
-        [(self.last_active, "last_active"), (self.threads, "threads")].into_iter().filter(|f| f.0).map(|f| f.1).collect()
+        [(self.last_active, "last_active"), (self.threads, "threads"), (self.client_kinds, "client_kinds")]
+            .into_iter()
+            .filter(|f| f.0)
+            .map(|f| f.1)
+            .collect()
     }
 }
 
@@ -321,7 +327,7 @@ pub(crate) async fn hub_features_known(engine: &Engine, org_id: i64, hub_id: &st
     }
     let read = super::transport::healthz(addr, FEATURES_TIMEOUT).await.map(|health| {
         let lists = |name: &str| health["features"].as_array().is_some_and(|f| f.iter().any(|x| x == name));
-        Features { last_active: lists("last_active"), threads: lists("threads") }
+        Features { last_active: lists("last_active"), threads: lists("threads"), client_kinds: lists("client_kinds") }
     });
     // Another read of the same hub may have finished while this one waited (review 2026-12-04, @threads-astra):
     // what is in the cache NOW is what this read replaces or keeps, not what was there when it began.
@@ -371,10 +377,10 @@ pub(crate) async fn tell(engine: &Engine, p: &Part, hubs: &[(&str, &str, bool)],
     tell_with(engine, p, hubs, says, &std::collections::HashMap::new()).await
 }
 
-/// `tell`, and to each hub with an entry in `threads` (hub id → its `thread_status`; `threads::status` makes
-/// one only for hubs that list `threads`) also what the org says of its hub threads: when that changed, on a new
-/// connection, and with every refresh (the hub lets it lapse otherwise). A hub without an entry gets exactly the
-/// body it always got (USER 2026-12-03 m3bdf028e3871, plan section 6).
+/// `tell`, and to each hub with an entry in `threads` (hub id → its `thread_active`; `threads::status` makes
+/// one only for hubs that list `threads` and `client_kinds`) also the org's per-thread last-seen and active
+/// state: when that changed, on a new connection, and with every refresh. Legacy `thread_status` is retired
+/// and never sent. A hub without an entry gets exactly the body it always got.
 #[logged]
 pub(crate) async fn tell_with(engine: &Engine, p: &Part, hubs: &[(&str, &str, bool)], says: Says, threads: &std::collections::HashMap<String, Value>) {
     for (hid, addr, last_active) in hubs {
@@ -387,9 +393,13 @@ pub(crate) async fn tell_with(engine: &Engine, p: &Part, hubs: &[(&str, &str, bo
         if !moved && !due(engine.net.presence.said.pin().get(&key).copied(), says, now) {
             continue;
         }
-        let mut post = body(&p.net_slug, says, *last_active, chrono::Utc::now());
+        let clock_now = chrono::Utc::now();
+        let mut post = body(&p.net_slug, says, *last_active, clock_now);
         if let Some(r) = report {
-            post["thread_status"] = r.clone();
+            post["thread_active"] = r.clone();
+            if post.get("now").is_none() {
+                post["now"] = json!(crate::util::iso(clock_now));
+            }
         }
         let res = request(
             engine,
@@ -446,13 +456,18 @@ pub(crate) async fn tell_with(engine: &Engine, p: &Part, hubs: &[(&str, &str, bo
 pub(super) async fn declare(engine: &Engine, parts: &[Part]) {
     for p in parts {
         let mut hubs: Vec<(&str, &str, bool)> = Vec::new();
-        // the hubs that list `threads` (Mail hub 2.7.0): only they are told what the org says of its threads
-        let mut threaded: Vec<&str> = Vec::new();
+        // any hub with `threads`: compute local thread state (canvas dimming + local listening events);
+        // hubs with both `threads` and `client_kinds` (Mail hub 2.8.0) receive `thread_active` on the wire
+        let mut any_threads = false;
+        let mut thread_active_hubs: Vec<&str> = Vec::new();
         for (hid, addr) in p.hubs.iter().filter(|(hid, _)| p.registered.contains(hid) && connected(engine, p.org_id, hid)) {
             let features = hub_features(engine, p.org_id, hid, addr).await;
             hubs.push((hid.as_str(), addr.as_str(), features.last_active));
             if features.threads {
-                threaded.push(hid.as_str());
+                any_threads = true;
+                if features.client_kinds {
+                    thread_active_hubs.push(hid.as_str());
+                }
             }
         }
         if hubs.is_empty() {
@@ -467,8 +482,8 @@ pub(super) async fn declare(engine: &Engine, parts: &[Part]) {
                 continue;
             }
         };
-        // who is listening on each hub thread, for the hubs that list them (none: nothing is computed or sent)
-        let threads = super::threads::status(engine, p, &threaded).await;
+        // local listening + per-thread active/last-seen report for `client_kinds` hubs
+        let threads = super::threads::status(engine, p, any_threads, &thread_active_hubs).await;
         tell_with(engine, p, &hubs, says, &threads).await;
     }
 }

@@ -49,6 +49,7 @@ fn thread(id: &str, open: bool, rev: i64) -> HubThread {
         created_at: None,
         state_by: Some(OURS.into()),
         state_at: None,
+        active_at: None,
     }
 }
 
@@ -106,16 +107,6 @@ fn a_threads_contact_is_a_hub_address() {
         assert!(peer_of(bad).is_err(), "{bad:?}");
     }
     assert!(valid_address("a") && valid_address("acme.user_1-x") && !valid_address("") && !valid_address("-a") && !valid_address(&"a".repeat(129)));
-}
-
-#[test]
-#[nolog]
-fn a_thread_on_several_hubs_is_listened_to_when_any_hub_says_so() {
-    assert_eq!(merged_listening(None, None), None, "no hub says anything: nothing is shown");
-    assert_eq!(merged_listening(Some(true), Some(false)), Some(true));
-    assert_eq!(merged_listening(None, Some(true)), Some(true));
-    assert_eq!(merged_listening(Some(false), None), Some(false));
-    assert_eq!(merged_listening(Some(false), Some(false)), Some(false));
 }
 
 #[test]
@@ -223,26 +214,37 @@ fn a_passive_copy_says_why_its_reader_holds_it() {
 
 #[test]
 #[nolog]
-fn each_hub_is_told_its_own_threads_and_never_more_than_it_takes() {
+fn each_hub_is_told_its_own_active_threads_and_never_more_than_it_takes() {
+    let t1 = DateTime::parse_from_rfc3339("2026-12-05T14:00:00.000Z").unwrap().with_timezone(&Utc);
     let report = Report {
-        default: (true, false),
-        threads: vec![
-            ("h1".into(), "alex.3f9c2a".into(), "auth-fix".into(), (false, false)),
-            ("h2".into(), "alex.3f9c2a".into(), "notes".into(), (true, true)),
+        active_threads: vec![
+            ("h1".into(), "alex.3f9c2a".into(), "auth-fix".into(), true, Some(t1)),
+            ("h1".into(), "alex.3f9c2a".into(), "notes".into(), false, Some(t1)),
+            ("h2".into(), "alex.3f9c2a".into(), "billing".into(), true, None),
         ],
         listening: BTreeMap::new(),
+        active_now: BTreeSet::new(),
         agents: Vec::new(),
     };
     assert_eq!(
-        report.for_hub("h1"),
-        json!({ "default": { "listening": true, "active_now": false }, "threads": { "alex.3f9c2a": { "auth-fix": { "listening": false, "active_now": false } } } })
+        report.active_for_hub("h1"),
+        json!({
+            "alex.3f9c2a": {
+                "auth-fix": { "active": true, "active_at": "2026-12-05T14:00:00.000Z" },
+                "notes": { "active": false, "active_at": "2026-12-05T14:00:00.000Z" }
+            }
+        })
     );
-    assert_eq!(report.for_hub("h3"), json!({ "default": { "listening": true, "active_now": false }, "threads": {} }), "a hub that holds none of them: the default alone");
+    assert_eq!(
+        report.active_for_hub("h2"),
+        json!({ "alex.3f9c2a": { "billing": { "active": true } } })
+    );
+    assert_eq!(report.active_for_hub("h3"), json!({}), "a hub with no active threads gets an empty object");
     let many = Report {
-        default: (false, false),
-        threads: (0..MAX_OVERRIDES + 1).map(|i| ("h1".to_string(), "alex.3f9c2a".to_string(), format!("t{i}"), (true, false))).collect(),
+        active_threads: (0..MAX_OVERRIDES + 1).map(|i| ("h1".to_string(), "alex.3f9c2a".to_string(), format!("t{i}"), true, None)).collect(),
         listening: BTreeMap::new(),
+        active_now: BTreeSet::new(),
         agents: Vec::new(),
     };
-    assert_eq!(many.for_hub("h1")["threads"]["alex.3f9c2a"].as_object().map(|o| o.len()), Some(MAX_OVERRIDES), "the hub takes 2000 overrides");
+    assert_eq!(many.active_for_hub("h1")["alex.3f9c2a"].as_object().map(|o| o.len()), Some(MAX_OVERRIDES), "the hub takes 2000 entries");
 }

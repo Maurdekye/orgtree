@@ -291,13 +291,14 @@ async fn the_pass_tells_a_hub_with_last_active_the_turn_and_an_older_hub_only_a_
 #[test]
 #[nolog]
 fn a_hubs_features_are_named_as_its_healthz_names_them() {
-    assert_eq!(Features { last_active: true, threads: true }.names(), ["last_active", "threads"]);
-    assert_eq!(Features { last_active: true, threads: false }.names(), ["last_active"]);
+    assert_eq!(Features { last_active: true, threads: true, client_kinds: true }.names(), ["last_active", "threads", "client_kinds"]);
+    assert_eq!(Features { last_active: true, threads: true, client_kinds: false }.names(), ["last_active", "threads"]);
+    assert_eq!(Features { last_active: true, threads: false, client_kinds: false }.names(), ["last_active"]);
     assert!(Features::default().names().is_empty());
     let state = State::default();
     assert_eq!(state.features_read(1, "office"), None, "not read yet: nothing is said of it");
-    state.features.pin().insert((1, "office".to_string()), (Features { last_active: true, threads: false }, std::time::Instant::now()));
-    assert_eq!(state.features_read(1, "office"), Some(Features { last_active: true, threads: false }));
+    state.features.pin().insert((1, "office".to_string()), (Features { last_active: true, threads: false, client_kinds: false }, std::time::Instant::now()));
+    assert_eq!(state.features_read(1, "office"), Some(Features { last_active: true, threads: false, client_kinds: false }));
     assert_eq!(state.features_read(2, "office"), None);
     state.forget(1, "office");
     assert_eq!(state.features_read(1, "office"), None, "a lost connection forgets them");
@@ -308,7 +309,10 @@ fn a_hubs_features_are_named_as_its_healthz_names_them() {
 #[test]
 #[nolog]
 fn a_hubs_features_are_news_to_the_feed_when_first_known_or_changed() {
-    let (old, new) = (Features { last_active: true, threads: false }, Features { last_active: true, threads: true });
+    let (old, new) = (
+        Features { last_active: true, threads: false, client_kinds: false },
+        Features { last_active: true, threads: true, client_kinds: true },
+    );
     assert!(features_news(None, Some(old)), "first known");
     assert!(features_news(Some(old), Some(new)), "upgraded in place");
     assert!(features_news(Some(new), Some(old)));
@@ -321,7 +325,10 @@ fn a_hubs_features_are_news_to_the_feed_when_first_known_or_changed() {
 #[test]
 #[nolog]
 fn a_failed_read_keeps_a_newer_answer_of_a_hubs_features() {
-    let (old, new) = (Features { last_active: true, threads: false }, Features { last_active: true, threads: true });
+    let (old, new) = (
+        Features { last_active: true, threads: false, client_kinds: false },
+        Features { last_active: true, threads: true, client_kinds: false },
+    );
     let t = Instant::now();
     let (mid, later) = (t + Duration::from_secs(1), t + Duration::from_secs(2));
     // alone: a success is written; a failure keeps the cached answer until the next refresh; nothing known stays so

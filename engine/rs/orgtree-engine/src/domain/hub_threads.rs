@@ -5,7 +5,7 @@
 //! "thread" already means reply ownership in the org mailbox (`orginbox_jobs::threaded`, D13/D14).
 //!
 //! This module is the catalog and the mail path:
-//! - what each hub says of the org's threads (`hear_news`, `hear_status`; `net/threads.rs` carries the wire);
+//! - what each hub says of the org's threads (`hear_news`, `hear_active`; `net/threads.rs` carries the wire);
 //! - the read API other modules use (`list`, `get`, `binder`, `weak_links`, `links_of`, `view_json`);
 //! - routing in (`route_in`: the decision; `orginbox_jobs::publish` carries it out, and alone writes jobs), and the
 //!   rows held while a create-and-bind is pending (`release_held`);
@@ -105,12 +105,12 @@ pub struct ThreadView {
     /// every binder, the first granted first (several only while the org allows several org-mailbox holders)
     pub binders: Vec<Link>,
     pub weak: Vec<Link>,
-    /// our side, as section 5 computes it
+    /// our side, as section 5 computes it (local canvas dimming + turn activity)
     pub listening: bool,
     pub active_now: bool,
-    /// the other side, as heard; None: it reports nothing
-    pub peer_listening: Option<bool>,
+    /// the other side's per-thread activity (Mail hub 2.8.0 `client_kinds`: active now / last seen)
     pub peer_active_now: bool,
+    pub peer_active_at: Option<DateTime<Utc>>,
     pub created_by: Option<String>,
     pub state_by: Option<String>,
     pub state_at: Option<DateTime<Utc>>,
@@ -127,7 +127,7 @@ pub fn view_json(t: &ThreadView) -> Value {
         "binders": t.binders.iter().map(|b| json!({ "name": b.node, "kind": b.kind, "pending": b.pending })).collect::<Vec<_>>(),
         "weak": t.weak.iter().map(|w| json!({ "name": w.node })).collect::<Vec<_>>(),
         "listening": t.listening, "active_now": t.active_now,
-        "peer_listening": t.peer_listening, "peer_active_now": t.peer_active_now,
+        "peer_active_now": t.peer_active_now, "peer_active_at": t.peer_active_at.map(crate::util::iso),
         "state_by": t.state_by,
     })
 }
@@ -203,18 +203,7 @@ pub async fn get(c: &(impl GenericClient + Sync), org: i64, peer: &str, name: &s
 fn blank(peer: &str, name: &str, known: bool) -> ThreadView {
     ThreadView {
         peer: peer.to_string(), name: name.to_string(), open: false, hubs: Vec::new(), known, binder: None, binders: Vec::new(), weak: Vec::new(),
-        listening: false, active_now: false, peer_listening: None, peer_active_now: false, created_by: None, state_by: None, state_at: None,
-    }
-}
-
-/// What several hubs heard of the other side, as one answer: listening on any is listening; a report that is not
-/// listening is "not listening"; none is none.
-#[nolog]
-pub(crate) fn merged_listening(a: Option<bool>, b: Option<bool>) -> Option<bool> {
-    match (a, b) {
-        (Some(true), _) | (_, Some(true)) => Some(true),
-        (None, None) => None,
-        _ => Some(false),
+        listening: false, active_now: false, peer_active_now: false, peer_active_at: None, created_by: None, state_by: None, state_at: None,
     }
 }
 
@@ -222,7 +211,7 @@ pub(crate) fn merged_listening(a: Option<bool>, b: Option<bool>) -> Option<bool>
 async fn views(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>, name: Option<&str>) -> Result<Vec<ThreadView>> {
     let rows = c
         .query(
-            "SELECT peer, name, hub, open, created_by, state_by, state_at, peer_listening, peer_active_now
+            "SELECT peer, name, hub, open, created_by, state_by, state_at, peer_active_now, peer_active_at
                FROM ot.hub_threads WHERE org_id = $1 AND ($2::text IS NULL OR peer = $2) AND ($3::text IS NULL OR name = $3)
               ORDER BY peer, name, hub",
             &[&org, &peer, &name],
@@ -235,7 +224,8 @@ async fn views(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>, na
         let (hub, open): (String, bool) = (r.get(2), r.get(3));
         let (created_by, state_by): (Option<String>, Option<String>) = (r.get(4), r.get(5));
         let state_at: Option<DateTime<Utc>> = r.get(6);
-        let (listening, active): (Option<bool>, Option<bool>) = (r.get(7), r.get(8));
+        let active: Option<bool> = r.get(7);
+        let active_at: Option<DateTime<Utc>> = r.get(8);
         // open while any hub that holds it says so
         v.open |= open;
         v.hubs.push(hub);
@@ -247,8 +237,10 @@ async fn views(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>, na
             v.state_by = state_by;
             v.state_at = state_at;
         }
-        v.peer_listening = merged_listening(v.peer_listening, listening);
         v.peer_active_now |= active == Some(true);
+        if active_at.is_some() && active_at > v.peer_active_at {
+            v.peer_active_at = active_at;
+        }
     }
     for (p, n, link) in links(c, org, peer, name).await? {
         let v = out.entry((p.clone(), n.clone())).or_insert_with(|| blank(&p, &n, false));
@@ -455,14 +447,21 @@ pub async fn hear_news(engine: &std::sync::Arc<Engine>, org_id: i64, hub: &str, 
             // what the other side reported belongs to the thread it reported it for: another id starts with none
             Op::Put(t) => {
                 tx.execute(
-                    "INSERT INTO ot.hub_threads AS t (org_id, hub, peer, name, hub_ref, open, rev, created_by, created_at, state_by, state_at, stale)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, false)
+                    "INSERT INTO ot.hub_threads AS t (org_id, hub, peer, name, hub_ref, open, rev, created_by, created_at, state_by, state_at, peer_active_at, stale)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, false)
                      ON CONFLICT (org_id, hub, peer, name) DO UPDATE SET
-                       peer_listening = CASE WHEN t.hub_ref = EXCLUDED.hub_ref THEN t.peer_listening END,
+                       peer_listening = NULL,
                        peer_active_now = CASE WHEN t.hub_ref = EXCLUDED.hub_ref THEN t.peer_active_now END,
+                       peer_active_at = CASE
+                         WHEN t.hub_ref <> EXCLUDED.hub_ref THEN EXCLUDED.peer_active_at
+                         WHEN EXCLUDED.peer_active_at IS NULL THEN t.peer_active_at
+                         WHEN t.peer_active_at IS NULL OR EXCLUDED.peer_active_at > t.peer_active_at THEN EXCLUDED.peer_active_at
+                         ELSE t.peer_active_at
+                       END,
+                       our_active_at = CASE WHEN t.hub_ref = EXCLUDED.hub_ref THEN t.our_active_at END,
                        hub_ref = EXCLUDED.hub_ref, open = EXCLUDED.open, rev = EXCLUDED.rev, created_by = EXCLUDED.created_by,
                        created_at = EXCLUDED.created_at, state_by = EXCLUDED.state_by, state_at = EXCLUDED.state_at, stale = false",
-                    &[&org_id, &hub, &format!("@net:{}", t.with), &t.thread, &t.id, &t.open, &t.rev, &t.created_by, &t.created_at, &t.state_by, &t.state_at],
+                    &[&org_id, &hub, &format!("@net:{}", t.with), &t.thread, &t.id, &t.open, &t.rev, &t.created_by, &t.created_at, &t.state_by, &t.state_at, &t.active_at],
                 )
                 .await?;
             }
@@ -574,93 +573,55 @@ pub async fn hear_news(engine: &std::sync::Arc<Engine>, org_id: i64, hub: &str, 
     Ok(())
 }
 
-#[nolog]
-fn listening_word(state: Option<bool>) -> &'static str {
-    match state {
-        Some(true) => "active",
-        Some(false) => "inactive",
-        None => "unavailable",
-    }
-}
-
-#[nolog]
-fn heard_listening(rows: &[tokio_postgres::Row]) -> BTreeMap<(String, String), Option<bool>> {
-    rows.iter()
-        .map(|r| {
-            let (any, said): (Option<bool>, Option<bool>) = (r.get(2), r.get(3));
-            let state = if any == Some(true) { Some(true) } else if said == Some(true) { Some(false) } else { None };
-            ((r.get(0), r.get(1)), state)
-        })
-        .collect()
-}
-
-/// What the other side reports of the org's open threads on one hub: the whole map of a poll answer (a thread not
-/// in it has no status). Written only where it differs. `quiet`: the first word on a connection is no news;
-/// later, a thread whose listening changed (over all the hubs that hold it) says `thread.listening.changed`.
+/// Which threads the other side is active in now on one hub (`thread_active`, Mail hub 2.8.0 `client_kinds`):
+/// written only where it differs. `peer_active_at` is kept on the row from thread news and never cleared here.
 #[logged]
-pub async fn hear_status(engine: &Engine, org_id: i64, hub: &str, status: &BTreeMap<(String, String), (bool, bool)>, quiet: bool) -> Result<()> {
+pub async fn hear_active(engine: &Engine, org_id: i64, hub: &str, active: &BTreeSet<(String, String)>) -> Result<()> {
     let mut c = engine.db.get().await?;
     let had = c
         .query(
-            "SELECT peer, name, peer_listening, peer_active_now FROM ot.hub_threads
-              WHERE org_id = $1 AND hub = $2 AND (peer_listening IS NOT NULL OR peer_active_now IS NOT NULL)",
+            "SELECT peer, name FROM ot.hub_threads
+              WHERE org_id = $1 AND hub = $2 AND peer_active_now = true",
             &[&org_id, &hub],
         )
         .await?;
-    let mut set: Vec<(String, String, Option<(bool, bool)>)> = Vec::new();
+    let mut set: Vec<(String, String, bool)> = Vec::new();
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
     for r in &had {
         let key: (String, String) = (r.get(0), r.get(1));
-        let was: (Option<bool>, Option<bool>) = (r.get(2), r.get(3));
-        match status.get(&key) {
-            Some(now) if was == (Some(now.0), Some(now.1)) => {}
-            Some(now) => set.push((key.0.clone(), key.1.clone(), Some(*now))),
-            None => set.push((key.0.clone(), key.1.clone(), None)),
+        if !active.contains(&key) {
+            set.push((key.0.clone(), key.1.clone(), false));
         }
         seen.insert(key);
     }
-    for (key, now) in status {
+    for key in active {
         if !seen.contains(key) {
-            set.push((key.0.clone(), key.1.clone(), Some(*now)));
+            set.push((key.0.clone(), key.1.clone(), true));
         }
     }
     if set.is_empty() {
         return Ok(());
     }
-    const MERGED: &str = "SELECT h.peer, h.name, bool_or(coalesce(h.peer_listening, false)), bool_or(h.peer_listening IS NOT NULL)
-          FROM ot.hub_threads h
-          JOIN (SELECT DISTINCT * FROM unnest($2::text[], $3::text[]) AS u(peer, name)) n ON n.peer = h.peer AND n.name = h.name
-         WHERE h.org_id = $1 GROUP BY h.peer, h.name";
-    let (peers, names): (Vec<String>, Vec<String>) = set.iter().map(|s| (s.0.clone(), s.1.clone())).unzip();
     let tx = c.transaction().await?;
-    let before = heard_listening(&tx.query(MERGED, &[&org_id, &peers, &names]).await?);
     let mut written = 0;
-    for (peer, name, now) in &set {
+    for (peer, name, on) in &set {
         written += tx
             .execute(
-                "UPDATE ot.hub_threads SET peer_listening = $5, peer_active_now = $6 WHERE org_id = $1 AND hub = $2 AND peer = $3 AND name = $4",
-                &[&org_id, &hub, peer, name, &now.map(|s| s.0), &now.map(|s| s.1)],
+                "UPDATE ot.hub_threads SET peer_active_now = $5 WHERE org_id = $1 AND hub = $2 AND peer = $3 AND name = $4",
+                &[&org_id, &hub, peer, name, on],
             )
             .await?;
     }
-    let after = heard_listening(&tx.query(MERGED, &[&org_id, &peers, &names]).await?);
     tx.commit().await?;
     drop(c);
-    if written == 0 {
-        return Ok(());
-    }
-    changes::notify_id(engine, org_id, vec![Change::OrgInbox]);
-    if !quiet {
-        for (key, now) in &after {
-            if before.get(key).copied().flatten() != *now {
-                crate::domain::hub_thread_events::emit(engine, org_id, "thread.listening.changed", &key.0, &key.1, json!({ "side": "them", "state": listening_word(*now) }), None);
-            }
-        }
+    if written > 0 {
+        changes::notify_id(engine, org_id, vec![Change::OrgInbox]);
     }
     Ok(())
 }
 
-/// A hub's connection went down: what the other side reported there is the hub's memory, and no longer known.
+/// A hub's connection went down: live per-thread active flags from that hub are no longer known (stored
+/// `peer_active_at` last-seen timestamps stay).
 #[logged]
 pub async fn forget_status(engine: &Engine, org_id: i64, hub: &str) -> Result<()> {
     let n = engine
@@ -668,8 +629,8 @@ pub async fn forget_status(engine: &Engine, org_id: i64, hub: &str) -> Result<()
         .get()
         .await?
         .execute(
-            "UPDATE ot.hub_threads SET peer_listening = NULL, peer_active_now = NULL
-              WHERE org_id = $1 AND hub = $2 AND (peer_listening IS NOT NULL OR peer_active_now IS NOT NULL)",
+            "UPDATE ot.hub_threads SET peer_listening = NULL, peer_active_now = false
+              WHERE org_id = $1 AND hub = $2 AND (peer_listening IS NOT NULL OR peer_active_now = true)",
             &[&org_id, &hub],
         )
         .await?;
@@ -679,15 +640,34 @@ pub async fn forget_status(engine: &Engine, org_id: i64, hub: &str) -> Result<()
     Ok(())
 }
 
-/// At the engine's start: nothing a former run heard of the other sides is known any more (each hub says it
-/// again with its first poll answer).
+/// At the engine's start: live active flags from a former run are cleared (each hub sends `thread_active` again
+/// with its first poll answer).
 #[logged]
 pub async fn clear_statuses(engine: &Engine) -> Result<()> {
     engine
         .db
         .get()
         .await?
-        .execute("UPDATE ot.hub_threads SET peer_listening = NULL, peer_active_now = NULL WHERE peer_listening IS NOT NULL OR peer_active_now IS NOT NULL", &[])
+        .execute(
+            "UPDATE ot.hub_threads SET peer_listening = NULL, peer_active_now = false WHERE peer_listening IS NOT NULL OR peer_active_now = true",
+            &[],
+        )
+        .await?;
+    Ok(())
+}
+
+/// An outbound thread message was accepted by a hub: raise this thread's monotonic `our_active_at` high-water
+/// mark across all hub rows for `(org_id, peer, name)`.
+#[logged]
+pub async fn thread_sent<C: GenericClient + Sync>(client: &C, org_id: i64, peer: &str, name: &str) -> Result<()> {
+    let now = Utc::now();
+    client
+        .execute(
+            "UPDATE ot.hub_threads SET our_active_at = $4
+              WHERE org_id = $1 AND peer = $2 AND name = $3
+                AND (our_active_at IS NULL OR our_active_at < $4)",
+            &[&org_id, &peer, &name, &now],
+        )
         .await?;
     Ok(())
 }
@@ -1402,20 +1382,16 @@ pub(crate) async fn only_threads(engine: &Engine, org_id: i64, agent: i64, refus
     )))
 }
 
-/// What the sender is told beside "Queued": the thread, that a closed one is reopened by the message, and that
-/// nobody is listening on the other side when the hub says so (plan section 4.5: Inactive never refuses mail).
+/// What the sender is told beside "Queued": the thread, and that a closed one is reopened by the message.
 #[logged]
 pub(crate) async fn sent_note(engine: &Engine, org_id: i64, plan: &SendPlan) -> String {
     let mut note = format!(" It goes out in thread {}.", plan.thread);
     let Ok(c) = engine.db.get().await else { return note };
-    let Ok(rows) = c.query("SELECT open, peer_listening FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3", &[&org_id, &plan.peer, &plan.thread]).await else {
+    let Ok(rows) = c.query("SELECT open FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3", &[&org_id, &plan.peer, &plan.thread]).await else {
         return note;
     };
-    let heard = rows.iter().fold(None, |all, r| merged_listening(all, r.get::<_, Option<bool>>(1)));
     if !rows.is_empty() && !rows.iter().any(|r| r.get::<_, bool>(0)) {
         note.push_str(" The thread is closed: this message reopens it.");
-    } else if heard == Some(false) {
-        note.push_str(&format!(" Nobody is listening on it at {} right now (it shows Inactive there); the message waits.", plan.peer));
     }
     note
 }
@@ -1588,6 +1564,9 @@ pub(crate) struct OurSide {
     pub default: (bool, bool),
     /// `(peer, name)` of each thread with a settled binder: its own `(listening, active_now)`
     pub bound: BTreeMap<(String, String), (bool, bool)>,
+    /// `(peer, name)` of each thread bound to one or more live agents: `Vec<(agent_id, granted_at)>`
+    /// (turn ends at or after each binding's `granted_at` raise that thread's `our_active_at`)
+    pub bound_agents: BTreeMap<(String, String), Vec<(i64, DateTime<Utc>)>>,
     /// the agents whose turns move any of it: those in charge of the mailbox, bound agents, and the workers of
     /// bound projects
     pub agents: Vec<i64>,
@@ -1634,7 +1613,7 @@ pub(crate) async fn our_side(c: &(impl GenericClient + Sync), org: i64, multi: b
     let default = status_rule(g, reach, at_work);
     let binders = c
         .query(
-            "SELECT l.id, l.peer, l.name, a.id, a.kind, a.halt IS NULL AND a.frozen IS NULL
+            "SELECT l.id, l.peer, l.name, a.id, a.kind, a.halt IS NULL AND a.frozen IS NULL, l.granted_at
                FROM ot.hub_thread_links l JOIN ot.agents a ON a.id = l.node_id AND a.state = 'live'
               WHERE l.org_id = $1 AND l.role = 'primary' AND l.ended_at IS NULL AND NOT l.pending
               ORDER BY l.id LIMIT 2000",
@@ -1654,9 +1633,10 @@ pub(crate) async fn our_side(c: &(impl GenericClient + Sync), org: i64, multi: b
     let mut heard: BTreeMap<i64, bool> = BTreeMap::new();
     let mut bound = BTreeMap::new();
     let mut seen: BTreeMap<(String, String), (bool, bool)> = BTreeMap::new();
+    let mut bound_agents: BTreeMap<(String, String), Vec<(i64, DateTime<Utc>)>> = BTreeMap::new();
     for r in &binders {
         let (link, peer, name): (i64, String, String) = (r.get(0), r.get(1), r.get(2));
-        let (node, kind, able): (i64, String, bool) = (r.get(3), r.get(4), r.get(5));
+        let (node, kind, able, granted_at): (i64, String, bool, DateTime<Utc>) = (r.get(3), r.get(4), r.get(5), r.get(6));
         let (takes, in_turn) = if kind == "project" {
             // listening while an agent that can run listens on it, or on a project its relays reach
             let cached = heard.get(&node).copied();
@@ -1672,6 +1652,7 @@ pub(crate) async fn our_side(c: &(impl GenericClient + Sync), org: i64, multi: b
         } else {
             // live, not halted, not frozen; an available mailbox holder does not stand in for it
             agents.insert(node);
+            bound_agents.entry((peer.clone(), name.clone())).or_default().push((node, granted_at));
             (able, busy.contains(&node))
         };
         // several binders: listening while ANY can take the mail, active now while ANY is in a turn (as the
@@ -1682,46 +1663,54 @@ pub(crate) async fn our_side(c: &(impl GenericClient + Sync), org: i64, multi: b
         bound.insert((peer, name), status_rule(g, takes, in_turn));
     }
     agents.extend(holding.iter().map(|h| h.0));
-    Ok(OurSide { default, bound, agents: agents.into_iter().collect() })
+    Ok(OurSide { default, bound, bound_agents, agents: agents.into_iter().collect() })
 }
 
-/// The most overrides one report carries (the hub's own cap).
+/// The most thread entries one `thread_active` report carries (the hub's own cap).
 pub(crate) const MAX_OVERRIDES: usize = 2000;
 
-/// What an org tells its hubs of its threads (`POST /api/presence` `thread_status`; contract section 5).
+/// What an org tracks locally and reports to `client_kinds` hubs (`POST /api/presence {thread_active}`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Report {
-    pub default: (bool, bool),
-    /// `(hub, with, thread, status)`: an open bound thread on that hub whose status differs from the default
-    pub threads: Vec<(String, String, String, (bool, bool))>,
-    /// `(peer, name)` of every open thread: the listening reported for it (`thread.listening.changed`)
+    /// `(hub, with, thread, active_now, active_at)`: open threads on that hub that are active now or have a
+    /// recorded last-seen time (`our_active_at`)
+    pub active_threads: Vec<(String, String, String, bool, Option<DateTime<Utc>>)>,
+    /// `(peer, name)` of every open thread: the local listening flag (canvas dimming + local `thread.listening.changed`)
     pub listening: BTreeMap<(String, String), bool>,
+    /// `(peer, name)` of every open thread that is active right now (used on the next pass to notice turn ends)
+    pub active_now: BTreeSet<(String, String)>,
     /// the agents whose turns move it: they kick the network pass, as the agents in charge of the mailbox do
     pub agents: Vec<i64>,
 }
 
 impl Report {
-    /// The `thread_status` of the presence post to one hub: the default, and that hub's overrides.
+    /// The `thread_active` object of the presence post to one `client_kinds` hub:
+    /// `{ "<with>": { "<thread>": { "active": bool, "active_at"?: RFC3339 } } }`.
     #[nolog]
-    pub fn for_hub(&self, hub: &str) -> Value {
-        let mut threads = serde_json::Map::new();
+    pub fn active_for_hub(&self, hub: &str) -> Value {
+        let mut by_peer = serde_json::Map::new();
         let mut said = 0;
-        for (h, with, name, s) in &self.threads {
+        for (h, with, name, active, active_at) in &self.active_threads {
             if h != hub || said >= MAX_OVERRIDES {
                 continue;
             }
-            let of_peer = threads.entry(with.clone()).or_insert_with(|| json!({}));
-            of_peer[name.as_str()] = json!({ "listening": s.0, "active_now": s.1 });
+            let of_peer = by_peer.entry(with.clone()).or_insert_with(|| json!({}));
+            let mut entry = json!({ "active": active });
+            if let Some(at) = active_at {
+                entry["active_at"] = json!(crate::util::iso(*at));
+            }
+            of_peer[name.as_str()] = entry;
             said += 1;
         }
-        json!({ "default": { "listening": self.default.0, "active_now": self.default.1 }, "threads": threads })
+        Value::Object(by_peer)
     }
 }
 
-/// The report of one org, from the live runtime (who is in a turn) and its effective settings. Only overrides
-/// that differ from the default are said, for open threads with a binder.
+/// The report of one org, from the live runtime (who is in a turn) and its effective settings.
+/// Raises monotonic `ot.hub_threads.our_active_at` whenever a bound agent finishes a turn after binding
+/// or an active thread transitions from `active_now: true` to `false`.
 #[logged]
-pub async fn status_report(engine: &Engine, org_id: i64) -> Result<Report> {
+pub async fn status_report(engine: &Engine, org_id: i64, prev_active: &BTreeSet<(String, String)>) -> Result<Report> {
     let c = engine.db.get().await?;
     let raw: Value = c.query_one("SELECT settings FROM ot.orgs WHERE id = $1", &[&org_id]).await?.get(0);
     let multi = crate::feed::groups::effective_settings(&raw, &engine.settings.defaults())["org_inbox_multi_holder"].as_bool().unwrap_or(false);
@@ -1734,18 +1723,94 @@ pub async fn status_report(engine: &Engine, org_id: i64) -> Result<Report> {
             .collect()
     };
     let ours = our_side(&**c, org_id, multi, &busy).await?;
-    let rows = c.query("SELECT hub, peer, name FROM ot.hub_threads WHERE org_id = $1 AND open ORDER BY peer, name, hub LIMIT 5000", &[&org_id]).await?;
-    let mut threads = Vec::new();
-    let mut listening = BTreeMap::new();
+    let rows = c
+        .query(
+            "SELECT hub, peer, name, our_active_at FROM ot.hub_threads WHERE org_id = $1 AND open ORDER BY peer, name, hub LIMIT 5000",
+            &[&org_id],
+        )
+        .await?;
+    // Batch-read last finished turn end for every live agent bound to any open thread
+    let mut agent_ids: Vec<i64> = ours.bound_agents.values().flat_map(|v| v.iter().map(|(id, _)| *id)).collect();
+    agent_ids.sort_unstable();
+    agent_ids.dedup();
+    let ends: BTreeMap<i64, DateTime<Utc>> = if agent_ids.is_empty() {
+        BTreeMap::new()
+    } else {
+        crate::domain::orginbox::last_turn_ends(&**c, &agent_ids)
+            .await?
+            .into_iter()
+            .filter_map(|(id, end)| end.map(|t| (id, t)))
+            .collect()
+    };
+    let now = Utc::now();
+    // Collect per-thread stored max `our_active_at` across hubs
+    let mut stored_at: BTreeMap<(String, String), Option<DateTime<Utc>>> = BTreeMap::new();
     for r in &rows {
-        let (hub, peer, name): (String, String, String) = (r.get(0), r.get(1), r.get(2));
-        let own = ours.bound.get(&(peer.clone(), name.clone())).copied();
-        listening.insert((peer.clone(), name.clone()), own.unwrap_or(ours.default).0);
-        if let Some(s) = own.filter(|s| *s != ours.default) {
-            threads.push((hub, peer.trim_start_matches("@net:").to_string(), name, s));
+        let key: (String, String) = (r.get(1), r.get(2));
+        let at: Option<DateTime<Utc>> = r.get(3);
+        let slot = stored_at.entry(key).or_insert(None);
+        if at.is_some() && at > *slot {
+            *slot = at;
         }
     }
-    Ok(Report { default: ours.default, threads, listening, agents: ours.agents })
+    let mut listening = BTreeMap::new();
+    let mut active_now = BTreeSet::new();
+    let mut effective_at: BTreeMap<(String, String), Option<DateTime<Utc>>> = BTreeMap::new();
+    for (key, stored) in &stored_at {
+        let (listens, active) = ours.bound.get(key).copied().unwrap_or(ours.default);
+        listening.insert(key.clone(), listens);
+        if active {
+            active_now.insert(key.clone());
+        }
+        let mut cand: Option<DateTime<Utc>> = None;
+        if let Some(binders) = ours.bound_agents.get(key) {
+            for (aid, granted_at) in binders {
+                if let Some(&ended) = ends.get(aid) {
+                    if ended >= *granted_at {
+                        cand = Some(cand.map_or(ended, |t| t.max(ended)));
+                    }
+                }
+            }
+        }
+        if prev_active.contains(key) && !active {
+            cand = Some(cand.map_or(now, |t| t.max(now)));
+        }
+        let best = match (stored, cand) {
+            (Some(s), Some(n)) if n > *s => {
+                c.execute(
+                    "UPDATE ot.hub_threads SET our_active_at = $4
+                      WHERE org_id = $1 AND peer = $2 AND name = $3
+                        AND (our_active_at IS NULL OR our_active_at < $4)",
+                    &[&org_id, &key.0, &key.1, &n],
+                )
+                .await?;
+                Some(n)
+            }
+            (None, Some(n)) => {
+                c.execute(
+                    "UPDATE ot.hub_threads SET our_active_at = $4
+                      WHERE org_id = $1 AND peer = $2 AND name = $3
+                        AND (our_active_at IS NULL OR our_active_at < $4)",
+                    &[&org_id, &key.0, &key.1, &n],
+                )
+                .await?;
+                Some(n)
+            }
+            (s, _) => *s,
+        };
+        effective_at.insert(key.clone(), best);
+    }
+    let mut active_threads = Vec::new();
+    for r in &rows {
+        let (hub, peer, name): (String, String, String) = (r.get(0), r.get(1), r.get(2));
+        let key = (peer.clone(), name.clone());
+        let is_active = active_now.contains(&key);
+        let at = effective_at.get(&key).copied().flatten();
+        if is_active || at.is_some() {
+            active_threads.push((hub, peer.trim_start_matches("@net:").to_string(), name, is_active, at));
+        }
+    }
+    Ok(Report { active_threads, listening, active_now, agents: ours.agents })
 }
 
 // ------------------------------------------------------------ notices

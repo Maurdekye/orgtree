@@ -80,7 +80,7 @@ impl World {
     /// The hub says the thread is there (its answer to a create, or its news).
     #[nolog]
     async fn known(&self, id: &str, name: &str, open: bool, rev: i64) {
-        let t = HubThread { id: id.into(), with: WITH.into(), thread: name.into(), open, rev, created_by: Some(OURS.into()), created_at: None, state_by: Some(OURS.into()), state_at: None };
+        let t = HubThread { id: id.into(), with: WITH.into(), thread: name.into(), open, rev, created_by: Some(OURS.into()), created_at: None, state_by: Some(OURS.into()), state_at: None, active_at: None };
         hub_threads::hear_news(&self.e, self.org, HUB, OURS, &[News::Is(t)], None).await.unwrap();
     }
     #[nolog]
@@ -1741,7 +1741,7 @@ async fn a_hub_without_threads_refuses_a_new_thread_before_anything_is_written()
     // 6. REOPENING asks only the hubs that have threads (review, @threads-astra): the thread is known on both
     //    (a row kept from when the older endpoint had it); the older hub is named and not asked
     for hub in ["old-first", "new-second"] {
-        let t = HubThread { id: "t-held".into(), with: contact.into(), thread: "kept".into(), open: false, rev: 1, created_by: Some(OURS.into()), created_at: None, state_by: Some(OURS.into()), state_at: None };
+        let t = HubThread { id: "t-held".into(), with: contact.into(), thread: "kept".into(), open: false, rev: 1, created_by: Some(OURS.into()), created_at: None, state_by: Some(OURS.into()), state_at: None, active_at: None };
         hub_threads::hear_news(&w.e, w.org, hub, OURS, &[News::Is(t)], None).await.unwrap();
     }
     let held = || async {

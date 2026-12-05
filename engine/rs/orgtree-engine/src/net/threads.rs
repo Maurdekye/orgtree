@@ -7,7 +7,7 @@
 //! - **Asking**: the poll (the HTTP long poll and the stream's poll frame) carries `{"threads": {"<our address>":
 //!   "<cursor>"}}` for the members whose hub lists `threads`, and nothing new otherwise: a hub without the feature
 //!   sees exactly the requests it always saw. A poll that asked names each message's thread (`thread`) and
-//!   carries thread news and the other side's `thread_status`; the cursor is kept with the news it follows.
+//!   carries thread news and the other side's `thread_active`; the cursor is kept with the news it follows.
 //! - **A poll is never sent plain to a hub that may have threads**: a thread message polled without asking
 //!   arrives without its `thread` and would be filed in the main conversation, to the mailbox holders. So the
 //!   first polls of a connection wait for the hub's features (`Ask::Later`), and a hub that refuses a poll for
@@ -19,7 +19,7 @@
 //!
 //! Which node handles a thread never rides the wire: a hub is told a thread's name and nothing else.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -47,6 +47,8 @@ pub struct HubThread {
     pub created_at: Option<DateTime<Utc>>,
     pub state_by: Option<String>,
     pub state_at: Option<DateTime<Utc>>,
+    /// Mail hub 2.8.0 (`client_kinds`): when the contact was last active in this thread
+    pub active_at: Option<DateTime<Utc>>,
 }
 
 /// What a create came to: the hub made the thread, or one of that name was there (it is never taken over).
@@ -63,12 +65,10 @@ pub enum Created {
 pub(crate) struct State {
     /// connections that went down ((org id, hub id)): what the other side reported there is no longer known
     lost: papaya::HashSet<(i64, String)>,
-    /// connections whose status map was heard since they came up: the first word is no news
-    heard: papaya::HashSet<(i64, String)>,
     /// the engine's first pass cleared what a former run had heard
     started: AtomicBool,
     /// org id → what it last reported of its threads: a change redraws the desktop's list and says
-    /// `thread.listening.changed`
+    /// `thread.listening.changed` (local side only)
     reported: papaya::HashMap<i64, Arc<Report>>,
 }
 
@@ -76,7 +76,6 @@ impl State {
     /// The org's connection to this hub went down.
     #[nolog]
     pub(super) fn forget(&self, org_id: i64, hub_id: &str) {
-        self.heard.pin().remove(&(org_id, hub_id.to_string()));
         self.lost.pin().insert((org_id, hub_id.to_string()));
     }
 }
@@ -105,6 +104,7 @@ pub(crate) fn parse(v: &Value) -> Option<HubThread> {
         created_at: time("created_at"),
         state_by: who("state_by"),
         state_at: time("state_at"),
+        active_at: time("active_at"),
     })
 }
 
@@ -126,19 +126,19 @@ pub(crate) fn valid_cursor(cursor: &str) -> bool {
     cursor.len() <= 18 && cursor.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// The other side's word on the org's open threads on one hub (`thread_status[<our address>]` of a poll
-/// answer): `(peer, thread)` → `(listening, active_now)`. Anything malformed is left out.
+/// Which threads the other side is active in now on one hub (`thread_active[<our address>]` of a poll
+/// answer, Mail hub 2.8.0 `client_kinds`): `{peer: [thread, ...]}` → `BTreeSet<("@net:<peer>", thread)>`.
+/// Anything malformed is left out. Legacy `thread_status` is retired and ignored.
 #[nolog]
-pub(crate) fn status_map(v: &Value) -> BTreeMap<(String, String), (bool, bool)> {
-    let mut out = BTreeMap::new();
+pub(crate) fn active_map(v: &Value) -> BTreeSet<(String, String)> {
+    let mut out = BTreeSet::new();
     for (with, threads) in v.as_object().into_iter().flatten() {
         if !hub_threads::valid_address(with) {
             continue;
         }
-        for (name, s) in threads.as_object().into_iter().flatten() {
-            let Some(listening) = s["listening"].as_bool() else { continue };
+        for name in threads.as_array().into_iter().flatten().filter_map(Value::as_str) {
             if hub_threads::valid_name(name) {
-                out.insert((format!("@net:{with}"), name.clone()), (listening, s["active_now"].as_bool().unwrap_or(false)));
+                out.insert((format!("@net:{with}"), name.to_string()));
             }
         }
     }
@@ -344,15 +344,10 @@ pub(super) async fn heard(engine: &Arc<Engine>, members: &[(Part, String)], data
         } else {
             tracing::warn!(org = %p.slug, "a poll answer came without this organization's thread news; its thread mail stays on the hub");
         }
-        // the whole map of what the other side says: a thread not in it has no status
-        let status = status_map(&data["thread_status"][p.net_slug.as_str()]);
-        let key = (p.org_id, hid.clone());
-        let quiet = !engine.net.threads.heard.pin().contains(&key);
-        match hub_threads::hear_status(engine, p.org_id, hid, &status, quiet).await {
-            Ok(()) => {
-                engine.net.threads.heard.pin().insert(key);
-            }
-            Err(e) => tracing::warn!(org = %p.slug, error = %format!("{e:#}"), "thread statuses could not be stored"),
+        // live per-thread active map (Mail hub 2.8.0 `client_kinds`): absent or empty means none active now
+        let active = active_map(&data["thread_active"][p.net_slug.as_str()]);
+        if let Err(e) = hub_threads::hear_active(engine, p.org_id, hid, &active).await {
+            tracing::warn!(org = %p.slug, error = %format!("{e:#}"), "thread active state could not be stored");
         }
     }
     (more, whole)
@@ -766,25 +761,35 @@ pub(super) async fn refused(engine: &Arc<Engine>, org_id: i64, row_id: i64, peer
 
 // ------------------------------------------------------------ who is listening, and the pass
 
-/// What the org tells each of these hubs (the ones that list `threads`) of its threads now: hub id → the
-/// `thread_status` of its presence post. Notes the agents whose turns move it, so they kick the pass, and says
-/// what changed since the last report. No hub with threads: nothing, and none of that.
+/// What the org reports of its threads now:
+/// - local `listening` is computed whenever any connected hub lists `threads` (drives canvas dimming and local
+///   `thread.listening.changed` events);
+/// - per-thread `thread_active` (`active` + monotonic `active_at`, Mail hub 2.8.0 `client_kinds`) is returned for
+///   each hub in `active_hubs` to carry in `POST /api/presence`.
 #[logged]
-pub(super) async fn status(engine: &Engine, p: &Part, hubs: &[&str]) -> HashMap<String, Value> {
-    if hubs.is_empty() {
+pub(super) async fn status(engine: &Engine, p: &Part, any_threads: bool, active_hubs: &[&str]) -> HashMap<String, Value> {
+    if !any_threads {
         engine.net.presence.set_thread_agents(p.org_id, &[]);
         return HashMap::new();
     }
-    let report = match hub_threads::status_report(engine, p.org_id).await {
+    let prev_active = engine
+        .net
+        .threads
+        .reported
+        .pin()
+        .get(&p.org_id)
+        .map(|r| r.active_now.clone())
+        .unwrap_or_default();
+    let report = match hub_threads::status_report(engine, p.org_id, &prev_active).await {
         Ok(r) => r,
         Err(e) => {
             // the hubs keep the last report (a post without the key leaves it standing)
-            tracing::warn!(org = %p.slug, error = %format!("{e:#}"), "could not tell who is listening on the org's threads");
+            tracing::warn!(org = %p.slug, error = %format!("{e:#}"), "could not compute thread activity");
             return HashMap::new();
         }
     };
     engine.net.presence.set_thread_agents(p.org_id, &report.agents);
-    let out: HashMap<String, Value> = hubs.iter().map(|h| (h.to_string(), report.for_hub(h))).collect();
+    let out: HashMap<String, Value> = active_hubs.iter().map(|h| (h.to_string(), report.active_for_hub(h))).collect();
     reported(engine, p.org_id, report);
     out
 }
@@ -896,11 +901,14 @@ mod tests {
     #[test]
     #[nolog]
     fn a_thread_object_is_read_as_the_hub_writes_it() {
-        let t = parse(&thread("17", "closed")).expect("a thread object");
+        let mut raw = thread("17", "closed");
+        raw["active_at"] = json!("2026-12-03T12:30:00.000Z");
+        let t = parse(&raw).expect("a thread object");
         assert_eq!((t.id.as_str(), t.with.as_str(), t.thread.as_str(), t.open, t.rev), ("17", "alex.3f9c2a", "auth-fix", false, 2));
         assert_eq!((t.created_by.as_deref(), t.state_by.as_deref()), (Some("alex.3f9c2a"), Some("acme.user.abc123")));
-        assert!(t.created_at.is_some() && t.state_at > t.created_at);
-        assert!(parse(&thread("17", "open")).unwrap().open);
+        assert!(t.created_at.is_some() && t.state_at > t.created_at && t.active_at > t.state_at);
+        let open = parse(&thread("17", "open")).unwrap();
+        assert!(open.open && open.active_at.is_none());
     }
 
     #[test]
@@ -937,15 +945,16 @@ mod tests {
 
     #[test]
     #[nolog]
-    fn the_other_sides_status_is_the_whole_map_and_nothing_malformed() {
-        let heard = json!({ "alex.3f9c2a": { "auth-fix": { "listening": true, "active_now": true }, "notes": { "listening": false },
-                                             "Bad Name": { "listening": true }, "half": { "active_now": true } },
-                            "Not A Slug": { "x": { "listening": true } } });
-        let map = status_map(&heard);
+    fn the_other_sides_active_threads_keep_only_valid_entries() {
+        let heard = json!({
+            "alex.3f9c2a": ["auth-fix", "notes", "Bad Name", 42],
+            "Not A Slug": ["x"]
+        });
+        let map = active_map(&heard);
         assert_eq!(map.len(), 2, "{map:?}");
-        assert_eq!(map[&("@net:alex.3f9c2a".to_string(), "auth-fix".to_string())], (true, true));
-        assert_eq!(map[&("@net:alex.3f9c2a".to_string(), "notes".to_string())], (false, false), "active_now left out is false");
-        assert!(status_map(&Value::Null).is_empty(), "the hub leaves the key out when no thread has a status");
+        assert!(map.contains(&("@net:alex.3f9c2a".to_string(), "auth-fix".to_string())));
+        assert!(map.contains(&("@net:alex.3f9c2a".to_string(), "notes".to_string())));
+        assert!(active_map(&Value::Null).is_empty(), "the hub leaves the key out when no thread is active");
     }
 
     #[test]

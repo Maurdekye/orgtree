@@ -857,9 +857,10 @@ mod outside_language_tests {
     use super::*;
     use serde_json::json;
 
-    /// A person's mail tells an agent the language they read in (user
-    /// 2026-11-01 16:13Z); nothing when they chose none (never the hub's
-    /// default, which is only a guess) or for an org.
+    /// A contact's mail tells an agent the language they read in (user
+    /// 2026-11-01 16:13Z; symmetric across all client kinds from Mail hub
+    /// 2.8.0 `client_kinds`); nothing when they chose none (never the hub's
+    /// default, which is only a guess).
     #[test]
     fn a_persons_mail_names_the_language_they_read_in() {
         assert_eq!(outside_party(Some("he")), "outside party · see EXTERNAL · language: he");
@@ -867,13 +868,15 @@ mod outside_language_tests {
         assert_eq!(outside_party(None), "outside party · see EXTERNAL");
         let one = vec![
             json!({ "slug": "dana.he.77aa01", "kind": "person", "language": "he" }),
-            json!({ "slug": "acme.o.5e1f00", "kind": "org", "language": "fr" }),
+            json!({ "slug": "acme.o.5e1f00", "kind": "agent/org", "language": "fr" }),
+            json!({ "slug": "bot.c.5e1f09", "kind": "my-service", "language": "ja" }),
             json!({ "slug": "pia.p.5e1f02", "kind": "person" }),
         ];
         let two = vec![json!({ "slug": "pia.p.5e1f02", "kind": "person", "language": "de" })];
         let rosters = [one.as_slice(), two.as_slice()];
         assert_eq!(crate::net::language_in(rosters, "dana.he.77aa01").as_deref(), Some("he"));
-        assert_eq!(crate::net::language_in(rosters, "acme.o.5e1f00"), None, "an org reads no language");
+        assert_eq!(crate::net::language_in(rosters, "acme.o.5e1f00").as_deref(), Some("fr"), "any client kind may set a reading language");
+        assert_eq!(crate::net::language_in(rosters, "bot.c.5e1f09").as_deref(), Some("ja"), "custom client kind language passes through");
         assert_eq!(crate::net::language_in(rosters, "pia.p.5e1f02").as_deref(), Some("de"), "the hub that lists one");
         assert_eq!(crate::net::language_in(rosters, "nobody.x.000000"), None);
     }

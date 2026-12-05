@@ -686,6 +686,11 @@ async fn register_pending(engine: &Arc<Engine>, parts: &[Part]) {
                 continue;
             }
             let mut body = json!({ "slug": p.net_slug, "org_name": p.name, "username": username() });
+            // Mail hub 2.8.0 (`client_kinds`): Orgtree orgs register as "agent/org" when the hub
+            // advertises `client_kinds`; older hubs keep omitting `kind` (defaults to "org" there).
+            if presence::hub_features(engine, p.org_id, hid, addr).await.client_kinds {
+                body["kind"] = json!("agent/org");
+            }
             // lockdown: a new registration is never open (review I4); only a hub that keeps lockdowns is told
             let lock = match lockdown::for_hub(engine, p.org_id, hid).await {
                 Ok(Some(l)) if lockdown::supports(engine, addr).await => Some(l),
@@ -1228,8 +1233,17 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
                 if weak == Some(true) {
                     crate::domain::orginbox::weak_sent(&**client, org_id).await?;
                 }
+                // a thread send moves that thread's per-thread last seen (Mail hub 2.8.0 `client_kinds`)
+                let mut thread_bumped = false;
+                if let Some(name) = &thread {
+                    if let Err(e) = crate::domain::hub_threads::thread_sent(&**client, org_id, &format!("@net:{peer}"), name).await {
+                        tracing::warn!(org_id, error = %format!("{e:#}"), "thread last-seen mark could not be raised");
+                    } else {
+                        thread_bumped = true;
+                    }
+                }
                 drop(client);
-                if weak == Some(true) { kick(engine); }
+                if weak == Some(true) || thread_bumped { kick(engine); }
                 set_status(engine, org_id, &hid, true, None);
                 succeeded(engine, &addr);
                 if let Some(o) = engine.orgs.by_id(org_id) {
@@ -1608,17 +1622,17 @@ fn local_hub_down(engine: &Engine, org_id: i64, hubs: &Value) -> bool {
     uses_local && !connected && engine.hub.address.load().is_none()
 }
 
-/// The language a person on a roster reads in (Mail hub 2.4.0 puts it on a
-/// person's roster entry), from the first roster that lists them with one.
-/// None for an org or chat address, or a person who chose none. A roster can
-/// come from someone else's hub, so only a BCP 47-shaped tag counts (the
-/// hub's own rule); anything else is no language (it reaches an agent's FROM
-/// line and the hover).
+/// The language a hub contact on a roster reads in (Mail hub 2.4.0 for people;
+/// symmetric for every client kind from Mail hub 2.8.0 `client_kinds`), from
+/// the first roster that lists them with one. None when they chose none. A
+/// roster can come from someone else's hub, so only a BCP 47-shaped tag counts
+/// (the hub's own rule); anything else is no language (it reaches an agent's
+/// FROM line and the hover).
 #[nolog]
 pub fn language_in<'a>(rosters: impl IntoIterator<Item = &'a [Value]>, slug: &str) -> Option<String> {
     rosters.into_iter().find_map(|roster| {
         roster.iter().find_map(|r| {
-            (r["slug"].as_str() == Some(slug) && r["kind"].as_str() == Some("person"))
+            (r["slug"].as_str() == Some(slug))
                 .then(|| r["language"].as_str().filter(|l| crate::mailhub::valid_language(l)).map(str::to_string))
                 .flatten()
         })
