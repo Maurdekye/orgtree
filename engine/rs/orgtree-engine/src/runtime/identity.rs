@@ -785,6 +785,24 @@ mod group_tests {
         }
     }
 
+    /// USER 2026-12-05 m62ba05887990 + md1813a7e4308 + m4072f915e919, built in by mbd5babeab2de: the THREADS line, once, wherever the
+    /// seat can send mail (full and trimmed, top-level or not), right after either form of the DIRECT CONTACT rule.
+    #[test]
+    fn thread_uses_is_one_line_on_every_seat_that_sends_mail() {
+        const LEAD: &str = "THREADS (user rule 2026-12-05): threads are the main way agents talk with a hub contact";
+        for lane in [Lane::Claude, Lane::Codex, Lane::Antigravity, Lane::Muse, Lane::OpenCode] {
+            let default = render(&json!({}), lane, false, None);
+            assert_eq!(default.matches(LEAD).count(), 1, "{lane:?}");
+            let line = &default[default.find(LEAD).unwrap()..];
+            assert!(line.contains("\"new chat\"") && line.contains("\"connect me to\"") && line.contains("agents of two orgs")
+                && line.contains("orgtree_thread action=create") && line.contains("EXTERNAL MAIL AUTHORITY"), "{lane:?}");
+            let rule = default.find(THREAD_RULE).or_else(|| default.find(THREAD_RULE_SHORT)).expect("a DIRECT CONTACT form");
+            assert!(default.find(LEAD).unwrap() > rule, "{lane:?}: after the DIRECT CONTACT rule");
+            let silent = render(&json!({"tools":{"orgtree":{"messaging": false}}}), lane, false, None);
+            assert!(!silent.contains("THREADS (user rule 2026-12-05)"), "{lane:?}");
+        }
+    }
+
     #[test]
     fn assignment_guidance_requires_explicit_docket_access() {
         let text = render(&json!({}), Lane::Claude, false, None);
