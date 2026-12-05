@@ -84,9 +84,12 @@ pub(crate) struct State {
     /// (org id, hub id) → the features its `/healthz` lists (`Features`), and when they were read
     features: papaya::HashMap<(i64, String), (Features, Instant)>,
     in_charge: papaya::HashMap<i64, i64>,
-    /// Hub threads (Mail hub 2.8.0 `client_kinds`): (org id, hub id) → the `thread_active` that
-    /// hub was last told
-    thread_said: papaya::HashMap<(i64, String), std::sync::Arc<Value>>,
+    /// Hub threads (Mail hub 2.8.0 `client_kinds`): (org id, hub id) → the live `active: true` `(with, thread)`
+    /// set last accepted by that hub
+    thread_live_said: papaya::HashMap<(i64, String), std::sync::Arc<std::collections::BTreeSet<(String, String)>>>,
+    /// Hub threads (Mail hub 2.8.0 `client_kinds`): (org id, hub id) → `(with, thread) -> active_at` timestamps
+    /// already acknowledged by that hub on the current connection (cleared in `forget` on reconnect)
+    thread_acked: papaya::HashMap<(i64, String), std::sync::Arc<std::collections::BTreeMap<(String, String), chrono::DateTime<chrono::Utc>>>>,
     /// agent id → org id: the agents whose turns move what an org says of its hub threads (a thread's binder, a
     /// worker holding a thread's job), as the last pass found them
     thread_agents: papaya::HashMap<i64, i64>,
@@ -107,7 +110,8 @@ impl State {
     pub(crate) fn forget(&self, org_id: i64, hub_id: &str) {
         self.said.pin().remove(&(org_id, hub_id.to_string()));
         self.features.pin().remove(&(org_id, hub_id.to_string()));
-        self.thread_said.pin().remove(&(org_id, hub_id.to_string()));
+        self.thread_live_said.pin().remove(&(org_id, hub_id.to_string()));
+        self.thread_acked.pin().remove(&(org_id, hub_id.to_string()));
     }
 
     /// The agents whose turns move what `org_id` says of its hub threads are now `ids` (none: no hub of the org
@@ -373,37 +377,133 @@ pub(crate) async fn hub_features(engine: &Engine, org_id: i64, hub_id: &str, add
     hub_features_known(engine, org_id, hub_id, addr).await.unwrap_or_default()
 }
 
+/// Bounded pages per hub per network pass so large timestamp backlogs drain without starving sibling hubs.
+const MAX_THREAD_PAGES_PER_PASS: usize = 8;
+
+/// Whether a `client_kinds` hub needs a `thread_active` post now: first post on this connection,
+/// live `active: true` set changed, or at least one unacknowledged `our_active_at` timestamp is ready.
+#[nolog]
+pub(crate) fn thread_page_due(
+    prev_live: Option<&std::collections::BTreeSet<(String, String)>>,
+    page: &crate::domain::hub_threads::ThreadActivePage,
+) -> bool {
+    prev_live != Some(&page.live) || page.unacked_count > 0
+}
+
 /// Tell each of these hubs (hub id, address, whether it lists `last_active`)
 /// what the org says, when due.
 #[logged]
 pub(crate) async fn tell(engine: &Engine, p: &Part, hubs: &[(&str, &str, bool)], says: Says) {
-    tell_with(engine, p, hubs, says, &std::collections::HashMap::new()).await
+    tell_with(engine, p, hubs, says, None, &std::collections::HashSet::new()).await
 }
 
-/// `tell`, and to each hub with an entry in `threads` (hub id → its `thread_active`; `threads::status` makes
-/// one only for hubs that list `threads` and `client_kinds`) also the org's per-thread last-seen and active
-/// state: when that changed, on a new connection, and with every refresh. Legacy `thread_status` is retired
-/// and never sent. A hub without an entry gets exactly the body it always got.
+/// `tell`, and to each hub in `thread_hubs` (hubs that list `threads` and `client_kinds`) also the org's
+/// per-thread last-seen and active state from `thread_report`: live threads first on every page, unacknowledged
+/// `our_active_at` timestamps paged newest-first across bounded `MAX_OVERRIDES` posts, and repeated on
+/// reconnect or refresh. Legacy `thread_status` is retired and never sent. Hubs outside `thread_hubs` get
+/// exactly the plain presence body they always got.
 #[logged]
-pub(crate) async fn tell_with(engine: &Engine, p: &Part, hubs: &[(&str, &str, bool)], says: Says, threads: &std::collections::HashMap<String, Value>) {
+pub(crate) async fn tell_with(
+    engine: &Engine,
+    p: &Part,
+    hubs: &[(&str, &str, bool)],
+    says: Says,
+    thread_report: Option<&crate::domain::hub_threads::Report>,
+    thread_hubs: &std::collections::HashSet<&str>,
+) {
     for (hid, addr, last_active) in hubs {
         let key = (p.org_id, hid.to_string());
         let says = for_hub(says, *last_active);
         let now = Instant::now();
-        let report = threads.get(*hid);
-        let told = engine.net.presence.thread_said.pin().get(&key).cloned();
-        let moved = report.is_some_and(|r| told.as_deref() != Some(r));
-        if !moved && !due(engine.net.presence.said.pin().get(&key).copied(), says, now) {
+        let report = thread_report.filter(|_| thread_hubs.contains(*hid));
+        if let Some(report) = report {
+            for page_idx in 0..MAX_THREAD_PAGES_PER_PASS {
+                let acked = engine.net.presence.thread_acked.pin().get(&key).cloned().unwrap_or_default();
+                let page = report.active_page_for_hub(hid, &acked);
+                let prev_live = engine.net.presence.thread_live_said.pin().get(&key).cloned();
+                let moved = thread_page_due(prev_live.as_deref(), &page);
+                if !moved && !due(engine.net.presence.said.pin().get(&key).copied(), says, now) {
+                    break;
+                }
+                let clock_now = chrono::Utc::now();
+                let mut post = body(&p.net_slug, says, *last_active, clock_now);
+                post["thread_active"] = page.payload;
+                if post.get("now").is_none() {
+                    post["now"] = json!(crate::util::iso(clock_now));
+                }
+                let res = request(
+                    engine,
+                    &[p.org_id],
+                    HTTP.post(format!("{addr}/api/presence"))
+                        .timeout(Duration::from_secs(10))
+                        .header("X-Org-Auth", p.auth())
+                        .json(&post),
+                )
+                .await;
+                match res {
+                    Ok(r) if r.status().is_success() => {
+                        engine.net.presence.said.pin().insert(key.clone(), Said { says, at: now, unsupported: false });
+                        engine.net.presence.thread_live_said.pin().insert(key.clone(), std::sync::Arc::new(page.live));
+                        if !page.sent_times.is_empty() {
+                            let mut next_acked = (*acked).clone();
+                            for (tk, at) in page.sent_times {
+                                next_acked.entry(tk).and_modify(|prev| { if at > *prev { *prev = at; } }).or_insert(at);
+                            }
+                            engine.net.presence.thread_acked.pin().insert(key.clone(), std::sync::Arc::new(next_acked));
+                        }
+                        if !page.has_more {
+                            break;
+                        }
+                        if page_idx + 1 == MAX_THREAD_PAGES_PER_PASS {
+                            super::kick(engine);
+                        }
+                    }
+                    Ok(r) if r.status() == reqwest::StatusCode::NOT_FOUND => {
+                        engine.net.presence.said.pin().insert(key.clone(), Said { says, at: now, unsupported: true });
+                        break;
+                    }
+                    // A hub that will not take the thread report must not lose the org's plain presence over it:
+                    // mark this page attempted so we do not spin, and send plain presence at once.
+                    Ok(r) if r.status().as_u16() == 422 => {
+                        tracing::warn!(org = %p.slug, hub = %hid, "the hub refused what the org says of its threads");
+                        engine.net.presence.thread_live_said.pin().insert(key.clone(), std::sync::Arc::new(page.live));
+                        if !page.sent_times.is_empty() {
+                            let mut next_acked = (*acked).clone();
+                            for (tk, at) in page.sent_times {
+                                next_acked.entry(tk).and_modify(|prev| { if at > *prev { *prev = at; } }).or_insert(at);
+                            }
+                            engine.net.presence.thread_acked.pin().insert(key.clone(), std::sync::Arc::new(next_acked));
+                        }
+                        let plain = request(
+                            engine,
+                            &[p.org_id],
+                            HTTP.post(format!("{addr}/api/presence"))
+                                .timeout(Duration::from_secs(10))
+                                .header("X-Org-Auth", p.auth())
+                                .json(&body(&p.net_slug, says, *last_active, chrono::Utc::now())),
+                        )
+                        .await;
+                        if plain.is_ok_and(|r| r.status().is_success()) {
+                            engine.net.presence.said.pin().insert(key.clone(), Said { says, at: now, unsupported: false });
+                        }
+                        break;
+                    }
+                    Ok(r) => {
+                        tracing::warn!(org = %p.slug, hub = %hid, status = r.status().as_u16(), "the hub refused the org's busy");
+                        break;
+                    }
+                    Err(e) => {
+                        tracing::debug!(org = %p.slug, hub = %hid, error = %format!("{e:#}"), "could not tell the hub whether the org is busy");
+                        break;
+                    }
+                }
+            }
             continue;
         }
-        let clock_now = chrono::Utc::now();
-        let mut post = body(&p.net_slug, says, *last_active, clock_now);
-        if let Some(r) = report {
-            post["thread_active"] = r.clone();
-            if post.get("now").is_none() {
-                post["now"] = json!(crate::util::iso(clock_now));
-            }
+        if !due(engine.net.presence.said.pin().get(&key).copied(), says, now) {
+            continue;
         }
+        let post = body(&p.net_slug, says, *last_active, chrono::Utc::now());
         let res = request(
             engine,
             &[p.org_id],
@@ -413,38 +513,12 @@ pub(crate) async fn tell_with(engine: &Engine, p: &Part, hubs: &[(&str, &str, bo
                 .json(&post),
         )
         .await;
-        // `Said` keeps what this engine sent, never the hub's answer (it
-        // echoes the time moved onto its clock)
         match res {
             Ok(r) if r.status().is_success() => {
-                engine.net.presence.said.pin().insert(key.clone(), Said { says, at: now, unsupported: false });
-                if let Some(r) = report {
-                    engine.net.presence.thread_said.pin().insert(key, std::sync::Arc::new(r.clone()));
-                }
+                engine.net.presence.said.pin().insert(key, Said { says, at: now, unsupported: false });
             }
-            // a hub older than 2.3.0: no such route; its addresses show online, as before
             Ok(r) if r.status() == reqwest::StatusCode::NOT_FOUND => {
                 engine.net.presence.said.pin().insert(key, Said { says, at: now, unsupported: true });
-            }
-            // A hub that will not take the thread report must not lose the org's plain presence over it: the
-            // report counts as said (not sent again until it changes), and the body it always got goes at once.
-            Ok(r) if report.is_some() && r.status().as_u16() == 422 => {
-                tracing::warn!(org = %p.slug, hub = %hid, "the hub refused what the org says of its threads");
-                if let Some(r) = report {
-                    engine.net.presence.thread_said.pin().insert(key.clone(), std::sync::Arc::new(r.clone()));
-                }
-                let plain = request(
-                    engine,
-                    &[p.org_id],
-                    HTTP.post(format!("{addr}/api/presence"))
-                        .timeout(Duration::from_secs(10))
-                        .header("X-Org-Auth", p.auth())
-                        .json(&body(&p.net_slug, says, *last_active, chrono::Utc::now())),
-                )
-                .await;
-                if plain.is_ok_and(|r| r.status().is_success()) {
-                    engine.net.presence.said.pin().insert(key, Said { says, at: now, unsupported: false });
-                }
             }
             Ok(r) => tracing::warn!(org = %p.slug, hub = %hid, status = r.status().as_u16(), "the hub refused the org's busy"),
             Err(e) => tracing::debug!(org = %p.slug, hub = %hid, error = %format!("{e:#}"), "could not tell the hub whether the org is busy"),
@@ -462,14 +536,14 @@ pub(super) async fn declare(engine: &Engine, parts: &[Part]) {
         // any hub with `threads`: compute local thread state (canvas dimming + local listening events);
         // hubs with both `threads` and `client_kinds` (Mail hub 2.8.0) receive `thread_active` on the wire
         let mut any_threads = false;
-        let mut thread_active_hubs: Vec<&str> = Vec::new();
+        let mut thread_active_hubs: std::collections::HashSet<&str> = std::collections::HashSet::new();
         for (hid, addr) in p.hubs.iter().filter(|(hid, _)| p.registered.contains(hid) && connected(engine, p.org_id, hid)) {
             let features = hub_features(engine, p.org_id, hid, addr).await;
             hubs.push((hid.as_str(), addr.as_str(), features.last_active));
             if features.threads {
                 any_threads = true;
                 if features.client_kinds {
-                    thread_active_hubs.push(hid.as_str());
+                    thread_active_hubs.insert(hid.as_str());
                 }
             }
         }
@@ -486,8 +560,8 @@ pub(super) async fn declare(engine: &Engine, parts: &[Part]) {
             }
         };
         // local listening + per-thread active/last-seen report for `client_kinds` hubs
-        let threads = super::threads::status(engine, p, any_threads, &thread_active_hubs).await;
-        tell_with(engine, p, &hubs, says, &threads).await;
+        let thread_report = super::threads::status(engine, p, any_threads).await;
+        tell_with(engine, p, &hubs, says, thread_report.as_deref(), &thread_active_hubs).await;
     }
 }
 

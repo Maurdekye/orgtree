@@ -764,35 +764,35 @@ pub(super) async fn refused(engine: &Arc<Engine>, org_id: i64, row_id: i64, peer
 /// What the org reports of its threads now:
 /// - local `listening` is computed whenever any connected hub lists `threads` (drives canvas dimming and local
 ///   `thread.listening.changed` events);
-/// - per-thread `thread_active` (`active` + monotonic `active_at`, Mail hub 2.8.0 `client_kinds`) is returned for
-///   each hub in `active_hubs` to carry in `POST /api/presence`.
+/// - returns the shared `Report` so `net/presence.rs` can page `thread_active` (`active` + monotonic `active_at`,
+///   Mail hub 2.8.0 `client_kinds`) per hub without dropping live threads past `MAX_OVERRIDES`.
 #[logged]
-pub(super) async fn status(engine: &Engine, p: &Part, any_threads: bool, active_hubs: &[&str]) -> HashMap<String, Value> {
+pub(super) async fn status(engine: &Engine, p: &Part, any_threads: bool) -> Option<Arc<Report>> {
     if !any_threads {
         engine.net.presence.set_thread_agents(p.org_id, &[]);
-        return HashMap::new();
+        return None;
     }
     let report = match hub_threads::status_report(engine, p.org_id).await {
         Ok(r) => r,
         Err(e) => {
             // the hubs keep the last report (a post without the key leaves it standing)
             tracing::warn!(org = %p.slug, error = %format!("{e:#}"), "could not compute thread activity");
-            return HashMap::new();
+            return None;
         }
     };
     engine.net.presence.set_thread_agents(p.org_id, &report.agents);
-    let out: HashMap<String, Value> = active_hubs.iter().map(|h| (h.to_string(), report.active_for_hub(h))).collect();
-    reported(engine, p.org_id, report);
-    out
+    let report = Arc::new(report);
+    reported(engine, p.org_id, report.clone());
+    Some(report)
 }
 
 /// The org's report as it is now: when it differs from the last one, the desktop's thread list is redrawn, and
 /// each open thread whose listening changed says `thread.listening.changed` (the first report since the engine
 /// started is no news; "active now" alone is never an event).
 #[nolog]
-fn reported(engine: &Engine, org_id: i64, report: Report) {
+fn reported(engine: &Engine, org_id: i64, report: Arc<Report>) {
     let before = engine.net.threads.reported.pin().get(&org_id).cloned();
-    if before.as_deref() == Some(&report) {
+    if before.as_deref() == Some(report.as_ref()) {
         return;
     }
     if !report.listening.is_empty() || before.as_ref().is_some_and(|was| !was.listening.is_empty()) {
@@ -806,7 +806,7 @@ fn reported(engine: &Engine, org_id: i64, report: Report) {
             }
         }
     }
-    engine.net.threads.reported.pin().insert(org_id, Arc::new(report));
+    engine.net.threads.reported.pin().insert(org_id, report);
 }
 
 /// Each network pass: forget what the other side reported over a connection that is down (at the engine's

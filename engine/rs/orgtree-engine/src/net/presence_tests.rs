@@ -342,3 +342,30 @@ fn a_failed_read_keeps_a_newer_answer_of_a_hubs_features() {
     assert_eq!(after_features(Some((old, t)), Some((new, mid)), Some(new), later), (Some(new), Some((new, later))));
     assert!(!features_news(Some(new), Some(new)) && features_news(Some(old), Some(new)));
 }
+
+#[test]
+#[nolog]
+fn thread_page_due_tracks_live_changes_unacked_timestamps_and_forget() {
+    use std::collections::{BTreeMap, BTreeSet};
+    let live: BTreeSet<(String, String)> = [("alex.3f9c2a".into(), "t1".into())].into_iter().collect();
+    let steady = crate::domain::hub_threads::ThreadActivePage {
+        payload: json!({}),
+        live: live.clone(),
+        sent_times: Vec::new(),
+        unacked_count: 0,
+        has_more: false,
+    };
+    assert!(thread_page_due(None, &steady), "first post on connection is always due");
+    assert!(!thread_page_due(Some(&live), &steady), "unchanged live set and zero unacked timestamps needs no post");
+    let with_ts = crate::domain::hub_threads::ThreadActivePage { unacked_count: 1, ..steady.clone() };
+    assert!(thread_page_due(Some(&live), &with_ts), "new unacked timestamp makes post due");
+    let empty_live = crate::domain::hub_threads::ThreadActivePage { live: BTreeSet::new(), ..steady };
+    assert!(thread_page_due(Some(&live), &empty_live), "clearing live set makes post due");
+
+    let state = State::default();
+    state.thread_live_said.pin().insert((1, "h1".into()), std::sync::Arc::new(live));
+    state.thread_acked.pin().insert((1, "h1".into()), std::sync::Arc::new(BTreeMap::new()));
+    state.forget(1, "h1");
+    assert!(state.thread_live_said.pin().get(&(1, "h1".into())).is_none());
+    assert!(state.thread_acked.pin().get(&(1, "h1".into())).is_none());
+}

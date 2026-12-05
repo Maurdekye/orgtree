@@ -322,4 +322,36 @@ fn live_active_threads_are_prioritized_ahead_of_historical_inactive_threads() {
     assert_eq!(payload["zoe.999999"]["z-live-2"]["active"], json!(true), "live thread z-live-2 must never be dropped past MAX_OVERRIDES");
     let total: usize = payload.as_object().unwrap().values().filter_map(Value::as_object).map(serde_json::Map::len).sum();
     assert_eq!(total, MAX_OVERRIDES, "payload stays within hub cap");
+
+    // Multi-page drain: page 1 carries both live threads + newest 1998 inactive timestamps (has_more = true);
+    // page 2 STILL carries both live threads + remaining 7 oldest inactive timestamps (has_more = false);
+    // page 3 after acking all timestamps carries only the live set with unacked_count == 0.
+    let mut acked = BTreeMap::new();
+    let p1 = report.active_page_for_hub("h1", &acked);
+    assert!(p1.has_more, "page 1 must indicate remaining unacked timestamps");
+    assert_eq!(p1.live.len(), 2);
+    assert_eq!(p1.payload["zoe.999999"]["z-live-1"]["active"], json!(true));
+    assert_eq!(p1.payload["zoe.999999"]["z-live-2"]["active"], json!(true));
+    // Newest inactive thread (a-2004) must be in page 1; oldest (a-0000) waits for page 2
+    assert!(p1.payload["alex.3f9c2a"].get("a-2004").is_some(), "newest inactive thread lands on page 1");
+    assert!(p1.payload["alex.3f9c2a"].get("a-0000").is_none(), "oldest inactive thread waits for page 2");
+    for (k, at) in p1.sent_times {
+        acked.insert(k, at);
+    }
+
+    let p2 = report.active_page_for_hub("h1", &acked);
+    assert!(!p2.has_more, "page 2 drains the remaining 7 inactive timestamps");
+    assert_eq!(p2.live.len(), 2, "page 2 must still carry all live threads under replacement semantics");
+    assert_eq!(p2.payload["zoe.999999"]["z-live-1"]["active"], json!(true));
+    assert_eq!(p2.payload["zoe.999999"]["z-live-2"]["active"], json!(true));
+    assert!(p2.payload["alex.3f9c2a"].get("a-0000").is_some(), "oldest inactive thread drains on page 2");
+    assert_eq!(p2.payload["alex.3f9c2a"].as_object().map(serde_json::Map::len), Some(7));
+    for (k, at) in p2.sent_times {
+        acked.insert(k, at);
+    }
+
+    let p3 = report.active_page_for_hub("h1", &acked);
+    assert!(!p3.has_more && p3.unacked_count == 0, "once drained, no unacked timestamps remain");
+    assert!(p3.payload.get("alex.3f9c2a").is_none(), "acked inactive threads are not resent");
+    assert_eq!(p3.live.len(), 2);
 }
