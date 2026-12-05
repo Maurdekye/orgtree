@@ -373,3 +373,146 @@ fn thread_page_due_tracks_live_changes_unacked_timestamps_and_forget() {
     assert!(state.thread_live_said.pin().get(&(1, "h1".into())).is_none());
     assert!(state.thread_acked.pin().get(&(1, "h1".into())).is_none());
 }
+
+/// Follow-up #8b: HTTP 422 on `POST /api/presence {thread_active}` must NEVER advance `thread_acked`
+/// or `thread_live_said` for refused entries; a batch mixing valid entries with one rejected entry
+/// delivers and acknowledges the valid entries while isolating only the rejected entry.
+#[tokio::test]
+#[nolog]
+async fn http_422_never_acks_refused_page_and_isolates_bad_entries() {
+    use crate::domain::hub_threads::{ActiveThread, Report, ThreadKey};
+    use std::collections::{BTreeMap, BTreeSet, HashSet};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn spawn_presence_stub(
+        reject_when: impl Fn(&serde_json::Value) -> bool + Send + Sync + 'static,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let pred = std::sync::Arc::new(reject_when);
+        let task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let pred = pred.clone();
+                tokio::spawn(async move {
+                    let (mut buf, mut chunk) = (Vec::new(), [0u8; 4096]);
+                    let (head_end, len) = loop {
+                        let n = stream.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                        let head = String::from_utf8_lossy(&buf[..at]);
+                        let len = head
+                            .lines()
+                            .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
+                            .unwrap_or(0);
+                        while buf.len() < at + 4 + len {
+                            let n = stream.read(&mut chunk).await.unwrap_or(0);
+                            if n == 0 {
+                                return;
+                            }
+                            buf.extend_from_slice(&chunk[..n]);
+                        }
+                        break (at + 4, len);
+                    };
+                    let body: serde_json::Value = serde_json::from_slice(&buf[head_end..head_end + len]).unwrap_or_default();
+                    let (code, resp_json) = if pred(&body) {
+                        (422, r#"{"detail":"rejected"}"#)
+                    } else {
+                        (200, r#"{"ok":true}"#)
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {code} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{resp_json}",
+                        resp_json.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        (url, task)
+    }
+
+    let ts = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc);
+    let t1 = ts("2026-12-05T14:00:00.000Z");
+    let t2 = ts("2026-12-05T14:01:00.000Z");
+    let t3 = ts("2026-12-05T14:02:00.000Z");
+
+    // Part A: whole-batch 422 (every thread_active post refused; plain presence returns 200)
+    let (url_a, task_a) = spawn_presence_stub(|b| b.get("thread_active").is_some()).await;
+    let engine = crate::engine::Engine::for_tests(std::env::temp_dir().join("orgtree-presence-422-test"));
+    let part = super::super::Part {
+        org_id: 1,
+        slug: "org".into(),
+        name: "Org".into(),
+        net_slug: "org.u.111111".into(),
+        secret: "sec".into(),
+        hubs: vec![("h1".into(), url_a.clone())],
+        registered: ["h1".to_string()].into_iter().collect(),
+    };
+    let report_a = Report {
+        active_threads: vec![
+            ActiveThread { hub: "h1".into(), with: "alex.3f9c2a".into(), thread: "live-1".into(), hub_ref: Some("1".into()), active: true, active_at: Some(t1) },
+            ActiveThread { hub: "h1".into(), with: "alex.3f9c2a".into(), thread: "good-1".into(), hub_ref: Some("2".into()), active: false, active_at: Some(t2) },
+            ActiveThread { hub: "h1".into(), with: "alex.3f9c2a".into(), thread: "good-2".into(), hub_ref: Some("3".into()), active: false, active_at: Some(t3) },
+        ],
+        listening: BTreeMap::new(),
+        active_now: BTreeSet::new(),
+        agents: Vec::new(),
+    };
+    let mut thubs: HashSet<&str> = HashSet::new();
+    thubs.insert("h1");
+    tell_with(&engine, &part, &[("h1", &url_a, true)], bd(false, false), Some(&report_a), &thubs).await;
+    task_a.abort();
+
+    let acked_a = engine.net.presence.thread_acked.pin().get(&(1, "h1".into())).cloned();
+    assert!(
+        acked_a.as_ref().is_none_or(|m| m.is_empty()),
+        "HTTP 422 must NEVER advance thread_acked for refused timestamps: {acked_a:?}"
+    );
+    assert!(
+        engine.net.presence.thread_live_said.pin().get(&(1, "h1".into())).is_none(),
+        "HTTP 422 must NEVER record refused live set as accepted"
+    );
+    assert!(
+        engine.net.presence.said.pin().get(&(1, "h1".into())).is_some(),
+        "plain presence fallback must still succeed after 422"
+    );
+
+    // Part B: 1 bad entry + 3 valid entries in the same batch — valid entries must be delivered & acked,
+    // while only the bad entry stays out of thread_acked.
+    let (url_b, task_b) = spawn_presence_stub(|b| {
+        b.get("thread_active")
+            .and_then(|ta| ta.get("alex.3f9c2a"))
+            .and_then(|p| p.get("bad-thread"))
+            .is_some()
+    })
+    .await;
+    let report_b = Report {
+        active_threads: vec![
+            ActiveThread { hub: "h2".into(), with: "alex.3f9c2a".into(), thread: "live-ok".into(), hub_ref: Some("10".into()), active: true, active_at: Some(t1) },
+            ActiveThread { hub: "h2".into(), with: "alex.3f9c2a".into(), thread: "good-1".into(), hub_ref: Some("11".into()), active: false, active_at: Some(t2) },
+            ActiveThread { hub: "h2".into(), with: "alex.3f9c2a".into(), thread: "good-2".into(), hub_ref: Some("12".into()), active: false, active_at: Some(t3) },
+            ActiveThread { hub: "h2".into(), with: "alex.3f9c2a".into(), thread: "bad-thread".into(), hub_ref: Some("13".into()), active: false, active_at: Some(t3) },
+        ],
+        listening: BTreeMap::new(),
+        active_now: BTreeSet::new(),
+        agents: Vec::new(),
+    };
+    let mut thubs_b: HashSet<&str> = HashSet::new();
+    thubs_b.insert("h2");
+    tell_with(&engine, &part, &[("h2", &url_b, true)], bd(false, false), Some(&report_b), &thubs_b).await;
+    task_b.abort();
+
+    let acked_b = engine.net.presence.thread_acked.pin().get(&(1, "h2".into())).cloned().unwrap_or_default();
+    let k = |name: &str, r: &str| -> ThreadKey { ("alex.3f9c2a".into(), name.into(), Some(r.into())) };
+    assert_eq!(acked_b.get(&k("live-ok", "10")), Some(&t1), "valid live entry must be acked: {acked_b:?}");
+    assert_eq!(acked_b.get(&k("good-1", "11")), Some(&t2), "valid inactive entry good-1 must be acked: {acked_b:?}");
+    assert_eq!(acked_b.get(&k("good-2", "12")), Some(&t3), "valid inactive entry good-2 must be acked: {acked_b:?}");
+    assert!(
+        !acked_b.contains_key(&k("bad-thread", "13")),
+        "refused bad-thread must NOT enter thread_acked: {acked_b:?}"
+    );
+    let live_b = engine.net.presence.thread_live_said.pin().get(&(1, "h2".into())).cloned().unwrap_or_default();
+    assert!(live_b.contains(&k("live-ok", "10")), "valid live entry must be recorded in thread_live_said: {live_b:?}");
+}

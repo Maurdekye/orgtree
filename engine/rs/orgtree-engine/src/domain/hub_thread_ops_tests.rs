@@ -2390,3 +2390,38 @@ async fn status_report_catches_up_saved_worker_and_holder_turns_excluding_recove
         "recovery-closed turn t5 and pre-creation turn t3 must not stamp unbound-recovery: {payload}"
     );
 }
+
+/// Follow-up #8a: `our_side` must read all primary thread bindings in bounded queries rather than
+/// stopping at `LIMIT 2000`, so the 2,001st binding's live binder is never dropped to the idle mailbox default.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn our_side_reads_beyond_2000_primary_bindings() {
+    let w = world().await;
+    // Bulk-insert 2,000 primary bindings for idle `mid`, then the 2,001st for `scout`.
+    w.c.execute(
+        "INSERT INTO ot.hub_thread_links (org_id, peer, name, node_id, role, granted_by, pending)
+         SELECT $1, $2, 't-' || lpad(g::text, 4, '0'), $3, 'primary', '@user', false
+           FROM generate_series(1, 2000) AS g",
+        &[&w.org, &PEER, &w.mid],
+    )
+    .await
+    .unwrap();
+    w.c.execute(
+        "INSERT INTO ot.hub_thread_links (org_id, peer, name, node_id, role, granted_by, pending)
+         VALUES ($1, $2, 't-2001', $3, 'primary', '@user', false)",
+        &[&w.org, &PEER, &w.scout],
+    )
+    .await
+    .unwrap();
+
+    // Only scout (bound to the 2,001st thread) is mid-turn; mailbox holder `front` is idle.
+    let busy: std::collections::BTreeSet<i64> = [w.scout].into_iter().collect();
+    let ours = hub_threads::our_side(&w.c, w.org, false, &busy).await.unwrap();
+    assert_eq!(ours.bound.len(), 2001, "all 2,001 primary bindings must be loaded");
+    assert_eq!(
+        ours.bound.get(&(PEER.to_string(), "t-2001".to_string())),
+        Some(&(true, true)),
+        "2,001st binding must retain active_now=true instead of disappearing past LIMIT 2000"
+    );
+}
