@@ -12,7 +12,7 @@ import {
   NO_THREADS_HUB, THREAD_CHIP_LIMIT, THREAD_FOLD, THREAD_NOT_ON_HUB, hubThreadsSupport, mailRowThread, mergeThreads,
   THREAD_NAME_RULE, parseThreadKey, sparkBoxNode, threadChipClass, threadNameNote, threadChipDropAction, threadChipId, threadChips, threadDropHint, threadKey,
   threadLines, threadNodeChoices, threadPresetPreview, threadQueueLinks, threadRef, threadRowActions, threadRows,
-  threadSideStatus, threadSlug, threadStatus, threadTitle, threadViewState, threadsKnown, tileThreadChoice,
+  threadSideStatus, threadSlug, threadStatus, threadTitle, threadViewState, threadsKnown, threadsSig, tileThreadChoice,
   validThreadName,
 } from '../src/canvas/hubthreads'
 
@@ -362,4 +362,37 @@ test('newThreadOff: per contact, any hub with threads is enough; a hub that says
   const { noThreadsHubWhy } = await import('../src/canvas/hubthreads')
   assert.equal(noThreadsHubWhy([old, { ...v1, enabled: false }]), 'Mail hub depot (Mail hub 2.6.1) has no thread support: threads need Mail hub 2.7.0 or later.')
   assert.equal(noThreadsHubWhy(null), NO_THREADS_HUB)
+})
+
+// USER 2026-12-05 mbfc246671045 + m626fc33b89af: with several org-mailbox holders allowed, a thread may have several
+// binders and they work as the holders do (docket threads-allow-several-bound-agents-per-thread-wh). The feed gives
+// `binders` (the first granted first); `binder` stays the first, for older readers.
+test('T10 several binders: a solid line to each, the chip, the drop adds, the row and the title name them all', () => {
+  const two = th({ binder: { name: 'scout', kind: 'agent', pending: false },
+    binders: [{ name: 'scout', kind: 'agent', pending: false }, { name: 'intake', kind: 'project', pending: true }] } as Partial<HubThread>)
+  // a solid line from the chip to EACH binder; a pending one fainter
+  const lines = threadLines({ threads: [two] }, false, TILE)
+  assert.deepEqual(lines.map((l) => [l.to, l.cls]).sort(), [['intake', 'edge thread-line pending'], ['scout', 'edge thread-line']])
+  // the chip: tinted as a project only when every binder is one; pending while any is
+  assert.equal(threadChipClass(two), 'wd-chip thread-chip pending')
+  const projects = th({ binder: { name: 'intake', kind: 'project' },
+    binders: [{ name: 'intake', kind: 'project' }, { name: 'pool', kind: 'project' }] } as Partial<HubThread>)
+  assert.equal(threadChipClass(projects), 'wd-chip thread-chip project')
+  // with several allowed a drop ADDS a binder (as a drop on the tile adds a holder); one allowed: it replaces
+  assert.deepEqual(threadChipDropAction(two, 'lee', 'agent', 'holder', true), { kind: 'bind', replaces: null })
+  assert.deepEqual(threadChipDropAction(two, 'lee', 'agent', 'ask', true), { kind: 'ask', weakOk: true, replaces: null })
+  assert.equal(threadDropHint(two, 'lee', 'agent', 'holder', true), 'Drop: lee becomes a binder of auth-fix, beside scout and project intake')
+  assert.equal(threadChipDropAction(two, 'intake', 'project', 'holder', true).kind, 'noop', 'the second binder already holds it')
+  assert.deepEqual(threadChipDropAction(th(), 'lee', 'agent', 'holder', false), { kind: 'bind', replaces: 'scout' }, 'POSITIVE CONTROL: one binder allowed')
+  // a node that binds it is offered as neither binder nor weak link again
+  const nodes = [{ id: 'scout', state: 'live', tier: 'opus' }, { id: 'intake', state: 'live', kind: 'project' }, { id: 'lee', state: 'live', tier: 'opus' }]
+  assert.deepEqual(threadNodeChoices(nodes, 'binder', two).map((c) => c.id), ['lee'])
+  assert.deepEqual(threadNodeChoices(nodes, 'weak', two).map((c) => c.id), ['lee'])
+  // the row: with several allowed a bound thread is offered another binder, not a move
+  assert.deepEqual(threadRowActions(two, 'ok', true).actions, ['bind', 'unbind', 'weak', 'close'])
+  assert.deepEqual(threadRowActions(two, 'ok', false).actions, ['move', 'unbind', 'weak', 'close'], 'POSITIVE CONTROL')
+  // the title names every binder
+  assert.match(threadTitle(two, PEER, 'auth-fix'), /Bound to scout and project intake \(pending/)
+  // the list signature sees the second binder
+  assert.notEqual(threadsSig([two]), threadsSig([th()]))
 })
