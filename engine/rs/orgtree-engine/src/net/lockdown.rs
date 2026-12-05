@@ -802,16 +802,53 @@ pub(super) fn locked_view(data: &Value, slug: &str) -> BTreeMap<String, String> 
         .unwrap_or_default()
 }
 
-/// One poll answer's word on who is in lockdown, kept per (hub, member) for the org mailbox window.
+/// Persist the bare peer slugs currently reporting lockdown `"closed"` to `org_id` on `hub_id`
+/// in `ot.orgs.net -> 'locked_closed'` so an engine restart before first poll (or while `hub_id`
+/// stays offline) cannot reveal previously masked cached `peer_active_at` timestamps.
+#[logged]
+async fn persist_closed<C: tokio_postgres::GenericClient + Sync>(c: &C, org_id: i64, hub_id: &str, closed: &[String]) -> Result<()> {
+    if closed.is_empty() {
+        c.execute(
+            "UPDATE ot.orgs SET net = net #- ARRAY['locked_closed', $2::text]
+              WHERE id = $1 AND net->'locked_closed' ? $2::text",
+            &[&org_id, &hub_id],
+        )
+        .await?;
+    } else {
+        let arr = json!(closed);
+        c.execute(
+            "UPDATE ot.orgs SET net = jsonb_set(
+                CASE WHEN jsonb_typeof(net->'locked_closed') = 'object' THEN net ELSE coalesce(net, '{}'::jsonb) || '{\"locked_closed\":{}}' END,
+                ARRAY['locked_closed', $2], $3::jsonb, true)
+              WHERE id = $1",
+            &[&org_id, &hub_id, &arr],
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// One poll answer's word on who is in lockdown, kept per (hub, member) for the org mailbox window
+/// and persisted per `(org_id, hub_id)` in `ot.orgs.net -> 'locked_closed'` across restarts.
 #[logged]
 pub(super) async fn heard(engine: &Arc<Engine>, addr: &str, members: &[(Part, String)], data: &Value) {
     if !supports(engine, addr).await {
         return;
     }
-    for (p, _) in members {
+    for (p, hid) in members {
         let view = locked_view(data, &p.net_slug);
         let before = engine.net.locked.pin().insert((addr.to_string(), p.net_slug.clone()), view.clone()).cloned();
         if before.as_ref() != Some(&view) {
+            let closed: Vec<String> = view
+                .iter()
+                .filter(|(_, s)| s.as_str() == "closed")
+                .map(|(k, _)| k.clone())
+                .collect();
+            if let Ok(c) = engine.db.get().await {
+                if let Err(e) = persist_closed(&**c, p.org_id, hid, &closed).await {
+                    tracing::warn!(org_id = p.org_id, hub = %hid, error = %format!("{e:#}"), "could not persist closed-peer lockdown mask");
+                }
+            }
             notify(engine, p.org_id);
         }
     }

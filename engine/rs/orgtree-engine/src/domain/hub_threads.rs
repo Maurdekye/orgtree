@@ -196,6 +196,10 @@ pub async fn links_of(c: &impl GenericClient, org: i64, node_id: i64) -> Result<
 #[derive(Clone, Debug, Default)]
 pub struct ViewContext {
     pub locked_closed: HashSet<(String, String)>,
+    /// Hub IDs for which this run already has a live lockdown poll answer (`engine.net.locked`);
+    /// hubs NOT in this set fall back to persisted `ot.orgs.net -> 'locked_closed'` so an engine
+    /// restart before first poll (or while a hub is offline) cannot reveal previously masked activity.
+    pub live_locked_hubs: HashSet<String>,
     pub clock_offsets_ms: HashMap<String, i64>,
 }
 
@@ -252,6 +256,25 @@ fn blank(peer: &str, name: &str, known: bool) -> ThreadView {
 
 #[logged]
 async fn views(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>, name: Option<&str>, ctx: &ViewContext) -> Result<Vec<ThreadView>> {
+    let persisted_net: Option<Value> = c
+        .query_opt("SELECT net FROM ot.orgs WHERE id = $1", &[&org])
+        .await?
+        .map(|r| r.get(0));
+    let mut effective_ctx = ctx.clone();
+    if let Some(net) = &persisted_net {
+        if let Some(map) = net.get("locked_closed").and_then(Value::as_object) {
+            for (hub_id, peers) in map {
+                if effective_ctx.live_locked_hubs.contains(hub_id) {
+                    continue;
+                }
+                if let Some(arr) = peers.as_array() {
+                    for peer_slug in arr.iter().filter_map(Value::as_str) {
+                        effective_ctx.locked_closed.insert((hub_id.clone(), peer_slug.to_string()));
+                    }
+                }
+            }
+        }
+    }
     let rows = c
         .query(
             "SELECT peer, name, hub, open, created_by, state_by, state_at, peer_active_now, peer_active_at
@@ -271,7 +294,7 @@ async fn views(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>, na
         let active_at: Option<DateTime<Utc>> = r.get(8);
         // open while any hub that holds it says so
         v.open |= open;
-        merge_peer_activity(&hub, &key.0, active, active_at, ctx, &mut v.peer_active_now, &mut v.peer_active_at);
+        merge_peer_activity(&hub, &key.0, active, active_at, &effective_ctx, &mut v.peer_active_now, &mut v.peer_active_at);
         v.hubs.push(hub);
         if v.created_by.is_none() {
             v.created_by = created_by;

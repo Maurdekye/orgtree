@@ -1728,6 +1728,7 @@ pub(crate) fn thread_view_context(engine: &Engine, org_id: i64) -> crate::domain
             ctx.clock_offsets_ms.insert(hid.clone(), off);
         }
         if let Some(view) = locked.get(&(addr.clone(), p.net_slug.clone())) {
+            ctx.live_locked_hubs.insert(hid.clone());
             for (peer, state) in view {
                 if state == "closed" {
                     ctx.locked_closed.insert((hid.clone(), peer.clone()));
