@@ -125,97 +125,174 @@ async fn publish_thread(tx: &Transaction<'_>, org: i64, row: &Value, way: crate:
             Ok(Published { route: Route { to, waiting: false, projects: Vec::new() }, copies, jobs: Vec::new(), changed: false, held: false, thread_mail, after: Default::default() })
         }
         // a reply to what weak thread links wrote: to them; an agent binder reads along (one passive copy)
-        In::Weak { agents, binder } => {
+        In::Weak { agents, binders } => {
             let to: Vec<String> = agents.iter().map(|a| a.1.clone()).collect();
             let mut copies = publish_row(tx, org, &to, row).await?;
             // the event names everyone who got this mail: the weak links, and the agent binder with its passive
             // copy, once (review 2026-12-04, finding 6). A project binder gets no copy, so it is not named.
             let mut told: Vec<i64> = agents.iter().map(|a| a.0).collect();
-            if let Some((bid, _)) = &binder {
+            for (bid, _) in &binders {
                 if !told.contains(bid) {
                     told.push(*bid);
                 }
             }
-            if let Some((bid, bname)) = binder {
+            let mut after = row.clone();
+            after["delivered_to"] = delivered_with(row, &to.iter().map(String::as_str).collect::<Vec<_>>());
+            // one passive copy per agent binder (several while the org allows several holders)
+            for (bid, bname) in binders {
                 let mail = passive_copy(tx, org, (bid, bname.as_str()), row, &to).await?;
-                let names: Vec<&str> = to.iter().map(String::as_str).collect();
-                let mut after = row.clone();
-                after["delivered_to"] = delivered_with(row, &names);
                 record_delivered(tx, &after, &[bname.as_str()]).await?;
+                after["delivered_to"] = delivered_with(&after, &[bname.as_str()]);
                 // never a wake: it is a copy to read at the binder's next turn
                 copies.push((bid, bname, mail, false));
             }
             let thread_mail = in_thread(row, "weak", told);
             Ok(Published { route: Route { to, waiting: false, projects: Vec::new() }, copies, jobs: Vec::new(), changed: false, held: false, thread_mail, after: Default::default() })
         }
+        In::Binders { agents, projects } => publish_binders(tx, org, row, agents, projects).await,
         // the project's queue, by its own rules within this thread: D13 (the worker whose job reply is answered) and
         // D14 (a follow-up to a message the project already has a job for) count only for jobs made under this
         // binding; anything else is one new job
-        In::Project { id, name, link } => {
-            // the job carries the binding (`insert_job`): a worker's right to write in the thread comes with it
-            let mut row = row.clone();
-            row["thread_link"] = json!(link);
-            let (owners, _) = thread_owners(tx, org, &row).await?;
-            let mut copies = Vec::new();
-            let mut jobs = Vec::new();
-            let mut agents: Vec<String> = Vec::new();
-            let mut followed = false;
-            for owner in owners {
-                match owner {
-                    Owner::Sent { name: worker, job: Some(job) } => {
-                        if !job_of_link(tx, org, &job, link).await? {
-                            continue;
-                        }
-                        let c = publish_row(tx, org, std::slice::from_ref(&worker), &row).await?;
-                        row["delivered_to"] = delivered_with(&row, &[worker.as_str()]);
-                        stamp_outside_job(tx, &c, &job).await?;
-                        copies.extend(c);
-                        agents.push(worker);
-                    }
-                    Owner::Got { id: nid, kind, o_uid, .. } => {
-                        if followed || kind == "agent" || nid != id {
-                            continue;
-                        }
-                        let under = tx
-                            .query_opt(
-                                "SELECT 1 FROM ot.mail WHERE org_id=$1 AND recipient_agent_id=$2 AND extra->'org_inbox'->>'uid' = $3 AND extra->'org_inbox'->>'thread_link' = $4::text LIMIT 1",
-                                &[&org, &id, &o_uid, &link.to_string()],
-                            )
-                            .await?
-                            .is_some();
-                        if !under {
-                            continue;
-                        }
-                        follow_up(tx, org, id, &name, &row, &o_uid, &mut copies, &mut jobs).await?;
-                        followed = true;
-                    }
-                    Owner::Sent { .. } => {}
+        In::Project { id, name, link } => publish_project(tx, org, row, id, name, link).await,
+    }
+}
+
+/// One received row of a hub thread bound to a project: the queue's own rules within this thread (`link`: the
+/// binding). The single binder's arm of `publish_thread`, and each project of several binders.
+#[logged]
+async fn publish_project(tx: &Transaction<'_>, org: i64, row: &Value, id: i64, name: String, link: i64) -> Result<Published> {
+    // the job carries the binding (`insert_job`): a worker's right to write in the thread comes with it
+    let mut row = row.clone();
+    row["thread_link"] = json!(link);
+    let (owners, _) = thread_owners(tx, org, &row).await?;
+    let mut copies = Vec::new();
+    let mut jobs = Vec::new();
+    let mut agents: Vec<String> = Vec::new();
+    let mut followed = false;
+    for owner in owners {
+        match owner {
+            Owner::Sent { name: worker, job: Some(job) } => {
+                if !job_of_link(tx, org, &job, link).await? {
+                    continue;
                 }
+                let c = publish_row(tx, org, std::slice::from_ref(&worker), &row).await?;
+                row["delivered_to"] = delivered_with(&row, &[worker.as_str()]);
+                stamp_outside_job(tx, &c, &job).await?;
+                copies.extend(c);
+                agents.push(worker);
             }
-            if copies.is_empty() && jobs.is_empty() && !followed {
-                // one job per message no earlier one covers (D8), the project row locked as `publish_jobs` locks it
-                let live = tx
-                    .query_opt("SELECT 1 FROM ot.agents WHERE id=$1 AND org_id=$2 AND kind='project' AND state='live' FOR NO KEY UPDATE", &[&id, &org])
+            Owner::Got { id: nid, kind, o_uid, .. } => {
+                if followed || kind == "agent" || nid != id {
+                    continue;
+                }
+                let under = tx
+                    .query_opt(
+                        "SELECT 1 FROM ot.mail WHERE org_id=$1 AND recipient_agent_id=$2 AND extra->'org_inbox'->>'uid' = $3 AND extra->'org_inbox'->>'thread_link' = $4::text LIMIT 1",
+                        &[&org, &id, &o_uid, &link.to_string()],
+                    )
                     .await?
                     .is_some();
-                if live {
-                    let mail = insert_job(tx, org, id, &name, &row, "pending", json!({})).await?;
-                    jobs.push(Job { project: id, name: name.clone(), mail, spark: crate::domain::hub_threads::spark_end_of(&row) });
+                if !under {
+                    continue;
                 }
+                follow_up(tx, org, id, &name, &row, &o_uid, &mut copies, &mut jobs).await?;
+                followed = true;
             }
-            let via_project = followed || !jobs.is_empty();
-            if via_project {
-                // recorded like any job: the agents, then the project
-                let all: Vec<&str> = agents.iter().map(String::as_str).chain(std::iter::once(name.as_str())).collect();
-                let blank = json!({ "uid": row["uid"], "delivered_to": row["delivered_to"] });
-                record_delivered(tx, &blank, &all).await?;
-            }
-            // workers told directly hear `thread.mail.waiting` now; a queued job says it when it is handed out
-            let thread_mail = in_thread(&row, "project", copies.iter().map(|c| c.0).collect());
-            let projects = if via_project { vec![name] } else { Vec::new() };
-            Ok(Published { route: Route { to: agents, waiting: false, projects }, copies, jobs, changed: false, held: false, thread_mail, after: Default::default() })
+            Owner::Sent { .. } => {}
         }
     }
+    if copies.is_empty() && jobs.is_empty() && !followed {
+        // one job per message no earlier one covers (D8), the project row locked as `publish_jobs` locks it
+        let live = tx
+            .query_opt("SELECT 1 FROM ot.agents WHERE id=$1 AND org_id=$2 AND kind='project' AND state='live' FOR NO KEY UPDATE", &[&id, &org])
+            .await?
+            .is_some();
+        if live {
+            let mail = insert_job(tx, org, id, &name, &row, "pending", json!({})).await?;
+            jobs.push(Job { project: id, name: name.clone(), mail, spark: crate::domain::hub_threads::spark_end_of(&row) });
+        }
+    }
+    let via_project = followed || !jobs.is_empty();
+    if via_project {
+        // recorded like any job: the agents, then the project
+        let all: Vec<&str> = agents.iter().map(String::as_str).chain(std::iter::once(name.as_str())).collect();
+        let blank = json!({ "uid": row["uid"], "delivered_to": row["delivered_to"] });
+        record_delivered(tx, &blank, &all).await?;
+    }
+    // workers told directly hear `thread.mail.waiting` now; a queued job says it when it is handed out
+    let thread_mail = in_thread(&row, "project", copies.iter().map(|c| c.0).collect());
+    let projects = if via_project { vec![name] } else { Vec::new() };
+    Ok(Published { route: Route { to: agents, waiting: false, projects }, copies, jobs, changed: false, held: false, thread_mail, after: Default::default() })
+}
+
+/// Several binders of one thread (`In::Binders`): the binders that own what the row quotes (D13: an agent binder
+/// that sent it, a project binder whose worker sent it through a job of that binding; D14: the binders the
+/// contact's own quoted mail went to), else every binder: the agents that can run (each one, as waiting copies,
+/// when none can; nobody stands in), and each project by its queue's own rules within this thread.
+#[logged]
+async fn publish_binders(tx: &Transaction<'_>, org: i64, row: &Value, agents: Vec<(i64, String)>, projects: Vec<(i64, String, i64)>) -> Result<Published> {
+    let peer = row["peer"].as_str().unwrap_or("");
+    let thread = row["hub_thread"].as_str();
+    let refs = org_refs(row);
+    let mut own_agents: Vec<(i64, String)> = Vec::new();
+    let mut own_projects: Vec<(i64, String, i64)> = Vec::new();
+    if !refs.is_empty() {
+        let quoted = tx
+            .query(
+                "SELECT o.dir, o.sender_agent_id, o.delivered_to, m.extra->'org_inbox'->>'thread_link'
+                   FROM ot.org_inbox o LEFT JOIN ot.mail m ON m.org_id = o.org_id AND m.uid = o.via_job
+                  WHERE o.org_id = $1 AND o.uid = ANY($2) AND o.peer = $3 AND o.hub_thread IS NOT DISTINCT FROM $4::text",
+                &[&org, &refs, &peer, &thread],
+            )
+            .await?;
+        for q in &quoted {
+            let (dir, sender, delivered, link): (String, Option<i64>, Value, Option<String>) = (q.get(0), q.get(1), q.get(2), q.get(3));
+            if dir == "out" {
+                match link.and_then(|l| l.parse::<i64>().ok()) {
+                    // a worker's answer through its job: the project bound by that link
+                    Some(l) => own_projects.extend(projects.iter().filter(|p| p.2 == l).cloned()),
+                    None => own_agents.extend(agents.iter().filter(|a| Some(a.0) == sender).cloned()),
+                }
+            } else {
+                let got: Vec<&str> = delivered.as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                own_agents.extend(agents.iter().filter(|a| got.contains(&a.1.as_str())).cloned());
+                own_projects.extend(projects.iter().filter(|p| got.contains(&p.1.as_str())).cloned());
+            }
+        }
+        own_agents.sort();
+        own_agents.dedup();
+        own_projects.sort();
+        own_projects.dedup();
+    }
+    let owned = !own_agents.is_empty() || !own_projects.is_empty();
+    let (to_agents, to_projects) = if owned {
+        (own_agents, own_projects)
+    } else {
+        // as the holders: those that can run; with none, each keeps a waiting copy (a thread has no stand-in)
+        let names: Vec<String> = agents.iter().map(|a| a.1.clone()).collect();
+        let ready = super::runnable(tx, org, &names).await?;
+        let to = if ready.is_empty() { agents } else { agents.into_iter().filter(|a| ready.contains(&a.1)).collect() };
+        (to, projects)
+    };
+    let to: Vec<String> = to_agents.iter().map(|a| a.1.clone()).collect();
+    let mut copies = publish_row(tx, org, &to, row).await?;
+    let mut thread_mail = in_thread(row, "binder", to_agents.iter().map(|a| a.0).collect());
+    let mut row = row.clone();
+    row["delivered_to"] = delivered_with(&row, &to.iter().map(String::as_str).collect::<Vec<_>>());
+    let mut route = Route { to, waiting: false, projects: Vec::new() };
+    let mut jobs = Vec::new();
+    for (id, name, link) in to_projects {
+        let p = publish_project(tx, org, &row, id, name, link).await?;
+        // the next project's record starts from what this one wrote
+        let now: Value = tx.query_one("SELECT delivered_to FROM ot.org_inbox WHERE uid = $1", &[&row["uid"].as_str().unwrap_or("")]).await?.get(0);
+        row["delivered_to"] = now;
+        route.to.extend(p.route.to);
+        route.projects.extend(p.route.projects);
+        copies.extend(p.copies);
+        jobs.extend(p.jobs);
+        thread_mail.extend(p.thread_mail);
+    }
+    Ok(Published { route, copies, jobs, changed: false, held: false, thread_mail, after: Default::default() })
 }
 
 /// One passive copy of a reply in a hub thread for the thread's agent binder, when the reply itself went to the

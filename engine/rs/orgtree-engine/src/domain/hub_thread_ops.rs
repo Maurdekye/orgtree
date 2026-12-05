@@ -362,13 +362,39 @@ async fn links<C: GenericClient + Sync>(c: &C, org_id: i64, peer: &str, name: &s
         .collect())
 }
 
-/// The binder's relation to the actor and whether it is an agent, as the table's functions take it.
+/// The binder's relation to the actor and whether it is an agent, as the table's functions take it. Several
+/// binders (several org-mailbox holders allowed) count as one: `combined`.
 #[nolog]
 async fn binder_rel<C: GenericClient + Sync>(c: &C, actor: &Actor, held: &[Held]) -> Result<Option<(Rel, bool)>> {
-    match held.iter().find(|h| h.role == Role::Primary) {
-        Some(b) => Ok(Some((rel(c, actor, &b.node).await?, b.node.agent()))),
-        None => Ok(None),
+    let mut each = Vec::new();
+    for b in held.iter().filter(|h| h.role == Role::Primary) {
+        each.push((rel(c, actor, &b.node).await?, b.node.agent()));
     }
+    Ok(combined(&each))
+}
+
+/// Several binders as the one binder the table's functions take: the actor "is" the binder when it is one of the
+/// agent binders (an agent binder may close, and may add its own reports as weak links), and has the right over
+/// it only with the right over EVERY binder (above each, inside none). One binder: itself; none: None.
+#[nolog]
+pub fn combined(each: &[(Rel, bool)]) -> Option<(Rel, bool)> {
+    match each {
+        [] => None,
+        [one] => Some(*one),
+        many => {
+            let is = many.iter().any(|(r, agent)| *agent && r.is);
+            let rel = Rel { is, above: many.iter().all(|(r, _)| r.above), inside: many.iter().any(|(r, _)| r.inside) };
+            Some((rel, is))
+        }
+    }
+}
+
+/// Whether the org allows several org-mailbox holders, and with them several binders per thread, as the org's
+/// own settings say (unset is OFF, the product default; a reader with no engine at hand, as `hub_threads::list`).
+#[nolog]
+async fn multi_holder<C: GenericClient + Sync>(c: &C, org_id: i64) -> Result<bool> {
+    let raw: Value = c.query_one("SELECT settings FROM ot.orgs WHERE id = $1", &[&org_id]).await?.get(0);
+    Ok(raw["org_inbox_multi_holder"].as_bool().unwrap_or(false))
 }
 
 // ------------------------------------------------------------------ writing: the lock, notes, the record
@@ -457,6 +483,20 @@ async fn audit<C: GenericClient + Sync>(c: &C, org_id: i64, op: &str, by: &str, 
 
 #[nolog]
 async fn insert_link<C: GenericClient + Sync>(c: &C, org_id: i64, peer: &str, name: &str, node: i64, role: Role, by: &str, pending: bool) -> Result<i64> {
+    // ONE BINDER unless the org allows several org-mailbox holders: 0095's unique index kept this until 0097
+    // (USER 2026-12-05 m626fc33b89af); every caller holds the org's row lock (`admit`, or the routing
+    // transaction), so two writers cannot both find the thread free
+    if role == Role::Primary
+        && !multi_holder(c, org_id).await?
+        && c.query_opt(
+            "SELECT 1 FROM ot.hub_thread_links WHERE org_id = $1 AND peer = $2 AND name = $3 AND role = 'primary' AND ended_at IS NULL AND node_id <> $4 LIMIT 1",
+            &[&org_id, &peer, &name, &node],
+        )
+        .await?
+        .is_some()
+    {
+        refuse!(Conflict, "thread {name} with {peer} already has a binder, and this organization allows one (several are allowed only with several org-mailbox holders); orgtree_thread action=grant moves it");
+    }
     Ok(c.query_one(
         "INSERT INTO ot.hub_thread_links (org_id, peer, name, node_id, role, granted_by, pending) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id",
         &[&org_id, &peer, &name, &node, &role.as_str(), &by, &pending],
@@ -565,20 +605,29 @@ fn weak_tail(weak: &[String]) -> String {
 /// binder's; the events; a matching request. `weak`: the thread's weak links, shown when the binder changes.
 #[nolog]
 #[allow(clippy::too_many_arguments)]
-async fn bound(tx: &tokio_postgres::Transaction<'_>, org_id: i64, actor: &Actor, peer: &str, name: &str, node: &Node, replaced: Option<&Node>, weak: &[String], after: &mut After) -> Result<Vec<String>> {
+async fn bound(tx: &tokio_postgres::Transaction<'_>, org_id: i64, actor: &Actor, peer: &str, name: &str, node: &Node, replaced: Option<&Node>, weak: &[String], others: &[String], after: &mut After) -> Result<Vec<String>> {
     let (by, who) = (label(actor), spoken(actor));
     let mut warnings = Vec::new();
     let was = replaced.map(|o| format!(", replacing {}", o.called())).unwrap_or_default();
-    let goes = if node.agent() { "new mail in that thread goes to it alone" } else { "each new message in that thread becomes a job in its queue" };
+    // `others`: the thread's other binders, when several are allowed (a grant then adds)
+    let beside = if others.is_empty() { String::new() } else { format!(" beside {}", others.join(", ")) };
+    let goes = if !others.is_empty() {
+        "every binder gets its new mail"
+    } else if node.agent() {
+        "new mail in that thread goes to it alone"
+    } else {
+        "each new message in that thread becomes a job in its queue"
+    };
     let card = link_ev(tx, org_id, "thread_bound", &by, peer, name, node, replaced.map(|o| o.name.as_str())).await?;
-    let told = hub_threads::tell_holders(tx, org_id, &format!("{who} bound thread {name} with {peer} to {}{was}: {goes}, not to the mailbox holders.{}", node.called(), weak_tail(weak)), card.as_ref()).await?;
+    let told = hub_threads::tell_holders(tx, org_id, &format!("{who} bound thread {name} with {peer} to {}{beside}{was}: {goes}, not to the mailbox holders.{}", node.called(), weak_tail(weak)), card.as_ref()).await?;
     after.holders(told);
     let asked = settle_request(tx, org_id, peer, name, node.id, Role::Primary, "granted", &by).await?;
     let desk = desk_of(tx, node).await?;
     let own = matches!((&desk, actor), (Desk::Agent(id, _), Actor::Agent { id: me, .. }) if id == me);
     if !own {
         let body = if node.agent() {
-            format!("{who} bound thread {name} with {peer} to you: new mail in that thread comes to you alone, and you answer there as the org with orgtree_message (to={peer} thread={name}, or reply_to). You read it from now on. It gives that thread and no other outside right; the thread's name grants nothing.")
+            let alone = if others.is_empty() { "alone".to_string() } else { format!("and to its other binders ({})", others.join(", ")) };
+            format!("{who} bound thread {name} with {peer} to you: new mail in that thread comes to you {alone}, and you answer there as the org with orgtree_message (to={peer} thread={name}, or reply_to). You read it from now on. It gives that thread and no other outside right; the thread's name grants nothing.")
         } else {
             format!("{who} bound thread {name} with {peer} to project {}: each new message in that thread becomes a job in its queue, and a worker answers through its job.", node.name)
         };
@@ -852,7 +901,7 @@ async fn settle(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &str, na
     for (node, role) in &stood {
         match role {
             Role::Primary => {
-                let more = bound(tx, org_id, actor, peer, name, node, None, &weak, &mut after).await?;
+                let more = bound(tx, org_id, actor, peer, name, node, None, &weak, &[], &mut after).await?;
                 warnings.extend(more);
             }
             Role::Weak => weak_added(tx, org_id, actor, peer, name, node, &mut after).await?,
@@ -1150,7 +1199,10 @@ async fn grant_once(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &str
     if held.iter().any(|h| h.pending) {
         refuse!(Conflict, "a create of thread {name} with {peer} is still pending; try again in a moment (orgtree_thread action=list shows it)");
     }
-    let binder = held.iter().find(|h| h.role == Role::Primary).cloned();
+    // with several holders allowed a primary grant ADDS a binder (as an extern grant adds a holder; USER 2026-12-05
+    // m626fc33b89af): nobody is moved, so it needs no right over the others. Otherwise it moves the thread.
+    let multi = crate::feed::groups::effective_settings(&tx.query_one("SELECT settings FROM ot.orgs WHERE id = $1", &[&org_id]).await?.get::<_, Value>(0), &engine.settings.defaults())["org_inbox_multi_holder"].as_bool().unwrap_or(false);
+    let binder = if multi { None } else { held.iter().find(|h| h.role == Role::Primary).cloned() };
     let own = held.iter().find(|h| h.node.id == node.id).cloned();
     let weak: Vec<String> = held.iter().filter(|h| h.role == Role::Weak).map(|h| h.node.name.clone()).collect();
     let by = label(actor);
@@ -1170,7 +1222,8 @@ async fn grant_once(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &str
                 end_link(tx, b.id, &format!("moved to {} by {by}", node.name)).await?;
             }
             insert_link(tx, org_id, peer, name, node.id, Role::Primary, &by, false).await?;
-            warnings = bound(tx, org_id, actor, peer, name, &node, binder.as_ref().map(|b| &b.node), &weak, &mut after).await?;
+            let others: Vec<String> = if multi { held.iter().filter(|h| h.role == Role::Primary).map(|h| h.node.called()).collect() } else { Vec::new() };
+            warnings = bound(tx, org_id, actor, peer, name, &node, binder.as_ref().map(|b| &b.node), &weak, &others, &mut after).await?;
         }
         Role::Weak => {
             match own.as_ref().map(|o| o.role) {
@@ -1229,6 +1282,10 @@ async fn revoke_once(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &st
             (Actor::User, None) => refuse!(BadRequest, "name the agent whose weak link to remove: agent=<name>"),
             _ => return Err(none()),
         },
+        None if held.iter().filter(|h| h.role == Role::Primary).count() > 1 => refuse!(
+            BadRequest,
+            "thread {name} with {peer} has several binders: name the one to unbind with agent=<name> or project=<name> (orgtree_thread action=list shows them)"
+        ),
         None => match held.iter().find(|h| h.role == Role::Primary) {
             Some(h) if binder.is_some_and(|(r, _)| may_unbind(st, r)) => h.clone(),
             None if st.any() => refuse!(NotFound, "thread {name} with {peer} has no binder"),
@@ -1327,7 +1384,9 @@ pub fn first_grantable(candidates: &[(Standing, Rel, Option<(Rel, bool)>)], role
 /// as the grant itself will check it (review 2026-12-04).
 #[nolog]
 async fn decider<C: GenericClient + Sync>(c: &C, org_id: i64, requester: i64, role: Role, held: &[Held], makes_unbound: bool, grantee: Option<&Node>) -> Result<Option<(i64, String)>> {
-    let binder = held.iter().find(|h| h.role == Role::Primary);
+    let binders: Vec<&Held> = held.iter().filter(|h| h.role == Role::Primary).collect();
+    // with several holders allowed a binder is ADDED: it needs the right over that node only
+    let adds = role == Role::Primary && multi_holder(c, org_id).await?;
     let mut seats = Vec::new();
     let mut table = Vec::new();
     for (id, kind, name, live) in chain_above(c, requester).await? {
@@ -1338,10 +1397,13 @@ async fn decider<C: GenericClient + Sync>(c: &C, org_id: i64, requester: i64, ro
         if makes_unbound && !may_create_unbound(st) {
             continue;
         }
-        let b = match binder {
-            Some(h) => Some((rel_of(c, id, &h.node).await?, h.node.agent())),
-            None => None,
-        };
+        let mut each = Vec::new();
+        if !adds {
+            for h in &binders {
+                each.push((rel_of(c, id, &h.node).await?, h.node.agent()));
+            }
+        }
+        let b = combined(&each);
         let to_grantee = match grantee {
             Some(node) => rel_of(c, id, node).await?,
             // an ancestor of the requester is above the grantee: the requester itself, or the project it manages
@@ -1482,7 +1544,8 @@ async fn deny_once(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &str,
         Actor::Agent { .. } => {
             let st = standing(tx, org_id, actor).await?;
             let held = links(tx, org_id, peer, name).await?;
-            grantable(st, role, rel(tx, actor, &grantee).await?, binder_rel(tx, actor, &held).await?)
+            let b = if role == Role::Primary && multi_holder(tx, org_id).await? { None } else { binder_rel(tx, actor, &held).await? };
+            grantable(st, role, rel(tx, actor, &grantee).await?, b)
         }
     };
     if !allowed {
@@ -1619,13 +1682,19 @@ async fn list(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: Option<&st
         let near = |l: &hub_threads::Link| mine(l) || below.contains(&l.node_id);
         let mut v = hub_threads::view_json(t);
         if !st.any() {
-            let linked = t.binder.as_ref().is_some_and(|l| near(l)) || t.weak.iter().any(|l| near(l));
+            let linked = t.binders.iter().any(|l| near(l)) || t.weak.iter().any(|l| near(l));
             if !(linked || (mailbox_weak && t.binder.is_none() && t.open && t.known)) {
                 continue;
             }
             if let Some(b) = t.binder.as_ref().filter(|l| !near(l)) {
                 v["binder"] = json!({"name": null, "kind": b.kind, "pending": b.pending, "elsewhere": true});
             }
+            // binders outside the caller's branch show as their kind only: listing never reveals who holds a thread
+            v["binders"] = json!(t.binders.iter().map(|b| if near(b) {
+                json!({"name": b.node, "kind": b.kind, "pending": b.pending})
+            } else {
+                json!({"name": null, "kind": b.kind, "pending": b.pending, "elsewhere": true})
+            }).collect::<Vec<_>>());
             let shown: Vec<Value> = t.weak.iter().filter(|l| near(l)).map(|l| json!({"name": l.node})).collect();
             if shown.len() < t.weak.len() {
                 v["weak_elsewhere"] = json!(t.weak.len() - shown.len());
@@ -1633,7 +1702,7 @@ async fn list(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: Option<&st
             v["weak"] = json!(shown);
         }
         if me.is_some() {
-            v["yours"] = json!(if t.binder.as_ref().is_some_and(|l| mine(l)) { Some("primary") } else if t.weak.iter().any(|l| mine(l)) { Some("weak") } else { None });
+            v["yours"] = json!(if t.binders.iter().any(|l| mine(l)) { Some("primary") } else if t.weak.iter().any(|l| mine(l)) { Some("weak") } else { None });
         }
         if threads.len() < LIST_CAP { threads.push(v); } else { more += 1; }
     }
@@ -1920,19 +1989,22 @@ pub(crate) async fn bind_on_first_mail(tx: &tokio_postgres::Transaction<'_>, org
     }
     let weak_here: Vec<i64> = held.iter().map(|h| h.node.id).collect();
     let weak_names: Vec<String> = held.iter().map(|h| h.node.name.clone()).collect();
-    let mut found: Option<(Node, &'static str)> = None;
-    // 1. the mailbox's holder
+    let mut found: Vec<(Node, &'static str)> = Vec::new();
+    // 1. the mailbox's holder; with several holders allowed, EVERY holder: they all get the mailbox's mail, and a
+    //    thread's binders work as the holders do (USER 2026-12-05 m626fc33b89af)
     for (holder, kind) in super::orginbox::holder_rows(tx, org_id, multi).await? {
         if let Some(r) = tx.query_opt("SELECT id FROM ot.agents WHERE org_id = $1 AND name = $2 AND state = 'live' AND kind = $3", &[&org_id, &holder, &kind]).await? {
             let id: i64 = r.get(0);
             if !weak_here.contains(&id) {
-                found = Some((Node { id, name: holder, kind }, "it holds the org mailbox"));
-                break;
+                found.push((Node { id, name: holder, kind }, "it holds the org mailbox"));
+                if !multi {
+                    break;
+                }
             }
         }
     }
     // 2. a weak link to the mailbox
-    if found.is_none() {
+    if found.is_empty() {
         let rows = tx
             .query(
                 "SELECT a.id, a.name FROM ot.audiences au JOIN ot.agents a ON a.org_id = au.org_id AND a.name = au.grantee
@@ -1941,10 +2013,10 @@ pub(crate) async fn bind_on_first_mail(tx: &tokio_postgres::Transaction<'_>, org
                 &[&org_id],
             )
             .await?;
-        found = rows.iter().map(|r| (r.get::<_, i64>(0), r.get::<_, String>(1))).find(|(id, _)| !weak_here.contains(id)).map(|(id, name)| (Node { id, name, kind: "agent".into() }, "it holds a weak link to the org mailbox, which has no holder"));
+        found.extend(rows.iter().map(|r| (r.get::<_, i64>(0), r.get::<_, String>(1))).find(|(id, _)| !weak_here.contains(id)).map(|(id, name)| (Node { id, name, kind: "agent".into() }, "it holds a weak link to the org mailbox, which has no holder")));
     }
     // 3. a top-level agent
-    if found.is_none() {
+    if found.is_empty() {
         let rows = tx
             .query(
                 "SELECT id, name FROM ot.agents WHERE org_id = $1 AND ot.outside_top_level(id) AND state = 'live' AND kind = 'agent'
@@ -1952,61 +2024,76 @@ pub(crate) async fn bind_on_first_mail(tx: &tokio_postgres::Transaction<'_>, org
                 &[&org_id],
             )
             .await?;
-        found = rows.iter().map(|r| (r.get::<_, i64>(0), r.get::<_, String>(1))).find(|(id, _)| !weak_here.contains(id)).map(|(id, name)| (Node { id, name, kind: "agent".into() }, "the org mailbox has no holder and it is the first top-level agent"));
+        found.extend(rows.iter().map(|r| (r.get::<_, i64>(0), r.get::<_, String>(1))).find(|(id, _)| !weak_here.contains(id)).map(|(id, name)| (Node { id, name, kind: "agent".into() }, "the org mailbox has no holder and it is the first top-level agent")));
     }
-    let Some((node, why)) = found else { return Ok(FirstBound::default()) };
+    if found.is_empty() {
+        return Ok(FirstBound::default());
+    }
     const BY: &str = "@system";
-    insert_link(tx, org_id, peer, name, node.id, Role::Primary, BY, false).await?;
+    let several = found.len() > 1;
+    let mut cards = Vec::new();
+    for (node, _) in &found {
+        insert_link(tx, org_id, peer, name, node.id, Role::Primary, BY, false).await?;
+        cards.push(link_ev(tx, org_id, "thread_bound", BY, peer, name, node, None).await?);
+    }
     let mut after = After::default();
-    let goes = if node.agent() { "new mail in that thread goes to it alone" } else { "each new message in that thread becomes a job in its queue" };
-    let card = link_ev(tx, org_id, "thread_bound", BY, peer, name, &node, None).await?;
-    let told = hub_threads::tell_holders(
-        tx,
-        org_id,
-        &format!(
+    let holders_note = if several {
+        let all: Vec<String> = found.iter().map(|(n, _)| n.called()).collect();
+        format!(
+            "Thread {name} with {peer} had no binder when mail arrived in it, so it was bound to every holder of the org mailbox ({}): each of them gets its new mail, as the mailbox's holders do. orgtree_thread action=revoke or grant changes its binders.{}",
+            all.join(", "),
+            weak_tail(&weak_names)
+        )
+    } else {
+        let (node, why) = &found[0];
+        let goes = if node.agent() { "new mail in that thread goes to it alone" } else { "each new message in that thread becomes a job in its queue" };
+        format!(
             "Thread {name} with {peer} had no binder when mail arrived in it, so it was bound to {} ({why}): {goes}, not to the mailbox holders. orgtree_thread action=grant moves it to another agent or project.{}",
             node.called(),
             weak_tail(&weak_names)
-        ),
-        card.as_ref(),
-    )
-    .await?;
-    // An open request for exactly this binding is answered by it, as a grant answers it (`bound`): settled, the
-    // event said, and THE AGENT THAT ASKED GETS ONE WAKING ANSWER (plan section 4.9; known issue 14, review
-    // 2026-12-04 @threads-astra at a5a1b2a: it was told by a passive note only, and a manager that asked for a
-    // project was not woken). The answer is the new binder's own note when it is the one that asked, else a note
-    // of its own.
-    let asked = settle_request(tx, org_id, peer, name, node.id, Role::Primary, "granted", BY).await?;
-    let mut answered = false;
-    let desk = desk_of(tx, &node).await?;
-    // a holder that became the binder has the holders' note: one note, not two
-    if !matches!(&desk, Desk::Agent(id, _) if told.contains(id)) {
-        let body = if node.agent() {
-            format!("Thread {name} with {peer} had no binder when mail arrived in it, so it was bound to you ({why}): new mail in that thread comes to you alone, and you answer there as the org with orgtree_message (to={peer} thread={name}, or reply_to). It gives that thread and no other outside right; the thread's name grants nothing. orgtree_thread action=grant moves it to another agent or project.")
-        } else {
-            format!("Thread {name} with {peer} had no binder when mail arrived in it, so it was bound to project {} ({why}): each new message in that thread becomes a job in its queue, and a worker answers through its job. orgtree_thread action=grant moves it.", node.name)
-        };
-        // passive (the mail that arrived is what starts a turn), unless this note answers the agent's own request:
-        // the mail may be held (Org Do not disturb binds on arrival and hands over later), the answer is not
-        let wakes = matches!((&desk, asked), (Desk::Agent(id, _), Some(r)) if *id == r);
-        post(tx, org_id, &desk, &body, !wakes, card.clone()).await?;
-        after.told(&desk, wakes);
-        answered = wakes;
+        )
+    };
+    let told = hub_threads::tell_holders(tx, org_id, &holders_note, cards[0].as_ref()).await?;
+    for ((node, why), card) in found.iter().zip(cards.into_iter()) {
+        // An open request for exactly this binding is answered by it, as a grant answers it (`bound`): settled, the
+        // event said, and THE AGENT THAT ASKED GETS ONE WAKING ANSWER (plan section 4.9; known issue 14, review
+        // 2026-12-04 @threads-astra at a5a1b2a: it was told by a passive note only, and a manager that asked for a
+        // project was not woken). The answer is the new binder's own note when it is the one that asked, else a
+        // note of its own.
+        let asked = settle_request(tx, org_id, peer, name, node.id, Role::Primary, "granted", BY).await?;
+        let mut answered = false;
+        let desk = desk_of(tx, node).await?;
+        // a holder that became the binder has the holders' note: one note, not two
+        if !matches!(&desk, Desk::Agent(id, _) if told.contains(id)) {
+            let alone = if several { "comes to you and to the thread's other binders" } else { "comes to you alone" };
+            let body = if node.agent() {
+                format!("Thread {name} with {peer} had no binder when mail arrived in it, so it was bound to you ({why}): new mail in that thread {alone}, and you answer there as the org with orgtree_message (to={peer} thread={name}, or reply_to). It gives that thread and no other outside right; the thread's name grants nothing. orgtree_thread action=grant moves it to another agent or project.")
+            } else {
+                format!("Thread {name} with {peer} had no binder when mail arrived in it, so it was bound to project {} ({why}): each new message in that thread becomes a job in its queue, and a worker answers through its job. orgtree_thread action=grant moves it.", node.name)
+            };
+            // passive (the mail that arrived is what starts a turn), unless this note answers the agent's own
+            // request: the mail may be held (Org Do not disturb binds on arrival and hands over later), the answer
+            // is not
+            let wakes = matches!((&desk, asked), (Desk::Agent(id, _), Some(r)) if *id == r);
+            post(tx, org_id, &desk, &body, !wakes, card.clone()).await?;
+            after.told(&desk, wakes);
+            answered = wakes;
+        }
+        after.events.extend(thread_events::change(org_id, "thread.bound", peer, name, json!({"binder": node.name, "kind": node.kind, "replaced": false}), vec![node.id]));
+        if let Some(r) = asked {
+            let requester = requester_name(tx, r).await?;
+            after.events.extend(thread_events::change(org_id, "thread.audience.granted", peer, name, json!({"requester": requester, "role": "primary"}), vec![node.id, r]));
+            if !answered && !requester.is_empty() {
+                // somebody asked for another node (a manager for its project or its report): its answer, which wakes it
+                let to = Desk::Agent(r, requester);
+                post(tx, org_id, &to, &format!("Your request to bind thread {name} with {peer} to {} is granted: the thread had no binder when mail arrived in it, so it was bound to it.", node.called()), false, None).await?;
+                after.told(&to, true);
+            }
+        }
+        after.agents.push(node.id);
+        audit(tx, org_id, "thread_bind", BY, Some(node.id), json!({"peer": peer, "thread": name, "node": node.name, "kind": node.kind, "replaced": Value::Null, "auto": "first mail"})).await?;
     }
     after.holders(told);
-    after.events.extend(thread_events::change(org_id, "thread.bound", peer, name, json!({"binder": node.name, "kind": node.kind, "replaced": false}), vec![node.id]));
-    if let Some(r) = asked {
-        let requester = requester_name(tx, r).await?;
-        after.events.extend(thread_events::change(org_id, "thread.audience.granted", peer, name, json!({"requester": requester, "role": "primary"}), vec![node.id, r]));
-        if !answered && !requester.is_empty() {
-            // somebody asked for another node (a manager for its project or its report): its answer, which wakes it
-            let to = Desk::Agent(r, requester);
-            post(tx, org_id, &to, &format!("Your request to bind thread {name} with {peer} to {} is granted: the thread had no binder when mail arrived in it, so it was bound to it.", node.called()), false, None).await?;
-            after.told(&to, true);
-        }
-    }
-    after.agents.push(node.id);
-    audit(tx, org_id, "thread_bind", BY, Some(node.id), json!({"peer": peer, "thread": name, "node": node.name, "kind": node.kind, "replaced": Value::Null, "auto": "first mail"})).await?;
     let mut ch = vec![Change::OrgInbox, Change::Audiences, Change::Events];
     ch.extend(after.agents.iter().map(|id| Change::Agent(*id)));
     ch.extend(after.mailboxes.iter().map(|id| Change::Mailbox(*id)));

@@ -122,6 +122,9 @@ pub fn view_json(t: &ThreadView) -> Value {
     json!({
         "peer": t.peer, "name": t.name, "open": t.open, "hubs": t.hubs, "known": t.known,
         "binder": t.binder.as_ref().map(|b| json!({ "name": b.node, "kind": b.kind, "pending": b.pending })),
+        // every binder, the first granted first (several while the org allows several org-mailbox holders);
+        // `binder` stays the first, for older readers
+        "binders": t.binders.iter().map(|b| json!({ "name": b.node, "kind": b.kind, "pending": b.pending })).collect::<Vec<_>>(),
         "weak": t.weak.iter().map(|w| json!({ "name": w.node })).collect::<Vec<_>>(),
         "listening": t.listening, "active_now": t.active_now,
         "peer_listening": t.peer_listening, "peer_active_now": t.peer_active_now,
@@ -696,13 +699,18 @@ pub async fn clear_statuses(engine: &Engine) -> Result<()> {
 pub(crate) enum In {
     /// its thread's create-and-bind is pending: held, and handed on once when that is settled or dropped
     Held,
-    /// a reply to a weak thread link's message: those agents; an agent binder gets one passive copy, a project
+    /// a reply to a weak thread link's message: those agents; each agent binder gets one passive copy, a project
     /// binder no job
-    Weak { agents: Vec<(i64, String)>, binder: Option<(i64, String)> },
+    Weak { agents: Vec<(i64, String)>, binders: Vec<(i64, String)> },
     /// bound to an agent: that agent alone, waiting for it when it is halted or frozen
     Agent { id: i64, name: String },
     /// bound to a project: its queue's own rules, within this thread (`link`: the binding)
     Project { id: i64, name: String, link: i64 },
+    /// several binders (only while the org allows several org-mailbox holders; USER 2026-12-05 m626fc33b89af,
+    /// "symmetrical with how multiple primary inbox holders function"): as the mailbox's holders, the agents as
+    /// copies (those that can run; every one, waiting, when none can), each project as its own queue, and a reply
+    /// goes back to the binders that wrote or got what it quotes. `(node id, name)`; a project with its link
+    Binders { agents: Vec<(i64, String)>, projects: Vec<(i64, String, i64)> },
 }
 
 /// Whether a received row lies in the thread that has its name TODAY. The row records which thread it came in
@@ -761,7 +769,8 @@ pub(crate) async fn route_in(c: &impl GenericClient, org: i64, row: &Value) -> R
     if all.is_empty() {
         return Ok(None);
     }
-    let binder = all.iter().find(|l| l.role == "primary");
+    let primaries: Vec<&Link> = all.iter().filter(|l| l.role == "primary").collect();
+    let binder = primaries.first().copied();
     // 1. a reply to a weak thread link's message: the row quotes one of this org's sent rows of the same contact
     //    and thread that went out over a link that still stands
     let weak: Vec<&Link> = all.iter().filter(|l| l.role == "weak" && l.kind == "agent").collect();
@@ -789,10 +798,16 @@ pub(crate) async fn route_in(c: &impl GenericClient, org: i64, row: &Value) -> R
                 }
             }
             if !agents.is_empty() {
-                let binder = binder.filter(|b| b.kind == "agent").map(|b| (b.node_id, b.node.clone()));
-                return Ok(Some(In::Weak { agents, binder }));
+                let binders = primaries.iter().filter(|b| b.kind == "agent").map(|b| (b.node_id, b.node.clone())).collect();
+                return Ok(Some(In::Weak { agents, binders }));
             }
         }
+    }
+    // several binders: as the mailbox's several holders
+    if primaries.len() > 1 {
+        let agents = primaries.iter().filter(|b| b.kind == "agent").map(|b| (b.node_id, b.node.clone())).collect();
+        let projects = primaries.iter().filter(|b| b.kind == "project").map(|b| (b.node_id, b.node.clone(), b.id)).collect();
+        return Ok(Some(In::Binders { agents, projects }));
     }
     // 2. bound to an agent; 3. bound to a project. Neither: as mail always went
     Ok(binder.map(|b| {
@@ -1185,8 +1200,11 @@ pub(crate) async fn plan_send(engine: &Engine, org_id: i64, sender: (i64, &str),
     let all: Vec<Link> = links(&**c, org_id, Some(t.peer.as_str()), Some(t.name.as_str())).await?.into_iter().map(|l| l.2).filter(|l| !l.pending).collect();
     must_exist(&**c, org_id, t, !all.is_empty()).await?;
     // no binder: nobody writes there, whatever right the sender has elsewhere
-    let Some(binder) = all.iter().find(|l| l.role == "primary") else { return Err(unbound_refusal(t)) };
-    let binder = Some(binder);
+    if !all.iter().any(|l| l.role == "primary") {
+        return Err(unbound_refusal(t));
+    }
+    // every binder (several while the org allows several org-mailbox holders)
+    let binders: Vec<&Link> = all.iter().filter(|l| l.role == "primary").collect();
     let weak = all.iter().find(|l| l.role == "weak" && l.node_id == sender.0).map(|l| l.id);
     let plan = |right: Right, via_weak: Option<i64>| SendPlan { peer: t.peer.clone(), thread: t.name.clone(), via_weak, mailbox: right == Right::Any, origin: t.origin.clone(), right };
     // 1. a worker through its job: the answer goes out in the job's thread and nowhere else
@@ -1202,7 +1220,7 @@ pub(crate) async fn plan_send(engine: &Engine, org_id: i64, sender: (i64, &str),
         if of.as_deref() == Some(t.name.as_str()) {
             // A6: the right ends at once when the thread is unbound or moved. A job made while nobody was bound
             // (before 2026-12-04 a thread could carry mail without a binder) ended when somebody was bound.
-            if let Some(l) = through.filter(|l| binder.is_some_and(|b| b.id == *l && b.kind == "project")) {
+            if let Some(l) = through.filter(|l| binders.iter().any(|b| b.id == *l && b.kind == "project")) {
                 return Ok(plan(Right::Job(l), None));
             }
         }
@@ -1222,8 +1240,8 @@ pub(crate) async fn plan_send(engine: &Engine, org_id: i64, sender: (i64, &str),
     if holder || top {
         return Ok(plan(Right::Any, weak));
     }
-    // 3. the thread's agent binder
-    if let Some(b) = binder.filter(|b| b.node_id == sender.0 && b.kind == "agent") {
+    // 3. the thread's agent binder (one of them)
+    if let Some(b) = binders.iter().find(|b| b.node_id == sender.0 && b.kind == "agent") {
         return Ok(plan(Right::Binder(b.id), None));
     }
     // 4. a weak thread link
@@ -1311,38 +1329,49 @@ pub(crate) async fn recheck_send(tx: &impl GenericClient, org_id: i64, plan: &Se
 #[logged]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn copy_to_binder(tx: &impl GenericClient, org_id: i64, plan: &SendPlan, by: &str, sender: Option<i64>, org_row: &str, body: &str, attachments: &[Value]) -> Result<Vec<i64>> {
-    let Some(b) = tx
-        .query_opt(
+    // every agent binder but the writer: with several binders each hears what the others write (USER 2026-12-05
+    // m8d0e03a58e71: "do send bound agents copies of each other's outbound mail")
+    let rows = tx
+        .query(
             "SELECT a.id, a.name FROM ot.hub_thread_links l JOIN ot.agents a ON a.id = l.node_id AND a.state = 'live' AND a.kind = 'agent'
-              WHERE l.org_id = $1 AND l.peer = $2 AND l.name = $3 AND l.role = 'primary' AND l.ended_at IS NULL AND NOT l.pending",
+              WHERE l.org_id = $1 AND l.peer = $2 AND l.name = $3 AND l.role = 'primary' AND l.ended_at IS NULL AND NOT l.pending ORDER BY l.id",
             &[&org_id, &plan.peer, &plan.thread],
         )
-        .await?
-    else {
-        return Ok(Vec::new());
-    };
-    let (id, name): (i64, String) = (b.get(0), b.get(1));
-    if sender == Some(id) {
-        return Ok(Vec::new());
+        .await?;
+    let mut told = Vec::new();
+    for b in &rows {
+        let (id, name): (i64, String) = (b.get(0), b.get(1));
+        if sender == Some(id) {
+            continue;
+        }
+        // from the engine, never from the writer: the writer's Sent box holds its one message, the org mailbox's row
+        tx.execute(
+            "INSERT INTO ot.mail (uid, org_id, sender, recipient_kind, recipient_agent_id, recipient_name, kind, notice, body, attachments, state, extra)
+             VALUES ($1, $2, '@system', 'agent', $3, $4, 'system', true, $5, $6, 'pending', $7)",
+            &[
+                &uid("m"), &org_id, &id, &name, &crate::util::pg_text(body).as_ref(),
+                &crate::util::pg_json(&Value::Array(attachments.to_vec())).as_ref(),
+                &json!({ "hub_thread": plan.thread, "thread_copy": { "dir": "out", "peer": plan.peer, "by": by, "org_row": org_row } }),
+            ],
+        )
+        .await?;
+        told.push(id);
     }
-    // from the engine, never from the writer: the writer's Sent box holds its one message, the org mailbox's row
-    tx.execute(
-        "INSERT INTO ot.mail (uid, org_id, sender, recipient_kind, recipient_agent_id, recipient_name, kind, notice, body, attachments, state, extra)
-         VALUES ($1, $2, '@system', 'agent', $3, $4, 'system', true, $5, $6, 'pending', $7)",
-        &[
-            &uid("m"), &org_id, &id, &name, &crate::util::pg_text(body).as_ref(),
-            &crate::util::pg_json(&Value::Array(attachments.to_vec())).as_ref(),
-            &json!({ "hub_thread": plan.thread, "thread_copy": { "dir": "out", "peer": plan.peer, "by": by, "org_row": org_row } }),
-        ],
-    )
-    .await?;
-    Ok(vec![id])
+    Ok(told)
 }
 /// The threads that have more than one binder, as "<name> with <peer> (<n> binders)": several-holder mode is not
 /// turned off while any is left (`orginbox::may_leave_multi_holder`).
 #[logged]
-pub(crate) async fn several_binders(_c: &impl GenericClient, _org: i64) -> Result<Vec<String>> {
-    Ok(Vec::new())
+pub(crate) async fn several_binders(c: &impl GenericClient, org: i64) -> Result<Vec<String>> {
+    let rows = c
+        .query(
+            "SELECT l.name, l.peer, count(*) FROM ot.hub_thread_links l JOIN ot.agents a ON a.id = l.node_id AND a.state = 'live'
+              WHERE l.org_id = $1 AND l.role = 'primary' AND l.ended_at IS NULL
+              GROUP BY l.peer, l.name HAVING count(*) > 1 ORDER BY l.peer, l.name",
+            &[&org],
+        )
+        .await?;
+    Ok(rows.iter().map(|r| format!("{} with {} ({} binders)", r.get::<_, String>(0), r.get::<_, String>(1), r.get::<_, i64>(2))).collect())
 }
 
 
@@ -1618,6 +1647,7 @@ pub(crate) async fn our_side(c: &(impl GenericClient + Sync), org: i64, multi: b
     }
     let mut heard: BTreeMap<i64, bool> = BTreeMap::new();
     let mut bound = BTreeMap::new();
+    let mut seen: BTreeMap<(String, String), (bool, bool)> = BTreeMap::new();
     for r in &binders {
         let (link, peer, name): (i64, String, String) = (r.get(0), r.get(1), r.get(2));
         let (node, kind, able): (i64, String, bool) = (r.get(3), r.get(4), r.get(5));
@@ -1638,6 +1668,11 @@ pub(crate) async fn our_side(c: &(impl GenericClient + Sync), org: i64, multi: b
             agents.insert(node);
             (able, busy.contains(&node))
         };
+        // several binders: listening while ANY can take the mail, active now while ANY is in a turn (as the
+        // mailbox's several holders)
+        let (was_takes, was_turn) = seen.get(&(peer.clone(), name.clone())).copied().unwrap_or((false, false));
+        let (takes, in_turn) = (takes || was_takes, in_turn || was_turn);
+        seen.insert((peer.clone(), name.clone()), (takes, in_turn));
         bound.insert((peer, name), status_rule(g, takes, in_turn));
     }
     agents.extend(holding.iter().map(|h| h.0));

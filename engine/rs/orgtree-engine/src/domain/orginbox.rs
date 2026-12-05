@@ -850,7 +850,14 @@ pub async fn holder_agents<C: tokio_postgres::GenericClient + Sync>(client: &C, 
 /// org-mailbox holders before disabling multi-holder mode"), nor while a hub thread has more than one binder
 /// (USER 2026-12-05 m626fc33b89af: symmetrical with holders). It never chooses a survivor.
 #[logged]
-pub async fn may_leave_multi_holder<C: tokio_postgres::GenericClient + Sync>(_client: &C, _org_id: i64) -> Result<()> {
+pub async fn may_leave_multi_holder<C: tokio_postgres::GenericClient + Sync>(client: &C, org_id: i64) -> Result<()> {
+    if live_holders(client, org_id, true).await?.len() > 1 {
+        crate::refuse!(BadRequest, "revoke extra org-mailbox holders before disabling multi-holder mode");
+    }
+    let many = super::hub_threads::several_binders(client, org_id).await?;
+    if !many.is_empty() {
+        crate::refuse!(BadRequest, "revoke extra thread binders before disabling multi-holder mode: {}", many.join("; "));
+    }
     Ok(())
 }
 

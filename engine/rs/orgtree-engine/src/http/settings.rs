@@ -379,8 +379,10 @@ pub async fn save_org(State(e): State<Arc<Engine>>, Path(slug): Path<String>, Js
         }
     }
     if patch.get("org_inbox_multi_holder").and_then(Value::as_bool) == Some(false) {
-        let holders = crate::domain::orginbox::live_holders(&*client, o.id, true).await?;
-        if holders.len() > 1 { return Err(ApiError::bad_request("revoke extra org-mailbox holders before disabling multi-holder mode")); }
+        // never chooses a survivor: extra holders, and the extra binders of any thread (USER 2026-12-05 m626fc33b89af)
+        if let Err(e) = crate::domain::orginbox::may_leave_multi_holder(&*client, o.id).await {
+            return Err(ApiError::bad_request(format!("{e:#}")));
+        }
     }
     let row = client
         .query_one(
