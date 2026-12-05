@@ -735,7 +735,7 @@ pub async fn mint(engine: &Arc<Engine>, org_slug: &str) -> Result<Value, crate::
         return Err(ApiError::conflict("This organization isn't connected to this computer's mail hub.").with(json!({ "hub_off": true })));
     };
     let persons: Vec<String> =
-        roster.iter().filter(|r| r["kind"] == "person").filter_map(|r| r["slug"].as_str().map(str::to_string)).collect();
+        roster.iter().filter(|r| is_person_kind(r["kind"].as_str())).filter_map(|r| r["slug"].as_str().map(str::to_string)).collect();
     let pc = ts.pc.clone().or_else(|| std::env::var("COMPUTERNAME").ok()).unwrap_or_default();
     let hubname = cfg["name"].as_str().filter(|n| !n.trim().is_empty()).map(str::to_string).or(hub_name).unwrap_or_else(|| pc.clone());
     let code = new_code();
@@ -1526,7 +1526,20 @@ async fn person_name(engine: &Engine, org_id: i64, address: &str) -> String {
         .unwrap_or_else(|| address.to_string())
 }
 
-/// Is `address` a Hubchat person on this machine's hub (and not one of
+/// Whether a hub roster entry's `kind` is `person` or a `person/<subtype>` (case-insensitive, non-empty
+/// slash-separated segments; Mail hub 2.8.0 `client_kinds`: subtypes inherit base behaviour).
+#[nolog]
+pub(crate) fn is_person_kind(kind: Option<&str>) -> bool {
+    let Some(raw) = kind.map(str::trim) else { return false };
+    if raw.eq_ignore_ascii_case("person") {
+        return true;
+    }
+    raw.len() > 7
+        && raw[..7].eq_ignore_ascii_case("person/")
+        && raw[7..].split('/').all(|seg| !seg.trim().is_empty())
+}
+
+/// Is `address` a person (`person` or `person/<subtype>`) on this machine's hub (and not one of
 /// this PC's own organizations)? Only a person can be linked.
 #[logged]
 async fn is_person(engine: &Engine, org_id: i64, address: &str) -> bool {
@@ -1534,7 +1547,7 @@ async fn is_person(engine: &Engine, org_id: i64, address: &str) -> bool {
         return false;
     }
     let roster = crate::net::local_roster(engine, org_id).await.map(|r| r.0).unwrap_or_default();
-    roster.iter().any(|r| r["slug"].as_str() == Some(address) && r["kind"] == "person")
+    roster.iter().any(|r| r["slug"].as_str() == Some(address) && is_person_kind(r["kind"].as_str()))
 }
 
 /// Record the link and write the trust note into the instructions for all
@@ -1725,7 +1738,7 @@ async fn org_view(engine: &Arc<Engine>, slug: &str, link: &Value) -> Value {
         .as_ref()
         .map(|(r, _)| {
             r.iter()
-                .filter(|x| x["kind"] == "person" && x["slug"].as_str().is_some() && x["slug"].as_str() != linked)
+                .filter(|x| is_person_kind(x["kind"].as_str()) && x["slug"].as_str().is_some() && x["slug"].as_str() != linked)
                 .map(|x| json!({ "address": x["slug"], "name": x["org_name"], "online": x["online"], "busy": x["busy"].as_bool().unwrap_or(false), "last_seen": x["last_seen"] }))
                 .collect()
         })
@@ -2416,5 +2429,16 @@ mod tailscale_localapi_tests {
         }).await;
         assert_eq!(calls.load(Ordering::SeqCst), 1, "panel/confirm check must refresh stale reading");
         assert_eq!(fresh.ipv4.as_deref(), Some("100.64.0.2"));
+    }
+
+    #[test]
+    #[nolog]
+    fn phone_linking_accepts_person_and_person_subtypes_only() {
+        for ok in ["person", "Person", "person/vip", "PERSON/hubchat/mobile", " person/ops "] {
+            assert!(is_person_kind(Some(ok)), "{ok:?} must be accepted as a person");
+        }
+        for bad in [None, Some(""), Some("person/"), Some("person/a/"), Some("person//b"), Some("agent"), Some("agent/org"), Some("agent/person"), Some("chat"), Some("my-service")] {
+            assert!(!is_person_kind(bad), "{bad:?} must not be accepted as a person");
+        }
     }
 }
