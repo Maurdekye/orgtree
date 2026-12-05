@@ -163,7 +163,7 @@ Open **Connect your phone** from Connections, App settings > Mail hub, the intro
 3. Install Hubchat using the download QR. Choose **I have Hubchat on my phone > Next** to replace it with the setup QR when this computer is ready.
 4. In Hubchat choose **Scan setup code**. The code is single-use and normally expires after ten minutes. **New code** replaces earlier ones.
 
-If you already use desktop Hubchat, carry that existing identity to the phone with its QR/device-link flow instead of creating another identity accidentally. Confirm **Is this you?** only for your actual person identity. Additional devices use **Settings > Devices > Link a device**.
+If you already use desktop Hubchat, carry that existing identity to the phone with its QR/device-link flow instead of creating another identity accidentally. Confirm **Is this you?** only for your actual person identity (phone linking accepts `person` and `person/<subtype>` kinds under subtype inheritance, never organizations, agents, or custom kinds). Additional devices use **Settings > Devices > Link a device**.
 
 Linking writes the exact trusted-address note into the selected org's charter and reconfigures agents for later turns. **Unlink** removes the generated authority notes and saved phone link. It does not disable the relay, delete mail, delete the Hubchat identity or unlink every device. If removal of a note fails, repair the reported problem before assuming the delegation ended.
 

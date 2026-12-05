@@ -186,14 +186,20 @@ only its own thread's mail, and not a weak link's reply. Projects, workers and w
 | not bound (the report's `default`) | today's routing would deliver a new outside message to an agent that can run (a holder, a worker of a project holder through relays, the acting holder, the top-level fallback) | whoever holds the mailbox's mail is in a turn (`orginbox::in_charge`) |
 | bound to an agent | the agent is live, not halted, not frozen (its own Do not disturb does not count) | the agent is in a turn |
 | bound to a project | an agent that can run has an armed `fair_queue` listener on it or on a project reached from it through relays | a worker is in a turn and holds a job of this thread (ACK: open; round-robin: delivered in this turn) |
-| Org Do not disturb, closed mailbox, kill switch | false for every thread | a turn already running finishes (`Inactive · active now`); closed mailbox or kill switch: false |
+| Org Do not disturb, closed mailbox, kill switch | false for every thread | a turn already running finishes (`active_now` stays true until it ends); closed mailbox or kill switch: false |
 
 Weak links never count. Local `listening` stays inside Orgtree (canvas chip dimming and local `side: "us"`
 `thread.listening.changed` events); legacy `thread_status` is retired and never sent over the hub wire.
 To hubs that advertise `client_kinds` (Mail hub 2.8.0), `net/presence.rs` sends `thread_active` (`active` and
-monotonic `our_active_at`, raised on bound-agent/worker turn ends and outbound thread sends) strictly for
-per-thread "active now" / "last seen". The contact's per-thread activity is kept in
-`ot.hub_threads.peer_active_now` and `ot.hub_threads.peer_active_at`.
+monotonic `our_active_at`) strictly for per-thread "active now" / "last seen". `our_active_at` is persisted at
+real turn completion (`hub_threads::record_turn_end` for direct agent binders, bound-project workers whose
+thread job was open or handled in that turn, and mailbox holders/workers for unbound threads), caught up from
+direct binders' finished turns in `status_report`, and updated on outbound sends from the hub's original
+`received_at` (`hub_threads::thread_sent`, adjusted for hub clock offset; duplicate retries never advance to
+local retry time). `net/presence.rs` places all live `active: true` threads first on every post and drains
+unacknowledged `our_active_at` timestamps in bounded `MAX_OVERRIDES` pages. The contact's per-thread activity
+is kept in `ot.hub_threads.peer_active_now` and `ot.hub_threads.peer_active_at`, masked per-hub under closed
+lockdown and merged across hubs after normalizing for hub clock offset.
 
 ## 6. Who may do what (`hub_thread_ops`)
 
