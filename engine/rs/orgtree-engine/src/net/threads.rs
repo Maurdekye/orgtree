@@ -772,15 +772,7 @@ pub(super) async fn status(engine: &Engine, p: &Part, any_threads: bool, active_
         engine.net.presence.set_thread_agents(p.org_id, &[]);
         return HashMap::new();
     }
-    let prev_active = engine
-        .net
-        .threads
-        .reported
-        .pin()
-        .get(&p.org_id)
-        .map(|r| r.active_now.clone())
-        .unwrap_or_default();
-    let report = match hub_threads::status_report(engine, p.org_id, &prev_active).await {
+    let report = match hub_threads::status_report(engine, p.org_id).await {
         Ok(r) => r,
         Err(e) => {
             // the hubs keep the last report (a post without the key leaves it standing)

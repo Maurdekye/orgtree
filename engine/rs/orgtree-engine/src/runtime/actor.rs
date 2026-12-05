@@ -9302,12 +9302,13 @@ impl Actor {
         // Account captured at admission: a rebind during the turn cannot move
         // this turn's spend, refusal, or successful recovery to another account.
         let account_now = turn.serving_account.clone();
-        client
-            .execute(
+        let turn_times: Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> = client
+            .query_opt(
                 "UPDATE ot.turns SET ended_at = now(), cost_usd = $2::float8::numeric, toks = $3, input_tokens = $4,
                         cache_read = $5, cache_write = $6, cache_ttl_s = $7, ms = $8, denials = $9, killed = $10,
                         error = $11, model = coalesce($12, model), cost_source = $13, estimated = estimated OR $14
-                  WHERE id = $1",
+                  WHERE id = $1
+                 RETURNING started_at, ended_at",
                 &[
                     &turn.id, &cost, &output, &input, &cache_read, &cache_write, &(!muse && !turn.acp).then_some(ttl), &ms, &(denials.len() as i32),
                     &turn.killed, &error, &turn.model, &(if (turn.acp && !langserver) || (agy && catalog::antigravity_claude(&turn.serving_tier)) || muse { "unknown" }
@@ -9316,7 +9317,22 @@ impl Actor {
                     &(agy && catalog::cost_is_estimate(&turn.serving_tier)),
                 ],
             )
-            .await?;
+            .await?
+            .map(|r| (r.get(0), r.get(1)));
+        if let Some((started_at, ended_at)) = turn_times {
+            let multi = client
+                .query_opt("SELECT settings FROM ot.orgs WHERE id = $1", &[&self.org_id])
+                .await
+                .ok()
+                .flatten()
+                .map(|r| crate::feed::groups::effective_settings(&r.get::<_, Value>(0), &self.engine.settings.defaults())["org_inbox_multi_holder"].as_bool().unwrap_or(false))
+                .unwrap_or(false);
+            match crate::domain::hub_threads::record_turn_end(&**client, self.org_id, self.id, turn.id, started_at, ended_at, multi).await {
+                Ok(true) => crate::net::kick(&self.engine),
+                Ok(false) => {}
+                Err(e) => tracing::warn!(org_id = self.org_id, agent_id = self.id, turn_id = turn.id, error = %format!("{e:#}"), "thread turn-end timestamp could not be persisted"),
+            }
+        }
         let tier_now = self.tier_of(&client).await;
         // a language model server's model has the window its server gives it (App
         // settings › Providers), which the user can change: always the latest

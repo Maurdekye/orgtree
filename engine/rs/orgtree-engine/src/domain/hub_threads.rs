@@ -1746,11 +1746,139 @@ impl Report {
     }
 }
 
-/// The report of one org, from the live runtime (who is in a turn) and its effective settings.
-/// Raises monotonic `ot.hub_threads.our_active_at` whenever a bound agent finishes a turn after binding
-/// or an active thread transitions from `active_now: true` to `false`.
+/// Persist the real turn completion time (`ended_at`) into `ot.hub_threads.our_active_at` for every open thread
+/// that `agent_id` was qualified to handle during `turn_id`:
+/// 1. Direct agent binders (`role = 'primary'`, settled, `granted_at <= ended_at`).
+/// 2. Bound-project workers (ACK job still open or acked during this turn, or round-robin job copy delivered in `turn_id`).
+/// 3. Unbound open threads when `agent_id` is a live mailbox holder/acting weak link or worked a mailbox-project job in `turn_id`.
+/// Returns `true` if any `ot.hub_threads.our_active_at` moved forward.
 #[logged]
-pub async fn status_report(engine: &Engine, org_id: i64, prev_active: &BTreeSet<(String, String)>) -> Result<Report> {
+pub async fn record_turn_end(
+    c: &(impl GenericClient + Sync),
+    org_id: i64,
+    agent_id: i64,
+    turn_id: i64,
+    started_at: DateTime<Utc>,
+    ended_at: DateTime<Utc>,
+    multi: bool,
+) -> Result<bool> {
+    let Some(o) = c.query_opt("SELECT settings, killswitch IS NOT NULL FROM ot.orgs WHERE id = $1", &[&org_id]).await? else {
+        return Ok(false);
+    };
+    if matches!(gate(&o.get::<_, Value>(0), o.get(1)), Gate::Shut) {
+        return Ok(false);
+    }
+    let mut moved = 0u64;
+    // 1. Direct agent binders
+    moved += c
+        .execute(
+            "UPDATE ot.hub_threads t
+                SET our_active_at = $3
+               FROM ot.hub_thread_links l
+              WHERE t.org_id = $1 AND t.open
+                AND l.org_id = $1 AND l.peer = t.peer AND l.name = t.name
+                AND l.node_id = $2 AND l.role = 'primary' AND l.ended_at IS NULL AND NOT l.pending
+                AND l.granted_at <= $3
+                AND (t.our_active_at IS NULL OR t.our_active_at < $3)",
+            &[&org_id, &agent_id, &ended_at],
+        )
+        .await?;
+    // 2. Bound-project workers (open ACK, ACKed during this turn, or round-robin delivered in this turn)
+    moved += c
+        .execute(
+            "UPDATE ot.hub_threads t
+                SET our_active_at = $5
+               FROM ot.hub_thread_links l
+              WHERE t.org_id = $1 AND t.open
+                AND l.org_id = $1 AND l.peer = t.peer AND l.name = t.name
+                AND l.role = 'primary' AND l.ended_at IS NULL AND NOT l.pending
+                AND l.id IN (
+                  SELECT (j.extra->'org_inbox'->>'thread_link')::bigint
+                    FROM ot.mail j
+                   WHERE j.org_id = $1
+                     AND (j.extra->'claimed'->>'by_id')::bigint = $2
+                     AND j.state = 'read'
+                     AND coalesce((j.extra->'claimed'->>'ack')::boolean, false)
+                     AND (j.extra->'claimed'->>'acked_at' IS NULL
+                          OR (j.extra->'claimed'->>'acked_at')::timestamptz >= $4)
+                     AND j.extra->'org_inbox' ? 'thread_link'
+                     AND NOT (j.extra ? 'dead_letter') AND coalesce(j.extra->>'revoked', '') <> 'true'
+                  UNION
+                  SELECT (j.extra->'org_inbox'->>'thread_link')::bigint
+                    FROM ot.mail c
+                    JOIN ot.mail j ON j.uid = c.extra->>'outside_job' AND j.org_id = $1
+                   WHERE c.recipient_agent_id = $2 AND c.turn_id = $3
+                     AND c.extra ? 'hub_thread' AND c.extra ? 'outside_job'
+                     AND j.state = 'read' AND (j.extra->'claimed'->>'by_id')::bigint = $2
+                     AND j.extra->'org_inbox' ? 'thread_link'
+                     AND NOT (j.extra ? 'dead_letter') AND coalesce(j.extra->>'revoked', '') <> 'true'
+                     AND coalesce(j.extra->'claimed'->>'ack', 'false') <> 'true'
+                )
+                AND (t.our_active_at IS NULL OR t.our_active_at < $5)",
+            &[&org_id, &agent_id, &turn_id, &started_at, &ended_at],
+        )
+        .await?;
+    // 3. Unbound open threads: mailbox holding agent/acting weak link, or mailbox-project worker in this turn
+    let holders = crate::domain::orginbox::holder_rows(c, org_id, multi).await?;
+    let mut holder_names: Vec<String> = holders.iter().filter(|h| h.1 == "agent").map(|h| h.0.clone()).collect();
+    holder_names.extend(crate::domain::orginbox::acting_weak(c, org_id, multi).await?);
+    let is_mailbox_holder = !holder_names.is_empty()
+        && c.query_opt(
+            "SELECT 1 FROM ot.agents WHERE id = $1 AND org_id = $2 AND state = 'live' AND kind = 'agent' AND name = ANY($3)",
+            &[&agent_id, &org_id, &holder_names],
+        )
+        .await?
+        .is_some();
+    let is_mailbox_worker = !is_mailbox_holder
+        && c.query_opt(
+            "SELECT 1 FROM ot.mail j
+              WHERE j.org_id = $1
+                AND (j.extra->'claimed'->>'by_id')::bigint = $2
+                AND j.state = 'read'
+                AND coalesce((j.extra->'claimed'->>'ack')::boolean, false)
+                AND (j.extra->'claimed'->>'acked_at' IS NULL
+                     OR (j.extra->'claimed'->>'acked_at')::timestamptz >= $4)
+                AND j.extra ? 'org_inbox' AND NOT (j.extra->'org_inbox' ? 'thread_link')
+                AND NOT (j.extra ? 'dead_letter') AND coalesce(j.extra->>'revoked', '') <> 'true'
+             UNION ALL
+             SELECT 1 FROM ot.mail c
+               JOIN ot.mail j ON j.uid = c.extra->>'outside_job' AND j.org_id = $1
+              WHERE c.recipient_agent_id = $2 AND c.turn_id = $3
+                AND c.extra ? 'outside_job'
+                AND j.state = 'read' AND (j.extra->'claimed'->>'by_id')::bigint = $2
+                AND j.extra ? 'org_inbox' AND NOT (j.extra->'org_inbox' ? 'thread_link')
+                AND NOT (j.extra ? 'dead_letter') AND coalesce(j.extra->>'revoked', '') <> 'true'
+                AND coalesce(j.extra->'claimed'->>'ack', 'false') <> 'true'
+             LIMIT 1",
+            &[&org_id, &agent_id, &turn_id, &started_at],
+        )
+        .await?
+        .is_some();
+    if is_mailbox_holder || is_mailbox_worker {
+        moved += c
+            .execute(
+                "UPDATE ot.hub_threads t
+                    SET our_active_at = $2
+                  WHERE t.org_id = $1 AND t.open
+                    AND NOT EXISTS (
+                      SELECT 1 FROM ot.hub_thread_links l
+                       WHERE l.org_id = t.org_id AND l.peer = t.peer AND l.name = t.name
+                         AND l.role = 'primary' AND l.ended_at IS NULL AND NOT l.pending
+                    )
+                    AND (t.our_active_at IS NULL OR t.our_active_at < $2)",
+                &[&org_id, &ended_at],
+            )
+            .await?;
+    }
+    Ok(moved > 0)
+}
+
+/// The report of one org, from the live runtime (who is in a turn) and its effective settings.
+/// Reads persisted `ot.hub_threads.our_active_at` (written by `record_turn_end` and `thread_sent`) and
+/// monotonically catches up any direct-binder finished turn end (`ended_at >= granted_at`) without ever
+/// fabricating `Utc::now()` on reconnect.
+#[logged]
+pub async fn status_report(engine: &Engine, org_id: i64) -> Result<Report> {
     let c = engine.db.get().await?;
     let raw: Value = c.query_one("SELECT settings FROM ot.orgs WHERE id = $1", &[&org_id]).await?.get(0);
     let multi = crate::feed::groups::effective_settings(&raw, &engine.settings.defaults())["org_inbox_multi_holder"].as_bool().unwrap_or(false);
@@ -1782,7 +1910,6 @@ pub async fn status_report(engine: &Engine, org_id: i64, prev_active: &BTreeSet<
             .filter_map(|(id, end)| end.map(|t| (id, t)))
             .collect()
     };
-    let now = Utc::now();
     // Collect per-thread stored max `our_active_at` across hubs
     let mut stored_at: BTreeMap<(String, String), Option<DateTime<Utc>>> = BTreeMap::new();
     for r in &rows {
@@ -1811,9 +1938,6 @@ pub async fn status_report(engine: &Engine, org_id: i64, prev_active: &BTreeSet<
                     }
                 }
             }
-        }
-        if prev_active.contains(key) && !active {
-            cand = Some(cand.map_or(now, |t| t.max(now)));
         }
         let best = match (stored, cand) {
             (Some(s), Some(n)) if n > *s => {
