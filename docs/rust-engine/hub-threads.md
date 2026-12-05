@@ -395,5 +395,10 @@ off, a thread has one, as before.
 - **Desktop.** A solid line from the chip to each binder; the chip is tinted as a project only when every binder is
   one. A drop on the chip and the Threads tab's **Add a binder…** add a binder; each binder has its own ✕ in the tab,
   the chip's menu and its desk header.
-- **Not yet.** A template preset saves the first binder only (`hub_thread_presets.binder_id`). The tool card's
-  one-line summary still says "one agent or project".
+- **Templates** (@coordinator-opus m9bd3b8f6ee80). A preset keeps every saved binder: the first in `binder`
+  (`binder_id`), the others in `more_binders` (`hub_thread_presets.more_binder_ids`, added by 0097; an older Orgtree
+  reads the first only). Applied where several holders are allowed, it binds them all; where one is allowed, it
+  needs `agent=` or `project=` to name the one binder and is refused otherwise ("preset <name> has <n> binders, and
+  this organization allows one"). The desktop's preset row asks for that choice first.
+- **Tool card.** `orgtree_thread` (agent and user cards) says a grant binds "one OR SEVERAL binders while several
+  mailbox holders are allowed, else a move"; the agent card is shorter than before (492 bytes, was 493).

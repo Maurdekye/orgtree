@@ -1361,7 +1361,7 @@
     "orgtree_thread"
    ],
    "tool_group": "messaging",
-   "purpose": "Hub threads with one outside contact: create, close, reopen, bind one agent or project, weak thread links, requests and presets.",
+   "purpose": "Hub threads with one outside contact: create, close, reopen, bind one agent or project (several with several mailbox holders), weak thread links, requests and presets.",
    "must_cover": [
     "when to use it and when not",
     "every parameter/action with defaults and limits from the definition",
@@ -1524,7 +1524,7 @@
    "kind": "concept",
    "registered": false,
    "covers": [],
-   "purpose": "The org mailbox: outside mail to the org, holding its audience, multiple holders, weak links, and hub threads bound to one agent or project.",
+   "purpose": "The org mailbox: outside mail to the org, holding its audience, multiple holders, weak links, and hub threads bound to one agent or project (several with several holders).",
    "must_cover": [
     "what lands there",
     "extern audience",
