@@ -1526,17 +1526,16 @@ async fn person_name(engine: &Engine, org_id: i64, address: &str) -> String {
         .unwrap_or_else(|| address.to_string())
 }
 
-/// Whether a hub roster entry's `kind` is `person` or a `person/<subtype>` (case-insensitive, non-empty
-/// slash-separated segments; Mail hub 2.8.0 `client_kinds`: subtypes inherit base behaviour).
+/// Whether a hub roster entry's `kind` is `person` or a `person/<subtype>` (case-insensitive base,
+/// non-empty suffix after the first `/`, matching Mail hub `kinds.rs`; Mail hub 2.8.0 `client_kinds`:
+/// subtypes inherit base behaviour).
 #[nolog]
 pub(crate) fn is_person_kind(kind: Option<&str>) -> bool {
     let Some(raw) = kind.map(str::trim) else { return false };
-    if raw.eq_ignore_ascii_case("person") {
-        return true;
+    match raw.split_once('/') {
+        None => raw.eq_ignore_ascii_case("person"),
+        Some((head, rest)) => head.eq_ignore_ascii_case("person") && !rest.trim().is_empty(),
     }
-    raw.len() > 7
-        && raw[..7].eq_ignore_ascii_case("person/")
-        && raw[7..].split('/').all(|seg| !seg.trim().is_empty())
 }
 
 /// Is `address` a person (`person` or `person/<subtype>`) on this machine's hub (and not one of
