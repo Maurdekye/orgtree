@@ -48,7 +48,7 @@ export interface ThreadRefAnswer { outcome: RefOutcome; title?: string }
 export const ORG_INBOX_NOT_HERE = 'The org mailbox is not opened from this window'
 export const NO_THREADS_ENGINE = 'This Orgtree engine has no threads'
 export function threadRefAnswer(org: string, ref: TypedRef, route: 'ready' | 'closed' | 'none', closedWhy: string,
-  named?: (ref: TypedRef) => RefNameAnswer | undefined): ThreadRefAnswer {
+  named?: (ref: TypedRef) => RefNameAnswer | undefined, nowMs = Date.now()): ThreadRefAnswer {
   // ⚠ THE WINDOW FIRST: a thread that exists but cannot be opened from here is "not from here", never "missing"
   if (route === 'none') return { outcome: 'elsewhere', title: ORG_INBOX_NOT_HERE }
   if (route === 'closed') return { outcome: 'elsewhere', title: closedWhy }
@@ -56,7 +56,7 @@ export function threadRefAnswer(org: string, ref: TypedRef, route: 'ready' | 'cl
   if (feed && !feed.known) return { outcome: 'absent', title: NO_THREADS_ENGINE }
   const contact = ref.contact ?? ''
   const listed = hubThreadOf(org, contact, ref.id)
-  if (listed) return { outcome: 'ready', title: threadTitle(listed, listed.peer, listed.name) }
+  if (listed) return { outcome: 'ready', title: threadTitle(listed, listed.peer, listed.name, nowMs) }
   const answer = named?.(ref)
   // no reader on this surface: the chip stays a control and the window reports what it finds
   if (!answer) return { outcome: 'ready' }

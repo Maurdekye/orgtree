@@ -41,7 +41,7 @@ import './docrefs'
 import './mailrefs'
 import { threadRefAnswer } from './threadrefs'
 import type { ThreadRefAnswer } from './threadrefs'
-import { hubThreadsVersion, subscribeHubThreads, threadKey } from './hubthreads'
+import { hubThreadsOf, hubThreadsVersion, subscribeHubThreads, threadKey, threadNeedsSeenTick } from './hubthreads'
 import { useRefNames } from './refnames'
 import type { RefFlare, RefNameAnswer } from './refnames'
 import { agentReferences } from '../api'
@@ -393,13 +393,28 @@ export function useAgentOutcome(org: string, agents: ReadonlyMap<string, unknown
   }, [org, agents, view, answers])   // eslint-disable-line react-hooks/exhaustive-deps
 }
 
+/** Re-render every 30 s while a relative "Contact last seen …" timestamp is shown on screen (symmetry with Hubchat's
+ *  `useSeenTick`). */
+export function useSeenTick(on: boolean, ms = 30_000): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!on) return
+    setNow(Date.now())
+    const t = setInterval(() => setNow(Date.now()), ms)
+    return () => clearInterval(t)
+  }, [on, ms])
+  return now
+}
+
 /** A surface's verdict on a hub thread reference of `org` (`RefWorld.thread`). It changes identity when the
  *  org's threads change, when this window's org mailbox registers or closes, and when the name reader answers,
  *  so a world built from it does too and the chips on screen are decided again. */
 export function useThreadRefs(org: string, refName?: (ref: TypedRef) => RefNameAnswer | undefined): (ref: TypedRef) => ThreadRefAnswer {
   const threadsNow = useSyncExternalStore(subscribeHubThreads, hubThreadsVersion)
+  const hasSeen = (hubThreadsOf(org)?.threads ?? []).some(threadNeedsSeenTick)
+  const seenTick = useSeenTick(hasSeen)
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  return useMemo(() => (ref: TypedRef) => threadRefAnswer(org, ref, orgInboxThreadRoute(), ORG_INBOX_CLOSED_TOOLTIP, refName), [org, refName, threadsNow])
+  return useMemo(() => (ref: TypedRef) => threadRefAnswer(org, ref, orgInboxThreadRoute(), ORG_INBOX_CLOSED_TOOLTIP, refName, seenTick), [org, refName, threadsNow, seenTick])
 }
 
 /** What clicking a hub thread reference does: this window's org mailbox, at that thread. It only navigates, and

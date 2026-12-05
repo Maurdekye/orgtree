@@ -362,6 +362,12 @@ export function threadStatus(t: Pick<HubThread, 'open' | 'peer_active_now' | 'pe
   return { state: 'open', peer: threadLastSeen(t.peer_active_now, t.peer_active_at, nowMs) }
 }
 
+/** Whether a thread's hover/status currently displays a relative "Contact last seen …" time that should
+ *  re-tick every 30 s while on screen (symmetry with Hubchat's `useSeenTick`). */
+export function threadNeedsSeenTick(t: Pick<HubThread, 'open' | 'peer_active_now' | 'peer_active_at'> | null | undefined): boolean {
+  return !!t && t.open && !t.peer_active_now && !!t.peer_active_at
+}
+
 /** How a link names its node: a project says so. */
 export const threadNodeWords = (link: { name: string; kind?: string }): string =>
   link.kind === 'project' ? `project ${link.name}` : link.name
@@ -395,11 +401,11 @@ export interface ThreadRow {
 }
 /** Every thread of the org, open and closed (the engine's whole list): open ones first, then by contact and
  *  name. */
-export function threadRows(list: readonly HubThread[] | null | undefined): ThreadRow[] {
+export function threadRows(list: readonly HubThread[] | null | undefined, nowMs = Date.now()): ThreadRow[] {
   return (list ?? []).slice().sort((a, b) =>
     a.open !== b.open ? (a.open ? -1 : 1)
       : a.peer < b.peer ? -1 : a.peer > b.peer ? 1 : a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
-    .map((thread) => ({ key: threadKey(thread.peer, thread.name), thread, status: threadStatus(thread),
+    .map((thread) => ({ key: threadKey(thread.peer, thread.name), thread, status: threadStatus(thread, nowMs),
       pending: !thread.known && !!thread.binder?.pending }))
 }
 

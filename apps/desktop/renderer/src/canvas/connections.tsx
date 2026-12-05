@@ -21,6 +21,7 @@ import type { NetHub, TreePayload, ToastFn } from '../types'
 import { CloseIcon } from '../icons'
 import { PinFrame } from './modalpin'
 import { ConnectionList, NO_RECENCY, hubDotTitle, toRecency, type Recency } from './connectionlist'
+import { parseNetKind } from './netmentions'
 import { hubListControls, useOrgBlocks } from './orgblocks'
 
 export function ConnectionsPanel({ tree, toast, close }: {
@@ -48,16 +49,11 @@ export const hubVersionText = (h: NetHub): string => `hub version ${h.version ||
 export const peerKindText = (kind?: string): string => {
   const raw = (kind ?? '').trim()
   if (!raw) return ''
-  const lower = raw.toLowerCase()
-  if (lower === 'org' || lower === 'agent/org') return ''
-  if (lower.startsWith('agent/org/')) return ` (${raw.slice('agent/org/'.length)})`
-  if (lower.startsWith('org/')) return ` (${raw.slice('org/'.length)})`
-  if (lower === 'chat' || lower === 'agent') return ' (agent)'
-  if (lower.startsWith('agent/')) return ` (${raw.slice('agent/'.length)})`
-  if (lower.startsWith('chat/')) return ` (${raw.slice('chat/'.length)})`
-  if (lower === 'person') return ' (person)'
-  if (lower.startsWith('person/')) return ` (${raw.slice('person/'.length)})`
-  return ` (${raw})`
+  const parsed = parseNetKind(raw)
+  if (parsed.kind === 'org') return parsed.subtype ? ` (${parsed.subtype})` : ''
+  if (parsed.kind === 'chat') return parsed.subtype ? ` (${parsed.subtype})` : ' (agent)'
+  if (parsed.kind === 'person') return parsed.subtype ? ` (${parsed.subtype})` : ' (person)'
+  return ` (${parsed.rawKind})`
 }
 
 /** The newest mail this org exchanged with each address its hubs list: the

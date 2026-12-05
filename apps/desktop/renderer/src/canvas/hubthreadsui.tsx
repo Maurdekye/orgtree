@@ -20,13 +20,13 @@ import { EventCard, eventSurface } from '../events/card'
 import type { MenuEntry } from './contextmenu'
 import { objectNavProps } from './objectnav'
 import { RefMark } from './refmarks'
-import { refToken } from './reflinks'
+import { refToken, useSeenTick } from './reflinks'
 import { DOG_H, DOG_W } from './shared'
 import { ORG_INBOX_NOT_HERE } from './threadrefs'
 import {
   NO_THREADS_HUB, THREAD_FOLD, THREAD_FOLD_W, heldHubThreads, hubThreadOf, hubThreadsOf, hubThreadsSupport,
   hubThreadsVersion, mergeThreads, parseThreadKey, presetLinksWords, subscribeHubThreads, threadAddress, threadChipClass,
-  newThreadOff, noThreadsHubWhy, threadBinders, threadChipId, threadChips, threadContacts, threadKey, threadNodeChoices, threadNodeWords, threadPeer, threadRef,
+  newThreadOff, noThreadsHubWhy, threadBinders, threadChipId, threadChips, threadContacts, threadKey, threadNeedsSeenTick, threadNodeChoices, threadNodeWords, threadPeer, threadRef,
   presetBinderArg, threadRequestRow, threadRequestWords, threadRowActions, threadRows, threadNameNote, threadSlug, threadTitle, threadsSig, validThreadName,
 } from './hubthreads'
 import type { ThreadInbox, ThreadNode } from './hubthreads'
@@ -104,9 +104,11 @@ export function hubThreadMenuEntries(org: string, key: string, anchor: Element, 
 export function ThreadLink({ org, peer, name, className, children }: {
   org: string; peer: string; name: string; className?: string; children?: ReactNode }) {
   useHubThreads(org)
+  const thread = hubThreadOf(org, peer, name)
+  const nowMs = useSeenTick(threadNeedsSeenTick(thread))
   return (
     <button type="button" className={'ref-chip ref-thread ref-ready' + (className ? ' ' + className : '')}
-      title={threadTitle(hubThreadOf(org, peer, name), peer, name)}
+      title={threadTitle(thread, peer, name, nowMs)}
       {...objectNavProps('thread', threadKey(peer, name), org)}
       onClick={(e) => { e.stopPropagation(); openOrgInboxThread(threadAddress(peer), name) }}>
       <RefMark kind="thread" />{children ?? name}
@@ -124,6 +126,7 @@ export function HubThreadChips({ org, inbox, position, dropId, dropHint, onHot, 
   dropId?: string | null; dropHint?: string | null
   onHot?: (chip: HubThread | null) => void; onFold: () => void }) {
   const { threads, folded } = threadChips(inbox)
+  const nowMs = useSeenTick(!folded && threads.some(threadNeedsSeenTick))
   if (!threads.length) return null
   if (folded) {
     const p = position(THREAD_FOLD)
@@ -144,7 +147,7 @@ export function HubThreadChips({ org, inbox, position, dropId, dropHint, onHot, 
         <button key={id} type="button" className={threadChipClass(t) + (dropId === id ? ' drop' : '')}
           data-drop-hint={dropId === id && dropHint ? dropHint : undefined}
           style={{ transform: `translate(${p.x}px, ${p.y}px)`, width: DOG_W, height: DOG_H }}
-          title={threadTitle(t, t.peer, t.name)}
+          title={threadTitle(t, t.peer, t.name, nowMs)}
           {...objectNavProps('thread', threadKey(t.peer, t.name), org)}
           onPointerDown={(e) => e.stopPropagation()}
           onPointerEnter={() => onHot?.(t)} onPointerLeave={() => onHot?.(null)}
@@ -256,8 +259,10 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
   const [presetBinder, setPresetBinder] = useState<Record<string, string>>({})
   // "Open a thread…" on the tile: the create form opens with that agent as the binder
   useEffect(() => { if (newBinder) setBinder('a:' + newBinder) }, [newBinder, newBinderSeq])
+  const merged = mergeThreads(all, inbox?.threads)
+  const nowMs = useSeenTick(support !== 'none' && merged.some(threadNeedsSeenTick))
   if (support === 'none') return null
-  const rows = threadRows(mergeThreads(all, inbox?.threads))
+  const rows = threadRows(merged, nowMs)
   const contacts = threadContactOptions(threadContacts(net), mailAt)
   const peer = threadPeer(contact), slugName = threadSlug(title)
   // per contact: off when every hub that reaches the one typed says it has no threads (hubthreads.ts `newThreadOff`)

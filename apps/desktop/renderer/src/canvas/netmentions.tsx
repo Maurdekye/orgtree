@@ -337,11 +337,11 @@ const KIND_LABEL: Record<Exclude<NetKind, 'custom'>, string> = {
   org: 'Orgtree org', person: 'Person', chat: 'Agent', unknown: 'Network address',
 }
 
-/** The kind as the tooltip names it (explaining subtypes and custom kinds in full). */
+/** The kind as the tooltip names it (matching Hubchat's `Agent · agent/claude-code` shape). */
 export function netKindLabel(info: NetMention): string {
   if (info.kind === 'custom') return info.rawKind || 'Custom'
   const base = KIND_LABEL[info.kind]
-  return info.subtype ? `${base} (${info.subtype})` : base
+  return info.subtype ? `${base} · ${info.rawKind ?? info.subtype}` : base
 }
 
 /** A listed address's type word in hover lines (`Online · <type>`). */
@@ -349,13 +349,13 @@ const TYPE_WORD: Record<Exclude<NetKind, 'custom'>, string> = {
   org: 'org', person: 'person', chat: 'agent', unknown: 'network address',
 }
 
-/** "Online · agent" (or "Online · agent · claude-code", "Online · my-service"):
+/** "Online · agent" (or "Online · agent · agent/claude-code", "Online · my-service"):
  *  the presence and type of an address a hub lists; null when none lists it. */
 export function netStatusLine(info: NetMention): string | null {
   if (info.online === null) return null
   const kindWord = info.kind === 'custom'
     ? (info.rawKind || 'custom')
-    : info.subtype ? `${TYPE_WORD[info.kind]} · ${info.subtype}` : TYPE_WORD[info.kind]
+    : info.subtype ? `${TYPE_WORD[info.kind]} · ${info.rawKind ?? info.subtype}` : TYPE_WORD[info.kind]
   return `${NET_PRESENCE_WORD[peerPresence(info)]} · ${kindWord}`
 }
 

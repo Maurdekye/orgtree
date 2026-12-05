@@ -11,7 +11,7 @@ import { orgInboxLines } from '../src/canvas/shared'
 import {
   NO_THREADS_HUB, THREAD_CHIP_LIMIT, THREAD_FOLD, THREAD_NOT_ON_HUB, hubThreadsSupport, mailRowThread, mergeThreads,
   THREAD_NAME_RULE, parseThreadKey, sparkBoxNode, threadChipClass, threadNameNote, threadChipDropAction, threadChipId, threadChips, threadDropHint, threadKey,
-  presetBinderArg, presetLinksWords, threadLines, threadNodeChoices, threadPresetPreview, threadQueueLinks, threadRef, threadRowActions, threadRows,
+  presetBinderArg, presetLinksWords, threadLines, threadNeedsSeenTick, threadNodeChoices, threadPresetPreview, threadQueueLinks, threadRef, threadRowActions, threadRows,
   threadLastSeen, threadSlug, threadStatus, threadTitle, threadViewState, threadsKnown, threadsSig, tileThreadChoice,
   validThreadName,
 } from '../src/canvas/hubthreads'
@@ -398,14 +398,16 @@ test('T10 several binders: a solid line to each, the chip, the drop adds, the ro
   assert.notEqual(threadsSig([two]), threadsSig([th()]))
 })
 
-test('T12 threadRows respects nowMs so per-thread last-seen re-ticks without going stale', () => {
+test('T12 threadRows respects nowMs and threadNeedsSeenTick guards the 30 s re-tick', () => {
   const t0 = Date.parse('2026-12-05T15:00:00.000Z')
   const t1 = Date.parse('2026-12-05T15:05:00.000Z')
-  const list = [th({ name: 'alpha', peer_active_at: '2026-12-05T14:55:00.000Z' })]
-  // Cast through a variadic signature so this red test runs before threadRows accepts nowMs
-  const rowsAt = threadRows as (l: readonly HubThread[], nowMs?: number) => ReturnType<typeof threadRows>
-  assert.equal(rowsAt(list, t0)[0]!.status.peer, 'Contact last seen 5m ago')
-  assert.equal(rowsAt(list, t1)[0]!.status.peer, 'Contact last seen 10m ago')
+  const seen = th({ name: 'alpha', peer_active_at: '2026-12-05T14:55:00.000Z' })
+  assert.equal(threadRows([seen], t0)[0]!.status.peer, 'Contact last seen 5m ago')
+  assert.equal(threadRows([seen], t1)[0]!.status.peer, 'Contact last seen 10m ago')
+  assert.equal(threadNeedsSeenTick(seen), true)
+  assert.equal(threadNeedsSeenTick(th({ peer_active_now: true, peer_active_at: '2026-12-05T14:55:00.000Z' })), false)
+  assert.equal(threadNeedsSeenTick(th({ open: false, peer_active_at: '2026-12-05T14:55:00.000Z' })), false)
+  assert.equal(threadNeedsSeenTick(th({})), false)
 })
 
 // Q10 (@coordinator-opus m9bd3b8f6ee80): a template preset keeps every binder; one with several, applied where one
