@@ -406,3 +406,78 @@ async fn the_users_enable_lists_the_linked_phone_address() {
     let s = super::lockdown::change(&w.e, w.org, Who::User, Edit { user_mode: Some(UserMode::On), ..Edit::default() }).await.unwrap();
     assert_eq!((listed(&s), s.get("phone_added").cloned()), (vec![], None));
 }
+
+/// Follow-up #5: a peer's closed lockdown state learned during a poll must persist in PostgreSQL
+/// so restarting the engine (before the first poll or while that hub stays offline) cannot reveal
+/// cached `peer_active_at` / `peer_active_now`.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn closed_peer_lockdown_mask_persists_across_restart_before_poll() {
+    let w = world().await;
+    let addr = "http://127.0.0.1:9";
+    let peer = "@net:alex.123456";
+    let mark = chrono::DateTime::parse_from_rfc3339("2026-12-05T12:00:00.000Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    w.c.execute(
+        "INSERT INTO ot.hub_threads (org_id, hub, peer, name, hub_ref, open, rev, peer_active_now, peer_active_at)
+         VALUES ($1, 'h1', $2, 'work', '77', true, 1, true, $3)",
+        &[&w.org, &peer, &mark],
+    )
+    .await
+    .unwrap();
+
+    let part = super::Part {
+        org_id: w.org,
+        slug: "lock-a".into(),
+        name: "a".into(),
+        net_slug: "lock-a.u.111111".into(),
+        secret: "sec".into(),
+        hubs: vec![("h1".into(), addr.into())],
+        registered: ["h1".to_string()].into_iter().collect(),
+    };
+    w.e.net.parts.store(Arc::new(vec![part.clone()]));
+    w.e.net.lockdown_feature.pin().insert(addr.into(), (true, std::time::Instant::now()));
+
+    // Poll reports alex.123456 has lockdown closed to this org on h1
+    super::lockdown::heard(
+        &w.e,
+        addr,
+        &[(part.clone(), "h1".into())],
+        &json!({ "locked": { "lock-a.u.111111": { "alex.123456": "closed" } } }),
+    )
+    .await;
+
+    let live = crate::domain::hub_threads::list_with(&w.c, w.org, None, &super::thread_view_context(&w.e, w.org))
+        .await
+        .unwrap();
+    assert!(live[0].peer_active_at.is_none() && !live[0].peer_active_now, "live closed mask hides activity");
+
+    // Simulate engine restart before first poll (or while h1 stays offline): in-memory locked map is empty
+    w.e.net.locked.pin().clear();
+    let after_restart = crate::domain::hub_threads::list_with(&w.c, w.org, None, &super::thread_view_context(&w.e, w.org))
+        .await
+        .unwrap();
+    assert!(
+        after_restart[0].peer_active_at.is_none() && !after_restart[0].peer_active_now,
+        "restart before first poll must keep cached peer activity masked: {:?}",
+        after_restart[0]
+    );
+    let plain_list = crate::domain::hub_threads::list(&w.c, w.org, None).await.unwrap();
+    assert!(
+        plain_list[0].peer_active_at.is_none() && !plain_list[0].peer_active_now,
+        "DB-only list after restart must also keep cached peer activity masked: {:?}",
+        plain_list[0]
+    );
+
+    // Once h1 polls again with lockdown lifted, persisted denial clears and activity reappears
+    super::lockdown::heard(&w.e, addr, &[(part, "h1".into())], &json!({ "locked": {} })).await;
+    let unmasked = crate::domain::hub_threads::list_with(&w.c, w.org, None, &super::thread_view_context(&w.e, w.org))
+        .await
+        .unwrap();
+    assert_eq!(unmasked[0].peer_active_at, Some(mark), "lifting lockdown restores peer_active_at");
+    w.e.net.locked.pin().clear();
+    let after_second_restart = crate::domain::hub_threads::list(&w.c, w.org, None).await.unwrap();
+    assert_eq!(after_second_restart[0].peer_active_at, Some(mark), "cleared denial stays cleared after restart");
+}
