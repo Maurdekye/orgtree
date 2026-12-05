@@ -41,6 +41,8 @@ struct State {
     seen: Vec<(String, Vec<(String, String)>)>,
     /// every poll frame: (connection, id, wait)
     frames: Vec<(usize, u64, u64)>,
+    /// raw poll frame bodies
+    bodies: Vec<Value>,
     /// close codes clients sent
     closes: Vec<u16>,
 }
@@ -156,7 +158,11 @@ async fn session(ws: &mut Ws, state: Arc<Mutex<State>>, conn: usize, plan: Plan)
                 }
                 let id = v["id"].as_u64().unwrap();
                 let wait = v["body"]["wait"].as_u64().unwrap_or(0);
-                state.lock().unwrap().frames.push((conn, id, wait));
+                {
+                    let mut st = state.lock().unwrap();
+                    st.frames.push((conn, id, wait));
+                    st.bodies.push(v["body"].clone());
+                }
                 if plan == Plan::DropOnRequest {
                     return;
                 }
@@ -300,4 +306,7 @@ async fn e5_the_handshake_has_no_origin_and_no_secret_in_the_url() {
     assert_eq!(get("origin"), None);
     assert!(get("sec-websocket-protocol").is_some_and(|p| p.contains("orgtree-hub-stream.1")));
     assert!(!uri.contains("secret"));
+    let bodies = f.state.lock().unwrap().bodies.clone();
+    assert_eq!(bodies.len(), 1);
+    assert_eq!(bodies[0]["client_kinds"], json!(true), "WS poll frames must declare client_kinds opt-in");
 }

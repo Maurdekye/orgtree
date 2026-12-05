@@ -687,7 +687,7 @@ async fn register_pending(engine: &Arc<Engine>, parts: &[Part]) {
             if p.registered.contains(hid) || backed_off(engine, addr) {
                 continue;
             }
-            let mut body = json!({ "slug": p.net_slug, "org_name": p.name, "username": username() });
+            let mut body = json!({ "slug": p.net_slug, "org_name": p.name, "username": username(), "client_kinds": true });
             // Mail hub 2.8.0 (`client_kinds`): Orgtree orgs register as "agent/org" when the hub
             // advertises `client_kinds`; older hubs keep omitting `kind` (defaults to "org" there).
             if presence::hub_features(engine, p.org_id, hid, addr).await.client_kinds {
@@ -839,7 +839,7 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
             stream::Polled::Answer(code, data) => (code, Some(data)),
             stream::Polled::Http => {
                 let mut post = HTTP
-                    .post(format!("{addr}/api/poll?wait={wait}"))
+                    .post(format!("{addr}/api/poll?wait={wait}&client_kinds=1"))
                     .timeout(Duration::from_secs(POLL_WAIT_S + 15))
                     .header("X-Org-Auth", auth);
                 if let Some(body) = &ask {
@@ -1673,7 +1673,7 @@ async fn knows_peer(engine: &Engine, org_id: i64, peer: &str) -> bool {
         if !p.registered.contains(hid) {
             continue;
         }
-        let Ok(r) = request(engine, &[org_id], HTTP.get(format!("{addr}/api/roster")).timeout(Duration::from_secs(5)).header("X-Org-Auth", p.auth())).await else {
+        let Ok(r) = request(engine, &[org_id], HTTP.get(format!("{addr}/api/roster?client_kinds=1")).timeout(Duration::from_secs(5)).header("X-Org-Auth", p.auth())).await else {
             continue;
         };
         let Ok(v) = r.json::<Value>().await else { continue };
@@ -1696,7 +1696,7 @@ pub async fn local_roster(engine: &Engine, org_id: i64) -> Option<(Vec<Value>, O
     let parts = engine.net.parts.load_full();
     let p = parts.iter().find(|p| p.org_id == org_id)?;
     let (_, addr) = p.hubs.iter().find(|(hid, addr)| p.registered.contains(hid) && normalize_address(addr) == normalize_address(&local))?;
-    let r = request(engine, &[org_id], HTTP.get(format!("{addr}/api/roster")).timeout(Duration::from_secs(5)).header("X-Org-Auth", p.auth())).await.ok()?;
+    let r = request(engine, &[org_id], HTTP.get(format!("{addr}/api/roster?client_kinds=1")).timeout(Duration::from_secs(5)).header("X-Org-Auth", p.auth())).await.ok()?;
     let v = r.json::<Value>().await.ok()?;
     let roster = v["roster"].as_array().cloned().unwrap_or_default();
     set_roster(engine, addr, v["name"].as_str(), v["version"].as_str(), roster.clone());

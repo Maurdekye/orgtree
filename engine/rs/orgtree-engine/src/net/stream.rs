@@ -366,10 +366,11 @@ impl Carrier {
     async fn trip(&mut self, wait: u64, ask: Option<&serde_json::Value>) -> Trip {
         self.next_id += 1;
         let id = self.next_id;
-        let mut frame = json!({ "type": "poll", "id": id, "body": { "wait": wait } });
+        let mut frame = json!({ "type": "poll", "id": id, "body": { "wait": wait, "client_kinds": true } });
         // A poll that asks for thread news (Mail hub 2.7.0; USER 2026-12-03 m3bdf028e3871): the frame's body carries
-        // the `threads` map the HTTP poll's body does. A poll that does not ask is today's frame, byte for byte.
-        // [verified: mail hub hub/src/api/stream.rs, the poll frame reads `body.threads` and hands it to the poll]
+        // the `threads` map the HTTP poll's body does. `client_kinds: true` (Mail hub 2.8.0) opts into canonical
+        // kinds on reads while older hubs ignore the key.
+        // [verified: mail hub hub/src/api/stream.rs, the poll frame reads `body.threads` and `body.client_kinds`]
         if let Some(threads) = ask.and_then(|a| a.get("threads")) {
             frame["body"]["threads"] = threads.clone();
         }

@@ -242,7 +242,7 @@ impl Asker {
             map.insert(p.net_slug.clone(), json!(cursor));
             sent.push((p.org_id, cursor));
         }
-        Ask::Threads { body: json!({ "threads": map }), sent, quick: one.is_some() }
+        Ask::Threads { body: json!({ "threads": map, "client_kinds": true }), sent, quick: one.is_some() }
     }
 
     /// The hub refused a poll that asked (HTTP 422): it does not know the credentials of an address the poll
