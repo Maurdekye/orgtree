@@ -1993,6 +1993,13 @@ async fn a_thread_with_several_binders_listens_while_any_of_them_can() {
                 hub_threads::our_side(&w.c, w.org, true, &set).await.unwrap().bound[&(PEER.to_string(), "pair".to_string())]
             }
         };
+        assert_eq!(w.binders("pair").await, vec!["leaf", "scout"], "the grant added leaf beside scout; it did not replace it");
+        // the FIRST binder alone can run: a grant that replaced scout with leaf would stop listening here
+        w.halt(w.leaf, true).await;
+        assert_eq!(side(vec![w.scout]).await, (true, true), "the second binder is halted; the first can run and is in a turn");
+        assert_eq!(side(vec![]).await, (true, false));
+        // the second binder alone can run
+        w.halt(w.leaf, false).await;
         w.halt(w.scout, true).await;
         assert_eq!(side(vec![w.leaf]).await, (true, true), "the first binder is halted; the second can run and is in a turn");
         assert_eq!(side(vec![]).await, (true, false));
