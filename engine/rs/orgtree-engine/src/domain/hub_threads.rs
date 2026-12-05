@@ -1699,15 +1699,28 @@ pub(crate) async fn our_side(c: &(impl GenericClient + Sync), org: i64, multi: b
         agents.extend(workers);
     }
     let default = status_rule(g, reach, at_work);
-    let binders = c
-        .query(
-            "SELECT l.id, l.peer, l.name, a.id, a.kind, a.halt IS NULL AND a.frozen IS NULL, l.granted_at
-               FROM ot.hub_thread_links l JOIN ot.agents a ON a.id = l.node_id AND a.state = 'live'
-              WHERE l.org_id = $1 AND l.role = 'primary' AND l.ended_at IS NULL AND NOT l.pending
-              ORDER BY l.id LIMIT 2000",
-            &[&org],
-        )
-        .await?;
+    const BINDERS_PAGE: i64 = 2000;
+    let mut binders = Vec::new();
+    let mut after_id: i64 = 0;
+    loop {
+        let chunk = c
+            .query(
+                "SELECT l.id, l.peer, l.name, a.id, a.kind, a.halt IS NULL AND a.frozen IS NULL, l.granted_at
+                   FROM ot.hub_thread_links l JOIN ot.agents a ON a.id = l.node_id AND a.state = 'live'
+                  WHERE l.org_id = $1 AND l.role = 'primary' AND l.ended_at IS NULL AND NOT l.pending AND l.id > $2
+                  ORDER BY l.id LIMIT $3",
+                &[&org, &after_id, &BINDERS_PAGE],
+            )
+            .await?;
+        let n = chunk.len();
+        if let Some(last) = chunk.last() {
+            after_id = last.get::<_, i64>(0);
+        }
+        binders.extend(chunk);
+        if (n as i64) < BINDERS_PAGE {
+            break;
+        }
+    }
     let mut projects: Vec<i64> = binders.iter().filter(|r| r.get::<_, String>(4) == "project").map(|r| r.get::<_, i64>(3)).collect();
     projects.sort_unstable();
     projects.dedup();
@@ -1786,6 +1799,42 @@ pub struct Report {
     pub agents: Vec<i64>,
 }
 
+/// One entry carried in a `ThreadActivePage`, kept structured so HTTP 422 isolation can
+/// bisect a refused batch without mutating `thread_acked` or dropping live threads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageEntry {
+    pub with: String,
+    pub thread: String,
+    pub hub_ref: Option<String>,
+    pub active: bool,
+    pub active_at: Option<DateTime<Utc>>,
+}
+
+impl PageEntry {
+    #[nolog]
+    pub fn key(&self) -> ThreadKey {
+        (self.with.clone(), self.thread.clone(), self.hub_ref.clone())
+    }
+}
+
+/// Serialize a slice of [`PageEntry`] into the wire `thread_active` object.
+#[nolog]
+pub fn thread_active_payload(entries: &[PageEntry]) -> Value {
+    let mut by_peer = serde_json::Map::new();
+    for e in entries {
+        let mut obj = json!({ "active": e.active });
+        if let Some(r) = e.hub_ref.as_deref().filter(|r| !r.is_empty()) {
+            obj["thread_ref"] = json!(r);
+        }
+        if let Some(at) = e.active_at {
+            obj["active_at"] = json!(crate::util::iso(at));
+        }
+        let of_peer = by_peer.entry(e.with.clone()).or_insert_with(|| json!({}));
+        of_peer[&e.thread] = obj;
+    }
+    Value::Object(by_peer)
+}
+
 /// One bounded `POST /api/presence {thread_active}` page for a `client_kinds` hub (at most `MAX_OVERRIDES`
 /// entries). Every live (`active: true`) thread is emitted first so the hub's replacement semantics for live
 /// activity never drop an active thread; remaining slots carry unacknowledged `our_active_at` timestamps
@@ -1793,6 +1842,8 @@ pub struct Report {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThreadActivePage {
     pub payload: Value,
+    /// Structured entries in this page (live entries first, then inactive timestamps).
+    pub entries: Vec<PageEntry>,
     /// `(with, thread, hub_ref)` entries currently `active: true` in this page.
     pub live: BTreeSet<ThreadKey>,
     /// `(with, thread, hub_ref) -> active_at` timestamps carried in this page, recorded as acknowledged on 2xx.
@@ -1809,6 +1860,17 @@ impl Report {
     /// than `acked`, ordered newest first. Emits `thread_ref` whenever `hub_ref` is known.
     #[nolog]
     pub fn active_page_for_hub(&self, hub: &str, acked: &BTreeMap<ThreadKey, DateTime<Utc>>) -> ThreadActivePage {
+        self.active_page_for_hub_excluding(hub, acked, &BTreeSet::new())
+    }
+
+    /// Like [`active_page_for_hub`], skipping individual entries currently quarantined in `refused`.
+    #[nolog]
+    pub fn active_page_for_hub_excluding(
+        &self,
+        hub: &str,
+        acked: &BTreeMap<ThreadKey, DateTime<Utc>>,
+        refused: &BTreeSet<ThreadKey>,
+    ) -> ThreadActivePage {
         let mut live_entries: Vec<(&str, &str, Option<&str>, Option<DateTime<Utc>>)> = Vec::new();
         let mut unacked_inactive: Vec<(&str, &str, Option<&str>, DateTime<Utc>)> = Vec::new();
         for item in &self.active_threads {
@@ -1816,10 +1878,13 @@ impl Report {
                 continue;
             }
             let href = item.hub_ref.as_deref().filter(|r| !r.is_empty());
+            let key = (item.with.clone(), item.thread.clone(), href.map(str::to_string));
+            if refused.contains(&key) {
+                continue;
+            }
             if item.active {
                 live_entries.push((item.with.as_str(), item.thread.as_str(), href, item.active_at));
             } else if let Some(at) = item.active_at {
-                let key = (item.with.clone(), item.thread.clone(), href.map(str::to_string));
                 if acked.get(&key).is_none_or(|prev| at > *prev) {
                     unacked_inactive.push((item.with.as_str(), item.thread.as_str(), href, at));
                 }
@@ -1828,7 +1893,7 @@ impl Report {
         live_entries.sort_unstable_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
         unacked_inactive.sort_unstable_by(|a, b| b.3.cmp(&a.3).then_with(|| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2))));
 
-        let mut by_peer = serde_json::Map::new();
+        let mut entries = Vec::new();
         let mut live = BTreeSet::new();
         let mut sent_times = Vec::new();
         let mut unacked_count = 0usize;
@@ -1836,35 +1901,37 @@ impl Report {
         for (with, name, href, active_at) in live_entries.iter().take(MAX_OVERRIDES) {
             let key: ThreadKey = ((*with).to_string(), (*name).to_string(), href.map(str::to_string));
             live.insert(key.clone());
-            let mut entry = json!({ "active": true });
-            if let Some(r) = href {
-                entry["thread_ref"] = json!(r);
-            }
             if let Some(at) = *active_at {
-                entry["active_at"] = json!(crate::util::iso(at));
                 if acked.get(&key).is_none_or(|prev| at > *prev) {
                     unacked_count += 1;
                 }
                 sent_times.push((key, at));
             }
-            let of_peer = by_peer.entry((*with).to_string()).or_insert_with(|| json!({}));
-            of_peer[*name] = entry;
+            entries.push(PageEntry {
+                with: (*with).to_string(),
+                thread: (*name).to_string(),
+                hub_ref: href.map(str::to_string),
+                active: true,
+                active_at: *active_at,
+            });
         }
 
         let cap_for_inactive = MAX_OVERRIDES.saturating_sub(live.len());
         for (with, name, href, at) in unacked_inactive.iter().take(cap_for_inactive) {
             let key: ThreadKey = ((*with).to_string(), (*name).to_string(), href.map(str::to_string));
-            let mut entry = json!({ "active": false, "active_at": crate::util::iso(*at) });
-            if let Some(r) = href {
-                entry["thread_ref"] = json!(r);
-            }
-            let of_peer = by_peer.entry((*with).to_string()).or_insert_with(|| json!({}));
-            of_peer[*name] = entry;
+            entries.push(PageEntry {
+                with: (*with).to_string(),
+                thread: (*name).to_string(),
+                hub_ref: href.map(str::to_string),
+                active: false,
+                active_at: Some(*at),
+            });
             sent_times.push((key, *at));
             unacked_count += 1;
         }
         let has_more = cap_for_inactive > 0 && unacked_inactive.len() > cap_for_inactive;
-        ThreadActivePage { payload: Value::Object(by_peer), live, sent_times, unacked_count, has_more }
+        let payload = thread_active_payload(&entries);
+        ThreadActivePage { payload, entries, live, sent_times, unacked_count, has_more }
     }
 
     /// The `thread_active` object of the presence post to one `client_kinds` hub:

@@ -351,6 +351,7 @@ fn thread_page_due_tracks_live_changes_unacked_timestamps_and_forget() {
     let live: BTreeSet<ThreadKey> = [("alex.3f9c2a".into(), "t1".into(), Some("101".into()))].into_iter().collect();
     let steady = crate::domain::hub_threads::ThreadActivePage {
         payload: json!({}),
+        entries: Vec::new(),
         live: live.clone(),
         sent_times: Vec::new(),
         unacked_count: 0,

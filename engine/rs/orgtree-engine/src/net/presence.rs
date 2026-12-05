@@ -90,6 +90,12 @@ pub(crate) struct State {
     /// Hub threads (Mail hub 2.8.0 `client_kinds`): (org id, hub id) → `(with, thread, hub_ref) -> active_at`
     /// timestamps already acknowledged by that hub on the current connection (cleared in `forget` on reconnect)
     thread_acked: papaya::HashMap<(i64, String), std::sync::Arc<std::collections::BTreeMap<crate::domain::hub_threads::ThreadKey, chrono::DateTime<chrono::Utc>>>>,
+    /// Hub threads (Mail hub 2.8.0 `client_kinds`): individual entries quarantined after returning HTTP 422 alone
+    /// (kept strictly separate from `thread_acked`; expires after `REFRESH` or `forget`)
+    thread_refused_entries: papaya::HashMap<(i64, String), std::sync::Arc<std::collections::BTreeMap<crate::domain::hub_threads::ThreadKey, Instant>>>,
+    /// Hub threads (Mail hub 2.8.0 `client_kinds`): last whole-page payload that returned HTTP 422 and when,
+    /// preventing tight 3 s retry loops while keeping `thread_acked` and `thread_live_said` untouched
+    thread_refused_page: papaya::HashMap<(i64, String), (Value, Instant)>,
     /// agent id → org id: the agents whose turns move what an org says of its hub threads (a thread's binder, a
     /// worker holding a thread's job), as the last pass found them
     thread_agents: papaya::HashMap<i64, i64>,
@@ -112,6 +118,8 @@ impl State {
         self.features.pin().remove(&(org_id, hub_id.to_string()));
         self.thread_live_said.pin().remove(&(org_id, hub_id.to_string()));
         self.thread_acked.pin().remove(&(org_id, hub_id.to_string()));
+        self.thread_refused_entries.pin().remove(&(org_id, hub_id.to_string()));
+        self.thread_refused_page.pin().remove(&(org_id, hub_id.to_string()));
     }
 
     /// The agents whose turns move what `org_id` says of its hub threads are now `ids` (none: no hub of the org
@@ -388,6 +396,180 @@ pub(crate) async fn hub_features(engine: &Engine, org_id: i64, hub_id: &str, add
 /// Bounded pages per hub per network pass so large timestamp backlogs drain without starving sibling hubs.
 const MAX_THREAD_PAGES_PER_PASS: usize = 8;
 
+/// Bounded bisection probes after an HTTP 422 on `thread_active` so valid entries in the same batch still
+/// succeed without unbounded network traffic.
+const MAX_422_PROBES: usize = 16;
+
+/// Helper: post a `POST /api/presence` carrying `thread_active` for `entries`.
+#[logged]
+async fn post_thread_entries(
+    engine: &Engine,
+    p: &Part,
+    addr: &str,
+    says: Says,
+    last_active: bool,
+    entries: &[crate::domain::hub_threads::PageEntry],
+) -> anyhow::Result<reqwest::Response> {
+    let clock_now = chrono::Utc::now();
+    let mut post = body(&p.net_slug, says, last_active, clock_now);
+    post["thread_active"] = crate::domain::hub_threads::thread_active_payload(entries);
+    if post.get("now").is_none() {
+        post["now"] = json!(crate::util::iso(clock_now));
+    }
+    request(
+        engine,
+        &[p.org_id],
+        HTTP.post(format!("{addr}/api/presence"))
+            .timeout(Duration::from_secs(10))
+            .header("X-Org-Auth", p.auth())
+            .json(&post),
+    )
+    .await
+}
+
+/// Merge newly acknowledged timestamps from `entries` into `thread_acked` for `key`.
+#[nolog]
+fn record_acked_entries(
+    engine: &Engine,
+    key: &(i64, String),
+    entries: &[crate::domain::hub_threads::PageEntry],
+) {
+    let mut next_acked = engine
+        .net
+        .presence
+        .thread_acked
+        .pin()
+        .get(key)
+        .map(|a| (**a).clone())
+        .unwrap_or_default();
+    let mut changed = false;
+    for e in entries {
+        if let Some(at) = e.active_at {
+            let tk = e.key();
+            next_acked
+                .entry(tk)
+                .and_modify(|prev| {
+                    if at > *prev {
+                        *prev = at;
+                        changed = true;
+                    }
+                })
+                .or_insert_with(|| {
+                    changed = true;
+                    at
+                });
+        }
+    }
+    if changed {
+        engine.net.presence.thread_acked.pin().insert(key.clone(), std::sync::Arc::new(next_acked));
+    }
+}
+
+/// Quarantine one individually refused `ThreadKey` in `thread_refused_entries` (never in `thread_acked`).
+#[nolog]
+fn record_refused_entry(
+    engine: &Engine,
+    key: &(i64, String),
+    tk: crate::domain::hub_threads::ThreadKey,
+    now: Instant,
+) {
+    let mut map = engine
+        .net
+        .presence
+        .thread_refused_entries
+        .pin()
+        .get(key)
+        .map(|m| (**m).clone())
+        .unwrap_or_default();
+    map.insert(tk, now);
+    engine.net.presence.thread_refused_entries.pin().insert(key.clone(), std::sync::Arc::new(map));
+}
+
+/// Isolate a batch that returned HTTP 422: never advance `thread_acked` or `thread_live_said` for refused
+/// entries. When live entries alone succeed (or there are no live entries), bisect the inactive entries
+/// (carrying live entries on every post so replacement semantics never clear live state) to deliver all
+/// valid entries and quarantine only offending entries in `thread_refused_entries`. Returns `true` if at
+/// least one presence post succeeded (2xx), `false` if the whole page remained refused.
+#[logged]
+async fn isolate_422_page(
+    engine: &Engine,
+    p: &Part,
+    key: &(i64, String),
+    addr: &str,
+    says: Says,
+    last_active: bool,
+    page: &crate::domain::hub_threads::ThreadActivePage,
+    now: Instant,
+) -> bool {
+    let live_entries: Vec<_> = page.entries.iter().filter(|e| e.active).cloned().collect();
+    let inactive_entries: Vec<_> = page.entries.iter().filter(|e| !e.active).cloned().collect();
+    let mut probes = 0usize;
+    let mut any_ok = false;
+
+    if !live_entries.is_empty() {
+        if inactive_entries.is_empty() {
+            return false;
+        }
+        probes += 1;
+        match post_thread_entries(engine, p, addr, says, last_active, &live_entries).await {
+            Ok(r) if r.status().is_success() => {
+                any_ok = true;
+                let live_keys: std::collections::BTreeSet<_> = live_entries.iter().map(|e| e.key()).collect();
+                engine.net.presence.said.pin().insert(key.clone(), Said { says, at: now, unsupported: false });
+                engine.net.presence.thread_live_said.pin().insert(key.clone(), std::sync::Arc::new(live_keys));
+                record_acked_entries(engine, key, &live_entries);
+                engine.net.presence.thread_refused_page.pin().remove(key);
+            }
+            _ => return false,
+        }
+    } else if inactive_entries.len() <= 1 {
+        if let Some(only) = inactive_entries.first() {
+            record_refused_entry(engine, key, only.key(), now);
+        }
+        return false;
+    }
+
+    let mut stack: Vec<Vec<crate::domain::hub_threads::PageEntry>> = Vec::new();
+    if inactive_entries.len() == 1 {
+        record_refused_entry(engine, key, inactive_entries[0].key(), now);
+        return any_ok;
+    }
+    let mid = inactive_entries.len() / 2;
+    stack.push(inactive_entries[mid..].to_vec());
+    stack.push(inactive_entries[..mid].to_vec());
+
+    while let Some(chunk) = stack.pop() {
+        if chunk.is_empty() || probes >= MAX_422_PROBES {
+            break;
+        }
+        probes += 1;
+        let mut combined = live_entries.clone();
+        combined.extend(chunk.iter().cloned());
+        match post_thread_entries(engine, p, addr, says, last_active, &combined).await {
+            Ok(r) if r.status().is_success() => {
+                any_ok = true;
+                engine.net.presence.said.pin().insert(key.clone(), Said { says, at: now, unsupported: false });
+                if live_entries.is_empty() {
+                    engine.net.presence.thread_live_said.pin().insert(key.clone(), std::sync::Arc::new(std::collections::BTreeSet::new()));
+                }
+                record_acked_entries(engine, key, &chunk);
+                engine.net.presence.thread_refused_page.pin().remove(key);
+            }
+            Ok(r) if r.status().as_u16() == 422 => {
+                if chunk.len() == 1 {
+                    record_refused_entry(engine, key, chunk[0].key(), now);
+                } else {
+                    let m = chunk.len() / 2;
+                    stack.push(chunk[m..].to_vec());
+                    stack.push(chunk[..m].to_vec());
+                }
+            }
+            _ => break,
+        }
+    }
+    any_ok
+}
+
 /// Whether a `client_kinds` hub needs a `thread_active` post now: first post on this connection,
 /// live `active: true` set changed, or at least one unacknowledged `our_active_at` timestamp is ready.
 #[nolog]
@@ -425,17 +607,42 @@ pub(crate) async fn tell_with(
         let now = Instant::now();
         let report = thread_report.filter(|_| thread_hubs.contains(*hid));
         if let Some(report) = report {
+            let mut plain_fallback_needed = false;
             for page_idx in 0..MAX_THREAD_PAGES_PER_PASS {
                 let acked = engine.net.presence.thread_acked.pin().get(&key).cloned().unwrap_or_default();
-                let page = report.active_page_for_hub(hid, &acked);
+                let skipped: std::collections::BTreeSet<_> = engine
+                    .net
+                    .presence
+                    .thread_refused_entries
+                    .pin()
+                    .get(&key)
+                    .map(|m| {
+                        m.iter()
+                            .filter(|(_, at)| now.saturating_duration_since(**at) < REFRESH)
+                            .map(|(k, _)| k.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let page = report.active_page_for_hub_excluding(hid, &acked, &skipped);
                 let prev_live = engine.net.presence.thread_live_said.pin().get(&key).cloned();
                 let moved = thread_page_due(prev_live.as_deref(), &page);
+                let refused_cooldown = engine
+                    .net
+                    .presence
+                    .thread_refused_page
+                    .pin()
+                    .get(&key)
+                    .is_some_and(|(p_val, at)| *p_val == page.payload && now.saturating_duration_since(*at) < REFRESH);
+                if refused_cooldown {
+                    plain_fallback_needed = true;
+                    break;
+                }
                 if !moved && !due(engine.net.presence.said.pin().get(&key).copied(), says, now) {
                     break;
                 }
                 let clock_now = chrono::Utc::now();
                 let mut post = body(&p.net_slug, says, *last_active, clock_now);
-                post["thread_active"] = page.payload;
+                post["thread_active"] = page.payload.clone();
                 if post.get("now").is_none() {
                     post["now"] = json!(crate::util::iso(clock_now));
                 }
@@ -452,6 +659,7 @@ pub(crate) async fn tell_with(
                     Ok(r) if r.status().is_success() => {
                         engine.net.presence.said.pin().insert(key.clone(), Said { says, at: now, unsupported: false });
                         engine.net.presence.thread_live_said.pin().insert(key.clone(), std::sync::Arc::new(page.live));
+                        engine.net.presence.thread_refused_page.pin().remove(&key);
                         if !page.sent_times.is_empty() {
                             let mut next_acked = (*acked).clone();
                             for (tk, at) in page.sent_times {
@@ -470,29 +678,26 @@ pub(crate) async fn tell_with(
                         engine.net.presence.said.pin().insert(key.clone(), Said { says, at: now, unsupported: true });
                         break;
                     }
-                    // A hub that will not take the thread report must not lose the org's plain presence over it:
-                    // mark this page attempted so we do not spin, and send plain presence at once.
+                    // A hub that refuses a thread_active batch with HTTP 422 must NEVER advance
+                    // `thread_acked` or `thread_live_said` for refused entries: isolate valid entries
+                    // from offending ones, record refused cooldown separately, and keep plain presence moving.
                     Ok(r) if r.status().as_u16() == 422 => {
                         tracing::warn!(org = %p.slug, hub = %hid, "the hub refused what the org says of its threads");
-                        engine.net.presence.thread_live_said.pin().insert(key.clone(), std::sync::Arc::new(page.live));
-                        if !page.sent_times.is_empty() {
-                            let mut next_acked = (*acked).clone();
-                            for (tk, at) in page.sent_times {
-                                next_acked.entry(tk).and_modify(|prev| { if at > *prev { *prev = at; } }).or_insert(at);
+                        let partial_ok = isolate_422_page(engine, p, &key, addr, says, *last_active, &page, now).await;
+                        if !partial_ok {
+                            engine.net.presence.thread_refused_page.pin().insert(key.clone(), (page.payload, now));
+                            let plain = request(
+                                engine,
+                                &[p.org_id],
+                                HTTP.post(format!("{addr}/api/presence"))
+                                    .timeout(Duration::from_secs(10))
+                                    .header("X-Org-Auth", p.auth())
+                                    .json(&body(&p.net_slug, says, *last_active, chrono::Utc::now())),
+                            )
+                            .await;
+                            if plain.is_ok_and(|r| r.status().is_success()) {
+                                engine.net.presence.said.pin().insert(key.clone(), Said { says, at: now, unsupported: false });
                             }
-                            engine.net.presence.thread_acked.pin().insert(key.clone(), std::sync::Arc::new(next_acked));
-                        }
-                        let plain = request(
-                            engine,
-                            &[p.org_id],
-                            HTTP.post(format!("{addr}/api/presence"))
-                                .timeout(Duration::from_secs(10))
-                                .header("X-Org-Auth", p.auth())
-                                .json(&body(&p.net_slug, says, *last_active, chrono::Utc::now())),
-                        )
-                        .await;
-                        if plain.is_ok_and(|r| r.status().is_success()) {
-                            engine.net.presence.said.pin().insert(key.clone(), Said { says, at: now, unsupported: false });
                         }
                         break;
                     }
@@ -506,7 +711,9 @@ pub(crate) async fn tell_with(
                     }
                 }
             }
-            continue;
+            if !plain_fallback_needed {
+                continue;
+            }
         }
         if !due(engine.net.presence.said.pin().get(&key).copied(), says, now) {
             continue;
