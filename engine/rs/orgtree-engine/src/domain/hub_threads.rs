@@ -696,20 +696,33 @@ pub async fn clear_statuses(engine: &Engine) -> Result<()> {
     Ok(())
 }
 
-/// An outbound thread message was accepted by a hub: raise this thread's monotonic `our_active_at` high-water
-/// mark across all hub rows for `(org_id, peer, name)`.
+/// Derive the local-clock activity timestamp from a hub's `POST /api/threads/send` 2xx JSON body
+/// (`{received_at, duplicate}`), adjusting `received_at` by `hub_offset_ms` (`hub_now - local_now`) and
+/// clamping at `now`. On a duplicate retry that omits `received_at`, returns `None` so a delayed retry never
+/// fabricates fresh activity at retry time.
+#[nolog]
+pub(crate) fn send_activity_at(body: &Value, hub_offset_ms: i64, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let duplicate = body["duplicate"].as_bool().unwrap_or(false);
+    if let Some(raw) = body["received_at"].as_str().and_then(crate::util::parse_ts) {
+        let local = raw - chrono::Duration::milliseconds(hub_offset_ms);
+        return Some(local.min(now));
+    }
+    if duplicate { None } else { Some(now) }
+}
+
+/// An outbound thread message was accepted by a hub at `at`: raise this thread's monotonic `our_active_at`
+/// high-water mark across all hub rows for `(org_id, peer, name)`. Returns `true` if any row moved forward.
 #[logged]
-pub async fn thread_sent<C: GenericClient + Sync>(client: &C, org_id: i64, peer: &str, name: &str) -> Result<()> {
-    let now = Utc::now();
-    client
+pub async fn thread_sent<C: GenericClient + Sync>(client: &C, org_id: i64, peer: &str, name: &str, at: DateTime<Utc>) -> Result<bool> {
+    let moved = client
         .execute(
             "UPDATE ot.hub_threads SET our_active_at = $4
               WHERE org_id = $1 AND peer = $2 AND name = $3
                 AND (our_active_at IS NULL OR our_active_at < $4)",
-            &[&org_id, &peer, &name, &now],
+            &[&org_id, &peer, &name, &at],
         )
         .await?;
-    Ok(())
+    Ok(moved > 0)
 }
 
 // ------------------------------------------------------------ routing in

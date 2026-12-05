@@ -1220,6 +1220,8 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
             .json(&outgoing_payload(&r, &net_id, &p.net_slug, att_ids, thread_ref.as_deref())?)).await;
         match res {
             Ok(resp) if resp.status().is_success() => {
+                let answer = resp.json::<Value>().await.unwrap_or(Value::Null);
+                let hub_offset = engine.net.clock_offsets.pin().get(&addr).copied().unwrap_or(0);
                 let client = engine.db.get().await?;
                 let weak: Option<bool> = client
                     .query_opt(
@@ -1236,13 +1238,15 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
                 if weak == Some(true) {
                     crate::domain::orginbox::weak_sent(&**client, org_id).await?;
                 }
-                // a thread send moves that thread's per-thread last seen (Mail hub 2.8.0 `client_kinds`)
+                // a thread send moves that thread's per-thread last seen using the hub's original
+                // `received_at` (adjusted to local clock) so a delayed duplicate retry never bumps to now
                 let mut thread_bumped = false;
                 if let Some(name) = &thread {
-                    if let Err(e) = crate::domain::hub_threads::thread_sent(&**client, org_id, &format!("@net:{peer}"), name).await {
-                        tracing::warn!(org_id, error = %format!("{e:#}"), "thread last-seen mark could not be raised");
-                    } else {
-                        thread_bumped = true;
+                    if let Some(at) = crate::domain::hub_threads::send_activity_at(&answer, hub_offset, chrono::Utc::now()) {
+                        match crate::domain::hub_threads::thread_sent(&**client, org_id, &format!("@net:{peer}"), name, at).await {
+                            Ok(moved) => thread_bumped = moved,
+                            Err(e) => tracing::warn!(org_id, error = %format!("{e:#}"), "thread last-seen mark could not be raised"),
+                        }
                     }
                 }
                 drop(client);

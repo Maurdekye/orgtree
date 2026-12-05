@@ -281,3 +281,26 @@ fn lockdown_masks_peer_activity_and_clock_offsets_normalize_merge() {
     merge_peer_activity("h-locked", PEER, Some(true), Some(ts("2026-12-05T12:30:00.000Z")), &ctx, &mut now, &mut at);
     assert_eq!((now, at), (true, Some(ts("2026-12-05T12:30:00.000Z"))));
 }
+
+#[test]
+#[nolog]
+fn send_retry_uses_original_hub_received_at_adjusted_for_clock_offset() {
+    let ts = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+    let retry_now = ts("2026-12-05T16:00:00.000Z");
+
+    // Duplicate retry hours later: uses original received_at (adjusted for +10m fast hub), NEVER retry_now
+    let dup = json!({ "id": "m1", "received_at": "2026-12-05T12:10:00.000Z", "duplicate": true });
+    assert_eq!(send_activity_at(&dup, 600_000, retry_now), Some(ts("2026-12-05T12:00:00.000Z")));
+
+    // Duplicate retry without received_at returns None (never bumps to retry_now)
+    let dup_no_ts = json!({ "id": "m2", "duplicate": true });
+    assert_eq!(send_activity_at(&dup_no_ts, 0, retry_now), None);
+
+    // Fresh send clamps future hub timestamp to local now
+    let future = json!({ "id": "m3", "received_at": "2026-12-05T16:05:00.000Z", "duplicate": false });
+    assert_eq!(send_activity_at(&future, 0, retry_now), Some(retry_now));
+
+    // Fresh send from an older hub omitting received_at falls back to local now
+    let plain = json!({ "id": "m4" });
+    assert_eq!(send_activity_at(&plain, 0, retry_now), Some(retry_now));
+}
