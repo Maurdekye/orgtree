@@ -2003,13 +2003,17 @@ pub async fn record_turn_end(
 }
 
 /// The report of one org, from the live runtime (who is in a turn) and its effective settings.
-/// Reads persisted `ot.hub_threads.our_active_at` (written by `record_turn_end` and `thread_sent`) and
-/// monotonically catches up any direct-binder finished turn end (`ended_at >= granted_at`) without ever
-/// fabricating `Utc::now()` on reconnect.
+/// Reads persisted `ot.hub_threads.our_active_at` (written atomically with turn completion by
+/// `record_turn_end`, and by `thread_sent`) and idempotently catches up completed non-recovery
+/// turns of direct binders, bound-project workers (ACK and round-robin), and mailbox holders/workers
+/// without ever fabricating `Utc::now()` on reconnect.
 #[logged]
 pub async fn status_report(engine: &Engine, org_id: i64) -> Result<Report> {
     let c = engine.db.get().await?;
-    let raw: Value = c.query_one("SELECT settings FROM ot.orgs WHERE id = $1", &[&org_id]).await?.get(0);
+    let org_row = c.query_one("SELECT settings, killswitch IS NOT NULL FROM ot.orgs WHERE id = $1", &[&org_id]).await?;
+    let raw: Value = org_row.get(0);
+    let killswitch: bool = org_row.get(1);
+    let gate_open = !matches!(gate(&raw, killswitch), Gate::Shut);
     let multi = crate::feed::groups::effective_settings(&raw, &engine.settings.defaults())["org_inbox_multi_holder"].as_bool().unwrap_or(false);
     // mid-turn as the chart shows it, not a turn row an engine stop may have left open (`net::presence::running`)
     let busy: BTreeSet<i64> = {
@@ -2022,15 +2026,15 @@ pub async fn status_report(engine: &Engine, org_id: i64) -> Result<Report> {
     let ours = our_side(&**c, org_id, multi, &busy).await?;
     let rows = c
         .query(
-            "SELECT hub, peer, name, hub_ref, our_active_at FROM ot.hub_threads WHERE org_id = $1 AND open ORDER BY peer, name, hub",
+            "SELECT hub, peer, name, hub_ref, our_active_at, created_at FROM ot.hub_threads WHERE org_id = $1 AND open ORDER BY peer, name, hub",
             &[&org_id],
         )
         .await?;
-    // Batch-read last finished turn end for every live agent bound to any open thread
+    // 1. Direct binders' last finished non-recovery turn end
     let mut agent_ids: Vec<i64> = ours.bound_agents.values().flat_map(|v| v.iter().map(|(id, _)| *id)).collect();
     agent_ids.sort_unstable();
     agent_ids.dedup();
-    let ends: BTreeMap<i64, DateTime<Utc>> = if agent_ids.is_empty() {
+    let ends: BTreeMap<i64, DateTime<Utc>> = if agent_ids.is_empty() || !gate_open {
         BTreeMap::new()
     } else {
         crate::domain::orginbox::last_turn_ends(&**c, &agent_ids)
@@ -2039,14 +2043,139 @@ pub async fn status_report(engine: &Engine, org_id: i64) -> Result<Report> {
             .filter_map(|(id, end)| end.map(|t| (id, t)))
             .collect()
     };
-    // Collect per-thread stored max `our_active_at` across hubs
+    // 2. Bound-project workers' completed non-recovery turns (ACK + round-robin)
+    let mut worker_ends: BTreeMap<(String, String), DateTime<Utc>> = BTreeMap::new();
+    // 3. Unbound open threads: mailbox holders / acting weak links and mailbox-project workers
+    let mut mailbox_end: Option<DateTime<Utc>> = None;
+    if gate_open && !rows.is_empty() {
+        let wrows = c
+            .query(
+                "SELECT l.peer, l.name, max(tu.ended_at)
+                   FROM ot.hub_thread_links l
+                   JOIN ot.mail j
+                     ON j.org_id = l.org_id
+                    AND j.state = 'read'
+                    AND j.extra ? 'claimed'
+                    AND (j.extra->'claimed'->>'by_id') ~ '^[0-9]+$'
+                    AND j.extra->'org_inbox' ? 'thread_link'
+                    AND (j.extra->'org_inbox'->>'thread_link')::bigint = l.id
+                    AND NOT (j.extra ? 'dead_letter')
+                    AND coalesce(j.extra->>'revoked', '') <> 'true'
+                   JOIN ot.turns tu
+                     ON tu.agent_id = (j.extra->'claimed'->>'by_id')::bigint
+                    AND tu.ended_at IS NOT NULL
+                    AND NOT (tu.killed AND tu.error IS NOT DISTINCT FROM 'the engine stopped during this turn')
+                    AND tu.ended_at >= l.granted_at
+                    AND (
+                      (
+                        coalesce((j.extra->'claimed'->>'ack')::boolean, false)
+                        AND (j.extra->'claimed'->>'acked_at' IS NULL
+                             OR (j.extra->'claimed'->>'acked_at')::timestamptz >= tu.started_at)
+                        AND (j.extra->'claimed'->>'at' IS NULL
+                             OR tu.ended_at >= (j.extra->'claimed'->>'at')::timestamptz)
+                      )
+                      OR (
+                        coalesce(j.extra->'claimed'->>'ack', 'false') <> 'true'
+                        AND EXISTS (
+                          SELECT 1 FROM ot.mail mc
+                           WHERE mc.recipient_agent_id = tu.agent_id
+                             AND mc.turn_id = tu.id
+                             AND mc.extra ? 'hub_thread'
+                             AND mc.extra->>'outside_job' = j.uid
+                        )
+                      )
+                    )
+                  WHERE l.org_id = $1 AND l.role = 'primary' AND l.ended_at IS NULL AND NOT l.pending
+                  GROUP BY l.peer, l.name",
+                &[&org_id],
+            )
+            .await?;
+        for r in &wrows {
+            if let Some(at) = r.get::<_, Option<DateTime<Utc>>>(2) {
+                worker_ends.insert((r.get(0), r.get(1)), at);
+            }
+        }
+        let has_unbound = rows.iter().any(|r| !ours.bound.contains_key(&(r.get::<_, String>(1), r.get::<_, String>(2))));
+        if has_unbound {
+            let holders = crate::domain::orginbox::holder_rows(&**c, org_id, multi).await?;
+            let mut holder_names: Vec<String> = holders.iter().filter(|h| h.1 == "agent").map(|h| h.0.clone()).collect();
+            holder_names.extend(crate::domain::orginbox::acting_weak(&**c, org_id, multi).await?);
+            if !holder_names.is_empty() {
+                let hids: Vec<i64> = c
+                    .query(
+                        "SELECT id FROM ot.agents WHERE org_id = $1 AND state = 'live' AND kind = 'agent' AND name = ANY($2)",
+                        &[&org_id, &holder_names],
+                    )
+                    .await?
+                    .iter()
+                    .map(|r| r.get(0))
+                    .collect();
+                if !hids.is_empty() {
+                    for (_, end) in crate::domain::orginbox::last_turn_ends(&**c, &hids).await? {
+                        if let Some(at) = end {
+                            mailbox_end = Some(mailbox_end.map_or(at, |cur| cur.max(at)));
+                        }
+                    }
+                }
+            }
+            let mw_end: Option<DateTime<Utc>> = c
+                .query_one(
+                    "SELECT max(tu.ended_at)
+                       FROM ot.mail j
+                       JOIN ot.turns tu
+                         ON tu.agent_id = (j.extra->'claimed'->>'by_id')::bigint
+                        AND tu.ended_at IS NOT NULL
+                        AND NOT (tu.killed AND tu.error IS NOT DISTINCT FROM 'the engine stopped during this turn')
+                        AND (
+                          (
+                            coalesce((j.extra->'claimed'->>'ack')::boolean, false)
+                            AND (j.extra->'claimed'->>'acked_at' IS NULL
+                                 OR (j.extra->'claimed'->>'acked_at')::timestamptz >= tu.started_at)
+                            AND (j.extra->'claimed'->>'at' IS NULL
+                                 OR tu.ended_at >= (j.extra->'claimed'->>'at')::timestamptz)
+                          )
+                          OR (
+                            coalesce(j.extra->'claimed'->>'ack', 'false') <> 'true'
+                            AND EXISTS (
+                              SELECT 1 FROM ot.mail mc
+                               WHERE mc.recipient_agent_id = tu.agent_id
+                                 AND mc.turn_id = tu.id
+                                 AND mc.extra->>'outside_job' = j.uid
+                            )
+                          )
+                        )
+                      WHERE j.org_id = $1
+                        AND j.state = 'read'
+                        AND j.extra ? 'claimed'
+                        AND (j.extra->'claimed'->>'by_id') ~ '^[0-9]+$'
+                        AND j.extra ? 'org_inbox' AND NOT (j.extra->'org_inbox' ? 'thread_link')
+                        AND NOT (j.extra ? 'dead_letter')
+                        AND coalesce(j.extra->>'revoked', '') <> 'true'",
+                    &[&org_id],
+                )
+                .await?
+                .get(0);
+            if let Some(at) = mw_end {
+                mailbox_end = Some(mailbox_end.map_or(at, |cur| cur.max(at)));
+            }
+        }
+    }
+    // Collect per-thread stored max `our_active_at` and earliest `created_at` across hubs
     let mut stored_at: BTreeMap<(String, String), Option<DateTime<Utc>>> = BTreeMap::new();
+    let mut earliest_created: BTreeMap<(String, String), Option<DateTime<Utc>>> = BTreeMap::new();
     for r in &rows {
         let key: (String, String) = (r.get(1), r.get(2));
         let at: Option<DateTime<Utc>> = r.get(4);
-        let slot = stored_at.entry(key).or_insert(None);
+        let created: Option<DateTime<Utc>> = r.get(5);
+        let slot = stored_at.entry(key.clone()).or_insert(None);
         if at.is_some() && at > *slot {
             *slot = at;
+        }
+        let cslot = earliest_created.entry(key).or_insert(None);
+        if let Some(c_at) = created {
+            if cslot.is_none_or(|cur| c_at < cur) {
+                *cslot = Some(c_at);
+            }
         }
     }
     let mut listening = BTreeMap::new();
@@ -2065,6 +2194,16 @@ pub async fn status_report(engine: &Engine, org_id: i64) -> Result<Report> {
                     if ended >= *granted_at {
                         cand = Some(cand.map_or(ended, |t| t.max(ended)));
                     }
+                }
+            }
+        }
+        if let Some(&w_end) = worker_ends.get(key) {
+            cand = Some(cand.map_or(w_end, |t| t.max(w_end)));
+        }
+        if !ours.bound.contains_key(key) {
+            if let Some(m_end) = mailbox_end {
+                if earliest_created.get(key).copied().flatten().is_none_or(|c_at| m_end >= c_at) {
+                    cand = Some(cand.map_or(m_end, |t| t.max(m_end)));
                 }
             }
         }

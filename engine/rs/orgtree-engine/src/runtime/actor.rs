@@ -9270,7 +9270,7 @@ impl Actor {
             && !turn.interrupted && !turn.killed && !turn.compact && !res.is_null();
         let requeue = error.is_some() && !turn.activity
             && (turn.codex_turn.is_none() || error.as_deref().is_some_and(prompt::input_length_refusal));
-        let client = self.engine.db.get().await?;
+        let mut client = self.engine.db.get().await?;
         if let Some((_, ids, _, _)) = &turn.agy_steer {
             // A failed hook settlement is not delivery. Return these rows
             // before the bulk settlement, preserving their original IDs/order.
@@ -9301,8 +9301,12 @@ impl Actor {
         }
         // Account captured at admission: a rebind during the turn cannot move
         // this turn's spend, refusal, or successful recovery to another account.
+        // Commit the turn completion and per-thread `our_active_at` marks in ONE
+        // PostgreSQL transaction so a restart or write failure cannot leave a
+        // completed binder/worker/holder turn without its durable thread mark (#6).
         let account_now = turn.serving_account.clone();
-        let turn_times: Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> = client
+        let tx = client.transaction().await?;
+        let turn_times: Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> = tx
             .query_opt(
                 "UPDATE ot.turns SET ended_at = now(), cost_usd = $2::float8::numeric, toks = $3, input_tokens = $4,
                         cache_read = $5, cache_write = $6, cache_ttl_s = $7, ms = $8, denials = $9, killed = $10,
@@ -9319,19 +9323,19 @@ impl Actor {
             )
             .await?
             .map(|r| (r.get(0), r.get(1)));
-        if let Some((started_at, ended_at)) = turn_times {
-            let multi = client
+        let thread_bumped = if let Some((started_at, ended_at)) = turn_times {
+            let multi = tx
                 .query_opt("SELECT settings FROM ot.orgs WHERE id = $1", &[&self.org_id])
-                .await
-                .ok()
-                .flatten()
+                .await?
                 .map(|r| crate::feed::groups::effective_settings(&r.get::<_, Value>(0), &self.engine.settings.defaults())["org_inbox_multi_holder"].as_bool().unwrap_or(false))
                 .unwrap_or(false);
-            match crate::domain::hub_threads::record_turn_end(&**client, self.org_id, self.id, turn.id, started_at, ended_at, multi).await {
-                Ok(true) => crate::net::kick(&self.engine),
-                Ok(false) => {}
-                Err(e) => tracing::warn!(org_id = self.org_id, agent_id = self.id, turn_id = turn.id, error = %format!("{e:#}"), "thread turn-end timestamp could not be persisted"),
-            }
+            crate::domain::hub_threads::record_turn_end(&*tx, self.org_id, self.id, turn.id, started_at, ended_at, multi).await?
+        } else {
+            false
+        };
+        tx.commit().await?;
+        if thread_bumped {
+            crate::net::kick(&self.engine);
         }
         let tier_now = self.tier_of(&client).await;
         // a language model server's model has the window its server gives it (App
