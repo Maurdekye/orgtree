@@ -101,7 +101,7 @@ fn cards(org_scoped: bool) -> Vec<Value> {
             // hub threads (USER 2026-12-03 m3bdf028e3871, plan section 4.4): the agents' operations with the user as the actor.
             // The user grants, so it never asks: no `request`.
             "orgtree_thread" => *card = user_card("orgtree_thread",
-                "Hub threads as the user: named side conversations with one @net: contact. list; create (optionally with agent or project to bind in the same step, role=weak for an agent's weak link, or preset=<template preset>); grant binds an existing thread or adds a weak link; revoke; close, reopen; deny refuses an agent's request. A binding gives that thread's mail and nothing else; a thread's name grants nothing.",
+                "Hub threads as the user: named side conversations with one @net: contact. list; create (optionally binding agent or project in the same step, role=weak for a weak link, or preset=<template preset>); grant binds (one OR SEVERAL binders while several mailbox holders are allowed) or adds a weak link; revoke; close, reopen; deny refuses a request. A binding gives that thread's mail only; its name grants nothing.",
                 json!({"action":{"type":"string","enum":["list","create","grant","revoke","close","reopen","deny"]},
                     "peer":{"type":"string"},"thread":{"type":"string"},"agent":{"type":"string"},"project":{"type":"string"},
                     "role":{"type":"string","enum":["primary","weak"]},"preset":{"type":"string"},"reason":{"type":"string"}}), &["action"]),

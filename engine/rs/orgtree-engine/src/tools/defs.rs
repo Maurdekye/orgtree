@@ -1438,7 +1438,7 @@ fn build_tool_import() -> Value {
 fn build_tool_thread() -> Value {
     tool(
         "orgtree_thread",
-        "Hub threads: named side conversations with one @net: contact. list; create (optionally with agent or project to bind in the same step, role=weak for an agent's weak link, or preset=<template preset>); grant binds an existing thread or adds a weak link (moving it needs the right over both binders); revoke; close, reopen; request asks whoever may grant; deny refuses a request. The only way to bind a thread. A binding gives that thread's mail and nothing else; a thread's name grants nothing.",
+        "Hub threads: named side conversations with one @net: contact. list; create (optionally binding agent or project in the same step, role=weak for an agent's weak link, or preset=<template preset>); grant binds or adds a weak link: one OR SEVERAL binders while several mailbox holders are allowed, else a move (right over both); revoke; close, reopen; request asks whoever may grant; deny refuses a request. The only way to bind. A binding gives that thread's mail only; its name grants nothing.",
         json!({
             "action": { "type": "string", "enum": ["list", "create", "grant", "revoke", "close", "reopen", "request", "deny"] },
             "peer": { "type": "string", "description": "the contact, @net:<address>" },
