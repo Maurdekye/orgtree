@@ -2434,11 +2434,34 @@ mod tailscale_localapi_tests {
     #[test]
     #[nolog]
     fn phone_linking_accepts_person_and_person_subtypes_only() {
-        for ok in ["person", "Person", "person/vip", "PERSON/hubchat/mobile", " person/ops "] {
+        for ok in ["person", "Person", "person/vip", "PERSON/hubchat/mobile", " person/ops ", "person/a/", "person//b", "person/日本語", "Person/café"] {
             assert!(is_person_kind(Some(ok)), "{ok:?} must be accepted as a person");
         }
-        for bad in [None, Some(""), Some("person/"), Some("person/a/"), Some("person//b"), Some("agent"), Some("agent/org"), Some("agent/person"), Some("chat"), Some("my-service")] {
+        for bad in [None, Some(""), Some("   "), Some("person/"), Some("person/   "), Some("agent"), Some("agent/org"), Some("agent/person"), Some("chat"), Some("my-service")] {
             assert!(!is_person_kind(bad), "{bad:?} must not be accepted as a person");
         }
+    }
+
+    #[test]
+    #[nolog]
+    fn phone_linking_multibyte_custom_kind_on_roster_does_not_panic() {
+        // Multi-byte custom kinds whose byte index 7 lies inside a UTF-8 code point
+        // (e.g. "日本語/bot" has byte 7 inside '語' = bytes 6..9) must never panic
+        // when the phone picker scans the full hub roster.
+        for custom in ["日本語/bot", "café/日本語", "🤖🤖/v1", "αβγδ/svc"] {
+            assert!(!is_person_kind(Some(custom)), "{custom:?} must not match person or panic");
+        }
+        let roster = vec![
+            json!({ "slug": "bot.local.111111", "kind": "日本語/bot" }),
+            json!({ "slug": "alex.local.222222", "kind": "person/mobile" }),
+            json!({ "slug": "cafe.local.333333", "kind": "café/日本語" }),
+            json!({ "slug": "jp.local.444444", "kind": "person/日本語" }),
+        ];
+        let persons: Vec<String> = roster
+            .iter()
+            .filter(|r| is_person_kind(r["kind"].as_str()))
+            .filter_map(|r| r["slug"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(persons, vec!["alex.local.222222".to_string(), "jp.local.444444".to_string()]);
     }
 }
