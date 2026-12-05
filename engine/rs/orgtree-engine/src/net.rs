@@ -1244,15 +1244,21 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
                 if weak.is_none() {
                     tracing::warn!(org_id, row_id, "the mail hub took a message whose row had ended meanwhile; the row keeps how it ended");
                 }
+                // Derive the local-clock send timestamp from the hub's original `received_at` (adjusted for
+                // clock skew and clamped at now), leaving activity marks alone on ambiguous/truncated 2xx
+                // receipts or duplicate retries omitting `received_at`.
+                let activity_at = crate::domain::hub_threads::send_activity_at(&answer, hub_offset, chrono::Utc::now());
                 // the hub took it: a weak link's send moves the org's last seen (USER meb7815aff52d)
+                let mut weak_bumped = false;
                 if weak == Some(true) {
-                    crate::domain::orginbox::weak_sent(&**client, org_id).await?;
+                    if let Some(at) = activity_at {
+                        weak_bumped = crate::domain::orginbox::weak_sent_at(&**client, org_id, at).await?;
+                    }
                 }
-                // a thread send moves that thread's per-thread last seen using the hub's original
-                // `received_at` (adjusted to local clock) so a delayed duplicate retry never bumps to now
+                // a thread send moves that thread's per-thread last seen using the same hub receipt timestamp
                 let mut thread_bumped = false;
                 if let Some(name) = &thread {
-                    if let Some(at) = crate::domain::hub_threads::send_activity_at(&answer, hub_offset, chrono::Utc::now()) {
+                    if let Some(at) = activity_at {
                         match crate::domain::hub_threads::thread_sent(&**client, org_id, &format!("@net:{peer}"), name, at).await {
                             Ok(moved) => thread_bumped = moved,
                             Err(e) => tracing::warn!(org_id, error = %format!("{e:#}"), "thread last-seen mark could not be raised"),
@@ -1260,7 +1266,7 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
                     }
                 }
                 drop(client);
-                if weak == Some(true) || thread_bumped { kick(engine); }
+                if weak_bumped || thread_bumped { kick(engine); }
                 set_status(engine, org_id, &hid, true, None);
                 succeeded(engine, &addr);
                 if let Some(o) = engine.orgs.by_id(org_id) {

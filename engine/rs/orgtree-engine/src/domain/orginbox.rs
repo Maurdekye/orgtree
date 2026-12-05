@@ -1008,15 +1008,34 @@ pub async fn raise_last_active<C: tokio_postgres::GenericClient + Sync>(client: 
     Ok(row.get(0))
 }
 
-/// A mail a weak link sent as the org has left (the hub took it, or a local org got it): the org was seen now
-/// (USER 2026-11-25 09:48Z meb7815aff52d "a mail send from a weak link should update the last seen time, but it
-/// shouldnt count as active now while a weak link holder is active"). It raises the same never-lowered mark the
-/// turn ends of the agents in charge raise (`raise_last_active`); "active now" and busy still come from those
-/// agents only (`in_charge` holds no weak link). The caller kicks the network pass once committed, so hubs with
-/// `last_active` hear it at once.
+/// A mail a weak link sent as the org has left (the hub took it, or a local org got it): the org was seen
+/// at `at` (USER 2026-11-25 09:48Z meb7815aff52d "a mail send from a weak link should update the last seen time,
+/// but it shouldnt count as active now while a weak link holder is active"). It raises the same never-lowered
+/// mark the turn ends of the agents in charge raise (`raise_last_active`); "active now" and busy still come
+/// from those agents only (`in_charge` holds no weak link). Returns `true` when `ot.orgs.net.last_active_at`
+/// actually advanced. The caller kicks the network pass once committed, so hubs with `last_active` hear it at once.
+#[logged]
+pub async fn weak_sent_at<C: tokio_postgres::GenericClient + Sync>(
+    client: &C,
+    org_id: i64,
+    at: chrono::DateTime<chrono::Utc>,
+) -> Result<bool> {
+    Ok(client
+        .query_opt(
+            "UPDATE ot.orgs SET net = jsonb_set(coalesce(net, '{}'::jsonb), '{last_active_at}', to_jsonb($2::timestamptz))
+              WHERE id = $1
+                AND (net->>'last_active_at' IS NULL OR (net->>'last_active_at')::timestamptz < $2::timestamptz)
+             RETURNING 1",
+            &[&org_id, &at],
+        )
+        .await?
+        .is_some())
+}
+
+/// Immediate local-delivery shorthand for [`weak_sent_at`] using `Utc::now()` (used for local `@org:` sends).
 #[logged]
 pub async fn weak_sent<C: tokio_postgres::GenericClient + Sync>(client: &C, org_id: i64) -> Result<()> {
-    raise_last_active(client, org_id, Some(chrono::Utc::now())).await?;
+    weak_sent_at(client, org_id, chrono::Utc::now()).await?;
     Ok(())
 }
 

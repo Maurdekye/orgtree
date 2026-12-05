@@ -726,8 +726,8 @@ pub async fn clear_statuses(engine: &Engine) -> Result<()> {
     Ok(())
 }
 
-/// Derive the local-clock activity timestamp from a hub's `POST /api/threads/send` 2xx JSON body
-/// (`{received_at, duplicate}`), adjusting `received_at` by `hub_offset_ms` (`hub_now - local_now`) and
+/// Derive the local-clock activity timestamp from a hub's `POST /api/send` or `POST /api/threads/send`
+/// 2xx JSON body (`{received_at, duplicate}`), adjusting `received_at` by `hub_offset_ms` (`hub_now - local_now`) and
 /// clamping at `now`. Leaves last seen alone (`None`) on unreadable (`Value::Null` / non-object), ambiguous
 /// (missing both `received_at` and explicit `duplicate: false`), or duplicate receipts without `received_at`
 /// so a delayed or truncated retry never fabricates fresh activity at retry time.
