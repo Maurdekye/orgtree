@@ -20,7 +20,7 @@ On desktop, dropping an agent on this tile grants an org-mailbox audience; it do
 
 A hub thread is a named side conversation with one contact, and it can be bound to one agent or one project (`orgtree-org-mailbox`, orgtree-working › mail). Each open thread that has a binder or a weak link has a small chip under the tile, built like a watchdog chip, in rows, with the same short tether. More than eight fold into one **N threads** chip. A thread with no binder and no weak link draws nothing, and neither does a closed one.
 
-- **Line to the binder.** From the chip to its binder's card, an agent's or a project's: the org-mailbox line's colour, solid and thinner. A weak link to the org mailbox keeps its long-dashed line from the tile, so the kinds are easy to tell apart.
+- **Line to the binder.** From the chip to its binder's card (to each binder's card while the org allows several mailbox holders, and so several binders; a drop on the chip then adds a binder instead of replacing it), an agent's or a project's: the org-mailbox line's colour, solid and thinner. A weak link to the org mailbox keeps its long-dashed line from the tile, so the kinds are easy to tell apart.
 - **Weak thread link.** A line from the chip to the agent in the same long dashes, at the thread line's thinner width. A thread that has only weak links still has its chip.
 - **Through a project.** Nothing new is drawn beyond the project: its queue and relay lines already show where its mail goes. Selecting the chip highlights them down to the listening workers.
 - **Status.** The chip shows the org's own side and is dimmed when the thread's agent can't run. The org mailbox window shows both sides.

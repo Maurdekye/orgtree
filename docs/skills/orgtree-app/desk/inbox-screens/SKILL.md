@@ -215,7 +215,7 @@ Contacts are shown as network contact links: click to open in Hubchat, right-cli
 
 ### Threads in the org mailbox
 
-A hub thread is a named side conversation with one contact, and it can be bound to one agent or one project (`orgtree-org-mailbox`, orgtree-working › mail). The window shows threads in three places:
+A hub thread is a named side conversation with one contact, and it can be bound to one agent or one project (to several while the org allows several mailbox holders: the Threads tab then lists each binder with its own ✕ and offers **Add a binder…** instead of **Move to…**) (`orgtree-org-mailbox`, orgtree-working › mail). The window shows threads in three places:
 
 - **The threads row.** Under the holders and the weak links, a **threads** row names the threads that have a binder or weak links.
 - **The Threads tab** lists every thread, open and closed, with its contact, its state, its binder (an agent or a project), its weak links (each with ✕ to remove) and both sides' status: Active, Inactive or Active now, and nothing for a side that reports none. Here the user creates a thread, binds it to an agent or a project, moves or unbinds it, and closes or reopens it.

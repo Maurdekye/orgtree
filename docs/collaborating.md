@@ -115,6 +115,8 @@ A template can carry thread presets, a thread's name and its links without any c
 
 Threads are the main way for agents to talk with a contact. For several agents at once, bind a project to the thread or give agents weak links to the thread. A thread grants no authority: an agent still treats your mail by the same outside-mail rules.
 
+**Several agents on one thread.** With **Allow multiple org-mailbox audience holders** on (Org settings › Connections), a thread can have several binders. Each gets the thread's new mail, as each holder gets the mailbox's, and each agent sees what the others write there. Dropping another agent on the thread's chip, or **Add a binder…** in the Threads tab, adds it beside the others. Holders also see each other's outgoing mail. Turn the setting off only after removing the extra binders.
+
 ### Weak links and failover
 
 Weak links to the org mailbox are a **legacy** feature, kept for now. For new setups, use [threads](#threads-several-conversations-with-one-contact) instead.

@@ -39,7 +39,8 @@ ownership in the org mailbox (`orginbox_jobs::threaded`, D13/D14). User-facing t
   `peer_listening`, `peer_active_now` (what the other side reports there; NULL: nothing); `stale` (a row from before
   that hub's news started over, until the hub names it again).
 - `ot.hub_thread_links`: who handles a thread inside the org. `(org_id, peer, name, node_id, role)`, `role`
-  `primary` (the binder: an agent or a project, at most one live row per thread) or `weak` (an agent, any number);
+  `primary` (the binder: an agent or a project; at most one live row per thread unless the org allows several
+  org-mailbox holders, section 15) or `weak` (an agent, any number);
   `granted_by`, `granted_at`; `pending` (create-and-bind noted, the hub has not made the thread yet);
   `create_op`, `create_hub` (the operation id a pending create goes to the hub under, and the hub it was sent to:
   `settle_pending` asks that hub about that operation each network pass once the links are a minute old; made: the
@@ -351,3 +352,48 @@ Known gaps (marked `THREADS-TODO` in the code)
   connected hub that lists the contact and has them.
 - (closed 2026-12-04) Inbox `fetch`, `chunk` and `conversation` know threads; `orgtree_chart` shows the caller's
   own thread links under its header line; database fixtures exist in `hub_thread_ops_tests.rs`.
+
+## 15. Several binders (Orgtree 4.9.1)
+
+[decided: USER 2026-12-05 mbfc246671045 "the setting that enables multiple primary org inbox holders should also
+allow multiple bound agents to a single thread"; m626fc33b89af "should be symmetrical with how multiple primary inbox
+holders function"; m8d0e03a58e71 "do send bound agents copies of each other's outbound mail in both threads and the
+main org inbox"; docket threads-allow-several-bound-agents-per-thread-wh]
+
+While `org_inbox_multi_holder` is on, a thread may have several `primary` links, agents and projects mixed. With it
+off, a thread has one, as before.
+
+- **Storage.** `0097_hub_thread_binders` drops 0095's unique index `hub_thread_links_binder` (0095 is frozen) and
+  indexes the lookup. `hub_thread_ops::insert_link` keeps one binder per thread while the setting is off; every
+  caller holds the org's row lock.
+- **Grant and revoke.** With the setting on, `grant role=primary` ADDS a binder: the right over that node is enough
+  (`may_bind`), nobody is moved, `replaced` is null. Off, it moves the thread, as before. A request to be a binder is
+  decided the same way. `revoke` must name the binder when there are several. Several binders count as one for the
+  table's functions (`combined`): the right over all of them, and "is the binder" when the actor is one of the agent
+  binders.
+- **Routing in** (`route_in` gives `In::Binders`; `orginbox_jobs::publish_binders`). A reply goes to the binders that
+  own what it quotes: an agent binder that sent it; a project binder whose worker sent it through a job of that
+  binding (D13 inside the project); the binders the contact's own quoted mail was delivered to (D14). Otherwise every
+  binder: the agent binders that can run get copies, and when none can, each keeps a waiting copy and nobody stands
+  in (the thread rule; holders fall back to a top-level agent). Each project binder gets its own job
+  (`publish_project`). A reply to a weak link's message gives each agent binder one passive copy.
+- **Passive copies out.** `copy_to_binder` copies a thread send to every agent binder except the writer: each binder
+  hears what the others write, and what anyone else writes. Project binders get no job for it.
+- **First mail** (`bind_on_first_mail`). An unbound thread is bound to every live holder (one with a weak link to
+  the thread is passed over), with one note to the holders. With no holder, the fallback is unchanged.
+- **Status.** Listening while any binder can take the mail; active now while any is in a turn (`our_side`).
+- **The read API and the feed.** `ThreadView.binders` and `binders` in `view_json` list every binder, the first
+  granted first; `binder` stays the first. The tool's `list` shows a binder outside the caller's branch as
+  `{name: null, kind, pending, elsewhere: true}`.
+- **Turning the setting off** is refused while a thread has several binders
+  (`orginbox::may_leave_multi_holder`, used by the settings PATCH): "revoke extra thread binders before disabling
+  multi-holder mode: <name> with <peer> (<n> binders)". The engine never chooses a survivor.
+- **Holders' copies** (m8d0e03a58e71 part b, new for holders). With the setting on, what one primary holder sends to
+  an outside party in the main conversation, `@net:` or `@org:`, reaches every other live agent holder as one
+  passive copy (`orginbox::copy_to_holders`; `extra.holder_copy`; `hub_threads::copy_note` words its line). Nothing
+  for a non-holder's send or a project holder.
+- **Desktop.** A solid line from the chip to each binder; the chip is tinted as a project only when every binder is
+  one. A drop on the chip and the Threads tab's **Add a binder…** add a binder; each binder has its own ✕ in the tab,
+  the chip's menu and its desk header.
+- **Not yet.** A template preset saves the first binder only (`hub_thread_presets.binder_id`). The tool card's
+  one-line summary still says "one agent or project".

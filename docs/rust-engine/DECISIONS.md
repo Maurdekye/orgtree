@@ -2936,3 +2936,15 @@ Mechanics: [context-inspect](context-inspect.md).
     way to bind, and its card is deferred. Every seat's tool list and standing text change, so each starts a new
     prompt-cache prefix at its first start after the upgrade. That cost has not been measured. The hub's schema 19
     is one-way: going back to 4.8 needs the hub database from before the upgrade.
+
+### Several binders per hub thread with several mailbox holders (USER 2026-12-05, 4.9.1)
+
+- USER 2026-12-05 11:11:21Z mbfc246671045, verbatim: "also the setting that enables multiple primary org inbox
+    holders should also allow multiple bound agents to a single thread"; m626fc33b89af: "should be symmetrical with
+    how multiple primary inbox holders function"; m8d0e03a58e71: "1 do send bound agents copies of each other's
+    outbound mail in both threads and the main org inbox, otherwise all fine; proceed". Design approved through
+    @coordinator-opus (Q1-Q12, with four holder-symmetry corrections: a halted binder gets no copy while another can
+    run; a reply follows the binder that wrote or got what it quotes; a binder may add its own reports; and the
+    passive copies between binders the user asked for). The one remaining difference from holders: when no binder
+    can run, every binder keeps a waiting copy and nobody stands in (the thread rule). Holders' passive copies of
+    each other's outside sends are new. Contract: [hub-threads.md](hub-threads.md) section 15.
