@@ -400,20 +400,22 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
           {presets.map((p) => {
             const to = threadPeer(presetContact[p.id] ?? '')
             // a preset whose binder was left out of the template is used only once someone is chosen for it
-            const binderArg = presetBinderArg(p, presetBinder[p.id])
+            const binderArg = presetBinderArg(p, presetBinder[p.id], multi)
+            // a preset with several binders where one is allowed: its one binder is chosen first
+            const choose = p.binder_missing || (!multi && (p.binders?.length ?? 0) > 1)
             const toWhy = support === 'ok' ? newThreadOff(presetContact[p.id] ?? '', net?.hubs ?? null) : null
             return (
               <div key={p.id} className="org-threads-preset">
                 <span><code>{p.name}</code> <span className="dim">{presetLinksWords(p)}</span></span>
                 <PickField label={`Contact for the preset ${p.name}`} streamerField="external" options={contacts} onPick={() => {}}
                   free={{ text: presetContact[p.id] ?? '', onText: (text) => setPresetContact((m) => ({ ...m, [p.id]: text })), placeholder: 'Use with a contact…' }} />
-                {p.binder_missing && (
+                {choose && (
                   <PickField label={`Binder for the preset ${p.name}`} none="choose a binder…" value={presetBinder[p.id] ? binderId(presetBinder[p.id]!) : ''}
                     options={[{ id: '@extern', label: 'no binder (the org mailbox)', kind: 'plain', pin: true }, ...binders]}
                     onPick={(o) => setPresetBinder((m) => ({ ...m, [p.id]: binderKey(o) }))} />
                 )}
                 <button type="button" disabled={!to || support !== 'ok' || !!toWhy || !binderArg}
-                  title={hubWhy ?? toWhy ?? (!binderArg ? 'Its binder was left out of the template: choose one first' : undefined)}
+                  title={hubWhy ?? toWhy ?? (!binderArg ? (p.binder_missing ? 'Its binder was left out of the template: choose one first' : 'It has several binders and this organization allows one: choose it first') : undefined)}
                   onClick={() => sendThread(slug, toast, { action: 'apply_preset', peer: to, thread: p.name, preset: p.ref ?? `${p.name}#${p.id}`, ...(binderArg ?? {}) },
                     `Thread ${p.name} opened with ${to}`, again)}>Use</button>
               </div>

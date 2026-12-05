@@ -524,19 +524,27 @@ export interface ThreadPresetRow {
   name: string
   binder: { name: string; kind: 'agent' | 'project' } | null
   weak: string[]
+  /** its other saved binders (several while the org allows several holders) */
+  more_binders?: string[]
 }
 /** A preset's links in words: `-> scout`, `-> project intake, weak links: kid, lee`, `no binder, weak links: kid`. */
-export function presetLinksWords(p: { binder?: { name: string; kind?: string } | null; binder_missing?: boolean; weak?: readonly ({ name: string } | string)[] | null }): string {
+export function presetLinksWords(p: { binder?: { name: string; kind?: string } | null; binders?: readonly { name: string; kind?: string }[] | null; binder_missing?: boolean; weak?: readonly ({ name: string } | string)[] | null }): string {
   const weak = (p.weak ?? []).map((w) => typeof w === 'string' ? w : w.name)
-  const binder = p.binder ? `→ ${threadNodeWords(p.binder)}` : p.binder_missing ? 'its binder was left out' : 'no binder'
+  // every binder, the first first (several while the org that saved it allowed several holders)
+  const all = p.binders && p.binders.length ? p.binders : p.binder ? [p.binder] : []
+  const binder = all.length ? `→ ${all.map((b) => threadNodeWords(b)).join(' and ')}` : p.binder_missing ? 'its binder was left out' : 'no binder'
   return weak.length ? `${binder}, weak links: ${weak.join(', ')}` : binder
 }
 /** WHO BINDS A PRESET WHOSE BINDER WAS LEFT OUT of its template (`binder_missing`), as the Threads tab's choice
  *  says it: '' is no choice yet (the preset cannot be used), '@extern' the org mailbox (nobody is bound: the mail
  *  goes to its holders), `a:<name>` an agent, `p:<name>` a project. Returns what `apply_preset` takes, or null
  *  while a choice is still owed. A preset that has its binder, or never had one, owes none. */
-export function presetBinderArg(p: { binder_missing?: boolean }, choice: string | undefined): { agent?: string; project?: string } | null {
-  if (!p.binder_missing) return {}
+export function presetBinderArg(p: { binder_missing?: boolean; binders?: readonly unknown[] | null }, choice: string | undefined,
+  multi = true): { agent?: string; project?: string } | null {
+  // several binders where one is allowed (`multi` false): the one binder is chosen first (the engine refuses
+  // otherwise; @coordinator-opus m9bd3b8f6ee80)
+  const owes = p.binder_missing || (!multi && (p.binders?.length ?? 0) > 1)
+  if (!owes) return {}
   if (!choice) return null
   if (choice === '@extern') return { agent: '@extern' }
   const name = choice.slice(2)
@@ -552,13 +560,16 @@ export function threadPresetPreview(inbox: ThreadInbox | null | undefined, saved
   { presets: ThreadPresetRow[]; dropped: number } {
   const seen = new Set<string>(), all: ThreadPresetRow[] = []
   for (const t of threadChips(inbox).threads) {
-    const binder = t.binder && saved(t.binder.name) ? { name: t.binder.name, kind: t.binder.kind } : null
-    const weak = (t.weak ?? []).map((w) => w.name).filter(saved).sort()
+    // every saved binder: the first saved one leads, the others ride `more_binders` (the engine's rule)
+    const kept = threadBinders(t).filter((b) => saved(b.name))
+    const binder = kept[0] ? { name: kept[0].name, kind: kept[0].kind } : null
+    const more = kept.slice(1).map((b) => b.name)
+    const weak = (t.weak ?? []).map((w) => w.name).filter((n) => saved(n) && !kept.some((b) => b.name === n)).sort()
     if (!binder && !weak.length) continue
-    const sig = JSON.stringify([t.name, binder?.kind ?? '', binder?.name ?? '', weak])
+    const sig = JSON.stringify([t.name, binder?.kind ?? '', binder?.name ?? '', weak, more])
     if (seen.has(sig)) continue
     seen.add(sig)
-    all.push({ name: t.name, binder, weak })
+    all.push(more.length ? { name: t.name, binder, weak, more_binders: more } : { name: t.name, binder, weak })
   }
   return { presets: all.slice(0, THREAD_PRESET_MAX), dropped: Math.max(0, all.length - THREAD_PRESET_MAX) }
 }

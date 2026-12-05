@@ -340,6 +340,8 @@ export interface HubThreadPreset {
   ambiguous?: boolean
   name: string
   binder: { name: string; kind: 'agent' | 'project' } | null
+  /** every binder, the first first (several while the org that saved it allowed several holders; 4.9.1) */
+  binders?: { name: string; kind: 'agent' | 'project' }[]
   /** its binder was left out of the template: one is chosen when the preset is applied */
   binder_missing?: boolean
   weak: { name: string }[]
