@@ -97,34 +97,30 @@ A binding gives its agent that one thread and nothing more:
 
 Rights the agent holds for other reasons are unchanged. A weak thread link gives less still: writing in that thread, and the replies to its own messages. It gives no right to close or reopen the thread and never stands in for the binder.
 
-### Active, inactive and active now
+### Listening (local) and per-thread last seen
 
-"Active" means an agent that can run is there to receive a new message in this thread. An idle agent that will wake for it counts. Orgtree computes the status and reports it to the hub with the org's presence. Nobody sets it. Open or closed is the thread's lifecycle, which somebody chooses.
+Inside Orgtree, **listening** tracks whether an agent that can run is ready to receive a new message in this thread (an idle agent that will wake for it counts). Orgtree uses this locally to dim unready thread chips on the canvas and emit `thread.listening.changed` (`side: "us"`). Legacy `thread_status` Active/Inactive badges are retired and never sent over the hub wire.
 
-| Thread | Status |
+| Thread | Local listening |
 | --- | --- |
-| Not bound | Active when ordinary routing would deliver a new outside message to an agent that can run: a mailbox holder, a worker of a project that holds the mailbox (through its relays too), the acting holder, or the top-level fallback. This can be Active while the org's own dot shows busy. |
-| Bound to an agent | Active when its agent can run: live, not halted, not frozen. An available mailbox holder does not stand in for it. |
-| Bound to a project | Active when an agent that can run has an armed queue listener on that project, or on a project reached from it through relays. A relay into a project nobody listens on does not count. |
-| Org Do not disturb, closed-off mailbox, kill switch, or org offline | Inactive, for every thread. |
-| The bound agent's own Do not disturb | Still Active. That setting can delay ordinary mail until the end of the agent's turn. |
-| Closed thread | Shows "closed". No status. |
+| Not bound | Ready when ordinary routing would deliver a new outside message to an agent that can run (a mailbox holder, a worker of a project holding the mailbox, the acting holder, or the top-level fallback). |
+| Bound to an agent | Ready when its agent can run: live, not halted, not frozen (its own Do not disturb does not clear it). |
+| Bound to a project | Ready when an agent that can run has an armed queue listener on that project, or on a project reached from it through relays. |
+| Org Do not disturb, closed-off mailbox, or kill switch | Not listening, for every thread. |
+| Closed thread | Shows "closed". |
 
-- Inactive never refuses mail. The mail waits, as mail to a busy org does. An agent whose message goes into a thread nobody is listening to is told so.
-- A weak thread link never makes a thread Active.
-- Only a side that reports a status shows one. Orgtree 4.9 reports. People do not, so a thread with a person shows no status. An org or agent session that is offline always shows Inactive. One that is online but reports nothing (an org on an older Orgtree), or whose report has lapsed after two missed five-minute refreshes, shows no thread status.
-- The other side learns only yes or no, and only for its own threads: never a reason, an agent's name or anything about other contacts' threads. A lockdown hides the status as it hides the org's presence. A block does not.
+- Weak thread links never make a thread listening.
 
-**Active now** is a second value beside listening: the agent that handles the thread is in a turn right now.
+**Per-thread active now and last seen (Mail hub 2.8.0 `client_kinds`).** For hubs advertising `client_kinds`, Orgtree reports per-thread `active` and monotonic `active_at` (last seen) in `POST /api/presence {thread_active}`, strictly for per-thread "active now" / "last seen":
 
 | Thread | "Active now" when |
 | --- | --- |
-| Bound to an agent | that agent is in a turn |
-| Bound to a project | a worker is in a turn and holds a job from this thread: in ACK mode an open job, including one that reached it through a relay; in round-robin a job delivered in that turn |
-| Not bound | whoever actually holds the mailbox's mail is in a turn: a mailbox holder, the acting holder, or a worker of a project that holds the mailbox |
+| Bound to an agent | that agent is in a turn (turns ending after binding advance `active_at`) |
+| Bound to a project | a worker is in a turn and holds a job from this thread: in ACK mode an open job (including through relays); in round-robin a job delivered in that turn |
+| Not bound | whoever actually holds the mailbox's mail is in a turn |
 | Any, with a closed-off mailbox, the kill switch on, or offline | never |
 
-Weak thread links never count, and people never show it. It says that someone is working, never who. Under Org Do not disturb a thread is not listening, but a turn that is already running finishes, and the thread shows "Inactive · active now" until it does. A bound agent's turns make its own threads "active now". They do not count for the org's own "active now".
+Outbound sends in a thread also advance its per-thread `active_at`. Weak thread links never make a thread "active now". The other side learns only whether the thread is active now and when it was last active, never which agent handles it. Lockdown and Invisible hide per-thread activity just as they hide contact presence. A bound agent's turns make its own threads "active now"; they do not count for the org's own "active now".
 
 ### Threads and weak links
 

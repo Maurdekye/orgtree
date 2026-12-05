@@ -23,21 +23,23 @@ ownership in the org mailbox (`orginbox_jobs::threaded`, D13/D14). User-facing t
   conversation. A new message into a closed thread reopens it.
 - Thread news: the poll takes a JSON body `{"threads": {"<our address>": "<cursor>"}}` ("" from the start) and then
   answers `"threads": {"<our address>": {cursor, changes: [T | {id, with, thread, gone: true}], more, reset?}}`,
-  names each polled message's thread in its envelope key `thread`, and with presence changes
-  `"thread_status": {"<our address>": {"<with>": {"<thread>": {listening, active_now}}}}`. The stream's poll frame
-  takes the same `threads` in its body. A caller that does not ask gets exactly the 2.6 answers.
-- An org reports with `POST /api/presence`:
-  `"thread_status": {"default": {"listening": b, "active_now": b}, "threads": {"<with>": {"<thread>": {"listening": b, "active_now": b}}}}`.
-  Memory only on the hub; it lapses after 600 s without a refresh and when the org goes offline.
+  names each polled message's thread in its envelope key `thread`, carries `active_at` on thread objects (Mail hub
+  2.8.0 `client_kinds`), and carries live per-thread active peers `"thread_active": {"<our address>": {"<with>": ["<thread>", ...]}}`.
+  The stream's poll frame takes the same `threads` in its body. A caller that does not ask gets exactly the 2.6 answers.
+- Per-thread activity (`client_kinds`, Mail hub 2.8.0; legacy `thread_status` is retired): an org reports with
+  `POST /api/presence`: `"thread_active": {"<with>": {"<thread>": {"active": b, "active_at"?: RFC3339}}}` alongside
+  `"now"`. Live `active` is memory-only on the hub and ends on offline; `active_at` is kept monotonically on the
+  thread row (`lo_active_at`/`hi_active_at`) strictly for per-thread last-seen display.
 - History, conversation list and delete take `thread=<name>` or `main=1`. Typing may carry `thread`.
 
-## 2. Storage (migrations 0095 and 0096)
+## 2. Storage (migrations 0095, 0096, 0097 and 0098)
 
 - `ot.hub_threads`: what each hub says of the threads this org has there (thread news), one row per
   `(org_id, hub, peer, name)`; `peer` is `@net:<address>` as in `ot.org_inbox.peer`; `hub_ref` is the hub's id of
   the thread (a name used again is another thread); `open`, `rev`, `created_by/at`, `state_by/at`;
-  `peer_listening`, `peer_active_now` (what the other side reports there; NULL: nothing); `stale` (a row from before
-  that hub's news started over, until the hub names it again).
+  `peer_active_now`, `peer_active_at` (the contact's per-thread active / last-seen state; `peer_listening` is retired
+  and kept NULL since migration 0098); `our_active_at` (monotonic per-thread high-water mark for this org's turns
+  and sends in the thread); `stale` (a row from before that hub's news started over, until the hub names it again).
 - `ot.hub_thread_links`: who handles a thread inside the org. `(org_id, peer, name, node_id, role)`, `role`
   `primary` (the binder: an agent or a project; at most one live row per thread unless the org allows several
   org-mailbox holders, section 15) or `weak` (an agent, any number);
@@ -61,6 +63,7 @@ ownership in the org mailbox (`orginbox_jobs::threaded`, D13/D14). User-facing t
 | --- | --- |
 | `migrations/0095_hub_threads.sql` | the schema above. Frozen as the 4.9.0 alpha shipped it: a database made by the alpha records its checksum |
 | `migrations/0096_outside_job_copies.sql` | the index of outside job copies by recipient and turn (`mail_outside_job_copies`), which replaces 0095's `mail_thread_job_copies` |
+| `migrations/0098_hub_threads_active.sql` | `peer_active_at` and `our_active_at` on `ot.hub_threads` (Mail hub 2.8.0 `client_kinds` per-thread last seen) and clearing retired `peer_listening` |
 | `net/threads.rs` | the hub calls (create, state, send route), the poll body and the news/status answers |
 | `domain/hub_threads.rs` | catalog writes from news; the read API below; routing in (`route_in`); the send plan (`plan_send`); the status report (`status_report`); lifecycle (`node_gone`, `thread_gone`) |
 | `domain/hub_thread_ops.rs` | the permission table (section 6) and the operations: create, create-and-bind, grant, revoke, move, close, reopen, request, deny, presets |
@@ -73,8 +76,8 @@ ownership in the org mailbox (`orginbox_jobs::threaded`, D13/D14). User-facing t
 pub struct Link { pub id: i64, pub node_id: i64, pub node: String, pub kind: String /* agent | project */, pub role: String, pub granted_by: String, pub pending: bool }
 pub struct ThreadView { pub peer: String, pub name: String, pub open: bool, pub hubs: Vec<String>, pub known: bool,
     pub binder: Option<Link>, pub weak: Vec<Link>,
-    /* our side, as reported */ pub listening: bool, pub active_now: bool,
-    /* the other side, as heard; None: nothing reported */ pub peer_listening: Option<bool>, pub peer_active_now: bool,
+    /* our side, local canvas dimming + turn activity */ pub listening: bool, pub active_now: bool,
+    /* the other side's per-thread active / last-seen (Mail hub 2.8.0) */ pub peer_active_now: bool, pub peer_active_at: Option<DateTime<Utc>>,
     pub created_by: Option<String>, pub state_by: Option<String>, pub state_at: Option<DateTime<Utc>> }
 /// name grammar
 pub fn valid_name(name: &str) -> bool;
@@ -185,9 +188,12 @@ only its own thread's mail, and not a weak link's reply. Projects, workers and w
 | bound to a project | an agent that can run has an armed `fair_queue` listener on it or on a project reached from it through relays | a worker is in a turn and holds a job of this thread (ACK: open; round-robin: delivered in this turn) |
 | Org Do not disturb, closed mailbox, kill switch | false for every thread | a turn already running finishes (`Inactive · active now`); closed mailbox or kill switch: false |
 
-Weak links never count. The report goes to every hub that lists `threads`, when it changes, on a new connection
-and every 5 minutes. Only overrides that differ from the default are sent, for open threads with a binder.
-What the other side reports is kept in `ot.hub_threads.peer_listening/peer_active_now`.
+Weak links never count. Local `listening` stays inside Orgtree (canvas chip dimming and local `side: "us"`
+`thread.listening.changed` events); legacy `thread_status` is retired and never sent over the hub wire.
+To hubs that advertise `client_kinds` (Mail hub 2.8.0), `net/presence.rs` sends `thread_active` (`active` and
+monotonic `our_active_at`, raised on bound-agent/worker turn ends and outbound thread sends) strictly for
+per-thread "active now" / "last seen". The contact's per-thread activity is kept in
+`ot.hub_threads.peer_active_now` and `ot.hub_threads.peer_active_at`.
 
 ## 6. Who may do what (`hub_thread_ops`)
 
@@ -257,7 +263,7 @@ whose filter names a thread or a contact is left out of a template with a warnin
 
 Feed group `org_inbox` gains `threads`: an array (its presence tells the desktop this engine knows threads) of
 `{peer, name, open, hubs, known, binder: {name, kind, pending}|null, weak: [{name}], listening, active_now,
-peer_listening, peer_active_now, state_by}` for every thread with a link or that is open, capped at 500, and
+peer_active_now, peer_active_at, state_by}` for every thread with a link or that is open, capped at 500, and
 `thread_requests` (the pending requests the viewer decides) and `thread_presets`.
 
 Routes (desktop auth, `http/hub_threads.rs`), each the same operation as the tool with the user as the actor:

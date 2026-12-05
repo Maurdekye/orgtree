@@ -441,7 +441,7 @@ Events are pushed. Creation smoke reports current exact conditions where availab
 | `thread.weak.added`, `thread.weak.removed` | A weak thread link is added or removed. Payload: `peer`, `thread`, `agent`. |
 | `thread.audience.requested`, `thread.audience.granted`, `thread.audience.denied` | A thread link is asked for, or that request is decided. Payload: `peer`, `thread`, `requester`, `role`. |
 | `thread.mail.waiting` | Incoming mail in a thread becomes deliverable to its recipient. Payload: `peer`, `thread`, `route` (`binder`, `project`, `weak` or `mailbox`). Only an agent that receives that mail sees it. |
-| `thread.listening.changed` | Either side's listening state changes. Payload: `peer`, `thread`, `side` (`us` or `them`), `state` (`active`, `inactive` or `unavailable`). |
+| `thread.listening.changed` | This org's local listening state on a thread changes (drives canvas chip dimming). Payload: `peer`, `thread`, `side` (`us`), `state` (`active` or `inactive`). |
 | `cli.started`, `cli.ready`, `cli.cold`, `cli.evicted` | Another visible agent's process/warmth transitions. |
 | `agents.active`, `agents.live` | Visible active-turn/live-agent membership count changes. |
 
