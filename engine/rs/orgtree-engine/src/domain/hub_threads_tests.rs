@@ -304,3 +304,22 @@ fn send_retry_uses_original_hub_received_at_adjusted_for_clock_offset() {
     let plain = json!({ "id": "m4" });
     assert_eq!(send_activity_at(&plain, 0, retry_now), Some(retry_now));
 }
+
+#[test]
+#[nolog]
+fn live_active_threads_are_prioritized_ahead_of_historical_inactive_threads() {
+    let base = DateTime::parse_from_rfc3339("2026-12-05T10:00:00.000Z").unwrap().with_timezone(&Utc);
+    let mut active_threads = Vec::new();
+    for i in 0..(MAX_OVERRIDES + 5) {
+        let ts = base + chrono::Duration::seconds(i as i64);
+        active_threads.push(("h1".to_string(), "alex.3f9c2a".to_string(), format!("a-{i:04}"), false, Some(ts)));
+    }
+    active_threads.push(("h1".into(), "zoe.999999".into(), "z-live-1".into(), true, None));
+    active_threads.push(("h1".into(), "zoe.999999".into(), "z-live-2".into(), true, Some(base)));
+    let report = Report { active_threads, listening: BTreeMap::new(), active_now: BTreeSet::new(), agents: Vec::new() };
+    let payload = report.active_for_hub("h1");
+    assert_eq!(payload["zoe.999999"]["z-live-1"]["active"], json!(true), "live thread z-live-1 must never be dropped past MAX_OVERRIDES");
+    assert_eq!(payload["zoe.999999"]["z-live-2"]["active"], json!(true), "live thread z-live-2 must never be dropped past MAX_OVERRIDES");
+    let total: usize = payload.as_object().unwrap().values().filter_map(Value::as_object).map(serde_json::Map::len).sum();
+    assert_eq!(total, MAX_OVERRIDES, "payload stays within hub cap");
+}
