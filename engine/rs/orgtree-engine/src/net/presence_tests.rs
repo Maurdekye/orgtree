@@ -376,26 +376,70 @@ fn thread_page_due_tracks_live_changes_unacked_timestamps_and_forget() {
 }
 
 /// Follow-up #8b: HTTP 422 on `POST /api/presence {thread_active}` must NEVER advance `thread_acked`
-/// or `thread_live_said` for refused entries; a batch mixing valid entries with one rejected entry
-/// delivers and acknowledges the valid entries while isolating only the rejected entry.
+/// or `thread_live_said` for refused entries; a refused page enters cooldown without blocking plain
+/// presence, and a batch mixing valid entries with one rejected entry isolates and quarantines only
+/// the rejected entry while delivering and acknowledging the valid entries.
+/// Runs against the isolated `orginbox_queue_fixture` PostgreSQL database because `tell_with` goes
+/// through `net::request` -> `isolation::run` -> `orginbox::require_enabled`.
 #[tokio::test]
+#[ignore = "needs the orginbox_queue_fixture PostgreSQL database (ORGTREE_ORGINBOX_TEST_URL, ORGTREE_ORGINBOX_TEST_ROOT)"]
 #[nolog]
 async fn http_422_never_acks_refused_page_and_isolates_bad_entries() {
     use crate::domain::hub_threads::{ActiveThread, Report, ThreadKey};
     use std::collections::{BTreeMap, BTreeSet, HashSet};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_postgres::NoTls;
+
+    let url = std::env::var("ORGTREE_ORGINBOX_TEST_URL").expect("explicit synthetic fixture URL");
+    let cfg: tokio_postgres::Config = url.parse().unwrap();
+    assert_eq!(cfg.get_dbname(), Some("orginbox_queue_fixture"));
+    assert_eq!(cfg.get_user(), Some("orginbox_queue_fixture"));
+    let (mut c, connection) = cfg.connect(NoTls).await.unwrap();
+    tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    c.batch_execute("DROP SCHEMA IF EXISTS ot CASCADE; DROP TABLE IF EXISTS public.ot_migrations").await.unwrap();
+    crate::migrate::run(&mut c, &|_| {}).await.unwrap();
+    let org: i64 = c
+        .query_one(
+            "INSERT INTO ot.orgs(uuid,slug,name,settings) VALUES(gen_random_uuid(),'acme','Acme','{}') RETURNING id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let mut engine = crate::engine::Engine::for_tests(std::path::PathBuf::from(
+        std::env::var("ORGTREE_ORGINBOX_TEST_ROOT").expect("owned engine root"),
+    ));
+    let mgr = deadpool_postgres::Manager::from_config(
+        cfg,
+        NoTls,
+        deadpool_postgres::ManagerConfig { recycling_method: deadpool_postgres::RecyclingMethod::Fast },
+    );
+    Arc::get_mut(&mut engine).unwrap().db = deadpool_postgres::Pool::builder(mgr)
+        .max_size(4)
+        .runtime(deadpool_postgres::Runtime::Tokio1)
+        .build()
+        .unwrap();
+    engine.orgs.insert(crate::orgs::provisional(org, "acme".into(), "acme".into(), "Acme".into()));
 
     async fn spawn_presence_stub(
         reject_when: impl Fn(&serde_json::Value) -> bool + Send + Sync + 'static,
-    ) -> (String, tokio::task::JoinHandle<()>) {
+    ) -> (String, (Arc<AtomicUsize>, Arc<AtomicUsize>, Arc<AtomicUsize>), tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let pred = std::sync::Arc::new(reject_when);
+        let pred = Arc::new(reject_when);
+        let thread_posts = Arc::new(AtomicUsize::new(0));
+        let plain_posts = Arc::new(AtomicUsize::new(0));
+        let refused_422 = Arc::new(AtomicUsize::new(0));
+        let (tp, pp, r422) = (thread_posts.clone(), plain_posts.clone(), refused_422.clone());
         let task = tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
-                let pred = pred.clone();
+                let (pred, tp, pp, r422) = (pred.clone(), tp.clone(), pp.clone(), r422.clone());
                 tokio::spawn(async move {
-                    let (mut buf, mut chunk) = (Vec::new(), [0u8; 4096]);
+                    let (mut buf, mut chunk) = (Vec::new(), [0u8; 8192]);
                     let (head_end, len) = loop {
                         let n = stream.read(&mut chunk).await.unwrap_or(0);
                         if n == 0 {
@@ -406,19 +450,29 @@ async fn http_422_never_acks_refused_page_and_isolates_bad_entries() {
                         let head = String::from_utf8_lossy(&buf[..at]);
                         let len = head
                             .lines()
-                            .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                            })
                             .unwrap_or(0);
                         while buf.len() < at + 4 + len {
-                            let n = stream.read(&mut chunk).await.unwrap_or(0);
-                            if n == 0 {
+                            let m = stream.read(&mut chunk).await.unwrap_or(0);
+                            if m == 0 {
                                 return;
                             }
-                            buf.extend_from_slice(&chunk[..n]);
+                            buf.extend_from_slice(&chunk[..m]);
                         }
                         break (at + 4, len);
                     };
                     let body: serde_json::Value = serde_json::from_slice(&buf[head_end..head_end + len]).unwrap_or_default();
+                    if body.get("thread_active").is_some() {
+                        tp.fetch_add(1, Ordering::SeqCst);
+                    } else {
+                        pp.fetch_add(1, Ordering::SeqCst);
+                    }
                     let (code, resp_json) = if pred(&body) {
+                        r422.fetch_add(1, Ordering::SeqCst);
                         (422, r#"{"detail":"rejected"}"#)
                     } else {
                         (200, r#"{"ok":true}"#)
@@ -428,25 +482,26 @@ async fn http_422_never_acks_refused_page_and_isolates_bad_entries() {
                         resp_json.len()
                     );
                     let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
                 });
             }
         });
-        (url, task)
+        (url, (thread_posts, plain_posts, refused_422), task)
     }
 
     let ts = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc);
     let t1 = ts("2026-12-05T14:00:00.000Z");
     let t2 = ts("2026-12-05T14:01:00.000Z");
     let t3 = ts("2026-12-05T14:02:00.000Z");
+    let t4 = ts("2026-12-05T14:03:00.000Z");
 
     // Part A: whole-batch 422 (every thread_active post refused; plain presence returns 200)
-    let (url_a, task_a) = spawn_presence_stub(|b| b.get("thread_active").is_some()).await;
-    let engine = crate::engine::Engine::for_tests(std::env::temp_dir().join("orgtree-presence-422-test"));
-    let part = super::super::Part {
-        org_id: 1,
-        slug: "org".into(),
-        name: "Org".into(),
-        net_slug: "org.u.111111".into(),
+    let (url_a, a_counts, task_a) = spawn_presence_stub(|b| b.get("thread_active").is_some()).await;
+    let part_a = super::super::Part {
+        org_id: org,
+        slug: "acme".into(),
+        name: "Acme".into(),
+        net_slug: "acme.user.111111".into(),
         secret: "sec".into(),
         hubs: vec![("h1".into(), url_a.clone())],
         registered: ["h1".to_string()].into_iter().collect(),
@@ -461,34 +516,67 @@ async fn http_422_never_acks_refused_page_and_isolates_bad_entries() {
         active_now: BTreeSet::new(),
         agents: Vec::new(),
     };
-    let mut thubs: HashSet<&str> = HashSet::new();
-    thubs.insert("h1");
-    tell_with(&engine, &part, &[("h1", &url_a, true)], bd(false, false), Some(&report_a), &thubs).await;
-    task_a.abort();
+    let mut thubs_a: HashSet<&str> = HashSet::new();
+    thubs_a.insert("h1");
+    tell_with(&engine, &part_a, &[("h1", &url_a, true)], bd(false, false), Some(&report_a), &thubs_a).await;
 
-    let acked_a = engine.net.presence.thread_acked.pin().get(&(1, "h1".into())).cloned();
+    let a_thread_1 = a_counts.0.load(Ordering::SeqCst);
+    assert!(a_thread_1 >= 1, "stub A must receive thread_active POST(s) through the real DB/isolation gate");
+    assert_eq!(a_counts.1.load(Ordering::SeqCst), 1, "stub A must receive exactly one plain fallback POST after whole-page 422");
+
+    let acked_a = engine.net.presence.thread_acked.pin().get(&(org, "h1".into())).cloned();
     assert!(
         acked_a.as_ref().is_none_or(|m| m.is_empty()),
         "HTTP 422 must NEVER advance thread_acked for refused timestamps: {acked_a:?}"
     );
     assert!(
-        engine.net.presence.thread_live_said.pin().get(&(1, "h1".into())).is_none(),
+        engine.net.presence.thread_live_said.pin().get(&(org, "h1".into())).is_none(),
         "HTTP 422 must NEVER record refused live set as accepted"
     );
-    assert!(
-        engine.net.presence.said.pin().get(&(1, "h1".into())).is_some(),
+    assert_eq!(
+        engine.net.presence.said.pin().get(&(org, "h1".into())).map(|s| s.says.busy),
+        Some(false),
         "plain presence fallback must still succeed after 422"
     );
 
+    // Refused-page cooldown: an unchanged refused page must not re-send thread_active while
+    // plain presence changes still go through.
+    tell_with(&engine, &part_a, &[("h1", &url_a, true)], bd(true, false), Some(&report_a), &thubs_a).await;
+    assert_eq!(
+        a_counts.0.load(Ordering::SeqCst),
+        a_thread_1,
+        "identical refused page must stay in cooldown without re-sending thread_active"
+    );
+    assert_eq!(
+        a_counts.1.load(Ordering::SeqCst),
+        2,
+        "plain presence must still send on state change during refused-page cooldown"
+    );
+    assert_eq!(
+        engine.net.presence.said.pin().get(&(org, "h1".into())).map(|s| s.says.busy),
+        Some(true),
+        "plain presence must update busy state during refused-page cooldown"
+    );
+    task_a.abort();
+
     // Part B: 1 bad entry + 3 valid entries in the same batch — valid entries must be delivered & acked,
-    // while only the bad entry stays out of thread_acked.
-    let (url_b, task_b) = spawn_presence_stub(|b| {
+    // while only the bad entry stays out of thread_acked and is quarantined on subsequent passes.
+    let (url_b, b_counts, task_b) = spawn_presence_stub(|b| {
         b.get("thread_active")
             .and_then(|ta| ta.get("alex.3f9c2a"))
             .and_then(|p| p.get("bad-thread"))
             .is_some()
     })
     .await;
+    let part_b = super::super::Part {
+        org_id: org,
+        slug: "acme".into(),
+        name: "Acme".into(),
+        net_slug: "acme.user.111111".into(),
+        secret: "sec".into(),
+        hubs: vec![("h2".into(), url_b.clone())],
+        registered: ["h2".to_string()].into_iter().collect(),
+    };
     let report_b = Report {
         active_threads: vec![
             ActiveThread { hub: "h2".into(), with: "alex.3f9c2a".into(), thread: "live-ok".into(), hub_ref: Some("10".into()), active: true, active_at: Some(t1) },
@@ -502,10 +590,14 @@ async fn http_422_never_acks_refused_page_and_isolates_bad_entries() {
     };
     let mut thubs_b: HashSet<&str> = HashSet::new();
     thubs_b.insert("h2");
-    tell_with(&engine, &part, &[("h2", &url_b, true)], bd(false, false), Some(&report_b), &thubs_b).await;
-    task_b.abort();
+    tell_with(&engine, &part_b, &[("h2", &url_b, true)], bd(false, false), Some(&report_b), &thubs_b).await;
 
-    let acked_b = engine.net.presence.thread_acked.pin().get(&(1, "h2".into())).cloned().unwrap_or_default();
+    let b_422_1 = b_counts.2.load(Ordering::SeqCst);
+    assert!(b_counts.0.load(Ordering::SeqCst) >= 3, "stub B must receive initial 422 plus isolation probes");
+    assert!(b_422_1 >= 2, "stub B must reject initial batch and isolated bad-thread probe");
+    assert_eq!(b_counts.1.load(Ordering::SeqCst), 0, "partial isolation success must not need plain fallback");
+
+    let acked_b = engine.net.presence.thread_acked.pin().get(&(org, "h2".into())).cloned().unwrap_or_default();
     let k = |name: &str, r: &str| -> ThreadKey { ("alex.3f9c2a".into(), name.into(), Some(r.into())) };
     assert_eq!(acked_b.get(&k("live-ok", "10")), Some(&t1), "valid live entry must be acked: {acked_b:?}");
     assert_eq!(acked_b.get(&k("good-1", "11")), Some(&t2), "valid inactive entry good-1 must be acked: {acked_b:?}");
@@ -514,6 +606,37 @@ async fn http_422_never_acks_refused_page_and_isolates_bad_entries() {
         !acked_b.contains_key(&k("bad-thread", "13")),
         "refused bad-thread must NOT enter thread_acked: {acked_b:?}"
     );
-    let live_b = engine.net.presence.thread_live_said.pin().get(&(1, "h2".into())).cloned().unwrap_or_default();
+    let live_b = engine.net.presence.thread_live_said.pin().get(&(org, "h2".into())).cloned().unwrap_or_default();
     assert!(live_b.contains(&k("live-ok", "10")), "valid live entry must be recorded in thread_live_said: {live_b:?}");
+
+    // Per-entry quarantine cooldown: a subsequent update for a valid thread delivers in one 200 POST
+    // without re-sending bad-thread (no new 422s).
+    let report_b2 = Report {
+        active_threads: vec![
+            ActiveThread { hub: "h2".into(), with: "alex.3f9c2a".into(), thread: "live-ok".into(), hub_ref: Some("10".into()), active: true, active_at: Some(t1) },
+            ActiveThread { hub: "h2".into(), with: "alex.3f9c2a".into(), thread: "good-1".into(), hub_ref: Some("11".into()), active: false, active_at: Some(t4) },
+            ActiveThread { hub: "h2".into(), with: "alex.3f9c2a".into(), thread: "good-2".into(), hub_ref: Some("12".into()), active: false, active_at: Some(t3) },
+            ActiveThread { hub: "h2".into(), with: "alex.3f9c2a".into(), thread: "bad-thread".into(), hub_ref: Some("13".into()), active: false, active_at: Some(t3) },
+        ],
+        listening: BTreeMap::new(),
+        active_now: BTreeSet::new(),
+        agents: Vec::new(),
+    };
+    tell_with(&engine, &part_b, &[("h2", &url_b, true)], bd(false, false), Some(&report_b2), &thubs_b).await;
+    assert_eq!(
+        b_counts.2.load(Ordering::SeqCst),
+        b_422_1,
+        "quarantined bad-thread must be skipped on subsequent pass without new 422s"
+    );
+    let acked_b2 = engine.net.presence.thread_acked.pin().get(&(org, "h2".into())).cloned().unwrap_or_default();
+    assert_eq!(
+        acked_b2.get(&k("good-1", "11")),
+        Some(&t4),
+        "subsequent update for valid entry must deliver cleanly while bad-thread is quarantined: {acked_b2:?}"
+    );
+    assert!(
+        !acked_b2.contains_key(&k("bad-thread", "13")),
+        "quarantined bad-thread must still stay out of thread_acked: {acked_b2:?}"
+    );
+    task_b.abort();
 }
