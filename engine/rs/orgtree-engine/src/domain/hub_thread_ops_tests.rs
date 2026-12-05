@@ -2026,3 +2026,36 @@ async fn several_holder_mode_stays_on_while_a_thread_has_several_binders() {
     .await;
 }
 
+/// USER 2026-12-05 m8d0e03a58e71 (b): with several holders allowed, what one primary holder writes to an outside
+/// party in the main conversation reaches every OTHER agent holder as one passive copy (new for holders). Nothing
+/// for a non-holder's send, nothing with one holder allowed, no job for a project holder.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn with_several_holders_each_agent_holder_hears_what_the_others_send() {
+    let w = world().await;
+    w.multi(true).await;
+    w.c.execute("INSERT INTO ot.audiences (org_id, grantee, grantor, reason) VALUES ($1,'mid','@extern','fixture')", &[&w.org]).await.unwrap();
+    let project: i64 = w.c.query_one("INSERT INTO ot.agents(org_id,name,kind,tier,state,scope,born) VALUES($1,'pool','project','project','live','{}','2026-12-05') RETURNING id", &[&w.org]).await.unwrap().get(0);
+    w.c.execute("INSERT INTO ot.audiences (org_id, grantee, grantor, reason) VALUES ($1,'pool','@extern','fixture')", &[&w.org]).await.unwrap();
+    let copied = |id: i64, by: &'static str, row: &'static str| {
+        let w = &w;
+        async move {
+            let mut to = crate::domain::orginbox::copy_to_holders(&w.c, w.org, true, PEER, by, Some(id), row, "hello", &[]).await.unwrap();
+            to.sort();
+            to
+        }
+    };
+    assert_eq!(copied(w.front, "front", "h1").await, vec![w.mid], "the other agent holder; never the sender; no job for the project");
+    assert_eq!(copied(w.mid, "mid", "h2").await, vec![w.front]);
+    assert_eq!(copied(w.boss, "boss", "h3").await, Vec::<i64>::new(), "a top-level agent that holds nothing: no copies");
+    let note: Value = w.c.query_one("SELECT extra FROM ot.mail WHERE org_id=$1 AND recipient_agent_id=$2 AND extra->'holder_copy'->>'org_row'='h1'", &[&w.org, &w.mid]).await.unwrap().get(0);
+    let line = hub_threads::copy_note(&note).expect("the copy says why it is there");
+    assert!(line.contains("front wrote this to") && line.contains("No reply is expected"), "{line}");
+    let notice: bool = w.c.query_one("SELECT notice FROM ot.mail WHERE org_id=$1 AND recipient_agent_id=$2 AND extra->'holder_copy'->>'org_row'='h1'", &[&w.org, &w.mid]).await.unwrap().get(0);
+    assert!(notice, "a passive copy: it wakes nobody");
+    let jobs: i64 = w.c.query_one("SELECT count(*) FROM ot.mail WHERE org_id=$1 AND recipient_agent_id=$2", &[&w.org, &project]).await.unwrap().get(0);
+    assert_eq!(jobs, 0);
+    // POSITIVE CONTROL, one holder allowed: nothing
+    assert_eq!(crate::domain::orginbox::copy_to_holders(&w.c, w.org, false, PEER, "front", Some(w.front), "h4", "hello", &[]).await.unwrap(), Vec::<i64>::new());
+}

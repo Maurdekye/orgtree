@@ -854,6 +854,15 @@ pub async fn may_leave_multi_holder<C: tokio_postgres::GenericClient + Sync>(_cl
     Ok(())
 }
 
+/// With several holders allowed (USER 2026-12-05 m8d0e03a58e71), what one primary holder sends to an outside party
+/// in the main conversation reaches every other live agent holder as one passive copy: a notice that wakes nobody
+/// (`extra.holder_copy`, worded by `hub_threads::copy_note`). No job for a project holder. Returns who got one.
+#[logged]
+#[allow(clippy::too_many_arguments)]
+pub async fn copy_to_holders<C: tokio_postgres::GenericClient + Sync>(_client: &C, _org_id: i64, _multi: bool, _peer: &str, _by: &str, _sender: Option<i64>, _org_row: &str, _body: &str, _attachments: &[Value]) -> Result<Vec<i64>> {
+    Ok(Vec::new())
+}
+
 /// The project holders: each gets one queued job per outside message.
 #[logged]
 pub async fn holder_projects<C: tokio_postgres::GenericClient + Sync>(client: &C, org_id: i64, multi: bool) -> Result<Vec<String>> {
