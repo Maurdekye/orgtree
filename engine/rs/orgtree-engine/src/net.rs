@@ -2031,3 +2031,7 @@ mod blocks_tests;
 #[cfg(test)]
 #[path = "net/lockdown_tests.rs"]
 mod lockdown_tests;
+
+#[cfg(test)]
+#[path = "net/drain_tests.rs"]
+mod drain_tests;
