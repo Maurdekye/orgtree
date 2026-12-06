@@ -40,6 +40,27 @@ pub(crate) mod result_timing;
         call_agent_tool(&engine,&caller,"ordinary-positive-tool",&json!(["PUBLIC_DIAGNOSTIC_POSITIVE_725"]),None).await;
         let logs=capture.finish().await;assert!(logs.contains("PUBLIC_DIAGNOSTIC_POSITIVE_725"));assert!(!logs.contains("PRIVATE_APP_AGENT_ADAPTER_639174"));
     }
+
+    #[test]
+    fn mcp_tools_list_omits_work_items_only_for_antigravity_flat_shape() {
+        let req = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/list"});
+        let flat = mcp_handshake(&req, defs::scoped_as(&json!({}), defs::MailShape::Flat));
+        let split = mcp_handshake(&req, defs::scoped_as(&json!({}), defs::MailShape::Split));
+        let find_work = |resp: &Value| {
+            resp["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["name"] == "orgtree_work")
+                .unwrap()
+                .clone()
+        };
+        let flat_props = find_work(&flat)["inputSchema"]["properties"].as_object().unwrap().clone();
+        let split_props = find_work(&split)["inputSchema"]["properties"].as_object().unwrap().clone();
+        assert!(!flat_props.contains_key("items"));
+        assert!(flat_props.contains_key("kind") && flat_props.contains_key("ref") && flat_props.contains_key("note"));
+        assert!(split_props.contains_key("items"));
+    }
 }
 #[cfg(test)]
 mod caller_scope_tests;

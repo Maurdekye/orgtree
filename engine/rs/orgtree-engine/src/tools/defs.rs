@@ -205,7 +205,9 @@ pub fn scoped(tools: &Value) -> Vec<Value> {
     }).collect()
 }
 
-/// `scoped`, with the mail tools in `shape` (`MailShape`).
+/// `scoped`, with the mail tools in `shape` (`MailShape`) and, on Antigravity
+/// (`MailShape::Flat`), omitting `orgtree_work.items` so Gemini 4 seats use
+/// flat `orgtree_work(action="evidence", kind, ref, note)` calls.
 #[logged]
 pub fn scoped_as(tools: &Value, shape: MailShape) -> Vec<Value> {
     let cards = scoped(tools);
@@ -215,9 +217,19 @@ pub fn scoped_as(tools: &Value, shape: MailShape) -> Vec<Value> {
     let [message, notice] = mail_tools(shape);
     cards
         .into_iter()
-        .map(|c| match c["name"].as_str() {
+        .map(|mut c| match c["name"].as_str() {
             Some("orgtree_message") => message.clone(),
             Some("orgtree_send_notice") => notice.clone(),
+            Some("orgtree_work") => {
+                // Antigravity (Gemini 4) aborts mid-stream with INVALID_ARGUMENT
+                // (code 400) on batch `orgtree_work(action="evidence", items=[...])`.
+                // Omit `items` from the Antigravity-exposed schema only; server-side
+                // `items` support and every other harness's schema stay unchanged.
+                if let Some(props) = c["inputSchema"]["properties"].as_object_mut() {
+                    props.remove("items");
+                }
+                c
+            }
             _ => c,
         })
         .collect()
@@ -391,12 +403,11 @@ mod reply_selection_tool_tests {
     }
 }
 
-/// How a harness is given the two mail tools (coordinator 2026-10-13 21:36Z):
-/// split, `{metadata, body}`, wherever a no-spend check showed the CLI
-/// passes it through (Claude Code, Codex, Muse); flat, the shape from before
-/// the split, on Antigravity, whose CLI cannot be checked without the live
-/// Google sign-in. It switches to split once a check passes there. The
-/// handler takes both (`mailtools::flat_args`).
+/// How a harness is given its tool schemas (coordinator 2026-10-13 21:36Z):
+/// split, `{metadata, body}` mail cards and the full `orgtree_work` schema,
+/// on Claude Code, Codex, Muse, OpenCode and OpenRouter; flat, the Antigravity-
+/// only profile (flat mail cards plus `orgtree_work` without batch `items`,
+/// avoiding Gemini 4 mid-stream 400 aborts; server-side `items` stays supported).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MailShape {
     Split,
@@ -1981,8 +1992,9 @@ mod mail_shape_tests {
         assert!(fm["inputSchema"]["properties"]["replies"]["description"].as_str().unwrap().contains("filters each recipient's context to their conversation"));
     }
 
-    /// Only the two mail cards change with the shape; every agent but an
-    /// Antigravity seat gets the split ones.
+    /// Only the two mail cards and `orgtree_work` (which omits `items` on
+    /// Antigravity) change with the shape; every agent but an Antigravity seat
+    /// gets the split cards and full `orgtree_work` schema.
     #[test]
     fn a_flat_scope_swaps_only_the_mail_cards() {
         let all_on = json!({});
@@ -1992,11 +2004,11 @@ mod mail_shape_tests {
         assert_eq!(split.len(), flat.len());
         for (s, f) in split.iter().zip(&flat) {
             assert_eq!(s["name"], f["name"]);
-            let mail = matches!(s["name"].as_str(), Some("orgtree_message" | "orgtree_send_notice"));
-            assert_eq!(s == f, !mail, "{}", s["name"]);
+            let agy_shaped = matches!(s["name"].as_str(), Some("orgtree_message" | "orgtree_send_notice" | "orgtree_work"));
+            assert_eq!(s == f, !agy_shaped, "{}", s["name"]);
         }
-        // a scope without messaging has no mail cards to swap
-        let quiet = json!({ "orgtree": { "messaging": false } });
+        // a scope without messaging or docket has no shaped cards to swap
+        let quiet = json!({ "orgtree": { "messaging": false, "docket": false } });
         assert_eq!(scoped_as(&quiet, MailShape::Flat), scoped(&quiet));
     }
 

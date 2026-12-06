@@ -337,8 +337,9 @@ impl AgyProc {
     pub async fn spawn(engine: Arc<Engine>, spec: AgySpec, caller: Caller, actor: AgentTx) -> Result<AgyProc> {
         let auth_stamp = crate::providers::agy_auth::preflight_for(&engine, &spec.exe, &spec.login).await?;
         let pipe = CancellationToken::new();
-        // the mail tools in their flat shape: the nested one is unchecked on
-        // this CLI (coordinator 2026-10-13 21:36Z, tools::defs::MailShape).
+        // Antigravity tool profile (`MailShape::Flat`): flat mail tools plus
+        // `orgtree_work` without batch `items` (Gemini 4 aborts mid-stream with
+        // 400 on batch evidence items; server-side `items` stays supported).
         // Antigravity seats bound each MCP call at 300 s (other harnesses pass None).
         let pipe_name = crate::bridge::serve_with_timeout(
             engine.clone(), caller.clone(), pipe.clone(), crate::tools::defs::MailShape::Flat, Some(mcp_tool_timeout()),
