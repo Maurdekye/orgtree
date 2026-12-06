@@ -41,7 +41,7 @@ import './netmentions.css'
 import { isLanguageTag, languageName } from './languages'
 
 export type NetKind = 'org' | 'person' | 'chat' | 'system' | 'custom' | 'unknown'
-export type NetIcon = 'picture' | 'letters' | 'terminal' | 'dot' | 'globe'
+export type NetIcon = 'picture' | 'letters' | 'terminal' | 'microchip' | 'dot' | 'globe'
 /** The avatar's tint, as Hubchat's kinds and its own avatar (tokens.css --k-*). */
 export type NetAvatar = 'org' | 'person' | 'chat' | 'system' | 'custom' | 'me'
 
@@ -62,7 +62,7 @@ export interface NetMention {
   picture: string | null
   /** what the shown picture was fetched for (its revision) */
   pictureKey: string | null
-  /** the tint of a `letters` or `terminal` mark */
+  /** the tint of a `letters`, `terminal` or `microchip` mark */
   avatar: NetAvatar | null
   /** the letters a `letters` mark draws */
   initials: string | null
@@ -294,16 +294,17 @@ export function netMention(address: string): NetMention {
   const have = want !== null && viewOrg ? pictures.get(`${viewOrg}|${a}`) : undefined
   const picture = have?.data ?? null
   // All kinds can set profile pictures (Mail hub 2.8.0 `client_kinds`); an agent falls back to the terminal icon
-  // only when no picture is set.
+  // and a system client falls back to the microchip icon only when no picture is set.
   const icon: NetIcon = !isHubchatInstalled() ? (picture ? 'picture' : 'globe')
     : picture ? 'picture'
       : kind === 'chat' ? 'terminal'
-        : kind === 'unknown' && !local ? 'dot' : 'letters'
+        : kind === 'system' ? 'microchip'
+          : kind === 'unknown' && !local ? 'dot' : 'letters'
   const avatar: NetAvatar | null = icon === 'terminal' ? 'chat'
-    : icon !== 'letters' ? null
-      : a === ownAddress ? 'me'
-        : kind === 'person' ? 'person'
-          : kind === 'system' ? 'system'
+    : icon === 'microchip' ? 'system'
+      : icon !== 'letters' ? null
+        : a === ownAddress ? 'me'
+          : kind === 'person' ? 'person'
             : kind === 'custom' ? 'custom' : 'org'
   const name = row?.name ?? null
   return { address: a, kind, rawKind, subtype, local, name, icon, picture, pictureKey: picture ? have!.want : null,
@@ -422,8 +423,14 @@ const GLOBE = 'M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 
 // An agent session's avatar: MUI's Terminal icon, the path Hubchat's own
 // terminal icon draws (src/lib/icons.tsx).
 const TERMINAL = 'M20 4H4c-1.11 0-2 .9-2 2v12c0 1.1.89 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.89-2-2-2m0 14H4V8h16zm-2-1h-6v-2h6zM7.5 17l-1.41-1.41L8.67 13l-2.59-2.59L7.5 9l4 4z'
+// A system client's mark: MUI's Memory (microchip) icon, the path Hubchat's
+// own system icon draws (src/lib/icons.tsx).
+const MICROCHIP = 'M15 9H9v6h6V9zm-2 4h-2v-2h2v2zm8-2V9h-2V7c0-1.1-.9-2-2-2h-2V3h-2v2h-2V3H9v2H7c-1.1 0-2 .9-2 2v2H3v2h2v2H3v2h2v2c0 1.1.9 2 2 2h2v2h2v-2h2v2h2v-2h2c1.1 0 2-.9 2-2v-2h2v-2h-2v-2h2zm-4 6H7V7h10v10z'
 
 const SVG = 'http://www.w3.org/2000/svg'
+
+const netMarkSvgPath = (icon: NetIcon): string | null =>
+  icon === 'globe' ? GLOBE : icon === 'terminal' ? TERMINAL : icon === 'microchip' ? MICROCHIP : null
 
 /** The mark's classes: its icon, and the avatar's tint. The letters are drawn
  *  by CSS from data-initials, so the chip's text, and every copy, stays the
@@ -446,14 +453,15 @@ export function createNetMarkEl(doc: Document, info: NetMention): HTMLElement {
     span.appendChild(img)
     return span
   }
-  if (info.icon === 'globe' || info.icon === 'terminal') {
+  const d = netMarkSvgPath(info.icon)
+  if (d) {
     const svg = doc.createElementNS(SVG, 'svg')
     svg.setAttribute('focusable', 'false')
     svg.setAttribute('aria-hidden', 'true')
     svg.setAttribute('viewBox', '0 0 24 24')
     svg.setAttribute('fill', 'currentColor')
     const path = doc.createElementNS(SVG, 'path')
-    path.setAttribute('d', info.icon === 'globe' ? GLOBE : TERMINAL)
+    path.setAttribute('d', d)
     svg.appendChild(path)
     span.appendChild(svg)
   }
@@ -462,14 +470,15 @@ export function createNetMarkEl(doc: Document, info: NetMention): HTMLElement {
 
 /** The same icon in React. */
 export function NetMark({ info }: { info: NetMention }) {
+  const d = netMarkSvgPath(info.icon)
   return (
     <span className={netMarkClass(info)} aria-hidden="true"
       data-initials={info.icon === 'letters' ? info.initials ?? '' : undefined}>
       {info.icon === 'picture'
         ? <img src={info.picture!} alt="" draggable={false} />
-        : info.icon === 'globe' || info.icon === 'terminal'
+        : d
           ? <svg focusable="false" aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">
-            <path d={info.icon === 'globe' ? GLOBE : TERMINAL} /></svg>
+            <path d={d} /></svg>
           : null}
     </span>
   )

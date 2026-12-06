@@ -158,6 +158,7 @@ test("the avatar's tints are Hubchat's, dark and light", () => {
     '--net-av-custom: #6e44b5; --net-av-custom-bg: rgba(110, 68, 181, .13);',
     '--net-av-me: #7a3420; --net-av-me-bg: #f3c9b8;',
     'border-radius: 10%;',
+    '.net-mark.net-mark-microchip svg',
   ]) assert.ok(css.includes(pair), pair)
 })
 
@@ -291,8 +292,10 @@ test('client_kinds: multi-hub rosters prefer client_kinds hubs and newer kind_at
   assert.equal(netMention('@net:bot.555555').subtype, 'new')
 })
 
-test('client_kind_system: system and system/* render teal small-radius marks, tooltips, and multi-hub priority', async t => {
+test('client_kind_system: system and system/* render microchip marks (photo unchanged), tooltips, and multi-hub priority', async t => {
   const f = fixture(t)
+  const MICROCHIP_D = 'M15 9H9v6h6V9zm-2 4h-2v-2h2v2zm8-2V9h-2V7c0-1.1-.9-2-2-2h-2V3h-2v2h-2V3H9v2H7c-1.1 0-2 .9-2 2v2H3v2h2v2H3v2h2v2c0 1.1.9 2 2 2h2v2h2v-2h2v2h2v-2h2c1.1 0 2-.9 2-2v-2h2v-2h-2v-2h2zm-4 6H7V7h10v10z'
+  const sysTokens = ['@net:cmd.666666', '@net:weather.777777', '@net:alice-deploy.888888']
   setHubchatInstalled(true)
   setNetRoster('home', {
     slug: 'home.000001',
@@ -308,23 +311,44 @@ test('client_kind_system: system and system/* render teal small-radius marks, to
     ],
   })
   const view = await mountView(<div>
-    {['@net:cmd.666666', '@net:weather.777777', '@net:alice-deploy.888888'].map(a => <HubContactChip key={a} address={a} />)}
+    <div className="react">{sysTokens.map(a => <HubContactChip key={a} address={a} />)}</div>
+    <RefMdBody className="md" world={{ org: 'home' }} html={{ __html: `<p>${sysTokens.join(' ')}</p>` }} />
   </div>, h => h)
   t.after(() => view.unmount())
   await inAct(async () => { await flush(6) })
-  const els = [...view.el.querySelectorAll<HTMLElement>('[data-hub-address]')]
-  assert.deepEqual(els.map(e => [e.dataset.netKind, e.dataset.netIcon]), [
-    ['system', 'letters'],
-    ['system', 'letters'],
-    ['system', 'picture'],
-  ])
-  assert.ok(els[0]!.classList.contains('net-system'))
-  assert.ok(els[0]!.querySelector('.net-av-system.net-mark-system'))
-  assert.ok(els[1]!.querySelector('.net-av-system.net-mark-system'))
-  assert.ok(els[2]!.querySelector('.net-mark-picture.net-mark-system'))
-  assert.equal(els[0]!.title, 'Online · system\nCommand Bot\n@net:cmd.666666\nOpen @net:cmd.666666 in Hubchat')
-  assert.equal(els[1]!.title, 'Online · system · System/Weather\nWeather Bot\n@net:weather.777777\nOpen @net:weather.777777 in Hubchat')
+  const scoped = (scope: 'react' | 'md') => [...view.el.querySelectorAll<HTMLElement>(`.${scope} [data-hub-address]`)]
+  for (const scope of ['react', 'md'] as const) {
+    const els = scoped(scope)
+    assert.deepEqual(els.map(e => [e.dataset.netKind, e.dataset.netIcon]), [
+      ['system', 'microchip'],
+      ['system', 'microchip'],
+      ['system', 'picture'],
+    ], scope)
+    assert.ok(els[0]!.classList.contains('net-system'), scope)
+    for (const el of [els[0]!, els[1]!]) {
+      const mark = el.querySelector<HTMLElement>('.net-mark-microchip.net-av-system.net-mark-system')
+      assert.ok(mark, `${scope}: system uses microchip mark on system tint`)
+      assert.equal(mark.querySelector('svg path')?.getAttribute('d'), MICROCHIP_D, `${scope}: exact Material memory microchip path`)
+      assert.equal(el.querySelector('.net-mark-letters'), null, `${scope}: no initials fallback on system chip`)
+      assert.equal(mark.hasAttribute('data-initials'), false, `${scope}: no data-initials attribute`)
+    }
+    assert.ok(els[2]!.querySelector('.net-mark-picture.net-mark-system img'), `${scope}: photo case unchanged`)
+    assert.equal(els[2]!.querySelector('.net-mark-microchip'), null, `${scope}: photo does not render microchip`)
+    assert.equal(els[0]!.title, 'Online · system\nCommand Bot\n@net:cmd.666666\nOpen @net:cmd.666666 in Hubchat', scope)
+    assert.equal(els[1]!.title, 'Online · system · System/Weather\nWeather Bot\n@net:weather.777777\nOpen @net:weather.777777 in Hubchat', scope)
+  }
+  assert.equal(netMention('@net:cmd.666666').avatar, 'system')
+  assert.equal(netMention('@net:cmd.666666').initials, null)
   assert.equal(netKindLabel(netMention('@net:cmd.666666')), 'System')
   assert.equal(netKindLabel(netMention('@net:weather.777777')), 'System · System/Weather')
   assert.ok(f.pictures().some(u => u.includes('alice-deploy.888888')), 'system picture is fetched when advertised')
+
+  await inAct(async () => { setHubchatInstalled(false); await flush(4) })
+  for (const scope of ['react', 'md'] as const) {
+    assert.deepEqual(scoped(scope).map(e => [e.dataset.netKind, e.dataset.netIcon]), [
+      ['system', 'globe'],
+      ['system', 'globe'],
+      ['system', 'picture'],
+    ], `${scope}: without Hubchat, no-photo system uses globe like agent`)
+  }
 })

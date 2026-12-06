@@ -26,13 +26,13 @@
 /* WITH HUBCHAT, THE MARK IS HUBCHAT'S DM-LIST AVATAR (USER 2026-10-29
    m019c9500d23a "A2 use the lettering on the colored background as the icon
    instead of the hubchat icon when hubchat is connected for both"; agreed
-   with @hubchat-design-opus): the initials, or an agent's terminal fallback
-   when no picture is set, on the kind's avatar tint, exactly Hubchat's
-   tokens.css --k-<kind> on --k-<kind>-bg (a person's avatar is solid, unlike
-   its pill); the org's own address on the own-avatar tint (--k-me). Person
-   and own are round, org, agent and custom squared off at 28%, and system
-   uses a smaller 10% radius (borderless); the letters are
-   weight 600 at .55em, as Hubchat's .mmark. */
+   with @hubchat-design-opus): the initials, an agent's terminal fallback, or
+   a system client's microchip fallback when no picture is set, on the kind's
+   avatar tint, exactly Hubchat's tokens.css --k-<kind> on --k-<kind>-bg (a
+   person's avatar is solid, unlike its pill); the org's own address on the
+   own-avatar tint (--k-me). Person and own are round, org, agent and custom
+   squared off at 28%, and system uses a smaller 10% radius (borderless); the
+   letters are weight 600 at .55em, as Hubchat's .mmark. */
 :root {
   --net-av-org: #e3896b; --net-av-org-bg: rgba(217, 119, 87, .20);
   --net-av-chat: #7cc0ff; --net-av-chat-bg: rgba(124, 192, 255, .17);
@@ -117,6 +117,7 @@ button.ref-chip.ref-chip.ref-hub.net-chip.live:is(:hover, :focus-visible) {
 /* no letter-spacing: two letters would sit right of centre (.letter-chip's initials rule) */
 .net-mark-letters::before { content: attr(data-initials); font-size: .55em; font-weight: 600; letter-spacing: 0; }
 .net-mark.net-mark-terminal svg { width: 55%; height: 55%; }
+.net-mark.net-mark-microchip svg { width: 65%; height: 65%; }
 /* An address no roster lists: Hubchat's grey dot, the theme grey. */
 .net-mark.net-mark-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--dim); }
 .net-mark-globe { overflow: visible; }
