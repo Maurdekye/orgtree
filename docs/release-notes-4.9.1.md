@@ -6,3 +6,5 @@
 - **Test maintenance.** Updated the synthetic node-drag and mail-paging checks and the shortcut inventory for the docket recipient picker.
 
 The bundled Mail hub is now **2.8.0**. If you run your own hub, back up its database before upgrading. See the [Mail hub upgrade notes](https://github.com/Maurdekye/orgtree-mailhub/releases/tag/v2.8.0) and the [Threads guide](collaborating.md#threads-several-conversations-with-one-contact).
+- Save as template: the thread preset preview lists only the first bound agent; all agents are saved.
+- Template picker: a thread preset line can show no agent names; the template applies correctly.
