@@ -143,7 +143,9 @@ export function SegmentList({ segments, profile, slug, nid, world, onOpen, actor
  *  adds joins the strip where metadata already lives instead of reserving a
  *  side column that made every pending card narrower than its settled twin. */
 export function MailMessage({ row, profile, slug, nid, world, onOpen, actor,
-  replyAvailable, onLocateReply, meta, annotation, foldKey, own, envelope }: Omit<SegmentProps, 'segments' | 'tokens'> & { meta?: ReactNode; foldKey?: string | readonly string[]
+  replyAvailable, onLocateReply, meta, annotation, foldKey, own, envelope, reactions: _reactions }: Omit<SegmentProps, 'segments' | 'tokens'> & { meta?: ReactNode; foldKey?: string | readonly string[]
+  /** read-only emoji reactions on this mail (desk view, 4.10.0) */
+  reactions?: readonly import('../types').MailReaction[]
   /** this message's own count, and on the delivery's last card its envelope extras */
   own?: OwnTokens; envelope?: RowTokens; row: {
     id?: string | null; from: string; kind?: string; notice?: boolean; body: string; at: string;

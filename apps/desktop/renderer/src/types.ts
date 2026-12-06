@@ -184,6 +184,16 @@ export interface MailAttachment {
   [k: string]: unknown
 }
 
+export type ReactionWakeMode = 'never' | 'first' | 'always'
+
+export interface MailReaction {
+  emoji: string
+  by: string
+  actor_kind: 'agent' | 'user' | 'net' | 'org' | string
+  actor_id: string
+  at: string
+}
+
 // schema.py MailEntry (№11/№17)
 export interface MailEntry {
   /** A project mail back in its queue (taken back, released, retried): since when it has waited there again. Absent
@@ -235,6 +245,8 @@ export interface MailEntry {
   /** the messages the user forwarded with this mail: `{note, items}` (canvas/forwardmail.ts `mailForward` reads it;
    *  USER 2026-11-29 mb59e62f8fe56). `body` is then the whole text the agent reads. Absent on any other mail. */
   forward?: unknown
+  /** emoji reactions on this message (4.10.0, Mail hub 2.9.0) */
+  reactions?: MailReaction[]
   [k: string]: unknown
 }
 
@@ -288,6 +300,8 @@ export interface OrgInboxEntry {
   delivered_to?: string[]
   /** the hub thread this message is in, by name (4.9.0, Mail hub 2.7.0); absent: the main conversation */
   thread?: string | null
+  /** emoji reactions on this message with full local + external attribution (4.10.0) */
+  reactions?: MailReaction[]
 }
 
 /** A hub thread as the org mailbox carries it (docs/rust-engine/hub-threads.md section 11): a named side
@@ -1205,6 +1219,7 @@ export interface TreePayload {
   slot_leases?: import('./canvas/slots').SlotLease[]
   /** cache-protective compaction; provider/auth expiry is derived server-side */
   auto_cheap_compact?: { enabled?: boolean; occ?: number } | null
+  reaction_wake?: ReactionWakeMode
   account_fallback_default?: boolean
   auto_resume: boolean
   /** cheap-compact a limit-frozen node right before its AUTO resume */
@@ -2740,6 +2755,7 @@ export interface DefaultsPayload {
   default_effort?: string
   /** app-wide Luna default for agents without an individual preference */
   prefer_reserve?: boolean
+  reaction_wake?: ReactionWakeMode
   [k: string]: unknown         // defaults.json is stored org-doc-shaped
 }
 
@@ -2936,6 +2952,7 @@ export interface SettingsRequest {
   org_inbox_enabled?: boolean | null
   org_inbox_mode?: 'org' | 'normal' | 'dnd' | 'closed' | null
   org_inbox_multi_holder?: boolean | null
+  reaction_wake?: ReactionWakeMode | null
   // F-06
   net_hub_address?: string | null      // global defaults only
   net_autoconnect?: boolean | null     // per-org: keep/join the local hub

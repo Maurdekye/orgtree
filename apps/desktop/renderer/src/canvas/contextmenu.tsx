@@ -128,7 +128,12 @@ export interface MenuItem {
   /** Resolve this item's native agent identity tooltip lazily from the shared registry. */
   agentTooltipId?: string
 }
-export type MenuEntry = MenuItem | 'sep'
+export interface MenuReactionStrip {
+  kind: 'reactions'
+  emojis: readonly { emoji: string; display: string; active: boolean }[]
+  onPick: (emoji: string, active: boolean) => void
+}
+export type MenuEntry = MenuItem | MenuReactionStrip | 'sep'
 
 type FolderAgentsAction = (() => void) & {
   folderAgentsFile?: { exists: () => Promise<boolean>; edit: () => void }
@@ -139,7 +144,7 @@ type FolderAgentsAction = (() => void) & {
  * root note. Parent click opens the folder; hover/Right reveals its actions. */
 async function resolveFolderAgentsEntries(entries: MenuEntry[]): Promise<MenuEntry[]> {
   return Promise.all(entries.map(async entry => {
-    if (entry === 'sep') return entry
+    if (entry === 'sep' || 'kind' in entry) return entry
     const currentChildren = entry.children
       ? await resolveFolderAgentsEntries(entry.children) : undefined
     const note = (entry.onSelect as FolderAgentsAction).folderAgentsFile
@@ -394,7 +399,7 @@ export function useContextMenu(toast?: ToastFn): ContextMenuHandle {
   const replace = useCallback((entries: MenuEntry[], id: number) => setState(s =>
     s && opening.current === id ? { ...s, entries } : s), [])
   const append = useCallback((entry: MenuEntry, id: number) => setState(s => s && opening.current === id ? { ...s,
-    entries: [...s.entries.filter(e => e === 'sep' || entry === 'sep' || e.label !== entry.label), entry] } : s), [])
+    entries: [...s.entries.filter(e => e === 'sep' || 'kind' in e || entry === 'sep' || 'kind' in entry || e.label !== entry.label), entry] } : s), [])
   const reanchor = useCallback((el: Element | null) => { if (el) anchorRef.current = el }, [])
   const open = useCallback((e: ReactMouseEvent, entries: MenuEntry[] | (() => MenuEntry[]), anchor?: Element, options?: { textSelection?: boolean }) => {
     if (e.defaultPrevented) return           // an inner object already took it
@@ -470,7 +475,7 @@ export function useContextMenu(toast?: ToastFn): ContextMenuHandle {
     // An explicit ticket menu owns its copy-title position, just as an async
     // resolved object menu does below. Keep other objects' automatic prefix.
     const suppliedTicketCopy = object?.hasAttribute('data-copy-ticket-title')
-      && surfaceEntries.some(entry => entry !== 'sep' && entry.label === 'Copy ticket title')
+      && surfaceEntries.some(entry => entry !== 'sep' && !('kind' in entry) && entry.label === 'Copy ticket title')
     const list: MenuEntry[] = agentCopy && agentId
       ? agentLinkMenuEntries(object ?? navEl ?? el, agentId, [...navEntries, ...surfaceEntries], feedback)
       : object
@@ -527,7 +532,7 @@ export function useContextMenu(toast?: ToastFn): ContextMenuHandle {
         if (!s || opening.current !== id) return s
         if (objectNav?.org !== objectOrg || !objectEl?.isConnected) return null
         const copy = object ? objectCopyEntry(object, feedback) : null
-        return { ...s, entries: copy && !withFolderActions.some(r => r !== 'sep' && r.label === copy.label) ? [copy, 'sep', ...withFolderActions] : withFolderActions }
+        return { ...s, entries: copy && !withFolderActions.some(r => r !== 'sep' && !('kind' in r) && r.label === copy.label) ? [copy, 'sep', ...withFolderActions] : withFolderActions }
       })}).catch(() => setState(s => {
         if (!s || opening.current !== id) return s
         if (objectNav?.org !== objectOrg || !objectEl?.isConnected) return null
@@ -718,11 +723,11 @@ function MenuEntries({ entries, close, within }: { entries: MenuEntry[]; close: 
   // USER 2026-10-20: Open is the second action in every menu that offers
   // that submenu. Apply after copy/mention prefixes and async replacements,
   // at every nested level too. Keep caller arrays, other actions and separators.
-  const open = entries.findIndex(entry => entry !== 'sep' && entry.label === 'Open' && entry.children)
+  const open = entries.findIndex(entry => entry !== 'sep' && !('kind' in entry) && entry.label === 'Open' && entry.children)
   let ordered = entries
   if (open >= 0) {
     const rest = entries.filter((_, i) => i !== open)
-    const first = rest.findIndex(entry => entry !== 'sep')
+    const first = rest.findIndex(entry => entry !== 'sep' && !('kind' in entry))
     if (first >= 0 && open !== first + 1) {
       rest.splice(first + 1, 0, entries[open]!)
       ordered = rest
@@ -730,6 +735,7 @@ function MenuEntries({ entries, close, within }: { entries: MenuEntry[]; close: 
   }
   return <>{ordered.map((entry, i) => entry === 'sep'
     ? <div key={'sep' + i} className="ctxmenu-sep" role="separator" />
+    : 'kind' in entry ? null
     : <NestedMenuItem key={i} entry={entry} close={close} within={within} expanded={expanded === i}
         expand={() => setExpanded(i)} collapse={() => setExpanded(null)} />)}</>
 }

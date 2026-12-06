@@ -1,8 +1,14 @@
-import type { OrgtreeToolGroup } from '../types'
+import type { OrgtreeToolGroup, ReactionWakeMode } from '../types'
 
 // The settings dialog's own words (canvas/modals.tsx), shared with the change
 // notices that report a change to them (events/change.ts), so a setting reads
 // the same in both places (USER 2026-10-29 mb6da9f3ee862, maximal symmetry).
+
+export const REACTION_WAKE_OPTIONS: readonly (readonly [ReactionWakeMode, string])[] = []
+
+export function reactionWakeLabel(_value: unknown): string {
+  return ''
+}
 
 export const VIS_OPTIONS = [
   ['self', 'Only this agent'],

@@ -1,0 +1,577 @@
+// Phase 3 desktop message reactions & per-org reaction_wake setting tests
+// (plan.md §6.2 & §10.5; USER 2026-12-06 rulings md912a2480367, mbe788b12d853, m7e1199ae5380).
+//
+// Run: node apps/desktop/renderer/tests/run.mjs reactions
+
+import './harness'
+import React, { useState } from 'react'
+import test from 'node:test'
+import type { TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import { flush, inAct, mountView } from './harness'
+import { SettingsPanel } from '../src/App'
+import { DefaultsForm } from '../src/shell/defaults'
+import { REACTION_WAKE_OPTIONS, reactionWakeLabel } from '../src/canvas/settinglabels'
+import { orgSettingWords } from '../src/saveconflict'
+import {
+  QUICK_REACTION_EMOJIS,
+  ReactionBar,
+  ReactionPicker,
+  canUserReactToMail,
+  canonicalReactionEmoji,
+  groupReactions,
+  quickReactionStrip,
+} from '../src/canvas/reactions'
+import { useContextMenu } from '../src/canvas/contextmenu'
+import { MailReadPane, MailRowView, OrgInboxModal, mailRowMenuEntries } from '../src/canvas/mail'
+import { DmPanel } from '../src/dm/DmPanel'
+import { MailMessage } from '../src/events/segments'
+import type { MailReaction, OrgInboxEntry, TreePayload } from '../src/types'
+import type { MailRow } from '../src/canvas/shared'
+
+const g = globalThis as unknown as Record<string, unknown>
+const W = window as unknown as Window & typeof globalThis
+if (!W.HTMLElement.prototype.scrollIntoView) W.HTMLElement.prototype.scrollIntoView = () => {}
+
+function makeTree(over: Record<string, unknown> = {}): TreePayload {
+  const lead = {
+    id: 'lead', title: 'lead', tier: 'opus', model_id: 'opus', state: 'live',
+    seat: 1, grant: 0, free: 0, ui_order: 0, cost_usd: 0, occupancy: null,
+    context_window: null, charter: null, mail_pending: 0, limit_locked: false,
+    last_status: null, prev_status: null, inflight_at: null, last_denials: [],
+    turns: [], frozen: null, audiences_held: ['@user'], audiences_explicit: ['@user'], bearer_state: null, generation: 0,
+    children: [], lineage: [],
+    scope: { permission_mode: 'default', add_dirs: [], tools: {}, org_visibility: 'team' },
+  }
+  return {
+    slug: 'acme', name: 'Acme', capabilities: { expect: true }, nodes: [], edges: [], roots: [lead],
+    tiers: { opus: { name: 'Opus' } },
+    max_top_grant: 1000, default_top_grant: 50, compact_at: 0.8,
+    default_effort: '', cascade_hire: true, cascade_alloc: true,
+    fable_limit_policy: 'halt', fable_filter_policy: 'halt',
+    auto_cheap_compact: { enabled: false, occ: 0.5 },
+    auto_resume_compact: false,
+    auto_resume: false,
+    default_tools: { bash: true, web: true, edit: true, subagents: true, mcp: [] },
+    default_visibility: 'full',
+    net: { hubs: [] },
+    ...over,
+  } as unknown as TreePayload
+}
+
+function rx(emoji: string, by: string, actor_kind: string, actor_id: string, at: string): MailReaction {
+  return { emoji, by, actor_kind, actor_id, at }
+}
+
+// ---------------------------------------------------------------------------
+// 1. Settings labels & save-conflict wording (USER 15:14Z / 15:15Z exact labels)
+// ---------------------------------------------------------------------------
+test('reaction_wake labels and orgSettingWords match exact user rulings', () => {
+  assert.deepEqual(REACTION_WAKE_OPTIONS, [
+    ['never', 'Never wake'],
+    ['first', 'Only first wakes'],
+    ['always', 'Always wake'],
+  ])
+  assert.equal(reactionWakeLabel('never'), 'Never wake')
+  assert.equal(reactionWakeLabel('first'), 'Only first wakes')
+  assert.equal(reactionWakeLabel('always'), 'Always wake')
+  assert.equal(reactionWakeLabel(undefined), 'Only first wakes')
+  assert.deepEqual(orgSettingWords('reaction_wake', 'first'), {
+    label: 'reactions wake agents',
+    shown: 'Only first wakes',
+  })
+  assert.deepEqual(orgSettingWords('reaction_wake', 'always'), {
+    label: 'reactions wake agents',
+    shown: 'Always wake',
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 2. Organization Settings > Policies > Message reactions + DefaultsForm
+// ---------------------------------------------------------------------------
+test('Org Settings Policies renders Message reactions select with exact labels and autosaves with expect', async (t: TestContext) => {
+  const prevFetch = g.fetch
+  const calls: { method: string; path: string; body: Record<string, unknown> | null }[] = []
+  g.fetch = (url: string, init?: RequestInit) => {
+    const path = new URL(String(url), 'http://localhost').pathname
+    const method = init?.method ?? 'GET'
+    const body = init?.body ? JSON.parse(String(init.body)) : null
+    calls.push({ method, path, body })
+    const payload = path.startsWith('/api/orgs/acme/orgmd') ? { content: '# Acme\n' }
+      : path.startsWith('/api/orgs/acme/net') ? { hubs: [], identity: null }
+      : path === '/api/mcp-servers' ? { servers: [] }
+      : path === '/api/accounts' ? { accounts: [] }
+      : {}
+    return Promise.resolve({
+      ok: true, status: 200, headers: new Headers(),
+      json: () => Promise.resolve(payload),
+    })
+  }
+  t.after(() => { g.fetch = prevFetch })
+
+  const view = await mountView(
+    <SettingsPanel tree={makeTree({ reaction_wake: 'first' })} toast={() => {}} close={() => {}} initialTab="policies" />,
+    el => el,
+  )
+  t.after(() => view.unmount())
+  await inAct(async () => { await flush(4) })
+
+  const panel = view.el.querySelector('#org-settings-panel-policies')
+  assert.ok(panel, 'policies tab panel exists')
+  assert.match(panel.textContent ?? '', /Message reactions/)
+  const select = panel.querySelector<HTMLSelectElement>('select[aria-label="Reactions wake agents"]')
+  assert.ok(select, 'Reactions wake agents select exists in Policies tab')
+  assert.deepEqual(
+    [...select.options].map(o => [o.value, o.textContent]),
+    [['never', 'Never wake'], ['first', 'Only first wakes'], ['always', 'Always wake']],
+  )
+  assert.equal(select.value, 'first')
+
+  await inAct(async () => {
+    select.value = 'always'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await flush(6)
+  })
+  const save = calls.find(c => c.method === 'POST' && c.path === '/api/orgs/acme/settings')
+  assert.ok(save, 'changing reaction_wake autosaves to /api/orgs/acme/settings')
+  assert.equal(save.body?.reaction_wake, 'always')
+  assert.deepEqual((save.body?.expect as Record<string, unknown>)?.reaction_wake, 'first')
+})
+
+test('DefaultsForm renders Reactions wake agents select defaulting to Only first wakes and saves change', async (t: TestContext) => {
+  const prevFetch = g.fetch
+  const calls: { method: string; path: string; body: Record<string, unknown> | null }[] = []
+  g.fetch = (url: string, init?: RequestInit) => {
+    const path = new URL(String(url), 'http://localhost').pathname
+    const method = init?.method ?? 'GET'
+    const body = init?.body ? JSON.parse(String(init.body)) : null
+    calls.push({ method, path, body })
+    const payload = path === '/api/defaults'
+      ? { max_top_grant: 1000, default_top_grant: 50, compact_at: 0.8, auto_resume: false, ...(body ?? {}) }
+      : {}
+    return Promise.resolve({
+      ok: true, status: 200, headers: new Headers(),
+      json: () => Promise.resolve(payload),
+    })
+  }
+  t.after(() => { g.fetch = prevFetch })
+
+  const view = await mountView(<DefaultsForm toast={() => {}} onDone={() => {}} />, el => el)
+  t.after(() => view.unmount())
+  await inAct(async () => { await flush(4) })
+
+  const select = view.el.querySelector<HTMLSelectElement>('select[aria-label="Reactions wake agents"]')
+  assert.ok(select, 'DefaultsForm renders Reactions wake agents select')
+  assert.equal(select.value, 'first')
+  assert.deepEqual(
+    [...select.options].map(o => [o.value, o.textContent]),
+    [['never', 'Never wake'], ['first', 'Only first wakes'], ['always', 'Always wake']],
+  )
+
+  await inAct(async () => {
+    select.value = 'never'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await flush(6)
+  })
+  const save = calls.find(c => c.method === 'POST' && c.path === '/api/defaults')
+  assert.ok(save, 'DefaultsForm saves reaction_wake to /api/defaults')
+  assert.equal(save.body?.reaction_wake, 'never')
+})
+
+// ---------------------------------------------------------------------------
+// 3. Emoji canonicalization, grouping, ReactionBar, ReactionPicker
+// ---------------------------------------------------------------------------
+test('groupReactions canonicalizes heart/FE0F, marks own reactions, and formats full attribution tooltip', () => {
+  assert.deepEqual([...QUICK_REACTION_EMOJIS], ['👍', '❤️', '😂', '😮', '😢', '👀', '✅'])
+  assert.equal(canonicalReactionEmoji('❤'), '❤️')
+  assert.equal(canonicalReactionEmoji('👍\uFE0F'), '👍')
+
+  const groups = groupReactions([
+    rx('❤', 'planner', 'agent', '7', '2026-12-06T14:00:00Z'),
+    rx('❤️', 'user', 'user', '@user', '2026-12-06T14:01:00Z'),
+    rx('👍\uFE0F', '@net:alice.3f9c2a', 'net', '@net:alice.3f9c2a', '2026-12-06T14:02:00Z'),
+  ])
+  assert.equal(groups.length, 2)
+  assert.equal(groups[0]!.emoji, '❤️')
+  assert.equal(groups[0]!.count, 2)
+  assert.equal(groups[0]!.mine, true)
+  assert.match(groups[0]!.tooltip, /planner/)
+  assert.match(groups[0]!.tooltip, /You/)
+  assert.equal(groups[1]!.emoji, '👍')
+  assert.equal(groups[1]!.count, 1)
+  assert.equal(groups[1]!.mine, false)
+  assert.match(groups[1]!.tooltip, /@net:alice\.3f9c2a/)
+})
+
+test('ReactionBar alignment, click stopPropagation, readonly mode, and ReactionPicker close semantics', async (t: TestContext) => {
+  const toggled: [string, boolean][] = []
+  let parentClicks = 0
+
+  function Host() {
+    const [anchor, setAnchor] = useState<HTMLElement | null>(null)
+    return (
+      <div onClick={() => { parentClicks++ }}>
+        <ReactionBar
+          reactions={[
+            rx('👍', 'user', 'user', '@user', '2026-12-06T14:00:00Z'),
+            rx('👍', 'planner', 'agent', '7', '2026-12-06T14:01:00Z'),
+            rx('👀', 'planner', 'agent', '7', '2026-12-06T14:02:00Z'),
+          ]}
+          align="end"
+          showAdd
+          onToggle={(emoji, mine) => toggled.push([emoji, mine])}
+          onAddClick={el => setAnchor(el)}
+        />
+        <ReactionPicker
+          anchor={anchor}
+          reactions={[rx('👍', 'user', 'user', '@user', '2026-12-06T14:00:00Z')]}
+          onPick={(emoji, mine) => { toggled.push([emoji, mine]); setAnchor(null) }}
+          onClose={() => setAnchor(null)}
+        />
+      </div>
+    )
+  }
+
+  const view = await mountView(<Host />, el => el)
+  t.after(() => view.unmount())
+  await inAct(async () => { await flush(2) })
+
+  const bar = view.el.querySelector('.reacts')
+  assert.ok(bar, '.reacts bar rendered')
+  assert.ok(bar.classList.contains('reacts-end'), 'align="end" applies .reacts-end')
+  const pills = [...view.el.querySelectorAll<HTMLButtonElement>('.react-pill')]
+  assert.equal(pills.length, 2)
+  assert.ok(pills[0]!.classList.contains('mine'), 'user-reacted pill has .mine')
+  assert.equal(pills[0]!.textContent?.replace(/\s+/g, ''), '👍2', 'count shown when >= 2')
+  assert.equal(pills[1]!.textContent?.replace(/\s+/g, ''), '👀', 'count omitted when === 1')
+
+  await inAct(() => { pills[0]!.click() })
+  assert.deepEqual(toggled, [['👍', true]])
+  assert.equal(parentClicks, 0, 'clicking a reaction pill stops propagation to parent row')
+
+  // Open picker via [+] button; mouseLeave must NOT close it; Escape MUST close it
+  const addBtn = view.el.querySelector<HTMLButtonElement>('button.react-add')
+  assert.ok(addBtn, '[+] add reaction button rendered')
+  await inAct(async () => { addBtn.click(); await flush(2) })
+
+  const picker = document.body.querySelector<HTMLElement>('.react-picker')
+  assert.ok(picker, '.react-picker portals to document.body')
+  const choices = [...picker.querySelectorAll<HTMLButtonElement>('button.react-pick-btn')]
+  assert.equal(choices.length, 7)
+  assert.ok(choices[0]!.classList.contains('mine'), 'active emoji highlighted in picker')
+
+  await inAct(async () => {
+    picker.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }))
+    await flush(1)
+  })
+  assert.ok(document.body.querySelector('.react-picker'), 'picker stays open on mouseLeave')
+
+  await inAct(async () => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flush(2)
+  })
+  assert.equal(document.body.querySelector('.react-picker'), null, 'Escape closes picker')
+
+  // Re-open and pick an emoji
+  await inAct(async () => { addBtn.click(); await flush(2) })
+  const eyeBtn = [...document.body.querySelectorAll<HTMLButtonElement>('.react-picker button.react-pick-btn')]
+    .find(b => b.textContent?.includes('👀'))
+  assert.ok(eyeBtn)
+  await inAct(async () => { eyeBtn.click(); await flush(2) })
+  assert.deepEqual(toggled.at(-1), ['👀', false])
+  assert.equal(document.body.querySelector('.react-picker'), null, 'picking an emoji closes picker')
+
+  // Readonly mode renders non-interactive spans and no [+] button
+  const ro = await mountView(
+    <ReactionBar
+      reactions={[rx('✅', '@net:bob.1', 'net', '@net:bob.1', '2026-12-06T14:05:00Z')]}
+      readonly
+      showAdd
+    />,
+    el => el,
+  )
+  t.after(() => ro.unmount())
+  assert.equal(ro.el.querySelector('button'), null, 'readonly ReactionBar renders zero buttons')
+  const roPill = ro.el.querySelector('.react-pill.readonly')
+  assert.ok(roPill, 'readonly pill rendered')
+  assert.match(roPill.getAttribute('title') ?? '', /@net:bob\.1/)
+})
+
+// ---------------------------------------------------------------------------
+// 4. Context menu quick-emoji strip & mailRowMenuEntries
+// ---------------------------------------------------------------------------
+test('mailRowMenuEntries prepends quick-emoji strip on reactable mail and ContextMenu renders it', async (t: TestContext) => {
+  const picked: [string, boolean][] = []
+  const normalMail = {
+    id: 'm1', from: 'lead', kind: 'message', body: 'Hello', at: '2026-12-06T14:00:00Z',
+    reactions: [rx('👍', 'user', 'user', '@user', '2026-12-06T14:01:00Z')],
+  } as MailRow
+
+  assert.equal(canUserReactToMail(normalMail), true)
+  assert.equal(canUserReactToMail({ ...normalMail, retracted: true }), false)
+  assert.equal(canUserReactToMail({ ...normalMail, kind: 'reaction' }), false)
+  assert.equal(canUserReactToMail({ ...normalMail, from: '@system' }), false)
+  assert.equal(canUserReactToMail({ ...normalMail, _ask: { id: 'a1' } } as MailRow), false)
+
+  const entries = mailRowMenuEntries(normalMail, {
+    selected: false, open: () => {}, close: () => {},
+    react: (e, m) => picked.push([e, m]),
+  }, { el: null, org: 'acme', reference: null })
+  assert.ok(entries.length >= 3)
+  assert.equal(typeof entries[0], 'object')
+  assert.equal((entries[0] as { kind?: string }).kind, 'reactions')
+  assert.equal(entries[1], 'sep')
+
+  // Asks and kind='reaction' must never get a reaction strip
+  const askEntries = mailRowMenuEntries({ ...normalMail, _ask: { id: 'a1' } } as MailRow, {
+    selected: false, open: () => {}, close: () => {},
+    react: (e, m) => picked.push([e, m]),
+  }, { el: null, org: 'acme', reference: null })
+  assert.equal(askEntries.some(e => typeof e === 'object' && 'kind' in e && e.kind === 'reactions'), false)
+
+  function MenuHost() {
+    const menu = useContextMenu()
+    return (
+      <div>
+        <div
+          id="menu-target"
+          onContextMenu={e => menu.open(e, () => [
+            quickReactionStrip(normalMail.reactions, (em, act) => picked.push([em, act])),
+            'sep',
+            { label: 'Reply', onSelect: () => {} },
+          ])}
+        >Target</div>
+        {menu.node}
+      </div>
+    )
+  }
+  const view = await mountView(<MenuHost />, el => el)
+  t.after(() => view.unmount())
+  const target = view.el.querySelector('#menu-target')!
+  await inAct(async () => {
+    target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 60, clientY: 60 }))
+    await flush(2)
+  })
+  const strip = document.body.querySelector('.ctxmenu .ctxmenu-react-strip')
+  assert.ok(strip, 'ContextMenu renders .ctxmenu-react-strip at top')
+  const btns = [...strip.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]')]
+  assert.equal(btns.length, 7)
+  assert.ok(btns[0]!.classList.contains('mine'), 'active reaction highlighted in context menu strip')
+  await inAct(async () => { btns[1]!.click(); await flush(2) })
+  assert.deepEqual(picked, [['❤️', false]])
+  assert.equal(document.body.querySelector('.ctxmenu'), null, 'clicking strip emoji closes context menu')
+})
+
+// ---------------------------------------------------------------------------
+// 5. DmPanel: [React] first in .dm-actions, pill alignment, API toggle, passive SSE
+// ---------------------------------------------------------------------------
+test('DmPanel renders [React] first in .dm-actions, aligns pills, posts /reactions, and disables on system rows', async (t: TestContext) => {
+  const prevFetch = g.fetch
+  const posts: { path: string; body: Record<string, unknown> }[] = []
+  let inboxDelivered = [
+    {
+      id: 'm-in-1', from: 'lead', kind: 'message', body: 'Ready for review', at: '2026-12-06T14:00:00Z',
+      reactions: [rx('👀', 'lead', 'agent', '1', '2026-12-06T14:00:30Z')],
+    },
+    {
+      id: 'm-sys-1', from: '@system', kind: 'notice', notice: true, body: 'Engine started', at: '2026-12-06T13:55:00Z',
+    },
+  ]
+  const inboxSent = [
+    {
+      id: 'm-out-1', from: '@user', to: 'lead', kind: 'message', body: 'Ship it!', at: '2026-12-06T14:01:00Z',
+      reactions: [rx('👍', 'lead', 'agent', '1', '2026-12-06T14:01:10Z')],
+    },
+  ]
+
+  g.fetch = (url: string, init?: RequestInit) => {
+    const path = new URL(String(url), 'http://localhost').pathname
+    const method = init?.method ?? 'GET'
+    const body = init?.body ? JSON.parse(String(init.body)) : null
+    if (method === 'POST' && path.endsWith('/reactions')) {
+      posts.push({ path, body })
+      const emoji = String(body.emoji)
+      const op = String(body.op)
+      const next = op === 'add'
+        ? [
+            rx('👀', 'lead', 'agent', '1', '2026-12-06T14:00:30Z'),
+            rx(emoji, 'user', 'user', '@user', '2026-12-06T14:02:00Z'),
+          ]
+        : [rx('👀', 'lead', 'agent', '1', '2026-12-06T14:00:30Z')]
+      return Promise.resolve({
+        ok: true, status: 200, headers: new Headers(),
+        json: () => Promise.resolve({ ok: true, message_id: 'm-in-1', emoji, active: op === 'add', changed: true, reactions: next, woke_author: false }),
+      })
+    }
+    const payload = path.includes('/inbox')
+      ? { pending: [], delivered: inboxDelivered, sent: inboxSent, next_cursor: null }
+      : path.includes('/audiences')
+        ? { audiences: [{ grantee: 'lead', grantor: '@user', granted_at: '2026-12-06T13:00:00Z', reason: '' }], requests: [] }
+        : path.includes('/mail/history') ? { pending: [], delivered: [], sent: [], has_more: false }
+        : {}
+    return Promise.resolve({
+      ok: true, status: 200, headers: new Headers(),
+      json: () => Promise.resolve(payload),
+    })
+  }
+  t.after(() => { g.fetch = prevFetch })
+
+  const toasts: string[][] = []
+  const view = await mountView(
+    <DmPanel
+      slug="acme"
+      tree={makeTree({ user_inbox: [], user_mail_log: inboxDelivered, user_outbox: inboxSent })}
+      toast={m => toasts.push(m)}
+      close={() => {}}
+      openChat={{ peer: 'lead', seq: 1 }}
+      refs={{ world: { org: 'acme', nodes: new Map(), items: new Map(), docs: new Map() } as never }}
+    />,
+    el => el,
+  )
+  t.after(() => view.unmount())
+  await inAct(async () => { await flush(6) })
+
+  // Verify [React] is the FIRST button in .dm-actions on real bubbles
+  const inRow = [...view.el.querySelectorAll('.dm-msg.in')].find(el => el.textContent?.includes('Ready for review'))
+  assert.ok(inRow, 'incoming lead bubble rendered')
+  const firstAction = inRow.querySelector<HTMLButtonElement>('.dm-actions button')
+  assert.ok(firstAction, '.dm-actions has buttons')
+  assert.equal(firstAction.getAttribute('aria-label'), 'React', '[React] is first in .dm-actions')
+
+  // Incoming bubble pills are left-aligned; outgoing bubble pills are right-aligned (.reacts-end)
+  const inBar = inRow.querySelector('.reacts')
+  assert.ok(inBar && !inBar.classList.contains('reacts-end'), 'incoming bubble pills left-aligned')
+  const outRow = [...view.el.querySelectorAll('.dm-msg.out')].find(el => el.textContent?.includes('Ship it!'))
+  assert.ok(outRow, 'outgoing user bubble rendered')
+  const outBar = outRow.querySelector('.reacts')
+  assert.ok(outBar && outBar.classList.contains('reacts-end'), 'outgoing bubble pills right-aligned')
+
+  // Open picker from [React] and pick 👍 -> POST /api/orgs/acme/mail/m-in-1/reactions
+  await inAct(async () => { firstAction.click(); await flush(2) })
+  const thumbs = [...document.body.querySelectorAll<HTMLButtonElement>('.react-picker button.react-pick-btn')]
+    .find(b => b.textContent?.includes('👍'))
+  assert.ok(thumbs, 'picker opened with 👍')
+  await inAct(async () => { thumbs.click(); await flush(4) })
+  assert.equal(posts.length, 1)
+  assert.equal(posts[0]!.path, '/api/orgs/acme/mail/m-in-1/reactions')
+  assert.deepEqual(posts[0]!.body, { emoji: '👍', op: 'add' })
+  assert.equal(toasts.length, 0, 'successful reaction fires zero toasts')
+})
+
+// ---------------------------------------------------------------------------
+// 6. MailRowView, MailReadPane, OrgInboxModal (Q5-A read-only), Desk MailMessage
+// ---------------------------------------------------------------------------
+test('MailRowView, MailReadPane, OrgInboxModal (read-only), and Desk MailMessage render reactions symmetrically', async (t: TestContext) => {
+  const m = {
+    id: 'm-classic-1', from: 'lead', kind: 'message', body: 'Status update', at: '2026-12-06T14:00:00Z',
+    reactions: [
+      rx('👍', 'lead', 'agent', '1', '2026-12-06T14:00:10Z'),
+      rx('👍', 'user', 'user', '@user', '2026-12-06T14:00:20Z'),
+    ],
+  } as MailRow
+
+  // MailRowView shows compact read-only pill summary
+  const rowView = await mountView(
+    <MailRowView m={m} view={null} selected={false} party={<b>lead</b>} onClick={() => {}} />,
+    el => el,
+  )
+  t.after(() => rowView.unmount())
+  const rowPill = rowView.el.querySelector('.mail-row-reactions .react-pill.readonly')
+  assert.ok(rowPill, 'MailRowView renders compact read-only reaction summary')
+  assert.equal(rowPill.textContent?.replace(/\s+/g, ''), '👍2')
+
+  // MailReadPane with onReact renders interactive bar + [+] button
+  const paneClicks: [string, boolean][] = []
+  const readInteractive = await mountView(
+    <MailReadPane cur={m} party="lead" sender={id => <b>{id}</b>} onReact={(e, mine) => paneClicks.push([e, mine])} />,
+    el => el,
+  )
+  t.after(() => readInteractive.unmount())
+  assert.ok(readInteractive.el.querySelector('button.react-add'), 'interactive MailReadPane shows [+] React button')
+  const panePill = readInteractive.el.querySelector<HTMLButtonElement>('.react-pill.mine')
+  assert.ok(panePill)
+  await inAct(() => { panePill.click() })
+  assert.deepEqual(paneClicks, [['👍', true]])
+
+  // MailReadPane without onReact (Org Mailbox / Agent Inspector) is strictly read-only
+  const readRO = await mountView(
+    <MailReadPane cur={m} party="lead" sender={id => <b>{id}</b>} />,
+    el => el,
+  )
+  t.after(() => readRO.unmount())
+  assert.equal(readRO.el.querySelector('button.react-add'), null, 'read-only MailReadPane omits [+] button')
+  assert.equal(readRO.el.querySelector('button.react-pill'), null, 'read-only MailReadPane renders non-button pills')
+  assert.ok(readRO.el.querySelector('.react-pill.readonly'), 'read-only MailReadPane still shows pills')
+
+  // OrgInboxModal carries OrgInboxEntry.reactions through read-only with full local+external attribution (Q5-A)
+  const prevFetch = g.fetch
+  const orgEntries: OrgInboxEntry[] = [
+    {
+      id: 'oi-1', dir: 'in', peer: '@net:alice.3f9c2a', body: 'External ping', at: '2026-12-06T14:00:00Z',
+      reactions: [
+        rx('👀', 'planner', 'agent', '7', '2026-12-06T14:01:00Z'),
+        rx('👍', '@net:alice.3f9c2a', 'net', '@net:alice.3f9c2a', '2026-12-06T14:02:00Z'),
+      ],
+    },
+  ]
+  g.fetch = (url: string) => {
+    const path = new URL(String(url), 'http://localhost').pathname
+    const payload = path.includes('/org-inbox') ? { entries: orgEntries, total: 1, unread: 0, holders: [] } : {}
+    return Promise.resolve({
+      ok: true, status: 200, headers: new Headers(),
+      json: () => Promise.resolve(payload),
+    })
+  }
+  t.after(() => { g.fetch = prevFetch })
+
+  const orgView = await mountView(
+    <OrgInboxModal
+      inbox={{ enabled: true, mode: 'org', unread: 0, total: 1, holders: [], entries: orgEntries }}
+      net={null}
+      map={new Map()}
+      slug="acme"
+      toast={() => {}}
+      close={() => {}}
+      refs={{ world: { org: 'acme', nodes: new Map(), items: new Map(), docs: new Map() } as never }}
+    />,
+    el => el,
+  )
+  t.after(() => orgView.unmount())
+  await inAct(async () => { await flush(4) })
+  const orgPills = [...orgView.el.querySelectorAll('.react-pill.readonly')]
+  assert.ok(orgPills.length >= 2, 'OrgInboxModal displays local + external reactions read-only')
+  assert.equal(orgView.el.querySelector('button.react-add'), null, 'OrgInboxModal is read-only (no [+] button)')
+  const orgTips = orgPills.map(p => p.getAttribute('title') ?? '').join(' | ')
+  assert.match(orgTips, /planner/)
+  assert.match(orgTips, /@net:alice\.3f9c2a/)
+
+  // Agent Desk MailMessage: read-only pills on user desk mail + compact styling for kind='reaction' wake rows
+  const deskUserMsg = await mountView(
+    <MailMessage
+      row={{ id: 'm-desk-1', from: '@user', kind: 'message', body: 'Run the benchmark', at: '2026-12-06T14:00:00Z' }}
+      profile="operator"
+      slug="acme"
+      nid="lead"
+      reactions={[rx('👀', 'lead', 'agent', '1', '2026-12-06T14:00:05Z')]}
+    />,
+    el => el,
+  )
+  t.after(() => deskUserMsg.unmount())
+  assert.ok(deskUserMsg.el.querySelector('.react-pill.readonly'), 'desk user mail shows read-only agent reaction pill')
+  assert.equal(deskUserMsg.el.querySelector('button.react-pill'), null, 'desk reaction pills are read-only')
+
+  const wakeMsg = await mountView(
+    <MailMessage
+      row={{
+        id: 'm-wake-1', from: 'planner', kind: 'reaction', body: 'Reacted 👍', at: '2026-12-06T14:00:10Z',
+        reply_to: { id: 'm-desk-1', kind: 'mail', from: 'lead', at: '2026-12-06T14:00:00Z', gist: 'Run the benchmark' },
+      }}
+      profile="operator"
+      slug="acme"
+      nid="lead"
+    />,
+    el => el,
+  )
+  t.after(() => wakeMsg.unmount())
+  assert.ok(wakeMsg.el.querySelector('.turn-mail.turn-mail-reaction'), 'kind="reaction" wake mail wears compact .turn-mail-reaction class')
+})

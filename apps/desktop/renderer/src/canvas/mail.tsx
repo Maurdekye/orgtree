@@ -267,6 +267,8 @@ export interface MailRowMenuActions {
   viewInChat?: () => void
   /** THE MAIL'S OTHER PLACES (mailboxviews.ts), where the surface knows them: replaces viewInChat */
   views?: MenuItem[]
+  /** quick-emoji reaction strip at the top of the menu (omitted on read-only mailboxes) */
+  react?: (emoji: string, currentlyMine: boolean) => void
 }
 
 /** Where the copy entries copy from and to. */
@@ -1126,7 +1128,7 @@ export function MailRowView({ m, pile = 1, view, selected, outgoing, flash, part
  *  `.mailer-read`; `MailList` itself draws its pane through it. `onReply` is
  *  passed only when this message may be replied to from here. */
 export function MailReadPane({ cur, members, org, refs, mdBase, fileHref, sender, party,
-  outgoing, customSender, waitLabel, custom, onReply, onAckJob, toast, onTag, hideMailReplyKind, onFocusAgent, hasAgent, tierOf, compoundHeader }: {
+  outgoing, customSender, waitLabel, custom, onReply, onAckJob, onReact: _onReact, toast, onTag, hideMailReplyKind, onFocusAgent, hasAgent, tierOf, compoundHeader }: {
   compoundHeader?: boolean
   onFocusAgent?: (id: string) => void
   hasAgent?: (id: string) => boolean
@@ -1154,6 +1156,8 @@ export function MailReadPane({ cur, members, org, refs, mdBase, fileHref, sender
   onReply?: (text: string, attachments?: string[], notice?: boolean, objectTarget?: ReplyTarget, selections?: SelectionTarget[]) => Promise<unknown> | void
   /** acknowledge this mail as a job the project's queue handed the user (the user's inbox) */
   onAckJob?: (reply?: string, opts?: { attachments?: string[]; notice?: boolean; objectTarget?: ReplyTarget }) => Promise<unknown>
+  /** toggle an emoji reaction on this message (omitted on read-only mailboxes such as Org Mailbox and Agent Inspector) */
+  onReact?: (emoji: string, currentlyMine: boolean) => void
   toast?: ToastFn
 }) {
   const profile = 'operator'
