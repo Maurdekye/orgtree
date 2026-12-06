@@ -2041,3 +2041,7 @@ mod lockdown_tests;
 #[cfg(test)]
 #[path = "net/drain_tests.rs"]
 mod drain_tests;
+
+#[cfg(test)]
+#[path = "net/cancel_recipient_tests.rs"]
+mod cancel_recipient_tests;
