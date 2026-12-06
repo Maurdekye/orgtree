@@ -1088,13 +1088,19 @@ fn claude(raw: &[String]) -> i32 {
                 };
                 let _ = cli.request(rpc("initialize", Some(cli.next())), Duration::from_secs(30));
                 let _ = cli.request(rpc("notifications/initialized", None), Duration::from_secs(30));
+                let mut work_props: Vec<String> = Vec::new();
                 if let Some(r) = cli.request(rpc("tools/list", Some(cli.next())), Duration::from_secs(30)) {
-                    tools = r["response"]["mcp_response"]["result"]["tools"]
-                        .as_array()
+                    let tools_arr = r["response"]["mcp_response"]["result"]["tools"].as_array();
+                    tools = tools_arr
                         .map(|a| a.iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect())
                         .unwrap_or_default();
+                    work_props = tools_arr
+                        .and_then(|a| a.iter().find(|t| t["name"].as_str() == Some("orgtree_work")))
+                        .and_then(|t| t.pointer("/inputSchema/properties").and_then(Value::as_object))
+                        .map(|o| o.keys().cloned().collect())
+                        .unwrap_or_default();
                 }
-                cli.log("mcp_ready", json!({ "tools": tools.len() }));
+                cli.log("mcp_ready", json!({ "tools": tools.len(), "work_props": work_props }));
             }
             Msg::Prompt(text) => {
                 run_turn(&cli, &text, &tools, &native, &mut first, &mut cost);

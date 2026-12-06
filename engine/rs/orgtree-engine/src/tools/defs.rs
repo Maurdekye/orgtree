@@ -2000,6 +2000,52 @@ mod mail_shape_tests {
         assert_eq!(scoped_as(&quiet, MailShape::Flat), scoped(&quiet));
     }
 
+    /// Antigravity (Gemini 4) aborts mid-stream with INVALID_ARGUMENT (code 400)
+    /// when calling `orgtree_work(action="evidence", items=[...])`. The
+    /// Antigravity-exposed schema (`MailShape::Flat`) omits `items` while keeping
+    /// flat `kind`/`ref`/`note`; Split/default schemas (Claude, Codex, Muse,
+    /// OpenCode, OpenRouter) stay unchanged.
+    #[test]
+    fn antigravity_flat_work_schema_omits_items_while_split_keeps_it() {
+        let all_on = json!({});
+        let flat_work = scoped_as(&all_on, MailShape::Flat)
+            .into_iter()
+            .find(|c| c["name"] == "orgtree_work")
+            .expect("flat orgtree_work card");
+        let split_work = scoped_as(&all_on, MailShape::Split)
+            .into_iter()
+            .find(|c| c["name"] == "orgtree_work")
+            .expect("split orgtree_work card");
+        let default_work = scoped(&all_on)
+            .into_iter()
+            .find(|c| c["name"] == "orgtree_work")
+            .expect("scoped orgtree_work card");
+        let listed_work = list()
+            .into_iter()
+            .find(|c| c["name"] == "orgtree_work")
+            .expect("list orgtree_work card");
+
+        let flat_props = flat_work["inputSchema"]["properties"].as_object().unwrap();
+        assert!(
+            !flat_props.contains_key("items"),
+            "Antigravity orgtree_work schema must omit `items`"
+        );
+        for flat_field in ["kind", "ref", "note"] {
+            assert!(
+                flat_props.contains_key(flat_field),
+                "Antigravity orgtree_work schema must keep flat `{flat_field}`"
+            );
+        }
+        for (label, card) in [("Split", &split_work), ("scoped", &default_work), ("list", &listed_work)] {
+            let props = card["inputSchema"]["properties"].as_object().unwrap();
+            assert!(props.contains_key("items"), "{label} orgtree_work schema must keep `items`");
+        }
+        // Every property other than `items` (and description, required, _meta) stays identical.
+        let mut expected_flat = split_work.clone();
+        expected_flat["inputSchema"]["properties"].as_object_mut().unwrap().remove("items");
+        assert_eq!(flat_work, expected_flat);
+    }
+
     /// Batch queue submission (user 2026-10-28 m2af169f65d89, authorized
     /// 2026-11-01 m81708aedacc4): orgtree_message gains the batch fields in
     /// metadata on both shapes and body becomes handler-required (a batch

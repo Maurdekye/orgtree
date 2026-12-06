@@ -190,11 +190,16 @@ impl Mcp {
                                            "clientInfo": { "name": "antigravity-fake", "version": VERSION } }))?;
         mcp.notify("notifications/initialized");
         let list = mcp.request("tools/list", json!({}))?;
-        mcp.tools = list["result"]["tools"]
-            .as_array()
+        let tools_arr = list["result"]["tools"].as_array();
+        mcp.tools = tools_arr
             .map(|a| a.iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect())
             .unwrap_or_default();
-        agy.log("mcp_ready", json!({ "command": command, "tools": mcp.tools.len() }));
+        let work_props: Vec<String> = tools_arr
+            .and_then(|a| a.iter().find(|t| t["name"].as_str() == Some("orgtree_work")))
+            .and_then(|t| t.pointer("/inputSchema/properties").and_then(Value::as_object))
+            .map(|o| o.keys().cloned().collect())
+            .unwrap_or_default();
+        agy.log("mcp_ready", json!({ "command": command, "tools": mcp.tools.len(), "work_props": work_props }));
         Some(mcp)
     }
 
@@ -419,6 +424,7 @@ fn run_turn(agy: &Agy, hooks: &[Hook], mcp: &mut Option<Mcp>, prompt: &str, firs
     let mut turn = Turn { agy, hooks, index: 0, text: String::new(), usage: (1200, 900, 0) };
     turn.agy.step(json!({ "step_index": 0, "step_type": "user_input", "state": "DONE", "user_input": { "text": prompt } }));
     let mut result = json!({ "status": "SUCCESS" });
+    let mut hang_after_result = false;
     for step in &steps {
         agy.log("step", json!({ "step": step }));
         if step.get("init_model").is_some() {
@@ -454,9 +460,11 @@ fn run_turn(agy: &Agy, hooks: &[Hook], mcp: &mut Option<Mcp>, prompt: &str, firs
             turn.usage = (u["input"].as_i64().unwrap_or(1200), u["cached"].as_i64().unwrap_or(900), u["output"].as_i64().unwrap_or(0));
         } else if let Some(e) = step.get("error") {
             result = json!({ "status": "ERROR", "error": e.as_str().map(str::to_string).unwrap_or_else(|| e.to_string()) });
+            hang_after_result = step["hang_after_result"].as_bool().unwrap_or(false);
             break;
         } else if let Some(r) = step.get("result") {
             result = r.clone();
+            hang_after_result = step["hang_after_result"].as_bool().unwrap_or(false);
             break;
         } else if let Some(raw) = step.get("raw") {
             agy.emit(raw.clone());
@@ -470,6 +478,12 @@ fn run_turn(agy: &Agy, hooks: &[Hook], mcp: &mut Option<Mcp>, prompt: &str, firs
     result["conversation_id"] = json!(agy.conversation);
     agy.emit(json!({ "event": "result", "result": result }));
     agy.log("turn_end", json!({ "script": script, "status": result["status"], "ms": started.elapsed().as_millis() as u64 }));
+    if hang_after_result {
+        agy.log("hang_after_result", json!({}));
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
 }
 
 pub fn run(raw: &[String]) -> i32 {
