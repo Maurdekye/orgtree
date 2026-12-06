@@ -65,6 +65,7 @@ import {
   DELETE_USER_MAIL_CONFIRM, MailAttachments, MailMessageBody, MailReplyBox,
 } from '../canvas/mail'
 import { attachmentOnlyBody } from '../canvas/attachonly'
+import { readSketchHead, sketchAction, type SketchOpener } from '../canvas/sketch'
 import { NodeLink, TierChip, nodeTierOf } from '../canvas/identity'
 import { agentTooltipProps, ChatsWindowLinks, useAgentNavRegistry } from '../canvas/agentnav'
 import { nodeMenuAction } from '../canvas/objectactions'
@@ -1374,6 +1375,8 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
   const transfers = useMessageTransfers(slug, 'user')
   // the message box's handles: a file dropped on the chat, a discarded message put back
   const dropAttach = useRef<((file: File) => void) | null>(null)
+  // the message box's sketch opener (docs/sketches.md): a picture here opens Sketch on it / Edit sketch in it
+  const sketchOpen = useRef<SketchOpener | null>(null)
   const restoreBox = useRef<((sent: { text: string; attached: { name: string; path: string; bytes: number }[] }) => void) | null>(null)
   // DROPPING FILES ON THE CHAT ATTACHES THEM (Hubchat Composer: "files dropped on the chat join the
   // attachments"; USER 2026-11-25 m1454b39b8fd0): the box's own rules, as a pasted file; and never the
@@ -1607,6 +1610,9 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
            reply to myself"): in an agent's chat the reply goes to that agent with the user's earlier mail
            as its target; in a project's chat it follows up on that job */
         onReply={canReplyTo(e, m) ? () => addReply(m) : undefined} highlighted={hl === e.key}
+        /* a sketch on a picture from a message answers that message, as Hubchat's does */
+        onSketch={chat.live && (chat.kind === 'agent' || chat.kind === 'project')
+          ? (url, name) => sketchOpen.current?.(url, name, canReplyTo(e, m) ? () => addReply(m) : undefined) : undefined}
         selected={picked.includes(e.key)} onSelect={forwardOf(e) ? () => toggleSel(e.key) : undefined}
         onForward={onForward && forwardOf(e) ? () => forward([e.key]) : undefined}
         onRead={e.unread ? () => { readNow([m as MailEntry]).catch((err: Error) => toast([`could not mark read: ${err.message}`])) } : undefined}
@@ -1739,6 +1745,7 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
         {canWrite
           ? <MailReplyBox key={peer} target={peer} slug={slug} toast={toast} objectActions broadcast={broadcast}
               draftKey={draftKey} quietSent escapeRemovesFile transcriptTexts={chatTexts} attachRef={dropAttach} restoreRef={restoreBox}
+              sketch={sketchOpen}
               /* Up and Down walk what was sent to this agent: its desk's own history */
               history={chat.kind === 'agent' ? { slug, id: peer } : undefined}
               placeholder={!replies.length ? `message ${peer}…`
@@ -1786,7 +1793,8 @@ interface DmLocal {
 }
 
 function DmBubble({ entry, m, first, slug, refs, toast, flash, replying, system, sender, fileHref, mdBase,
-  locateMail, describeMail, views, onReply, onRead, onDelete, onRetract, onAckJob, highlighted, local, transfer, selected, onSelect, onForward }: {
+  locateMail, describeMail, views, onReply, onRead, onDelete, onRetract, onAckJob, highlighted, local, transfer, selected, onSelect, onForward,
+  onSketch }: {
   entry: DmEntry; m: MailRow; first: boolean; slug: string; refs: RefRoutes; toast: ToastFn
   /** it is one of the selected messages (the conversation's selection bar) */
   selected?: boolean
@@ -1817,6 +1825,8 @@ function DmBubble({ entry, m, first, slug, refs, toast, flash, replying, system,
   /** take this unread message back (the desk's ×); absent once it is read or on its way */
   onRetract?: () => void
   onAckJob?: (reply?: string, opts?: { attachments?: string[]; notice?: boolean; objectTarget?: ReplyTarget }) => Promise<unknown>
+  /** a picture in this bubble opens the sketch sheet of the chat's message box (url, name) */
+  onSketch?: (url: string, name: string) => void
 }) {
   const menu = useContextMenu(toast)
   const ref = useRef<HTMLDivElement>(null)
@@ -1907,6 +1917,18 @@ function DmBubble({ entry, m, first, slug, refs, toast, flash, replying, system,
                 'sep' as const, ...entries(anchor)], link)
               return
             }
+            // A PICTURE offers "Sketch on it", or "Edit sketch" when it carries a sketch: never both (docs/sketches.md).
+            // Before its head is read the name decides; the read then corrects the open menu.
+            const pic = onSketch ? (e.target as Element | null)?.closest?.('img.attach-thumb') as HTMLImageElement | null : null
+            const src = pic?.getAttribute('src') ?? ''
+            if (pic && onSketch && src && anchor.contains(pic)) {
+              const name = pic.getAttribute('alt') || 'picture.png'
+              const item = (): MenuEntry[] => [{ label: sketchAction(src, name) === 'edit' ? 'Edit sketch' : 'Sketch on it',
+                onSelect: () => onSketch(src, name) }, 'sep' as const, ...entries(anchor)]
+              const id = menu.open(e, item, pic)
+              if (id !== undefined) void readSketchHead(src, name).then(() => menu.replace(item(), id))
+              return
+            }
             menu.open(e, () => entries(anchor)) }}>
           <span className="dm-sr">{entry.out ? 'You' : m.from}{notice ? ', notice' : ''}: </span>
           {/* the desk's ×, with its tooltip: small, absolute in the bubble's top-right corner (USER 2026-11-26
@@ -1935,7 +1957,9 @@ function DmBubble({ entry, m, first, slug, refs, toast, flash, replying, system,
           {/* the quote card says what is answered, and finds it in this chat: no "Context" fold (USER 2026-11-24 m78cc5cf2c677) */}
           <MailMessageBody m={m} standalone={!ordinary} org={slug} refs={refs} mdBase={mdBase} sender={sender}
             locateMail={locateMail} describeMail={describeMail} context={false} fileHref={fileHref} />
-          <MailAttachments m={m} fileHref={fileHref} transfer={transfer} />
+          <MailAttachments m={m} fileHref={fileHref} transfer={transfer} viewAction={onSketch ? (href, name) => ({
+            label: sketchAction(href, name) === 'edit' ? 'Edit sketch' : 'Sketch on it', run: () => onSketch(href, name),
+            relabel: readSketchHead(href, name).then(() => (sketchAction(href, name) === 'edit' ? 'Edit sketch' : 'Sketch on it')) }) : undefined} />
           {onAckJob && needsAck(queued) && <JobAckPane job={queued} onAck={onAckJob} target={m.from} slug={slug} toast={toast} />}
           {job && <div className={'dm-job dm-job-' + job.state} title={jobTitle}>
             {job.state === 'waiting' ? 'waiting in the queue'

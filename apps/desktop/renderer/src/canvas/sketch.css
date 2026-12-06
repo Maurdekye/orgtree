@@ -1,0 +1,46 @@
+/* The sketch sheet of the chats panel (canvas/sketchsheet.tsx, docs/sketches.md): Hubchat's desktop sheet
+   (src/styles/sketch.css at integ/hubchat-1.7.0 e86b17c) on Orgtree's tokens and buttons. A centred sheet over the
+   window, tools down the left, colours/widths/Clear down the right, Undo/Redo in the header, Cancel/Attach below. */
+.sk-scrim { position: fixed; inset: 0; z-index: 96; display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, .55); }
+.sk-modal { width: min(1100px, 96vw); height: min(860px, calc(100vh - 40px)); display: flex; flex-direction: column;
+  overflow: hidden; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: var(--shadow); font-family: var(--sans); }
+.sk-head { display: flex; align-items: center; gap: 6px; padding: 10px 12px 8px 18px; }
+.sk-title { flex: 1; font-size: 16px; color: var(--ink-strong); }
+.sk-history { display: inline-flex; gap: 2px; margin-right: 8px; }
+.sk-modal .iconbtn { display: inline-grid; place-items: center; width: 34px; height: 34px; padding: 0; font-size: 20px; border-radius: 8px; }
+.sk-body { flex: 1; min-height: 0; display: flex; padding: 0 12px; }
+.sk-col { flex: none; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 4px 6px; overflow-y: auto; }
+.sk-sep { width: 24px; height: 1px; background: var(--line); margin: 4px 0; flex: none; }
+.sk-tool[aria-pressed=true], .sk-width[aria-pressed=true] { background: var(--accent-soft); color: var(--ink-strong); box-shadow: inset 0 0 0 1px var(--accent); }
+.sk-width > span { display: block; width: 20px; border-radius: 4px; background: currentColor; }
+.sk-color { width: 26px; height: 26px; flex: none; border-radius: 50%; border: 2px solid var(--line); cursor: pointer; padding: 0; }
+.sk-color[aria-pressed=true] { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--ink-strong); }
+.sk-color:focus-visible { outline: 2px dashed var(--accent); outline-offset: 4px; }
+
+.sk-page { flex: 1; min-width: 0; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 4px 8px 8px; }
+.sk-sheet { position: relative; flex: none; box-shadow: var(--shadow); background: #fff; }
+.sk-sheet canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.sk-top { touch-action: none; cursor: crosshair; }
+/* a pin's note or a text, typed where it goes; a placed pin's field carries its delete */
+.sk-inline { position: absolute; transform: translateY(-50%); display: flex; align-items: center; z-index: 2; }
+.sk-inline-n { position: absolute; transform: translateX(-50%); width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--accent); color: var(--accent-ink); font: 700 13px var(--sans); box-shadow: 0 0 0 2px #fff; }
+.sk-inline-in { flex: 1; min-width: 0; height: 32px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--accent); background: var(--panel);
+  color: var(--ink-strong); box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow); font: inherit; outline: none; }
+.sk-modal .iconbtn.sk-inline-del { flex: none; margin-left: 4px; width: 28px; height: 28px; font-size: 16px; border-radius: 14px; background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow); }
+.sk-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 10px 16px 14px; }
+.sk-err, .sk-note { margin-right: auto; font-size: 13px; }
+.sk-err { color: var(--bad); }
+.sk-note, .sk-wait { color: var(--dim); }
+/* Pan/Crop: drag inside moves the content, the handles grow or shrink the page */
+.sk-sheet.cropping { outline: 2px dashed var(--accent); outline-offset: 3px; }
+.sk-top.pan { cursor: move; }
+.sk-handle { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 3px; background: var(--accent); border: 2px solid #fff; box-shadow: var(--shadow); touch-action: none; z-index: 3; }
+.sk-handle.h-nw { left: 0; top: 0; cursor: nwse-resize; } .sk-handle.h-n { left: 50%; top: 0; cursor: ns-resize; } .sk-handle.h-ne { left: 100%; top: 0; cursor: nesw-resize; }
+.sk-handle.h-e { left: 100%; top: 50%; cursor: ew-resize; } .sk-handle.h-se { left: 100%; top: 100%; cursor: nwse-resize; } .sk-handle.h-s { left: 50%; top: 100%; cursor: ns-resize; }
+.sk-handle.h-sw { left: 0; top: 100%; cursor: nesw-resize; } .sk-handle.h-w { left: 0; top: 50%; cursor: ew-resize; }
+/* the pencil on a picture attached in the message box: Sketch on it, or Edit sketch for one made there */
+.attach-thumbcap .att-edit { padding: 0 2px; line-height: 1; color: var(--dim); background: none; border: none; cursor: pointer; }
+.attach-thumbcap .att-edit:hover { color: var(--button-accent); }

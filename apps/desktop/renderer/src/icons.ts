@@ -65,6 +65,14 @@ export { default as PublicIcon } from '@mui/icons-material/Public'
 export { default as ReplyIcon } from '@mui/icons-material/Reply'
 // a mail queue job taken back from its listener (the listener table's compact step)
 export { default as UndoIcon } from '@mui/icons-material/Undo'
+export { default as RedoIcon } from '@mui/icons-material/Redo'
+/** the sketch sheet's tools (canvas/sketchsheet.tsx; the pen is EditIcon) */
+export { default as SketchLineIcon } from '@mui/icons-material/HorizontalRule'
+export { default as SketchArrowIcon } from '@mui/icons-material/NorthEast'
+export { default as SketchBoxIcon } from '@mui/icons-material/CropSquare'
+export { default as SketchTextIcon } from '@mui/icons-material/TextFields'
+export { default as SketchPinIcon } from '@mui/icons-material/PlaceOutlined'
+export { default as CropIcon } from '@mui/icons-material/Crop'
 // forwarding a message: the classic partner of Reply
 export { default as ForwardIcon } from '@mui/icons-material/Forward'
 export { default as RemoveIcon } from '@mui/icons-material/Remove'

@@ -42,6 +42,9 @@ import {
 import { getOrgThreads } from '../api'
 import type { MailTransfer } from '../api'
 import { AttachThumb, fmtBytes, isImg } from './img'
+import { readSketchHead, swapNoteLines, type Made, type SketchOpener, type SketchRequest } from './sketch'
+import type { LightboxAction } from './lightbox'
+import { SketchSheet } from './sketchsheet'
 import { fileTransferView, TransferPanel, type TransferSummary } from './transfers'
 import {
   ArrowUpIcon, AttachIcon, BlockIcon, CampaignIcon, CloseIcon, DownloadIcon, FileIcon, ForwardIcon, HearingIcon,
@@ -1340,9 +1343,11 @@ function MailForwardCards({ m, org, refs, mdBase, sender, fileHref, locateMail }
  *  audio file as its player, an image viewable in place, any other file as a
  *  download chip, and one whose path cannot be reached as a plain chip. Shared
  *  with the chat bubbles of the user's mailbox. Nothing without files. */
-export function MailAttachments({ m, fileHref, transfer }: {
+export function MailAttachments({ m, fileHref, transfer, viewAction }: {
   m: MailRow
   fileHref?: (path: string, m: MailRow) => string
+  /** the viewer's extra button for a picture (the chats: Sketch on it / Edit sketch, docs/sketches.md) */
+  viewAction?: (href: string, name: string) => LightboxAction
   /** THE MESSAGE'S TRANSFER (Hubchat's attachment progress, USER 2026-11-25 m1454b39b8fd0): each
    *  unfinished file shows its progress and state, over a picture and on a file card */
   transfer?: MailTransfer
@@ -1359,7 +1364,7 @@ export function MailAttachments({ m, fileHref, transfer }: {
         const href = (a.path && fileHref?.(a.path, m)) || ''
         const name = a.name ?? a.path ?? 'file'
         const moving = fileTransferView(transfer, name)
-        if (!moving) return attachmentCard(a, href, name)
+        if (!moving) return attachmentCard(a, href, name, viewAction)
         const progress = <span className="att-progress">
           <progress aria-label={`${name} confirmed bytes`} max={moving.total ?? 1} value={moving.total == null ? undefined : moving.confirmed} />
           <small className={moving.state === 'failed' ? 'err' : undefined}>{moving.label}</small>
@@ -1369,20 +1374,21 @@ export function MailAttachments({ m, fileHref, transfer }: {
         const pic = !!href && !mediaFormat(name) && isImg(name)
         return <span key={a.path ?? a.name} className={'attach-transfer' + (pic ? ' pic' : '')}
           data-transfer-file={name} data-transfer-state={moving.state}>
-          {pic ? <AttachThumb href={href} name={name} overlay={progress}
+          {pic ? <AttachThumb href={href} name={name} overlay={progress} viewAction={viewAction ? () => viewAction(href, name) : undefined}
               meta={a.bytes != null ? `${Math.round(a.bytes / 1024)} KB` : undefined} />
-            : <>{attachmentCard(a, href, name)}{progress}</>}
+            : <>{attachmentCard(a, href, name, viewAction)}{progress}</>}
         </span>
       })}
     </div>
   )
 }
 
-function attachmentCard(a: NonNullable<MailRow['attachments']>[number], href: string, name: string): ReactNode {
+function attachmentCard(a: NonNullable<MailRow['attachments']>[number], href: string, name: string,
+  viewAction?: (href: string, name: string) => LightboxAction): ReactNode {
   return href && mediaFormat(name)
     ? <MediaCard key={a.path} href={href} name={name} bytes={a.bytes} />
     : href && isImg(name)
-    ? <AttachThumb key={a.path} href={href} name={name}
+    ? <AttachThumb key={a.path} href={href} name={name} viewAction={viewAction ? () => viewAction(href, name) : undefined}
         meta={a.bytes != null ? `${Math.round(a.bytes / 1024)} KB` : undefined} />
     : href
       ? <a key={a.path} className="attach-chip" title="download"
@@ -1412,9 +1418,15 @@ type FailedSelectionReply = {
   object: ComposerObject | null
 }
 
+/** A sketch request's object URLs go with it. */
+function revokeSketch(r: SketchRequest | undefined): void {
+  if (r?.mode === 'over') URL.revokeObjectURL(r.url)
+  if (r?.mode === 'edit' && r.picture) URL.revokeObjectURL(r.picture.url)
+}
+
 export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled = false, objectActions = false, selectionActions = false,
   toast, broadcast, sendLabel = 'reply', sendTitle, below, desk, draftKey, quietSent = false, history, escapeRemovesFile = false,
-  transcriptTexts, attachRef, restoreRef }: {
+  transcriptTexts, attachRef, restoreRef, sketch }: {
   target?: string
   /** required to actually upload anything — omit it and the attach button
    *  stays disabled, the same graceful-degradation shape as `sendDisabled`. */
@@ -1481,6 +1493,10 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
    *  menu, newest mention first, as a desk's transcript does (the user's chats, USER 2026-11-24
    *  mf13638fa83f8). Read when the menu opens. */
   transcriptTexts?: () => Iterable<string>
+  /** SKETCHES (the chats panel, docs/sketches.md): the paperclip folds out "Attach files" and "Sketch", every picture
+   *  attached here gets the pencil, and the host is handed the opener for a picture in its conversation ("Sketch on
+   *  it" / "Edit sketch"). The png is uploaded like any attached file; its pins' lines join the text. */
+  sketch?: MutableRefObject<SketchOpener | null>
 }) {
   const [draft, setDraft] = useState(() => (draftKey ? readComposerDraft(draftKey)?.text : '') ?? '')
   const taRef = useRef<HTMLTextAreaElement | null>(null)
@@ -1550,14 +1566,81 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
   const onBroadcastArmed = broadcast?.onArmed
   useEffect(() => { onBroadcastArmed?.(broadcastArmed) }, [onBroadcastArmed, broadcastArmed])
   const fileRef = useRef<HTMLInputElement | null>(null)
+  // sketches attached here and not sent yet, by path: what they were made from, so the pencil reopens them
+  const made = useRef(new Map<string, Made & { notes: string[] }>())
+  const madeFor = useRef(new WeakMap<File, Made & { notes: string[] }>())
   const attachable = Boolean(slug && target) && !sendDisabled
   const staging = useStaging((file, options) => slug && target ? uploadFile(slug, target, file, options.signal) : Promise.reject(Error('Choose a recipient first')),
     (file, r) => {
       const attachment = { name: file.name, path: r.path, bytes: r.bytes }
       currentDraft.current.attached = [...currentDraft.current.attached, attachment]
       setAttached(a => [...a, attachment])
+      const mk = madeFor.current.get(file)
+      if (mk) made.current.set(r.path, mk)
     })
   const attach = staging.add
+  // ---- sketches (docs/sketches.md; only with `sketch`)
+  const [sheet, setSheet] = useState<{ req: SketchRequest; doc: Document } | null>(null)
+  const clipMenu = useContextMenu(toast)
+  const foldOut = (e: React.MouseEvent<HTMLButtonElement>) => clipMenu.open(e, [
+    // "Attach files" is the paperclip's own picker (the button's file input)
+    { label: 'Attach files', onSelect: () => { const picker = fileRef.current; picker?.click() } },
+    { label: 'Sketch', onSelect: () => openSheet({ mode: 'blank' }) },
+  ], e.currentTarget)
+  const openSheet = (req: SketchRequest) => setSheet(old => {
+    revokeSketch(old?.req)
+    return { req, doc: taRef.current?.ownerDocument ?? document }
+  })
+  const closeSheet = useCallback(() => setSheet(old => { revokeSketch(old?.req); return null }), [])
+  /** The sheet's png goes up like any attached file. A reopened one replaces its file, and its old pin lines in the
+   *  text give way to the new ones (the words around them stay). */
+  const takeSketch = (png: File, notes: string[], m: Made) => {
+    if (!attachable) throw new Error('this message box cannot attach files now')
+    const replaced = m.replaces && currentDraft.current.attached.some(a => a.path === m.replaces!.source) ? m.replaces : null
+    if (replaced) {
+      currentDraft.current.attached = currentDraft.current.attached.filter(a => a.path !== replaced.source)
+      setAttached(x => x.filter(a => a.path !== replaced.source))
+      made.current.delete(replaced.source)
+    }
+    madeFor.current.set(png, { ...m, notes })
+    attach(png)
+    const text = swapNoteLines(currentDraft.current.draft, replaced?.notes ?? [], notes)
+    if (text !== currentDraft.current.draft) { currentDraft.current.draft = text; setDraft(text) }
+    taRef.current?.focus({ preventScroll: true })
+  }
+  /** The pencil on a picture attached here: a sketch made here opens again (Edit sketch); any other picture opens
+   *  Sketch on it, and saving replaces it (Cancel keeps it). */
+  const reopenSketch = (a: { name: string; path: string }) => {
+    const mk = made.current.get(a.path)
+    if (mk) {
+      openSheet({ mode: 'edit', doc: mk.doc, attached: { source: a.path, notes: mk.notes },
+        ...(mk.picture ? { picture: { url: URL.createObjectURL(mk.picture.blob), name: mk.picture.name, bg: mk.picture.bg } } : {}) })
+      return
+    }
+    void fetch(fileUrl(slug!, target!, a.path)).then(r => (r.ok ? r.blob() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then(b => openSheet({ mode: 'over', url: URL.createObjectURL(b), name: a.name, attached: { source: a.path, notes: [] } }),
+        (e: Error) => toast?.([`couldn't open ${a.name}: ${e.message}`]))
+  }
+  // a picture in the host's conversation: its sketch to edit, or the picture to sketch on (never both offered)
+  const opening = useRef(false)
+  const openFromChat: SketchOpener = (url, name, onTaken) => {
+    if (opening.current || !attachable) return
+    opening.current = true
+    void readSketchHead(url, name).then(async doc => {
+      if (doc) { openSheet({ mode: 'edit', doc, onTaken }); return }
+      const r = await fetch(url)
+      if (!r.ok) throw new Error(`HTTP ${r.status}`)
+      openSheet({ mode: 'over', url: URL.createObjectURL(await r.blob()), name, onTaken })
+    }).catch((e: Error) => toast?.([`couldn't open ${name}: ${e.message}`])).finally(() => { opening.current = false })
+  }
+  const opener = useRef(openFromChat); opener.current = openFromChat
+  useEffect(() => {
+    if (!sketch) return
+    const open: SketchOpener = (url, name, onTaken) => opener.current(url, name, onTaken)
+    sketch.current = open
+    return () => { if (sketch.current === open) sketch.current = null }
+  }, [sketch])
+  useEffect(() => () => closeSheet(), [closeSheet])
   if (attachRef) attachRef.current = attachable ? attach : null
   if (restoreRef) restoreRef.current = ({ text, attached: files }) => {
     const draftNow = currentDraft.current.draft
@@ -1681,7 +1764,8 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
           {attached.map((a, i) => (isImg(a.name)
             ? <AttachThumb key={a.path + i} href={fileUrl(slug!, target!, a.path)}
                 name={a.name} meta={fmtBytes(a.bytes)}
-                onRemove={() => setAttached((x) => x.filter((_, j) => j !== i))} />
+                onRemove={() => setAttached((x) => x.filter((_, j) => j !== i))}
+                {...(sketch && attachable ? { onEdit: () => reopenSketch(a), editLabel: made.current.has(a.path) ? 'Edit sketch' : 'Sketch on it' } : {})} />
             : <span key={a.path + i} className="attach-chip">
                 <FileIcon fontSize="inherit" /> {a.name}
                 <span className="dim"> {fmtBytes(a.bytes)}</span>
@@ -1693,6 +1777,8 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
         </div>
       )}
       <StagingRows staging={staging} />
+      {sheet && <SketchSheet key={sheet.req.mode + (sheet.req.mode === 'blank' ? '' : sheet.req.mode === 'over' ? sheet.req.url : sheet.req.attached?.source ?? '')}
+        req={sheet.req} doc={sheet.doc} onClose={closeSheet} take={takeSketch} />}
       {/* the desk composer's own two notes while a recalled message is in the box */}
       {history && hist.entry && !hist.entry.delivered && <div className="dim composer-history-note" role="status">
         recalled from history - this message was never sent
@@ -1728,9 +1814,12 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
           </button>
           {!desk && megaphone}
           <button type="button" className="cc-attach" disabled={!attachable}
-            title={slug && target ? 'attach a file' : 'attachments need a recipient first'}
-            onClick={() => fileRef.current?.click()}>
+            title={slug && target ? (sketch ? 'attach files or sketch' : 'attach a file') : 'attachments need a recipient first'}
+            aria-haspopup={sketch ? 'menu' : undefined}
+            // the chats' paperclip folds out: attach files, or sketch (as Hubchat's, docs/sketches.md)
+            onClick={(e) => { if (sketch) { foldOut(e) } else { fileRef.current?.click() } }}>
             <AttachIcon fontSize="inherit" /></button>
+          {clipMenu.node}
         </div>
         <input type="file" ref={fileRef} style={{ display: 'none' }} multiple
           onChange={(e) => {

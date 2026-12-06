@@ -3,8 +3,8 @@
 // viewable directly — in both cases the bytes already sit in a node's scratch
 // and the /file endpoint serves them; everything here is presentation).
 
-import { CloseIcon, DownloadIcon } from '../icons'
-import { openLightbox } from './lightbox'
+import { CloseIcon, DownloadIcon, EditIcon } from '../icons'
+import { openLightbox, type LightboxAction } from './lightbox'
 import type { ReactNode } from 'react'
 
 // what renders in an <img>: the browser decodes these regardless of the
@@ -89,7 +89,7 @@ export function ImgCardCaption({ name, bytes, href, note }: {
  *  composer's staged copies — the remove ✕. Non-images keep their existing
  *  chips at every call site; this component is only ever handed an image. */
 export function AttachThumb({ href, name, meta, note, dim, onRemove,
-  removeTitle, overlay }: {
+  removeTitle, overlay, onEdit, editLabel, viewAction }: {
   href: string
   name: string
   /** pre-formatted size/detail suffix (call sites hold bytes OR a size string) */
@@ -102,13 +102,19 @@ export function AttachThumb({ href, name, meta, note, dim, onRemove,
   removeTitle?: string
   /** drawn over the picture's lower edge only, never its caption (a transfer's progress) */
   overlay?: ReactNode
+  /** the pencil of a picture in the chats panel's message box (docs/sketches.md): "Sketch on it", or "Edit sketch"
+   *  for a sketch made there */
+  onEdit?: () => void
+  editLabel?: string
+  /** a button in the viewer's bar (the chats: Sketch on it / Edit sketch) */
+  viewAction?: () => LightboxAction
 }) {
   return (
     <span className={'attach-thumbwrap' + (dim ? ' dim' : '')}>
       {(() => {
         const img = <img className="attach-thumb" src={href} alt={name} loading="lazy"
           title={`${name} — click to view`}
-          onClick={() => openLightbox(href, { name, download: href })} />
+          onClick={() => openLightbox(href, { name, download: href, ...(viewAction ? { action: viewAction() } : {}) })} />
         return overlay ? <span className="attach-thumbimg">{img}{overlay}</span> : img
       })()}
       <span className="attach-thumbcap">
@@ -117,6 +123,9 @@ export function AttachThumb({ href, name, meta, note, dim, onRemove,
         <a className="fdl" href={href} download={name} title="download"
           onClick={(e) => e.stopPropagation()}>
           <DownloadIcon fontSize="inherit" /></a>
+        {onEdit && (
+          <button type="button" className="att-edit" title={editLabel} aria-label={editLabel}
+            onClick={onEdit}><EditIcon fontSize="inherit" /></button>)}
         {onRemove && (
           <button className="chip-x" title={removeTitle ?? 'remove from this message'}
             onClick={onRemove}><CloseIcon fontSize="inherit" /></button>)}

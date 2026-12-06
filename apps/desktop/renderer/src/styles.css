@@ -7828,6 +7828,9 @@ a.attach-chip:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--
 }
 .lb-bar .lb-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lb-bar .lb-dl { color: #9ecbff; }
+/* the chats' Sketch on it / Edit sketch (canvas/sketch.css, docs/sketches.md) */
+.lb-bar .lb-act { padding: 3px 10px; border-radius: 6px; background: rgba(255, 255, 255, .12); border: 1px solid rgba(255, 255, 255, .3); color: #fff; font-size: 12.5px; cursor: pointer; }
+.lb-bar .lb-act:hover { background: rgba(255, 255, 255, .22); }
 .lb-x {
   position: absolute; top: 14px; right: 18px; z-index: 2;
   background: none; border: none; color: #ddd; font-size: 20px;

@@ -12,7 +12,10 @@ import { HOME, panView, pinchView, resetPageZoom, toggleZoom, wheelView, type Pt
 
 /** open the viewer on one image. `download` names the href a "download"
  *  chrome link points at (usually the same /file URL); omitted = no link. */
-export function openLightbox(src: string, opts: { name?: string; download?: string } = {}, ownerDocument: Document = initiatingDocument()): void {
+/** `action`: one button in the bar (the chats panel's "Sketch on it" / "Edit sketch", docs/sketches.md): it closes
+ *  the viewer, then runs; `relabel` corrects its words once known. */
+export type LightboxAction = { label: string; run: () => void; relabel?: Promise<string> }
+export function openLightbox(src: string, opts: { name?: string; download?: string; action?: LightboxAction } = {}, ownerDocument: Document = initiatingDocument()): void {
   closeLightbox(ownerDocument)                       // one viewer, ever — a second click retargets
   const ov = ownerDocument.createElement('div')
   ov.className = 'lb-overlay'
@@ -55,6 +58,16 @@ export function openLightbox(src: string, opts: { name?: string; download?: stri
     })
     bar.appendChild(dl)
     bar.appendChild(error)
+  }
+  if (opts.action) {
+    const act = opts.action
+    const b = ownerDocument.createElement('button')
+    b.type = 'button'
+    b.className = 'lb-act'
+    b.textContent = act.label
+    b.addEventListener('click', (e) => { e.stopPropagation(); closeLightbox(ownerDocument); act.run() })
+    void act.relabel?.then(l => { b.textContent = l }, () => {})
+    bar.appendChild(b)
   }
   const x = ownerDocument.createElement('button')
   x.className = 'lb-x'
