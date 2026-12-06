@@ -114,6 +114,7 @@ fn engine_rules_carry_their_rule_key() {
         let (rules, _) = identity_segments(&ident(&f, scope, Lane::Claude, false, trim));
         let rule = |k: &str| rules.iter().find(|s| s.origin == format!("rules.{k}")).unwrap_or_else(|| panic!("no rules.{k}"));
         assert!(rule("mentions").text.starts_with("MENTIONS: "));
+        assert!(rule("reactions").text.starts_with("REACTIONS: "));
         assert!(rule("docket").text.contains("THE DOCKET"));
         assert!(rule("watchdogs").text.starts_with("WATCHDOGS"));
         assert!(rule("feedback").text.starts_with("ORGTREE FEEDBACK"));

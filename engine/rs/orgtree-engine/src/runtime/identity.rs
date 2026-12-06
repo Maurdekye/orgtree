@@ -1768,6 +1768,28 @@ mod trim_tests {
         }
     }
 
+    /// USER 2026-12-06 15:25:25Z ma51b02ef0fa9: approved REACTIONS guidance right after MAIL-ONLY REPLIES,
+    /// gated on `messaging` across every lane and profile (full and trimmed).
+    #[test]
+    fn reactions_rule_is_exact_and_gated_on_messaging_on_every_profile() {
+        let expected = "REACTIONS: when a mail needs only an acknowledgement, react with orgtree_react (👀 starting, 👍 noted) instead of replying. Questions, decisions, results and queue-job ACKs still need a real reply. Don't react to FYI notices, and don't reply to a reaction unless it unblocks work. ";
+        let no_messaging = json!({"tools":{"orgtree":{"messaging":false}}});
+        for lane in [Lane::Claude, Lane::Codex, Lane::Antigravity, Lane::Muse, Lane::OpenCode] {
+            for top in [false, true] {
+                for trim in [false, true] {
+                    let on = render(&all_on(), lane, top, trim);
+                    assert_eq!(on.matches(expected).count(), 1, "{lane:?} top={top} trim={trim}: missing REACTIONS");
+                    let mail_at = on.find(MAIL_REPLIES).expect("MAIL_REPLIES present");
+                    let react_at = on.find(expected).expect("REACTIONS present");
+                    assert_eq!(react_at, mail_at + MAIL_REPLIES.len(), "{lane:?} top={top} trim={trim}: must sit right after MAIL_REPLIES");
+                    let off = render(&no_messaging, lane, top, trim);
+                    assert!(!off.contains("REACTIONS:"), "{lane:?} top={top} trim={trim}: must hide when messaging is off");
+                    assert!(!off.contains("orgtree_react"), "{lane:?} top={top} trim={trim}: must not name orgtree_react when messaging is off");
+                }
+            }
+        }
+    }
+
     #[test]
     fn mentions_rule_is_exact_and_unconditional_on_every_profile() {
         let expected = "MENTIONS: whenever you name an agent, project, docket item or presentation in text a person or agent will read (your replies, mail, docket descriptions, presentations), write @name, @ticket:<org>/<slug> (the older @item:<org>/<slug> still works) or @doc:<org>/<slug> as plain text, never in backticks or code spans. A bare name is wrong. Point the user at an app or one of its panels with @app:<org>/<slug> or @panel:<org>/<slug>. Point at a mail with @mail:<org>/<box>/<id>: <id> is the id of a mail you sent or received, <box> its mailbox (user, org or node/<agent>). Point at a hub thread with @thread:<org>/<contact address>/<name>; the contact is its bare hub address, never with @net: in front (@thread:acme/alex.3f9c2a/auth-fix).";

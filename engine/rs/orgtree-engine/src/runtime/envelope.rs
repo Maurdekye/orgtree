@@ -991,3 +991,30 @@ mod dm_panel_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod reaction_envelope_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reaction_wake_from_outside_party_omits_reply_nudge_and_keeps_external_tag() {
+        let raw = json!({
+            "uid": "mr1",
+            "sender": "@net:alice.3f9c2a",
+            "kind": "reaction",
+            "body": "Reacted 👍",
+            "notice": false,
+            "created_at": "2026-12-06T14:00:00Z",
+            "attachments": [],
+            "reply_to": { "kind": "mail", "box": "org", "id": "x1", "from": "worker", "at": "2026-12-06T13:59:00Z", "gist": "Ready to ship?" },
+            "extra": { "reaction_target": { "kind": "org_inbox", "uid": "x1" } }
+        });
+        let m = crate::runtime::actor::mail_of(&raw);
+        let text = mail_block(&[&m], &HashMap::new(), true);
+        assert!(text.contains("FROM @net:alice.3f9c2a (outside party · see EXTERNAL) · reaction ·"), "{text}");
+        assert!(text.contains("↩ IN REPLY TO worker's message of 2026-12-06T13:59:00Z: “Ready to ship?”"), "{text}");
+        assert!(text.contains("\nReacted 👍\n"), "{text}");
+        assert!(!text.contains("Answer with orgtree_message"), "reaction wake must not nudge agents to reply: {text}");
+    }
+}

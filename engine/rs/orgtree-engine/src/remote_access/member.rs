@@ -388,3 +388,14 @@ fn own(route: &str, segments: &[&str], client_id: &str) -> bool {
 pub fn log_line(who: &str, method: &Method, path: &str, outcome: &str) -> String {
     format!("remote access {who} {method} {} {outcome}", crate::http::viewer::trimmed(path))
 }
+
+#[cfg(test)]
+mod reaction_route_member_tests {
+    use super::*;
+
+    #[test]
+    fn mail_reactions_route_is_classified_as_an_org_route() {
+        assert!(ORG.contains(&"/api/orgs/{slug}/mail/{id}/reactions"));
+        assert_eq!(verdict(&Method::POST, "/api/orgs/demo/mail/m1/reactions", "c1", |_| Standing::Open), Verdict::Allow);
+    }
+}

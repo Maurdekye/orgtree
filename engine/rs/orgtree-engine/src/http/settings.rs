@@ -1705,3 +1705,21 @@ mod charter_refresh_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod reaction_wake_tests {
+    use super::*;
+
+    #[test]
+    fn reaction_wake_accepts_only_never_first_always() {
+        assert!(ORG_KEYS.contains(&"reaction_wake"), "reaction_wake must be an ORG_KEY");
+        let e = Engine::for_tests(std::path::PathBuf::new());
+        for good in ["never", "first", "always"] {
+            assert_eq!(checked(&e, None, "reaction_wake", &json!(good)).unwrap(), json!(good));
+        }
+        for bad in [json!("sometimes"), json!(""), json!("FIRST"), json!(true), json!(1), Value::Null] {
+            let err = checked(&e, None, "reaction_wake", &bad).unwrap_err();
+            assert_eq!(err.status, axum::http::StatusCode::UNPROCESSABLE_ENTITY, "{bad}: {err:?}");
+        }
+    }
+}

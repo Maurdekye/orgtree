@@ -369,3 +369,20 @@ pub async fn group(engine: &Engine, client: &Client, org: &Value, name: &str) ->
         _ => json!({}),
     })
 }
+
+#[cfg(test)]
+mod reaction_wake_tests {
+    use super::*;
+
+    #[test]
+    fn reaction_wake_defaults_to_first_and_is_portable() {
+        assert_eq!(setting_defaults()["reaction_wake"], json!("first"));
+        let eff = effective_settings(&json!({}), &Map::new());
+        assert_eq!(eff["reaction_wake"], json!("first"));
+        let mut app = Map::new();
+        app.insert("reaction_wake".into(), json!("never"));
+        assert_eq!(effective_settings(&json!({}), &app)["reaction_wake"], json!("never"));
+        assert_eq!(effective_settings(&json!({"reaction_wake":"always"}), &app)["reaction_wake"], json!("always"));
+        assert!(crate::domain::templates::ORG_SETTINGS.contains(&"reaction_wake"));
+    }
+}

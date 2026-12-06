@@ -318,3 +318,14 @@ pub fn trimmed(path: &str) -> String {
     }
     route
 }
+
+#[cfg(test)]
+mod reaction_route_viewer_tests {
+    use super::*;
+
+    #[test]
+    fn mail_reactions_route_is_denied_for_viewers() {
+        assert!(DENIED_FOR_VIEWER.contains(&"/api/orgs/{slug}/mail/{id}/reactions"));
+        assert!(!viewer_allows(&Method::POST, "/api/orgs/demo/mail/m1/reactions", "demo"));
+    }
+}

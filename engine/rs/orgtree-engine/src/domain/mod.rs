@@ -36,6 +36,7 @@ pub mod hub_thread_ops;
 pub mod dead_letters;
 pub mod listeners;
 pub mod projects;
+pub mod reactions;
 pub(crate) mod checkup_pages;
 pub mod presentation_chunks;
 pub mod slots;

@@ -58,6 +58,23 @@ mod project_agent_tool_tests {
         assert_eq!(build_tool_project()["inputSchema"]["properties"]["chunk_index"]["minimum"],0);
     }
 
+    /// USER 2026-12-06 md912a2480367 + coordinator m921e5f7e7878: orgtree_react is deferred in messaging.
+    #[test]
+    fn orgtree_react_is_deferred_in_messaging_with_exact_schema_and_guide() {
+        assert!(super::implemented().contains(&"orgtree_react"), "orgtree_react must be served");
+        assert!(super::deferred("orgtree_react"), "orgtree_react must be deferred");
+        assert_eq!(crate::domain::tool_groups::required("orgtree_react"), Some(&["messaging"][..]));
+        let card = super::list().into_iter().find(|c| c["name"] == "orgtree_react").expect("orgtree_react card");
+        assert_eq!(card["_meta"]["anthropic/alwaysLoad"], false);
+        assert!(card["description"].as_str().unwrap().ends_with("\nGuide: orgtree-tool-react."));
+        assert!(card["description"].as_str().unwrap().contains("Does not ACK project queue jobs."));
+        assert_eq!(card["inputSchema"]["required"], json!(["message_id", "emoji"]));
+        let props = &card["inputSchema"]["properties"];
+        assert_eq!(props["message_id"]["type"], "string");
+        assert_eq!(props["emoji"]["type"], "string");
+        assert_eq!(props["remove"]["type"], "boolean");
+    }
+
     /// USER 2026-11-19 mf0951505ba87: orgtree_unstick is called orgtree_thaw. The old name is a
     /// hidden alias: it resolves, but no tool list, card or description shows it.
     #[test]

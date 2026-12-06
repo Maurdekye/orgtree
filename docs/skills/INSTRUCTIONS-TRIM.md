@@ -610,3 +610,15 @@ It names the syntax both apps render (Orgtree `apps/desktop/renderer/src/canvas/
 glossary page orgtree-app desk-chat, "Formatting messages", holds the detail. The identity budget gains `FORMATTING_GROWTH` (347),
 the legacy test removes the paragraph like the other approved additions, and both seat fixtures carry it (13,199 and
 13,211 bytes). Every agent's prompt prefix changes once, at its first start on the build that ships it; no cache hit is promised.
+
+## 22. Reactions (2026-12-06)
+
+USER 2026-12-06 15:25:25Z ma51b02ef0fa9 (docket reactions-part-2-orgtree-4-10-0-engine-orgtree-r): one line right after
+MAIL-ONLY REPLIES, gated on `messaging`, full and trimmed, on every lane (284 bytes, 285 with its trailing space):
+
+> REACTIONS: when a mail needs only an acknowledgement, react with orgtree_react (👀 starting, 👍 noted) instead of replying. Questions, decisions, results and queue-job ACKs still need a real reply. Don't react to FYI notices, and don't reply to a reaction unless it unblocks work.
+
+The wake-setting detail stays on the deferred `orgtree_react` tool card and its guide `orgtree-tool-react`. The identity
+budget gains `REACTIONS_GROWTH` (285), the legacy test removes the line and `, orgtree_react` like the other approved
+additions, and both seat fixtures carry it (13,484 and 13,496 bytes). Every messaging seat's prompt prefix changes once,
+at its first start on the build that ships it; no cache hit is promised.

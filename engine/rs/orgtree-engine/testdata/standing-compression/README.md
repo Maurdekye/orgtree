@@ -7,7 +7,8 @@ from the implementation under test. UTF-8/LF lengths are now 10,739 and 10,751 b
 include the app and panel mention sentence of 2026-10-27, user m449dc0a35cbe,
 presentations in the same rule, user m669486afd267, and the mail mention sentence of
 2026-10-31, user mc8c2830e7a03; later paragraphs are listed in docs/skills/INSTRUCTIONS-TRIM.md, the latest the
-FORMATTING paragraph of 2026-12-06, user m95493a722240, after which they are 13,199 and 13,211 bytes).
+FORMATTING paragraph of 2026-12-06, user m95493a722240, and the REACTIONS line of
+2026-12-06, user ma51b02ef0fa9, after which they are 13,484 and 13,496 bytes).
 The baseline at `3dc709564f7fb70e839d0a6a33606815facd9c03` rendered 11,649 and
 11,661 bytes. Both fixtures use fake identities, paths and charters.
 
