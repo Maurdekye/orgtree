@@ -641,26 +641,153 @@ pub(crate) async fn resolve_target(e: &Engine, org: &OrgHandle, t: &Value, trans
     }
 }
 
-#[logged]
+// Unsend a pending own-agent or project message sent by @user, mirroring
+// Hubchat 1.7.0 cancel-send refusal wording (cb019ed src/lib/cancelsend.ts)
+// while returning the untruncated body, any missing attachment names/paths,
+// and atomically reopening a pure-question ask when its answer mail is unsent.
+#[nolog]
 pub async fn retract(
     State(e): State<Arc<Engine>>,
     Path((slug, nid, mid)): Path<(String, String, String)>,
 ) -> ApiResult<Json<Value>> {
     let org = org(&e, &slug)?;
     let a = agent(&e, &org, &nid).await?;
-    let client = e.db.get().await?;
-    let n = client
-        .execute(
-            "UPDATE ot.mail SET state = 'retracted' WHERE uid = $1 AND recipient_agent_id = $2 AND sender = '@user' AND state = 'pending'",
+    let mut client = e.db.get().await?;
+    let tx = client.transaction().await?;
+    let row = tx
+        .query_opt(
+            "SELECT id, sender, state, body, attachments
+               FROM ot.mail
+              WHERE uid = $1 AND recipient_agent_id = $2
+              FOR UPDATE",
             &[&mid, &a.id],
         )
         .await?;
-    drop(client);
-    if n == 0 {
-        return Err(ApiError::conflict("that message was already delivered (or is not yours to retract)"));
+    let Some(row) = row else {
+        return Err(ApiError::conflict("That message isn't yours to unsend, or no longer exists"));
+    };
+    let mail_id: i64 = row.get(0);
+    let sender: String = row.get(1);
+    let state: String = row.get(2);
+    let body: String = row.get(3);
+    let attachments: Value = row.get(4);
+    if sender != "@user" {
+        return Err(ApiError::conflict("That message isn't yours to unsend, or no longer exists"));
     }
-    changes::notify(&e, &org, vec![Change::Mailbox(a.id), Change::UserMail]);
-    Ok(Json(json!({ "retracted": mid })))
+    if state != "pending" {
+        let detail = match state.as_str() {
+            "retracted" => "Already unsent",
+            "read" if a.kind != "project" => "Already read, so it can't be unsent",
+            _ => "Already delivered, so it can't be unsent",
+        };
+        return Err(ApiError::conflict(detail));
+    }
+
+    let mut reopened_ask: Option<(String, Option<Value>, bool)> = None;
+    if let Some(ar) = tx
+        .query_opt(
+            "SELECT uid, kind, body, rev, answer, work_items
+               FROM ot.asks
+              WHERE org_id = $1 AND agent_id = $2 AND answer_mail = $3
+              FOR UPDATE",
+            &[&org.id, &a.id, &mid],
+        )
+        .await?
+    {
+        let ask_uid: String = ar.get(0);
+        let ask_kind: String = ar.get(1);
+        let ask_body: Value = ar.get(2);
+        let ask_rev: i32 = ar.get(3);
+        let ask_answer: Option<Value> = ar.get(4);
+        let ask_work_items: Vec<String> = ar.get(5);
+        let parts = crate::domain::asks::Parts::of(&ask_body);
+        if ask_kind == "elicitation"
+            || parts.credit.is_some()
+            || parts.scope.is_some()
+            || parts.questions.is_empty()
+        {
+            return Err(ApiError::conflict("Credit, scope and permission decisions can't be unsent"));
+        }
+        // Match domain::asks::settle lock direction (ot.asks -> ot.agents) so concurrent
+        // unsend of two answered asks on the same agent serializes cleanly.
+        tx.execute("SELECT 1 FROM ot.agents WHERE id = $1 FOR NO KEY UPDATE", &[&a.id]).await?;
+        let other_open = tx
+            .query_opt(
+                "SELECT uid FROM ot.asks WHERE agent_id = $1 AND status = 'open' ORDER BY id DESC LIMIT 1 FOR UPDATE",
+                &[&a.id],
+            )
+            .await?;
+        if other_open.is_some() {
+            return Err(ApiError::conflict("A newer request is already open, so this answer can't be unsent"));
+        }
+        let next_rev = ask_rev + 1;
+        let (next_kind, next_body) = crate::domain::asks::compose(&ask_uid, next_rev, &parts);
+        tx.execute(
+            "UPDATE ot.asks
+                SET status = 'open',
+                    kind = $2,
+                    body = $3,
+                    rev = $4,
+                    resolved_at = NULL,
+                    reason = NULL,
+                    answer = NULL,
+                    answer_mail = NULL,
+                    answered_via = NULL
+              WHERE uid = $1",
+            &[&ask_uid, &next_kind, &next_body, &next_rev],
+        )
+        .await?;
+        let touches_docket = !ask_work_items.is_empty()
+            || !crate::domain::asks::attached_tabs(&parts.questions).is_empty();
+        reopened_ask = Some((ask_uid, ask_answer, touches_docket));
+    }
+
+    tx.execute("UPDATE ot.mail SET state = 'retracted' WHERE id = $1", &[&mail_id]).await?;
+    tx.commit().await?;
+    drop(client);
+
+    let (missing_attachments, missing_paths): (Vec<String>, Vec<String>) =
+        tokio::task::spawn_blocking(move || {
+            let mut names = Vec::new();
+            let mut paths = Vec::new();
+            for att in attachments.as_array().into_iter().flatten() {
+                if att["transfer_removed"] == true {
+                    continue;
+                }
+                let path = att["path"].as_str().unwrap_or("");
+                if path.is_empty() || !std::path::Path::new(path).is_file() {
+                    let name = att["name"].as_str().filter(|s| !s.is_empty()).unwrap_or(path);
+                    if !name.is_empty() {
+                        names.push(name.to_string());
+                    }
+                    if !path.is_empty() {
+                        paths.push(path.to_string());
+                    }
+                }
+            }
+            (names, paths)
+        })
+        .await
+        .map_err(anyhow::Error::from)?;
+
+    let mut note = vec![Change::Mailbox(a.id), Change::UserMail];
+    let mut out = json!({ "retracted": mid, "body": body });
+    if !missing_attachments.is_empty() {
+        out["missing_attachments"] = json!(missing_attachments);
+    }
+    if !missing_paths.is_empty() {
+        out["missing_paths"] = json!(missing_paths);
+    }
+    if let Some((ask_uid, ask_answer, touches_docket)) = reopened_ask {
+        note.push(Change::Asks);
+        note.push(Change::Agent(a.id));
+        if touches_docket {
+            note.push(Change::Docket);
+        }
+        out["reopened_ask"] = json!({ "id": ask_uid, "answer": ask_answer });
+    }
+    changes::notify(&e, &org, note);
+    Ok(Json(out))
 }
 
 // ------------------------------------------------------------ turn controls
@@ -2013,3 +2140,7 @@ mod dm_panel_mark_tests {
         assert!(!dm_panel_mark(Some("DM"), false, false), "the value is exact");
     }
 }
+
+#[cfg(test)]
+#[path = "retract_tests.rs"]
+mod retract_tests;

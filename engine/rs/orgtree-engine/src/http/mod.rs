@@ -471,11 +471,12 @@ fn quiet_body(path: &str, headers: &axum::http::HeaderMap) -> bool {
         // Private inbox reader bodies, including rejected child routes.
         || path.strip_prefix("/api/orgs/").and_then(|p| p.split_once('/'))
             .map(|(_, rest)| rest == "inbox" || rest.starts_with("inbox/")).unwrap_or(false)
-        // Node mailboxes include private live and retained history bodies.
+        // Node mailboxes include private live and retained history bodies,
+        // and node mail routes (e.g. unsend) return private mail bodies and ask answers.
         || path.strip_prefix("/api/orgs/").and_then(|p| p.split_once('/'))
             .and_then(|(_, rest)| rest.strip_prefix("nodes/"))
             .and_then(|rest| rest.split_once('/'))
-            .map(|(_, rest)| rest == "inbox" || rest.starts_with("inbox/"))
+            .map(|(_, rest)| rest == "inbox" || rest.starts_with("inbox/") || rest.starts_with("mail/"))
             .unwrap_or(false)
         // Retained outside correspondence is private too, including errors.
         || path.strip_prefix("/api/orgs/").and_then(|p| p.split_once('/'))
@@ -1025,6 +1026,17 @@ mod node_inbox_wire_tests {
         let headers = axum::http::HeaderMap::new();
         for path in ["/api/orgs/fixture/nodes/worker/inbox", "/api/orgs/fixture/nodes/12/inbox", "/api/orgs/fixture/nodes/worker/inbox/unknown-child"] { assert!(quiet_body(path, &headers), "{path}"); }
         for path in ["/api/orgs/fixture/nodes/worker/inbox-extra", "/api/orgs/fixture/nodes/inbox/detail", "/api/orgs/fixture/nodes/worker/message"] { assert!(!quiet_body(path, &headers), "{path}"); }
+    }
+
+    #[test]
+    fn node_mail_retract_wire_bodies_are_quiet_with_exact_route_boundaries() {
+        let headers = axum::http::HeaderMap::new();
+        for path in ["/api/orgs/fixture/nodes/worker/mail/m1", "/api/orgs/fixture/nodes/12/mail/m1/unknown-child"] {
+            assert!(quiet_body(path, &headers), "{path}");
+        }
+        for path in ["/api/orgs/fixture/nodes/worker/mail", "/api/orgs/fixture/nodes/worker/mail-extra/m1", "/api/orgs/fixture/nodes/worker/message"] {
+            assert!(!quiet_body(path, &headers), "{path}");
+        }
     }
 }
 
