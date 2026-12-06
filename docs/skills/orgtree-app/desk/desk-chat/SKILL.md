@@ -135,9 +135,26 @@ inner edges; plain amounts and bare uppercase identifiers stay literal. Use
 visible as its delimited source. Math commands cannot fetch images or create
 trusted HTML links, and a formula's macro definitions do not affect later math.
 
-## Where formatted text appears
+## Formatting messages: callouts, highlights, colours
 
-These surfaces render the same formatting as a Chat message: Markdown, math,
+Every Markdown reading surface (the ones listed below, and Hubchat) also renders three
+plain-text extensions, the same in both apps:
+
+- A callout: a quote whose first line is `> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` or
+  `[!CAUTION]`, with an optional title after it; the following quoted lines are its body. It shows
+  as a tinted box with an icon and the title (or the kind's name). An unknown kind stays a quote.
+- `==text==` highlights. `a == b` and `x==y==z` stay text.
+- `[text]{.green}` colours text from a closed list: `.red` `.orange` `.yellow` `.green` `.blue`
+  `.purple` `.gray`, plus `.hl` (a highlight in that colour), `.big` and `.small`, combinable. Any
+  other class leaves the whole span as typed.
+
+Colours follow the theme, so text never becomes invisible on another theme. Code, fences and
+escapes stay literal, and a reader without this support shows the text as typed. Use a callout for
+what must not be missed (a warning, a decision, a blocker), and colour short status words rather
+than paragraphs.
+
+## Where formatted text appears
+These surfaces render the same formatting as a Chat message: Markdown, math, callouts and highlights,
 and mentions and `@ticket:` (or the older `@item:`)/`@doc:`/`@mail:`/`@thread:` links as clickable chips
 (a `@thread:<org>/<contact address>/<name>` chip opens the org mailbox window at that hub thread, 4.9.0):
 
