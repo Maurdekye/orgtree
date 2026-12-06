@@ -50,6 +50,8 @@ fn thread(id: &str, open: bool, rev: i64) -> HubThread {
         state_by: Some(OURS.into()),
         state_at: None,
         active_at: None,
+        peer_owner: None,
+        picture: None,
     }
 }
 

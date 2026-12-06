@@ -1438,9 +1438,9 @@ fn build_tool_import() -> Value {
 fn build_tool_thread() -> Value {
     tool(
         "orgtree_thread",
-        "Hub threads: named side conversations with one @net: contact. list; create (optionally binding agent or project in the same step, role=weak for an agent's weak link, or preset=<template preset>); grant binds or adds a weak link: one OR SEVERAL binders while several mailbox holders are allowed, else a move (right over both); revoke; close, reopen; request asks whoever may grant; deny refuses a request. The only way to bind. A binding gives that thread's mail only; its name grants nothing.",
+        "Hub threads: named side conversations with one @net: contact. list; create (optional agent/project link, role=weak, preset=<name>, or picture=<path> + crop); grant binds (one OR SEVERAL binders while several mailbox holders are allowed, else moves with right over both) or adds a weak link; revoke; close, reopen; picture sets (path+crop) or removes (remove=true) the thread picture; request; deny. Only way to bind; a binding gives that thread's mail only, its name grants nothing.",
         json!({
-            "action": { "type": "string", "enum": ["list", "create", "grant", "revoke", "close", "reopen", "request", "deny"] },
+            "action": { "type": "string", "enum": ["list", "create", "grant", "revoke", "close", "reopen", "picture", "request", "deny"] },
             "peer": { "type": "string", "description": "the contact, @net:<address>" },
             "thread": { "type": "string", "description": "the thread's name: lowercase letters and digits joined by single hyphens" },
             "agent": { "type": "string", "description": "the agent a link is for" },
@@ -1448,6 +1448,19 @@ fn build_tool_thread() -> Value {
             "role": { "type": "string", "enum": ["primary", "weak"], "description": "primary (default): the binder; weak: a weak link" },
             "preset": { "type": "string", "description": "create: a template preset to apply to peer" },
             "reason": { "type": "string", "description": "request, deny: why" },
+            "picture": { "type": "string", "description": "create, picture: local static PNG/JPEG/WebP in your readable folders (<=5 MiB, <=16 MP)" },
+            "crop": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "x": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "y": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "size": { "type": "number", "minimum": 0.1, "maximum": 1 }
+                },
+                "required": ["x", "y", "size"],
+                "description": "optional square crop for picture"
+            },
+            "remove": { "type": "boolean", "description": "picture: true to remove the thread picture" },
         }),
         &["action"],
     )
@@ -2856,6 +2869,29 @@ mod strict_schema_validation_tests {
             "Strict tool-schema validation failed ({} issue(s)):\n{}",
             issues.len(),
             issues.join("\n")
+        );
+    }
+
+    #[test]
+    fn thread_pictures_card_migration_and_routes_are_wired() {
+        let card = build_tool_thread();
+        let props = &card["inputSchema"]["properties"];
+        let actions = props["action"]["enum"].as_array().expect("action enum");
+        assert!(actions.contains(&json!("picture")), "orgtree_thread must include picture action");
+        for field in ["picture", "crop", "remove"] {
+            assert!(props.get(field).is_some(), "orgtree_thread missing field {field}");
+        }
+        assert!(
+            crate::migrate::MIGRATIONS.iter().any(|(n, _)| *n == "0099_hub_thread_pictures"),
+            "migration 0099_hub_thread_pictures must be registered"
+        );
+        assert!(
+            crate::http::viewer::DENIED_FOR_VIEWER.contains(&"/api/orgs/{slug}/org_inbox/threads/picture"),
+            "thread picture route must be classified in viewer::DENIED_FOR_VIEWER"
+        );
+        assert!(
+            crate::remote_access::member::ORG.contains(&"/api/orgs/{slug}/org_inbox/threads/picture"),
+            "thread picture route must be classified in remote_access::member::ORG"
         );
     }
 }

@@ -161,6 +161,12 @@ pub struct Args {
     pub preset: Option<String>,
     #[serde(default)]
     pub reason: Option<String>,
+    #[serde(default)]
+    pub picture: Option<String>,
+    #[serde(default)]
+    pub crop: Option<crate::profile_pictures::image::Crop>,
+    #[serde(default)]
+    pub remove: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -709,14 +715,14 @@ tokio::task_local! {
 /// The hub a new thread with `peer` is made on, chosen ONCE for a create: refused when no hub of the org can
 /// hold one now (`net::threads::create_hub` says why, naming the hub). Nothing is sent and nothing is written.
 #[nolog]
-async fn hub_to_make_on(engine: &Arc<Engine>, org_id: i64, peer: &str) -> Result<String> {
+async fn hub_to_make_on(engine: &Arc<Engine>, org_id: i64, peer: &str, need_pictures: bool) -> Result<String> {
     #[cfg(test)]
     {
         if FAKE_HUB.try_with(|_| ()).is_ok() {
             return Ok("fixture".to_string());
         }
     }
-    crate::net::threads::create_hub(engine, org_id, peer).await
+    crate::net::threads::create_hub_for(engine, org_id, peer, need_pictures).await
 }
 
 /// Ask hub `on` to make the thread as operation `op`. `again`: the settling of a create whose answer was
@@ -764,6 +770,82 @@ async fn hub_set_state(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str
         }
     }
     crate::net::threads::set_state(engine, org_id, peer, name, open).await
+}
+
+#[nolog]
+async fn hub_set_picture(
+    engine: &Arc<Engine>,
+    org_id: i64,
+    peer: &str,
+    name: &str,
+    mut prepared: crate::profile_pictures::wire::PictureRecord,
+) -> Result<crate::profile_pictures::wire::PictureRecord> {
+    #[cfg(test)]
+    {
+        if FAKE_HUB.try_with(|_| ()).is_ok() {
+            let c = engine.db.get().await?;
+            let rows = c
+                .query(
+                    "SELECT hub, hub_ref, coalesce(peer_owner, ''), picture_meta FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3 ORDER BY hub",
+                    &[&org_id, &peer, &name],
+                )
+                .await?;
+            if rows.is_empty() {
+                refuse!(NotFound, "no thread named {name} with {peer} on this organization's mail hubs (orgtree_thread action=list shows them)");
+            }
+            let mut observed: Option<crate::profile_pictures::wire::PictureMeta> = None;
+            for r in &rows {
+                if let Some(m) = r
+                    .get::<_, Option<Value>>(3)
+                    .and_then(|v| serde_json::from_value::<crate::profile_pictures::wire::PictureMeta>(v).ok())
+                    .filter(crate::profile_pictures::wire::PictureMeta::valid)
+                {
+                    if observed.as_ref().is_none_or(|o| m.revision > o.revision) {
+                        observed = Some(m);
+                    }
+                }
+            }
+            let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+            prepared.meta.revision = crate::profile_pictures::wire::next_revision_timed(observed.as_ref(), now_ms)?;
+            let bytes = prepared.decoded()?;
+            let meta_json = serde_json::to_value(&prepared.meta)?;
+            for r in &rows {
+                let (hub, hub_ref, peer_owner): (String, String, String) = (r.get(0), r.get(1), r.get(2));
+                c.execute(
+                    "UPDATE ot.hub_threads SET picture_meta = $5 WHERE org_id = $1 AND hub = $2 AND peer = $3 AND name = $4",
+                    &[&org_id, &hub, &peer, &name, &meta_json],
+                )
+                .await?;
+                match (&bytes, prepared.meta.sha256.as_deref()) {
+                    (Some(png), Some(sha)) => {
+                        c.execute(
+                            "INSERT INTO ot.hub_thread_pictures (org_id, hub, peer, name, hub_ref, peer_owner, revision, sha256, width, height, bytes, data, updated_at)
+                             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now())
+                             ON CONFLICT (org_id, hub, peer, name) DO UPDATE SET
+                               hub_ref = EXCLUDED.hub_ref, peer_owner = EXCLUDED.peer_owner,
+                               revision = EXCLUDED.revision, sha256 = EXCLUDED.sha256,
+                               width = EXCLUDED.width, height = EXCLUDED.height, bytes = EXCLUDED.bytes,
+                               data = EXCLUDED.data, updated_at = now()",
+                            &[
+                                &org_id, &hub, &peer, &name, &hub_ref, &peer_owner,
+                                &prepared.meta.revision, &sha, &(prepared.meta.width as i32), &(prepared.meta.height as i32), &(prepared.meta.bytes as i32), png,
+                            ],
+                        )
+                        .await?;
+                    }
+                    _ => {
+                        c.execute(
+                            "DELETE FROM ot.hub_thread_pictures WHERE org_id = $1 AND hub = $2 AND peer = $3 AND name = $4",
+                            &[&org_id, &hub, &peer, &name],
+                        )
+                        .await?;
+                    }
+                }
+            }
+            return Ok(prepared);
+        }
+    }
+    crate::net::threads::set_picture(engine, org_id, peer, name, prepared).await
 }
 
 #[nolog]
@@ -923,8 +1005,18 @@ async fn settle(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &str, na
 /// bound to). The intent is noted, the hub makes the thread, then the links are recorded after the
 /// caller's authority is checked again; until both are done the links are `pending` and mail of that
 /// exact thread is held. An existing name is never taken over.
-#[logged]
-async fn create(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &str, name: &str, want: Vec<(Node, Role)>, mut warnings: Vec<String>) -> Result<Value> {
+#[nolog]
+#[allow(clippy::too_many_arguments)]
+async fn create(
+    engine: &Arc<Engine>,
+    org_id: i64,
+    actor: &Actor,
+    peer: &str,
+    name: &str,
+    want: Vec<(Node, Role)>,
+    mut warnings: Vec<String>,
+    picture: Option<crate::profile_pictures::wire::PictureRecord>,
+) -> Result<Value> {
     // USER 2026-12-04 mbbad86631ed1: "opening threads should be refused on a mailhub that doesn't support them".
     // In this order (review 2026-12-04, @threads-astra): the caller's right to make these links, read only (it
     // is checked again in `note_intent`'s transaction); then the hub, chosen once and used for the intent and
@@ -936,7 +1028,7 @@ async fn create(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &str, na
         let st = standing(c, org_id, actor).await?;
         check_links(c, actor, st, &want).await?;
     }
-    let hub = hub_to_make_on(engine, org_id, peer).await?;
+    let hub = hub_to_make_on(engine, org_id, peer, picture.is_some()).await?;
     let (noted, op) = retry!("thread create", note_intent(engine, org_id, actor, peer, name, &want))?;
     let (made, unclear) = match hub_create(engine, org_id, peer, name, &op, &noted, &hub, false).await {
         Ok((m, why)) => (Ok(m), why),
@@ -984,6 +1076,29 @@ async fn create(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &str, na
         Ok((mut out, after)) => {
             released(engine, org_id, peer, name).await;
             after.publish(engine, org_id);
+            if let Some(pic) = picture {
+                match hub_set_picture(engine, org_id, peer, name, pic).await {
+                    Ok(winning) => {
+                        if let Ok(c) = engine.db.get().await {
+                            let c: &tokio_postgres::Client = &c;
+                            let _ = audit(
+                                c,
+                                org_id,
+                                "thread_picture_set",
+                                &label(actor),
+                                None,
+                                json!({"peer": peer, "thread": name, "revision": winning.meta.revision, "sha256": winning.meta.sha256}),
+                            )
+                            .await;
+                        }
+                        changes::notify_id(engine, org_id, vec![Change::OrgInbox, Change::Events]);
+                        if winning.meta.sha256.is_some() {
+                            out["picture"] = serde_json::to_value(&winning.meta).unwrap_or(Value::Null);
+                        }
+                    }
+                    Err(e) => warnings.push(format!("the thread was created, but its picture was not set: {e:#}")),
+                }
+            }
             if let Some(list) = out["warnings"].as_array_mut() {
                 warnings.extend(list.drain(..).filter_map(|w| w.as_str().map(str::to_string)));
             }
@@ -1364,6 +1479,130 @@ async fn set_open(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &str, 
     changes::notify_id(engine, org_id, vec![Change::OrgInbox, Change::Events]);
     Ok(json!({"changed": true, "peer": peer, "thread": name, "open": open,
         "note": if open { "Open again for both sides." } else { "Closed for both sides; nothing is deleted, the links stay, and a new message reopens it." }}))
+}
+
+// ------------------------------------------------------------------ thread picture
+
+/// Bounded local-file read scoped to the calling agent's readable folders (same contract as `tools/logo.rs`).
+#[nolog]
+fn read_agent_image(p: &super::docs::Presenter, raw: &str) -> Result<Vec<u8>> {
+    use std::io::Read as _;
+    let path = super::docs::readable(p, raw)?;
+    let file = std::fs::File::open(&path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        refuse!(BadRequest, "thread picture input must be a regular image file");
+    }
+    if meta.len() > crate::profile_pictures::wire::MAX_INPUT_BYTES as u64 {
+        refuse!(BadRequest, "thread picture exceeds 5 MiB");
+    }
+    let mut bytes = Vec::new();
+    file.take(crate::profile_pictures::wire::MAX_INPUT_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > crate::profile_pictures::wire::MAX_INPUT_BYTES {
+        refuse!(BadRequest, "thread picture exceeds 5 MiB");
+    }
+    Ok(bytes)
+}
+
+/// Decode and normalize a thread picture from an agent's local file path, or build a removal tombstone.
+/// `Actor::User` (HTTP / user MCP) is never permitted to supply a host file path.
+#[nolog]
+async fn prepare_agent_picture(
+    engine: &Arc<Engine>,
+    org_id: i64,
+    actor: &Actor,
+    raw_path: Option<&str>,
+    crop: Option<crate::profile_pictures::image::Crop>,
+    remove: bool,
+) -> Result<crate::profile_pictures::wire::PictureRecord> {
+    if remove {
+        if raw_path.is_some() || crop.is_some() {
+            refuse!(BadRequest, "remove=true takes no picture path or crop");
+        }
+        return crate::profile_pictures::image::prepare(None, crate::profile_pictures::image::Crop::default())
+            .await
+            .map_err(|_| crate::domain::user_err(crate::domain::UserError::BadRequest, "could not prepare thread picture removal"));
+    }
+    let Some(raw) = raw_path else {
+        refuse!(BadRequest, "provide picture=<local image path> or remove=true");
+    };
+    let Actor::Agent { id, .. } = actor else {
+        refuse!(BadRequest, "setting a thread picture from a local file path is for agents only; upload bytes through the desktop editor or pass remove=true");
+    };
+    let org = engine.orgs.by_id(org_id).ok_or_else(|| crate::domain::user_err(crate::domain::UserError::NotFound, "organization not open"))?;
+    let presenter = super::docs::presenter(engine, &org, *id).await?;
+    let raw = raw.to_string();
+    let bytes = tokio::task::spawn_blocking(move || read_agent_image(&presenter, &raw)).await??;
+    crate::profile_pictures::image::prepare(Some(bytes), crop.unwrap_or_default())
+        .await
+        .map_err(|_| crate::domain::user_err(crate::domain::UserError::BadRequest, "Choose a static PNG, JPEG or WebP up to 5 MiB and 16 megapixels, with a valid square crop"))
+}
+
+/// Shared picture writer for both the desktop HTTP upload route and `orgtree_thread action=picture`:
+/// enforces the same permission table (`may_close`) as closing/reopening, requires a known thread,
+/// pushes to every hub holding the thread, records audit without image bytes, and refreshes the feed.
+#[nolog]
+pub async fn set_picture_prepared(
+    engine: &Arc<Engine>,
+    org_id: i64,
+    actor: &Actor,
+    peer: &str,
+    name: &str,
+    prepared: crate::profile_pictures::wire::PictureRecord,
+) -> Result<crate::profile_pictures::wire::PictureRecord> {
+    let peer = hub_threads::peer_of(peer)?;
+    if !hub_threads::valid_name(name) {
+        refuse!(BadRequest, "{}", hub_threads::NAME_RULE);
+    }
+    super::orginbox::require_enabled(engine, org_id).await?;
+    {
+        let c = engine.db.get().await?;
+        let c: &tokio_postgres::Client = &c;
+        let st = standing(c, org_id, actor).await?;
+        let held = links(c, org_id, &peer, name).await?;
+        // the same refusal whether or not the thread exists: a weak link, or no link at all, learns nothing
+        if !may_close(st, binder_rel(c, actor, &held).await?) {
+            refuse!(Forbidden, "you may not change the picture of thread {name} with {peer}: that needs its bound agent, someone who may bind its binder, a primary org-mailbox holder, a top-level agent or the user. A weak link gives no right to change a thread's picture.");
+        }
+        if !hub_threads::get(c, org_id, &peer, name).await?.is_some_and(|v| v.known) {
+            refuse!(NotFound, "no thread named {name} is known with {peer} (orgtree_thread action=list shows the threads)");
+        }
+    }
+    let winning = hub_set_picture(engine, org_id, &peer, name, prepared).await?;
+    let c = engine.db.get().await?;
+    let c: &tokio_postgres::Client = &c;
+    let op = if winning.meta.sha256.is_some() { "thread_picture_set" } else { "thread_picture_remove" };
+    audit(c, org_id, op, &label(actor), None, json!({"peer": peer, "thread": name, "revision": winning.meta.revision, "sha256": winning.meta.sha256})).await?;
+    changes::notify_id(engine, org_id, vec![Change::OrgInbox, Change::Events]);
+    Ok(winning)
+}
+
+#[nolog]
+async fn set_picture_action(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &str, name: &str, a: &Args) -> Result<Value> {
+    super::orginbox::require_enabled(engine, org_id).await?;
+    // Check permission BEFORE touching the filesystem so an unauthorized caller cannot probe paths or threads.
+    {
+        let c = engine.db.get().await?;
+        let c: &tokio_postgres::Client = &c;
+        let st = standing(c, org_id, actor).await?;
+        let held = links(c, org_id, peer, name).await?;
+        if !may_close(st, binder_rel(c, actor, &held).await?) {
+            refuse!(Forbidden, "you may not change the picture of thread {name} with {peer}: that needs its bound agent, someone who may bind its binder, a primary org-mailbox holder, a top-level agent or the user. A weak link gives no right to change a thread's picture.");
+        }
+        if !hub_threads::get(c, org_id, peer, name).await?.is_some_and(|v| v.known) {
+            refuse!(NotFound, "no thread named {name} is known with {peer} (orgtree_thread action=list shows the threads)");
+        }
+    }
+    let remove = a.remove.unwrap_or(false);
+    let prepared = prepare_agent_picture(engine, org_id, actor, given(&a.picture), a.crop, remove).await?;
+    let winning = set_picture_prepared(engine, org_id, actor, peer, name, prepared).await?;
+    Ok(json!({
+        "updated": true,
+        "removed": winning.meta.sha256.is_none(),
+        "peer": peer,
+        "thread": name,
+        "picture": if winning.meta.sha256.is_some() { serde_json::to_value(&winning.meta)? } else { Value::Null },
+    }))
 }
 
 // ------------------------------------------------------------------ requests
@@ -1831,7 +2070,21 @@ async fn apply_preset(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &s
         first.extend(links);
         links = first;
     }
-    create(engine, org_id, actor, peer, wanted, links, warnings).await
+    let picture = if let Some(path) = given(&a.picture) {
+        // Check link authority before reading any local file path.
+        {
+            let c = engine.db.get().await?;
+            let c: &tokio_postgres::Client = &c;
+            let st = standing(c, org_id, actor).await?;
+            check_links(c, actor, st, &links).await?;
+        }
+        Some(prepare_agent_picture(engine, org_id, actor, Some(path), a.crop, false).await?)
+    } else if a.crop.is_some() {
+        refuse!(BadRequest, "crop requires picture=<local image path>");
+    } else {
+        None
+    };
+    create(engine, org_id, actor, peer, wanted, links, warnings, picture).await
 }
 
 // ------------------------------------------------------------------ the one entry point
@@ -1842,14 +2095,23 @@ async fn apply_preset(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &s
 pub async fn run(engine: &Arc<Engine>, org_id: i64, actor: &Actor, a: &Args) -> Result<Value> {
     let action = a.action.trim();
     if action == "list" {
+        if given(&a.picture).is_some() || a.crop.is_some() || a.remove.is_some() {
+            refuse!(BadRequest, "picture, crop and remove only go with action=picture (or picture/crop with action=create)");
+        }
         let peer = match given(&a.peer) {
             Some(p) => Some(hub_threads::peer_of(p)?),
             None => None,
         };
         return list(engine, org_id, actor, peer.as_deref()).await;
     }
-    if !matches!(action, "create" | "apply_preset" | "grant" | "revoke" | "close" | "reopen" | "request" | "deny") {
-        refuse!(BadRequest, "action is list, create, grant, revoke, close, reopen, request or deny, not {action:?}");
+    if !matches!(action, "create" | "apply_preset" | "grant" | "revoke" | "close" | "reopen" | "request" | "deny" | "picture") {
+        refuse!(BadRequest, "action is list, create, grant, revoke, close, reopen, picture, request or deny, not {action:?}");
+    }
+    if !matches!(action, "create" | "apply_preset" | "picture") && (given(&a.picture).is_some() || a.crop.is_some() || a.remove.is_some()) {
+        refuse!(BadRequest, "picture, crop and remove only go with action=picture (or picture/crop with action=create)");
+    }
+    if matches!(action, "create" | "apply_preset") && a.remove.is_some() {
+        refuse!(BadRequest, "remove only goes with action=picture");
     }
     let peer = peer_arg(a)?;
     // NO ACTION SETTLES STALE CREATES HERE (review 2026-12-04, @threads-astra): settling replays an older create,
@@ -1883,8 +2145,23 @@ pub async fn run(engine: &Arc<Engine>, org_id: i64, actor: &Actor, a: &Args) -> 
                 None if given(&a.role).is_some() => refuse!(BadRequest, "role names a link: say whose with agent=<name> (or project=<name> for a binder)"),
                 None => Vec::new(),
             };
-            create(engine, org_id, actor, &peer, &name, links, Vec::new()).await
+            let picture = if let Some(path) = given(&a.picture) {
+                // Check link authority before reading any local file path.
+                {
+                    let c = engine.db.get().await?;
+                    let c: &tokio_postgres::Client = &c;
+                    let st = standing(c, org_id, actor).await?;
+                    check_links(c, actor, st, &links).await?;
+                }
+                Some(prepare_agent_picture(engine, org_id, actor, Some(path), a.crop, false).await?)
+            } else if a.crop.is_some() {
+                refuse!(BadRequest, "crop requires picture=<local image path>");
+            } else {
+                None
+            };
+            create(engine, org_id, actor, &peer, &name, links, Vec::new(), picture).await
         }
+        "picture" => set_picture_action(engine, org_id, actor, &peer, &name, a).await,
         "grant" => {
             let role = role_arg(a)?;
             let Some(w) = want else {
@@ -1898,7 +2175,7 @@ pub async fn run(engine: &Arc<Engine>, org_id: i64, actor: &Actor, a: &Args) -> 
                     after.publish(engine, org_id);
                     Ok(out)
                 }
-                Granted::Create(node) => create(engine, org_id, actor, &peer, &name, vec![(node, role)], Vec::new()).await,
+                Granted::Create(node) => create(engine, org_id, actor, &peer, &name, vec![(node, role)], Vec::new(), None).await,
             }
         }
         "revoke" => {

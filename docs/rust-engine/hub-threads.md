@@ -64,6 +64,7 @@ ownership in the org mailbox (`orginbox_jobs::threaded`, D13/D14). User-facing t
 | `migrations/0095_hub_threads.sql` | the schema above. Frozen as the 4.9.0 alpha shipped it: a database made by the alpha records its checksum |
 | `migrations/0096_outside_job_copies.sql` | the index of outside job copies by recipient and turn (`mail_outside_job_copies`), which replaces 0095's `mail_thread_job_copies` |
 | `migrations/0098_hub_threads_active.sql` | `peer_active_at` and `our_active_at` on `ot.hub_threads` (Mail hub 2.8.0 `client_kinds` per-thread last seen) and clearing retired `peer_listening` |
+| `migrations/0099_hub_thread_pictures.sql` | `peer_owner` and `picture_meta` on `ot.hub_threads`, plus bounded `ot.hub_thread_pictures` cache (Mail hub `thread_pictures` feature) |
 | `net/threads.rs` | the hub calls (create, state, send route), the poll body and the news/status answers |
 | `domain/hub_threads.rs` | catalog writes from news; the read API below; routing in (`route_in`); the send plan (`plan_send`); the status report (`status_report`); lifecycle (`node_gone`, `thread_gone`) |
 | `domain/hub_thread_ops.rs` | the permission table (section 6) and the operations: create, create-and-bind, grant, revoke, move, close, reopen, request, deny, presets |
@@ -274,9 +275,11 @@ peer_active_now, peer_active_at, state_by}` for every thread with a link or that
 
 Routes (desktop auth, `http/hub_threads.rs`), each the same operation as the tool with the user as the actor:
 
-- `GET  /api/orgs/{slug}/org_inbox/threads` the whole list (open and closed), with links.
+- `GET  /api/orgs/{slug}/org_inbox/threads` the whole list (open and closed), with links and active picture metadata (`picture: {revision, sha256, width, height, bytes} | null`, no bytes).
 - `POST /api/orgs/{slug}/org_inbox/threads` `{action, peer, thread, agent?, project?, role?, preset?, reason?}`
-  with `action` one of `create`, `grant`, `revoke`, `close`, `reopen`, `deny`, `apply_preset`.
+  with `action` one of `create`, `grant`, `revoke`, `close`, `reopen`, `deny`, `apply_preset` (never reads host file paths).
+- `GET  /api/orgs/{slug}/org_inbox/threads/picture?peer=<@net:address>&thread=<name>` returns `{picture: PictureRecord | null}` (verified square PNG bytes from `ot.hub_thread_pictures` or fetched on demand from a `thread_pictures`-capable hub).
+- `POST /api/orgs/{slug}/org_inbox/threads/picture` `{peer, thread, data: base64 | null, crop?}` uploads (or removes when `data: null`) the thread picture natively and returns `{picture: PictureRecord}`.
 - `GET  /api/orgs/{slug}/org_inbox?thread=<name>&peer=<@net:address>` filters the list to one thread.
 
 Org mailbox entries (`orginbox::entry`) carry `thread` (the name) when the row is in one.
@@ -284,8 +287,8 @@ Org mailbox entries (`orginbox::entry`) carry `thread` (the name) when the row i
 ## 12. Tool
 
 `orgtree_thread` (deferred, like `orgtree_block`): `action` = `list`, `create`, `grant`, `revoke`, `close`,
-`reopen`, `request`, `deny`; `peer` (`@net:<address>`), `thread` (the name), `agent` or `project` (the node),
-`role` (`primary` default, or `weak`; a project with `role=weak` is refused), `preset`, `reason`.
+`reopen`, `picture`, `request`, `deny`; `peer` (`@net:<address>`), `thread` (the name), `agent` or `project` (the node),
+`role` (`primary` default, or `weak`; a project with `role=weak` is refused), `preset`, `reason`, `picture` (agent-only readable local image path for `create`/`picture`), `crop` (`{x, y, size}`), `remove` (`picture` only).
 `orgtree_message` gains `thread` for mail to one `@net:` contact. The inbox tool shows each message's thread and
 filters by it. An agent's FROM line names the thread after the outside-party tag:
 `FROM @net:alex.3f9c2a (outside party · see EXTERNAL) · thread auth-fix · …`.

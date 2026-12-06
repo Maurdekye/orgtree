@@ -101,10 +101,11 @@ fn cards(org_scoped: bool) -> Vec<Value> {
             // hub threads (USER 2026-12-03 m3bdf028e3871, plan section 4.4): the agents' operations with the user as the actor.
             // The user grants, so it never asks: no `request`.
             "orgtree_thread" => *card = user_card("orgtree_thread",
-                "Hub threads as the user: named side conversations with one @net: contact. list; create (optionally binding agent or project in the same step, role=weak for a weak link, or preset=<template preset>); grant binds (one OR SEVERAL binders while several mailbox holders are allowed) or adds a weak link; revoke; close, reopen; deny refuses a request. A binding gives that thread's mail only; its name grants nothing.",
-                json!({"action":{"type":"string","enum":["list","create","grant","revoke","close","reopen","deny"]},
+                "Hub threads as the user: named side conversations with one @net: contact. list; create (optionally binding agent or project in the same step, role=weak for a weak link, or preset=<template preset>); grant binds (one OR SEVERAL binders while several mailbox holders are allowed) or adds a weak link; revoke; close, reopen; picture with remove=true removes a thread picture; deny refuses a request. A binding gives that thread's mail only; its name grants nothing.",
+                json!({"action":{"type":"string","enum":["list","create","grant","revoke","close","reopen","picture","deny"]},
                     "peer":{"type":"string"},"thread":{"type":"string"},"agent":{"type":"string"},"project":{"type":"string"},
-                    "role":{"type":"string","enum":["primary","weak"]},"preset":{"type":"string"},"reason":{"type":"string"}}), &["action"]),
+                    "role":{"type":"string","enum":["primary","weak"]},"preset":{"type":"string"},"reason":{"type":"string"},
+                    "remove":{"type":"boolean"}}), &["action"]),
             "orgtree_inbox" => *card = user_card("orgtree_inbox",
                 "Read the user's own inbox. list (default): limit 1–200 per pending/delivered/sent list, default 50. fetch: 1–20 message_ids. settings reads the org outside-mailbox mode; configure with mode normal|dnd|closed changes it as the user. Each action accepts only its own fields; no project/org-mailbox pulls, chunk or conversation reads.",
                 json!({"action":{"type":"string","enum":["list","fetch","settings","configure"]},
@@ -314,7 +315,7 @@ async fn dispatch(engine: &Arc<Engine>, org: Option<&Arc<OrgHandle>>, name: &str
         "orgtree_inbox" => inbox(engine, org, args).await,
         "orgtree_thread" => {
             let input: crate::domain::hub_thread_ops::Args = serde_json::from_value(args.clone())
-                .map_err(|_| UserError::BadRequest("expected action (list, create, grant, revoke, close, reopen or deny) with peer, thread, agent or project, role, preset and reason as text".into()))?;
+                .map_err(|_| UserError::BadRequest("expected action (list, create, grant, revoke, close, reopen, picture or deny) with peer, thread, agent or project, role, preset, reason or remove".into()))?;
             let user = Actor::User;
             Done::json(&crate::util::boxed(|| crate::domain::hub_thread_ops::run(engine, org.id, &user, &input)).await?)
         }

@@ -309,6 +309,8 @@ pub(crate) struct Features {
     pub threads: bool,
     /// `client_kinds` (Mail hub 2.8.0): symmetric client kinds (`agent/org` register, `thread_active` last seen)
     pub client_kinds: bool,
+    /// `thread_pictures` (Mail hub 2.8.0+): optional square PNG picture per hub thread
+    pub thread_pictures: bool,
 }
 
 impl Features {
@@ -316,7 +318,7 @@ impl Features {
     /// carries them once they were read, so the desktop can say beforehand that a hub has no threads.
     #[nolog]
     pub(crate) fn names(self) -> Vec<&'static str> {
-        [(self.last_active, "last_active"), (self.threads, "threads"), (self.client_kinds, "client_kinds")]
+        [(self.last_active, "last_active"), (self.threads, "threads"), (self.client_kinds, "client_kinds"), (self.thread_pictures, "thread_pictures")]
             .into_iter()
             .filter(|f| f.0)
             .map(|f| f.1)
@@ -348,7 +350,7 @@ pub(crate) async fn hub_features_known(engine: &Engine, org_id: i64, hub_id: &st
                 }
             }
             let lists = |name: &str| health["features"].as_array().is_some_and(|f| f.iter().any(|x| x == name));
-            Some(Features { last_active: lists("last_active"), threads: lists("threads"), client_kinds: lists("client_kinds") })
+            Some(Features { last_active: lists("last_active"), threads: lists("threads"), client_kinds: lists("client_kinds"), thread_pictures: lists("thread_pictures") })
         }
         None => None,
     };

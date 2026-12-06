@@ -31,7 +31,7 @@ Threads are the primary way for agents to talk with a hub contact (USER 2026-12-
 
 None of this widens outside-mail authority: EXTERNAL MAIL AUTHORITY still decides who counts as the user. Without the authority to hire or bind, ask someone who has it, as above.
 
-A thread is a named side conversation between the org and one hub contact (`@net:<address>`). Its name is a slug such as `release-notes`: lowercase letters and digits in groups joined by single hyphens, 1 to 64 characters. The name is the thread's id and never changes. Either side can create, close and reopen a thread, and closing closes it for both sides. Mail that names no thread is the main conversation, as all outside mail was before. Threads need a hub with the `threads` feature (Mail hub 2.7.0). Mail between orgs on this computer (`@org:`) has no threads, though two local orgs can use threads through a hub.
+A thread is a named side conversation between the org and one hub contact (`@net:<address>`). Its name is a slug such as `release-notes`: lowercase letters and digits in groups joined by single hyphens, 1 to 64 characters. The name is the thread's id and never changes. Either side can create, close and reopen a thread, and closing closes it for both sides. On hubs with the `thread_pictures` feature, either side can also set, change or remove an optional square picture for the thread (reusing the profile picture format and limits; unset threads keep the thread icon). Mail that names no thread is the main conversation, as all outside mail was before. Threads need a hub with the `threads` feature (Mail hub 2.7.0). Mail between orgs on this computer (`@org:`) has no threads, though two local orgs can use threads through a hub.
 
 ### Routing order
 
@@ -64,7 +64,7 @@ Outgoing:
 | Move a bound thread from one binder to another | Someone with that right over both the old and the new binder, each an agent or a project. A manager can't take another branch's thread. |
 | Create a thread and bind it in one step | Anyone who may bind that agent or project. This includes a superior that has no mailbox link of its own. |
 | Create a thread without binding anyone | The user, a top-level agent, a primary mailbox holder. Nobody can write in it until it has a binder; the contact's first message gives it one. |
-| Close or reopen a thread | Those who may create one with that contact, the bound agent, anyone who may bind that agent or project, the user. The contact can too, from their side. A weak link gives no right to close or reopen. |
+| Close, reopen or change a thread's picture | Those who may create one with that contact, the bound agent, anyone who may bind that agent or project, the user. The contact can too, from their side. A weak link gives no right to close, reopen or change the picture. |
 | Add or remove a weak thread link for an agent | On a thread nobody is bound to: anyone who may bind that agent. On a bound thread: someone with that right over both the weak-link agent and the binder. An agent binder may add its own reports. A superior may create a new thread and add its report as a weak link in one step. The weak-link agent may give up its own. |
 | Ask for a link | Any agent, for itself, as binder or weak link. A project's manager for the project, as binder. The request is decided by the requester's nearest ancestor that has the right in this table to make exactly that grant, otherwise by the user. |
 

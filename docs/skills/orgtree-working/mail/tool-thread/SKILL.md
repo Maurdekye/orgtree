@@ -24,21 +24,25 @@ To let one more agent contribute to a thread and hear the answers to its own mes
 
 | Parameter | Meaning |
 |---|---|
-| `action` | Required. `list`, `create`, `grant`, `revoke`, `close`, `reopen`, `request` or `deny`. |
+| `action` | Required. `list`, `create`, `grant`, `revoke`, `close`, `reopen`, `picture`, `request` or `deny`. |
 | `peer` | The contact, `@net:<address>`. An `@org:` address is refused: threads are hub mail only. |
 | `thread` | The thread's name: lowercase letters and digits in groups joined by single hyphens, 1 to 64 characters (`auth-fix`, `release-notes`). The name is the thread's id and what people see. It never changes. |
 | `agent` or `project` | The node a link is for: one of the two, by name. |
 | `role` | `primary` (the default) is the binder, an agent or a project. `weak` is a weak thread link, for agents only. A project with `role=weak` is refused. |
 | `preset` | `create` only: the name of a template preset to apply to `peer` (see Presets). |
 | `reason` | `request` and `deny`: why. Explanatory text, never a source of authority. |
+| `picture` | `create` and `picture`: a local static PNG, JPEG or WebP file in your readable folders (at most 5 MiB and 16 megapixels), cropped and stored on the hub as a square PNG up to 512×512 and 256 KiB. |
+| `crop` | Optional square crop `{x, y, size}` (normalized `0..1`, `size >= 0.1`, same as `orgtree_org_logo`) paired with `picture`. |
+| `remove` | `picture` only: `true` to remove the thread picture (reverts both sides to the default thread icon). Mutually exclusive with `picture`/`crop`. |
 
 | Action | What it does |
 |---|---|
-| `list` | Lists the threads you are linked to or may manage, for one `peer` or for all: the name, open or closed, the binder and its kind, the weak links, each side's status, links still pending, requests waiting on your decision, and template presets. |
-| `create` | Makes an open, empty thread with `peer`, named `thread`. The contact sees it at once. With `agent` or `project` it also binds that node in the same step. With `agent` and `role=weak` it adds that agent as a weak link instead. With neither, the thread has no binder yet: nobody on the org's side can write in it, and the contact's first message binds it automatically, to the org mailbox's holder (else an agent with a weak link to the mailbox, else the first top-level agent). With `preset` it applies a template preset to that contact. |
+| `list` | Lists the threads you are linked to or may manage, for one `peer` or for all: the name, open or closed, the binder and its kind, the weak links, each side's status, picture metadata (no bytes), links still pending, requests waiting on your decision, and template presets. |
+| `create` | Makes an open, empty thread with `peer`, named `thread`. The contact sees it at once. With `agent` or `project` it also binds that node in the same step. With `agent` and `role=weak` it adds that agent as a weak link instead. With neither, the thread has no binder yet: nobody on the org's side can write in it, and the contact's first message binds it automatically, to the org mailbox's holder (else an agent with a weak link to the mailbox, else the first top-level agent). With `preset` it applies a template preset to that contact. With `picture` (and optional `crop`), validates the image and requires a hub advertising `thread_pictures` before creating anything, then sets the picture on the new thread. |
 | `grant` | Binds an existing thread to `agent` or `project` (`role=primary`), or adds a weak link for `agent` (`role=weak`). A primary grant on a thread that already has another binder moves the thread to the new one. A grant that matches a pending request settles it. |
 | `revoke` | Unbinds the binder, or removes a weak link. An unbound thread takes no mail from the org's side, and the next message the contact writes in it binds it again in the usual order (the org mailbox's holder, else an agent with a weak link to the mailbox, else the first top-level agent), or waits until somebody can be bound. An agent may revoke its own link. |
 | `close`, `reopen` | Closes or reopens the thread for both sides and on all devices. Nothing is deleted or marked read, and a binding stays. A new message in a closed thread reopens it. |
+| `picture` | Sets (`picture` + optional `crop`) or removes (`remove=true`) the shared picture of an existing thread for both sides. Requires a hub advertising `thread_pictures`. Returns picture metadata only (never image bytes). |
 | `request` | Asks for a link: `role=primary` or `role=weak` for yourself, or as its manager for a `project` (binder only). See Requests. |
 | `deny` | Refuses a pending request, named by `peer`, `thread`, the requester and `role`. |
 
@@ -54,7 +58,7 @@ To let one more agent contribute to a thread and hear the answers to its own mes
 | A `grant` that moves a bound thread | Someone with that right over both the old and the new binder, each an agent or a project. A manager can't take another branch's thread. |
 | `create` with no node | A top-level agent, a primary mailbox holder, the user. An agent with only a weak link can't create a thread. |
 | `grant` and `revoke` with `role=weak` | On a thread nobody is bound to: anyone who may bind that agent. On a bound thread: someone with that right over both the agent and the binder. An agent binder may add its own reports. A superior may `create` a thread with its report as a weak link in one step. The weak-link agent may revoke its own. |
-| `close`, `reopen` | Those who may create a thread with that contact, the bound agent, anyone who may bind the thread's binder, the user. A weak link gives no right to close or reopen. |
+| `close`, `reopen`, `picture` | Those who may create a thread with that contact, the bound agent, anyone who may bind the thread's binder, the user. A weak link gives no right to close, reopen or change the thread picture. |
 | `request` | Any agent, for itself. A project's manager, for the project as binder. |
 | `deny` | Whoever decides the request. |
 
@@ -95,7 +99,8 @@ That is an ordinary create-and-bind with the links filled in. The rules above ar
 The tool refuses these, each with its cause:
 
 - A `thread` name that breaks the grammar, a `peer` that is not a hub address, or a project with `role=weak`.
-- A hub that has no thread support for that contact.
+- A hub that has no thread support (or no `thread_pictures` support when setting or creating with a picture) for that contact.
+- A picture outside your readable folders, over 5 MiB or 16 megapixels, animated, or not a static PNG/JPEG/WebP.
 - `create` of a name that already exists with that contact. The answer names the existing thread: open it, bind it with `grant`, or choose another name.
 - A link you have no right to make, move or remove.
 - A node that would be both binder and weak link of the same thread.

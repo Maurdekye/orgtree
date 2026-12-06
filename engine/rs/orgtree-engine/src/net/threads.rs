@@ -22,10 +22,12 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use chrono::{DateTime, Utc};
+use futures::StreamExt;
 use serde_json::{json, Value};
 
 use super::presence;
@@ -33,6 +35,7 @@ use super::{connected, kick, pick_hub, request, request_error, set_registered, P
 use crate::changes::{self, Change};
 use crate::domain::hub_threads::{self, Heard, News, Report};
 use crate::engine::Engine;
+use crate::profile_pictures::wire::{self as pic_wire, PictureMeta, PictureRecord};
 
 /// One thread as a hub describes it to this org (the hub's thread object; `with` is the other address).
 #[derive(Clone, Debug, PartialEq)]
@@ -49,6 +52,10 @@ pub struct HubThread {
     pub state_at: Option<DateTime<Utc>>,
     /// Mail hub 2.8.0 (`client_kinds`): when the contact was last active in this thread
     pub active_at: Option<DateTime<Utc>>,
+    /// Hub-assigned identity token for `with`, scoping cached thread pictures against address reuse
+    pub peer_owner: Option<String>,
+    /// Mail hub 2.8.0+ (`thread_pictures`): optional square PNG picture metadata (sha256 None = removed)
+    pub picture: Option<PictureMeta>,
 }
 
 /// What a create came to: the hub made the thread, or one of that name was there (it is never taken over).
@@ -61,7 +68,6 @@ pub enum Created {
 }
 
 /// What the client keeps in memory about threads; the catalog itself is `ot.hub_threads`.
-#[derive(Default)]
 pub(crate) struct State {
     /// connections that went down ((org id, hub id)): what the other side reported there is no longer known
     lost: papaya::HashSet<(i64, String)>,
@@ -70,6 +76,23 @@ pub(crate) struct State {
     /// org id → what it last reported of its threads: a change redraws the desktop's list and says
     /// `thread.listening.changed` (local side only)
     reported: papaya::HashMap<i64, Arc<Report>>,
+    /// (org id, peer, thread, revision) → when a failed/empty picture fetch was last attempted
+    picture_tried: papaya::HashMap<(i64, String, String, String), Instant>,
+    /// bounded concurrent on-demand thread picture fetches
+    picture_slots: Arc<tokio::sync::Semaphore>,
+}
+
+impl Default for State {
+    #[nolog]
+    fn default() -> Self {
+        Self {
+            lost: Default::default(),
+            started: AtomicBool::new(false),
+            reported: Default::default(),
+            picture_tried: Default::default(),
+            picture_slots: Arc::new(tokio::sync::Semaphore::new(4)),
+        }
+    }
 }
 
 impl State {
@@ -94,6 +117,12 @@ pub(crate) fn parse(v: &Value) -> Option<HubThread> {
     };
     let time = |k: &str| v[k].as_str().and_then(crate::util::parse_ts);
     let who = |k: &str| v[k].as_str().filter(|a| hub_threads::valid_address(a)).map(str::to_string);
+    let peer_owner = v["peer_owner"].as_str().filter(|s| !s.is_empty() && s.len() <= 128).map(str::to_string);
+    let picture = v
+        .get("picture")
+        .filter(|p| !p.is_null())
+        .and_then(|p| serde_json::from_value::<PictureMeta>(p.clone()).ok())
+        .filter(PictureMeta::valid);
     Some(HubThread {
         id: id.to_string(),
         with: with.to_string(),
@@ -105,6 +134,8 @@ pub(crate) fn parse(v: &Value) -> Option<HubThread> {
         state_by: who("state_by"),
         state_at: time("state_at"),
         active_at: time("active_at"),
+        peer_owner,
+        picture,
     })
 }
 
@@ -382,9 +413,10 @@ fn forbidden(address: &str, answer: &Value) -> String {
 }
 
 /// Where a thread with this contact is made: the hub a message to it would take (`pick_hub`) when that hub has
-/// threads, else another connected hub of the org that lists the contact and has them.
+/// threads (and `thread_pictures` when `need_pictures`), else another connected hub of the org that lists the
+/// contact and has them.
 #[logged]
-async fn hub_to_create(engine: &Engine, org_id: i64, address: &str) -> Result<(Part, String, String)> {
+async fn hub_to_create(engine: &Engine, org_id: i64, address: &str, need_pictures: bool) -> Result<(Part, String, String)> {
     if super::offline() {
         crate::refuse!(Unprocessable, "network mail (@net:) is paused for this run (the engine started in safe start)");
     }
@@ -404,13 +436,14 @@ async fn hub_to_create(engine: &Engine, org_id: i64, address: &str) -> Result<(P
             continue;
         }
         let known = presence::hub_features_known(engine, org_id, hid, addr).await;
-        if known.is_some_and(|f| f.threads) {
+        if known.is_some_and(|f| f.threads && (!need_pictures || f.thread_pictures)) {
             return Ok((p.clone(), hid.clone(), addr.clone()));
         }
         tried.push(Tried { label: hub_label(engine, p, hid), version: engine.net.versions.pin().get(addr).cloned(), asked: known.is_some() });
     }
     let any_up = p.hubs.iter().any(|(hid, _)| up(hid));
-    crate::refuse!(Unprocessable, "{}", no_thread_hub(address, &tried, any_up));
+    let why = if need_pictures { no_thread_picture_hub(address, &tried, any_up) } else { no_thread_hub(address, &tried, any_up) };
+    crate::refuse!(Unprocessable, "{why}");
 }
 
 /// A connected hub that reaches the contact and cannot hold a new thread: how it is named, the version it
@@ -456,12 +489,55 @@ pub(super) fn no_thread_hub(address: &str, tried: &[Tried], any_up: bool) -> Str
     out
 }
 
+/// Why no thread with a picture can be made with `address` now.
+#[nolog]
+pub(super) fn no_thread_picture_hub(address: &str, tried: &[Tried], any_up: bool) -> String {
+    if !any_up {
+        return "no mail hub is connected for this organization right now; nothing was created".to_string();
+    }
+    if tried.is_empty() {
+        return format!("no connected mail hub of this organization reaches {address} right now; nothing was created");
+    }
+    let named = |t: &Tried| match &t.version {
+        Some(v) => format!("{} (Mail hub {})", t.label, v.trim_start_matches('v')),
+        None => t.label.clone(),
+    };
+    let without: Vec<String> = tried.iter().filter(|t| t.asked).map(named).collect();
+    let silent: Vec<String> = tried.iter().filter(|t| !t.asked).map(named).collect();
+    let mut out = String::new();
+    if !without.is_empty() {
+        out.push_str(&format!(
+            "{} {} no thread picture support: thread pictures need a mail hub with the thread_pictures feature",
+            without.join(" and "),
+            if without.len() == 1 { "has" } else { "have" }
+        ));
+    }
+    if !silent.is_empty() {
+        if !out.is_empty() {
+            out.push_str("; ");
+        }
+        out.push_str(&format!(
+            "{} could not be asked whether {} thread pictures (try again shortly)",
+            silent.join(" and "),
+            if silent.len() == 1 { "it has" } else { "they have" }
+        ));
+    }
+    out.push_str(&format!(". No other connected mail hub of this organization reaches {address}; nothing was created"));
+    out
+}
+
 /// The hub a new thread with this contact is made on (`hub_to_create`). The caller writes it down with
 /// its intent BEFORE `create` sends anything, so an unclear answer is settled on that hub.
 #[logged]
 pub async fn create_hub(engine: &Arc<Engine>, org_id: i64, peer: &str) -> Result<String> {
+    create_hub_for(engine, org_id, peer, false).await
+}
+
+/// Like [`create_hub`], optionally requiring `thread_pictures` support when a picture is requested at create time.
+#[logged]
+pub async fn create_hub_for(engine: &Arc<Engine>, org_id: i64, peer: &str, need_pictures: bool) -> Result<String> {
     let peer = hub_threads::peer_of(peer)?;
-    Ok(hub_to_create(engine, org_id, peer.trim_start_matches("@net:")).await?.1)
+    Ok(hub_to_create(engine, org_id, peer.trim_start_matches("@net:"), need_pictures).await?.1)
 }
 
 /// Create a thread with a contact on hub `hid` of the org, as operation `op`. The hub's answer is in the
@@ -679,6 +755,408 @@ pub async fn set_state(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str
         crate::refuse!(Unprocessable, "thread {name} with {peer} was not {verb}: {}", failed.join("; "));
     }
     crate::refuse!(Unprocessable, "thread {name} with {peer} was {verb} on {done} mail hub(s), but not on: {}", failed.join("; "));
+}
+
+// ------------------------------------------------------------ thread pictures
+
+const PICTURE_CACHE_MAX: i64 = 256;
+const PICTURE_RETRY: Duration = Duration::from_secs(60);
+
+/// Read a picture HTTP answer without allowing an unbounded body onto the heap.
+#[nolog]
+async fn read_bounded_json(resp: reqwest::Response) -> Result<(u16, Value)> {
+    let code = resp.status().as_u16();
+    anyhow::ensure!(resp.content_length().is_none_or(|n| n <= pic_wire::MAX_WIRE_BYTES as u64), "thread picture response exceeds limit");
+    let mut bytes = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        anyhow::ensure!(bytes.len() + chunk.len() <= pic_wire::MAX_WIRE_BYTES, "thread picture response exceeds limit");
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok((code, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null)))
+}
+
+/// Validate a hub's `GET` or `POST /api/threads/picture` answer against the expected thread incarnation,
+/// contact identity token, minimum revision and normalized PNG contract. Returns `Ok(None)` when the hub
+/// reports no picture set yet, `Ok(Some((record, None)))` for an explicit removal tombstone, and
+/// `Ok(Some((record, Some(png_bytes))))` for verified PNG pixels.
+#[nolog]
+pub(crate) fn accept_picture(
+    answer: &Value,
+    expected_id: &str,
+    expected_owner: Option<&str>,
+    min_revision: Option<&str>,
+) -> Result<Option<(PictureRecord, Option<Vec<u8>>)>> {
+    if !expected_id.is_empty() {
+        anyhow::ensure!(answer["id"].as_str() == Some(expected_id), "thread picture id mismatch");
+    }
+    if let Some(owner) = expected_owner.filter(|s| !s.is_empty()) {
+        anyhow::ensure!(answer["peer_owner"].as_str() == Some(owner), "thread picture peer owner changed");
+    }
+    if answer["picture"].is_null() {
+        return Ok(None);
+    }
+    let record: PictureRecord = serde_json::from_value(answer["picture"].clone())?;
+    if let Some(min) = min_revision {
+        anyhow::ensure!(record.meta.revision.as_str() >= min, "stale thread picture revision");
+    }
+    let bytes = record.decoded()?;
+    Ok(Some((record, bytes)))
+}
+
+/// Store verified PNG bytes in `ot.hub_thread_pictures` ONLY while `ot.hub_threads` still holds the matching
+/// `(hub_ref, peer_owner)` row, and cap cached rows per org.
+#[nolog]
+#[allow(clippy::too_many_arguments)]
+async fn cache_picture(
+    engine: &Engine,
+    org_id: i64,
+    hub: &str,
+    peer: &str,
+    name: &str,
+    hub_ref: &str,
+    peer_owner: &str,
+    meta: &PictureMeta,
+    bytes: Option<&[u8]>,
+) -> Result<()> {
+    let c = engine.db.get().await?;
+    let meta_json = serde_json::to_value(meta)?;
+    // Advance stored metadata if newer on the same incarnation & contact identity.
+    let advanced = c
+        .execute(
+            "UPDATE ot.hub_threads
+                SET picture_meta = $7
+              WHERE org_id = $1 AND hub = $2 AND peer = $3 AND name = $4
+                AND hub_ref = $5 AND coalesce(peer_owner, '') = $6
+                AND (picture_meta IS NULL OR (picture_meta->>'revision') COLLATE \"C\" < ($7->>'revision') COLLATE \"C\")",
+            &[&org_id, &hub, &peer, &name, &hub_ref, &peer_owner, &meta_json],
+        )
+        .await?;
+    match (bytes, meta.sha256.as_deref()) {
+        (Some(png), Some(sha)) => {
+            c.execute(
+                "INSERT INTO ot.hub_thread_pictures (org_id, hub, peer, name, hub_ref, peer_owner, revision, sha256, width, height, bytes, data, updated_at)
+                 SELECT t.org_id, t.hub, t.peer, t.name, t.hub_ref, coalesce(t.peer_owner, ''), $7, $8, $9, $10, $11, $12, now()
+                   FROM ot.hub_threads t
+                  WHERE t.org_id = $1 AND t.hub = $2 AND t.peer = $3 AND t.name = $4
+                    AND t.hub_ref = $5 AND coalesce(t.peer_owner, '') = $6
+                 ON CONFLICT (org_id, hub, peer, name) DO UPDATE SET
+                   hub_ref = EXCLUDED.hub_ref, peer_owner = EXCLUDED.peer_owner,
+                   revision = EXCLUDED.revision, sha256 = EXCLUDED.sha256,
+                   width = EXCLUDED.width, height = EXCLUDED.height, bytes = EXCLUDED.bytes,
+                   data = EXCLUDED.data, updated_at = now()",
+                &[
+                    &org_id, &hub, &peer, &name, &hub_ref, &peer_owner,
+                    &meta.revision, &sha, &(meta.width as i32), &(meta.height as i32), &(meta.bytes as i32), &png,
+                ],
+            )
+            .await?;
+            c.execute(
+                "DELETE FROM ot.hub_thread_pictures
+                  WHERE (org_id, hub, peer, name) IN (
+                    SELECT org_id, hub, peer, name FROM ot.hub_thread_pictures
+                     WHERE org_id = $1 ORDER BY updated_at DESC OFFSET $2
+                  )",
+                &[&org_id, &PICTURE_CACHE_MAX],
+            )
+            .await?;
+        }
+        _ => {
+            c.execute(
+                "DELETE FROM ot.hub_thread_pictures WHERE org_id = $1 AND hub = $2 AND peer = $3 AND name = $4",
+                &[&org_id, &hub, &peer, &name],
+            )
+            .await?;
+        }
+    }
+    if advanced > 0 {
+        changes::notify_id(engine, org_id, vec![Change::OrgInbox]);
+    }
+    Ok(())
+}
+
+/// Fetch a hub thread's verified square PNG picture for desktop display: reads `ot.hub_thread_pictures` first
+/// (strictly matched against the thread's current `hub_ref`, `peer_owner`, `revision` and `sha256`), and on a
+/// cache miss fetches on demand from a connected hub holding the thread. Returns `Ok(None)` when unset,
+/// removed, offline, unsupported or unreadable (never fabricates a picture).
+#[nolog]
+pub async fn get_picture(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str) -> Result<Option<PictureRecord>> {
+    let peer = hub_threads::peer_of(peer)?;
+    if !hub_threads::valid_name(name) {
+        return Ok(None);
+    }
+    let rows: Vec<(String, String, String, Option<PictureMeta>)> = {
+        let c = engine.db.get().await?;
+        c.query(
+            "SELECT hub, hub_ref, coalesce(peer_owner, ''), picture_meta
+               FROM ot.hub_threads
+              WHERE org_id = $1 AND peer = $2 AND name = $3
+              ORDER BY hub",
+            &[&org_id, &peer, &name],
+        )
+        .await?
+        .iter()
+        .map(|r| {
+            let meta = r
+                .get::<_, Option<Value>>(3)
+                .and_then(|v| serde_json::from_value::<PictureMeta>(v).ok())
+                .filter(PictureMeta::valid);
+            (r.get(0), r.get(1), r.get(2), meta)
+        })
+        .collect()
+    };
+    let mut winning: Option<PictureMeta> = None;
+    for (_, _, _, meta) in &rows {
+        if let Some(m) = meta {
+            if winning.as_ref().is_none_or(|w| m.revision > w.revision) {
+                winning = Some(m.clone());
+            }
+        }
+    }
+    let Some(winning) = winning else { return Ok(None) };
+    let Some(want_sha) = winning.sha256.as_deref() else { return Ok(None) };
+    // Check DB cache scoped to an active row carrying the winning revision & hash.
+    {
+        let c = engine.db.get().await?;
+        if let Some(r) = c
+            .query_opt(
+                "SELECT p.revision, p.sha256, p.width, p.height, p.bytes, p.data
+                   FROM ot.hub_thread_pictures p
+                   JOIN ot.hub_threads t
+                     ON t.org_id = p.org_id AND t.hub = p.hub AND t.peer = p.peer AND t.name = p.name
+                    AND t.hub_ref = p.hub_ref AND coalesce(t.peer_owner, '') = p.peer_owner
+                  WHERE p.org_id = $1 AND p.peer = $2 AND p.name = $3
+                    AND p.revision = $4 AND p.sha256 = $5
+                  LIMIT 1",
+                &[&org_id, &peer, &name, &winning.revision, &want_sha],
+            )
+            .await?
+        {
+            let data: Vec<u8> = r.get(5);
+            let width = r.get::<_, i32>(2) as u32;
+            let height = r.get::<_, i32>(3) as u32;
+            let bytes = r.get::<_, i32>(4) as u32;
+            let record = PictureRecord {
+                meta: PictureMeta {
+                    revision: r.get(0),
+                    sha256: Some(r.get(1)),
+                    width,
+                    height,
+                    bytes,
+                },
+                data: Some(B64.encode(&data)),
+            };
+            if record.decoded().is_ok_and(|b| b.is_some()) {
+                return Ok(Some(record));
+            }
+        }
+    }
+    if super::offline() {
+        return Ok(None);
+    }
+    let parts = engine.net.parts.load_full();
+    let Some(p) = parts.iter().find(|p| p.org_id == org_id).cloned() else {
+        return Ok(None);
+    };
+    let retry_key = (org_id, peer.clone(), name.to_string(), winning.revision.clone());
+    if engine.net.threads.picture_tried.pin().get(&retry_key).is_some_and(|at| at.elapsed() < PICTURE_RETRY) {
+        return Ok(None);
+    }
+    let _slot = engine.net.threads.picture_slots.acquire().await?;
+    let address = peer.trim_start_matches("@net:");
+    // Prefer hubs already advertising the winning revision, then any other hub holding the thread.
+    let mut candidates: Vec<&(String, String, String, Option<PictureMeta>)> =
+        rows.iter().filter(|(_, _, _, m)| m.as_ref().is_some_and(|m| m.revision == winning.revision)).collect();
+    for row in &rows {
+        if !candidates.iter().any(|c| c.0 == row.0) {
+            candidates.push(row);
+        }
+    }
+    for (hid, hub_ref, peer_owner, _) in candidates {
+        let Some((_, addr)) = p.hubs.iter().find(|(h, _)| h == hid).filter(|(h, _)| p.registered.contains(h)) else {
+            continue;
+        };
+        if presence::hub_features_known(engine, org_id, hid, addr).await.is_some_and(|f| !f.thread_pictures) {
+            continue;
+        }
+        let mut req = HTTP
+            .get(format!("{addr}/api/threads/picture"))
+            .timeout(Duration::from_secs(10))
+            .header("X-Org-Auth", p.auth())
+            .query(&[("with", address), ("thread", name), ("slug", p.net_slug.as_str())]);
+        if !hub_ref.is_empty() {
+            req = req.query(&[("thread_ref", hub_ref.as_str())]);
+        }
+        let Ok(resp) = request(engine, &[org_id], req).await else { continue };
+        let Ok((200, answer)) = read_bounded_json(resp).await else { continue };
+        let expected_owner = (!peer_owner.is_empty()).then_some(peer_owner.as_str());
+        match accept_picture(&answer, hub_ref, expected_owner, Some(&winning.revision)) {
+            Ok(Some((record, Some(png)))) => {
+                let effective_owner = if peer_owner.is_empty() {
+                    answer["peer_owner"].as_str().unwrap_or("")
+                } else {
+                    peer_owner.as_str()
+                };
+                let _ = cache_picture(engine, org_id, hid, &peer, name, hub_ref, effective_owner, &record.meta, Some(&png)).await;
+                engine.net.threads.picture_tried.pin().remove(&retry_key);
+                return Ok(Some(record));
+            }
+            Ok(Some((record, None))) => {
+                let effective_owner = if peer_owner.is_empty() {
+                    answer["peer_owner"].as_str().unwrap_or("")
+                } else {
+                    peer_owner.as_str()
+                };
+                let _ = cache_picture(engine, org_id, hid, &peer, name, hub_ref, effective_owner, &record.meta, None).await;
+                return Ok(None);
+            }
+            _ => continue,
+        }
+    }
+    let tried = engine.net.threads.picture_tried.pin();
+    if tried.len() >= 256 {
+        if let Some(oldest) = tried.iter().min_by_key(|(_, at)| **at).map(|(k, _)| k.clone()) {
+            tried.remove(&oldest);
+        }
+    }
+    tried.insert(retry_key, Instant::now());
+    Ok(None)
+}
+
+/// Set or remove a thread's picture on every hub that holds the thread, minting a logical LWW revision strictly
+/// above every observed revision and storing the verified winning result in `ot.hub_threads` and
+/// `ot.hub_thread_pictures`.
+#[nolog]
+pub async fn set_picture(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str, mut prepared: PictureRecord) -> Result<PictureRecord> {
+    let peer = hub_threads::peer_of(peer)?;
+    let address = peer.trim_start_matches("@net:").to_string();
+    if !hub_threads::valid_name(name) {
+        crate::refuse!(BadRequest, "{}", hub_threads::NAME_RULE);
+    }
+    if super::offline() {
+        crate::refuse!(Unprocessable, "network mail (@net:) is paused for this run (the engine started in safe start)");
+    }
+    let held: Vec<(String, String, String, Option<PictureMeta>)> = {
+        let c = engine.db.get().await?;
+        c.query(
+            "SELECT hub, hub_ref, coalesce(peer_owner, ''), picture_meta
+               FROM ot.hub_threads
+              WHERE org_id = $1 AND peer = $2 AND name = $3
+              ORDER BY hub",
+            &[&org_id, &peer, &name],
+        )
+        .await?
+        .iter()
+        .map(|r| {
+            let meta = r
+                .get::<_, Option<Value>>(3)
+                .and_then(|v| serde_json::from_value::<PictureMeta>(v).ok())
+                .filter(PictureMeta::valid);
+            (r.get(0), r.get(1), r.get(2), meta)
+        })
+        .collect()
+    };
+    if held.is_empty() {
+        crate::refuse!(NotFound, "no thread named {name} with {peer} on this organization's mail hubs (orgtree_thread action=list shows them)");
+    }
+    let mut observed: Option<PictureMeta> = None;
+    for (_, _, _, meta) in &held {
+        if let Some(m) = meta {
+            if observed.as_ref().is_none_or(|o| m.revision > o.revision) {
+                observed = Some(m.clone());
+            }
+        }
+    }
+    let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+    prepared.meta.revision = pic_wire::next_revision_timed(observed.as_ref(), now_ms)?;
+    prepared.decoded()?;
+
+    let parts = engine.net.parts.load_full();
+    let Some(p) = parts.iter().find(|p| p.org_id == org_id) else {
+        crate::refuse!(Unprocessable, "no mail hub is connected for this organization (its org mailbox is closed, or no hub is enabled); nothing was changed");
+    };
+    let mut done = 0usize;
+    let mut winning = prepared.clone();
+    let mut failed: Vec<String> = Vec::new();
+    for (hid, hub_ref, peer_owner, _) in &held {
+        let label = hub_label(engine, p, hid);
+        let Some((_, addr)) = p.hubs.iter().find(|(h, _)| h == hid).filter(|(h, _)| p.registered.contains(h)) else {
+            failed.push(format!("{label} (not connected)"));
+            continue;
+        };
+        if presence::hub_features_known(engine, org_id, hid, addr).await.is_some_and(|f| !f.thread_pictures) {
+            failed.push(format!("{label} (it has no thread picture support: thread pictures need a mail hub with the thread_pictures feature)"));
+            continue;
+        }
+        let mut ask = json!({ "with": address, "thread": name, "slug": p.net_slug, "picture": &prepared });
+        if !hub_ref.is_empty() {
+            ask["thread_ref"] = json!(hub_ref);
+        }
+        let res = request(
+            engine,
+            &[org_id],
+            HTTP.post(format!("{addr}/api/threads/picture")).timeout(Duration::from_secs(15)).header("X-Org-Auth", p.auth()).json(&ask),
+        )
+        .await;
+        let resp = match res {
+            Ok(r) => r,
+            Err(e) => {
+                failed.push(format!("{label} ({})", request_error(&e)));
+                continue;
+            }
+        };
+        let (code, answer) = match read_bounded_json(resp).await {
+            Ok(v) => v,
+            Err(e) => {
+                failed.push(format!("{label} ({e})"));
+                continue;
+            }
+        };
+        match code {
+            200 => {
+                let expected_owner = (!peer_owner.is_empty()).then_some(peer_owner.as_str());
+                match accept_picture(&answer, hub_ref, expected_owner, None) {
+                    Ok(Some((record, bytes))) => {
+                        if let Some(t) = parse(&answer["thread"]) {
+                            hub_threads::hear_news(engine, org_id, hid, &p.net_slug, &[News::Was(t)], None).await?;
+                        }
+                        let effective_owner = if peer_owner.is_empty() {
+                            answer["peer_owner"].as_str().unwrap_or("")
+                        } else {
+                            peer_owner.as_str()
+                        };
+                        cache_picture(engine, org_id, hid, &peer, name, hub_ref, effective_owner, &record.meta, bytes.as_deref()).await?;
+                        if record.meta.revision >= winning.meta.revision {
+                            winning = record;
+                        }
+                        done += 1;
+                    }
+                    _ => failed.push(format!("{label} (its answer carried no valid thread picture)")),
+                }
+            }
+            404 => failed.push(format!("{label} (it has no thread picture support: thread pictures need a mail hub with the thread_pictures feature)")),
+            422 if answer["unknown_thread"].is_string() => {
+                let gone = News::Gone { id: hub_ref.clone(), with: address.clone(), thread: name.to_string() };
+                hub_threads::hear_news(engine, org_id, hid, &p.net_slug, &[gone], None).await?;
+                failed.push(format!("{label} (it has no such thread any more)"));
+            }
+            401 => {
+                let _ = set_registered(engine, org_id, hid, None).await;
+                kick(engine);
+                failed.push(format!("{label} (it did not recognize this organization; registering again)"));
+            }
+            403 => failed.push(format!("{label} ({})", forbidden(&address, &answer))),
+            _ => failed.push(format!("{label} ({})", answer["detail"].as_str().map(|d| crate::util::gist(d, 200)).unwrap_or_else(|| format!("HTTP {code}")))),
+        }
+    }
+    if failed.is_empty() {
+        return Ok(winning);
+    }
+    if done == 0 {
+        crate::refuse!(Unprocessable, "thread {name} with {peer}'s picture was not updated: {}", failed.join("; "));
+    }
+    crate::refuse!(Unprocessable, "thread {name} with {peer}'s picture was updated on {done} mail hub(s), but not on: {}", failed.join("; "));
 }
 
 // ------------------------------------------------------------ sending
@@ -966,5 +1444,54 @@ mod tests {
         // an answer to a poll for several changes nothing
         a.answered(&[(2, "7".into()), (3, "9".into())]);
         assert!(a.refused.contains(&1));
+    }
+
+    #[test]
+    #[nolog]
+    fn thread_picture_metadata_and_answers_are_strictly_verified() {
+        let mut bytes = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut bytes, 2, 2);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().unwrap().write_image_data(&[9; 16]).unwrap();
+        }
+        let rev1 = pic_wire::next_revision_timed(None, 1_700_000_000_000).unwrap();
+        let rec1 = pic_wire::from_png(rev1.clone(), bytes, 2).unwrap();
+        let rev2 = pic_wire::next_revision_timed(Some(&rec1.meta), 1_700_000_000_000).unwrap();
+        let gone = PictureRecord::removed(rev2.clone());
+
+        let mut raw = thread("17", "open");
+        raw["picture"] = serde_json::to_value(&rec1.meta).unwrap();
+        let parsed = parse(&raw).unwrap();
+        assert_eq!(parsed.peer_owner.as_deref(), Some("tok"));
+        assert_eq!(parsed.picture.as_ref(), Some(&rec1.meta));
+        // malformed picture metadata is ignored rather than poisoning the thread object
+        let mut bad_meta = thread("17", "open");
+        bad_meta["picture"] = json!({"revision": "bad", "sha256": null, "width": 0, "height": 0, "bytes": 0});
+        assert!(parse(&bad_meta).unwrap().picture.is_none());
+
+        let good_ans = json!({ "id": "17", "peer_owner": "tok", "picture": rec1 });
+        let (got, png) = accept_picture(&good_ans, "17", Some("tok"), Some(&rev1)).unwrap().unwrap();
+        assert_eq!(got.meta, rec1.meta);
+        assert!(png.is_some());
+
+        // tombstone accepted with None bytes
+        let gone_ans = json!({ "id": "17", "peer_owner": "tok", "picture": gone });
+        let (got_gone, no_png) = accept_picture(&gone_ans, "17", Some("tok"), Some(&rev1)).unwrap().unwrap();
+        assert_eq!(got_gone.meta.revision, rev2);
+        assert!(no_png.is_none());
+
+        // rejects wrong id, changed peer_owner, stale revision, tampered PNG
+        assert!(accept_picture(&good_ans, "18", Some("tok"), None).is_err());
+        assert!(accept_picture(&good_ans, "17", Some("other"), None).is_err());
+        assert!(accept_picture(&good_ans, "17", Some("tok"), Some(&rev2)).is_err());
+        let mut bad_bytes = rec1.clone();
+        bad_bytes.data = Some(B64.encode(b"not-a-png"));
+        assert!(accept_picture(&json!({ "id": "17", "peer_owner": "tok", "picture": bad_bytes }), "17", Some("tok"), None).is_err());
+
+        let hub = |label: &str, version: Option<&str>, asked: bool| Tried { label: format!("mail hub {label}"), version: version.map(str::to_string), asked };
+        let why = no_thread_picture_hub("alex.3f9c2a", &[hub("office", Some("2.7.0"), true)], true);
+        assert!(why.contains("thread_pictures") && why.contains("nothing was created"), "{why}");
     }
 }

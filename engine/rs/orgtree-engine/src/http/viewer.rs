@@ -118,6 +118,7 @@ pub const DENIED_FOR_VIEWER: &[&str] = &[
     "/api/orgs/{slug}/net/lockdown/set-aside/{id}",
     "/api/orgs/{slug}/org_inbox/read",
     "/api/orgs/{slug}/org_inbox/threads",
+    "/api/orgs/{slug}/org_inbox/threads/picture",
     "/api/orgs/{slug}/audiences",
     "/api/orgs/{slug}/reply-source",
     "/api/orgs/{slug}/agents/{node}/files",

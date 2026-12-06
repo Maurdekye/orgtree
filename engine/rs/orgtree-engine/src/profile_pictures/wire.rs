@@ -45,6 +45,16 @@ pub fn next_revision(observed: Option<&PictureMeta>) -> Result<String> {
         .checked_add(1).ok_or_else(||Error::Invalid("Picture revision is exhausted".into()))?;
     Ok(format!("{n:020}-{}",uuid::Uuid::new_v4().simple()))
 }
+/// Revision for shared two-party objects (hub thread pictures): strictly advances
+/// past `observed` and floors at `now_ms` so concurrent edits by either party
+/// converge by LWW without regressing when clocks skew backward.
+#[nolog]
+pub fn next_revision_timed(observed: Option<&PictureMeta>, now_ms: u64) -> Result<String> {
+    let prev = observed.map(|m| revision_counter(&m.revision).unwrap_or(0)).unwrap_or(0);
+    let bumped = prev.checked_add(1).ok_or_else(|| Error::Invalid("Picture revision is exhausted".into()))?;
+    let n = bumped.max(now_ms).max(1);
+    Ok(format!("{n:020}-{}", uuid::Uuid::new_v4().simple()))
+}
 impl PictureMeta {
     #[nolog]
     pub fn valid(&self) -> bool {
@@ -126,5 +136,10 @@ mod tests {
         assert!(b.decoded().unwrap().is_none());
         for rev in ["", "1-a", "00000000000000000000-00000000000000000000000000000001"] { assert!(revision_counter(rev).is_none()); }
         let mut bad=b.clone(); bad.data=Some("old bytes".into()); assert!(bad.decoded().is_err());
+        let t1 = PictureRecord::removed(next_revision_timed(None, 1_700_000_000_000).unwrap());
+        let t2 = PictureRecord::removed(next_revision_timed(Some(&t1.meta), 1_600_000_000_000).unwrap());
+        assert_eq!(revision_counter(&t1.meta.revision), Some(1_700_000_000_000));
+        assert_eq!(revision_counter(&t2.meta.revision), Some(1_700_000_000_001));
+        assert!(t1.meta.revision < t2.meta.revision);
     }
 }

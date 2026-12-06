@@ -18,7 +18,7 @@ use std::sync::Arc;
 pub async fn run(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Result<Done> {
     let input: Args = serde_json::from_value(args.clone()).map_err(|_| {
         UserError::BadRequest(
-            "expected action (list, create, grant, revoke, close, reopen, request or deny) with peer (@net:<address>), thread (its name), agent or project (the node), role (primary or weak), preset and reason as text"
+            "expected action (list, create, grant, revoke, close, reopen, picture, request or deny) with peer (@net:<address>), thread (its name), agent or project (the node), role (primary or weak), preset, reason, picture path, crop {x,y,size} or remove"
                 .into(),
         )
     })?;

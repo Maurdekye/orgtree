@@ -114,6 +114,8 @@ pub struct ThreadView {
     pub created_by: Option<String>,
     pub state_by: Option<String>,
     pub state_at: Option<DateTime<Utc>>,
+    /// Mail hub 2.8.0+ (`thread_pictures`): active square PNG picture metadata (None when unset or removed)
+    pub picture: Option<crate::profile_pictures::wire::PictureMeta>,
 }
 
 /// The desktop's and the tool's form of a thread (contract section 11).
@@ -129,6 +131,7 @@ pub fn view_json(t: &ThreadView) -> Value {
         "listening": t.listening, "active_now": t.active_now,
         "peer_active_now": t.peer_active_now, "peer_active_at": t.peer_active_at.map(crate::util::iso),
         "state_by": t.state_by,
+        "picture": t.picture,
     })
 }
 
@@ -251,6 +254,7 @@ fn blank(peer: &str, name: &str, known: bool) -> ThreadView {
     ThreadView {
         peer: peer.to_string(), name: name.to_string(), open: false, hubs: Vec::new(), known, binder: None, binders: Vec::new(), weak: Vec::new(),
         listening: false, active_now: false, peer_active_now: false, peer_active_at: None, created_by: None, state_by: None, state_at: None,
+        picture: None,
     }
 }
 
@@ -284,13 +288,14 @@ async fn views(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>, na
     }
     let rows = c
         .query(
-            "SELECT peer, name, hub, open, created_by, state_by, state_at, peer_active_now, peer_active_at
+            "SELECT peer, name, hub, open, created_by, state_by, state_at, peer_active_now, peer_active_at, picture_meta
                FROM ot.hub_threads WHERE org_id = $1 AND ($2::text IS NULL OR peer = $2) AND ($3::text IS NULL OR name = $3)
               ORDER BY peer, name, hub",
             &[&org, &peer, &name],
         )
         .await?;
     let mut out: BTreeMap<(String, String), ThreadView> = BTreeMap::new();
+    let mut best_pics: BTreeMap<(String, String), crate::profile_pictures::wire::PictureMeta> = BTreeMap::new();
     for r in &rows {
         let key: (String, String) = (r.get(0), r.get(1));
         let v = out.entry(key.clone()).or_insert_with(|| blank(&key.0, &key.1, true));
@@ -299,6 +304,15 @@ async fn views(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>, na
         let state_at: Option<DateTime<Utc>> = r.get(6);
         let active: Option<bool> = r.get(7);
         let active_at: Option<DateTime<Utc>> = r.get(8);
+        if let Some(meta) = r
+            .get::<_, Option<Value>>(9)
+            .and_then(|raw| serde_json::from_value::<crate::profile_pictures::wire::PictureMeta>(raw).ok())
+            .filter(crate::profile_pictures::wire::PictureMeta::valid)
+        {
+            if best_pics.get(&key).is_none_or(|cur| meta.revision > cur.revision) {
+                best_pics.insert(key.clone(), meta);
+            }
+        }
         // open while any hub that holds it says so
         v.open |= open;
         merge_peer_activity(&hub, &key.0, active, active_at, &effective_ctx, &mut v.peer_active_now, &mut v.peer_active_at);
@@ -310,6 +324,12 @@ async fn views(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>, na
         if v.state_by.is_none() || (state_at.is_some() && state_at > v.state_at) {
             v.state_by = state_by;
             v.state_at = state_at;
+        }
+    }
+    for (key, meta) in best_pics {
+        if let Some(v) = out.get_mut(&key) {
+            // A winning removal tombstone (sha256: None) suppresses older hubs' pictures and surfaces as None.
+            v.picture = meta.sha256.is_some().then_some(meta);
         }
     }
     for (p, n, link) in links(c, org, peer, name).await? {
@@ -516,9 +536,10 @@ pub async fn hear_news(engine: &std::sync::Arc<Engine>, org_id: i64, hub: &str, 
         match op {
             // what the other side reported belongs to the thread it reported it for: another id starts with none
             Op::Put(t) => {
+                let pic_json: Option<Value> = t.picture.as_ref().and_then(|p| serde_json::to_value(p).ok());
                 tx.execute(
-                    "INSERT INTO ot.hub_threads AS t (org_id, hub, peer, name, hub_ref, open, rev, created_by, created_at, state_by, state_at, peer_active_at, stale)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, false)
+                    "INSERT INTO ot.hub_threads AS t (org_id, hub, peer, name, hub_ref, open, rev, created_by, created_at, state_by, state_at, peer_active_at, peer_owner, picture_meta, stale)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, false)
                      ON CONFLICT (org_id, hub, peer, name) DO UPDATE SET
                        peer_listening = NULL,
                        peer_active_now = CASE WHEN t.hub_ref = EXCLUDED.hub_ref THEN t.peer_active_now END,
@@ -529,9 +550,20 @@ pub async fn hear_news(engine: &std::sync::Arc<Engine>, org_id: i64, hub: &str, 
                          ELSE t.peer_active_at
                        END,
                        our_active_at = CASE WHEN t.hub_ref = EXCLUDED.hub_ref THEN t.our_active_at END,
+                       peer_owner = CASE
+                         WHEN t.hub_ref <> EXCLUDED.hub_ref THEN EXCLUDED.peer_owner
+                         ELSE coalesce(EXCLUDED.peer_owner, t.peer_owner)
+                       END,
+                       picture_meta = CASE
+                         WHEN t.hub_ref <> EXCLUDED.hub_ref THEN EXCLUDED.picture_meta
+                         WHEN t.peer_owner IS NOT NULL AND EXCLUDED.peer_owner IS NOT NULL AND t.peer_owner <> EXCLUDED.peer_owner THEN EXCLUDED.picture_meta
+                         WHEN EXCLUDED.picture_meta IS NULL THEN t.picture_meta
+                         WHEN t.picture_meta IS NULL OR (EXCLUDED.picture_meta->>'revision') COLLATE \"C\" > (t.picture_meta->>'revision') COLLATE \"C\" THEN EXCLUDED.picture_meta
+                         ELSE t.picture_meta
+                       END,
                        hub_ref = EXCLUDED.hub_ref, open = EXCLUDED.open, rev = EXCLUDED.rev, created_by = EXCLUDED.created_by,
                        created_at = EXCLUDED.created_at, state_by = EXCLUDED.state_by, state_at = EXCLUDED.state_at, stale = false",
-                    &[&org_id, &hub, &format!("@net:{}", t.with), &t.thread, &t.id, &t.open, &t.rev, &t.created_by, &t.created_at, &t.state_by, &t.state_at, &t.active_at],
+                    &[&org_id, &hub, &format!("@net:{}", t.with), &t.thread, &t.id, &t.open, &t.rev, &t.created_by, &t.created_at, &t.state_by, &t.state_at, &t.active_at, &t.peer_owner, &pic_json],
                 )
                 .await?;
             }
@@ -589,6 +621,21 @@ pub async fn hear_news(engine: &std::sync::Arc<Engine>, org_id: i64, hub: &str, 
               WHERE i.org_id = $1 AND i.dir = 'out' AND i.state = 'queued' AND i.hub_thread IS NOT NULL AND i.thread_refs IS NOT NULL
                 AND EXISTS (SELECT 1 FROM jsonb_each(i.thread_refs) e WHERE NOT EXISTS (
                         SELECT 1 FROM ot.hub_threads t WHERE t.org_id = i.org_id AND t.peer = i.peer AND t.name = i.hub_thread AND t.hub = e.key AND to_jsonb(t.hub_ref) = e.value))",
+            &[&org_id],
+        )
+        .await?;
+        // Cached thread picture bytes stay strictly scoped to live rows with matching hub_ref, peer_owner, revision and sha256.
+        tx.execute(
+            "DELETE FROM ot.hub_thread_pictures p
+              WHERE p.org_id = $1
+                AND NOT EXISTS (
+                  SELECT 1 FROM ot.hub_threads t
+                   WHERE t.org_id = p.org_id AND t.hub = p.hub AND t.peer = p.peer AND t.name = p.name
+                     AND t.hub_ref = p.hub_ref
+                     AND coalesce(t.peer_owner, '') = p.peer_owner
+                     AND t.picture_meta->>'revision' = p.revision
+                     AND t.picture_meta->>'sha256' = p.sha256
+                )",
             &[&org_id],
         )
         .await?;

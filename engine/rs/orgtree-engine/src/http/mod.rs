@@ -131,6 +131,7 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .route("/api/orgs/{slug}/watchdogs", get(dogs::watchdogs_get).post(dogs::watchdog))
         .route("/api/orgs/{slug}/org_inbox", get(orginbox::list))
         .route("/api/orgs/{slug}/org_inbox/threads", get(hub_threads::list).post(hub_threads::act))
+        .route("/api/orgs/{slug}/org_inbox/threads/picture", get(hub_threads::get_picture).post(hub_threads::set_picture).layer(axum::extract::DefaultBodyLimit::max(7*1024*1024)))
         .route("/api/orgs/{slug}/transfers", get(orginbox::transfers))
         .route("/api/orgs/{slug}/transfers/{id}", post(orginbox::transfer_change))
         .route("/api/orgs/{slug}/net", get(orginbox::net))
@@ -1033,7 +1034,7 @@ mod org_inbox_wire_tests {
     #[test]
     fn org_inbox_wire_bodies_are_quiet_with_exact_route_boundaries() {
         let headers = axum::http::HeaderMap::new();
-        for path in ["/api/orgs/fixture/org_inbox", "/api/orgs/fixture/org_inbox/read", "/api/orgs/fixture/org_inbox/unknown-child"] { assert!(quiet_body(path, &headers), "{path}"); }
+        for path in ["/api/orgs/fixture/org_inbox", "/api/orgs/fixture/org_inbox/read", "/api/orgs/fixture/org_inbox/threads/picture", "/api/orgs/fixture/org_inbox/unknown-child"] { assert!(quiet_body(path, &headers), "{path}"); }
         for path in ["/api/orgs/fixture/org_inbox-extra", "/api/orgs/org_inbox/nodes", "/api/orgs/fixture/net"] { assert!(!quiet_body(path, &headers), "{path}"); }
     }
 }

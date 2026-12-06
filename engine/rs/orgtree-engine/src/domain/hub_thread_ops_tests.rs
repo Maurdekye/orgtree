@@ -80,7 +80,7 @@ impl World {
     /// The hub says the thread is there (its answer to a create, or its news).
     #[nolog]
     async fn known(&self, id: &str, name: &str, open: bool, rev: i64) {
-        let t = HubThread { id: id.into(), with: WITH.into(), thread: name.into(), open, rev, created_by: Some(OURS.into()), created_at: None, state_by: Some(OURS.into()), state_at: None, active_at: None };
+        let t = HubThread { id: id.into(), with: WITH.into(), thread: name.into(), open, rev, created_by: Some(OURS.into()), created_at: None, state_by: Some(OURS.into()), state_at: None, active_at: None, peer_owner: None, picture: None };
         hub_threads::hear_news(&self.e, self.org, HUB, OURS, &[News::Is(t)], None).await.unwrap();
     }
     #[nolog]
@@ -1741,7 +1741,7 @@ async fn a_hub_without_threads_refuses_a_new_thread_before_anything_is_written()
     // 6. REOPENING asks only the hubs that have threads (review, @threads-astra): the thread is known on both
     //    (a row kept from when the older endpoint had it); the older hub is named and not asked
     for hub in ["old-first", "new-second"] {
-        let t = HubThread { id: "t-held".into(), with: contact.into(), thread: "kept".into(), open: false, rev: 1, created_by: Some(OURS.into()), created_at: None, state_by: Some(OURS.into()), state_at: None, active_at: None };
+        let t = HubThread { id: "t-held".into(), with: contact.into(), thread: "kept".into(), open: false, rev: 1, created_by: Some(OURS.into()), created_at: None, state_by: Some(OURS.into()), state_at: None, active_at: None, peer_owner: None, picture: None };
         hub_threads::hear_news(&w.e, w.org, hub, OURS, &[News::Is(t)], None).await.unwrap();
     }
     let held = || async {
@@ -2424,4 +2424,109 @@ async fn our_side_reads_beyond_2000_primary_bindings() {
         Some(&(true, true)),
         "2,001st binding must retain active_now=true instead of disappearing past LIMIT 2000"
     );
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn thread_pictures_enforce_permissions_turnover_tombstone_and_cache_invalidation() {
+    faked(vec![], async {
+        let w = world().await;
+        // Place a valid PNG inside the org's shared notes folder (readable by every agent via docs::readable)
+        // and another outside every agent's folder scope to verify scope enforcement.
+        let img_dir = w.e.cfg.org_notes_dir("thread-a");
+        std::fs::create_dir_all(&img_dir).unwrap();
+        let png_path = img_dir.join("badge.png");
+        let outside_dir = std::env::temp_dir().join(format!("ot-tp-outside-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        let outside_png = outside_dir.join("secret.png");
+        let mut png_bytes = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png_bytes, 4, 4);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().unwrap().write_image_data(&[42; 64]).unwrap();
+        }
+        std::fs::write(&png_path, &png_bytes).unwrap();
+        std::fs::write(&outside_png, &png_bytes).unwrap();
+
+        // Bind thread "art" to scout, give kid a weak link; leaf is unrelated.
+        w.known("t1", "art", true, 1).await;
+        w.run(&Actor::User, json!({"action": "grant", "peer": PEER, "thread": "art", "agent": "scout"})).await.unwrap();
+        w.run(&Actor::User, json!({"action": "grant", "peer": PEER, "thread": "art", "agent": "kid", "role": "weak"})).await.unwrap();
+
+        // Weak link and unrelated agent are refused (same Forbidden, cannot probe or set).
+        let weak_err = w.run(&who(w.kid, "kid"), json!({"action": "picture", "peer": PEER, "thread": "art", "picture": png_path.to_string_lossy()})).await.unwrap_err();
+        assert!(said(&weak_err).contains("weak link"), "{}", said(&weak_err));
+        let other_err = w.run(&who(w.leaf, "leaf"), json!({"action": "picture", "peer": PEER, "thread": "art", "remove": true})).await.unwrap_err();
+        assert!(said(&other_err).contains("may not change the picture"), "{}", said(&other_err));
+
+        // Bound agent cannot read an image outside its folder scope.
+        let scope_err = w.run(&who(w.scout, "scout"), json!({"action": "picture", "peer": PEER, "thread": "art", "picture": outside_png.to_string_lossy()})).await.unwrap_err();
+        assert!(said(&scope_err).contains("outside your working folder"), "{}", said(&scope_err));
+
+        // Actor::User cannot pass a local host file path through action=picture.
+        let user_path_err = w.run(&Actor::User, json!({"action": "picture", "peer": PEER, "thread": "art", "picture": png_path.to_string_lossy()})).await.unwrap_err();
+        assert!(said(&user_path_err).contains("agents only"), "{}", said(&user_path_err));
+
+        // Bound agent scout sets the picture from its readable folder; bytes stay out of tool output and audit.
+        let set_out = w.run(&who(w.scout, "scout"), json!({"action": "picture", "peer": PEER, "thread": "art", "picture": png_path.to_string_lossy()})).await.unwrap();
+        assert_eq!(set_out["updated"], json!(true));
+        assert_eq!(set_out["removed"], json!(false));
+        assert!(set_out["picture"]["sha256"].is_string(), "{set_out}");
+        assert!(set_out["picture"].get("data").is_none(), "tool output must not carry image bytes: {set_out}");
+
+        let view = hub_threads::get(&w.c, w.org, PEER, "art").await.unwrap().unwrap();
+        let meta1 = view.picture.clone().expect("active picture meta exposed on ThreadView");
+        let cached = crate::net::threads::get_picture(&w.e, w.org, PEER, "art").await.unwrap().expect("cached PNG served");
+        assert_eq!(cached.meta.sha256, meta1.sha256);
+        assert!(cached.data.is_some());
+
+        // Cross-hub tombstone wins over an older active picture on another hub.
+        let older_pic = HubThread {
+            id: "t2".into(), with: WITH.into(), thread: "art".into(), open: true, rev: 1,
+            created_by: Some(OURS.into()), created_at: None, state_by: Some(OURS.into()), state_at: None,
+            active_at: None, peer_owner: Some("owner-a".into()), picture: Some(meta1.clone()),
+        };
+        hub_threads::hear_news(&w.e, w.org, "hub2", OURS, &[News::Is(older_pic)], None).await.unwrap();
+        // Remove via user (Actor::User remove=true is allowed).
+        let rem_out = w.run(&Actor::User, json!({"action": "picture", "peer": PEER, "thread": "art", "remove": true})).await.unwrap();
+        assert_eq!(rem_out["removed"], json!(true));
+        assert!(rem_out["picture"].is_null(), "{rem_out}");
+        let view_after = hub_threads::get(&w.c, w.org, PEER, "art").await.unwrap().unwrap();
+        assert!(view_after.picture.is_none(), "removed picture must surface as None across hubs");
+        let cached_rows: i64 = w.c.query_one("SELECT count(*) FROM ot.hub_thread_pictures WHERE org_id = $1", &[&w.org]).await.unwrap().get(0);
+        assert_eq!(cached_rows, 0, "removal clears cached bytes");
+
+        // Re-set via desktop prepared bytes, then verify thread incarnation turnover (new hub_ref) drops metadata and cache.
+        let prepared = crate::profile_pictures::image::prepare(Some(png_bytes.clone()), Default::default()).await.unwrap();
+        let saved = set_picture_prepared(&w.e, w.org, &Actor::User, PEER, "art", prepared).await.unwrap();
+        assert!(saved.meta.sha256.is_some());
+        let cached_before: i64 = w.c.query_one("SELECT count(*) FROM ot.hub_thread_pictures WHERE org_id = $1 AND hub = $2", &[&w.org, &HUB]).await.unwrap().get(0);
+        assert_eq!(cached_before, 1);
+        let replaced = HubThread {
+            id: "t1-new".into(), with: WITH.into(), thread: "art".into(), open: true, rev: 1,
+            created_by: Some(OURS.into()), created_at: None, state_by: Some(OURS.into()), state_at: None,
+            active_at: None, peer_owner: Some("owner-b".into()), picture: None,
+        };
+        hub_threads::hear_news(&w.e, w.org, HUB, OURS, &[News::Is(replaced)], None).await.unwrap();
+        let cached_after: i64 = w.c.query_one("SELECT count(*) FROM ot.hub_thread_pictures WHERE org_id = $1 AND hub = $2", &[&w.org, &HUB]).await.unwrap().get(0);
+        assert_eq!(cached_after, 0, "new thread incarnation must invalidate cached bytes");
+
+        // Audit entries recorded without image data.
+        let ops: Vec<(String, Value)> = w.c
+            .query("SELECT op, detail FROM ot.events WHERE org_id = $1 AND op LIKE 'thread_picture_%' ORDER BY id", &[&w.org])
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect();
+        assert_eq!(ops.iter().map(|(op, _)| op.as_str()).collect::<Vec<_>>(), ["thread_picture_set", "thread_picture_remove", "thread_picture_set"]);
+        for (_, detail) in &ops {
+            assert!(detail.get("data").is_none(), "audit detail must never contain image bytes: {detail}");
+        }
+        let _ = std::fs::remove_dir_all(&img_dir);
+        let _ = std::fs::remove_dir_all(&outside_dir);
+    })
+    .await;
 }
