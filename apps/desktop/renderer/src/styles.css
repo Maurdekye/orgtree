@@ -7799,6 +7799,8 @@ a.attach-chip:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   min-width: 0;
 }
+/* only the name gives way: the size, download, pencil and x keep their one line */
+.attach-thumbcap > :not(.atc-name) { flex-shrink: 0; white-space: nowrap; }
 .attach-thumbwrap .fc-note { color: var(--dim); font-size: 11px; }
 /* the send_file card, image form: the picture IS the card body */
 .filecard.imgcard {
