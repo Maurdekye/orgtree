@@ -43,6 +43,7 @@ import { localFileLinkAt } from './localfile'
 import { createRefMarkEl, hasRefMark } from './refmarks'
 import { createObjectMentionButton, objectMentionsWrap, useObjectMentionsWrap } from './mentionwrap'
 import { createNetMarkEl, createNetNameEls, isCurrentOrgAddress, ensureNetPicture, hubAddressTitle, netChipClass, netChipLabel, netChipSig, netMention, splitScheme, useNetMentionState } from './netmentions'
+import { createThreadMarkEl, threadMarkSig, useThreadPictureState } from './threadpictures'
 
 /** the attribute that makes an injected chip findable again on the next pass.
  *  It holds the ORIGINAL TOKEN, so undoing the injection is exact — the chip's
@@ -82,9 +83,11 @@ function inSkipped(node: Node): boolean {
  *  gains its real title, a body that loses its handler. Anything the chip puts
  *  on screen belongs in here, or the pass skips a rebuild it needed. */
 function chipSig(r: ResolvedRef, live: boolean): string {
+  const threadPic = r.ref.kind === 'thread' && r.outcome === 'ready'
+    ? threadMarkSig(r.ref.org, r.ref.contact ?? '', r.ref.id) : ''
   return [r.outcome, live ? '1' : '0', r.label, r.why,
     r.tier ?? '', r.atDestination ? '1' : '0', r.copyTitle === undefined ? '0' : '1',
-    r.copyTitle ?? '', r.flare ? `${r.flare.cls}|${r.flare.tip}` : ''].join(' ')
+    r.copyTitle ?? '', r.flare ? `${r.flare.cls}|${r.flare.tip}` : '', threadPic].join(' ')
 }
 
 function hubChipSig(address: string): string {
@@ -190,7 +193,11 @@ function chipEl(doc: Document, r: ResolvedRef,
   if (r.copyTitle !== undefined) el.setAttribute('data-copy-ticket-title', r.copyTitle)
   // the kind's mark on the left of a resolved chip, as `RefChip` draws it
   // @user is a plain identity link, not a mail link: no envelope (USER 2026-11-03 m2ba1f3a2299a, m2157b88ea18e)
-  if (r.outcome === 'ready' && hasRefMark(r.ref.kind) && !(r.ref.kind === 'mail' && r.ref.id === '@user')) el.appendChild(createRefMarkEl(doc, r.ref.kind))
+  if (r.outcome === 'ready' && hasRefMark(r.ref.kind) && !(r.ref.kind === 'mail' && r.ref.id === '@user')) {
+    el.appendChild(r.ref.kind === 'thread'
+      ? createThreadMarkEl(doc, r.ref.org, r.ref.contact ?? '', r.ref.id)
+      : createRefMarkEl(doc, r.ref.kind))
+  }
   // ⚠ APPENDED, NOT ASSIGNED: `textContent =` wipes the model icon above.
   //
   // ⚠ THE TOKEN IS SHOWN ON A FAILED REF, the label only on a live one —
@@ -607,6 +614,7 @@ export function useRefMd(world: RefWorld | null | undefined,
   mentions?: MentionWorld | null) {
   useHubAddressState()
   useNetMentionState()
+  useThreadPictureState()
   useObjectMentionsWrap()
   const host = useRef<HTMLDivElement | null>(null)
   const worldRef = useRef(world)

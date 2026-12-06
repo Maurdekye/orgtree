@@ -20,7 +20,7 @@ import { refNames } from './refnames'
 import { askForMailbox, chatPeerOf, isChatMail, viewMailIn } from '../mailboxpref'
 import { isMailboxViewLabel, mailboxViewEntries, mailPlaceAt } from './mailboxviews'
 import { requestTranscriptMail } from './agentmentions'
-import { hubThreadMenuEntries } from './hubthreadsui'
+import { ThreadPictureDialogHost, hubThreadMenuEntries } from './hubthreadsui'
 
 /** The current org's existing routes, shared by links and direct object menus. */
 export function ObjectNavHost({ org, dogs, openDog, openTicket, openDocument, openMail, focusAgent, toast, isProject, isNode }:
@@ -147,5 +147,5 @@ export function ObjectNavHost({ org, dogs, openDog, openTicket, openDocument, op
         open: () => openTicket(item.slug), toast, staffing, staffError, mention, reply })
     })
   }, org, openMail ? () => openMail({ id: '@user', to: 'user_inbox' }) : undefined)
-  return null
+  return <ThreadPictureDialogHost org={org} toast={toast} primary />
 }

@@ -315,6 +315,15 @@ export interface HubThread {
   peer_active_at?: string | null
   /** which side closed or reopened it last */
   state_by?: string | null
+  /** verified thread picture metadata (Mail hub 2.8.0+ `thread_pictures`); null/absent when unset or removed */
+  picture?: HubThreadPictureMeta | null
+}
+export interface HubThreadPictureMeta {
+  revision: string
+  sha256: string | null
+  width: number
+  height: number
+  bytes: number
 }
 /** A thread audience request the viewer decides (hub-threads.md section 8). */
 export interface HubThreadRequest {

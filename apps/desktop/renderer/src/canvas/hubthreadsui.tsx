@@ -5,31 +5,38 @@
 // ⚠ ONE LINK, ONE BEHAVIOUR. Whatever shows a thread carries `objectNavProps('thread', threadKey, org)`, the hover
 // `threadTitle` and the default click `openOrgInboxThread`; its right-click menu is `hubThreadMenuEntries`, raised
 // by objectnavhost.tsx for the kind `thread`. A new surface uses `ThreadLink`, it does not build its own.
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
-import { getNetRecent, getOrgThreads, orgThreadAction } from '../api'
-import type { OrgThreadAction } from '../api'
+import { getNetRecent, getOrgThreads, getThreadPicture, orgThreadAction, previewOrgPicture, setThreadPicture } from '../api'
+import type { OrgPicture, OrgPictureCrop, OrgThreadAction } from '../api'
 import type { HubThread, NetHub, ToastFn } from '../types'
 import { HubContactChip, ORG_INBOX_CLOSED_TOOLTIP, nodeActivity, openOrgInboxThread, orgInboxThreadRoute, triggerHubAddress } from './agentmentions'
 import { PickField } from './pickfield'
 import type { PickOption } from './pick'
 import { copyToClipboard } from './contextmenu'
 import { AgentName } from './identity'
-import { CloseIcon, HearingIcon } from '../icons'
+import { CloseIcon, EditIcon, HearingIcon } from '../icons'
 import { EventCard, eventSurface } from '../events/card'
 import type { MenuEntry } from './contextmenu'
 import { objectNavProps } from './objectnav'
 import { RefMark } from './refmarks'
 import { refToken, useSeenTick } from './reflinks'
-import { DOG_H, DOG_W } from './shared'
+import { DOG_H, DOG_W, useEsc } from './shared'
+import { ModalOverPins } from './modalpin'
+import './orglogo.css'
+import { SquareCrop } from './SquareCrop'
 import { ORG_INBOX_NOT_HERE } from './threadrefs'
 import {
-  NO_THREADS_HUB, THREAD_FOLD, THREAD_FOLD_W, heldHubThreads, hubThreadOf, hubThreadsOf, hubThreadsSupport,
+  NO_THREADS_HUB, THREAD_FOLD, THREAD_FOLD_W, heldHubThreads, hubThreadHubsOf, hubThreadOf, hubThreadsOf, hubThreadsSupport,
   hubThreadsVersion, mergeThreads, parseThreadKey, presetLinksWords, subscribeHubThreads, threadAddress, threadChipClass,
-  newThreadOff, noThreadsHubWhy, threadBinders, threadChipId, threadChips, threadContacts, threadKey, threadNeedsSeenTick, threadNodeChoices, threadNodeWords, threadPeer, threadRef,
+  newThreadOff, noThreadsHubWhy, threadBinders, threadChipId, threadChips, threadContacts, threadKey, threadNeedsSeenTick, threadNodeChoices, threadNodeWords, threadPeer, threadPictureWhyNot, threadRef,
   presetBinderArg, threadRequestRow, threadRequestWords, threadRowActions, threadRows, threadNameNote, threadSlug, threadTitle, threadsSig, validThreadName,
 } from './hubthreads'
 import type { ThreadInbox, ThreadNode } from './hubthreads'
+import {
+  ThreadPictureMark, closeThreadPictureEditor, hasThreadPictureHost, openThreadPictureEditor,
+  registerThreadPictureHost, seedThreadPicture, useThreadPictureEditor,
+} from './threadpictures'
 
 /** What this window knows of `org`'s threads, kept current (the canvas feeds the store). */
 export function useHubThreads(org: string) {
@@ -89,6 +96,27 @@ export function hubThreadMenuEntries(org: string, key: string, anchor: Element, 
       entries.push({ label: 'Reopen thread', disabled: !!disabled.reopen, title: disabled.reopen,
         onSelect: () => sendThread(org, toast, { action: 'reopen', peer, thread: name }, `Thread ${name} reopened`) })
     }
+    const picWhy = threadPictureWhyNot(thread, hubThreadHubsOf(org))
+    entries.push('sep', {
+      label: thread.picture?.sha256 ? 'Change thread picture…' : 'Set thread picture…',
+      disabled: !!picWhy,
+      title: picWhy ?? undefined,
+      onSelect: () => openThreadPictureEditor({ org, peer, name }),
+    })
+    if (thread.picture?.sha256) {
+      entries.push({
+        label: 'Remove thread picture',
+        disabled: !!picWhy,
+        title: picWhy ?? undefined,
+        onSelect: () => {
+          void setThreadPicture(org, peer, name, null).then((r) => {
+            seedThreadPicture(org, peer, name, null)
+            toast([`Thread picture removed for ${name}`])
+            for (const w of r.warnings ?? []) toast([w])
+          }).catch((e: Error) => toast([`error: ${e.message}`]))
+        },
+      })
+    }
   }
   const ref = threadRef(org, peer, name)
   if (ref) {
@@ -101,8 +129,8 @@ export function hubThreadMenuEntries(org: string, key: string, anchor: Element, 
 
 /** THE LINK to a thread outside running text: the reference chip's look, the shared hover and menu, and a click
  *  that opens the org mailbox window at that thread. */
-export function ThreadLink({ org, peer, name, className, children }: {
-  org: string; peer: string; name: string; className?: string; children?: ReactNode }) {
+export function ThreadLink({ org, peer, name, className, hideMark, children }: {
+  org: string; peer: string; name: string; className?: string; hideMark?: boolean; children?: ReactNode }) {
   useHubThreads(org)
   const thread = hubThreadOf(org, peer, name)
   const nowMs = useSeenTick(threadNeedsSeenTick(thread))
@@ -111,8 +139,149 @@ export function ThreadLink({ org, peer, name, className, children }: {
       title={threadTitle(thread, peer, name, nowMs)}
       {...objectNavProps('thread', threadKey(peer, name), org)}
       onClick={(e) => { e.stopPropagation(); openOrgInboxThread(threadAddress(peer), name) }}>
-      <RefMark kind="thread" />{children ?? name}
+      {!hideMark && <ThreadPictureMark org={org} peer={peer} name={name} />}{children ?? name}
     </button>
+  )
+}
+
+/** Modal dialog to set, crop, or remove a hub thread's picture (reuses SquareCrop + org picture preview limits). */
+export function ThreadPictureDialog({ org, peer, name, toast, onClose, onSaved }: {
+  org: string; peer: string; name: string; toast: ToastFn; onClose: () => void; onSaved?: () => void
+}) {
+  const [loaded, setLoaded] = useState<{ ready: boolean; picture: OrgPicture | null }>({ ready: false, picture: null })
+  const [selected, setSelected] = useState<{ data: string; src: string; width: number; height: number } | null>(null)
+  const [crop, setCrop] = useState<OrgPictureCrop>({ x: 0.5, y: 0.5, size: 1 })
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const input = useRef<HTMLInputElement>(null)
+  const intent = useRef(0)
+
+  useEffect(() => {
+    const request = ++intent.current
+    setLoaded({ ready: false, picture: null }); setSelected(null); setBusy(false); setError('')
+    getThreadPicture(org, threadPeer(peer) || peer, name).then(
+      (r) => { if (request === intent.current) setLoaded({ ready: true, picture: r?.picture ?? null }) },
+      (e: unknown) => { if (request === intent.current) { setLoaded({ ready: true, picture: null }); setError(String(e instanceof Error ? e.message : e)) } },
+    )
+    return () => { intent.current++ }
+  }, [org, peer, name])
+
+  useEsc(onClose, !busy)
+
+  const choose = async (file: File | undefined) => {
+    const request = ++intent.current
+    setSelected(null); setError('')
+    if (!file) return
+    if (file.size > 5 * 1024 * 1024) { setError('Choose an image up to 5 MiB.'); return }
+    setBusy(true)
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer())
+      let binary = ''
+      for (let at = 0; at < bytes.length; at += 8192) binary += String.fromCharCode(...bytes.subarray(at, at + 8192))
+      const data = btoa(binary)
+      const p = await previewOrgPicture(org, data)
+      if (request !== intent.current) return
+      setSelected({ data, src: 'data:image/png;base64,' + p.data, width: p.width, height: p.height })
+      setCrop({ x: 0.5, y: 0.5, size: 1 })
+    } catch (e: unknown) {
+      if (request === intent.current) setError(String(e instanceof Error ? e.message : e))
+    } finally {
+      if (request === intent.current) setBusy(false)
+    }
+  }
+
+  const save = async (remove: boolean) => {
+    const request = ++intent.current
+    setBusy(true); setError('')
+    try {
+      const r = await setThreadPicture(org, threadPeer(peer) || peer, name, remove ? null : selected!.data, remove ? undefined : crop)
+      if (request !== intent.current) return
+      setLoaded({ ready: true, picture: r.picture })
+      setSelected(null)
+      seedThreadPicture(org, peer, name, r.picture)
+      toast([remove ? `Thread picture removed for ${name}` : `Thread picture updated for ${name}`])
+      for (const w of r.warnings ?? []) toast([w])
+      onSaved?.()
+    } catch (e: unknown) {
+      if (request === intent.current) setError(String(e instanceof Error ? e.message : e))
+    } finally {
+      if (request === intent.current) setBusy(false)
+    }
+  }
+
+  const side = selected ? Math.min(selected.width, selected.height) * crop.size : 1
+  const current = loaded.picture
+  return (
+    <ModalOverPins>
+      <div className="overlay thread-pic-bg" onClick={() => { if (!busy) onClose() }} onPointerDown={(e) => e.stopPropagation()}>
+        <div className="settings content-height thread-pic-modal" role="dialog" aria-modal="true"
+          aria-label={`Thread picture for ${name}`} onClick={(e) => e.stopPropagation()}>
+          <div className="thread-pic-head">
+            <h3>Thread picture · {name}</h3>
+            <button type="button" className="thread-pic-close" aria-label="Close" disabled={busy} onClick={onClose}><CloseIcon fontSize="inherit" /></button>
+          </div>
+          <div className="thread-pic-body">
+            <div className="dim thread-pic-hint">
+              Shared with {threadPeer(peer) || peer} over the mail hub. Static PNG, JPEG or WebP, up to 5 MiB and 16 megapixels.
+            </div>
+            <span className="org-logo-controls thread-pic-controls">
+              <button type="button" className="org-logo-button thread-pic-avatar-btn" aria-label="Choose thread picture" title="Choose thread picture"
+                disabled={busy || !loaded.ready} onClick={() => input.current?.click()}>
+                <span className="thread-pic-avatar">
+                  {current?.data
+                    ? <img alt={`Picture for thread ${name}`} src={'data:image/png;base64,' + current.data} />
+                    : <RefMark kind="thread" />}
+                </span>
+                <span className="org-logo-pencil" aria-hidden="true"><EditIcon fontSize="inherit" /></span>
+              </button>
+              {current?.sha256 && (
+                <button type="button" className="org-logo-remove" aria-label="Remove thread picture" title="Remove thread picture"
+                  disabled={busy} onClick={() => void save(true)}><CloseIcon fontSize="inherit" /></button>
+              )}
+            </span>
+            <input ref={input} aria-label="Choose thread picture file" type="file" hidden accept="image/png,image/jpeg,image/webp"
+              disabled={busy || !loaded.ready} onChange={(e) => { void choose(e.currentTarget.files?.[0]); e.currentTarget.value = '' }} />
+            {selected && (
+              <div className="thread-pic-crop">
+                <SquareCrop key={selected.src} src={selected.src} width={selected.width} height={selected.height} value={crop} onChange={setCrop} disabled={busy} />
+                <div aria-label="Square thread picture crop preview" className="thread-pic-preview">
+                  <img alt="Selected thread picture crop" src={selected.src} style={{
+                    position: 'absolute', maxWidth: 'none',
+                    width: selected.width / side * 192, height: selected.height / side * 192,
+                    left: -(selected.width - side) * crop.x / side * 192, top: -(selected.height - side) * crop.y / side * 192,
+                  }} />
+                </div>
+                <div className="thread-pic-actions">
+                  <button type="button" className="primary" disabled={busy} onClick={() => void save(false)}>Save picture</button>
+                  <button type="button" disabled={busy} onClick={() => { intent.current++; setSelected(null) }}>Cancel crop</button>
+                </div>
+              </div>
+            )}
+            {busy && <div role="status" className="dim">Processing thread picture…</div>}
+            {error && <div role="alert" className="thread-pic-err">{error}</div>}
+            {!selected && (
+              <div className="thread-pic-actions">
+                <button type="button" disabled={busy || !loaded.ready} onClick={() => input.current?.click()}>
+                  {current?.sha256 ? 'Change picture…' : 'Choose picture…'}
+                </button>
+                <button type="button" disabled={busy} onClick={onClose}>Done</button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </ModalOverPins>
+  )
+}
+
+/** Shared host mounted by `ObjectNavHost` (with fallback inside standalone `OrgThreadsTab`). */
+export function ThreadPictureDialogHost({ org, toast, primary = false }: { org: string; toast: ToastFn; primary?: boolean }) {
+  const target = useThreadPictureEditor()
+  useEffect(() => (primary ? registerThreadPictureHost() : undefined), [primary])
+  if (!target || target.org !== org) return null
+  return (
+    <ThreadPictureDialog org={target.org} peer={target.peer} name={target.name} toast={toast}
+      onClose={closeThreadPictureEditor} onSaved={target.onSaved} />
   )
 }
 
@@ -153,7 +322,7 @@ export function HubThreadChips({ org, inbox, position, dropId, dropHint, onHot, 
           onPointerEnter={() => onHot?.(t)} onPointerLeave={() => onHot?.(null)}
           onFocus={() => onHot?.(t)} onBlur={() => onHot?.(null)}
           onClick={(e) => { e.stopPropagation(); openOrgInboxThread(threadAddress(t.peer), t.name) }}>
-          <span className="wd-glyph"><RefMark kind="thread" /></span>
+          <span className="wd-glyph"><ThreadPictureMark org={org} peer={t.peer} name={t.name} picture={t.picture} /></span>
           <span className="wd-name">{t.name}</span>
         </button>
       )
@@ -335,12 +504,21 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
             <div className="org-threads-head" aria-hidden="true"><span>thread</span><span>handled by</span><span /></div>
             {rows.map(({ key, thread: t, pending }, i) => {
               const { actions, disabled } = threadRowActions(t, support, multi)
+              const picWhy = threadPictureWhyNot(t, net?.hubs ?? null)
               const binders = threadBinders(t)
               const base = { peer: t.peer, thread: t.name }
               return (
                 <div key={key} role="listitem" className={'org-threads-row' + (t.open ? '' : ' closed') + (!t.open && rows[i - 1]?.thread.open !== false ? ' first-closed' : '')}>
                   <span className="org-threads-id">
-                    <ThreadLink org={slug} peer={t.peer} name={t.name} />
+                    <button type="button" className="org-threads-pic-btn"
+                      disabled={!!picWhy}
+                      title={picWhy ?? (t.picture?.sha256 ? `Change picture for ${t.name}` : `Set picture for ${t.name}`)}
+                      aria-label={t.picture?.sha256 ? `Change picture for ${t.name}` : `Set picture for ${t.name}`}
+                      onClick={() => openThreadPictureEditor({ org: slug, peer: t.peer, name: t.name, onSaved: again })}>
+                      <ThreadPictureMark org={slug} peer={t.peer} name={t.name} picture={t.picture} />
+                      <span className="org-threads-pic-edit" aria-hidden="true"><EditIcon fontSize="inherit" /></span>
+                    </button>
+                    <ThreadLink org={slug} peer={t.peer} name={t.name} hideMark />
                     <HubContactChip address={threadPeer(t.peer)} thread={t.name} />
                     {/* its lifecycle only: open says nothing, and no side's activity is listed here (USER
                         2026-12-04, on Hubchat's list: "just remove the whole "active / active now" labels from
@@ -428,6 +606,7 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
           })}
         </div>
       )}
+      {!hasThreadPictureHost() && <ThreadPictureDialogHost org={slug} toast={toast} />}
     </div>
   )
 }

@@ -58,8 +58,9 @@ import { AgentLink, AgentName } from './identity'
 import { megaphoneWords } from './inboxwarning'
 import { WatchdogLink } from './watchdoglink'
 import { HubContactChip, requestTranscriptMail, useAgentMentions, useOrgMentionCandidates } from './agentmentions'
-import { hubThreadsOf, mailRowThread, threadChips, threadPeer, threadViewState, threadsKnown, threadsSig } from './hubthreads'
+import { hubThreadsOf, mailRowThread, sameThread, threadChips, threadPeer, threadPictureWhyNot, threadViewState, threadsKnown, threadsSig } from './hubthreads'
 import { OrgThreadsTab, ThreadLink } from './hubthreadsui'
+import { openThreadPictureEditor } from './threadpictures'
 import { ConnectionList, NO_RECENCY, UnblockCheck, hubDotTitle } from './connectionlist'
 import { hubListControls, useOrgBlocks } from './orgblocks'
 import { LockdownPanel } from './lockdownpanel'
@@ -2755,16 +2756,27 @@ export function OrgInboxModal({ inbox, net, map, slug, toast, close, jumpTo,
           <OrgThreadsTab slug={slug} inbox={inbox} net={net} nodes={[...map.values()]} toast={toast}
             onFocusAgent={focusAgent} newBinder={newThreadBinder} newBinderSeq={threadsTabSeq} />
         ) : tab === 'mail' ? (<>
-          {view && (
-            <div className="org-thread-view org-thread-banner" role="status">
-              <span className="field-label">showing the thread</span>
-              <ThreadLink org={slug} peer={view.peer} name={view.name} />
-              <span className="dim">with</span>
-              <HubContactChip address={threadPeer(view.peer)} thread={view.name} />
-              {viewState === 'absent' && <span className="dim" role="status">this thread is unavailable</span>}
-              <button type="button" className="org-thread-all" onClick={() => setView(null)}>show all mail</button>
-            </div>
-          )}
+          {view && (() => {
+            const viewRow = (viewList?.list ?? hubThreadsOf(slug)?.list ?? []).find((t) => sameThread(t, view.peer, view.name))
+            const picWhy = viewRow ? threadPictureWhyNot(viewRow, net?.hubs ?? null) : null
+            return (
+              <div className="org-thread-view org-thread-banner" role="status">
+                <span className="field-label">showing the thread</span>
+                <ThreadLink org={slug} peer={view.peer} name={view.name} />
+                <span className="dim">with</span>
+                <HubContactChip address={threadPeer(view.peer)} thread={view.name} />
+                {viewState === 'absent' && <span className="dim" role="status">this thread is unavailable</span>}
+                {viewState === 'ready' && (
+                  <button type="button" className="org-thread-pic-action" disabled={!!picWhy}
+                    title={picWhy ?? (viewRow?.picture?.sha256 ? 'Change thread picture' : 'Set thread picture')}
+                    onClick={() => openThreadPictureEditor({ org: slug, peer: view.peer, name: view.name })}>
+                    {viewRow?.picture?.sha256 ? 'change picture' : 'set picture'}
+                  </button>
+                )}
+                <button type="button" className="org-thread-all" onClick={() => setView(null)}>show all mail</button>
+              </div>
+            )
+          })()}
           <div className="org-audience-holders">
             <AudienceHolderRows ids={holders} nodes={map}
               foldLabel="org mailbox audience holders" alert audienceTarget={EXTERN}

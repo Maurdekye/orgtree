@@ -916,7 +916,54 @@ button.ref-chip.ref-chip.ref-chip.ref-ready.ref-thread:is(:hover, :focus-visible
   background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
 .org-thread-banner .org-thread-all { margin-left: auto; height: 26px; padding: 0 10px; font-size: 12px; line-height: 1; }
+.org-thread-banner .org-thread-pic-action { margin-left: auto; height: 26px; padding: 0 10px; font-size: 12px; line-height: 1; }
+.org-thread-banner .org-thread-pic-action + .org-thread-all { margin-left: 0; }
 .org-thread-chips { display: flex; flex-direction: column; gap: 2px; }
+/* hub thread pictures (Orgtree 4.9.1+, Mail hub 2.8.0+ `thread_pictures`): rounded-square mark, row picker, modal */
+.ref-mark-thread.thread-pic-mark {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 1.15em; height: 1.15em; border-radius: 3px; overflow: hidden; vertical-align: -0.18em;
+}
+.ref-mark-thread.thread-pic-mark img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: inherit; }
+.wd-chip.thread-chip .wd-glyph .thread-pic-mark { width: 15px; height: 15px; border-radius: 3px; vertical-align: 0; }
+.org-threads-id .org-threads-pic-btn {
+  position: relative; display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 26px; height: 26px; padding: 0; border: 1px solid var(--line); border-radius: 6px;
+  background: color-mix(in srgb, var(--input) 70%, transparent); color: var(--dim); cursor: pointer; overflow: visible;
+}
+.org-threads-id .org-threads-pic-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--ink-strong); box-shadow: 0 0 0 2px var(--accent-soft); }
+.org-threads-id .org-threads-pic-btn:disabled { cursor: default; opacity: .55; }
+.org-threads-id .org-threads-pic-btn .ref-mark-thread { width: 100%; height: 100%; display: inline-flex; align-items: center; justify-content: center; font-size: 15px; vertical-align: 0; }
+.org-threads-id .org-threads-pic-btn .thread-pic-mark { width: 100%; height: 100%; border-radius: 5px; }
+.org-threads-pic-edit {
+  position: absolute; right: -4px; bottom: -4px; display: grid; place-items: center;
+  width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid var(--panel);
+  background: var(--accent); color: var(--accent-ink); font-size: 9px; opacity: 0; pointer-events: none;
+  transition: opacity .12s;
+}
+.org-threads-id .org-threads-pic-btn:is(:hover, :focus-visible):not(:disabled) .org-threads-pic-edit { opacity: 1; }
+.modalpin-over > .overlay.thread-pic-bg { z-index: 60; }
+.settings.thread-pic-modal { width: min(440px, 94vw); gap: 12px; }
+.thread-pic-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.thread-pic-head h3 { margin: 0; font-size: 16px; }
+.settings button.thread-pic-close {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 28px; height: 28px; padding: 0; border-radius: 6px; font-size: 16px; line-height: 1;
+}
+.thread-pic-body { display: flex; flex-direction: column; gap: 12px; }
+.thread-pic-hint { font-size: 12.5px; line-height: 1.45; }
+.thread-pic-controls { margin: 2px 0; }
+.org-logo-controls .org-logo-button.thread-pic-avatar-btn { border-radius: 14px; }
+.thread-pic-avatar {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 72px; height: 72px; border-radius: 14px; border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--input) 75%, transparent); color: var(--dim); font-size: 32px; overflow: hidden;
+}
+.thread-pic-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: inherit; }
+.thread-pic-crop { display: flex; flex-direction: column; gap: 10px; }
+.thread-pic-preview { position: relative; width: 192px; height: 192px; overflow: hidden; border-radius: 14px; border: 1px solid var(--line); }
+.thread-pic-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.thread-pic-err { color: var(--bad, #e06c75); font-size: 12.5px; }
 
 /* THE SEARCHABLE PICKER (pickfield.tsx): a button that names what is chosen and opens as a search box, or a text
    field with suggestions; its list is the @ list's panel and rows (.agent-mentions above) */

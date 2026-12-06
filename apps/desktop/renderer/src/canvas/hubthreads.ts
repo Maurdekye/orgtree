@@ -145,6 +145,32 @@ export function noThreadsHubWhy(hubs?: readonly ThreadHub[] | null): string {
   return on.length ? hubsWithoutThreads(on) : NO_THREADS_HUB
 }
 
+export const NO_THREAD_PICTURES_HUB = 'This mail hub has no thread pictures yet.'
+
+/** The sentence that names hubs without thread pictures, each with the version it told. */
+export function hubsWithoutThreadPictures(hubs: readonly ThreadHub[]): string {
+  const names = hubs.map((h) => (h.name || h.address || 'this one') + (h.version ? ` (Mail hub ${h.version.replace(/^v/, '')})` : ''))
+  return `Mail hub${names.length > 1 ? 's' : ''} ${names.join(' and ')} ${names.length > 1 ? 'have' : 'has'} no thread pictures yet.`
+}
+
+/** Why a thread's picture cannot be edited now, or null when it can. Disabled when the hub has not created the
+ *  thread yet or when every connected hub holding the thread reports features without `thread_pictures`. Hubs whose
+ *  features are not reported are not counted against thread pictures. */
+export function threadPictureWhyNot(thread: Pick<HubThread, 'known' | 'hubs'>, hubs?: readonly ThreadHub[] | null): string | null {
+  if (!thread.known) return THREAD_NOT_ON_HUB
+  if (!hubs) return null
+  const matches = (h: ThreadHub) =>
+    !thread.hubs?.length
+    || (!!h.address && thread.hubs.includes(h.address))
+    || (!!h.name && thread.hubs.includes(h.name))
+  const on = hubs.filter((h) => h.enabled !== false && matches(h))
+  if (!on.length) return null
+  const live = on.filter((h) => h.connected !== false)
+  if (!live.length) return 'None of the hubs holding this thread is connected.'
+  if (live.some((h) => !Array.isArray(h.features) || h.features.includes('thread_pictures'))) return null
+  return hubsWithoutThreadPictures(live)
+}
+
 // ------------------------------------------------------------------ the canvas: chips and lines
 
 /** Chips under the org mailbox tile fold into one past this many, as an owner's watchdog chips do. */
@@ -595,7 +621,7 @@ export function threadPresetPreview(inbox: ThreadInbox | null | undefined, saved
 
 // ------------------------------------------------------------------ the store
 
-interface OrgThreads { known: boolean; source: unknown; sig: string; list: HubThread[]; byKey: Map<string, HubThread> }
+interface OrgThreads { known: boolean; source: unknown; sig: string; list: HubThread[]; byKey: Map<string, HubThread>; hubs: readonly ThreadHub[] | null; hubsSig: string }
 const orgs = new Map<string, OrgThreads>()
 const listeners = new Set<() => void>()
 const changed = new Set<(org: string) => void>()
@@ -603,25 +629,34 @@ let version = 0
 
 const rowSig = (t: HubThread): string => [t.peer, t.name, t.open ? 1 : 0, t.known ? 1 : 0,
   threadBinders(t).map((b) => `${b.kind}:${b.name}:${b.pending ? 1 : 0}`).join(','), (t.weak ?? []).map((w) => w.name).join(','),
-  t.listening ? 1 : 0, t.active_now ? 1 : 0, t.peer_active_now ? 1 : 0, t.peer_active_at ?? ''].join('|')
+  t.listening ? 1 : 0, t.active_now ? 1 : 0, t.peer_active_now ? 1 : 0, t.peer_active_at ?? '',
+  t.picture?.revision ?? '', t.picture?.sha256 ?? ''].join('|')
 /** Everything a list of threads shows, as one string: two lists with the same signature draw the same. */
 export const threadsSig = (list: readonly HubThread[] | null | undefined): string => (list ?? []).map(rowSig).join('\n')
+const hubsSigOf = (hubs: readonly ThreadHub[] | null | undefined): string =>
+  hubs ? hubs.map((h) => [h.address ?? '', h.name ?? '', h.version ?? '', h.enabled === false ? 0 : 1, h.connected === false ? 0 : 1, (h.features ?? []).join(',')].join('|')).join('\n') : ''
 
 /** THE ORG ON SCREEN FEEDS ITS THREADS HERE (OrgCanvas, from the tree's `org_inbox`), so that every surface of
  *  the window, pins and pop-outs too, reads one list: a desk header's chips, a link's hover, a reference's
  *  verdict. Cheap to call with an unchanged feed. */
-export function setHubThreads(org: string, inbox: ThreadInbox | null | undefined): void {
+export function setHubThreads(org: string, inbox: ThreadInbox | null | undefined, hubs?: readonly ThreadHub[] | null): void {
   if (!org) return
   const known = threadsKnown(inbox)
   const source = known ? inbox!.threads : null
   const prev = orgs.get(org)
-  if (prev && prev.known === known && prev.source === source) return
+  const nextHubs = hubs === undefined ? (prev?.hubs ?? null) : hubs
+  const nextHubsSig = hubsSigOf(nextHubs)
+  if (prev && prev.known === known && prev.source === source && prev.hubsSig === nextHubsSig) return
   const list = known ? inbox!.threads! : []
   const sig = threadsSig(list)
-  if (prev && prev.known === known && prev.sig === sig) { prev.source = source; return }
-  orgs.set(org, { known, source, sig, list, byKey: new Map(list.map((t) => [threadKey(t.peer, t.name), t])) })
+  if (prev && prev.known === known && prev.sig === sig && prev.hubsSig === nextHubsSig) { prev.source = source; return }
+  orgs.set(org, { known, source, sig, list, byKey: new Map(list.map((t) => [threadKey(t.peer, t.name), t])), hubs: nextHubs, hubsSig: nextHubsSig })
   touchHubThreads()
   for (const fn of [...changed]) fn(org)
+}
+/** The org's hubs as last fed to `setHubThreads`, or null when unknown. */
+export function hubThreadHubsOf(org: string): readonly ThreadHub[] | null {
+  return orgs.get(org)?.hubs ?? null
 }
 /** Something a thread link is judged by changed without the list changing (the window's org mailbox registered). */
 export function touchHubThreads(): void {

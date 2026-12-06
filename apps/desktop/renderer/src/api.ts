@@ -1698,6 +1698,17 @@ export interface OrgThreadAction {
 }
 export const orgThreadAction = (slug: string, body: OrgThreadAction): Promise<{ warnings?: string[]; [k: string]: unknown }> =>
   req(`/api/orgs/${slug}/org_inbox/threads`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+/** Verified cached or hub-fetched picture of one hub thread (Orgtree 4.9.1+, Mail hub 2.8.0+ `thread_pictures`). */
+export const getThreadPicture = (slug: string, peer: string, thread: string): Promise<{ picture: OrgPicture | null }> =>
+  req(`/api/orgs/${encodeURIComponent(slug)}/org_inbox/threads/picture?peer=${encodeURIComponent(peer)}&thread=${encodeURIComponent(thread)}`)
+/** Upload (base64 static PNG/JPEG/WebP, <= 5 MiB) with optional square crop, or remove (`data === null`) a hub thread's picture. */
+export const setThreadPicture = (slug: string, peer: string, thread: string, data: string | null, crop?: OrgPictureCrop): Promise<{
+  updated: boolean; removed: boolean; picture: OrgPicture | null; warnings?: string[]
+}> => req(`/api/orgs/${encodeURIComponent(slug)}/org_inbox/threads/picture`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(data === null ? { peer, thread, remove: true } : { peer, thread, data, ...(crop ? { crop } : {}) }),
+})
 export interface UploadProgress { sent: number; total: number; phase: 'preparing' | 'uploading' | 'confirming' }
 export interface UploadOptions { draft?: string; signal?: AbortSignal; progress?: (value: UploadProgress) => void }
 /** Mail hub 2.6.0: the org's blocks, and the contacts that block it. */

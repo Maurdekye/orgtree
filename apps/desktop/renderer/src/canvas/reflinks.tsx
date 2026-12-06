@@ -32,6 +32,7 @@ import { mailLinkProps } from './mailidentity'
 import { WorkRefText, parseRef, scanRefs } from './workrefs'
 import { contentOrg } from '../remotehere'
 import { RefMark, hasRefMark } from './refmarks'
+import { ThreadPictureMark } from './threadpictures'
 import { splitInlineCodeSpans } from './shared'
 import { useHistoricalWorkReferences } from './workrefresolve'
 import { openAppRef } from './apprefs'
@@ -753,14 +754,18 @@ export function RefChip({ r, onOpen }: {
         className={cls} title={refChipTitle(r)}
         onMouseDown={(e) => { if (e.button !== 0) e.stopPropagation() }}
         onClick={(e) => { e.stopPropagation(); onOpen(r) }}>
-        {hasRefMark(r.ref.kind) && <RefMark kind={r.ref.kind} />}{r.label}
+        {r.ref.kind === 'thread'
+          ? <ThreadPictureMark org={r.ref.org} peer={r.ref.contact ?? ''} name={r.ref.id} />
+          : hasRefMark(r.ref.kind) && <RefMark kind={r.ref.kind} />}{r.label}
       </ObjectMentionButton>
     )
   }
   if (r.outcome === 'ready') {
     return <span {...copy} className={cls} title={r.flare || r.ref.kind === 'item' ? refChipTitle(r) : r.why}
       onMouseDown={(e) => { if (e.button !== 0) e.stopPropagation() }}>
-      {hasRefMark(r.ref.kind) && <RefMark kind={r.ref.kind} />}{r.label}</span>
+      {r.ref.kind === 'thread'
+        ? <ThreadPictureMark org={r.ref.org} peer={r.ref.contact ?? ''} name={r.ref.id} />
+        : hasRefMark(r.ref.kind) && <RefMark kind={r.ref.kind} />}{r.label}</span>
   }
   // ⚠ THE TOKEN IS SHOWN ON A FAILED REF, not the bare id. Whoever has to fix
   // the reference needs to see what was actually written, and on `foreign`

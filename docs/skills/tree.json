@@ -4191,6 +4191,7 @@
     "apps/desktop/renderer/src/canvas/mail.tsx#InboxView",
     "apps/desktop/renderer/src/canvas/mail.tsx#NodeInboxModal",
     "apps/desktop/renderer/src/canvas/lockdownpanel.tsx#LockdownPanel",
+    "apps/desktop/renderer/src/canvas/hubthreadsui.tsx#ThreadPictureDialog",
     "apps/desktop/renderer/src/canvas/mail.tsx#OrgInboxModal",
     "apps/desktop/renderer/src/canvas/mailtagpicker.tsx#MailTagPicker",
     "apps/desktop/renderer/src/canvas/transfers.tsx#TransferPanel",

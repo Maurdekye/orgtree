@@ -1273,7 +1273,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   }), [slug, orgInboxClosed])
   // every surface of this window reads the org's hub threads from ONE store (hubthreads.ts): the chips, a desk
   // header's chips, a thread link's hover and menu, a `@thread:` reference's verdict
-  useEffect(() => { if (tree.slug === slug) setHubThreads(slug, tree.org_inbox) }, [slug, tree.slug, tree.org_inbox])
+  useEffect(() => { if (tree.slug === slug) setHubThreads(slug, tree.org_inbox, tree.net?.hubs ?? null) }, [slug, tree.slug, tree.org_inbox, tree.net?.hubs])
   usePersistedModalOpen('org-inbox', slug, oiOpen)
   usePersistedModalOpen('agent-list', slug, trayOpen)
   useEffect(() => {
