@@ -674,6 +674,7 @@ async fn pass(engine: &Arc<Engine>) -> Result<()> {
     threads::pass(engine).await;
     presence::declare(engine, &parts).await;
     drain(engine, &parts).await?;
+    reactions::drain(engine, &parts).await;
     flush_receipts(engine, &parts).await;
     blocks::reconcile(engine, &parts).await;
     lockdown::reconcile(engine, &parts).await;
@@ -723,6 +724,7 @@ async fn register_pending(engine: &Arc<Engine>, parts: &[Part]) {
                     // a hub that had to register the org again may be a rebuilt one: its thread news is read from
                     // the beginning (`net/threads.rs`)
                     threads::registered(engine, p.org_id, hid).await;
+                    reactions::registered(engine, p.org_id, hid).await;
                     set_status(engine, p.org_id, hid, true, None);
                     succeeded(engine, addr);
                 }
@@ -817,7 +819,7 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
         // A hub that lists `threads` is asked for thread news with each poll, and then names each message's
         // thread. A hub that does not sees today's poll, byte for byte. While the hub's features are not known the
         // poll waits: a thread message polled without asking would arrive as main-conversation mail.
-        let (ask, sent, quick) = match asker.ask(&engine, &members, &addr).await {
+        let (mut ask, sent, quick) = match asker.ask(&engine, &members, &addr).await {
             threads::Ask::Later => {
                 tokio::select! {
                     _ = tokio::time::sleep(Duration::from_secs(1)) => {}
@@ -828,6 +830,7 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
             threads::Ask::Plain => (None, Vec::new(), false),
             threads::Ask::Threads { body, sent, quick } => (Some(body), sent, quick),
         };
+        let sent_reactions = reactions::attach_poll(&engine, &members, &addr, &mut ask, &sent, asker.refused()).await;
         if quick || std::mem::take(&mut more) {
             wait = 0;
         }
@@ -970,6 +973,10 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
             if let Err(e) = apply_receipts(&engine, &ids, recs).await {
                 tracing::warn!(error = %format!("{e:#}"), "hub receipts could not be applied");
             }
+        }
+        // reactions (Mail hub 2.9.0) apply AFTER inbound messages so any newly delivered message exists in ot.org_inbox first
+        if !sent_reactions.is_empty() && !unlabelled {
+            more |= reactions::heard(&engine, &members, &data, &sent_reactions).await;
         }
     }
 }

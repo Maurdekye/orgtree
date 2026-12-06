@@ -129,6 +129,7 @@ struct OrgInboxTarget {
     net_id: Option<String>,
     hub: Option<String>,
     hub_thread: Option<String>,
+    state: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -209,7 +210,7 @@ async fn lock_target(tx: &Transaction<'_>, org_id: i64, target_kind: &str, targe
 async fn load_org_inbox_target<C: GenericClient + Sync>(client: &C, org_id: i64, oi_uid: &str) -> Result<Option<OrgInboxTarget>> {
     let row = client
         .query_opt(
-            "SELECT uid, dir, peer, body, at, sender_agent_id, by_name, net_id, hub, hub_thread
+            "SELECT uid, dir, peer, body, at, sender_agent_id, by_name, net_id, hub, hub_thread, state
                FROM ot.org_inbox
               WHERE org_id = $1 AND uid = $2 AND set_aside_at IS NULL",
             &[&org_id, &oi_uid],
@@ -226,6 +227,7 @@ async fn load_org_inbox_target<C: GenericClient + Sync>(client: &C, org_id: i64,
         net_id: r.get(7),
         hub: r.get(8),
         hub_thread: r.get(9),
+        state: r.get(10),
     }))
 }
 
@@ -322,7 +324,7 @@ async fn resolve_for_agent<C: GenericClient + Sync>(
     // Not in ot.mail: check ot.org_inbox (e.g., outbound outside mail or org mailbox uid).
     let Some(row) = client
         .query_opt(
-            "SELECT uid, dir, peer, body, at, sender_agent_id, by_name, net_id, hub, hub_thread, set_aside_at
+            "SELECT uid, dir, peer, body, at, sender_agent_id, by_name, net_id, hub, hub_thread, set_aside_at, state
                FROM ot.org_inbox
               WHERE org_id = $1 AND uid = $2",
             &[&org_id, &message_id],
@@ -346,6 +348,7 @@ async fn resolve_for_agent<C: GenericClient + Sync>(
         net_id: row.get(7),
         hub: row.get(8),
         hub_thread: row.get(9),
+        state: row.get(11),
     };
 
     // Authorization check for org_inbox row:
@@ -676,6 +679,7 @@ fn wake_sender_for_adds(adds: &[Value], fallback: &Actor) -> String {
 /// Upsert one net-delta passive reaction notice into `ot.mail_reaction_notices`
 /// (opposite pending delta cancels to net-zero by deleting the pending row).
 #[nolog]
+#[allow(clippy::too_many_arguments)]
 async fn upsert_passive_notice(
     tx: &Transaction<'_>,
     org_id: i64,
@@ -685,6 +689,7 @@ async fn upsert_passive_notice(
     actor: &Actor,
     canon: &str,
     delta: &'static str,
+    event_at: DateTime<Utc>,
 ) -> Result<()> {
     let existing = tx
         .query_opt(
@@ -704,8 +709,8 @@ async fn upsert_passive_notice(
                 tx.execute("DELETE FROM ot.mail_reaction_notices WHERE id = $1", &[&id]).await?;
             } else {
                 tx.execute(
-                    "UPDATE ot.mail_reaction_notices SET actor_name = $2, at = now() WHERE id = $1",
-                    &[&id, &actor.name],
+                    "UPDATE ot.mail_reaction_notices SET actor_name = $2, at = $3 WHERE id = $1",
+                    &[&id, &actor.name, &event_at],
                 )
                 .await?;
             }
@@ -713,9 +718,9 @@ async fn upsert_passive_notice(
         None => {
             tx.execute(
                 "INSERT INTO ot.mail_reaction_notices
-                   (org_id, recipient_id, target_kind, target_uid, actor_kind, actor_id, actor_name, emoji, delta)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-                &[&org_id, &recipient_id, &target_kind, &target_uid, &actor.kind, &actor.id, &actor.name, &canon, &delta],
+                   (org_id, recipient_id, target_kind, target_uid, actor_kind, actor_id, actor_name, emoji, delta, at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+                &[&org_id, &recipient_id, &target_kind, &target_uid, &actor.kind, &actor.id, &actor.name, &canon, &delta, &event_at],
             )
             .await?;
         }
@@ -736,6 +741,7 @@ async fn apply_author_effects(
     actor: &Actor,
     canon: &str,
     op: Op,
+    event_at: DateTime<Utc>,
 ) -> Result<Vec<i64>> {
     let authors = resolve_live_authors(engine, tx, org_id, org_settings, target).await?;
     if authors.is_empty() {
@@ -754,7 +760,7 @@ async fn apply_author_effects(
     let target_kind = target.kind();
     let target_uid = target.uid();
     let bucket = actor.trust_bucket();
-    let now_s = iso(Utc::now());
+    let now_s = iso(event_at);
     let add_entry = json!({
         "actor_kind": actor.kind,
         "actor_id": actor.id,
@@ -786,7 +792,7 @@ async fn apply_author_effects(
 
             for (recipient_id, recipient_name) in &recipients {
                 if !should_wake {
-                    upsert_passive_notice(tx, org_id, *recipient_id, target_kind, target_uid, actor, canon, "added").await?;
+                    upsert_passive_notice(tx, org_id, *recipient_id, target_kind, target_uid, actor, canon, "added", event_at).await?;
                     continue;
                 }
                 // Cancel any opposite pending 'removed' notice for the same (actor, emoji) so [ORG NOTICES] stays clean.
@@ -906,7 +912,7 @@ async fn apply_author_effects(
                     }
                 }
                 if !cancelled_pending {
-                    upsert_passive_notice(tx, org_id, *recipient_id, target_kind, target_uid, actor, canon, "removed").await?;
+                    upsert_passive_notice(tx, org_id, *recipient_id, target_kind, target_uid, actor, canon, "removed", event_at).await?;
                 }
             }
         }
@@ -945,8 +951,9 @@ async fn collect_changes(tx: &Transaction<'_>, org_id: i64, target: &ResolvedTar
                 .query(
                     "SELECT DISTINCT recipient_agent_id FROM ot.mail
                       WHERE org_id = $1 AND recipient_agent_id IS NOT NULL
-                        AND (extra->>'org_inbox_source' = $2 OR extra->'org_inbox'->>'uid' = $2)",
-                    &[&org_id, &o.uid],
+                        AND (extra->>'org_inbox_source' = $2 OR extra->'org_inbox'->>'uid' = $2
+                             OR ($3::text IS NOT NULL AND net_id = $3))",
+                    &[&org_id, &o.uid, &o.net_id],
                 )
                 .await?;
             for r in holders {
@@ -995,29 +1002,43 @@ pub async fn agent_react(
     }
     let canon = emoji::canonicalize(raw_emoji).map_err(crate::domain::UserError::Unprocessable)?;
 
-    // Quick pre-check to see if this target is a local cross-org @org: message so we can
-    // acquire `orginbox::admit(&tx, &[org_id, peer_org_id])` in sorted order inside the tx.
-    let pre_peer_org = {
+    // Quick pre-check before starting the PG transaction:
+    // 1. For `@net:` targets, verify sent state + hub `/healthz` `"reactions"` capability BEFORE
+    //    holding any DB transaction or advisory lock (Q1-A).
+    // 2. For local cross-org `@org:` targets, identify peer org so we acquire
+    //    `orginbox::admit(&tx, &[org_id, peer_org_id])` in sorted order inside the tx.
+    let (pre_peer_org, pre_net_hub) = {
         let c = engine.db.get().await?;
         let org_settings: Value = c.query_one("SELECT settings FROM ot.orgs WHERE id = $1", &[&org_id]).await?.get(0);
         let pre = resolve_for_agent(engine, &**c, org_id, &org_settings, agent_id, agent_name, message_id).await?;
+        drop(c);
         match &pre {
             ResolvedTarget::OrgInbox(oi) => {
                 if oi.peer.starts_with("@net:") {
-                    let hub = oi.hub.as_deref().unwrap_or("the mail hub");
-                    refuse!(
-                        Unprocessable,
-                        "reactions on {} require Mail hub 2.9.0+ ({hub} does not advertise the reactions feature yet)",
-                        oi.peer
-                    );
+                    if oi.dir == "out"
+                        && (matches!(oi.state.as_deref(), Some("queued" | "failed")) || oi.hub.is_none())
+                    {
+                        refuse!(Unprocessable, "cannot react to an unsent or failed external message");
+                    }
+                    let Some(hub_id) = oi.hub.as_deref().filter(|s| !s.is_empty()) else {
+                        refuse!(Unprocessable, "external message is not associated with a mail hub");
+                    };
+                    if oi.net_id.as_deref().filter(|s| !s.is_empty()).is_none() {
+                        refuse!(Unprocessable, "external message has no hub message id");
+                    }
+                    crate::net::reactions::ensure_hub_supports_reactions(engine, org_id, hub_id).await?;
+                    (None, Some(hub_id.to_string()))
+                } else {
+                    let peer_org = oi
+                        .peer
+                        .strip_prefix("@org:")
+                        .and_then(|slug| engine.orgs.get(slug))
+                        .filter(|dst| dst.id != org_id)
+                        .map(|dst| (dst.id, dst.slug.clone()));
+                    (peer_org, None)
                 }
-                oi.peer
-                    .strip_prefix("@org:")
-                    .and_then(|slug| engine.orgs.get(slug))
-                    .filter(|dst| dst.id != org_id)
-                    .map(|dst| (dst.id, dst.slug.clone()))
             }
-            ResolvedTarget::Mail(_) => None,
+            ResolvedTarget::Mail(_) => (None, None),
         }
     };
 
@@ -1043,7 +1064,7 @@ pub async fn agent_react(
         .unwrap_or_else(|| agent_name.to_string());
     let actor = Actor { kind: "agent", id: agent_id.to_string(), name: live_name };
 
-    // Snapshot internal ref-count before mutation for cross-org 0->1 / 1->0 projection.
+    // Snapshot internal ref-count before mutation for cross-org / hub 0->1 & 1->0 projection (Q7-A).
     let internal_before: i64 = if matches!(target, ResolvedTarget::OrgInbox(_)) {
         tx.query_one(
             "SELECT count(*) FROM ot.mail_reactions
@@ -1061,12 +1082,13 @@ pub async fn agent_react(
 
     let mut woken = Vec::new();
     let mut peer_wake: Option<(i64, Vec<i64>, Vec<Change>)> = None;
+    let mut hub_delivery = "local".to_string();
 
     if changed {
-        woken = apply_author_effects(engine, &tx, org_id, &org_settings, &target, &actor, &canon, op).await?;
+        let now = Utc::now();
+        woken = apply_author_effects(engine, &tx, org_id, &org_settings, &target, &actor, &canon, op, now).await?;
 
-        // Local cross-org @org:<other> ref-counted mirroring (Q7-A: org address only, never internal agent name!).
-        if let (ResolvedTarget::OrgInbox(oi), Some((peer_org_id, _))) = (&target, &pre_peer_org) {
+        if let ResolvedTarget::OrgInbox(oi) = &target {
             let internal_after: i64 = tx
                 .query_one(
                     "SELECT count(*) FROM ot.mail_reactions
@@ -1076,41 +1098,78 @@ pub async fn agent_react(
                 )
                 .await?
                 .get(0);
-            let mirror_op = if internal_before == 0 && internal_after > 0 {
+            let edge_op = if internal_before == 0 && internal_after > 0 {
                 Some(Op::Add)
             } else if internal_before > 0 && internal_after == 0 {
                 Some(Op::Remove)
             } else {
                 None
             };
-            if let (Some(mop), Some(net_id)) = (mirror_op, &oi.net_id) {
-                let src_peer = format!("@org:{org_slug}");
-                if let Some(peer_uid_row) = tx
-                    .query_opt(
-                        "SELECT uid FROM ot.org_inbox
-                          WHERE org_id = $1 AND net_id = $2 AND peer = $3 AND set_aside_at IS NULL
-                          ORDER BY id LIMIT 1",
-                        &[peer_org_id, net_id, &src_peer],
+
+            if oi.peer.starts_with("@net:") {
+                // Q7-A: Ref-counted org-address-only projection onto Mail hub 2.9.0 queue.
+                if let (Some(eop), Some(net_id), Some(hub_id)) = (
+                    edge_op,
+                    oi.net_id.as_deref().filter(|s| !s.is_empty()),
+                    oi.hub.as_deref().filter(|s| !s.is_empty()).or(pre_net_hub.as_deref()),
+                ) {
+                    let op_s = match eop { Op::Add => "add", Op::Remove => "remove" };
+                    tx.execute(
+                        "INSERT INTO ot.net_pending_reactions
+                           (org_id, org_inbox_uid, net_id, hub_id, peer, emoji, op, tries, last_err, next_at)
+                         VALUES ($1, $2, $3, $4, $5, $6, $7, 0, NULL, now())
+                         ON CONFLICT (org_id, hub_id, net_id, emoji) DO UPDATE
+                           SET op = EXCLUDED.op,
+                               org_inbox_uid = EXCLUDED.org_inbox_uid,
+                               peer = EXCLUDED.peer,
+                               tries = 0,
+                               last_err = NULL,
+                               next_at = now()",
+                        &[&org_id, &oi.uid, &net_id, &hub_id, &oi.peer, &canon, &op_s],
                     )
-                    .await?
-                {
-                    let peer_oi_uid: String = peer_uid_row.get(0);
-                    lock_target(&tx, *peer_org_id, "org_inbox", &peer_oi_uid).await?;
-                    if let Some(peer_oi) = load_org_inbox_target(&*tx, *peer_org_id, &peer_oi_uid).await? {
-                        let peer_settings: Value = tx
-                            .query_one("SELECT settings FROM ot.orgs WHERE id = $1", &[peer_org_id])
-                            .await?
-                            .get(0);
-                        let peer_actor = Actor { kind: "org", id: src_peer.clone(), name: src_peer };
-                        let (peer_changed, _) =
-                            mutate_reaction_row(&tx, *peer_org_id, "org_inbox", &peer_oi_uid, &peer_actor, &canon, mop).await?;
-                        if peer_changed {
-                            let peer_target = ResolvedTarget::OrgInbox(peer_oi);
-                            let peer_woken =
-                                apply_author_effects(engine, &tx, *peer_org_id, &peer_settings, &peer_target, &peer_actor, &canon, mop)
-                                    .await?;
-                            let peer_ch = collect_changes(&tx, *peer_org_id, &peer_target, &peer_woken).await?;
-                            peer_wake = Some((*peer_org_id, peer_woken, peer_ch));
+                    .await?;
+                    hub_delivery = "queued".to_string();
+                }
+            } else if let Some((peer_org_id, _)) = &pre_peer_org {
+                // Local cross-org @org:<other> ref-counted mirroring (Q7-A: org address only, never internal agent name!).
+                if let (Some(mop), Some(net_id)) = (edge_op, &oi.net_id) {
+                    let src_peer = format!("@org:{org_slug}");
+                    if let Some(peer_uid_row) = tx
+                        .query_opt(
+                            "SELECT uid FROM ot.org_inbox
+                              WHERE org_id = $1 AND net_id = $2 AND peer = $3 AND set_aside_at IS NULL
+                              ORDER BY id LIMIT 1",
+                            &[peer_org_id, net_id, &src_peer],
+                        )
+                        .await?
+                    {
+                        let peer_oi_uid: String = peer_uid_row.get(0);
+                        lock_target(&tx, *peer_org_id, "org_inbox", &peer_oi_uid).await?;
+                        if let Some(peer_oi) = load_org_inbox_target(&*tx, *peer_org_id, &peer_oi_uid).await? {
+                            let peer_settings: Value = tx
+                                .query_one("SELECT settings FROM ot.orgs WHERE id = $1", &[peer_org_id])
+                                .await?
+                                .get(0);
+                            let peer_actor = Actor { kind: "org", id: src_peer.clone(), name: src_peer };
+                            let (peer_changed, _) =
+                                mutate_reaction_row(&tx, *peer_org_id, "org_inbox", &peer_oi_uid, &peer_actor, &canon, mop).await?;
+                            if peer_changed {
+                                let peer_target = ResolvedTarget::OrgInbox(peer_oi);
+                                let peer_woken = apply_author_effects(
+                                    engine,
+                                    &tx,
+                                    *peer_org_id,
+                                    &peer_settings,
+                                    &peer_target,
+                                    &peer_actor,
+                                    &canon,
+                                    mop,
+                                    now,
+                                )
+                                .await?;
+                                let peer_ch = collect_changes(&tx, *peer_org_id, &peer_target, &peer_woken).await?;
+                                peer_wake = Some((*peer_org_id, peer_woken, peer_ch));
+                            }
                         }
                     }
                 }
@@ -1129,6 +1188,9 @@ pub async fn agent_react(
     if let Some((pid, pwoken, pch)) = peer_wake {
         notify_wakes(engine, pid, &pwoken, pch);
     }
+    if hub_delivery == "queued" {
+        crate::net::kick(engine);
+    }
 
     Ok(Outcome {
         ok: true,
@@ -1139,7 +1201,7 @@ pub async fn agent_react(
         active,
         changed,
         reactions,
-        hub_delivery: "local".into(),
+        hub_delivery,
         woke_author: !woken.is_empty(),
     })
 }
@@ -1170,7 +1232,7 @@ pub async fn user_react(
     let actor = Actor { kind: "user", id: "@user".into(), name: "user".into() };
     let (changed, active) = mutate_reaction_row(&tx, org_id, target_kind, &target_uid, &actor, &canon, op).await?;
     let woken = if changed {
-        apply_author_effects(engine, &tx, org_id, &org_settings, &target, &actor, &canon, op).await?
+        apply_author_effects(engine, &tx, org_id, &org_settings, &target, &actor, &canon, op, Utc::now()).await?
     } else {
         Vec::new()
     };
@@ -1733,15 +1795,215 @@ pub async fn recover_claimed_notices_for_turns(engine: &Engine, turns: &[i64]) -
 #[logged]
 #[allow(clippy::too_many_arguments)]
 pub async fn apply_hub_reaction_page(
-    _engine: &Arc<Engine>,
-    _org_id: i64,
-    _hub_id: &str,
-    _our_net_slug: &str,
-    _changes: &[HubReactionChange],
-    _new_cursor: &str,
-    _bootstrap: bool,
-    _more: bool,
+    engine: &Arc<Engine>,
+    org_id: i64,
+    hub_id: &str,
+    our_net_slug: &str,
+    changes: &[HubReactionChange],
+    new_cursor: &str,
+    bootstrap: bool,
+    more: bool,
 ) -> Result<()> {
+    let mut conn = engine.db.get().await?;
+    let tx = conn.transaction().await?;
+    let org_settings: Value = tx
+        .query_one("SELECT settings FROM ot.orgs WHERE id = $1", &[&org_id])
+        .await?
+        .get(0);
+
+    let mut all_woken: Vec<i64> = Vec::new();
+    let mut all_changes: Vec<Change> = Vec::new();
+
+    for change in changes {
+        let oi_row = tx
+            .query_opt(
+                "SELECT uid, dir, peer, body, at, sender_agent_id, by_name, net_id, hub, hub_thread, state
+                   FROM ot.org_inbox
+                  WHERE org_id = $1 AND net_id = $2 AND set_aside_at IS NULL
+                  ORDER BY id LIMIT 1",
+                &[&org_id, &change.message_id],
+            )
+            .await?;
+        let Some(r) = oi_row else {
+            continue;
+        };
+        let oi = OrgInboxTarget {
+            uid: r.get(0),
+            dir: r.get(1),
+            peer: r.get(2),
+            body: r.get(3),
+            at: r.get(4),
+            sender_agent_id: r.get(5),
+            by_name: r.get(6),
+            net_id: r.get(7),
+            hub: r.get(8),
+            hub_thread: r.get(9),
+            state: r.get(10),
+        };
+        lock_target(&tx, org_id, "org_inbox", &oi.uid).await?;
+
+        // 1. Canonicalize & deduplicate incoming snapshot for THIS hub, skipping our own org's hub echo.
+        let mut hub_set: BTreeMap<(String, String), DateTime<Utc>> = BTreeMap::new();
+        for item in &change.reactions {
+            if item.by.eq_ignore_ascii_case(our_net_slug) {
+                continue;
+            }
+            let Ok(canon) = emoji::canonicalize(&item.emoji) else {
+                continue;
+            };
+            hub_set
+                .entry((item.by.clone(), canon))
+                .and_modify(|prev| {
+                    if item.at < *prev {
+                        *prev = item.at;
+                    }
+                })
+                .or_insert(item.at);
+        }
+
+        // 2. Replace ot.net_hub_reactions strictly for (org_id, hub_id, oi.uid) — other hubs stay untouched.
+        tx.execute(
+            "DELETE FROM ot.net_hub_reactions WHERE org_id = $1 AND hub_id = $2 AND org_inbox_uid = $3",
+            &[&org_id, &hub_id, &oi.uid],
+        )
+        .await?;
+        for ((actor_slug, canon), at) in &hub_set {
+            tx.execute(
+                "INSERT INTO ot.net_hub_reactions (org_id, hub_id, org_inbox_uid, actor_slug, emoji, at)
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+                &[&org_id, &hub_id, &oi.uid, actor_slug, canon, at],
+            )
+            .await?;
+        }
+
+        // 3. Recompute lossless multi-hub union across ALL hubs for (org_id, oi.uid).
+        let union_rows = tx
+            .query(
+                "SELECT actor_slug, emoji, min(at) AS first_at
+                   FROM ot.net_hub_reactions
+                  WHERE org_id = $1 AND org_inbox_uid = $2
+                  GROUP BY actor_slug, emoji",
+                &[&org_id, &oi.uid],
+            )
+            .await?;
+        let mut desired: BTreeMap<(String, String), DateTime<Utc>> = BTreeMap::new();
+        for ur in union_rows {
+            let slug: String = ur.get(0);
+            let emoji_s: String = ur.get(1);
+            let first_at: DateTime<Utc> = ur.get(2);
+            desired.insert((format!("@net:{slug}"), emoji_s), first_at);
+        }
+
+        // 4. Diff against currently persisted external ('net') reactions in ot.mail_reactions.
+        let existing_rows = tx
+            .query(
+                "SELECT actor_id, emoji FROM ot.mail_reactions
+                  WHERE org_id = $1 AND target_kind = 'org_inbox' AND target_uid = $2 AND actor_kind = 'net'",
+                &[&org_id, &oi.uid],
+            )
+            .await?;
+        let mut current: HashSet<(String, String)> = HashSet::with_capacity(existing_rows.len());
+        for er in existing_rows {
+            current.insert((er.get(0), er.get(1)));
+        }
+
+        let mut added: Vec<(DateTime<Utc>, String, String)> = desired
+            .iter()
+            .filter(|(k, _)| !current.contains(*k))
+            .map(|((actor_id, emoji_s), &at)| (at, actor_id.clone(), emoji_s.clone()))
+            .collect();
+        // Deterministic offline catch-up ordering: (at ASC, actor_id ASC, emoji ASC).
+        added.sort();
+
+        let mut removed: Vec<(String, String)> = current
+            .iter()
+            .filter(|k| !desired.contains_key(*k))
+            .cloned()
+            .collect();
+        removed.sort();
+
+        for (at, actor_id, emoji_s) in &added {
+            tx.execute(
+                "INSERT INTO ot.mail_reactions
+                   (org_id, target_kind, target_uid, actor_kind, actor_id, actor_name, emoji, created_at)
+                 VALUES ($1, 'org_inbox', $2, 'net', $3, $3, $4, $5)
+                 ON CONFLICT (org_id, target_kind, target_uid, actor_kind, actor_id, emoji) DO NOTHING",
+                &[&org_id, &oi.uid, actor_id, emoji_s, at],
+            )
+            .await?;
+        }
+        for (actor_id, emoji_s) in &removed {
+            tx.execute(
+                "DELETE FROM ot.mail_reactions
+                  WHERE org_id = $1 AND target_kind = 'org_inbox' AND target_uid = $2
+                    AND actor_kind = 'net' AND actor_id = $3 AND emoji = $4",
+                &[&org_id, &oi.uid, actor_id, emoji_s],
+            )
+            .await?;
+        }
+
+        let target = ResolvedTarget::OrgInbox(oi);
+        let mut target_woken: Vec<i64> = Vec::new();
+
+        if bootstrap {
+            // First-ever upgrade bootstrap: seed state and latch historical reacted messages silently
+            // (0 wakes, 0 notices) so upgrading from 4.9.x -> 4.10.0 never causes a wake storm.
+            if let Some((_, first_actor_id, first_emoji)) = added.first() {
+                tx.execute(
+                    "INSERT INTO ot.mail_reaction_state
+                       (org_id, target_kind, target_uid, first_actor_kind, first_actor_id, first_emoji)
+                     VALUES ($1, 'org_inbox', $2, 'net', $3, $4)
+                     ON CONFLICT (org_id, target_kind, target_uid) DO NOTHING",
+                    &[&org_id, &target.uid(), first_actor_id, first_emoji],
+                )
+                .await?;
+            }
+        } else {
+            for (at, actor_id, emoji_s) in &added {
+                let actor = Actor {
+                    kind: "net",
+                    id: actor_id.clone(),
+                    name: actor_id.clone(),
+                };
+                let w = apply_author_effects(engine, &tx, org_id, &org_settings, &target, &actor, emoji_s, Op::Add, *at).await?;
+                target_woken.extend(w);
+            }
+            let now = Utc::now();
+            for (actor_id, emoji_s) in &removed {
+                let actor = Actor {
+                    kind: "net",
+                    id: actor_id.clone(),
+                    name: actor_id.clone(),
+                };
+                let _ = apply_author_effects(engine, &tx, org_id, &org_settings, &target, &actor, emoji_s, Op::Remove, now).await?;
+            }
+        }
+
+        if !added.is_empty() || !removed.is_empty() {
+            let ch = collect_changes(&tx, org_id, &target, &target_woken).await?;
+            all_changes.extend(ch);
+            all_woken.extend(target_woken);
+        }
+    }
+
+    // 5. Persist hub cursor atomically in the exact same transaction.
+    let stored_cursor = crate::net::reactions::encode_stored_cursor(bootstrap, more, new_cursor);
+    tx.execute(
+        "INSERT INTO ot.net_reaction_cursors (org_id, hub_id, cursor)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (org_id, hub_id) DO UPDATE SET cursor = EXCLUDED.cursor",
+        &[&org_id, &hub_id, &stored_cursor],
+    )
+    .await?;
+
+    tx.commit().await?;
+    drop(conn);
+
+    all_woken.sort_unstable();
+    all_woken.dedup();
+    if !all_woken.is_empty() || !all_changes.is_empty() {
+        notify_wakes(engine, org_id, &all_woken, all_changes);
+    }
     Ok(())
 }
 
@@ -1749,12 +2011,51 @@ pub async fn apply_hub_reaction_page(
 /// and revert optimistic internal `'add'` rows in `ot.mail_reactions`.
 #[logged]
 pub async fn revert_outbound_add(
-    _engine: &Arc<Engine>,
-    _pending_id: i64,
-    _org_id: i64,
-    _org_inbox_uid: &str,
-    _emoji: &str,
-    _sent_op: &str,
+    engine: &Arc<Engine>,
+    pending_id: i64,
+    org_id: i64,
+    org_inbox_uid: &str,
+    emoji: &str,
+    sent_op: &str,
 ) -> Result<bool> {
-    Ok(false)
+    let mut conn = engine.db.get().await?;
+    let tx = conn.transaction().await?;
+    lock_target(&tx, org_id, "org_inbox", org_inbox_uid).await?;
+
+    let deleted = tx
+        .query_opt(
+            "DELETE FROM ot.net_pending_reactions WHERE id = $1 AND op = $2 RETURNING 1",
+            &[&pending_id, &sent_op],
+        )
+        .await?
+        .is_some();
+
+    let mut ch: Vec<Change> = Vec::new();
+    let mut reverted = false;
+    if deleted && sent_op == "add" {
+        let n = tx
+            .execute(
+                "DELETE FROM ot.mail_reactions
+                  WHERE org_id = $1 AND target_kind = 'org_inbox' AND target_uid = $2
+                    AND actor_kind IN ('agent', 'user') AND emoji = $3",
+                &[&org_id, &org_inbox_uid, &emoji],
+            )
+            .await?;
+        if n > 0 {
+            reverted = true;
+            if let Some(oi) = load_org_inbox_target(&*tx, org_id, org_inbox_uid).await? {
+                ch = collect_changes(&tx, org_id, &ResolvedTarget::OrgInbox(oi), &[]).await?;
+            } else {
+                ch.push(Change::OrgInbox);
+            }
+        }
+    }
+
+    tx.commit().await?;
+    drop(conn);
+
+    if !ch.is_empty() {
+        changes::notify_id(engine, org_id, ch);
+    }
+    Ok(reverted)
 }

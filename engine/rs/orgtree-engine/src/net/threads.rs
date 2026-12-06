@@ -307,6 +307,11 @@ impl Asker {
             self.probe.retain(|o| *o != one.0);
         }
     }
+
+    #[nolog]
+    pub(super) fn refused(&self) -> &HashSet<i64> {
+        &self.refused
+    }
 }
 
 /// The thread-news cursors these orgs keep (`ot.orgs.net -> 'thread_cursors'`): org id → `{hub id: cursor}`.
