@@ -26,12 +26,14 @@ import { flush, inAct, mountView } from './harness'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { linkifyRefs } from '../src/canvas/refmd'
-import { RefChip, RefProse, TypedRefText, refToken, resolveRef, splitTypedRefs }
+import { registerOrgInboxOpener } from '../src/canvas/agentmentions'
+import { resetHubThreads, setHubThreads } from '../src/canvas/hubthreads'
+import { RefChip, RefProse, TypedRefText, refToken, resolveRef, splitTypedRefs, useThreadRefs }
   from '../src/canvas/reflinks'
 import type { RefWorld } from '../src/canvas/reflinks'
 import { REF_TOKEN_RE, buildMentionIndex, parseRef }
   from '../src/canvas/workrefs'
-import type { WorkItem } from '../src/types'
+import type { HubThread, WorkItem } from '../src/types'
 
 const HERE = 'orgtree'
 const world = (o: Partial<RefWorld> = {}): RefWorld => ({ org: HERE, ...o })
@@ -572,3 +574,65 @@ test('§6g a token embedded in a word is not a reference, in the SPLITTER',
       .filter((r) => r.ref)
     assert.deepEqual(pair.map((r) => r.ref!.ref.id), ['alpha@2', 'beta'])
   })
+
+test('§13 useThreadRefs reads hubThreadsOf(org).list and re-ticks Contact last seen every 30 s', async (t) => {
+  const realDateNow = Date.now
+  const realSetInterval = globalThis.setInterval
+  const realClearInterval = globalThis.clearInterval
+  let now = Date.parse('2026-12-06T09:00:00.000Z')
+  let nextId = 1
+  const timers = new Map<number, { fn: () => void; ms: number }>()
+  Date.now = () => now
+  globalThis.setInterval = ((fn: () => void, ms?: number) => {
+    const id = nextId++
+    timers.set(id, { fn, ms: Number(ms ?? 0) })
+    return id as unknown as ReturnType<typeof setInterval>
+  }) as typeof setInterval
+  globalThis.clearInterval = ((id: unknown) => {
+    timers.delete(Number(id))
+  }) as typeof clearInterval
+  const unregister = registerOrgInboxOpener({ closed: false, open: () => {}, openThread: () => {} })
+  t.after(() => {
+    unregister()
+    resetHubThreads()
+    Date.now = realDateNow
+    globalThis.setInterval = realSetInterval
+    globalThis.clearInterval = realClearInterval
+  })
+
+  const baseThread: HubThread = {
+    peer: '@net:alex.3f9c2a', name: 'auth-fix', open: true, hubs: ['h1'], known: true,
+    binder: { name: 'scout', kind: 'agent', pending: false }, weak: [],
+    listening: true, active_now: false, peer_active_now: false,
+    peer_active_at: '2026-12-06T08:55:00.000Z', state_by: null,
+  } as unknown as HubThread
+  setHubThreads(HERE, { threads: [baseThread] })
+
+  const ref = parseRef(`@thread:${HERE}/alex.3f9c2a/auth-fix`)!
+  function Probe() {
+    const resolveThread = useThreadRefs(HERE)
+    const answer = resolveThread(ref)
+    return <button type="button" data-outcome={answer.outcome} title={answer.title ?? ''} />
+  }
+  const view = await mountView(<Probe />, (el) => el)
+  t.after(() => view.unmount())
+  await flush()
+
+  const btn = () => view.el.querySelector('button') as HTMLButtonElement
+  assert.equal(btn().dataset.outcome, 'ready')
+  assert.match(btn().title, /Contact last seen 5m ago/, `initial title: ${btn().title}`)
+
+  const ticks = [...timers.values()].filter((entry) => entry.ms === 30_000)
+  assert.equal(ticks.length, 1, 'useThreadRefs must arm the 30 s seen-tick interval when a thread has peer_active_at')
+
+  now = Date.parse('2026-12-06T09:05:00.000Z')
+  await inAct(() => { ticks[0]!.fn() })
+  await flush()
+  assert.match(btn().title, /Contact last seen 10m ago/, `re-ticked title: ${btn().title}`)
+
+  // NEGATIVE CONTROL: once the contact is active now, no 30 s tick interval stays armed
+  await inAct(() => { setHubThreads(HERE, { threads: [{ ...baseThread, peer_active_now: true }] }) })
+  await flush()
+  assert.equal([...timers.values()].filter((entry) => entry.ms === 30_000).length, 0)
+  assert.match(btn().title, /Contact active now/, `active-now title: ${btn().title}`)
+})
