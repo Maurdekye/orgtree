@@ -106,7 +106,7 @@ Org Do not disturb holds thread mail like all other outside mail, bound threads 
 
 Older versions keep working. An older Hubchat or Orgtree on a 2.7.0+ hub shows thread mail in the contact's one conversation, and what it sends goes to the main conversation. On a hub older than 2.7.0 there are no thread controls, and the app says why. A closed, empty thread is removed for good after the hub's retention period, or after 30 days when none is set.
 
-A template can carry thread presets, a thread's name and its links without any contact: see [reuse a layout](workspace.md#reuse-a-layout).
+A template can carry thread presets with the thread name and its links. You choose the contact when you apply it. A preset keeps all its binders. If your organization allows only one mailbox holder, choose the agent or project that should bind the thread. See [reuse a layout](workspace.md#reuse-a-layout).
 
 **Asking for a thread.** From Orgtree 4.9.1, agents are told to use threads in these cases:
 - Ask the org for a **"new chat"** and an agent that may hire takes on a new agent and opens a new thread between you and it.
