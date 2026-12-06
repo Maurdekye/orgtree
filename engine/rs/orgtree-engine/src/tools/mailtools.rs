@@ -758,16 +758,25 @@ pub async fn inbox(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Resul
         // a hub thread's mail names its thread, and `thread` narrows the list to one (USER 2026-12-03 m3bdf028e3871, plan section 4.4)
         // `main_only`: the mail that is in no hub thread, an agent's and the user's included (USER 2026-12-04 me36ddb36bd70)
         let thread = arg_str(args, "thread").map(str::trim).filter(|t| !t.is_empty());
-        let rows = client.query("SELECT id, uid, sender, kind, state, created_at, body, notice, extra->>'hub_thread' FROM ot.mail
+        let rows = client.query("SELECT id, uid, sender, kind, state, created_at, body, notice, extra->>'hub_thread', COALESCE(extra->>'org_inbox_source', extra->'org_inbox'->>'uid') FROM ot.mail
             WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL) OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb)) AND recipient_agent_id = $1 AND state IN ('pending','delivering') AND id > $2 AND ($4::text IS NULL OR extra->>'hub_thread' = $4) AND (NOT $5::bool OR extra->>'hub_thread' IS NULL) ORDER BY id LIMIT $3",
             &[&me.id, &after, &(limit + 1), &thread, &main_only]).await?;
         let has_more = rows.len() > limit as usize;
         let rows = &rows[..rows.len().min(limit as usize)];
-        let items: Vec<Value> = rows.iter().map(|r| { let mut item = json!({"id":r.get::<_,String>(1), "message_id":r.get::<_,String>(1),
+        let target_keys: Vec<(String, String)> = rows.iter().map(|r| {
+            match r.get::<_, Option<String>>(9) {
+                Some(oi) => ("org_inbox".to_string(), oi),
+                None => ("mail".to_string(), r.get::<_, String>(1)),
+            }
+        }).collect();
+        let target_refs: Vec<(&str, &str)> = target_keys.iter().map(|(k, u)| (k.as_str(), u.as_str())).collect();
+        let rx_map = crate::domain::reactions::load_for_targets(&**client, me.org_id, &target_refs).await?;
+        let items: Vec<Value> = rows.iter().zip(target_keys.iter()).map(|(r, tkey)| { let mut item = json!({"id":r.get::<_,String>(1), "message_id":r.get::<_,String>(1),
             "from":r.get::<_,String>(2), "kind":crate::domain::mail::shown_kind(&r.get::<_,String>(3)), "state":r.get::<_,String>(4),
             "at":iso(r.get(5)), "preview":gist(&r.get::<_,String>(6),200), "notice":r.get::<_,bool>(7)});
             // only mail of a hub thread carries the field: every other item stays as it was
             if let Some(t) = r.get::<_,Option<String>>(8) { item["thread"] = json!(t); }
+            if let Some(rx) = rx_map.get(tkey).filter(|v| !v.is_empty()) { item["reactions"] = Value::Array(rx.clone()); }
             item }).collect();
         let cursor = if has_more { rows.last().map(|r| format!("{}:{}", me.id, r.get::<_,i64>(0))) } else { None };
         let mut out = json!({"messages":items, "next_cursor":cursor, "has_more":has_more});
@@ -786,13 +795,21 @@ pub async fn inbox(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Resul
     };
     // mail you received or sent, and outside mail you sent from the org mailbox
     // (what conversation lists; the same mail reply_to accepts)
-    let rows = client.query("SELECT uid, sender, kind, state, created_at, body, attachments, coalesce(recipient_agent_id = $1, false), recipient_name, reply_to, replies, extra->'one_time', extra->>'hub_thread'
+    let rows = client.query("SELECT uid, sender, kind, state, created_at, body, attachments, coalesce(recipient_agent_id = $1, false), recipient_name, reply_to, replies, extra->'one_time', extra->>'hub_thread', COALESCE(extra->>'org_inbox_source', extra->'org_inbox'->>'uid')
           FROM ot.mail WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL) OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb)) AND uid = ANY($2) AND (recipient_agent_id = $1 OR sender_agent_id = $1)
         UNION ALL
-        SELECT o.uid, coalesce(o.by_name, 'user'), o.kind, coalesce(o.state, 'queued'), o.at, o.body, o.attachments, false, o.peer, o.reply_to, o.replies, NULL::jsonb, o.hub_thread
+        SELECT o.uid, coalesce(o.by_name, 'user'), o.kind, coalesce(o.state, 'queued'), o.at, o.body, o.attachments, false, o.peer, o.reply_to, o.replies, NULL::jsonb, o.hub_thread, o.uid
           FROM ot.org_inbox o JOIN ot.agents a ON a.id = $1
          WHERE NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=o.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb) AND o.uid = ANY($2) AND o.org_id = a.org_id AND o.dir = 'out' AND o.by_name = a.name AND o.at >= a.created_at
         LIMIT 40", &[&me.id,&ids]).await?;
+    let fetch_targets: Vec<(String, String)> = rows.iter().map(|r| {
+        match r.get::<_, Option<String>>(13) {
+            Some(oi) => ("org_inbox".to_string(), oi),
+            None => ("mail".to_string(), r.get::<_, String>(0)),
+        }
+    }).collect();
+    let fetch_refs: Vec<(&str, &str)> = fetch_targets.iter().map(|(k, u)| (k.as_str(), u.as_str())).collect();
+    let fetch_rx = crate::domain::reactions::load_for_targets(&**client, me.org_id, &fetch_refs).await?;
     let mut items = Vec::new();
     let mut missing = Vec::new();
     let mut deferred = Vec::new();
@@ -819,6 +836,13 @@ pub async fn inbox(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Resul
         // the hub thread it lies in (absent: the main conversation), as list and conversation show it: a reader
         // of the whole text answers in the same thread (review 2026-12-04)
         if let Some(t)=r.get::<_,Option<String>>(12) { item["thread"]=json!(t); }
+        let tkey = match r.get::<_, Option<String>>(13) {
+            Some(oi) => ("org_inbox".to_string(), oi),
+            None => ("mail".to_string(), id.clone()),
+        };
+        if let Some(rx) = fetch_rx.get(&tkey).filter(|v| !v.is_empty()) {
+            item["reactions"] = Value::Array(rx.clone());
+        }
         if r.get::<_,bool>(7) {
             item["direction"] = json!("received");
             item["will_redeliver"] = json!(false);
@@ -885,7 +909,7 @@ async fn conversation(engine: &Arc<Engine>, client: &tokio_postgres::Client, me:
     };
     let (rows, older) = c::page_in(client, &who, &peer, within, cursor.as_ref(), limit).await?;
     // newest first until the page's character budget is spent (always one)
-    let mut shown: Vec<(Value, c::Cursor)> = Vec::new();
+    let mut shown: Vec<(Value, c::Cursor, (String, String))> = Vec::new();
     let mut spent = 0usize;
     for m in &rows {
         let (v, cost) = c::shown(m);
@@ -893,7 +917,18 @@ async fn conversation(engine: &Arc<Engine>, client: &tokio_postgres::Client, me:
             break;
         }
         spent += cost;
-        shown.push((v, m.key));
+        let tkey = match &m.org_row {
+            Some(oi) => ("org_inbox".to_string(), oi.clone()),
+            None => ("mail".to_string(), m.uid.clone()),
+        };
+        shown.push((v, m.key, tkey));
+    }
+    let conv_refs: Vec<(&str, &str)> = shown.iter().map(|(_, _, (k, u))| (k.as_str(), u.as_str())).collect();
+    let conv_rx = crate::domain::reactions::load_for_targets(client, me.org_id, &conv_refs).await?;
+    for (v, _, tkey) in &mut shown {
+        if let Some(rx) = conv_rx.get(tkey).filter(|x| !x.is_empty()) {
+            v["reactions"] = Value::Array(rx.clone());
+        }
     }
     let budget_cut = shown.len() < rows.len();
     let has_more = older || budget_cut;
@@ -909,8 +944,8 @@ async fn conversation(engine: &Arc<Engine>, client: &tokio_postgres::Client, me:
         c::Within::Main => format!("peer={} main_only=true", peer.label()),
         c::Within::All => format!("peer={}", peer.label()),
     };
-    let next = if has_more { shown.last().map(|(_, k)| k.encode(me.id)) } else { None };
-    let cut = shown.iter().any(|(v, _)| v["cut"].as_bool() == Some(true));
+    let next = if has_more { shown.last().map(|(_, k, _)| k.encode(me.id)) } else { None };
+    let cut = shown.iter().any(|(v, _, _)| v["cut"].as_bool() == Some(true));
     let mut note = if shown.is_empty() {
         if cursor.is_some() { format!("No older mail with {label}.") } else { format!("You have no mail with {label}.") }
     } else {
@@ -930,7 +965,7 @@ async fn conversation(engine: &Arc<Engine>, client: &tokio_postgres::Client, me:
             c::PREVIEW_CHARS
         ));
     }
-    let messages: Vec<Value> = shown.into_iter().rev().map(|(v, _)| v).collect();
+    let messages: Vec<Value> = shown.into_iter().rev().map(|(v, _, _)| v).collect();
     let mut out = json!({ "peer": peer.label(), "messages": messages, "has_more": has_more, "next_cursor": next, "note": note });
     if let Some(t) = thread {
         out["thread"] = json!(t);
@@ -1269,6 +1304,44 @@ mod tests {
     fn tagged_network_recipient_never_advertises_typing() {
         assert!(typing_peers(&json!({"to":"@net:remote","tags":["alpha build"]})).is_none());
     }
+}
+
+/// `orgtree_react`: add or remove an emoji reaction on a mail message.
+#[logged]
+pub async fn react(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Result<Done> {
+    let Some(obj) = args.as_object() else {
+        crate::refuse!(BadRequest, "orgtree_react arguments must be an object");
+    };
+    for key in obj.keys() {
+        if !["message_id", "emoji", "remove"].contains(&key.as_str()) {
+            crate::refuse!(BadRequest, "orgtree_react takes message_id, emoji and optional remove only");
+        }
+    }
+    let message_id = need_str(args, "message_id")?;
+    let emoji = args
+        .get("emoji")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::Error::new(crate::domain::UserError::BadRequest("`emoji` must be a string".into())))?;
+    let remove = match args.get("remove") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => crate::refuse!(BadRequest, "remove must be true or false"),
+    };
+    let client = engine.db.get().await?;
+    let me = me(&client, caller).await?;
+    drop(client);
+    let op = if remove { crate::domain::reactions::Op::Remove } else { crate::domain::reactions::Op::Add };
+    let out = crate::domain::reactions::agent_react(engine, me.org_id, me.id, &me.name, message_id, emoji, op).await?;
+    Done::json(&json!({
+        "ok": out.ok,
+        "message_id": out.message_id,
+        "emoji": out.emoji,
+        "active": out.active,
+        "changed": out.changed,
+        "reactions": out.reactions,
+        "hub_delivery": out.hub_delivery,
+        "woke_author": out.woke_author,
+    }))
 }
 
 /// Transfer tools use the caller's identity, never a requested agent or org.

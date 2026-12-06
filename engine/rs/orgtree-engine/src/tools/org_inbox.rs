@@ -119,6 +119,7 @@ pub async fn read(engine:&Arc<Engine>,caller:&Caller,args:&Value)->Result<Done> 
             if row["hub_thread"].is_string() {item["thread"]=row["hub_thread"].clone();}
             items.push(item);
         }
+        crate::domain::reactions::attach_to_org_inbox_entries(&*tx, who.org_id, &mut items).await?;
         let more=rows.len()>items.len();
         let mut out=json!({"messages":items,"has_more":more,"next_cursor":if more {Some(format!("oi1:{}:{}:{last}",who.org_id,who.id))}else{None},"consumed":false});
         if main_only {

@@ -513,6 +513,8 @@ fn identity_segments_for_os(i: &Identity, windows: bool) -> (Vec<Segment>, Vec<S
     }
     s.rule("mail_replies");
     if group("messaging") { s.push_str(MAIL_REPLIES); }
+    s.rule("reactions");
+    if group("messaging") { s.push_str(REACTIONS); }
     s.rule("docket");
     if group("docket") {
         if trim {
@@ -1659,6 +1661,10 @@ const TRIM_PRESENT: &str = "DOCUMENTS ARE PRESENTED, FILES ARE SENT (user rule 2
 /// the desk line is envelope.rs "↳ Sent directly" (m05cea69c12e9). Same text on every profile with messaging.
 const MAIL_REPLIES: &str = "MAIL-ONLY REPLIES (user rule 2026-11-25): when a turn mainly answers mail (from agents, the user's chats panel or outside @net/@org), the answer goes in the mail, not repeated in turn text; end with a closing of a few words, e.g. \"Replied by mail.\" Mail the user wrote on your desk (\"Sent directly\") is answered in turn text. ";
 
+/// USER 2026-12-06 15:25:25Z ma51b02ef0fa9 (docket reactions-part-2-orgtree-4-10-0-engine-orgtree-r):
+/// when to use `orgtree_react` instead of replying, and when not to react. Same text on every profile with messaging.
+const REACTIONS: &str = "REACTIONS: when a mail needs only an acknowledgement, react with orgtree_react (👀 starting, 👍 noted) instead of replying. Questions, decisions, results and queue-job ACKs still need a real reply. Don't react to FYI notices, and don't reply to a reaction unless it unblocks work. ";
+
 const TRIM_DOCKET: &str = "THE DOCKET (user rulings 2026-09-05 on): the user's durable record of substantive work instead of transcripts; keep it accurate. List first; continue an existing item or create one per new piece ('dock' means create). Scope must stand alone: problem, solution, then requirements/rulings (objective_append), never only mail/progress. At milestones update both done_so_far and working_on_next. Before assignments/exact-SHA reviews, add the agent as participant/reviewer. Mentioning an agent in the objective or mail grants no docket access. Statuses: blocked requires blocked_reason; review is by AGENTS; dropped is terminal non-success, never through review; unfinished work is never done. Updating claims ownership; on another's item pass owner=current holder. ";
 
 const TRIM_DOCKET_USER: &str = "For item questions, use a linked question. Raise attention ONLY for going beyond the spec, choosing an edge case, filling a definition gap or being blocked on the user; explain it in attention_reason and clear your flag when answered. ";
@@ -1886,6 +1892,8 @@ mod trim_tests {
     const THREAD_USES_GROWTH: usize = 614;
     // USER 2026-12-06 m95493a722240: exactly the FORMATTING paragraph and its blank line.
     const FORMATTING_GROWTH: usize = 347;
+    // USER 2026-12-06 ma51b02ef0fa9: exactly the REACTIONS line with its trailing space.
+    const REACTIONS_GROWTH: usize = 285;
 
     /// The approved budget: well under Antigravity's 24 KB per file, measured on the
     /// largest engine-written profile (top-level, every group, org-mailbox holder).
@@ -1894,6 +1902,7 @@ mod trim_tests {
         assert_eq!(CONCURRENCY_PRIMITIVES_POINTER.len(), CONCURRENCY_POINTER_GROWTH);
         assert_eq!(HIERARCHICAL_MEMORY_POINTER.len(), HIERARCHICAL_MEMORY_POINTER_GROWTH);
         assert_eq!(MAIL_REPLIES.len(), MAIL_REPLIES_GROWTH);
+        assert_eq!(REACTIONS.len(), REACTIONS_GROWTH);
         assert_eq!(FORMATTING.len() + 2, FORMATTING_GROWTH);
         assert_eq!(THREAD_RULE_SHORT.len(), THREAD_RULE_SHORT_GROWTH);
         assert_eq!(THREAD_USES.len(), THREAD_USES_GROWTH);
@@ -1911,7 +1920,7 @@ mod trim_tests {
                 // EXTERNAL tags, the unconditional concurrency pointer and
                 // OpenCode's hook-mail contract each retain their bounded allowance.
                 let hook_mail = if lane == Lane::OpenCode { OPENCODE_HOOK_MAIL } else { 0 };
-                assert!(trimmed.len() < 10_000 + MENTIONS.len() + 4 + EXTERNAL_TAGS + APP_WIDE_AUTHORITY_GROWTH + CONCURRENCY_POINTER_GROWTH + QUEUED_RESTART_GROWTH + FABLE_PIP_GROWTH + HIERARCHICAL_MEMORY_POINTER_GROWTH + MAIL_REPLIES_GROWTH + THREAD_RULE_SHORT_GROWTH + THREAD_USES_GROWTH + FORMATTING_GROWTH + hook_mail, "{lane:?} top={top}: {} bytes", trimmed.len());
+                assert!(trimmed.len() < 10_000 + MENTIONS.len() + 4 + EXTERNAL_TAGS + APP_WIDE_AUTHORITY_GROWTH + CONCURRENCY_POINTER_GROWTH + QUEUED_RESTART_GROWTH + FABLE_PIP_GROWTH + HIERARCHICAL_MEMORY_POINTER_GROWTH + MAIL_REPLIES_GROWTH + REACTIONS_GROWTH + THREAD_RULE_SHORT_GROWTH + THREAD_USES_GROWTH + FORMATTING_GROWTH + hook_mail, "{lane:?} top={top}: {} bytes", trimmed.len());
                 assert!(trimmed.len() * 2 < full.len(), "{lane:?} top={top}: {} vs {}", trimmed.len(), full.len());
             }
         }

@@ -62,6 +62,7 @@ pub const ORG: &[&str] = &[
     "/api/orgs/{slug}/inbox/read",
     "/api/orgs/{slug}/inbox/clear",
     "/api/orgs/{slug}/mail/{box}/{id}",
+    "/api/orgs/{slug}/mail/{id}/reactions",
     "/api/orgs/{slug}/events",
     "/api/orgs/{slug}/mention-navigation",
     "/api/orgs/{slug}/mention-candidates",

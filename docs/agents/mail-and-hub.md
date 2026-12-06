@@ -1,5 +1,23 @@
 # Mail and hub
 
+## Message reactions (4.10.0)
+
+USER 2026-12-06 `m62b53813625d` (hub has no first-reaction logic; Orgtree infers first reaction), `ma0f35a53d38d` (user-authored mail reactions stay passive), `mbe788b12d853` + `m7e1199ae5380` (per-org `reaction_wake` setting: `"never"` / `"first"` [default] / `"always"`, removals never wake), `md912a2480367` (Q1-A `/healthz` `"reactions"` gate, Q2-A any canonical Unicode emoji, Q3-A multi-emoji 10/actor & 20/msg, Q5-A read-only org mailbox clicks, Q7-A org hub address ref-counted on wire), `ma51b02ef0fa9` (approved `REACTIONS` guidance). Docket: `reactions-part-2-orgtree-4-10-0-engine-orgtree-r`.
+
+**Where the rules live (internal slice; hub sync follows Mail hub 2.9.0):**
+- `migrations/0100_mail_reactions.sql`: `ot.mail_reactions` (local + cross-org reactions), `ot.net_hub_reactions` (per-hub state for multi-hub union), `ot.mail_reaction_state` (monotonic `first_woken_at` latch), `ot.mail_reaction_notices` (bounded passive net-delta queue with `claimed_turn` + `delivered_turn`), `ot.net_reaction_cursors`, `ot.net_pending_reactions`, and partial index `mail_pending_reaction_target`.
+- `domain/reactions/emoji.rs`: pure-Rust single-emoji validator & canonicalizer (`<= 32` scalars, `<= 64` UTF-8 bytes, inserts `FE0F` on non-default emoji presentation, rejects plain text/multi-emoji/shortcodes).
+- `domain/reactions.rs`: single write/read authority (`agent_react`, `user_react`, `list_for_target`, `attach_to_mail_entries`, `attach_to_org_inbox_entries`, `claim_notices`, `preview_notices`, `acknowledge_notices`, `release_claimed_notices`, `recover_claimed_notices`, `recover_claimed_notices_for_turns`, `wake_mode`).
+- `tools/defs.rs` & `tools/mailtools.rs`: deferred `orgtree_react` tool in `messaging` group; `orgtree_inbox` attaches `reactions` on `list`, `fetch`, `conversation`.
+- `http/mailbox.rs`: `POST /api/orgs/{slug}/mail/{id}/reactions` (org route, denied to viewers).
+- `runtime/identity.rs`: exact `REACTIONS` rule (`REACTIONS_GROWTH = 285` B), gated on `group("messaging")`, placed right after `MAIL_REPLIES`.
+- `runtime/prompt.rs`, `runtime/actor.rs`, `runtime/envelope.rs`, `domain/mail.rs`: passive `[ORG NOTICES]` digest lifecycle (`claim` in `start_turn`, `acknowledge` on turn delivery, atomic `release` on `return_mail`, turn-scoped `recover_claimed_notices_for_turns` on single-agent retire); `kind = 'reaction'` omits the reply nudge.
+
+**Invariants:**
+- **Canonical targets:** internal mail uses `('mail', ot.mail.id)`; org mailbox / `@org:` / `@net:` copies share `('org_inbox', ot.org_inbox.id)`. Reacting to `kind = 'reaction'` or retracted mail is refused (422). Reacting to a project queue job never ACKs or advances the job.
+- **Wake & coalescing:** `ot.mail_reaction_state.first_woken_at` is set atomically inside the target row lock so concurrent first reactions wake strictly once. Pending `kind = 'reaction'` wake rows carry `sender_agent_id = NULL` (excluded from user Sent / DmPanel) and coalesce per `(target, trust_bucket)` so external parties (`@net:`/`@org:`) never mix with `@user` or internal-agent wake blocks. Removing the last active reaction in a pending wake retracts the undelivered wake.
+- **Cross-org privacy:** local `@org:` reactions mirror with actor `@org:<source_slug>` ref-counted (`0 <-> 1`) across internal actors; internal agent names never cross org boundaries. Each org evaluates its own `reaction_wake` setting independently.
+
 ## Chats-panel Unsend for own-agent & project mail + Mail hub 2.9.0 recipient cancel verification (2026-12-06, 4.10.0)
 
 USER 2026-12-06 16:48:55Z `mee0ddfbe8aa9` (`@ticket:orgtree/orgtree-chats-panel-unsend-for-hub-chats-mail-hu`): in Orgtree's chats panel (`DmPanel`), `"Retract (undelivered)"` on the user's own messages to own agents and projects becomes **Unsend**, reusing Hubchat 1.7.0 (`cb019ed` `src/lib/cancelsend.ts`, `src/components/MessageView.tsx`, `src/components/Composer.tsx`, `docs/cancel-send.md`) wording, icon (`UndoIcon`, `danger: true`, trailing after separator, absent from `.dm-actions`), immediate action (no confirmation), and empty-box `Ctrl+Z`/`Cmd+Z` (silent on refusal, never reaches past a delivered newest own message, `ArrowUp` untouched). Outside hub sends remain refused (`USER_NEVER_WRITES_OUTSIDE`) and Desk/Classic/ProjectInbox keep `"Retract (undelivered)"`.

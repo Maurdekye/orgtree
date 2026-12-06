@@ -808,7 +808,7 @@ pub fn mail_block(mail: &[&Mail], rels: &HashMap<String, String>, turn_start: bo
             b.push_str("\n↳ Sent directly, reply in your response.");
         }
         // someone over the mail hub reads only what is sent to them (user 2026-10-09)
-        if !m.notice && m.sender.starts_with("@net:") {
+        if !m.notice && m.kind != "reaction" && m.sender.starts_with("@net:") {
             b.push_str(&format!("\n↳ Answer with orgtree_message to {}: a reply only in your turn's text never reaches them.", m.sender));
         }
         b.push('\n');

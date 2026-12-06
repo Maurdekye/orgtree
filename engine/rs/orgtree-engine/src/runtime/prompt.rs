@@ -129,8 +129,17 @@ pub struct Batch {
 #[nolog]
 pub fn batch(mail: &[Mail], context: &str, rels: &HashMap<String, String>, handoff: Option<&str>,
     budget: usize, steering: bool) -> anyhow::Result<Batch> {
+    batch_with_notices(mail, context, rels, handoff, &[], budget, steering)
+}
+
+/// Like `batch`, appending passive `extra_notices` (such as net-delta reaction updates)
+/// into the opening turn's `[ORG NOTICES]` block without waking independently.
+#[nolog]
+pub fn batch_with_notices(mail: &[Mail], context: &str, rels: &HashMap<String, String>, handoff: Option<&str>,
+    extra_notices: &[(String, String)], budget: usize, steering: bool) -> anyhow::Result<Batch> {
+    let extra = if steering { &[][..] } else { extra_notices };
     let render = |ms: &[Mail]| {
-        let mut text = if steering { steer_text(ms, rels) } else { turn_text(ms, context, rels, handoff) };
+        let mut text = if steering { steer_text(ms, rels) } else { turn_text_with_notices(ms, context, rels, handoff, extra) };
         let remaining = mail.len().saturating_sub(ms.len());
         if remaining > 0 && !ms.is_empty() {
             text.push_str(&continues_note(remaining));
@@ -158,6 +167,9 @@ pub fn batch(mail: &[Mail], context: &str, rels: &HashMap<String, String>, hando
     let own = selected.iter().map(|m| (m.uid.clone(), if steering { steer_text(std::slice::from_ref(m), rels) }
         else { turn_text(std::slice::from_ref(m), "", rels, None) })).collect();
     let mut extras = if steering { Vec::new() } else { context_parts(context, handoff) };
+    if !extra.is_empty() {
+        extras.push(("Reaction updates".into(), envelope::notices_block(extra)));
+    }
     if remaining > 0 && !selected.is_empty() { extras.push(("More mail follows".into(), continues_note(remaining))); }
     Ok(Batch { text, mail: selected, candidate_bytes, own, extras })
 }
@@ -246,6 +258,11 @@ pub fn input_length_refusal(error: &str) -> bool {
 /// `[MAIL]` block (3.x layout).
 #[nolog]
 pub fn turn_text(mail: &[Mail], context: &str, rels: &HashMap<String, String>, handoff: Option<&str>) -> String {
+    turn_text_with_notices(mail, context, rels, handoff, &[])
+}
+
+#[nolog]
+pub fn turn_text_with_notices(mail: &[Mail], context: &str, rels: &HashMap<String, String>, handoff: Option<&str>, extra_notices: &[(String, String)]) -> String {
     let bounded = inline_mail(mail, rels);
     let mail = bounded.as_slice();
     let mut s = String::new();
@@ -254,7 +271,8 @@ pub fn turn_text(mail: &[Mail], context: &str, rels: &HashMap<String, String>, h
         s.push_str("\n\n");
     }
     let ping = envelope::ping_for(mail);
-    let (notices, mail) = envelope::split_notices(mail, handoff);
+    let (mut notices, mail) = envelope::split_notices(mail, handoff);
+    notices.extend_from_slice(extra_notices);
     if !notices.is_empty() {
         s.push_str(&envelope::notices_block(&notices));
         s.push_str("\n\n");
@@ -339,6 +357,24 @@ x
             at: chrono::DateTime::from_timestamp(0, 0).unwrap(), attachments: json!([]), notice: false, one_time: false, urgent: false,
             reply_to: json!({}), replies: json!([]), ev: json!({}), via_project: None, via_project_ack: false, via_project_outside: false, uncertain_mid_turn: false, dm_panel: false, desk: false, private_app: false, hub_thread: None, thread_note: None }
     }
+    #[test]
+    fn reaction_notices_render_inside_org_notices_and_are_counted_in_extras() {
+        let rels = HashMap::new();
+        let mails = [mail("m1", "@user", "Carry on.")];
+        let rx = vec![(
+            "2026-12-06T14:18:04.000Z".to_string(),
+            "Reaction updates on m0 (\"Ready?\"): user added 👍 (now: 👍×1)".to_string(),
+        )];
+        let opening = batch_with_notices(&mails, "", &rels, None, &rx, 1_000_000, false).unwrap();
+        assert!(opening.text.contains("[ORG NOTICES — 1 change(s) since your last turn]"), "{}", opening.text);
+        assert!(opening.text.contains("Reaction updates on m0 (\"Ready?\"): user added 👍 (now: 👍×1)"), "{}", opening.text);
+        assert!(opening.extras.iter().any(|(k, v)| k == "Reaction updates" && v.contains("Reaction updates on m0")));
+        // Steering mid-turn omits passive reaction notices
+        let mid = batch_with_notices(&mails, "", &rels, None, &rx, 1_000_000, true).unwrap();
+        assert!(!mid.text.contains("Reaction updates on m0"), "{}", mid.text);
+        assert!(mid.extras.is_empty());
+    }
+
     /// User 2026-10-27 m7c48d80b13f4, m90b8a18987ea: each message counts as if it were
     /// sent alone, with its framing; the conditional parts sent with it are listed apart.
     #[test]

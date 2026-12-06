@@ -125,6 +125,7 @@ pub const DENIED_FOR_VIEWER: &[&str] = &[
     "/api/orgs/{slug}/inbox/filter",
     "/api/orgs/{slug}/inbox/{id}",
     "/api/orgs/{slug}/inbox/clear",
+    "/api/orgs/{slug}/mail/{id}/reactions",
     "/api/orgs/{slug}/events",
     "/api/orgs/{slug}/mention-navigation",
     "/api/orgs/{slug}/mention-candidates",

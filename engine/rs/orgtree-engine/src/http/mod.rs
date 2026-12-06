@@ -155,6 +155,7 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .route("/api/orgs/{slug}/inbox/read", post(mailbox::mark_read))
         .route("/api/orgs/{slug}/inbox/clear", post(mailbox::clear))
         .route("/api/orgs/{slug}/mail/{box}/{id}", get(mailbox::mail_by_id))
+        .route("/api/orgs/{slug}/mail/{id}/reactions", post(mailbox::react))
         .route("/api/orgs/{slug}/events", get(mailbox::events))
         .route("/api/orgs/{slug}/mention-navigation", get(mention_navigation::next))
         .route("/api/orgs/{slug}/mention-candidates", get(mention_candidates::page))

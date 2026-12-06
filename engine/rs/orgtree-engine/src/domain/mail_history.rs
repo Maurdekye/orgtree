@@ -28,7 +28,7 @@ pub async fn selected_page(client: &Client, org: i64, agent: Option<i64>, folder
         crate::refuse!(BadRequest, "refresh 1 to 200 mail ids at a time");
     }
     let sent = sent_folder(folder)?;
-    let (user, node) = if sent { ("m.sender='@user'", "m.sender_agent_id=$3") }
+    let (user, node) = if sent { ("m.sender='@user' AND m.kind<>'reaction'", "m.sender_agent_id=$3") }
         else { ("m.recipient_kind='user' AND m.state IN ('pending','read')",
                 "m.recipient_agent_id=$3 AND m.recipient_kind='agent' AND m.state IN ('pending','delivering','delivered','read','retracted')") };
     let sql = format!("SELECT m.id,to_jsonb(m)||jsonb_build_object('tags',ot.mail_tag_labels(m.id)) FROM ot.mail m
@@ -39,14 +39,17 @@ pub async fn selected_page(client: &Client, org: i64, agent: Option<i64>, folder
         ORDER BY m.id DESC LIMIT 200");
     let rows = client.query(&sql, &[&org, &ids, &agent]).await?;
     let mut page = project(rows, Some(sent), 200);
+    attach_page_reactions(client, org, &mut page).await?;
     if let (true, Some(agent)) = (sent, agent) {
         // the agent's mail to outside parties is in its Sent as the org rows (agent_sent_page); a refresh that left them
         // out would drop an older one from a reader's history (bounce mb41f6f93a568)
         let rows = client.query("SELECT to_jsonb(i) FROM ot.org_inbox i
             WHERE i.org_id=$1 AND i.uid=ANY($2) AND i.sender_agent_id=$3 AND i.dir='out' ORDER BY i.id DESC",
             &[&org, &ids, &agent]).await?;
+        let mut outside: Vec<Value> = rows.iter().map(|r| crate::domain::orginbox::sent_entry(&r.get::<_, Value>(0))).collect();
+        crate::domain::reactions::attach_to_org_inbox_entries(client, org, &mut outside).await?;
         if let Some(list) = page["sent"].as_array_mut() {
-            list.extend(rows.iter().map(|r| crate::domain::orginbox::sent_entry(&r.get::<_, Value>(0))));
+            list.extend(outside);
         }
     }
     page["refreshed_ids"] = json!(ids);
@@ -81,7 +84,7 @@ pub async fn user_page(client: &Client, org: i64, folder: &str, before: Option<i
     if chat && peer.is_none() { crate::refuse!(BadRequest, "the chat folder needs a peer"); }
     let sent = if chat { false } else { sent_folder(folder)? };
     const RECEIVED: &str = "m.recipient_kind = 'user' AND m.state IN ('pending','read')";
-    const WRITTEN: &str = "m.sender = '@user'";
+    const WRITTEN: &str = "m.sender = '@user' AND m.kind <> 'reaction'";
     // the counterparty: who wrote it (received) or whom it was written to (the user's own)
     let predicate = if chat { format!("(({RECEIVED} AND m.sender = $3) OR ({WRITTEN} AND m.recipient_name = $3))") }
         else if sent { format!("{WRITTEN} AND ($3::text IS NULL OR m.recipient_name = $3)") }
@@ -95,7 +98,9 @@ pub async fn user_page(client: &Client, org: i64, folder: &str, before: Option<i
           OR NOT EXISTS (SELECT 1 FROM ot.orgs o WHERE o.id=m.org_id AND o.settings->'org_inbox_enabled'='false'::jsonb))
         ORDER BY m.id DESC LIMIT {}", limit + 1);
     let rows = client.query(&sql, &[&org, &before, &peer]).await?;
-    Ok(project(rows, if chat { None } else { Some(sent) }, limit))
+    let mut page = project(rows, if chat { None } else { Some(sent) }, limit);
+    attach_page_reactions(client, org, &mut page).await?;
+    Ok(page)
 }
 
 /// Agent and project boxes share admitted ids and mail state projection.
@@ -108,7 +113,9 @@ pub async fn agent_page(client: &Client, org: i64, agent: i64, folder: &str, bef
         WHERE m.org_id=$1 AND {predicate} AND m.id<$2 AND {ADMITTED}
         ORDER BY m.id DESC LIMIT 151");
     let rows = client.query(&sql, &[&org, &before, &agent]).await?;
-    Ok(project(rows, Some(false), 150))
+    let mut page = project(rows, Some(false), 150);
+    attach_page_reactions(client, org, &mut page).await?;
+    Ok(page)
 }
 
 /// Mail a mailbox lists: outside mail only where the org mailbox is off (it is the org mailbox's then).
@@ -156,7 +163,34 @@ async fn agent_sent_page(client: &Client, org: i64, agent: i64, before: i64) -> 
     let more = rows.len() > SENT_PAGE;
     rows.truncate(SENT_PAGE);
     let cursor = if more { rows.last().map(|(_, k, i, _)| (i * 2 + k).to_string()) } else { None };
-    Ok(json!({"pending": [], "delivered": [], "sent": rows.into_iter().map(|r| r.3).collect::<Vec<_>>(), "next_cursor": cursor}))
+    let keys: Vec<(String, String)> = rows.iter().map(|(_, k, _, e)| {
+        if *k == 1 {
+            ("org_inbox".to_string(), e["id"].as_str().unwrap_or("").to_string())
+        } else if let Some(org_row) = e["org_row"].as_str().filter(|s| !s.is_empty()) {
+            ("org_inbox".to_string(), org_row.to_string())
+        } else {
+            ("mail".to_string(), e["id"].as_str().unwrap_or("").to_string())
+        }
+    }).collect();
+    let refs: Vec<(&str, &str)> = keys.iter().map(|(k, u)| (k.as_str(), u.as_str())).collect();
+    let rx_map = crate::domain::reactions::load_for_targets(client, org, &refs).await?;
+    let mut sent_entries: Vec<Value> = rows.into_iter().map(|r| r.3).collect();
+    for (entry, key) in sent_entries.iter_mut().zip(keys.into_iter()) {
+        if let Some(rx) = rx_map.get(&key).filter(|v| !v.is_empty()) {
+            entry["reactions"] = Value::Array(rx.clone());
+        }
+    }
+    Ok(json!({"pending": [], "delivered": [], "sent": sent_entries, "next_cursor": cursor}))
+}
+
+#[nolog]
+async fn attach_page_reactions(client: &Client, org: i64, page: &mut Value) -> Result<()> {
+    for key in ["pending", "delivered", "sent"] {
+        if let Some(list) = page.get_mut(key).and_then(Value::as_array_mut) {
+            crate::domain::reactions::attach_to_mail_entries(client, org, list).await?;
+        }
+    }
+    Ok(())
 }
 
 /// `sent`: the folder every row is of; `None` for a chat page, where a row is

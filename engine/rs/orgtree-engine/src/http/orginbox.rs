@@ -45,6 +45,7 @@ pub async fn list(State(e): State<Arc<Engine>>, Path(slug): Path<String>, Query(
         })
         .collect();
     entries.reverse();
+    crate::domain::reactions::attach_to_org_inbox_entries(&**client, o.id, &mut entries).await?;
     Ok(Json(json!({ "entries": entries, "total": counts.get::<_, i64>(0), "unread": counts.get::<_, i64>(1) })))
 }
 

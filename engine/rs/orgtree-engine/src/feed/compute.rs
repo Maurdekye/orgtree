@@ -398,7 +398,7 @@ pub async fn user_mail(client: &Client, org_id: i64) -> Result<(Vec<(i64, Value)
         .await?;
     let sent = client
         .query(
-            "SELECT id, (to_jsonb(m)||jsonb_build_object('dnd_held',m.state='pending' AND NOT m.urgent AND ot.agent_dnd(m.recipient_agent_id)))||jsonb_build_object('tags',ot.mail_tag_labels(m.id)) FROM ot.mail m WHERE ((m.sender NOT LIKE '@org:%' AND m.sender NOT LIKE '@net:%' AND COALESCE(m.ev->>'variant','') <> 'runtime.external_unroutable' AND m.extra->>'transfer_failure' IS NULL) OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=m.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb)) AND org_id = $1 AND sender = '@user'
+            "SELECT id, (to_jsonb(m)||jsonb_build_object('dnd_held',m.state='pending' AND NOT m.urgent AND ot.agent_dnd(m.recipient_agent_id)))||jsonb_build_object('tags',ot.mail_tag_labels(m.id)) FROM ot.mail m WHERE ((m.sender NOT LIKE '@org:%' AND m.sender NOT LIKE '@net:%' AND COALESCE(m.ev->>'variant','') <> 'runtime.external_unroutable' AND m.extra->>'transfer_failure' IS NULL) OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=m.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb)) AND org_id = $1 AND sender = '@user' AND kind <> 'reaction'
              ORDER BY id DESC LIMIT $2",
             &[&org_id, &USER_SENT_WINDOW],
         )
@@ -416,7 +416,26 @@ pub async fn user_mail(client: &Client, org_id: i64) -> Result<(Vec<(i64, Value)
             })
             .collect()
     };
-    Ok((map(pending, false), map(read, false), map(sent, true)))
+    let mut pending = map(pending, false);
+    let mut read = map(read, false);
+    let mut sent = map(sent, true);
+    let mut keys: Vec<(String, String)> = Vec::with_capacity(pending.len() + read.len() + sent.len());
+    for (_, e) in pending.iter().chain(read.iter()).chain(sent.iter()) {
+        let key = if let Some(org_row) = e["org_row"].as_str().filter(|s| !s.is_empty()) {
+            ("org_inbox".to_string(), org_row.to_string())
+        } else {
+            ("mail".to_string(), e["id"].as_str().unwrap_or("").to_string())
+        };
+        keys.push(key);
+    }
+    let refs: Vec<(&str, &str)> = keys.iter().map(|(k, u)| (k.as_str(), u.as_str())).collect();
+    let rx_map = crate::domain::reactions::load_for_targets(client, org_id, &refs).await?;
+    for ((_, e), key) in pending.iter_mut().chain(read.iter_mut()).chain(sent.iter_mut()).zip(keys.into_iter()) {
+        if let Some(rx) = rx_map.get(&key).filter(|v| !v.is_empty()) {
+            e["reactions"] = Value::Array(rx.clone());
+        }
+    }
+    Ok((pending, read, sent))
 }
 
 pub fn event_entry(e: &Value) -> Value {
@@ -479,7 +498,9 @@ pub async fn agent_mailbox(client: &Client, agent_id: i64) -> Result<Vec<(String
     let from = if sent.len() as i64 >= MAILBOX_WINDOW { sent.last().map(|r| r.get::<_, i64>(0)) } else { None };
     let outside = crate::domain::orginbox::agent_sent(client, agent_id, from, MAILBOX_WINDOW).await?;
     let mut out = Vec::new();
+    let mut keys: Vec<(String, String)> = Vec::new();
     for (id, mail) in outside {
+        keys.push(("org_inbox".to_string(), mail["id"].as_str().unwrap_or("").to_string()));
         out.push((format!("sent:org:{id}"), json!({ "folder": "sent", "order": [id], "mail": mail })));
     }
     for (folder, rows) in [("pending", pending), ("delivered", delivered), ("sent", sent)] {
@@ -494,7 +515,25 @@ pub async fn agent_mailbox(client: &Client, agent_id: i64) -> Result<Vec<(String
                 let stage = if m["state"].as_str() == Some("delivering") { "turn" } else { "queued" };
                 mail["stage"] = json!(stage);
             }
+            let key = if let Some(org_row) = mail["org_row"].as_str().filter(|s| !s.is_empty()) {
+                ("org_inbox".to_string(), org_row.to_string())
+            } else {
+                ("mail".to_string(), mail["id"].as_str().unwrap_or("").to_string())
+            };
+            keys.push(key);
             out.push((format!("{folder}:{id}"), json!({ "folder": folder, "order": [id], "mail": mail })));
+        }
+    }
+    if !out.is_empty() {
+        if let Some(row) = client.query_opt("SELECT org_id FROM ot.agents WHERE id = $1", &[&agent_id]).await? {
+            let org_id: i64 = row.get(0);
+            let refs: Vec<(&str, &str)> = keys.iter().map(|(k, u)| (k.as_str(), u.as_str())).collect();
+            let rx_map = crate::domain::reactions::load_for_targets(client, org_id, &refs).await?;
+            for ((_, rec), key) in out.iter_mut().zip(keys.into_iter()) {
+                if let Some(rx) = rx_map.get(&key).filter(|v| !v.is_empty()) {
+                    rec["mail"]["reactions"] = Value::Array(rx.clone());
+                }
+            }
         }
     }
     Ok(out)

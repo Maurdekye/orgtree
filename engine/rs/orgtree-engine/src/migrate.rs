@@ -107,6 +107,7 @@ pub(crate) const MIGRATIONS: &[(&str, &str)] = &[
     ("0097_hub_thread_binders", include_str!("../migrations/0097_hub_thread_binders.sql")),
     ("0098_hub_threads_active", include_str!("../migrations/0098_hub_threads_active.sql")),
     ("0099_hub_thread_pictures", include_str!("../migrations/0099_hub_thread_pictures.sql")),
+    ("0100_mail_reactions", include_str!("../migrations/0100_mail_reactions.sql")),
 ];
 
 #[cfg(test)]

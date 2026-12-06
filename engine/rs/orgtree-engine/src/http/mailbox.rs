@@ -186,7 +186,7 @@ pub async fn mail_by_id(
             .map(|r| r.get::<_, Value>(0)),
         "user" => client
             .query_opt(
-                "SELECT to_jsonb(m)||jsonb_build_object('tags',ot.mail_tag_labels(m.id)) FROM ot.mail m WHERE ((m.sender NOT LIKE '@org:%' AND m.sender NOT LIKE '@net:%' AND COALESCE(m.ev->>'variant','') <> 'runtime.external_unroutable' AND m.extra->>'transfer_failure' IS NULL) OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=m.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb)) AND org_id = $1 AND uid = $2 AND (recipient_kind = 'user' OR sender = '@user')",
+                "SELECT to_jsonb(m)||jsonb_build_object('tags',ot.mail_tag_labels(m.id)) FROM ot.mail m WHERE ((m.sender NOT LIKE '@org:%' AND m.sender NOT LIKE '@net:%' AND COALESCE(m.ev->>'variant','') <> 'runtime.external_unroutable' AND m.extra->>'transfer_failure' IS NULL) OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=m.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb)) AND org_id = $1 AND uid = $2 AND (recipient_kind = 'user' OR (sender = '@user' AND kind <> 'reaction'))",
                 &[&o.id, &id],
             )
             .await?
@@ -215,7 +215,7 @@ pub async fn mail_by_id(
         other => return Err(ApiError::bad_request(format!("no mailbox {other}"))),
     };
     // an org row: its entry, and an inbound row's holder copies (a mail link's "View in @agent's inbox")
-    let found = match (boxname.as_str(), found) {
+    let mut found = match (boxname.as_str(), found) {
         ("org", Some(raw)) => {
             let mut entry = crate::domain::orginbox::entry(&raw);
             let copies = crate::domain::orginbox::row_copies(&**client, o.id, &raw).await?;
@@ -224,7 +224,47 @@ pub async fn mail_by_id(
         }
         (_, found) => found,
     };
+    if let Some(entry) = found.as_mut() {
+        if boxname == "org" {
+            crate::domain::reactions::attach_to_org_inbox_entries(&**client, o.id, std::slice::from_mut(entry)).await?;
+        } else {
+            crate::domain::reactions::attach_to_mail_entries(&**client, o.id, std::slice::from_mut(entry)).await?;
+        }
+    }
     Ok(Json(json!({ "found": found.is_some(), "mail": found })))
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ReactBody {
+    emoji: String,
+    op: String,
+}
+
+/// `POST /api/orgs/{slug}/mail/{id}/reactions`: the desktop user adds or removes a reaction
+/// on a message in their own chats or inbox (OrgInboxModal stays read-only per Q5-A).
+#[logged]
+pub async fn react(
+    State(e): State<Arc<Engine>>,
+    Path((slug, id)): Path<(String, String)>,
+    Json(b): Json<ReactBody>,
+) -> ApiResult<Json<Value>> {
+    let o = org(&e, &slug)?;
+    let op = match b.op.as_str() {
+        "add" => crate::domain::reactions::Op::Add,
+        "remove" => crate::domain::reactions::Op::Remove,
+        _ => return Err(ApiError::unprocessable("op must be add or remove")),
+    };
+    let out = crate::domain::reactions::user_react(&e, o.id, &id, &b.emoji, op).await?;
+    Ok(Json(json!({
+        "ok": out.ok,
+        "message_id": out.message_id,
+        "emoji": out.emoji,
+        "active": out.active,
+        "changed": out.changed,
+        "reactions": out.reactions,
+        "woke_author": out.woke_author,
+    })))
 }
 
 /// One message of the user's box read by id: the common row, whether it is still unread, and for the user's own mail its

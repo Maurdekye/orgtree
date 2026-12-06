@@ -267,6 +267,7 @@ async fn dispatch(engine: &Arc<Engine>, caller: &Caller, name: &str, args: &Valu
         "orgtree_block" => boxed(|| block::run(engine, caller, args)).await,
         "orgtree_lockdown" => boxed(|| lockdown::run(engine, caller, args)).await,
         "orgtree_thread" => boxed(|| thread::run(engine, caller, args)).await,
+        "orgtree_react" => boxed(|| mailtools::react(engine, caller, args)).await,
         "orgtree_message" => boxed(|| mailtools::message(engine, caller, args, false)).await,
         "orgtree_send_notice" => boxed(|| mailtools::message(engine, caller, args, true)).await,
         "orgtree_status" => boxed(|| mailtools::status(engine, caller, args)).await,

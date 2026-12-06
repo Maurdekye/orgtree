@@ -169,6 +169,7 @@ pub fn implemented() -> &'static [&'static str] {
         "orgtree_lockdown",
         "orgtree_context_inspect",
         "orgtree_thread",
+        "orgtree_react",
     ]
 }
 
@@ -236,7 +237,7 @@ fn deferred(name: &str) -> bool {
         "orgtree_move" | "orgtree_rename" | "orgtree_reorder" | "orgtree_reallocate" |
         "orgtree_cheap_compact" | "orgtree_compact" | "orgtree_request_credits" | "orgtree_request_scope" |
         "orgtree_swap" | "orgtree_self_subjugate" |
-        "orgtree_export" | "orgtree_import" | "orgtree_duplicate" | "orgtree_block" | "orgtree_lockdown" | "orgtree_thread")
+        "orgtree_export" | "orgtree_import" | "orgtree_duplicate" | "orgtree_block" | "orgtree_lockdown" | "orgtree_thread" | "orgtree_react")
 }
 
 #[logged]
@@ -637,6 +638,7 @@ fn all() -> Vec<Value> {
         build_tool_lockdown(),
         build_tool_context_inspect(),
         build_tool_thread(),
+        build_tool_react(),
     ]
 }
 
@@ -1449,6 +1451,22 @@ fn build_tool_import() -> Value {
     )
 }
 
+/// `orgtree_react` (USER 2026-12-06 md912a2480367, coordinator m921e5f7e7878): deferred like `orgtree_thread`.
+#[inline(never)]
+#[nolog]
+fn build_tool_react() -> Value {
+    tool(
+        "orgtree_react",
+        "Add or remove an emoji reaction on a mail message (message_id, one emoji, remove=true to undo). Under this org's reaction-wake setting, adding a reaction may wake an agent author (default: only the first wakes; removals never wake; non-waking changes arrive in [ORG NOTICES]). Does not ACK project queue jobs.",
+        json!({
+            "message_id": { "type": "string", "minLength": 1, "maxLength": 200, "description": "ID of the mail message you sent or received (or org mailbox message ID)" },
+            "emoji": { "type": "string", "minLength": 1, "maxLength": 64, "description": "One Unicode emoji (e.g. 👍, 👀, ✅, ❤️)" },
+            "remove": { "type": "boolean", "description": "true to remove your existing reaction; default false adds it" },
+        }),
+        &["message_id", "emoji"],
+    )
+}
+
 /// `orgtree_thread` (USER 2026-12-03 m3bdf028e3871, plan section 4.4): deferred like the block and lockdown cards.
 #[inline(never)]
 #[nolog]
@@ -1800,7 +1818,9 @@ mod startup_card_tests {
             // exactly the bytes of the new orgtree_context_inspect card; no other card was trimmed or grew for it
             // cap 15251 -> 15772 (USER 2026-12-03 m3bdf028e3871, docket implement-threads-mail-hub-2-7-0-hubchat-1-6-0-o, plan
             // section 4.4): +521, exactly the bytes of the new orgtree_thread card; no other card was trimmed or grew for it
-            assert!(total <= 15772,"description total {total}");
+            // cap 15772 -> 16112 (USER 2026-12-06 md912a2480367 + coordinator m921e5f7e7878, docket
+            // reactions-part-2-orgtree-4-10-0-engine-orgtree-r): +340, exactly the bytes of the new deferred orgtree_react card; no other card changed
+            assert!(total <= 16112,"description total {total}");
         }
     }
 
@@ -2560,10 +2580,11 @@ mod builder_stack_tests {
         // after it. No earlier card changed for it.
         // USER 2026-11-29 18:55:26Z m1774e8cba50e (docket agent-tool-inspect-an-agent-s-full-starting-cont): orgtree_context_inspect,
         // after it. No earlier card changed for it.
-        let added: Vec<Value> = actual.iter().filter(|c| matches!(c["name"].as_str(), Some("orgtree_export" | "orgtree_import" | "orgtree_duplicate" | "orgtree_block" | "orgtree_lockdown" | "orgtree_context_inspect" | "orgtree_thread"))).cloned().collect();
-        assert_eq!(added.iter().map(|c| c["name"].as_str().unwrap()).collect::<Vec<_>>(), ["orgtree_export", "orgtree_import", "orgtree_duplicate", "orgtree_block", "orgtree_lockdown", "orgtree_context_inspect", "orgtree_thread"]);
+        let added: Vec<Value> = actual.iter().filter(|c| matches!(c["name"].as_str(), Some("orgtree_export" | "orgtree_import" | "orgtree_duplicate" | "orgtree_block" | "orgtree_lockdown" | "orgtree_context_inspect" | "orgtree_thread" | "orgtree_react"))).cloned().collect();
+        assert_eq!(added.iter().map(|c| c["name"].as_str().unwrap()).collect::<Vec<_>>(), ["orgtree_export", "orgtree_import", "orgtree_duplicate", "orgtree_block", "orgtree_lockdown", "orgtree_context_inspect", "orgtree_thread", "orgtree_react"]);
         // USER 2026-12-03 m3bdf028e3871 (docket implement-threads-mail-hub-2-7-0-hubchat-1-6-0-o): orgtree_thread, after it.
-        assert_eq!(actual.len(), expected.as_array().unwrap().len() + 7, "only the seven cards were added");
+        // USER 2026-12-06 md912a2480367 (docket reactions-part-2-orgtree-4-10-0-engine-orgtree-r): orgtree_react, after it.
+        assert_eq!(actual.len(), expected.as_array().unwrap().len() + 8, "only the eight cards were added");
         expected.as_array_mut().unwrap().extend(added);
         assert!(serde_json::to_vec(&super::all()).unwrap() == serde_json::to_vec(&expected).unwrap(),
             "all() JSON differs from the pre-split capture beyond the approved project-presentation description");

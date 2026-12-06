@@ -5,10 +5,10 @@
  "counts": {
   "categories": 3,
   "sections": 19,
-  "leaves": 198,
-  "tools": 55,
+  "leaves": 199,
+  "tools": 56,
   "concepts": 58,
-  "total": 220
+  "total": 221
  },
  "leaves_per_writer": {
   "org-sol": 33,
@@ -35,7 +35,8 @@
   "remote-org-fable": 6,
   "mailhub-opus": 1,
   "ui-canvas-overlay-opus": 1,
-  "threads-fable": 1
+  "threads-fable": 1,
+  "agy-stall-neon": 1
  },
  "nodes": [
   {
@@ -1093,6 +1094,7 @@
     "tool-block",
     "tool-lockdown",
     "tool-thread",
+    "tool-react",
     "tool-list-orgs",
     "mail-basics",
     "chain-and-audiences",
@@ -1392,6 +1394,41 @@
     "tool-watchdog",
     "front-door-queue",
     "org-mailbox-tile",
+    "inbox-screens"
+   ]
+  },
+  {
+   "path": "orgtree-working/mail/tool-react",
+   "name": "orgtree-tool-react",
+   "level": 3,
+   "kind": "tool",
+   "covers": [
+    "orgtree_react"
+   ],
+   "tool_group": "messaging",
+   "purpose": "Add or remove an emoji reaction on a mail message; limits, wake policy, passive digests and refusals.",
+   "must_cover": [
+    "when to use it and when not (never ACKs project queue jobs)",
+    "parameters message_id, emoji, remove with canonicalization and 10/actor + 20/message caps",
+    "per-org reaction_wake setting (never, first default, always), removals never wake, passive [ORG NOTICES] digest",
+    "refusals (missing/foreign/retracted/reaction-to-reaction/hubs without reactions) and minimal JSON examples"
+   ],
+   "sources": [
+    "engine/rs/orgtree-engine/src/domain/reactions.rs",
+    "engine/rs/orgtree-engine/src/domain/reactions/emoji.rs",
+    "engine/rs/orgtree-engine/src/tools/mailtools.rs react",
+    "engine/rs/orgtree-engine/src/tools/defs.rs orgtree_react",
+    "User 2026-12-06 md912a2480367, mbe788b12d853, m7e1199ae5380, ma51b02ef0fa9"
+   ],
+   "writer": "agy-stall-neon",
+   "status": "fixed",
+   "registered": false,
+   "see_also": [
+    "mail-basics",
+    "org-mailbox",
+    "external-mail",
+    "tool-message",
+    "tool-inbox",
     "inbox-screens"
    ]
   },

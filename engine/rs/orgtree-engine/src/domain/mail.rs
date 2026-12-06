@@ -41,6 +41,7 @@ pub async fn acknowledge(engine: &Engine, client: &tokio_postgres::Client, agent
           RETURNING uid,kind,org_id,net_id,net_hub,sender='@user'",
         &[&agent, &turn, &ids],
     ).await?;
+    let _ = crate::domain::reactions::acknowledge_notices(client, turn).await;
     tell_sender(engine, &rows);
     Ok(consumed(engine, &rows))
 }
@@ -54,6 +55,7 @@ pub async fn acknowledge_turn(engine: &Engine, client: &tokio_postgres::Client, 
             AND NOT EXISTS(SELECT 1 FROM ot.opencode_mail_batches b WHERE ot.mail.id=ANY(b.mail_ids))
           RETURNING uid,kind,org_id,net_id,net_hub,sender='@user'", &[&turn],
     ).await?;
+    let _ = crate::domain::reactions::acknowledge_notices(client, turn).await;
     tell_sender(engine, &rows);
     Ok(consumed(engine, &rows))
 }
@@ -85,6 +87,7 @@ pub(crate) fn consumed(engine: &Engine, rows: &[tokio_postgres::Row]) -> Vec<(St
 #[logged]
 pub async fn recover_deliveries(engine: &Engine, client: &tokio_postgres::Client) -> Result<()> {
     crate::runtime::opencode_mail::recover_all(engine,client,None,false).await?;
+    let _ = crate::domain::reactions::recover_claimed_notices(engine).await;
     loop {
         let ids: Vec<i64> = client.query(
             "SELECT id FROM ot.mail WHERE state = 'delivering' ORDER BY id LIMIT 256", &[],
@@ -103,6 +106,7 @@ pub async fn recover_turns(engine: &Engine, client: &tokio_postgres::Client, tur
     // Actor-owned cleanup reconciles after joining its child. This generic path
     // has no child ownership proof, so any residue uses bounded marked fallback.
     crate::runtime::opencode_mail::recover_all(engine,client,Some(turns),false).await?;
+    let _ = crate::domain::reactions::recover_claimed_notices_for_turns(engine, turns).await;
     loop {
         let ids: Vec<i64> = client.query(
             "SELECT id FROM ot.mail WHERE turn_id = ANY($1) AND state = 'delivering' ORDER BY id LIMIT 256", &[&turns],

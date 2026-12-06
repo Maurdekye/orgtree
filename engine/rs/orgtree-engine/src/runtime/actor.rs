@@ -4976,12 +4976,18 @@ impl Actor {
     /// returns the entire unsent batch; a successful prefix leaves the tail
     /// pending in its original id order. Never acknowledge a deferred row.
     #[nolog]
-    async fn mail_batch(&self, turn_id: i64, mut raw: Vec<Value>, context: &str, handoff: Option<&str>,
+    async fn mail_batch(&self, turn_id: i64, raw: Vec<Value>, context: &str, handoff: Option<&str>,
         steering: bool) -> Result<(Vec<Value>, prompt::Batch)> {
+        self.mail_batch_with_notices(turn_id, raw, context, handoff, &[], steering).await
+    }
+
+    #[nolog]
+    async fn mail_batch_with_notices(&self, turn_id: i64, mut raw: Vec<Value>, context: &str, handoff: Option<&str>,
+        extra_notices: &[(String, String)], steering: bool) -> Result<(Vec<Value>, prompt::Batch)> {
         let mails: Vec<Mail> = raw.iter().map(mail_of).collect();
         let rels = self.rels_of(&mails).await;
         let budget = self.mail_input_budget();
-        let result = prompt::batch(&mails, context, &rels, handoff, budget, steering);
+        let result = prompt::batch_with_notices(&mails, context, &rels, handoff, extra_notices, budget, steering);
         let take = result.as_ref().map(|b| b.mail.len()).unwrap_or(0);
         let deferred: Vec<i64> = raw[take..].iter().filter_map(|m| m["id"].as_i64()).collect();
         if !deferred.is_empty() {
@@ -5634,6 +5640,7 @@ impl Actor {
             let waking: bool = tx.query_one("SELECT EXISTS (SELECT 1 FROM ot.mail WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL) OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb)) AND recipient_agent_id = $1 AND state = 'pending' AND (NOT notice OR extra->>'input_budget_deferred'='true' OR extra->>'dnd_released'='true'))", &[&self.id]).await?.get(0);
             if rows.is_empty() || !waking { tx.rollback().await?; return Ok(false); }
         }
+        let reaction_notices = crate::domain::reactions::claim_notices(&tx, self.org_id, self.id, turn_id).await?;
         tx.execute(
             "UPDATE ot.turns SET do_not_disturb=(SELECT dnd_next_turn FROM ot.agents WHERE id=$1) WHERE id=$2",
             &[&self.id,&turn_id],
@@ -5696,7 +5703,7 @@ impl Actor {
 
 {context}"), None => context };
             let handoff = reset_note.or(handoff).map(|h| prompt::handoff_reference(&h, budget / 4));
-            self.mail_batch(turn_id, raw, &context, handoff.as_deref(), false).await
+            self.mail_batch_with_notices(turn_id, raw, &context, handoff.as_deref(), &reaction_notices, false).await
         }.await;
         let (raw, batch) = match composed {
             Ok(b) => b,
@@ -5891,13 +5898,20 @@ impl Actor {
                         &[&turn_id],
                     )
                     .await;
-                let _ = client.execute("DELETE FROM ot.turns WHERE id = $1 AND sent_at IS NULL", &[&turn_id]).await;
+                drop(client);
+                let _ = crate::domain::reactions::release_claimed_notices(&self.engine, turn_id).await;
+                if let Ok(client) = self.engine.db.get().await {
+                    let _ = client.execute("DELETE FROM ot.turns WHERE id = $1 AND sent_at IS NULL", &[&turn_id]).await;
+                    let _ = client
+                        .execute("UPDATE ot.agents SET inflight_at = NULL, row_version = row_version + 1 WHERE id = $1", &[&self.id])
+                        .await;
+                }
             } else {
                 let _ = crate::domain::mail::acknowledge_turn(&self.engine, &client, turn_id).await;
+                let _ = client
+                    .execute("UPDATE ot.agents SET inflight_at = NULL, row_version = row_version + 1 WHERE id = $1", &[&self.id])
+                    .await;
             }
-            let _ = client
-                .execute("UPDATE ot.agents SET inflight_at = NULL, row_version = row_version + 1 WHERE id = $1", &[&self.id])
-                .await;
         }
         self.changed(vec![Change::Mailbox(self.id)]);
     }
@@ -10129,13 +10143,16 @@ impl Actor {
         if let Some((block, _)) = update {
             items.push(Item::new(ci::ENVELOPE, prompt::Segment::new(idn::ORGTREE, ci::K_ENVELOPE, "SYSTEM PROMPT UPDATE (changed sections)").with(block)));
         }
-        let pending: Vec<Value> = {
+        let (pending, rx_notices): (Vec<Value>, Vec<(String, String)>) = {
             let client = self.engine.db.get().await?;
             // admitted exactly as a turn admits it (org-mailbox isolation), read only
-            ci::pending_preview(&client, self.id).await?
+            let pending = ci::pending_preview(&client, self.id).await?;
+            let rx = crate::domain::reactions::preview_notices(&**client, self.org_id, self.id).await?;
+            (pending, rx)
         };
         let mails: Vec<Mail> = pending.iter().map(mail_of).collect();
-        let (notices, rest) = super::envelope::split_notices(&mails, None);
+        let (mut notices, rest) = super::envelope::split_notices(&mails, None);
+        notices.extend(rx_notices);
         if !notices.is_empty() {
             items.push(Item::new(ci::ENVELOPE, prompt::Segment::new(idn::ORGTREE, ci::K_ENVELOPE,
                 format!("ORG NOTICES ({} pending)", notices.len())).with(super::envelope::notices_block(&notices))));

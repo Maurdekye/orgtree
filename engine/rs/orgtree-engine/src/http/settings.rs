@@ -23,7 +23,7 @@ mod charter_scan;
 const ORG_KEYS: &[&str] = &[
     "max_top_grant", "default_top_grant", "compact_at", "default_tools", "default_visibility", "default_account",
     "permission_mode", "default_effort", "auto_resume", "auto_resume_compact", "auto_cheap_compact",
-    "org_inbox_enabled", "org_inbox_mode", "org_inbox_multi_holder", "account_fallback_default", "headless", "disabled_accounts",
+    "org_inbox_enabled", "org_inbox_mode", "org_inbox_multi_holder", "reaction_wake", "account_fallback_default", "headless", "disabled_accounts",
     "quick_chat", "default_fast_mode",
 ];
 
@@ -162,6 +162,10 @@ fn checked(e: &Engine, org: Option<&str>, key: &str, v: &Value) -> ApiResult<Val
         "org_inbox_mode" => match v.as_str() {
             Some("org"|"normal"|"dnd"|"closed") => Ok(v.clone()),
             _ => bad("org_inbox_mode must be org, normal, dnd or closed".into()),
+        },
+        "reaction_wake" => match v.as_str() {
+            Some("never"|"first"|"always") => Ok(v.clone()),
+            _ => bad("reaction_wake must be never, first or always".into()),
         },
         "default_fast_mode" => Ok(crate::providers::fast_mode::validate_defaults(&e.providers.state.load(),v)?),
         // Quick chat's starting choices in this org (set by a template)

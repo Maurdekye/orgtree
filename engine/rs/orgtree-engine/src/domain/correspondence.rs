@@ -159,6 +159,8 @@ pub struct Msg {
     pub replies: Value,
     /// the hub thread it lies in (None: the main conversation, and all mail that is not hub mail)
     pub thread: Option<String>,
+    /// canonical org_inbox uid when this row comes from ot.org_inbox (src == 1 or outside copy)
+    pub org_row: Option<String>,
 }
 
 /// One side of a conversation (one direction, one table), newest first:
@@ -174,9 +176,9 @@ async fn side(
     n: i64,
 ) -> Result<Vec<Msg>> {
     let (cols, table, t) = if src == 0 {
-        ("uid, created_at, sender, recipient_name, kind, notice, state, left(body, $H), length(body)::int8, attachments, reply_to, id, replies, extra->>'hub_thread'", "ot.mail", "created_at")
+        ("uid, created_at, sender, recipient_name, kind, notice, state, left(body, $H), length(body)::int8, attachments, reply_to, id, replies, extra->>'hub_thread', COALESCE(extra->>'org_inbox_source', extra->'org_inbox'->>'uid')", "ot.mail", "created_at")
     } else {
-        ("uid, at, coalesce(by_name, 'user'), peer, kind, false, state, left(body, $H), length(body)::int8, attachments, reply_to, id, replies, hub_thread", "ot.org_inbox", "at")
+        ("uid, at, coalesce(by_name, 'user'), peer, kind, false, state, left(body, $H), length(body)::int8, attachments, reply_to, id, replies, hub_thread, uid", "ot.org_inbox", "at")
     };
     let mut args: Vec<&(dyn ToSql + Sync)> = params.to_vec();
     let mut sql = format!("SELECT {cols} FROM {table} WHERE {cond}");
@@ -214,6 +216,7 @@ async fn side(
             reply_to: r.get(10),
             replies: r.get(12),
             thread: r.get(13),
+            org_row: r.get(14),
         })
         .collect())
 }

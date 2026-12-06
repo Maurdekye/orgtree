@@ -154,6 +154,8 @@ pub async fn window_many(
             delivered.push(entry);
         }
     }
+    crate::domain::reactions::attach_to_mail_entries(client, org, &mut pending).await?;
+    crate::domain::reactions::attach_to_mail_entries(client, org, &mut delivered).await?;
     let mut result=json!({"pending":pending,"delivered":delivered,"sent":[],"next_cursor":if more {cursor} else {None}});
     add_unread_summary(client,org,&keys,&mut result).await?;
     Ok(result)

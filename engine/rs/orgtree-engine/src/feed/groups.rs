@@ -48,6 +48,7 @@ pub fn setting_defaults() -> Value {
         "headless": false,
         "dirs": [],
         "org_inbox_enabled": true, "org_inbox_multi_holder": false,
+        "reaction_wake": "first",
     })
 }
 
@@ -127,6 +128,7 @@ pub async fn group(engine: &Engine, client: &Client, org: &Value, name: &str) ->
                 "auto_resume": settings["auto_resume"],
                 "auto_resume_compact": settings["auto_resume_compact"],
                 "auto_cheap_compact": settings["auto_cheap_compact"],
+                "reaction_wake": settings["reaction_wake"],
                 "account_fallback_default": settings["account_fallback_default"],
                 // the user's app-wide Runtime switches: the desk's grant limits preview the user's actions
                 "cascade_hire": engine.settings.credit_bubble_hire(),
@@ -303,6 +305,7 @@ pub async fn group(engine: &Engine, client: &Client, org: &Value, name: &str) ->
             let holder_projects: Vec<String> = holder_rows.iter().filter(|r| r.1 == "project").map(|r| r.0.clone()).collect();
             let mut entries: Vec<Value> = preview.iter().map(|r| crate::domain::orginbox::entry(&r.get::<_, Value>(0))).collect();
             entries.reverse();
+            crate::domain::reactions::attach_to_org_inbox_entries(client, org_id, &mut entries).await?;
             let total: i64 = counts.get(0);
             // lockdown and Org decides (USER 2026-11-25 14:10Z): the user's value, the org's choice, the lockdown
             let lockdown = crate::net::lockdown::summary(client, org_id).await?;
