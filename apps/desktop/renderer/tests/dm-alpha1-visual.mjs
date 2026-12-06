@@ -580,7 +580,7 @@ if (flag === '--expect') {
     const tb = v.takeBack
     const u4 = tb.before.find(m => m.entry === 'u4')
     assert.ok(u4 && u4.x, `POSITIVE CONTROL: u4, unread, has the x (${JSON.stringify(tb.before.filter(m => m.x).map(m => m.entry))})`)
-    assert.equal(u4.title, 'retract (undelivered)', 'the desk’s tooltip')
+    assert.equal(u4.title, 'Unsend', 'Hubchat-aligned Unsend tooltip')
     // USER 2026-11-26 m3fe10fbaf0f9: inside the bubble, in its top-right corner, small; never over the text
     assert.ok(u4.inside && u4.xAt.top <= 6 && u4.xAt.right <= 6, `the x is inside the bubble's top-right corner (${JSON.stringify(u4.xAt)})`)
     // USER 2026-11-26 m42f4c372c5f2 "further up and to the right a bit, by 4 pixels or so": the box at the corner
