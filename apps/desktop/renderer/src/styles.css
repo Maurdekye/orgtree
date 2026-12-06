@@ -2911,6 +2911,42 @@ button.cc-name:focus-visible {
   margin: 4px 0; padding: 2px 0 2px 9px; border-left: 2px solid var(--line);
   color: var(--dim);
 }
+/* Rich messages (canvas/rich.ts, docs/rich-messages.md; the same markup and look as Hubchat's
+   base.css): callouts, highlights, coloured and sized spans, on every .md surface. The colours a
+   body may name are theme tokens, never free colours: red/yellow/green/gray follow each theme's
+   status colours, blue/orange/purple are set per light and dark below. */
+:root {
+  --rx-red: var(--bad); --rx-yellow: var(--warn); --rx-green: var(--ok); --rx-gray: var(--dim);
+  --rx-blue: #7cc0ff; --rx-orange: #f0a35e; --rx-purple: #c3a0ff;
+}
+:root:is(.contrast-light, .contrast-solarized-light) { --rx-blue: #23679e; --rx-orange: #9a4a08; --rx-purple: #6f3fb0; }
+.md .callout {
+  --co: var(--rx-blue); margin: 4px 0 8px; padding: 6px 10px 7px; border-left: 3px solid var(--co); border-radius: 6px;
+  background: var(--line-soft); background: color-mix(in srgb, var(--co) 11%, transparent);
+}
+.md .callout:first-child { margin-top: 0; }
+.md .callout:last-child { margin-bottom: 0; }
+.md .callout.co-tip { --co: var(--rx-green); }
+.md .callout.co-important { --co: var(--rx-purple); }
+.md .callout.co-warning { --co: var(--rx-yellow); }
+.md .callout.co-caution { --co: var(--rx-red); }
+.md .callout-h { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; font-weight: 700; color: var(--co); unicode-bidi: plaintext; }
+.md .callout-h .ic { width: 16px; height: 16px; flex: none; fill: currentColor; }
+.md .callout-h:last-child { margin-bottom: 0; }
+.md mark.rx {
+  color: inherit; padding: 0 2px; border-radius: 3px; box-decoration-break: clone; -webkit-box-decoration-break: clone;
+  background: rgba(229, 192, 123, .38); background: color-mix(in srgb, var(--hl, var(--rx-yellow)) 34%, transparent);
+}
+.md .rx-red { color: var(--rx-red); --hl: var(--rx-red); }
+.md .rx-orange { color: var(--rx-orange); --hl: var(--rx-orange); }
+.md .rx-yellow { color: var(--rx-yellow); --hl: var(--rx-yellow); }
+.md .rx-green { color: var(--rx-green); --hl: var(--rx-green); }
+.md .rx-blue { color: var(--rx-blue); --hl: var(--rx-blue); }
+.md .rx-purple { color: var(--rx-purple); --hl: var(--rx-purple); }
+.md .rx-gray { color: var(--rx-gray); --hl: var(--rx-gray); }
+.md mark.rx-hl { color: inherit; }
+.md .rx-big { font-size: 1.3em; line-height: 1.3; }
+.md .rx-small { font-size: .82em; }
 /* A wide table scrolls INSIDE its own message — it must never stretch the
    column and put a horizontal scrollbar on the whole chat (user bug
    2026-08-02). display:block makes the table its own scroll container;
