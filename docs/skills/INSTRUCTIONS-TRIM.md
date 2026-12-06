@@ -598,3 +598,15 @@ WEAK LINK note, which only an agent holding such a link gets and which says what
 rule's "do not relay messages yourself or use a weak org-mailbox link". The rule's home is `orgtree-org-mailbox`,
 section "When to use a thread"; that page marks weak org-mailbox links as legacy. This line changes the prompt prefix
 of every agent with messaging once, at its first start on the build that ships it. No cache hit is promised.
+
+## 21. Rich-message formatting (2026-12-06)
+
+USER 2026-12-06 13:43Z m95493a722240 ("Add it as worded (Rec.)"; docket orgtree-render-rich-messages-callouts-highlight-t):
+one paragraph after MENTIONS, on every lane and profile, full and trimmed (345 bytes, 347 with its blank line):
+
+> FORMATTING: messages render GitHub callouts (> [!WARNING] title, then quoted lines; also NOTE, TIP, IMPORTANT, CAUTION), ==highlight== and [text]{.green} (red orange yellow green blue purple gray, .hl, .big, .small). Use a callout only for what the reader must not miss, one or two per message at most; colour short status words, not paragraphs.
+
+It names the syntax both apps render (Orgtree `apps/desktop/renderer/src/canvas/rich.ts`, Hubchat `src/lib/rich.ts`); the
+glossary page orgtree-app desk-chat, "Formatting messages", holds the detail. The identity budget gains `FORMATTING_GROWTH` (347),
+the legacy test removes the paragraph like the other approved additions, and both seat fixtures carry it (13,199 and
+13,211 bytes). Every agent's prompt prefix changes once, at its first start on the build that ships it; no cache hit is promised.
