@@ -551,6 +551,10 @@ struct Turn {
     /// wake, the original turn ID whose single resume allowance it shares.
     /// `None` for any fresh/non-recovery turn (which keys by its own `id`).
     agy_hang_origin_turn: Option<i64>,
+    /// Antigravity: when this turn was started by a mid-turn 400 automatic
+    /// resume wake, the original turn ID whose single resume allowance it
+    /// shares. `None` for any fresh/non-recovery turn (which keys by its own `id`).
+    agy_400_origin_turn: Option<i64>,
     /// Antigravity: true when automatic hung-tool resume failed to reserve or
     /// queue its wake, so the terminal `REPORT STALLED` bypasses `hard_fail_run`
     /// consecutive-failure deduplication.
@@ -732,6 +736,7 @@ impl Turn {
             agy_stuck_tool: None,
             agy_hung_auto_resume: false,
             agy_hang_origin_turn: None,
+            agy_400_origin_turn: None,
             agy_force_stall_notice: false,
             status_reported: None,
             agy_input_epoch: 0,
@@ -5799,6 +5804,9 @@ impl Actor {
         turn.agy_hang_origin_turn = raw.iter()
             .filter_map(|m| m["client_op"].as_str())
             .find_map(|op| crate::domain::runtime_notices::parse_agy_tool_hang_resume_origin(op, self.id));
+        turn.agy_400_origin_turn = raw.iter()
+            .filter_map(|m| m["client_op"].as_str())
+            .find_map(|op| crate::domain::runtime_notices::parse_agy_400_resume_origin(op, self.id));
         turn.admitted_at = admitted_at;
         turn.serving_account = self.serving_account_of(&ctx);
         turn.serving_provider = ctx.provider.clone();
@@ -9276,6 +9284,74 @@ impl Actor {
             } else {false}
         } else {false};
         if native_retry { classified=true; self.receipt=None; self.sent_print=None; self.reconfigured=true; }
+        // Antigravity: bounded one-time automatic resume on a mid-turn
+        // INVALID_ARGUMENT (code 400), mirroring `plan_agy_tool_hang_resume`.
+        // Excludes `input_length_refusal` and `is_soft_trailing_end` (already
+        // cleared `error` above), closes the errored agy process gracefully
+        // (with a durable forced-kill record if it must be killed), holds
+        // project queue items/slots during the resume, and escalates terminally
+        // on a second 400. Other lanes are untouched.
+        let mut agy_400_auto_resume = false;
+        let mut agy_400_repeat_stop = false;
+        let mut agy_400_force_stall_notice = false;
+        if let (Some(e), true) = (
+            error.as_deref(),
+            agy && !classified
+                && freeze_rec.is_none()
+                && !turn.interrupted
+                && !turn.killed
+                && !turn.session_ended
+                && !turn.compact
+                && !native_full
+                && soft_trailing_err.is_none(),
+        ) {
+            if agyrt::is_agy_invalid_argument_400(e) {
+                let orig_err = e.to_string();
+                let origin_turn_id = turn.agy_400_origin_turn.unwrap_or(turn.id);
+                self.close_proc_with_reason("Antigravity mid-turn INVALID_ARGUMENT (400)").await;
+                let plan = boxed(|| {
+                    recovery::plan_agy_400_resume(
+                        self.stopping,
+                        || recovery::agy_400_reserve(&self.engine, self.id, origin_turn_id, &orig_err),
+                        || crate::domain::runtime_notices::agy_400_resume(&self.engine, self.org_id, self.id, origin_turn_id),
+                        || crate::domain::runtime_notices::agy_400_resume_reconcile(&self.engine, self.org_id, self.id, origin_turn_id),
+                    )
+                }).await;
+                match plan {
+                    recovery::AgyHangResumePlan::Resumed => {
+                        agy_400_auto_resume = true;
+                        error = Some(format!("{orig_err}; queued one automatic resume"));
+                        tracing::warn!(
+                            agent = %self.name,
+                            turn = turn.id,
+                            origin_turn = origin_turn_id,
+                            "Antigravity mid-turn 400; queued one automatic resume"
+                        );
+                    }
+                    recovery::AgyHangResumePlan::AlreadyUsed => {
+                        agy_400_repeat_stop = true;
+                        error = Some(format!("{orig_err} (repeated after automatic resume; stopping without a third attempt)"));
+                        tracing::warn!(
+                            agent = %self.name,
+                            turn = turn.id,
+                            origin_turn = origin_turn_id,
+                            "Antigravity mid-turn 400 repeated after automatic resume; escalating terminally"
+                        );
+                    }
+                    recovery::AgyHangResumePlan::Stopping => {}
+                    recovery::AgyHangResumePlan::Failed(reason) => {
+                        agy_400_force_stall_notice = true;
+                        tracing::warn!(
+                            agent = %self.name,
+                            turn = turn.id,
+                            %reason,
+                            "Antigravity mid-turn 400 automatic resume failed; reporting stall to superior"
+                        );
+                        error = Some(format!("{orig_err}; automatic resume failed ({reason})"));
+                    }
+                }
+            }
+        }
         // the CLI holds the prompt once it produced anything: settle the mail
         // as delivered; a turn that never started gives its mail back. A Codex
         // thread holds it once turn/start was accepted (3.x), so a provider
@@ -9464,13 +9540,13 @@ impl Actor {
         if let Err(error) = self.complete_next_turn_namespace().await {
             tracing::warn!(agent=self.id, %error, "next-turn session evidence could not be completed");
         }
-        if !turn.interrupted && !turn.session_ended && !classified && !turn.agy_hung_auto_resume {
+        if !turn.interrupted && !turn.session_ended && !classified && !turn.agy_hung_auto_resume && !agy_400_auto_resume {
             // 3.x `hard_fail_run`: a run of terminal failures, a turn the idle
             // or time limit killed included, is told once; cleared by a completed
             // turn or a deliberate wake (recovery::forget_hard_fail).
             let tell = match (&error, &freeze_rec) {
                 (Some(e), None) => recovery::bump(&self.engine, self.id, "hard_fail_run").await
-                    .map(|run| run == 1 || turn.agy_force_stall_notice || prompt::input_length_refusal(e))
+                    .map(|run| run == 1 || turn.agy_force_stall_notice || agy_400_force_stall_notice || prompt::input_length_refusal(e))
                     .unwrap_or(true),
                 _ => true,
             };
@@ -9564,7 +9640,8 @@ impl Actor {
         // its next turn is told what went (domain/holdings.rs; user 2026-10-27 16:18Z)
         let ending = crate::domain::holdings::Ending {
             interrupted: turn.interrupted, compact: turn.compact, session_ended: turn.session_ended,
-            error: error.as_deref(), limited: limit.is_some(), frozen: freeze_rec.is_some(), rate_limited: rate_frozen,
+            error: error.as_deref(), limited: limit.is_some(), frozen: freeze_rec.is_some(),
+            rate_limited: rate_frozen, auto_resuming: agy_400_auto_resume,
         };
         if let Some(death) = crate::domain::holdings::died(&ending) {
             if let Err(e) = boxed(|| crate::domain::holdings::release_after_death(&self.engine, self.org_id, self.id, &self.name, &death)).await {
@@ -9596,7 +9673,7 @@ impl Actor {
             return Ok(());
         }
         let agy_repeat_hang_stop = turn.agy_stuck_tool.is_some() && !turn.agy_hung_auto_resume;
-        if native_retry || error.is_none() || (!agy_repeat_hang_stop && !native_full && !self.followup_mail.is_empty() && !error.as_deref().is_some_and(prompt::input_length_refusal)) {
+        if native_retry || agy_400_auto_resume || error.is_none() || (!agy_repeat_hang_stop && !agy_400_repeat_stop && !native_full && !self.followup_mail.is_empty() && !error.as_deref().is_some_and(prompt::input_length_refusal)) {
             // All lanes share normal halt/freeze/killswitch and slot admission.
             // Confirmed boundary mail is no longer pending, so is not replayed.
             self.on_wake().await?;
@@ -11673,6 +11750,14 @@ mod agy_soft_end_tests {
         assert_eq!(crate::domain::runtime_notices::parse_agy_tool_hang_resume_origin(&op, 9), None);
         assert_eq!(crate::domain::runtime_notices::parse_agy_tool_hang_resume_origin("other-op:8:42", 8), None);
         assert_eq!(crate::domain::runtime_notices::parse_agy_tool_hang_resume_origin("agy-tool-hang-resume:8:0", 8), None);
+
+        // Mid-turn 400 auto-resume client_op parser mirrors tool-hang and never collides with it.
+        let op_400 = crate::domain::runtime_notices::agy_400_resume_client_op(8, 99);
+        assert_eq!(crate::domain::runtime_notices::parse_agy_400_resume_origin(&op_400, 8), Some(99));
+        assert_eq!(crate::domain::runtime_notices::parse_agy_400_resume_origin(&op_400, 9), None);
+        assert_eq!(crate::domain::runtime_notices::parse_agy_400_resume_origin(&op, 8), None);
+        assert_eq!(crate::domain::runtime_notices::parse_agy_tool_hang_resume_origin(&op_400, 8), None);
+        assert_eq!(crate::domain::runtime_notices::parse_agy_400_resume_origin("agy-400-resume:8:0", 8), None);
 
         // Race case: a fresh post-steer status arriving just before commit_agy_steer is preserved.
         let mut racy = Turn::new(4, false);

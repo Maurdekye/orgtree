@@ -359,6 +359,90 @@ mod agy_tool_hang_tests {
 }
 
 #[cfg(test)]
+mod agy_400_resume_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[tokio::test]
+    async fn first_400_reserves_and_wakes_and_second_400_escalates_terminally() {
+        let wake_called = AtomicBool::new(false);
+        let first = plan_agy_400_resume(
+            false,
+            || async { Ok(AgyToolHangReserve::Reserved) },
+            || async {
+                wake_called.store(true, Ordering::SeqCst);
+                Ok("m-400-resume-1".into())
+            },
+            || async { Ok(false) },
+        ).await;
+        assert_eq!(first, AgyHangResumePlan::Resumed);
+        assert!(wake_called.load(Ordering::SeqCst));
+
+        // Second 400 on the resumed turn sees AlreadyUsed -> no wake, terminal escalation.
+        let wake_called_2 = AtomicBool::new(false);
+        let second = plan_agy_400_resume(
+            false,
+            || async { Ok(AgyToolHangReserve::AlreadyUsed) },
+            || async {
+                wake_called_2.store(true, Ordering::SeqCst);
+                Ok("m-400-resume-2".into())
+            },
+            || async { Ok(false) },
+        ).await;
+        assert_eq!(second, AgyHangResumePlan::AlreadyUsed);
+        assert!(!wake_called_2.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn agy_400_resume_fails_toward_telling_the_superior_and_honors_stopping() {
+        let wake_called = AtomicBool::new(false);
+        let rec_fail = plan_agy_400_resume(
+            false,
+            || async { Err(anyhow::anyhow!("injected 400 retry record write failure")) },
+            || async {
+                wake_called.store(true, Ordering::SeqCst);
+                Ok("m-unused".into())
+            },
+            || async { Ok(false) },
+        ).await;
+        assert!(matches!(rec_fail, AgyHangResumePlan::Failed(ref s) if s.contains("retry record write failed")), "{rec_fail:?}");
+        assert!(!wake_called.load(Ordering::SeqCst));
+
+        let wake_fail = plan_agy_400_resume(
+            false,
+            || async { Ok(AgyToolHangReserve::Reserved) },
+            || async { Err(anyhow::anyhow!("injected 400 wake write failure")) },
+            || async { Ok(false) },
+        ).await;
+        assert!(matches!(wake_fail, AgyHangResumePlan::Failed(ref s) if s.contains("resume wake failed")), "{wake_fail:?}");
+
+        let reconciled = plan_agy_400_resume(
+            false,
+            || async { Ok(AgyToolHangReserve::Reserved) },
+            || async { Err(anyhow::anyhow!("transient error after commit")) },
+            || async { Ok(true) },
+        ).await;
+        assert_eq!(reconciled, AgyHangResumePlan::Resumed);
+
+        let both_fail = plan_agy_400_resume(
+            false,
+            || async { Ok(AgyToolHangReserve::Reserved) },
+            || async { Err(anyhow::anyhow!("wake err")) },
+            || async { Err(anyhow::anyhow!("reconcile err")) },
+        ).await;
+        assert!(matches!(both_fail, AgyHangResumePlan::Failed(ref s) if s.contains("reconciliation failed")), "{both_fail:?}");
+
+        let stopping = plan_agy_400_resume(
+            true,
+            || async { panic!("reserve must not run when stopping") },
+            || async { panic!("wake must not run when stopping") },
+            || async { Ok(false) },
+        ).await;
+        assert_eq!(stopping, AgyHangResumePlan::Stopping);
+    }
+}
+
+#[cfg(test)]
 mod agy_summary_tests {
     use super::*;
 
@@ -511,6 +595,68 @@ where
     }
 }
 
+/// Atomically reserve the single automatic resume for an Antigravity mid-turn
+/// `INVALID_ARGUMENT (code 400)` episode (`origin_turn_id`). Keyed by
+/// `origin_turn_id`, NOT by the agent: a resumed turn carries the same
+/// `origin_turn_id` and sees `AlreadyUsed` on a second 400, while a fresh user
+/// assignment gets its own `origin_turn_id` and starts with a fresh allowance.
+/// Fails closed (`Err`) on DB error.
+#[logged]
+pub async fn agy_400_reserve(
+    engine: &Engine,
+    agent_id: i64,
+    origin_turn_id: i64,
+    error: &str,
+) -> Result<AgyToolHangReserve> {
+    let client = engine.db.get().await?;
+    let origin_key = origin_turn_id.to_string();
+    let rec = json!({
+        "count": 1,
+        "turn_id": origin_turn_id,
+        "origin_turn_id": origin_turn_id,
+        "error": gist(error, 300),
+        "at": now_iso(),
+    });
+    let updated = client
+        .execute(
+            "UPDATE ot.agents
+                SET extra = jsonb_set(extra, '{agy_400_retry}', $3)
+              WHERE id = $1
+                AND COALESCE(extra->'agy_400_retry'->>'origin_turn_id',
+                             extra->'agy_400_retry'->>'turn_id',
+                             '') <> $2",
+            &[&agent_id, &origin_key, &rec],
+        )
+        .await?;
+    if updated > 0 {
+        Ok(AgyToolHangReserve::Reserved)
+    } else {
+        Ok(AgyToolHangReserve::AlreadyUsed)
+    }
+}
+
+/// Durably reserve the one automatic resume for a mid-turn Antigravity
+/// `INVALID_ARGUMENT (code 400)` and queue its wake, mirroring
+/// `plan_agy_tool_hang_resume`. Only `Resumed` may suppress the superior stall
+/// notice and hold project queue items/slots across the resume.
+#[nolog]
+pub async fn plan_agy_400_resume<R, RFut, W, WFut, C, CFut>(
+    stopping: bool,
+    reserve: R,
+    wake: W,
+    reconcile: C,
+) -> AgyHangResumePlan
+where
+    R: FnOnce() -> RFut,
+    RFut: std::future::Future<Output = Result<AgyToolHangReserve>>,
+    W: FnOnce() -> WFut,
+    WFut: std::future::Future<Output = Result<String>>,
+    C: FnOnce() -> CFut,
+    CFut: std::future::Future<Output = Result<bool>>,
+{
+    plan_agy_tool_hang_resume(stopping, reserve, wake, reconcile).await
+}
+
 /// A turn completed: every failure run of this agent is over, and so is its
 /// last usage-limit wall (3.x `_forget_wall`).
 #[logged]
@@ -519,10 +665,10 @@ pub async fn clear_runs(engine: &Engine, agent_id: i64) -> Result<()> {
     client
         .execute(
             "UPDATE ot.agents SET extra = extra - 'net_fail_run' - 'balance_probe_run' - 'parked_run' - 'hard_fail_run' - 'last_wall'
-                    - 'ctx_reset_run' - 'native_ctx_retry_run' - 'rate_limit_run' - 'agy_tool_hang_retry'
+                    - 'ctx_reset_run' - 'native_ctx_retry_run' - 'rate_limit_run' - 'agy_tool_hang_retry' - 'agy_400_retry'
               WHERE id = $1 AND (extra ? 'net_fail_run' OR extra ? 'balance_probe_run' OR extra ? 'parked_run'
                                  OR extra ? 'hard_fail_run' OR extra ? 'last_wall' OR extra ? 'ctx_reset_run' OR extra ? 'native_ctx_retry_run'
-                                 OR extra ? 'rate_limit_run' OR extra ? 'agy_tool_hang_retry')",
+                                 OR extra ? 'rate_limit_run' OR extra ? 'agy_tool_hang_retry' OR extra ? 'agy_400_retry')",
             &[&agent_id],
         )
         .await?;

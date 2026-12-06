@@ -180,6 +180,17 @@ pub fn looks_like_agy_connection_failure(blob: &str) -> bool {
     .any(|p| b.contains(p))
 }
 
+/// Whether an Antigravity error is a mid-stream / API `INVALID_ARGUMENT (code 400)`
+/// rejection (excluding input-length refusals, which stay terminal).
+#[nolog]
+pub fn is_agy_invalid_argument_400(err: &str) -> bool {
+    if crate::runtime::prompt::input_length_refusal(err) {
+        return false;
+    }
+    let b = err.to_lowercase();
+    b.contains("invalid_argument") && b.contains("400")
+}
+
 /// Whether a trailing Antigravity error is eligible for soft end-of-turn
 /// classification once the turn has already settled cleanly.
 #[nolog]
@@ -187,8 +198,7 @@ pub fn is_soft_post_final_error(err: &str) -> bool {
     if crate::runtime::recovery::looks_like_connection_failure(err) || looks_like_agy_connection_failure(err) {
         return true;
     }
-    let b = err.to_lowercase();
-    b.contains("invalid_argument") && b.contains("400")
+    is_agy_invalid_argument_400(err)
 }
 
 /// Complete predicate for classifying a trailing Antigravity error as a soft
@@ -1482,6 +1492,31 @@ mod tool_ceiling_tests {
             "INTERNAL: unexpected crash",
         ] {
             assert!(!is_soft_trailing_end(true, false, false, 0, 0, false, Some("done"), true, other), "must not swallow: {other}");
+        }
+    }
+
+    #[test]
+    fn agy_invalid_argument_400_predicate_excludes_input_length_and_other_errors() {
+        for matched in [
+            "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+            "API error: INVALID_ARGUMENT (code 400): bad request",
+            "invalid_argument: http 400",
+        ] {
+            assert!(is_agy_invalid_argument_400(matched), "must match AGY 400: {matched}");
+        }
+        for rejected in [
+            "API error: INVALID_ARGUMENT (code 400): input exceeds the maximum length",
+            "INVALID_ARGUMENT (code 400): input exceeds maximum length",
+            "INVALID_ARGUMENT (code 400): input too long",
+            "INVALID_ARGUMENT (code 400): message exceeds the maximum length",
+            "API error: PERMISSION_DENIED (code 403): denied",
+            "401 Unauthorized",
+            "HTTP 400 bad request",
+            "INVALID_ARGUMENT without status code",
+            "model pin refused: wrong model",
+            "Antigravity sign-in required; background authentication stopped",
+        ] {
+            assert!(!is_agy_invalid_argument_400(rejected), "must reject: {rejected}");
         }
     }
 }

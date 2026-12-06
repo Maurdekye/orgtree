@@ -103,6 +103,70 @@ pub async fn agy_tool_hang_resume_reconcile(
     Ok(found)
 }
 
+/// Deterministic `client_op` for an Antigravity mid-turn `INVALID_ARGUMENT (400)`
+/// automatic resume wake, used to reconcile uncertain send results against
+/// `ot.mail` and to bind the recovery turn back to its original turn's single
+/// resume allowance.
+#[nolog]
+pub fn agy_400_resume_client_op(agent_id: i64, origin_turn_id: i64) -> String {
+    format!("agy-400-resume:{agent_id}:{origin_turn_id}")
+}
+
+/// Extract the original `turn_id` from an Antigravity mid-turn 400 automatic
+/// resume `client_op` belonging to `agent_id`, or `None` for any non-recovery mail.
+#[nolog]
+pub fn parse_agy_400_resume_origin(client_op: &str, agent_id: i64) -> Option<i64> {
+    let prefix = format!("agy-400-resume:{agent_id}:");
+    client_op.strip_prefix(&prefix)?.parse::<i64>().ok().filter(|id| *id > 0)
+}
+
+/// An Antigravity turn aborted mid-stream with `INVALID_ARGUMENT (code 400)`:
+/// queue one fresh turn on the same conversation naming the 400 abort before
+/// the last step's tools ran and advising flat evidence calls.
+#[logged]
+pub async fn agy_400_resume(
+    engine: &Arc<Engine>,
+    org_id: i64,
+    agent_id: i64,
+    origin_turn_id: i64,
+) -> Result<String> {
+    let client = engine.db.get().await?;
+    let name: String = client.query_one("SELECT name FROM ot.agents WHERE id = $1", &[&agent_id]).await?.get(0);
+    drop(client);
+    let text = "Your previous turn aborted mid-stream with INVALID_ARGUMENT (code 400) before the last step's tool calls ran, and the Antigravity process was restarted on this same conversation.\n\n\
+        Earlier completed steps were not undone; check state if unsure and continue where you left off. When recording docket evidence, use flat orgtree_work(action=\"evidence\", slug, kind, ref, note) calls (one per item) rather than a batch `items` array. If this resumed turn hits another 400, Orgtree will stop and report it instead of resuming again.";
+    let mut out = Outgoing::new(From::System, &name, text);
+    out.kind = "system".into();
+    out.notice = false;
+    out.client_op = Some(agy_400_resume_client_op(agent_id, origin_turn_id));
+    Ok(mail::send(engine, org_id, out).await?.uid)
+}
+
+/// Reconcile an uncertain `agy_400_resume` failure: if the wake mail actually
+/// committed in `ot.mail`, ensure the agent is woken and return `Ok(true)`.
+#[logged]
+pub async fn agy_400_resume_reconcile(
+    engine: &Arc<Engine>,
+    org_id: i64,
+    agent_id: i64,
+    origin_turn_id: i64,
+) -> Result<bool> {
+    let op = agy_400_resume_client_op(agent_id, origin_turn_id);
+    let client = engine.db.get().await?;
+    let found = client
+        .query_opt(
+            "SELECT uid FROM ot.mail WHERE org_id = $1 AND recipient_agent_id = $2 AND client_op = $3 LIMIT 1",
+            &[&org_id, &agent_id, &op],
+        )
+        .await?
+        .is_some();
+    drop(client);
+    if found {
+        crate::runtime::wake(engine, org_id, agent_id);
+    }
+    Ok(found)
+}
+
 /// A turn that failed before its provider ran (3.x `_turn_abandoned` from the
 /// terminal belt). Nothing retries it: a launch that cannot start would fail
 /// the same way again. So the agent gets its own copy, which waits for its

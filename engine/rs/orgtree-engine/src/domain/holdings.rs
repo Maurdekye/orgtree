@@ -118,6 +118,8 @@ pub struct Ending<'a> {
     pub frozen: bool,
     /// ... and that freeze is the short retry of a request-rate 429 (a usage limit it is not)
     pub rate_limited: bool,
+    /// an immediate bounded automatic resume is queued (keep project slots and queue items held)
+    pub auto_resuming: bool,
 }
 
 /// Why an agent's holdings were taken back for a dead turn: what the lease
@@ -131,11 +133,11 @@ pub struct Death {
 }
 
 /// Did this turn die? `None` for one that did not: it finished, the agent ended
-/// it deliberately (also asking for a restart), it was interrupted by hand, or
-/// it was a compaction.
+/// it deliberately (also asking for a restart), it was interrupted by hand,
+/// it was a compaction, or a bounded automatic resume is immediately continuing it.
 #[nolog]
 pub fn died(end: &Ending) -> Option<Death> {
-    if end.interrupted || end.compact {
+    if end.interrupted || end.compact || end.auto_resuming {
         return None;
     }
     if end.rate_limited && !end.limited {
@@ -586,6 +588,15 @@ mod tests {
         assert!(died(&Ending { interrupted: true, error: Some("interrupted"), ..end() }).is_none());
         assert!(died(&Ending { interrupted: true, limited: true, frozen: true, ..end() }).is_none(), "halt and Stop all interrupt first");
         assert!(died(&Ending { compact: true, error: Some("compaction failed"), ..end() }).is_none(), "a compaction is not the agent's own turn");
+        assert!(
+            died(&Ending { error: Some("INVALID_ARGUMENT (code 400): Request contains an invalid argument.; queued one automatic resume"), auto_resuming: true, ..end() }).is_none(),
+            "a bounded automatic resume keeps project slots and queue items held"
+        );
+        assert_eq!(
+            died(&Ending { error: Some("INVALID_ARGUMENT (code 400): Request contains an invalid argument."), auto_resuming: false, ..end() }).unwrap().how,
+            HOW_DIED,
+            "a terminal 400 without automatic resume still releases holdings"
+        );
     }
 
     #[test]

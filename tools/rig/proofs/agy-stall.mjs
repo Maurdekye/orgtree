@@ -314,6 +314,16 @@ export default async function (rig) {
       toollast: {
         turns: [
           {
+            name: 'toollast-repeat-400',
+            match: 'INVALID_ARGUMENT',
+            once: true,
+            steps: [
+              { tool: 'orgtree_status', args: { status: 'done', summary: 'Done before extra tool on retry.' } },
+              { tool: 'orgtree_chart', args: {} },
+              { error: 'API error: INVALID_ARGUMENT (code 400): repeated trailing error after non-status tool' },
+            ],
+          },
+          {
             name: 'answer-done-then-other-tool-400',
             match: 'PROOF-TOOL-LAST',
             once: true,
@@ -328,6 +338,14 @@ export default async function (rig) {
       },
       partial: {
         turns: [
+          {
+            name: 'partial-repeat-400',
+            match: 'INVALID_ARGUMENT',
+            once: true,
+            steps: [
+              { error: 'API error: INVALID_ARGUMENT (code 400): repeated failed mid second answer' },
+            ],
+          },
           {
             name: 'partial-second',
             match: 'PROOF-PARTIAL',
@@ -344,6 +362,14 @@ export default async function (rig) {
       steered: {
         turns: [
           {
+            name: 'steered-repeat-400',
+            match: 'INVALID_ARGUMENT',
+            once: true,
+            steps: [
+              { error: 'API error: INVALID_ARGUMENT (code 400): repeated failed after follow-up delivered' },
+            ],
+          },
+          {
             name: 'followup-delivered',
             match: 'PROOF-STEER',
             once: true,
@@ -358,6 +384,14 @@ export default async function (rig) {
       },
       older: {
         turns: [
+          {
+            name: 'older-repeat-400',
+            match: 'INVALID_ARGUMENT',
+            once: true,
+            steps: [
+              { error: 'API error: INVALID_ARGUMENT (code 400): repeated failed after old response completed' },
+            ],
+          },
           {
             name: 'old-answer-finishes-late',
             match: 'PROOF-OLDER',
@@ -411,6 +445,16 @@ export default async function (rig) {
       mid400: {
         turns: [
           {
+            name: 'mid-400-repeat',
+            match: 'INVALID_ARGUMENT',
+            once: true,
+            steps: [
+              { tool: 'orgtree_status', args: { status: 'working', summary: 'Working on task retry.' } },
+              { text: 'Halfway through retry.' },
+              { error: 'API error: INVALID_ARGUMENT (code 400): repeated invalid tool schema' },
+            ],
+          },
+          {
             name: 'mid-400',
             match: 'PROOF-MID-400',
             once: true,
@@ -424,6 +468,16 @@ export default async function (rig) {
       },
       notext: {
         turns: [
+          {
+            name: 'no-final-text-repeat',
+            match: 'INVALID_ARGUMENT',
+            once: true,
+            steps: [
+              { tool: 'orgtree_status', args: { status: 'done', summary: 'Marked done before extra tool on retry.' } },
+              { tool: 'orgtree_chart', args: {} },
+              { error: 'API error: INVALID_ARGUMENT (code 400): repeated failed after extra tool' },
+            ],
+          },
           {
             name: 'no-final-text',
             match: 'PROOF-NO-TEXT',
@@ -506,7 +560,7 @@ export default async function (rig) {
             steps: [
               { text: 'Starting first failing request.' },
               { sleep_ms: 2500 },
-              { error: 'API error: INVALID_ARGUMENT (code 400): first terminal failure' },
+              { error: 'API error: PERMISSION_DENIED (code 403): first terminal failure' },
             ],
           },
         ],
@@ -689,8 +743,8 @@ export default async function (rig) {
       await rig.userMail('newans', 'NEW-ANSWER-FOLLOWUP')
     })(),
     (async () => {
-      await rig.waitFor(() => rig.fakeLog('faildedup').some(row => row.kind === 'turn'),
-        { what: 'faildedup turn 1 to start before queueing second user mail', timeout: SEED_SETTLE_TIMEOUT })
+      await rig.waitFor(() => rig.fakeLog('faildedup').some(row => row.kind === 'step' && row.step?.sleep_ms),
+        { what: 'faildedup turn 1 to finish opening PostInvocation hook and enter sleep_ms before queueing second user mail', timeout: SEED_SETTLE_TIMEOUT })
       await rig.userMail('faildedup', 'PROOF-DEDUP-QUEUED: hang after earlier terminal failure.')
     })(),
   ])
@@ -729,28 +783,28 @@ export default async function (rig) {
     !sl1.error && !sl1.killed && !slRow.last_error && !slRow.frozen && slStalls.length === 0,
     { turn: sl1, last_error: slRow.last_error, frozen: slRow.frozen, stalls: slStalls.length })
 
-  const [tl1] = await rig.waitTurns('toollast', 1, { timeout: 30000 })
+  const [tl1, tl2] = await rig.waitTurns('toollast', 2, { timeout: 35000 })
   const tlStalls = await rig.waitFor(() => {
     const s = stalledFor('toollast')
     return s.length ? s : null
   }, { what: 'toollast REPORT STALLED', timeout: 8000 }).catch(() => stalledFor('toollast'))
   const tlDoor = tlStalls[0]?.ev?.door ?? ''
   p.check('toollast: non-status tool after complete answer + done clears completion and stalls',
-    !!tl1.error && tlStalls.length === 1 && /last status: done at /i.test(tlDoor),
-    { turn: tl1, stalls: tlStalls.length, door: tlDoor })
+    !!tl1.error && !!tl2.error && tlStalls.length === 1 && /last status: done at /i.test(tlDoor),
+    { turns: [tl1, tl2], stalls: tlStalls.length, door: tlDoor })
 
   // ---------------------------------------------------------------- (Ruling 1a) partial: interrupted second answer -> NOT soft-ended
-  const [pt1] = await rig.waitTurns('partial', 1, { timeout: 30000 })
+  const [pt1, pt2] = await rig.waitTurns('partial', 2, { timeout: 35000 })
   const ptStalls = await rig.waitFor(() => {
     const s = stalledFor('partial')
     return s.length ? s : null
   }, { what: 'partial REPORT STALLED', timeout: 8000 }).catch(() => stalledFor('partial'))
   p.check('partial: interrupted ACTIVE second answer after earlier done + final text is NOT soft-ended and reports stall',
-    !!pt1.error && ptStalls.length === 1,
-    { turn: pt1, stalls: ptStalls.length })
+    !!pt1.error && !!pt2.error && ptStalls.length === 1,
+    { turns: [pt1, pt2], stalls: ptStalls.length })
 
   // ---------------------------------------------------------------- (Ruling 1b) steered: delivered follow-up unanswered -> NOT soft-ended
-  const [st1] = await rig.waitTurns('steered', 1, { timeout: 30000 })
+  const [st1, st2] = await rig.waitTurns('steered', 2, { timeout: 35000 })
   const stStalls = await rig.waitFor(() => {
     const s = stalledFor('steered')
     return s.length ? s : null
@@ -758,11 +812,11 @@ export default async function (rig) {
   const stDelivery = rig.sql("SELECT state, turn_id FROM ot.mail WHERE recipient_name='steered' AND body LIKE '%SECOND-REVIEW-INSTRUCTION%'")
   const stInjected = rig.fakeLog('steered').some(r => r.kind === 'hook_mail' && r.text?.includes('SECOND-REVIEW-INSTRUCTION'))
   p.check('steered: delivered follow-up unanswered before 400 is NOT soft-ended, reports stall, and preserves delivery custody',
-    !!st1.error && stStalls.length === 1 && stInjected && stDelivery.length === 1 && stDelivery[0].state === 'delivered',
-    { turn: st1, stalls: stStalls.length, injected: stInjected, delivery: stDelivery })
+    !!st1.error && !!st2.error && stStalls.length === 1 && stInjected && stDelivery.length === 1 && stDelivery[0].state === 'delivered',
+    { turns: [st1, st2], stalls: stStalls.length, injected: stInjected, delivery: stDelivery })
 
   // ---------------------------------------------------------------- (Follow-up 1) older & newans: pre-delivery response cannot answer follow-up
-  const [old1] = await rig.waitTurns('older', 1, { timeout: 30000 })
+  const [old1, old2] = await rig.waitTurns('older', 2, { timeout: 35000 })
   const oldStalls = await rig.waitFor(() => {
     const s = stalledFor('older')
     return s.length ? s : null
@@ -770,8 +824,8 @@ export default async function (rig) {
   const oldDelivery = rig.sql("SELECT state, turn_id FROM ot.mail WHERE recipient_name='older' AND body LIKE '%OLD-ANSWER-FOLLOWUP%'")
   const oldInjected = rig.fakeLog('older').some(r => r.kind === 'hook_mail' && r.text?.includes('OLD-ANSWER-FOLLOWUP'))
   p.check('older: pre-delivery response finishing DONE after follow-up + done + 400 is NOT soft-ended and reports stall',
-    !!old1.error && oldStalls.length === 1 && oldInjected && oldDelivery.length === 1 && oldDelivery[0].state === 'delivered',
-    { turn: old1, stalls: oldStalls.length, injected: oldInjected, delivery: oldDelivery })
+    !!old1.error && !!old2.error && oldStalls.length === 1 && oldInjected && oldDelivery.length === 1 && oldDelivery[0].state === 'delivered',
+    { turns: [old1, old2], stalls: oldStalls.length, injected: oldInjected, delivery: oldDelivery })
 
   const [na1] = await rig.waitTurns('newans', 1, { timeout: 30000 })
   const naRow = rig.agentRow('newans')
@@ -783,27 +837,27 @@ export default async function (rig) {
       && naInjected && naDelivery.length === 1 && naDelivery[0].state === 'delivered',
     { turn: na1, stalls: naStalls.length, injected: naInjected, delivery: naDelivery })
 
-  // ---------------------------------------------------------------- (c2) mid400: mid-work 400 -> terminal REPORT STALLED
-  const [m400] = await rig.waitTurns('mid400', 1, { timeout: 30000 })
+  // ---------------------------------------------------------------- (c2) mid400: mid-work 400 -> 1x auto-resume then terminal REPORT STALLED on 2nd 400
+  const [m400, m400b] = await rig.waitTurns('mid400', 2, { timeout: 35000 })
   const m400Stalls = await rig.waitFor(() => {
     const s = stalledFor('mid400')
     return s.length ? s : null
   }, { what: 'mid400 REPORT STALLED', timeout: 10000 }).catch(() => stalledFor('mid400'))
   const m400Door = m400Stalls[0]?.ev?.door ?? ''
   p.check('mid400: mid-work INVALID_ARGUMENT (400) reports terminal REPORT STALLED with last status working',
-    !!m400.error && !rig.agentRow('mid400').frozen && m400Stalls.length === 1 && /last status: working at /i.test(m400Door),
-    { error: m400.error, frozen: rig.agentRow('mid400').frozen, door: m400Door, stalls: m400Stalls.length })
+    !!m400.error && !!m400b.error && !rig.agentRow('mid400').frozen && m400Stalls.length === 1 && /last status: working at /i.test(m400Door),
+    { errors: [m400.error, m400b.error], frozen: rig.agentRow('mid400').frozen, door: m400Door, stalls: m400Stalls.length })
 
-  // ---------------------------------------------------------------- (c3) notext: done + extra tool + no final text + 400 -> terminal REPORT STALLED
-  const [nt1] = await rig.waitTurns('notext', 1, { timeout: 30000 })
+  // ---------------------------------------------------------------- (c3) notext: done + extra tool + no final text + 400 -> NOT soft-ended, terminal on 2nd 400
+  const [nt1, nt2] = await rig.waitTurns('notext', 2, { timeout: 35000 })
   const ntStalls = await rig.waitFor(() => {
     const s = stalledFor('notext')
     return s.length ? s : null
   }, { what: 'notext REPORT STALLED', timeout: 10000 }).catch(() => stalledFor('notext'))
   const ntDoor = ntStalls[0]?.ev?.door ?? ''
   p.check('notext: error after done + subsequent tool without final text is NOT soft-ended and names last status done',
-    !!nt1.error && ntStalls.length === 1 && /last status: done at /i.test(ntDoor),
-    { error: nt1.error, door: ntDoor, stalls: ntStalls.length })
+    !!nt1.error && !!nt2.error && ntStalls.length === 1 && /last status: done at /i.test(ntDoor),
+    { errors: [nt1.error, nt2.error], door: ntDoor, stalls: ntStalls.length })
 
   // ---------------------------------------------------------------- (Ruling 3) clerr & cxerr: Claude/Codex stay byte-identical to 6a9cf2d
   const [[cl1], [cx1]] = await Promise.all([
