@@ -59,11 +59,15 @@ const renderMath = (token: MathToken) => {
 
 const inline: TokenizerExtension = {
   name: 'mathInline', level: 'inline',
+  // A cheap HINT (rich.ts, cost rule): marked calls this once per text token on the rest of the
+  // body, so it never validates candidates with mathToken: that made 64 KB of " $a *b*" take 7 s.
+  // It returns the first plausible opener; the tokenizer decides, and text it declines is merged back.
   start(src) {
     // Do not stop Markdown text at an embedded shell/currency marker (US$5).
     for (const m of src.matchAll(/\$|\\[([]/g)) {
       if (m.index! > 0 && /[\w\\]/.test(src[m.index! - 1]!)) continue
-      if (mathToken(src.slice(m.index), false)) return m.index
+      if (m[0] === '$' && (src[m.index! + 1] === undefined || /[\s$({]/.test(src[m.index! + 1]!))) continue
+      return m.index
     }
   },
   tokenizer(src) { return mathToken(src, false) },
