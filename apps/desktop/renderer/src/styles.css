@@ -9852,6 +9852,8 @@ html.mobile .popout-button { display: none; }
   background: none; color: var(--ink); font: inherit; cursor: pointer;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+.ctxmenu-item.has-icon { display: flex; align-items: center; gap: 7px; }
+.ctxmenu-icon { display: inline-flex; align-items: center; font-size: 15px; flex: none; }
 .ctxmenu-item:hover, .ctxmenu-item:focus-visible, .ctxmenu-item:focus {
   background: var(--panel-2); color: var(--ink-strong); outline: none;
 }

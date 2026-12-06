@@ -107,6 +107,8 @@ import { isMacPlatform, keyCaps } from '../shortcuts'
 
 export interface MenuItem {
   label: string
+  /** Optional leading glyph drawn before the label (e.g. Hubchat-aligned Unsend). */
+  icon?: ReactNode
   /** Informational platform shortcut; the focused editor retains its keys. */
   shortcut?: string
   onSelect: () => void
@@ -757,7 +759,7 @@ function NestedMenuItem({ entry, close, expanded, expand, collapse, within }: {
   return <div className="ctxmenu-branch" onMouseEnter={expand} onMouseLeave={collapse}>
     <button ref={button} type="button" role="menuitem" tabIndex={-1}
       aria-label={entry.shortcut ? entry.label : undefined}
-      className={'ctxmenu-item' + (entry.danger ? ' danger' : entry.warning ? ' warning' : '')}
+      className={'ctxmenu-item' + (entry.icon ? ' has-icon' : '') + (entry.danger ? ' danger' : entry.warning ? ' warning' : '')}
       {...agentTooltipProps(entry.agentTooltipId, true)}
       disabled={entry.disabled} aria-disabled={entry.actionDisabled || entry.disabled || undefined}
       aria-haspopup={entry.children ? 'menu' : undefined}
@@ -777,7 +779,7 @@ function NestedMenuItem({ entry, close, expanded, expand, collapse, within }: {
         }
       }}
       onClick={e => { e.stopPropagation(); if (entry.submenuOnly) { expand(); return }; if (entry.actionDisabled) return; close(); entry.onSelect() }}>
-      {entry.label}{entry.shortcut && <span className="ctxmenu-shortcut" aria-hidden="true">{entry.shortcut}</span>}{entry.children && <span aria-hidden="true"> ▸</span>}
+      {entry.icon && <span className="ctxmenu-icon" aria-hidden="true">{entry.icon}</span>}{entry.label}{entry.shortcut && <span className="ctxmenu-shortcut" aria-hidden="true">{entry.shortcut}</span>}{entry.children && <span aria-hidden="true"> ▸</span>}
     </button>
     {expanded && entry.children && <div ref={submenu} className="ctxmenu ctxmenu-submenu" role="menu"
       aria-label={entry.label} style={{ left: pos.x, top: pos.y }}

@@ -77,6 +77,7 @@ import { UserMention, isUserName } from './usermention'
 import { ListAge } from './listage'
 import type { RefWorld, ResolvedRef } from './reflinks'
 import { useComposerEnter } from '../enterkey'
+import { isMacPlatform } from '../shortcuts'
 import { isMobile } from '../mobile'
 import { closeIfCentred, PinFrame } from './modalpin'
 import { instanceKind } from '../modalkinds'
@@ -1425,9 +1426,19 @@ function revokeSketch(r: SketchRequest | undefined): void {
   if (r?.mode === 'edit' && r.picture) URL.revokeObjectURL(r.picture.url)
 }
 
+export interface RestoreComposerPayload {
+  text: string
+  attached: { name: string; path: string; bytes: number }[]
+  /** Unsend overwrites any existing draft, replies, notice toggle and staging. */
+  overwrite?: boolean
+  object?: ComposerObject | null
+  selections?: SelectionDraft[]
+  notice?: boolean
+}
+
 export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled = false, objectActions = false, selectionActions = false,
   toast, broadcast, sendLabel = 'reply', sendTitle, below, desk, draftKey, quietSent = false, history, escapeRemovesFile = false,
-  transcriptTexts, attachRef, restoreRef, sketch }: {
+  transcriptTexts, attachRef, restoreRef, sketch, onUnsendLast }: {
   target?: string
   /** required to actually upload anything — omit it and the attach button
    *  stays disabled, the same graceful-degradation shape as `sendDisabled`. */
@@ -1436,7 +1447,8 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
    *  host decides what that means on its own wire and the server decides
    *  whether it is possible at all (see the toggle's comment below). */
   onSend: (text: string, attachments?: string[], notice?: boolean, broadcast?: boolean, objectTarget?: ReplyTarget, selections?: SelectionTarget[],
-    attached?: { name: string; path: string; bytes: number }[]) => void | Promise<unknown>
+    attached?: { name: string; path: string; bytes: number }[],
+    draftMeta?: { object: ComposerObject | null; selections: SelectionDraft[] }) => void | Promise<unknown>
   /** Enable a mail reader's actions outside a desk too. Contextual readers
    * embedded in desks automatically own their nearer reply box. */
   objectActions?: boolean
@@ -1477,10 +1489,10 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
   history?: { slug: string; id: string }
   /** THE HOST'S HANDLES (the chats, USER 2026-11-25 m1454b39b8fd0): `attachRef` takes a file
    *  dropped on the host's chat into this box, by the rules a pasted file follows (null while
-   *  the box cannot attach); `restoreRef` puts a discarded message back, its text ahead of any
-   *  newer draft and its files with the box's own. */
+   *  the box cannot attach); `restoreRef` puts a discarded message back (merge) or an unsent
+   *  message back (overwrite, USER 2026-12-06 mee0ddfbe8aa9). */
   attachRef?: MutableRefObject<((file: File) => void) | null>
-  restoreRef?: MutableRefObject<((sent: { text: string; attached: { name: string; path: string; bytes: number }[] }) => void) | null>
+  restoreRef?: MutableRefObject<((sent: RestoreComposerPayload) => void) | null>
   /** nothing under the box: no "sending", "sent to …" or "not sent" line (the
    *  chats, USER 2026-11-24 mafab49c9aaf0, m0afe266f60e9 "remove all the text
    *  that appears down under the messagebox"). The host says a refused send
@@ -1498,8 +1510,11 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
    *  attached here gets the pencil, and the host is handed the opener for a picture in its conversation ("Sketch on
    *  it" / "Edit sketch"). The png is uploaded like any attached file; its pins' lines join the text. */
   sketch?: MutableRefObject<SketchOpener | null>
+  /** Ctrl+Z (Cmd+Z on macOS) in an empty box: return true if an unsend was started (consumes the key). */
+  onUnsendLast?: () => boolean
 }) {
-  const [draft, setDraft] = useState(() => (draftKey ? readComposerDraft(draftKey)?.text : '') ?? '')
+  const initialDraft = draftKey ? readComposerDraft(draftKey) : null
+  const [draft, setDraft] = useState(() => initialDraft?.text ?? '')
   const taRef = useRef<HTMLTextAreaElement | null>(null)
   const mentionCandidates = useOrgMentionCandidates(slug)
   const mentions = useAgentMentions({
@@ -1511,22 +1526,29 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
     transcriptTexts,
     org: slug,
   })
-  const [selections, setSelections] = useState<SelectionDraft[]>([])
+  const [selections, setSelections] = useState<SelectionDraft[]>(() => initialDraft?.selections ?? [])
   const selectionRef=useRef(selections); selectionRef.current=selections
   const composerKey=`${slug}/${target}`
   const currentComposerKey=useRef(composerKey); currentComposerKey.current=composerKey
+  const prevComposerKey=useRef(composerKey)
   const [failedSelectionDrafts, setFailedSelectionDrafts] = useState<FailedSelectionReply[]>([])
+  const [objectReply, setObjectReply] = useState<ComposerObject | null>(() => initialDraft?.object ?? null)
+  // PER-COMPOSER, never shared and never persisted across unrelated boxes (user 2026-09-17);
+  // restores when a keyed chat draft carried a notice toggle (e.g. Unsend across chat switches).
+  const [noticeArmed, setNoticeArmed] = useState(() => Boolean(initialDraft?.notice))
   useEffect(() => {
+    if (prevComposerKey.current === composerKey) return
+    prevComposerKey.current = composerKey
     selectionRef.current = []
     setSelections([])
+    setObjectReply(null)
+    setNoticeArmed(false)
   }, [composerKey])
   useSelectionComposer(taRef, { key:`${slug}/${target}`, disabled:sendDisabled || !target || !slug || !(objectActions || selectionActions),
     stage: selection => {
       try { const next=appendSelection(selectionRef.current,selection); selectionRef.current=next; setSelections(next); taRef.current?.focus({preventScroll:true}) }
       catch (error) { toast?.([error instanceof Error ? error.message : String(error)]) }
     } })
-  const [objectReply, setObjectReply] = useState<ComposerObject | null>(null)
-  useEffect(() => { setObjectReply(null) }, [slug, target])
   useObjectComposer(taRef, { key: `${slug}/${target}`, mention: mentions.captureMention, down: mentions.noteRightClickDown,
     disabled: sendDisabled || !target || !slug, reply: value => {
       currentDraft.current.object = value
@@ -1540,8 +1562,20 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
     { state: 'sending' | 'sent'; key: string } | { state: 'failed'; key: string; error: string; retained?: boolean } | null>(null)
   const sendSeq = useRef(0)
   const [attached, setAttached] = useState<{ name: string; path: string; bytes: number }[]>(
-    () => (draftKey ? readComposerDraft(draftKey)?.attached : null) ?? [])
-  useEffect(() => { if (draftKey) writeComposerDraft(draftKey, { text: draft, attached }) }, [draftKey, draft, attached])
+    () => initialDraft?.attached ?? [])
+  useEffect(() => {
+    if (draftKey) writeComposerDraft(draftKey, { text: draft, attached, object: objectReply, selections, notice: noticeArmed })
+  }, [draftKey, draft, attached, objectReply, selections, noticeArmed])
+  const caretToEnd = useRef(false)
+  useLayoutEffect(() => {
+    if (!caretToEnd.current) return
+    caretToEnd.current = false
+    const ta = taRef.current
+    if (!ta) return
+    ta.focus({ preventScroll: true })
+    const len = ta.value.length
+    try { ta.setSelectionRange(len, len) } catch { /* non-selectable */ }
+  }, [draft])
   // (always called, as hooks are; with no `history` it has nothing to walk and writes nothing)
   const [sentHistory, setSentHistory] = useState<HistoryEntry[]>(() => history ? readHistory(history.slug, history.id) : [])
   const hist = useHistoryNav({ slug: history?.slug ?? '', id: history?.id ?? '', history: sentHistory, text: draft,
@@ -1558,11 +1592,6 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
   // a draft is restored or a send empties it
   const deskLayout = !!desk
   useLayoutEffect(() => { if (deskLayout) resizeComposer(taRef.current) }, [deskLayout, draft])
-  // PER-COMPOSER, never shared and never persisted (user 2026-09-17): opening
-  // a ticket reply must not inherit whatever the mail composer was last set
-  // to. Deliberately local state rather than the desk's `noticestore`
-  // singleton, which is global by design because the desk has one composer.
-  const [noticeArmed, setNoticeArmed] = useState(false)
   const [broadcastArmed, setBroadcastArmed] = useState(false)
   const onBroadcastArmed = broadcast?.onArmed
   useEffect(() => { onBroadcastArmed?.(broadcastArmed) }, [onBroadcastArmed, broadcastArmed])
@@ -1643,7 +1672,22 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
   }, [sketch])
   useEffect(() => () => closeSheet(), [closeSheet])
   if (attachRef) attachRef.current = attachable ? attach : null
-  if (restoreRef) restoreRef.current = ({ text, attached: files }) => {
+  if (restoreRef) restoreRef.current = ({ text, attached: files, overwrite, object, selections: restoredSelections, notice }) => {
+    if (overwrite) {
+      const nextObject = object ?? null
+      const nextSelections = restoredSelections ?? []
+      const nextNotice = Boolean(notice)
+      currentDraft.current = { ...currentDraft.current, draft: text, attached: files, object: nextObject }
+      selectionRef.current = nextSelections
+      staging.newDraft()
+      if (history) hist.reset()
+      setSendState(null)
+      setDraft(text); setAttached(files); setObjectReply(nextObject); setSelections(nextSelections); setNoticeArmed(nextNotice)
+      if (draftKey) writeComposerDraft(draftKey, { text, attached: files, object: nextObject, selections: nextSelections, notice: nextNotice })
+      caretToEnd.current = true
+      taRef.current?.focus({ preventScroll: true })
+      return
+    }
     const draftNow = currentDraft.current.draft
     const merged = draftNow.trim() ? text + '\n\n' + draftNow : text
     const allFiles = [...files, ...currentDraft.current.attached.filter(a => !files.some(f => f.path === a.path))]
@@ -1697,7 +1741,8 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
     setDraft(''); setAttached([]); staging.newDraft()
     const sendingBroadcast = broadcastArmed
     const res = Promise.resolve().then(() => onSend(t, paths.length ? paths : undefined, armed, sendingBroadcast,
-      sentObjectReply ? composerTarget(sentObjectReply) : undefined, sentSelections.map(({target,selection}) => ({target,selection})), sentAttached))
+      sentObjectReply ? composerTarget(sentObjectReply) : undefined, sentSelections.map(({target,selection}) => ({target,selection})), sentAttached,
+      { object: sentObjectReply, selections: sentSelections }))
     if (res && typeof (res as Promise<unknown>).then === 'function') {
       const mine = ++sendSeq.current
       setSendState({ state: 'sending', key: sentKey })
@@ -1842,6 +1887,24 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
           }}
           onKeyDown={(e) => {
             if (mentions.onKeyDown(e)) return
+            // Hubchat 1.7.0 (cb019ed src/components/Composer.tsx): Ctrl+Z (Cmd+Z on macOS)
+            // in an empty box unsends the latest own message silently if still possible;
+            // leaves non-empty text undo and ArrowUp history recall untouched.
+            const undoMod = isMacPlatform() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
+            if (onUnsendLast && undoMod && !e.shiftKey && !e.altKey && !e.repeat
+              && !e.nativeEvent.isComposing && !sendDisabled
+              && e.key.toLowerCase() === 'z'
+              && currentDraft.current.draft === ''
+              && currentDraft.current.attached.length === 0
+              && staging.rows.length === 0
+              && !currentDraft.current.object
+              && selectionRef.current.length === 0) {
+              if (onUnsendLast()) {
+                e.preventDefault()
+                e.stopPropagation()
+              }
+              return
+            }
             if (e.key === 'Escape' && selections.length) { e.preventDefault(); e.stopPropagation(); setSelections([]); return }
             if (e.key === 'Escape' && objectReply) { e.preventDefault(); e.stopPropagation(); setObjectReply(null); return }
             // Alt+N, the desk composer's own shortcut. Checked BEFORE Enter so

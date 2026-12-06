@@ -87,6 +87,8 @@ export function shortcutGroups(enter: EnterKeyBehavior = 'send', windows = isWin
         note: 'Change in Display → Typing', sources: [composer] },
       { keys: ['ArrowUp', 'ArrowDown'], action: 'Previous or next message you sent',
         note: 'Caret on the first or last line', sources: [R('canvas/desk.tsx'), R('canvas/projectdesk.tsx')] },
+      { keys: ['Mod+Z'], action: 'Unsend the last message you sent',
+        note: 'In an empty chat message box, until the recipient picks it up', sources: [R('canvas/mail.tsx')] },
       { keys: ['Alt+N'], action: 'Send as a notice (does not wake the agent)',
         note: 'Toggles', sources: [R('canvas/desk.tsx'), R('canvas/mail.tsx'), R('canvas/projectdesk.tsx')] },
       { keys: ['Alt+B'], action: 'Send to every agent under the project',

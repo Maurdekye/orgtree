@@ -50,20 +50,22 @@ import {
   audienceAction, broadcastMessage, checkForward, clearInbox, deleteUserMail, fileBase, fileUrl, forwardMessages, getAudiences,
   getMailById, markRead, retractMail, runOp,
 } from '../api'
-import type { MailTransfer } from '../api'
+import type { MailTransfer, RetractResult } from '../api'
 import { useMessageTransfers } from '../canvas/transfers'
 import { useRecordInbox } from '../recordpanelhooks'
 import { useMailboxHistory } from '../usemailhistory'
 import { markReadNow, readLocally, settleReadsFromBox, useLocalReads } from '../mailread'
 import { mailInboxRead } from '../canvas/mailrefs'
 import { askIsOpen, openAsks, submittedCards } from '../canvas/openasks'
-import { answeredAsk, useSubmittedAsks } from '../asksubmitted'
+import { answeredAsk, unsendSubmittedAsk, useSubmittedAsks } from '../asksubmitted'
 import { InboxAskCard, scopeItemLabel } from '../canvas/asks'
 import { PinFrame } from '../canvas/modalpin'
 import { CollapsibleMailer } from '../canvas/narrowlist'
 import {
   DELETE_USER_MAIL_CONFIRM, MailAttachments, MailMessageBody, MailReplyBox,
 } from '../canvas/mail'
+import type { RestoreComposerPayload } from '../canvas/mail'
+import type { ComposerObject } from '../canvas/composerobjects'
 import { attachmentOnlyBody } from '../canvas/attachonly'
 import { readSketchHead, sketchAction, type SketchOpener } from '../canvas/sketch'
 import { NodeLink, TierChip, nodeTierOf } from '../canvas/identity'
@@ -81,7 +83,7 @@ import { useDndRecipients } from '../nodemetadata'
 import type { UrgentAgentMail } from '../canvas/dnd'
 import type { LocateMail } from '../canvas/mailreply'
 import { resolveRef } from '../canvas/reflinks'
-import { readDraftList, writeDraftList } from '../composerdrafts'
+import { readDraftList, readDraftUrgent, writeComposerDraft, writeDraftList, writeDraftUrgent } from '../composerdrafts'
 import { openSettingsAt } from '../canvas/settingskit'
 import { ListAge } from '../canvas/listage'
 import { SenderChip } from '../canvas/senderchip'
@@ -109,10 +111,10 @@ import { projectEvent } from '../events/project'
 import { noticeSummary } from '../events/change'
 import { sendLinkedReply, sendPanelMessage } from '../events/reply'
 import type { ReplyTarget } from '../generated/events'
-import type { SelectionTarget } from '../replySelection'
+import type { SelectionDraft, SelectionTarget } from '../replySelection'
 import {
   ArrowDownIcon, CampaignIcon, ChatBubbleIcon, CheckIcon, ChipIcon, CloseIcon, CopyIcon, ForwardIcon, HearingIcon, NewChatIcon,
-  NotificationsIcon, NotificationsOffIcon, ReplyIcon, ScheduleIcon, SettingsIcon, WarnIcon,
+  NotificationsIcon, NotificationsOffIcon, ReplyIcon, ScheduleIcon, SettingsIcon, UndoIcon, WarnIcon,
 } from '../icons'
 import { fmtDay, fmtFull, fmtHm, fmtStamp, isToday } from '../timefmt'
 import { useSurfaceDocument } from '../popout'
@@ -120,6 +122,10 @@ import { askForMailbox, CHATS_TITLE, setShownChat } from '../mailboxpref'
 import { mailboxViewEntries, VIEW_WORDS } from '../canvas/mailboxviews'
 import { dmAudienceLoss, dmChats, dmClose, dmNodes, dmReceipt, dmWaiting, dmWriting } from './model'
 import type { DmChat, DmEntry, DmNode } from './model'
+import {
+  UNSEND_LABEL, canUnsendEntry, extractUnsentComposerState, findUnsendableAskAnswer, unsendRefusalText, unsendToast,
+} from './unsend'
+import type { RestoredComposerState } from './unsend'
 import './dm.css'
 
 const PROFILE = 'operator' as const
@@ -739,15 +745,18 @@ export function DmPanel({ slug, tree, toast, refresh, close, jumpTo, jumpSeq, ju
                       })
                       .catch((e: Error) => toast([`could not delete mail: ${e.message}`]))
                   }}
-                  onRetract={(m, nid) => {
-                    // the desk's × (PendingMailRow): its call, no confirmation, the engine's reason on a refusal
-                    setTakenBack(old => new Set(old).add(m.id))
-                    retractMail(slug, nid, m.id)
-                      .then(() => { setReadBump(n => n + 1); refresh?.() })
-                      .catch((e: Error) => {
-                        setTakenBack(old => { const next = new Set(old); next.delete(m.id); return next })
-                        toast([`error: ${e.message}`])
-                      })
+                  onUnsend={async (nid, mid) => {
+                    // Unsend: immediate (no confirmation), optimistic removal rolled back on refusal
+                    setTakenBack(old => new Set(old).add(mid))
+                    try {
+                      const res = await retractMail(slug, nid, mid)
+                      setReadBump(n => n + 1)
+                      refresh?.()
+                      return res
+                    } catch (err) {
+                      setTakenBack(old => { const next = new Set(old); next.delete(mid); return next })
+                      throw err
+                    }
                   }}
                   onChanged={() => { setReadBump(n => n + 1); refresh?.() }} />
               : <div className="dm-none">
@@ -937,7 +946,7 @@ function DmStanding({ chat, onFocusAgent }: { chat: DmChat; onFocusAgent?: (id: 
 }
 
 function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, flash, onFlash, writing, ownPages, hasMore, loadingMore, loadingOlder, historyMark,
-  onLoadMore, historyError, onRetryHistory, onClose, onCloseHover, onApprove, onAgentSettings, onViewClassic, onForward, readNow, onMarkRead, markReadSeq, onDelete, onRetract, onChanged }: {
+  onLoadMore, historyError, onRetryHistory, onClose, onCloseHover, onApprove, onAgentSettings, onViewClassic, onForward, readNow, onMarkRead, markReadSeq, onDelete, onUnsend, onChanged }: {
   slug: string; tree: TreePayload; chat: DmChat; nodes: Map<string, DmNode>
   toast: ToastFn; refs: RefRoutes
   onFocusAgent?: (id: string) => void
@@ -968,8 +977,8 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
   /** increments after explicit "Mark read" succeeds on this open chat, clearing `.dm-newmark` without scrolling */
   markReadSeq: number
   onDelete: (m: MailEntry) => void
-  /** take the user's own unread mail back from agent `nid` (the desk's retract) */
-  onRetract: (m: { id: string }, nid: string) => void
+  /** unsend the user's own undelivered mail from own agent or project `nid` */
+  onUnsend: (nid: string, mid: string) => Promise<RetractResult>
   onChanged: () => void
 }) {
   const peer = chat.peer
@@ -1020,11 +1029,14 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
   // the messages the next send answers (the bubbles' Reply), oldest first
   // (kept with the unsent text while the app runs: composerdrafts.ts)
   const draftKey = dmDraftKey(slug, peer)
+  const mountedRef = useRef(true)
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
   const [replyIds, setReplyIds] = useState<string[]>(() => readDraftList(draftKey))
   useEffect(() => { writeDraftList(draftKey, replyIds) }, [draftKey, replyIds])
   const replies = replyIds.map(id => all.find(e => e.key === id)?.mail).filter((m): m is MailRow => !!m)
   // the desk's urgent option, for an agent in Do Not Disturb; one send, like a notice
-  const [urgent, setUrgent] = useState<UrgentAgentMail | undefined>()
+  const [urgent, setUrgent] = useState<UrgentAgentMail | undefined>(() => readDraftUrgent(draftKey))
+  useEffect(() => { writeDraftUrgent(draftKey, urgent) }, [draftKey, urgent])
   // A PROJECT CHAT'S MEGAPHONE (USER 2026-11-25 m12fea20d9690: "project
   // messageboxes need the megaphone toggle like on their desk"): the desk's
   // button, recipients, route, urgent option and "may not be read" hint.
@@ -1377,7 +1389,7 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
   const dropAttach = useRef<((file: File) => void) | null>(null)
   // the message box's sketch opener (docs/sketches.md): a picture here opens Sketch on it / Edit sketch in it
   const sketchOpen = useRef<SketchOpener | null>(null)
-  const restoreBox = useRef<((sent: { text: string; attached: { name: string; path: string; bytes: number }[] }) => void) | null>(null)
+  const restoreBox = useRef<((sent: RestoreComposerPayload) => void) | null>(null)
   // DROPPING FILES ON THE CHAT ATTACHES THEM (Hubchat Composer: "files dropped on the chat join the
   // attachments"; USER 2026-11-25 m1454b39b8fd0): the box's own rules, as a pasted file; and never the
   // browser's navigate-away
@@ -1393,8 +1405,38 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
   const [locals, setLocals] = useState<DmLocal[]>([])
   const localsRef = useRef(locals); localsRef.current = locals
   const localSeq = useRef(0)
+  const inFlightUnsend = useRef(new Set<string>())
+  const unsendBusy = useRef(false)
+  const applyRestoredComposer = useCallback((restored: RestoredComposerState) => {
+    if (mountedRef.current) {
+      setReplyIds(restored.replyIds)
+      setUrgent(restored.urgent)
+      restoreBox.current?.({
+        text: restored.text,
+        attached: restored.attached,
+        overwrite: true,
+        object: restored.object,
+        selections: restored.selections,
+        notice: restored.notice,
+      })
+    } else {
+      // User switched to another chat while the unsend request was in flight:
+      // write the restored draft under the original chat's key so the open chat is never clobbered.
+      writeComposerDraft(draftKey, {
+        text: restored.text,
+        attached: restored.attached,
+        object: restored.object,
+        selections: restored.selections,
+        notice: restored.notice,
+      })
+      writeDraftList(draftKey, restored.replyIds)
+      writeDraftUrgent(draftKey, restored.urgent)
+    }
+  }, [draftKey])
   const launch = (item: DmLocal) => {
-    item.run().then(
+    const p = item.run()
+    item.settled = p
+    p.then(
       (r) => setLocals(ls => ls.map(l => l.key === item.key ? { ...l, state: 'sent', id: (r && r.id) || undefined } : l)),
       (e: unknown) => {
         const error = e instanceof Error ? e.message : String(e)
@@ -1416,6 +1458,100 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
     setLocals(ls => ls.filter(l => l.key !== key))
     restoreBox.current?.({ text: item.text === '(file attached)' ? '' : item.text, attached: item.attached })
   }
+  const unsendServerEntry = async (e: DmEntry, silent: boolean): Promise<boolean> => {
+    const target = e.mail ? canUnsendEntry(e, e.mail, chat.kind, peer, nodes) : null
+    if (!target || inFlightUnsend.current.has(target.mid)) return false
+    inFlightUnsend.current.add(target.mid)
+    unsendBusy.current = true
+    try {
+      const res = await onUnsend(target.nid, target.mid)
+      if (res.reopened_ask) {
+        unsendSubmittedAsk(slug, res.reopened_ask.id, res.reopened_ask.answer)
+      } else {
+        applyRestoredComposer(extractUnsentComposerState(e.mail!, slug, res))
+      }
+      toast([unsendToast(res.missing_attachments)])
+      return true
+    } catch (err) {
+      if (!silent) toast([unsendRefusalText(err)])
+      return false
+    } finally {
+      inFlightUnsend.current.delete(target.mid)
+      unsendBusy.current = false
+    }
+  }
+  const unsendLocal = async (item: DmLocal, silent: boolean): Promise<boolean> => {
+    if (item.state === 'failed' || inFlightUnsend.current.has(item.key)) return false
+    inFlightUnsend.current.add(item.key)
+    unsendBusy.current = true
+    try {
+      let id = item.id
+      if (!id && item.settled) {
+        try {
+          const r = await item.settled
+          id = r && typeof r.id === 'string' ? r.id : undefined
+        } catch {
+          return false
+        }
+      }
+      if (!id) {
+        if (!silent) toast(["Couldn't unsend message"])
+        return false
+      }
+      if (mountedRef.current) setLocals(ls => ls.filter(l => l.key !== item.key))
+      try {
+        const res = await onUnsend(item.recipient, id)
+        const missingPaths = new Set(res.missing_paths ?? [])
+        const missingNames = new Set(res.missing_attachments ?? [])
+        const kept = item.attached.filter(a => !missingPaths.has(a.path)
+          && !(missingPaths.size === 0 && missingNames.size > 0 && missingNames.has(a.name)))
+        const rawText = res.body != null ? res.body : item.text
+        const restoredText = attachmentOnlyBody(rawText, item.attached) ? '' : rawText
+        applyRestoredComposer({
+          text: restoredText,
+          attached: kept,
+          replyIds: item.replyIds,
+          object: item.object,
+          selections: item.selections,
+          notice: item.notice,
+          urgent: item.urgent,
+        })
+        toast([unsendToast(res.missing_attachments)])
+        return true
+      } catch (err) {
+        if (mountedRef.current) {
+          setLocals(ls => ls.some(l => l.key === item.key) ? ls : [...ls, { ...item, state: 'sent', id }])
+        }
+        if (!silent) toast([unsendRefusalText(err)])
+        return false
+      }
+    } finally {
+      inFlightUnsend.current.delete(item.key)
+      unsendBusy.current = false
+    }
+  }
+  const unsendLast = (): boolean => {
+    if (replyIds.length > 0) return false
+    if (unsendBusy.current) return true
+    const peerLocals = localsRef.current.filter(l => l.peer === peer)
+    if (peerLocals.length > 0) {
+      const newestLocal = peerLocals[peerLocals.length - 1]!
+      if (newestLocal.state === 'failed') return false
+      void unsendLocal(newestLocal, true)
+      return true
+    }
+    for (let i = all.length - 1; i >= 0; i--) {
+      const e = all[i]!
+      if (!e.out || !e.mail) continue
+      if (canUnsendEntry(e, e.mail, chat.kind, peer, nodes)) {
+        void unsendServerEntry(e, true)
+        return true
+      }
+      // Never reach past a delivered or non-unsendable newest own message (Hubchat cb019ed Composer.tsx)
+      return false
+    }
+    return false
+  }
   // the engine's row has arrived: it replaces the local bubble (never both)
   useEffect(() => {
     const sameText = (l: DmLocal) => all.filter(e => e.out && e.mail?.body === l.text).length
@@ -1425,18 +1561,10 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
   }, [all, locals])
 
   const send = (text: string, attachments?: string[], notice?: boolean, cast?: boolean,
-    objectTarget?: ReplyTarget, selections?: SelectionTarget[], attachedFull?: { name: string; path: string; bytes: number }[]) => {
-    /** INSTANT SEND (USER 2026-11-25 m1454b39b8fd0): the message is a bubble now; the engine's
-     *  answer settles it, and a refusal leaves it with Retry and Discard instead of a toast */
-    const dispatch = (run: () => Promise<{ id?: string } | void>) => {
-      const item: DmLocal = { key: `local-${peer}-${++localSeq.current}`, peer, text,
-        attached: attachedFull ?? (attachments ?? []).map(p => ({ name: p.split('/').pop() ?? p, path: p, bytes: 0 })),
-        at: new Date().toISOString(), state: 'sending', run, same: all.filter(e => e.out && e.mail?.body === text).length }
-      setLocals(ls => [...ls, item])
-      launch(item)
-      return Promise.resolve()
-    }
+    objectTarget?: ReplyTarget, selections?: SelectionTarget[], attachedFull?: { name: string; path: string; bytes: number }[],
+    draftMeta?: { object: ComposerObject | null; selections: SelectionDraft[] }) => {
     const targets = replies
+    const sentReplyIds = targets.map(t => t.id).filter((id): id is string => !!id)
     // sending goes to the newest message and stays there while the sent message and its answers come in
     toBottom()
     const urgency = chat.node?.dnd ? urgent : undefined
@@ -1454,6 +1582,18 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
         return Promise.reject(mixed)
       }
       if (members.length === 1) recipient = members[0]!
+    }
+    /** INSTANT SEND (USER 2026-11-25 m1454b39b8fd0): the message is a bubble now; the engine's
+     *  answer settles it, and a refusal leaves it with Retry and Discard instead of a toast */
+    const dispatch = (run: () => Promise<{ id?: string } | void>) => {
+      const item: DmLocal = { key: `local-${peer}-${++localSeq.current}`, peer, recipient, text,
+        attached: attachedFull ?? (attachments ?? []).map(p => ({ name: p.split('/').pop() ?? p, path: p, bytes: 0 })),
+        replyIds: sentReplyIds, object: draftMeta?.object ?? null, selections: draftMeta?.selections ?? [],
+        notice: Boolean(notice), urgent: urgency,
+        at: new Date().toISOString(), state: 'sending', run, same: all.filter(e => e.out && e.mail?.body === text).length }
+      setLocals(ls => [...ls, item])
+      launch(item)
+      return Promise.resolve()
     }
     const sent = (receipt: { id?: string; warnings?: string[] }) => {
       if (receipt.warnings?.length) toast(receipt.warnings)
@@ -1546,18 +1686,10 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
       // the user's own box only where the panel has its classic jump
       .filter(v => onViewClassic || (v.label !== VIEW_WORDS.userInbox && v.label !== VIEW_WORDS.userOutbox))
   }
-  /** the desk's × on the user's own mail (USER 2026-11-25 m88681ac17bfd "have an x for unread mail like in
-   *  the desk which takes it back, but thats it"): exactly while the desk would offer it (PendingMailRow:
-   *  not yet delivered and not being handed to a turn), to an agent, from an engine that says */
-  const retractOf = (e: DmEntry, m: MailRow): (() => void) | undefined => {
-    if (!e.out || e.job || e.megaphone || !m.id) return undefined
-    const mail = m as MailEntry
-    if (mail.delivered !== false || mail.delivering === true || mail.retracted === true) return undefined
-    const agent = e.via ?? (chat.kind === 'agent' ? peer : (m as { to?: string }).to ?? '')
-    const there = nodes.get(agent)
-    if (!there || there.kind === 'project') return undefined
-    return () => onRetract({ id: m.id! }, there.id)
-  }
+  /** Unsend for the user's own undelivered mail (own agents, waiting project jobs,
+   *  and pure-question ask answers; Hubchat 1.7.0 cb019ed UX symmetry). */
+  const unsendOf = (e: DmEntry, m: MailRow): (() => void) | undefined =>
+    canUnsendEntry(e, m, chat.kind, peer, nodes) ? () => { void unsendServerEntry(e, false) } : undefined
   /** what an entry forwards as (forwardmail.ts): never a message whose files are still on their way */
   const forwardOf = (e: DmEntry): ForwardTarget | null => forwardTargetOf(e, { moving: !!(e.mail?.id && transfers.get(e.mail.id)) })
   const forwardItem = (e: DmEntry): DmForwardItem | null => {
@@ -1595,10 +1727,14 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
     const first = !prev || prev.out !== e.out || !!e.ask || !!prev.ask
       || Date.parse(e.at) - Date.parse(prev.at) > GROUP_GAP_MS
     if (e.ask) {
+      const askAns = !askIsOpen(e.ask) && e.ask.kind === 'question'
+        ? findUnsendableAskAnswer(String(e.ask.id), (e.ask as { answer_mail?: string }).answer_mail, all, chat.kind, peer, nodes)
+        : null
       rows.push(<DmAsk key={e.key} entry={e} slug={slug} tree={tree} node={nodes.get(e.ask.node)}
         toast={toast} refs={refs} flash={flash?.key === e.key ? flash.seq : null}
         selected={picked.includes(e.key)} onSelect={forwardOf(e) ? () => toggleSel(e.key) : undefined}
-        onForward={onForward && forwardOf(e) ? () => forward([e.key]) : undefined} />)
+        onForward={onForward && forwardOf(e) ? () => forward([e.key]) : undefined}
+        onUnsend={askAns ? () => { void unsendServerEntry(askAns, false) } : undefined} />)
     } else if (e.mail) {
       const m = e.mail
       rows.push(<DmBubble key={e.key} entry={e} m={m} first={first} slug={slug} refs={refs} toast={toast}
@@ -1617,7 +1753,7 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
         onForward={onForward && forwardOf(e) ? () => forward([e.key]) : undefined}
         onRead={e.unread ? () => { readNow([m as MailEntry]).catch((err: Error) => toast([`could not mark read: ${err.message}`])) } : undefined}
         onDelete={!e.out && m.id ? () => onDelete(m as MailEntry) : undefined}
-        onRetract={retractOf(e, m)}
+        onUnsend={unsendOf(e, m)}
         onAckJob={!e.out ? (reply, opts) => acknowledgeJob({
           row: m as MailEntry, reply, attachments: opts?.attachments, notice: opts?.notice,
           sendReply: (row, replyText, o) => sendLinkedReply(slug, row.from, replyText,
@@ -1637,6 +1773,7 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
     const first = !prev || !prev.out || !!prev.ask || Date.parse(e.at) - Date.parse(prev.at) > GROUP_GAP_MS
     rows.push(<DmBubble key={l.key} entry={e} m={m} first={first} slug={slug} refs={refs} toast={toast}
       flash={null} replying={false} sender={senderChip} fileHref={fileHref} mdBase={mdBase} locateMail={locateMail} describeMail={describeMail}
+      onUnsend={l.state !== 'failed' ? () => { void unsendLocal(l, false) } : undefined}
       local={{ state: l.state, error: l.error, retry: () => retryLocal(l.key), discard: () => discardLocal(l.key) }} />)
     prev = e
   }
@@ -1745,7 +1882,7 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
         {canWrite
           ? <MailReplyBox key={peer} target={peer} slug={slug} toast={toast} objectActions broadcast={broadcast}
               draftKey={draftKey} quietSent escapeRemovesFile transcriptTexts={chatTexts} attachRef={dropAttach} restoreRef={restoreBox}
-              sketch={sketchOpen}
+              sketch={sketchOpen} onUnsendLast={unsendLast}
               /* Up and Down walk what was sent to this agent: its desk's own history */
               history={chat.kind === 'agent' ? { slug, id: peer } : undefined}
               placeholder={!replies.length ? `message ${peer}…`
@@ -1779,13 +1916,22 @@ const SELECT_SKIP = 'button, a, input, textarea, select, video, audio, .attach-r
 interface DmLocal {
   key: string
   peer: string
+  /** actual node id that received the send (e.g. a member in a project thread) */
+  recipient: string
   text: string
   attached: { name: string; path: string; bytes: number }[]
+  replyIds: string[]
+  object: ComposerObject | null
+  selections: SelectionDraft[]
+  notice: boolean
+  urgent?: UrgentAgentMail
   at: string
   state: 'sending' | 'failed' | 'sent'
   error?: string
   /** the engine's id for it, once taken: its row replaces this bubble when it arrives */
   id?: string
+  /** resolves when the in-flight send settles (used by immediate Unsend / Ctrl+Z) */
+  settled?: Promise<{ id?: string } | void>
   /** how many of the user's rows in this chat had this text when it was sent: one more, and it has arrived
    *  (an engine whose receipt names no id, or another one, still replaces it, never doubles it) */
   same: number
@@ -1793,7 +1939,7 @@ interface DmLocal {
 }
 
 function DmBubble({ entry, m, first, slug, refs, toast, flash, replying, system, sender, fileHref, mdBase,
-  locateMail, describeMail, views, onReply, onRead, onDelete, onRetract, onAckJob, highlighted, local, transfer, selected, onSelect, onForward,
+  locateMail, describeMail, views, onReply, onRead, onDelete, onUnsend, onAckJob, highlighted, local, transfer, selected, onSelect, onForward,
   onSketch }: {
   entry: DmEntry; m: MailRow; first: boolean; slug: string; refs: RefRoutes; toast: ToastFn
   /** it is one of the selected messages (the conversation's selection bar) */
@@ -1822,8 +1968,8 @@ function DmBubble({ entry, m, first, slug, refs, toast, flash, replying, system,
   onReply?: () => void
   onRead?: () => void
   onDelete?: () => void
-  /** take this unread message back (the desk's ×); absent once it is read or on its way */
-  onRetract?: () => void
+  /** unsend this unread/waiting message (Hubchat 1.7.0 cb019ed UX symmetry); absent once picked up */
+  onUnsend?: () => void
   onAckJob?: (reply?: string, opts?: { attachments?: string[]; notice?: boolean; objectTarget?: ReplyTarget }) => Promise<unknown>
   /** a picture in this bubble opens the sketch sheet of the chat's message box (url, name) */
   onSketch?: (url: string, name: string) => void
@@ -1882,12 +2028,13 @@ function DmBubble({ entry, m, first, slug, refs, toast, flash, replying, system,
       ...(onSelect ? [{ label: selected ? 'Unselect' : 'Select', onSelect }] : []),
       ...(onRead ? [{ label: 'Mark as read', onSelect: onRead }] : []),
       ...(onDelete ? [{ label: 'Delete', onSelect: onDelete }] : []),
-      ...(onRetract ? [{ label: 'Retract (undelivered)', onSelect: onRetract }] : []),
       ...(views ?? []),
       ...(senderEntry ? [senderEntry] : []),
     ],
     copy, canCopy: mailRowCopyText(m as CopyableMailRow, PROFILE).trim() !== '', reference,
     copyReference: () => { if (reference) void copyToClipboard(ref.current, reference).then(ok => toast([ok ? `copied the reference ${reference}` : 'could not copy the reference — clipboard unavailable'])) },
+    // Hubchat 1.7.0 (cb019ed MessageView.tsx): danger item with UndoIcon at bottom after separator
+    trailing: onUnsend ? [{ label: UNSEND_LABEL, icon: <UndoIcon fontSize="inherit" />, danger: true, onSelect: onUnsend }] : undefined,
   }) }
   return (
     <div ref={ref} data-dm-entry={entry.key} data-dm-via={entry.via}
@@ -1931,11 +2078,10 @@ function DmBubble({ entry, m, first, slug, refs, toast, flash, replying, system,
             }
             menu.open(e, () => entries(anchor)) }}>
           <span className="dm-sr">{entry.out ? 'You' : m.from}{notice ? ', notice' : ''}: </span>
-          {/* the desk's ×, with its tooltip: small, absolute in the bubble's top-right corner (USER 2026-11-26
-              m3fe10fbaf0f9 and alpha.8): it changes nothing else, so the text and the time and tick line are laid
-              out the same with it and without it (USER 2026-11-25 m0c7ae1b9c32d) */}
-          {onRetract && <button type="button" className="chip-x dm-retract" title="retract (undelivered)"
-            aria-label="Retract (undelivered)" onClick={onRetract}><CloseIcon fontSize="inherit" /></button>}
+          {/* Corner Unsend overlay: keeps exact top-right corner geometry (USER 2026-11-26 m3fe10fbaf0f9 & alpha.8)
+              with Hubchat's UndoIcon and Unsend label (USER 2026-12-06 mee0ddfbe8aa9) */}
+          {onUnsend && <button type="button" className="chip-x dm-retract" title={UNSEND_LABEL}
+            aria-label={UNSEND_LABEL} onClick={onUnsend}><UndoIcon fontSize="inherit" /></button>}
           {/* in a project's chat: which agent wrote this, or which one it was written to */}
           {entry.via && <div className="dm-via">{entry.out && <span className="dim">to</span>}{sender(entry.via, m)}</div>}
           {system && !entry.out && <div className="dm-via dm-via-system"><span className="tier letter-chip t-system">S</span><b>System</b></div>}
@@ -2021,7 +2167,7 @@ function DmAudienceRequest({ peer, name, request, canWrite, onApprove, onDeny }:
 /** A request in the timeline: open, it is answered here exactly as on the
  *  agent's desk or in the classic mailbox (the same card, the same submit);
  *  resolved, it is the answered card. In a chat each tab is its own bubble. */
-function DmAsk({ entry, slug, tree, node, toast, refs, flash, selected, onSelect, onForward }: {
+function DmAsk({ entry, slug, tree, node, toast, refs, flash, selected, onSelect, onForward, onUnsend }: {
   entry: DmEntry; slug: string; tree: TreePayload; node?: DmNode
   toast: ToastFn; refs: RefRoutes; flash: number | null
   /** a question can be selected and forwarded as a message can; it goes as its text, never as a card to answer
@@ -2029,6 +2175,8 @@ function DmAsk({ entry, slug, tree, node, toast, refs, flash, selected, onSelect
   selected?: boolean
   onSelect?: () => void
   onForward?: () => void
+  /** unsend a pure-question answer while still pending, reopening the question card */
+  onUnsend?: () => void
 }) {
   const ask = entry.ask!
   const menu = useContextMenu(toast)
@@ -2040,13 +2188,20 @@ function DmAsk({ entry, slug, tree, node, toast, refs, flash, selected, onSelect
         if (!(e.ctrlKey || e.metaKey) || (e.target as Element).closest?.(SELECT_SKIP)) return
         e.preventDefault(); onSelect()
       } : undefined}
-      /* the card's own links keep their menus; anywhere else on it, the two things a bubble's menu also has */
-      onContextMenu={onForward || onSelect ? (e: ReactMouseEvent<HTMLDivElement>) => {
+      /* the card's own links keep their menus; anywhere else on it, the bubble menu actions */
+      onContextMenu={onForward || onSelect || onUnsend ? (e: ReactMouseEvent<HTMLDivElement>) => {
         if (e.defaultPrevented || (e.target as Element).closest?.('a, input, textarea, [contenteditable="true"], [data-copy-agent-name]')) return
-        menu.open(e, () => [
-          ...(onForward ? [{ label: 'Forward…', onSelect: onForward }] : []),
-          ...(onSelect ? [{ label: selected ? 'Unselect' : 'Select', onSelect }] : []),
-        ])
+        menu.open(e, () => {
+          const items: MenuEntry[] = [
+            ...(onForward ? [{ label: 'Forward…', onSelect: onForward }] : []),
+            ...(onSelect ? [{ label: selected ? 'Unselect' : 'Select', onSelect }] : []),
+          ]
+          if (onUnsend) {
+            if (items.length) items.push('sep')
+            items.push({ label: UNSEND_LABEL, icon: <UndoIcon fontSize="inherit" />, danger: true, onSelect: onUnsend })
+          }
+          return items
+        })
       } : undefined}>
       <InboxAskCard ask={ask} slug={slug} tree={tree} node={node} toast={toast} refs={refs} layout="messages" />
       <div className="dm-meta"><time dateTime={ask.at} title={fmtFull(ask.at)} aria-label={fmtFull(ask.at)}>{fmtHm(ask.at)}</time></div>

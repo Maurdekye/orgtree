@@ -1802,9 +1802,16 @@ export const getEvents = (slug: string, last?: number): Promise<EventsPayload> =
   // whole record, and a bounded fetch would silently hide older matches
   // (perf-review round 2).
   req(`/api/orgs/${slug}/events${last ? `?last=${last}` : ''}`)
+export interface RetractResult {
+  retracted: string
+  body?: string
+  missing_attachments?: string[]
+  missing_paths?: string[]
+  reopened_ask?: { id: string; answer?: unknown }
+}
 export const retractMail = (
   slug: string, nid: string, mid: string,
-): Promise<{ retracted: string }> =>
+): Promise<RetractResult> =>
   req(`/api/orgs/${slug}/nodes/${nid}/mail/${mid}`, { method: 'DELETE' })
 export const uploadFile = (slug: string, nid: string, file: File, signal?: AbortSignal): Promise<UploadResult> =>
   // a large file over a slow link legitimately outlasts the default ceiling

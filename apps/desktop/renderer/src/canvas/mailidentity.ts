@@ -36,11 +36,13 @@ const viewRank = (e: MenuItem) => {
   return i < 0 ? VIEW_IN_ORDER.length : i
 }
 export function mailMenuEntries(actions: { leading: MenuEntry[]; copy: () => void; canCopy: boolean;
-  reference?: string | null; copyReference?: () => void }): MenuEntry[] {
+  reference?: string | null; copyReference?: () => void; trailing?: MenuEntry[] }): MenuEntry[] {
   const own = actions.leading.filter(e => !isViewIn(e))
   // a stable sort: entries outside VIEW_IN_ORDER keep the order their surface gave them
   const views = actions.leading.filter(isViewIn).sort((a, b) => viewRank(a) - viewRank(b))
+  const tail = actions.trailing?.length ? ['sep' as const, ...actions.trailing] : []
   return [...own, ...(own.length ? ['sep' as const] : []), ...views, ...(views.length ? ['sep' as const] : []),
     { label: 'Copy message text', disabled: !actions.canCopy, onSelect: actions.copy },
-    ...(actions.reference && actions.copyReference ? [{ label: 'Copy reference', title: actions.reference, onSelect: actions.copyReference }] : [])]
+    ...(actions.reference && actions.copyReference ? [{ label: 'Copy reference', title: actions.reference, onSelect: actions.copyReference }] : []),
+    ...tail]
 }

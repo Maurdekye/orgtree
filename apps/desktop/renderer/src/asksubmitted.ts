@@ -26,12 +26,17 @@ export interface SubmittedAsk {
   /** ISO time of the submit: the queued entry's timestamp */
   at: string
   /** `sent`: in flight or accepted, so the card is hidden. `failed`: the card
-   *  is back with `error`. */
-  state: 'sent' | 'failed'
+   *  is back with `error`. `restored`: the user unsent a pure-question answer
+   *  before the agent picked it up, so the reopened card pre-fills with the
+   *  previous choices without a failure banner. */
+  state: 'sent' | 'failed' | 'restored'
   error?: string
-  /** the submitting card's drafts, handed back to the card on failure so the
-   *  user does not have to answer again */
+  /** the submitting card's drafts, handed back to the card on failure or
+   *  unsend so the user does not have to answer again */
   drafts?: { signature: string; drafts: unknown[] }
+  /** server-recorded `ot.asks.answer` returned when an unsent answer reopens a
+   *  question after reload (when in-memory `drafts` were no longer present) */
+  restoredAnswer?: unknown
   /** the queued entry of a batch card: its answer.batch sections */
   sections: Section[] | null
   /** the queued entry of a single-question card (the docket, and the inbox
@@ -78,6 +83,37 @@ export function askSubmitted(askId: string | null | undefined): boolean {
 export function askFailure(slug: string, askId: string): SubmittedAsk | undefined {
   const e = entries.get(key(slug, askId))
   return e?.state === 'failed' ? e : undefined
+}
+
+/** The unsent choices of this card, if its answer was just unsent. */
+export function askRestored(slug: string, askId: string): SubmittedAsk | undefined {
+  const e = entries.get(key(slug, askId))
+  return e?.state === 'restored' ? e : undefined
+}
+
+/** Record an unsent pure-question ask so the reopened card pre-fills with the
+ *  exact previous choices (in-memory `drafts` if still present, else `answer`
+ *  from the engine) and without a `<SubmitFailed>` banner. */
+export function unsendSubmittedAsk(slug: string, askId: string, answer?: unknown) {
+  const k = key(slug, askId)
+  const prev = entries.get(k)
+  entries.set(k, {
+    slug,
+    nid: prev?.nid ?? '',
+    askId: String(askId),
+    at: new Date().toISOString(),
+    state: 'restored',
+    drafts: prev?.drafts,
+    restoredAnswer: answer,
+    sections: null,
+  })
+  emit()
+}
+
+/** Forget an unsent-restore entry once the user edits or re-submits the card. */
+export function clearAskRestored(slug: string, askId: string) {
+  const k = key(slug, askId)
+  if (entries.get(k)?.state === 'restored') { entries.delete(k); emit() }
 }
 
 /** Submit a card: hide it at once, then send. On failure the card comes back
@@ -137,6 +173,12 @@ export function settleSubmitted(stillOpen: (slug: string, askId: string) => bool
   let changed = false
   for (const [k, e] of entries) {
     if (stillOpen(e.slug, e.askId)) continue
+    // keep a freshly unsent restore until the refreshed tree arrives with the
+    // reopened open ask (or until the user edits/submits it, or SETTLE_MS)
+    if (e.state === 'restored') {
+      if (now - Date.parse(e.at) >= SETTLE_MS) { entries.delete(k); changed = true }
+      continue
+    }
     // a failed submit's card is gone anyway once the ask is no longer open
     if (e.state === 'failed' || e.seen || now - Date.parse(e.at) >= SETTLE_MS) {
       entries.delete(k); changed = true

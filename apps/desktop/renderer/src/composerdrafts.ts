@@ -11,9 +11,16 @@
 // does not outlive the window. The files are already uploaded when they are
 // listed (the box uploads first), so an entry holds their paths, not bytes.
 
+import type { ComposerObject } from './canvas/composerobjects'
+import type { SelectionDraft } from './replySelection'
+import type { UrgentAgentMail } from './canvas/dnd'
+
 export interface ComposerDraft {
   text: string
   attached: { name: string; path: string; bytes: number }[]
+  object?: ComposerObject | null
+  selections?: SelectionDraft[]
+  notice?: boolean
 }
 
 const drafts = new Map<string, ComposerDraft>()
@@ -21,8 +28,16 @@ const drafts = new Map<string, ComposerDraft>()
 export const readComposerDraft = (key: string): ComposerDraft | null => drafts.get(key) ?? null
 
 export function writeComposerDraft(key: string, draft: ComposerDraft): void {
-  if (draft.text || draft.attached.length) drafts.set(key, { text: draft.text, attached: draft.attached })
-  else drafts.delete(key)
+  const hasRich = Boolean(draft.object || draft.selections?.length || draft.notice)
+  if (draft.text || draft.attached.length || hasRich) {
+    drafts.set(key, {
+      text: draft.text,
+      attached: draft.attached,
+      ...(draft.object ? { object: draft.object } : {}),
+      ...(draft.selections?.length ? { selections: draft.selections } : {}),
+      ...(draft.notice ? { notice: true } : {}),
+    })
+  } else drafts.delete(key)
 }
 
 /** A list kept beside a draft under the same key (the chats: which messages
@@ -33,5 +48,12 @@ export function writeDraftList(key: string, ids: readonly string[]): void {
   if (ids.length) lists.set(key, [...ids]); else lists.delete(key)
 }
 
+/** Staged urgent option kept beside a chat draft (e.g. restored by Unsend across chat switches). */
+const urgents = new Map<string, UrgentAgentMail>()
+export const readDraftUrgent = (key: string): UrgentAgentMail | undefined => urgents.get(key)
+export function writeDraftUrgent(key: string, urgent: UrgentAgentMail | undefined): void {
+  if (urgent) urgents.set(key, urgent); else urgents.delete(key)
+}
+
 /** tests: every box starts empty */
-export function resetComposerDrafts(): void { drafts.clear(); lists.clear() }
+export function resetComposerDrafts(): void { drafts.clear(); lists.clear(); urgents.clear() }

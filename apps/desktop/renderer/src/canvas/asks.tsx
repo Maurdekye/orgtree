@@ -23,7 +23,7 @@ import type { KeyboardEvent, MouseEvent, ReactNode } from 'react'
 import type { AskInfo, AskQuestion, AskTab, ToastFn, TreeNode, TreePayload } from '../types'
 import type { Section } from '../generated/events'
 import { answerAsk, creditDecide, fileBase, resolveBatch } from '../api'
-import { askFailure, askHidden, submitAsk, useSubmittedAsks } from '../asksubmitted'
+import { askFailure, askHidden, askRestored, clearAskRestored, submitAsk, useSubmittedAsks } from '../asksubmitted'
 import { askFold, askSignature, firstLine, foldAsk, unfoldAsk, useAskFoldVersion } from './askfold'
 import { CreditBar } from './cards'
 import { creditSegments } from './creditsegments'
@@ -352,6 +352,67 @@ interface BatchDraft {
   scope: 'approve' | 'deny' | 'skip' | null
 }
 
+function tabDraftFromAnswerValue(
+  q: { options?: readonly (string | { label: string; description?: string })[]; multi?: boolean },
+  val: unknown,
+): TabDraft {
+  const opts = (q.options ?? []).map(o => typeof o === 'string' ? o : o.label)
+  if (!opts.length) {
+    const text = Array.isArray(val) ? val.map(x => String(x)).join(', ') : typeof val === 'string' ? val : ''
+    return { sel: [], text }
+  }
+  const vals = Array.isArray(val) ? val.map(x => String(x).trim()).filter(Boolean)
+    : typeof val === 'string' && val.trim() ? [val.trim()] : []
+  const known = vals.filter(v => opts.includes(v))
+  const custom = vals.filter(v => !opts.includes(v))
+  return custom.length ? { sel: [...known, OTHER], text: custom.join(', ') } : { sel: known, text: '' }
+}
+
+function batchDraftsFromAnswer(tabs: AskTab[], answer: unknown): BatchDraft[] | null {
+  if (!answer || typeof answer !== 'object') return null
+  const a = answer as { answers?: unknown[]; selected?: unknown; text?: unknown; dismissed?: unknown }
+  if (a.dismissed === true) return null
+  const list = Array.isArray(a.answers) ? a.answers : null
+  let qi = 0
+  return tabs.map((t) => {
+    const base: BatchDraft = {
+      q: { sel: [], text: '', skip: false },
+      credits: { mode: null, g: t.kind === 'credits' ? (t.new ?? 0) : 0 },
+      scope: null,
+    }
+    if (t.kind !== 'question') return base
+    if (list) {
+      const val = list[qi++]
+      if (val === null) return { ...base, q: { sel: [], text: '', skip: true } }
+      return { ...base, q: { ...tabDraftFromAnswerValue(t, val), skip: false } }
+    }
+    qi++
+    if (tabs.length === 1) {
+      const rawSel = Array.isArray(a.selected) ? a.selected.map(String) : typeof a.selected === 'string' ? [a.selected] : []
+      const extra = typeof a.text === 'string' && a.text.trim() ? a.text.trim() : ''
+      const combined = extra ? [...rawSel, extra] : rawSel
+      return { ...base, q: { ...tabDraftFromAnswerValue(t, combined.length === 1 ? combined[0] : combined), skip: false } }
+    }
+    return base
+  })
+}
+
+function questionDraftsFromAnswer(qs: AskQuestion[], answer: unknown): TabDraft[] | null {
+  if (!answer || typeof answer !== 'object') return null
+  const a = answer as { answers?: unknown[]; selected?: unknown; text?: unknown; dismissed?: unknown }
+  if (a.dismissed === true) return null
+  if (Array.isArray(a.answers)) return qs.map((q, i) => tabDraftFromAnswerValue(q, a.answers![i]))
+  if (qs.length === 1) {
+    const rawSel = Array.isArray(a.selected) ? a.selected.map(String) : typeof a.selected === 'string' ? [a.selected] : []
+    const extra = typeof a.text === 'string' && a.text.trim() ? a.text.trim() : ''
+    const combined = extra ? [...rawSel, extra] : rawSel
+    return [tabDraftFromAnswerValue(qs[0]!, combined.length === 1 ? combined[0] : combined)]
+  }
+  const sel = a.selected
+  if (Array.isArray(sel)) return qs.map((q, i) => tabDraftFromAnswerValue(q, sel[i]))
+  return null
+}
+
 function BatchAsk({ ask, slug, toast, seat, committed, maxTop, segments,
   pxc: orgScale, refs, layout = 'card' }: {
   ask: AskInfo; slug: string; toast: ToastFn
@@ -373,10 +434,17 @@ function BatchAsk({ ask, slug, toast, seat, committed, maxTop, segments,
       : [t.id, t.item?.kind, t.item?.path, t.item?.mode, t.item?.tool,
           t.item?.server, t.label, t.reason]]))
   const failure = askFailure(slug, ask.id)
+  const restored = failure ? undefined : askRestored(slug, ask.id)
+  const restoredDrafts = restored?.drafts ?? (restored?.restoredAnswer
+    ? (() => {
+      const ds = batchDraftsFromAnswer(tabs, restored.restoredAnswer)
+      return ds ? { signature: JSON.stringify(keys), drafts: ds } : undefined
+    })()
+    : undefined)
   const { drafts, setDrafts, tab, setTab } = useRequestDrafts<BatchDraft>(keys,
     i => ({ q: { sel: [], text: '', skip: false },
       credits: { mode: null, g: tabs[i]?.kind === 'credits' ? (tabs[i]?.new ?? 0) : 0 },
-      scope: null }), failure?.drafts)
+      scope: null }), failure?.drafts ?? restoredDrafts)
   const fold = useCardFold(slug, ask)
   const cur = Math.min(tab, tabs.length - 1)
   const t = tabs[cur]!
@@ -390,20 +458,23 @@ function BatchAsk({ ask, slug, toast, seat, committed, maxTop, segments,
       : dd.scope !== null
   // ⚠ EVERY EDIT NAMES ITS TAB. The card edits the tab on show; the chat's
   // form has every tab on show at once, so an edit says which one it is.
-  const patchAt = (at: number, p: Partial<BatchDraft>, advance = false) => setDrafts((ds) => {
-    const next = ds.map((x, i) => (i === at ? { ...x, ...p } : x))
-    // auto-advance (user addition 2026-08-12, mirroring Claude Code's batch
-    // form): a click that DECIDES the current tab moves focus to the next
-    // undecided one. Never on multi-option picks or Other typing — those
-    // are mid-thought, not decisions.
-    if (advance && decided(tabs[at]!, next[at] ?? fallback)) {
-      for (let s = 1; s <= tabs.length; s++) {
-        const j = (at + s) % tabs.length
-        if (!decided(tabs[j]!, next[j] ?? fallback)) { setTab(j); break }
+  const patchAt = (at: number, p: Partial<BatchDraft>, advance = false) => {
+    if (restored) clearAskRestored(slug, ask.id)
+    setDrafts((ds) => {
+      const next = ds.map((x, i) => (i === at ? { ...x, ...p } : x))
+      // auto-advance (user addition 2026-08-12, mirroring Claude Code's batch
+      // form): a click that DECIDES the current tab moves focus to the next
+      // undecided one. Never on multi-option picks or Other typing — those
+      // are mid-thought, not decisions.
+      if (advance && decided(tabs[at]!, next[at] ?? fallback)) {
+        for (let s = 1; s <= tabs.length; s++) {
+          const j = (at + s) % tabs.length
+          if (!decided(tabs[j]!, next[j] ?? fallback)) { setTab(j); break }
+        }
       }
-    }
-    return next
-  })
+      return next
+    })
+  }
   const patch = (p: Partial<BatchDraft>, advance = false) => patchAt(cur, p, advance)
   const doneCount = tabs.filter((x, i) =>
     decided(x, drafts[i] ?? fallback)).length
@@ -821,15 +892,24 @@ function QuestionAsk({ ask, slug, toast, refs }: {
   const batch = qs.length > 1
   const qKeys = qs.map(q => JSON.stringify([slug, ask.node, ask.id, questionDraftKey(q)]))
   const failure = askFailure(slug, ask.id)
+  const restored = failure ? undefined : askRestored(slug, ask.id)
+  const restoredDrafts = restored?.drafts ?? (restored?.restoredAnswer
+    ? (() => {
+      const ds = questionDraftsFromAnswer(qs, restored.restoredAnswer)
+      return ds ? { signature: JSON.stringify(qKeys), drafts: ds } : undefined
+    })()
+    : undefined)
   const { drafts, setDrafts, tab, setTab } = useRequestDrafts<TabDraft>(
-    qKeys, () => ({ sel: [], text: '' }), failure?.drafts)
+    qKeys, () => ({ sel: [], text: '' }), failure?.drafts ?? restoredDrafts)
   const fold = useCardFold(slug, ask)
   const [busy, setBusy] = useState(false)
   const dr = (i: number): TabDraft => drafts[i] ?? { sel: [], text: '' }
   const q = qs[Math.min(tab, qs.length - 1)]!
   const d = dr(Math.min(tab, qs.length - 1))
-  const patch = (p: Partial<TabDraft>) => setDrafts((ds) =>
-    ds.map((x, i) => (i === tab ? { ...x, ...p } : x)))
+  const patch = (p: Partial<TabDraft>) => {
+    if (restored) clearAskRestored(slug, ask.id)
+    setDrafts((ds) => ds.map((x, i) => (i === tab ? { ...x, ...p } : x)))
+  }
   const opts = q.options ?? []
   const otherOn = d.sel.includes(OTHER)
   const toggle = (o: string) => patch({ sel: d.sel.includes(o)
