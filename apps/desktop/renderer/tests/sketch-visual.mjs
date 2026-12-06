@@ -215,5 +215,7 @@ if (flag === '--expect') {
   assert.ok((last.body.attachments ?? []).filter(a => /sketch.*\.png$/.test(a)).length >= 3, JSON.stringify(last.body.attachments))
   checked.push('sent')
   assert.ok(v.light, 'the sheet was captured in the light theme too')
+  // a long sketch name never pushes the size label onto two lines beside the pencil (06/11 captures)
+  assert.deepEqual(v.wraps, [], 'caption items other than the name stay on one line')
 }
 console.log(JSON.stringify({ ok: true, out: evidence, checked, shots: result.shots?.map(s => s.name) }))

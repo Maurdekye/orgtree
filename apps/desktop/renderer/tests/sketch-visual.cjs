@@ -48,6 +48,12 @@ module.exports = async (page) => {
     await page.sleep(700) // the head is read and the menu corrected
     return labels()
   }
+  // every caption item with text (the size label) keeps its words on one line: count its text's line boxes
+  const captionWraps = () => page.eval(() => [...document.querySelectorAll('.attach-thumbwrap')].filter(t => t.querySelector('.chip-x'))
+    .flatMap(t => { const cap = t.querySelector('.attach-thumbcap'); const name = cap.querySelector('.atc-name')
+      return [...cap.children].filter(c => c !== name && c.textContent.trim()).map(c => { const r = document.createRange(); r.selectNodeContents(c)
+        const tops = new Set([...r.getClientRects()].map(x => Math.round(x.top))); return { c, lines: tops.size } })
+        .filter(x => x.lines > 1).map(x => `${name.textContent}: ${x.c.className || x.c.tagName} "${x.c.textContent}" on ${x.lines} lines`) }))
   const composerThumbs = () => page.eval(() => [...document.querySelectorAll('.attach-thumbwrap')].filter(t => t.querySelector('.chip-x'))
     .map(t => ({ name: t.querySelector('.atc-name')?.textContent ?? '', pencil: t.querySelector('.att-edit')?.getAttribute('aria-label') ?? null })))
 
@@ -108,6 +114,7 @@ module.exports = async (page) => {
   const thumbs = await composerThumbs()
   v.blank.thumbs = thumbs.length; v.blank.pencil = thumbs[0]?.pencil ?? null
   await shot('06-attached')
+  v.wraps = [...(v.wraps ?? []), ...(await captionWraps()).map(w => 'attached ' + w)]
 
   // ---- 3. the pencil reopens it (Edit sketch, its pins); Cancel keeps it
   await page.click('.attach-thumbwrap .att-edit')
@@ -162,6 +169,7 @@ module.exports = async (page) => {
   await until('the third upload', async () => (await composerThumbs()).length === 3)
   v.onPhoto.replying = await page.eval(() => !!document.querySelector('.dm-msg[data-dm-entry="p1"].replying'))
   await shot('11-three-attached')
+  v.wraps = [...(v.wraps ?? []), ...(await captionWraps()).map(w => 'three ' + w)]
 
   // ---- 7. the light theme: the sheet over the panel
   await page.eval(() => window.__dm.theme('light')); await page.sleep(400)
