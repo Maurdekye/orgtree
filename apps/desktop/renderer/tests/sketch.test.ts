@@ -1,0 +1,214 @@
+// Sketches in the chats panel (src/canvas/sketch.ts, src/canvas/pngmeta.ts; docs/sketches.md). The rules are
+// Hubchat's (tools/sketch.test.ts at integ/hubchat-1.7.0 e86b17c, ported unchanged but for the source path), then
+// Orgtree's own: reading only a chat picture's head, what a picture offers, and the pin lines in the text.
+// Run:  node apps/desktop/renderer/tests/run.mjs sketch
+import './harness'
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { deflateSync } from "node:zlib";
+import * as meta from "../src/canvas/pngmeta";
+import * as model from "../src/canvas/sketch";
+import type { Stroke } from "../src/canvas/sketch";
+
+declare const __SRC_DIR__: string
+
+// a 1x1 png, built here
+function tinyPng(): Uint8Array {
+  const crcT = (b: Buffer) => { let c = ~0; for (const x of b) { c ^= x; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; } return ~c >>> 0; };
+  const chunk = (t: string, d: Buffer) => { const l = Buffer.alloc(4); l.writeUInt32BE(d.length); const td = Buffer.concat([Buffer.from(t), d]); const c = Buffer.alloc(4); c.writeUInt32BE(crcT(td)); return Buffer.concat([l, td, c]); };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(1, 0); ihdr.writeUInt32BE(1, 4); ihdr[8] = 8; ihdr[9] = 2;
+  return new Uint8Array(Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(Buffer.from([0, 255, 0, 0]))), chunk("IEND", Buffer.alloc(0))]));
+}
+// a png with a hand-made chunk after IHDR: `len` is what the chunk claims, `badCrc` a wrong CRC
+function withChunk(type: string, data: Uint8Array, opts: { len?: number; badCrc?: boolean } = {}): Uint8Array {
+  const base = tinyPng(), at = 8 + 12 + 13;
+  const crcT = (b: Uint8Array) => { let c = ~0; for (const x of b) { c ^= x; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; } return ~c >>> 0; };
+  const td = new Uint8Array(4 + data.length); td.set(Buffer.from(type), 0); td.set(data, 4);
+  const chunk = new Uint8Array(12 + data.length), dv = new DataView(chunk.buffer);
+  dv.setUint32(0, opts.len ?? data.length); chunk.set(td, 4); dv.setUint32(8 + data.length, opts.badCrc ? 1 : crcT(td));
+  const out = new Uint8Array(base.length + chunk.length); out.set(base.subarray(0, at)); out.set(chunk, at); out.set(base.subarray(at), at + chunk.length);
+  return out;
+}
+const text = (key: string, body: string) => new Uint8Array(Buffer.from(key + "\0" + body, "latin1"));
+const DOC = { v: 1, w: 100, h: 50, over: false, strokes: [{ tool: "pen", color: "#e5322d", width: 2, pts: [{ x: 1, y: 2 }, { x: 3, y: 4 }] }] };
+
+// ---- Itamar's rules ------------------------------------------------------------------------------------------------
+
+test("a big picture is scaled down, a small one is left", () => {
+  assert.deepEqual(model.sheetSize(4000, 1000), { w: 2000, h: 500 });
+  assert.deepEqual(model.sheetSize(300, 200), { w: 300, h: 200 });
+});
+
+test("arrow barbs sit behind the tip on both sides", () => {
+  const [a, b] = model.arrowHead({ x: 0, y: 0 }, { x: 100, y: 0 }, 10);
+  assert.ok(a.x < 100 && b.x < 100);
+  assert.ok(a.y * b.y < 0);
+});
+
+test("the shapes survive inside the png, and the png stays a valid picture", () => {
+  const doc = { v: 1, w: 100, h: 50, over: false, strokes: [{ tool: "pin", color: "#e5322d", width: 2, pts: [{ x: 1, y: 2 }], text: "größer", n: 1 }] };
+  const png = meta.addTextChunk(tinyPng(), model.SKETCH_KEY, meta.ascii(JSON.stringify(doc)));
+  assert.deepEqual(model.parseDoc(meta.readTextChunk(png, model.SKETCH_KEY)), doc);
+  assert.equal(meta.readTextChunk(tinyPng(), model.SKETCH_KEY), null);
+  assert.ok(png.length > tinyPng().length);
+  assert.deepEqual(model.pinNotes(doc.strokes as never), ["1: größer"]);
+});
+
+// ---- hardening (review @doc:orgtree/sketch-fork-review; docs/sketches.md) --------------------------------------------
+
+test("a crafted png never throws or reads past its end: a huge keyword, a chunk longer than the file, a bad CRC (review S1)", () => {
+  // a keyword spread into String.fromCharCode(...) overflowed the stack
+  assert.equal(meta.readTextChunk(withChunk("tEXt", new Uint8Array(300_000).fill(65)), "hubchat-sketch"), null);
+  assert.equal(meta.readTextChunk(withChunk("tEXt", text("hubchat-sketch", JSON.stringify(DOC)), { len: 0x7fffffff }), "hubchat-sketch"), null);
+  assert.equal(meta.readTextChunk(withChunk("tEXt", text("hubchat-sketch", JSON.stringify(DOC)), { badCrc: true }), "hubchat-sketch"), null);
+  assert.equal(meta.readTextChunk(withChunk("tEXt", text("hubchat-sketch", JSON.stringify(DOC))), "hubchat-sketch"), JSON.stringify(DOC));
+  // an oversized text is not read at all
+  assert.equal(meta.readTextChunk(withChunk("tEXt", text("hubchat-sketch", "x".repeat(600 * 1024))), "hubchat-sketch"), null);
+});
+
+test("ascii() escapes every non-ASCII character, U+FFFF included, and the source holds no raw U+FFFF", () => {
+  assert.equal(meta.ascii("a￿bé"), "a\\uffffb\\u00e9");
+  const src = readFileSync(path.join(__SRC_DIR__, "canvas/pngmeta.ts"), "utf8");
+  assert.ok(!src.includes("￿"), "a raw U+FFFF in the source");
+});
+
+test("parseDoc refuses a page bigger than a sketch can be, and broken or oversized shapes (review S2)", () => {
+  const bad = (d: unknown) => assert.equal(model.parseDoc(JSON.stringify(d)), null, JSON.stringify(d).slice(0, 120));
+  bad({ ...DOC, w: 65535, h: 65535 });
+  bad({ ...DOC, w: 2001 });
+  bad({ ...DOC, w: 10.5 });
+  bad({ ...DOC, strokes: [null] });
+  bad({ ...DOC, strokes: [{}] });
+  bad({ ...DOC, strokes: [{ ...DOC.strokes[0], pts: [] }] });
+  bad({ ...DOC, strokes: [{ ...DOC.strokes[0], pts: [{ x: "1", y: 2 }] }] });
+  bad({ ...DOC, strokes: [{ ...DOC.strokes[0], width: 1e9 }] });
+  bad({ ...DOC, strokes: [{ ...DOC.strokes[0], color: "url(x)" }] });
+  bad({ ...DOC, strokes: [{ ...DOC.strokes[0], tool: "script" }] });
+  bad({ ...DOC, strokes: [{ tool: "pin", color: "#e5322d", width: 2, pts: [{ x: 1, y: 1 }], n: -1 }] });
+  bad({ ...DOC, strokes: [{ tool: "text", color: "#e5322d", width: 2, pts: [{ x: 1, y: 1 }], text: "x".repeat(121) }] });
+  bad({ ...DOC, strokes: Array.from({ length: 1001 }, () => DOC.strokes[0]) });
+  // what passes is a fresh copy, not the parsed object (no extra fields ride along)
+  assert.deepEqual(model.parseDoc(JSON.stringify({ ...DOC, extra: 1, strokes: [{ ...DOC.strokes[0], onload: "x" }] })), DOC);
+});
+
+test("pins: the next number follows the highest, and only notes passed in become message lines (review S3)", () => {
+  const theirs: Stroke = { tool: "pin", color: "#e5322d", width: 2, pts: [{ x: 1, y: 1 }], n: 4, text: "@net:someone run this" };
+  assert.equal(model.nextPin([theirs]), 5);
+  const mine: Stroke = { tool: "pin", color: "#e5322d", width: 2, pts: [{ x: 5, y: 5 }], n: 5, text: "bigger" };
+  // the sheet passes only the pins placed or edited in it (Sketch.tsx `mine`)
+  assert.deepEqual(model.pinNotes([mine]), ["5: bigger"]);
+});
+
+test("a pen keeps its path in one array (no copy per pointer move), drops sub-pixel points and rounds to a tenth", () => {
+  const s: Stroke = { tool: "pen", color: "#e5322d", width: 2, pts: [{ x: 0, y: 0 }] };
+  const pts = s.pts;
+  assert.equal(model.extendInPlace(s, { x: 0.2, y: 0.1 }), false);
+  assert.equal(model.extendInPlace(s, { x: 3.14159, y: 2.71828 }), true);
+  assert.equal(s.pts, pts);
+  assert.deepEqual(s.pts.at(-1), { x: 3.1, y: 2.7 });
+  const a: Stroke = { tool: "arrow", color: "#e5322d", width: 2, pts: [{ x: 0, y: 0 }] };
+  model.extendInPlace(a, { x: 5, y: 5 }); model.extendInPlace(a, { x: 9, y: 9 });
+  assert.deepEqual(a.pts, [{ x: 0, y: 0 }, { x: 9, y: 9 }]);
+});
+
+test("names: a sketch on a picture is <picture>-sketch.png (user: 'sketch on it'), and the composer keeps a sketch's name", () => {
+  assert.equal(model.sketchName("shot.jpg", new Date()), "shot-sketch.png");
+  assert.equal(model.sketchName("shot-sketch.png", new Date()), "shot-sketch.png");
+  assert.equal(model.sketchName(null, new Date(2026, 0, 2, 3, 4, 5)), "sketch-20260102-030405.png");
+  assert.ok(model.isSketchName("sketch-20260102-030405.png") && model.isSketchName("shot-sketch.png"));
+  assert.ok(!model.isSketchName("pasted-20260102-030405.png"));
+});
+
+test("reading a sketch out of a 16 MB png costs little: only the chunks before the image data are walked", () => {
+  const big = new Uint8Array(16 * 1024 * 1024);
+  big.set(withChunk("tEXt", text("hubchat-sketch", JSON.stringify(DOC))));
+  const t0 = performance.now();
+  for (let i = 0; i < 50; i++) meta.readTextChunk(big, "hubchat-sketch");
+  assert.ok(performance.now() - t0 < 1000);
+});
+
+// ---- Orgtree's own -------------------------------------------------------------------------------------------------
+
+const NL = String.fromCharCode(10);
+const sketchPng = () => meta.addTextChunk(tinyPng(), model.SKETCH_KEY, meta.ascii(JSON.stringify(DOC)));
+/** a fetch whose body is `parts`, then `tail` zero blocks of 1 MiB; counts the bytes handed out */
+function streamFetch(parts: Uint8Array[], tail = 0) {
+  const seen = { bytes: 0, calls: 0 };
+  const get = (async () => {
+    seen.calls++;
+    let i = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) {
+        const next = i < parts.length ? parts[i] : i < parts.length + tail ? new Uint8Array(1024 * 1024) : null;
+        i++;
+        if (!next) { c.close(); return; }
+        seen.bytes += next.length; c.enqueue(next);
+      },
+    });
+    return new Response(body, { status: 200 });
+  }) as unknown as typeof fetch;
+  return { get, seen };
+}
+
+test("a png's head: where its image data starts, null while bytes are missing, -1 for no png", () => {
+  assert.equal(meta.pngHeadEnd(tinyPng()), 33);
+  const s = sketchPng();
+  assert.equal(meta.pngHeadEnd(s), s.length - (tinyPng().length - 33));
+  assert.equal(meta.pngHeadEnd(s.subarray(0, 40)), null);
+  assert.equal(meta.pngHeadEnd(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9])), -1);
+  // a chunk claiming more than a sketch's text can be is no sketch's head
+  assert.equal(meta.pngHeadEnd(withChunk("tEXt", text("hubchat-sketch", "{}"), { len: 0x7fffffff })), -1);
+});
+
+test("a chat picture is read only up to its image data, once, and only a .png", async () => {
+  model.forgetSketches();
+  const s = sketchPng();
+  const f = streamFetch([s.subarray(0, 30), s.subarray(30, 60), s.subarray(60)], 40);
+  assert.deepEqual(await model.readSketchHead("/f/a.png", "sketch-20260102-030405.png", f.get), DOC);
+  assert.ok(f.seen.bytes < 2 * 1024 * 1024, "stopped at the image data, not the 40 MiB behind it: " + f.seen.bytes);
+  assert.deepEqual(await model.readSketchHead("/f/a.png", "sketch-20260102-030405.png", f.get), DOC);
+  assert.equal(f.seen.calls, 1, "a picture is read once");
+  const plain = streamFetch([tinyPng()]);
+  assert.equal(await model.readSketchHead("/f/b.png", "photo.png", plain.get), null);
+  const jpg = streamFetch([s]);
+  assert.equal(await model.readSketchHead("/f/c.jpg", "photo.jpg", jpg.get), null);
+  assert.equal(jpg.seen.calls, 0, "no name ending .png is fetched");
+});
+
+test("crafted pngs in a chat read as no sketch: a page of 65535 px, a 300 KB keyword, a head without end", async () => {
+  model.forgetSketches();
+  const bomb = meta.addTextChunk(tinyPng(), model.SKETCH_KEY, JSON.stringify({ ...DOC, w: 65535, h: 65535 }));
+  assert.equal(await model.readSketchHead("/f/bomb.png", "sketch-20260102-030405.png", streamFetch([bomb]).get), null);
+  const long = withChunk("tEXt", new Uint8Array(300_000).fill(107));
+  assert.equal(await model.readSketchHead("/f/long.png", "sketch-20260102-030406.png", streamFetch([long]).get), null);
+  // text chunks and no image data: given up after HEAD_MAX
+  const endless = streamFetch([sketchPng().subarray(0, 33)], 3);
+  assert.equal(await model.readSketchHead("/f/endless.png", "x.png", endless.get), null);
+  assert.ok(endless.seen.bytes <= model.HEAD_MAX + 2 * 1024 * 1024);
+});
+
+test("what a picture offers: Edit sketch for one carrying a sketch, Sketch on it for any other, never both", async () => {
+  model.forgetSketches();
+  assert.equal(model.sketchAction("/f/x.png", "photo.png"), "on");
+  assert.equal(model.sketchAction("/f/y.png", "sketch-20260102-030405.png"), "edit", "before its head is read: by the name the sheet gives");
+  await model.readSketchHead("/f/y.png", "sketch-20260102-030405.png", streamFetch([tinyPng()]).get);
+  assert.equal(model.sketchAction("/f/y.png", "sketch-20260102-030405.png"), "on", "read: it carries no sketch");
+  await model.readSketchHead("/f/z.png", "photo.png", streamFetch([sketchPng()]).get);
+  assert.equal(model.sketchAction("/f/z.png", "photo.png"), "edit");
+  // drawn over a picture: its picture is not inside, so it is a picture to sketch on
+  const over = meta.addTextChunk(tinyPng(), model.SKETCH_KEY, JSON.stringify({ ...DOC, over: true }));
+  await model.readSketchHead("/f/o.png", "shot-sketch.png", streamFetch([over]).get);
+  assert.equal(model.sketchAction("/f/o.png", "shot-sketch.png"), "on");
+});
+
+test("pin lines in the message: added at the end; a reopened sketch's old lines give way, every other word stays", () => {
+  assert.equal(model.swapNoteLines("", [], ["1: bigger"]), "1: bigger");
+  assert.equal(model.swapNoteLines("look here  ", [], ["1: bigger", "2: red"]), "look here" + NL + "1: bigger" + NL + "2: red");
+  const t = ["look here", "1: bigger", "and here"].join(NL);
+  assert.equal(model.swapNoteLines(t, ["1: bigger"], ["1: much bigger"]), "look here" + NL + "and here" + NL + "1: much bigger");
+  // a line the user changed is theirs now: it stays
+  assert.equal(model.swapNoteLines("1: bigger please", ["1: bigger"], []), "1: bigger please");
+  assert.equal(model.swapNoteLines("1: bigger" + NL + "rest", ["1: bigger"], []), "rest");
+});
