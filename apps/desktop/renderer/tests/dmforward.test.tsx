@@ -192,11 +192,13 @@ const world = (): World => ({
 test('a message\'s menu and its hover actions offer Forward; it opens Forward to over the chat list and asks the engine what would go', async (t) => {
   const s = await setup(t, world())
   await s.openChat('lead')
-  const labels = (await s.menuOf(s.msg('m1')!.querySelector('.dm-bubble'))).map(i => i.textContent?.trim())
+  const menuItems = await s.menuOf(s.msg('m1')!.querySelector('.dm-bubble'))
+  assert.ok(document.querySelector('.ctxmenu .ctxmenu-react-strip'), 'quick-reaction strip sits at the top of a message menu')
+  const labels = menuItems.filter(i => !i.closest('.ctxmenu-react-strip')).map(i => i.textContent?.trim())
   assert.deepEqual(labels.slice(0, 3), ['Reply', 'Forward…', 'Select'], 'after Reply, as in Hubchat')
   await inAct(async () => { document.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await flush(4) })
-  // beside the bubble: Reply, Forward, Copy
-  assert.deepEqual([...s.msg('m1')!.querySelectorAll('.dm-actions button')].map(b => b.getAttribute('aria-label')), ['Reply', 'Forward', 'Copy message text'])
+  // beside the bubble: React first, then Reply, Forward, Copy
+  assert.deepEqual([...s.msg('m1')!.querySelectorAll('.dm-actions button')].map(b => b.getAttribute('aria-label')), ['React', 'Reply', 'Forward', 'Copy message text'])
   // the user's own message too
   assert.equal(s.msg('s1')!.querySelector('.dm-actions button[aria-label="Forward"]') !== null, true)
 

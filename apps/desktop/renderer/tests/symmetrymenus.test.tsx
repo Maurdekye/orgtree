@@ -19,7 +19,7 @@ import { MenuFixture, node } from './opensecond.fixture'
 import { attentionMailRef } from '../src/attention/AttentionQueue'
 import { agentMenuEntries, projectMenuEntries } from '../src/canvas/agentmenu'
 import type { AgentMenuHandlers } from '../src/canvas/agentmenu'
-import type { MenuEntry } from '../src/canvas/contextmenu'
+import { isMenuItem, type MenuEntry, type MenuItem } from '../src/canvas/contextmenu'
 import { MailList } from '../src/canvas/mail'
 import { refToken } from '../src/canvas/reflinks'
 import type { MailRow } from '../src/canvas/shared'
@@ -36,6 +36,7 @@ const rootMenu = () => document.querySelector<HTMLElement>('.ctxmenu:not(.ctxmen
 const shape = () => {
   const menu = rootMenu()
   return menu ? [...menu.children].map(el => el.getAttribute('role') === 'separator' ? 'sep'
+    : el.classList.contains('ctxmenu-react-strip') ? 'reactions'
     : (el.querySelector('[role="menuitem"]')?.textContent ?? el.textContent ?? '').replace(/\s*▸$/, '').trim()) : null
 }
 const item = (label: string) => [...(rootMenu()?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])]
@@ -87,11 +88,11 @@ function installServer() {
 
 /* ─── §1 (#1) the Attention view's mail rows raise the Inbox's mail menu ─────────────────── */
 
-/** The user's Inbox as App.tsx wires it, reduced to what the row menu reads: reading, deleting, replying and the
- *  user box's reference token. Nothing is selected, as when a mail is right-clicked before it is opened. */
+/** The user's Inbox as App.tsx wires it, reduced to what the row menu reads: reading, deleting, replying, reacting
+ *  and the user box's reference token. Nothing is selected, as when a mail is right-clicked before it is opened. */
 async function inboxShapeFor(m: MailRow) {
   const v = await mountView(<MailList org={org} pending={[m]} delivered={[]} toast={noop}
-    onRead={noop} onDeleteUserMail={noop} onReply={noop}
+    onRead={noop} onDeleteUserMail={noop} onReply={noop} onReact={noop}
     refOf={(row) => row.id && !row._ask ? refToken({ kind: 'mail', org, box: 'user', id: row.id }) : null} />, el => el)
   try {
     const row = v.el.querySelector('.mailrow')
@@ -113,7 +114,7 @@ test('§1a an unread urgent mail in Attention raises the menu the Inbox raises f
   await settle()
   assert.equal(selected(v.el), 'question:question', 'fixture: the question is the selected row')
   const want = await inboxShapeFor({ ...remaining, _wait: true })
-  assert.deepEqual(want, ['Open', 'Reply', 'Mark as read', 'Delete', 'sep', 'Copy message text', 'Copy reference'],
+  assert.deepEqual(want, ['reactions', 'sep', 'Open', 'Reply', 'Mark as read', 'Delete', 'sep', 'Copy message text', 'Copy reference'],
     'CONTROL: the Inbox offers these for an unread received mail')
   const row = attnRow(v.el, 'mail:' + remaining.id)
   assert.ok(row, 'the unread urgent mail is listed')
@@ -144,8 +145,8 @@ test('§1b in Attention, the selected question and an opened mail raise the menu
   assert.equal(selected(v.el), 'mail:' + urgent.id, 'Open selects the mail')
   assert.deepEqual(state.reads, [urgent.id], 'opening reads it, exactly as a click does')
   await rightClick(attnRow(v.el, 'mail:' + urgent.id)!)
-  assert.deepEqual(shape(), ['Close', 'Reply', 'Delete', 'sep', 'Copy message text', 'Copy reference'],
-    'the opened (now read) mail: Close first and no Mark as read, as in the Inbox for a read mail')
+  assert.deepEqual(shape(), ['reactions', 'sep', 'Close', 'Reply', 'Delete', 'sep', 'Copy message text', 'Copy reference'],
+    'the opened (now read) mail: reactions strip, then Close first and no Mark as read, as in the Inbox for a read mail')
   await closeMenu()
 })
 
@@ -216,9 +217,9 @@ test('§2 CONTROL agent and project menus show Copy mention, Open, Focus, Hire, 
 /* ─── §3 (#4) one Open order: Docket before Presentations, for agents and projects ───────────── */
 
 const openKids = (entries: MenuEntry[]) => {
-  const open = entries.find(e => e !== 'sep' && e.label === 'Open')
-  assert.ok(open && open !== 'sep' && open.children, 'an Open submenu')
-  return open.children.map(c => c === 'sep' ? 'sep' : c.label)
+  const open = entries.find((e): e is MenuItem => isMenuItem(e) && e.label === 'Open')
+  assert.ok(open && open.children, 'an Open submenu')
+  return open.children.map(c => c === 'sep' ? 'sep' : isMenuItem(c) ? c.label : 'reactions')
 }
 const both: AgentMenuHandlers = {
   onInbox: noop, onSettings: noop, onTeam: noop, onOpenDesk: noop, onOpenTemporary: noop, onPin: noop, onPopout: noop,

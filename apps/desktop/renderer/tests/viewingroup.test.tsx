@@ -18,9 +18,9 @@ import * as identity from '../src/canvas/mailidentity'
 import { mailMenuEntries } from '../src/canvas/mailidentity'
 import { mailRowMenuEntries } from '../src/canvas/mail'
 import { VIEW_IN_CHAT, VIEW_IN_CLASSIC } from '../src/mailboxpref'
-import type { MenuEntry } from '../src/canvas/contextmenu'
+import { isMenuItem, type MenuEntry } from '../src/canvas/contextmenu'
 
-const labels = (entries: MenuEntry[]) => entries.map(e => (e === 'sep' ? '-' : e.label))
+const labels = (entries: MenuEntry[]) => entries.map(e => (e === 'sep' ? '-' : isMenuItem(e) ? e.label : '[reactions]'))
 const item = (label: string): MenuEntry => ({ label, onSelect() {} })
 const copy = { copy() {}, canCopy: true, reference: '@mail:o/user/m1', copyReference() {} }
 const COPY = ['Copy message text', 'Copy reference']
