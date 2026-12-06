@@ -386,8 +386,8 @@ export interface NetPeer {
    *  none. */
   dnd?: boolean
   last_seen?: string | null
-  /** Client kind string (Mail hub 2.8.0 `client_kinds`): canonical `person`, `agent`, `agent/org`,
-   *  subtypes (`<base>/<X>`), legacy `chat`/`org`, or any custom kind string. */
+  /** Client kind string (Mail hub 2.8.0 `client_kinds`, 2.9.0 `client_kind_system`): canonical
+   *  `person`, `agent`, `agent/org`, `system`, subtypes (`<base>/<X>`), legacy `chat`/`org`, or any custom kind string. */
   kind?: string
   /** Mail hub 2.8.0 (`client_kinds`): unix ms timestamp of the last kind update (LWW). */
   kind_at?: number | null

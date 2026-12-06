@@ -53,6 +53,7 @@ export const peerKindText = (kind?: string): string => {
   if (parsed.kind === 'org') return parsed.subtype ? ` (${parsed.subtype})` : ''
   if (parsed.kind === 'chat') return parsed.subtype ? ` (${parsed.subtype})` : ' (agent)'
   if (parsed.kind === 'person') return parsed.subtype ? ` (${parsed.subtype})` : ' (person)'
+  if (parsed.kind === 'system') return parsed.subtype ? ` (${parsed.subtype})` : ' (system)'
   return ` (${parsed.rawKind})`
 }
 

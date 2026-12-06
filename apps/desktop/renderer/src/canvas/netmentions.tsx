@@ -40,10 +40,10 @@ import { isHubchatInstalled, resolveHubAddressAction } from './agentmentions'
 import './netmentions.css'
 import { isLanguageTag, languageName } from './languages'
 
-export type NetKind = 'org' | 'person' | 'chat' | 'custom' | 'unknown'
+export type NetKind = 'org' | 'person' | 'chat' | 'system' | 'custom' | 'unknown'
 export type NetIcon = 'picture' | 'letters' | 'terminal' | 'dot' | 'globe'
 /** The avatar's tint, as Hubchat's kinds and its own avatar (tokens.css --k-*). */
-export type NetAvatar = 'org' | 'person' | 'chat' | 'custom' | 'me'
+export type NetAvatar = 'org' | 'person' | 'chat' | 'system' | 'custom' | 'me'
 
 export interface NetMention {
   /** the address, lowercased */
@@ -122,10 +122,11 @@ function notify() {
   for (const fn of listeners) fn()
 }
 
-/** Classify a hub client kind string (Mail hub 2.8.0 `client_kinds`):
+/** Classify a hub client kind string (Mail hub 2.8.0 `client_kinds`, 2.9.0 `client_kind_system`):
  *  - `org` / `agent/org` / `org/<X>` / `agent/org/<X>` -> `org` (subtype `<X>`)
  *  - `person` / `person/<X>` -> `person` (subtype `<X>`)
  *  - `chat` / `agent` / `chat/<X>` / `agent/<X>` -> `chat` (subtype `<X>`)
+ *  - `system` / `system/<X>` -> `system` (subtype `<X>`)
  *  - any other non-empty string -> `custom`
  *  - omitted / empty on a roster row -> `org` (legacy default) */
 export function parseNetKind(kind: string | undefined): { kind: Exclude<NetKind, 'unknown'>; rawKind: string; subtype: string | null } {
@@ -140,6 +141,8 @@ export function parseNetKind(kind: string | undefined): { kind: Exclude<NetKind,
   if (lower === 'agent' || lower === 'chat') return { kind: 'chat', rawKind: raw, subtype: null }
   if (lower.startsWith('agent/')) return { kind: 'chat', rawKind: raw, subtype: raw.slice('agent/'.length) || null }
   if (lower.startsWith('chat/')) return { kind: 'chat', rawKind: raw, subtype: raw.slice('chat/'.length) || null }
+  if (lower === 'system') return { kind: 'system', rawKind: raw, subtype: null }
+  if (lower.startsWith('system/')) return { kind: 'system', rawKind: raw, subtype: raw.slice('system/'.length) || null }
   return { kind: 'custom', rawKind: raw, subtype: null }
 }
 
@@ -168,9 +171,10 @@ function indexRoster(peers: Iterable<NetPeer>): Map<string, RosterEntry> {
     const language = isLanguageTag(peer.language) ? peer.language : null
     const parsed = parseNetKind(peer.kind)
     const kindAt = typeof peer.kind_at === 'number' && Number.isFinite(peer.kind_at) ? peer.kind_at : null
+    const isRichKind = (k: NetKind, sub: string | null) => sub !== null || k === 'custom' || k === 'system'
     if (seen && (seen.picture ?? '') >= (picture ?? '')) {
       const upgradeKind = (kindAt !== null && (seen.kindAt === null || kindAt > seen.kindAt))
-        || (seen.kindAt === null && kindAt === null && !seen.subtype && seen.kind !== 'custom' && (parsed.subtype !== null || parsed.kind === 'custom'))
+        || (seen.kindAt === null && kindAt === null && !isRichKind(seen.kind, seen.subtype) && isRichKind(parsed.kind, parsed.subtype))
       next.set(address, {
         ...seen,
         ...(upgradeKind ? { kind: parsed.kind, rawKind: parsed.rawKind, subtype: parsed.subtype, kindAt } : {}),
@@ -180,7 +184,7 @@ function indexRoster(peers: Iterable<NetPeer>): Map<string, RosterEntry> {
     }
     const keepSeenKind = seen
       && ((seen.kindAt !== null && (kindAt === null || seen.kindAt > kindAt))
-        || (seen.kindAt === null && kindAt === null && (seen.subtype !== null || seen.kind === 'custom') && !parsed.subtype && parsed.kind !== 'custom'))
+        || (seen.kindAt === null && kindAt === null && isRichKind(seen.kind, seen.subtype) && !isRichKind(parsed.kind, parsed.subtype)))
     next.set(address, {
       kind: keepSeenKind ? seen.kind : parsed.kind,
       rawKind: keepSeenKind ? seen.rawKind : parsed.rawKind,
@@ -297,7 +301,10 @@ export function netMention(address: string): NetMention {
         : kind === 'unknown' && !local ? 'dot' : 'letters'
   const avatar: NetAvatar | null = icon === 'terminal' ? 'chat'
     : icon !== 'letters' ? null
-      : a === ownAddress ? 'me' : kind === 'person' ? 'person' : kind === 'custom' ? 'custom' : 'org'
+      : a === ownAddress ? 'me'
+        : kind === 'person' ? 'person'
+          : kind === 'system' ? 'system'
+            : kind === 'custom' ? 'custom' : 'org'
   const name = row?.name ?? null
   return { address: a, kind, rawKind, subtype, local, name, icon, picture, pictureKey: picture ? have!.want : null,
     avatar, initials: icon === 'letters' ? netInitials(name || splitScheme(a)[1]) : null,
@@ -334,7 +341,7 @@ export function ensureNetPicture(address: string): void {
 }
 
 const KIND_LABEL: Record<Exclude<NetKind, 'custom'>, string> = {
-  org: 'Orgtree org', person: 'Person', chat: 'Agent', unknown: 'Network address',
+  org: 'Orgtree org', person: 'Person', chat: 'Agent', system: 'System', unknown: 'Network address',
 }
 
 /** The kind as the tooltip names it (matching Hubchat's `Agent · agent/claude-code` shape). */
@@ -346,7 +353,7 @@ export function netKindLabel(info: NetMention): string {
 
 /** A listed address's type word in hover lines (`Online · <type>`). */
 const TYPE_WORD: Record<Exclude<NetKind, 'custom'>, string> = {
-  org: 'org', person: 'person', chat: 'agent', unknown: 'network address',
+  org: 'org', person: 'person', chat: 'agent', system: 'system', unknown: 'network address',
 }
 
 /** "Online · agent" (or "Online · agent · agent/claude-code", "Online · my-service"):
@@ -423,6 +430,7 @@ const SVG = 'http://www.w3.org/2000/svg'
  *  address; like every letter in a tile they are a .letter-chip (72909f0). */
 const netMarkClass = (info: NetMention) => `net-mark net-mark-${info.icon}${info.icon === 'letters' ? ' letter-chip' : ''}`
   + (info.avatar ? ` net-av-${info.avatar}` : '')
+  + (info.kind === 'system' ? ' net-mark-system' : '')
 
 /** The icon as DOM, for chips built outside React. Never parses markup. */
 export function createNetMarkEl(doc: Document, info: NetMention): HTMLElement {
