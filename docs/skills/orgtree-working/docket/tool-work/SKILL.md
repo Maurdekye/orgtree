@@ -25,7 +25,7 @@ Requires `docket`. Use for substantive work whose scope, ownership, progress and
 | `assign` | Required owner (yourself or a live descendant agent); changes ownership only, preserving status/progress. Naming the current owner changes nothing and succeeds with `unchanged: true`. |
 | `handoff` | Optional target/reason: owner requests transfer to its immediate superior; default that superior, or user for a top-level owner. Ownership stays unchanged until assignment. Closed items cannot request handoff. |
 | `participants` | Add/remove live collaborators using add/remove lists; changes access, not ownership. A request that changes nobody succeeds without writing (`unchanged: true`). |
-| `evidence` | One kind/ref/note entry or items batch; add support without reopening closed work. |
+| `evidence` | One kind/ref/note entry or items batch (Antigravity seats expose flat kind/ref/note only); add support without reopening closed work. |
 | `accept` | Complete as done, preserving the locked progress lists; optional note appends completion evidence to done_so_far. Normal update claiming applies; use update with explicit owner to preserve someone else's ownership. |
 | `archive` | Archive a closed done/superseded/dropped item early, retaining status. Open work or any pending attention source is refused. Already archived is a no-op. |
 | `supersede` | Required by, an open replacement item you also manage; closes source as superseded, clears its manual flag. Self/replacement cycles and already-superseded source are refused. |
@@ -68,7 +68,7 @@ These are action-specific fields, not a universal object to pass on every call. 
 | `by` | supersede replacement slug; replacement must be open work with management rights. |
 | `target`, `reason` | handoff recipient and why; target can only be immediate superior (user for top-level). Omitted reason uses an explanatory default. |
 | `ref`, `note` | evidence path/URL/SHA/log reference (max 500 characters), and explanation; at least one nonblank. note on accept appends a progress entry within its limits. |
-| `items` | evidence array of kind/ref/note objects, at most 50 total stored evidence rows after adding. |
+| `items` | evidence array of kind/ref/note objects, at most 50 total stored evidence rows after adding (omitted from Antigravity seats' exposed schema; server-side support stays for other harnesses). |
 
 ## Scope and progress
 
