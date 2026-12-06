@@ -411,7 +411,7 @@ export function useSeenTick(on: boolean, ms = 30_000): number {
  *  so a world built from it does too and the chips on screen are decided again. */
 export function useThreadRefs(org: string, refName?: (ref: TypedRef) => RefNameAnswer | undefined): (ref: TypedRef) => ThreadRefAnswer {
   const threadsNow = useSyncExternalStore(subscribeHubThreads, hubThreadsVersion)
-  const hasSeen = (hubThreadsOf(org)?.threads ?? []).some(threadNeedsSeenTick)
+  const hasSeen = (hubThreadsOf(org)?.list ?? []).some(threadNeedsSeenTick)
   const seenTick = useSeenTick(hasSeen)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   return useMemo(() => (ref: TypedRef) => threadRefAnswer(org, ref, orgInboxThreadRoute(), ORG_INBOX_CLOSED_TOOLTIP, refName, seenTick), [org, refName, threadsNow, seenTick])
