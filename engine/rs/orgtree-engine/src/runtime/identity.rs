@@ -446,6 +446,9 @@ fn identity_segments_for_os(i: &Identity, windows: bool) -> (Vec<Segment>, Vec<S
     s.rule("mentions");
     s.push_str(MENTIONS);
     s.push_str("\n\n");
+    s.rule("formatting");
+    s.push_str(FORMATTING);
+    s.push_str("\n\n");
     s.rule("reports");
     if trim {
         if group("inspection") { s.push_str(TRIM_READ_REPORTS); }
@@ -1607,6 +1610,9 @@ respect normal turn-admission limits; they are not a precise timer or a guarante
 // design branch; every user ruling's full text lives on the page named here).
 
 const MENTIONS: &str = "MENTIONS: whenever you name an agent, project, docket item or presentation in text a person or agent will read (your replies, mail, docket descriptions, presentations), write @name, @ticket:<org>/<slug> (the older @item:<org>/<slug> still works) or @doc:<org>/<slug> as plain text, never in backticks or code spans. A bare name is wrong. Point the user at an app or one of its panels with @app:<org>/<slug> or @panel:<org>/<slug>. Point at a mail with @mail:<org>/<box>/<id>: <id> is the id of a mail you sent or received, <box> its mailbox (user, org or node/<agent>). Point at a hub thread with @thread:<org>/<contact address>/<name>; the contact is its bare hub address, never with @net: in front (@thread:acme/alex.3f9c2a/auth-fix).";
+// USER 2026-12-06 13:43Z m95493a722240 "Add it as worded (Rec.)" (docket orgtree-render-rich-messages-callouts-highlight-t):
+// the rich-message syntax both apps render (canvas/rich.ts, Hubchat src/lib/rich.ts) and when to use it.
+const FORMATTING: &str = "FORMATTING: messages render GitHub callouts (> [!WARNING] title, then quoted lines; also NOTE, TIP, IMPORTANT, CAUTION), ==highlight== and [text]{.green} (red orange yellow green blue purple gray, .hl, .big, .small). Use a callout only for what the reader must not miss, one or two per message at most; colour short status words, not paragraphs.";
 
 const TRIM_LIVE_STATE: &str = "Read your reports, peers, chart, credits and open question from this turn's [ORG STATE], not here.\n";
 
@@ -1856,6 +1862,8 @@ mod trim_tests {
     const THREAD_RULE_SHORT_GROWTH: usize = 316;
     // USER 2026-12-05 m62ba05887990 + md1813a7e4308, built in by mbd5babeab2de: exactly the THREADS line.
     const THREAD_USES_GROWTH: usize = 614;
+    // USER 2026-12-06 m95493a722240: exactly the FORMATTING paragraph and its blank line.
+    const FORMATTING_GROWTH: usize = 347;
 
     /// The approved budget: well under Antigravity's 24 KB per file, measured on the
     /// largest engine-written profile (top-level, every group, org-mailbox holder).
@@ -1864,6 +1872,7 @@ mod trim_tests {
         assert_eq!(CONCURRENCY_PRIMITIVES_POINTER.len(), CONCURRENCY_POINTER_GROWTH);
         assert_eq!(HIERARCHICAL_MEMORY_POINTER.len(), HIERARCHICAL_MEMORY_POINTER_GROWTH);
         assert_eq!(MAIL_REPLIES.len(), MAIL_REPLIES_GROWTH);
+        assert_eq!(FORMATTING.len() + 2, FORMATTING_GROWTH);
         assert_eq!(THREAD_RULE_SHORT.len(), THREAD_RULE_SHORT_GROWTH);
         assert_eq!(THREAD_USES.len(), THREAD_USES_GROWTH);
         assert_eq!(QUEUED_RESTART.len(), QUEUED_RESTART_GROWTH);
@@ -1880,7 +1889,7 @@ mod trim_tests {
                 // EXTERNAL tags, the unconditional concurrency pointer and
                 // OpenCode's hook-mail contract each retain their bounded allowance.
                 let hook_mail = if lane == Lane::OpenCode { OPENCODE_HOOK_MAIL } else { 0 };
-                assert!(trimmed.len() < 10_000 + MENTIONS.len() + 4 + EXTERNAL_TAGS + APP_WIDE_AUTHORITY_GROWTH + CONCURRENCY_POINTER_GROWTH + QUEUED_RESTART_GROWTH + FABLE_PIP_GROWTH + HIERARCHICAL_MEMORY_POINTER_GROWTH + MAIL_REPLIES_GROWTH + THREAD_RULE_SHORT_GROWTH + THREAD_USES_GROWTH + hook_mail, "{lane:?} top={top}: {} bytes", trimmed.len());
+                assert!(trimmed.len() < 10_000 + MENTIONS.len() + 4 + EXTERNAL_TAGS + APP_WIDE_AUTHORITY_GROWTH + CONCURRENCY_POINTER_GROWTH + QUEUED_RESTART_GROWTH + FABLE_PIP_GROWTH + HIERARCHICAL_MEMORY_POINTER_GROWTH + MAIL_REPLIES_GROWTH + THREAD_RULE_SHORT_GROWTH + THREAD_USES_GROWTH + FORMATTING_GROWTH + hook_mail, "{lane:?} top={top}: {} bytes", trimmed.len());
                 assert!(trimmed.len() * 2 < full.len(), "{lane:?} top={top}: {} vs {}", trimmed.len(), full.len());
             }
         }

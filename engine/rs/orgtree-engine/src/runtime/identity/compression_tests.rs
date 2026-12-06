@@ -145,6 +145,8 @@ fn legacy_profiles_change_only_approved_mentions_and_claude_loading() {
         let text = text.replace("orgtree_thaw", "orgtree_unstick");
         // USER 2026-11-25 m3ec9998b8a00 "yes, build into orgtree": the MAIL-ONLY REPLIES line, nothing else.
         let text = text.replace(MAIL_REPLIES, "");
+        // USER 2026-12-06 m95493a722240 "Add it as worded": the FORMATTING paragraph after MENTIONS, nothing else.
+        let text = text.replace(&format!("{FORMATTING}\n\n"), "");
         assert_eq!(json!(text.len()), expected[&key]["bytes"], "{key}: byte length");
         assert_eq!(json!(format!("{:x}", Sha256::digest(text.as_bytes()))),
             expected[&key]["sha256"], "{key}: unchanged legacy text outside approved mentions/loading/apps");
