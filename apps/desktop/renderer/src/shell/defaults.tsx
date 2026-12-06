@@ -16,8 +16,9 @@ import { SettingsSaveStatus, settingNumber, useSettingsAutosave } from '../setti
 import type { SettingsRequest } from '../types'
 import { getDefaults, saveDefaults } from '../api'
 import { SetGroup, SetRow, SetToggle } from '../canvas/settingskit'
+import { REACTION_WAKE_OPTIONS } from '../canvas/settinglabels'
 import { EffortBar } from '../canvas/effortbar'
-import type { DefaultsPayload, ToastFn } from '../types'
+import type { DefaultsPayload, ReactionWakeMode, ToastFn } from '../types'
 
 /** The default-org-settings FIELDS, with no window of their own.
  *
@@ -41,7 +42,8 @@ export function DefaultsForm({ toast, onDone }: {
   }, [retry])
   const server = { max_top_grant: d?.max_top_grant ?? 1000,
     default_top_grant: d?.default_top_grant ?? 50, compact_at: Math.round((d?.compact_at ?? .8) * 100),
-    default_effort: d?.default_effort ?? '', auto_resume: !!d?.auto_resume }
+    default_effort: d?.default_effort ?? '', auto_resume: !!d?.auto_resume,
+    reaction_wake: (d?.reaction_wake ?? 'first') as ReactionWakeMode }
   const autosave = useSettingsAutosave('default-org-settings', server, async fields => {
     const body = { ...fields } as SettingsRequest
     if ('max_top_grant' in fields) body.max_top_grant = settingNumber(fields.max_top_grant, 1)
@@ -93,6 +95,18 @@ export function DefaultsForm({ toast, onDone }: {
           <SetToggle label="Auto-resume usage-limit-frozen agents after the reset time" checked={value('auto_resume', server.auto_resume)}
             hint="Resume agents automatically after their usage limit resets."
             onChange={next => set('auto_resume', next)} />
+        </SetGroup>
+        <SetGroup title="Message reactions">
+          <SetRow label="Reactions wake agents"
+            hint="Controls whether emoji reactions on an agent's message wake it. Removals and non-waking reactions still appear passively on the agent's next turn.">
+            <select aria-label="Reactions wake agents"
+              value={value<ReactionWakeMode>('reaction_wake', server.reaction_wake)}
+              onChange={(e) => set('reaction_wake', e.target.value as ReactionWakeMode)}>
+              {REACTION_WAKE_OPTIONS.map(([v, label]) => (
+                <option key={v} value={v}>{label}</option>
+              ))}
+            </select>
+          </SetRow>
         </SetGroup>
         <div className="hint">
           These defaults apply only when creating an organization; existing

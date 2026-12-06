@@ -1,20 +1,20 @@
 import { resolveHubAddressAction, triggerHubAddress, hubAddressMenuEntries } from './agentmentions'
 import { USER_IDENTITY_TITLE, userMenuEntries } from './useridentity'
-import type { MenuEntry } from './contextmenu'
-import { agentLinkMenuEntries } from './contextmenu'
+import type { MenuEntry, MenuItem } from './contextmenu'
+import { agentLinkMenuEntries, isMenuItem } from './contextmenu'
 import type { ToastFn, Watchdog } from '../types'
 import { hubAddressTitle } from './netmentions'
 
 /** Canonical node-link submenu, primary Focus action and tooltip, shared by
  * tickets, presentations and generic agent/project links. */
 export function nodeMenuAction(label: string, anchor: Element | null, name: string | undefined,
-  entries: MenuEntry[], toast?: ToastFn): Exclude<MenuEntry, 'sep'> | undefined {
+  entries: MenuEntry[], toast?: ToastFn): MenuItem | undefined {
   if (!name) return undefined
-  const focus = entries.find(entry => entry !== 'sep' && entry.label === 'Focus')
+  const focus = entries.find((entry): entry is MenuItem => isMenuItem(entry) && entry.label === 'Focus')
   return { label, agentTooltipId: name,
     children: agentLinkMenuEntries(anchor ?? document.body, name, entries, toast),
-    actionDisabled: !focus || focus === 'sep' || focus.disabled || focus.actionDisabled,
-    onSelect: () => { if (focus && focus !== 'sep' && !focus.disabled && !focus.actionDisabled) focus.onSelect() },
+    actionDisabled: !focus || focus.disabled || focus.actionDisabled,
+    onSelect: () => { if (focus && !focus.disabled && !focus.actionDisabled) focus.onSelect() },
   }
 }
 
@@ -22,7 +22,7 @@ export const nodeMenuEntry = nodeMenuAction
 
 /** Identical owner submenu and Focus gate for ticket rows and transcript cards. */
 export function ticketOwnerAction(anchor: Element, name: string | undefined,
-  entries: MenuEntry[], toast?: ToastFn): Exclude<MenuEntry, 'sep'> | undefined {
+  entries: MenuEntry[], toast?: ToastFn): MenuItem | undefined {
   return nodeMenuAction('Owner…', anchor, name, entries, toast)
 }
 
@@ -30,7 +30,7 @@ export function ticketOwnerAction(anchor: Element, name: string | undefined,
  * sending agent/project/user's normal context menu (including Mention when
  * inside a desk composer scope) and native link hover tooltip. */
 export function senderMenuAction(anchor: Element | null, sender: string | undefined,
-  entries: MenuEntry[], toast?: ToastFn, openUserInbox?: () => void): Exclude<MenuEntry, 'sep'> | undefined {
+  entries: MenuEntry[], toast?: ToastFn, openUserInbox?: () => void): MenuItem | undefined {
   const raw = sender?.trim()
   if (!raw || raw === 'system' || raw === 'SYSTEM' || raw === '@system') return undefined
   const isUser = raw === 'user' || raw === '@user'
@@ -44,21 +44,21 @@ export function senderMenuAction(anchor: Element | null, sender: string | undefi
       onSelect: () => { triggerHubAddress(raw) } }
   }
   const name = isUser ? '@user' : raw
-  const focus = entries.find(entry => entry !== 'sep' && entry.label === 'Focus')
-  const hasFocus = Boolean(focus && focus !== 'sep' && !focus.disabled && !focus.actionDisabled)
+  const focus = entries.find((entry): entry is MenuItem => isMenuItem(entry) && entry.label === 'Focus')
+  const hasFocus = Boolean(focus && !focus.disabled && !focus.actionDisabled)
   return {
     label: 'Sender…',
     agentTooltipId: !isUser && !isExternal ? name.replace(/^@/, '') : undefined,
     children: agentLinkMenuEntries(anchor ?? document.body, name, entries, toast),
     actionDisabled: !hasFocus,
-    onSelect: () => { if (focus && focus !== 'sep' && !focus.disabled && !focus.actionDisabled) focus.onSelect() },
+    onSelect: () => { if (focus && !focus.disabled && !focus.actionDisabled) focus.onSelect() },
   }
 }
 
 /** Transcript order is canonical; docket-only extras follow its own separator.
  *  Mention and Reply, supplied by the owning live composer, come first. */
 export function ticketReferenceActions({ open, owner, copyTitle, copySlug, copyReference, mention, reply, extras = [] }: {
-  open: () => void; owner?: Exclude<MenuEntry, 'sep'>;
+  open: () => void; owner?: MenuItem;
   copyTitle: () => void; copySlug: () => void; copyReference?: () => void; mention?: (() => void) | null;
   reply?: (() => void) | null; extras?: MenuEntry[]
 }): MenuEntry[] {

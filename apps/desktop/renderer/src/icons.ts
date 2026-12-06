@@ -125,3 +125,5 @@ export { default as PawIcon } from '@mui/icons-material/Pets'
 export { default as BriefcaseIcon } from '@mui/icons-material/Work'
 export { default as DiamondIcon } from '@mui/icons-material/Diamond'
 export { default as KeyIcon } from '@mui/icons-material/VpnKey'
+// message reactions (4.10.0): matches Hubchat's add_reaction icon
+export { default as AddReactionIcon } from '@mui/icons-material/AddReactionOutlined'

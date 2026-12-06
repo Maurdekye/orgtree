@@ -1813,6 +1813,24 @@ export const retractMail = (
   slug: string, nid: string, mid: string,
 ): Promise<RetractResult> =>
   req(`/api/orgs/${slug}/nodes/${nid}/mail/${mid}`, { method: 'DELETE' })
+export interface MailReactionOutcome {
+  ok: boolean
+  message_id: string
+  emoji: string
+  active: boolean
+  changed: boolean
+  reactions: import('./types').MailReaction[]
+  hub_delivery?: string
+  woke_author?: boolean
+}
+export const reactToMail = (
+  slug: string, mid: string, emoji: string, op: 'add' | 'remove',
+): Promise<MailReactionOutcome> =>
+  req(`/api/orgs/${slug}/mail/${encodeURIComponent(mid)}/reactions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ emoji, op }),
+  })
 export const uploadFile = (slug: string, nid: string, file: File, signal?: AbortSignal): Promise<UploadResult> =>
   // a large file over a slow link legitimately outlasts the default ceiling
   req<UploadResult>(`/api/orgs/${slug}/nodes/${nid}/upload?name=${encodeURIComponent(file.name)}`, {

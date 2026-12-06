@@ -268,7 +268,7 @@ export function WatchdogPanel({ slug, dog, dogs, op, toast, close }: {
     watchdogAction(slug, dog.id, a)
       .then((r) => { toast([`${dog.name}: ${r.state}`]); if (a === 'remove') close() })
       .catch((e: Error) => toast([`error: ${e.message}`]))
-  const actions = watchdogActions(dog, act).filter((entry): entry is import('./contextmenu').MenuItem => entry !== 'sep')
+  const actions = watchdogActions(dog, act).filter((entry): entry is import('./contextmenu').MenuItem => entry !== 'sep' && !('kind' in entry))
   return (
     <PinFrame kind={instanceKind('watchdog', dog.id)} restore={{ watchdog: dog.id }} title={`${dog.name} · watchdog`} panel="settings content-height watchdog-detail"
       close={close}>

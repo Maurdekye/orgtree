@@ -34,7 +34,8 @@ import { useCheckWhenShort } from './loadmore'
 import { mailTagKey, mailTagHue, mailMatchesTags, toggleMailTag } from './mailtags'
 import { MailTagPicker } from './mailtagpicker'
 import type { MailTagPickerProps } from './mailtagpicker'
-import type { HubThread, InboxPayload, MailQueueState, NetLockdown, OrgInboxEntry, ToastFn, TreePayload } from '../types'
+import type { HubThread, InboxPayload, MailQueueState, MailReaction, NetLockdown, OrgInboxEntry, ToastFn, TreePayload } from '../types'
+import { ReactionBar, ReactionPicker, canUserReactToMail, quickReactionStrip } from './reactions'
 import {
   audienceAction, fileBase, fileUrl, getMailById, getNetLockdown, getOrgInbox, orgInboxRead,
   setNetLockdown, uploadFile,
@@ -165,6 +166,9 @@ export interface MailListProps {
   onRetract?: (m: MailRow) => void
   /** User-inbox-only permanent deletion. Other MailList surfaces omit it. */
   onDeleteUserMail?: (m: MailRow) => void
+  /** User-inbox-only emoji reaction toggle + optimistic reactions lookup. Read-only mailboxes omit both. */
+  onReact?: (m: MailRow, emoji: string, currentlyMine: boolean) => void
+  reactionsOf?: (m: { id?: string; reactions?: MailReaction[] }) => readonly MailReaction[] | undefined
   jumpTo?: string | null
   /** Only human per-message unread mail opts in; agent delivery is not read state. */
   selectOldestUnread?: boolean
@@ -296,6 +300,7 @@ export function mailRowMenuEntries(m: MailRow, a: MailRowMenuActions, c: MailRow
   const profile = 'operator'
   const { el, toast, lookup } = c
   const entries: MenuEntry[] = [
+    ...(a.react && canUserReactToMail(m) ? [quickReactionStrip(m.reactions, a.react), 'sep' as const] : []),
     a.selected ? { label: 'Close', onSelect: a.close } : { label: 'Open', onSelect: a.open },
     ...(m.id && !m._ask ? a.views ?? (a.viewInChat ? [{ label: VIEW_IN_CHAT, onSelect: a.viewInChat }] : []) : []),
   ]
@@ -347,7 +352,7 @@ const MAIL_WINDOW = 40
 
 export function MailList({ org, pending = [], delivered = [], waitLabel, sender, rowSender,
   compoundHeader,
-  outgoing, onRead, onReply, onAckJob, replyConversation, canReply: canReplyTo, onRetract, onDeleteUserMail, jumpTo, jumpSeq, selectOldestUnread, restoreSelectionId, onOpenMail, lookup, onFound,
+  outgoing, onRead, onReply, onAckJob, replyConversation, canReply: canReplyTo, onRetract, onDeleteUserMail, onReact, reactionsOf, jumpTo, jumpSeq, selectOldestUnread, restoreSelectionId, onOpenMail, lookup, onFound,
   askState, onAskRetry, fileHref, mdBase, renderBody, rowMark,
   onFocusAgent, tierOf, hasAgent, nodeKind, refs, refOf, toast, collapsible, tagFilter, onLoadMore, hasMore, loadingMore, hideMailReplyKind,selectionRequest,hiddenUnread,
   projectMail, filterRequest, userBox, boxOwner }: MailListProps) {
@@ -740,6 +745,7 @@ export function MailList({ org, pending = [], delivered = [], waitLabel, sender,
       markRead: onRead ? () => { void Promise.resolve(onRead(m)).catch(() => {}) } : undefined,
       retract: onRetract ? () => onRetract(m) : undefined,
       remove: !outgoing && onDeleteUserMail ? () => onDeleteUserMail(m) : undefined,
+      react: onReact && canUserReactToMail(m) ? (emoji, mine) => onReact(m, emoji, mine) : undefined,
       // THE MAIL'S OTHER PLACES (USER 2026-11-28, mailboxviews.ts): View in chat (USER 2026-11-25 m70e86c04946e), the
       // mail's other mailboxes and its agents' transcripts; this list's own folder is where it is shown
       views: rowViews(m),
@@ -837,6 +843,7 @@ export function MailList({ org, pending = [], delivered = [], waitLabel, sender,
               return ref?.kind === 'mail' && ref.box ? { ...ref, box: ref.box } : undefined
             })()}
             onFocusAgent={onFocusAgent} hasAgent={hasAgent} tierOf={tierOf}
+            reactions={reactionsOf ? reactionsOf(m) : m.reactions}
             selected={m === cur} outgoing={outgoing}
             flash={Boolean(jumpTo && g.some((x) => keyOf(x) === jumpTo))}
             party={<Rendered render={() => rowParty(m)} />}
@@ -900,6 +907,8 @@ export function MailList({ org, pending = [], delivered = [], waitLabel, sender,
               }
               : undefined}
             onAckJob={onAckJob && !outgoing && cur.queue?.job ? (reply, opts) => onAckJob(cur, reply, opts) : undefined}
+            reactions={reactionsOf ? reactionsOf(cur) : cur.reactions}
+            onReact={onReact && canUserReactToMail(cur) ? (emoji, mine) => onReact(cur, emoji, mine) : undefined}
             toast={toast} onTag={tagFilter ? tag=>tagFilter.onChange(toggleMailTag(tagFilter.selected,tag)):undefined} />
           </MailItemBoundary>
         )}
@@ -968,7 +977,9 @@ const briefLine = (b: string | null | undefined) => (b ?? '').trim().replace(/\s
  *  `MailList` renders its rows through it; `pile` is the size of a folded run
  *  of system notices (1 = a single message). */
 export function MailRowView({ m, pile = 1, view, selected, outgoing, flash, party, mark,
-  onRetract, onClick, onContextMenu, rowRef, onTag, identity, hideMailReplyKind, onFocusAgent, hasAgent, tierOf, projectMail, filterTags, threadOrg }: {
+  onRetract, onClick, onContextMenu, rowRef, onTag, identity, hideMailReplyKind, onFocusAgent, hasAgent, tierOf, projectMail, filterTags, threadOrg, reactions }: {
+  /** effective reactions override (defaults to `m.reactions`) */
+  reactions?: readonly MailReaction[]
   /** the org whose hub threads this list's rows may lie in: a row in a thread then carries THE thread link
    *  (hubthreadsui.tsx ThreadLink; absent: no label, the row cannot say whose thread it is) */
   threadOrg?: string
@@ -1011,9 +1022,11 @@ export function MailRowView({ m, pile = 1, view, selected, outgoing, flash, part
   // project's own mailbox every row with chips does, so a mail no agent
   // holds yet reads like the rest. Any other row is unchanged.
   const queued = !m._ask && showsQueueState(m.queue)
-  const kind = !m._ask && view && view.event.variant !== 'ordinary.message'
+  const kind = !m._ask && m.kind === 'reaction' ? 'reaction'
+    : !m._ask && view && view.event.variant !== 'ordinary.message'
     && (view.event.variant !== 'ordinary.notice' || view.family === 'lifecycle')
     && !(hideMailReplyKind && view.event.variant === 'reply.mail') ? view.title : null
+  const rowReactions = reactions ?? m.reactions
   const noticeRun = !m._ask && isMailNotice(m) && isPile
   const urgentMail = Boolean(m.urgent)
   const urgent = !m._ask && urgentMail
@@ -1076,6 +1089,7 @@ export function MailRowView({ m, pile = 1, view, selected, outgoing, flash, part
            folded member must not scroll to a row that then sits there
            unmarked */
         + (flash ? ' jflash' : '')
+        + (m.kind === 'reaction' ? ' mailrow-reaction' : '')
         + (queued || projectMail ? ' project-mail' : '')}
       onClick={onClick}
       onContextMenu={onContextMenu}>
@@ -1117,6 +1131,11 @@ export function MailRowView({ m, pile = 1, view, selected, outgoing, flash, part
             ↩ {briefLine(reply.gist || 'original unavailable')} · </span>}
           {/* a forward says its note or what it forwards, never the frame its agent reads (forwardmail.ts) */}
           {briefLine(forwardBrief(m) ?? (view ? noticeSummary(view.event, m.from) : m.body))}</span></div>}
+      {!m._ask && rowReactions && rowReactions.length > 0 && (
+        <div className="mail-row-reactions">
+          <ReactionBar reactions={rowReactions} compact readonly />
+        </div>
+      )}
     </div>
   )
 }
@@ -1128,7 +1147,9 @@ export function MailRowView({ m, pile = 1, view, selected, outgoing, flash, part
  *  `.mailer-read`; `MailList` itself draws its pane through it. `onReply` is
  *  passed only when this message may be replied to from here. */
 export function MailReadPane({ cur, members, org, refs, mdBase, fileHref, sender, party,
-  outgoing, customSender, waitLabel, custom, onReply, onAckJob, onReact: _onReact, toast, onTag, hideMailReplyKind, onFocusAgent, hasAgent, tierOf, compoundHeader }: {
+  outgoing, customSender, waitLabel, custom, onReply, onAckJob, reactions, onReact, toast, onTag, hideMailReplyKind, onFocusAgent, hasAgent, tierOf, compoundHeader }: {
+  /** effective reactions override (defaults to `cur.reactions`) */
+  reactions?: readonly MailReaction[]
   compoundHeader?: boolean
   onFocusAgent?: (id: string) => void
   hasAgent?: (id: string) => boolean
@@ -1169,6 +1190,9 @@ export function MailReadPane({ cur, members, org, refs, mdBase, fileHref, sender
   const messageContent = (m: MailRow, standalone = false) =>
     <MailMessageBody m={m} standalone={standalone} org={org} refs={refs} mdBase={mdBase} sender={S} fileHref={fileHref} />
   const run = members && members.length > 1 ? members : null
+  const [pickerAnchor, setPickerAnchor] = useState<HTMLElement | null>(null)
+  const effectiveReactions = reactions ?? cur.reactions
+  const canReact = Boolean(onReact && !run && !custom && canUserReactToMail(cur))
   const metadata = <>
     <span className="dim">{run ? `${run.length} notices` : typed(cur) ? null : cur.kind}</span>
     {cur.urgent && <span className="urgentkind">urgent</span>}
@@ -1226,6 +1250,25 @@ export function MailReadPane({ cur, members, org, refs, mdBase, fileHref, sender
             </div>
           : messageContent(cur)}
       <MailAttachments m={cur} fileHref={fileHref} />
+      {!run && !custom && ((effectiveReactions && effectiveReactions.length > 0) || canReact) && (
+        <div className="mail-read-reactions">
+          <ReactionBar
+            reactions={effectiveReactions}
+            readonly={!canReact}
+            showAdd={canReact}
+            onToggle={canReact ? onReact : undefined}
+            onAddClick={canReact ? el => setPickerAnchor(prev => prev === el ? null : el) : undefined}
+          />
+          {canReact && onReact && (
+            <ReactionPicker
+              anchor={pickerAnchor}
+              reactions={effectiveReactions}
+              onPick={(emoji, mine) => { setPickerAnchor(null); onReact(emoji, mine) }}
+              onClose={() => setPickerAnchor(null)}
+            />
+          )}
+        </div>
+      )}
       {/* a job the project's queue handed the user (ACK mode): acknowledged here, in place of the
           reply box until it is; once acknowledged it says so and the reply box returns */}
       {onAckJob && needsAck(cur.queue?.job) && <JobAckPane job={cur.queue!.job!} onAck={onAckJob}
@@ -2521,6 +2564,7 @@ function orgInboxRow(e: OrgInboxEntry, slug: string, unread: boolean): MailRow {
     reply_to: e.reply_to?.gist ? { id: e.reply_to.id ?? '', kind: 'mail', box: 'org', org: slug,
       from: e.reply_to.from ?? '', at: e.reply_to.at ?? '', gist: e.reply_to.gist } : undefined,
     replies: e.replies,
+    reactions: e.reactions,
   }
 }
 

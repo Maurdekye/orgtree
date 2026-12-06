@@ -22,7 +22,8 @@ import { DownloadIcon } from '../icons'
 import { fmtFull } from '../timefmt'
 import { ViaName } from '../people'
 import { MessageTokens } from '../canvas/tokencount'
-import type { OwnTokens, RowTokens } from '../types'
+import { ReactionBar } from '../canvas/reactions'
+import type { MailReaction, OwnTokens, RowTokens } from '../types'
 import type { ReplyContext } from '../eventReply'
 
 /** Approved machine-only composition is retained for agents and storage,
@@ -86,9 +87,11 @@ interface SegmentProps { textSourceEvent?:string; bundle?: boolean; segments: An
    *  pane, docket, gallery) — the reference/excerpt still render, just not
    *  as a click target, the same graceful degradation `actor` already has. */
   replyAvailable?: (r: ReplyContext) => boolean
-  onLocateReply?: (r: ReplyContext) => void }
+  onLocateReply?: (r: ReplyContext) => void
+  /** passive SSE reaction map keyed by mail uid (desk view, 4.10.0) */
+  reactionsByMailId?: ReadonlyMap<string, readonly MailReaction[]> }
 export function SegmentList({ segments, profile, slug, nid, world, onOpen, actor,
-  replyAvailable, onLocateReply, annotation, bundle = true, textSourceEvent, tokens }: SegmentProps) {
+  replyAvailable, onLocateReply, annotation, bundle = true, textSourceEvent, tokens, reactionsByMailId }: SegmentProps) {
   const base = fileBase(slug, nid)
   const card = (row: unknown, preview: boolean, part?: "header" | "body", headerMeta?: ReactNode) => <EventCard row={row} profile={profile} org={slug}
     preview={preview} part={part} headerMeta={headerMeta} world={world} onOpen={onOpen} actor={actor} imgBase={base} />
@@ -123,6 +126,7 @@ export function SegmentList({ segments, profile, slug, nid, world, onOpen, actor
       case 'mail': return <div key={i} className="event-mail">{segment.rows.map((row, j) =>
         <MailMessage key={row.id ?? j} row={row} profile={profile} slug={slug} nid={nid}
           world={world} onOpen={onOpen} actor={actor}
+          reactions={row.id ? reactionsByMailId?.get(row.id) : undefined}
           replyAvailable={replyAvailable} onLocateReply={onLocateReply} annotation={annotation}
           own={row.id ? tokens?.own?.find(o => o.id === row.id) : undefined} envelope={i === carrier ? tokens : undefined} />)}</div>
     }
@@ -143,9 +147,9 @@ export function SegmentList({ segments, profile, slug, nid, world, onOpen, actor
  *  adds joins the strip where metadata already lives instead of reserving a
  *  side column that made every pending card narrower than its settled twin. */
 export function MailMessage({ row, profile, slug, nid, world, onOpen, actor,
-  replyAvailable, onLocateReply, meta, annotation, foldKey, own, envelope, reactions: _reactions }: Omit<SegmentProps, 'segments' | 'tokens'> & { meta?: ReactNode; foldKey?: string | readonly string[]
+  replyAvailable, onLocateReply, meta, annotation, foldKey, own, envelope, reactions }: Omit<SegmentProps, 'segments' | 'tokens' | 'reactionsByMailId'> & { meta?: ReactNode; foldKey?: string | readonly string[]
   /** read-only emoji reactions on this mail (desk view, 4.10.0) */
-  reactions?: readonly import('../types').MailReaction[]
+  reactions?: readonly MailReaction[]
   /** this message's own count, and on the delivery's last card its envelope extras */
   own?: OwnTokens; envelope?: RowTokens; row: {
     id?: string | null; from: string; kind?: string; notice?: boolean; body: string; at: string;
@@ -155,11 +159,14 @@ export function MailMessage({ row, profile, slug, nid, world, onOpen, actor,
     client_op?: string | null; ghost_id?: number | string | null; message_id?: string | null;
     /** which computer the user's mail came through (people.tsx) */
     via?: unknown;
+    reactions?: readonly MailReaction[];
   } }) {
   // Unenveloped mail shares the visual card without inventing a typed event
   // or an actor kind. Sender names remain the recorded envelope metadata.
   const decoded = decodeEventRow(row, profile)
-  const ordinaryLegacy = decoded.kind === 'legacy'
+  const isReactionWake = row.kind === 'reaction'
+  const effectiveReactions = reactions ?? row.reactions
+  const ordinaryLegacy = !isReactionWake && decoded.kind === 'legacy'
     && ['message', 'question', 'request', 'decision', 'status', 'notice'].includes(row.kind || 'message')
   const surface = ordinaryLegacy
     ? { className: 'event-surface event-card event-ordinary', 'data-event-variant': undefined }
@@ -167,7 +174,14 @@ export function MailMessage({ row, profile, slug, nid, world, onOpen, actor,
   const base = fileBase(slug, nid)
   const keys = foldKey ?? mailFoldKeys(row)
   const card = (value: unknown, preview: boolean, part?: "header" | "body") =>
-    ordinaryLegacy ? (part === 'header' ? <>
+    isReactionWake ? (part === 'header' ? <>
+      <span className="event-family" aria-label="Reaction" title="Reaction">{'·'}</span>
+      <span className="event-actor">{row.from === '@user' || row.from === 'user' ? <>User<ViaName via={row.via} /></>
+        : row.from === '@system' || row.from === 'system' ? 'System'
+          : actor ? actor(row.from) : row.from}</span>
+      <span className="event-row-kind">reaction</span>
+    </> : <div className="turn-mail-reaction-body">{row.body}</div>)
+    : ordinaryLegacy ? (part === 'header' ? <>
       <span className="event-family" aria-label="Message" title="Message">{'·'}</span>
       <strong title={`Recorded mail kind: ${row.kind || 'message'}`}>Message</strong>
       <span className="event-actor">{row.from === '@user' || row.from === 'user' ? <>User<ViaName via={row.via} /></>
@@ -181,11 +195,11 @@ export function MailMessage({ row, profile, slug, nid, world, onOpen, actor,
       world={world} onOpen={onOpen} actor={actor} imgBase={base} foldKey={keys} />
   const isNotice = isNoticeRow(row)
   return <section
-        {...surface} className={'turn-mail ' + surface.className + (isNotice ? ' passive event-notice' : '') + (row.urgent ? ' urgent-mail' : '')} data-mail-id={annotation ? undefined : row.id ?? undefined}
+        {...surface} className={'turn-mail ' + surface.className + (isReactionWake ? ' turn-mail-reaction' : '') + (isNotice ? ' passive event-notice' : '') + (row.urgent ? ' urgent-mail' : '')} data-mail-id={annotation ? undefined : row.id ?? undefined}
         data-reply-mail={annotation ? undefined : row.id ?? undefined} data-reply-event={!annotation && row.id ? `mail:${row.id}` : undefined}
         data-reply-sender={row.from} data-reply-quote={row.body}>
         <header className="turn-mail-head event-head">{card(row, false, "header")}{row.urgent && <span className="urgentkind" title={row.urgent_reason ? `urgent — ${row.urgent_reason}` : 'urgent'}>urgent</span>}<time>{fmtFull(row.at)}</time><MessageTokens own={own} envelope={envelope} />
-          {decoded.kind !== 'known' && !ordinaryLegacy && <>
+          {decoded.kind !== 'known' && !ordinaryLegacy && !isReactionWake && <>
             {/* label-subordinate-messages-and-link-their-sender: an untyped
                 row (most agent-to-agent mail — plain body, no schema'd `ev`)
                 used to fall to `<b>{row.from}</b><span>{row.kind}</span>`,
@@ -213,6 +227,11 @@ export function MailMessage({ row, profile, slug, nid, world, onOpen, actor,
         {!annotation && <MailReplyPreview row={row} org={slug} world={world} onOpen={onOpen}
           replyAvailable={replyAvailable} onLocateReply={onLocateReply} />}
         {!annotation && row.id ? <ReplySelectionSurface source={{org:slug,target:{kind:'mail',org:slug,id:row.id},part:{part:'mail.body'},text:row.body}}>{card(row, true, "body")}</ReplySelectionSurface> : card(row, true, "body")}<SegmentAttachments values={row.attachments} slug={slug} nid={nid}/>
+        {!annotation && effectiveReactions && effectiveReactions.length > 0 && (
+          <div className="turn-mail-reactions">
+            <ReactionBar reactions={effectiveReactions} compact readonly />
+          </div>
+        )}
         {row.attachments_missing?.map((name,k)=><div key={k} className="dim">Attachment unavailable: {name}</div>)}
   </section>
 }

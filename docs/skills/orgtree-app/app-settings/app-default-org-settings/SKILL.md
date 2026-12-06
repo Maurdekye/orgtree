@@ -22,6 +22,7 @@ stored settings. Agents explain and suggest; the user operates these controls.
 | Compaction threshold % | `defaults:compact_at` | 80% | Ordinary context-compaction threshold, UI 50–95%, saved as a percentage. |
 | Default thinking effort | `defaults:default_effort` | Empty | Seeds the org default for agents without their own effort. Default (high fallback) means high only if neither the agent nor effective org setting supplies a level, before harness/model mapping. |
 | Auto-resume usage-limit-frozen agents after the reset time | `defaults:auto_resume` | On | Sets the organization's automatic usage-limit resume policy. The form's absent-data fallback is Off. |
+| Reactions wake agents | `defaults:reaction_wake` | Only first wakes (`first`) | Sets the default `reaction_wake` policy (**Never wake**, **Only first wakes**, **Always wake**) for new organizations. |
 
 Use the values loaded from the engine, which can include saved app overrides.
 A read failure leaves the form unavailable rather than treating missing data

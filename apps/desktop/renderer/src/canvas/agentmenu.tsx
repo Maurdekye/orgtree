@@ -37,6 +37,7 @@ import { historyEnabled, historyUndo } from '../historyregistry'
 import { continueOnAccount, refreshAgyModels } from '../api'
 import type { ToastFn } from '../types'
 import { BulkCompactConfirm, subtreeAgents } from './bulkcompact'
+import { isMenuItem } from './contextmenu'
 import type { MenuEntry } from './contextmenu'
 import { ConfirmModal } from './modals'
 import { AgentCompactConfirm } from './agentcompact'
@@ -398,7 +399,7 @@ export function agentMenuEntries(node: CanvasNode, h: AgentMenuHandlers,
   if (h.onNewProject && canRetire) {
     // directly under "Hire a subordinate" (user 2026-10-17 21:18Z); after
     // Focus when the agent offers no hire
-    const at = entries.findIndex((e) => e !== 'sep' && e.label === 'Hire a subordinate')
+    const at = entries.findIndex((e) => isMenuItem(e) && e.label === 'Hire a subordinate')
     entries.splice(at >= 0 ? at + 1 : 1, 0, { label: 'New project…',
       title: `a project node under ${node.id}: its agents work on it and ${node.id} pays for them`,
       onSelect: h.onNewProject })

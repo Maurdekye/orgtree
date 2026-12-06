@@ -1,0 +1,214 @@
+/* canvas/reactions.css — message reaction pills, popover picker & context-menu strip (4.10.0)
+   Mirrors Hubchat 1.7.0 reaction styling on Orgtree's own colour tokens (UX symmetry). */
+
+.reacts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+}
+.reacts.reacts-end {
+  justify-content: flex-end;
+}
+.reacts.reacts-compact {
+  gap: 3px;
+  margin-top: 3px;
+}
+
+.react-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1;
+  user-select: none;
+  vertical-align: middle;
+}
+button.react-pill {
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+button.react-pill:hover {
+  background: var(--panel-2);
+  border-color: var(--line-hover);
+}
+button.react-pill:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.react-pill.mine {
+  border-color: var(--accent);
+  background: var(--accent-soft, color-mix(in srgb, var(--accent) 16%, transparent));
+  color: var(--ink-strong);
+}
+button.react-pill.mine:hover {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+.react-pill.readonly {
+  cursor: default;
+}
+.reacts-compact .react-pill {
+  height: 18px;
+  padding: 0 5px;
+  font-size: 11px;
+  gap: 3px;
+}
+.react-emoji {
+  font-size: 13px;
+  line-height: 1;
+}
+.reacts-compact .react-emoji {
+  font-size: 11.5px;
+}
+.react-count {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: inherit;
+}
+.reacts-compact .react-count {
+  font-size: 10px;
+}
+
+button.react-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  min-width: 24px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px dashed var(--line);
+  background: transparent;
+  color: var(--dim);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+button.react-add:hover {
+  border-color: var(--line-hover);
+  background: var(--panel-2);
+  color: var(--ink-strong);
+}
+button.react-add:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Popover emoji picker (portaled to originating document.body, clamped below 32px titlebar) */
+.react-picker {
+  position: fixed;
+  z-index: 1650;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px;
+  border-radius: 10px;
+  border: 1px solid var(--line-hover);
+  background: var(--panel);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.36);
+}
+.contrast-light .react-picker {
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
+}
+button.react-pick-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+button.react-pick-btn:hover {
+  background: var(--panel-2);
+}
+button.react-pick-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+button.react-pick-btn.mine {
+  border-color: var(--accent);
+  background: var(--accent-soft, color-mix(in srgb, var(--accent) 16%, transparent));
+}
+
+/* Compact top quick-emoji strip inside ContextMenu */
+.ctxmenu-react-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  padding: 2px 4px 4px;
+}
+button.ctxmenu-react-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+button.ctxmenu-react-btn:hover,
+button.ctxmenu-react-btn:focus-visible {
+  background: var(--panel-2);
+  outline: none;
+}
+button.ctxmenu-react-btn:focus-visible {
+  border-color: var(--accent);
+}
+button.ctxmenu-react-btn.mine {
+  border-color: var(--accent);
+  background: var(--accent-soft, color-mix(in srgb, var(--accent) 16%, transparent));
+}
+
+/* Surface placements */
+.dm-msg .reacts {
+  margin-top: 3px;
+  padding: 0 2px;
+  max-width: min(640px, 82%);
+}
+.dm-msg.out .reacts {
+  align-self: flex-end;
+}
+.mail-row-reactions {
+  margin-top: 3px;
+}
+.mail-read-reactions {
+  margin: 6px 0 8px;
+}
+.turn-mail-reactions {
+  margin: 4px 0 2px;
+}
+
+/* Compact styling for agent-facing kind === 'reaction' wake rows (NodeInboxModal & Desk) */
+.turn-mail.turn-mail-reaction {
+  padding-top: 4px;
+  padding-bottom: 4px;
+  border-left: 2px solid var(--accent);
+}
+.turn-mail.turn-mail-reaction .turn-mail-reaction-body {
+  font-size: 13px;
+  padding: 2px 0 2px 2px;
+  color: var(--ink-strong);
+}
+.mailrow.mailrow-reaction .l2 {
+  color: var(--ink-strong);
+}

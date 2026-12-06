@@ -90,6 +90,7 @@ import { SenderChip } from '../canvas/senderchip'
 import { HubContactChip, isHubAddress, requestTranscriptMail } from '../canvas/agentmentions'
 import { isCurrentOrgAddress } from '../canvas/netmentions'
 import { agentCopyEntry, contextMenuBelongsTo, copyToClipboard, useContextMenu, useContextMenuOpen } from '../canvas/contextmenu'
+import { isMenuItem } from '../canvas/contextmenu'
 import type { MenuEntry, MenuItem } from '../canvas/contextmenu'
 import { mailMenuEntries } from '../canvas/mailidentity'
 import { mailRowCopyText } from '../canvas/copytext'
@@ -113,9 +114,11 @@ import { sendLinkedReply, sendPanelMessage } from '../events/reply'
 import type { ReplyTarget } from '../generated/events'
 import type { SelectionDraft, SelectionTarget } from '../replySelection'
 import {
-  ArrowDownIcon, CampaignIcon, ChatBubbleIcon, CheckIcon, ChipIcon, CloseIcon, CopyIcon, ForwardIcon, HearingIcon, NewChatIcon,
+  AddReactionIcon, ArrowDownIcon, CampaignIcon, ChatBubbleIcon, CheckIcon, ChipIcon, CloseIcon, CopyIcon, ForwardIcon, HearingIcon, NewChatIcon,
   NotificationsIcon, NotificationsOffIcon, ReplyIcon, ScheduleIcon, SettingsIcon, UndoIcon, WarnIcon,
 } from '../icons'
+import { ReactionBar, ReactionPicker, canUserReactToMail, quickReactionStrip, useMailReactions } from '../canvas/reactions'
+import type { MailReaction } from '../types'
 import { fmtDay, fmtFull, fmtHm, fmtStamp, isToday } from '../timefmt'
 import { useSurfaceDocument } from '../popout'
 import { askForMailbox, CHATS_TITLE, setShownChat } from '../mailboxpref'
@@ -287,6 +290,7 @@ export function DmPanel({ slug, tree, toast, refresh, close, jumpTo, jumpSeq, ju
   // record, the two history folders it pages, and the audiences. `readBump`
   // re-asks at once after a read, a delete or an acknowledgement, as there.
   const [readBump, setReadBump] = useState(0)
+  const mailReactions = useMailReactions(slug, toast, () => { setReadBump(n => n + 1); refresh?.() })
   const rawBox = useRecordInbox(slug, readBump).value
   const inbox = useMailboxHistory(slug, rawBox, 'inbox', true, readBump)
   const outbox = useMailboxHistory(slug, rawBox, 'sent', true, readBump)
@@ -758,6 +762,8 @@ export function DmPanel({ slug, tree, toast, refresh, close, jumpTo, jumpSeq, ju
                       throw err
                     }
                   }}
+                  reactionsOf={mailReactions.reactionsOf}
+                  onReact={mailReactions.toggle}
                   onChanged={() => { setReadBump(n => n + 1); refresh?.() }} />
               : <div className="dm-none">
                   <ChatBubbleIcon fontSize="inherit" />
@@ -846,9 +852,9 @@ function DmRow({ chat, selected, losing, toast, child, hidden, fold, writing, on
     // 2026-11-23 mb5a815755600): the SAME entry its Agent… submenu has, lifted
     // to the top. Where no canvas supplies that menu, the panel's own grant
     // (the one New chat and Approve use) stands in. It then leaves the group.
-    const lifted = entries.find(e => e !== 'sep' && e.label === 'Acquire audience')
+    const lifted = entries.find((e): e is MenuItem => isMenuItem(e) && e.label === 'Acquire audience')
     const acquire: MenuEntry | undefined = !onAcquire ? undefined
-      : lifted && lifted !== 'sep' ? lifted
+      : lifted ? lifted
       : { label: 'Acquire audience', title: 'Grant this agent the user audience', onSelect: onAcquire }
     return [
       ...(chat.unread > 0 ? [{ label: 'Mark read', onSelect: onMarkRead }] : []),
@@ -946,7 +952,7 @@ function DmStanding({ chat, onFocusAgent }: { chat: DmChat; onFocusAgent?: (id: 
 }
 
 function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, flash, onFlash, writing, ownPages, hasMore, loadingMore, loadingOlder, historyMark,
-  onLoadMore, historyError, onRetryHistory, onClose, onCloseHover, onApprove, onAgentSettings, onViewClassic, onForward, readNow, onMarkRead, markReadSeq, onDelete, onUnsend, onChanged }: {
+  onLoadMore, historyError, onRetryHistory, onClose, onCloseHover, onApprove, onAgentSettings, onViewClassic, onForward, readNow, onMarkRead, markReadSeq, onDelete, onUnsend, reactionsOf, onReact, onChanged }: {
   slug: string; tree: TreePayload; chat: DmChat; nodes: Map<string, DmNode>
   toast: ToastFn; refs: RefRoutes
   onFocusAgent?: (id: string) => void
@@ -979,6 +985,8 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
   onDelete: (m: MailEntry) => void
   /** unsend the user's own undelivered mail from own agent or project `nid` */
   onUnsend: (nid: string, mid: string) => Promise<RetractResult>
+  reactionsOf?: (m: { id?: string; reactions?: MailReaction[] }) => readonly MailReaction[] | undefined
+  onReact?: (m: { id?: string; reactions?: MailReaction[] }, emoji: string, currentlyMine: boolean) => void
   onChanged: () => void
 }) {
   const peer = chat.peer
@@ -1754,6 +1762,8 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
         onRead={e.unread ? () => { readNow([m as MailEntry]).catch((err: Error) => toast([`could not mark read: ${err.message}`])) } : undefined}
         onDelete={!e.out && m.id ? () => onDelete(m as MailEntry) : undefined}
         onUnsend={unsendOf(e, m)}
+        reactions={reactionsOf ? reactionsOf(m) : m.reactions}
+        onReact={onReact ? (emoji, mine) => onReact(m, emoji, mine) : undefined}
         onAckJob={!e.out ? (reply, opts) => acknowledgeJob({
           row: m as MailEntry, reply, attachments: opts?.attachments, notice: opts?.notice,
           sendReply: (row, replyText, o) => sendLinkedReply(slug, row.from, replyText,
@@ -1940,7 +1950,7 @@ interface DmLocal {
 
 function DmBubble({ entry, m, first, slug, refs, toast, flash, replying, system, sender, fileHref, mdBase,
   locateMail, describeMail, views, onReply, onRead, onDelete, onUnsend, onAckJob, highlighted, local, transfer, selected, onSelect, onForward,
-  onSketch }: {
+  onSketch, reactions, onReact }: {
   entry: DmEntry; m: MailRow; first: boolean; slug: string; refs: RefRoutes; toast: ToastFn
   /** it is one of the selected messages (the conversation's selection bar) */
   selected?: boolean
@@ -1973,9 +1983,14 @@ function DmBubble({ entry, m, first, slug, refs, toast, flash, replying, system,
   onAckJob?: (reply?: string, opts?: { attachments?: string[]; notice?: boolean; objectTarget?: ReplyTarget }) => Promise<unknown>
   /** a picture in this bubble opens the sketch sheet of the chat's message box (url, name) */
   onSketch?: (url: string, name: string) => void
+  reactions?: readonly MailReaction[]
+  onReact?: (emoji: string, currentlyMine: boolean) => void
 }) {
   const menu = useContextMenu(toast)
   const ref = useRef<HTMLDivElement>(null)
+  const [pickerAnchor, setPickerAnchor] = useState<HTMLElement | null>(null)
+  const effectiveReactions = reactions ?? m.reactions
+  const canReact = Boolean(onReact && canUserReactToMail(m, { local: Boolean(local), system }))
   const decoded = decodeEventRow(m, PROFILE)
   const view = decoded.kind === 'known' ? projectEvent(decoded.event, m.from) : null
   // a typed mail that is more than a message draws its whole card, title
@@ -2021,7 +2036,7 @@ function DmBubble({ entry, m, first, slug, refs, toast, flash, replying, system,
     const author = entry.out || system ? '' : entry.via ?? m.from
     const nav = author && !author.startsWith('@') ? registry?.current?.(author, anchor) ?? [] : []
     const senderEntry = nav.length ? nodeMenuAction('Sender…', anchor, author, nav, toast) : undefined
-    return mailMenuEntries({
+    const base = mailMenuEntries({
     leading: local?.state === 'failed' ? [{ label: 'Retry', onSelect: local.retry }, { label: 'Discard', onSelect: local.discard }] : [
       ...(onReply ? [{ label: 'Reply', onSelect: onReply }] : []),
       ...(onForward ? [{ label: 'Forward…', onSelect: onForward }] : []),
@@ -2035,7 +2050,11 @@ function DmBubble({ entry, m, first, slug, refs, toast, flash, replying, system,
     copyReference: () => { if (reference) void copyToClipboard(ref.current, reference).then(ok => toast([ok ? `copied the reference ${reference}` : 'could not copy the reference — clipboard unavailable'])) },
     // Hubchat 1.7.0 (cb019ed MessageView.tsx): danger item with UndoIcon at bottom after separator
     trailing: onUnsend ? [{ label: UNSEND_LABEL, icon: <UndoIcon fontSize="inherit" />, danger: true, onSelect: onUnsend }] : undefined,
-  }) }
+  })
+    return canReact && onReact
+      ? [quickReactionStrip(effectiveReactions, onReact), 'sep' as const, ...base]
+      : base
+  }
   return (
     <div ref={ref} data-dm-entry={entry.key} data-dm-via={entry.via}
       className={'dm-msg ' + (entry.out ? 'out' : 'in') + (first ? ' first' : '') + (entry.unread ? ' unread' : '')
@@ -2122,12 +2141,31 @@ function DmBubble({ entry, m, first, slug, refs, toast, flash, replying, system,
           </div>
         </div>
         <div className="dm-actions">
+          {canReact && <button type="button" className="iconbtn" title="React"
+            aria-label="React" aria-haspopup="menu"
+            onClick={e => { e.stopPropagation(); setPickerAnchor(prev => prev === e.currentTarget ? null : e.currentTarget) }}><AddReactionIcon fontSize="inherit" /></button>}
           {onReply && <button type="button" className="iconbtn" title={entry.out && job ? 'Follow up on this message' : 'Reply'}
             aria-label={entry.out && job ? 'Follow up on this message' : 'Reply'} onClick={onReply}><ReplyIcon fontSize="inherit" /></button>}
           {onForward && <button type="button" className="iconbtn" title="Forward" aria-label="Forward" onClick={onForward}><ForwardIcon fontSize="inherit" /></button>}
           <button type="button" className="iconbtn" title="Copy message text" aria-label="Copy message text" onClick={copy}><CopyIcon fontSize="inherit" /></button>
         </div>
       </div>
+      {effectiveReactions && effectiveReactions.length > 0 && (
+        <ReactionBar
+          reactions={effectiveReactions}
+          align={entry.out ? 'end' : 'start'}
+          readonly={!canReact}
+          onToggle={canReact ? onReact : undefined}
+        />
+      )}
+      {canReact && onReact && (
+        <ReactionPicker
+          anchor={pickerAnchor}
+          reactions={effectiveReactions}
+          onPick={(emoji, mine) => { setPickerAnchor(null); onReact(emoji, mine) }}
+          onClose={() => setPickerAnchor(null)}
+        />
+      )}
       {/* Hubchat's failed line, under the bubble: why, and its two answers */}
       {local?.state === 'failed' && <div className="dm-failed" role="alert">
         <WarnIcon fontSize="inherit" />

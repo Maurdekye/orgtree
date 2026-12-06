@@ -1,5 +1,6 @@
 import { objectNavProps } from './objectnav'
 import { objectTooltipProps } from './objecttooltip'
+import { isMenuItem } from './contextmenu'
 import type { MenuEntry, MenuItem } from './contextmenu'
 import { VIEW_IN_CHAT, VIEW_IN_CLASSIC } from '../mailboxpref'
 import { isMailboxViewLabel, isTranscriptViewLabel } from './mailboxviews'
@@ -27,7 +28,7 @@ export function mailTargetIdentity(org: string, mail: { id: string; to: string }
  *  items together"): every message menu (chats bubbles, mail rows, mail links) shows its "View in …" entries
  *  as one separated section, in this order, then any other "View in …" in the order given. */
 export const VIEW_IN_ORDER: readonly string[] = [VIEW_IN_CHAT, VIEW_IN_CLASSIC, 'View in transcript']
-const isViewIn = (e: MenuEntry): e is MenuItem => e !== 'sep' && e.label.startsWith('View in ')
+const isViewIn = (e: MenuEntry): e is MenuItem => isMenuItem(e) && e.label.startsWith('View in ')
 // the mail's agent and org mailboxes come right after the classic inbox, its agents' transcripts in the transcript's
 // place (mailboxviews.ts)
 const viewRank = (e: MenuItem) => {

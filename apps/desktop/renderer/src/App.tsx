@@ -4,7 +4,9 @@ import { useAttractMode } from './attract/pref'
 import { SettingsSaveStatus, settingNumber, useSettingsAutosave } from './settingsautosave'
 import { ConflictNotice, conflictSentence, orgSettingWords, saveConflictOf } from './saveconflict'
 import type { SaveConflict } from './saveconflict'
-import type { HireDefaultsRequest, SettingsRequest } from './types'
+import type { HireDefaultsRequest, ReactionWakeMode, SettingsRequest } from './types'
+import { REACTION_WAKE_OPTIONS } from './canvas/settinglabels'
+import { useMailReactions } from './canvas/reactions'
 import { useTaggedUserMail,useMailTagChoices } from './usemailtags'
 import { useHireAutoFocus } from './hirefocus'
 import { useInboxTagSelection,includeSelectedMail } from './inboxselection'
@@ -3331,6 +3333,7 @@ export function InboxPanel({ slug, tree, toast, refresh, close, jumpTo, jumpSeq,
   // dep restarts the effect, which ticks immediately. No optimistic local
   // state: the server answer still decides, it is just asked for now.
   const [readBump, setReadBump] = useState(0)
+  const mailReactions = useMailReactions(slug, toast, () => { setReadBump((n) => n + 1); refresh?.() })
   // jobs the user acknowledged from this inbox (docket
   // let-the-user-manually-hold-a-number-of-a-project): shown acknowledged at
   // once; the engine's own mark follows with the feed
@@ -3570,6 +3573,8 @@ export function InboxPanel({ slug, tree, toast, refresh, close, jumpTo, jumpSeq,
                   onRead={(m: MailEntry) => readNow(m)
                     .catch((e: Error) => { toast([`could not mark read: ${e.message}`]); throw e })}
                   onDeleteUserMail={deleteMail}
+                  reactionsOf={mailReactions.reactionsOf}
+                  onReact={mailReactions.toggle}
                   onReply={(m: MailEntry, text: string, attachments?: string[], notice?: boolean, targets?: MailEntry[], objectTarget?: import('./generated/events').ReplyTarget, selections?: import('./replySelection').SelectionTarget[]) => {
                     const originals = targets?.length ? targets : [m]
                     return sendLinkedReply(slug, m.from, text, selections?.length ? [...(objectTarget ? [objectTarget] : []),...(targets ?? []).map(t=>({kind:'mail' as const,org:slug,box:'user' as const,id:t.id})),...selections] : objectTarget ?? (originals.length > 1
@@ -3620,6 +3625,8 @@ export function InboxPanel({ slug, tree, toast, refresh, close, jumpTo, jumpSeq,
               : <MailList userBox org={slug} delivered={box.sent ?? []} outgoing nodeKind={(id: string) => { const n = nodes.get(id); return n ? n.kind === 'project' ? 'project' : 'agent' : undefined }} refs={mailRefs} toast={toast}
                   hasMore={history.hasMore} loadingMore={history.loading} onLoadMore={history.loadMore}
                   collapsible
+                  reactionsOf={mailReactions.reactionsOf}
+                  onReact={mailReactions.toggle}
                   jumpTo={jumpTo} jumpSeq={jumpSeq}
                   askState={jumpAsk}
                   onAskRetry={() => setAskAgain((n) => n + 1)}
@@ -3701,6 +3708,7 @@ export function SettingsPanel({ tree, toast, close, initialTab, target }: {
     multiHolder: tree.org_inbox?.multi_holder_enabled === true,
     accOn: tree.auto_cheap_compact?.enabled ?? true,
     accOcc: Math.round((tree.auto_cheap_compact?.occ ?? .25) * 100),
+    reactionWake: (tree.reaction_wake ?? 'first') as ReactionWakeMode,
     'hire.tools': srvTools, 'hire.dirs': srvDirs,
     'hire.vis': tree.default_visibility ?? 'full', 'hire.pm': tree.permission_mode ?? 'acceptEdits',
     'hire.account': tree.default_account ?? '', 'hire.fast': tree.default_fast_mode ?? {},
@@ -3726,6 +3734,7 @@ export function SettingsPanel({ tree, toast, close, initialTab, target }: {
         case 'multiHolder': admin.org_inbox_multi_holder = value as boolean; break
         case 'accOn': admin.auto_cheap_compact = { ...admin.auto_cheap_compact, enabled: value as boolean }; break
         case 'accOcc': admin.auto_cheap_compact = { ...admin.auto_cheap_compact, occ: settingNumber(value, 5, 95) / 100 }; break
+        case 'reactionWake': admin.reaction_wake = value as ReactionWakeMode; based(key, 'reaction_wake'); break
         case 'hire.dirs': admin.org_dirs = value as DirGrant[]; break
         case 'hire.pm': admin.permission_mode = value as string; based(key, 'permission_mode'); break
         case 'hire.fast': admin.default_fast_mode = value as Record<string, boolean>; break
@@ -3823,6 +3832,8 @@ export function SettingsPanel({ tree, toast, close, initialTab, target }: {
   const accOcc = val<number | string>('accOcc',
     Math.round(((acc?.occ ?? 0.25) as number) * 100))
   const setAccOcc = set('accOcc', accOcc)
+  const reactionWake = val<ReactionWakeMode>('reactionWake', (tree.reaction_wake ?? 'first') as ReactionWakeMode)
+  const setReactionWake = set<ReactionWakeMode>('reactionWake', reactionWake)
   // Hire defaults use the same dirty-field queue as the other tabs.
   const hireTools = val<ToolGrant>('hire.tools', srvTools)
   const setHireTools = set<ToolGrant>('hire.tools', hireTools)
@@ -4088,6 +4099,17 @@ export function SettingsPanel({ tree, toast, close, initialTab, target }: {
                   <span className="dim">%</span>
                 </SetRow>
               )}
+            </SetGroup>
+            <SetGroup title="Message reactions">
+              <SetRow label="Reactions wake agents"
+                hint="Controls whether emoji reactions on an agent's message wake it. Removals and non-waking reactions still appear passively on the agent's next turn.">
+                <select aria-label="Reactions wake agents" value={reactionWake}
+                  onChange={(e) => setReactionWake(e.target.value as ReactionWakeMode)}>
+                  {REACTION_WAKE_OPTIONS.map(([v, label]) => (
+                    <option key={v} value={v}>{label}</option>
+                  ))}
+                </select>
+              </SetRow>
             </SetGroup>
           </>)}
         </SettingsTabPanel>

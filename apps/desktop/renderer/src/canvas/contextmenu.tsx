@@ -134,6 +134,8 @@ export interface MenuReactionStrip {
   onPick: (emoji: string, active: boolean) => void
 }
 export type MenuEntry = MenuItem | MenuReactionStrip | 'sep'
+export const isMenuItem = (entry: MenuEntry): entry is MenuItem =>
+  entry !== 'sep' && !('kind' in entry)
 
 type FolderAgentsAction = (() => void) & {
   folderAgentsFile?: { exists: () => Promise<boolean>; edit: () => void }
@@ -697,6 +699,16 @@ function ContextMenu({ state, anchorRef, close }:
     if (!list.length) return
     const idx = list.findIndex((b) => b === e.currentTarget.ownerDocument.activeElement)
     let next: number | null = null
+    const inStrip = (e.currentTarget.ownerDocument.activeElement as Element | null)?.closest?.('.ctxmenu-react-strip')
+    if (inStrip && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+      const stripBtns = Array.from(inStrip.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)'))
+      const sIdx = stripBtns.findIndex(b => b === e.currentTarget.ownerDocument.activeElement)
+      if (stripBtns.length && sIdx >= 0) {
+        e.preventDefault()
+        stripBtns[(sIdx + (e.key === 'ArrowRight' ? 1 : stripBtns.length - 1)) % stripBtns.length]!.focus()
+        return
+      }
+    }
     if (e.key === 'ArrowDown') next = idx < 0 ? 0 : (idx + 1) % list.length
     else if (e.key === 'ArrowUp') next = idx < 0 ? list.length - 1 : (idx - 1 + list.length) % list.length
     else if (e.key === 'Home') next = 0
@@ -735,7 +747,18 @@ function MenuEntries({ entries, close, within }: { entries: MenuEntry[]; close: 
   }
   return <>{ordered.map((entry, i) => entry === 'sep'
     ? <div key={'sep' + i} className="ctxmenu-sep" role="separator" />
-    : 'kind' in entry ? null
+    : 'kind' in entry
+      ? <div key={'rx' + i} className="ctxmenu-react-strip" role="group" aria-label="Quick reactions">
+          {entry.emojis.map(item => (
+            <button key={item.emoji} type="button" role="menuitem" tabIndex={-1}
+              className={'ctxmenu-react-btn' + (item.active ? ' mine' : '')}
+              aria-label={item.active ? `Remove ${item.display} reaction` : `React with ${item.display}`}
+              title={item.active ? `Remove ${item.display}` : `React with ${item.display}`}
+              onClick={e => { e.stopPropagation(); close(); entry.onPick(item.emoji, item.active) }}>
+              {item.display}
+            </button>
+          ))}
+        </div>
     : <NestedMenuItem key={i} entry={entry} close={close} within={within} expanded={expanded === i}
         expand={() => setExpanded(i)} collapse={() => setExpanded(null)} />)}</>
 }

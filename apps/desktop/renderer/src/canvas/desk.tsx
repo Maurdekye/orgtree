@@ -27,6 +27,9 @@ import { CompactingLine, formatDuration, formatSeconds, newerStamp, RunningTurnC
 import { ToolRefs } from './toolrefs'
 import { StructuredJson, parseStructured } from './structuredjson'
 import { useRecordsEnabled } from '../recordpanelhooks'
+import { useOrgRecords } from '../recordsession'
+import { projectUserInbox } from '../recordpanels'
+import type { MailReaction } from '../types'
 import { rowOffsetTop, transcriptViewport } from '../transcriptViewport'
 import { centerTranscriptTarget, flashTranscriptRow } from './deskscroll'
 import { setButtonAgent } from '../buttoncolours'
@@ -2254,6 +2257,7 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
   compactAt, onMailLink, onWorkLink, onOpenDoc, onPin, openPresentedRequest,
   staleIdentity = false, onDismiss, hidePopout = false, eligible = true, onMakeAttention }: DeskChatProps) {
   const node = useNodeMetadata(slug, baseNode)
+  const orgRecords = useOrgRecords(slug)
   const enterKey = useComposerEnter()
   const [urgentMail,setUrgentMail]=useState<UrgentAgentMail | undefined>()
   // A host that passes no settings/lineage handler (the Attention view's desk,
@@ -3563,6 +3567,20 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
   // payload no longer lists the ask as open)
   const showAsk = askLive && !askHidden(slug, ask?.id)
   const rawPendMail = chat?.pending_mail ?? []
+  const reactionsByMailId = useMemo(() => {
+    const map = new Map<string, readonly MailReaction[]>()
+    const put = (row: { id?: string | null; reactions?: readonly MailReaction[] }) => {
+      if (row.id && row.reactions?.length) map.set(row.id, row.reactions)
+    }
+    if (orgRecords) {
+      const box = projectUserInbox(orgRecords.records)
+      for (const r of box.sent ?? []) put(r)
+      for (const r of box.pending ?? []) put(r)
+      for (const r of box.delivered ?? []) put(r)
+    }
+    for (const r of rawPendMail) put(r as unknown as { id?: string | null; reactions?: readonly MailReaction[] })
+    return map
+  }, [orgRecords, rawPendMail])
   // the server's own row for an answer: an answer-decision event naming the ask
   const answersAsk = (row: unknown, askId: string): boolean => {
     const d = decodeEventRow(row, 'operator')
@@ -3616,6 +3634,7 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
   const pendBubble = (m: PendingMail) => (
     <PendingMailRow key={m.id ?? m.at} m={m} slug={slug} nid={node.id}
       world={deskRefs.world} onOpen={deskRefs.onOpen}
+      reactions={m.id ? reactionsByMailId.get(m.id) : undefined}
       replyAvailable={replyAvailable} onLocateReply={locateReply}
       onContext={e => openReply(e, m, mailRowCopyText(m, 'operator'))}
       onRetract={() => retractMail(slug, node.id, m.id!)
@@ -4671,6 +4690,7 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
                     : renderReply(m.reply_to))}
                   <Msg systemPart m={m} slug={slug} nid={node.id} onMailLink={onMailLink}
                     onWorkLink={onWorkLink} refs={deskRefs}
+                    reactionsByMailId={reactionsByMailId}
                     replyAvailable={replyAvailable} onLocateReply={locateReply} />
                 </>}
               </div>
@@ -5392,9 +5412,10 @@ export const pendTag = (m: PendingMail): string =>
  * `stage`), so it doubled at every pendTag stage, and it vanished on delivery
  * only because the wrapper does. */
 export function PendingMailRow({ m, slug, nid, world, onOpen, replyAvailable,
-  onLocateReply, onContext, onRetract }: {
+  onLocateReply, onContext, onRetract, reactions }: {
   m: PendingMail; slug: string; nid: string
   world?: RefWorld; onOpen?: (r: ResolvedRef) => void
+  reactions?: readonly MailReaction[]
   replyAvailable?: (r: ReplyContext) => boolean
   onLocateReply?: (r: ReplyContext) => void
   onContext?: (e: React.MouseEvent) => void
@@ -5405,6 +5426,7 @@ export function PendingMailRow({ m, slug, nid, world, onOpen, replyAvailable,
       onContextMenu={onContext} className="pending pendrow">
       <MailMessage row={m} profile={'operator'} slug={slug} nid={nid}
         world={world} onOpen={onOpen} actor={id => <MailFrom from={id} />}
+        reactions={reactions}
         replyAvailable={replyAvailable} onLocateReply={onLocateReply}
         meta={!m.delivering && m.id && onRetract
           ? <button className="chip-x pend-x" title="retract (undelivered)" onClick={onRetract}>
@@ -5667,7 +5689,7 @@ export function userMentionClass(role: string, text?: string): string {
 
 // №21: memoized — rows are static once fetched; only identity changes matter
 export const Msg = memo(function Msg({ m, slug, nid, onMailLink, onWorkLink, refs,
-  replyAvailable, onLocateReply, systemPart = false }: {
+  replyAvailable, onLocateReply, systemPart = false, reactionsByMailId }: {
   systemPart?: boolean; m: ChatMessage; slug: string; nid: string
   onMailLink?: MailLinkFn; onWorkLink?: WorkLinkFn
   /** canonical references in this row's prose. Omitted = plain text, which is
@@ -5678,6 +5700,7 @@ export const Msg = memo(function Msg({ m, slug, nid, onMailLink, onWorkLink, ref
    *  contract. Omitted = the reference/excerpt still render, just inert. */
   replyAvailable?: (r: ReplyContext) => boolean
   onLocateReply?: (r: ReplyContext) => void
+  reactionsByMailId?: ReadonlyMap<string, readonly MailReaction[]>
 }) {
   if (m.role === 'system') {
     // A row without a timed header shows no token count (user 2026-10-27 m4bad9bdbd3a1).
@@ -5689,6 +5712,7 @@ export const Msg = memo(function Msg({ m, slug, nid, onMailLink, onWorkLink, ref
   if (m.role === 'user' && isSegments(m.segments, profile)) return <div className="typed-input">
     <SegmentList bundle={!systemPart} segments={m.segments} profile={profile} slug={slug} nid={nid}
       world={refs?.world} onOpen={refs?.onOpen} actor={id => <MailFrom from={id} />}
+      reactionsByMailId={reactionsByMailId}
       replyAvailable={replyAvailable} onLocateReply={onLocateReply} textSourceEvent={m.event_id ?? (m.seq ? `e${m.seq}` : undefined)} tokens={m.tokens} />
     {m.truncated && <div className="trunc-note">Shown truncated ? the agent received the full message</div>}
     {m.steered && m.receipt && <div className="trunc-note">{m.receipt}</div>}
@@ -5757,6 +5781,10 @@ export const Msg = memo(function Msg({ m, slug, nid, onMailLink, onWorkLink, ref
   if (a.m !== b.m || a.slug !== b.slug || a.nid !== b.nid
     || a.systemPart !== b.systemPart || a.refs !== b.refs
     || a.onMailLink !== b.onMailLink || a.onWorkLink !== b.onWorkLink) return false
+  if (a.reactionsByMailId !== b.reactionsByMailId && a.m.role === 'user' && isSegments(a.m.segments, 'operator')) {
+    const mailIds = a.m.segments.flatMap(s => s.kind === 'mail' ? s.rows.map(r => r.id).filter((id): id is string => Boolean(id)) : [])
+    if (mailIds.some(id => a.reactionsByMailId?.get(id) !== b.reactionsByMailId?.get(id))) return false
+  }
   if (a.replyAvailable === b.replyAvailable && a.onLocateReply === b.onLocateReply) return true
   // Mail carriers without chat replies consume neither callback. For actual
   // replies compare rendered availability, retaining navigation identity so

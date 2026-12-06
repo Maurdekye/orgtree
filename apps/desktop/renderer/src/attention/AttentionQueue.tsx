@@ -50,6 +50,7 @@ import type { MailEntry, ToastFn, TreePayload, WorkItem } from '../types'
 import type { MailLinkFn, MailRow, PolledStatus } from '../canvas/shared'
 import { InboxAskCard } from '../canvas/asks'
 import { DELETE_USER_MAIL_CONFIRM, MailReadPane, MailRowView, mailRowMenuEntries } from '../canvas/mail'
+import { canUserReactToMail, useMailReactions } from '../canvas/reactions'
 import { useContextMenu } from '../canvas/contextmenu'
 import { SenderChip } from '../canvas/senderchip'
 import { DocketPane, DocketRow, itemActorIds, useNodeFacts } from '../canvas/docket'
@@ -347,9 +348,11 @@ export function AttentionQueue({
   // THE MAIL ROWS' CONTEXT MENU is the Inbox's (mailRowMenuEntries, UX
   // symmetry #1): each entry does here what the row or this pane does.
   const mailMenu = useContextMenu(toast)
+  const mailReactions = useMailReactions(slug, toast, refetch)
   const mailMenuOf = (row: AttentionRow, m: MailRow, sel: boolean) => {
     const mail = row.kind === 'mail' ? row.mail : undefined
-    return mailRowMenuEntries(m, {
+    const withReactions = mail ? { ...m, reactions: mailReactions.reactionsOf(mail) as typeof m.reactions } : m
+    return mailRowMenuEntries(withReactions, {
       selected: sel,
       open: () => openRow(row),
       close: clearSelection,
@@ -358,6 +361,7 @@ export function AttentionQueue({
         ? () => { openRow(row); setReplyFocus(row.key) } : undefined,
       markRead: mail ? () => { void read(mail) } : undefined,
       remove: mail ? () => deleteMail(mail) : undefined,
+      react: mail && canUserReactToMail(withReactions) ? (emoji, mine) => mailReactions.toggle(mail, emoji, mine) : undefined,
     }, { el: listRef.current, org: slug, toast, reference: mail ? attentionMailRef(slug, mail.id) : null })
   }
   // Membership belongs to this queue, including optimistic dismissal and
@@ -529,6 +533,7 @@ export function AttentionQueue({
               <div key={row.key} className="attn-cell" data-attn-row={row.key}
                 data-attn-kind={row.kind} role="option" aria-selected={sel}>
                 <MailRowView m={m} view={row.kind === 'mail' ? typed(m) : null}
+                  reactions={row.kind === 'mail' && row.mail ? mailReactions.reactionsOf(row.mail) : undefined}
                   selected={sel} party={rowParty(m.from)} onClick={() => clickRow(row)}
                   onContextMenu={(e) => mailMenu.open(e, () => mailMenuOf(row, m, sel))} />
               </div>
@@ -567,6 +572,9 @@ export function AttentionQueue({
                   </div>
               : current.mailRow
                 ? <MailReadPane cur={asMail(current)} refs={refs}
+                      reactions={current.kind === 'mail' && current.mail ? mailReactions.reactionsOf(current.mail) : undefined}
+                      onReact={current.kind === 'mail' && current.mail && canUserReactToMail(asMail(current))
+                        ? (emoji, mine) => mailReactions.toggle(current.mail!, emoji, mine) : undefined}
                       mdBase={(m) => fileBase(slug, m.from)}
                       fileHref={(p, m) => fileUrl(slug, m.from, p)}
                       sender={paneSender} party={current.mailRow.from}

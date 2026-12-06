@@ -15,6 +15,7 @@ automatic saving described in [orgtree-org-basic](../org-basic/SKILL.md).
 | --- | --- | --- | --- |
 | Reset a session before a known-cold turn | `org:auto_cheap_compact.enabled` | On for new orgs | Allows a fresh session with a summary before an eligible turn whose cache forecast is known cold. |
 | At or above a context occupancy of | `org:auto_cheap_compact.occ` | 25% | Shown while enabled; UI 5–95%, step 5. Stored as fraction 0.05–0.95. The endpoint clamps numeric values to this interval, refuses a non-number, and refuses a non-boolean enabled value. |
+| Reactions wake agents (**Message reactions**) | `org:reaction_wake` | Only first wakes (`first`) | Controls whether emoji reactions on an agent's message wake it: **Never wake** (`never`), **Only first wakes** (`first`, default, once per message lifetime), or **Always wake** (`always`, coalesced). Removals never wake; non-waking changes reach the agent passively in `[ORG NOTICES]` on its next turn. |
 
 New organizations and fresh installations default to On at 25%. An explicitly
 saved app default still wins, and explicit template settings override it.

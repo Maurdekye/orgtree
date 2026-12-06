@@ -4232,7 +4232,9 @@
     "apps/desktop/renderer/src/canvas/mail.tsx#OrgInboxModal",
     "apps/desktop/renderer/src/canvas/mailtagpicker.tsx#MailTagPicker",
     "apps/desktop/renderer/src/canvas/transfers.tsx#TransferPanel",
-    "apps/desktop/renderer/src/dm/DmPanel.tsx#DmPanel", "apps/desktop/renderer/src/canvas/sketchsheet.tsx#SketchSheet"
+    "apps/desktop/renderer/src/dm/DmPanel.tsx#DmPanel",
+    "apps/desktop/renderer/src/canvas/sketchsheet.tsx#SketchSheet",
+    "apps/desktop/renderer/src/canvas/reactions.tsx#ReactionPicker"
    ]
   },
   {
@@ -5531,7 +5533,8 @@
     "defaults:default_top_grant",
     "defaults:compact_at",
     "defaults:default_effort",
-    "defaults:auto_resume"
+    "defaults:auto_resume",
+    "defaults:reaction_wake"
    ],
    "purpose": "Default org settings: values new organizations start with (also the standalone form).",
    "must_cover": [
@@ -5569,6 +5572,10 @@
     {
      "file": "apps/desktop/renderer/src/shell/defaults.tsx",
      "label": "Auto-resume usage-limit-frozen agents after the reset time"
+    },
+    {
+     "file": "apps/desktop/renderer/src/shell/defaults.tsx",
+     "label": "Reactions wake agents"
     }
    ],
    "key_sources": [
@@ -5605,6 +5612,13 @@
      "file": "apps/desktop/renderer/src/shell/defaults.tsx",
      "needles": [
       "auto_resume"
+     ]
+    },
+    {
+     "key": "defaults:reaction_wake",
+     "file": "apps/desktop/renderer/src/shell/defaults.tsx",
+     "needles": [
+      "reaction_wake"
      ]
     }
    ]
@@ -6292,7 +6306,8 @@
    "registered": false,
    "covers": [
     "org:auto_cheap_compact.enabled",
-    "org:auto_cheap_compact.occ"
+    "org:auto_cheap_compact.occ",
+    "org:reaction_wake"
    ],
    "purpose": "Policies > reset a session before a known-cold turn.",
    "must_cover": [
@@ -6314,6 +6329,10 @@
     {
      "file": "apps/desktop/renderer/src/App.tsx",
      "label": "At or above a context occupancy of"
+    },
+    {
+     "file": "apps/desktop/renderer/src/App.tsx",
+     "label": "Reactions wake agents"
     }
    ],
    "key_sources": [
@@ -6331,6 +6350,13 @@
      "needles": [
       "auto_cheap_compact",
       "occ"
+     ]
+    },
+    {
+     "key": "org:reaction_wake",
+     "file": "apps/desktop/renderer/src/App.tsx",
+     "needles": [
+      "reaction_wake"
      ]
     }
    ]

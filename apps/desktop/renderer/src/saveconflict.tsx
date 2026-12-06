@@ -14,6 +14,7 @@ import type { ReactNode } from 'react'
 import { asVia, otherPerson, ownOrigin } from './people'
 import type { Via } from './people'
 import { fmtHm } from './timefmt'
+import { reactionWakeLabel } from './canvas/settinglabels'
 
 /** One field of a refused save. `stored` is the value now. Who changed it is
  *  `actor` (`@user` or an agent's name) and, for a user's change, the computer
@@ -99,8 +100,9 @@ export const agentFieldWords = (field: string): string => AGENT_FIELD_WORDS[fiel
 export function orgSettingWords(field: string, stored: unknown): { label: string; shown: string } {
   const labels: Record<string, string> = { org_name: 'the name', max_top_grant: 'the top-level grant cap', default_top_grant: 'the default top-level grant',
     compact_at: 'the compaction threshold', default_effort: 'the default effort', permission_mode: 'the permission mode',
-    default_visibility: 'the default visibility', default_account: 'the default account' }
+    default_visibility: 'the default visibility', default_account: 'the default account', reaction_wake: 'reactions wake agents' }
   const shown = field === 'compact_at' && typeof stored === 'number' ? `${Math.round(stored > 1 ? stored : stored * 100)}%`
+    : field === 'reaction_wake' ? reactionWakeLabel(stored)
     : typeof stored === 'string' ? stored || 'none' : stored == null ? 'none' : JSON.stringify(stored)
   return { label: labels[field] ?? field.replace(/_/g, ' '), shown }
 }

@@ -4,10 +4,15 @@ import type { OrgtreeToolGroup, ReactionWakeMode } from '../types'
 // notices that report a change to them (events/change.ts), so a setting reads
 // the same in both places (USER 2026-10-29 mb6da9f3ee862, maximal symmetry).
 
-export const REACTION_WAKE_OPTIONS: readonly (readonly [ReactionWakeMode, string])[] = []
+export const REACTION_WAKE_OPTIONS: readonly (readonly [ReactionWakeMode, string])[] = [
+  ['never', 'Never wake'],
+  ['first', 'Only first wakes'],
+  ['always', 'Always wake'],
+] as const
 
-export function reactionWakeLabel(_value: unknown): string {
-  return ''
+export function reactionWakeLabel(value: unknown): string {
+  const key = typeof value === 'string' ? value : 'first'
+  return REACTION_WAKE_OPTIONS.find(([k]) => k === key)?.[1] ?? 'Only first wakes'
 }
 
 export const VIS_OPTIONS = [
