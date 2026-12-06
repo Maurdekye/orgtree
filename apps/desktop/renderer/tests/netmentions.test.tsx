@@ -148,13 +148,16 @@ test("the avatar's tints are Hubchat's, dark and light", () => {
     '--net-av-org: #e3896b; --net-av-org-bg: rgba(217, 119, 87, .20);',
     '--net-av-chat: #7cc0ff; --net-av-chat-bg: rgba(124, 192, 255, .17);',
     '--net-av-person: #d4d4d4; --net-av-person-bg: #3a3a3d;',
+    '--net-av-system: #4fd1c5; --net-av-system-bg: rgba(79, 209, 197, .17);',
     '--net-av-custom: #c09cf7; --net-av-custom-bg: rgba(192, 156, 247, .17);',
     '--net-av-me: #f2c2b0; --net-av-me-bg: #6b3a2c;',
     '--net-av-org: #b04f2c; --net-av-org-bg: rgba(217, 119, 87, .18);',
     '--net-av-chat: #23679e; --net-av-chat-bg: rgba(35, 103, 158, .13);',
     '--net-av-person: #3b4450; --net-av-person-bg: #dde2e8;',
+    '--net-av-system: #0f766e; --net-av-system-bg: rgba(15, 118, 110, .13);',
     '--net-av-custom: #6e44b5; --net-av-custom-bg: rgba(110, 68, 181, .13);',
     '--net-av-me: #7a3420; --net-av-me-bg: #f3c9b8;',
+    'border-radius: 10%;',
   ]) assert.ok(css.includes(pair), pair)
 })
 
@@ -286,4 +289,42 @@ test('client_kinds: multi-hub rosters prefer client_kinds hubs and newer kind_at
   assert.equal(netMention('@net:svc.444444').kind, 'custom')
   assert.equal(netMention('@net:svc.444444').rawKind, 'my-service')
   assert.equal(netMention('@net:bot.555555').subtype, 'new')
+})
+
+test('client_kind_system: system and system/* render teal small-radius marks, tooltips, and multi-hub priority', async t => {
+  const f = fixture(t)
+  setHubchatInstalled(true)
+  setNetRoster('home', {
+    slug: 'home.000001',
+    hubs: [
+      { id: 'old', address: 'http://127.0.0.1:7370', enabled: true, connected: true, queued: 0, features: ['threads'], roster: [
+        { slug: 'cmd.666666', org_name: 'Command Bot', online: true, kind: 'org' },
+      ] },
+      { id: 'new', address: 'http://127.0.0.1:7372', enabled: true, connected: true, queued: 0, features: ['threads', 'client_kinds', 'client_kind_system'], roster: [
+        { slug: 'cmd.666666', org_name: 'Command Bot', online: true, kind: 'system', picture_owner: 'o6' },
+        { slug: 'weather.777777', org_name: 'Weather Bot', online: true, kind: 'System/Weather', picture_owner: 'o7' },
+        { slug: 'alice-deploy.888888', org_name: 'Deploy Bot', online: true, kind: 'system/Deploy', picture: pic(1), picture_owner: 'o8' },
+      ] },
+    ],
+  })
+  const view = await mountView(<div>
+    {['@net:cmd.666666', '@net:weather.777777', '@net:alice-deploy.888888'].map(a => <HubContactChip key={a} address={a} />)}
+  </div>, h => h)
+  t.after(() => view.unmount())
+  await inAct(async () => { await flush(6) })
+  const els = [...view.el.querySelectorAll<HTMLElement>('[data-hub-address]')]
+  assert.deepEqual(els.map(e => [e.dataset.netKind, e.dataset.netIcon]), [
+    ['system', 'letters'],
+    ['system', 'letters'],
+    ['system', 'picture'],
+  ])
+  assert.ok(els[0]!.classList.contains('net-system'))
+  assert.ok(els[0]!.querySelector('.net-av-system.net-mark-system'))
+  assert.ok(els[1]!.querySelector('.net-av-system.net-mark-system'))
+  assert.ok(els[2]!.querySelector('.net-mark-picture.net-mark-system'))
+  assert.equal(els[0]!.title, 'Online · system\nCommand Bot\n@net:cmd.666666\nOpen @net:cmd.666666 in Hubchat')
+  assert.equal(els[1]!.title, 'Online · system · System/Weather\nWeather Bot\n@net:weather.777777\nOpen @net:weather.777777 in Hubchat')
+  assert.equal(netKindLabel(netMention('@net:cmd.666666')), 'System')
+  assert.equal(netKindLabel(netMention('@net:weather.777777')), 'System · System/Weather')
+  assert.ok(f.pictures().some(u => u.includes('alice-deploy.888888')), 'system picture is fetched when advertised')
 })
