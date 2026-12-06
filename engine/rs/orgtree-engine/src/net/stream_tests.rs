@@ -310,3 +310,33 @@ async fn e5_the_handshake_has_no_origin_and_no_secret_in_the_url() {
     assert_eq!(bodies.len(), 1);
     assert_eq!(bodies[0]["client_kinds"], json!(true), "WS poll frames must declare client_kinds opt-in");
 }
+
+#[tokio::test]
+async fn e6_poll_frame_forwards_reactions_when_present_and_omits_when_absent() {
+    let f = fake(&["poll", "stream", "threads", "reactions"]).await;
+    let mut c = Carrier::with_time_div(600);
+    let ask_both = json!({
+        "threads": { "ann.fake": "7" },
+        "reactions": { "ann.fake": "42" },
+    });
+    let (s, _) = answer(
+        tokio::time::timeout(Duration::from_secs(5), c.poll(&f.addr, "ann.fake:secret", 0, Some(&ask_both)))
+            .await
+            .expect("poll finished"),
+    );
+    assert_eq!(s, 200);
+    let ask_threads_only = json!({ "threads": { "ann.fake": "7" } });
+    let (s, _) = answer(
+        tokio::time::timeout(Duration::from_secs(5), c.poll(&f.addr, "ann.fake:secret", 0, Some(&ask_threads_only)))
+            .await
+            .expect("poll finished"),
+    );
+    assert_eq!(s, 200);
+
+    let bodies = f.state.lock().unwrap().bodies.clone();
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0]["threads"], json!({ "ann.fake": "7" }));
+    assert_eq!(bodies[0]["reactions"], json!({ "ann.fake": "42" }));
+    assert_eq!(bodies[1]["threads"], json!({ "ann.fake": "7" }));
+    assert!(bodies[1].get("reactions").is_none(), "older hubs must not receive reactions key");
+}

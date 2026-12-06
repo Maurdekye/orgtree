@@ -717,3 +717,554 @@ async fn mail_projections_attach_reactions_and_resolve_live_renames() {
     let c_ab = conv_val["messages"].as_array().unwrap().iter().find(|m| m["id"] == "m-ab").unwrap();
     assert_eq!(c_ab["reactions"][0]["emoji"], "👀");
 }
+
+// ---------------------------------------------------------------- Hub-synced reactions (Mail hub 2.9.0)
+
+struct MockHubState {
+    features: Vec<String>,
+    version: String,
+    react_status: u16,
+    react_body: Value,
+    retry_after: Option<String>,
+    posts: Vec<(String, Option<String>, Value)>,
+}
+
+struct MockHub {
+    addr: String,
+    state: Arc<std::sync::Mutex<MockHubState>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for MockHub {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn start_mock_hub(version: &str, features: &[&str]) -> MockHub {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = format!("http://{}", listener.local_addr().unwrap());
+    let state = Arc::new(std::sync::Mutex::new(MockHubState {
+        features: features.iter().map(|s| s.to_string()).collect(),
+        version: version.to_string(),
+        react_status: 200,
+        react_body: json!({ "ok": true, "changed": true, "reactions": [] }),
+        retry_after: None,
+        posts: Vec::new(),
+    }));
+    let st = state.clone();
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else { break };
+            let st = st.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 32768];
+                let Ok(n) = sock.read(&mut buf).await else { return };
+                if n == 0 {
+                    return;
+                }
+                let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                let mut parts = raw.splitn(2, "\r\n\r\n");
+                let head = parts.next().unwrap_or("");
+                let mut body_str = parts.next().unwrap_or("").to_string();
+                let mut content_len = 0usize;
+                let mut auth_hdr: Option<String> = None;
+                for line in head.lines().skip(1) {
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.eq_ignore_ascii_case("content-length") {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        } else if k.eq_ignore_ascii_case("x-org-auth") {
+                            auth_hdr = Some(v.trim().to_string());
+                        }
+                    }
+                }
+                while body_str.len() < content_len {
+                    let mut extra = vec![0u8; 8192];
+                    let Ok(m) = sock.read(&mut extra).await else { break };
+                    if m == 0 {
+                        break;
+                    }
+                    body_str.push_str(&String::from_utf8_lossy(&extra[..m]));
+                }
+                let req_line = head.lines().next().unwrap_or("");
+                let path = req_line.split_whitespace().nth(1).unwrap_or("/");
+                let (status, extra_hdr, resp_body) = {
+                    let mut guard = st.lock().unwrap();
+                    if path.starts_with("/healthz") {
+                        let b = json!({
+                            "ok": true,
+                            "name": "mock-hub",
+                            "version": guard.version,
+                            "features": guard.features,
+                        });
+                        (200u16, String::new(), b)
+                    } else if path.starts_with("/api/reactions") {
+                        let parsed: Value = serde_json::from_str(&body_str).unwrap_or(Value::Null);
+                        guard.posts.push((path.to_string(), auth_hdr, parsed));
+                        let extra = guard
+                            .retry_after
+                            .as_ref()
+                            .map(|r| format!("Retry-After: {r}\r\n"))
+                            .unwrap_or_default();
+                        (guard.react_status, extra, guard.react_body.clone())
+                    } else {
+                        (404u16, String::new(), json!({ "detail": "not found" }))
+                    }
+                };
+                let bytes = resp_body.to_string();
+                let resp = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\n{extra_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n{bytes}",
+                    bytes.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    MockHub { addr, state, task }
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn hub_outbound_capability_gate_ref_counting_offline_collapse_and_drain() {
+    let w = world().await;
+    let a1 = w.agent(w.org_id, "alpha", "live").await;
+    let a2 = w.agent(w.org_id, "beta", "live").await;
+
+    let hub_old = start_mock_hub("2.8.0", &["last_active", "threads", "client_kinds"]).await;
+    let hub_new = start_mock_hub("2.9.0", &["last_active", "threads", "client_kinds", "reactions"]).await;
+    crate::net::fixture_hubs(
+        &w.e,
+        w.org_id,
+        "acme.123456",
+        &[
+            ("old28", &hub_old.addr, Some("2.8.0"), &["alice.3f9c2a"]),
+            ("new29", &hub_new.addr, Some("2.9.0"), &["alice.3f9c2a"]),
+        ],
+    );
+
+    // 1. Old hub (2.8.0 without "reactions") refuses cleanly naming the hub (Q1-A).
+    w.c.execute(
+        "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, by_name, state, net_id, hub, sender_agent_id)
+         VALUES ('x-old', $1, 'in', '@net:alice.3f9c2a', 'from old hub', 'alice', 'delivered', 'net-old-1', 'old28', NULL)",
+        &[&w.org_id],
+    ).await.unwrap();
+    w.c.execute(
+        "INSERT INTO ot.mail (uid, org_id, sender, recipient_kind, recipient_agent_id, recipient_name, kind, body, state, extra)
+         VALUES ('m-old', $1, '@net:alice.3f9c2a', 'agent', $2, 'alpha', 'message', 'from old hub', 'delivered', $3)",
+        &[&w.org_id, &a1, &json!({"org_inbox_source": "x-old"})],
+    ).await.unwrap();
+    let err = agent_react(&w.e, w.org_id, a1, "alpha", "m-old", "👍", Op::Add).await.unwrap_err().to_string();
+    assert!(err.contains("old28") && err.contains("2.9.0"), "expected hub name & 2.9.0 refusal, got: {err}");
+    assert_eq!(w.count("SELECT count(*) FROM ot.net_pending_reactions").await, 0);
+
+    // 2. Unsent queued outbound message refuses cleanly.
+    w.c.execute(
+        "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, by_name, state, net_id, hub, sender_agent_id)
+         VALUES ('x-queued', $1, 'out', '@net:alice.3f9c2a', 'still queued', 'alpha', 'queued', 'net-q-1', NULL, $2)",
+        &[&w.org_id, &a1],
+    ).await.unwrap();
+    let err_q = agent_react(&w.e, w.org_id, a1, "alpha", "x-queued", "👍", Op::Add).await.unwrap_err().to_string();
+    assert!(err_q.contains("unsent") || err_q.contains("hub"), "expected unsent refusal, got: {err_q}");
+
+    // 3. Hub 2.9.0 message: ref-counting (0->1 queues, 1->2 local, offline collapse 2->1->0->1 -> 1 POST).
+    w.c.execute(
+        "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, by_name, state, net_id, hub, sender_agent_id)
+         VALUES ('x-new', $1, 'in', '@net:alice.3f9c2a', 'from 2.9 hub', 'alice', 'delivered', 'net-new-1', 'new29', NULL)",
+        &[&w.org_id],
+    ).await.unwrap();
+    w.c.execute(
+        "INSERT INTO ot.mail (uid, org_id, sender, recipient_kind, recipient_agent_id, recipient_name, kind, body, state, extra)
+         VALUES ('m-n1', $1, '@net:alice.3f9c2a', 'agent', $2, 'alpha', 'message', 'from 2.9 hub', 'delivered', $4),
+                ('m-n2', $1, '@net:alice.3f9c2a', 'agent', $3, 'beta', 'message', 'from 2.9 hub', 'delivered', $4)",
+        &[&w.org_id, &a1, &a2, &json!({"org_inbox_source": "x-new"})],
+    ).await.unwrap();
+
+    let r1 = agent_react(&w.e, w.org_id, a1, "alpha", "m-n1", "👍", Op::Add).await.unwrap();
+    assert_eq!(r1.hub_delivery, "queued");
+    assert_eq!(w.count("SELECT count(*) FROM ot.net_pending_reactions WHERE net_id='net-new-1' AND op='add'").await, 1);
+
+    let r2 = agent_react(&w.e, w.org_id, a2, "beta", "m-n2", "👍", Op::Add).await.unwrap();
+    assert_eq!(r2.hub_delivery, "local", "1->2 ref-count must send zero extra hub traffic");
+    assert_eq!(w.count("SELECT count(*) FROM ot.net_pending_reactions WHERE net_id='net-new-1'").await, 1);
+
+    // Offline collapse: 2->1 (local), 1->0 (collapses pending row to remove), 0->1 (collapses back to add).
+    let r3 = agent_react(&w.e, w.org_id, a1, "alpha", "m-n1", "👍", Op::Remove).await.unwrap();
+    assert_eq!(r3.hub_delivery, "local");
+    let r4 = agent_react(&w.e, w.org_id, a2, "beta", "m-n2", "👍", Op::Remove).await.unwrap();
+    assert_eq!(r4.hub_delivery, "queued");
+    assert_eq!(w.count("SELECT count(*) FROM ot.net_pending_reactions WHERE net_id='net-new-1' AND op='remove'").await, 1);
+    let r5 = agent_react(&w.e, w.org_id, a1, "alpha", "m-n1", "👍", Op::Add).await.unwrap();
+    assert_eq!(r5.hub_delivery, "queued");
+    assert_eq!(w.count("SELECT count(*) FROM ot.net_pending_reactions WHERE net_id='net-new-1' AND op='add'").await, 1);
+
+    // Drain sends ONE POST /api/reactions with org hub address only (never agent name!).
+    let parts = w.e.net.parts.load_full();
+    crate::net::reactions::drain(&w.e, &parts).await;
+    assert_eq!(w.count("SELECT count(*) FROM ot.net_pending_reactions WHERE net_id='net-new-1'").await, 0);
+    {
+        let posts = &hub_new.state.lock().unwrap().posts;
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].0, "/api/reactions");
+        assert_eq!(posts[0].1.as_deref(), Some("acme.123456:s3cret"));
+        assert_eq!(posts[0].2["message_id"], "net-new-1");
+        assert_eq!(posts[0].2["emoji"], "👍");
+        assert_eq!(posts[0].2["op"], "add");
+        assert_eq!(posts[0].2["slug"], "acme.123456");
+        assert!(!posts[0].2.to_string().contains("alpha"), "internal agent name must never cross wire");
+    }
+
+    // 4. Rate limit 429 keeps pending row with Retry-After backoff.
+    {
+        let mut st = hub_new.state.lock().unwrap();
+        st.react_status = 429;
+        st.retry_after = Some("15".into());
+        st.react_body = json!({ "detail": "rate limited", "retry_after": 15 });
+    }
+    agent_react(&w.e, w.org_id, a1, "alpha", "m-n1", "❤️", Op::Add).await.unwrap();
+    crate::net::reactions::drain(&w.e, &parts).await;
+    let tries_429: i32 = w.c
+        .query_one("SELECT tries FROM ot.net_pending_reactions WHERE net_id='net-new-1' AND emoji='❤️'", &[])
+        .await.unwrap().get(0);
+    assert_eq!(tries_429, 1);
+    assert_eq!(w.count("SELECT count(*) FROM ot.mail_reactions WHERE target_uid='x-new' AND emoji='❤️'").await, 1);
+
+    // 5. Terminal 403/404/422 drops pending row and reverts local optimistic add.
+    w.c.execute("UPDATE ot.net_pending_reactions SET next_at = now() - interval '1 second' WHERE net_id='net-new-1' AND emoji='❤️'", &[]).await.unwrap();
+    {
+        let mut st = hub_new.state.lock().unwrap();
+        st.react_status = 403;
+        st.retry_after = None;
+        st.react_body = json!({ "detail": "blocked", "blocked_by": "alice.3f9c2a" });
+    }
+    crate::net::reactions::drain(&w.e, &parts).await;
+    assert_eq!(w.count("SELECT count(*) FROM ot.net_pending_reactions WHERE net_id='net-new-1' AND emoji='❤️'").await, 0);
+    assert_eq!(w.count("SELECT count(*) FROM ot.mail_reactions WHERE target_uid='x-new' AND emoji='❤️'").await, 0, "terminal 403 must revert optimistic local add");
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn hub_inbound_multi_hub_union_no_wipe_no_double_wake_and_self_echo_filter() {
+    let w = world().await;
+    let alpha = w.agent(w.org_id, "alpha", "live").await;
+    w.set_wake(w.org_id, "first").await;
+
+    w.c.execute(
+        "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, by_name, state, net_id, hub, sender_agent_id)
+         VALUES ('x-mh', $1, 'out', '@net:alice.3f9c2a', 'Multi-hub outbound', 'alpha', 'sent', 'net-mh-1', 'hub-a', $2)",
+        &[&w.org_id, &alpha],
+    ).await.unwrap();
+    // Seed live cursors for both hubs (past bootstrap).
+    w.c.execute(
+        "INSERT INTO ot.net_reaction_cursors (org_id, hub_id, cursor) VALUES ($1, 'hub-a', '1'), ($1, 'hub-b', '1')",
+        &[&w.org_id],
+    ).await.unwrap();
+
+    let t0 = chrono::DateTime::parse_from_rfc3339("2026-12-06T14:00:00.000Z").unwrap().with_timezone(&Utc);
+    let t1 = chrono::DateTime::parse_from_rfc3339("2026-12-06T14:00:05.000Z").unwrap().with_timezone(&Utc);
+
+    // Hub A delivers our own org echo + alice ❤️: own echo skipped, alice wakes alpha once.
+    apply_hub_reaction_page(
+        &w.e,
+        w.org_id,
+        "hub-a",
+        "acme.123456",
+        &[HubReactionChange {
+            message_id: "net-mh-1".into(),
+            reactions: vec![
+                HubReactionItem { by: "acme.123456".into(), emoji: "👍".into(), at: t0 },
+                HubReactionItem { by: "alice.3f9c2a".into(), emoji: "❤".into(), at: t1 },
+            ],
+        }],
+        "2",
+        false,
+        false,
+    ).await.unwrap();
+
+    assert_eq!(w.count("SELECT count(*) FROM ot.net_hub_reactions WHERE org_inbox_uid='x-mh'").await, 1, "own org echo must not enter net_hub_reactions");
+    assert_eq!(w.count("SELECT count(*) FROM ot.mail_reactions WHERE target_uid='x-mh' AND actor_kind='net' AND emoji='❤️'").await, 1);
+    assert_eq!(w.count("SELECT count(*) FROM ot.mail WHERE kind='reaction' AND recipient_agent_id IS NOT NULL").await, 1);
+    let cur_a: String = w.c.query_one("SELECT cursor FROM ot.net_reaction_cursors WHERE org_id=$1 AND hub_id='hub-a'", &[&w.org_id]).await.unwrap().get(0);
+    assert_eq!(cur_a, "2");
+
+    // Hub B delivers [] -> must NEVER wipe Hub A's reaction!
+    apply_hub_reaction_page(
+        &w.e,
+        w.org_id,
+        "hub-b",
+        "acme.123456",
+        &[HubReactionChange { message_id: "net-mh-1".into(), reactions: vec![] }],
+        "2",
+        false,
+        false,
+    ).await.unwrap();
+    assert_eq!(w.count("SELECT count(*) FROM ot.mail_reactions WHERE target_uid='x-mh' AND actor_kind='net' AND emoji='❤️'").await, 1);
+    assert_eq!(w.count("SELECT count(*) FROM ot.mail_reaction_notices").await, 0);
+
+    // Switch to "always", mark prior wake delivered; Hub B now also reports alice ❤️ -> union unchanged, 0 duplicate wake!
+    w.set_wake(w.org_id, "always").await;
+    w.c.execute("UPDATE ot.mail SET state='delivered' WHERE kind='reaction'", &[]).await.unwrap();
+    apply_hub_reaction_page(
+        &w.e,
+        w.org_id,
+        "hub-b",
+        "acme.123456",
+        &[HubReactionChange {
+            message_id: "net-mh-1".into(),
+            reactions: vec![HubReactionItem { by: "alice.3f9c2a".into(), emoji: "❤️".into(), at: t1 }],
+        }],
+        "3",
+        false,
+        false,
+    ).await.unwrap();
+    assert_eq!(w.count("SELECT count(*) FROM ot.mail WHERE kind='reaction'").await, 1, "multi-hub dup must produce 0 wakes even under always");
+
+    // Hub A drops alice ❤️ while Hub B still holds it -> still present!
+    apply_hub_reaction_page(
+        &w.e,
+        w.org_id,
+        "hub-a",
+        "acme.123456",
+        &[HubReactionChange { message_id: "net-mh-1".into(), reactions: vec![] }],
+        "3",
+        false,
+        false,
+    ).await.unwrap();
+    assert_eq!(w.count("SELECT count(*) FROM ot.mail_reactions WHERE target_uid='x-mh' AND actor_kind='net'").await, 1);
+
+    // Hub B also drops alice ❤️ -> union now empty -> removed + passive removal notice, 0 wakes.
+    apply_hub_reaction_page(
+        &w.e,
+        w.org_id,
+        "hub-b",
+        "acme.123456",
+        &[HubReactionChange { message_id: "net-mh-1".into(), reactions: vec![] }],
+        "4",
+        false,
+        false,
+    ).await.unwrap();
+    assert_eq!(w.count("SELECT count(*) FROM ot.mail_reactions WHERE target_uid='x-mh' AND actor_kind='net'").await, 0);
+    assert_eq!(w.count("SELECT count(*) FROM ot.mail_reaction_notices WHERE target_uid='x-mh' AND delta='removed'").await, 1);
+    assert_eq!(w.count("SELECT count(*) FROM ot.mail WHERE kind='reaction'").await, 1);
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn hub_inbound_upgrade_bootstrap_multipage_offline_catchup_and_reset() {
+    let w = world().await;
+    let alpha = w.agent(w.org_id, "alpha", "live").await;
+    w.set_wake(w.org_id, "first").await;
+
+    for (uid, nid) in [("x-h1", "net-h1"), ("x-h2", "net-h2"), ("x-off", "net-off"), ("x-alw", "net-alw")] {
+        w.c.execute(
+            "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, by_name, state, net_id, hub, sender_agent_id)
+             VALUES ($1, $2, 'out', '@net:alice.3f9c2a', $1, 'alpha', 'sent', $3, 'hub-a', $4)",
+            &[&uid, &w.org_id, &nid, &alpha],
+        ).await.unwrap();
+    }
+
+    let t1 = chrono::DateTime::parse_from_rfc3339("2026-12-06T14:00:01.000Z").unwrap().with_timezone(&Utc);
+    let t2 = chrono::DateTime::parse_from_rfc3339("2026-12-06T14:00:02.000Z").unwrap().with_timezone(&Utc);
+    let t3 = chrono::DateTime::parse_from_rfc3339("2026-12-06T14:00:03.000Z").unwrap().with_timezone(&Utc);
+
+    // 1. Multi-page silent upgrade bootstrap (page 1 more=true -> boot:10; page 2 more=false -> 20).
+    apply_hub_reaction_page(
+        &w.e, w.org_id, "hub-a", "acme.123456",
+        &[HubReactionChange {
+            message_id: "net-h1".into(),
+            reactions: vec![HubReactionItem { by: "alice.3f9c2a".into(), emoji: "👍".into(), at: t1 }],
+        }],
+        "10", true, true,
+    ).await.unwrap();
+    let c1: String = w.c.query_one("SELECT cursor FROM ot.net_reaction_cursors WHERE org_id=$1 AND hub_id='hub-a'", &[&w.org_id]).await.unwrap().get(0);
+    assert_eq!(c1, "boot:10");
+    assert_eq!(w.count("SELECT count(*) FROM ot.mail WHERE kind='reaction'").await, 0);
+    assert_eq!(w.count("SELECT count(*) FROM ot.mail_reaction_notices").await, 0);
+    assert_eq!(w.count("SELECT count(*) FROM ot.mail_reaction_state WHERE target_uid='x-h1'").await, 1);
+
+    apply_hub_reaction_page(
+        &w.e, w.org_id, "hub-a", "acme.123456",
+        &[HubReactionChange {
+            message_id: "net-h2".into(),
+            reactions: vec![HubReactionItem { by: "bob.2".into(), emoji: "👀".into(), at: t1 }],
+        }],
+        "20", true, false,
+    ).await.unwrap();
+    let c2: String = w.c.query_one("SELECT cursor FROM ot.net_reaction_cursors WHERE org_id=$1 AND hub_id='hub-a'", &[&w.org_id]).await.unwrap().get(0);
+    assert_eq!(c2, "20");
+    assert_eq!(w.count("SELECT count(*) FROM ot.mail WHERE kind='reaction'").await, 0);
+    assert_eq!(w.count("SELECT count(*) FROM ot.mail_reaction_notices").await, 0);
+    assert_eq!(w.count("SELECT count(*) FROM ot.mail_reaction_state WHERE target_uid='x-h2'").await, 1);
+
+    // Live reaction on already-bootstrapped x-h1 must NOT wake under "first" (routes to passive notice).
+    apply_hub_reaction_page(
+        &w.e, w.org_id, "hub-a", "acme.123456",
+        &[HubReactionChange {
+            message_id: "net-h1".into(),
+            reactions: vec![
+                HubReactionItem { by: "alice.3f9c2a".into(), emoji: "👍".into(), at: t1 },
+                HubReactionItem { by: "carol.3".into(), emoji: "🔥".into(), at: t2 },
+            ],
+        }],
+        "21", false, false,
+    ).await.unwrap();
+    assert_eq!(w.count("SELECT count(*) FROM ot.mail WHERE kind='reaction'").await, 0);
+    assert_eq!(w.count("SELECT count(*) FROM ot.mail_reaction_notices WHERE target_uid='x-h1' AND emoji='🔥'").await, 1);
+
+    // 2. Offline catch-up ordering: bob @ t2 listed before alice @ t1 -> alice @ t1 wins first latch, bob @ t2 passive notice!
+    apply_hub_reaction_page(
+        &w.e, w.org_id, "hub-a", "acme.123456",
+        &[HubReactionChange {
+            message_id: "net-off".into(),
+            reactions: vec![
+                HubReactionItem { by: "bob.2".into(), emoji: "❤️".into(), at: t2 },
+                HubReactionItem { by: "alice.1".into(), emoji: "👍".into(), at: t1 },
+            ],
+        }],
+        "22", false, false,
+    ).await.unwrap();
+    let first_actor: String = w.c.query_one("SELECT first_actor_id FROM ot.mail_reaction_state WHERE target_uid='x-off'", &[]).await.unwrap().get(0);
+    assert_eq!(first_actor, "@net:alice.1", "earliest timestamp must claim first-wake latch");
+    assert_eq!(w.count("SELECT count(*) FROM ot.mail WHERE kind='reaction'").await, 1);
+    assert_eq!(w.count("SELECT count(*) FROM ot.mail_reaction_notices WHERE target_uid='x-off' AND actor_id='@net:bob.2'").await, 1);
+
+    // 3. Hub reset replay + "always" burst coalescing + pre-delivery retract cancel.
+    w.set_wake(w.org_id, "always").await;
+    apply_hub_reaction_page(
+        &w.e, w.org_id, "hub-a", "acme.123456",
+        &[HubReactionChange {
+            message_id: "net-alw".into(),
+            reactions: vec![
+                HubReactionItem { by: "alice.1".into(), emoji: "👍".into(), at: t1 },
+                HubReactionItem { by: "bob.2".into(), emoji: "🔥".into(), at: t2 },
+            ],
+        }],
+        "23", false, false,
+    ).await.unwrap();
+    // Both external peers have distinct trust buckets (ext:@net:alice.1 vs ext:@net:bob.2) so trust boundaries never mix,
+    // while two reactions from alice.1 coalesce into one pending row!
+    apply_hub_reaction_page(
+        &w.e, w.org_id, "hub-a", "acme.123456",
+        &[HubReactionChange {
+            message_id: "net-alw".into(),
+            reactions: vec![
+                HubReactionItem { by: "alice.1".into(), emoji: "👍".into(), at: t1 },
+                HubReactionItem { by: "alice.1".into(), emoji: "✅".into(), at: t3 },
+                HubReactionItem { by: "bob.2".into(), emoji: "🔥".into(), at: t2 },
+            ],
+        }],
+        "24", false, false,
+    ).await.unwrap();
+    let alice_pending: i64 = w.c.query_one(
+        "SELECT count(*) FROM ot.mail WHERE kind='reaction' AND state='pending' AND extra->'reaction_target'->>'uid'='x-alw' AND extra->>'reaction_bucket'='ext:@net:alice.1'",
+        &[],
+    ).await.unwrap().get(0);
+    assert_eq!(alice_pending, 1, "same-peer burst must coalesce in-place into one pending wake row");
+
+    // Pre-delivery retract: both alice.1 reactions vanish -> pending wake row for alice.1 is deleted cleanly!
+    apply_hub_reaction_page(
+        &w.e, w.org_id, "hub-a", "acme.123456",
+        &[HubReactionChange {
+            message_id: "net-alw".into(),
+            reactions: vec![HubReactionItem { by: "bob.2".into(), emoji: "🔥".into(), at: t2 }],
+        }],
+        "25", false, false,
+    ).await.unwrap();
+    let alice_after: i64 = w.c.query_one(
+        "SELECT count(*) FROM ot.mail WHERE kind='reaction' AND state='pending' AND extra->'reaction_target'->>'uid'='x-alw' AND extra->>'reaction_bucket'='ext:@net:alice.1'",
+        &[],
+    ).await.unwrap().get(0);
+    assert_eq!(alice_after, 0, "retracted pending adds must cancel the wake row");
+    assert_eq!(w.count("SELECT count(*) FROM ot.mail_reaction_notices WHERE target_uid='x-alw' AND actor_id='@net:alice.1'").await, 0);
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn hub_poller_end_to_end_messages_before_reactions_and_re_register() {
+    let w = world().await;
+    let hub_old = start_mock_hub("2.8.0", &["last_active", "threads", "client_kinds"]).await;
+    let hub_new = start_mock_hub("2.9.0", &["last_active", "threads", "client_kinds", "reactions"]).await;
+    crate::net::fixture_hubs(
+        &w.e,
+        w.org_id,
+        "acme.123456",
+        &[
+            ("old28", &hub_old.addr, Some("2.8.0"), &["alice.3f9c2a"]),
+            ("new29", &hub_new.addr, Some("2.9.0"), &["alice.3f9c2a"]),
+        ],
+    );
+    let parts = w.e.net.parts.load_full();
+    let part = parts[0].clone();
+
+    // 1. Old hub omits "reactions" from poll body.
+    let mut ask_old = Some(json!({ "threads": { "acme.123456": "1" }, "client_kinds": true }));
+    let sent_old = crate::net::reactions::attach_poll(
+        &w.e,
+        &[(part.clone(), "old28".into())],
+        &hub_old.addr,
+        &mut ask_old,
+        &[(w.org_id, "1".into())],
+        &HashSet::new(),
+    ).await;
+    assert!(sent_old.is_empty());
+    assert!(ask_old.as_ref().unwrap().get("reactions").is_none());
+
+    // 2. New hub attaches "reactions": { "acme.123456": "" } with bootstrap=true.
+    let mut ask_new = Some(json!({ "threads": { "acme.123456": "1" }, "client_kinds": true }));
+    let sent_new = crate::net::reactions::attach_poll(
+        &w.e,
+        &[(part.clone(), "new29".into())],
+        &hub_new.addr,
+        &mut ask_new,
+        &[(w.org_id, "1".into())],
+        &HashSet::new(),
+    ).await;
+    assert_eq!(sent_new.len(), 1);
+    assert!(sent_new[0].bootstrap);
+    assert_eq!(ask_new.as_ref().unwrap()["reactions"], json!({ "acme.123456": "" }));
+
+    // 3. Same poll delivers a new message AND its reaction: message stored first, then reactions::heard attaches it!
+    w.c.execute(
+        "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, by_name, state, net_id, hub)
+         VALUES ('x-in1', $1, 'in', '@net:alice.3f9c2a', 'Hello with reaction', 'alice', 'delivered', 'net-in-1', 'new29')",
+        &[&w.org_id],
+    ).await.unwrap();
+    let poll_answer = json!({
+        "reactions": {
+            "acme.123456": {
+                "cursor": "7",
+                "more": false,
+                "changes": [{
+                    "message_id": "net-in-1",
+                    "reactions": [{ "by": "alice.3f9c2a", "emoji": "👀", "at": "2026-12-06T15:00:00.000Z" }]
+                }]
+            }
+        }
+    });
+    let more = crate::net::reactions::heard(&w.e, &[(part.clone(), "new29".into())], &poll_answer, &sent_new).await;
+    assert!(!more);
+    let rx = list_for_target(&w.c, w.org_id, "org_inbox", "x-in1").await.unwrap();
+    assert_eq!(rx.len(), 1);
+    assert_eq!(rx[0]["emoji"], "👀");
+    assert_eq!(rx[0]["actor_id"], "@net:alice.3f9c2a");
+
+    // 4. Re-registration resets existing live cursor to "" without deleting the row (stays non-bootstrap!).
+    crate::net::reactions::registered(&w.e, w.org_id, "new29").await;
+    let cur_after: String = w.c.query_one("SELECT cursor FROM ot.net_reaction_cursors WHERE org_id=$1 AND hub_id='new29'", &[&w.org_id]).await.unwrap().get(0);
+    assert_eq!(cur_after, "");
+    let mut ask_after = None;
+    let sent_after = crate::net::reactions::attach_poll(
+        &w.e,
+        &[(part, "new29".into())],
+        &hub_new.addr,
+        &mut ask_after,
+        &[],
+        &HashSet::new(),
+    ).await;
+    assert_eq!(sent_after.len(), 1);
+    assert!(!sent_after[0].bootstrap, "re-registration after live cursor must keep bootstrap=false");
+}

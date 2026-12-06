@@ -47,6 +47,7 @@ pub(crate) mod transport;
 pub(crate) mod typing;
 pub(crate) mod presence;
 pub(crate) mod profile;
+pub(crate) mod reactions;
 
 pub const LOCAL_HUB_ID: &str = "local";
 pub const DEFAULT_HUB_ADDRESS: &str = "http://127.0.0.1:7370";
@@ -210,7 +211,7 @@ pub struct Net {
     /// running long polls: hub address → (its registered members, stop token)
     pollers: papaya::HashMap<String, (String, CancellationToken)>,
     /// the participants of the last pass
-    parts: ArcSwap<Vec<Part>>,
+    pub(crate) parts: ArcSwap<Vec<Part>>,
     /// Typing heartbeats for Hubchat (`typing`): memory only.
     pub(crate) typing: typing::State,
     /// What each org last told each hub about being busy (`presence`).

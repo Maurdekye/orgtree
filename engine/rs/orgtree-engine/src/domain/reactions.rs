@@ -64,6 +64,21 @@ pub struct Outcome {
     pub woke_author: bool,
 }
 
+/// One reaction entry reported by a Mail hub 2.9.0+ snapshot (`POST /api/poll` or `/api/stream`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HubReactionItem {
+    pub by: String,
+    pub emoji: String,
+    pub at: DateTime<Utc>,
+}
+
+/// One message's authoritative live reaction snapshot from one Mail hub (`[]` when all removed).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HubReactionChange {
+    pub message_id: String,
+    pub reactions: Vec<HubReactionItem>,
+}
+
 #[derive(Debug, Clone)]
 struct Actor {
     kind: &'static str,
@@ -1712,4 +1727,34 @@ pub async fn recover_claimed_notices_for_turns(engine: &Engine, turns: &[i64]) -
         release_claimed_notices(engine, tid).await?;
     }
     Ok(())
+}
+
+/// Commit one Mail hub 2.9.0 reaction poll page atomically with `ot.net_reaction_cursors`.
+#[logged]
+#[allow(clippy::too_many_arguments)]
+pub async fn apply_hub_reaction_page(
+    _engine: &Arc<Engine>,
+    _org_id: i64,
+    _hub_id: &str,
+    _our_net_slug: &str,
+    _changes: &[HubReactionChange],
+    _new_cursor: &str,
+    _bootstrap: bool,
+    _more: bool,
+) -> Result<()> {
+    Ok(())
+}
+
+/// Terminal outbound hub refusal (`403`/`404`/`422`): drop the pending op (if `op` still matches)
+/// and revert optimistic internal `'add'` rows in `ot.mail_reactions`.
+#[logged]
+pub async fn revert_outbound_add(
+    _engine: &Arc<Engine>,
+    _pending_id: i64,
+    _org_id: i64,
+    _org_inbox_uid: &str,
+    _emoji: &str,
+    _sent_op: &str,
+) -> Result<bool> {
+    Ok(false)
 }

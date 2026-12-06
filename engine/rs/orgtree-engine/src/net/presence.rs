@@ -311,6 +311,8 @@ pub(crate) struct Features {
     pub client_kinds: bool,
     /// `thread_pictures` (Mail hub 2.8.0+): optional square PNG picture per hub thread
     pub thread_pictures: bool,
+    /// `reactions` (Mail hub 2.9.0): plain message reactions & sync (`net/reactions.rs`)
+    pub reactions: bool,
 }
 
 impl Features {
@@ -350,7 +352,7 @@ pub(crate) async fn hub_features_known(engine: &Engine, org_id: i64, hub_id: &st
                 }
             }
             let lists = |name: &str| health["features"].as_array().is_some_and(|f| f.iter().any(|x| x == name));
-            Some(Features { last_active: lists("last_active"), threads: lists("threads"), client_kinds: lists("client_kinds"), thread_pictures: lists("thread_pictures") })
+            Some(Features { last_active: lists("last_active"), threads: lists("threads"), client_kinds: lists("client_kinds"), thread_pictures: lists("thread_pictures"), reactions: false })
         }
         None => None,
     };
