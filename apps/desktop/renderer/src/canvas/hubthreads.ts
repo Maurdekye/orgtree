@@ -571,13 +571,20 @@ export interface ThreadPresetRow {
   weak: string[]
   /** its other saved binders (several while the org allows several holders) */
   more_binders?: string[]
+  /** with more_binders: every saved binder with its kind, the first first, so the preview names each as it is */
+  binders?: { name: string; kind: 'agent' | 'project' }[]
 }
-/** A preset's links in words: `-> scout`, `-> project intake, weak links: kid, lee`, `no binder, weak links: kid`. */
-export function presetLinksWords(p: { binder?: { name: string; kind?: string } | null; binders?: readonly { name: string; kind?: string }[] | null; binder_missing?: boolean; weak?: readonly ({ name: string } | string)[] | null }): string {
-  const weak = (p.weak ?? []).map((w) => typeof w === 'string' ? w : w.name)
+type PresetLink = { name: string; kind?: string } | string
+/** A preset's links in words: `-> scout`, `-> project intake, weak links: kid, lee`, `no binder, weak links: kid`.
+ *  Takes every shape a preset comes in: a thread's links (`binders`, `{ name, kind }`), the save preview's rows
+ *  (`binder` + `more_binders`), and the engine's template JSON (`/api/templates/resolve`, hub_thread_ops
+ *  ThreadPreset: `binder`, `more_binders` and `weak` as plain names; a plain name reads as an agent's). */
+export function presetLinksWords(p: { binder?: PresetLink | null; binders?: readonly PresetLink[] | null; more_binders?: readonly string[] | null; binder_missing?: boolean; weak?: readonly PresetLink[] | null }): string {
+  const name = (l: PresetLink) => typeof l === 'string' ? l : l.name
+  const weak = (p.weak ?? []).map(name)
   // every binder, the first first (several while the org that saved it allowed several holders)
-  const all = p.binders && p.binders.length ? p.binders : p.binder ? [p.binder] : []
-  const binder = all.length ? `→ ${all.map((b) => threadNodeWords(b)).join(' and ')}` : p.binder_missing ? 'its binder was left out' : 'no binder'
+  const all = p.binders && p.binders.length ? p.binders : p.binder ? [p.binder, ...(p.more_binders ?? [])] : []
+  const binder = all.length ? `→ ${all.map((b) => typeof b === 'string' ? b : threadNodeWords(b)).join(' and ')}` : p.binder_missing ? 'its binder was left out' : 'no binder'
   return weak.length ? `${binder}, weak links: ${weak.join(', ')}` : binder
 }
 /** WHO BINDS A PRESET WHOSE BINDER WAS LEFT OUT of its template (`binder_missing`), as the Threads tab's choice
@@ -614,7 +621,7 @@ export function threadPresetPreview(inbox: ThreadInbox | null | undefined, saved
     const sig = JSON.stringify([t.name, binder?.kind ?? '', binder?.name ?? '', weak, more])
     if (seen.has(sig)) continue
     seen.add(sig)
-    all.push(more.length ? { name: t.name, binder, weak, more_binders: more } : { name: t.name, binder, weak })
+    all.push(more.length ? { name: t.name, binder, weak, more_binders: more, binders: kept.map((b) => ({ name: b.name, kind: b.kind })) } : { name: t.name, binder, weak })
   }
   return { presets: all.slice(0, THREAD_PRESET_MAX), dropped: Math.max(0, all.length - THREAD_PRESET_MAX) }
 }

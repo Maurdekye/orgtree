@@ -27,7 +27,7 @@ import type {
   LangServer, LangServerDoc, LangServerProbe, LangServerRepriced,
   HarnessesDoc, McpServersPayload, NodeHarness, OpenRouterDoc, OpenRouterModelsPage, OpenRouterSort,
   OpRequest, OpResult, OrgListEntry, OrgMdPayload, AppInstructionsPayload,
-  OrgInboxEntry, OrgNetReveal, NetRecent, HubConnections, HubThread, HubThreadPreset, ProvidersPayload, ReorderRequest,
+  OrgInboxEntry, OrgNetReveal, NetRecent, HubConnections, HubThread, ProvidersPayload, ReorderRequest,
   RuntimeSettingsPayload,
   ScopeRequest,
   SendMessageResult,
@@ -356,7 +356,18 @@ export interface TemplatePlan {
   fast_tiers?: string[]
   /** the thread presets the template carries (4.9.0): each a thread's name and its links, never a contact. Two with
    *  one name and different links are two presets. Absent from a template without any and from an older engine. */
-  thread_presets?: HubThreadPreset[]
+  thread_presets?: TemplateThreadPreset[]
+}
+/** A thread preset as /api/templates/resolve sends it (http/templates.rs, hub_thread_ops::ThreadPreset): plain
+ *  names and no id, unlike a preset an org already holds (HubThreadPreset). */
+export interface TemplateThreadPreset {
+  name: string
+  /** the binder's name; absent with `binder_missing` (left out of the template) or when nobody was bound */
+  binder?: string | null
+  binder_missing?: boolean
+  weak?: string[]
+  /** the other saved binders, after `binder` (4.9.1) */
+  more_binders?: string[]
 }
 export interface TemplateInclude {
   charters: boolean; credits: boolean; effort: boolean; tools: boolean

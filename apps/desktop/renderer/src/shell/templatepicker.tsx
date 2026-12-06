@@ -223,7 +223,8 @@ export function TemplatePicker({ choice, onChange, plan, onPlan, orgName, dirs }
           They do nothing until one is used with a contact (the org mailbox window's Threads tab). */}
       {!!plan.thread_presets?.length && <div className="tp-threads" aria-label="thread presets">
         <span className="dim">Thread presets ({plan.thread_presets.length}), used with a contact later:</span>
-        {plan.thread_presets.map((p) => <div key={p.id} className="tp-thread">
+        {/* no id in the template's JSON; two presets may share a name: name and place */}
+        {plan.thread_presets.map((p, i) => <div key={`${p.name}/${i}`} className="tp-thread">
           <code>{p.name}</code> <span className="dim">{presetLinksWords(p)}</span></div>)}
       </div>}
       <div className="tp-foot">
