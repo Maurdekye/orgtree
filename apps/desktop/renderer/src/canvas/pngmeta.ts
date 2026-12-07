@@ -112,7 +112,8 @@ export function readChunk(png: Uint8Array, type: string, max: number): Uint8Arra
     const len = u32(png, at), t = type4(png, at + 4);
     if (len > png.length - at - 12) return null;
     if (t === "IDAT" || t === "IEND") return null;
-    if (t === type && len <= max && crc32(png.subarray(at + 4, at + 8 + len)) === u32(png, at + 8 + len)) return png.subarray(at + 8, at + 8 + len);
+    // the first chunk of the type decides (a second one is never read); it holds 1 to `max` bytes, CRC checked (B1)
+    if (t === type) return len > 0 && len <= max && crc32(png.subarray(at + 4, at + 8 + len)) === u32(png, at + 8 + len) ? png.subarray(at + 8, at + 8 + len) : null;
     at += 12 + len;
   }
   return null;
@@ -120,12 +121,16 @@ export function readChunk(png: Uint8Array, type: string, max: number): Uint8Arra
 
 /** Whether a png's HEAD (possibly cut short) shows a chunk `type` of at most `max` bytes before the image data: only
  *  chunk headers are read, so its data need not be there yet (Orgtree reads only a chat picture's head). */
+/** Bytes that start as a picture: a PNG's signature or a JPEG's SOI marker. */
+export const pictureStart = (b: Uint8Array): boolean => (b.length >= 8 && SIG.every((x, i) => b[i] === x))
+  || (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff);
 export function headHasChunk(head: Uint8Array, type: string, max: number): boolean {
   if (!isPng(head)) return false;
   let at = 8;
   for (let n = 0; n < CHUNKS_MAX && at + 8 <= head.length; n++) {
     const len = u32(head, at), t = type4(head, at + 4);
-    if (t === type) return len <= max;
+    // the first chunk of the type decides; 1 to `max` bytes, and where its first bytes are here, a PNG's or a JPEG's (B1)
+    if (t === type) return len > 0 && len <= max && (at + 16 > head.length || pictureStart(head.subarray(at + 8, at + 16)));
     if (t === "IDAT" || t === "IEND") return false;
     at += 12 + len;
   }

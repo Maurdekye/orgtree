@@ -43,7 +43,7 @@ import {
 import { getOrgThreads } from '../api'
 import type { MailTransfer } from '../api'
 import { AttachThumb, fmtBytes, isImg } from './img'
-import { carriedPicture, parseDoc, readSketchHead, SKETCH_KEY, type Made, type SketchOpener, type SketchRequest } from './sketch'
+import { carriedPicture, parseDoc, readSketchHead, SKETCH_KEY, usablePicture, type Made, type SketchOpener, type SketchRequest } from './sketch'
 import { readTextChunk } from './pngmeta'
 import type { LightboxAction } from './lightbox'
 import { SketchSheet } from './sketchsheet'
@@ -1556,7 +1556,7 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
   transcriptTexts?: () => Iterable<string>
   /** SKETCHES (the chats panel, docs/sketches.md): the paperclip folds out "Attach files" and "New Sketch", every picture
    *  attached here gets the pencil, and the host is handed the opener for a picture in its conversation ("Sketch on
-   *  it" / "Edit sketch"). The png is uploaded like any attached file; its pins' lines join the text. */
+   *  it" / "Edit sketch"). The png is uploaded like any attached file; its pin notes travel inside it, not in the text. */
   sketch?: MutableRefObject<SketchOpener | null>
   /** Ctrl+Z (Cmd+Z on macOS) in an empty box: return true if an unsend was started (consumes the key). */
   onUnsendLast?: () => boolean
@@ -1711,7 +1711,8 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
       if (doc) {
         const bytes = new Uint8Array(await blob.arrayBuffer())
         const d = parseDoc(readTextChunk(bytes, SKETCH_KEY)), pic = d && carriedPicture(d, bytes)
-        if (d && pic && d.bg) {
+        // a carried picture that doesn't decode (or is too large) opens flat: Sketch on it over the png itself (B1)
+        if (d && pic && d.bg && await usablePicture(pic, async b => { const i = await createImageBitmap(b); const s = { width: i.width, height: i.height }; i.close(); return s })) {
           const type = pic[0] === 0xff && pic[1] === 0xd8 ? 'image/jpeg' : 'image/png'
           openSheet({ mode: 'edit', doc: d, picture: { url: URL.createObjectURL(new Blob([pic.slice() as BlobPart], { type })), name, bg: d.bg }, onTaken })
           return

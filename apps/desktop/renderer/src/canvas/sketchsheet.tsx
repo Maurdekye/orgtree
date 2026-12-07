@@ -13,7 +13,7 @@ import {
   SketchTextIcon, UndoIcon,
 } from '../icons'
 import {
-  COLORS, exportSketch, extendInPlace, LABEL_FAMILY, LABEL_MAX, LABEL_WEIGHT, labelGeom, MAX_SIDE, nextPin, paintStroke, sheetSize, sketchName, WIDTHS,
+  COLORS, exportSketch, extendInPlace, LABEL_FAMILY, LABEL_MAX, LABEL_WEIGHT, labelGeom, MAX_SIDE, nextPin, paintStroke, PICTURE_PIXELS_MAX, sheetSize, sketchName, WIDTHS,
   type Bg, type Pt, type SketchDoc, type SketchRequest, type SketchTaker, type Stroke, type Tool,
 } from './sketch'
 import { useEsc } from './shared'
@@ -132,7 +132,7 @@ export function SketchSheet({ req, onClose, take, doc: ownerDocument }: { req: S
     img.src = pictureUrl
     img.decode().then(() => {
       if (!alive) return
-      if (img.naturalWidth * img.naturalHeight > 40_000_000) { setErr('This picture is too large to sketch on.'); return }
+      if (img.naturalWidth * img.naturalHeight > PICTURE_PIXELS_MAX) { setErr('This picture is too large to sketch on.'); return }
       picture.current = img
       const s = sheetSize(img.naturalWidth, img.naturalHeight)
       const bg = req.mode === 'edit' && req.picture ? req.picture.bg : { x: 0, y: 0, w: s.w, h: s.h }
@@ -386,7 +386,7 @@ export function SketchSheet({ req, onClose, take, doc: ownerDocument }: { req: S
     const k = fit.w / pg.w, s = editStroke(editing, pg), l = labelGeom(s)
     const n = editing.tool === 'pin' ? s.n ?? null : null
     const del = editing.tool === 'pin' && editing.index !== null
-    const size = l.size * k, left = l.x * k, ph = editing.tool === 'pin' ? 'Note (added to your message)' : 'Text'
+    const size = l.size * k, left = l.x * k, ph = editing.tool === 'pin' ? 'Note' : 'Text'
     // as wide as its words (or the hint while empty), so it never scrolls them away from where they are drawn
     const fw = Math.ceil(textWidth(editing.value || ph, size)) + Math.ceil(size * 0.25) + 2
     // under 16 px the field types at 16 px scaled down to its size from its left end (as in Hubchat, whose

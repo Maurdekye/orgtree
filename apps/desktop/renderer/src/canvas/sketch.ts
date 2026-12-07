@@ -3,7 +3,7 @@
 // set: change them together. Below the model: what is Orgtree's own (the sheet belongs to one message box, the scan
 // of a chat picture reads only the PNG's head).
 import { useSyncExternalStore } from 'react'
-import { addChunk, addTextChunk, ascii, headHasChunk, PICTURE_CHUNK_MAX, pngHeadEnd, readChunk, readTextChunk } from './pngmeta'
+import { addChunk, addTextChunk, ascii, headHasChunk, PICTURE_CHUNK_MAX, pictureStart, pngHeadEnd, readChunk, readTextChunk } from './pngmeta'
 
 export type Tool = "pen" | "line" | "arrow" | "box" | "text" | "pin";
 export const TOOLS: readonly Tool[] = ["pen", "line", "arrow", "box", "text", "pin"];
@@ -25,7 +25,8 @@ export const LABEL_MAX = 120;
 export const SCAN_MAX = 16 * 1024 * 1024;
 
 /** What a sketch png carries in its text chunk (`SKETCH_KEY`): the page and every shape, in drawing order.
- *  `over`: drawn on a picture, whose pixels are not in here (such a sketch is not opened again). */
+ *  `over`: drawn on a picture. Such a sketch opens again only when the png also carries that picture (the
+ *  `PICTURE_CHUNK` chunk) and `bg`, where it sits on the page (user 2026-12-07 m36513e69b6cd). */
 export type SketchDoc = { v: 1; w: number; h: number; over: boolean; bg?: Bg; strokes: Stroke[] };
 export const SKETCH_KEY = "hubchat-sketch";
 /** The private ancillary png chunk holding the picture a sketch was drawn over (its own file bytes, JPEG or PNG): with
@@ -75,8 +76,9 @@ export function parseDoc(text: string | null): SketchDoc | null {
   if (o.bg !== undefined) {
     // where the picture sits: on the page or around it (Pan/Crop), never absurdly far or large
     const b = o.bg as Record<string, unknown> | null;
+    // (its size is at most a sketch's side, as the sheet draws it: B2, a 1 KB png can't ask for a 64 MP canvas)
     if (!o.over || !b || typeof b !== "object" || !num(b.x, -4 * MAX_SIDE, 4 * MAX_SIDE) || !num(b.y, -4 * MAX_SIDE, 4 * MAX_SIDE)
-      || !num(b.w, 1, 8 * MAX_SIDE) || !num(b.h, 1, 8 * MAX_SIDE)) return null;
+      || !num(b.w, 1, MAX_SIDE) || !num(b.h, 1, MAX_SIDE)) return null;
     doc.bg = { x: b.x, y: b.y, w: b.w, h: b.h };
   }
   return doc;
@@ -84,7 +86,19 @@ export function parseDoc(text: string | null): SketchDoc | null {
 
 /** The picture a sketch over a picture carries, when it can open again (its doc has `bg` and the png the picture). */
 export function carriedPicture(doc: SketchDoc, png: Uint8Array): Uint8Array | null {
-  return doc.over && doc.bg ? readChunk(png, PICTURE_CHUNK, PICTURE_MAX) : null;
+  // only a PNG or a JPEG in the first picture chunk: anything else opens flat (B1)
+  const pic = doc.over && doc.bg ? readChunk(png, PICTURE_CHUNK, PICTURE_MAX) : null;
+  return pic && pictureStart(pic) ? pic : null;
+}
+/** The most pixels a picture the sheet draws may have (a decoded picture past it is not sketched on). */
+export const PICTURE_PIXELS_MAX = 40_000_000;
+/** Whether a carried picture decodes, with 1 to PICTURE_PIXELS_MAX pixels: else the sketch opens flat (B1). `decode`
+ *  gives its size (createImageBitmap in the app). Hubchat's sketch.ts. */
+export async function usablePicture(pic: Uint8Array, decode: (b: Blob) => Promise<{ width: number; height: number }>): Promise<boolean> {
+  try {
+    const { width, height } = await decode(new Blob([pic as BlobPart]));
+    return width > 0 && height > 0 && width * height <= PICTURE_PIXELS_MAX;
+  } catch { return false; }
 }
 
 /** The sketch as a png at scale `k` (1: the page's own size): the picture under it at `p.bg`, the shapes, the shapes'
@@ -107,7 +121,7 @@ export async function exportSketch(p: { w: number; h: number; bg: Bg | null; str
   let base: Uint8Array | null = null, bg: Bg | undefined;
   if (picture && p.bg) {
     const pc = doc.createElement("canvas");
-    pc.width = Math.max(1, Math.min(4 * MAX_SIDE, Math.round(p.bg.w * k))); pc.height = Math.max(1, Math.min(4 * MAX_SIDE, Math.round(p.bg.h * k)));
+    pc.width = Math.max(1, Math.min(MAX_SIDE, Math.round(p.bg.w * k))); pc.height = Math.max(1, Math.min(MAX_SIDE, Math.round(p.bg.h * k)));
     const pg2 = pc.getContext("2d")!;
     pg2.fillStyle = "#ffffff"; pg2.fillRect(0, 0, pc.width, pc.height);
     pg2.drawImage(picture, 0, 0, pc.width, pc.height);
@@ -125,8 +139,8 @@ export async function exportSketch(p: { w: number; h: number; bg: Bg | null; str
   return { png, w, h };
 }
 
-/** The pins' notes as lines for the message: `1: make this bigger`. Only `strokes` the user placed in this sheet are
- *  passed (Edit sketch never copies the pins it opened with into the message). */
+/** The pins' notes as lines, `1: make this bigger` (the form the engine writes on an agent's attachment line; the
+ *  message box never gets them, user 2026-12-07 ma72307ab8a62). */
 export const pinNotes = (strokes: Stroke[]): string[] => strokes.filter((s) => s.tool === "pin" && s.text?.trim()).map((s) => s.n + ": " + s.text!.trim());
 /** The next pin's number: one more than the highest so far. */
 export const nextPin = (strokes: Stroke[]): number => strokes.reduce((n, s) => (s.tool === "pin" && s.n ? Math.max(n, s.n) : n), 0) + 1;
