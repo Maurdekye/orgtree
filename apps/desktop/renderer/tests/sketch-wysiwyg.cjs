@@ -4,7 +4,7 @@
 // on the sketch, and should be rendered in exactly the same position" + m5f96cb9cb7b3 "and remove the background
 // color"), and Undo/Redo look disabled with nothing to undo or redo (m801c3ca9d8c3). For a new text, a new pin, an
 // existing pin's note and an existing text (Hubchat's sketch in worker's chat), at device scale `args.scale`: the
-// page is captured while typing (caret and outline hidden) and after Enter; no pixel may differ and the ink the edit
+// page is captured while typing (caret, outline and × hidden) and after Enter; no pixel may differ and the ink the edit
 // adds must sit in the same box within 1 CSS px. The captures with caret and outline stay as evidence.
 'use strict'
 const { nativeImage } = require('electron')
@@ -49,10 +49,16 @@ module.exports = async (page, ctx) => {
     }
     return n ? { n, box: [x0, y0, x1, y1] } : { n: 0, box: null }
   }
-  const HIDE = '.sk-inline>.sk-inline-in,.sk-inline-in{caret-color:transparent!important;outline:none!important}'
+  // a pin's × (delete) is editing chrome beside the words, not the words: hidden with the caret and outline
+  const HIDE = '.sk-inline>.sk-inline-in,.sk-inline-in{caret-color:transparent!important;outline:none!important}.sk-inline-del{visibility:hidden!important}'
   const field = () => page.eval(() => { const e = document.querySelector('.sk-inline-in'); if (!e) return null; const cs = getComputedStyle(e); return { bg: cs.backgroundColor, border: cs.borderTopWidth, shadow: cs.boxShadow, value: e.value } })
 
-  await until("worker's chat", () => page.eval(() => !!document.querySelector('.dm-msg[data-dm-entry="p3"] img.attach-thumb')))
+  // the second run's profile reopens the chat the first ended in: open worker's chat from the list when it isn't open
+  await until("worker's chat", async () => {
+    if (await page.eval(() => !!document.querySelector('.dm-msg[data-dm-entry="p3"] img.attach-thumb'))) return true
+    await page.eval(() => { const el = [...document.querySelectorAll('button, [role="button"], [role="option"], li, a')].find(e => e.textContent?.trim().startsWith('worker') && e.getBoundingClientRect().width > 0); el?.click() })
+    return false
+  }, 20000)
   await page.sleep(800)
   const CASES = [
     ['text-new', 'Ship it Monday'], ['pin-new', 'make this bigger'], ['pin-edit', 'use the brand red'], ['text-edit', 'Login card v2'],
