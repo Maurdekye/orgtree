@@ -1,6 +1,6 @@
 // Sketches in the chats panel (src/canvas/sketch.ts, src/canvas/pngmeta.ts; docs/sketches.md). The rules are
 // Hubchat's (tools/sketch.test.ts at integ/hubchat-1.7.0 e86b17c, ported unchanged but for the source path), then
-// Orgtree's own: reading only a chat picture's head, what a picture offers, and the pin lines in the text.
+// Orgtree's own: reading only a chat picture's head, what a picture offers, and a sketch over a picture opening again.
 // Run:  node apps/desktop/renderer/tests/run.mjs sketch
 import './harness'
 import { test } from "node:test";
@@ -203,14 +203,33 @@ test("what a picture offers: Edit sketch for one carrying a sketch, Sketch on it
   assert.equal(model.sketchAction("/f/o.png", "shot-sketch.png"), "on");
 });
 
-test("pin lines in the message: added at the end; a reopened sketch's old lines give way, every other word stays", () => {
-  assert.equal(model.swapNoteLines("", [], ["1: bigger"]), "1: bigger");
-  assert.equal(model.swapNoteLines("look here  ", [], ["1: bigger", "2: red"]), "look here" + NL + "1: bigger" + NL + "2: red");
-  const t = ["look here", "1: bigger", "and here"].join(NL);
-  assert.equal(model.swapNoteLines(t, ["1: bigger"], ["1: much bigger"]), "look here" + NL + "and here" + NL + "1: much bigger");
-  // a line the user changed is theirs now: it stays
-  assert.equal(model.swapNoteLines("1: bigger please", ["1: bigger"], []), "1: bigger please");
-  assert.equal(model.swapNoteLines("1: bigger" + NL + "rest", ["1: bigger"], []), "rest");
+test("a sketch over a picture that carries its picture opens again, decided from the png's head (user 2026-12-07)", async () => {
+  model.forgetSketches();
+  const over = { ...DOC, over: true, bg: { x: -10, y: 5, w: 120, h: 80 } };
+  assert.deepEqual(model.parseDoc(JSON.stringify(over))?.bg, over.bg);
+  for (const bg of [{ x: 0, y: 0, w: 0, h: 10 }, { x: 1e9, y: 0, w: 10, h: 10 }, null])
+    assert.equal(model.parseDoc(JSON.stringify({ ...over, bg })), null, JSON.stringify(bg));
+  assert.equal(model.parseDoc(JSON.stringify({ ...DOC, bg: over.bg })), null, "bg on a blank page");
+  // as the sheet exports it: the shapes chunk first after the header, then the picture's (1 MiB here), then the image
+  const pic = new Uint8Array(1024 * 1024).fill(7);
+  const png = meta.addTextChunk(meta.addChunk(tinyPng(), model.PICTURE_CHUNK, pic), model.SKETCH_KEY, JSON.stringify(over));
+  assert.equal(meta.readChunk(png, model.PICTURE_CHUNK, model.PICTURE_MAX)?.length, pic.length);
+  assert.equal(model.carriedPicture(model.parseDoc(JSON.stringify(over))!, png)?.length, pic.length);
+  const f = streamFetch([png.subarray(0, 200), png.subarray(200, 300_000), png.subarray(300_000)]);
+  assert.deepEqual(await model.readSketchHead("/f/op.png", "login-sketch.png", f.get), model.parseDoc(JSON.stringify(over)));
+  assert.ok(f.seen.bytes < pic.length, "decided from the head, before the picture's bytes: " + f.seen.bytes);
+  assert.equal(model.sketchAction("/f/op.png", "login-sketch.png"), "edit");
+  // without the picture, or an older one without bg: a picture to sketch on
+  const noPic = meta.addTextChunk(tinyPng(), model.SKETCH_KEY, JSON.stringify(over));
+  await model.readSketchHead("/f/np.png", "x-sketch.png", streamFetch([noPic]).get);
+  assert.equal(model.sketchAction("/f/np.png", "x-sketch.png"), "on");
+  const old = meta.addTextChunk(meta.addChunk(tinyPng(), model.PICTURE_CHUNK, pic), model.SKETCH_KEY, JSON.stringify({ ...DOC, over: true }));
+  await model.readSketchHead("/f/old.png", "y-sketch.png", streamFetch([old]).get);
+  assert.equal(model.sketchAction("/f/old.png", "y-sketch.png"), "on");
+  // a picture chunk over its cap is no picture
+  assert.equal(meta.readChunk(png, model.PICTURE_CHUNK, 1000), null);
+  assert.equal(meta.headHasChunk(png, model.PICTURE_CHUNK, 1000), false);
+  assert.throws(() => meta.addChunk(tinyPng(), "IDAT", pic));
 });
 
 test("a text's words and a pin's note are drawn by labelGeom, the one rule the field typed in place follows (user 2026-12-07 WYSIWYG; Hubchat tools/sketch.test.ts)", () => {

@@ -207,7 +207,7 @@ if (flag === '--expect') {
   assert.deepEqual(v.blank.options.crop, { colour: false, width: false })
   assert.ok(v.blank.pinMoved, `a pin drags to where it is let go: ${JSON.stringify(v.blank.pinPixels)}`)
   assert.ok(v.blank.pinDeleted, 'the × deletes pin 1')
-  assert.equal(v.blank.text, '1: wrong colour', 'the remaining pin renumbered to 1 in the text')
+  assert.equal(v.blank.text, '', 'no pin note goes into the message box (user 2026-12-07 ma72307ab8a62)')
   assert.equal(v.blank.thumbs, 1); assert.equal(v.blank.pencil, 'Edit sketch')
   assert.ok(ups[0] && /^sketch-\d{8}-\d{6}\.png$/.test(ups[0].name) && ups[0].sketch, `the sketch went up as a PNG carrying its shapes: ${JSON.stringify(ups[0])}`)
   checked.push('fold-out', 'blank sketch', 'pins', 'attach')
@@ -218,26 +218,27 @@ if (flag === '--expect') {
   assert.equal(v.crop.undone, v.crop.before)
   checked.push('reopen', 'crop')
 
-  // Edit sketch on Hubchat's sketch: only the edited pin's note goes into the text; it answers that message
+  // a re-opened sketch's shapes are undo steps (user 2026-12-07 mc8d6a4c101d3): three, then Undo is disabled
+  assert.deepEqual(v.undoSteps, { atOpen: true, redoAtOpen: false, presses: DOC.strokes.length, boxGone: true, redoAfter: true }, JSON.stringify(v.undoSteps))
+  // Edit sketch on Hubchat's sketch: the text stays as it is (no pin note); it answers that message
   assert.equal(v.editReceived.title, 'Edit sketch')
-  // exactly one line joins what was in the box (the blank sketch's "1: wrong colour"): the edited pin's
-  const NL = String.fromCharCode(10)
-  assert.deepEqual(v.editReceived.text.split(NL), [...v.editReceived.before.split(NL), '2: use the brand red'], JSON.stringify(v.editReceived))
-  assert.ok(!v.editReceived.text.includes('make this bigger'), "never the sketch's other notes")
+  assert.equal(v.editReceived.text, v.editReceived.before, JSON.stringify(v.editReceived))
   assert.equal(v.editReceived.replying, true, 'the reply to the sketch\'s message is staged')
   // Sketch on it on the photo: over the picture, named after it, also a reply
   assert.equal(v.onPhoto.title, 'Sketch on it'); assert.ok(v.onPhoto.pageWidth >= 800, JSON.stringify(v.onPhoto))
   assert.ok(ups.some(u => u.name === 'login-screen-sketch.png' && u.sketch), 'the sketch on the photo went up as login-screen-sketch.png')
   checked.push('edit received', 'sketch on photo', 'replies')
 
-  // sent: the agent gets the PNGs and the pin lines
+  // sent: the agent gets the PNGs (their pin notes ride inside them; the engine tells the agent), no pin lines
   assert.ok(v.sent, 'the message was sent')
   const last = result.engineCalls.filter(c => /\/nodes\/worker\/message$/.test(c.path)).at(-1)
-  assert.ok(last && /1: wrong colour/.test(last.body.text) && /2: use the brand red/.test(last.body.text), JSON.stringify(last?.body))
+  assert.ok(last && !/\d: /.test(last.body.text ?? ''), JSON.stringify(last?.body))
   assert.ok((last.body.attachments ?? []).filter(a => /sketch.*\.png$/.test(a)).length >= 3, JSON.stringify(last.body.attachments))
   checked.push('sent')
   assert.ok(v.light, 'the sheet was captured in the light theme too')
   // a long sketch name never pushes the size label onto two lines beside the pencil (06/11 captures)
   assert.deepEqual(v.wraps, [], 'caption items other than the name stay on one line')
+  // every sent sketch offers Edit sketch, the one drawn over the photo too (it carries the photo)
+  assert.ok(v.sentMenus.length >= 3 && v.sentMenus.every(l => l[0] === 'Edit sketch' && !l.includes('Sketch on it')), JSON.stringify(v.sentMenus))
 }
 console.log(JSON.stringify({ ok: true, out: evidence, checked, shots: result.shots?.map(s => s.name) }))

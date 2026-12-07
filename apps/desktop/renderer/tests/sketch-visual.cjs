@@ -144,7 +144,20 @@ module.exports = async (page) => {
   await page.click('.sk-cancel'); await page.sleep(200)
   if (await sheetTitle()) { await page.click('.sk-cancel'); await page.sleep(200) }
 
-  // ---- 5. Edit sketch on Hubchat's sketch: change pin 2's note; only that line joins the text, as a reply
+  // ---- 4b. Edit sketch on Hubchat's sketch comes back as its steps (user 2026-12-07 mc8d6a4c101d3): Undo takes its
+  // three shapes away one at a time, then is disabled; Redo is enabled. Cancelled.
+  await picMenu('p2'); await page.click({ selector: '[role="menuitem"]', text: 'Edit sketch' })
+  await until('the sheet', sheetTitle); await ready()
+  const undoOn = () => page.eval(() => { const b = document.querySelector('.sk-history button[aria-label="Undo"]'); return b ? !b.disabled : null })
+  const redoOn = () => page.eval(() => { const b = document.querySelector('.sk-history button[aria-label="Redo"]'); return b ? !b.disabled : null })
+  v.undoSteps = { atOpen: await undoOn(), redoAtOpen: await redoOn(), presses: 0 }
+  while ((await undoOn()) && v.undoSteps.presses < 20) { await page.click('[aria-label="Undo"]'); await page.sleep(150); v.undoSteps.presses++ }
+  v.undoSteps.boxGone = isWhite(await pixel([260, 520])); v.undoSteps.redoAfter = await redoOn()
+  await shot('08b-undone')
+  await page.click('.sk-cancel'); await page.sleep(200)
+  if (await sheetTitle()) { await page.click('.sk-cancel'); await page.sleep(200) }
+
+  // ---- 5. Edit sketch on Hubchat's sketch: change pin 2's note; the text stays as it is, as a reply
   const textBefore = await composerText()
   await picMenu('p2'); await page.click({ selector: '[role="menuitem"]', text: 'Edit sketch' })
   await until('the sheet', sheetTitle); await ready()
@@ -184,11 +197,27 @@ module.exports = async (page) => {
 
   // ---- 8. send: the agent gets the PNGs and the pin lines
   await page.click('textarea[data-stall-id="mail-reply"]')
+  await page.type('three sketches') // the box holds no pin lines now: words to send with them
   await page.press('Enter')
   v.sent = await until('the send', async () => {
     const calls = await page.api('GET', '/__calls')
     return calls.some(c => /\/nodes\/worker\/message$/.test(c.path))
   }, 10000).catch(() => false)
   await shot('13-sent')
+  // ---- 9. what was sent offers Edit sketch on each sketch (user 2026-12-07 m36513e69b6cd): the blank one, the edited
+  // one and the one drawn over the photo (it carries the photo)
+  v.sentMenus = []
+  const sentThumbs = await until('the sent pictures', () => page.eval(() => {
+    const n = document.querySelectorAll('.dm-msg[data-dm-entry^="sent-"] img.attach-thumb').length
+    return n >= 3 ? n : 0
+  }), 10000).catch(() => 0)
+  const sentId = await page.eval(() => document.querySelector('.dm-msg[data-dm-entry^="sent-"]')?.getAttribute('data-dm-entry') ?? null)
+  for (let n = 0; n < sentThumbs; n++) {
+    await page.rightClick({ selector: `.dm-msg[data-dm-entry="${sentId}"] img.attach-thumb`, index: n, scroll: true })
+    await page.sleep(900)
+    v.sentMenus.push(await labels())
+    await page.press('Escape'); await page.sleep(200)
+  }
+  await shot('14-sent-menu')
   return v
 }

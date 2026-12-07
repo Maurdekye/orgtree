@@ -31,6 +31,7 @@ use crate::runtime::prompt::Mail;
 use crate::util::iso;
 
 pub(crate) mod delta;
+mod pinnotes;
 
 #[cfg(test)]
 mod header_delta_tests;
@@ -821,7 +822,10 @@ pub fn mail_block(mail: &[&Mail], rels: &HashMap<String, String>, turn_start: bo
                 Some(n) => format!("{} KB", (n as f64 / 1024.0).round() as u64),
                 None => "size unknown".into(),
             };
-            b.push_str(&format!("\n[ATTACHED FILE: {path} ({size}) — read it from there]"));
+            // a sketch's pin notes ride inside its PNG and reach the agent here, never as message text
+            // (user 2026-12-07 ma72307ab8a62; envelope/pinnotes.rs)
+            let notes = pinnotes::sketch_pin_notes(Path::new(path)).map(|n| format!(" — pin notes: {n}")).unwrap_or_default();
+            b.push_str(&format!("\n[ATTACHED FILE: {path} ({size}){notes} — read it from there]"));
             if !is_image(path) {
                 continue;
             }
