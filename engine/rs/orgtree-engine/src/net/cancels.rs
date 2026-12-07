@@ -14,11 +14,203 @@
 //! migration needed) and clear when an org re-registers on that hub.
 
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
 use super::{presence, Part};
 use crate::engine::Engine;
+
+/// Bounded wait for a synchronous pre-delivery read claim on the hub
+/// (@coordinator-opus ruling m5e1d2e5e2994): availability wins after ~3 s.
+pub(crate) const READ_CLAIM_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Outcome of a synchronous pre-delivery hub read claim for one `(net_id, net_hub)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClaimOutcome {
+    /// Hub recorded `read_at` atomically (or already had `read_at`, or an older hub returned 2xx).
+    Claimed,
+    /// Hub confirmed the sender already cancelled this message; withdraw locally without reading.
+    Cancelled,
+    /// Message no longer exists on the hub (not a cancelled tombstone for this org); allow local read.
+    NotFound,
+    /// Hub could not be reached within `READ_CLAIM_TIMEOUT` (or returned error/offline).
+    /// Availability wins: deliver locally, log the outage limit, and retry async read receipt.
+    Unreachable,
+}
+
+/// Synchronously claim `"read"` on the originating hub(s) BEFORE copying a hub
+/// message into an agent turn or tool read result. Never called while holding a
+/// database transaction or row lock.
+#[logged]
+pub(crate) async fn claim_reads(
+    engine: &Engine,
+    org_id: i64,
+    items: &[(String, String)],
+) -> HashMap<(String, String), ClaimOutcome> {
+    let mut by_hub: HashMap<String, Vec<String>> = HashMap::new();
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    for (mid, hid) in items {
+        if mid.is_empty() || hid.is_empty() {
+            continue;
+        }
+        if seen.insert((mid.clone(), hid.clone())) {
+            by_hub.entry(hid.clone()).or_default().push(mid.clone());
+        }
+    }
+    if by_hub.is_empty() {
+        return HashMap::new();
+    }
+
+    let mark_all_unreachable = |reason: &str, by_hub: &HashMap<String, Vec<String>>| {
+        let mut out = HashMap::new();
+        for (hid, mids) in by_hub {
+            tracing::warn!(
+                org_id,
+                hub = %hid,
+                net_ids = ?mids,
+                reason,
+                "hub read claim unreachable; delivering locally for availability and queuing read retry (an unsend during an outage may report success and the hub will keep the late read)"
+            );
+            for mid in mids {
+                out.insert((mid.clone(), hid.clone()), ClaimOutcome::Unreachable);
+            }
+        }
+        out
+    };
+
+    if super::offline() {
+        return mark_all_unreachable("network mail offline", &by_hub);
+    }
+    let Some(part) = super::part_for_org(engine, org_id).await else {
+        return mark_all_unreachable("org hub credentials unavailable", &by_hub);
+    };
+
+    let hub_calls = by_hub.into_iter().map(|(hid, mids)| {
+        let part = part.clone();
+        async move {
+            let Some(addr) = part
+                .hubs
+                .iter()
+                .find(|(id, _)| id == &hid)
+                .map(|(_, a)| a.clone())
+            else {
+                tracing::warn!(
+                    org_id,
+                    hub = %hid,
+                    net_ids = ?mids,
+                    "hub read claim unreachable (hub not enabled or configured); delivering locally for availability and queuing read retry (an unsend during an outage may report success and the hub will keep the late read)"
+                );
+                let out: Vec<((String, String), ClaimOutcome)> = mids
+                    .into_iter()
+                    .map(|mid| ((mid, hid.clone()), ClaimOutcome::Unreachable))
+                    .collect();
+                return out;
+            };
+
+            let at = super::now_iso();
+            let receipts: Vec<Value> = mids
+                .iter()
+                .map(|mid| json!({ "id": mid, "state": "read", "at": at }))
+                .collect();
+            let payload = json!({ "claim": true, "receipts": receipts });
+            let send_fut = async {
+                let resp = super::request(
+                    engine,
+                    &[org_id],
+                    super::HTTP
+                        .post(format!("{addr}/api/receipts"))
+                        .timeout(READ_CLAIM_TIMEOUT)
+                        .header("X-Org-Auth", part.auth())
+                        .json(&payload),
+                )
+                .await?;
+                let status = resp.status();
+                let body = resp.json::<Value>().await.ok();
+                Ok::<_, anyhow::Error>((status, body))
+            };
+
+            match tokio::time::timeout(READ_CLAIM_TIMEOUT, send_fut).await {
+                Ok(Ok((status, Some(body)))) if status.is_success() => {
+                    let mut per_id: HashMap<String, ClaimOutcome> = HashMap::new();
+                    if let Some(results) = body.get("results").and_then(Value::as_array) {
+                        for entry in results {
+                            let Some(mid) = entry.get("id").and_then(Value::as_str) else {
+                                continue;
+                            };
+                            let outcome = match entry.get("status").and_then(Value::as_str) {
+                                Some("read" | "already_read") => ClaimOutcome::Claimed,
+                                Some("cancelled") => ClaimOutcome::Cancelled,
+                                Some("not_found") => ClaimOutcome::NotFound,
+                                _ => ClaimOutcome::Claimed,
+                            };
+                            per_id.insert(mid.to_string(), outcome);
+                        }
+                    } else {
+                        // Older hub (pre-schema 25) answered 2xx without per-id `results`.
+                        for mid in &mids {
+                            per_id.insert(mid.clone(), ClaimOutcome::Claimed);
+                        }
+                    }
+                    let mut out = Vec::with_capacity(mids.len());
+                    for mid in mids {
+                        let outcome = per_id.get(&mid).copied().unwrap_or(ClaimOutcome::NotFound);
+                        if outcome == ClaimOutcome::Claimed {
+                            engine.net.read_owed.pin().remove(&(org_id, mid.clone()));
+                            engine.net.owed.pin().remove(&(org_id, mid.clone(), "read"));
+                        }
+                        out.push(((mid, hid.clone()), outcome));
+                    }
+                    out
+                }
+                Ok(Ok((status, _))) => {
+                    tracing::warn!(
+                        org_id,
+                        hub = %hid,
+                        status = %status,
+                        net_ids = ?mids,
+                        "hub read claim failed (hub unreachable or returned error within 3s); delivering locally for availability and queuing read retry (an unsend during an outage may report success and the hub will keep the late read)"
+                    );
+                    mids.into_iter()
+                        .map(|mid| ((mid, hid.clone()), ClaimOutcome::Unreachable))
+                        .collect()
+                }
+                Ok(Err(e)) => {
+                    tracing::warn!(
+                        org_id,
+                        hub = %hid,
+                        error = %format!("{e:#}"),
+                        net_ids = ?mids,
+                        "hub read claim unreachable; delivering locally for availability and queuing read retry (an unsend during an outage may report success and the hub will keep the late read)"
+                    );
+                    mids.into_iter()
+                        .map(|mid| ((mid, hid.clone()), ClaimOutcome::Unreachable))
+                        .collect()
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        org_id,
+                        hub = %hid,
+                        timeout_s = READ_CLAIM_TIMEOUT.as_secs(),
+                        net_ids = ?mids,
+                        "hub read claim timed out after 3s (hub unreachable); delivering locally for availability and queuing read retry (an unsend during an outage may report success and the hub will keep the late read)"
+                    );
+                    mids.into_iter()
+                        .map(|mid| ((mid, hid.clone()), ClaimOutcome::Unreachable))
+                        .collect()
+                }
+            }
+        }
+    });
+
+    let mut combined = HashMap::new();
+    for entries in futures::future::join_all(hub_calls).await {
+        for (k, v) in entries {
+            combined.insert(k, v);
+        }
+    }
+    combined
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SentCancel {

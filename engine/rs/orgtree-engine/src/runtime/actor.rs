@@ -5035,7 +5035,13 @@ impl Actor {
                     if batch.turn!=turn_id || batch.session!=session {return Ok(empty())}
                     return Ok(json!({"protocol":1,"batch":{"id":batch.id,"sessionID":batch.session,"text":batch.text}}));
                 }
-                let mut raw=mail::claim(&client,self.id,turn_id).await?;
+                let candidates=mail::peek_pending(&client,self.id,turn_id).await?;
+                drop(client);
+                if candidates.is_empty() {return Ok(empty())}
+                let claim_batch=crate::domain::mail::prepare_hub_read_claims(&self.engine,self.org_id,&candidates).await?;
+                if claim_batch.approved_ids.is_empty() {return Ok(empty())}
+                let client=self.engine.db.get().await?;
+                let mut raw=mail::claim_approved(&client,self.id,turn_id,&claim_batch.approved_ids).await?;
                 if raw.is_empty() {return Ok(empty())}
                 let mails:Vec<Mail>=raw.iter().map(mail_of).collect();
                 let rels=self.rels_of(&mails).await;
@@ -5043,15 +5049,16 @@ impl Actor {
                 let take=result.as_ref().map(|b|b.mail.len()).unwrap_or(0);
                 let deferred:Vec<i64>=raw[take..].iter().filter_map(|m|m["id"].as_i64()).collect();
                 if !deferred.is_empty() {
-                    client.execute("UPDATE ot.mail SET extra=extra || '{\"input_budget_deferred\":true}'::jsonb
+                    let deferred_claimed:Vec<i64>=deferred.iter().copied().filter(|id|claim_batch.hub_claimed_ids.contains(id)).collect();
+                    client.execute("UPDATE ot.mail SET extra=extra || '{\"input_budget_deferred\":true}'::jsonb || CASE WHEN id=ANY($3) THEN '{\"hub_read_claimed\":true}'::jsonb ELSE '{}'::jsonb END
                         WHERE recipient_agent_id=$1 AND id=ANY($2) AND state='pending'",
-                        &[&self.id,&deferred]).await?;
+                        &[&self.id,&deferred,&deferred_claimed]).await?;
                 }
                 raw.truncate(take);
                 let formatted=result?;
                 let mut row=mail_row(&raw,Some("Admitted through the OpenCode tool-boundary mail hook."));
                 row["tokens"]=self.sent_tokens(&formatted.text,formatted.own.clone(),formatted.extras.clone()).await;
-                let batch=mail::persist(&client,self.id,turn_id,&session,&formatted.text,&raw,&row).await?;
+                let batch=mail::persist_with_claims(&client,self.id,turn_id,&session,&formatted.text,&raw,&row,&claim_batch.hub_claimed_ids).await?;
                 if let Some(guard)=super::watchdogs::events::alert_turn(&self.engine,self.org_id,self.id,&self.name,&raw) {
                     if let Some(t)=self.turn.as_mut(){t.alert_turn=Some(guard);}
                 }
@@ -5097,26 +5104,74 @@ impl Actor {
         self.settle_opencode_mail().await
     }
 
+    /// Peek pending mid-turn mail metadata, run synchronous pre-delivery hub
+    /// read claims (withdrawing any hub-cancelled rows before copying bodies or
+    /// setting `delivering`), then claim ONLY the approved row ids into `turn_id`.
+    #[nolog]
+    async fn claim_midturn_mail(&self, turn_id: i64) -> Result<Vec<(i64, Value)>> {
+        let client = self.engine.db.get().await?;
+        let peeked = client
+            .query(
+                "SELECT id, net_id, net_hub, COALESCE(extra->>'hub_read_claimed' = 'true', false)
+                   FROM ot.mail
+                  WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL)
+                         OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb))
+                    AND recipient_agent_id = $1 AND state = 'pending' AND (urgent OR NOT ot.agent_dnd($1))
+                  ORDER BY id",
+                &[&self.id],
+            )
+            .await?;
+        drop(client);
+        if peeked.is_empty() {
+            return Ok(Vec::new());
+        }
+        let candidates: Vec<crate::domain::mail::PendingHubCandidate> = peeked
+            .into_iter()
+            .map(|r| crate::domain::mail::PendingHubCandidate {
+                id: r.get(0),
+                net_id: r.get(1),
+                net_hub: r.get(2),
+                already_claimed: r.get(3),
+            })
+            .collect();
+        let batch = crate::domain::mail::prepare_hub_read_claims(&self.engine, self.org_id, &candidates).await?;
+        if batch.approved_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let client = self.engine.db.get().await?;
+        let claimed = client
+            .query(
+                "UPDATE ot.mail
+                    SET state = 'delivering',
+                        turn_id = $2,
+                        extra = CASE WHEN id = ANY($4) THEN extra || '{\"hub_read_claimed\":true}'::jsonb ELSE extra END
+                  WHERE id IN (
+                        SELECT id FROM ot.mail
+                         WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL)
+                                OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb))
+                           AND recipient_agent_id = $1 AND state = 'pending' AND (urgent OR NOT ot.agent_dnd($1))
+                           AND id = ANY($3)
+                         ORDER BY id FOR UPDATE SKIP LOCKED
+                    )
+                  RETURNING id, to_jsonb(ot.mail.*)",
+                &[&self.id, &turn_id, &batch.approved_ids, &batch.hub_claimed_ids],
+            )
+            .await?;
+        let mut rows: Vec<(i64, Value)> = claimed.iter().map(|r| (r.get(0), r.get(1))).collect();
+        rows.sort_by_key(|(id, _)| *id);
+        Ok(rows)
+    }
+
     /// Mail that arrived during a Codex or Muse turn goes straight in
     /// (`turn/steer`, naming the exact running turn); if the turn does not
     /// take it, it waits for the next turn.
     async fn steer_codex(&mut self) -> Result<()> {
         let Some((turn_id, Some(codex_turn))) = self.turn.as_ref().map(|t| (t.id, t.codex_turn.clone())) else { return Ok(()) };
-        let client = self.engine.db.get().await?;
-        let claimed = client
-            .query(
-                "UPDATE ot.mail SET state = 'delivering', turn_id = $2
-                  WHERE id IN (SELECT id FROM ot.mail WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL) OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb)) AND recipient_agent_id = $1 AND state = 'pending' AND (urgent OR NOT ot.agent_dnd($1))
-                                ORDER BY id FOR UPDATE SKIP LOCKED)
-                  RETURNING id, to_jsonb(ot.mail.*)",
-                &[&self.id, &turn_id],
-            )
-            .await?;
-        if claimed.is_empty() {
+        let rows = self.claim_midturn_mail(turn_id).await?;
+        if rows.is_empty() {
             return Ok(());
         }
-        let mut rows: Vec<(i64, Value)> = claimed.iter().map(|r| (r.get(0), r.get(1))).collect();
-        rows.sort_by_key(|(id, _)| *id);
+        let client = self.engine.db.get().await?;
         let raw: Vec<Value> = rows.into_iter().map(|(_, m)| m).collect();
         let (raw, batch) = self.mail_batch(turn_id, raw, "", None, true).await?;
         let ids: Vec<i64> = raw.iter().filter_map(|m| m["id"].as_i64()).collect();
@@ -5162,21 +5217,11 @@ impl Actor {
     async fn steer_agy(&mut self) -> Result<()> {
         let Some(turn_id) = self.turn.as_ref().filter(|t| t.agy_steer.is_none()).map(|t| t.id) else { return Ok(()) };
         let Some(dir) = self.agy_steer_dir.clone() else { return Ok(()) };
-        let client = self.engine.db.get().await?;
-        let claimed = client
-            .query(
-                "UPDATE ot.mail SET state = 'delivering', turn_id = $2
-                  WHERE id IN (SELECT id FROM ot.mail WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL) OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb)) AND recipient_agent_id = $1 AND state = 'pending' AND (urgent OR NOT ot.agent_dnd($1))
-                                ORDER BY id FOR UPDATE SKIP LOCKED)
-                  RETURNING id, to_jsonb(ot.mail.*)",
-                &[&self.id, &turn_id],
-            )
-            .await?;
-        if claimed.is_empty() {
+        let rows = self.claim_midturn_mail(turn_id).await?;
+        if rows.is_empty() {
             return Ok(());
         }
-        let mut rows: Vec<(i64, Value)> = claimed.iter().map(|r| (r.get(0), r.get(1))).collect();
-        rows.sort_by_key(|(id, _)| *id);
+        let client = self.engine.db.get().await?;
         let raw: Vec<Value> = rows.into_iter().map(|(_, m)| m).collect();
         let (raw, batch) = self.mail_batch(turn_id, raw, "", None, true).await?;
         let ids: Vec<i64> = raw.iter().filter_map(|m| m["id"].as_i64()).collect();
@@ -5572,6 +5617,77 @@ impl Actor {
             self.retry_admission();
             return Ok(false);
         }
+        // Synchronous pre-delivery hub read claim BEFORE opening the `FOR UPDATE`
+        // turn-admission transaction or reading mail bodies (@coordinator-opus
+        // ruling m5e1d2e5e2994). Skip if config/harness changes must run first.
+        let will_cross_harness = ctx.harness_want.as_ref()
+            .filter(|w| ctx.harness_stamp.as_deref() != Some(w.as_str()))
+            .is_some_and(|w| ctx.harness_stamp.is_none() || crate::harnesses::installed(&self.engine, w));
+        let mut pre_claim: Option<crate::domain::mail::HubClaimBatch> = None;
+        if !will_cross_harness {
+            let peek_client = self.engine.db.get().await?;
+            let agent_snap = peek_client.query_one(
+                "SELECT tier, account, state, halt IS NOT NULL, frozen IS NOT NULL,
+                        pending_switch IS NOT NULL OR pending_account IS NOT NULL, session_id
+                   FROM ot.agents WHERE id = $1",
+                &[&self.id],
+            ).await?;
+            let ready_to_admit = agent_snap.get::<_, String>(2) == "live"
+                && !agent_snap.get::<_, bool>(3)
+                && !agent_snap.get::<_, bool>(4)
+                && agent_snap.get::<_, String>(0) == ctx.tier
+                && agent_snap.get::<_, Option<String>>(1) == ctx.account
+                && !agent_snap.get::<_, bool>(5)
+                && agent_snap.get::<_, Option<String>>(6) == ctx.session_id;
+            if ready_to_admit {
+                let peeked = peek_client.query(
+                    "SELECT id,
+                            (NOT notice OR extra->>'input_budget_deferred'='true' OR extra->>'dnd_released'='true') AS waking,
+                            net_id, net_hub, COALESCE(extra->>'hub_read_claimed'='true', false)
+                       FROM ot.mail
+                      WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL)
+                             OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb))
+                        AND recipient_agent_id = $1 AND state = 'pending'
+                      ORDER BY id",
+                    &[&self.id],
+                ).await?;
+                drop(peek_client);
+                let mut waking_ids = std::collections::HashSet::new();
+                let mut candidates = Vec::with_capacity(peeked.len());
+                for r in peeked {
+                    let id: i64 = r.get(0);
+                    if r.get::<_, bool>(1) {
+                        waking_ids.insert(id);
+                    }
+                    candidates.push(crate::domain::mail::PendingHubCandidate {
+                        id,
+                        net_id: r.get(2),
+                        net_hub: r.get(3),
+                        already_claimed: r.get(4),
+                    });
+                }
+                if candidates.is_empty() || waking_ids.is_empty() {
+                    return Ok(false);
+                }
+                let batch = crate::domain::mail::prepare_hub_read_claims(&self.engine, self.org_id, &candidates).await?;
+                if !batch.approved_ids.iter().any(|id| waking_ids.contains(id)) {
+                    let c2 = self.engine.db.get().await?;
+                    let more_waking: bool = c2.query_one(
+                        "SELECT EXISTS (SELECT 1 FROM ot.mail
+                          WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL)
+                                 OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb))
+                            AND recipient_agent_id = $1 AND state = 'pending'
+                            AND (NOT notice OR extra->>'input_budget_deferred'='true' OR extra->>'dnd_released'='true'))",
+                        &[&self.id],
+                    ).await?.get(0);
+                    if more_waking {
+                        let _ = self.tx.post(AgentMsg::Wake);
+                    }
+                    return Ok(false);
+                }
+                pre_claim = Some(batch);
+            }
+        }
         let mut client = self.engine.db.get().await?;
         let tx = client.transaction().await?;
         // Serialize configuration changes with admission, not with CLI work.
@@ -5617,6 +5733,11 @@ impl Actor {
             self.retry_admission();
             return Ok(false);
         }
+        let Some(pre_claim) = pre_claim else {
+            tx.rollback().await?;
+            let _ = self.tx.post(AgentMsg::Wake);
+            return Ok(false);
+        };
         let turn_id: i64 = tx
             .query_one(
                 "INSERT INTO ot.turns (agent_id, started_at, account, api_key, model) VALUES ($1, now(), $2, $3, $4) RETURNING id",
@@ -5624,17 +5745,20 @@ impl Actor {
             )
             .await?
             .get(0);
-        // Claim only the oldest prefix. A waking message behind a long run
-        // of notices admits that prefix without being delivered out of order.
+        // Claim only the pre-claimed oldest prefix (never letting un-claimed mail
+        // that arrived mid-HTTP slip into `delivering`).
         let claimed = tx
             .query(
-                "WITH oldest AS (SELECT id FROM ot.mail WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL) OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb)) AND recipient_agent_id = $1 AND state = 'pending'
+                "WITH oldest AS (SELECT id FROM ot.mail WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL) OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb)) AND recipient_agent_id = $1 AND state = 'pending' AND id = ANY($3)
                                   ORDER BY id FOR UPDATE SKIP LOCKED)
 
-                 UPDATE ot.mail SET state = 'delivering', turn_id = $2
+                 UPDATE ot.mail
+                    SET state = 'delivering',
+                        turn_id = $2,
+                        extra = CASE WHEN id = ANY($4) THEN extra || '{\"hub_read_claimed\":true}'::jsonb ELSE extra END
                   WHERE id IN (SELECT id FROM oldest)
                   RETURNING id, to_jsonb(ot.mail.*)",
-                &[&self.id, &turn_id],
+                &[&self.id, &turn_id, &pre_claim.approved_ids, &pre_claim.hub_claimed_ids],
             )
             .await?;
         let mut rows: Vec<(i64, Value)> = claimed.iter().map(|r| (r.get(0), r.get(1))).collect();
@@ -5838,6 +5962,16 @@ impl Actor {
         self.note_state(Some(admitted_at)).await;
         let client = self.engine.db.get().await?;
         client.execute("UPDATE ot.turns SET sent_at = now() WHERE id = $1", &[&turn_id]).await?;
+        // For any hub mail delivered under the 3 s hub-outage availability fallback,
+        // begin background read-receipt retries immediately instead of waiting for turn end.
+        let outage_reads: Vec<(String, String)> = raw
+            .iter()
+            .filter(|m| m["extra"]["hub_read_claimed"] != true)
+            .filter_map(|m| Some((m["net_id"].as_str()?.to_string(), m["net_hub"].as_str()?.to_string())))
+            .collect();
+        if !outage_reads.is_empty() {
+            crate::net::note_read(&self.engine, self.org_id, &outage_reads);
+        }
         let mut row = mail_row_with_reactions(&raw, &reaction_notices.transcript_rows, None);
         row["tokens"] = tokens;
         self.convo.append(&client, row).await?;
@@ -5927,21 +6061,11 @@ impl Actor {
     /// Mid-turn mail after a tool call (the PostToolUse hook).
     async fn on_hook(&mut self, _input: &Value) -> Result<Value> {
         let Some(turn_id) = self.turn.as_ref().map(|t| t.id) else { return Ok(json!({})) };
-        let client = self.engine.db.get().await?;
-        let claimed = client
-            .query(
-                "UPDATE ot.mail SET state = 'delivering', turn_id = $2
-                  WHERE id IN (SELECT id FROM ot.mail WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL) OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb)) AND recipient_agent_id = $1 AND state = 'pending' AND (urgent OR NOT ot.agent_dnd($1))
-                                ORDER BY id FOR UPDATE SKIP LOCKED)
-                  RETURNING id, to_jsonb(ot.mail.*)",
-                &[&self.id, &turn_id],
-            )
-            .await?;
-        if claimed.is_empty() {
+        let rows = self.claim_midturn_mail(turn_id).await?;
+        if rows.is_empty() {
             return Ok(json!({}));
         }
-        let mut rows: Vec<(i64, Value)> = claimed.iter().map(|r| (r.get(0), r.get(1))).collect();
-        rows.sort_by_key(|(id, _)| *id);
+        let client = self.engine.db.get().await?;
         let raw: Vec<Value> = rows.into_iter().map(|(_, m)| m).collect();
         let (raw, batch) = self.mail_batch(turn_id, raw, "", None, true).await?;
         if let Some(guard)=crate::runtime::watchdogs::events::alert_turn(&self.engine,self.org_id,self.id,&self.name,&raw) {
@@ -11831,3 +11955,7 @@ mod agy_soft_end_tests {
         assert!(soft_allowed(&racy, reject), "status timestamped after steer delivery survives commit_agy_steer");
     }
 }
+
+#[cfg(test)]
+#[path = "actor_read_claim_tests.rs"]
+mod read_claim_tests;

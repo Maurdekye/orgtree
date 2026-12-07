@@ -17,11 +17,109 @@ use crate::util::{gist, uid};
 /// Human inbox read state is deliberately separate.
 pub const UNREAD_STATES: &str = "('pending','delivering')";
 
+/// Metadata peeked from a pending `ot.mail` row before running a synchronous
+/// pre-delivery hub read claim (never reads `body`).
+#[derive(Clone, Debug)]
+pub(crate) struct PendingHubCandidate {
+    pub id: i64,
+    pub net_id: Option<String>,
+    pub net_hub: Option<String>,
+    pub already_claimed: bool,
+}
+
+/// Partition of peeked pending mail after synchronous pre-delivery hub read claims.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct HubClaimBatch {
+    /// Row ids approved to enter delivery/read.
+    pub approved_ids: Vec<i64>,
+    /// Subset of `approved_ids` whose hub read claim succeeded (`extra.hub_read_claimed = true`).
+    pub hub_claimed_ids: Vec<i64>,
+    /// Subset of `approved_ids` delivered under the 3 s hub-unreachable availability fallback.
+    pub unreachable_ids: Vec<i64>,
+    /// Subset of candidate ids rejected as cancelled on the hub (withdrawn locally).
+    pub cancelled_ids: Vec<i64>,
+}
+
+/// Synchronously claim hub read receipts for pending hub-originated mail BEFORE
+/// marking rows `delivering`/`read` or copying bodies into a turn or tool result
+/// (@coordinator-opus ruling m5e1d2e5e2994).
+///
+/// Must NEVER be called while holding a PostgreSQL transaction or row lock.
+#[logged]
+pub(crate) async fn prepare_hub_read_claims(
+    engine: &Engine,
+    org_id: i64,
+    candidates: &[PendingHubCandidate],
+) -> Result<HubClaimBatch> {
+    let to_claim: Vec<(String, String)> = candidates
+        .iter()
+        .filter(|c| !c.already_claimed)
+        .filter_map(|c| Some((c.net_id.clone()?, c.net_hub.clone()?)))
+        .collect();
+    let outcomes = if to_claim.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        crate::net::cancels::claim_reads(engine, org_id, &to_claim).await
+    };
+
+    let mut batch = HubClaimBatch::default();
+    let mut cancelled_pairs: Vec<(String, String)> = Vec::new();
+    for c in candidates {
+        match (&c.net_id, &c.net_hub) {
+            (Some(mid), Some(hub)) => {
+                if c.already_claimed {
+                    batch.approved_ids.push(c.id);
+                    batch.hub_claimed_ids.push(c.id);
+                } else {
+                    match outcomes.get(&(mid.clone(), hub.clone())).copied() {
+                        Some(crate::net::cancels::ClaimOutcome::Cancelled) => {
+                            batch.cancelled_ids.push(c.id);
+                            let pair = (mid.clone(), hub.clone());
+                            if !cancelled_pairs.contains(&pair) {
+                                cancelled_pairs.push(pair);
+                            }
+                        }
+                        Some(crate::net::cancels::ClaimOutcome::Claimed) => {
+                            batch.approved_ids.push(c.id);
+                            batch.hub_claimed_ids.push(c.id);
+                        }
+                        Some(crate::net::cancels::ClaimOutcome::Unreachable) => {
+                            batch.approved_ids.push(c.id);
+                            batch.unreachable_ids.push(c.id);
+                        }
+                        Some(crate::net::cancels::ClaimOutcome::NotFound) | None => {
+                            batch.approved_ids.push(c.id);
+                        }
+                    }
+                }
+            }
+            _ => {
+                batch.approved_ids.push(c.id);
+            }
+        }
+    }
+
+    for (mid, hub) in cancelled_pairs {
+        if let Err(e) = crate::domain::orginbox::cancel_inbound(engine, org_id, &hub, &mid).await {
+            tracing::warn!(
+                org_id,
+                hub = %hub,
+                net_id = %mid,
+                error = %format!("{e:#}"),
+                "cancelled inbound mail could not be withdrawn locally after hub read claim refusal"
+            );
+        }
+    }
+
+    Ok(batch)
+}
+
 /// Explicit content reads consume only the caller's own pending received rows.
-/// Previews never call this. Positive read receipts use the ordinary custody path.
+/// Previews never call this. Positive read receipts use the ordinary custody path
+/// (or were already sent synchronously via `prepare_hub_read_claims`).
 #[logged]
 pub async fn read_held(engine: &Engine, client: &tokio_postgres::Client, agent: i64, uids: &[String]) -> Result<Vec<String>> {
-    let rows=client.query("UPDATE ot.mail SET state='read',read_at=now(),delivered_at=coalesce(delivered_at,now()),extra=extra || '{\"manual_read\":true}'::jsonb WHERE recipient_agent_id=$1 AND uid=ANY($2) AND state='pending' RETURNING uid,kind,org_id,net_id,net_hub,sender_agent_id",&[&agent,&uids]).await?;
+    let rows=client.query("UPDATE ot.mail SET state='read',read_at=now(),delivered_at=coalesce(delivered_at,now()),extra=extra || '{\"manual_read\":true}'::jsonb WHERE recipient_agent_id=$1 AND uid=ANY($2) AND state='pending' RETURNING uid,kind,org_id,net_id,net_hub,sender_agent_id,COALESCE(extra->>'hub_read_claimed'='true',false) AS hub_read_claimed",&[&agent,&uids]).await?;
     let consumed=consumed(engine,&rows);
     if let Some(row)=rows.first() {
         let mut ch=vec![Change::Mailbox(agent),Change::UserMail];
@@ -38,7 +136,7 @@ pub async fn acknowledge(engine: &Engine, client: &tokio_postgres::Client, agent
     let rows = client.query(
         "UPDATE ot.mail SET state = 'delivered', delivered_at = coalesce(delivered_at, now()), extra = extra - 'context_retry_original'
           WHERE recipient_agent_id = $1 AND turn_id = $2 AND id = ANY($3) AND state = 'delivering'
-          RETURNING uid,kind,org_id,net_id,net_hub,sender='@user'",
+          RETURNING uid,kind,org_id,net_id,net_hub,sender='@user',COALESCE(extra->>'hub_read_claimed'='true',false) AS hub_read_claimed",
         &[&agent, &turn, &ids],
     ).await?;
     let _ = crate::domain::reactions::acknowledge_notices(client, turn).await;
@@ -53,7 +151,7 @@ pub async fn acknowledge_turn(engine: &Engine, client: &tokio_postgres::Client, 
         "UPDATE ot.mail SET state = 'delivered', delivered_at = coalesce(delivered_at, now()), extra = extra - 'context_retry_original'
           WHERE turn_id = $1 AND state = 'delivering'
             AND NOT EXISTS(SELECT 1 FROM ot.opencode_mail_batches b WHERE ot.mail.id=ANY(b.mail_ids))
-          RETURNING uid,kind,org_id,net_id,net_hub,sender='@user'", &[&turn],
+          RETURNING uid,kind,org_id,net_id,net_hub,sender='@user',COALESCE(extra->>'hub_read_claimed'='true',false) AS hub_read_claimed", &[&turn],
     ).await?;
     let _ = crate::domain::reactions::acknowledge_notices(client, turn).await;
     tell_sender(engine, &rows);
@@ -71,11 +169,16 @@ fn tell_sender(engine: &Engine, rows: &[tokio_postgres::Row]) {
 }
 
 /// Only rows returned by a committed positive delivery transition get receipts.
+/// Rows whose read receipt was already claimed synchronously on the hub
+/// (`extra.hub_read_claimed = true`) skip redundant `note_read` queuing.
 #[logged]
 pub(crate) fn consumed(engine: &Engine, rows: &[tokio_postgres::Row]) -> Vec<(String,String)> {
     for row in rows {
-        if let (Some(mid), Some(hub)) = (row.get::<_, Option<String>>(3), row.get::<_, Option<String>>(4)) {
-            crate::net::note_read(engine, row.get(2), &[(mid, hub)]);
+        let already_claimed = row.try_get::<_, bool>("hub_read_claimed").unwrap_or(false);
+        if !already_claimed {
+            if let (Some(mid), Some(hub)) = (row.get::<_, Option<String>>(3), row.get::<_, Option<String>>(4)) {
+                crate::net::note_read(engine, row.get(2), &[(mid, hub)]);
+            }
         }
     }
     rows.iter().map(|r| (r.get(0), r.get(1))).collect()
@@ -128,7 +231,7 @@ async fn settle_claimed(engine: &Engine, client: &tokio_postgres::Client, ids: &
               AND c.at >= t.started_at AND c.body->>'role' = 'user'
               AND jsonb_typeof(c.body->'mail_ids') = 'array'
               AND (c.body->'mail_ids') ? m.uid)
-          RETURNING m.uid,m.kind,m.org_id,m.net_id,m.net_hub", &[&ids],
+          RETURNING m.uid,m.kind,m.org_id,m.net_id,m.net_hub,COALESCE(m.extra->>'hub_read_claimed'='true',false) AS hub_read_claimed", &[&ids],
     ).await?;
     consumed(engine, &proven);
     client.execute(

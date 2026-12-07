@@ -1483,11 +1483,24 @@ pub fn note_read(engine: &Engine, org_id: i64, read: &[(String, String)]) {
     kick(engine);
 }
 
-/// Drop any unsent `"delivered"` receipt for an inbound hub message that was
-/// cancelled before an agent consumed it (`domain::orginbox::cancel_inbound`).
+/// Resolve one org's hub credentials & enabled hubs from the lock-free cache,
+/// falling back to a fresh `participants` load when the cache has not populated yet.
+#[logged]
+pub(super) async fn part_for_org(engine: &Engine, org_id: i64) -> Option<Part> {
+    if let Some(p) = engine.net.parts.load().iter().find(|p| p.org_id == org_id) {
+        return Some(p.clone());
+    }
+    participants(engine).await.ok()?.into_iter().find(|p| p.org_id == org_id)
+}
+
+/// Drop any unsent `"delivered"` or `"read"` receipts for an inbound hub message
+/// that was cancelled before an agent consumed it (`domain::orginbox::cancel_inbound`).
 #[logged]
 pub(crate) fn clear_owed_delivered(engine: &Engine, org_id: i64, net_id: &str) {
-    engine.net.owed.pin().remove(&(org_id, net_id.to_string(), "delivered"));
+    let owed = engine.net.owed.pin();
+    owed.remove(&(org_id, net_id.to_string(), "delivered"));
+    owed.remove(&(org_id, net_id.to_string(), "read"));
+    engine.net.read_owed.pin().remove(&(org_id, net_id.to_string()));
 }
 
 // ------------------------------------------------------------ sending
@@ -2085,4 +2098,4 @@ mod drain_tests;
 
 #[cfg(test)]
 #[path = "net/cancel_recipient_tests.rs"]
-mod cancel_recipient_tests;
+pub(crate) mod cancel_recipient_tests;

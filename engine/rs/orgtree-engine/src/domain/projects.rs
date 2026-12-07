@@ -554,6 +554,53 @@ async fn hand_batch(engine: &Arc<Engine>, org_id: i64, project: i64, limit: usiz
 #[nolog]
 pub async fn take_once(engine: &Arc<Engine>, org_id: i64, project: i64, owner: i64, name: &str, dog: &str, batch: usize) -> Result<Option<Vec<Value>>> {
     release_stale(engine, org_id, project).await?;
+    // Inline `once=true` project takes return full message bodies immediately
+    // without passing through an agent actor turn, so synchronously claim any
+    // waiting hub jobs up to `batch` before opening the project lock transaction.
+    for _ in 0..4 {
+        let peek_client = engine.db.get().await?;
+        let has_dog = peek_client.query_opt(
+            "SELECT 1 FROM ot.watchdogs WHERE kind='fair_queue' AND owner_agent_id=$1 AND state IN ('armed','paused') AND (memo->>'target_id')::bigint=$2 LIMIT 1",
+            &[&owner, &project],
+        ).await?.is_some();
+        if has_dog {
+            break;
+        }
+        let lim = (batch.max(1) as i64).min(64);
+        let peeked = peek_client.query(
+            "SELECT id, net_id, net_hub, COALESCE(extra->>'hub_read_claimed'='true', false)
+               FROM ot.mail
+              WHERE recipient_agent_id = $1 AND state = 'pending'
+                AND net_id IS NOT NULL AND net_hub IS NOT NULL
+              ORDER BY id LIMIT $2",
+            &[&project, &lim],
+        ).await?;
+        drop(peek_client);
+        if peeked.is_empty() {
+            break;
+        }
+        let candidates: Vec<crate::domain::mail::PendingHubCandidate> = peeked
+            .into_iter()
+            .map(|r| crate::domain::mail::PendingHubCandidate {
+                id: r.get(0),
+                net_id: r.get(1),
+                net_hub: r.get(2),
+                already_claimed: r.get(3),
+            })
+            .collect();
+        let claim_batch = crate::domain::mail::prepare_hub_read_claims(engine, org_id, &candidates).await?;
+        if !claim_batch.hub_claimed_ids.is_empty() {
+            let c2 = engine.db.get().await?;
+            c2.execute(
+                "UPDATE ot.mail SET extra = extra || '{\"hub_read_claimed\":true}'::jsonb
+                  WHERE recipient_agent_id = $1 AND id = ANY($2) AND state = 'pending'",
+                &[&project, &claim_batch.hub_claimed_ids],
+            ).await?;
+        }
+        if !claim_batch.approved_ids.is_empty() || claim_batch.cancelled_ids.is_empty() {
+            break;
+        }
+    }
     let mut client = engine.db.get().await?;
     let tx = client.transaction().await?;
     let candidate = Watcher { row: 0, uid: dog.to_string(), owner: Some(owner), owner_name: name.to_string(),
@@ -562,7 +609,7 @@ pub async fn take_once(engine: &Arc<Engine>, org_id: i64, project: i64, owner: i
     let copies: Vec<String> = steps.iter().filter(|s| s.dog_row == 0).map(|s| s.handed.copy.clone()).collect();
     if copies.is_empty() { return Ok(None); }
     let rows = tx.query("SELECT to_jsonb(m) FROM ot.mail m WHERE uid=ANY($1) ORDER BY id", &[&copies]).await?;
-    let consumed = tx.query("SELECT uid,kind,org_id,net_id,net_hub,sender_agent_id FROM ot.mail WHERE uid=ANY($1)", &[&copies]).await?;
+    let consumed = tx.query("SELECT uid,kind,org_id,net_id,net_hub,sender_agent_id,COALESCE(extra->>'hub_read_claimed'='true',false) AS hub_read_claimed FROM ot.mail WHERE uid=ANY($1)", &[&copies]).await?;
     tx.commit().await?;
     drop(client);
     let raw:Vec<Value>=rows.iter().map(|r|r.get(0)).collect();
@@ -691,7 +738,8 @@ async fn hand_batch_in(tx: &impl GenericClient, org_id: i64, project: i64, limit
                     urgent, urgent_reason, net_id, net_hub, replies, client_op, extra->'taken_from', extra->'one_time', extra ? 'org_inbox',
                     extra->'relayed_from', extra->'org_inbox',
                     -- the mail's own wait starts at its arrival, or when it last went back in the queue
-                    coalesce((extra->>'queued_at')::timestamptz, created_at)
+                    coalesce((extra->>'queued_at')::timestamptz, created_at),
+                    COALESCE(extra->>'hub_read_claimed'='true', false)
                FROM ot.mail WHERE recipient_agent_id = $1 AND state = 'pending'
                  AND (NOT $2 OR EXISTS (SELECT 1 FROM unnest($3::bigint[]) AS o(id) WHERE sender_agent_id IS DISTINCT FROM o.id)
                       OR ($4 AND sender <> '@user'))
@@ -748,6 +796,7 @@ async fn hand_batch_in(tx: &impl GenericClient, org_id: i64, project: i64, limit
         let mut via = json!({ "via_project": { "id": project, "name": pname, "mail": mail_uid, "dog": w.uid, "ack": ack,
                                             "waited_from": iso(waited_from), "mail_waited_from": iso(mail_waited_from) } });
         if m.get::<_,Option<Value>>(18).is_some_and(|v|v==true) { via["one_time"]=json!(true); }
+        if m.get::<_, bool>(23) { via["hub_read_claimed"] = json!(true); }
         // The hub thread the job lies in, if any (`orginbox_jobs::insert_job` keeps it in `extra.org_inbox`; USER
         // 2026-12-03 m3bdf028e3871): `(peer, name, bound)`, bound when the job came by the thread's project binding.
         let job_thread: Option<(String, String, bool)> = m.get::<_, Option<Value>>(21).and_then(|o| {

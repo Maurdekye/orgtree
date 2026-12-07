@@ -26,50 +26,67 @@ use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
-const RECIPIENT_SLUG: &str = "acme.fake";
+pub(crate) const RECIPIENT_SLUG: &str = "acme.fake";
 const RECIPIENT_SECRET: &str = "acme-sec";
-const SENDER_SLUG: &str = "bob.fake";
+pub(crate) const SENDER_SLUG: &str = "bob.fake";
 const SENDER_SECRET: &str = "bob-sec";
 
 #[derive(Clone)]
-struct StoredMessage {
-    id: String,
-    from: String,
-    to: String,
-    body: String,
-    attachments: Vec<Value>,
-    sent_at: String,
-    state: String,
-    polled_at: Option<String>,
-    delivered_at: Option<String>,
-    read_at: Option<String>,
+pub(crate) struct CancelledEntry {
+    pub(crate) from_slug: String,
+    pub(crate) to_slug: String,
+    pub(crate) late_read_at: Option<String>,
+}
+
+#[derive(Clone)]
+pub(crate) struct StoredMessage {
+    pub(crate) id: String,
+    pub(crate) from: String,
+    pub(crate) to: String,
+    pub(crate) body: String,
+    pub(crate) attachments: Vec<Value>,
+    pub(crate) sent_at: String,
+    pub(crate) state: String,
+    pub(crate) polled_at: Option<String>,
+    pub(crate) delivered_at: Option<String>,
+    pub(crate) read_at: Option<String>,
 }
 
 #[derive(Default)]
-struct HubState {
-    features: Vec<String>,
-    version: String,
-    messages: Vec<StoredMessage>,
-    cancelled: HashMap<String, String>, // id -> from_slug
-    cancel_seq: u64,
-    cancel_log: Vec<(u64, String, String)>, // (seq, to_slug, id)
-    attachments: HashMap<String, Vec<u8>>,
-    acked: Vec<String>,
-    receipts: Vec<Value>,
-    ws_polls: usize,
-    http_polls: usize,
+pub(crate) struct HubState {
+    pub(crate) features: Vec<String>,
+    pub(crate) version: String,
+    pub(crate) messages: Vec<StoredMessage>,
+    pub(crate) cancelled: HashMap<String, CancelledEntry>, // id -> CancelledEntry
+    pub(crate) cancel_seq: u64,
+    pub(crate) cancel_log: Vec<(u64, String, String)>, // (seq, to_slug, id)
+    pub(crate) attachments: HashMap<String, Vec<u8>>,
+    pub(crate) acked: Vec<String>,
+    pub(crate) receipts: Vec<Value>,
+    pub(crate) claim_calls: usize,
+    pub(crate) ws_polls: usize,
+    pub(crate) http_polls: usize,
     /// When set, the fixture pauses the Nth poll (1-based) until `release_poll` fires.
-    pause_on_poll: Option<usize>,
-    poll_count: usize,
-    paused_poll: Arc<Notify>,
-    release_poll: Arc<Notify>,
+    pub(crate) pause_on_poll: Option<usize>,
+    pub(crate) poll_count: usize,
+    pub(crate) paused_poll: Arc<Notify>,
+    pub(crate) release_poll: Arc<Notify>,
+    /// When true, the next `POST /api/receipts` with `claim: true` notifies `claim_paused`
+    /// and waits for `release_claim` BEFORE inspecting/mutating `HubState`.
+    pub(crate) pause_next_claim: bool,
+    pub(crate) claim_paused: Arc<Notify>,
+    pub(crate) release_claim: Arc<Notify>,
+    /// When set, notified right after a `claim: true` receipt commits `read_at`.
+    pub(crate) after_claim_notify: Option<Arc<Notify>>,
+    /// When set, `POST /api/receipts` sleeps this long before answering (simulates hub outage).
+    pub(crate) hang_receipts: Option<Duration>,
 }
 
-struct FakeHub290 {
-    addr: String,
-    state: Arc<Mutex<HubState>>,
-    wake_poll: Arc<Notify>,
-    connections: Arc<AtomicUsize>,
+pub(crate) struct FakeHub290 {
+    pub(crate) addr: String,
+    pub(crate) state: Arc<Mutex<HubState>>,
+    pub(crate) wake_poll: Arc<Notify>,
+    pub(crate) connections: Arc<AtomicUsize>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -150,12 +167,16 @@ fn hub_send(st: &mut HubState, from: &str, body: &Value) -> (u16, Value) {
     (200, json!({ "id": id, "duplicate": false, "received_at": now }))
 }
 
-/// Exact Mail hub 2.9.0 (`1e516e4` `history::cancel_message`) atomic refusal & removal semantics.
+/// Exact Mail hub 2.9.0 (`history::cancel_message`) atomic refusal & removal semantics.
 #[nolog]
 fn hub_cancel(st: &mut HubState, me: &str, id: &str) -> (u16, Value) {
     let Some(pos) = st.messages.iter().position(|m| m.id == id) else {
-        if st.cancelled.get(id).map(String::as_str) == Some(me) {
-            return (200, json!({ "cancelled": true, "already_cancelled": true }));
+        if let Some(prev) = st.cancelled.get(id).filter(|e| e.from_slug == me) {
+            let mut body = json!({ "cancelled": true, "already_cancelled": true });
+            if let Some(late) = prev.late_read_at.as_deref().filter(|s| !s.is_empty()) {
+                body["late_read_at"] = json!(late);
+            }
+            return (200, body);
         }
         return (404, json!({ "detail": "no such message" }));
     };
@@ -187,7 +208,14 @@ fn hub_cancel(st: &mut HubState, me: &str, id: &str) -> (u16, Value) {
             st.attachments.remove(fid);
         }
     }
-    st.cancelled.insert(id.to_string(), me.to_string());
+    st.cancelled.insert(
+        id.to_string(),
+        CancelledEntry {
+            from_slug: me.to_string(),
+            to_slug: removed.to.clone(),
+            late_read_at: None,
+        },
+    );
     st.cancel_seq += 1;
     let seq = st.cancel_seq;
     st.cancel_log.push((seq, removed.to.clone(), id.to_string()));
@@ -347,7 +375,7 @@ async fn poll_with_wait(
 }
 
 #[nolog]
-async fn spawn_hub_290(features: &[&str]) -> FakeHub290 {
+pub(crate) async fn spawn_hub_290(features: &[&str]) -> FakeHub290 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = format!("http://{}", listener.local_addr().unwrap());
     let state = Arc::new(Mutex::new(HubState {
@@ -571,24 +599,94 @@ async fn serve_conn(
             write_json(&mut sock, 401, &json!({ "detail": "unauthorized" })).await;
             return;
         }
+        let claim = body_json.get("claim") == Some(&Value::Bool(true));
+        let hang = state.lock().unwrap().hang_receipts;
+        if let Some(delay) = hang {
+            tokio::time::sleep(delay).await;
+        }
+        if claim {
+            let pause_gate = {
+                let mut st = state.lock().unwrap();
+                st.claim_calls += 1;
+                if st.pause_next_claim {
+                    st.pause_next_claim = false;
+                    Some((st.claim_paused.clone(), st.release_claim.clone()))
+                } else {
+                    None
+                }
+            };
+            if let Some((paused, release)) = pause_gate {
+                paused.notify_waiters();
+                let _ = tokio::time::timeout(Duration::from_secs(10), release.notified()).await;
+            }
+        }
         let recs = body_json["receipts"].as_array().cloned().unwrap_or_default();
-        {
+        let (recorded, results, late_reads, after_notify) = {
             let mut st = state.lock().unwrap();
+            let mut recorded = 0usize;
+            let mut results = Vec::new();
+            let mut late_reads = Vec::new();
             for r in &recs {
                 let mid = r["id"].as_str().unwrap_or("");
                 let kind = r["state"].as_str().unwrap_or("");
                 let at = r["at"].as_str().map(str::to_string).unwrap_or_else(iso_now);
                 if let Some(m) = st.messages.iter_mut().find(|m| m.id == mid && slugs.iter().any(|s| s == &m.to)) {
-                    if kind == "delivered" && m.delivered_at.is_none() {
-                        m.delivered_at = Some(at.clone());
-                    } else if kind == "read" && m.read_at.is_none() {
-                        m.read_at = Some(at.clone());
+                    if kind == "delivered" {
+                        if m.delivered_at.is_none() {
+                            m.delivered_at = Some(at.clone());
+                            recorded += 1;
+                        }
+                    } else if kind == "read" {
+                        if m.read_at.is_none() {
+                            m.read_at = Some(at.clone());
+                            recorded += 1;
+                            if claim {
+                                results.push(json!({ "id": mid, "status": "read" }));
+                            }
+                        } else if claim {
+                            results.push(json!({ "id": mid, "status": "already_read" }));
+                        }
+                    }
+                } else if kind == "read" {
+                    if claim {
+                        let is_cancelled = st
+                            .cancelled
+                            .get(mid)
+                            .is_some_and(|e| slugs.iter().any(|s| s == &e.to_slug));
+                        let status = if is_cancelled { "cancelled" } else { "not_found" };
+                        results.push(json!({ "id": mid, "status": status }));
+                    } else if let Some(entry) = st
+                        .cancelled
+                        .get_mut(mid)
+                        .filter(|e| slugs.iter().any(|s| s == &e.to_slug))
+                    {
+                        if entry.late_read_at.is_none() {
+                            entry.late_read_at = Some(at.clone());
+                        }
+                        let recorded_at = entry.late_read_at.clone().unwrap_or(at);
+                        late_reads.push(json!({ "id": mid, "late_read_at": recorded_at }));
                     }
                 }
                 st.receipts.push(r.clone());
             }
+            let notify = if claim && recorded > 0 {
+                st.after_claim_notify.take()
+            } else {
+                None
+            };
+            (recorded, results, late_reads, notify)
+        };
+        if let Some(notify) = after_notify {
+            notify.notify_waiters();
         }
-        write_json(&mut sock, 200, &json!({ "ok": true })).await;
+        let mut resp = json!({ "recorded": recorded });
+        if claim {
+            resp["results"] = Value::Array(results);
+        }
+        if !late_reads.is_empty() {
+            resp["late_reads"] = Value::Array(late_reads);
+        }
+        write_json(&mut sock, 200, &resp).await;
         return;
     }
     if method == "GET" && path.starts_with("/api/attachments/") {
@@ -631,7 +729,7 @@ fn http_client() -> reqwest::Client {
 }
 
 #[nolog]
-async fn sender_send(addr: &str, payload: Value) -> (u16, Value) {
+pub(crate) async fn sender_send(addr: &str, payload: Value) -> (u16, Value) {
     let r = http_client()
         .post(format!("{addr}/api/send"))
         .header("X-Org-Auth", format!("{SENDER_SLUG}:{SENDER_SECRET}"))
@@ -645,7 +743,7 @@ async fn sender_send(addr: &str, payload: Value) -> (u16, Value) {
 }
 
 #[nolog]
-async fn sender_cancel(addr: &str, id: &str) -> (u16, Value) {
+pub(crate) async fn sender_cancel(addr: &str, id: &str) -> (u16, Value) {
     let r = http_client()
         .post(format!("{addr}/api/messages/{id}/cancel"))
         .header("X-Org-Auth", format!("{SENDER_SLUG}:{SENDER_SECRET}"))
@@ -788,16 +886,18 @@ async fn http_poll_fallback_never_sees_pre_poll_cancel_and_locks_post_poll_messa
 
 // ------------------------------------------------------------ PG-backed E2E poller tests
 
-struct World {
-    engine: Arc<Engine>,
-    c: tokio_postgres::Client,
-    org: i64,
-    part: super::Part,
-    front_rx: tokio::sync::mpsc::UnboundedReceiver<crate::runtime::Envelope>,
+pub(crate) struct World {
+    pub(crate) engine: Arc<Engine>,
+    pub(crate) c: tokio_postgres::Client,
+    pub(crate) org: i64,
+    pub(crate) front: i64,
+    pub(crate) handle: Arc<crate::runtime::AgentHandle>,
+    pub(crate) part: super::Part,
+    pub(crate) front_rx: tokio::sync::mpsc::UnboundedReceiver<crate::runtime::Envelope>,
 }
 
 #[nolog]
-async fn setup_world(hub_addr: &str) -> World {
+pub(crate) async fn setup_world(hub_addr: &str) -> World {
     let url = std::env::var("ORGTREE_ORGINBOX_TEST_URL").expect("explicit synthetic fixture URL");
     let cfg: tokio_postgres::Config = url.parse().unwrap();
     assert_eq!(cfg.get_dbname(), Some("orginbox_queue_fixture"));
@@ -878,7 +978,7 @@ async fn setup_world(hub_addr: &str) -> World {
         view: arc_swap::ArcSwap::from_pointee(Value::Null),
         helpers: arc_swap::ArcSwap::from_pointee(json!({ "count": 0, "items": [], "truncated": false })),
     });
-    engine.agents.map.pin().insert(front, handle);
+    engine.agents.map.pin().insert(front, handle.clone());
 
     let part = super::Part {
         org_id: org,
@@ -890,11 +990,81 @@ async fn setup_world(hub_addr: &str) -> World {
         registered: ["h1".to_string()].into_iter().collect(),
     };
     engine.net.parts.store(Arc::new(vec![part.clone()]));
-    World { engine, c, org, part, front_rx }
+    World { engine, c, org, front, handle, part, front_rx }
 }
 
 #[nolog]
-async fn wait_for<F, Fut>(what: &str, timeout: Duration, mut pred: F)
+pub(crate) async fn flush_receipts_for_test(engine: &Engine, part: &super::Part) {
+    super::flush_receipts(engine, std::slice::from_ref(part)).await;
+}
+
+#[nolog]
+pub(crate) fn read_owed_contains(engine: &Engine, org_id: i64, net_id: &str) -> bool {
+    engine.net.read_owed.pin().contains_key(&(org_id, net_id.to_string()))
+        || engine.net.owed.pin().contains_key(&(org_id, net_id.to_string(), "read"))
+}
+
+/// Send one message from `SENDER_SLUG` to `RECIPIENT_SLUG`, run the real
+/// cancel-aware `net::poller` until it lands locally (in `ot.org_inbox` and,
+/// when not Org-DND, as a `pending` `ot.mail` row for `front`), ack it, flush
+/// `delivered`, and then stop the poller so subsequent cancels test the
+/// synchronous read claim rather than async poll-delivered tombstones.
+#[nolog]
+pub(crate) async fn deliver_one_via_poller(
+    hub: &FakeHub290,
+    w: &World,
+    id: &str,
+    body: &str,
+    expect_agent_mail: bool,
+) {
+    assert_eq!(
+        sender_send(&hub.addr, json!({ "id": id, "to": RECIPIENT_SLUG, "body": body }))
+            .await
+            .0,
+        200
+    );
+    let stop = CancellationToken::new();
+    let poller_task = tokio::spawn(super::poller(w.engine.clone(), hub.addr.clone(), stop.clone()));
+    wait_for(&format!("{id} delivered locally and acked"), Duration::from_secs(10), || async {
+        let acked = hub.state.lock().unwrap().acked.iter().any(|x| x == id);
+        if !acked {
+            return false;
+        }
+        let inbox_n: i64 = w
+            .c
+            .query_one("SELECT count(*) FROM ot.org_inbox WHERE org_id=$1 AND dir='in' AND net_id=$2", &[&w.org, &id])
+            .await
+            .unwrap()
+            .get(0);
+        if inbox_n != 1 {
+            return false;
+        }
+        if expect_agent_mail {
+            let mail_n: i64 = w
+                .c
+                .query_one(
+                    "SELECT count(*) FROM ot.mail WHERE org_id=$1 AND recipient_agent_id=$2 AND net_id=$3 AND state='pending'",
+                    &[&w.org, &w.front, &id],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            mail_n == 1
+        } else {
+            true
+        }
+    })
+    .await;
+    super::flush_receipts(&w.engine, std::slice::from_ref(&w.part)).await;
+    stop.cancel();
+    tokio::time::timeout(Duration::from_secs(5), poller_task)
+        .await
+        .expect("poller stopped cleanly")
+        .unwrap();
+}
+
+#[nolog]
+pub(crate) async fn wait_for<F, Fut>(what: &str, timeout: Duration, mut pred: F)
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = bool>,

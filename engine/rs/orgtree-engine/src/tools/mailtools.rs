@@ -793,6 +793,37 @@ pub async fn inbox(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Resul
         for id in a.iter().filter_map(Value::as_str) { if !ids.iter().any(|i| i == id) { ids.push(id.to_string()); } }
         ids
     };
+    // Synchronous pre-delivery hub read claim BEFORE reading bodies of pending
+    // received hub mail (@coordinator-opus ruling m5e1d2e5e2994): cancelled rows
+    // are withdrawn locally and never returned.
+    let pending_meta = client.query(
+        "SELECT id, net_id, net_hub, COALESCE(extra->>'hub_read_claimed' = 'true', false)
+           FROM ot.mail
+          WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL)
+                 OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb))
+            AND recipient_agent_id = $1 AND uid = ANY($2) AND state = 'pending' AND net_id IS NOT NULL AND net_hub IS NOT NULL
+          ORDER BY id",
+        &[&me.id, &ids],
+    ).await?;
+    if !pending_meta.is_empty() {
+        let candidates: Vec<mail::PendingHubCandidate> = pending_meta
+            .into_iter()
+            .map(|r| mail::PendingHubCandidate {
+                id: r.get(0),
+                net_id: r.get(1),
+                net_hub: r.get(2),
+                already_claimed: r.get(3),
+            })
+            .collect();
+        let claim_batch = mail::prepare_hub_read_claims(engine, me.org_id, &candidates).await?;
+        if !claim_batch.hub_claimed_ids.is_empty() {
+            client.execute(
+                "UPDATE ot.mail SET extra = extra || '{\"hub_read_claimed\":true}'::jsonb
+                  WHERE recipient_agent_id = $1 AND id = ANY($2) AND state = 'pending'",
+                &[&me.id, &claim_batch.hub_claimed_ids],
+            ).await?;
+        }
+    }
     // mail you received or sent, and outside mail you sent from the org mailbox
     // (what conversation lists; the same mail reply_to accepts)
     let rows = client.query("SELECT uid, sender, kind, state, created_at, body, attachments, coalesce(recipient_agent_id = $1, false), recipient_name, reply_to, replies, extra->'one_time', extra->>'hub_thread', COALESCE(extra->>'org_inbox_source', extra->'org_inbox'->>'uid')

@@ -105,6 +105,41 @@ pub async fn load(client: &Client, agent: i64) -> Result<Option<Batch>> {
         .map(batch))
 }
 
+/// Peek metadata of at most 32 ordered eligible rows before running synchronous
+/// pre-delivery hub read claims (never reads `body`).
+#[nolog]
+pub(crate) async fn peek_pending(
+    client: &Client,
+    agent: i64,
+    turn: i64,
+) -> Result<Vec<crate::domain::mail::PendingHubCandidate>> {
+    let rows = client
+        .query(
+            "SELECT id, net_id, net_hub, COALESCE(extra->>'hub_read_claimed'='true', false)
+               FROM ot.mail
+              WHERE recipient_agent_id=$1 AND state='pending' AND $2::bigint>0
+                AND (urgent OR NOT ot.agent_dnd($1))
+                AND extra->>'opencode_ambiguous' IS DISTINCT FROM 'true'
+                AND NOT EXISTS(SELECT 1 FROM ot.opencode_mail_batches WHERE agent_id=$1)
+                AND ((sender NOT LIKE '@org:%' AND sender NOT LIKE '@net:%'
+                  AND COALESCE(ev->>'variant','') <> 'runtime.external_unroutable' AND extra->>'transfer_failure' IS NULL)
+                  OR NOT EXISTS(SELECT 1 FROM ot.orgs o WHERE o.id=ot.mail.org_id AND o.settings->'org_inbox_enabled'='false'::jsonb))
+              ORDER BY id LIMIT 32",
+            &[&agent, &turn],
+        )
+        .await
+        .map_err(private_error)?;
+    Ok(rows
+        .into_iter()
+        .map(|r| crate::domain::mail::PendingHubCandidate {
+            id: r.get(0),
+            net_id: r.get(1),
+            net_hub: r.get(2),
+            already_claimed: r.get(3),
+        })
+        .collect())
+}
+
 /// Preview at most 32 ordered eligible rows for formatting. Custody is acquired
 /// atomically with the durable batch below; a failed formatter claims nothing.
 #[nolog]
@@ -124,6 +159,28 @@ pub async fn claim(client: &Client, agent: i64, turn: i64) -> Result<Vec<Value>>
     Ok(raw)
 }
 
+/// Preview at most 32 ordered eligible rows (restricted to `approved_ids`) after
+/// synchronous pre-delivery hub read claims.
+#[nolog]
+pub(crate) async fn claim_approved(client: &Client, agent: i64, turn: i64, approved_ids: &[i64]) -> Result<Vec<Value>> {
+    if approved_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = client.query("SELECT to_jsonb(ot.mail.*) FROM ot.mail
+        WHERE recipient_agent_id=$1 AND state='pending' AND $2::bigint>0 AND id=ANY($3)
+        AND (urgent OR NOT ot.agent_dnd($1))
+        AND extra->>'opencode_ambiguous' IS DISTINCT FROM 'true'
+        AND NOT EXISTS(SELECT 1 FROM ot.opencode_mail_batches WHERE agent_id=$1)
+        AND ((sender NOT LIKE '@org:%' AND sender NOT LIKE '@net:%'
+          AND COALESCE(ev->>'variant','') <> 'runtime.external_unroutable' AND extra->>'transfer_failure' IS NULL)
+          OR NOT EXISTS(SELECT 1 FROM ot.orgs o WHERE o.id=ot.mail.org_id AND o.settings->'org_inbox_enabled'='false'::jsonb))
+        ORDER BY id LIMIT 32",
+        &[&agent,&turn,&approved_ids]).await.map_err(private_error)?;
+    let mut raw: Vec<Value> = rows.into_iter().map(|r| r.get(0)).collect();
+    raw.sort_by_key(|r| r["id"].as_i64());
+    Ok(raw)
+}
+
 /// Formatting precedes atomic selection + insert + custody. Eligibility is
 /// rechecked under row locks: manual reads or DND changes during formatting
 /// cannot leave unoffered mail in the generic turn's delivered set.
@@ -136,6 +193,22 @@ pub async fn persist(
     text: &str,
     raw: &[Value],
     transcript: &Value,
+) -> Result<Batch> {
+    persist_with_claims(client, agent, turn, session, text, raw, transcript, &[]).await
+}
+
+/// Same as `persist`, stamping `extra.hub_read_claimed = true` on `hub_claimed_ids`.
+#[allow(clippy::too_many_arguments)]
+#[nolog]
+pub(crate) async fn persist_with_claims(
+    client: &Client,
+    agent: i64,
+    turn: i64,
+    session: &str,
+    text: &str,
+    raw: &[Value],
+    transcript: &Value,
+    hub_claimed_ids: &[i64],
 ) -> Result<Batch> {
     ensure!(
         identifier(session) && !text.is_empty() && text.len() <= 128_000,
@@ -171,11 +244,13 @@ pub async fn persist(
           AND (SELECT count(*) FROM eligible)=cardinality($6)
         RETURNING *
       ), claimed AS (
-        UPDATE ot.mail m SET state='delivering',turn_id=h.turn_id FROM held h
+        UPDATE ot.mail m SET state='delivering',turn_id=h.turn_id,
+          extra = CASE WHEN m.id=ANY($8) THEN m.extra || '{\"hub_read_claimed\":true}'::jsonb ELSE m.extra END
+        FROM held h
         WHERE m.id=ANY(h.mail_ids) AND m.recipient_agent_id=h.agent_id RETURNING m.id
       ) SELECT agent_id,org_id,generation,turn_id,message_id,session_id,text FROM held
         WHERE (SELECT count(*) FROM claimed)=cardinality(mail_ids)",
-        &[&agent,&turn,&id,&session,&text,&ids,&transcript]).await.map_err(private_error)?;
+        &[&agent,&turn,&id,&session,&text,&ids,&transcript,&hub_claimed_ids]).await.map_err(private_error)?;
     row.map(batch)
         .ok_or_else(|| anyhow!("OpenCode mail selection lost custody"))
 }
@@ -191,7 +266,8 @@ pub async fn acknowledge(client: &Client, agent: i64, session: &str, id: &str) -
         UPDATE ot.mail m SET state='delivered',delivered_at=coalesce(m.delivered_at,now())
         FROM held h WHERE m.recipient_agent_id=h.agent_id AND m.turn_id=h.turn_id
           AND m.id=ANY(h.mail_ids) AND m.state='delivering'
-        RETURNING m.uid,m.kind,m.org_id,m.net_id,m.net_hub,m.sender='@user' AS from_user
+        RETURNING m.uid,m.kind,m.org_id,m.net_id,m.net_hub,m.sender='@user' AS from_user,
+          COALESCE(m.extra->>'hub_read_claimed'='true',false) AS hub_read_claimed
       ), counters AS (
         SELECT coalesce(max(seq),0)+1 AS seq,coalesce(max(ver),0)+1 AS ver FROM ot.convo WHERE agent_id=$1
       ), saved AS (
@@ -199,7 +275,7 @@ pub async fn acknowledge(client: &Client, agent: i64, session: &str, id: &str) -
         SELECT h.agent_id,c.seq,c.ver,h.transcript || jsonb_build_object('seq',c.seq,'row_id','r'||c.seq,
           'event_id','e'||c.seq,'convo_revision',c.ver),'{}'::jsonb FROM held h CROSS JOIN counters c
         WHERE EXISTS(SELECT 1 FROM delivered) RETURNING seq,ver,body
-      ) SELECT d.uid,d.kind,d.org_id,d.net_id,d.net_hub,s.seq,s.ver,s.body,d.from_user
+      ) SELECT d.uid,d.kind,d.org_id,d.net_id,d.net_hub,s.seq,s.ver,s.body,d.from_user,d.hub_read_claimed
         FROM delivered d CROSS JOIN saved s",
         &[&agent,&session,&id]).await.map_err(private_error)
 }
