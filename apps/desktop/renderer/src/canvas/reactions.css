@@ -198,17 +198,8 @@ button.ctxmenu-react-btn.mine {
   margin: 4px 0 2px;
 }
 
-/* Compact styling for agent-facing kind === 'reaction' wake rows (NodeInboxModal & Desk) */
-.turn-mail.turn-mail-reaction {
-  padding-top: 4px;
-  padding-bottom: 4px;
-  border-left: 2px solid var(--accent);
-}
-.turn-mail.turn-mail-reaction .turn-mail-reaction-body {
-  font-size: 13px;
-  padding: 2px 0 2px 2px;
-  color: var(--ink-strong);
-}
+/* Reaction cards in transcripts inherit ordinary message-card (.event-surface.event-ordinary)
+   frame, neutral left bar, header and body styling (USER 2026-12-07 m0726d2063f5a). */
 .mailrow.mailrow-reaction .l2 {
   color: var(--ink-strong);
 }

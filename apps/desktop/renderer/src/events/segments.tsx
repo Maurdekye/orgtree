@@ -168,7 +168,7 @@ export function MailMessage({ row, profile, slug, nid, world, onOpen, actor,
   const effectiveReactions = reactions ?? row.reactions
   const ordinaryLegacy = !isReactionWake && decoded.kind === 'legacy'
     && ['message', 'question', 'request', 'decision', 'status', 'notice'].includes(row.kind || 'message')
-  const surface = ordinaryLegacy
+  const surface = isReactionWake || ordinaryLegacy
     ? { className: 'event-surface event-card event-ordinary', 'data-event-variant': undefined }
     : eventSurface(row, profile)
   const base = fileBase(slug, nid)
@@ -176,11 +176,13 @@ export function MailMessage({ row, profile, slug, nid, world, onOpen, actor,
   const card = (value: unknown, preview: boolean, part?: "header" | "body") =>
     isReactionWake ? (part === 'header' ? <>
       <span className="event-family" aria-label="Reaction" title="Reaction">{'·'}</span>
+      <strong>Reaction</strong>
       <span className="event-actor">{row.from === '@user' || row.from === 'user' ? <>User<ViaName via={row.via} /></>
         : row.from === '@system' || row.from === 'system' ? 'System'
           : actor ? actor(row.from) : row.from}</span>
-      <span className="event-row-kind">reaction</span>
-    </> : <div className="turn-mail-reaction-body">{row.body}</div>)
+    </> : <div className="event-body"><div className="event-field" data-event-field="body">
+      <div className="event-prose md"><p>{row.body}</p></div>
+    </div></div>)
     : ordinaryLegacy ? (part === 'header' ? <>
       <span className="event-family" aria-label="Message" title="Message">{'·'}</span>
       <strong title={`Recorded mail kind: ${row.kind || 'message'}`}>Message</strong>
