@@ -113,6 +113,7 @@ struct MailTarget {
     sender_agent_id: Option<i64>,
     recipient_kind: String,
     recipient_agent_id: Option<i64>,
+    recipient_name: String,
     body: String,
     created_at: DateTime<Utc>,
 }
@@ -159,33 +160,62 @@ impl ResolvedTarget {
     fn reply_quote(&self) -> Value {
         match self {
             ResolvedTarget::Mail(m) => {
-                let box_name = if m.recipient_kind == "user" || m.sender == "@user" { "user" } else { "node" };
-                json!({
-                    "kind": "mail",
-                    "box": box_name,
-                    "id": m.uid,
-                    "from": m.sender,
-                    "at": iso(m.created_at),
-                    "gist": gist(&m.body, 160),
-                })
+                mail_reply_quote(&m.uid, &m.sender, &m.recipient_kind, &m.recipient_name, &m.body, m.created_at)
             }
             ResolvedTarget::OrgInbox(o) => {
-                let mut q = json!({
-                    "kind": "mail",
-                    "box": "org",
-                    "id": o.uid,
-                    "from": o.by_name.as_deref().unwrap_or(if o.dir == "in" { &o.peer } else { "org" }),
-                    "peer": o.peer,
-                    "at": iso(o.at),
-                    "gist": gist(&o.body, 160),
-                });
-                if let Some(nid) = &o.net_id {
-                    q["net_id"] = json!(nid);
-                }
-                q
+                org_inbox_reply_quote(&o.uid, &o.dir, &o.peer, o.by_name.as_deref(), o.net_id.as_deref(), &o.body, o.at)
             }
         }
     }
+}
+
+#[nolog]
+fn mail_reply_quote(
+    uid: &str,
+    sender: &str,
+    recipient_kind: &str,
+    recipient_name: &str,
+    body: &str,
+    created_at: DateTime<Utc>,
+) -> Value {
+    let box_name = if recipient_kind == "user" || sender == "@user" { "user" } else { "node" };
+    let mut q = json!({
+        "kind": "mail",
+        "box": box_name,
+        "id": uid,
+        "from": sender,
+        "at": iso(created_at),
+        "gist": gist(body, 160),
+    });
+    if box_name == "node" && !recipient_name.is_empty() {
+        q["node"] = json!(recipient_name);
+    }
+    q
+}
+
+#[nolog]
+fn org_inbox_reply_quote(
+    uid: &str,
+    dir: &str,
+    peer: &str,
+    by_name: Option<&str>,
+    net_id: Option<&str>,
+    body: &str,
+    at: DateTime<Utc>,
+) -> Value {
+    let mut q = json!({
+        "kind": "mail",
+        "box": "org",
+        "id": uid,
+        "from": by_name.unwrap_or(if dir == "in" { peer } else { "org" }),
+        "peer": peer,
+        "at": iso(at),
+        "gist": gist(body, 160),
+    });
+    if let Some(nid) = net_id.filter(|s| !s.is_empty()) {
+        q["net_id"] = json!(nid);
+    }
+    q
 }
 
 /// Effective `reaction_wake` policy for an org (`"never"` | `"first"` | `"always"`).
@@ -244,7 +274,7 @@ async fn resolve_for_agent<C: GenericClient + Sync>(
 ) -> Result<ResolvedTarget> {
     if let Some(r) = client
         .query_opt(
-            "SELECT uid, sender, sender_agent_id, recipient_kind, recipient_agent_id, kind, state, body, created_at, net_id, extra
+            "SELECT uid, sender, sender_agent_id, recipient_kind, recipient_agent_id, recipient_name, kind, state, body, created_at, net_id, extra
                FROM ot.mail
               WHERE org_id = $1 AND uid = $2",
             &[&org_id, &message_id],
@@ -256,12 +286,13 @@ async fn resolve_for_agent<C: GenericClient + Sync>(
         let sender_agent_id: Option<i64> = r.get(2);
         let recipient_kind: String = r.get(3);
         let recipient_agent_id: Option<i64> = r.get(4);
-        let kind: String = r.get(5);
-        let state: String = r.get(6);
-        let body: String = r.get(7);
-        let created_at: DateTime<Utc> = r.get(8);
-        let net_id: Option<String> = r.get(9);
-        let extra: Value = r.get(10);
+        let recipient_name: String = r.get(5);
+        let kind: String = r.get(6);
+        let state: String = r.get(7);
+        let body: String = r.get(8);
+        let created_at: DateTime<Utc> = r.get(9);
+        let net_id: Option<String> = r.get(10);
+        let extra: Value = r.get(11);
 
         if state == "retracted" {
             refuse!(Unprocessable, "cannot react to a retracted message");
@@ -316,6 +347,7 @@ async fn resolve_for_agent<C: GenericClient + Sync>(
             sender_agent_id,
             recipient_kind,
             recipient_agent_id,
+            recipient_name,
             body,
             created_at,
         }));
@@ -422,7 +454,7 @@ async fn resolve_for_agent<C: GenericClient + Sync>(
 async fn resolve_for_user<C: GenericClient + Sync>(client: &C, org_id: i64, message_id: &str) -> Result<ResolvedTarget> {
     if let Some(r) = client
         .query_opt(
-            "SELECT uid, sender, sender_agent_id, recipient_kind, recipient_agent_id, kind, state, body, created_at
+            "SELECT uid, sender, sender_agent_id, recipient_kind, recipient_agent_id, recipient_name, kind, state, body, created_at
                FROM ot.mail
               WHERE org_id = $1 AND uid = $2",
             &[&org_id, &message_id],
@@ -434,10 +466,11 @@ async fn resolve_for_user<C: GenericClient + Sync>(client: &C, org_id: i64, mess
         let sender_agent_id: Option<i64> = r.get(2);
         let recipient_kind: String = r.get(3);
         let recipient_agent_id: Option<i64> = r.get(4);
-        let kind: String = r.get(5);
-        let state: String = r.get(6);
-        let body: String = r.get(7);
-        let created_at: DateTime<Utc> = r.get(8);
+        let recipient_name: String = r.get(5);
+        let kind: String = r.get(6);
+        let state: String = r.get(7);
+        let body: String = r.get(8);
+        let created_at: DateTime<Utc> = r.get(9);
 
         if recipient_kind != "user" && sender != "@user" {
             refuse!(Forbidden, "you can only react to messages in your own chats and mailbox");
@@ -454,6 +487,7 @@ async fn resolve_for_user<C: GenericClient + Sync>(client: &C, org_id: i64, mess
             sender_agent_id,
             recipient_kind,
             recipient_agent_id,
+            recipient_name,
             body,
             created_at,
         }));
@@ -1429,13 +1463,38 @@ struct NoticeRow {
 }
 
 #[nolog]
-async fn format_notices<C: GenericClient + Sync>(
+fn actor_current_emojis(live_list: Option<&Vec<Value>>, actor_kind: &str, actor_id: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in live_list.into_iter().flatten() {
+        if item["actor_kind"].as_str() == Some(actor_kind) && item["actor_id"].as_str() == Some(actor_id) {
+            if let Some(emoji) = item["emoji"].as_str().filter(|s| !s.is_empty()) {
+                let s = emoji.to_string();
+                if !out.contains(&s) {
+                    out.push(s);
+                }
+            }
+        }
+    }
+    out
+}
+
+#[nolog]
+fn notice_card_sender(actor_kind: &str, actor_id: &str, live_name: &str) -> String {
+    match actor_kind {
+        "user" => "@user".into(),
+        "agent" => live_name.to_string(),
+        _ => actor_id.to_string(),
+    }
+}
+
+#[nolog]
+async fn format_notices_and_cards<C: GenericClient + Sync>(
     client: &C,
     org_id: i64,
     rows: Vec<NoticeRow>,
-) -> Result<Vec<(String, String)>> {
+) -> Result<ClaimedNotices> {
     if rows.is_empty() {
-        return Ok(Vec::new());
+        return Ok(ClaimedNotices::default());
     }
     // Group by (target_kind, target_uid) ordered by latest notice id.
     let mut order: Vec<(String, String)> = Vec::new();
@@ -1462,33 +1521,68 @@ async fn format_notices<C: GenericClient + Sync>(
     };
     let shown_keys: Vec<(String, String)> = order.into_iter().skip(overflow_count).collect();
 
-    // Batch-load target gists and live current reactions.
+    // Batch-load target gists, reply quotes, and live current reactions in two queries.
     let mail_uids: Vec<String> = shown_keys.iter().filter(|(k, _)| k == "mail").map(|(_, u)| u.clone()).collect();
     let oi_uids: Vec<String> = shown_keys.iter().filter(|(k, _)| k == "org_inbox").map(|(_, u)| u.clone()).collect();
     let mut gists: HashMap<(String, String), String> = HashMap::new();
+    let mut reply_quotes: HashMap<(String, String), Value> = HashMap::new();
     if !mail_uids.is_empty() {
         for r in client
-            .query("SELECT uid, left(body, 200) FROM ot.mail WHERE org_id = $1 AND uid = ANY($2)", &[&org_id, &mail_uids])
+            .query(
+                "SELECT uid, sender, recipient_kind, recipient_name, left(body, 400), created_at
+                   FROM ot.mail
+                  WHERE org_id = $1 AND uid = ANY($2)",
+                &[&org_id, &mail_uids],
+            )
             .await?
         {
-            gists.insert(("mail".into(), r.get(0)), gist(&r.get::<_, String>(1), 60));
+            let uid: String = r.get(0);
+            let sender: String = r.get(1);
+            let recipient_kind: String = r.get(2);
+            let recipient_name: String = r.get(3);
+            let body: String = r.get(4);
+            let created_at: DateTime<Utc> = r.get(5);
+            gists.insert(("mail".into(), uid.clone()), gist(&body, 60));
+            reply_quotes.insert(
+                ("mail".into(), uid.clone()),
+                mail_reply_quote(&uid, &sender, &recipient_kind, &recipient_name, &body, created_at),
+            );
         }
     }
     if !oi_uids.is_empty() {
         for r in client
-            .query("SELECT uid, left(body, 200) FROM ot.org_inbox WHERE org_id = $1 AND uid = ANY($2)", &[&org_id, &oi_uids])
+            .query(
+                "SELECT o.uid, o.dir, o.peer, COALESCE(a.name, o.by_name) AS by_name, o.net_id, left(o.body, 400), o.at
+                   FROM ot.org_inbox o
+                   LEFT JOIN ot.agents a ON a.id = o.sender_agent_id
+                  WHERE o.org_id = $1 AND o.uid = ANY($2)",
+                &[&org_id, &oi_uids],
+            )
             .await?
         {
-            gists.insert(("org_inbox".into(), r.get(0)), gist(&r.get::<_, String>(1), 60));
+            let uid: String = r.get(0);
+            let dir: String = r.get(1);
+            let peer: String = r.get(2);
+            let by_name: Option<String> = r.get(3);
+            let net_id: Option<String> = r.get(4);
+            let body: String = r.get(5);
+            let at: DateTime<Utc> = r.get(6);
+            gists.insert(("org_inbox".into(), uid.clone()), gist(&body, 60));
+            reply_quotes.insert(
+                ("org_inbox".into(), uid.clone()),
+                org_inbox_reply_quote(&uid, &dir, &peer, by_name.as_deref(), net_id.as_deref(), &body, at),
+            );
         }
     }
     let target_refs: Vec<(&str, &str)> = shown_keys.iter().map(|(k, u)| (k.as_str(), u.as_str())).collect();
     let live_rx = load_for_targets(client, org_id, &target_refs).await?;
 
-    let mut out: Vec<(String, String)> = Vec::with_capacity(shown_keys.len() + usize::from(overflow_count > 0));
+    let mut notice_lines: Vec<(String, String)> = Vec::with_capacity(shown_keys.len() + usize::from(overflow_count > 0));
+    let mut transcript_rows: Vec<Value> = Vec::with_capacity(shown_keys.len() + usize::from(overflow_count > 0));
     for key in shown_keys {
         let items = &grouped[&key];
         let latest_at = items.iter().map(|r| r.at).max().unwrap_or_else(Utc::now);
+        let latest_iso = iso(latest_at);
 
         // Group actor clauses deterministically by earliest notice id.
         let mut actor_order: Vec<(String, String)> = Vec::new();
@@ -1524,7 +1618,8 @@ async fn format_notices<C: GenericClient + Sync>(
         }
 
         // Summarize current live counts ordered by earliest created_at (already sorted by load_for_targets).
-        let summary = match live_rx.get(&key) {
+        let live_list = live_rx.get(&key);
+        let summary = match live_list {
             Some(list) if !list.is_empty() => {
                 let mut e_order: Vec<String> = Vec::new();
                 let mut counts: BTreeMap<String, usize> = BTreeMap::new();
@@ -1546,16 +1641,71 @@ async fn format_notices<C: GenericClient + Sync>(
         } else {
             format!("Reaction updates on {} (\"{target_gist}\"): {} (now: {summary})", key.1, clauses.join("; "))
         };
-        out.push((iso(latest_at), line));
+        notice_lines.push((latest_iso.clone(), line));
+
+        // Build ONE transcript reaction card matching this notice line (USER 2026-12-07 m7b3bc78d2725).
+        let (card_from, card_body) = if actor_order.len() == 1 {
+            let akey = &actor_order[0];
+            let (name, removed, _) = &actor_map[akey];
+            let current = actor_current_emojis(live_list, &akey.0, &akey.1);
+            let from = notice_card_sender(&akey.0, &akey.1, name);
+            let body = if !current.is_empty() && !removed.is_empty() {
+                format!("Changed reaction: {}, removed {}", current.join(" "), removed.join(" "))
+            } else if !current.is_empty() {
+                format!("Changed reaction: {}", current.join(" "))
+            } else {
+                format!("Removed reaction {}", removed.join(" "))
+            };
+            (from, body)
+        } else {
+            let mut parts: Vec<String> = Vec::new();
+            let mut all_removed = extra_actors == 0;
+            for akey in actor_order.iter().take(MAX_NOTICE_ACTORS_PER_MESSAGE) {
+                let (name, removed, _) = &actor_map[akey];
+                let current = actor_current_emojis(live_list, &akey.0, &akey.1);
+                if !current.is_empty() {
+                    all_removed = false;
+                    if !removed.is_empty() {
+                        parts.push(format!("{name}: {}, removed {}", current.join(" "), removed.join(" ")));
+                    } else {
+                        parts.push(format!("{name}: {}", current.join(" ")));
+                    }
+                } else {
+                    parts.push(format!("{name} removed {}", removed.join(" ")));
+                }
+            }
+            if extra_actors > 0 {
+                parts.push(format!("+{extra_actors} more"));
+            }
+            let prefix = if all_removed { "Removed reactions: " } else { "Changed reactions: " };
+            ("@system".to_string(), format!("{prefix}{}", parts.join("; ")))
+        };
+        let mut card = serde_json::Map::new();
+        card.insert("from".into(), json!(card_from));
+        card.insert("kind".into(), json!("reaction"));
+        card.insert("body".into(), json!(card_body));
+        card.insert("at".into(), json!(latest_iso));
+        card.insert("notice".into(), json!(false));
+        if let Some(rt) = reply_quotes.get(&key) {
+            card.insert("reply_to".into(), rt.clone());
+            card.insert("replies".into(), json!([rt.clone()]));
+        }
+        transcript_rows.push(Value::Object(card));
     }
 
     if overflow_count > 0 {
-        out.push((
-            iso(overflow_at),
-            format!("(+{overflow_count} older messages with reaction changes; inspect via orgtree_inbox)"),
-        ));
+        let overflow_iso = iso(overflow_at);
+        let overflow_line = format!("(+{overflow_count} older messages with reaction changes; inspect via orgtree_inbox)");
+        notice_lines.push((overflow_iso.clone(), overflow_line.clone()));
+        transcript_rows.push(json!({
+            "from": "@system",
+            "kind": "reaction",
+            "body": overflow_line,
+            "at": overflow_iso,
+            "notice": false,
+        }));
     }
-    Ok(out)
+    Ok(ClaimedNotices { notice_lines, transcript_rows })
 }
 
 /// Passive reaction notices claimed for a turn: the unchanged `[ORG NOTICES]` text
@@ -1575,19 +1725,6 @@ pub async fn claim_notices_for_turn(
     agent_id: i64,
     turn_id: i64,
 ) -> Result<ClaimedNotices> {
-    let notice_lines = claim_notices(tx, org_id, agent_id, turn_id).await?;
-    Ok(ClaimedNotices { notice_lines, transcript_rows: Vec::new() })
-}
-
-/// Claim pending passive reaction notices for `agent_id` into `turn_id` inside `start_turn`'s tx
-/// and format them for `[ORG NOTICES]`.
-#[logged]
-pub async fn claim_notices(
-    tx: &Transaction<'_>,
-    org_id: i64,
-    agent_id: i64,
-    turn_id: i64,
-) -> Result<Vec<(String, String)>> {
     let rows = tx
         .query(
             "WITH claimed AS (
@@ -1620,7 +1757,19 @@ pub async fn claim_notices(
             at: r.get(8),
         })
         .collect();
-    format_notices(tx, org_id, items).await
+    format_notices_and_cards(tx, org_id, items).await
+}
+
+/// Claim pending passive reaction notices for `agent_id` into `turn_id` inside `start_turn`'s tx
+/// and format them for `[ORG NOTICES]`.
+#[logged]
+pub async fn claim_notices(
+    tx: &Transaction<'_>,
+    org_id: i64,
+    agent_id: i64,
+    turn_id: i64,
+) -> Result<Vec<(String, String)>> {
+    Ok(claim_notices_for_turn(tx, org_id, agent_id, turn_id).await?.notice_lines)
 }
 
 /// Read-only preview of pending passive reaction notices for `orgtree_context_inspect`.
@@ -1657,7 +1806,7 @@ pub async fn preview_notices<C: GenericClient + Sync>(
             at: r.get(8),
         })
         .collect();
-    format_notices(client, org_id, items).await
+    Ok(format_notices_and_cards(client, org_id, items).await?.notice_lines)
 }
 
 /// Mark claimed reaction notices for `turn_id` as delivered (called on turn ack).

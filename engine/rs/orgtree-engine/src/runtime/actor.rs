@@ -5645,7 +5645,7 @@ impl Actor {
             let waking: bool = tx.query_one("SELECT EXISTS (SELECT 1 FROM ot.mail WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL) OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb)) AND recipient_agent_id = $1 AND state = 'pending' AND (NOT notice OR extra->>'input_budget_deferred'='true' OR extra->>'dnd_released'='true'))", &[&self.id]).await?.get(0);
             if rows.is_empty() || !waking { tx.rollback().await?; return Ok(false); }
         }
-        let reaction_notices = crate::domain::reactions::claim_notices(&tx, self.org_id, self.id, turn_id).await?;
+        let reaction_notices = crate::domain::reactions::claim_notices_for_turn(&tx, self.org_id, self.id, turn_id).await?;
         tx.execute(
             "UPDATE ot.turns SET do_not_disturb=(SELECT dnd_next_turn FROM ot.agents WHERE id=$1) WHERE id=$2",
             &[&self.id,&turn_id],
@@ -5708,7 +5708,7 @@ impl Actor {
 
 {context}"), None => context };
             let handoff = reset_note.or(handoff).map(|h| prompt::handoff_reference(&h, budget / 4));
-            self.mail_batch_with_notices(turn_id, raw, &context, handoff.as_deref(), &reaction_notices, false).await
+            self.mail_batch_with_notices(turn_id, raw, &context, handoff.as_deref(), &reaction_notices.notice_lines, false).await
         }.await;
         let (raw, batch) = match composed {
             Ok(b) => b,
@@ -5838,7 +5838,7 @@ impl Actor {
         self.note_state(Some(admitted_at)).await;
         let client = self.engine.db.get().await?;
         client.execute("UPDATE ot.turns SET sent_at = now() WHERE id = $1", &[&turn_id]).await?;
-        let mut row = mail_row(&raw, None);
+        let mut row = mail_row_with_reactions(&raw, &reaction_notices.transcript_rows, None);
         row["tokens"] = tokens;
         self.convo.append(&client, row).await?;
         drop(client);
@@ -10540,26 +10540,33 @@ pub(super) fn mail_row(raw: &[Value], receipt: Option<&str>) -> Value {
 
 /// The desk row for mail plus any delivered passive reaction-change cards.
 #[nolog]
-pub(super) fn mail_row_with_reactions(raw: &[Value], _reaction_rows: &[Value], receipt: Option<&str>) -> Value {
+pub(super) fn mail_row_with_reactions(raw: &[Value], reaction_rows: &[Value], receipt: Option<&str>) -> Value {
     // The fresh prompt still uses the complete raw mail. Only the human
     // transcript omits a previously authored segment at re-admission. Keep
     // mail_ids in this new receipt for conservative restart settlement.
     let repeated=|m: &&Value| m["extra"]["context_retry_original"].as_i64().is_some();
     let refs:Vec<Value>=raw.iter().filter(repeated).map(|m|json!({"id":m["uid"],"failed_turn":m["extra"]["context_retry_original"]})).collect();
-    let rows: Vec<Value> = raw
+    let mut rows: Vec<Value> = Vec::with_capacity(reaction_rows.len() + raw.len());
+    rows.extend(reaction_rows.iter().cloned());
+    rows.extend(
+        raw.iter()
+            .filter(|m|!repeated(m))
+            .map(|m| {
+                let mut e = crate::feed::compute::mail_entry(m);
+                if let Some(o) = e.as_object_mut() {
+                    o.remove("delivering");
+                    // Passive delivery is independent of the typed message kind.
+                    o.insert("notice".into(), json!(m["notice"].as_bool().unwrap_or(false)));
+                }
+                e
+            }),
+    );
+    let mut text = reaction_rows
         .iter()
-        .filter(|m|!repeated(m))
-        .map(|m| {
-            let mut e = crate::feed::compute::mail_entry(m);
-            if let Some(o) = e.as_object_mut() {
-                o.remove("delivering");
-                // Passive delivery is independent of the typed message kind.
-                o.insert("notice".into(), json!(m["notice"].as_bool().unwrap_or(false)));
-            }
-            e
-        })
-        .collect();
-    let mut text = raw.iter().filter(|m|!repeated(m)).map(|m| m["body"].as_str().unwrap_or("")).collect::<Vec<_>>().join("\n\n");
+        .filter_map(|r| r["body"].as_str())
+        .chain(raw.iter().filter(|m|!repeated(m)).map(|m| m["body"].as_str().unwrap_or("")))
+        .collect::<Vec<_>>()
+        .join("\n\n");
     let mut segments=Vec::new();
     if !refs.is_empty() {
         let ids=refs.iter().filter_map(|r|r["id"].as_str()).collect::<Vec<_>>().join(", ");
