@@ -100,15 +100,15 @@ function domTest(name: string,
 const att = (name: string) => ({ name, path: `uploads/${name}`, bytes: 12345 })
 
 const AT = '2026-09-10T12:00:00.000Z'
-const row = (body: string, names: string[]) => ({
-  id: 'm-parity', from: '@user', kind: 'message', body, at: AT,
+const row = (body: string, names: string[], id = 'm-parity') => ({
+  id, from: '@user', kind: 'message', body, at: AT,
   attachments: names.map(att),
 })
 
 /** a queued (undelivered) mail from the user, as `chat.pending_mail` carries it */
 const queue = (s: FakeServer, body: string,
   names: string[] = [], extra: Partial<PendingMail> = {}): void => {
-  s.pending_mail.push({ ...row(body, names), ...extra } as PendingMail)
+  s.pending_mail.push({ ...row(body, names, 'm-parity-pending'), ...extra } as PendingMail)
 }
 
 /** the SAME message after delivery: the transcript's typed-segments replay of
@@ -117,7 +117,7 @@ const queue = (s: FakeServer, body: string,
  *  older transcript shape and not what a queued mail settles into) */
 const delivered = (s: FakeServer, body: string, names: string[] = []): void => {
   s.messages.push({ role: 'user', text: '', seq: 1,
-    segments: [{ kind: 'mail', rows: [row(body, names)] }] } as never)
+    segments: [{ kind: 'mail', rows: [row(body, names, 'm-parity-delivered')] }] } as never)
 }
 
 // ── the shared property ─────────────────────────────────────────────────────

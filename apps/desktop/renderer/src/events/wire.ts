@@ -54,6 +54,20 @@ export function segmentMailIds(value: unknown, profile: EventProfile): Set<strin
   return ids
 }
 
+/** Every server mail id already committed inside validated mail segments —
+ *  both typed (`ev`-bearing) and legacy rows (such as reaction wakes or
+ *  untyped agent mail). Used to strip already-committed `pending_mail` rows
+ *  so no incoming mail renders both delivered and pending at once. */
+export function segmentAllMailIds(value: unknown, profile: EventProfile): Set<string> {
+  const ids = new Set<string>()
+  if (isSegments(value, profile)) for (const segment of value) {
+    if (segment.kind === 'mail') for (const row of segment.rows) {
+      if (row.id) ids.add(row.id)
+    }
+  }
+  return ids
+}
+
 /** The composer-minted submission names carried by mail segment rows
  *  (PendingMail.client_op — the server stores the value post_mail was given
  *  and journal copies carry it into every projection). Unlike a mail id this
