@@ -118,7 +118,6 @@ import {
 import { ALL_PRESENT, ALL_TIERS, anyTierSeat, audienceGrantTooltip, CODEX_TIERS, conditionalTierHidden, CopyIcon, EXTERN, EXTERN_WEAK, fmtCredits, freezeKind, FREEZE_LABEL, rateRetryText, ANTIGRAVITY_TIERS, MUSE_TIERS, isLangServerTier, isOpenRouterTier, langserverTierIds, modelChoiceLabel, modelChoiceTitle, md, openrouterTierIds, procHaloClass, PROVIDER_LABEL, providerOf, reportedLabel, stateLabel, stripMarkdownCode, TIER_LETTER, optInLegacyHidden, tierLabel, tierShown, USER, useHideRetired, useShowLegacyModels, useOfferedConditionalTiers } from './shared'
 import { closeIfCentred, ModalOverPins, PinFrame } from './modalpin'
 import type { ProviderPresence } from './shared'
-import { plainMd } from './markdownmath'
 import {
   addPending, bindPendingMail, failPending, CHAT_WINDOW, collapseWindow,
   dismissPending, dropPending,
@@ -4512,7 +4511,7 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
                 requestAnimationFrame(settle)
               }}>
               <span className="pinuser-t" ref={pinTextRef}>
-                ↑ you: {plainMd(pinTarget.label) || 'your message'}
+                ↑ you: {pinTarget.label || 'your message'}
               </span>
             </button>)}
         <div className="msgs" ref={attachScroller} tabIndex={0}

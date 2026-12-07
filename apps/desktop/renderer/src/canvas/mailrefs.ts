@@ -20,6 +20,7 @@
 // UNREAD URGENT MESSAGE'S EDGE IS THE URGENT COLOUR (USER 2026-11-01 m49a258f12e57 "urgent unread mail gets a highlight with the
 // urgent color"), user and agent mail alike: the class `mail-urgent` beside `mail-new`.
 
+import { plainMd } from './markdownmath'
 import { getMailById } from '../api'
 import { onReadSaved, readLocally, subscribeLocalReads } from '../mailread'
 import type { MailEntry } from '../types'
@@ -31,16 +32,11 @@ import type { RefFlare } from './refnames'
 export const MAIL_LABEL_CHARS = 20
 
 /** The first MAIL_LABEL_CHARS characters of a message's text, for its link: Markdown syntax removed, whitespace and newlines
- *  collapsed to single spaces, an ellipsis after a text that was longer. `null` for a message with no text. */
+ *  collapsed to single spaces (plainMd: rich formatting too, a callout as "Title: words"), an ellipsis after a text that was longer. `null` for a message with no text. */
 export function mailRefLabel(body: unknown): string | null {
   if (typeof body !== 'string') return null
-  const plain = body
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')                       // [text](url), ![alt](url) -> text
-    .replace(/^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+|\d+[.)][ \t]+)/gm, '') // heading, quote, list markers at a line start
-    .replace(/```|~~~|`|\*\*|__|~~/g, '')                               // fences, code ticks, bold, strike
-    .replace(/(?<![\p{L}\p{N}])[*_]+|[*_]+(?![\p{L}\p{N}])/gu, '')      // emphasis marks at a word's edge (snake_case keeps its underscores)
-    .replace(/<\/?[a-z][^>]*>/gi, '')                                   // HTML tags
-    .replace(/\s+/g, ' ').trim()
+  // the body's words without Markdown, LaTeX or rich formatting (plainMd, the previews' one rule); HTML tags dropped too
+  const plain = plainMd(body).replace(/<\/?[a-z][^>]*>/gi, '').replace(/\s+/g, ' ').trim()
   const chars = Array.from(plain)                                       // code points, so a surrogate pair is never cut in half
   if (!chars.length) return null
   return chars.length > MAIL_LABEL_CHARS ? chars.slice(0, MAIL_LABEL_CHARS).join('').trimEnd() + '…' : plain

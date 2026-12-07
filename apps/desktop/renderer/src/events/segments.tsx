@@ -1,4 +1,5 @@
 import { TranscriptSelection } from '../canvas/transcriptselection'
+import { plainMd } from '../canvas/markdownmath'
 import { ReplySelectionSurface } from '../canvas/replyselection'
 import { SystemRuns, collapsedStubForSegment, segmentEntries } from './systemruns'
 import type { SegmentEntry } from './systemruns'
@@ -53,7 +54,8 @@ export function authoredUserLabel(segments: unknown, profile: EventProfile): str
       }
     }
   }
-  return label === null ? null : label.replace(/\s+/g, ' ').slice(0, 600)
+  // the words without Markdown or rich formatting, read with the message's own lines (plainMd)
+  return label === null ? null : plainMd(label).slice(0, 600)
 }
 export function SegmentAttachments({ values, slug, nid }: { values?: unknown[]; slug: string; nid: string }) {
   const files = (values ?? []).filter(record)

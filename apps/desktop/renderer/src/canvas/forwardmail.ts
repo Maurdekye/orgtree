@@ -7,6 +7,7 @@
 //   • a forwarded file is one of the mail's own attachments, with `forward: <index of its item>`.
 // The window only names what to forward (`ForwardTarget`): it never sends the quoted text.
 
+import { plainMd } from './markdownmath'
 import type { MailAttachment, MailEntry } from '../types'
 
 /** One forwarded message: who wrote it, to whom, when, and its whole text. */
@@ -63,7 +64,8 @@ export function forwardBrief(m: Pick<MailEntry, 'forward'>): string | null {
   if (f.note.trim()) return f.note
   const first = f.items.find(it => it.text.trim())?.text.trim()
   const n = f.items.length
-  return first ? `Forwarded: ${first}` : n === 1 ? 'Forwarded message' : `${n} forwarded messages`
+  // the forwarded words without their formatting: after "Forwarded: " a callout's marker no longer starts a line
+  return first ? `Forwarded: ${plainMd(first)}` : n === 1 ? 'Forwarded message' : `${n} forwarded messages`
 }
 
 /** What Copy gives for a forward: each message under a "Forwarded from" line, then the note. */
