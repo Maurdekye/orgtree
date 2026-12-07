@@ -211,7 +211,7 @@ test("a sketch over a picture that carries its picture opens again, decided from
     assert.equal(model.parseDoc(JSON.stringify({ ...over, bg })), null, JSON.stringify(bg));
   assert.equal(model.parseDoc(JSON.stringify({ ...DOC, bg: over.bg })), null, "bg on a blank page");
   // as the sheet exports it: the shapes chunk first after the header, then the picture's (1 MiB here), then the image
-  const pic = new Uint8Array(1024 * 1024).fill(7);
+  const pic = new Uint8Array(1024 * 1024).fill(7); pic.set(tinyPng().subarray(0, 8)); // a picture's signature (B1: the bytes must be one)
   const png = meta.addTextChunk(meta.addChunk(tinyPng(), model.PICTURE_CHUNK, pic), model.SKETCH_KEY, JSON.stringify(over));
   assert.equal(meta.readChunk(png, model.PICTURE_CHUNK, model.PICTURE_MAX)?.length, pic.length);
   assert.equal(model.carriedPicture(model.parseDoc(JSON.stringify(over))!, png)?.length, pic.length);
@@ -251,4 +251,53 @@ test("a text's words and a pin's note are drawn by labelGeom, the one rule the f
   // the sizes and the note's place right of the disc (radius 5 widths) are what was drawn before
   assert.deepEqual(model.labelGeom(text), { x: 270, y: 215, size: 42, font: "600 42px sans-serif" });
   assert.equal(model.labelGeom(pin).x, 420 + 6.6 * 5 * 1.4);
+});
+
+// ---- bounce B1-B3 (@hubchat-detect-neon, 2026-12-07, integration-report.json; Hubchat tools/sketch.test.ts): a sketch's
+// picture chunk is untrusted
+test("B1 a picture chunk that is empty, not a picture, or a second one opens flat: never Edit sketch over it", async () => {
+  model.forgetSketches();
+  const over = { ...DOC, over: true, bg: { x: 0, y: 0, w: 120, h: 80 } };
+  const d = model.parseDoc(JSON.stringify(over))!;
+  const pic = tinyPng(); // a real picture: PNG signature
+  const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 74, 70, 73, 70, 0]);
+  const words = new TextEncoder().encode("not a picture at all, just words in a chunk with a good CRC");
+  const sketchWith = (...chunks: Uint8Array[]) => meta.addTextChunk(chunks.reduce((png, c) => meta.addChunk(png, model.PICTURE_CHUNK, c), tinyPng()), model.SKETCH_KEY, JSON.stringify(over));
+  assert.ok(model.carriedPicture(d, sketchWith(pic)), "a png picture");
+  assert.ok(model.carriedPicture(d, sketchWith(jpeg)), "a jpeg picture");
+  assert.equal(meta.readChunk(meta.addChunk(tinyPng(), "skPc", new Uint8Array(0)), "skPc", 100), null, "an empty chunk is none");
+  for (const [what, png] of [["empty", sketchWith(new Uint8Array(0))], ["not a picture", sketchWith(words)],
+    // added last goes first: the first chunk (empty) decides, the good one behind it is never read
+    ["a second chunk", sketchWith(pic, new Uint8Array(0))]] as const) {
+    assert.equal(model.carriedPicture(d, png), null, what);
+    assert.equal(model.sketchIn(png), null, what + ": the head says no picture");
+    await model.readSketchHead("/f/" + what + ".png", "x-sketch.png", streamFetch([png]).get);
+    assert.equal(model.sketchAction("/f/" + what + ".png", "x-sketch.png"), "on", what + ": Sketch on it");
+  }
+  // the head decides on the first chunk of the type too, also over its cap
+  const two = meta.addChunk(meta.addChunk(tinyPng(), "skPc", pic), "skPc", new Uint8Array(200));
+  assert.equal(meta.readChunk(two, "skPc", 100), null);
+  assert.equal(meta.headHasChunk(two, "skPc", 100), false);
+});
+
+test("B1 a carried picture that doesn't decode, or decodes past 40 MP, opens flat (Sketch on it over the png)", async () => {
+  const pic = tinyPng();
+  assert.equal(await model.usablePicture(pic, async () => ({ width: 10, height: 10 })), true);
+  assert.equal(await model.usablePicture(pic, async () => { throw new Error("broken"); }), false, "does not decode");
+  assert.equal(await model.usablePicture(pic, async () => ({ width: 8000, height: 6000 })), false, "48 MP");
+  assert.equal(await model.usablePicture(pic, async () => ({ width: 0, height: 0 })), false, "no pixels");
+  assert.equal(model.PICTURE_PIXELS_MAX, 40_000_000);
+});
+
+test("B2 the picture's place is at most a sketch's side: a bg past MAX_SIDE is refused", () => {
+  const over = { ...DOC, over: true };
+  assert.ok(model.parseDoc(JSON.stringify({ ...over, bg: { x: 0, y: 0, w: model.MAX_SIDE, h: model.MAX_SIDE } })), "MAX_SIDE");
+  for (const bg of [{ x: 0, y: 0, w: model.MAX_SIDE + 1, h: 10 }, { x: 0, y: 0, w: 10, h: 16000 }, { x: 0, y: 0, w: 16000, h: 16000 }])
+    assert.equal(model.parseDoc(JSON.stringify({ ...over, bg })), null, JSON.stringify(bg));
+});
+
+test("B3 a pin's field says Note: its words no longer go into the message (user 2026-12-07 ma72307ab8a62)", () => {
+  const src = readFileSync(path.join(__SRC_DIR__, "canvas/sketchsheet.tsx"), "utf8");
+  assert.ok(!/added to your message/.test(src), "no stale placeholder");
+  assert.match(src, /editing\.tool === 'pin' \? 'Note' : 'Text'/);
 });
