@@ -212,3 +212,22 @@ test("pin lines in the message: added at the end; a reopened sketch's old lines 
   assert.equal(model.swapNoteLines("1: bigger please", ["1: bigger"], []), "1: bigger please");
   assert.equal(model.swapNoteLines("1: bigger" + NL + "rest", ["1: bigger"], []), "rest");
 });
+
+test("a text's words and a pin's note are drawn by labelGeom, the one rule the field typed in place follows (user 2026-12-07 WYSIWYG; Hubchat tools/sketch.test.ts)", () => {
+  const calls: { font: string; text: string; x: number; y: number; align: string; base: string }[] = [];
+  const g = { font: "", textAlign: "", textBaseline: "", fillStyle: "", strokeStyle: "", lineWidth: 0, lineCap: "", lineJoin: "",
+    beginPath() {}, arc() {}, fill() {}, stroke() {}, moveTo() {}, lineTo() {}, rect() {},
+    fillText(text: string, x: number, y: number) { calls.push({ font: this.font, text, x, y, align: this.textAlign, base: this.textBaseline }); } };
+  const text: Stroke = { tool: "text", color: "#111111", width: 7, pts: [{ x: 270, y: 215 }], text: "Login card" };
+  const pin: Stroke = { tool: "pin", color: "#e5322d", width: 6.6, pts: [{ x: 420, y: 360 }], n: 1, text: "make this bigger" };
+  for (const s of [text, pin]) {
+    calls.length = 0;
+    model.paintStroke(g as unknown as CanvasRenderingContext2D, s);
+    const words = calls.find((c) => c.text === s.text)!, l = model.labelGeom(s);
+    assert.deepEqual({ font: words.font, x: words.x, y: words.y, align: words.align, base: words.base }, { font: l.font, x: l.x, y: l.y, align: "left", base: "middle" }, s.tool);
+    assert.equal(l.font, `${model.LABEL_WEIGHT} ${l.size}px ${model.LABEL_FAMILY}`);
+  }
+  // the sizes and the note's place right of the disc (radius 5 widths) are what was drawn before
+  assert.deepEqual(model.labelGeom(text), { x: 270, y: 215, size: 42, font: "600 42px sans-serif" });
+  assert.equal(model.labelGeom(pin).x, 420 + 6.6 * 5 * 1.4);
+});

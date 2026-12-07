@@ -4,6 +4,9 @@
 // --expect.
 //
 //   node sketch-visual.mjs <build-output> <evidence> <node_modules> [--expect]
+//   node sketch-visual.mjs <build-output> <evidence> <node_modules> --wysiwyg
+//     instead walks sketch-wysiwyg.cjs at device scale 1 and 2 (typed labels are WYSIWYG, Undo/Redo look
+//     disabled; user 2026-12-07) and fails unless every check of both runs passed.
 //
 // Launch it from a Session 0 turn, the whole command (bundling included) under tests/joblimit.ps1 and a @build-slot
 // permit. Every request goes to the fake engine below: worker's chat holds a picture, a sketch made in Hubchat and two
@@ -149,6 +152,25 @@ const server = createServer(async (req, res) => {
   return send({})
 })
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+if (flag === '--wysiwyg') {
+  const runs = []
+  try {
+    for (const scale of [1, 2]) {
+      const r = await runDesktop({ dir: evidence, url: `http://127.0.0.1:${server.address().port}`, token: '', org: '', run: { ui: 'sketch-probe' } },
+        path.join(here, 'sketch-wysiwyg.cjs'), { out: path.join(evidence, `wysiwyg-${scale}x`), timeout: 300000, args: { scale },
+          electron: path.join(dependencies, 'electron/dist/electron.exe') })
+      runs.push(r)
+    }
+  } finally { server.close() }
+  writeFileSync(path.join(evidence, 'result.json'), JSON.stringify(runs, null, 2))
+  const failed = runs.flatMap(r => !r.ok ? [`scale run: ${r.error}`] : Object.entries(r.value.cases).flatMap(([k, c]) =>
+    c.checks.filter(x => !x.ok).map(x => `${r.value.scale}x ${k}: ${x.name} ${JSON.stringify(x.detail ?? '')}`)))
+  const guarded = runs.every(r => r.session?.electron === 0 && r.guards?.muted === true && r.guards?.clipboardStub === true && r.guards?.clipboardPermissions === 'denied')
+  if (!guarded) failed.push('not Session 0, or not muted and off the clipboard: ' + JSON.stringify(runs.map(r => [r.session, r.guards])))
+  const passed = runs.length === 2 && runs.every(r => r.ok && r.value.passed) && failed.length === 0
+  console.log(JSON.stringify({ ok: passed, out: evidence, failed }))
+  process.exit(passed ? 0 : 1)
+}
 let result
 try {
   result = await runDesktop({ dir: evidence, url: `http://127.0.0.1:${server.address().port}`, token: '', org: '', run: { ui: 'sketch-probe' } },

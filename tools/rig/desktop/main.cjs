@@ -183,10 +183,11 @@ function driver(win) {
     async type(text) { await cdp('Input.insertText', { text }); await sleep(120) },
     /** The viewport: a preset or WxH. Session 0's display is 1024x768 and
      * Windows clamps windows to it, so the size is a CDP device-metrics
-     * override (what layout, events and screenshots see), not a native window size. */
-    async resize(preset) {
+     * override (what layout, events and screenshots see), not a native window size. `scale` is the device
+     * pixel ratio (1 unless a script asks for a high-DPI view; screenshots then have scale x the pixels). */
+    async resize(preset, scale = 1) {
       const [w, h] = sizeOf(preset)
-      await cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false, screenWidth: w, screenHeight: h })
+      await cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: scale, mobile: false, screenWidth: w, screenHeight: h })
       page.size = [w, h]
       await sleep(500)
     },
