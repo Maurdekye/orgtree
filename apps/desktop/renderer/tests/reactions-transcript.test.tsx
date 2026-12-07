@@ -11,7 +11,7 @@ import { useEffect } from 'react'
 import { ingestStream, refreshConvo, resetConvos, useConvo } from '../src/convo'
 import type { Convo } from '../src/convo'
 import { isSegments } from '../src/events/wire'
-import { SegmentList } from '../src/events/segments'
+import { MailMessage, SegmentList } from '../src/events/segments'
 import { PendingMailRow } from '../src/canvas/desk'
 import type { ChatMessage, ChatPayload, PendingMail } from '../src/types'
 
@@ -45,7 +45,7 @@ function committedUserRow(seq: number, rowId: string, rows: unknown[], extra: Pa
     ts: '2026-12-07T11:32:00.000Z',
     text: (rows as { body?: string }[]).map(r => r.body ?? '').join('\n\n'),
     segments: [{ kind: 'mail', rows }] as unknown as ChatMessage['segments'],
-    tokens: { total: 420, own: [{ id: (rows[0] as { id?: string })?.id ?? '', total: 420 }], extra: 0 },
+    tokens: { count: 420, estimated: true, own: [{ id: (rows[0] as { id?: string })?.id ?? '', count: 420, estimated: true }], extra: 0 },
     ...extra,
   } as unknown as ChatMessage
 }
@@ -208,4 +208,73 @@ test('reaction-change transcript rows (id omitted) pass isSegments and render al
   assert.match(cards[0]!.textContent ?? '', /Changed reaction: 😂 😮, removed 👍/)
   assert.match(cards[0]!.textContent ?? '', /In reply to/)
   assert.match(cards[1]!.textContent ?? '', /Removed reaction 👍/)
+})
+
+test('all reaction cards (first, change, pending) match ordinary message-card frame, bold header, body, and quote styling', async (t: TestContext) => {
+  const rt = replyQuote('mb75b2b4f6ee0', 'Orgtree 4.10.0-alpha.1 built')
+  const tokens = { count: 412, estimated: true, own: [{ id: 'm-rx-style', count: 412, estimated: true }], extra: 120, extras: [{ label: 'Org state', count: 120 }] }
+  const msgTokens = { count: 412, estimated: true, own: [{ id: 'm-ord-style', count: 412, estimated: true }], extra: 120, extras: [{ label: 'Org state', count: 120 }] }
+
+  const view = await mountView(
+    <div>
+      <div data-kind="ordinary">
+        <MailMessage
+          row={{ id: 'm-ord-style', from: '@user', kind: 'message', body: 'Ordinary reply text', at: '2026-12-07T11:27:00.000Z', reply_to: rt, replies: [rt] }}
+          profile="operator" slug="orgtree" nid="coordinator-opus"
+          own={msgTokens.own[0]} envelope={msgTokens}
+        />
+      </div>
+      <div data-kind="first-reaction">
+        <MailMessage
+          row={reactionMailRow('m-rx-style', '@user', 'Reacted 👀', '2026-12-07T11:27:22.000Z')}
+          profile="operator" slug="orgtree" nid="coordinator-opus"
+          own={tokens.own[0]} envelope={tokens}
+        />
+      </div>
+      <div data-kind="change-reaction">
+        <MailMessage
+          row={{ from: '@user', kind: 'reaction', body: 'Changed reaction: 😂 😮, removed 👍', at: '2026-12-07T11:27:52.000Z', notice: false, reply_to: rt, replies: [rt] }}
+          profile="operator" slug="orgtree" nid="coordinator-opus"
+        />
+      </div>
+      <div data-kind="pending-reaction">
+        <PendingMailRow
+          m={reactionPending('m-rx-pend-style', '@user', 'Reacted ✅', '2026-12-07T11:29:48.000Z', 'turn', true)}
+          slug="orgtree" nid="coordinator-opus"
+        />
+      </div>
+    </div>,
+    el => el,
+  )
+  t.after(() => view.unmount())
+
+  const ord = view.el.querySelector('[data-kind="ordinary"] .turn-mail')!
+  assert.ok(ord.classList.contains('event-surface') && ord.classList.contains('event-card') && ord.classList.contains('event-ordinary'),
+    'POSITIVE CONTROL: ordinary message card uses neutral event-ordinary surface')
+  assert.equal(ord.querySelector('.turn-mail-head strong')?.textContent, 'Message')
+
+  for (const [slot, expectedBody] of [
+    ['first-reaction', 'Reacted 👀'],
+    ['change-reaction', 'Changed reaction: 😂 😮, removed 👍'],
+    ['pending-reaction', 'Reacted ✅'],
+  ] as const) {
+    const card = view.el.querySelector(`[data-kind="${slot}"] .turn-mail`)!
+    assert.ok(card, `${slot} mounts a .turn-mail card`)
+    assert.ok(card.classList.contains('event-surface'), `${slot} shares .event-surface frame`)
+    assert.ok(card.classList.contains('event-card'), `${slot} shares .event-card frame`)
+    assert.ok(card.classList.contains('event-ordinary'), `${slot} shares neutral .event-ordinary left bar & border`)
+    assert.equal(card.querySelector('.event-row-kind'), null, `${slot} drops the orange outlined "reaction" pill`)
+    assert.equal(card.querySelector('.turn-mail-head strong')?.textContent, 'Reaction', `${slot} uses bold "Reaction" header label matching "Message"`)
+    assert.equal(card.querySelector('.turn-mail-head .event-actor')?.textContent?.trim(), 'User', `${slot} keeps sender in header`)
+    assert.ok(card.querySelector('.turn-mail-head time'), `${slot} keeps timestamp in header`)
+    assert.ok(card.querySelector('.reply-preview'), `${slot} uses shared "In reply to" quote block`)
+    const bodyEl = card.querySelector('.event-body .event-field[data-event-field="body"] .event-prose.md')
+    assert.ok(bodyEl, `${slot} renders body in message-card .event-body/.event-prose.md`)
+    assert.equal(bodyEl.textContent?.trim(), expectedBody)
+  }
+
+  // First reaction keeps token counts in the header just like message cards
+  assert.ok(view.el.querySelector('[data-kind="first-reaction"] .turn-mail-head .msg-tokens'), 'first reaction card keeps header token count')
+  // Pending reaction keeps the shared "queued for this turn" caption under the card
+  assert.match(view.el.querySelector('[data-kind="pending-reaction"] .pend-tag')?.textContent ?? '', /queued for this turn/)
 })
