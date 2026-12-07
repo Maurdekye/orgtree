@@ -127,8 +127,11 @@ import { mailboxViewEntries, VIEW_WORDS } from '../canvas/mailboxviews'
 import { dmAudienceLoss, dmChats, dmClose, dmNodes, dmReceipt, dmWaiting, dmWriting } from './model'
 import type { DmChat, DmEntry, DmNode } from './model'
 import {
-  UNSEND_LABEL, canUnsendEntry, extractUnsentComposerState, findUnsendableAskAnswer, unsendRefusalText, unsendToast,
+  UNSEND_LABEL, canUnsendEntry, extractUnsentComposerState, findUnsendableAskAnswer,
+  unsendRefusalForEntry, unsendRefusalText, unsendToast,
 } from './unsend'
+import { isMacPlatform } from '../shortcuts'
+import { registerLocalUndo } from '../undokeys'
 import type { RestoredComposerState } from './unsend'
 import './dm.css'
 
@@ -1394,6 +1397,7 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
   // the message box's sketch opener (docs/sketches.md): a picture here opens Sketch on it / Edit sketch in it
   const sketchOpen = useRef<SketchOpener | null>(null)
   const restoreBox = useRef<((sent: RestoreComposerPayload) => void) | null>(null)
+  const composerEmpty = useRef<(() => boolean) | null>(null)
   // DROPPING FILES ON THE CHAT ATTACHES THEM (Hubchat Composer: "files dropped on the chat join the
   // attachments"; USER 2026-11-25 m1454b39b8fd0): the box's own rules, as a pasted file; and never the
   // browser's navigate-away
@@ -1540,22 +1544,78 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
     const peerLocals = localsRef.current.filter(l => l.peer === peer)
     if (peerLocals.length > 0) {
       const newestLocal = peerLocals[peerLocals.length - 1]!
-      if (newestLocal.state === 'failed') return false
-      void unsendLocal(newestLocal, true)
+      if (newestLocal.state === 'failed') {
+        toast(['Message was not sent'])
+        return true
+      }
+      void unsendLocal(newestLocal, false)
       return true
     }
     for (let i = all.length - 1; i >= 0; i--) {
       const e = all[i]!
       if (!e.out || !e.mail) continue
       if (canUnsendEntry(e, e.mail, chat.kind, peer, nodes)) {
-        void unsendServerEntry(e, true)
+        void unsendServerEntry(e, false)
         return true
       }
-      // Never reach past a delivered or non-unsendable newest own message (Hubchat cb019ed Composer.tsx)
+      // Never reach past a read/delivered or non-unsendable newest own message,
+      // and show the exact refusal notice instead of failing silently.
+      const why = unsendRefusalForEntry(e, e.mail, chat.kind, peer, nodes)
+      if (why) {
+        toast([why])
+        return true
+      }
       return false
     }
     return false
   }
+  const canWrite = chat.live && (chat.kind === 'agent' || chat.kind === 'project')
+  const unsendLastRef = useRef(unsendLast)
+  unsendLastRef.current = unsendLast
+  // Panel-level Ctrl/Cmd+Z: works even when focus moved out of the composer textarea
+  // (e.g. onto the timeline or document.body right after a right-click menu click),
+  // while leaving text undo in non-empty boxes, other inputs, and overlaid modals untouched.
+  useEffect(() => {
+    if (!canWrite) return
+    const doc = scroller.current?.ownerDocument ?? document
+    const handleKeyDown = (e: KeyboardEvent): boolean => {
+      if (e.defaultPrevented || e.shiftKey || e.altKey || e.repeat || e.isComposing) return false
+      const undoMod = isMacPlatform(doc.defaultView?.navigator) ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
+      if (!undoMod || e.key.toLowerCase() !== 'z') return false
+      const target = e.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT'
+        || target.isContentEditable || Boolean(target.closest?.('[contenteditable="true"]')))) {
+        return false
+      }
+      const panel = scroller.current?.closest('.dm-panel') ?? null
+      const inPanel = Boolean(panel && target && panel.contains(target))
+      const onBody = !target || target === doc.body || target === doc.documentElement
+      if (!inPanel) {
+        // When Chats is pinned beside the canvas, body-focused Ctrl+Z belongs to org history, not Chats.
+        if (!onBody || !panel || panel.classList.contains('modalpin-win')) return false
+        const myOverlay = panel.closest('.overlay')
+        const otherOverlays = [...doc.querySelectorAll('.overlay:not(.overlay-pinned):not(.overlay-detached)')]
+        if (otherOverlays.some(ov => ov !== myOverlay)) return false
+      }
+      if (doc.querySelector('[role="menu"], .ctx-menu, .sketch-sheet')) return false
+      const dialogs = [...doc.querySelectorAll('[role="dialog"], [aria-modal="true"]')]
+      if (dialogs.some(d => d !== panel && (!panel || !d.contains(panel)))) return false
+      if (!composerEmpty.current?.()) return false
+      if (unsendLastRef.current()) {
+        e.preventDefault()
+        e.stopPropagation()
+        return true
+      }
+      return false
+    }
+    const unregister = registerLocalUndo(doc, (e) => handleKeyDown(e))
+    const onKeyDown = (e: KeyboardEvent) => { handleKeyDown(e) }
+    doc.addEventListener('keydown', onKeyDown)
+    return () => {
+      unregister()
+      doc.removeEventListener('keydown', onKeyDown)
+    }
+  }, [canWrite, peer])
   // the engine's row has arrived: it replaces the local bubble (never both)
   useEffect(() => {
     const sameText = (l: DmLocal) => all.filter(e => e.out && e.mail?.body === l.text).length
@@ -1790,7 +1850,6 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
       onDeny={onClose} />)
   }
 
-  const canWrite = chat.live && (chat.kind === 'agent' || chat.kind === 'project')
   const agent = chat.kind === 'agent' && chat.live ? chat.node as CanvasNode | null : null
   return (
     <>
@@ -1888,7 +1947,7 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
         {canWrite
           ? <MailReplyBox key={peer} target={peer} slug={slug} toast={toast} objectActions broadcast={broadcast}
               draftKey={draftKey} quietSent escapeRemovesFile transcriptTexts={chatTexts} attachRef={dropAttach} restoreRef={restoreBox}
-              sketch={sketchOpen} onUnsendLast={unsendLast}
+              emptyRef={composerEmpty} sketch={sketchOpen} onUnsendLast={unsendLast}
               /* Up and Down walk what was sent to this agent: its desk's own history */
               history={chat.kind === 'agent' ? { slug, id: peer } : undefined}
               placeholder={!replies.length ? `message ${peer}…`

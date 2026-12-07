@@ -18,3 +18,27 @@ export function historyShortcut(event: KeyboardEvent, doc: Document): HistoryDir
   if (key === 'y' && event.ctrlKey && !event.metaKey && !event.shiftKey) return 'redo'
   return null
 }
+
+type LocalUndoHandler = (event: KeyboardEvent, doc: Document) => boolean
+const localUndoHandlers = new WeakMap<Document, Set<LocalUndoHandler>>()
+
+/** Register a surface-scoped Ctrl/Cmd+Z handler (such as Chats-panel Unsend)
+ *  that takes precedence over durable org-history undo when the surface owns focus. */
+export function registerLocalUndo(doc: Document, handler: LocalUndoHandler): () => void {
+  let set = localUndoHandlers.get(doc)
+  if (!set) { set = new Set(); localUndoHandlers.set(doc, set) }
+  set.add(handler)
+  return () => {
+    set?.delete(handler)
+    if (set && set.size === 0) localUndoHandlers.delete(doc)
+  }
+}
+
+export function runLocalUndo(event: KeyboardEvent, doc: Document): boolean {
+  const set = localUndoHandlers.get(doc)
+  if (!set) return false
+  for (const handler of [...set]) {
+    if (handler(event, doc)) return true
+  }
+  return false
+}

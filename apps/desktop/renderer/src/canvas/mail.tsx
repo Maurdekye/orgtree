@@ -1488,7 +1488,7 @@ export interface RestoreComposerPayload {
 
 export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled = false, objectActions = false, selectionActions = false,
   toast, broadcast, sendLabel = 'reply', sendTitle, below, desk, draftKey, quietSent = false, history, escapeRemovesFile = false,
-  transcriptTexts, attachRef, restoreRef, sketch, onUnsendLast }: {
+  transcriptTexts, attachRef, restoreRef, emptyRef, sketch, onUnsendLast }: {
   target?: string
   /** required to actually upload anything — omit it and the attach button
    *  stays disabled, the same graceful-degradation shape as `sendDisabled`. */
@@ -1543,6 +1543,8 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
    *  message back (overwrite, USER 2026-12-06 mee0ddfbe8aa9). */
   attachRef?: MutableRefObject<((file: File) => void) | null>
   restoreRef?: MutableRefObject<((sent: RestoreComposerPayload) => void) | null>
+  /** returns true while the box is writable and completely empty (for panel-level Ctrl/Cmd+Z unsend) */
+  emptyRef?: MutableRefObject<(() => boolean) | null>
   /** nothing under the box: no "sending", "sent to …" or "not sent" line (the
    *  chats, USER 2026-11-24 mafab49c9aaf0, m0afe266f60e9 "remove all the text
    *  that appears down under the messagebox"). The host says a refused send
@@ -1732,6 +1734,14 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
   }, [sketch])
   useEffect(() => () => closeSheet(), [closeSheet])
   if (attachRef) attachRef.current = attachable ? attach : null
+  if (emptyRef) emptyRef.current = () => (
+    !sendDisabled
+    && currentDraft.current.draft === ''
+    && currentDraft.current.attached.length === 0
+    && staging.rows.length === 0
+    && !currentDraft.current.object
+    && selectionRef.current.length === 0
+  )
   if (restoreRef) restoreRef.current = ({ text, attached: files, overwrite, object, selections: restoredSelections, notice }) => {
     if (overwrite) {
       const nextObject = object ?? null
@@ -1947,9 +1957,9 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
           }}
           onKeyDown={(e) => {
             if (mentions.onKeyDown(e)) return
-            // Hubchat 1.7.0 (cb019ed src/components/Composer.tsx): Ctrl+Z (Cmd+Z on macOS)
-            // in an empty box unsends the latest own message silently if still possible;
-            // leaves non-empty text undo and ArrowUp history recall untouched.
+            // Ctrl+Z (Cmd+Z on macOS) in an empty box unsends the latest own message
+            // (showing the exact refusal toast if already read/delivered); leaves non-empty
+            // text undo and ArrowUp history recall untouched.
             const undoMod = isMacPlatform() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
             if (onUnsendLast && undoMod && !e.shiftKey && !e.altKey && !e.repeat
               && !e.nativeEvent.isComposing && !sendDisabled

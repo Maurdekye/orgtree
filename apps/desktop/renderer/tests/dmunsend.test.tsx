@@ -19,6 +19,8 @@ import { resetComposerDrafts, writeComposerDraft, writeDraftList } from '../src/
 import { resetSubmittedAsks } from '../src/asksubmitted'
 import { withoutMailTransfers } from './mailtransfers.fixture'
 import { dmDraftKey } from '../src/dm/DmPanel'
+import { HistorySurface } from '../src/historyui'
+import { HistoryController } from '../src/historycontroller'
 import type { TreePayload } from '../src/types'
 
 const W = window as unknown as Window & typeof globalThis & { orgtreeDesktop?: { platform?: string } }
@@ -428,7 +430,7 @@ test('Ctrl+Z in empty box unsends latest own message silently, never reaches pas
   assert.equal(s.bubble('u-2'), null, 'latest own message unsent via Ctrl+Z')
   assert.equal(s.draft(), 'second pending', 'unsent text restored into box')
 
-  // Clear box, flip race refusal -> Ctrl+Z on u-1 fails SILENTLY (no refusal toast)
+  // Clear box, flip race refusal -> Ctrl+Z on u-1 MUST show the same refusal toast as the menu (never silent)
   await s.type('')
   s.state.toasts.length = 0
   refuseRace = true
@@ -438,10 +440,13 @@ test('Ctrl+Z in empty box unsends latest own message silently, never reaches pas
   })
   assert.equal(s.server.calls.filter(c => c.method === 'DELETE').length, 2, 'DELETE attempted for u-1')
   assert.ok(s.bubble('u-1'), 'refused bubble remains')
-  assert.deepEqual(s.state.toasts, [], 'Ctrl+Z refusal is completely silent')
+  assert.ok(
+    s.state.toasts.includes("Already delivered, so it can't be unsent"),
+    `Ctrl+Z 409 refusal must show refusal toast (${s.state.toasts.join(' | ')})`,
+  )
 })
 
-test('Ctrl+Z never reaches past a delivered latest own message, and macOS uses Cmd+Z (not Ctrl+Z)', async (t) => {
+test('Ctrl+Z never reaches past a delivered latest own message and shows its refusal notice even with focus outside textarea', async (t) => {
   const world: World = {
     sent: [
       sent('u-old-pending', 'solo', '2026-12-06T10:00:00Z', { body: 'older pending', delivered: false }),
@@ -457,7 +462,92 @@ test('Ctrl+Z never reaches past a delivered latest own message, and macOS uses C
   })
   assert.equal(s1.server.calls.filter(c => c.method === 'DELETE').length, 0, 'never reaches past delivered newest own message')
   assert.ok(s1.bubble('u-old-pending'), 'older pending bubble stays untouched')
-  assert.deepEqual(s1.state.toasts, [], 'silent no-op')
+  assert.ok(
+    s1.state.toasts.includes("Already read, so it can't be unsent"),
+    `Ctrl+Z on already-read latest message must show refusal toast (${s1.state.toasts.join(' | ')})`,
+  )
+
+  // Focus outside textarea (on timeline, e.g. right after clicking a bubble menu) with empty box still handles Ctrl+Z
+  s1.state.toasts.length = 0
+  const tl = document.querySelector<HTMLElement>('.dm-timeline')!
+  tl.focus()
+  await inAct(async () => {
+    tl.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }))
+    await flush(8)
+  })
+  assert.ok(
+    s1.state.toasts.includes("Already read, so it can't be unsent"),
+    `Ctrl+Z from timeline focus must still show refusal toast (${s1.state.toasts.join(' | ')})`,
+  )
+
+  // Focus on document.body (after a portal context menu closes) still handles Ctrl+Z; search input does NOT hijack it
+  s1.state.toasts.length = 0
+  const search = document.querySelector<HTMLInputElement>('.dm-search')!
+  search.focus()
+  await inAct(async () => {
+    search.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }))
+    await flush(6)
+  })
+  assert.deepEqual(s1.state.toasts, [], 'Ctrl+Z inside search input keeps native undo and does not trigger unsend')
+  search.blur()
+  await inAct(async () => {
+    document.body.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }))
+    await flush(8)
+  })
+  assert.ok(
+    s1.state.toasts.includes("Already read, so it can't be unsent"),
+    `Ctrl+Z from document.body focus must still show refusal toast (${s1.state.toasts.join(' | ')})`,
+  )
+
+  // Durable org-history HistorySurface (mounted on window capture) must yield to open Chats modal
+  // on timeline/body Ctrl+Z, while pinned Chats yields body-focused Ctrl+Z back to org history.
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+  const orgUndos: number[] = []
+  const hCtrl = new HistoryController({
+    read: async () => ({
+      bound: 100,
+      undo: { id: 9, kind: 'move', label: 'Move 9', at: '2026-12-07T10:00:00Z' },
+      redo: null,
+      entries: [],
+    }),
+    report: () => {},
+    changed: () => {},
+    apply: async (_dir, id) => {
+      orgUndos.push(id)
+      return { status: 'undone', id, label: 'Move 9', history: { bound: 100, undo: null, redo: null, entries: [] } }
+    },
+  })
+  await hCtrl.refresh()
+  const hView = await mountView(<HistorySurface controller={hCtrl} />, el => el)
+  t.after(async () => { await hView.unmount(); hCtrl.dispose() })
+
+  s1.state.toasts.length = 0
+  await inAct(async () => {
+    tl.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }))
+    await flush(8)
+  })
+  assert.deepEqual(orgUndos, [], 'HistorySurface must NOT steal Ctrl+Z from timeline focus in Chats')
+  assert.ok(s1.state.toasts.includes("Already read, so it can't be unsent"), 'Chats refusal toast shown over HistorySurface')
+
+  s1.state.toasts.length = 0
+  await inAct(async () => {
+    document.body.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }))
+    await flush(8)
+  })
+  assert.deepEqual(orgUndos, [], 'HistorySurface must NOT steal body-focused Ctrl+Z while Chats modal is open')
+  assert.ok(s1.state.toasts.includes("Already read, so it can't be unsent"), 'Chats refusal toast shown on body Ctrl+Z')
+
+  // When Chats is pinned (.modalpin-win), body-focused Ctrl+Z belongs to org history (canvas undo)
+  const panelEl = document.querySelector<HTMLElement>('.dm-panel')!
+  panelEl.classList.add('modalpin-win')
+  s1.state.toasts.length = 0
+  await inAct(async () => {
+    document.body.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }))
+    await flush(8)
+  })
+  assert.deepEqual(orgUndos, [9], 'Pinned Chats yields body-focused Ctrl+Z back to org HistorySurface')
+  assert.deepEqual(s1.state.toasts, [], 'Pinned Chats does not hijack body-focused Ctrl+Z')
+  panelEl.classList.remove('modalpin-win')
 })
 
 test('macOS Cmd+Z unsends latest own message while Ctrl+Z does not', async (t) => {

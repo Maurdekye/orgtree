@@ -7,9 +7,10 @@
 //     success / missing-attachment toast strings, silent-refusal option
 //   - src/components/MessageView.tsx: danger item with UndoIcon at the bottom
 //     of the message menu after a separator, absent from hover action bar
-//   - src/components/Composer.tsx: Ctrl+Z (Cmd+Z on macOS) in an empty box
-//     unsends the newest own message silently if still possible, never reaches
-//     past a delivered newest own message, leaves ArrowUp untouched
+//   - src/components/Composer.tsx & Conversation.tsx: Ctrl+Z (Cmd+Z on macOS)
+//     when the box is empty unsends the newest own message (showing the exact
+//     refusal toast if already read/delivered), never reaches past a read/delivered
+//     newest own message, and leaves ArrowUp untouched
 //   - docs/cancel-send.md: exact refusal wording on closed windows
 
 import type { RetractResult } from '../api'
@@ -82,6 +83,47 @@ export function canUnsendEntry(
     }
   }
   return { nid: target.id, mid: m.id }
+}
+
+/** Exact refusal notice when Ctrl/Cmd+Z lands on a newest outgoing entry that
+ *  cannot be unsent (matches `http/nodes.rs::retract`, never failing silently). */
+export function unsendRefusalForEntry(
+  e: DmEntry,
+  m: MailRow,
+  chatKind: DmKind,
+  peer: string,
+  nodes: ReadonlyMap<string, DmNode>,
+): string | null {
+  if (!e.out || !m.id) return null
+  if (e.megaphone) return "Broadcast messages can't be unsent"
+  const mail = m as MailEntry
+  if (mail.retracted === true) return 'Already unsent'
+  const decoded = decodeEventRow(m, 'operator')
+  if (decoded.kind === 'known') {
+    const v = decoded.event.variant
+    if (v.startsWith('decision.')) return "Credit, scope and permission decisions can't be unsent"
+    if (v === 'answer.batch') {
+      const sections = decoded.event.sections
+      if (!sections.length || !sections.every(s => s.kind === 'ask' || s.kind === 'skipped')) {
+        return "Credit, scope and permission decisions can't be unsent"
+      }
+    }
+  }
+  if (mail.delivering === true) return "Already delivered, so it can't be unsent"
+  const recipient = e.via ?? (chatKind === 'agent' || chatKind === 'project' ? peer : (m as { to?: string }).to ?? '')
+  const target = nodes.get(recipient)
+  if (e.job) {
+    if (e.job.state !== 'waiting' || mail.delivered !== false) return "Already delivered, so it can't be unsent"
+  } else if (mail.delivered !== false) {
+    return target?.kind === 'project'
+      ? "Already delivered, so it can't be unsent"
+      : "Already read, so it can't be unsent"
+  }
+  if (!target) return "That message isn't yours to unsend, or no longer exists"
+  if (target.kind === 'project' && (!e.job || e.job.state !== 'waiting')) {
+    return "Already delivered, so it can't be unsent"
+  }
+  return "Already delivered, so it can't be unsent"
 }
 
 /** If resolved pure-question ask `askId` has an unsendable outgoing answer mail

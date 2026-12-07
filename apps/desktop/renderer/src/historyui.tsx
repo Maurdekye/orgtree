@@ -3,7 +3,7 @@ import { getUserHistory, applyUserHistory } from './historyapi'
 import { bindHistory } from './historyregistry'
 import { HistoryController } from './historycontroller'
 import type { HistoryView } from './historycontroller'
-import { historyShortcut } from './undokeys'
+import { historyShortcut, runLocalUndo } from './undokeys'
 import { onLiveBump } from './livebus'
 import { SurfaceDocumentOwner } from './popout'
 import { ConfirmModal } from './canvas/modals'
@@ -53,6 +53,7 @@ export function HistorySurface({ controller }: { controller: HistoryController |
       // fall through to an older transient toast's unrelated inverse.
       const current = controller.getSnapshot()
       if (current.pending || current.confirmation || current.other) { event.preventDefault(); return }
+      if (direction === 'undo' && runLocalUndo(event, owner)) return
       if (!controller.can(direction)) return
       event.preventDefault(); void controller.run(direction)
     }
