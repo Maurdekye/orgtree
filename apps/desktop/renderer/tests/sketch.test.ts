@@ -301,3 +301,25 @@ test("B3 a pin's field says Note: its words no longer go into the message (user 
   assert.ok(!/added to your message/.test(src), "no stale placeholder");
   assert.match(src, /editing\.tool === 'pin' \? 'Note' : 'Text'/);
 });
+
+// ---- text size (user 2026-12-07 m8a299d2ba642 "add a font size option for text"; docket
+// sketch-font-size-option-for-text-hubchat-orgtree; Hubchat tools/sketch.test.ts): presets in the widths' unit
+test("text sizes are four presets, Small to Extra large; Medium is the size a text had before", () => {
+  assert.deepEqual(model.TEXT_SIZES.map(([, l]) => l), ["Small", "Medium", "Large", "Extra large"]);
+  for (let i = 1; i < model.TEXT_SIZES.length; i++) assert.ok(model.TEXT_SIZES[i]![0] > model.TEXT_SIZES[i - 1]![0], "growing");
+  assert.equal(model.TEXT_SIZES[1]![0], model.WIDTHS[1]![0], "Medium = the medium width the text followed");
+  assert.equal(model.TEXT_SIZE_DEFAULT, model.TEXT_SIZES[1]![0]);
+});
+
+test("a preset becomes a stroke width on this page; a text's width tells its preset back (Edit sketch shows it)", () => {
+  assert.equal(model.strokeWidth(2.2, 1600, 1200), 2.2 * 1600 / 500);
+  assert.equal(model.strokeWidth(2.2, 1200, 1600), 2.2 * 1600 / 500, "the longer side");
+  assert.equal(model.strokeWidth(1, 100, 100), 1, "never under 1");
+  for (const [u] of model.TEXT_SIZES) {
+    const w = model.strokeWidth(u, 1600, 1200);
+    assert.equal(model.textSizeOf(w, 1600, 1200), u);
+    assert.equal(model.labelGeom({ tool: "text", width: w, pts: [{ x: 0, y: 0 }] }).size, w * 6);
+  }
+  assert.equal(model.textSizeOf(7, 1600, 1200), model.TEXT_SIZES[1]![0]);
+  assert.equal(model.textSizeOf(9, 1600, 1200), null);
+});

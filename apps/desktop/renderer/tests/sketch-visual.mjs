@@ -4,6 +4,8 @@
 // --expect.
 //
 //   node sketch-visual.mjs <build-output> <evidence> <node_modules> [--expect]
+//   node sketch-visual.mjs <build-output> <evidence> <node_modules> --textsize
+//     instead walks sketch-textsize.cjs at device scale 1 (Text size: new texts, a text resized in place, Undo/Redo)
 //   node sketch-visual.mjs <build-output> <evidence> <node_modules> --wysiwyg
 //     instead walks sketch-wysiwyg.cjs at device scale 1 and 2 (typed labels are WYSIWYG, Undo/Redo look
 //     disabled; user 2026-12-07) and fails unless every check of both runs passed.
@@ -152,12 +154,13 @@ const server = createServer(async (req, res) => {
   return send({})
 })
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-if (flag === '--wysiwyg') {
+if (flag === '--wysiwyg' || flag === '--textsize') {
+  const ts = flag === '--textsize'
   const runs = []
   try {
-    for (const scale of [1, 2]) {
+    for (const scale of ts ? [1] : [1, 2]) {
       const r = await runDesktop({ dir: evidence, url: `http://127.0.0.1:${server.address().port}`, token: '', org: '', run: { ui: 'sketch-probe' } },
-        path.join(here, 'sketch-wysiwyg.cjs'), { out: path.join(evidence, `wysiwyg-${scale}x`), timeout: 300000, args: { scale },
+        path.join(here, ts ? 'sketch-textsize.cjs' : 'sketch-wysiwyg.cjs'), { out: path.join(evidence, `${ts ? 'textsize' : 'wysiwyg'}-${scale}x`), timeout: 300000, args: { scale },
           electron: path.join(dependencies, 'electron/dist/electron.exe') })
       runs.push(r)
     }
@@ -167,7 +170,7 @@ if (flag === '--wysiwyg') {
     c.checks.filter(x => !x.ok).map(x => `${r.value.scale}x ${k}: ${x.name} ${JSON.stringify(x.detail ?? '')}`)))
   const guarded = runs.every(r => r.session?.electron === 0 && r.guards?.muted === true && r.guards?.clipboardStub === true && r.guards?.clipboardPermissions === 'denied')
   if (!guarded) failed.push('not Session 0, or not muted and off the clipboard: ' + JSON.stringify(runs.map(r => [r.session, r.guards])))
-  const passed = runs.length === 2 && runs.every(r => r.ok && r.value.passed) && failed.length === 0
+  const passed = runs.length === (ts ? 1 : 2) && runs.every(r => r.ok && r.value.passed) && failed.length === 0
   console.log(JSON.stringify({ ok: passed, out: evidence, failed }))
   process.exit(passed ? 0 : 1)
 }

@@ -82,7 +82,7 @@ test('the chats paperclip folds out Attach files and Sketch; Sketch opens a blan
   assert.equal(W.document.querySelector('.sk-modal'), null, 'Escape closed the sheet')
 })
 
-test('pen, line, arrow and box offer colour and width; text and pin colour only; Pan and crop neither', async (t) => {
+test('pen, line, arrow and box offer colour and width; text colour and Text size; pin colour only; Pan and crop neither', async (t) => {
   fakeEngine(t)
   const view = await mount(t, { current: null })
   await inAct(() => { clip(view.el).click() })
@@ -92,12 +92,19 @@ test('pen, line, arrow and box offer colour and width; text and pin colour only;
   const options = async (tool: string) => {
     await inAct(() => { W.document.querySelector<HTMLButtonElement>(`.sk-tool[aria-label="${tool}"]`)!.click() })
     const right = [...W.document.querySelectorAll('.sk-right button')].map(b => b.getAttribute('aria-label'))
-    return { colour: right.includes('Red'), width: right.includes('Thick'), clear: right.includes('Clear') }
+    return { colour: right.includes('Red'), width: right.includes('Thick'), size: right.includes('Large'), clear: right.includes('Clear') }
   }
-  for (const tool of ['Pen', 'Line', 'Arrow', 'Box']) assert.deepEqual(await options(tool), { colour: true, width: true, clear: true }, tool)
-  for (const tool of ['Text', 'Pin']) assert.deepEqual(await options(tool), { colour: true, width: false, clear: true }, tool)
+  for (const tool of ['Pen', 'Line', 'Arrow', 'Box']) assert.deepEqual(await options(tool), { colour: true, width: true, size: false, clear: true }, tool)
+  assert.deepEqual(await options('Text'), { colour: true, width: false, size: true, clear: true }, 'Text')
+  // Text size (user 2026-12-07 m8a299d2ba642): four sizes, Medium chosen; a press chooses another
+  const sizes = () => [...W.document.querySelectorAll<HTMLButtonElement>('.sk-size')].map(b => [b.getAttribute('aria-label'), b.getAttribute('aria-pressed')])
+  assert.deepEqual(sizes(), [['Small', 'false'], ['Medium', 'true'], ['Large', 'false'], ['Extra large', 'false']])
+  assert.equal(W.document.querySelector('.sk-right [role="group"]')?.getAttribute('aria-label'), 'Text size')
+  await inAct(() => { W.document.querySelector<HTMLButtonElement>('.sk-size[aria-label="Large"]')!.click() })
+  assert.deepEqual(sizes().filter(([, p]) => p === 'true').map(([l]) => l), ['Large'])
+  assert.deepEqual(await options('Pin'), { colour: true, width: false, size: false, clear: true }, 'Pin')
   const crop = await options('Pan and crop')
-  assert.deepEqual(crop, { colour: false, width: false, clear: true })
+  assert.deepEqual(crop, { colour: false, width: false, size: false, clear: true })
 })
 
 test('a picture attached in the chats box has the pencil (Sketch on it); a file that is no picture has none', async (t) => {
