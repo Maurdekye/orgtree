@@ -8,6 +8,7 @@ import { MentionLanding } from './mentionlanding'
 import { hasMailAttention } from '../mailattention'
 import { askForMailbox, chatPeerOf, isChatMail, viewMailIn, VIEW_IN_CHAT } from '../mailboxpref'
 import { isMailboxViewLabel, MAIL_COPY_UNLINKED, mailboxViewEntries } from './mailboxviews'
+import { hasOpenMenuOrDialog } from '../dm/unsend'
 import { agentNavElementAt } from './agentnav'
 import { objectNavElementAt } from './objectnav'
 import { focusComposerBackground } from '../composerfocus'
@@ -1961,7 +1962,7 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
             // (showing the exact refusal toast if already read/delivered); leaves non-empty
             // text undo and ArrowUp history recall untouched.
             const undoMod = isMacPlatform() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
-            if (onUnsendLast && undoMod && !e.shiftKey && !e.altKey && !e.repeat
+            if (onUnsendLast && !e.defaultPrevented && undoMod && !e.shiftKey && !e.altKey && !e.repeat
               && !e.nativeEvent.isComposing && !sendDisabled
               && e.key.toLowerCase() === 'z'
               && currentDraft.current.draft === ''
@@ -1969,6 +1970,9 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
               && staging.rows.length === 0
               && !currentDraft.current.object
               && selectionRef.current.length === 0) {
+              if (hasOpenMenuOrDialog(e.currentTarget.ownerDocument, e.currentTarget.closest('.dm-panel'))) {
+                return
+              }
               if (onUnsendLast()) {
                 e.preventDefault()
                 e.stopPropagation()

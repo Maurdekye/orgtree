@@ -28,6 +28,20 @@ import type { DmEntry, DmKind, DmNode } from './model'
 
 export const UNSEND_LABEL = 'Unsend'
 
+/** True while a context menu, sketch sheet, dialog or other modal overlay is open
+ *  above `panel`, so Ctrl/Cmd+Z belongs to that surface rather than unsending. */
+export function hasOpenMenuOrDialog(doc: Document, panel: Element | null): boolean {
+  if (doc.querySelector('[role="menu"], .ctxmenu, .ctx-menu, .sketch-sheet')) return true
+  const dialogs = [...doc.querySelectorAll('[role="dialog"], [aria-modal="true"]')]
+  if (dialogs.some(d => d !== panel && (!panel || !d.contains(panel)))) return true
+  if (panel) {
+    const myOverlay = panel.closest('.overlay')
+    const otherOverlays = [...doc.querySelectorAll('.overlay:not(.overlay-pinned):not(.overlay-detached)')]
+    if (otherOverlays.some(ov => ov !== myOverlay)) return true
+  }
+  return false
+}
+
 export function unsendToast(missing?: readonly string[]): string {
   return missing && missing.length > 0
     ? `Message unsent — couldn't restore ${missing.join(', ')}`

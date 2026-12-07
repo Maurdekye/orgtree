@@ -685,3 +685,85 @@ test('Unsending a pure-question ask answer reopens the question card pre-filled 
   const freeInput = openCard!.querySelector<HTMLTextAreaElement>('.ask-free-response-input')
   assert.equal(freeInput?.value, 'ship after tests', 'previous free-response answer restored')
 })
+
+test('Ctrl+Z with an open context menu or dialog closes the menu without unsending or triggering org undo', async (t) => {
+  const world: World = {
+    sent: [sent('u-menu', 'solo', '2026-12-06T10:00:00Z', { body: 'keep me while menu is open', delivered: false })],
+  }
+  const s = await setup(t, world, { platform: 'win32' })
+  await s.openChat('solo')
+
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+  const orgUndos: number[] = []
+  const hCtrl = new HistoryController({
+    read: async () => ({
+      bound: 100,
+      undo: { id: 11, kind: 'move', label: 'Move 11', at: '2026-12-07T10:00:00Z' },
+      redo: null,
+      entries: [],
+    }),
+    report: () => {},
+    changed: () => {},
+    apply: async (_dir, id) => {
+      orgUndos.push(id)
+      return { status: 'undone', id, label: 'Move 11', history: { bound: 100, undo: null, redo: null, entries: [] } }
+    },
+  })
+  await hCtrl.refresh()
+  const hView = await mountView(<HistorySurface controller={hCtrl} />, el => el)
+  t.after(async () => { await hView.unmount(); hCtrl.dispose() })
+
+  // 1) Bubble context menu open with Unsend visible: Ctrl+Z closes menu and neither unsends nor runs org undo
+  const menu1 = await s.openMenuOn(s.bubble('u-menu')!.querySelector('.dm-bubble'))
+  assert.ok(menu1, 'bubble menu opens')
+  const labels1 = [...menu1!.querySelectorAll('[role="menuitem"]')].map(i => i.textContent?.trim())
+  assert.ok(labels1.includes('Unsend'), 'POSITIVE CONTROL: Unsend visible in open menu')
+  await inAct(async () => {
+    menu1!.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }))
+    await flush(8)
+  })
+  assert.equal(document.querySelector('[role="menu"]'), null, 'Ctrl+Z closes the open context menu')
+  assert.equal(s.server.calls.filter(c => c.method === 'DELETE').length, 0, 'Ctrl+Z with menu open must NOT unsend')
+  assert.deepEqual(orgUndos, [], 'Ctrl+Z with menu open must NOT trigger durable org undo')
+  assert.ok(s.bubble('u-menu'), 'message bubble remains intact')
+  assert.equal(s.draft(), '', 'composer stays empty')
+
+  // 2) Composer-owned route with context menu open: Ctrl+Z on empty textarea closes menu without unsending
+  const ta = document.querySelector<HTMLTextAreaElement>('.dm-compose textarea')!
+  const menu2 = await s.openMenuOn(s.bubble('u-menu')!.querySelector('.dm-bubble'))
+  assert.ok(menu2, 'second bubble menu opens')
+  await inAct(async () => {
+    ta.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }))
+    await flush(8)
+  })
+  assert.equal(document.querySelector('[role="menu"]'), null, 'Ctrl+Z via composer route closes open context menu')
+  assert.equal(s.server.calls.filter(c => c.method === 'DELETE').length, 0, 'composer Ctrl+Z with menu open must NOT unsend')
+  assert.deepEqual(orgUndos, [], 'composer Ctrl+Z with menu open must NOT trigger org undo')
+  assert.ok(s.bubble('u-menu'), 'message bubble remains intact after composer Ctrl+Z with menu')
+
+  // 3) Composer-owned route with a dialog open: Ctrl+Z on empty textarea must NOT unsend
+  const dlg = document.createElement('div')
+  dlg.setAttribute('role', 'dialog')
+  dlg.setAttribute('aria-modal', 'true')
+  dlg.textContent = 'Modal dialog'
+  document.body.appendChild(dlg)
+  await inAct(async () => {
+    ta.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }))
+    await flush(8)
+  })
+  dlg.remove()
+  assert.equal(s.server.calls.filter(c => c.method === 'DELETE').length, 0, 'composer Ctrl+Z with dialog open must NOT unsend')
+  assert.ok(s.bubble('u-menu'), 'message bubble remains intact after composer Ctrl+Z with dialog')
+
+  // 4) Positive control: once menu and dialog are gone, Ctrl+Z unsends u-menu normally
+  await inAct(async () => {
+    ta.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }))
+    await flush(10)
+  })
+  assert.deepEqual(
+    s.server.calls.filter(c => c.method === 'DELETE').map(c => c.path.replace(/^.*\/api/, '')),
+    ['/orgs/mine/nodes/solo/mail/u-menu'],
+  )
+  assert.equal(s.bubble('u-menu'), null, 'once menu/dialog are closed, Ctrl+Z unsends normally')
+  assert.equal(s.draft(), 'keep me while menu is open', 'unsent text restored after positive control')
+})

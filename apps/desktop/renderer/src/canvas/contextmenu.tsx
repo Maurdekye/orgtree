@@ -97,6 +97,7 @@ import type { CSSProperties, HTMLAttributes, KeyboardEvent as ReactKeyboardEvent
   ReactNode, SyntheticEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useSurfaceDocument } from '../popout'
+import { registerLocalUndo } from '../undokeys'
 import { AGENT_NAV_ATTR, agentNavElementAt, agentTooltipProps, useAgentNavRegistry } from './agentnav'
 import { captureDeskMentionAt } from './agentmentions'
 import { OBJECT_NAV_ATTR, OBJECT_ID_ATTR, OBJECT_ORG_ATTR, objectNavElementAt, useObjectNavRegistry } from './objectnav'
@@ -658,6 +659,19 @@ function ContextMenu({ state, anchorRef, close }:
         && !target.contains(at)) return
       close()
     }
+    // While a context menu is open, Ctrl/Cmd+Z belongs to the menu: close it
+    // and consume the event so neither Chats Unsend nor durable org history
+    // acts on that same keypress (Bounce 2 ruling mc010b539f064).
+    const onUndoKey = (e: KeyboardEvent): boolean => {
+      if (e.defaultPrevented || e.shiftKey || e.altKey || e.repeat || e.isComposing) return false
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z') return false
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      close()
+      return true
+    }
+    const unregisterLocalUndo = registerLocalUndo(doc, onUndoKey)
+    win.addEventListener('keydown', onUndoKey, true)
     // capture: the press closes the menu BEFORE whatever it lands on runs,
     // and is never prevented — clicking a card while a menu is open still
     // clicks the card; a second right-click elsewhere replaces the menu
@@ -670,6 +684,8 @@ function ContextMenu({ state, anchorRef, close }:
     win.addEventListener('resize', away)
     win.addEventListener('blur', away)
     return () => {
+      unregisterLocalUndo()
+      win.removeEventListener('keydown', onUndoKey, true)
       doc.removeEventListener('pointerdown', outside, true)
       doc.removeEventListener('contextmenu', outside, true)
       doc.removeEventListener('wheel', outside, true)

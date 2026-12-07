@@ -128,7 +128,7 @@ import { dmAudienceLoss, dmChats, dmClose, dmNodes, dmReceipt, dmWaiting, dmWrit
 import type { DmChat, DmEntry, DmNode } from './model'
 import {
   UNSEND_LABEL, canUnsendEntry, extractUnsentComposerState, findUnsendableAskAnswer,
-  unsendRefusalForEntry, unsendRefusalText, unsendToast,
+  hasOpenMenuOrDialog, unsendRefusalForEntry, unsendRefusalText, unsendToast,
 } from './unsend'
 import { isMacPlatform } from '../shortcuts'
 import { registerLocalUndo } from '../undokeys'
@@ -1593,13 +1593,8 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
       if (!inPanel) {
         // When Chats is pinned beside the canvas, body-focused Ctrl+Z belongs to org history, not Chats.
         if (!onBody || !panel || panel.classList.contains('modalpin-win')) return false
-        const myOverlay = panel.closest('.overlay')
-        const otherOverlays = [...doc.querySelectorAll('.overlay:not(.overlay-pinned):not(.overlay-detached)')]
-        if (otherOverlays.some(ov => ov !== myOverlay)) return false
       }
-      if (doc.querySelector('[role="menu"], .ctx-menu, .sketch-sheet')) return false
-      const dialogs = [...doc.querySelectorAll('[role="dialog"], [aria-modal="true"]')]
-      if (dialogs.some(d => d !== panel && (!panel || !d.contains(panel)))) return false
+      if (hasOpenMenuOrDialog(doc, panel)) return false
       if (!composerEmpty.current?.()) return false
       if (unsendLastRef.current()) {
         e.preventDefault()
