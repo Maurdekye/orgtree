@@ -19,6 +19,7 @@ import { resetComposerDrafts, writeComposerDraft, writeDraftList } from '../src/
 import { resetSubmittedAsks } from '../src/asksubmitted'
 import { withoutMailTransfers } from './mailtransfers.fixture'
 import { dmDraftKey } from '../src/dm/DmPanel'
+import { isAlreadyReadSilent, isSilentAlreadyReadRefusal } from '../src/dm/unsend'
 import { HistorySurface } from '../src/historyui'
 import { HistoryController } from '../src/historycontroller'
 import type { TreePayload } from '../src/types'
@@ -155,7 +156,10 @@ async function setup(t: TestContext, world: World, opts: { tree?: TreePayload; p
     </CurrentOrg.Provider>
   )
   const view = await mountView(renderPanel(currentTree), el => el)
-  t.after(async () => {
+  let cleaned = false
+  const unmount = async () => {
+    if (cleaned) return
+    cleaned = true
     await view.unmount()
     globalThis.fetch = oldFetch
     window.confirm = oldConfirm
@@ -167,7 +171,8 @@ async function setup(t: TestContext, world: World, opts: { tree?: TreePayload; p
     window.localStorage.removeItem('orgtree-dm-open:mine')
     resetComposerDrafts()
     resetSubmittedAsks()
-  })
+  }
+  t.after(unmount)
   await inAct(async () => { await flush(12) })
   const all = <T extends Element>(sel: string) => [...document.querySelectorAll<T>(sel)]
   const click = async (el: Element | null | undefined, what = 'the control') => {
@@ -205,7 +210,7 @@ async function setup(t: TestContext, world: World, opts: { tree?: TreePayload; p
     currentTree = tr
     await inAct(async () => { view.render(renderPanel(currentTree)); await flush(10) })
   }
-  return { server, confirms, state, all, click, openChat, bubble, openMenuOn, closeMenu, type, draft, updateTree }
+  return { server, confirms, state, all, click, openChat, bubble, openMenuOn, closeMenu, type, draft, updateTree, unmount }
 }
 
 test('Unsend replaces Retract with Hubchat menu placement (danger, UndoIcon, bottom after sep), corner Undo button, and project waiting-job support', async (t) => {
@@ -766,4 +771,180 @@ test('Ctrl+Z with an open context menu or dialog closes the menu without unsendi
   )
   assert.equal(s.bubble('u-menu'), null, 'once menu/dialog are closed, Ctrl+Z unsends normally')
   assert.equal(s.draft(), 'keep me while menu is open', 'unsent text restored after positive control')
+})
+
+test('already-read unsend refusal is silent when read >60s ago, shows notice when <=60s or unknown, and preserves other refusals', async (t) => {
+  const now = Date.now()
+  const isoAgo = (sec: number) => new Date(now - sec * 1000).toISOString()
+
+  // 1. Local read_at 90s ago: Ctrl+Z from composer, timeline, and body (with HistorySurface mounted)
+  //    stays completely silent, keeps the bubble, and consumes Ctrl+Z so org undo does NOT fire.
+  const world90: World = {
+    sent: [sent('u-read-90', 'solo', isoAgo(120), { body: 'read 90s ago', delivered: true, read_at: isoAgo(90) })],
+  }
+  const s90 = await setup(t, world90, { platform: 'win32' })
+  await s90.openChat('solo')
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+  const orgUndos: number[] = []
+  const hCtrl = new HistoryController({
+    read: async () => ({
+      bound: 100,
+      undo: { id: 19, kind: 'move', label: 'Move 19', at: '2026-12-07T10:00:00Z' },
+      redo: null,
+      entries: [],
+    }),
+    report: () => {},
+    changed: () => {},
+    apply: async (_dir, id) => {
+      orgUndos.push(id)
+      return { status: 'undone', id, label: 'Move 19', history: { bound: 100, undo: null, redo: null, entries: [] } }
+    },
+  })
+  await hCtrl.refresh()
+  const hView = await mountView(<HistorySurface controller={hCtrl} />, el => el)
+  let hCleaned = false
+  const cleanupHistory = async () => {
+    if (hCleaned) return
+    hCleaned = true
+    await hView.unmount()
+    hCtrl.dispose()
+  }
+  t.after(cleanupHistory)
+
+  const ta90 = document.querySelector<HTMLTextAreaElement>('.dm-compose textarea')!
+  await inAct(async () => {
+    ta90.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }))
+    await flush(8)
+  })
+  assert.deepEqual(s90.state.toasts, [], 'composer Ctrl+Z on message read 90s ago must be silent')
+  assert.ok(s90.bubble('u-read-90'), 'bubble stays after silent refusal')
+
+  const tl90 = document.querySelector<HTMLElement>('.dm-timeline')!
+  await inAct(async () => {
+    tl90.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }))
+    await flush(8)
+  })
+  assert.deepEqual(s90.state.toasts, [], 'timeline Ctrl+Z on message read 90s ago must be silent')
+  assert.deepEqual(orgUndos, [], 'silent timeline Ctrl+Z must still consume key so org undo does not run')
+
+  await inAct(async () => {
+    document.body.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }))
+    await flush(8)
+  })
+  assert.deepEqual(s90.state.toasts, [], 'body Ctrl+Z on message read 90s ago must be silent')
+  assert.deepEqual(orgUndos, [], 'silent body Ctrl+Z must still consume key so org undo does not run')
+  await cleanupHistory()
+  await s90.unmount()
+
+  // 2. Local read_at 10s ago -> shows "Already read, so it can't be unsent" notice
+  const s10 = await setup(t, {
+    sent: [sent('u-read-10', 'solo', isoAgo(30), { body: 'read 10s ago', delivered: true, read_at: isoAgo(10) })],
+  }, { platform: 'win32' })
+  await s10.openChat('solo')
+  await inAct(async () => {
+    document.querySelector<HTMLTextAreaElement>('.dm-compose textarea')!
+      .dispatchEvent(new W.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }))
+    await flush(8)
+  })
+  assert.ok(s10.state.toasts.includes("Already read, so it can't be unsent"), `read 10s ago must show notice (${s10.state.toasts.join(' | ')})`)
+  await s10.unmount()
+
+  // 3. Unknown read_at (delivered: true without read_at) -> shows notice
+  const sUnk = await setup(t, {
+    sent: [sent('u-read-unk', 'solo', isoAgo(180), { body: 'read time unknown', delivered: true })],
+  }, { platform: 'win32' })
+  await sUnk.openChat('solo')
+  await inAct(async () => {
+    document.querySelector<HTMLTextAreaElement>('.dm-compose textarea')!
+      .dispatchEvent(new W.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }))
+    await flush(8)
+  })
+  assert.ok(sUnk.state.toasts.includes("Already read, so it can't be unsent"), `unknown read_at must show notice (${sUnk.state.toasts.join(' | ')})`)
+  await sUnk.unmount()
+
+  // 4. Bubble menu Unsend racing engine 409:
+  //    - already_read 90s / 61s before engine `now` -> silent, bubble stays
+  //    - already_read 60s / 10s / unknown read_at -> shows notice, bubble stays
+  //    - already_delivered (old) -> ALWAYS shows notice, bubble stays
+  const serverNow = Date.now()
+  const sIso = (sec: number) => new Date(serverNow - sec * 1000).toISOString()
+  const worldRace: World = {
+    sent: [
+      sent('u-r90', 'solo', isoAgo(200), { body: 'race 90s', delivered: false }),
+      sent('u-r61', 'solo', isoAgo(199), { body: 'race 61s', delivered: false }),
+      sent('u-r60', 'solo', isoAgo(198), { body: 'race 60s', delivered: false }),
+      sent('u-r10', 'solo', isoAgo(197), { body: 'race 10s', delivered: false }),
+      sent('u-runk', 'solo', isoAgo(196), { body: 'race unk', delivered: false }),
+      sent('u-rdeliv', 'solo', isoAgo(195), { body: 'race deliv', delivered: false }),
+    ],
+    retractHandler: (_nid, mid) => {
+      if (mid === 'u-r90') return { status: 409, body: { detail: "Already read, so it can't be unsent", reason: 'already_read', read_at: sIso(90), now: serverNow } }
+      if (mid === 'u-r61') return { status: 409, body: { detail: "Already read, so it can't be unsent", reason: 'already_read', read_at: sIso(61), now: serverNow } }
+      if (mid === 'u-r60') return { status: 409, body: { detail: "Already read, so it can't be unsent", reason: 'already_read', read_at: sIso(60), now: serverNow } }
+      if (mid === 'u-r10') return { status: 409, body: { detail: "Already read, so it can't be unsent", reason: 'already_read', read_at: sIso(10), now: serverNow } }
+      if (mid === 'u-runk') return { status: 409, body: { detail: "Already read, so it can't be unsent", reason: 'already_read', now: serverNow } }
+      return { status: 409, body: { detail: "Already delivered, so it can't be unsent", reason: 'already_delivered' } }
+    },
+  }
+  const sRace = await setup(t, worldRace, { platform: 'win32' })
+  await sRace.openChat('solo')
+  const clickUnsend = async (mid: string) => {
+    sRace.state.toasts.length = 0
+    const menu = await sRace.openMenuOn(sRace.bubble(mid)!.querySelector('.dm-bubble'))
+    const item = [...menu!.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(el => el.textContent?.trim() === 'Unsend')
+    assert.ok(item, `Unsend visible for ${mid}`)
+    await sRace.click(item, `Unsend ${mid}`)
+    await inAct(async () => { await flush(8) })
+  }
+
+  await clickUnsend('u-r90')
+  assert.deepEqual(sRace.state.toasts, [], 'engine 409 already_read 90s ago must be silent')
+  assert.ok(sRace.bubble('u-r90'), 'u-r90 bubble stays after silent refusal')
+
+  await clickUnsend('u-r61')
+  assert.deepEqual(sRace.state.toasts, [], 'engine 409 already_read 61s ago (server now) must be silent')
+  assert.ok(sRace.bubble('u-r61'), 'u-r61 bubble stays')
+
+  await clickUnsend('u-r60')
+  assert.ok(sRace.state.toasts.includes("Already read, so it can't be unsent"), 'engine 409 already_read exactly 60s ago must show notice')
+
+  await clickUnsend('u-r10')
+  assert.ok(sRace.state.toasts.includes("Already read, so it can't be unsent"), 'engine 409 already_read 10s ago must show notice')
+
+  await clickUnsend('u-runk')
+  assert.ok(sRace.state.toasts.includes("Already read, so it can't be unsent"), 'engine 409 already_read without read_at must show notice')
+
+  await clickUnsend('u-rdeliv')
+  assert.ok(sRace.state.toasts.includes("Already delivered, so it can't be unsent"), 'engine 409 already_delivered must always show notice')
+
+  // 5. Pure threshold & clock-skew boundary checks (including fallback read_at and non-already_read)
+  const baseMs = Date.parse('2026-12-07T19:28:00.000Z')
+  const isoAt = (deltaMs: number) => new Date(baseMs + deltaMs).toISOString()
+  assert.equal(isAlreadyReadSilent(isoAt(-90_000), baseMs, baseMs), true)
+  assert.equal(isAlreadyReadSilent(isoAt(-61_000), baseMs, baseMs), true)
+  assert.equal(isAlreadyReadSilent(isoAt(-60_000), baseMs, baseMs), false)
+  assert.equal(isAlreadyReadSilent(isoAt(-10_000), baseMs, baseMs), false)
+  assert.equal(isAlreadyReadSilent(isoAt(5_000), baseMs, baseMs), false)
+  assert.equal(isAlreadyReadSilent(null, baseMs, baseMs), false)
+  assert.equal(isAlreadyReadSilent(undefined, baseMs, baseMs), false)
+  assert.equal(isAlreadyReadSilent('', baseMs, baseMs), false)
+  // Client clock fallback adds 5s skew tolerance (> 65_000 ms silent)
+  assert.equal(isAlreadyReadSilent(isoAt(-90_000), undefined, baseMs), true)
+  assert.equal(isAlreadyReadSilent(isoAt(-66_000), undefined, baseMs), true)
+  assert.equal(isAlreadyReadSilent(isoAt(-62_000), undefined, baseMs), false)
+  assert.equal(isAlreadyReadSilent(isoAt(-60_000), undefined, baseMs), false)
+  assert.equal(isAlreadyReadSilent(isoAt(5_000), undefined, baseMs), false)
+  // Fallback to local read_at when server error omits read_at; non-already_read never silenced
+  assert.equal(
+    isSilentAlreadyReadRefusal(Object.assign(new Error("Already read, so it can't be unsent"), { reason: 'already_read' }), isoAt(-90_000), baseMs),
+    true,
+  )
+  assert.equal(
+    isSilentAlreadyReadRefusal(Object.assign(new Error("Already read, so it can't be unsent"), { reason: 'already_read' }), undefined, baseMs),
+    false,
+  )
+  assert.equal(
+    isSilentAlreadyReadRefusal(Object.assign(new Error("Already delivered, so it can't be unsent"), { reason: 'already_delivered' }), isoAt(-90_000), baseMs),
+    false,
+  )
 })

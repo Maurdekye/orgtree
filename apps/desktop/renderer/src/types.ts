@@ -209,6 +209,8 @@ export interface MailEntry {
    *  on mail to the user, on retracted mail and from an older engine: then
    *  nothing is known, and the chats show no mark. */
   delivered?: boolean
+  /** When the agent consumed/read this mail (RFC 3339 UTC), when recorded. */
+  read_at?: string
   dnd_read?: boolean
   tags?: string[]
   reply_to?: MailReplyWire

@@ -128,7 +128,7 @@ import { dmAudienceLoss, dmChats, dmClose, dmNodes, dmReceipt, dmWaiting, dmWrit
 import type { DmChat, DmEntry, DmNode } from './model'
 import {
   UNSEND_LABEL, canUnsendEntry, extractUnsentComposerState, findUnsendableAskAnswer,
-  hasOpenMenuOrDialog, unsendRefusalForEntry, unsendRefusalText, unsendToast,
+  hasOpenMenuOrDialog, isSilentAlreadyReadRefusal, unsendRefusalOutcomeForEntry, unsendRefusalText, unsendToast,
 } from './unsend'
 import { isMacPlatform } from '../shortcuts'
 import { registerLocalUndo } from '../undokeys'
@@ -1481,7 +1481,9 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
       toast([unsendToast(res.missing_attachments)])
       return true
     } catch (err) {
-      if (!silent) toast([unsendRefusalText(err)])
+      if (!silent && !isSilentAlreadyReadRefusal(err, (e.mail as MailEntry | undefined)?.read_at)) {
+        toast([unsendRefusalText(err)])
+      }
       return false
     } finally {
       inFlightUnsend.current.delete(target.mid)
@@ -1530,7 +1532,9 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
         if (mountedRef.current) {
           setLocals(ls => ls.some(l => l.key === item.key) ? ls : [...ls, { ...item, state: 'sent', id }])
         }
-        if (!silent) toast([unsendRefusalText(err)])
+        if (!silent && !isSilentAlreadyReadRefusal(err)) {
+          toast([unsendRefusalText(err)])
+        }
         return false
       }
     } finally {
@@ -1558,11 +1562,12 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
         void unsendServerEntry(e, false)
         return true
       }
-      // Never reach past a read/delivered or non-unsendable newest own message,
-      // and show the exact refusal notice instead of failing silently.
-      const why = unsendRefusalForEntry(e, e.mail, chat.kind, peer, nodes)
-      if (why) {
-        toast([why])
+      // Never reach past a read/delivered or non-unsendable newest own message.
+      // Show the refusal notice unless it is already_read from >60s ago, while still
+      // returning true so Ctrl+Z is consumed and never falls through to org history undo.
+      const refusal = unsendRefusalOutcomeForEntry(e, e.mail, chat.kind, peer, nodes)
+      if (refusal) {
+        if (!refusal.silent) toast([refusal.text])
         return true
       }
       return false

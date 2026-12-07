@@ -217,9 +217,19 @@ const failure = async (r: Response): Promise<Error> => {
   if (remote && typeof remote === 'object') Object.assign(e, { remote })
   // a refusal with a code keeps it, and what else it says: a refused save's `conflict`, a settled
   // request's `settled` (saveconflict.tsx reads them)
-  const coded = parsed && typeof parsed === 'object' ? parsed as { code?: unknown; conflict?: unknown; settled?: unknown } : null
+  const coded = parsed && typeof parsed === 'object'
+    ? parsed as { code?: unknown; conflict?: unknown; settled?: unknown; reason?: unknown; read_at?: unknown; now?: unknown }
+    : null
   if (coded && typeof coded.code === 'string') {
     Object.assign(e, { code: coded.code }, coded.conflict ? { conflict: coded.conflict } : {}, coded.settled ? { settled: coded.settled } : {})
+  }
+  if (coded && typeof coded.reason === 'string') {
+    Object.assign(
+      e,
+      { reason: coded.reason },
+      typeof coded.read_at === 'string' && coded.read_at ? { read_at: coded.read_at } : {},
+      typeof coded.now === 'number' || typeof coded.now === 'string' ? { now: coded.now } : {},
+    )
   }
   return e
 }

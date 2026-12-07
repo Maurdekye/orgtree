@@ -99,6 +99,7 @@ import {
   saveScope, sendMessage,
   unstickNode, uploadFile,
 } from '../api'
+import { isSilentAlreadyReadRefusal } from '../dm/unsend'
 import { AttachThumb, fmtBytes, isImg } from './img'
 import { SentFileCard } from './filecard'
 import { AgentFilesView } from './files'
@@ -3639,7 +3640,7 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
       onContext={e => openReply(e, m, mailRowCopyText(m, 'operator'))}
       onRetract={() => retractMail(slug, node.id, m.id!)
         .then(() => refresh(true))
-        .catch((e: Error) => toast([`error: ${e.message}`]))} />
+        .catch((e: Error) => { if (!isSilentAlreadyReadRefusal(e)) toast([`error: ${e.message}`]) })} />
   )
   // Only undelivered mail belongs under the disclosure. Current-turn input
   // stays above its response as normal visible cards (user 2026-10-24 21:36Z).
@@ -4886,7 +4887,10 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
           onRetract={(m) => retractMail(slug, node.id, m.id)
             .then(() => refresh(true))
             // rethrow: InboxView's optimistic hide rolls back on rejection
-            .catch((e: Error) => { toast([`error: ${e.message}`]); throw e })} />
+            .catch((e: Error) => {
+              if (!isSilentAlreadyReadRefusal(e, (m as { read_at?: string }).read_at)) toast([`error: ${e.message}`])
+              throw e
+            })} />
       </div>}
       {/* F-04/F-05: the ask card — pinned above the composer while the ask is
           open ("a question answering ui should appear on the agent"). Point

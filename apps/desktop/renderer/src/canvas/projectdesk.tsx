@@ -22,6 +22,7 @@ import type { ToastFn, TreePayload, TurnStat } from '../types'
 import type { ReplyTarget } from '../generated/events'
 import { ArrowUpIcon, AttachIcon, AutorenewIcon, CampaignIcon, CloseIcon, FileIcon, MailIcon, NotificationsIcon, NotificationsOffIcon, SettingsIcon } from '../icons'
 import { broadcastMessage, fileUrl, retractMail, sendMessage, uploadFile } from '../api'
+import { isSilentAlreadyReadRefusal } from '../dm/unsend'
 import { useComposerEnter } from '../enterkey'
 import { readHistory, recordSent, type HistoryEntry } from '../composerhistory'
 import { useHistoryNav } from '../composerhistorynav'
@@ -630,7 +631,10 @@ export function ProjectInbox({ node, slug, tree, map, op, toast, refs, onJump, r
       refs={refs} onFocusAgent={onJump}
       onRetract={retract ? (m) => retractMail(slug, node.id, m.id)
         // rethrow: InboxView's optimistic hide rolls back on rejection
-        .catch((e: Error) => { toast([`error: ${e.message}`]); throw e }) : undefined}
+        .catch((e: Error) => {
+          if (!isSilentAlreadyReadRefusal(e)) toast([`error: ${e.message}`])
+          throw e
+        }) : undefined}
       jumpTo={jumpTo ?? null} jumpSeq={jumpSeq ?? null}
       onFolderPick={onPickFolder} folderTools={folderTools}
       extraFolders={[{ id: 'listeners', count: mailListeners.armed.length,

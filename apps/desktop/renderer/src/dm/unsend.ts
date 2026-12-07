@@ -27,6 +27,59 @@ import type { MailEntry } from '../types'
 import type { DmEntry, DmKind, DmNode } from './model'
 
 export const UNSEND_LABEL = 'Unsend'
+export const ALREADY_READ_REFUSAL = "Already read, so it can't be unsent"
+/** USER 2026-12-07 19:27:57Z m422e7808991a: suppress refusal notice when already read > 60 s ago. */
+export const SILENT_ALREADY_READ_MS = 60_000
+/** Small skew tolerance applied only when comparing a read timestamp against the local client clock. */
+export const CLOCK_SKEW_TOLERANCE_MS = 5_000
+
+export function parseTimestampMs(value?: string | number | null): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  const ms = Date.parse(trimmed)
+  return Number.isFinite(ms) ? ms : null
+}
+
+/** Whether an `already_read` unsend refusal should stay silent (no toast/notice).
+ *  Uses server `now` when provided; otherwise compares against `clientNowMs` with
+ *  a small skew tolerance. Unknown/unparseable `readAt` always shows the notice. */
+export function isAlreadyReadSilent(
+  readAt?: string | number | null,
+  serverNow?: string | number | null,
+  clientNowMs: number = Date.now(),
+): boolean {
+  const readMs = parseTimestampMs(readAt)
+  if (readMs === null) return false
+  const serverMs = parseTimestampMs(serverNow)
+  if (serverMs !== null) {
+    return serverMs - readMs > SILENT_ALREADY_READ_MS
+  }
+  return clientNowMs - readMs > SILENT_ALREADY_READ_MS + CLOCK_SKEW_TOLERANCE_MS
+}
+
+/** True ONLY when `err` is an `already_read` unsend refusal whose read happened
+ *  more than 60 s ago. Every other refusal (already_delivered, foreign, unknown,
+ *  decisions, hub/network errors) returns false so its notice keeps showing. */
+export function isSilentAlreadyReadRefusal(
+  err: unknown,
+  fallbackReadAt?: string | null,
+  clientNowMs: number = Date.now(),
+): boolean {
+  const rec = err && typeof err === 'object'
+    ? err as { reason?: unknown; read_at?: unknown; now?: unknown }
+    : null
+  const reason = typeof rec?.reason === 'string' ? rec.reason : undefined
+  const isAlreadyRead = reason === 'already_read'
+    || (reason === undefined && unsendRefusalText(err) === ALREADY_READ_REFUSAL)
+  if (!isAlreadyRead) return false
+  const readAt = ((typeof rec?.read_at === 'string' && rec.read_at)
+    || (typeof rec?.read_at === 'number' ? rec.read_at : undefined))
+    ?? fallbackReadAt
+  const serverNow = typeof rec?.now === 'number' || typeof rec?.now === 'string' ? rec.now : undefined
+  return isAlreadyReadSilent(readAt, serverNow, clientNowMs)
+}
 
 /** True while a context menu, sketch sheet, dialog or other modal overlay is open
  *  above `panel`, so Ctrl/Cmd+Z belongs to that surface rather than unsending. */
@@ -99,8 +152,59 @@ export function canUnsendEntry(
   return { nid: target.id, mid: m.id }
 }
 
-/** Exact refusal notice when Ctrl/Cmd+Z lands on a newest outgoing entry that
- *  cannot be unsent (matches `http/nodes.rs::retract`, never failing silently). */
+export interface EntryUnsendRefusal {
+  text: string
+  silent: boolean
+}
+
+/** Exact refusal notice (and silence verdict) when Ctrl/Cmd+Z lands on a newest
+ *  outgoing entry that cannot be unsent (matches `http/nodes.rs::retract`). */
+export function unsendRefusalOutcomeForEntry(
+  e: DmEntry,
+  m: MailRow,
+  chatKind: DmKind,
+  peer: string,
+  nodes: ReadonlyMap<string, DmNode>,
+  clientNowMs: number = Date.now(),
+): EntryUnsendRefusal | null {
+  if (!e.out || !m.id) return null
+  if (e.megaphone) return { text: "Broadcast messages can't be unsent", silent: false }
+  const mail = m as MailEntry
+  if (mail.retracted === true) return { text: 'Already unsent', silent: false }
+  const decoded = decodeEventRow(m, 'operator')
+  if (decoded.kind === 'known') {
+    const v = decoded.event.variant
+    if (v.startsWith('decision.')) return { text: "Credit, scope and permission decisions can't be unsent", silent: false }
+    if (v === 'answer.batch') {
+      const sections = decoded.event.sections
+      if (!sections.length || !sections.every(s => s.kind === 'ask' || s.kind === 'skipped')) {
+        return { text: "Credit, scope and permission decisions can't be unsent", silent: false }
+      }
+    }
+  }
+  if (mail.delivering === true) return { text: "Already delivered, so it can't be unsent", silent: false }
+  const recipient = e.via ?? (chatKind === 'agent' || chatKind === 'project' ? peer : (m as { to?: string }).to ?? '')
+  const target = nodes.get(recipient)
+  if (e.job) {
+    if (e.job.state !== 'waiting' || mail.delivered !== false) return { text: "Already delivered, so it can't be unsent", silent: false }
+  } else if (mail.delivered !== false) {
+    if (target?.kind === 'project') {
+      return { text: "Already delivered, so it can't be unsent", silent: false }
+    }
+    return {
+      text: ALREADY_READ_REFUSAL,
+      silent: isAlreadyReadSilent(mail.read_at, undefined, clientNowMs),
+    }
+  }
+  if (!target) return { text: "That message isn't yours to unsend, or no longer exists", silent: false }
+  if (target.kind === 'project' && (!e.job || e.job.state !== 'waiting')) {
+    return { text: "Already delivered, so it can't be unsent", silent: false }
+  }
+  return { text: "Already delivered, so it can't be unsent", silent: false }
+}
+
+/** Exact refusal text when Ctrl/Cmd+Z lands on a newest outgoing entry that
+ *  cannot be unsent (matches `http/nodes.rs::retract`). */
 export function unsendRefusalForEntry(
   e: DmEntry,
   m: MailRow,
@@ -108,36 +212,7 @@ export function unsendRefusalForEntry(
   peer: string,
   nodes: ReadonlyMap<string, DmNode>,
 ): string | null {
-  if (!e.out || !m.id) return null
-  if (e.megaphone) return "Broadcast messages can't be unsent"
-  const mail = m as MailEntry
-  if (mail.retracted === true) return 'Already unsent'
-  const decoded = decodeEventRow(m, 'operator')
-  if (decoded.kind === 'known') {
-    const v = decoded.event.variant
-    if (v.startsWith('decision.')) return "Credit, scope and permission decisions can't be unsent"
-    if (v === 'answer.batch') {
-      const sections = decoded.event.sections
-      if (!sections.length || !sections.every(s => s.kind === 'ask' || s.kind === 'skipped')) {
-        return "Credit, scope and permission decisions can't be unsent"
-      }
-    }
-  }
-  if (mail.delivering === true) return "Already delivered, so it can't be unsent"
-  const recipient = e.via ?? (chatKind === 'agent' || chatKind === 'project' ? peer : (m as { to?: string }).to ?? '')
-  const target = nodes.get(recipient)
-  if (e.job) {
-    if (e.job.state !== 'waiting' || mail.delivered !== false) return "Already delivered, so it can't be unsent"
-  } else if (mail.delivered !== false) {
-    return target?.kind === 'project'
-      ? "Already delivered, so it can't be unsent"
-      : "Already read, so it can't be unsent"
-  }
-  if (!target) return "That message isn't yours to unsend, or no longer exists"
-  if (target.kind === 'project' && (!e.job || e.job.state !== 'waiting')) {
-    return "Already delivered, so it can't be unsent"
-  }
-  return "Already delivered, so it can't be unsent"
+  return unsendRefusalOutcomeForEntry(e, m, chatKind, peer, nodes)?.text ?? null
 }
 
 /** If resolved pure-question ask `askId` has an unsendable outgoing answer mail
