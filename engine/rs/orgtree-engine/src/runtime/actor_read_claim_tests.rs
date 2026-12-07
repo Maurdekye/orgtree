@@ -821,3 +821,239 @@ async fn red_not_found_with_local_cancel_news_is_not_approved() {
         "not_found message with local cancel news must be withdrawn locally"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn red_take_once_binds_commit_to_approved_source_ids_across_queue_changes() {
+    let hub = hub_fx::spawn_hub_290(&["poll", "stream", "threads", "client_kinds", "cancel_send"]).await;
+    let w = hub_fx::setup_world(&hub.addr).await;
+
+    // Create a project holding `@extern` with two live child workers (`front` and `worker_b`).
+    let proj_id: i64 = w
+        .c
+        .query_one(
+            "INSERT INTO ot.agents(org_id,name,kind,tier,state,scope,born)
+             VALUES($1,'proj','project','project','live','{}','2026-12-07') RETURNING id",
+            &[&w.org],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    w.c.execute("UPDATE ot.agents SET parent_id=$1 WHERE id=$2", &[&proj_id, &w.front])
+        .await
+        .unwrap();
+    let worker_b: i64 = w
+        .c
+        .query_one(
+            "INSERT INTO ot.agents(org_id,name,parent_id,tier,state,born)
+             VALUES($1,'worker_b',$2,'sol','live','2026-12-07') RETURNING id",
+            &[&w.org, &proj_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    w.c.execute(
+        "UPDATE ot.audiences SET grantee='proj' WHERE org_id=$1 AND grantor='@extern'",
+        &[&w.org],
+    )
+    .await
+    .unwrap();
+
+    // Helper: deliver one hub message into `proj`'s queue via the real poller.
+    async fn deliver_to_proj(hub: &hub_fx::FakeHub290, w: &hub_fx::World, proj_id: i64, id: &str, body: &str) {
+        hub_fx::deliver_one_via_poller(hub, w, id, body, false).await;
+        let n: i64 = w
+            .c
+            .query_one(
+                "SELECT count(*) FROM ot.mail WHERE org_id=$1 AND recipient_agent_id=$2 AND net_id=$3 AND state='pending'",
+                &[&w.org, &proj_id, &id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(n, 1, "expected {id} to land as pending project job");
+    }
+
+    // Helper: another listener (`worker_b`) takes 1 job via `projects::dispatch`.
+    async fn worker_b_takes_one(w: &hub_fx::World, proj_id: i64, worker_b: i64, dog_uid: &str) {
+        w.c.execute(
+            "INSERT INTO ot.watchdogs (uid, org_id, owner_agent_id, name, kind, target, interval_s, once, state, memo, owner_kind)
+             VALUES ($1, $2, $3, $1, 'fair_queue', 'proj', 15, true, 'armed',
+                     jsonb_build_object('target_id', $4::bigint, 'batch', 1), 'agent')",
+            &[&dog_uid, &w.org, &worker_b, &proj_id],
+        )
+        .await
+        .unwrap();
+        let handed = crate::domain::projects::dispatch(&w.engine, w.org, proj_id)
+            .await
+            .unwrap();
+        assert_eq!(handed.len(), 1, "worker_b should take exactly 1 job ({dog_uid})");
+    }
+
+    // 1. Complete loss between preview and commit (`batch = 1`):
+    //    `take_once` previews & claims `m-proj-1`. While the claim is in flight, `worker_b`
+    //    takes `m-proj-1`. Pass 2 MUST return `Ok(None)` and NEVER substitute unclaimed `m-proj-2`.
+    deliver_to_proj(&hub, &w, proj_id, "m-proj-1", "proj job 1").await;
+    deliver_to_proj(&hub, &w, proj_id, "m-proj-2", "proj job 2 unclaimed secret").await;
+    let (paused1, release1) = {
+        let mut st = hub.state.lock().unwrap();
+        st.pause_next_claim = true;
+        (st.claim_paused.clone(), st.release_claim.clone())
+    };
+    let eng1 = w.engine.clone();
+    let org1 = w.org;
+    let front1 = w.front;
+    let take1 = tokio::spawn(async move {
+        crate::domain::projects::take_once(&eng1, org1, proj_id, front1, "front", "dog-a1", 1).await
+    });
+    tokio::time::timeout(Duration::from_secs(2), paused1.notified())
+        .await
+        .expect("take_once must pause on synchronous hub read claim for m-proj-1");
+    worker_b_takes_one(&w, proj_id, worker_b, "wb-1").await;
+    release1.notify_waiters();
+
+    let res1 = take1.await.unwrap().unwrap();
+    assert!(
+        res1.is_none(),
+        "when the sole approved row was taken between passes, take_once must return None, never substitute m-proj-2: {res1:?}"
+    );
+    let (p2_state, p2_claimed): (String, bool) = w
+        .c
+        .query_one(
+            "SELECT state, COALESCE(extra->>'hub_read_claimed'='true', false)
+               FROM ot.mail WHERE org_id=$1 AND recipient_agent_id=$2 AND net_id='m-proj-2'",
+            &[&w.org, &proj_id],
+        )
+        .await
+        .map(|r| (r.get(0), r.get(1)))
+        .unwrap();
+    assert_eq!(p2_state, "pending", "unapproved m-proj-2 must remain pending for a fresh claim");
+    assert!(!p2_claimed, "unapproved m-proj-2 must remain unclaimed");
+    {
+        let st = hub.state.lock().unwrap();
+        let row = st.messages.iter().find(|m| m.id == "m-proj-2").unwrap();
+        assert!(row.read_at.is_none(), "unapproved m-proj-2 must not have hub read_at");
+    }
+    let (c2, b2) = hub_fx::sender_cancel(&hub.addr, "m-proj-2").await;
+    assert_eq!((c2, b2["cancelled"].clone()), (200, json!(true)), "unapproved m-proj-2 must stay unsendable: {c2} {b2}");
+    crate::domain::orginbox::cancel_inbound(&w.engine, w.org, "h1", "m-proj-2").await.unwrap();
+
+    // 2. Partial loss between preview and commit (`batch = 2`):
+    //    `take_once` previews & claims `[m-part-1, m-part-2]` while `m-part-3` waits.
+    //    While the claim is in flight, `worker_b` takes `m-part-1`.
+    //    Pass 2 MUST return ONLY `[m-part-2]` and NEVER substitute unclaimed `m-part-3`.
+    deliver_to_proj(&hub, &w, proj_id, "m-part-1", "part 1 body").await;
+    deliver_to_proj(&hub, &w, proj_id, "m-part-2", "part 2 body").await;
+    deliver_to_proj(&hub, &w, proj_id, "m-part-3", "part 3 unclaimed secret").await;
+    let (paused2, release2) = {
+        let mut st = hub.state.lock().unwrap();
+        st.pause_next_claim = true;
+        (st.claim_paused.clone(), st.release_claim.clone())
+    };
+    let eng2 = w.engine.clone();
+    let take2 = tokio::spawn(async move {
+        crate::domain::projects::take_once(&eng2, org1, proj_id, front1, "front", "dog-a2", 2).await
+    });
+    tokio::time::timeout(Duration::from_secs(2), paused2.notified())
+        .await
+        .expect("take_once must pause on synchronous hub read claim for [m-part-1, m-part-2]");
+    worker_b_takes_one(&w, proj_id, worker_b, "wb-2").await;
+    release2.notify_waiters();
+
+    let res2 = take2
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("remaining approved row m-part-2 must still be returned");
+    assert_eq!(res2.len(), 1, "must return only surviving approved row m-part-2, never substitute m-part-3: {res2:?}");
+    assert_eq!(res2[0]["body"], json!("part 2 body"));
+    let (cp2, bp2) = hub_fx::sender_cancel(&hub.addr, "m-part-2").await;
+    assert_eq!((cp2, bp2["reason"].clone()), (409, json!("already_read")), "returned m-part-2 must be claimed");
+    let (p3_state, p3_claimed): (String, bool) = w
+        .c
+        .query_one(
+            "SELECT state, COALESCE(extra->>'hub_read_claimed'='true', false)
+               FROM ot.mail WHERE org_id=$1 AND recipient_agent_id=$2 AND net_id='m-part-3'",
+            &[&w.org, &proj_id],
+        )
+        .await
+        .map(|r| (r.get(0), r.get(1)))
+        .unwrap();
+    assert_eq!(p3_state, "pending", "unapproved m-part-3 must stay pending");
+    assert!(!p3_claimed, "unapproved m-part-3 must stay unclaimed");
+    let (cp3, bp3) = hub_fx::sender_cancel(&hub.addr, "m-part-3").await;
+    assert_eq!((cp3, bp3["cancelled"].clone()), (200, json!(true)), "unapproved m-part-3 must stay unsendable: {cp3} {bp3}");
+    crate::domain::orginbox::cancel_inbound(&w.engine, w.org, "h1", "m-part-3").await.unwrap();
+
+    // 3a. Signed 3 s hub-unreachable fallback (no queue interference):
+    //     `m-fb-1` is approved via the signed fallback -> Pass 2 MUST still return `m-fb-1`
+    //     and queue its read retry, while leaving `m-fb-2` pending and unsendable.
+    deliver_to_proj(&hub, &w, proj_id, "m-fb-1", "fallback 1 body").await;
+    deliver_to_proj(&hub, &w, proj_id, "m-fb-2", "fallback 2 untouched").await;
+    let paused3a = {
+        let mut st = hub.state.lock().unwrap();
+        st.pause_next_claim = true;
+        st.claim_paused.clone()
+    };
+    let eng3a = w.engine.clone();
+    let take3a = tokio::spawn(async move {
+        crate::domain::projects::take_once(&eng3a, org1, proj_id, front1, "front", "dog-fb1", 1).await
+    });
+    tokio::time::timeout(Duration::from_secs(2), paused3a.notified())
+        .await
+        .expect("take_once must issue hub read claim for m-fb-1");
+    // Do NOT release: let Orgtree's ~3 s claim timeout trigger the signed availability fallback.
+    let res3a = take3a
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("signed 3 s fallback must approve and return m-fb-1");
+    assert_eq!(res3a.len(), 1);
+    assert_eq!(res3a[0]["body"], json!("fallback 1 body"));
+    assert!(
+        hub_fx::read_owed_contains(&w.engine, w.org, "m-fb-1"),
+        "signed fallback return must queue read receipt retry"
+    );
+    let (cfb2, bfb2) = hub_fx::sender_cancel(&hub.addr, "m-fb-2").await;
+    assert_eq!((cfb2, bfb2["cancelled"].clone()), (200, json!(true)), "unselected m-fb-2 must stay unsendable: {cfb2} {bfb2}");
+    crate::domain::orginbox::cancel_inbound(&w.engine, w.org, "h1", "m-fb-2").await.unwrap();
+
+    // 3b. Signed 3 s hub-unreachable fallback WITH queue change during the hang:
+    //     `m-fbrace-1` is approved via fallback, but `worker_b` takes `m-fbrace-1` while the
+    //     claim hangs. Pass 2 MUST return `Ok(None)` and NEVER substitute `m-fbrace-2`.
+    deliver_to_proj(&hub, &w, proj_id, "m-fbrace-1", "fallback race 1").await;
+    deliver_to_proj(&hub, &w, proj_id, "m-fbrace-2", "fallback race 2 unclaimed").await;
+    let paused3b = {
+        let mut st = hub.state.lock().unwrap();
+        st.pause_next_claim = true;
+        st.claim_paused.clone()
+    };
+    let eng3b = w.engine.clone();
+    let take3b = tokio::spawn(async move {
+        crate::domain::projects::take_once(&eng3b, org1, proj_id, front1, "front", "dog-fb2", 1).await
+    });
+    tokio::time::timeout(Duration::from_secs(2), paused3b.notified())
+        .await
+        .expect("take_once must issue hub read claim for m-fbrace-1");
+    worker_b_takes_one(&w, proj_id, worker_b, "wb-3b").await;
+    let res3b = take3b.await.unwrap().unwrap();
+    assert!(
+        res3b.is_none(),
+        "when fallback-approved m-fbrace-1 was taken between passes, take_once must return None, never substitute m-fbrace-2: {res3b:?}"
+    );
+    let (fbr2_state, fbr2_claimed): (String, bool) = w
+        .c
+        .query_one(
+            "SELECT state, COALESCE(extra->>'hub_read_claimed'='true', false)
+               FROM ot.mail WHERE org_id=$1 AND recipient_agent_id=$2 AND net_id='m-fbrace-2'",
+            &[&w.org, &proj_id],
+        )
+        .await
+        .map(|r| (r.get(0), r.get(1)))
+        .unwrap();
+    assert_eq!(fbr2_state, "pending", "unapproved m-fbrace-2 must stay pending");
+    assert!(!fbr2_claimed, "unapproved m-fbrace-2 must stay unclaimed");
+    let (cfbr2, bfbr2) = hub_fx::sender_cancel(&hub.addr, "m-fbrace-2").await;
+    assert_eq!((cfbr2, bfbr2["cancelled"].clone()), (200, json!(true)), "unapproved m-fbrace-2 must stay unsendable: {cfbr2} {bfbr2}");
+}

@@ -424,6 +424,7 @@ pub struct Handed {
 
 /// What one transaction did.
 struct Step {
+    mail_id: i64,
     handed: Handed,
     project: String,
     /// None: the job went to the user's inbox
@@ -543,7 +544,7 @@ fn notify_handed(engine: &Arc<Engine>, org_id: i64, project: i64, steps: Vec<Ste
 async fn hand_batch(engine: &Arc<Engine>, org_id: i64, project: i64, limit: usize) -> Result<Vec<Step>> {
     let mut client = engine.db.get().await?;
     let tx = client.transaction().await?;
-    let steps = hand_batch_in(&*tx, org_id, project, limit, None).await?;
+    let steps = hand_batch_in(&*tx, org_id, project, limit, None, None).await?;
     tx.commit().await?;
     Ok(steps)
 }
@@ -557,7 +558,11 @@ pub async fn take_once(engine: &Arc<Engine>, org_id: i64, project: i64, owner: i
     // Inline `once=true` project takes return full message bodies immediately
     // without passing through an agent actor turn. Preview exact `hand_batch_in`
     // assignment under a rolled-back transaction so ONLY rows actually selected
-    // for `owner` (`dog_row == 0`) are hub-read-claimed outside any DB lock.
+    // for `owner` (`dog_row == 0`) are hub-read-claimed outside any DB lock,
+    // and bind the final commit strictly to the approved source row IDs
+    // (including non-hub rows and the signed 3 s hub-unreachable fallback).
+    let mut approved_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    let mut rejected_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
     for _ in 0..16 {
         let mut peek_client = engine.db.get().await?;
         let peek_tx = peek_client.transaction().await?;
@@ -574,25 +579,32 @@ pub async fn take_once(engine: &Arc<Engine>, org_id: i64, project: i64, owner: i
             freed_at: None,
             relay: false,
         };
-        let preview_steps = hand_batch_in(&*peek_tx, org_id, project, 64, Some(preview_candidate)).await?;
-        let own_job_uids: Vec<String> = preview_steps
+        let preview_steps = hand_batch_in(&*peek_tx, org_id, project, 64, Some(preview_candidate), None).await?;
+        let own_mail_ids: Vec<i64> = preview_steps
             .iter()
             .filter(|s| s.dog_row == 0)
-            .map(|s| s.handed.mail.clone())
+            .map(|s| s.mail_id)
             .collect();
-        if own_job_uids.is_empty() {
+        if own_mail_ids.is_empty() {
             peek_tx.rollback().await?;
-            return Ok(None);
+            break;
+        }
+        let unseen_ids: Vec<i64> = own_mail_ids
+            .iter()
+            .copied()
+            .filter(|id| !approved_ids.contains(id) && !rejected_ids.contains(id))
+            .collect();
+        if unseen_ids.is_empty() {
+            peek_tx.rollback().await?;
+            break;
         }
         let peeked = peek_tx
             .query(
                 "SELECT id, net_id, net_hub, COALESCE(extra->>'hub_read_claimed'='true', false)
                    FROM ot.mail
-                  WHERE recipient_agent_id = $1 AND uid = ANY($2)
-                    AND net_id IS NOT NULL AND net_hub IS NOT NULL
-                    AND COALESCE(extra->>'hub_read_claimed'='true', false) = false
+                  WHERE recipient_agent_id = $1 AND id = ANY($2)
                   ORDER BY id",
-                &[&project, &own_job_uids],
+                &[&project, &unseen_ids],
             )
             .await?;
         peek_tx.rollback().await?;
@@ -610,6 +622,8 @@ pub async fn take_once(engine: &Arc<Engine>, org_id: i64, project: i64, owner: i
             })
             .collect();
         let claim_batch = crate::domain::mail::prepare_hub_read_claims(engine, org_id, &candidates).await?;
+        approved_ids.extend(claim_batch.approved_ids.iter().copied());
+        rejected_ids.extend(claim_batch.cancelled_ids.iter().copied());
         if !claim_batch.hub_claimed_ids.is_empty() {
             let c2 = engine.db.get().await?;
             c2.execute(
@@ -622,11 +636,15 @@ pub async fn take_once(engine: &Arc<Engine>, org_id: i64, project: i64, owner: i
             break;
         }
     }
+    if approved_ids.is_empty() {
+        return Ok(None);
+    }
+    let allowed_inline_ids: Vec<i64> = approved_ids.into_iter().collect();
     let mut client = engine.db.get().await?;
     let tx = client.transaction().await?;
     let candidate = Watcher { row: 0, uid: dog.to_string(), owner: Some(owner), owner_name: name.to_string(),
         last_fired: None, created_at: Utc::now(), once: true, notice: false, remaining: batch, freed_at: None, relay: false };
-    let steps = hand_batch_in(&*tx, org_id, project, 64, Some(candidate)).await?;
+    let steps = hand_batch_in(&*tx, org_id, project, 64, Some(candidate), Some(&allowed_inline_ids)).await?;
     let copies: Vec<String> = steps.iter().filter(|s| s.dog_row == 0).map(|s| s.handed.copy.clone()).collect();
     if copies.is_empty() { return Ok(None); }
     let rows = tx.query("SELECT to_jsonb(m) FROM ot.mail m WHERE uid=ANY($1) ORDER BY id", &[&copies]).await?;
@@ -650,7 +668,7 @@ pub async fn take_once(engine: &Arc<Engine>, org_id: i64, project: i64, owner: i
 }
 
 #[logged]
-async fn hand_batch_in(tx: &impl GenericClient, org_id: i64, project: i64, limit: usize, inline: Option<Watcher>) -> Result<Vec<Step>> {
+async fn hand_batch_in(tx: &impl GenericClient, org_id: i64, project: i64, limit: usize, inline: Option<Watcher>, allowed_inline_ids: Option<&[i64]>) -> Result<Vec<Step>> {
     // one dispatcher per project at a time: a row lock on this project only
     // (NO KEY, so documents and other rows referencing it are not held up)
     let Some(p) = tx
@@ -771,18 +789,19 @@ async fn hand_batch_in(tx: &impl GenericClient, org_id: i64, project: i64, limit
     let mut steps = Vec::new();
     for m in &waiting {
         if steps.len() == limit { break; }
+        let mail_id: i64 = m.get(0);
         let sender: Option<i64> = m.get(3);
         let sender_name: String = m.get(2);
         // outside mail (extra.org_inbox) is never handed to the user's desk listener: the desktop can't reply outside
         let outside: bool = m.get(19);
         let relayed_from: Option<Value> = m.get(20);
         let others: Vec<Watcher> = eligible.iter().filter(|w| (!skip_own || !is_sender(w, sender, &sender_name)) && !(outside && w.owner.is_none())
-            && (!w.relay || relay::may_relay(&relayed_from, w.owner.unwrap_or_default()))).cloned().collect();
+            && (!w.relay || relay::may_relay(&relayed_from, w.owner.unwrap_or_default()))
+            && (w.row != 0 || allowed_inline_ids.is_none_or(|ids| ids.contains(&mail_id)))).cloned().collect();
         // a mail the user took back from a holder goes to someone else first
         let taken_from: Vec<i64> = m.get::<_, Option<Value>>(17).and_then(|v| v.as_array().cloned()).unwrap_or_default()
             .iter().filter_map(Value::as_i64).collect();
         let Some(w) = pick_avoiding(&others, &taken_from).cloned() else { continue };
-        let mail_id: i64 = m.get(0);
         let mail_uid: String = m.get(1);
         let body: String = m.get(7);
         let notice = m.get::<_, bool>(6) || w.notice;
@@ -809,6 +828,7 @@ async fn hand_batch_in(tx: &impl GenericClient, org_id: i64, project: i64, limit
                 next.last_fired = Some(served);
             }
             steps.push(Step {
+                mail_id,
                 handed: Handed { mail: mail_uid, copy: child, watcher: w.owner_name.clone(), dog: w.uid.clone() },
                 project: pname.clone(), watcher_id: None, notice: true, dog_row: w.row, spent: false, relayed: w.owner, thread: None,
             });
@@ -919,6 +939,7 @@ async fn hand_batch_in(tx: &impl GenericClient, org_id: i64, project: i64, limit
             relay::settle(tx, org_id, &mail_uid).await?;
         }
         steps.push(Step {
+            mail_id,
             handed: Handed { mail: mail_uid, copy, watcher: w.owner_name.clone(), dog: w.uid.clone() },
             project: pname.clone(),
             watcher_id: w.owner,
