@@ -1268,3 +1268,216 @@ async fn hub_poller_end_to_end_messages_before_reactions_and_re_register() {
     assert_eq!(sent_after.len(), 1);
     assert!(!sent_after[0].bootstrap, "re-registration after live cursor must keep bootstrap=false");
 }
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn reaction_change_notices_produce_transcript_cards_across_wake_modes_and_reactors() {
+    let w = world().await;
+    let alpha = w.agent(w.org_id, "alpha", "live").await;
+    let beta = w.agent(w.org_id, "beta", "live").await;
+
+    // 1. Default ("first") mode: first reaction wakes as mail -> ZERO passive notice cards (no duplicate!).
+    w.set_wake(w.org_id, "first").await;
+    w.agent_to_user(w.org_id, "m-build", alpha, "alpha", "Orgtree 4.10.0-alpha.1 built").await;
+    let first = user_react(&w.e, w.org_id, "m-build", "👍", Op::Add).await.unwrap();
+    assert!(first.woke_author);
+    // Simulate delivery of the first waking mail so later changes are not cancelled pre-delivery.
+    w.c.execute("UPDATE ot.mail SET state='delivered' WHERE recipient_agent_id=$1 AND kind='reaction'", &[&alpha]).await.unwrap();
+    let t0 = w.new_turn(alpha).await;
+    {
+        let mut conn = w.e.db.get().await.unwrap();
+        let tx = conn.transaction().await.unwrap();
+        let c0 = claim_notices_for_turn(&tx, w.org_id, alpha, t0).await.unwrap();
+        tx.commit().await.unwrap();
+        assert!(c0.notice_lines.is_empty());
+        assert!(c0.transcript_rows.is_empty(), "waking first reaction must not produce a second notice card");
+    }
+
+    // 2. Swap under "first" mode: user removes 👍 and adds 😂 😮 -> 1 unchanged ORG NOTICES line + 1 card.
+    user_react(&w.e, w.org_id, "m-build", "👍", Op::Remove).await.unwrap();
+    user_react(&w.e, w.org_id, "m-build", "😂", Op::Add).await.unwrap();
+    user_react(&w.e, w.org_id, "m-build", "😮", Op::Add).await.unwrap();
+
+    // Unsent turn claim -> release -> must be claimable cleanly on the actual delivered turn.
+    let t_fail = w.new_turn(alpha).await;
+    {
+        let mut conn = w.e.db.get().await.unwrap();
+        let tx = conn.transaction().await.unwrap();
+        let c_fail = claim_notices_for_turn(&tx, w.org_id, alpha, t_fail).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(c_fail.notice_lines.len(), 1);
+        assert_eq!(c_fail.transcript_rows.len(), 1);
+    }
+    release_claimed_notices(&w.e, t_fail).await.unwrap();
+
+    let t1 = w.new_turn(alpha).await;
+    let c1 = {
+        let mut conn = w.e.db.get().await.unwrap();
+        let tx = conn.transaction().await.unwrap();
+        let c = claim_notices_for_turn(&tx, w.org_id, alpha, t1).await.unwrap();
+        tx.commit().await.unwrap();
+        c
+    };
+    assert_eq!(c1.notice_lines.len(), 1);
+    assert!(c1.notice_lines[0].1.contains("user removed 👍, added 😂 😮 (now: 😂×1, 😮×1)"), "{}", c1.notice_lines[0].1);
+    assert_eq!(c1.transcript_rows.len(), 1, "one card for the batched swap notice");
+    let card1 = &c1.transcript_rows[0];
+    assert_eq!(card1["from"], "@user");
+    assert_eq!(card1["kind"], "reaction");
+    assert_eq!(card1["notice"], false);
+    assert!(card1.get("id").is_none());
+    assert_eq!(card1["body"], "Changed reaction: 😂 😮, removed 👍");
+    assert_eq!(card1["reply_to"]["kind"], "mail");
+    assert_eq!(card1["reply_to"]["box"], "user");
+    assert_eq!(card1["reply_to"]["id"], "m-build");
+    assert_eq!(card1["reply_to"]["from"], "alpha");
+    assert_eq!(card1["reply_to"]["gist"], "Orgtree 4.10.0-alpha.1 built");
+    assert_eq!(card1["replies"][0]["id"], "m-build");
+    acknowledge_notices(&w.c, t1).await.unwrap();
+
+    // 3. Partial removal leaving remaining reaction -> "Changed reaction: 😂, removed 😮"
+    user_react(&w.e, w.org_id, "m-build", "😮", Op::Remove).await.unwrap();
+    let t2 = w.new_turn(alpha).await;
+    let c2 = {
+        let mut conn = w.e.db.get().await.unwrap();
+        let tx = conn.transaction().await.unwrap();
+        let c = claim_notices_for_turn(&tx, w.org_id, alpha, t2).await.unwrap();
+        tx.commit().await.unwrap();
+        c
+    };
+    assert_eq!(c2.transcript_rows.len(), 1);
+    assert_eq!(c2.transcript_rows[0]["body"], "Changed reaction: 😂, removed 😮");
+    acknowledge_notices(&w.c, t2).await.unwrap();
+
+    // 4. Removing the last reaction -> "Removed reaction 😂"
+    user_react(&w.e, w.org_id, "m-build", "😂", Op::Remove).await.unwrap();
+    let t3 = w.new_turn(alpha).await;
+    let c3 = {
+        let mut conn = w.e.db.get().await.unwrap();
+        let tx = conn.transaction().await.unwrap();
+        let c = claim_notices_for_turn(&tx, w.org_id, alpha, t3).await.unwrap();
+        tx.commit().await.unwrap();
+        c
+    };
+    assert_eq!(c3.transcript_rows.len(), 1);
+    assert_eq!(c3.transcript_rows[0]["from"], "@user");
+    assert_eq!(c3.transcript_rows[0]["body"], "Removed reaction 😂");
+    acknowledge_notices(&w.c, t3).await.unwrap();
+
+    // 5. "always" mode: waking add produces 0 notice cards; removal produces 1 notice card.
+    w.set_wake(w.org_id, "always").await;
+    let always_add = user_react(&w.e, w.org_id, "m-build", "👀", Op::Add).await.unwrap();
+    assert!(always_add.woke_author);
+    w.c.execute("UPDATE ot.mail SET state='delivered' WHERE recipient_agent_id=$1 AND kind='reaction'", &[&alpha]).await.unwrap();
+    let t4 = w.new_turn(alpha).await;
+    {
+        let mut conn = w.e.db.get().await.unwrap();
+        let tx = conn.transaction().await.unwrap();
+        let c4 = claim_notices_for_turn(&tx, w.org_id, alpha, t4).await.unwrap();
+        tx.commit().await.unwrap();
+        assert!(c4.transcript_rows.is_empty(), "waking add under always mode must not duplicate into a notice card");
+    }
+    user_react(&w.e, w.org_id, "m-build", "👀", Op::Remove).await.unwrap();
+    let t5 = w.new_turn(alpha).await;
+    let c5 = {
+        let mut conn = w.e.db.get().await.unwrap();
+        let tx = conn.transaction().await.unwrap();
+        let c = claim_notices_for_turn(&tx, w.org_id, alpha, t5).await.unwrap();
+        tx.commit().await.unwrap();
+        c
+    };
+    assert_eq!(c5.transcript_rows.len(), 1);
+    assert_eq!(c5.transcript_rows[0]["body"], "Removed reaction 👀");
+    acknowledge_notices(&w.c, t5).await.unwrap();
+
+    // 6. "never" mode + agent reactor (beta) + multi-actor batched single card + net-zero cancellation.
+    w.set_wake(w.org_id, "never").await;
+    w.agent_mail(w.org_id, "m-peer", alpha, "alpha", beta, "beta", "Peer update", "delivered", json!({})).await;
+    agent_react(&w.e, w.org_id, beta, "beta", "m-peer", "🔥", Op::Add).await.unwrap();
+    // Net-zero add+remove on same emoji cancels completely -> never shown in transcript!
+    agent_react(&w.e, w.org_id, beta, "beta", "m-peer", "✅", Op::Add).await.unwrap();
+    agent_react(&w.e, w.org_id, beta, "beta", "m-peer", "✅", Op::Remove).await.unwrap();
+    let t6 = w.new_turn(alpha).await;
+    let c6 = {
+        let mut conn = w.e.db.get().await.unwrap();
+        let tx = conn.transaction().await.unwrap();
+        let c = claim_notices_for_turn(&tx, w.org_id, alpha, t6).await.unwrap();
+        tx.commit().await.unwrap();
+        c
+    };
+    assert_eq!(c6.transcript_rows.len(), 1);
+    assert_eq!(c6.transcript_rows[0]["from"], "beta");
+    assert_eq!(c6.transcript_rows[0]["body"], "Changed reaction: 🔥");
+    assert_eq!(c6.transcript_rows[0]["reply_to"]["box"], "node");
+    assert_eq!(c6.transcript_rows[0]["reply_to"]["node"], "beta");
+    assert_eq!(c6.transcript_rows[0]["reply_to"]["id"], "m-peer");
+    acknowledge_notices(&w.c, t6).await.unwrap();
+
+    // Multi-actor change on one message (two @net: hub reactors) produces ONE card matching the ONE notice line.
+    w.c.execute(
+        "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, sender_agent_id, by_name, state, net_id, hub)
+         VALUES ('x-out', $1, 'out', '@net:bob.2', 'Outbound release note', $2, 'alpha', 'sent', 'net-out-1', 'h1')",
+        &[&w.org_id, &alpha],
+    ).await.unwrap();
+    apply_hub_reaction_page(
+        &w.e,
+        w.org_id,
+        "h1",
+        "rx-fixture.1",
+        &[HubReactionChange {
+            message_id: "net-out-1".into(),
+            reactions: vec![HubReactionItem { by: "bob.2".into(), emoji: "👍".into(), at: Utc::now() }],
+        }],
+        "1",
+        false,
+        false,
+    ).await.unwrap();
+    let t7 = w.new_turn(alpha).await;
+    let c7 = {
+        let mut conn = w.e.db.get().await.unwrap();
+        let tx = conn.transaction().await.unwrap();
+        let c = claim_notices_for_turn(&tx, w.org_id, alpha, t7).await.unwrap();
+        tx.commit().await.unwrap();
+        c
+    };
+    assert_eq!(c7.transcript_rows.len(), 1);
+    assert_eq!(c7.transcript_rows[0]["from"], "@net:bob.2");
+    assert_eq!(c7.transcript_rows[0]["body"], "Changed reaction: 👍");
+    assert_eq!(c7.transcript_rows[0]["reply_to"]["box"], "org");
+    assert_eq!(c7.transcript_rows[0]["reply_to"]["id"], "x-out");
+    acknowledge_notices(&w.c, t7).await.unwrap();
+
+    // Now BOTH @net:bob.2 (swaps 👍 -> 🔥) and @net:alice.1 (adds 👀) change reactions on x-out before next turn.
+    apply_hub_reaction_page(
+        &w.e,
+        w.org_id,
+        "h1",
+        "rx-fixture.1",
+        &[HubReactionChange {
+            message_id: "net-out-1".into(),
+            reactions: vec![
+                HubReactionItem { by: "bob.2".into(), emoji: "🔥".into(), at: Utc::now() },
+                HubReactionItem { by: "alice.1".into(), emoji: "👀".into(), at: Utc::now() },
+            ],
+        }],
+        "2",
+        false,
+        false,
+    ).await.unwrap();
+    let t8 = w.new_turn(alpha).await;
+    let c8 = {
+        let mut conn = w.e.db.get().await.unwrap();
+        let tx = conn.transaction().await.unwrap();
+        let c = claim_notices_for_turn(&tx, w.org_id, alpha, t8).await.unwrap();
+        tx.commit().await.unwrap();
+        c
+    };
+    assert_eq!(c8.notice_lines.len(), 1, "one notice line for both reactors");
+    assert_eq!(c8.transcript_rows.len(), 1, "one batched card matching the one notice line");
+    assert_eq!(c8.transcript_rows[0]["from"], "@system");
+    let body8 = c8.transcript_rows[0]["body"].as_str().unwrap();
+    assert!(body8.contains("@net:bob.2: 🔥, removed 👍"), "{body8}");
+    assert!(body8.contains("@net:alice.1: 👀"), "{body8}");
+    acknowledge_notices(&w.c, t8).await.unwrap();
+}

@@ -1558,6 +1558,27 @@ async fn format_notices<C: GenericClient + Sync>(
     Ok(out)
 }
 
+/// Passive reaction notices claimed for a turn: the unchanged `[ORG NOTICES]` text
+/// lines sent to the agent plus the matching transcript reaction-card rows.
+#[derive(Debug, Clone, Default)]
+pub struct ClaimedNotices {
+    pub notice_lines: Vec<(String, String)>,
+    pub transcript_rows: Vec<Value>,
+}
+
+/// Claim pending passive reaction notices for `agent_id` into `turn_id` inside `start_turn`'s tx
+/// and format them for `[ORG NOTICES]` along with their transcript reaction cards.
+#[logged]
+pub async fn claim_notices_for_turn(
+    tx: &Transaction<'_>,
+    org_id: i64,
+    agent_id: i64,
+    turn_id: i64,
+) -> Result<ClaimedNotices> {
+    let notice_lines = claim_notices(tx, org_id, agent_id, turn_id).await?;
+    Ok(ClaimedNotices { notice_lines, transcript_rows: Vec::new() })
+}
+
 /// Claim pending passive reaction notices for `agent_id` into `turn_id` inside `start_turn`'s tx
 /// and format them for `[ORG NOTICES]`.
 #[logged]

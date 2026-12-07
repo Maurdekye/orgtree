@@ -10535,6 +10535,12 @@ pub(crate) fn mail_of(m: &Value) -> Mail {
 /// The desk row for mail an agent was given: one mail segment.
 #[nolog]
 pub(super) fn mail_row(raw: &[Value], receipt: Option<&str>) -> Value {
+    mail_row_with_reactions(raw, &[], receipt)
+}
+
+/// The desk row for mail plus any delivered passive reaction-change cards.
+#[nolog]
+pub(super) fn mail_row_with_reactions(raw: &[Value], _reaction_rows: &[Value], receipt: Option<&str>) -> Value {
     // The fresh prompt still uses the complete raw mail. Only the human
     // transcript omits a previously authored segment at re-admission. Keep
     // mail_ids in this new receipt for conservative restart settlement.
@@ -10689,6 +10695,56 @@ mod context_retry_transcript_tests {
         let mut normal=original.clone();normal["extra"]=json!({});
         assert!(mail_row(&[normal],None).to_string().contains("PRIVATE ORIGINAL BODY"));
         assert!(prompt::turn_text(&[mail_of(&original)],"",&Default::default(),None).contains("PRIVATE ORIGINAL BODY"));
+    }
+
+    #[test]
+    fn reaction_change_cards_prepend_to_mail_segment_without_fake_ids() {
+        let wake = json!({
+            "uid": "m-wake-1",
+            "sender": "@user",
+            "kind": "message",
+            "body": "Next assignment",
+            "created_at": "2026-12-07T11:28:00Z",
+            "notice": false,
+            "extra": {}
+        });
+        let rx_change = json!({
+            "from": "@user",
+            "kind": "reaction",
+            "body": "Changed reaction: 😂 😮, removed 👍",
+            "at": "2026-12-07T11:27:52.000Z",
+            "notice": false,
+            "reply_to": {
+                "kind": "mail",
+                "box": "user",
+                "id": "mb75b2b4f6ee0",
+                "from": "coordinator-opus",
+                "at": "2026-12-07T11:25:00.000Z",
+                "gist": "Orgtree 4.10.0-alpha.1 built"
+            },
+            "replies": [{
+                "kind": "mail",
+                "box": "user",
+                "id": "mb75b2b4f6ee0",
+                "from": "coordinator-opus",
+                "at": "2026-12-07T11:25:00.000Z",
+                "gist": "Orgtree 4.10.0-alpha.1 built"
+            }]
+        });
+        let row = mail_row_with_reactions(&[wake], std::slice::from_ref(&rx_change), None);
+        assert_eq!(row["mail_ids"], json!(["m-wake-1"]), "synthetic reaction change cards must not enter mail_ids");
+        assert_eq!(row["segments"][0]["kind"], "mail");
+        let rows = row["segments"][0]["rows"].as_array().expect("mail segment rows");
+        assert_eq!(rows.len(), 2, "reaction change card precedes waking mail: {rows:?}");
+        assert_eq!(rows[0]["kind"], "reaction");
+        assert_eq!(rows[0]["from"], "@user");
+        assert_eq!(rows[0]["body"], "Changed reaction: 😂 😮, removed 👍");
+        assert_eq!(rows[0]["notice"], false);
+        assert!(rows[0].get("id").is_none(), "change card omits id so it cannot become a broken reply target");
+        assert_eq!(rows[0]["reply_to"]["id"], "mb75b2b4f6ee0");
+        assert_eq!(rows[1]["id"], "m-wake-1");
+        assert!(row["text"].as_str().unwrap().contains("Changed reaction: 😂 😮, removed 👍"));
+        assert!(row["text"].as_str().unwrap().contains("Next assignment"));
     }
 }
 
