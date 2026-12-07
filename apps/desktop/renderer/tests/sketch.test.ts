@@ -215,7 +215,9 @@ test("a sketch over a picture that carries its picture opens again, decided from
   const png = meta.addTextChunk(meta.addChunk(tinyPng(), model.PICTURE_CHUNK, pic), model.SKETCH_KEY, JSON.stringify(over));
   assert.equal(meta.readChunk(png, model.PICTURE_CHUNK, model.PICTURE_MAX)?.length, pic.length);
   assert.equal(model.carriedPicture(model.parseDoc(JSON.stringify(over))!, png)?.length, pic.length);
-  const f = streamFetch([png.subarray(0, 200), png.subarray(200, 300_000), png.subarray(300_000)]);
+  // (the stream pulls one part ahead of the reader: the rest comes in 64 KiB parts, so the count is what was asked for)
+  const rest = Array.from({ length: Math.ceil((png.length - 300_000) / 65536) }, (_, i) => png.subarray(300_000 + i * 65536, 300_000 + (i + 1) * 65536));
+  const f = streamFetch([png.subarray(0, 200), png.subarray(200, 300_000), ...rest]);
   assert.deepEqual(await model.readSketchHead("/f/op.png", "login-sketch.png", f.get), model.parseDoc(JSON.stringify(over)));
   assert.ok(f.seen.bytes < pic.length, "decided from the head, before the picture's bytes: " + f.seen.bytes);
   assert.equal(model.sketchAction("/f/op.png", "login-sketch.png"), "edit");
