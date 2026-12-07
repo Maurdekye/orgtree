@@ -3565,6 +3565,15 @@ surface's own `RefRoutes`:
   (the KaTeX CSS is imported by `styles.css`) with chips bound per host element (`tests/richformat-streamer.test.tsx`,
   `richformat-popout.test.tsx`).
 - Proofs: `tests/richformat-*.test.tsx` with the shared fixture `tests/fixtures/richformat.ts`.
+- Rich formatting is part of the set (USER 2026-12-07 11:35:13Z md62b9e1f38ea: "add this formatting to the global formatting
+  requirements throughout the app, which includes standard markdown, latex, and all mention links"): callouts, `==highlight==` and
+  `[text]{.class}` (`canvas/rich.ts`) render on every surface above. Their theme rules read `:is(.md, .rx-scope)`, and
+  `RefMdBody` adds `rx-scope` to an element that is not `.md` (option descriptions, the folded question line). One-line previews
+  (mail and chat rows, reply bars and quotes, Attention rows and mention excerpts, the pinned "you:" chip, OS notifications) take
+  `plainMd()` (`markdownmath.ts`, Hubchat's `plain()`): the words without Markdown, LaTeX or rich markup, a callout as
+  "Title: words"; a folded question's first line shows a callout's title. The fixture's `RICH` carries `==marked==` and
+  `[ok]{.green .big}` (checked by `expectRich`), `RICH_CALLOUT` a callout (`expectCallout`); previews:
+  `tests/richformat-previews.test.tsx`.
 
 - **Reply quotes have no "jump to message" label; the whole block is the jump** (USER 2026-11-04 m9decb4fe3b0d "remove this jump to
   message link, the whole reply inline is a jump"; replaces the 2026-11-03 inline link and the chip look). `ReplyPreviewFrame`

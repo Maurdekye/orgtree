@@ -168,7 +168,12 @@ and mentions and `@ticket:` (or the older `@item:`)/`@doc:`/`@mail:`/`@thread:` 
 - answered questions (the typed answer and note), request reasons and an
   MCP server's elicitation message;
 - a custom app's description;
-- mail, quick chat, helper responses and presentations.
+- mail, quick chat, helper responses and presentations;
+- question text and option descriptions, open and answered.
+
+A one-line preview (a list row, a reply bar, an Attention row, a notification)
+shows the words without the formatting: a callout reads as its title, then its
+words.
 
 Slash-command output (`/context` and similar) is shown as Markdown without
 chips: it is the CLI's own output.

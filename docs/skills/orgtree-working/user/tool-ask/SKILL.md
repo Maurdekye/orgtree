@@ -40,7 +40,7 @@ Option normalization preserves at most the first four input entries. Blank/missi
 
 ## Formatting
 
-Question text and option descriptions render as chat does: Markdown (headings, lists, emphasis, code, tables, links), LaTeX (`$...$` or `\(...\)` inline, `$$...$$` or `\[...\]` as a block) and mention links (`@agent`, `@ticket:<org>/<slug>`, `@doc:<org>/<slug>`, `@app:`/`@panel:`, `@net:`/`@org:`). This holds on the open card and the answered card, wherever the user sees them: their desk, inbox, Attention view and a linked docket item. Plain text looks as it always did. The dollar rules are chat's: currency and shell variables stay text, and `\(...\)` writes a formula that `$...$` would leave alone.
+Question text and option descriptions render as chat does: Markdown (headings, lists, emphasis, code, tables, links), LaTeX (`$...$` or `\(...\)` inline, `$$...$$` or `\[...\]` as a block), callouts, `==highlight==` and `[text]{.green}` colours, and mention links (`@agent`, `@ticket:<org>/<slug>`, `@doc:<org>/<slug>`, `@app:`/`@panel:`, `@net:`/`@org:`). This holds on the open card and the answered card, wherever the user sees them: their desk, inbox, Attention view and a linked docket item. Plain text looks as it always did. The dollar rules are chat's: currency and shell variables stay text, and `\(...\)` writes a formula that `$...$` would leave alone.
 
 Option labels are short button text: keep them plain. A mention in a label stays text. The inbox list's one-line preview and the desktop notification show a plain gist of the source text. A question card is not relayed to Hubchat.
 
