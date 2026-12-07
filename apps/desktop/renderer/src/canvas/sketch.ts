@@ -3,7 +3,7 @@
 // set: change them together. Below the model: what is Orgtree's own (the sheet belongs to one message box, the scan
 // of a chat picture reads only the PNG's head).
 import { useSyncExternalStore } from 'react'
-import { pngHeadEnd, readTextChunk } from './pngmeta'
+import { addChunk, addTextChunk, ascii, headHasChunk, PICTURE_CHUNK_MAX, pngHeadEnd, readChunk, readTextChunk } from './pngmeta'
 
 export type Tool = "pen" | "line" | "arrow" | "box" | "text" | "pin";
 export const TOOLS: readonly Tool[] = ["pen", "line", "arrow", "box", "text", "pin"];
@@ -26,8 +26,12 @@ export const SCAN_MAX = 16 * 1024 * 1024;
 
 /** What a sketch png carries in its text chunk (`SKETCH_KEY`): the page and every shape, in drawing order.
  *  `over`: drawn on a picture, whose pixels are not in here (such a sketch is not opened again). */
-export type SketchDoc = { v: 1; w: number; h: number; over: boolean; strokes: Stroke[] };
+export type SketchDoc = { v: 1; w: number; h: number; over: boolean; bg?: Bg; strokes: Stroke[] };
 export const SKETCH_KEY = "hubchat-sketch";
+/** The private ancillary png chunk holding the picture a sketch was drawn over (its own file bytes, JPEG or PNG): with
+ *  `bg`, where it sits on the page, such a sketch opens again (user 2026-12-07 m36513e69b6cd; Hubchat's sketch.ts). */
+export const PICTURE_CHUNK = "skPc";
+export const PICTURE_MAX = PICTURE_CHUNK_MAX;
 
 const num = (x: unknown, lo: number, hi: number): x is number => typeof x === "number" && Number.isFinite(x) && x >= lo && x <= hi;
 const int = (x: unknown, lo: number, hi: number): x is number => num(x, lo, hi) && Number.isInteger(x);
@@ -67,7 +71,58 @@ export function parseDoc(text: string | null): SketchDoc | null {
     }
     strokes.push(out);
   }
-  return { v: 1, w, h, over: o.over, strokes };
+  const doc: SketchDoc = { v: 1, w, h, over: o.over, strokes };
+  if (o.bg !== undefined) {
+    // where the picture sits: on the page or around it (Pan/Crop), never absurdly far or large
+    const b = o.bg as Record<string, unknown> | null;
+    if (!o.over || !b || typeof b !== "object" || !num(b.x, -4 * MAX_SIDE, 4 * MAX_SIDE) || !num(b.y, -4 * MAX_SIDE, 4 * MAX_SIDE)
+      || !num(b.w, 1, 8 * MAX_SIDE) || !num(b.h, 1, 8 * MAX_SIDE)) return null;
+    doc.bg = { x: b.x, y: b.y, w: b.w, h: b.h };
+  }
+  return doc;
+}
+
+/** The picture a sketch over a picture carries, when it can open again (its doc has `bg` and the png the picture). */
+export function carriedPicture(doc: SketchDoc, png: Uint8Array): Uint8Array | null {
+  return doc.over && doc.bg ? readChunk(png, PICTURE_CHUNK, PICTURE_MAX) : null;
+}
+
+/** The sketch as a png at scale `k` (1: the page's own size): the picture under it at `p.bg`, the shapes, the shapes'
+ *  chunk and, over a picture, the picture itself as drawn (JPEG for a photo; skipped above PICTURE_MAX, and then the
+ *  sketch does not open again). The shapes chunk comes first after the header, then the picture's, so a head read
+ *  finds both. One renderer (Hubchat's exportSketch); `doc` is the window's document the canvases belong to. */
+export async function exportSketch(p: { w: number; h: number; bg: Bg | null; strokes: Stroke[] }, picture: CanvasImageSource | null,
+  pictureType: string | undefined, k: number, doc: Document = document): Promise<{ png: Uint8Array; w: number; h: number }> {
+  const w = Math.max(1, Math.round(p.w * k)), h = Math.max(1, Math.round(p.h * k));
+  const toPng = (c: HTMLCanvasElement, type = "image/png", q?: number) => new Promise<Uint8Array>((res, rej) =>
+    c.toBlob((b) => (b ? b.arrayBuffer().then((x) => res(new Uint8Array(x)), rej) : rej(new Error("couldn't make the picture"))), type, q));
+  const c = doc.createElement("canvas");
+  c.width = w; c.height = h;
+  const g = c.getContext("2d")!;
+  g.scale(k, k);
+  g.fillStyle = "#ffffff"; g.fillRect(0, 0, p.w, p.h);
+  if (picture && p.bg) g.drawImage(picture, p.bg.x, p.bg.y, p.bg.w, p.bg.h);
+  for (const s of p.strokes) paintStroke(g, s);
+  const scale = (q: Pt) => ({ x: Math.round(q.x * k * 10) / 10, y: Math.round(q.y * k * 10) / 10 });
+  let base: Uint8Array | null = null, bg: Bg | undefined;
+  if (picture && p.bg) {
+    const pc = doc.createElement("canvas");
+    pc.width = Math.max(1, Math.min(4 * MAX_SIDE, Math.round(p.bg.w * k))); pc.height = Math.max(1, Math.min(4 * MAX_SIDE, Math.round(p.bg.h * k)));
+    const pg2 = pc.getContext("2d")!;
+    pg2.fillStyle = "#ffffff"; pg2.fillRect(0, 0, pc.width, pc.height);
+    pg2.drawImage(picture, 0, 0, pc.width, pc.height);
+    const photo = /jpe?g|webp|heic|avif/i.test(pictureType ?? "");
+    base = photo ? await toPng(pc, "image/jpeg", 0.9) : await toPng(pc);
+    if (base.length > PICTURE_MAX) base = await toPng(pc, "image/jpeg", 0.8);
+    if (base.length > PICTURE_MAX) base = null;
+    if (base) bg = { x: Math.round(p.bg.x * k * 10) / 10, y: Math.round(p.bg.y * k * 10) / 10, w: Math.round(p.bg.w * k * 10) / 10, h: Math.round(p.bg.h * k * 10) / 10 };
+  }
+  // the shapes go inside the png: an agent reads exact positions (and its pin notes), and the sheet can open it again
+  const d: SketchDoc = { v: 1, w, h, over: !!picture, ...(bg ? { bg } : {}), strokes: p.strokes.map((s) => ({ ...s, width: s.width * k, pts: s.pts.map(scale) })) };
+  let png = await toPng(c);
+  if (base) png = addChunk(png, PICTURE_CHUNK, base);
+  png = addTextChunk(png, SKETCH_KEY, ascii(JSON.stringify(d)));
+  return { png, w, h };
 }
 
 /** The pins' notes as lines for the message: `1: make this bigger`. Only `strokes` the user placed in this sheet are
@@ -163,29 +218,16 @@ export type SketchRequest =
   | { mode: 'edit'; doc: SketchDoc; picture?: { url: string; name: string; bg: Bg }; attached?: Attached; onTaken?: () => void }
 /** Where the picture under a sketch sits on its page (Pan/Crop moves the page around it), in page units. */
 export type Bg = { x: number; y: number; w: number; h: number }
-/** A picture attached in the message box and not sent yet: saving replaces that file (by its path), and a sketch
- *  made there swaps its old pin lines in the text for the new ones (the words around them stay). */
-export type Attached = { source: string; notes: string[] }
+/** A picture attached in the message box and not sent yet: saving replaces that file (by its path). */
+export type Attached = { source: string }
 /** What a taken sketch was made from, so the message box can open it again before it is sent. */
 export type Made = { doc: SketchDoc; picture?: { blob: Blob; name: string; bg: Bg }; replaces?: Attached }
-/** The message box takes the result: it uploads the png like any attached file and adds the pins' lines. */
-export type SketchTaker = (png: File, notes: string[], made: Made) => void
+/** The message box takes the result: it uploads the png like any attached file. Pin notes never go into the text
+ *  (user 2026-12-07 ma72307ab8a62): they travel in the png's shapes chunk, where the engine reads them for an agent. */
+export type SketchTaker = (png: File, made: Made) => void
 /** A chat's message box opens the sheet on a picture from a message (its url, its name). */
 export type SketchOpener = (url: string, name: string, onTaken?: () => void) => void
 
-/** The text after a sketch is taken: a reopened sketch's `old` pin lines give way (each a whole line), the `next`
- *  lines join the end; every other word stays. */
-export function swapNoteLines(text: string, old: string[], next: string[]): string {
-  let t = text
-  for (const line of old) {
-    const lines = t.split('\n')
-    const i = lines.indexOf(line)
-    if (i >= 0) { lines.splice(i, 1); t = lines.join('\n') }
-  }
-  t = t.replace(/^\n+/, '')
-  if (next.length) t = (t.trim() ? t.trimEnd() + '\n' : '') + next.join('\n')
-  return t
-}
 
 // What each chat picture carries, read from the PNG's head (readSketchHead): a sketch the sheet can open again, or
 // null. Absent: not read (yet). "Edit sketch" and "Sketch on it" are never offered together (Hubchat ruling
@@ -198,11 +240,12 @@ const subscribe = (f: () => void) => { subs.add(f); return () => { subs.delete(f
 /** The most bytes read from a picture's head: the signature, the header and a text chunk at TEXT_MAX. */
 export const HEAD_MAX = 520 * 1024
 
-/** The sketch a PNG's bytes carry (a whole file or only its head), or null. A sketch drawn over a picture is not one
- *  the sheet opens again: its picture is not inside. */
+/** The sketch a PNG's bytes carry (a whole file or only its head) that the sheet opens again, or null: one drawn on a
+ *  blank page, or over a picture the png carries (`bg` and the picture chunk; only its header need be in `bytes`). */
 export function sketchIn(bytes: Uint8Array): SketchDoc | null {
   const d = parseDoc(readTextChunk(bytes, SKETCH_KEY))
-  return d && !d.over ? d : null
+  if (!d) return null
+  return !d.over || (d.bg && headHasChunk(bytes, PICTURE_CHUNK, PICTURE_MAX)) ? d : null
 }
 export function noteScan(url: string, doc: SketchDoc | null): void {
   scanned.delete(url); scanned.set(url, doc)
@@ -230,10 +273,13 @@ export function readSketchHead(url: string, name: string, get: typeof fetch = fe
         for (;;) {
           const { done, value } = await reader.read()
           if (value) { const next = new Uint8Array(head.length + value.length); next.set(head); next.set(value, head.length); head = next }
+          // decided once the image data starts, or once the shapes chunk (and, over a picture, the picture chunk's
+          // header) is in: the shapes come first, so a sketch over a picture is known before its picture's bytes
           const end = pngHeadEnd(head)
-          if (end !== null || done || head.length > HEAD_MAX) {
+          const early = end === null ? sketchIn(head) : null
+          if (end !== null || early || done || head.length > HEAD_MAX) {
             void reader.cancel().catch(() => {})
-            if (end !== null && end > 0) doc = sketchIn(head.subarray(0, end))
+            doc = early ?? (end !== null && end > 0 ? sketchIn(head.subarray(0, end)) : null)
             break
           }
         }

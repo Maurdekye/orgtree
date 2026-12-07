@@ -76,8 +76,58 @@ export function pngHeadEnd(head: Uint8Array): number | null {
     if (at + 8 > head.length) return null;
     const len = u32(head, at), type = type4(head, at + 4);
     if (type === "IDAT" || type === "IEND") return at;
-    if (len > TEXT_MAX + 1024) return -1; // nothing before the picture's data is this large in a sketch
+    // nothing before the picture's data is this large in a sketch, but the picture a sketch was drawn over (skPc)
+    if (len > TEXT_MAX + 1024 && !(type === "skPc" && len <= PICTURE_CHUNK_MAX)) return -1;
     at += 12 + len;
   }
   return -1;
+}
+
+/** The largest private picture chunk (`skPc`) a head walk passes (sketch.ts PICTURE_MAX). */
+export const PICTURE_CHUNK_MAX = 3 * 1024 * 1024;
+
+/** The png with a private chunk `type` (four letters, ancillary and private: e.g. "skPc") holding `data`, right after
+ *  its header. A reader that doesn't know the type skips it (PNG's ancillary bit). (Hubchat's pngmeta.ts.) */
+export function addChunk(png: Uint8Array, type: string, data: Uint8Array): Uint8Array {
+  if (!isPng(png) || type4(png, 12) !== "IHDR") throw new Error("not a PNG");
+  if (!/^[a-z][a-z][A-Z][a-z]$/.test(type)) throw new Error("not a private ancillary chunk type");
+  const chunk = new Uint8Array(12 + data.length), dv = new DataView(chunk.buffer);
+  dv.setUint32(0, data.length);
+  for (let i = 0; i < 4; i++) chunk[4 + i] = type.charCodeAt(i);
+  chunk.set(data, 8);
+  dv.setUint32(8 + data.length, crc32(chunk.subarray(4, 8 + data.length)));
+  const at = 8 + 12 + u32(png, 8);
+  if (at > png.length) throw new Error("not a PNG");
+  const out = new Uint8Array(png.length + chunk.length);
+  out.set(png.subarray(0, at)); out.set(chunk, at); out.set(png.subarray(at), at + chunk.length);
+  return out;
+}
+
+/** The data of the first valid chunk `type` before the image data, at most `max` bytes, or null (same walk and bounds
+ *  as readTextChunk; the CRC must match). A view into `png`, not a copy. (Hubchat's pngmeta.ts.) */
+export function readChunk(png: Uint8Array, type: string, max: number): Uint8Array | null {
+  if (!isPng(png) || type.length !== 4) return null;
+  let at = 8;
+  for (let n = 0; n < CHUNKS_MAX && at + 12 <= png.length; n++) {
+    const len = u32(png, at), t = type4(png, at + 4);
+    if (len > png.length - at - 12) return null;
+    if (t === "IDAT" || t === "IEND") return null;
+    if (t === type && len <= max && crc32(png.subarray(at + 4, at + 8 + len)) === u32(png, at + 8 + len)) return png.subarray(at + 8, at + 8 + len);
+    at += 12 + len;
+  }
+  return null;
+}
+
+/** Whether a png's HEAD (possibly cut short) shows a chunk `type` of at most `max` bytes before the image data: only
+ *  chunk headers are read, so its data need not be there yet (Orgtree reads only a chat picture's head). */
+export function headHasChunk(head: Uint8Array, type: string, max: number): boolean {
+  if (!isPng(head)) return false;
+  let at = 8;
+  for (let n = 0; n < CHUNKS_MAX && at + 8 <= head.length; n++) {
+    const len = u32(head, at), t = type4(head, at + 4);
+    if (t === type) return len <= max;
+    if (t === "IDAT" || t === "IEND") return false;
+    at += 12 + len;
+  }
+  return false;
 }

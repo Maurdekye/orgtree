@@ -43,7 +43,8 @@ import {
 import { getOrgThreads } from '../api'
 import type { MailTransfer } from '../api'
 import { AttachThumb, fmtBytes, isImg } from './img'
-import { readSketchHead, swapNoteLines, type Made, type SketchOpener, type SketchRequest } from './sketch'
+import { carriedPicture, parseDoc, readSketchHead, SKETCH_KEY, type Made, type SketchOpener, type SketchRequest } from './sketch'
+import { readTextChunk } from './pngmeta'
 import type { LightboxAction } from './lightbox'
 import { SketchSheet } from './sketchsheet'
 import { fileTransferView, TransferPanel, type TransferSummary } from './transfers'
@@ -1644,8 +1645,8 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
   useEffect(() => { onBroadcastArmed?.(broadcastArmed) }, [onBroadcastArmed, broadcastArmed])
   const fileRef = useRef<HTMLInputElement | null>(null)
   // sketches attached here and not sent yet, by path: what they were made from, so the pencil reopens them
-  const made = useRef(new Map<string, Made & { notes: string[] }>())
-  const madeFor = useRef(new WeakMap<File, Made & { notes: string[] }>())
+  const made = useRef(new Map<string, Made>())
+  const madeFor = useRef(new WeakMap<File, Made>())
   const attachable = Boolean(slug && target) && !sendDisabled
   const staging = useStaging((file, options) => slug && target ? uploadFile(slug, target, file, options.signal) : Promise.reject(Error('Choose a recipient first')),
     (file, r) => {
@@ -1669,9 +1670,9 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
     return { req, doc: taRef.current?.ownerDocument ?? document }
   })
   const closeSheet = useCallback(() => setSheet(old => { revokeSketch(old?.req); return null }), [])
-  /** The sheet's png goes up like any attached file. A reopened one replaces its file, and its old pin lines in the
-   *  text give way to the new ones (the words around them stay). */
-  const takeSketch = (png: File, notes: string[], m: Made) => {
+  /** The sheet's png goes up like any attached file; a reopened one replaces its file. What is written stays as it is:
+   *  pin notes travel in the png (user 2026-12-07 ma72307ab8a62). */
+  const takeSketch = (png: File, m: Made) => {
     if (!attachable) throw new Error('this message box cannot attach files now')
     const replaced = m.replaces && currentDraft.current.attached.some(a => a.path === m.replaces!.source) ? m.replaces : null
     if (replaced) {
@@ -1679,10 +1680,8 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
       setAttached(x => x.filter(a => a.path !== replaced.source))
       made.current.delete(replaced.source)
     }
-    madeFor.current.set(png, { ...m, notes })
+    madeFor.current.set(png, m)
     attach(png)
-    const text = swapNoteLines(currentDraft.current.draft, replaced?.notes ?? [], notes)
-    if (text !== currentDraft.current.draft) { currentDraft.current.draft = text; setDraft(text) }
     taRef.current?.focus({ preventScroll: true })
   }
   /** The pencil on a picture attached here: a sketch made here opens again (Edit sketch); any other picture opens
@@ -1690,12 +1689,12 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
   const reopenSketch = (a: { name: string; path: string }) => {
     const mk = made.current.get(a.path)
     if (mk) {
-      openSheet({ mode: 'edit', doc: mk.doc, attached: { source: a.path, notes: mk.notes },
+      openSheet({ mode: 'edit', doc: mk.doc, attached: { source: a.path },
         ...(mk.picture ? { picture: { url: URL.createObjectURL(mk.picture.blob), name: mk.picture.name, bg: mk.picture.bg } } : {}) })
       return
     }
     void fetch(fileUrl(slug!, target!, a.path)).then(r => (r.ok ? r.blob() : Promise.reject(new Error(`HTTP ${r.status}`))))
-      .then(b => openSheet({ mode: 'over', url: URL.createObjectURL(b), name: a.name, attached: { source: a.path, notes: [] } }),
+      .then(b => openSheet({ mode: 'over', url: URL.createObjectURL(b), name: a.name, attached: { source: a.path } }),
         (e: Error) => toast?.([`couldn't open ${a.name}: ${e.message}`]))
   }
   // a picture in the host's conversation: its sketch to edit, or the picture to sketch on (never both offered)
@@ -1704,10 +1703,21 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
     if (opening.current || !attachable) return
     opening.current = true
     void readSketchHead(url, name).then(async doc => {
-      if (doc) { openSheet({ mode: 'edit', doc, onTaken }); return }
+      if (doc && !doc.over) { openSheet({ mode: 'edit', doc, onTaken }); return }
       const r = await fetch(url)
       if (!r.ok) throw new Error(`HTTP ${r.status}`)
-      openSheet({ mode: 'over', url: URL.createObjectURL(await r.blob()), name, onTaken })
+      const blob = await r.blob()
+      // a sketch over a picture: the whole png, its shapes checked again and the picture it carries under the page
+      if (doc) {
+        const bytes = new Uint8Array(await blob.arrayBuffer())
+        const d = parseDoc(readTextChunk(bytes, SKETCH_KEY)), pic = d && carriedPicture(d, bytes)
+        if (d && pic && d.bg) {
+          const type = pic[0] === 0xff && pic[1] === 0xd8 ? 'image/jpeg' : 'image/png'
+          openSheet({ mode: 'edit', doc: d, picture: { url: URL.createObjectURL(new Blob([pic.slice() as BlobPart], { type })), name, bg: d.bg }, onTaken })
+          return
+        }
+      }
+      openSheet({ mode: 'over', url: URL.createObjectURL(blob), name, onTaken })
     }).catch((e: Error) => toast?.([`couldn't open ${name}: ${e.message}`])).finally(() => { opening.current = false })
   }
   const opener = useRef(openFromChat); opener.current = openFromChat

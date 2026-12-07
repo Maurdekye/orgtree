@@ -2,8 +2,9 @@
 
 A sketch is a drawing sent as an ordinary PNG attachment: on a blank page, over a picture ("Sketch on it"), or a
 sketch opened again ("Edit sketch"). Orgtree's chats panel (the user's mailbox as chats) has the same sheet and rules
-as Hubchat 1.7.0, so a marked-up screenshot with numbered pins reaches an agent as a PNG plus one `1: …` line per pin
-in the message text. No engine, mail or storage change: the PNG uploads like any attached file. User ruling
+as Hubchat 1.7.0, so a marked-up screenshot with numbered pins reaches an agent as a PNG; its pin notes ride inside
+the PNG and the engine adds them to the agent's attachment line (below). No mail or storage change: the PNG uploads
+like any attached file. User ruling
 2026-12-06 m60ed167255f9 (docket orgtree-chats-panel-sketch-paperclip-fold-out-sk), after the Hubchat rulings on
 hubchat-take-in-itamar-s-sketch-sketch-on-it-fea.
 
@@ -24,10 +25,11 @@ integ/hubchat-1.7.0 e86b17c). Change both apps together.
 - The paperclip folds out **Attach files** and **Sketch** (a blank page). Every other message box (mailbox reader,
   presentations, tickets, desks) keeps its plain paperclip.
 - Right-clicking a picture in a chat, and the image viewer's bar, offer **Sketch on it**, or **Edit sketch** for a sketch made by Orgtree or
-  Hubchat: never both. A sketch on a picture from a message is staged as a reply to that message.
+  Hubchat: never both. Edit sketch is offered on every picture carrying a sketch the sheet can open again, sent or
+  received, from a blank page or over a picture (user 2026-12-07 m36513e69b6cd). A sketch on a picture from a message
+  is staged as a reply to that message.
 - Every picture attached in the chat's message box and not sent yet has a pencil: Sketch on it (saving replaces the
-  file, Cancel keeps it), or Edit sketch for a sketch made there (its pin lines in the text are swapped; typed words
-  stay).
+  file, Cancel keeps it), or Edit sketch for a sketch made there.
 - The sheet: tools down the left (pen, line, arrow, box, text, numbered pin, Pan/Crop), the tool's options down the
   right (colour and width for pen/line/arrow/box, colour for text and pins, none for Pan/Crop) with Clear, Undo/Redo
   in the header, Cancel and **Attach** at the bottom. Pins and text are typed in place; a pin drags with its note, a
@@ -45,10 +47,23 @@ integ/hubchat-1.7.0 e86b17c). Change both apps together.
 - Received PNGs are untrusted: Hubchat's reader (chunks before `IDAT` only, at most 64, every length bounds-checked,
   CRC verified, keyword compared byte by byte, text capped at 512 KiB) and `parseDoc`'s field-by-field copy.
 - Edit sketch or Sketch on it for a chat picture is decided by reading only the PNG's head (`readSketchHead`): the
-  fetch stops at the first `IDAT` and never reads more than 520 KiB; only names ending `.png` are read; each URL once.
+  fetch stops at the first `IDAT`, or once the shapes (and over a picture the picture chunk's header) are in, and
+  never reads more than 520 KiB; only names ending `.png` are read; each URL once.
   The menu opens at once (a name the sheet gives, `isSketchName`, guesses Edit sketch) and is corrected when the head
   is read. Nothing is fetched until a picture's menu or viewer opens.
-- Only pins placed or edited in the sheet put their notes into the message; a received sketch's notes never do.
+- Pin notes are never written into the message box (user 2026-12-07 ma72307ab8a62). They travel in the PNG's shapes
+  chunk, and the engine's attachment line for an agent carries them: `[ATTACHED FILE: <path> (51 KB) — pin notes: 1: …;
+  2: … — read it from there]` (`runtime/envelope/pinnotes.rs`: only chunk headers up to that chunk, at most 64, never
+  past the image data, CRC checked, text capped at 512 KiB; notes 1..999 of at most 120 characters, at most 40 and
+  1500 characters on one line, brackets turned into parentheses so they never close the line's framing).
+- A sketch opened again (Edit sketch) comes back as the steps that drew it (user 2026-12-07 mc8d6a4c101d3): every
+  shape, text and pin is one Undo step, newest first; Redo puts them back.
+- A sketch over a picture carries that picture as drawn (JPEG for a photo, else PNG; at most 3 MiB) in a private
+  ancillary chunk `skPc` and its place on the page (`bg` in the shapes); the shapes chunk comes first after the header,
+  so the head read sees it and the picture chunk's header without reading the picture. Edit sketch then fetches the
+  whole PNG, checks the shapes again and puts the picture back under the page. Above the cap, or a sketch over a
+  picture made before 4.10.0-alpha.2 (no `bg`), it is Sketch on it. `exportSketch` in canvas/sketch.ts is the one
+  renderer, as in Hubchat.
 - The export is a PNG of at most 12 MiB, drawn again at 3/4 until it fits; a picture over 40 megapixels is refused.
 - The sheet is portalled into the message box's own window (a popped-out chats panel draws it there) and is on top of
   that window's Escape stack: Escape ends a note edit, then closes (a second press when the page has changes).
@@ -56,9 +71,11 @@ integ/hubchat-1.7.0 e86b17c). Change both apps together.
 ## Tests
 
 - `node apps/desktop/renderer/tests/run.mjs sketch`: Hubchat's rule tests ported (crafted PNGs included) and Orgtree's
-  head reading, picture actions and pin lines; `sketchcomposer`: the fold-out, the pencil, the opener, and the plain
+  head reading, picture actions and a sketch over a picture opening again; `sketchcomposer`: the fold-out, the pencil, the opener, and the plain
   paperclip everywhere else.
-- `tests/sketch-visual.mjs` (Session 0 only): the mounted chats panel drawing, attaching and reopening, a crafted PNG.
+- `tests/sketch-visual.mjs` (Session 0 only): the mounted chats panel drawing, attaching and reopening (undo steps,
+  no pin lines in the text, Edit sketch on every sent sketch), a crafted PNG; `--wysiwyg`: typed labels at 1x and 2x.
+- `cargo test -p orgtree-engine --bin orgtree-engine pinnotes`: the agent's attachment line.
 
 ## Not done
 
