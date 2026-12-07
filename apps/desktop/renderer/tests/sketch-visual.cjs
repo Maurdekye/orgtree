@@ -86,7 +86,7 @@ module.exports = async (page) => {
   await page.click('button.cc-attach')
   v.clip = await labels()
   await shot('03-clip-foldout')
-  await page.click({ selector: '[role="menuitem"]', text: 'Sketch' })
+  await page.click({ selector: '[role="menuitem"]', text: 'New Sketch' })
   await until('the sheet', sheetTitle)
   v.blank = { title: await sheetTitle(), options: {} }
   await ready()
@@ -129,7 +129,7 @@ module.exports = async (page) => {
   if (await sheetTitle()) { await page.click('.sk-cancel'); await page.sleep(200) }
 
   // ---- 4. Pan/Crop on a blank page: the east handle shrinks it, Undo puts it back; discarded
-  await page.click('button.cc-attach'); await page.click({ selector: '[role="menuitem"]', text: 'Sketch' })
+  await page.click('button.cc-attach'); await page.click({ selector: '[role="menuitem"]', text: 'New Sketch' })
   await until('the sheet', sheetTitle); await ready()
   await tool('Pan and crop')
   v.crop = { before: (await pageBox()).cw }
@@ -186,7 +186,7 @@ module.exports = async (page) => {
 
   // ---- 7. the light theme: the sheet over the panel
   await page.eval(() => window.__dm.theme('light')); await page.sleep(400)
-  await page.click('button.cc-attach'); await page.click({ selector: '[role="menuitem"]', text: 'Sketch' })
+  await page.click('button.cc-attach'); await page.click({ selector: '[role="menuitem"]', text: 'New Sketch' })
   await until('the sheet', sheetTitle); await ready()
   await tool('Pin'); await label(P(0.4, 0.4), 'light theme note')
   await shot('12-light-sheet')

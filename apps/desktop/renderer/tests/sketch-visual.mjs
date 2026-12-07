@@ -201,7 +201,7 @@ if (flag === '--expect') {
   checked.push('menus', 'crafted pngs')
 
   // the paperclip folds out; a blank sketch with a box and pins is attached with its pin lines
-  assert.deepEqual(v.clip, ['Attach files', 'Sketch'])
+  assert.deepEqual(v.clip, ['Attach files', 'New Sketch'])
   assert.equal(v.blank.title, 'Sketch')
   assert.deepEqual(v.blank.options.box, { colour: true, width: true }); assert.deepEqual(v.blank.options.pin, { colour: true, width: false })
   assert.deepEqual(v.blank.options.crop, { colour: false, width: false })

@@ -22,7 +22,7 @@ integ/hubchat-1.7.0 e86b17c). Change both apps together.
 
 ## What people do (chats panel only)
 
-- The paperclip folds out **Attach files** and **Sketch** (a blank page). Every other message box (mailbox reader,
+- The paperclip folds out **Attach files** and **New Sketch** (a blank page; the sheet is titled Sketch). Every other message box (mailbox reader,
   presentations, tickets, desks) keeps its plain paperclip.
 - Right-clicking a picture in a chat, and the image viewer's bar, offer **Sketch on it**, or **Edit sketch** for a sketch made by Orgtree or
   Hubchat: never both. Edit sketch is offered on every picture carrying a sketch the sheet can open again, sent or

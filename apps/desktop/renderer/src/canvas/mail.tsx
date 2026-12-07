@@ -1554,7 +1554,7 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
    *  menu, newest mention first, as a desk's transcript does (the user's chats, USER 2026-11-24
    *  mf13638fa83f8). Read when the menu opens. */
   transcriptTexts?: () => Iterable<string>
-  /** SKETCHES (the chats panel, docs/sketches.md): the paperclip folds out "Attach files" and "Sketch", every picture
+  /** SKETCHES (the chats panel, docs/sketches.md): the paperclip folds out "Attach files" and "New Sketch", every picture
    *  attached here gets the pencil, and the host is handed the opener for a picture in its conversation ("Sketch on
    *  it" / "Edit sketch"). The png is uploaded like any attached file; its pins' lines join the text. */
   sketch?: MutableRefObject<SketchOpener | null>
@@ -1663,7 +1663,7 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
   const foldOut = (e: React.MouseEvent<HTMLButtonElement>) => clipMenu.open(e, [
     // "Attach files" is the paperclip's own picker (the button's file input)
     { label: 'Attach files', onSelect: () => { const picker = fileRef.current; picker?.click() } },
-    { label: 'Sketch', onSelect: () => openSheet({ mode: 'blank' }) },
+    { label: 'New Sketch', onSelect: () => openSheet({ mode: 'blank' }) },
   ], e.currentTarget)
   const openSheet = (req: SketchRequest) => setSheet(old => {
     revokeSketch(old?.req)

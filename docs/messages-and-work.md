@@ -14,7 +14,7 @@ When only the team has content, entering the tab starts with **Team** checked an
 
 Open an agent's desk and select **Chat**. Give the desired result, constraints and any decisions the agent should bring back. A charter is a standing role, so put changing task details in the message and the relevant docket item.
 
-Attach files with the paperclip or drag them into the composer. In the chats panel the paperclip also offers **Sketch**: draw on a blank page or a picture with numbered pins, and **Attach** adds the PNG plus one line per pin's note ([sketches](sketches.md)). Remove a selected attachment before sending if it is no longer needed. Selecting or uploading a file is different from delivering the message. A failed send remains visible for retry; inspect a partial result before sending a duplicate.
+Attach files with the paperclip or drag them into the composer. In the chats panel the paperclip also offers **New Sketch**: draw on a blank page or a picture with numbered pins, and **Attach** adds the PNG; the pin notes travel inside it ([sketches](sketches.md)). Remove a selected attachment before sending if it is no longer needed. Selecting or uploading a file is different from delivering the message. A failed send remains visible for retry; inspect a partial result before sending a duplicate.
 
 The Enter preference determines whether Enter sends or adds a line. The send button remains available. At the first or last line, plain Up/Down can browse local composer history. While a turn runs, **Stop** interrupts the current response; Enter can still queue a message. Halt is a separate persistent stop.
 

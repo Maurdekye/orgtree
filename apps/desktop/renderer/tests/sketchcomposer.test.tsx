@@ -1,5 +1,5 @@
 // The chats panel's message box takes sketches (docs/sketches.md; docket orgtree-chats-panel-sketch-paperclip-fold-out-sk):
-// its paperclip folds out "Attach files" and "Sketch", a picture attached in it has the pencil, the host is handed the
+// its paperclip folds out "Attach files" and "New Sketch", a picture attached in it has the pencil, the host is handed the
 // opener for its conversation's pictures, and every other message box keeps its plain paperclip. Drawing itself is
 // proved in a real window (tests/sketch-visual.mjs, Session 0): jsdom has no canvas.
 //
@@ -66,8 +66,8 @@ test('the chats paperclip folds out Attach files and Sketch; Sketch opens a blan
   const view = await mount(t, ref)
   assert.equal(clip(view.el).getAttribute('aria-haspopup'), 'menu')
   await inAct(() => { clip(view.el).click() })
-  assert.deepEqual(menuLabels(), ['Attach files', 'Sketch'])
-  const sketch = [...W.document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(b => b.textContent?.trim() === 'Sketch')!
+  assert.deepEqual(menuLabels(), ['Attach files', 'New Sketch'])
+  const sketch = [...W.document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(b => b.textContent?.trim() === 'New Sketch')!
   await inAct(() => { sketch.click() })
   await flush()
   const dialog = W.document.querySelector('[role="dialog"].sk-modal')
@@ -86,7 +86,7 @@ test('pen, line, arrow and box offer colour and width; text and pin colour only;
   fakeEngine(t)
   const view = await mount(t, { current: null })
   await inAct(() => { clip(view.el).click() })
-  await inAct(() => { [...W.document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(b => b.textContent?.trim() === 'Sketch')!.click() })
+  await inAct(() => { [...W.document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(b => b.textContent?.trim() === 'New Sketch')!.click() })
   await flush()
   // a click, then a read once React has drawn the tool's options
   const options = async (tool: string) => {

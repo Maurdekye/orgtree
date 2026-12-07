@@ -61,7 +61,7 @@ module.exports = async (page, ctx) => {
     const c = { checks: [] }; v.cases[name] = c
     const check = (n, ok, detail) => c.checks.push({ name: n, ok: !!ok, ...(ok ? {} : { detail }) })
     if (name.endsWith('-new')) {
-      await page.click('button.cc-attach'); await page.click({ selector: '[role="menuitem"]', text: 'Sketch' })
+      await page.click('button.cc-attach'); await page.click({ selector: '[role="menuitem"]', text: 'New Sketch' })
     } else {
       await page.rightClick({ selector: '.dm-msg[data-dm-entry="p2"] img.attach-thumb', scroll: true }); await page.sleep(700)
       await page.click({ selector: '[role="menuitem"]', text: 'Edit sketch' })
