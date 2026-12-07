@@ -14,7 +14,7 @@ import {
 } from '../icons'
 import { addTextChunk, ascii } from './pngmeta'
 import {
-  COLORS, extendInPlace, LABEL_MAX, MAX_SIDE, nextPin, paintStroke, pinNotes, sheetSize, sketchName, SKETCH_KEY, WIDTHS,
+  COLORS, extendInPlace, LABEL_FAMILY, LABEL_MAX, LABEL_WEIGHT, labelGeom, MAX_SIDE, nextPin, paintStroke, pinNotes, sheetSize, sketchName, SKETCH_KEY, WIDTHS,
   type Bg, type Pt, type SketchDoc, type SketchRequest, type SketchTaker, type Stroke, type Tool,
 } from './sketch'
 import { useEsc } from './shared'
@@ -37,6 +37,14 @@ const TITLE = { blank: 'Sketch', over: 'Sketch on it', edit: 'Edit sketch' } as 
 type Page = { w: number; h: number; bg: Bg | null; strokes: Stroke[] }
 /** A label being typed in place: a new pin or text at `at`, or the placed one at `index`. */
 type Editing = { index: number | null; tool: 'pin' | 'text'; at: Pt; value: string }
+/** A line's width in CSS px in the labels' font (labelGeom) at `size`, measured as the page draws it. */
+let measurer: CanvasRenderingContext2D | null = null
+function textWidth(text: string, size: number): number {
+  measurer ??= document.createElement('canvas').getContext('2d')
+  if (!measurer) return text.length * size * 0.6
+  measurer.font = `${LABEL_WEIGHT} ${size}px ${LABEL_FAMILY}`
+  return measurer.measureText(text).width
+}
 type Handle = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw'
 /** What the pointer is doing: drawing, pressing a pin (a tap edits, a drag moves it), or panning/cropping the page. */
 type Gesture =
@@ -65,12 +73,12 @@ function labelHit(g: CanvasRenderingContext2D | null, s: Stroke, p: Pt): boolean
     const r = s.width * 5
     if (Math.hypot(p.x - a.x, p.y - a.y) <= r * 1.2) return true
     if (!s.text || !g) return false
-    g.font = `600 ${s.width * 5}px sans-serif`
-    const w = g.measureText(s.text).width, x = a.x + r * 1.4
+    const l = labelGeom(s); g.font = l.font
+    const w = g.measureText(s.text).width, x = l.x
     return p.x >= x - 4 && p.x <= x + w + 4 && Math.abs(p.y - a.y) <= s.width * 4
   }
   if (s.tool === 'text' && g) {
-    g.font = `600 ${s.width * 6}px sans-serif`
+    g.font = labelGeom(s).font
     const w = g.measureText(s.text ?? '').width
     return p.x >= a.x - 4 && p.x <= a.x + w + 4 && Math.abs(p.y - a.y) <= s.width * 4.5
   }
@@ -129,10 +137,13 @@ export function SketchSheet({ req, onClose, take, doc: ownerDocument }: { req: S
     p.strokes.forEach((s, i) => { if (skip !== i) paintStroke(g, s) })
   }
   // the committed page: redrawn only when it changes; the stroke or pin being moved goes on the layer above
+  // (the text or pin being typed is drawn here too, as Enter will commit it: the field above shows only its caret)
   useLayoutEffect(() => {
     const g = base.current?.getContext('2d')
-    if (g && pg) paintPage(g, pg, editing?.index ?? moving)
-  }, [pg, editing?.index, moving])
+    if (!g || !pg) return
+    paintPage(g, pg, editing?.index ?? moving)
+    if (editing) paintStroke(g, editStroke(editing, pg))
+  }, [pg, editing, moving, color, thick])
   const frame = useRef(0)
   const drawLive = () => {
     frame.current = 0
@@ -154,24 +165,37 @@ export function SketchSheet({ req, onClose, take, doc: ownerDocument }: { req: S
 
   // ---- typing a pin's note or a text in place; deleting a pin
   const width = () => Math.max(1, thick * Math.max(pg!.w, pg!.h) / 500)
+  // What is typed is committed as typed, less trailing spaces: leading spaces stay, so nothing moves on
+  // Enter (user 2026-12-07: the typed text sits exactly where it is drawn).
+  const typed = (ed: Editing) => ed.value.trimEnd().slice(0, LABEL_MAX)
+  /** The stroke this edit makes: the edited one with its new words, or a new text or pin. The page draws
+   *  it while it is typed (WYSIWYG), and Enter commits exactly it. */
+  const editStroke = (ed: Editing, p: Page): Stroke => {
+    const text = typed(ed)
+    if (ed.index !== null) {
+      const next: Stroke = { ...p.strokes[ed.index]! }
+      if (text.trim()) next.text = text; else delete next.text
+      return next
+    }
+    // a pin's disc keeps the medium size; its colour is the chosen one (Hubchat ruling 14:30Z)
+    const s: Stroke = { tool: ed.tool, color, width: ed.tool === 'pin' ? Math.max(1, WIDTHS[1]![0] * Math.max(p.w, p.h) / 500) : width(), pts: [ed.at] }
+    if (text.trim()) s.text = text
+    if (ed.tool === 'pin') s.n = nextPin(p.strokes)
+    return s
+  }
   const finishEdit = (ed: Editing | null, keep: boolean) => {
     setEditing(null)
     if (!ed || !keep || !pg) return
-    const text = ed.value.trim().slice(0, LABEL_MAX)
+    const s = editStroke(ed, pg)
     if (ed.index !== null) {
       const old = strokes[ed.index]!
-      if ((old.text ?? '') === text || (old.tool === 'text' && !text)) return
-      const next: Stroke = { ...old, ...(text ? { text } : {}) }
-      if (!text) delete next.text
-      if (next.tool === 'pin') mine.current.add(next)
-      commit(strokes.map((s, i) => (i === ed.index ? next : s)))
+      if ((old.text ?? '') === (s.text ?? '') || (old.tool === 'text' && !s.text)) return
+      if (s.tool === 'pin') mine.current.add(s)
+      commit(strokes.map((x, i) => (i === ed.index ? s : x)))
       return
     }
-    if (ed.tool === 'text' && !text) return
-    // a pin's disc keeps the medium size; its colour is the chosen one (Hubchat ruling 14:30Z)
-    const s: Stroke = { tool: ed.tool, color, width: ed.tool === 'pin' ? Math.max(1, WIDTHS[1]![0] * Math.max(pg.w, pg.h) / 500) : width(), pts: [ed.at] }
-    if (text) s.text = text
-    if (ed.tool === 'pin') { s.n = nextPin(strokes); mine.current.add(s) }
+    if (ed.tool === 'text' && !s.text) return
+    if (ed.tool === 'pin') mine.current.add(s)
     commit([...strokes, s])
   }
   /** Deletes the pin at `index`; the pins after it move down a number. */
@@ -357,20 +381,26 @@ export function SketchSheet({ req, onClose, take, doc: ownerDocument }: { req: S
   if (pg && room && gesture.current?.kind !== 'crop') kRef.current = Math.max(0, Math.min(room.w / pg.w, room.h / pg.h))
   const fit = pg && room ? { w: Math.floor(pg.w * kRef.current), h: Math.floor(pg.h * kRef.current) } : null
 
-  // the field typed in place: at the pin's note (right of its disc) or where the text goes, in page pixels
+  // The field typed in place (WYSIWYG, user 2026-12-07): the page draws the words as they will be committed
+  // (editStroke above); this field lies exactly over them with the same font and size at this zoom, its own
+  // text and background transparent, so only its caret, selection and a faint outline show. labelGeom is
+  // the one rule for both, so committing moves nothing. (Hubchat's Sketch.tsx does the same.)
   const field = editing && pg && fit ? (() => {
-    const k = fit.w / pg.w, s = editing.index !== null ? strokes[editing.index] : null
-    const sw = s?.width ?? width()
-    const x = editing.tool === 'pin' ? editing.at.x + sw * 7 : editing.at.x
-    const n = editing.tool === 'pin' ? (s?.n ?? nextPin(strokes)) : null
+    const k = fit.w / pg.w, s = editStroke(editing, pg), l = labelGeom(s)
+    const n = editing.tool === 'pin' ? s.n ?? null : null
     const del = editing.tool === 'pin' && editing.index !== null
-    // the field stays on the page: near the right edge it moves left, over the shapes
-    const fw = Math.min(230, fit.w - 8), left = Math.max(4, Math.min(x * k, fit.w - fw - 4))
+    const size = l.size * k, left = l.x * k, ph = editing.tool === 'pin' ? 'Note (added to your message)' : 'Text'
+    // as wide as its words (or the hint while empty), so it never scrolls them away from where they are drawn
+    const fw = Math.ceil(textWidth(editing.value || ph, size)) + Math.ceil(size * 0.25) + 2
+    // under 16 px the field types at 16 px scaled down to its size from its left end (as in Hubchat, whose
+    // phone browsers zoom into smaller fields): the same glyphs, so the caret still sits where the page draws
+    const z = size < 16 ? size / 16 : 1, h = Math.ceil(size * 1.3)
     return (
-      <div className="sk-inline" style={{ left, top: editing.at.y * k, width: fw }}>
-        {n !== null && editing.at.x * k - left < -6 ? <span className="sk-inline-n" style={{ left: editing.at.x * k - left }} aria-hidden="true">{n}</span> : null}
-        <input autoFocus className="sk-inline-in" value={editing.value} maxLength={LABEL_MAX} dir="auto"
-          aria-label={editing.tool === 'pin' ? 'Note for pin ' + n : 'Text'} placeholder={editing.tool === 'pin' ? 'Note (added to your message)' : 'Text'}
+      <div className="sk-inline" style={{ left, top: l.y * k }}>
+        <input autoFocus className="sk-inline-in" value={editing.value} maxLength={LABEL_MAX} dir="ltr" spellCheck={false}
+          style={{ width: fw / z, height: h / z, fontSize: size / z, caretColor: s.color, ['--sk-ink' as string]: s.color,
+            ...(z < 1 ? { transform: `scale(${z})`, transformOrigin: '0 50%', marginRight: fw - fw / z, marginTop: (h - h / z) / 2, marginBottom: (h - h / z) / 2 } : {}) }}
+          aria-label={editing.tool === 'pin' ? 'Note for pin ' + n : 'Text'} placeholder={ph}
           onChange={(e) => setEditing({ ...editing, value: e.target.value })}
           // Escape here was already the sheet's (useEsc, capture phase): it ended the edit and marked the key
           onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); finishEdit(editing, true) } }}

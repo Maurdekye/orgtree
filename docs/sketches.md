@@ -32,6 +32,13 @@ integ/hubchat-1.7.0 e86b17c). Change both apps together.
   right (colour and width for pen/line/arrow/box, colour for text and pins, none for Pan/Crop) with Clear, Undo/Redo
   in the header, Cancel and **Attach** at the bottom. Pins and text are typed in place; a pin drags with its note, a
   tap edits it, its × deletes it and the later pins renumber. Pan/Crop's handles size the page (100..2000 px a side).
+- Typing is WYSIWYG (user 2026-12-07): while a text or a pin's note is typed, the page draws it as Enter will commit it
+  (sketchsheet.tsx `editStroke`) and the field lies exactly over it in the same font and size at the current zoom
+  (`labelGeom` in canvas/sketch.ts: one rule for the painter, the hit test and the field), with no background, border
+  or padding and its own text transparent; only its caret, selection and a faint dashed outline show, and Enter moves
+  nothing. Trailing spaces are dropped on commit, leading ones kept. Undo and Redo are disabled (the app's disabled
+  look) while there is nothing to undo or redo. Proof: `tests/sketch-visual.mjs ... --wysiwyg` (typing vs committed
+  pixels at device scale 1 and 2). Hubchat's Sketch.tsx does the same.
 
 ## Rules
 

@@ -118,16 +118,28 @@ export function paintStroke(g: CanvasRenderingContext2D, s: Stroke): void {
 }
 
 const DARK_INK = new Set(["#ffffff", "#ffcc00"]);
+/** Where and how a text's words or a pin's note are drawn, in page pixels: the left end of the line at
+ *  (x, y) with y its middle (textBaseline "middle"), in `font` of `size`. ONE rule for the painter and for
+ *  the field typed in place (sketchsheet.tsx), so what is typed sits and looks exactly as it is drawn. */
+export const LABEL_FAMILY = "sans-serif";
+export const LABEL_WEIGHT = 600;
+export function labelGeom(s: Pick<Stroke, "tool" | "width" | "pts">): { x: number; y: number; size: number; font: string } {
+  const at = s.pts[0]!;
+  const size = s.tool === "pin" ? s.width * 5 : s.width * 6;
+  // a pin's note starts right of its disc (radius 5 widths)
+  const x = s.tool === "pin" ? at.x + s.width * 5 * 1.4 : at.x;
+  return { x, y: at.y, size, font: `${LABEL_WEIGHT} ${size}px ${LABEL_FAMILY}` };
+}
 function paintLabel(g: CanvasRenderingContext2D, s: Stroke, at: Pt): void {
   g.textBaseline = "middle"; g.textAlign = "left";
-  if (s.tool === "text") { g.fillStyle = s.color; g.font = `600 ${s.width * 6}px sans-serif`; g.fillText(s.text ?? "", at.x, at.y); return; }
+  if (s.tool === "text") { const l = labelGeom(s); g.fillStyle = s.color; g.font = l.font; g.fillText(s.text ?? "", l.x, l.y); return; }
   // a pin: a numbered disc, its note beside it
   const r = s.width * 5;
   g.beginPath(); g.arc(at.x, at.y, r, 0, Math.PI * 2); g.fillStyle = s.color; g.fill();
   g.lineWidth = Math.max(1, s.width / 2); g.strokeStyle = DARK_INK.has(s.color) ? "#111111" : "#ffffff"; g.stroke();
   g.fillStyle = DARK_INK.has(s.color) ? "#111111" : "#ffffff"; g.textAlign = "center"; g.font = `700 ${r * 1.3}px sans-serif`;
   g.fillText(String(s.n ?? ""), at.x, at.y + r * 0.05);
-  if (s.text) { g.textAlign = "left"; g.fillStyle = s.color; g.font = `600 ${s.width * 5}px sans-serif`; g.fillText(s.text, at.x + r * 1.4, at.y); }
+  if (s.text) { const l = labelGeom(s); g.textAlign = "left"; g.fillStyle = s.color; g.font = l.font; g.fillText(s.text, l.x, l.y); }
 }
 
 const two = (n: number) => String(n).padStart(2, "0");
