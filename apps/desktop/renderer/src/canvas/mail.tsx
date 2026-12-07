@@ -1,4 +1,5 @@
 import { ReplySelectionSurface } from './replyselection'
+import { plainMd } from './markdownmath'
 import { useSelectionComposer } from './selectioncomposer'
 import { SelectionDrafts, SelectionReplyPreview } from './selectionpreview'
 import { appendSelection } from '../replySelection'
@@ -969,7 +970,8 @@ function TagChips({tags,onTag,preview=false,filterTags}:{tags?:string[];onTag?:(
   })}{hidden.length>0&&<span className="mail-tag mail-tag-more" title={hidden.join(', ')}>(+{hidden.length})</span>}</>
 }
 
-const briefLine = (b: string | null | undefined) => (b ?? '').trim().replace(/\s+/g, ' ').slice(0, 90)
+// a row's one line: the body's words without its Markdown or rich formatting (plainMd)
+const briefLine = (b: string | null | undefined) => plainMd(b).slice(0, 90)
 
 /** ONE MAILBOX ROW — the row every mail list draws, exported so the Attention
  *  view lists an urgent mail or a question with this exact row (user

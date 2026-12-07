@@ -52,6 +52,7 @@ import {
 } from '../api'
 import type { MailTransfer, RetractResult } from '../api'
 import { useMessageTransfers } from '../canvas/transfers'
+import { plainMd } from '../canvas/markdownmath'
 import { useRecordInbox } from '../recordpanelhooks'
 import { useMailboxHistory } from '../usemailhistory'
 import { markReadNow, readLocally, settleReadsFromBox, useLocalReads } from '../mailread'
@@ -200,14 +201,9 @@ export const dmName = (chat: Pick<DmChat, 'kind' | 'peer'>): string =>
 export const dmNameField = (peer: string): { 'data-streamer-field'?: 'external' } =>
   isHubAddress(peer) && !isCurrentOrgAddress(peer) ? { 'data-streamer-field': 'external' } : {}
 
-/** A list row reads as plain words: the commonest markdown marks are dropped
- *  (bold, code, a link's address, a leading heading, quote or list mark). */
-const plainWords = (text: string) => text
-  .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-  .replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, '$2')
-  .replace(/`([^`]+)`/g, '$1')
-  .replace(/^\s{0,3}(?:#{1,6}|[-*+]|>)\s+/gm, '')
-const brief = (text: string | null | undefined) => plainWords(text ?? '').trim().replace(/\s+/g, ' ').slice(0, 120)
+/** A list row reads as plain words: the body's Markdown, LaTeX and rich formatting are dropped by the
+ *  same lexer that renders them (plainMd; a callout reads "Title: words"). */
+const brief = (text: string | null | undefined) => plainMd(text).slice(0, 120)
 
 /** One line that says what a mail is about: its typed event's summary, else
  *  its text, else its files (the classic list row's own rule). */

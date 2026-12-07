@@ -35,6 +35,7 @@
 
 import { useSyncExternalStore } from 'react'
 import type { AskInfo } from '../types'
+import { CALLOUT_LABEL, type Callout } from './rich'
 
 const KEY = 'orgtree-ask-folds-'
 /** the most folds kept per organization; the oldest are dropped first */
@@ -179,6 +180,9 @@ export function firstLine(text: string | null | undefined): string {
   for (const raw of (text ?? '').split('\n')) {
     const line = raw.trim()
     if (!line || /^(`{3,}|~{3,})/.test(line) || line === '$$' || /^([-*_]\s*){3,}$/.test(line)) continue
+    // a callout's first line is its marker: the fold shows its title, or its kind's name (rich.ts)
+    const callout = /^>\s*\[!(note|tip|important|warning|caution)\][^\S\n]*(.*)$/i.exec(line)
+    if (callout) return (callout[2]!.trim() || CALLOUT_LABEL[callout[1]!.toLowerCase() as Callout]).slice(0, 300)
     return line.replace(/^#{1,6}\s+/, '').replace(/^(>\s*)+/, '').replace(/^([-*+]|\d+[.)])\s+/, '')
       .slice(0, 300)
   }

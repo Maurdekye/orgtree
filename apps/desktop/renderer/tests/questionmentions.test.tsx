@@ -141,7 +141,8 @@ test('§3 CONTROL: a plain question renders exactly the HTML it did before', asy
   assert.equal(body.innerHTML, md(text, fileBase(ORG, 'bob')).__html)
   const desc = el.querySelector('.ask-option-description') as HTMLElement
   assert.equal(desc.tagName, 'SPAN')
-  assert.equal(desc.className, 'dim ask-option-description')
+  // rx-scope: the rich-formatting rules reach a description outside .md (user 2026-12-07 md62b9e1f38ea)
+  assert.equal(desc.className, 'rx-scope dim ask-option-description')
   assert.equal(desc.innerHTML, 'the default branch')
   assert.equal(el.querySelector('[data-ref-token]'), null, 'no chips in plain prose')
 })

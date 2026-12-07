@@ -1,3 +1,4 @@
+import { plainMd } from './markdownmath'
 import { SelectionReplyPreview } from './selectionpreview'
 import { cloneElement, createContext, isValidElement, useContext, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode, Ref } from 'react'
@@ -238,6 +239,6 @@ function EventReplyPreview({ reply, available, onLocate, onRemove, presentationT
     action={slot ? null : jump}>
     {slot && createPortal(jump, slot)}
     {source ? <ObjectMenuBoundary className="reply-preview-content" role="region" aria-label="Referenced event" tabIndex={0}>{source}</ObjectMenuBoundary>
-      : <blockquote>{reply.quote || '(event without visible text)'}</blockquote>}
+      : <blockquote>{plainMd(reply.quote) || '(event without visible text)'}</blockquote>}
   </ReplyPreviewFrame>
 }

@@ -679,7 +679,11 @@ export function RefMdBody({ html, world, onOpen, className, el, mentions, id }: 
   const host = useRefMd(world, onOpen, mentions)
   const menu = useContextMenu()
   const Tag = (el ?? 'div') as 'div'
-  return <><Tag ref={host} id={id} className={className}
+  // rx-scope: the theme's rich-formatting rules (callouts, highlights, spans) reach every RefMdBody, also one
+  // without the .md layout rules (user 2026-12-07 md62b9e1f38ea: rich formatting is part of the global set);
+  // a .md body has them already
+  const isMd = !!className && className.split(/\s+/).includes('md')
+  return <><Tag ref={host} id={id} className={isMd ? className : className ? 'rx-scope ' + className : 'rx-scope'}
     onContextMenu={e => {
       const file = localFileLinkAt(e.target, e.currentTarget)
       if (file) menu.open(e, [], file)

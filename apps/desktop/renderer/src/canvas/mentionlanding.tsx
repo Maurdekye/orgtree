@@ -1,3 +1,4 @@
+import { plainMd } from './markdownmath'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { NavigationMention } from '../shell/mentionnavigation'
 import { RefMdBody } from './refmd'
@@ -42,7 +43,8 @@ export function MentionLanding({ org, kind, id, refs }: {
       // served only once it lands: a reader closed before this frame leaves the request for the next one
       served = Math.max(served, landing.seq)
       const root = anchor.current?.closest('.mailer-read')
-      const excerpt = landing.mention.blurb.replace(/^…|…$/g, '').replace(/\s+/g, ' ').trim()
+      // the blurb's words as they render: its Markdown and rich formatting are not in the page's text
+      const excerpt = plainMd(landing.mention.blurb.replace(/^…|…$/g, ''))
       target = [...root?.querySelectorAll<HTMLElement>('p, li, blockquote') ?? []]
         .filter(el => !anchor.current?.contains(el))
         .find(el => (el.textContent ?? '').replace(/\s+/g, ' ').includes(excerpt)) ?? null

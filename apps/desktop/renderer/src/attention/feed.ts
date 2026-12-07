@@ -46,6 +46,7 @@ import { hasMailAttention, mailRepresentsMention } from '../mailattention'
 
 import type { AskInfo, MailEntry, TreeNode, TreePayload, UserMentionInfo, WorkItem } from '../types'
 import type { MailRow } from '../canvas/shared'
+import { plainMd } from '../canvas/markdownmath'
 import { askMailRow, openAsks } from '../canvas/openasks'
 import { hasUnseenUserMention } from '../canvas/agentmentions'
 
@@ -112,7 +113,8 @@ export const askRowKey = (ask: AskInfo) => 'question:' + ask.id
 export const mentionRowKey = (nodeId: string, mentionId: string) => 'mention:' + nodeId + ':' + mentionId
 
 export function splitMentionBlurb(blurb: string | undefined | null): { before: string; token: string; after: string } {
-  const flat = (blurb ?? '').replace(/\s+/g, ' ').trim()
+  // the excerpt's words without Markdown or rich formatting: a row shows them as one run of text
+  const flat = plainMd(blurb)
   const m = /(^|[^0-9A-Za-z._%+-])(@user)(?![0-9A-Za-z_@/-]|\.[0-9A-Za-z])/i.exec(flat)
   if (!m) return { before: '', token: '@user', after: flat }
   const atIdx = m.index + m[1]!.length
@@ -172,7 +174,7 @@ export function mentionExcerpt(blurb: string | undefined | null, leadMax = 24): 
 /** the first line of a body, trimmed to something a row can hold without the
  *  list turning into a wall of prose. The full text is in the detail pane. */
 export function oneLine(text: string | undefined | null, max = 140): string {
-  const flat = (text ?? '').replace(/\s+/g, ' ').trim()
+  const flat = plainMd(text)
   return flat.length > max ? flat.slice(0, max - 1) + '…' : flat
 }
 

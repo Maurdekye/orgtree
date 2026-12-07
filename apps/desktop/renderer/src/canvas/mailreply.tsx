@@ -1,3 +1,4 @@
+import { plainMd } from './markdownmath'
 import { getDocument } from '../api'
 import { SelectionReplyPreview } from './selectionpreview'
 import type { SelectionSnapshot, SourceIdentity } from '../replySelection'
@@ -217,7 +218,7 @@ export function MailReplyPreview({ row, org, world, onOpen, replyAvailable, onLo
     {/* found on this surface, the quote itself is the way there: a chip that cannot open says nothing */}
     {target && !reply.linked && (!here || target.outcome === 'ready') && <RefChip r={target} onOpen={here ? () => here() : onOpen} />}
   </>}>
-    <blockquote>{reply.gist || (quotedMail && describeMail?.(quotedMail)) || textlessQuote(org, reply.ref, target)}</blockquote>
+    <blockquote>{plainMd(reply.gist) || (quotedMail && describeMail?.(quotedMail)) || textlessQuote(org, reply.ref, target)}</blockquote>
   </ReplyPreviewFrame>
 }
 
@@ -249,6 +250,6 @@ function PresentationReply({reply,target,world,onOpen}:{reply:NonNullable<Return
         onClick={e=>{e.stopPropagation();activate()}}><span>{title.label}</span></button>
         :<span className="reply-presentation-link" title={title.why}>{title.label}</span>}
     </>}>
-    <blockquote>{reply.gist||'Retained presentation reply context.'}</blockquote>
+    <blockquote>{plainMd(reply.gist)||'Retained presentation reply context.'}</blockquote>
   </ReplyPreviewFrame>
 }

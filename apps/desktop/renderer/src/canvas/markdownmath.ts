@@ -137,3 +137,54 @@ export const mathMarkdown = new Marked({ extensions: [
   highlight,
   rspan,
 ] })
+
+// ---- plain one-line text, for previews ------------------------------------------------------
+// The words of a body without its Markdown: a row, a tooltip or a node's status line shows them
+// where the full body would not fit. The same lexer as md(), so what renders as formatting is
+// exactly what disappears here (a typo'd span or unknown callout stays as typed in both).
+// Mirrors Hubchat's plain() in src/lib/md.ts: a callout reads "Title: words" (its kind's name
+// when it has no title), a formula reads as its source, a code block as "[code]".
+function flat(ts: Token[] | undefined): string {
+  let out = ''
+  for (const tok of ts ?? []) {
+    if (tok.type === 'mathInline') { out += tok.raw; continue }
+    if (tok.type === 'mathBlock') { out += ' ' + tok.raw + ' '; continue }
+    if (tok.type === 'callout') {
+      const g = tok as Tokens.Generic
+      const title = flat(g.title as Token[]).trim()
+      out += ' ' + (title || CALLOUT_LABEL[g.kind as Callout]) + ': ' + flat(g.tokens) + ' '
+      continue
+    }
+    const t = tok as Tokens.Generic
+    switch (t.type) {
+      case 'code': out += ' [code] '; break
+      case 'codespan': out += String(t.text ?? ''); break
+      case 'html': out += t.raw; break
+      case 'image': out += String(t.text ?? ''); break
+      case 'hr': case 'br': case 'space': out += ' '; break
+      case 'def': case 'checkbox': break
+      case 'table': {
+        const tb = t as unknown as Tokens.Table
+        out += ' ' + [tb.header, ...tb.rows].map(r => r.map(c => flat(c.tokens)).join(' ')).join(' ') + ' '
+        break
+      }
+      case 'list': out += ' ' + (t as unknown as Tokens.List).items.map(i => flat(i.tokens)).join(' ') + ' '; break
+      case 'paragraph': case 'heading': case 'blockquote': out += ' ' + flat(t.tokens) + ' '; break
+      default: out += t.tokens ? flat(t.tokens) : String(t.text ?? t.raw ?? '')
+    }
+  }
+  return out
+}
+
+const plainCache = new Map<string, string>()
+/** The words of a Markdown body on one line, without the Markdown (rich formatting included). */
+export function plainMd(src: string | null | undefined): string {
+  // a preview shows one line: the first 4000 characters are plenty, and a 64 KB body is not lexed per row
+  const s = String(src ?? '').slice(0, 4000)
+  const hit = plainCache.get(s)
+  if (hit !== undefined) return hit
+  const out = flat(mathMarkdown.lexer(s.replace(/\r\n?/g, '\n'))).replace(/\s+/g, ' ').trim()
+  if (plainCache.size > 400) plainCache.clear()
+  plainCache.set(s, out)
+  return out
+}

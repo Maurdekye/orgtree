@@ -2959,7 +2959,7 @@ button.cc-name:focus-visible {
   color: var(--dim);
 }
 /* Rich messages (canvas/rich.ts, docs/rich-messages.md; the same markup and look as Hubchat's
-   base.css): callouts, highlights, coloured and sized spans, on every .md surface. The colours a
+   base.css): callouts, highlights, coloured and sized spans, on every .md surface and every RefMdBody (.rx-scope). The colours a
    body may name are theme tokens, never free colours: red/yellow/green/gray follow each theme's
    status colours, blue/orange/purple are set per light and dark below. */
 :root {
@@ -2967,33 +2967,33 @@ button.cc-name:focus-visible {
   --rx-blue: #7cc0ff; --rx-orange: #f0a35e; --rx-purple: #c3a0ff;
 }
 :root:is(.contrast-light, .contrast-solarized-light) { --rx-blue: #23679e; --rx-orange: #9a4a08; --rx-purple: #6f3fb0; }
-.md .callout {
+:is(.md, .rx-scope) .callout {
   --co: var(--rx-blue); margin: 4px 0 8px; padding: 6px 10px 7px; border-left: 3px solid var(--co); border-radius: 6px;
   background: var(--line-soft); background: color-mix(in srgb, var(--co) 11%, transparent);
 }
-.md .callout:first-child { margin-top: 0; }
-.md .callout:last-child { margin-bottom: 0; }
-.md .callout.co-tip { --co: var(--rx-green); }
-.md .callout.co-important { --co: var(--rx-purple); }
-.md .callout.co-warning { --co: var(--rx-yellow); }
-.md .callout.co-caution { --co: var(--rx-red); }
-.md .callout-h { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; font-weight: 700; color: var(--co); unicode-bidi: plaintext; }
-.md .callout-h .ic { width: 16px; height: 16px; flex: none; fill: currentColor; }
-.md .callout-h:last-child { margin-bottom: 0; }
-.md mark.rx {
+:is(.md, .rx-scope) .callout:first-child { margin-top: 0; }
+:is(.md, .rx-scope) .callout:last-child { margin-bottom: 0; }
+:is(.md, .rx-scope) .callout.co-tip { --co: var(--rx-green); }
+:is(.md, .rx-scope) .callout.co-important { --co: var(--rx-purple); }
+:is(.md, .rx-scope) .callout.co-warning { --co: var(--rx-yellow); }
+:is(.md, .rx-scope) .callout.co-caution { --co: var(--rx-red); }
+:is(.md, .rx-scope) .callout-h { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; font-weight: 700; color: var(--co); unicode-bidi: plaintext; }
+:is(.md, .rx-scope) .callout-h .ic { width: 16px; height: 16px; flex: none; fill: currentColor; }
+:is(.md, .rx-scope) .callout-h:last-child { margin-bottom: 0; }
+:is(.md, .rx-scope) mark.rx {
   color: inherit; padding: 0 2px; border-radius: 3px; box-decoration-break: clone; -webkit-box-decoration-break: clone;
   background: rgba(229, 192, 123, .38); background: color-mix(in srgb, var(--hl, var(--rx-yellow)) 34%, transparent);
 }
-.md .rx-red { color: var(--rx-red); --hl: var(--rx-red); }
-.md .rx-orange { color: var(--rx-orange); --hl: var(--rx-orange); }
-.md .rx-yellow { color: var(--rx-yellow); --hl: var(--rx-yellow); }
-.md .rx-green { color: var(--rx-green); --hl: var(--rx-green); }
-.md .rx-blue { color: var(--rx-blue); --hl: var(--rx-blue); }
-.md .rx-purple { color: var(--rx-purple); --hl: var(--rx-purple); }
-.md .rx-gray { color: var(--rx-gray); --hl: var(--rx-gray); }
-.md mark.rx-hl { color: inherit; }
-.md .rx-big { font-size: 1.3em; line-height: 1.3; }
-.md .rx-small { font-size: .82em; }
+:is(.md, .rx-scope) .rx-red { color: var(--rx-red); --hl: var(--rx-red); }
+:is(.md, .rx-scope) .rx-orange { color: var(--rx-orange); --hl: var(--rx-orange); }
+:is(.md, .rx-scope) .rx-yellow { color: var(--rx-yellow); --hl: var(--rx-yellow); }
+:is(.md, .rx-scope) .rx-green { color: var(--rx-green); --hl: var(--rx-green); }
+:is(.md, .rx-scope) .rx-blue { color: var(--rx-blue); --hl: var(--rx-blue); }
+:is(.md, .rx-scope) .rx-purple { color: var(--rx-purple); --hl: var(--rx-purple); }
+:is(.md, .rx-scope) .rx-gray { color: var(--rx-gray); --hl: var(--rx-gray); }
+:is(.md, .rx-scope) mark.rx-hl { color: inherit; }
+:is(.md, .rx-scope) .rx-big { font-size: 1.3em; line-height: 1.3; }
+:is(.md, .rx-scope) .rx-small { font-size: .82em; }
 /* A wide table scrolls INSIDE its own message — it must never stretch the
    column and put a horizontal scrollbar on the whole chat (user bug
    2026-08-02). display:block makes the table its own scroll container;
@@ -7222,6 +7222,9 @@ svg.MuiSvgIcon-root {
    ellipsis on .tray-sum-text clips it like any other summary; a list or display formula flattens inline. */
 .tray-sum-text .md-inline { display: inline; max-width: none; white-space: inherit; }
 .tray-sum-text .md-inline :is(p, ul, ol, li, blockquote, pre, .katex-display) { display: inline; margin: 0; padding: 0; }
+/* a callout in a status summary stays on the line too: its title, then its words, no box */
+.tray-sum-text .md-inline :is(.callout, .callout-h) { display: inline; margin: 0 4px 0 0; padding: 0; border: 0; background: none; }
+.tray-sum-text .md-inline .callout-h .ic { display: inline; vertical-align: -3px; width: 1em; height: 1em; }
 /* THE STATUS LINE IS ONE LINE, whatever the "wrap object mentions" setting says (USER 2026-10-28 10:59:43Z
    m06a44d7adc0c "the status text shouldnt run into multiple rows"). That setting makes a ticket, presentation, app or
    panel link an inline fragment that wraps (display: inline; white-space: normal), which beat this row's nowrap: a

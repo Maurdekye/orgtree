@@ -1,3 +1,4 @@
+import { plainMd } from './canvas/markdownmath'
 import { useEffect, useRef } from 'react'
 import { req } from './api'
 import { useAppNoticesFeed } from './appfeed'
@@ -35,7 +36,7 @@ export async function notifyOnce(notice: NativeNotice): Promise<boolean> {
   if (seen.has(key) || inFlight.has(key)) return false
   inFlight.add(key)
   try {
-    const shown = await bridge.notify({ ...notice, id: notice.id.slice(0, 200), title: notice.title.slice(0, 200), body: notice.body.slice(0, 2000) })
+    const shown = await bridge.notify({ ...notice, id: notice.id.slice(0, 200), title: notice.title.slice(0, 200), body: plainMd(notice.body).slice(0, 2000) })
     if (shown) {
       seen.add(key)
       saveHistory()
