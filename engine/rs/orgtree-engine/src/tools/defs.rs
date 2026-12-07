@@ -1682,9 +1682,29 @@ mod dnd_tests {
     #[test]
     fn every_midturn_delivery_checks_dnd_before_harness_work() {
         let source=include_str!("../runtime/actor.rs");
-        for name in ["steer_codex","steer_agy","on_hook"] {
-            let body=source.split(&format!("async fn {name}(")).nth(1).unwrap().split("RETURNING id, to_jsonb(ot.mail.*)").next().unwrap();
-            assert!(body.contains("ot.agent_dnd"),"{name} must hold ordinary mail before steering or interrupt");
+        let actor_fn=|name: &str| -> String {
+            let start=format!("    async fn {name}(");
+            let mut out=String::new();
+            for line in source.lines().skip_while(|l| !l.starts_with(&start)) {
+                out.push_str(line);
+                out.push('\n');
+                if line=="    }" { break; }
+            }
+            assert!(!out.is_empty(),"{name} must exist in runtime/actor.rs");
+            out
+        };
+        let helper=actor_fn("prepare_midturn_batch");
+        let peek=helper.split("prompt::batch_with_notices(&mails").next().unwrap();
+        assert!(peek.contains("ot.agent_dnd($1)"),"prepare_midturn_batch peek must hold ordinary mail during DND");
+        let claim=helper.split("RETURNING id, to_jsonb(ot.mail.*)").next().unwrap();
+        let pending=claim.rsplit("SELECT id FROM ot.mail").next().unwrap();
+        assert!(pending.contains("ot.agent_dnd($1)"),"prepare_midturn_batch claim must hold ordinary mail during DND");
+        for (name,harness_work) in [("steer_codex","p.steer("),("steer_agy","pending.json"),("on_hook","hookSpecificOutput")] {
+            let body=actor_fn(name);
+            let prepare_pos=body.find("self.prepare_midturn_batch(").unwrap_or_else(|| panic!("{name} must route through prepare_midturn_batch"));
+            let work_pos=body.find(harness_work).unwrap_or_else(|| panic!("{name} must contain {harness_work}"));
+            assert!(prepare_pos<work_pos,"{name} must hold ordinary mail before steering or interrupt");
+            assert!(!body.contains("RETURNING id, to_jsonb(ot.mail.*)"),"{name} must not bypass prepare_midturn_batch");
         }
     }
     #[test]

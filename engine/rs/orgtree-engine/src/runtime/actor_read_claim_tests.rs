@@ -876,6 +876,9 @@ async fn red_take_once_binds_commit_to_approved_source_ids_across_queue_changes(
     }
 
     // Helper: another listener (`worker_b`) takes 1 job via `projects::dispatch`.
+    // `deliver_to_proj` spawns a detached `projects::dispatch` in `orginbox_jobs::wake_projects`,
+    // which may already consume the newly inserted `dog_uid` before our direct `dispatch` call
+    // acquires the project lock; verify the durable handout in PostgreSQL.
     async fn worker_b_takes_one(w: &hub_fx::World, proj_id: i64, worker_b: i64, dog_uid: &str) {
         w.c.execute(
             "INSERT INTO ot.watchdogs (uid, org_id, owner_agent_id, name, kind, target, interval_s, once, state, memo, owner_kind)
@@ -885,10 +888,30 @@ async fn red_take_once_binds_commit_to_approved_source_ids_across_queue_changes(
         )
         .await
         .unwrap();
-        let handed = crate::domain::projects::dispatch(&w.engine, w.org, proj_id)
+        let _handed = crate::domain::projects::dispatch(&w.engine, w.org, proj_id)
             .await
             .unwrap();
-        assert_eq!(handed.len(), 1, "worker_b should take exactly 1 job ({dog_uid})");
+        let got: i64 = w
+            .c
+            .query_one(
+                "SELECT count(*) FROM ot.mail
+                  WHERE org_id=$1 AND recipient_agent_id=$2 AND extra->'via_project'->>'dog'=$3",
+                &[&w.org, &worker_b, &dog_uid],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(got, 1, "worker_b should take exactly 1 job ({dog_uid})");
+        let dog_state: String = w
+            .c
+            .query_one(
+                "SELECT state FROM ot.watchdogs WHERE org_id=$1 AND uid=$2",
+                &[&w.org, &dog_uid],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(dog_state, "spent", "one-shot listener {dog_uid} should be spent");
     }
 
     // 1. Complete loss between preview and commit (`batch = 1`):
@@ -901,13 +924,16 @@ async fn red_take_once_binds_commit_to_approved_source_ids_across_queue_changes(
         st.pause_next_claim = true;
         (st.claim_paused.clone(), st.release_claim.clone())
     };
+    let paused1_fut = paused1.notified();
+    tokio::pin!(paused1_fut);
+    paused1_fut.as_mut().enable();
     let eng1 = w.engine.clone();
     let org1 = w.org;
     let front1 = w.front;
     let take1 = tokio::spawn(async move {
         crate::domain::projects::take_once(&eng1, org1, proj_id, front1, "front", "dog-a1", 1).await
     });
-    tokio::time::timeout(Duration::from_secs(2), paused1.notified())
+    tokio::time::timeout(Duration::from_secs(2), paused1_fut)
         .await
         .expect("take_once must pause on synchronous hub read claim for m-proj-1");
     worker_b_takes_one(&w, proj_id, worker_b, "wb-1").await;
@@ -951,11 +977,14 @@ async fn red_take_once_binds_commit_to_approved_source_ids_across_queue_changes(
         st.pause_next_claim = true;
         (st.claim_paused.clone(), st.release_claim.clone())
     };
+    let paused2_fut = paused2.notified();
+    tokio::pin!(paused2_fut);
+    paused2_fut.as_mut().enable();
     let eng2 = w.engine.clone();
     let take2 = tokio::spawn(async move {
         crate::domain::projects::take_once(&eng2, org1, proj_id, front1, "front", "dog-a2", 2).await
     });
-    tokio::time::timeout(Duration::from_secs(2), paused2.notified())
+    tokio::time::timeout(Duration::from_secs(2), paused2_fut)
         .await
         .expect("take_once must pause on synchronous hub read claim for [m-part-1, m-part-2]");
     worker_b_takes_one(&w, proj_id, worker_b, "wb-2").await;
@@ -996,11 +1025,14 @@ async fn red_take_once_binds_commit_to_approved_source_ids_across_queue_changes(
         st.pause_next_claim = true;
         st.claim_paused.clone()
     };
+    let paused3a_fut = paused3a.notified();
+    tokio::pin!(paused3a_fut);
+    paused3a_fut.as_mut().enable();
     let eng3a = w.engine.clone();
     let take3a = tokio::spawn(async move {
         crate::domain::projects::take_once(&eng3a, org1, proj_id, front1, "front", "dog-fb1", 1).await
     });
-    tokio::time::timeout(Duration::from_secs(2), paused3a.notified())
+    tokio::time::timeout(Duration::from_secs(2), paused3a_fut)
         .await
         .expect("take_once must issue hub read claim for m-fb-1");
     // Do NOT release: let Orgtree's ~3 s claim timeout trigger the signed availability fallback.
@@ -1029,11 +1061,14 @@ async fn red_take_once_binds_commit_to_approved_source_ids_across_queue_changes(
         st.pause_next_claim = true;
         st.claim_paused.clone()
     };
+    let paused3b_fut = paused3b.notified();
+    tokio::pin!(paused3b_fut);
+    paused3b_fut.as_mut().enable();
     let eng3b = w.engine.clone();
     let take3b = tokio::spawn(async move {
         crate::domain::projects::take_once(&eng3b, org1, proj_id, front1, "front", "dog-fb2", 1).await
     });
-    tokio::time::timeout(Duration::from_secs(2), paused3b.notified())
+    tokio::time::timeout(Duration::from_secs(2), paused3b_fut)
         .await
         .expect("take_once must issue hub read claim for m-fbrace-1");
     worker_b_takes_one(&w, proj_id, worker_b, "wb-3b").await;

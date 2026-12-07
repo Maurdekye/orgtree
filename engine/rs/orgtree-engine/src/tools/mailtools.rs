@@ -693,8 +693,6 @@ mod status_dnd_tests {
 }
 
 
-/// UTF-8 chunks concatenate exactly; the handle binds reads to an immutable body digest.
-#[logged]
 #[nolog]
 pub(super) fn mail_chunk0_len(body: &str) -> usize {
     let mut end = (64 * 1024).min(body.len());
@@ -702,6 +700,8 @@ pub(super) fn mail_chunk0_len(body: &str) -> usize {
     end
 }
 
+/// UTF-8 chunks concatenate exactly; the handle binds reads to an immutable body digest.
+#[logged]
 pub(super) fn mail_chunk(body: &str, index: usize) -> Result<Value> {
     use sha2::{Digest, Sha256};
     let mut spans = Vec::new();

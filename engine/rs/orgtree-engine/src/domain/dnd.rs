@@ -109,14 +109,39 @@ mod tests {
         let wake=source.split("async fn on_wake(").nth(1).unwrap().split("fn cancel_warm").next().unwrap();
         assert!(wake.find("dnd::may_steer").unwrap()<wake.find("self.steer_agy()").unwrap());
         assert!(wake.find("dnd::may_steer").unwrap()<wake.find("self.steer_codex()").unwrap());
+        let actor_fn=|name: &str| -> String {
+            let start=format!("    async fn {name}(");
+            let mut out=String::new();
+            for line in source.lines().skip_while(|l| !l.starts_with(&start)) {
+                out.push_str(line);
+                out.push('\n');
+                if line=="    }" { break; }
+            }
+            assert!(!out.is_empty(),"{name} must exist in runtime/actor.rs");
+            out
+        };
+        // Entry points delegate mail selection and claiming to the shared
+        // batch helpers rather than maintaining separate inline SQL copies.
+        let start_turn=actor_fn("start_turn");
+        assert!(start_turn.contains("self.prepare_opening_batch("),"start_turn must route through prepare_opening_batch");
+        assert!(!start_turn.contains("RETURNING id, to_jsonb(ot.mail.*)"),"start_turn must not bypass prepare_opening_batch");
+        for name in ["steer_codex","steer_agy","on_hook"] {
+            let body=actor_fn(name);
+            assert!(body.contains("self.prepare_midturn_batch("),"{name} must route through prepare_midturn_batch");
+            assert!(!body.contains("RETURNING id, to_jsonb(ot.mail.*)"),"{name} must not bypass prepare_midturn_batch");
+        }
         // All mail now shares ordered byte-budget admission (af86189), not
         // a special uncapped DND release followed by a capped ordinary batch.
-        for name in ["start_turn","steer_codex","steer_agy","on_hook"] {
-            let body=source.split(&format!("async fn {name}(")).nth(1).unwrap();
+        for helper in ["prepare_opening_batch","prepare_midturn_batch"] {
+            let body=actor_fn(helper);
+            let peek=body.split("prompt::batch_with_notices(&mails").next().unwrap();
+            assert!(peek.contains("ORDER BY id"),"{helper} peek must read pending mail in order");
+            assert!(!peek.contains("LIMIT"),"{helper} peek must leave admission to the input-byte budget");
+            assert!(body.contains("prompt::batch_with_notices(&mails"),"{helper} must select via the input-byte budget");
             let claim=body.split("RETURNING id, to_jsonb(ot.mail.*)").next().unwrap();
-            let pending=claim.rsplit("SELECT id FROM ot.mail WHERE").next().unwrap();
-            assert!(pending.contains("ORDER BY id FOR UPDATE SKIP LOCKED"),"{name} must admit pending mail in order");
-            assert!(!pending.contains("LIMIT"),"{name} must leave admission to the input-byte budget");
+            let pending=claim.rsplit("SELECT id FROM ot.mail").next().unwrap();
+            assert!(pending.contains("ORDER BY id FOR UPDATE SKIP LOCKED"),"{helper} must admit pending mail in order");
+            assert!(!pending.contains("LIMIT"),"{helper} must leave admission to the input-byte budget");
         }
         assert!(source.contains("prompt::batch(&mails"),"input-byte budget remains authoritative");
     }
