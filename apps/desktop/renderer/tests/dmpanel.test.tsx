@@ -798,6 +798,15 @@ test('a chat row\'s preview reads as plain words, without the mail\'s markdown m
     'Status The beta list has 3 bounces, see the report for some_file_name.')
 })
 
+test('a chat row\'s preview drops rich formatting too: a callout reads as its title (user 2026-12-07 md62b9e1f38ea)', async (t) => {
+  const s = await setup(t, {
+    audiences: [grant('worker')],
+    delivered: [mail('m1', 'worker', '2026-11-20T10:00:00Z', {
+      body: '> [!WARNING] Deploys frozen\n> until **Monday**\n\nafter ==it== [done]{.green}' })],
+  })
+  assert.equal(s.row('worker')!.querySelector('.dm-row-text')?.textContent, 'Deploys frozen: until Monday after it done')
+})
+
 // ---- a project's chat is one thread (USER 2026-11-23 mb52269db6058) ----
 
 const projectNode = (id: string, children: unknown[]) => node(id, children, { kind: 'project', tier: null })

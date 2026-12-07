@@ -5,7 +5,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Msg } from '../src/canvas/desk'
 import type { ChatMessage } from '../src/types'
-import { ORG, RICH, expectRich, refs } from './fixtures/richformat'
+import { ORG, RICH, RICH_CALLOUT, expectCallout, expectRich, refs } from './fixtures/richformat'
 
 const mount = async (m: ChatMessage) => {
   const view = await mountView(<Msg m={m} slug={ORG} nid="alpha" refs={refs} />, el => el)
@@ -31,4 +31,15 @@ test('RT-C3 an opened compaction summary renders Markdown, LaTeX and mentions, a
   assert.equal(body!.tagName === 'PRE', false, 'no longer a <pre>')
   expectRich(body!)
   assert.ok(view.el.querySelector('.msg.sys button[aria-label="Copy summary"]'), 'the copy control remains')
+})
+
+// the user's own example (2026-12-07 md62b9e1f38ea): an agent's turn text in the desk transcript renders rich
+// formatting with Markdown, LaTeX and mentions, a callout included
+test('RT-C0 agent turn text renders rich formatting, a callout included', async t => {
+  const view = await mount({ role: 'assistant', text: RICH + '\n\n' + RICH_CALLOUT, seq: 1 } as ChatMessage)
+  t.after(() => view.unmount())
+  const body = view.el.querySelector('.msgtext')
+  assert.ok(body, 'the turn text rendered')
+  expectRich(body!)
+  expectCallout(body!)
 })
