@@ -28,9 +28,11 @@ const LINE_MAX: usize = 1500;
 /// no pin with a note, or anything malformed).
 #[nolog]
 pub(crate) fn sketch_pin_notes(path: &Path) -> Option<String> {
-    // red (not built yet): the reader below is the next commit's
-    let _ = (path, sketch_text::<File>, notes_line);
-    None
+    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
+        return None;
+    }
+    let text = sketch_text(&mut File::open(path).ok()?)?;
+    notes_line(&String::from_utf8(text).ok()?)
 }
 
 /// The text of the first valid `hubchat-sketch` chunk before the image data.
