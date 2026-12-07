@@ -1,0 +1,192 @@
+//! Mail hub 2.9.0 cancel-aware polling on the wire (feature `cancel_send`).
+//!
+//! When a connected hub advertises `"cancel_send"` on `/healthz`, Orgtree's
+//! poller (both HTTP `POST /api/poll` and WebSocket `/api/stream` `poll`
+//! frames) includes `"cancels": { "<net_slug>": "<cursor>" }` and sends
+//! `"cancel_send": true` on `POST /api/ack`. That tells the hub to leave
+//! `messages.polled_at` unset so senders can unsend unread messages to this
+//! org until an agent actually consumes the mail and Orgtree sends its
+//! `"read"` receipt. Any cancel tombstones returned in `cancels.<slug>.ids`
+//! remove unread local copies and staged downloads via
+//! `domain::orginbox::cancel_inbound`.
+//!
+//! Cursors live in `ot.orgs.net->'cancel_cursors'->hub_id` (no schema
+//! migration needed) and clear when an org re-registers on that hub.
+
+use std::collections::{HashMap, HashSet};
+
+use serde_json::{json, Value};
+
+use super::{presence, Part};
+use crate::engine::Engine;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SentCancel {
+    pub org_id: i64,
+    pub hub_id: String,
+    pub net_slug: String,
+}
+
+/// A hub cancel-log cursor: digits (at most 18 chars) or empty to bootstrap at head.
+#[nolog]
+pub(crate) fn valid_cursor(cursor: &str) -> bool {
+    cursor.len() <= 18 && cursor.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Attach `"cancels": { "<net_slug>": "<cursor>" }` to a poll body when the hub
+/// advertises `"cancel_send"` on `/healthz`. Older hubs receive the exact
+/// unchanged poll body.
+#[logged]
+pub(crate) async fn attach_poll(
+    engine: &Engine,
+    members: &[(Part, String)],
+    addr: &str,
+    ask: &mut Option<Value>,
+    sent_threads: &[(i64, String)],
+    refused: &HashSet<i64>,
+) -> Vec<SentCancel> {
+    let Some((first, first_hid)) = members.first() else {
+        return Vec::new();
+    };
+    let Some(features) = presence::hub_features_known(engine, first.org_id, first_hid, addr).await else {
+        return Vec::new();
+    };
+    if !features.cancel_send {
+        return Vec::new();
+    }
+
+    let who: Vec<&(Part, String)> = if !sent_threads.is_empty() {
+        members
+            .iter()
+            .filter(|(p, _)| sent_threads.iter().any(|(oid, _)| *oid == p.org_id))
+            .collect()
+    } else {
+        members.iter().filter(|(p, _)| !refused.contains(&p.org_id)).collect()
+    };
+    if who.is_empty() {
+        return Vec::new();
+    }
+
+    let org_ids: Vec<i64> = who.iter().map(|(p, _)| p.org_id).collect();
+    let stored: HashMap<i64, Value> = match engine.db.get().await {
+        Ok(c) => match c
+            .query("SELECT id, net->'cancel_cursors' FROM ot.orgs WHERE id = ANY($1)", &[&org_ids])
+            .await
+        {
+            Ok(rows) => rows
+                .into_iter()
+                .filter_map(|r| r.get::<_, Option<Value>>(1).map(|v| (r.get::<_, i64>(0), v)))
+                .collect(),
+            Err(e) => {
+                tracing::warn!(hub = %addr, error = %format!("{e:#}"), "cancel cursors could not be read");
+                return Vec::new();
+            }
+        },
+        Err(e) => {
+            tracing::warn!(hub = %addr, error = %format!("{e:#}"), "db unavailable for cancel cursors");
+            return Vec::new();
+        }
+    };
+
+    let mut cmap = serde_json::Map::new();
+    let mut sent = Vec::with_capacity(who.len());
+    for (p, hid) in who {
+        let cursor = stored
+            .get(&p.org_id)
+            .and_then(|v| v.get(hid))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && valid_cursor(s))
+            .unwrap_or("")
+            .to_string();
+        cmap.insert(p.net_slug.clone(), json!(cursor));
+        sent.push(SentCancel {
+            org_id: p.org_id,
+            hub_id: hid.clone(),
+            net_slug: p.net_slug.clone(),
+        });
+    }
+
+    if let Some(Value::Object(obj)) = ask.as_mut() {
+        obj.insert("cancels".into(), Value::Object(cmap));
+    } else {
+        *ask = Some(json!({ "cancels": Value::Object(cmap) }));
+    }
+    sent
+}
+
+/// Apply cancel tombstones from a poll answer and persist each org's updated
+/// cancel cursor. Returns true when any hub page signalled `more: true`.
+#[logged]
+pub(crate) async fn heard(
+    engine: &Engine,
+    _members: &[(Part, String)],
+    data: &Value,
+    sent: &[SentCancel],
+) -> bool {
+    let Some(cancels_obj) = data["cancels"].as_object() else {
+        return false;
+    };
+    let mut more = false;
+    for sc in sent {
+        let Some(entry) = cancels_obj.get(&sc.net_slug) else {
+            continue;
+        };
+        if entry["more"].as_bool() == Some(true) {
+            more = true;
+        }
+        let mut all_ok = true;
+        for id in entry["ids"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            if id.is_empty() {
+                continue;
+            }
+            if let Err(e) = crate::domain::orginbox::cancel_inbound(engine, sc.org_id, &sc.hub_id, id).await {
+                tracing::warn!(org_id = sc.org_id, hub = %sc.hub_id, net_id = %id, error = %format!("{e:#}"), "inbound cancel could not be applied");
+                all_ok = false;
+            }
+        }
+        if !all_ok {
+            continue;
+        }
+        let Some(next_cursor) = entry["cursor"].as_str().filter(|s| !s.is_empty() && valid_cursor(s)) else {
+            continue;
+        };
+        if let Ok(c) = engine.db.get().await {
+            if let Err(e) = c
+                .execute(
+                    "UPDATE ot.orgs
+                        SET net = jsonb_set(
+                            CASE WHEN jsonb_typeof(coalesce(net, '{}'::jsonb)->'cancel_cursors') = 'object'
+                                 THEN coalesce(net, '{}'::jsonb)
+                                 ELSE jsonb_set(coalesce(net, '{}'::jsonb), '{cancel_cursors}', '{}'::jsonb, true)
+                            END,
+                            ARRAY['cancel_cursors', $2::text],
+                            to_jsonb($3::text),
+                            true
+                        )
+                      WHERE id = $1",
+                    &[&sc.org_id, &sc.hub_id, &next_cursor],
+                )
+                .await
+            {
+                tracing::warn!(org_id = sc.org_id, hub = %sc.hub_id, error = %format!("{e:#}"), "cancel cursor could not be saved");
+            }
+        }
+    }
+    more
+}
+
+/// Clear the stored cancel cursor when an org (re-)registers on `hub_id` so a
+/// rebuilt hub bootstraps cleanly from its current head.
+#[logged]
+pub(crate) async fn registered(engine: &Engine, org_id: i64, hub_id: &str) {
+    if let Ok(c) = engine.db.get().await {
+        let _ = c
+            .execute(
+                "UPDATE ot.orgs
+                    SET net = jsonb_set(net, '{cancel_cursors}', (net->'cancel_cursors') - $2::text)
+                  WHERE id = $1 AND jsonb_typeof(net->'cancel_cursors') = 'object'",
+                &[&org_id, &hub_id],
+            )
+            .await;
+    }
+}

@@ -313,6 +313,8 @@ pub(crate) struct Features {
     pub thread_pictures: bool,
     /// `reactions` (Mail hub 2.9.0): plain message reactions & sync (`net/reactions.rs`)
     pub reactions: bool,
+    /// `cancel_send` (Mail hub 2.9.0): unsend unread messages & cancel-aware polling (`net/cancels.rs`)
+    pub cancel_send: bool,
 }
 
 impl Features {
@@ -320,7 +322,7 @@ impl Features {
     /// carries them once they were read, so the desktop can say beforehand that a hub has no threads.
     #[nolog]
     pub(crate) fn names(self) -> Vec<&'static str> {
-        [(self.last_active, "last_active"), (self.threads, "threads"), (self.client_kinds, "client_kinds"), (self.thread_pictures, "thread_pictures"), (self.reactions, "reactions")]
+        [(self.last_active, "last_active"), (self.threads, "threads"), (self.client_kinds, "client_kinds"), (self.thread_pictures, "thread_pictures"), (self.reactions, "reactions"), (self.cancel_send, "cancel_send")]
             .into_iter()
             .filter(|f| f.0)
             .map(|f| f.1)
@@ -352,7 +354,7 @@ pub(crate) async fn hub_features_known(engine: &Engine, org_id: i64, hub_id: &st
                 }
             }
             let lists = |name: &str| health["features"].as_array().is_some_and(|f| f.iter().any(|x| x == name));
-            Some(Features { last_active: lists("last_active"), threads: lists("threads"), client_kinds: lists("client_kinds"), thread_pictures: lists("thread_pictures"), reactions: lists("reactions") })
+            Some(Features { last_active: lists("last_active"), threads: lists("threads"), client_kinds: lists("client_kinds"), thread_pictures: lists("thread_pictures"), reactions: lists("reactions"), cancel_send: lists("cancel_send") })
         }
         None => None,
     };

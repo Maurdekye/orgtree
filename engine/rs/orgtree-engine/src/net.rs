@@ -48,6 +48,7 @@ pub(crate) mod typing;
 pub(crate) mod presence;
 pub(crate) mod profile;
 pub(crate) mod reactions;
+pub(crate) mod cancels;
 
 pub const LOCAL_HUB_ID: &str = "local";
 pub const DEFAULT_HUB_ADDRESS: &str = "http://127.0.0.1:7370";
@@ -725,6 +726,7 @@ async fn register_pending(engine: &Arc<Engine>, parts: &[Part]) {
                     // the beginning (`net/threads.rs`)
                     threads::registered(engine, p.org_id, hid).await;
                     reactions::registered(engine, p.org_id, hid).await;
+                    cancels::registered(engine, p.org_id, hid).await;
                     set_status(engine, p.org_id, hid, true, None);
                     succeeded(engine, addr);
                 }
@@ -831,6 +833,7 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
             threads::Ask::Threads { body, sent, quick } => (Some(body), sent, quick),
         };
         let sent_reactions = reactions::attach_poll(&engine, &members, &addr, &mut ask, &sent, asker.refused()).await;
+        let sent_cancels = cancels::attach_poll(&engine, &members, &addr, &mut ask, &sent, asker.refused()).await;
         if quick || std::mem::take(&mut more) {
             wait = 0;
         }
@@ -944,8 +947,17 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
             if mine.is_empty() || unlabelled {
                 continue;
             }
+            let cancelled_here: HashSet<&str> = data["cancels"][&p.net_slug]["ids"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
             let mut ack = Vec::new();
             for m in mine {
+                if m["id"].as_str().is_some_and(|id| cancelled_here.contains(id)) {
+                    continue;
+                }
                 // Thread mail is taken only on proof that this organization's catalog is whole for this answer
                 // (`threads::heard`). Otherwise the message is neither stored nor acknowledged, so the hub gives
                 // it again with the next answer, after the news (review 2026-12-04, OT-6; second batch, finding
@@ -960,11 +972,17 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
                 }
             }
             if !ack.is_empty() {
-                let _ = request(&engine, &[p.org_id], HTTP
+                let cancel_aware = sent_cancels.iter().any(|c| c.org_id == p.org_id);
+                let ack_post = HTTP
                     .post(format!("{addr}/api/ack"))
                     .timeout(Duration::from_secs(10))
-                    .header("X-Org-Auth", p.auth())
-                    .json(&json!({ "ids": ack }))).await;
+                    .header("X-Org-Auth", p.auth());
+                let ack_post = if cancel_aware {
+                    ack_post.json(&json!({ "ids": ack, "cancel_send": true }))
+                } else {
+                    ack_post.json(&json!({ "ids": ack }))
+                };
+                let _ = request(&engine, &[p.org_id], ack_post).await;
             }
         }
         // receipts belong to whichever member sent the message
@@ -977,6 +995,10 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
         // reactions (Mail hub 2.9.0) apply AFTER inbound messages so any newly delivered message exists in ot.org_inbox first
         if !sent_reactions.is_empty() && !unlabelled {
             more |= reactions::heard(&engine, &members, &data, &sent_reactions).await;
+        }
+        // cancels (Mail hub 2.9.0) remove unread local copies & staged downloads for messages unsent before agent read
+        if !sent_cancels.is_empty() && !unlabelled {
+            more |= cancels::heard(&engine, &members, &data, &sent_cancels).await;
         }
     }
 }
@@ -1014,12 +1036,13 @@ async fn deliver_inbound(engine: &Arc<Engine>, p: &Part, hub_id: &str, addr: &st
         // Persisted custody is acknowledged; inbox and agent delivery wait for files.
         return Ok(Some(mid.to_string()));
     }
-    publish_inbound(engine, p, hub_id, addr, m, m["body"].as_str().unwrap_or("").to_owned(), vec![]).await?;
+    publish_inbound(engine, p, hub_id, addr, m, m["body"].as_str().unwrap_or("").to_owned(), vec![], None).await?;
     Ok(Some(mid.to_string()))
 }
 
+#[allow(clippy::too_many_arguments)]
 #[logged]
-async fn publish_inbound(engine: &Arc<Engine>, p: &Part, hub_id: &str, addr: &str, m: &Value, mut body: String, attachments: Vec<Value>) -> Result<()> {
+async fn publish_inbound(engine: &Arc<Engine>, p: &Part, hub_id: &str, addr: &str, m: &Value, mut body: String, attachments: Vec<Value>, incoming_id: Option<&str>) -> Result<()> {
     crate::domain::orginbox::require_enabled(engine, p.org_id).await?;
     let mid = m["id"].as_str().unwrap_or("");
     let from = m["from"].as_str().unwrap_or("unknown");
@@ -1054,9 +1077,12 @@ async fn publish_inbound(engine: &Arc<Engine>, p: &Part, hub_id: &str, addr: &st
     // the hub thread the message is in (a poll that asked names it; `net/threads.rs`): a name the engine would
     // not take is no thread, and the message is the main conversation's
     let thread = m["thread"].as_str().filter(|t| crate::domain::hub_threads::valid_name(t));
-    let fresh = crate::domain::orginbox::deliver_inbound_in(engine, p.org_id, &format!("@net:{from}"), &body, attachments, mid, hub_id, &references, thread).await?;
-    let _ = fresh;
+    let fresh = crate::domain::orginbox::deliver_inbound_maybe_staged(engine, p.org_id, &format!("@net:{from}"), &body, attachments, mid, hub_id, &references, thread, incoming_id).await?;
+    if incoming_id.is_some() && !fresh {
+        return Ok(());
+    }
     engine.net.owed.pin().insert((p.org_id, mid.to_string(), "delivered"), addr.to_string());
+    kick(engine);
     Ok(())
 }
 
@@ -1455,6 +1481,13 @@ pub fn note_read(engine: &Engine, org_id: i64, read: &[(String, String)]) {
     }
     drop(owed);
     kick(engine);
+}
+
+/// Drop any unsent `"delivered"` receipt for an inbound hub message that was
+/// cancelled before an agent consumed it (`domain::orginbox::cancel_inbound`).
+#[logged]
+pub(crate) fn clear_owed_delivered(engine: &Engine, org_id: i64, net_id: &str) {
+    engine.net.owed.pin().remove(&(org_id, net_id.to_string(), "delivered"));
 }
 
 // ------------------------------------------------------------ sending

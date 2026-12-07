@@ -377,6 +377,9 @@ impl Carrier {
         if let Some(reactions) = ask.and_then(|a| a.get("reactions")) {
             frame["body"]["reactions"] = reactions.clone();
         }
+        if let Some(cancels) = ask.and_then(|a| a.get("cancels")) {
+            frame["body"]["cancels"] = cancels.clone();
+        }
         let deadline = Duration::from_secs(wait) + ANSWER_SLACK;
         let outcome = {
             let conn = self.conn.as_mut().expect("an open stream");

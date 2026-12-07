@@ -144,7 +144,7 @@ async fn closed_window_and_foreign_mail_return_hubchat_refusal_reasons() {
 
     for (mid, expected) in [
         ("m-delivering", "Already delivered, so it can't be unsent"),
-        ("m-delivered", "Already delivered, so it can't be unsent"),
+        ("m-delivered", "Already read, so it can't be unsent"),
         ("m-read", "Already read, so it can't be unsent"),
         ("m-retracted", "Already unsent"),
         ("m-other", "That message isn't yours to unsend, or no longer exists"),

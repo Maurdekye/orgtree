@@ -1293,6 +1293,15 @@ pub async fn deliver_inbound_replies(engine: &Arc<Engine>, org_id:i64, peer:&str
 #[logged]
 pub async fn deliver_inbound_in(engine: &Arc<Engine>, org_id:i64, peer:&str, body:&str,
     attachments:Vec<Value>, net_id:&str, hub:&str, references:&[String], thread:Option<&str>) -> Result<bool> {
+    deliver_inbound_maybe_staged(engine, org_id, peer, body, attachments, net_id, hub, references, thread, None).await
+}
+
+/// `deliver_inbound_in` that also verifies a staged `ot.net_incoming` row is still live under `admit`
+/// (preventing a concurrent hub `cancel_inbound` from racing with staged attachment publication).
+#[allow(clippy::too_many_arguments)]
+#[logged]
+pub(crate) async fn deliver_inbound_maybe_staged(engine: &Arc<Engine>, org_id:i64, peer:&str, body:&str,
+    attachments:Vec<Value>, net_id:&str, hub:&str, references:&[String], thread:Option<&str>, incoming_id:Option<&str>) -> Result<bool> {
     let Some(org) = engine.orgs.by_id(org_id) else { return Ok(false) };
     // The org row serializes mode changes, extraction and publication.
     let mut client = engine.db.get().await?;
@@ -1313,6 +1322,15 @@ pub async fn deliver_inbound_in(engine: &Arc<Engine>, org_id:i64, peer:&str, bod
     // Serialize only this org's publication boundary, including the duplicate
     // check; different hubs may concurrently deliver to the same org.
     admit(&tx, &[org_id]).await?;
+    if let Some(inc_id) = incoming_id {
+        if tx
+            .query_opt("SELECT 1 FROM ot.net_incoming WHERE id = $1 AND state = 'delivering' FOR UPDATE", &[&inc_id])
+            .await?
+            .is_none()
+        {
+            return Ok(false);
+        }
+    }
     let mention_mail_uid=uid("x");
     let n = tx.execute(
         // `thread_refs`: WHICH thread the mail came in, as the hub that brought it knows it now (the poller takes
@@ -1347,6 +1365,99 @@ pub async fn deliver_inbound_in(engine: &Arc<Engine>, org_id:i64, peer:&str, bod
     }
     resume_pending(engine,org_id).await;
     Ok(true)
+}
+
+/// A hub sender cancelled an unread message (Mail hub 2.9.0 `cancel_send`):
+/// remove any non-complete staged download (`ot.net_incoming`, cascading
+/// `ot.net_downloads`), any still-pending `ot.mail` copies, and — if no copy
+/// was already consumed by an agent — the `ot.org_inbox` row itself.
+/// Serializes on `admit(&tx, &[org_id])` with inbound publication, cancels
+/// active download tokens, removes staged upload folders post-commit, and
+/// clears any owed `"delivered"` receipt.
+#[logged]
+pub(crate) async fn cancel_inbound(engine: &Engine, org_id: i64, hub: &str, net_id: &str) -> Result<bool> {
+    let Some(org) = engine.orgs.by_id(org_id) else { return Ok(false) };
+    let mut client = engine.db.get().await?;
+    let tx = client.transaction().await?;
+    admit(&tx, &[org_id]).await?;
+
+    let staged = tx
+        .query(
+            "DELETE FROM ot.net_incoming
+              WHERE org_id = $1 AND hub = $2 AND net_id = $3 AND state <> 'complete'
+            RETURNING id",
+            &[&org_id, &hub, &net_id],
+        )
+        .await?;
+    let staged_ids: Vec<String> = staged.iter().map(|r| r.get(0)).collect();
+
+    let pending_mail = tx
+        .query(
+            "DELETE FROM ot.mail
+              WHERE org_id = $1 AND net_id = $2 AND net_hub = $3 AND state = 'pending'
+            RETURNING recipient_agent_id",
+            &[&org_id, &net_id, &hub],
+        )
+        .await?;
+    let mut touched_agents: Vec<i64> = pending_mail
+        .iter()
+        .filter_map(|r| r.get::<_, Option<i64>>(0))
+        .collect();
+    touched_agents.sort_unstable();
+    touched_agents.dedup();
+
+    let consumed = tx
+        .query_opt(
+            "SELECT 1 FROM ot.mail
+              WHERE org_id = $1 AND net_id = $2 AND net_hub = $3 AND state <> 'pending'
+              LIMIT 1",
+            &[&org_id, &net_id, &hub],
+        )
+        .await?
+        .is_some();
+
+    let inbox_deleted = if !consumed {
+        tx.execute(
+            "DELETE FROM ot.org_inbox
+              WHERE org_id = $1 AND dir = 'in' AND net_id = $2 AND hub = $3",
+            &[&org_id, &net_id, &hub],
+        )
+        .await?
+            > 0
+    } else {
+        false
+    };
+
+    tx.commit().await?;
+    drop(client);
+
+    for sid in &staged_ids {
+        if let Some(tok) = engine.net.transfer_stops.pin().get(sid) {
+            tok.cancel();
+        }
+    }
+    if !staged_ids.is_empty() {
+        let base = engine.cfg.path("uploads").join(&org.slug).join("@org-inbox");
+        let dirs: Vec<std::path::PathBuf> = staged_ids.iter().map(|sid| base.join(sid)).collect();
+        let _ = tokio::task::spawn_blocking(move || {
+            for dir in dirs {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        })
+        .await;
+    }
+
+    crate::net::clear_owed_delivered(engine, org_id, net_id);
+
+    let changed = !staged_ids.is_empty() || !touched_agents.is_empty() || inbox_deleted;
+    if changed {
+        let mut ch = vec![Change::OrgInbox];
+        for aid in touched_agents {
+            ch.push(Change::Mailbox(aid));
+        }
+        changes::notify(engine, &org, ch);
+    }
+    Ok(changed)
 }
 
 /// After the commit of a routing that gave a hub thread its binder (`hub_thread_ops::bind_on_first_mail`): the

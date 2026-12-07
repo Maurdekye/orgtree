@@ -51,6 +51,8 @@ struct HubState {
     version: String,
     messages: Vec<StoredMessage>,
     cancelled: HashMap<String, String>, // id -> from_slug
+    cancel_seq: u64,
+    cancel_log: Vec<(u64, String, String)>, // (seq, to_slug, id)
     attachments: HashMap<String, Vec<u8>>,
     acked: Vec<String>,
     receipts: Vec<Value>,
@@ -186,22 +188,36 @@ fn hub_cancel(st: &mut HubState, me: &str, id: &str) -> (u16, Value) {
         }
     }
     st.cancelled.insert(id.to_string(), me.to_string());
+    st.cancel_seq += 1;
+    let seq = st.cancel_seq;
+    st.cancel_log.push((seq, removed.to.clone(), id.to_string()));
     (200, json!({ "cancelled": true }))
 }
 
-/// Exact Mail hub 2.9.0 (`1e516e4` `mail::poll_check`) atomic `polled_at` stamping on queued rows.
+/// Exact Mail hub 2.9.0 (`mail::poll_check`) atomic `polled_at` stamping on queued rows
+/// (skipped for slugs opting into `cancels` delivery).
 #[nolog]
-fn hub_poll_check(st: &mut HubState, slugs: &[String], asked_threads: Option<&Value>, via_ws: bool) -> (bool, Value) {
+fn hub_poll_check(
+    st: &mut HubState,
+    slugs: &[String],
+    asked_threads: Option<&Value>,
+    asked_cancels: Option<&Value>,
+    via_ws: bool,
+) -> (bool, Value) {
     if via_ws {
         st.ws_polls += 1;
     } else {
         st.http_polls += 1;
     }
+    let cancel_opt_in: HashSet<String> = asked_cancels
+        .and_then(Value::as_object)
+        .map(|o| o.keys().cloned().collect())
+        .unwrap_or_default();
     let now = iso_now();
     let mut msgs = Vec::new();
     for m in &mut st.messages {
         if m.state == "queued" && slugs.iter().any(|s| s == &m.to) {
-            if m.polled_at.is_none() {
+            if !cancel_opt_in.contains(&m.to) && m.polled_at.is_none() {
                 m.polled_at = Some(now.clone());
             }
             let mut env = json!({
@@ -217,7 +233,7 @@ fn hub_poll_check(st: &mut HubState, slugs: &[String], asked_threads: Option<&Va
             msgs.push(env);
         }
     }
-    let has_msgs = !msgs.is_empty();
+    let mut has_news = !msgs.is_empty();
     let mut threads_map = serde_json::Map::new();
     let mut thread_active = serde_json::Map::new();
     if let Some(asked) = asked_threads.and_then(Value::as_object) {
@@ -227,6 +243,34 @@ fn hub_poll_check(st: &mut HubState, slugs: &[String], asked_threads: Option<&Va
                 json!({ "cursor": "0", "changes": [], "more": false, "reset": false }),
             );
             thread_active.insert(slug.clone(), json!({}));
+        }
+    }
+    let mut cancels_map = serde_json::Map::new();
+    if let Some(asked) = asked_cancels.and_then(Value::as_object) {
+        for (slug, cur_val) in asked {
+            let cur_str = cur_val.as_str().unwrap_or("");
+            let head = st.cancel_seq;
+            if cur_str.is_empty() {
+                cancels_map.insert(
+                    slug.clone(),
+                    json!({ "ids": [], "cursor": head.to_string(), "more": false }),
+                );
+            } else {
+                let since = cur_str.parse::<u64>().unwrap_or(0);
+                let ids: Vec<String> = st
+                    .cancel_log
+                    .iter()
+                    .filter(|(seq, to, _)| *seq > since && to == slug)
+                    .map(|(_, _, id)| id.clone())
+                    .collect();
+                if !ids.is_empty() {
+                    has_news = true;
+                }
+                cancels_map.insert(
+                    slug.clone(),
+                    json!({ "ids": ids, "cursor": head.to_string(), "more": false }),
+                );
+            }
         }
     }
     let mut out = json!({
@@ -244,7 +288,10 @@ fn hub_poll_check(st: &mut HubState, slugs: &[String], asked_threads: Option<&Va
         out["threads"] = Value::Object(threads_map);
         out["thread_active"] = Value::Object(thread_active);
     }
-    (has_msgs, out)
+    if !cancels_map.is_empty() {
+        out["cancels"] = Value::Object(cancels_map);
+    }
+    (has_news, out)
 }
 
 #[nolog]
@@ -271,23 +318,32 @@ async fn poll_with_wait(
     slugs: &[String],
     wait_s: u64,
     asked_threads: Option<&Value>,
+    asked_cancels: Option<&Value>,
     via_ws: bool,
 ) -> Value {
     maybe_pause_poll(state).await;
     if wait_s == 0 {
         let mut st = state.lock().unwrap();
-        return hub_poll_check(&mut st, slugs, asked_threads, via_ws).1;
+        return hub_poll_check(&mut st, slugs, asked_threads, asked_cancels, via_ws).1;
     }
-    let has_queued = {
+    let has_immediate = {
         let st = state.lock().unwrap();
-        st.messages.iter().any(|m| m.state == "queued" && slugs.iter().any(|s| s == &m.to))
+        let has_q = st.messages.iter().any(|m| m.state == "queued" && slugs.iter().any(|s| s == &m.to));
+        let has_c = asked_cancels.and_then(Value::as_object).is_some_and(|o| {
+            o.iter().any(|(slug, v)| {
+                let cur = v.as_str().unwrap_or("");
+                !cur.is_empty()
+                    && st.cancel_log.iter().any(|(seq, to, _)| *seq > cur.parse::<u64>().unwrap_or(0) && to == slug)
+            })
+        });
+        has_q || has_c
     };
-    if !has_queued {
+    if !has_immediate {
         let notified = wake.notified();
         let _ = tokio::time::timeout(Duration::from_secs(wait_s.min(2)), notified).await;
     }
     let mut st = state.lock().unwrap();
-    hub_poll_check(&mut st, slugs, asked_threads, via_ws).1
+    hub_poll_check(&mut st, slugs, asked_threads, asked_cancels, via_ws).1
 }
 
 #[nolog]
@@ -367,7 +423,8 @@ async fn serve_conn(
                     let id = v["id"].as_u64().unwrap_or(0);
                     let wait = v["body"]["wait"].as_u64().unwrap_or(0);
                     let asked_threads = v["body"].get("threads");
-                    let body = poll_with_wait(&state, &wake_poll, &slugs, wait, asked_threads, true).await;
+                    let asked_cancels = v["body"].get("cancels");
+                    let body = poll_with_wait(&state, &wake_poll, &slugs, wait, asked_threads, asked_cancels, true).await;
                     let answer = json!({ "type": "answer", "id": id, "status": 200, "body": body });
                     if ws.send(Message::Text(answer.to_string().into())).await.is_err() {
                         return;
@@ -457,6 +514,9 @@ async fn serve_conn(
             let mut st = state.lock().unwrap();
             hub_cancel(&mut st, &me, id)
         };
+        if code == 200 {
+            wake_poll.notify_waiters();
+        }
         write_json(&mut sock, code, &resp).await;
         return;
     }
@@ -471,7 +531,8 @@ async fn serve_conn(
             .find_map(|kv| kv.strip_prefix("wait=").and_then(|v| v.parse::<u64>().ok()))
             .unwrap_or(0);
         let asked_threads = body_json.get("threads");
-        let resp = poll_with_wait(&state, &wake_poll, &slugs, wait, asked_threads, false).await;
+        let asked_cancels = body_json.get("cancels");
+        let resp = poll_with_wait(&state, &wake_poll, &slugs, wait, asked_threads, asked_cancels, false).await;
         write_json(&mut sock, 200, &resp).await;
         return;
     }
@@ -481,6 +542,7 @@ async fn serve_conn(
             write_json(&mut sock, 401, &json!({ "detail": "unauthorized" })).await;
             return;
         }
+        let cancel_opt = body_json.get("cancel_send") == Some(&Value::Bool(true));
         let ids: Vec<String> = body_json["ids"]
             .as_array()
             .into_iter()
@@ -493,7 +555,7 @@ async fn serve_conn(
             for id in &ids {
                 if let Some(m) = st.messages.iter_mut().find(|m| m.id == *id && slugs.iter().any(|s| s == &m.to)) {
                     m.state = "fetched".into();
-                    if m.polled_at.is_none() {
+                    if !cancel_opt && m.polled_at.is_none() {
                         m.polled_at = Some(now.clone());
                     }
                 }
@@ -931,19 +993,14 @@ async fn e2e_ws_poller_cancel_before_and_after_poll() {
         "delivered receipt must be owed for m-kept"
     );
 
-    // 3. Cancel AFTER poll must be refused with 409 already_delivered.
-    let (code, body) = sender_cancel(&hub.addr, "m-kept").await;
-    assert_eq!((code, body["reason"].clone()), (409, json!("already_delivered")));
-    assert_eq!(body["detail"], json!("Already delivered, so it can't be unsent"));
-
-    // 4. After agent consumption sends a read receipt, cancel refuses with 409 already_read.
+    // 3. After agent consumption sends a read receipt, cancel refuses with 409 already_read.
     super::note_read(&w.engine, w.org, &[("m-kept".to_string(), "h1".to_string())]);
     super::flush_receipts(&w.engine, std::slice::from_ref(&w.part)).await;
     let (code, body) = sender_cancel(&hub.addr, "m-kept").await;
     assert_eq!((code, body["reason"].clone()), (409, json!("already_read")));
     assert_eq!(body["detail"], json!("Already read, so it can't be unsent"));
 
-    // 5. Stream remains healthy for subsequent messages after rejected cancels.
+    // 4. Stream remains healthy for subsequent messages after rejected cancels.
     let (code, _) = sender_send(&hub.addr, json!({ "id": "m-after", "to": RECIPIENT_SLUG, "body": "Still flowing" })).await;
     assert_eq!(code, 200);
     wait_for("m-after stored over same WS poller", Duration::from_secs(10), || async {
@@ -1040,17 +1097,20 @@ async fn e2e_http_poller_staged_attachment_survives_late_cancel_and_pre_poll_can
         assert!(!st.acked.iter().any(|id| id == "m-att-cancel"));
     }
 
-    // 3. Sender attempts cancel AFTER Orgtree polled/staged custody, BEFORE attachment download runs.
-    //    Hub MUST refuse 409 already_delivered so the blob stays available for net::incoming::run.
-    let (code, body) = sender_cancel(&hub.addr, "m-att-kept").await;
-    assert_eq!((code, body["reason"].clone()), (409, json!("already_delivered")));
-
-    // 4. Run real Orgtree staged download pipeline: claim -> run -> settle.
+    // 3. Run real Orgtree staged download pipeline: claim -> run -> settle.
     let active = HashSet::new();
     let (job, part) = super::incoming::claim(&w.engine, &active).await.unwrap().expect("staged download job claimed");
     let outcome = super::incoming::run(&w.engine, &part, &job).await;
-    assert!(outcome.is_ok(), "staged download must succeed after refused cancel: {outcome:?}");
+    assert!(outcome.is_ok(), "staged download must succeed: {outcome:?}");
     super::incoming::settle(&w.engine, &job, outcome).await.unwrap();
+
+    // 4. After agent reads the downloaded message, late cancel MUST refuse 409 already_read
+    //    and leave the downloaded attachment & rows intact.
+    super::note_read(&w.engine, w.org, &[("m-att-kept".to_string(), "h1".to_string())]);
+    super::flush_receipts(&w.engine, std::slice::from_ref(&w.part)).await;
+    let (code, body) = sender_cancel(&hub.addr, "m-att-kept").await;
+    assert_eq!((code, body["reason"].clone()), (409, json!("already_read")));
+    assert_eq!(body["detail"], json!("Already read, so it can't be unsent"));
 
     // Verify downloaded file & published org_inbox + agent mail rows.
     let state: String = w
@@ -1090,12 +1150,12 @@ async fn e2e_http_poller_staged_attachment_survives_late_cancel_and_pre_poll_can
 #[tokio::test]
 #[ignore = "requires an isolated orginbox_queue_fixture database"]
 #[nolog]
-async fn e2e_unlabelled_plain_poll_repoll_gap_locks_polled_at_so_message_still_delivers() {
-    // /healthz omits `threads` initially, while poll answers `version: "2.9.0"`.
+async fn e2e_unlabelled_plain_poll_repoll_gap_allows_cancel_before_storage_and_delivers_unmodified_mail() {
+    // /healthz omits `threads` initially while listing `cancel_send`, and poll answers `version: "2.9.0"`.
     // That exercises `net.rs`'s `unlabelled = sent.is_empty() && asker.plain_answer(version)` branch:
-    // poll #1 returns the message (stamping `polled_at` on the hub), Orgtree defers storing/acking it
-    // and immediately sends poll #2 asking for threads. A cancel arriving in that gap MUST refuse 409
-    // already_delivered so poll #2 still delivers the message cleanly.
+    // poll #1 defers storage until thread-labelled poll #2. Because poll #1 opted into `cancels`,
+    // cancelling `m-gap-cancel` during the gap succeeds (200) so poll #2 never delivers it, while
+    // `m-gap-keep` is delivered cleanly on poll #2.
     let hub = spawn_hub_290(&["poll", "cancel_send"]).await;
     let (paused_poll, release_poll) = {
         let mut st = hub.state.lock().unwrap();
@@ -1104,7 +1164,9 @@ async fn e2e_unlabelled_plain_poll_repoll_gap_locks_polled_at_so_message_still_d
     };
     let w = setup_world(&hub.addr).await;
 
-    let (code, _) = sender_send(&hub.addr, json!({ "id": "m-gap", "to": RECIPIENT_SLUG, "body": "Survive repoll gap" })).await;
+    let (code, _) = sender_send(&hub.addr, json!({ "id": "m-gap-cancel", "to": RECIPIENT_SLUG, "body": "Cancel in repoll gap" })).await;
+    assert_eq!(code, 200);
+    let (code, _) = sender_send(&hub.addr, json!({ "id": "m-gap-keep", "to": RECIPIENT_SLUG, "body": "Survive repoll gap" })).await;
     assert_eq!(code, 200);
 
     let stop = CancellationToken::new();
@@ -1115,39 +1177,173 @@ async fn e2e_unlabelled_plain_poll_repoll_gap_locks_polled_at_so_message_still_d
         .await
         .expect("poll #2 reached pause gate");
 
-    // In the gap: m-gap is NOT yet stored or acked by Orgtree, yet `polled_at` is already stamped on the hub.
+    // In the gap: neither message is stored or acked yet by Orgtree.
     let stored_yet: i64 = w
         .c
-        .query_one("SELECT count(*) FROM ot.org_inbox WHERE org_id=$1 AND net_id='m-gap'", &[&w.org])
+        .query_one("SELECT count(*) FROM ot.org_inbox WHERE org_id=$1 AND net_id IN ('m-gap-cancel','m-gap-keep')", &[&w.org])
         .await
         .unwrap()
         .get(0);
     assert_eq!(stored_yet, 0, "unlabelled poll #1 must defer storage until thread-labelled poll #2");
     assert!(
-        !hub.state.lock().unwrap().acked.iter().any(|id| id == "m-gap"),
+        !hub.state.lock().unwrap().acked.iter().any(|id| id == "m-gap-cancel" || id == "m-gap-keep"),
         "unlabelled poll #1 must not ack"
     );
 
-    // Sender attempts to cancel during the unlabelled repoll gap -> MUST refuse 409 already_delivered.
-    let (code, body) = sender_cancel(&hub.addr, "m-gap").await;
-    assert_eq!((code, body["reason"].clone()), (409, json!("already_delivered")));
+    // Sender cancels `m-gap-cancel` during the repoll gap -> MUST succeed (200) and vanish before poll #2!
+    let (code, body) = sender_cancel(&hub.addr, "m-gap-cancel").await;
+    assert_eq!((code, body["cancelled"].clone()), (200, json!(true)));
 
-    // Release poll #2 (now thread-labelled) and verify m-gap is stored and acked cleanly.
+    // Release poll #2 (now thread-labelled) and verify `m-gap-keep` is stored & acked while `m-gap-cancel` never arrives.
     release_poll.notify_waiters();
-    wait_for("m-gap delivered on thread-labelled poll #2", Duration::from_secs(10), || async {
-        let acked = hub.state.lock().unwrap().acked.iter().any(|id| id == "m-gap");
+    wait_for("m-gap-keep delivered on thread-labelled poll #2", Duration::from_secs(10), || async {
+        let acked = hub.state.lock().unwrap().acked.iter().any(|id| id == "m-gap-keep");
         if !acked {
             return false;
         }
         let n: i64 = w
             .c
-            .query_one("SELECT count(*) FROM ot.org_inbox WHERE org_id=$1 AND dir='in' AND net_id='m-gap'", &[&w.org])
+            .query_one("SELECT count(*) FROM ot.org_inbox WHERE org_id=$1 AND dir='in' AND net_id='m-gap-keep'", &[&w.org])
             .await
             .unwrap()
             .get(0);
         n == 1
     })
     .await;
+
+    let cancelled_arrived: i64 = w
+        .c
+        .query_one("SELECT count(*) FROM ot.org_inbox WHERE org_id=$1 AND net_id='m-gap-cancel'", &[&w.org])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(cancelled_arrived, 0, "cancelled message must never be delivered after repoll gap");
+
+    stop.cancel();
+    tokio::time::timeout(Duration::from_secs(5), poller_task).await.expect("poller stopped cleanly").unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn e2e_cancel_aware_poller_unsends_until_read_and_removes_unread_mail_and_staged_attachments() {
+    let hub = spawn_hub_290(&["poll", "stream", "threads", "client_kinds", "cancel_send"]).await;
+    {
+        let mut st = hub.state.lock().unwrap();
+        st.attachments.insert("a-cancel-late".into(), b"late cancel blob".to_vec());
+    }
+    let w = setup_world(&hub.addr).await;
+
+    let stop = CancellationToken::new();
+    let poller_task = tokio::spawn(super::poller(w.engine.clone(), hub.addr.clone(), stop.clone()));
+
+    // 1. Send two unread messages; Orgtree pulls, stores, acks, and flushes `delivered` receipts.
+    assert_eq!(
+        sender_send(&hub.addr, json!({ "id": "m-unsend-late", "to": RECIPIENT_SLUG, "body": "unsend before agent reads" }))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        sender_send(&hub.addr, json!({ "id": "m-read-stays", "to": RECIPIENT_SLUG, "body": "agent will read this" }))
+            .await
+            .0,
+        200
+    );
+    wait_for("both messages stored and acked", Duration::from_secs(10), || async {
+        let n: i64 = w
+            .c
+            .query_one(
+                "SELECT count(*) FROM ot.org_inbox WHERE org_id=$1 AND dir='in' AND net_id IN ('m-unsend-late','m-read-stays')",
+                &[&w.org],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        n == 2 && hub.state.lock().unwrap().acked.iter().any(|id| id == "m-unsend-late")
+    })
+    .await;
+    super::flush_receipts(&w.engine, std::slice::from_ref(&w.part)).await;
+
+    // 2. BEFORE agent reads m-unsend-late, sender unsends -> MUST succeed (200) and Orgtree removes
+    //    both the pending ot.mail copy and the ot.org_inbox row.
+    let (code, body) = sender_cancel(&hub.addr, "m-unsend-late").await;
+    assert_eq!(
+        (code, body["cancelled"].clone()),
+        (200, json!(true)),
+        "unsend before agent read must succeed (got {code} {body})"
+    );
+    wait_for("m-unsend-late removed from ot.org_inbox and ot.mail", Duration::from_secs(10), || async {
+        let n: i64 = w
+            .c
+            .query_one(
+                "SELECT (SELECT count(*) FROM ot.org_inbox WHERE org_id=$1 AND net_id='m-unsend-late')
+                      + (SELECT count(*) FROM ot.mail WHERE org_id=$1 AND net_id='m-unsend-late')",
+                &[&w.org],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        n == 0
+    })
+    .await;
+
+    // 3. Staged attachment message cancelled after poll while still in ot.net_incoming -> removed cleanly
+    //    without blocking subsequent messages from the same sender.
+    assert_eq!(
+        sender_send(
+            &hub.addr,
+            json!({
+                "id": "m-staged-cancel",
+                "to": RECIPIENT_SLUG,
+                "body": "staged attachment to cancel",
+                "attachments": [{ "id": "a-cancel-late", "name": "drop.bin", "bytes": 16 }],
+            }),
+        )
+        .await
+        .0,
+        200
+    );
+    wait_for("m-staged-cancel staged in ot.net_incoming", Duration::from_secs(10), || async {
+        let n: i64 = w
+            .c
+            .query_one("SELECT count(*) FROM ot.net_incoming WHERE org_id=$1 AND net_id='m-staged-cancel'", &[&w.org])
+            .await
+            .unwrap()
+            .get(0);
+        n == 1
+    })
+    .await;
+    let (code, body) = sender_cancel(&hub.addr, "m-staged-cancel").await;
+    assert_eq!((code, body["cancelled"].clone()), (200, json!(true)));
+    wait_for("m-staged-cancel removed from ot.net_incoming", Duration::from_secs(10), || async {
+        let n: i64 = w
+            .c
+            .query_one("SELECT count(*) FROM ot.net_incoming WHERE org_id=$1 AND net_id='m-staged-cancel'", &[&w.org])
+            .await
+            .unwrap()
+            .get(0);
+        n == 0
+    })
+    .await;
+
+    // 4. After agent reads m-read-stays (note_read -> flush_receipts), cancel MUST refuse 409 already_read.
+    super::note_read(&w.engine, w.org, &[("m-read-stays".to_string(), "h1".to_string())]);
+    super::flush_receipts(&w.engine, std::slice::from_ref(&w.part)).await;
+    let (code, body) = sender_cancel(&hub.addr, "m-read-stays").await;
+    assert_eq!((code, body["reason"].clone()), (409, json!("already_read")));
+    assert_eq!(body["detail"], json!("Already read, so it can't be unsent"));
+
+    let kept: i64 = w
+        .c
+        .query_one(
+            "SELECT count(*) FROM ot.org_inbox WHERE org_id=$1 AND dir='in' AND net_id='m-read-stays'",
+            &[&w.org],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(kept, 1, "already-read message must stay intact");
 
     stop.cancel();
     tokio::time::timeout(Duration::from_secs(5), poller_task).await.expect("poller stopped cleanly").unwrap();

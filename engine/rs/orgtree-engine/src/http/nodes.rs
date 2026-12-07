@@ -677,7 +677,7 @@ pub async fn retract(
     if state != "pending" {
         let detail = match state.as_str() {
             "retracted" => "Already unsent",
-            "read" if a.kind != "project" => "Already read, so it can't be unsent",
+            "delivered" | "read" if a.kind != "project" => "Already read, so it can't be unsent",
             _ => "Already delivered, so it can't be unsent",
         };
         return Err(ApiError::conflict(detail));

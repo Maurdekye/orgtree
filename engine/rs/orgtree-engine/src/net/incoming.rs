@@ -254,7 +254,7 @@ pub(super) async fn run(e: &Arc<Engine>, p: &Part, job: &Job) -> Result<String> 
     // Once delivering, controls cannot cancel or retry this envelope.
     let n = e.db.get().await?.execute("UPDATE ot.net_incoming SET state='delivering' WHERE id=$1 AND state='downloading'", &[&job.id]).await?;
     if n == 0 { return Err(anyhow::anyhow!("transfer was stopped before delivery")); }
-    publish_inbound(e, p, &job.hub, &job.address, &job.envelope, body, attachments).await?;
+    publish_inbound(e, p, &job.hub, &job.address, &job.envelope, body, attachments, Some(job.id.as_str())).await?;
     Ok(job.envelope["id"].as_str().unwrap_or("").to_owned())
 }
 
