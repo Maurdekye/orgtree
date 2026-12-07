@@ -1414,7 +1414,16 @@ pub(crate) async fn cancel_inbound(engine: &Engine, org_id: i64, hub: &str, net_
             &[&org_id, &net_id, &hub],
         )
         .await?
-        .is_some();
+        .is_some()
+        || tx
+            .query_opt(
+                "SELECT 1 FROM ot.org_inbox
+                  WHERE org_id = $1 AND dir = 'in' AND net_id = $2 AND hub = $3 AND read = true
+                  LIMIT 1",
+                &[&org_id, &net_id, &hub],
+            )
+            .await?
+            .is_some();
 
     let inbox_deleted = if !consumed {
         tx.execute(
@@ -1447,7 +1456,11 @@ pub(crate) async fn cancel_inbound(engine: &Engine, org_id: i64, hub: &str, net_
         .await;
     }
 
-    crate::net::clear_owed_delivered(engine, org_id, net_id);
+    if consumed {
+        crate::net::clear_owed_delivered_only(engine, org_id, net_id);
+    } else {
+        crate::net::clear_owed_delivered(engine, org_id, net_id);
+    }
 
     let changed = !staged_ids.is_empty() || !touched_agents.is_empty() || inbox_deleted;
     if changed {

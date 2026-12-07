@@ -695,6 +695,13 @@ mod status_dnd_tests {
 
 /// UTF-8 chunks concatenate exactly; the handle binds reads to an immutable body digest.
 #[logged]
+#[nolog]
+pub(super) fn mail_chunk0_len(body: &str) -> usize {
+    let mut end = (64 * 1024).min(body.len());
+    while !body.is_char_boundary(end) { end -= 1; }
+    end
+}
+
 pub(super) fn mail_chunk(body: &str, index: usize) -> Result<Value> {
     use sha2::{Digest, Sha256};
     let mut spans = Vec::new();
@@ -793,43 +800,15 @@ pub async fn inbox(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Resul
         for id in a.iter().filter_map(Value::as_str) { if !ids.iter().any(|i| i == id) { ids.push(id.to_string()); } }
         ids
     };
-    // Synchronous pre-delivery hub read claim BEFORE reading bodies of pending
-    // received hub mail (@coordinator-opus ruling m5e1d2e5e2994): cancelled rows
-    // are withdrawn locally and never returned.
-    let pending_meta = client.query(
-        "SELECT id, net_id, net_hub, COALESCE(extra->>'hub_read_claimed' = 'true', false)
-           FROM ot.mail
-          WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL)
-                 OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb))
-            AND recipient_agent_id = $1 AND uid = ANY($2) AND state = 'pending' AND net_id IS NOT NULL AND net_hub IS NOT NULL
-          ORDER BY id",
-        &[&me.id, &ids],
-    ).await?;
-    if !pending_meta.is_empty() {
-        let candidates: Vec<mail::PendingHubCandidate> = pending_meta
-            .into_iter()
-            .map(|r| mail::PendingHubCandidate {
-                id: r.get(0),
-                net_id: r.get(1),
-                net_hub: r.get(2),
-                already_claimed: r.get(3),
-            })
-            .collect();
-        let claim_batch = mail::prepare_hub_read_claims(engine, me.org_id, &candidates).await?;
-        if !claim_batch.hub_claimed_ids.is_empty() {
-            client.execute(
-                "UPDATE ot.mail SET extra = extra || '{\"hub_read_claimed\":true}'::jsonb
-                  WHERE recipient_agent_id = $1 AND id = ANY($2) AND state = 'pending'",
-                &[&me.id, &claim_batch.hub_claimed_ids],
-            ).await?;
-        }
-    }
     // mail you received or sent, and outside mail you sent from the org mailbox
-    // (what conversation lists; the same mail reply_to accepts)
-    let rows = client.query("SELECT uid, sender, kind, state, created_at, body, attachments, coalesce(recipient_agent_id = $1, false), recipient_name, reply_to, replies, extra->'one_time', extra->>'hub_thread', COALESCE(extra->>'org_inbox_source', extra->'org_inbox'->>'uid')
+    // (what conversation lists; the same mail reply_to accepts). Load rows first
+    // so `chunk_index`, body-bound `delivery_id`, and the 256 KiB output budget
+    // are validated BEFORE any synchronous hub read claim: rejected requests and
+    // `deferred_ids` must never stamp `read_at` on the hub.
+    let rows = client.query("SELECT uid, sender, kind, state, created_at, body, attachments, coalesce(recipient_agent_id = $1, false), recipient_name, reply_to, replies, extra->'one_time', extra->>'hub_thread', COALESCE(extra->>'org_inbox_source', extra->'org_inbox'->>'uid'), id, net_id, net_hub, COALESCE(extra->>'hub_read_claimed' = 'true', false)
           FROM ot.mail WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL) OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb)) AND uid = ANY($2) AND (recipient_agent_id = $1 OR sender_agent_id = $1)
         UNION ALL
-        SELECT o.uid, coalesce(o.by_name, 'user'), o.kind, coalesce(o.state, 'queued'), o.at, o.body, o.attachments, false, o.peer, o.reply_to, o.replies, NULL::jsonb, o.hub_thread, o.uid
+        SELECT o.uid, coalesce(o.by_name, 'user'), o.kind, coalesce(o.state, 'queued'), o.at, o.body, o.attachments, false, o.peer, o.reply_to, o.replies, NULL::jsonb, o.hub_thread, o.uid, NULL::bigint, NULL::text, NULL::text, false
           FROM ot.org_inbox o JOIN ot.agents a ON a.id = $1
          WHERE NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=o.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb) AND o.uid = ANY($2) AND o.org_id = a.org_id AND o.dir = 'out' AND o.by_name = a.name AND o.at >= a.created_at
         LIMIT 40", &[&me.id,&ids]).await?;
@@ -841,20 +820,25 @@ pub async fn inbox(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Resul
     }).collect();
     let fetch_refs: Vec<(&str, &str)> = fetch_targets.iter().map(|(k, u)| (k.as_str(), u.as_str())).collect();
     let fetch_rx = crate::domain::reactions::load_for_targets(&**client, me.org_id, &fetch_refs).await?;
-    let mut items = Vec::new();
-    let mut missing = Vec::new();
-    let mut deferred = Vec::new();
-    let mut budget = 256 * 1024usize;
+    struct PreparedFetch {
+        id: String,
+        bytes: usize,
+        item: Value,
+        pending_hub: Option<mail::PendingHubCandidate>,
+    }
+    enum FetchEntry {
+        Missing(String),
+        Ready(PreparedFetch),
+    }
+    let mut entries: Vec<FetchEntry> = Vec::with_capacity(ids.len());
     for id in ids {
-        let Some(r) = rows.iter().find(|r| r.get::<_,String>(0) == id) else { missing.push(id); continue; };
+        let Some(r) = rows.iter().find(|r| r.get::<_,String>(0) == id) else { entries.push(FetchEntry::Missing(id)); continue; };
         let body: String = r.get(5);
         let index = if action == "chunk" { args["chunk_index"].as_u64().ok_or_else(|| anyhow::anyhow!("chunk needs a nonnegative chunk_index"))? as usize } else { 0 };
         let mut item = mail_chunk(&body,index)?;
         let did = format!("inbox:{}:{}:{}", me.id, id, item["body_sha256"].as_str().unwrap());
         if action == "chunk" && args["delivery_id"].as_str() != Some(&did) { crate::refuse!(BadRequest,"delivery_id does not match this message and body"); }
         let bytes = item["content"].as_str().unwrap().len();
-        if bytes > budget { deferred.push(id); continue; }
-        budget -= bytes;
         item["id"] = json!(id); item["message_id"] = json!(id); item["delivery_id"] = json!(did);
         item["from"] = json!(r.get::<_,String>(1)); item["kind"] = json!(crate::domain::mail::shown_kind(&r.get::<_,String>(2)));
         let state: String = r.get(3);
@@ -874,7 +858,8 @@ pub async fn inbox(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Resul
         if let Some(rx) = fetch_rx.get(&tkey).filter(|v| !v.is_empty()) {
             item["reactions"] = Value::Array(rx.clone());
         }
-        if r.get::<_,bool>(7) {
+        let received = r.get::<_,bool>(7);
+        if received {
             item["direction"] = json!("received");
             item["will_redeliver"] = json!(false);
             item["will_redeliver_reason"] = json!("Explicit content reads consume pending received mail; it will not enter automatic input again.");
@@ -884,7 +869,89 @@ pub async fn inbox(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Resul
             item["to"] = json!(r.get::<_,String>(8));
             item["will_redeliver"] = json!(false);
         }
-        items.push(item);
+        let pending_hub = if received && state == "pending" {
+            match (r.get::<_, Option<i64>>(14), r.get::<_, Option<String>>(15), r.get::<_, Option<String>>(16)) {
+                (Some(row_id), Some(net_id), Some(net_hub)) => Some(mail::PendingHubCandidate {
+                    id: row_id,
+                    net_id: Some(net_id),
+                    net_hub: Some(net_hub),
+                    already_claimed: r.get::<_, bool>(17),
+                }),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        entries.push(FetchEntry::Ready(PreparedFetch { id, bytes, item, pending_hub }));
+    }
+
+    // Select ONLY rows fitting the 256 KiB output budget and synchronously claim
+    // hub reads for those selected rows only; cancelled rows are withdrawn locally
+    // (reported as `not_found`) and free their budget for remaining rows.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum SlotState { Unselected, Accepted, Cancelled }
+    let mut slot_state = vec![SlotState::Unselected; entries.len()];
+    let mut remaining_budget = 256 * 1024usize;
+    let mut all_hub_claimed_ids: Vec<i64> = Vec::new();
+    loop {
+        let mut wave_indices: Vec<usize> = Vec::new();
+        let mut wave_budget = remaining_budget;
+        for (idx, entry) in entries.iter().enumerate() {
+            if slot_state[idx] != SlotState::Unselected { continue; }
+            let FetchEntry::Ready(p) = entry else { continue; };
+            if p.bytes > wave_budget { continue; }
+            wave_budget -= p.bytes;
+            wave_indices.push(idx);
+        }
+        if wave_indices.is_empty() { break; }
+        let wave_candidates: Vec<mail::PendingHubCandidate> = wave_indices
+            .iter()
+            .filter_map(|&idx| match &entries[idx] {
+                FetchEntry::Ready(p) => p.pending_hub.clone(),
+                FetchEntry::Missing(_) => None,
+            })
+            .collect();
+        let cancelled_row_ids: std::collections::HashSet<i64> = if wave_candidates.is_empty() {
+            std::collections::HashSet::new()
+        } else {
+            let claim_batch = mail::prepare_hub_read_claims(engine, me.org_id, &wave_candidates).await?;
+            all_hub_claimed_ids.extend(claim_batch.hub_claimed_ids);
+            claim_batch.cancelled_ids.into_iter().collect()
+        };
+        let mut any_cancelled = false;
+        for idx in wave_indices {
+            if let FetchEntry::Ready(p) = &entries[idx] {
+                let is_cancelled = p.pending_hub.as_ref().is_some_and(|c| cancelled_row_ids.contains(&c.id));
+                if is_cancelled {
+                    slot_state[idx] = SlotState::Cancelled;
+                    any_cancelled = true;
+                } else {
+                    remaining_budget -= p.bytes;
+                    slot_state[idx] = SlotState::Accepted;
+                }
+            }
+        }
+        if !any_cancelled { break; }
+    }
+    if !all_hub_claimed_ids.is_empty() {
+        client.execute(
+            "UPDATE ot.mail SET extra = extra || '{\"hub_read_claimed\":true}'::jsonb
+              WHERE recipient_agent_id = $1 AND id = ANY($2) AND state = 'pending'",
+            &[&me.id, &all_hub_claimed_ids],
+        ).await?;
+    }
+    let mut items = Vec::new();
+    let mut missing = Vec::new();
+    let mut deferred = Vec::new();
+    for (entry, st) in entries.into_iter().zip(slot_state) {
+        match entry {
+            FetchEntry::Missing(id) => missing.push(id),
+            FetchEntry::Ready(p) => match st {
+                SlotState::Accepted => items.push(p.item),
+                SlotState::Cancelled => missing.push(p.id),
+                SlotState::Unselected => deferred.push(p.id),
+            },
+        }
     }
     let shown_ids:Vec<String>=items.iter().filter_map(|m|m["id"].as_str().map(str::to_string)).collect();
     let read=mail::read_held(engine,&client,me.id,&shown_ids).await?;

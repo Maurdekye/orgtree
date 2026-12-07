@@ -555,26 +555,47 @@ async fn hand_batch(engine: &Arc<Engine>, org_id: i64, project: i64, limit: usiz
 pub async fn take_once(engine: &Arc<Engine>, org_id: i64, project: i64, owner: i64, name: &str, dog: &str, batch: usize) -> Result<Option<Vec<Value>>> {
     release_stale(engine, org_id, project).await?;
     // Inline `once=true` project takes return full message bodies immediately
-    // without passing through an agent actor turn, so synchronously claim any
-    // waiting hub jobs up to `batch` before opening the project lock transaction.
-    for _ in 0..4 {
-        let peek_client = engine.db.get().await?;
-        let has_dog = peek_client.query_opt(
-            "SELECT 1 FROM ot.watchdogs WHERE kind='fair_queue' AND owner_agent_id=$1 AND state IN ('armed','paused') AND (memo->>'target_id')::bigint=$2 LIMIT 1",
-            &[&owner, &project],
-        ).await?.is_some();
-        if has_dog {
-            break;
+    // without passing through an agent actor turn. Preview exact `hand_batch_in`
+    // assignment under a rolled-back transaction so ONLY rows actually selected
+    // for `owner` (`dog_row == 0`) are hub-read-claimed outside any DB lock.
+    for _ in 0..16 {
+        let mut peek_client = engine.db.get().await?;
+        let peek_tx = peek_client.transaction().await?;
+        let preview_candidate = Watcher {
+            row: 0,
+            uid: dog.to_string(),
+            owner: Some(owner),
+            owner_name: name.to_string(),
+            last_fired: None,
+            created_at: Utc::now(),
+            once: true,
+            notice: false,
+            remaining: batch,
+            freed_at: None,
+            relay: false,
+        };
+        let preview_steps = hand_batch_in(&*peek_tx, org_id, project, 64, Some(preview_candidate)).await?;
+        let own_job_uids: Vec<String> = preview_steps
+            .iter()
+            .filter(|s| s.dog_row == 0)
+            .map(|s| s.handed.mail.clone())
+            .collect();
+        if own_job_uids.is_empty() {
+            peek_tx.rollback().await?;
+            return Ok(None);
         }
-        let lim = (batch.max(1) as i64).min(64);
-        let peeked = peek_client.query(
-            "SELECT id, net_id, net_hub, COALESCE(extra->>'hub_read_claimed'='true', false)
-               FROM ot.mail
-              WHERE recipient_agent_id = $1 AND state = 'pending'
-                AND net_id IS NOT NULL AND net_hub IS NOT NULL
-              ORDER BY id LIMIT $2",
-            &[&project, &lim],
-        ).await?;
+        let peeked = peek_tx
+            .query(
+                "SELECT id, net_id, net_hub, COALESCE(extra->>'hub_read_claimed'='true', false)
+                   FROM ot.mail
+                  WHERE recipient_agent_id = $1 AND uid = ANY($2)
+                    AND net_id IS NOT NULL AND net_hub IS NOT NULL
+                    AND COALESCE(extra->>'hub_read_claimed'='true', false) = false
+                  ORDER BY id",
+                &[&project, &own_job_uids],
+            )
+            .await?;
+        peek_tx.rollback().await?;
         drop(peek_client);
         if peeked.is_empty() {
             break;
@@ -597,7 +618,7 @@ pub async fn take_once(engine: &Arc<Engine>, org_id: i64, project: i64, owner: i
                 &[&project, &claim_batch.hub_claimed_ids],
             ).await?;
         }
-        if !claim_batch.approved_ids.is_empty() || claim_batch.cancelled_ids.is_empty() {
+        if claim_batch.cancelled_ids.is_empty() {
             break;
         }
     }

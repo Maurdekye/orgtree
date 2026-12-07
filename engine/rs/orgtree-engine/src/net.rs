@@ -209,6 +209,11 @@ pub struct Net {
     /// Confirmed consumption may arrive before participants load at startup.
     /// Keep the hub id until a sender pass can resolve its address.
     read_owed: papaya::HashMap<(i64, String), String>,
+    /// Inbound hub cancel news seen locally: (org id, hub id, net_id).
+    /// Used together with `ot.orgs.net->'cancel_seen'` so a `"not_found"`
+    /// answer to a pre-delivery read claim is never approved when cancel news
+    /// was already received for that message.
+    pub(crate) local_cancels: papaya::HashSet<(i64, String, String)>,
     /// running long polls: hub address → (its registered members, stop token)
     pollers: papaya::HashMap<String, (String, CancellationToken)>,
     /// the participants of the last pass
@@ -1501,6 +1506,15 @@ pub(crate) fn clear_owed_delivered(engine: &Engine, org_id: i64, net_id: &str) {
     owed.remove(&(org_id, net_id.to_string(), "delivered"));
     owed.remove(&(org_id, net_id.to_string(), "read"));
     engine.net.read_owed.pin().remove(&(org_id, net_id.to_string()));
+}
+
+/// Drop only an unsent `"delivered"` receipt when a local copy was already
+/// consumed (e.g. delivered during a hub outage under the 3 s fallback),
+/// preserving any queued `"read"` receipt retry so the hub can record
+/// `late_read_at` on recovery.
+#[logged]
+pub(crate) fn clear_owed_delivered_only(engine: &Engine, org_id: i64, net_id: &str) {
+    engine.net.owed.pin().remove(&(org_id, net_id.to_string(), "delivered"));
 }
 
 // ------------------------------------------------------------ sending

@@ -88,7 +88,15 @@ pub(crate) async fn prepare_hub_read_claims(
                             batch.unreachable_ids.push(c.id);
                         }
                         Some(crate::net::cancels::ClaimOutcome::NotFound) | None => {
-                            batch.approved_ids.push(c.id);
+                            if crate::net::cancels::has_local_cancel_news(engine, org_id, hub, mid).await {
+                                batch.cancelled_ids.push(c.id);
+                                let pair = (mid.clone(), hub.clone());
+                                if !cancelled_pairs.contains(&pair) {
+                                    cancelled_pairs.push(pair);
+                                }
+                            } else {
+                                batch.approved_ids.push(c.id);
+                            }
                         }
                     }
                 }

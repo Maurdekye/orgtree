@@ -74,22 +74,65 @@ async fn eligible(tx:&tokio_postgres::Transaction<'_>,org_id:i64,name:&str,holde
     Ok(out)
 }
 
+/// Select the oldest held rows that fit BOTH `want_count` and the pull
+/// output byte ceiling `budget_bytes` (chunk-0 bytes), stopping at the first
+/// over-budget row so over-budget rows are never read-claimed on the hub.
 #[nolog]
-async fn eligible_meta(tx:&tokio_postgres::Transaction<'_>,org_id:i64,name:&str,holder:bool,scope:&str,want:usize)->Result<Vec<Value>> {
-    const PAGE:i64=100;
-    let mut out=Vec::new();let mut from=0i64;
-    while out.len()<want {
-        let page=tx.query(&format!("SELECT (to_jsonb(i) - 'body') FROM ot.org_inbox i WHERE org_id=$1 AND dnd_held AND id>$2 AND {scope} ORDER BY id LIMIT $3"),
-            &[&org_id,&from,&PAGE]).await?;
-        if page.is_empty() {break;}
-        for r in &page {
-            let row:Value=r.get(0);
-            from=row["id"].as_i64().unwrap_or(from);
-            if out.len()<want && orginbox::jobs::pullable(tx,org_id,&row,name,holder).await? {out.push(row);}
+async fn eligible_for_pull_claim(
+    tx: &tokio_postgres::Transaction<'_>,
+    org_id: i64,
+    name: &str,
+    holder: bool,
+    scope: &str,
+    after: i64,
+    want_count: usize,
+    budget_bytes: usize,
+) -> Result<(Vec<(Value, usize)>, i64)> {
+    const PAGE: i64 = 100;
+    let mut out = Vec::new();
+    let mut from = after;
+    let mut rem = budget_bytes;
+    while out.len() < want_count {
+        let page = tx
+            .query(
+                &format!(
+                    "SELECT (to_jsonb(i) - 'body') || jsonb_build_object('chunk0_prefix', left(i.body, 65536))
+                       FROM ot.org_inbox i
+                      WHERE org_id=$1 AND dnd_held AND id>$2 AND {scope}
+                      ORDER BY id LIMIT $3"
+                ),
+                &[&org_id, &from, &PAGE],
+            )
+            .await?;
+        if page.is_empty() {
+            break;
         }
-        if (page.len() as i64)<PAGE {break;}
+        let mut hit_budget = false;
+        for r in &page {
+            let row: Value = r.get(0);
+            let row_id = row["id"].as_i64().unwrap_or(from);
+            if out.len() >= want_count {
+                break;
+            }
+            if orginbox::jobs::pullable(tx, org_id, &row, name, holder).await? {
+                let prefix = row["chunk0_prefix"].as_str().unwrap_or("");
+                let bytes = mailtools::mail_chunk0_len(prefix);
+                if bytes > rem {
+                    hit_budget = true;
+                    break;
+                }
+                rem -= bytes;
+                from = row_id;
+                out.push((row, bytes));
+            } else {
+                from = row_id;
+            }
+        }
+        if hit_budget || (page.len() as i64) < PAGE {
+            break;
+        }
     }
-    Ok(out)
+    Ok((out, from))
 }
 
 // Full mail bodies and chunks must not enter method diagnostics.
@@ -100,13 +143,22 @@ pub async fn read(engine:&Arc<Engine>,caller:&Caller,args:&Value)->Result<Done> 
     let pull=action=="pull";
     let max=limit(args,pull)?;
 
-    // For `pull`, synchronously claim hub read receipts BEFORE taking the
-    // `ot.orgs FOR UPDATE` lock or copying message bodies (@coordinator-opus
-    // ruling m5e1d2e5e2994). Cancelled rows are withdrawn locally.
+    // For `pull`, synchronously claim hub read receipts ONLY for the exact prefix
+    // that fits BOTH `max` and the 256 KiB output budget, BEFORE taking the
+    // `ot.orgs FOR UPDATE` lock or copying bodies (@coordinator-opus rulings
+    // m5e1d2e5e2994, m383a83d3d200). Cancelled rows are withdrawn locally and
+    // free their budget; over-budget rows remain `dnd_held` and unclaimed.
     let mut approved_pull_ids: Vec<i64> = Vec::new();
     let mut claimed_pull_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
     if pull {
-        for _ in 0..4 {
+        const PULL_BUDGET: usize = 256 * 1024;
+        let mut remaining_count = max as usize;
+        let mut remaining_budget = PULL_BUDGET;
+        let mut after_id = 0i64;
+        for _ in 0..32 {
+            if remaining_count == 0 {
+                break;
+            }
             let mut c_peek = engine.db.get().await?;
             let who_peek = me(&c_peek, caller).await?;
             let tx_peek = c_peek.transaction().await?;
@@ -120,17 +172,30 @@ pub async fn read(engine:&Arc<Engine>,caller:&Caller,args:&Value)->Result<Done> 
             let bound="SELECT 1 FROM ot.hub_thread_links l WHERE l.org_id=i.org_id AND l.peer=i.peer AND l.name=i.hub_thread AND l.role='primary' AND l.ended_at IS NULL";
             let todays=crate::domain::hub_threads::ROW_IN_TODAYS_THREAD;
             let scope=if holder {format!("NOT ({todays} AND EXISTS ({bound} AND l.node_id<>{}))",who_peek.id)} else {format!("({todays} AND EXISTS ({bound} AND NOT l.pending AND l.node_id={}))",who_peek.id)};
-            let meta = eligible_meta(&tx_peek, who_peek.org_id, &who_peek.name, holder, &scope, max as usize).await?;
+            let (meta, next_after) = eligible_for_pull_claim(
+                &tx_peek,
+                who_peek.org_id,
+                &who_peek.name,
+                holder,
+                &scope,
+                after_id,
+                remaining_count,
+                remaining_budget,
+            ).await?;
             tx_peek.commit().await?;
             drop(c_peek);
             if meta.is_empty() {
                 break;
             }
+            after_id = next_after;
+            let mut row_bytes: std::collections::HashMap<i64, usize> = std::collections::HashMap::with_capacity(meta.len());
             let candidates: Vec<crate::domain::mail::PendingHubCandidate> = meta
                 .iter()
-                .filter_map(|r| {
+                .filter_map(|(r, bytes)| {
+                    let id = r["id"].as_i64()?;
+                    row_bytes.insert(id, *bytes);
                     Some(crate::domain::mail::PendingHubCandidate {
-                        id: r["id"].as_i64()?,
+                        id,
                         net_id: r["net_id"].as_str().map(str::to_string),
                         net_hub: r["hub"].as_str().map(str::to_string),
                         already_claimed: false,
@@ -138,9 +203,15 @@ pub async fn read(engine:&Arc<Engine>,caller:&Caller,args:&Value)->Result<Done> 
                 })
                 .collect();
             let batch = crate::domain::mail::prepare_hub_read_claims(engine, who_peek.org_id, &candidates).await?;
-            approved_pull_ids = batch.approved_ids;
-            claimed_pull_ids = batch.hub_claimed_ids.into_iter().collect();
-            if !approved_pull_ids.is_empty() || batch.cancelled_ids.is_empty() {
+            for id in batch.approved_ids {
+                if let Some(&b) = row_bytes.get(&id) {
+                    remaining_budget = remaining_budget.saturating_sub(b);
+                }
+                remaining_count = remaining_count.saturating_sub(1);
+                approved_pull_ids.push(id);
+            }
+            claimed_pull_ids.extend(batch.hub_claimed_ids);
+            if batch.cancelled_ids.is_empty() {
                 break;
             }
         }

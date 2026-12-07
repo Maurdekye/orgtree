@@ -148,8 +148,16 @@ pub(crate) async fn claim_reads(
                         }
                     } else {
                         // Older hub (pre-schema 25) answered 2xx without per-id `results`.
+                        let recorded = body.get("recorded").and_then(Value::as_u64).unwrap_or(1);
                         for mid in &mids {
-                            per_id.insert(mid.clone(), ClaimOutcome::Claimed);
+                            let outcome = if recorded == 0
+                                && has_local_cancel_news(engine, org_id, &hid, mid).await
+                            {
+                                ClaimOutcome::Cancelled
+                            } else {
+                                ClaimOutcome::Claimed
+                            };
+                            per_id.insert(mid.clone(), outcome);
                         }
                     }
                     let mut out = Vec::with_capacity(mids.len());
@@ -306,6 +314,90 @@ pub(crate) async fn attach_poll(
     sent
 }
 
+/// Record local cancel news for `(org_id, hub_id, net_id)` both in memory and
+/// in a bounded per-hub ring under `ot.orgs.net->'cancel_seen'`, so a later
+/// `"not_found"` answer to a pre-delivery read claim (e.g. from a pre-schema-25
+/// tombstone) is never approved.
+#[logged]
+pub(crate) async fn note_local_cancel(engine: &Engine, org_id: i64, hub_id: &str, net_id: &str) {
+    if hub_id.is_empty() || net_id.is_empty() {
+        return;
+    }
+    engine
+        .net
+        .local_cancels
+        .pin()
+        .insert((org_id, hub_id.to_string(), net_id.to_string()));
+    if let Ok(c) = engine.db.get().await {
+        if let Err(e) = c
+            .execute(
+                "UPDATE ot.orgs
+                    SET net = jsonb_set(
+                        CASE WHEN jsonb_typeof(coalesce(net, '{}'::jsonb)->'cancel_seen') = 'object'
+                             THEN coalesce(net, '{}'::jsonb)
+                             ELSE jsonb_set(coalesce(net, '{}'::jsonb), '{cancel_seen}', '{}'::jsonb, true)
+                        END,
+                        ARRAY['cancel_seen', $2::text],
+                        (
+                            SELECT coalesce(jsonb_agg(elem ORDER BY ord), '[]'::jsonb)
+                              FROM (
+                                SELECT elem, ord
+                                  FROM (
+                                    SELECT elem, ord
+                                      FROM jsonb_array_elements_text(
+                                          CASE WHEN jsonb_typeof(coalesce(net, '{}'::jsonb)->'cancel_seen'->$2) = 'array'
+                                               THEN coalesce(net, '{}'::jsonb)->'cancel_seen'->$2
+                                               ELSE '[]'::jsonb
+                                          END
+                                      ) WITH ORDINALITY AS t(elem, ord)
+                                     WHERE elem <> $3
+                                    UNION ALL
+                                    SELECT $3::text AS elem, 9223372036854775807::bigint AS ord
+                                  ) combined
+                                 ORDER BY ord DESC
+                                 LIMIT 2048
+                              ) kept
+                        ),
+                        true
+                    )
+                  WHERE id = $1",
+                &[&org_id, &hub_id, &net_id],
+            )
+            .await
+        {
+            tracing::warn!(org_id, hub = %hub_id, net_id = %net_id, error = %format!("{e:#}"), "local cancel news could not be persisted");
+        }
+    }
+}
+
+/// True when Orgtree already holds local cancel news (in memory or persisted
+/// under `ot.orgs.net->'cancel_seen'`) for `(org_id, hub_id, net_id)`.
+#[logged]
+pub(crate) async fn has_local_cancel_news(engine: &Engine, org_id: i64, hub_id: &str, net_id: &str) -> bool {
+    if hub_id.is_empty() || net_id.is_empty() {
+        return false;
+    }
+    let key = (org_id, hub_id.to_string(), net_id.to_string());
+    if engine.net.local_cancels.pin().contains(&key) {
+        return true;
+    }
+    if let Ok(c) = engine.db.get().await {
+        if let Ok(Some(row)) = c
+            .query_opt(
+                "SELECT COALESCE((net->'cancel_seen'->$2) ? $3, false) FROM ot.orgs WHERE id = $1",
+                &[&org_id, &hub_id, &net_id],
+            )
+            .await
+        {
+            if row.get::<_, bool>(0) {
+                engine.net.local_cancels.pin().insert(key);
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Apply cancel tombstones from a poll answer and persist each org's updated
 /// cancel cursor. Returns true when any hub page signalled `more: true`.
 #[logged]
@@ -331,6 +423,7 @@ pub(crate) async fn heard(
             if id.is_empty() {
                 continue;
             }
+            note_local_cancel(engine, sc.org_id, &sc.hub_id, id).await;
             if let Err(e) = crate::domain::orginbox::cancel_inbound(engine, sc.org_id, &sc.hub_id, id).await {
                 tracing::warn!(org_id = sc.org_id, hub = %sc.hub_id, net_id = %id, error = %format!("{e:#}"), "inbound cancel could not be applied");
                 all_ok = false;
@@ -367,16 +460,29 @@ pub(crate) async fn heard(
     more
 }
 
-/// Clear the stored cancel cursor when an org (re-)registers on `hub_id` so a
-/// rebuilt hub bootstraps cleanly from its current head.
+/// Clear the stored cancel cursor and recent local cancel news when an org
+/// (re-)registers on `hub_id` so a rebuilt hub bootstraps cleanly from head.
 #[logged]
 pub(crate) async fn registered(engine: &Engine, org_id: i64, hub_id: &str) {
+    engine
+        .net
+        .local_cancels
+        .pin()
+        .retain(|(oid, hid, _)| !(*oid == org_id && hid == hub_id));
     if let Ok(c) = engine.db.get().await {
         let _ = c
             .execute(
                 "UPDATE ot.orgs
                     SET net = jsonb_set(net, '{cancel_cursors}', (net->'cancel_cursors') - $2::text)
                   WHERE id = $1 AND jsonb_typeof(net->'cancel_cursors') = 'object'",
+                &[&org_id, &hub_id],
+            )
+            .await;
+        let _ = c
+            .execute(
+                "UPDATE ot.orgs
+                    SET net = jsonb_set(net, '{cancel_seen}', (net->'cancel_seen') - $2::text)
+                  WHERE id = $1 AND jsonb_typeof(net->'cancel_seen') = 'object'",
                 &[&org_id, &hub_id],
             )
             .await;

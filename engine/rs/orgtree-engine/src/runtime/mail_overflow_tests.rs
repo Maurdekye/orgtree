@@ -52,20 +52,21 @@ async fn waking_notice_backlog_reaches_input_without_inbox_reads() {
     client.batch_execute("DROP SCHEMA IF EXISTS ot CASCADE; CREATE SCHEMA ot; CREATE TABLE ot.orgs(id bigint PRIMARY KEY,settings jsonb); INSERT INTO ot.orgs VALUES(1,'{}');
         CREATE TABLE ot.mail(id bigint PRIMARY KEY,uid text,sender text,recipient_agent_id bigint,state text,turn_id bigint,org_id bigint,notice boolean,urgent boolean,body text,created_at timestamptz,ev jsonb,extra jsonb);
         CREATE FUNCTION ot.agent_dnd(bigint) RETURNS boolean LANGUAGE sql AS 'SELECT false';").await.unwrap();
-    let claim=actor_sql("WITH oldest AS");
+    let peek=actor_sql("WITH oldest AS");
+    let defer_sql=actor_sql("UPDATE ot.mail SET extra = extra || '{\\\"input_budget_deferred\\\":true}'::jsonb");
     for bytes in [30usize,12_000] {
         client.batch_execute("TRUNCATE ot.mail").await.unwrap();
         let input:Vec<_>=(0..101).map(|i|message(i,bytes)).collect();
         for (i,m) in input.iter().enumerate() {client.execute("INSERT INTO ot.mail VALUES($1,$2,'sender',1,'pending',NULL,1,$3,false,$4,now(),'{}','{}')",&[&(i as i64+1),&m.uid,&m.notice,&m.body]).await.unwrap();}
         let mut seen=Vec::new();
-        for turn in 1..=101i64 {
-            let rows=client.query(&claim,&[&1i64,&turn]).await.unwrap();
+        for _turn in 1..=101i64 {
+            let rows=client.query(&peek,&[&1i64]).await.unwrap();
             let mut claimed:Vec<(i64,Value)>=rows.iter().map(|r|(r.get(0),r.get(1))).collect();claimed.sort_by_key(|r|r.0);
             assert!(!claimed.is_empty(),"automatic admission must make progress");
             let messages:Vec<Mail>=claimed.iter().map(|(_,r)|{let mut m=message(0,0);m.uid=r["uid"].as_str().unwrap().into();m.notice=r["notice"].as_bool().unwrap();m.body=r["body"].as_str().unwrap().into();m}).collect();
             let batch=prompt::batch(&messages,"",&HashMap::new(),None,prompt::OTHER_INPUT_BYTES,false).unwrap();
             let deferred:Vec<i64>=claimed[batch.mail.len()..].iter().map(|r|r.0).collect();
-            if !deferred.is_empty() {let sql=actor_sql("UPDATE ot.mail SET state='pending', turn_id=NULL, extra=CASE");client.execute(&sql,&[&1i64,&turn,&deferred,&true]).await.unwrap();}
+            if !deferred.is_empty() {client.execute(&defer_sql,&[&1i64,&deferred]).await.unwrap();}
             let selected:Vec<i64>=claimed[..batch.mail.len()].iter().map(|r|r.0).collect();
             client.execute("UPDATE ot.mail SET state='delivered' WHERE id=ANY($1)",&[&selected]).await.unwrap();
             assert!(batch.text.len()<=prompt::OTHER_INPUT_BYTES);

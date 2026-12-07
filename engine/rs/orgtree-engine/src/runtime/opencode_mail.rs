@@ -105,41 +105,6 @@ pub async fn load(client: &Client, agent: i64) -> Result<Option<Batch>> {
         .map(batch))
 }
 
-/// Peek metadata of at most 32 ordered eligible rows before running synchronous
-/// pre-delivery hub read claims (never reads `body`).
-#[nolog]
-pub(crate) async fn peek_pending(
-    client: &Client,
-    agent: i64,
-    turn: i64,
-) -> Result<Vec<crate::domain::mail::PendingHubCandidate>> {
-    let rows = client
-        .query(
-            "SELECT id, net_id, net_hub, COALESCE(extra->>'hub_read_claimed'='true', false)
-               FROM ot.mail
-              WHERE recipient_agent_id=$1 AND state='pending' AND $2::bigint>0
-                AND (urgent OR NOT ot.agent_dnd($1))
-                AND extra->>'opencode_ambiguous' IS DISTINCT FROM 'true'
-                AND NOT EXISTS(SELECT 1 FROM ot.opencode_mail_batches WHERE agent_id=$1)
-                AND ((sender NOT LIKE '@org:%' AND sender NOT LIKE '@net:%'
-                  AND COALESCE(ev->>'variant','') <> 'runtime.external_unroutable' AND extra->>'transfer_failure' IS NULL)
-                  OR NOT EXISTS(SELECT 1 FROM ot.orgs o WHERE o.id=ot.mail.org_id AND o.settings->'org_inbox_enabled'='false'::jsonb))
-              ORDER BY id LIMIT 32",
-            &[&agent, &turn],
-        )
-        .await
-        .map_err(private_error)?;
-    Ok(rows
-        .into_iter()
-        .map(|r| crate::domain::mail::PendingHubCandidate {
-            id: r.get(0),
-            net_id: r.get(1),
-            net_hub: r.get(2),
-            already_claimed: r.get(3),
-        })
-        .collect())
-}
-
 /// Preview at most 32 ordered eligible rows for formatting. Custody is acquired
 /// atomically with the durable batch below; a failed formatter claims nothing.
 #[nolog]
@@ -159,26 +124,30 @@ pub async fn claim(client: &Client, agent: i64, turn: i64) -> Result<Vec<Value>>
     Ok(raw)
 }
 
-/// Preview at most 32 ordered eligible rows (restricted to `approved_ids`) after
-/// synchronous pre-delivery hub read claims.
+/// Validate OpenCode batch invariants (session id, byte budget, row count, and
+/// JSON frame ceiling) BEFORE any synchronous hub read claim, so a rejected
+/// batch can never stamp `read_at` on the hub.
 #[nolog]
-pub(crate) async fn claim_approved(client: &Client, agent: i64, turn: i64, approved_ids: &[i64]) -> Result<Vec<Value>> {
-    if approved_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let rows = client.query("SELECT to_jsonb(ot.mail.*) FROM ot.mail
-        WHERE recipient_agent_id=$1 AND state='pending' AND $2::bigint>0 AND id=ANY($3)
-        AND (urgent OR NOT ot.agent_dnd($1))
-        AND extra->>'opencode_ambiguous' IS DISTINCT FROM 'true'
-        AND NOT EXISTS(SELECT 1 FROM ot.opencode_mail_batches WHERE agent_id=$1)
-        AND ((sender NOT LIKE '@org:%' AND sender NOT LIKE '@net:%'
-          AND COALESCE(ev->>'variant','') <> 'runtime.external_unroutable' AND extra->>'transfer_failure' IS NULL)
-          OR NOT EXISTS(SELECT 1 FROM ot.orgs o WHERE o.id=ot.mail.org_id AND o.settings->'org_inbox_enabled'='false'::jsonb))
-        ORDER BY id LIMIT 32",
-        &[&agent,&turn,&approved_ids]).await.map_err(private_error)?;
-    let mut raw: Vec<Value> = rows.into_iter().map(|r| r.get(0)).collect();
-    raw.sort_by_key(|r| r["id"].as_i64());
-    Ok(raw)
+pub(crate) fn validate_batch(session: &str, text: &str, raw: &[Value]) -> Result<()> {
+    ensure!(
+        identifier(session) && !text.is_empty() && text.len() <= 128_000,
+        "invalid OpenCode mail batch"
+    );
+    let ids: Vec<i64> = raw.iter().filter_map(|r| r["id"].as_i64()).collect();
+    ensure!(
+        !ids.is_empty() && ids.len() <= 32 && ids.len() == raw.len(),
+        "invalid OpenCode mail selection"
+    );
+    let sample_id = "msg_00000000000000000000000000000000";
+    ensure!(
+        serde_json::to_vec(
+            &json!({"protocol":1,"batch":{"id":sample_id,"sessionID":session,"text":text}})
+        )?
+        .len()
+            < 262_144,
+        "OpenCode mail frame exceeds limit"
+    );
+    Ok(())
 }
 
 /// Formatting precedes atomic selection + insert + custody. Eligibility is

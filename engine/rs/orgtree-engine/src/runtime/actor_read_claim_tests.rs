@@ -145,15 +145,21 @@ async fn red_cancel_before_claim_withdraws_locally_and_never_enters_turn() {
     );
     assert_eq!(mail_and_inbox_counts(&w, "m-pre-hook").await, (0, 0));
 
-    // 1c. Opening start_turn: cancelled before claim -> withdrawn, Ok(false), zero new ot.turns rows.
+    // 1c. Opening batch selection (`prepare_opening_batch` after provider admission):
+    // cancelled before claim -> withdrawn, Ok(None), return_mail removes the uncommitted ot.turns row.
     actor.turn = None;
     let turns_before: i64 = w.c.query_one("SELECT count(*) FROM ot.turns WHERE agent_id=$1", &[&w.front]).await.unwrap().get(0);
     hub_fx::deliver_one_via_poller(&hub, &w, "m-pre-start", "secret before start_turn", true).await;
     assert_eq!(hub_fx::sender_cancel(&hub.addr, "m-pre-start").await.0, 200);
-    let started = actor.start_turn().await.unwrap();
-    assert!(!started, "start_turn must return Ok(false) when the only waking mail was cancelled");
+    let open_turn_id = insert_turn(&w).await;
+    let opened = actor
+        .prepare_opening_batch(open_turn_id, "", None, &[], crate::runtime::prompt::OTHER_INPUT_BYTES)
+        .await
+        .unwrap();
+    assert!(opened.is_none(), "prepare_opening_batch must return Ok(None) when the only waking mail was cancelled");
+    actor.return_mail(open_turn_id, true).await;
     let turns_after: i64 = w.c.query_one("SELECT count(*) FROM ot.turns WHERE agent_id=$1", &[&w.front]).await.unwrap().get(0);
-    assert_eq!(turns_after, turns_before, "no ot.turns row should be created for cancelled mail");
+    assert_eq!(turns_after, turns_before, "uncommitted ot.turns row must be removed when opening mail was cancelled");
     assert_eq!(mail_and_inbox_counts(&w, "m-pre-start").await, (0, 0));
 
     // 1d. Explicit orgtree_inbox action=fetch on pending mail: cancelled before claim -> not_found, body hidden.
@@ -443,8 +449,36 @@ async fn red_hub_unreachable_delivers_after_3s_logs_limit_and_retries_late_read(
         "outage-delivered message must queue read receipt retry on acknowledge"
     );
 
-    // Hub recovers -> flush_receipts sends the retried read -> hub records late_read_at on cancelled message.
+    // Hub recovers -> inbound cancel news is applied BEFORE the owed read receipt flushes.
+    // `cancel_inbound` must preserve both the consumed local rows AND the queued `read_owed`
+    // retry so `flush_receipts` still records `late_read_at` on the hub!
     hub.state.lock().unwrap().hang_receipts = None;
+    let cancel_payload = json!({
+        "cancels": {
+            hub_fx::RECIPIENT_SLUG: {
+                "ids": ["m-outage"],
+                "cursor": "1",
+                "more": false
+            }
+        }
+    });
+    let sent_cancel = vec![crate::net::cancels::SentCancel {
+        org_id: w.org,
+        hub_id: "h1".into(),
+        net_slug: hub_fx::RECIPIENT_SLUG.into(),
+    }];
+    let _ = crate::net::cancels::heard(&w.engine, &[(w.part.clone(), "h1".into())], &cancel_payload, &sent_cancel).await;
+    assert!(
+        hub_fx::read_owed_contains(&w.engine, w.org, "m-outage"),
+        "applying inbound cancel news for an already-consumed outage message must preserve read_owed retry"
+    );
+    assert_eq!(
+        mail_and_inbox_counts(&w, "m-outage").await,
+        (1, 1),
+        "already-delivered outage message must remain intact locally after cancel news"
+    );
+
+    // Now flush owed receipts -> hub records late_read_at on the cancelled message.
     hub_fx::flush_receipts_for_test(&w.engine, &w.part).await;
     let late = hub
         .state
@@ -453,10 +487,337 @@ async fn red_hub_unreachable_delivers_after_3s_logs_limit_and_retries_late_read(
         .cancelled
         .get("m-outage")
         .and_then(|e| e.late_read_at.clone());
-    assert!(late.is_some(), "hub must record late_read_at on cancelled message when retried read arrives");
+    assert!(
+        late.is_some(),
+        "hub must record late_read_at when retried read flushes after inbound cancel news"
+    );
     assert_eq!(
         mail_and_inbox_counts(&w, "m-outage").await,
         (1, 1),
         "already-delivered outage message must remain intact locally"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn red_rejected_chunk_deferred_fetch_and_overbudget_pull_keep_unsend_available() {
+    let hub = hub_fx::spawn_hub_290(&["poll", "stream", "threads", "client_kinds", "cancel_send"]).await;
+    let w = hub_fx::setup_world(&hub.addr).await;
+    let caller = Caller { org_id: w.org, org_slug: "acme".into(), agent_id: w.front, name: "front".into() };
+
+    // 1. Rejected `orgtree_inbox action=chunk`: invalid `chunk_index` AND invalid `delivery_id`
+    //    must fail BEFORE any hub read claim, keeping delivered-unread Unsend available!
+    hub_fx::deliver_one_via_poller(&hub, &w, "m-bad-chunk", "short body for chunk test", true).await;
+    let bad_chunk_uid: String = w
+        .c
+        .query_one("SELECT uid FROM ot.mail WHERE org_id=$1 AND net_id='m-bad-chunk'", &[&w.org])
+        .await
+        .unwrap()
+        .get(0);
+    let (ok_idx, err_idx) = crate::tools::call_tool(
+        &w.engine,
+        &caller,
+        "orgtree_inbox",
+        &json!({ "action": "chunk", "message_id": bad_chunk_uid, "chunk_index": 99, "delivery_id": "inbox:bogus" }),
+        None,
+    )
+    .await;
+    assert!(!ok_idx, "out-of-range chunk_index must fail: {err_idx}");
+    let (ok_did, err_did) = crate::tools::call_tool(
+        &w.engine,
+        &caller,
+        "orgtree_inbox",
+        &json!({ "action": "chunk", "message_id": bad_chunk_uid, "chunk_index": 0, "delivery_id": "inbox:wrong-hash" }),
+        None,
+    )
+    .await;
+    assert!(!ok_did, "mismatched delivery_id must fail: {err_did}");
+    {
+        let st = hub.state.lock().unwrap();
+        let row = st.messages.iter().find(|m| m.id == "m-bad-chunk").unwrap();
+        assert!(row.read_at.is_none(), "rejected chunk request must NEVER stamp hub read_at");
+    }
+    let (code, body) = hub_fx::sender_cancel(&hub.addr, "m-bad-chunk").await;
+    assert_eq!(
+        (code, body["cancelled"].clone()),
+        (200, json!(true)),
+        "rejected chunk request must keep delivered-unread Unsend available: {code} {body}"
+    );
+    crate::domain::orginbox::cancel_inbound(&w.engine, w.org, "h1", "m-bad-chunk").await.unwrap();
+
+    // 2. Deferred IDs in `orgtree_inbox action=fetch`: 5 x 64 KiB exceeds the 256 KiB budget,
+    //    so only the first 4 return in `messages` and the 5th is returned in `deferred_ids`.
+    //    Only the first 4 may be claimed; the 5th MUST stay unsendable!
+    let chunk_body = "A".repeat(64 * 1024);
+    let mut fetch_uids = Vec::new();
+    for i in 0..5 {
+        let mid = format!("m-fetch-{i}");
+        hub_fx::deliver_one_via_poller(&hub, &w, &mid, &chunk_body, true).await;
+        let uid: String = w
+            .c
+            .query_one("SELECT uid FROM ot.mail WHERE org_id=$1 AND net_id=$2", &[&w.org, &mid])
+            .await
+            .unwrap()
+            .get(0);
+        fetch_uids.push(uid);
+    }
+    let (ok_fetch, fetch_text) = crate::tools::call_tool(
+        &w.engine,
+        &caller,
+        "orgtree_inbox",
+        &json!({ "action": "fetch", "message_ids": fetch_uids }),
+        None,
+    )
+    .await;
+    assert!(ok_fetch, "fetch failed unexpectedly: {fetch_text}");
+    let parsed_fetch: Value = serde_json::from_str(&fetch_text).unwrap();
+    assert_eq!(parsed_fetch["messages"].as_array().unwrap().len(), 4, "first 4 fill 256 KiB budget");
+    assert_eq!(parsed_fetch["deferred_ids"], json!([fetch_uids[4]]), "5th must be deferred");
+    let (c0, b0) = hub_fx::sender_cancel(&hub.addr, "m-fetch-0").await;
+    assert_eq!((c0, b0["reason"].clone()), (409, json!("already_read")), "returned message must be claimed");
+    {
+        let st = hub.state.lock().unwrap();
+        let row4 = st.messages.iter().find(|m| m.id == "m-fetch-4").unwrap();
+        assert!(row4.read_at.is_none(), "deferred fetch row must NOT stamp hub read_at");
+    }
+    let (c4, b4) = hub_fx::sender_cancel(&hub.addr, "m-fetch-4").await;
+    assert_eq!(
+        (c4, b4["cancelled"].clone()),
+        (200, json!(true)),
+        "deferred fetch row must keep delivered-unread Unsend available: {c4} {b4}"
+    );
+    crate::domain::orginbox::cancel_inbound(&w.engine, w.org, "h1", "m-fetch-4").await.unwrap();
+
+    // 3. Over-budget Org-DND `orgtree_inbox action=pull`: 5 x 64 KiB held in Org-DND;
+    //    `pull` returns 4 (256 KiB) and leaves the 5th `dnd_held=true` and unclaimed!
+    w.c.execute("UPDATE ot.orgs SET settings = '{\"org_inbox_mode\":\"dnd\"}'::jsonb WHERE id=$1", &[&w.org])
+        .await
+        .unwrap();
+    for i in 0..5 {
+        let mid = format!("m-pull-{i}");
+        hub_fx::deliver_one_via_poller(&hub, &w, &mid, &chunk_body, false).await;
+    }
+    let (ok_pull, pull_text) = crate::tools::call_tool(
+        &w.engine,
+        &caller,
+        "orgtree_inbox",
+        &json!({ "action": "pull" }),
+        None,
+    )
+    .await;
+    assert!(ok_pull, "pull failed unexpectedly: {pull_text}");
+    let parsed_pull: Value = serde_json::from_str(&pull_text).unwrap();
+    assert_eq!(parsed_pull["messages"].as_array().unwrap().len(), 4, "pull returns first 4 within 256 KiB");
+    assert_eq!(parsed_pull["has_more"], json!(true));
+    let (cp0, bp0) = hub_fx::sender_cancel(&hub.addr, "m-pull-0").await;
+    assert_eq!((cp0, bp0["reason"].clone()), (409, json!("already_read")), "pulled row must be claimed");
+    {
+        let st = hub.state.lock().unwrap();
+        let row4 = st.messages.iter().find(|m| m.id == "m-pull-4").unwrap();
+        assert!(row4.read_at.is_none(), "over-budget Org-DND pull row must NOT stamp hub read_at");
+    }
+    let (cp4, bp4) = hub_fx::sender_cancel(&hub.addr, "m-pull-4").await;
+    assert_eq!(
+        (cp4, bp4["cancelled"].clone()),
+        (200, json!(true)),
+        "over-budget Org-DND pull row must keep delivered-unread Unsend available: {cp4} {bp4}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn red_input_budget_deferred_midturn_and_cold_start_keep_unsend_available() {
+    let hub = hub_fx::spawn_hub_290(&["poll", "stream", "threads", "client_kinds", "cancel_send"]).await;
+    let w = hub_fx::setup_world(&hub.addr).await;
+    let turn_id = insert_turn(&w).await;
+
+    // 1. Mid-turn `on_hook` input-budget deferral: 6 x 50 KiB (~300 KiB > 256 KiB OTHER_INPUT_BYTES,
+    //    each <= 64 KiB MAIL_INLINE_BYTES so inlined). Only the selected prefix may be claimed;
+    //    the deferred tail MUST keep delivered-unread Unsend available!
+    let body_50k = "B".repeat(50 * 1024);
+    for i in 0..6 {
+        hub_fx::deliver_one_via_poller(&hub, &w, &format!("m-mid-{i}"), &body_50k, true).await;
+    }
+    let mut actor = build_actor(&w).await;
+    actor.turn = Some(Turn::new(turn_id, false));
+    let hook_out = actor.on_hook(&json!({})).await.unwrap();
+    assert!(
+        hook_out.pointer("/hookSpecificOutput/additionalContext").is_some(),
+        "selected prefix must enter turn: {hook_out}"
+    );
+    let (cm0, bm0) = hub_fx::sender_cancel(&hub.addr, "m-mid-0").await;
+    assert_eq!((cm0, bm0["reason"].clone()), (409, json!("already_read")), "delivered prefix must be claimed");
+    let (m5_state, m5_deferred, m5_claimed): (String, bool, bool) = w
+        .c
+        .query_one(
+            "SELECT state, COALESCE(extra->>'input_budget_deferred'='true', false), COALESCE(extra->>'hub_read_claimed'='true', false)
+               FROM ot.mail WHERE org_id=$1 AND net_id='m-mid-5'",
+            &[&w.org],
+        )
+        .await
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .unwrap();
+    assert_eq!(m5_state, "pending", "over-budget mid-turn tail must stay pending");
+    assert!(m5_deferred, "over-budget mid-turn tail must be marked input_budget_deferred");
+    assert!(!m5_claimed, "over-budget mid-turn tail must NOT be marked hub_read_claimed");
+    let (cm5, bm5) = hub_fx::sender_cancel(&hub.addr, "m-mid-5").await;
+    assert_eq!(
+        (cm5, bm5["cancelled"].clone()),
+        (200, json!(true)),
+        "mid-turn input-budget deferred mail must keep delivered-unread Unsend available: {cm5} {bm5}"
+    );
+
+    // Clean up remaining pending mid-turn rows before OpenCode control.
+    w.c.execute("DELETE FROM ot.mail WHERE org_id=$1", &[&w.org]).await.unwrap();
+    w.c.execute("DELETE FROM ot.org_inbox WHERE org_id=$1", &[&w.org]).await.unwrap();
+
+    // 2. OpenCode `claim_opencode_batch` input-budget deferral: 4 x 45 KiB (~180 KiB > 128 KiB ceiling).
+    //    Only the selected prefix may be claimed; deferred `m-oc-3` stays pending, unclaimed, and unsendable!
+    let body_45k = "O".repeat(45 * 1024);
+    for i in 0..4 {
+        hub_fx::deliver_one_via_poller(&hub, &w, &format!("m-oc-{i}"), &body_45k, true).await;
+    }
+    let oc_batch = actor
+        .claim_opencode_batch(turn_id, "oc-sess-1")
+        .await
+        .unwrap()
+        .expect("OpenCode prefix must be persisted");
+    assert!(!oc_batch.text.is_empty());
+    let (coc0, boc0) = hub_fx::sender_cancel(&hub.addr, "m-oc-0").await;
+    assert_eq!((coc0, boc0["reason"].clone()), (409, json!("already_read")), "selected OpenCode prefix must be claimed");
+    let (oc3_state, oc3_deferred, oc3_claimed): (String, bool, bool) = w
+        .c
+        .query_one(
+            "SELECT state, COALESCE(extra->>'input_budget_deferred'='true', false), COALESCE(extra->>'hub_read_claimed'='true', false)
+               FROM ot.mail WHERE org_id=$1 AND net_id='m-oc-3'",
+            &[&w.org],
+        )
+        .await
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .unwrap();
+    assert_eq!(oc3_state, "pending", "deferred OpenCode row must stay pending");
+    assert!(oc3_deferred, "deferred OpenCode row must be marked input_budget_deferred");
+    assert!(!oc3_claimed, "deferred OpenCode row must NOT be marked hub_read_claimed");
+    let (coc3, boc3) = hub_fx::sender_cancel(&hub.addr, "m-oc-3").await;
+    assert_eq!(
+        (coc3, boc3["cancelled"].clone()),
+        (200, json!(true)),
+        "deferred OpenCode mail must keep delivered-unread Unsend available: {coc3} {boc3}"
+    );
+
+    // Clean up before cold-start control.
+    w.c.execute("DELETE FROM ot.opencode_mail_batches WHERE agent_id=$1", &[&w.front]).await.unwrap();
+    w.c.execute("DELETE FROM ot.mail WHERE org_id=$1", &[&w.org]).await.unwrap();
+    w.c.execute("DELETE FROM ot.org_inbox WHERE org_id=$1", &[&w.org]).await.unwrap();
+
+    // 3. Cold start with 65 eligible hub messages (~292 KiB > 256 KiB OTHER_INPUT_BYTES):
+    //    3a. When provider admission (`ensure_proc`) fails, ZERO rows may be claimed on the hub.
+    //    3b. When opening selection (`prepare_opening_batch`) runs, ONLY the budget-fitting oldest
+    //        prefix (< 65) is claimed, while the 65th (`m-cold-64`) stays deferred, unclaimed, and unsendable!
+    actor.turn = None;
+    let body_4500 = "C".repeat(4500);
+    for i in 0..65 {
+        hub_fx::deliver_one_via_poller(&hub, &w, &format!("m-cold-{i:02}"), &body_4500, true).await;
+    }
+    let _ = actor.start_turn().await;
+    {
+        let st = hub.state.lock().unwrap();
+        let row0 = st.messages.iter().find(|m| m.id == "m-cold-00").unwrap();
+        let row64 = st.messages.iter().find(|m| m.id == "m-cold-64").unwrap();
+        assert!(row0.read_at.is_none(), "failed provider admission must NOT claim even the 1st message");
+        assert!(row64.read_at.is_none(), "failed provider admission must NOT claim the 65th message");
+    }
+    let cold_turn_id = insert_turn(&w).await;
+    let (cold_raw, _) = actor
+        .prepare_opening_batch(cold_turn_id, "", None, &[], crate::runtime::prompt::OTHER_INPUT_BYTES)
+        .await
+        .unwrap()
+        .expect("cold-start prefix must be selected");
+    assert!(
+        cold_raw.len() > 0 && cold_raw.len() < 65,
+        "292 KiB queue must select a strict prefix < 65 (selected {})",
+        cold_raw.len()
+    );
+    let (cc0, bc0) = hub_fx::sender_cancel(&hub.addr, "m-cold-00").await;
+    assert_eq!((cc0, bc0["reason"].clone()), (409, json!("already_read")), "selected 1st message must be claimed");
+    let (c64_state, c64_deferred, c64_claimed): (String, bool, bool) = w
+        .c
+        .query_one(
+            "SELECT state, COALESCE(extra->>'input_budget_deferred'='true', false), COALESCE(extra->>'hub_read_claimed'='true', false)
+               FROM ot.mail WHERE org_id=$1 AND net_id='m-cold-64'",
+            &[&w.org],
+        )
+        .await
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .unwrap();
+    assert_eq!(c64_state, "pending", "65th cold-start message must stay pending");
+    assert!(c64_deferred, "65th cold-start message must be marked input_budget_deferred");
+    assert!(!c64_claimed, "65th cold-start message must NOT be marked hub_read_claimed");
+    let (cc64, bc64) = hub_fx::sender_cancel(&hub.addr, "m-cold-64").await;
+    assert_eq!(
+        (cc64, bc64["cancelled"].clone()),
+        (200, json!(true)),
+        "65th queued hub message must stay unsendable until actually selected for a turn: {cc64} {bc64}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn red_not_found_with_local_cancel_news_is_not_approved() {
+    let hub = hub_fx::spawn_hub_290(&["poll", "stream", "threads", "client_kinds", "cancel_send"]).await;
+    let w = hub_fx::setup_world(&hub.addr).await;
+    let turn_id = insert_turn(&w).await;
+    let steer_dir = w.engine.cfg.data_root.join("agy-steer-pre25");
+
+    // Record local cancel news via `net::cancels::heard` for `m-pre25-cancelled`, then
+    // simulate a stale/racy pending copy arriving locally while the hub holds a pre-25
+    // tombstone (`to_slug` missing -> hub answers `"not_found"` to `claim: true`).
+    let news = json!({
+        "cancels": {
+            hub_fx::RECIPIENT_SLUG: {
+                "ids": ["m-pre25-cancelled"],
+                "cursor": "1",
+                "more": false
+            }
+        }
+    });
+    let sent = vec![crate::net::cancels::SentCancel {
+        org_id: w.org,
+        hub_id: "h1".into(),
+        net_slug: hub_fx::RECIPIENT_SLUG.into(),
+    }];
+    let _ = crate::net::cancels::heard(&w.engine, &[(w.part.clone(), "h1".into())], &news, &sent).await;
+
+    hub_fx::deliver_one_via_poller(&hub, &w, "m-pre25-cancelled", "cancelled pre-25 secret", true).await;
+    hub_fx::deliver_one_via_poller(&hub, &w, "m-retention-pruned", "aged legitimate mail", true).await;
+    // Remove both from hub `messages` WITHOUT setting recipient `to_slug` in `cancelled`,
+    // so `/api/receipts` with `claim: true` answers `"not_found"` for both.
+    {
+        let mut st = hub.state.lock().unwrap();
+        st.messages.retain(|m| m.id != "m-pre25-cancelled" && m.id != "m-retention-pruned");
+    }
+
+    let mut actor = build_actor(&w).await;
+    actor.turn = Some(Turn::new(turn_id, false));
+    actor.agy_steer_dir = Some(steer_dir.clone());
+    actor.steer_agy().await.unwrap();
+
+    let staged = std::fs::read_to_string(steer_dir.join("pending.json"))
+        .expect("positive control m-retention-pruned (not_found without cancel news) must deliver");
+    assert!(
+        staged.contains("aged legitimate mail"),
+        "positive control without local cancel news must still be approved: {staged}"
+    );
+    assert!(
+        !staged.contains("cancelled pre-25 secret"),
+        "not_found message with local cancel news must NEVER reach an agent: {staged}"
+    );
+    assert_eq!(
+        mail_and_inbox_counts(&w, "m-pre25-cancelled").await,
+        (0, 0),
+        "not_found message with local cancel news must be withdrawn locally"
     );
 }
