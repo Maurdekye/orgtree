@@ -226,3 +226,67 @@ async fn pure_question_ask_reopens_atomically_while_credit_scope_and_superseded_
     let c_status: String = w.c.query_one("SELECT status FROM ot.asks WHERE uid = 'q-credit'", &[]).await.unwrap().get(0);
     assert_eq!(c_status, "answered", "credit ask stays answered");
 }
+
+/// Already-read refusals include `reason: "already_read"`, `now` (engine unix ms),
+/// and `read_at` (when recorded) so clients suppress notices for reads > 60 s old.
+/// Unknown read times omit `read_at`, and `already_delivered` refusals never carry `read_at`.
+#[tokio::test]
+#[ignore]
+#[nolog]
+async fn already_read_refusal_includes_read_at_and_now_while_delivered_and_unknown_do_not() {
+    let w = world().await;
+    let worker = w.node("worker", "agent").await;
+    let proj = w.node("crew", "project").await;
+
+    // 1. Agent consumed 90 s ago (`delivered_at`)
+    w.mail("m-old-90", "@user", &worker, "old", json!([]), "delivered").await;
+    w.c.execute(
+        "UPDATE ot.mail SET delivered_at = now() - interval '90 seconds', read_at = NULL WHERE uid = 'm-old-90'",
+        &[],
+    ).await.unwrap();
+    let e_old = w.unsend("worker", "m-old-90").await.unwrap_err();
+    assert_eq!(e_old.status, StatusCode::CONFLICT);
+    assert_eq!(e_old.detail, "Already read, so it can't be unsent");
+    let extra_old = e_old.extra.expect("already_read refusal must include structured extra");
+    assert_eq!(extra_old["reason"], json!("already_read"));
+    let old_read_at = extra_old["read_at"].as_str().expect("90s-old refusal must include read_at");
+    let old_read_ms = chrono::DateTime::parse_from_rfc3339(old_read_at).unwrap().timestamp_millis();
+    let old_now_ms = extra_old["now"].as_i64().expect("already_read refusal must include engine `now`");
+    assert!(old_now_ms - old_read_ms > 60_000, "90s ago must exceed 60s: now={old_now_ms} read={old_read_ms}");
+
+    // 2. Agent manually read 10 s ago (`read_at` takes precedence over older `delivered_at`)
+    w.mail("m-fresh-10", "@user", &worker, "fresh", json!([]), "read").await;
+    w.c.execute(
+        "UPDATE ot.mail SET delivered_at = now() - interval '120 seconds', read_at = now() - interval '10 seconds' WHERE uid = 'm-fresh-10'",
+        &[],
+    ).await.unwrap();
+    let e_fresh = w.unsend("worker", "m-fresh-10").await.unwrap_err();
+    let extra_fresh = e_fresh.extra.expect("10s refusal must include structured extra");
+    assert_eq!(extra_fresh["reason"], json!("already_read"));
+    let fresh_read_ms = chrono::DateTime::parse_from_rfc3339(extra_fresh["read_at"].as_str().unwrap()).unwrap().timestamp_millis();
+    let fresh_now_ms = extra_fresh["now"].as_i64().unwrap();
+    assert!(fresh_now_ms - fresh_read_ms <= 60_000, "10s ago must stay within 60s: now={fresh_now_ms} read={fresh_read_ms}");
+
+    // 3. Unknown read time (both read_at and delivered_at NULL) -> omits read_at
+    w.mail("m-unk-read", "@user", &worker, "unknown", json!([]), "delivered").await;
+    w.c.execute(
+        "UPDATE ot.mail SET delivered_at = NULL, read_at = NULL WHERE uid = 'm-unk-read'",
+        &[],
+    ).await.unwrap();
+    let e_unk = w.unsend("worker", "m-unk-read").await.unwrap_err();
+    let extra_unk = e_unk.extra.expect("unknown-time already_read must still include reason and now");
+    assert_eq!(extra_unk["reason"], json!("already_read"));
+    assert!(extra_unk.get("read_at").is_none(), "unknown read time must omit read_at: {extra_unk}");
+
+    // 4. Project job and delivering agent mail -> reason: already_delivered, no read_at
+    w.mail("m-proj-old", "@user", &proj, "job", json!([]), "read").await;
+    w.c.execute(
+        "UPDATE ot.mail SET read_at = now() - interval '90 seconds' WHERE uid = 'm-proj-old'",
+        &[],
+    ).await.unwrap();
+    let e_proj = w.unsend("crew", "m-proj-old").await.unwrap_err();
+    assert_eq!(e_proj.detail, "Already delivered, so it can't be unsent");
+    let extra_proj = e_proj.extra.expect("already_delivered refusal should carry reason");
+    assert_eq!(extra_proj["reason"], json!("already_delivered"));
+    assert!(extra_proj.get("read_at").is_none(), "already_delivered must never include read_at");
+}

@@ -656,7 +656,7 @@ pub async fn retract(
     let tx = client.transaction().await?;
     let row = tx
         .query_opt(
-            "SELECT id, sender, state, body, attachments
+            "SELECT id, sender, state, body, attachments, COALESCE(read_at, delivered_at), now()
                FROM ot.mail
               WHERE uid = $1 AND recipient_agent_id = $2
               FOR UPDATE",
@@ -671,16 +671,27 @@ pub async fn retract(
     let state: String = row.get(2);
     let body: String = row.get(3);
     let attachments: Value = row.get(4);
+    let read_at: Option<chrono::DateTime<chrono::Utc>> = row.get(5);
+    let now: chrono::DateTime<chrono::Utc> = row.get(6);
     if sender != "@user" {
         return Err(ApiError::conflict("That message isn't yours to unsend, or no longer exists"));
     }
     if state != "pending" {
-        let detail = match state.as_str() {
-            "retracted" => "Already unsent",
-            "delivered" | "read" if a.kind != "project" => "Already read, so it can't be unsent",
-            _ => "Already delivered, so it can't be unsent",
-        };
-        return Err(ApiError::conflict(detail));
+        return Err(match state.as_str() {
+            "retracted" => ApiError::conflict("Already unsent"),
+            "delivered" | "read" if a.kind != "project" => {
+                let mut extra = json!({
+                    "reason": "already_read",
+                    "now": now.timestamp_millis(),
+                });
+                if let Some(at) = read_at {
+                    extra["read_at"] = json!(crate::util::iso(at));
+                }
+                ApiError::conflict("Already read, so it can't be unsent").with(extra)
+            }
+            _ => ApiError::conflict("Already delivered, so it can't be unsent")
+                .with(json!({ "reason": "already_delivered" })),
+        });
     }
 
     let mut reopened_ask: Option<(String, Option<Value>, bool)> = None;

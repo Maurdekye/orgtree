@@ -304,9 +304,24 @@ pub fn mail_entry(m: &Value) -> Value {
     }
     // whether the agent's CLI has taken it (the one check mark of the user's chats). Said both ways,
     // so a reader can tell "not yet" from an older engine's silence and never shows a clock that
-    // could not turn. A retracted mail says nothing.
+    // could not turn. A retracted mail says nothing. Also carry normalized `read_at` (preferring
+    // `read_at`, falling back to `delivered_at`) once taken so Chats unsend can suppress stale
+    // already-read refusal notices (> 60 s old) without hitting the engine.
     if m["recipient_kind"] == "agent" && state != "retracted" {
-        o.insert("delivered".into(), json!(matches!(state, "delivered" | "read")));
+        let taken = matches!(state, "delivered" | "read");
+        o.insert("delivered".into(), json!(taken));
+        if taken {
+            let read_at = match m.get("read_at").map(ts) {
+                Some(Value::String(s)) => Some(s),
+                _ => match m.get("delivered_at").map(ts) {
+                    Some(Value::String(s)) => Some(s),
+                    _ => None,
+                },
+            };
+            if let Some(at) = read_at {
+                o.insert("read_at".into(), Value::String(at));
+            }
+        }
     }
     // a project mail's place in its queue (user 2026-10-18 08:01Z): who was
     // handed it and whether it is acked, released back to the queue, or an
@@ -606,6 +621,37 @@ mod delivered_tests {
         // the user's own inbox rows are a different thing: "read" there is the user's reading
         let mine = json!({"uid":"m2","sender":"boss","recipient_kind":"user","recipient_name":"user","body":"hi","state":"read"});
         assert!(mail_entry(&mine).get("delivered").is_none());
+    }
+
+    #[test]
+    fn mail_entry_exposes_read_at_for_agent_consumed_mail_and_omits_when_unknown() {
+        let deliv = json!({
+            "uid": "m-deliv", "sender": "@user", "recipient_kind": "agent", "recipient_name": "boss",
+            "body": "hello", "state": "delivered", "delivered_at": "2026-12-07T19:20:00+00:00"
+        });
+        assert_eq!(mail_entry(&deliv)["read_at"], "2026-12-07T19:20:00.000Z");
+
+        let read = json!({
+            "uid": "m-read", "sender": "@user", "recipient_kind": "agent", "recipient_name": "boss",
+            "body": "hello", "state": "read",
+            "delivered_at": "2026-12-07T19:20:00+00:00",
+            "read_at": "2026-12-07T19:21:00+00:00"
+        });
+        assert_eq!(mail_entry(&read)["read_at"], "2026-12-07T19:21:00.000Z");
+
+        let unknown = json!({
+            "uid": "m-unk", "sender": "@user", "recipient_kind": "agent", "recipient_name": "boss",
+            "body": "hello", "state": "delivered"
+        });
+        assert!(mail_entry(&unknown).get("read_at").is_none(), "missing timestamps must omit read_at");
+
+        for state in ["pending", "delivering", "retracted"] {
+            let row = json!({
+                "uid": "m-s", "sender": "@user", "recipient_kind": "agent", "recipient_name": "boss",
+                "body": "hello", "state": state, "delivered_at": "2026-12-07T19:20:00+00:00"
+            });
+            assert!(mail_entry(&row).get("read_at").is_none(), "{state} must omit read_at");
+        }
     }
 }
 
