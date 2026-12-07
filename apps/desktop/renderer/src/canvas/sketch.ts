@@ -14,6 +14,18 @@ export type Stroke = { tool: Tool; color: string; width: number; pts: Pt[]; /** 
 export const COLORS = [["#e5322d", "Red"], ["#1668dc", "Blue"], ["#1a9c46", "Green"], ["#111111", "Black"], ["#ffffff", "White"], ["#ffcc00", "Yellow"]] as const;
 const COLOR_SET: ReadonlySet<string> = new Set(COLORS.map(([c]) => c));
 export const WIDTHS: readonly [number, string][] = [[1, "Thin"], [2.2, "Medium"], [5, "Thick"]];
+/** A text's sizes (user 2026-12-07 m8a299d2ba642 "add a font size option for text"), in the widths' unit: a text is
+ *  drawn 6 widths tall (labelGeom). Medium is the size every text had before (the medium width). Hubchat's sketch.ts. */
+export const TEXT_SIZES: readonly [number, string][] = [[1.4, "Small"], [2.2, "Medium"], [3.4, "Large"], [5, "Extra large"]];
+export const TEXT_SIZE_DEFAULT = TEXT_SIZES[1]![0];
+/** A width or text size (`unit`, as in WIDTHS and TEXT_SIZES) as a stroke's width on a page of w x h: the same look
+ *  on any page, at least 1 px. */
+export const strokeWidth = (unit: number, w: number, h: number): number => Math.max(1, unit * Math.max(w, h) / 500);
+/** The text size a text of stroke width `width` has on a w x h page, if one is within 3% (else null: none is shown chosen). */
+export function textSizeOf(width: number, w: number, h: number): number | null {
+  for (const [u] of TEXT_SIZES) if (Math.abs(width / strokeWidth(u, w, h) - 1) <= 0.03) return u;
+  return null;
+}
 
 /** A drawing is at most this long on its longer side. */
 export const MAX_SIDE = 2000;

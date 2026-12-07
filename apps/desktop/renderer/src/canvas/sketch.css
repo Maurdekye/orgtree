@@ -13,8 +13,11 @@
 .sk-body { flex: 1; min-height: 0; display: flex; padding: 0 12px; }
 .sk-col { flex: none; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 4px 6px; overflow-y: auto; }
 .sk-sep { width: 24px; height: 1px; background: var(--line); margin: 4px 0; flex: none; }
-.sk-tool[aria-pressed=true], .sk-width[aria-pressed=true] { background: var(--accent-soft); color: var(--ink-strong); box-shadow: inset 0 0 0 1px var(--accent); }
+.sk-tool[aria-pressed=true], .sk-width[aria-pressed=true], .sk-size[aria-pressed=true] { background: var(--accent-soft); color: var(--ink-strong); box-shadow: inset 0 0 0 1px var(--accent); }
 .sk-width > span { display: block; width: 20px; border-radius: 4px; background: currentColor; }
+/* Text size (user 2026-12-07): an "A" per size in the labels' font (sketch.ts LABEL_WEIGHT/FAMILY) */
+.sk-sizes { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.sk-size > span { font-family: sans-serif; font-weight: 600; line-height: 1; }
 .sk-color { width: 26px; height: 26px; flex: none; border-radius: 50%; border: 2px solid var(--line); cursor: pointer; padding: 0; }
 .sk-color[aria-pressed=true] { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--ink-strong); }
 .sk-color:focus-visible { outline: 2px dashed var(--accent); outline-offset: 4px; }

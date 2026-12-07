@@ -31,8 +31,12 @@ integ/hubchat-1.7.0 e86b17c). Change both apps together.
 - Every picture attached in the chat's message box and not sent yet has a pencil: Sketch on it (saving replaces the
   file, Cancel keeps it), or Edit sketch for a sketch made there.
 - The sheet: tools down the left (pen, line, arrow, box, text, numbered pin, Pan/Crop), the tool's options down the
-  right (colour and width for pen/line/arrow/box, colour for text and pins, none for Pan/Crop) with Clear, Undo/Redo
-  in the header, Cancel and **Attach** at the bottom. Pins and text are typed in place; a pin drags with its note, a
+  right (colour and width for pen/line/arrow/box, colour and Text size for text, colour for pins, none for Pan/Crop)
+  with Clear, Undo/Redo in the header, Cancel and **Attach** at the bottom. Text size (user 2026-12-07 m8a299d2ba642):
+  Small, Medium, Large, Extra large (`TEXT_SIZES` in canvas/sketch.ts, the widths' unit; Medium is the size every text
+  had before). New text takes the chosen size; with a text being typed or edited, Text size resizes it in place (the
+  field keeps focus; Enter commits one Undo step). The size is the text's stroke width, so the png carries it and
+  older apps draw it right. Pins keep one size. Proof: `sketch-visual.mjs ... --textsize`. Pins and text are typed in place; a pin drags with its note, a
   tap edits it, its × deletes it and the later pins renumber. Pan/Crop's handles size the page (100..2000 px a side).
 - Typing is WYSIWYG (user 2026-12-07): while a text or a pin's note is typed, the page draws it as Enter will commit it
   (sketchsheet.tsx `editStroke`) and the field lies exactly over it in the same font and size at the current zoom

@@ -2,7 +2,8 @@
 // (src/components/Sketch.tsx at integ/hubchat-1.7.0 e86b17c), desktop layout only, with Orgtree's own icons, Escape
 // stack and modal frame; keep the two in step. User rulings 2026-12-06 (docket
 // orgtree-chats-panel-sketch-paperclip-fold-out-sk, after hubchat-take-in-itamar-s-sketch-sketch-on-it-fea): a centred
-// sheet with the tool icons down the left, the tool's own options (colour; width for pen, line, arrow, box) and Clear
+// sheet with the tool icons down the left, the tool's own options (colour; width for pen, line, arrow, box; Text size
+// for text) and Clear
 // down the right, Undo/Redo in the header, Cancel and Attach at the bottom. Pin notes and text are typed in place; a
 // pin drags with its note, a tap edits it, its × deletes it and the others renumber. Pan/Crop moves the content and
 // its handles grow or shrink the page.
@@ -13,7 +14,8 @@ import {
   SketchTextIcon, UndoIcon,
 } from '../icons'
 import {
-  COLORS, exportSketch, extendInPlace, LABEL_FAMILY, LABEL_MAX, LABEL_WEIGHT, labelGeom, MAX_SIDE, nextPin, paintStroke, PICTURE_PIXELS_MAX, sheetSize, sketchName, WIDTHS,
+  COLORS, exportSketch, extendInPlace, LABEL_FAMILY, LABEL_MAX, LABEL_WEIGHT, labelGeom, MAX_SIDE, nextPin, paintStroke, PICTURE_PIXELS_MAX, sheetSize, sketchName, strokeWidth,
+  TEXT_SIZE_DEFAULT, TEXT_SIZES, textSizeOf, WIDTHS,
   type Bg, type Pt, type SketchDoc, type SketchRequest, type SketchTaker, type Stroke, type Tool,
 } from './sketch'
 import { useEsc } from './shared'
@@ -34,8 +36,9 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 const TITLE = { blank: 'Sketch', over: 'Sketch on it', edit: 'Edit sketch' } as const
 /** The page: its size, where the picture under it sits, and the shapes. Undo steps through whole pages. */
 type Page = { w: number; h: number; bg: Bg | null; strokes: Stroke[] }
-/** A label being typed in place: a new pin or text at `at`, or the placed one at `index`. */
-type Editing = { index: number | null; tool: 'pin' | 'text'; at: Pt; value: string }
+/** A label being typed in place: a new pin or text at `at`, or the placed one at `index`. A text's `width` is its size
+ *  (a stroke width, labelGeom): the chosen text size for a new one, its own for a placed one, changed by Text size. */
+type Editing = { index: number | null; tool: 'pin' | 'text'; at: Pt; value: string; width?: number }
 /** A line's width in CSS px in the labels' font (labelGeom) at `size`, measured as the page draws it. */
 let measurer: CanvasRenderingContext2D | null = null
 function textWidth(text: string, size: number): number {
@@ -116,6 +119,7 @@ export function SketchSheet({ req, onClose, take, doc: ownerDocument }: { req: S
   const [tool, setTool] = useState<SheetTool>(edit ? 'pin' : 'pen')
   const [color, setColor] = useState<string>(COLORS[0][0])
   const [thick, setThick] = useState(WIDTHS[1]![0])
+  const [textSize, setTextSize] = useState(TEXT_SIZE_DEFAULT)
   const [editing, setEditing] = useState<Editing | null>(null)
   const [moving, setMoving] = useState<number | null>(null)
   const [asked, setAsked] = useState(false)
@@ -156,7 +160,7 @@ export function SketchSheet({ req, onClose, take, doc: ownerDocument }: { req: S
     if (!g || !pg) return
     paintPage(g, pg, editing?.index ?? moving)
     if (editing) paintStroke(g, editStroke(editing, pg))
-  }, [pg, editing, moving, color, thick])
+  }, [pg, editing, moving, color, thick, textSize])
   const frame = useRef(0)
   const drawLive = () => {
     frame.current = 0
@@ -177,7 +181,7 @@ export function SketchSheet({ req, onClose, take, doc: ownerDocument }: { req: S
   const clear = () => { if (strokes.length) { setEditing(null); commit([]) } }
 
   // ---- typing a pin's note or a text in place; deleting a pin
-  const width = () => Math.max(1, thick * Math.max(pg!.w, pg!.h) / 500)
+  const width = () => strokeWidth(thick, pg!.w, pg!.h)
   // What is typed is committed as typed, less trailing spaces: leading spaces stay, so nothing moves on
   // Enter (user 2026-12-07: the typed text sits exactly where it is drawn).
   const typed = (ed: Editing) => ed.value.trimEnd().slice(0, LABEL_MAX)
@@ -188,10 +192,12 @@ export function SketchSheet({ req, onClose, take, doc: ownerDocument }: { req: S
     if (ed.index !== null) {
       const next: Stroke = { ...p.strokes[ed.index]! }
       if (text.trim()) next.text = text; else delete next.text
+      if (ed.width !== undefined) next.width = ed.width
       return next
     }
     // a pin's disc keeps the medium size; its colour is the chosen one (Hubchat ruling 14:30Z)
-    const s: Stroke = { tool: ed.tool, color, width: ed.tool === 'pin' ? Math.max(1, WIDTHS[1]![0] * Math.max(p.w, p.h) / 500) : width(), pts: [ed.at] }
+    // a text has the chosen text size (user 2026-12-07 m8a299d2ba642)
+    const s: Stroke = { tool: ed.tool, color, width: ed.tool === 'pin' ? strokeWidth(WIDTHS[1]![0], p.w, p.h) : ed.width ?? strokeWidth(textSize, p.w, p.h), pts: [ed.at] }
     if (text.trim()) s.text = text
     if (ed.tool === 'pin') s.n = nextPin(p.strokes)
     return s
@@ -202,7 +208,7 @@ export function SketchSheet({ req, onClose, take, doc: ownerDocument }: { req: S
     const s = editStroke(ed, pg)
     if (ed.index !== null) {
       const old = strokes[ed.index]!
-      if ((old.text ?? '') === (s.text ?? '') || (old.tool === 'text' && !s.text)) return
+      if (((old.text ?? '') === (s.text ?? '') && old.width === s.width) || (old.tool === 'text' && !s.text)) return
       commit(strokes.map((x, i) => (i === ed.index ? s : x)))
       return
     }
@@ -261,12 +267,13 @@ export function SketchSheet({ req, onClose, take, doc: ownerDocument }: { req: S
       const s = strokes[i]!
       if ((s.tool === 'pin' || s.tool === 'text') && labelHit(g, s, p)) {
         if (s.tool === 'pin') { capture(); gesture.current = { kind: 'pin', index: i, from: p, moved: false, origin: pg }; return }
-        setEditing({ index: i, tool: 'text', at: s.pts[0]!, value: s.text ?? '' })
+        setEditing({ index: i, tool: 'text', at: s.pts[0]!, value: s.text ?? '', width: s.width })
         return
       }
     }
     // a new pin or text: placed, then typed in place
-    if (tool === 'pin' || tool === 'text') { setEditing({ index: null, tool, at: p, value: '' }); return }
+    if (tool === 'pin') { setEditing({ index: null, tool, at: p, value: '' }); return }
+    if (tool === 'text') { setEditing({ index: null, tool, at: p, value: '', width: strokeWidth(textSize, pg.w, pg.h) }); return }
     capture()
     gesture.current = { kind: 'draw' }
     live.current = { tool, color, width: width(), pts: [p] }
@@ -415,6 +422,17 @@ export function SketchSheet({ req, onClose, take, doc: ownerDocument }: { req: S
   const colorBtn = ([c, l]: readonly [string, string]) =>
     <button key={c} type="button" className="sk-color" style={{ background: c }} title={l} aria-label={l}
       aria-pressed={color === c} onClick={() => setColor(c)} />
+  // Text size (Hubchat's Sketch.tsx): for a text, or the text being edited (it resizes in place: the field keeps focus,
+  // so a press here doesn't end the edit; Enter commits it as one step of Undo). The size also stays for the next text.
+  const sizing = tool === 'text' || editing?.tool === 'text'
+  const sizeNow = editing?.tool === 'text' && editing.width !== undefined && pg ? textSizeOf(editing.width, pg.w, pg.h) : textSize
+  const chooseSize = (u: number) => {
+    setTextSize(u)
+    if (editing?.tool === 'text' && pg) setEditing({ ...editing, width: strokeWidth(u, pg.w, pg.h) })
+  }
+  const sizeBtn = ([u, l]: [number, string]) =>
+    <button key={u} type="button" className="iconbtn sk-size" title={l} aria-label={l} aria-pressed={sizeNow === u}
+      onMouseDown={(e) => { if (editing) e.preventDefault() }} onClick={() => chooseSize(u)}><span style={{ fontSize: Math.round(7 + u * 3.6) }}>A</span></button>
   const widthBtn = ([w, l]: [number, string]) =>
     <button key={w} type="button" className="iconbtn sk-width" title={l} aria-label={l}
       aria-pressed={thick === w} onClick={() => setThick(w)}><span style={{ height: Math.max(2, w * 2.2) }} /></button>
@@ -446,7 +464,8 @@ export function SketchSheet({ req, onClose, take, doc: ownerDocument }: { req: S
           </div>
           <div className="sk-col sk-right" role="toolbar" aria-orientation="vertical" aria-label="Tool options">
             {HAS_COLOR(tool) ? <>{COLORS.map(colorBtn)}<span className="sk-sep" /></> : null}
-            {HAS_WIDTH(tool) ? <>{WIDTHS.map(widthBtn)}<span className="sk-sep" /></> : null}
+            {sizing ? <><span className="sk-sizes" role="group" aria-label="Text size">{TEXT_SIZES.map(sizeBtn)}</span><span className="sk-sep" /></> : null}
+            {HAS_WIDTH(tool) && !sizing ? <>{WIDTHS.map(widthBtn)}<span className="sk-sep" /></> : null}
             <button type="button" className="iconbtn sk-clear" disabled={!strokes.length} onClick={clear} title="Clear" aria-label="Clear"><DeleteIcon fontSize="inherit" /></button>
           </div>
         </div>
