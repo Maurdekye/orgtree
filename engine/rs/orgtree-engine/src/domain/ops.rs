@@ -5315,4 +5315,100 @@ mod hire_at_limit_pg_tests {
         })).await;
         assert!(unprobed.is_ok(), "unprobed fixture must still allow hires: {unprobed:?}");
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires an isolated orginbox_queue_fixture database"]
+    async fn template_apply_picks_limited_subscription_over_metered_key_with_warning() {
+        let url = std::env::var("ORGTREE_ORGINBOX_TEST_URL").expect("explicit synthetic fixture URL");
+        let cfg: tokio_postgres::Config = url.parse().unwrap();
+        assert_eq!(cfg.get_dbname(), Some("orginbox_queue_fixture"));
+        assert_eq!(cfg.get_user(), Some("orginbox_queue_fixture"));
+        let (mut c, connection) = cfg.connect(tokio_postgres::NoTls).await.unwrap();
+        tokio::spawn(async move { let _ = connection.await; });
+        c.batch_execute("DROP SCHEMA IF EXISTS ot CASCADE; DROP TABLE IF EXISTS public.ot_migrations").await.unwrap();
+        crate::migrate::run(&mut c, &|_| {}).await.unwrap();
+
+        let root = std::path::PathBuf::from(std::env::var("ORGTREE_ORGINBOX_TEST_ROOT").expect("owned engine root"));
+        let mut engine = Engine::for_tests(root);
+        let mgr = deadpool_postgres::Manager::from_config(
+            cfg,
+            tokio_postgres::NoTls,
+            deadpool_postgres::ManagerConfig { recycling_method: deadpool_postgres::RecyclingMethod::Fast },
+        );
+        Arc::get_mut(&mut engine).unwrap().db = deadpool_postgres::Pool::builder(mgr)
+            .max_size(8)
+            .runtime(deadpool_postgres::Runtime::Tokio1)
+            .build()
+            .unwrap();
+
+        let org_id: i64 = c.query_one(
+            "INSERT INTO ot.orgs(uuid,slug,name,settings) VALUES(gen_random_uuid(),'tpl-key-org','Tpl Key Org','{}') RETURNING id",
+            &[],
+        ).await.unwrap().get(0);
+        let org = Arc::new(crate::orgs::provisional(org_id, "tpl-key-org".into(), "tpl-key-org".into(), "Tpl Key Org".into()));
+        engine.orgs.insert((*org).clone());
+        let future = chrono::Utc::now() + chrono::Duration::hours(36);
+        let reset = crate::util::iso(future);
+
+        let mut o1 = sub_acct("openai", "openai-1", "authenticated");
+        o1.email = Some("secret-owner@example.com".into());
+        let o_key = AccountInfo {
+            id: "openai-key".into(), provider: "openai".into(), kind: "apikey".into(),
+            label: "openai-key".into(), email: None, tint_ordinal: 0, auth: "authenticated".into(),
+            config_dir: None, enabled: true, origin_org: None, marks: Default::default(),
+            ord: 0, ambient: false, credential: 0, harness: None,
+        };
+        let mut o_key_lim = o_key.clone();
+        o_key_lim.id = "openai-key-lim".into();
+        o_key_lim.label = "openai-key-lim".into();
+        o_key_lim.marks.insert("default".into(), (future, "observed".into()));
+        Arc::get_mut(&mut engine).unwrap().accounts = Accounts::for_tests(vec![o1.clone(), o_key, o_key_lim]);
+        let mut st = State { probed: true, ..Default::default() };
+        st.codex = CliStatus { installed: true, connected: false, path: Some(std::env::current_exe().unwrap()), ..Default::default() };
+        engine.providers.state.store(Arc::new(st));
+        engine.usage.put_for_tests(&crate::usage::codex_key(o1.config_dir.as_deref()), &json!({
+            "available": true,
+            "limits": [{ "kind": "weekly_all", "group": "codex", "label": "7 d", "percent": 100.0, "is_active": true, "resets_at": reset }]
+        }), std::time::Duration::ZERO);
+
+        let av = crate::domain::templates::avail(&engine, &org.slug);
+        let tpl: crate::domain::templates::Template = serde_json::from_value(json!({
+            "id": "tpl-auto-key", "name": "tpl-auto-key",
+            "agents": [
+                { "name": "tpl-auto", "tier": "sol" },
+                { "name": "tpl-explicit-key", "tier": "sol", "account": "openai-key" }
+            ]
+        })).unwrap();
+        let (planned, blocked) = crate::domain::templates::plan(&tpl, &crate::domain::templates::Choices::default(), &av, &[]).unwrap();
+        assert!(blocked.is_empty(), "neither slot should be blocked: {blocked:?}");
+        assert_eq!(planned[0].account.as_deref(), Some("openai-1"), "auto template slot must land on limited openai-1, not openai-key");
+        assert_eq!(planned[1].account.as_deref(), Some("openai-key"), "explicit template key slot must keep openai-key");
+
+        let req_auto = crate::domain::templates::hire_request(&planned[0], false);
+        let out_auto = run(&engine, &org, Actor::User, &req_auto).await.expect("template auto hire on limited openai-1 must succeed");
+        let auto_acct: Option<String> = c.query_one("SELECT account FROM ot.agents WHERE org_id=$1 AND name='tpl-auto'", &[&org_id]).await.unwrap().get(0);
+        assert_eq!(auto_acct.as_deref(), Some("openai-1"));
+        assert_eq!(out_auto["limit_warning"]["account"], json!("openai-1"));
+        let out_text = serde_json::to_string(&out_auto).unwrap();
+        assert!(out_text.contains("openai-1") && out_text.contains("7 d"), "template hire must emit limit warning: {out_text}");
+        assert!(!out_text.contains("secret-owner@example.com"), "warnings must never leak owner email");
+
+        let req_exp = crate::domain::templates::hire_request(&planned[1], false);
+        let out_exp = run(&engine, &org, Actor::User, &req_exp).await.expect("explicit template key hire must succeed");
+        let exp_acct: Option<String> = c.query_one("SELECT account FROM ot.agents WHERE org_id=$1 AND name='tpl-explicit-key'", &[&org_id]).await.unwrap().get(0);
+        assert_eq!(exp_acct.as_deref(), Some("openai-key"));
+        assert!(out_exp.get("limit_warning").is_none());
+
+        // Configured org default_account = openai-key-lim (at limit) with no allowed subscription: explicit default key must still work with warning.
+        crate::org_accounts::set(&org.slug, ["openai-1".to_string(), "openai-key".to_string()].into_iter().collect());
+        c.execute("UPDATE ot.orgs SET settings = settings || '{\"default_account\":\"openai-key-lim\"}'::jsonb WHERE id = $1", &[&org_id]).await.unwrap();
+        let out_def_key = run(&engine, &org, Actor::User, &json!({
+            "op": "hire", "name": "def-key-seat", "tier": "sol", "grant": 0, "charter": "Key default."
+        })).await;
+        crate::org_accounts::set(&org.slug, Default::default());
+        let out_def_key = out_def_key.expect("explicit org default_account metered key at limit must not refuse");
+        let def_acct: Option<String> = c.query_one("SELECT account FROM ot.agents WHERE org_id=$1 AND name='def-key-seat'", &[&org_id]).await.unwrap().get(0);
+        assert_eq!(def_acct.as_deref(), Some("openai-key-lim"));
+        assert_eq!(out_def_key["limit_warning"]["account"], json!("openai-key-lim"));
+    }
 }

@@ -2107,6 +2107,141 @@ mod tests {
         let (planned2, _) = plan(&tpl, &Choices::default(), &av2, &[]).unwrap();
         assert_eq!(planned2[0].account.as_deref(), Some("openai-1"), "account with room must beat limited account even if limited resets sooner");
     }
+
+    #[test]
+    fn plan_excludes_metered_non_openrouter_keys_from_auto_selection_and_keeps_explicit_and_openrouter() {
+        let root = std::env::temp_dir().join(format!("orgtree-tpl-metered-{}", uuid::Uuid::new_v4()));
+        let mut engine = Engine::for_tests(root);
+        let now = chrono::Utc::now();
+        let r_late = crate::util::iso(now + chrono::Duration::hours(48));
+        let r_soon = crate::util::iso(now + chrono::Duration::hours(2));
+
+        let sub = |provider: &str, id: &str, email: &str| crate::accounts::AccountInfo {
+            id: id.into(), provider: provider.into(), kind: "subscription".into(),
+            label: id.into(), email: Some(email.into()), tint_ordinal: 0, auth: "authenticated".into(),
+            config_dir: Some(format!("synthetic/{id}")), enabled: true, origin_org: None,
+            marks: Default::default(), ord: 0, ambient: false, credential: 0, harness: None,
+        };
+        let apikey = |provider: &str, id: &str, harness: Option<&str>| crate::accounts::AccountInfo {
+            id: id.into(), provider: provider.into(), kind: "apikey".into(),
+            label: id.into(), email: None, tint_ordinal: 0, auth: "authenticated".into(),
+            config_dir: None, enabled: true, origin_org: None,
+            marks: Default::default(), ord: 0, ambient: false, credential: 0, harness: harness.map(str::to_string),
+        };
+
+        let o1 = sub("openai", "openai-1", "secret-owner@example.com");
+        let o_key = apikey("openai", "openai-key", None);
+        let c1 = sub("claude", "claude-1", "secret-claude@example.com");
+        let or1 = apikey("openrouter", "openrouter-1", Some("opencode"));
+        let or2 = apikey("openrouter", "openrouter-2", Some("opencode"));
+
+        let e_mut = std::sync::Arc::get_mut(&mut engine).unwrap();
+        e_mut.settings = crate::settings::AppSettings::new(json!({ "openrouter": { "key_set": true } }));
+        e_mut.accounts = crate::accounts::Accounts::for_tests(vec![o1.clone(), o_key.clone(), c1.clone(), or1.clone(), or2.clone()]);
+        let exe = Some(std::env::current_exe().unwrap());
+        let mut st = crate::providers::State { probed: true, ..Default::default() };
+        st.codex = crate::providers::CliStatus { installed: true, connected: false, path: exe.clone(), ..Default::default() };
+        st.claude = crate::providers::CliStatus { installed: true, connected: false, path: exe.clone(), ..Default::default() };
+        st.opencode = crate::providers::CliStatus { installed: true, connected: false, path: exe, ..Default::default() };
+        st.openrouter.push(("or-fixture".into(), 1.0, "fixture/model".into(), "fixture".into(), "".into(), "F".into(), "fixture".into()));
+        engine.providers.state.store(std::sync::Arc::new(st));
+
+        // 1. Exact bounce case: native Codex signed out, no configured/saved account,
+        //    subscription openai-1 at 100% 7 d limit, metered openai-key with room ->
+        //    template auto-planning MUST pick openai-1 (never openai-key) with a structured limit warning (no email).
+        engine.usage.put_for_tests(&crate::usage::codex_key(o1.config_dir.as_deref()), &json!({
+            "available": true,
+            "limits": [{ "kind": "weekly_all", "group": "codex", "label": "7 d", "percent": 100.0, "is_active": true, "resets_at": r_late }]
+        }), std::time::Duration::ZERO);
+        let av = avail(&engine, "tpl-metered-org");
+        let auto_tpl: Template = serde_json::from_value(json!({
+            "id": "t-auto", "name": "t-auto",
+            "agents": [{ "name": "lead", "tier": "sol" }]
+        })).unwrap();
+        let (planned, blocked) = plan(&auto_tpl, &Choices::default(), &av, &[]).unwrap();
+        assert!(blocked.is_empty(), "at-limit subscription must keep slot unblocked: {blocked:?}");
+        assert_eq!(planned[0].account.as_deref(), Some("openai-1"), "auto-selection must pick limited subscription openai-1, never metered openai-key");
+        let preview = plan_json(&auto_tpl, &planned, &blocked);
+        assert_eq!(preview["agents"][0]["limit_warning"]["account"], json!("openai-1"), "preview must carry structured limit_warning for openai-1: {preview}");
+        assert_eq!(preview["agents"][0]["limit_warning"]["window"], json!("7 d"));
+        assert_eq!(preview["agents"][0]["limit_warning"]["percent"], json!(100.0));
+        assert_eq!(preview["agents"][0]["limit_warning"]["resets_at"], json!(r_late));
+        assert!(!serde_json::to_string(&preview).unwrap().contains("secret-owner@example.com"), "preview warning must never leak email");
+
+        // 2. Explicit saved template choice for metered key stays honored.
+        let explicit_tpl: Template = serde_json::from_value(json!({
+            "id": "t-explicit", "name": "t-explicit",
+            "agents": [{ "name": "lead", "tier": "sol", "account": "openai-key" }]
+        })).unwrap();
+        let (planned_exp, blocked_exp) = plan(&explicit_tpl, &Choices::default(), &av, &[]).unwrap();
+        assert!(blocked_exp.is_empty());
+        assert_eq!(planned_exp[0].account.as_deref(), Some("openai-key"), "explicit saved template key choice must be preserved");
+        assert!(plan_json(&explicit_tpl, &planned_exp, &blocked_exp)["agents"][0].get("limit_warning").is_none());
+
+        // 3. Explicit configured default_account naming a metered key stays honored.
+        let mut av_def = av.clone();
+        av_def.default_account = Some("openai-key".into());
+        let (planned_def, _) = plan(&auto_tpl, &Choices::default(), &av_def, &[]).unwrap();
+        assert_eq!(planned_def[0].account.as_deref(), Some("openai-key"), "explicit default_account key must stay usable");
+
+        // 4. Both subscription and metered key limited (key resets sooner): earliest-reset branch MUST still pick openai-1.
+        let mut o_key_marked = o_key.clone();
+        o_key_marked.marks.insert("default".into(), (now + chrono::Duration::hours(1), "observed".into()));
+        std::sync::Arc::get_mut(&mut engine).unwrap().accounts = crate::accounts::Accounts::for_tests(vec![
+            o1.clone(), o_key_marked, c1.clone(), or1.clone(), or2.clone(),
+        ]);
+        let av_both = avail(&engine, "tpl-metered-org");
+        let (planned_both, blocked_both) = plan(&auto_tpl, &Choices::default(), &av_both, &[]).unwrap();
+        assert!(blocked_both.is_empty());
+        assert_eq!(planned_both[0].account.as_deref(), Some("openai-1"), "earliest-reset branch must never pick metered openai-key");
+
+        // 5. OpenRouter exception preserved: keys auto-select by room, then soonest reset.
+        engine.usage.put_for_tests("openrouter-1", &json!({
+            "available": true,
+            "limits": [{ "kind": "spend", "group": "credits", "label": "$5 of $5 cap", "percent": 100.0, "is_active": true, "resets_at": r_late }]
+        }), std::time::Duration::ZERO);
+        engine.usage.put_for_tests("openrouter-2", &json!({
+            "available": true,
+            "limits": [{ "kind": "spend", "group": "credits", "label": "$1 of $5 cap", "percent": 20.0, "is_active": false, "resets_at": r_late }]
+        }), std::time::Duration::ZERO);
+        let or_tpl: Template = serde_json::from_value(json!({
+            "id": "t-or", "name": "t-or",
+            "agents": [{ "name": "router", "tier": "or-fixture" }]
+        })).unwrap();
+        let av_or = avail(&engine, "tpl-metered-org");
+        let (planned_or, blocked_or) = plan(&or_tpl, &Choices::default(), &av_or, &[]).unwrap();
+        assert!(blocked_or.is_empty());
+        assert_eq!(planned_or[0].account.as_deref(), Some("openrouter-2"), "OpenRouter auto-selection keeps keys and picks key with room");
+
+        engine.usage.put_for_tests("openrouter-2", &json!({
+            "available": true,
+            "limits": [{ "kind": "spend", "group": "credits", "label": "$5 of $5 cap", "percent": 100.0, "is_active": true, "resets_at": r_soon }]
+        }), std::time::Duration::ZERO);
+        let av_or2 = avail(&engine, "tpl-metered-org");
+        let (planned_or2, blocked_or2) = plan(&or_tpl, &Choices::default(), &av_or2, &[]).unwrap();
+        assert!(blocked_or2.is_empty());
+        assert_eq!(planned_or2[0].account.as_deref(), Some("openrouter-2"), "when all OpenRouter keys are limited, pick soonest reset");
+        assert_eq!(plan_json(&or_tpl, &planned_or2, &blocked_or2)["agents"][0]["limit_warning"]["account"], json!("openrouter-2"));
+
+        // 6. Key-only non-OpenRouter provider (no subscription, native signed out): never auto-selects the metered key.
+        std::sync::Arc::get_mut(&mut engine).unwrap().accounts = crate::accounts::Accounts::for_tests(vec![o_key.clone(), c1]);
+        let av_key_only = avail(&engine, "tpl-metered-org");
+        let (planned_ko, blocked_ko) = plan(&auto_tpl, &Choices::default(), &av_key_only, &[]).unwrap();
+        assert_eq!(blocked_ko, vec!["lead".to_string()], "key-only slot without explicit account must block rather than auto-picking metered key");
+        assert_eq!(planned_ko[0].account, None);
+        let fallback_tpl: Template = serde_json::from_value(json!({
+            "id": "t-fb", "name": "t-fb",
+            "agents": [{ "name": "lead", "tier": "sol", "fallback": ["opus"] }]
+        })).unwrap();
+        let (planned_fb, blocked_fb) = plan(&fallback_tpl, &Choices::default(), &av_key_only, &[]).unwrap();
+        assert!(blocked_fb.is_empty());
+        assert_eq!(planned_fb[0].tier.as_deref(), Some("opus"), "key-only tier should fall back to signed-in subscription tier");
+        assert_eq!(planned_fb[0].account.as_deref(), Some("claude-1"));
+        // Explicit saved key on key-only machine still works.
+        let (planned_ko_exp, blocked_ko_exp) = plan(&explicit_tpl, &Choices::default(), &av_key_only, &[]).unwrap();
+        assert!(blocked_ko_exp.is_empty());
+        assert_eq!(planned_ko_exp[0].account.as_deref(), Some("openai-key"));
+    }
 }
 
 #[cfg(test)]
