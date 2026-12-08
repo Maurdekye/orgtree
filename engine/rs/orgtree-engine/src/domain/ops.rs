@@ -566,16 +566,67 @@ fn host_signed_in_for_hire(engine: &Engine, provider: &str) -> bool {
     }
 }
 
-/// Whether the org has an enabled, org-allowed API key for `provider` (used
-/// only for a clearer refusal message when no subscription login is signed in;
-/// hires never auto-pick a metered API key).
+/// Whether `account` (`None` = native primary) offers `tier`/`version` in its
+/// own catalog/model list. Non-Muse, non-conditional tiers always return true.
 #[nolog]
-fn has_any_signed_in_apikey(engine: &Engine, org_slug: &str, provider: &str) -> bool {
+fn login_offers_model(engine: &Engine, tier: &str, version: Option<&str>, account: Option<&str>) -> bool {
+    if catalog::is_muse(tier) {
+        let view = engine.accounts.view();
+        let login = account.and_then(|id| view.get(id)).filter(|a| a.provider == catalog::MUSE);
+        return matches!(
+            crate::providers::muse_offer(engine, login, &catalog::model_for(tier, version)),
+            crate::providers::MuseOffer::Offered(_)
+        );
+    }
+    if catalog::claude_conditional(tier) {
+        let view = engine.accounts.view();
+        let login = account.and_then(|id| view.get(id)).filter(|a| a.provider == catalog::CLAUDE);
+        return matches!(
+            crate::providers::claude_offer(engine, login, tier),
+            crate::providers::ClaudeOffer::Offered(_)
+        );
+    }
+    true
+}
+
+/// When the provider's native default login is compatible but currently at its
+/// limit, return a compatible registered subscription account that has room or
+/// resets strictly sooner (never auto-picking a metered non-OpenRouter key).
+#[nolog]
+fn prefer_best_over_limited_native(
+    engine: &Engine,
+    org_slug: &str,
+    tier: &str,
+    version: Option<&str>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<String> {
+    let native_lim = crate::usage::account_limit_detail(engine, None, tier, now)?;
+    let best = crate::org_accounts::best_allowed_for(engine, org_slug, tier, version)?;
+    let view = engine.accounts.view();
+    let best_lim = view.get(&best).and_then(|a| crate::usage::account_limit_detail(engine, Some(a), tier, now));
+    let take_best = match best_lim {
+        None => true,
+        Some(bl) => match (bl.reset_ts().filter(|t| t.timestamp() > 0), native_lim.reset_ts().filter(|t| t.timestamp() > 0)) {
+            (Some(bt), Some(nt)) => bt < nt,
+            (Some(_), None) => true,
+            _ => false,
+        },
+    };
+    take_best.then_some(best)
+}
+
+/// Whether the org has an enabled, org-allowed, model-compatible API key for
+/// `tier`/`version` (used only for a clearer refusal message when no
+/// subscription login is signed in; hires never auto-pick a metered API key).
+#[nolog]
+fn has_any_signed_in_apikey(engine: &Engine, org_slug: &str, tier: &str, version: Option<&str>) -> bool {
+    let provider = catalog::provider_of(tier);
     engine.accounts.view().all().into_iter().any(|a| {
         a.provider == provider
             && a.is_apikey()
             && a.available_to(Some(org_slug))
             && crate::accounts::active(engine, provider, Some(a))
+            && login_offers_model(engine, tier, version, Some(&a.id))
     })
 }
 
@@ -1907,6 +1958,7 @@ async fn hire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>, 
     let now = chrono::Utc::now();
     let provider = catalog::provider_of(&tier);
     let or_tier = catalog::is_openrouter(&tier);
+    let version = pinned(&sc);
     let mut limited_default: Option<String> = None;
     let selected = if let Some(raw) = explicit {
         validate_hire_account(engine, &org.slug, &tier, Some(raw))?;
@@ -1918,12 +1970,19 @@ async fn hire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>, 
                 if validate_hire_account(engine, &org.slug, &tier, Some(raw)).is_err() {
                     return false;
                 }
+                let default_id = match crate::accounts::choice(Some(raw)) {
+                    crate::accounts::Choice::Account(id) => Some(id),
+                    _ => None,
+                };
+                if !login_offers_model(engine, &tier, version, default_id.as_deref()) {
+                    return false;
+                }
                 // Keep org default when it has room; if it is at its limit, let
-                // auto-placement below prefer another signed-in account with room
-                // (or soonest reset if all are limited), falling back to this
-                // configured default if no subscription account is signed in.
-                match crate::accounts::choice(Some(raw)) {
-                    crate::accounts::Choice::Account(id) => {
+                // auto-placement below prefer another compatible signed-in account
+                // with room (or soonest reset if all are limited), falling back
+                // to this configured default if no compatible subscription exists.
+                match default_id {
+                    Some(id) => {
                         let view = engine.accounts.view();
                         let has_room = view.get(&id).is_some_and(|a| crate::usage::account_limit_detail(engine, Some(a), &tier, now).is_none());
                         if !has_room {
@@ -1931,7 +1990,7 @@ async fn hire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>, 
                         }
                         has_room
                     }
-                    _ => true,
+                    None => true,
                 }
             })
     };
@@ -1940,21 +1999,23 @@ async fn hire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>, 
         _ => None,
     };
     // Auto-place omitted accounts: OpenRouter always binds a key; other
-    // providers auto-place when the default login is switched off, signed out,
-    // or limited (preferring accounts with room, then soonest reset; never
-    // auto-picking a metered API key).
+    // providers auto-place when the native login is switched off, signed out,
+    // does not offer the model/version, or is limited (preferring compatible
+    // accounts with room, then soonest reset; never auto-picking a metered
+    // non-OpenRouter API key).
     if account.is_none() && !catalog::is_langserver(&tier) {
         let native_lane = crate::org_accounts::default_lane(provider);
         let native_allowed = crate::org_accounts::allowed(Some(&org.slug), &native_lane);
-        let native_ready = !or_tier && native_allowed && host_signed_in_for_hire(engine, provider);
-        if or_tier || !native_ready {
-            match (explicit.is_none() || or_tier, crate::org_accounts::best_allowed(engine, &org.slug, &tier)) {
+        let native_signed_in = !or_tier && native_allowed && host_signed_in_for_hire(engine, provider);
+        let native_offers = native_signed_in && login_offers_model(engine, &tier, version, None);
+        if or_tier || !native_signed_in {
+            match (explicit.is_none() || or_tier, crate::org_accounts::best_allowed_for(engine, &org.slug, &tier, version)) {
                 (true, Some(best)) => account = Some(best),
                 (true, None) if !or_tier && limited_default.is_some() => account = limited_default.take(),
                 _ if or_tier => refuse!(Conflict, "no OpenRouter key this org uses can run {tier} now; name one, or add or switch on \
                                                    a key in App settings › Providers › OpenRouter (Org settings › Accounts)"),
                 _ if !native_allowed => refuse!(Conflict, "{}", crate::org_accounts::refusal(engine, &org.slug, &native_lane, provider)),
-                _ if has_any_signed_in_apikey(engine, &org.slug, provider) => refuse!(
+                _ if has_any_signed_in_apikey(engine, &org.slug, &tier, version) => refuse!(
                     Conflict,
                     "no subscription {} account is signed in for this organization; select an API-key account explicitly to hire {tier}",
                     catalog::provider_label(provider)
@@ -1965,25 +2026,22 @@ async fn hire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>, 
                     catalog::provider_label(provider)
                 ),
             }
+        } else if explicit.is_none() && !native_offers {
+            // Native is signed in & allowed, but its catalog/model list does not
+            // offer this tier/version: place on a compatible registered login
+            // (or configured limited default); if none exists, fall through to
+            // claude_admit / muse_admit for the exact catalog refusal.
+            if let Some(best) = crate::org_accounts::best_allowed_for(engine, &org.slug, &tier, version) {
+                account = Some(best);
+            } else if let Some(def) = limited_default.take() {
+                account = Some(def);
+            }
         } else if explicit.is_none() {
-            // Native is signed in & allowed; if native is currently at its limit,
-            // prefer a signed-in account with room or an earlier reset.
-            if let Some(native_lim) = crate::usage::account_limit_detail(engine, None, &tier, now) {
-                if let Some(best) = crate::org_accounts::best_allowed(engine, &org.slug, &tier) {
-                    let view = engine.accounts.view();
-                    let best_lim = view.get(&best).and_then(|a| crate::usage::account_limit_detail(engine, Some(a), &tier, now));
-                    let take_best = match best_lim {
-                        None => true,
-                        Some(bl) => match (bl.reset_ts().filter(|t| t.timestamp() > 0), native_lim.reset_ts().filter(|t| t.timestamp() > 0)) {
-                            (Some(bt), Some(nt)) => bt < nt,
-                            (Some(_), None) => true,
-                            _ => false,
-                        },
-                    };
-                    if take_best {
-                        account = Some(best);
-                    }
-                }
+            // Native is signed in, allowed, and offers this tier/version; if
+            // native is currently at its limit, prefer a compatible account with
+            // room or an earlier reset.
+            if let Some(best) = prefer_best_over_limited_native(engine, &org.slug, &tier, version, now) {
+                account = Some(best);
             }
         }
     }
@@ -1994,7 +2052,7 @@ async fn hire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>, 
             let view = engine.accounts.view();
             let lands = account.as_deref().and_then(|id| view.get(id));
             if !matches!(crate::providers::claude_offer(engine, lands, &tier), crate::providers::ClaudeOffer::Offered(_)) {
-                if let Some(best) = crate::org_accounts::best_allowed(engine, &org.slug, &tier) {
+                if let Some(best) = crate::org_accounts::best_allowed_for(engine, &org.slug, &tier, version) {
                     account = Some(best);
                 }
             }
@@ -2005,10 +2063,10 @@ async fn hire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>, 
     // best allowed, or the user's own) must offer the model, and its level
     // must be one that model names there
     if catalog::is_muse(&tier) {
-        muse_admit(engine, &tier, pinned(&sc), account.as_deref())?;
+        muse_admit(engine, &tier, version, account.as_deref())?;
         if let Some(e) = str_arg(req, "effort") {
             let view = engine.accounts.view();
-            crate::providers::check_effort_on(engine, &tier, pinned(&sc), account.as_deref().and_then(|id| view.get(id)), e)?;
+            crate::providers::check_effort_on(engine, &tier, version, account.as_deref().and_then(|id| view.get(id)), e)?;
         }
     }
     // Ordinary hires without placement retain historical append ordering.
@@ -2359,34 +2417,6 @@ async fn rehire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
     if !engine.settings.provider_enabled(provider) {
         refuse!(Conflict, "provider is disabled for {tier}");
     }
-    let explicit_acct = str_arg(req, "account");
-    let target_raw = explicit_acct.or(n.account.as_deref());
-    validate_hire_account(engine, &org.slug, &tier, target_raw)?;
-    let mut auto_rehire_account: Option<String> = None;
-    if target_raw.is_none() && !catalog::is_langserver(&tier) {
-        let or_tier = catalog::is_openrouter(&tier);
-        let native_lane = crate::org_accounts::default_lane(provider);
-        let native_allowed = crate::org_accounts::allowed(Some(&org.slug), &native_lane);
-        let native_ready = !or_tier && native_allowed && host_signed_in_for_hire(engine, provider);
-        if or_tier || !native_ready {
-            match crate::org_accounts::best_allowed(engine, &org.slug, &tier) {
-                Some(best) => auto_rehire_account = Some(best),
-                None if or_tier => refuse!(Conflict, "no OpenRouter key this org uses can run {tier} now; name one, or add or switch on \
-                                                      a key in App settings › Providers › OpenRouter (Org settings › Accounts)"),
-                None if !native_allowed => refuse!(Conflict, "{}", crate::org_accounts::refusal(engine, &org.slug, &native_lane, provider)),
-                None if has_any_signed_in_apikey(engine, &org.slug, provider) => refuse!(
-                    Conflict,
-                    "no subscription {} account is signed in for this organization; select an API-key account explicitly to rehire {tier}",
-                    catalog::provider_label(provider)
-                ),
-                None => refuse!(
-                    Conflict,
-                    "no compatible {} account is signed in for this organization; sign in to rehire {tier}",
-                    catalog::provider_label(provider)
-                ),
-            }
-        }
-    }
     // the version it comes back on: its stored setting (latest stays latest, a pin stays), latest on another tier,
     // or the one the rehire names (USER 2026-11-18 m62f2d7627923)
     let mut restored = n.scope.clone();
@@ -2395,7 +2425,102 @@ async fn rehire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
         let choice = match catalog::version_choice(&tier, raw) { Ok(c) => c, Err(why) => refuse!(BadRequest, "{why}") };
         if let Some(next) = version_change(&restored, choice.as_deref()) { restored = next; }
     }
-    muse_admit(engine, &tier, pinned(&restored), auto_rehire_account.as_deref().or(target_raw))?;
+    let version = pinned(&restored);
+    let now = chrono::Utc::now();
+    let or_tier = catalog::is_openrouter(&tier);
+    let explicit_acct = str_arg(req, "account");
+    let mut auto_rehire_account: Option<String> = None;
+    let mut rehire_account_notice: Option<String> = None;
+    if let Some(raw) = explicit_acct {
+        // Explicit selector is validated strictly as named; never overridden.
+        validate_hire_account(engine, &org.slug, &tier, Some(raw))?;
+        if or_tier && !matches!(crate::accounts::choice(Some(raw)), crate::accounts::Choice::Account(_)) {
+            match crate::org_accounts::best_allowed_for(engine, &org.slug, &tier, version) {
+                Some(best) => auto_rehire_account = Some(best),
+                None => refuse!(Conflict, "no OpenRouter key this org uses can run {tier} now; name one, or add or switch on \
+                                           a key in App settings › Providers › OpenRouter (Org settings › Accounts)"),
+            }
+        }
+    } else if !catalog::is_langserver(&tier) {
+        // Omitted selector (e.g. desktop Restore or orgtree_rehire without account):
+        // preserve a valid, compatible saved binding (even if at limit); if the
+        // saved login signed out, was turned off, is org-disallowed, or no longer
+        // offers the model, fall back to a compatible signed-in account (never
+        // auto-picking a metered non-OpenRouter API key), refusing only when none exists.
+        let native_lane = crate::org_accounts::default_lane(provider);
+        let native_allowed = crate::org_accounts::allowed(Some(&org.slug), &native_lane);
+        let native_signed_in = !or_tier && native_allowed && host_signed_in_for_hire(engine, provider);
+        let native_offers = native_signed_in && login_offers_model(engine, &tier, version, None);
+        if let Some(saved) = n.account.as_deref() {
+            let saved_valid = validate_hire_account(engine, &org.slug, &tier, Some(saved)).is_ok();
+            let saved_offers = saved_valid && login_offers_model(engine, &tier, version, Some(saved));
+            if !saved_offers {
+                if native_offers {
+                    let chosen = prefer_best_over_limited_native(engine, &org.slug, &tier, version, now)
+                        .unwrap_or_else(|| native_lane.clone());
+                    rehire_account_notice = Some(format!("saved account {saved} is unavailable for {tier}; restored on {chosen}"));
+                    auto_rehire_account = Some(chosen);
+                } else {
+                    match crate::org_accounts::best_allowed_for(engine, &org.slug, &tier, version) {
+                        Some(best) => {
+                            rehire_account_notice = Some(format!("saved account {saved} is unavailable for {tier}; restored on {best}"));
+                            auto_rehire_account = Some(best);
+                        }
+                        None if saved_valid => {
+                            // Saved login is signed in & allowed, only failed catalog offer,
+                            // and no other login offers it either: let muse_admit/claude_admit
+                            // below return the exact catalog refusal.
+                        }
+                        None if or_tier => refuse!(Conflict, "no OpenRouter key this org uses can run {tier} now; name one, or add or switch on \
+                                                              a key in App settings › Providers › OpenRouter (Org settings › Accounts)"),
+                        None if !native_allowed => refuse!(Conflict, "{}", crate::org_accounts::refusal(engine, &org.slug, &native_lane, provider)),
+                        None if has_any_signed_in_apikey(engine, &org.slug, &tier, version) => refuse!(
+                            Conflict,
+                            "no subscription {} account is signed in for this organization; select an API-key account explicitly to rehire {tier}",
+                            catalog::provider_label(provider)
+                        ),
+                        None => refuse!(
+                            Conflict,
+                            "no compatible {} account is signed in for this organization; sign in to rehire {tier}",
+                            catalog::provider_label(provider)
+                        ),
+                    }
+                }
+            }
+        } else if !native_offers {
+            if native_signed_in {
+                if let Some(best) = crate::org_accounts::best_allowed_for(engine, &org.slug, &tier, version) {
+                    rehire_account_notice = Some(format!("default sign-in ({native_lane}) does not offer {tier}; restored on {best}"));
+                    auto_rehire_account = Some(best);
+                }
+            } else {
+                match crate::org_accounts::best_allowed_for(engine, &org.slug, &tier, version) {
+                    Some(best) => auto_rehire_account = Some(best),
+                    None if or_tier => refuse!(Conflict, "no OpenRouter key this org uses can run {tier} now; name one, or add or switch on \
+                                                          a key in App settings › Providers › OpenRouter (Org settings › Accounts)"),
+                    None if !native_allowed => refuse!(Conflict, "{}", crate::org_accounts::refusal(engine, &org.slug, &native_lane, provider)),
+                    None if has_any_signed_in_apikey(engine, &org.slug, &tier, version) => refuse!(
+                        Conflict,
+                        "no subscription {} account is signed in for this organization; select an API-key account explicitly to rehire {tier}",
+                        catalog::provider_label(provider)
+                    ),
+                    None => refuse!(
+                        Conflict,
+                        "no compatible {} account is signed in for this organization; sign in to rehire {tier}",
+                        catalog::provider_label(provider)
+                    ),
+                }
+            }
+        }
+    }
+    let effective_account: Option<String> = match auto_rehire_account.as_deref().or(explicit_acct) {
+        Some(raw) => match crate::accounts::choice(Some(raw)) {
+            crate::accounts::Choice::Account(a) => Some(a),
+            _ => None,
+        },
+        None => n.account.clone(),
+    };
+    muse_admit(engine, &tier, version, effective_account.as_deref())?;
     let anchor_stake = anchor.as_ref().map(|a| a.seat + a.grant).unwrap_or(0.0);
     let grant = req["grant"].as_f64().unwrap_or(n.grant);
     if grant < 0.0 { refuse!(BadRequest, "a grant cannot be negative"); }
@@ -2462,7 +2587,7 @@ async fn rehire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
     let mut scope_req = req.clone();
     // the version is settled above; retool must not apply it again to the stored tier
     if let Some(o) = scope_req.as_object_mut() { o.remove("model_version"); }
-    if let Some(raw) = str_arg(req, "account").or(auto_rehire_account.as_deref()) {
+    if let Some(raw) = auto_rehire_account.as_deref().or(explicit_acct) {
         let selected = match crate::accounts::choice(Some(raw)) {
             crate::accounts::Choice::Account(a) => Some(a), _ => None,
         };
@@ -2503,6 +2628,9 @@ async fn rehire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
     fx.warm.push(n.id);
     let woke = crate::runtime::watchdogs::resume_owned(tx, n.id).await?;
     let mut warnings = Vec::new();
+    if let Some(note) = rehire_account_notice {
+        warnings.push(note);
+    }
     if fresh {
         tx.execute(
             "UPDATE ot.agents SET session_id = NULL, occupancy = NULL, occupancy_est = true,
@@ -2541,13 +2669,6 @@ async fn rehire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
             names.len(), projects.into_iter().collect::<Vec<_>>().join(", "), names.join(", ")));
     }
     fx.dogs_on.extend(woke.into_iter().map(|(id, _)| id));
-    let effective_account = match explicit_acct.or(auto_rehire_account.as_deref()) {
-        Some(raw) => match crate::accounts::choice(Some(raw)) {
-            crate::accounts::Choice::Account(a) => Some(a),
-            _ => None,
-        },
-        None => n.account.clone(),
-    };
     let limit_detail = if catalog::is_langserver(&tier) {
         None
     } else {

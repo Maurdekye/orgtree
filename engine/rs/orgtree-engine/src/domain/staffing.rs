@@ -161,14 +161,6 @@ fn muse_efforts(engine: &Engine, t: &catalog::Tier) -> Vec<&'static str> {
     catalog::EFFORT_ORDER.iter().copied().filter(|e| names.iter().any(|n| n == e)).collect()
 }
 
-/// The login a hire that names no account runs on: the org's default
-/// account when it can serve `tier`, else the provider's own sign-in (None).
-#[logged]
-fn default_login(engine: &Engine, org_default: Option<&str>, tier: &str) -> Option<crate::accounts::AccountInfo> {
-    let crate::accounts::Choice::Account(id) = crate::accounts::choice(org_default) else { return None };
-    engine.accounts.view().get(&id).filter(|a| a.provider == catalog::provider_of(tier)).cloned()
-}
-
 /// The org's hire default account (`settings.default_account`), if any.
 #[logged]
 async fn org_default(engine: &Engine, org: &OrgHandle) -> Result<Option<String>> {
@@ -394,13 +386,25 @@ pub async fn quick_preview(engine: &Engine, org: &OrgHandle, slug: &str) -> Resu
                     let has_room = (t.provider != catalog::OPENROUTER && signed_in && native_limit.is_none())
                         || accounts.iter().any(|a| (t.provider == catalog::OPENROUTER || a["kind"] != "apikey") && a.get("limit_warning").is_none());
                     if !has_room {
-                        let dflt = default_login(engine, org_default.as_deref(), &t.tier);
+                        let dflt_id = match crate::accounts::choice(org_default.as_deref()) {
+                            crate::accounts::Choice::Account(id) => Some(id),
+                            _ => None,
+                        };
                         let mut warns: Vec<Value> = Vec::new();
-                        if let Some(d) = dflt.as_ref().and_then(|a| crate::usage::account_limit_detail(engine, Some(a), &t.tier, now)) {
-                            warns.push(d.to_json());
-                        } else if t.provider != catalog::OPENROUTER {
+                        if let Some(id) = dflt_id.as_deref() {
+                            if let Some(lw) = accounts.iter()
+                                .find(|a| a["id"].as_str() == Some(id))
+                                .and_then(|a| a.get("limit_warning"))
+                                .filter(|v| v.is_object())
+                            {
+                                warns.push(lw.clone());
+                            }
+                        }
+                        if t.provider != catalog::OPENROUTER {
                             if let Some(nl) = &native_limit {
-                                warns.push(nl.to_json());
+                                if !warns.iter().any(|w| w["account"] == nl.account) {
+                                    warns.push(nl.to_json());
+                                }
                             }
                         }
                         for a in accounts.iter().filter(|a| t.provider == catalog::OPENROUTER || a["kind"] != "apikey") {

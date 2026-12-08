@@ -373,6 +373,13 @@ pub async fn recheck(engine: &Arc<Engine>, org_id: i64) {
 /// accounts). Never a fetch.
 #[logged]
 pub fn best_allowed(engine: &Engine, org_slug: &str, tier: &str) -> Option<String> {
+    best_allowed_for(engine, org_slug, tier, None)
+}
+
+/// Like `best_allowed`, checking a Muse login's catalog against the exact
+/// pinned model version when `version` is `Some`.
+#[logged]
+pub fn best_allowed_for(engine: &Engine, org_slug: &str, tier: &str, version: Option<&str>) -> Option<String> {
     let provider = catalog::provider_of(tier);
     let now = chrono::Utc::now();
     let view = engine.accounts.view();
@@ -382,9 +389,9 @@ pub fn best_allowed(engine: &Engine, org_slug: &str, tier: &str) -> Option<Strin
             && a.available_to(Some(org_slug))
             && crate::accounts::active(engine, provider, Some(a))
             && (a.is_apikey() || (a.auth != "signed_out" && a.auth != "unauthenticated"))
-            // a Muse login only where its own catalog offers the model
+            // a Muse login only where its own catalog offers the exact model
             && (provider != catalog::MUSE || matches!(
-                crate::providers::muse_offer(engine, Some(a), &catalog::model_for(tier, None)), crate::providers::MuseOffer::Offered(_)))
+                crate::providers::muse_offer(engine, Some(a), &catalog::model_for(tier, version)), crate::providers::MuseOffer::Offered(_)))
             // a conditional Claude tier (Mythos) only where the login's own list names it
             && matches!(crate::providers::claude_offer(engine, Some(a), tier), crate::providers::ClaudeOffer::Offered(_)))
         .collect();
