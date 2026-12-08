@@ -145,13 +145,18 @@ export function EmojiPicker({
     return list
   }, [recents.length])
 
-  useLayoutEffect(() => {
-    if (!open) return
-    searchRef.current?.focus({ preventScroll: true })
-  }, [open])
+  const visible = open && pos !== null
 
   useLayoutEffect(() => {
-    if (!anchorRect || !doc || !ref.current) return
+    if (!visible) return
+    searchRef.current?.focus({ preventScroll: true })
+  }, [visible])
+
+  useLayoutEffect(() => {
+    if (!anchorRect || !doc || !ref.current) {
+      setPos(null)
+      return
+    }
     const el = ref.current
     const win = doc.defaultView ?? window
     const pr = el.getBoundingClientRect()
