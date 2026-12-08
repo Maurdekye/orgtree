@@ -1170,11 +1170,17 @@ fn pick_hub(engine: &Engine, p: &Part, peer: &str) -> Option<(String, String)> {
     let holds = |addr: &str| rosters.get(addr).map(|r| r.iter().any(|x| x["slug"].as_str() == Some(peer))).unwrap_or(false);
     let status = engine.net.status.pin();
     let connected = |hid: &str| status.get(&(p.org_id, hid.to_string())).map(|s| s.connected).unwrap_or(false);
-    p.hubs
-        .iter()
+    choose_hub(&p.hubs, holds, connected)
+}
+
+/// `pick_hub`'s order over an org's hubs (`(id, address)`, in the org's order), given whether a hub's cached
+/// roster holds the peer (`holds`, by address) and whether the org's link to it is connected (`connected`, by id).
+#[nolog]
+fn choose_hub(hubs: &[(String, String)], holds: impl Fn(&str) -> bool, connected: impl Fn(&str) -> bool) -> Option<(String, String)> {
+    hubs.iter()
         .find(|(_, a)| holds(a))
-        .or_else(|| p.hubs.iter().find(|(id, _)| connected(id)))
-        .or_else(|| p.hubs.first())
+        .or_else(|| hubs.iter().find(|(id, _)| connected(id)))
+        .or_else(|| hubs.first())
         .cloned()
 }
 
@@ -2140,6 +2146,10 @@ mod lockdown_tests;
 #[cfg(test)]
 #[path = "net/drain_tests.rs"]
 mod drain_tests;
+
+#[cfg(test)]
+#[path = "net/pick_hub_tests.rs"]
+mod pick_hub_tests;
 
 #[cfg(test)]
 #[path = "net/cancel_recipient_tests.rs"]
