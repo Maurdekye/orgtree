@@ -424,3 +424,59 @@ test('T11 presets with several binders: the preview keeps every saved binder, th
   assert.deepEqual(presetBinderArg(p, 'a:leaf', false), { agent: 'leaf' })
   assert.deepEqual(presetBinderArg({ binder: p.binder, weak: [] }, undefined, false), {}, 'POSITIVE CONTROL: one binder owes no choice')
 })
+
+// Ruling (@coordinator-opus 2026-12-08 m6af32c3ed75e, docket copy-thread-mention-context-menu-entry-in-hubcha):
+// Orgtree keeps "Copy reference" on hub thread menus; pin that its copied text is the exact @thread mention and
+// round-trips through parseRef for both local and remote org windows.
+test('T13 hubThreadMenuEntries Copy reference copies exact @thread mention and round-trips through parseRef', async (t) => {
+  const { flush, inAct, mountView } = await import('./harness')
+  const { hubThreadMenuEntries } = await import('../src/canvas/hubthreadsui')
+  const { isMenuItem } = await import('../src/canvas/contextmenu')
+  const { parseRef } = await import('../src/canvas/workrefs')
+  const { useRemoteHere } = await import('../src/remotehere')
+  const { remoteFeed, remoteView } = await import('./remotefeed.fixture')
+
+  const writes: string[] = []
+  const nav = window.navigator as unknown as Record<string, unknown>
+  const hadClip = Object.getOwnPropertyDescriptor(nav, 'clipboard')
+  Object.defineProperty(nav, 'clipboard', {
+    configurable: true,
+    value: { writeText: (text: string) => { writes.push(text); return Promise.resolve() } },
+  })
+  t.after(() => {
+    if (hadClip) Object.defineProperty(nav, 'clipboard', hadClip)
+    else delete nav.clipboard
+  })
+
+  function Here() { useRemoteHere(); return null }
+  const galaxy = remoteView({ orgs: [{ alias: 'acme-galaxy', remote_slug: 'acme', name: 'Acme', local_id: -1, gone: false }] })
+  const feed = remoteFeed(t, () => new Response('{}'))
+  const view = await mountView(<Here />, (el) => el)
+  t.after(() => view.unmount())
+  await feed.remotes([galaxy], undefined)
+
+  const anchor = document.createElement('button')
+  const toasts: string[] = []
+  const localMenu = hubThreadMenuEntries('acme', threadKey(PEER, 'auth-fix'), anchor, (lines) => { toasts.push(...lines) })
+  const localCopy = localMenu.find((e) => isMenuItem(e) && e.label === 'Copy reference')
+  assert.ok(localCopy && isMenuItem(localCopy), 'local thread menu offers Copy reference')
+  assert.equal(localCopy.title, '@thread:acme/alex.3f9c2a/auth-fix')
+  await inAct(async () => { localCopy.onSelect(); await flush(3) })
+  assert.deepEqual(writes, ['@thread:acme/alex.3f9c2a/auth-fix'])
+  assert.deepEqual(toasts, ['Copied!'])
+  assert.deepEqual(parseRef(writes[0]!), { kind: 'thread', org: 'acme', contact: 'alex.3f9c2a', id: 'auth-fix' })
+
+  // Remote org window: alias "acme-galaxy" copies the owning engine's slug "acme" and round-trips back to "acme-galaxy"
+  writes.length = 0
+  toasts.length = 0
+  await feed.remotes([galaxy], galaxy)
+  const remoteMenu = hubThreadMenuEntries('acme-galaxy', threadKey(PEER, 'auth-fix'), anchor, (lines) => { toasts.push(...lines) })
+  const remoteCopy = remoteMenu.find((e) => isMenuItem(e) && e.label === 'Copy reference')
+  assert.ok(remoteCopy && isMenuItem(remoteCopy), 'remote thread menu offers Copy reference')
+  assert.equal(remoteCopy.title, '@thread:acme/alex.3f9c2a/auth-fix')
+  await inAct(async () => { remoteCopy.onSelect(); await flush(3) })
+  assert.deepEqual(writes, ['@thread:acme/alex.3f9c2a/auth-fix'])
+  assert.deepEqual(toasts, ['Copied!'])
+  assert.deepEqual(parseRef(writes[0]!), { kind: 'thread', org: 'acme-galaxy', contact: 'alex.3f9c2a', id: 'auth-fix' })
+  await feed.remotes([galaxy], undefined)
+})
