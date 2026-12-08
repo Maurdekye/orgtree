@@ -39,7 +39,7 @@ import { RetiredBadge } from './retiredbadge'
 import { objectNavProps } from './objectnav'
 import { HeldThreadChips } from './hubthreadsui'
 import { mailTargetIdentity } from './mailidentity'
-import { MailRefChip } from './mailchip'
+import { MailIdChip, MailRefChip } from './mailchip'
 import { dismissUserMention, hasUnseenUserMention, markMentionJumpServed, useAgentMentions, useDeskMentionScope, useFreshMentionHighlight, useOrgMentionCandidates, useSeenMentions } from './agentmentions'
 import { useOrgView } from '../attention/mode'
 import { HaltControl, HaltStatus } from './haltcontrol'
@@ -5553,6 +5553,19 @@ interface ToolChipProps {
   onOpenDoc?: (id: string) => void
 }
 
+/** A successful orgtree_react call's target and emoji (USER 2026-12-08 mf69622e58745): read from its result, which names
+ *  both (`{"ok":true,"message_id":…,"emoji":…}`), else the id from its line; null for any other call and a failed one. */
+export function reactionOf(t: ToolChipData): { id: string; emoji: string | null } | null {
+  if (t.error || (t.name.split('__').at(-1) ?? t.name) !== 'orgtree_react') return null
+  // the result is the tool's JSON, sometimes followed by a timing line: the object is read up to its last brace
+  const text = typeof t.result === 'string' ? t.result : ''
+  let answer: { message_id?: unknown; emoji?: unknown } = {}
+  try { answer = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)) ?? {} } catch { /* not JSON: the line's id */ }
+  const id = typeof answer.message_id === 'string' && answer.message_id ? answer.message_id : t.arg?.trim() || null
+  const emoji = typeof answer.emoji === 'string' && answer.emoji ? answer.emoji : null
+  return id && !/\s/.test(id) ? { id, emoji } : null
+}
+
 export function ToolChip({ t, slug, nid, onMailLink, onWorkLink, onOpenDoc }: ToolChipProps) {
   // the fold lives in the DESK, keyed by this chip's tool_use_id — see
   // canvas/foldstate.tsx for why a component-local `useState` could not
@@ -5569,6 +5582,7 @@ export function ToolChip({ t, slug, nid, onMailLink, onWorkLink, onOpenDoc }: To
     return path === arg || (t.arg!.length === 90 && path.startsWith(arg))
   }) ? '' : t.arg
   const shellError = isFailedShellCall(t)
+  const reaction = onMailLink ? reactionOf(t) : null
   // streamer mode: a call still being written shows its description or a placeholder, never its partial input
   const hidden = useWritingMask(t)
   const inputEvent = t.event_id ?? (t.input_seq ? `e${t.input_seq}` : undefined)
@@ -5614,7 +5628,11 @@ export function ToolChip({ t, slug, nid, onMailLink, onWorkLink, onOpenDoc }: To
           : running ? <span title="Executing tool call" aria-label="executing tool call"><ArrowRightIcon fontSize="inherit" className="tooldot tool-running-status" /></span>
             : <DotIcon fontSize="inherit" className="tooldot" />}
         {' '}{shortTool(t.name)}
-        {hidden ? <span className="targ"> {hidden.arg}</span> : toolArg ? <span className="targ"> {toolArg}</span> : null}
+        {hidden ? <span className="targ"> {hidden.arg}</span>
+          : reaction ? <>{' '}<MailIdChip org={slug} agent={nid} id={reaction.id} onOpen={to => onMailLink!({ id: reaction.id, to })}
+            plain={toolArg ? <span className="targ">{toolArg}</span> : null} />
+            {reaction.emoji && <>{' '}<span className="react-emoji" aria-label={`reaction ${reaction.emoji}`}>{reaction.emoji}</span></>}</>
+          : toolArg ? <span className="targ"> {toolArg}</span> : null}
         <ToolInputCount count={t.input_tokens} estimated={t.input_tokens_estimated !== false} />
         {!hidden && t.file_paths?.map((file, i) => <Fragment key={`${file.path}-${i}`}>{' '}
           <ToolFilePath path={file.path} link={file.link} completed={t.ended_at}

@@ -8,6 +8,7 @@
 // reads as unavailable, like any other reference to nothing.
 
 import { useMemo } from 'react'
+import type { ReactNode } from 'react'
 import type { MailIdentity } from './mailidentity'
 import { mailRefLabel } from './mailrefs'
 import { RefChip, resolveRef } from './reflinks'
@@ -31,4 +32,18 @@ export function MailRefChip({ mail, onOpen, hint, full }: { mail: MailIdentity; 
       ? { ...resolved, hoverLead: `“${full}”`, why: `“${full}”${resolved.why ? '\n' + resolved.why : ''}` } : resolved
   }, [mail.org, mail.box, mail.node, mail.id, refName, hinted, full])
   return <RefChip r={r} onOpen={() => onOpen()} />
+}
+
+/** A mail known only by its id, as seen by one agent (an orgtree_react call's `message_id`; USER 2026-12-08 mf69622e58745
+ *  "orgtree_react tool calls should have an inline link to the message they're reacting to"): the agent's own mailbox is
+ *  asked first, then the org mailbox, and the box that holds it gives the link. Until one does, and when neither does,
+ *  `plain` (the id as plain text) stands in its place, so an id nobody holds never reads as a link to nothing. */
+export function MailIdChip({ org, agent, id, onOpen, plain }: { org: string; agent: string; id: string;
+  onOpen: (to: string) => void; plain: ReactNode }) {
+  const refName = useRefNames(org)
+  const own = refName({ kind: 'mail', org, box: 'node', node: agent, id })
+  const shared = own?.outcome === 'absent' ? refName({ kind: 'mail', org, box: 'org', id }) : undefined
+  if (own?.outcome === 'ready') return <MailRefChip mail={{ org, id, box: 'node', node: agent }} onOpen={() => onOpen(agent)} />
+  if (shared?.outcome === 'ready') return <MailRefChip mail={{ org, id, box: 'org' }} onOpen={() => onOpen('@org')} />
+  return <>{plain}</>
 }
