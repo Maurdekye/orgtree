@@ -298,7 +298,7 @@ fn a_hubs_features_are_named_as_its_healthz_names_them() {
     assert!(Features::default().names().is_empty());
     let state = State::default();
     assert_eq!(state.features_read(1, "office"), None, "not read yet: nothing is said of it");
-    state.features.pin().insert(
+    state.features.lock().unwrap().entries.insert(
         (1, "office".to_string()),
         CachedFeatures {
             features: Features { last_active: true, threads: false, client_kinds: false, thread_pictures: false, reactions: false, cancel_send: false },

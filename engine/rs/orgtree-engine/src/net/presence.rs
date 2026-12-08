@@ -40,7 +40,8 @@
 //! per connection and again at each refresh) get the three fields, and turn edges kick the pass only
 //! for orgs with such a hub: older hubs keep exactly today's traffic.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -84,6 +85,27 @@ pub(crate) struct CachedFeatures {
     pub(crate) version: Option<String>,
 }
 
+/// Generation-guarded cache of `/healthz` features per `(org_id, hub_id)`.
+/// Reads, invalidations, and publications all share one synchronous mutex so a
+/// pre-invalidation `/healthz` response can never publish or be read after an
+/// invalidation or disconnect completes.
+#[derive(Default)]
+struct FeatureCache {
+    generation: u64,
+    entries: HashMap<(i64, String), CachedFeatures>,
+}
+
+/// Outcome of attempting to publish a `/healthz` read under `FeatureCache`.
+enum PublishOutcome {
+    /// An invalidation or disconnect bumped `generation` before publication; nothing was written.
+    Stale,
+    /// Generation still matched; cache updated atomically under the same lock.
+    Published {
+        known: Option<Features>,
+        news: bool,
+    },
+}
+
 /// What each org last told each hub: (org id, hub id) → `Said`; whether each
 /// hub lists `last_active` (read once per connection); and which agents are
 /// in charge of an org mailbox now (agent id → org id) for orgs with such a
@@ -92,12 +114,8 @@ pub(crate) struct CachedFeatures {
 #[derive(Default)]
 pub(crate) struct State {
     said: papaya::HashMap<(i64, String), Said>,
-    /// (org id, hub id) → the features its `/healthz` lists (`Features`), when they were read,
-    /// the hub address, and the hub version reported by `/healthz`
-    features: papaya::HashMap<(i64, String), CachedFeatures>,
-    /// Bumped on every feature invalidation/disconnect so an in-flight `/healthz` started before
-    /// an in-place hub upgrade can never write stale pre-upgrade features back into the cache.
-    feature_gen: AtomicU64,
+    /// Synchronized `(org id, hub id) → CachedFeatures` and invalidation generation counter
+    features: Mutex<FeatureCache>,
     in_charge: papaya::HashMap<i64, i64>,
     /// Hub threads (Mail hub 2.8.0 `client_kinds`): (org id, hub id) → the live `active: true`
     /// `(with, thread, hub_ref)` set last accepted by that hub
@@ -137,7 +155,61 @@ impl State {
     /// from memory alone: the feed's hub rows tell the desktop (`net::block`), and nothing is asked for it.
     #[nolog]
     pub(crate) fn features_read(&self, org_id: i64, hub_id: &str) -> Option<Features> {
-        self.features.pin().get(&(org_id, hub_id.to_string())).map(|c| c.features)
+        let cache = self.features.lock().unwrap_or_else(|e| e.into_inner());
+        cache.entries.get(&(org_id, hub_id.to_string())).map(|c| c.features)
+    }
+
+    /// Snapshot the current invalidation generation and cached entry under the feature mutex.
+    /// Returns `(gen_before, cached, fresh)` where `fresh` is true when the cached entry can be
+    /// served without re-probing `/healthz`.
+    #[nolog]
+    fn begin_feature_read(&self, key: &(i64, String), now: Instant) -> (u64, Option<CachedFeatures>, bool) {
+        let cache = self.features.lock().unwrap_or_else(|e| e.into_inner());
+        let cached = cache.entries.get(key).cloned();
+        let fresh = !features_due(cached.as_ref().map(|c| (true, c.at)), now);
+        (cache.generation, cached, fresh)
+    }
+
+    /// Atomically validate `gen_before` and publish a `/healthz` read under the feature mutex.
+    /// If any invalidation or disconnect bumped `cache.generation` since `begin_feature_read`, nothing is
+    /// written and `PublishOutcome::Stale` is returned.
+    #[nolog]
+    fn publish_feature_read(
+        &self,
+        key: &(i64, String),
+        addr: &str,
+        gen_before: u64,
+        began: Option<&CachedFeatures>,
+        read: Option<Features>,
+        read_version: Option<String>,
+        now: Instant,
+    ) -> PublishOutcome {
+        let mut cache = self.features.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.generation != gen_before {
+            return PublishOutcome::Stale;
+        }
+        // Another read of the same hub may have finished while this one waited (review 2026-12-04, @threads-astra):
+        // what is in the cache NOW is what this read replaces or keeps, not what was there when it began.
+        let current = cache.entries.get(key).cloned();
+        let (known, write) = after_features(
+            began.map(|c| (c.features, c.at)),
+            current.as_ref().map(|c| (c.features, c.at)),
+            read,
+            now,
+        );
+        if let Some((f, at)) = write {
+            let version = if read.is_some() {
+                read_version
+            } else {
+                current.as_ref().and_then(|c| c.version.clone())
+            };
+            cache.entries.insert(
+                key.clone(),
+                CachedFeatures { features: f, at, addr: addr.to_string(), version },
+            );
+        }
+        let news = features_news(current.as_ref().map(|c| c.features), read);
+        PublishOutcome::Published { known, news }
     }
 
     /// The org's connection to this hub went down: say it again once it is
@@ -145,13 +217,17 @@ impl State {
     /// again (it may have been upgraded meanwhile).
     #[nolog]
     pub(crate) fn forget(&self, org_id: i64, hub_id: &str) {
-        self.feature_gen.fetch_add(1, Ordering::AcqRel);
-        self.said.pin().remove(&(org_id, hub_id.to_string()));
-        self.features.pin().remove(&(org_id, hub_id.to_string()));
-        self.thread_live_said.pin().remove(&(org_id, hub_id.to_string()));
-        self.thread_acked.pin().remove(&(org_id, hub_id.to_string()));
-        self.thread_refused_entries.pin().remove(&(org_id, hub_id.to_string()));
-        self.thread_refused_page.pin().remove(&(org_id, hub_id.to_string()));
+        let key = (org_id, hub_id.to_string());
+        {
+            let mut cache = self.features.lock().unwrap_or_else(|e| e.into_inner());
+            cache.generation = cache.generation.wrapping_add(1);
+            cache.entries.remove(&key);
+        }
+        self.said.pin().remove(&key);
+        self.thread_live_said.pin().remove(&key);
+        self.thread_acked.pin().remove(&key);
+        self.thread_refused_entries.pin().remove(&key);
+        self.thread_refused_page.pin().remove(&key);
     }
 
     /// A hub at `addr` reported a new version in `set_roster` without disconnecting.
@@ -159,7 +235,7 @@ impl State {
     /// subsequent checks re-probe `/healthz` immediately instead of waiting for `REFRESH`.
     /// When `had_prev_version` is false (first version observation), entries already read from
     /// that exact `new_version` stay cached so cold start avoids a redundant `/healthz` probe.
-    /// Returns true if any cached state was invalidated or an in-flight probe must re-probe.
+    /// Returns true if any cached state was invalidated.
     #[nolog]
     pub(crate) fn invalidate_for_addr(
         &self,
@@ -168,52 +244,65 @@ impl State {
         parts: &[Part],
         had_prev_version: bool,
     ) -> bool {
-        let mut keys: Vec<(i64, String)> = self
-            .features
-            .pin()
-            .iter()
-            .filter(|(_, c)| c.addr == addr)
-            .map(|(k, _)| k.clone())
-            .collect();
-        for p in parts {
-            for (hid, a) in &p.hubs {
-                if a == addr {
-                    let k = (p.org_id, hid.clone());
-                    if !keys.contains(&k) {
-                        keys.push(k);
+        let (to_forget_presence, invalidated) = {
+            let mut cache = self.features.lock().unwrap_or_else(|e| e.into_inner());
+            let mut keys: Vec<(i64, String)> = cache
+                .entries
+                .iter()
+                .filter(|(_, c)| c.addr == addr)
+                .map(|(k, _)| k.clone())
+                .collect();
+            for p in parts {
+                for (hid, a) in &p.hubs {
+                    if a == addr {
+                        let k = (p.org_id, hid.clone());
+                        if !keys.contains(&k) {
+                            keys.push(k);
+                        }
                     }
                 }
             }
-        }
-        if had_prev_version {
-            self.feature_gen.fetch_add(1, Ordering::AcqRel);
-            for (org_id, hub_id) in keys {
-                self.forget(org_id, &hub_id);
-            }
-            return true;
-        }
-        // First version observation (None -> Some(v)): invalidate any cached entry whose
-        // recorded /healthz version differs (e.g., v1 -> v2 upgrade in place). Also bump
-        // feature_gen if no entry is cached yet so an in-flight pre-upgrade /healthz re-probes.
-        let mut to_forget: Vec<(i64, String)> = Vec::new();
-        let mut saw_any_cached = false;
-        {
-            let map = self.features.pin();
-            for (org_id, hub_id) in &keys {
-                if let Some(c) = map.get(&(*org_id, hub_id.clone())) {
-                    saw_any_cached = true;
-                    if c.version.as_deref() != new_version {
-                        to_forget.push((*org_id, hub_id.clone()));
+            if had_prev_version {
+                cache.generation = cache.generation.wrapping_add(1);
+                for k in &keys {
+                    cache.entries.remove(k);
+                }
+                (keys, true)
+            } else {
+                // First version observation (None -> Some(v)): invalidate any cached entry whose
+                // recorded /healthz version differs (e.g., v1 -> v2 upgrade in place). Also bump
+                // cache.generation unless every key for `addr` is already cached with the exact matching
+                // version, so an in-flight pre-upgrade /healthz can never publish stale features.
+                let mut mismatched: Vec<(i64, String)> = Vec::new();
+                let mut all_cached_match = !keys.is_empty();
+                for k in &keys {
+                    match cache.entries.get(k) {
+                        Some(c) if c.version.as_deref() == new_version => {}
+                        Some(_) => {
+                            all_cached_match = false;
+                            mismatched.push(k.clone());
+                        }
+                        None => {
+                            all_cached_match = false;
+                        }
                     }
                 }
+                if !all_cached_match {
+                    cache.generation = cache.generation.wrapping_add(1);
+                }
+                for k in &mismatched {
+                    cache.entries.remove(k);
+                }
+                let invalidated = !mismatched.is_empty();
+                (mismatched, invalidated)
             }
-        }
-        let invalidated = !to_forget.is_empty();
-        for (org_id, hub_id) in to_forget {
-            self.forget(org_id, &hub_id);
-        }
-        if !saw_any_cached {
-            self.feature_gen.fetch_add(1, Ordering::AcqRel);
+        };
+        for key in to_forget_presence {
+            self.said.pin().remove(&key);
+            self.thread_live_said.pin().remove(&key);
+            self.thread_acked.pin().remove(&key);
+            self.thread_refused_entries.pin().remove(&key);
+            self.thread_refused_page.pin().remove(&key);
         }
         invalidated
     }
@@ -433,12 +522,11 @@ impl Features {
 #[logged]
 pub(crate) async fn hub_features_known(engine: &Engine, org_id: i64, hub_id: &str, addr: &str) -> Option<Features> {
     let key = (org_id, hub_id.to_string());
-    for attempt in 0..2 {
-        let gen_before = engine.net.presence.feature_gen.load(Ordering::Acquire);
-        let cached = engine.net.presence.features.pin().get(&key).cloned();
+    for attempt in 0..3 {
         let now = Instant::now();
         // `features_due` and `after_read` judge by the time of the read alone
-        if !features_due(cached.as_ref().map(|c| (true, c.at)), now) {
+        let (gen_before, cached, fresh) = engine.net.presence.begin_feature_read(&key, now);
+        if fresh {
             return cached.map(|c| c.features);
         }
         let asked_ms = chrono::Utc::now().timestamp_millis();
@@ -467,43 +555,34 @@ pub(crate) async fn hub_features_known(engine: &Engine, org_id: i64, hub_id: &st
             }
             None => (None, None),
         };
-        // If an invalidation or disconnect landed while `/healthz` was in flight, never write
-        // potentially pre-upgrade features into the cache; re-probe once immediately.
-        if engine.net.presence.feature_gen.load(Ordering::Acquire) != gen_before {
-            if attempt == 0 {
-                continue;
-            }
-            return read;
-        }
         #[cfg(test)]
         engine.net.presence.maybe_pause_before_publish().await;
-        // Another read of the same hub may have finished while this one waited (review 2026-12-04, @threads-astra):
-        // what is in the cache NOW is what this read replaces or keeps, not what was there when it began.
-        let features = engine.net.presence.features.pin();
-        let current = features.get(&key).cloned();
-        let (known, write) = after_features(
-            cached.as_ref().map(|c| (c.features, c.at)),
-            current.as_ref().map(|c| (c.features, c.at)),
+        // Generation check and cache update execute atomically under the feature mutex so a
+        // pre-invalidation `/healthz` response can never publish after invalidation completes.
+        match engine.net.presence.publish_feature_read(
+            &key,
+            addr,
+            gen_before,
+            cached.as_ref(),
             read,
-            now,
-        );
-        if let Some((f, at)) = write {
-            let version = if read.is_some() {
-                read_version
-            } else {
-                current.as_ref().and_then(|c| c.version.clone())
-            };
-            features.insert(
-                key.clone(),
-                CachedFeatures { features: f, at, addr: addr.to_string(), version },
-            );
+            read_version,
+            Instant::now(),
+        ) {
+            PublishOutcome::Stale => {
+                if attempt < 2 {
+                    continue;
+                }
+                return None;
+            }
+            PublishOutcome::Published { known, news } => {
+                // the feed's hub rows carry them (`net::block`): the desktop reads again when they are first known or have
+                // changed, and hears nothing of a refresh that says the same
+                if news {
+                    crate::changes::notify_id(engine, org_id, vec![crate::changes::Change::Net]);
+                }
+                return known;
+            }
         }
-        // the feed's hub rows carry them (`net::block`): the desktop reads again when they are first known or have
-        // changed, and hears nothing of a refresh that says the same
-        if features_news(current.as_ref().map(|c| c.features), read) {
-            crate::changes::notify_id(engine, org_id, vec![crate::changes::Change::Net]);
-        }
-        return known;
     }
     None
 }

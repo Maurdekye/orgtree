@@ -593,25 +593,22 @@ fn set_roster(engine: &Engine, addr: &str, name: Option<&str>, version: Option<&
     // every answer that names a v2 hub gives its version: one that names
     // itself without one is a v1 hub
     let next_version = version.filter(|v| !v.is_empty());
-    let mut version_updated: Option<Option<&str>> = None;
-    let mut had_prev_version = false;
+    let mut version_change: Option<(Option<&str>, bool)> = None;
     if name.is_some() || next_version.is_some() {
-        let versions = engine.net.versions.pin();
+        let prev = engine.net.versions.pin().get(addr).cloned();
         match next_version {
-            Some(v) if versions.get(addr).map(String::as_str) != Some(v) => {
-                had_prev_version = versions.insert(addr.to_string(), v.to_string()).is_some();
-                version_updated = Some(Some(v));
-                changed = true;
+            Some(v) if prev.as_deref() != Some(v) => {
+                version_change = Some((Some(v), prev.is_some()));
             }
-            None if name.is_some() && versions.remove(addr).is_some() => {
-                had_prev_version = true;
-                version_updated = Some(None);
-                changed = true;
+            None if name.is_some() && prev.is_some() => {
+                version_change = Some((None, true));
             }
             _ => {}
         }
     }
-    if let Some(new_ver) = version_updated {
+    if let Some((new_ver, had_prev_version)) = version_change {
+        // Invalidate cached features BEFORE publishing the new version so no concurrent caller
+        // can observe the upgraded version alongside stale pre-upgrade cached features.
         let parts = engine.net.parts.load();
         let invalidated = engine.net.presence.invalidate_for_addr(addr, new_ver, &parts, had_prev_version);
         if had_prev_version || invalidated {
@@ -621,6 +618,16 @@ fn set_roster(engine: &Engine, addr: &str, name: Option<&str>, version: Option<&
             kick(engine);
             features_invalidated = true;
         }
+        let versions = engine.net.versions.pin();
+        match new_ver {
+            Some(v) => {
+                versions.insert(addr.to_string(), v.to_string());
+            }
+            None => {
+                versions.remove(addr);
+            }
+        }
+        changed = true;
     }
     let rosters = engine.net.rosters.pin();
     if rosters.get(addr).map(|r| r.as_slice() != roster.as_slice()).unwrap_or(true) {
