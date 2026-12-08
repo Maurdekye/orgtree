@@ -27,7 +27,7 @@ async function setup(t: import('node:test').TestContext, focused: boolean, route
     pxc={1} zoom={1} onSpawn={noop} onMailLink={noop} onWorkLink={noop}
     focused={focused} eyeW={focused ? 900 : 124} posX={() => 0}
     map={new Map()} op={async () => ({} as never)} slug="fixture" toast={noop}
-    onFocus={noop} onNewProject={noop} onAgents={noop} onGear={noop}
+    onFocus={noop} onNewProject={noop} onImport={() => calls.push(['import'])} onAgents={noop} onGear={noop}
     onInbox={routes ? reveal => calls.push(['inbox', reveal]) : undefined}
     onDocket={routes ? reveal => calls.push(['docket', reveal]) : undefined}
     onPresentations={routes ? reveal => calls.push(['presentations', reveal]) : undefined} />, el => el)
@@ -46,7 +46,7 @@ for (const focused of [false, true]) {
   test(`switchboard ${surface} groups Open routes while retaining top-level actions`, async t => {
     const { calls, open } = await setup(t, focused)
     assert.ok(named('Open'), 'the Open submenu exists')
-    assert.deepEqual(top().map(bare), ['Focus', 'Open', 'Hire an agent', 'New project…', 'Agents list', 'Org settings', 'Compact all agents…', 'Halt all agents…', 'Retire all agents…'])
+    assert.deepEqual(top().map(bare), ['Focus', 'Open', 'Hire an agent', 'New project…', 'Import…', 'Agents list', 'Org settings', 'Compact all agents…', 'Halt all agents…', 'Retire all agents…'])
     assert.equal(named('Open')!.getAttribute('aria-haspopup'), 'menu')
     await key(named('Open')!, 'ArrowRight')
     const submenu = document.querySelector('.ctxmenu-submenu[aria-label="Open"]')
@@ -94,3 +94,17 @@ test('hover opens the shared Open submenu without activating any route', async t
   assert.ok(named('Inbox'))
   assert.deepEqual(calls, [])
 })
+
+// USER 2026-12-08 16:34:35Z m750caa965746: "the switchboard should have an import context menu entry to import an agent
+// or agent tree top level (and remove the one when right clikcing the canvas)". Directly after "New project…".
+for (const focused of [false, true]) {
+  test(`switchboard ${focused ? 'focused header' : 'overview'} Import… opens the top-level import`, async t => {
+    const { calls } = await setup(t, focused)
+    const labels = top().map(bare)
+    assert.equal(labels.indexOf('Import…'), labels.indexOf('New project…') + 1, JSON.stringify(labels))
+    assert.match(named('Import…')!.title, /top level of this organization/)
+    await inAct(async () => { named('Import…')!.click(); await flush(2) })
+    assert.deepEqual(calls, [['import']])
+    assert.equal(document.querySelector('.ctxmenu'), null, 'selection closes the menu')
+  })
+}
