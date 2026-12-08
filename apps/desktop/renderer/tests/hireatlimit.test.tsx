@@ -15,10 +15,12 @@ import { quickChatChoices } from '../src/quickchat-availability'
 import { QuickChat } from '../src/QuickChatBox'
 import { quickStaffEntry, type QuickStaffPreview } from '../src/canvas/quickstaff'
 import { DeskModelButton } from '../src/canvas/deskmodel'
+import { TemplatePicker } from '../src/shell/templatepicker'
 import { prefetchStaffingOptions, resetStaffingOptionsForTests, type StaffingOptions } from '../src/canvas/staffingoptions'
 import { syncProviderRegistries, type CanvasNode, type HireState } from '../src/canvas/shared'
 import { fmtWhen, setDisplayZone } from '../src/timefmt'
 import { legacyAppBackend } from './appfeed-fixture'
+import type { TemplatePlan } from '../src/api'
 import type { MenuItem } from '../src/canvas/contextmenu'
 import type { OpRequest, TreePayload } from '../src/types'
 
@@ -352,4 +354,50 @@ test('DeskModelButton (out-of-scope switch_model) still excludes accounts carryi
   })
   assert.equal(!!document.querySelector('[aria-label="Change agent model"] .t-luna'), false,
     'switch_model picker must continue excluding accounts with limit_warning')
+})
+
+test('TemplatePicker displays localized limit_warning on at-limit planned slots without raw UTC or emails', async (t) => {
+  setDisplayZone('Asia/Jerusalem')
+  const oldFetch = globalThis.fetch
+  const plan = {
+    id: 'devteam-codex', name: 'Dev team (Codex)', ok: true, blocked: [], top_grant: 10, org_md: false,
+    offered: [{ tier: 'sol', seat: 2, provider: 'openai' }],
+    agents: [{
+      slot: 'lead', name: 'lead', parent: null, depth: 0, tier: 'sol', requested_tier: 'sol',
+      note: null, account: 'openai-1', provider: 'openai', seat: 2, grant: 10, charter: 'none',
+      team_charter: null, kickoff: false, blocked: false, dirs_dropped: [],
+      limit_warning: WARN,
+    }],
+  } as unknown as TemplatePlan
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const path = new URL(String(input), 'http://localhost').pathname
+    const body = path.endsWith('/resolve')
+      ? plan
+      : { templates: [{ id: 'devteam-codex', name: 'Dev team (Codex)', source: 'bundled', path: '/t.json', agents: [{ name: 'lead', tier: 'sol', depth: 0, parent: null }], problems: [] }], dir: '/tpl', loading: false }
+    return new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } })
+  }) as typeof fetch
+  t.after(() => { globalThis.fetch = oldFetch; setDisplayZone(null) })
+
+  const view = await mountView(
+    <TemplatePicker
+      choice={{ id: 'devteam-codex', overrides: {}, removed: [], kickoff: false }}
+      onChange={noop}
+      plan={plan}
+      onPlan={noop}
+      orgName="galaxy"
+      dirs={[]}
+    />,
+    (el) => el,
+  )
+  t.after(() => view.unmount())
+  await inAct(async () => { await flush(6) })
+
+  const warn = view.el.querySelector('.tp-preview .hire-limit-warn')
+  assert.ok(warn, 'TemplatePicker must render inline .hire-limit-warn for a planned slot carrying limit_warning')
+  const text = warn!.textContent ?? ''
+  assert.match(text, /openai-1/, `warning names account id: ${text}`)
+  assert.match(text, /7 d/, `warning names window: ${text}`)
+  assert.match(text, /100%/, `warning names percent: ${text}`)
+  assert.ok(text.includes(fmtWhen(RESET_ISO)), `warning formats reset in user-local timezone: ${text}`)
+  assert.equal(text.includes(RESET_ISO), false, `warning must never show raw UTC ISO: ${text}`)
 })
