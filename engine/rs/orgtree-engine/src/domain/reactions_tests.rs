@@ -92,6 +92,85 @@ fn emoji_reject_invalid_shared_vectors() {
 }
 
 #[test]
+fn bundled_emoji_table_entries_all_pass_validator() {
+    let data_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../apps/desktop/renderer/src/canvas/emojiData.ts");
+    let src = std::fs::read_to_string(&data_path).unwrap_or_else(|e| {
+        panic!("missing bundled emoji data at {}: {e}", data_path.display())
+    });
+    let marker = "export const EMOJI_PACKED = `";
+    let start = src
+        .find(marker)
+        .expect("EMOJI_PACKED marker missing in apps/desktop/renderer/src/canvas/emojiData.ts")
+        + marker.len();
+    let rest = &src[start..];
+    let end = rest
+        .find("`;")
+        .expect("closing backtick for EMOJI_PACKED missing");
+    let packed = &rest[..end];
+
+    let tones = ["\u{1F3FB}", "\u{1F3FC}", "\u{1F3FD}", "\u{1F3FE}", "\u{1F3FF}"];
+    let mut base_count = 0usize;
+    let mut tone_base_count = 0usize;
+    let mut total_checked = 0usize;
+
+    for (lineno, line) in packed.lines().enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('\t').collect();
+        assert!(
+            cols.len() >= 3,
+            "malformed emojiData row {}: {line:?}",
+            lineno + 1
+        );
+        let emoji = cols[1];
+        let tone = cols.get(4).copied().unwrap_or("");
+        let canon = emoji::canonicalize(emoji).unwrap_or_else(|e| {
+            panic!("base row {} ({emoji:?}) rejected by emoji::canonicalize: {e}", lineno + 1)
+        });
+        assert_eq!(
+            canon, emoji,
+            "base row {} ({emoji:?}) is not already canonical (got {canon:?})",
+            lineno + 1
+        );
+        base_count += 1;
+        total_checked += 1;
+
+        if !tone.is_empty() {
+            tone_base_count += 1;
+            for m in tones {
+                let toned = if tone == "1" {
+                    let mut chars = emoji.chars();
+                    let first = chars.next().expect("non-empty emoji");
+                    let rest_str = chars.as_str();
+                    let tail = rest_str.strip_prefix('\u{FE0F}').unwrap_or(rest_str);
+                    format!("{first}{m}{tail}")
+                } else {
+                    tone.replace('T', m)
+                };
+                let toned_canon = emoji::canonicalize(&toned).unwrap_or_else(|e| {
+                    panic!(
+                        "toned row {} ({toned:?}) rejected by emoji::canonicalize: {e}",
+                        lineno + 1
+                    )
+                });
+                assert_eq!(
+                    toned_canon, toned,
+                    "toned row {} ({toned:?}) is not canonical (got {toned_canon:?})",
+                    lineno + 1
+                );
+                total_checked += 1;
+            }
+        }
+    }
+
+    assert!(base_count >= 1800, "expected full Unicode catalog (>=1800), got {base_count}");
+    assert!(tone_base_count >= 300, "expected tone-capable entries (>=300), got {tone_base_count}");
+    assert_eq!(total_checked, base_count + tone_base_count * 5);
+}
+
+#[test]
 fn wake_mode_defaults_to_first_and_honors_org_and_app_settings() {
     let empty_app = Map::new();
     assert_eq!(wake_mode(&json!({}), &empty_app), "first");

@@ -575,3 +575,167 @@ test('MailRowView, MailReadPane, OrgInboxModal (read-only), and Desk MailMessage
   t.after(() => wakeMsg.unmount())
   assert.ok(wakeMsg.el.querySelector('.turn-mail.turn-mail-reaction'), 'kind="reaction" wake mail wears compact .turn-mail-reaction class')
 })
+
+// ---------------------------------------------------------------------------
+// 7. Full searchable emoji picker ("+" on .react-picker & .ctxmenu-react-strip)
+// ---------------------------------------------------------------------------
+test('canonicalReactionEmoji preserves FE0F on all text-default emojis across the Unicode catalog', () => {
+  // Regression check: text-default emojis beyond the original 81 must keep FE0F to match emoji.rs
+  for (const em of ['👁️', '🛠️', '🛡️', '🖼️', 'ℹ️', '‼️', '🗺️', '🕵️', '🏋️', '❤️']) {
+    assert.equal(canonicalReactionEmoji(em), em, `expected canonicalReactionEmoji(${JSON.stringify(em)}) to preserve FE0F`)
+  }
+})
+
+test('ReactionPicker "+" opens searchable EmojiPicker with recents (incl. quick-7), skin tone, Enter and Escape', async (t: TestContext) => {
+  localStorage.removeItem('orgtree.emoji.recent')
+  localStorage.removeItem('orgtree.emoji.tone')
+  const posts: { path: string; body: Record<string, unknown> }[] = []
+  const prevFetch = g.fetch
+  const inboxDelivered = [
+    {
+      id: 'm-ep-1', from: 'lead', kind: 'message', body: 'Full emoji picker check', at: '2026-12-08T18:00:00Z',
+      reactions: [],
+    },
+  ]
+  g.fetch = (url: string, init?: RequestInit) => {
+    const path = new URL(String(url), 'http://localhost').pathname
+    if (init?.method === 'POST' && path.endsWith('/reactions')) {
+      const body = JSON.parse(String(init.body || '{}')) as Record<string, unknown>
+      posts.push({ path, body })
+      return Promise.resolve({
+        ok: true, status: 200, headers: new Headers(),
+        json: () => Promise.resolve({
+          ok: true, message_id: 'm-ep-1', emoji: body.emoji, active: body.op === 'add', changed: true,
+          reactions: [rx(String(body.emoji), 'user', 'user', '@user', '2026-12-08T18:00:05Z')],
+          woke_author: false,
+        }),
+      })
+    }
+    const payload = path.endsWith('/inbox')
+      ? { pending: [], delivered: inboxDelivered, sent: [], next_cursor: null }
+      : path.endsWith('/audiences')
+        ? { audiences: [{ grantee: 'lead', grantor: '@user', granted_at: '2026-12-08T17:00:00Z', reason: '' }], requests: [] }
+        : path.includes('/mail/history')
+          ? { pending: [], delivered: [], sent: [], has_more: false }
+          : {}
+    return Promise.resolve({
+      ok: true, status: 200, headers: new Headers(),
+      json: () => Promise.resolve(payload),
+    })
+  }
+  t.after(() => { g.fetch = prevFetch })
+
+  const view = await mountView(
+    <DmPanel
+      slug="acme"
+      tree={makeTree({ user_inbox: [], user_mail_log: inboxDelivered, user_outbox: [] })}
+      toast={() => {}}
+      close={() => {}}
+      openChat={{ peer: 'lead', seq: 1 }}
+      refs={{ world: { org: 'acme', nodes: new Map(), items: new Map(), docs: new Map() } as never }}
+    />,
+    el => el,
+  )
+  t.after(() => view.unmount())
+  await inAct(async () => { await flush(6) })
+
+  // 1) React with a quick-seven emoji first -> counts toward Recently used
+  const inRow = [...view.el.querySelectorAll('.dm-msg.in')].find(el => el.textContent?.includes('Full emoji picker check'))!
+  const reactBtn = inRow.querySelector<HTMLButtonElement>('.dm-actions button[aria-label="React"]')!
+  await inAct(async () => { reactBtn.click(); await flush(2) })
+  const eyesBtn = [...document.body.querySelectorAll<HTMLButtonElement>('.react-picker button.react-pick-btn')]
+    .find(b => b.textContent?.includes('👀'))!
+  await inAct(async () => { eyesBtn.click(); await flush(4) })
+
+  // 2) Open .react-picker again -> click "+" button -> opens .emoji-picker with focused search & Recently used
+  await inAct(async () => { reactBtn.click(); await flush(2) })
+  const moreBtn = document.body.querySelector<HTMLButtonElement>('.react-picker button.react-pick-more')
+  assert.ok(moreBtn, '.react-picker renders "+" button after the quick seven')
+  await inAct(async () => { moreBtn.click(); await flush(3) })
+
+  const ep = document.body.querySelector('.emoji-picker')
+  assert.ok(ep, 'clicking "+" opens .emoji-picker portal')
+  const search = ep.querySelector<HTMLInputElement>('input[type="search"]')
+  assert.ok(search && document.activeElement === search, 'search field is focused on open')
+  const recentSec = ep.querySelector('[data-emoji-cat="recent"]')
+  assert.ok(recentSec && recentSec.textContent?.includes('👀'), 'Recently used row appears first with prior quick-7 reaction')
+
+  // 3) Search "rocket" + Enter reacts with 🚀 and closes picker
+  await inAct(async () => {
+    const setter = Object.getOwnPropertyDescriptor(W.HTMLInputElement.prototype, 'value')!.set!
+    setter.call(search, 'rocket')
+    search.dispatchEvent(new W.Event('input', { bubbles: true }))
+    await flush(2)
+  })
+  await inAct(async () => {
+    search.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await flush(4)
+  })
+  assert.equal(posts.at(-1)?.body.emoji, '🚀')
+  assert.equal(document.body.querySelector('.emoji-picker'), null, 'Enter closes .emoji-picker')
+
+  // 4) Right-click bubble -> .ctxmenu-react-strip has "+" button -> opens .emoji-picker with 🚀 first in recents
+  const bubble = inRow.querySelector<HTMLElement>('.dm-bubble')!
+  await inAct(async () => {
+    bubble.dispatchEvent(new W.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 200, clientY: 200 }))
+    await flush(2)
+  })
+  const ctxMore = document.body.querySelector<HTMLButtonElement>('.ctxmenu-react-strip button.ctxmenu-react-more')
+  assert.ok(ctxMore, '.ctxmenu-react-strip renders "+" button after the quick seven')
+  await inAct(async () => { ctxMore.click(); await flush(3) })
+
+  const ep2 = document.body.querySelector('.emoji-picker')
+  assert.ok(ep2, 'clicking "+" in .ctxmenu-react-strip opens .emoji-picker')
+  assert.equal(ep2.querySelector('[data-emoji-cat="recent"] button.ep-cell')?.textContent, '🚀', '🚀 is first in Recently used')
+
+  // 5) Select Medium skin tone -> applies to 👍 -> 👍🏽, persists locally, reacts with 👍🏽
+  const tone3 = ep2.querySelector<HTMLButtonElement>('[role="radiogroup"] button[data-tone="3"]')!
+  assert.ok(tone3, 'skin-tone selector exposes 6 tone swatches')
+  await inAct(async () => { tone3.click(); await flush(2) })
+  const tonedThumbs = [...ep2.querySelectorAll<HTMLButtonElement>('[data-emoji-cat="people"] button.ep-cell')]
+    .find(b => b.textContent === '👍🏽')
+  assert.ok(tonedThumbs, 'Medium skin tone updates tone-capable 👍 to 👍🏽')
+  await inAct(async () => { tonedThumbs.click(); await flush(4) })
+  assert.equal(posts.at(-1)?.body.emoji, '👍🏽')
+  assert.equal(localStorage.getItem('orgtree.emoji.tone'), '3')
+
+  // 6) Reopen and verify Escape closes .emoji-picker
+  await inAct(async () => { reactBtn.click(); await flush(2) })
+  await inAct(async () => { document.body.querySelector<HTMLButtonElement>('.react-picker button.react-pick-more')!.click(); await flush(2) })
+  assert.ok(document.body.querySelector('.emoji-picker'))
+  await inAct(async () => {
+    document.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flush(2)
+  })
+  assert.equal(document.body.querySelector('.emoji-picker'), null, 'Escape closes .emoji-picker')
+})
+
+test('quickReactionStrip wires optional onMore callback into .ctxmenu-react-more', async (t: TestContext) => {
+  let moreFired = false
+  function Harness() {
+    const menu = useContextMenu()
+    const entries = [
+      quickReactionStrip([], () => {}, () => { moreFired = true }),
+      'sep' as const,
+      { label: 'Copy', onSelect: () => {} },
+    ]
+    return (
+      <div>
+        <button type="button" className="open-ctx" onContextMenu={e => menu.open(e, entries)}>row</button>
+        {menu.node}
+      </div>
+    )
+  }
+  const view = await mountView(<Harness />, el => el)
+  t.after(() => view.unmount())
+  const btn = view.el.querySelector<HTMLButtonElement>('.open-ctx')!
+  await inAct(async () => {
+    btn.dispatchEvent(new W.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 120 }))
+    await flush(2)
+  })
+  const more = document.body.querySelector<HTMLButtonElement>('.ctxmenu-react-strip button.ctxmenu-react-more')
+  assert.ok(more, 'ContextMenu renders .ctxmenu-react-more when onMore is supplied')
+  await inAct(async () => { more.click(); await flush(2) })
+  assert.equal(moreFired, true, 'clicking .ctxmenu-react-more invokes onMore and closes menu')
+  assert.equal(document.body.querySelector('.ctxmenu'), null)
+})
