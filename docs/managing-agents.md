@@ -181,7 +181,7 @@ Reporting, effective scope, funding and lifecycle operations follow the complete
 
 ## Export, import and duplicate
 
-Right-click an agent, team or project on the canvas for these three:
+Right-click an agent, team or project on the canvas for these three. To import at the top level of the organization, right-click the switchboard and choose **Import…**.
 
 - **Export…** saves it as one zip file: only that node, or it and everything under it, with its settings, charters, credits, scratch and team folders, transcript and history, CLI session, documents, docket items and watchdog definitions. Files outside its folders are left out, and nobody is interrupted. When it is finished the Save dialog opens by itself, in Downloads. An export holds at most 256 GiB.
 - **Import here…** creates what a file holds directly under the node you chose, in this or another organization. The dialog first says in one sentence what will be created and what it costs. A taken name is numbered, as a hire's is. Imported agents arrive idle and run when someone writes to them. Claude Code, Codex and OpenCode agents carry on in their own session; others start fresh with a handoff note. An agent on a model this computer can't staff arrives retired, with its team.

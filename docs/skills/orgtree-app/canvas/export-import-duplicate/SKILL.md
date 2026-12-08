@@ -6,7 +6,7 @@ Up: [orgtree-canvas](../SKILL.md)
 
 # Export, Import and Duplicate
 
-Three entries of every agent's and project's context menu, in a group of their own before the entries that halt or retire. A retired node offers only **Export…**. The canvas's own menu (right-click the background) has **Import…** for the top level.
+Three entries of every agent's and project's context menu, in a group of their own before the entries that halt or retire. A retired node offers only **Export…**. The switchboard's menu has **Import…** for the top level, directly after **New project…**; the empty canvas's menu does not offer it.
 
 | Entry | Opens | Result |
 | --- | --- | --- |
