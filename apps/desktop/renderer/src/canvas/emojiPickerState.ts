@@ -1,6 +1,12 @@
 // Pure state, search, recents, skin-tone, and clamping helpers for Orgtree's full emoji picker.
 // Mirrors Hubchat's src/lib/emojiPicker.ts 1:1 (UX symmetry).
-import { applySkinTone, SKIN_TONES, type EmojiEntry } from './emojiData'
+import {
+  canonicalizeSingleEmoji,
+  describeEmoji,
+  getEmojiByChar,
+  SKIN_TONES,
+  type EmojiEntry,
+} from './emojiData'
 
 export const MAX_RECENT_EMOJIS = 24
 export const RECENT_STORAGE_KEY = 'orgtree.emoji.recent'
@@ -100,14 +106,45 @@ function hasWordPrefix(text: string, token: string): boolean {
   return false
 }
 
-/** Match English CLDR short names and keywords (also accepts :shortcode: and literal emoji). */
+/** Match English CLDR short names and keywords (also accepts :shortcode: and literal emoji).
+ *  When `query` is a single emoji accepted by the backend validator, returns that exact canonical
+ *  emoji with `literal: true` and `tone: ''` so the saved skin tone never alters literal input. */
 export function searchEmojis(
   query: string,
   entries: readonly EmojiEntry[],
-  toneIndex = 0,
+  _toneIndex = 0,
 ): EmojiEntry[] {
   const trimmed = query.trim()
   if (!trimmed) return []
+
+  const literalCanon = canonicalizeSingleEmoji(trimmed)
+  if (literalCanon !== null) {
+    const byChar = getEmojiByChar()
+    const matched = byChar.get(literalCanon)
+    if (matched) {
+      return [
+        {
+          ...matched,
+          emoji: literalCanon,
+          tone: '',
+          literal: true,
+        },
+      ]
+    }
+    const label = describeEmoji(literalCanon, byChar)
+    return [
+      {
+        category: 'people',
+        emoji: literalCanon,
+        name: label,
+        keywords: '',
+        searchName: label.toLowerCase(),
+        searchKeywords: '',
+        tone: '',
+        literal: true,
+      },
+    ]
+  }
 
   const norm = trimmed
     .replace(/^:+|:+$/g, '')
@@ -115,15 +152,11 @@ export function searchEmojis(
     .toLowerCase()
     .trim()
   const tokens = norm ? norm.split(/\s+/).filter(Boolean) : []
+  if (!tokens.length) return []
 
   const ranked: { entry: EmojiEntry; score: number; order: number }[] = []
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i]!
-    if (e.emoji === trimmed || (e.tone && applySkinTone(e, toneIndex) === trimmed)) {
-      ranked.push({ entry: e, score: 0, order: i })
-      continue
-    }
-    if (!tokens.length) continue
 
     let allMatch = true
     let worst = 0
