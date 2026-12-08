@@ -1,16 +1,11 @@
-// hirespent.test.tsx: a hire tile is greyed when every signed-in account is at its limit.
+// hirespent.test.tsx: at-limit signed-in accounts keep hire tiles enabled with warnings.
 //
-// COORDINATOR'S RULING 2026-11-14 on "nothing usable" (the hiring fix of the
-// 4.6.0-alpha.1 test): the tile is greyed when NO candidate can take the hire:
-// the eligible default account, the engine's own sign-in and the registered
-// accounts are all signed out or known to be at 100% in a window the model
-// spends. Usage nobody has read counts as usable. In the all-spent case the
-// hire does not fall through to a default account that cannot run the model:
-// the tile is greyed and says why.
-//
-// The engine names those tiers (`spent` of the staffing answer, 4.6.0 on). An
-// engine from before it keeps such a tier in its answer with nothing that can
-// run it, when its own sign-in is the one at its limit.
+// USER RULING 2026-12-08 ("All hires go through, agents too"): a hire refuses
+// for lack of an account ONLY when no compatible account is signed in. When
+// every signed-in account is at its limit for a model, the hire tile stays
+// offered (clickable) and carries a structured limit warning naming account ID,
+// window, percent, and local reset time (never owner email). Signed-out
+// harnesses still disable with their sign-in remedy.
 //
 // Run:  cd apps/desktop/renderer && node tests/run.mjs hirespent
 
@@ -19,9 +14,14 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { hireTierChoices, hireTierDisabledReason, hireTierOffer, type HireState } from '../src/canvas/shared'
 import { invalidateStaffingOptions, prefetchStaffingOptions, resetStaffingOptionsForTests, spentHireTiers } from '../src/canvas/staffingoptions'
+import { fmtWhen, setDisplayZone } from '../src/timefmt'
 
-type Row = { value: string; kind?: 'subscription' | 'apikey'; ambient?: boolean }
-type Tier = { tier: string; provider: string; default_ok: boolean; native_ok?: boolean; by_room?: string[]; accounts: Row[] }
+type Warn = { account: string; window?: string | null; percent?: number | null; resets_at?: string | null; source?: string | null; detail?: string | null }
+type Row = { value: string; kind?: 'subscription' | 'apikey'; ambient?: boolean; limit_warning?: Warn }
+type Tier = {
+  tier: string; provider: string; default_ok: boolean; native_ok?: boolean; by_room?: string[];
+  accounts: Row[]; native_limit_warning?: Warn; limit_warnings?: Warn[]
+}
 
 /** the organization's warm staffing answer, as the engine gives it */
 const realFetch = globalThis.fetch
@@ -31,88 +31,101 @@ function staffing(t: { after: (fn: () => void) => void }, tiers: Tier[], more: R
       accounts: tier.accounts.map((a) => ({ kind: 'subscription', ambient: false, ...a, id: a.value, provider: tier.provider })) })),
     at: 1, stale: false, errors: [], loading: false, generation: 1, ...more,
   }), { headers: { 'Content-Type': 'application/json' } })
-  t.after(() => { globalThis.fetch = realFetch; resetStaffingOptionsForTests() })
+  t.after(() => { globalThis.fetch = realFetch; resetStaffingOptionsForTests(); setDisplayZone(null) })
   return prefetchStaffingOptions('acme')
 }
 
 /** Claude as the providers answer has it while something of it is signed in */
 const signedIn: HireState = { enabled: true, installed: true, reason: null, userEnabled: true, offeredTiers: ['opus', 'sonnet', 'haiku'] }
-const LIMIT = /^Every signed-in account is at its limit for /
+const choiceWarning = (tier: string): string | null =>
+  ((hireTierChoices({ claudeHire: signedIn }).find((c) => c.tier === tier) as { warning?: string | null } | undefined)?.warning) ?? null
 
-test('every signed-in account is at its limit for the model: the tile is greyed and says so', async (t) => {
+test('every signed-in account is at its limit for the model: the tile stays offered and warns with local reset', async (t) => {
+  setDisplayZone('Asia/Jerusalem')
+  const reset = '2026-12-10T07:46:18Z'
+  const opusWarn: Warn = { account: 'claude/primary', window: 'weekly', percent: 100, resets_at: reset, source: 'usage' }
+  const haikuWarn: Warn = { account: 'claude-1', window: '5 h', percent: 100, resets_at: reset, source: 'usage' }
   await staffing(t, [
-    // the own sign-in is at 100% for opus, the default account is signed out, no other account: the engine keeps
-    // the row (its own sign-in is signed in) with nothing in it that can run the model
-    { tier: 'opus', provider: 'claude', default_ok: true, native_ok: false, by_room: [], accounts: [] },
+    { tier: 'opus', provider: 'claude', default_ok: true, native_ok: false, by_room: ['claude/primary'],
+      accounts: [], native_limit_warning: opusWarn, limit_warnings: [opusWarn] },
     { tier: 'sonnet', provider: 'claude', default_ok: true, native_ok: true, by_room: ['claude/primary'], accounts: [] },
-    // haiku is not in the answer at all: the own sign-in is signed out and every account folder is at 100%
-  ], { spent: ['opus', 'haiku'] })
-  assert.deepEqual(spentHireTiers(), ['opus', 'haiku'])
-  assert.equal(hireTierOffer('claude', signedIn, 'opus'), 'disable')
-  assert.equal(hireTierOffer('claude', signedIn, 'haiku'), 'disable')
+    { tier: 'haiku', provider: 'claude', default_ok: false, native_ok: false, by_room: ['claude-1'],
+      accounts: [{ value: 'claude-1', limit_warning: haikuWarn }], limit_warnings: [haikuWarn] },
+  ], { spent: [], limit_warnings: { opus: [opusWarn], haiku: [haikuWarn] } })
+  assert.deepEqual(spentHireTiers(), [])
+  assert.equal(hireTierOffer('claude', signedIn, 'opus'), 'offer')
+  assert.equal(hireTierOffer('claude', signedIn, 'haiku'), 'offer')
   assert.equal(hireTierOffer('claude', signedIn, 'sonnet'), 'offer')
-  assert.match(hireTierDisabledReason('opus', signedIn, 'Claude'), LIMIT)
-  assert.equal(hireTierDisabledReason('opus', signedIn, 'Claude'), 'Every signed-in account is at its limit for opus.')
-  // the menus and the form's model chooser read the same verdict and the same sentence
   const choices = hireTierChoices({ claudeHire: signedIn })
-  assert.equal(choices.find((c) => c.tier === 'opus')?.offer, 'disable')
-  assert.match(choices.find((c) => c.tier === 'opus')?.reason ?? '', LIMIT)
+  assert.equal(choices.find((c) => c.tier === 'opus')?.offer, 'offer')
+  assert.equal(choices.find((c) => c.tier === 'haiku')?.offer, 'offer')
   assert.equal(choices.find((c) => c.tier === 'sonnet')?.offer, 'offer')
+  const wOpus = choiceWarning('opus') ?? ''
+  assert.match(wOpus, /claude\/primary/)
+  assert.match(wOpus, /weekly/)
+  assert.match(wOpus, /100%/)
+  assert.ok(wOpus.includes(fmtWhen(reset)), `expected local reset ${fmtWhen(reset)} in: ${wOpus}`)
+  assert.ok(!wOpus.includes(reset), `must not render raw UTC ISO timestamp: ${wOpus}`)
+  assert.equal(choiceWarning('sonnet'), null)
 })
 
-test('usage nobody has read is usable, and a signed-out provider keeps its own sentence', async (t) => {
+test('usage nobody has read is usable, and a signed-out provider stays disabled with its sign-in sentence', async (t) => {
   await staffing(t, [
-    // an engine that reports no usage (4.5.11): its signed-in account folders are offered
     { tier: 'opus', provider: 'claude', default_ok: false, native_ok: false, by_room: ['claude-2'], accounts: [{ value: 'claude-2' }] },
-    // only a metered key can run it: the tile stays, the user may name the key in the form
     { tier: 'haiku', provider: 'claude', default_ok: false, native_ok: false, by_room: [], accounts: [{ value: 'claude-key', kind: 'apikey' }] },
   ], { spent: [] })
   assert.deepEqual(spentHireTiers(), [])
   assert.equal(hireTierOffer('claude', signedIn, 'opus'), 'offer')
   assert.equal(hireTierOffer('claude', signedIn, 'haiku'), 'offer')
-  // not signed in at all is said as before, whatever the list holds
+  assert.equal(choiceWarning('opus'), null)
+  // not signed in at all is still disabled with its sign-in remedy
   const signedOut: HireState = { ...signedIn, enabled: false, signedOut: true }
   assert.equal(hireTierOffer('claude', signedOut, 'opus'), 'disable')
   assert.match(hireTierDisabledReason('opus', signedOut, 'Claude'), /isn't signed in/)
 })
 
-test('an engine from before the list: a row with nothing that can run the model is the same case', async (t) => {
+test('a legacy engine sending spent or native_ok=false still keeps hire tiles offered with a warning', async (t) => {
   await staffing(t, [
     { tier: 'opus', provider: 'claude', default_ok: true, native_ok: false, by_room: [], accounts: [] },
-    // the row that stands for the own sign-in is not an account that could take it
     { tier: 'haiku', provider: 'claude', default_ok: true, native_ok: false, accounts: [{ value: 'primary', ambient: true }] },
     { tier: 'sonnet', provider: 'claude', default_ok: true, native_ok: false, by_room: ['claude-5'], accounts: [{ value: 'claude-5' }] },
-    // an older engine still: it does not say whether its own sign-in is at a limit, so nothing is concluded
     { tier: 'fable', provider: 'claude', default_ok: true, accounts: [] },
   ])
-  assert.deepEqual(spentHireTiers(), ['opus', 'haiku'])
-  assert.equal(hireTierOffer('claude', signedIn, 'opus'), 'disable')
+  assert.equal(hireTierOffer('claude', signedIn, 'opus'), 'offer')
+  assert.equal(hireTierOffer('claude', signedIn, 'haiku'), 'offer')
   assert.equal(hireTierOffer('claude', signedIn, 'sonnet'), 'offer')
   assert.equal(hireTierOffer('claude', signedIn, 'fable'), 'offer')
+  assert.ok(choiceWarning('opus'), 'legacy spent tier must carry a warning instead of disabling')
+  assert.ok(choiceWarning('haiku'), 'legacy ambient-only spent tier must carry a warning')
+  assert.equal(choiceWarning('sonnet'), null)
+  assert.equal(choiceWarning('fable'), null)
 })
 
-test('nothing is greyed before an answer, while the engine still checks sign-ins, or after another organization opens', async (t) => {
-  assert.deepEqual(spentHireTiers(), [])
+test('no limit warning before an answer, while loading, or after switching organizations', async (t) => {
+  const warn: Warn = { account: 'claude/primary', window: 'weekly', percent: 100, source: 'usage' }
+  assert.equal(choiceWarning('opus'), null)
   assert.equal(hireTierOffer('claude', signedIn, 'opus'), 'offer')
-  await staffing(t, [], { spent: ['opus'], loading: true })
-  assert.deepEqual(spentHireTiers(), [], 'an answer given while sign-ins are being checked concludes nothing')
-  await staffing(t, [], { spent: ['opus'] })
+  await staffing(t, [], { limit_warnings: { opus: [warn] }, loading: true })
+  assert.equal(choiceWarning('opus'), null, 'an answer given while sign-ins are being checked concludes nothing')
+  await staffing(t, [], { limit_warnings: { opus: [warn] } })
   resetStaffingOptionsForTests()
-  await staffing(t, [], { spent: ['opus'] })
-  assert.equal(hireTierOffer('claude', signedIn, 'opus'), 'disable')
-  // availability moved for this organization: the list stays until the next answer replaces it
+  await staffing(t, [], { limit_warnings: { opus: [warn] } })
+  assert.equal(hireTierOffer('claude', signedIn, 'opus'), 'offer')
+  assert.match(choiceWarning('opus') ?? '', /claude\/primary/)
+  // availability moved for this organization: warnings stay until the next answer replaces them
   invalidateStaffingOptions('acme')
-  assert.deepEqual(spentHireTiers(), ['opus'])
+  assert.match(choiceWarning('opus') ?? '', /claude\/primary/)
   // another organization opens: everything held is dropped
   invalidateStaffingOptions()
-  assert.deepEqual(spentHireTiers(), [])
-  assert.equal(hireTierOffer('claude', signedIn, 'opus'), 'offer')
+  assert.equal(choiceWarning('opus'), null)
 })
 
 test('an answer that comes late, after its organization was left or asked again, changes nothing', async (t) => {
-  // rig-sol-b's finding on 4cf1e16: the list was set by whichever answer arrived last, also one nobody waits for any more
-  const answer = (spent: string[]) => new Response(JSON.stringify({ tiers: [], spent, at: 1, stale: false, errors: [], loading: false, generation: 1 }),
-    { headers: { 'Content-Type': 'application/json' } })
+  const warn: Warn = { account: 'claude/primary', window: 'weekly', percent: 100, source: 'usage' }
+  const answer = (limit_warnings: Record<string, Warn[]>) => new Response(
+    JSON.stringify({ tiers: [], spent: [], limit_warnings, at: 1, stale: false, errors: [], loading: false, generation: 1 }),
+    { headers: { 'Content-Type': 'application/json' } },
+  )
   const waiting: ((r: Response) => void)[] = []
   globalThis.fetch = (() => new Promise<Response>((resolve) => { waiting.push(resolve) })) as typeof fetch
   t.after(() => { globalThis.fetch = realFetch; resetStaffingOptionsForTests() })
@@ -121,27 +134,23 @@ test('an answer that comes late, after its organization was left or asked again,
     const promise = prefetchStaffingOptions(org)
     for (let i = 0; i < 20 && waiting.length === index; i++) await new Promise((r) => setTimeout(r, 0))
     assert.equal(waiting.length, index + 1, 'the request went out')
-    return { promise, give: (spent: string[]) => waiting[index](answer(spent)) }
+    return { promise, give: (lw: Record<string, Warn[]>) => waiting[index](answer(lw)) }
   }
-  // another organization opens while the first one's answer is still on its way
   const left = await asked('acme')
   invalidateStaffingOptions()
   const here = await asked('other')
-  here.give([]); await here.promise
-  left.give(['opus']); await left.promise
-  assert.deepEqual(spentHireTiers(), [], 'the organization that was left says nothing about this one')
-  assert.equal(hireTierOffer('claude', signedIn, 'opus'), 'offer')
-  // the same organization is asked again because availability moved; the older answer arrives last
+  here.give({}); await here.promise
+  left.give({ opus: [warn] }); await left.promise
+  assert.equal(choiceWarning('opus'), null, 'the organization that was left says nothing about this one')
   invalidateStaffingOptions('other')
   const older = await asked('other')
   invalidateStaffingOptions('other')
   const newer = await asked('other')
-  newer.give([]); await newer.promise
-  older.give(['opus']); await older.promise
-  assert.deepEqual(spentHireTiers(), [], 'the answer nobody holds any more does not undo the newer one')
-  // and the newest answer still counts
+  newer.give({}); await newer.promise
+  older.give({ opus: [warn] }); await older.promise
+  assert.equal(choiceWarning('opus'), null, 'the answer nobody holds any more does not undo the newer one')
   invalidateStaffingOptions('other')
   const last = await asked('other')
-  last.give(['opus']); await last.promise
-  assert.deepEqual(spentHireTiers(), ['opus'])
+  last.give({ opus: [warn] }); await last.promise
+  assert.match(choiceWarning('opus') ?? '', /claude\/primary/)
 })

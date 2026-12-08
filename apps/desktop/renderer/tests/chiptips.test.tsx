@@ -549,13 +549,13 @@ uiTest('§9 a tier that seats at no cost says (free), never (-0), on every strip
         assert.ok(!s.all.some((t) => /\(-0\)/.test(t)),
           `${where}: no badge may quote "(-0)" — got ${JSON.stringify(s.all)}`)
       }
-      // a family that cannot hire yet renders disabled chips with the same cost badge
+      // a family that cannot hire yet renders disabled chips with clear credit wording beside the tier name
       const out = await strip(<SpawnChips onSpawn={noop} seats={{}}
         langserverHire={{ enabled: false, installed: true, reason: 'no server answers' }} />)
-      assert.equal(out.free, 'free-model:latest · Local — Language model servers; no server answers (free)',
-        `the disabled chip of a tier priced 0 must say "(free)" too — got "${out.free}"`)
-      assert.equal(out.paid, 'paid-model:7b · Local — Language model servers; no server answers (-1)',
-        `the disabled chip of a priced tier keeps "(-1)" — got "${out.paid}"`)
+      assert.equal(out.free, 'free-model:latest · Local (free) — Language model servers; no server answers',
+        `the disabled chip of a tier priced 0 must say "(free)" beside the tier name — got "${out.free}"`)
+      assert.equal(out.paid, 'paid-model:7b · Local (1 credit) — Language model servers; no server answers',
+        `the disabled chip of a priced tier must say "(1 credit)" beside the tier name, never trailing "(-1)" — got "${out.paid}"`)
     } finally {
       setLangServerTiers([])
     }
