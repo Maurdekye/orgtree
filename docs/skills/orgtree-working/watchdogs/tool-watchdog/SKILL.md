@@ -436,7 +436,7 @@ Events are pushed. Creation smoke reports current exact conditions where availab
 | `app.event` | Retired with panel links (user 2026-10-26): Orgtree no longer emits it, so a watcher on it never fires. Follow a saved panel with an `app_listener` watchdog for its declared events instead; read its data with Apps tools. |
 | `documents.created`, `documents.updated`, `documents.changed` | Presentation create/update/feed change, without document body. |
 | `audience.requested`, `audience.granted`, `audience.denied`, `audience.revoked` | Committed audience changes. |
-| `thread.created`, `thread.closed`, `thread.reopened`, `thread.removed` | A hub thread appears in this org's list, its shared open or closed state changes, or the hub removes it. Payload: `peer`, `thread`, and for the first three `by` (`us` or `them`). See Thread events below. |
+| `thread.created`, `thread.closed`, `thread.reopened`, `thread.removed` | A hub thread appears in this org's list, its shared open or closed state changes, or it is removed from the last hub holding it. Payload: `peer`, `thread`, and for the first three `by` (`us` or `them`). See Thread events below. |
 | `thread.bound`, `thread.unbound` | A thread's binder is set, moved or removed. Payload: `peer`, `thread`, `binder`, `kind` (agent or project), `replaced`. |
 | `thread.weak.added`, `thread.weak.removed` | A weak thread link is added or removed. Payload: `peer`, `thread`, `agent`. |
 | `thread.audience.requested`, `thread.audience.granted`, `thread.audience.denied` | A thread link is asked for, or that request is decided. Payload: `peer`, `thread`, `requester`, `role`. |

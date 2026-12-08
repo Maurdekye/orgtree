@@ -221,8 +221,9 @@ bind gives no right to read or write the thread. A binding gives that thread and
 
 Lifecycle: a halted or frozen binder keeps its thread and the mail waits. A retired or deleted agent, or a retired
 or dissolved project, ends its links (`node_gone`): later mail goes to the mailbox holders, who are told. A closed
-thread keeps its links. A thread the hub removed (`gone`) ends its links (`thread_gone`), the holders are told, and
-a thread made later under the same name does not get them back.
+thread keeps its links. A thread removed from every holding hub (full dissolution: `gone` on the last hub; removal on
+one hub while another still holds it keeps the thread, links and reply continuity intact) ends its links (`thread_gone`),
+the holders are told, and a thread made later under the same name does not get them or old reply continuity back.
 
 ## 7. Events (watched with `orgtree_watchdog kind=event`)
 
