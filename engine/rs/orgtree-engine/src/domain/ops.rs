@@ -5418,4 +5418,236 @@ mod hire_at_limit_pg_tests {
         assert_eq!(def_acct.as_deref(), Some("openai-key-lim"));
         assert_eq!(out_def_key["limit_warning"]["account"], json!("openai-key-lim"));
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires an isolated orginbox_queue_fixture database"]
+    async fn omitted_account_muse_hire_prefers_compatible_login_over_incompatible_primary() {
+        let url = std::env::var("ORGTREE_ORGINBOX_TEST_URL").expect("explicit synthetic fixture URL");
+        let cfg: tokio_postgres::Config = url.parse().unwrap();
+        assert_eq!(cfg.get_dbname(), Some("orginbox_queue_fixture"));
+        assert_eq!(cfg.get_user(), Some("orginbox_queue_fixture"));
+        let (mut c, connection) = cfg.connect(tokio_postgres::NoTls).await.unwrap();
+        tokio::spawn(async move { let _ = connection.await; });
+        c.batch_execute("DROP SCHEMA IF EXISTS ot CASCADE; DROP TABLE IF EXISTS public.ot_migrations").await.unwrap();
+        crate::migrate::run(&mut c, &|_| {}).await.unwrap();
+
+        let root = std::path::PathBuf::from(std::env::var("ORGTREE_ORGINBOX_TEST_ROOT").expect("owned engine root"));
+        let mut engine = Engine::for_tests(root);
+        let mgr = deadpool_postgres::Manager::from_config(
+            cfg,
+            tokio_postgres::NoTls,
+            deadpool_postgres::ManagerConfig { recycling_method: deadpool_postgres::RecyclingMethod::Fast },
+        );
+        Arc::get_mut(&mut engine).unwrap().db = deadpool_postgres::Pool::builder(mgr)
+            .max_size(8)
+            .runtime(deadpool_postgres::Runtime::Tokio1)
+            .build()
+            .unwrap();
+
+        let org_id: i64 = c.query_one(
+            "INSERT INTO ot.orgs(uuid,slug,name,settings) VALUES(gen_random_uuid(),'muse-place-org','Muse Place Org','{\"default_account\":\"muse-a\"}') RETURNING id",
+            &[],
+        ).await.unwrap().get(0);
+        let org = Arc::new(crate::orgs::provisional(org_id, "muse-place-org".into(), "muse-place-org".into(), "Muse Place Org".into()));
+        engine.orgs.insert((*org).clone());
+
+        let now = chrono::Utc::now();
+        let future_later = now + chrono::Duration::hours(24);
+        let future_sooner = now + chrono::Duration::hours(2);
+        let mut muse_a = sub_acct("muse", "muse-a", "authenticated");
+        muse_a.marks.insert(catalog::muse_pool("wonder-full"), (future_later, "observed".into()));
+        let muse_b = sub_acct("muse", "muse-b", "authenticated");
+        Arc::get_mut(&mut engine).unwrap().accounts = Accounts::for_tests(vec![muse_a.clone(), muse_b.clone()]);
+
+        let wonder_model = MuseModel {
+            id: catalog::model_for("wonder", None), is_default: true, variants: vec!["high".into()],
+            default_effort: None, context: None, output: None, account_row: true,
+        };
+        let wonder_full_model = MuseModel {
+            id: catalog::model_for("wonder-full", None), is_default: false, variants: vec!["high".into()],
+            default_effort: None, context: None, output: None, account_row: true,
+        };
+        let mut st = State { probed: true, ..Default::default() };
+        st.muse = CliStatus { installed: true, connected: true, path: Some(std::env::current_exe().unwrap()), ..Default::default() };
+        // Primary Muse is signed in with room, but its catalog offers only Wonder (NOT Wonder Full).
+        st.muse_probe = Some(crate::providers::MuseDiscovery {
+            at: now,
+            probe: crate::providers::muse_models::MuseProbe {
+                account_state: Some("accountLogin".into()),
+                catalog: Some(MuseCatalog { source: "providerCatalog".into(), models: vec![wonder_model] }),
+                ..Default::default()
+            },
+        });
+        engine.providers.state.store(Arc::new(st));
+        for id in ["muse-a", "muse-b"] {
+            crate::providers::muse_login_seen(&engine, id, Ok(&crate::providers::muse_models::MuseProbe {
+                account_state: Some("accountLogin".into()),
+                catalog: Some(MuseCatalog { source: "providerCatalog".into(), models: vec![wonder_full_model.clone()] }),
+                ..Default::default()
+            }));
+        }
+
+        // 1. Omitted-account hire with org default muse-a at limit, muse-b with room, primary lacking wonder-full:
+        //    must pick compatible muse-b (not fall through to incompatible primary).
+        let h_room = run(&engine, &org, Actor::User, &json!({
+            "op": "hire", "name": "muse-room", "tier": "wonder-full", "grant": 0, "charter": "Muse room."
+        })).await.expect("omitted-account Muse hire must place on compatible muse-b with room");
+        let acct_room: Option<String> = c.query_one("SELECT account FROM ot.agents WHERE org_id=$1 AND name='muse-room'", &[&org_id]).await.unwrap().get(0);
+        assert_eq!(acct_room.as_deref(), Some("muse-b"));
+        assert!(h_room.get("limit_warning").is_none(), "muse-b has room: {h_room}");
+
+        // 2. With only limited org default muse-a offering wonder-full (muse-b disallowed):
+        //    omitted-account hire must still succeed on muse-a with limit_warning.
+        crate::org_accounts::set(&org.slug, ["muse-b".to_string()].into_iter().collect());
+        let h_only = run(&engine, &org, Actor::User, &json!({
+            "op": "hire", "name": "muse-only-lim", "tier": "wonder-full", "grant": 0, "charter": "Muse limited."
+        })).await;
+        // Explicit muse/primary MUST still refuse because primary lacks wonder-full.
+        let h_exp_prim = run(&engine, &org, Actor::User, &json!({
+            "op": "hire", "name": "muse-exp-prim", "tier": "wonder-full", "grant": 0, "charter": "Explicit primary.",
+            "account": "muse/primary"
+        })).await;
+        crate::org_accounts::set(&org.slug, Default::default());
+        let h_only = h_only.expect("omitted-account Muse hire with only limited compatible default must succeed");
+        let acct_only: Option<String> = c.query_one("SELECT account FROM ot.agents WHERE org_id=$1 AND name='muse-only-lim'", &[&org_id]).await.unwrap().get(0);
+        assert_eq!(acct_only.as_deref(), Some("muse-a"));
+        assert_eq!(h_only["limit_warning"]["account"], json!("muse-a"));
+        assert!(h_exp_prim.is_err(), "explicit muse/primary lacking wonder-full must still refuse");
+
+        // 3. No org default, both muse-a (24h) and muse-b (2h) limited, primary lacking wonder-full:
+        //    must pick soonest reset (muse-b) with limit_warning.
+        c.execute("UPDATE ot.orgs SET settings = '{}'::jsonb WHERE id = $1", &[&org_id]).await.unwrap();
+        let mut muse_b_lim = muse_b.clone();
+        muse_b_lim.marks.insert(catalog::muse_pool("wonder-full"), (future_sooner, "observed".into()));
+        engine.accounts.replace_for_tests(vec![muse_a, muse_b_lim]);
+        let h_soon = run(&engine, &org, Actor::User, &json!({
+            "op": "hire", "name": "muse-soon", "tier": "wonder-full", "grant": 0, "charter": "Muse soonest."
+        })).await.expect("omitted-account Muse hire with all compatible logins limited must pick soonest reset");
+        let acct_soon: Option<String> = c.query_one("SELECT account FROM ot.agents WHERE org_id=$1 AND name='muse-soon'", &[&org_id]).await.unwrap().get(0);
+        assert_eq!(acct_soon.as_deref(), Some("muse-b"));
+        assert_eq!(h_soon["limit_warning"]["account"], json!("muse-b"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires an isolated orginbox_queue_fixture database"]
+    async fn omitted_account_rehire_falls_back_when_saved_login_signed_out_and_preserves_valid_and_explicit() {
+        let url = std::env::var("ORGTREE_ORGINBOX_TEST_URL").expect("explicit synthetic fixture URL");
+        let cfg: tokio_postgres::Config = url.parse().unwrap();
+        assert_eq!(cfg.get_dbname(), Some("orginbox_queue_fixture"));
+        assert_eq!(cfg.get_user(), Some("orginbox_queue_fixture"));
+        let (mut c, connection) = cfg.connect(tokio_postgres::NoTls).await.unwrap();
+        tokio::spawn(async move { let _ = connection.await; });
+        c.batch_execute("DROP SCHEMA IF EXISTS ot CASCADE; DROP TABLE IF EXISTS public.ot_migrations").await.unwrap();
+        crate::migrate::run(&mut c, &|_| {}).await.unwrap();
+
+        let root = std::path::PathBuf::from(std::env::var("ORGTREE_ORGINBOX_TEST_ROOT").expect("owned engine root"));
+        let mut engine = Engine::for_tests(root);
+        let mgr = deadpool_postgres::Manager::from_config(
+            cfg,
+            tokio_postgres::NoTls,
+            deadpool_postgres::ManagerConfig { recycling_method: deadpool_postgres::RecyclingMethod::Fast },
+        );
+        Arc::get_mut(&mut engine).unwrap().db = deadpool_postgres::Pool::builder(mgr)
+            .max_size(8)
+            .runtime(deadpool_postgres::Runtime::Tokio1)
+            .build()
+            .unwrap();
+
+        let org_id: i64 = c.query_one(
+            "INSERT INTO ot.orgs(uuid,slug,name,settings) VALUES(gen_random_uuid(),'rehire-fb-org','Rehire Fallback Org','{}') RETURNING id",
+            &[],
+        ).await.unwrap().get(0);
+        let org = Arc::new(crate::orgs::provisional(org_id, "rehire-fb-org".into(), "rehire-fb-org".into(), "Rehire Fallback Org".into()));
+        engine.orgs.insert((*org).clone());
+
+        let reset = crate::util::iso(chrono::Utc::now() + chrono::Duration::hours(20));
+        let o_saved = sub_acct("openai", "openai-saved", "authenticated");
+        let o_other = sub_acct("openai", "openai-other", "authenticated");
+        let o_fresh = sub_acct("openai", "openai-fresh", "authenticated");
+        let o_key = AccountInfo {
+            id: "openai-key".into(), provider: "openai".into(), kind: "apikey".into(),
+            label: "openai-key".into(), email: None, tint_ordinal: 0, auth: "authenticated".into(),
+            config_dir: None, enabled: true, origin_org: None, marks: Default::default(),
+            ord: 0, ambient: false, credential: 0, harness: None,
+        };
+        Arc::get_mut(&mut engine).unwrap().accounts = Accounts::for_tests(vec![
+            o_saved.clone(), o_other.clone(), o_key.clone(),
+        ]);
+        let mut st = State { probed: true, ..Default::default() };
+        st.codex = CliStatus { installed: true, connected: false, path: Some(std::env::current_exe().unwrap()), ..Default::default() };
+        engine.providers.state.store(Arc::new(st));
+        engine.usage.put_for_tests(&crate::usage::codex_key(o_other.config_dir.as_deref()), &json!({
+            "available": true,
+            "limits": [{ "kind": "weekly_all", "group": "codex", "label": "7 d", "percent": 100.0, "is_active": true, "resets_at": reset }]
+        }), std::time::Duration::ZERO);
+
+        // Hire & retire four seats: two on openai-saved, one on openai-other (limited), one on explicit openai-key.
+        for (name, acct) in [
+            ("seat-saved-sub", "openai-saved"),
+            ("seat-saved-prim", "openai-saved"),
+            ("seat-valid-lim", "openai-other"),
+            ("seat-valid-key", "openai-key"),
+        ] {
+            run(&engine, &org, Actor::User, &json!({
+                "op": "hire", "name": name, "tier": "sol", "grant": 0, "charter": "Work.", "account": acct
+            })).await.unwrap();
+            run(&engine, &org, Actor::User, &json!({ "op": "retire", "node": name })).await.unwrap();
+        }
+
+        // Now openai-saved signs out while openai-other (at limit) and openai-key (metered) remain.
+        let mut o_saved_out = o_saved.clone();
+        o_saved_out.auth = "signed_out".into();
+        engine.accounts.replace_for_tests(vec![o_saved_out.clone(), o_other.clone(), o_key.clone()]);
+
+        // 1. Omitted-selector Restore on seat-saved-sub must fall back to signed-in openai-other (at limit),
+        //    never refuse and never auto-pick metered openai-key.
+        let rh1 = run(&engine, &org, Actor::User, &json!({ "op": "rehire", "node": "seat-saved-sub" }))
+            .await.expect("omitted-selector Restore must fall back to signed-in compatible subscription");
+        let a1: Option<String> = c.query_one("SELECT account FROM ot.agents WHERE org_id=$1 AND name='seat-saved-sub'", &[&org_id]).await.unwrap().get(0);
+        assert_eq!(a1.as_deref(), Some("openai-other"));
+        assert_eq!(rh1["limit_warning"]["account"], json!("openai-other"));
+
+        // 2. Valid saved binding (openai-other, signed in and at limit) MUST be preserved even when openai-fresh has room.
+        engine.accounts.replace_for_tests(vec![o_saved_out.clone(), o_other.clone(), o_fresh.clone(), o_key.clone()]);
+        let rh_valid = run(&engine, &org, Actor::User, &json!({ "op": "rehire", "node": "seat-valid-lim" }))
+            .await.expect("valid saved at-limit binding must be preserved");
+        let a_valid: Option<String> = c.query_one("SELECT account FROM ot.agents WHERE org_id=$1 AND name='seat-valid-lim'", &[&org_id]).await.unwrap().get(0);
+        assert_eq!(a_valid.as_deref(), Some("openai-other"));
+        assert_eq!(rh_valid["limit_warning"]["account"], json!("openai-other"));
+
+        // 3. Explicit signed-out selector MUST still refuse even while compatible accounts are signed in.
+        run(&engine, &org, Actor::User, &json!({ "op": "retire", "node": "seat-valid-lim" })).await.unwrap();
+        let rh_exp_out = run(&engine, &org, Actor::User, &json!({
+            "op": "rehire", "node": "seat-valid-lim", "account": "openai-saved"
+        })).await;
+        let err_exp = format!("{:#}", rh_exp_out.expect_err("explicit signed-out rehire selector must refuse"));
+        assert!(err_exp.to_lowercase().contains("signed in"), "explicit refusal must explain sign-in: {err_exp}");
+
+        // 4. Saved openai-saved signed out + only native primary signed in -> omitted Restore unbinds DB account to NULL.
+        let mut o_other_out = o_other.clone();
+        o_other_out.auth = "signed_out".into();
+        engine.accounts.replace_for_tests(vec![o_saved_out.clone(), o_other_out.clone(), o_key.clone()]);
+        let mut st_prim = State { probed: true, ..Default::default() };
+        st_prim.codex = CliStatus { installed: true, connected: true, path: Some(std::env::current_exe().unwrap()), ..Default::default() };
+        engine.providers.state.store(Arc::new(st_prim));
+        let rh_prim = run(&engine, &org, Actor::User, &json!({ "op": "rehire", "node": "seat-saved-prim" }))
+            .await.expect("omitted-selector Restore must fall back to signed-in native primary");
+        let a_prim: Option<String> = c.query_one("SELECT account FROM ot.agents WHERE org_id=$1 AND name='seat-saved-prim'", &[&org_id]).await.unwrap().get(0);
+        assert_eq!(a_prim, None, "fallback to native primary must unbind stale saved account to NULL");
+        assert!(rh_prim.get("limit_warning").is_none());
+
+        // 5. No signed-in subscription anywhere (only metered openai-key):
+        //    omitted Restore for seat with signed-out subscription MUST refuse (never auto-pick openai-key),
+        //    while valid saved openai-key binding IS preserved.
+        let mut st_none = State { probed: true, ..Default::default() };
+        st_none.codex = CliStatus { installed: true, connected: false, path: Some(std::env::current_exe().unwrap()), ..Default::default() };
+        engine.providers.state.store(Arc::new(st_none));
+        let rh_no_sub = run(&engine, &org, Actor::User, &json!({ "op": "rehire", "node": "seat-valid-lim" })).await;
+        assert!(rh_no_sub.is_err(), "omitted Restore with only metered key and signed-out subscription must refuse");
+        let rh_saved_key = run(&engine, &org, Actor::User, &json!({ "op": "rehire", "node": "seat-valid-key" }))
+            .await.expect("valid saved metered API key binding must still restore");
+        let a_key: Option<String> = c.query_one("SELECT account FROM ot.agents WHERE org_id=$1 AND name='seat-valid-key'", &[&org_id]).await.unwrap().get(0);
+        assert_eq!(a_key.as_deref(), Some("openai-key"));
+        assert!(rh_saved_key.get("limit_warning").is_none());
+    }
 }

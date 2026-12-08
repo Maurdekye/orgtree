@@ -152,6 +152,14 @@ impl Accounts {
         }) }
     }
 
+    #[cfg(test)]
+    #[nolog]
+    pub(crate) fn replace_for_tests(&self, rows: Vec<AccountInfo>) {
+        self.snap.store(Arc::new(Inner {
+            by_id: rows.into_iter().map(|a| (a.id.clone(), a)).collect(),
+        }));
+    }
+
     #[nolog]
     pub fn view(&self) -> AccountsView {
         AccountsView(self.snap.load_full())
