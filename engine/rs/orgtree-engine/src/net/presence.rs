@@ -114,9 +114,25 @@ pub(crate) struct State {
     /// agent id → org id: the agents whose turns move what an org says of its hub threads (a thread's binder, a
     /// worker holding a thread's job), as the last pass found them
     thread_agents: papaya::HashMap<i64, i64>,
+    /// Test-only queue of `(entered, release)` barriers to pause `hub_features_known`
+    /// after `/healthz` has been read and immediately before cache publication.
+    #[cfg(test)]
+    pub(super) pause_before_publish: std::sync::Mutex<
+        std::collections::VecDeque<(std::sync::Arc<tokio::sync::Notify>, std::sync::Arc<tokio::sync::Notify>)>,
+    >,
 }
 
 impl State {
+    #[cfg(test)]
+    #[nolog]
+    pub(super) async fn maybe_pause_before_publish(&self) {
+        let pair = self.pause_before_publish.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+        if let Some((entered, release)) = pair {
+            entered.notify_one();
+            release.notified().await;
+        }
+    }
+
     /// What this hub last said it can do, when it was read on this connection (None: not read yet). Read
     /// from memory alone: the feed's hub rows tell the desktop (`net::block`), and nothing is asked for it.
     #[nolog]
@@ -459,6 +475,8 @@ pub(crate) async fn hub_features_known(engine: &Engine, org_id: i64, hub_id: &st
             }
             return read;
         }
+        #[cfg(test)]
+        engine.net.presence.maybe_pause_before_publish().await;
         // Another read of the same hub may have finished while this one waited (review 2026-12-04, @threads-astra):
         // what is in the cache NOW is what this read replaces or keeps, not what was there when it began.
         let features = engine.net.presence.features.pin();

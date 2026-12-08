@@ -928,3 +928,182 @@ async fn inflight_healthz_racing_with_version_upgrade_never_caches_stale_feature
     assert!(seq.load(Ordering::SeqCst) >= 2, "must have re-probed /healthz after mid-flight invalidation");
     task.abort();
 }
+
+#[nolog]
+fn push_publish_barrier(
+    engine: &crate::engine::Engine,
+) -> (std::sync::Arc<tokio::sync::Notify>, std::sync::Arc<tokio::sync::Notify>) {
+    let entered = std::sync::Arc::new(tokio::sync::Notify::new());
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    engine
+        .net
+        .presence
+        .pause_before_publish
+        .lock()
+        .unwrap()
+        .push_back((entered.clone(), release.clone()));
+    (entered, release)
+}
+
+#[tokio::test]
+#[nolog]
+async fn late_invalidation_after_healthz_read_before_publish_never_caches_stale_features() {
+    let engine = crate::engine::Engine::for_tests(std::env::temp_dir().join("orgtree-presence-late-inv"));
+    let hub = MutableHealthHub::start(Some("2.8.0"), &["last_active"]).await;
+    seed_connected_orgs(&engine, &hub.addr, Some("2.8.0"), &[(14, "star")]);
+
+    let (entered, release) = push_publish_barrier(&engine);
+    let eng = engine.clone();
+    let addr = hub.addr.clone();
+    let probe_task = tokio::spawn(async move { hub_features_known(&eng, 14, "star", &addr).await });
+
+    // Wait until /healthz #1 (2.8.0) has been completely read and parsed, right before cache publication.
+    tokio::time::timeout(Duration::from_secs(3), entered.notified())
+        .await
+        .expect("probe reached pre-publish pause after reading /healthz #1");
+    assert_eq!(hub.hits(), 1, "response #1 must already have been read before invalidation");
+
+    // Hub upgrades to 2.9.0 and set_roster invalidates BEFORE the pre-upgrade response publishes.
+    hub.set(Some("2.9.0"), &["last_active", "reactions"]);
+    super::super::set_roster(&engine, &hub.addr, Some("star-hub"), Some("2.9.0"), vec![]);
+    assert!(
+        engine.net.presence.features_read(14, "star").is_none(),
+        "invalidation must leave synchronous features_read empty"
+    );
+    release.notify_one();
+
+    let got = tokio::time::timeout(Duration::from_secs(3), probe_task)
+        .await
+        .expect("probe finished")
+        .unwrap()
+        .expect("fresh features returned after late invalidation");
+    assert!(
+        got.reactions,
+        "late invalidation before publish must reject stale 2.8.0 and re-probe 2.9.0, got: {got:?}"
+    );
+    assert!(
+        engine.net.presence.features_read(14, "star").is_some_and(|f| f.reactions),
+        "synchronous features_read must hold fresh 2.9.0 features, never stale 2.8.0"
+    );
+    super::super::reactions::ensure_hub_supports_reactions(&engine, 14, "star")
+        .await
+        .expect("5-minute fast path must see fresh 2.9.0 features, never stale 2.8.0");
+    assert_eq!(hub.hits(), 2, "must have re-probed /healthz exactly once after stale publish rejection");
+}
+
+#[tokio::test]
+#[nolog]
+async fn repeated_late_invalidation_and_disconnect_never_return_or_cache_stale_features() {
+    // Part A: disconnect (forget) after /healthz read and before publication.
+    let engine = crate::engine::Engine::for_tests(std::env::temp_dir().join("orgtree-presence-late-forget"));
+    let hub = MutableHealthHub::start(Some("2.8.0"), &["last_active"]).await;
+    seed_connected_orgs(&engine, &hub.addr, Some("2.8.0"), &[(15, "star"), (16, "star")]);
+
+    let (entered, release) = push_publish_barrier(&engine);
+    let eng = engine.clone();
+    let addr = hub.addr.clone();
+    let probe_a = tokio::spawn(async move { hub_features_known(&eng, 15, "star", &addr).await });
+
+    tokio::time::timeout(Duration::from_secs(3), entered.notified())
+        .await
+        .expect("probe A reached pre-publish pause");
+    assert_eq!(hub.hits(), 1);
+    hub.set(Some("2.9.0"), &["last_active", "reactions"]);
+    engine.net.presence.forget(15, "star");
+    release.notify_one();
+
+    let got_a = tokio::time::timeout(Duration::from_secs(3), probe_a)
+        .await
+        .expect("probe A finished")
+        .unwrap()
+        .expect("fresh features after forget");
+    assert!(got_a.reactions, "forget before publish must reject stale 2.8.0 response: {got_a:?}");
+    assert!(engine.net.presence.features_read(15, "star").is_some_and(|f| f.reactions));
+    assert_eq!(hub.hits(), 2);
+
+    // Part B: repeated late invalidations exhausting all retry attempts must neither return
+    // nor cache stale pre-invalidation features.
+    hub.set(Some("2.8.0"), &["last_active"]);
+    super::super::set_roster(&engine, &hub.addr, Some("star-hub"), Some("2.8.0"), vec![]);
+    let barriers = vec![
+        push_publish_barrier(&engine),
+        push_publish_barrier(&engine),
+        push_publish_barrier(&engine),
+    ];
+    let eng = engine.clone();
+    let addr = hub.addr.clone();
+    let mut probe_b = tokio::spawn(async move { hub_features_known(&eng, 16, "star", &addr).await });
+
+    for (idx, (e, r)) in barriers.into_iter().enumerate() {
+        tokio::select! {
+            res = &mut probe_b => {
+                panic!("probe B returned early on stale attempt {idx} instead of rejecting publication: {res:?}");
+            }
+            t = tokio::time::timeout(Duration::from_secs(3), e.notified()) => {
+                t.expect("probe B reached pre-publish pause");
+                let ver = format!("2.8.{}", idx + 1);
+                super::super::set_roster(&engine, &hub.addr, Some("star-hub"), Some(&ver), vec![]);
+                r.notify_one();
+            }
+        }
+    }
+
+    let got_b = tokio::time::timeout(Duration::from_secs(3), probe_b)
+        .await
+        .expect("probe B finished after retry limit")
+        .unwrap();
+    assert!(
+        got_b.is_none(),
+        "exhausted stale retries must return None, never stale features: {got_b:?}"
+    );
+    assert!(
+        engine.net.presence.features_read(16, "star").is_none(),
+        "exhausted stale retries must leave cache empty"
+    );
+
+    // Next call after hub finishes upgrading to 2.9.0 immediately probes fresh and succeeds.
+    hub.set(Some("2.9.0"), &["last_active", "reactions"]);
+    super::super::set_roster(&engine, &hub.addr, Some("star-hub"), Some("2.9.0"), vec![]);
+    super::super::reactions::ensure_hub_supports_reactions(&engine, 16, "star")
+        .await
+        .expect("fresh probe after exhausted stale retries must succeed");
+}
+
+#[tokio::test]
+#[nolog]
+async fn late_invalidation_during_cold_start_before_publish_never_caches_stale_features() {
+    let engine = crate::engine::Engine::for_tests(std::env::temp_dir().join("orgtree-presence-late-cold"));
+    let hub = MutableHealthHub::start(Some("2.8.0"), &["last_active"]).await;
+    // Cold start: versions has NO entry yet for hub.addr.
+    seed_connected_orgs(&engine, &hub.addr, None, &[(17, "star")]);
+
+    let (entered, release) = push_publish_barrier(&engine);
+    let eng = engine.clone();
+    let addr = hub.addr.clone();
+    let probe_task = tokio::spawn(async move { hub_features_known(&eng, 17, "star", &addr).await });
+
+    tokio::time::timeout(Duration::from_secs(3), entered.notified())
+        .await
+        .expect("cold-start probe reached pre-publish pause");
+    assert_eq!(hub.hits(), 1);
+
+    // Hub upgrades to 2.9.0 and first set_roster (None -> Some("2.9.0")) lands before publish.
+    hub.set(Some("2.9.0"), &["last_active", "reactions"]);
+    super::super::set_roster(&engine, &hub.addr, Some("star-hub"), Some("2.9.0"), vec![]);
+    release.notify_one();
+
+    let got = tokio::time::timeout(Duration::from_secs(3), probe_task)
+        .await
+        .expect("cold-start probe finished")
+        .unwrap()
+        .expect("fresh 2.9.0 features returned");
+    assert!(
+        got.reactions,
+        "cold-start late invalidation must reject stale 2.8.0 and re-probe 2.9.0, got: {got:?}"
+    );
+    assert!(engine.net.presence.features_read(17, "star").is_some_and(|f| f.reactions));
+    super::super::reactions::ensure_hub_supports_reactions(&engine, 17, "star")
+        .await
+        .expect("reactions check after cold-start late invalidation must succeed");
+    assert_eq!(hub.hits(), 2);
+}
