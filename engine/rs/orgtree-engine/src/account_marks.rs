@@ -1,4 +1,8 @@
-//! Evidence-based clearing. Never resume an agent or infer room from missing usage.
+//! Evidence-based clearing and thawing from fresh provider usage readings.
+//! Never infer room from missing or stale usage.
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
@@ -25,6 +29,11 @@ fn usage_allows(provider: &str, pool: &str, win: Option<&str>, usage: &Value) ->
         || (provider == "claude" && pool == "pooled");
     if !supported {
         return false;
+    }
+    // OpenAI extra credits (unlimited or balance > 0) count as room even while
+    // the 7-day plan bar reads 100%.
+    if crate::usage::openai_has_credits(provider, usage) {
+        return true;
     }
     let Some(bars) = usage["limits"].as_array().filter(|b| !b.is_empty()) else {
         return false;
@@ -70,19 +79,126 @@ pub fn limit_signal(value: &Value) -> bool {
         })
 }
 
-/// Associate a provider's native/profile probe only with registry rows for that login.
+/// Associate a provider's native/profile probe only with registry rows for that login,
+/// clear matching marks, and thaw limit-frozen seats when the fresh reading proves room.
 #[nolog]
 pub async fn profile_usage(
-    engine: &Engine,
+    engine: &Arc<Engine>,
     provider: &str,
     profile: Option<&str>,
     observed: DateTime<Utc>,
     value: &Value,
 ) {
-    for account in logins(engine, provider, profile) {
-        usage(engine, &account, provider, observed, value).await;
+    let accounts = logins(engine, provider, profile);
+    for account in &accounts {
+        usage(engine, account, provider, observed, value).await;
     }
+    thaw_for_fresh_usage(engine, provider, profile, &accounts, observed, value).await;
     profile_history(engine, provider, profile, observed, value).await;
+}
+
+/// Thaw live limit-frozen seats on `(provider, profile)` when a genuine fresh
+/// provider usage reading proves room for each seat's tier. Respects monotonic
+/// timestamps (`frozen.at < observed`), non-limit causes (`auth`, `balance`,
+/// `org_accounts`), surviving tier marks, and each org's `auto_resume` setting.
+#[nolog]
+async fn thaw_for_fresh_usage(
+    engine: &Arc<Engine>,
+    provider: &str,
+    profile: Option<&str>,
+    accounts: &[String],
+    observed: DateTime<Utc>,
+    value: &Value,
+) {
+    let now = Utc::now();
+    if observed > now
+        || now - observed > chrono::Duration::seconds(30)
+        || value["available"] != true
+        || !value["error"].is_null()
+        || value["reauth_required"] == true
+    {
+        return;
+    }
+    let is_primary = profile.is_none();
+    if !is_primary && accounts.is_empty() {
+        return;
+    }
+    let rows = match engine.db.get().await {
+        Ok(client) => client
+            .query(
+                "SELECT a.id, a.org_id, a.tier, a.account, a.frozen
+                   FROM ot.agents a
+                   JOIN ot.orgs o ON o.id = a.org_id
+                  WHERE o.state <> 'trashed'
+                    AND a.state = 'live'
+                    AND a.provider = $1
+                    AND a.frozen IS NOT NULL
+                    AND coalesce((a.frozen ->> 'limit')::boolean, false) = true
+                    AND coalesce(a.frozen ->> 'cause', '') NOT IN ('auth', 'balance', 'org_accounts')
+                    AND (($2::boolean AND a.account IS NULL) OR a.account = ANY($3::text[]))
+                  ORDER BY a.id
+                  LIMIT 256",
+                &[&provider, &is_primary, &accounts],
+            )
+            .await,
+        Err(_) => return,
+    };
+    let rows = match rows {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(provider, error = %e, "fresh-usage thaw scan failed");
+            return;
+        }
+    };
+    if rows.is_empty() {
+        return;
+    }
+    let view = engine.accounts.view();
+    let mut auto_resume_cache: HashMap<i64, bool> = HashMap::new();
+    for r in rows {
+        let agent_id: i64 = r.get(0);
+        let org_id: i64 = r.get(1);
+        let tier: String = r.get(2);
+        let account: Option<String> = r.get(3);
+        let frozen: Value = r.get(4);
+        let Some(frozen_at) = frozen["at"].as_str().and_then(crate::util::parse_ts) else {
+            continue;
+        };
+        // A refusal that happened at or after probe start always wins.
+        if frozen_at >= observed {
+            continue;
+        }
+        if !crate::usage::fresh_reading_has_room(provider, &tier, value) {
+            continue;
+        }
+        if let Some(acct_id) = account.as_deref() {
+            if view.get(acct_id).is_some_and(|a| a.limited_for(&tier, now).is_some()) {
+                continue;
+            }
+        }
+        let auto_resume = match auto_resume_cache.get(&org_id) {
+            Some(&v) => v,
+            None => {
+                let v = crate::runtime::freeze::auto_resume_on(engine, org_id).await.unwrap_or(false);
+                auto_resume_cache.insert(org_id, v);
+                v
+            }
+        };
+        if !auto_resume {
+            continue;
+        }
+        match crate::runtime::freeze::thaw_matching(engine, org_id, agent_id, Some(&frozen)).await {
+            Ok(true) => tracing::info!(
+                org = org_id, agent = agent_id, provider, tier = %tier, %observed,
+                "limit-frozen agent thawed by fresh provider usage with room"
+            ),
+            Ok(false) => {}
+            Err(e) => tracing::warn!(
+                org = org_id, agent = agent_id, provider, error = %format!("{e:#}"),
+                "could not thaw limit-frozen agent after fresh provider usage"
+            ),
+        }
+    }
 }
 
 /// Record a probe's readout in the usage history: under each registry row of

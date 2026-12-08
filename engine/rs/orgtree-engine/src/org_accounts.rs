@@ -366,9 +366,11 @@ pub async fn recheck(engine: &Arc<Engine>, org_id: i64) {
 }
 
 /// The org's best allowed account for `tier` when its default login is
-/// switched off (ruling 2026-10-10: an omitted account is auto-placed by the
-/// balancing rule): a usable registry login of the provider, ordered by the
-/// sooner-reset / lower-usage rule on the cached readings. Never a fetch.
+/// switched off or signed out (ruling 2026-10-10; 2026-12-08 all hires go
+/// through): prefer signed-in accounts with room (existing balancing rule),
+/// and when all signed-in accounts are limited, pick the soonest reset.
+/// Never auto-picks a metered API key (OpenRouter keys count as OpenRouter
+/// accounts). Never a fetch.
 #[logged]
 pub fn best_allowed(engine: &Engine, org_slug: &str, tier: &str) -> Option<String> {
     let provider = catalog::provider_of(tier);
@@ -379,18 +381,32 @@ pub fn best_allowed(engine: &Engine, org_slug: &str, tier: &str) -> Option<Strin
         .filter(|a| a.provider == provider && !a.ambient && (!a.is_apikey() || provider == catalog::OPENROUTER)
             && a.available_to(Some(org_slug))
             && crate::accounts::active(engine, provider, Some(a))
-            && a.auth != "signed_out" && a.auth != "unauthenticated"
-            && a.limited_for(tier, now).is_none()
-            && crate::usage::at_limit(engine, Some(a), tier).is_none()
+            && (a.is_apikey() || (a.auth != "signed_out" && a.auth != "unauthenticated"))
             // a Muse login only where its own catalog offers the model
             && (provider != catalog::MUSE || matches!(
                 crate::providers::muse_offer(engine, Some(a), &catalog::model_for(tier, None)), crate::providers::MuseOffer::Offered(_)))
             // a conditional Claude tier (Mythos) only where the login's own list names it
             && matches!(crate::providers::claude_offer(engine, Some(a), tier), crate::providers::ClaudeOffer::Offered(_)))
         .collect();
-    let order: Vec<String> = usable.iter().map(|a| a.id.clone()).collect();
-    let readings: HashMap<String, crate::domain::templates::Reading> = usable.iter()
-        .filter_map(|a| crate::usage::balance_reading(engine, Some(a), tier).map(|r| (a.id.clone(), r)))
+    let mut with_room: Vec<&AccountInfo> = Vec::new();
+    let mut limited: Vec<(&AccountInfo, crate::usage::LimitDetail)> = Vec::new();
+    for a in usable {
+        if let Some(detail) = crate::usage::account_limit_detail(engine, Some(a), tier, now) {
+            limited.push((a, detail));
+        } else {
+            with_room.push(a);
+        }
+    }
+    if !with_room.is_empty() {
+        let order: Vec<String> = with_room.iter().map(|a| a.id.clone()).collect();
+        let readings: HashMap<String, crate::domain::templates::Reading> = with_room.iter()
+            .filter_map(|a| crate::usage::balance_reading(engine, Some(a), tier).map(|r| (a.id.clone(), r)))
+            .collect();
+        return crate::domain::templates::balance(&order, &readings, now).into_iter().next();
+    }
+    let order: Vec<String> = limited.iter().map(|(a, _)| a.id.clone()).collect();
+    let resets: HashMap<String, Option<chrono::DateTime<chrono::Utc>>> = limited.iter()
+        .map(|(a, d)| (a.id.clone(), d.reset_ts().or_else(|| crate::usage::balance_reading(engine, Some(a), tier).and_then(|r| r.reset))))
         .collect();
-    crate::domain::templates::balance(&order, &readings, now).into_iter().next()
+    crate::domain::templates::soonest_reset(&order, &resets).into_iter().next()
 }

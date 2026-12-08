@@ -34,7 +34,6 @@ struct Offer {
 #[logged]
 fn runnable_tiers(engine: &Engine, org_slug: &str) -> Vec<Offer> {
     let st = engine.providers.state.load();
-    let view = engine.accounts.view();
     let mut out: Vec<Offer> = catalog::listed()
         .iter()
         .copied()
@@ -46,12 +45,6 @@ fn runnable_tiers(engine: &Engine, org_slug: &str) -> Vec<Offer> {
                 || (t.provider == catalog::CLAUDE && crate::providers::claude_somewhere(engine, t.tier)))
             && engine.settings.provider_enabled(t.provider))
         .filter(|t| !catalog::antigravity_claude(t.tier) || engine.settings.antigravity_claude_enabled())
-        // Native exhaustion cannot hide a tier another eligible profile
-        // can serve. Keep the native choice gated separately below.
-        .filter(|t| crate::usage::antigravity_limit(engine, t.tier).is_none()
-            || eligible_accounts(engine, t.tier, org_slug).iter().any(|a| matches!(
-                crate::providers::agy_auth::login_of(&view, a["id"].as_str()),
-                crate::providers::agy_auth::Login::Profile { .. })))
         .filter(|t| match t.provider {
             catalog::CLAUDE => st.claude.installed,
             catalog::OPENAI => st.codex.installed,
@@ -128,7 +121,7 @@ fn host_ready(engine: &Engine, provider: &str) -> bool {
         catalog::OPENROUTER | catalog::LANGSERVER => return true,
         catalog::CLAUDE => st.claude.connected,
         catalog::OPENAI => st.codex.connected,
-        catalog::GOOGLE => st.agy.installed,
+        catalog::GOOGLE => st.agy.installed && st.agy_signed_out != Some(true),
         catalog::MUSE => st.muse.connected,
         _ => false,
     };
@@ -184,54 +177,72 @@ async fn org_default(engine: &Engine, org: &OrgHandle) -> Result<Option<String>>
     Ok(settings["default_account"].as_str().map(str::to_string))
 }
 
-/// Accounts that can run `provider` now: enabled, signed in, not at a limit
-/// (no mark, and no window the tier spends at 100% in the latest reading).
+/// Accounts that can take a hire of `tier`: enabled, signed in, org-allowed.
+/// Accounts currently at a usage limit stay selectable with a `limit_warning`
+/// (user 2026-12-08: refuse only when no compatible account is signed in);
+/// accounts with room appear first (balancing order), followed by limited
+/// accounts ordered by soonest reset.
 #[logged]
 fn eligible_accounts(engine: &Engine, tier: &str, org_slug: &str) -> Vec<Value> {
     let provider = catalog::provider_of(tier);
     let now = Utc::now();
     let view = engine.accounts.view();
-    let mut out: Vec<Value> = view
+    let mut with_room: Vec<Value> = Vec::new();
+    let mut limited: Vec<(Value, Option<chrono::DateTime<Utc>>)> = Vec::new();
+    let mut rows: Vec<&crate::accounts::AccountInfo> = view
         .all()
         .into_iter()
         .filter(|a| {
             a.provider == provider
+                && !crate::accounts::is_ambient(a)
                 // a key whose harness is not installed cannot launch its seats
                 && (a.provider != catalog::OPENROUTER
                     || crate::harnesses::installed(engine, &crate::openrouter::key_harness(engine, &a.id)))
                 && a.available_to(Some(org_slug))
                 && crate::accounts::active(engine, provider, Some(a))
-                && a.auth != "signed_out"
-                && a.limited_for(tier, now).is_none()
-                && crate::usage::at_limit(engine, Some(a), tier).is_none()
+                && (a.is_apikey() || (a.auth != "signed_out" && a.auth != "unauthenticated"))
                 // a Muse login offers the tier by its own catalog, never by another's
                 && (provider != catalog::MUSE || matches!(
                     crate::providers::muse_offer(engine, Some(a), &catalog::model_for(tier, None)), crate::providers::MuseOffer::Offered(_)))
                 // a conditional Claude tier (Mythos) by the login's own model list, never by another's
                 && matches!(crate::providers::claude_offer(engine, Some(a), tier), crate::providers::ClaudeOffer::Offered(_))
         })
-        .map(|a| {
-            let mut v = json!({ "value": a.id, "id": a.id, "provider": a.provider, "ambient": false, "email": a.email,
-                                "kind": if a.is_apikey() { "apikey" } else { "subscription" } });
-            // an OpenRouter key has no email: the pickers show its name
-            if a.provider == catalog::OPENROUTER {
-                v["label"] = json!(crate::openrouter::display(engine, a));
-            }
-            // a Muse login's own levels for the tier's model, from its catalog
-            // row (the tier's `efforts` are every level some login takes)
-            if a.provider == catalog::MUSE {
-                v["efforts"] = json!(crate::providers::effort_names_on(engine, tier, None, Some(a)).unwrap_or_default());
-            }
-            v
-        })
         .collect();
-    out.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-    // The order is the order of room, by the balancing rule (`templates::balance`): a reset that
-    // is soon first, then lower usage; an account with no reading after those that have one,
-    // never ahead of them. A hire form names the first one when the login a plain hire lands on
-    // cannot run the model (user ruling 2026-11-14, "Pre-select an account").
-    let readings = account_readings(engine, &out, tier);
-    by_room(out, &readings, now)
+    rows.sort_by(|a, b| a.id.cmp(&b.id));
+    for a in rows {
+        let mut v = json!({ "value": a.id, "id": a.id, "provider": a.provider, "ambient": false, "email": a.email,
+                            "kind": if a.is_apikey() { "apikey" } else { "subscription" } });
+        // an OpenRouter key has no email: the pickers show its name
+        if a.provider == catalog::OPENROUTER {
+            v["label"] = json!(crate::openrouter::display(engine, a));
+        }
+        // a Muse login's own levels for the tier's model, from its catalog
+        // row (the tier's `efforts` are every level some login takes)
+        if a.provider == catalog::MUSE {
+            v["efforts"] = json!(crate::providers::effort_names_on(engine, tier, None, Some(a)).unwrap_or_default());
+        }
+        if let Some(detail) = crate::usage::account_limit_detail(engine, Some(a), tier, now) {
+            let reset = detail.reset_ts().or_else(|| crate::usage::balance_reading(engine, Some(a), tier).and_then(|r| r.reset));
+            v["limit_warning"] = detail.to_json();
+            limited.push((v, reset));
+        } else {
+            with_room.push(v);
+        }
+    }
+    let readings = account_readings(engine, &with_room, tier);
+    let mut out = by_room(with_room, &readings, now);
+    if !limited.is_empty() {
+        let limited_ids: Vec<String> = limited.iter().map(|(r, _)| r["id"].as_str().unwrap_or_default().to_string()).collect();
+        let resets: std::collections::HashMap<String, Option<chrono::DateTime<Utc>>> = limited
+            .iter()
+            .map(|(r, ts)| (r["id"].as_str().unwrap_or_default().to_string(), *ts))
+            .collect();
+        let order = crate::domain::templates::soonest_reset(&limited_ids, &resets);
+        let mut limited_rows: Vec<Value> = limited.into_iter().map(|(r, _)| r).collect();
+        limited_rows.sort_by_key(|row| order.iter().position(|id| Some(id.as_str()) == row["id"].as_str()).unwrap_or(usize::MAX));
+        out.extend(limited_rows);
+    }
+    out
 }
 
 /// What is read of each listed account's usage for `tier` (never a fetch); an account with
@@ -256,22 +267,63 @@ fn account_readings(engine: &Engine, rows: &[Value], tier: &str) -> std::collect
 /// included. A metered API key is never in the list: the user chooses one, it is not chosen
 /// for them. The own sign-in is named as the window names it, `<provider>/primary`, so a hire
 /// that picks it says so and cannot fall through to the organization's default account.
+#[cfg(test)]
 #[nolog]
 fn room_order(provider: &str, own: Option<Option<crate::domain::templates::Reading>>, accounts: &[Value],
     readings: &std::collections::HashMap<String, crate::domain::templates::Reading>, now: chrono::DateTime<Utc>) -> Vec<String> {
+    room_order_with_limits(provider, own.map(|r| (r, None)), accounts, readings, now)
+}
+
+/// Rank candidate accounts for hire auto-selection: signed-in accounts with
+/// room first (`templates::balance`), followed by signed-in limited accounts
+/// ordered by soonest reset (`templates::soonest_reset`). Metered API keys
+/// are never auto-picked (OpenRouter keys are all keys, so they stay).
+#[nolog]
+fn room_order_with_limits(
+    provider: &str,
+    own: Option<(Option<crate::domain::templates::Reading>, Option<crate::usage::LimitDetail>)>,
+    accounts: &[Value],
+    readings: &std::collections::HashMap<String, crate::domain::templates::Reading>,
+    now: chrono::DateTime<Utc>,
+) -> Vec<String> {
     const OWN: &str = "primary";
-    let mut candidates: Vec<String> = Vec::new();
-    let mut read = readings.clone();
-    if let Some(reading) = own {
-        candidates.push(OWN.to_string());
-        if let Some(reading) = reading {
-            read.insert(OWN.to_string(), reading);
+    let mut room_candidates: Vec<String> = Vec::new();
+    let mut limited_candidates: Vec<String> = Vec::new();
+    let mut room_readings = readings.clone();
+    let mut limited_resets: std::collections::HashMap<String, Option<chrono::DateTime<Utc>>> = std::collections::HashMap::new();
+    if let Some((reading, limit_detail)) = own {
+        if let Some(detail) = limit_detail {
+            limited_candidates.push(OWN.to_string());
+            limited_resets.insert(OWN.to_string(), detail.reset_ts().or_else(|| reading.and_then(|r| r.reset)));
+        } else {
+            room_candidates.push(OWN.to_string());
+            if let Some(r) = reading {
+                room_readings.insert(OWN.to_string(), r);
+            }
         }
     }
-    candidates.extend(accounts.iter().filter(|row| row["kind"] != "apikey").filter_map(|row| row["id"].as_str()).map(str::to_string));
-    crate::domain::templates::balance(&candidates, &read, now).into_iter()
-        .map(|id| if id == OWN { format!("{provider}/primary") } else { id })
-        .collect()
+    for row in accounts.iter().filter(|row| row["kind"] != "apikey") {
+        let Some(id) = row["id"].as_str() else { continue };
+        if let Some(lw) = row.get("limit_warning").filter(|v| v.is_object()) {
+            limited_candidates.push(id.to_string());
+            let ts = lw["resets_at"].as_str().and_then(crate::util::parse_ts)
+                .or_else(|| readings.get(id).and_then(|r| r.reset));
+            limited_resets.insert(id.to_string(), ts);
+        } else {
+            room_candidates.push(id.to_string());
+        }
+    }
+    let map_id = |id: String| if id == OWN { format!("{provider}/primary") } else { id };
+    let mut out: Vec<String> = crate::domain::templates::balance(&room_candidates, &room_readings, now)
+        .into_iter()
+        .map(map_id)
+        .collect();
+    out.extend(
+        crate::domain::templates::soonest_reset(&limited_candidates, &limited_resets)
+            .into_iter()
+            .map(map_id),
+    );
+    out
 }
 
 /// `rows` (each with an `id`) in the order of room: see `eligible_accounts`.
@@ -323,17 +375,44 @@ pub async fn quick_preview(engine: &Engine, org: &OrgHandle, slug: &str) -> Resu
             let mut m = json!({ "tier": t.tier, "seat": t.seat, "efforts": t.efforts });
             if !request {
                 let accounts = if accountless(t.provider) { Vec::new() } else { eligible_accounts(engine, &t.tier, &org.slug) };
-                // the user's hard rule: never a model on a login whose window it spends is at 100%
-                let host = host_for(engine, &org.slug, &t.tier, t.provider)
+                let signed_in = host_for(engine, &org.slug, &t.tier, t.provider)
                     && (t.provider != catalog::MUSE || crate::providers::muse_offered(engine, &t.tier))
-                    && (t.provider != catalog::CLAUDE || crate::providers::claude_offered(engine, &t.tier))
-                    && (accountless(t.provider)
-                        || crate::usage::at_limit(engine, default_login(engine, org_default.as_deref(), &t.tier).as_ref(), &t.tier).is_none());
-                if accounts.is_empty() && !host {
+                    && (t.provider != catalog::CLAUDE || crate::providers::claude_offered(engine, &t.tier));
+                if accounts.is_empty() && !signed_in {
                     return None;
                 }
                 m["accounts"] = json!(accounts);
-                m["default_ok"] = json!(host);
+                m["default_ok"] = json!(signed_in);
+                if !accountless(t.provider) {
+                    let now = Utc::now();
+                    let native_limit = signed_in
+                        .then(|| crate::usage::account_limit_detail(engine, None, &t.tier, now))
+                        .flatten();
+                    if let Some(nl) = &native_limit {
+                        m["native_limit_warning"] = nl.to_json();
+                    }
+                    let has_room = (signed_in && native_limit.is_none())
+                        || accounts.iter().any(|a| (t.provider == catalog::OPENROUTER || a["kind"] != "apikey") && a.get("limit_warning").is_none());
+                    if !has_room {
+                        let dflt = default_login(engine, org_default.as_deref(), &t.tier);
+                        let mut warns: Vec<Value> = Vec::new();
+                        if let Some(d) = dflt.as_ref().and_then(|a| crate::usage::account_limit_detail(engine, Some(a), &t.tier, now)) {
+                            warns.push(d.to_json());
+                        } else if let Some(nl) = &native_limit {
+                            warns.push(nl.to_json());
+                        }
+                        for a in &accounts {
+                            if let Some(lw) = a.get("limit_warning").filter(|v| v.is_object()) {
+                                if !warns.iter().any(|w| w["account"] == lw["account"]) {
+                                    warns.push(lw.clone());
+                                }
+                            }
+                        }
+                        if !warns.is_empty() {
+                            m["limit_warnings"] = json!(warns);
+                        }
+                    }
+                }
             }
             Some(m)
         })
@@ -405,20 +484,18 @@ pub async fn quick_commit(engine: &Arc<Engine>, org: &Arc<OrgHandle>, slug: &str
                 refuse!(Unprocessable, "That effort is not currently supported by this model. Reopen Staff….");
             }
         }
-        // the commit asks the menu's question again (3.x staffcache): never a
-        // model on a login whose window it spends is at 100%
+        // Refuse only when the chosen account is signed out or turned off; at-limit hires go through with warnings.
         if mode != "request" && !accountless(info.provider) {
-            match account {
-                Some(a) if !eligible_accounts(engine, t, &org.slug).iter().any(|x| x["id"].as_str() == Some(a)) => {
-                    refuse!(Conflict, "{a} cannot run {t} right now: it is signed out, off or at its limit. Reopen Staff….");
+            if let Some(a) = account {
+                let is_primary = crate::accounts::choice(Some(a)) == crate::accounts::Choice::Primary;
+                let eligible = if is_primary {
+                    host_for(engine, &org.slug, t, info.provider)
+                } else {
+                    eligible_accounts(engine, t, &org.slug).iter().any(|x| x["id"].as_str() == Some(a))
+                };
+                if !eligible {
+                    refuse!(Conflict, "{a} cannot run {t} right now: it is signed out or turned off. Reopen Staff….");
                 }
-                None => {
-                    let dflt = default_login(engine, org_default(engine, org).await?.as_deref(), t);
-                    if let Some(why) = crate::usage::at_limit(engine, dflt.as_ref(), t) {
-                        refuse!(Conflict, "The default account for {t} is at 100% ({why}). Choose another account or wait for the reset.");
-                    }
-                }
-                _ => {}
             }
         }
     }
@@ -510,6 +587,12 @@ pub async fn quick_commit(engine: &Arc<Engine>, org: &Arc<OrgHandle>, slug: &str
             }
         }
         out["message"] = json!(message);
+        if let Some(w) = hired.get("warnings").filter(|v| v.as_array().is_some_and(|a| !a.is_empty())) {
+            out["warnings"] = w.clone();
+        }
+        if let Some(lw) = hired.get("limit_warning").filter(|v| !v.is_null()) {
+            out["limit_warning"] = lw.clone();
+        }
         out
     };
     if !request_id.is_empty() {
@@ -585,6 +668,12 @@ pub async fn staff(engine: &Arc<Engine>, org: &Arc<OrgHandle>, me: (i64, &str, i
     let hired = ops::run(engine, org, Actor::Agent { id: my_id, name: my_name.to_string() }, &req).await?;
     let mut out = json!({ "node": hired["node"], "item": hired["item"], "hire": hired,
         "status": "Seat and docket committed together; the assignment mail starts the agent." });
+    if let Some(w) = hired.get("warnings").filter(|v| v.as_array().is_some_and(|a| !a.is_empty())) {
+        out["warnings"] = w.clone();
+    }
+    if let Some(lw) = hired.get("limit_warning").filter(|v| !v.is_null()) {
+        out["limit_warning"] = lw.clone();
+    }
     docket::copy_notice_metadata(&hired, &mut out);
     Ok(out)
 }
@@ -606,13 +695,16 @@ mod hire_position_tests {
 
 /// `GET /api/orgs/{slug}/staffing-options`: the warm availability every
 /// staffing surface reads (hire modal, staff menus, model/account/effort
-/// selects): each tier this machine can staff, its efforts, its eligible
-/// accounts, and whether a hire naming no account can run it. `spent` names the tiers nobody
-/// can take a hire of because every signed-in candidate is at its limit (4.6.0 on).
+/// selects): each tier this machine can staff, its efforts, its signed-in
+/// accounts (with room first, then limited accounts ordered by soonest reset),
+/// and whether a hire naming no account can run it. `spent` stays empty for
+/// wire compatibility; `limit_warnings` carries per-tier limit warnings when
+/// every signed-in candidate for a tier is currently at its limit.
 #[logged]
 pub fn options(engine: &Engine, org_slug: &str) -> Value {
-    // the tiers nobody can take a hire of because every signed-in candidate is at its limit
-    let mut spent: Vec<String> = Vec::new();
+    let now = Utc::now();
+    let spent: Vec<String> = Vec::new();
+    let mut limit_warnings = serde_json::Map::new();
     let tiers: Vec<Value> = runnable_tiers(engine, org_slug)
         .into_iter()
         .filter_map(|t| {
@@ -620,32 +712,56 @@ pub fn options(engine: &Engine, org_slug: &str) -> Value {
             let signed_in = host_for(engine, org_slug, &t.tier, t.provider)
                 && (t.provider != catalog::MUSE || crate::providers::muse_offered(engine, &t.tier))
                 && (t.provider != catalog::CLAUDE || crate::providers::claude_offered(engine, &t.tier));
-            let host = signed_in && crate::usage::antigravity_limit(engine, &t.tier).is_none();
-            let native_ok = host && (accountless(t.provider) || crate::usage::at_limit(engine, None, &t.tier).is_none());
-            if accounts.is_empty() && !native_ok && !accountless(t.provider) {
-                let own = if signed_in { Candidate::Spent } else { Candidate::Out };
-                if every_candidate_spent(own, &account_candidates(engine, &t.tier, org_slug)) {
-                    spent.push(t.tier.clone());
-                }
-            }
-            if accounts.is_empty() && !host {
+            if accounts.is_empty() && !signed_in {
                 return None;
             }
-            // Who a hire should name, the one with the most room first: the engine's own
-            // sign-in and the accounts that can run the model, ranked together (user ruling
-            // 2026-11-14, "Pre-select an account"). The organization's default account
-            // comes before this list when it can run the model: the window knows it.
-            let own = (native_ok && !accountless(t.provider))
-                .then(|| crate::usage::balance_reading(engine, None, &t.tier));
+            let native_limit = if signed_in && !accountless(t.provider) {
+                crate::usage::account_limit_detail(engine, None, &t.tier, now)
+            } else {
+                None
+            };
+            // `native_ok` keeps its strict "native signed in AND not at limit" meaning
+            // for callers like switch_model (`deskmodel.tsx`) that stay out of hire scope.
+            let native_ok = signed_in && (accountless(t.provider) || native_limit.is_none());
+            // Who a hire should name, preferring room first (`templates::balance`) and
+            // falling back to soonest reset when every signed-in candidate is limited.
+            let own = (signed_in && !accountless(t.provider))
+                .then(|| (crate::usage::balance_reading(engine, None, &t.tier), native_limit.clone()));
             let readings = account_readings(engine, &accounts, &t.tier);
-            let by_room = room_order(t.provider, own, &accounts, &readings, Utc::now());
-            Some(json!({ "tier": t.tier, "seat": t.seat, "provider": t.provider, "efforts": t.efforts,
-                         "accounts": accounts, "default_ok": host, "native_ok": native_ok, "by_room": by_room }))
+            let by_room = room_order_with_limits(t.provider, own, &accounts, &readings, now);
+            let has_room_candidate = native_ok
+                || accounts.iter().any(|a| (t.provider == catalog::OPENROUTER || a["kind"] != "apikey") && a.get("limit_warning").is_none());
+            let mut tier_warnings: Vec<Value> = Vec::new();
+            if !has_room_candidate && !accountless(t.provider) {
+                if let Some(nl) = &native_limit {
+                    tier_warnings.push(nl.to_json());
+                }
+                for a in &accounts {
+                    if let Some(lw) = a.get("limit_warning").filter(|v| v.is_object()) {
+                        tier_warnings.push(lw.clone());
+                    }
+                }
+            }
+            if !tier_warnings.is_empty() {
+                limit_warnings.insert(t.tier.clone(), json!(tier_warnings));
+            }
+            let mut row = json!({
+                "tier": t.tier, "seat": t.seat, "provider": t.provider, "efforts": t.efforts,
+                "accounts": accounts, "default_ok": signed_in, "native_ok": native_ok, "by_room": by_room
+            });
+            if let Some(nl) = &native_limit {
+                row["native_limit_warning"] = nl.to_json();
+            }
+            if !tier_warnings.is_empty() {
+                row["limit_warnings"] = json!(tier_warnings);
+            }
+            Some(row)
         })
         .collect();
     let mut result = availability(engine);
     result["tiers"] = json!(tiers);
     result["spent"] = json!(spent);
+    result["limit_warnings"] = Value::Object(limit_warnings);
     result["generation"] = json!(0);
     result
 }
@@ -659,74 +775,6 @@ fn availability(engine: &Engine) -> Value {
     // before the first sign-in check lands, a lane missing from the tiers has
     // not been checked yet: the surfaces say so instead of "not signed in"
     json!({ "at": at, "stale": !errors.is_empty(), "errors": errors, "loading": !state.probed })
-}
-
-/// One who could take a hire of a tier: the engine's own sign-in, or a registered account
-/// the organization may use.
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Candidate {
-    /// not signed in, or it does not offer the model: it was never in the running
-    Out,
-    /// signed in, and known to be at 100% in a window the model spends (or marked limited)
-    Spent,
-    /// signed in and not known to be at a limit; usage nobody has read counts as usable
-    Usable,
-}
-
-/// Whether nobody can take a hire of the tier BECAUSE OF LIMITS: no candidate is usable and
-/// at least one is signed in. The window greys the tile and says so, and the hire does not
-/// fall through to a default account that cannot run the model (coordinator's ruling
-/// 2026-11-14 on "nothing usable"). All signed out is not this: the tile then says to sign in.
-#[nolog]
-fn every_candidate_spent(own: Candidate, accounts: &[Candidate]) -> bool {
-    let all = || std::iter::once(own).chain(accounts.iter().copied());
-    !all().any(|c| c == Candidate::Usable) && all().any(|c| c == Candidate::Spent)
-}
-
-/// The registered accounts as candidates for `tier`: the same questions `eligible_accounts`
-/// asks, with "at a limit" kept apart from "not in the running".
-#[logged]
-fn account_candidates(engine: &Engine, tier: &str, org_slug: &str) -> Vec<Candidate> {
-    let provider = catalog::provider_of(tier);
-    let now = Utc::now();
-    engine.accounts.view().all().into_iter().filter(|a| a.provider == provider).map(|a| {
-        let running = (a.provider != catalog::OPENROUTER
-                || crate::harnesses::installed(engine, &crate::openrouter::key_harness(engine, &a.id)))
-            && a.available_to(Some(org_slug))
-            && crate::accounts::active(engine, provider, Some(a))
-            && a.auth != "signed_out"
-            && (provider != catalog::MUSE || matches!(
-                crate::providers::muse_offer(engine, Some(a), &catalog::model_for(tier, None)), crate::providers::MuseOffer::Offered(_)))
-            && matches!(crate::providers::claude_offer(engine, Some(a), tier), crate::providers::ClaudeOffer::Offered(_));
-        if !running {
-            Candidate::Out
-        } else if a.limited_for(tier, now).is_some() || crate::usage::at_limit(engine, Some(a), tier).is_some() {
-            Candidate::Spent
-        } else {
-            Candidate::Usable
-        }
-    }).collect()
-}
-
-#[cfg(test)]
-mod spent_tests {
-    use super::{every_candidate_spent, Candidate::*};
-
-    #[test]
-    fn a_tier_is_spent_when_every_signed_in_candidate_is_at_its_limit() {
-        // the own sign-in at 100%, no account that could take it (the default is signed out)
-        assert!(every_candidate_spent(Spent, &[]));
-        assert!(every_candidate_spent(Spent, &[Out]));
-        // a headless engine: nothing on its own sign-in, every account folder at 100%
-        assert!(every_candidate_spent(Out, &[Spent, Spent, Out]));
-        // one that is not known to be at a limit is enough, and usage nobody read is usable
-        assert!(!every_candidate_spent(Spent, &[Spent, Usable]));
-        assert!(!every_candidate_spent(Usable, &[Spent]));
-        assert!(!every_candidate_spent(Usable, &[]));
-        // nobody is signed in: that is "sign in", not "at its limit"
-        assert!(!every_candidate_spent(Out, &[]));
-        assert!(!every_candidate_spent(Out, &[Out, Out]));
-    }
 }
 
 // User ruling 2026-11-14, "Pre-select an account": the accounts that can run a model are listed

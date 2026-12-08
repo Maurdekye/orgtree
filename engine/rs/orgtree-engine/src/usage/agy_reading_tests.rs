@@ -43,14 +43,21 @@ async fn staffing_offers_profile_capacity_when_native_is_exhausted() {
     let options = crate::domain::staffing::options(&engine, "synthetic-agy-placement");
     let tier = options["tiers"].as_array().unwrap().iter().find(|t| t["tier"] == "hydrogen")
         .expect("profile capacity must keep the model available for placement");
-    assert_eq!(tier["default_ok"], false, "native exhaustion must remain enforced");
+    assert_eq!(tier["default_ok"], true, "signed-in native stays hirable with warning");
+    assert_eq!(tier["native_ok"], false, "native exhaustion stays reflected in native_ok");
+    assert_eq!(tier["native_limit_warning"]["account"], "google/primary");
+    assert_eq!(tier["by_room"], json!(["google-2", "google/primary"]), "profile with room ranks ahead of exhausted native");
     assert_eq!(tier["accounts"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap()).collect::<Vec<_>>(), vec!["google-2"]);
 
     let engine = placement_engine(4, 100);
     let options = crate::domain::staffing::options(&engine, "synthetic-agy-placement");
     let tier = options["tiers"].as_array().unwrap().iter().find(|t| t["tier"] == "hydrogen").unwrap();
     assert_eq!(tier["default_ok"], true);
-    assert!(!tier["accounts"].as_array().unwrap().iter().any(|a| a["id"] == "google-2"));
+    assert_eq!(tier["native_ok"], true);
+    assert_eq!(tier["by_room"], json!(["google/primary", "google-2"]), "native with room ranks ahead of exhausted profile");
+    let g2 = tier["accounts"].as_array().unwrap().iter().find(|a| a["id"] == "google-2")
+        .expect("exhausted signed-in profile remains selectable with limit_warning");
+    assert_eq!(g2["limit_warning"]["account"], "google-2");
 }
 
 #[tokio::test]

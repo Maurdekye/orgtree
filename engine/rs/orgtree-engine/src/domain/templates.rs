@@ -248,6 +248,10 @@ pub struct Offer {
     /// the cached usage reading of each candidate (`primary` = the
     /// provider's own sign-in), for the balancing rule; none = unread
     pub readings: HashMap<String, Reading>,
+    /// candidates currently at a usage limit (`primary` or account id),
+    /// with their known reset timestamp (if any) so `plan()` prefers room
+    /// first and falls back to soonest reset when all candidates are limited.
+    pub limited: HashMap<String, Option<chrono::DateTime<chrono::Utc>>>,
 }
 
 /// What balancing reads from one login's cached usage, over the windows
@@ -281,6 +285,25 @@ pub fn balance(order: &[String], readings: &HashMap<String, Reading>, now: chron
     let mut out: Vec<String> = near.iter().chain(far.iter()).map(|(_, id, _)| (*id).clone()).collect();
     out.extend(order.iter().filter(|id| !out.contains(id)).cloned().collect::<Vec<_>>());
     out
+}
+
+/// Order limited candidate logins by soonest known reset (earliest valid
+/// timestamp first; logins with no reset timestamp come after those with one,
+/// preserving input order on ties).
+#[nolog]
+pub fn soonest_reset(order: &[String], resets: &HashMap<String, Option<chrono::DateTime<chrono::Utc>>>) -> Vec<String> {
+    let mut indexed: Vec<(usize, &String, Option<chrono::DateTime<chrono::Utc>>)> = order
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (i, id, resets.get(id).copied().flatten().filter(|t| t.timestamp() > 0)))
+        .collect();
+    indexed.sort_by(|a, b| match (a.2, b.2) {
+        (Some(ta), Some(tb)) => ta.cmp(&tb).then(a.0.cmp(&b.0)),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => a.0.cmp(&b.0),
+    });
+    indexed.into_iter().map(|(_, id, _)| id.clone()).collect()
 }
 
 /// The user's changes in the picker: per slot a different tier or name,
@@ -584,18 +607,26 @@ pub fn avail(engine: &Engine, org_slug: &str) -> Avail {
         let default_ok = t["default_ok"].as_bool().unwrap_or(false);
         let view = engine.accounts.view();
         let mut readings = HashMap::new();
+        let mut limited = HashMap::new();
         if default_ok {
             if let Some(r) = crate::usage::balance_reading(engine, None, tier) { readings.insert("primary".to_string(), r); }
+            if let Some(nl) = t.get("native_limit_warning").filter(|v| v.is_object()) {
+                limited.insert("primary".to_string(), nl["resets_at"].as_str().and_then(crate::util::parse_ts));
+            }
         }
-        for id in &accounts {
+        for acct in t["accounts"].as_array().into_iter().flatten() {
+            let Some(id) = acct["id"].as_str() else { continue };
             if let Some(r) = view.get(id).and_then(|a| crate::usage::balance_reading(engine, Some(a), tier)) {
-                readings.insert(id.clone(), r);
+                readings.insert(id.to_string(), r);
+            }
+            if let Some(lw) = acct.get("limit_warning").filter(|v| v.is_object()) {
+                limited.insert(id.to_string(), lw["resets_at"].as_str().and_then(crate::util::parse_ts));
             }
         }
         tiers.insert(tier.to_string(), Offer {
             seat: t["seat"].as_f64().unwrap_or(0.0),
             provider: t["provider"].as_str().unwrap_or("").to_string(),
-            accounts, default_ok, readings,
+            accounts, default_ok, readings, limited,
         });
     }
     let defaults = engine.settings.defaults();
@@ -721,12 +752,23 @@ pub fn plan(t: &Template, choices: &Choices, av: &Avail, org_dirs: &[Value]) -> 
                     Some(a.clone())
                 } else {
                     // today's order (the hire default, the provider's own
-                    // sign-in, the rest by id), re-ranked by cached usage
+                    // sign-in, the rest by id), preferring accounts with room
+                    // (balancing rule) and falling back to soonest reset when
+                    // every signed-in candidate is at its limit.
                     let mut order: Vec<String> = av.default_account.iter().filter(|d| o.accounts.contains(d)).cloned().collect();
                     if o.default_ok { order.push("primary".to_string()); }
                     let rest: Vec<String> = o.accounts.iter().filter(|a| !order.contains(a)).cloned().collect();
                     order.extend(rest);
-                    balance(&order, &o.readings, av.now).into_iter().next()
+                    let room: Vec<String> = order.iter().filter(|id| !o.limited.contains_key(*id)).cloned().collect();
+                    if !room.is_empty() {
+                        balance(&room, &o.readings, av.now).into_iter().next()
+                    } else {
+                        let mut resets = o.limited.clone();
+                        for id in &order {
+                            resets.entry(id.clone()).or_insert_with(|| o.readings.get(id).and_then(|r| r.reset));
+                        }
+                        soonest_reset(&order, &resets).into_iter().next()
+                    }
                 }
             });
             if let (Some(want), Some(got)) = (&s.account, &account) {
@@ -1385,7 +1427,7 @@ mod tests {
     }
 
     fn offer(seat: f64, provider: &str) -> Offer {
-        Offer { seat, provider: provider.into(), accounts: vec![], default_ok: true, readings: HashMap::new() }
+        Offer { seat, provider: provider.into(), accounts: vec![], default_ok: true, readings: HashMap::new(), limited: HashMap::new() }
     }
 
     fn claude_only() -> Avail {

@@ -11,7 +11,7 @@ fn rows(count: usize, depth: usize) -> Vec<Row> {
 #[nolog]
 fn available() -> Avail {
     let mut av=Avail::default();
-    av.tiers.insert("sol".into(), Offer {seat:0.0,provider:"openai".into(),accounts:Vec::new(),default_ok:true,readings:HashMap::new()}); av
+    av.tiers.insert("sol".into(), Offer {seat:0.0,provider:"openai".into(),accounts:Vec::new(),default_ok:true,readings:HashMap::new(),limited:HashMap::new()}); av
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn project_policy_speed_and_explicit_harness_pin_round_trip() {
     let body=from_rows("x","X",None,&input,None,None,&json!({}),&Include::default()).unwrap().body().unwrap();
     let t=parse(&body).unwrap();assert!(validate(&t).is_empty(),"{:?}",validate(&t));
     assert_eq!(t.agents[0].settings.as_ref().unwrap()["ack_reminders"],4);
-    let mut av=available();av.tiers.insert("or-test-model".into(),Offer {seat:0.0,provider:"openrouter".into(),accounts:vec![],default_ok:true,readings:HashMap::new()});
+    let mut av=available();av.tiers.insert("or-test-model".into(),Offer {seat:0.0,provider:"openrouter".into(),accounts:vec![],default_ok:true,readings:HashMap::new(),limited:HashMap::new()});
     let (p,blocked)=plan(&t,&Choices::default(),&av,&[]).unwrap();assert_eq!(blocked,["node-2"]);
     assert!(p[2].note.as_ref().unwrap().contains("pinned harness"));
     av.harnesses.push("opencode".into());let (p,b)=plan(&t,&Choices::default(),&av,&[]).unwrap();assert!(b.is_empty());

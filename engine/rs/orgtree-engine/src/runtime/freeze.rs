@@ -140,7 +140,7 @@ pub fn schedule(engine: &Arc<Engine>, org_id: i64, agent_id: i64, name: &str, re
 }
 
 #[logged]
-pub(super) async fn auto_resume_on(engine: &Engine, org_id: i64) -> Result<bool> {
+pub(crate) async fn auto_resume_on(engine: &Engine, org_id: i64) -> Result<bool> {
     let client = engine.db.get().await?;
     let s: Value = client.query_one("SELECT settings FROM ot.orgs WHERE id = $1", &[&org_id]).await?.get(0);
     let eff = crate::feed::groups::effective_settings(&s, &engine.settings.defaults());
@@ -286,7 +286,7 @@ pub async fn recover(engine: &Arc<Engine>) {
 /// `own_login`: a limit move may also take a native Claude/Codex/Muse login;
 /// the org account-list move keeps its own order.
 #[logged]
-pub async fn pick_fallback(engine: &Engine, tier: &str, version: Option<&str>, current: Option<&str>, org_slug: &str,
+pub async fn pick_fallback(engine: &Arc<Engine>, tier: &str, version: Option<&str>, current: Option<&str>, org_slug: &str,
     own_login: bool) -> Option<String> {
     let provider = crate::providers::catalog::provider_of(tier);
     pick_fallback_with_native(engine, tier, version, current, org_slug, own_login, async {
@@ -301,7 +301,7 @@ pub async fn pick_fallback(engine: &Engine, tier: &str, version: Option<&str>, c
 // The public boundary logs the selection inputs. Inject only native usage I/O
 // so synthetic tests exercise this entire selector without credentials/probes.
 #[nolog]
-async fn pick_fallback_with_native(engine: &Engine, tier: &str, version: Option<&str>, current: Option<&str>, org_slug: &str,
+async fn pick_fallback_with_native(engine: &Arc<Engine>, tier: &str, version: Option<&str>, current: Option<&str>, org_slug: &str,
     own_login: bool, native_read: impl std::future::Future<Output = Value>) -> Option<String> {
     let provider = crate::providers::catalog::provider_of(tier);
     let view = engine.accounts.view();
@@ -441,7 +441,7 @@ pub fn admits(engine: &Engine, org_slug: &str, tier: &str, version: Option<&str>
 /// judges a current catalog. Nothing for other providers or other targets;
 /// a failed read is the check's to report.
 #[logged]
-async fn muse_read_target(engine: &Engine, org_slug: &str, org_id: i64, agent_id: i64, account: &str) {
+async fn muse_read_target(engine: &Arc<Engine>, org_slug: &str, org_id: i64, agent_id: i64, account: &str) {
     let tier: Option<String> = async {
         let client = engine.db.get().await.ok()?;
         let row = client.query_opt("SELECT tier FROM ot.agents WHERE id = $1 AND org_id = $2", &[&agent_id, &org_id]).await.ok()??;
@@ -470,7 +470,7 @@ async fn muse_read_target(engine: &Engine, org_slug: &str, org_id: i64, agent_id
 /// must also prove room: an unknown reading is never room. The reading is
 /// taken first, so the gates judge the same reading the room proof does.
 #[logged]
-pub(crate) async fn muse_primary_takes(engine: &Engine, tier: &str, version: Option<&str>, org_slug: &str, room: bool) -> bool {
+pub(crate) async fn muse_primary_takes(engine: &Arc<Engine>, tier: &str, version: Option<&str>, org_slug: &str, room: bool) -> bool {
     let primary = crate::org_accounts::primary(crate::providers::catalog::MUSE);
     if room && tokio::time::timeout(FALLBACK_READ, crate::usage::muse(engine, &primary, None, false)).await.is_err() {
         tracing::info!(tier, "account fallback: Muse's own login's usage read timed out; no proven room");

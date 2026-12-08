@@ -380,18 +380,18 @@ fn jwt_email(token: &str) -> Option<String> {
 }
 
 #[logged]
-pub async fn discover(engine: &Engine) {
+pub async fn discover(engine: &Arc<Engine>) {
     refresh_status(engine, status_refresh::Scope::All).await;
 }
 
 /// Same checks as periodic discovery, shared with explicit refresh and login verification.
 #[logged]
-pub async fn refresh_status(engine: &Engine, scope: status_refresh::Scope) {
+pub async fn refresh_status(engine: &Arc<Engine>, scope: status_refresh::Scope) {
     engine.providers.status_read.run(scope, || discover_status(engine, scope)).await;
 }
 
 #[logged]
-async fn discover_status(engine: &Engine, scope: status_refresh::Scope) {
+async fn discover_status(engine: &Arc<Engine>, scope: status_refresh::Scope) {
     use status_refresh::Scope;
     engine.providers.skills_registry();
     let mut st = State::clone(&engine.providers.state.load());
@@ -494,7 +494,7 @@ async fn discover_status(engine: &Engine, scope: status_refresh::Scope) {
 /// failed read keeps the last good one, dated, with the failure beside it.
 /// Not logged: the status carries the account label.
 #[nolog]
-async fn discover_muse(engine: &Engine) -> Option<(CliStatus, Option<MuseDiscovery>, Option<String>)> {
+async fn discover_muse(engine: &Arc<Engine>) -> Option<(CliStatus, Option<MuseDiscovery>, Option<String>)> {
     let (p, src) = locate_muse()?;
     let version = muse_models::installed_version(&p).or(version_of(&p).await);
     match muse_probe_with(engine, &p, None).await {
@@ -920,7 +920,7 @@ pub fn claude_logins_offering(engine: &Engine, tier: &str) -> Vec<String> {
 /// login: read it once (bounded) when discovery holds no catalog for it, as
 /// a turn's launch does. A failed or slow read is the check's to report.
 #[logged]
-pub async fn muse_own_refresh(engine: &Engine) {
+pub async fn muse_own_refresh(engine: &Arc<Engine>) {
     if engine.providers.state.load().muse_probe.as_ref().is_none_or(|d| d.probe.catalog.is_none())
         && tokio::time::timeout(Duration::from_secs(10), refresh_muse(engine)).await.is_err()
     {
@@ -973,7 +973,7 @@ pub fn check_effort_on(engine: &Engine, tier: &str, version: Option<&str>, accou
 /// Read the user's own Muse login again now (a manual refresh) and publish
 /// what changed: its catalog, sign-in and usage.
 #[logged]
-pub async fn refresh_muse(engine: &Engine) {
+pub async fn refresh_muse(engine: &Arc<Engine>) {
     let Some((status, found, error)) = discover_muse(engine).await else { return };
     let mut st = (*engine.providers.state.load_full()).clone();
     st.muse = status;
@@ -1180,7 +1180,7 @@ pub fn payload(engine: &Engine) -> Value {
             .filter(|t| t.provider == catalog::GOOGLE
                 && (!catalog::antigravity_claude(t.tier) || engine.settings.antigravity_claude_enabled()))
             .map(|t| t.tier).collect::<Vec<_>>());
-        providers.push(e);
+        providers.push(by_account(e, catalog::GOOGLE, &st.agy));
     }
     if st.muse.installed {
         let found = st.muse_probe.as_ref();

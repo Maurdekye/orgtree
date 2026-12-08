@@ -3585,16 +3585,9 @@ impl Actor {
 
     /// An inactive account (App settings › Providers) serves no new turn:
     /// the agent's mail waits, and a running turn finishes.
+    /// Pre-turn usage-limit refusals are intentionally omitted: every provider
+    /// tries its turn and freezes on a real provider refusal.
     fn account_gate(&self, ctx: &Ctx, route: Option<&OrRoute>) -> Result<()> {
-        let usage_refused=|until:Option<DateTime<Utc>>| {
-            let view=self.engine.accounts.view();
-            let account=ctx.account.as_deref().and_then(|id|view.get(id)).map(crate::org_accounts::lane_of)
-                .unwrap_or_else(||crate::org_accounts::primary(&ctx.provider));
-            crate::runtime::watchdogs::events::emit(&self.engine,crate::runtime::watchdogs::events::event(
-                "usage.refused",crate::runtime::watchdogs::events::Scope::Agent(self.org_id,self.id),
-                json!({"agent_id":self.id,"account":account,"window":null,"old_percent":null,"new_percent":null,
-                    "threshold_percent":null,"resets_at":until.map(iso),"observed_at":iso(Utc::now())})));
-        };
         // an OpenRouter seat bills the stored key, not an account
         if route.is_some() {
             return Ok(());
@@ -3603,30 +3596,13 @@ impl Actor {
             return Err(anyhow!("Claude models through Antigravity are turned off in App settings > Runtime"));
         }
         let agy_login = self.agy_login(ctx);
-        // the default sign-in's own readout; a registered account is judged by its marks below
-        if agy_login == crate::providers::agy_auth::Login::Primary {
-            if let Some(reason) = crate::usage::antigravity_limit(&self.engine, &ctx.tier) {
-                usage_refused(None);
-                return Err(anyhow!(reason));
-            }
-        }
         let view = self.engine.accounts.view();
         let acc = ctx.account.as_deref().and_then(|a| view.get(a));
         if ctx.provider == catalog::GOOGLE {
             // Inconclusive metadata reaches ensure_agy's bounded full check;
-            // known refusals still stop before any subprocess can start.
+            // known auth refusals still stop before any subprocess can start.
             if let Some(failure) = crate::providers::agy_auth::blocked_for(&self.engine, &agy_login).filter(|e| !e.transient()) {
                 return Err(anyhow!(failure));
-            }
-            if let Some(until) = acc.and_then(|a| a.limited_for(&ctx.tier, Utc::now())) {
-                usage_refused(Some(until));
-                return Err(anyhow!("Antigravity {} quota is marked exhausted until {until}", catalog::antigravity_pool(&ctx.tier)));
-            }
-        }
-        if ctx.provider == catalog::MUSE {
-            if let Some(until) = acc.and_then(|a| a.limited_for(&ctx.tier, Utc::now())) {
-                usage_refused(Some(until));
-                return Err(anyhow!("Muse refused {} for its quota until {until}", ctx.tier));
             }
         }
         // a legacy org key never serves another org's turn (3.x parity F02)

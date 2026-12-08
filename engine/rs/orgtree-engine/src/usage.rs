@@ -202,8 +202,7 @@ fn reading_of(engine: &Engine, provider: &str, account: Option<&crate::accounts:
             Some(a) => a.id.clone(),
             None => crate::openrouter::first_key(engine)?,
         };
-        let v = engine.usage.peek(&id, provider);
-        return v["available"].as_bool().unwrap_or(false).then_some(v);
+        return engine.usage.fresh(&id, PEEK_MAX).filter(|v| v["available"].as_bool().unwrap_or(false));
     }
     if account.is_some_and(|a| a.is_apikey()) {
         return None;
@@ -220,8 +219,7 @@ fn reading_of(engine: &Engine, provider: &str, account: Option<&crate::accounts:
         catalog::MUSE => muse_key(folder),
         _ => return None,
     };
-    let v = engine.usage.peek(&key, provider);
-    v["available"].as_bool().unwrap_or(false).then_some(v)
+    engine.usage.fresh(&key, PEEK_MAX).filter(|v| v["available"].as_bool().unwrap_or(false))
 }
 
 /// Safe cached reset evidence for the login that actually served this turn.
@@ -290,16 +288,206 @@ pub(crate) fn spends(provider: &str, tier: &str, w: &Value) -> bool {
     }
 }
 
+/// Structured details of why a login is currently at a usage limit for a tier.
+/// `account` is always an account ID (`openai-1`, `openai/primary`), never an email.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LimitDetail {
+    pub account: String,
+    pub window: Option<String>,
+    pub percent: Option<f64>,
+    pub resets_at: Option<String>,
+    pub source: &'static str,
+    pub detail: Option<String>,
+}
+
+#[nolog]
+impl LimitDetail {
+    pub fn reset_ts(&self) -> Option<DateTime<Utc>> {
+        self.resets_at.as_deref().and_then(crate::util::parse_ts)
+    }
+
+    pub fn to_json(&self) -> Value {
+        let mut out = json!({
+            "account": self.account,
+            "window": self.window,
+            "percent": self.percent,
+            "resets_at": self.resets_at,
+            "source": self.source,
+        });
+        if let Some(d) = &self.detail {
+            out["detail"] = json!(d);
+        }
+        out
+    }
+
+    pub fn summary(&self) -> String {
+        if let Some(d) = &self.detail {
+            return format!("{}: {d}", self.account);
+        }
+        let when = self.resets_at.as_deref().unwrap_or("at an unreported time");
+        match (&self.window, self.percent) {
+            (Some(w), Some(p)) => format!("{} is at {}% on {w} (resets {when})", self.account, p.round() as i64),
+            (None, Some(p)) => format!("{} is at {}% (resets {when})", self.account, p.round() as i64),
+            (Some(w), None) => format!("{} is at its {w} limit (resets {when})", self.account),
+            (None, None) => format!("{} is at its usage limit (resets {when})", self.account),
+        }
+    }
+}
+
+/// Whether an OpenAI/Codex usage reading carries extra credits (unlimited or balance > 0).
+/// Under the 2026-12-08 implementation decision, extra credits count as room even while
+/// the 7-day plan bar reads 100% (no warning, preferred for placement, thaws frozen seats).
+#[nolog]
+pub(crate) fn openai_has_credits(provider: &str, v: &Value) -> bool {
+    if provider != crate::providers::catalog::OPENAI {
+        return false;
+    }
+    let c = &v["credits"];
+    if !c.is_object() {
+        return false;
+    }
+    if c["unlimited"].as_bool() == Some(true) {
+        return true;
+    }
+    let bal = c["balance"]
+        .as_f64()
+        .or_else(|| c["balance"].as_str().and_then(|s| s.parse::<f64>().ok()));
+    bal.is_some_and(|b| b.is_finite() && b > 0.0)
+}
+
 /// 3.x `account_fallback.exhausted`: positive evidence that this login cannot
 /// run `tier` now, a window the tier spends reading 100% (why, for the
 /// refusal). Silence is never evidence: no reading, a failed one, or a
 /// percent it cannot read. A passed reset does not free a full window
-/// (staleness weakens evidence, never frees).
+/// (staleness weakens evidence, never frees). OpenAI extra credits count as room.
 #[nolog]
 pub fn at_limit(engine: &Engine, account: Option<&crate::accounts::AccountInfo>, tier: &str) -> Option<String> {
     let provider = crate::providers::catalog::provider_of(tier);
     let v = reading_of(engine, provider, account)?;
+    if openai_has_credits(provider, &v) {
+        return None;
+    }
     v["limits"].as_array()?.iter().filter(|w| spends(provider, tier, w)).find_map(|w| spent_window(provider, w))
+}
+
+/// Structured limit warning for one login (cached usage bar >= 100% or unexpired capacity mark).
+/// Returns `None` if the login is not known to be at a limit for `tier` (or has OpenAI extra credits).
+#[nolog]
+pub fn account_limit_detail(
+    engine: &Engine,
+    account: Option<&crate::accounts::AccountInfo>,
+    tier: &str,
+    now: DateTime<Utc>,
+) -> Option<LimitDetail> {
+    let provider = crate::providers::catalog::provider_of(tier);
+    let acct_id = account
+        .map(|a| a.id.clone())
+        .unwrap_or_else(|| crate::org_accounts::primary(provider));
+    let mark_until = account.and_then(|a| a.limited_for(tier, now));
+    let mut from_usage: Option<LimitDetail> = reading_of(engine, provider, account).and_then(|v| {
+        if openai_has_credits(provider, &v) {
+            return None;
+        }
+        let limits = v["limits"].as_array()?;
+        let mut best: Option<(Option<DateTime<Utc>>, LimitDetail)> = None;
+        for w in limits.iter().filter(|w| spends(provider, tier, w)) {
+            let detail = if provider == crate::providers::catalog::OPENROUTER && w["is_active"] == json!(true) {
+                Some(LimitDetail {
+                    account: acct_id.clone(),
+                    window: Some("credits".to_string()),
+                    percent: w["percent"].as_f64().filter(|p| p.is_finite()),
+                    resets_at: w["resets_at"].as_str().map(str::to_string),
+                    source: "usage",
+                    detail: w["label"].as_str().map(str::to_string),
+                })
+            } else if let Some(p) = w["percent"].as_f64().filter(|p| p.is_finite() && *p >= 100.0) {
+                let window = w["label"]
+                    .as_str()
+                    .or(w["group"].as_str())
+                    .or(w["kind"].as_str())
+                    .map(str::to_string);
+                Some(LimitDetail {
+                    account: acct_id.clone(),
+                    window,
+                    percent: Some(p),
+                    resets_at: w["resets_at"].as_str().map(str::to_string),
+                    source: "usage",
+                    detail: None,
+                })
+            } else {
+                None
+            };
+            if let Some(d) = detail {
+                let ts = d.reset_ts();
+                let replace = match &best {
+                    None => true,
+                    Some((prev_ts, _)) => match (prev_ts, ts) {
+                        (None, Some(_)) => true,
+                        (Some(a), Some(b)) => b > *a,
+                        _ => false,
+                    },
+                };
+                if replace {
+                    best = Some((ts, d));
+                }
+            }
+        }
+        best.map(|(_, d)| d)
+    });
+    if let Some(ref mut d) = from_usage {
+        if let Some(until) = mark_until {
+            if d.reset_ts().is_none_or(|t| t <= now) {
+                d.resets_at = Some(iso(until));
+            }
+        }
+        return from_usage;
+    }
+    mark_until.map(|until| LimitDetail {
+        account: acct_id,
+        window: None,
+        percent: None,
+        resets_at: Some(iso(until)),
+        source: "mark",
+        detail: None,
+    })
+}
+
+/// Whether a fresh provider usage reading proves room for `tier` (used to thaw limit-frozen seats).
+/// Unlike cached `has_room`, a fresh 0% reset window may omit `resets_at` and still prove room.
+#[nolog]
+pub(crate) fn fresh_reading_has_room(provider: &str, tier: &str, value: &Value) -> bool {
+    use crate::providers::catalog;
+    if value["available"] != true || !value["error"].is_null() || value["reauth_required"] == true {
+        return false;
+    }
+    if openai_has_credits(provider, value) {
+        return true;
+    }
+    let Some(limits) = value["limits"].as_array() else { return false };
+    let spent: Vec<&Value> = limits
+        .iter()
+        .filter(|w| spends(provider, tier, w) || (provider == catalog::MUSE && w["observed_model"].is_null()))
+        .collect();
+    let needed: &[&str] = match (provider, tier) {
+        (catalog::CLAUDE, "fable") => &["session", "weekly_all", "weekly_scoped"],
+        (catalog::CLAUDE, _) => &["session", "weekly_all"],
+        (catalog::OPENAI, _) => &["weekly_all"],
+        (catalog::MUSE, _) => &["session", "weekly_all"],
+        _ => &[],
+    };
+    if spent.is_empty() || needed.iter().any(|k| !spent.iter().any(|w| w["kind"].as_str() == Some(*k))) {
+        return false;
+    }
+    if provider == catalog::OPENROUTER {
+        return spent.iter().all(|w| {
+            !w["is_active"].as_bool().unwrap_or(false)
+                && w["percent"].as_f64().is_none_or(|p| p.is_finite() && p < 100.0)
+        });
+    }
+    spent.iter().all(|w| {
+        w["percent"].as_f64().is_some_and(|p| p.is_finite() && (0.0..100.0).contains(&p))
+            && !w["is_active"].as_bool().unwrap_or(false)
+    })
 }
 
 /// Why one usage row `at_limit` read is spent, or None.
@@ -338,6 +526,9 @@ pub fn balance_reading(engine: &Engine, account: Option<&crate::accounts::Accoun
 pub fn has_room(engine: &Engine, account: Option<&crate::accounts::AccountInfo>, tier: &str) -> bool {
     let provider = crate::providers::catalog::provider_of(tier);
     let Some(v) = reading_of(engine, provider, account) else { return false };
+    if openai_has_credits(provider, &v) {
+        return true;
+    }
     let Some(limits) = v["limits"].as_array() else { return false };
     room_in(provider, tier, limits, Utc::now())
 }
@@ -837,13 +1028,13 @@ fn claude_dir(config_dir: Option<&str>) -> PathBuf {
 
 /// The Claude usage bars of one login (`config_dir` None: the machine's own).
 #[nolog]
-pub async fn claude(engine: &Engine, config_dir: Option<&str>, force: bool) -> Value {
+pub async fn claude(engine: &Arc<Engine>, config_dir: Option<&str>, force: bool) -> Value {
     let key = claude_key(config_dir);
     engine.usage.claude_flight(&key, || claude_read(engine, config_dir, force)).await
 }
 
 #[nolog]
-async fn claude_read(engine: &Engine, config_dir: Option<&str>, _force: bool) -> Value {
+async fn claude_read(engine: &Arc<Engine>, config_dir: Option<&str>, _force: bool) -> Value {
     let key = claude_key(config_dir);
     let out = if engine.usage.claude_attempt(&key, Instant::now()) {
         claude_probe(engine, config_dir).await
@@ -860,7 +1051,7 @@ async fn claude_read(engine: &Engine, config_dir: Option<&str>, _force: bool) ->
 }
 
 #[nolog]
-async fn claude_probe(engine: &Engine, config_dir: Option<&str>) -> Value {
+async fn claude_probe(engine: &Arc<Engine>, config_dir: Option<&str>) -> Value {
     if let Some(v) = crate::rig::usage("claude", config_dir) {
         // the canned reading stands in for the probe, cache included; it may
         // play a slow provider
@@ -876,23 +1067,25 @@ async fn claude_probe(engine: &Engine, config_dir: Option<&str>) -> Value {
     let key = claude_key(config_dir);
     let dir = claude_dir(config_dir);
     let (_, email) = crate::providers::claude_identity(config_dir.map(PathBuf::from).as_ref());
-    let mut out = match engine.usage.cooling(&key) {
+    match engine.usage.cooling(&key) {
         Some(until) => {
             let mut v = engine.usage.claude_cooldown(&key, until);
             v["email"] = json!(email);
-            return v;
+            v
         }
         None => {
             let observed = Utc::now();
             let mut value = fetch_claude(&dir).await;
             // the history labels the login by it (set on `out` below anyway)
             value["email"] = json!(email);
-            crate::account_marks::profile_usage(engine, "claude", config_dir, observed, &value).await;
-            value
-        },
-    };
-    out["email"] = json!(email);
-    finish_claude_probe(engine, config_dir, out)
+            let raw_fresh = value.clone();
+            // Update the usage cache before clearing marks / thawing frozen seats
+            // so a woken actor immediately observes the fresh reading.
+            let result = finish_claude_probe(engine, config_dir, value);
+            crate::account_marks::profile_usage(engine, "claude", config_dir, observed, &raw_fresh).await;
+            result
+        }
+    }
 }
 
 /// Only closed status labels, registry IDs and retry timing reach diagnostics.
@@ -1043,14 +1236,14 @@ pub fn codex_key(home: Option<&str>) -> String {
 
 /// One Codex login's rate limits (`home` None: the machine's own `~/.codex`).
 #[nolog]
-pub async fn codex(engine: &Engine, account: &str, home: Option<&str>, force: bool) -> Value {
+pub async fn codex(engine: &Arc<Engine>, account: &str, home: Option<&str>, force: bool) -> Value {
     let key = codex_key(home);
     let Some(_guard) = engine.usage.reserve(&key) else { return engine.usage.busy_reading(&key) };
     codex_read(engine, account, home, force).await
 }
 
 #[nolog]
-async fn codex_read(engine: &Engine, account: &str, home: Option<&str>, force: bool) -> Value {
+async fn codex_read(engine: &Arc<Engine>, account: &str, home: Option<&str>, force: bool) -> Value {
     let rig_url = crate::rig::codex_usage_url();
     if let Some(v) = rig_url.is_none().then(|| crate::rig::usage("openai", home)).flatten() {
         if let Some(ms) = v["rig_delay_ms"].as_u64() {
@@ -1109,8 +1302,11 @@ async fn codex_read(engine: &Engine, account: &str, home: Option<&str>, force: b
     out["label"] = json!(email.clone().unwrap_or_else(|| "signed-in account".into()));
     out["email"] = json!(email);
     out["observed_at"] = json!(iso(Utc::now()));
-    crate::account_marks::profile_usage(engine, "openai", home, observed, &out).await;
-    engine.usage.retain_last_good(&key, out)
+    let raw_fresh = out.clone();
+    // Update the usage cache before clearing marks / thawing frozen seats.
+    let retained = engine.usage.retain_last_good(&key, out);
+    crate::account_marks::profile_usage(engine, "openai", home, observed, &raw_fresh).await;
+    retained
 }
 
 /// The fallback read: a short-lived app-server (`runtime::codex::probe`,
@@ -1312,13 +1508,13 @@ fn codex_limits(raw: &Value) -> Value {
 
 /// Antigravity's own `/usage` (zero tokens, verified per run), for the machine's login.
 #[nolog]
-pub async fn antigravity(engine: &Engine, force: bool) -> Value {
+pub async fn antigravity(engine: &Arc<Engine>, force: bool) -> Value {
     let Some(_guard) = engine.usage.reserve("agy") else { return engine.usage.busy_reading("agy") };
     antigravity_read(engine, force).await
 }
 
 #[nolog]
-async fn antigravity_read(engine: &Engine, force: bool) -> Value {
+async fn antigravity_read(engine: &Arc<Engine>, force: bool) -> Value {
     if let Some(v) = crate::rig::usage("google", None).filter(|_|
         !engine.cfg.data_root.join("agy-auth-metadata.json").is_file()) {
         // Isolated fixtures may exercise the same structured-result/log parser
@@ -1368,8 +1564,11 @@ async fn antigravity_read(engine: &Engine, force: bool) -> Value {
         None => out["label"] = json!(if out["reauth_required"] == true { "signed out" } else { "Antigravity account" }),
     }
     out["observed_at"] = json!(iso(Utc::now()));
-    crate::account_marks::profile_usage(engine, "google", None, observed, &out).await;
-    engine.usage.retain_last_good("agy", out)
+    let raw_fresh = out.clone();
+    // Update the usage cache before clearing marks / thawing frozen seats.
+    let retained = engine.usage.retain_last_good("agy", out);
+    crate::account_marks::profile_usage(engine, "google", None, observed, &raw_fresh).await;
+    retained
 }
 
 #[nolog]
@@ -1385,7 +1584,7 @@ pub fn record_agy_auth_failure(engine: &Engine, mut reading: Value) {
 /// own gate (`agy_auth::Login`). A row that is not its own login (the user's
 /// sign-in, or no folder) reads the default lane as before.
 #[nolog]
-pub async fn antigravity_account(engine: &Engine, a: &crate::accounts::AccountInfo, force: bool) -> Value {
+pub async fn antigravity_account(engine: &Arc<Engine>, a: &crate::accounts::AccountInfo, force: bool) -> Value {
     let login = crate::providers::agy_auth::login_of(&engine.accounts.view(), Some(&a.id));
     if login == crate::providers::agy_auth::Login::Primary {
         return antigravity(engine, force).await;
@@ -1415,10 +1614,13 @@ pub async fn antigravity_account(engine: &Engine, a: &crate::accounts::AccountIn
     out["provider"] = json!(AGY_NAME);
     out["label"] = json!(out["email"].as_str().map(str::to_string).unwrap_or_else(|| a.display()));
     out["observed_at"] = json!(iso(Utc::now()));
-    if out["available"] == true {
-        crate::account_marks::profile_usage(engine, "google", a.config_dir.as_deref(), observed, &out).await;
+    let raw_fresh = out.clone();
+    // Update the usage cache before clearing marks / thawing frozen seats.
+    let retained = engine.usage.retain_last_good(&key, out);
+    if raw_fresh["available"] == true {
+        crate::account_marks::profile_usage(engine, "google", a.config_dir.as_deref(), observed, &raw_fresh).await;
     }
-    engine.usage.retain_last_good(&key, out)
+    retained
 }
 
 #[nolog]
@@ -1589,7 +1791,7 @@ pub fn muse_limits(raw: &Value, observed_model: Option<&str>) -> Value {
 /// dated by Muse's own `observedAtMs`. An undated or windowless document is
 /// no reading. True when it became the lane's latest reading.
 #[nolog]
-pub async fn muse_observed(engine: &Engine, root: Option<&str>, raw: &Value, observed_model: Option<&str>) -> bool {
+pub async fn muse_observed(engine: &Arc<Engine>, root: Option<&str>, raw: &Value, observed_model: Option<&str>) -> bool {
     let Some(observed) = raw["observedAtMs"].as_i64().and_then(DateTime::from_timestamp_millis) else { return false };
     let observed = observed.min(Utc::now());
     let mut out = muse_limits(raw, observed_model);
@@ -1619,7 +1821,7 @@ pub async fn muse_observed(engine: &Engine, root: Option<&str>, raw: &Value, obs
 /// What one metadata host said about the login at `root`: signed out, its
 /// cached usage observation, or that Muse has observed none yet.
 #[nolog]
-pub async fn muse_probed(engine: &Engine, root: Option<&str>, probe: &crate::providers::muse_models::MuseProbe) {
+pub async fn muse_probed(engine: &Arc<Engine>, root: Option<&str>, probe: &crate::providers::muse_models::MuseProbe) {
     let key = muse_key(root);
     if probe.account_state.as_deref() == Some("loggedOut") {
         engine.usage.put(&key, &json!({ "available": false, "provider": MUSE_NAME,
@@ -1647,14 +1849,14 @@ pub async fn muse_probed(engine: &Engine, root: Option<&str>, probe: &crate::pro
 /// discovery every 5 minutes (and at once when `force`); a managed login by
 /// its own metadata host, at most every 5 minutes.
 #[nolog]
-pub async fn muse(engine: &Engine, account: &str, root: Option<&str>, force: bool) -> Value {
+pub async fn muse(engine: &Arc<Engine>, account: &str, root: Option<&str>, force: bool) -> Value {
     let key = muse_key(root);
     let Some(_guard) = engine.usage.reserve(&key) else { return engine.usage.busy_reading(&key) };
     muse_read(engine, account, root, force).await
 }
 
 #[nolog]
-async fn muse_read(engine: &Engine, account: &str, root: Option<&str>, force: bool) -> Value {
+async fn muse_read(engine: &Arc<Engine>, account: &str, root: Option<&str>, force: bool) -> Value {
     let key = muse_key(root);
     // a rig run's canned reading stands in for Muse's; without one the rig's
     // fake host is read like the real one (its usage/read and usage/changed)
@@ -1955,7 +2157,7 @@ async fn apikey_spend_read(engine: &Engine, account: &str) -> Value {
 /// Refresh under a permit already obtained by the tool. Public readers take
 /// this same reservation; calling the inner reader avoids reacquiring it.
 #[logged]
-pub async fn refresh_permitted(engine: &Engine, provider: &str, account: &str, folder: Option<&str>, apikey: bool) -> bool {
+pub async fn refresh_permitted(engine: &Arc<Engine>, provider: &str, account: &str, folder: Option<&str>, apikey: bool) -> bool {
     // Preserve registered()'s rehearsal isolation: an imported scratch row
     // cannot make this path open another data root's sign-in.
     if crate::mailhub::safe_start() && folder.is_some_and(|dir| {
@@ -1988,7 +2190,7 @@ pub async fn refresh_permitted(engine: &Engine, provider: &str, account: &str, f
 
 /// One registry account's readout and standing (`registered_usage[id]`).
 #[nolog]
-pub async fn registered(engine: &Engine, a: &crate::accounts::AccountInfo, force: bool) -> Value {
+pub async fn registered(engine: &Arc<Engine>, a: &crate::accounts::AccountInfo, force: bool) -> Value {
     // a scratch copy's accounts can name another data folder's sign-ins (the
     // live install's): a safe-start engine never reads or refreshes those
     let foreign = a.config_dir.as_deref().map(|d| {

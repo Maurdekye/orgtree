@@ -278,7 +278,7 @@ mod tests {
 
     fn planned(t: &Template, ch: &Choices) -> Vec<Planned> {
         let mut av = Avail::default();
-        av.tiers.insert("sol".into(), Offer { seat:2.0, provider:"openai".into(), accounts:vec![], default_ok:true, readings:HashMap::new() });
+        av.tiers.insert("sol".into(), Offer { seat:2.0, provider:"openai".into(), accounts:vec![], default_ok:true, readings:HashMap::new(), limited:HashMap::new() });
         templates::plan(t, ch, &av, &[]).unwrap().0
     }
 

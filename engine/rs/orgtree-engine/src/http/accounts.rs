@@ -530,7 +530,7 @@ pub async fn peek_openrouter(State(e): State<Arc<Engine>>) -> Json<Value> {
 
 /// The primary Claude login as an `AccountUsage` row.
 #[nolog]
-async fn primary_row(e: &Engine) -> Value {
+async fn primary_row(e: &Arc<Engine>) -> Value {
     let mut u = usage::claude(e, None, false).await;
     u["account"] = json!("primary");
     u["label"] = u["email"].clone();
