@@ -391,17 +391,19 @@ pub async fn quick_preview(engine: &Engine, org: &OrgHandle, slug: &str) -> Resu
                     if let Some(nl) = &native_limit {
                         m["native_limit_warning"] = nl.to_json();
                     }
-                    let has_room = (signed_in && native_limit.is_none())
+                    let has_room = (t.provider != catalog::OPENROUTER && signed_in && native_limit.is_none())
                         || accounts.iter().any(|a| (t.provider == catalog::OPENROUTER || a["kind"] != "apikey") && a.get("limit_warning").is_none());
                     if !has_room {
                         let dflt = default_login(engine, org_default.as_deref(), &t.tier);
                         let mut warns: Vec<Value> = Vec::new();
                         if let Some(d) = dflt.as_ref().and_then(|a| crate::usage::account_limit_detail(engine, Some(a), &t.tier, now)) {
                             warns.push(d.to_json());
-                        } else if let Some(nl) = &native_limit {
-                            warns.push(nl.to_json());
+                        } else if t.provider != catalog::OPENROUTER {
+                            if let Some(nl) = &native_limit {
+                                warns.push(nl.to_json());
+                            }
                         }
-                        for a in &accounts {
+                        for a in accounts.iter().filter(|a| t.provider == catalog::OPENROUTER || a["kind"] != "apikey") {
                             if let Some(lw) = a.get("limit_warning").filter(|v| v.is_object()) {
                                 if !warns.iter().any(|w| w["account"] == lw["account"]) {
                                     warns.push(lw.clone());
@@ -729,14 +731,16 @@ pub fn options(engine: &Engine, org_slug: &str) -> Value {
                 .then(|| (crate::usage::balance_reading(engine, None, &t.tier), native_limit.clone()));
             let readings = account_readings(engine, &accounts, &t.tier);
             let by_room = room_order_with_limits(t.provider, own, &accounts, &readings, now);
-            let has_room_candidate = native_ok
+            let has_room_candidate = (t.provider != catalog::OPENROUTER && native_ok)
                 || accounts.iter().any(|a| (t.provider == catalog::OPENROUTER || a["kind"] != "apikey") && a.get("limit_warning").is_none());
             let mut tier_warnings: Vec<Value> = Vec::new();
             if !has_room_candidate && !accountless(t.provider) {
-                if let Some(nl) = &native_limit {
-                    tier_warnings.push(nl.to_json());
+                if t.provider != catalog::OPENROUTER {
+                    if let Some(nl) = &native_limit {
+                        tier_warnings.push(nl.to_json());
+                    }
                 }
-                for a in &accounts {
+                for a in accounts.iter().filter(|a| t.provider == catalog::OPENROUTER || a["kind"] != "apikey") {
                     if let Some(lw) = a.get("limit_warning").filter(|v| v.is_object()) {
                         tier_warnings.push(lw.clone());
                     }

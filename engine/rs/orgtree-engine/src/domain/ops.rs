@@ -1907,6 +1907,7 @@ async fn hire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>, 
     let now = chrono::Utc::now();
     let provider = catalog::provider_of(&tier);
     let or_tier = catalog::is_openrouter(&tier);
+    let mut limited_default: Option<String> = None;
     let selected = if let Some(raw) = explicit {
         validate_hire_account(engine, &org.slug, &tier, Some(raw))?;
         Some(raw)
@@ -1919,11 +1920,16 @@ async fn hire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>, 
                 }
                 // Keep org default when it has room; if it is at its limit, let
                 // auto-placement below prefer another signed-in account with room
-                // (or soonest reset if all are limited).
+                // (or soonest reset if all are limited), falling back to this
+                // configured default if no subscription account is signed in.
                 match crate::accounts::choice(Some(raw)) {
                     crate::accounts::Choice::Account(id) => {
                         let view = engine.accounts.view();
-                        view.get(&id).is_some_and(|a| crate::usage::account_limit_detail(engine, Some(a), &tier, now).is_none())
+                        let has_room = view.get(&id).is_some_and(|a| crate::usage::account_limit_detail(engine, Some(a), &tier, now).is_none());
+                        if !has_room {
+                            limited_default = Some(id);
+                        }
+                        has_room
                     }
                     _ => true,
                 }
@@ -1944,6 +1950,7 @@ async fn hire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>, 
         if or_tier || !native_ready {
             match (explicit.is_none() || or_tier, crate::org_accounts::best_allowed(engine, &org.slug, &tier)) {
                 (true, Some(best)) => account = Some(best),
+                (true, None) if !or_tier && limited_default.is_some() => account = limited_default.take(),
                 _ if or_tier => refuse!(Conflict, "no OpenRouter key this org uses can run {tier} now; name one, or add or switch on \
                                                    a key in App settings › Providers › OpenRouter (Org settings › Accounts)"),
                 _ if !native_allowed => refuse!(Conflict, "{}", crate::org_accounts::refusal(engine, &org.slug, &native_lane, provider)),

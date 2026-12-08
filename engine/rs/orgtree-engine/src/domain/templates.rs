@@ -244,6 +244,10 @@ pub struct Offer {
     pub seat: f64,
     pub provider: String,
     pub accounts: Vec<String>,
+    /// Metered non-OpenRouter API keys among `accounts`: valid when explicitly
+    /// named on a saved template slot or configured as `default_account`, but
+    /// never chosen by automatic template selection.
+    pub apikeys: HashSet<String>,
     pub default_ok: bool,
     /// the cached usage reading of each candidate (`primary` = the
     /// provider's own sign-in), for the balancing rule; none = unread
@@ -252,6 +256,9 @@ pub struct Offer {
     /// with their known reset timestamp (if any) so `plan()` prefers room
     /// first and falls back to soonest reset when all candidates are limited.
     pub limited: HashMap<String, Option<chrono::DateTime<chrono::Utc>>>,
+    /// structured limit warning payload (`LimitDetail::to_json`) per limited
+    /// candidate (`primary` or account id); carries account IDs only, never emails.
+    pub limit_warnings: HashMap<String, Value>,
 }
 
 /// What balancing reads from one login's cached usage, over the windows
@@ -602,31 +609,39 @@ pub fn avail(engine: &Engine, org_slug: &str) -> Avail {
     let mut order = Vec::new();
     for t in opts["tiers"].as_array().into_iter().flatten() {
         let Some(tier) = t["tier"].as_str() else { continue };
+        let provider = t["provider"].as_str().unwrap_or("");
         order.push(tier.to_string());
         let accounts: Vec<String> = t["accounts"].as_array().into_iter().flatten().filter_map(|a| a["id"].as_str().map(str::to_string)).collect();
+        let mut apikeys = HashSet::new();
         let default_ok = t["default_ok"].as_bool().unwrap_or(false);
         let view = engine.accounts.view();
         let mut readings = HashMap::new();
         let mut limited = HashMap::new();
+        let mut limit_warnings = HashMap::new();
         if default_ok {
             if let Some(r) = crate::usage::balance_reading(engine, None, tier) { readings.insert("primary".to_string(), r); }
             if let Some(nl) = t.get("native_limit_warning").filter(|v| v.is_object()) {
                 limited.insert("primary".to_string(), nl["resets_at"].as_str().and_then(crate::util::parse_ts));
+                limit_warnings.insert("primary".to_string(), nl.clone());
             }
         }
         for acct in t["accounts"].as_array().into_iter().flatten() {
             let Some(id) = acct["id"].as_str() else { continue };
+            if provider != catalog::OPENROUTER && acct["kind"].as_str() == Some("apikey") {
+                apikeys.insert(id.to_string());
+            }
             if let Some(r) = view.get(id).and_then(|a| crate::usage::balance_reading(engine, Some(a), tier)) {
                 readings.insert(id.to_string(), r);
             }
             if let Some(lw) = acct.get("limit_warning").filter(|v| v.is_object()) {
                 limited.insert(id.to_string(), lw["resets_at"].as_str().and_then(crate::util::parse_ts));
+                limit_warnings.insert(id.to_string(), lw.clone());
             }
         }
         tiers.insert(tier.to_string(), Offer {
             seat: t["seat"].as_f64().unwrap_or(0.0),
-            provider: t["provider"].as_str().unwrap_or("").to_string(),
-            accounts, default_ok, readings, limited,
+            provider: provider.to_string(),
+            accounts, apikeys, default_ok, readings, limited, limit_warnings,
         });
     }
     let defaults = engine.settings.defaults();
@@ -656,6 +671,32 @@ pub struct Planned {
     pub add_dirs: Option<Vec<Value>>,
     /// saved folders the new org does not hold
     pub dirs_dropped: Vec<String>,
+    /// structured usage-limit warning for `account` when that signed-in account
+    /// is currently at its limit (account IDs only, never emails).
+    pub limit_warning: Option<Value>,
+}
+
+/// Whether `id` is eligible for automatic template placement (every non-key
+/// account, plus OpenRouter keys since OpenRouter has only keys).
+#[nolog]
+fn auto_eligible(o: &Offer, id: &str) -> bool {
+    o.provider == catalog::OPENROUTER || !o.apikeys.contains(id)
+}
+
+/// Whether `o` can staff a slot with optional saved `account` and org/app
+/// `default_account` without silently auto-picking a metered non-OpenRouter key.
+#[nolog]
+fn can_staff(o: &Offer, saved_account: Option<&str>, default_account: Option<&str>) -> bool {
+    o.provider == catalog::LANGSERVER
+        || o.default_ok
+        || saved_account.is_some_and(|a| (a == "primary" && o.default_ok) || o.accounts.iter().any(|x| x == a))
+        || default_account.is_some_and(|d| o.accounts.iter().any(|x| x == d))
+        || o.accounts.iter().any(|a| auto_eligible(o, a))
+}
+
+#[nolog]
+fn key_only_note(tier: &str) -> String {
+    format!("only a metered API key can run {tier} here; choose another model or name the key in the template")
 }
 
 /// Whether a tier missing from the offer is only unchecked: the first
@@ -713,20 +754,23 @@ pub fn plan(t: &Template, choices: &Choices, av: &Avail, org_dirs: &[Value]) -> 
                 let at = out.len();
                 out.push(Planned { slot: s.clone(), name: name.clone(), parent: parent.clone(), depth,
                     tier: Some(super::projects::TIER.to_string()), note: None, account: None, seat: 0.0, grant: 0.0,
-                    add_dirs: None, dirs_dropped: Vec::new() });
+                    add_dirs: None, dirs_dropped: Vec::new(), limit_warning: None });
                 positions[index] = Some(at); ceilings[index] = ceiling.to_vec();
                 continue;
             }
+            let staffable = |x: &str| av.tiers.get(x).is_some_and(|o| can_staff(o, s.account.as_deref(), av.default_account.as_deref()));
             let (tier, note) = match ch.tier.as_deref().filter(|x| !x.is_empty()) {
-                Some(x) if av.tiers.contains_key(x) => (Some(x.to_string()), (x != s.tier).then(|| "chosen by you".to_string())),
+                Some(x) if staffable(x) => (Some(x.to_string()), (x != s.tier).then(|| "chosen by you".to_string())),
+                Some(x) if av.tiers.contains_key(x) => (None, Some(key_only_note(x))),
                 Some(x) if is_legacy(x) => (None, Some(legacy_note(x))),
                 Some(x) if checking(av, x) => (None, Some(checking_note(x))),
                 Some(x) => (None, Some(format!("{x} cannot run on this computer now"))),
-                None => match std::iter::once(&s.tier).chain(&s.fallback).find(|x| av.tiers.contains_key(*x)) {
+                None => match std::iter::once(&s.tier).chain(&s.fallback).find(|x| staffable(x)) {
                     Some(x) if *x == s.tier => (Some(x.clone()), None),
                     // a legacy stored tier still takes the template's own fallback, like any unavailable tier; the note says why
                     Some(x) if is_legacy(&s.tier) => (Some(x.clone()), Some(format!("{} → {x}: {}", s.tier, legacy_note(&s.tier)))),
                     Some(x) => (Some(x.clone()), Some(format!("{} → {x}: {} is not available", s.tier, s.tier))),
+                    None if av.tiers.contains_key(&s.tier) => (None, Some(key_only_note(&s.tier))),
                     None if catalog::is_langserver(&s.tier) => (None, Some(format!(
                         "{} cannot run on this computer now (no language model server here offers it, or its server is turned off)", s.tier))),
                     // a legacy tier (Argon since USER 2026-12-01 m01c92487688f) is no offer whatever the sign-in: say so
@@ -751,25 +795,32 @@ pub fn plan(t: &Template, choices: &Choices, av: &Avail, org_dirs: &[Value]) -> 
                 } else if let Some(a) = s.account.as_ref().filter(|a| fits(a)) {
                     Some(a.clone())
                 } else {
-                    // today's order (the hire default, the provider's own
-                    // sign-in, the rest by id), preferring accounts with room
-                    // (balancing rule) and falling back to soonest reset when
-                    // every signed-in candidate is at its limit.
+                    // today's order (an explicitly configured hire default, the
+                    // provider's own sign-in, then non-key accounts by id; OpenRouter
+                    // keys stay eligible), preferring accounts with room (balancing
+                    // rule) and falling back to soonest reset when every eligible
+                    // candidate is at its limit. Metered non-OpenRouter API keys are
+                    // never chosen automatically.
                     let mut order: Vec<String> = av.default_account.iter().filter(|d| o.accounts.contains(d)).cloned().collect();
                     if o.default_ok { order.push("primary".to_string()); }
-                    let rest: Vec<String> = o.accounts.iter().filter(|a| !order.contains(a)).cloned().collect();
+                    let rest: Vec<String> = o.accounts.iter().filter(|a| auto_eligible(o, a) && !order.contains(a)).cloned().collect();
                     order.extend(rest);
                     let room: Vec<String> = order.iter().filter(|id| !o.limited.contains_key(*id)).cloned().collect();
                     if !room.is_empty() {
                         balance(&room, &o.readings, av.now).into_iter().next()
                     } else {
-                        let mut resets = o.limited.clone();
+                        let mut resets: HashMap<String, Option<chrono::DateTime<chrono::Utc>>> = HashMap::new();
                         for id in &order {
-                            resets.entry(id.clone()).or_insert_with(|| o.readings.get(id).and_then(|r| r.reset));
+                            let ts = o.limited.get(id).copied().flatten()
+                                .or_else(|| o.readings.get(id).and_then(|r| r.reset));
+                            resets.insert(id.clone(), ts);
                         }
                         soonest_reset(&order, &resets).into_iter().next()
                     }
                 }
+            });
+            let limit_warning = offer.and_then(|o| {
+                account.as_deref().and_then(|id| o.limit_warnings.get(id).cloned())
             });
             if let (Some(want), Some(got)) = (&s.account, &account) {
                 if want != got {
@@ -801,7 +852,7 @@ pub fn plan(t: &Template, choices: &Choices, av: &Avail, org_dirs: &[Value]) -> 
                 } else { slot.harness = None; note = Some("saved OpenRouter harness pin does not apply to the selected provider".into()); }
             }
             out.push(Planned { slot, name: name.clone(), parent: parent.clone(), depth, tier, note, account,
-                               seat, grant: 0.0, add_dirs, dirs_dropped });
+                               seat, grant: 0.0, add_dirs, dirs_dropped, limit_warning });
             positions[index] = Some(at);
     }
     let mut costs = vec![0.0; out.len()];
@@ -921,18 +972,24 @@ pub(crate) async fn create_nodes(engine: &std::sync::Arc<Engine>, org: &std::syn
 #[logged]
 pub fn plan_json(t: &Template, planned: &[Planned], blocked: &[String]) -> Value {
     let links = super::template_links::plan(t, planned);
-    let rows: Vec<Value> = planned.iter().map(|p| json!({
-        "slot": p.slot.name, "name": p.name, "parent": p.parent, "depth": p.depth,
-        "tier": p.tier, "requested_tier": p.slot.tier, "note": p.note, "account": p.account,
-        "provider": p.tier.as_deref().filter(|_| !p.slot.project()).map(catalog::provider_of),
-        "seat": p.seat, "grant": p.grant, "fast_mode": p.slot.fast_mode, "harness": p.slot.harness,
-        "charter": match (&p.slot.charter.preset, &p.slot.charter.text) {
-            (Some(n), _) => format!("preset: {n}"), (None, Some(_)) => "text".to_string(), _ => "none".to_string() },
-        "team_charter": p.slot.team_charter, "kickoff": p.slot.kickoff.is_some() && p.depth == 0,
-        "blocked": p.tier.is_none() || blocked.contains(&p.name), "dirs_dropped": p.dirs_dropped,
-        "watchdogs": links.dogs.iter().filter(|d| d.owner == p.name).count(),
-        "audiences": p.slot.audiences.iter().cloned().chain(links.audiences.iter().filter(|g| g.grantee == p.name).map(|g| g.grantor.clone())).collect::<Vec<_>>(),
-    })).collect();
+    let rows: Vec<Value> = planned.iter().map(|p| {
+        let mut row = json!({
+            "slot": p.slot.name, "name": p.name, "parent": p.parent, "depth": p.depth,
+            "tier": p.tier, "requested_tier": p.slot.tier, "note": p.note, "account": p.account,
+            "provider": p.tier.as_deref().filter(|_| !p.slot.project()).map(catalog::provider_of),
+            "seat": p.seat, "grant": p.grant, "fast_mode": p.slot.fast_mode, "harness": p.slot.harness,
+            "charter": match (&p.slot.charter.preset, &p.slot.charter.text) {
+                (Some(n), _) => format!("preset: {n}"), (None, Some(_)) => "text".to_string(), _ => "none".to_string() },
+            "team_charter": p.slot.team_charter, "kickoff": p.slot.kickoff.is_some() && p.depth == 0,
+            "blocked": p.tier.is_none() || blocked.contains(&p.name), "dirs_dropped": p.dirs_dropped,
+            "watchdogs": links.dogs.iter().filter(|d| d.owner == p.name).count(),
+            "audiences": p.slot.audiences.iter().cloned().chain(links.audiences.iter().filter(|g| g.grantee == p.name).map(|g| g.grantor.clone())).collect::<Vec<_>>(),
+        });
+        if let Some(lw) = &p.limit_warning {
+            row["limit_warning"] = lw.clone();
+        }
+        row
+    }).collect();
     let top: f64 = planned.iter().filter(|p| p.depth == 0).map(|p| p.grant).sum();
     let mut out = json!({ "id": t.id, "name": t.name, "agents": rows, "org_md": t.org_md.is_some(), "blocked": blocked, "ok": blocked.is_empty(), "top_grant": round2(top), "apps":t.apps.len() });
     let notes = usize::from(t.shared_agents_md.is_some()) + planned.iter().map(|p|
@@ -1427,7 +1484,7 @@ mod tests {
     }
 
     fn offer(seat: f64, provider: &str) -> Offer {
-        Offer { seat, provider: provider.into(), accounts: vec![], default_ok: true, readings: HashMap::new(), limited: HashMap::new() }
+        Offer { seat, provider: provider.into(), accounts: vec![], apikeys: HashSet::new(), default_ok: true, readings: HashMap::new(), limited: HashMap::new(), limit_warnings: HashMap::new() }
     }
 
     fn claude_only() -> Avail {
