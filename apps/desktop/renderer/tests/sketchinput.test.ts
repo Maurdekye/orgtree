@@ -1,7 +1,7 @@
 // Which input makes a sketch gesture (src/lib/sketchInput.ts; docs/sketches.md "Touch"): the exact event sequences
 // each engine sends, recorded as the gestures the page sees. User 2026-12-08: "i cant draw on a sketch on hubuchat on
 // my frame" (touchscreen, Hubchat 1.7.1, Linux = WebKitGTK), "i can seemingly write text fine".
-// Hubchat's tools/sketch-input.test.ts (hubchat-design-opus/sketch-touch 9a99a05), ported unchanged but for the source path.
+// Hubchat's tools/sketch-input.test.ts (hubchat-design-opus/sketch-touch fc9a223), ported unchanged but for the source path.
 // Run:  node apps/desktop/renderer/tests/run.mjs sketchinput
 import './harness'
 import { test } from "node:test";
@@ -130,4 +130,17 @@ test("a crop handle pressed by touch is the gesture's `where`", () => {
   const r = rig("pen");
   r.input.touchStart(r.tc(0, 0, 0), "se", () => {}); r.input.touchMove(r.tc(0, 8, 8), () => {}); r.input.touchEnd(r.tc(0, 8, 8), () => {});
   assert.deepEqual(r.log, ["start se 0,0", "move 8,8", "end"]);
+});
+
+test("RED a touch-type pointer during a touch-event stroke: the stroke still moves and ends, and a later mouse draws", () => {
+  const r = rig("pen");
+  r.input.touchStart(r.tc(0, 10, 10), "page", () => {});
+  // an engine that also sends touch pointers, AFTER the touch event: ignored while the touch-event stroke is down
+  r.pd({ pointerType: "touch", pointerId: 9, clientX: 10, clientY: 10 });
+  r.input.touchMove(r.tc(0, 20, 10), () => {});
+  r.pm({ pointerType: "touch", pointerId: 9, clientX: 20, clientY: 10 });
+  r.input.touchEnd(r.tc(0, 20, 10), () => {});
+  r.pu({ pointerType: "touch", pointerId: 9, clientX: 20, clientY: 10 });
+  r.wait(SUPPRESS_MS + 1); r.pd({ clientX: 300, clientY: 300 }); r.pu({ clientX: 300, clientY: 300 });
+  assert.deepEqual(r.log, ["start page 10,10", "move 20,10", "end", "start page 300,300", "end"]);
 });
