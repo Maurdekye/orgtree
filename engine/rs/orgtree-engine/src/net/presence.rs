@@ -233,6 +233,8 @@ impl State {
     /// A hub at `addr` reported a new version in `set_roster` without disconnecting.
     /// Invalidate cached presence & feature state for every org connected to `addr` so
     /// subsequent checks re-probe `/healthz` immediately instead of waiting for `REFRESH`.
+    /// Always advances `cache.generation` (including on first version observation) so no
+    /// pre-observation `/healthz` read can overwrite a retained entry or publish stale features.
     /// When `had_prev_version` is false (first version observation), entries already read from
     /// that exact `new_version` stay cached so cold start avoids a redundant `/healthz` probe.
     /// Returns true if any cached state was invalidated.
@@ -246,6 +248,7 @@ impl State {
     ) -> bool {
         let (to_forget_presence, invalidated) = {
             let mut cache = self.features.lock().unwrap_or_else(|e| e.into_inner());
+            cache.generation = cache.generation.wrapping_add(1);
             let mut keys: Vec<(i64, String)> = cache
                 .entries
                 .iter()
@@ -263,33 +266,24 @@ impl State {
                 }
             }
             if had_prev_version {
-                cache.generation = cache.generation.wrapping_add(1);
                 for k in &keys {
                     cache.entries.remove(k);
                 }
                 (keys, true)
             } else {
                 // First version observation (None -> Some(v)): invalidate any cached entry whose
-                // recorded /healthz version differs (e.g., v1 -> v2 upgrade in place). Also bump
-                // cache.generation unless every key for `addr` is already cached with the exact matching
-                // version, so an in-flight pre-upgrade /healthz can never publish stale features.
-                let mut mismatched: Vec<(i64, String)> = Vec::new();
-                let mut all_cached_match = !keys.is_empty();
-                for k in &keys {
-                    match cache.entries.get(k) {
-                        Some(c) if c.version.as_deref() == new_version => {}
-                        Some(_) => {
-                            all_cached_match = false;
-                            mismatched.push(k.clone());
-                        }
-                        None => {
-                            all_cached_match = false;
-                        }
-                    }
-                }
-                if !all_cached_match {
-                    cache.generation = cache.generation.wrapping_add(1);
-                }
+                // recorded /healthz version differs (e.g., v1 -> v2 upgrade in place) while keeping
+                // entries already read from `new_version` so cold start avoids a redundant `/healthz`.
+                // `cache.generation` already advanced above, fencing any earlier overlapping read.
+                let mismatched: Vec<(i64, String)> = keys
+                    .into_iter()
+                    .filter(|k| {
+                        cache
+                            .entries
+                            .get(k)
+                            .is_some_and(|c| c.version.as_deref() != new_version)
+                    })
+                    .collect();
                 for k in &mismatched {
                     cache.entries.remove(k);
                 }
