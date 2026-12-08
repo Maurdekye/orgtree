@@ -223,19 +223,19 @@ impl Asker {
     /// What the next poll of these members on this hub address asks.
     pub(super) async fn ask(&mut self, engine: &Engine, members: &[(Part, String)], addr: &str) -> Ask {
         let Some((first, hid)) = members.first() else { return Ask::Plain };
-        let threads = match presence::hub_features_known(engine, first.org_id, hid, addr).await {
+        let (threads, thread_pictures) = match presence::hub_features_known(engine, first.org_id, hid, addr).await {
             Some(f) => {
                 self.unknown = 0;
-                f.threads
+                (f.threads, Some(f.thread_pictures))
             }
-            None if self.has_threads => true,
+            None if self.has_threads => (true, None),
             None if self.unknown < UNKNOWN_TRIES => {
                 self.unknown += 1;
                 return Ask::Later;
             }
             // a hub whose `/healthz` cannot be read while its poll can: as one without the feature. Its poll
             // answer says its version; `plain_answer` tells when that was wrong, before any mail is taken
-            None => false,
+            None => (false, None),
         };
         if !(threads || self.has_threads) {
             return Ask::Plain;
@@ -268,12 +268,41 @@ impl Asker {
         };
         let mut map = serde_json::Map::new();
         let mut sent = Vec::new();
+        let mut reset_any = false;
         for (p, hid) in who {
-            let cursor = stored.get(&p.org_id).and_then(|c| c[hid.as_str()].as_str()).filter(|c| valid_cursor(c)).unwrap_or("").to_string();
+            let (cur_map, seen_map) = match stored.get(&p.org_id) {
+                Some((c, s)) => (Some(c), Some(s)),
+                None => (None, None),
+            };
+            let seen = seen_map.and_then(|s| s[hid.as_str()].as_bool()).unwrap_or(false);
+            let mut cursor = cur_map
+                .and_then(|c| c[hid.as_str()].as_str())
+                .filter(|c| valid_cursor(c))
+                .unwrap_or("")
+                .to_string();
+            match thread_pictures {
+                Some(true) if !seen => match note_thread_pictures_feature(engine, p.org_id, hid, true).await {
+                    Ok(true) => {
+                        cursor.clear();
+                        reset_any = true;
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        tracing::warn!(org_id = p.org_id, hub = %hid, error = %format!("{e:#}"), "the thread picture backfill cursor reset failed");
+                        return Ask::Later;
+                    }
+                },
+                Some(false) if seen => {
+                    if let Err(e) = note_thread_pictures_feature(engine, p.org_id, hid, false).await {
+                        tracing::warn!(org_id = p.org_id, hub = %hid, error = %format!("{e:#}"), "the thread_pictures_seen marker could not be cleared");
+                    }
+                }
+                _ => {}
+            }
             map.insert(p.net_slug.clone(), json!(cursor));
             sent.push((p.org_id, cursor));
         }
-        Ask::Threads { body: json!({ "threads": map, "client_kinds": true }), sent, quick: one.is_some() }
+        Ask::Threads { body: json!({ "threads": map, "client_kinds": true }), sent, quick: one.is_some() || reset_any }
     }
 
     /// The hub refused a poll that asked (HTTP 422): it does not know the credentials of an address the poll
@@ -314,12 +343,60 @@ impl Asker {
     }
 }
 
-/// The thread-news cursors these orgs keep (`ot.orgs.net -> 'thread_cursors'`): org id → `{hub id: cursor}`.
+/// The thread-news cursors and `thread_pictures` sight markers these orgs keep
+/// (`ot.orgs.net -> 'thread_cursors'` and `-> 'thread_pictures_seen'`): org id → `(cursors, seen)`.
 #[logged]
-async fn cursors(engine: &Engine, orgs: &[i64]) -> Result<HashMap<i64, Value>> {
+async fn cursors(engine: &Engine, orgs: &[i64]) -> Result<HashMap<i64, (Value, Value)>> {
     let c = engine.db.get().await?;
-    let rows = c.query("SELECT id, coalesce(net->'thread_cursors', '{}'::jsonb) FROM ot.orgs WHERE id = ANY($1)", &[&orgs]).await?;
-    Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
+    let rows = c
+        .query(
+            "SELECT id, coalesce(net->'thread_cursors', '{}'::jsonb), coalesce(net->'thread_pictures_seen', '{}'::jsonb)
+               FROM ot.orgs WHERE id = ANY($1)",
+            &[&orgs],
+        )
+        .await?;
+    Ok(rows.iter().map(|r| (r.get(0), (r.get(1), r.get(2)))).collect())
+}
+
+/// Record whether `hub_id` advertises `thread_pictures` for `org_id`.
+/// On transition to `supported == true`, atomically marks `net -> 'thread_pictures_seen' -> hub_id = true`
+/// and clears `thread_cursors` + `thread_reading` for that hub so the next poll replays thread news once
+/// with `start = true` (backfilling `picture_meta` and `peer_owner` with no spurious `thread.created` events).
+#[logged]
+async fn note_thread_pictures_feature(engine: &Engine, org_id: i64, hub_id: &str, supported: bool) -> Result<bool> {
+    let c = engine.db.get().await?;
+    if supported {
+        let moved = c
+            .execute(
+                "UPDATE ot.orgs
+                    SET net = (
+                          jsonb_set(
+                            CASE WHEN jsonb_typeof(net->'thread_pictures_seen') = 'object'
+                                 THEN net
+                                 ELSE net || '{\"thread_pictures_seen\":{}}'
+                            END,
+                            ARRAY['thread_pictures_seen', $2::text],
+                            'true'::jsonb,
+                            true
+                          )
+                          #- ARRAY['thread_cursors', $2::text]
+                        ) #- ARRAY['thread_reading', $2::text]
+                  WHERE id = $1
+                    AND NOT coalesce((net->'thread_pictures_seen'->>$2::text)::boolean, false)",
+                &[&org_id, &hub_id],
+            )
+            .await?;
+        Ok(moved > 0)
+    } else {
+        c.execute(
+            "UPDATE ot.orgs
+                SET net = net #- ARRAY['thread_pictures_seen', $2::text]
+              WHERE id = $1 AND net->'thread_pictures_seen' ? $2::text",
+            &[&org_id, &hub_id],
+        )
+        .await?;
+        Ok(false)
+    }
 }
 
 /// A registration on a hub was recorded: its thread news is read from the beginning (a hub that had forgotten
@@ -331,7 +408,13 @@ pub(super) async fn registered(engine: &Engine, org_id: i64, hub_id: &str) {
             .db
             .get()
             .await?
-            .execute("UPDATE ot.orgs SET net = (net #- ARRAY['thread_cursors', $2::text]) #- ARRAY['thread_reading', $2::text] WHERE id = $1 AND (net->'thread_cursors' ? $2::text OR net->'thread_reading' ? $2::text)", &[&org_id, &hub_id])
+            .execute(
+                "UPDATE ot.orgs
+                    SET net = ((net #- ARRAY['thread_cursors', $2::text]) #- ARRAY['thread_reading', $2::text]) #- ARRAY['thread_pictures_seen', $2::text]
+                  WHERE id = $1
+                    AND (net->'thread_cursors' ? $2::text OR net->'thread_reading' ? $2::text OR net->'thread_pictures_seen' ? $2::text)",
+                &[&org_id, &hub_id],
+            )
             .await?;
         Ok::<(), anyhow::Error>(())
     }

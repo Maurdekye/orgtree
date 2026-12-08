@@ -281,6 +281,7 @@ Routes (desktop auth, `http/hub_threads.rs`), each the same operation as the too
 - `POST /api/orgs/{slug}/org_inbox/threads` `{action, peer, thread, agent?, project?, role?, preset?, reason?}`
   with `action` one of `create`, `grant`, `revoke`, `close`, `reopen`, `deny`, `apply_preset` (never reads host file paths).
 - `GET  /api/orgs/{slug}/org_inbox/threads/picture?peer=<@net:address>&thread=<name>` returns `{picture: PictureRecord | null}` (verified square PNG bytes from `ot.hub_thread_pictures` or fetched on demand from a `thread_pictures`-capable hub).
+- When a hub is first seen advertising `thread_pictures` (`ot.orgs.net -> 'thread_pictures_seen'`), `net/threads.rs` atomically clears `thread_cursors` and `thread_reading` for that hub once so the next poll replays with `start = true`, backfilling `picture_meta` and `peer_owner` for upgraded orgs without emitting spurious `thread.created` events.
 - `POST /api/orgs/{slug}/org_inbox/threads/picture` `{peer, thread, data: base64 | null, crop?}` uploads (or removes when `data: null`) the thread picture natively and returns `{picture: PictureRecord}`.
 - `GET  /api/orgs/{slug}/org_inbox?thread=<name>&peer=<@net:address>` filters the list to one thread.
 
