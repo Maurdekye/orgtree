@@ -19,6 +19,7 @@ import { AgentReferences } from './agentrefs'
 import { TreeViewReader } from './treeview'
 import { epic } from './epic/tap'
 import type { TreeSelection } from './treeview'
+import type { LimitWarning } from './canvas/staffingoptions'
 import type {
   AudiencesPayload, CharterTemplateDirsPayload, ChartersPayload, ChatPayload, DefaultsPayload,
   EventsPayload, FsPayload,
@@ -353,6 +354,7 @@ export interface TemplatePlanRow {
   fast_mode?: boolean | null
   harness?: string | null
   audiences?: string[]
+  limit_warning?: LimitWarning | null
 }
 export interface TemplatePlan {
   id: string; name: string; agents: TemplatePlanRow[]; blocked: string[]

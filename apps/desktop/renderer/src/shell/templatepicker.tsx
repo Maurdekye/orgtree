@@ -12,6 +12,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { listTemplates, openTemplatesFolder, resolveTemplate } from '../api'
 import type { TemplatePick, TemplatePlan, TemplateSummary } from '../api'
 import { presetLinksWords } from '../canvas/hubthreads'
+import { formatLimitWarning } from '../canvas/staffingoptions'
 import './templatepicker.css'
 
 export interface LayoutChoice {
@@ -201,6 +202,7 @@ export function TemplatePicker({ choice, onChange, plan, onPlan, orgName, dirs }
                 {(plan.harnesses ?? []).map(h => <option key={h} value={h}>{h}</option>)}
               </select></label>}
               {a.note && <div className={a.blocked && !plan.loading ? 'tp-bad' : 'tp-note'}>{a.note}</div>}
+              {a.limit_warning && <div className="tp-note hire-limit-warn">{formatLimitWarning(a.limit_warning)}</div>}
               {a.dirs_dropped.length > 0 && <div className="tp-note">
                 folders not in this organization: {a.dirs_dropped.join(', ')}</div>}
             </td>
