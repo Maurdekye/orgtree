@@ -577,10 +577,12 @@ fn connected(engine: &Engine, org_id: i64, hub_id: &str) -> bool {
 }
 
 /// Adopt a roster (and the hub's name and version); every org on that hub
-/// sees it.
+/// sees it. Returns true when a hub version change invalidated cached feature
+/// flags (so a running poller can re-probe `/healthz` and re-poll immediately).
 #[logged]
-fn set_roster(engine: &Engine, addr: &str, name: Option<&str>, version: Option<&str>, roster: Vec<Value>) {
+fn set_roster(engine: &Engine, addr: &str, name: Option<&str>, version: Option<&str>, roster: Vec<Value>) -> bool {
     let mut changed = false;
+    let mut features_invalidated = false;
     if let Some(n) = name.filter(|n| !n.is_empty()) {
         let names = engine.net.names.pin();
         if names.get(addr).map(String::as_str) != Some(n) {
@@ -590,15 +592,34 @@ fn set_roster(engine: &Engine, addr: &str, name: Option<&str>, version: Option<&
     }
     // every answer that names a v2 hub gives its version: one that names
     // itself without one is a v1 hub
-    if name.is_some() {
+    let next_version = version.filter(|v| !v.is_empty());
+    let mut version_updated: Option<Option<&str>> = None;
+    let mut had_prev_version = false;
+    if name.is_some() || next_version.is_some() {
         let versions = engine.net.versions.pin();
-        match version.filter(|v| !v.is_empty()) {
+        match next_version {
             Some(v) if versions.get(addr).map(String::as_str) != Some(v) => {
-                versions.insert(addr.to_string(), v.to_string());
+                had_prev_version = versions.insert(addr.to_string(), v.to_string()).is_some();
+                version_updated = Some(Some(v));
                 changed = true;
             }
-            None if versions.remove(addr).is_some() => changed = true,
+            None if name.is_some() && versions.remove(addr).is_some() => {
+                had_prev_version = true;
+                version_updated = Some(None);
+                changed = true;
+            }
             _ => {}
+        }
+    }
+    if let Some(new_ver) = version_updated {
+        let parts = engine.net.parts.load();
+        let invalidated = engine.net.presence.invalidate_for_addr(addr, new_ver, &parts, had_prev_version);
+        if had_prev_version || invalidated {
+            engine.net.blocking_feature.pin().remove(addr);
+            engine.net.lockdown_feature.pin().remove(addr);
+            engine.net.pictures.invalidate_addr(addr);
+            kick(engine);
+            features_invalidated = true;
         }
     }
     let rosters = engine.net.rosters.pin();
@@ -615,6 +636,7 @@ fn set_roster(engine: &Engine, addr: &str, name: Option<&str>, version: Option<&
             }
         }
     }
+    features_invalidated
 }
 
 #[logged]
@@ -905,7 +927,9 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
                 }
             }
         }
-        set_roster(&engine, &addr, data["name"].as_str(), data["version"].as_str(), data["roster"].as_array().cloned().unwrap_or_default());
+        if set_roster(&engine, &addr, data["name"].as_str(), data["version"].as_str(), data["roster"].as_array().cloned().unwrap_or_default()) {
+            wait = 0;
+        }
         // whom each member blocks and who blocks it (Mail hub 2.6.0)
         blocks::heard(&engine, &addr, &members, &data).await;
         // who is in lockdown, as each member sees it there (Mail hub 2.6.0)

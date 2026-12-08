@@ -298,7 +298,15 @@ fn a_hubs_features_are_named_as_its_healthz_names_them() {
     assert!(Features::default().names().is_empty());
     let state = State::default();
     assert_eq!(state.features_read(1, "office"), None, "not read yet: nothing is said of it");
-    state.features.pin().insert((1, "office".to_string()), (Features { last_active: true, threads: false, client_kinds: false, thread_pictures: false, reactions: false, cancel_send: false }, std::time::Instant::now()));
+    state.features.pin().insert(
+        (1, "office".to_string()),
+        CachedFeatures {
+            features: Features { last_active: true, threads: false, client_kinds: false, thread_pictures: false, reactions: false, cancel_send: false },
+            at: std::time::Instant::now(),
+            addr: String::new(),
+            version: None,
+        },
+    );
     assert_eq!(state.features_read(1, "office"), Some(Features { last_active: true, threads: false, client_kinds: false, thread_pictures: false, reactions: false, cancel_send: false }));
     assert_eq!(state.features_read(2, "office"), None);
     state.forget(1, "office");

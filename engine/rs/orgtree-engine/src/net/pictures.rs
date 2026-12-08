@@ -22,6 +22,13 @@ impl Default for State {
         peers:Default::default(),peer_slots:Arc::new(tokio::sync::Semaphore::new(4))}}
 }
 
+impl State {
+    #[nolog]
+    pub(super) fn invalidate_addr(&self, addr: &str) {
+        self.supported.pin().remove(addr);
+    }
+}
+
 #[nolog]
 pub fn dispatch(engine:&Arc<Engine>,parts:&[Part]) {
     let state=&engine.net.pictures;

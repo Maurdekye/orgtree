@@ -451,9 +451,12 @@ impl Carrier {
                 }
             }
         }
-        // 1012: the hub is restarting, so start the back-off higher
-        if code == Some(1012) && self.reconnect_step < 1 {
-            self.reconnect_step = 1;
+        // 1012: the hub is restarting, so start the back-off higher and re-probe /healthz
+        if code == Some(1012) {
+            self.probed = false;
+            if self.reconnect_step < 1 {
+                self.reconnect_step = 1;
+            }
         }
         self.pause_next = true;
         Trip::Retry
