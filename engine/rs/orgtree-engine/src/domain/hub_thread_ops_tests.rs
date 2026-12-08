@@ -925,7 +925,7 @@ async fn typing_in_a_thread_is_for_who_may_write_there_now() {
         w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "loose"})).await.unwrap();
         w.known("14", "loose", true, 1).await;
         w.run(&Actor::User, json!({"action": "grant", "peer": PEER, "thread": "auth-fix", "agent": "scout", "role": "weak"})).await.unwrap();
-        let named = |thread: &str| InThread { peer: PEER.to_string(), name: thread.to_string(), named: true, origin: Vec::new() };
+        let named = |thread: &str| InThread { peer: PEER.to_string(), name: thread.to_string(), named: true, origin: Vec::new(), origin_of: Vec::new() };
         let may = |agent: i64, name: &'static str, thread: &'static str| {
             let (w, named) = (&w, &named);
             async move { may_write_in_thread(&w.e, w.org, (agent, name), &named(thread), None).await.unwrap() }

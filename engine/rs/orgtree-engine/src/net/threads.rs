@@ -1166,15 +1166,63 @@ pub async fn set_picture(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &s
 
 // ------------------------------------------------------------ sending
 
-/// The hub a queued thread message goes through: one of those that hold the thread it was queued for (`refs`,
-/// the row's `thread_refs`), chosen among those as `pick_hub` chooses (one whose roster holds the contact, else a
-/// connected one, else the first). The `Err` says why the row waits for now.
+/// One candidate hub holding a thread, evaluated by [`choose_thread_hub`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ThreadHubCandidate<'a> {
+    pub id: &'a str,
+    pub addr: &'a str,
+    pub connected: bool,
+    pub on_roster: bool,
+}
+
+/// Pure hub selection among hubs holding a thread (USER 2026-12-08 ruling #4):
+/// prefer connected hubs over disconnected ones with stale rosters, and prefer `preferred`
+/// (the thread's most recent inbound hub, or its already-bound transfer hub) among equals.
 #[nolog]
-pub(super) fn hub_for(engine: &Engine, p: &Part, peer: &str, name: &str, refs: &serde_json::Map<String, Value>) -> std::result::Result<(String, String), String> {
-    let pool: Vec<&(String, String)> = p.hubs.iter().filter(|(hid, _)| refs.contains_key(hid)).collect();
-    let on_roster = pool.iter().find(|(_, addr)| lists(engine, addr, peer));
-    let picked = on_roster.or_else(|| pool.iter().find(|(hid, _)| connected(engine, p.org_id, hid))).or_else(|| pool.first());
-    picked.map(|h| (h.0.clone(), h.1.clone())).ok_or_else(|| format!("the mail hub that holds thread {name} is not enabled for this organization"))
+pub(crate) fn choose_thread_hub<'a>(
+    candidates: &[ThreadHubCandidate<'a>],
+    preferred: Option<&str>,
+) -> Option<(&'a str, &'a str)> {
+    let pick = |pred: &dyn Fn(&ThreadHubCandidate<'a>) -> bool| {
+        candidates.iter().find(|c| pred(c)).map(|c| (c.id, c.addr))
+    };
+    let is_pref = |c: &ThreadHubCandidate<'a>| preferred == Some(c.id);
+    pick(&|c| is_pref(c) && c.connected && c.on_roster)
+        .or_else(|| pick(&|c| c.connected && c.on_roster))
+        .or_else(|| pick(&|c| is_pref(c) && c.connected))
+        .or_else(|| pick(&|c| c.connected))
+        .or_else(|| pick(&|c| is_pref(c) && c.on_roster))
+        .or_else(|| pick(&|c| c.on_roster))
+        .or_else(|| pick(&|c| is_pref(c)))
+        .or_else(|| candidates.first().map(|c| (c.id, c.addr)))
+}
+
+/// The hub a queued thread message goes through: one of those that hold the thread it was queued for (`refs`,
+/// the row's `thread_refs`), preferring connected hubs (especially `preferred`, the thread's latest inbound
+/// hub) over disconnected hubs even when a disconnected hub's stale roster still lists `peer`.
+#[nolog]
+pub(super) fn hub_for(
+    engine: &Engine,
+    p: &Part,
+    peer: &str,
+    name: &str,
+    refs: &serde_json::Map<String, Value>,
+    preferred: Option<&str>,
+) -> std::result::Result<(String, String), String> {
+    let candidates: Vec<ThreadHubCandidate<'_>> = p
+        .hubs
+        .iter()
+        .filter(|(hid, _)| refs.contains_key(hid))
+        .map(|(hid, addr)| ThreadHubCandidate {
+            id: hid.as_str(),
+            addr: addr.as_str(),
+            connected: p.registered.contains(hid) && connected(engine, p.org_id, hid) && !super::backed_off(engine, addr),
+            on_roster: lists(engine, addr, peer),
+        })
+        .collect();
+    choose_thread_hub(&candidates, preferred)
+        .map(|(id, addr)| (id.to_string(), addr.to_string()))
+        .ok_or_else(|| format!("the mail hub that holds thread {name} is not enabled for this organization"))
 }
 
 /// Why a queued thread message ends when its thread went first.
@@ -1498,6 +1546,24 @@ mod tests {
         let hub = |label: &str, version: Option<&str>, asked: bool| Tried { label: format!("mail hub {label}"), version: version.map(str::to_string), asked };
         let why = no_thread_picture_hub("alex.3f9c2a", &[hub("office", Some("2.7.0"), true)], true);
         assert!(why.contains("thread_pictures") && why.contains("nothing was created"), "{why}");
+    }
+
+    #[test]
+    #[nolog]
+    fn choose_thread_hub_prefers_connected_and_recent_inbound_hub_over_stale_roster() {
+        let down_a = ThreadHubCandidate { id: "hub_a", addr: "http://a", connected: false, on_roster: true };
+        let up_b = ThreadHubCandidate { id: "hub_b", addr: "http://b", connected: true, on_roster: true };
+        let up_a = ThreadHubCandidate { id: "hub_a", addr: "http://a", connected: true, on_roster: true };
+        // Hub A down with stale roster, Hub B up -> picks Hub B even though Hub A is first and preferred.
+        assert_eq!(choose_thread_hub(&[down_a.clone(), up_b.clone()], Some("hub_a")), Some(("hub_b", "http://b")));
+        // Both up -> prefers recent inbound Hub B over first-listed Hub A.
+        assert_eq!(choose_thread_hub(&[up_a.clone(), up_b.clone()], Some("hub_b")), Some(("hub_b", "http://b")));
+        // Both up, no preference -> preserves configured order (Hub A).
+        assert_eq!(choose_thread_hub(&[up_a, up_b], None), Some(("hub_a", "http://a")));
+        // None connected -> falls back to preferred/roster candidate cleanly.
+        let down_b = ThreadHubCandidate { id: "hub_b", addr: "http://b", connected: false, on_roster: true };
+        assert_eq!(choose_thread_hub(&[down_a, down_b], Some("hub_b")), Some(("hub_b", "http://b")));
+        assert_eq!(choose_thread_hub(&[], None), None);
     }
 }
 

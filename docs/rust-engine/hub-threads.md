@@ -65,6 +65,7 @@ ownership in the org mailbox (`orginbox_jobs::threaded`, D13/D14). User-facing t
 | `migrations/0096_outside_job_copies.sql` | the index of outside job copies by recipient and turn (`mail_outside_job_copies`), which replaces 0095's `mail_thread_job_copies` |
 | `migrations/0098_hub_threads_active.sql` | `peer_active_at` and `our_active_at` on `ot.hub_threads` (Mail hub 2.8.0 `client_kinds` per-thread last seen) and clearing retired `peer_listening` |
 | `migrations/0099_hub_thread_pictures.sql` | `peer_owner` and `picture_meta` on `ot.hub_threads`, plus bounded `ot.hub_thread_pictures` cache (Mail hub `thread_pictures` feature) |
+| `migrations/0101_hub_thread_of.sql` | logical thread conversation token `thread_of` on `ot.hub_threads` and `ot.org_inbox` so pre-cutover replies survive hub turnover without reviving dissolved threads |
 | `net/threads.rs` | the hub calls (create, state, send route), the poll body and the news/status answers |
 | `domain/hub_threads.rs` | catalog writes from news; the read API below; routing in (`route_in`); the send plan (`plan_send`); the status report (`status_report`); lifecycle (`node_gone`, `thread_gone`) |
 | `domain/hub_thread_ops.rs` | the permission table (section 6) and the operations: create, create-and-bind, grant, revoke, move, close, reopen, request, deny, presets |
@@ -417,3 +418,32 @@ off, a thread has one, as before.
   this organization allows one"). The desktop's preset row asks for that choice first.
 - **Tool card.** `orgtree_thread` (agent and user cards) says a grant binds "one OR SEVERAL binders while several
   mailbox holders are allowed, else a move"; the agent card is shorter than before (492 bytes, was 493).
+
+## 16. Cross-hub thread follow and multi-hub Close convergence (Phase 1)
+
+[decided: USER 2026-12-08 m17608edc0def & m63d763b1b164; docket threads-switching-a-thread-s-pinned-hub-moves-th]
+
+When a peer moves an existing thread to another mail hub (for example, after switching its pinned hub in Hubchat
+while the old hub is down), Orgtree follows automatically with no new UI:
+
+- **Logical thread identity (`0101_hub_thread_of.sql`).** `ot.hub_threads.thread_of` is shared across every live hub
+  row holding the same `(org_id, peer, name)`; a brand-new thread or a replacement created after full dissolution
+  (no sibling hub row left) mints a fresh token. Inbound and outgoing `ot.org_inbox` rows record `thread_of` so
+  `row_in_todays_thread`, `ROW_IN_TODAYS_THREAD` and `still_that_thread_with_of` continue accepting replies to
+  pre-cutover messages after the old hub drops the thread while another hub holds the same `thread_of`, while
+  refusing replies once the thread dissolves and is replaced.
+- **Queued reply rescue.** In `hub_threads::hear_news`, when a new hub joins an already-live thread (matching a live
+  sibling row, never a post-dissolution replacement), queued outgoing rows for that thread whose `thread_refs` still
+  match a live sibling gain the joining hub's `(hub, hub_ref)` entry and trigger `net::kick`.
+- **Connected and recent-inbound routing (`net::threads::choose_thread_hub` / `hub_for`).** Outgoing thread sends
+  prefer connected, non-backed-off hubs over disconnected hubs even when a disconnected hub's stale roster still
+  lists the peer, and prefer the thread's most recent inbound hub (`last_in_hub`) over configuration order.
+- **Attachment transfer re-targeting (`net::transfers::ready_for`).** When a queued thread message's route moves to a
+  different hub (`t.hub <> '' AND t.hub <> new_hub`), non-removed, non-user-held `ot.net_transfers` rows reset cleanly
+  to the new hub/address, `ot.org_inbox.hub` updates, and any in-flight worker token for the old hub is cancelled.
+  `progress`, `upload` metadata updates and `settle` guard on `(id, hub, address)` so a cancelled old-hub worker
+  cannot clobber a re-targeted row. Same-hub URL edits keep the existing permanent error.
+- **Multi-hub Close convergence.** Both `hub_threads::views` and `hub_threads::merge_with_offsets` (plus `sent_note`)
+  resolve `open` across hubs by the latest clock-offset-normalized `state_at` (`open` wins exact ties; rows without
+  `state_at` stay open while any hub says so), so closing a thread on Hub B while Hub A is offline converges cleanly
+  to closed.

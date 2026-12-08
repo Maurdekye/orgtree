@@ -576,6 +576,22 @@ fn connected(engine: &Engine, org_id: i64, hub_id: &str) -> bool {
     engine.net.status.pin().get(&(org_id, hub_id.to_string())).is_some_and(|s| s.connected)
 }
 
+/// Live hub clock offsets (`hub_id -> hub_now_ms - local_now_ms`) held in memory for `org_id`.
+#[nolog]
+pub(crate) fn clock_offsets_for_org(engine: &Engine, org_id: i64) -> std::collections::HashMap<String, i64> {
+    let mut out = std::collections::HashMap::new();
+    let parts = engine.net.parts.load_full();
+    if let Some(p) = parts.iter().find(|p| p.org_id == org_id) {
+        let live = engine.net.clock_offsets.pin();
+        for (hid, addr) in &p.hubs {
+            if let Some(off) = live.get(addr).copied() {
+                out.insert(hid.clone(), off);
+            }
+        }
+    }
+    out
+}
+
 /// Adopt a roster (and the hub's name and version); every org on that hub
 /// sees it. Returns true when a hub version change invalidated cached feature
 /// flags (so a running poller can re-probe `/healthz` and re-poll immediately).
@@ -1201,7 +1217,12 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
             .query(
                 // one queue per conversation: the main one with a contact, and each hub thread with it (a thread
                 // message never waits behind main-conversation mail, nor the other way round)
-                "SELECT id, org_id, peer, body, at, attachments, net_id, last_err, kind, reply_to, hub, replies, hub_thread, thread_refs FROM ot.org_inbox i
+                "SELECT id, org_id, peer, body, at, attachments, net_id, last_err, kind, reply_to, hub, replies, hub_thread, thread_refs,
+                        (SELECT prev.hub FROM ot.org_inbox prev
+                          WHERE prev.org_id = i.org_id AND prev.peer = i.peer
+                            AND prev.hub_thread = i.hub_thread AND prev.dir = 'in' AND prev.hub IS NOT NULL
+                          ORDER BY prev.id DESC LIMIT 1) AS last_in_hub
+                   FROM ot.org_inbox i
                   WHERE dir = 'out' AND state = 'queued' AND org_id = ANY($1)
                     AND NOT EXISTS (SELECT 1 FROM ot.org_inbox earlier WHERE earlier.org_id=i.org_id AND earlier.peer=i.peer
                         AND earlier.hub_thread IS NOT DISTINCT FROM i.hub_thread
@@ -1243,10 +1264,10 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
                 Some(m) => refs = m.clone(),
             }
         }
+        let last_in_hub: Option<String> = r.get(14);
         let selected = match (&pinned, &thread) {
             (Some(id), None) => p.hubs.iter().find(|(h,_)| h==id).cloned(),
-            (Some(id), Some(_)) if refs.contains_key(id) => p.hubs.iter().find(|(h,_)| h==id).cloned(),
-            (_, Some(name)) => match threads::hub_for(engine, p, &peer, name, &refs) {
+            (_, Some(name)) => match threads::hub_for(engine, p, &peer, name, &refs, last_in_hub.as_deref().or(pinned.as_deref())) {
                 Ok(hub) => Some(hub),
                 Err(why) => {
                     stamp(engine, org_id, row_id, last_err.as_deref(), &why, false).await?;
@@ -1273,7 +1294,7 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
         // Durable workers own the file I/O. Control mail and receipts never
         // await a large upload, and a missing file holds the whole message.
         let atts = r.get::<_, Value>(5).as_array().cloned().unwrap_or_default();
-        let att_ids = match transfers::ready(engine,org_id,row_id,&hid,&addr,&atts).await {
+        let att_ids = match transfers::ready_for(engine,org_id,row_id,&hid,&addr,&atts,thread.is_some()).await {
             Ok(Some(ids)) => ids,
             Ok(None) => continue,
             Err(err) => {
@@ -1664,29 +1685,37 @@ async fn queue_row(
     // THE DESTINATION OF A THREAD MESSAGE is fixed here, under the org row: every hub that holds the thread now,
     // with its id of it. A thread no hub holds takes nothing (it went between the caller's check and this
     // transaction): the row is never queued to wait for a thread of that name (review 2026-12-04, OT-20).
-    let thread_refs: Option<Value> = match hub_thread {
-        None => None,
+    let (thread_refs, thread_of): (Option<Value>, Option<String>) = match hub_thread {
+        None => (None, None),
         Some(name) => {
-            let refs: Option<Value> = tx
-                .query_one("SELECT jsonb_object_agg(t.hub, t.hub_ref) FROM ot.hub_threads t WHERE t.org_id = $1 AND t.peer = $2 AND t.name = $3 AND t.hub_ref <> ''", &[&org_id, &to, &name])
-                .await?
-                .get(0);
+            let row = tx
+                .query_one(
+                    "SELECT jsonb_object_agg(t.hub, t.hub_ref),
+                            array_agg(DISTINCT t.thread_of) FILTER (WHERE t.thread_of <> '')
+                       FROM ot.hub_threads t
+                      WHERE t.org_id = $1 AND t.peer = $2 AND t.name = $3 AND t.hub_ref <> ''",
+                    &[&org_id, &to, &name],
+                )
+                .await?;
+            let refs: Option<Value> = row.get(0);
+            let ofs: Option<Vec<String>> = row.get(1);
             if !refs.as_ref().and_then(|v| v.as_object()).is_some_and(|m| !m.is_empty()) {
                 crate::refuse!(NotFound, "thread {name} with {to} is on none of this organization's mail hubs any more; nothing was sent");
             }
-            // ...and, for an answer, still the thread the answered mail was in (`SendPlan::origin`)
-            if !thread.is_some_and(|p| crate::domain::hub_threads::still_that_thread(&p.origin, refs.as_ref())) {
+            // ...and, for an answer, still the thread the answered mail was in (`SendPlan::origin` / `origin_of`)
+            if !thread.is_some_and(|p| crate::domain::hub_threads::still_that_thread_with_of(&p.origin, &p.origin_of, refs.as_ref(), ofs.as_deref().unwrap_or(&[]))) {
                 crate::refuse!(NotFound, "thread {name} with {to} is no longer the thread this mail was in; nothing was sent");
             }
-            refs
+            let of = ofs.and_then(|v| v.into_iter().next());
+            (refs, of)
         }
     };
     let row = tx
         .query_one(
-            // `thread_refs`: read above; the drain sends the row only as that thread (second batch, finding 2)
-            "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, by_name, state, state_at, net_id, attachments, kind, reply_to, sender_agent_id, sender_generation, replies, via_job, via_weak, hub_thread, via_thread_weak, thread_refs)
-             VALUES ($1, $2, 'out', $3, $4, $5, 'queued', now(), $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING id",
-            &[&uid, &org_id, &to, &crate::util::pg_text(body).as_ref(), &by, &net_id, &crate::util::pg_json(&Value::Array(attachments.to_vec())).as_ref(), &kind, &reply, &sender_id, &sender_generation, &json!(replies), &via_job, &via_weak, &hub_thread, &thread_weak, &thread_refs],
+            // `thread_refs` & `thread_of`: read above; the drain sends the row only as that thread (second batch, finding 2)
+            "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, by_name, state, state_at, net_id, attachments, kind, reply_to, thread_of, sender_agent_id, sender_generation, replies, via_job, via_weak, hub_thread, via_thread_weak, thread_refs)
+             VALUES ($1, $2, 'out', $3, $4, $5, 'queued', now(), $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) RETURNING id",
+            &[&uid, &org_id, &to, &crate::util::pg_text(body).as_ref(), &by, &net_id, &crate::util::pg_json(&Value::Array(attachments.to_vec())).as_ref(), &kind, &reply, &thread_of, &sender_id, &sender_generation, &json!(replies), &via_job, &via_weak, &hub_thread, &thread_weak, &thread_refs],
         )
         .await?;
     let ids = transfers::plan(&tx, org_id, row.get(0), "", "", attachments).await?;

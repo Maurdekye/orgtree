@@ -61,13 +61,56 @@ pub(super) async fn plan(tx: &tokio_postgres::Transaction<'_>, org: i64, inbox: 
 /// Prepare jobs without doing file/network I/O. An empty result means wait.
 #[logged]
 pub(super) async fn ready(engine: &Engine, org: i64, inbox: i64, hub: &str, address: &str, files: &[Value]) -> Result<Option<Vec<String>>> {
+    ready_for(engine, org, inbox, hub, address, files, false).await
+}
+
+/// Like [`ready`], optionally re-targeting existing transfers onto a different hub when `allow_retarget`
+/// is true (used for hub threads whose outbound hub moved; same-hub URL edits keep the permanent error).
+#[logged]
+pub(super) async fn ready_for(
+    engine: &Engine,
+    org: i64,
+    inbox: i64,
+    hub: &str,
+    address: &str,
+    files: &[Value],
+    allow_retarget: bool,
+) -> Result<Option<Vec<String>>> {
     let mut c = engine.db.get().await?;
     let tx = c.transaction().await?;
     plan(&tx, org, inbox, hub, address, files).await?;
     tx.execute("UPDATE ot.net_transfers SET hub=$2,address=$3 WHERE inbox_id=$1 AND hub='' AND address=''", &[&inbox,&hub,&address]).await?;
+    let mut retargeted: Vec<String> = Vec::new();
+    if allow_retarget {
+        let moved = tx
+            .query(
+                "UPDATE ot.net_transfers
+                    SET hub=$2, address=$3, state='queued', result_id=NULL, session_id=NULL,
+                        confirmed=0, processed=0, attempt=0, error=NULL, next_at=now(), updated_at=now()
+                  WHERE inbox_id=$1 AND hub<>'' AND hub<>$2
+                    AND state NOT IN ('removed', 'failed', 'cancelled', 'paused')
+                  RETURNING id",
+                &[&inbox, &hub, &address],
+            )
+            .await?;
+        retargeted = moved.iter().map(|r| r.get(0)).collect();
+        if !retargeted.is_empty() {
+            tx.execute("UPDATE ot.org_inbox SET hub=$2 WHERE id=$1 AND state='queued'", &[&inbox, &hub]).await?;
+        }
+    }
     tx.execute("UPDATE ot.org_inbox SET hub=$2 WHERE id=$1 AND hub IS NULL", &[&inbox, &hub]).await?;
     let rows = tx.query("SELECT state,result_id,address,error FROM ot.net_transfers WHERE inbox_id=$1 ORDER BY file_no", &[&inbox]).await?;
     tx.commit().await?;
+    drop(c);
+    if !retargeted.is_empty() {
+        let stops = engine.net.transfer_stops.pin();
+        for id in &retargeted {
+            if let Some(tok) = stops.get(id) {
+                tok.cancel();
+            }
+        }
+        changes::notify_id(engine, org, vec![Change::OrgInbox]);
+    }
     let mut ids = Vec::new();
     for r in rows {
         let state: String = r.get(0);
@@ -301,12 +344,12 @@ async fn claim(e: &Engine, active: &HashSet<String>) -> Result<Option<(Job, Part
 }
 
 #[logged]
-async fn progress(e: &Engine, id: &str, state: &str, processed: i64, confirmed: i64) -> Result<()> {
+async fn progress(e: &Engine, id: &str, hub: &str, address: &str, state: &str, processed: i64, confirmed: i64) -> Result<()> {
     let c = e.db.get().await?;
     c.execute(
-        "UPDATE ot.net_transfers SET state=$2,processed=$3,confirmed=$4,updated_at=now() WHERE id=$1
-        AND state IN ('preparing','uploading','confirming')",
-        &[&id, &state, &processed, &confirmed],
+        "UPDATE ot.net_transfers SET state=$4,processed=$5,confirmed=$6,updated_at=now() WHERE id=$1
+        AND hub=$2 AND address=$3 AND state IN ('preparing','uploading','confirming')",
+        &[&id, &hub, &address, &state, &processed, &confirmed],
     )
     .await?;
     Ok(())
@@ -320,8 +363,8 @@ async fn body(e: &Arc<Engine>, job: &Job, offset: u64, length: u64) -> Result<re
         .await
         .map_err(|_| permanent("staged attachment cannot be read; restore it or remove this file before sending"))?;
     file.seek(std::io::SeekFrom::Start(offset)).await?;
-    let context = (file.take(length), e.clone(), job.id.clone(), offset, offset, Instant::now());
-    let stream = futures::stream::try_unfold(context, |(mut file, e, id, mut at, confirmed, mut last)| async move {
+    let context = (file.take(length), e.clone(), job.id.clone(), job.hub.clone(), job.address.clone(), offset, offset, Instant::now());
+    let stream = futures::stream::try_unfold(context, |(mut file, e, id, hub, address, mut at, confirmed, mut last)| async move {
         let mut bytes = vec![0u8; 64 * 1024];
         let n = file.read(&mut bytes).await?;
         if n == 0 {
@@ -330,10 +373,10 @@ async fn body(e: &Arc<Engine>, job: &Job, offset: u64, length: u64) -> Result<re
         bytes.truncate(n);
         at += n as u64;
         if last.elapsed() >= Duration::from_millis(250) {
-            progress(&e, &id, "uploading", at as i64, confirmed as i64).await.map_err(std::io::Error::other)?;
+            progress(&e, &id, &hub, &address, "uploading", at as i64, confirmed as i64).await.map_err(std::io::Error::other)?;
             last = Instant::now();
         }
-        Ok(Some((bytes, (file, e, id, at, confirmed, last))))
+        Ok(Some((bytes, (file, e, id, hub, address, at, confirmed, last))))
     });
     Ok(reqwest::Body::wrap_stream(stream))
 }
@@ -370,7 +413,7 @@ async fn upload(e: &Arc<Engine>, p: &Part, job: &Job) -> Result<String> {
         return Err(permanent("staged attachment contents changed; remove it and attach it again"));
     }
     drop(file);
-    e.db.get().await?.execute("UPDATE ot.net_transfers SET sha256=$2 WHERE id=$1", &[&job.id, &digest]).await?;
+    e.db.get().await?.execute("UPDATE ot.net_transfers SET sha256=$2 WHERE id=$1 AND hub=$3 AND address=$4", &[&job.id, &digest, &job.hub, &job.address]).await?;
     let health =
         transport::send(HTTP.get(format!("{}/healthz", job.address)).timeout(Duration::from_secs(5))).await?.error_for_status()?.json::<Value>().await?;
     let limit = AttachmentLimit::from_health(&health);
@@ -379,7 +422,7 @@ async fn upload(e: &Arc<Engine>, p: &Part, job: &Job) -> Result<String> {
     }
     let resumable = health["features"].as_array().is_some_and(|fs| fs.iter().any(|f| f == "uploads"));
     if !resumable {
-        progress(e, &job.id, "uploading", 0, 0).await?;
+        progress(e, &job.id, &job.hub, &job.address, "uploading", 0, 0).await?;
         let result = json_response(
             transport::stream(|http| async move {Ok(http.post(format!("{}/api/attachments", job.address))
                 .timeout(FILE_TIMEOUT)
@@ -410,7 +453,7 @@ async fn upload(e: &Arc<Engine>, p: &Part, job: &Job) -> Result<String> {
         )
         .await?;
         let id = status["id"].as_str().ok_or_else(|| anyhow::anyhow!("hub session response has no ID"))?;
-        e.db.get().await?.execute("UPDATE ot.net_transfers SET session_id=$2,processed=0,confirmed=0 WHERE id=$1", &[&job.id, &id]).await?;
+        e.db.get().await?.execute("UPDATE ot.net_transfers SET session_id=$2,processed=0,confirmed=0 WHERE id=$1 AND hub=$3 AND address=$4", &[&job.id, &id, &job.hub, &job.address]).await?;
     }
     let id = status["id"].as_str().ok_or_else(|| anyhow::anyhow!("hub session response has no ID"))?.to_string();
     loop {
@@ -428,7 +471,7 @@ async fn upload(e: &Arc<Engine>, p: &Part, job: &Job) -> Result<String> {
         if length == 0 {
             return Err(anyhow::anyhow!("hub has all bytes but has not confirmed completion"));
         }
-        progress(e, &job.id, "uploading", offset as i64, offset as i64).await?;
+        progress(e, &job.id, &job.hub, &job.address, "uploading", offset as i64, offset as i64).await?;
         let upload_id=&id;
         let r = transport::stream(|http| async move {Ok(http
             .patch(format!("{}/api/uploads/{upload_id}", job.address))
@@ -438,7 +481,7 @@ async fn upload(e: &Arc<Engine>, p: &Part, job: &Job) -> Result<String> {
             .header(reqwest::header::CONTENT_LENGTH, length)
             .body(body(e, job, offset, length).await?))})
             .await?;
-        progress(e, &job.id, "confirming", (offset + length) as i64, offset as i64).await?;
+        progress(e, &job.id, &job.hub, &job.address, "confirming", (offset + length) as i64, offset as i64).await?;
         status = json_response(r).await?;
         if status["offset"].as_u64().unwrap_or(0) <= offset {
             return Err(anyhow::anyhow!("hub upload made no confirmed progress"));
@@ -452,13 +495,24 @@ async fn settle(e: &Engine, job: &Job, outcome: Result<String>) -> Result<()> {
     let tx = c.transaction().await?;
     match outcome {
         Ok(id) => {
-            tx.execute("UPDATE ot.net_transfers SET state='complete',processed=total,confirmed=total,result_id=$2,error=NULL,updated_at=now() WHERE id=$1 AND state IN ('preparing','uploading','confirming')", &[&job.id,&id]).await?;
+            tx.execute(
+                "UPDATE ot.net_transfers SET state='complete',processed=total,confirmed=total,result_id=$2,error=NULL,updated_at=now()
+                  WHERE id=$1 AND hub=$3 AND address=$4 AND state IN ('preparing','uploading','confirming')",
+                &[&job.id, &id, &job.hub, &job.address],
+            )
+            .await?;
         }
         Err(err) => {
             let state = if err.is::<Permanent>() { "failed" } else { "retry_wait" };
             let error = err.downcast_ref::<reqwest::Error>().map(short_error).unwrap_or_else(|| crate::util::gist(&err.to_string(), 300));
             let delay = (2i32.pow((job.attempt as u32).min(8))).min(300);
-            let n = tx.execute("UPDATE ot.net_transfers SET state=$2,error=$3,next_at=now()+make_interval(secs=>$4),updated_at=now() WHERE id=$1 AND state IN ('preparing','uploading','confirming')", &[&job.id,&state,&error,&(delay as f64)]).await?;
+            let n = tx
+                .execute(
+                    "UPDATE ot.net_transfers SET state=$2,error=$3,next_at=now()+make_interval(secs=>$4),updated_at=now()
+                      WHERE id=$1 AND hub=$5 AND address=$6 AND state IN ('preparing','uploading','confirming')",
+                    &[&job.id, &state, &error, &(delay as f64), &job.hub, &job.address],
+                )
+                .await?;
             if n > 0 {
                 tx.execute("UPDATE ot.org_inbox SET last_err=$2 WHERE id=$1 AND state='queued'", &[&job.inbox,&error]).await?;
                 if state == "failed" { failures::record(&tx,job.org,&job.id,true,&error).await?; }

@@ -1333,11 +1333,14 @@ pub(crate) async fn deliver_inbound_maybe_staged(engine: &Arc<Engine>, org_id:i6
     }
     let mention_mail_uid=uid("x");
     let n = tx.execute(
-        // `thread_refs`: WHICH thread the mail came in, as the hub that brought it knows it now (the poller takes
-        // thread mail only once that hub's catalog is whole): an answer to this row goes into that thread only
-        "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, attachments, net_id, hub, reply_to, replies, hub_thread, thread_refs)
+        // `thread_refs` and `thread_of`: WHICH thread the mail came in, as the hub that brought it knows it now
+        // (the poller takes thread mail only once that hub's catalog is whole): an answer to this row goes into
+        // that thread only, surviving hub turnover while another hub still holds the same logical `thread_of`.
+        "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, attachments, net_id, hub, reply_to, replies, hub_thread, thread_refs, thread_of)
          SELECT $1, $2, 'in', $3, $4, $5, $6, $7, $8, $9, $10::text,
                 (SELECT jsonb_build_object(t.hub, t.hub_ref) FROM ot.hub_threads t
+                  WHERE t.org_id = $2 AND t.hub = $7 AND t.peer = $3 AND t.name = $10::text AND t.hub_ref <> ''),
+                (SELECT NULLIF(t.thread_of, '') FROM ot.hub_threads t
                   WHERE t.org_id = $2 AND t.hub = $7 AND t.peer = $3 AND t.name = $10::text AND t.hub_ref <> '')
           WHERE NOT EXISTS (SELECT 1 FROM ot.org_inbox WHERE org_id=$2 AND dir='in' AND net_id=$6)",
         &[&mention_mail_uid, &org_id, &peer, &crate::util::pg_text(body).as_ref(),

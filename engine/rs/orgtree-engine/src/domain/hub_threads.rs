@@ -231,6 +231,56 @@ pub(crate) fn merge_peer_activity(
     }
 }
 
+/// Normalize a hub's `state_at` timestamp to this machine's clock using its offset (`hub_now - local_now`).
+#[nolog]
+pub(crate) fn normalized_state_at(
+    hub: &str,
+    state_at: Option<DateTime<Utc>>,
+    offsets_ms: &HashMap<String, i64>,
+) -> Option<DateTime<Utc>> {
+    state_at.map(|raw| raw - chrono::Duration::milliseconds(offsets_ms.get(hub).copied().unwrap_or(0)))
+}
+
+/// Merge `open` across every hub row holding a thread (USER 2026-12-08 ruling #3):
+/// the row with the latest clock-offset-normalized `state_at` decides (`open` wins exact ties, and
+/// any timestamped row wins over one without `state_at`; when no row has `state_at`, `open` while any says so).
+#[nolog]
+pub(crate) fn merged_open<'a, I>(rows: I, offsets_ms: &HashMap<String, i64>) -> bool
+where
+    I: IntoIterator<Item = (&'a str, bool, Option<DateTime<Utc>>)>,
+{
+    let mut best_at: Option<DateTime<Utc>> = None;
+    let mut best_open = false;
+    let mut any = false;
+    for (hub, open, state_at) in rows {
+        let norm = normalized_state_at(hub, state_at, offsets_ms);
+        if !any {
+            any = true;
+            best_at = norm;
+            best_open = open;
+            continue;
+        }
+        match (norm, best_at) {
+            (Some(n), Some(b)) if n > b => {
+                best_at = Some(n);
+                best_open = open;
+            }
+            (Some(n), Some(b)) if n == b => {
+                best_open |= open;
+            }
+            (Some(n), None) => {
+                best_at = Some(n);
+                best_open = open;
+            }
+            (None, None) => {
+                best_open |= open;
+            }
+            _ => {}
+        }
+    }
+    best_open
+}
+
 /// Every thread the org knows, with its links and both sides' status.
 #[logged]
 pub async fn list(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>) -> Result<Vec<ThreadView>> {
@@ -296,8 +346,11 @@ async fn views(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>, na
         .await?;
     let mut out: BTreeMap<(String, String), ThreadView> = BTreeMap::new();
     let mut best_pics: BTreeMap<(String, String), crate::profile_pictures::wire::PictureMeta> = BTreeMap::new();
+    let mut best_open_at: BTreeMap<(String, String), Option<DateTime<Utc>>> = BTreeMap::new();
+    let mut best_state_at: BTreeMap<(String, String), Option<DateTime<Utc>>> = BTreeMap::new();
     for r in &rows {
         let key: (String, String) = (r.get(0), r.get(1));
+        let first_row = !out.contains_key(&key);
         let v = out.entry(key.clone()).or_insert_with(|| blank(&key.0, &key.1, true));
         let (hub, open): (String, bool) = (r.get(2), r.get(3));
         let (created_by, state_by): (Option<String>, Option<String>) = (r.get(4), r.get(5));
@@ -313,17 +366,49 @@ async fn views(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>, na
                 best_pics.insert(key.clone(), meta);
             }
         }
-        // open while any hub that holds it says so
-        v.open |= open;
+        let norm_state_at = normalized_state_at(&hub, state_at, &effective_ctx.clock_offsets_ms);
+        if first_row {
+            v.open = open;
+            best_open_at.insert(key.clone(), norm_state_at);
+            v.state_by = state_by;
+            v.state_at = norm_state_at;
+            best_state_at.insert(key.clone(), norm_state_at);
+        } else {
+            let cur_open_at = best_open_at.get(&key).copied().flatten();
+            match (norm_state_at, cur_open_at) {
+                (Some(n), Some(b)) if n > b => {
+                    v.open = open;
+                    best_open_at.insert(key.clone(), Some(n));
+                }
+                (Some(n), Some(b)) if n == b => {
+                    v.open |= open;
+                }
+                (Some(n), None) => {
+                    v.open = open;
+                    best_open_at.insert(key.clone(), Some(n));
+                }
+                (None, None) => {
+                    v.open |= open;
+                }
+                _ => {}
+            }
+            // who changed it last, as the hub with the latest clock-offset-normalized state_at says
+            let cur_state_at = best_state_at.get(&key).copied().flatten();
+            let newer = match (norm_state_at, cur_state_at) {
+                (Some(n), Some(b)) => n > b,
+                (Some(_), None) => true,
+                _ => false,
+            };
+            if v.state_by.is_none() || newer {
+                v.state_by = state_by;
+                v.state_at = norm_state_at;
+                best_state_at.insert(key.clone(), norm_state_at);
+            }
+        }
         merge_peer_activity(&hub, &key.0, active, active_at, &effective_ctx, &mut v.peer_active_now, &mut v.peer_active_at);
         v.hubs.push(hub);
         if v.created_by.is_none() {
             v.created_by = created_by;
-        }
-        // who changed it last, as the hub that saw the latest change says
-        if v.state_by.is_none() || (state_at.is_some() && state_at > v.state_at) {
-            v.state_by = state_by;
-            v.state_at = state_at;
         }
     }
     for (key, meta) in best_pics {
@@ -401,6 +486,7 @@ pub(crate) struct Known {
     pub hub_ref: String,
     pub open: bool,
     pub rev: i64,
+    pub state_at: Option<DateTime<Utc>>,
 }
 
 /// One write of the merge, in the news' own order.
@@ -423,15 +509,37 @@ pub(crate) struct Merge {
 }
 
 /// Thread news of one hub against what the catalog holds (every hub's rows of the threads the news names).
-/// A thread is one row per hub and open while any hub says so. The same name under another id is another thread:
-/// the one that was known is gone, and its links with it. News older than what a direct answer already told
-/// (`rev`) changes nothing. `fresh`: the catalog is being read from the beginning, so a thread it did not hold is
-/// no news (no `thread.created`); a removal and a change of state still are.
+/// A thread is one row per hub, with `open` converged by latest clock-offset-normalized `state_at` (open wins
+/// exact ties; rows without `state_at` stay open while any says so). The same name under another id is another
+/// thread: the one that was known is gone, and its links with it. News older than what a direct answer already
+/// told (`rev`) changes nothing. `fresh`: the catalog is being read from the beginning, so a thread it did not
+/// hold is no news (no `thread.created`); a removal and a change of state still are.
 #[nolog]
 pub(crate) fn merge(known: &[Known], hub: &str, ours: &str, news: &[News], fresh: bool) -> Merge {
+    merge_with_offsets(known, hub, ours, news, fresh, &HashMap::new())
+}
+
+#[nolog]
+pub(crate) fn merge_with_offsets(
+    known: &[Known],
+    hub: &str,
+    ours: &str,
+    news: &[News],
+    fresh: bool,
+    offsets_ms: &HashMap<String, i64>,
+) -> Merge {
     let mut state: Vec<Known> = known.to_vec();
     let mut out = Merge::default();
     let by = |who: Option<&str>| if who == Some(ours) { Some("us") } else { Some("them") };
+    let is_open = |state: &[Known], peer: &str, name: &str| {
+        merged_open(
+            state
+                .iter()
+                .filter(|k| k.peer == peer && k.name == name)
+                .map(|k| (k.hub.as_str(), k.open, k.state_at)),
+            offsets_ms,
+        )
+    };
     for n in news {
         match n {
             News::Is(t) | News::Was(t) => {
@@ -440,7 +548,7 @@ pub(crate) fn merge(known: &[Known], hub: &str, ours: &str, news: &[News], fresh
                     continue;
                 }
                 let any_before = state.iter().any(|k| k.peer == peer && k.name == t.thread);
-                let open_before = state.iter().any(|k| k.peer == peer && k.name == t.thread && k.open);
+                let open_before = is_open(&state, &peer, &t.thread);
                 let mine = state.iter().position(|k| k.hub == hub && k.peer == peer && k.name == t.thread);
                 let mut another = false;
                 if let Some(i) = mine {
@@ -457,9 +565,17 @@ pub(crate) fn merge(known: &[Known], hub: &str, ours: &str, news: &[News], fresh
                         state.remove(i);
                     }
                 }
-                state.push(Known { hub: hub.to_string(), peer: peer.clone(), name: t.thread.clone(), hub_ref: t.id.clone(), open: t.open, rev: t.rev });
+                state.push(Known {
+                    hub: hub.to_string(),
+                    peer: peer.clone(),
+                    name: t.thread.clone(),
+                    hub_ref: t.id.clone(),
+                    open: t.open,
+                    rev: t.rev,
+                    state_at: t.state_at,
+                });
                 out.ops.push(Op::Put(t.clone()));
-                let open_after = state.iter().any(|k| k.peer == peer && k.name == t.thread && k.open);
+                let open_after = is_open(&state, &peer, &t.thread);
                 if another || !any_before {
                     if !fresh {
                         out.events.push(("thread.created", peer, t.thread.clone(), by(t.created_by.as_deref())));
@@ -474,11 +590,19 @@ pub(crate) fn merge(known: &[Known], hub: &str, ours: &str, news: &[News], fresh
                 let peer = format!("@net:{with}");
                 // a removal of an earlier thread of that name says nothing of the one held now
                 let Some(i) = state.iter().position(|k| k.hub == hub && k.peer == peer && k.name == *thread && k.hub_ref == *id) else { continue };
+                let open_before = is_open(&state, &peer, thread);
                 state.remove(i);
                 out.ops.push(Op::Drop(peer.clone(), thread.clone()));
                 if !state.iter().any(|k| k.peer == peer && k.name == *thread) {
                     out.gone.push((peer.clone(), thread.clone()));
                     out.events.push(("thread.removed", peer, thread.clone(), None));
+                } else {
+                    let open_after = is_open(&state, &peer, thread);
+                    if open_before && !open_after {
+                        out.events.push(("thread.closed", peer, thread.clone(), None));
+                    } else if !open_before && open_after {
+                        out.events.push(("thread.reopened", peer, thread.clone(), None));
+                    }
                 }
             }
         }
@@ -512,34 +636,75 @@ pub async fn hear_news(engine: &std::sync::Arc<Engine>, org_id: i64, hub: &str, 
         Vec::new()
     } else {
         tx.query(
-            "SELECT DISTINCT h.hub, h.peer, h.name, h.hub_ref, h.open, h.rev FROM ot.hub_threads h
+            "SELECT DISTINCT h.hub, h.peer, h.name, h.hub_ref, h.open, h.rev, h.state_at FROM ot.hub_threads h
                JOIN unnest($2::text[], $3::text[]) AS n(peer, name) ON n.peer = h.peer AND n.name = h.name
               WHERE h.org_id = $1",
             &[&org_id, &peers, &names],
         )
         .await?
         .iter()
-        .map(|r| Known { hub: r.get(0), peer: r.get(1), name: r.get(2), hub_ref: r.get(3), open: r.get(4), rev: r.get(5) })
+        .map(|r| Known { hub: r.get(0), peer: r.get(1), name: r.get(2), hub_ref: r.get(3), open: r.get(4), rev: r.get(5), state_at: r.get(6) })
         .collect()
     };
+    let mut offsets_ms: HashMap<String, i64> = HashMap::new();
+    let net_json: Value = tx.query_one("SELECT net FROM ot.orgs WHERE id = $1", &[&org_id]).await?.get(0);
+    if let Some(map) = net_json.get("hub_clock_offsets").and_then(Value::as_object) {
+        for (hid, v) in map {
+            if let Some(off) = v.as_i64() {
+                offsets_ms.insert(hid.clone(), off);
+            }
+        }
+    }
+    for (hid, off) in crate::net::clock_offsets_for_org(engine, org_id) {
+        offsets_ms.insert(hid, off);
+    }
     // A LATER PAGE OF NEWS THAT STARTED OVER is part of the same first reading: its threads are no news either (no
     // `thread.created`), though nothing is marked stale again. That a first reading is under way is kept with the
     // cursor (`net -> 'thread_reading'`), so it holds across an engine restart between pages (review 2026-12-04,
     // OT-10 and its follow-up).
     let rest = match heard {
-        Some(h) if !h.start => tx.query_one("SELECT coalesce(net->'thread_reading' ? $2, false) FROM ot.orgs WHERE id = $1", &[&org_id, &hub]).await?.get::<_, bool>(0),
+        Some(h) if !h.start => net_json.get("thread_reading").and_then(Value::as_object).is_some_and(|m| m.contains_key(hub)),
         _ => false,
     };
-    let plan = merge(&known, hub, ours, news, start || rest);
+    let plan = merge_with_offsets(&known, hub, ours, news, start || rest, &offsets_ms);
+    let mut expanded_queued = false;
     for op in &plan.ops {
         touched = true;
         match op {
             // what the other side reported belongs to the thread it reported it for: another id starts with none
             Op::Put(t) => {
+                let peer = format!("@net:{}", t.with);
+                let prev_same: Option<(String, String)> = tx
+                    .query_opt(
+                        "SELECT hub_ref, thread_of FROM ot.hub_threads WHERE org_id = $1 AND hub = $2 AND peer = $3 AND name = $4",
+                        &[&org_id, &hub, &peer, &t.thread],
+                    )
+                    .await?
+                    .map(|r| (r.get(0), r.get(1)));
+                let sibling_of: Option<String> = tx
+                    .query_opt(
+                        "SELECT thread_of FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3 AND hub <> $4 AND hub_ref <> '' AND thread_of <> '' LIMIT 1",
+                        &[&org_id, &peer, &t.thread, &hub],
+                    )
+                    .await?
+                    .map(|r| r.get(0));
+                let same_incarnation = prev_same.as_ref().is_some_and(|(r, _)| r == &t.id);
+                let thread_of: String = if same_incarnation {
+                    prev_same
+                        .as_ref()
+                        .map(|(_, of)| of.clone())
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| sibling_of.clone())
+                        .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string())
+                } else if let Some(sib) = sibling_of.clone() {
+                    sib
+                } else {
+                    uuid::Uuid::new_v4().simple().to_string()
+                };
                 let pic_json: Option<Value> = t.picture.as_ref().and_then(|p| serde_json::to_value(p).ok());
                 tx.execute(
-                    "INSERT INTO ot.hub_threads AS t (org_id, hub, peer, name, hub_ref, open, rev, created_by, created_at, state_by, state_at, peer_active_at, peer_owner, picture_meta, stale)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, false)
+                    "INSERT INTO ot.hub_threads AS t (org_id, hub, peer, name, hub_ref, open, rev, created_by, created_at, state_by, state_at, peer_active_at, peer_owner, picture_meta, thread_of, stale)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, false)
                      ON CONFLICT (org_id, hub, peer, name) DO UPDATE SET
                        peer_listening = NULL,
                        peer_active_now = CASE WHEN t.hub_ref = EXCLUDED.hub_ref THEN t.peer_active_now END,
@@ -562,10 +727,38 @@ pub async fn hear_news(engine: &std::sync::Arc<Engine>, org_id: i64, hub: &str, 
                          ELSE t.picture_meta
                        END,
                        hub_ref = EXCLUDED.hub_ref, open = EXCLUDED.open, rev = EXCLUDED.rev, created_by = EXCLUDED.created_by,
-                       created_at = EXCLUDED.created_at, state_by = EXCLUDED.state_by, state_at = EXCLUDED.state_at, stale = false",
-                    &[&org_id, &hub, &format!("@net:{}", t.with), &t.thread, &t.id, &t.open, &t.rev, &t.created_by, &t.created_at, &t.state_by, &t.state_at, &t.active_at, &t.peer_owner, &pic_json],
+                       created_at = EXCLUDED.created_at, state_by = EXCLUDED.state_by, state_at = EXCLUDED.state_at,
+                       thread_of = EXCLUDED.thread_of, stale = false",
+                    &[&org_id, &hub, &peer, &t.thread, &t.id, &t.open, &t.rev, &t.created_by, &t.created_at, &t.state_by, &t.state_at, &t.active_at, &t.peer_owner, &pic_json, &thread_of],
                 )
                 .await?;
+                // When another hub joins an existing live thread (not a post-dissolution replacement),
+                // expand `thread_refs` on queued outgoing rows that still reference a live sibling hub
+                // so drain can rescue them onto this hub immediately (USER 2026-12-08 ruling #4).
+                if sibling_of.is_some() {
+                    let expanded = tx
+                        .execute(
+                            "UPDATE ot.org_inbox i
+                                SET thread_refs = i.thread_refs || jsonb_build_object($4::text, $5::text),
+                                    thread_of = COALESCE(NULLIF(i.thread_of, ''), $6::text)
+                              WHERE i.org_id = $1 AND i.dir = 'out' AND i.state = 'queued'
+                                AND i.peer = $2 AND i.hub_thread = $3
+                                AND i.thread_refs IS NOT NULL AND i.thread_refs <> '{}'::jsonb
+                                AND coalesce(i.thread_refs->>$4, '') <> $5
+                                AND EXISTS (
+                                  SELECT 1 FROM jsonb_each(i.thread_refs) e
+                                    JOIN ot.hub_threads ht
+                                      ON ht.org_id = i.org_id AND ht.peer = i.peer AND ht.name = i.hub_thread
+                                     AND ht.hub = e.key AND to_jsonb(ht.hub_ref) = e.value
+                                     AND ht.hub <> $4 AND ht.hub_ref <> ''
+                                )",
+                            &[&org_id, &peer, &t.thread, &hub, &t.id, &thread_of],
+                        )
+                        .await?;
+                    if expanded > 0 {
+                        expanded_queued = true;
+                    }
+                }
             }
             Op::Drop(peer, name) => {
                 tx.execute("DELETE FROM ot.hub_threads WHERE org_id = $1 AND hub = $2 AND peer = $3 AND name = $4", &[&org_id, &hub, peer, name]).await?;
@@ -614,10 +807,18 @@ pub async fn hear_news(engine: &std::sync::Arc<Engine>, org_id: i64, hub: &str, 
     // that is there then (review 2026-12-04, second batch, finding 2).
     if touched {
         tx.execute(
-            "UPDATE ot.org_inbox i SET thread_refs = coalesce(
-                    (SELECT jsonb_object_agg(e.key, e.value) FROM jsonb_each(i.thread_refs) e
-                       JOIN ot.hub_threads t ON t.org_id = i.org_id AND t.peer = i.peer AND t.name = i.hub_thread AND t.hub = e.key AND to_jsonb(t.hub_ref) = e.value),
-                    '{}'::jsonb)
+            "UPDATE ot.org_inbox i
+                SET thread_refs = coalesce(
+                      (SELECT jsonb_object_agg(e.key, e.value) FROM jsonb_each(i.thread_refs) e
+                         JOIN ot.hub_threads t ON t.org_id = i.org_id AND t.peer = i.peer AND t.name = i.hub_thread AND t.hub = e.key AND to_jsonb(t.hub_ref) = e.value),
+                      '{}'::jsonb),
+                    thread_of = CASE
+                      WHEN EXISTS (
+                        SELECT 1 FROM jsonb_each(i.thread_refs) e
+                          JOIN ot.hub_threads t ON t.org_id = i.org_id AND t.peer = i.peer AND t.name = i.hub_thread AND t.hub = e.key AND to_jsonb(t.hub_ref) = e.value
+                      ) THEN i.thread_of
+                      ELSE NULL
+                    END
               WHERE i.org_id = $1 AND i.dir = 'out' AND i.state = 'queued' AND i.hub_thread IS NOT NULL AND i.thread_refs IS NOT NULL
                 AND EXISTS (SELECT 1 FROM jsonb_each(i.thread_refs) e WHERE NOT EXISTS (
                         SELECT 1 FROM ot.hub_threads t WHERE t.org_id = i.org_id AND t.peer = i.peer AND t.name = i.hub_thread AND t.hub = e.key AND to_jsonb(t.hub_ref) = e.value))",
@@ -679,6 +880,9 @@ pub async fn hear_news(engine: &std::sync::Arc<Engine>, org_id: i64, hub: &str, 
         if let Err(e) = crate::net::threads::orphaned(engine, org_id).await {
             tracing::warn!(org_id, error = %format!("{e:#}"), "mail queued for a removed thread was not ended now; the drain ends it");
         }
+    }
+    if expanded_queued {
+        crate::net::kick(engine);
     }
     for (event, peer, name, by) in events {
         let extra = match by {
@@ -839,21 +1043,30 @@ pub(crate) enum In {
 pub(crate) async fn row_in_todays_thread(c: &impl GenericClient, org: i64, row: &Value) -> Result<bool> {
     let (Some(peer), Some(name)) = (row["peer"].as_str(), row["hub_thread"].as_str()) else { return Ok(false) };
     let came_in = ref_pairs(row.get("thread_refs").filter(|v| !v.is_null()).cloned());
-    if came_in.is_empty() {
+    let came_of = row.get("thread_of").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+    if came_in.is_empty() && came_of.is_none() {
         return Ok(false);
     }
-    let today: Option<Value> = c
-        .query_one("SELECT jsonb_object_agg(hub, hub_ref) FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3 AND hub_ref <> ''", &[&org, &peer, &name])
-        .await?
-        .get(0);
-    Ok(still_that_thread(&[came_in], today.as_ref()))
+    let today = c
+        .query_one(
+            "SELECT jsonb_object_agg(hub, hub_ref),
+                    array_agg(DISTINCT thread_of) FILTER (WHERE thread_of <> '')
+               FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3 AND hub_ref <> ''",
+            &[&org, &peer, &name],
+        )
+        .await?;
+    let refs: Option<Value> = today.get(0);
+    let ofs: Option<Vec<String>> = today.get(1);
+    Ok(still_that_thread_with_of(&[came_in], &[came_of], refs.as_ref(), ofs.as_deref().unwrap_or(&[])))
 }
 
 /// `row_in_todays_thread` as a condition on `ot.org_inbox i`, for the queries that choose rows by who owns them
 /// (the Do not disturb list and pull, `tools/org_inbox.rs`): a hub that still holds the thread under the id the
-/// row recorded for it. Keep the two alike.
-pub(crate) const ROW_IN_TODAYS_THREAD: &str = "(i.hub_thread IS NOT NULL AND i.thread_refs IS NOT NULL AND EXISTS (SELECT 1 FROM ot.hub_threads ht \
-     WHERE ht.org_id = i.org_id AND ht.peer = i.peer AND ht.name = i.hub_thread AND ht.hub_ref <> '' AND i.thread_refs->>ht.hub = ht.hub_ref))";
+/// row recorded for it, or under the same logical `thread_of` token across hub turnover. Keep the two alike.
+pub(crate) const ROW_IN_TODAYS_THREAD: &str = "(i.hub_thread IS NOT NULL AND EXISTS (SELECT 1 FROM ot.hub_threads ht \
+     WHERE ht.org_id = i.org_id AND ht.peer = i.peer AND ht.name = i.hub_thread AND ht.hub_ref <> '' \
+       AND ((i.thread_refs IS NOT NULL AND i.thread_refs->>ht.hub = ht.hub_ref) \
+            OR (i.thread_of IS NOT NULL AND i.thread_of <> '' AND ht.thread_of <> '' AND ht.thread_of = i.thread_of))))";
 
 /// Decide where a received `org_inbox` row goes because of its thread; None: it is routed as mail always was
 /// (no thread, or a thread with neither a binder nor a weak link that the row answers). Decides only: the
@@ -1069,6 +1282,10 @@ pub(crate) struct InThread {
     /// row's references were pruned when the thread went): nothing says it was in today's thread, and a reply
     /// to it is refused (review 2026-12-04: it was dropped and the reply passed). Empty: nothing answered.
     pub origin: Vec<Vec<(String, String)>>,
+    /// Parallel to `origin`: each answered thread message's logical `ot.org_inbox.thread_of` token, so a reply
+    /// to a pre-cutover message still succeeds after the old hub drops the thread while another hub holds the
+    /// same logical `thread_of`, without reviving a dissolved+replaced thread.
+    pub origin_of: Vec<Option<String>>,
 }
 
 /// `(hub, id)` pairs of a row's `thread_refs`.
@@ -1085,7 +1302,26 @@ fn ref_pairs(refs: Option<Value>) -> Vec<(String, String)> {
 /// thread is not recorded (no pair) has none.
 #[nolog]
 pub(crate) fn still_that_thread(origin: &[Vec<(String, String)>], refs: Option<&Value>) -> bool {
-    origin.iter().all(|one| one.iter().any(|(hub, id)| refs.and_then(|r| r.get(hub)).and_then(|v| v.as_str()) == Some(id.as_str())))
+    still_that_thread_with_of(origin, &[], refs, &[])
+}
+
+/// Like [`still_that_thread`], also accepting a match on the thread's logical `thread_of` token across hub turnover.
+#[nolog]
+pub(crate) fn still_that_thread_with_of(
+    origin: &[Vec<(String, String)>],
+    origin_of: &[Option<String>],
+    refs: Option<&Value>,
+    today_ofs: &[String],
+) -> bool {
+    origin.iter().enumerate().all(|(idx, one)| {
+        let by_ref = one.iter().any(|(hub, id)| refs.and_then(|r| r.get(hub)).and_then(|v| v.as_str()) == Some(id.as_str()));
+        let by_of = origin_of
+            .get(idx)
+            .and_then(|o| o.as_deref())
+            .filter(|o| !o.is_empty())
+            .is_some_and(|o| today_ofs.iter().any(|t| t == o));
+        by_ref || by_of
+    })
 }
 
 /// The right an outside send in a thread rests on (contract section 4, "Out"), rechecked in the queueing
@@ -1117,6 +1353,8 @@ pub struct SendPlan {
     pub mailbox: bool,
     /// `InThread::origin`: the queueing transaction takes the message only into one of these threads
     pub(crate) origin: Vec<Vec<(String, String)>>,
+    /// Parallel to `origin`: `InThread::origin_of`
+    pub(crate) origin_of: Vec<Option<String>>,
     right: Right,
 }
 
@@ -1176,6 +1414,7 @@ pub(crate) struct Quoted {
 pub(crate) async fn conversation_of(engine: &Engine, org_id: i64, peer: String, agent: Option<i64>, named: Option<&str>, quotes: &[Quoted]) -> Result<Option<InThread>> {
     let mut answered: Vec<String> = Vec::new();
     let mut origin: Vec<Vec<(String, String)>> = Vec::new();
+    let mut origin_of: Vec<Option<String>> = Vec::new();
     // an answered message that is KNOWN to lie in the main conversation with this contact (its row or copy was
     // found, and names no thread). An answered message that was not found here says nothing either way.
     let mut main = false;
@@ -1184,10 +1423,13 @@ pub(crate) async fn conversation_of(engine: &Engine, org_id: i64, peer: String, 
         for q in quotes {
             let id = q.id.as_str();
             // the thread's name, and which thread it was: the org mailbox row's own record (a copy names its row)
-            let mut found: Option<(Option<String>, Option<Value>)> = None;
+            let mut found: Option<(Option<String>, Option<Value>, Option<String>)> = None;
             if q.org_box != Some(false) {
                 // one of the org mailbox's own rows of this contact
-                found = c.query_opt("SELECT hub_thread, thread_refs FROM ot.org_inbox WHERE org_id = $1 AND uid = $2 AND peer = $3", &[&org_id, &id, &peer]).await?.map(|r| (r.get(0), r.get(1)));
+                found = c
+                    .query_opt("SELECT hub_thread, thread_refs, thread_of FROM ot.org_inbox WHERE org_id = $1 AND uid = $2 AND peer = $3", &[&org_id, &id, &peer])
+                    .await?
+                    .map(|r| (r.get(0), r.get(1), r.get(2)));
             }
             if found.is_none() && q.org_box != Some(true) {
                 // the sender's own copy of thread mail from this contact (or its passive copy of mail to it)
@@ -1197,25 +1439,26 @@ pub(crate) async fn conversation_of(engine: &Engine, org_id: i64, peer: String, 
                     // names it (`org_inbox_source`); the binder's passive copy of a sent message too
                     // (`thread_copy.org_row`); a worker's copy of a project job, or of a follow-up bundled with
                     // it, names its job mail, which names the row (`extra.org_inbox.uid`).
-                    "SELECT m.extra->>'hub_thread',
-                            (SELECT i.thread_refs FROM ot.org_inbox i
-                              WHERE i.org_id = m.org_id
-                                AND i.uid = COALESCE(m.extra->>'org_inbox_source', m.extra->'thread_copy'->>'org_row',
-                                                     (SELECT j.extra->'org_inbox'->>'uid' FROM ot.mail j
-                                                       WHERE j.org_id = m.org_id AND j.uid = COALESCE(m.extra->'via_project'->>'mail', m.extra->>'outside_job'))))
+                    "SELECT m.extra->>'hub_thread', i.thread_refs, i.thread_of
                        FROM ot.mail m
+                       LEFT JOIN ot.org_inbox i
+                         ON i.org_id = m.org_id
+                        AND i.uid = COALESCE(m.extra->>'org_inbox_source', m.extra->'thread_copy'->>'org_row',
+                                             (SELECT j.extra->'org_inbox'->>'uid' FROM ot.mail j
+                                               WHERE j.org_id = m.org_id AND j.uid = COALESCE(m.extra->'via_project'->>'mail', m.extra->>'outside_job')))
                       WHERE m.org_id = $1 AND m.uid = $2 AND (m.sender = $3 OR m.extra->'thread_copy'->>'peer' = $3)
                         AND ($4::bigint IS NULL OR m.recipient_agent_id = $4 OR m.sender_agent_id = $4)",
                     &[&org_id, &id, &peer, &agent],
                 )
                 .await?
-                .map(|r| (r.get(0), r.get(1)));
+                .map(|r| (r.get(0), r.get(1), r.get(2)));
             }
-            let Some((found, refs)) = found else { continue };
+            let Some((found, refs, of)) = found else { continue };
             match found.filter(|t| valid_name(t)) {
                 Some(t) => {
                     // (kept when empty too: an answered thread message with no recorded thread is not "no quote")
                     origin.push(ref_pairs(refs));
+                    origin_of.push(of.filter(|s| !s.is_empty()));
                     if !answered.contains(&t) {
                         answered.push(t);
                     }
@@ -1249,7 +1492,7 @@ pub(crate) async fn conversation_of(engine: &Engine, org_id: i64, peer: String, 
         (None, Some(a)) => (a, false),
         (None, None) => return Ok(None),
     };
-    Ok(Some(InThread { peer, name: name.0, named: name.1, origin }))
+    Ok(Some(InThread { peer, name: name.0, named: name.1, origin, origin_of }))
 }
 
 #[nolog]
@@ -1283,10 +1526,16 @@ fn unbound_refusal(t: &InThread) -> anyhow::Error {
 /// no longer excuses the check: a link is to a name, the destination is a hub's thread.
 #[logged]
 async fn must_exist(c: &impl GenericClient, org_id: i64, t: &InThread, _linked: bool) -> Result<()> {
-    let refs: Option<Value> = c
-        .query_one("SELECT jsonb_object_agg(hub, hub_ref) FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3 AND hub_ref <> ''", &[&org_id, &t.peer, &t.name])
-        .await?
-        .get(0);
+    let row = c
+        .query_one(
+            "SELECT jsonb_object_agg(hub, hub_ref),
+                    array_agg(DISTINCT thread_of) FILTER (WHERE thread_of <> '')
+               FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3 AND hub_ref <> ''",
+            &[&org_id, &t.peer, &t.name],
+        )
+        .await?;
+    let refs: Option<Value> = row.get(0);
+    let ofs: Option<Vec<String>> = row.get(1);
     if !refs.as_ref().and_then(|v| v.as_object()).is_some_and(|m| !m.is_empty()) {
         crate::refuse!(
             NotFound,
@@ -1297,7 +1546,7 @@ async fn must_exist(c: &impl GenericClient, org_id: i64, t: &InThread, _linked: 
     }
     // the mail being answered was in ANOTHER thread of this name, which is gone: the one there now is not its
     // conversation, and an answer is never moved into it
-    if !still_that_thread(&t.origin, refs.as_ref()) {
+    if !still_that_thread_with_of(&t.origin, &t.origin_of, refs.as_ref(), ofs.as_deref().unwrap_or(&[])) {
         crate::refuse!(
             NotFound,
             "the thread {} with {} that this mail was in has been removed; the thread that has that name now is another one, and a reply is not moved into it. Nothing was sent: write to the thread that is there without reply_to (thread={}) if that is what you mean",
@@ -1327,7 +1576,7 @@ pub(crate) async fn plan_send(engine: &Engine, org_id: i64, sender: (i64, &str),
     // every binder (several while the org allows several org-mailbox holders)
     let binders: Vec<&Link> = all.iter().filter(|l| l.role == "primary").collect();
     let weak = all.iter().find(|l| l.role == "weak" && l.node_id == sender.0).map(|l| l.id);
-    let plan = |right: Right, via_weak: Option<i64>| SendPlan { peer: t.peer.clone(), thread: t.name.clone(), via_weak, mailbox: right == Right::Any, origin: t.origin.clone(), right };
+    let plan = |right: Right, via_weak: Option<i64>| SendPlan { peer: t.peer.clone(), thread: t.name.clone(), via_weak, mailbox: right == Right::Any, origin: t.origin.clone(), origin_of: t.origin_of.clone(), right };
     // 1. a worker through its job: the answer goes out in the job's thread and nowhere else
     let mut job_ended = job_named;
     if let Some(job) = job {
@@ -1398,7 +1647,7 @@ pub(crate) async fn plan_free(engine: &Engine, org_id: i64, t: &InThread) -> Res
     if binder(&**c, org_id, &t.peer, &t.name).await?.is_none() {
         return Err(unbound_refusal(t));
     }
-    Ok(SendPlan { peer: t.peer.clone(), thread: t.name.clone(), via_weak: None, mailbox: false, origin: t.origin.clone(), right: Right::Any })
+    Ok(SendPlan { peer: t.peer.clone(), thread: t.name.clone(), via_weak: None, mailbox: false, origin: t.origin.clone(), origin_of: t.origin_of.clone(), right: Right::Any })
 }
 
 /// Inside the queueing transaction: the right the plan rests on must still hold, its link row locked `FOR
@@ -1522,11 +1771,10 @@ pub(crate) async fn only_threads(engine: &Engine, org_id: i64, agent: i64, refus
 pub(crate) async fn sent_note(engine: &Engine, org_id: i64, plan: &SendPlan) -> String {
     let mut note = format!(" It goes out in thread {}.", plan.thread);
     let Ok(c) = engine.db.get().await else { return note };
-    let Ok(rows) = c.query("SELECT open FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3", &[&org_id, &plan.peer, &plan.thread]).await else {
-        return note;
-    };
-    if !rows.is_empty() && !rows.iter().any(|r| r.get::<_, bool>(0)) {
-        note.push_str(" The thread is closed: this message reopens it.");
+    if let Ok(Some(view)) = get(&**c, org_id, &plan.peer, &plan.thread).await {
+        if view.known && !view.open {
+            note.push_str(" The thread is closed: this message reopens it.");
+        }
     }
     note
 }

@@ -57,7 +57,7 @@ fn thread(id: &str, open: bool, rev: i64) -> HubThread {
 
 #[nolog]
 fn known(hub: &str, id: &str, open: bool, rev: i64) -> Known {
-    Known { hub: hub.into(), peer: PEER.into(), name: "auth-fix".into(), hub_ref: id.into(), open, rev }
+    Known { hub: hub.into(), peer: PEER.into(), name: "auth-fix".into(), hub_ref: id.into(), open, rev, state_at: None }
 }
 
 #[nolog]
@@ -385,4 +385,39 @@ fn live_active_threads_are_prioritized_ahead_of_historical_inactive_threads() {
     assert!(!p3.has_more && p3.unacked_count == 0, "once drained, no unacked timestamps remain");
     assert!(p3.payload.get("alex.3f9c2a").is_none(), "acked inactive threads are not resent");
     assert_eq!(p3.live.len(), 2);
+}
+
+#[test]
+#[nolog]
+fn merged_open_converges_by_latest_normalized_state_at_and_open_wins_ties() {
+    let ts = |s: &str| Some(DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc));
+    let offsets = HashMap::from([("hub_a".to_string(), 60_000i64), ("hub_b".to_string(), 0i64)]);
+    // Hub A open at 10:00:00Z (+60s fast -> normalized 09:59:00Z); Hub B closed at 09:59:30Z -> closed wins.
+    assert!(!merged_open([("hub_a", true, ts("2026-12-08T10:00:00Z")), ("hub_b", false, ts("2026-12-08T09:59:30Z"))], &offsets));
+    // Exact normalized tie (both 09:59:00Z) -> open wins regardless of iteration order.
+    assert!(merged_open([("hub_a", true, ts("2026-12-08T10:00:00Z")), ("hub_b", false, ts("2026-12-08T09:59:00Z"))], &offsets));
+    assert!(merged_open([("hub_b", false, ts("2026-12-08T09:59:00Z")), ("hub_a", true, ts("2026-12-08T10:00:00Z"))], &offsets));
+    // merge_with_offsets emits thread.closed when Hub B's newer normalized close arrives while Hub A stays open.
+    let mut t_b_closed = thread("tb-1", false, 2);
+    t_b_closed.state_at = ts("2026-12-08T09:59:30Z");
+    let mut k_a = known("hub_a", "ta-1", true, 1);
+    k_a.state_at = ts("2026-12-08T10:00:00Z");
+    let mut k_b = known("hub_b", "tb-1", true, 1);
+    k_b.state_at = ts("2026-12-08T09:59:10Z");
+    let m = merge_with_offsets(&[k_a, k_b], "hub_b", OURS, &[News::Is(t_b_closed)], false, &offsets);
+    assert_eq!(m.events, vec![at("thread.closed", Some("us"))]);
+}
+
+#[test]
+#[nolog]
+fn still_that_thread_with_of_survives_hub_turnover_and_blocks_dissolved_replacement() {
+    let pair = |h: &str, id: &str| (h.to_string(), id.to_string());
+    let hub_b_refs = json!({"hub_b": "tb-1"});
+    // Pre-cutover message only had hub_a ref, but shares thread_of "tok-1" with live Hub B row -> matches.
+    assert!(still_that_thread_with_of(&[vec![pair("hub_a", "ta-1")]], &[Some("tok-1".into())], Some(&hub_b_refs), &["tok-1".into()]));
+    // After dissolution and replacement ("tok-2"), old message no longer matches.
+    let hub_b_replaced = json!({"hub_b": "tb-2"});
+    assert!(!still_that_thread_with_of(&[vec![pair("hub_a", "ta-1")]], &[Some("tok-1".into())], Some(&hub_b_replaced), &["tok-2".into()]));
+    // Empty/missing origin_of behaves identically to still_that_thread.
+    assert!(!still_that_thread_with_of(&[vec![pair("hub_a", "ta-1")]], &[None], Some(&hub_b_refs), &["tok-1".into()]));
 }

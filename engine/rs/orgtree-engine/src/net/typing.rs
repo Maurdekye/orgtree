@@ -459,7 +459,7 @@ fn hubs_for(engine: &Engine, org_id: i64, peers: &[String], thread: Option<(&str
             continue;
         }
         let picked = match thread {
-            Some((name, refs)) => super::threads::hub_for(engine, p, peer, name, refs).ok(),
+            Some((name, refs)) => super::threads::hub_for(engine, p, peer, name, refs, None).ok(),
             None => pick_hub(engine, p, peer),
         };
         let Some((hid, addr)) = picked else { continue };
