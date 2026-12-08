@@ -5561,7 +5561,11 @@ export function reactionOf(t: ToolChipData): { id: string; emoji: string | null 
   const text = typeof t.result === 'string' ? t.result : ''
   let answer: { message_id?: unknown; emoji?: unknown } = {}
   try { answer = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)) ?? {} } catch { /* not JSON: the line's id */ }
-  const id = typeof answer.message_id === 'string' && answer.message_id ? answer.message_id : t.arg?.trim() || null
+  // the line is the input's FIRST string (engine tool_arg), which is the emoji when the call wrote it first: only an
+  // id-shaped line stands in for the id (build-sol bounce me527afbb2e55)
+  const line = t.arg?.trim() ?? ''
+  const id = typeof answer.message_id === 'string' && answer.message_id ? answer.message_id
+    : /^[A-Za-z0-9_.-]+$/.test(line) ? line : null
   const emoji = typeof answer.emoji === 'string' && answer.emoji ? answer.emoji : null
   return id && !/\s/.test(id) ? { id, emoji } : null
 }
@@ -5630,7 +5634,7 @@ export function ToolChip({ t, slug, nid, onMailLink, onWorkLink, onOpenDoc }: To
         {' '}{shortTool(t.name)}
         {hidden ? <span className="targ"> {hidden.arg}</span>
           : reaction ? <>{' '}<MailIdChip org={slug} agent={nid} id={reaction.id} onOpen={to => onMailLink!({ id: reaction.id, to })}
-            plain={toolArg ? <span className="targ">{toolArg}</span> : null} />
+            plain={<span className="targ">{reaction.id}</span>} />
             {reaction.emoji && <>{' '}<span className="react-emoji" aria-label={`reaction ${reaction.emoji}`}>{reaction.emoji}</span></>}</>
           : toolArg ? <span className="targ"> {toolArg}</span> : null}
         <ToolInputCount count={t.input_tokens} estimated={t.input_tokens_estimated !== false} />
