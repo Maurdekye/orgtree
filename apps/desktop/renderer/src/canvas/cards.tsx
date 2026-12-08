@@ -144,6 +144,9 @@ interface UserNodeProps {
   onShowPin?: (id: string) => void
   /** create a project node at the top level (docs/rust-engine/PROJECT-NODES.md) */
   onNewProject?: () => void
+  /** import an export file at the top level of the org (canvas/portable.tsx). USER 2026-12-08
+   *  m750caa965746 moved it here from the empty-canvas menu */
+  onImport?: () => void
 }
 
 export function UserNode({ pos, isDrop, stats, pip, seats, codexHire, claudeHire, onNoHarness,
@@ -152,7 +155,7 @@ export function UserNode({ pos, isDrop, stats, pip, seats, codexHire, claudeHire
   onMailLink, onWorkLink,
   focused, deskEligible = true, eyeW, onFocus, posX, onJump, map, op, slug, toast, quickChatDefaults,
   compactAt, maxTop, onOpenDoc, onNodeLineage, onNodeConfig,
-  pinnedIds, onShowPin, onNewProject, retiredCount = 0, onRetired }: UserNodeProps) {
+  pinnedIds, onShowPin, onNewProject, onImport, retiredCount = 0, onRetired }: UserNodeProps) {
   // the eye's hire chips collapse behind the same far-zoom ⋯ toggle as every
   // other node's (NodeSquare's expandedHireEdge) — the eye has one static
   // edge (soleHire), so a plain boolean stands in for that per-edge map.
@@ -205,6 +208,10 @@ export function UserNode({ pos, isDrop, stats, pip, seats, codexHire, claudeHire
     if (onNewProject) {
       entries.push({ label: 'New project…', title: 'a project node at the top level: its agents work on it',
         onSelect: () => onNewProject() })
+    }
+    if (onImport) {
+      entries.push({ label: 'Import…', title: 'Create the agents of an export file at the top level of this organization',
+        onSelect: () => onImport() })
     }
     if (onRetired && retiredCount > 0) {
       entries.push({ label: `Open retired list (${retiredCount})`, onSelect: onRetired })

@@ -4206,10 +4206,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       { label: can ? `Focus last desk (${lastDesk})` : 'Focus last desk',
         title: orgNavigationTooltip('Focus last desk', 'lastDesk'),
         onSelect: () => { if (can) centerOn(lastDesk!) }, disabled: !can },
-      // an import with no node above it (canvas/portable.tsx); under a node it is that node's own entry
-      'sep',
-      { label: 'Import…', title: 'Create the agents of an export file at the top level of this organization',
-        onSelect: () => openPortable({ kind: 'import', org: slug, node: null }) },
+      // the top-level import is the switchboard's entry (USER 2026-12-08 m750caa965746)
     ]
   }
   useLayoutEffect(() => {
@@ -5543,6 +5540,8 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
                  open the same canvas-level lineage/config surfaces */
               onNodeLineage={(id) => toggleLineage(id)} onNodeConfig={toggleConfig}
               onNewProject={() => spawnProject(USER)}
+              /* an import with no node above it (canvas/portable.tsx); under a node it is that node's own entry */
+              onImport={() => openPortable({ kind: 'import', org: slug, node: null })}
               quickChatDefaults={tree.quick_chat}
               onSpawn={(t) => spawn(USER, t)} />
           }
