@@ -19,6 +19,7 @@ import {
   type Bg, type Pt, type SketchDoc, type SketchRequest, type SketchTaker, type Stroke, type Tool,
 } from './sketch'
 import { useEsc } from './shared'
+import { SketchInput, type ClientPt, type TouchIn } from './sketchInput'
 import './sketch.css'
 
 type SheetTool = Tool | 'crop'
@@ -115,7 +116,6 @@ export function SketchSheet({ req, onClose, take, doc: ownerDocument }: { req: S
   const [future, setFuture] = useState<Page[]>([])
   const live = useRef<Stroke | null>(null)
   const gesture = useRef<Gesture | null>(null)
-  const pointer = useRef<number | null>(null)
   const [tool, setTool] = useState<SheetTool>(edit ? 'pin' : 'pen')
   const [color, setColor] = useState<string>(COLORS[0][0])
   const [thick, setThick] = useState(WIDTHS[1]![0])
@@ -252,58 +252,59 @@ export function SketchSheet({ req, onClose, take, doc: ownerDocument }: { req: S
     const c = top.current!, r = c.getBoundingClientRect()
     return { x: Math.round((e.clientX - r.left) * c.width / r.width * 10) / 10, y: Math.round((e.clientY - r.top) * c.height / r.height * 10) / 10 }
   }
-  const down = (e: ReactPointerEvent) => {
-    // one pointer at a time: a second one does not start a line
-    if (pointer.current !== null || e.button !== 0 || !pg || busy) return
-    if (editing) { finishEdit(editing, true); return }
+  // ---- presses, moves and releases (canvas/sketchInput.ts, Hubchat's rule: mouse, pen and touch as pointers, or touch
+  // as touch events where an engine sends them so; docs/sketches.md "Touch")
+  /** A press on the page, or on a crop edge `h`: starts a gesture and says whether it follows moves (a stroke, a pan,
+   *  a pin or an edge dragged), or does all there is to do (a text or pin placed, an edit finished). */
+  const begin = (e: ClientPt, h: Handle | null, prevent: () => void): boolean => {
+    if (!pg || busy) return false
+    if (h) { prevent(); gesture.current = { kind: 'crop', handle: h, from: at(e), origin: pg }; return true }
+    if (editing) { finishEdit(editing, true); return false }
     const p = at(e)
-    e.preventDefault()
+    prevent()
     setErr(null)
-    const capture = () => { pointer.current = e.pointerId; e.currentTarget.setPointerCapture(e.pointerId) }
-    if (tool === 'crop') { capture(); gesture.current = { kind: 'pan', from: p, origin: pg }; return }
+    if (tool === 'crop') { gesture.current = { kind: 'pan', from: p, origin: pg }; return true }
     // a placed pin: pressed and dragged it moves with its note, tapped it edits; a placed text: tapped it edits
     const g = base.current?.getContext('2d') ?? null
     for (let i = strokes.length - 1; i >= 0; i--) {
       const s = strokes[i]!
       if ((s.tool === 'pin' || s.tool === 'text') && labelHit(g, s, p)) {
-        if (s.tool === 'pin') { capture(); gesture.current = { kind: 'pin', index: i, from: p, moved: false, origin: pg }; return }
+        if (s.tool === 'pin') { gesture.current = { kind: 'pin', index: i, from: p, moved: false, origin: pg }; return true }
         setEditing({ index: i, tool: 'text', at: s.pts[0]!, value: s.text ?? '', width: s.width })
-        return
+        return false
       }
     }
     // a new pin or text: placed, then typed in place
-    if (tool === 'pin') { setEditing({ index: null, tool, at: p, value: '' }); return }
-    if (tool === 'text') { setEditing({ index: null, tool, at: p, value: '', width: strokeWidth(textSize, pg.w, pg.h) }); return }
-    capture()
+    if (tool === 'pin') { setEditing({ index: null, tool, at: p, value: '' }); return false }
+    if (tool === 'text') { setEditing({ index: null, tool, at: p, value: '', width: strokeWidth(textSize, pg.w, pg.h) }); return false }
     gesture.current = { kind: 'draw' }
     live.current = { tool, color, width: width(), pts: [p] }
     schedule()
+    return true
   }
-  const move = (e: ReactPointerEvent) => {
-    if (e.pointerId !== pointer.current) return
-    const gs = gesture.current, p = at(e)
-    if (gs?.kind === 'draw') { if (live.current && extendInPlace(live.current, p)) schedule(); return }
-    if (gs?.kind === 'pan') { setPg(panned(gs.origin, p.x - gs.from.x, p.y - gs.from.y)); return }
-    if (gs?.kind === 'pin') {
-      const dx = p.x - gs.from.x, dy = p.y - gs.from.y
-      if (!gs.moved && Math.hypot(dx, dy) < Math.max(4, gs.origin.w / 200)) return
-      gs.moved = true
-      const old = gs.origin.strokes[gs.index]!
-      setMoving(gs.index)
-      live.current = { ...old, pts: [{ x: old.pts[0]!.x + dx, y: old.pts[0]!.y + dy }] }
-      schedule()
-    }
+  const extend = (e: ClientPt) => {
+    const gs = gesture.current
+    if (!gs) return
+    const p = at(e)
+    if (gs.kind === 'draw') { if (live.current && extendInPlace(live.current, p)) schedule(); return }
+    if (gs.kind === 'pan') { setPg(panned(gs.origin, p.x - gs.from.x, p.y - gs.from.y)); return }
+    if (gs.kind === 'crop') { setPg(cropped(gs.origin, gs.handle, p.x - gs.from.x, p.y - gs.from.y)); return }
+    const dx = p.x - gs.from.x, dy = p.y - gs.from.y
+    if (!gs.moved && Math.hypot(dx, dy) < Math.max(4, gs.origin.w / 200)) return
+    gs.moved = true
+    const old = gs.origin.strokes[gs.index]!
+    setMoving(gs.index)
+    live.current = { ...old, pts: [{ x: old.pts[0]!.x + dx, y: old.pts[0]!.y + dy }] }
+    schedule()
   }
-  const up = (e: ReactPointerEvent) => {
-    if (e.pointerId !== pointer.current) return
-    pointer.current = null
+  const finish = () => {
     const gs = gesture.current
     gesture.current = null
     const s = live.current
     live.current = null
     schedule()
     if (gs?.kind === 'draw' && s) commit([...strokes, s])
-    else if (gs?.kind === 'pan') { if (pg && pg !== gs.origin) step(gs.origin, pg) }
+    else if (gs?.kind === 'pan' || gs?.kind === 'crop') { if (pg && pg !== gs.origin) step(gs.origin, pg) }
     else if (gs?.kind === 'pin') {
       setMoving(null)
       const old = gs.origin.strokes[gs.index]!
@@ -311,26 +312,43 @@ export function SketchSheet({ req, onClose, take, doc: ownerDocument }: { req: S
       else setEditing({ index: gs.index, tool: 'pin', at: old.pts[0]!, value: old.text ?? '' })
     }
   }
-  // the crop handles: dragged, they grow or shrink the page (a left/top edge keeps the content where it is)
-  const handleDown = (h: Handle) => (e: ReactPointerEvent) => {
-    if (pointer.current !== null || !pg) return
-    e.preventDefault(); e.stopPropagation()
-    pointer.current = e.pointerId
-    e.currentTarget.setPointerCapture(e.pointerId)
-    gesture.current = { kind: 'crop', handle: h, from: at(e), origin: pg }
+  const input = useRef<SketchInput<Handle | null> | null>(null)
+  input.current ??= new SketchInput<Handle | null>({ start: () => false, move: () => {}, end: () => {} })
+  input.current.sink = { start: begin, move: extend, end: finish }
+  const down = (h: Handle | null) => (e: ReactPointerEvent) => {
+    if (h) e.stopPropagation()
+    const el = e.currentTarget, id = e.pointerId
+    input.current!.pointerDown(e, h, () => el.setPointerCapture(id), () => e.preventDefault())
   }
-  const handleMove = (e: ReactPointerEvent) => {
-    const gs = gesture.current
-    if (e.pointerId !== pointer.current || gs?.kind !== 'crop') return
-    const p = at(e)
-    setPg(cropped(gs.origin, gs.handle, p.x - gs.from.x, p.y - gs.from.y))
-  }
-  const handleUp = (e: ReactPointerEvent) => {
-    const gs = gesture.current
-    if (e.pointerId !== pointer.current || gs?.kind !== 'crop') return
-    pointer.current = null; gesture.current = null
-    if (pg && pg !== gs.origin) step(gs.origin, pg)
-  }
+  const move = (e: ReactPointerEvent) => input.current!.pointerMove(e)
+  const up = (e: ReactPointerEvent) => input.current!.pointerUp(e)
+  // touch events, for an engine that sends a finger only so (WebKitGTK); the input ignores them where touch comes as
+  // pointers (Electron). On the sheet, not passive (their default would scroll or click): the page and the crop edges
+  // take them, the rest of the sheet (the field typed in place, a pin's delete) is left alone. No instanceof: the panel
+  // may live in another window.
+  const sheet = useRef<HTMLDivElement>(null)
+  const hasPage = !!pg
+  useEffect(() => {
+    const el = sheet.current
+    if (!el) return
+    const list = (l: TouchList): TouchIn[] => Array.from(l, (t) => ({ identifier: t.identifier, clientX: t.clientX, clientY: t.clientY }))
+    const where = (t: EventTarget | null): Handle | null | undefined => {
+      const n = t as Element | null
+      if (!n || typeof n.closest !== 'function') return undefined
+      if (n.classList.contains('sk-top')) return null
+      return ((n.closest('.sk-handle') as HTMLElement | null)?.dataset.handle as Handle | undefined) ?? undefined
+    }
+    const start = (e: TouchEvent) => { const w = where(e.target); if (w !== undefined) input.current!.touchStart(list(e.changedTouches), w, () => e.preventDefault()) }
+    const moved = (e: TouchEvent) => input.current!.touchMove(list(e.changedTouches), () => e.preventDefault())
+    const ended = (e: TouchEvent) => input.current!.touchEnd(list(e.changedTouches), () => { if (e.cancelable) e.preventDefault() })
+    const o: AddEventListenerOptions = { passive: false }
+    el.addEventListener('touchstart', start, o); el.addEventListener('touchmove', moved, o)
+    el.addEventListener('touchend', ended, o); el.addEventListener('touchcancel', ended, o)
+    return () => {
+      el.removeEventListener('touchstart', start, o); el.removeEventListener('touchmove', moved, o)
+      el.removeEventListener('touchend', ended, o); el.removeEventListener('touchcancel', ended, o)
+    }
+  }, [hasPage])
 
   const make = async (): Promise<{ png: File; scaled: boolean; doc: SketchDoc }> => {
     const over = req.mode === 'over' ? req.name : req.mode === 'edit' ? req.picture?.name ?? null : null
@@ -452,12 +470,12 @@ export function SketchSheet({ req, onClose, take, doc: ownerDocument }: { req: S
           <div className="sk-col sk-left" role="toolbar" aria-orientation="vertical" aria-label="Tool">{TOOL_INFO.map(toolBtn)}</div>
           <div className="sk-page" ref={pageRef}>
             {pg ? (
-              <div className={'sk-sheet' + (tool === 'crop' ? ' cropping' : '')} style={fit ? { width: fit.w, height: fit.h } : { visibility: 'hidden' }}>
+              <div ref={sheet} className={'sk-sheet' + (tool === 'crop' ? ' cropping' : '')} style={fit ? { width: fit.w, height: fit.h } : { visibility: 'hidden' }}>
                 <canvas ref={base} width={pg.w} height={pg.h} aria-hidden="true" />
                 <canvas ref={top} width={pg.w} height={pg.h} aria-label="Sketch page" className={'sk-top' + (tool === 'crop' ? ' pan' : '')}
-                  onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onLostPointerCapture={up} />
-                {tool === 'crop' ? HANDLES.map((h) => <span key={h} className={'sk-handle h-' + h} role="slider" aria-label={'Crop edge ' + h}
-                  onPointerDown={handleDown(h)} onPointerMove={handleMove} onPointerUp={handleUp} onPointerCancel={handleUp} onLostPointerCapture={handleUp} />) : null}
+                  onPointerDown={down(null)} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onLostPointerCapture={up} />
+                {tool === 'crop' ? HANDLES.map((h) => <span key={h} className={'sk-handle h-' + h} data-handle={h} role="slider" aria-label={'Crop edge ' + h}
+                  onPointerDown={down(h)} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onLostPointerCapture={up} />) : null}
                 {field}
               </div>
             ) : err ? null : <span className="sk-wait dim">opening the picture…</span>}

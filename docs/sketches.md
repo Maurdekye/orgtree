@@ -19,6 +19,7 @@ integ/hubchat-1.7.0 e86b17c). Change both apps together.
 | `apps/desktop/renderer/src/canvas/sketch.ts` (model, then Orgtree's own) | `src/lib/sketch.ts` |
 | `apps/desktop/renderer/src/canvas/pngmeta.ts` (+ `pngHeadEnd`) | `src/lib/pngmeta.ts` |
 | `apps/desktop/renderer/src/canvas/sketchsheet.tsx`, `sketch.css` (desktop layout only) | `src/components/Sketch.tsx`, `src/styles/sketch.css` |
+| `apps/desktop/renderer/src/canvas/sketchInput.ts` (which input makes a gesture) | `src/lib/sketchInput.ts` (hubchat-design-opus/sketch-touch 9a99a05) |
 
 ## What people do (chats panel only)
 
@@ -74,6 +75,10 @@ integ/hubchat-1.7.0 e86b17c). Change both apps together.
 
 ## Tests
 
+- `node apps/desktop/renderer/tests/run.mjs sketchinput`: Hubchat's input tests ported (WebKitGTK touch, Chromium
+  touch, pen, mouse, a pointer capture that throws). Touch (user 2026-12-08, Hubchat on the Frame: "i cant draw on a
+  sketch"): WebKitGTK sends a finger only as touch events, so both sheets also take touch events on the page and the
+  crop edges; Electron sends touch as pointers and the touch events are then ignored.
 - `node apps/desktop/renderer/tests/run.mjs sketch`: Hubchat's rule tests ported (crafted PNGs included) and Orgtree's
   head reading, picture actions and a sketch over a picture opening again; `sketchcomposer`: the fold-out, the pencil, the opener, and the plain
   paperclip everywhere else.
