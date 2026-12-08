@@ -78,3 +78,22 @@ test('§4 other tools and failed reactions are unchanged', async t => {
   assert.equal(other.el.querySelector('.ref-chip.ref-mail'), null)
   assert.deepEqual(asked, [], 'no lookups for rows that are not successful reactions')
 })
+
+// build-sol bounce me527afbb2e55: the row's line is the input's FIRST string, so {"emoji":"👍","message_id":…} gives the line
+// "👍". The fallback is the result's id, never that line, and the emoji shows once.
+test('§5 an emoji-first call whose message no box holds keeps the result\'s id as plain text, emoji once', async t => {
+  const id = 'mreact' + ++seq
+  const asked = backend(t, {})
+  const { el } = await row(t, { id: 'r6', name: 'mcp__orgtree__orgtree_react', arg: '👍', result: result(id, '👍') })
+  assert.equal(el.querySelector('.ref-chip.ref-mail'), null)
+  assert.equal(el.querySelector('.targ')?.textContent?.trim(), id, 'the id the result names, not the summary line')
+  assert.equal([...(el.querySelector('.tline')?.textContent ?? '').matchAll(/👍/g)].length, 1, 'the emoji once')
+  assert.ok(asked.every(box => box === 'node:reactor' || box === 'org') && asked.length >= 1, JSON.stringify(asked))
+})
+
+test('§6 an emoji-first call with no result to read is not taken for an id', async t => {
+  const asked = backend(t, {})
+  const { el } = await row(t, { id: 'r7', name: 'orgtree_react', arg: '👍' })
+  assert.equal(el.querySelector('.ref-chip.ref-mail'), null)
+  assert.deepEqual(asked, [], 'the emoji is never looked up as a message')
+})
