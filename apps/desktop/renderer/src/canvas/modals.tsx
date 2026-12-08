@@ -56,9 +56,9 @@ import { fmtAge } from '../timefmt'
 import { ageTitle, turnEndedTitle } from './listage'
 import { AccountSelect } from './accountselect'
 import { AgentHarnessRow, harnessOp, useHireHarness, useNodeHarness } from './agentharness'
-import { peekStaffingOptions, tierEffortLevels } from './staffingoptions'
+import { formatLimitWarning, peekStaffingOptions, tierEffortLevels, useHireTierLimitWarnings } from './staffingoptions'
 import { useAgyModelsRefresh } from './shared'
-import { hireAccount, hireNeedsChoice } from './hireaccount'
+import { draftAccountLimitWarning, hireAccount, hireNeedsChoice } from './hireaccount'
 import { accountProvider, accountValue, primaryAccount, providerAccounts } from '../accountidentity'
 import type { AccountChoicePayload, AccountChoiceRow, HostIdentity } from '../accountidentity'
 import { registryProviderName } from '../registrylabels'
@@ -864,6 +864,17 @@ export function DraftScopeModal({ draft, map, tree, scope, onSave, close, accoun
   const setTab = onTab ?? setLocalTab
   const versions = MODEL_VERSIONS[draft.tier] ?? []
   const supportsFastMode = useFastMode(draft.tier, modelVersion)
+  useHireTierLimitWarnings()
+  const tierRow = peekStaffingOptions(tree.slug)?.tiers.find(t => t.tier === draft.tier)
+  const draftEligible = tierRow
+    ? [...(tierRow.default_ok ? [primaryValue] : []), ...tierRow.accounts.map(a => a.value)]
+    : undefined
+  const draftLimitNotes: Record<string, string> = {}
+  if (tierRow?.native_limit_warning) draftLimitNotes[primaryValue] = formatLimitWarning(tierRow.native_limit_warning)
+  for (const a of tierRow?.accounts ?? []) {
+    if (a.limit_warning) draftLimitNotes[a.value] = formatLimitWarning(a.limit_warning)
+  }
+  const selectedLimitWarning = draftAccountLimitWarning(tree.slug, draft.tier, tree.default_account, selectedAccount)
   const choices = hireTierChoices(hires)
   const saveDraft = useRef(onSave)
   saveDraft.current = onSave
@@ -893,7 +904,7 @@ export function DraftScopeModal({ draft, map, tree, scope, onSave, close, accoun
         value={draft.tier} disabled={!onTierChange} onChange={e => onTierChange?.(e.target.value)}>
         {!choices.some(c => c.tier === draft.tier) && <option value={draft.tier}>{tierLabel(draft.tier)}</option>}
         {choices.map(c => <option key={c.tier} value={c.tier} disabled={c.offer !== 'offer' && c.tier !== draft.tier}
-          title={modelChoiceTitle(c.tier, c.offer === 'offer' ? null : c.reason)}>{modelChoiceLabel(c.tier, tree.tiers?.[c.tier], c.offer === 'offer' ? null : c.reason)}</option>)}
+          title={modelChoiceTitle(c.tier, c.offer === 'offer' ? c.warning : c.reason)}>{modelChoiceLabel(c.tier, tree.tiers?.[c.tier], c.offer === 'offer' ? null : c.reason)}</option>)}
       </select></SetRow>
       {versions.length > 1 && <SetRow label="Model version" hint="Choose a specific version or use the latest."><select aria-label="Model version" value={modelVersion}
         onChange={e => setModelVersion(e.target.value)}><option value="">{`latest (${versions[0]})`}</option>
@@ -906,9 +917,11 @@ export function DraftScopeModal({ draft, map, tree, scope, onSave, close, accoun
       {supportsFastMode && <SetToggle label="Fast mode" checked={fastOverride ?? tree.default_fast_mode?.[draft.tier] ?? false}
         hint={FAST_MODE_HELP} onChange={setFastOverride} />}
       <SetRow label="Account" hint="Choose the account this agent uses."><AccountSelect rows={acctRows} provider={targetProvider} value={selectedAccount} host={hostIdentity}
-        eligible={peekStaffingOptions(tree.slug)?.tiers.find(t => t.tier === draft.tier)?.accounts.map(a => a.value)}
+        eligible={draftEligible}
+        limitNotes={draftLimitNotes}
         mustChoose={mustChoose}
         onChange={value => { setAcct(value); setAcctTouched(true) }} /></SetRow>
+      {selectedLimitWarning && <div className="hire-limit-warn" role="note">⚠ {selectedLimitWarning}</div>}
       {selectedAccount && !mustChoose && <button type="button" onClick={() => { setAcct(''); setAcctTouched(true) }}>Use machine default</button>}
       {museWhy && <p className="set-hint muse-unoffered" role="note">{museWhy}; choose a Muse login that offers it.</p>}
       <AccountFallbackField provider={targetProvider} value={accountFallback} defaultOn={tree.account_fallback_default}

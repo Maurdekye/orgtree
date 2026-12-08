@@ -169,7 +169,7 @@ import { acknowledgeJob } from './canvas/jobacks'
 import { ObjectMenuBoundary } from './canvas/contextmenu'
 import { AccountsPanel, ProviderSignIn, UsageBars } from './canvas/accounts'
 import { langServerDoc } from './canvas/langserver'
-import { invalidateStaffingOptions, prefetchStaffingOptions } from './canvas/staffingoptions'
+import { formatOpWarnings, invalidateStaffingOptions, prefetchStaffingOptions } from './canvas/staffingoptions'
 import { StandingMarks } from './accountusage'
 import { usageRefreshDisabledReason } from './usagerefreshpolicy'
 import { DocGalleryModal } from './canvas/gallery'
@@ -1641,7 +1641,8 @@ export default function App() {
             was?: unknown; node?: unknown; renamed?: unknown
           })
         }
-        toast(r.warnings)
+        const warnLines = formatOpWarnings(r)
+        if (warnLines.length) toast(warnLines)
         // urgent: the user just changed something and is looking for it, so
         // this read skips the pacer's gap (it still waits for one in flight)
         refreshTree(slug, { urgent: true }); refreshOrgs(); return r

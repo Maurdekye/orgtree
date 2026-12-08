@@ -10,7 +10,7 @@ import type { AccountChoiceRow, HostIdentity } from '../accountidentity'
  * the host login's address on a machine whose primary account has no registry
  * row. Omitted or unknown, `default` still reads `email unavailable`. */
 export function AccountSelect({ rows, provider, value, onChange, host, label = 'Account',
-                               eligible, ineligibleNote, mustChoose }: {
+                               eligible, ineligibleNote, mustChoose, limitNotes }: {
   rows: AccountChoiceRow[]; provider: string; value: string
   onChange: (value: string) => void; host?: HostIdentity; label?: string
   /** the account VALUES the backend says can run the chosen tier right now.
@@ -30,6 +30,9 @@ export function AccountSelect({ rows, provider, value, onChange, host, label = '
    *  account" and selects nothing, instead of showing the first choice as if
    *  the hire would use it. */
   mustChoose?: boolean
+  /** Optional map of account value -> formatted limit warning text. Accounts
+   *  at a limit stay selectable and are marked cleanly in the option list. */
+  limitNotes?: Readonly<Record<string, string>>
 }) {
   const detailId = useId()
   const all = providerAccounts(rows, provider, host)
@@ -49,7 +52,11 @@ export function AccountSelect({ rows, provider, value, onChange, host, label = '
       onChange={event => onChange(event.target.value)}>
       {choosing && <option value="" disabled>Choose an account</option>}
       {unknown && <option value={selected} disabled>{detail}</option>}
-      {choices.map(choice => <option key={choice.value} value={choice.value}>{choice.text}</option>)}
+      {choices.map(choice => (
+        <option key={choice.value} value={choice.value} title={limitNotes?.[choice.value]}>
+          {limitNotes?.[choice.value] ? `${choice.text} · at limit` : choice.text}
+        </option>
+      ))}
     </select>
     <span id={detailId} className="dim account-choice-identity">{detail}</span>
     {/* A vanished binding must remain visible and must not silently rebind

@@ -32,7 +32,7 @@ import { TierChip, nodeTierOf } from './canvas/identity'
 import { ProjectMark } from './canvas/projecttheme'
 import { resolveOrgDefault } from './canvas/effort'
 import { EffortBar } from './canvas/effortbar'
-import { staffingOptions, tierEffortLevels, type StaffingOptions } from './canvas/staffingoptions'
+import { formatLimitWarning, staffingOptions, tierEffortLevels, type StaffingOptions } from './canvas/staffingoptions'
 import { museHireAccount, museLandingAccount } from './canvas/musehire'
 import { hireAccount } from './canvas/hireaccount'
 import { agentNavProps } from './canvas/agentnav'
@@ -152,8 +152,14 @@ export function QuickChat({ slug, tree, op, toast, onHired, agentList, label = '
   const choices = eligibleChoices.filter(choice => !optInLegacyHidden(choice.row.tier))
   const hiddenPreference = !!memo.tier && optInLegacyHidden(memo.tier)
   const offered = choices.map(choice => choice.row.tier)
-  const tier = quickChatTier(memo.tier, offered)
+  const withRoom = choices.filter(choice => !choice.limitWarning).map(choice => choice.row.tier)
+  // When no tier is explicitly remembered, prefer tiers with room; fall back to
+  // all signed-in tiers when every signed-in account is at its limit.
+  const tier = memo.tier
+    ? quickChatTier(memo.tier, offered)
+    : (withRoom.length ? quickChatTier(undefined, withRoom) : quickChatTier(undefined, offered))
   const chosen = choices.find(choice => choice.row.tier === tier)
+  const chosenLimitWarn = chosen?.limitWarning ? formatLimitWarning(chosen.limitWarning) : null
   // Model fallback never erases a separate manual effort choice. Unsupported levels inherit at hire.
   const effort = quickChatEffort(memo.effort)
   const orgDefault = resolveOrgDefault(tree.default_effort, tree.effort_default)
@@ -248,9 +254,10 @@ export function QuickChat({ slug, tree, op, toast, onHired, agentList, label = '
       at ? setPop(p => p?.kind === kind && p.via ? { kind: 'options', anchor: at } : { kind, anchor: at, via: true }) : open(kind)(e)
     return {
       model: (
-        <button key="model" type="button" className="quickchat-btn quickchat-model"
+        <button key="model" type="button" className={'quickchat-btn quickchat-model' + (chosenLimitWarn ? ' limit-warn' : '')}
           title={tier ? `model for the new agent: ${tierLabel(tier)}`
-            + (preview ? ` — it will be named ${preview}` : '') : 'no model is available to hire'}
+            + (preview ? ` — it will be named ${preview}` : '')
+            + (chosenLimitWarn ? ` — ${chosenLimitWarn}. Hiring still works; it will wait if refused.` : '') : 'no model is available to hire'}
           aria-expanded={pop?.kind === 'model'} onClick={go('model')}>
           {tier ? <TierChip tier={tier} /> : <span className="quickchat-label">no model</span>}
           {preview && <span className="quickchat-label quickchat-name">{preview}</span>}

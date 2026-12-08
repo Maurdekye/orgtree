@@ -5,9 +5,9 @@ import type { FoldInfo } from './subtreefold'
 import { grantLimits, hireGrantMax } from './creditgrant'
 import { QueuedAccountBadge, QueuedModelBadge, QueuedFastBadge, SessionZeroBadge } from './nextturn'
 import { DndBadge } from './dnd'
-import { hireTierDisabledReason, hireTierOffer, modelTierOffer, signedOutHire } from './shared'
+import { hireTierDisabledReason, hireTierLimitWarning, hireTierOffer, modelTierOffer, seatCostLabel, signedOutHire } from './shared'
 import { useClassicMailbox, userMailboxTitle } from '../mailboxpref'
-import { chooseAccountText, hireAwaitsAccount } from './hireaccount'
+import { chooseAccountText, draftAccountLimitWarning, hireAwaitsAccount } from './hireaccount'
 import { CreditBarPaint, CreditBarStats, creditBarBackground } from './creditbarpaint'
 import { creditSegments } from './creditsegments'
 import { toggleAgentHalt } from './haltcontrol'
@@ -70,7 +70,7 @@ import { CardName } from './cardname'
 import { FarZoomName, useFarZoomReveal } from './farzoomname'
 import { ConfirmModal, DraftScopeModal } from './modals'
 import { firstUseName, useFirstUse } from './firstuse'
-import { peekStaffingOptions, tierEffortLevels, useSpentHireTiers } from './staffingoptions'
+import { peekStaffingOptions, tierEffortLevels, useHireTierLimitWarnings } from './staffingoptions'
 import { EFFORT_LEVELS } from './effortlevels'
 import { normalizeUserEnteredName } from './nameinput'
 import type { SlotLease } from './slots'
@@ -198,9 +198,12 @@ export function UserNode({ pos, isDrop, stats, pip, seats, codexHire, claudeHire
           + 'If no Quick chat model is set or it is unavailable here, click opens the tier submenu.',
         submenuOnly: !quickTier, disabled: choices.length === 0,
         onSelect: () => { if (quickTier) onSpawn(quickTier) },
-        children: choices.map(({ tier, offer, reason }) => ({
+        children: choices.map(({ tier, offer, reason, warning }) => ({
           label: tierLabel(tier), disabled: offer !== 'offer',
-          title: offer === 'offer' ? `Open a ${tierLabel(tier)} hire at the top level` : reason,
+          warning: offer === 'offer' && Boolean(warning),
+          title: offer === 'offer'
+            ? (warning ? `Open a ${tierLabel(tier)} hire at the top level — ${warning}` : `Open a ${tierLabel(tier)} hire at the top level`)
+            : reason,
           onSelect: () => onSpawn(tier),
         })),
       },
@@ -731,8 +734,8 @@ export const SpawnChips = memo(function SpawnChips({ onSpawn, seats, side, soleH
   expanded = false, onToggleExpanded, selected, tokenTitle, allowedTiers, onProject }: SpawnChipsProps) {
   // re-render on the "show legacy models" flip — `codexTierOffer` reads it
   useShowLegacyModels()
-  // and when the tiers every signed-in account is at its limit for change
-  useSpentHireTiers()
+  // and when tier limit warnings change
+  useHireTierLimitWarnings()
   // the Muse family's state, adopted from the canvas's providers poll
   const adoptedMuseHire = useMuseHire()
   const museHire = museHireProp ?? adoptedMuseHire
@@ -742,37 +745,17 @@ export const SpawnChips = memo(function SpawnChips({ onSpawn, seats, side, soleH
     // an OpenRouter favorite by its model (`claude-sonnet-5`), never by its
     // `or-…` tier id (user ask 2026-09-03)
     const name = tierLabel(t)
+    const limitWarn = tokenTitle ? null : hireTierLimitWarning(t)
+    const role = soleHire ? ''
+      : ` ${side === 'top' ? 'superior' : side ? 'coworker' : 'subordinate'}`
     return (
-      <button key={t} className={'letter-chip t-' + t + (legacyMark(t) ? ' legacy' : '') + (selected === t ? ' sel' : '')}
+      <button key={t} className={'letter-chip t-' + t + (legacyMark(t) ? ' legacy' : '') + (selected === t ? ' sel' : '') + (limitWarn ? ' limit-warn' : '')}
         aria-pressed={selected === undefined ? undefined : selected === t}
         data-first-use={soleHire && selected === undefined ? 'token' : undefined}
         title={
-          // ONE SHAPE FOR ALL THREE (user request 2026-08-28: "make them
-          // more concise; just 3-5 words at most", "for subordinate,
-          // superior, and coworker"). They were written at different times
-          // and read like it: `hire a haiku (seat 1)` named no role at all,
-          // the coworker one appended its placement, the superior one
-          // explained the whole splice in twenty words. Now they are
-          // `hire <a|an> <tier> <role>` and differ in exactly the one word
-          // that differs in meaning — the role. Lowercase imperative to
-          // match every other control tooltip on the card (`retire — …`,
-          // `dissolve — …`), four words each.
-          //
-          // The seat cost rides along as `(-N)` — the user's own shape and
-          // their own example, after they were asked whether losing it to
-          // the word ceiling was acceptable and said it was not. The MINUS
-          // is the point: it reads as what this costs you, where the older
-          // `(seat 1)` read as a label. It is a suffix, not a word, so the
-          // four-word phrase above stays exactly as it is rather than
-          // being shortened to make room.
-          // ...and where this is the only hire badge on the card, the role
-          // word is dropped entirely — see `soleHire`. The cost badge
-          // stays: it is the one part that still says something the user
-          // cannot read off the badge's position.
-          tokenTitle?.(t) ?? (`hire ${/^[aeiou]/.test(name) ? 'an' : 'a'} ${name}`
-            + (soleHire ? ''
-              : ` ${side === 'top' ? 'superior' : side ? 'coworker' : 'subordinate'}`)
-            + ` ${costBadge(seat)}` + legacyMark(t))}
+          tokenTitle?.(t) ?? (limitWarn
+            ? `hire ${/^[aeiou]/.test(name) ? 'an' : 'a'} ${name}${role} (${seatCostLabel(seat)})${legacyMark(t)} — ${limitWarn}`
+            : `hire ${/^[aeiou]/.test(name) ? 'an' : 'a'} ${name}${role} ${costBadge(seat)}${legacyMark(t)}`)}
         onClick={(e) => { e.stopPropagation(); onSpawn(t) }}>
         {letter}
       </button>
@@ -781,12 +764,13 @@ export const SpawnChips = memo(function SpawnChips({ onSpawn, seats, side, soleH
   // D-199: one disabled chip, for a family that IS installed but signed out.
   // The reason is the payload's own (`run codex login`, `run claude once`),
   // so the remedy the user reads here is the remedy the accounts panel and
-  // the server's refusal name too.
+  // the server's refusal name too. Seat cost sits beside the tier name in
+  // plain words ("free", "1 credit", "2 credits"), never a trailing "(-2)".
   const outChip = (t: string, letter: string | undefined, label: string,
                    hire: HireState | null | undefined, seat: number) => (
     <button key={t} disabled className={'letter-chip t-' + t + ' codex-preview'}
-      title={`${tierLabel(t)} — ${label}; `
-        + hireTierDisabledReason(t, hire, label) + ` ${costBadge(seat)}`}>
+      title={`${tierLabel(t)} (${seatCostLabel(seat)}) — ${label}; `
+        + hireTierDisabledReason(t, hire, label)}>
       {letter}
     </button>
   )
@@ -1283,10 +1267,12 @@ export function DraftNode({ pos, draft, map, seats, maxTop, defaultTop,
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [onCancel, pending])
+  useHireTierLimitWarnings()
   const ok = !pending && name.trim().length > 0
   // only a metered key can run the model and none is chosen: the button opens
   // the settings, where the Account row asks, instead of hiring
   const awaitsAccount = hireAwaitsAccount(tree?.slug ?? '', draft.tier, tree?.default_account, scope?.account)
+  const limitWarn = draftAccountLimitWarning(tree?.slug ?? '', draft.tier, tree?.default_account, scope?.account)
   const hire = () => {
     if (!ok) return
     if (awaitsAccount) { setSettingsTab('model'); setPermsOpen(true); return }
@@ -1324,9 +1310,9 @@ export function DraftNode({ pos, draft, map, seats, maxTop, defaultTop,
               the same height with equal gaps (user ruling); the gear is
               always visible and stages the pre-hire permissions */}
           <div className="df-head">
-            <button ref={modelButton} type="button" className={'tier letter-chip df-model t-' + draft.tier}
+            <button ref={modelButton} type="button" className={'tier letter-chip df-model t-' + draft.tier + (limitWarn ? ' limit-warn' : '')}
               aria-label={`Change model (${tierLabel(draft.tier)})`} aria-haspopup="dialog" aria-expanded={!!modelAnchor}
-              title={`${tierLabel(draft.tier)} — change the model to hire`} disabled={pending || !onTierChange}
+              title={limitWarn ? `${tierLabel(draft.tier)} — change the model to hire (${limitWarn})` : `${tierLabel(draft.tier)} — change the model to hire`} disabled={pending || !onTierChange}
               onClick={e => modelAnchor ? closeModelPicker() : setModelAnchor(e.currentTarget)}>{TIER_LETTER[draft.tier]}</button>
             <input className="df-name" placeholder="name…" value={name} disabled={pending}
               // focus WITHOUT scroll: autoFocus on an element inside the
@@ -1411,6 +1397,11 @@ export function DraftNode({ pos, draft, map, seats, maxTop, defaultTop,
                 const omittedUnit = omitted === 1 ? 'character' : 'characters'
                 return `${c.name}: using ${formatCount(supplied)} of ${formatCount(original)} ${originalUnit}; ${formatCount(omitted)} ${omittedUnit} omitted`
               }).join(' · ')}. The hire gets only the first part. Shorten the preset file.
+            </div>
+          )}
+          {limitWarn && (
+            <div className="df-limit-warn" role="note">
+              ⚠ {limitWarn}
             </div>
           )}
           <div className="df-foot">

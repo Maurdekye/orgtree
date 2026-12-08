@@ -28,7 +28,7 @@ import { THEME_ACCENTS } from '../../../../../packages/contracts/visual-theme'
 import { siblingOrder } from '../treeorder'
 import { newHireIndex, type NewHirePosition } from '../hireposition'
 import { refreshAgyModels } from '../api'
-import { hireTierSpent } from './staffingoptions'
+import { formatLimitWarnings, hireTierLimitWarnings } from './staffingoptions'
 import { ringArcCentres } from './ringarcs'
 import { settleRingSprings, type SpringRing } from './ringsprings'
 import { onLiveBump } from '../livebus'
@@ -779,19 +779,24 @@ export const hireDisabledReason = (h: HireState | null | undefined, label: strin
     ? `${label} isn't signed in. Sign in to hire agents from it.${h?.reason ? ' ' + h.reason : ''}`
     : h?.reason ?? 'hiring is not enabled yet'
 
-/** A tier every signed-in account is at its limit for is greyed, whatever its
- *  family says (coordinator's ruling 2026-11-14; the list is the engine's,
- *  `staffingoptions.ts`). Only an offer is touched: hidden stays hidden, and a
- *  family that is signed out keeps its own sentence. */
-const spentGate = (tier: string, verdict: FamilyOffer): FamilyOffer =>
-  verdict === 'offer' && hireTierSpent(tier) ? 'disable' : verdict
+/** Plain-English seat cost wording for disabled chips and warned tooltips:
+ *  `free`, `1 credit`, `2 credits` — never a bare `(-2)` tacked onto prose. */
+export const seatCostLabel = (seat: number): string => {
+  const n = fmtCredits(seat)
+  return n === '0' ? 'free' : n === '1' ? '1 credit' : `${n} credits`
+}
 
-/** Why one tier's tile is greyed: its own reason when every signed-in account
- *  is at its limit for the model, else the family's. */
-export const hireTierDisabledReason = (tier: string, h: HireState | null | undefined, label: string): string =>
-  familyOffer(h) === 'offer' && hireTierSpent(tier)
-    ? `Every signed-in account is at its limit for ${tierLabel(tier)}.`
-    : hireDisabledReason(h, label)
+/** Formatted limit warning when every signed-in account for `tier` is at its
+ *  usage limit (user 2026-12-08: hiring stays enabled and warns instead of
+ *  disabling). Null when at least one signed-in account has room or no answer
+ *  is loaded yet. */
+export const hireTierLimitWarning = (tier: string): string | null =>
+  formatLimitWarnings(hireTierLimitWarnings(tier))
+
+/** Why one tier's tile is greyed: signed-out / disabled family reason.
+ *  At-limit accounts no longer disable hiring (user 2026-12-08). */
+export const hireTierDisabledReason = (_tier: string, h: HireState | null | undefined, label: string): string =>
+  hireDisabledReason(h, label)
 
 /** The provider entries as the hire surfaces read them: Claude and Codex are
  *  hirable when a registered account of theirs is switched on and signed in,
@@ -907,10 +912,11 @@ export const modelTierOffer = (provider: string, hire: HireState | null | undefi
     : provider === 'claude' ? claudeTierOffer(hire, tier)
     : optInLegacyHidden(tier) ? 'hide' : legacyWithoutHarness(tier, familyOffer(hire))
 
-/** Shared hire-sheet and context-menu eligibility: `modelTierOffer`, and a
- *  tier every signed-in account is at its limit for is greyed. */
+/** Shared hire-sheet and context-menu eligibility: only missing/signed-out/
+ *  disabled harnesses hide or disable; at-limit signed-in accounts stay
+ *  offered with warnings (user 2026-12-08). */
 export const hireTierOffer = (provider: string, hire: HireState | null | undefined,
-  tier: string): FamilyOffer => spentGate(tier, modelTierOffer(provider, hire, tier))
+  tier: string): FamilyOffer => modelTierOffer(provider, hire, tier)
 
 export interface HireProviders {
   claudeHire?: HireState | null
@@ -933,11 +939,14 @@ export const hireTierChoices = (h: HireProviders, order: 'listed' | 'default' = 
   { provider: 'muse', tiers: familyTiers('muse', order)!, hire: h.museHire ?? museHireState },
   { provider: 'openrouter', tiers: openrouterTierIds(), hire: h.openrouterHire },
   { provider: 'langserver', tiers: langserverTierIds(), hire: h.langserverHire },
-].flatMap(({ provider, tiers, hire }) => tiers.map(tier => ({
-  tier, offer: hireTierOffer(provider, hire, tier),
-  reason: familyOffer(hire) === 'offer' && hireTierSpent(tier)
-    ? hireTierDisabledReason(tier, hire, provider) : hire?.reason ?? 'hiring is not enabled yet',
-}))).filter(choice => choice.offer !== 'hide')
+].flatMap(({ provider, tiers, hire }) => tiers.map(tier => {
+  const offer = hireTierOffer(provider, hire, tier)
+  return {
+    tier, offer,
+    reason: hire?.reason ?? 'hiring is not enabled yet',
+    warning: offer === 'offer' ? hireTierLimitWarning(tier) : null,
+  }
+})).filter(choice => choice.offer !== 'hide')
 
 /* ---------------- conditional tiers the payload currently offers (Argon, Krypton, Neon and Carbon)
    For surfaces that have no HireState of their own (the bearer rehire list).

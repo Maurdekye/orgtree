@@ -36,7 +36,7 @@
 import { primaryAccount } from '../accountidentity'
 import { MUSE_TIERS, providerOf, tierLabel } from './shared'
 import { museHireAccount } from './musehire'
-import { peekStaffingOptions } from './staffingoptions'
+import { formatLimitWarning, formatLimitWarnings, hireTierLimitWarnings, peekStaffingOptions } from './staffingoptions'
 
 /** The organization's default account as an account id: null when there is
  *  none, or when it is the engine's own sign-in under one of its names. */
@@ -53,16 +53,49 @@ export function hireAccount(org: string, tier: string, orgDefault: string | null
   if (!offered) return undefined
   const own = primaryAccount(offered.provider ?? providerOf(tier))
   const chosen = defaultAccountId(orgDefault)
-  // 1. the default account can run it: a plain hire lands there, and the form shows it
-  if (chosen && offered.accounts.some((a) => a.value === chosen)) return undefined
-  // 2. the most room, as the engine ranks it; an older engine has no ranking
+  const chosenRow = chosen ? offered.accounts.find((a) => a.value === chosen) : undefined
+  // 1. the default account can run it without being at a limit: a plain hire lands there
+  if (chosenRow && !chosenRow.limit_warning) return undefined
+  // 2. the most room (or soonest reset when all signed-in accounts are limited), as the engine ranks it
   const ownOk = offered.native_ok ?? offered.default_ok
   const ranked = offered.by_room
     ?? [...(ownOk ? [own] : []), ...offered.accounts.filter((a) => !a.ambient && a.kind !== 'apikey').map((a) => a.value)]
   const pick = ranked[0]
   if (pick === undefined) return undefined
+  if (chosen && pick === chosen) return undefined
   // saying nothing lands on the own sign-in only while there is no default account
   return pick === own && !chosen ? undefined : pick
+}
+
+/** Formatted limit warning for the account a draft hire will land on (explicit
+ *  selection if given, otherwise automatic placement / org default / native).
+ *  Returns null when that account has room or no staffing answer is loaded. */
+export function draftAccountLimitWarning(
+  org: string, tier: string, orgDefault: string | null | undefined, explicitAccount?: string | null,
+): string | null {
+  const offered = peekStaffingOptions(org)?.tiers?.find((t) => t.tier === tier)
+  const own = primaryAccount(offered?.provider ?? providerOf(tier))
+  const rawExplicit = explicitAccount?.trim()
+  const effective = rawExplicit
+    || hireAccount(org, tier, orgDefault)
+    || defaultAccountId(orgDefault)
+    || own
+  if (!offered) return formatLimitWarnings(hireTierLimitWarnings(tier))
+  const isNative = effective === own || effective === 'primary' || effective === 'default'
+  if (isNative) {
+    if (offered.native_limit_warning) {
+      return `${formatLimitWarning(offered.native_limit_warning)}. Hiring still works; it will wait if refused.`
+    }
+    if (offered.native_ok === true) return null
+    return formatLimitWarnings(offered.limit_warnings ?? hireTierLimitWarnings(tier))
+  }
+  const row = offered.accounts.find((a) => a.value === effective || a.id === effective)
+  if (row) {
+    return row.limit_warning
+      ? `${formatLimitWarning(row.limit_warning)}. Hiring still works; it will wait if refused.`
+      : null
+  }
+  return formatLimitWarnings(offered.limit_warnings ?? hireTierLimitWarnings(tier))
 }
 
 /** ONLY A METERED KEY CAN RUN IT (coordinator's ruling 2026-11-14, the key-only

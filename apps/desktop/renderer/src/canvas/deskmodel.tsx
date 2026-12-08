@@ -20,7 +20,7 @@ function modelAccount(row: StaffingTier): string | null {
   const provider=providerOf(row.tier),primary=primaryAccount(provider)
   if(row.default_ok===true&&row.native_ok!==false)return primary
   return row.accounts.find(account=>account&&account.provider===provider
-    &&account.ambient!==true&&typeof account.value==='string'&&account.value.trim()
+    &&account.ambient!==true&&!account.limit_warning&&typeof account.value==='string'&&account.value.trim()
     &&account.value!==primary)?.value??null
 }
 

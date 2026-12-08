@@ -1,7 +1,7 @@
 import { refreshAgyModels, req } from '../api'
 import type { MenuItem } from './contextmenu'
 import { ANTIGRAVITY_TIERS, MUSE_TIERS, museEffortLevels, orderAntigravityTiers, tierLabel } from './shared'
-import type { StaffingAccount } from './staffingoptions'
+import { formatLimitWarning, formatLimitWarnings, formatOpWarnings, type LimitWarning, type StaffingAccount } from './staffingoptions'
 import { newHirePlacement } from '../hireposition'
 
 export interface QuickStaffModel {
@@ -12,6 +12,10 @@ export interface QuickStaffModel {
   accounts?: StaffingAccount[]
   /** may the tier be taken without naming an account. */
   default_ok?: boolean
+  /** Present when the native sign-in is signed in but at a usage limit. */
+  native_limit_warning?: LimitWarning | null
+  /** Present when every signed-in candidate for this tier is at its limit. */
+  limit_warnings?: LimitWarning[]
   /** ⚠ LEGACY. The backend no longer sends unstaffable models at all, so this
    *  is always null on a current engine. Kept only so an older engine's payload
    *  still types; nothing renders a disabled row from it any more. */
@@ -54,12 +58,13 @@ export function quickStaffEntry(org: string, item: string, preview: QuickStaffPr
     if (!op) { op = { id: crypto.randomUUID(), pending: false, completed: false }; operations.set(key, op) }
     op.pending = true
     try {
-      const result = await req<{ message: string }>(quickStaffPath(org, item), {
+      const result = await req<{ message: string; warnings?: string[]; limit_warning?: LimitWarning | null }>(quickStaffPath(org, item), {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...body, request_id: op.id }),
       })
       op.completed = true
-      feedback(result.message)
+      const warnLines = formatOpWarnings(result)
+      feedback(warnLines.length ? `${result.message} ${warnLines.join(' ')}` : result.message)
     } catch (e) { feedback(e instanceof Error ? e.message : String(e)) }
     finally { op.pending = false }
   }
@@ -77,12 +82,17 @@ export function quickStaffEntry(org: string, item: string, preview: QuickStaffPr
   // a Muse login is listed under a level only when its own row of the model
   // takes it (`efforts` per account; absent: every level, as before)
   const accountRows = (m: QuickStaffModel, effort?: string): MenuItem[] =>
-    choosableAccounts(m).filter(a => !effort || !a.efforts || a.efforts.includes(effort)).map(a => ({
-      label: accountLabel(a),
-      // a request carries the account as a suggestion; the assignee decides
-      title: preview.mode === 'request' ? `suggest ${a.value}` : `staff on ${a.value}`,
-      onSelect: () => { void select(m.tier, effort, a.value) },
-    }))
+    choosableAccounts(m).filter(a => !effort || !a.efforts || a.efforts.includes(effort)).map(a => {
+      const warn = a.limit_warning ? formatLimitWarning(a.limit_warning) : null
+      const baseTitle = preview.mode === 'request' ? `suggest ${a.value}` : `staff on ${a.value}`
+      return {
+        label: accountLabel(a),
+        warning: Boolean(warn) || undefined,
+        // a request carries the account as a suggestion; the assignee decides
+        title: warn ? `${baseTitle} — ${warn}` : baseTitle,
+        onSelect: () => { void select(m.tier, effort, a.value) },
+      }
+    })
   // ⚠ NO DISABLED ROWS (user ruling 2026-09-15). The old menu rendered every
   // tier in the organization and greyed out the ones that could not be staffed
   // — the list in image-118.png. A disabled row is still an offer, so the
@@ -124,9 +134,14 @@ export function quickStaffEntry(org: string, item: string, preview: QuickStaffPr
           }
         })
       : accountRows(m)
+    const tierWarnList = m.limit_warnings?.length
+      ? m.limit_warnings
+      : (m.native_limit_warning && !(m.accounts ?? []).some(a => !a.limit_warning) ? [m.native_limit_warning] : null)
+    const tierWarn = formatLimitWarnings(tierWarnList)
     return {
       label: tierLabel(m.tier),
-      title: `${m.seat} credits for the seat`,
+      warning: Boolean(tierWarn) || undefined,
+      title: tierWarn ? `${m.seat} credits for the seat — ${tierWarn}` : `${m.seat} credits for the seat`,
       // The tier itself is selectable only when the account a plain hire would
       // pick can actually run it. When it cannot, the tier is still OFFERED —
       // one of its accounts can run it — but the choice of which account is the

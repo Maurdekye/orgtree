@@ -314,11 +314,14 @@ export function agentMenuEntries(node: CanvasNode, h: AgentMenuHandlers,
       submenuOnly: !quickTier,
       disabled: choices.length === 0,
       onSelect: () => { if (quickTier) hire(quickTier) },
-      children: choices.map(({ tier, offer, reason }) => ({
+      children: choices.map(({ tier, offer, reason, warning }) => ({
         // Gemini Pro (opt-in legacy) is marked as every chooser marks it (user 2026-09-30)
         label: tierLabel(tier) + legacyMark(tier),
         disabled: offer !== 'offer',
-        title: offer === 'offer' ? `Open a ${tierLabel(tier)} hire under ${node.id}` : reason,
+        warning: offer === 'offer' && Boolean(warning),
+        title: offer === 'offer'
+          ? (warning ? `Open a ${tierLabel(tier)} hire under ${node.id} — ${warning}` : `Open a ${tierLabel(tier)} hire under ${node.id}`)
+          : reason,
         onSelect: () => hire(tier),
       })),
     })
@@ -516,10 +519,13 @@ export function projectMenuEntries(node: CanvasNode, h: AgentMenuHandlers,
       submenuOnly: !quickTier,
       disabled: choices.length === 0,
       onSelect: () => { if (quickTier) hire(quickTier) },
-      children: choices.map(({ tier, offer, reason }) => ({
+      children: choices.map(({ tier, offer, reason, warning }) => ({
         label: tierLabel(tier) + legacyMark(tier),
         disabled: offer !== 'offer',
-        title: offer === 'offer' ? `Open a ${tierLabel(tier)} hire under project ${node.id}` : reason,
+        warning: offer === 'offer' && Boolean(warning),
+        title: offer === 'offer'
+          ? (warning ? `Open a ${tierLabel(tier)} hire under project ${node.id} — ${warning}` : `Open a ${tierLabel(tier)} hire under project ${node.id}`)
+          : reason,
         onSelect: () => hire(tier),
       })),
     })

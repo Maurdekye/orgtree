@@ -30,6 +30,16 @@
 // cold" converge on one network call rather than two.
 import { useSyncExternalStore } from 'react'
 import { req } from '../api'
+import { fmtWhen } from '../timefmt'
+
+export interface LimitWarning {
+  account: string
+  window?: string | null
+  percent?: number | null
+  resets_at?: string | null
+  source?: string | null
+  detail?: string | null
+}
 
 export interface StaffingAccount {
   /** what a staffing call submits: a managed id, or `provider/primary`. */
@@ -47,34 +57,42 @@ export interface StaffingAccount {
   /** a Muse login only: the levels the tier's model takes on THIS login, by
    *  its own catalog row (the tier's `efforts` are every level some login takes) */
   efforts?: string[]
+  /** Present when this signed-in account is currently at a usage limit for this
+   *  tier; hiring still goes through, with a warning (user 2026-12-08). */
+  limit_warning?: LimitWarning | null
 }
 export interface StaffingTier {
   tier: string
   seat: number
   provider?: string
   efforts: string[]
-  /** ELIGIBLE accounts only. Empty means this lane has no account at all (an
-   *  OpenRouter routed key) — never "none of them work", because a tier whose
-   *  accounts are all ineligible is omitted from `tiers` entirely. */
+  /** Signed-in eligible accounts (accounts with room first, then limited
+   *  accounts by soonest reset). Empty means this lane has no registered account
+   *  rows (native-only or OpenRouter routed key). */
   accounts: StaffingAccount[]
-  /** may the tier be chosen WITHOUT naming an account — that is, can the
-   *  account a plain hire would pick by itself actually run it. */
+  /** may the tier be chosen WITHOUT naming an account — true when the native
+   *  sign-in is signed in (even if currently at its usage limit). */
   default_ok: boolean
-  /** Native login's model-spent usage gate, separate from managed eligible accounts. */
+  /** Native login's strict usage-room gate, kept false when native is at its
+   *  limit (used by switch_model / DeskModelButton and key-only checks). */
   native_ok?: boolean
-  /** Who a hire of this tier should name, the one with the most room first:
-   *  the engine's own sign-in (`<provider>/primary`) and the accounts that can
-   *  run it, ranked together; never a metered key (`canvas/hireaccount.ts`).
-   *  Absent on an engine from before 4.6.0. */
+  /** Present when the native sign-in is signed in but at a usage limit. */
+  native_limit_warning?: LimitWarning | null
+  /** Structured limit warnings for this tier when every signed-in candidate is
+   *  at its limit (account IDs only, never emails). */
+  limit_warnings?: LimitWarning[]
+  /** Who a hire of this tier should name, accounts with room first, then
+   *  limited accounts by soonest reset; never a metered key. */
   by_room?: string[]
 }
 export interface StaffingOptions {
   tiers: StaffingTier[]
-  /** The tiers nobody can take a hire of because every signed-in candidate
-   *  (the engine's own sign-in, the registered accounts) is at its limit for
-   *  the model. Such a tier may also be missing from `tiers`. Absent on an
-   *  engine from before 4.6.0 (`spentOf`). */
+  /** Legacy field: always empty on 4.10.1+ engines (at-limit hires stay enabled
+   *  with warnings instead of disabling). Kept for older engines. */
   spent?: string[]
+  /** Map of tier -> structured limit warnings when every signed-in account for
+   *  that tier is at its limit (account IDs only, never emails). */
+  limit_warnings?: Record<string, LimitWarning[]>
   at: number
   stale: boolean
   /** non-empty means COULD NOT FIND OUT, which is not the same as "nothing is
@@ -94,38 +112,131 @@ export const REUSE_MS = 20_000
 
 interface Entry { value?: unknown; error?: Error; inflight?: Promise<unknown>; at: number }
 
-// THE TIERS EVERY SIGNED-IN ACCOUNT IS AT ITS LIMIT FOR (coordinator's ruling
-// 2026-11-14 on "nothing usable"). A hire tile of such a tier is greyed and
-// says so (`hireTierOffer`, `hireTierDisabledReason` in shared.ts), so a hire
-// cannot fall through to a default account that cannot run the model. Kept
-// from the window's latest staffing answer: a window shows one organization,
-// and everything held is dropped when another opens. Nothing is concluded
-// before an answer, or from one given while the engine still checks sign-ins:
-// usage nobody has read is usable.
+// TIER LIMIT WARNINGS (user ruling 2026-12-08): hiring stays enabled even when
+// every signed-in account is at its limit; instead of greying the tile, every
+// hire surface warns with account ID(s), window, percent, and local reset time.
+// Kept from the window's latest non-loading staffing answer, and cleared when
+// switching organizations (stale/late answers for left or superseded requests
+// are ignored).
 let spent: string[] = []
+let tierWarnings: Record<string, LimitWarning[]> = {}
+let tierWarningsKey = ''
 const spentSubs = new Set<() => void>()
-const setSpent = (next: string[]): void => {
-  if (next.join(',') === spent.join(',')) return
-  spent = next
+const notifyState = (): void => {
   for (const fn of [...spentSubs]) fn()
 }
-/** The engine's list; an engine from before it keeps such a tier in `tiers`
- *  with nothing that can run it, when its own sign-in is the one at its limit
- *  (`native_ok` false and no account; the row that stands for the own sign-in
- *  is not an account). */
+const normalizeWarning = (raw: unknown): LimitWarning | null => {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as Record<string, unknown>
+  if (typeof r.account !== 'string' || !r.account.trim()) return null
+  return {
+    account: r.account.trim(),
+    window: typeof r.window === 'string' && r.window.trim() ? r.window.trim() : null,
+    percent: typeof r.percent === 'number' && Number.isFinite(r.percent) ? r.percent : null,
+    resets_at: typeof r.resets_at === 'string' && r.resets_at.trim() ? r.resets_at.trim() : null,
+    source: typeof r.source === 'string' ? r.source : null,
+    detail: typeof r.detail === 'string' && r.detail.trim() ? r.detail.trim() : null,
+  }
+}
 const spentOf = (answer: Partial<StaffingOptions> | null | undefined): string[] =>
   Array.isArray(answer?.spent) ? answer.spent.filter((t): t is string => typeof t === 'string')
     : (answer?.tiers ?? []).filter((row) => row?.native_ok === false && !(row.accounts ?? []).some((a) => !a.ambient))
         .map((row) => row.tier)
+const tierWarningsOf = (answer: Partial<StaffingOptions> | null | undefined): Record<string, LimitWarning[]> => {
+  const out: Record<string, LimitWarning[]> = {}
+  const top = answer?.limit_warnings
+  if (top && typeof top === 'object') {
+    for (const [tier, list] of Object.entries(top)) {
+      if (!Array.isArray(list)) continue
+      const parsed = list.map(normalizeWarning).filter((w): w is LimitWarning => w !== null)
+      if (parsed.length) out[tier] = parsed
+    }
+  }
+  for (const row of answer?.tiers ?? []) {
+    if (!row || typeof row.tier !== 'string' || out[row.tier]) continue
+    if (Array.isArray(row.limit_warnings) && row.limit_warnings.length) {
+      const parsed = row.limit_warnings.map(normalizeWarning).filter((w): w is LimitWarning => w !== null)
+      if (parsed.length) out[row.tier] = parsed
+    }
+  }
+  // Legacy engine compatibility (pre-4.10.1 engines emitting `spent` or
+  // `native_ok: false` with no non-ambient accounts): convert to a warning so
+  // hiring stays enabled rather than disabling tiles.
+  for (const tier of spentOf(answer)) {
+    if (!out[tier]) {
+      out[tier] = [{ account: 'signed-in account', detail: 'every signed-in account is at its limit' }]
+    }
+  }
+  return out
+}
+const setStaffingLimitState = (nextSpent: string[], nextWarnings: Record<string, LimitWarning[]>): void => {
+  const nextKey = JSON.stringify(nextWarnings)
+  const spentSame = nextSpent.join(',') === spent.join(',')
+  const warnSame = nextKey === tierWarningsKey
+  if (spentSame && warnSame) return
+  spent = nextSpent
+  tierWarnings = nextWarnings
+  tierWarningsKey = nextKey
+  notifyState()
+}
+/** Format one structured limit warning for UI display, rendering any reset
+ *  instant in the user's local timezone (never raw UTC). */
+export const formatLimitWarning = (w: LimitWarning): string => {
+  if (w.detail) return `${w.account}: ${w.detail}`
+  const when = w.resets_at ? fmtWhen(w.resets_at) : ''
+  const resetPart = when ? ` (resets ${when})` : ''
+  const pct = typeof w.percent === 'number' && Number.isFinite(w.percent) ? `${Math.round(w.percent)}%` : ''
+  const win = w.window?.trim() ?? ''
+  if (win && pct) return `${w.account} is at ${pct} on ${win}${resetPart}`
+  if (pct) return `${w.account} is at ${pct}${resetPart}`
+  if (win) return `${w.account} is at its ${win} limit${resetPart}`
+  return `${w.account} is at its usage limit${resetPart}`
+}
+/** Format a tier's all-limited warning list for tooltips and inline notices. */
+export const formatLimitWarnings = (list: readonly LimitWarning[] | null | undefined): string | null => {
+  if (!list || !list.length) return null
+  const seen = new Set<string>()
+  const unique: LimitWarning[] = []
+  for (const w of list) {
+    if (!w?.account || seen.has(w.account)) continue
+    seen.add(w.account)
+    unique.push(w)
+  }
+  if (!unique.length) return null
+  const body = unique.map(formatLimitWarning).join('; ')
+  const lead = unique.length > 1 ? `Every signed-in account is at its limit: ${body}` : body
+  return `${lead}. Hiring still works; it will wait if refused.`
+}
+/** Localize warnings on an operation reply (hire/rehire/quick-staff) so any
+ *  structured `limit_warning` reset renders in the user's local timezone. */
+export const formatOpWarnings = (r: { warnings?: string[]; limit_warning?: LimitWarning | null } | null | undefined): string[] => {
+  if (!r) return []
+  const lw = r.limit_warning ? normalizeWarning(r.limit_warning) : null
+  const raw = Array.isArray(r.warnings) ? r.warnings.filter((s): s is string => typeof s === 'string' && s.length > 0) : []
+  if (!lw) return raw
+  const formatted = `${formatLimitWarning(lw)}. It will wait until capacity returns if refused.`
+  let replaced = false
+  const out = raw.map((line) => {
+    if (!replaced && line.includes(lw.account) && (lw.resets_at ? line.includes(lw.resets_at) : /limit|at \d+%/i.test(line))) {
+      replaced = true
+      return formatted
+    }
+    return line
+  })
+  if (!replaced) out.push(formatted)
+  return out
+}
 export const spentHireTiers = (): readonly string[] => spent
 export const hireTierSpent = (tier: string): boolean => spent.includes(tier)
+export const hireTierLimitWarnings = (tier: string): readonly LimitWarning[] => tierWarnings[tier] ?? []
 const subscribeSpent = (fn: () => void): (() => void) => {
   spentSubs.add(fn)
   return () => { spentSubs.delete(fn) }
 }
-const spentKey = (): string => spent.join(',')
-/** Re-render when the list changes (the hire strips and the hire sheet). */
+const spentKey = (): string => `${spent.join(',')}|${tierWarningsKey}`
+/** Re-render when the limit-warning or spent state changes. */
 export const useSpentHireTiers = (): string => useSyncExternalStore(subscribeSpent, spentKey)
+export const useHireTierLimitWarnings = useSpentHireTiers
 const held = new Map<string, Entry>()
 /** how many network requests each path has actually caused. The pack's
  *  "opening the menu starts no second request" is only checkable if something
@@ -150,7 +261,10 @@ function load<T>(path: string): Promise<T> {
     next.value = value; next.error = undefined; next.at = checking ? 0 : Date.now()
     // only the answer that is still the one held: one that arrives after its
     // organization was left, or after the same one was asked again, is nobody's
-    if (path.endsWith('/staffing-options') && !checking && held.get(path) === next) setSpent(spentOf(value as Partial<StaffingOptions> | null))
+    if (path.endsWith('/staffing-options') && !checking && held.get(path) === next) {
+      const ans = value as Partial<StaffingOptions> | null
+      setStaffingLimitState(spentOf(ans), tierWarningsOf(ans))
+    }
     return value
   }).catch((e: Error) => {
     // A failure does NOT erase a previous good answer — a menu with a recent
@@ -254,7 +368,7 @@ export function retryStaffingOptions(org: string): Promise<StaffingOptions> {
  *  learns availability moved — an account added or removed, a sign-in, a
  *  provider toggle — so the next read gets the backend's fresh answer. */
 export function invalidateStaffingOptions(org?: string): void {
-  if (org === undefined) { held.clear(); setSpent([]); return }
+  if (org === undefined) { held.clear(); setStaffingLimitState([], {}); return }
   const prefix = `/api/orgs/${encodeURIComponent(org)}/`
   for (const key of [...held.keys()]) {
     if (key.startsWith(prefix)) held.delete(key)
@@ -281,5 +395,5 @@ export function requestCount(path: string): number {
 }
 
 export function resetStaffingOptionsForTests(): void {
-  held.clear(); requests.clear(); pendingWarm.length = 0; warming = 0; setSpent([])
+  held.clear(); requests.clear(); pendingWarm.length = 0; warming = 0; setStaffingLimitState([], {})
 }

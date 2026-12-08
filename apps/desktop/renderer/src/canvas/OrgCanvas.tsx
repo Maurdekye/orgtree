@@ -45,7 +45,7 @@ import { AttentionDeskWindows } from '../attention/deskwindows'
 import type { AttentionPanelProps } from '../attention/deskwindows'
 import { DeskHosts, revealExistingDesk, useDeskActionsNow } from './deskhosts'
 import { normalizeUserEnteredName } from './nameinput'
-import { tierEffortLevels, useSpentHireTiers } from './staffingoptions'
+import { formatOpWarnings, tierEffortLevels, useHireTierLimitWarnings } from './staffingoptions'
 import { newHirePlacement, useNewHirePosition } from '../hireposition'
 // canvas/OrgCanvas.tsx — the canvas core: the OrgCanvas component itself —
 // camera (pan/zoom/springs/follow), tree layout orchestration, wires and
@@ -61,7 +61,7 @@ import { audienceAction, getAccountRegistry, getProviders, orgInboxRead, orgThre
 import { useAgyModelsRefresh, museEffortLevels } from './shared'
 import { ringReorderSlot, type RingReorderSlot } from './ringreorder'
 import { ReorderMarker, rowReorderSlot } from './reorderpreview'
-import { hireDisabledReason, hireTierDisabledReason } from './shared'
+import { hireDisabledReason, hireTierDisabledReason, hireTierLimitWarning } from './shared'
 import {
   AddIcon, ChevronLeftIcon, ChevronRightIcon, FrozenIcon,
   FullscreenIcon, PublicIcon, RemoveIcon, ViewListIcon,
@@ -4867,7 +4867,9 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
         // carries the final shape, which the draft was previewing in place)
         if (typeof born !== 'string' || !born) throw new Error('Hire returned no node identity')
         if (waiting) setPendingHire({ ...pending, id: born })
-        if (typeof born === 'string' && born && r.history_entry) toast([`hired ${born}`], historyUndo(slug, r))
+        if (typeof born === 'string' && born && r.history_entry) {
+          toast([`hired ${born}`, ...formatOpWarnings(r)], historyUndo(slug, r))
+        }
       }).catch((e: Error) => {
         if (pendingHireRef.current !== pending) return
         pendingHireRef.current = null
@@ -6165,7 +6167,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
                       void reorderNode(slug, born, pin === 'left'
                         ? { before: a.id } : { after: a.id }).catch(() => {})
                     }
-                    toast([`hired ${born}`], historyUndo(slug, r))
+                    toast([`hired ${born}`, ...(r.history_entry ? formatOpWarnings(r) : [])], historyUndo(slug, r))
                   }
                   setHireOpen(false)
                 })
@@ -6367,12 +6369,12 @@ export function HireSheet({ anchor, seats, codexHire, antigravityHire, claudeHir
   // ITSELF offerable.
   const tierOffer = (f: (typeof famRows)[number], t: string): FamilyOffer =>
     hireTierOffer(f.key, f.hire, t)
-  // a tier every signed-in account is at its limit for says so itself
-  useSpentHireTiers()
+  // re-render when tier limit warnings change
+  useHireTierLimitWarnings()
   const tierReason = (f: (typeof famRows)[number], t: string): string =>
     hireTierDisabledReason(t, f.hire, f.key === 'claude' ? 'Claude' : f.label)
-  const firstOfferable = famRows
-    .flatMap((f) => f.tiers.filter((t) => tierOffer(f, t) === 'offer'))[0] ?? ''
+  const offerableTiers = famRows.flatMap((f) => f.tiers.filter((t) => tierOffer(f, t) === 'offer'))
+  const firstOfferable = offerableTiers.find((t) => !hireTierLimitWarning(t)) ?? offerableTiers[0] ?? ''
   const providersOff = [claudeHire, codexHire, antigravityHire, openrouterHire, langserverHire, museHire]
     .some((h) => h?.userEnabled === false)
   const [tier, setTier] = useState(firstOfferable)
@@ -6417,11 +6419,12 @@ export function HireSheet({ anchor, seats, codexHire, antigravityHire, claudeHir
                 // applied here from the same `codexTierOffer` the canvas
                 // chips read.
                 if (tOffer === 'hide') return null
+                const tWarn = tOffer === 'offer' ? hireTierLimitWarning(t) : null
                 return (
                   <button key={t}
-                    className={'hs-tier t-' + t + (tier === t ? ' on' : '') + (tOffer === 'disable' ? ' codex-preview' : '')}
+                    className={'hs-tier t-' + t + (tier === t ? ' on' : '') + (tOffer === 'disable' ? ' codex-preview' : '') + (tWarn ? ' limit-warn' : '')}
                     disabled={tOffer !== 'offer'}
-                    title={modelChoiceTitle(t, tOffer === 'offer' ? undefined : tierReason(f, t))}
+                    title={modelChoiceTitle(t, tOffer === 'offer' ? tWarn : tierReason(f, t))}
                     onClick={() => pickTier(t)}>
                     <span className={'tier letter-chip t-' + t}>{f.letters[t]}</span>
                     {modelChoiceLabel(t, f.seatOf(t), tOffer === 'offer' ? undefined : tierReason(f, t))}
@@ -6431,6 +6434,9 @@ export function HireSheet({ anchor, seats, codexHire, antigravityHire, claudeHir
             </div>
           </Fragment>
         ))}
+        {tier && hireTierLimitWarning(tier) && (
+          <div className="hire-limit-warn" role="note">⚠ {hireTierLimitWarning(tier)}</div>
+        )}
         {checking && <div className="field-label hs-none-row" role="status">
           checking the sign-ins on this computer…</div>}
         {!famRows.length && !checking && (

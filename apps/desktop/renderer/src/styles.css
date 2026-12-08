@@ -4984,6 +4984,16 @@ button.stackbadge:hover { border-color: var(--button-accent); color: var(--agent
 .hsof button.t-hydrogen { color: var(--tier-hydrogen); border-color: color-mix(in srgb, var(--tier-hydrogen) 45%, var(--line)); }
 .hsof button.t-carbon { color: var(--tier-carbon); border-color: color-mix(in srgb, var(--tier-carbon) 45%, var(--line)); }
 .hsof button.codex-preview:disabled, .hs-tier.codex-preview:disabled { opacity: .45; border-style: dashed; }
+.hsof button.limit-warn:not(:disabled) {
+  box-shadow: 0 0 0 1.5px var(--warn, #b3541e);
+}
+.hs-tier.limit-warn:not(:disabled),
+.quickchat-model.limit-warn {
+  border-color: color-mix(in srgb, var(--warn, #b3541e) 65%, var(--line));
+}
+.df-model.limit-warn {
+  box-shadow: 0 0 0 1.5px var(--warn, #b3541e);
+}
 /* an opt-in LEGACY tier (Gemini Pro), shown only with "show legacy models" on */
 .hsof button.legacy { border-style: dashed; }
 /* D-199: the no-harness badge. Not a tier chip — it is WIDER than the square
@@ -5206,8 +5216,16 @@ button.stackbadge:hover { border-color: var(--button-accent); color: var(--agent
 .df-charter:focus { outline: none; }
 /* charter length notices — text that is too long used to be cut in silence,
    this remains for the one case where the server actually bounded preset text. */
-.df-charter-warn {
+.df-charter-warn,
+.df-limit-warn {
   font-size: 9px; line-height: 1.4; padding: 4px 6px; border-radius: 4px;
+  color: var(--warn, #b3541e);
+  background: color-mix(in srgb, var(--warn, #b3541e) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warn, #b3541e) 40%, transparent);
+}
+.hire-limit-warn {
+  font-size: 11px; line-height: 1.4; padding: 6px 8px; border-radius: 5px;
+  margin-top: 6px;
   color: var(--warn, #b3541e);
   background: color-mix(in srgb, var(--warn, #b3541e) 12%, transparent);
   border: 1px solid color-mix(in srgb, var(--warn, #b3541e) 40%, transparent);
