@@ -24,7 +24,7 @@ Requires `team`. Use to restore useful expertise; to inspect its knowledge witho
 | `org_visibility` | Supplied `self`, `team`, `subtree`, `full`; ordinary rehire validates grants against your capability. |
 | `permission_mode` | Supplied `default`, `acceptEdits`, `bypassPermissions`; bounded by inherited capability. |
 | `effort` | A level this tier/harness/login offers; `""` clears the override to inherit. |
-| `account` | Default stored binding; explicit provider-compatible org-allowed id changes it. `primary` restores the provider's own login and cancels an older queued account choice. It does not itself thaw an independent usage freeze. |
+| `account` | Default stored binding; explicit provider-compatible org-allowed id changes it. `primary` restores the provider's own login and cancels an older queued account choice. Rehires refuse for lack of an account only when no compatible account is signed in; if the signed-in account is at its usage limit, the rehire still proceeds and returns `warnings` and `limit_warning`. It does not itself thaw an independent usage freeze. |
 | `account_fallback` | Set the per-agent fallback override. |
 | `clear_account_fallback` | True removes the override, using org default; takes precedence over account_fallback. |
 | `audiences` | Up to 64 string targets, granted under ordinary authority in the composite. |

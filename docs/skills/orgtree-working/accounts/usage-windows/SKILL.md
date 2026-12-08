@@ -23,14 +23,14 @@ A provider has multiple allowances; “usage” is not one interchangeable numbe
 | Lane | What the turn spends |
 | --- | --- |
 | Claude | Session and standard weekly; a matching scoped weekly applies too. Fable needs its own scoped weekly as well as standard weekly. Lower Claude tiers do not spend Fable's scoped allowance. |
-| OpenAI/Codex | The ordinary unnamed plan windows reported for that login, usually short/session and weekly; model-named windows are not automatically the standard pool. |
+| OpenAI/Codex | The ordinary unnamed plan windows reported for that login, usually short/session and weekly; model-named windows are not automatically the standard pool. Extra credits (`unlimited` or positive `balance`) count as room even while the 7-day bar reads 100%. |
 | Antigravity | Gemini tiers spend `gemini-5h` and `gemini-weekly`; its Claude-family tiers spend `3p-5h` and `3p-weekly`. |
 | Muse | Its dated session/five-hour and weekly observations. A reading made under another model is not proof for this model; model-less account-wide readings can establish room. Never assume Wonder and Wonder Full share a pool. |
 | OpenRouter | The key's credit row, including cap spending and shared account balance where reported. A zero balance can exhaust a key whose cap bar is under 100%. No rolling reset time is invented. |
 | Other API keys | Local metered spending; provider quota is unsupported. |
 | Language model servers | No published provider quota; the configured agents-at-once cap governs local admission. |
 
-Default placement guidance excludes an account-and-model pair when an applicable window is full. A full unrelated account/model pool does not constrain this pair. Current explicit account-specific user rulings remain authoritative; do not turn a team exception into a general product rule.
+Default placement prefers accounts with room and excludes full applicable windows for model/account switches and automatic fallback. Hires still go through with a warning whenever at least one compatible account is signed in (picking the soonest reset when all signed-in accounts are at their limit), and refuse for lack of an account only when none is signed in. A full unrelated account/model pool does not constrain this pair. Current explicit account-specific user rulings remain authoritative; do not turn a team exception into a general product rule.
 
 ## Fable pip and the unreachable end
 

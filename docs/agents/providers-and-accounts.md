@@ -1,5 +1,17 @@
 # Providers and accounts
 
+## Hiring when signed-in accounts are at their limit (2026-12-08, 4.10.1)
+
+A hire, rehire, or staffing action (`orgtree_hire`, `orgtree_rehire`, `orgtree_staff`, Quick Staff, templates, and every desktop hire surface, local and remote-org) refuses for lack of an account **only** when no compatible account is signed in, enabled, and allowed for the org (unprobed `st.probed == false` fixtures remain admitted).
+
+- **Account ranking**: signed-in accounts with room rank first (`templates::balance`, never auto-picking a metered API key except OpenRouter); when every signed-in account is at its limit, placement picks the soonest-resetting signed-in subscription (`templates::soonest_reset`).
+- **OpenAI/Codex extra credits**: `credits.unlimited == true` or `credits.balance > 0` counts as room in `usage::at_limit`, `usage::has_room`, `usage::account_limit_detail`, `account_marks::usage_allows`, placement, and thawing — even while the 7-day plan bar reads 100%. (`usage::reading_of` reads `engine.usage.fresh(&key, PEEK_MAX)` so `credits` is preserved without changing `peek()`.)
+- **Warnings**: `staffing::options` emits `spent: []` and structured `limit_warning` / `limit_warnings` (account IDs, window, percent, `resets_at`, never owner emails); hire/rehire/staff/quick-commit replies include `warnings` and `limit_warning`. Desktop hire surfaces (`SpawnChips`, `HireSheet`, context menus, `DraftNode`, `DraftScopeModal`, `AccountSelect`, `QuickChat`, `QuickStaff`) stay enabled and render warnings in user-local time (`fmtWhen`); disabled and limit-warned hire chips show plain credit wording (`(free)`, `(1 credit)`, `(N credits)`) beside the tier name instead of a trailing `(-N)`.
+- **Runtime**: `runtime/actor.rs::account_gate` no longer refuses Antigravity or Muse turns pre-turn from cached limits/marks — every provider tries the turn and freezes on a real refusal. Fresh usage readings proving room (`<= 30 s` old, `observed > frozen.at`, org auto-resume on, non-auth/balance/org-accounts cause, no surviving tier mark) clear applicable marks and thaw limit-frozen seats on that login (`account_marks::profile_usage` → `thaw_for_fresh_usage`).
+- **Out of scope**: `switch_model`, `account`, `continue_on`, and `DeskModelButton` keep their strict limit/mark validation.
+
+[decided: USER 2026-12-08 mda5956dd47f0 ("All hires go through, agents too"); coordinator m56a2dd4f166c; verified: `usage.rs`, `account_marks.rs`, `org_accounts.rs`, `domain/{ops,staffing,templates}.rs`, `runtime/{actor,freeze}.rs`, `canvas/{staffingoptions,shared,hireaccount,cards,agentmenu,modals,accountselect,OrgCanvas,quickstaff,deskmodel}.tsx`, `quickchat-availability.ts`, `QuickChatBox.tsx`, `tests/{hirespent,chiptips,hireatlimit}.test.tsx`]
+
 ## Claude Mythos, shown only while a signed-in Claude login provides it (2026-11-19, 4.6.5)
 
 Mythos (`mythos`, Claude, letter M) is a conditional Claude tier, the first one. It is offered and shown only

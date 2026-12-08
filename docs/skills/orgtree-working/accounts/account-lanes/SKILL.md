@@ -18,7 +18,7 @@ For the user's account control, see `orgtree-agent-account-tab` (orgtree-app ›
 
 ## Gate first, then balance new work
 
-Discard disallowed org lanes, inactive providers/accounts, unusable authentication, applicable marks/full windows and missing model entitlement. Muse entitlement is per login and exact model/version. A model exhausted on one account may still be available on another.
+Discard disallowed org lanes, inactive providers/accounts, unusable authentication and missing model entitlement. Muse entitlement is per login and exact model/version. For model/account switches (`orgtree_switch_model`, `continue_on`) and automatic fallback, applicable marks and full windows are also discarded. For hiring (`orgtree_hire`, `orgtree_rehire`, `orgtree_staff` and desktop hire surfaces), a hire refuses for lack of an account only when no compatible account is signed in: accounts with room (including OpenAI/Codex extra credits when unlimited or balance > 0) are ranked first, and if every signed-in account is at its limit, placement falls back to the soonest-resetting signed-in subscription with a limit warning rather than refusing. A model exhausted on one account may still be available on another.
 
 For compatible candidates, placement reads cached windows: use each account's highest applicable usage and latest applicable reset. Accounts resetting within 24 hours come first, earliest first. The rest with observations sort by lower usage, reset time and existing order. Unread accounts follow in their existing order; if all readings are missing the original order remains. Deterministic order does not prove room on an unread account.
 

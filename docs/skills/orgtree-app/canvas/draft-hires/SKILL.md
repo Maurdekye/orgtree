@@ -18,9 +18,9 @@ See [Desk and chart display](../../app-settings/app-display-desk-and-chart/SKILL
 
 Hire chips open a draft at the chosen relationship: subordinate, coworker or inserted superior; the user root opens a top-level draft. The chip's cost is a seat reservation, not dollars or tokens. Provider rows retain their own groups; within each group hire tokens run from cheaper to more expensive seats with stable ties. Disabled choices explain an availability reason; expanding the strip only exposes choices, it does not hire anyone.
 
-Each round hire token shows the tier's letter. Its seat cost appears in the
+Each round hire token shows the tier's letter. On an ordinary enabled token its seat cost appears in the
 tooltip as `(-N)`, or `(free)` for a zero-cost seat, rather than as a visible
-price number. These tokens form hire strips on the card edges and beside an
+price number; on a disabled or limit-warned token the cost sits beside the tier name in plain words (`(free)`, `(1 credit)`, `(N credits)`) so it never trails behind a reason sentence. These tokens form hire strips on the card edges and beside an
 open desk; the desk keeps the strip on the edge nearest the pointer. They are
 separate from the icon row controlled by **Show agent card shortcuts**, which
 does not draw over an opened desk.
@@ -64,15 +64,15 @@ There is no Apply button. Closing the menu keeps its current choices; only final
 
 The Account row is filled in before the user touches it, and it always shows the sign-in the hire will use. The user can change it.
 
-1. The organization's default account (Org settings > Hire defaults), when it can run the chosen model.
-2. Otherwise the one with the most room among this engine's own sign-in (shown as **default**, with its address) and the registered accounts that can run the model. They are ranked together: one whose usage resets within a day comes first, then the one with the lowest usage. An account whose usage has not been read is never taken to have room: it comes after every one that has been read.
-3. An account or sign-in that is signed out, switched off for this organization, or at 100% in a window this model spends is not offered and is never picked. A metered API key is never picked for the user; it is used only when the user chooses it, or made it the organization's default.
+1. The organization's default account (Org settings > Hire defaults), when it can run the chosen model and is not at its limit.
+2. Otherwise the signed-in account with the most room among this engine's own sign-in (shown as **default**, with its address) and the registered accounts that can run the model. They are ranked together: one whose usage resets within a day comes first, then the one with the lowest usage. An account whose usage has not been read comes after every one that has been read with room. OpenAI/Codex extra credits (unlimited or positive balance) count as room even while the 7-day bar reads 100%.
+3. If every signed-in account for that model is at its usage limit, hiring still goes through: automatic placement picks the signed-in subscription with the soonest reset time. An account or sign-in that is signed out or switched off for this organization is not offered and is never picked. A metered API key is never picked for the user; it is used only when the user chooses it, or made it the organization's default.
 
-When the default account cannot run the model, the hire names another sign-in itself, so it never starts on an account that would fail its first turn. Quick hires that open no form (a drop on the canvas, Quick chat) follow the same rule.
+When the default account is signed out, disallowed, or at its limit while another signed-in account has room (or resets sooner when all are limited), the hire names that sign-in itself. Quick hires that open no form (a drop on the canvas, Quick chat, Quick staff) and agent hire tools (`orgtree_hire`, `orgtree_rehire`, `orgtree_staff`) follow the same rule.
 
-The hire tiles of a provider are offered when any of this applies: its own sign-in is signed in, or a registered account of it is switched on and signed in. A standalone engine is usually signed in to account folders only, with no sign-in of its own; its Claude and Codex tiles are offered all the same. With no sign-in at all the tiles stay greyed, with the reason.
+The hire tiles of a provider are offered when any of this applies: its own sign-in is signed in, or a registered account of it is switched on and signed in. A standalone engine is usually signed in to account folders only, with no sign-in of its own; its Claude and Codex tiles are offered all the same. Only when no compatible account is signed in at all do the tiles stay greyed, with the sign-in reason.
 
-One model's tile is greyed by itself when nothing can take a hire of it: every signed-in account and the engine's own sign-in are at 100% in a window that model spends. Its tooltip says "Every signed-in account is at its limit for" and the model's name, and the same entry is greyed in the hire menus and in the form's model chooser. An account whose usage has not been read counts as usable here, so an engine that reports no usage still offers its signed-in accounts. The tile comes back when a window resets or another account is signed in.
+When every signed-in account for a model is at its usage limit, its hire tile, hire sheet row, context-menu entry, Quick chat model button, Quick staff entry and draft form stay enabled and clickable instead of disabling. They show a limit warning naming the account ID(s), window, percentage and local reset time (never owner email addresses). Submitting the hire creates the seat and lets it try its first turn; if the provider actually refuses, the seat freezes and waits per the existing usage-limit rules, resuming at reset or as soon as a fresh usage reading shows room.
 
 When only a metered API key can run the model (and that key is not the organization's default), the tile stays offered but nothing is chosen for you. The draft's button reads **choose account** and opens its settings, where the Account row reads "Choose an account"; the hire is made once you pick the key there. Quick chat has no such form, so it does not list that model.
 
