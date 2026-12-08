@@ -10,6 +10,7 @@
 // engine's order) that offers it. A metered API key is never picked for the
 // user; it is chosen explicitly. When the landing login's catalog is not
 // known, nothing is named and the engine decides at the door.
+import { primaryAccount } from '../accountidentity'
 import { MUSE_TIERS, museLogin, museOffersOn } from './shared'
 import { peekStaffingOptions } from './staffingoptions'
 
@@ -19,11 +20,30 @@ export const museLandingAccount = (orgDefault: string | null | undefined): strin
   orgDefault && museLogin(orgDefault)?.account === orgDefault ? orgDefault : null
 
 /** The account a hire of `tier` in `org` should name, or undefined to name
- *  none (not a Muse tier, the landing login offers it or is not known, or no
- *  eligible subscription login offers it — the engine then says why). */
+ *  none (not a Muse tier, the landing login offers it without being at a limit
+ *  or is not known, or no eligible subscription login offers it — the engine
+ *  then decides at the door). */
 export function museHireAccount(org: string, tier: string, orgDefault: string | null | undefined): string | undefined {
   if (!MUSE_TIERS.includes(tier)) return undefined
-  if (museOffersOn(tier, null, museLandingAccount(orgDefault)) !== false) return undefined
+  const landing = museLandingAccount(orgDefault)
+  const landingOffers = museOffersOn(tier, null, landing)
+  if (landingOffers === undefined) return undefined
   const offered = peekStaffingOptions(org)?.tiers?.find((t) => t.tier === tier)
-  return offered?.accounts?.find((a) => a.kind !== 'apikey' && museOffersOn(tier, null, a.value) !== false)?.value
+  const landingRow = landing ? offered?.accounts?.find((a) => a.value === landing || a.id === landing) : undefined
+  const landingLimited = landing
+    ? Boolean(landingRow?.limit_warning)
+    : Boolean(offered?.native_limit_warning)
+  const landingIneligible = offered != null && (landing ? !landingRow : !offered.default_ok)
+  if (landingOffers === true && !landingLimited && !landingIneligible) return undefined
+  if (!offered) return undefined
+  const own = primaryAccount('muse')
+  const ranked = offered.by_room
+    ? offered.by_room.filter((id) => museOffersOn(tier, null, id === own ? null : id) !== false)
+    : offered.accounts
+        .filter((a) => a.kind !== 'apikey' && museOffersOn(tier, null, a.value) !== false)
+        .map((a) => a.value)
+  const pick = ranked[0]
+  if (pick === undefined) return undefined
+  if (landing && pick === landing) return undefined
+  return pick === own && !landing ? undefined : pick
 }
