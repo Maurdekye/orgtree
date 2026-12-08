@@ -650,3 +650,273 @@ async fn http_422_never_acks_refused_page_and_isolates_bad_entries() {
     );
     task_b.abort();
 }
+
+/// Loopback `/healthz` stub whose reported version and feature list can be mutated
+/// in place without disconnecting or restarting the listener.
+struct MutableHealthHub {
+    addr: String,
+    state: std::sync::Arc<std::sync::Mutex<(Option<String>, Vec<String>)>>,
+    hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for MutableHealthHub {
+    #[nolog]
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl MutableHealthHub {
+    #[nolog]
+    async fn start(version: Option<&str>, features: &[&str]) -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = format!("http://{}", listener.local_addr().unwrap());
+        let state = Arc::new(Mutex::new((
+            version.map(str::to_string),
+            features.iter().map(|s| (*s).to_string()).collect(),
+        )));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let (st, h) = (state.clone(), hits.clone());
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { return };
+                let (st, h) = (st.clone(), h.clone());
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    h.fetch_add(1, Ordering::SeqCst);
+                    let body = {
+                        let guard = st.lock().unwrap();
+                        let mut v = json!({ "ok": true, "name": "star-hub", "features": guard.1 });
+                        if let Some(ver) = &guard.0 {
+                            v["version"] = json!(ver);
+                        }
+                        v.to_string()
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        Self { addr, state, hits, task }
+    }
+
+    #[nolog]
+    fn set(&self, version: Option<&str>, features: &[&str]) {
+        let mut g = self.state.lock().unwrap();
+        g.0 = version.map(str::to_string);
+        g.1 = features.iter().map(|s| (*s).to_string()).collect();
+    }
+
+    #[nolog]
+    fn hits(&self) -> usize {
+        self.hits.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[nolog]
+fn seed_connected_orgs(engine: &crate::engine::Engine, addr: &str, version: Option<&str>, orgs: &[(i64, &str)]) {
+    use std::sync::Arc;
+    let mut parts = Vec::with_capacity(orgs.len());
+    for (org_id, hub_id) in orgs {
+        engine
+            .net
+            .status
+            .pin()
+            .insert((*org_id, (*hub_id).to_string()), super::super::Status { connected: true, ..Default::default() });
+        parts.push(Part {
+            org_id: *org_id,
+            slug: format!("org-{org_id}"),
+            name: format!("Org {org_id}"),
+            net_slug: format!("org-{org_id}.111111"),
+            secret: "s3cret".into(),
+            hubs: vec![((*hub_id).to_string(), addr.to_string())],
+            registered: [(*hub_id).to_string()].into_iter().collect(),
+        });
+    }
+    engine.net.names.pin().insert(addr.to_string(), "star-hub".into());
+    if let Some(v) = version {
+        engine.net.versions.pin().insert(addr.to_string(), v.to_string());
+    }
+    engine.net.parts.store(Arc::new(parts));
+}
+
+#[tokio::test]
+#[nolog]
+async fn hub_version_change_without_disconnect_refreshes_features_and_enables_reactions() {
+    let engine = crate::engine::Engine::for_tests(std::env::temp_dir().join("orgtree-presence-ver-upgrade"));
+    let hub = MutableHealthHub::start(Some("2.8.0"), &["last_active", "threads", "client_kinds"]).await;
+    seed_connected_orgs(&engine, &hub.addr, Some("2.8.0"), &[(10, "star"), (20, "primary")]);
+
+    // Pre-upgrade: both orgs cache 2.8.0 features (no reactions) and ensure_hub_supports_reactions refuses.
+    let err = super::super::reactions::ensure_hub_supports_reactions(&engine, 10, "star")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("Mail hub 2.8.0") && err.contains("does not support reactions"),
+        "expected pre-upgrade 2.8.0 refusal, got: {err}"
+    );
+    let f2 = hub_features_known(&engine, 20, "primary", &hub.addr).await.unwrap();
+    assert!(!f2.reactions && !f2.cancel_send);
+    assert_eq!(hub.hits(), 2);
+
+    // Seed blocking & lockdown caches too so we verify they are invalidated alongside presence.features.
+    engine.net.blocking_feature.pin().insert(hub.addr.clone(), (false, Instant::now()));
+    engine.net.lockdown_feature.pin().insert(hub.addr.clone(), (false, Instant::now()));
+
+    // Hub upgrades in place to 2.9.0 WITHOUT disconnecting.
+    hub.set(Some("2.9.0"), &["last_active", "threads", "client_kinds", "reactions", "cancel_send"]);
+    super::super::set_roster(&engine, &hub.addr, Some("star-hub"), Some("2.9.0"), vec![]);
+
+    assert_eq!(engine.net.versions.pin().get(&hub.addr).map(String::as_str), Some("2.9.0"));
+    assert!(
+        engine.net.blocking_feature.pin().get(&hub.addr).is_none(),
+        "version change must invalidate cached blocking_feature"
+    );
+    assert!(
+        engine.net.lockdown_feature.pin().get(&hub.addr).is_none(),
+        "version change must invalidate cached lockdown_feature"
+    );
+
+    // Reactions check must immediately re-probe /healthz and succeed (never the self-contradicting 2.9.0 refusal).
+    super::super::reactions::ensure_hub_supports_reactions(&engine, 10, "star")
+        .await
+        .expect("reactions check must immediately see upgraded 2.9.0 features without disconnect");
+    let f2_after = hub_features_known(&engine, 20, "primary", &hub.addr).await.unwrap();
+    assert!(f2_after.reactions && f2_after.cancel_send, "every org on the upgraded hub must refresh features");
+    let hits_after = hub.hits();
+    assert_eq!(hits_after, 4, "each org must re-probe /healthz exactly once after upgrade");
+
+    // Repeating set_roster with the SAME version (or profile.rs's None/None roster edit) must NOT invalidate cache.
+    super::super::set_roster(&engine, &hub.addr, Some("star-hub"), Some("2.9.0"), vec![]);
+    super::super::set_roster(&engine, &hub.addr, None, None, vec![]);
+    super::super::reactions::ensure_hub_supports_reactions(&engine, 10, "star").await.unwrap();
+    assert_eq!(hub.hits(), hits_after, "unchanged version must keep cached features without extra /healthz");
+    assert_eq!(engine.net.versions.pin().get(&hub.addr).map(String::as_str), Some("2.9.0"));
+}
+
+#[tokio::test]
+#[nolog]
+async fn hub_v1_to_v2_upgrade_and_downgrade_without_disconnect_refresh_features() {
+    let engine = crate::engine::Engine::for_tests(std::env::temp_dir().join("orgtree-presence-v1-v2"));
+    let hub = MutableHealthHub::start(None, &[]).await;
+    seed_connected_orgs(&engine, &hub.addr, None, &[(11, "star")]);
+
+    let err = super::super::reactions::ensure_hub_supports_reactions(&engine, 11, "star")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("does not support reactions"), "unexpected v1 error: {err}");
+
+    // v1 -> 2.9.0 in place (versions transitions None -> Some("2.9.0")).
+    hub.set(Some("2.9.0"), &["last_active", "reactions"]);
+    super::super::set_roster(&engine, &hub.addr, Some("star-hub"), Some("2.9.0"), vec![]);
+    super::super::reactions::ensure_hub_supports_reactions(&engine, 11, "star")
+        .await
+        .expect("v1 -> 2.9.0 in-place upgrade must invalidate stale cached features");
+
+    // 2.9.0 -> 2.8.0 in-place downgrade.
+    hub.set(Some("2.8.0"), &["last_active"]);
+    super::super::set_roster(&engine, &hub.addr, Some("star-hub"), Some("2.8.0"), vec![]);
+    let err2 = super::super::reactions::ensure_hub_supports_reactions(&engine, 11, "star")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err2.contains("Mail hub 2.8.0") && err2.contains("does not support reactions"), "got: {err2}");
+
+    // 2.8.0 -> v1 downgrade (versions transitions Some("2.8.0") -> None).
+    hub.set(None, &[]);
+    super::super::set_roster(&engine, &hub.addr, Some("star-hub"), None, vec![]);
+    assert!(engine.net.versions.pin().get(&hub.addr).is_none());
+    assert!(engine.net.presence.features_read(11, "star").is_none());
+}
+
+#[tokio::test]
+#[nolog]
+async fn cold_start_same_version_in_set_roster_does_not_reprobe_healthz() {
+    let engine = crate::engine::Engine::for_tests(std::env::temp_dir().join("orgtree-presence-cold-same"));
+    let hub = MutableHealthHub::start(Some("2.9.0"), &["last_active", "reactions"]).await;
+    seed_connected_orgs(&engine, &hub.addr, None, &[(12, "star")]);
+
+    // Cold start reads /healthz (version 2.9.0) before the first register/poll sets versions.
+    let f = hub_features_known(&engine, 12, "star", &hub.addr).await.unwrap();
+    assert!(f.reactions);
+    assert_eq!(hub.hits(), 1);
+
+    // First set_roster records the same version "2.9.0" that /healthz already reported -> no redundant probe.
+    super::super::set_roster(&engine, &hub.addr, Some("star-hub"), Some("2.9.0"), vec![]);
+    super::super::reactions::ensure_hub_supports_reactions(&engine, 12, "star").await.unwrap();
+    assert_eq!(hub.hits(), 1, "same version on cold start must not trigger a redundant /healthz");
+}
+
+#[tokio::test]
+#[nolog]
+async fn inflight_healthz_racing_with_version_upgrade_never_caches_stale_features() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = format!("http://{}", listener.local_addr().unwrap());
+    let req1_entered = Arc::new(tokio::sync::Notify::new());
+    let release_req1 = Arc::new(tokio::sync::Notify::new());
+    let seq = Arc::new(AtomicUsize::new(0));
+    let (e1, r1, sq) = (req1_entered.clone(), release_req1.clone(), seq.clone());
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else { return };
+            let (e1, r1, sq) = (e1.clone(), r1.clone(), sq.clone());
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let n = sq.fetch_add(1, Ordering::SeqCst) + 1;
+                let body = if n == 1 {
+                    e1.notify_one();
+                    r1.notified().await;
+                    json!({ "ok": true, "name": "star-hub", "version": "2.8.0", "features": ["last_active"] }).to_string()
+                } else {
+                    json!({ "ok": true, "name": "star-hub", "version": "2.9.0", "features": ["last_active", "reactions"] }).to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let engine = crate::engine::Engine::for_tests(std::env::temp_dir().join("orgtree-presence-inflight-race"));
+    seed_connected_orgs(&engine, &addr, Some("2.8.0"), &[(13, "star")]);
+
+    let eng = engine.clone();
+    let addr_clone = addr.clone();
+    let probe_task = tokio::spawn(async move { hub_features_known(&eng, 13, "star", &addr_clone).await });
+
+    // Wait until the pre-upgrade /healthz request #1 is in flight, then apply the 2.9.0 version change.
+    tokio::time::timeout(Duration::from_secs(3), req1_entered.notified())
+        .await
+        .expect("request 1 entered /healthz");
+    super::super::set_roster(&engine, &addr, Some("star-hub"), Some("2.9.0"), vec![]);
+    release_req1.notify_one();
+
+    let got = tokio::time::timeout(Duration::from_secs(3), probe_task)
+        .await
+        .expect("probe finished")
+        .unwrap()
+        .expect("fresh features returned");
+    assert!(got.reactions, "in-flight pre-upgrade /healthz must not return or cache stale 2.8.0 features: {got:?}");
+    super::super::reactions::ensure_hub_supports_reactions(&engine, 13, "star")
+        .await
+        .expect("subsequent reactions check must see fresh 2.9.0 features");
+    assert!(seq.load(Ordering::SeqCst) >= 2, "must have re-probed /healthz after mid-flight invalidation");
+    task.abort();
+}
