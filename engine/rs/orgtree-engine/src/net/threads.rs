@@ -1500,3 +1500,7 @@ mod tests {
         assert!(why.contains("thread_pictures") && why.contains("nothing was created"), "{why}");
     }
 }
+
+#[cfg(test)]
+#[path = "thread_follow_tests.rs"]
+mod follow_tests;
