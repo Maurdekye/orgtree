@@ -782,3 +782,137 @@ mod room_order_tests {
         assert!(room_order("openai", None, &[], &readings, now).is_empty());
     }
 }
+
+#[cfg(test)]
+mod hire_at_limit_tests {
+    use super::*;
+    use crate::accounts::{AccountInfo, Accounts};
+    use crate::providers::{CliStatus, State};
+
+    fn sub(provider: &str, id: &str, email: &str, auth: &str) -> AccountInfo {
+        AccountInfo {
+            id: id.into(), provider: provider.into(), kind: "subscription".into(),
+            label: id.into(), email: Some(email.into()), tint_ordinal: 0,
+            auth: auth.into(), config_dir: Some(format!("synthetic/{id}")),
+            enabled: true, origin_org: None, marks: Default::default(), ord: 0,
+            ambient: false, credential: 0, harness: None,
+        }
+    }
+
+    fn apikey(provider: &str, id: &str) -> AccountInfo {
+        AccountInfo {
+            id: id.into(), provider: provider.into(), kind: "apikey".into(),
+            label: id.into(), email: None, tint_ordinal: 0,
+            auth: "authenticated".into(), config_dir: None,
+            enabled: true, origin_org: None, marks: Default::default(), ord: 0,
+            ambient: false, credential: 0, harness: None,
+        }
+    }
+
+    fn codex_engine(native_connected: bool, accounts: Vec<AccountInfo>) -> (Arc<Engine>, String) {
+        let root = std::env::temp_dir().join(format!("orgtree-staffing-limit-{}", uuid::Uuid::new_v4()));
+        let mut e = Engine::for_tests(root);
+        Arc::get_mut(&mut e).unwrap().accounts = Accounts::for_tests(accounts);
+        let mut st = State { probed: true, ..Default::default() };
+        st.codex = CliStatus { installed: true, connected: native_connected, path: Some(std::env::current_exe().unwrap()), ..Default::default() };
+        st.agy = CliStatus { installed: true, connected: native_connected, path: Some(std::env::current_exe().unwrap()), ..Default::default() };
+        e.providers.state.store(Arc::new(st));
+        (e, format!("limit-org-{}", uuid::Uuid::new_v4()))
+    }
+
+    #[test]
+    fn options_keeps_all_limited_signed_in_tier_with_structured_warnings_and_no_emails() {
+        let a1 = sub("openai", "openai-1", "secret-owner@example.com", "authenticated");
+        let (e, org) = codex_engine(false, vec![a1.clone()]);
+        let reset = crate::util::iso(Utc::now() + chrono::Duration::hours(40));
+        e.usage.put_for_tests(&crate::usage::codex_key(a1.config_dir.as_deref()), &json!({
+            "available": true,
+            "limits": [{ "kind": "weekly_all", "group": "codex", "label": "7 d", "percent": 100.0, "is_active": true, "resets_at": reset }]
+        }), std::time::Duration::ZERO);
+
+        let opts = options(&e, &org);
+        assert_eq!(opts["spent"], json!([]), "all-limited tier must never block via spent");
+        let sol = opts["tiers"].as_array().unwrap().iter().find(|t| t["tier"] == "sol")
+            .expect("sol must remain in staffing tiers when a signed-in account is at 100%");
+        assert_eq!(sol["by_room"], json!(["openai-1"]), "all-limited falls back to signed-in subscription");
+        let acct = sol["accounts"].as_array().unwrap().iter().find(|a| a["id"] == "openai-1")
+            .expect("limited signed-in account stays selectable");
+        assert_eq!(acct["limit_warning"]["account"], json!("openai-1"));
+        assert_eq!(acct["limit_warning"]["window"], json!("7 d"));
+        assert_eq!(acct["limit_warning"]["percent"], json!(100.0));
+        assert_eq!(acct["limit_warning"]["resets_at"], json!(reset));
+        let warn_text = serde_json::to_string(&opts["limit_warnings"]).unwrap();
+        assert!(warn_text.contains("openai-1"), "tier limit_warnings must name account id: {warn_text}");
+        assert!(!warn_text.contains("secret-owner@example.com"), "limit_warnings must never leak owner email");
+    }
+
+    #[test]
+    fn options_and_best_allowed_prefer_room_then_soonest_reset_and_never_auto_pick_apikey() {
+        let a1 = sub("openai", "openai-1", "a1@example.com", "authenticated");
+        let a2 = sub("openai", "openai-2", "a2@example.com", "authenticated");
+        let key = apikey("openai", "openai-key");
+        let (e, org) = codex_engine(false, vec![a1.clone(), a2.clone(), key.clone()]);
+        let r_later = crate::util::iso(Utc::now() + chrono::Duration::hours(48));
+        let r_sooner = crate::util::iso(Utc::now() + chrono::Duration::hours(2));
+        e.usage.put_for_tests(&crate::usage::codex_key(a1.config_dir.as_deref()), &json!({
+            "available": true,
+            "limits": [{ "kind": "weekly_all", "group": "codex", "label": "7 d", "percent": 100.0, "is_active": true, "resets_at": r_later }]
+        }), std::time::Duration::ZERO);
+        e.usage.put_for_tests(&crate::usage::codex_key(a2.config_dir.as_deref()), &json!({
+            "available": true,
+            "limits": [{ "kind": "weekly_all", "group": "codex", "label": "7 d", "percent": 100.0, "is_active": true, "resets_at": r_sooner }]
+        }), std::time::Duration::ZERO);
+
+        // All subscriptions limited: pick soonest reset (openai-2), never the metered API key.
+        let opts = options(&e, &org);
+        let sol = opts["tiers"].as_array().unwrap().iter().find(|t| t["tier"] == "sol").unwrap();
+        assert_eq!(sol["by_room"], json!(["openai-2", "openai-1"]));
+        assert_eq!(crate::org_accounts::best_allowed(&e, &org, "sol").as_deref(), Some("openai-2"));
+
+        // Now add a third account with room (20%, resets far in 5d): room MUST beat sooner-resetting limited accounts.
+        let a3 = sub("openai", "openai-3", "a3@example.com", "authenticated");
+        let (e2, org2) = codex_engine(false, vec![a1.clone(), a2.clone(), a3.clone(), key]);
+        let r_far = crate::util::iso(Utc::now() + chrono::Duration::days(5));
+        e2.usage.put_for_tests(&crate::usage::codex_key(a1.config_dir.as_deref()), &json!({
+            "available": true,
+            "limits": [{ "kind": "weekly_all", "group": "codex", "label": "7 d", "percent": 100.0, "is_active": true, "resets_at": r_later }]
+        }), std::time::Duration::ZERO);
+        e2.usage.put_for_tests(&crate::usage::codex_key(a2.config_dir.as_deref()), &json!({
+            "available": true,
+            "limits": [{ "kind": "weekly_all", "group": "codex", "label": "7 d", "percent": 100.0, "is_active": true, "resets_at": r_sooner }]
+        }), std::time::Duration::ZERO);
+        e2.usage.put_for_tests(&crate::usage::codex_key(a3.config_dir.as_deref()), &json!({
+            "available": true,
+            "limits": [{ "kind": "weekly_all", "group": "codex", "label": "7 d", "percent": 20.0, "is_active": false, "resets_at": r_far }]
+        }), std::time::Duration::ZERO);
+        let opts2 = options(&e2, &org2);
+        let sol2 = opts2["tiers"].as_array().unwrap().iter().find(|t| t["tier"] == "sol").unwrap();
+        assert_eq!(sol2["by_room"], json!(["openai-3", "openai-2", "openai-1"]));
+        assert!(opts2["limit_warnings"].get("sol").is_none(), "tier has room via openai-3, so no tier-wide limit warning");
+        assert_eq!(crate::org_accounts::best_allowed(&e2, &org2, "sol").as_deref(), Some("openai-3"));
+    }
+
+    #[test]
+    fn options_omits_tier_when_no_account_is_signed_in_and_keeps_exhausted_agy_native() {
+        let out_acct = sub("openai", "openai-1", "a1@example.com", "signed_out");
+        let (e, org) = codex_engine(false, vec![out_acct]);
+        let opts = options(&e, &org);
+        assert!(opts["tiers"].as_array().unwrap().iter().all(|t| t["tier"] != "sol"), "no signed-in Codex account omits sol");
+        assert_eq!(crate::org_accounts::best_allowed(&e, &org, "sol"), None);
+
+        // Antigravity native exhausted with no profile: hydrogen stays offered with native_limit_warning.
+        let reset = crate::util::iso(Utc::now() + chrono::Duration::hours(12));
+        let (e_agy, org_agy) = codex_engine(true, vec![]);
+        e_agy.usage.put_for_tests("agy", &json!({
+            "available": true,
+            "limits": [{ "group": "gemini-5h", "label": "Gemini Models · Five Hour", "percent": 100.0, "resets_at": reset }]
+        }), std::time::Duration::ZERO);
+        let opts_agy = options(&e_agy, &org_agy);
+        let hyd = opts_agy["tiers"].as_array().unwrap().iter().find(|t| t["tier"] == "hydrogen")
+            .expect("exhausted native Antigravity must remain offered for hire");
+        assert_eq!(hyd["default_ok"], json!(true));
+        assert_eq!(hyd["native_ok"], json!(false));
+        assert_eq!(hyd["by_room"], json!(["google/primary"]));
+        assert_eq!(hyd["native_limit_warning"]["account"], json!("google/primary"));
+    }
+}

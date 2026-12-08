@@ -12111,3 +12111,121 @@ mod agy_soft_end_tests {
 #[cfg(test)]
 #[path = "actor_read_claim_tests.rs"]
 mod read_claim_tests;
+
+#[cfg(test)]
+mod account_gate_pg_tests {
+    use super::*;
+    use crate::accounts::{AccountInfo, Accounts};
+    use crate::providers::catalog;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires an isolated orginbox_queue_fixture database"]
+    async fn account_gate_allows_limited_agy_and_muse_to_try_turn_while_keeping_other_gates() {
+        let url = std::env::var("ORGTREE_ORGINBOX_TEST_URL").expect("explicit synthetic fixture URL");
+        let cfg: tokio_postgres::Config = url.parse().unwrap();
+        assert_eq!(cfg.get_dbname(), Some("orginbox_queue_fixture"));
+        assert_eq!(cfg.get_user(), Some("orginbox_queue_fixture"));
+        let (mut c, connection) = cfg.connect(tokio_postgres::NoTls).await.unwrap();
+        tokio::spawn(async move { let _ = connection.await; });
+        c.batch_execute("DROP SCHEMA IF EXISTS ot CASCADE; DROP TABLE IF EXISTS public.ot_migrations").await.unwrap();
+        crate::migrate::run(&mut c, &|_| {}).await.unwrap();
+
+        let root = PathBuf::from(std::env::var("ORGTREE_ORGINBOX_TEST_ROOT").expect("owned engine root"));
+        let g2_home = root.join("synthetic-google-2");
+        let _ = std::fs::create_dir_all(g2_home.join(".gemini"));
+        let _ = std::fs::write(g2_home.join(".gemini").join("oauth_token.json"), b"{}");
+        let mut engine = Engine::for_tests(root);
+        let mgr = deadpool_postgres::Manager::from_config(
+            cfg,
+            tokio_postgres::NoTls,
+            deadpool_postgres::ManagerConfig { recycling_method: deadpool_postgres::RecyclingMethod::Fast },
+        );
+        Arc::get_mut(&mut engine).unwrap().db = deadpool_postgres::Pool::builder(mgr)
+            .max_size(8)
+            .runtime(deadpool_postgres::Runtime::Tokio1)
+            .build()
+            .unwrap();
+
+        let org_id: i64 = c.query_one(
+            "INSERT INTO ot.orgs(uuid,slug,name,settings) VALUES(gen_random_uuid(),'gate-fixture','Gate Fixture','{}') RETURNING id",
+            &[],
+        ).await.unwrap().get(0);
+        engine.orgs.insert(crate::orgs::provisional(org_id, "gate-fixture".into(), "gate-fixture".into(), "Gate Fixture".into()));
+
+        let future = Utc::now() + chrono::Duration::hours(6);
+        let mut google_marks = HashMap::new();
+        google_marks.insert("agy:gemini".to_string(), (future, "observed".to_string()));
+        let mut muse_marks = HashMap::new();
+        muse_marks.insert(catalog::muse_pool("wonder"), (future, "observed".to_string()));
+
+        let g2 = AccountInfo {
+            id: "google-2".into(), provider: "google".into(), kind: "subscription".into(),
+            label: "google-2".into(), email: None, tint_ordinal: 0, auth: "authenticated".into(),
+            config_dir: Some(g2_home.to_string_lossy().into_owned()), enabled: true, origin_org: None,
+            marks: google_marks, ord: 0, ambient: false, credential: 0, harness: None,
+        };
+        let m1 = AccountInfo {
+            id: "muse-1".into(), provider: "muse".into(), kind: "subscription".into(),
+            label: "muse-1".into(), email: None, tint_ordinal: 0, auth: "authenticated".into(),
+            config_dir: Some("synthetic/muse-1".into()), enabled: true, origin_org: None,
+            marks: muse_marks, ord: 0, ambient: false, credential: 0, harness: None,
+        };
+        let inactive = AccountInfo {
+            id: "google-off".into(), provider: "google".into(), kind: "subscription".into(),
+            label: "google-off".into(), email: None, tint_ordinal: 0, auth: "authenticated".into(),
+            config_dir: Some("synthetic/google-off".into()), enabled: false, origin_org: None,
+            marks: HashMap::new(), ord: 1, ambient: false, credential: 0, harness: None,
+        };
+        Arc::get_mut(&mut engine).unwrap().accounts = Accounts::for_tests(vec![g2, m1, inactive]);
+
+        // Exhaust native Antigravity gemini-5h window.
+        engine.usage.put_for_tests("agy", &json!({
+            "available": true,
+            "limits": [{ "group": "gemini-5h", "percent": 100.0, "resets_at": iso(future) }]
+        }), std::time::Duration::ZERO);
+
+        let build = |name: &str, tier: &str, provider: &str, account: Option<&str>| {
+            let engine = engine.clone();
+            let name = name.to_string();
+            let tier = tier.to_string();
+            let provider = provider.to_string();
+            let account = account.map(str::to_string);
+            async move {
+                let client = engine.db.get().await.unwrap();
+                let id: i64 = client.query_one(
+                    "INSERT INTO ot.agents(org_id,name,tier,provider,account,state,born) VALUES($1,$2,$3,$4,$5,'live','2026-12-08') RETURNING id",
+                    &[&org_id, &name, &tier, &provider, &account],
+                ).await.unwrap().get(0);
+                let row = client.query_one(
+                    "SELECT name, coalesce((extra->>'cost_seen')::float8, 0), tier, extra->'cache_receipt', kind FROM ot.agents WHERE id = $1",
+                    &[&id],
+                ).await.unwrap();
+                let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+                let handle = Arc::new(crate::runtime::AgentHandle {
+                    id, org_id, tx,
+                    view: arc_swap::ArcSwap::from_pointee(json!({})),
+                    helpers: arc_swap::ArcSwap::from_pointee(json!({})),
+                });
+                let actor = Actor::new(engine.clone(), handle, Startup { connection: client, row }).await.unwrap();
+                let ctx = actor.load_ctx().await.unwrap();
+                (actor, ctx)
+            }
+        };
+
+        // 1. Native Antigravity at 100%: account_gate must allow trying the turn (no pre-turn refusal).
+        let (a_agy_nat, ctx_agy_nat) = build("agy-nat", "hydrogen", "google", None).await;
+        assert!(a_agy_nat.account_gate(&ctx_agy_nat, None).is_ok(), "exhausted native Antigravity must be allowed to try its turn");
+
+        // 2. Registered Antigravity profile marked limited: must allow trying the turn.
+        let (a_agy_prof, ctx_agy_prof) = build("agy-prof", "hydrogen", "google", Some("google-2")).await;
+        assert!(a_agy_prof.account_gate(&ctx_agy_prof, None).is_ok(), "marked Antigravity profile must be allowed to try its turn");
+
+        // 3. Registered Muse account marked limited: must allow trying the turn.
+        let (a_muse, ctx_muse) = build("muse-lim", "wonder", "muse", Some("muse-1")).await;
+        assert!(a_muse.account_gate(&ctx_muse, None).is_ok(), "marked Muse account must be allowed to try its turn");
+
+        // 4. Control: inactive account is STILL refused by account_gate.
+        let (a_off, ctx_off) = build("agy-off", "hydrogen", "google", Some("google-off")).await;
+        assert!(a_off.account_gate(&ctx_off, None).is_err(), "inactive account must stay refused");
+    }
+}

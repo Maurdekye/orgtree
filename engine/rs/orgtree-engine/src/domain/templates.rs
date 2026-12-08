@@ -2015,6 +2015,56 @@ mod tests {
         // sonnet has no readings: the provider's own sign-in, as before
         assert_eq!(p[3].account.as_deref(), Some("primary"));
     }
+
+    #[test]
+    fn avail_and_plan_keep_at_limit_tiers_and_prefer_room_then_soonest_reset() {
+        let root = std::env::temp_dir().join(format!("orgtree-tpl-limit-{}", uuid::Uuid::new_v4()));
+        let mut engine = Engine::for_tests(root);
+        let sub = |id: &str| crate::accounts::AccountInfo {
+            id: id.into(), provider: "openai".into(), kind: "subscription".into(),
+            label: id.into(), email: None, tint_ordinal: 0, auth: "authenticated".into(),
+            config_dir: Some(format!("synthetic/{id}")), enabled: true, origin_org: None,
+            marks: Default::default(), ord: 0, ambient: false, credential: 0, harness: None,
+        };
+        let a1 = sub("openai-1");
+        let a2 = sub("openai-2");
+        std::sync::Arc::get_mut(&mut engine).unwrap().accounts = crate::accounts::Accounts::for_tests(vec![a1.clone(), a2.clone()]);
+        let mut st = crate::providers::State { probed: true, ..Default::default() };
+        st.codex = crate::providers::CliStatus {
+            installed: true, connected: false, path: Some(std::env::current_exe().unwrap()), ..Default::default()
+        };
+        engine.providers.state.store(std::sync::Arc::new(st));
+        let now = chrono::Utc::now();
+        let r_late = crate::util::iso(now + chrono::Duration::hours(48));
+        let r_soon = crate::util::iso(now + chrono::Duration::hours(2));
+        engine.usage.put_for_tests(&crate::usage::codex_key(a1.config_dir.as_deref()), &json!({
+            "available": true,
+            "limits": [{ "kind": "weekly_all", "group": "codex", "label": "7 d", "percent": 100.0, "is_active": true, "resets_at": r_late }]
+        }), std::time::Duration::ZERO);
+        engine.usage.put_for_tests(&crate::usage::codex_key(a2.config_dir.as_deref()), &json!({
+            "available": true,
+            "limits": [{ "kind": "weekly_all", "group": "codex", "label": "7 d", "percent": 100.0, "is_active": true, "resets_at": r_soon }]
+        }), std::time::Duration::ZERO);
+
+        let av = avail(&engine, "tpl-limit-org");
+        assert!(av.tiers.contains_key("sol"), "template avail must retain sol when all signed-in accounts are at limit");
+        let tpl: Template = serde_json::from_value(json!({
+            "id": "t", "name": "t",
+            "agents": [{ "name": "lead", "tier": "sol" }]
+        })).unwrap();
+        let (planned, blocked) = plan(&tpl, &Choices::default(), &av, &[]).unwrap();
+        assert!(blocked.is_empty(), "lead must not be blocked when signed-in accounts are at limit: {blocked:?}");
+        assert_eq!(planned[0].account.as_deref(), Some("openai-2"), "when all limited, pick soonest reset");
+
+        // Now give openai-1 room (20%, resets far in 48h) while openai-2 stays at 100% (resets in 2h): room must beat soonest limited.
+        engine.usage.put_for_tests(&crate::usage::codex_key(a1.config_dir.as_deref()), &json!({
+            "available": true,
+            "limits": [{ "kind": "weekly_all", "group": "codex", "label": "7 d", "percent": 20.0, "is_active": false, "resets_at": r_late }]
+        }), std::time::Duration::ZERO);
+        let av2 = avail(&engine, "tpl-limit-org");
+        let (planned2, _) = plan(&tpl, &Choices::default(), &av2, &[]).unwrap();
+        assert_eq!(planned2[0].account.as_deref(), Some("openai-1"), "account with room must beat limited account even if limited resets sooner");
+    }
 }
 
 #[cfg(test)]

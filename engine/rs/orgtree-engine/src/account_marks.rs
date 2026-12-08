@@ -418,3 +418,142 @@ pub async fn clear(
     refreshed(engine, Ok(1)).await;
     Ok(with(base, serde_json::json!({ "result": "cleared", "was_expired": expired, "cleared": cleared, "kept": kept, "audit": entry })))
 }
+
+#[cfg(test)]
+mod room_and_thaw_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn openai_credits_allow_clearing_plan_marks_at_100_percent() {
+        let reset = crate::util::iso(Utc::now() + chrono::Duration::hours(36));
+        let bar = json!([{ "kind": "weekly_all", "group": "codex", "label": "7 d", "percent": 100.0, "is_active": true, "resets_at": reset }]);
+        let bare = json!({ "available": true, "limits": bar });
+        assert!(!usage_allows("openai", "default", Some("seven_day"), &bare));
+        assert!(!usage_allows("openai", "openai-plan", None, &bare));
+
+        let zero = json!({ "available": true, "limits": bar, "credits": { "balance": 0.0, "unit": "credits", "unlimited": false } });
+        assert!(!usage_allows("openai", "default", Some("seven_day"), &zero));
+
+        let funded = json!({ "available": true, "limits": bar, "credits": { "balance": 5.0, "unit": "credits", "unlimited": false } });
+        assert!(usage_allows("openai", "default", Some("seven_day"), &funded), "balance > 0 must clear default mark");
+        assert!(usage_allows("openai", "openai-plan", None, &funded), "balance > 0 must clear openai-plan mark");
+        assert!(!usage_allows("openai", "reserve", None, &funded), "unsupported reserve pool stays untouched");
+
+        let unlimited = json!({ "available": true, "limits": bar, "credits": { "balance": null, "unit": "credits", "unlimited": true } });
+        assert!(usage_allows("openai", "default", None, &unlimited), "unlimited credits must clear default mark");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires an isolated orginbox_queue_fixture database"]
+    async fn fresh_usage_with_room_thaws_limit_frozen_agents_respecting_race_causes_and_auto_resume() {
+        let url = std::env::var("ORGTREE_ORGINBOX_TEST_URL").expect("explicit synthetic fixture URL");
+        let cfg: tokio_postgres::Config = url.parse().unwrap();
+        assert_eq!(cfg.get_dbname(), Some("orginbox_queue_fixture"));
+        assert_eq!(cfg.get_user(), Some("orginbox_queue_fixture"));
+        let (mut c, connection) = cfg.connect(tokio_postgres::NoTls).await.unwrap();
+        tokio::spawn(async move { let _ = connection.await; });
+        c.batch_execute("DROP SCHEMA IF EXISTS ot CASCADE; DROP TABLE IF EXISTS public.ot_migrations").await.unwrap();
+        crate::migrate::run(&mut c, &|_| {}).await.unwrap();
+
+        let root = std::path::PathBuf::from(std::env::var("ORGTREE_ORGINBOX_TEST_ROOT").expect("owned engine root"));
+        let mut engine = Engine::for_tests(root.clone());
+        let mgr = deadpool_postgres::Manager::from_config(
+            cfg,
+            tokio_postgres::NoTls,
+            deadpool_postgres::ManagerConfig { recycling_method: deadpool_postgres::RecyclingMethod::Fast },
+        );
+        std::sync::Arc::get_mut(&mut engine).unwrap().db = deadpool_postgres::Pool::builder(mgr)
+            .max_size(8)
+            .runtime(deadpool_postgres::Runtime::Tokio1)
+            .build()
+            .unwrap();
+
+        let org_auto: i64 = c
+            .query_one("INSERT INTO ot.orgs(uuid,slug,name,settings) VALUES(gen_random_uuid(),'thaw-auto','Thaw Auto','{\"auto_resume\":true}') RETURNING id", &[])
+            .await.unwrap().get(0);
+        let org_manual: i64 = c
+            .query_one("INSERT INTO ot.orgs(uuid,slug,name,settings) VALUES(gen_random_uuid(),'thaw-manual','Thaw Manual','{\"auto_resume\":false}') RETURNING id", &[])
+            .await.unwrap().get(0);
+        engine.orgs.insert(crate::orgs::provisional(org_auto, "thaw-auto".into(), "thaw-auto".into(), "Thaw Auto".into()));
+        engine.orgs.insert(crate::orgs::provisional(org_manual, "thaw-manual".into(), "thaw-manual".into(), "Thaw Manual".into()));
+
+        let profile_dir = root.join("openai-1-profile").to_string_lossy().to_string();
+        c.execute(
+            "INSERT INTO ot.accounts(id,provider,kind,label,identity,tint_ordinal,auth,config_dir,enabled,ord)
+             VALUES('openai-1','openai','subscription','openai-1','{}'::jsonb,0,'authenticated',$1,true,0)",
+            &[&profile_dir],
+        ).await.unwrap();
+        let now = Utc::now();
+        let observed = now - chrono::Duration::seconds(2);
+        let older_at = crate::util::iso(observed - chrono::Duration::seconds(60));
+        let newer_at = crate::util::iso(observed + chrono::Duration::seconds(1));
+        let future = crate::util::iso(now + chrono::Duration::hours(24));
+
+        c.execute(
+            "INSERT INTO ot.account_marks(account,pool,until,provenance,win,at) VALUES('openai-1','default',$1,'observed','seven_day',$2)",
+            &[&(now + chrono::Duration::hours(24)), &(observed - chrono::Duration::seconds(60))],
+        ).await.unwrap();
+        engine.accounts.reload(&engine).await.unwrap();
+
+        let insert_agent = |org_id: i64, name: &str, frozen: Value| {
+            let c = &c;
+            let name = name.to_string();
+            async move {
+                c.query_one(
+                    "INSERT INTO ot.agents(org_id,name,tier,provider,account,state,born,frozen,limit_locked)
+                     VALUES($1,$2,'sol','openai','openai-1','live','2026-12-08',$3,true) RETURNING id",
+                    &[&org_id, &name, &frozen],
+                ).await.unwrap().get::<_, i64>(0)
+            }
+        };
+        let older_id = insert_agent(org_auto, "frozen-older", json!({
+            "at": older_at, "until": future, "limit": true, "account": "openai-1", "resume_texts": ["retry me"]
+        })).await;
+        let newer_id = insert_agent(org_auto, "frozen-newer", json!({
+            "at": newer_at, "until": future, "limit": true, "account": "openai-1"
+        })).await;
+        let auth_id = insert_agent(org_auto, "frozen-auth", json!({
+            "at": older_at, "until": null, "limit": false, "cause": "auth", "account": "openai-1"
+        })).await;
+        let manual_id = insert_agent(org_manual, "frozen-manual", json!({
+            "at": older_at, "until": future, "limit": true, "account": "openai-1"
+        })).await;
+
+        // Fresh read with OpenAI credits > 0 while 7 d bar stays 100%: must clear mark AND thaw older_id only.
+        let credits_reading = json!({
+            "available": true,
+            "limits": [{ "kind": "weekly_all", "group": "codex", "label": "7 d", "percent": 100.0, "is_active": true, "resets_at": future }],
+            "credits": { "balance": 20.0, "unit": "credits", "unlimited": false },
+        });
+        profile_usage(&engine, "openai", Some(&profile_dir), observed, &credits_reading).await;
+
+        let is_frozen = |id: i64| {
+            let c = &c;
+            async move {
+                c.query_one("SELECT frozen IS NOT NULL FROM ot.agents WHERE id = $1", &[&id]).await.unwrap().get::<_, bool>(0)
+            }
+        };
+        assert!(!is_frozen(older_id).await, "older limit-frozen agent must thaw when fresh usage shows OpenAI credits room");
+        assert!(is_frozen(newer_id).await, "newer refusal after observed start must stay frozen");
+        assert!(is_frozen(auth_id).await, "auth-frozen agent must not thaw from usage room");
+        assert!(is_frozen(manual_id).await, "org with auto_resume=false must not auto-thaw");
+
+        let wake: Option<String> = c.query_opt(
+            "SELECT body FROM ot.mail WHERE org_id = $1 AND recipient_agent_id = $2 ORDER BY id DESC LIMIT 1",
+            &[&org_auto, &older_id],
+        ).await.unwrap().map(|r| r.get(0));
+        assert!(wake.as_deref().is_some_and(|b| b.contains("retry me")), "thaw must replay held request: {wake:?}");
+
+        // Second scenario: ordinary < 100% read without extra credits also thaws a newly limit-frozen seat.
+        let older_2 = insert_agent(org_auto, "frozen-older-bar", json!({
+            "at": older_at, "until": future, "limit": true, "account": "openai-1"
+        })).await;
+        let bar_room = json!({
+            "available": true,
+            "limits": [{ "kind": "weekly_all", "group": "codex", "label": "7 d", "percent": 15.0, "is_active": false, "resets_at": future }],
+        });
+        profile_usage(&engine, "openai", Some(&profile_dir), observed, &bar_room).await;
+        assert!(!is_frozen(older_2).await, "limit-frozen agent must thaw when fresh usage bar drops under 100%");
+    }
+}

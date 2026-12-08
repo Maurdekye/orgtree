@@ -4929,3 +4929,194 @@ async fn pending_actor(tx: &Transaction<'_>, org: i64, intent: &Value) -> Result
 #[cfg(test)]
 #[path = "chain_depth_tests.rs"]
 mod chain_depth_tests;
+
+#[cfg(test)]
+mod hire_at_limit_pg_tests {
+    use super::*;
+    use crate::accounts::{AccountInfo, Accounts};
+    use crate::providers::{CliStatus, State, muse_models::{MuseCatalog, MuseModel}};
+
+    fn sub_acct(provider: &str, id: &str, auth: &str) -> AccountInfo {
+        AccountInfo {
+            id: id.into(), provider: provider.into(), kind: "subscription".into(),
+            label: id.into(), email: Some(format!("{id}@example.com")), tint_ordinal: 0,
+            auth: auth.into(), config_dir: Some(format!("synthetic/{id}")),
+            enabled: true, origin_org: None, marks: Default::default(), ord: 0,
+            ambient: false, credential: 0, harness: None,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires an isolated orginbox_queue_fixture database"]
+    async fn hire_rehire_staff_and_quick_staff_allow_at_limit_refuse_signed_out_and_keep_switch_model_strict() {
+        let url = std::env::var("ORGTREE_ORGINBOX_TEST_URL").expect("explicit synthetic fixture URL");
+        let cfg: tokio_postgres::Config = url.parse().unwrap();
+        assert_eq!(cfg.get_dbname(), Some("orginbox_queue_fixture"));
+        assert_eq!(cfg.get_user(), Some("orginbox_queue_fixture"));
+        let (mut c, connection) = cfg.connect(tokio_postgres::NoTls).await.unwrap();
+        tokio::spawn(async move { let _ = connection.await; });
+        c.batch_execute("DROP SCHEMA IF EXISTS ot CASCADE; DROP TABLE IF EXISTS public.ot_migrations").await.unwrap();
+        crate::migrate::run(&mut c, &|_| {}).await.unwrap();
+
+        let root = std::path::PathBuf::from(std::env::var("ORGTREE_ORGINBOX_TEST_ROOT").expect("owned engine root"));
+        let mut engine = Engine::for_tests(root);
+        Arc::get_mut(&mut engine).unwrap().settings = crate::settings::AppSettings::new(json!({
+            "runtime": { "quick_staff_behavior": "top_level" }
+        }));
+        let mgr = deadpool_postgres::Manager::from_config(
+            cfg,
+            tokio_postgres::NoTls,
+            deadpool_postgres::ManagerConfig { recycling_method: deadpool_postgres::RecyclingMethod::Fast },
+        );
+        Arc::get_mut(&mut engine).unwrap().db = deadpool_postgres::Pool::builder(mgr)
+            .max_size(8)
+            .runtime(deadpool_postgres::Runtime::Tokio1)
+            .build()
+            .unwrap();
+
+        let org_id: i64 = c.query_one(
+            "INSERT INTO ot.orgs(uuid,slug,name,settings) VALUES(gen_random_uuid(),'hire-limit-org','Hire Limit Org','{}') RETURNING id",
+            &[],
+        ).await.unwrap().get(0);
+        let org = Arc::new(crate::orgs::provisional(org_id, "hire-limit-org".into(), "hire-limit-org".into(), "Hire Limit Org".into()));
+        engine.orgs.insert((*org).clone());
+
+        let future = chrono::Utc::now() + chrono::Duration::hours(24);
+        let reset = crate::util::iso(future);
+        let o1 = sub_acct("openai", "openai-1", "authenticated");
+        let o_out = sub_acct("openai", "openai-out", "signed_out");
+        let g2 = sub_acct("google", "google-2", "authenticated");
+        let mut m1 = sub_acct("muse", "muse-1", "authenticated");
+        m1.marks.insert(catalog::muse_pool("wonder"), (future, "observed".into()));
+        Arc::get_mut(&mut engine).unwrap().accounts = Accounts::for_tests(vec![o1.clone(), o_out, g2.clone(), m1.clone()]);
+
+        let mut st = State { probed: true, ..Default::default() };
+        let exe = Some(std::env::current_exe().unwrap());
+        st.claude = CliStatus { installed: true, connected: false, path: exe.clone(), ..Default::default() };
+        st.codex = CliStatus { installed: true, connected: false, path: exe.clone(), ..Default::default() };
+        st.agy = CliStatus { installed: true, connected: true, path: exe.clone(), ..Default::default() };
+        st.muse = CliStatus { installed: true, connected: false, path: exe, ..Default::default() };
+        let wonder_model = MuseModel {
+            id: catalog::model_for("wonder", None), is_default: true, variants: vec!["high".into()],
+            default_effort: None, context: None, output: None, account_row: true,
+        };
+        crate::providers::muse_login_seen(&engine, "muse-1", Ok(&crate::providers::muse_models::MuseProbe {
+            account_state: Some("accountLogin".into()),
+            catalog: Some(MuseCatalog { source: "providerCatalog".into(), models: vec![wonder_model] }),
+            ..Default::default()
+        }));
+        engine.providers.state.store(Arc::new(st));
+
+        // Exhaust openai-1 (7 d 100%), agy primary (gemini-5h 100%), and google-2 (gemini-5h 100%).
+        engine.usage.put_for_tests(&crate::usage::codex_key(o1.config_dir.as_deref()), &json!({
+            "available": true,
+            "limits": [{ "kind": "weekly_all", "group": "codex", "label": "7 d", "percent": 100.0, "is_active": true, "resets_at": reset }]
+        }), std::time::Duration::ZERO);
+        engine.usage.put_for_tests("agy", &json!({
+            "available": true,
+            "limits": [{ "group": "gemini-5h", "label": "Gemini Models · Five Hour", "percent": 100.0, "resets_at": reset }]
+        }), std::time::Duration::ZERO);
+        engine.usage.put_for_tests("agy:google-2", &json!({
+            "available": true,
+            "limits": [{ "group": "gemini-5h", "label": "Gemini Models · Five Hour", "percent": 100.0, "resets_at": reset }]
+        }), std::time::Duration::ZERO);
+
+        // 1. User hire of sol with omitted account: auto-places on signed-in openai-1 (at 100%) and returns warning.
+        let h1 = run(&engine, &org, Actor::User, &json!({
+            "op": "hire", "name": "lead", "tier": "sol", "grant": 40, "charter": "Lead team."
+        })).await.expect("user hire on at-limit Codex must succeed");
+        assert_eq!(h1["node"], json!("lead"));
+        let lead_acct: Option<String> = c.query_one("SELECT account FROM ot.agents WHERE org_id=$1 AND name='lead'", &[&org_id]).await.unwrap().get(0);
+        assert_eq!(lead_acct.as_deref(), Some("openai-1"));
+        assert_eq!(h1["limit_warning"]["account"], json!("openai-1"));
+        assert!(h1["warnings"].as_array().is_some_and(|w| w.iter().any(|s| s.as_str().unwrap_or("").contains("openai-1") && s.as_str().unwrap_or("").contains("7 d"))),
+            "hire warnings must name account & window: {h1}");
+
+        // 2. Agent hire (orgtree_hire path) on explicit at-limit openai-1 also succeeds with warning.
+        let lead_id: i64 = c.query_one("SELECT id FROM ot.agents WHERE org_id=$1 AND name='lead'", &[&org_id]).await.unwrap().get(0);
+        let h2 = run(&engine, &org, Actor::Agent { id: lead_id, name: "lead".into() }, &json!({
+            "op": "hire", "name": "worker-1", "tier": "sol", "parent": "lead", "grant": 0, "index": 0,
+            "charter": "Work.", "account": "openai-1",
+            "add_dirs": [], "org_visibility": "self",
+            "tools": { "bash": false, "web": false, "edit": false, "subagents": false, "mcp": [] }
+        })).await.expect("agent hire on at-limit Codex must succeed");
+        assert_eq!(h2["limit_warning"]["account"], json!("openai-1"));
+
+        // 3. Antigravity hire on exhausted google-2 and google/primary succeeds; switch_model to google-2 STILL refuses.
+        let h_agy = run(&engine, &org, Actor::User, &json!({
+            "op": "hire", "name": "agy-worker", "tier": "hydrogen", "grant": 0, "charter": "Agy.", "account": "google-2"
+        })).await.expect("hire on exhausted Antigravity profile must succeed");
+        assert_eq!(h_agy["limit_warning"]["account"], json!("google-2"));
+        let h_agy_prim = run(&engine, &org, Actor::User, &json!({
+            "op": "hire", "name": "agy-primary", "tier": "hydrogen", "grant": 0, "charter": "Agy primary.", "account": "google/primary"
+        })).await.expect("hire on exhausted Antigravity primary must succeed");
+        assert_eq!(h_agy_prim["limit_warning"]["account"], json!("google/primary"));
+        let sw_agy = run(&engine, &org, Actor::User, &json!({
+            "op": "switch_model", "node": "lead", "tier": "hydrogen", "account": "google-2"
+        })).await;
+        assert!(sw_agy.is_err(), "switch_model onto exhausted google-2 must remain refused");
+
+        // 4. Muse hire on marked muse-1 succeeds; switch_model onto muse-1 STILL refuses.
+        let h_muse = run(&engine, &org, Actor::User, &json!({
+            "op": "hire", "name": "muse-worker", "tier": "wonder", "grant": 0, "charter": "Muse.", "account": "muse-1"
+        })).await.expect("hire on marked Muse account must succeed");
+        assert_eq!(h_muse["limit_warning"]["account"], json!("muse-1"));
+        let sw_muse = run(&engine, &org, Actor::User, &json!({
+            "op": "switch_model", "node": "lead", "tier": "wonder", "account": "muse-1"
+        })).await;
+        assert!(sw_muse.is_err(), "switch_model onto marked muse-1 must remain refused");
+
+        // 5. Rehire of retired worker-1 on at-limit openai-1 succeeds with warning.
+        run(&engine, &org, Actor::User, &json!({ "op": "retire", "node": "worker-1" })).await.unwrap();
+        let rh = run(&engine, &org, Actor::User, &json!({ "op": "rehire", "node": "worker-1" }))
+            .await.expect("rehire on at-limit openai-1 must succeed");
+        assert_eq!(rh["limit_warning"]["account"], json!("openai-1"));
+        assert!(rh["warnings"].as_array().is_some_and(|w| w.iter().any(|s| s.as_str().unwrap_or("").contains("openai-1"))),
+            "rehire warnings must carry limit warning: {rh}");
+
+        // 6. orgtree_staff on at-limit sol succeeds with warning.
+        let stf = crate::domain::staffing::staff(&engine, &org, (lead_id, "lead", 1), &json!({
+            "action": "create", "title": "Fix bug", "objective": "Problem. Solution.",
+            "name": "staffed-1", "tier": "sol", "grant": 0, "charter": "Fix.", "index": 1,
+            "add_dirs": [], "org_visibility": "self",
+            "tools": { "bash": false, "web": false, "edit": false, "subagents": false, "mcp": [] }
+        })).await.expect("orgtree_staff on at-limit Codex must succeed");
+        assert_eq!(stf["limit_warning"]["account"], json!("openai-1"));
+
+        // 7. Quick Staff preview & commit on at-limit sol succeed.
+        let wi = crate::domain::docket::create(&engine, &org, &crate::domain::docket::Who::User, &json!({
+            "title": "Backlog ticket", "objective": "Problem. Solution.", "status": "backlogged", "owner": "lead"
+        })).await.unwrap();
+        let slug = wi["slug"].as_str().unwrap().to_string();
+        let prev = crate::domain::staffing::quick_preview(&engine, &org, &slug).await.unwrap();
+        let prev_sol = prev["models"].as_array().unwrap().iter().find(|m| m["tier"] == "sol")
+            .expect("quick_preview must keep sol when openai-1 is at limit");
+        assert_eq!(prev_sol["accounts"][0]["id"], json!("openai-1"));
+        assert_eq!(prev_sol["accounts"][0]["limit_warning"]["account"], json!("openai-1"));
+        let qc = crate::domain::staffing::quick_commit(&engine, &org, &slug, &json!({
+            "mode": prev["mode"], "configured_mode": prev["configured_mode"], "owner": prev["owner"],
+            "tier": "sol", "account": "openai-1", "request_id": "req-1"
+        })).await.expect("quick_commit on at-limit openai-1 must succeed");
+        assert_eq!(qc["limit_warning"]["account"], json!("openai-1"));
+
+        // 8. Signed-out refusals on probed engine: no signed-in Claude account, and explicit signed-out openai-out.
+        let no_claude = run(&engine, &org, Actor::User, &json!({
+            "op": "hire", "name": "no-claude", "tier": "opus", "grant": 0, "charter": "Claude."
+        })).await;
+        let err_claude = format!("{:#}", no_claude.expect_err("hire with no signed-in Claude account must refuse"));
+        assert!(err_claude.to_lowercase().contains("signed in"), "clear signed-in refusal: {err_claude}");
+
+        let explicit_out = run(&engine, &org, Actor::User, &json!({
+            "op": "hire", "name": "out-sol", "tier": "sol", "grant": 0, "charter": "Sol.", "account": "openai-out"
+        })).await;
+        let err_out = format!("{:#}", explicit_out.expect_err("hire on explicitly signed-out account must refuse"));
+        assert!(err_out.to_lowercase().contains("signed in"), "clear signed-out refusal: {err_out}");
+
+        // 9. Unprobed engine fixture (st.probed == false) must NOT refuse hires.
+        engine.providers.state.store(Arc::new(State::default()));
+        let unprobed = run(&engine, &org, Actor::User, &json!({
+            "op": "hire", "name": "unprobed-opus", "tier": "opus", "grant": 0, "charter": "Unprobed."
+        })).await;
+        assert!(unprobed.is_ok(), "unprobed fixture must still allow hires: {unprobed:?}");
+    }
+}

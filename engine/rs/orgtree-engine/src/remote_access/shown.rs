@@ -297,7 +297,7 @@ mod tests {
     async fn an_answer_passes_the_filter_when_it_is_json_and_goes_as_it_is_otherwise() {
         use axum::response::IntoResponse;
         let root = std::env::temp_dir().join(format!("orgtree-shown-{}", uuid::Uuid::new_v4()));
-        let engine = Engine::for_tests(root);
+        let engine = Engine::for_tests(root.clone());
         crate::providers::set_agy_email(&engine, "sam@example.com");
         let json = || axum::Json(json!({ "accounts": [{ "id": "a", "label": "sam@example.com", "email": "x@y.zz", "bound": [1] }], "note": "ask sam@example.com" })).into_response();
         // an app-wide answer: no address at all, nothing of where else (the list of uses is sent empty, marked as not shown)
@@ -315,5 +315,40 @@ mod tests {
         // what is not JSON goes as it is, an address in it too
         let file = ([(axum::http::header::CONTENT_TYPE, "text/plain")], "sam@example.com").into_response();
         assert_eq!(body_of(answer(&engine, "/api/orgs/galaxy/nodes/1/file", file).await).await.1, "sam@example.com");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn staffing_limit_warnings_keep_account_ids_and_scrub_owner_emails() {
+        use axum::response::IntoResponse;
+        let root = std::env::temp_dir().join(format!("orgtree-shown-limit-{}", uuid::Uuid::new_v4()));
+        let mut engine = Engine::for_tests(root.clone());
+        let acc = crate::accounts::AccountInfo {
+            id: "openai-1".into(), provider: "openai".into(), kind: "subscription".into(),
+            label: "sam@example.com".into(), email: Some("sam@example.com".into()), tint_ordinal: 0,
+            auth: "authenticated".into(), config_dir: Some("synthetic/openai-1".into()),
+            enabled: true, origin_org: None, marks: Default::default(), ord: 0, ambient: false,
+            credential: 0, harness: None,
+        };
+        std::sync::Arc::get_mut(&mut engine).unwrap().accounts = crate::accounts::Accounts::for_tests(vec![acc.clone()]);
+        let mut st = crate::providers::State { probed: true, ..Default::default() };
+        st.codex = crate::providers::CliStatus {
+            installed: true, connected: false, path: Some(std::env::current_exe().unwrap()), ..Default::default()
+        };
+        engine.providers.state.store(std::sync::Arc::new(st));
+        let reset = crate::util::iso(chrono::Utc::now() + chrono::Duration::hours(24));
+        engine.usage.put_for_tests(&crate::usage::codex_key(acc.config_dir.as_deref()), &json!({
+            "available": true,
+            "limits": [{ "kind": "weekly_all", "group": "codex", "label": "7 d", "percent": 100.0, "is_active": true, "resets_at": reset }]
+        }), std::time::Duration::ZERO);
+        let opts = crate::domain::staffing::options(&engine, "galaxy");
+        let (_, body) = body_of(answer(&engine, "/api/orgs/galaxy/staffing-options", axum::Json(opts).into_response()).await).await;
+        let parsed: Value = serde_json::from_str(&body).unwrap();
+        let sol = parsed["tiers"].as_array().unwrap().iter().find(|t| t["tier"] == "sol")
+            .expect("sol present in remote staffing-options");
+        assert_eq!(sol["limit_warnings"][0]["account"], json!("openai-1"));
+        assert_eq!(sol["limit_warnings"][0]["window"], json!("7 d"));
+        assert!(!body.contains("sam@example.com"), "owner email must be scrubbed from remote staffing-options: {body}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

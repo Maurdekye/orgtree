@@ -2757,6 +2757,42 @@ mod room_tests {
         assert!(!room_in("muse", "wonder", &[w("session", 100.0, None), w("weekly_all", 20.0, None)], now));
         assert!(!room_in("muse", "wonder", &[w("session", 10.0, None)], now), "no weekly reading, no proof");
     }
+
+    #[test]
+    fn openai_credits_count_as_room_in_at_limit_and_has_room() {
+        let root = std::env::temp_dir().join(format!("orgtree-openai-credits-{}", uuid::Uuid::new_v4()));
+        let engine = Engine::for_tests(root);
+        let reset = iso(Utc::now() + chrono::Duration::hours(48));
+        let acc = crate::accounts::AccountInfo {
+            id: "openai-1".into(), provider: "openai".into(), kind: "subscription".into(),
+            label: "openai-1".into(), email: Some("owner@example.com".into()), tint_ordinal: 0,
+            auth: "authenticated".into(), config_dir: Some("synthetic/openai-1".into()),
+            enabled: true, origin_org: None, marks: Default::default(), ord: 0, ambient: false,
+            credential: 0, harness: None,
+        };
+        let key = codex_key(acc.config_dir.as_deref());
+        let bar = json!([{ "kind": "weekly_all", "group": "codex", "label": "7 d", "percent": 100.0, "is_active": true, "resets_at": reset }]);
+
+        // Control: 100% with no credits is at limit and has no room.
+        engine.usage.put(&key, &json!({ "available": true, "limits": bar }));
+        assert!(at_limit(&engine, Some(&acc), "sol").is_some(), "control: 100% without credits is at limit");
+        assert!(!has_room(&engine, Some(&acc), "sol"), "control: 100% without credits has no room");
+
+        // Control: balance == 0 does not count as room.
+        engine.usage.put(&key, &json!({ "available": true, "limits": bar, "credits": { "balance": 0.0, "unit": "credits", "unlimited": false } }));
+        assert!(at_limit(&engine, Some(&acc), "sol").is_some(), "zero credit balance is not room");
+        assert!(!has_room(&engine, Some(&acc), "sol"));
+
+        // Positive balance > 0 counts as room even while 7 d reads 100%.
+        engine.usage.put(&key, &json!({ "available": true, "limits": bar, "credits": { "balance": 12.5, "unit": "credits", "unlimited": false } }));
+        assert!(at_limit(&engine, Some(&acc), "sol").is_none(), "positive OpenAI credits must clear at_limit");
+        assert!(has_room(&engine, Some(&acc), "sol"), "positive OpenAI credits must count as room");
+
+        // Unlimited credits also counts as room.
+        engine.usage.put(&key, &json!({ "available": true, "limits": bar, "credits": { "balance": null, "unit": "credits", "unlimited": true } }));
+        assert!(at_limit(&engine, Some(&acc), "sol").is_none(), "unlimited OpenAI credits must clear at_limit");
+        assert!(has_room(&engine, Some(&acc), "sol"), "unlimited OpenAI credits must count as room");
+    }
 }
 
 
