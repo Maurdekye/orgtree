@@ -127,3 +127,11 @@ export { default as DiamondIcon } from '@mui/icons-material/Diamond'
 export { default as KeyIcon } from '@mui/icons-material/VpnKey'
 // message reactions (4.10.0): matches Hubchat's add_reaction icon
 export { default as AddReactionIcon } from '@mui/icons-material/AddReactionOutlined'
+// searchable full emoji picker (reactions): MUI icons only
+export { default as SearchIcon } from '@mui/icons-material/Search'
+export { default as MoodIcon } from '@mui/icons-material/SentimentSatisfiedAlt'
+export { default as PersonIcon } from '@mui/icons-material/PersonOutlined'
+export { default as FoodIcon } from '@mui/icons-material/Restaurant'
+export { default as TravelIcon } from '@mui/icons-material/Flight'
+export { default as ActivityIcon } from '@mui/icons-material/SportsSoccer'
+export { default as TagIcon } from '@mui/icons-material/Tag'

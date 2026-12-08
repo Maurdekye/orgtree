@@ -105,6 +105,7 @@ import { useEsc } from './shared'
 import type { ToastFn } from '../types'
 import { localFileLinkAt, localFileMenu } from './localfile'
 import { isMacPlatform, keyCaps } from '../shortcuts'
+import { AddIcon } from '../icons'
 
 export interface MenuItem {
   label: string
@@ -133,6 +134,7 @@ export interface MenuReactionStrip {
   kind: 'reactions'
   emojis: readonly { emoji: string; display: string; active: boolean }[]
   onPick: (emoji: string, active: boolean) => void
+  onMore?: (rect: { left: number; right: number; top: number; bottom: number }, doc: Document) => void
 }
 export type MenuEntry = MenuItem | MenuReactionStrip | 'sep'
 export const isMenuItem = (entry: MenuEntry): entry is MenuItem =>
@@ -774,6 +776,21 @@ function MenuEntries({ entries, close, within }: { entries: MenuEntry[]; close: 
               {item.display}
             </button>
           ))}
+          {entry.onMore && (
+            <button type="button" role="menuitem" tabIndex={-1}
+              className="ctxmenu-react-more"
+              aria-label="More reactions"
+              title="More reactions"
+              onClick={e => {
+                e.stopPropagation()
+                const r = e.currentTarget.getBoundingClientRect()
+                const d = e.currentTarget.ownerDocument
+                close()
+                entry.onMore?.({ left: r.left, right: r.right, top: r.top, bottom: r.bottom }, d)
+              }}>
+              <AddIcon fontSize="inherit" />
+            </button>
+          )}
         </div>
     : <NestedMenuItem key={i} entry={entry} close={close} within={within} expanded={expanded === i}
         expand={() => setExpanded(i)} collapse={() => setExpanded(null)} />)}</>

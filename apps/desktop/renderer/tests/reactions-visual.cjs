@@ -67,12 +67,58 @@ module.exports = async (page) => {
   }))
   await page.sleep(250)
 
-  // Right-click bubble to verify .ctxmenu-react-strip
+  // Right-click bubble to verify .ctxmenu-react-strip (7 quick emojis + "+")
   await page.rightClick({ selector: '.dm-msg.in .dm-bubble' })
   await until('context menu reaction strip', () => page.eval(() => !!document.querySelector('.ctxmenu .ctxmenu-react-strip')))
   await page.sleep(250)
-  const ctxStripCount = await page.eval(() => document.querySelectorAll('.ctxmenu .ctxmenu-react-strip button[role="menuitem"]').length)
+  const ctxStripInfo = await page.eval(() => ({
+    quickCount: document.querySelectorAll('.ctxmenu .ctxmenu-react-strip button.ctxmenu-react-btn').length,
+    moreCount: document.querySelectorAll('.ctxmenu .ctxmenu-react-strip button.ctxmenu-react-more').length,
+  }))
+  const ctxStripCount = ctxStripInfo.quickCount
   await shot('03-dm-ctxmenu-dark')
+
+  // Click "+" in context menu to open searchable full .emoji-picker (dark)
+  await page.eval(() => {
+    document.querySelector('.ctxmenu .ctxmenu-react-strip button.ctxmenu-react-more')?.click()
+  })
+  await until('full emoji picker', () => page.eval(() => !!document.querySelector('.emoji-picker')))
+  await page.sleep(250)
+  const fullPickerDark = await page.eval(() => {
+    const ep = document.querySelector('.emoji-picker')
+    const r = ep?.getBoundingClientRect()
+    const inp = ep?.querySelector('input[type="search"]')
+    const recent = ep?.querySelector('[data-emoji-cat="recent"]')
+    return {
+      rect: r ? { left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) } : null,
+      focused: Boolean(inp && document.activeElement === inp),
+      hasRecentHeart: Boolean(recent && recent.textContent?.includes('❤')),
+      tabs: ep?.querySelectorAll('[role="tab"]').length ?? 0,
+      tones: ep?.querySelectorAll('[role="radio"]').length ?? 0,
+    }
+  })
+  await shot('03b-dm-emoji-picker-dark')
+
+  // Select Medium skin tone + search "thumbs" -> verify 👍🏽 renders and reacts cleanly
+  await page.eval(() => {
+    const ep = document.querySelector('.emoji-picker')
+    ep?.querySelector('[role="radio"][data-tone="3"]')?.click()
+  })
+  await page.sleep(100)
+  await page.eval(() => {
+    const inp = document.querySelector('.emoji-picker input[type="search"]')
+    if (inp) {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+      setter.call(inp, 'thumbs')
+      inp.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+  })
+  await page.sleep(150)
+  const fullPickerSearch = await page.eval(() => {
+    const cells = [...document.querySelectorAll('.emoji-picker button.ep-cell')].map(c => c.textContent)
+    return { count: cells.length, hasTonedThumbs: cells.includes('👍🏽') }
+  })
+  await shot('03c-dm-emoji-search-dark')
   await page.press('Escape')
   await page.sleep(200)
 
@@ -92,15 +138,29 @@ module.exports = async (page) => {
     pickerRect,
     pickerStaysOnMouseLeave,
     ctxStripCount,
+    ctxMoreCount: ctxStripInfo.moreCount,
+    fullPickerDark,
+    fullPickerSearch,
     afterAddHasHeart: true,
     passiveUpdateAddedEyes: true,
     toastCount,
   }
 
-  // Light theme DmPanel
+  // Light theme DmPanel + full .emoji-picker via .react-picker "+" button
   await page.eval(() => window.reactionsProbe.show('dm', 'light'))
   await page.sleep(350)
   await shot('04-dm-light')
+  await page.eval(() => {
+    const inMsg = [...document.querySelectorAll('.dm-msg.in')].find(el => el.textContent.includes('Rebased'))
+    inMsg?.querySelector('.dm-actions button[aria-label="React"]')?.click()
+  })
+  await until('light reaction picker', () => page.eval(() => !!document.querySelector('.react-picker button.react-pick-more')))
+  await page.eval(() => document.querySelector('.react-picker button.react-pick-more')?.click())
+  await until('light full emoji picker', () => page.eval(() => !!document.querySelector('.emoji-picker')))
+  await page.sleep(250)
+  await shot('04b-dm-emoji-picker-light')
+  await page.press('Escape')
+  await page.sleep(150)
 
   // 2. Classic Mailbox (MailRowView compact pills + MailReadPane interactive [+])
   await page.eval(() => window.reactionsProbe.show('classic', 'dark'))

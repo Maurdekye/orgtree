@@ -37,7 +37,7 @@ import { mailTagKey, mailTagHue, mailMatchesTags, toggleMailTag } from './mailta
 import { MailTagPicker } from './mailtagpicker'
 import type { MailTagPickerProps } from './mailtagpicker'
 import type { HubThread, InboxPayload, MailQueueState, MailReaction, NetLockdown, OrgInboxEntry, ToastFn, TreePayload } from '../types'
-import { ReactionBar, ReactionPicker, canUserReactToMail, quickReactionStrip } from './reactions'
+import { EmojiPicker, ReactionBar, ReactionPicker, canUserReactToMail, quickReactionStrip, type AnchorRect } from './reactions'
 import {
   audienceAction, fileBase, fileUrl, getMailById, getNetLockdown, getOrgInbox, orgInboxRead,
   setNetLockdown, uploadFile,
@@ -276,6 +276,8 @@ export interface MailRowMenuActions {
   views?: MenuItem[]
   /** quick-emoji reaction strip at the top of the menu (omitted on read-only mailboxes) */
   react?: (emoji: string, currentlyMine: boolean) => void
+  /** "+" button at the end of the quick-emoji strip opening the full searchable emoji picker */
+  reactMore?: (rect: AnchorRect, doc: Document) => void
 }
 
 /** Where the copy entries copy from and to. */
@@ -303,7 +305,7 @@ export function mailRowMenuEntries(m: MailRow, a: MailRowMenuActions, c: MailRow
   const profile = 'operator'
   const { el, toast, lookup } = c
   const entries: MenuEntry[] = [
-    ...(a.react && canUserReactToMail(m) ? [quickReactionStrip(m.reactions, a.react), 'sep' as const] : []),
+    ...(a.react && canUserReactToMail(m) ? [quickReactionStrip(m.reactions, a.react, a.reactMore), 'sep' as const] : []),
     a.selected ? { label: 'Close', onSelect: a.close } : { label: 'Open', onSelect: a.open },
     ...(m.id && !m._ask ? a.views ?? (a.viewInChat ? [{ label: VIEW_IN_CHAT, onSelect: a.viewInChat }] : []) : []),
   ]
@@ -381,6 +383,7 @@ export function MailList({ org, pending = [], delivered = [], waitLabel, sender,
   const profile = 'operator'
   const [replyTargets, setReplyTargets] = useState<MailRow[]>([])
   const [replyError, setReplyError] = useState('')
+  const [fullPicker, setFullPicker] = useState<{ m: MailRow; rect: AnchorRect; doc: Document } | null>(null)
   useEffect(() => { setReplyTargets([]); setReplyError('') }, [org, outgoing])
   const collectReply = (m: MailRow) => {
     if (!m.id) { setReplyError('This message has no durable reply reference yet.'); return false }
@@ -749,6 +752,7 @@ export function MailList({ org, pending = [], delivered = [], waitLabel, sender,
       retract: onRetract ? () => onRetract(m) : undefined,
       remove: !outgoing && onDeleteUserMail ? () => onDeleteUserMail(m) : undefined,
       react: onReact && canUserReactToMail(m) ? (emoji, mine) => onReact(m, emoji, mine) : undefined,
+      reactMore: onReact && canUserReactToMail(m) ? (rect, doc) => setFullPicker({ m, rect, doc }) : undefined,
       // THE MAIL'S OTHER PLACES (USER 2026-11-28, mailboxviews.ts): View in chat (USER 2026-11-25 m70e86c04946e), the
       // mail's other mailboxes and its agents' transcripts; this list's own folder is where it is shown
       views: rowViews(m),
@@ -884,6 +888,15 @@ export function MailList({ org, pending = [], delivered = [], waitLabel, sender,
       </div>
       }>
       {menu.node}
+      {onReact && fullPicker && (
+        <EmojiPicker
+          anchorRect={fullPicker.rect}
+          doc={fullPicker.doc}
+          reactions={reactionsOf ? reactionsOf(fullPicker.m) : fullPicker.m.reactions}
+          onPick={(emoji, mine) => { setFullPicker(null); onReact(fullPicker.m, emoji, mine) }}
+          onClose={() => setFullPicker(null)}
+        />
+      )}
       <div {...surface} className={"mailer-read " + surface.className}>
         {replyError && <div role="alert">{replyError}</div>}
         {replyTargets.map(m => <div className="mail-reply-target" key={m.id}>

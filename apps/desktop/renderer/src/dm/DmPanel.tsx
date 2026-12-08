@@ -118,7 +118,7 @@ import {
   AddReactionIcon, ArrowDownIcon, CampaignIcon, ChatBubbleIcon, CheckIcon, ChipIcon, CloseIcon, CopyIcon, ForwardIcon, HearingIcon, NewChatIcon,
   NotificationsIcon, NotificationsOffIcon, ReplyIcon, ScheduleIcon, SettingsIcon, UndoIcon, WarnIcon,
 } from '../icons'
-import { ReactionBar, ReactionPicker, canUserReactToMail, quickReactionStrip, useMailReactions } from '../canvas/reactions'
+import { EmojiPicker, ReactionBar, ReactionPicker, canUserReactToMail, quickReactionStrip, useMailReactions, type AnchorRect } from '../canvas/reactions'
 import type { MailReaction } from '../types'
 import { fmtDay, fmtFull, fmtHm, fmtStamp, isToday } from '../timefmt'
 import { useSurfaceDocument } from '../popout'
@@ -2044,6 +2044,7 @@ function DmBubble({ entry, m, first, slug, refs, toast, flash, replying, system,
   const menu = useContextMenu(toast)
   const ref = useRef<HTMLDivElement>(null)
   const [pickerAnchor, setPickerAnchor] = useState<HTMLElement | null>(null)
+  const [fullPicker, setFullPicker] = useState<{ rect: AnchorRect; doc: Document } | null>(null)
   const effectiveReactions = reactions ?? m.reactions
   const canReact = Boolean(onReact && canUserReactToMail(m, { local: Boolean(local), system }))
   const decoded = decodeEventRow(m, PROFILE)
@@ -2107,7 +2108,7 @@ function DmBubble({ entry, m, first, slug, refs, toast, flash, replying, system,
     trailing: onUnsend ? [{ label: UNSEND_LABEL, icon: <UndoIcon fontSize="inherit" />, danger: true, onSelect: onUnsend }] : undefined,
   })
     return canReact && onReact
-      ? [quickReactionStrip(effectiveReactions, onReact), 'sep' as const, ...base]
+      ? [quickReactionStrip(effectiveReactions, onReact, (rect, doc) => setFullPicker({ rect, doc })), 'sep' as const, ...base]
       : base
   }
   return (
@@ -2219,6 +2220,15 @@ function DmBubble({ entry, m, first, slug, refs, toast, flash, replying, system,
           reactions={effectiveReactions}
           onPick={(emoji, mine) => { setPickerAnchor(null); onReact(emoji, mine) }}
           onClose={() => setPickerAnchor(null)}
+        />
+      )}
+      {canReact && onReact && fullPicker && (
+        <EmojiPicker
+          anchorRect={fullPicker.rect}
+          doc={fullPicker.doc}
+          reactions={effectiveReactions}
+          onPick={(emoji, mine) => { setFullPicker(null); onReact(emoji, mine) }}
+          onClose={() => setFullPicker(null)}
         />
       )}
       {/* Hubchat's failed line, under the bubble: why, and its two answers */}

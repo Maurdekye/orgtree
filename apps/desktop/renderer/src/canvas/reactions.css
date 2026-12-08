@@ -143,6 +143,29 @@ button.react-pick-btn.mine {
   border-color: var(--accent);
   background: var(--accent-soft, color-mix(in srgb, var(--accent) 16%, transparent));
 }
+button.react-pick-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--dim);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+button.react-pick-more:hover {
+  background: var(--panel-2);
+  color: var(--ink-strong);
+}
+button.react-pick-more:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
 
 /* Compact top quick-emoji strip inside ContextMenu */
 .ctxmenu-react-strip {
@@ -152,7 +175,8 @@ button.react-pick-btn.mine {
   gap: 2px;
   padding: 2px 4px 4px;
 }
-button.ctxmenu-react-btn {
+button.ctxmenu-react-btn,
+button.ctxmenu-react-more {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -166,17 +190,266 @@ button.ctxmenu-react-btn {
   line-height: 1;
   cursor: pointer;
 }
+button.ctxmenu-react-more {
+  color: var(--dim);
+  font-size: 17px;
+}
 button.ctxmenu-react-btn:hover,
-button.ctxmenu-react-btn:focus-visible {
+button.ctxmenu-react-btn:focus-visible,
+button.ctxmenu-react-more:hover,
+button.ctxmenu-react-more:focus-visible {
   background: var(--panel-2);
+  color: var(--ink-strong);
   outline: none;
 }
-button.ctxmenu-react-btn:focus-visible {
+button.ctxmenu-react-btn:focus-visible,
+button.ctxmenu-react-more:focus-visible {
   border-color: var(--accent);
 }
 button.ctxmenu-react-btn.mine {
   border-color: var(--accent);
   background: var(--accent-soft, color-mix(in srgb, var(--accent) 16%, transparent));
+}
+
+/* Shared searchable full emoji picker popover (UX symmetry with Hubchat) */
+.emoji-picker {
+  position: fixed;
+  z-index: 1660;
+  width: 348px;
+  height: 408px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 48px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 10px;
+  border: 1px solid var(--line-hover);
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.42);
+  box-sizing: border-box;
+}
+.contrast-light .emoji-picker {
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.16);
+}
+.ep-head {
+  padding: 8px 8px 6px;
+  flex: none;
+}
+.ep-search-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  box-sizing: border-box;
+}
+.ep-search-wrap:focus-within {
+  border-color: var(--accent);
+}
+.ep-search-ic {
+  display: inline-flex;
+  align-items: center;
+  color: var(--dim);
+  font-size: 16px;
+  flex: none;
+}
+.ep-search {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-strong);
+  font-family: inherit;
+  font-size: 13px;
+  outline: none;
+}
+.ep-search::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+}
+.ep-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dim);
+  font-size: 15px;
+  cursor: pointer;
+  flex: none;
+}
+.ep-clear:hover {
+  background: var(--panel);
+  color: var(--ink-strong);
+}
+.ep-tabs {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  padding: 2px 8px 4px;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+  overflow-x: auto;
+}
+.ep-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1 0 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 6px 6px 0 0;
+  background: transparent;
+  color: var(--dim);
+  font-size: 17px;
+  cursor: pointer;
+}
+.ep-tab:hover {
+  background: var(--panel-2);
+  color: var(--ink-strong);
+}
+.ep-tab.on {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+.ep-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 8px 8px;
+}
+.ep-sec {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px;
+  margin-bottom: 6px;
+}
+.ep-sec[data-emoji-cat="recent"],
+.ep-sec[data-emoji-cat="search"] {
+  content-visibility: visible;
+}
+.ep-sec-h {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel);
+  padding: 4px 4px 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--dim);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.ep-grid {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 2px;
+}
+.ep-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ep-cell:hover,
+.ep-cell:focus-visible,
+.ep-cell.top-hit {
+  background: var(--panel-2);
+  outline: none;
+}
+.ep-cell:focus-visible {
+  border-color: var(--accent);
+}
+.ep-cell.mine {
+  border-color: var(--accent);
+  background: var(--accent-soft, color-mix(in srgb, var(--accent) 16%, transparent));
+}
+.ep-empty {
+  padding: 32px 12px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--dim);
+}
+.ep-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+  flex: none;
+  min-height: 36px;
+  box-sizing: border-box;
+}
+.ep-prev {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.ep-prev-em {
+  font-size: 18px;
+  line-height: 1;
+  flex: none;
+}
+.ep-prev-name {
+  font-size: 12px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ep-prev-name.dim {
+  color: var(--dim);
+}
+.ep-tones {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.ep-tone {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+.ep-tone:hover {
+  background: var(--panel-2);
+}
+.ep-tone.on {
+  border-color: var(--accent);
+}
+.ep-tone-dot {
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1px solid rgba(128, 128, 128, 0.35);
 }
 
 /* Surface placements */

@@ -5,12 +5,25 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { reactToMail } from '../api'
-import { AddReactionIcon } from '../icons'
+import { AddIcon, AddReactionIcon } from '../icons'
 import { useEsc } from './shared'
+import { EmojiPicker } from './EmojiPicker'
+import { recordRecentEmoji, type AnchorRect } from './emojiPickerState'
 import type { MailReaction, ToastFn } from '../types'
 import type { MailRow } from './shared'
 import type { MenuReactionStrip } from './contextmenu'
 import './reactions.css'
+
+export { EmojiPicker } from './EmojiPicker'
+export {
+  clampFullPickerRect,
+  loadRecentEmojis,
+  loadSkinTone,
+  recordRecentEmoji,
+  saveSkinTone,
+  searchEmojis,
+  type AnchorRect,
+} from './emojiPickerState'
 
 /** Curated 7-emoji quick strip matching Hubchat 1.7.0 (Q2-A). */
 export const QUICK_REACTION_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '👀', '✅'] as const
@@ -18,8 +31,28 @@ export const QUICK_REACTION_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', 
 const TITLEBAR_FLOOR = 36
 const EDGE_GAP = 8
 
-// Text-default emojis whose canonical engine form includes FE0F (e.g. U+2764 -> ❤️).
-const TEXT_DEFAULT_CANON = new Set(['❤', '☺', '✌', '☀', '☁', '☂', '☃', '☄', '☎', '☑', '☘', '☝', '☠', '☢', '☣', '☦', '☪', '☮', '☯', '☸', '☹', '♀', '♂', '♟', '♠', '♣', '♥', '♦', '♨', '♻', '♾', '⚒', '⚔', '⚕', '⚖', '⚗', '⚙', '⚛', '⚜', '⚠', '⚰', '⚱', '⛈', '⛏', '⛑', '⛓', '⛩', '⛰', '⛱', '⛴', '⛷', '⛸', '⛹', '✂', '✈', '✉', '✏', '✒', '✔', '✖', '✝', '✡', '✳', '✴', '❄', '❇', '❣', '➡', '⤴', '⤵', '⬅', '⬆', '⬇', '〰', '〽', '㊗', '㊙', '🅰', '🅱', '🅾', '🅿'])
+// Complete Unicode 16.0 text-default emoji set whose canonical engine form includes FE0F
+// (matches engine/rs/orgtree-engine/src/domain/reactions/emoji.rs::is_text_default_emoji 1:1).
+const TEXT_DEFAULT_CANON = new Set([
+  '\u{00A9}', '\u{00AE}', '\u{203C}', '\u{2049}', '\u{2122}', '\u{2139}', '\u{2194}', '\u{2195}', '\u{2196}', '\u{2197}', '\u{2198}', '\u{2199}',
+  '\u{21A9}', '\u{21AA}', '\u{2328}', '\u{23CF}', '\u{23ED}', '\u{23EE}', '\u{23EF}', '\u{23F1}', '\u{23F2}', '\u{23F8}', '\u{23F9}', '\u{23FA}',
+  '\u{24C2}', '\u{25AA}', '\u{25AB}', '\u{25B6}', '\u{25C0}', '\u{25FB}', '\u{25FC}', '\u{2600}', '\u{2601}', '\u{2602}', '\u{2603}', '\u{2604}',
+  '\u{260E}', '\u{2611}', '\u{2618}', '\u{261D}', '\u{2620}', '\u{2622}', '\u{2623}', '\u{2626}', '\u{262A}', '\u{262E}', '\u{262F}', '\u{2638}',
+  '\u{2639}', '\u{263A}', '\u{2640}', '\u{2642}', '\u{265F}', '\u{2660}', '\u{2663}', '\u{2665}', '\u{2666}', '\u{2668}', '\u{267B}', '\u{267E}',
+  '\u{2692}', '\u{2694}', '\u{2695}', '\u{2696}', '\u{2697}', '\u{2699}', '\u{269B}', '\u{269C}', '\u{26A0}', '\u{26A7}', '\u{26B0}', '\u{26B1}',
+  '\u{26C8}', '\u{26CF}', '\u{26D1}', '\u{26D3}', '\u{26E9}', '\u{26F0}', '\u{26F1}', '\u{26F4}', '\u{26F7}', '\u{26F8}', '\u{26F9}', '\u{2702}',
+  '\u{2708}', '\u{2709}', '\u{270C}', '\u{270D}', '\u{270F}', '\u{2712}', '\u{2714}', '\u{2716}', '\u{271D}', '\u{2721}', '\u{2733}', '\u{2734}',
+  '\u{2744}', '\u{2747}', '\u{2763}', '\u{2764}', '\u{27A1}', '\u{2934}', '\u{2935}', '\u{2B05}', '\u{2B06}', '\u{2B07}', '\u{3030}', '\u{303D}',
+  '\u{3297}', '\u{3299}', '\u{1F170}', '\u{1F171}', '\u{1F17E}', '\u{1F17F}', '\u{1F202}', '\u{1F237}', '\u{1F321}', '\u{1F324}', '\u{1F325}', '\u{1F326}',
+  '\u{1F327}', '\u{1F328}', '\u{1F329}', '\u{1F32A}', '\u{1F32B}', '\u{1F32C}', '\u{1F336}', '\u{1F37D}', '\u{1F396}', '\u{1F397}', '\u{1F399}', '\u{1F39A}',
+  '\u{1F39B}', '\u{1F39E}', '\u{1F39F}', '\u{1F3CB}', '\u{1F3CC}', '\u{1F3CD}', '\u{1F3CE}', '\u{1F3D4}', '\u{1F3D5}', '\u{1F3D6}', '\u{1F3D7}', '\u{1F3D8}',
+  '\u{1F3D9}', '\u{1F3DA}', '\u{1F3DB}', '\u{1F3DC}', '\u{1F3DD}', '\u{1F3DE}', '\u{1F3DF}', '\u{1F3F3}', '\u{1F3F5}', '\u{1F3F7}', '\u{1F43F}', '\u{1F441}',
+  '\u{1F4FD}', '\u{1F549}', '\u{1F54A}', '\u{1F56F}', '\u{1F570}', '\u{1F573}', '\u{1F574}', '\u{1F575}', '\u{1F576}', '\u{1F577}', '\u{1F578}', '\u{1F579}',
+  '\u{1F587}', '\u{1F58A}', '\u{1F58B}', '\u{1F58C}', '\u{1F58D}', '\u{1F590}', '\u{1F5A5}', '\u{1F5A8}', '\u{1F5B1}', '\u{1F5B2}', '\u{1F5BC}', '\u{1F5C2}',
+  '\u{1F5C3}', '\u{1F5C4}', '\u{1F5D1}', '\u{1F5D2}', '\u{1F5D3}', '\u{1F5DC}', '\u{1F5DD}', '\u{1F5DE}', '\u{1F5E1}', '\u{1F5E3}', '\u{1F5E8}', '\u{1F5EF}',
+  '\u{1F5F3}', '\u{1F5FA}', '\u{1F6CB}', '\u{1F6CD}', '\u{1F6CE}', '\u{1F6CF}', '\u{1F6E0}', '\u{1F6E1}', '\u{1F6E2}', '\u{1F6E3}', '\u{1F6E4}', '\u{1F6E5}',
+  '\u{1F6E9}', '\u{1F6F0}', '\u{1F6F3}',
+])
 
 /** Canonicalize emoji to match engine `domain/reactions/emoji.rs` (text-default keeps FE0F; emoji-presentation drops FE0F). */
 export function canonicalReactionEmoji(raw: string): string {
@@ -106,10 +139,11 @@ export function canUserReactToMail(
   return true
 }
 
-/** Build the compact 7-emoji quick-reaction strip entry for ContextMenu. */
+/** Build the compact 7-emoji quick-reaction strip entry (plus optional "+" button) for ContextMenu. */
 export function quickReactionStrip(
   reactions: readonly MailReaction[] | undefined,
   onPick: (emoji: string, active: boolean) => void,
+  onMore?: (rect: AnchorRect, doc: Document) => void,
 ): MenuReactionStrip {
   const mine = new Set(
     groupReactions(reactions)
@@ -123,6 +157,7 @@ export function quickReactionStrip(
       return { emoji: canon, display: displayReactionEmoji(canon), active: mine.has(canon) }
     }),
     onPick,
+    ...(onMore ? { onMore } : {}),
   }
 }
 
@@ -154,6 +189,7 @@ function reactionsKey(list: readonly MailReaction[] | undefined): string {
 /** Shared optimistic reaction mutation hook for DmPanel, Classic Inbox, and AttentionQueue. */
 export function useMailReactions(slug: string, toast?: ToastFn, onChanged?: () => void) {
   const [overrides, setOverrides] = useState<Map<string, { reactions: MailReaction[]; key: string }>>(() => new Map())
+  const [fullPicker, setFullPicker] = useState<{ mail: { id?: string; reactions?: MailReaction[] }; rect: AnchorRect; doc: Document } | null>(null)
   const inflight = useRef<Set<string>>(new Set())
 
   const reactionsOf = useCallback((m: { id?: string; reactions?: MailReaction[] }): readonly MailReaction[] | undefined => {
@@ -179,6 +215,7 @@ export function useMailReactions(slug: string, toast?: ToastFn, onChanged?: () =
     inflight.current.add(lockKey)
 
     const op: 'add' | 'remove' = currentlyMine ? 'remove' : 'add'
+    if (op === 'add') recordRecentEmoji(canon)
     const base = reactionsOf(m)
     const optimistic = optimisticMutate(base, canon, op)
     setOverrides(prev => {
@@ -210,7 +247,24 @@ export function useMailReactions(slug: string, toast?: ToastFn, onChanged?: () =
       })
   }, [slug, reactionsOf, toast, onChanged])
 
-  return { reactionsOf, toggle }
+  const openFullPicker = useCallback((mail: { id?: string; reactions?: MailReaction[] }, rect: AnchorRect, doc: Document) => {
+    setFullPicker({ mail, rect, doc })
+  }, [])
+
+  const pickerNode = fullPicker ? (
+    <EmojiPicker
+      anchorRect={fullPicker.rect}
+      doc={fullPicker.doc}
+      reactions={reactionsOf(fullPicker.mail)}
+      onPick={(emoji, mine) => {
+        setFullPicker(null)
+        toggle(fullPicker.mail, emoji, mine)
+      }}
+      onClose={() => setFullPicker(null)}
+    />
+  ) : null
+
+  return { reactionsOf, toggle, openFullPicker, pickerNode }
 }
 
 /** Pill bar rendering grouped reactions + optional interactive [+] add button. */
@@ -308,16 +362,21 @@ export function ReactionPicker({
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState<{ left: number; top: number }>({ left: EDGE_GAP, top: TITLEBAR_FLOOR })
+  const [expanded, setExpanded] = useState<{ rect: AnchorRect; doc: Document } | null>(null)
   const doc = anchor?.ownerDocument ?? null
 
-  useEsc(onClose, Boolean(anchor && doc), doc ?? undefined)
+  useEffect(() => {
+    if (!anchor) setExpanded(null)
+  }, [anchor])
+
+  useEsc(onClose, Boolean(anchor && doc && !expanded), doc ?? undefined)
 
   useLayoutEffect(() => {
-    if (!anchor || !ref.current) return
+    if (!anchor || !ref.current || expanded) return
     const el = ref.current
     const win = anchor.ownerDocument.defaultView ?? window
     const ar = anchor.getBoundingClientRect()
-    const pw = el.offsetWidth || 240
+    const pw = el.offsetWidth || 272
     const ph = el.offsetHeight || 40
     const vw = win.innerWidth || 1024
     const vh = win.innerHeight || 768
@@ -331,10 +390,10 @@ export function ReactionPicker({
 
     setPos({ left, top })
     el.querySelector<HTMLButtonElement>('button.react-pick-btn')?.focus({ preventScroll: true })
-  }, [anchor])
+  }, [anchor, expanded])
 
   useEffect(() => {
-    if (!anchor || !doc) return
+    if (!anchor || !doc || expanded) return
     const win = doc.defaultView ?? window
     const outside = (e: Event) => {
       const t = e.target as Node | null
@@ -363,7 +422,7 @@ export function ReactionPicker({
       win.removeEventListener('resize', away)
       win.removeEventListener('blur', away)
     }
-  }, [anchor, doc, onClose])
+  }, [anchor, doc, expanded, onClose])
 
   const mine = useMemo(
     () => new Set(groupReactions(reactions).filter(g => g.mine).map(g => g.emoji)),
@@ -372,9 +431,22 @@ export function ReactionPicker({
 
   if (!anchor || !doc?.body) return null
 
+  if (expanded) {
+    return (
+      <EmojiPicker
+        anchor={anchor}
+        anchorRect={expanded.rect}
+        doc={expanded.doc}
+        reactions={reactions}
+        onPick={(em, active) => { setExpanded(null); onPick(em, active) }}
+        onClose={() => { setExpanded(null); onClose() }}
+      />
+    )
+  }
+
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     e.stopPropagation()
-    const btns = Array.from(ref.current?.querySelectorAll<HTMLButtonElement>('button.react-pick-btn') ?? [])
+    const btns = Array.from(ref.current?.querySelectorAll<HTMLButtonElement>('button.react-pick-btn, button.react-pick-more') ?? [])
     if (!btns.length) return
     const idx = btns.indexOf(doc.activeElement as HTMLButtonElement)
     let next: number | null = null
@@ -420,6 +492,19 @@ export function ReactionPicker({
           </button>
         )
       })}
+      <button
+        type="button"
+        role="menuitem"
+        className="react-pick-more"
+        aria-label="More reactions"
+        title="More reactions"
+        onClick={() => {
+          const r = anchor.getBoundingClientRect()
+          setExpanded({ rect: { left: r.left, right: r.right, top: r.top, bottom: r.bottom }, doc })
+        }}
+      >
+        <AddIcon fontSize="inherit" />
+      </button>
     </div>,
     doc.body,
   )

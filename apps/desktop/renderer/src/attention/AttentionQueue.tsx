@@ -362,6 +362,7 @@ export function AttentionQueue({
       markRead: mail ? () => { void read(mail) } : undefined,
       remove: mail ? () => deleteMail(mail) : undefined,
       react: mail && canUserReactToMail(withReactions) ? (emoji, mine) => mailReactions.toggle(mail, emoji, mine) : undefined,
+      reactMore: mail && canUserReactToMail(withReactions) ? (rect, doc) => mailReactions.openFullPicker(mail, rect, doc) : undefined,
     }, { el: listRef.current, org: slug, toast, reference: mail ? attentionMailRef(slug, mail.id) : null })
   }
   // Membership belongs to this queue, including optimistic dismissal and
@@ -540,6 +541,7 @@ export function AttentionQueue({
             )
           })}
           {mailMenu.node}
+          {mailReactions.pickerNode}
         </div>
         {/* ⚠ the hook sits on `.mailer-read` itself, not on a wrapper inside
             it: the inbox's pane styles include CHILD selectors
