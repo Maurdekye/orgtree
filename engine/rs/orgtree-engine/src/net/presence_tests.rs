@@ -1107,3 +1107,65 @@ async fn late_invalidation_during_cold_start_before_publish_never_caches_stale_f
         .expect("reactions check after cold-start late invalidation must succeed");
     assert_eq!(hub.hits(), 2);
 }
+
+#[tokio::test]
+#[nolog]
+async fn overlapping_reads_before_first_roster_observation_never_overwrite_matching_cache_entry() {
+    let engine = crate::engine::Engine::for_tests(std::env::temp_dir().join("orgtree-presence-first-obs-overlap"));
+    let hub = MutableHealthHub::start(Some("2.8.0"), &["last_active"]).await;
+    // Cold start: versions has NO entry yet for hub.addr, and presence.features is empty.
+    seed_connected_orgs(&engine, &hub.addr, None, &[(18, "star")]);
+
+    // Read 1 starts while cache is empty, reads pre-upgrade 2.8.0 /healthz, and pauses before publish.
+    let (entered, release) = push_publish_barrier(&engine);
+    let eng1 = engine.clone();
+    let addr1 = hub.addr.clone();
+    let read1 = tokio::spawn(async move { hub_features_known(&eng1, 18, "star", &addr1).await });
+
+    tokio::time::timeout(Duration::from_secs(3), entered.notified())
+        .await
+        .expect("read 1 reached pre-publish pause after reading 2.8.0 /healthz");
+    assert_eq!(hub.hits(), 1);
+
+    // Hub upgrades in place to 2.9.0; overlapping Read 2 starts while cache is still empty and publishes 2.9.0 first.
+    hub.set(Some("2.9.0"), &["last_active", "reactions"]);
+    let got2 = hub_features_known(&engine, 18, "star", &hub.addr)
+        .await
+        .expect("read 2 returned fresh 2.9.0 features");
+    assert!(got2.reactions, "read 2 must observe upgraded 2.9.0 reactions: {got2:?}");
+    assert_eq!(hub.hits(), 2);
+    assert!(engine.net.presence.features_read(18, "star").is_some_and(|f| f.reactions));
+
+    // First roster observation records 2.9.0: matching cache entry stays cached (no eviction),
+    // while cache.generation must advance to fence the held pre-observation 2.8.0 read.
+    let invalidated = super::super::set_roster(&engine, &hub.addr, Some("star-hub"), Some("2.9.0"), vec![]);
+    assert!(!invalidated, "first observation with matching cached 2.9.0 entry must retain it without invalidating");
+    assert_eq!(engine.net.versions.pin().get(&hub.addr).map(String::as_str), Some("2.9.0"));
+    assert!(engine.net.presence.features_read(18, "star").is_some_and(|f| f.reactions));
+
+    // Release Read 1's held 2.8.0 response: it must be fenced, must not overwrite the 2.9.0 entry,
+    // and must serve the retained 2.9.0 entry on retry without triggering an extra /healthz probe.
+    release.notify_one();
+    let got1 = tokio::time::timeout(Duration::from_secs(3), read1)
+        .await
+        .expect("read 1 finished")
+        .unwrap()
+        .expect("read 1 returned features");
+
+    assert!(
+        engine.net.presence.features_read(18, "star").is_some_and(|f| f.reactions),
+        "held pre-observation 2.8.0 response must not overwrite retained 2.9.0 cache entry"
+    );
+    assert!(
+        got1.reactions,
+        "fenced pre-observation 2.8.0 read must retry into retained 2.9.0 features, got: {got1:?}"
+    );
+    super::super::reactions::ensure_hub_supports_reactions(&engine, 18, "star")
+        .await
+        .expect("reactions check must still succeed with 2.9.0 features");
+    assert_eq!(
+        hub.hits(),
+        2,
+        "retaining matching 2.9.0 cache entry must preserve no-extra-probe cold-start behavior"
+    );
+}
