@@ -1,4 +1,4 @@
-// canvas/sketchInput.ts: HUBCHAT'S (src/lib/sketchInput.ts at hubchat-design-opus/sketch-touch 9a99a05), copied unchanged so both
+// canvas/sketchInput.ts: HUBCHAT'S (src/lib/sketchInput.ts at hubchat-design-opus/sketch-touch fc9a223), copied unchanged so both
 // apps keep one input rule: change them together. Orgtree desktop is Electron (Chromium sends touch as pointers);
 // the copy keeps the sheets alike and a pointer capture that throws harmless.
 // Which presses, moves and releases on the sketch page make a gesture (docs/sketches.md, "Touch"). Pure: no DOM, so
@@ -8,8 +8,9 @@
 // Linux, WebKitGTK sends a finger as touchstart/touchmove/touchend only, then one LATE mouse-type pointerdown/up where
 // the finger lifted (WebKit r279944; user 2026-12-08 "i cant draw on a sketch on hubuchat on my frame"). So:
 //  - one contact at a time: a second finger, pen or button never starts a second gesture;
-//  - once a touch-type pointer was seen, the engine sends touch as pointers: touch events are ignored from then on
-//    (Chromium sends both for one finger, and the pointer comes first);
+//  - once a touch-type pointer was seen, the engine sends touch as pointers: touch events start nothing from then on
+//    (Chromium sends both for one finger, and the pointer comes first); a touch-event contact already down still
+//    moves and ends (it owns the gesture: first contact wins);
 //  - while a touch-event contact is down, every pointer event is the engine's emulation and is ignored, and so is a
 //    mouse press within SUPPRESS_MS and SUPPRESS_PX of where the last touch was (WebKitGTK's late press at the lift);
 //  - pointer capture is asked for but not relied on: if it throws, the gesture goes on with the page's own events.
@@ -71,7 +72,7 @@ export class SketchInput<W> {
   }
   touchMove(touches: TouchIn[], prevent: () => void): void {
     const a = this.active;
-    if (this.touchPointers || a?.src !== "touch") return;
+    if (a?.src !== "touch") return;
     const t = touches.find((x) => x.identifier === a.id);
     if (!t) return;
     prevent();
@@ -81,7 +82,7 @@ export class SketchInput<W> {
   /** touchend and touchcancel alike. */
   touchEnd(touches: TouchIn[], prevent: () => void): void {
     const a = this.active;
-    if (this.touchPointers || a?.src !== "touch") return;
+    if (a?.src !== "touch") return;
     const t = touches.find((x) => x.identifier === a.id);
     if (!t) return;
     prevent();
