@@ -21,7 +21,9 @@ import {
   canonicalReactionEmoji,
   groupReactions,
   quickReactionStrip,
+  searchEmojis,
 } from '../src/canvas/reactions'
+import { applySkinTone, getEmojiEntries } from '../src/canvas/emojiData'
 import { useContextMenu } from '../src/canvas/contextmenu'
 import { MailReadPane, MailRowView, OrgInboxModal, mailRowMenuEntries } from '../src/canvas/mail'
 import { DmPanel } from '../src/dm/DmPanel'
@@ -738,4 +740,168 @@ test('quickReactionStrip wires optional onMore callback into .ctxmenu-react-more
   await inAct(async () => { more.click(); await flush(2) })
   assert.equal(moreFired, true, 'clicking .ctxmenu-react-more invokes onMore and closes menu')
   assert.equal(document.body.querySelector('.ctxmenu'), null)
+})
+
+test('literal emoji search preserves exact canonical value across all saved tones and supports mixed-tone sequences', () => {
+  const entries = getEmojiEntries()
+
+  // Saved-tone mismatch: Medium tone (3) must NOT alter pasted untoned 👍
+  const untonedUnderMedium = searchEmojis('👍', entries, 3)
+  assert.equal(untonedUnderMedium[0]?.emoji, '👍')
+  assert.equal(applySkinTone(untonedUnderMedium[0]!, 3), '👍')
+
+  // Saved-tone mismatch: Default (0) and every other saved tone must find exact pasted 👍🏽
+  for (const savedTone of [0, 1, 2, 3, 4, 5]) {
+    const tonedHit = searchEmojis('👍🏽', entries, savedTone)
+    assert.equal(tonedHit[0]?.emoji, '👍🏽', `expected 👍🏽 under saved tone ${savedTone}`)
+    assert.equal(applySkinTone(tonedHit[0]!, savedTone), '👍🏽', `saved tone ${savedTone} must not alter literal 👍🏽`)
+  }
+
+  // Non-canonical validator-accepted literals canonicalize identically to engine emoji::canonicalize
+  const canonCases: [string, string][] = [
+    ['❤', '❤️'],
+    ['❤\uFE0E', '❤️'],
+    ['👍\uFE0F', '👍'],
+    ['☝\uFE0F🏽', '☝🏽'],
+    ['1\u20E3', '1\uFE0F\u20E3'],
+    ['#\uFE0E\u20E3', '#\uFE0F\u20E3'],
+    ['👩🏻‍❤‍💋‍👨🏿', '👩🏻‍❤️‍💋‍👨🏿'],
+  ]
+  for (const [raw, expected] of canonCases) {
+    const hit = searchEmojis(raw, entries, 3)
+    assert.equal(hit[0]?.emoji, expected, `canonical literal mismatch for ${JSON.stringify(raw)}`)
+    assert.equal(applySkinTone(hit[0]!, 3), expected)
+    assert.equal(canonicalReactionEmoji(raw), expected, `canonicalReactionEmoji mismatch for ${JSON.stringify(raw)}`)
+  }
+
+  // Mixed-tone Unicode 16.0 sequences are reachable under every saved tone setting
+  const mixedToneCases = ['🫱🏻‍🫲🏿', '👩🏻‍❤️‍💋‍👨🏿', '🧑🏻‍🤝‍🧑🏿', '👩🏻‍🤝‍👨🏿']
+  for (const seq of mixedToneCases) {
+    for (const savedTone of [0, 1, 2, 3, 4, 5]) {
+      const hit = searchEmojis(seq, entries, savedTone)
+      assert.equal(hit[0]?.emoji, seq, `expected mixed-tone ${seq} under saved tone ${savedTone}`)
+      assert.equal(applySkinTone(hit[0]!, savedTone), seq)
+    }
+  }
+
+  // Invalid inputs rejected by the validator never pass through literal search
+  const overlongCanon = '©\u200D'.repeat(8) + '©' // 42 raw bytes -> 69 canonical bytes (> 64)
+  for (const bad of ['👍😂', '🏽', '🇮', '🇮🇱🇺🇸', '\u200D👍', '👍\u200D', '\u202E👍', '🏴\u{E007F}', overlongCanon]) {
+    const hit = searchEmojis(bad, entries, 0)
+    assert.equal(hit.length, 0, `expected invalid sequence ${JSON.stringify(bad)} to return no literal match`)
+  }
+
+  // Named text search still respects the saved skin tone
+  const named = searchEmojis('thumbs up', entries, 3)
+  assert.equal(named[0]?.emoji, '👍')
+  assert.equal(applySkinTone(named[0]!, 3), '👍🏽')
+})
+
+test('EmojiPicker literal search preserves exact emoji on saved-tone mismatch, Enter, and mixed-tone paste', async (t: TestContext) => {
+  localStorage.removeItem('orgtree.emoji.recent')
+  localStorage.setItem('orgtree.emoji.tone', '3') // Medium tone saved
+  const posts: { path: string; body: Record<string, unknown> }[] = []
+  const prevFetch = g.fetch
+  const inboxDelivered = [
+    {
+      id: 'm-lit-1', from: 'lead', kind: 'message', body: 'Literal search check', at: '2026-12-08T19:30:00Z',
+      reactions: [],
+    },
+  ]
+  g.fetch = (url: string, init?: RequestInit) => {
+    const path = new URL(String(url), 'http://localhost').pathname
+    if (init?.method === 'POST' && path.endsWith('/reactions')) {
+      const body = JSON.parse(String(init.body || '{}')) as Record<string, unknown>
+      posts.push({ path, body })
+      return Promise.resolve({
+        ok: true, status: 200, headers: new Headers(),
+        json: () => Promise.resolve({
+          ok: true, message_id: 'm-lit-1', emoji: body.emoji, active: body.op === 'add', changed: true,
+          reactions: [rx(String(body.emoji), 'user', 'user', '@user', '2026-12-08T19:30:05Z')],
+          woke_author: false,
+        }),
+      })
+    }
+    const payload = path.endsWith('/inbox')
+      ? { pending: [], delivered: inboxDelivered, sent: [], next_cursor: null }
+      : path.endsWith('/audiences')
+        ? { audiences: [{ grantee: 'lead', grantor: '@user', granted_at: '2026-12-08T17:00:00Z', reason: '' }], requests: [] }
+        : path.includes('/mail/history')
+          ? { pending: [], delivered: [], sent: [], has_more: false }
+          : {}
+    return Promise.resolve({
+      ok: true, status: 200, headers: new Headers(),
+      json: () => Promise.resolve(payload),
+    })
+  }
+  t.after(() => { g.fetch = prevFetch })
+
+  const view = await mountView(
+    <DmPanel
+      slug="acme"
+      tree={makeTree({ user_inbox: [], user_mail_log: inboxDelivered, user_outbox: [] })}
+      toast={() => {}}
+      close={() => {}}
+      openChat={{ peer: 'lead', seq: 1 }}
+      refs={{ world: { org: 'acme', nodes: new Map(), items: new Map(), docs: new Map() } as never }}
+    />,
+    el => el,
+  )
+  t.after(() => view.unmount())
+  await inAct(async () => { await flush(6) })
+
+  const inRow = [...view.el.querySelectorAll('.dm-msg.in')].find(el => el.textContent?.includes('Literal search check'))!
+  const reactBtn = inRow.querySelector<HTMLButtonElement>('.dm-actions button[aria-label="React"]')!
+  const openFull = async () => {
+    await inAct(async () => { reactBtn.click(); await flush(2) })
+    await inAct(async () => {
+      document.body.querySelector<HTMLButtonElement>('.react-picker button.react-pick-more')!.click()
+      await flush(3)
+    })
+  }
+  const typeSearch = async (val: string) => {
+    const inp = document.body.querySelector<HTMLInputElement>('.emoji-picker input[type="search"]')!
+    await inAct(async () => {
+      const setter = Object.getOwnPropertyDescriptor(W.HTMLInputElement.prototype, 'value')!.set!
+      setter.call(inp, val)
+      inp.dispatchEvent(new W.Event('input', { bubbles: true }))
+      await flush(2)
+    })
+    return inp
+  }
+
+  // 1) Medium tone (3) saved -> literal 👍 must render 👍 and Enter must submit 👍 (never 👍🏽)
+  await openFull()
+  const inp1 = await typeSearch('👍')
+  assert.equal(document.body.querySelector('.emoji-picker button.ep-cell')?.textContent, '👍')
+  await inAct(async () => {
+    inp1.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await flush(4)
+  })
+  assert.equal(posts.at(-1)?.body.emoji, '👍')
+  assert.equal(document.body.querySelector('.emoji-picker'), null)
+
+  // 2) Medium tone (3) saved -> pasted mixed-tone 🫱🏻‍🫲🏿 renders 🫱🏻‍🫲🏿 and Enter submits exact 🫱🏻‍🫲🏿
+  await openFull()
+  const inpMixed = await typeSearch('🫱🏻‍🫲🏿')
+  assert.equal(document.body.querySelector('.emoji-picker button.ep-cell')?.textContent, '🫱🏻‍🫲🏿')
+  await inAct(async () => {
+    inpMixed.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await flush(4)
+  })
+  assert.equal(posts.at(-1)?.body.emoji, '🫱🏻‍🫲🏿')
+  assert.equal(document.body.querySelector('.emoji-picker'), null)
+
+  // 3) Default tone (0) saved -> mixed-tone 🫱🏻‍🫲🏿 is first in recents, and literal 👍🏽 renders 👍🏽 & Enter submits 👍🏽
+  localStorage.setItem('orgtree.emoji.tone', '0')
+  await openFull()
+  assert.equal(document.body.querySelector('.emoji-picker [data-emoji-cat="recent"] button.ep-cell')?.textContent, '🫱🏻‍🫲🏿')
+  const inp2 = await typeSearch('👍🏽')
+  assert.equal(document.body.querySelector('.emoji-picker button.ep-cell')?.textContent, '👍🏽')
+  await inAct(async () => {
+    inp2.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await flush(4)
+  })
+  assert.equal(posts.at(-1)?.body.emoji, '👍🏽')
+  assert.equal(document.body.querySelector('.emoji-picker'), null)
 })
