@@ -1162,8 +1162,10 @@ async fn apply_receipts(engine: &Engine, org_ids: &[i64], recs: &[Value]) -> Res
     Ok(())
 }
 
-/// Which hub carries a message: one whose roster holds the peer, else one
-/// that is connected, else the first.
+/// Which hub carries a plain message (and its typing signal): a connected hub whose roster holds the peer,
+/// else any hub whose roster holds it, else a connected one, else the first. A hub listed first that is
+/// down no longer holds mail back while another connected hub also reaches the peer (2026-12-08:
+/// primordial-hub's laptop restarted for an update and the org's mail waited on it).
 #[logged]
 fn pick_hub(engine: &Engine, p: &Part, peer: &str) -> Option<(String, String)> {
     let rosters = engine.net.rosters.pin();
@@ -1178,7 +1180,8 @@ fn pick_hub(engine: &Engine, p: &Part, peer: &str) -> Option<(String, String)> {
 #[nolog]
 fn choose_hub(hubs: &[(String, String)], holds: impl Fn(&str) -> bool, connected: impl Fn(&str) -> bool) -> Option<(String, String)> {
     hubs.iter()
-        .find(|(_, a)| holds(a))
+        .find(|(id, a)| holds(a) && connected(id))
+        .or_else(|| hubs.iter().find(|(_, a)| holds(a)))
         .or_else(|| hubs.iter().find(|(id, _)| connected(id)))
         .or_else(|| hubs.first())
         .cloned()
