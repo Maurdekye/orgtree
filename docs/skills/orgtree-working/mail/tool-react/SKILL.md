@@ -52,6 +52,10 @@ The tool refuses and explains why when:
 - The target is an `@net:` hub message on a hub that does not advertise the `reactions` capability (Mail hub 2.8 or older); reactions never fall back to plain-text messages.
 - You lack org-mailbox or thread access for an `oi…` message ID.
 
+## In the transcript
+
+A successful call's row links to the message it reacted to, with the emoji beside the link: the same mail link a sent mail gets, looked up in the reacting agent's mailbox and then the org mailbox. A removal links the same way. An ID that neither mailbox holds (retracted, or not visible to the viewer) stays plain text.
+
 ## Examples
 
 Add a reaction:
