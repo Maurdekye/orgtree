@@ -1565,6 +1565,241 @@ mod tests {
         assert_eq!(choose_thread_hub(&[down_a, down_b], Some("hub_b")), Some(("hub_b", "http://b")));
         assert_eq!(choose_thread_hub(&[], None), None);
     }
+
+    #[tokio::test]
+    #[ignore = "needs the orginbox_queue_fixture PostgreSQL database (ORGTREE_ORGINBOX_TEST_URL, ORGTREE_ORGINBOX_TEST_ROOT)"]
+    #[nolog]
+    async fn thread_pictures_first_sight_resets_cursor_once_without_spurious_created_events() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_postgres::NoTls;
+
+        async fn start_healthz(initial: Vec<String>) -> (String, Arc<std::sync::Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = format!("http://{}", listener.local_addr().unwrap());
+            let features = Arc::new(std::sync::Mutex::new(initial));
+            let f_srv = features.clone();
+            let handle = tokio::spawn(async move {
+                while let Ok((mut sock, _)) = listener.accept().await {
+                    let f = f_srv.clone();
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 4096];
+                        let _ = sock.read(&mut buf).await;
+                        let body = json!({
+                            "ok": true,
+                            "name": "primordial",
+                            "version": "2.9.0",
+                            "features": f.lock().unwrap().clone()
+                        })
+                        .to_string();
+                        let _ = sock
+                            .write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).as_bytes())
+                            .await;
+                    });
+                }
+            });
+            (addr, features, handle)
+        }
+
+        let url = std::env::var("ORGTREE_ORGINBOX_TEST_URL").expect("explicit synthetic fixture URL");
+        let cfg: tokio_postgres::Config = url.parse().unwrap();
+        assert_eq!(cfg.get_dbname(), Some("orginbox_queue_fixture"));
+        assert_eq!(cfg.get_user(), Some("orginbox_queue_fixture"));
+        let (mut c, connection) = cfg.connect(NoTls).await.unwrap();
+        tokio::spawn(async move { let _ = connection.await; });
+        c.batch_execute("DROP SCHEMA IF EXISTS ot CASCADE; DROP TABLE IF EXISTS public.ot_migrations").await.unwrap();
+        crate::migrate::run(&mut c, &|_| {}).await.unwrap();
+        let org: i64 = c
+            .query_one(
+                "INSERT INTO ot.orgs(uuid,slug,name,settings,net)
+                 VALUES(gen_random_uuid(),'primordial-engine','Primordial','{}',
+                        '{\"thread_cursors\":{\"star\":\"5\",\"legacy\":\"9\"}}'::jsonb)
+                 RETURNING id",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let mut engine = crate::engine::Engine::for_tests(std::path::PathBuf::from(
+            std::env::var("ORGTREE_ORGINBOX_TEST_ROOT").expect("owned engine root"),
+        ));
+        let mgr = deadpool_postgres::Manager::from_config(cfg, NoTls, deadpool_postgres::ManagerConfig { recycling_method: deadpool_postgres::RecyclingMethod::Fast });
+        Arc::get_mut(&mut engine).unwrap().db = deadpool_postgres::Pool::builder(mgr).max_size(4).runtime(deadpool_postgres::Runtime::Tokio1).build().unwrap();
+        engine.orgs.insert(crate::orgs::provisional(org, "primordial-engine".into(), "primordial-engine".into(), "Primordial".into()));
+
+        // Seed existing pre-upgrade thread row (picture_meta = NULL, cursor already at "5").
+        let peer_addr = "alex.3f9c2a";
+        let peer = format!("@net:{peer_addr}");
+        let ours = "primordial-engine.user.ce07d8";
+        let pre_row = HubThread {
+            id: "t-5".into(),
+            with: peer_addr.into(),
+            thread: "world-creation".into(),
+            open: true,
+            rev: 1,
+            created_by: Some(peer_addr.into()),
+            created_at: None,
+            state_by: Some(peer_addr.into()),
+            state_at: None,
+            active_at: None,
+            peer_owner: None,
+            picture: None,
+        };
+        hub_threads::hear_news(&engine, org, "star", ours, &[News::Is(pre_row)], None).await.unwrap();
+        // Subscribe directly to the engine thread.* event bus to prove replay (start = true) emits NO spurious thread.created events.
+        let (ev_sub, mut ev_rx) = crate::runtime::watchdogs::events::subscribe(&engine, 1);
+        ev_sub.target.store(Some(Arc::new("thread.*".to_string())));
+
+        let (star_addr, _star_f, star_srv) = start_healthz(vec!["threads".into(), "thread_pictures".into()]).await;
+        let (legacy_addr, legacy_f, legacy_srv) = start_healthz(vec!["threads".into()]).await;
+        let part = Part {
+            org_id: org,
+            slug: "primordial-engine".into(),
+            name: "Primordial".into(),
+            net_slug: ours.into(),
+            secret: "s3cret".into(),
+            hubs: vec![("star".into(), star_addr.clone()), ("legacy".into(), legacy_addr.clone())],
+            registered: ["star".to_string(), "legacy".to_string()].into_iter().collect(),
+        };
+        let star_members = vec![(part.clone(), "star".to_string())];
+        let legacy_members = vec![(part.clone(), "legacy".to_string())];
+
+        // 1) First sight of thread_pictures on "star": cursor resets to "" once (quick = true).
+        let mut star_asker = Asker::default();
+        let (sent_r1, quick_r1) = match star_asker.ask(&engine, &star_members, &star_addr).await {
+            Ask::Threads { body, sent, quick } => {
+                assert_eq!(body["threads"][ours], json!(""), "first thread_pictures sight must replay cursor from empty: {body}");
+                (sent, quick)
+            }
+            _ => panic!("expected Ask::Threads for star"),
+        };
+        assert!(quick_r1, "first thread_pictures cursor reset must ask immediately (quick=true)");
+        assert_eq!(sent_r1, vec![(org, String::new())]);
+
+        // Feed poll answer carrying world-creation with picture metadata + cursor "5" (start=true via asked=="").
+        let mut png_bytes = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png_bytes, 1, 1);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().unwrap().write_image_data(&[10, 20, 30, 255]).unwrap();
+        }
+        let rev = pic_wire::next_revision_timed(None, 1_765_000_000_000).unwrap();
+        let pic = pic_wire::from_png(rev, png_bytes, 1).unwrap();
+        let poll_ans = json!({
+            "threads": {
+                ours: {
+                    "cursor": "5",
+                    "more": false,
+                    "reset": false,
+                    "changes": [
+                        {
+                            "id": "t-5",
+                            "with": peer_addr,
+                            "peer_owner": "owner-tok-1",
+                            "thread": "world-creation",
+                            "state": "open",
+                            "rev": 1,
+                            "created_by": peer_addr,
+                            "picture": pic.meta
+                        },
+                        {
+                            "id": "t-4",
+                            "with": peer_addr,
+                            "peer_owner": "owner-tok-1",
+                            "thread": "replayed-other",
+                            "state": "open",
+                            "rev": 1,
+                            "created_by": peer_addr
+                        }
+                    ]
+                }
+            }
+        });
+        let (more, whole) = heard(&engine, &star_members, &poll_ans, &sent_r1).await;
+        assert!(!more);
+        assert_eq!(whole, vec![org]);
+
+        // Verify picture_meta backfilled and ZERO spurious thread.* events emitted during start=true replay.
+        let view = hub_threads::get(&c, org, &peer, "world-creation").await.unwrap().expect("thread row");
+        assert_eq!(view.picture, Some(pic.meta.clone()));
+        let mut replay_events = Vec::new();
+        while let Ok(ev) = ev_rx.try_recv() {
+            replay_events.push(ev.name);
+        }
+        assert!(
+            replay_events.is_empty(),
+            "backfill replay with start=true must not emit spurious thread.* events: {replay_events:?}"
+        );
+
+        // 2) Second poll on "star": resumes saved cursor "5", NEVER replays "" again.
+        let sent_r2 = match star_asker.ask(&engine, &star_members, &star_addr).await {
+            Ask::Threads { body, sent, quick } => {
+                assert_eq!(body["threads"][ours], json!("5"), "second poll must resume saved cursor: {body}");
+                assert_eq!(sent, vec![(org, "5".to_string())]);
+                assert!(!quick);
+                sent
+            }
+            _ => panic!("expected Ask::Threads on second star poll"),
+        };
+        // Positive control: a genuinely new thread arriving AFTER backfill emits thread.created normally.
+        let live_ans = json!({
+            "threads": {
+                ours: {
+                    "cursor": "6",
+                    "more": false,
+                    "reset": false,
+                    "changes": [{
+                        "id": "t-6",
+                        "with": peer_addr,
+                        "peer_owner": "owner-tok-1",
+                        "thread": "live-after",
+                        "state": "open",
+                        "rev": 1,
+                        "created_by": peer_addr
+                    }]
+                }
+            }
+        });
+        let _ = heard(&engine, &star_members, &live_ans, &sent_r2).await;
+        let ev = ev_rx.try_recv().expect("positive control: live new thread after backfill must emit thread.created");
+        assert_eq!(ev.name, "thread.created");
+
+        // 3) Hub without thread_pictures ("legacy") keeps cursor "9"; once it upgrades to advertise
+        //    thread_pictures, the next poll resets cursor to "" exactly once.
+        let mut legacy_asker = Asker::default();
+        match legacy_asker.ask(&engine, &legacy_members, &legacy_addr).await {
+            Ask::Threads { body, sent, quick } => {
+                assert_eq!(body["threads"][ours], json!("9"), "hub without thread_pictures must keep cursor");
+                assert_eq!(sent, vec![(org, "9".to_string())]);
+                assert!(!quick);
+            }
+            _ => panic!("expected Ask::Threads for legacy before upgrade"),
+        }
+
+        // Upgrade legacy hub to advertise thread_pictures and invalidate cached features (as set_roster does).
+        *legacy_f.lock().unwrap() = vec!["threads".into(), "thread_pictures".into()];
+        engine.net.presence.forget(org, "legacy");
+        let sent_leg = match legacy_asker.ask(&engine, &legacy_members, &legacy_addr).await {
+            Ask::Threads { body, sent, quick } => {
+                assert_eq!(body["threads"][ours], json!(""), "upgraded hub gaining thread_pictures must replay cursor once");
+                assert!(quick);
+                sent
+            }
+            _ => panic!("expected Ask::Threads for legacy after upgrade"),
+        };
+        let leg_ans = json!({ "threads": { ours: { "cursor": "9", "more": false, "reset": false, "changes": [] } } });
+        let _ = heard(&engine, &legacy_members, &leg_ans, &sent_leg).await;
+        match legacy_asker.ask(&engine, &legacy_members, &legacy_addr).await {
+            Ask::Threads { body, quick, .. } => {
+                assert_eq!(body["threads"][ours], json!("9"), "upgraded hub must not replay twice");
+                assert!(!quick);
+            }
+            _ => panic!("expected Ask::Threads for legacy steady state"),
+        }
+
+        star_srv.abort();
+        legacy_srv.abort();
+    }
 }
 
 #[cfg(test)]
