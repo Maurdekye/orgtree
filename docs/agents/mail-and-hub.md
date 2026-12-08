@@ -1,5 +1,12 @@
 # Mail and hub
 
+## Which hub a plain message takes (2026-12-08, 4.10.x)
+
+- **Rule (`net.rs::pick_hub` -> `choose_hub`):** among the org's enabled hubs, in the org's order: a CONNECTED hub whose cached roster holds the peer; else any hub whose roster holds it (the message waits for a hub that can reach the peer rather than going where the peer is unknown); else a connected hub; else the first. The drain calls it on every pass, so a queued plain row moves to another hub as soon as the first one drops and comes back when it returns.
+- **Users:** plain sends from the outgoing drain (`drain`, `(None, None)` rows), typing signals (`net/typing.rs`) and `attachment_limit`. Rows pinned to a hub and thread messages (`threads::hub_for`) keep their own choice; thread creation (`threads::hub_to_create`) asks `pick_hub` first and then every other connected hub that lists the contact, so its result is unchanged.
+- **Why:** before, a hub listed first whose cached roster still held the peer won even while unreachable, and the row was only stamped "hub not reachable yet — …; retrying". On 2026-12-08 a Windows Update restart of primordial-hub's laptop held all of primordial-engine's mail to the user for 30+ minutes although pendragon (connected) also listed the user (@ticket:orgtree/mail-from-primordial-engine-stops-reaching-the-u). Tests: `net/pick_hub_tests.rs` (pure unit, no DB).
+- **Workaround on older engines:** switch the unreachable hub's "Connection enabled" off in the org's Connections tab (disabled hubs leave `Part.hubs`); plain mail then goes through the other hub, thread messages for threads on the disabled hub wait, and switching it back on undoes it.
+
 ## Message reactions (4.10.0)
 
 USER 2026-12-06 `m62b53813625d` (hub has no first-reaction logic; Orgtree infers first reaction), `ma0f35a53d38d` (user-authored mail reactions stay passive), `mbe788b12d853` + `m7e1199ae5380` (per-org `reaction_wake` setting: `"never"` / `"first"` [default] / `"always"`, removals never wake), `md912a2480367` (Q1-A `/healthz` `"reactions"` gate, Q2-A any canonical Unicode emoji, Q3-A multi-emoji 10/actor & 20/msg, Q5-A read-only org mailbox clicks, Q7-A org hub address ref-counted on wire), `ma51b02ef0fa9` (approved `REACTIONS` guidance). Docket: `reactions-part-2-orgtree-4-10-0-engine-orgtree-r`.
