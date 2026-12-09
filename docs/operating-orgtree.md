@@ -18,6 +18,8 @@ Check **App settings > About** for desktop version and engine identity. The engi
 | Project job never handled | Mail-queue listener state and delivery mode. Event listeners do not receive mailbox jobs. |
 | Outside mail pending | Connections, Normal/DND/Closed inbox mode, route/holder availability and attachment custody. Org DND also holds your own Hubchat mail. |
 | Turn could not start | The agent and its superior get one "the turn could not start" notice per run of failures; its mail waits and nothing retries by itself. Check the harness install and sign-in, then wake it deliberately (write to it, answer its question or thaw it). If it fails again after that wake, you get a new notice. |
+| Antigravity turn silent on a tool call | On Antigravity, a file or Orgtree tool call that never returns is stopped after 5 minutes; the agent gets one automatic retry per turn and the notice names the stuck tool. Commands the agent runs keep their own time limit. |
+| Codex agent rate-limited | When OpenAI answers 429 while the account's usage is not used up, the agent waits (the provider's suggested wait, otherwise up to 5 minutes) and retries up to 5 times; its status says when. Only a real usage limit freezes it until the window resets. |
 | Large conversation | Measured context, native/cheap compaction and any recorded overflow error. |
 
 Inspect current files/records before repeating a mutation after a timeout or lost response. It may have applied even though the acknowledgment did not arrive.
@@ -91,7 +93,7 @@ For a usage deadline, **Organization settings > Autonomy > auto-resume** permits
 
 Reset evidence can include a duration, a timestamp or a clock in the CLI host's local zone. Unknown named zones are not guessed. Applicable fresh same-account usage evidence can extend a hold; stale or unrelated readings cannot manufacture recovery. Read the recorded deadline and reason rather than assuming all similar errors use one timer.
 
-**Resume frozen agents now** or a desk's thaw action explicitly clears the hold for retry. It creates no provider allowance and leaves other holds, such as Halt, in place. A provider can refuse again. **Continue on…**, where offered, selects an eligible same-provider account and releases the freeze together. A plain account settings edit is not the same recovery action.
+**Resume frozen agents now** or a desk's thaw action explicitly clears the hold for retry. Agents do the same with `orgtree_thaw`; the old name `orgtree_unstick` still works as a hidden alias, so saved watchdog actions that name it keep running. It creates no provider allowance and leaves other holds, such as Halt, in place. A provider can refuse again. **Continue on…**, where offered, selects an eligible same-provider account and releases the freeze together. A plain account settings edit is not the same recovery action.
 
 Clearing an account's recorded capacity mark is different again: it resumes nobody. Repair actual sign-in/billing problems at the provider, then use the appropriate retry. Avoid repeated clearing of a still-exhausted lane. Automatic account fallback and paid-key opt-ins are covered in [Providers, models and tools](providers-and-tools.md#automatic-fallback-and-metered-keys).
 
@@ -109,7 +111,7 @@ These controls apply on Windows only and are hidden on macOS and Linux (a non-Wi
 
 The all-users engine stays in **Session 0**, including restarts and updates. While signed in, its helper runs eligible agent CLIs in your signed-in session. Agents move between sessions at turn boundaries. Session 0 has no interactive desktop; screen/app automation and interactive sign-ins cannot work there as if a person were present.
 
-An agent's Scope settings can prefer the signed-in, console, remote or Session 0 route for later turns (**Desktop session**, shown only when the serving engine runs on Windows). The Session 0 badge reports actual placement and can explain why the fallback happened; a saved preference alone is not proof of where the current process runs. After restart, turns can wait for the sign-in helper before falling back.
+An agent's Scope settings can prefer the signed-in, console, remote or Session 0 route for later turns (**Desktop session**, shown only when the serving engine runs on Windows). The Session 0 badge reports actual placement and can explain why the fallback happened; a saved preference alone is not proof of where the current process runs. After restart, turns can wait for the sign-in helper before falling back. Process warm-up and manual starts wait the same bounded time. With warming on, idle agent processes waiting in Session 0 move to your signed-in session when you sign in, up to three at a time, respecting each agent's session choice and any background work.
 
 For Muse normal-write agents, actual CLI placement also changes sandbox enforcement: in Session 0 the OS sandbox is disabled, so native operations can exceed folder grants without an approval callback. A normal-write CLI hosted in the signed-in session keeps it. See [Managing agents](managing-agents.md#give-the-agent-the-right-access) for the permission choices and the separate read-only/Unrestricted policies.
 
@@ -130,6 +132,10 @@ A renderer exception can show **Orgtree hit a problem and had to stop**, its err
 The agent History tab contains retained events; Chat contains its conversation. A failed history load is not evidence that no action occurred. The organization mail collection is unavailable while the outside mailbox is disabled, without deleting its retained mail.
 
 **Developer > Open logs folder** opens local logs without sending them anywhere. **Verbose engine logging** adds diagnostic detail and volume under the logging/redaction policy; it saves immediately unless a process environment override fixes it. Packaged builds default to normal logging. Review logs before sharing, especially paths, identifiers and third-party output.
+
+Normal logs keep each request's route and parameter names but replace the values with `****`, so a panel playing a file does not write its path into the log; **Verbose engine logging** records everything, so turn it off again before sharing verbose logs.
+
+For intermittent freezes, the desktop records every freeze of the window or app of about half a second or more to `diagnostics/ui-stalls.jsonl` in the data folder: timings and counts, never message text. When a window stalls waiting on the graphics card, it also keeps one short, filtered graphics trace in `diagnostics/stall-traces` (no page text or addresses; set `ORGTREE_STALLTRACE=0` to turn it off). Attach these when reporting a freeze.
 
 The **engine debug view** displays measured memory, socket backlog and docket traffic; its numbers alone do not diagnose a leak. The separate `/debug/freezes` view reads bounded browser-stall observations, with refresh/copy/clear controls. A UI frame gap is different from an agent usage freeze.
 
