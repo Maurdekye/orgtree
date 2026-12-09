@@ -1144,12 +1144,16 @@ else {
    *  stopped page; the open windows are captured first, so Start engine (a
    *  relaunch) brings them back. */
   const stopEngineForUser = async () => {
-    if (engineStoppedByUser || engineStopping || engineRestartBlocked() || engine.restartInProgress || backgroundEngineRestart) return
-    if (engine.status.state !== 'ready') return
-    const { response } = await dialog.showMessageBox(STOP_ENGINE_CONFIRM)
-    if (response !== 0 || engineStoppedByUser || engineRestartBlocked()) return
+    // SINGLE FLIGHT: the flight is claimed before the dialog, so a second click (tray, settings) while
+    // this one is being confirmed or run returns at once; what may have begun while the dialog was open
+    // (a restart, an update, a quit, an engine that went away) is checked again before anything stops.
+    const stopNotAllowed = () => engineStoppedByUser || engineRestartBlocked() || engine.restartInProgress
+      || backgroundEngineRestart || engine.status.state !== 'ready'
+    if (engineStopping || stopNotAllowed()) return
     engineStopping = true; rebuildTray()
     try {
+      const { response } = await dialog.showMessageBox(STOP_ENGINE_CONFIRM)
+      if (response !== 0 || stopNotAllowed()) return
       await bounded(saveWindowLayout(), UPDATE_DEADLINES.layoutMs)
       captureOpenWindowsForShutdown()
       await coreLifecycle?.transition(true)
