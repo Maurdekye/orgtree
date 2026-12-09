@@ -77,6 +77,7 @@ import type { HistoryEntry } from '../composerhistory'
 import { AttentionWindowContext, DeskSlot, DeskViewContext } from './deskhosts'
 import { placeScrollKey, recallPlaceScroll, rememberPlaceScroll } from './deskscroll'
 import { useSurfaceFeed } from '../lib/surfacefeed'
+import { useLiveTail } from '../lib/livetail'
 import type { FollowSnapshot } from '../lib/followbottom'
 import { PopoutButton, PopoutWindowControls, useSurface, useSurfaceDocument } from '../popout'
 // canvas/desk.tsx — the desk: DeskChat (the zoomed-in per-agent chat window,
@@ -5500,8 +5501,28 @@ function ThoughtBody({ text, live = false, refs, imgBase }: { text: string; live
   // pre-wrap on the old live root also rendered Markdown's HTML separator
   // newlines, adding blank lines between paragraphs only while live.
   // one shared pipeline (R1): Markdown, LaTeX AND mention chips, like the message text
-  return <RefMdBody className={'thoughtbody md' + (live ? ' live' : '')} html={md(text, imgBase, false, live)}
-    world={refs?.world} onOpen={refs?.onOpen} />
+  const html = md(text, imgBase, false, live)
+  if (live) return <LiveThoughtBody text={text} html={html} refs={refs} />
+  return <RefMdBody className="thoughtbody md" html={html} world={refs?.world} onOpen={refs?.onOpen} />
+}
+/** LIVE THINKING FOLLOWS ITS OWN TAIL (USER 2026-12-08 mf364dac5fa5f, decision 3; lib/livetail.tsx). The capped box
+ *  is a follow-bottom feed of its own: it stays on its newest line, a scroll up inside it lets go at once, and its
+ *  pill or the reader's own scroll back down to its end follows again. Only this live box: a finished thought
+ *  opened from its line is the plain body above.
+ *
+ *  `.thoughtbody.md.live` is still the ONE capped, scrolling box and still holds the text (the styles, the rig's
+ *  probes and tests/streaming-thought-capture.cjs read it). Inside it the Markdown sits in one wrapper, the feed's
+ *  content; around it is the frame the pill floats in, which is now the flex item of the transcript in its place
+ *  (a plain block: it cannot be crushed the way the scrolling box itself could, docs/rust-engine/
+ *  streaming-thought-height.md). */
+function LiveThoughtBody({ text, html, refs }: { text: string; html: { __html: string }; refs?: RefRoutes }) {
+  const tail = useLiveTail('thought', text)
+  return <div className="live-tail live-tail-thought">
+    <div className="thoughtbody md live" ref={tail.scroller}>
+      <div ref={tail.content}><RefMdBody className="md" html={html} world={refs?.world} onOpen={refs?.onOpen} /></div>
+    </div>
+    {tail.pill}
+  </div>
 }
 
 /** A row of one element shows its count once, on that element: a thought alone

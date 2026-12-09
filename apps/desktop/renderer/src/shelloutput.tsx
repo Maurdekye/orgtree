@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react'
 import { TurnActiveContext, RunningTurnContext, ofRunningTurn } from './canvas/toolclock'
+import { useLiveTail } from './lib/livetail'
 import type { ToolChip } from './types'
 export interface ShellOutputFrame { turn_started_at: string; revision: number; tools: { id: string; text: string; truncated: boolean; kind?: 'execute' }[] }
 export const ShellOutputContext = createContext<ShellOutputFrame | null>(null)
@@ -25,5 +26,13 @@ export function LiveShellOutput({tool}:{tool:ToolChip}) {
  if(!['bash','powershell','exec_command','run_command','run_shell_command','shell'].includes(tool.name.split('__').at(-1)?.toLowerCase()??'')&&output.kind!=='execute')return null
  return <div className="tool-live-output"><div className="dim">Output · running</div>
   {output.truncated&&<div className="dim">Earlier output omitted</div>}
-  <pre className="filepre respre">{output.text}</pre></div>
+  <LiveShellText stream={turn+'/'+tool.id} text={output.text}/></div>
+}
+/** THE LIVE OUTPUT FOLLOWS ITS OWN TAIL (USER 2026-12-08 mf364dac5fa5f, decision 3; lib/livetail.tsx). The capped box is
+ *  a follow-bottom feed of its own: it stays on its newest line, a scroll up inside it lets go at once, and its pill
+ *  or the reader's own scroll back down to its end follows again. Only this live box: the final result that replaces
+ *  it is a plain scrolling box. */
+function LiveShellText({stream,text}:{stream:string;text:string}) {
+ const tail=useLiveTail(stream,text)
+ return <div className="live-tail"><pre className="filepre respre" ref={tail.scroller}><div ref={tail.content}>{text}</div></pre>{tail.pill}</div>
 }

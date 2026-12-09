@@ -7552,6 +7552,17 @@ svg.MuiSvgIcon-root {
 .thoughtbody.live { flex-shrink: 0; }
 /* thoughts are markdown now; a plain thought's single newlines still break */
 .thoughtbody p, .msg.thinking p { white-space: pre-wrap; }
+/* A LIVE BOX THAT FOLLOWS ITS OWN TAIL (lib/livetail.tsx): live shell output and live thinking. This is the frame
+   its jump pill (.jumpbottom) floats in, a sibling of the box that scrolls. The frame takes the box's margins, so
+   it is exactly as large as the box and the pill sits inside the box's bottom edge. For live thinking the frame is
+   the transcript's flex item in the box's place: a plain block, which keeps its content's height. */
+.live-tail { position: relative; min-width: 0; }
+/* the pill looks as it does on the transcript, whatever the box around it is set in (a tool row is monospaced) */
+.live-tail > .jumpbottom { font-family: var(--sans); font-style: normal; }
+.tool-live-output > .live-tail { margin: 4px 0 4px 18px; }
+.tool-live-output > .live-tail > .respre { margin: 0; }
+.live-tail-thought { margin: 4px 0 6px; flex-shrink: 0; }
+.live-tail-thought > .thoughtbody { margin: 0; }
 /* org-change notices reuse the collapse shape but are FACTS, not musings —
    upright rather than italic so they never read as the agent thinking */
 .noticeline, .noticebody { font-style: normal; }
