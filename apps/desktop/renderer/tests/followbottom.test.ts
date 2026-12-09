@@ -65,7 +65,7 @@ test('the scroll log holds numbers and fixed words only, and at most 200 lines',
 const PINS: Record<string, string> = {
   [path.join(__SRC_DIR__, 'lib', 'followbottom.ts')]: '512933d6192122ad122a92be6d23c3521d4229e03b19f48d17d4c3fa7c3821e3',
   [path.join(__SRC_DIR__, 'lib', 'usefollowbottom.ts')]: 'c4a12101fecbbf9960801cfe483105c2be03398f68c3efefb6ae8b563286fa57',
-  [path.join(TESTS, 'followbottom.vectors.json')]: '12cc666b99c9de18e120cc2ec4b04619b272daa78d1bf819f71385dd52e7117a',
+  [path.join(TESTS, 'followbottom.vectors.json')]: '367364ef82620cdbb0c2cb28840ca0cbe7da9b66cf4a5cb5baab11f97a400cbf',
 }
 for (const [file, want] of Object.entries(PINS)) {
   test('shared with Hubchat, byte for byte: ' + path.basename(file), () => {
