@@ -3642,3 +3642,63 @@ path-absolute href resolves against the app's origin.
 These entries were moved verbatim from the root AGENTS.md to keep it under its size cap; AGENTS.md keeps a summary and a pointer here.
 
 - **Folder pickers use the OS native dialog on local desktop windows** (`dialog.showOpenDialog` via `handleHere('desktop:pick-folder')`, `openDirectory` + `createDirectory`, modal to the asking window, seeded from an existing field directory), narrowing v1 `1ec63e8`; remote-engine orgs (`remoteHere()`) and browser surfaces without the preload bridge keep the `/api/fs` picker. See [native folder picker](docs/agents/desktop-and-renderer.md#native-os-folder-picker-for-local-organizations-2026-11-13-460). [decided: user 2026-11-13 m365cee9110b5, m98bc74e8a3c7]
+
+## Feeds that follow their newest item (2026-12-09)
+
+USER 2026-12-08 mc05cd7d8a475: feeds lose the bottom, and one solution should fix it "once and for all" without
+making them "too sticky". A three-member committee designed one behaviour for every feed in Hubchat and Orgtree; the
+user approved it with all five decisions (2026-12-08 mf364dac5fa5f; [DECISIONS](../rust-engine/DECISIONS.md), "One
+follow-bottom behaviour for every feed"). @ticket:orgtree/implement-unified-follow-bottom-feed-scrolling-i.
+
+- **One module.** `src/lib/followbottom.ts` holds the rules with no DOM (`createFollow`), the player of the shared
+  vectors (`runVector`) and the DOM side (`attachFollow`); `src/lib/usefollowbottom.ts` is the React hook. Both files
+  and `tests/followbottom.vectors.json` are THE SAME BYTES AS HUBCHAT'S (its `src/lib/` and `tools/`).
+  `tests/followbottom.test.ts` pins their SHA-256 (line endings aside) and plays the 96 vectors in two variants.
+  Change them in both repositories or in neither, update the pins in both, and raise `FOLLOW_SPEC` when the behaviour
+  changes. Hubchat's `docs/follow-bottom.md` is the long form of the rules and of what was measured (Chromium at four
+  scales, WebKitGTK 2.50.4 at three zooms).
+- **The rules.** Two modes. Following keeps the newest item in view. Reading never moves toward the newest: its only
+  writes keep the row the reader is on where it was. A scroll up lets go at once, at any size: a wheel step or key
+  when it is received, a finger or pressed button at the first pixel the view moves up, and an upward move nobody
+  announced unless it is proven to be the browser's (a clamp after content shrank, a rebound, a zoom). Following
+  comes back only through the reader: down to the end (inside the blank padding under the last row), a down input at
+  the very end, the jump control, End, a send, opening the feed. A finger or pressed button holds every write. A
+  jump the reader asked for holds its row. The end is where the view rests, which at a fractional scale or zoom is up
+  to 1 px past `scrollHeight - clientHeight`.
+- **A surface** calls `useSurfaceFeed` (`src/lib/surfacefeed.ts`, Orgtree only): the hook, bound again when the
+  surface moves to another window. It puts `feed.scroller` on the scrolling element and `feed.content` on ONE
+  wrapper around the rows (the module needs the wrapper's exact height), names its rows (`rows`, `rowId`; default
+  `[data-follow-row]`), calls `feed.open()` for the first placement and `feed.changed({ arrived })` in a layout
+  effect after every commit that changes the rows, and shows its jump control while `feed.showJump`.
+  **Nothing else writes that element's scrollTop**, and nothing calls `scrollIntoView` on its rows: a jump is
+  `feed.reveal(id)`, "to the newest" `feed.follow()`, a keyboard step `feed.step(id)`. The module takes a move it
+  did not make for the reader's, and lets go.
+- **No row is dropped above a reader.** A surface that draws a window of its rows slides or trims it only while the
+  feed follows (`feed.following`, `feed.canTrim()`). A row dropped above for a row added below can leave the feed
+  exactly as tall as it was, and the module then sees no change to put right.
+- **A moved surface.** `popout.tsx` `preservePosition` puts no raw scrollTop back on a scroller the module owns
+  (`data-follow`): it sends that element `FEED_SAVE` before the move and `FEED_RESTORE` after it (at once, and once
+  more when the new window's style sheets are in). `useSurfaceFeed` takes the feed's place, binds the feed again in
+  the document it is in now (the module listens on its document and window) and puts the place back: a following
+  feed is at its newest row, a reader's row where it was.
+- **On the module now:** the live helper transcript (`canvas/helpertranscript.tsx`; a retained one in a desk row is
+  a plain scrolling section), the delivered-files feed (`canvas/files.tsx`) and the chats panel's conversation
+  (`dm/DmPanel.tsx`). The desk transcript, the live shell and the live thinking boxes keep their own rule until
+  their own landing.
+- **Delivered files.** The 24 px rule is gone, late pictures are followed, and the transcript family's pill
+  (`.jumpbottom`) shows for a reader. Refresh keeps the reader's place: while they read it joins the newest page
+  to what is loaded, as a live arrival does; at the newest file it starts over from the first page.
+- **Chats.** The 80 px rule is gone (USER 2026-11-25 m279ace747448 asked for Hubchat's logic, and Hubchat is on this
+  module too). The round jump button shows while the reader reads and the end is further than the blank padding, or
+  something new is below (it carries the chat row's count badge), or a jump holds its message. A chat opens on its
+  "new messages" line or its first open request, 80 px under the top, else at the newest message. A send follows;
+  its receipt follows only if the reader did nothing since. The context-menu hold is the module's (`holds`).
+- **The Attention pane** owes a selected ticket one scroll to the bottom and yields it to any input of the reader.
+  It is that pane's only placement: the ticket pane inside gets `hostPlaces` and writes nothing when the full
+  ticket arrives (it used to, and undid the reader's cancel).
+- **Tests.** jsdom lays nothing out and its scrollTop keeps any number. A test of a feed gives the scroller a
+  browser's geometry (a scrollTop that stops at `scrollHeight - clientHeight`) and sends the reader's input before
+  the scroll it makes (a wheel event): following never comes back from a position alone.
+
+[decided: user 2026-12-08 mf364dac5fa5f; verified: `tests/followbottom.test.ts`, `helperfollow.test.tsx`,
+`filesfollow.test.tsx`, `surfacefeed.test.tsx`, `dmpanel.test.tsx`, `attentionqueue.test.tsx`]

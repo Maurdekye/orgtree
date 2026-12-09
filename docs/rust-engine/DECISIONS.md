@@ -2948,3 +2948,27 @@ Mechanics: [context-inspect](context-inspect.md).
     passive copies between binders the user asked for). The one remaining difference from holders: when no binder
     can run, every binder keeps a waiting copy and nobody stands in (the thread rule). Holders' passive copies of
     each other's outside sends are new. Contract: [hub-threads.md](hub-threads.md) section 15.
+
+### One follow-bottom behaviour for every feed (USER 2026-12-08)
+
+- USER 2026-12-08 19:31:49Z mc05cd7d8a475 asked for one solution to feeds that stop following their newest item,
+    one "that fixes this problem once and for all", with "make sure those fixes dont make it too sticky". A committee
+    (@threads-astra, @threads-fable, @client-kinds-neon) reached consensus on one design; USER 2026-12-08 21:50:31Z
+    mf364dac5fa5f: "Approve design + all 5 decisions". The rules and how a surface uses the module:
+    [desktop-and-renderer.md](../agents/desktop-and-renderer.md), "Feeds that follow their newest item".
+- The five decisions. (1) An upward scroll that no input explains also lets go (find in page, accessibility tools,
+    anything unrecognised), once the feed's own layout changes are ruled out. THIS AMENDS THE RULE OF 2026-10-07
+    that only the user's input releases a transcript. It holds now for the feeds this landing moves (the live helper
+    transcript, which copied that rule, the delivered-files feed and the chats panel); the desk transcript keeps the
+    2026-10-07 rule until its own landing, which amends its entry in
+    [agent-runtime.md](../agents/agent-runtime.md). (2) One rule for the jump control in every feed: it shows while
+    the reader reads and either the end is away or something new is below, and during a jump's hold. It replaces
+    the chats panel's 80 px. Each family keeps its look: the round arrow in chats, the pill in transcripts.
+    (3) Live boxes inside the desk (shell output, thinking) follow their own tail, after the desk itself.
+    (4) and (5) are Hubchat's: a "Copy scroll log" entry in its developer settings, and an advisory WebKitGTK job.
+- One module, the same bytes in Hubchat and Orgtree, pinned by SHA-256 in a test of each repository. A change goes
+    into both or into neither.
+- Chosen in the implementation, beyond the committee's text (reported to the user through @coordinator-opus): the
+    end is where the view rests, which is up to 1 px past `scrollHeight - clientHeight` at a fractional scale or
+    zoom (found by the WebKitGTK job); the files feed's Refresh joins the newest page to what a reader has loaded
+    instead of starting over; a surface that moves to another window takes its feed's place with it.
