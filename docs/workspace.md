@@ -86,7 +86,7 @@ Many other panels can also be pinned or opened in a separate window: settings, m
 
 ## Triage attention
 
-**Attention** puts **Needs attention** beside a desk. The queue combines open question cards, unread urgent or user-mention mail, and manually flagged docket items. Choose a row to read it and use its normal question, mail or work controls. The desk can be changed independently with its agent drawer.
+**Attention** puts **Needs attention** beside a desk. The queue combines open question cards, unread urgent or user-mention mail, and manually flagged docket items. Choose a row to read it and use its normal question, mail or work controls. The desk can be changed independently with its agent drawer. While Attention is on screen, an agent link (or any action that focuses an agent) opens that agent in its desk. The same happens when you have popped that desk out and the main window is closed or minimized: the popped-out desk takes the agent and its window comes forward. With the main window showing the canvas, the canvas takes the jump instead.
 
 The divider between the two panels can be dragged or moved with the arrow keys. Drag it to the edge (or press Home or End) to hide a panel, and click it to make the two panels trade places. While one panel is hidden, right-click the divider and choose **Swap edge**: the divider goes to the opposite edge and the same panel stays in view, so the hidden one comes back from that side. **Reset to center** puts the divider back in the middle and shows a hidden panel.
 
