@@ -49,7 +49,7 @@ The tool refuses and explains why when:
 - The target message is itself a synthetic reaction wake (`kind = 'reaction'`); reacting to a reaction is refused.
 - `emoji` is empty, malformed, plain text, exceeds 32 scalars or 64 UTF-8 bytes, or contains more than one emoji.
 - Adding the emoji would exceed **10 emojis per actor** or **20 distinct emojis per message**.
-- The target is an `@net:` hub message on a hub that does not advertise the `reactions` capability (Mail hub 2.8 or older); reactions never fall back to plain-text messages.
+- The target is an `@net:` hub message on a hub that does not advertise the `reactions` capability (Mail hub 2.8 or older); reactions never fall back to plain-text messages. When a connected hub upgrades and reports a new version, Orgtree refreshes its cached capabilities without requiring a reconnect, so reactions become available in the same session.
 - You lack org-mailbox or thread access for an `oi…` message ID.
 
 ## In the transcript
