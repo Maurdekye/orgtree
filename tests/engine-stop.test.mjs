@@ -153,6 +153,7 @@ function stopHandler(overrides = {}) {
   const ctx = vm.createContext({
     engineStoppedByUser: false, engineStopping: false, backgroundEngineRestart: false,
     updateApplying: false, quitting: false, quitAfterStop: false, installerUpgradePending: false, automaticRecoveryInFlight: false,
+    relaunchScheduled: false, quitPrompting: false,
     engineLifecycleBusy: () => ctx.updateApplying || ctx.quitting, engineRestartBlocked: () => ctx.updateApplying || ctx.quitting || ctx.engineStopping,
     app: { quit: () => { ctx.quitCalls = (ctx.quitCalls ?? 0) + 1 } }, requestInstallerUpgradeShutdown: async () => { ctx.installerCalls = (ctx.installerCalls ?? 0) + 1 },
     STOP_ENGINE_CONFIRM: {}, UPDATE_DEADLINES: { layoutMs: 1 },
@@ -276,6 +277,7 @@ function pollAndStop() {
   const origin = 'http://synthetic.test'
   const ctx = vm.createContext({
     engineStopping: false, engineStoppedByUser: false, quitAfterStop: false, automaticRecoveryInFlight: false,
+    relaunchScheduled: false, quitPrompting: false,
     installerUpgradePending: false, backgroundEngineRestart: false, updateApplying: false,
     quitting: false, installerUpgradeShutdown: false, coreLifecycle: undefined,
     engine: {
@@ -363,4 +365,33 @@ test('Stop engine is greyed in the tray and Runtime settings while an automatic 
   assert.match(tray.slice(0, 700), /engineStopping \|\| automaticRecoveryInFlight, engineRestartBlocked\(\)\)/)
   const state = INDEX.slice(INDEX.indexOf("handleApp('desktop:engine-stop-state'"))
   assert.match(state.slice(0, 400), /engineStopping \|\| automaticRecoveryInFlight, engineRestartBlocked\(\)\)/)
+})
+
+test('a Stop is refused once a relaunch is scheduled or a quit is waiting on its confirmation', { timeout: 5000 }, async () => {
+  // integration review (deferred relaunch): the recovery scheduled a relaunch and asked to quit; the
+  // quit waited on the unsaved-draft confirmation, so nothing had latched when the user pressed Stop
+  const p = pollAndStop()
+  const trace = []
+  p.ctx.relaunchScheduled = false
+  p.ctx.quitPrompting = false
+  p.ctx.engine.recoverAttached = async () => { trace.push('recovered'); p.ctx.engine.origin = 'http://other.test'; p.ctx.engine.status.state = 'ready'; return 'spawned' }
+  p.ctx.relaunchApp = () => { p.ctx.relaunchScheduled = true; trace.push('relaunch scheduled') }
+  p.ctx.app = { quit: () => { p.ctx.quitPrompting = true; trace.push('quit pending') } }
+  const pending = p.poll()
+  p.finish(null)
+  await pending
+  assert.deepEqual(trace, ['recovered', 'relaunch scheduled', 'quit pending'])
+  await p.stop()
+  assert.equal(p.calls.stop, 0, 'no Stop between a scheduled relaunch and its exit')
+  assert.equal(p.ctx.engineStoppedByUser, false)
+  const q = pollAndStop()
+  q.ctx.relaunchScheduled = false
+  q.ctx.quitPrompting = true
+  await q.stop()
+  assert.equal(q.calls.stop, 0, 'no Stop while a quit waits on its confirmation')
+})
+
+test('relaunchApp records that a relaunch is scheduled', () => {
+  const fn = INDEX.slice(INDEX.indexOf('const relaunchApp = ('))
+  assert.match(fn.slice(0, 300), /relaunchScheduled = true/)
 })
