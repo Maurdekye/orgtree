@@ -63,8 +63,8 @@ test('the scroll log holds numbers and fixed words only, and at most 200 lines',
 // The same bytes in both repositories (line endings aside: this checkout has CRLF, the blobs LF). A change here is a
 // change there: update the three values together with Hubchat's copy (src/lib and tools/followbottom.test.ts).
 const PINS: Record<string, string> = {
-  [path.join(__SRC_DIR__, 'lib', 'followbottom.ts')]: '512933d6192122ad122a92be6d23c3521d4229e03b19f48d17d4c3fa7c3821e3',
-  [path.join(__SRC_DIR__, 'lib', 'usefollowbottom.ts')]: 'c4a12101fecbbf9960801cfe483105c2be03398f68c3efefb6ae8b563286fa57',
+  [path.join(__SRC_DIR__, 'lib', 'followbottom.ts')]: 'f852f7c6a748b70c49f249214e8695d6b4e0374c6b40e01990047659e06a2970',
+  [path.join(__SRC_DIR__, 'lib', 'usefollowbottom.ts')]: '3a80a94724aa5f378251bc94c6e9452e874e283c92e0ebbc0b76876f43f855c6',
   [path.join(TESTS, 'followbottom.vectors.json')]: '367364ef82620cdbb0c2cb28840ca0cbe7da9b66cf4a5cb5baab11f97a400cbf',
 }
 for (const [file, want] of Object.entries(PINS)) {

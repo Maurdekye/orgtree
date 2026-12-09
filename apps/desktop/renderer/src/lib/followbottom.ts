@@ -20,10 +20,12 @@
 //    sends or presses the jump control.
 //  - The end is where the view rests, not where its whole-number sizes put it: at a fractional scale or zoom an
 //    engine rounds the position and the two sizes each on its own, and the view rests up to 1 px past their
-//    difference. A move up from that rest is a move like any other; an overscroll and its way back are none.
+//    difference. A move up from that rest is a move like any other; an overscroll and its way back are none. The
+//    thread that scrolls for a finger or a wheel has an end of its own, up to 1 px short: being taken there while
+//    pushing on toward newer content at the end is no move up either.
 // The core below has no DOM: it sees the feed through a Port. attachFollow() at the end is the DOM side.
 
-export const FOLLOW_SPEC = 2;
+export const FOLLOW_SPEC = 3;
 /** Rounding: scrollHeight and clientHeight are whole numbers over a fractional layout. */
 export const EPS = 2;
 /** A finger that has dragged this far toward older content has scrolled, whatever the view reports. */
@@ -148,7 +150,8 @@ export function createFollow(port: Port, opts: FollowOptions = {}) {
     glide = null;
     if (target) { const b = port.box(target.id); if (b) target.off = b.off; }
   }
-  /** A reader's scroll input or an explicit call: whatever was deferred for an earlier one is void. */
+  /** A reader's scroll input or an explicit call: whatever was deferred for an earlier one is void. (A move of
+   *  the reader's that no input announced, a scrollbar's, counts the same way where it is seen: observe.) */
   function input() { rev++; own = null; orphan = null; stopGlide(); }
   function captureAnchor() { anchor = port.rows(); }
 
@@ -222,20 +225,31 @@ export function createFollow(port: Port, opts: FollowOptions = {}) {
       const shrunk = Math.max(0, lastMax - max, lastContent - content, view - lastView);
       const shrank = lastMax - max > 0.5 || lastContent - content > 0.05 || view - lastView > 0.05;
       const contact = !!finger || !!press || t < liftUntil || upWindow(t);
-      const activeUp = !!(finger && (finger.wentUp || finger.sense < 0)) || !!(press && press.wentUp) || (!!engaged && t <= engaged.until && (engaged.wentUp || engaged.dir < 0));
+      // a finger that has turned and drags toward newer content is not moving the view up, whatever it did before
+      const fingerToNewer = !!finger && finger.sense > 0 && finger.dir > 0;
+      const activeUp = !!(finger && !fingerToNewer && (finger.wentUp || finger.sense < 0)) || !!(press && press.wentUp) || (!!engaged && t <= engaged.until && (engaged.wentUp || engaged.dir < 0));
       // the browser clamping after content shrank: the view is at the end and fell by no more than the content did
       const clamp = up && !activeUp && shrank && gap <= EPS && fell <= shrunk + EPS;
       // a rebound: the return from an overscroll, which may take several looks, ending at the end
       const rebound = up && !contact && !middle && !activeUp && t - overAt <= INTENT_MS && gap <= EPS;
       const zoom = dpr !== lastDpr && !activeUp;
-      layout = clamp || rebound || zoom;
+      // The engine's own end. The thread that scrolls for a finger or a wheel rounds the end by itself, and where the
+      // feed's box is a fraction of a pixel tall that end is up to 1 px short of the whole-number one a write reaches
+      // (Chromium, measured). A reader at the end who pushes on toward newer content is taken there: up, and by
+      // nobody's wish. Only that: the view was at the end, it rose by no more than 1 px, and the scrolling in force
+      // points toward newer content (a finger dragging that way, or a wheel, key or lifted finger that still owns it).
+      const pushing = finger ? fingerToNewer : !press && !middle && !!engaged && t <= engaged.until && engaged.dir > 0;
+      const short = up && pushing && lastTop >= lastMax - 0.001 && fell <= 1.001;
+      layout = clamp || rebound || zoom || short;
       if (layout) {
-        note(clamp ? "clamp" : rebound ? "rebound" : "zoom");
+        note(clamp ? "clamp" : rebound ? "rebound" : zoom ? "zoom" : "short");
         // after a clamp the view is where the engine put it, at the new end; after the others the rest is not known
         resting = clamp && exact && g.top > max && g.top <= max + 1 ? g.top : null;
         top = Math.max(0, Math.min(resting ?? max, g.top)); gap = max - top;
       } else {
-        // the reader's move (or one nobody asked for, which counts as the reader's)
+        // the reader's move (or one nobody asked for, which counts as the reader's): what waited for them to do
+        // nothing is void, in either mode
+        rev++;
         if (finger) { finger.scrolled = true; finger.at = t; if (up) { finger.wentUp = true; if (!finger.dir) finger.dir = -1; } else if (!finger.dir) finger.dir = 1; }
         if (press) { press.scrolled = true; press.at = t; if (up) press.wentUp = true; }
         if (engaged && t <= engaged.until) { engaged.until = Math.max(engaged.until, t + EXTEND_MS); if (up) engaged.wentUp = true; }
@@ -244,12 +258,12 @@ export function createFollow(port: Port, opts: FollowOptions = {}) {
         if (glide) { glide = null; if (target) { const b = port.box(target.id); if (b) target.off = b.off; } }
         if (up) {
           latch = false;
-          if (mode === "following") { rev++; toReading(contact ? "moved under contact" : "moved with no input"); }
+          if (mode === "following") toReading(contact ? "moved under contact" : "moved with no input");
           else if (target) { target = null; }
         } else {
           const drive = !!press || middle || (!!finger && finger.dir >= 0) || (!!engaged && t <= engaged.until && engaged.dir >= 0) || latch;
           if (drive && target) target = null;
-          if (mode === "reading" && drive && gap <= (went(t) ? EPS : port.tail())) { rev++; toFollowing("returned"); }
+          if (mode === "reading" && drive && gap <= (went(t) ? EPS : port.tail())) toFollowing("returned");
         }
       }
     }
@@ -507,6 +521,9 @@ export function createFollow(port: Port, opts: FollowOptions = {}) {
         if (typeof a === "number") freshCount += a;
         else for (const id of a) if (!fresh.has(id)) { fresh.add(id); freshCount++; }
       }
+      // The surface says its rows changed. A reader's row may have moved though the feed is no taller or shorter (a
+      // row dropped above them for one added below, two rows changing size against each other): no size shows that.
+      if (mode === "reading") anchorDue = true;
       if (s) settle(s);
       done();
     },
@@ -520,16 +537,20 @@ export function createFollow(port: Port, opts: FollowOptions = {}) {
       if (o) settle(o);
       done();
     },
+    /** Changes whenever the reader scrolls or acts, and with every explicit call that moves the view. */
     rev: () => rev,
     /** The surface moves the view itself next. */
     release() { if (disposed) return; if (!observe("input")) return; input(); latch = false; if (mode === "following") toReading("asked"); done(); },
-    /** A jump the reader asked for. `nearest`: only as far as needed, and a row already in view changes nothing. */
-    reveal(id: string, o: { block?: "center" | "nearest"; smooth?: boolean } = {}): boolean {
+    /** A jump the reader asked for. `nearest`: only as far as needed, and a row already in view changes nothing.
+     *  `start`: the row's top edge `offset` px under the feed's (under an overlay; a negative offset shows a part
+     *  further down a tall row). */
+    reveal(id: string, o: { block?: "center" | "nearest" | "start"; offset?: number; smooth?: boolean } = {}): boolean {
       if (disposed) return false;
       const s = observe("input"); if (!s) return false;
       const b = port.box(id); if (!b) return false;
       let dest = Math.max(0, (s.client - b.h) / 2);
-      if (o.block === "nearest") {
+      if (o.block === "start") dest = o.offset ?? 0;
+      else if (o.block === "nearest") {
         dest = nearest(b, s.client);
         if (Math.abs(dest - b.off) < 0.5) return true;
       }
@@ -708,7 +729,7 @@ export function runVector(v: Vector, variant: "float" | "whole"): VectorResult {
     } else if ("follow" in s) call(() => f.follow(typeof s.follow === "string" ? savedRev[s.follow] : undefined));
     else if ("saveRev" in s) savedRev[s.saveRev] = f.rev();
     else if ("release" in s) call(() => f.release());
-    else if ("reveal" in s) { const c = s.reveal as Record<string, any>; call(() => { if (!f.reveal(c.id, { block: c.block, smooth: c.smooth })) fail(i, "reveal found no row " + c.id); }); }
+    else if ("reveal" in s) { const c = s.reveal as Record<string, any>; call(() => { if (!f.reveal(c.id, { block: c.block, offset: c.offset, smooth: c.smooth })) fail(i, "reveal found no row " + c.id); }); }
     else if ("step" in s) call(() => { if (!f.step(s.step)) fail(i, "step found no row " + s.step); });
     else if ("open" in s) call(() => f.open(s.open === true ? {} : s.open));
     else if ("hold" in s) releases[s.hold] = f.hold(s.hold);

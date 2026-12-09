@@ -34,10 +34,11 @@ export interface Feed {
   changed(o?: { arrived?: readonly string[] | number }): void;
   /** To the newest and follow: the jump control, a send. With `at` (from rev()) only if the reader did nothing since. */
   follow(at?: number): void;
+  /** Changes whenever the reader scrolls or acts: "did they do anything since?" is `rev() !== then`. */
   rev(): number;
   release(): void;
-  /** A jump the reader asked for; false when the row is not there. */
-  reveal(id: string, o?: { block?: "center" | "nearest"; smooth?: boolean }): boolean;
+  /** A jump the reader asked for; false when the row is not there. `start`: its top `offset` px under the top edge. */
+  reveal(id: string, o?: { block?: "center" | "nearest" | "start"; offset?: number; smooth?: boolean }): boolean;
   /** The reader's own keyboard step to a row: into view only as far as needed, as their scrolling. */
   step(id: string): boolean;
   /** The first placement of the feed. */
@@ -86,7 +87,7 @@ export function useFollowBottom(o: FeedOptions): Feed {
       follow: (at?: number) => { f()?.follow(at); },
       rev: () => f()?.rev() ?? 0,
       release: () => { f()?.release(); },
-      reveal: (id: string, r?: { block?: "center" | "nearest"; smooth?: boolean }) => { const x = f(); return x ? x.reveal(id, { ...r, smooth: !!r?.smooth && !x.reduceMotion() }) : false; },
+      reveal: (id: string, r?: { block?: "center" | "nearest" | "start"; offset?: number; smooth?: boolean }) => { const x = f(); return x ? x.reveal(id, { ...r, smooth: !!r?.smooth && !x.reduceMotion() }) : false; },
       step: (id: string) => f()?.step(id) ?? false,
       open: (p?: { mark?: string; offset?: number; center?: boolean }) => { f()?.open(p); },
       snapshot: () => f()?.snapshot() ?? null,
