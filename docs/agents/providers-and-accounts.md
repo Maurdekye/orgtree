@@ -420,7 +420,7 @@ Original section: AGENTS.md — working on Orgtree. Source lines 978–987.
 
 <!-- preserved:e-ff8b88dacd68cab6 -->
 - Quick chat shares the Agents-list switchboard mark for the selected top-level
-  superior and its option row. Default models prefer Opus, Sol, Wonder (Argon left as legacy, 2026-12-01),
+  superior and its option row. Default models prefer Opus, Sol, Argon, Wonder,
   then any hireable tier; shared staffing availability gates account/model-spent
   usage, with `native_ok` separate from the existing `default_ok` host flag.
   Credit checks follow user cascade/project transparency and the top grant cap.
