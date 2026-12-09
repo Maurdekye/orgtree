@@ -337,6 +337,38 @@ test('a slow full-ticket load: the scroll waits for the full pane, then is spent
   } finally { await v.unmount() }
 })
 
+// ONE placement with ONE cancel (the follow-bottom design, user 2026-12-08 mf364dac5fa5f). The ticket pane inside
+// had a scroll to the bottom of its own, on mount, which knew nothing of the reader's cancel of this pane's.
+test('a reader who touched the pane while the ticket was loading is left where they are when the full ticket arrives', async () => {
+  localStorage.clear()
+  installServer({ items: [{ ...flagged, view: 'list' } as WorkItem] })
+  const base = (globalThis as unknown as { fetch: typeof fetch }).fetch
+  let release: (() => void) | null = null
+  const gate = new Promise<void>((r) => { release = r })
+  ;(globalThis as unknown as { fetch: unknown }).fetch = ((url: RequestInfo | URL, init?: RequestInit) => {
+    const path = new URL(String(url), 'http://localhost').pathname
+    if (/\/work-items\/cutover$/.test(path) && !init?.method) {
+      return gate.then(() => ({ ok: true, status: 200, headers: new Headers(),
+        json: () => Promise.resolve({ item: flagged }) }))
+    }
+    return base(url, init)
+  }) as typeof fetch
+  const v = await mountView(panel(), titles)
+  try {
+    const detail = withHeight(v.el)
+    await settle()
+    assert.equal(!!detail.querySelector('.docket-pane-head'), false, 'control: still on the placeholder')
+    // the reader turns the wheel over the pane: the owed scroll is theirs to cancel
+    await inAct(() => { detail.dispatchEvent(new window.WheelEvent('wheel', { bubbles: true, deltaY: -40 })) })
+    detail.scrollTop = 0
+    Object.defineProperty(detail, 'scrollHeight', { configurable: true, value: 900 })
+    await inAct(async () => { release!(); await flush(8) })
+    await settle()
+    assert.equal(!!detail.querySelector('.docket-pane-head'), true, 'POSITIVE CONTROL: the full ticket rendered')
+    assert.equal(detail.scrollTop, 0, 'the full ticket did not scroll the reader to the bottom')
+  } finally { await v.unmount() }
+})
+
 test('removing an unselected entry leaves the selection where it is', async () => {
   localStorage.clear()
   installServer({ items: [flagged, { ...flagged, slug: 'middle', title: 'Middle' },

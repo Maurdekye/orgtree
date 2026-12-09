@@ -125,6 +125,9 @@ test('compact files open at the bottom, prepend older history and follow new fil
     await liveBump()
     assert.deepEqual(ids(),['f1','f2','f3','f4'])
     assert.equal(host.scrollTop,0,'incoming files do not yank a scrolled-up view')
+    // back down with the wheel: following comes back through the reader's own move, never from position alone
+    // (the follow-bottom module, user 2026-12-08 mf364dac5fa5f; a bare scrollTop write used to be enough)
+    await inAct(() => { host.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,deltaY:100})) })
     await scroll(120)
     newest = [file('f5','newer.zip'),...newest]
     await liveBump()

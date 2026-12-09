@@ -22,6 +22,22 @@ import type { TreePayload } from '../src/types'
 
 const W = window as unknown as Window & typeof globalThis
 if (!W.HTMLElement.prototype.scrollIntoView) W.HTMLElement.prototype.scrollIntoView = () => {}
+
+/** The open chat's timeline with a browser's geometry (500 px of content in a 200 px view; jsdom has none and its
+ *  scrollTop keeps any number), and a reader who scrolled up to `at`. The chat follows its newest message through
+ *  the follow-bottom module (src/lib/followbottom.ts): its first look at its real size puts it at the end, and it
+ *  is the reader's own move up (their wheel, then the scroll it makes) that leaves it. */
+async function readerAt(timeline: HTMLElement, at: number) {
+  let top = 0
+  Object.defineProperty(timeline, 'scrollHeight', { value: 500, configurable: true })
+  Object.defineProperty(timeline, 'clientHeight', { value: 200, configurable: true })
+  Object.defineProperty(timeline, 'scrollTop', { configurable: true, get: () => top, set: (v: number) => { top = Math.max(0, Math.min(Number(v) || 0, 300)) } })
+  await inAct(async () => { timeline.dispatchEvent(new W.Event('scroll')); await flush(2) })
+  await inAct(async () => {
+    timeline.dispatchEvent(new W.WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -100 }))
+    timeline.scrollTop = at; timeline.dispatchEvent(new W.Event('scroll')); await flush(2)
+  })
+}
 const USER = '@user'
 const SYSTEM = '@system'
 
@@ -221,10 +237,7 @@ test('selecting "Mark read" on closed rows marks only that chat read via /inbox/
 
   assert.equal(s.openPeer(), 'lead')
   const timeline = document.querySelector<HTMLElement>('.dm-timeline')!
-  Object.defineProperty(timeline, 'scrollHeight', { value: 500, configurable: true })
-  Object.defineProperty(timeline, 'clientHeight', { value: 200, configurable: true })
-  timeline.scrollTop = 123
-  await inAct(async () => { timeline.dispatchEvent(new W.Event('scroll')); await flush(2) })
+  await readerAt(timeline, 123)
 
   // Attention summary with w1 urgent notice before Mark read
   const noticeProjection = summarizePending([{
@@ -289,10 +302,7 @@ test('open chat header menu (.dm-head) shows "Mark read" first only when unread 
   assert.equal(s.openPeer(), 'worker')
   assert.ok(document.querySelector('.dm-newmark'), 'precondition: open unfocused unread chat shows .dm-newmark')
   const timeline = document.querySelector<HTMLElement>('.dm-timeline')!
-  Object.defineProperty(timeline, 'scrollHeight', { value: 500, configurable: true })
-  Object.defineProperty(timeline, 'clientHeight', { value: 200, configurable: true })
-  timeline.scrollTop = 77
-  await inAct(async () => { timeline.dispatchEvent(new W.Event('scroll')); await flush(2) })
+  await readerAt(timeline, 77)
 
   // Header menu on unread agent chat
   const headItems = await s.menuOn(document.querySelector('.dm-head .dm-av'), 'worker header')

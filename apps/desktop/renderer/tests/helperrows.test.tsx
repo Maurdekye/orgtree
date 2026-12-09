@@ -92,11 +92,13 @@ test('a live helper transcript keeps following its tail through growth; only the
   const gap = () => height() - top - 410
   await inAct(async () => { await flush(4) }); await advance(800)
   assert.equal(gap(), 0, 'S1: at the tail')
-  // the late echo of our own scroll, delivered after the next snapshot grew
+  // the late echo of our own scroll, delivered after the next snapshot grew. A scroll event carries no position:
+  // the view is where the last write put it. (This test once put the old position back with the event. A view
+  // that really moves up with no input is a release since the follow-bottom design, user 2026-12-08
+  // mf364dac5fa5f, decision 1: tests/helperfollow.test.tsx.)
   rows = 120; await advance(800)
-  const stale = top
   rows = 160; await advance(800)
-  top = stale; await inAct(() => { el.dispatchEvent(new Event('scroll')) })
+  await inAct(() => { el.dispatchEvent(new Event('scroll')) })
   rows = 220; await advance(800)
   assert.equal(el.querySelectorAll('.helper-transcript-message').length, 220)
   assert.equal(gap(), 0, 'still following the tail with no reader input')

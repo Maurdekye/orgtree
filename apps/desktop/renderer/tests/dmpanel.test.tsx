@@ -1318,10 +1318,23 @@ test('alpha.1 point 7: a typed reply has no "Context" fold in a chat; the classi
   assert.equal(document.querySelector('.mailer-read details.event-context') !== null, true, 'POSITIVE CONTROL: the classic reader still has it')
 })
 
-/** jsdom lays nothing out: a timeline of rows 100px tall, the first at the top of the content */
-function layOut(t: TestContext, height = { scroll: 5000, client: 600 }) {
+/** jsdom lays nothing out: a timeline of rows 100px tall, the first at the top of the content. Its scrollTop is a
+ *  browser's: it stops at the end (scrollHeight - clientHeight: 4400 for the 5000 px of content in a 600 px view).
+ *  jsdom's own keeps any number, and these tests once read "at the newest message" as scrollTop 5000; the
+ *  follow-bottom module asks for more than the end and relies on the browser to stop there. */
+function layOut(t: TestContext, height: { scroll: number; client: number; rows?: boolean } = { scroll: 5000, client: 600 }) {
+  // `rows`: the timeline is as tall as its drawn rows (100 px each), whatever `scroll` says
+  const tall = (el: Element) => height.rows ? el.querySelectorAll('[data-dm-entry]').length * 100 : height.scroll
   const original = W.HTMLElement.prototype.getBoundingClientRect
-  const olds = { scrollHeight: Object.getOwnPropertyDescriptor(W.Element.prototype, 'scrollHeight'), clientHeight: Object.getOwnPropertyDescriptor(W.Element.prototype, 'clientHeight') }
+  const olds = { scrollHeight: Object.getOwnPropertyDescriptor(W.Element.prototype, 'scrollHeight'), clientHeight: Object.getOwnPropertyDescriptor(W.Element.prototype, 'clientHeight'),
+    scrollTop: Object.getOwnPropertyDescriptor(W.Element.prototype, 'scrollTop') }
+  const tops = new WeakMap<Element, number>()
+  Object.defineProperty(W.Element.prototype, 'scrollTop', { configurable: true,
+    get() { return (this as Element).classList.contains('dm-timeline') ? tops.get(this as Element) ?? 0 : olds.scrollTop!.get!.call(this) },
+    set(v: number) {
+      if (!(this as Element).classList.contains('dm-timeline')) { olds.scrollTop!.set!.call(this, v); return }
+      tops.set(this as Element, Math.max(0, Math.min(Number(v) || 0, Math.max(0, tall(this as Element) - height.client))))
+    } })
   W.HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
     const scroller = this.closest('.dm-timeline') as HTMLElement | null
     if (scroller && this !== scroller && this.dataset.dmEntry) {
@@ -1331,13 +1344,20 @@ function layOut(t: TestContext, height = { scroll: 5000, client: 600 }) {
     }
     return original.call(this)
   }
-  Object.defineProperty(W.Element.prototype, 'scrollHeight', { configurable: true, get() { return (this as Element).classList.contains('dm-timeline') ? height.scroll : 0 } })
+  Object.defineProperty(W.Element.prototype, 'scrollHeight', { configurable: true, get() { return (this as Element).classList.contains('dm-timeline') ? tall(this as Element) : 0 } })
   Object.defineProperty(W.Element.prototype, 'clientHeight', { configurable: true, get() { return (this as Element).classList.contains('dm-timeline') ? height.client : 0 } })
   t.after(() => {
     W.HTMLElement.prototype.getBoundingClientRect = original
     Object.defineProperty(W.Element.prototype, 'scrollHeight', olds.scrollHeight!); Object.defineProperty(W.Element.prototype, 'clientHeight', olds.clientHeight!)
+    Object.defineProperty(W.Element.prototype, 'scrollTop', olds.scrollTop!)
   })
   return height
+}
+/** the reader's wheel over the timeline, before the scroll it makes (`scrollTo`): following comes back only
+ *  through the reader's own move down, never from a position alone */
+const wheel = async (deltaY: number) => {
+  const el = document.querySelector('.dm-timeline') as HTMLElement
+  await inAct(async () => { el.dispatchEvent(new W.WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY })); await flush(2) })
 }
 const scrollTo = async (top: number) => {
   const el = document.querySelector('.dm-timeline') as HTMLElement
@@ -1348,7 +1368,7 @@ const many = (n: number, from = 0) => Array.from({ length: n }, (_, i) =>
   mail(`h${String(from + i).padStart(4, '0')}`, 'worker', new Date(Date.UTC(2026, 9, 1, 0, from + i)).toISOString()))
 
 test('alpha.1 point 9: there is no "Load older" button; older mail comes when the top is near, a page at a time, and the message in view does not move', async (t) => {
-  layOut(t)
+  layOut(t, { scroll: 5000, client: 600, rows: true })
   // 66 messages of this chat: the six newest in the mailbox's first window, sixty older ones beyond it
   const s = await setup(t, { audiences: [grant('worker')], delivered: many(6, 100), older: [{ delivered: many(60, 0) }] }, { active: false })
   await s.openChat('worker')
@@ -1379,10 +1399,10 @@ test('alpha.1 point 9: a chat that does not fill its view when it opens loads ol
 })
 
 test('alpha.1 point 14: a long chat draws its newest 50 messages; scrolling up draws 50 more of what is loaded, with nothing moving, before any page is asked for', async (t) => {
-  layOut(t, { scroll: 50000, client: 600 })
+  layOut(t, { scroll: 5000, client: 600, rows: true })
   const s = await setup(t, { audiences: [grant('worker')], delivered: many(130), older: [{ delivered: [mail('older', 'worker', '2026-09-01T00:00:00Z')] }] }, { active: false })
   await s.openChat('worker')
-  await scrollTo(49400)
+  await scrollTo(4400)
   const drawn = () => s.all<HTMLElement>('.dm-msg').map(m => m.dataset.dmEntry)
   assert.equal(drawn().length, 50)
   assert.deepEqual([drawn()[0], drawn()[49]], ['h0080', 'h0129'], 'the newest fifty')
@@ -2201,9 +2221,12 @@ test('a project chat says its inbox may not be read, as the desk does, until a l
 // doesnt stick to the bottom (i want a jump to bottom button like in hubchat thats visible while not
 // stuck)"; m694bf862b15a: "it doesnt seem stuck to the bottom at all, any new message i receive i have to
 // scroll for"; m279ace747448: "use the same sticky logic that hubchat uses, it just works there").
-// Hubchat's Conversation.tsx: pinned within 80 px of the end, a ResizeObserver on the timeline and its
-// content for what grows late. The button shows whenever the chat is not stuck, from 80 px (@coordinator-opus
-// 2026-11-25 m66f9dc335c98, after the user's "visible while not stuck"; Hubchat itself waits for 300 px). ----
+// Since the follow-bottom design (user 2026-12-08 mf364dac5fa5f) both Hubchat and this panel follow through one
+// module (src/lib/followbottom.ts): at the end the newest message stays in view, whatever grows late; a scroll up
+// of any size lets go; following comes back through the reader's own move down, the jump button or a send. The
+// button shows while the reader reads above the newest message (it was: 80 px or more from the end,
+// @coordinator-opus 2026-11-25 m66f9dc335c98 after the user's "visible while not stuck").
+// The timeline here is 5000 px of content in a 600 px view: its end is scrollTop 4400 (`layOut`). ----
 
 const timeline = () => document.querySelector('.dm-timeline') as HTMLElement
 const jumpButton = () => document.querySelector<HTMLButtonElement>('.dm-conv .dm-jump')
@@ -2216,14 +2239,14 @@ test('MEASURED CAUSE: a chat of more than fifty messages stays at its newest mes
   const s = await setup(t, world, { active: false })
   await s.openChat('worker')
   assert.equal(s.all('.dm-msg').length, 50, 'POSITIVE CONTROL: the newest fifty are drawn, of sixty')
-  assert.equal(timeline().scrollTop, 5000, 'POSITIVE CONTROL: the chat opened at its newest message')
+  assert.equal(timeline().scrollTop, 4400, 'POSITIVE CONTROL: the chat opened at its newest message')
   // a message arrives: the timeline is one row taller, and still fifty rows are drawn
   height.scroll = 5100
   world.delivered = [...world.delivered!, mail('fresh', 'worker', '2026-11-21T09:00:00Z')]
   await nextRead()
   assert.equal(s.all<HTMLElement>('.dm-msg').some(m => m.dataset.dmEntry === 'fresh'), true, 'POSITIVE CONTROL: the new message is drawn')
   assert.equal(s.all('.dm-msg').length, 50, 'POSITIVE CONTROL: the drawn window is still fifty rows (why a count of rows cannot tell)')
-  assert.equal(timeline().scrollTop, 5100, 'the view is at the new message')
+  assert.equal(timeline().scrollTop, 4500, 'the view is at the new message')
   assert.equal(jumpButton(), null, 'at the newest message there is no jump button')
 })
 
@@ -2231,13 +2254,13 @@ test('POSITIVE CONTROL: a short chat stays at its newest message when one is sen
   const height = layOut(t)
   const s = await setup(t, { audiences: [grant('worker')], delivered: many(6), keepSent: '2026-11-21T09:00:00Z' }, { active: false })
   await s.openChat('worker')
-  assert.equal(timeline().scrollTop, 5000)
+  assert.equal(timeline().scrollTop, 4400)
   height.scroll = 5100
   await s.type('A short one.')
   await s.send()
   await inAct(async () => { await flush(30) })
   assert.equal(s.all('.dm-msg').length, 7, 'the sent message is in')
-  assert.equal(timeline().scrollTop, 5100)
+  assert.equal(timeline().scrollTop, 4500)
 })
 
 test('sending goes to the newest message from anywhere in a long chat, and stays there as the sent message comes in', async (t) => {
@@ -2251,19 +2274,19 @@ test('sending goes to the newest message from anywhere in a long chat, and stays
   await s.send()
   await inAct(async () => { await flush(30) })
   assert.equal(s.all<HTMLElement>('.dm-msg').some(m => /^m-new-/.test(m.dataset.dmEntry ?? '')), true, 'POSITIVE CONTROL: the sent message is drawn')
-  assert.equal(timeline().scrollTop, 5100, 'the view is at the sent message')
+  assert.equal(timeline().scrollTop, 4500, 'the view is at the sent message')
   assert.equal(jumpButton(), null)
 })
 
-test('Hubchat\'s jump button: there whenever the chat is not stuck (80 px up), and it goes down and sticks again', async (t) => {
+test('Hubchat\'s jump button: there while the reader reads above the newest message, and it goes down and follows again', async (t) => {
   const height = layOut(t)
   const s = await setup(t, { audiences: [grant('worker')], delivered: many(60) }, { active: false })
   await s.openChat('worker')
   assert.equal(jumpButton(), null, 'at the newest message: none')
-  await scrollTo(4950)   // 50 px above the end: still stuck
-  assert.equal(jumpButton(), null, 'within 80 px (stuck): none')
-  await scrollTo(4150)   // 250 px above the end: not stuck
-  assert.ok(jumpButton(), 'not stuck, even if less than 300 px up: the button')
+  await scrollTo(4350)   // 50 px above the end: the reader reads there (no 80 px rule any more)
+  assert.ok(jumpButton(), 'a reader 50 px above the newest message: the button')
+  await scrollTo(4150)   // 250 px above the end
+  assert.ok(jumpButton(), 'even if less than 300 px up: the button')
   await scrollTo(4000)   // 400 px above the end
   const b = jumpButton()
   assert.ok(b, 'far above the newest message: the button')
@@ -2274,12 +2297,12 @@ test('Hubchat\'s jump button: there whenever the chat is not stuck (80 px up), a
   await inAct(async () => { fireResize(timeline()); fireResize(timeline().firstElementChild as HTMLElement); await flush(8) })
   assert.equal(timeline().scrollTop, 4000, 'a reader who scrolled up stays where they are')
   await s.click(jumpButton(), 'the jump button')
-  assert.equal(timeline().scrollTop, 5300, 'it goes to the newest message')
+  assert.equal(timeline().scrollTop, 4700, 'it goes to the newest message')
   assert.equal(jumpButton(), null, 'and is gone there')
-  // stuck again: a picture that loads late, or the typing row, makes the content taller
+  // following again: a picture that loads late, or the typing row, makes the content taller
   height.scroll = 5450
   await inAct(async () => { fireResize(timeline().firstElementChild as HTMLElement); await flush(8) })
-  assert.equal(timeline().scrollTop, 5450, 'content that grows late keeps the view at the end')
+  assert.equal(timeline().scrollTop, 4850, 'content that grows late keeps the view at the end')
   // the look is Hubchat's: a round 40 px button at the lower right of the timeline
   const { readFileSync } = await import('node:fs')
   const { default: path } = await import('node:path')
@@ -2296,12 +2319,69 @@ test('a read that brings nothing new leaves a reader near the end where they are
   const world: World = { audiences: [grant('worker')], delivered: many(60) }
   const s = await setup(t, world, { active: false })
   await s.openChat('worker')
-  await scrollTo(4950)   // 50 px above the end: stuck
-  assert.equal(timeline().scrollTop, 4950, 'POSITIVE CONTROL: the reader is 50 px above the end')
+  await scrollTo(4350)   // 50 px above the end
+  assert.equal(timeline().scrollTop, 4350, 'POSITIVE CONTROL: the reader is 50 px above the end')
   world.delivered = [...world.delivered!]   // the same messages, read again
   await nextRead()
-  assert.equal(timeline().scrollTop, 4950, 'nothing arrived: the view does not move')
-  // (a message that does arrive is still followed: 'MEASURED CAUSE: a chat of more than fifty messages…' above)
+  assert.equal(timeline().scrollTop, 4350, 'nothing arrived: the view does not move')
+  // (a message that does arrive is followed at the end: 'MEASURED CAUSE: a chat of more than fifty messages…' above)
+})
+
+// ---- THE 80 PX RULE IS GONE (user 2026-12-08 mf364dac5fa5f; measured before: any scroll up of less than 80 px left
+// the chat pinned, and the next arrival, resize or picture pulled the reader back). ----
+test('a reader 50 px above the newest message stays there when a message arrives, and the jump button counts it', async (t) => {
+  const height = layOut(t)
+  const world: World = { audiences: [grant('worker')], delivered: many(60) }
+  const s = await setup(t, world, { active: false })
+  await s.openChat('worker')
+  await wheel(-100); await scrollTo(4350)
+  height.scroll = 5100
+  world.delivered = [...world.delivered!, mail('fresh', 'worker', '2026-11-21T09:00:00Z')]
+  await nextRead()
+  assert.equal(s.all<HTMLElement>('.dm-msg').some(m => m.dataset.dmEntry === 'fresh'), true, 'POSITIVE CONTROL: the new message is drawn')
+  assert.equal(timeline().scrollTop, 4350, 'the reader is not pulled to it')
+  assert.equal(jumpButton()?.querySelector('.dm-badge')?.textContent, '1', 'the jump button says one new message is below')
+  assert.match(jumpButton()?.getAttribute('aria-label') ?? '', /^Jump to the newest message, 1 new$/)
+  // a picture that loads late below a reader moves nothing either
+  height.scroll = 5250
+  await inAct(async () => { fireResize(timeline()); fireResize(timeline().firstElementChild as HTMLElement); await flush(8) })
+  assert.equal(timeline().scrollTop, 4350, 'nor does content that grows late')
+})
+
+test('back down to the newest message with the wheel, the chat follows again', async (t) => {
+  const height = layOut(t)
+  const world: World = { audiences: [grant('worker')], delivered: many(60) }
+  const s = await setup(t, world, { active: false })
+  await s.openChat('worker')
+  await wheel(-100); await scrollTo(4350)
+  assert.ok(jumpButton(), 'POSITIVE CONTROL: reading above the newest message')
+  await wheel(100); await scrollTo(4400)
+  assert.equal(!!jumpButton(), false, 'at the newest message again: no button')
+  height.scroll = 5100
+  world.delivered = [...world.delivered!, mail('fresh', 'worker', '2026-11-21T09:00:00Z')]
+  await nextRead()
+  assert.equal(timeline().scrollTop, 4500, 'and the next message is followed')
+})
+
+test('a reader above the newest message keeps every drawn row: nothing is dropped above them when a message arrives', async (t) => {
+  const height = layOut(t)
+  const world: World = { audiences: [grant('worker')], delivered: many(60) }
+  const s = await setup(t, world, { active: false })
+  await s.openChat('worker')
+  const first = () => s.all<HTMLElement>('.dm-msg')[0]?.dataset.dmEntry
+  const was = first()
+  assert.equal(s.all('.dm-msg').length, 50, 'POSITIVE CONTROL: fifty of sixty drawn')
+  await wheel(-100); await scrollTo(4000)
+  height.scroll = 5100
+  world.delivered = [...world.delivered!, mail('fresh', 'worker', '2026-11-21T09:00:00Z')]
+  await nextRead()
+  assert.equal(first(), was, 'the oldest drawn row stays while the reader reads')
+  assert.equal(s.all('.dm-msg').length, 51, 'the window widened by the new message')
+  assert.equal(timeline().scrollTop, 4000, 'and the reader is where they were')
+  // back at the newest message the window is fifty rows again
+  await s.click(jumpButton(), 'the jump button')
+  await inAct(async () => { await flush(8) })
+  assert.equal(s.all('.dm-msg').length, 50, 'following again: the window slides')
 })
 
 test('Hubchat\'s jump button stays round in a settings-sized window: its rule outweighs `.settings button`', async () => {
@@ -2359,7 +2439,7 @@ test('an arriving message keeps a bubble\u2019s menu open; the chat goes to the 
   const world: World = { audiences: [grant('worker')], delivered: many(6) }
   const s = await setup(t, world, { active: false })
   await s.openChat('worker')
-  assert.equal(timeline().scrollTop, 5000, 'POSITIVE CONTROL: at the newest message')
+  assert.equal(timeline().scrollTop, 4400, 'POSITIVE CONTROL: at the newest message')
   await rightClick(bubbleOf('h0003'), 'a bubble')
   assert.equal(openMenus(), 1, 'POSITIVE CONTROL: the menu is open')
   height.scroll = 5100
@@ -2367,10 +2447,10 @@ test('an arriving message keeps a bubble\u2019s menu open; the chat goes to the 
   await nextRead()
   assert.ok(bubbleOf('fresh'), 'POSITIVE CONTROL: the new message is drawn')
   assert.equal(openMenus(), 1, 'the menu is still open')
-  assert.equal(timeline().scrollTop, 5000, 'and its message did not move under it')
+  assert.equal(timeline().scrollTop, 4400, 'and its message did not move under it')
   await escape()
   assert.equal(openMenus(), 0, 'Escape closes it')
-  assert.equal(timeline().scrollTop, 5100, 'and the chat goes to the new message')
+  assert.equal(timeline().scrollTop, 4500, 'and the chat goes to the new message')
 })
 
 test('the typing dots and a read check arriving keep a bubble\u2019s menu open', async (t) => {
@@ -2421,7 +2501,7 @@ test('MEASURED CAUSE (real browser): in a long chat an arriving message slides t
   assert.equal(first(), was, 'the oldest drawn row stays: nothing above the menu\u2019s message changes')
   assert.equal(s.all('.dm-msg').length, 51)
   await escape()
-  assert.equal(timeline().scrollTop, 5100, 'closing the menu goes to the newest message')
+  assert.equal(timeline().scrollTop, 4500, 'closing the menu goes to the newest message')
 })
 
 test('MEASURED CAUSE (real browser): the mailbox\u2019s regular read does not show "loading older messages\u2026" at the top of an open chat (its row made the browser scroll under an open menu)', async (t) => {
