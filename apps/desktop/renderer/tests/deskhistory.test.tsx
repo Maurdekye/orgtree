@@ -41,6 +41,11 @@
 //       everything above and fail here, and would undo the perf work that
 //       collapseWindow exists for.
 //
+// SINCE 2026-12-09 the desk follows through the follow-bottom feed (src/lib/followbottom.ts) and the reader's row is
+// the feed's to keep; D1's anchor is gone. Every case below is unchanged in what it asserts. The feed measures rows
+// by their boxes on screen (a desk on the canvas is scaled), so `layout()` also gives rows a getBoundingClientRect
+// from the same row height.
+//
 // ⚠ WHY LAYOUT IS MODELLED. jsdom performs no layout: every offsetHeight and
 // scrollHeight reads 0, so transcriptViewport() returns {more:0}, nearBottom()
 // is permanently true, and NONE of this machinery runs. A scroll test without
@@ -110,6 +115,12 @@ function layout(viewH: number): () => void {
       this.dispatchEvent(new W.Event('scroll', { bubbles: false, cancelable: false }))
     },
   })
+  put('getBoundingClientRect', { value(this: HTMLElement) {
+    const s = isRow(this) ? this.closest('.msgs') as HTMLElement | null : null
+    const top = s ? rowsIn(s).indexOf(this) * ROW_H - s.scrollTop : 0
+    const height = s ? ROW_H : isScroller(this) ? VIEW_H : 0
+    return { top, bottom: top + height, left: 0, right: 0, width: 0, height, x: 0, y: top, toJSON() {} } as DOMRect
+  }, writable: true })
   return () => {
     VIEW_H = SHORT
     for (const [name, d] of Object.entries(saved)) {

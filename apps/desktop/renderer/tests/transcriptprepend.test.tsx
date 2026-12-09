@@ -54,6 +54,19 @@
 //      scroll anchoring modelled (see below), the environment the review
 //      reproduced the race in.
 //
+// SINCE 2026-12-09 THE READER'S ROW IS KEPT BY THE FOLLOW-BOTTOM FEED (src/lib/followbottom.ts; USER 2026-12-08
+// mf364dac5fa5f), not by an anchor of the desk's own. Every case below is unchanged in what it asserts. What moved
+// with the mechanism is the model of the browser:
+//   - the feed measures rows by their boxes on screen (it must: a desk on the canvas is scaled), so the model
+//     gives rows a getBoundingClientRect from the same heights the offsets come from;
+//   - layout that settles late reaches the feed through its observer of the rows' wrapper, for as long as the
+//     desk is open and not for 24 frames, so §4 delivers that observation instead of waiting for a frame loop;
+//   - the feed turns the browser's own scroll anchoring off on its scroller (overflow-anchor: none) and does the
+//     job itself, the same on every engine. The model of native anchoring (§7/§8) honours that, as Chromium does:
+//     those two cases now prove the feed against the undelivered event with NO help from the browser;
+//   - a reader keeps the rows above them from the moment they leave the live end (convo.ts setFollowing), so the
+//     mid-flight slide of §2 can no longer take a row at all. The case stays, as the guard it now is.
+//
 // ⚠ LAYOUT IS MODELLED, as in deskhistory.test.tsx: jsdom computes no layout,
 // so offsets are installed on the prototype and scrollTop clamps and fires
 // `scroll` like a real scroller. Heights are DELIBERATELY UNEQUAL per row
@@ -67,7 +80,7 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { FakeServer, flush, inAct, installFetch, mountView } from './harness'
+import { FakeServer, fireResize, flush, inAct, installFetch, mountView } from './harness'
 import { DeskChat } from '../src/canvas/desk'
 import type { CanvasNode } from '../src/canvas/shared'
 import { refreshConvo, resetConvos } from '../src/convo'
@@ -143,7 +156,8 @@ const pickAnchor = (scroller: Element, top: number) => {
 }
 const settleAnchoring = (el: HTMLElement): number => {
   let cur = tops.get(el) ?? 0
-  if (anchored) {
+  // (a scroller with overflow-anchor: none is not anchored by the browser: the follow-bottom feed sets it)
+  if (anchored && el.style.getPropertyValue('overflow-anchor') !== 'none') {
     const sel = anchorSel.get(el)
     if (sel && sel.row.isConnected && el.contains(sel.row)) {
       const delta = offsetOf(el, sel.row) - sel.top
@@ -204,6 +218,14 @@ function layout(): () => void {
   // block:'center' the way reply navigation calls it (desk.tsx locateReply):
   // the scroller MOVES NOW; the event is emitScroll's business — delivered
   // later when §8 models the real browser
+  // the row's box on screen: where its offset puts it under the scroller's top edge (the scroller's own box is at
+  // the origin; anything else has none)
+  put('getBoundingClientRect', { value(this: HTMLElement) {
+    const s = isRow(this) ? this.closest('.msgs') as HTMLElement | null : null
+    const top = s ? offsetOf(s, this) - s.scrollTop : 0
+    const height = s ? rowH(this) : isScroller(this) ? VIEW_H : 0
+    return { top, bottom: top + height, left: 0, right: 0, width: 0, height, x: 0, y: top, toJSON() {} } as DOMRect
+  }, writable: true })
   put('scrollIntoView', { value(this: HTMLElement) {
     const s = this.closest('.msgs') as HTMLElement | null
     if (!s || !isRow(this)) return
@@ -393,6 +415,8 @@ test('§4 DELAYED LAYOUT: a prepended row growing after the landing does not '
     const first = rowsIn(d.s)[0] as HTMLElement
     const firstId = first.getAttribute('data-reply-event')!
     grown.set(firstId, rowH(first) + 320)
+    // what tells anyone that layout moved with no render: the observer of the rows' wrapper
+    await inAct(() => { fireResize(d.s.firstElementChild!) })
     await d.settle(120)
     const after = sight(d.s)
     assert.deepEqual(after, before,

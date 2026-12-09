@@ -88,9 +88,12 @@ test('layout-only clamping to the tail does not resume follow after upward input
   await f.detach()
   f.elapse(1500)
   await f.resize(800); await f.scroll(400)
-  assert.equal(f.jump(), true)
+  // the card: one rule for every feed since 2026-12-08 (USER mf364dac5fa5f, decision 2). At the very end with
+  // nothing new there is nowhere to jump to, so it hides; it used to show whenever the reader was not following.
+  assert.equal(f.jump(), false, 'the clamp left the reader at the end: no card, and no follow either')
   await f.grow()
   assert.equal(f.list.scrollTop, 400, 'content growth cannot claim a manual return to the bottom')
+  assert.equal(f.jump(), true, 'the new output is below a reader who did not come back')
 })
 
 test('downward input far from the tail and input cancelled by blur do not reattach', async t => {
@@ -98,8 +101,14 @@ test('downward input far from the tail and input cancelled by blur do not reatta
   await f.detach(); await f.wheel(1); await f.scroll(f.bottom() - 20)
   assert.equal(f.jump(), true, '8px is a small threshold, not a broad near-bottom zone')
   await inAct(() => { window.dispatchEvent(new Event('blur')) })
-  await f.scroll(f.bottom())
-  assert.equal(f.jump(), true, 'blur ends the downward gesture')
+  const end = f.bottom()
+  await f.scroll(end)
+  // (the card hides at the very end with nothing new, decision 2 of 2026-12-08; that the gesture ended is shown by
+  // what the next output does)
+  assert.equal(f.jump(), false, 'at the end, nothing new: no card')
+  await f.grow()
+  assert.equal(f.list.scrollTop, end, 'blur ends the downward gesture: reaching the end after it is not a return')
+  assert.equal(f.jump(), true)
 })
 
 for (const host of ['desk', 'pinned', 'popped-out']) {

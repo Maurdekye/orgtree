@@ -31,16 +31,16 @@ function installTranscriptGeometry(list: HTMLElement, oldRect: () => DOMRect) {
   const rowStride = 140
   const rowHeight = 120
   const topPad = 40
+  const height = () => Math.max(400, topPad + list.querySelectorAll('[data-transcript-row]').length * rowStride + 100)
+  // a browser's scrollTop stops at the end (jsdom's keeps any number): the transcript is a follow-bottom feed,
+  // whose write to the newest row asks for more than there is and relies on that
+  let top = Math.max(0, Math.min(list.scrollTop, height() - 200))
   Object.defineProperties(list, {
     clientHeight: { configurable: true, get: () => 200 },
     offsetHeight: { configurable: true, get: () => 200 },
-    scrollHeight: {
-      configurable: true,
-      get: () => {
-        const rows = list.querySelectorAll('[data-transcript-row]').length
-        return Math.max(400, topPad + rows * rowStride + 100)
-      },
-    },
+    scrollHeight: { configurable: true, get: height },
+    scrollTop: { configurable: true, get: () => Math.min(top, height() - 200),
+      set: (v: number) => { top = Math.max(0, Math.min(Number(v) || 0, height() - 200)) } },
   })
   window.HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
     if (this === list) {

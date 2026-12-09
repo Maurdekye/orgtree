@@ -147,14 +147,19 @@ test('disclosure keeps bottom follow but does not pull a reader who scrolled upw
   t.after(async () => { await view.unmount(); resetConvos() })
   await refresh(slug)
   const run = runs(view.el)[0], scroller = view.el.querySelector<HTMLElement>('.msgs')!
-  // jsdom has no layout: model the disclosure's height change explicitly.
+  // jsdom has no layout: model the disclosure's height change explicitly, and a scrollTop that stops at the end
+  // as a browser's does (jsdom's keeps any number, and "the end" used to be read off as scrollHeight itself)
+  const height = () => run.open ? 1200 : 300
+  let top = 0
   Object.defineProperties(scroller, {
-    scrollHeight: { configurable: true, get: () => run.open ? 1200 : 300 },
+    scrollHeight: { configurable: true, get: height },
     clientHeight: { configurable: true, value: 100 },
+    scrollTop: { configurable: true, get: () => Math.min(top, height() - 100),
+      set: (v: number) => { top = Math.max(0, Math.min(Number(v) || 0, height() - 100)) } },
   })
   scroller.scrollTop = 300
   await toggle(run)
-  assert.equal(scroller.scrollTop, 1200, 'the existing pin runs after native disclosure')
+  assert.equal(scroller.scrollTop, 1100, 'the transcript follows the disclosure to its new end')
   await inAct(() => {
     scroller.dispatchEvent(new window.WheelEvent('wheel', { bubbles: true, deltaY: -100 }))
     scroller.scrollTop = 75

@@ -523,7 +523,8 @@ domTest('§7f a reply naming the snapshot that was deduplicated away still finds
       return new window.DOMRect(0, 400 - list.scrollTop, 500, 40)
     }
     await inAct(async () => { button.click() })
-    assert.deepEqual(located, ['uu-target'],
+    // (which row was measured, however often: the jump and the feed that holds the row both look at it)
+    assert.deepEqual([...new Set(located)], ['uu-target'],
       'the reply resolved through the durable id to the surviving snapshot')
     assert.equal(list.scrollTop, 320, 'only the transcript scroller moves')
   })

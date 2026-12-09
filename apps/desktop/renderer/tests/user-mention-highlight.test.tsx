@@ -83,7 +83,8 @@ test('attention navigation no longer imperatively adds or removes mention stylin
   const effect = source.slice(start, end)
   assert.doesNotMatch(effect, /classList\.(?:add|remove)\([^\n]*mention-highlight/)
   assert.doesNotMatch(effect, /classList\.(?:add|remove)\([^\n]*ctx-target/)
-  assert.match(effect, /scrollIntoView|centerTranscriptTarget/)
+  // (the jump itself: through the transcript's follow-bottom feed since 2026-12-09)
+  assert.match(effect, /scrollIntoView|centerTranscriptTarget|revealTarget/)
 })
 
 test('one softer theme-relative message layer replaces the nested paragraph layer', () => {

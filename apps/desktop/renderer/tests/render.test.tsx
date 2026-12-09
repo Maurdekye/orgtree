@@ -191,7 +191,7 @@ domTest('§6.6 a thousand rows render only one window',
     await refreshConvo(SL, ND)
     const { el } = await mount(deskEl(node(ND), SL))
     await flush()
-    const msgs = rows(el, '.msgs > div').length
+    const msgs = rows(el, '.msgs-rows > div').length
     assert.ok(msgs <= 130, `the DOM carries ${msgs} rows for a 3000-row transcript`)
     assert.ok(txt(el).includes('row 2999'), 'and it is the NEWEST window')
     assert.ok(txt(el).includes('earlier messages'), 'with the status line explaining the rest')
@@ -282,11 +282,11 @@ domTest('§7.1 the chat pages in older messages on scroll, with no button',
     assert.equal(rows(el, '.loadolder-status button').length, 0,
       'the status line is not a control')
     const msgs = el.querySelector('.msgs')!
-    const before = rows(el, '.msgs > div').length
+    const before = rows(el, '.msgs-rows > div').length
     geometry(msgs, { top: 10, height: 4000, client: 600 })
     await scroll(msgs)
     await advance(500)
-    const after = rows(el, '.msgs > div').length
+    const after = rows(el, '.msgs-rows > div').length
     assert.ok(after > before,
       `scrolling to the top loaded nothing (${before} → ${after} rows)`)
   })
@@ -302,7 +302,7 @@ domTest('§7.2 one chat gesture pages one window, and the cap is explained',
     geometry(msgs, { top: 10, height: 4000, client: 600 })
     await scroll(msgs, 8)                 // one flick, eight scroll events
     await advance(500)
-    const after = rows(el, '.msgs > div').length
+    const after = rows(el, '.msgs-rows > div').length
     assert.ok(after <= 260,
       `one gesture paged ${after} rows in — more than one window`)
     // Cursor paging has no 1,000-row wall. Walk through all small pages.
@@ -371,7 +371,7 @@ domTest('§8.1 a card and its switchboard panel render the same conversation',
     const board = await mount(deskEl(node(ND), SL, { compact: true }))
     await flush()
     const body = (el: HTMLElement) =>
-      rows(el, '.msgs > div').map((r) => txt(r as HTMLElement)).join('␟')
+      rows(el, '.msgs-rows > div').map((r) => txt(r as HTMLElement)).join('␟')
     assert.equal(body(board.el), body(card.el), 'identical at first paint')
     // …and after the world moves under them, with no event delivered at all
     s.assistantMsg('and one more thing')
@@ -406,10 +406,17 @@ domTest('§9.5 a widening panel that clamps a reader to the bottom re-sticks the
     // and the browser clamps 500 → 400, which IS the bottom now
     geometry(msgs, { top: 400, height: 800, client: 400 })
     await inAct(() => { fireResize(msgs) })
-    // 4.x rule (desk.tsx attachScroller): a resize never re-enables follow after upward input; only the reader's
-    // own downward scroll to the bottom, or the jump button, resumes it
-    assert.ok(el.querySelector('.jumpbottom'),
-      'a resize alone must not re-arm follow for a reader who scrolled up')
+    // A resize never brings following back after the reader left; only their own move down to the bottom, a push
+    // down at the very end, or the jump button does. The pill itself hides while the reader is at the end with
+    // nothing new (one rule for every feed, USER 2026-12-08 mf364dac5fa5f decision 2; it used to show whenever the
+    // reader was not following), so that following did NOT come back is shown by the next message: the view stays
+    // and the pill is there again.
+    assert.ok(!el.querySelector('.jumpbottom'), 'at the end with nothing new there is nowhere to jump to')
+    geometry(msgs, { top: 400, height: 1000, client: 400 })
+    s.assistantMsg('one more')
+    await inAct(async () => { await refreshConvo(SL, ND, { force: true }); await flush(5) })
+    assert.equal(msgs.scrollTop, 400, 'a resize alone must not re-arm follow for a reader who scrolled up')
+    assert.ok(el.querySelector('.jumpbottom'), 'and the new message is below them')
     const fire = (type: string) => inAct(() => { msgs.dispatchEvent(type === 'wheel'
       ? new (globalThis as unknown as { WheelEvent: typeof WheelEvent }).WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 1 })
       : new (globalThis as unknown as { Event: typeof Event }).Event('scroll', { bubbles: true })) })

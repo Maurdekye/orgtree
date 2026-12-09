@@ -1,3 +1,9 @@
+// SINCE 2026-12-09 the transcript follows through the follow-bottom feed (src/lib/followbottom.ts). The feed looks
+// at its list on every scroll event (a few box reads against a clean layout: it must see a reader's move before
+// anything is written), and keeps the reader's row itself. So TS1 now counts the chip's own measurement (the user
+// turn rows), TS4 names the rows' wrapper, and TS5 gives its rows the boxes the feed measures; TS2 and TS3 are as
+// they were.
+//
 // transcriptscroll-perf.test.tsx — Fix 3 (transcript scroll hitch) RED/GREEN tests:
 //   TS1: Rapid scroll bursts coalesce calcPin getBoundingClientRect reads to <=1 per rAF,
 //        keep .pinuser accurate on frame flush, and cancel cleanly on toBottom/unmount.
@@ -73,7 +79,7 @@ test('TS1 rapid scroll burst coalesces calcPin layout reads to <=1 per rAF and u
     scrollHeight: { configurable: true, get: () => height },
     scrollTop: { configurable: true, get: () => top, set: (v: number) => { top = Math.max(0, Math.min(v, height - 400)) } },
   })
-  let rectReads = 0
+  let rectReads = 0, userRowReads = 0
   let userRowBottom = 100
   list.getBoundingClientRect = () => {
     rectReads++
@@ -81,8 +87,12 @@ test('TS1 rapid scroll burst coalesces calcPin layout reads to <=1 per rAF and u
   }
   const userRow = list.querySelector<HTMLElement>('[data-reply-event="ev-u-1"]')!
   assert.ok(userRow, 'user row rendered')
-  userRow.getBoundingClientRect = () =>
-    ({ top: userRowBottom - 40, bottom: userRowBottom, left: 0, right: 500, width: 500, height: 40, x: 0, y: userRowBottom - 40, toJSON() {} } as DOMRect)
+  // calcPin is what measures the user turns' rows (the feed's own look never reaches this one: it halves its way
+  // to the rows at the top edge, and the rows after this one have no box here)
+  userRow.getBoundingClientRect = () => {
+    userRowReads++
+    return { top: userRowBottom - 40, bottom: userRowBottom, left: 0, right: 500, width: 500, height: 40, x: 0, y: userRowBottom - 40, toJSON() {} } as DOMRect
+  }
 
   await inAct(() => { fireResize(list) })
   assert.equal(view.el.querySelector('.pinuser'), null, 'user row starts visible inside viewport (no chip)')
@@ -106,7 +116,7 @@ test('TS1 rapid scroll burst coalesces calcPin layout reads to <=1 per rAF and u
     window.cancelAnimationFrame = origWinCancel
   })
 
-  rectReads = 0
+  rectReads = 0; userRowReads = 0
   await inAct(() => {
     list.dispatchEvent(new window.WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -120 }))
     for (let i = 1; i <= 12; i++) {
@@ -115,8 +125,12 @@ test('TS1 rapid scroll burst coalesces calcPin layout reads to <=1 per rAF and u
       list.dispatchEvent(new window.Event('scroll', { bubbles: true }))
     }
   })
-  assert.equal(rectReads, 0,
-    `12 scroll events in one frame must coalesce calcPin to rAF (measured ${rectReads} synchronous getBoundingClientRect reads)`)
+  assert.equal(userRowReads, 0,
+    `12 scroll events in one frame must coalesce calcPin to rAF (measured ${userRowReads} synchronous measurements of the user turn's row)`)
+  assert.equal(view.el.querySelector('.pinuser'), null, 'and the chip did not appear inside the burst')
+  // the feed's look at each event: a few reads of the list's own box, whatever the transcript holds
+  const during = rectReads
+  assert.ok(during <= 13 * 4, `the feed reads the list's box a few times per event, not per row (measured ${during} for 13 events)`)
   assert.ok(queued.size >= 1, 'calcPin scheduled a rAF callback')
 
   await inAct(() => {
@@ -124,7 +138,8 @@ test('TS1 rapid scroll burst coalesces calcPin layout reads to <=1 per rAF and u
     queued.clear()
     for (const cb of cbs) cb(performance.now())
   })
-  assert.equal(rectReads, 1, `expected exactly 1 calcPin getBoundingClientRect read on frame flush (got ${rectReads})`)
+  assert.equal(rectReads - during, 1, `expected exactly 1 calcPin getBoundingClientRect read on frame flush (got ${rectReads - during})`)
+  assert.equal(userRowReads, 1, 'which measured the user turn once')
   assert.ok(view.el.querySelector('.pinuser'), '.pinuser appeared accurately once the frame flushed')
 
   userRowBottom = 120
@@ -236,15 +251,17 @@ test('TS3 composer typing does not trigger redundant pin() scrollTop writes or c
 
 test('TS4 safe CSS leaf-row containment keeps wrapper offsetParent intact and preserves copy/selection and sticky bottom', async t => {
   const css = readFileSync(path.join(__SRC_DIR__, 'styles.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
-  const containRule = /([^{}]*\.msgs\s*>\s*\[data-transcript-row\][^{]*)\{([^}]*)\}/.exec(css)
-  assert.ok(containRule, 'styles.css defines containment rule for .msgs > [data-transcript-row]')
+  // (the rows sit in ONE wrapper inside the scrolling .msgs since 2026-12-09: .msgs-rows)
+  const containRule = /([^{}]*\.msgs-rows\s*>\s*\[data-transcript-row\][^{]*)\{([^}]*)\}/.exec(css)
+  assert.ok(containRule, 'styles.css defines containment rule for .msgs-rows > [data-transcript-row]')
   const selectors = containRule[1]!.split(',').map(s => s.replace(/\s+/g, ' ').trim())
-  assert.ok(selectors.includes('.msgs > [data-transcript-row]'),
-    'containment covers direct .msgs > [data-transcript-row]')
-  assert.ok(selectors.includes('.msgs > details.transcript-system-run > summary'),
-    'containment covers .msgs > details.transcript-system-run > summary')
-  assert.ok(selectors.includes('.msgs > details.transcript-system-run > .system-run-rows > [data-transcript-row]'),
-    'containment covers expanded inner rows .msgs > details.transcript-system-run > .system-run-rows > [data-transcript-row]')
+  assert.ok(selectors.includes('.msgs-rows > [data-transcript-row]'),
+    'containment covers direct .msgs-rows > [data-transcript-row]')
+  assert.ok(selectors.includes('.msgs-rows > details.transcript-system-run > summary'),
+    'containment covers .msgs-rows > details.transcript-system-run > summary')
+  assert.ok(selectors.includes('.msgs-rows > details.transcript-system-run > .system-run-rows > [data-transcript-row]'),
+    'containment covers expanded inner rows .msgs-rows > details.transcript-system-run > .system-run-rows > [data-transcript-row]')
+  assert.doesNotMatch(css, /\.msgs-rows\s*\{[^}]*\bcontain\s*:/, 'the wrapper itself is never contained (it would become the rows\' offsetParent)')
   assert.match(containRule[2]!, /contain\s*:\s*layout\s+style\b/, 'row containment is strictly layout style')
   assert.doesNotMatch(containRule[2]!, /\bpaint\b|\bcontent\b|\bstrict\b|\bsize\b|content-visibility/,
     'row containment must not use paint, content, strict, size, or content-visibility')
@@ -346,9 +363,11 @@ test('TS5 open SystemRun preserves scroll anchor across below-reader growth and 
   // Reader sits at scrollTop=168 so innerRow[0] sits at -6 px relative to viewport top.
   let belowGrowth = 0
   let top = 800
+  const rowsWrap = list.firstElementChild as HTMLElement
+  assert.equal(rowsWrap.className, 'msgs-rows', 'fixture: the rows sit in their one wrapper')
   const prependShift = () => {
     let beforeRun = 0
-    for (let c = list.firstElementChild; c && c !== run; c = c.nextElementSibling) {
+    for (let c = rowsWrap.firstElementChild; c && c !== run; c = c.nextElementSibling) {
       if (c.hasAttribute('data-transcript-row')) beforeRun++
     }
     return Math.max(0, beforeRun - 1) * 40
@@ -404,6 +423,20 @@ test('TS5 open SystemRun preserves scroll anchor across below-reader growth and 
     })
   })
 
+  // The same geometry as boxes on screen, which is what the transcript's feed measures (the list's own box is at
+  // the origin; a row's top is its offset through its offsetParents, less the scroll position).
+  const boxOf = (el: HTMLElement, at: () => number, h: () => number) => {
+    el.getBoundingClientRect = () => {
+      const y = at() - top
+      return { top: y, bottom: y + h(), left: 0, right: 500, width: 500, height: h(), x: 0, y, toJSON() {} } as DOMRect
+    }
+  }
+  boxOf(aboveRow, () => prependShift(), () => 140)
+  boxOf(innerRows[0]!, () => detailsTop() + 22, () => 40)
+  boxOf(innerRows[1]!, () => detailsTop() + 68, () => 40 + belowGrowth)
+  boxOf(innerRows[2]!, () => detailsTop() + 114 + belowGrowth, () => 40)
+  belowRows.forEach((row, idx) => boxOf(row, () => detailsTop() + 170 + belowGrowth + idx * 120, () => 120))
+
   // Hold the loadOlder flight and scroll into the paging band at scrollTop=168
   // (innerRows[0] is visible at 162 - 168 = -6 px).
   transport.holdAll = true
@@ -413,11 +446,12 @@ test('TS5 open SystemRun preserves scroll anchor across below-reader growth and 
     list.dispatchEvent(new window.Event('scroll', { bubbles: true }))
     await flush(5)
   })
-  assert.ok(transport.held.length > 0, 'fixture: loadOlder flight armed growAnchor at scrollTop=168')
+  assert.ok(transport.held.length > 0, 'fixture: a loadOlder flight is up with the reader at scrollTop=168')
 
   // (1) Grow content BELOW innerRows[0] by +80 px -> innerRows[0] stays at -6 px (scrollTop must remain 168, NOT jump to 248)
   belowGrowth = 80
   await inAct(async () => {
+    fireResize(rowsWrap)   // what reports growth that no render made: the observer of the rows' wrapper
     await new Promise(r => setTimeout(r, 60))
     await flush(4)
   })

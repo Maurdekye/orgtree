@@ -93,7 +93,9 @@ test('a desk scrolled up into history stays bounded under a flood, and returning
   assert.ok(held <= PAGED_CAP, `a scrolled-up desk holds at most PAGED_CAP rows (held ${held})`)
   assert.ok(view.el.querySelectorAll('[data-transcript-row]').length <= PAGED_CAP)
   assert.equal(snapshot!.chat!.messages.some(m => m.seq === 100 + total - 1), false, 'rows past the cap are not shown while up')
-  // back to the bottom: the tail is fetched again and holds the newest row
+  // back to the bottom: the desk says its reader follows again (the window collapses only while nobody reads),
+  // then the tail is fetched again and holds the newest row
+  ;(store as unknown as { setFollowing?: (s: string, n: string, f: boolean) => void }).setFollowing?.('org', 'writer', true)
   await inAct(async () => { collapseWindow('org', 'writer', CHAT_WINDOW); await flush(10) })
   await inAct(async () => { await refreshConvo('org', 'writer', { force: true }); await flush(10) })
   const rows = snapshot!.chat!.messages
