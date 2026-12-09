@@ -262,3 +262,68 @@ test('a quit or installer upgrade asked during the stop runs once the stop has f
   await run2
   assert.equal(i.ctx.installerCalls, 1)
 })
+
+// ------------------------------------- in-flight polls and recoveries yield to a Stop
+
+// The attached-engine poll (no core lifecycle: Unix boot engines, older attachments) reads
+// stats and checks the engine before it may reattach or spawn. A poll that was already
+// waiting when the user stopped the engine must not recover it afterwards; and a Stop
+// must not begin while an automatic recovery is running (integration review probe).
+function pollAndStop() {
+  const extract = (start, end) => { const a = INDEX.indexOf(start), b = INDEX.indexOf(end, a); assert.ok(a > 0 && b > a); return INDEX.slice(a, b) }
+  let finishStats
+  const calls = { stats: 0, stop: 0, recover: 0 }
+  const origin = 'http://synthetic.test'
+  const ctx = vm.createContext({
+    engineStopping: false, engineStoppedByUser: false, quitAfterStop: false, automaticRecoveryInFlight: false,
+    installerUpgradePending: false, backgroundEngineRestart: false, updateApplying: false,
+    quitting: false, installerUpgradeShutdown: false, coreLifecycle: undefined,
+    engine: {
+      managed: false, origin, status: { state: 'ready' }, restartInProgress: false,
+      stats: () => { calls.stats++; return new Promise(resolve => { finishStats = resolve }) },
+      harnesses: async () => [], verifyAttached: async () => { ctx.engine.status.state = 'stopped' },
+      recoverAttached: async () => { calls.recover++; return 'spawned' },
+      stopGracefullyForInstaller: async () => { calls.stop++; ctx.engine.origin = ''; ctx.engine.status.state = 'stopped'; return true },
+    },
+    stats: undefined, trayHarnesses: [], initialOrigin: origin, engineOptions: {},
+    appFeed: { status: 'active' }, credentialBridge: { tick() {} }, updater: { tick: async () => {} }, rebuildTray() {},
+    maintenance: { hasFailures: () => false }, sandboxSealed: async () => true, relaunchApp() {}, app: { quit() {} },
+    engineLifecycleBusy: () => false, automaticEngineRecoveryAllowed: stopped => !stopped,
+    records: new Map(), saveWindowLayout: async () => {}, bounded: x => x, requestInstallerUpgradeShutdown: async () => {},
+    captureOpenWindowsForShutdown() {}, stoppedPageHtml: () => '', dialog: { showMessageBox: async () => ({ response: 0 }) },
+    STOP_ENGINE_CONFIRM: {}, UPDATE_DEADLINES: { layoutMs: 1 }, INSTALLER_UPGRADE_STOP_BUDGET_MS: 1,
+  })
+  const stop = vm.runInContext(extract('  const stopEngineForUser = async () => {', '  /** Start engine after a user stop:') + '\nstopEngineForUser', ctx)
+  const poll = vm.runInContext(extract('      const refresh = async () => {', '        if (stats?.maintenance || maintenance.hasFailures())') + '}\nrefresh', ctx)
+  return { ctx, calls, stop, poll, finish: v => finishStats(v) }
+}
+
+test('a poll already waiting when the user stops the engine does not reattach or spawn one afterwards', { timeout: 5000 }, async () => {
+  const p = pollAndStop()
+  const pending = p.poll()
+  assert.equal(p.calls.stats, 1)
+  await p.stop()
+  assert.equal(p.calls.stop, 1)
+  assert.equal(p.ctx.engineStoppedByUser, true)
+  p.finish(null)
+  await pending
+  assert.equal(p.calls.recover, 0)
+})
+
+test('a Stop does not begin while an automatic recovery is running', { timeout: 5000 }, async () => {
+  const p = pollAndStop()
+  p.ctx.automaticRecoveryInFlight = true
+  await p.stop()
+  assert.equal(p.calls.stop, 0)
+  assert.equal(p.ctx.engineStoppedByUser, false)
+})
+
+test('both automatic recovery paths recheck the user stop right before recovering, and mark themselves in flight', () => {
+  const poll = INDEX.slice(INDEX.indexOf('const refresh = async () => {'))
+  const at = poll.indexOf('engine.recoverAttached(engineOptions)')
+  assert.match(poll.slice(at - 400, at), /engineStopping \|\| !automaticEngineRecoveryAllowed\(engineStoppedByUser\)/)
+  assert.match(poll.slice(at - 400, at), /automaticRecoveryInFlight = true/)
+  const recovery = INDEX.slice(INDEX.indexOf('coreLifecycle?.configureRecovery(async allowSpawn'))
+  assert.match(recovery.slice(0, 600), /engineStopping \|\| !automaticEngineRecoveryAllowed\(engineStoppedByUser\)/)
+  assert.match(recovery.slice(0, 900), /automaticRecoveryInFlight = true/)
+})
