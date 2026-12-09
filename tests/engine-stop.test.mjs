@@ -357,3 +357,10 @@ test('the core-lifecycle recovery keeps itself in flight through its reload or w
   assert.match(body, /automaticRecoveryInFlight = true\s*try \{/)
   assert.ok(body.lastIndexOf('automaticRecoveryInFlight = false') > body.indexOf('await openWindow('), 'cleared only after the rebuild')
 })
+
+test('Stop engine is greyed in the tray and Runtime settings while an automatic recovery runs', () => {
+  const tray = INDEX.slice(INDEX.indexOf('const refreshTrayEngine = () => {'))
+  assert.match(tray.slice(0, 700), /engineStopping \|\| automaticRecoveryInFlight, engineRestartBlocked\(\)\)/)
+  const state = INDEX.slice(INDEX.indexOf("handleApp('desktop:engine-stop-state'"))
+  assert.match(state.slice(0, 400), /engineStopping \|\| automaticRecoveryInFlight, engineRestartBlocked\(\)\)/)
+})

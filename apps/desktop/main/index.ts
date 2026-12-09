@@ -1091,7 +1091,7 @@ else {
     refreshTrayEngineMenu(trayMenu, engine.status, engine.restartInProgress || backgroundEngineRestart || engineStopping, engineRestartBlocked())
     const row = trayMenu.getMenuItemById('engine-stop')
     if (row) Object.assign(row, trayStopEngineState(engine.status, engineStoppedByUser,
-      engine.restartInProgress || backgroundEngineRestart || engineStopping, engineRestartBlocked()))
+      engine.restartInProgress || backgroundEngineRestart || engineStopping || automaticRecoveryInFlight, engineRestartBlocked()))
   }
   const hubMenuItem = () => mailhubTrayItem(() => stats?.mailhub,
     url => shell.openExternal(url),
@@ -2653,7 +2653,7 @@ else {
     handleApp('desktop:update-status', () => updater.current())
     // STOP ENGINE (engine-stop.ts): Runtime settings and the stopped page; never an agent tool
     handleApp('desktop:engine-stop-state', () => ({ state: engine.status.state, stoppedByUser: engineStoppedByUser,
-      ...trayStopEngineState(engine.status, engineStoppedByUser, engine.restartInProgress || backgroundEngineRestart || engineStopping, engineRestartBlocked()) }))
+      ...trayStopEngineState(engine.status, engineStoppedByUser, engine.restartInProgress || backgroundEngineRestart || engineStopping || automaticRecoveryInFlight, engineRestartBlocked()) }))
     handleApp('desktop:engine-stop', () => stopEngineForUser())
     handleApp('desktop:engine-start', () => startEngineForUser())
     handleApp('desktop:update-capability', () => ({ unattendedInstall: canInstallUnattended(), installDirectory: installDirectory(), updatesSupported }))
@@ -3777,9 +3777,10 @@ else {
         if (engineStopping || !automaticEngineRecoveryAllowed(engineStoppedByUser)) return
         if (quitting || installerUpgradeShutdown || backgroundEngineRestart || updateApplying) return
         const before = engine.origin || initialOrigin
+        // in flight through its whole continuation (completion, reload or window rebuild): no Stop begins until it is done
         automaticRecoveryInFlight = true
-        try { await engine.recoverUnexpected(engineOptions, allowSpawn, () => launchBackground(engineOptions, app.isPackaged)) }
-        finally { automaticRecoveryInFlight = false }
+        try {
+        await engine.recoverUnexpected(engineOptions, allowSpawn, () => launchBackground(engineOptions, app.isPackaged))
         if (quitting || installerUpgradeShutdown || !engine.origin) return
         await coreLifecycle?.complete()
         // Every sealed session now has only the recovered engine's port
@@ -3817,6 +3818,7 @@ else {
             } else if (visible) revealWindow(next)
           }
         }
+        } finally { automaticRecoveryInFlight = false }
       }, app.isPackaged)
 
       requestOrgWindow = async (org: unknown, callerId: string | null): Promise<OrgOpenOutcome> => {
@@ -3979,18 +3981,21 @@ else {
           if (!engine.managed && engine.status.state === 'stopped' && !quitting) {
             // checked again after the awaits above: a user Stop that began or finished meanwhile wins
             if (engineStopping || !automaticEngineRecoveryAllowed(engineStoppedByUser)) { rebuildTray(); return }
+            // in flight through its whole continuation (reload, or save and relaunch): no Stop begins until it is done
             automaticRecoveryInFlight = true
-            const outcome = await engine.recoverAttached(engineOptions).finally(() => { automaticRecoveryInFlight = false })
-            if (outcome !== 'failed') {
-              // Same origin (the engine port persists): the live session
-              // getters already sign with the new token; reload the app so
-              // the renderer re-establishes its streams. A CHANGED origin
-              // needs the preload origin rebuilt — relaunch cleanly.
-              if (engine.origin === initialOrigin) {
-                if (await sandboxSealed()) for (const record of records.values()) if (!record.window.isDestroyed()) record.window.webContents.reload()
+            try {
+              const outcome = await engine.recoverAttached(engineOptions)
+              if (outcome !== 'failed') {
+                // Same origin (the engine port persists): the live session
+                // getters already sign with the new token; reload the app so
+                // the renderer re-establishes its streams. A CHANGED origin
+                // needs the preload origin rebuilt — relaunch cleanly.
+                if (engine.origin === initialOrigin) {
+                  if (await sandboxSealed()) for (const record of records.values()) if (!record.window.isDestroyed()) record.window.webContents.reload()
+                }
+                else { await saveWindowLayout(); relaunchApp(); app.quit() }
               }
-              else { await saveWindowLayout(); relaunchApp(); app.quit() }
-            }
+            } finally { automaticRecoveryInFlight = false }
             return
           }
         }
