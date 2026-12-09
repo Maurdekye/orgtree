@@ -38,6 +38,7 @@ Org-file create/replace/delete commits without per-change confirmation through
 the existing pinned, revision-checked staged IO path. This never applies to an
 outside target covered by a chosen-folder or whole-computer grant. Those scopes
 still require native consent and every change requires native confirmation.
+If Orgtree stops while an app is replacing a file, the next start finishes the job safely: the original is back under its name if the new content never landed; if the new content had landed, it stays and the old copy is removed; and if some other file has taken the name meanwhile, the original is kept beside it rather than overwriting anything.
 Direct agent file tools also require current org-modifying tools, held folders
 and edit/RW scope for writes. App defaults never expand the caller's folders.
 Retained artifacts means exact catalog entries, not their parent directories.
@@ -356,6 +357,8 @@ the host. Moving/removing a file or revoking permission requires selecting it
 again. Duplicating/importing a panel does not give its copied reference access.
 Hiding a panel, popping it out or returning it keeps its playback link working,
 and hidden media keeps playing. Powering the panel off ends the link.
+
+A panel can draw its own authorized video onto a canvas and read the pixels, for example to measure colour; the playback link still works only for that panel and only while its access lasts.
 
 Open **App settings → Permissions → Files** to inspect or revoke remembered
 access. Separate Read files and Write files controls govern distinct grants.

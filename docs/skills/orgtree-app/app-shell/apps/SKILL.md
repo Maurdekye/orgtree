@@ -267,14 +267,14 @@ Windows commit. Unsupported platforms refuse writes. Cancel/expiry changes nothi
 Outside-org agent changes wait under Files → Pending changes; Refresh shows pending requests.
 If a replacement conflicts, native UI reports any retained recovery copy beside
 the original target. Review the result before retrying; concurrent files stay intact.
-If Orgtree stops mid-replacement, it puts the original back when it next starts.
+If Orgtree stops mid-replacement, the next start settles it from a recovery record (`domain/apps/file_io.rs` `recover`): if the name is empty, the original goes back under it; if the new content had already been published (the name holds the confirmed SHA-256), the change stands and the set-aside original is removed; any other file under that name keeps the original beside it, never overwritten. Unpublished staged bytes are deleted. A name another program holds is retried at a later start.
 Only the user confirms them, and agents need their own writable folders as well.
 
 The SDK adds files.choose(), files.open(root,path), files.read(file,{offset,limit})
 and files.media(file). Store the returned opaque id in this panel's JSON, not
 a temporary media URL. Reopening gets a fresh playback link automatically from
 the remembered grant. Media uses byte ranges up to256MiB, outside the HTML/state
-limits. A playback link keeps working while the panel runs: hiding, popping out
+limits. The media route answers the sandboxed panel's own origin (reported as `null`) with an allow-origin header on full, range and out-of-range responses, so a panel can draw a `crossOrigin` video onto a canvas and read its pixels (4.5.8); any other origin gets no such header, and the link's ticket stays the only credential. A playback link keeps working while the panel runs: hiding, popping out
 and returning keep it, and hidden media keeps playing (user 2026-10-26). Power
 off, Deny, revoking access or a change that removes access ends it; moved,
 deleted or revoked files need selection again. A duplicated panel cannot borrow another panel's file id.

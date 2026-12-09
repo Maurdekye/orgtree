@@ -186,6 +186,7 @@ Org-file create/replace/delete commits without per-change confirmation through
 the existing pinned, revision-checked staged IO path. This never applies to an
 outside target covered by a chosen-folder or whole-computer grant. Those scopes
 still require native consent and every change requires native confirmation.
+An interrupted replacement is settled at the next start (see `orgtree-apps`, file writes): check the target before retrying a `file_write` whose result never came back.
 Direct agent file tools also require current org-modifying tools, held folders
 and edit/RW scope for writes. App defaults never expand the caller's folders.
 Retained artifacts means exact catalog entries, not their parent directories.
