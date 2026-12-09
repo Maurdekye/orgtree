@@ -70,6 +70,8 @@ The tray also provides organization navigation and controls for startup and **Ex
 
 On an all-users Windows installation, **Run on boot** starts the background engine in Windows Session 0. A sign-in helper runs agent turns in your signed-in session when available; at sign-out, interrupted work resumes in Session 0. On per-user installations, the startup control is **Run on sign-in**. Turning automatic startup off prevents future automatic starts; it does not stop an engine already running or prevent an explicit start or recovery. See the [desktop runtime reference](skills/orgtree-app/app-settings/app-runtime-desktop/SKILL.md).
 
+On macOS and Linux, a test build (an alpha, a release candidate or another prerelease version) run beside your installed Orgtree never rewrites the installed version's startup registration. It uses the background engine that is already running, or starts its own, so trying a test build does not change how your installed Orgtree starts.
+
 ### See what changed in an update
 
 The **Changelog** lists every published release, newest first, with its release date and time and what changed in it: the same text as the release on GitHub, built into the app so it works offline. The versions are a narrow list down the left, each in bold with its release date and time below it. Open it from the Orgtree menu with **Changelog…**, below **Usage history…**. The newest version is selected whenever it opens; select an older one to read it. In an organization window you can pin it or pop it out like other panels.
