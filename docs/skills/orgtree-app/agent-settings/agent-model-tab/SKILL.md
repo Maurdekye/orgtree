@@ -16,6 +16,14 @@ These are per-agent settings. Agents explain and recommend choices; they do not 
 | Harness | the seat's own harness (`extra.harness_pin`, `extra.harness_pin_to`) through the `harness` operation | OpenRouter and language model server seats only: **Follow key (…)** or **Follow server (…)**, or an installed harness it can run. A change applies at its next turn, on a fresh session that starts with a summary. |
 | Thinking effort | `node:effort` in scope | Organization default or a level offered for the chosen harness/model. Empty clears the agent override. |
 
+## Upgrade history: versions and seat prices
+
+These past one-time changes explain why two agents on the same model can differ:
+
+- **4.6.3 latest-or-pinned switch.** Sol, Astra and Fable agents without a pinned version moved once to the newest version (Sol and Astra 6.2, Fable 5.2) at their next turn or rehire; that first turn started a fresh prompt cache (see `orgtree-cache-continuity`). Agents hired on 4.5.10 to 4.6.2 without choosing a version had been saved as pinned to Fable 5.2 or Sol/Astra 6.2: those automatic pins became **latest**. Pins to an older version that someone chose are kept.
+- **Seat prices are kept until rehire.** A seat keeps the credit price it was hired at when the catalog price changes; it takes the new price only when it is rehired or switched to another model. Examples: Terra seats hired before 4.4.6 keep 2 credits (new ones cost 1); Fable seats hired before 4.5.13 keep 10 credits (new ones cost 8); Neon seats hired at 2 keep it (new ones cost 3).
+- **Terra 5.6 pin.** Unpinned Terra agents follow GPT-6.1 Terra. Where an account does not offer it, or the Codex CLI is older than 0.159.0, pin the agent to Terra 5.6 in this tab's **Model version**.
+
 ## Model and version
 
 Click a live agent desk's model letter to open the same provider-grouped hire

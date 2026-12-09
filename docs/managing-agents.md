@@ -123,7 +123,7 @@ Scope/instruction changes can replace an idle process; a running turn normally f
 
 ## Change model, effort or account
 
-Click the desk's model mark for the model picker, or use **Settings > Model** for model, version, effort and account together. Choosing a model from the desk picker uses its latest version and an eligible account: the native login when usable, otherwise the compatible managed account named by the picker. Choose a specific account or version in settings when needed.
+Click the desk's model mark for the model picker, or use **Settings > Model** for model, version, effort and account together. Choosing a model from the desk picker uses its latest version and an eligible account: the native login when usable, otherwise the compatible managed account named by the picker. Choose a specific account or version in settings when needed. Two agents on the same model can differ because of past upgrades: a seat keeps the credit price it was hired at until it is rehired or moved to another model (Terra seats hired before 4.4.6 keep 2 credits, Fable seats hired before 4.5.13 keep 10), and since 4.6.3 an agent is either on **latest** or pinned to a version. Agents that were pinned automatically (hired on 4.5.10 to 4.6.2 without choosing a version) became **latest** then, while versions you chose stay pinned. If your account or Codex CLI (older than 0.159.0) cannot run GPT-6.1 Terra, pin the agent to Terra 5.6 under **Settings > Model > Model version**.
 
 Busy model/account changes queue for the turn boundary. The next-turn badges show the request, not a change already applied to the current call. To cancel a queued model or account change, explicitly choose the currently serving value again. An untouched Save preserves the queue.
 
