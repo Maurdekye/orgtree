@@ -347,7 +347,7 @@ In an item's **Attachments** section, choose **Attach files…** to copy files o
 
 The item reply UI retains exact context. Its recipient can be the owner or a participant; while attention is active, the flag raiser is also eligible and is the default. Replying does not assign the item. Use a linked question to answer a decision that needs a structured response.
 
-An unarchived backlog item can offer **Staff…**. The action follows the app's Quick staff mode: request staffing from the assignee, hire under it, or hire at top level. Read the disclosure before selecting it. It submits real staffing work and can be refused if authority, capacity or ownership changed.
+An unarchived backlog item can offer **Staff…**. The action follows the app's Quick staff mode (**App settings > Runtime > Docket > Quick staff behavior**): request staffing from the assignee, or **immediate Staff…** (hire directly under the assignee or at top level, falling back to top level when the assignee is no longer live). Read the disclosure before selecting it. In immediate **Staff…**, compatible signed-in models stay available even when every signed-in account is at its usage limit: affected model and account rows show warning styling with tooltips naming the account, usage window, percentage and local reset time, and selecting one still creates and assigns the seat with the warning included in the staffing feedback (the seat tries its first turn and waits if the provider refuses). It submits real staffing work and can be refused if authority, capacity, sign-in or ownership changed.
 
 ## Read documents in Presented
 
