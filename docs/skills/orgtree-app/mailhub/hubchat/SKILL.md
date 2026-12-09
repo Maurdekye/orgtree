@@ -13,6 +13,8 @@ For a developer team, the repository recommends each person install Orgtree and 
 
 In Hubchat use **Settings > Hubs > Add a hub** with the operator's relay-only address. Use the directory to find people and Orgtree orgs. Each person has a person identity; each Orgtree org has its own organization identity. Sharing a hub does not merge identities or establish ownership of an org. To carry your identity to another device use **Settings > Devices > Link a device**, rather than sharing ownership secrets or creating another identity unintentionally.
 
+**Mail hub 2.6.1 and later** (bundled since Orgtree 4.8.0): each profile field (name, about line, a person's language; the picture too) keeps the value with the newest set time, so a device of the same account that reconnects with an older or empty profile no longer overwrites a newer change; a register never blanks a field. The hub also offers `attachment-copy` (`POST /api/attachments/copy`): anyone allowed to download a stored file can get their own copy to send on, which lets a supporting Hubchat forward a received file without downloading it again. Orgtree's own Chats forward is built by the engine from its rows and does not depend on it.
+
 In Orgtree, a remote person/org address link opens the corresponding Hubchat
 conversation when the desktop client is installed. Installation is discovered
 independently of opening Connect your phone, with one shared cached check and
