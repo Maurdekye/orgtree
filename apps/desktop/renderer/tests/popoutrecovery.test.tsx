@@ -147,6 +147,45 @@ test('§3 route (3): a stylesheet that fails to load while the restore waits', a
   } finally { await r.unmount() }
 })
 
+/** A cloned stylesheet <link> in the child window, as Chromium leaves it after `error`: `sheet` is set either way; it holds
+ *  the sheet's own rules when only an @import inside it failed, and none when the sheet itself failed to load (measured
+ *  in Edge 2026-12-09: a.css with a 404 @import -> error, 2 rules; a 404 sheet -> error, 0 rules). */
+function erroredLink(r: Rig, rules: string[]) {
+  const link = r.cw.document.createElement('link'); link.rel = 'stylesheet'
+  Object.defineProperty(link, 'sheet', { configurable: true, value: { cssRules: rules.map(cssText => ({ cssText })) } })
+  r.cw.document.head.appendChild(link)
+  return link
+}
+
+// USER 2026-12-09 maa28ac9569ba "fix it" (docket pop-out-sometimes-fails-with-window-styling-fail): every refusal measured
+// in the mounted proof was an @import inside a loaded sheet that 404ed. The window is styled by the sheet's own rules
+// exactly as the main window is, so that must not return the surface; a sheet that did not load at all still does.
+test('§3b route (3) is not taken for a sheet that loaded but one of its @imports failed', async () => {
+  const r = await rig({ saved: true })
+  try {
+    const link = erroredLink(r, ["@import url('missing.css');", 'body { color: red; }'])
+    await inAct(async () => {
+      link.dispatchEvent(new (r.cw as unknown as { Event: typeof Event }).Event('error'))
+      await flush(5)
+    })
+    assert.equal(r.cw.document.querySelector('input'), r.input, 'the surface stays in the child window')
+    assert.equal(row()?.open, true, 'its window is still the open one')
+    assert.equal(r.alert(), '', 'and nothing reports a failure')
+  } finally { await r.unmount() }
+})
+
+test('§3c …while a sheet that failed to load (Chromium leaves it empty) still returns the surface', async () => {
+  const r = await rig({ saved: true })
+  try {
+    const link = erroredLink(r, [])
+    await inAct(async () => {
+      link.dispatchEvent(new (r.cw as unknown as { Event: typeof Event }).Event('error'))
+      await flush(5)
+    })
+    assertRecovered(r, STYLING)
+  } finally { await r.unmount() }
+})
+
 test('§4 route (4): a blocked window on the startup restore', async () => {
   const r = await rig({ saved: true, blocked: true })
   try {
