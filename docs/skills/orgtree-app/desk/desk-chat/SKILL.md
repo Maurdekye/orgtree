@@ -64,6 +64,8 @@ reveal a file, but their context menu retains **Copy path** and **Copy file
 name**. The same rule covers every tool kind and harness with recorded file
 paths, including read, write, edit and glob calls. File status is checked when
 the row appears, when the tool completes, and on hover or keyboard focus.
+
+In message text, an absolute path or a `file:///` link is a local file link on every platform (Linux and macOS since 4.6.1): clicking it reveals the file in the file manager, never the browser, and its menu offers **Open**, **Show in folder**, **Copy path** and **Copy file name**. A link to the engine's own local address is never handed to the browser, which would carry the engine's access outside the app.
 A path already shown beside the tool is omitted from its argument so it
 appears once. Skill reads use the resolved `SKILL.md` path or exactly one file
 in the selected, materialized skill registry; missing or ambiguous skill names

@@ -92,7 +92,7 @@ observed the helper; Codex status is its latest parent-stream observation.
 The bounded list says when its 64-identity limit is reached. Opening this
 inspector never launches a helper or reads native transcript files.
 
-File tool rows show the attempted path. An existing file can be opened or revealed (on Linux and macOS too: an absolute path or `file:///` link in a message is a local file link, and clicking it shows the file in your file manager, never in the browser; right-click offers **Open**, **Show in folder**, **Copy path** and **Copy file name**, as on Windows); an unavailable path retains copy actions and its status explanation. Reading a tool result and checking the actual current file are different ways to verify an outcome.
+File tool rows show the attempted path. An existing file can be opened or revealed (on Linux and macOS too: an absolute path or `file:///` link in a message is a local file link, and clicking it shows the file in your file manager, never in the browser; right-click offers **Open**, **Show in folder**, **Copy path** and **Copy file name**, as on Windows; a link to the Orgtree engine's own local address never opens in the browser); an unavailable path retains copy actions and its status explanation. Reading a tool result and checking the actual current file are different ways to verify an outcome.
 
 A message's card shows its token count in its header, after its time (4.5.0).
 `~41t` is what the message itself adds: its text with the mail framing that
