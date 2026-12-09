@@ -192,11 +192,14 @@
 
 .dm-timeline-wrap { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
 .dm-timeline { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 22px 16px; }
-/* Hubchat's jump button (its desktop.css `.jump`): there while the chat is not stuck to its newest message.
+/* Hubchat's jump button (its desktop.css `.jump`): there while the reader reads above the newest message.
    `.dm-conv` gives it the weight to outweigh `.settings button` (styles.css), which squared its corners. */
 .dm-conv .dm-jump { position: absolute; right: 22px; bottom: 16px; width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--line); background: var(--panel); color: var(--ink);
   display: flex; align-items: center; justify-content: center; box-shadow: var(--shadow); z-index: 4; padding: 0; font-size: 20px; cursor: pointer; }
 .dm-conv .dm-jump:hover { border-color: var(--button-accent); }
+/* how many messages arrived below a reader: the chat row's own count badge, at the button's corner (Hubchat's
+   `.jump .badge`) */
+.dm-conv .dm-jump .dm-badge { position: absolute; top: -8px; right: -6px; }
 .dm-timeline-inner { max-width: 880px; margin: 0 auto; display: flex; flex-direction: column; }
 /* older messages load by themselves as the top comes near: this only says so while a page is on its way */
 /* an overlay at the top that takes no room (its negative margin gives back its height): a page on its way never

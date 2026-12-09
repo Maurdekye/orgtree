@@ -123,6 +123,7 @@ import type { MailReaction } from '../types'
 import { fmtDay, fmtFull, fmtHm, fmtStamp, isToday } from '../timefmt'
 import { useSurfaceDocument } from '../popout'
 import { askForMailbox, CHATS_TITLE, setShownChat } from '../mailboxpref'
+import { useSurfaceFeed } from '../lib/surfacefeed'
 import { mailboxViewEntries, VIEW_WORDS } from '../canvas/mailboxviews'
 import { dmAudienceLoss, dmChats, dmClose, dmNodes, dmReceipt, dmWaiting, dmWriting } from './model'
 import type { DmChat, DmEntry, DmNode } from './model'
@@ -149,6 +150,10 @@ const ASK_HISTORY_KEEP = 8
 export const DM_PAGE = 50
 export const DM_TRIM_AT = 300
 export const DM_TRIM_KEEP = 100
+/** the feed's hold while a context menu is open (lib/followbottom.ts `hold`), and none */
+const MENU_HOLD: readonly string[] = ['menu'], NO_HOLD: readonly string[] = []
+/** the "new messages" line as a row of the feed: where a chat with unread mail opens */
+const NEW_MARK = '\u0000new'
 /** how near the top (px) the next older page is asked for (Hubchat's 400) */
 const NEAR_TOP = 400
 /** The mailbox's history is one list for every chat, so a page may hold
@@ -1012,10 +1017,23 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
   // browser's scroll anchoring scroll the timeline, which closes the menu: measured in the alpha.1 kit), and a
   // chat at its newest message holds still (below), going to the newest message when the menu closes
   const menuOpen = useContextMenuOpen()
-  const menuOpenRef = useRef(menuOpen)
-  menuOpenRef.current = menuOpen
+  // (the chat's feed: see THE CHAT FOLLOWS ITS NEWEST MESSAGE below)
+  const scroller = useRef<HTMLDivElement | null>(null)
+  const afterScroll = useRef<() => void>(() => {})
+  // (a menu open: the chat holds still, see `heldFirst` above, and goes to the newest message when it closes)
+  const feed = useSurfaceFeed({ identity: `${slug}/${peer}`, rows: '[data-dm-entry], .dm-newmark',
+    rowId: row => row.dataset.dmEntry ?? (row.classList.contains('dm-newmark') ? NEW_MARK : ''),
+    holds: menuOpen ? MENU_HOLD : NO_HOLD, onScroll: () => afterScroll.current() })
+  const { scroller: bindScroller, content: bindContent, open: openFeed, changed: feedChanged, follow: followFeed, rev: feedRev,
+    reveal: revealFeed, step: stepFeed, canTrim: feedCanTrim, state: feedState } = feed
+  const setScroller = useCallback((el: HTMLDivElement | null) => { scroller.current = el; bindScroller(el) }, [bindScroller])
+  // NO ROW IS DROPPED ABOVE A READER either (the follow-bottom design, user 2026-12-08 mf364dac5fa5f: old rows go
+  // only while the feed follows): while the reader reads above the newest message the window keeps its first row
+  // too, and slides again once the chat follows. The feed keeps the reader's row through what changes around it,
+  // but a row dropped above for a row added below can leave the timeline exactly as tall as it was.
+  const keepFirst = menuOpen || !feed.following
   const heldFirst = useRef<string | null>(null)
-  if (!menuOpen) heldFirst.current = null
+  if (!keepFirst) heldFirst.current = null
   else if (heldFirst.current === null) heldFirst.current = all[Math.max(0, all.length - shown)]?.key ?? null
   const heldAt = heldFirst.current === null ? -1 : all.findIndex(e => e.key === heldFirst.current)
   const start = Math.max(0, heldAt >= 0 ? Math.min(heldAt, all.length - shown) : all.length - shown)
@@ -1073,64 +1091,53 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
   const toggleSel = useCallback((key: string) => setPicked(s => s.includes(key) ? s.filter(k => k !== key) : [...s, key]), [])
   useEsc(useCallback(() => setPicked([]), []), picked.length > 0)
 
-  // PINNED TO THE NEWEST MESSAGE WHILE THE READER IS AT THE BOTTOM: Hubchat's
-  // sticky logic as it is (USER 2026-11-25 m279ace747448: "use the same sticky
-  // logic that hubchat uses, it just works there"; its
-  // src/components/Conversation.tsx: `pinned`, `far`, `jumpHold`, `toBottom`,
-  // `userMoves`, the layout effect on the messages and the ResizeObserver on
-  // the timeline and its content). Pinned within 80 px of the end; the jump
-  // button whenever it is not (@coordinator-opus m66f9dc335c98 on the user's
-  // "visible while not stuck"; Hubchat waits for 300 px); whatever makes the content taller while pinned (a
-  // message, the typing row, a picture that loads late) keeps the end in view.
-  // ⚠ The effect runs on the chat's messages (`heldKeys`), never on how many rows
-  // are drawn: a long chat draws a fixed window of DM_PAGE rows, so a new
-  // message did not change that number and the view was left behind (measured).
-  const scroller = useRef<HTMLDivElement>(null)
-  const pinned = useRef(true)
-  /** after a jump to one message the view stays where the jump put it until the reader moves it */
-  const jumpHold = useRef(false)
-  const [far, setFar] = useState(false)
-  const toBottom = () => {
-    const el = scroller.current
-    if (el) { jumpHold.current = false; el.scrollTop = el.scrollHeight; pinned.current = true; setFar(false) }
-  }
-  const userMoves = () => { jumpHold.current = false }
-  // (a menu open: the chat holds still, see `heldFirst` above)
+  // THE CHAT FOLLOWS ITS NEWEST MESSAGE through the follow-bottom module every feed shares (lib/followbottom.ts;
+  // docs/agents/desktop-and-renderer.md, "Feeds that follow their newest item"; user 2026-12-08 mf364dac5fa5f).
+  // That decision replaces "use the same sticky logic that hubchat uses" (USER 2026-11-25 m279ace747448): Hubchat
+  // itself moved to this module, so the two still do the same. The module alone writes the timeline's scrollTop.
+  // At the end it keeps the newest message in view (a message, the typing row, a picture that loads late); while
+  // the reader reads it keeps the row they are on (an older page, a picture above). A jump is `feed.reveal`, the
+  // first placement `feed.open`, "to the newest" `feed.follow`, a step of the keyboard walk `feed.step`.
+  // It took over from `pinned` / `jumpHold` / `far`: pinned again whenever the view was within 80 px of the end
+  // (so a small scroll up was pulled back by the next message), two writers (a layout effect and a
+  // ResizeObserver), an older-page anchor of its own, and bare scrollIntoView calls.
+  // The jump button shows while the reader reads and the end is further than the blank padding under the last
+  // message, or something new is below, or a jump holds its message (it was: 80 px or more from the end;
+  // @coordinator-opus m66f9dc335c98 on the user's "visible while not stuck").
+  const toBottom = () => followFeed()
   const count = entries.length
   // WHICH messages the chat holds, not the array that carries them: every five-second read hands over a new
-  // array of the same messages, and an effect on that reference snapped a reader within 80 px of the end down
-  // to it each time (4.8.0 gate: the DM-panel kit's click on an answer landed on Skip). What grows in place
-  // (a picture, a resolved card) is the ResizeObserver's below.
+  // array of the same messages (4.8.0 gate: an effect on that reference moved a reader near the end each time,
+  // and the DM-panel kit's click on an answer landed on Skip). What grows in place (a picture, a resolved card)
+  // reaches the module through its own size observer on the timeline and its content.
+  // ⚠ The effect runs on the chat's messages (`heldKeys`), never only on how many rows are drawn: a long chat
+  // draws a fixed window of DM_PAGE rows, so a new message did not change that number and the view was left
+  // behind (measured).
   const heldKeys = useMemo(() => all.map(e => e.key).join('\n'), [all])
+  const opened = useRef<string | null>(null), known = useRef<Set<string>>(new Set())
   useLayoutEffect(() => {
     const el = scroller.current
     if (!el) return
-    if (el.dataset.opened !== peer) {
-      el.dataset.opened = peer
-      // it opens where what waits on the user begins: the first unread mail,
-      // else the first open request (read from its first question down)
-      const mark = (newFrom ? el.querySelector<HTMLElement>('.dm-newmark') : null)
-        ?? el.querySelector<HTMLElement>('.dm-ask.open')
-      if (mark) {
-        el.scrollTop = Math.max(0, mark.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - 80)
-        // when everything after it fits, that is the bottom: stay with the newest
-        const gap = el.scrollHeight - el.scrollTop - el.clientHeight
-        pinned.current = gap < 80
-        setFar(gap >= 80)
-        return
-      }
+    const keys = all.map(e => e.key)
+    if (opened.current !== peer) {
+      opened.current = peer; known.current = new Set(keys)
+      // it opens where what waits on the user begins: the first unread mail (its "new messages" line 80 px under
+      // the top edge), else the first open request (read from its first question down), else at the newest
+      // message. When everything after that fits, it is the end: the chat follows from there.
+      const ask = el.querySelector<HTMLElement>('.dm-ask.open')?.dataset.dmEntry
+      if (newFrom && el.querySelector('.dm-newmark')) openFeed({ mark: NEW_MARK, offset: 80 })
+      else if (ask) openFeed({ mark: ask, offset: 80 })
+      else openFeed()
+      return
     }
-    if (pinned.current && !menuOpen) el.scrollTop = el.scrollHeight
+    // the messages that are new at the end (never an older page's): what the jump button counts for a reader
+    let last = -1
+    for (let i = keys.length - 1; i >= 0 && last < 0; i--) if (known.current.has(keys[i]!)) last = i
+    const arrived = last < 0 ? [] : keys.slice(last + 1)
+    known.current = new Set(keys)
+    feedChanged({ arrived })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [heldKeys, count, peer, replies.length, writing, menuOpen])
-  useEffect(() => {
-    const el = scroller.current
-    if (!el || typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(() => { if (pinned.current && !menuOpenRef.current) el.scrollTop = el.scrollHeight })
-    ro.observe(el)
-    if (el.firstElementChild) ro.observe(el.firstElementChild)
-    return () => ro.disconnect()
-  }, [peer])
   // OLDER MESSAGES COME BY THEMSELVES AS THE TOP COMES NEAR, a page at a time,
   // and what is on screen stays where it is (USER 2026-11-24 m5004af1477b1:
   // "clicking load older messages at the top makes it immediately jump ...
@@ -1138,8 +1145,9 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
   // on scroll lazily"). Hubchat's way (its Conversation.tsx, 22202d7): the
   // anchor is the first message in view and how far below the top it sits; it
   // is put back there when the older rows are in, however the rest changed.
-  // First the loaded mail not drawn yet, then the mailbox's next page.
-  const anchor = useRef<{ key: string; off: number; page: boolean; mark: string; at: number } | null>(null)
+  // First the loaded mail not drawn yet, then the mailbox's next page. (The row in view is kept by the feed, as
+  // every row a reader is on: `asking` only says that older rows are on their way for a reader up in the chat.)
+  const asking = useRef<{ page: boolean; mark: string; at: number } | null>(null)
   const idle = useRef(0)
   const before = useRef(0)
   /** the history's mark when a page was asked for; null while none is on its way.
@@ -1167,7 +1175,7 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
     const el = scroller.current, now = state.current
     if (!el) return
     if (byHand) idle.current = 0
-    if (anchor.current && Date.now() - anchor.current.at < 10000) return
+    if (asking.current && Date.now() - asking.current.at < 10000) return
     const page = now.start === 0
     // A VIEW THE CHAT DOES NOT FILL YET keeps asking until it overflows or the
     // history ends (USER 2026-11-24 m97cb021011a2): `nearTop` holds for it
@@ -1179,11 +1187,8 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
     // (a chat's own pages always hold its mail: a page that brought nothing new only repeated what the
     // mailbox's first window already held, so it never counts against the chat)
     if (page && (!now.hasMore || now.loadingMore || now.historyError || (!slow && !now.ownPages && idle.current >= IDLE_PAGES))) return
-    const top = el.getBoundingClientRect().top
-    // at the newest message the view stays there (the bottom pin below); anywhere else the row in view holds
-    const row = pinned.current ? undefined
-      : [...el.querySelectorAll<HTMLElement>('[data-dm-entry]')].find(r => r.getBoundingClientRect().bottom > top)
-    anchor.current = row ? { key: row.dataset.dmEntry!, off: row.getBoundingClientRect().top - top, page, mark: now.mark, at: Date.now() } : null
+    // at the newest message the view stays there; anywhere else the row in view holds (the feed does both)
+    asking.current = feedState()?.mode === 'reading' ? { page, mark: now.mark, at: Date.now() } : null
     if (!page) { setShown(n => n + DM_PAGE); return }
     before.current = now.count
     asked.current = now.mark
@@ -1191,15 +1196,9 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   useLayoutEffect(() => {
-    const el = scroller.current, a = anchor.current
-    if (!el || !a) return
-    const row = [...el.querySelectorAll<HTMLElement>('[data-dm-entry]')].find(r => r.dataset.dmEntry === a.key)
-    if (row) {
-      const drift = row.getBoundingClientRect().top - el.getBoundingClientRect().top - a.off
-      if (drift) el.scrollTop += drift
-    }
+    const a = asking.current
     // held until the older rows are in: the window widened in this commit, or the page has arrived
-    if (!a.page || (a.mark !== historyMark && !loadingMore)) anchor.current = null
+    if (a && (!a.page || (a.mark !== historyMark && !loadingMore))) asking.current = null
   })
   const nearTop = useCallback((byHand: boolean) => {
     const el = scroller.current
@@ -1235,15 +1234,12 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
     const timer = window.setTimeout(() => older(false, true), dmTiming.slowPageMs)
     return () => window.clearTimeout(timer)
   }, [loadingMore, hasMore, historyError, start, all.length, historyMark, older])
-  const onScroll = () => {
-    const el = scroller.current
-    if (!el) return
-    const gap = el.scrollHeight - el.scrollTop - el.clientHeight
-    pinned.current = gap < 80 && !jumpHold.current
-    setFar(gap >= 80)
+  // after the feed has dealt with a scroll event
+  afterScroll.current = () => {
     nearTop(true)
-    // back at the newest message, a long scroll-back is let go again (Hubchat's trim)
-    if (pinned.current && shown > DM_TRIM_AT && !anchor.current && !seek) setShown(DM_TRIM_KEEP)
+    // back at the newest message, a long scroll-back is let go again (Hubchat's trim): only while the feed
+    // follows with nothing held
+    if (shown > DM_TRIM_AT && !asking.current && !seek && feedCanTrim()) setShown(DM_TRIM_KEEP)
   }
   // a mail outside the drawn window that must be shown (a jump, a quote): widen to it
   useEffect(() => {
@@ -1290,14 +1286,11 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
   useLayoutEffect(() => {
     if (!flash || flashed.current === flash.seq) return
     // by its own attribute, not a selector: a mail id is not an identifier
-    const el = [...(scroller.current?.querySelectorAll<HTMLElement>('[data-dm-entry]') ?? [])]
-      .find(node => node.dataset.dmEntry === flash.key)
-    if (!el) return
+    // a jump the reader asked for: the feed holds that message there, also when it is the newest one, until the
+    // reader scrolls, sends or presses the jump button (false: the bubble is not drawn yet)
+    if (!revealFeed(flash.key, { block: 'center' })) return
     flashed.current = flash.seq
-    pinned.current = false
-    jumpHold.current = true
-    el.scrollIntoView?.({ block: 'center' })
-  }, [flash, count])
+  }, [flash, count, revealFeed])
 
   // ⌨ SHIFT+TAB WALKS THE BUBBLES, as in Hubchat (USER 2026-11-24 m3018ae8d050f; ported from Hubchat's
   // src/components/Conversation.tsx: `show`, `leaveHl`, `backToBox`, `menuOnHl`, `keys` and the
@@ -1313,9 +1306,10 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
   const growFrom = useRef<string | null>(null)
   const showHl = useCallback((key: string) => {
     setHl(key)
-    const row = [...(scroller.current?.querySelectorAll<HTMLElement>('[data-dm-entry]') ?? [])].find(r => r.dataset.dmEntry === key)
-    row?.scrollIntoView({ block: 'nearest' })
-  }, [])
+    // the reader's own scrolling with the keys: a step up reads there, a step back down to the newest message
+    // follows again
+    stepFeed(key)
+  }, [stepFeed])
   const leaveHl = useCallback(() => { growFrom.current = null; setHl(null) }, [])
   const backToBox = useCallback(() => {
     leaveHl()
@@ -1629,8 +1623,10 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
     draftMeta?: { object: ComposerObject | null; selections: SelectionDraft[] }) => {
     const targets = replies
     const sentReplyIds = targets.map(t => t.id).filter((id): id is string => !!id)
-    // sending goes to the newest message and stays there while the sent message and its answers come in
+    // sending goes to the newest message and stays there while the sent message and its answers come in, unless
+    // the reader moves away meanwhile: the receipt below follows only if they did nothing since
     toBottom()
+    const sendRev = feedRev()
     const urgency = chat.node?.dnd ? urgent : undefined
     if (urgent) setUrgent(undefined)
     const mailTarget = (m: MailRow) => ({ kind: 'mail' as const, org: slug, box: 'user' as const, id: m.id })
@@ -1661,7 +1657,7 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
     }
     const sent = (receipt: { id?: string; warnings?: string[] }) => {
       if (receipt.warnings?.length) toast(receipt.warnings)
-      pinned.current = true
+      followFeed(sendRev)
       onChanged()
     }
     // WRITING TO A CHAT THAT IS A REQUEST APPROVES IT (USER 2026-11-23
@@ -1681,7 +1677,7 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
           ...r.refused.map((f) => `${f.to}: ${f.why}`)])
         if (!r.sent.length) throw new Error(r.refused.map((f) => f.why).join('; ') || 'broadcast was not accepted')
         setReplyIds([])
-        pinned.current = true
+        followFeed(sendRev)
         onChanged()
       })
     }
@@ -1892,14 +1888,14 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
       </div>
       {headMenu.node}
       <div className="dm-timeline-wrap" {...dropProps}>
-      <div className="dm-timeline" ref={scroller} onScroll={onScroll} role="log" aria-label={`Messages with ${name}`}
+      <div className="dm-timeline" ref={setScroller} role="log" aria-label={`Messages with ${name}`}
         data-dm-drawn={entries.length} data-dm-loaded={all.length}
         /* the keyboard walk (above): focusable for it, never a Tab stop of its own */
-        tabIndex={-1} onKeyDown={(e) => { userMoves(); walkKeys(e) }} onMouseDown={() => { userMoves(); if (hlRef.current) leaveHl() }} onTouchStart={userMoves}
+        tabIndex={-1} onKeyDown={walkKeys} onMouseDown={() => { if (hlRef.current) leaveHl() }}
         onBlur={(e) => { if (hlRef.current && e.currentTarget.ownerDocument.hasFocus() && !e.currentTarget.contains(e.relatedTarget as Node | null)) leaveHl() }}
-        onWheel={(e) => { userMoves(); if (e.deltaY < 0 && (scroller.current?.scrollTop ?? 1) <= 0) older(true) }}>
+        onWheel={(e) => { if (e.deltaY < 0 && (scroller.current?.scrollTop ?? 1) <= 0) older(true) }}>
         {/* where a mail link in it is shown: this chat (canvas/mailboxviews.ts mailPlaceAt) */}
-        <div className="dm-timeline-inner" data-mail-place={`chat:${peer}`}>
+        <div className="dm-timeline-inner" data-mail-place={`chat:${peer}`} ref={bindContent}>
           {/* no button: older messages load as the top comes near (`older`) */}
           {loadingOlder && fills && <div className="dm-older" role="status">loading older messages…</div>}
           {historyError && <div role="alert" className="dm-history-error">Could not load older mail. <button onClick={onRetryHistory}>Retry</button></div>}
@@ -1916,7 +1912,9 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
           </div>}
         </div>
       </div>
-      {far && <button type="button" className="dm-jump" onClick={toBottom} title="Jump to the newest message" aria-label="Jump to the newest message"><ArrowDownIcon fontSize="inherit" /></button>}
+      {feed.showJump && <button type="button" className="dm-jump" onClick={toBottom} title="Jump to the newest message"
+        aria-label={'Jump to the newest message' + (feed.newBelow ? `, ${feed.newBelow > 99 ? '99+' : feed.newBelow} new` : '')}><ArrowDownIcon fontSize="inherit" />
+        {feed.newBelow > 0 && <span className="dm-badge" aria-hidden="true">{feed.newBelow > 99 ? '99+' : feed.newBelow}</span>}</button>}
       </div>
       {/* Hubchat's selection bar (its Conversation.tsx `.selbar`): how many, how to change it, what to do with them */}
       {pickedEntries.length > 0 && <div className="dm-selbar" role="toolbar" aria-label="Selected messages">
