@@ -1883,6 +1883,60 @@ mod tests {
         star_srv.abort();
         legacy_srv.abort();
     }
+
+    /// GitHub #9 (docket orgtree-thread-action-picture-fails-operator-is-n): setting a thread picture failed with
+    /// "operator is not unique: unknown ->> unknown". PostgreSQL types an UPDATE's WHERE before its SET list, so in
+    /// cache_picture's `($7->>'revision')` the bound metadata was still untyped and `->>` could be json's or jsonb's.
+    /// It is reached by every picture write that a hub accepts (the desktop upload and orgtree_thread action=picture).
+    #[tokio::test]
+    #[ignore = "needs the orginbox_queue_fixture PostgreSQL database (ORGTREE_ORGINBOX_TEST_URL, ORGTREE_ORGINBOX_TEST_ROOT)"]
+    #[nolog]
+    async fn cache_picture_advances_the_stored_meta_on_real_postgres() {
+        use tokio_postgres::NoTls;
+        let url = std::env::var("ORGTREE_ORGINBOX_TEST_URL").expect("explicit synthetic fixture URL");
+        let cfg: tokio_postgres::Config = url.parse().unwrap();
+        assert_eq!(cfg.get_dbname(), Some("orginbox_queue_fixture"));
+        assert_eq!(cfg.get_user(), Some("orginbox_queue_fixture"));
+        let (mut c, connection) = cfg.connect(NoTls).await.unwrap();
+        tokio::spawn(async move { let _ = connection.await; });
+        c.batch_execute("DROP SCHEMA IF EXISTS ot CASCADE; DROP TABLE IF EXISTS public.ot_migrations").await.unwrap();
+        crate::migrate::run(&mut c, &|_| {}).await.unwrap();
+        let org: i64 = c
+            .query_one("INSERT INTO ot.orgs(uuid,slug,name,settings,net) VALUES(gen_random_uuid(),'pic-engine','Pic','{}','{}'::jsonb) RETURNING id", &[])
+            .await
+            .unwrap()
+            .get(0);
+        let mut engine = crate::engine::Engine::for_tests(std::path::PathBuf::from(
+            std::env::var("ORGTREE_ORGINBOX_TEST_ROOT").expect("owned engine root"),
+        ));
+        let mgr = deadpool_postgres::Manager::from_config(cfg, NoTls, deadpool_postgres::ManagerConfig { recycling_method: deadpool_postgres::RecyclingMethod::Fast });
+        Arc::get_mut(&mut engine).unwrap().db = deadpool_postgres::Pool::builder(mgr).max_size(4).runtime(deadpool_postgres::Runtime::Tokio1).build().unwrap();
+        engine.orgs.insert(crate::orgs::provisional(org, "pic-engine".into(), "pic-engine".into(), "Pic".into()));
+        let row = HubThread {
+            id: "t-9".into(), with: "alex.3f9c2a".into(), thread: "pictures".into(), open: true, rev: 1,
+            created_by: Some("alex.3f9c2a".into()), created_at: None, state_by: Some("alex.3f9c2a".into()), state_at: None,
+            active_at: None, peer_owner: None, picture: None,
+        };
+        hub_threads::hear_news(&engine, org, "star", "pic-engine.user.ce07d8", &[News::Is(row)], None).await.unwrap();
+        let held = c.query_one("SELECT peer, hub_ref FROM ot.hub_threads WHERE org_id = $1 AND hub = 'star' AND name = 'pictures'", &[&org]).await.unwrap();
+        let (peer, hub_ref): (String, String) = (held.get(0), held.get(1));
+        let meta = |n: u64| PictureMeta { revision: format!("{n:020}-{}", "0".repeat(32)), sha256: None, width: 0, height: 0, bytes: 0 };
+        let stored = |c: tokio_postgres::Client| async move {
+            c.query_one("SELECT picture_meta->>'revision' FROM ot.hub_threads WHERE org_id = $1 AND hub = 'star' AND name = 'pictures'", &[&org])
+                .await.unwrap().get::<_, Option<String>>(0)
+        };
+        cache_picture(&engine, org, "star", &peer, "pictures", &hub_ref, "", &meta(2), None)
+            .await
+            .expect("a newer picture's metadata is stored, not refused by the database");
+        let (c2, conn2) = url.parse::<tokio_postgres::Config>().unwrap().connect(NoTls).await.unwrap();
+        tokio::spawn(async move { let _ = conn2.await; });
+        assert_eq!(stored(c2).await.as_deref(), Some(meta(2).revision.as_str()), "the first metadata lands on the row");
+        cache_picture(&engine, org, "star", &peer, "pictures", &hub_ref, "", &meta(1), None).await.expect("an older one is not an error either");
+        cache_picture(&engine, org, "star", &peer, "pictures", &hub_ref, "", &meta(3), None).await.expect("and a newer one");
+        let (c3, conn3) = url.parse::<tokio_postgres::Config>().unwrap().connect(NoTls).await.unwrap();
+        tokio::spawn(async move { let _ = conn3.await; });
+        assert_eq!(stored(c3).await.as_deref(), Some(meta(3).revision.as_str()), "an older revision never replaces a newer one; a newer one does");
+    }
 }
 
 #[cfg(test)]
