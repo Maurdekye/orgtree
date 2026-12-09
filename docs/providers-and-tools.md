@@ -70,6 +70,8 @@ On Windows, the checked Antigravity CLI uses one Google sign-in in the user's Cr
 
 Account rows show identity, Active state, bound-agent count and relevant management actions. A missing or stale identity is not invented. Use **Organization settings > Accounts** to reserve account lanes for particular organizations; newly registered accounts start allowed unless you restrict them. Select an agent's binding in its Model settings when you intend a specific login.
 
+For models whose availability depends on the individual login—such as Muse models and pinned versions (for example, **Wonder Full**) or conditional Claude tiers (**Mythos**)—hiring without naming an explicit account checks each login's own catalog for the exact model and version. If your primary Muse sign-in or organization default cannot run Wonder Full, or is currently at its usage limit while another signed-in Muse subscription offers Wonder Full with room, Orgtree automatically routes the hire to that compatible login (or to a compatible at-limit login with a warning if every compatible login is at its limit, never auto-picking a metered non-OpenRouter API key). Naming an account explicitly validates that login as named rather than rerouting.
+
 Removing a registered account is consequential: bindings/defaults can move to an eligible replacement or agents can remain frozen. The toast reports the result. Removing and recreating an account is not a way to refresh a stale usage display: failed usage refreshes already keep the last-good bars and their original observation age visible until the next successful read. For a capacity mark, **clear…** asks for a reason and checks that exact mark; clearing adds no allowance and resumes no agent.
 
 ### Automatic fallback and metered keys
