@@ -46,7 +46,7 @@ window is too short to show it all.
 
 For a research task, a useful charter might ask for sourced findings and explicit uncertainty. For a developer, name the repository, scope of changes and expected verification. Avoid copying the same long policy into every charter: put a team-wide rule in team instructions and an organization-wide rule in org instructions.
 
-The provider-grouped tokens reflect current availability. A disabled token can explain a missing sign-in, exhausted account, entitlement or capacity restriction. The engine validates again when Hire is submitted. If it refuses, the draft remains available to correct.
+The provider-grouped tokens reflect current availability. On an ordinary enabled token, its tooltip shows the seat cost as `(-N)` (or `(free)` for a zero-cost seat). When every signed-in account for a model is at its usage limit, its token stays enabled with a limit warning instead of disabling; on both disabled tokens (missing sign-in, entitlement, disabled provider or capacity restriction) and limit-warned tokens, the seat cost sits beside the model name in plain credit words (`(free)`, `(1 credit)`, `(N credits)`) before the reason or warning rather than trailing as `(-N)`. The engine validates again when Hire is submitted. If it refuses, the draft remains available to correct.
 
 **Quick chat** is the short form: select a model, effort and superior, attach material if needed, and send one message to hire a new agent with that task. It has no separate charter field. Use the existing desk to continue an existing task. A later attachment failure can occur after the hire, so inspect the new card before retrying.
 
