@@ -3013,4 +3013,11 @@ Mechanics: [context-inspect](context-inspect.md).
     edge, not a pixel position; a desk coming back to its chat tab starts at the newest row, following (by the old
     code, read and not measured, a reader who had left the bottom came back to the top of the transcript with
     following still off); the exception to "the first pixel" in (1) above, and the three seconds in (3).
-
+- THE EXCEPTION IS ACCEPTED, AND DECISION 3 HAS LANDED (2026-12-09). USER 2026-12-09 14:13:32Z maa28ac9569ba
+    ("2 accept") accepted the exception to "the first pixel" in (1): at the very end, while the scrolling in force
+    points toward newer content, a move of no more than 1 px up is the engine's own end and lets nothing go;
+    everywhere else the first pixel up still does. Decision 3: the live output of a running shell call and live
+    thinking, the two capped boxes inside a desk row, are feeds of their own that follow their newest line
+    (`lib/livetail.tsx`), live instances only: a final result and a finished thought stay plain scrolling boxes.
+    Chosen in the implementation, beyond the committee's text: each live box shows the transcript family's pill
+    under the one rule of (2) ("in every feed"; the text named no control for the boxes).

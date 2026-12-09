@@ -3709,8 +3709,32 @@ follow-bottom behaviour for every feed"). @ticket:orgtree/implement-unified-foll
 - **On the module now:** the live helper transcript (`canvas/helpertranscript.tsx`; a retained one in a desk row is
   a plain scrolling section), the delivered-files feed (`canvas/files.tsx`), the chats panel's conversation
   (`dm/DmPanel.tsx`) and the desk transcript (`canvas/desk.tsx`: the canvas card, a pin, a pop-out, the Attention
-  desk, the mobile sheet). The live shell and live thinking boxes inside a desk do not follow yet (decision 3,
-  their own landing).
+  desk, the mobile sheet), and the two live boxes inside a desk row (below).
+- **Live boxes inside a desk row** (2026-12-09, decision 3: "Live boxes inside the desk follow their own tail").
+  The live output of a running shell call (`shelloutput.tsx`, `pre.filepre.respre`, 220 px) and live thinking
+  (`canvas/desk.tsx` `LiveThoughtBody`, `.thoughtbody.md.live`, 320 px) are capped boxes that scroll inside. Until
+  now neither followed: past its cap the newest lines were under its own fold while the desk stood at its newest
+  row. Each is now a feed of its own through `useLiveTail(identity, text)` (`lib/livetail.tsx`, Orgtree only, over
+  `useSurfaceFeed`): `open()` for a stream's first text, `changed()` for every later one.
+  - The capped box stays the scroller and keeps its classes and its cap (the styles, the rig's probes and
+    `tests/streaming-thought-capture.cjs` read `.thoughtbody.live` and `.tool-live-output pre`). Its text sits in
+    ONE wrapper inside it, the feed's content. Around the box is a frame, `.live-tail`, in which the pill floats as
+    a sibling of the scroller; the frame takes the box's margins, so it is exactly the box. For live thinking the
+    frame is the transcript's flex item in the box's place.
+  - The pill is the transcript family's (`.jumpbottom`) under the one rule of decision 2; the committee's text
+    named no control for these boxes. A tool that wants the desk's OWN pill asks for `.msgs-wrap > .jumpbottom`: a
+    live box's pill is inside `.msgs` and comes first in the document.
+  - LIVE INSTANCES ONLY. A shell's final result and a finished thought opened from its line are other elements,
+    plain scrolling boxes that start at their top; nothing carries a live box's state into them.
+  - Neither text has rows: the store keeps the last 2,000 characters of a thought and the engine the last 32 KiB of
+    output, each cut at its head as it grows, and each is drawn as one piece (a thought's HTML is replaced whole).
+    So a reader's place in a live box is its scroll position: the module never moves it, and text cut at the head
+    moves what they read, as it did before.
+  - The desk around a box needs nothing new: a wheel, a finger or a key inside a box is the box's own while it can
+    still scroll that way (the module's `innerTakes`), and the desk's once the box is at its edge.
+  - Tests: `tests/livetail.test.tsx` (the real `ToolChip` and `StreamedThought`); the mounted proof's `live` walk
+    (a desk whose turn runs, a real wheel and finger inside each box, the desk watched all the way), and its
+    `--phase before-live` on the source before this change.
 - **Delivered files.** The 24 px rule is gone, late pictures are followed, and the transcript family's pill
   (`.jumpbottom`) shows for a reader. Refresh keeps the reader's place: while they read it joins the newest page
   to what is loaded, as a live arrival does; at the newest file it starts over from the first page.

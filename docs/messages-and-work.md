@@ -20,11 +20,28 @@ The Enter preference determines whether Enter sends or adds a line. The send but
 
 After sending, feedback such as **steering in mid-task** appears above the bottom jump cards. Those cards stay above the message box. The feedback describes the send outcome; it does not establish that the agent has finished acting on your message.
 
-The **↓ jump to bottom** card is shown only while follow is off and the loaded
-transcript is taller than its visible area. A transcript that fits has no card,
-even after an upward gesture or after content folds. Resizing or expanding
-content refreshes this check. Returning to the tail resumes follow; hiding the
-card alone does not change follow or remove earlier history.
+The transcript follows its newest row until you move away. Any scroll up lets
+go at once, however small, and nothing pulls the view back: while you read, the
+row at the top of the view keeps its place when rows above it change, older
+history loads or new rows arrive. The one exception is at the very end: while you are already pushing further down there (a finger, the wheel or the scrollbar), a movement of 1 px up is the browser settling at its own end and does not stop the following.
+Follow resumes only by your own doing: scroll back down to the tail or press
+**↓ jump to bottom**.
+
+The **↓ jump to bottom** card is shown while you are reading and the newest row
+is further away than the blank space under it, or something new has arrived
+below, or a jump holds its row. A transcript standing at its newest end has no
+card even while follow is off, and one that fits never has one, even after an
+upward gesture or after content folds. A jump to a mention, to the source of a
+reply or to **your message** holds that row in view, also when it is the newest
+one, until you scroll, send or press the card. Hiding the card alone does not
+change follow or remove earlier history.
+
+A box that scrolls on its own inside a row (tool output, a diff, live output,
+live thinking) takes your scrolling for as long as it can still scroll that
+way; the transcript around it keeps following. The live output of a running
+shell call and live thinking follow their own newest line, each with its own
+**↓ jump to bottom** pill once you scroll up inside it; a final result and a
+finished thought are plain scrolling boxes.
 
 All undelivered mail shares one **Show/Hide** group, even for one message.
 This includes system cards such as “Backend restarted” and messages still
@@ -74,7 +91,7 @@ text; a sealed thought cannot reveal text the harness did not provide.
 Where retained, an Agent/Task tool row can expand a helper's transcript. Newly captured Claude helpers can stream their text and tool activity within the parent call. Older calls and other harnesses explain when no helper transcript is available. This nested view is bounded and does not run a helper merely because you open it.
 
 When a chat has observed running helper agents, its header also shows **N
-helpers** (a badge on the desk header). A live helper transcript keeps following new lines until you scroll up; scroll back to its end to follow again. Click it to open **Helpers**, select a helper, and review its type,
+helpers** (a badge on the desk header). A live helper transcript keeps following new lines until you scroll up, however little; the line you are on then keeps its place, and a **↓ jump to bottom** pill or your own scroll back to its end follows again. Click it to open **Helpers**, select a helper, and review its type,
 description, reported model, observed start and status. New captured Claude Code
 output updates live; scrolling away from the bottom pauses following until you
 return. Closing the panel stops its readers. The badge disappears at zero;
@@ -262,7 +279,7 @@ Since 4.7.0 your Inbox opens as chats, the way Hubchat shows conversations: a li
 - **Files.** Drop files anywhere on a chat to attach them, as with the paperclip. You can send with only a file attached; a picture or file sent with no text shows just the file. While a message's files are still being delivered, each shows its progress on the message (over a picture, under a file card), from the same list as the mailbox's **transfers** tab.
 - **Drafts are kept.** What you typed in a chat, its attached files and the messages you chose to answer are still there when you come back to it, also after closing the Inbox, until you quit Orgtree.
 - **Long chats.** A chat shows its newest 50 messages. Scroll up and older ones load by themselves, without the view jumping.
-- **At the newest message.** While you are at the bottom of a chat, every new message, sent or received, keeps it there. Scroll up and the chat stays where you are, with a round button at the lower right that jumps back to the newest message. A background refresh with no new messages does not move it either. A menu you have open stays open while new messages, typing dots and read checks arrive; at the newest message the chat waits until you close the menu, then shows what came in.
+- **At the newest message.** A chat opens at its newest message, or on its new-messages line or first open request, and every new message, sent or received, keeps it at the newest one. Any scroll up lets go at once, however small, and the chat stays where you are: the message at the top of the view keeps its place while older messages load or pictures finish loading. The one exception is at the very end: while you are already pushing further down there (a finger, the wheel or the scrollbar), a movement of 1 px up is the browser settling at its own end and does not stop the following. A round button at the lower right shows while you read and the newest message is out of view or something new has arrived below (with a count); it jumps back to the newest message and follows again, as does scrolling back down to the end or sending a message. A jump to a quoted or linked message holds that message in view until you scroll, send or press the button. A background refresh with no new messages does not move the chat either. A menu you have open stays open while new messages, typing dots and read checks arrive; at the newest message the chat waits until you close the menu, then shows what came in.
 - **Messages and requests.** Your own messages are on the right. Notices have a thick dashed border, requests a small label, and files are chips. Lifecycle notices, such as an agent's retirement or **Project dissolved**, show as formatted cards with who did it and when. Questions and permission requests appear in the asking agent's chat with one bubble per question and one submit; answer them as anywhere else. Hover a message to reply to it or copy it. Click the quote on a reply to see the message it answers, in the same chat. Right-click a message for **View in @agent's inbox** or **outbox** (where the agent holds it) or **View in @agent's transcript**, which opens the agent's desk at that message; the message, or the line of the call that sent it, flashes once as the desk lands on it. **View in classic inbox** switches the Inbox to the classic mailbox, on the folder that holds the message, with it selected and scrolled into view.
 - **Right-click inside a message.** With text selected, the menu offers **Reply to selection**, **Copy** and **Select All**; on a web link, **Open link** and **Copy link**. A reply you wrote to a presentation or a ticket shows as one bubble: a label naming what it answers, the original quote, then your message.
 - **The @ menu knows the chat.** In a chat's message box, typing @ lists what that chat's loaded messages mention first, newest first; everything else follows in the usual order, with tickets ordered by their latest status change (everywhere, not only in chats).
@@ -381,8 +398,11 @@ The newest file is at the bottom, where the tab opens. Scroll up to load
 older files automatically; the visible file stays in place as rows appear
 above it. Incoming files append at the bottom and stay out of your way while
 you read older rows. This updates live in both the canvas desk and a popped-out
-desk. When you are at the bottom, the list follows new files without a refresh.
-**Refresh** returns to the newest page and scrolls to the bottom.
+desk. The list follows new files, and pictures that load late, until you scroll
+up; a **↓ jump to bottom** pill then shows, and the pill or your own scroll back
+to the end follows again. **Refresh** keeps your place: while you read it joins
+the newest files to what is loaded, and at the newest file it starts over from
+the newest page.
 
 Click a filename or its download icon for the original delivered copy.
 Pictures also have **View** to open the image viewer. Editing the agent's

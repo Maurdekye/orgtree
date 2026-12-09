@@ -18,9 +18,12 @@ to open the temporary **Helpers** panel in this desk's window. Select a helper
 to inspect its type/description, reported model, observed start and status.
 The panel refreshes while helpers run; it keeps recent finished entries while
 open. Closing stops its readers. The badge hides at zero observed live helpers.
-Transcript output follows the bottom until you scroll away; return to the
-bottom to follow again. Missing models are **Not reported**, not borrowed from
-the parent. A saturated list discloses its 64-identity bound.
+Transcript output follows its newest line until you scroll up in it, however
+little. While you read, the line you are on keeps its place as the transcript
+grows, and a **↓ jump to bottom** pill shows inside the panel; the pill, or your
+own scroll back down to its end, follows again. A retained helper transcript
+inside a desk row is an ordinary scrolling section and does not follow. Missing
+models are **Not reported**, not borrowed from the parent. A saturated list discloses its 64-identity bound.
 
 Measured source/native-format support, without real-provider execution:
 
@@ -96,15 +99,35 @@ does not mean that older rows were merely released from the screen's cache.
 
 Two or more passive system notices in a row fold into one closed **N system notices** line naming their kinds (its hover adds what each change notice changed). The folded rows are not built until the line is expanded, or until a search, reply quote or mention jump reveals a row inside it; this keeps opening a desk with a long transcript, such as a manager's, quick. Expanding or collapsing the line keeps the row being read in place. Text selected in a transcript stays selected while new rows arrive.
 
-The **↓ jump to bottom** card appears only when follow is off and the loaded
-transcript overflows its visible scrollport. It stays hidden when everything
-fits, including after resizing or folding content. This does not change follow
-state or discard earlier history: scrolling down to within eight pixels of the
-tail, or explicitly jumping to the bottom, resumes follow as before.
+The transcript follows its newest row until you move away from it. Any scroll
+up lets go at once, however small (the wheel, a key, a finger, the scrollbar,
+find in page), and nothing pulls the view back afterwards. The one exception is at the very end: while you are already pushing further down there (a finger, the wheel or the scrollbar), a movement of 1 px up is the browser settling at its own end and does not stop the following.
+While you read, the row at the top of the view keeps its place when rows above
+it change, older history loads or new rows arrive below. Follow resumes only by
+your own doing: scrolling down to within eight pixels of the tail, or pressing
+**↓ jump to bottom**. Reaching the end in any other way (the transcript got
+shorter, the window got taller) does not resume it.
+
+The **↓ jump to bottom** card shows while you are reading and the newest row is
+further away than the blank space under it, or something new has arrived below,
+or a jump holds its row. A long transcript standing at its newest end shows no
+card even while follow is off, and one that fits never shows it, including after
+resizing or folding content. A jump to a mention, to the source of a reply, to a
+transcript link or to **your message** puts that row in view and holds it there,
+also when it is the newest row, until you scroll, send or press the card.
+Hiding the card changes nothing by itself and discards no history.
+
+Scrolling inside a box that scrolls on its own within a row (tool output, a
+diff, a helper transcript, live output, live thinking) belongs to that box for
+as long as it can still scroll that way; the transcript around it keeps
+following, and takes the scroll once the box is at its edge.
 
 A desk keeps a bounded transcript. While it follows the live end it keeps its
 newest rows and drops the oldest from memory; a reader scrolled up keeps those
 rows and the newest are trimmed instead, and jumping to the bottom reloads the tail.
+A desk open in several places (the canvas card, a pin, a window of its own,
+the Attention view) is trimmed only when every one of them follows: while any
+of them is reading, the rows it reads are kept for all.
 
 Chat Markdown can display inline images. Relative image paths resolve within the author's files; absolute local file paths and HTTP(S) URLs use the checked image endpoint. PNG, JPEG, GIF and WebP are supported there; an image that cannot be loaded falls back to a link (local files can be revealed in their folder).
 
@@ -387,6 +410,14 @@ this preview. OpenCode content snapshots are supported if emitted, but the
 checked 2.0.28 emitter does not emit shell progress output. Claude and
 Antigravity have no live-tail mapping in this integration. A missing preview
 does not mean the command is stalled or silent.
+
+The live output box follows its own newest line once the output is taller than
+the box. Scroll up inside it and it stays where you are, with a **↓ jump to
+bottom** pill inside the box; the pill, or your own scroll back down to its
+end, follows again. Live thinking, where a harness streams it, follows its own
+newest line in the same way. Only these live boxes follow: the final result,
+and a finished thought opened from its line, are plain scrolling boxes that
+start at their top and stay where you leave them.
 
 The final result replaces the live display. Interrupt, process exit and turn
 replacement discard transient preview bytes; they are not stored as a complete

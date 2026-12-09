@@ -171,9 +171,13 @@ card `+N` for the data hidden in the turn envelope; see
   time and Download; images also have View. Hover the filename for its note.
   Downloads use the original snapshot. Scroll up to load older files
   automatically, keeping the visible file in place. New files append below;
-  the list follows them only while you are at the bottom. New deliveries update
+  the list follows them, and pictures that load late, until you scroll up,
+  however little. While you read, the file at the top of the view keeps its
+  place and a **↓ jump to bottom** pill shows; the pill, or your own scroll back
+  down to the end, follows again. New deliveries update
   live in both canvas desks and popped-out desks, without pressing Refresh.
-  Refresh returns to the newest page and scrolls to the bottom.
+  Refresh keeps a reader's place: while you read it joins the newest files to
+  what is loaded, and at the newest file it starts over from the newest page.
   Agents use orgtree_files (orgtree-working > inspection) for the same list.
 - [Team](../../canvas/agents-list/SKILL.md): the same Agents List restricted to this node and all descendants, including its Filter, Active and archived controls. Project desks offer Team as well.
 
