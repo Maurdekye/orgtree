@@ -324,7 +324,7 @@ else {
    *  this window's rights, which is exactly what the restart is choosing. */
   let backgroundEngineRestart = false
   /** The user stopped the engine (Stop engine, engine-stop.ts): nothing restarts it on its own until Start engine. */
-  let engineStoppedByUser = false, engineStopping = false
+  let engineStoppedByUser = false, engineStopping = false, quitAfterStop = false
   let dataMoveInFlight = false
   let dataMoveAbort: AbortController | null = null
   // Set once an automatic attempt is refused before anything is disturbed, so
@@ -1077,7 +1077,10 @@ else {
   /** Whether anything else is already taking the engine down or the app with
    *  it. A restart offered during a quit, an update install or an installer
    *  upgrade would fight the very shutdown those paths are performing. */
-  const engineRestartBlocked = () => !engineRestartOptions || quitting || updateApplying || installerUpgradeShutdown || dataMoveInFlight
+  const engineLifecycleBusy = () => !engineRestartOptions || quitting || updateApplying || installerUpgradeShutdown || dataMoveInFlight
+  // A user's Stop engine in flight owns the engine too (engine-stop.ts): no restart, hung-engine restart,
+  // background restart or data move begins until it has finished.
+  const engineRestartBlocked = () => !engineRestartOptions || quitting || updateApplying || installerUpgradeShutdown || dataMoveInFlight || engineStopping
   // A hung engine THIS APP started is ended and replaced by the engine's own
   // liveness watch (engine.ts), never while something else is taking it down.
   engine.hungRestartAllowed = () => !engineRestartBlocked() && automaticEngineRecoveryAllowed(engineStoppedByUser)
@@ -1147,7 +1150,7 @@ else {
     // SINGLE FLIGHT: the flight is claimed before the dialog, so a second click (tray, settings) while
     // this one is being confirmed or run returns at once; what may have begun while the dialog was open
     // (a restart, an update, a quit, an engine that went away) is checked again before anything stops.
-    const stopNotAllowed = () => engineStoppedByUser || engineRestartBlocked() || engine.restartInProgress
+    const stopNotAllowed = () => engineStoppedByUser || engineLifecycleBusy() || engine.restartInProgress
       || backgroundEngineRestart || engine.status.state !== 'ready'
     if (engineStopping || stopNotAllowed()) return
     engineStopping = true; rebuildTray()
@@ -1155,6 +1158,9 @@ else {
       const { response } = await dialog.showMessageBox(STOP_ENGINE_CONFIRM)
       if (response !== 0 || stopNotAllowed()) return
       await bounded(saveWindowLayout(), UPDATE_DEADLINES.layoutMs)
+      // nothing else can begin from here on (they all wait for engineStopping), but whatever began
+      // during the save still wins: checked once more before anything is announced or stopped
+      if (stopNotAllowed()) return
       captureOpenWindowsForShutdown()
       await coreLifecycle?.transition(true)
       coreLifecycle?.stop()
@@ -1174,7 +1180,12 @@ else {
       if (!engineStoppedByUser) coreLifecycle?.start()
       await dialog.showMessageBox({ type: 'error', message: 'Orgtree could not stop its engine.',
         detail: error instanceof Error ? error.message : 'Unknown error' })
-    } finally { engineStopping = false; rebuildTray() }
+    } finally {
+      engineStopping = false; rebuildTray()
+      // a quit or an installer upgrade asked while the stop was in flight waited for it; run it now
+      if (quitAfterStop) { quitAfterStop = false; app.quit() }
+      else if (installerUpgradePending) void requestInstallerUpgradeShutdown()
+    }
   }
   /** Start engine after a user stop: relaunch Orgtree, which starts (or, on an
    *  all-users install, starts the boot task and attaches to) the engine as at
@@ -1388,6 +1399,11 @@ else {
   const requestInstallerUpgradeShutdown = async () => {
     updateLog.record('installer-upgrade-requested')
     if (installerUpgradeShutdown || quitComplete || quitting) return
+    if (engineStopping) {
+      installerUpgradePending = true
+      updateLog.record('installer-upgrade-deferred', 'a user engine stop is in progress')
+      return
+    }
     if (!engineReady) {
       installerUpgradePending = true
       updateLog.record('installer-upgrade-deferred', 'the engine is not ready yet')
@@ -1684,7 +1700,7 @@ else {
     // automatic-updates preference, so the two cannot be the same flag.
     if (automatic && !preferences.get().automaticUpdates) return
     if (unattended && updateHold) return
-    if (updateApplying || quitting) return
+    if (updateApplying || quitting || engineStopping) return
     // Never hand off while the package could be being replaced underneath it.
     // The idle path reaches here on its own every five seconds, so this is a
     // real guard and not just backstop for the manual route below.
@@ -2196,6 +2212,8 @@ else {
     if (installerUpgradeShutdown) { event.preventDefault(); return }
     event.preventDefault()
     if (quitting) return
+    // a user's Stop engine in flight owns the engine: the quit runs when it has finished (engine-stop.ts)
+    if (engineStopping) { quitAfterStop = true; return }
     if (!quitConfirmed) {
       // Asked before `quitting` latches, so a declined quit leaves the
       // application in exactly the state it was in rather than half torn down.

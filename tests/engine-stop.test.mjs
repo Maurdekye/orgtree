@@ -231,7 +231,8 @@ for (const competing of ['update', 'quit', 'restart']) {
 
 test('while a stop is in flight nothing else takes the engine: restart, data move, update, quit and installer wait or refuse', () => {
   // restart rows, the hung-engine restart, the background restart and a data move all read engineRestartBlocked
-  assert.match(INDEX, /const engineRestartBlocked = \(\) => engineLifecycleBusy\(\) \|\| engineStopping/)
+  assert.match(INDEX, /const engineRestartBlocked = \(\) => !engineRestartOptions \|\| quitting \|\| updateApplying \|\| installerUpgradeShutdown \|\| dataMoveInFlight \|\| engineStopping\r?$/m)
+  assert.match(INDEX, /const engineLifecycleBusy = \(\) => !engineRestartOptions \|\| quitting \|\| updateApplying \|\| installerUpgradeShutdown \|\| dataMoveInFlight\r?$/m)
   // the update hand-off refuses while a stop is in flight (the idle path retries later)
   assert.match(INDEX, /if \(updateApplying \|\| quitting \|\| engineStopping\) return/)
   // a quit asked during the stop is replayed once the stop has finished
