@@ -911,6 +911,14 @@ Original section: Orgtree 4.0.0 (Rust engine): read this first. Source lines 376
   renderer `canvas/desk.tsx`, `docs/rust-engine/transcript-scroll-intent.md`]
 <!-- /preserved:e-e8cac0647fdc7168 -->
 
+**Amended 2026-12-09** (USER 2026-12-08 mf364dac5fa5f, decision 1;
+[DECISIONS](../rust-engine/DECISIONS.md), "One follow-bottom behaviour for every feed"). The entry above is history:
+the desk transcript follows through the module every feed shares. A move up that no input announced lets go too
+(find in page, a selection drag), an input that moves nothing does not, and following comes back through the
+reader only: their own move down to within 8 px of the end, a push down at the very end, the pill, End, a send.
+The row anchors, the paging and the context-menu hold are the module's. Current rule:
+[Feeds that follow their newest item](desktop-and-renderer.md#feeds-that-follow-their-newest-item-2026-12-09).
+
 <a id="e-2281a9f876bf101b"></a>
 
 ## Failed transcript first loads and earlier pages retry every five seconds through

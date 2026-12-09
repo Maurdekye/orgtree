@@ -499,6 +499,9 @@ reattaches live follow, including momentum arriving after the recent-input
 window. Upward input detaches again. Preserve input-only transitions, history
 anchors, context-menu holds and transcript-only centered navigation across
 full, pinned and popped-out desks. See [scroll intent](transcript-scroll-intent.md).
+(Amended 2026-12-09: the input-only transitions gave way to the feeds' one rule, see "One follow-bottom behaviour
+for every feed" below. The 8px return by the reader's own move down, the late glide, the history anchors, the
+context-menu hold and the transcript-only navigation are kept, by the shared module.)
 
 **Hub-contact availability, user 2026-10-18 12:51Z (4.4.0):** external
 contact chips must work when Hubchat is installed without opening phone setup.
@@ -2972,3 +2975,42 @@ Mechanics: [context-inspect](context-inspect.md).
     end is where the view rests, which is up to 1 px past `scrollHeight - clientHeight` at a fractional scale or
     zoom (found by the WebKitGTK job); the files feed's Refresh joins the newest page to what a reader has loaded
     instead of starting over; a surface that moves to another window takes its feed's place with it.
+- **The desk transcript, 2026-12-09 (its own landing).** Decision 1 holds for it now: the rule of 2026-10-07 and
+    2026-10-18 ("Manual return to transcript follow" above; [scroll intent](transcript-scroll-intent.md)) is
+    replaced by the module's. Kept of it: the reader's own move down to within 8 px of the end follows again, also
+    a glide that arrives after the input window; blur ends a gesture; a layout clamp to the end does not follow;
+    the context-menu hold. Changed: an input that moves nothing no longer lets go; a wheel inside a scrolling box
+    in a row is that box's; a move up that no input announced lets go instead of being pulled back; a push down at
+    the very end follows again; nothing is written under a finger or a pressed button; the pill hides at the very
+    end with nothing new (decision 2). `convo.ts` keeps "following" per desk, and the transcript is trimmed and
+    its window collapsed only while every desk on the agent follows (the committee's text).
+    Module spec 3 came with it, in both repositories: the reader's row is looked at again at every `changed()`
+    (rows that moved with no size change), `reveal` to a given distance under the top edge, `rev()` counting
+    every move of the reader's, and the engine's own end (below).
+    Found by the mounted proof the coordinator asked for (real Chromium, real wheel and finger; none of it showed
+    in jsdom), and fixed in the same landing:
+    (1) THE ENGINE'S OWN END. Where a feed's box is a fraction of a pixel tall (the chats panel in its centred
+    window), the thread that scrolls for a finger or a wheel has an end 1 px short of the one a write reaches. A
+    reader at the end who pushed on toward newer content was taken there, the module read 1 px up as their move,
+    and the chat stopped following with no control showing. Decision 1 says the first pixel the view moves up
+    under a finger releases; this is the one exception to that sentence, and it is narrow: the view was at the
+    end, it rose by no more than 1 px, and the scrolling in force points toward newer content (a finger that has
+    dragged 8 px that way and still moves that way, or a wheel, key or lifted finger's momentum within its second,
+    no mouse button down). A finger that has turned toward newer content also no longer counts against the
+    browser's clamp for a move up it made earlier in the same touch. The source before the module followed by
+    position and never showed it; Hubchat 1.7.x on spec 2 has the same fault where a chat's box is fractional.
+    (2) A PIN IS A MOVE. Pinning a window to the main window, or putting it back, moves its nodes inside the
+    document, and the browser drops their scroll positions. Since the chats, files and helper feeds went to the
+    module (4.10.3's line) a pinned chat that followed stood at the top of its history as a reader. `MovableSurface`
+    now asks a surface's feeds for their place around that move, as around a pop-out.
+    (3) THE PLACE SETTLES. After a move the saved place is taken again on every size change of the feed for three
+    seconds, unless the reader did anything: the other window's first layouts are not its final one.
+    Chosen in the implementation, beyond the committee's text: a reader retains the transcript from the moment
+    they leave the live end, not only once their scrolling reaches the paging band (the live window used to slide
+    on under them, and a burst could take the row under their eyes); a jump puts a target taller than the view
+    with its top at the top instead of its middle in the middle, and a jump that waits for its row is dropped by
+    any scrolling of the reader's (it was: by a listed input); a place's remembered scroll is the row at the top
+    edge, not a pixel position; a desk coming back to its chat tab starts at the newest row, following (by the old
+    code, read and not measured, a reader who had left the bottom came back to the top of the transcript with
+    following still off); the exception to "the first pixel" in (1) above, and the three seconds in (3).
+

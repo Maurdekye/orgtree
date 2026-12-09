@@ -3653,9 +3653,11 @@ follow-bottom behaviour for every feed"). @ticket:orgtree/implement-unified-foll
 - **One module.** `src/lib/followbottom.ts` holds the rules with no DOM (`createFollow`), the player of the shared
   vectors (`runVector`) and the DOM side (`attachFollow`); `src/lib/usefollowbottom.ts` is the React hook. Both files
   and `tests/followbottom.vectors.json` are THE SAME BYTES AS HUBCHAT'S (its `src/lib/` and `tools/`).
-  `tests/followbottom.test.ts` pins their SHA-256 (line endings aside) and plays the 96 vectors in two variants.
+  `tests/followbottom.test.ts` pins their SHA-256 (line endings aside) and plays the 117 vectors in two variants.
   Change them in both repositories or in neither, update the pins in both, and raise `FOLLOW_SPEC` when the behaviour
-  changes. Hubchat's `docs/follow-bottom.md` is the long form of the rules and of what was measured (Chromium at four
+  changes (3 since the desk transcript's landing: the reader's row is looked at again at every `changed()`, a jump
+  can put its row a given distance under the top edge, `rev()` counts every move of the reader's, and the engine's
+  own end is no move of theirs). Hubchat's `docs/follow-bottom.md` is the long form of the rules and of what was measured (Chromium at four
   scales, WebKitGTK 2.50.4 at three zooms).
 - **The rules.** Two modes. Following keeps the newest item in view. Reading never moves toward the newest: its only
   writes keep the row the reader is on where it was. A scroll up lets go at once, at any size: a wheel step or key
@@ -3665,26 +3667,50 @@ follow-bottom behaviour for every feed"). @ticket:orgtree/implement-unified-foll
   the very end, the jump control, End, a send, opening the feed. A finger or pressed button holds every write. A
   jump the reader asked for holds its row. The end is where the view rests, which at a fractional scale or zoom is up
   to 1 px past `scrollHeight - clientHeight`.
+- **The engine's own end** (spec 3, found by the mounted proof below). The thread that scrolls for a finger or a
+  wheel rounds the end by itself: where the feed's box is a fraction of a pixel tall it is up to 1 px short of the
+  end a write reaches. The chats panel is such a feed (a centred window: its timeline was 596.3125 px tall at
+  y 117.6875). A write put the view at 3235; a finger dragging on toward newer messages there, or one wheel notch,
+  left it at 3234, and that read as the reader's move up: following stopped 1 px from the end with no jump control.
+  It is no move of the reader's when the view was at the end, rose by no more than 1 px, and the scrolling in force
+  points toward newer content (a finger that has dragged 8 px that way and still moves that way; a wheel, a key or
+  a lifted finger's momentum within its second, no mouse button down). Anything else releases at the first pixel,
+  as before. The source before the module followed by position, so it never showed this.
 - **A surface** calls `useSurfaceFeed` (`src/lib/surfacefeed.ts`, Orgtree only): the hook, bound again when the
   surface moves to another window. It puts `feed.scroller` on the scrolling element and `feed.content` on ONE
   wrapper around the rows (the module needs the wrapper's exact height), names its rows (`rows`, `rowId`; default
   `[data-follow-row]`), calls `feed.open()` for the first placement and `feed.changed({ arrived })` in a layout
   effect after every commit that changes the rows, and shows its jump control while `feed.showJump`.
   **Nothing else writes that element's scrollTop**, and nothing calls `scrollIntoView` on its rows: a jump is
-  `feed.reveal(id)`, "to the newest" `feed.follow()`, a keyboard step `feed.step(id)`. The module takes a move it
-  did not make for the reader's, and lets go.
+  `feed.reveal(id)` (`{ block: 'start', offset }` puts the row's top edge that far under the feed's), "to the
+  newest" `feed.follow()`, a keyboard step `feed.step(id)`. The module takes a move it did not make for the
+  reader's, and lets go. `feed.rev()` changes whenever the reader scrolls or acts: something a surface keeps waiting
+  (a jump whose row is not loaded yet) is dropped once it has changed.
 - **No row is dropped above a reader.** A surface that draws a window of its rows slides or trims it only while the
-  feed follows (`feed.following`, `feed.canTrim()`). A row dropped above for a row added below can leave the feed
-  exactly as tall as it was, and the module then sees no change to put right.
+  feed follows (`feed.following`, `feed.canTrim()`). The module puts a reader's row back at every `changed()`, also
+  when a row dropped above for a row added below leaves the feed exactly as tall as it was (spec 3), but it cannot
+  put back the row the reader was ON.
 - **A moved surface.** `popout.tsx` `preservePosition` puts no raw scrollTop back on a scroller the module owns
   (`data-follow`): it sends that element `FEED_SAVE` before the move and `FEED_RESTORE` after it (at once, and once
   more when the new window's style sheets are in). `useSurfaceFeed` takes the feed's place, binds the feed again in
   the document it is in now (the module listens on its document and window) and puts the place back: a following
   feed is at its newest row, a reader's row where it was.
+  - A move INSIDE the document is a move too: "pin this to the window" and "unpin" put the surface's nodes under
+    another parent (`MovableSurface` `place`), and a browser drops the scroll position of every node that is moved,
+    with no event. The module took that for a move up nobody asked for: a chat that followed stood at the top of
+    its history as a reader (measured; it followed again before the module, which pinned by state). `MovableSurface`
+    asks the surface's feeds for their place around that move too (`feedsKeepPlace`; the feeds only).
+  - The place is taken again while the layout settles. The other window's style sheets load after the nodes are in
+    it, and the surface sizes its own box there a frame or more later; a place taken while nothing overflows yet is
+    no place (measured: 2 of 7 pop-outs left the reader 47 px from the top of the chat's history). For
+    `MOVE_SETTLE_MS` (3 s) after a move, `useSurfaceFeed` takes the saved place once more whenever the feed's box or
+    its rows change size. Never after the reader did anything (`feed.rev()`), and never later.
+  - Anything else that puts a feed's nodes under another parent has to do the same, or its feed loses its place.
 - **On the module now:** the live helper transcript (`canvas/helpertranscript.tsx`; a retained one in a desk row is
-  a plain scrolling section), the delivered-files feed (`canvas/files.tsx`) and the chats panel's conversation
-  (`dm/DmPanel.tsx`). The desk transcript, the live shell and the live thinking boxes keep their own rule until
-  their own landing.
+  a plain scrolling section), the delivered-files feed (`canvas/files.tsx`), the chats panel's conversation
+  (`dm/DmPanel.tsx`) and the desk transcript (`canvas/desk.tsx`: the canvas card, a pin, a pop-out, the Attention
+  desk, the mobile sheet). The live shell and live thinking boxes inside a desk do not follow yet (decision 3,
+  their own landing).
 - **Delivered files.** The 24 px rule is gone, late pictures are followed, and the transcript family's pill
   (`.jumpbottom`) shows for a reader. Refresh keeps the reader's place: while they read it joins the newest page
   to what is loaded, as a live arrival does; at the newest file it starts over from the first page.
@@ -3693,12 +3719,70 @@ follow-bottom behaviour for every feed"). @ticket:orgtree/implement-unified-foll
   something new is below (it carries the chat row's count badge), or a jump holds its message. A chat opens on its
   "new messages" line or its first open request, 80 px under the top, else at the newest message. A send follows;
   its receipt follows only if the reader did nothing since. The context-menu hold is the module's (`holds`).
+- **The desk transcript** (2026-12-09). Its rule of 2026-10-07 (only input releases the bottom: each wheel, touch
+  move, key and scrollbar press noted by hand) is gone, with `pin()`, the older-page anchor and its 24 settle
+  frames. What that rule got wrong and the module does not: an input that moved nothing let go for good (a finger
+  that drifts, an up key with nothing to scroll); a wheel inside a scrolling box in a row released the desk; a
+  scroll with no listed input was pulled back (find in page, a selection drag, an overlay scrollbar); there was no
+  way back at the very end but the pill; rows that grew after their commit were not followed; it wrote under a
+  finger. What it had right is kept and tested (`tests/transcriptfollow.test.tsx`): a move down by the reader to
+  within 8 px of the end follows again, also a glide that arrives late; blur ends a gesture; a clamp to the end
+  after the reader left does not follow.
+  - `.msgs` scrolls and holds ONE child, `.msgs-rows`, the wrapper the feed measures; the rows are its children.
+    `transcriptViewport()` and the CSS for rows address the wrapper. Every row that can hold a place carries
+    `data-follow-row`: a transcript row its `TranscriptFlow` key, a CLOSED run of system notices as one row, an
+    OPEN run through its rows and never as itself (growth inside a run above the reader does not show at the run's
+    own top edge), live rows, the queued / undelivered run, a pending mail standing by itself. `FOLLOW_ROWS` in
+    `desk.tsx` is that as a selector over the structure, so rows inside a closed run (no box) are left out.
+  - A jump (a mention, "View in transcript", a reply's source, the "your message" chip) is `revealTarget()`: the
+    target's ROW goes where the target (a line, a tool call) is in the middle, or under the chip, and the feed
+    holds that row until the reader scrolls, sends or presses the pill. A jump that waits for its row (an older
+    page, a desk with no height yet) is dropped when the reader does anything else first (`readerRev()`: the
+    feed's `rev()` less the desk's own calls).
+  - The pill follows the feeds' one rule (decision 2): it shows while the reader reads and the newest row is
+    further away than the blank space under it, or a jump holds its row. It used to show whenever the reader was
+    not following, also at the very end with nothing new.
+  - Where a place's desk was scrolled when it went off screen (`deskscroll.ts`) is the feed's own snapshot: the
+    row at the top edge and its offset. The effect that records it is declared before the feed's hook, so its
+    cleanup runs while the feed is still bound.
+  - The desk keeps one `ResizeObserver` of its own on the list, for what is not the feed's: a jump or a
+    remembered place waiting for the desk to have a height, the user-turn chip, filling a taller viewport.
+  - `convo.ts` is told whether THIS desk's reader follows (`setFollowing(slug, id, following, viewer)`). Several
+    desks can show one agent; the transcript is trimmed from its old end, and its window collapsed, only while
+    every one of them follows. A reader retains the transcript from the moment they leave the live end (as after
+    reading an older page), so the live window no longer slides on under them.
 - **The Attention pane** owes a selected ticket one scroll to the bottom and yields it to any input of the reader.
   It is that pane's only placement: the ticket pane inside gets `hostPlaces` and writes nothing when the full
   ticket arrives (it used to, and undid the reader's cancel).
 - **Tests.** jsdom lays nothing out and its scrollTop keeps any number. A test of a feed gives the scroller a
   browser's geometry (a scrollTop that stops at `scrollHeight - clientHeight`) and sends the reader's input before
-  the scroll it makes (a wheel event): following never comes back from a position alone.
+  the scroll it makes (a wheel event): following never comes back from a position alone. A test of what a READER
+  keeps (an older page, late growth) also gives the rows their boxes (`getBoundingClientRect`): the feed measures
+  on screen, as it must on a scaled canvas, and learns of growth no render made from its observer of the wrapper
+  (`fireResize` on the wrapper). jsdom does not drop a moved node's scroll position either: a test of a surface that
+  moves says so itself (`tests/surfacefeed.test.tsx`, `geometry(t, host, true)`).
+- **The mounted proof** (`tests/follow-proof.mjs`, its walker `follow-proof.cjs` and its page
+  `follow-proof-probe.tsx`): the REAL helper transcript, files feed, chats panel and desk transcript over a fake
+  engine, in the rig's guarded offscreen Electron (Session 0, muted, off the real clipboard), at device scale 1 and
+  1.5, walked with the browser's own scrolling through the debugger protocol: a wheel, a finger, a press on the
+  scrollbar's thumb. It also drives the app's own pin and unpin, and its own pop-out and "Return to main window"
+  (the other window is an iframe of the page: a second document with a window of its own). 118 checks per scale.
+  `node tests/follow-proof.mjs <build-output> <evidence> <node_modules> [--phase red] [--scales 1,1.5] [--surfaces ..]`,
+  under the build permit like any Electron capture. `--phase red` is for the source before the module (integ/4.10.2,
+  `8dd5cc8`, with the three files copied into its tests folder): it must fail exactly the checks of the `RED` table
+  in the file, which is what was measured there, the same at both scales. jsdom showed none of what this found: the
+  engine's own end, the pin, and the place taken before the moved surface's layout was final. A feed that is new, or
+  a surface that moves its nodes in a new way, gets a walk here.
+  - WebKitGTK is not run for Orgtree (Electron on every desktop; the web client runs in the user's browser). The
+    module's decisions for WebKit's rounding are the shared vectors and Hubchat's WebKitGTK job, on the same bytes.
+  - The pop-out itself can refuse in this harness: "Window styling failed. Your surface was returned."
+    (`popout.tsx` failure route 3, an `error` event on the cloned style sheet link after it had loaded once; 2 of
+    about 35 runs here, every run at `8dd5cc8`). That is the pop-out's own matter and is not judged: the walker
+    presses the button again, at most three times, and records each refusal; the red phase leaves the pop-out walk
+    out.
 
 [decided: user 2026-12-08 mf364dac5fa5f; verified: `tests/followbottom.test.ts`, `helperfollow.test.tsx`,
-`filesfollow.test.tsx`, `surfacefeed.test.tsx`, `dmpanel.test.tsx`, `attentionqueue.test.tsx`]
+`filesfollow.test.tsx`, `surfacefeed.test.tsx`, `dmpanel.test.tsx`, `attentionqueue.test.tsx`, `deskfollow.test.tsx`,
+`convoviewers.test.tsx`, `transcriptfollow.test.tsx`, `transcriptprepend.test.tsx`, `deskhistory.test.tsx`;
+measured: `tests/follow-proof.mjs` (Chromium 152, Session 0, 2026-12-09: green at the tip and red at `8dd5cc8`, at
+scale 1 and 1.5)]

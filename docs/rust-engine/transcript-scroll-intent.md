@@ -1,5 +1,13 @@
 # Transcript bottom pin and user scroll intent
 
+> **Superseded 2026-12-09.** The desk transcript follows through the follow-bottom module every feed shares
+> (USER 2026-12-08 mf364dac5fa5f; [DECISIONS](DECISIONS.md), "One follow-bottom behaviour for every feed";
+> [the rule](../agents/desktop-and-renderer.md#feeds-that-follow-their-newest-item-2026-12-09)). The code this page
+> describes is gone from `canvas/desk.tsx`. It stays as the record of the rule of 2026-10-07 and of why it was
+> made: a changed scroll position alone must not count as the reader's input. The module keeps that for the
+> feed's own layout changes (a clamp after content shrank, a rebound, a zoom) and counts every other move up as
+> the reader's.
+
 The alpha.7 regression came from two checks treating a changed scroll position
 as user input: the scroll handler released when the viewport was away from the
 bottom, and `pin()` released on upward movement before a scroll event arrived.
