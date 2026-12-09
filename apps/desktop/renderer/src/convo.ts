@@ -75,27 +75,32 @@ export const STREAM_SLACK = 32
  *  to the bottom ("jump to bottom", or scrolling down: collapseWindow). */
 export const PAGED_CAP = 10 * (CHAT_WINDOW + STREAM_SLACK)
 
+/** Some desk showing this transcript has a reader who is not following the live end (setFollowing). */
+const reading = (e: Entry): boolean => !!e.readers?.size
+
 /** Bound what a desk retains.
  *  - At the bottom (not paged): the window plus STREAM_SLACK, oldest rows out;
  *    older history stays reachable through the cursor retainTail leaves.
  *  - Up in history (paged): at most PAGED_CAP rows, newest rows out. `after` is
  *    cleared so the next fetch is the whole tail rather than a delta from a
  *    newest row that is no longer held, and stream commits for rows beyond the
- *    cut are forgotten (they are re-fetched on the way down). */
+ *    cut are forgotten (they are re-fetched on the way down).
+ *  The OLDEST rows are cut only while every desk on this agent follows the live end: one reader, on any of them,
+ *  keeps what is above them (USER 2026-12-08 mf364dac5fa5f, the feed-scroll design; `Entry.readers`). */
 function boundTranscript(e: Entry, chat: ChatPayload, paged = e.s.paged): ChatPayload {
-  if (paged) {
-    if (chat.messages.length <= PAGED_CAP && e.following === false) return chat
+  if (paged || reading(e)) {
+    if (chat.messages.length <= PAGED_CAP && reading(e)) return chat
     // A paged desk is not always a reader up in history: the desk's own
     // viewport fill pages while the reader still follows the live end. That
     // reader must keep the NEWEST rows (cut the oldest), or the tail goes stale
     // with no jump-to-bottom shown (Session 0 capture, int-credit-sol-2).
-    if (e.following !== false) {
+    if (!reading(e)) {
       // ⚠ A FOLLOWING READER KEEPS WHAT THE FILL NEEDED, NOT PAGED_CAP (4.8.1 item 7). A desk the viewport
       // fill paged once, whose reader still follows the live end, kept every new row up to PAGED_CAP (400):
       // a pinned desk on a busy agent grew by every event for hours (soak 2026-12-02: +8 event rows per
       // cycle on each pinned desk, the DOM growth of the user's long sessions). It now keeps the rows the
       // fill held plus STREAM_SLACK, newest rows in, so what filled the viewport always stays (no re-fill
-      // loop). A reader up in history (following false) still holds up to PAGED_CAP, as before.
+      // loop). A reader up in history (any desk's, `readers`) still holds up to PAGED_CAP, as before.
       // (never while a page is in flight, as at the bottom below: cutting the tail then would open a gap
       // between it and the older page that lands on top of it)
       const keep = e.s.loadingOlder || e.pageInFlight ? PAGED_CAP
@@ -298,10 +303,12 @@ type HistoryRetry = { kind: 'initial' | 'refresh' } | { kind: 'page'; before: st
   | { kind: 'growth'; win: number }
 
 interface Entry {
-  /** the desk's reader is following the live end (stuck to the bottom). Set by
-   *  the desk through setFollowing; default true. Decides which end of a paged
-   *  transcript is cut when it passes PAGED_CAP (see boundTranscript). */
-  following?: boolean
+  /** The desks showing this transcript whose reader is NOT following the live end. Each desk reports itself
+   *  through setFollowing; none means every reader follows. While any reads, nothing is taken from under them: the
+   *  transcript is retained (`paged`), a transcript at PAGED_CAP loses its NEWEST rows (boundTranscript), and the
+   *  window does not collapse (collapseWindow). It was one flag per agent, which the last desk to scroll overwrote:
+   *  a desk that followed could take the rows a second desk on the same agent was reading. */
+  readers?: Set<unknown>
   /** rows held when the last history page settled: what the desk's viewport fill needed (4.8.1 item 7) */
   filled?: number
   outputAt?: number
@@ -776,15 +783,28 @@ function liveField<K extends keyof Convo>(e: Entry, field: K): Convo[K] {
  *  UNBOUNDED window — the full depth of a history visit, thousands of rows.
  *  Bounding it to the two screens the desk renders is the same order of cost
  *  as the old floor and is what the desk would immediately re-fetch anyway. */
-/** The desk tells the store whether its reader follows the live end. */
-export function setFollowing(slug: string, nid: string, following: boolean): void {
+const ANY_VIEWER = {}
+/** A desk tells the store whether ITS reader follows the live end. `viewer` is that desk (any value of its own);
+ *  a desk that goes away says `true`. Several desks can show one agent (its card, a pin, a pop-out, the Attention
+ *  desk), and the transcript is trimmed and collapsed only while every one of them follows.
+ *  A reader keeps the rows above them from the moment they leave the live end: the transcript is retained from
+ *  then on, as it is once an older page was read (`paged`), instead of sliding with the live window. It used to
+ *  slide until the reader's scrolling reached the paging band, and a burst could take the row under their eyes. */
+export function setFollowing(slug: string, nid: string, following: boolean, viewer: unknown = ANY_VIEWER): void {
   const e = M.get(key(slug, nid))
-  if (e) e.following = following
+  if (!e) return
+  const readers = e.readers ??= new Set()
+  if (following) { readers.delete(viewer); return }
+  readers.add(viewer)
+  if (e.s.chat && !e.s.paged) patchEntry(e, { paged: true })
 }
 
 export function collapseWindow(slug: string, nid: string, keep = CHAT_WINDOW): void {
   const e = M.get(key(slug, nid))
   if (!e) return
+  // the window belongs to whoever still reads it: it collapses when the last reader on this agent is back at the
+  // live end (each desk says so through setFollowing before it asks for this)
+  if (reading(e)) return
   if (e.historyRetry?.kind !== 'initial') cancelHistoryRetry(e)
   if (e.s.loadingOlder || e.pageInFlight) {
     // mid-flight: record the intent instead of dropping it (perf-review
@@ -800,6 +820,9 @@ export function collapseWindow(slug: string, nid: string, keep = CHAT_WINDOW): v
   const floor = Math.max(CHAT_WINDOW, Math.ceil(keep) || 0, e.pendingKeep ?? 0)
   e.pendingKeep = undefined
   if (e.s.win <= floor && !e.s.paged) return
+  // what a page of this visit filled belongs to the visit: the next time the transcript is retained (a reader
+  // leaving the live end retains it with no page at all) the bound must not be an older visit's
+  e.filled = undefined
   const tail = e.s.chat ? retainTail(e.s.chat, floor) : null
   // stream commits older than the tail we keep are no longer wanted: left in
   // the map they are spliced back into every merge until a page confirms them
@@ -839,6 +862,8 @@ export function useConvo(slug: string, nid: string, ownerWindow?: Window | null,
       e.subs.delete(cb)
       if (beforeOlder) e.beforeOlder.delete(beforeOlder)
       if (!e.subs.size) {
+        e.readers?.clear()
+        e.filled = undefined
         cancelHistoryRetry(e)
         // A page belonging to a closed visit must not land in a reopened desk.
         e.pageSerial++
@@ -1386,7 +1411,7 @@ export function refreshConvo(slug: string, nid: string,
     const shellOutput = startedAt < (e.outputAt ?? 0) && !changedConversation ? e.s.shellOutput
       : !c.busy ? null : acceptShellOutput(changedConversation ? null : e.s.shellOutput,c.shell_output,c.turn_started_at)
     if (!changedConversation && e.s.paged) c = boundTranscript(e, c)
-    patchEntry(e, { chat: c, toolTokens, shellOutput, paged: changedConversation ? false : e.s.paged, loaded: true, loadingOlder: Boolean(e.pageInFlight || e.growingOlder !== undefined), pending, live, ...retire, ...(grew ? { olderError: stalledGrowth } : {}) }, ownerVersion)
+    patchEntry(e, { chat: c, toolTokens, shellOutput, paged: changedConversation ? false : e.s.paged || reading(e), loaded: true, loadingOlder: Boolean(e.pageInFlight || e.growingOlder !== undefined), pending, live, ...retire, ...(grew ? { olderError: stalledGrowth } : {}) }, ownerVersion)
     // the grow-path settle: a leave-history recorded while this (viewport
     // window growth) refresh was the in-flight work runs now, once no page
     // request remains to own it
@@ -2114,6 +2139,7 @@ export function resetConvos(): void {
     e.pageInFlight = false
     e.pendingCollapse = false
     e.pendingKeep = undefined
+    e.filled = undefined
     e.dirty = false
     e.assistantRows.clear()
     e.assistantGaps.clear()
