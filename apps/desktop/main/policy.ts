@@ -703,10 +703,14 @@ export function trustedUiUrl(value: string, origin: string): boolean {
   return u.protocol === 'http:' && isAppPath(u.pathname)
 }
 
-/** The internal holding page shown during engine reconnection is a trusted window sender. */
+/** The internal holding pages are trusted window senders: the one shown during
+ *  engine reconnection, and the one shown while the user has stopped the engine
+ *  (engine-stop.ts), whose Start engine button asks the main process. */
 export function isHoldingUrl(value: string): boolean {
   try {
-    return typeof value === 'string' && value.startsWith('data:text/html') && decodeURIComponent(value).includes('<title>Orgtree — reconnecting</title>')
+    if (typeof value !== 'string' || !value.startsWith('data:text/html')) return false
+    const page = decodeURIComponent(value)
+    return page.includes('<title>Orgtree — reconnecting</title>') || page.includes('<title>Orgtree — engine stopped</title>')
   } catch { return false }
 }
 

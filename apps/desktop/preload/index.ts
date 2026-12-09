@@ -105,6 +105,8 @@ if (process.isMainFrame && expectedOrigin && location.origin === expectedOrigin 
     getUpdateStatus: () => ipcRenderer.invoke('desktop:update-status'),
     getUpdateCapability: () => ipcRenderer.invoke('desktop:update-capability'),
     getRunAsAdministrator: () => ipcRenderer.invoke('desktop:run-as-admin'),
+    getEngineStopState: () => ipcRenderer.invoke('desktop:engine-stop-state'),
+    stopEngine: () => ipcRenderer.invoke('desktop:engine-stop'),
     setRunAsAdministrator: (enabled: boolean) => ipcRenderer.invoke('desktop:set-run-as-admin', enabled),
     getDataLocationState: () => ipcRenderer.invoke('desktop:data-location-state'),
     measureDataLocationSizes: () => ipcRenderer.invoke('desktop:data-location-measure'),
@@ -181,6 +183,12 @@ if (process.isMainFrame && location.protocol === 'data:') {
     if (minBtn) minBtn.addEventListener('click', () => { void ipcRenderer.invoke('desktop:window-minimize').catch(() => {}) })
     if (maxBtn) maxBtn.addEventListener('click', () => { void ipcRenderer.invoke('desktop:window-toggle-maximize').catch(() => {}) })
     if (closeBtn) closeBtn.addEventListener('click', () => { void ipcRenderer.invoke('desktop:window-close').catch(() => {}) })
+    // the page shown while the user has stopped the engine (main/engine-stop.ts)
+    const startBtn = document.querySelector('[data-action="start-engine"]') as HTMLButtonElement | null
+    if (startBtn) startBtn.addEventListener('click', () => {
+      startBtn.disabled = true; startBtn.textContent = 'Starting engine...'
+      void ipcRenderer.invoke('desktop:engine-start').catch(() => { startBtn.disabled = false; startBtn.textContent = 'Start engine' })
+    })
 
     void ipcRenderer.invoke('desktop:window-controls-state').then((state: { maximized?: boolean } | null) => {
       if (state && typeof state.maximized === 'boolean') updateMaxState(state.maximized)

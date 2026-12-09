@@ -4,7 +4,7 @@ import type { NativePreferences } from '../desktop'
 import type {
   DataLocationLastMoveReport, DataLocationPreflight, DataLocationProgress,
   DataLocationState, DataLocationUnreadableEntry,
-  RunAsAdministratorState, StartupCapability, StartupKind, UpdateCapability,
+  EngineStopState, RunAsAdministratorState, StartupCapability, StartupKind, UpdateCapability,
 } from '../../../../../packages/contracts'
 import { initiatingDocument, popoutNameForDocument } from '../windowlife'
 import { PinFrame } from './modalpin'
@@ -220,6 +220,38 @@ export function RunAsAdministratorSetting() {
         : 'Every agent runs with full administrator rights on this PC: the engine in Session 0 and the sign-in helper in your session, '
           + 'always together. Windows asks once per change, and both restart at once, which interrupts running turns; boot, sign-in, '
           + 'restarts and updates then need no further prompts.'} />
+  </SetGroup>
+}
+
+/** "Stop engine" (main/engine-stop.ts): stops every agent so the data folder can be copied, for
+ *  example before an update. The confirmation is the native dialog the tray's row shows; while the
+ *  engine is stopped every window shows the stopped page with Start engine, this one included. */
+export function EngineStopSetting() {
+  const bridge = desktop()
+  const [state, setState] = useState<EngineStopState | null>(null)
+  const [error, setError] = useState('')
+  const [asking, setAsking] = useState(false)
+  useEffect(() => {
+    if (!bridge?.getEngineStopState) return
+    let alive = true
+    const read = () => bridge.getEngineStopState!().then(s => { if (alive) setState(s) }).catch(() => {})
+    void read()
+    const timer = setInterval(read, 5000)
+    return () => { alive = false; clearInterval(timer) }
+  }, [bridge])
+  if (!bridge?.getEngineStopState || !bridge.stopEngine) return null
+  const stop = () => {
+    setAsking(true); setError('')
+    bridge.stopEngine!().catch((e: Error) => setError(e.message)).finally(() => setAsking(false))
+  }
+  return <SetGroup title="Engine">
+    {error && <p role="alert">{error}</p>}
+    <SetRow label="Stop engine" field="stop-engine"
+      hint="Stops every agent until you start the engine again, so you can copy your data folder, for example before you update Orgtree. Nothing starts it again on its own: use Start engine in any Orgtree window or the tray, or reopen Orgtree.">
+      <button type="button" disabled={!state?.enabled || asking} onClick={stop}>
+        {asking ? 'Stopping…' : 'Stop engine…'}
+      </button>
+    </SetRow>
   </SetGroup>
 }
 

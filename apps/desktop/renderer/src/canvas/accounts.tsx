@@ -7,7 +7,7 @@ import { HireAutoFocusSetting, NewHirePositionSetting } from './hirepositionsett
 import { EventHeadlineSetting } from './eventheadlinesetting'
 import { ChangelogAfterUpdateSetting } from '../changelog'
 import { setProjectBunchesOn, useProjectBunches, setProjectBunchRearrangeOn, useProjectBunchRearrange } from './projectbunchprefs'
-import { DesktopSettings, DataLocationSetting, RunAsAdministratorSetting } from './desktopsettings'
+import { DesktopSettings, DataLocationSetting, EngineStopSetting, RunAsAdministratorSetting } from './desktopsettings'
 import { QuickStaffSetting } from './quickstaffsetting'
 import { TurnLimitsSetting } from './turnlimitssetting'
 import { LiveFeedSetting } from './livefeedsetting'
@@ -1073,6 +1073,7 @@ export function AccountsPanel({ toast, close, initialTab, target }: {
       <ThisComputer on={!!remote}>
         <DesktopSettings />
         <RunAsAdministratorSetting />
+        <EngineStopSetting />
         <DataLocationSetting onDialogChange={setDataLocationDialogOpen} />
       </ThisComputer>
       <QuickStaffSetting />

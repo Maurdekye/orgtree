@@ -107,6 +107,7 @@ import { addRemoteFirewallRule, removeRemoteFirewallRule, validDoorPort } from '
 import { attachChildProcessFailureHandler, attachRendererFailureHandlers, crashReportDialog, crashReportFolder, CRASH_REPORTER_OPTIONS, RecoveryBudget } from './process-failure'
 import { attachWindowEventLifecycle } from './window-event-lifecycle'
 import { attachWindowLoadRecovery, type WindowLoadRecovery, type WindowLoadStage } from './window-load-recovery'
+import { automaticEngineRecoveryAllowed, STOP_ENGINE_CONFIRM, stoppedPageHtml, trayStopEngineState } from './engine-stop'
 import type { ProcessFailureStage } from './process-failure'
 import { installMacWindowIconShim } from './macos'
 
@@ -322,6 +323,8 @@ else {
    *  out of it: its fallback would start an engine of this window's own, with
    *  this window's rights, which is exactly what the restart is choosing. */
   let backgroundEngineRestart = false
+  /** The user stopped the engine (Stop engine, engine-stop.ts): nothing restarts it on its own until Start engine. */
+  let engineStoppedByUser = false, engineStopping = false
   let dataMoveInFlight = false
   let dataMoveAbort: AbortController | null = null
   // Set once an automatic attempt is refused before anything is disturbed, so
@@ -1077,9 +1080,13 @@ else {
   const engineRestartBlocked = () => !engineRestartOptions || quitting || updateApplying || installerUpgradeShutdown || dataMoveInFlight
   // A hung engine THIS APP started is ended and replaced by the engine's own
   // liveness watch (engine.ts), never while something else is taking it down.
-  engine.hungRestartAllowed = () => !engineRestartBlocked()
+  engine.hungRestartAllowed = () => !engineRestartBlocked() && automaticEngineRecoveryAllowed(engineStoppedByUser)
   const refreshTrayEngine = () => {
-    if (trayMenu) refreshTrayEngineMenu(trayMenu, engine.status, engine.restartInProgress || backgroundEngineRestart, engineRestartBlocked())
+    if (!trayMenu) return
+    refreshTrayEngineMenu(trayMenu, engine.status, engine.restartInProgress || backgroundEngineRestart || engineStopping, engineRestartBlocked())
+    const row = trayMenu.getMenuItemById('engine-stop')
+    if (row) Object.assign(row, trayStopEngineState(engine.status, engineStoppedByUser,
+      engine.restartInProgress || backgroundEngineRestart || engineStopping, engineRestartBlocked()))
   }
   const hubMenuItem = () => mailhubTrayItem(() => stats?.mailhub,
     url => shell.openExternal(url),
@@ -1108,6 +1115,7 @@ else {
   // presence of harness CLIs on this machine, scanned off the main thread at most every 5 min (harnesses.ts)
   const harnessCache = new HarnessCache(() => { if (tray) rebuildTray() })
   const restartEngine = async () => {
+    if (engineStoppedByUser) { void startEngineForUser(); return }
     const options = engineRestartOptions
     if (!options || engineRestartBlocked() || engine.restartInProgress) return
     if (resumeEngineStartup) { resumeEngineStartup(); return }
@@ -1125,6 +1133,56 @@ else {
         detail: error instanceof Error ? error.message : 'Unknown restart error' })
     }
     finally { rebuildTray() }
+  }
+  /** STOP ENGINE (engine-stop.ts). The installer-upgrade stop without the quit:
+   *  the stop is announced as a planned transition (so the Session 0 host and
+   *  the core lifecycle do not take the engine's exit for a fault and end the
+   *  desktop), the lifecycle watch is stopped (it would recover a dead engine),
+   *  and the engine is stopped gracefully (Codex/Muse with their durable
+   *  records). The engine's exit is clean (0), so neither Task Scheduler's
+   *  restart-on-failure nor a Unix unit restarts it. Every window then shows the
+   *  stopped page; the open windows are captured first, so Start engine (a
+   *  relaunch) brings them back. */
+  const stopEngineForUser = async () => {
+    if (engineStoppedByUser || engineStopping || engineRestartBlocked() || engine.restartInProgress || backgroundEngineRestart) return
+    if (engine.status.state !== 'ready') return
+    const { response } = await dialog.showMessageBox(STOP_ENGINE_CONFIRM)
+    if (response !== 0 || engineStoppedByUser || engineRestartBlocked()) return
+    engineStopping = true; rebuildTray()
+    try {
+      await bounded(saveWindowLayout(), UPDATE_DEADLINES.layoutMs)
+      captureOpenWindowsForShutdown()
+      await coreLifecycle?.transition(true)
+      coreLifecycle?.stop()
+      if (!await engine.stopGracefullyForInstaller(INSTALLER_UPGRADE_STOP_BUDGET_MS)) {
+        coreLifecycle?.start()
+        await dialog.showMessageBox({ type: 'error', message: 'Orgtree could not stop its engine.',
+          detail: 'The engine did not confirm that it stopped in time. It is still running; try again in a moment.' })
+        return
+      }
+      engineStoppedByUser = true
+      const page = 'data:text/html;charset=utf-8,' + encodeURIComponent(stoppedPageHtml())
+      for (const record of records.values()) {
+        for (const child of record.owned) if (!child.isDestroyed()) child.destroy()
+        if (!record.window.isDestroyed()) void record.window.webContents.loadURL(page).catch(() => {})
+      }
+    } catch (error) {
+      if (!engineStoppedByUser) coreLifecycle?.start()
+      await dialog.showMessageBox({ type: 'error', message: 'Orgtree could not stop its engine.',
+        detail: error instanceof Error ? error.message : 'Unknown error' })
+    } finally { engineStopping = false; rebuildTray() }
+  }
+  /** Start engine after a user stop: relaunch Orgtree, which starts (or, on an
+   *  all-users install, starts the boot task and attaches to) the engine as at
+   *  any launch and reopens the windows captured at the stop. */
+  const startEngineForUser = async () => {
+    if (!engineStoppedByUser || quitting) return
+    quitConfirmed = true
+    quitComplete = true
+    quitting = true
+    tray?.destroy()
+    relaunchApp([], { interactive: true })
+    app.quit()
   }
   // "RUN AS ADMIN": Settings and the tray share the same guarded change below.
   // Until the protected setting/tasks have been read, the tray cannot offer it.
@@ -1229,6 +1287,9 @@ else {
       // genuinely is at that instant, before any engine options are captured.
       { id: 'engine-restart', label: 'Restart engine', visible: true, enabled: false,
         click: () => { void restartEngine() } },
+      // STOP ENGINE (engine-stop.ts): only while an engine is up; its row is refreshed with the restart row's
+      { id: 'engine-stop', label: 'Stop engine', visible: false, enabled: false,
+        click: () => { void stopEngineForUser() } },
       { label: 'Quit Orgtree', click: () => quitOrgtree() },
     ])
     trayMenu.on('menu-will-show', () => {
@@ -2566,6 +2627,11 @@ else {
         defaultPath,
       ))
     handleApp('desktop:update-status', () => updater.current())
+    // STOP ENGINE (engine-stop.ts): Runtime settings and the stopped page; never an agent tool
+    handleApp('desktop:engine-stop-state', () => ({ state: engine.status.state, stoppedByUser: engineStoppedByUser,
+      ...trayStopEngineState(engine.status, engineStoppedByUser, engine.restartInProgress || backgroundEngineRestart || engineStopping, engineRestartBlocked()) }))
+    handleApp('desktop:engine-stop', () => stopEngineForUser())
+    handleApp('desktop:engine-start', () => startEngineForUser())
     handleApp('desktop:update-capability', () => ({ unattendedInstall: canInstallUnattended(), installDirectory: installDirectory(), updatesSupported }))
     handleApp('desktop:check-for-updates', () => checkForUpdates())
     // Provider sign-in (D-231): the child spawn lives ONLY in this process —
@@ -3684,6 +3750,7 @@ else {
       }
       createMainWindow = openWindow
       coreLifecycle?.configureRecovery(async allowSpawn => {
+        if (!automaticEngineRecoveryAllowed(engineStoppedByUser)) return
         if (quitting || installerUpgradeShutdown || backgroundEngineRestart || updateApplying) return
         const before = engine.origin || initialOrigin
         await engine.recoverUnexpected(engineOptions, allowSpawn, () => launchBackground(engineOptions, app.isPackaged))
@@ -3863,6 +3930,8 @@ else {
       }).catch(() => {})
       const refresh = async () => {
         if (quitting || installerUpgradeShutdown) return
+        // the user stopped the engine: no reattach or spawn, no maintenance, no idle update install
+        if (engineStoppedByUser) { rebuildTray(); return }
         // Native timers keep running when Chromium throttles a hidden window.
         // Wake only the attention read; leave ordinary UI polling unchanged.
         //

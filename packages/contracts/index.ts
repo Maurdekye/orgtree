@@ -167,6 +167,9 @@ export interface UpdateCapability { unattendedInstall: boolean; installDirectory
  *  permission once. `available` is false where there is no background engine
  *  for it to apply to. */
 export interface RunAsAdministratorState { available: boolean; enabled: boolean; reason?: string }
+/** Stop engine (App settings › Runtime and the tray): the engine's state, whether the user stopped it,
+ *  and whether Stop engine can be pressed now. Never offered to agents (engine-stop.ts). */
+export interface EngineStopState { state: string; stoppedByUser: boolean; label: string; visible: boolean; enabled: boolean }
 export interface DataLocationUnreadableEntry {
   path: string
   relativePath: string
@@ -363,6 +366,9 @@ export interface DesktopBridge {
   /** Change the setting: one UAC prompt, then it applies at once (the engine
    *  restarts in Session 0 and the sign-in helper follows; coordinator Q1). */
   setRunAsAdministrator?(enabled: boolean): Promise<RunAsAdministratorState>
+  /** Stop engine: read whether it can be pressed; `stopEngine` asks for confirmation in a native dialog first. */
+  getEngineStopState?(): Promise<EngineStopState>
+  stopEngine?(): Promise<void>
   /** Data location (App settings › Runtime, this computer): read current/default/previous
    *  folder state, choose/preflight a target folder, move data safely with rollback,
    *  open current/previous folder, or delete the previous backup folder. */
