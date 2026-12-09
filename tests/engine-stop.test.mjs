@@ -102,9 +102,9 @@ test('both automatic recovery paths and the poll honour the user stop', () => {
   // the core-lifecycle recovery (Windows boot engine) and the attached-engine
   // reattach-or-spawn in the poll; the poll also runs the updater's idle install
   const recovery = INDEX.slice(INDEX.indexOf('coreLifecycle?.configureRecovery(async allowSpawn'))
-  assert.match(recovery.slice(0, 400), /automaticEngineRecoveryAllowed\(engineStoppedByUser\)/)
+  assert.match(recovery.slice(0, 400), /engineStopping \|\| !automaticEngineRecoveryAllowed\(engineStoppedByUser\)/)
   const poll = INDEX.slice(INDEX.indexOf('const refresh = async () => {'))
-  assert.match(poll.slice(0, 300), /if \(engineStoppedByUser\)/)
+  assert.match(poll.slice(0, 300), /if \(engineStoppedByUser \|\| engineStopping\)/)
 })
 
 test('the stop uses the installer\'s graceful path, announced as a planned transition', () => {
@@ -152,7 +152,7 @@ function stopHandler(overrides = {}) {
   const dialogs = [], shutdowns = []
   const ctx = vm.createContext({
     engineStoppedByUser: false, engineStopping: false, backgroundEngineRestart: false,
-    updateApplying: false, quitting: false, quitAfterStop: false, installerUpgradePending: false,
+    updateApplying: false, quitting: false, quitAfterStop: false, installerUpgradePending: false, automaticRecoveryInFlight: false,
     engineLifecycleBusy: () => ctx.updateApplying || ctx.quitting, engineRestartBlocked: () => ctx.updateApplying || ctx.quitting || ctx.engineStopping,
     app: { quit: () => { ctx.quitCalls = (ctx.quitCalls ?? 0) + 1 } }, requestInstallerUpgradeShutdown: async () => { ctx.installerCalls = (ctx.installerCalls ?? 0) + 1 },
     STOP_ENGINE_CONFIRM: {}, UPDATE_DEADLINES: { layoutMs: 1 },

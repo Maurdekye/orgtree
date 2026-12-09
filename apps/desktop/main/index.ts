@@ -325,6 +325,8 @@ else {
   let backgroundEngineRestart = false
   /** The user stopped the engine (Stop engine, engine-stop.ts): nothing restarts it on its own until Start engine. */
   let engineStoppedByUser = false, engineStopping = false, quitAfterStop = false
+  /** an automatic recovery (core lifecycle, attached-engine poll) is reattaching or spawning: no Stop begins meanwhile */
+  let automaticRecoveryInFlight = false
   let dataMoveInFlight = false
   let dataMoveAbort: AbortController | null = null
   // Set once an automatic attempt is refused before anything is disturbed, so
@@ -1151,7 +1153,7 @@ else {
     // this one is being confirmed or run returns at once; what may have begun while the dialog was open
     // (a restart, an update, a quit, an engine that went away) is checked again before anything stops.
     const stopNotAllowed = () => engineStoppedByUser || engineLifecycleBusy() || engine.restartInProgress
-      || backgroundEngineRestart || engine.status.state !== 'ready'
+      || backgroundEngineRestart || automaticRecoveryInFlight || engine.status.state !== 'ready'
     if (engineStopping || stopNotAllowed()) return
     engineStopping = true; rebuildTray()
     try {
@@ -3772,10 +3774,12 @@ else {
       }
       createMainWindow = openWindow
       coreLifecycle?.configureRecovery(async allowSpawn => {
-        if (!automaticEngineRecoveryAllowed(engineStoppedByUser)) return
+        if (engineStopping || !automaticEngineRecoveryAllowed(engineStoppedByUser)) return
         if (quitting || installerUpgradeShutdown || backgroundEngineRestart || updateApplying) return
         const before = engine.origin || initialOrigin
-        await engine.recoverUnexpected(engineOptions, allowSpawn, () => launchBackground(engineOptions, app.isPackaged))
+        automaticRecoveryInFlight = true
+        try { await engine.recoverUnexpected(engineOptions, allowSpawn, () => launchBackground(engineOptions, app.isPackaged)) }
+        finally { automaticRecoveryInFlight = false }
         if (quitting || installerUpgradeShutdown || !engine.origin) return
         await coreLifecycle?.complete()
         // Every sealed session now has only the recovered engine's port
@@ -3952,8 +3956,8 @@ else {
       }).catch(() => {})
       const refresh = async () => {
         if (quitting || installerUpgradeShutdown) return
-        // the user stopped the engine: no reattach or spawn, no maintenance, no idle update install
-        if (engineStoppedByUser) { rebuildTray(); return }
+        // the user stopped the engine (or is stopping it): no reattach or spawn, no maintenance, no idle update install
+        if (engineStoppedByUser || engineStopping) { rebuildTray(); return }
         // Native timers keep running when Chromium throttles a hidden window.
         // Wake only the attention read; leave ordinary UI polling unchanged.
         //
@@ -3973,7 +3977,10 @@ else {
         if (stats === null && !engine.managed && !backgroundEngineRestart && !coreLifecycle) {
           await engine.verifyAttached()
           if (!engine.managed && engine.status.state === 'stopped' && !quitting) {
-            const outcome = await engine.recoverAttached(engineOptions)
+            // checked again after the awaits above: a user Stop that began or finished meanwhile wins
+            if (engineStopping || !automaticEngineRecoveryAllowed(engineStoppedByUser)) { rebuildTray(); return }
+            automaticRecoveryInFlight = true
+            const outcome = await engine.recoverAttached(engineOptions).finally(() => { automaticRecoveryInFlight = false })
             if (outcome !== 'failed') {
               // Same origin (the engine port persists): the live session
               // getters already sign with the new token; reload the app so
