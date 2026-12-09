@@ -8,6 +8,8 @@ Use settings to make ordinary work easier first: text size, Enter behavior and t
 
 ## Find the right settings
 
+Settings, notices and help name the system you are on. Windows-only controls, such as **Run as admin** and the phone-access firewall rule, are hidden on Linux and macOS rather than failing there.
+
 | Where | What it controls | Saving |
 | --- | --- | --- |
 | App settings | Appearance, typing, runtime, notifications, providers and future-org defaults. | Most switches save immediately; default-org fields use their own Save. |
