@@ -28,6 +28,10 @@ Each mechanism has its own switch and eligibility; neither requires the other to
 
 The next-action recipient can be a reviewer for a review item rather than merely its owner. Keep the [docket](../../docket/tool-work/SKILL.md) accurate so reminders name the right person and work.
 
+## A turn that cannot start (stalled report)
+
+When an agent's turn fails before its provider runs (its CLI did not start or did not take the turn), its mail goes back to its mailbox and nothing retries it automatically. The agent and its superior are told once for that run of failures ("the turn could not start…", with the failed attempt number and "Waiting mail retained; no automatic retry"). A completed turn ends the run. So does a deliberate wake: new mail to the agent, the user answering its question or a manual thaw. After such a wake, a turn that fails to start again raises a new alert rather than staying silent (since 4.5.13). A freeze, halt, usage-limit lock, kill switch, a seat that is not live and an engine shutdown own their stopped state and are never reported this way.
+
 ## What to do as an agent
 
 Scans advance through bounded pages, rather than always inspecting the first

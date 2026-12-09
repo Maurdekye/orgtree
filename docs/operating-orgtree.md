@@ -17,6 +17,7 @@ Check **App settings > About** for desktop version and engine identity. The engi
 | Tool or folder refused | Effective scope and harness permissions; changing model alone adds no access. |
 | Project job never handled | Mail-queue listener state and delivery mode. Event listeners do not receive mailbox jobs. |
 | Outside mail pending | Connections, Normal/DND/Closed inbox mode, route/holder availability and attachment custody. Org DND also holds your own Hubchat mail. |
+| Turn could not start | The agent and its superior get one "the turn could not start" notice per run of failures; its mail waits and nothing retries by itself. Check the harness install and sign-in, then wake it deliberately (write to it, answer its question or thaw it). If it fails again after that wake, you get a new notice. |
 | Large conversation | Measured context, native/cheap compaction and any recorded overflow error. |
 
 Inspect current files/records before repeating a mutation after a timeout or lost response. It may have applied even though the acknowledgment did not arrive.
