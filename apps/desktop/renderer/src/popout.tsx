@@ -240,6 +240,16 @@ function preservePosition(root: HTMLElement) {
   }
 }
 
+/** A surface about to be put under another parent in its own document (pinned to the main window, put back in the
+ *  middle). The browser drops the scroll position of every node that is moved, with no event; the feeds in it are
+ *  asked for their place first and take it again after, as when the surface moves to another window. (Only the
+ *  feeds: every other position in a pinned surface is left as it was before this, dropped.) */
+function feedsKeepPlace(root: HTMLElement): () => void {
+  const feeds = [...root.querySelectorAll<HTMLElement>('[data-follow]')]
+  for (const el of feeds) feedEvent(el, FEED_SAVE)
+  return () => { for (const el of feeds) if (el.isConnected) feedEvent(el, FEED_RESTORE) }
+}
+
 // "<X> is in another window": ONE compact chip per owning document, never the
 // departed surface's place in the layout (@item:orgtree/x-is-in-another-window-
 // placeholder-covers-parts-o). Single line, content-sized, below menus and
@@ -893,8 +903,11 @@ export function MovableSurface({ kind, title, org = null, editable = true, child
         // React state is owned at App/OrgCanvas level.
         const target = anchor === undefined && initialOwner.current !== document && !parent
           && !initialOwner.current.defaultView?.closed ? initialOwner.current.body : a
-        if (parts.container.parentElement !== target) place(target)
-        else if (fallback.current && fallback.current !== target) discardFallback()
+        if (parts.container.parentElement !== target) {
+          const back = parts.container.isConnected ? feedsKeepPlace(parts.container) : null
+          place(target)
+          back?.()
+        } else if (fallback.current && fallback.current !== target) discardFallback()
         setOwner(parts.container.ownerDocument)
         // Descendant layout effects (notably the composer auto-height) must
         // first run in a connected document, not in a detached zero-size box.
