@@ -9,6 +9,7 @@ import { openLightbox } from './lightbox'
 import { FileDownload } from './filedownload'
 import { SentFileCard } from './filecard'
 import { mediaFormat } from './media'
+import { useSurfaceFeed } from '../lib/surfacefeed'
 
 /** Bounded retained deliveries; the API is newest-first, the list reads upwards. */
 export function AgentFilesView({ slug, nid }: { slug: string; nid: string }) {
@@ -18,8 +19,20 @@ export function AgentFilesView({ slug, nid }: { slug: string; nid: string }) {
   const [error, setError] = useState('')
   const identity = useRef(0), inFlight = useRef(false), pendingLive = useRef(false)
   const current = useRef<DeliveredFilesPage | null>(null)
-  const scroller = useRef<HTMLDivElement>(null), follow = useRef(true)
-  const restore = useRef<{ top: number; anchor?: string; offset: number; bottom: boolean } | null>(null)
+  const scroller = useRef<HTMLDivElement | null>(null)
+  const older = useRef<() => void>(() => {})
+  // THE FEED FOLLOWS ITS NEWEST FILE through the follow-bottom module every feed shares (lib/followbottom.ts;
+  // docs/agents/desktop-and-renderer.md, "Feeds that follow their newest item"; user 2026-12-08 mf364dac5fa5f).
+  // The module alone writes this list's scrollTop: at the end it keeps the newest file in view, and while the
+  // reader reads it keeps the row they are on where it was (an older page landing above, a picture loading). It
+  // took over from a position rule (within 24 px of the end counted as following, so a small scroll up was pulled
+  // back by the next file), a place put back once per page with no size observer, and a Refresh that always went
+  // to the newest file.
+  const feed = useSurfaceFeed({ identity: `${slug}/${nid}`, rows: 'li[data-delivery-id]', rowId: row => row.dataset.deliveryId ?? '',
+    onScroll: () => { const host = scroller.current; if (host && host.scrollTop <= 48) older.current() } })
+  const { scroller: bindScroller, content: bindContent, open: openFeed, changed: feedChanged } = feed
+  const setScroller = useCallback((el: HTMLDivElement | null) => { scroller.current = el; bindScroller(el) }, [bindScroller])
+  const placed = useRef(false), listed = useRef<Set<string>>(new Set())
   const load = useCallback(async (mode: 'reset' | 'older' | 'live' = 'reset'): Promise<void> => {
     if (inFlight.current) { if (mode === 'live') pendingLive.current = true; return }
     const before = mode === 'older' ? current.current?.next_cursor : undefined
@@ -42,16 +55,6 @@ export function AgentFilesView({ slug, nid }: { slug: string; nid: string }) {
       const next = mode === 'older' ? { ...result, files: uniqueFiles([...(previous?.files ?? []), ...result.files]) }
         : mode === 'live' && previous?.files.length ? { ...previous, files: uniqueFiles([...result.files, ...previous.files]) }
           : result
-      const host = scroller.current
-      if (host && (mode === 'reset' || !restore.current)) {
-        const top = host.getBoundingClientRect().top
-        const anchor = [...host.querySelectorAll<HTMLLIElement>('li[data-delivery-id]')]
-          .find(row => row.getBoundingClientRect().bottom > top)
-        restore.current = { top: host.scrollTop, anchor: anchor?.dataset.deliveryId,
-          offset: anchor ? anchor.getBoundingClientRect().top - top : 0,
-          bottom: mode === 'reset' || follow.current }
-      }
-      if (mode === 'reset') follow.current = true
       current.current = next; setPage(next)
     } catch (e) {
       if (request === identity.current) setError(e instanceof Error ? e.message : String(e))
@@ -62,20 +65,22 @@ export function AgentFilesView({ slug, nid }: { slug: string; nid: string }) {
       }
     }
   }, [slug, nid])
+  older.current = () => { void load('older') }
   const recordRead = useRef({ load, cursor })
+  // After the commit, before paint: the first page is the feed's first placement (at its newest file), every later
+  // one a change of its rows. `arrived`: the files that are new at the end, which make the pill show for a reader
+  // close above them. What a row lays out later (its picture) reaches the module through its own size observer.
   useLayoutEffect(() => {
-    const host = scroller.current, position = restore.current
-    restore.current = null
-    if (!host || !position) return
-    const anchor = [...host.querySelectorAll<HTMLLIElement>('li[data-delivery-id]')]
-      .find(row => row.dataset.deliveryId === position.anchor)
-    host.scrollTop = position.bottom ? host.scrollHeight : anchor
-      ? host.scrollTop + anchor.getBoundingClientRect().top - host.getBoundingClientRect().top - position.offset
-      : position.top
-  }, [page])
+    if (!page) { placed.current = false; listed.current = new Set(); return }
+    const ids = page.files.map(file => file.delivery_id), arrived: string[] = []
+    for (const id of ids) { if (listed.current.has(id)) break; arrived.push(id) }
+    listed.current = new Set(ids)
+    if (placed.current) feedChanged({ arrived })
+    else { placed.current = true; openFeed() }
+  }, [page, openFeed, feedChanged])
   useEffect(() => {
     ++identity.current; inFlight.current = false; pendingLive.current = false
-    follow.current = true; current.current = null; restore.current = null; setPage(null)
+    current.current = null; setPage(null)
     void load()
     const off = onLiveBump(() => { void load('live') })
     return () => { ++identity.current; off() }
@@ -93,16 +98,17 @@ export function AgentFilesView({ slug, nid }: { slug: string; nid: string }) {
   useCheckWhenShort(scroller, page?.next_cursor && !error ? `${page.next_cursor}:${page.files.length}` : null, olderOn)
   return <section className="agent-files" aria-label={`${nid}'s files`}>
     <div className="agent-files-head"><span className="dim">Delivered files</span>
-      <button disabled={busy} onClick={() => void load()}>Refresh</button></div>
+      {/* Refresh reads the newest files again. A reader up in the list keeps their place and every page they have
+          loaded (the newest page is joined to it, as a live arrival is); at the newest file the list starts over
+          from its first page. It used to start over and go to the newest file wherever the reader was. */}
+      <button disabled={busy} onClick={() => void load(feed.following ? 'reset' : 'live')}>Refresh</button></div>
     {error && <p role="alert">Could not load files: {error}</p>}
-    <div className="agent-files-scroll" ref={scroller} onScroll={event => {
-      const host = event.currentTarget
-      follow.current = host.scrollHeight - host.clientHeight - host.scrollTop <= 24
-      if (host.scrollTop <= 48) void load('older')
-    }}>
+    {/* the frame the jump pill floats in: a sibling of the scroller, so showing it adds no row and no scroll height */}
+    <div className="agent-files-wrap">
+    <div className="agent-files-scroll" ref={setScroller}>
       {busy && <p role="status" className="dim agent-files-loading">Loading files…</p>}
       {page?.files.length === 0 && <p className="dim">No delivered files yet.</p>}
-      <ol className="agent-files-list">{[...(page?.files ?? [])].reverse().map(file => {
+      <ol className="agent-files-list" ref={bindContent}>{[...(page?.files ?? [])].reverse().map(file => {
         const href = fileUrl(slug, nid, file.path)
         return <li key={file.delivery_id} data-delivery-id={file.delivery_id}>
           <FileDownload className="agent-file-name" href={href} name={file.name}
@@ -119,6 +125,8 @@ export function AgentFilesView({ slug, nid }: { slug: string; nid: string }) {
             <SentFileCard slug={slug} nid={nid} file={{ name: file.name, path: file.path, bytes: file.bytes, note: file.note }} /></div>}
         </li>
       })}</ol>
+    </div>
+    {feed.showJump && <button className="jumpbottom" onClick={() => feed.follow()} title="jump to the newest file">↓ jump to bottom</button>}
     </div>
   </section>
 }

@@ -3,6 +3,7 @@ import { req } from '../api'
 import type { ChatMessage, ToolChip } from '../types'
 import { Msg } from './desk'
 import { FoldProvider, foldKeysOf, useFoldState } from './foldstate'
+import { useSurfaceFeed } from '../lib/surfacefeed'
 import { TurnActiveContext } from './toolclock'
 
 export function hasHelperTranscript(tool: ToolChip): boolean {
@@ -50,39 +51,25 @@ export function HelperTranscript({ slug, nid, seq, tool, autoFollow = false }: {
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
   const folds = useFoldState()
-  const section = useRef<HTMLElement>(null)
-  const following = useRef(true)
-  // TAIL FOLLOW IS RELEASED ONLY BY THE READER, as on the desk transcript
-  // (desk.tsx noteScrollIntent/pin). A scroll event alone never releases it:
-  // our own programmatic scroll's event can land after the next snapshot has
-  // already grown the content, and reading that as "far from the bottom"
-  // stuck a live 220-row transcript mid-stream with no input at all
-  // (@build-sol capture 2026-11-10, gap 6939 px). Upward wheel/keys/touch or a
-  // scrollbar drag release it; coming back down to the tail resumes it.
-  const intent = useRef<{ direction: -1 | 1 | 0; until: number } | null>(null)
-  const touchY = useRef<number | null>(null)
+  // A LIVE HELPER'S TRANSCRIPT FOLLOWS ITS TAIL through the follow-bottom module every feed shares
+  // (lib/followbottom.ts; docs/agents/desktop-and-renderer.md, "Feeds that follow their newest item"). The module
+  // alone writes this section's scrollTop. It took over from a small copy of the desk's input-only rule, which let
+  // go on an up key or a drifting finger that moved nothing, pulled back a scroll it had no input for (a slow
+  // scrollbar drag, find in page), saw late layout for one frame only and had no way back but scrolling.
+  const feed = useSurfaceFeed({ identity: `${slug}/${nid}/${seq ?? ''}/${tool ?? ''}` })
+  const { open: openFeed, changed: feedChanged } = feed
+  const placed = useRef(false)
   const messages = useMemo(() => snapshot?.messages.map(retainedMessage) ?? [], [snapshot])
   useEffect(() => { folds.prune(foldKeysOf(messages)) }, [messages, folds.prune])
-  const pin = () => { const el = section.current; if (el && following.current) el.scrollTop = el.scrollHeight }
-  // After the commit, before paint: the new rows are in the DOM, so this
-  // lands on the real bottom; one more frame covers late layout (Markdown).
+  // After the commit, before paint: the first snapshot is the feed's first placement (at its tail), every later
+  // one a change of its rows. What a row lays out later (Markdown, a picture) reaches the module through its own
+  // size observer on the rows' wrapper.
   useLayoutEffect(() => {
-    if (!autoFollow || !following.current) return
-    pin()
-    const frame = requestAnimationFrame(pin)
-    return () => cancelAnimationFrame(frame)
-  }, [snapshot, autoFollow])
-  const noteIntent = (direction: -1 | 1 | 0) => {
-    intent.current = { direction, until: performance.now() + 1000 }
-    if (direction < 0) following.current = false
-  }
-  const onScroll = (el: HTMLElement) => {
-    const recent = intent.current && performance.now() <= intent.current.until ? intent.current.direction : null
-    const atTail = el.scrollHeight - el.scrollTop - el.clientHeight <= 8
-    // a scrollbar drag (0) follows the thumb: off above the tail, on at it
-    if (recent === 0) following.current = atTail
-    else if (recent === 1 && atTail) following.current = true
-  }
+    if (!autoFollow) return
+    if (!snapshot) { placed.current = false; return }
+    if (placed.current) feedChanged()
+    else { placed.current = true; openFeed() }
+  }, [snapshot, autoFollow, openFeed, feedChanged])
   useEffect(() => {
     setSnapshot(undefined); setError('')
     if (seq === undefined || !tool) return
@@ -104,24 +91,7 @@ export function HelperTranscript({ slug, nid, seq, tool, autoFollow = false }: {
     void read()
     return () => { active = false; clearTimeout(timer); abort.abort() }
   }, [slug, nid, seq, tool, retry])
-  return <section className="helper-transcript" aria-label="Helper transcript" ref={section}
-    onScroll={autoFollow ? e => onScroll(e.currentTarget) : undefined}
-    onWheel={autoFollow ? e => { if (e.deltaY) noteIntent(e.deltaY < 0 ? -1 : 1) } : undefined}
-    onKeyDown={autoFollow ? e => {
-      if (['ArrowUp', 'PageUp', 'Home'].includes(e.key)) noteIntent(-1)
-      else if (['ArrowDown', 'PageDown', 'End'].includes(e.key)) noteIntent(1)
-    } : undefined}
-    onTouchStart={autoFollow ? e => { touchY.current = e.touches[0]?.clientY ?? null } : undefined}
-    onTouchMove={autoFollow ? e => {
-      const y = e.touches[0]?.clientY
-      if (y !== undefined && touchY.current !== null && y !== touchY.current) noteIntent(y > touchY.current ? -1 : 1)
-      if (y !== undefined) touchY.current = y
-    } : undefined}
-    onPointerDown={autoFollow ? e => {
-      // a press on the section itself (not its content) is its scrollbar:
-      // a drag up releases follow, a drag back to the tail resumes it
-      if (e.target === e.currentTarget) noteIntent(0)
-    } : undefined}>
+  const rows = <>
     <div className="helper-transcript-heading">Helper transcript{snapshot?.live && <span className="dim"> · live</span>}</div>
     {seq === undefined || !tool ? <div className="dim">A helper transcript was not retained for this older call.</div>
       : error ? <div role="alert">{error} <button onClick={() => setRetry(n => n + 1)}>Retry</button></div>
@@ -130,7 +100,7 @@ export function HelperTranscript({ slug, nid, seq, tool, autoFollow = false }: {
         {/* Each helper owns its folds: native IDs never alias a parent or sibling.
             It has no parent turn clock; only supplied completed timings render. */}
         <FoldProvider value={folds.store}><TurnActiveContext.Provider value={false}>
-          {messages.map(message => <div className="helper-transcript-message" key={message.row_id}>
+          {messages.map(message => <div className="helper-transcript-message" key={message.row_id} data-follow-row={message.row_id}>
             <Msg m={message} slug={slug} nid={nid} />
           </div>)}
         </TurnActiveContext.Provider></FoldProvider>
@@ -138,5 +108,15 @@ export function HelperTranscript({ slug, nid, seq, tool, autoFollow = false }: {
         {snapshot.truncated && <div className="dim">Some helper activity was omitted because the retained transcript reached its size limit.</div>}
         {!snapshot.messages.length && !snapshot.note && <div className="dim">{snapshot.live ? 'Waiting for helper transcript records…' : 'No helper transcript records were supplied.'}</div>}
       </>}
-  </section>
+  </>
+  // A retained transcript inside a desk row is read, not followed: it stays a plain scrolling section.
+  if (!autoFollow) return <section className="helper-transcript" aria-label="Helper transcript">{rows}</section>
+  // The live one: its rows in one wrapper (the module watches its size), and the desk's own pill over the section,
+  // a sibling of the scroller so that showing it adds no row and no scroll height.
+  return <div className="helper-transcript-wrap">
+    <section className="helper-transcript" aria-label="Helper transcript" ref={feed.scroller}>
+      <div className="helper-transcript-rows" ref={feed.content}>{rows}</div>
+    </section>
+    {feed.showJump && <button className="jumpbottom" onClick={() => feed.follow()} title="jump to the newest message">↓ jump to bottom</button>}
+  </div>
 }
