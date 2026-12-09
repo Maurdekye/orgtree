@@ -3775,11 +3775,15 @@ follow-bottom behaviour for every feed"). @ticket:orgtree/implement-unified-foll
   a surface that moves its nodes in a new way, gets a walk here.
   - WebKitGTK is not run for Orgtree (Electron on every desktop; the web client runs in the user's browser). The
     module's decisions for WebKit's rounding are the shared vectors and Hubchat's WebKitGTK job, on the same bytes.
-  - The pop-out itself can refuse in this harness: "Window styling failed. Your surface was returned."
-    (`popout.tsx` failure route 3, an `error` event on the cloned style sheet link after it had loaded once; 2 of
-    about 35 runs here, every run at `8dd5cc8`). That is the pop-out's own matter and is not judged: the walker
-    presses the button again, at most three times, and records each refusal; the red phase leaves the pop-out walk
-    out.
+  - The pop-out used to refuse in this harness: "Window styling failed. Your surface was returned." (`popout.tsx`
+    failure route 3; 2 of about 35 runs, then 3 of 10 at `9364692`). The cause (measured 2026-12-09, docket
+    pop-out-sometimes-fails-with-window-styling-fail): the harness serves `styles.css` as written, and its
+    `@import 'katex/dist/katex.min.css'` gets a 404. Chromium then fires `error` on the `<link>` although the sheet
+    itself loaded and keeps its own rules. Whether the restore's listener caught it depended on whether it fired
+    before or after the commit. Route 3 now returns the surface only when the sheet itself did not load (no sheet,
+    an empty one, which is how Chromium leaves a failed sheet, or one it cannot read); a loaded sheet whose
+    @import failed is the same in both windows. The walker still presses the button again, at most three times, and
+    records each refusal; zero are expected. The red phase leaves the pop-out walk out.
 
 [decided: user 2026-12-08 mf364dac5fa5f; verified: `tests/followbottom.test.ts`, `helperfollow.test.tsx`,
 `filesfollow.test.tsx`, `surfacefeed.test.tsx`, `dmpanel.test.tsx`, `attentionqueue.test.tsx`, `deskfollow.test.tsx`,
