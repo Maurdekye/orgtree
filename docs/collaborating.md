@@ -127,7 +127,7 @@ When no holder can receive mail (every holder is halted, frozen or retired, or t
 
 ### Last seen
 
-With Mail hub 2.6.0 or later, your organization tells its hubs when it was last active: the end of the newest turn of the agents in charge of the org mailbox, or "active now" while one of them is working. People using Hubchat 1.4.0 or later see it on your organization's contact. It never goes back, even when a holder changes.
+With Mail hub 2.6.0 or later, your organization tells its hubs when it was last active: the end of the newest turn of the agents in charge of the org mailbox, or "active now" while one of them is working. People using Hubchat 1.4.0 or later see it on your organization's contact. It never goes back, even when a holder changes. Mail sent by an agent with a weak link to the mailbox moves it too, at the time the hub received that mail (corrected for any clock difference between your computer and the hub), so a message Orgtree had to retry does not make the organization look active later than it was.
 
 ## Choose an outside mailbox mode
 
