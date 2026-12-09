@@ -10,7 +10,7 @@ export function PendingRun({ count, children, onToggle, divider }: {
   // visible run unmounts, including when its count crosses the threshold.
   const [choice, setChoice] = useState<boolean | null>(null)
   const expanded = choice ?? count < 6
-  return <details className="pending-run" open={expanded}
+  return <details className="pending-run" data-follow-row="pending" open={expanded}
     onToggle={e => {
       if (e.target !== e.currentTarget) return
       // Native/programmatic reveal is also a deliberate opening. Do not

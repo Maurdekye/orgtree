@@ -2692,11 +2692,15 @@ button.cc-name:focus-visible {
    folding, and paging without clipping paint, hiding text from selection/copy,
    or turning wrapper elements (details.transcript-system-run) into an
    offsetParent that shifts inner rows' offsetTop coordinate space. */
-.msgs > [data-transcript-row],
-.msgs > details.transcript-system-run > summary,
-.msgs > details.transcript-system-run > .system-run-rows > [data-transcript-row] {
+.msgs-rows > [data-transcript-row],
+.msgs-rows > details.transcript-system-run > summary,
+.msgs-rows > details.transcript-system-run > .system-run-rows > [data-transcript-row] {
   contain: layout style;
 }
+/* The desk transcript's rows sit in ONE wrapper, the only flex item of the scrolling `.msgs` (the follow-bottom feed
+   measures the wrapper's exact height and watches its size). It is the column the rows used to make in `.msgs`
+   itself. flex: none: its height is its rows', never squeezed to the scroller's. */
+.msgs > .msgs-rows { display: flex; flex-direction: column; gap: 7px; flex: none; min-width: 0; }
 .desk-over .msgs::-webkit-scrollbar { width: 8px; }
 /* windowed lists page in automatically on scroll (user ruling 2026-08-04) —
    what sits at the far edge is a STATUS line, never a control. It still

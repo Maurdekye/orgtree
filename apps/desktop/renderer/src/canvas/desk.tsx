@@ -30,8 +30,8 @@ import { useRecordsEnabled } from '../recordpanelhooks'
 import { useOrgRecords } from '../recordsession'
 import { projectUserInbox } from '../recordpanels'
 import type { MailReaction } from '../types'
-import { rowOffsetTop, transcriptViewport } from '../transcriptViewport'
-import { centerTranscriptTarget, flashTranscriptRow } from './deskscroll'
+import { transcriptViewport } from '../transcriptViewport'
+import { flashTranscriptRow } from './deskscroll'
 import { setButtonAgent } from '../buttoncolours'
 import { orgNavigationTooltip } from '../shell/orgnavigationbindings'
 import { agentNavProps, agentTooltipProps } from './agentnav'
@@ -76,6 +76,8 @@ import { useHistoryNav } from '../composerhistorynav'
 import type { HistoryEntry } from '../composerhistory'
 import { AttentionWindowContext, DeskSlot, DeskViewContext } from './deskhosts'
 import { placeScrollKey, recallPlaceScroll, rememberPlaceScroll } from './deskscroll'
+import { useSurfaceFeed } from '../lib/surfacefeed'
+import type { FollowSnapshot } from '../lib/followbottom'
 import { PopoutButton, PopoutWindowControls, useSurface, useSurfaceDocument } from '../popout'
 // canvas/desk.tsx — the desk: DeskChat (the zoomed-in per-agent chat window,
 // styled as a miniature Claude Code session) with its transcript renderers
@@ -2192,6 +2194,36 @@ const SENDMODE_MS = 6000
 /** the agent desk's tabs, in strip order; Team shows only with live reports */
 const AGENT_DESK_TABS = ['chat', 'inbox', 'docket', 'presented', 'files', 'team'] as const
 
+/** The rows that can hold a reader's place in the transcript (lib/followbottom.ts keeps the one at the top edge of the
+ *  view where it is): every row that has a box. A CLOSED run of system notices is one row, its bar. An OPEN one is
+ *  its rows and never the run itself: growth inside a run above the reader does not show at the run's own top
+ *  edge. The queued / undelivered run is one row either way. Rows inside a closed run have no box and are left out,
+ *  which is why this is a selector over the structure and not just the attribute. */
+const FOLLOW_ROWS = '.msgs-rows > [data-follow-row]:not([open]), .msgs-rows > details.pending-run[data-follow-row], '
+  + '.msgs-rows > details.transcript-system-run[open] > .system-run-rows > [data-follow-row]'
+const followRowId = (row: HTMLElement) => row.dataset.followRow ?? ''
+const MENU_HOLD: readonly string[] = ['menu'], NO_HOLD: readonly string[] = []
+/** The transcript's box on screen over its layout height: a desk on the canvas is scaled, a rect is in screen
+ *  pixels and scrollTop in layout pixels. (The feed's own rule: within 1 % of 1 is no scale at all.) */
+const listScale = (list: HTMLElement, box: DOMRect): number => {
+  const h = list.offsetHeight, k = h > 0 ? box.height / h : 1
+  return k > 0 && Math.abs(k - 1) >= 0.01 ? k : 1
+}
+/** This transcript's row that holds `target` (a row itself, or anything inside one). */
+function followRowOf(list: HTMLElement, target: Element): HTMLElement | null {
+  let row = target.closest<HTMLElement>('[data-follow-row]')
+  while (row && !(row.matches(FOLLOW_ROWS) && row.closest('.msgs') === list)) {
+    row = row.parentElement?.closest<HTMLElement>('[data-follow-row]') ?? null
+  }
+  return row
+}
+/** After a jump to `target`: the view is at its very top and the target still sits above the middle, for want of
+ *  content above it. */
+function shortAbove(list: HTMLElement, target: Element): boolean {
+  const box = list.getBoundingClientRect(), at = target.getBoundingClientRect(), k = listScale(list, box)
+  return list.scrollTop < 1 && (at.top - box.top) / k < Math.max(0, (list.clientHeight - at.height / k) / 2) - 1
+}
+
 /** Where the event a context menu was raised on is RIGHT NOW.
  *
  *  The transcript re-projects itself constantly, and a row that is re-keyed by
@@ -2207,39 +2239,6 @@ const AGENT_DESK_TABS = ['chat', 'inbox', 'docket', 'presented', 'files', 'team'
  *  One id can sit on a row AND on something nested in it; the innermost match
  *  is the event that was pressed, which is the same rule `openReply` applies
  *  when it resolves the press in the first place. */
-/** The row the reader is actually looking at, and where it sits relative to
- *  the scrollport. This — not a distance from the bottom — is what has to be
- *  held still when the transcript grows, because growth can land ABOVE the
- *  reader (an older page) and BELOW them (a live row, an expanding tool chip)
- *  in the very same commit. Distance-from-the-bottom is invariant only for a
- *  pure prepend; a row's own offset is invariant for both. */
-function readerAnchor(el: HTMLElement): { row: HTMLElement; offset: number } | null {
-  const top = el.scrollTop
-  const scrollerParent = el.offsetParent
-  for (let child = el.firstElementChild as HTMLElement | null; child; child = child.nextElementSibling as HTMLElement | null) {
-    if (child.hasAttribute('data-transcript-row')) {
-      const y = rowOffsetTop(child, el, scrollerParent)
-      if (y + child.offsetHeight > top) return { row: child, offset: y - top }
-    } else if (child.tagName === 'DETAILS' && child.classList.contains('transcript-system-run')) {
-      if ((child as HTMLDetailsElement).open) {
-        for (const row of child.querySelectorAll<HTMLElement>('[data-transcript-row]')) {
-          const y = rowOffsetTop(row, el, scrollerParent)
-          if (y + row.offsetHeight > top) return { row, offset: y - top }
-        }
-      } else {
-        const h = child.offsetHeight
-        if (h > 0) {
-          const y = rowOffsetTop(child, el, scrollerParent)
-          // Anchor directly on the collapsed <details> summary bar instead of
-          // walking hidden rows inside it and forcing layout reads on each.
-          if (y + h > top) return { row: child, offset: y - top }
-        }
-      }
-    }
-  }
-  return null
-}
-
 function ctxTargetElement(root: Element | null,
   target: { id?: string; el: Element } | null): Element | null {
   if (!target) return null
@@ -2285,9 +2284,7 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
   const attentionWindow = useContext(AttentionWindowContext)
   const surfaceDocument = useSurfaceDocument()
   const historyVisible = eligible || !!surface?.detached
-  const historyStart = useRef<() => void>(() => {})
-  const prepareHistory = useCallback(() => historyStart.current(), [])
-  const convo = useConvo(slug, node.id, surfaceDocument?.defaultView, prepareHistory, historyVisible)
+  const convo = useConvo(slug, node.id, surfaceDocument?.defaultView, undefined, historyVisible)
   const recordChat = useRecordsEnabled(slug)
   const chatKey = `${slug}/${node.id}`
   const noticeArmed = useNoticeArmed(chatKey)
@@ -2634,7 +2631,7 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
       onOpenDoc?.(r.docId)
       const docEl = [...(list?.querySelectorAll<HTMLElement>('[data-doc-id]') ?? [])]
         .find(el => el.dataset.docId === r.docId)
-      centerTranscriptTarget(list, docEl ?? null)
+      revealTarget(docEl ?? null)
       return true
     }
     if (!list) return true
@@ -2658,14 +2655,14 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
       }
     }
     const liveElement = element && !element.isConnected ? findTarget() : element
-    centerTranscriptTarget(list, liveElement ?? null)
+    revealTarget(liveElement ?? null)
     return true
   }
   const locateReplyHandler = useRef<(r: ReplyContext) => void>(() => {})
   locateReplyHandler.current = r=>{
     cancelMentionScroll()
     if(replyLoaded(r)){
-      growAnchor.current=null;stopSettle();setPendingReplyJump(null);locateReplyNow(r)
+      setPendingReplyJump(null);locateReplyNow(r)
     }else if(canPageReply(r)){
       leaveBottom();setPendingReplyJump(r)
     }
@@ -2723,12 +2720,12 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
     if (mentionHighlight) setView('chat')
   }, [mentionHighlight?.mentionId, mentionHighlight?.seq])
   const scrolledMentionRef = useRef<string | null>(null)
-  const scrolledMentionSeqRef = useRef<number | null>(null)
-  const mentionCenterHoldRef = useRef<string | null>(null)
+  /** a jump request that waits for its row, and the reader's activity count when it was taken up (readerRev) */
+  const mentionWait = useRef<{ key: string; rev: number } | null>(null)
   /** the mail jump whose row was not found and was said so */
   const mailMissSaid = useRef<string | null>(null)
   const cancelMentionScroll = () => {
-    mentionCenterHoldRef.current = null
+    mentionWait.current = null
     if (mentionHighlight) {
       scrolledMentionRef.current = `${mentionHighlight.mentionId}:${mentionHighlight.seq ?? 0}`
       markMentionJumpServed(slug, node.id, mentionHighlight.seq)
@@ -2745,7 +2742,7 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
       if (!focusedNow() || !hasUnseenUserMention(node, slug)) return
       // ⚠ highlight: false. Seeing the mention here (this chat is open) only acknowledges it. A
       // highlight is the EXPLICIT jump (the header "@" button, an attention row): its layout
-      // effect below calls leaveBottom() and centers the line, which turned follow off and showed
+      // effect below lets go of the bottom and centers the line, which turned follow off and showed
       // "jump to bottom" for a reader already at the tail (user 2026-10-18, alpha.9). The reply's
       // own glow comes from its text, not from this.
       void dismissUserMention(slug, node.id, mentionId, eventId, { highlight: false })
@@ -2816,320 +2813,122 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
   // is exactly how two views of one node ended up with two different answers.)
   const scroller = useRef<HTMLDivElement | null>(null)
   useTranscriptSelectionHold(scroller)   // a selected passage survives arriving events
-  const loadedRef = useRef(false)     // first load always lands at the bottom
+  const loadedRef = useRef(false)     // the first payload this view sees is its first placement
   const live = node.state === 'live'
-  // Only user input releases bottom follow. Native scroll events also come
-  // from browser anchoring, image loads, prepends and viewport reflow.
+  // ── THE TRANSCRIPT FOLLOWS ITS NEWEST ROW THROUGH THE MODULE EVERY FEED SHARES (lib/followbottom.ts; USER
+  // 2026-12-08 mf364dac5fa5f; docs/agents/desktop-and-renderer.md, "Feeds that follow their newest item").
+  // The feed alone writes this scroller's scrollTop: "to the newest" is toBottom(), a jump revealTarget(), the first
+  // placement feed.open(). What this desk had of its own went with that: the rule of 2026-10-07 that only input
+  // releases the bottom (each wheel, touch move, key and scrollbar press noted by hand, so an input that moved
+  // nothing let go for good and a scroll with no listed input was pulled back), pin(), the 8 px position check, and
+  // a control that showed whenever the reader was not following.
   // WHERE THIS PLACE'S DESK WAS SCROLLED when it last went off screen (deskscroll.ts): a reader who was reading
-  // history comes back there, one at the bottom stays pinned to it. Read once, at mount.
+  // history comes back to the same row, one at the bottom stays there. Read once, at mount.
   const scrollPlace = deskView ? placeScrollKey(deskView.place, slug, node.id, node.generation) : null
   const rememberedScroll = useRef(scrollPlace ? recallPlaceScroll(scrollPlace) : undefined)
-  const stickRef = useRef(rememberedScroll.current ? rememberedScroll.current.stuck : true)
   /** this desk resumes a reader who was reading history here: its first payload must not land it at the bottom */
-  const resumesPlace = useRef(!!rememberedScroll.current && !rememberedScroll.current.stuck)
-  const followTop = useRef<number | null>(null)
-  const scrollIntent = useRef<{ direction: -1 | 1, until: number } | null>(null)
-  const scrollbarPointer = useRef<number | null>(null)
-  const touchY = useRef<number | null>(null)
-  const [showJump, setShowJump] = useChangedState(false)
-  const syncJump = () => {
-    const el = scroller.current
-    // Visibility is independent of follow: a fitting transcript has nowhere
-    // to jump, even after upward input or an explicit history/mention jump.
-    setShowJump(!stickRef.current && !!el && el.clientHeight > 0
-      && el.scrollHeight > el.clientHeight)
+  const resumesPlace = useRef(!!rememberedScroll.current && !rememberedScroll.current.following)
+  // …and is recorded as this desk leaves its place. This effect is declared BEFORE the feed's hook on purpose: its
+  // cleanup then runs first, while the feed is still bound and can say which row the reader is on.
+  const scrollPlaceRef = useRef(scrollPlace); scrollPlaceRef.current = scrollPlace
+  const placeNow = useRef<() => FollowSnapshot | null>(() => null)
+  useLayoutEffect(() => () => {
+    const place = placeNow.current()
+    if (scrollPlaceRef.current && place) rememberPlaceScroll(scrollPlaceRef.current, place)
+  }, [])
+  const afterScroll = useRef<() => void>(() => {})
+  const feed = useSurfaceFeed({
+    identity: `${slug}/${node.id}/${node.generation ?? 0}`, rows: FOLLOW_ROWS, rowId: followRowId,
+    // ⚠ NOTHING MOVES WHILE A CONTEXT MENU IS OPEN ON THIS DESK (user spec 2026-09-12: a menu raised on a
+    // transcript event must survive the events that keep arriving behind it). A menu is positioned in viewport
+    // coordinates and closes itself when a scroll moves what it is anchored to; a write to the newest row moved
+    // that very row, so the menu was gone at the next event. The feed holds its writes while the menu is open and
+    // takes a following reader to the newest row when it closes, so nothing is silently left behind.
+    holds: replyMenu.isOpen ? MENU_HOLD : NO_HOLD,
+    onScroll: () => afterScroll.current(),
+  })
+  const { scroller: bindScroller, content: bindContent, changed: feedChanged, follow: followFeed, release: releaseFeed,
+    reveal: revealFeed, open: openFeed, snapshot: feedSnapshot, restore: restoreFeed, rev: feedRev, state: feedState } = feed
+  placeNow.current = feedSnapshot
+  // WHAT THE READER DID, apart from what this desk itself asked the feed for. The feed's revision changes with every
+  // scroll and act of the reader's and with every call that moves the view, so the desk's own calls are taken out
+  // of it. A jump or a remembered place that still waits for its row is dropped once this number has changed.
+  const ownRevs = useRef(0)
+  const mine = <T,>(call: () => T): T => {
+    const from = feedRev(), out = call()
+    ownRevs.current += feedRev() - from
+    return out
   }
-  const syncJumpRef = useRef(syncJump)
-  syncJumpRef.current = syncJump
-  // the remembered position goes back as soon as the transcript is tall enough to hold it; the reader's own
-  // scrolling first cancels it (the scroll handler clears it)
-  useLayoutEffect(() => {
+  const readerRev = () => feedRev() - ownRevs.current
+  // A jump that still waits for its row lets go of the newest one first, the way an upward wheel does (user
+  // 2026-10-10: the jump to the last sent message "jumps for one frame, then returns"; the first payload must not
+  // put this desk at the bottom either). A jump that has its row is revealTarget(), which lets go by itself.
+  const leaveBottom = () => { loadedRef.current = true; mine(releaseFeed) }
+  /** A jump the reader asked for: `target` (a row of the transcript, or anything inside one) goes to the middle of
+   *  the view, and the feed holds it there until the reader scrolls, sends or presses "jump to bottom", also when
+   *  it is the newest row. The feed holds ROWS, so the target's row gets the place that puts the target in the
+   *  middle: a line far down a tall message ends up there with the row's top edge above the view. `under`: the
+   *  target's top edge that far under the view's instead (the "your message" chip would cover it otherwise).
+   *  False while there is nothing to jump to (a desk with no height yet, a target in no row): the caller keeps its
+   *  request. */
+  const revealTarget = (target: Element | null, o: { under?: number; smooth?: boolean } = {}): boolean => {
+    const list = scroller.current
+    if (!list || !target || !list.contains(target) || list.clientHeight <= 0) return false
+    const row = followRowOf(list, target)
+    if (!row) return false
+    const box = list.getBoundingClientRect(), at = target.getBoundingClientRect(), k = listScale(list, box)
+    const inRow = (at.top - row.getBoundingClientRect().top) / k
+    const offset = (o.under ?? Math.max(0, (list.clientHeight - at.height / k) / 2)) - inRow
+    if (!Number.isFinite(offset)) return false
+    releaseFeed()   // let go first, as an upward wheel does: nothing goes to the newest row on the way to the jump
+    feedChanged()   // the rows as they are now: a run may have been opened for this jump a moment ago
+    return revealFeed(followRowId(row), { block: 'start', offset, smooth: o.smooth })
+  }
+  // The remembered place goes back when its row is in. A place remembered without a row (nothing had a box), or
+  // whose row is not loaded here, goes back by its position once the transcript is tall enough to hold it, and to
+  // its row after all if that arrives a moment later (the viewport fill). Until then the feed only reads, so
+  // nothing puts this desk at the bottom. It ends with the reader's own scrolling, and for good after a few seconds.
+  const placeWait = useRef<{ rev: number; until: number; byTop: boolean } | null>(null)
+  const resumePlace = () => {
     const want = rememberedScroll.current
     const el = scroller.current
     if (!want || !el) return
-    if (want.stuck) { rememberedScroll.current = undefined; return }
-    if (el.scrollHeight - el.clientHeight < want.top - 1) return
-    rememberedScroll.current = undefined
-    anchorEcho.current = want.top
-    el.scrollTop = want.top
-    knownTop.current = el.scrollTop
-    followTop.current = el.scrollTop
-    syncJumpRef.current()
-  })
-  // …and is recorded as this desk leaves its place
-  const scrollPlaceRef = useRef(scrollPlace); scrollPlaceRef.current = scrollPlace
-  useLayoutEffect(() => () => {
-    const el = scroller.current
-    if (scrollPlaceRef.current && el) rememberPlaceScroll(scrollPlaceRef.current, { stuck: stickRef.current, top: el.scrollTop })
-  }, [])
-  const atBottom = () => {
-    const el = scroller.current
-    // A small tail margin covers fractional layout and hand-scrolled stops.
-    return !el || el.scrollHeight - el.scrollTop - el.clientHeight <= 8
-  }
-  const setStuck = (v: boolean) => {
-    stickRef.current = v
-    setFollowing(slug, node.id, v)
-    syncJump()   // only on a real flip — useChangedState, not an updater
-  }
-  // A programmatic jump away from the tail ("jump to your message", a reply
-  // link) must release bottom follow FIRST, the way an upward wheel does.
-  // While stuck, the scroll event of the jump itself ran pin() and put the
-  // view straight back at the bottom (user 2026-10-10: the jump to the last
-  // sent message "jumps for one frame, then returns"); it only worked from a
-  // view that had already been scrolled up. Follow resumes when the reader
-  // scrolls back down to the tail or uses "jump to bottom".
-  const leaveBottom = () => { loadedRef.current = true; scrollIntent.current = null; setStuck(false) }
-  const noteScrollIntent = (direction: -1 | 1) => {
-    // Cover asynchronous default scrolling and touch/trackpad momentum; this
-    // timestamp does not schedule a timer or keep a closed desk alive.
-    cancelMentionScroll()
-    scrollIntent.current = { direction, until: performance.now() + 1000 }
-    if (direction < 0) setStuck(false)
-  }
-  const userScrollDirection = () => scrollbarPointer.current !== null ? 0
-    : scrollIntent.current && performance.now() <= scrollIntent.current.until
-      ? scrollIntent.current.direction : null
-  useEffect(() => {
-    const doc = surfaceDocument
-    const end = (event: PointerEvent) => {
-      if (scrollbarPointer.current !== event.pointerId) return
-      const top = scroller.current?.scrollTop
-      // The last native movement may still be waiting for its scroll event.
-      if (event.type === 'pointerup' && top !== undefined && followTop.current !== null
-        && top !== followTop.current) noteScrollIntent(top < followTop.current ? -1 : 1)
-      scrollbarPointer.current = null
+    if (want.following) { rememberedScroll.current = undefined; return }
+    const wait = placeWait.current
+    if (!wait) {
+      mine(() => restoreFeed({ following: false, top: el.scrollTop }))
+      placeWait.current = { rev: readerRev(), until: performance.now() + 3000, byTop: false }
+    } else if (wait.rev !== readerRev() || performance.now() > wait.until) { rememberedScroll.current = undefined; return }
+    const row = want.row
+    const there = !!row && [...el.querySelectorAll<HTMLElement>(FOLLOW_ROWS)].some(r => followRowId(r) === row.id)
+    if (there) {
+      rememberedScroll.current = undefined
+      mine(() => restoreFeed(want))
+    } else if (!placeWait.current!.byTop && el.scrollHeight - el.clientHeight >= want.top - 1) {
+      placeWait.current!.byTop = true
+      mine(() => restoreFeed({ following: false, top: want.top }))
+      if (!row) rememberedScroll.current = undefined
     }
-    doc.addEventListener('pointerup', end, true)
-    doc.addEventListener('pointercancel', end, true)
-    const blur = () => {
-      scrollbarPointer.current = null
-      touchY.current = null
-      scrollIntent.current = null
-    }
-    doc.defaultView?.addEventListener('blur', blur)
-    return () => {
-      doc.removeEventListener('pointerup', end, true)
-      doc.removeEventListener('pointercancel', end, true)
-      doc.defaultView?.removeEventListener('blur', blur)
-    }
-  }, [surfaceDocument])
-  // ⚠ THE AUTOSCROLL IS HELD WHILE A CONTEXT MENU IS OPEN ON THIS DESK.
-  // (user spec 2026-09-12: a menu raised on a transcript event must survive
-  // the events that keep arriving behind it.) A menu is positioned in viewport
-  // coordinates and closes itself when a scroll moves what it is anchored to —
-  // correctly, since otherwise it would sit pointing at empty space. But every
-  // arriving event runs `pin()` on a desk the reader is sitting at the bottom
-  // of, and that scroll moves the very row the menu was raised from: the menu
-  // dismissed itself on the next event, every time. Holding the pin is the
-  // honest half of the fix — nothing should yank the transcript out from under
-  // an operator who is acting on one specific event. The effect below releases
-  // it: when the menu closes, a reader who was stuck at the bottom is taken
-  // there, so nothing is silently left behind.
-  const menuOpenRef = useRef(false)
-  menuOpenRef.current = replyMenu.isOpen
-  const pin = () => {
-    const el = scroller.current
-    if (!el || menuOpenRef.current) return
-    // A scrollbar drag can move before its scroll event. Content reflow can
-    // too, so only the active input may make that movement release the pin.
-    if (userScrollDirection() === 0 && followTop.current !== null
-      && el.scrollTop < followTop.current) {
-      followTop.current = el.scrollTop
-      setStuck(false)
-      return
-    }
-    el.scrollTop = el.scrollHeight
-    followTop.current = el.scrollTop
   }
-  useEffect(() => {
-    if (!replyMenu.isOpen && stickRef.current) pin()
-  }, [replyMenu.isOpen])   // eslint-disable-line react-hooks/exhaustive-deps
-  // AFTER the DOM commit, before paint: a bare requestAnimationFrame scheduled
-  // during an event handler can fire BEFORE React commits the new rows, so it
-  // read the OLD scrollHeight and landed short — that was the "gets left
-  // behind" bug. A layout effect measures post-commit, so it cannot miss.
+  const resumePlaceRef = useRef(resumePlace); resumePlaceRef.current = resumePlace
+  useLayoutEffect(() => { resumePlaceRef.current() })
   // Windowed transcript: only the newest CHAT_WINDOW rows are fetched and
   // rendered; scrolling to the top loads another page. A long-lived agent's
   // transcript is unbounded, and the cost that actually bites is DOM size —
   // every row carries markdown and tool chips. The server stamps `seq` as the
   // PRE-slice ordinal, so messages[0].seq > 0 means older rows exist.
   const loadingOlder = convo.loadingOlder
-  // distance-from-bottom is invariant when older rows are PREPENDED, so it
-  // LOOKS like the anchor that keeps the reader's place. It is not — see the
-  // history below — and what actually holds is the reader's own row at its
-  // own scrollport offset, re-asserted for as long as a page request is in
-  // the air plus a short settle window after it lands.
-  //
-  // Four wrong versions preceded this one, and each is worth knowing about
-  // because each failed somewhere the previous fix could not see.
-  //
-  // A PLAIN NUMBER was consumed by the FIRST render after it was recorded —
-  // almost always the `loadingOlder: true` state change, before anything had
-  // been prepended. It restored the offset the reader was already at, and by
-  // the time the rows landed there was nothing left (measured: 1600px from
-  // the newest message before the page, 2400px after).
-  //
-  // KEYING IT ON THE HEIGHT fixed that and broke the other direction, which
-  // independent review caught: while a page is pending, ANY growth looks like
-  // the prepend — a live row arriving grows the content BELOW the reader,
-  // consumed the anchor there, and left the real prepend unanchored.
-  //
-  // KEYING IT ON THE OLDEST RENDERED ROW's identity fixed that and still
-  // failed twice over, which is what the user reported as the view drifting
-  // "progressively earlier" through history (2026-09-20):
-  //   · the trigger band is 240px tall and a wheel emits MANY scroll events
-  //     inside it — the first armed the anchor and started the page, and
-  //     every later one had its loadOlder() refused by the store, whose
-  //     refusal handler nulled the LIVE anchor. The page landed with nothing
-  //     to restore against, on essentially every wheel-driven load;
-  //   · on the first flight of a visit the store's `paged` flag is still
-  //     false, so a poll landing mid-flight installs the raw slid tail (a
-  //     busy agent appends a row, the window evicts the top one). The oldest
-  //     row changes with NO prepend, the "prepend landed" branch spent the
-  //     anchor on it, and the real page again landed unanchored.
-  //
-  // The one-shot shape itself is what kept failing, so the anchor is no
-  // longer spent on a detected prepend at all. While ARMED it is re-applied
-  // on every commit (the layout effect below) and on every animation frame
-  // (armSettle), so a mid-flight tail slide, the prepend itself, and layout
-  // that settles late — markdown re-measuring, an image arriving — all
-  // resolve to the same statement: the reader's row stays where it was. A
-  // scroll the reader makes themselves re-captures the anchor at their new
-  // place, because their movement is the truth (transcriptprepend §5);
-  // this desk's own writes are recognised by value (anchorEcho) and change
-  // nothing; and the whole thing disarms when the reader re-sticks to the
-  // tail, or a settle window after the flight ends.
-  //
-  // ⚠ AND THE EVENT IS NOT THE MOVEMENT (independent review, 2026-09-20).
-  // A native scroller moves the moment scrollTop is assigned or
-  // scrollIntoView runs — reply navigation does exactly that — but the
-  // scroll EVENT reporting it is delivered asynchronously, coalesced, a
-  // task later. A page landing inside that gap used to find the anchor
-  // still describing the pre-move position and write it back, erasing a
-  // move the reader had already made; the event then arrived carrying the
-  // hold's own value, so the echo check read the theft as an echo. The
-  // hold therefore never trusts the anchor against the live viewport:
-  // knownTop below records every position this desk has ACCOUNTED FOR (a
-  // delivered event, its own write, a capture), and a hold that finds the
-  // viewport anywhere else re-captures there instead of asserting — that
-  // difference IS the reader's (or the browser's own scroll anchoring's)
-  // not-yet-reported movement (transcriptprepend §7/§8).
-  const growAnchor = useRef<{ row: HTMLElement | null; offset: number; fromBottom: number } | null>(null)
-  /** the scrollTop this desk itself just wrote — the next scroll event
-   *  carrying this value is our own hold's echo, not the reader moving */
-  const anchorEcho = useRef<number | null>(null)
-  /** the last scroll position this desk has accounted for: every delivered
-   *  scroll event, every hold write and every capture records it. A hold
-   *  that reads anything else is looking at native movement whose event has
-   *  not arrived yet, and must yield to it. */
-  const knownTop = useRef<number | null>(null)
-  const anchorRaf = useRef<number | null>(null)
-  const anchorSettleLeft = useRef(0)
-  /** the latest render's `loadingOlder`, for the scroll handler and the
-   *  settle loop — both outlive the render that armed them */
-  const loadingOlderRef = useRef(false)
-  loadingOlderRef.current = loadingOlder
-  /** the reader's row and offset RIGHT NOW (plus the bottom distance the
-   *  fallback needs); null only before anything renders */
-  const captureAnchor = (): { row: HTMLElement | null; offset: number; fromBottom: number } | null => {
-    const el = scroller.current
-    if (!el) return null
-    knownTop.current = el.scrollTop   // a capture accepts the position as truth
-    const at = readerAnchor(el)
-    return { row: at?.row ?? null, offset: at?.offset ?? 0,
-      fromBottom: el.scrollHeight - el.scrollTop }
-  }
-  /** re-assert the armed anchor: the reader's own row back at its own offset.
-   *  The distance-from-bottom fallback is ONLY for a row that left the DOM
-   *  (the tail window slid past it) — and it immediately re-bases on whatever
-   *  row is under the reader after the write, so the fallback arithmetic,
-   *  which mixed heights would skew, is never applied twice in a row. */
-  const holdAnchor = () => {
-    const el = scroller.current
-    const anchor = growAnchor.current
-    if (!el || !anchor || stickRef.current) return
-    // the viewport is somewhere this desk never put it and no event has
-    // reported: the reader moved natively (a wheel's scroll, navigation's
-    // scrollIntoView) — or the browser's own scroll anchoring already did
-    // this hold's job — since the last delivered event. Either way the
-    // position on screen is the truth and the recorded anchor is stale:
-    // re-capture where the reader IS and hold that. Writing the stale
-    // anchor here is how a landing page used to undo a move whose scroll
-    // event was still in flight (transcriptprepend §7/§8).
-    if (knownTop.current !== null && Math.abs(el.scrollTop - knownTop.current) > 1) {
-      growAnchor.current = captureAnchor()
-      return
-    }
-    const alive = !!anchor.row && anchor.row.isConnected
-    const want = alive
-      ? rowOffsetTop(anchor.row!, el) - anchor.offset
-      : el.scrollHeight - anchor.fromBottom
-    if (Math.abs(el.scrollTop - want) > 1) {
-      const clamped = Math.max(0, Math.min(want, el.scrollHeight - el.clientHeight))
-      anchorEcho.current = clamped
-      el.scrollTop = want
-      knownTop.current = clamped
-    }
-    if (!alive) growAnchor.current = captureAnchor()
-  }
-  /** how many frames the hold survives the flight settling. Late layout
-   *  displaces the reader just as surely as the prepend did, and none of it
-   *  re-renders React, so the hold has to ride FRAMES, not commits. ~400ms
-   *  covers what a landed page does to itself; anything later belongs to the
-   *  browser's own scroll anchoring. */
-  const SETTLE_FRAMES = 24
-  const stopSettle = () => {
-    if (anchorRaf.current !== null) { cancelAnimationFrame(anchorRaf.current); anchorRaf.current = null }
-  }
-  const armSettle = () => {
-    anchorSettleLeft.current = SETTLE_FRAMES
-    if (anchorRaf.current !== null) return
-    const tick = () => {
-      anchorRaf.current = null
-      if (!growAnchor.current || stickRef.current) return
-      holdAnchor()
-      if (loadingOlderRef.current) anchorSettleLeft.current = SETTLE_FRAMES
-      else if (--anchorSettleLeft.current <= 0) { growAnchor.current = null; return }
-      anchorRaf.current = requestAnimationFrame(tick)
-    }
-    anchorRaf.current = requestAnimationFrame(tick)
-  }
-  // the loop must not outlive the desk: an armed tick re-schedules itself,
-  // and after unmount nothing else would ever stop it
-  useEffect(() => stopSettle, [])   // eslint-disable-line react-hooks/exhaustive-deps
-  // Capture synchronously before store-owned retries or another view's request.
-  // A fast response may land before React renders the loading state at all.
-  historyStart.current = () => {
-    if (!stickRef.current) {
-      growAnchor.current = captureAnchor()
-      armSettle()
-    }
-  }
-  useLayoutEffect(() => {
-    // ⚠ THE ANCHOR IS RE-ASSERTED BEFORE ANYTHING ELSE MEASURES.
-    // `fillViewport` can ask for another page, and `loadOlder` captures the
-    // next anchor from the live DOM — so running it first had it measuring
-    // the offset this render STARTED with, before the hold below moved the
-    // reader back to where they were reading. Measured: 1600px from the
-    // newest message before a page settled, 2400px after.
-    if (!growAnchor.current) return
-    if (stickRef.current) {
-      // ⚠ AND THE ANCHOR DIES HERE (user bug 2026-09-12: "scrolling up forces
-      // the view back to the bottom"). While the reader is stuck at the tail
-      // there is nothing to preserve — the pin below is the whole behaviour —
-      // but the branch used to `return` without clearing it, so an anchor
-      // captured at the bottom simply waited, and the reader's first upward
-      // scroll was restored straight back to the bottom it had recorded.
-      growAnchor.current = null
-      stopSettle()
-      return
-    }
-    holdAnchor()
-  })
+  // THE READER'S ROW THROUGH A LANDING PAGE IS THE FEED'S TO KEEP. While the reader reads, the feed puts the row at
+  // the top edge of the view back where it was after every change of the rows (its changed(), and its own size
+  // observers for layout that settles late), exactly against where the reader is now, with the browser's own
+  // scroll anchoring turned off. That replaced this desk's anchor: a row and an offset captured when a page was
+  // asked for, asserted again on every commit and for 24 frames after the landing, its own writes told apart by
+  // value and the reader's unreported moves by a recorded position. The ways that anchor went wrong before it held
+  // (2026-09-12 to 2026-09-20) are the cases of tests/transcriptprepend.test.tsx and tests/deskhistory.test.tsx,
+  // which still pin every one of them.
   // seq is the PRE-slice ordinal, so a non-zero first seq means older rows exist
   const hasOlder = chat?.has_older ?? ((chat?.messages[0]?.seq ?? 0) > 0)
-  // Run viewport fill right after holdAnchor() only when transcript paging
+  // Run viewport fill only when transcript paging
   // inputs actually change, never on unrelated renders (composer typing, hover).
   useLayoutEffect(() => {
     fillViewportRef.current()
@@ -3140,19 +2939,22 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
   centerMentionRef.current = () => {
     if (!mentionHighlight) {
       scrolledMentionRef.current = null
-      scrolledMentionSeqRef.current = null
-      mentionCenterHoldRef.current = null
+      mentionWait.current = null
       return
     }
     const host = scroller.current
     if (!host || view !== 'chat') return
     const scrollKey = `${mentionHighlight.mentionId}:${mentionHighlight.seq ?? 0}`
+    // A REQUEST THAT WAITS FOR ITS ROW (an older page, a later refresh, a desk with no height yet) IS DROPPED ONCE
+    // THE READER DOES SOMETHING ELSE: a scroll of theirs, a send, "jump to bottom", another jump. It used to be
+    // ended by hand in each input handler; the feed's revision says it for every kind of scrolling.
+    if (scrolledMentionRef.current !== scrollKey) {
+      const waiting = mentionWait.current
+      if (waiting?.key !== scrollKey) mentionWait.current = { key: scrollKey, rev: readerRev() }
+      else if (waiting.rev !== readerRev()) { cancelMentionScroll(); return }
+    }
     if (!convo.loaded || !chat) {
-      if (scrolledMentionRef.current !== scrollKey) {
-        leaveBottom()
-        growAnchor.current = null
-        stopSettle()
-      }
+      if (scrolledMentionRef.current !== scrollKey) leaveBottom()
       return
     }
     // ONE MAIL'S ROW ("View in transcript", agentmentions.tsx `requestTranscriptMail`): the message
@@ -3181,8 +2983,6 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
     if (evId && !target && canPageOlder && scrolledMentionRef.current !== scrollKey) {
       leaveBottom()
       if (!loadingOlder) loadOlder()
-      growAnchor.current = null
-      stopSettle()
       return
     }
     // A mail whose row is in this transcript no more (every page that can come is in): the row
@@ -3216,22 +3016,15 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
     // exhausted history must never redirect an old click to a newer mention.
     if (!target) return
     const rowEl = target.closest<HTMLElement>('[data-transcript-row], .reply-event, .msg') ?? target
-    const firstSeq = chat.messages[0]?.seq ?? null
-    const prependedWhileHolding = mentionCenterHoldRef.current === scrollKey
-      && firstSeq !== null
-      && scrolledMentionSeqRef.current !== null
-      && firstSeq < scrolledMentionSeqRef.current
     // Reveal any collapsed run BEFORE querying rich inner elements (.msg, .md,
     // <p>@user</p>, MailMessage for .jflash). Inside useLayoutEffect we expand
     // via state (sync: false) so React flushes the full card synchronously
     // before paint and re-runs this effect via revealSeq before centering.
-    if (scrolledMentionRef.current !== scrollKey || prependedWhileHolding) {
+    if (scrolledMentionRef.current !== scrollKey) {
       revealPendingRun(rowEl)
       revealSystemRuns(rowEl, { sync: false })
       if (rowEl.hasAttribute('data-system-run-stub') || rowEl.querySelector('[data-system-run-stub]')) {
         leaveBottom()
-        growAnchor.current = null
-        stopSettle()
         return
       }
     }
@@ -3241,27 +3034,18 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
     const lineEl = blocks[0] ?? rowEl.querySelector<HTMLElement>('.md') ?? msgEl
     // Attention selects the scroll destination only. Msg/live content owns
     // its permanent single-layer styling, independently of dismissal.
-    if (scrolledMentionRef.current !== scrollKey || prependedWhileHolding) {
-      leaveBottom()
-      growAnchor.current = null
-      stopSettle()
-      const hostRect = host.getBoundingClientRect()
-      const lineRect = lineEl.getBoundingClientRect()
-      const wantTop = host.scrollTop + (lineRect.top - hostRect.top) - Math.max(0, (host.clientHeight - lineRect.height) / 2)
-      if (centerTranscriptTarget(host, lineEl)) {
+    if (scrolledMentionRef.current !== scrollKey) {
+      // the request's own landing, not the reader's doing
+      if (mine(() => revealTarget(lineEl))) {
+        loadedRef.current = true
         scrolledMentionRef.current = nearest ? nearKey : scrollKey
-        scrolledMentionSeqRef.current = firstSeq
+        // (the row nearest in time still waits for the mail's own row: its request stays the reader's to end)
+        if (!nearest) mentionWait.current = null
         // landed: a later visit to this desk does not jump here again
         markMentionJumpServed(slug, node.id, mentionHighlight.seq)
-        mentionCenterHoldRef.current = nearest ? nearKey : scrollKey
-        knownTop.current = host.scrollTop
-        followTop.current = host.scrollTop
-        anchorEcho.current = host.scrollTop
-        if (wantTop < -1 && canPageOlder && !loadingOlder) {
-          loadOlder()
-          growAnchor.current = null
-          stopSettle()
-        }
+        // Too little above the line to put it in the middle: the next older page gives the room, and the feed,
+        // which holds the row from here on, takes it down to the middle when that page lands.
+        if (shortAbove(host, lineEl) && canPageOlder && !loadingOlder) loadOlder()
       }
     }
     // THE ROW FLASHES AS THE DESK LANDS ON IT (USER 2026-11-25 m6b1d486777c1: "the view in
@@ -3298,16 +3082,33 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
     })
   }
   useEffect(() => cancelCalcPin, [])
+  // THE STORE IS TOLD WHETHER THIS DESK'S READER FOLLOWS. Several desks can show one agent (its card, a pin, a
+  // pop-out, the Attention desk); the store trims and collapses the transcript only while every one of them follows
+  // (convo.ts setFollowing: it used to hold one flag per agent, which the last desk to scroll overwrote).
+  const viewer = useRef({}).current
+  const followingSeen = useRef(true)
+  const syncFollowing = () => {
+    const now = feedState()?.mode !== 'reading'
+    if (now === followingSeen.current) return
+    followingSeen.current = now
+    setFollowing(slug, node.id, now, viewer)
+    // back at the newest row LEAVES history: the expanded window collapses so the poll returns to the tail
+    // (perf-review round 2 — the mounted-desk case), but never below what this desk is drawing (user report
+    // 2026-09-12), and not while another desk on this agent still reads (the store's own check)
+    if (now) collapseWindow(slug, node.id, viewportRows())
+  }
+  const syncFollowingRef = useRef(syncFollowing); syncFollowingRef.current = syncFollowing
+  // (the feed says so through its state: a wheel at the very end or the End key follow again with no scroll event)
+  useLayoutEffect(() => { syncFollowingRef.current() }, [feed.following])
+  useLayoutEffect(() => () => { followingSeen.current = true; setFollowing(slug, node.id, true, viewer) }, [slug, node.id, viewer])
   const toBottom = () => {
     cancelMentionScroll()
     cancelCalcPin()
-    scrollIntent.current = null
-    scrollbarPointer.current = null
-    followTop.current = null   // explicit jump wins over unreported movement
-    setStuck(true); pin(); calcPinRef.current()
+    followFeed(); calcPinRef.current()
     // jumping to the tail LEAVES history — the expanded poll window goes
     // back to what this desk is drawing (perf-review round 2; bounded by the
     // viewport since 2026-09-12 so the jump-to-tail is not also a collapse)
+    syncFollowing()
     collapseWindow(slug, node.id, viewportRows())
   }
   // Only explicit canonical actors establish authorship; legacy text stays readable.
@@ -3341,7 +3142,6 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
   // chip that points the wrong way is jumpbottom's territory, not this one's.
   const calcPin = () => {
     cancelCalcPin()
-    syncJump()
     const el = scroller.current
     let v: number | null = null
     if (el) {
@@ -3373,89 +3173,64 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
   // ⚠ A RESIZE IS NOT A RENDER. The switchboard lays its panels out with flex
   // (`.eye-panel { flex: 1 }`), so opening or closing ONE tab re-widths every
   // OTHER panel with no prop change at all — and DeskChat is memoized (№21),
-  // so those panels neither re-render nor run the layout effect above. The
+  // so those panels neither re-render nor run the layout effect below. The
   // narrower column re-wraps its markdown, scrollHeight moves, scrollTop does
-  // not, and a reader who was stuck at the bottom silently ends up above it
-  // with the new messages arriving off-screen (user bug 2026-08-19). The same
-  // hole swallows every other non-React size change: the window resizing (it
-  // moves `eyeW`, hence every panel's width), the tab strip wrapping to a
-  // second line and stealing height from the panel row, the composer's
-  // `grow()` writing `style.height` imperatively as a draft gets longer, the
-  // mobile keyboard resizing the sheet, a font finishing its load. (NOT the
-  // eye cell's .35s width transition — `.eye-inner` is sized from the
-  // VIEWPORT via `eyeW`, so its interior width is constant while the cell
-  // animates, and `.desk-over` clips rather than re-lays-out.) What keeps this
-  // off the spring engine's per-frame path is stronger than that argument
-  // though: a ResizeObserver reports the PRE-TRANSFORM box, so neither
-  // `.desk-inner`'s `scale()` nor any camera zoom can ever fire it. A ResizeObserver is the only hook that sees all of them; its
-  // callback runs after layout and before paint, so scrollHeight is already
-  // the post-reflow value, and setting scrollTop inside it cannot re-trigger
-  // it (scroll position is not size).
+  // not, and a reader who was at the bottom silently ends up above it with the
+  // new messages arriving off-screen (user bug 2026-08-19). The same hole
+  // swallows every other non-React size change: the window resizing, the tab
+  // strip wrapping to a second line, the composer growing, the mobile keyboard
+  // resizing the sheet, a font finishing its load, a picture arriving in a row.
+  // FOLLOWING THROUGH ALL OF THEM IS THE FEED'S BUSINESS NOW: its own observers
+  // watch this scroller and the wrapper around the rows. The observer below is
+  // for what is not the feed's: a jump or a remembered place waiting for the
+  // desk to have a height, the user-turn chip, and filling a taller viewport.
+  // (A ResizeObserver reports the PRE-TRANSFORM box, so neither `.desk-inner`'s
+  // `scale()` nor any camera zoom can ever fire it.)
   //
   // It rides the scroller's REF CALLBACK rather than an effect with a dep
   // list: an observer left watching a detached element never fires again and
-  // says nothing about it, which is the same silent class of failure as the
-  // bug itself. React hands this the element on attach and null on detach, so
-  // the observer cannot outlive or lag behind the node it watches.
+  // says nothing about it. React hands this the element on attach and null on
+  // detach, so the observer cannot outlive or lag behind the node it watches.
+  // It is made before the feed's observer (a layout effect), so on one resize
+  // it runs first: a waiting jump takes its row before the feed looks.
   // `calcPin` goes through a ref because the observer outlives the render that
   // created it and the pin target depends on the latest render's userTurns.
   const calcPinRef = useRef(calcPin)
   calcPinRef.current = calcPin
   const roRef = useRef<ResizeObserver | null>(null)
-  const contentRO = useRef<ResizeObserver | null>(null)
-  const contentMO = useRef<MutationObserver | null>(null)
   const attachScroller = useCallback((el: HTMLDivElement | null) => {
     roRef.current?.disconnect()
     roRef.current = null
-    contentRO.current?.disconnect()
-    contentRO.current = null
-    contentMO.current?.disconnect()
-    contentMO.current = null
     scroller.current = el
-    // no ResizeObserver (a pre-2020 browser) degrades to the old behaviour:
-    // the layout effect above still covers every React-driven growth
+    bindScroller(el)
+    // no ResizeObserver (a pre-2020 browser): the layout effect below still
+    // covers every React-driven change
     if (!el || typeof ResizeObserver === 'undefined') return
     const ro = new ResizeObserver(() => {
-      // Resize follows an already-following reader. It must not re-enable
-      // follow after upward input, before the browser has moved the viewport.
-      // Only a downward scroll to the bottom or an explicit jump resumes it.
+      resumePlaceRef.current()
       centerMentionRef.current()
-      if (stickRef.current) pin()
       calcPinRef.current()
       fillViewportRef.current()
     })
     ro.observe(el)
     roRef.current = ro
-    // The scrollport's box need not resize when a thought/tool folds or an
-    // image loads. Observe its direct rows too, solely for card visibility;
-    // this must never repin, restore an anchor or request a history page.
-    const rows = new ResizeObserver(() => syncJumpRef.current())
-    for (const child of el.children) rows.observe(child)
-    contentRO.current = rows
-    const Mutation = el.ownerDocument.defaultView?.MutationObserver
-    if (Mutation) {
-      const changes = new Mutation(records => {
-        for (const record of records) {
-          for (const child of record.removedNodes) if (child.nodeType === 1) rows.unobserve(child as Element)
-          for (const child of record.addedNodes) if (child.nodeType === 1) rows.observe(child as Element)
-        }
-        syncJumpRef.current()
-      })
-      changes.observe(el, { childList: true })
-      contentMO.current = changes
-    }
-  }, [])
+  }, [bindScroller])
   const pinTarget = pinSeq == null ? null
     : userTurns.find((u) => u.seq === pinSeq) ?? null
-  // Re-pin and re-measure the top user-turn chip only when transcript content
-  // or visibility changes — never on unrelated renders such as composer typing
-  // or hover. Non-React layout changes ride ResizeObserver above.
+  // Tell the feed its rows changed, and re-measure the top user-turn chip, only when transcript content or
+  // visibility changes — never on unrelated renders such as composer typing or hover. Non-React layout changes
+  // ride the observers. AFTER the DOM commit, before paint: a layout effect measures the committed rows (a bare
+  // requestAnimationFrame scheduled in an event handler can fire BEFORE React commits them, read the OLD
+  // scrollHeight and land short: the "gets left behind" bug).
   useLayoutEffect(() => {
-    if (stickRef.current) {
-      growAnchor.current = null
-      stopSettle()
-      pin()
-    }
+    if (convo.loaded && !loadedRef.current) {
+      // the FIRST payload this view sees is its first placement, whether the store fetched it for us or another
+      // view had already loaded it: at the newest row, unless a jump or a remembered place owns it
+      loadedRef.current = true
+      if (!mentionHighlight && !pendingReplyJump && !resumesPlace.current) mine(openFeed)
+      else feedChanged()
+    } else feedChanged()
+    syncFollowing()
     calcPin()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slug, node.id, node.generation, view, historyVisible, convo.loaded, convo.olderError,
@@ -3471,28 +3246,7 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
   const loadOlder = (count?: number) => {
     const el = scroller.current
     if (!el) return
-    // …and it is not RECORDED while stuck either, for the same reason it is
-    // cleared above: a reader at the tail is pinned there, so the only thing
-    // this anchor could ever hold them to is the bottom they never left.
-    growAnchor.current = stickRef.current ? null : captureAnchor()
-    const accepted = storeLoadOlder(slug, node.id, count ?? transcriptViewport(el, chat?.messages.length).page, count !== undefined)
-    if (growAnchor.current && (accepted || loadingOlderRef.current)) armSettle()
-    else if (!accepted) {
-      // nothing took the request and nothing is in the air: an armed anchor
-      // would outlive any page it could answer for.
-      //
-      // ⚠ THE `loadingOlderRef` HALF ABOVE IS A FIX, NOT AN OPTIMISATION. The
-      // refusal used to clear the anchor UNCONDITIONALLY — and the common
-      // refusal is "a page is already in flight", reached by the second,
-      // third, nth scroll event inside the 240px trigger band, i.e. by every
-      // wheel that ever crossed it. Each one destroyed the live anchor of the
-      // flight in progress, the landing restored nothing, and the reader was
-      // shoved a full page backward through history (transcriptprepend §1).
-      // A refused re-trigger during a flight now leaves the anchor exactly as
-      // the re-capture above set it: at the reader's newest position.
-      growAnchor.current = null
-      stopSettle()
-    }
+    storeLoadOlder(slug, node.id, count ?? transcriptViewport(el, chat?.messages.length).page, count !== undefined)
   }
 
   // A deliberate reply jump may page beyond the current window. Advance only
@@ -3502,13 +3256,21 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
     if(!pendingReplyJump)return
     if(!sameReplyIdentity(pendingReplyJump)){setPendingReplyJump(null);return}
     if(replyLoaded(pendingReplyJump)){
-      growAnchor.current=null;stopSettle()
       if (locateReplyNow(pendingReplyJump, true)) setPendingReplyJump(null)
     }else if(convo.olderError||!hasOlder){
       setPendingReplyJump(null);toast([convo.olderError?'Could not load the original message':'Original message is no longer available'])
     }else if(!loadingOlder)loadOlder()
   },[pendingReplyJump,chat?.messages,chat?.pending_mail,chat?.before,chat?.has_older,loadingOlder,convo.olderError,slug,node.id,node.generation,revealSeq])
 
+  // After the feed has dealt with a scroll event: what a scroll means to the desk, whoever made it.
+  afterScroll.current = () => {
+    const el = scroller.current
+    if (!el) return
+    syncFollowing()
+    scheduleCalcPin()
+    // a reader within a screen of the top: page in the previous window
+    if (feedState()?.mode === 'reading' && el.scrollTop < Math.min(240, el.clientHeight / 2) && hasOlder && !convo.olderError) loadOlder()
+  }
   const fillViewportRef = useRef<() => void>(() => {})
   fillViewportRef.current = () => {
     const el = scroller.current
@@ -3527,9 +3289,9 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
   // view's business: ask for a first load, and re-stick the scroll when the
   // store hands back a payload this view has not seen yet.
   const refresh = useCallback((force = false) => {
-    if (force) setStuck(true)
+    if (force) mine(followFeed)
     return refreshConvo(slug, node.id, { force })
-  }, [slug, node.id])
+  }, [slug, node.id])   // eslint-disable-line react-hooks/exhaustive-deps
   // The tree's own count of this agent's waiting mail moves the moment mail is
   // queued for it. A halted or idle agent runs no turn, so no stream frame
   // says so and the open desk kept its old pending list (and its separator's
@@ -3782,14 +3544,6 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
   useEffect(() => {
     if (historyVisible && !convo.loaded) void refreshConvo(slug, node.id)
   }, [slug, node.id, convo.loaded, historyVisible])
-  useEffect(() => {
-    // the FIRST payload this view sees lands it at the bottom, whether the
-    // store fetched it for us or another view had already loaded it
-    if (convo.loaded && !loadedRef.current) {
-      loadedRef.current = true
-      if (!mentionHighlight && !pendingReplyJump && !resumesPlace.current) setStuck(true)
-    }
-  }, [convo.loaded])   // eslint-disable-line react-hooks/exhaustive-deps
   // (the busy-gated poller that lived here is gone. Liveness is now driven by
   // SUBSCRIPTION inside convo.ts: if a view is watching a node, that node is
   // polled. Gating it on chat.busy meant the refresh loop depended on a field
@@ -4488,117 +4242,19 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
               ref={pinRef}
               title="jump to your message"
               onClick={(e) => {
-                const el = scroller.current
                 const tr = pinSeq == null ? null : userRowEls.current.get(pinSeq)
-                if (!el || !tr) return
+                if (!scroller.current || !tr) return
                 revealSystemRuns(tr)
-                leaveBottom()
-                const pad = e.currentTarget.offsetHeight + 12
-                const target = () => el.scrollTop + tr.getBoundingClientRect().top
-                  - el.getBoundingClientRect().top - pad
-                el.scrollTo({ top: target(), behavior: 'smooth' })
-                let last = -1, still = 0, hops = 0
-                const settle = () => {
-                  if (!el.isConnected || !tr.isConnected || ++hops > 300) return
-                  if (el.scrollTop === last) {
-                    if (++still >= 3) {
-                      const d = target()
-                      if (Math.abs(d - el.scrollTop) > 4) el.scrollTop = d
-                      return
-                    }
-                  } else { last = el.scrollTop; still = 0 }
-                  requestAnimationFrame(settle)
-                }
-                requestAnimationFrame(settle)
+                // under this chip, not behind it; the feed glides there and holds the row
+                revealTarget(tr, { under: e.currentTarget.offsetHeight + 12, smooth: true })
               }}>
               <span className="pinuser-t" ref={pinTextRef}>
                 ↑ you: {pinTarget.label || 'your message'}
               </span>
             </button>)}
-        <div className="msgs" ref={attachScroller} tabIndex={0}
-          onWheel={(e) => {
-            if (!e.defaultPrevented && !e.ctrlKey && e.deltaY !== 0)
-              noteScrollIntent(e.deltaY < 0 ? -1 : 1)
-          }}
-          onPointerDown={(e) => {
-            // Scrollbar presses target the scroller itself, in its gutter.
-            // Clicking/selecting a transcript row is not scrolling intent.
-            const el = e.currentTarget
-            const rect = el.getBoundingClientRect()
-            if (e.button === 0 && e.target === el && el.offsetWidth > el.clientWidth
-              && (e.clientX >= rect.left + el.clientLeft + el.clientWidth
-                || e.clientX < rect.left + el.clientLeft)) {
-              scrollIntent.current = null
-              scrollbarPointer.current = e.pointerId
-            }
-          }}
-          onTouchStart={(e) => { touchY.current = e.touches.length === 1 ? e.touches[0].clientY : null }}
-          onTouchMove={(e) => {
-            if (e.defaultPrevented || e.touches.length !== 1) { touchY.current = null; return }
-            const y = e.touches[0].clientY
-            if (touchY.current !== null && y !== touchY.current)
-              noteScrollIntent(y > touchY.current ? -1 : 1)
-            touchY.current = y
-          }}
-          onTouchEnd={() => { touchY.current = null }}
-          onTouchCancel={() => { touchY.current = null; scrollIntent.current = null }}
-          onKeyDown={(e) => {
-            if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey
-              || (e.target as HTMLElement).closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return
-            if (e.key === ' ' && (e.target as HTMLElement).closest('button, a, summary, [role="button"]')) return
-            if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home'
-              || (e.key === ' ' && e.shiftKey)) noteScrollIntent(-1)
-            else if (e.key === 'ArrowDown' || e.key === 'PageDown' || e.key === 'End'
-              || (e.key === ' ' && !e.shiftKey)) noteScrollIntent(1)
-          }}
-          onScroll={(e) => {
-            const wasStuck = stickRef.current
-            const top = e.currentTarget.scrollTop
-            const previous = followTop.current ?? top
-            const echo = anchorEcho.current !== null
-              && Math.abs(top - anchorEcho.current) <= 1
-            const direction = userScrollDirection()
-            // Momentum may reach the tail after the recent-input window.
-            // Remember its downward direction until reversed/cancelled, but
-            // require real downward movement and reject our own anchor echo.
-            const returningToBottom = !echo && top > previous && atBottom()
-              && (direction === 0 || scrollIntent.current?.direction === 1)
-            const manual = (direction !== null || returningToBottom) && !echo
-            if (manual) {
-              rememberedScroll.current = undefined
-              cancelMentionScroll()
-              if (direction === 0 && top < previous) setStuck(false)
-              else if (returningToBottom) setStuck(true)
-            }
-            followTop.current = top
-            if (stickRef.current) pin()
-            // scrolling BACK DOWN to the tail leaves history: the expanded
-            // window collapses so the poll returns to the tail (perf-review
-            // round 2 — the mounted-desk case), but never below what this
-            // desk is drawing (user report 2026-09-12)
-            if (!wasStuck && stickRef.current) collapseWindow(slug, node.id, viewportRows())
-            scheduleCalcPin()
-            // an armed anchor follows the READER, not the request. A scroll
-            // event that is not our own hold's echo is the reader moving:
-            // while the flight is up, re-capture at their new place so the
-            // landing holds where they ARE (transcriptprepend §5); once it
-            // has settled, their first movement releases the hold. The echo
-            // check is what lets the settle loop's own writes through — in a
-            // real browser they arrive here as scroll events, and treating
-            // them as the reader would disarm the hold it is part of.
-            anchorEcho.current = null
-            // a delivered event accounts for the position it reports — from
-            // here on, a hold finding the viewport elsewhere knows it moved
-            // natively again without this desk having heard yet
-            knownTop.current = e.currentTarget.scrollTop
-            if (growAnchor.current && manual) {
-              if (stickRef.current) { growAnchor.current = null; stopSettle() }
-              else if (loadingOlderRef.current) growAnchor.current = captureAnchor()
-              else { growAnchor.current = null; stopSettle() }
-            }
-            // within a screen of the top: page in the previous window
-            if (!stickRef.current && e.currentTarget.scrollTop < Math.min(240, e.currentTarget.clientHeight / 2) && hasOlder && !convo.olderError) loadOlder()
-          }}>
+        <div className="msgs" ref={attachScroller} tabIndex={0}>
+          {/* the ONE wrapper around the rows: the feed measures its exact height and watches its size */}
+          <div className="msgs-rows" ref={bindContent}>
           {/* Automatic paging reserves a status line above the rows. Failures
               retry through the shared store, including at scrollTop 0 where
               another wheel cannot produce a new scroll event. */}
@@ -4655,7 +4311,7 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
                 onDismiss={() => dismissPending(slug, node.id, p.id)} />
             ))}
             hasLive={viewLive.length > 0 || viewTransient.length > 0 || showTurnStarting}
-            onToggle={() => { if (stickRef.current) pin(); calcPin() }}
+            onToggle={() => { feedChanged(); calcPin() }}
             onReveal={onRunReveal}
             renderMessage={({ message: m, sourceIndex: i, first, key }, collapsed) => {
             // №15: one dim divider per idle gap — never per-message timestamps
@@ -4666,7 +4322,7 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
               // sliding CHAT_WINDOW-row window remounted every row (and collapsed
               // every open ToolChip) each time one message scrolled off
               // data-mail-place: a mail link in this row is in this agent's transcript (mailboxviews.ts mailPlaceAt)
-              <div data-transcript-row key={key} data-mail-place={`transcript:${node.id}`}
+              <div data-transcript-row key={key} data-follow-row={key} data-mail-place={`transcript:${node.id}`}
                 data-assistant-id={m.assistant_id} data-assistant-state={m.assistant_state}
                 data-reply-event={first ? m.event_id : undefined} data-reply-quote={m.reply_quote ?? (m.text || m.cmd_out || '')} onContextMenu={e => openReply(e, m)}
                 // the durable anchor a reply falls back to when the exact
@@ -4715,7 +4371,7 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
               from the MIDDLE of this list as the transcript catches up, and an
               index key would rename every row below the one that left */}
           {viewLive.map((f, i) => (
-            <div key={f.event_id ?? f.n ?? 'f' + i} className="reply-event" data-reply-event={f.event_id} data-reply-quote={f.text} onContextMenu={e => openReply(e, f)}>
+            <div key={f.event_id ?? f.n ?? 'f' + i} className="reply-event" data-follow-row={'live:' + (f.event_id ?? f.n ?? 'f' + i)} data-reply-event={f.event_id} data-reply-quote={f.text} onContextMenu={e => openReply(e, f)}>
             {f.kind === 'thought'
               ? <div key={f.n ?? 'f' + i} className="msg assistant live">
                   <ThoughtLine text={f.text} secs={f.secs} refs={deskRefs} imgBase={fileBase(slug, node.id)}
@@ -4756,7 +4412,7 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
                     </div>
             }</div>
           ))}
-          {viewTransient.map(row => <div key={row.event_id || row.kind} data-reply-event={row.event_id} data-reply-quote={row.reply_quote}
+          {viewTransient.map(row => <div key={row.event_id || row.kind} data-follow-row={'now:' + (row.event_id || row.kind)} data-reply-event={row.event_id} data-reply-quote={row.reply_quote}
             onContextMenu={e => openReply(e, row)} className={['thinking', 'thinking_start', 'thought'].includes(row.kind)
               ? 'reply-event' : 'msg live ' + (row.kind === 'error' ? 'desk-error' : row.role === 'user' ? 'user' : 'assistant')
                 + userMentionClass(['draft', 'delta'].includes(row.kind) ? row.role : '', row.text)}>
@@ -4820,10 +4476,13 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
               permissions to write to …, but you haven't granted it yet").
               The banner restated that, pinned below even undelivered pending
               mail, so a past event sorted under a future one. */}
+          </div>
         </div>
           {/* Overlay the existing scrollport wrapper, like the pinned user
-              message, so showing this button adds no transcript row or gap. */}
-          {showJump && (
+              message, so showing this button adds no transcript row or gap. It shows while the reader reads and
+              the newest row is further away than the blank space under it, or a jump holds its row (the feeds'
+              one rule, USER 2026-12-08; it used to show whenever the reader was not following). */}
+          {feed.showJump && (
             <button className="jumpbottom" onClick={toBottom}
               title="jump to the newest message">
               ↓ jump to bottom
@@ -5427,6 +5086,8 @@ export function PendingMailRow({ m, slug, nid, world, onOpen, replyAvailable,
 }) {
   return (
     <div data-reply-event={m.event_id} data-reply-quote={m.body}
+      // a row of the desk's follow-bottom feed where it stands by itself (the mail the running turn was started for)
+      data-follow-row={'mail:' + (m.id ?? m.event_id ?? m.at ?? '')}
       onContextMenu={onContext} className="pending pendrow">
       <MailMessage row={m} profile={'operator'} slug={slug} nid={nid}
         world={world} onOpen={onOpen} actor={id => <MailFrom from={id} />}

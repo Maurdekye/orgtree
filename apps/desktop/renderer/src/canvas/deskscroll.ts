@@ -1,6 +1,10 @@
+import type { FollowSnapshot } from '../lib/followbottom'
+
 /** Center a transcript target without letting scrollIntoView scroll the desk's
  * overflow:hidden ancestors. Rects are screen pixels; scrollTop is unscaled
- * layout pixels, including in counter-scaled desks and adopted pop-outs. */
+ * layout pixels, including in counter-scaled desks and adopted pop-outs.
+ * For lists that nothing else scrolls (the mailbox). The desk transcript is a follow-bottom feed and jumps through
+ * its feed instead (desk.tsx `revealTarget`): a write from here would read as the reader's own scrolling there. */
 export function centerTranscriptTarget(list: HTMLElement | null, target: Element | null): boolean {
   if (!list || !target || !list.contains(target) || list.clientHeight <= 0) return false
   const box = list.getBoundingClientRect()
@@ -30,15 +34,12 @@ export function flashTranscriptRow(el: HTMLElement): void {
 // Attention view unmounts its desk and mounts it again on the way back. Without this the reader would come back to a
 // desk reset to the bottom (@coordinator-opus m4c0bc69a8b6b: "a visible regression"). So a desk records its scroll
 // as it unmounts, keyed by its place and its agent's identity, and the next desk in that place restores it: a reader
-// who was at the bottom stays pinned there, one who was reading history comes back to the same place. The open tab
+// who was at the bottom stays pinned there, one who was reading history comes back to the same row. The open tab
 // is already remembered per agent (desktabs.ts `useDeskMemory`). In memory only: a restart starts at the bottom.
 
-export interface PlaceScroll {
-  /** following the live end (pinned to the bottom) */
-  stuck: boolean
-  /** scrollTop when not stuck */
-  top: number
-}
+/** What the feed says of its place (lib/followbottom.ts `snapshot`): following the newest row, or the row at the
+ *  top edge of the view and how far under it, with the scroll position for a transcript whose rows had no box. */
+export type PlaceScroll = FollowSnapshot
 
 const scrolls = new Map<string, PlaceScroll>()
 

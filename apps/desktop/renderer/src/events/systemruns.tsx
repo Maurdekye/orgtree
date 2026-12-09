@@ -207,7 +207,9 @@ function SystemRun<T extends SystemEntry>({ entries, render, renderCollapsed, on
   const changes = entries.filter(e => e.change).map(e => `${e.label}: ${e.change}`)
   // Keep the wrapper even for one entry: crossing the threshold cannot
   // remount cards, discard a nested fold, or lose a reply anchor.
+  // data-follow-row: closed, the run is one row of the desk's follow-bottom feed (desk.tsx FOLLOW_ROWS)
   return <details ref={detailsRef} className={'transcript-system-run' + (entries.some(e => e.restart) ? ' has-restart' : '')}
+    data-follow-row={'run:' + (entries[0]?.key ?? '')}
     open={open} onToggle={e => {
       if (e.target !== e.currentTarget) return
       if (collapsible) setExpanded(e.currentTarget.open)

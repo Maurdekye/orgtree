@@ -31,7 +31,10 @@ export function transcriptViewport(el: HTMLElement, messageCount?: number) {
     last = item
     visibleItems++
   }
-  for (let child = el.firstElementChild as HTMLElement | null; child; child = child.nextElementSibling as HTMLElement | null) {
+  // the desk's rows sit in ONE wrapper inside the scroller (the follow-bottom feed measures it)
+  const inner = el.firstElementChild as HTMLElement | null
+  const rows = inner?.classList.contains('msgs-rows') ? inner : el
+  for (let child = rows.firstElementChild as HTMLElement | null; child; child = child.nextElementSibling as HTMLElement | null) {
     if (child.hasAttribute('data-transcript-row')) {
       visit(child)
     } else if (child.tagName === 'DETAILS' && child.classList.contains('transcript-system-run')) {
