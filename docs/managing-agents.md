@@ -179,7 +179,7 @@ Drag a card to move it and its subtree, or use the available Team controls for r
 
 The superior-insertion hire creates a new manager above a target. Its scope is inherited for that insertion; it is not the same as freely configuring an ordinary child hire. Inspect the proposed seat/grant and target before confirming. Projects can group teams without adding a model seat; [Projects and automation](projects-and-watchdogs.md) covers their purpose.
 
-Reporting, effective scope, funding and lifecycle operations follow the complete nested chain. Outer restrictions remain effective in deep layouts. Malformed cycles or inconsistent concurrent state are refused instead of silently applying a partial chain. A retryable contention refusal rolls back that operation; inspect its reason and current state before retrying, rather than assuming a fixed completion time.
+Reporting, effective scope, funding and lifecycle operations follow the complete nested chain. Outer restrictions remain effective in deep layouts. Malformed cycles or inconsistent concurrent state are refused instead of silently applying a partial chain. When two changes to the tree (retires, moves, audience grants, imports, undo) collide, Orgtree retries them by itself up to ten times; one that still collides is refused with "… collided with other changes made at the same moment … nothing changed. Retry it." Nothing of it was applied, so you can simply try again. A retryable contention refusal rolls back that operation; inspect its reason and current state before retrying, rather than assuming a fixed completion time.
 
 ## Export, import and duplicate
 

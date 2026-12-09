@@ -28,6 +28,8 @@ An atomic two-leg example, when both destinations are live within the caller's t
 
 A no-op same-parent move returns `unchanged: true`. Other results name the moved seat and transferred-path `cascaded` agents, with an archived-cost warning when applicable; batch results have `moved` and `moves`. Invalid authority, cycles, non-live destination, overlarge/empty batch or invalid final credit allocation refuse the operation. Re-read state after a timeout before repeating a batch.
 
+A move that collides with other tree changes made at the same moment is retried by the engine (up to ten tries, randomized waits); if it still collides, it is refused saying nothing changed, and the same call can be sent again. See `orgtree-team-shape`.
+
 ## See also
 
 - [orgtree-hiring](../hiring/SKILL.md)
