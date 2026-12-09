@@ -910,14 +910,16 @@ async fn cache_picture(
 ) -> Result<()> {
     let c = engine.db.get().await?;
     let meta_json = serde_json::to_value(meta)?;
-    // Advance stored metadata if newer on the same incarnation & contact identity.
+    // Advance stored metadata if newer on the same incarnation & contact identity. $7 is cast where it is first read:
+    // PostgreSQL types the WHERE before the SET list, and an untyped `$7->>` matches json's and jsonb's operator alike
+    // ("operator is not unique: unknown ->> unknown", GitHub #9).
     let advanced = c
         .execute(
             "UPDATE ot.hub_threads
-                SET picture_meta = $7
+                SET picture_meta = $7::jsonb
               WHERE org_id = $1 AND hub = $2 AND peer = $3 AND name = $4
                 AND hub_ref = $5 AND coalesce(peer_owner, '') = $6
-                AND (picture_meta IS NULL OR (picture_meta->>'revision') COLLATE \"C\" < ($7->>'revision') COLLATE \"C\")",
+                AND (picture_meta IS NULL OR (picture_meta->>'revision') COLLATE \"C\" < ($7::jsonb->>'revision') COLLATE \"C\")",
             &[&org_id, &hub, &peer, &name, &hub_ref, &peer_owner, &meta_json],
         )
         .await?;
