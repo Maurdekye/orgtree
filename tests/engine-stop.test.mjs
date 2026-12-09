@@ -327,3 +327,33 @@ test('both automatic recovery paths recheck the user stop right before recoverin
   assert.match(recovery.slice(0, 600), /engineStopping \|\| !automaticEngineRecoveryAllowed\(engineStoppedByUser\)/)
   assert.match(recovery.slice(0, 900), /automaticRecoveryInFlight = true/)
 })
+
+test('a recovery that reconnected on a new port and is still saving windows holds off a Stop until it has relaunched', { timeout: 5000 }, async () => {
+  // integration review (recovery-relaunch race): the recovery's whole continuation, through
+  // its window-layout save and the relaunch, is in flight; a Stop meanwhile is refused
+  const p = pollAndStop()
+  const trace = []
+  let finishSave
+  p.ctx.engine.recoverAttached = async () => { trace.push('recovered'); p.ctx.engine.origin = 'http://other.test'; p.ctx.engine.status.state = 'ready'; return 'spawned' }
+  p.ctx.saveWindowLayout = () => finishSave ? Promise.resolve() : new Promise(resolve => { finishSave = resolve })
+  p.ctx.relaunchApp = () => trace.push('relaunch')
+  p.ctx.app = { quit: () => trace.push('quit') }
+  const pending = p.poll()
+  p.finish(null)
+  await new Promise(setImmediate)
+  await new Promise(setImmediate)
+  assert.equal(typeof finishSave, 'function', 'the recovery is saving the window layout')
+  await p.stop()
+  finishSave()
+  await pending
+  assert.deepEqual(trace, ['recovered', 'relaunch', 'quit'], 'the relaunch the recovery chose goes ahead; the Stop did not start')
+  assert.equal(p.calls.stop, 0)
+  assert.equal(p.ctx.engineStoppedByUser, false)
+})
+
+test('the core-lifecycle recovery keeps itself in flight through its reload or window rebuild', () => {
+  const recovery = INDEX.slice(INDEX.indexOf('coreLifecycle?.configureRecovery(async allowSpawn'))
+  const body = recovery.slice(0, recovery.indexOf('}, app.isPackaged)'))
+  assert.match(body, /automaticRecoveryInFlight = true\s*try \{/)
+  assert.ok(body.lastIndexOf('automaticRecoveryInFlight = false') > body.indexOf('await openWindow('), 'cleared only after the rebuild')
+})
