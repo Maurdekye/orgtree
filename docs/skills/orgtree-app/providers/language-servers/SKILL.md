@@ -10,7 +10,7 @@ Providers → Language model servers connects local/self-hosted model servers su
 
 ## Add server fields
 
-The form starts on Ollama, its preset address, first available compatible harness, one agent at once, one seat credit, default 65,536-token context, no picked models/key/name override.
+The form starts on Ollama, its preset address, first available compatible harness, one agent at once, one seat credit, default 1,000,000-token context (used when the server reports no window), no picked models/key/name override.
 
 | Field | Meaning and limits |
 | --- | --- |
@@ -20,7 +20,7 @@ The form starts on Ollama, its preset address, first available compatible harnes
 | Base path (Custom) | Optional path added to address, such as v1 or api/anthropic; leave blank when already included. |
 | API key (Custom add) | Optional password field, stored locally, never returned for display. |
 | Model ids (Custom) | Exact server IDs separated by spaces/commas, or chosen after discovery. |
-| Context size (Custom) | Actual token window agents are told, default 65,536. Although the input permits smaller draft numbers, engine/hire eligibility requires sufficient context; do not present a smaller input as a supported working window. |
+| Context size (Custom) | Actual token window agents are told, default 1,000,000. A window below 65,536 tokens shows **too small for an agent** (an agent's own prompt takes about 35K tokens); it is a warning, not a hire gate, so set the window the server really runs. |
 | Agents at once | Integer 1–64, default 1. Additional agents wait for admission. |
 | Seat price | Organizational credits per model seat, 0–100, default 1; not provider dollars. |
 | Name | Optional on add; names the server in menus. |
@@ -35,7 +35,7 @@ Usage windows: Orgtree asks every enabled server for `<its base URL>/usage` on t
 
 1. Open App settings → Providers → Language model servers → Add, and choose **OpenCode Go** as the kind of server.
 2. The preset has already filled the address `https://opencode.ai/inference/go`, the base path `openai/v1`, the OpenCode (ACP) harness and the OpenAI Chat Completions API style. Only OpenCode is offered: Claude Code and Codex cannot carry it.
-3. Enter your OpenCode Go key (stored locally, never shown again). Context size and typed model ids are not asked: use Find models, which lists the models and takes each window the server reports (65,536 when it reports none). Offer the models to use, then Add server.
+3. Enter your OpenCode Go key (stored locally, never shown again). Context size and typed model ids are not asked: use Find models, which lists the models and takes each window the server reports (1,000,000 when it reports none). Offer the models to use, then Add server.
 4. Hire an agent on that server and pick the model. Chat, streaming and tool calls worked in the report. Seat price and agents-at-once start at the usual defaults.
 
 The endpoint requires an `x-opencode-session` header; the OpenCode harness sends it automatically. If the usage block shows a billing source such as `go` (the subscription allowance), that is what the report observed, not a documented guarantee; native subscription windows are not shown for this route (see [OpenCode](../../harnesses/harness-opencode/SKILL.md)). A second OpenCode Go entry is allowed and is named "OpenCode Go 2".
