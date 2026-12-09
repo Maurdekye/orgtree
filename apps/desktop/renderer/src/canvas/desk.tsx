@@ -2200,9 +2200,15 @@ const AGENT_DESK_TABS = ['chat', 'inbox', 'docket', 'presented', 'files', 'team'
  *  its rows and never the run itself: growth inside a run above the reader does not show at the run's own top
  *  edge. The queued / undelivered run is one row either way. Rows inside a closed run have no box and are left out,
  *  which is why this is a selector over the structure and not just the attribute. */
-const FOLLOW_ROWS = '.msgs-rows > [data-follow-row]:not([open]), .msgs-rows > details.pending-run[data-follow-row], '
+/*  A LIVE ROW'S WRAPPER HAS NO BOX: `.reply-event` is `display: contents`, its rect all zeros, which the module's
+ *  halving search reads as "above the edge" and so skips the reader's row (docket
+ *  desk-follow-box-less-reply-event-wrappers-break-t). The wrapper is left out and its first child stands for it,
+ *  under the wrapper's id. Exported for the renderer test (tests/followwrappers.test.tsx). */
+export const FOLLOW_ROWS = '.msgs-rows > [data-follow-row]:not([open]):not(.reply-event), .msgs-rows > details.pending-run[data-follow-row], '
+  + '.msgs-rows > .reply-event[data-follow-row] > :first-child, '
   + '.msgs-rows > details.transcript-system-run[open] > .system-run-rows > [data-follow-row]'
-const followRowId = (row: HTMLElement) => row.dataset.followRow ?? ''
+export const followRowId = (row: HTMLElement) => row.dataset.followRow
+  ?? (row.parentElement?.matches('.reply-event[data-follow-row]') ? row.parentElement.dataset.followRow ?? '' : '')
 const MENU_HOLD: readonly string[] = ['menu'], NO_HOLD: readonly string[] = []
 /** The transcript's box on screen over its layout height: a desk on the canvas is scaled, a rect is in screen
  *  pixels and scrollTop in layout pixels. (The feed's own rule: within 1 % of 1 is no scale at all.) */
@@ -2210,13 +2216,16 @@ const listScale = (list: HTMLElement, box: DOMRect): number => {
   const h = list.offsetHeight, k = h > 0 ? box.height / h : 1
   return k > 0 && Math.abs(k - 1) >= 0.01 ? k : 1
 }
-/** This transcript's row that holds `target` (a row itself, or anything inside one). */
-function followRowOf(list: HTMLElement, target: Element): HTMLElement | null {
+/** This transcript's row that holds `target` (a row itself, or anything inside one). A live wrapper stands for its
+ *  first child, which is the row (FOLLOW_ROWS). */
+export function followRowOf(list: HTMLElement, target: Element): HTMLElement | null {
   let row = target.closest<HTMLElement>('[data-follow-row]')
-  while (row && !(row.matches(FOLLOW_ROWS) && row.closest('.msgs') === list)) {
+  while (row) {
+    const candidate = row.matches('.reply-event') ? row.firstElementChild as HTMLElement | null : row
+    if (candidate && candidate.matches(FOLLOW_ROWS) && candidate.closest('.msgs') === list) return candidate
     row = row.parentElement?.closest<HTMLElement>('[data-follow-row]') ?? null
   }
-  return row
+  return null
 }
 /** After a jump to `target`: the view is at its very top and the target still sits above the middle, for want of
  *  content above it. */
