@@ -120,7 +120,7 @@ const deskRow = i => i % 9 === 3
 // ended, with the call's result. (The thought that is being written reaches the page as the engine's live events,
 // which the page hands to the store itself.)
 const TURN = new Date(Date.now() - 30e3).toISOString(), CALL = new Date(Date.now() - 20e3).toISOString()
-const live = { on: false, shell: 0, revision: 0, done: false }
+const live = { on: false, shell: 0, revision: 0, done: false, queued: false }
 const shellText = n => Array.from({ length: n }, (_, i) => `check ${i + 1} of the batch: ok\n`).join('')
 const runningRow = () => ({ role: 'assistant', seq: count.desk, event_id: 'ev-run', row_id: 'mock-run', ts: CALL, text: 'Running the check now.',
   tools: [live.done ? { id: 'sh1', name: 'Bash', arg: 'npm run check', started_at: CALL, ended_at: new Date().toISOString(), result: shellText(live.shell), result_lines: live.shell }
@@ -139,9 +139,11 @@ const server = createServer(async (req, res) => {
     const what = url.searchParams.get('what'); count[what] += Number(url.searchParams.get('n') ?? 1)
     return send(count)
   }
-  if (url.pathname === '/control/reset') { Object.assign(count, { helper: 14, files: 44, chats: 64, desk: 64 }); Object.assign(live, { on: false, shell: 0, done: false }); return send(count) }
+  if (url.pathname === '/control/reset') { Object.assign(count, { helper: 14, files: 44, chats: 64, desk: 64 }); Object.assign(live, { on: false, shell: 0, done: false, queued: false }); return send(count) }
   if (url.pathname === '/control/live') {
     if (url.searchParams.has('shell')) live.shell = Number(url.searchParams.get('shell'))
+    // a mail queued behind the running turn: a boxed row after the live wrappers (desk-follow-box-less-reply-event-wrappers-break-t)
+    if (url.searchParams.has('queued')) live.queued = url.searchParams.get('queued') === '1'
     live.on = true; live.done = url.searchParams.get('done') === '1'; live.revision++
     return send(live)
   }
@@ -168,7 +170,7 @@ const server = createServer(async (req, res) => {
     const older = available.length > messages.length
     const running = live.on && !live.done
     return send({ busy: running, queued: 0, responding: running, last_error: null, occupancy: 1000, messages, live: [], draft_epoch: 'boot0:0',
-      mail_pending: 0, pending_mail: [], windowed: true, has_older: older, before: older ? String(messages[0].seq) : null,
+      mail_pending: live.queued ? 1 : 0, pending_mail: live.queued && running ? [{ id: 'q1', from: USER, kind: 'message', body: 'One more thing once this is done: check the April totals too.', at: TURN, delivery: 'queued' }] : [], windowed: true, has_older: older, before: older ? String(messages[0].seq) : null,
       ...(running ? { turn_started_at: TURN, turn_activity: true,
         shell_output: { turn_started_at: TURN, revision: live.revision, tools: live.shell ? [{ id: 'sh1', text: shellText(live.shell), truncated: false, kind: 'execute' }] : [] } } : {}) })
   }

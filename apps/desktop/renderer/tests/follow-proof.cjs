@@ -541,6 +541,42 @@ module.exports = async (page, ctx) => {
     check('thought-pill-returns', 'the pill goes to the newest line and leaves, and the thought is followed again', pressedT && t3.gap <= 1.5 && t4.gap <= 1.5 && !(await shown(THOUGHT_PILL)), { pressed: pressedT, afterPill: t3.gap, afterThought: t4.gap, mode: t4.mode })
     check('desk-follows-to-the-end', 'the desk is still at its newest row, following', dt4.gap <= 1.5 && dt4.mode !== 'reading', { gap: dt4.gap, mode: dt4.mode })
 
+    // ---------------------------------- a reader in the last transcript row keeps it while the live rows grow below
+    // (desk-follow-box-less-reply-event-wrappers-break-t): the live thought sits in a box-less `.reply-event` wrapper
+    // after the transcript rows, and a mail is queued after it. A reader whose row is the last transcript row keeps
+    // that row where it is while the thought grows under it.
+    // The module finds the row at the edge by halving over the rows, so whether it probes a wrapper depends on how
+    // many rows there are: the walk tries the desk with 0 to 9 more transcript rows (each arriving the way new mail
+    // does), the reader placed anew each time.
+    await control('/control/live?queued=1'); await page.eval(() => window.__proof.refreshDesk())
+    await until('the queued mail', () => page.eval(() => !!document.querySelector('.msgs-rows > details.pending-run, .msgs-rows > .pending-run')), 8000)
+    const rowTop = () => page.eval((sel) => { const d = document.querySelector(sel), r = [...d.querySelectorAll('.msgs-rows > [data-transcript-row]')].pop()
+      return { off: r.getBoundingClientRect().top - d.getBoundingClientRect().top, rows: d.querySelectorAll('.msgs-rows > *').length,
+        wrappers: d.querySelectorAll('.msgs-rows > .reply-event').length, queued: !!d.querySelector('.pending-run') } }, DESK)
+    const tries = []
+    for (let extra = 0; extra < 10; extra++) {
+      if (extra) { await control('/control/arrive?what=desk&n=1'); await page.eval(() => window.__proof.refreshDesk()); await page.sleep(500) }
+      d = await deskToEnd()
+      // the reader lets go of the newest row: a real wheel notch up near the desk's top edge (over a transcript row,
+      // not over the live boxes, which would take the wheel themselves)
+      { const g = await geo(DESK); await page.cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x: g.x, y: g.box[0] + 15, deltaX: 0, deltaY: -100 }); await page.sleep(450) }
+      // the reader's row is the last transcript row, its top 12 px above the view's top edge: the row at the edge (a
+      // move no input announced is kept)
+      await page.eval((sel) => { const el = document.querySelector(sel), r = [...el.querySelectorAll('.msgs-rows > [data-transcript-row]')].pop()
+        el.scrollTop += r.getBoundingClientRect().top - el.getBoundingClientRect().top + 12 }, DESK)
+      await page.sleep(400)
+      const k0 = await rowTop()
+      await think(95 + extra * 10); await think(100 + extra * 10); await page.sleep(600)
+      const k1 = await rowTop(), dk = await geo(DESK)
+      tries.push({ extra, rows: k0.rows, wrappers: k0.wrappers, queued: k0.queued, before: k0.off, after: k1.off, mode: dk.mode,
+        ok: k0.wrappers > 0 && k0.queued && k0.off < 0 && near(k1.off, k0.off, 1.5) && dk.mode === 'reading' })
+    }
+    check('reader-keeps-last-transcript-row', 'a reader whose row is the last transcript row, above the box-less live wrappers and a queued mail, keeps it where it is while the live thought grows, at every row count tried',
+      tries.every(t => t.ok), { tries })
+    await page.screenshot(`${name}-reader-keeps-row`)
+    await control('/control/live?queued=0'); await page.eval(() => window.__proof.refreshDesk())
+    d = await deskToEnd()
+
     // --------------------------------------------------------------- the streams end: what replaces the boxes
     await control('/control/live?done=1'); await page.eval(() => window.__proof.refreshDesk())
     const gone = await until('the live boxes gone', () => page.eval((a, b) => !document.querySelector(a) && !document.querySelector(b), SHELL, THOUGHT), 8000)
