@@ -17,6 +17,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { build } from 'esbuild'
+import vm from 'node:vm'
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'orgtree-engine-stop-'))
 const req = createRequire(import.meta.url)
@@ -137,4 +138,66 @@ test('the tray carries a Stop engine row right after Restart/Start engine', () =
 test('agents are not offered this action: no Orgtree tool stops the engine', () => {
   const defs = read('engine/rs/orgtree-engine/src/tools/defs.rs')
   assert.doesNotMatch(defs, /stop_engine|engine_stop/)
+})
+
+// ------------------------------------------- single flight (rig-sol-b m3ebe7306ddf6)
+
+// The exact handler body, run in a vm with synthetic dialogs and a deferred stop
+// (after @rig-sol-b's concurrent-stop.mjs, S:/orgtree/build/rig-sol-b/stop-engine-20261209).
+function stopHandler(overrides = {}) {
+  const start = INDEX.indexOf('  const stopEngineForUser = async () => {')
+  const end = INDEX.indexOf('  /** Start engine after a user stop:', start)
+  assert.ok(start > 0 && end > start)
+  const dialogs = [], shutdowns = []
+  const ctx = vm.createContext({
+    engineStoppedByUser: false, engineStopping: false, backgroundEngineRestart: false,
+    engineRestartBlocked: () => false, STOP_ENGINE_CONFIRM: {}, UPDATE_DEADLINES: { layoutMs: 1 },
+    INSTALLER_UPGRADE_STOP_BUDGET_MS: 1, rebuildTray() {}, bounded: x => x,
+    saveWindowLayout: async () => {}, captureOpenWindowsForShutdown() {},
+    records: new Map(), stoppedPageHtml: () => '',
+    dialog: { showMessageBox: () => new Promise(resolve => dialogs.push(resolve)) },
+    engine: { status: { state: 'ready' }, restartInProgress: false,
+      stopGracefullyForInstaller: () => new Promise(resolve => shutdowns.push(resolve)) },
+    coreLifecycle: { transition: async () => {}, stop() {}, start() {} },
+    ...overrides,
+  })
+  return { ctx, dialogs, shutdowns, run: vm.runInContext(INDEX.slice(start, end) + '\nstopEngineForUser', ctx) }
+}
+
+test('a second Stop engine while one is being confirmed or run never starts a second stop', { timeout: 5000 }, async () => {
+  const h = stopHandler()
+  const first = h.run(), second = h.run()
+  await new Promise(setImmediate)
+  assert.equal(h.dialogs.length, 1, 'one confirmation at a time')
+  h.dialogs[0]({ response: 0 })
+  await new Promise(setImmediate)
+  const third = h.run()
+  await new Promise(setImmediate)
+  assert.equal(h.shutdowns.length, 1, 'a click during the stop does not enter it again')
+  assert.equal(h.dialogs.length, 1)
+  for (const resolve of h.shutdowns) resolve(true)
+  await Promise.all([first, second, third])
+  assert.equal(h.ctx.engineStoppedByUser, true)
+})
+
+test('a restart, update or quit that began while the dialog was open wins: the confirmed stop does nothing', { timeout: 5000 }, async () => {
+  const h = stopHandler()
+  const first = h.run()
+  await new Promise(setImmediate)
+  h.ctx.engine.restartInProgress = true
+  h.dialogs[0]({ response: 0 })
+  await first
+  assert.equal(h.shutdowns.length, 0)
+  assert.equal(h.ctx.engineStoppedByUser, false)
+  assert.equal(h.ctx.engineStopping, false, 'the row is usable again')
+})
+
+test('Cancel leaves everything as it was', { timeout: 5000 }, async () => {
+  const h = stopHandler()
+  const first = h.run()
+  await new Promise(setImmediate)
+  h.dialogs[0]({ response: 1 })
+  await first
+  assert.equal(h.shutdowns.length, 0)
+  assert.equal(h.ctx.engineStopping, false)
 })
