@@ -68,6 +68,15 @@ The named presets are Claude Terracotta, Codex Teal, Antigravity Navy, Muse Eggs
 
 These presentation preferences do not change agent prompts. Some are stored per desktop/browser profile, so a second machine need not share them.
 
+## Stream or show Orgtree on screen
+
+**App settings > Streaming** holds both screen modes, and every open window follows them at once. It is the only place to switch them; the App menu has no Modes group.
+
+- **Streamer mode** blurs private details in what is on screen while you stream: file paths (off by default), IP and email addresses, secrets and keys, phone numbers, token URLs, outside addresses and the names of other organizations, each with its own switch. **Turn on automatically while OBS is running** (on by default) switches it on while OBS, Streamlabs, XSplit or a similar app runs. While it is on, text being written appears one complete line at a time so half a key is never shown. Its indicator with **Turn off** sits in the footer.
+- **Attract mode** lets an organization window that has had no input for a while (**Attract mode starts after**, 300 seconds by default) show itself: it moves between agents with new activity, the whole organization, new mail, updated presentations and changed tickets, about 8 to 15 seconds each. The docket gets little of that time: at most about 15 percent of any five minutes, at most every fourth step and no more than 15 seconds a visit; a ticket flagged for you gets one visit per five minutes. Anything that needs you (a question, a flagged ticket, urgent mail, an @user mention) is shown at once. Clicking, dragging, scrolling or zooming the canvas stops it, and so does really using a panel it opened; that panel is then yours. A run starts by closing the dockets open in the window, except one popped out into its own window; after you stop a run, the next one waits at least 60 seconds. **Refuse questions to the user while attract mode runs** (on by default) has agents message you on Hubchat instead of asking.
+
+While attract mode runs, it writes a small trace of its steps to `diagnostics/ui-attract.jsonl` in the data folder: step kinds and timings only, never names or text. It is separate from the freeze records and writes nothing outside a run. Attach it when reporting that attract mode got stuck.
+
 ## Choose notifications
 
 Open **Runtime > Notifications**. The master switch pauses native alerts without forgetting the selected categories. Questions, urgent mail, terminal failures, docket attention and mentions start on. Routine **All mail**, new presentations, frozen-agent alerts and **Notify while Orgtree is focused** start off; older saved preferences can differ. A notice an agent sends you (passive mail) never raises a notification, even with **All mail** on or when it mentions you; it still shows as unread in your chats and inbox.
