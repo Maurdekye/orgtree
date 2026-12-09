@@ -60,6 +60,8 @@ Orgtree on the PC that runs <org>" on Windows or "Opens in Orgtree on the device
 that runs <org>" off Windows. The contract is `docs/rust-engine/orgtree-links.md`
 in the Orgtree repository.
 
+Orgtree accepts an `orgtree://` link only in the exact shape of its kind (`org`, `ticket`/`item`, `doc`, `app`, `panel`, `agent`, `project`, `mail`, `thread`): lowercase letters, digits, `@`, `-` and `/`, at most 400 characters, with a thread link alone also admitting `.` and `_` for its hub address (4.9.0). Anything else is refused, so a link only opens a known object and never carries text or commands (since 4.5.9; `apps/desktop/main/orgtree-link.ts`).
+
 On Linux this needs Orgtree 4.6.6 or later and Hubchat 1.3.10 or later. The data
 root is `~/.config/Orgtree v2/data` (or the moved folder). Orgtree registers
 `orgtree://` at start with its own entry, `dev.orgtree.link.desktop`, and makes
