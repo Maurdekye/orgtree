@@ -64,7 +64,7 @@ if [ -f "$HOME/.config/autostart/orgtree-engine.desktop" ]; then
 fi
 ```
 
-Keep `engine-runtime` under Orgtree's management. If an engine starts without finding a CLI such as `codex` or `claude`, check whether that tool's install folder (for example `~/.local/bin`) is on the service's `PATH`.
+Keep `engine-runtime` under Orgtree's management. However the engine was started (the background service, a desktop menu or the Steam overlay, whose `PATH` can be only `/usr/local/bin:/usr/bin`), it also looks for Codex in `~/.local/bin/codex` and in Codex's own install folder (`~/.codex/packages/standalone/current/bin/codex`), and for Claude Code in `~/.local/bin/claude`. If a CLI installed somewhere else is not found, check that its folder is on the `PATH` the engine starts with.
 
 ## Cross-app links and Hubchat on SteamOS
 

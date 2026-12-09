@@ -14,6 +14,8 @@ One `codex app-server` process speaks JSON-RPC over stdio. Orgtree initializes i
 
 Mail uses native `turn/steer` with `expectedTurnId`. Failed steering leaves mail pending for a later turn; a successful acknowledgement establishes custody, not obedience. `turn/interrupt` requests cancellation of the named turn. Close first closes stdin and allows five seconds; the explicit termination path still allows three seconds before forced termination. Graceful/forced outcomes go to the durable kill record, including the hosted process path.
 
+**Finding the CLI.** `PATH` is tried first. On macOS and Linux, whatever started the engine (background service, desktop menu, Steam overlay; since 4.6.4), it then tries `~/.local/bin/codex` (where Codex's installer links it) and the standalone package `~/.codex/packages/standalone/current/bin/codex`, so a launcher with a short `PATH` still finds it. Windows keeps its own npm/vendor lookups. Source: `providers/mod.rs` `known_codex`.
+
 ## Information and timing
 
 New completed reasoning items show the ordinary Claude-style thought duration,
