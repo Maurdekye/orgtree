@@ -2804,7 +2804,12 @@ export function DocketPane(props: ComponentProps<typeof FullDocketPane>) {
 }
 
 function FullDocketPane({ slug, item, toast, asksById, onDismiss, close, onFocusAgent,
-  facts, refIndex: panelIndex, onGoToItem, refWorld, onOpenRef, refresh }: {
+  facts, refIndex: panelIndex, onGoToItem, refWorld, onOpenRef, refresh, hostPlaces }: {
+  /** The pane's host scrolls it itself when it opens (the Attention queue: one scroll to the bottom owed to the
+   *  selected ticket, which any input of the reader cancels). This pane then writes nothing on mount: ONE placement
+   *  with ONE cancel (the follow-bottom design, user 2026-12-08 mf364dac5fa5f). Its own scroll below knew nothing
+   *  of that cancel, ran when the full ticket arrived, and put a reader who had already moved back at the bottom. */
+  hostPlaces?: boolean
   slug: string
   item: WorkItem
   toast: ToastFn
@@ -2831,7 +2836,7 @@ function FullDocketPane({ slug, item, toast, asksById, onDismiss, close, onFocus
   useLayoutEffect(() => {
     if (didInitialAttentionScroll.current) return
     didInitialAttentionScroll.current = true
-    if (!attention) return
+    if (!attention || hostPlaces) return
     const detail = paneHead.current?.closest<HTMLElement>('.mailer-read')
     if (detail) detail.scrollTop = detail.scrollHeight
   }, [attention])

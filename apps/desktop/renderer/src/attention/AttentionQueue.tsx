@@ -393,6 +393,8 @@ export function AttentionQueue({
   // scroll is owed until the full pane — the one carrying the attention
   // reason — is in the DOM, however long the request takes; then it is spent.
   // Until then it also yields to the reader: any touch of the pane cancels it.
+  // It is the pane's ONE placement: the ticket pane inside is told so (`hostPlaces`) and writes nothing of its own
+  // when the full ticket arrives (it used to, and undid the reader's cancel; user 2026-12-08 mf364dac5fa5f).
   useLayoutEffect(() => {
     const pane = detailRef.current
     if (!pane || !selected || bottomFor.current !== selected) return
@@ -554,6 +556,8 @@ export function AttentionQueue({
             : current.kind === 'ticket' && current.item
               ? <div className="attn-cell docket-modal">
                   <DocketPane key={slug + ':' + current.item.slug} slug={slug}
+                    // this pane owes the ticket its one scroll to the bottom and yields it to the reader (above)
+                    hostPlaces
                     item={current.item} toast={toast} asksById={asksById}
                     onDismiss={dismiss}
                     // there is no modal to close here: a jump to an agent from
