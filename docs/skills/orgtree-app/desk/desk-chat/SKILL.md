@@ -92,6 +92,8 @@ available to scroll back into. The start-of-conversation marker means the loaded
 history has reached the actual beginning, including on Antigravity agents; it
 does not mean that older rows were merely released from the screen's cache.
 
+Two or more passive system notices in a row fold into one closed **N system notices** line naming their kinds (its hover adds what each change notice changed). The folded rows are not built until the line is expanded, or until a search, reply quote or mention jump reveals a row inside it; this keeps opening a desk with a long transcript, such as a manager's, quick. Expanding or collapsing the line keeps the row being read in place. Text selected in a transcript stays selected while new rows arrive.
+
 The **↓ jump to bottom** card appears only when follow is off and the loaded
 transcript overflows its visible scrollport. It stays hidden when everything
 fits, including after resizing or folding content. This does not change follow

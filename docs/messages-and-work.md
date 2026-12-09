@@ -45,7 +45,7 @@ The **Notice** control makes the next message passive: it waits for a later turn
 
 ## Read the transcript
 
-Chat contains delivered messages, thoughts when supplied, tool calls/results, event cards, attachments and pending messages. Expand a tool row to inspect its arguments and result. A spinner or a call being written is not a completed operation. A live command preview is output so far, not an exit result. When an agent ends its own turn (for example to restart in another session), its interrupt call reads "Ended this turn as requested", not an error, although Claude Code's own log records it as "The user doesn't want to proceed with this tool use".
+Chat contains delivered messages, thoughts when supplied, tool calls/results, event cards, attachments and pending messages. Expand a tool row to inspect its arguments and result. Two or more system notices in a row fold into one **N system notices** line; click it to show them. Folded notices load only when you open the line or a search or jump lands inside it, which keeps long transcripts quick to open, and opening or closing the line keeps your reading position. Text you select stays selected while new rows arrive. A spinner or a call being written is not a completed operation. A live command preview is output so far, not an exit result. When an agent ends its own turn (for example to restart in another session), its interrupt call reads "Ended this turn as requested", not an error, although Claude Code's own log records it as "The user doesn't want to proceed with this tool use".
 
 Project lifecycle notices appear as individual **Project created**, **Project
 retired**, **Project dissolved**, **Project deleted** or **Project restored**
