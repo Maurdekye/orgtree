@@ -36,12 +36,22 @@ new panels and adjust app/panel-ID watcher filters after creation.
 | Include machine-specific watchdogs | No | Sub-choice under watchdogs: file, command, process, stream, MQTT and WebSocket. Recreated paused; check the targets before resuming. |
 | Include audiences | Yes | Active explicit directional grants between saved nodes, plus user and extern grants. Inherited/project-derived routes come from structure. |
 | Include threads | No | Thread presets: the name of each open hub thread that has a binder or weak links among the saved nodes, with those links. Never a contact. See Thread presets below. |
-| Account binding | No | Preferred accounts and saved per-agent fallback overrides; where an account is unavailable at creation, another runnable account is selected. |
+| Account binding | No | Preferred accounts and saved per-agent fallback overrides; see [Account selection and limit warnings](#account-selection-and-limit-warnings) for placement, metered-key exclusions and preview warnings. |
 | Folder scopes | No | Machine-specific agent folders, trimmed to folders held by the new org when used. |
 | Scratch AGENTS.md files | No | Copies this org's shared, team/project and personal standing notes into the template file. Include only secret-free text; limits and refusals are below. |
 
 An unticked group takes normal hire defaults when the template is used. Mail,
 docket items, transcripts and watchdog runtime history are never copied. Live agents and projects are saved; a node without a live saved parent becomes top level. Project Summary is included with charters; its slots and peer-mail policy retain the structural configuration. Projects are free and pass funding through to the nearest agent; the saved spare-credit calculation accounts for their descendants.
+
+## Account selection and limit warnings
+
+When planning or creating an organization from a template, each agent slot resolves its account as follows (language model server slots carry no billing account):
+
+1. **Saved account.** If the slot carries a saved `account` that is signed in, active, allowed and compatible with the chosen model here, that binding is kept—even if it is a named metered API key or currently at its usage limit.
+2. **Automatic selection (no saved account, or saved account cannot run the model here).** Candidates come from an explicitly configured `default_account` (if compatible with the model), the provider's own sign-in (`primary`), and compatible subscription accounts. **Metered non-OpenRouter API keys are excluded from automatic selection** unless explicitly named on that template slot or configured as `default_account`. **OpenRouter** is the exception: OpenRouter API keys are its normal accounts and remain eligible for automatic placement.
+3. **Room first, then soonest reset.** Among eligible candidates, placement ranks accounts with room first (using the balancing rule: resets within 24 hours earliest first, then lower usage, then unread). If every eligible candidate is at its usage limit, the seat is not blocked: placement selects the candidate with the soonest reset time. When a saved account could not be used and another account is substituted, the preview notes `saved account <want> cannot run it here; using <got>`.
+4. **Key-only block note.** If a slot's model (or an override tier you pick) can run here only through a metered non-OpenRouter API key that is neither named on the slot nor configured as `default_account`, template fallback tiers are tried first; if none can staff the seat, the slot is blocked rather than silently billing the key, with the note `only a metered API key can run <tier> here; choose another model or name the key in the template`.
+5. **Per-seat localized limit warning.** Whenever a seat's selected account (saved or automatically placed) is currently at its usage limit, the plan carries a structured `limit_warning` (account ID, usage window, percentage and reset timestamp, never owner email) and the preview displays that warning right under the seat's tier with the reset time formatted in local time. Creation still proceeds with the warning.
 
 ## Watchdogs and audiences
 
