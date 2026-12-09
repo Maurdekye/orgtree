@@ -26,7 +26,7 @@ Projects are transparent for reporting, but ordinary coworker mail uses the actu
 
 The canvas and desk menus expose appropriate Acquire/Drop audience actions, and an agent can request a missing route. A request alone grants nothing. A user audience permits direct questions, mail and deliveries to you. Top-level agents have an intrinsic route; a lower specialist may need a grant or report through its coordinator.
 
-A project can hold a user/agent/project audience that its **direct live agent members** inherit. Nested projects do not relay it deeper. Project-to-project coworker bridges require both projects' peer-mail switches on. Dropping an explicit personal grant leaves an inherited route in place; the desk badge names its project source. Manage that source to remove inherited access.
+A project can hold a user/agent/project audience that its **direct live agent members** inherit. Nested projects do not relay it deeper. Project-to-project coworker bridges require both projects' peer-mail switches on. Dropping an explicit personal grant leaves an inherited route in place; the desk badge names its project source. Manage that source to remove inherited access. When a project gains or loses an audience, the notice its manager receives names the project ("Project @x: …"), so it does not read as the manager's own access.
 
 Writing directly to an agent can give it a user route, but does not add an independent personal grant while it already inherits one. **Acquire audience** is the explicit choice when you want it to keep contact after leaving that project. A project mailbox send or megaphone grants the project a user audience rather than granting every recipient individually.
 
