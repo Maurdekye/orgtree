@@ -26,7 +26,7 @@ If you already have a connected provider, an organization and an agent working o
 The published installer is for **64-bit Windows**. Windows builds are unsigned; macOS and Linux builds remain prototypes.
 
 1. Open the [latest release](https://github.com/Maurdekye/orgtree/releases/latest).
-2. On Windows, download **`Orgtree-Setup-<version>.exe`** and run it. On macOS, download the prototype DMG or ZIP and install or extract **Orgtree.app**. On Linux, download the prototype AppImage (see below for Linux AppImage notes). GitHub's source-code ZIP is for source, not installation.
+2. On Windows, download **`Orgtree-Setup-<version>.exe`** and run it. On macOS, download the prototype DMG or ZIP and install or extract **Orgtree.app**. On Linux, download the prototype AppImage (see below for Linux AppImage notes) or the .deb: `Orgtree-<version>.AppImage` / `orgtree_<version>_amd64.deb` for x64, `Orgtree-<version>-arm64.AppImage` / `orgtree_<version>_arm64.deb` for 64-bit ARM (aarch64, since 4.6.4). The arm64 builds need glibc 2.34 or newer and follow their own update feed, so an arm64 AppImage only ever updates to arm64. Only the AppImage updates itself; a .deb is updated by installing the next one. GitHub's source-code ZIP is for source, not installation.
 3. Open **Orgtree** (from the Start menu on Windows, from **Applications** or the extracted app on macOS, or from your app launcher or AppImage on Linux). The centered Welcome card lets you choose a theme and startup behavior, then create an organization. Narrow windows keep side padding; shorter windows scroll to the remaining actions.
 
 <a id="linux-appimage-without-fuse"></a>
