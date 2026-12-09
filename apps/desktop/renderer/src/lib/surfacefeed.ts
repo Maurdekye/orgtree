@@ -1,0 +1,59 @@
+// A follow-bottom feed on an Orgtree surface that can move to another window (a pop-out, docking back).
+// ORGTREE ONLY: followbottom.ts and usefollowbottom.ts beside it are shared with Hubchat byte for byte; this is not.
+//
+// The module listens on the document and window its scroller was in when it was bound (a mouse release, a blur, a
+// resize), and popout.tsx moves a surface's own DOM nodes into the other window's document. So:
+//  - the surface's document is part of the feed's identity (`useSurfaceDocument`): after a move the feed is bound
+//    again, in the document it is in now;
+//  - the feed's mode and place move with it. popout.tsx puts raw scrollTop values back after a move, but a feed
+//    owns its scrollTop (the module marks its scroller with data-follow), and a raw value is neither "at the newest
+//    item" (rows may have arrived meanwhile) nor the reader's row. popout.tsx asks each owned scroller for its
+//    place before the move (FEED_SAVE) and tells it when to take that place again (FEED_RESTORE: at once, and once
+//    more when the new window's style sheets are in). A following feed is at its newest item again; a reader's row
+//    is where it was.
+import { useCallback, useLayoutEffect, useMemo, useRef } from 'react'
+import { FEED_RESTORE, FEED_SAVE, useSurfaceDocument } from '../popout'
+import type { FollowSnapshot } from './followbottom'
+import { useFollowBottom, type Feed, type FeedOptions } from './usefollowbottom'
+
+const hosts = new WeakMap<Document, number>()
+let count = 0
+/** A name for the document a surface is in, the same for as long as that document lives. */
+function hostOf(doc: Document): string {
+  let id = hosts.get(doc)
+  if (id === undefined) hosts.set(doc, id = ++count)
+  return 'w' + id
+}
+
+/** `useFollowBottom` for a surface that can move between windows: the same feed and the same calls. */
+export function useSurfaceFeed(o: FeedOptions): Feed {
+  const host = hostOf(useSurfaceDocument())
+  const feed = useFollowBottom({ ...o, identity: o.identity + '\u0000' + host })
+  const { scroller: bind, snapshot, restore } = feed
+  // the place taken before a move, kept until the next move: popout.tsx may ask for it back more than once
+  const move = useRef<{ saved: FollowSnapshot | null; wanted: boolean; bound: string; el: HTMLElement | null }>({ saved: null, wanted: false, bound: host, el: null })
+  const listeners = useRef<{ save: () => void; back: () => void } | null>(null)
+  if (!listeners.current) {
+    listeners.current = {
+      save: () => { move.current.saved = snapshot(); move.current.wanted = false },
+      // asked before React has drawn the surface in its new document: the feed is still the one bound to the old
+      // document, and the place is put back by the effect below, on the feed that replaces it
+      back: () => { const m = move.current; m.wanted = true; if (m.saved && m.el && m.bound === hostOf(m.el.ownerDocument)) restore(m.saved) },
+    }
+  }
+  // after the feed's own binding in this commit (useFollowBottom's layout effect runs first)
+  useLayoutEffect(() => {
+    const m = move.current
+    if (m.bound === host) return
+    m.bound = host
+    if (m.wanted && m.saved) restore(m.saved)
+  }, [host, restore])
+  const scroller = useCallback((el: HTMLElement | null) => {
+    const m = move.current, on = listeners.current!
+    if (m.el && m.el !== el) { m.el.removeEventListener(FEED_SAVE, on.save); m.el.removeEventListener(FEED_RESTORE, on.back) }
+    if (el && m.el !== el) { el.addEventListener(FEED_SAVE, on.save); el.addEventListener(FEED_RESTORE, on.back) }
+    m.el = el
+    bind(el)
+  }, [bind])
+  return useMemo(() => ({ ...feed, scroller }), [feed, scroller])
+}

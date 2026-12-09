@@ -206,9 +206,24 @@ function restoreWhenStyled(frame: Window, current: () => boolean, restore: () =>
   return cleanup
 }
 
+/** What a moved surface says to each feed in it that follows its newest item (lib/surfacefeed.ts): take your place
+ *  before the move, and take it again after. Events on the feed's own scroller; they do not bubble. */
+export const FEED_SAVE = 'orgtree-feed-save', FEED_RESTORE = 'orgtree-feed-restore'
+const feedEvent = (el: HTMLElement, type: string) => {
+  const Custom = el.ownerDocument.defaultView?.CustomEvent ?? CustomEvent
+  el.dispatchEvent(new Custom(type))
+}
+
 function preservePosition(root: HTMLElement) {
-  const scrolling = [root, ...root.querySelectorAll<HTMLElement>('*')]
-    .filter((e) => e.scrollTop || e.scrollLeft).map((e) => [e, e.scrollLeft, e.scrollTop] as const)
+  const all = [root, ...root.querySelectorAll<HTMLElement>('*')]
+  // A feed that follows its newest item owns its scrollTop (lib/followbottom.ts marks its scroller with
+  // data-follow): no raw value is put back on it. A raw value is not "at the newest item" when rows arrived
+  // during the move, and it is not the reader's row either; it also read as a scroll nobody made. The feed is
+  // asked for its own place now and told below when to take it again.
+  const feeds = all.filter((e) => e.hasAttribute('data-follow'))
+  for (const el of feeds) feedEvent(el, FEED_SAVE)
+  const scrolling = all
+    .filter((e) => !e.hasAttribute('data-follow') && (e.scrollTop || e.scrollLeft)).map((e) => [e, e.scrollLeft, e.scrollTop] as const)
   const active = root.ownerDocument.activeElement as HTMLInputElement | null
   const focused = active && root.contains(active) ? active : null
   let selection: [number | null, number | null, 'forward' | 'backward' | 'none' | null] | null = null
@@ -221,6 +236,7 @@ function preservePosition(root: HTMLElement) {
       }
     }
     for (const [el, left, top] of scrolling) { el.scrollLeft = left; el.scrollTop = top }
+    for (const el of feeds) if (el.isConnected) feedEvent(el, FEED_RESTORE)
   }
 }
 
