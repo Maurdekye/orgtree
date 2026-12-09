@@ -87,6 +87,18 @@ Restarting interrupts running agent turns. The old engine stops gracefully first
 
 The desktop preference switches do not rewrite agent instructions by themselves. An engine restart can replace local processes; process replacement alone proves neither a provider cache hit nor a miss. Explain the restart's interruption before suggesting immediate application.
 
+<a id="stop-engine"></a>
+
+## Stop engine
+
+**Stop engine** is in the tray (after Restart engine) and in Runtime › **Engine** (**Stop engine…**). It exists so the user can copy the data folder consistently, for example before an update: database migrations and the bundled hub's upgrades are one-way, and a running engine keeps writing its PostgreSQL cluster (`<data>/pg/cluster`) and hub files.
+
+- **Confirmation first.** A native dialog says that every agent stops until the engine starts again and that this is the time to copy the data folder; **Cancel** is the default.
+- **The stop.** It is the installer-upgrade stop without the quit (`apps/desktop/main/engine-stop.ts`, `index.ts` `stopEngineForUser`): the open windows are saved and captured, the stop is announced to the core lifecycle as a planned transition (so the Session 0 host and the lifecycle do not take the engine's exit for a fault and end the desktop), the lifecycle watch stops, and `stopGracefullyForInstaller` stops the managed or Session 0 engine gracefully (Codex/Muse with their durable records). If the engine does not confirm the stop in time, nothing changes and an error says so.
+- **While stopped.** Every Orgtree window shows a self-contained "The Orgtree engine is stopped" page with **Start engine**; popped-out windows close. The tray row reads **Start engine**. Nothing starts the engine on its own: the desktop's core-lifecycle recovery, the poll's reattach-or-spawn, the managed engine's hung-engine restart, maintenance and idle update installs all stand down. The engine's clean exit (code 0) means Task Scheduler's restart-on-failure, the systemd unit (`Restart=on-failure`) and the LaunchAgent (`KeepAlive` `SuccessfulExit=false`) do not restart it, and the boot host ends with it.
+- **Starting again.** **Start engine** (the stopped page, the tray) relaunches Orgtree, which starts the engine as at any launch (on an all-users Windows install through the boot task) and reopens the windows captured at the stop. Reopening Orgtree, or a reboot with Run on boot on, starts it too.
+- **Not an agent tool.** Agents are not offered this action (an exception to agent tool parity): it would stop every agent, the caller included, and no agent could start the engine again. Agents may tell the user where it is and when to use it.
+
 ## Git and GitHub credentials in Session 0
 
 The signed-in desktop or helper relays git HTTPS and GitHub CLI credentials to isolated agent processes without moving the engine. A lookup can take up to 20 seconds; its pipe and engine request have 25/30-second bounds. `[gh-timeout]` reports an unfinished lookup, not proof of a missing login. The command then tries GitHub CLI's native sign-in path. Local `gh --version` and help skip credential lookup. API/network commands still use the bridge, with explicit tokens retaining precedence. No new credential caching is added; general Windows vault access remains isolated. For diagnosis, report elapsed time and the fixed error code without tokens or tool stderr.

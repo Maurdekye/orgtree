@@ -119,6 +119,8 @@ For Muse normal-write agents, actual CLI placement also changes sandbox enforcem
 
 ## Restart only when needed
 
+**Stop engine** (in the tray after Restart engine, and in **App settings > Runtime > Engine**) stops the engine on purpose, so you can copy your data folder while nothing is writing to it, for example before an update. It asks first: every agent stops until you start the engine again. While it is stopped, every Orgtree window shows that the engine is stopped and offers **Start engine**, and nothing starts the engine again on its own. **Start engine** reopens Orgtree, which starts the engine and brings your windows back; reopening Orgtree yourself, or restarting the computer with Run on boot on, starts it too. Agents cannot use Stop engine.
+
 The tray's **Restart engine / Start engine** is the explicit engine recovery control. On an all-users install it uses the boot task even with Run on boot turned off. A task-read failure starts no substitute engine; read the reported reason. A busy restart/update refuses a competing restart, and a click is not a readiness receipt.
 
 Restarting stops active turns and can end dependent jobs. After reconnecting, inspect whether the requested operation already happened. The desktop can show a backend-restart notice with Reload now or a deferral for unsaved work. Other windows can reload automatically. Preserve unfinished edits before choosing Reload.

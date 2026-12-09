@@ -4446,6 +4446,10 @@
     },
     {
      "file": "apps/desktop/renderer/src/canvas/desktopsettings.tsx",
+     "label": "Stop engine"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/desktopsettings.tsx",
      "label": "Current folder"
     },
     {
