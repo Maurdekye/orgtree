@@ -194,10 +194,20 @@ function restoreWhenStyled(frame: Window, current: () => boolean, restore: () =>
       cleanup()
     })
   }
+  // A LINK'S `error` IS NOT ALWAYS ITS SHEET'S (docket pop-out-sometimes-fails-with-window-styling-fail, USER 2026-12-09
+  // maa28ac9569ba "fix it"): Chromium also fires it when the sheet loaded and only an @import inside it failed, and
+  // then the sheet keeps its own rules, as the main window's copy of it does. Every refusal measured in the mounted
+  // proof was that. Only a sheet that did not load (none, or empty, which is how Chromium leaves a failed one) or one
+  // that cannot be read returns the surface.
+  const unstyled = (link: HTMLLinkElement) => {
+    try { return !link.sheet || link.sheet.cssRules.length === 0 } catch { return true }
+  }
   const error = (event: Event) => {
-    if (!ended && current() && (event.target as Element | null)?.matches?.('link[rel="stylesheet"]')) {
-      cleanup(); failed()
-    }
+    const link = event.target as HTMLLinkElement | null
+    if (ended || !current() || !link?.matches?.('link[rel="stylesheet"]')) return
+    if (unstyled(link)) { cleanup(); failed(); return }
+    // styled by its own rules: this `error` ends its loading as `load` would, so the waiting restore is looked at again
+    ready()
   }
   doc.addEventListener('load', ready, true); doc.addEventListener('error', error, true)
   // Capture is required: the surface's React boundary stops bubbling input.
