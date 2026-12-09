@@ -8,6 +8,8 @@ Up: [orgtree-providers](../SKILL.md)
 
 The Providers account list identifies each login/key with its account label/identity and tint, sign-in standing, Active state, bound-agent count and management controls. Native/default rows and registered rows are distinct; a native profile cannot be removed.
 
+A provider group's header shows a **preview** tag when the provider's harness is installed and enabled but no account in it can hire yet (none signed in). A signed-in registered account counts, as it does for hiring, and so it does for Quick chat's model tokens; both read it the same way with an engine older than 4.6.0 (4.6.1).
+
 ## Active and account identity
 
 Registered Active is app-wide `accounts/{id}/enabled`, default active for a new account. Inactive rows remain stored and inspectable but do not serve inference/fallback; an affected agent can wait at its next admission. Native Active is the subscription-inference control, whose home is [API-key fallback and subscription inference](../api-key-fallback/SKILL.md). Org allowlists are another layer.
