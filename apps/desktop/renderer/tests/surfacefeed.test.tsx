@@ -4,7 +4,7 @@
 // get raw scrollTop values put back: on a feed that is neither "at the newest row" nor the reader's row, and the
 // module took it for a scroll nobody made. A probe feed with the scroll geometry jsdom does not have (rows of
 // 40 px in a 120 px view). DOM facts are asserted as scalars (the runner's memory guard).
-import { flush, inAct, mountView } from './harness'
+import { fireResize, flush, inAct, mountView } from './harness'
 import { installBridge, removeBridge } from './shellbridge'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
@@ -30,24 +30,36 @@ function Probe({ rows }: { rows: string[] }) {
 }
 const names = (n: number) => Array.from({ length: n }, (_, i) => 'r' + (i + 1))
 
-/** the probe's scroller with a browser's geometry; `host` finds it (it may be in another document) */
-function geometry(t: TestContext, host: HTMLElement) {
-  let top = 0
+/** the probe's scroller with a browser's geometry; `host` finds it (it may be in another document).
+ *  `moves`: as in a browser, the scroll position is gone the moment the surface's nodes are put under another
+ *  parent (a pin moves them inside the document), and no event says so. */
+function geometry(t: TestContext, host: HTMLElement, moves = false) {
+  let top = 0, flat = false
+  let home: Element | null | undefined
+  const moved = () => {
+    if (!moves) return
+    const now = host.closest('.movable-surface')?.parentElement ?? null
+    if (home !== undefined && now !== home) top = 0
+    home = now
+  }
   const rows = () => [...host.querySelectorAll<HTMLElement>('[data-follow-row]')]
   const height = () => rows().length * ROW
-  const bottom = () => Math.max(0, height() - VIEW)
+  // `flat`: a layout in which nothing overflows yet (a window whose style sheets or sizes are still to come)
+  const view = () => (flat ? Math.max(VIEW, height()) : VIEW)
+  const bottom = () => Math.max(0, height() - view())
   Object.defineProperties(host, {
-    scrollHeight: { configurable: true, get: height }, clientHeight: { configurable: true, get: () => VIEW },
-    scrollTop: { configurable: true, get: () => top, set: (v: number) => { top = Math.max(0, Math.min(v, bottom())) } },
+    scrollHeight: { configurable: true, get: height }, clientHeight: { configurable: true, get: view },
+    scrollTop: { configurable: true, get: () => { moved(); return top }, set: (v: number) => { moved(); top = Math.max(0, Math.min(v, bottom())) } },
   })
   // every realm's elements: the surface may be in another window's document
   const restores: (() => void)[] = []
   const patch = (proto: HTMLElement) => {
     const rect = proto.getBoundingClientRect
     proto.getBoundingClientRect = function (this: HTMLElement) {
+      moved()
       if (this.hasAttribute('data-follow-row')) return box(rows().indexOf(this) * ROW - top, ROW)
       if (this.classList.contains('probe-rows')) return box(-top, height())
-      if (this === host) return box(0, VIEW)
+      if (this === host) return box(0, view())
       return rect.call(this)
     }
     restores.push(() => { proto.getBoundingClientRect = rect })
@@ -55,10 +67,12 @@ function geometry(t: TestContext, host: HTMLElement) {
   patch(window.HTMLElement.prototype)
   t.after(() => { for (const r of restores) r() })
   return {
-    patch, bottom, top: () => top, mode: () => host.getAttribute('data-follow'),
+    patch, bottom, top: () => { moved(); return top }, mode: () => host.getAttribute('data-follow'),
     offset: (id: string) => { const r = rows().find(x => x.dataset.followRow === id); return r ? rows().indexOf(r) * ROW - top : NaN },
     /** what a browser does to a moved element: its scroll position is gone, and no event says so */
     dropped: () => { top = 0 },
+    /** the layout in which nothing overflows (and the browser's clamp that comes with it), or the real one again */
+    flat: (on: boolean) => { flat = on; top = Math.min(top, bottom()) },
     scroll: async (next: number) => inAct(async () => { host.scrollTop = next; host.dispatchEvent(new (host.ownerDocument.defaultView as unknown as typeof globalThis).Event('scroll')); await flush(2) }),
     wheel: async (deltaY: number) => inAct(() => { host.dispatchEvent(new (host.ownerDocument.defaultView as unknown as typeof globalThis).WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY })) }),
   }
@@ -153,4 +167,105 @@ test('a real pop-out asks the feed for its place before the move and gives it ba
   await inAct(async () => { host.dispatchEvent(new (dom.window as unknown as typeof globalThis).CustomEvent(FEED_RESTORE)); await flush(2) })
   assert.equal(g.offset('r3'), off, 'and again after the late layout')
   assert.equal(g.mode(), 'reading')
+})
+
+// ------------------------------------------------------------------------------- moved inside its own document
+// "pin this to the window" and "unpin" put the surface's nodes under another parent in the same document
+// (MovableSurface `place`). A browser drops the scroll position of every node that is moved, and no event says so.
+// Measured in Chromium 152 on the chats panel (2026-12-09, tests/follow-proof.mjs): a chat that followed stood at
+// the top of its history after the pin, as a reader, 3,391 px from its newest message; a reader put back in the
+// middle stood at the top too.
+test('a window pinned to the main window, and put back: its feed follows at the newest row, and a reader keeps their row', async t => {
+  localStorage.clear(); forgetModalPins(); forgetModalOpenCache(); resetActionDocument(); endWindowExit()
+  const view = await mountView(<CurrentOrg.Provider value="org"><PinFrame kind="feed-fixture" title="Fixture" panel="settings" close={() => {}}>
+    <Probe rows={names(10)} /></PinFrame></CurrentOrg.Provider>, el => el)
+  t.after(async () => { await view.unmount(); localStorage.clear(); forgetModalPins(); forgetModalOpenCache(); endWindowExit(); resetActionDocument() })
+  const host = view.el.querySelector<HTMLElement>('.probe')!
+  assert.ok(host, 'the probe feed is in the modal')
+  const g = geometry(t, host, true)
+  const parent = () => host.closest('.movable-surface')?.parentElement ?? null
+  // what the browser tells the feed after a move, as after any change: its box was laid out again, and it scrolled
+  const told = () => inAct(async () => { fireResize(host); host.dispatchEvent(new window.Event('scroll')); await flush(2) })
+  await inAct(async () => { host.dispatchEvent(new window.Event('scroll')); await flush(2) })
+  assert.equal(g.top(), g.bottom(), 'POSITIVE CONTROL: following at the newest row')
+  const centred = parent()
+  const pin = document.querySelector<HTMLButtonElement>('button[aria-label="pin this to the window"]')
+  assert.ok(pin, 'POSITIVE CONTROL: the window can be pinned')
+  await inAct(async () => { pin.click(); await flush(6) })
+  await told()
+  const pinned = parent()
+  assert.equal(pinned !== null && pinned !== centred, true, 'POSITIVE CONTROL: the pin put the surface under another parent')
+  assert.equal(host.ownerDocument === document, true, 'POSITIVE CONTROL: in the same document')
+  assert.equal(g.mode(), 'following', 'the pinned feed still follows')
+  assert.equal(g.top(), g.bottom(), 'at its newest row')
+  // a reader, put back in the middle
+  await g.wheel(-1); await g.scroll(80)
+  const off = g.offset('r3')
+  assert.equal(g.mode(), 'reading', 'POSITIVE CONTROL: reading')
+  const unpin = document.querySelector<HTMLButtonElement>('button[aria-label="unpin this window"]')
+  assert.ok(unpin, 'POSITIVE CONTROL: the window can be put back')
+  await inAct(async () => { unpin.click(); await flush(6) })
+  await told()
+  assert.equal(parent() !== pinned, true, 'POSITIVE CONTROL: the unpin moved the surface again')
+  assert.equal(g.mode(), 'reading', 'still reading')
+  assert.equal(g.offset('r3'), off, 'the row the reader is on is where it was')
+})
+
+// --------------------------------------------------------------------- a layout that settles after the move
+// The other window's style sheets load after the surface's nodes are in it, and the surface sizes its own box
+// there a frame or more after that. popout.tsx gives the place back at once and once more when the sheets are in:
+// both may come before the feed's box has its size (measured, tests/follow-proof.mjs: the second came while
+// nothing overflowed yet in 2 of 7 runs, and the reader stood 47 px from the top of the chat's history afterwards).
+const settles = async (t: TestContext) => {
+  const other = document.implementation.createHTMLDocument('another window')
+  const view = await mountView(<SurfaceDocumentOwner owner={document}><Probe rows={names(12)} /></SurfaceDocumentOwner>, el => el)
+  t.after(() => view.unmount())
+  const host = view.el.querySelector<HTMLElement>('.probe')!
+  const g = geometry(t, host)
+  await inAct(async () => { await view.render(<SurfaceDocumentOwner owner={document}><Probe rows={names(13)} /></SurfaceDocumentOwner>); await flush(2) })
+  await g.wheel(-1); await g.scroll(100)
+  const off = g.offset('r4')
+  assert.equal(g.mode(), 'reading', 'POSITIVE CONTROL: the reader reads above the newest row')
+  assert.equal(off, 20, 'POSITIVE CONTROL: with r4 20 px under the top edge')
+  // the move: the place is asked for, the nodes move into a window where nothing overflows yet, the place is given
+  // back (at once, and again when the sheets are in), and only then the feed's box gets its size
+  say(host, FEED_SAVE)
+  g.dropped(); g.flat(true)
+  say(host, FEED_RESTORE)
+  await inAct(async () => { await view.render(<SurfaceDocumentOwner owner={other}><Probe rows={names(13)} /></SurfaceDocumentOwner>); await flush(2) })
+  say(host, FEED_RESTORE)
+  await inAct(async () => { await flush(2) })
+  assert.equal(g.top(), 0, 'POSITIVE CONTROL: no place could be taken in the layout without overflow')
+  return { host, g, off }
+}
+
+test('a moved feed takes the reader\'s place again when its box gets its size after the move', async t => {
+  const { host, g, off } = await settles(t)
+  g.flat(false)
+  await inAct(async () => { fireResize(host); await flush(2) })
+  assert.equal(g.mode(), 'reading', 'still reading')
+  assert.equal(g.offset('r4'), off, 'the row the reader was on is where it was, in the layout that stayed')
+})
+
+test('never sticky: a reader who scrolled after the move is not taken back by a late change of the layout', async t => {
+  const { host, g } = await settles(t)
+  g.flat(false)
+  await inAct(async () => { fireResize(host); await flush(2) })
+  await g.wheel(-1); await g.scroll(40)
+  assert.equal(g.top(), 40, 'POSITIVE CONTROL: the reader went elsewhere')
+  await inAct(async () => { fireResize(host); fireResize(host.firstElementChild!); await flush(2) })
+  assert.equal(g.top(), 40, 'and stays there')
+  assert.equal(g.mode(), 'reading')
+})
+
+test('never sticky: the place saved at a move is taken again only while the layout settles (three seconds)', async t => {
+  const { host, g, off } = await settles(t)
+  const now = Date.now
+  t.after(() => { Date.now = now })
+  Date.now = () => now() + 3500
+  g.flat(false)
+  await inAct(async () => { fireResize(host); await flush(2) })
+  assert.equal(g.mode(), 'reading')
+  assert.notEqual(g.offset('r4'), off, 'a change of the layout this long after the move is an ordinary one: the feed keeps the row it shows')
+  assert.equal(g.top(), 0)
 })
