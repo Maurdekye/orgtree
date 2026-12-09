@@ -183,7 +183,7 @@ with their originating canvas, floating, pinned or popped-out reading surface.
 
 A dropdown opens its list inside the Orgtree window, in the app's own colors,
 on every platform. The list always stays within the window, so it opens upward
-near the bottom edge. A closed dropdown is as wide as its current choice.
+near the bottom edge. It looks like the right-click menu: a tick marks the current choice, models are grouped under a small provider name, and the list opens scrolled to the current choice. A closed dropdown is as wide as its current choice. Lists that allow several choices are unchanged.
 
 With the keyboard: on a focused dropdown, **Up** and **Down** change the choice
 without opening the list, and **Home** and **End** jump to the first and last
