@@ -63,7 +63,7 @@ Orgtree keeps the program launches it needs for status checks, credential helper
 
 On every launch Orgtree prepares the graphics card's shaders before you first switch desks: 15 seconds after launch, once you have been idle for 5 seconds (or 30 seconds later at the latest, even if you are busy), it draws a sample canvas in a window that is never shown, then closes it. Set `ORGTREE_SHADER_WARMUP=0` to turn it off.
 
-Right-click Orgtree's **system-tray icon** to check for updates, see download progress and choose **Update now** when the download is ready. The update can be completed from that menu.
+Right-click Orgtree's **system-tray icon** to check for updates, see download progress and choose **Update now** when the download is ready. The update can be completed from that menu. If an update fails or is cancelled partway, Setup puts Orgtree's startup tasks back as they were and records the failure in `orgtree-installer.log` (beside Setup, or in `%TEMP%`); it does not restore files it already replaced, so run Setup again to finish the installation, and keep that log if the repair fails (see [Getting started](getting-started.md)).
 
 **Automatic updates** are on by default where the installation supports unattended updates. Turn them off in the tray menu or **App settings > Runtime** to stop background checks and idle installation. Manual update controls remain available. A download already in progress may finish; an installation already started completes.
 
