@@ -1,7 +1,8 @@
 // The page follow-proof.mjs walks: one of Orgtree's follow-bottom feeds, real and alone on the page, over the
 // driver's fake engine. `?surface=helper|files|chats|desk`. Nothing here knows how a feed follows: the page only
-// mounts the surface the app mounts and hands the walker two ways to tell the app that the engine has news
-// (`bump`, the app's own live bus, and `refreshDesk`, the conversation store's own refresh).
+// mounts the surface the app mounts and hands the walker the ways the app is told that the engine has news
+// (`bump`, the app's own live bus; `refreshDesk`, the conversation store's own refresh; and `think`, the store's
+// own entry for the engine's live events, with the next piece of a thought that is being written).
 //
 // The other window of a pop-out is an <iframe> of this page: window.open is answered with its window, so the app's
 // real pop-out code (popout.tsx) writes that window's document, copies the style sheets and adopts the surface's
@@ -15,7 +16,7 @@ import { AgentFilesView } from '../src/canvas/files'
 import { DeskChat } from '../src/canvas/desk'
 import { syncFastModes } from '../src/canvas/fastmode'
 import { bumpLive } from '../src/livebus'
-import { refreshConvo } from '../src/convo'
+import { ingestStream, refreshConvo } from '../src/convo'
 // (the driver answers this import with an empty log where the source has no such module: the red phase)
 import { scrollLog } from '../src/lib/followbottom'
 import type { CanvasNode } from '../src/canvas/shared'
@@ -41,8 +42,9 @@ const tree = {
 const writer = { id: 'writer', generation: 1, state: 'live', tier: 'haiku', children: [], seat: 1, grant: 0, free: 0,
   scope: { tools: {}, add_dirs: [] } } as unknown as CanvasNode
 
-declare global { interface Window { __proof: { surface: string; bump(): void; refreshDesk(): Promise<void>; toasts: string[]; errors: string[]; log(): string[] } } }
+declare global { interface Window { __proof: { surface: string; bump(): void; refreshDesk(): Promise<void>; think(text: string): void; toasts: string[]; errors: string[]; log(): string[] } } }
 window.__proof = { surface, bump: bumpLive, refreshDesk: () => refreshConvo('mine', 'writer', { force: true }), toasts: [], errors: [],
+  think: (text) => ingestStream('mine', { node: 'writer', kind: 'thinking', text, t: Date.now(), event_id: 'th1' }),
   // the feeds' own record of what they saw and decided (numbers and fixed words), for a check that fails
   log: () => scrollLog().map(l => `${l.t} f${l.f} ${l.m} ${l.e}${l.n ? ' ' + l.n : ''}${l.k ? ' x' + l.k : ''} y${l.y}/${l.x} r${l.r}`) }
 const toast: ToastFn = (lines) => { window.__proof.toasts.push(...(lines ?? [])) }

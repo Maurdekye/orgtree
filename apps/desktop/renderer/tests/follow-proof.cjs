@@ -9,7 +9,7 @@ const SURFACES = {
   files: { what: 'files', sel: '.agent-files-scroll', pill: '.jumpbottom', item: 'li[data-delivery-id]', news: 'bump' },
   chats: { what: 'chats', sel: '.dm-timeline', pill: '.dm-jump', item: '.dm-msg', news: 'bump', open: '.dm-row[data-dm-chat="worker"]', pins: true },
   popout: { what: 'chats', sel: '.dm-timeline', pill: '.dm-jump', item: '.dm-msg', news: 'bump', open: '.dm-row[data-dm-chat="worker"]', moves: true },
-  desk: { what: 'desk', sel: '.msgs-wrap .msgs', pill: '.msgs-wrap .jumpbottom', item: '[data-transcript-row]', news: 'desk' },
+  desk: { what: 'desk', sel: '.msgs-wrap .msgs', pill: '.msgs-wrap > .jumpbottom', item: '[data-transcript-row]', news: 'desk' },
 }
 
 module.exports = async (page, ctx) => {
@@ -74,15 +74,27 @@ module.exports = async (page, ctx) => {
     }
   })
 
+  const checker = (name) => (id, title, ok, detail, withLog = false) => {
+    const row = { surface: name, name: id, title, ok: !!ok, detail }
+    out.checks.push(row); page.log(`${name} ${id} ${ok ? 'ok' : 'FAILED'} ${JSON.stringify(detail)}`)
+    // what the feed itself saw and decided on the way to a failure (empty where the source keeps no such log)
+    if (!ok || withLog) tails.push(page.eval(() => window.__proof.log().slice(-70)).then(log => { row.log = log }, () => {}))
+  }
+  const touch = (type, x, y) => page.cdp('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y, id: 1 }] })
+  /** a finger down at (x, y), moved dy px (down the screen = toward older items) in steps, rested, lifted */
+  const drag = async (x, y, dy, step) => {
+    await touch('touchStart', x, y)
+    const n = Math.ceil(Math.abs(dy) / step)
+    for (let i = 1; i <= n; i++) { await page.sleep(16); await touch('touchMove', x, y + Math.sign(dy) * Math.min(Math.abs(dy), i * step)) }
+    await page.sleep(180)   // the finger rests: no fling follows
+    await touch('touchEnd', x, y); await page.sleep(350)
+  }
+  const near = (a, b, by) => Math.abs(a - b) <= by
+
   const walk = async (name) => {
     const S = SURFACES[name]
     let frame = false
-    const check = (id, title, ok, detail, withLog = false) => {
-      const row = { surface: name, name: id, title, ok: !!ok, detail }
-      out.checks.push(row); page.log(`${name} ${id} ${ok ? 'ok' : 'FAILED'} ${JSON.stringify(detail)}`)
-      // what the feed itself saw and decided on the way to a failure (empty where the source keeps no such log)
-      if (!ok || withLog) tails.push(page.eval(() => window.__proof.log().slice(-70)).then(log => { row.log = log }, () => {}))
-    }
+    const check = checker(name)
     const geo = () => page.eval((sel, f) => window.__w.geo(sel, f), S.sel, frame)
     const last = () => page.eval((sel, item, f) => window.__w.last(sel, item, f), S.sel, S.item, frame)
     const pill = () => page.eval((p, f) => window.__w.pill(p, f), S.pill, frame)
@@ -113,15 +125,6 @@ module.exports = async (page, ctx) => {
       return !!seen
     }
     const wheel = async (dy) => { const g = await geo(); await page.cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x: g.x, y: g.y, deltaX: 0, deltaY: dy }); await page.sleep(450) }
-    const touch = (type, x, y) => page.cdp('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y, id: 1 }] })
-    /** a finger down at (x, y), moved dy px (down the screen = toward older items) in steps, rested, lifted */
-    const drag = async (x, y, dy, step) => {
-      await touch('touchStart', x, y)
-      const n = Math.ceil(Math.abs(dy) / step)
-      for (let i = 1; i <= n; i++) { await page.sleep(16); await touch('touchMove', x, y + Math.sign(dy) * Math.min(Math.abs(dy), i * step)) }
-      await page.sleep(180)   // the finger rests: no fling follows
-      await touch('touchEnd', x, y); await page.sleep(350)
-    }
     /** back to the newest item by the reader's own doing: the jump control where there is one, else the wheel */
     const toEnd = async () => {
       const p = await pill()
@@ -132,7 +135,6 @@ module.exports = async (page, ctx) => {
       if ((await geo()).mode === 'reading') await wheel(240)
       return settle(1500)
     }
-    const near = (a, b, by) => Math.abs(a - b) <= by
 
     await control('/control/reset')
     await page.goto('/?surface=' + name)
@@ -157,11 +159,12 @@ module.exports = async (page, ctx) => {
       const arrival = () => page.eval(() => { const err = document.querySelector('.popout-error'); return { error: err ? err.textContent : null, errors: (window.__proof.errors || []).slice(-6), seen: (window.__arrival || []).slice(0, 60) } })
       // The pop-out may be refused by the app itself: its style code returns a surface whose cloned style sheet
       // reports an error ("Window styling failed", popout.tsx failure route 3; measured here in 2 of about 35
-      // runs, with the reader's place kept at home each time). That is the pop-out's matter, not a feed's: the
-      // button is pressed again, at most three times, and each refusal is recorded.
+      // runs, with the reader's place kept at home each time; three times in a row in one run of the integrator's).
+      // That is the pop-out's matter, not a feed's: the button is pressed again once the other window has been
+      // quiet for a while, at most six times, and each refusal is recorded.
       let moved = false
       const refused = []
-      for (let attempt = 1; attempt <= 3 && !moved; attempt++) {
+      for (let attempt = 1; attempt <= 6 && !moved; attempt++) {
         const button = await page.waitFor('button[aria-label="Open in new window"]', { timeout: 10000 })
         // what the other window's document goes through while the surface arrives (its style sheets, the feed's
         // box): kept with a check that fails
@@ -180,7 +183,7 @@ module.exports = async (page, ctx) => {
         // in the other window, and still there a moment later
         moved = !!(await until('the panel in the other window', there, 6000))
         if (moved) { await page.sleep(900); moved = !!(await there()) }
-        if (!moved) { const why = (await arrival()).error; refused.push(why || 'no notice'); if (!why) break; await page.sleep(900) }
+        if (!moved) { const why = (await arrival()).error; refused.push(why || 'no notice'); if (!why) break; await page.sleep(1800) }
       }
       out.facts[name].popout = { refused }
       const diag = moved ? null : await page.eval(() => { const d = document.getElementById('other').contentDocument; return { toasts: window.__proof.toasts.slice(-4), otherBody: d && d.body ? d.body.children.length : -1, otherHtml: d && d.body ? d.body.innerHTML.slice(0, 300) : '', title: d && d.title, here: !!document.querySelector('.dm-timeline'), buttons: [...document.querySelectorAll('button[aria-label]')].map(b => b.getAttribute('aria-label')).slice(0, 12) } })
@@ -386,9 +389,174 @@ module.exports = async (page, ctx) => {
     await page.screenshot(`${name}-end`)
   }
 
+  // ------------------------------------------------------------------------- the live boxes inside a desk row
+  // A desk whose turn runs: the output of a shell call that is still running (its row opened, as a reader opens
+  // it) and a thought that is being written. Each box is capped and scrolls inside, and follows its own tail
+  // (decision 3). The wheel and the finger land on the box itself; the desk around it is watched all the way.
+  const walkLive = async () => {
+    const name = 'live', DESK = '.msgs-wrap .msgs', SHELL = '.msgs .tool-live-output pre', THOUGHT = '.msgs .thoughtbody.live'
+    const SHELL_PILL = '.msgs .tool-live-output .jumpbottom', THOUGHT_PILL = '.msgs .live-tail-thought .jumpbottom', DESK_PILL = '.msgs-wrap > .jumpbottom'
+    const check = checker(name)
+    const geo = (sel) => page.eval((s) => window.__w.geo(s, false), sel)
+    const shown = (sel) => page.eval((s) => window.__w.pill(s, false), sel)
+    const settle = async (sel, max = 3000) => {
+      let prev = await geo(sel)
+      const end = Date.now() + max
+      while (Date.now() < end) {
+        await page.sleep(160)
+        const cur = await geo(sel)
+        if (cur && prev && Math.abs(cur.top - prev.top) < 0.01 && cur.height === prev.height) return cur
+        prev = cur
+      }
+      return prev
+    }
+    /** the call's output goes on: it has `n` lines now, and the app is told the way the app is told */
+    const output = async (n) => {
+      const before = await geo(SHELL)
+      await control(`/control/live?shell=${n}`)
+      await page.eval(() => window.__proof.refreshDesk())
+      const grown = await until('more output', async () => { const g = await geo(SHELL); return !!g && (!before || g.height !== before.height) }, 7000)
+      await page.sleep(350)
+      return !!grown
+    }
+    const wheelAt = async (sel, dy) => { const g = await geo(sel); await page.cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x: g.x, y: g.y, deltaX: 0, deltaY: dy }); await page.sleep(450) }
+    /** the middle of the box is inside the desk's own box: what the wheel and the finger land on is the box */
+    const inView = (g, desk) => !!g && !!desk && g.y > desk.box[0] + 4 && g.y < desk.box[0] + desk.box[1] - 4
+    const inBox = (pill, g) => !!pill && !!g && pill.y > g.box[0] && pill.y < g.box[0] + g.box[1]
+    const press = async (sel) => { const p = await shown(sel); if (p) { await page.click({ x: p.x, y: p.y }); await page.sleep(400) } return !!p }
+    const deskToEnd = async () => { await press(DESK_PILL); return settle(DESK, 1500) }
+
+    await control('/control/reset')
+    await control('/control/live?shell=4')
+    await page.goto('/?surface=live')
+    await page.sleep(400)
+    await install()
+    await page.waitFor(DESK, { timeout: 30000 })
+    await page.sleep(600)
+    out.facts[name] = { dpr: await page.eval(() => window.devicePixelRatio) }
+    // the reader opens the running call's row: its live output shows
+    const row = await until('the running call', () => page.eval(() => {
+      const all = document.querySelectorAll('.msgs .tchip .tline'), b = all[all.length - 1]
+      if (!b) return null
+      const r = b.getBoundingClientRect()
+      return { x: r.left + 24, y: r.top + r.height / 2 }
+    }), 15000)
+    if (row) { await page.click({ x: row.x, y: row.y }); await page.sleep(500) }
+    if (!(await until('the live output', () => geo(SHELL), 8000))) { check('fixture', 'the running shell call shows its live output', false, { row }); await page.screenshot(`${name}-no-output`); return }
+
+    // ----------------------------------------------------------------------------------- live shell output
+    await output(30); await output(60)
+    let s = await settle(SHELL), d = await geo(DESK)
+    out.facts[name].shell = { client: s.client, max: s.max, box: s.box, marked: s.mode }
+    out.facts[name].desk = { client: d.client, max: d.max, marked: d.mode }
+    if (!(s.max > 80)) { check('fixture', 'the live output is taller than its box', false, s); return }
+    check('shell-follows', 'the live output of a running shell stands at its newest line', s.gap <= 1.5, { gap: s.gap, max: s.max, mode: s.mode })
+    check('desk-follows-the-box', 'and the desk around it at its newest row', d.gap <= 1.5 && inView(s, d), { gap: d.gap, mode: d.mode, inView: inView(s, d) })
+    await wheelAt(SHELL, -100)
+    const s1 = await geo(SHELL), d1 = await geo(DESK)
+    check('shell-wheel-up-moves', 'one real wheel notch up inside the live output moves its text', s1.top < s.top - 20, { from: s.top, to: s1.top })
+    check('shell-wheel-is-the-box-own', 'and leaves the desk around it where it was, following', near(d1.top, d.top, 0.7) && d1.mode !== 'reading', { desk: [d.top, d1.top, d1.mode] })
+    await output(75); await page.sleep(1600); await output(90)
+    const s2 = await geo(SHELL), d2 = await geo(DESK)
+    check('shell-reader-stays', 'the reader stays where they scrolled to through two more frames of output', s1.top < s.top - 20 && near(s2.top, s1.top, 0.7) && s2.gap > s1.gap + 100, { top: [s1.top, s2.top], gap: [s1.gap, s2.gap], mode: s2.mode })
+    const sp = await shown(SHELL_PILL)
+    check('shell-pill-shows', 'the jump pill shows inside the live output for a reader above its end', inBox(sp, s2), { pill: sp, box: s2.box })
+    check('desk-still-follows', 'the desk still follows while the reader reads inside the box', d2.gap <= 1.5 && d2.mode !== 'reading', { gap: d2.gap, mode: d2.mode })
+    await page.screenshot(`${name}-shell-reading`)
+    const pressed = await press(SHELL_PILL)
+    const s3 = await geo(SHELL)
+    await output(100)
+    const s4 = await geo(SHELL)
+    check('shell-pill-returns', 'the pill goes to the newest line and leaves, and the next output is followed', pressed && s3.gap <= 1.5 && s4.gap <= 1.5 && !(await shown(SHELL_PILL)), { pressed, afterPill: s3.gap, afterOutput: s4.gap, mode: s4.mode })
+    // the reader's own way back: the wheel down to the end of the box
+    await wheelAt(SHELL, -100)
+    const b1 = await geo(SHELL)
+    for (let i = 0; i < 12 && (await geo(SHELL)).gap > 1; i++) await wheelAt(SHELL, 240)
+    await output(110)
+    const s5 = await geo(SHELL)
+    check('shell-wheel-back-follows', 'scrolled up and back down to its end by the real wheel, the live output is followed again', b1.gap > 20 && s5.gap <= 1.5, { up: b1.gap, gap: s5.gap, mode: s5.mode })
+    // a real finger inside the box
+    const f0 = await geo(SHELL), df0 = await geo(DESK)
+    await drag(f0.x, f0.y, 40, 4)
+    const f1 = await geo(SHELL), df1 = await geo(DESK)
+    await output(120)
+    const f2 = await geo(SHELL)
+    check('shell-finger-moves', 'a real finger\'s drag of 40 px toward older lines inside the live output moves its text; it stays through more output, and the desk is not moved',
+      f1.top < f0.top - 5 && near(f2.top, f1.top, 0.7) && f2.gap > f1.gap + 20 && near(df1.top, df0.top, 0.7) && df1.mode !== 'reading', { box: [f0.top, f1.top, f2.top], gap: [f1.gap, f2.gap], desk: [df0.top, df1.top, df1.mode] })
+    await press(SHELL_PILL)
+    // a move up that no input announced
+    await output(125)
+    const n0 = await geo(SHELL)
+    await page.eval((sel) => { const el = document.querySelector(sel); el.scrollTop = el.scrollTop - 12 }, SHELL); await page.sleep(250)
+    const n1 = await geo(SHELL)
+    await output(135)
+    const n2 = await geo(SHELL)
+    check('shell-no-input-stays', 'a 12 px move up inside the live output that no input announced (a selection drag, find in page) is not pulled back by the next output',
+      n0.gap <= 1.5 && n1.top < n0.top - 5 && near(n2.top, n1.top, 0.7) && n2.gap > 20, { top: [n0.top, n1.top, n2.top], gap: [n0.gap, n2.gap], mode: n2.mode })
+    // AT ITS TOP THE BOX HANDS THE WHEEL ON: the desk around it moves, and lets go, as for any wheel up on the desk
+    for (let i = 0; i < 40 && (await geo(SHELL)).top > 0.5; i++) await wheelAt(SHELL, -240)
+    await page.sleep(900)   // a new wheel gesture, not the one that scrolled the box
+    const c0 = await geo(DESK), cb = await geo(SHELL)
+    await wheelAt(SHELL, -100)
+    const c1 = await geo(DESK)
+    check('box-at-its-top-hands-on', 'with the live output at its top, the next wheel notch up moves the desk, which lets go', cb.top <= 0.5 && inView(cb, c0) && c1.top < c0.top - 20 && c1.mode !== 'following', { box: cb.top, desk: [c0.top, c1.top, c1.mode] })
+    d = await deskToEnd()
+    check('desk-returns', 'the desk\'s own pill takes the desk back to its newest row', d.gap <= 1.5 && d.mode !== 'reading', { gap: d.gap, mode: d.mode })
+
+    // ------------------------------------------------------------------------------------- live thinking
+    // (a thought reaches the desk as the engine's live events, a piece at a time, and the store keeps its last
+    // 2,000 characters: once it is longer than that its text rolls, cut at the head as it grows at the tail)
+    let thoughts = 0
+    const think = async (to) => {
+      let text = ''
+      for (; thoughts < to; thoughts++) text += `Step ${thoughts + 1}: the two exports differ, so compare them line by line.\n`
+      await page.eval((t) => window.__proof.think(t), text)
+      await page.sleep(450)
+    }
+    await think(6)
+    if (!(await until('the live thought', () => geo(THOUGHT), 8000))) { check('fixture-thought', 'the running turn shows its live thought', false, {}); await page.screenshot(`${name}-no-thought`); return }
+    await think(20); await think(40)
+    let t = await settle(THOUGHT)
+    out.facts[name].thought = { client: t.client, max: t.max, box: t.box, marked: t.mode }
+    if (!(t.max > 80)) { check('fixture-thought', 'the live thought is taller than its box', false, t); return }
+    await think(50)
+    const tr = await geo(THOUGHT)
+    d = await geo(DESK)
+    check('thought-follows', 'live thinking stands at its newest line, also while its text rolls', t.gap <= 1.5 && tr.gap <= 1.5, { gap: [t.gap, tr.gap], max: [t.max, tr.max], mode: tr.mode })
+    check('desk-follows-the-thought', 'and the desk around it at its newest row', d.gap <= 1.5 && inView(tr, d), { gap: d.gap, mode: d.mode, inView: inView(tr, d) })
+    await wheelAt(THOUGHT, -100)
+    const t1 = await geo(THOUGHT), dt1 = await geo(DESK)
+    check('thought-wheel-up-moves', 'one real wheel notch up inside live thinking moves its text, and leaves the desk where it was, following',
+      t1.top < tr.top - 20 && near(dt1.top, d.top, 0.7) && dt1.mode !== 'reading', { from: tr.top, to: t1.top, desk: [d.top, dt1.top, dt1.mode] })
+    await think(60); await page.sleep(1600); await think(70)
+    const t2 = await geo(THOUGHT)
+    check('thought-reader-stays', 'the reader is not taken back to the end while the thought goes on', t1.top < tr.top - 20 && near(t2.top, t1.top, 0.7) && t2.gap > 20, { top: [t1.top, t2.top], gap: [t1.gap, t2.gap], mode: t2.mode })
+    const tp = await shown(THOUGHT_PILL)
+    check('thought-pill-shows', 'the jump pill shows inside live thinking for a reader above its end', inBox(tp, t2), { pill: tp, box: t2.box })
+    await page.screenshot(`${name}-thought-reading`)
+    const pressedT = await press(THOUGHT_PILL)
+    const t3 = await geo(THOUGHT)
+    await think(80)
+    const t4 = await geo(THOUGHT), dt4 = await geo(DESK)
+    check('thought-pill-returns', 'the pill goes to the newest line and leaves, and the thought is followed again', pressedT && t3.gap <= 1.5 && t4.gap <= 1.5 && !(await shown(THOUGHT_PILL)), { pressed: pressedT, afterPill: t3.gap, afterThought: t4.gap, mode: t4.mode })
+    check('desk-follows-to-the-end', 'the desk is still at its newest row, following', dt4.gap <= 1.5 && dt4.mode !== 'reading', { gap: dt4.gap, mode: dt4.mode })
+
+    // --------------------------------------------------------------- the streams end: what replaces the boxes
+    await control('/control/live?done=1'); await page.eval(() => window.__proof.refreshDesk())
+    const gone = await until('the live boxes gone', () => page.eval((a, b) => !document.querySelector(a) && !document.querySelector(b), SHELL, THOUGHT), 8000)
+    await page.sleep(500)
+    const result = await page.eval(() => {
+      const all = document.querySelectorAll('.msgs .tchip pre.respre'), pre = all[all.length - 1]
+      return pre ? { feed: pre.hasAttribute('data-follow'), top: pre.scrollTop, max: pre.scrollHeight - pre.clientHeight, pills: document.querySelectorAll('.msgs .jumpbottom').length } : null
+    })
+    check('result-is-plain', 'when the call ends, its final result takes the live box\'s place as a plain scrolling box: no feed, at its top, no pill',
+      !!gone && !!result && !result.feed && result.top === 0 && result.max > 80 && result.pills === 0, { gone: !!gone, result })
+    await page.screenshot(`${name}-end`)
+  }
+
   await page.resize('1300x820', scale)
   for (const name of surfaces) {
-    try { await walk(name) } catch (e) {
+    try { if (name === 'live') await walkLive(); else await walk(name) } catch (e) {
       out.checks.push({ surface: name, name: 'walk', title: 'the walk of this surface finished', ok: false, detail: String(e && e.stack || e).slice(0, 600) })
       try { await page.screenshot(`${name}-failure`) } catch { /* nothing to capture */ }
     }
