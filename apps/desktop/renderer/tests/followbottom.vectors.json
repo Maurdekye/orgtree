@@ -1,0 +1,1309 @@
+{
+ "spec": 2,
+ "about": "Shared vectors of followbottom.ts: the same file in Hubchat and Orgtree. Each runs with fractional and with whole-pixel positions unless `only` says otherwise. `writes` is the complete series of scroll writes, as [why, resulting top].",
+ "vectors": [
+  {
+   "name": "follow: a move down that stops 1 px short of the end follows the next arrival, and writes nothing before it",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"wheel":-120,"expect":{"mode":"reading"}},
+    {"scroll":{"to":424}},
+    {"wait":3000},
+    {"wheel":120},
+    {"scroll":{"to":623},"expect":{"mode":"following","writes":0,"top":623,"jump":false}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",684]]
+  },
+  {
+   "name": "follow: a move down that stops 10 px short of the end follows the next arrival, and writes nothing before it",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"wheel":-120,"expect":{"mode":"reading"}},
+    {"scroll":{"to":424}},
+    {"wait":3000},
+    {"wheel":120},
+    {"scroll":{"to":614},"expect":{"mode":"following","writes":0,"top":614,"jump":false}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",684]]
+  },
+  {
+   "name": "follow: the desk's 8 px: a hand scroll down to 4 px from the end follows, and scrolling up detaches again",
+   "feed": {"client":400,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"wheel":-1},
+    {"scroll":{"to":400},"expect":{"mode":"reading","jump":true}},
+    {"wheel":1},
+    {"scroll":{"to":796},"expect":{"mode":"following","jump":false,"writes":0}},
+    {"layout":{"add":[["n1",60]]},"expect":{"top":"end"}},
+    {"wheel":-1},
+    {"scroll":{"to":400}},
+    {"layout":{"add":[["n2",60]]},"expect":{"top":400,"mode":"reading","jump":true}}
+   ],
+   "writes": [["pin",860]]
+  },
+  {
+   "name": "follow: a downward glide may reach the end long after its wheel event",
+   "feed": {"client":400,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"wheel":-1},
+    {"scroll":{"to":400}},
+    {"wheel":1},
+    {"scroll":{"to":600}},
+    {"wait":1500},
+    {"scroll":{"to":"end"},"expect":{"mode":"following","jump":false}},
+    {"layout":{"add":[["n1",60]]},"expect":{"top":"end"}}
+   ],
+   "writes": [["pin",860]]
+  },
+  {
+   "name": "follow: a tap whose finger travels 0 px and scrolls nothing leaves following on",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"touch":"start","y":300},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","writes":0}},
+    {"touch":"end"},
+    {"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",684]]
+  },
+  {
+   "name": "follow: a tap whose finger travels 1 px and scrolls nothing leaves following on",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"touch":"start","y":300},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","writes":0}},
+    {"touch":"move","y":301},
+    {"touch":"end","expect":{"mode":"following","writes":0}},
+    {"wait":300},
+    {"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",684]]
+  },
+  {
+   "name": "follow: a tap whose finger travels 3 px and scrolls nothing leaves following on",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"touch":"start","y":300},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","writes":0}},
+    {"touch":"move","y":303},
+    {"touch":"end","expect":{"mode":"following","writes":0}},
+    {"wait":300},
+    {"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",684]]
+  },
+  {
+   "name": "follow: a tap whose finger travels 6 px and scrolls nothing leaves following on",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"touch":"start","y":300},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","writes":0}},
+    {"touch":"move","y":306},
+    {"touch":"end","expect":{"mode":"following","writes":0}},
+    {"wait":300},
+    {"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",684]]
+  },
+  {
+   "name": "follow: a drag toward older content on a feed that fits releases nothing",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":5,"h":60}},
+   "steps": [
+    {"touch":"start","y":300},
+    {"touch":"move","y":330},
+    {"touch":"end","expect":{"mode":"following"}},
+    {"layout":{"add":[["n1",60]]}},
+    {"layout":{"add":[["n2",60]]}},
+    {"layout":{"add":[["n3",60]]}},
+    {"layout":{"add":[["n4",60]]}},
+    {"layout":{"add":[["n5",60]]}},
+    {"layout":{"add":[["n6",60]]}},
+    {"wait":1500},
+    {"expect":{"mode":"following","top":"end","jump":false}}
+   ],
+   "writes": [["pin",84]]
+  },
+  {
+   "name": "follow: a finger resting at the end while the typing row goes away, then lifted, then an arrival",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":[["r1",60],["r2",60],["r3",60],["r4",60],["r5",60],["r6",60],["r7",60],["r8",60],["r9",60],["r10",60],["r11",60],["r12",60],["r13",60],["r14",60],["r15",60],["r16",60],["r17",60],["r18",60],["r19",60],["r20",60],["typing",28]]},
+   "steps": [
+    {"touch":"start","y":300},
+    {"layout":{"remove":["typing"]},"expect":{"mode":"following","writes":0,"top":624}},
+    {"touch":"end"},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",684]]
+  },
+  {
+   "name": "follow: a rebound from past the end to 1 px above it during momentum",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"touch":"start","y":300},
+    {"touch":"move","y":250},
+    {"touch":"end"},
+    {"scroll":{"raw":654}},
+    {"scroll":{"raw":623},"expect":{"mode":"following"}},
+    {"layout":{"add":[["n1",60]]},"expect":{"top":"end"}}
+   ],
+   "writes": [["pin",684]]
+  },
+  {
+   "name": "follow: a keyboard step to a row already in view changes nothing",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"step":"r20","expect":{"mode":"following","writes":0}},
+    {"step":"r12","expect":{"mode":"following","writes":0}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",684]]
+  },
+  {
+   "name": "follow: keyboard steps up, then back down to the newest row, follow again inside the blank padding with no write to the end",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"step":"r10","expect":{"mode":"reading","top":546,"target":null}},
+    {"step":"r11","expect":{"mode":"reading","top":546,"writes":1}},
+    {"wait":3000},
+    {"step":"r20","expect":{"mode":"following","top":606,"jump":false,"writes":2}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["step",546],["step",606],["pin",684]]
+  },
+  {
+   "name": "never sticky: a keyboard step to a row above the view reads there: arrivals do not move it, and it holds no target",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"step":"r5","expect":{"mode":"reading","top":246,"target":null,"jump":true}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"reading","top":246,"new":1}},
+    {"wait":3000},
+    {"layout":{"grow":[["r2",100]]},"expect":{"mode":"reading","off":["r5",0]}},
+    {"layout":{"add":[["n2",60]]},"expect":{"mode":"reading","off":["r5",0],"new":2}}
+   ],
+   "writes": [["step",246],["row",346]]
+  },
+  {
+   "name": "never sticky: a keyboard step down that ends well above the end keeps reading",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"step":"r5"},
+    {"wait":1500},
+    {"step":"r16","expect":{"mode":"reading","top":366,"jump":true}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"reading","top":366}}
+   ],
+   "writes": [["step",246],["step",366]]
+  },
+  {
+   "name": "follow: at a fractional scale the view rests past the whole-number end: arrivals are followed, one write each",
+   "feed": {"client":599.667,"padTop":6,"padBottom":18,"rows":[["r1",60],["r2",60],["r3",60],["r4",60],["r5",60],["r6",60],["r7",60],["r8",60],["r9",60],["r10",60],["r11",60],["r12",60],["r13",60],["r14",60],["r15",60],["r16",60],["r17",60],["r18",60],["r19",60],["r20",60.333]],"round":true},
+   "only": ["float"],
+   "steps": [
+    {"expect":{"mode":"following","top":"end"}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","top":"end"}},
+    {"deliver":"scroll","expect":{"mode":"following","writes":1}},
+    {"layout":{"add":[["n2",60.5]]},"expect":{"mode":"following","top":"end"}},
+    {"deliver":"scroll"},
+    {"deliver":"content","expect":{"mode":"following","writes":2,"jump":false}}
+   ],
+   "writes": [["pin",684.67],["pin",745.17]]
+  },
+  {
+   "name": "follow: at a fractional scale the feed's own height grows by a fraction and the end falls under the whole-number end: still following",
+   "feed": {"client":599.667,"padTop":6,"padBottom":18,"rows":[["r1",60],["r2",60],["r3",60],["r4",60],["r5",60],["r6",60],["r7",60],["r8",60],["r9",60],["r10",60],["r11",60],["r12",60],["r13",60],["r14",60],["r15",60],["r16",60],["r17",60],["r18",60],["r19",60],["r20",60.333]],"round":true},
+   "only": ["float"],
+   "steps": [
+    {"layout":{"client":600.4},"expect":{"mode":"following","writes":0}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",683.93]]
+  },
+  {
+   "name": "never sticky: at a fractional scale, resting past the whole-number end is no overscroll: a move up of 1.5 px that nobody asked for releases",
+   "feed": {"client":599.667,"padTop":6,"padBottom":18,"rows":[["r1",60],["r2",60],["r3",60],["r4",60],["r5",60],["r6",60],["r7",60],["r8",60],["r9",60],["r10",60],["r11",60],["r12",60],["r13",60],["r14",60],["r15",60],["r16",60],["r17",60],["r18",60],["r19",60],["r20",60.333]],"round":true},
+   "only": ["float"],
+   "steps": [
+    {"scroll":{"by":-1.5},"expect":{"mode":"reading"}},
+    {"mark":1},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"reading","top":"mark","jump":true}},
+    {"wait":3000},
+    {"layout":{"add":[["n2",60]]},"expect":{"mode":"reading","top":"mark"}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "follow: a rebound that takes several looks, passes less than 1 px past the end and settles a fraction under the whole-number end",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":[["r1",60],["r2",60],["r3",60],["r4",60],["r5",60],["r6",60],["r7",60],["r8",60],["r9",60],["r10",60],["r11",60],["r12",60],["r13",60],["r14",60],["r15",60],["r16",60],["r17",60],["r18",60],["r19",60],["r20",60.667]],"round":true},
+   "only": ["float"],
+   "steps": [
+    {"touch":"start","y":300},
+    {"touch":"move","y":250},
+    {"touch":"end"},
+    {"scroll":{"raw":660}},
+    {"wait":16},
+    {"scroll":{"raw":640}},
+    {"wait":16},
+    {"scroll":{"raw":625.4}},
+    {"wait":16},
+    {"scroll":{"raw":624.667},"expect":{"mode":"following"}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",684.67]]
+  },
+  {
+   "name": "never sticky: an overscroll long ago excuses nothing: a move up of 1 px with no input, a second and a half after the bounce, releases",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"scroll":{"raw":654}},
+    {"wait":16},
+    {"scroll":{"raw":624},"expect":{"mode":"following"}},
+    {"wait":1500},
+    {"scroll":{"by":-1},"expect":{"mode":"reading"}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"reading","top":623}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "follow: a picture's placeholder collapses, then the picture grows, seen as two steps",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":[["r1",60],["r2",60],["r3",60],["r4",60],["r5",60],["r6",60],["r7",60],["r8",60],["r9",60],["r10",60],["r11",60],["r12",60],["r13",60],["r14",60],["r15",60],["r16",60],["r17",60],["r18",60],["r19",60],["pic",150]]},
+   "steps": [
+    {"layout":{"grow":[["pic",-150]]},"expect":{"mode":"following","top":564,"writes":0}},
+    {"layout":{"grow":[["pic",320]]},"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",884]]
+  },
+  {
+   "name": "follow: the same with a click in the same second, and the clamp's scroll event first",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":[["r1",60],["r2",60],["r3",60],["r4",60],["r5",60],["r6",60],["r7",60],["r8",60],["r9",60],["r10",60],["r11",60],["r12",60],["r13",60],["r14",60],["r15",60],["r16",60],["r17",60],["r18",60],["r19",60],["pic",150]]},
+   "steps": [
+    {"press":0},
+    {"unpress":1},
+    {"layout":{"grow":[["pic",-150]],"notify":"scroll"},"expect":{"mode":"following","top":564}},
+    {"layout":{"grow":[["pic",320]]},"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",884]]
+  },
+  {
+   "name": "follow: content that grew before the pin's own scroll event arrived",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"layout":{"add":[["n1",240]],"notify":"none"}},
+    {"deliver":"scroll","expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",864]]
+  },
+  {
+   "name": "follow: opening on an unread mark in a chat that fits, then arrivals overflow it",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":5,"h":60}},
+   "steps": [
+    {"open":{"mark":"r3","offset":120},"expect":{"mode":"following","jump":false,"writes":0}},
+    {"layout":{"add":[["n1",60]]}},
+    {"layout":{"add":[["n2",60]]}},
+    {"layout":{"add":[["n3",60]]}},
+    {"layout":{"add":[["n4",60]]}},
+    {"layout":{"add":[["n5",60]]},"expect":{"top":"end"}},
+    {"layout":{"add":[["n6",60]]},"expect":{"top":"end","mode":"following"}}
+   ],
+   "writes": [["pin",24],["pin",84]]
+  },
+  {
+   "name": "follow: opening on a waiting question that is the last message",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"open":{"mark":"r20","center":true},"expect":{"mode":"following","target":null,"jump":false}},
+    {"layout":{"add":[["n1",60]]},"expect":{"top":"end"}}
+   ],
+   "writes": [["pin",684]]
+  },
+  {
+   "name": "follow: opening on an unread mark with more below it starts reading, with the control",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"open":{"mark":"r5","offset":120},"expect":{"mode":"reading","jump":true,"off":["r5",120]}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"reading","new":1,"off":["r5",120]}}
+   ],
+   "writes": [["open",126]]
+  },
+  {
+   "name": "follow: a jump to a quote, a send, then the reply",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"reveal":{"id":"r10"},"expect":{"mode":"reading","target":"r10","jump":true,"off":["r10",270]}},
+    {"follow":true,"expect":{"mode":"following","target":null,"top":"end"}},
+    {"layout":{"add":[["n1",60]]},"expect":{"top":"end"}}
+   ],
+   "writes": [["reveal",276],["pin",624],["pin",684]]
+  },
+  {
+   "name": "follow: a short chat, an older page lands, the view stays on the newest",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":5,"h":60}},
+   "steps": [
+    {"layout":{"add":[["n1",60]]}},
+    {"layout":{"add":[["o10",60],["o9",60],["o8",60],["o7",60],["o6",60],["o5",60],["o4",60],["o3",60],["o2",60],["o1",60]],"at":"start"}},
+    {"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",384]]
+  },
+  {
+   "name": "follow: a wheel up, ArrowUp and Home on a feed that fits, then it grows; the control never shows",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":5,"h":60}},
+   "steps": [
+    {"wheel":-120,"expect":{"mode":"following","jump":false}},
+    {"key":"up","expect":{"mode":"following","jump":false}},
+    {"layout":{"add":[["n1",60]]}},
+    {"layout":{"add":[["n2",60]]}},
+    {"layout":{"add":[["n3",60]]}},
+    {"layout":{"add":[["n4",60]]}},
+    {"layout":{"add":[["n5",60]]},"expect":{"top":"end","jump":false}},
+    {"layout":{"add":[["n6",60]]},"expect":{"top":"end","mode":"following"}}
+   ],
+   "writes": [["pin",24],["pin",84]]
+  },
+  {
+   "name": "follow: reading at the end after a clamp, one wheel down follows again",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":[["r1",60],["r2",60],["r3",60],["r4",60],["r5",60],["r6",60],["r7",60],["r8",60],["r9",60],["r10",60],["r11",60],["r12",60],["r13",60],["r14",60],["r15",60],["r16",60],["r17",60],["r18",60],["r19",60],["r20",60],["typing",28]]},
+   "steps": [
+    {"wheel":-20},
+    {"scroll":{"by":-10}},
+    {"wait":3000},
+    {"layout":{"remove":["typing"]},"expect":{"mode":"reading","top":624,"jump":false}},
+    {"wheel":120,"expect":{"mode":"following"}},
+    {"layout":{"add":[["n1",60]]},"expect":{"top":"end"}}
+   ],
+   "writes": [["pin",684]]
+  },
+  {
+   "name": "follow: a finger dragging toward newer content at the very end follows again without any movement",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":[["r1",60],["r2",60],["r3",60],["r4",60],["r5",60],["r6",60],["r7",60],["r8",60],["r9",60],["r10",60],["r11",60],["r12",60],["r13",60],["r14",60],["r15",60],["r16",60],["r17",60],["r18",60],["r19",60],["r20",60],["typing",28]]},
+   "steps": [
+    {"wheel":-20},
+    {"scroll":{"by":-10}},
+    {"wait":3000},
+    {"layout":{"remove":["typing"]},"expect":{"mode":"reading"}},
+    {"touch":"start","y":300},
+    {"touch":"move","y":290,"expect":{"mode":"following"}},
+    {"touch":"end"},
+    {"layout":{"add":[["n1",60]]},"expect":{"top":"end"}}
+   ],
+   "writes": [["pin",684]]
+  },
+  {
+   "name": "follow: following with a gap after a return, the typing row goes away (a clamp smaller than the shrink)",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":[["r1",60],["r2",60],["r3",60],["r4",60],["r5",60],["r6",60],["r7",60],["r8",60],["r9",60],["r10",60],["r11",60],["r12",60],["r13",60],["r14",60],["r15",60],["r16",60],["r17",60],["r18",60],["r19",60],["r20",60],["typing",28]]},
+   "steps": [
+    {"wheel":-120},
+    {"scroll":{"to":400}},
+    {"wait":3000},
+    {"wheel":120},
+    {"scroll":{"to":640},"expect":{"mode":"following","writes":0}},
+    {"layout":{"remove":["typing"]},"expect":{"mode":"following","top":624}},
+    {"layout":{"add":[["n1",60]]},"expect":{"top":"end"}}
+   ],
+   "writes": [["pin",684]]
+  },
+  {
+   "name": "follow: old rows are trimmed while following, then an arrival",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"layout":{"remove":["r1","r2","r3","r4","r5","r6","r7","r8","r9","r10"]},"expect":{"mode":"following","top":24}},
+    {"layout":{"add":[["n1",60]]},"expect":{"top":"end"}}
+   ],
+   "writes": [["pin",84]]
+  },
+  {
+   "name": "follow: a touch whose end is lost: reading after 10 s, never a pin under it; the next touch proves it gone",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"touch":"start","y":300,"id":1},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","writes":0}},
+    {"wait":9999},
+    {"expect":{"mode":"following","writes":0}},
+    {"wait":1},
+    {"expect":{"mode":"reading","writes":0,"jump":true}},
+    {"touch":"start","y":200,"id":2,"ids":[2],"expect":{"mode":"following","writes":0}},
+    {"touch":"end","id":2,"expect":{"writes":0}},
+    {"wait":300},
+    {"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",684]]
+  },
+  {
+   "name": "follow: a touch whose end comes after the 10 s guard restores following",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"touch":"start","y":300,"id":1},
+    {"layout":{"add":[["n1",60]]}},
+    {"wait":12000},
+    {"expect":{"mode":"reading","writes":0}},
+    {"touch":"end","id":1,"expect":{"mode":"following","writes":0}},
+    {"wait":300},
+    {"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",684]]
+  },
+  {
+   "name": "follow: a mouse press held 10 s goes to reading; its release restores following",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"press":0},
+    {"layout":{"add":[["n1",60]]},"expect":{"writes":0}},
+    {"wait":10000},
+    {"expect":{"mode":"reading","writes":0}},
+    {"unpress":1,"expect":{"mode":"following"}},
+    {"wait":300},
+    {"expect":{"top":"end"}}
+   ],
+   "writes": [["pin",684]]
+  },
+  {
+   "name": "follow: an open context menu holds the pin until it closes",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"hold":"menu"},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","writes":0}},
+    {"unhold":"menu","expect":{"top":"end"}}
+   ],
+   "writes": [["pin",684]]
+  },
+  {
+   "name": "follow: a hidden feed decides nothing and catches up when it shows again",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"layout":{"client":0}},
+    {"layout":{"add":[["n1",60]]},"expect":{"writes":0}},
+    {"layout":{"client":600},"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",684]]
+  },
+  {
+   "name": "follow: a feed hidden and shown again, its scroll position dropped meanwhile, is at the newest again",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"hide":1},
+    {"layout":{"add":[["n1",60]]},"expect":{"writes":0}},
+    {"show":1,"expect":{"mode":"following","top":"end","jump":false}}
+   ],
+   "writes": [["pin",684]]
+  },
+  {
+   "name": "never sticky: a reader's place survives the feed being hidden and shown",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"wheel":-120},
+    {"scroll":{"to":324}},
+    {"wait":3000},
+    {"hide":1},
+    {"layout":{"add":[["n1",60]]}},
+    {"show":1,"expect":{"mode":"reading","top":324,"off":["r6",-18]}}
+   ],
+   "writes": [["row",324]]
+  },
+  {
+   "name": "follow: a touch whose end is lost; a touch pointer's release proves the finger gone",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"touch":"start","y":300,"id":1},
+    {"layout":{"add":[["n1",60]]}},
+    {"wait":10000},
+    {"expect":{"mode":"reading","writes":0}},
+    {"fingersUp":1,"expect":{"mode":"following","writes":0}},
+    {"wait":300},
+    {"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",684]]
+  },
+  {
+   "name": "follow: a zoom that moves the view is the layout's, not the reader's",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"layout":{"dpr":1.25,"notify":"none"}},
+    {"scroll":{"by":-30,"quiet":true}},
+    {"deliver":"content","expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",624]]
+  },
+  {
+   "name": "follow: End follows from anywhere",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"wheel":-120},
+    {"scroll":{"to":100},"expect":{"mode":"reading","jump":true}},
+    {"key":"end","expect":{"mode":"following","top":"end","jump":false}}
+   ],
+   "writes": [["pin",624]]
+  },
+  {
+   "name": "follow: same place by moving down as by moving up: only the move down follows",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"wheel":-120},
+    {"scroll":{"to":500}},
+    {"wait":3000},
+    {"wheel":120},
+    {"scroll":{"to":623},"expect":{"mode":"following","writes":0}},
+    {"layout":{"add":[["n1",60]]},"expect":{"top":"end"}}
+   ],
+   "writes": [["pin",684]]
+  },
+  {
+   "name": "never sticky: one wheel notch up releases when it is received, before any scroll event",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"wheel":-120,"expect":{"mode":"reading","writes":0}},
+    {"layout":{"add":[["n1",60]]},"expect":{"top":624,"writes":0,"jump":true,"new":1}},
+    {"scroll":{"by":-100}},
+    {"layout":{"add":[["s1",60]]}},
+    {"layout":{"grow":[["r20",240]]}},
+    {"layout":{"client":350}},
+    {"wait":5000},
+    {"layout":{"add":[["s2",60]]}},
+    {"expect":{"mode":"reading","top":524}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: a wheel of a quarter pixel",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "only": ["float"],
+   "steps": [
+    {"wheel":-0.25,"expect":{"mode":"reading"}},
+    {"layout":{"add":[["n1",60]]},"expect":{"top":624}},
+    {"scroll":{"by":-0.25}},
+    {"layout":{"add":[["s1",60]]}},
+    {"layout":{"grow":[["r20",240]]}},
+    {"layout":{"client":350}},
+    {"wait":5000},
+    {"layout":{"add":[["s2",60]]}},
+    {"expect":{"mode":"reading","top":623.75}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: ArrowUp, PageUp, Home and Shift+Space",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"key":"up","expect":{"mode":"reading","writes":0}},
+    {"layout":{"add":[["n1",60]]},"expect":{"top":624}},
+    {"scroll":{"by":-40}},
+    {"layout":{"add":[["s1",60]]}},
+    {"layout":{"grow":[["r20",240]]}},
+    {"layout":{"client":350}},
+    {"wait":5000},
+    {"layout":{"add":[["s2",60]]}},
+    {"expect":{"mode":"reading","top":584}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: a wheel up in the same frame as the typing row is removed (the browser clamps to the new end)",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":[["r1",60],["r2",60],["r3",60],["r4",60],["r5",60],["r6",60],["r7",60],["r8",60],["r9",60],["r10",60],["r11",60],["r12",60],["r13",60],["r14",60],["r15",60],["r16",60],["r17",60],["r18",60],["r19",60],["r20",60],["typing",28]]},
+   "steps": [
+    {"wheel":-12,"expect":{"mode":"reading"}},
+    {"scroll":{"by":-12,"quiet":true}},
+    {"layout":{"remove":["typing"]},"expect":{"mode":"reading","top":624}},
+    {"layout":{"add":[["n1",60]]}},
+    {"wait":5000},
+    {"layout":{"add":[["n2",60]]},"expect":{"mode":"reading","top":624,"new":2}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: a touch that moves the view 1 px up",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"touch":"start","y":300},
+    {"touch":"move","y":304},
+    {"scroll":{"by":-1},"expect":{"mode":"reading"}},
+    {"layout":{"add":[["n1",60]]},"expect":{"writes":0}},
+    {"touch":"end"},
+    {"layout":{"add":[["s1",60]]}},
+    {"layout":{"grow":[["r20",240]]}},
+    {"layout":{"client":350}},
+    {"wait":5000},
+    {"layout":{"add":[["s2",60]]}},
+    {"expect":{"mode":"reading","top":623}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: a touch that moves the view 3 px up",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"touch":"start","y":300},
+    {"touch":"move","y":304},
+    {"scroll":{"by":-3},"expect":{"mode":"reading"}},
+    {"layout":{"add":[["n1",60]]},"expect":{"writes":0}},
+    {"touch":"end"},
+    {"layout":{"add":[["s1",60]]}},
+    {"layout":{"grow":[["r20",240]]}},
+    {"layout":{"client":350}},
+    {"wait":5000},
+    {"layout":{"add":[["s2",60]]}},
+    {"expect":{"mode":"reading","top":621}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: a slow drag of 0.3 px per event with an arrival between the events",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "only": ["float"],
+   "steps": [
+    {"touch":"start","y":300},
+    {"touch":"move","y":301},
+    {"scroll":{"by":-0.3},"expect":{"mode":"reading"}},
+    {"layout":{"add":[["n1",60]]}},
+    {"touch":"move","y":302},
+    {"scroll":{"by":-0.3}},
+    {"layout":{"add":[["n2",60]]}},
+    {"touch":"move","y":303},
+    {"scroll":{"by":-0.3}},
+    {"layout":{"add":[["n3",60]]},"expect":{"writes":0}},
+    {"touch":"end"},
+    {"wait":5000},
+    {"layout":{"add":[["n4",60]]},"expect":{"mode":"reading","top":623.1}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: a finger that dragged 8 px toward older content releases before the view reports any movement",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"touch":"start","y":300},
+    {"touch":"move","y":307,"expect":{"mode":"following"}},
+    {"touch":"move","y":308,"expect":{"mode":"reading","writes":0}},
+    {"layout":{"add":[["n1",60]]},"expect":{"writes":0,"top":624}},
+    {"touch":"end"},
+    {"layout":{"add":[["s1",60]]}},
+    {"layout":{"grow":[["r20",240]]}},
+    {"layout":{"client":350}},
+    {"wait":5000},
+    {"layout":{"add":[["s2",60]]}},
+    {"expect":{"mode":"reading","top":624}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: at the end of an overscroll, the finger still down, a drag up",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"touch":"start","y":300},
+    {"scroll":{"raw":644}},
+    {"touch":"move","y":302},
+    {"scroll":{"raw":622},"expect":{"mode":"reading"}},
+    {"layout":{"add":[["n1",60]]}},
+    {"touch":"end"},
+    {"wait":5000},
+    {"layout":{"add":[["n2",60]]},"expect":{"mode":"reading","top":622}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: the scrollbar thumb, 2 px up, in a drag slower than two seconds",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"press":0},
+    {"scroll":{"by":-2},"expect":{"mode":"reading"}},
+    {"wait":2500},
+    {"layout":{"add":[["n1",60]]},"expect":{"writes":0}},
+    {"unpress":1},
+    {"layout":{"add":[["s1",60]]}},
+    {"layout":{"grow":[["r20",240]]}},
+    {"layout":{"client":350}},
+    {"wait":5000},
+    {"layout":{"add":[["s2",60]]}},
+    {"expect":{"mode":"reading","top":622}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: a selection dragged past the top edge",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"press":0},
+    {"scroll":{"by":-30}},
+    {"scroll":{"by":-30},"expect":{"mode":"reading"}},
+    {"unpress":1},
+    {"layout":{"add":[["s1",60]]}},
+    {"layout":{"grow":[["r20",240]]}},
+    {"layout":{"client":350}},
+    {"wait":5000},
+    {"layout":{"add":[["s2",60]]}},
+    {"expect":{"mode":"reading","top":564}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: middle-button autoscroll",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"press":1},
+    {"unpress":1,"expect":{"mode":"following"}},
+    {"wait":500},
+    {"scroll":{"by":-5},"expect":{"mode":"reading"}},
+    {"layout":{"add":[["s1",60]]}},
+    {"layout":{"grow":[["r20",240]]}},
+    {"layout":{"client":350}},
+    {"wait":5000},
+    {"layout":{"add":[["s2",60]]}},
+    {"expect":{"mode":"reading","top":619}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: a jump of 500 px up that nobody asked for, while a streaming row grows in the same frame",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"layout":{"grow":[["r20",20]],"notify":"none"}},
+    {"scroll":{"to":124,"quiet":true}},
+    {"deliver":"content","expect":{"mode":"reading","top":124,"jump":true}},
+    {"layout":{"add":[["s1",60]]}},
+    {"layout":{"grow":[["r20",240]]}},
+    {"layout":{"client":350}},
+    {"wait":5000},
+    {"layout":{"add":[["s2",60]]}},
+    {"expect":{"mode":"reading","top":124}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: the same, the scroll event first",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"layout":{"grow":[["r20",20]],"notify":"none"}},
+    {"scroll":{"to":124},"expect":{"mode":"reading","top":124}},
+    {"layout":{"add":[["s1",60]]}},
+    {"layout":{"grow":[["r20",240]]}},
+    {"layout":{"client":350}},
+    {"wait":5000},
+    {"layout":{"add":[["s2",60]]}},
+    {"expect":{"mode":"reading","top":124}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: find in page (beforematch)",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"beforematch":1,"expect":{"mode":"reading"}},
+    {"layout":{"add":[["n1",60]]},"expect":{"top":624,"writes":0}},
+    {"scroll":{"to":300}},
+    {"layout":{"add":[["s1",60]]}},
+    {"layout":{"grow":[["r20",240]]}},
+    {"layout":{"client":350}},
+    {"wait":5000},
+    {"layout":{"add":[["s2",60]]}},
+    {"expect":{"mode":"reading","top":300}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: a move of one pixel that nobody asked for",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"scroll":{"by":-1},"expect":{"mode":"reading"}},
+    {"layout":{"add":[["s1",60]]}},
+    {"layout":{"grow":[["r20",240]]}},
+    {"layout":{"client":350}},
+    {"wait":5000},
+    {"layout":{"add":[["s2",60]]}},
+    {"expect":{"mode":"reading","top":623}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: a move of half a pixel that nobody asked for",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "only": ["float"],
+   "steps": [
+    {"scroll":{"by":-0.5},"expect":{"mode":"reading"}},
+    {"layout":{"add":[["s1",60]]}},
+    {"layout":{"grow":[["r20",240]]}},
+    {"layout":{"client":350}},
+    {"wait":5000},
+    {"layout":{"add":[["s2",60]]}},
+    {"expect":{"mode":"reading","top":623.5}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: up 5 px, then a wobble down 1 px in the same touch",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"touch":"start","y":300},
+    {"touch":"move","y":304},
+    {"scroll":{"by":-5},"expect":{"mode":"reading"}},
+    {"touch":"move","y":303},
+    {"scroll":{"by":1},"expect":{"mode":"reading","top":620}},
+    {"touch":"end"},
+    {"layout":{"add":[["s1",60]]}},
+    {"layout":{"grow":[["r20",240]]}},
+    {"layout":{"client":350}},
+    {"wait":5000},
+    {"layout":{"add":[["s2",60]]}},
+    {"expect":{"mode":"reading","top":620}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: a scrollbar drag up 10 px that wobbles 6 px back down inside the tail is not a return",
+   "feed": {"client":400,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"press":0},
+    {"scroll":{"by":-10},"expect":{"mode":"reading"}},
+    {"scroll":{"by":6},"expect":{"mode":"reading","top":796}},
+    {"unpress":1},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"reading","top":796}},
+    {"wait":3000},
+    {"wheel":1},
+    {"scroll":{"by":1},"expect":{"mode":"reading"}},
+    {"scroll":{"to":853},"expect":{"mode":"following","writes":0}},
+    {"layout":{"add":[["n2",60]]},"expect":{"top":"end"}}
+   ],
+   "writes": [["pin",920]]
+  },
+  {
+   "name": "follow: a wheel down right after a wheel up is a new move: 4 px from the end follows (the desk's signed case)",
+   "feed": {"client":400,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"wheel":-1},
+    {"scroll":{"to":400}},
+    {"wheel":1},
+    {"scroll":{"to":796},"expect":{"mode":"following","writes":0}},
+    {"layout":{"add":[["n1",60]]},"expect":{"top":"end"}}
+   ],
+   "writes": [["pin",860]]
+  },
+  {
+   "name": "never sticky: a nudge up while the typing row shows; the row ends; the message arrives",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":[["r1",60],["r2",60],["r3",60],["r4",60],["r5",60],["r6",60],["r7",60],["r8",60],["r9",60],["r10",60],["r11",60],["r12",60],["r13",60],["r14",60],["r15",60],["r16",60],["r17",60],["r18",60],["r19",60],["r20",60],["typing",28]]},
+   "steps": [
+    {"wheel":-20},
+    {"scroll":{"by":-20}},
+    {"wait":3000},
+    {"layout":{"remove":["typing"]},"expect":{"mode":"reading","top":624}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"reading","top":624,"new":1,"jump":true}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: up one pixel and resting one pixel from the end",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"wheel":-1},
+    {"scroll":{"by":-1}},
+    {"wait":3000},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"reading","top":623,"new":1,"jump":true}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: the reader's row stays while a picture above grows and an older page lands",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"wheel":-120},
+    {"scroll":{"to":324}},
+    {"wait":3000},
+    {"expect":{"off":["r6",-18]}},
+    {"layout":{"grow":[["r2",200]]},"expect":{"off":["r6",-18],"top":524}},
+    {"layout":{"add":[["o10",60],["o9",60],["o8",60],["o7",60],["o6",60],["o5",60],["o4",60],["o3",60],["o2",60],["o1",60]],"at":"start"}},
+    {"expect":{"off":["r6",-18],"top":1124}},
+    {"layout":{"grow":[["r20",300]]},"expect":{"off":["r6",-18],"writes":2}},
+    {"layout":{"grow":[["r6",100]]},"expect":{"off":["r6",-18],"writes":2}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"reading","writes":2}}
+   ],
+   "writes": [["row",524],["row",1124]]
+  },
+  {
+   "name": "never sticky: the row goes back at once under a finger too, and the finger's own move in the same frame is kept",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"wheel":-120},
+    {"scroll":{"to":324}},
+    {"wait":3000},
+    {"expect":{"off":["r6",-18]}},
+    {"touch":"start","y":300},
+    {"touch":"move","y":320},
+    {"scroll":{"by":-10,"quiet":true}},
+    {"layout":{"grow":[["r2",200]]},"expect":{"off":["r6",-8],"top":514,"mode":"reading"}},
+    {"touch":"end"},
+    {"wait":2000},
+    {"expect":{"off":["r6",-8],"top":514,"writes":1}}
+   ],
+   "writes": [["row",514]]
+  },
+  {
+   "name": "never sticky: an older page lands while the wheel still scrolls up: the row under the reader does not jump",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"wheel":-120},
+    {"scroll":{"to":324}},
+    {"wheel":-120},
+    {"scroll":{"by":-40,"quiet":true}},
+    {"layout":{"add":[["o10",60],["o9",60],["o8",60],["o7",60],["o6",60],["o5",60],["o4",60],["o3",60],["o2",60],["o1",60]],"at":"start"}},
+    {"expect":{"off":["r6",22],"top":884,"mode":"reading"}},
+    {"scroll":{"by":-40},"expect":{"off":["r6",62],"top":844}}
+   ],
+   "writes": [["row",884]]
+  },
+  {
+   "name": "never sticky: a jump to the newest message holds it; arrivals do not move the view; a move down to the end follows",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"reveal":{"id":"r20"},"expect":{"mode":"reading","target":"r20","jump":true,"top":624}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"reading","top":624,"new":1,"target":"r20"}},
+    {"layout":{"add":[["n2",60]]},"expect":{"top":624}},
+    {"wheel":120,"expect":{"mode":"reading","target":null}},
+    {"scroll":{"to":"end"},"expect":{"mode":"following"}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: a jump to the newest message, then one wheel down at the very end follows",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"reveal":{"id":"r20"},"expect":{"mode":"reading","target":"r20","jump":true}},
+    {"wheel":120,"expect":{"mode":"following","target":null,"jump":false}},
+    {"layout":{"add":[["n1",60]]},"expect":{"top":"end"}}
+   ],
+   "writes": [["pin",684]]
+  },
+  {
+   "name": "never sticky: a jump that could not centre its row for want of content above centres it when an older page lands",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"reveal":{"id":"r2"},"expect":{"mode":"reading","target":"r2","top":0,"off":["r2",66]}},
+    {"layout":{"add":[["o10",60],["o9",60],["o8",60],["o7",60],["o6",60],["o5",60],["o4",60],["o3",60],["o2",60],["o1",60]],"at":"start"}},
+    {"expect":{"off":["r2",270],"target":"r2"}},
+    {"layout":{"add":[["n1",60]]},"expect":{"off":["r2",270],"writes":2}}
+   ],
+   "writes": [["reveal",0],["row",396]]
+  },
+  {
+   "name": "never sticky: a highlight moved to a row already in view changes nothing; to a row above, it reads there",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"reveal":{"id":"r18","block":"nearest"},"expect":{"mode":"following","target":null,"writes":0}},
+    {"reveal":{"id":"r5","block":"nearest"},"expect":{"mode":"reading","target":"r5","off":["r5",0]}}
+   ],
+   "writes": [["reveal",246]]
+  },
+  {
+   "name": "never sticky: a smooth jump lands on its row",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"reveal":{"id":"r10","smooth":true},"expect":{"mode":"reading","target":"r10"}},
+    {"wait":400},
+    {"expect":{"off":["r10",270],"mode":"reading","target":"r10"}},
+    {"layout":{"add":[["n1",60]]},"expect":{"off":["r10",270]}}
+   ]
+  },
+  {
+   "name": "never sticky: a wheel during a smooth jump ends it where it is",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"reveal":{"id":"r10","smooth":true}},
+    {"wait":60},
+    {"wheel":-120,"expect":{"mode":"reading","target":null}},
+    {"mark":1},
+    {"wait":400},
+    {"expect":{"top":"mark"}},
+    {"layout":{"add":[["n1",60]]},"expect":{"top":"mark"}}
+   ]
+  },
+  {
+   "name": "never sticky: blur ends a downward gesture",
+   "feed": {"client":400,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"wheel":-1},
+    {"scroll":{"to":400}},
+    {"wheel":1},
+    {"scroll":{"to":780},"expect":{"mode":"reading","jump":true}},
+    {"blur":1},
+    {"scroll":{"to":"end"},"expect":{"mode":"reading","jump":false}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"reading","top":800,"jump":true,"new":1}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: a send, then a wheel up, then the send's echo and a late acknowledgement",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"saveRev":"send"},
+    {"follow":"send","expect":{"mode":"following"}},
+    {"wheel":-120},
+    {"scroll":{"by":-50}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"reading","top":574}},
+    {"follow":"send","expect":{"mode":"reading","top":574}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: after a lost touch end the reader scrolls up; the late end restores nothing",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"touch":"start","y":300,"id":1},
+    {"wait":10000},
+    {"expect":{"mode":"reading"}},
+    {"wheel":-120},
+    {"scroll":{"by":-80}},
+    {"touch":"end","id":1,"expect":{"mode":"reading"}},
+    {"wait":400},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"reading","top":544}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: the feed fits after a resize and overflows again: reading is kept, nothing is written",
+   "feed": {"client":400,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"wheel":-1},
+    {"scroll":{"to":400},"expect":{"jump":true}},
+    {"wait":3000},
+    {"layout":{"client":1300},"expect":{"mode":"reading","jump":false,"top":0}},
+    {"layout":{"client":400},"expect":{"mode":"reading","jump":true,"top":0}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: where the reader is, is kept across a restore",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"wheel":-120},
+    {"scroll":{"to":324}},
+    {"wait":3000},
+    {"snapshot":1,"expect":{"mode":"reading","top":324,"off":["r6",-18]}},
+    {"layout":{"add":[["n1",60]]},"expect":{"top":324}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: the view rests 1 px past the end its sizes give (WebKit under page zoom); a finger moves it 1 px up, onto that whole-number end: released, and it stays there",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60},"lag":1,"top":0},
+   "steps": [
+    {"expect":{"mode":"following","top":624}},
+    {"touch":"start","y":400},
+    {"touch":"move","y":404},
+    {"scroll":{"by":-1},"expect":{"mode":"reading"}},
+    {"mark":1},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"reading","top":"mark","writes":0}},
+    {"touch":"end"},
+    {"wait":400},
+    {"layout":{"add":[["n2",60]]},"expect":{"mode":"reading","top":"mark","jump":true}},
+    {"wait":3000},
+    {"layout":{"add":[["n3",60]]},"expect":{"mode":"reading","top":"mark","writes":0}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: the view rests 1 px past the end its sizes give; a move up of 1 px that nobody asked for releases",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60},"lag":1,"top":0},
+   "steps": [
+    {"scroll":{"by":-1},"expect":{"mode":"reading"}},
+    {"mark":1},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"reading","top":"mark","jump":true}},
+    {"wait":3000},
+    {"layout":{"add":[["n2",60]]},"expect":{"mode":"reading","top":"mark"}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: after an arrival was followed the view rests 1 px past the end again; the scrollbar thumb, 1 px up, releases",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60},"lag":1,"top":0},
+   "steps": [
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","top":684}},
+    {"press":0},
+    {"scroll":{"by":-1},"expect":{"mode":"reading"}},
+    {"unpress":1},
+    {"wait":400},
+    {"layout":{"add":[["n2",60]]},"expect":{"mode":"reading","top":683}}
+   ],
+   "writes": [["pin",684]]
+  },
+  {
+   "name": "never sticky: at a fractional scale the view rests a fraction past the whole-number end; a finger's half pixel up, still past that end, releases",
+   "feed": {"client":599.667,"padTop":6,"padBottom":18,"rows":[["r1",60],["r2",60],["r3",60],["r4",60],["r5",60],["r6",60],["r7",60],["r8",60],["r9",60],["r10",60],["r11",60],["r12",60],["r13",60],["r14",60],["r15",60],["r16",60],["r17",60],["r18",60],["r19",60],["r20",60.333]],"round":true,"top":0},
+   "only": ["float"],
+   "steps": [
+    {"touch":"start","y":400},
+    {"touch":"move","y":404},
+    {"scroll":{"by":-0.5},"expect":{"mode":"reading"}},
+    {"mark":1},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"reading","top":"mark","writes":0}},
+    {"touch":"end"},
+    {"wait":400},
+    {"layout":{"add":[["n2",60]]},"expect":{"mode":"reading","top":"mark","jump":true}},
+    {"wait":3000},
+    {"layout":{"add":[["n3",60]]},"expect":{"mode":"reading","top":"mark","writes":0}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: nothing was written since the feed opened at its end; a finger coming down on the still view finds where it rests, and its 1 px up releases",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60},"lag":1},
+   "steps": [
+    {"wait":400},
+    {"touch":"start","y":400},
+    {"touch":"move","y":404},
+    {"scroll":{"by":-1},"expect":{"mode":"reading"}},
+    {"mark":1},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"reading","top":"mark","writes":0}},
+    {"touch":"end"},
+    {"wait":400},
+    {"layout":{"add":[["n2",60]]},"expect":{"mode":"reading","top":"mark","jump":true}},
+    {"wait":3000},
+    {"layout":{"add":[["n3",60]]},"expect":{"mode":"reading","top":"mark","writes":0}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: the reader came back to the end by scrolling; a later mouse press finds where the view rests, and the thumb's 1 px up releases",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60},"lag":1},
+   "steps": [
+    {"wheel":-120},
+    {"scroll":{"by":-100},"expect":{"mode":"reading"}},
+    {"wait":1500},
+    {"wheel":120},
+    {"scroll":{"to":"end"},"expect":{"mode":"following","writes":0}},
+    {"wait":1500},
+    {"press":0},
+    {"scroll":{"by":-1},"expect":{"mode":"reading"}},
+    {"unpress":1},
+    {"wait":400},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"reading","top":623,"writes":0}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "the accepted cost: within a second of the reader's own return to the end the rest is not known, and a finger's first pixel up from it is not seen; the second is",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60},"lag":1},
+   "steps": [
+    {"wheel":-120},
+    {"scroll":{"by":-100}},
+    {"wait":1500},
+    {"wheel":120},
+    {"scroll":{"to":"end"},"expect":{"mode":"following"}},
+    {"wait":200},
+    {"touch":"start","y":400},
+    {"touch":"move","y":404},
+    {"scroll":{"by":-1},"expect":{"mode":"following"}},
+    {"scroll":{"by":-1},"expect":{"mode":"reading"}},
+    {"mark":1},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"reading","top":"mark","writes":0}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "follow: at its rest past the whole-number end, a stretch of a fraction of a pixel further and its way back are no moves",
+   "feed": {"client":599.667,"padTop":6,"padBottom":18,"rows":[["r1",60],["r2",60],["r3",60],["r4",60],["r5",60],["r6",60],["r7",60],["r8",60],["r9",60],["r10",60],["r11",60],["r12",60],["r13",60],["r14",60],["r15",60],["r16",60],["r17",60],["r18",60],["r19",60],["r20",60.333]],"round":true,"top":0},
+   "only": ["float"],
+   "steps": [
+    {"scroll":{"raw":624.9}},
+    {"wait":16},
+    {"scroll":{"raw":624.667},"expect":{"mode":"following","writes":0}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",684.67]]
+  },
+  {
+   "name": "follow: a wheel still owns the scrolling and holds the view stretched a fraction past its rest; a tap then learns nothing, and the way back is no move",
+   "feed": {"client":599.667,"padTop":6,"padBottom":18,"rows":[["r1",60],["r2",60],["r3",60],["r4",60],["r5",60],["r6",60],["r7",60],["r8",60],["r9",60],["r10",60],["r11",60],["r12",60],["r13",60],["r14",60],["r15",60],["r16",60],["r17",60],["r18",60],["r19",60],["r20",60.333]],"round":true},
+   "only": ["float"],
+   "steps": [
+    {"wheel":120},
+    {"scroll":{"raw":624.9}},
+    {"wait":400},
+    {"touch":"start","y":300},
+    {"touch":"end"},
+    {"scroll":{"raw":624.667},"expect":{"mode":"following","writes":0}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",684.67]]
+  },
+  {
+   "name": "follow: a view that only just stopped past the whole-number end may still be on its way back; a press then learns nothing",
+   "feed": {"client":599.667,"padTop":6,"padBottom":18,"rows":[["r1",60],["r2",60],["r3",60],["r4",60],["r5",60],["r6",60],["r7",60],["r8",60],["r9",60],["r10",60],["r11",60],["r12",60],["r13",60],["r14",60],["r15",60],["r16",60],["r17",60],["r18",60],["r19",60],["r20",60.333]],"round":true},
+   "only": ["float"],
+   "steps": [
+    {"wait":500},
+    {"scroll":{"raw":624.95}},
+    {"wait":16},
+    {"press":0},
+    {"unpress":1},
+    {"scroll":{"raw":624.667},"expect":{"mode":"following","writes":0}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",684.67]]
+  },
+  {
+   "name": "follow: the content shrinks by a fraction under a view resting past the whole-number end: the browser's clamp is no release, and the new rest is where it put the view",
+   "feed": {"client":599.667,"padTop":6,"padBottom":18,"rows":[["r1",60],["r2",60],["r3",60],["r4",60],["r5",60],["r6",60],["r7",60],["r8",60],["r9",60],["r10",60],["r11",60],["r12",60],["r13",60],["r14",60],["r15",60],["r16",60],["r17",60],["r18",60],["r19",60],["r20",60.333]],"round":true,"top":0},
+   "only": ["float"],
+   "steps": [
+    {"layout":{"grow":[["r20",-0.4]]},"expect":{"mode":"following","writes":0}},
+    {"scroll":{"raw":624.5}},
+    {"wait":16},
+    {"scroll":{"raw":624.267},"expect":{"mode":"following","writes":0}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",684.27]]
+  },
+  {
+   "name": "follow: a feed that measures no exact heights keeps the whole-number end: its content shrinking by a fraction while the view rests past that end is no release",
+   "feed": {"client":599.667,"padTop":6,"padBottom":18,"rows":[["r1",60],["r2",60],["r3",60],["r4",60],["r5",60],["r6",60],["r7",60],["r8",60],["r9",60],["r10",60],["r11",60],["r12",60],["r13",60],["r14",60],["r15",60],["r16",60],["r17",60],["r18",60],["r19",60],["r20",60.333]],"round":true,"top":0,"plain":true},
+   "only": ["float"],
+   "steps": [
+    {"layout":{"grow":[["r20",-0.3]]},"expect":{"mode":"following","writes":0}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",684.37]]
+  },
+  {
+   "name": "follow: resting 1 px past the end its sizes give, a keyboard step to a row in view changes nothing",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60},"lag":1,"top":0},
+   "steps": [
+    {"step":"r20","expect":{"mode":"following","writes":0}},
+    {"step":"r14","expect":{"mode":"following","writes":0}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","top":684}}
+   ],
+   "writes": [["pin",684]]
+  },
+  {
+   "name": "follow: the view rests 1 px short of the end its sizes give: arrivals are followed, and a finger's 1 px up releases",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60},"lag":-1},
+   "steps": [
+    {"expect":{"mode":"following","top":624,"jump":false}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","top":684}},
+    {"touch":"start","y":400},
+    {"touch":"move","y":404},
+    {"scroll":{"by":-1},"expect":{"mode":"reading"}},
+    {"touch":"end"},
+    {"wait":400},
+    {"layout":{"add":[["n2",60]]},"expect":{"mode":"reading","top":683}}
+   ],
+   "writes": [["pin",684]]
+  },
+  {
+   "name": "follow: resting 1 px short of the end its sizes give, a move down that stops 1 px short of that rest follows the next arrival",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60},"lag":-1},
+   "steps": [
+    {"wheel":-120},
+    {"scroll":{"by":-200},"expect":{"mode":"reading"}},
+    {"wait":3000},
+    {"wheel":120},
+    {"scroll":{"to":623},"expect":{"mode":"following","writes":0}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","top":684}}
+   ],
+   "writes": [["pin",684]]
+  },
+  {
+   "name": "the accepted cost: a shrink and a growth in one frame with no look between them reads as the reader's move",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":[["r1",60],["r2",60],["r3",60],["r4",60],["r5",60],["r6",60],["r7",60],["r8",60],["r9",60],["r10",60],["r11",60],["r12",60],["r13",60],["r14",60],["r15",60],["r16",60],["r17",60],["r18",60],["r19",60],["pic",150]]},
+   "steps": [
+    {"layout":{"grow":[["pic",-150]],"notify":"none"}},
+    {"layout":{"grow":[["pic",320]],"notify":"none"}},
+    {"deliver":"content","expect":{"mode":"reading","top":564,"jump":true}}
+   ],
+   "writes": []
+  }
+ ]
+}
