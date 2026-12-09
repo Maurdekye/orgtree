@@ -122,7 +122,7 @@ or `host`. In particular, an ordinary serve process with no desktop token is
 not equivalent to the mandatory-authenticated standalone mode.
 
 Current migrations require PostgreSQL 16 or later; the Docker runtime includes
-PostgreSQL 17. Repository Docker assets use one persistent `/data` volume, bind inside the
+PostgreSQL 17. Migrations apply automatically when a newer engine starts and there is no automatic reverse migration: an older engine is not guaranteed to open a newer data root, so back up the data volume (container stopped) before every upgrade if going back may be needed. Repository Docker assets use one persistent `/data` volume, bind inside the
 container and publish to host loopback in the supplied compose file. The
 build embeds the glossary, charters, templates and the Changelog's release list
 and notes, with an allowlisted build context excluding generated
