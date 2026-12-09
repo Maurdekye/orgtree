@@ -37,7 +37,7 @@ panel_stop); starting never shows a window or grants a permission.
 Org-file create/replace/delete commits without per-change confirmation through
 the existing pinned, revision-checked staged IO path. This never applies to an
 outside target covered by a chosen-folder or whole-computer grant. Those scopes
-still require native consent and every change requires native confirmation.
+still require native consent and every change requires native confirmation. The confirmation shows the existing and new size; a file that does not exist yet reads **none (new file)**, and a deletion's new size reads **none (deleted)**.
 If Orgtree stops while an app is replacing a file, the next start finishes the job safely: the original is back under its name if the new content never landed; if the new content had landed, it stays and the old copy is removed; and if some other file has taken the name meanwhile, the original is kept beside it rather than overwriting anything.
 Direct agent file tools also require current org-modifying tools, held folders
 and edit/RW scope for writes. App defaults never expand the caller's folders.
@@ -186,7 +186,7 @@ orgtree_apps actions, revisions and permission checks.
 
 The pin on a panel's title bar pins it to the window where it is, at its size,
 like a pinned desk: it stays put while the canvas pans and zooms. Drag its title
-to move it or its corner to resize it; it snaps to the canvas edges and to other
+to move it, or any edge or corner to resize it (the app inside never takes the drag; a popped-out panel keeps the system's own resize); it snaps to the canvas edges and to other
 pinned windows (hold Shift to place it freely), and pressing it brings it in
 front of other pinned windows. Escape during a move or resize puts it back
 where it was and saves nothing, as for any pinned window. It keeps its place when hidden and shown again
