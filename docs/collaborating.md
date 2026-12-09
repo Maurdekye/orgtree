@@ -51,7 +51,7 @@ Deep project nesting preserves the complete inherited charter and team-folder ch
 
 ### Keep standing instructions in the right place
 
-Use **Organization settings > Basic > Org charter** for rules every agent should receive. Use an agent's **Team instructions** for its subtree, its personal charter for its role, and scratch `AGENTS.md` files for concise persistent notes and links. Ordinary current tasks belong in mail and docket scope. Personal global instruction files and imported skills are another layer, described in [Providers and tools](providers-and-tools.md#share-skills-and-instructions).
+Use **Organization settings > General > Org charter** for rules every agent should receive. Use an agent's **Team instructions** for its subtree, its personal charter for its role, and scratch `AGENTS.md` files for concise persistent notes and links. Ordinary current tasks belong in mail and docket scope. Personal global instruction files and imported skills are another layer, described in [Providers and tools](providers-and-tools.md#share-skills-and-instructions).
 
 Keep one authoritative home for a rule and link detailed records rather than copying old text across many charters. Prompt copies and native limits can truncate long files: engine-mirrored own/team/org notes have per-file character caps. Ask an agent to re-read the actual file when a recent change matters. A shared-file edit by itself does not rewrite an already running model call.
 
