@@ -141,7 +141,11 @@ const updatesSupported = identity.updatesSupported && updateFeed.kind !== 'refus
 /** app.relaunch(), except from an AppImage, where it would re-run a file
  *  inside this run's mount (see appImageRelaunch). Called before app.quit()
  *  or app.exit(), like app.relaunch(). `args` are for the AppImage only. */
+/** a relaunch has been scheduled for this process's exit: a user's Stop engine is refused from then on
+ *  (engine-stop.ts), so a Stop can never be followed by a relaunch someone else already scheduled */
+let relaunchScheduled = false
 const relaunchApp = (args: string[] = [], options?: { interactive?: boolean }) => {
+  relaunchScheduled = true
   if (!linuxAppImage) {
     return app.relaunch({
       args: options?.interactive
@@ -1091,7 +1095,7 @@ else {
     refreshTrayEngineMenu(trayMenu, engine.status, engine.restartInProgress || backgroundEngineRestart || engineStopping, engineRestartBlocked())
     const row = trayMenu.getMenuItemById('engine-stop')
     if (row) Object.assign(row, trayStopEngineState(engine.status, engineStoppedByUser,
-      engine.restartInProgress || backgroundEngineRestart || engineStopping || automaticRecoveryInFlight, engineRestartBlocked()))
+      engine.restartInProgress || backgroundEngineRestart || engineStopping || automaticRecoveryInFlight || relaunchScheduled || quitPrompting, engineRestartBlocked()))
   }
   const hubMenuItem = () => mailhubTrayItem(() => stats?.mailhub,
     url => shell.openExternal(url),
@@ -1153,7 +1157,7 @@ else {
     // this one is being confirmed or run returns at once; what may have begun while the dialog was open
     // (a restart, an update, a quit, an engine that went away) is checked again before anything stops.
     const stopNotAllowed = () => engineStoppedByUser || engineLifecycleBusy() || engine.restartInProgress
-      || backgroundEngineRestart || automaticRecoveryInFlight || engine.status.state !== 'ready'
+      || backgroundEngineRestart || automaticRecoveryInFlight || relaunchScheduled || quitPrompting || engine.status.state !== 'ready'
     if (engineStopping || stopNotAllowed()) return
     engineStopping = true; rebuildTray()
     try {
@@ -2653,7 +2657,7 @@ else {
     handleApp('desktop:update-status', () => updater.current())
     // STOP ENGINE (engine-stop.ts): Runtime settings and the stopped page; never an agent tool
     handleApp('desktop:engine-stop-state', () => ({ state: engine.status.state, stoppedByUser: engineStoppedByUser,
-      ...trayStopEngineState(engine.status, engineStoppedByUser, engine.restartInProgress || backgroundEngineRestart || engineStopping || automaticRecoveryInFlight, engineRestartBlocked()) }))
+      ...trayStopEngineState(engine.status, engineStoppedByUser, engine.restartInProgress || backgroundEngineRestart || engineStopping || automaticRecoveryInFlight || relaunchScheduled || quitPrompting, engineRestartBlocked()) }))
     handleApp('desktop:engine-stop', () => stopEngineForUser())
     handleApp('desktop:engine-start', () => startEngineForUser())
     handleApp('desktop:update-capability', () => ({ unattendedInstall: canInstallUnattended(), installDirectory: installDirectory(), updatesSupported }))

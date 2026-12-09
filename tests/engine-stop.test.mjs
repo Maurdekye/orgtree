@@ -362,9 +362,9 @@ test('the core-lifecycle recovery keeps itself in flight through its reload or w
 
 test('Stop engine is greyed in the tray and Runtime settings while an automatic recovery runs', () => {
   const tray = INDEX.slice(INDEX.indexOf('const refreshTrayEngine = () => {'))
-  assert.match(tray.slice(0, 700), /engineStopping \|\| automaticRecoveryInFlight, engineRestartBlocked\(\)\)/)
+  assert.match(tray.slice(0, 700), /engineStopping \|\| automaticRecoveryInFlight \|\| relaunchScheduled \|\| quitPrompting, engineRestartBlocked\(\)\)/)
   const state = INDEX.slice(INDEX.indexOf("handleApp('desktop:engine-stop-state'"))
-  assert.match(state.slice(0, 400), /engineStopping \|\| automaticRecoveryInFlight, engineRestartBlocked\(\)\)/)
+  assert.match(state.slice(0, 400), /engineStopping \|\| automaticRecoveryInFlight \|\| relaunchScheduled \|\| quitPrompting, engineRestartBlocked\(\)\)/)
 })
 
 test('a Stop is refused once a relaunch is scheduled or a quit is waiting on its confirmation', { timeout: 5000 }, async () => {
