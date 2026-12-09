@@ -206,7 +206,7 @@ The keyboard part: `Mod` means Ctrl on Windows/Linux and Command on macOS. Main-
 | Shift+F7 | Focus the last live agent desk. |
 | Shift+Alt+Up / Down | Visible parent / centre-most visible direct child. Top-level Up goes to the switchboard; projects are stops. |
 | Shift+Alt+Left / Right | Previous/next visible sibling in canvas order, wrapping. |
-| Shift+Alt+Space | Fit the whole org. |
+| Shift+Alt+Space | Fit the whole org. On Windows it does not open the window's system menu; plain Alt+Space still does. |
 | Shift+Alt+Backspace | Walk back through earlier focused agents in this org. |
 | Shift+Alt+S | Focus the switchboard using the physical S key, including Hebrew layouts. |
 | Alt+Left / Right in a desk | Previous/next displayed agent or project desk tab, wrapping. Question cards keep their own question switching. |
