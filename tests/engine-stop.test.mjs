@@ -140,10 +140,11 @@ test('agents are not offered this action: no Orgtree tool stops the engine', () 
   assert.doesNotMatch(defs, /stop_engine|engine_stop/)
 })
 
-// ------------------------------------------- single flight (rig-sol-b m3ebe7306ddf6)
+// ------------------------------------------- single flight, exclusive lifecycle
 
-// The exact handler body, run in a vm with synthetic dialogs and a deferred stop
-// (after @rig-sol-b's concurrent-stop.mjs, S:/orgtree/build/rig-sol-b/stop-engine-20261209).
+// The exact handler body, run in a vm with synthetic dialogs, a deferred stop and
+// a held window-layout save (integration review probes for concurrent stops and
+// for a competing update, quit or restart after the confirmation).
 function stopHandler(overrides = {}) {
   const start = INDEX.indexOf('  const stopEngineForUser = async () => {')
   const end = INDEX.indexOf('  /** Start engine after a user stop:', start)
@@ -151,7 +152,10 @@ function stopHandler(overrides = {}) {
   const dialogs = [], shutdowns = []
   const ctx = vm.createContext({
     engineStoppedByUser: false, engineStopping: false, backgroundEngineRestart: false,
-    engineRestartBlocked: () => false, STOP_ENGINE_CONFIRM: {}, UPDATE_DEADLINES: { layoutMs: 1 },
+    updateApplying: false, quitting: false, quitAfterStop: false, installerUpgradePending: false,
+    engineLifecycleBusy: () => ctx.updateApplying || ctx.quitting, engineRestartBlocked: () => ctx.updateApplying || ctx.quitting || ctx.engineStopping,
+    app: { quit: () => { ctx.quitCalls = (ctx.quitCalls ?? 0) + 1 } }, requestInstallerUpgradeShutdown: async () => { ctx.installerCalls = (ctx.installerCalls ?? 0) + 1 },
+    STOP_ENGINE_CONFIRM: {}, UPDATE_DEADLINES: { layoutMs: 1 },
     INSTALLER_UPGRADE_STOP_BUDGET_MS: 1, rebuildTray() {}, bounded: x => x,
     saveWindowLayout: async () => {}, captureOpenWindowsForShutdown() {},
     records: new Map(), stoppedPageHtml: () => '',
@@ -200,4 +204,60 @@ test('Cancel leaves everything as it was', { timeout: 5000 }, async () => {
   await first
   assert.equal(h.shutdowns.length, 0)
   assert.equal(h.ctx.engineStopping, false)
+})
+
+for (const competing of ['update', 'quit', 'restart']) {
+  test(`${competing === 'update' ? 'an' : 'a'} ${competing} that begins after the confirmation, while the windows are being saved, wins: nothing stops`, { timeout: 5000 }, async () => {
+    let finishLayout
+    const h = stopHandler({ saveWindowLayout: () => new Promise(resolve => { finishLayout = resolve }) })
+    const effects = []
+    h.ctx.coreLifecycle = { transition: async () => { effects.push('transition') }, stop: () => effects.push('stop watch'), start: () => effects.push('start watch') }
+    const run = h.run()
+    await new Promise(setImmediate)
+    h.dialogs[0]({ response: 0 })
+    await new Promise(setImmediate)
+    assert.equal(typeof finishLayout, 'function', 'the layout save is in progress')
+    if (competing === 'update') h.ctx.updateApplying = true
+    if (competing === 'quit') h.ctx.quitting = true
+    if (competing === 'restart') h.ctx.engine.restartInProgress = true
+    finishLayout()
+    await run
+    assert.deepEqual(effects, [])
+    assert.equal(h.shutdowns.length, 0)
+    assert.equal(h.ctx.engineStoppedByUser, false)
+    assert.equal(h.ctx.engineStopping, false)
+  })
+}
+
+test('while a stop is in flight nothing else takes the engine: restart, data move, update, quit and installer wait or refuse', () => {
+  // restart rows, the hung-engine restart, the background restart and a data move all read engineRestartBlocked
+  assert.match(INDEX, /const engineRestartBlocked = \(\) => engineLifecycleBusy\(\) \|\| engineStopping/)
+  // the update hand-off refuses while a stop is in flight (the idle path retries later)
+  assert.match(INDEX, /if \(updateApplying \|\| quitting \|\| engineStopping\) return/)
+  // a quit asked during the stop is replayed once the stop has finished
+  assert.match(INDEX, /if \(engineStopping\) \{ quitAfterStop = true; return \}/)
+  // an installer's upgrade request is deferred and replayed the same way
+  const installer = INDEX.slice(INDEX.indexOf('const requestInstallerUpgradeShutdown = async () => {'))
+  assert.match(installer.slice(0, 700), /if \(engineStopping\) \{\s*installerUpgradePending = true/)
+})
+
+test('a quit or installer upgrade asked during the stop runs once the stop has finished', { timeout: 5000 }, async () => {
+  const h = stopHandler()
+  const run = h.run()
+  await new Promise(setImmediate)
+  h.dialogs[0]({ response: 0 })
+  await new Promise(setImmediate)
+  h.ctx.quitAfterStop = true
+  for (const resolve of h.shutdowns) resolve(true)
+  await new Promise(setImmediate)
+  for (const resolve of h.shutdowns) resolve(true)
+  await run
+  assert.equal(h.ctx.quitCalls, 1)
+  const i = stopHandler()
+  const run2 = i.run()
+  await new Promise(setImmediate)
+  i.dialogs[0]({ response: 1 })
+  i.ctx.installerUpgradePending = true
+  await run2
+  assert.equal(i.ctx.installerCalls, 1)
 })
