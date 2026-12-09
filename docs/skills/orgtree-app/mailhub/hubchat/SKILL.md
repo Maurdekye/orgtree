@@ -24,7 +24,7 @@ settings, so Orgtree opens your chat with the organization the link is shown in
 instead, which starts empty when you have not written yet. If that organization
 has no network address yet the link stays inert and says so. Other people's links
 are unchanged. You do not have to link a phone to enable desktop
-Hubchat links. A missing client leaves the link inert with **Hubchat isn't
+Hubchat links. How installation is detected depends on the platform: on Windows, a Hubchat entry among the installed programs; on Linux (a Steam Deck or Steam Frame included, since 4.6.8), a working registered `hubchat://` link handler whose program exists (Hubchat 1.3.11 and later registers one when it starts, so start it once); on macOS detection is not available yet, so links stay inert there. A missing client leaves the link inert with **Hubchat isn't
 installed**; discovery failure retains the last known state and is not proof
 of an uninstallation. Local org links open the local org instead. Verified
 at `2ec8c0e`: `canvas/agentmentions.tsx` (`hubchatDeepLink`,
