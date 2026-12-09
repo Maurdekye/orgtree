@@ -24,7 +24,7 @@ Three things can differ:
 - **Working, done or blocked** is an agent's own reported status. A working agent can be between turns.
 - **Queued, halted or frozen** explains why it is not running now: waiting for a turn slot, deliberately stopped, or stopped by a provider limit.
 
-Every age and elapsed time on the canvas, in the agents tray, in a retired pile and in a desk header reads on one scale: seconds, minutes, hours up to 36 hours, then days, weeks, months and years (45s, 12m, 5h, 3d, 3w, 4mo, 2y), never hundreds of hours. Hover it for the full local date and time it counts from. Each clock still measures its own thing: a running turn counts from its start, a halt from the moment of the halt, and an idle agent from the end of its last completed turn.
+Every age and elapsed time on the canvas, in the agents tray, in a retired pile and in a desk header reads on one scale: seconds, minutes, hours up to 36 hours, then days, weeks, months and years (45s, 12m, 5h, 3d, 3w, 4mo, 2y), never hundreds of hours. Hover it for the full local date and time it counts from. An idle agent whose last turn ended in an error shows one error dot, the same at every zoom level. Each clock still measures its own thing: a running turn counts from its start, a halt from the moment of the halt, and an idle agent from the end of its last completed turn.
 
 An agent's context wheel describes conversation occupancy. It is separate from provider usage limits and organizational credits. Current serving model/account information can also differ from a change queued for the next turn. See [Settings and usage](settings-and-usage.md) for those displays.
 
