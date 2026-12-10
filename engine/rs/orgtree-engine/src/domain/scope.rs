@@ -325,15 +325,25 @@ pub const REPORT_DIRS_BUDGET: usize = 24_000;
 /// What one `--add-dir "<path>"` costs beyond the path itself.
 const ADD_DIR_OVERHEAD: usize = 12;
 
-/// The skill trees a CLI or the engine's skill registry discovers inside a
-/// folder it holds (`providers::skills::for_agent`; Claude Code loads
-/// `.claude/skills` from every `--add-dir` folder itself).
-pub const SKILL_TREES: [&str; 6] = [".claude/skills", ".agents/skills", ".codex/skills", ".agent/skills", ".opencode/skills", ".opencode/skill"];
-
-/// Does `dir` hold a skill tree a CLI would load on its own?
+/// The folder entries a Claude Code seat is started with (`--add-dir`): all of
+/// `effective`'s but a report's working folder that holds `.claude/skills`,
+/// which Claude Code would load as the superior's own skills (ruling
+/// @coordinator-opus 2026-12-10 m31bbcb3bb370, option b: Claude Code only,
+/// `.claude/skills` only; every other harness keeps every report's folder).
+/// The second value counts the folders left out; the engine paths
+/// (`orgtree_read_scratch`, mail attachments) still reach them.
 #[logged]
-pub fn holds_skills(dir: &std::path::Path) -> bool {
-    SKILL_TREES.iter().any(|t| dir.join(t).is_dir())
+pub fn claude_dirs(effective: &Value) -> (Vec<Value>, usize) {
+    let mut left_out = 0;
+    let kept = effective["add_dirs"].as_array().into_iter().flatten()
+        .filter(|d| {
+            let skip = is_report_folder(d)
+                && d["path"].as_str().is_some_and(|p| std::path::Path::new(p).join(".claude").join("skills").is_dir());
+            if skip { left_out += 1; }
+            !skip
+        })
+        .cloned().collect();
+    (kept, left_out)
 }
 
 /// `effective` plus the working folder of every report below the agent
@@ -343,9 +353,8 @@ pub fn holds_skills(dir: &std::path::Path) -> bool {
 /// with the org notes folder's write rule: read-write when the seat may write
 /// its own folder, else read-only. Never stored; marked `report`, so the
 /// prompt never lists them (a hire below would change the prompt) and their
-/// AGENTS.md is never read into the superior's notes. A report's folder that
-/// holds a skill tree (`holds_skills`) is left out too, so no CLI loads a
-/// report's skills as its superior's (review 2026-12-10). Past `budget`
+/// AGENTS.md is never read into the superior's notes (nor its skills:
+/// `runtime::actor::skill_roots`, and for Claude Code `claude_dirs`). Past `budget`
 /// characters of paths the rest are left out, deepest first, and counted in
 /// the second value: those stay readable and attachable through the engine
 /// (`orgtree_read_scratch`, mail attachments), only not natively.
@@ -357,7 +366,6 @@ pub fn with_reports(effective: &Value, reports: &[crate::domain::teams::Report],
     let mut dirs = out["add_dirs"].as_array().cloned().unwrap_or_default();
     let (mut used, mut left_out) = (0usize, 0usize);
     for r in reports {
-        if holds_skills(&r.dir) { left_out += 1; continue; }
         let path = r.dir.to_string_lossy().to_string();
         let cost = path.chars().count() + ADD_DIR_OVERHEAD;
         if used + cost > budget { left_out += 1; continue; }

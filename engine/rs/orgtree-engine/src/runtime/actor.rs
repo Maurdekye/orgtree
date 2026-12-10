@@ -3449,7 +3449,14 @@ impl Actor {
         for tool in ["Edit", "Write", "NotebookEdit", "MultiEdit"] {
             deny.push(format!("{tool}(//{}/**)", shared_skills.to_string_lossy().replace('\\', "/").trim_start_matches('/')));
         }
-        for d in ctx.effective["add_dirs"].as_array().cloned().unwrap_or_default() {
+        // a report's folder holding .claude/skills stays out: Claude Code would
+        // load those skills as this agent's own (scope::claude_dirs)
+        let (claude_folders, skill_left_out) = scope::claude_dirs(&ctx.effective);
+        if skill_left_out > 0 {
+            tracing::info!(agent = %ctx.name, skill_left_out,
+                "reports' folders holding .claude/skills are left out of Claude Code's folder list; read_scratch and attachments still reach them");
+        }
+        for d in claude_folders {
             let Some(p) = d["path"].as_str() else { continue };
             add_dirs.push(p.to_string());
             if d["mode"] == "ro" {
@@ -3560,7 +3567,7 @@ impl Actor {
         } else {
             self.config_dir_of(ctx.account.as_deref())
         };
-        let add_dirs = ctx.effective["add_dirs"].as_array().into_iter().flatten()
+        let add_dirs = scope::claude_dirs(&ctx.effective).0.iter()
             .filter_map(|d| d["path"].as_str()).map(PathBuf::from).collect();
         startup::Inputs::Claude {
             cwd: ctx.scratch.clone(),
