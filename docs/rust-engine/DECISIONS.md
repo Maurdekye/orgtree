@@ -3040,4 +3040,6 @@ Mechanics: [context-inspect](context-inspect.md).
     engine paths (A) still reach them. Only these surfaces gain the folders (review 2026-12-10): other
     engine file reads (custom apps' file scopes, logo, imports, batch manifests) keep `readable`; mail attachments use
     `attachable`. Chosen in the implementation: a local agent attachment stays a path reference as before (the
-    recipient opens it only with its own access); reach has no depth limit, as read_scratch's.
+    recipient opens it only with its own access); reach has no depth limit, as read_scratch's. A report's skills are never its superior's (review 2026-12-10):
+    reports' folders are left out of the skill registry (`skill_roots`), and a report's folder holding a skill tree
+    (`scope::SKILL_TREES`) is left out of the native list, since Claude Code loads `.claude/skills` from any `--add-dir`.
