@@ -18,10 +18,60 @@ module.exports = async (page) => {
       await page.sleep(100)
     }
   }
+  const measureBoxColor = async (rect) => {
+    if (!rect || rect.width <= 0 || rect.height <= 0) return null
+    const img = await page.win.webContents.capturePage()
+    const size = img.getSize()
+    const bmp = img.toBitmap()
+    const vw = await page.eval(() => window.innerWidth)
+    const scale = vw > 0 ? size.width / vw : 1
+    const x0 = Math.max(0, Math.floor(rect.left * scale))
+    const y0 = Math.max(0, Math.floor(rect.top * scale))
+    const x1 = Math.min(size.width, Math.ceil((rect.left + rect.width) * scale))
+    const y1 = Math.min(size.height, Math.ceil((rect.top + rect.height) * scale))
+    let total = 0, colorful = 0, red = 0, aqua = 0, yellow = 0
+    let aqua2x2 = 0, red2x2 = 0, yellow2x2 = 0
+    const pxAt = (x, y) => {
+      const off = (y * size.width + x) * 4
+      return [bmp[off + 2], bmp[off + 1], bmp[off]]
+    }
+    const isRed = (r, g, b) => r >= 145 && r - g >= 55 && r - b >= 55
+    const isAqua = (r, g, b) => b >= 120 && g >= 110 && b - r >= 45
+    const isYellow = (r, g, b) => r >= 175 && g >= 140 && b <= 105
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const [r, g, b] = pxAt(x, y)
+        total++
+        const ch = Math.max(r, g, b) - Math.min(r, g, b)
+        if (ch >= 45) colorful++
+        if (isRed(r, g, b)) red++
+        if (isAqua(r, g, b)) aqua++
+        if (isYellow(r, g, b)) yellow++
+        if (x + 1 < x1 && y + 1 < y1) {
+          const p1 = pxAt(x + 1, y), p2 = pxAt(x, y + 1), p3 = pxAt(x + 1, y + 1)
+          if (isAqua(r, g, b) && isAqua(...p1) && isAqua(...p2) && isAqua(...p3)) aqua2x2++
+          if (isRed(r, g, b) && isRed(...p1) && isRed(...p2) && isRed(...p3)) red2x2++
+          if (isYellow(r, g, b) && isYellow(...p1) && isYellow(...p2) && isYellow(...p3)) yellow2x2++
+        }
+      }
+    }
+    return { total, colorful, red, aqua, yellow, aqua2x2, red2x2, yellow2x2 }
+  }
 
-  // 1. User Chats (DmPanel) — dark theme
+  // 1. User Chats (DmPanel) — dark theme (no flags yet -> verify lazy font load)
   await until('dm bubbles', () => page.eval(() => document.querySelectorAll('.dm-msg').length >= 2))
   await page.sleep(400)
+  const lazyBeforeFlags = await page.eval(async () => {
+    const st = await fetch('/api/probe-state').then(r => r.json())
+    const ff = [...document.fonts].find(f => f.family.replace(/['"]/g, '') === 'Twemoji Country Flags')
+    const flagReqs = (st.fontRequests || []).filter(n => /TwemojiCountryFlags/i.test(n))
+    return {
+      declared: Boolean(ff),
+      status: ff ? ff.status : null,
+      unicodeRange: ff ? ff.unicodeRange : null,
+      fontRequestsCount: flagReqs.length,
+    }
+  })
   await shot('01-dm-dark')
 
   const dmGeom = await page.eval(() => {
@@ -119,8 +169,153 @@ module.exports = async (page) => {
     return { count: cells.length, hasTonedThumbs: cells.includes('👍🏽') }
   })
   await shot('03c-dm-emoji-search-dark')
+
+  // Clear search, switch to Flags tab, scroll Bahamas (🇧🇸) & Sark (🇨🇶) into view, hover Bahamas, measure real rendered pixels
+  await page.eval(() => {
+    const ep = document.querySelector('.emoji-picker')
+    const inp = ep?.querySelector('input[type="search"]')
+    if (inp) {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+      setter.call(inp, '')
+      inp.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+  })
+  await page.sleep(100)
+  await page.eval(() => {
+    const tab = document.querySelector('.emoji-picker [role="tab"][aria-label="Flags"]')
+    tab?.click()
+  })
+  await until('Bahamas flag cell', () => page.eval(() =>
+    [...document.querySelectorAll('.emoji-picker [data-emoji-cat="flags"] button.ep-cell')].some(b => b.textContent === '🇧🇸'),
+  ))
+  await page.eval(async () => {
+    const cells = [...document.querySelectorAll('.emoji-picker [data-emoji-cat="flags"] button.ep-cell')]
+    const bs = cells.find(b => b.textContent === '🇧🇸')
+    bs?.scrollIntoView({ block: 'center' })
+    await document.fonts.ready
+  })
+  await page.sleep(300)
+  // Hover Bahamas cell so footer renders "🇧🇸 flag: Bahamas"
+  const bsHoverCenter = await page.eval(() => {
+    const bs = [...document.querySelectorAll('.emoji-picker [data-emoji-cat="flags"] button.ep-cell')].find(b => b.textContent === '🇧🇸')
+    if (!bs) return null
+    const r = bs.getBoundingClientRect()
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+  })
+  if (bsHoverCenter) await page.mouse('mouseMoved', bsHoverCenter.x, bsHoverCenter.y)
+  await page.sleep(200)
+  await shot('03d-dm-emoji-flags-dark')
+
+  const flagRectsDark = await page.eval(() => {
+    const cells = [...document.querySelectorAll('.emoji-picker [data-emoji-cat="flags"] button.ep-cell')]
+    const boxOf = (el) => {
+      if (!el) return null
+      const r = el.getBoundingClientRect()
+      return { left: r.left, top: r.top, width: r.width, height: r.height }
+    }
+    const bs = cells.find(b => b.textContent === '🇧🇸')
+    const cq = cells.find(b => b.textContent === '🇨🇶')
+    const prev = document.querySelector('.emoji-picker .ep-prev-em')
+    const prevName = document.querySelector('.emoji-picker .ep-prev-name')?.textContent || ''
+    return { bs: boxOf(bs), cq: boxOf(cq), prev: boxOf(prev), prevName }
+  })
+  const bsCell = await measureBoxColor(flagRectsDark.bs)
+  const cqCell = await measureBoxColor(flagRectsDark.cq)
+  const footerPreview = await measureBoxColor(flagRectsDark.prev)
+
+  // Scroll to subdivision flag (England 🏴󠁧󠁢󠁥󠁮󠁧󠁿) at the end of Flags and verify red cross pixels
+  const engRect = await page.eval(async () => {
+    const cells = [...document.querySelectorAll('.emoji-picker [data-emoji-cat="flags"] button.ep-cell')]
+    const eng = cells.find(b => b.textContent === '🏴󠁧󠁢󠁥󠁮󠁧󠁿')
+    eng?.scrollIntoView({ block: 'center' })
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+    if (!eng) return null
+    const r = eng.getBoundingClientRect()
+    return { left: r.left, top: r.top, width: r.width, height: r.height }
+  })
+  await page.sleep(150)
+  const gbEngCell = await measureBoxColor(engRect)
+
   await page.press('Escape')
   await page.sleep(200)
+
+  // Inject DM message with regional + subdivision flags + pirate flag control + 🇧🇸 reaction pill
+  await page.eval(async () => {
+    await fetch('/api/probe-inject-flags', { method: 'POST' })
+    window.reactionsProbe.reload()
+  })
+  await until('flag DM bubble', () => page.eval(() =>
+    [...document.querySelectorAll('.dm-msg.in')].some(el => el.textContent.includes('Flags check:')),
+  ))
+  await page.eval(async () => {
+    const msg = [...document.querySelectorAll('.dm-msg.in')].find(el => el.textContent.includes('Flags check:'))
+    msg?.scrollIntoView({ block: 'center' })
+    await document.fonts.ready
+  })
+  await page.sleep(250)
+  await shot('03e-dm-flag-message-dark')
+
+  const msgFlagGeom = await page.eval(async () => {
+    const st = await fetch('/api/probe-state').then(r => r.json())
+    const ff = [...document.fonts].find(f => f.family.replace(/['"]/g, '') === 'Twemoji Country Flags')
+    const flagReqs = (st.fontRequests || []).filter(n => /TwemojiCountryFlags/i.test(n))
+    const msg = [...document.querySelectorAll('.dm-msg.in')].find(el => el.textContent.includes('Flags check:'))
+    const bubble = msg?.querySelector('.dm-bubble')
+    const pillEm = [...(msg?.querySelectorAll('.react-pill .react-emoji') || [])].find(el => el.textContent === '🇧🇸')
+    const boxOf = (el) => {
+      if (!el) return null
+      const r = el.getBoundingClientRect()
+      return { left: r.left, top: r.top, width: r.width, height: r.height }
+    }
+    const rangeRectOf = (startNeedle, endNeedle) => {
+      if (!bubble) return null
+      const w = document.createTreeWalker(bubble, NodeFilter.SHOW_TEXT)
+      let n
+      while ((n = w.nextNode())) {
+        const txt = n.nodeValue || ''
+        const s = txt.indexOf(startNeedle)
+        const e = txt.indexOf(endNeedle, s >= 0 ? s : 0)
+        if (s >= 0 && e >= 0) {
+          const range = document.createRange()
+          range.setStart(n, s)
+          range.setEnd(n, e + endNeedle.length)
+          const r = range.getBoundingClientRect()
+          return { left: r.left, top: r.top, width: r.width, height: r.height }
+        }
+      }
+      return null
+    }
+    const widthOf = (needle) => {
+      const r = rangeRectOf(needle, needle)
+      return r ? r.width : 0
+    }
+    const pirateW = widthOf('🏴‍☠️')
+    const thumbsW = widthOf('👍')
+    return {
+      afterFlags: {
+        declared: Boolean(ff),
+        status: ff ? ff.status : null,
+        fontRequestsCount: flagReqs.length,
+      },
+      flagsSpanRect: rangeRectOf('🇧🇸', '🏴󠁧󠁢󠁥󠁮󠁧󠁿'),
+      pillRect: boxOf(pillEm),
+      pirateControl: { pirateW, thumbsW, ratio: thumbsW > 0 ? Number((pirateW / thumbsW).toFixed(2)) : 99 },
+    }
+  })
+  const reactionPill = await measureBoxColor(msgFlagGeom.pillRect)
+  const messageBubble = await measureBoxColor(msgFlagGeom.flagsSpanRect)
+  v.flags = {
+    lazyBeforeFlags,
+    afterFlags: msgFlagGeom.afterFlags,
+    prevName: flagRectsDark.prevName,
+    bsCell,
+    cqCell,
+    gbEngCell,
+    footerPreview,
+    reactionPill,
+    messageBubble,
+    pirateControl: msgFlagGeom.pirateControl,
+  }
 
   // Passive SSE/poll reaction update on outgoing bubble without unread/toast
   await page.eval(async () => {
@@ -159,6 +354,23 @@ module.exports = async (page) => {
   await until('light full emoji picker', () => page.eval(() => !!document.querySelector('.emoji-picker')))
   await page.sleep(250)
   await shot('04b-dm-emoji-picker-light')
+  await page.eval(async () => {
+    document.querySelector('.emoji-picker [role="tab"][aria-label="Flags"]')?.click()
+    await new Promise(r => setTimeout(r, 120))
+    const bs = [...document.querySelectorAll('.emoji-picker [data-emoji-cat="flags"] button.ep-cell')].find(b => b.textContent === '🇧🇸')
+    bs?.scrollIntoView({ block: 'center' })
+    await document.fonts.ready
+  })
+  await page.sleep(200)
+  const bsHoverLight = await page.eval(() => {
+    const bs = [...document.querySelectorAll('.emoji-picker [data-emoji-cat="flags"] button.ep-cell')].find(b => b.textContent === '🇧🇸')
+    if (!bs) return null
+    const r = bs.getBoundingClientRect()
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+  })
+  if (bsHoverLight) await page.mouse('mouseMoved', bsHoverLight.x, bsHoverLight.y)
+  await page.sleep(150)
+  await shot('04c-dm-emoji-flags-light')
   await page.press('Escape')
   await page.sleep(150)
 

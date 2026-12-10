@@ -4,6 +4,7 @@
 
 import { createRoot } from 'react-dom/client'
 import { useEffect, useState } from 'react'
+import '../src/styles.css'
 import { SettingsPanel } from '../src/App'
 import { DmPanel } from '../src/dm/DmPanel'
 import { MailList, OrgInboxModal } from '../src/canvas/mail'

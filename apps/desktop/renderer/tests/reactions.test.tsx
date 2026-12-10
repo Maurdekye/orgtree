@@ -4,6 +4,8 @@
 // Run: node apps/desktop/renderer/tests/run.mjs reactions
 
 import './harness'
+import { existsSync, readFileSync } from 'node:fs'
+import path from 'node:path'
 import React, { useState } from 'react'
 import test from 'node:test'
 import type { TestContext } from 'node:test'
@@ -904,4 +906,60 @@ test('EmojiPicker literal search preserves exact emoji on saved-tone mismatch, E
   })
   assert.equal(posts.at(-1)?.body.emoji, '👍🏽')
   assert.equal(document.body.querySelector('.emoji-picker'), null)
+})
+
+// ---------------------------------------------------------------------------
+// 11. Offline flag-only emoji font contract (Windows regional & subdivision flags)
+// ---------------------------------------------------------------------------
+test('offline Twemoji Country Flags font is bundled, unicode-range scoped, and first in emoji/text font stacks', () => {
+  const srcRoot = __SRC_DIR__
+  const woffPath = path.join(srcRoot, 'assets', 'TwemojiCountryFlags.woff2')
+  assert.equal(existsSync(woffPath), true, 'bundled offline TwemojiCountryFlags.woff2 must exist')
+  const raw = readFileSync(woffPath)
+  assert.equal(raw.subarray(0, 4).toString('ascii'), 'wOF2', 'TwemojiCountryFlags.woff2 must be a valid WOFF2 binary')
+  assert.ok(raw.length >= 10_000 && raw.length <= 300_000, `unexpected WOFF2 byte size: ${raw.length}`)
+
+  const flagCssPath = path.join(srcRoot, 'flagfont.css')
+  assert.equal(existsSync(flagCssPath), true, 'flagfont.css must declare the local @font-face')
+  const flagCss = readFileSync(flagCssPath, 'utf8')
+  assert.match(flagCss, /@font-face\s*\{/, 'flagfont.css must contain @font-face')
+  assert.match(flagCss, /font-family\s*:\s*['"]Twemoji Country Flags['"]/, 'font-family must be Twemoji Country Flags')
+  assert.match(flagCss, /url\(\s*['"]\.\/assets\/TwemojiCountryFlags\.woff2['"]\s*\)\s*format\(\s*['"]woff2['"]\s*\)/, 'must load local WOFF2')
+  assert.doesNotMatch(flagCss, /https?:\/\//i, 'flagfont.css must never fetch fonts over the network')
+  assert.match(flagCss, /font-display\s*:\s*swap\b/, 'flagfont.css must set font-display: swap')
+  const rangeMatch = flagCss.match(/unicode-range\s*:\s*([^;]+);/)
+  assert.ok(rangeMatch, 'flagfont.css must restrict coverage via unicode-range')
+  const range = rangeMatch[1]!
+  assert.match(range, /U\+1F1E6-1F1FF/i, 'unicode-range must cover regional indicators U+1F1E6-1F1FF')
+  assert.match(range, /U\+1F3F4/i, 'unicode-range must cover U+1F3F4 for subdivision flags')
+  assert.match(range, /U\+E007F/i, 'unicode-range must cover cancel tag U+E007F for subdivision flags')
+  assert.doesNotMatch(range, /U\+0020\b/i, 'unicode-range must never include ASCII space U+0020')
+
+  const stylesCss = readFileSync(path.join(srcRoot, 'styles.css'), 'utf8')
+  assert.match(stylesCss, /@import\s+['"]\.\/flagfont\.css['"]\s*;/, 'styles.css must import ./flagfont.css')
+
+  const emojiVar = stylesCss.match(/--emoji\s*:\s*([^;]+);/)
+  assert.ok(emojiVar, 'styles.css must define --emoji font stack token')
+  assert.match(emojiVar[1]!.trim(), /^['"]Twemoji Country Flags['"]\s*,/, '--emoji must place Twemoji Country Flags first')
+  assert.match(emojiVar[1]!, /Apple Color Emoji/, '--emoji must keep Apple Color Emoji fallback')
+  assert.match(emojiVar[1]!, /Segoe UI Emoji/, '--emoji must keep Segoe UI Emoji fallback')
+  assert.match(emojiVar[1]!, /Noto Color Emoji/, '--emoji must keep Noto Color Emoji fallback')
+
+  const sansVar = stylesCss.match(/--sans\s*:\s*([^;]+);/)
+  assert.ok(sansVar, 'styles.css must define --sans')
+  assert.match(sansVar[1]!.trim(), /^['"]Twemoji Country Flags['"]\s*,/, '--sans must place Twemoji Country Flags first for message text')
+
+  const monoVar = stylesCss.match(/--mono\s*:\s*([^;]+);/)
+  assert.ok(monoVar, 'styles.css must define --mono')
+  assert.match(monoVar[1]!.trim(), /^['"]Twemoji Country Flags['"]\s*,/, '--mono must place Twemoji Country Flags first for monospace text')
+
+  const reactionsCss = readFileSync(path.join(srcRoot, 'canvas', 'reactions.css'), 'utf8')
+  const hasEmojiStack = (selector: string) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const re = new RegExp(`${escaped}[^{]*\\{[^}]*font-family\\s*:\\s*var\\(--emoji\\)`, 's')
+    return re.test(reactionsCss)
+  }
+  for (const sel of ['.react-emoji', 'button.react-pick-btn', 'button.ctxmenu-react-btn', '.ep-cell', '.ep-prev-em']) {
+    assert.equal(hasEmojiStack(sel), true, `reactions.css must set font-family: var(--emoji) on ${sel}`)
+  }
 })

@@ -36,7 +36,7 @@ const built = await esbuild.build({
   jsx: 'automatic',
   logLevel: 'warning',
   metafile: true,
-  loader: { '.woff2': 'dataurl', '.woff': 'dataurl', '.ttf': 'dataurl', '.png': 'dataurl', '.svg': 'dataurl' },
+  loader: { '.woff2': 'file', '.woff': 'file', '.ttf': 'file', '.png': 'dataurl', '.svg': 'dataurl' },
   define: { 'process.env.NODE_ENV': '"production"' },
 })
 esbuild.stop()
@@ -46,9 +46,7 @@ const reacts = Object.keys(built.metafile.inputs)
   .filter(f => f.endsWith('node_modules/react/index.js'))
 assert.equal(reacts.length, 1, `one React root in the bundle: ${JSON.stringify(reacts)}`)
 
-let componentCss = ''
-try { componentCss = readFileSync(path.join(output, 'probe.css'), 'utf8') } catch {}
-const css = readFileSync(path.join(here, '../src/styles.css'), 'utf8') + '\n' + componentCss
+const css = readFileSync(path.join(output, 'probe.css'), 'utf8')
 assert.match(css, /\.react-picker/, 'reactions.css styles are bundled')
 
 // Synthetic fake engine state
@@ -99,6 +97,8 @@ const state = {
 }
 
 const calls = []
+const fontRequests = []
+const FONT_MIME = { '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf' }
 const readBody = req => new Promise(resolve => {
   const chunks = []
   req.on('data', c => chunks.push(c))
@@ -128,6 +128,17 @@ const server = createServer(async (req, res) => {
     res.end(css)
     return
   }
+  const ext = path.extname(pathname).toLowerCase()
+  if (FONT_MIME[ext] && !pathname.includes('..')) {
+    const file = path.join(output, path.basename(pathname))
+    try {
+      const bytes = readFileSync(file)
+      fontRequests.push(path.basename(pathname))
+      res.writeHead(200, { 'Content-Type': FONT_MIME[ext] })
+      res.end(bytes)
+      return
+    } catch { /* fall through */ }
+  }
   const body = req.method === 'POST' || req.method === 'PUT' ? await readBody(req) : null
   calls.push({ method: req.method, path: pathname, body })
 
@@ -136,7 +147,23 @@ const server = createServer(async (req, res) => {
     res.end(JSON.stringify(obj))
   }
 
-  if (pathname === '/api/probe-state') return json(200, { reaction_wake: state.reaction_wake })
+  if (pathname === '/api/probe-state') return json(200, { reaction_wake: state.reaction_wake, fontRequests: [...fontRequests] })
+  if (pathname === '/api/probe-inject-flags' && req.method === 'POST') {
+    if (!state.delivered.some(x => x.id === 'm-flags-1')) {
+      state.delivered = [
+        ...state.delivered,
+        {
+          id: 'm-flags-1', from: 'lead', kind: 'message',
+          body: 'Flags check: 🇧🇸 🇺🇸 🇨🇶 🏴󠁧󠁢󠁥󠁮󠁧󠁿 · pirate: 🏴‍☠️ 👍',
+          at: '2026-12-06T14:06:00Z',
+          reactions: [
+            rx('🇧🇸', 'planner', 'agent', '2', '2026-12-06T14:06:10Z'),
+          ],
+        },
+      ]
+    }
+    return json(200, { ok: true })
+  }
   if (pathname === '/api/probe-inject-passive' && req.method === 'POST') {
     const m = state.sent.find(x => x.id === 'm-out-1')
     if (m && !m.reactions.some(r => r.emoji === '👀' && r.actor_id === '2')) {
@@ -243,6 +270,23 @@ if (flag === '--expect') {
   assert.equal(v.dm.passiveUpdateAddedEyes, true, 'passive reaction update adds 👀 pill')
   assert.equal(v.dm.toastCount, 0, 'zero toasts on normal reaction & passive update')
   checked.push('dm-actions', 'picker-geometry', 'ctxmenu-strip', 'full-emoji-picker', 'toggle-post', 'passive-update')
+
+  // Windows flag emoji font + real rendered-glyph pixel checks (picker grid, footer preview, reaction pill, message bubble, pirate flag control)
+  const fl = v.flags
+  assert.ok(fl, 'flags probe results recorded')
+  assert.equal(fl.lazyBeforeFlags?.declared, true, `Twemoji Country Flags @font-face declared: ${JSON.stringify(fl.lazyBeforeFlags)}`)
+  assert.equal(fl.lazyBeforeFlags?.status, 'unloaded', `flag font stays lazily unloaded before any flag renders: ${JSON.stringify(fl.lazyBeforeFlags)}`)
+  assert.equal(fl.lazyBeforeFlags?.fontRequestsCount, 0, `zero flag WOFF2 requests before any flag renders: ${JSON.stringify(fl.lazyBeforeFlags)}`)
+  assert.equal(fl.afterFlags?.status, 'loaded', `Twemoji Country Flags loaded once flags render: ${JSON.stringify(fl.afterFlags)}`)
+  assert.ok(fl.afterFlags?.fontRequestsCount >= 1, `local flag WOFF2 served from same origin: ${JSON.stringify(fl.afterFlags)}`)
+  assert.ok(fl.bsCell && fl.bsCell.aqua2x2 >= 5 && fl.bsCell.yellow2x2 >= 3, `Bahamas flag cell renders color flag (not monochrome BS letters): ${JSON.stringify(fl.bsCell)}`)
+  assert.ok(fl.cqCell && fl.cqCell.red2x2 >= 5, `Sark (CQ, Unicode 16.0) flag cell renders color flag: ${JSON.stringify(fl.cqCell)}`)
+  assert.ok(fl.gbEngCell && fl.gbEngCell.red2x2 >= 5, `England subdivision flag cell renders red cross (not plain black flag): ${JSON.stringify(fl.gbEngCell)}`)
+  assert.ok(fl.footerPreview && fl.footerPreview.aqua2x2 >= 4 && fl.footerPreview.yellow2x2 >= 2, `picker footer preview renders Bahamas flag in color: ${JSON.stringify(fl.footerPreview)}`)
+  assert.ok(fl.reactionPill && fl.reactionPill.aqua2x2 >= 3, `reaction pill renders Bahamas flag in color: ${JSON.stringify(fl.reactionPill)}`)
+  assert.ok(fl.messageBubble && fl.messageBubble.aqua2x2 >= 4 && fl.messageBubble.red2x2 >= 5, `message bubble renders flags in color: ${JSON.stringify(fl.messageBubble)}`)
+  assert.ok(fl.pirateControl && fl.pirateControl.ratio <= 1.45, `pirate flag 🏴‍☠️ stays a single glyph (not split into black flag + skull): ${JSON.stringify(fl.pirateControl)}`)
+  checked.push('flag-emoji-rendering')
 
   assert.equal(v.classic.rowHasCompactPills, true, 'MailRowView renders compact pill summary')
   assert.equal(v.classic.readPaneHasAdd, true, 'MailReadPane renders interactive [+] button')
