@@ -1,4 +1,5 @@
 @import 'katex/dist/katex.min.css';
+@import './flagfont.css';
 
 /* Long formulas scroll within their Markdown surface, including detached windows. */
 .md .katex-display { max-width: 100%; overflow-x: auto; overflow-y: hidden; padding: 3px 0; }
@@ -145,11 +146,12 @@
                                reintroduce at a glance exactly the untrue record
                                the status was added to remove. */
   --shadow: 0 2px 8px rgba(0, 0, 0, .36);
-  --mono: Consolas, 'Cascadia Mono', 'Courier New', monospace;
+  --emoji: 'Twemoji Country Flags', 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', sans-serif;
+  --mono: 'Twemoji Country Flags', Consolas, 'Cascadia Mono', 'Courier New', monospace;
   /* the counterpart --mono always implied: the app's ordinary text face. It
      exists to be named where mono has to be turned back OFF — `inherit` gets
      the mono being overridden and `initial` gets the UA's Times. */
-  --sans: 'Segoe UI', 'SF Pro Text', system-ui, sans-serif;
+  --sans: 'Twemoji Country Flags', 'Segoe UI', 'SF Pro Text', system-ui, sans-serif;
 }
 
 /* Contrast changes surfaces and their text independently of the accent.

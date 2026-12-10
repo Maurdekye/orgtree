@@ -19,3 +19,10 @@ The desktop reaction picker's offline emoji table (`apps/desktop/renderer/src/ca
 derived from Unicode Emoji 16.0 (`emoji-test.txt`) and Unicode CLDR 46 English annotations
 (`common/annotations/en.xml`, `common/annotationsDerived/en.xml`), Copyright © Unicode, Inc., licensed under
 the Unicode License v3 (`Unicode-3.0`, https://www.unicode.org/license.txt).
+
+The offline country and subdivision flag emoji font (`apps/desktop/renderer/src/assets/TwemojiCountryFlags.woff2`)
+is compiled from Twemoji v17.0.3 graphics (https://github.com/jdecked/twemoji, originally Twitter, Inc. and
+other contributors), licensed under Creative Commons Attribution 4.0 International (`CC-BY-4.0`,
+https://creativecommons.org/licenses/by/4.0/). Modifications: subset to regional-indicator country/region flags
+and UK subdivision tag-sequence flags (England, Scotland, Wales) and packaged as a COLRv0/CPAL WOFF2 font using
+`nanoemoji` (Apache-2.0) and `fontTools` (MIT).
