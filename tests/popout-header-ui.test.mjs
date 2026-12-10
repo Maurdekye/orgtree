@@ -51,7 +51,7 @@ export { CurrentOrg } from './apps/desktop/renderer/src/popout'`,
         contents: `// the documented "nothing loaded yet" Convo, field for field
 exports.useConvo = () => ({ chat: null, live: [], pending: [], draft: '', thinking: '', thinkSecs: null, win: 50, loadingOlder: false })
 exports.CHAT_WINDOW = 50; exports.MAX_WINDOW = 200
-for (const name of ['addPending','bindPendingMail','failPending','dismissPending','dropPending','loadOlder','markBusy','markGhostCommand','refreshConvo']) exports[name] = () => {}`,
+for (const name of ['addPending','bindPendingMail','failPending','dismissPending','dropPending','loadOlder','markBusy','markGhostCommand','refreshConvo','setFollowing','unmarkBusy']) exports[name] = () => {}`,
         loader: 'js', resolveDir: root,
       }))
     },
