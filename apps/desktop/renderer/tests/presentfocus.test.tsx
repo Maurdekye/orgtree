@@ -355,14 +355,16 @@ const READER_ROWS = [
 ]
 
 /** Like `stubWindow`, plus the two globals the style mirror reaches for on the
- *  CHILD window when a real reader (rather than a bare fixture) is adopted.
+ *  CHILD window when a real reader (rather than a bare fixture) is adopted, and
+ *  the timers a real child window has.
  *
  *  ITS CLOCK IS SLOW ON PURPOSE (docket 4-10-3-release-blocker-presentfocus-8-intermitte). The streamer-mode
  *  scanner (src/streamer-boundary.ts) watches the child document and times each scan on THIS window's clock;
  *  after a scan of 16 ms or more it paces the next one with THIS window's setTimeout. A busy machine took that
  *  path about one run in four, at 4.10.2 and 4.10.3 alike, and a stub without setTimeout threw inside jsdom's
  *  mutation-observer delivery: "Cannot read properties of null (reading 'Symbol(error reporting mode)')", and
- *  sometimes the d2 precondition after it. Every reading here is 20 ms apart, so every scan takes that path. */
+ *  sometimes the d2 precondition after it. Every reading here is 20 ms apart, so every scan takes that path,
+ *  and the timers below must carry it. */
 function readerWindow(): Window & { closed: boolean } {
   const doc = document.implementation.createHTMLDocument('popout')
   let slowClock = 0
@@ -376,6 +378,9 @@ function readerWindow(): Window & { closed: boolean } {
     cancelAnimationFrame: (id: number) => clearTimeout(id),
     MutationObserver: (window as unknown as Record<string, unknown>).MutationObserver,
     getComputedStyle: (el: Element) => window.getComputedStyle(el),
+    // the timers a real child window has: the scanner paces its next scan with them
+    setTimeout: (cb: () => void, ms?: number) => setTimeout(cb, ms) as unknown as number,
+    clearTimeout: (id: number) => clearTimeout(id),
   }
   Object.defineProperty(doc, 'defaultView', { value: w, configurable: true })
   return w as unknown as Window & { closed: boolean }
