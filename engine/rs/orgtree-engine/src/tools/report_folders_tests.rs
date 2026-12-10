@@ -86,6 +86,14 @@ fn reports_resolve_their_stored_folder_or_the_default_and_sort_nearest_first() {
 }
 
 #[test]
+fn reports_reach_every_depth_like_read_scratch_and_stays_cycle_safe() {
+    let sql = crate::domain::teams::REPORTS_SQL;
+    assert!(!sql.contains("depth<") && !sql.contains("depth <"), "no depth limit on reach: {sql}");
+    assert!(sql.contains("UNION SELECT a.id,a.parent_id,a.org_id"), "the descendant set is a UNION (cycle-safe): {sql}");
+    assert!(sql.contains("a.id<>$1"), "the root never comes back in: {sql}");
+}
+
+#[test]
 fn codex_gets_the_reports_folders_as_writable_roots() {
     assert_eq!(crate::runtime::codex::writable_roots_override(&[]), None);
     let o = crate::runtime::codex::writable_roots_override(&["D:\\s\\org\\ann".into(), "E:/x \"q\"".into()]).unwrap();
@@ -194,6 +202,17 @@ fn a_reports_file_attaches_locally_and_to_outside_addresses() {
     assert!(Path::new(local["path"].as_str().unwrap()).starts_with(o.root.join("boss").join("outbox")));
     let outside = snapshot_with(&o.boss, &file, Some(&net()), &PLENTY).unwrap();
     assert_eq!(outside["name"], "rgb.png", "answer 2a: a report's working folder may go outside");
+}
+
+#[test]
+fn only_mail_attachments_gain_the_reports_folders_other_tools_keep_their_reach() {
+    let o = org();
+    let file = o.root.join("worker").join("rgb.png").to_string_lossy().to_string();
+    let err = crate::domain::docs::readable(&o.boss, &file).unwrap_err().to_string();
+    assert!(err.contains("outside your working folder"), "generic reads (apps, logo, imports, manifests) are unchanged: {err}");
+    assert!(crate::domain::docs::attachable(&o.boss, &file).is_ok(), "a mail attachment may come from a report's folder");
+    let own = o.root.join("boss").join("own.txt").to_string_lossy().to_string();
+    assert_eq!(crate::domain::docs::readable(&o.boss, &own).unwrap(), crate::domain::docs::attachable(&o.boss, &own).unwrap());
 }
 
 #[test]
