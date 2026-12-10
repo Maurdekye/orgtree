@@ -98,7 +98,7 @@ That is an ordinary create-and-bind with the links filled in. The rules above ar
 
 A thread picture is shared: one picture per thread, shown to both sides, and setting or removing it changes it for the contact too. Set it with `action=picture` (or `create` with `picture`), or in the desktop from the menu of any link to the thread (**Set thread picture…**, **Change thread picture…**, **Remove thread picture**), which crops it in the same dialog as an organization picture. Either way the engine sends it to the hub, which must advertise `thread_pictures`, and keeps a copy of the hub's answer. `list` and the desktop show the metadata (revision, size); the newest revision wins when hubs or devices disagree.
 
-Before 4.10.3 every picture the hub accepted ended in an error, "operator is not unique: unknown ->> unknown" (GitHub #9), and the engine's copy was not stored, although the hub had already taken the new picture and the contact saw it. From 4.10.3 setting a picture succeeds, and a picture the hub took that way is stored here the next time Orgtree fetches it from the hub; it need not be set again.
+In Orgtree 4.10.0 to 4.10.2 every picture the hub accepted ended in an error, "operator is not unique: unknown ->> unknown" (GitHub #9), and the engine's copy was not stored, although the hub had already accepted the new picture and the contact could see it once their client fetched it. From 4.10.3 setting a picture succeeds, and a picture the hub took that way is stored here the next time Orgtree fetches it from the hub; it need not be set again.
 
 ## Refusals
 
