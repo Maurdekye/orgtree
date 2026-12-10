@@ -10,6 +10,14 @@ Scope combines granted folders, native-tool switches, external MCP servers, Orgt
 
 Folder entries distinguish read-only (`ro`) and writable (`rw`). A parent's read-only folder cannot become a child's writable grant. A scope edit may affect descendants or intermediate managers; the exact additive/removal and propagation rules live in [retool](../tool-retool/SKILL.md). Org/team shared folders have their own position-based grants; see [shared folders](../../workspace/shared-folders/SKILL.md).
 
+## Reports' folders
+
+Since 4.10.3 an agent holds the working folder of every agent below it by position: reports and their reports at every depth, retired ones too while they are still recorded below, never peers or superiors. They join its folder list at launch, read and write when the seat may write its own folder (read-only for a seat without the edit tool or in plan mode), and are never stored or shown in the Folders tab. Codex gets them as further writable roots of its workspace-write sandbox. Claude Code's read-only rules cover its file tools only, as for any read-only grant. The startup instructions state this rule once and never list the folders, and a report's AGENTS.md is not delivered to its superior. A hire, retire or move below an agent changes its folder list, so its warm CLI is replaced at the next turn, with the session resumed.
+
+In a very large team the farthest reports' folders are left out of the native list once their paths pass about 24,000 characters (roughly 600 folders), so that a Claude Code command line stays under Windows' 32,767-character limit. The engine logs how many it left out. Those folders stay reachable through [read scratch](../../inspection/tool-read-scratch/SKILL.md) and mail attachments.
+
+A file in a report's working folder may be attached to mail, to outside `@net:`/`@org:` addresses too, within the usual size limits. A report's granted folders, such as a repository, are not: outside attachments still come only from your own working folder or a report's. Links leading out of a report's folder are refused after the path is resolved.
+
 Native switches are bash (shell), web (web capability), edit (file editing), and subagents (provider-native helpers). MCP grants name external servers; they are separate from the engine's own groups. A disabled capability may remove tool definitions and also refuse an invocation retained from an older turn. A charter mentioning an unavailable tool does not restore it.
 
 | Orgtree group | Gated tools, omitting the orgtree_ prefix |

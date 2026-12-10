@@ -78,6 +78,8 @@ Add a typed path with **add**, or use the folder picker. New entries start writa
 
 In the desktop app for an organization on this computer, browsing opens the operating system's native folder dialog (which can also create a new folder and starts at the typed path when it already exists). For a remote organization or in a browser without the desktop bridge, Orgtree opens its in-app chooser so you browse the **engine computer** instead: enter a folder and choose **select this folder** (existing directories only; after a failed navigation, verify the displayed path before selecting the previous folder still shown). In both cases, choosing a folder only stages the entry in the form, and **Save** applies the grant.
 
+An agent also holds the working folder of every agent below it, read and write, without a grant: it can open its reports' files with its own tools, see their pictures with `orgtree_read_scratch` and attach their files to mail, including to you. These folders are not listed in the Folders tab and need no Save.
+
 Folder and tool grants are bounded by the organization and the agent's superiors. The human settings form can expand intermediate grants to carry a new grant down the tree, and previews that expansion only for the fields you have edited: the full warning shows on the Scope and Tools tabs, and a one-line note above Save shows on the other tabs while a raise is pending. A folder an ancestor already covers through a parent folder raises nobody. Restricting a parent restricts descendants' effective access even if a wider configured value is retained below it.
 
 | File and command access | Intended use |

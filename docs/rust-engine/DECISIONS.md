@@ -3021,3 +3021,21 @@ Mechanics: [context-inspect](context-inspect.md).
     (`lib/livetail.tsx`), live instances only: a final result and a finished thought stay plain scrolling boxes.
     Chosen in the implementation, beyond the committee's text: each live box shows the transcript family's pill
     under the one rule of (2) ("in every feed"; the text named no control for the boxes).
+- SUPERIORS HOLD THEIR REPORTS' WORKING FOLDERS (2026-12-10). Docket superiors-can-read-and-attach-their-descendants-w,
+    after a coordinator could not open or forward its report's camera pictures. USER 2026-12-10
+    12:09:07Z, answering the design's questions: "A and B together (rest recs) / and B all reports should be read and
+    write to their superior / 2a, 3 rec 4 no cap that otherwise isnt present for existing reading tools".
+    (A) `orgtree_read_scratch` returns a PNG, JPEG, GIF or WebP file as an MCP image block (Codex: an `inputImage`
+    data URL), with no cap of its own, and pages text by `offset`, 60,000 characters a page. Mail attachments accept a
+    file in any strict descendant's working folder; for `@net:`/`@org:` hub files the sender's own working folder or a
+    report's (2a), never a granted folder, so a report's repository cannot be mailed outside through its superior.
+    (B) Every strict descendant agent's working folder that is not deleted (retired ones too while recorded below, 3)
+    joins the superior's effective `add_dirs` at launch (`scope::with_reports`, never stored), `rw` by the org-notes
+    write rule, marked `report`/`report_id` and held by position (`is_shared`): the prompt states one fixed rule
+    (`REPORTS_FOLDERS`) and never the list, so a hire below does not change the system prompt, and the reports'
+    AGENTS.md never reach the superior. Codex gets them as `sandbox_workspace_write.writable_roots`. The folder list
+    is in the launch fingerprint, so a change below replaces each ancestor's warm CLI at its next turn, session
+    resumed (accepted cost). Past `REPORT_DIRS_BUDGET` (24,000 characters of paths, about 600 folders) the farthest
+    are left out of the native list and logged, so a Claude Code command line stays under 32,767 characters; the
+    engine paths (A) still reach them. Chosen in the implementation: custom apps' file scopes hold the same folders;
+    a local agent attachment stays a path reference as before (the recipient opens it only with its own access).
