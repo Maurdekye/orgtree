@@ -100,19 +100,29 @@ fn a_reports_skills_never_become_its_superiors() {
         &[report(11, "ann", 1, "D:/s/org")], scope::REPORT_DIRS_BUDGET).0;
     let roots = crate::runtime::actor::skill_roots(Path::new("D:/s/org/boss"), &eff);
     assert_eq!(roots, vec![PathBuf::from("D:/s/org/boss"), PathBuf::from("E:/granted")]);
-    // and a report's folder holding a skill tree stays out of every CLI's folder list (Claude Code
-    // loads .claude/skills from each --add-dir folder itself); the engine paths still reach it
+    // ruling (b): only a Claude Code superior drops a report's folder, and only one holding .claude/skills;
+    // every other harness takes the effective list whole
     let root = std::env::temp_dir().join(uid("reportskills"));
-    for (name, tree) in [("plain", None), ("claude", Some(".claude/skills")), ("agents", Some(".agents/skills"))] {
+    for (name, tree) in [("plain", None), ("claude", Some(".claude/skills")), ("agents", Some(".agents/skills")), ("codex", Some(".codex/skills"))] {
         std::fs::create_dir_all(root.join(name)).unwrap();
         if let Some(t) = tree { std::fs::create_dir_all(root.join(name).join(t).join("x")).unwrap(); }
     }
-    let reports: Vec<Report> = ["plain", "claude", "agents"].iter().enumerate()
+    let reports: Vec<Report> = ["plain", "claude", "agents", "codex"].iter().enumerate()
         .map(|(i, n)| Report { id: 50 + i as i64, name: (*n).into(), dir: root.join(n), depth: 1 }).collect();
-    let (eff, left_out) = scope::with_reports(&json!({}), &reports, scope::REPORT_DIRS_BUDGET);
+    let granted = root.join("claude");
+    let (eff, left_out) = scope::with_reports(&json!({ "add_dirs": [{ "path": "E:/granted", "mode": "rw" }] }), &reports, scope::REPORT_DIRS_BUDGET);
+    let names = |dirs: &[Value]| dirs.iter().filter_map(|d| d["report"].as_str().map(str::to_string)).collect::<Vec<_>>();
+    assert_eq!(left_out, 0);
+    assert_eq!(names(eff["add_dirs"].as_array().unwrap()), ["plain", "claude", "agents", "codex"],
+        "Codex, Antigravity, Muse and OpenCode superiors keep every report's folder, skill trees or not");
+    let (claude, dropped) = scope::claude_dirs(&eff);
+    assert_eq!(dropped, 1);
+    assert_eq!(names(&claude), ["plain", "agents", "codex"], "a Claude superior drops only the folder holding .claude/skills");
+    assert!(claude.iter().any(|d| d["path"] == "E:/granted"), "a granted folder is never dropped");
+    // a folder granted on its own (not a report entry) keeps its place even with .claude/skills
+    let stored = json!({ "add_dirs": [{ "path": granted.to_string_lossy(), "mode": "ro" }] });
+    assert_eq!(scope::claude_dirs(&stored).0.len(), 1);
     let _ = std::fs::remove_dir_all(&root);
-    assert_eq!(left_out, 2);
-    assert_eq!(eff["add_dirs"].as_array().unwrap().iter().map(|d| d["report"].as_str().unwrap()).collect::<Vec<_>>(), ["plain"]);
 }
 
 #[test]
