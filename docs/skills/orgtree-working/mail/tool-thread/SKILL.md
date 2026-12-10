@@ -94,6 +94,12 @@ An organization created from a template saved with **Include threads** has prese
 
 That is an ordinary create-and-bind with the links filled in. The rules above are checked then, against the tree as it is then. A node that no longer exists is skipped with a warning. An existing thread of that name is never taken over silently. A preset keeps every binder of a thread that had several; applied where the org allows one binder, it needs `agent=` or `project=` naming the one and is refused otherwise. When two presets share a name, the call must say which one is meant and is refused as ambiguous otherwise: write `preset=<name>#<id>`, as `list` shows it. If a preset's binder was left out of the template, the user chooses a replacement binder, or the default mailbox routing, before the preset can be applied: `agent=` or `project=` names the replacement, and `agent=@extern` means the default mailbox routing. See `orgtree-org-templates` (orgtree-app › org-settings).
 
+## Thread pictures
+
+A thread picture is shared: one picture per thread, shown to both sides, and setting or removing it changes it for the contact too. Set it with `action=picture` (or `create` with `picture`), or in the desktop from the menu of any link to the thread (**Set thread picture…**, **Change thread picture…**, **Remove thread picture**), which crops it in the same dialog as an organization picture. Either way the engine sends it to the hub, which must advertise `thread_pictures`, and keeps a copy of the hub's answer. `list` and the desktop show the metadata (revision, size); the newest revision wins when hubs or devices disagree.
+
+Before 4.10.3 every picture the hub accepted ended in an error, "operator is not unique: unknown ->> unknown" (GitHub #9), and the engine's copy was not stored, although the hub had already taken the new picture and the contact saw it. From 4.10.3 setting a picture succeeds, and a picture the hub took that way is stored here the next time Orgtree fetches it from the hub; it need not be set again.
+
 ## Refusals
 
 The tool refuses these, each with its cause:
