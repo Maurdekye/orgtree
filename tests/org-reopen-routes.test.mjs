@@ -80,6 +80,10 @@ async function fixture() {
     installerUpgradeShutdown: false, installerUpgradePending: false, engineReady: true,
     coreStopRequested: false, coreQuitPrepared: true, poll: undefined, trayPopupSeq: 0,
     engineRestartOptions: { synthetic: true }, engineRestartBlocked: () => false,
+    // Stop engine's lifecycle (4.10.3, main/index.ts): no user stop is in flight or done, the production
+    // defaults; Stop engine's own routes are covered by tests/engine-stop.test.mjs
+    engineStoppedByUser: false, engineStopping: false, quitAfterStop: false, relaunchScheduled: false,
+    automaticRecoveryInFlight: false,
     resumeEngineStartup: undefined, refreshTrayEngine() {}, rebuildTray() {}, relaunches: 0,
     preferences: { get: () => ({ exitOnClose: true, startupMode: 'restore' }), flushSync() {} },
     windows: { beginClose: () => 'close', settleClose() {} },
@@ -130,6 +134,9 @@ async function startup(file, { background = false, mode = 'restore', unavailable
   const placement = new OrgPlacement(file), records = new Map(), order = []
   const context = vm.createContext({ console, placement, records, planRestore, orgOfKey, taskbarTarget,
     quitting: false, installerUpgradeShutdown: false,
+    // Stop engine's lifecycle (4.10.3): no user stop, the production defaults
+    engineStoppedByUser: false, engineStopping: false, quitAfterStop: false, relaunchScheduled: false,
+    automaticRecoveryInFlight: false,
     // Main asks its engine which organizations are remote before it opens the first window (remotes.ts):
     // the production map-maker, an engine with no remote engine, and a map left over from before the ask.
     engine: { origin: 'http://127.0.0.1:1', token: 'synthetic' }, remoteAliases,

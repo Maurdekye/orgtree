@@ -51,7 +51,10 @@ async function tray({native,withCore=true,healthy=false,cancel=false,blocked=fal
  // The handler reads process.platform and names restartBackground (the restart through a task's host, in Session 0).
  // No task's host runs the engine here, so restartBackground is undefined. Without `process` the handler ends in its
  // own catch and shows the restart error instead of restarting.
+ // engineStoppedByUser/engineStopping/automaticRecoveryInFlight: Stop engine's lifecycle (4.10.3), no user stop here;
+ // the restart refusals after a user stop are covered by tests/engine-stop.test.mjs
  const context={engine:e,coreLifecycle:core,engineRestartOptions:options,engineRestartBlocked:()=>blocked,resumeEngineStartup:undefined,
+ engineStoppedByUser:false,engineStopping:false,automaticRecoveryInFlight:false,relaunchScheduled:false,
  startBootTask:async()=>tasks++,refreshTrayEngine:()=>{},rebuildTray:()=>{},dialog:{showMessageBox:async value=>messages.push(value)},Error,
  process,restartBackground:undefined}
  vm.createContext(context);vm.runInContext(handler+';globalThis.invokeRestart=restartEngine',context);await context.invokeRestart()
