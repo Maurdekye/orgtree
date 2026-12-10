@@ -25,6 +25,8 @@ mod thread;
 mod next_turn;
 mod portable;
 pub(crate) mod result_timing;
+#[cfg(test)]
+mod report_folders_tests;
 #[cfg(test)] mod apps_privacy_control {
     use super::*;
     #[tokio::test(flavor="current_thread")]
