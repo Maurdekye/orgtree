@@ -731,6 +731,7 @@ pub(super) async fn submit(
                 "jobs": jobs_json,
             },
         })),
+        blocks: vec![],
     })
 }
 

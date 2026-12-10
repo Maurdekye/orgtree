@@ -866,8 +866,9 @@ fn build_tool_read_reply_source() -> Value {
 fn build_tool_read_scratch() -> Value {
     tool(
         "orgtree_read_scratch",
-        "Browse/read your own or a descendant's working folder. Omit path to list it.",
-        json!({ "node": { "type": "string" }, "path": { "type": "string" } }),
+        "Browse/read own or a descendant's working folder (images too; offset pages text). No path lists it.",
+        json!({ "node": { "type": "string" }, "path": { "type": "string" },
+                "offset": { "type": "integer", "minimum": 0, "description": "text files: the character to start at (the reply names the next one)" } }),
         &["node"],
     )
 }
@@ -2640,6 +2641,16 @@ mod builder_stack_tests {
         }
         ask["inputSchema"]["properties"]["questions"]["items"]["properties"]["options"] =
             got["inputSchema"]["properties"]["questions"]["items"]["properties"]["options"].clone();
+        // REPORTS' FILES (USER 2026-12-10 12:09Z, docket superiors-can-read-and-attach-their-descendants-w):
+        // read_scratch shows pictures and pages text by offset; only its description and the new offset field changed.
+        let scratch = expected.as_array_mut().unwrap().iter_mut().find(|c| c["name"] == "orgtree_read_scratch").unwrap();
+        let got = actual.iter().find(|c| c["name"] == "orgtree_read_scratch").unwrap();
+        let mut probe = got.clone();
+        assert!(probe["inputSchema"]["properties"].as_object_mut().unwrap().remove("offset").is_some());
+        assert!(probe["description"].as_str().unwrap().contains("images too; offset pages text"));
+        probe["description"] = scratch["description"].clone();
+        assert_eq!(*scratch, probe, "orgtree_read_scratch: only offset and the description changed");
+        *scratch = got.clone();
         // LATEST OR PINNED (USER 2026-11-18 m62f2d7627923): switch_model takes model_version and its text says it
         // changes a version too. Nothing else about the card changed.
         let switch = expected.as_array_mut().unwrap().iter_mut().find(|c| c["name"] == "orgtree_switch_model").unwrap();

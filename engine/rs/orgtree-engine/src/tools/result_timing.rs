@@ -15,9 +15,14 @@ pub(crate) fn finish(mut result: Value, elapsed: Duration) -> Value {
 /// Codex dynamic replies carry each MCP text block as a separate input item.
 #[nolog] // pure adapter; do not log private tool result text again
 pub(crate) fn codex_result(result: &Value) -> Value {
+    // an image block (orgtree_read_scratch) goes as Codex's own image item, a data URL
     let items: Vec<Value> = result["content"].as_array().into_iter().flatten()
-        .filter_map(|c| c["text"].as_str())
-        .map(|text| json!({"type":"inputText", "text":text})).collect();
+        .filter_map(|c| match (c["type"].as_str(), c["text"].as_str()) {
+            (Some("image"), _) => Some(json!({"type":"inputImage",
+                "imageUrl": format!("data:{};base64,{}", c["mimeType"].as_str().unwrap_or("image/png"), c["data"].as_str().unwrap_or(""))})),
+            (_, Some(text)) => Some(json!({"type":"inputText", "text":text})),
+            _ => None,
+        }).collect();
     json!({"success":!result["isError"].as_bool().unwrap_or(false), "contentItems":items})
 }
 

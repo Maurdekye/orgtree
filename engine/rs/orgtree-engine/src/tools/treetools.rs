@@ -98,7 +98,7 @@ pub async fn run(engine: &Arc<Engine>, caller: &Caller, args: &Value, op: &str) 
     let out = Box::pin(ops::run(engine, &org, actor, &req)).await?;
     let out = if own_slots { own_slot_status(out,&me.name) } else { out };
     let out = if slots { without_claim_dogs(out) } else { out };
-    Ok(Done { text: serde_json::to_string_pretty(&out).unwrap_or_default(), card: None })
+    Ok(Done { text: serde_json::to_string_pretty(&out).unwrap_or_default(), card: None, blocks: vec![] })
 }
 
 /// `orgtree_project take_back` as the desk's `mail_take_back` op: `id` takes one held job, `agent` all of one holder's jobs, never both

@@ -300,7 +300,7 @@ async fn dispatch(engine: &Arc<Engine>, org: Option<&Arc<OrgHandle>>, name: &str
         "orgtree_list_tiers" => return super::orgview::list_tiers(engine, args).await,
         "orgtree_list_orgs" => return list_orgs(engine, org).await,
         "orgtree_create_org" => return create_org(engine, args).await,
-        "orgtree_client_tokens" => return Ok(Done { text: serde_json::to_string(&crate::http::client_tokens::manage(engine, args).map_err(api)?)?, card: None }),
+        "orgtree_client_tokens" => return Ok(Done { text: serde_json::to_string(&crate::http::client_tokens::manage(engine, args).map_err(api)?)?, card: None, blocks: vec![] }),
         "orgtree_settings" => return crate::util::boxed(||settings::run(engine, org, args)).await,
         "orgtree_accounts" => return crate::util::boxed(||accounts::run(engine, args)).await,
         _ => {}
@@ -551,7 +551,7 @@ async fn answer(engine: &Arc<Engine>, org: &Arc<OrgHandle>, args: &Value) -> Res
     }
     let out = crate::http::asks::answer(axum::extract::State(engine.clone()),
         axum::extract::Path((org.slug.clone(), aid.to_string())), axum::Json(body)).await.map_err(api)?;
-    Ok(Done { text: serde_json::to_string(&out.0)?, card: None })
+    Ok(Done { text: serde_json::to_string(&out.0)?, card: None, blocks: vec![] })
 }
 
 #[cfg(test)]

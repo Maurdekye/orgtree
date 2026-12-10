@@ -89,6 +89,60 @@ pub async fn projects_below(engine: &Engine, org_slug: &str, agent: i64) -> Resu
         .collect())
 }
 
+/// One report's working folder an agent holds from above (docket
+/// superiors-can-read-and-attach-their-descendants-w; USER 2026-12-10 12:09Z:
+/// "all reports should be read and write to their superior"): every strict
+/// descendant that is not deleted, retired ones included while they are
+/// still recorded below (the reach `orgtree_read_scratch` already has).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Report {
+    pub id: i64,
+    pub name: String,
+    /// its stored working folder, else `<scratch root>/<name>` (`mailtools::scratch_of`)
+    pub dir: PathBuf,
+    /// 1 = a direct report
+    pub depth: i32,
+}
+
+/// `(id, name, scratch_dir, depth)` rows into reports, nearest first and then
+/// by id, with each folder resolved as `mailtools::scratch_of` does.
+#[logged]
+pub fn reports_of(scratch_root: &std::path::Path, rows: Vec<(i64, String, Option<String>, i32)>) -> Vec<Report> {
+    let mut out: Vec<Report> = rows.into_iter()
+        .map(|(id, name, dir, depth)| Report { id, dir: dir.map(PathBuf::from).unwrap_or_else(|| scratch_root.join(&name)), name, depth })
+        .collect();
+    out.sort_by_key(|r| (r.depth, r.id));
+    out
+}
+
+/// The working folders of every strict descendant agent of `agent` (projects
+/// have no working folder of their own; the agents under them count), read
+/// from the tree now. Works inside a caller's transaction.
+#[logged]
+pub async fn reports_in<C: tokio_postgres::GenericClient + Sync>(client: &C, scratch_root: &std::path::Path, agent: i64) -> Result<Vec<Report>> {
+    let rows = client
+        .query(
+            // the depth bound stops a damaged (cyclic) tree; a real tree never nears it
+            "WITH RECURSIVE down(id,org_id,depth) AS (
+               SELECT a.id,a.org_id,1 FROM ot.agents a JOIN ot.agents root ON root.id=$1
+                WHERE a.parent_id=$1 AND a.id<>$1 AND a.org_id=root.org_id AND a.state<>'deleted'
+               UNION ALL SELECT a.id,a.org_id,d.depth+1 FROM ot.agents a JOIN down d ON a.parent_id=d.id
+                WHERE a.id<>$1 AND a.org_id=d.org_id AND a.state<>'deleted' AND d.depth<64)
+             SELECT a.id,a.name,a.scratch_dir,min(d.depth) FROM down d JOIN ot.agents a ON a.id=d.id
+              WHERE a.kind<>'project' GROUP BY a.id,a.name,a.scratch_dir",
+            &[&agent],
+        )
+        .await?;
+    Ok(reports_of(scratch_root, rows.iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3))).collect()))
+}
+
+/// `reports_in` on a pooled connection.
+#[logged]
+pub async fn reports(engine: &Engine, org_slug: &str, agent: i64) -> Result<Vec<Report>> {
+    let client = engine.db.get().await?;
+    reports_in(&**client, &engine.cfg.scratch_root(org_slug), agent).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

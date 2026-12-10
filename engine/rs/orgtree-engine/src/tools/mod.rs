@@ -188,7 +188,7 @@ async fn call_inner(engine: &Arc<Engine>, caller: &Caller, params: &Value) -> Va
         tracing::info!(agent = %caller.name, tool = name, ms, "slow tool call");
     }
     match out {
-        Ok(Done { text, card }) => {
+        Ok(Done { text, card, blocks }) => {
             if let Some(mut card) = card {
                 let tid = match tool_use {
                     Some(tid) => tid,
@@ -205,7 +205,9 @@ async fn call_inner(engine: &Arc<Engine>, caller: &Caller, params: &Value) -> Va
                     h.send(AgentMsg::ToolCard(tid, card));
                 }
             }
-            json!({ "content": [{ "type": "text", "text": text }] })
+            let mut content = vec![json!({ "type": "text", "text": text })];
+            content.extend(blocks);
+            json!({ "content": content })
         }
         Err(e) => {
             let text = match e.downcast_ref::<UserError>() {
@@ -259,15 +261,17 @@ pub async fn call_tool_logged(engine: &Arc<Engine>, caller: &Caller, name: &str,
 pub struct Done {
     pub text: String,
     pub card: Option<Value>,
+    /// further MCP content blocks after the text (an image `orgtree_read_scratch` read)
+    pub blocks: Vec<Value>,
 }
 
 #[logged]
 impl Done {
     pub fn text(s: impl Into<String>) -> Result<Done> {
-        Ok(Done { text: s.into(), card: None })
+        Ok(Done { text: s.into(), card: None, blocks: vec![] })
     }
     pub fn json(v: &Value) -> Result<Done> {
-        Ok(Done { text: serde_json::to_string_pretty(v).unwrap_or_default(), card: None })
+        Ok(Done { text: serde_json::to_string_pretty(v).unwrap_or_default(), card: None, blocks: vec![] })
     }
 }
 
@@ -593,7 +597,7 @@ async fn doc_tool(engine: &Arc<Engine>, caller: &Caller, name: &str, args: &Valu
     } else {
         docs::send_file(engine, &org, &p, args).await?
     };
-    Ok(Done { text, card: Some(card) })
+    Ok(Done { text, card: Some(card), blocks: vec![] })
 }
 
 /// orgtree_watchdog.

@@ -114,7 +114,7 @@ fn timed_watchdog_create_keeps_the_result_id() {
 fn settled_card(name: &str, input: Value, text: &str, card: Value) -> Value {
     // The production settlement helper receives the handler's ToolCard after
     // result text/refs are recorded. Timing never becomes the card's identity.
-    let done = crate::tools::Done { text:text.into(), card:Some(card) };
+    let done = crate::tools::Done { text:text.into(), card:Some(card), blocks:vec![] };
     let (text, _) = tool_result_text(&json!([
         {"type":"text","text":done.text},{"type":"text","text":"execution time: 18.000ms"}]));
     let mut chip = json!({"name":name,"result":text,"refs":tool_refs(name,&input,Some(&text))});

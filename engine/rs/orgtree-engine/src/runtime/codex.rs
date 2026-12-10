@@ -136,6 +136,17 @@ pub fn sandbox(may_write: bool, permission_mode: &str, session0: bool) -> Sandbo
     }
 }
 
+/// The `-c` override that makes `roots` further writable roots of a
+/// workspace-write sandbox (Codex's `sandbox_workspace_write.writable_roots`);
+/// `None` when there are none. Each path is a TOML basic string (a JSON
+/// string is one: the same escapes).
+#[logged]
+pub fn writable_roots_override(roots: &[String]) -> Option<String> {
+    if roots.is_empty() { return None; }
+    let list: Vec<String> = roots.iter().map(|r| serde_json::to_string(r).unwrap_or_default()).collect();
+    Some(format!("sandbox_workspace_write.writable_roots=[{}]", list.join(",")))
+}
+
 /// A seat's sandbox, and whether its Codex is started by the sign-in helper
 /// in the user's session, where Codex's sandbox works (docket
 /// windows-sign-in-credential-helper-so-git-gh-work, phase 2; every harness

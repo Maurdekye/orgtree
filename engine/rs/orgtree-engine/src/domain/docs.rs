@@ -29,6 +29,10 @@ pub struct Presenter {
     pub may_present: bool,
     pub scratch: PathBuf,
     pub dirs: Vec<String>,
+    /// every report's working folder (`domain::teams::reports_in`): readable,
+    /// and the one place besides `scratch` a network attachment may come from
+    /// (USER 2026-12-10 12:09Z, answer 2a)
+    pub reports: Vec<PathBuf>,
 }
 
 #[logged]
@@ -80,10 +84,20 @@ pub(crate) async fn presenter_in<C: tokio_postgres::GenericClient + Sync>(engine
     for (id, _) in crate::domain::projects::below(client, agent_id).await? {
         dirs.push(engine.cfg.teams_dir(&org.slug).join(id.to_string()).to_string_lossy().to_string());
     }
-    Ok(Presenter { id: agent_id, name, may_present: r.get(4), scratch, dirs })
+    let reports = crate::domain::teams::reports_in(client, &engine.cfg.scratch_root(&org.slug), agent_id).await?
+        .into_iter().map(|r| r.dir).collect();
+    Ok(Presenter { id: agent_id, name, may_present: r.get(4), scratch, dirs, reports })
 }
 
-/// A path the agent may read: inside its folder, the workspace or a folder it holds.
+/// Is the canonical path `c` inside one of `roots` (each canonicalized; a missing root holds nothing)?
+fn inside_any<'a>(c: &str, roots: impl IntoIterator<Item = &'a Path>) -> bool {
+    roots.into_iter().any(|root| {
+        std::fs::canonicalize(root).ok().map(|r| scope::path_within(c, &crate::config::strip_verbatim(&r).to_string_lossy())).unwrap_or(false)
+    })
+}
+
+/// A path the agent may read: inside its folder, the workspace, a folder it
+/// holds or a report's working folder.
 #[logged]
 pub(crate) fn readable(p: &Presenter, raw: &str) -> Result<PathBuf> {
     let path = if Path::new(raw).is_absolute() { PathBuf::from(raw) } else { p.scratch.join(raw) };
@@ -92,9 +106,7 @@ pub(crate) fn readable(p: &Presenter, raw: &str) -> Result<PathBuf> {
     };
     let canon = crate::config::strip_verbatim(&canon);
     let c = canon.to_string_lossy().to_string();
-    let inside = std::iter::once(p.scratch.clone()).chain(p.dirs.iter().map(PathBuf::from)).any(|root| {
-        std::fs::canonicalize(root).ok().map(|r| scope::path_within(&c, &crate::config::strip_verbatim(&r).to_string_lossy())).unwrap_or(false)
-    });
+    let inside = inside_any(&c, std::iter::once(p.scratch.as_path()).chain(p.dirs.iter().map(Path::new)).chain(p.reports.iter().map(PathBuf::as_path)));
     if !inside {
         refuse!(Forbidden, "{raw} is outside your working folder and the folders you hold");
     }
@@ -147,9 +159,9 @@ pub(crate) fn snapshot_with(p: &Presenter, raw: &str, network: Option<&crate::ne
     if !src.is_file() { refuse!(BadRequest, "attachment is not a file"); }
     let size = std::fs::metadata(&src)?.len();
     if let Some(limit) = network {
-        let scratch = crate::config::strip_verbatim(&std::fs::canonicalize(&p.scratch)?);
-        if !scope::path_within(&src.to_string_lossy(), &scratch.to_string_lossy()) {
-            refuse!(Forbidden, "network attachments must be inside your working folder");
+        // the sender's own working folder or a report's (USER 2026-12-10 12:09Z, answer 2a); never a granted folder
+        if !inside_any(&src.to_string_lossy(), std::iter::once(p.scratch.as_path()).chain(p.reports.iter().map(PathBuf::as_path))) {
+            refuse!(Forbidden, "network attachments must be inside your working folder or a report's");
         }
         limit.check(size)?;
     }
@@ -486,7 +498,7 @@ mod send_file_copy_tests {
         let scratch = root.join("agent");
         std::fs::create_dir_all(&scratch).unwrap();
         std::fs::write(scratch.join("big.bin"), bytes).unwrap();
-        let presenter = Presenter { id: 1, name: "a".into(), may_present: true, scratch: scratch.clone(), dirs: vec![] };
+        let presenter = Presenter { id: 1, name: "a".into(), may_present: true, scratch: scratch.clone(), dirs: vec![], reports: vec![] };
         Fixture { root, presenter }
     }
     fn deliveries(f: &Fixture) -> Vec<PathBuf> {

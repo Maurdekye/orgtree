@@ -317,12 +317,57 @@ pub fn is_team_workspace(dir: &Value) -> bool {
     dir["team_id"].is_i64()
 }
 
-/// A folder every agent of a subtree or the org holds by position, not by a
-/// grant: the org's shared folder or a team workspace. The prompt describes
-/// these on their own, never among the granted folders.
+/// How many characters of folder paths the reports' entries may add to a
+/// launch. Claude Code takes each folder as a `--add-dir` argument and a
+/// Windows command line holds at most 32,767 characters; this leaves room for
+/// the rest of the command (about 600 reports' folders at 40 characters each).
+pub const REPORT_DIRS_BUDGET: usize = 24_000;
+/// What one `--add-dir "<path>"` costs beyond the path itself.
+const ADD_DIR_OVERHEAD: usize = 12;
+
+/// `effective` plus the working folder of every report below the agent
+/// (`domain::teams::reports_in`; docket
+/// superiors-can-read-and-attach-their-descendants-w, USER 2026-12-10 12:09Z
+/// "all reports should be read and write to their superior"), nearest first,
+/// with the org notes folder's write rule: read-write when the seat may write
+/// its own folder, else read-only. Never stored; marked `report`, so the
+/// prompt never lists them (a hire below would change the prompt) and their
+/// AGENTS.md is never read into the superior's notes. Past `budget`
+/// characters of paths the rest are left out, deepest first, and counted in
+/// the second value: those stay readable and attachable through the engine
+/// (`orgtree_read_scratch`, mail attachments), only not natively.
+#[logged]
+pub fn with_reports(effective: &Value, reports: &[crate::domain::teams::Report], budget: usize) -> (Value, usize) {
+    let mut out = effective.clone();
+    let pm = out["permission_mode"].as_str().unwrap_or("acceptEdits");
+    let may_write = out["tools"].get("edit").and_then(Value::as_bool).unwrap_or(true) && pm != "plan";
+    let mut dirs = out["add_dirs"].as_array().cloned().unwrap_or_default();
+    let (mut used, mut left_out) = (0usize, 0usize);
+    for r in reports {
+        let path = r.dir.to_string_lossy().to_string();
+        let cost = path.chars().count() + ADD_DIR_OVERHEAD;
+        if used + cost > budget { left_out += 1; continue; }
+        used += cost;
+        // a stored grant of the same folder keeps its own entry and mode
+        if dirs.iter().any(|d| d["path"].as_str().is_some_and(|p| norm_path(p) == norm_path(&path))) { continue; }
+        dirs.push(json!({ "path": path, "mode": if may_write { "rw" } else { "ro" }, "report": r.name, "report_id": r.id }));
+    }
+    out["add_dirs"] = Value::Array(dirs);
+    (out, left_out)
+}
+
+/// Is this folder entry a report's working folder (`with_reports`)?
+#[logged]
+pub fn is_report_folder(dir: &Value) -> bool {
+    dir["report_id"].is_i64()
+}
+
+/// A folder an agent holds by position, not by a grant: the org's shared
+/// folder, a team workspace or a report's working folder. The prompt
+/// describes these on their own, never among the granted folders.
 #[logged]
 pub fn is_shared(dir: &Value) -> bool {
-    is_org_notes(dir) || is_team_workspace(dir)
+    is_org_notes(dir) || is_team_workspace(dir) || is_report_folder(dir)
 }
 
 /// Refuse a capability grant above the caller, rather than storing a dormant

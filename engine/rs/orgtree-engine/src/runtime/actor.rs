@@ -3148,6 +3148,16 @@ impl Actor {
         let below = Box::pin(crate::domain::teams::projects_below(&self.engine, &slug, self.id)).await?;
         let eff = scope::with_team_workspaces(&eff, &teams);
         let eff = scope::with_team_workspaces(&eff, &below);
+        // and every report's working folder, read and write (docket
+        // superiors-can-read-and-attach-their-descendants-w); a hire, retire or
+        // move below changes the folder list, so the warm CLI is replaced at
+        // the next turn, with its session resumed
+        let reports = Box::pin(crate::domain::teams::reports(&self.engine, &slug, self.id)).await?;
+        let (eff, left_out) = scope::with_reports(&eff, &reports, scope::REPORT_DIRS_BUDGET);
+        if left_out > 0 {
+            tracing::warn!(agent = %name, reports = reports.len(), left_out,
+                "reports' folders past the command-line budget are left out of the native folder list; read_scratch and attachments still reach them");
+        }
         // Initialize before reading notes into the launch snapshot, including
         // workspaces reached from above. Missing files are backfilled on use.
         let org_root = self.engine.cfg.scratch_root(&slug);
@@ -4318,6 +4328,16 @@ impl Actor {
             let mut gateway = crate::openrouter::codex_overrides(&ctx.model);
             gateway.append(&mut config);
             config = gateway;
+        }
+        // a workspace-write sandbox confines writes to the working folder: the
+        // reports' folders, read and write, become further writable roots
+        // (reads are not confined); a grant's folders are unchanged
+        let report_roots: Vec<String> = ctx.effective["add_dirs"].as_array().into_iter().flatten()
+            .filter(|d| scope::is_report_folder(d) && d["mode"] == "rw")
+            .filter_map(|d| d["path"].as_str().map(str::to_string)).collect();
+        if let Some(roots) = codexrt::writable_roots_override(&report_roots) {
+            config.push("-c".into());
+            config.push(roots);
         }
         // the org's compaction threshold (Org settings › Basic), in tokens
         let window = catalog::tier(&ctx.tier).and_then(|t| t.context).map(|c| c as f64).or_else(|| {

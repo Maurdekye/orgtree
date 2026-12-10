@@ -187,7 +187,7 @@ async fn message_impl(engine:&Arc<Engine>,caller:&Caller,args:&Value,force_notic
         }
         let direct_reply=if !broadcast && letter.replies.is_empty() {arg_str(args,"reply_to")}else{None};
         let d = send_one(engine, &letter, &to, !broadcast, direct_reply).await?;
-        return Ok(Done { text: d.text, card: Some(json!({ "mail": { "id": d.uid, "to": d.box_name, "transfer_ids": d.transfer_ids } })) });
+        return Ok(Done { text: d.text, card: Some(json!({ "mail": { "id": d.uid, "to": d.box_name, "transfer_ids": d.transfer_ids } })), blocks: vec![] });
     }
     if let Some(r) = arg_str(args, "reply_to").filter(|_| letter.replies.is_empty()) {
         letter.reply = Some(mail::agent_reply_quote(engine, letter.me.org_id, letter.me.id, &letter.me.name, r).await?);
@@ -216,7 +216,7 @@ async fn message_impl(engine:&Arc<Engine>,caller:&Caller,args:&Value,force_notic
         crate::refuse!(Forbidden, "{text}");
     }
     let first = mails[0].clone();
-    Ok(Done { text, card: Some(json!({ "mail": first, "mails": mails })) })
+    Ok(Done { text, card: Some(json!({ "mail": first, "mails": mails })), blocks: vec![] })
 }
 
 /// The notes under a list send's per-recipient lines.

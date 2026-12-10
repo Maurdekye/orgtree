@@ -50,7 +50,7 @@ pub(super) async fn run(engine: &Arc<Engine>, org: Option<&Arc<OrgHandle>>, args
         }
         _ => crate::refuse!(BadRequest,"unsupported user settings scope"),
     };
-    Ok(Done{text:serde_json::to_string(&value)?,card:None})
+    Ok(Done{text:serde_json::to_string(&value)?,card:None,blocks:vec![]})
 }
 
 #[nolog]

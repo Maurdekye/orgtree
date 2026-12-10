@@ -933,9 +933,50 @@ pub async fn read_scratch(engine: &Arc<Engine>, caller: &Caller, args: &Value) -
         Ok(b) => b,
         Err(_) => crate::refuse!(NotFound, "{rel} does not exist in {}'s folder", t.name),
     };
-    let text = String::from_utf8_lossy(&bytes);
-    let (clipped, cut) = crate::runtime::convo::clip(&text, 60_000);
-    Done::text(if cut { format!("{clipped}\n… (file continues; {} bytes in all)", bytes.len()) } else { clipped })
+    let offset = match args.get("offset") {
+        None | Some(Value::Null) => 0,
+        Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| anyhow::anyhow!("offset must be a nonnegative integer"))?,
+    };
+    scratch_file_reply(rel, &bytes, offset)
+}
+
+/// A picture's media type from its first bytes: PNG, JPEG, GIF or WebP, the
+/// kinds a model reads as an image.
+#[nolog]
+pub(crate) fn image_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") { return Some("image/png"); }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) { return Some("image/jpeg"); }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") { return Some("image/gif"); }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" { return Some("image/webp"); }
+    None
+}
+
+/// What `orgtree_read_scratch` answers for one file (docket
+/// superiors-can-read-and-attach-their-descendants-w): a picture as an MCP
+/// image block after a line naming it, with no cap of its own (USER
+/// 2026-12-10 12:09Z, answer 4); anything else as lossy UTF-8 text, 60,000
+/// characters from `offset`, naming the next offset when it continues.
+#[logged]
+pub(crate) fn scratch_file_reply(rel: &str, bytes: &[u8], offset: usize) -> Result<Done> {
+    use base64::Engine as _;
+    if let Some(mime) = image_type(bytes) {
+        return Ok(Done {
+            text: format!("{rel}: {mime}, {} bytes, shown as an image", bytes.len()),
+            card: None,
+            blocks: vec![json!({ "type": "image", "data": base64::engine::general_purpose::STANDARD.encode(bytes), "mimeType": mime })],
+        });
+    }
+    const PAGE: usize = 60_000;
+    let text = String::from_utf8_lossy(bytes);
+    let total = text.chars().count();
+    if offset > 0 && offset >= total {
+        return Done::text(format!("… (end of file: {total} characters, {} bytes in all)", bytes.len()));
+    }
+    let page: String = text.chars().skip(offset).take(PAGE).collect();
+    let next = offset + page.chars().count();
+    Done::text(if next < total {
+        format!("{page}\n… (file continues at offset {next}; {total} characters, {} bytes in all)", bytes.len())
+    } else { page })
 }
 
 #[cfg(test)]

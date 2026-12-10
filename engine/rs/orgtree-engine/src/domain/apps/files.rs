@@ -207,7 +207,7 @@ pub(super) fn scoped_path(root:&Path,suffix:&str)->Result<PathBuf>{
                 let (entries,_,_)=io::list(&selected,None,10)?;assert!(entries.iter().any(|e|e.name=="data.txt"));
                 let bundle=json!({"format":"orgtree-app","version":1,"definition":{"name":"Synthetic","html":"<p>test</p>"}});
                 let export=write(&selected,&bundle)?;let exported=PathBuf::from(export["path"].as_str().unwrap());
-                let p=crate::domain::docs::Presenter{id:1,name:"test".into(),may_present:false,scratch:selected.clone(),dirs:vec![]};
+                let p=crate::domain::docs::Presenter{id:1,name:"test".into(),may_present:false,scratch:selected.clone(),dirs:vec![],reports:vec![]};
                 assert_eq!(read(&p,exported.to_str().unwrap())?,bundle);
                 #[cfg(windows)] {
                     let target=selected.join("created.txt");let journal=std::env::temp_dir().join(crate::util::uid("apps-journal"));
@@ -240,7 +240,7 @@ pub(super) fn scoped_path(root:&Path,suffix:&str)->Result<PathBuf>{
         let bundle=json!({"format":"orgtree-app","version":1,"definition":{"name":"x","html":"<p>x</p>"}});
         std::fs::write(held.join("app.json"),bundle.to_string()).unwrap();std::fs::write(unheld.join("app.json"),bundle.to_string()).unwrap();
         let link=held.join("shortcut");assert!(Command::new("cmd.exe").args(["/c","mklink","/J"]).arg(&link).arg(&held).output().unwrap().status.success());
-        let p=crate::domain::docs::Presenter{id:1,name:"test".into(),may_present:false,scratch:held.clone(),dirs:vec![]};
+        let p=crate::domain::docs::Presenter{id:1,name:"test".into(),may_present:false,scratch:held.clone(),dirs:vec![],reports:vec![]};
         assert!(read(&p,held.join("app.json").to_str().unwrap()).is_ok(),"ordinary positive");
         assert!(read(&p,link.join("app.json").to_str().unwrap()).is_err(),"original in-scope junction must not disappear through canonicalization");
         let replaced=root.join("retargeted");assert!(Command::new("cmd.exe").args(["/c","mklink","/J"]).arg(&replaced).arg(&unheld).output().unwrap().status.success());
@@ -260,7 +260,7 @@ pub(super) fn scoped_path(root:&Path,suffix:&str)->Result<PathBuf>{
     #[test] fn custom_apps_bundle_file_io_is_bounded_scoped_and_never_overwrites(){
         let root=std::env::temp_dir().join(crate::util::uid("apps-files-test"));std::fs::create_dir(&root).unwrap();
         let allowed=root.join("allowed");let outside=root.join("outside");std::fs::create_dir(&allowed).unwrap();std::fs::create_dir(&outside).unwrap();
-        let p=crate::domain::docs::Presenter{id:1,name:"test".into(),may_present:false,scratch:allowed.clone(),dirs:vec![]};
+        let p=crate::domain::docs::Presenter{id:1,name:"test".into(),may_present:false,scratch:allowed.clone(),dirs:vec![],reports:vec![]};
         let value=json!({"format":"orgtree-app","version":1,"definition":{"name":"x","html":"<p>x</p>"}});
         let a=write(&allowed,&value).unwrap();let b=write(&allowed,&value).unwrap();assert_ne!(a["path"],b["path"]);
         assert_eq!(read(&p,a["path"].as_str().unwrap()).unwrap(),value);

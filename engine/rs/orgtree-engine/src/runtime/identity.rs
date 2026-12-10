@@ -284,6 +284,9 @@ fn identity_segments_for_os(i: &Identity, windows: bool) -> (Vec<Segment>, Vec<S
         .filter(|d| crate::domain::scope::is_team_workspace(d) && d["below"].as_bool() != Some(true)).collect();
     let projects_below: Vec<&Value> = all_dirs.iter()
         .filter(|d| crate::domain::scope::is_team_workspace(d) && d["below"].as_bool() == Some(true)).collect();
+    // the working folders of the agent's reports: one fixed rule, never the
+    // list, so a hire, retire or move below never changes the prompt
+    let has_reports = all_dirs.iter().any(|d| crate::domain::scope::is_report_folder(d));
     let dirs: Vec<(String, bool)> = all_dirs
         .iter()
         .filter(|d| !crate::domain::scope::is_shared(d))
@@ -553,6 +556,7 @@ fn identity_segments_for_os(i: &Identity, windows: bool) -> (Vec<Segment>, Vec<S
     let org_dir = org_notes_dir.and_then(|d| d["path"].as_str().map(|p| (p, d["mode"].as_str() != Some("ro"))));
     if trim {
         s.push_str(&trimmed_folder_rules(i.org_name, org_dir, &teams, &projects_below));
+        if has_reports { s.push_str(REPORTS_FOLDERS); }
     } else {
         s.push_str(
             "Your scratch folder is your own: keep an AGENTS.md there as standing memories. Existing CLAUDE.md notes still apply; use AGENTS.md for new notes. It is delivered to you at the \
@@ -563,6 +567,7 @@ fn identity_segments_for_os(i: &Identity, windows: bool) -> (Vec<Segment>, Vec<S
         }
         s.push_str(&team_rule(&teams));
         s.push_str(&projects_rule(&projects_below));
+        if has_reports { s.push_str(REPORTS_FOLDERS); }
     }
     let mut notes: Vec<Segment> = i.own_notes.iter()
         .map(|(path, text)| Segment::new(ORG, K_OWN_NOTES, path.as_str()).with(own_notes(path, text))
@@ -1114,6 +1119,11 @@ fn team_rule(teams: &[&Value]) -> String {
         list.join(", ")
     )
 }
+
+/// The rule for the working folders of the agent's reports (docket
+/// superiors-can-read-and-attach-their-descendants-w). Fixed text: the folders
+/// themselves go to the CLI's folder list only.
+pub(crate) const REPORTS_FOLDERS: &str = "REPORTS' FOLDERS: the working folder of every agent below you (reports and their reports, retired ones too while they are recorded below) is in your folder list, read and write by your own write rule (in a team of several hundred the farthest may be left out of it; orgtree_read_scratch and attachments still reach them); orgtree_read_scratch lists one with its full path. Their AGENTS.md is theirs, not delivered to you. Mail attachments may come from them, to outside addresses too. Write there only to hand work over; the folder stays its owner's. ";
 
 /// What an agent above a project is told about it (docs/rust-engine/
 /// PROJECT-NODES.md; user 2026-10-16 16:11Z: agents above or below a project
