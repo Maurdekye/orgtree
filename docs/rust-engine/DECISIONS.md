@@ -3037,5 +3037,7 @@ Mechanics: [context-inspect](context-inspect.md).
     is in the launch fingerprint, so a change below replaces each ancestor's warm CLI at its next turn, session
     resumed (accepted cost). Past `REPORT_DIRS_BUDGET` (24,000 characters of paths, about 600 folders) the farthest
     are left out of the native list and logged, so a Claude Code command line stays under 32,767 characters; the
-    engine paths (A) still reach them. Chosen in the implementation: custom apps' file scopes hold the same folders;
-    a local agent attachment stays a path reference as before (the recipient opens it only with its own access).
+    engine paths (A) still reach them. Only these surfaces gain the folders (review 2026-12-10): other
+    engine file reads (custom apps' file scopes, logo, imports, batch manifests) keep `readable`; mail attachments use
+    `attachable`. Chosen in the implementation: a local agent attachment stays a path reference as before (the
+    recipient opens it only with its own access); reach has no depth limit, as read_scratch's.
