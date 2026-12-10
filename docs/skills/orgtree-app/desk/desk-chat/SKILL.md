@@ -123,8 +123,9 @@ as long as it can still scroll that way; the transcript around it keeps
 following, and takes the scroll once the box is at its edge.
 
 A desk keeps a bounded transcript. While it follows the live end it keeps its
-newest rows and drops the oldest from memory; a reader scrolled up keeps those
-rows and the newest are trimmed instead, and jumping to the bottom reloads the tail.
+newest rows and drops the oldest from memory. A reader scrolled up keeps every
+row from the moment they leave the live end; only the newest past a fixed limit
+wait, and jumping to the bottom reloads the tail.
 A desk open in several places (the canvas card, a pin, a window of its own,
 the Attention view) is trimmed only when every one of them follows: while any
 of them is reading, the rows it reads are kept for all.

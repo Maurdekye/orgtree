@@ -22,6 +22,12 @@ Surfaces that belong to one agent, project or watchdog open one window per targe
 
 ## Separate windows and Close
 
+A popped-out window takes the main window's stylesheets. If one of them fails
+to load, the surface comes back to the main window with **Window styling
+failed. Your surface was returned.** A stylesheet that loaded but one of whose
+`@import` rules failed does not count as failed (4.10.3): its own rules still
+style the window, as they do the main window, so the window stays open.
+
 Open detached windows are never removed by placement-history limits, including
 when other organizations save their windows. Closed detached placements keep
 the newest 20 for each kind in each organization, just like modal pins. Older
