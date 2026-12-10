@@ -64,9 +64,11 @@ const showHookCode = section("        window.on('show', publish)", "        wind
 const ownedPopoutHookCode = section("        configureWindow(window, () => engine.origin, true,", "        window.webContents.on('did-create-window', child => {")
 const closeCode = section("        window.on('close', event => {", '        // ⚠ THE WINDOW IS RECOVERED')
 const requestOrgCode = section('      requestOrgWindow = async', '      /** WHAT AN ORDINARY LAUNCH')
+// Since 4.10.3 the recovery's body sits in try/finally (e8598b0: it stays in flight through its rebuild, so a
+// user's Stop engine waits for it); the rebuilt-window code itself is unchanged.
 const recoveryRebuildCode = section(
   '          // Rebuild only browser windows for a changed preload origin.',
-  '\n        }\n      }, app.isPackaged)',
+  '\n        }\n        } finally { automaticRecoveryInFlight = false }\n      }, app.isPackaged)',
 )
 
 const run = (context, code) => new vm.Script(stripTypeScriptTypes(code, { mode: 'transform' })).runInContext(context)

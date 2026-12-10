@@ -244,8 +244,13 @@ test('shipping wiring publishes feed changes and preserves installer control pri
     // alongside --background and --core-recovered.
     /args:\s*options\?\.interactive\s*\?\s*interactiveRelaunchArgs\(process\.argv\.slice\(1\),\s*isOrgtreeLinkArg\)\s*:\s*process\.argv\.slice\(1\)\.filter\(arg => !arg\.startsWith\('--orgtree-taskbar='\) && !isOrgtreeLinkArg\(arg\)\)/])
     assert.equal(pattern.test(source), true, String(pattern))
-  assert.equal(source.split('interactive: true').length - 1, 1,
-    'only the Data location move relaunch selects the interactive argv branch')
+  // Data location's finishSuccessfulMove and Start engine after a user stop (4.10.3): both are the user
+  // asking for a visible Orgtree again, so both drop --background; every other relaunch keeps its argv
+  assert.equal(source.split('interactive: true').length - 1, 2,
+    'only the Data location move and Start engine relaunches select the interactive argv branch')
+  const start = source.slice(source.indexOf('const startEngineForUser = async () => {'))
+  assert.match(start.slice(0, start.search(/\r?\n  \}\r?\n/)), /relaunchApp\(\[\], \{ interactive: true \}\)/,
+    'the second one is Start engine')
   const datalocation = fs.readFileSync('apps/desktop/main/datalocation.ts', 'utf8')
   const helperStart = datalocation.indexOf('export function interactiveRelaunchArgs(')
   const helperEnd = datalocation.indexOf('function overlapsPath(', helperStart)

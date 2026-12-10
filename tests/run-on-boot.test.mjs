@@ -187,7 +187,10 @@ test('every script parses in Windows PowerShell 5.1', { skip: !windows && 'UNEXE
 
 test('main and the preload wire one startup switch and the Session 0 restart path', async () => {
   const main = read('apps/desktop/main/index.ts')
-  assert.doesNotMatch(main, /desktop:engine-start|desktop:set-engine-start|changeEngineStart|engineStartState/)
+  // no second startup switch: the retired engine-start setting stays gone. `desktop:engine-start` is now only
+  // Stop engine's Start action (4.10.3), never a setting: it must start the engine after a user stop and nothing else
+  assert.doesNotMatch(main, /desktop:set-engine-start|changeEngineStart|engineStartState/)
+  assert.deepEqual(main.match(/'desktop:engine-start'[^\r\n]*/g), ["'desktop:engine-start', () => startEngineForUser())"])
   // "Run on boot", or "Run on sign-in" where Orgtree cannot start at boot (coordinator ruling A)
   assert.match(main, /const startupKind = \(\): StartupKind =>\s+process\.platform === 'win32' && app\.isPackaged && bootTask !== false \? 'boot' : 'signin'/)
   assert.match(main, /label: \(startupKind\(\) === 'boot' \? 'Run on boot' : 'Run on sign-in'\)/)
@@ -252,7 +255,10 @@ test('main and the preload wire one startup switch and the Session 0 restart pat
   assert.equal(warnings[0].buttons[warnings[0].defaultId], 'Cancel', 'Cancel is the default answer')
   const preload = read('apps/desktop/preload/index.ts')
   assert.match(preload, /getStartupKind: \(\) => ipcRenderer\.invoke\('desktop:startup-kind'\)/)
-  assert.doesNotMatch(preload, /engine-start/)
+  // no engine-start setting in the bridge; the one `desktop:engine-start` is the stopped page's Start engine button
+  assert.doesNotMatch(preload, /set-engine-start|EngineStart/)
+  assert.deepEqual(preload.match(/engine-start/g), ['engine-start'])
+  assert.match(preload, /startBtn\.addEventListener\('click'[\s\S]{0,200}ipcRenderer\.invoke\('desktop:engine-start'\)/)
   const contracts = read('packages/contracts/index.ts')
   assert.match(contracts, /export type StartupKind = 'boot' \| 'signin'/)
   assert.doesNotMatch(contracts, /EngineStartMode|EngineStartState|setEngineStart/)

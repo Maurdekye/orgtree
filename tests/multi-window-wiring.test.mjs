@@ -174,9 +174,19 @@ test('shutdown routes share a capture of all open windows BEFORE teardown', () =
     'one shared helper captures the full reopen set')
   // 5 final shutdown routes (Quit, updater, installer, signals, Windows session-end)
   // plus 1 offline Data location move capture in prepareUiForMove (before destroying
-  // open windows, since finishSuccessfulMove sets quitComplete = true before app.quit()).
-  assert.equal(main.split('captureOpenWindowsForShutdown()').length - 1, 6,
-    'Quit, updater, installer, signals, Data location move and final Windows session all capture it')
+  // open windows, since finishSuccessfulMove sets quitComplete = true before app.quit()),
+  // plus 1 in Stop engine (4.10.3): the windows open at a user's stop are the ones Start engine's
+  // relaunch reopens, so they are captured before the stop replaces them with the stopped page.
+  assert.equal(main.split('captureOpenWindowsForShutdown()').length - 1, 7,
+    'Quit, updater, installer, signals, Data location move, final Windows session and Stop engine all capture it')
+  const stopStart = main.indexOf('const stopEngineForUser = async () => {')
+  const stopEnd = main.indexOf('const startEngineForUser = async () => {', stopStart)
+  assert.ok(stopStart > 0 && stopEnd > stopStart, 'Stop engine block exists')
+  const stopUi = main.slice(stopStart, stopEnd)
+  assert.equal(stopUi.split('captureOpenWindowsForShutdown()').length - 1, 1, 'the 7th capture belongs to Stop engine')
+  assert.ok(stopUi.indexOf('captureOpenWindowsForShutdown()') < stopUi.indexOf('stopGracefullyForInstaller(')
+    && stopUi.indexOf('captureOpenWindowsForShutdown()') < stopUi.indexOf('webContents.loadURL(page)'),
+    'Stop engine captures the open windows before it stops the engine and replaces their pages')
   const moveStart = main.indexOf('prepareUiForMove: async () => {')
   const moveEnd = main.indexOf('stopEngineForMove:', moveStart)
   assert.ok(moveStart > 0 && moveEnd > moveStart, 'Data location move UI teardown block exists')
