@@ -325,6 +325,17 @@ pub const REPORT_DIRS_BUDGET: usize = 24_000;
 /// What one `--add-dir "<path>"` costs beyond the path itself.
 const ADD_DIR_OVERHEAD: usize = 12;
 
+/// The skill trees a CLI or the engine's skill registry discovers inside a
+/// folder it holds (`providers::skills::for_agent`; Claude Code loads
+/// `.claude/skills` from every `--add-dir` folder itself).
+pub const SKILL_TREES: [&str; 6] = [".claude/skills", ".agents/skills", ".codex/skills", ".agent/skills", ".opencode/skills", ".opencode/skill"];
+
+/// Does `dir` hold a skill tree a CLI would load on its own?
+#[logged]
+pub fn holds_skills(dir: &std::path::Path) -> bool {
+    SKILL_TREES.iter().any(|t| dir.join(t).is_dir())
+}
+
 /// `effective` plus the working folder of every report below the agent
 /// (`domain::teams::reports_in`; docket
 /// superiors-can-read-and-attach-their-descendants-w, USER 2026-12-10 12:09Z
@@ -332,7 +343,9 @@ const ADD_DIR_OVERHEAD: usize = 12;
 /// with the org notes folder's write rule: read-write when the seat may write
 /// its own folder, else read-only. Never stored; marked `report`, so the
 /// prompt never lists them (a hire below would change the prompt) and their
-/// AGENTS.md is never read into the superior's notes. Past `budget`
+/// AGENTS.md is never read into the superior's notes. A report's folder that
+/// holds a skill tree (`holds_skills`) is left out too, so no CLI loads a
+/// report's skills as its superior's (review 2026-12-10). Past `budget`
 /// characters of paths the rest are left out, deepest first, and counted in
 /// the second value: those stay readable and attachable through the engine
 /// (`orgtree_read_scratch`, mail attachments), only not natively.
@@ -344,6 +357,7 @@ pub fn with_reports(effective: &Value, reports: &[crate::domain::teams::Report],
     let mut dirs = out["add_dirs"].as_array().cloned().unwrap_or_default();
     let (mut used, mut left_out) = (0usize, 0usize);
     for r in reports {
+        if holds_skills(&r.dir) { left_out += 1; continue; }
         let path = r.dir.to_string_lossy().to_string();
         let cost = path.chars().count() + ADD_DIR_OVERHEAD;
         if used + cost > budget { left_out += 1; continue; }

@@ -1299,8 +1299,17 @@ async fn claude_spec_for(engine: &Arc<Engine>, id: i64, org_id: i64, ctx: &Ctx, 
 
 #[nolog]
 fn skill_folders(ctx: &Ctx) -> Vec<PathBuf> {
-    let mut folders = vec![ctx.scratch.clone()];
-    folders.extend(ctx.effective["add_dirs"].as_array().into_iter().flatten()
+    skill_roots(&ctx.scratch, &ctx.effective)
+}
+
+/// The folders whose skill trees join an agent's registry: its own and every
+/// folder it holds, but never a report's working folder held from above
+/// (docket superiors-can-read-and-attach-their-descendants-w, review 2026-12-10).
+#[nolog]
+pub(crate) fn skill_roots(scratch: &std::path::Path, effective: &Value) -> Vec<PathBuf> {
+    let mut folders = vec![scratch.to_path_buf()];
+    folders.extend(effective["add_dirs"].as_array().into_iter().flatten()
+        .filter(|d| !scope::is_report_folder(d))
         .filter_map(|d| d["path"].as_str()).map(PathBuf::from));
     folders
 }

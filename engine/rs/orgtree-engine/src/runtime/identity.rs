@@ -1123,7 +1123,7 @@ fn team_rule(teams: &[&Value]) -> String {
 /// The rule for the working folders of the agent's reports (docket
 /// superiors-can-read-and-attach-their-descendants-w). Fixed text: the folders
 /// themselves go to the CLI's folder list only.
-pub(crate) const REPORTS_FOLDERS: &str = "REPORTS' FOLDERS: the working folder of every agent below you (reports and their reports, retired ones too while they are recorded below) is in your folder list, read and write by your own write rule (in a team of several hundred the farthest may be left out of it; orgtree_read_scratch and attachments still reach them); orgtree_read_scratch lists one with its full path. Their AGENTS.md is theirs, not delivered to you. Mail attachments may come from them, to outside addresses too. Write there only to hand work over; the folder stays its owner's. ";
+pub(crate) const REPORTS_FOLDERS: &str = "REPORTS' FOLDERS: the working folder of every agent below you (reports and their reports, retired ones too while they are recorded below) is in your folder list, read and write by your own write rule (one holding a skill tree, and in a team of several hundred the farthest, are left out of it; orgtree_read_scratch and attachments still reach them); orgtree_read_scratch lists one with its full path. Their AGENTS.md is theirs, not delivered to you. Mail attachments may come from them, to outside addresses too. Write there only to hand work over; the folder stays its owner's. ";
 
 /// What an agent above a project is told about it (docs/rust-engine/
 /// PROJECT-NODES.md; user 2026-10-16 16:11Z: agents above or below a project
