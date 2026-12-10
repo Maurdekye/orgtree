@@ -94,6 +94,28 @@ fn reports_reach_every_depth_like_read_scratch_and_stays_cycle_safe() {
 }
 
 #[test]
+fn a_reports_skills_never_become_its_superiors() {
+    // the engine's skill registry skips reports' folders; a folder granted on its own keeps discovery
+    let eff = scope::with_reports(&json!({ "add_dirs": [{ "path": "E:/granted", "mode": "rw" }] }),
+        &[report(11, "ann", 1, "D:/s/org")], scope::REPORT_DIRS_BUDGET).0;
+    let roots = crate::runtime::actor::skill_roots(Path::new("D:/s/org/boss"), &eff);
+    assert_eq!(roots, vec![PathBuf::from("D:/s/org/boss"), PathBuf::from("E:/granted")]);
+    // and a report's folder holding a skill tree stays out of every CLI's folder list (Claude Code
+    // loads .claude/skills from each --add-dir folder itself); the engine paths still reach it
+    let root = std::env::temp_dir().join(uid("reportskills"));
+    for (name, tree) in [("plain", None), ("claude", Some(".claude/skills")), ("agents", Some(".agents/skills"))] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+        if let Some(t) = tree { std::fs::create_dir_all(root.join(name).join(t).join("x")).unwrap(); }
+    }
+    let reports: Vec<Report> = ["plain", "claude", "agents"].iter().enumerate()
+        .map(|(i, n)| Report { id: 50 + i as i64, name: (*n).into(), dir: root.join(n), depth: 1 }).collect();
+    let (eff, left_out) = scope::with_reports(&json!({}), &reports, scope::REPORT_DIRS_BUDGET);
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(left_out, 2);
+    assert_eq!(eff["add_dirs"].as_array().unwrap().iter().map(|d| d["report"].as_str().unwrap()).collect::<Vec<_>>(), ["plain"]);
+}
+
+#[test]
 fn codex_gets_the_reports_folders_as_writable_roots() {
     assert_eq!(crate::runtime::codex::writable_roots_override(&[]), None);
     let o = crate::runtime::codex::writable_roots_override(&["D:\\s\\org\\ann".into(), "E:/x \"q\"".into()]).unwrap();
