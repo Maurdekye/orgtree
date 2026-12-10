@@ -3041,5 +3041,8 @@ Mechanics: [context-inspect](context-inspect.md).
     engine file reads (custom apps' file scopes, logo, imports, batch manifests) keep `readable`; mail attachments use
     `attachable`. Chosen in the implementation: a local agent attachment stays a path reference as before (the
     recipient opens it only with its own access); reach has no depth limit, as read_scratch's. A report's skills are never its superior's (review 2026-12-10):
-    reports' folders are left out of the skill registry (`skill_roots`), and a report's folder holding a skill tree
-    (`scope::SKILL_TREES`) is left out of the native list, since Claude Code loads `.claude/skills` from any `--add-dir`.
+    reports' folders are left out of the skill registry (`skill_roots`). EXCEPTION (@coordinator-opus 2026-12-10,
+    option b, narrowing the user's "all reports ... read and write" for that reason): Claude Code loads `.claude/skills`
+    from any `--add-dir`, so a Claude Code superior is not started with a report's folder holding `.claude/skills`
+    (`scope::claude_dirs`, logged; read_scratch and attachments still reach it). Every other harness and folder keeps
+    full read/write.
