@@ -29,9 +29,9 @@ pub struct Presenter {
     pub may_present: bool,
     pub scratch: PathBuf,
     pub dirs: Vec<String>,
-    /// every report's working folder (`domain::teams::reports_in`): readable,
-    /// and the one place besides `scratch` a network attachment may come from
-    /// (USER 2026-12-10 12:09Z, answer 2a)
+    /// every report's working folder (`domain::teams::reports_in`): attachable
+    /// (`attachable`), and the one place besides `scratch` a network attachment
+    /// may come from (USER 2026-12-10 12:09Z, answer 2a); not for other tools
     pub reports: Vec<PathBuf>,
 }
 
@@ -96,17 +96,31 @@ fn inside_any<'a>(c: &str, roots: impl IntoIterator<Item = &'a Path>) -> bool {
     })
 }
 
-/// A path the agent may read: inside its folder, the workspace, a folder it
-/// holds or a report's working folder.
+/// A path the agent may read: inside its folder, the workspace or a folder it holds.
 #[logged]
 pub(crate) fn readable(p: &Presenter, raw: &str) -> Result<PathBuf> {
+    resolve(p, raw, false)
+}
+
+/// A path the agent may attach to mail: what it may read, or a file in a
+/// report's working folder (docket superiors-can-read-and-attach-their-descendants-w;
+/// the signed surfaces are mail attachments, read_scratch and the native
+/// folder list, so other tools keep `readable`).
+#[logged]
+pub(crate) fn attachable(p: &Presenter, raw: &str) -> Result<PathBuf> {
+    resolve(p, raw, true)
+}
+
+#[logged]
+fn resolve(p: &Presenter, raw: &str, reports: bool) -> Result<PathBuf> {
     let path = if Path::new(raw).is_absolute() { PathBuf::from(raw) } else { p.scratch.join(raw) };
     let Ok(canon) = std::fs::canonicalize(&path) else {
         refuse!(NotFound, "{raw} does not exist (relative paths start in your working folder {})", p.scratch.display());
     };
     let canon = crate::config::strip_verbatim(&canon);
     let c = canon.to_string_lossy().to_string();
-    let inside = inside_any(&c, std::iter::once(p.scratch.as_path()).chain(p.dirs.iter().map(Path::new)).chain(p.reports.iter().map(PathBuf::as_path)));
+    let inside = inside_any(&c, std::iter::once(p.scratch.as_path()).chain(p.dirs.iter().map(Path::new))
+        .chain(p.reports.iter().filter(|_| reports).map(PathBuf::as_path)));
     if !inside {
         refuse!(Forbidden, "{raw} is outside your working folder and the folders you hold");
     }
@@ -155,7 +169,7 @@ pub(crate) fn snapshot(p: &Presenter, raw: &str, network: Option<&crate::net::At
 
 #[logged]
 pub(crate) fn snapshot_with(p: &Presenter, raw: &str, network: Option<&crate::net::AttachmentLimit>, env: &CopyEnv) -> Result<Value> {
-    let src = readable(p, raw)?;
+    let src = attachable(p, raw)?;
     if !src.is_file() { refuse!(BadRequest, "attachment is not a file"); }
     let size = std::fs::metadata(&src)?.len();
     if let Some(limit) = network {
@@ -202,7 +216,7 @@ pub(crate) fn snapshot_with(p: &Presenter, raw: &str, network: Option<&crate::ne
 /// BLOCKING, as `snapshot` is.
 #[logged]
 pub(crate) fn snapshot_into(p: &Presenter, raw: &str, folder: &Path, most: u64) -> Result<Value> {
-    let src = readable(p, raw)?;
+    let src = attachable(p, raw)?;
     if !src.is_file() { refuse!(BadRequest, "attachment is not a file"); }
     let size = std::fs::metadata(&src)?.len();
     let name = src.file_name().ok_or_else(|| anyhow::anyhow!("file has no name"))?.to_string_lossy().to_string();

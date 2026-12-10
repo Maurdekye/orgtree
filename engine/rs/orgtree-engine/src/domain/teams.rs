@@ -104,6 +104,22 @@ pub struct Report {
     pub depth: i32,
 }
 
+/// Every strict descendant's id, name, stored folder and depth.
+/// No depth limit (reach is read_scratch's, `is_descendant`). `down` is a set
+/// (UNION), so it ends on any tree; the root is excluded, and with one parent
+/// per node nothing reached from the root lies on a cycle, so the depth walk
+/// over it ends too (as `projects::below`).
+pub(crate) const REPORTS_SQL: &str = "WITH RECURSIVE down(id,parent_id,org_id) AS (
+               SELECT a.id,a.parent_id,a.org_id FROM ot.agents a JOIN ot.agents root ON root.id=$1
+                WHERE a.parent_id=$1 AND a.id<>$1 AND a.org_id=root.org_id AND a.state<>'deleted'
+               UNION SELECT a.id,a.parent_id,a.org_id FROM ot.agents a JOIN down d ON a.parent_id=d.id
+                WHERE a.id<>$1 AND a.org_id=d.org_id AND a.state<>'deleted'),
+             ordered(id,depth) AS (
+               SELECT id,1 FROM down WHERE parent_id=$1
+               UNION ALL SELECT d.id,o.depth+1 FROM down d JOIN ordered o ON d.parent_id=o.id)
+             SELECT a.id,a.name,a.scratch_dir,min(o.depth) FROM ordered o JOIN ot.agents a ON a.id=o.id
+              WHERE a.kind<>'project' GROUP BY a.id,a.name,a.scratch_dir";
+
 /// `(id, name, scratch_dir, depth)` rows into reports, nearest first and then
 /// by id, with each folder resolved as `mailtools::scratch_of` does.
 #[logged]
@@ -122,14 +138,7 @@ pub fn reports_of(scratch_root: &std::path::Path, rows: Vec<(i64, String, Option
 pub async fn reports_in<C: tokio_postgres::GenericClient + Sync>(client: &C, scratch_root: &std::path::Path, agent: i64) -> Result<Vec<Report>> {
     let rows = client
         .query(
-            // the depth bound stops a damaged (cyclic) tree; a real tree never nears it
-            "WITH RECURSIVE down(id,org_id,depth) AS (
-               SELECT a.id,a.org_id,1 FROM ot.agents a JOIN ot.agents root ON root.id=$1
-                WHERE a.parent_id=$1 AND a.id<>$1 AND a.org_id=root.org_id AND a.state<>'deleted'
-               UNION ALL SELECT a.id,a.org_id,d.depth+1 FROM ot.agents a JOIN down d ON a.parent_id=d.id
-                WHERE a.id<>$1 AND a.org_id=d.org_id AND a.state<>'deleted' AND d.depth<64)
-             SELECT a.id,a.name,a.scratch_dir,min(d.depth) FROM down d JOIN ot.agents a ON a.id=d.id
-              WHERE a.kind<>'project' GROUP BY a.id,a.name,a.scratch_dir",
+            REPORTS_SQL,
             &[&agent],
         )
         .await?;

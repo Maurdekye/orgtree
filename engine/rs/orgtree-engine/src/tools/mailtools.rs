@@ -540,7 +540,7 @@ pub(super) async fn send_one(engine: &Arc<Engine>, letter: &Letter, to: &str, si
             let mut refs = Vec::new();
             for a in &letter.attachments {
                 let Some(raw) = a.as_str() else { crate::refuse!(BadRequest, "attachment paths must be strings"); };
-                let path = crate::domain::docs::readable(&presenter, raw)?;
+                let path = crate::domain::docs::attachable(&presenter, raw)?;
                 if !path.is_file() { crate::refuse!(BadRequest, "attachment is not a file"); }
                 refs.push(local_attachment_reference(&path));
             }
