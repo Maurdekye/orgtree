@@ -93,7 +93,7 @@ pub async fn invalidate(tx:&Transaction<'_>,org:i64,app:&str,panel:Option<&str>,
 }
 
 #[nolog]
-pub async fn publish(tx:&Transaction<'_>,org:i64,panel:&str,name:&str,payload:&Value,producer:Value)->Result<Value>{
+pub async fn publish(tx:&Transaction<'_>,org:i64,panel:&str,name:&str,payload:&Value,producer:Value,_retain:bool)->Result<Value>{
     wire::text(name,80,"declared event name",false)?;wire::bounded(payload,wire::EVENT_MAX,false)?;
     let Some(p)=tx.query_opt("SELECT app_id FROM ot.custom_panels WHERE org_id=$1 AND id=$2",&[&org,&panel]).await? else{crate::refuse!(NotFound,"saved panel not found");};let app:String=p.get(0);
     source(tx,org,&app,&json!({"event_name":name,"panel":panel})).await?;
@@ -234,6 +234,13 @@ async fn one(engine:&Arc<Engine>,org:i64,app:&str)->Result<bool>{
     changes::notify_id(engine,org,vec![Change::Watchdogs,Change::Mailbox(d.owner)]);
     if !d.notice{crate::runtime::wake(engine,org,d.owner)}else if let Some(h)=engine.agents.get(d.owner){h.send(crate::runtime::AgentMsg::Wake);}
     Ok(true)
+}
+/// Every delivery the app's outbox holds now, one at a time, as the dispatcher
+/// would make them; how many it made. For tests that check the mail itself.
+#[cfg(test)]
+#[nolog]
+pub(crate) async fn drain(engine:&Arc<Engine>,org:i64,app:&str)->Result<usize>{
+    let mut n=0;while one(engine,org,app).await?{n+=1;}Ok(n)
 }
 #[nolog]
 async fn finish_source(tx:&Transaction<'_>,fire:i64)->Result<()>{tx.execute("UPDATE ot.app_event_fires SET done=true WHERE id=$1 AND NOT EXISTS(SELECT 1 FROM ot.app_event_recipients WHERE fire_id=$1 AND NOT done)",&[&fire]).await?;Ok(())}

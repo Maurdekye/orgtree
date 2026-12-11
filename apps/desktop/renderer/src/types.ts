@@ -994,6 +994,10 @@ export interface Watchdog {
   /** an `app_listener` (target = its app's ID): the declared event it listens
    *  for, and one saved panel's ID or all_panels for every copy */
   event_name?: string
+  /** an `app_listener` on a topic (4.11.0) in place of event_name: an MQTT
+   *  filter, or with match `regex` a regex on the whole name */
+  topic?: string
+  match?: 'mqtt' | 'regex'
   panel?: string
   all_panels?: boolean
   /** an `app_listener`: its app's and panel's current names, resolved by the

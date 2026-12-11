@@ -387,7 +387,7 @@ async fn execute_private(engine:&Arc<Engine>,org:&Arc<OrgHandle>,bound:&Bound,ac
         },
         Action::EventsFire{name,payload}=>{
             let mut c=engine.db.get().await?;let tx=c.transaction().await?;
-            let out=super::events::publish(&tx,org.id,&bound.panel,name,payload,json!({"kind":"app","app":bound.app,"panel":bound.panel,"app_rev":bound.rev})).await?;
+            let out=super::events::publish(&tx,org.id,&bound.panel,name,payload,json!({"kind":"app","app":bound.app,"panel":bound.panel,"app_rev":bound.rev}),false).await?;
             tx.commit().await?;drop(c);super::events::notify(engine);
             // Open History lists read the new row (user 2026-10-27 md2006b10cf40 "reload
             // in realtime"). Not custom_apps_changed: no Apps row changed, and that

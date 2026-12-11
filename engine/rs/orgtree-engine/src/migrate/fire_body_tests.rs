@@ -92,7 +92,7 @@ async fn fires_keep_their_body_as_sent_and_older_fires_keep_what_the_outbox_stil
     let sent = r#"{"z":1,"a":{"y":"é","b":[1,2.5,null,true]},"n":10,"note":"tab\tquote\" brace{"}"#;
     let payload: Value = serde_json::from_str(sent).unwrap();
     let tx = c.transaction().await.unwrap();
-    let fired = crate::domain::apps::events::publish(&tx, org, "runner-panel-1", "run.ended", &payload, json!({"kind": "user"})).await.unwrap();
+    let fired = crate::domain::apps::events::publish(&tx, org, "runner-panel-1", "run.ended", &payload, json!({"kind": "user"}), false).await.unwrap();
     tx.commit().await.unwrap();
     let uid = fired["event"].as_str().unwrap().to_string();
     assert_eq!(fired["subscribers"], 1);

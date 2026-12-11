@@ -215,7 +215,7 @@ pub(crate) async fn run_locked(engine:&Arc<Engine>,org:&Arc<OrgHandle>,caller:Op
         Request::ListenerFires{app:id,listener,after,before,limit}=>super::events::listener_fires(&tx,org.id,&id,&listener,cursor(after,before)?,page(limit)?).await?,
         Request::FireEvent{panel,name,payload}=>{
             let producer=if let Some(caller)=caller{json!({"kind":"agent","id":caller.agent_id,"name":caller.name})}else{json!({"kind":"user"})};
-            let out=super::events::publish(&tx,org.id,&panel,&name,&payload,producer).await?;changed=true;out
+            let out=super::events::publish(&tx,org.id,&panel,&name,&payload,producer,false).await?;changed=true;out
         },
         Request::List{kind,app:filter,after,limit,open,running}=>{
             let n=page(limit)?;let after=after.unwrap_or_default();let kind=kind.unwrap_or_else(||"apps".into());

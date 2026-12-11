@@ -12,6 +12,9 @@ pub mod wire;
 pub mod storage;
 pub mod runtime;
 pub mod templates;
+pub mod topics;
+#[cfg(test)] mod topics_tests;
+#[cfg(test)] mod topics_db_tests;
 pub use storage::run;
 
 #[cfg(test)] mod template_control {

@@ -1,6 +1,6 @@
 export type AppState = Record<string, unknown>
 export type AppPlacement = { mode:'float'|'window'|'popout'; x:number; y:number; width:number; height:number }
-export interface AppEventDeclaration { name:string; description?:string }
+export interface AppEventDeclaration { name:string; description?:string; /** an MQTT topic filter the app may fire any matching name under (4.11.0) */ filter?:boolean }
 /** sites: HTTPS sites net.fetch may ask for (host, host:port, *.domain or * for any
  * site). Declarations travel with the app and grant nothing. */
 export interface AppDefinition { name:string; description:string; html:string; initial_state:AppState; capabilities:string[]; events?:AppEventDeclaration[]; sites?:string[]; width:number; height:number }
