@@ -1026,6 +1026,12 @@ impl LogCapture {
         LogCapture { buf, default: Some(default), dispatch: Some(dispatch), guard: Some(guard), verbose_was, _peer: peer, _serial: serial }
     }
 
+    /// The capturing dispatcher, for a future that runs on another thread
+    /// (`WithSubscriber`): `start` sets it as this thread's default only.
+    pub(crate) fn dispatch(&self) -> tracing::Dispatch {
+        self.dispatch.clone().expect("a running capture")
+    }
+
     /// Stop capturing and return the whole log, once its last line is in.
     pub(crate) async fn finish(mut self) -> String {
         let end = format!("log capture ends {}", crate::util::random_hex(8));
