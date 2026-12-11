@@ -20,6 +20,16 @@ as it was sent: the compact JSON text Orgtree received, key order kept, as a str
 kept as long as the row (user 2026-10-27). `body` is null for other rows, and for a
 fire from before 4.5.0 that Orgtree no longer holds. An `events` or `listener_fires`
 page carries at most 128 KiB of bodies (always its first row); next_cursor continues.
+Topics (4.11.0): an event's name is a topic. A definition's event entry with
+`"filter": true` is an MQTT topic filter (`+` one level, `#` the rest); the app may
+then fire any name it matches, never one holding `+` or `#`. Entries without it are
+exact names, as before. Names, filters and patterns take up to 2048 characters.
+`fire_event` (and the panel's `orgtree.events.fire(name, data, {retain:true})`) takes
+`retain`: the panel keeps that name's last data for listeners with `retained`
+(at most 256 names a panel; `null` clears one). A name no declaration admits is
+refused: "no declared event or topic filter matches this name". Listen with
+orgtree_watchdog `kind=app_listener` and `event_name` (exact) or `topic`
+(+ `match`, `payload_pattern`, `retained`); see tool-watchdog.
 Payload limit64KiB, shared3600/minute admission across panels, at most128 pending
 fires and4096 registrations per app (provisional). Backpressure refuses before
 acceptance; zero subscribers succeeds. HTML cannot select a recipient or caller.

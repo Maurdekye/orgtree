@@ -3046,3 +3046,16 @@ Mechanics: [context-inspect](context-inspect.md).
     from any `--add-dir`, so a Claude Code superior is not started with a report's folder holding `.claude/skills`
     (`scope::claude_dirs`, logged; read_scratch and attachments still reach it). Every other harness and folder keeps
     full read/write.
+
+111. **App events are topics** (USER 2026-12-11 m0429175d5e85 "lets actually just have it be an
+    extension of events entirely / replace them semantically. should be fully backwards compatible right";
+    md18142502db7 "all recs, increase name limit to 2048 and app budget to 3600/min"; docket
+    `app-topics-apps-publish-on-per-panel-mqtt-like-t`). One concept, not a second system: a declared entry with
+    `filter: true` is an MQTT topic filter the app may fire any matching name under; `app_listener` takes
+    `event_name` or `topic` (mqtt or regex) with optional `payload_pattern` and `retained`; `fire_event` and
+    `events.fire` take `retain` (256 names a panel, migration 0102). The recommended answers the user accepted: an
+    app fires only names its declarations admit (so a stored Allow covers exactly what it did, and adding a
+    filter is an app update, which clears Allow); one mail per matching dog; identical dogs refused; the shared
+    budget is 3600 a minute (shipped first, alone, in 4.10.4-alpha.2); outbox bounds unchanged; names up to 2048;
+    4.11.0. Stored manifests, dogs, grants and History rows are read unchanged. Details:
+    `custom-apps.md` § App topics (4.11.0).

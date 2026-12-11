@@ -19,6 +19,11 @@ click; new entries appear while the tab is open, older ones load as you scroll d
 to the oldest kept, and there is no Refresh button. Fire event (user ruling
 2026-10-27) has the declared event and Fire on one line, the event's description
 under them and a JSON data box (empty sends {}); opening the tab fires nothing.
+When the app declares a topic filter (4.11.0), the picker ends with Other topic…,
+which shows a topic box and names the filters; Fire refuses a name no declaration
+matches before sending anything, and the fires list follows the typed name. An app
+that declares only filters opens on the box. App settings > Events marks each
+topic filter "Topic filter".
 Below, the chosen event's fires from this panel are a live list like History: one
 line each (time, listener count, who) that expands to History's details, with
 new fires (one sent from the tab included) arriving and older ones loading as you
@@ -27,7 +32,8 @@ app_listener watchdogs in a live list with no buttons (user ruling 2026-10-27):
 rows appear, change and disappear as agents subscribe, pause, resume or remove.
 A row shows the agent as its mention link, its watchdog as a watchdog link, all
 panels for a listener on every panel (no panel otherwise: the list is the panel's own, user ruling 2026-10-27),
-the event name as a link, and Paused, Notice or Once when they apply beside its
+the event name as a link (a topic listener shows its filter instead, with "regex"
+for a regex, not as a link: a filter is not one event to fire), and Paused, Notice or Once when they apply beside its
 fire count. The agent link focuses that agent on the canvas and the watchdog link
 opens the watchdog's window; from a centered settings window either closes the
 window first. The event link switches to Fire

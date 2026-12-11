@@ -64,7 +64,21 @@ panel fires reaches the agent; a panel you make later is not heard until the
 agent listens to it too.
 
 Agents publish with `orgtree_apps action=fire_event`, naming a saved panel and
-declared name plus JSON data. A closed panel is valid. HTML uses `events.fire`
+declared name plus JSON data.
+
+**Topics (4.11.0).** An event's name is also a topic. An app can declare a topic
+filter instead of a fixed name, such as `sensors/#` marked as a filter, and then
+fire any name it matches (`sensors/kitchen/temp`) without listing each one: `+`
+stands for one level and `#` for the rest. Apps that declare only fixed events work
+exactly as before. Agents listen to one exact event as before, or to a topic filter
+(or a regular expression) with the same listener, optionally only for data matching
+a pattern. A fire can be retained: the panel keeps that name's last data (up to 256
+names a panel) and a listener that asks for it gets it once when it starts listening;
+firing empty data (`null`) clears it. App settings > **Events** marks a topic filter,
+and Fire event offers **Other topic…** for any name the filters allow. An older
+Orgtree on a computer you let into this organization can still run the panel, but
+it lists a filter as if it were an event, cannot keep a value, and shows a topic
+listener without its name; update it to use topics. A closed panel is valid. HTML uses `events.fire`
 with its effective broadcast permission, without choosing agents or acting as
 you. Old target-specific event permissions reset. Accepted work survives restart
 without duplicate mail; overloaded queues refuse new fires before acceptance.

@@ -14,14 +14,27 @@ with `panel:"<saved panel id>"` by default, or explicit `all_panels:true` instea
 Ids are the readable slugs orgtree_apps answers with (`caption-board`,
 `caption-board-panel-1`); an app's or panel's older generic id also works, and
 the watchdog keeps the slug.
-The source must declare the exact name. Its agent owner needs watchdog and
+The source must declare the exact name (or a topic filter that matches it). Its agent owner needs watchdog and
 Org-modifying tools; creator identity grants nothing. One owner cannot
 register overlapping selectors for the same app/event. Pause/resume/remove,
-once, notice and explicit fire_actions retain their usual semantics. No regex
-or silence mode applies. `orgtree_apps action=listeners` lists connections;
+once, notice and explicit fire_actions retain their usual semantics. No `pattern`
+or silence mode applies.
+
+Topics (4.11.0): an app event's name is a topic. Instead of `event_name`, give
+`topic`: an MQTT filter (`sensors/+/temp`, `sensors/#`; `match:"mqtt"`, the default)
+or, with `match:"regex"`, a regular expression on the whole name. It hears every
+name its app may fire that it matches, declared one by one or under the app's own
+topic filters. Either form takes `payload_pattern` (a regex on the data: a JSON
+string's own text, otherwise compact JSON) and `retained:true` (each value the panel
+keeps for a matching name arrives once when the dog is created or resumed, marked
+"retained value"). Each matching dog gets its own mail; a topic dog's mail names its
+filter. One owner's identical subscription (same event, or same topic, match and
+payload_pattern) over an overlapping panel scope is refused. A topic dog pauses only
+when its app or panel goes; an event dog also pauses when no declaration admits its
+name any more. Subscription fields are not editable: create the dog again. `orgtree_apps action=listeners` lists connections;
 `action=fire_event` publishes from a retained panel without running its HTML.
 
-`list` returns an app_listener's `event_name` and its `panel` or `all_panels`,
+`list` returns an app_listener's `event_name` (or `topic`, `match`, `payload_pattern`, `retained`) and its `panel` or `all_panels`,
 with the current `app_name` and `panel_name` read at each call, so a rename
 shows at once. `app_deleted` or `panel_deleted` marks a deleted app or panel; the
 listener is then paused with a reason. The desktop shows the same (user

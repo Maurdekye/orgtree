@@ -228,21 +228,69 @@ the test-only rig transport), not merely inside the Apps domain handler. This
 also protects read results and reflected refusals; ordinary tools retain normal
 diagnostics. Independent dispatch tasks establish their own private scope.
 
-`orgtree_apps fire_event` takes a saved `panel`, exact declared `name` and JSON
-`payload` (64 KiB). Agents publish with org-modifying tools; a closed panel is
+`orgtree_apps fire_event` takes a saved `panel`, a `name` its declarations admit
+(an exact event, or a name under a declared topic filter; see App topics below) and JSON
+`payload` (64 KiB), and an optional `retain`. Agents publish with org-modifying tools; a closed panel is
 valid. HTML uses its bound `events.fire` action with no recipient or caller
 selector. Migration0063 removes previous target-specific events.fire decisions;
 broadcast uses effective defaults/overrides. Definition replacement
 revokes external grants and sessions but preserves restrictive user choices. The shared3600/minute execution budget (60 until USER 2026-12-11 m86e678008bfb) survives host closure.
 
 An agent creates `orgtree_watchdog kind=app_listener target=<stable app ID>`
-with `event_name` and either one `panel` or explicit `all_panels:true`. Its
+with `event_name` (or, since 4.11.0, `topic`) and either one `panel` or explicit `all_panels:true`. Its
 current live owner needs watchdog and Apps tools. Overlapping registrations for
 the same owner/event are refused. Creator identity confers no right.
 Pause/resume/remove, once, notice and explicit fire_actions keep watchdog meaning.
 App deletion, removed declarations and specific panel deletion pause affected
 registrations with a reason; returning sources do not silently rearm them.
 Subscriptions/actions never travel in templates or portable bundles.
+
+### App topics (4.11.0)
+
+USER 2026-12-11 m632d04415703 asked for per-panel topics with MQTT-like matching ("allows for
+effectively dynamicslly-defined events"), then m0429175d5e85: "lets actually just have it be an
+extension of events entirely / replace them semantically. should be fully backwards compatible
+right", and md18142502db7: "all recs, increase name limit to 2048 and app budget to 3600/min".
+Docket `app-topics-apps-publish-on-per-panel-mqtt-like-t`; design
+`hubchat-design-opus/outbox/app-topics-design-r2.md`. Code: `domain/apps/topics.rs`.
+
+- **One concept.** An app event's name is a topic. A declared entry without `filter` is an exact
+  event, matched literally (a stored `C#` or `a/+/b` still means only itself). An entry with
+  `"filter": true` is an MQTT topic filter (`+` one level, `#` the rest, as `mqtt/topic.rs`): the
+  app may fire any name it matches, never a name holding `+` or `#`. A fire's name must be admitted
+  by some declaration (refusal: "no declared event or topic filter matches this name"). The 64
+  declarations stay; names, filters and patterns take up to 2048 characters (was 80).
+  `filter` is omitted from an export when false, so a bundle without filters imports into an
+  older Orgtree.
+- **Firing.** The same `orgtree.events.fire(name, data)` and `orgtree_apps fire_event`, the same
+  `events.fire` permission, budget, outbox and 64 KiB. Both take an optional `retain` (the SDK's
+  third argument `{retain:true}`, sent only when set). A retained fire keeps the panel's last data
+  for that name in `ot.app_retained` (migration 0102); `null` with retain clears it; a new name past
+  256 per panel is refused before anything is written. History keeps its `event.fired` rows;
+  `retain: true` is added to the row only when set.
+- **Listening.** `app_listener` takes `event_name` (exact; its memo is exactly the 4.10 shape) or
+  `topic` with `match` `mqtt` (default) or `regex` (the whole name). Either may add
+  `payload_pattern` (a regex on a JSON string's own text, else on the compact JSON) and
+  `retained: true` (each kept value it hears is delivered once on create and on resume, newest
+  first, at most 256, as its own outbox entry with producer `{"kind":"retained"}` and no History
+  row). Publication snapshots the exact-name dogs and every topic dog in scope, then keeps the
+  ones whose subscription hears the fire (`topics::hears`; compiled patterns are cached). One mail
+  per matching dog. An owner's identical subscription over an overlapping scope is refused (the
+  same `event_name`, or the same topic, match and payload_pattern). An app update pauses only event
+  dogs whose name no declaration admits any more; topic dogs pause only with their app or panel.
+  A topic dog's mail adds `Topic filter: <filter>` (and ` (regex)`); a replayed value says
+  `APP EVENT (retained value)`. Subscription fields are not editable (create again).
+- **Compatibility edges** (release notes): an older member computer hosting a newer host's panel
+  sends no `retain`, lists a filter entry as an event (firing it is refused) and shows a topic
+  dog with no name; a downgraded engine leaves topic dogs armed but silent; a busy topic pushes
+  older rows out of the panel's 256-row History sooner.
+- **Proofs.** `domain/apps/topics_tests.rs`; `topics_db_tests.rs` (`#[ignore]`, a disposable
+  `topics_fixture` cluster: stored dogs beside topic dogs, invalidation, retained values, and the
+  3600-fires-a-minute load run that writes `load.json`); renderer `tests/customapps-topics.test.tsx`.
+- **Measured throughput** (load run, 2026-12-11, three topic dogs): the shared budget admits 3600
+  fires a minute, but delivery writes one recipient a transaction (about 120 mails a second), so
+  the 128-fire outbox filled and refused 1019 of 3600 fires; publish p95 14 ms, runtime lateness
+  2 ms, no payload in logs. Fewer listeners deliver proportionally faster.
 Shown dogs name their source (USER 2026-10-27 m7a692fd13b1d): the desktop
 watchdog reads (watchdog_inventory) and orgtree_watchdog list add the current
 app_name/panel_name through events::listener_names, one bounded read of
