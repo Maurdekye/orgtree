@@ -747,6 +747,30 @@ pub mod show {
             }
         }
     }
+    // Raw bytes are their length: serialized, every byte becomes a JSON
+    // number rendered on its own, a second per call for a few megabytes
+    // (html_bundle, 2026-12-11).
+    fn bytes(n: usize) -> String {
+        format!("<{n} bytes>")
+    }
+    impl<'a> L8 for &&&&&&&&Show<'a, &[u8]> {
+        fn show(&self) -> Shown {
+            Shown::text(bytes(self.0.len()))
+        }
+    }
+    impl<'a> L8 for &&&&&&&&Show<'a, Vec<u8>> {
+        fn show(&self) -> Shown {
+            Shown::text(bytes(self.0.len()))
+        }
+    }
+    impl<'a> L8 for &&&&&&&&Show<'a, anyhow::Result<Vec<u8>>> {
+        fn show(&self) -> Shown {
+            match self.0 {
+                Ok(v) => Shown::text(format!("Ok({})", bytes(v.len()))),
+                Err(e) => anyhow_err(e),
+            }
+        }
+    }
     impl<'a, B> L8 for &&&&&&&&Show<'a, http::Request<B>> {
         fn show(&self) -> Shown {
             Shown::text(format!("{} {}", self.0.method(), self.0.uri()))

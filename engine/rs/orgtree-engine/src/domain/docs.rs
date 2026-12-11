@@ -321,7 +321,19 @@ pub async fn present(engine: &Arc<Engine>, org: &Arc<OrgHandle>, p: &Presenter, 
                 if size > HTML_MAX {
                     refuse!(BadRequest, "an HTML presentation is limited to 4 MB");
                 }
-                let bundle = crate::domain::html_bundle::capture(&f)?;
+                // Reading, encoding and zipping up to 25 MB of assets is
+                // blocking work: on an async worker it left the IO driver
+                // unpolled, and the whole engine unanswered, for as long as
+                // it ran (2026-12-11, 4.5 minutes for 216 images). The span
+                // keeps its lines under this request; an App's private scope
+                // follows it onto the blocking thread.
+                let span = tracing::Span::current();
+                let work = move || span.in_scope(|| crate::domain::html_bundle::capture(&f));
+                let bundle = if crate::trace::app_private() {
+                    crate::trace::private_app_blocking(work).await??
+                } else {
+                    tokio::task::spawn_blocking(work).await??
+                };
                 bundle_download = bundle.download;
                 bundle_preview = Some(bundle.preview);
                 (bundle.body, "html")

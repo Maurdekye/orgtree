@@ -14,11 +14,51 @@ const FILES: usize = 4096;
 #[path = "html_bundle_tests.rs"]
 mod tests;
 
-#[derive(Debug)]
 pub struct Bundle {
     pub body: String,
     pub preview: String,
     pub download: Option<Vec<u8>>,
+}
+
+/// Sizes only: a bundle's preview and archive run to megabytes, and the call
+/// logger formats every logged function's return value.
+impl std::fmt::Debug for Bundle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Bundle")
+            .field("body_bytes", &self.body.len())
+            .field("preview_bytes", &self.preview.len())
+            .field("download_bytes", &self.download.as_ref().map(Vec::len))
+            .finish()
+    }
+}
+
+/// The captured files of one bundle, by canonical path. The helpers that
+/// take it are logged, and the call logger shows a value it can serialize
+/// in full before it shortens it: a bare map of the files' bytes cost about a
+/// second per inlined image on a 14 MB report (216 images), every byte
+/// rendered as a JSON number, and the engine went unanswered meanwhile
+/// (2026-12-11). So it is its own type, shown as a count and a size.
+#[derive(Default)]
+struct Assets(BTreeMap<PathBuf, Vec<u8>>);
+
+impl std::ops::Deref for Assets {
+    type Target = BTreeMap<PathBuf, Vec<u8>>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Assets {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl std::fmt::Debug for Assets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let bytes: usize = self.0.values().map(Vec::len).sum();
+        write!(f, "<{} files, {bytes} bytes>", self.0.len())
+    }
 }
 
 #[logged]
@@ -275,7 +315,7 @@ fn read_bounded(path: &Path, left: usize) -> Result<Vec<u8>> {
 #[logged]
 fn uri(
     path: &Path,
-    files: &BTreeMap<PathBuf, Vec<u8>>,
+    files: &Assets,
     root: &Path,
     stack: &mut Vec<PathBuf>,
 ) -> Result<String> {
@@ -316,7 +356,7 @@ fn uri(
 fn rewrite_css(
     path: &Path,
     text: &str,
-    files: &BTreeMap<PathBuf, Vec<u8>>,
+    files: &Assets,
     root: &Path,
     stack: &mut Vec<PathBuf>,
 ) -> Result<String> {
@@ -351,7 +391,7 @@ pub fn capture(source: &Path) -> Result<Bundle> {
     safe_name(&source.file_name().unwrap().to_string_lossy())?;
     let body = read_bounded(&source, 4 * 1024 * 1024)?;
     let mut total = body.len();
-    let mut files = BTreeMap::new();
+    let mut files = Assets::default();
     files.insert(source.clone(), body.clone());
     let mut pending = VecDeque::from([source.clone()]);
     while let Some(current) = pending.pop_front() {
@@ -459,10 +499,10 @@ pub fn capture(source: &Path) -> Result<Bundle> {
 
 /// ZIP's stored method avoids an extra archive dependency; all sizes are bounded well below ZIP64.
 #[logged]
-fn zip(files: &BTreeMap<PathBuf, Vec<u8>>, root: &Path) -> Result<Vec<u8>> {
+fn zip(files: &Assets, root: &Path) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut central = Vec::new();
-    for (path, data) in files {
+    for (path, data) in files.iter() {
         let name = path
             .strip_prefix(root)?
             .to_string_lossy()
