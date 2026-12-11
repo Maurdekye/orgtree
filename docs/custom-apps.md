@@ -198,6 +198,9 @@ window cannot open, the panel shows where it was before you popped it out. The
 pin is hidden in a popped-out window. The pin shows filled and highlighted while
 the panel is pinned.
 The title's pop-out opens a separate window; Return restores its previous place.
+In its own window, the panel's title bar ends with **Minimize**, **Maximize** (or
+**Restore** once maximized) and the X, like a popped-out desk; the X still hides
+the panel and leaves it running.
 
 State opens editable JSON. Import changes the editor, Export saves it and Copy
 copies it. Reset loads initial data; Save is needed to commit either change. A

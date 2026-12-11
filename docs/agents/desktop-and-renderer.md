@@ -1042,6 +1042,15 @@ titled `Close (Esc)` / `Close` over "the panel keeps running". [decided: user 20
 m6c5594110094 and me188f67b3944, coordinator m36dbf634e56e; verified:
 `canvas/{modalpin,deskshell,tempdesk}.tsx`, `canvas/apps/ui.tsx`, `tests/closex.test.tsx`]
 
+A popped-out custom-app panel ends its header with the same `PopoutWindowControls` as a
+popped-out desk or dialog: Minimize window, Maximize/Restore window, then the X. That X is
+the panel's Hide, through the component's `close` override (`Hide <panel>`, tooltip `Close`
+over "the panel keeps running"); the panel's own X stands down while popped out, so the
+header has one X. The app header's 24px button rules skip `.window-control`, so the
+controls keep the shared size and hover. [decided: user 2026-12-11 m8c00dd7e3d60,
+coordinator m767eb26a28c1; verified: `popout.tsx`, `canvas/apps/ui.tsx`, `canvas/apps/apps.css`,
+`tests/customapps-popout-reopen.test.tsx`]
+
 Only where it closes something (2026-10-30): `closable={false}` takes the X and the bar
 menu's Close out of a pinnable panel's bar, and disables both the visible X and the bar
 menu's Close on a non-pinnable dialog. The Attention view's two panels pass `closable` only
