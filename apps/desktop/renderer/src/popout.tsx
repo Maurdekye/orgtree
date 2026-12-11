@@ -122,7 +122,11 @@ const NOT_RESTORED = 'Its window will not reopen automatically, and popping it o
  *  put them in. Renders nothing anywhere else - in the canvas or pinned to the
  *  main window there is no native window of its own to command. The name is
  *  what says WHICH window; see popoutRegistry in main/windows.ts. */
-export function PopoutWindowControls() {
+export function PopoutWindowControls({ close }: {
+  /** The surface's own close, where closing it is not closing its window: a custom app panel's X hides it and the
+   *  panel keeps running (USER 2026-12-11 m8c00dd7e3d60 asked for its expand / minimize actions popped out). */
+  close?: { run: () => void, title: string, label: string }
+} = {}) {
   const s = useSurface()
   const detached = !!s?.detached
   const name = s?.name ?? ''
@@ -154,8 +158,9 @@ export function PopoutWindowControls() {
       onClick={act(bridge.toggleMaximizePopout)}>
       {maximized ? <RestoreIcon fontSize="inherit" /> : <MaximizeIcon fontSize="inherit" />}
     </button>
-    <button type="button" className="window-control close" aria-label="Close window" title="Close window"
-      onClick={act(bridge.closePopout)}><CloseIcon fontSize="inherit" /></button>
+    <button type="button" className="window-control close" aria-label={close?.label ?? 'Close window'}
+      title={close?.title ?? 'Close window'}
+      onClick={close ? (e) => { e.stopPropagation(); close.run() } : act(bridge.closePopout)}><CloseIcon fontSize="inherit" /></button>
   </span>
 }
 

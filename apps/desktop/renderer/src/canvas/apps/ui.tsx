@@ -4,7 +4,7 @@ import {createPortal} from 'react-dom'
 import {AddIcon,AppsIcon,CloseIcon,PowerIcon,SettingsIcon,PinIcon} from '../../icons'
 import PinOutlinedIcon from '@mui/icons-material/PushPinOutlined'
 import type {RefRoutes} from '../reflinks'
-import {MovableSurface,PopoutButton,useSurface,useSurfaceDocument} from '../../popout'
+import {MovableSurface,PopoutButton,PopoutWindowControls,useSurface,useSurfaceDocument} from '../../popout'
 import {desktop} from '../../desktop'
 import {useContextMenu,type MenuEntry} from '../contextmenu'
 import {windowExitStarted} from '../../windowlayout'
@@ -223,8 +223,11 @@ function PanelBody({slug,app,panel,shown,behind,layer,frame,motion}:{slug:string
       <PopoutButton/>{!surface?.detached&&<button type="button" className={'modalpin-btn'+(pinned?' active':'')} title={pinned?'Unpin: back to the middle of the screen':'Pin to window: it stays put and can be dragged around'} aria-label={pinned?'Unpin':'Pin to window'} aria-pressed={pinned} onClick={pin}>{pinned?<PinIcon fontSize="inherit"/>:<PinOutlinedIcon fontSize="inherit"/>}</button>}
       <button type="button" className="modalpin-btn custom-app-power" title="Power off: stops the panel and closes the window" aria-label={'Power off '+panel.label} onClick={()=>void powerOff()}><PowerIcon fontSize="inherit"/></button>
       {/* the X stays a hide (USER 2026-10-26); its tooltip is the shared Close, with Escape's hint while
-          it floats centred, over what closing keeps (USER 2026-10-29, coordinator m36dbf634e56e) */}
-      <button type="button" className="modalpin-btn" title={(panel.placement.mode==='float'&&!surface?.detached?'Close (Esc)':'Close')+'\nthe panel keeps running'} aria-label={'Hide '+panel.label} onClick={close}><CloseIcon fontSize="inherit"/></button>
+          it floats centred, over what closing keeps (USER 2026-10-29, coordinator m36dbf634e56e). Popped out, it is the
+          last of the window controls a popped-out desk or dialog has, and still hides (USER 2026-12-11 m8c00dd7e3d60
+          "custom apps dont have the expand / minimize actions in their header when popped out") */}
+      {!surface?.detached&&<button type="button" className="modalpin-btn" title={(panel.placement.mode==='float'?'Close (Esc)':'Close')+'\nthe panel keeps running'} aria-label={'Hide '+panel.label} onClick={close}><CloseIcon fontSize="inherit"/></button>}
+      <PopoutWindowControls close={{run:close,title:'Close\nthe panel keeps running',label:'Hide '+panel.label}}/>
     </header>
     {error&&<div role="alert" className="custom-app-error">{error}</div>}{surface?.error&&<div role="alert">{surface.error}</div>}
     <PanelHtml slug={slug} app={app} panel={panel} visible={shown&&!stopping} stopping={stopping}/>

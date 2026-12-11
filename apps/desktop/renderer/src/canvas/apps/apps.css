@@ -39,9 +39,11 @@ html.mobile .overlay.custom-app-centered.custom-app-behind { z-index:39 }
 .custom-app-window[data-centered]>.custom-app-title { cursor:default }
 .custom-app-title>svg { width:16px;height:16px;flex:none }
 .custom-app-title strong { flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600 }
-.custom-app-window .custom-app-title button { width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;padding:3px;background:none;border:0;color:inherit;cursor:pointer;border-radius:4px;-webkit-app-region:no-drag }
-.custom-app-title button:hover,.custom-app-title summary:hover { background:var(--panel-2) }
-.custom-app-title button svg,.custom-app-title summary svg { width:16px;height:16px }
+/* popped out, the window controls are the shared ones (popout.tsx PopoutWindowControls) at the shared size, not this
+   header's 24px buttons (USER 2026-12-11 m8c00dd7e3d60) */
+.custom-app-window .custom-app-title button:not(.window-control) { width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;padding:3px;background:none;border:0;color:inherit;cursor:pointer;border-radius:4px;-webkit-app-region:no-drag }
+.custom-app-title button:not(.window-control):hover,.custom-app-title summary:hover { background:var(--panel-2) }
+.custom-app-title button:not(.window-control) svg,.custom-app-title summary svg { width:16px;height:16px }
 .custom-app-window[data-detached]>.custom-app-title { -webkit-app-region:drag;cursor:default }
 .custom-app-title .active { color:var(--accent) }
 .custom-app-more { position:relative;flex:none }
