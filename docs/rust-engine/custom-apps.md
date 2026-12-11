@@ -287,10 +287,10 @@ Docket `app-topics-apps-publish-on-per-panel-mqtt-like-t`; design
 - **Proofs.** `domain/apps/topics_tests.rs`; `topics_db_tests.rs` (`#[ignore]`, a disposable
   `topics_fixture` cluster: stored dogs beside topic dogs, invalidation, retained values, and the
   3600-fires-a-minute load run that writes `load.json`); renderer `tests/customapps-topics.test.tsx`.
-- **Measured throughput** (load run, 2026-12-11, three topic dogs): the shared budget admits 3600
-  fires a minute, but delivery writes one recipient a transaction (about 120 mails a second), so
-  the 128-fire outbox filled and refused 1019 of 3600 fires; publish p95 14 ms, runtime lateness
-  2 ms, no payload in logs. Fewer listeners deliver proportionally faster.
+- **Measured throughput** (load run, 2026-12-11, three topic dogs): before batched delivery
+  (one recipient a transaction, about 120 mails a second) the 128-fire outbox filled and refused
+  1019 of 3600 fires; with batches of up to 64 recipients of one owner (4.10.4) see the
+  `load.json` of `topics_db_tests.rs` and `outbox-load.json` of `outbox_db_tests.rs`.
 Shown dogs name their source (USER 2026-10-27 m7a692fd13b1d): the desktop
 watchdog reads (watchdog_inventory) and orgtree_watchdog list add the current
 app_name/panel_name through events::listener_names, one bounded read of
@@ -302,9 +302,15 @@ Publication locks the app and snapshots armed matching watchdog IDs atomically.
 Provisional bounds:4096 registrations/app,128 pending fires/app, retained latest
 128 completed fires. Overflow refuses before acceptance; zero subscribers is an
 accepted zero-listener result. A listener added or resumed after the snapshot
-cannot join that fire. Each recipient transaction locks one owner's ancestry
-root-first, then app and watchdog, and rechecks live owner/tools/state/source.
-Mail, one-shot spend and durable delivery are committed together. Actions are
+cannot join that fire. Delivery takes up to 64 pending recipients of one owner
+together (the owner of the oldest pending recipient, in fire then dog order, so
+each dog gets its fires in order; 4.10.4): one transaction locks that owner's
+ancestry root-first, then app and each watchdog, and rechecks live
+owner/tools/state/source; mail, one-shot spend and durable delivery are committed
+together for the batch, and one later transaction marks them done. One recipient a
+transaction delivered about 120 mails a second, so three listeners could not keep up
+with the 3600-a-minute budget (914-1019 of 3600 fires refused at the 128-fire bound;
+`domain/apps/outbox_db_tests.rs`, #[ignore], writes outbox-load.json). Actions are
 claimed durably before execution (an uncertain crash may skip one, never repeat
 it). No app gate or database connection spans nested action execution. The
 shutdown-bound dispatcher recovers pending work and caps concurrent app drains

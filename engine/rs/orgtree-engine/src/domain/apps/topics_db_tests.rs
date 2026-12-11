@@ -3,7 +3,8 @@
 //! gate every name, retained values replay once, and one app firing at the 3600-a-minute
 //! budget (USER 2026-12-11 md18142502db7) stays inside the outbox bounds without stalling the
 //! engine or logging a payload. The receipt records how many fires the outbox refused: with
-//! three dogs, delivery (one recipient a transaction) refused 1019 of 3600 on 2026-12-11.
+//! three dogs, delivery of one recipient a transaction refused 1019 of 3600 on 2026-12-11;
+//! batched delivery (outbox_db_tests.rs) is what makes every fire fit.
 //!
 //! Synthetic PG fixture in the style of runtime/watchdogs/onbehalf_tests.rs: a throwaway
 //! database and role named `topics_fixture` (`ORGTREE_TOPICS_TEST_URL`) and an owned engine
