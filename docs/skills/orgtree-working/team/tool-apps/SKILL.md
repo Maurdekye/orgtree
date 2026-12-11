@@ -20,7 +20,7 @@ as it was sent: the compact JSON text Orgtree received, key order kept, as a str
 kept as long as the row (user 2026-10-27). `body` is null for other rows, and for a
 fire from before 4.5.0 that Orgtree no longer holds. An `events` or `listener_fires`
 page carries at most 128 KiB of bodies (always its first row); next_cursor continues.
-Payload limit64KiB, shared60/minute admission across panels, at most128 pending
+Payload limit64KiB, shared3600/minute admission across panels, at most128 pending
 fires and4096 registrations per app (provisional). Backpressure refuses before
 acceptance; zero subscribers succeeds. HTML cannot select a recipient or caller.
 Native events.fire uses implicit org authority unless a user override restricts it.
@@ -504,7 +504,7 @@ Agents reply by reading/writing panel state or sending events.
 Provisional docket.write creates AND assigns a new open item, waking the selected
 live local owner. Native permission UI and app-origin assignment envelopes say so
 and mark its description as app content, not user instruction/approval. This is the user-approved direct-wake edge case without an app event. All action dispatches, including approved
-Once/Always requests, share60 attempts/minute across host closure/reopening.
+Once/Always requests, share3600 attempts/minute across host closure/reopening.
 
 App-event payloads remain private across watchdog channels/overflow. Matching and
 authorized delivery keep the payload; diagnostic last_output and recent-fire

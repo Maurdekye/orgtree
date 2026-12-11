@@ -87,6 +87,10 @@ pub enum Request {
 #[serde(rename_all="snake_case")]
 pub enum Choice { Once, Always, Deny }
 
+/// Engine actions one app may take in a minute, across all its panels and
+/// surviving host closure (USER 2026-12-11 m86e678008bfb "can you get an alpha with
+/// just the rate limit for app updates increased to 3600 asap?"; was 60).
+pub const ACTIONS_PER_MINUTE:usize=3600;
 #[derive(Default)]
 pub struct AppGate { pub lock:tokio::sync::Mutex<()>, rate:Arc<ActionRate> }
 #[derive(Default)]
@@ -95,7 +99,7 @@ impl AppGate {
     #[nolog] pub(super) fn admit(&self)->Result<()> {
         let mut q=self.rate.recent.lock().map_err(|_|anyhow::anyhow!("Apps rate registry unavailable"))?;let now=Instant::now();
         while q.front().is_some_and(|at|now.duration_since(*at)>=Duration::from_secs(60)){q.pop_front();}
-        if q.len()>=60{crate::refuse!(Conflict,"app engine actions are limited to60 per minute across its panels");}q.push_back(now);Ok(())
+        if q.len()>=ACTIONS_PER_MINUTE{crate::refuse!(Conflict,"app engine actions are limited to {ACTIONS_PER_MINUTE} per minute across its panels");}q.push_back(now);Ok(())
     }
 }
 #[derive(Clone)]
@@ -459,14 +463,22 @@ async fn execute_private(engine:&Arc<Engine>,org:&Arc<OrgHandle>,bound:&Bound,ac
         assert!(registry.consume(1,&token,&id).is_ok());assert!(registry.consume(1,&token,&id).is_err());
         registry.revoke(1,None,Some("copy")).unwrap();assert!(registry.bound(1,&token).is_err());
     }
+    #[test] fn one_app_may_take_3600_engine_actions_a_minute(){
+        // USER 2026-12-11 m86e678008bfb: the shared app budget is 3600 a minute (was 60).
+        assert_eq!(ACTIONS_PER_MINUTE,3600);
+        let r=Registry::default();let gate=r.gate(1,"app").unwrap();
+        for _ in 0..3600{gate.admit().unwrap();}
+        let refused=gate.admit().unwrap_err().to_string();
+        assert!(refused.contains("limited to 3600 per minute across its panels"),"{refused}");
+    }
     #[test] fn custom_apps_bridge_gates_share_limits_without_retaining_history(){
         let r=Registry::default();let a=r.gate(1,"a").unwrap();assert!(Arc::ptr_eq(&a,&r.gate(1,"a").unwrap()));
-        for _ in 0..60{a.admit().unwrap();}assert!(a.admit().is_err());drop(a);r.gate(1,"b").unwrap();assert_eq!(r.gates.lock().unwrap().len(),1);
+        for _ in 0..ACTIONS_PER_MINUTE{a.admit().unwrap();}assert!(a.admit().is_err());drop(a);r.gate(1,"b").unwrap();assert_eq!(r.gates.lock().unwrap().len(),1);
     }
     #[test] fn custom_apps_execution_budget_survives_last_host_close_and_reopen(){
         let r=Registry::default();let gate=r.gate(1,"app").unwrap();
         let token=r.open(Bound{org:1,app:"app".into(),panel:"copy".into(),rev:1,generation:1,gate:gate.clone()}).unwrap();
-        for _ in 0..60{gate.admit().unwrap();}
+        for _ in 0..ACTIONS_PER_MINUTE{gate.admit().unwrap();}
         r.close(1,&token).unwrap();drop(gate);
         assert!(r.gate(1,"app").unwrap().admit().is_err(),"closing the last host reset the execution budget");
         assert!(r.gate(2,"app").unwrap().admit().is_ok(),"different organizations share no budget");

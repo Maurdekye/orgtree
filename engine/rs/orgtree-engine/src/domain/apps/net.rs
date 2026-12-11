@@ -924,7 +924,7 @@ impl Registry {
             .map_err(|_| anyhow::anyhow!("Apps internet registry unavailable"))
     }
     /// Admit one request for this app, within 120 a minute and 8 at a time
-    /// across its copies (apart from the 60/min budget of other app actions).
+    /// across its copies (apart from the 3600/min budget of other app actions).
     #[nolog]
     pub fn admit(&self, org: i64, app: &str, panel: &str) -> Result<Ticket<'_>> {
         let mut apps = self.lock()?;

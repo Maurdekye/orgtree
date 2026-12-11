@@ -68,7 +68,7 @@ declared name plus JSON data. A closed panel is valid. HTML uses `events.fire`
 with its effective broadcast permission, without choosing agents or acting as
 you. Old target-specific event permissions reset. Accepted work survives restart
 without duplicate mail; overloaded queues refuse new fires before acceptance.
-The provisional limits are64KiB payload,60 actions/minute across panels,
+The provisional limits are64KiB payload,3600 actions/minute across panels,
 4096 registrations and128 pending fires/app. Authorized mail keeps data and
 provenance, which an agent's mail card shows as structured JSON when it parses (Raw
 shows it as sent) and always as plain data, never as Markdown, links or HTML;
@@ -311,7 +311,7 @@ never granted, and its send fails with a message that points to `orgtree.events.
 The provisional `docket.write` permission lets an app create and assign a new
 open item and wake its selected local agent. The prompt says so; the assignment
 identifies app content with no user instruction or approval authority. The
-execution budget is60 dispatch attempts per minute per app, including one-shot
+execution budget is3600 dispatch attempts per minute per app, including one-shot
 decisions; closing and reopening a panel does not reset it.
 
 App-triggered watchdogs keep their authorized event delivery. Their diagnostic

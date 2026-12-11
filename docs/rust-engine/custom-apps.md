@@ -233,7 +233,7 @@ diagnostics. Independent dispatch tasks establish their own private scope.
 valid. HTML uses its bound `events.fire` action with no recipient or caller
 selector. Migration0063 removes previous target-specific events.fire decisions;
 broadcast uses effective defaults/overrides. Definition replacement
-revokes external grants and sessions but preserves restrictive user choices. The shared60/minute execution budget survives host closure.
+revokes external grants and sessions but preserves restrictive user choices. The shared3600/minute execution budget (60 until USER 2026-12-11 m86e678008bfb) survives host closure.
 
 An agent creates `orgtree_watchdog kind=app_listener target=<stable app ID>`
 with `event_name` and either one `panel` or explicit `all_panels:true`. Its
@@ -567,7 +567,7 @@ the frame and posts one bridge call `{action:"net.fetch", url, method,
 headers:[[name,value]], body}` (base64); the reply `{status, headers, body, url,
 redirected}` becomes a Response. Under the app gate the bridge checks the
 running generation, Stop all and the decision, admits the request (120 a minute
-and 8 in flight per app, apart from the 60/min action budget) and releases the
+and 8 in flight per app, apart from the 3600/min action budget) and releases the
 gate before any I/O, so a revoke never waits behind a slow site: it cancels the
 request.
 - HTTPS only; GET, POST, PUT, PATCH, DELETE, HEAD; no Cookie, Host, User-Agent,
@@ -992,7 +992,7 @@ per-app async gate. Permission, code and panel mutations acquire that same gate
 BEFORE agent/database locks. The gate remains held through dispatch; no database
 client is held while another domain service acquires its own. Weak gate entries
 are pruned rather than growing with inactive app history. Per-app action rate is
-provisionally60 dispatch attempts/minute across all its panels. One admission
+provisionally3600 dispatch attempts/minute across all its panels. One admission
 point covers direct Allow and successful Once/Always decisions immediately before
 dispatch. Ask/Cancel/Deny do not execute. Rate history survives the last session
 and weak gate; only inactive histories past the full60s window are pruned.
@@ -1299,7 +1299,7 @@ CSP, WebRTC seal and session proxy are unchanged: the engine dials and relays.
 Bridge actions (`orgtree.call` is not needed; the SDK does it): `net.connect {url, protocols}` →
 `{channel, site, secure, private, login}`; `net.recv {channel, after}` → `{events:[{seq, type:
 "message", text} | {seq, type:"state", state, reason?, login, reconnected?}], closed}` (long poll, 25 s,
-one in flight per channel, outside the 60/min and 120/min budgets); `net.send {channel, text}` →
+one in flight per channel, outside the 3600/min and 120/min budgets); `net.send {channel, text}` →
 `{sent}`; `net.close {channel}`. Events stay queued until the next `net.recv`'s `after` acknowledges
 them, so a lost answer can be read again. `wss://` follows `net.fetch`'s decision and prompt for a public
 site; `ws://` needs the private-network Allow. Query parameters named like secrets are refused
