@@ -3,6 +3,7 @@ pub(crate) mod policy;
 pub(crate) mod logins;
 pub(crate) mod channel;
 pub mod events;
+#[cfg(test)] mod outbox_db_tests;
 
 pub mod file_access;
 pub(crate) mod files;
