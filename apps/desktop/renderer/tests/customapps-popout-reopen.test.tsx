@@ -54,7 +54,7 @@ function fixture(t:test.TestContext,slug:string,panels:Panel[]){
  return{calls,panels,hold:()=>{let release=()=>{};held=new Promise<void>(r=>{release=()=>{held=null;r()}});return release}}
 }
 /** A pop-out window, as the desktop's window.open answers: its own document, at the place and size it was asked for. */
-interface Child {document:Document;closed:boolean;screenX:number;screenY:number;outerWidth:number;outerHeight:number;focus():void;close():void;addEventListener():void;removeEventListener():void;requestAnimationFrame(cb:(at:number)=>void):number;cancelAnimationFrame(id:number):void}
+interface Child {setTimeout?:unknown;clearTimeout?:unknown;MutationObserver?:unknown;getComputedStyle?:unknown;document:Document;closed:boolean;screenX:number;screenY:number;outerWidth:number;outerHeight:number;focus():void;close():void;addEventListener():void;removeEventListener():void;requestAnimationFrame(cb:(at:number)=>void):number;cancelAnimationFrame(id:number):void}
 function windows(t:test.TestContext,bridge:Record<string,unknown>={}){
  const realOpen=window.open,host=window as Window&{orgtreeDesktop?:unknown},realBridge=host.orgtreeDesktop
  const g=globalThis as Record<string,unknown>,realObserver=g.MutationObserver
@@ -66,6 +66,10 @@ function windows(t:test.TestContext,bridge:Record<string,unknown>={}){
   const doc=document.implementation.createHTMLDocument('panel window'),noop=()=>{}
   const child:Child={document:doc,closed:false,screenX:asked(features,'left',200),screenY:asked(features,'top',120),outerWidth:asked(features,'width',900),outerHeight:asked(features,'height',760),
    focus:noop,close(){child.closed=true},addEventListener:noop,removeEventListener:noop,
+   // a real window's timers: the streamer scanner paces a slow scan with them (see presentfocus readerWindow)
+   setTimeout:(cb:()=>void,ms?:number)=>setTimeout(cb,ms),clearTimeout:(id:number)=>clearTimeout(id),
+   // the two globals the style mirror reaches for on a child window (see presentfocus readerWindow)
+   MutationObserver:(window as unknown as Record<string,unknown>).MutationObserver,getComputedStyle:(el:Element)=>window.getComputedStyle(el),
    requestAnimationFrame:cb=>setTimeout(()=>cb(0),0) as unknown as number,cancelAnimationFrame:id=>clearTimeout(id)}
   Object.defineProperty(doc,'defaultView',{value:child,configurable:true});return child}
  window.open=((_url?:string|URL,_name?:string,features?:string)=>{const child=blocked?null:make(String(features??''));opened.push({features:String(features??''),child});return child as unknown as Window}) as typeof window.open
