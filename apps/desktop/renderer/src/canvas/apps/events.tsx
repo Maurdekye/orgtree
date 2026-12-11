@@ -10,9 +10,11 @@ import {useDogRoute} from '../watchdogroute'
 import {LOG_PAGE,LogList} from './loglist'
 import type {LogCursor} from './loglist'
 import {onAppsLog} from './store'
+import {firable} from './topics'
 import type {CustomApp,CustomPanel,PanelEvent,PanelEvents} from './types'
 
-interface Connection {id:string;owner:string;name?:string;event_name:string;panel:string|null;all_panels?:boolean;state:string;once:boolean;notice:boolean;fired:number;reason?:string|null}
+/** A listener on this panel: an exact event_name, or (app topics, 4.11.0) a topic filter with its match. */
+interface Connection {id:string;owner:string;name?:string;event_name?:string;topic?:string;match?:'mqtt'|'regex';panel:string|null;all_panels?:boolean;state:string;once:boolean;notice:boolean;fired:number;reason?:string|null}
 interface Connections {items:Connection[];next_cursor:number|null}
 /** One finished delivery of a subscription's event (the engine's listener_fires),
  * with the fire's body as its History entry keeps it. */
@@ -140,7 +142,7 @@ function fireDetails(f:Fire){
 function ConnectionRow({slug,app,row,world,focus,leave,fireEvent}:{slug:string;app:CustomApp;row:Connection;world:RefWorld;focus?:RefRoutes['onOpen'];leave:()=>void;fireEvent:(name:string)=>void}){
   const [open,setOpen]=useState(false),region=useId()
   const agent=resolveRef({kind:'agent',org:slug,id:row.owner},world),dogs=useDogRoute()
-  const declared=(app.events??[]).some(e=>e.name===row.event_name)
+  const declared=row.event_name!==undefined&&firable(app.events??[],row.event_name)
   const flags=[row.state==='paused'&&'Paused',row.notice&&'Notice',row.once&&'Once',plural(row.fired,'fire')].filter(Boolean).join(' · ')
   const read=(cursor:LogCursor)=>customAppsRequest<Fires>(slug,{action:'listener_fires',app:app.id,listener:row.id,limit:LOG_PAGE,...cursor}).then(page=>({items:page.fires,next_cursor:page.next_cursor}))
   return <li className={open?'open':undefined}>
@@ -150,7 +152,10 @@ function ConnectionRow({slug,app,row,world,focus,leave,fireEvent}:{slug:string;a
       <RefChip r={agent} onOpen={focus&&(r=>{leave();focus(r)})}/>
       <WatchdogLink id={row.id} name={row.name} org={slug} onOpen={dogs?(id=>{leave();dogs.open(id)}):undefined}/>
       {row.all_panels&&<span className="custom-app-connection-all">all panels</span>}
-      <button type="button" className="custom-app-connection-event" title={declared?`Open Fire event with ${row.event_name} chosen`:`Open Fire event: this app no longer declares ${row.event_name}`} onClick={()=>fireEvent(row.event_name)}>{row.event_name}</button>
+      {/* A topic filter is not one firable event, so it is shown, not linked (app topics, 4.11.0). */}
+      {row.topic!==undefined
+        ?<><span className="custom-app-connection-topic mono" title={row.match==='regex'?'Topic regex: the whole name must match':'Topic filter: + matches one level, # the rest'}>{row.topic}</span>{row.match==='regex'&&<span className="custom-app-connection-regex">regex</span>}</>
+        :<button type="button" className="custom-app-connection-event" title={declared?`Open Fire event with ${row.event_name} chosen`:`Open Fire event: this app no longer declares ${row.event_name}`} onClick={()=>fireEvent(row.event_name??'')}>{row.event_name}</button>}
       <span className="custom-app-connection-meta" title={row.reason??undefined}>{flags}</span>
     </div>
     {open&&<div id={region} className="custom-app-connection-fires">
@@ -234,20 +239,25 @@ function eventFireSummary(e:PanelEvent){
  * chosen as the picker chooses it, its data template included; an undeclared one
  * leaves the choice alone. Either way the picker takes the focus. */
 export function PanelFireEvent({slug,app,panel,choice}:{slug:string;app:CustomApp;panel:CustomPanel;choice?:FireChoice|null}){
-  const events=app.events??[],declares=(name?:string)=>events.some(e=>e.name===name)
-  const [name,setName]=useState(choice&&declares(choice.name)?choice.name:events[0]?.name??''),[draft,setDraft]=useState({key:'',value:'',edited:false}),[busy,setBusy]=useState(false),[error,setError]=useState('')
+  // App topics (4.11.0): the picker lists the exact events; a declared topic filter adds
+  // Other topic, a box for any name the filters admit (never the filter itself).
+  const declared=app.events??[],events=declared.filter(e=>!e.filter),filters=declared.filter(e=>e.filter),declares=(name?:string)=>events.some(e=>e.name===name)
+  const [topic,setTopic]=useState('')
+  const [name,setName]=useState(choice&&declares(choice.name)?choice.name:events[0]?.name??(filters.length?OTHER:'')),[draft,setDraft]=useState({key:'',value:'',edited:false}),[busy,setBusy]=useState(false),[error,setError]=useState('')
   const [taken,setTaken]=useState(choice?.seq),picker=useRef<HTMLSelectElement>(null)
   if(choice&&choice.seq!==taken){setTaken(choice.seq);if(declares(choice.name)){setName(choice.name);setError('')}}
   useEffect(()=>{if(choice)picker.current?.focus()},[choice?.seq])
   // The choice holds while its event is still declared; the declarations are live.
-  const event=events.find(e=>e.name===name)??events[0]
+  const other=filters.length>0&&(name===OTHER||!events.length)
+  const event=other?{name:topic.trim(),description:''}:events.find(e=>e.name===name)??events[0]
   const key=JSON.stringify([slug,app.id,panel.id,event?.name]),latest=useRef({key,seq:-1})
   if(latest.current.key!==key)latest.current={key,seq:-1}
   const selection=latest.current,payload=draft.edited||draft.key===key?draft.value:''
   if(!event)return <div className="set-group"><p>This app declares no events.</p></div>
   const fire=async()=>{
     setBusy(true);setError('')
-    try{const value:unknown=payload.trim()?JSON.parse(payload):{};if(new TextEncoder().encode(JSON.stringify(value)).length>64*1024)throw Error('Event data exceeds 64 KiB.');await customAppsRequest(slug,{action:'fire_event',panel:panel.id,name:event.name,payload:value})}catch(e){setError(String(e))}finally{setBusy(false)}
+    try{if(other&&!firable(declared,event.name))throw Error('No declared event or topic filter matches this name.')
+      const value:unknown=payload.trim()?JSON.parse(payload):{};if(new TextEncoder().encode(JSON.stringify(value)).length>64*1024)throw Error('Event data exceeds 64 KiB.');await customAppsRequest(slug,{action:'fire_event',panel:panel.id,name:event.name,payload:value})}catch(e){setError(String(e))}finally{setBusy(false)}
   }
   const read=(cursor:LogCursor)=>customAppsRequest<PanelEvents>(slug,{action:'events',panel:panel.id,name:event.name,limit:LOG_PAGE,...cursor}).then(page=>{
     // Reuse this list's newest body, never an older page or an obsolete choice.
@@ -263,16 +273,19 @@ export function PanelFireEvent({slug,app,panel,choice}:{slug:string;app:CustomAp
   })
   return <div className="set-group custom-app-log-group custom-app-fire">
     <div className="custom-app-fire-bar">
-      <select ref={picker} aria-label="Declared event" value={event.name} disabled={busy} onChange={e=>{setName(e.target.value);setError('')}}>{events.map(e=><option key={e.name} value={e.name}>{e.name}</option>)}</select>
+      {(events.length>0)&&<select ref={picker} aria-label="Declared event" value={other?OTHER:event.name} disabled={busy} onChange={e=>{setName(e.target.value);setError('')}}>{events.map(e=><option key={e.name} value={e.name}>{e.name}</option>)}{filters.length>0&&<option value={OTHER}>Other topic…</option>}</select>}
+      {other&&<input type="text" aria-label="Topic" className="mono" placeholder="Topic name, such as sensors/kitchen/temp" spellCheck={false} value={topic} disabled={busy} onChange={e=>{setTopic(e.target.value);setError('')}}/>}
       <button type="button" className="primary" disabled={busy} title="Send this event and its data to the agents listening for it" onClick={()=>void fire()}>Fire</button>
     </div>
-    {event.description&&<p className="dim">{event.description}</p>}
+    {other?<p className="dim">Any name these topic filters admit: {filters.map(f=>f.name).join(', ')}</p>:event.description&&<p className="dim">{event.description}</p>}
     <textarea aria-label="Event JSON data" placeholder="Event data as JSON; empty sends {}" spellCheck={false} value={payload} disabled={busy} onChange={e=>{setDraft({key,value:e.target.value,edited:true});setError('')}}/>
     {error&&<p role="alert">{error}</p>}
     <p className="dim custom-app-fire-caption">Fires from this panel</p>
-    <LogList key={event.name} slug={slug} label={'Fires of '+event.name} read={read} follows={change=>!change.listeners&&(!change.panel||change.panel===panel.id)} summary={eventFireSummary} details={historyDetails} empty="None yet."/>
+    {event.name&&<LogList key={event.name} slug={slug} label={'Fires of '+event.name} read={read} follows={change=>!change.listeners&&(!change.panel||change.panel===panel.id)} summary={eventFireSummary} details={historyDetails} empty="None yet."/>}
   </div>
 }
+/** The picker's value for Other topic; never a declared name (none has surrounding whitespace). */
+const OTHER=' other topic'
 
 /** App settings' Events tab (user 2026-10-27 me1e204ce94e4: "add an "events" tab
  * to the custom app settings panel that lists all of an app's declared events"):
@@ -281,6 +294,6 @@ export function PanelFireEvent({slug,app,panel,choice}:{slug:string;app:CustomAp
 export function AppEvents({app}:{app:CustomApp}){
   const events=app.events??[]
   return <div className="set-group">{events.length?<ul className="custom-app-events" aria-label="Declared events">
-    {events.map(e=><li key={e.name}><span className="custom-app-event-name">{e.name}</span>{e.description&&<span className="custom-app-event-description">{e.description}</span>}</li>)}
+    {events.map(e=><li key={e.name}><span className="custom-app-event-name">{e.name}</span>{e.filter&&<span className="custom-app-event-filter" title="Topic filter: the app may fire any name it matches; + matches one level, # the rest">Topic filter</span>}{e.description&&<span className="custom-app-event-description">{e.description}</span>}</li>)}
   </ul>:<p>This app declares no events.</p>}</div>
 }

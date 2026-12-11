@@ -164,6 +164,12 @@ html.mobile .overlay.custom-app-centered.custom-app-behind { z-index:39 }
 .custom-app-events>li+li { border-top:1px solid var(--line) }
 .custom-app-event-name { font-family:var(--mono,monospace);overflow-wrap:anywhere }
 .custom-app-event-description { color:var(--dim);overflow-wrap:anywhere }
+/* App topics (4.11.0): a declared topic filter's mark; a topic listener's filter in Connections
+   (shown, not linked: a filter is not one firable event); Fire event's Other topic box. */
+.custom-app-event-filter { justify-self:start;padding:0 6px;border:1px solid var(--line);border-radius:3px;color:var(--dim);font-size:11px }
+.custom-app-connections .custom-app-connection-topic { flex:0 1 auto;min-width:4em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono,monospace) }
+.custom-app-connection-regex { flex:none;color:var(--dim) }
+.custom-app-fire-bar>input { flex:1;min-width:0 }
 @media(max-width:600px){.custom-app-status { font-size:10px }}
 
 /* Separate, keyboard-focusable sibling buttons: opening a saved copy is not settings. */

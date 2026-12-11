@@ -11,7 +11,7 @@ export interface AppPermissionRequest {
 type Ask = (request:AppPermissionRequest,signal:AbortSignal)=>Promise<PermissionChoice|null>
 const fields:Record<string,readonly string[]>={
   'org.read':['after','limit'],
-  'docket.create':['title','objective','owner'], 'events.fire':['name','payload'],
+  'docket.create':['title','objective','owner'], 'events.fire':['name','payload','retain'],
   'net.fetch':['url','method','headers','body'],
   // The live channel (spec section 5): the engine holds the socket; these are its bridge actions.
   'net.connect':['url','protocols'],'net.recv':['channel','after'],'net.send':['channel','text'],'net.close':['channel'],

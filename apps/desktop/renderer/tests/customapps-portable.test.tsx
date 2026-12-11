@@ -11,8 +11,11 @@ const app:CustomApp={id:'local',name:'Notes',description:'Portable notes',rev:3,
 test('portable app event declarations preserve names and refuse ambiguity or authority',()=>{
   const events=[{name:'submitted',description:'Notes ready for review'}],value={...bundle,definition:{...bundle.definition,events}}
   assert.deepEqual(parseAppBundle(JSON.stringify(value)).definition.events,events)
-  for(const bad of [[events[0],events[0]],[{name:' submitted'}],[{name:'submitted '}],[{name:'\n'}],[{name:'x'.repeat(81)}],[{name:'x',description:'x'.repeat(1001)}],[{name:'x',permission:'allow'}],Array.from({length:65},(_,i)=>({name:'event'+i}))])assert.throws(()=>parseAppBundle(JSON.stringify({...value,definition:{...value.definition,events:bad}})))
+  for(const bad of [[events[0],events[0]],[{name:' submitted'}],[{name:'submitted '}],[{name:'\n'}],[{name:'x'.repeat(2049)}],[{name:'s/#',filter:'yes'}],[{name:'x',description:'x'.repeat(1001)}],[{name:'x',permission:'allow'}],Array.from({length:65},(_,i)=>({name:'event'+i}))])assert.throws(()=>parseAppBundle(JSON.stringify({...value,definition:{...value.definition,events:bad}})))
   assert.deepEqual(parseAppBundle(JSON.stringify(bundle)),bundle,'old definition-only bundles stay readable')
+  // app topics (4.11.0): names up to 2048, and a topic filter entry
+  const topics=[{name:'x'.repeat(2048)},{name:'sensors/#',filter:true,description:'Readings'}]
+  assert.deepEqual(parseAppBundle(JSON.stringify({...value,definition:{...value.definition,events:topics}})).definition.events,topics)
 })
 function server(slug:string){
   const original=globalThis.fetch,calls:Record<string,unknown>[]=[]

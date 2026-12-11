@@ -26,9 +26,10 @@ export function parseAppBundle(raw:string):AppBundle {
     const seen=new Set<string>()
     for(const event of def.events){
       if(!object(event))throw Error('Invalid app event declaration.')
-      keys(event,['name','description'])
+      keys(event,['name','description','filter'])
       const name=event.name
-      if(typeof name!=='string'||!text(name,80)||name.trim()!==name||/[\u0080-\u009f]/.test(name)||seen.has(name))throw Error('Event names must be unique without surrounding whitespace or controls.')
+      if(event.filter!==undefined&&typeof event.filter!=='boolean')throw Error('A declared event filter is true or false.')
+      if(typeof name!=='string'||!text(name,2048)||name.trim()!==name||/[\u0080-\u009f]/.test(name)||seen.has(name))throw Error('Event names must be unique without surrounding whitespace or controls.')
       seen.add(name)
       if(event.description!==undefined&&(typeof event.description!=='string'||[...event.description].length>1000||/[\x00-\x1f\x7f-\x9f]/.test(event.description)))throw Error('Invalid app event description.')
     }
