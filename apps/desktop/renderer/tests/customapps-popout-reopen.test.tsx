@@ -220,3 +220,41 @@ test('floating and window-pinned panels reopen where they were after Power off, 
  const moved=f.writes(mark).find(c=>c.action==='panel_update')?.placement
  assert.deepEqual([moved?.mode,moved?.x,moved?.y],['window',220,130],'the drag is saved')
 })
+
+// USER 2026-12-11 m8c00dd7e3d60: "bug: custom apps dont have the expand / minimize actions in their header when popped
+// out". A pop-out window is frameless, so a popped-out desk or dialog ends its own header with the window controls
+// (popout.tsx PopoutWindowControls: minimize, maximize/restore, X). A popped-out panel ends its header with the same
+// group. Its X stays the panel's hide (the panel keeps running), so the header still has exactly one X.
+test('a popped-out panel ends its header with the window controls a popped-out desk has, and its X still hides it',async t=>{
+ const asked:string[]=[]
+ const call=(what:string)=>(name:string)=>{asked.push(what+' '+name);return Promise.resolve()}
+ const w=windows(t,{minimizePopout:call('minimize'),toggleMaximizePopout:call('maximize'),closePopout:call('close'),hidePopout:call('hide'),
+  getPopoutState:()=>Promise.resolve({maximized:false}),onEvent:()=>()=>{}})
+ const slug='popout-controls',f=await workspace(t,slug,[copy('clock','Clock',floating())])
+ const inCanvas=find('clock')!
+ assert.equal(inCanvas.querySelector('.popout-window-controls'),null,'CONTROL: in the main window there is no window of its own to command')
+ await f.click(button(inCanvas,'Open in new window'),'the pop-out button')
+ const section=find('clock',w);assert.equal(section?.ownerDocument,w.opened[0]!.child!.document,'popped out')
+ await inAct(tick)
+ const header=section!.querySelector<HTMLElement>('header.custom-app-title')!
+ const group=header.querySelector<HTMLElement>('.popout-window-controls')
+ assert.ok(group,'the header has the window controls group')
+ assert.equal(header.lastElementChild,group,'last in the header, where a title bar puts them, as on a popped-out desk or dialog')
+ const labels=[...group.querySelectorAll('button')].map(b=>b.getAttribute('aria-label'))
+ assert.deepEqual(labels.slice(0,2),['Minimize window','Maximize window'],'minimize, then maximize, in the shared order')
+ assert.equal(labels.length,3,'and one X after them')
+ assert.equal([...header.querySelectorAll('[aria-label="Hide Clock"]')].length,1,'exactly one X in the header')
+ await f.click(button(section,'Minimize window'),'Minimize window')
+ await f.click(button(section,'Maximize window'),'Maximize window')
+ assert.deepEqual(asked.map(a=>a.split(' ')[0]),['minimize','maximize'],"they command the panel's own window")
+ assert.ok(asked.every(a=>a.split(' ')[1]&&a.split(' ')[1]===asked[0]!.split(' ')[1]),'by its window name')
+ const hide=group.querySelector<HTMLButtonElement>('[aria-label="Hide Clock"]')
+ assert.ok(hide,"the X in the group is the panel's hide")
+ assert.equal(hide.title,'Close\nthe panel keeps running',"with the panel's Close tooltip")
+ const mark=f.calls.length
+ await f.click(hide,'the X')
+ assert.deepEqual(f.writes(mark).map(c=>[c.action,c.open]),[['panel_update',false]],'it hides the panel')
+ assert.ok(asked.some(a=>a.startsWith('hide ')),'and its window')
+ assert.ok(!asked.some(a=>a.startsWith('close ')),'never closing the window under a running panel')
+ assert.equal(f.panels[0]!.running,true,'the panel keeps running')
+})
