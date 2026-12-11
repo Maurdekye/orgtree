@@ -285,6 +285,14 @@ Original section: Unsectioned integration notes. Source lines 54–59.
   [decided: user 2026-10-20 18:35Z; verified: `canvas/OrgCanvas.tsx`,
   `canvas/deskhosts.tsx`, `tests/project-refocus.test.tsx`]
 <!-- /preserved:e-e2c9a7b23d402832 -->
+- A press inside the inline project desk stays its own only when the desk's
+  `onPointerDown` (`canvas/projectdesk.tsx`) counts the target as a control;
+  anything else reaches the viewport, whose pointer capture takes the click.
+  Keep its list a superset of the viewport's control list, `[role="button"]`
+  included: with "Wrap object mentions" on, every object link is a
+  `<span role="button">`, and the listeners folder's mail links did nothing
+  until it was there. [user 2026-12-11 m598e6e40d110; verified:
+  `tests/projectlisteners.test.tsx` §7 wrapping case]
 
 <a id="e-615f7e44b1b427ba"></a>
 
