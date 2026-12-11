@@ -2815,7 +2815,7 @@ async fn create_mode(engine: &Arc<Engine>, org_id: i64, owner: i64, args: &Value
     if !["file", "command", "process", "stream", "activity", "event", "usage", "fair_queue", "slot", "project_listener", "listener_watch", "app_listener", "mqtt", "websocket"].contains(&kind.as_str()) {
         refuse!(BadRequest, "kind must be one of file, command, process, stream, activity, event, usage, fair_queue, slot, project_listener, listener_watch, mqtt, websocket");
     }
-    if kind!="app_listener" && ["event_name","panel","all_panels"].iter().any(|k|args.get(k).is_some()){refuse!(BadRequest,"event_name, panel and all_panels are app_listener fields only");}
+    if kind!="app_listener" && ["event_name","panel","all_panels","match"].iter().any(|k|args.get(k).is_some()){refuse!(BadRequest,"event_name, match, panel and all_panels are app_listener fields only");}
     if kind=="app_listener" && template.is_some(){refuse!(BadRequest,"app subscriptions and their actions are not portable in templates");}
     mqtt::foreign_fields(&kind, args)?;
     websocket::foreign_fields(&kind, args)?;
@@ -3314,6 +3314,7 @@ async fn create_mode(engine: &Arc<Engine>, org_id: i64, owner: i64, args: &Value
             }
         }
         if kind=="app_listener"{crate::domain::apps::events::admit_listener(&tx,org_id,owner,&target,&memo,None).await?;}
+        let mut replayed=0usize;
         if let Some(p)=slot_project.as_ref().filter(|_| template.is_none()) {
             crate::domain::slots::admit(&tx,p.id,Some(owner),i64::from(crate::domain::slots::requested(&memo)),None).await?;
         }
@@ -3338,6 +3339,10 @@ async fn create_mode(engine: &Arc<Engine>, org_id: i64, owner: i64, args: &Value
                 if let Some(sealed) = sealed {
                     tx.execute("INSERT INTO ot.watchdog_secrets (watchdog_id, sealed) VALUES ($1, $2)", &[&row, &sealed]).await?;
                 }
+                // an app listener with retained gets each kept value it hears once (app topics, 4.11.0)
+                if kind == "app_listener" && template.is_none() {
+                    replayed = crate::domain::apps::events::replay_retained(&tx, org_id, &target, row, &memo).await?;
+                }
                 if let Some(p) = listener_project.as_ref().filter(|_| template.is_none()) {
                     // arming a listener or watch switches the project's event
                     // listeners on (user 2026-10-20 10:50Z): in this
@@ -3353,6 +3358,7 @@ async fn create_mode(engine: &Arc<Engine>, org_id: i64, owner: i64, args: &Value
                     }
                 }
                 tx.commit().await?;
+                if replayed > 0 { crate::domain::apps::events::notify(engine); }
                 break (row, id, project_off);
             }
             // another create by the same owner took this id a moment ago
@@ -4121,7 +4127,7 @@ pub async fn list(engine: &Engine, agent: i64, args: &Value) -> Result<Value> {
             put("fire_actions", d.memo["fire_actions"].clone());
             if d.kind == "app_listener" {
                 // what it listens to; the app and panel names follow (one read per page)
-                for key in ["event_name", "panel", "all_panels"] { put(key, d.memo[key].clone()); }
+                for key in ["event_name", "topic", "match", "payload_pattern", "retained", "panel", "all_panels"] { put(key, d.memo[key].clone()); }
             }
             if d.state == "paused" { put("paused_why", d.memo["paused_why"].clone()); }
             if d.memo["template_needs_credentials"] == true { put("needs_credentials", json!(true)); }

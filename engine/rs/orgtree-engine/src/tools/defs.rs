@@ -1274,7 +1274,8 @@ fn build_tool_watchdog() -> Value {
             "project_delivery": {"type":"string","enum":["event","broadcast","queue"],"description":"project dogs: event (default, to the project's listeners), broadcast (mail to each live agent directly under the project) or queue (one job per fire in the project's mail queue). create or configure"},
             "owner": {"type":"string","description":"create: make this live descendant (any depth, through projects) the owner; fires reach it as if it had created the watchdog. It runs with the owner's hands; project kinds may use your project reach"},
             "kind": { "type": "string", "enum": ["file", "command", "process", "stream", "activity", "event", "usage", "fair_queue", "slot", "project_listener", "listener_watch", "app_listener", "mqtt", "websocket"] },
-            "event_name":{"type":"string","description":"app_listener: exact declared event name; a panel fires its own events only while Orgtree is open, tray included"},
+            "event_name":{"type":"string","description":"app_listener: one exact event name a declaration admits, or use topic; a panel fires only while Orgtree is open, tray included"},
+            "match":{"type":"string","enum":["mqtt","regex"],"description":"app_listener with topic: mqtt filter (default) or regex on the whole name"},
             "panel":{"type":"string","description":"app_listener: one saved panel ID; mutually exclusive with all_panels"},
             "all_panels":{"type":"boolean","description":"app_listener: explicitly listen to all current and future panels of this app"},
             "batch": { "type": "integer", "minimum": 1, "maximum": 20, "description": "fair_queue only: up to this many mails per wake; ACK capacity too. Default 1." },
@@ -1295,11 +1296,11 @@ fn build_tool_watchdog() -> Value {
             "message": { "anyOf": json_value_anyof(),
                          "description": "send: text or compact JSON on this websocket/MQTT dog's own live connection; at most 64 KB" },
             "payload": { "anyOf": json_value_anyof(), "description": "MQTT send: alias for message; any JSON value, compactly encoded; message takes precedence" },
-            "topic": { "type": "string", "description": "MQTT send: required publish topic, nonempty, no + or # wildcards" },
+            "topic": { "type": "string", "description": "MQTT send: required publish topic, nonempty, no + or # wildcards; app_listener: topic filter (+, #) or regex, instead of event_name" },
             "qos": { "type": "integer", "minimum": 0, "maximum": 2, "description": "MQTT send: QoS 0 (default), 1 or 2; existing rumqttc supports all three" },
             "retain": { "type": "boolean", "description": "MQTT send: broker retains this value, default false; empty retained payload clears it. Distinct from retained (receive filter)." },
-            "payload_pattern": { "type": "string", "description": "mqtt only: regex the payload text must match" },
-            "retained": { "type": "boolean", "description": "mqtt only: also fire on retained messages (default false)" },
+            "payload_pattern": { "type": "string", "description": "mqtt and app_listener: regex the payload text must match" },
+            "retained": { "type": "boolean", "description": "mqtt: also fire on retained messages; app_listener: each matching retained value once on create/resume (default false)" },
             "count": {"type":"integer","minimum":1,"maximum":1024,"description":"listener_watch only: armed project listeners that fire it"},
             "fire_actions": {"type":"array","maxItems":4,"items":{"type":"object","properties":{"tool":{"type":"string"},"args":{"type":"object"}},"required":["tool"]},"description":"create: orgtree_* tool calls run as you when it fires, results inline or in fire mail; authority rechecked at fire time; not for fair_queue"},
             "accounts": {"type":"array","items":{"type":"string"},"minItems":1,"maxItems":32,"description":"usage only: exact visible account ids; omitted = any"},
@@ -2296,7 +2297,11 @@ mod builder_stack_tests {
         let kinds = dschema["properties"]["kind"]["enum"].as_array_mut().unwrap();
         let at = kinds.iter().position(|k| k == "mqtt").unwrap();
         kinds.insert(at, serde_json::json!("app_listener"));
-        dschema["properties"]["event_name"] = serde_json::json!({"type":"string","description":"app_listener: exact declared event name; a panel fires its own events only while Orgtree is open, tray included"});
+        dschema["properties"]["event_name"] = serde_json::json!({"type":"string","description":"app_listener: one exact event name a declaration admits, or use topic; a panel fires only while Orgtree is open, tray included"});
+        // app topics (4.11.0, docket app-topics-apps-publish-on-per-panel-mqtt-like-t): match, and topic,
+        // payload_pattern and retained also serve app_listener
+        dschema["properties"]["match"] = serde_json::json!({"type":"string","enum":["mqtt","regex"],"description":"app_listener with topic: mqtt filter (default) or regex on the whole name"});
+        for key in ["topic", "payload_pattern", "retained"] { dschema["properties"][key] = actual_dog["inputSchema"]["properties"][key].clone(); }
         dschema["properties"]["panel"] = serde_json::json!({"type":"string","description":"app_listener: one saved panel ID; mutually exclusive with all_panels"});
         dschema["properties"]["all_panels"] = serde_json::json!({"type":"boolean","description":"app_listener: explicitly listen to all current and future panels of this app"});
         let card = expected.as_array_mut().unwrap().iter_mut().find(|c| c["name"] == "orgtree_audience").unwrap();
@@ -2847,7 +2852,7 @@ fn build_tool_apps()->Value {
             "name":{"type":"string","maxLength":120},"description":{"type":"string","maxLength":1000},
             "html":{"type":"string","description":"self-contained HTML up to4MiB; no network except orgtree.net.fetch to sites the user allows"},
             "initial_state":{"type":"object","description":"independent initial JSON object, up to2MiB"},
-            "events":{"type":"array","maxItems":64,"description":"inert portable event declarations; unique exact names, no surrounding whitespace or execution grant","items":{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string","minLength":1,"maxLength":80},"description":{"type":"string","maxLength":1000}},"required":["name"]}},
+            "events":{"type":"array","maxItems":64,"description":"inert portable event declarations; unique names, no surrounding whitespace or execution grant; filter:true makes the name an MQTT topic filter the app may fire any matching name under","items":{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string","minLength":1,"maxLength":2048},"description":{"type":"string","maxLength":1000},"filter":{"type":"boolean","description":"an MQTT topic filter (+ one level, # the rest), not an exact name"}},"required":["name"]}},
             "capabilities":{"type":"array","uniqueItems":true,"items":{"type":"string","enum":["org.read","docket.write","events.fire","files.read","files.write","net.fetch"]}},
             "sites":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string","maxLength":255},"description":"net.fetch: HTTPS sites the app may ask for (host, host:port, *.domain, or * for any site); inert until the user allows them"},
             "width":{"type":"integer","minimum":160,"maximum":4096},"height":{"type":"integer","minimum":120,"maximum":4096}
@@ -2858,7 +2863,8 @@ fn build_tool_apps()->Value {
         }},
         "state":{"type":"object","description":"state_set: replacement object, up to2MiB"},
         "patch":{"type":"object","description":"state_patch: RFC7396 merge; null removes a key"},
-        "name":{"type":"string","description":"event name,1-80characters; events: only that event's fires (or messages)"},
+        "name":{"type":"string","description":"fire_event: an event or topic a declaration admits, up to 2048 characters; event: 1-80; events: only that name's fires (or messages)"},
+        "retain":{"type":"boolean","description":"fire_event: keep this panel's last data for the name (null clears it), for listeners with retained"},
         "payload":{"anyOf":json_value_anyof(),"description":"event JSON, up to64KiB"}
     }),&["action"])
 }

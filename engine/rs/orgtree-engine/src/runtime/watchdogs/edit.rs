@@ -140,7 +140,7 @@ pub(super) async fn plan(engine: &Arc<Engine>, org_id: i64, actor: Option<i64>, 
     let mut given: Vec<&str> = Vec::new();
     for k in FIELDS {
         if has(args, k) {
-            if matches!(k, "event_name" | "panel") {
+            if matches!(k, "event_name" | "panel") || (kind == "app_listener" && matches!(k, "payload_pattern" | "retained")) {
                 refuse!(BadRequest, "an app listener's subscription is changed by creating it again; notice and once can be edited");
             }
             if !belongs(k, kind) {
@@ -149,7 +149,7 @@ pub(super) async fn plan(engine: &Arc<Engine>, org_id: i64, actor: Option<i64>, 
             given.push(k);
         }
     }
-    if has(args, "all_panels") {
+    if has(args, "all_panels") || (kind == "app_listener" && (has(args, "topic") || has(args, "match"))) {
         refuse!(BadRequest, "an app listener's subscription is changed by creating it again; notice and once can be edited");
     }
     let by_other = actor.is_some() && actor != Some(dog.owner);

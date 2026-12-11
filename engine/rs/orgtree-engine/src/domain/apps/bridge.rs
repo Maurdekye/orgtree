@@ -12,7 +12,9 @@ use super::wire;
 pub enum Action {
     #[serde(rename="org.read")] OrgRead { after:Option<i64>, limit:Option<i64> },
     #[serde(rename="docket.create")] DocketCreate { title:String, objective:String, owner:String },
-    #[serde(rename="events.fire")] EventsFire { name:String, payload:Value },
+    /// name is an event or topic its declarations admit; retain keeps the panel's last
+    /// data for it (null clears it). Sent only when set, so an older engine reads the call as before.
+    #[serde(rename="events.fire")] EventsFire { name:String, payload:Value, #[serde(default,skip_serializing_if="std::ops::Not::not")] retain:bool },
     /// Internet access (USER 2026-10-26 m95c57abc95fb): one HTTPS request the
     /// engine makes for the app. headers are [name,value] pairs; body is
     /// standard base64.
@@ -46,7 +48,7 @@ impl Action {
         match self {
             Self::OrgRead{after,limit}=>{if after.is_some_and(|v|v<0)||limit.is_some_and(|v|!(1..=200).contains(&v)){crate::refuse!(BadRequest,"invalid app chart page");}},
             Self::DocketCreate{title,objective,owner}=>{wire::text(title,200,"title",false)?;recipient(owner)?;if objective.trim().is_empty()||objective.contains('\0'){crate::refuse!(BadRequest,"app work needs a description");}},
-            Self::EventsFire{name,payload}=>{wire::text(name,80,"app event name",false)?;wire::bounded(payload,wire::EVENT_MAX,false)?;},
+            Self::EventsFire{name,payload,..}=>{wire::text(name,super::topics::NAME_MAX,"app event name",false)?;wire::bounded(payload,wire::EVENT_MAX,false)?;},
             Self::NetFetch{..}|Self::NetConnect{..}|Self::NetRecv{..}|Self::NetSend{..}|Self::NetClose{..}=>{},
         }Ok(())
     }
@@ -189,7 +191,7 @@ pub(super) fn interactive(value:&Value)->Result<()>{
 #[nolog]
 fn permission(value:&Value,action:&Action)->Result<&'static str> {
     let cap=action.capability();
-    if let Action::EventsFire{name,..}=action{if !value["events"].as_array().is_some_and(|a|a.iter().any(|e|e["name"]==name.as_str())){crate::refuse!(Forbidden,"app does not declare this event name");}}
+    if let Action::EventsFire{name,..}=action{if !super::topics::declared(&value["events"],name){crate::refuse!(Forbidden,"{}",super::topics::UNDECLARED);}}
     if let Some((host,port))=action.net_target()?{return super::policy::net_decision(value,&host,port);}
     super::policy::decision(value,cap)
 }
@@ -385,9 +387,9 @@ async fn execute_private(engine:&Arc<Engine>,org:&Arc<OrgHandle>,bound:&Bound,ac
             let who=crate::domain::docket::Who::App{app:bound.app.clone(),panel:bound.panel.clone()};
             crate::domain::docket::create(engine,org,&who,&json!({"title":title,"objective":objective,"owner":owner,"kind":"non-code","status":"open"})).await
         },
-        Action::EventsFire{name,payload}=>{
+        Action::EventsFire{name,payload,retain}=>{
             let mut c=engine.db.get().await?;let tx=c.transaction().await?;
-            let out=super::events::publish(&tx,org.id,&bound.panel,name,payload,json!({"kind":"app","app":bound.app,"panel":bound.panel,"app_rev":bound.rev}),false).await?;
+            let out=super::events::publish(&tx,org.id,&bound.panel,name,payload,json!({"kind":"app","app":bound.app,"panel":bound.panel,"app_rev":bound.rev}),*retain).await?;
             tx.commit().await?;drop(c);super::events::notify(engine);
             // Open History lists read the new row (user 2026-10-27 md2006b10cf40 "reload
             // in realtime"). Not custom_apps_changed: no Apps row changed, and that
@@ -406,7 +408,7 @@ async fn execute_private(engine:&Arc<Engine>,org:&Arc<OrgHandle>,bound:&Bound,ac
     #[test] fn custom_apps_org_defaults_allow_internal_actions_without_native_prompt(){
         for origin in ["created","imported","template","legacy"]{
             let value=json!({"origin":origin,"capabilities":["org.read","events.fire","docket.write"],"permissions":{},"events":[{"name":"submitted"}]});
-            for action in [Action::OrgRead{after:None,limit:None},Action::EventsFire{name:"submitted".into(),payload:json!({})},Action::DocketCreate{title:"Review".into(),objective:"Notes".into(),owner:"worker".into()}]{
+            for action in [Action::OrgRead{after:None,limit:None},Action::EventsFire{name:"submitted".into(),payload:json!({}),retain:false},Action::DocketCreate{title:"Review".into(),objective:"Notes".into(),owner:"worker".into()}]{
                 assert_eq!(permission(&value,&action).unwrap(),"allow","origin {origin} should have implicit org access");
             }
         }

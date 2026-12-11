@@ -104,8 +104,9 @@ const SECRETS_DIR: &str = "secrets";
 /// Refuse the mqtt-only arguments on another kind.
 #[logged]
 pub(super) fn foreign_fields(kind: &str, args: &Value) -> Result<()> {
-    if kind != "mqtt" && FIELDS.iter().any(|k| args.get(*k).is_some_and(|v| !v.is_null())) {
-        refuse!(BadRequest, "payload_pattern and retained are for kind mqtt only");
+    // an app listener takes both too (app topics, 4.11.0; events.rs selector)
+    if kind != "mqtt" && kind != "app_listener" && FIELDS.iter().any(|k| args.get(*k).is_some_and(|v| !v.is_null())) {
+        refuse!(BadRequest, "payload_pattern and retained are for kinds mqtt and app_listener only");
     }
     // a websocket dog takes credentials too (websocket.rs)
     if kind != "mqtt" && kind != "websocket" && args.get("credentials").is_some_and(|v| !v.is_null()) {

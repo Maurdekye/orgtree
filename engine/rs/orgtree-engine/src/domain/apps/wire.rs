@@ -19,6 +19,10 @@ pub const REFS_MAX: usize = 64;
 pub struct EventDeclaration {
     pub name: String,
     #[serde(default)] pub description: String,
+    /// An MQTT topic filter the app may fire any matching name under (app topics,
+    /// 4.11.0). Omitted when false, so an export without filters imports into an
+    /// older Orgtree exactly as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub filter: bool,
 }
 pub const CAPABILITIES: &[&str] = &["org.read", "docket.write", "events.fire", "files.read", "files.write", "net.fetch"];
 /// Capabilities older definitions may still declare (user 2026-10-26: "Remove;
@@ -150,7 +154,8 @@ pub enum Request {
     /// Newest first, before walking back; after reads newer rows oldest first. name keeps
     /// one event's rows: its fires in History, or the messages with that name.
     Events { panel:String, after:Option<i64>, before:Option<i64>, limit:Option<i64>, #[serde(default)] messages:bool, #[serde(default)] name:Option<String> },
-    FireEvent { panel:String, name:String, payload:Value },
+    /// retain keeps the panel's last data for this name (null clears it); app topics, 4.11.0.
+    FireEvent { panel:String, name:String, payload:Value, #[serde(default)] retain:bool },
     Listeners { app:String, panel:Option<String>, after:Option<i64>, limit:Option<i64> },
     /// One listener's (owner/id, as listeners shows it) finished deliveries, paged like Events.
     ListenerFires { app:String, listener:String, after:Option<i64>, before:Option<i64>, limit:Option<i64> },
@@ -181,7 +186,7 @@ pub fn parse(input:&Value) -> Result<Request> {
     if let Request::AppImport{bundle:value}=&request{bundle(value)?;}
     if matches!(&request,Request::Events{after:Some(_),before:Some(_),..}|Request::PermissionHistory{after:Some(_),before:Some(_),..}|Request::ListenerFires{after:Some(_),before:Some(_),..}){crate::refuse!(BadRequest,"{BOTH_CURSORS}");}
     if let Request::ListenerFires{listener,..}=&request{text(listener,200,"listener",false)?;}
-    if let Request::Events{name:Some(name),..}=&request{text(name,80,"event name",false)?;}
+    if let Request::Events{name:Some(name),..}=&request{text(name,super::topics::NAME_MAX,"event name",false)?;}
     if let Request::MarkSeen{apps}=&request{
         if apps.is_empty()||apps.len()>200{crate::refuse!(BadRequest,"mark_seen needs1-200 explicit app IDs");}
         let mut seen=std::collections::HashSet::new();
@@ -222,8 +227,8 @@ pub fn definition(value:&Definition) -> Result<()> {
     if value.events.len()>DECLARED_EVENTS_MAX {crate::refuse!(BadRequest,"at most64 declared app events");}
     let mut names=std::collections::HashSet::new();
     for event in &value.events {
-        text(&event.name,80,"declared event name",false)?;text(&event.description,1000,"declared event description",true)?;
-        if event.name.trim()!=event.name || !names.insert(&event.name) {crate::refuse!(BadRequest,"declared event names must be unique without surrounding whitespace");}
+        super::topics::check_declaration(&event.name,event.filter)?;text(&event.description,1000,"declared event description",true)?;
+        if !names.insert(&event.name) {crate::refuse!(BadRequest,"declared event names must be unique without surrounding whitespace");}
     }
     let mut seen=std::collections::HashSet::new();
     for cap in &value.capabilities {
@@ -324,7 +329,7 @@ mod tests {
         assert!(parse(&json!({"action":"events","panel":"p","name":"submitted","after":9})).is_ok());
         assert!(parse(&json!({"action":"events","panel":"p","name":"submitted","messages":true})).is_ok());
         assert!(parse(&json!({"action":"events","panel":"p","name":null})).is_ok(),"null is no filter");
-        for name in [json!(" "),json!("x".repeat(81)),json!("a
+        for name in [json!(" "),json!("x".repeat(2049)),json!("a
 b"),json!(7)]{
             assert!(parse(&json!({"action":"events","panel":"p","name":name})).is_err(),"{name} is no event name");
         }
@@ -362,7 +367,7 @@ b"),json!(7)]{
     #[test] fn custom_apps_event_declarations_reject_ambiguous_excess_or_authority_fields() {
         let clean=json!({"name":"Notes","html":"<p>notes</p>","events":[{"name":"submitted"}]});
         let check=|raw:Value|->bool{serde_json::from_value::<Definition>(raw).is_ok_and(|def|definition(&def).is_ok())};assert!(check(clean.clone()));
-        for events in [json!([{"name":"submitted"},{"name":"submitted"}]),json!([{"name":" submitted"}]),json!([{"name":"submitted "}]),json!([{"name":"\n"}]),json!([{"name":"x".repeat(81)}]),json!([{"name":"x","description":"x".repeat(1001)}]),json!([{"name":"x","permission":"allow"}]),json!((0..65).map(|i|json!({"name":format!("event{i}")})).collect::<Vec<_>>())]{let mut bad=clean.clone();bad["events"]=events;assert!(!check(bad));}
+        for events in [json!([{"name":"submitted"},{"name":"submitted"}]),json!([{"name":" submitted"}]),json!([{"name":"submitted "}]),json!([{"name":"\n"}]),json!([{"name":"x".repeat(2049)}]),json!([{"name":"x","description":"x".repeat(1001)}]),json!([{"name":"x","permission":"allow"}]),json!((0..65).map(|i|json!({"name":format!("event{i}")})).collect::<Vec<_>>())]{let mut bad=clean.clone();bad["events"]=events;assert!(!check(bad));}
         let mut legacy=clean;legacy.as_object_mut().unwrap().remove("events");assert!(check(legacy));
     }
     #[test] fn custom_apps_state_merge_preserves_independent_json_and_removes_keys() {
