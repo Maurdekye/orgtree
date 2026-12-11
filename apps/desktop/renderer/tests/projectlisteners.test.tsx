@@ -53,6 +53,8 @@ import { slotEndedTimeStyle, slotTimeStyle } from '../src/canvas/slottime'
 import { watchdogDescription } from '../src/canvas/watchdogdescription'
 import type { CanvasNode, MailRow, OpRequest, OpResult } from '../src/canvas/shared'
 import type { TreePayload, Watchdog } from '../src/types'
+import { installWrapBackend } from './mentionwrap.fixture'
+import { watchAppFeed } from '../src/appfeed'
 
 const noop = () => {}
 const refs = { world: { org: 'org' }, onOpen: noop } as never
@@ -628,4 +630,67 @@ test('§7 a mail card naming only waiting mail opens the inbox folder; the empty
   await clickFolder(view.el, 'listeners')
   assert.match(view.el.querySelector('.project-mail-listeners')?.textContent ?? '', /kind=fair_queue target=sync/,
     'the empty folder says how an agent starts listening')
+})
+
+// USER 2026-12-11 16:46:17Z m598e6e40d110 "clicking any of these mail links does nothing" (docket
+// mail-links-in-a-project-s-mail-tab-do-nothing-wh). A project desk lives UNDER the canvas viewport, whose pointerdown takes
+// pointer capture (OrgCanvas.tsx onPointerDown), and a captured pointer's release and click go to the viewport, not to the
+// pressed control. The desk keeps a control's press to itself; with "Wrap object mentions" on, every mail link is a
+// <span role="button"> (mentionwrap.tsx), and a press on one must stay the link's too. The stand-in below does what Chromium
+// does: a press that reaches it captures, and the click then lands on it instead of the link.
+test('§7 every mail link of the listeners folder opens the mail with object mentions wrapping too (USER 2026-12-11 m598e6e40d110)', async (t) => {
+  const backend = installWrapBackend('listener-links'), had = { WebSocket: globalThis.WebSocket }
+  globalThis.WebSocket = backend.Socket as unknown as typeof WebSocket
+  t.after(() => { globalThis.WebSocket = had.WebSocket; document.documentElement.classList.remove('wrap-object-mentions') })
+  serve(t)
+  forgetDeskMemory()
+  const inner = globalThis.fetch
+  globalThis.fetch = ((url: RequestInfo | URL, init?: RequestInit) => {
+    const p = new URL(String(url), 'http://x').pathname
+    if (p === '/api/app/records') return backend.fetcher(url, init)
+    if (p === '/api/orgs/org/nodes/sync/inbox')
+      return Promise.resolve(new Response(JSON.stringify({ sent: [],
+        pending: [{ id: 'm3', from: 'boss', kind: 'message', body: 'ship it', at: '2026-10-19T08:10:00.000Z' }],
+        delivered: [
+          { id: 'm1', from: 'boss', kind: 'message', body: 'build it', at: '2026-10-19T07:59:00.000Z',
+            queue: { held_by: 'sa', ack: true, held_at: '2026-10-19T08:00:00.000Z' } },
+          { id: 'm2', from: 'boss', kind: 'message', body: 'test it', at: '2026-10-19T07:30:00.000Z',
+            queue: { held_by: 'sb', ack: true, held_at: '2026-10-19T07:32:00.000Z', acked_at: '2026-10-19T07:40:00.000Z' } },
+        ] }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    return inner(url, init)
+  }) as typeof fetch
+  t.after(() => { globalThis.fetch = inner })
+  const stop = watchAppFeed(() => {})
+  t.after(() => stop())
+  const nd = project({ mail_queue: 'ack' }, { mail_pending: 1, mail_held: 1 })
+  let captured = false
+  const tree = { slug: 'org', roots: [], watchdogs: dogs, slot_leases: [] } as unknown as TreePayload
+  const view = await mountView(<div className="viewport-stand-in" onPointerDown={() => { captured = true }}>
+    <ProjectDesk node={nd} slug="org" tree={tree}
+      map={new Map([[nd.id, nd], ...['sa', 'sb', 'sc', 'boss'].map(id => [id, agentNode(id)] as [string, CanvasNode])])}
+      op={(b) => Promise.resolve((b.op === 'mail_queue_history' ? mailHistory(true)
+        : b.op === 'listener_history' ? { project: 'sync', history: [] } : { project: 'sync', listeners_armed: 2 }) as unknown as OpResult)}
+      toast={noop} refs={refs} /></div>, (el) => el)
+  t.after(() => view.unmount())
+  await inAct(async () => { await flush(8); backend.emit(true); await flush(6) })
+  assert.equal(document.documentElement.classList.contains('wrap-object-mentions'), true, 'object mentions wrap')
+  await clickCard(view.el)
+  const standIn = view.el.querySelector<HTMLElement>('.viewport-stand-in')!
+  const link = (cell: string) => view.el.querySelector<HTMLElement>(`.mail-listeners-table ${cell} .listener-mail-link .ref-chip.ref-mail`)
+  const cases: [string, string][] = [['Working', '.mail-working .listener-mail'], ['Waiting mail', '.mail-waiting .listener-mail'],
+    ['Recently Finished mail', '.mail-history .listener-mail'], ['Recently Finished ack', '.mail-history .listener-ack']]
+  for (const [name, cell] of cases) {
+    if (openFolder(view.el) !== 'listeners') await clickFolder(view.el, 'listeners')
+    const el = link(cell)
+    assert.ok(el, `${name}: its mail link`)
+    assert.equal(el!.getAttribute('role'), 'button', `${name}: a wrapping mail link is a span with the button role`)
+    captured = false
+    await inAct(async () => {
+      el!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }))
+      ;(captured ? standIn : el!).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }))
+      await flush(6)
+    })
+    assert.equal(captured, false, `${name}: the press stays the link's; the canvas does not capture it`)
+    assert.equal(openFolder(view.el), 'inbox', `${name}: the click opens the mail in the inbox`)
+  }
 })
