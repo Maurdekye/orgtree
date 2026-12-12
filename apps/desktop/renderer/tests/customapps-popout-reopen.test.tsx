@@ -7,6 +7,7 @@ import * as ui from '../src/canvas/apps/ui'
 import {readPinSurfaces,removePinSurface} from '../src/canvas/pinspace'
 import {useRemotes} from '../src/remotes'
 import {remoteFeed,remoteView} from './remotefeed.fixture'
+import {invalidateCustomApps} from '../src/canvas/apps/store'
 
 // USER 2026-10-27 m1a23cd457070: "if i shut down a popped panel and reopen it, it doesnt appear as
 // popped out, and is undraggable", and m4691725be7a7: "it appears as though pinned, but the pin button
@@ -294,7 +295,7 @@ test('Return from a pop-out is this device\'s own too: nothing is written, the p
 
 /** An agent set the record to popout (orgtree_apps placement). `remote`: this desktop opens the organization from a remote
  *  engine (docs/rust-engine/remote-org.md), so it is not the engine host's own desktop. */
-async function agentPopout(t:test.TestContext,slug:string,remote:boolean){
+async function agentPopout(t:test.TestContext,slug:string,remote:boolean,placement:Placement={mode:'popout',x:40,y:40,width:360,height:280}){
  const original=globalThis.fetch
  let apps:typeof fetch=original
  const feed=remoteFeed(t,(url,init)=>apps(url,init)),feedFetch=globalThis.fetch
@@ -302,7 +303,7 @@ async function agentPopout(t:test.TestContext,slug:string,remote:boolean){
  const conn=await mountView(<Connections/>,e=>e);t.after(()=>conn.unmount())
  // the shell's feed has the connection list before the organization's panels load, as at a window's start
  await feed.remotes(remote?[remoteView({orgs:[{alias:slug,remote_slug:slug,name:'Org',local_id:-1,gone:false}]})]:[])
- const f=await workspace(t,slug,[copy('clock','Clock',{mode:'popout',x:40,y:40,width:360,height:280})])
+ const f=await workspace(t,slug,[copy('clock','Clock',placement)])
  apps=globalThis.fetch;globalThis.fetch=feedFetch
  t.after(()=>{globalThis.fetch=original})
  await inAct(tick)
@@ -319,4 +320,36 @@ test('an agent-set pop-out opens no window on a remote client, which shows the p
  assert.equal(w.opened.length,0,'a remote client opens no window')
  assert.ok(find('clock')?.hasAttribute('data-centered'),'it shows the panel centered')
  assert.equal(f.panels[0]!.placement.mode,'popout','and leaves the record alone')
+})
+
+// @coordinator-opus ruling 2026-12-12 m06ebcaa35ff3 on @integ-sol-d's findings: (1) a remote client keeps the placement
+// it was showing when an agent sets popout (pinned stays pinned at the same place; centered only with none known);
+// (2) closing the native pop-out window is the ticket's local Return: it docks back and writes nothing shared.
+test('a remote client showing a panel pinned keeps it pinned there when an agent sets popout',async t=>{
+ const slug='agent-popout-remote-pinned',{w,f}=await agentPopout(t,slug,true,{mode:'window',x:120,y:80,width:400,height:300})
+ const before=find('clock');assert.ok(document.querySelector(`[data-pin-layer="${slug}"]`)?.contains(before),'pinned at first')
+ // the agent's orgtree_apps placement reaches this desktop's record
+ const p=f.panels[0]!;p.placement={mode:'popout',x:500,y:500,width:360,height:280};p.rev++
+ await inAct(async()=>{invalidateCustomApps(slug);await tick()})
+ assert.equal(w.opened.length,0,'a remote client opens no window')
+ const pinned=find('clock');assert.ok(document.querySelector(`[data-pin-layer="${slug}"]`)?.contains(pinned),'it stays the window pin')
+ assert.deepEqual([pinned!.style.left,pinned!.style.top,pinned!.style.width,pinned!.style.height],['120px','80px','400px','300px'],'at the place and size it had')
+ assert.equal(button(pinned,'Unpin')?.getAttribute('aria-pressed'),'true','with its pin lit')
+ assert.equal(f.panels[0]!.placement.mode,'popout','and the record is left alone')
+})
+
+test('closing the native pop-out window docks the panel back on this device and writes nothing shared',async t=>{
+ const w=windows(t),slug='per-device-native-close',f=await workspace(t,slug,[copy('clock','Clock',floating())])
+ const mark=f.calls.length
+ await f.click(button(find('clock'),'Open in new window'),'the pop-out button')
+ const child=w.opened[0]!.child!;assert.equal(find('clock',w)?.ownerDocument,child.document,'popped out')
+ // the system's close: the window is gone, as the closed-window poll sees it
+ child.closed=true
+ await wait(400)
+ assert.deepEqual(f.writes(mark),[],'no panel_update: neither open:false nor a placement')
+ assert.equal(f.panels[0]!.open,true,'the panel stays open for every desktop')
+ const back=find('clock');assert.equal(back?.ownerDocument,document,'docked back in the main window')
+ assert.ok(back?.hasAttribute('data-centered'),'where the record has it: centered')
+ await wait(400)
+ assert.equal(w.opened.length,1,'and it does not pop out again by itself')
 })
