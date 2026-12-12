@@ -525,3 +525,7 @@ mod tests{
         assert_eq!(computer_grant_name(false),"Whole computer (current user)");
     }
 }
+
+#[cfg(test)]
+#[path = "file_refs_db_tests.rs"]
+mod file_refs_db_tests;
