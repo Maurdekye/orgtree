@@ -394,6 +394,34 @@ configTest('a grandfathered current tier remains a truthful no-op',
 
 // Persistent belongs to Astra 6.3 only (USER 2026-12-12 m0dd588d2c6c4; @integ-sol-d's bounce m81a2013916a3): the
 // effort bar follows the version picked, and a version Codex hasn't listed yet never offers it.
+// Codex 0.166.0 doesn't list Astra 6.3, and published 4.11.0 sent [] for it (USER 2026-12-12 mf1de26fe1990): a Codex
+// tier's empty list means unknown, so the bar offers the usual five, never nothing and never Persistent.
+configTest('an Astra seat whose version Codex does not list still offers effort levels', async (mount) => {
+  const levels = ['low', 'medium', 'high', 'xhigh', 'max']
+  const options = { tiers: [{ tier: 'astra', seat: 8, provider: 'openai', efforts: [],
+    version_efforts: { '6.3': [], '6.2': levels, '6': [] }, accounts: [], default_ok: true }],
+    at: Date.now(), stale: false, errors: [], loading: false }
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (input, init) => String(input).endsWith('/staffing-options')
+    ? Promise.resolve(new Response(JSON.stringify(options), { headers: { 'Content-Type': 'application/json' } }))
+    : originalFetch(input, init)
+  try {
+    resetStaffingOptionsForTests()
+    await prefetchStaffingOptions('org')
+    const { el } = await mount({ node: { ...node('astra'), seat: 8 },
+      provider: provider({ tiers: [{ tier: 'astra', provider: 'openai', seat: 8, model: 'gpt-6.3-astra', letter: 'A' }] }) })
+    const dots = () => [...el.querySelectorAll('.effort-bar-dot')].map((d) => d.getAttribute('data-level'))
+    assert.deepEqual(dots(), levels, 'latest 6.3, unlisted')
+    const versions = [...el.querySelectorAll<HTMLSelectElement>('select')]
+      .find((s) => [...s.options].some((o) => o.value === '6.2'))!
+    const { act } = await import('react')
+    for (const v of ['6.3', '6.2', '6']) {
+      await act(async () => { versions.value = v; versions.dispatchEvent(new Event('change', { bubbles: true })) })
+      assert.deepEqual(dots(), levels, `version ${v}`)
+    }
+  } finally { globalThis.fetch = originalFetch; resetStaffingOptionsForTests() }
+})
+
 configTest('the effort bar offers Persistent only for an Astra version that lists it', async (mount) => {
   const levels = ['low', 'medium', 'high', 'xhigh', 'max']
   const options = { tiers: [{ tier: 'astra', seat: 8, provider: 'openai', efforts: [...levels, 'persistent'],
