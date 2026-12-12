@@ -2125,10 +2125,12 @@ mod mail_shape_tests {
 
 #[cfg(test)]
 mod effort_enum_tests {
-    /// The tools offer every level a harness names, and "" (inherit).
+    /// The tools offer every level a harness names, and "" (inherit), except Persistent: Astra 6.3's 24-hour mode
+    /// is a picker option only in 4.11.0, so every seat's tool cards stay as they were (@coordinator-opus
+    /// 2026-12-12 mf7eb9803198a).
     #[test]
     fn effort_enum_is_every_harness_name() {
-        let mut want: Vec<&str> = crate::providers::catalog::EFFORT_ORDER.to_vec();
+        let mut want: Vec<&str> = crate::providers::catalog::EFFORT_ORDER.iter().copied().filter(|l| *l != "persistent").collect();
         want.push("");
         assert_eq!(super::EFFORT, want.as_slice());
     }
