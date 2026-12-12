@@ -822,7 +822,7 @@ fn build_tool_usage() -> Value {
 #[inline(never)]
 #[nolog]
 fn build_tool_list_tiers() -> Value {
-    tool("orgtree_list_tiers", "List tiers/prices and each tier's effort levels (per version for Codex); refresh rechecks logins (runtime).", json!({
+    tool("orgtree_list_tiers", "List tiers/prices; refresh rechecks logins (runtime).", json!({
         "refresh":{"type":"boolean","description":"default false; coalesced provider discovery, runtime required"}
     }), &[])
 }
@@ -2591,7 +2591,7 @@ mod builder_stack_tests {
         let at = expected.as_array().unwrap().iter().position(|c| c["name"] == "orgtree_cheap_compact").unwrap() + 1;
         expected.as_array_mut().unwrap().insert(at, super::build_tool_compact());
         let tiers = expected.as_array_mut().unwrap().iter_mut().find(|c| c["name"] == "orgtree_list_tiers").unwrap();
-        tiers["description"] = serde_json::json!("List tiers/prices and each tier's effort levels (per version for Codex); refresh rechecks logins (runtime).\nGuide: orgtree-tool-list-tiers.");
+        tiers["description"] = serde_json::json!("List tiers/prices; refresh rechecks logins (runtime).\nGuide: orgtree-tool-list-tiers.");
         tiers["inputSchema"]["properties"]["refresh"] = serde_json::json!({"type":"boolean","description":"default false; coalesced provider discovery, runtime required"});
         // Approved 4.4.4 selection-reply contract: identity strings/objects
         // remain nested unchanged; the additive wrapper is covered separately.
