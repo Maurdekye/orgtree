@@ -151,6 +151,18 @@ test('a tier offers its own level names, in the shared order', async () => {
   await view.unmount()
 })
 
+test('Astra 6.3 offers Persistent after max; a model without it shows a saved Persistent as max', async () => {
+  const sets: string[] = []
+  const view = await mountLevels('', 'high', ['low', 'medium', 'high', 'xhigh', 'max', 'persistent'], sets)
+  const dots = [...view.el.querySelectorAll('.effort-bar-dot')].map((d) => d.getAttribute('data-level'))
+  assert.deepEqual(dots, ['low', 'medium', 'high', 'xhigh', 'max', 'persistent'])
+  await view.unmount()
+  const older = await mountLevels('persistent', 'persistent', ['low', 'medium', 'high', 'xhigh', 'max'], sets)
+  assert.equal(track(older).getAttribute('aria-valuetext'), 'max')
+  assert.deepEqual(sets, [], 'showing it clamped saves nothing')
+  await older.unmount()
+})
+
 test('a stored level the tier does not name shows clamped, never rewritten', async () => {
   const sets: string[] = []
   // a Claude agent's saved `max` on a tier whose top level is xhigh
