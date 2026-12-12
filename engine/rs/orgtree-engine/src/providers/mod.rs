@@ -1727,6 +1727,20 @@ mod model_version_tests {
         assert_eq!(row["display_versions"][version], expected);
     }
 
+    /// A Codex seat's effort names are its own model's: an Astra seat pinned to 6.2 never gets 6.3's Persistent,
+    /// and a model the list doesn't name yet falls back to the tier's (USER 2026-12-12 m0dd588d2c6c4).
+    #[test]
+    fn codex_effort_names_follow_the_seats_own_model() {
+        let mut st = State::default();
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        st.codex_efforts.insert("gpt-6.3-astra".into(), names(&["low", "medium", "high", "xhigh", "max", "persistent"]));
+        st.codex_efforts.insert("gpt-6.2-astra".into(), names(&["low", "medium", "high", "xhigh", "max"]));
+        assert_eq!(model_effort_names(&st, "astra", "gpt-6.3-astra").unwrap().last().map(String::as_str), Some("persistent"));
+        assert_eq!(model_effort_names(&st, "astra", "gpt-6.2-astra").unwrap().last().map(String::as_str), Some("max"));
+        assert_eq!(model_effort_names(&st, "astra", "gpt-6-astra"), effort_names(&st, "astra"), "unlisted: the tier's names");
+        assert_eq!(model_effort_names(&st, "opus", "claude-opus-5-5"), effort_names(&st, "opus"));
+    }
+
     /// Astra's row names its latest, 6.3, which every seat without a pin runs; 6 stays pinnable. No row names a
     /// "default" other than the latest (USER 2026-11-18 m62f2d7627923).
     #[test]

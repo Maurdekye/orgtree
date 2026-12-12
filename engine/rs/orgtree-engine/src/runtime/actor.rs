@@ -11933,6 +11933,23 @@ mod answer_then_tests {
 }
 
 #[cfg(test)]
+mod persistent_turn_tests {
+    use super::*;
+
+    /// A Persistent turn (Codex effort `persistent`, Astra 6.3; USER 2026-12-12 m0dd588d2c6c4) may think silently for
+    /// hours: no silence limit, and a 24-hour ceiling in place of the seat's own. Other turns keep the settings.
+    #[test]
+    fn a_persistent_turn_has_a_24_hour_ceiling_and_no_silence_limit() {
+        assert_eq!(turn_limits(1_800, 3_600, false), (1_800, 3_600));
+        assert_eq!(turn_limits(1_800, 3_600, true), (0, PERSISTENT_TURN_S));
+        assert_eq!(turn_limits(0, 0, true), (0, PERSISTENT_TURN_S), "a disabled total still ends a persistent turn");
+        assert_eq!(PERSISTENT_TURN_S, 86_400);
+        let t = Turn::new(1, false);
+        assert!(!t.persistent, "a turn is not persistent unless its CLI runs that effort");
+    }
+}
+
+#[cfg(test)]
 mod acp_thinking_tests {
     use super::*;
 

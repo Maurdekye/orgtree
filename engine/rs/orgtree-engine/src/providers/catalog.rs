@@ -501,6 +501,20 @@ mod effort_tests {
         assert_eq!(launch_effort("ultra", &codex), ("minimal".into(), true));
     }
 
+    /// Persistent (Astra 6.3, USER 2026-12-12 m0dd588d2c6c4) is Codex's own effort value above max: it goes as it
+    /// is to a model that lists it and never reaches one that doesn't, which gets its highest level instead.
+    #[test]
+    fn persistent_ranks_above_max_and_reaches_only_a_model_that_lists_it() {
+        assert!(effort_rank("persistent") > effort_rank("max"));
+        let astra63 = v(&["low", "medium", "high", "xhigh", "max", "persistent"]);
+        let astra62 = v(&["low", "medium", "high", "xhigh", "max"]);
+        assert_eq!(launch_effort("persistent", &astra63), ("persistent".into(), false));
+        assert_eq!(launch_effort("persistent", &astra62), ("max".into(), true));
+        assert_eq!(launch_effort("persistent", &v(EFFORTS)), ("max".into(), true), "a Claude seat");
+        assert_eq!(launch_effort("max", &astra63), ("max".into(), false));
+        assert_eq!(effective_effort(&serde_json::json!({ "effort": "persistent" }), &serde_json::json!({})), "persistent");
+    }
+
     #[test]
     fn muse_effort_uses_the_rows_names() {
         let wonder = v(MUSE_EFFORTS);
