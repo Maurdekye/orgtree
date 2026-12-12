@@ -12,6 +12,10 @@ use super::{bridge::{self,Bound,Choice},files,wire};
 #[path="file_scopes.rs"] mod scopes;
 
 pub const READ_MAX:usize=64*1024;
+/// Persisted file references remembered per custom app panel (USER 2026-12-12
+/// mcd180345377d + me3ef2f33bd58: 2^31-1). Allow-once temporary references stay
+/// under the engine-wide in-memory `REGISTRY_MAX`.
+pub const PANEL_REFS_MAX:i64=i32::MAX as i64;
 const REGISTRY_MAX:usize=4096;
 
 #[derive(Clone,Deserialize,Serialize)]
@@ -257,14 +261,24 @@ async fn reference(engine:&Engine,bound:&Bound,id:&str)->Result<Reference>{
     if scope=="folder"&&!granted.as_ref().is_some_and(|root|scopes::within(&path,std::path::Path::new(root))){crate::refuse!(Forbidden,"file reference left its chosen folder");}
     Ok(Reference{id:id.into(),grant:row.get(1),path,mode:row.get(4)})
 }
+const DEDUP_REF_SQL:&str="SELECT id FROM ot.custom_app_file_refs WHERE org_id=$1 AND app_id=$2 AND panel_id=$3 AND app_rev=$4 AND grant_id=$5 AND md5(path)=md5($6) AND path=$6 LIMIT 1";
+#[nolog]
+fn check_panel_ref_limit(count:i64,limit:i64)->Result<()>{
+    if count>=limit{crate::refuse!(Conflict,"a panel can remember at most {limit} file references");}
+    Ok(())
+}
 #[nolog]
 async fn stored_reference(engine:&Engine,bound:&Bound,grant:&str,path:&std::path::Path)->Result<Reference>{
+    stored_reference_with_limit(engine,bound,grant,path,PANEL_REFS_MAX).await
+}
+#[nolog]
+async fn stored_reference_with_limit(engine:&Engine,bound:&Bound,grant:&str,path:&std::path::Path,limit:i64)->Result<Reference>{
     let raw=path.to_string_lossy().to_string();let mut client=engine.db.get().await?;let tx=client.transaction().await?;
-    if let Some(row)=tx.query_opt("SELECT id FROM ot.custom_app_file_refs WHERE org_id=$1 AND app_id=$2 AND panel_id=$3 AND app_rev=$4 AND grant_id=$5 AND path=$6 LIMIT 1",&[&bound.org,&bound.app,&bound.panel,&bound.rev,&grant,&raw]).await?{
+    if let Some(row)=tx.query_opt(DEDUP_REF_SQL,&[&bound.org,&bound.app,&bound.panel,&bound.rev,&grant,&raw]).await?{
         let id:String=row.get(0);tx.commit().await?;drop(client);return reference(engine,bound,&id).await;
     }
     let count:i64=tx.query_one("SELECT count(*) FROM ot.custom_app_file_refs WHERE org_id=$1 AND app_id=$2 AND panel_id=$3",&[&bound.org,&bound.app,&bound.panel]).await?.get(0);
-    if count>=1024{crate::refuse!(Conflict,"a panel can remember at most 1024 file references");}
+    check_panel_ref_limit(count,limit)?;
     let id=crate::util::uid("app-file");
     tx.execute("INSERT INTO ot.custom_app_file_refs(org_id,app_id,panel_id,id,app_rev,grant_id,path) VALUES($1,$2,$3,$4,$5,$6,$7)",&[&bound.org,&bound.app,&bound.panel,&id,&bound.rev,&grant,&raw]).await?;
     tx.commit().await?;drop(client);reference(engine,bound,&id).await

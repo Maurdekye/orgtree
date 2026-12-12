@@ -448,3 +448,96 @@ async fn panel_stored_reference_at_100k_existing_refs_is_fast_and_indexed() {
         assert!(!plan_has_seq_scan(plan), "{label} used Seq Scan: {plan}");
     }
 }
+
+#[test]
+fn panel_ref_limit_bounds_and_message() {
+    assert_eq!(super::PANEL_REFS_MAX, 2_147_483_647i64);
+    assert_eq!(super::PANEL_REFS_MAX, i32::MAX as i64);
+    assert_eq!(super::REGISTRY_MAX, 4096);
+    assert_eq!(
+        DEDUP_EXPLAIN_SQL,
+        format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {}", super::DEDUP_REF_SQL),
+        "EXPLAIN query must stay identical to production DEDUP_REF_SQL"
+    );
+    assert!(super::check_panel_ref_limit(0, super::PANEL_REFS_MAX).is_ok());
+    assert!(super::check_panel_ref_limit(1024, super::PANEL_REFS_MAX).is_ok());
+    assert!(super::check_panel_ref_limit(super::PANEL_REFS_MAX - 1, super::PANEL_REFS_MAX).is_ok());
+
+    let at_cap = super::check_panel_ref_limit(super::PANEL_REFS_MAX, super::PANEL_REFS_MAX).unwrap_err();
+    match at_cap.downcast_ref::<crate::domain::UserError>() {
+        Some(crate::domain::UserError::Conflict(msg)) => {
+            assert_eq!(msg, "a panel can remember at most 2147483647 file references");
+        }
+        other => panic!("expected Conflict refusal at cap, got {other:?}"),
+    }
+    assert!(super::check_panel_ref_limit(super::PANEL_REFS_MAX + 1, super::PANEL_REFS_MAX).is_err());
+}
+
+#[tokio::test]
+#[ignore = "requires owned disposable file_refs_fixture cluster; never an ambient DB"]
+#[nolog]
+async fn panel_refuses_new_ref_at_cap_while_allowing_dedup() {
+    let w = world("file_refs_cap_control").await;
+    let limit = 5i64;
+    let mut stored_ids = Vec::new();
+    for i in 0..limit {
+        let p = w.granted.join(format!("capped_{i}.txt"));
+        let r = super::stored_reference_with_limit(&w.e, &w.bound_p1, "app-grant-fixture", &p, limit)
+            .await
+            .unwrap();
+        stored_ids.push(r.id);
+    }
+
+    // Re-opening an already-stored path at the cap returns the existing reference without refusing
+    let dup = super::stored_reference_with_limit(
+        &w.e,
+        &w.bound_p1,
+        "app-grant-fixture",
+        &w.granted.join("capped_2.txt"),
+        limit,
+    )
+    .await
+    .unwrap();
+    assert_eq!(dup.id, stored_ids[2]);
+
+    // A new path at the cap refuses with Conflict and inserts no row
+    let err = super::stored_reference_with_limit(
+        &w.e,
+        &w.bound_p1,
+        "app-grant-fixture",
+        &w.granted.join("capped_overflow.txt"),
+        limit,
+    )
+    .await
+    .err()
+    .expect("new path at cap must refuse");
+    match err.downcast_ref::<crate::domain::UserError>() {
+        Some(crate::domain::UserError::Conflict(msg)) => {
+            assert_eq!(msg, "a panel can remember at most 5 file references");
+        }
+        other => panic!("expected Conflict refusal at cap, got {other:?}"),
+    }
+
+    // Another panel of the same app still accepts references independently
+    let other = super::stored_reference_with_limit(
+        &w.e,
+        &w.bound_p2,
+        "app-grant-fixture",
+        &w.granted.join("capped_overflow.txt"),
+        limit,
+    )
+    .await
+    .unwrap();
+    assert!(!stored_ids.contains(&other.id));
+
+    let client = w.e.db.get().await.unwrap();
+    let p1_count: i64 = client
+        .query_one(
+            "SELECT count(*) FROM ot.custom_app_file_refs WHERE org_id=$1 AND app_id='files' AND panel_id='files-panel-1'",
+            &[&w.org_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(p1_count, limit);
+}
