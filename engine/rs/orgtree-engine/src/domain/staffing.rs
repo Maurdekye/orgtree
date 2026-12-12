@@ -972,3 +972,24 @@ mod hire_at_limit_tests {
         assert_eq!(hyd["native_limit_warning"]["account"], json!("google/primary"));
     }
 }
+
+#[cfg(test)]
+mod version_effort_tests {
+    use super::*;
+
+    /// A Codex tier's row lists each version's own levels, so a picker set to an older version never offers a newer
+    /// one's Persistent; a version Codex doesn't list yet gets the tier's levels without Persistent (USER 2026-12-12
+    /// m0dd588d2c6c4; @integ-sol-d's bounce m81a2013916a3).
+    #[test]
+    fn a_codex_tier_lists_each_versions_own_levels() {
+        let mut st = crate::providers::State::default();
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        st.codex_efforts.insert("gpt-6.3-astra".into(), names(&["low", "medium", "high", "xhigh", "max", "persistent"]));
+        st.codex_efforts.insert("gpt-6.2-astra".into(), names(&["low", "medium", "high", "xhigh", "max"]));
+        let v = version_efforts(catalog::tier("astra").unwrap(), &st);
+        assert_eq!(v["6.3"], json!(["low", "medium", "high", "xhigh", "max", "persistent"]));
+        assert_eq!(v["6.2"], json!(["low", "medium", "high", "xhigh", "max"]));
+        assert_eq!(v["6"], json!(["low", "medium", "high", "xhigh", "max"]), "unlisted: the tier's, never Persistent");
+        assert_eq!(version_efforts(catalog::tier("opus").unwrap(), &st), Value::Null, "only Codex tiers");
+    }
+}

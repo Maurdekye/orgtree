@@ -1743,7 +1743,8 @@ mod model_version_tests {
     }
 
     /// A Codex seat's effort names are its own model's: an Astra seat pinned to 6.2 never gets 6.3's Persistent,
-    /// and a model the list doesn't name yet falls back to the tier's (USER 2026-12-12 m0dd588d2c6c4).
+    /// and a model the list doesn't name yet falls back to the tier's without Persistent, which reaches only a model
+    /// known to list it (USER 2026-12-12 m0dd588d2c6c4; @integ-sol-d's bounce m81a2013916a3).
     #[test]
     fn codex_effort_names_follow_the_seats_own_model() {
         let mut st = State::default();
@@ -1752,7 +1753,10 @@ mod model_version_tests {
         st.codex_efforts.insert("gpt-6.2-astra".into(), names(&["low", "medium", "high", "xhigh", "max"]));
         assert_eq!(model_effort_names(&st, "astra", "gpt-6.3-astra").unwrap().last().map(String::as_str), Some("persistent"));
         assert_eq!(model_effort_names(&st, "astra", "gpt-6.2-astra").unwrap().last().map(String::as_str), Some("max"));
-        assert_eq!(model_effort_names(&st, "astra", "gpt-6-astra"), effort_names(&st, "astra"), "unlisted: the tier's names");
+        assert_eq!(model_effort_names(&st, "astra", "gpt-6-astra").unwrap(), names(&["low", "medium", "high", "xhigh", "max"]),
+            "unlisted: the tier's names without Persistent");
+        let (sent, mapped) = catalog::launch_effort("persistent", &model_effort_names(&st, "astra", "gpt-6-astra").unwrap());
+        assert_eq!((sent.as_str(), mapped), ("max", true), "a saved Persistent on an unlisted older model launches as max");
         assert_eq!(model_effort_names(&st, "opus", "claude-opus-5-5"), effort_names(&st, "opus"));
     }
 
