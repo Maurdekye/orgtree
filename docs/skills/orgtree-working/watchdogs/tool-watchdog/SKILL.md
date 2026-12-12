@@ -17,7 +17,7 @@ the watchdog keeps the slug.
 The source must declare the exact name (or a topic filter that matches it). Its agent owner needs watchdog and
 Org-modifying tools; creator identity grants nothing. One owner cannot
 register overlapping selectors for the same app and exact event. Pause/resume/remove,
-once, notice and explicit fire_actions retain their usual semantics (`configure` can edit `notice` and `once`, not subscription fields). No `pattern`,
+once, notice and explicit fire_actions retain their usual semantics (`configure` can edit `notice`, `once` and `fire_actions`, not `target` or subscription fields). No `pattern`,
 `quiet_period_s` or silence mode applies (`fire_mode` stays `event`).
 
 Topics (4.11.0): an app event's name is a topic. Instead of `event_name`, give
