@@ -293,8 +293,12 @@ paged the same way (user 2026-10-27: the Fire event tab's list). History holds
 only event.fired, panel.started (reason opened when an open, show or user duplicate
 starts it; none for panel_start) and panel.stopped (reason stop all or code
 changed; none for panel_stop) rows (user 2026-10-26). messages:true lists messages
-instead, paged the same way. Each kind keeps its latest256 rows; oldest_retained
-identifies that kind's boundary. An event never impersonates an agent/user.
+instead, paged the same way. Each kind keeps its latest 256 rows; `oldest_retained`
+identifies that kind's boundary. Because fired events and start/stop entries
+share a panel's 256-row History budget, a frequently fired topic pushes older
+fires and start/stop rows out sooner (`name=<event>` still finds one name's
+fires within retained History, while retained-value replay adds no History
+rows). An event never impersonates an agent/user.
 
 List kind:panels accepts open:true/false and running:true/false to page only
 that subset. Metadata
@@ -475,7 +479,10 @@ no-reparse opens, excludes data-write/delete handles and verifies the final path
 The strict provisional format is `{format:"orgtree-app",version:1,definition,
 panels:[{label,state}]}`. Unknown/version/authority fields refuse. Bundle maximum
 16MiB, saved panels maximum16; use definition-only export for a larger app.
-The existing4MiB HTML/2MiB state/depth limits still apply. No grants, sessions,
+The existing 4 MiB HTML/2 MiB state/depth limits still apply. Export omits
+`filter` on declared events when `false`, so a bundle with only exact events
+still imports into an older Orgtree; an export declaring `filter:true` is
+rejected by an older version's strict declaration schema. No grants, sessions,
 credentials, links, IDs, open flags or machine geometry travel. A key named
 permissions inside a saved JSON state remains ordinary app data, never a grant.
 

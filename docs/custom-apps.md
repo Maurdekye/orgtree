@@ -87,10 +87,19 @@ stands for one level and `#` for the rest. Apps that declare only fixed events w
 exactly as before. Agents listen to one exact event as before, or to a topic filter
 (or a regular expression on the whole name) with the same listener, optionally only for data matching
 a pattern. A fire can be retained—either from an agent with `orgtree_apps action=fire_event` and `retain: true`, or from app HTML with `orgtree.events.fire(name, data, { retain: true })` (the SDK sends `retain` only when `true`): the panel keeps that name's last non-`null` value (up to 256 distinct names per panel; adding a new name past 256 is refused before anything is written) and firing `null` with `retain: true` clears it. An `app_listener` with `retained: true` receives each matching kept value once when created and again whenever it is resumed, newest first and up to 256 per subscription across panels in scope; each replayed value arrives in authorized watchdog mail marked as a retained value without adding a new History row (replay delivers stored values rather than recording a new fire, while the original retained fire is recorded in History like any other fire). Upgrading to 4.11.0 adds retained storage alongside existing data without rewriting existing apps, declarations, listeners, History or pending deliveries. App settings > **Events** marks a topic filter,
-and Fire event offers **Other topic…** for any name the filters allow. An older
-Orgtree on a computer you let into this organization can still run the panel, but
-it lists a filter as if it were an event, cannot keep a value, and shows a topic
-listener without its name; update it to use topics. A closed panel is valid. HTML uses `events.fire`
+and Fire event offers **Other topic…** for any name the filters allow. An older Orgtree on a computer you let into this organization can still run the
+panel and exact events, but it lists a topic filter as if it were an exact event
+(firing that filter text is refused by the host), cannot keep a retained value,
+and shows a topic listener without its name; update it to use topics.
+Downgrading a host computer to an earlier Orgtree leaves stored topic-only
+listeners armed in place but silent while exact-event listeners keep working.
+Whole-app export omits `filter` when `false` so apps without topic filters still
+import into older Orgtree versions, whereas an export declaring `filter:true` is
+rejected by an older version's strict import schema. Because a panel's History
+keeps its newest 256 rows across all fired events and start/stop entries, a busy
+topic pushes older fires and start/stop rows out sooner (its name filter still
+finds one name's retained fires, and retained replays add no History rows). A
+closed panel is valid. HTML uses `events.fire`
 with its effective broadcast permission, without choosing agents or acting as
 you. Old target-specific event permissions reset. Accepted work survives restart
 without duplicate mail; overloaded queues refuse new fires before acceptance.

@@ -65,7 +65,16 @@ travel in imports/templates, subscriptions/actions do not. Authorized mail
 retains JSON/provenance with an app-content warning; diagnostics omit payload.
 Pending work survives restart without duplicate event×listener mail. Fire
 actions are claimed before execution; an uncertain crash can skip an action,
-never replay it. Provisional bounds4096 registrations and128 pending fires/app.
+never replay it. Provisional bounds 4096 registrations and 128 pending fires/app.
+
+Mixed versions and downgrade: an older Orgtree client connected to a newer host
+can still run panels and exact events, but it lists a `filter:true` declaration
+as if it were an exact event (firing the filter text itself is refused by the
+host), cannot send `retain`, and shows a topic-only `app_listener` without its
+topic name. Downgrading the host engine to an earlier version leaves stored
+topic-only `app_listener` dogs armed in place but silent (older engines select
+only exact `event_name` listeners), while legacy exact-event listeners keep
+working.
 
 For worked queue/slot/event/readiness/barrier protocols, open `orgtree-concurrency-primitives` (orgtree-workflows > collaboration-patterns). This page owns each watchdog kind, constraints and fire-time authority.
 
