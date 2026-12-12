@@ -123,7 +123,7 @@ test('the row of a visible popped-out panel restores and focuses its own window 
  t.after(()=>{window.open=realOpen;if(realBridge===undefined)delete host.orgtreeDesktop;else host.orgtreeDesktop=realBridge;if(realObserver===undefined)delete g.MutationObserver;else g.MutationObserver=realObserver})
  const slug='raise-popout',w=await workspace(t,slug,[copy('one','Panel 1',centered(),'2026-10-26T10:00:00Z')])
  await w.click(frame('one').querySelector<HTMLButtonElement>('[aria-label="Open in new window"]')!)
- assert.equal(opened,1,'the panel popped out');assert.equal(w.panels[0]!.placement.mode,'popout')
+ assert.equal(opened,1,'the panel popped out');assert.notEqual(w.panels[0]!.placement.mode,'popout','this device’s own: not in the shared record (USER 2026-12-12 mcf548e5c08c7)')
  const before={focused,commands:commands.length}
  await w.toggle();const mark=w.calls.length
  await w.click(w.row('Panel 1'))

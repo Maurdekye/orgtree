@@ -98,7 +98,7 @@ const pointer=(type:string,x:number,y:number)=>new window.PointerEvent(type,{bub
 test('a popped-out panel powered off and opened again comes back popped out, at its window\'s last place and size',async t=>{
  const w=windows(t),slug='reopen-popout',f=await workspace(t,slug,[copy('clock','Clock',floating())])
  await f.click(button(find('clock'),'Open in new window'),'the pop-out button')
- assert.equal(w.opened.length,1,'the panel popped out');assert.equal(f.panels[0]!.placement.mode,'popout')
+ assert.equal(w.opened.length,1,'the panel popped out');assert.equal(f.panels[0]!.placement.mode,'float','this device’s own: the record keeps its shared placement (USER 2026-12-12 mcf548e5c08c7)')
  const first=w.opened[0]!.child!
  assert.equal(find('clock',w)?.ownerDocument,first.document,'in its own window')
  // the user moves and resizes that window, then powers the panel off from it
@@ -106,7 +106,7 @@ test('a popped-out panel powered off and opened again comes back popped out, at 
  await f.click(button(find('clock',w),'Power off Clock'),'the header Power off')
  await wait()
  assert.equal(first.closed,true,'Power off closes its window');assert.equal(find('clock',w),null)
- assert.equal(f.panels[0]!.placement.mode,'popout','the record still says popped out')
+ assert.equal(f.panels[0]!.placement.mode,'float','the record never said popped out: this device remembers it')
  await f.toggle();const mark=f.calls.length
  await f.click(f.row('Clock'),'the saved row of the off panel')
  assert.equal(w.opened.length,2,'opening it again opens its own window again')
@@ -117,7 +117,7 @@ test('a popped-out panel powered off and opened again comes back popped out, at 
  assert.equal(section.dataset.detached,'true','its title bar drags that window (the pop-out drag region)')
  assert.equal(section.dataset.motion,'start','it zooms in there, as a start')
  assert.equal(document.querySelector('[data-custom-panel="clock"]'),null,'nothing of it shows in the main window')
- assert.deepEqual(f.writes(mark),[{action:'panel_open',panel:'clock'}],'only the open is written: the record already says popped out')
+ assert.deepEqual(f.writes(mark),[{action:'panel_open',panel:'clock'}],'only the open is written: popping out is this device’s')
  // Return to main window still restores the placement it had before it first popped out.
  await f.click(button(section,'Return to main window'),'Return to main window')
  assert.equal(again.child!.closed,true,'its window closes')
@@ -177,13 +177,13 @@ test('Return from a pop-out shows the panel at its earlier place at once, before
  const release=f.hold()
  await f.click(button(find('pin',w),'Return to main window'),'Return to main window')
  const back=find('pin');assert.ok(back,'back in the main window')
- assert.equal(f.panels[0]!.placement.mode,'popout','its record has not followed yet')
+ assert.equal(f.panels[0]!.placement.mode,'window','its record never left the window pin (a pop-out is this device’s own)')
  assert.equal(back.hasAttribute('data-centered'),false,'not the centered panel first')
  assert.ok(document.querySelector(`[data-pin-layer="${slug}"]`)?.contains(back),'already the window pin')
  assert.deepEqual([back.style.left,back.style.top,back.style.width,back.style.height],['120px','80px','400px','300px'],'at its spot and size')
  assert.equal(button(back,'Unpin')?.getAttribute('aria-pressed'),'true','with its pin lit')
  await inAct(async()=>{release();await tick()})
- assert.equal(f.panels[0]!.placement.mode,'window','then its record follows')
+ assert.equal(f.panels[0]!.placement.mode,'window','and nothing was written for it')
  assert.ok(document.querySelector(`[data-pin-layer="${slug}"]`)?.contains(find('pin')),'and it stays there')
 })
 
@@ -300,10 +300,11 @@ async function agentPopout(t:test.TestContext,slug:string,remote:boolean){
  const feed=remoteFeed(t,(url,init)=>apps(url,init)),feedFetch=globalThis.fetch
  const w=windows(t)
  const conn=await mountView(<Connections/>,e=>e);t.after(()=>conn.unmount())
+ // the shell's feed has the connection list before the organization's panels load, as at a window's start
+ await feed.remotes(remote?[remoteView({orgs:[{alias:slug,remote_slug:slug,name:'Org',local_id:-1,gone:false}]})]:[])
  const f=await workspace(t,slug,[copy('clock','Clock',{mode:'popout',x:40,y:40,width:360,height:280})])
  apps=globalThis.fetch;globalThis.fetch=feedFetch
  t.after(()=>{globalThis.fetch=original})
- await feed.remotes(remote?[remoteView({orgs:[{alias:slug,remote_slug:slug,name:'Org',local_id:-1,gone:false}]})]:[])
  await inAct(tick)
  return{w,f}
 }

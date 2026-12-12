@@ -10,6 +10,7 @@ import {useContextMenu,type MenuEntry} from '../contextmenu'
 import {windowExitStarted} from '../../windowlayout'
 import {customAppsRequest} from '../../api'
 import {activateApps,changeApps,createdAt,isRunning,loadAppsMenu,markAppsSeen,useApps} from './store'
+import {devicePopout,setDevicePopout,useDevicePopout,useEngineHostDesktop} from './devicepopout'
 import {samplePanels,syncPanelRuntime,usePanelCpu} from './runtime'
 import {PanelHtml} from './host'
 import {usePanelMotion,type PanelMotion} from './motion'
@@ -34,7 +35,6 @@ import './apps.css'
 type Menu={slug:string;anchor:HTMLElement}|null
 let menu:Menu=null
 const menuSubs=new Set<()=>void>()
-const returns=new Map<string,AppPlacement>()
 /** A window pin's place in its org's pin layer, shared with pinned desks. */
 type PinSlot={bounds:CanvasBox|null;z:number;key:string}
 const key=(slug:string,id:string)=>slug+'\0'+id
@@ -240,7 +240,12 @@ function PanelBody({slug,app,panel,shown,behind,layer,frame,motion}:{slug:string
 
 function PanelWindow({slug,panel,app,motion}:{slug:string;panel:CustomPanel;app:CustomApp;motion?:PanelMotion}){
   const latest=useRef(panel),outer=useRef<HTMLDivElement>(null),frame=useRef<HTMLElement>(null),backdrop=useRef<boolean|null>(null);latest.current=panel
-  const k=key(slug,panel.id),stopping=motion==='stop',popout=panel.placement.mode==='popout'
+  const k=key(slug,panel.id),stopping=motion==='stop'
+  // USER 2026-12-12 mcf548e5c08c7 "Pop-outs per device" (devicepopout.ts): the user's pop-out is this device's own and
+  // writes nothing; the record keeps the shared open state and centered/pinned placement. A record that says popout is
+  // an agent's (orgtree_apps), and opens only on the engine host's own desktop.
+  const here=useDevicePopout(slug,panel.id),host=useEngineHostDesktop(slug),hosting=useRef(host);hosting.current=host
+  const agentSet=panel.placement.mode==='popout',popout=here||(agentSet&&host)
   // Whether the surface is in its own window now; the record says where it belongs.
   const [out,setOut]=useState(false)
   // USER 2026-10-27 m1a23cd457070: "if i shut down a popped panel and reopen it,
@@ -250,7 +255,10 @@ function PanelWindow({slug,panel,app,motion}:{slug:string;panel:CustomPanel;app:
   // puts it: the place it had before it popped out, else centered. Never a box
   // fixed at the record's x/y that looked pinned (m4691725be7a7) but had no drag
   // and an unlit pin.
-  const p=popout&&!out?returns.get(k)??{...panel.placement,mode:'float' as const}:panel.placement
+  // In its own window the surface is popped out whatever the record says; out of it (its window not open yet, closed, or
+  // another device's view) it is where the record has it; an agent's popout record has no other place, so centered.
+  const docked=agentSet?{...panel.placement,mode:'float' as const}:panel.placement
+  const p=popout&&out?{...panel.placement,mode:'popout' as const}:docked
   // Visible => running is enforced by the caller; a hidden running copy stays
   // mounted, parked. A window pin lives in the org's pin layer with pinned
   // desks: their canvas-area coordinates, stacking and snapping.
@@ -271,9 +279,11 @@ function PanelWindow({slug,panel,app,motion}:{slug:string;panel:CustomPanel;app:
       sourceBox={()=>{const f=frame.current,r=f?.getBoundingClientRect();if(!f||!r)return null;const w=f.offsetWidth||r.width,h=f.offsetHeight||r.height;return {x:r.x+(r.width-w)/2,y:r.y+(r.height-h)/2,w,h}}} exactSourceBox
       onDismiss={()=>{if(!stopping&&!windowExitStarted())void changeApps(slug,{action:'panel_update',panel:panel.id,expected_rev:latest.current.rev,open:false}).catch(()=>{})}}
       onDetached={(detached,reason)=>{setOut(detached);if(stopping||windowExitStarted()||reason==='close')return;const current=latest.current
-        // back in the window its record names (opened again after Power off): nothing to record
-        if(detached){if(current.placement.mode==='popout')return;returns.set(k,{...current.placement});void changeApps(slug,{action:'panel_update',panel:panel.id,expected_rev:current.rev,placement:{...current.placement,mode:'popout'}}).catch(()=>{})}
-        else if(current.placement.mode==='popout')void changeApps(slug,{action:'panel_update',panel:panel.id,expected_rev:current.rev,placement:returns.get(k)??{...current.placement,mode:'float'}}).catch(()=>{})
+        // popping out is this device's (opened again after Power off, it is already): nothing goes to the record
+        if(detached){if(!(current.placement.mode==='popout'&&hosting.current))setDevicePopout(slug,panel.id,true);return}
+        // Return is this device's too; only an agent's popout record, on the host that showed it, gets its placement back
+        if(devicePopout(slug,panel.id))setDevicePopout(slug,panel.id,false)
+        if(current.placement.mode==='popout'&&hosting.current)void changeApps(slug,{action:'panel_update',panel:panel.id,expected_rev:current.rev,placement:{...current.placement,mode:'float'}}).catch(()=>{})
       }} minDimensions={{width:160,height:120}}>
       <PanelBody slug={slug} app={app} panel={effective} shown={shown} behind={centered&&behind} layer={pinned?{bounds,z:layout.z,key:layout.key}:null} frame={frame} motion={motion}/>
     </MovableSurface>
