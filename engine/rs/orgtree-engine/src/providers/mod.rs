@@ -1520,11 +1520,19 @@ pub fn model_effort_names(st: &State, tier: &str, model: &str) -> Option<Vec<Str
 
 /// The level name a turn on `tier` running `model` is sent for the saved
 /// `level` (`catalog::launch_effort` over that model's own names), and
-/// whether it was mapped. Unknown names for the tier: the level goes unchanged.
+/// whether it was mapped.
 #[logged]
 pub fn launch_effort(engine: &Engine, tier: &str, model: &str, level: &str) -> (String, bool) {
-    match model_effort_names(&engine.providers.state.load(), tier, model) {
+    launch_from(model_effort_names(&engine.providers.state.load(), tier, model), level)
+}
+
+/// `launch_effort` over known names, or none: with no names known a level goes unchanged, except Persistent, which
+/// goes only to a model whose own row lists it and is otherwise sent as max (so no 24-hour turn starts blind).
+#[nolog]
+fn launch_from(names: Option<Vec<String>>, level: &str) -> (String, bool) {
+    match names {
         Some(names) => catalog::launch_effort(level, &names),
+        None if level == "persistent" => ("max".to_string(), true),
         None => (level.to_string(), false),
     }
 }
