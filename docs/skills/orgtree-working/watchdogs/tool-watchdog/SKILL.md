@@ -30,8 +30,7 @@ value still admitted by the app's declarations is replayed once when the dog is
 created and again whenever it is resumed, ordered newest first, capped at 256 per
 subscription across all panels in scope, delivered through normal authorized mail
 marked `APP EVENT (retained value)` without adding any `event.fired` History row—replay
-is not a new fire, and a `once` listener spends itself on its first delivered mail). Each matching dog gets its own mail; a topic dog's mail names its
-filter. One owner's identical subscription (for `event_name`, the same exact name; for `topic`, the same `topic`, `match` and
+is not a new fire, and a `once` listener spends itself on its first delivered mail). Each matching dog gets its own mail; a topic dog's mail adds a `Topic filter:` line naming its filter (marked `(regex)` when `match:"regex"`). One owner's identical subscription (for `event_name`, the same exact name; for `topic`, the same `topic`, `match` and
 `payload_pattern`) over an overlapping panel scope is refused. A topic dog pauses only
 when its app or selected panel is removed; an exact `event_name` dog also pauses when an app update leaves no declaration (exact or filter) admitting its
 name any more. Subscription fields (`event_name`, `topic`, `match`, `payload_pattern`, `retained`, `panel`, `all_panels`) are not editable with `configure`: create the dog again. `orgtree_apps action=listeners` lists connections;
@@ -42,7 +41,9 @@ with the current `app_name` and `panel_name` read at each call, so a rename
 shows at once. `app_deleted` or `panel_deleted` marks a deleted app or panel; the
 listener is then paused with a reason. The desktop shows the same (user
 2026-10-27): an armed chip shows ▦, and every chip's tooltip and the detail panel
-name the app, the panel or all panels, and the event, with IDs after the names.
+name the app, the panel or all panels, and either the exact event or the topic
+(marked "regex" when `match:"regex"`), with IDs after the names; the detail panel
+shows a **topic** field in place of **event** for topic listeners.
 
 For an app you build for the user, follow the app-creation instructions in
 [orgtree-tool-apps](../../team/tool-apps/SKILL.md#creating-an-app-for-the-user):

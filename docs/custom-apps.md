@@ -59,8 +59,12 @@ pauses only exact-event listeners whose name no declaration admits any more,
 while topic listeners stay armed across declaration edits. Restoring a
 declaration does not silently rearm paused listeners. Subscriptions and actions
 are not exported.
-Wherever the listener's watchdog is shown, it names its app, its panel (or all
-panels) and its event by their current names (user 2026-10-27).
+Wherever the listener's watchdog is shown—in its chip tooltip and in its detail
+window—it names its app, its panel (or all panels), and either its exact event
+or its topic filter (with a **regex** marker when using a regular-expression
+topic; the detail window shows a **topic** field in place of **event**) by their
+current names (user 2026-10-27). Delivered mail for a topic listener also names
+its topic filter (marked `(regex)` for a regular expression).
 
 When an agent builds an app for you, it follows Orgtree's app-creation
 instructions (user 2026-10-27). An app is a custom view for working with your
@@ -112,13 +116,16 @@ Orgtree still had it then, otherwise *Not kept*. A start or
 stop shows its cause: Opened, Start running, Power off, Stop all or Code changed.
 Opening, renaming, moving and saving data add nothing to History.
 Connections updates by itself as agents subscribe, pause, resume or remove their
-listeners. Each row shows the agent, its watchdog and the event as links, and
-Paused, Notice or Once when they apply, with its number of fires. The list belongs to this panel, so
-a row names no panel; a listener on every panel says all panels. Click the agent
-to go to it on the canvas, the watchdog to open its details (pause, resume and
-remove are there), or the event to open
-**Fire event** with that event chosen, as if you had picked it there (an event the app no longer declares opens
-the tab without choosing one). Click a row to see that listener's
+listeners. Each row shows the agent and its watchdog as links, plus either the
+exact event name as a link or, for a topic listener, its topic filter in plain
+text (with a **regex** label for a regular expression, not linked because a
+filter is not one concrete event to fire), and Paused, Notice or Once when they
+apply, with its number of fires. The list belongs to this panel, so a row names
+no panel; a listener on every panel says all panels. Click the agent to go to it
+on the canvas, the watchdog to open its details (pause, resume and remove are
+there), or an exact event link to open **Fire event** with that event chosen, as
+if you had picked it there (an event the app no longer declares opens the tab
+without choosing one). Click a row to see that listener's
 recent fires, newest first: older ones load as you scroll, new ones appear as they
 are delivered, and each one opens to its details like a History entry, with the
 body that was sent. Agents manage their listeners through their ordinary tools. Merely opening settings fires nothing. HTML uses `orgtree.events.fire(name, payload)`—or `orgtree.events.fire(name, payload, { retain: true })` to retain that panel's last value (pass `null` with `{ retain: true }` to clear it)—equivalently `orgtree.call('events.fire', { name, payload })` with optional `retain: true` (the SDK omits `retain` unless `true`).
