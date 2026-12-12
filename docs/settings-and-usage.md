@@ -25,10 +25,14 @@ App settings, Organization settings and Agent settings each have a **Search sett
 ## Make the workspace comfortable
 
 In **App settings > Display > Text**, turn on **Wrap object mentions** to let a
-long ticket, presentation, app or panel link continue on the next line within
-its sentence. Wrapping prefers words and dashes, with a fallback for unbroken
-names. The link keeps its icon, status flare, hover underline and actions.
-The switch defaults off; turning it off restores the existing unbroken links.
+long ticket, presentation, mail, thread, app or panel link continue on the next
+line within its sentence. Wrapping prefers words and dashes, with a fallback for
+unbroken names. The link keeps its icon, status flare, hover underline and
+actions—including the **Mail** and **Ack** links in a canvas project desk's
+**Mail > listeners** rows (**Working**, **Waiting mail**, **Recently Finished**
+and **Recently Delivered**), which keep opening their target inbox messages when
+wrapping is on. The switch defaults off; turning it off restores the existing
+unbroken links.
 It saves immediately across the engine's windows. The user settings tool can
 make the same change with runtime `wrap_object_mentions: true` (or false).
 An agent's status line in the agents list is the exception: it always stays on

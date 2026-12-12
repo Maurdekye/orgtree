@@ -22,11 +22,15 @@ Last, the **Attract mode** group. Under the Attract mode switch, **Attract mode 
 ## Object mentions
 
 Display > Text > **Wrap object mentions** is off by default. Turn it on to let
-long ticket, presentation, app and panel links continue inline across lines,
-preferring spaces and dashes and breaking an unbroken name only when needed.
-The icon, state flare, hover underline, navigation and context menu stay with
-the link. Off restores the existing unbroken control. It applies immediately
-across windows and persists engine-wide, independently of theme preferences.
+long ticket, presentation, mail, thread, app and panel links continue inline
+across lines, preferring spaces and dashes and breaking an unbroken name only
+when needed. The icon, state flare, hover underline, navigation and context menu
+stay with the link—including the **Mail** and **Ack** links inside an inline
+canvas project desk's **Mail > listeners** rows (**Working**, **Waiting mail**,
+**Recently Finished** and **Recently Delivered**), which continue to open their
+target inbox messages with wrapping enabled. Off restores the existing unbroken
+control. It applies immediately across windows and persists engine-wide,
+independently of theme preferences.
 The one exception is an agent's status line in the agents list (the canvas list
 and the Attention drawer): it stays on a single line, clipped with an ellipsis,
 with the full text in the row's tooltip, whatever this setting is.
