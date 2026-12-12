@@ -65,15 +65,18 @@ travel in imports/templates, subscriptions/actions do not. Authorized mail
 retains JSON/provenance with an app-content warning; diagnostics omit payload.
 Under load, pending recipients are delivered in batches of up to 64 recipients
 of one owner at a time (starting with the owner of the oldest pending recipient,
-in fire then listener order); each matching listener still gets its own mail for
-every fire, exactly once and in fire order. Pending work survives restart without
+in fire then listener order); for each accepted fire, each matching listener
+that stays eligible through delivery (rechecked for armed state, live
+owner/tools, and current declaration; paused/removed dogs or ineligible owners
+settle without mail) still gets its own mail, exactly once and in fire order.
+Pending work survives restart without
 duplicate event×listener mail. Fire actions are claimed before execution and run
 outside the delivery transaction; an uncertain crash can skip an action, never
 replay it. Provisional bounds per app: 4,096 registrations, 128 pending fires
 (`"app event queue has 128 pending fires; wait for listeners to drain"`), and
 8,192 pending recipient deliveries (`"app event queue has 8192 pending recipient
-deliveries; wait for listeners to drain"`, checked on existing plus newly matched
-recipients before acceptance).
+deliveries; wait for listeners to drain"`, refused when existing plus newly
+matched recipients would exceed 8,192, checked before acceptance).
 
 Mixed versions and downgrade: an older Orgtree client connected to a newer host
 can still run panels and exact events, but it lists a `filter:true` declaration
