@@ -1727,18 +1727,19 @@ mod model_version_tests {
         assert_eq!(row["display_versions"][version], expected);
     }
 
-    /// Astra's row names its latest, 6.2, which every seat without a pin runs; 6 stays pinnable. No row names a
+    /// Astra's row names its latest, 6.3, which every seat without a pin runs; 6 stays pinnable. No row names a
     /// "default" other than the latest (USER 2026-11-18 m62f2d7627923).
     #[test]
-    fn astra_row_names_6_2_for_a_new_hire_and_keeps_version_six() {
+    fn astra_row_names_6_3_for_a_new_hire_and_keeps_6_2_and_six() {
         let astra = catalog::tier("astra").unwrap();
         assert_eq!(catalog::display_name(astra, Some("6")).as_deref(), Some("ChatGPT Astra 6"));
-        assert_eq!(catalog::model_for("astra", None), "gpt-6.2-astra");
+        assert_eq!(catalog::model_for("astra", None), "gpt-6.3-astra");
         let row = tier_rows(catalog::OPENAI, false).into_iter().find(|r| r["tier"] == "astra").unwrap();
-        assert_eq!(row["model"], "gpt-6.2-astra");
-        assert_eq!(row["display_name"], "ChatGPT Astra 6.2");
+        assert_eq!(row["model"], "gpt-6.3-astra");
+        assert_eq!(row["display_name"], "ChatGPT Astra 6.3");
         assert_eq!(row["display_versions"]["6"], "ChatGPT Astra 6");
         assert_eq!(row["display_versions"]["6.2"], "ChatGPT Astra 6.2");
+        assert_eq!(row["display_versions"]["6.3"], "ChatGPT Astra 6.3");
         assert!(row.get("legacy_version").is_none(), "no default other than the latest");
         assert_eq!(row["seat"], 8.0);
     }

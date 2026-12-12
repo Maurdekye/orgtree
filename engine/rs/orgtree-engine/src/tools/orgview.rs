@@ -628,8 +628,8 @@ mod fast_tools_tests {
         let out:Value=serde_json::from_str(&d.text).unwrap();
         let node=|name:&str| out["nodes"].as_array().unwrap().iter().find(|n| n["name"]==name).unwrap().clone();
         assert_eq!(node("n1")["model_version"],"latest");
-        assert_eq!(node("n1")["resolved_version"],"6.2");
-        assert_eq!(node("n1")["model_id"],"gpt-6.2-astra");
+        assert_eq!(node("n1")["resolved_version"],"6.3");
+        assert_eq!(node("n1")["model_id"],"gpt-6.3-astra");
         assert_eq!(node("n2")["model_version"],"6");
         assert_eq!(node("n2")["model_id"],"gpt-6-astra");
     }

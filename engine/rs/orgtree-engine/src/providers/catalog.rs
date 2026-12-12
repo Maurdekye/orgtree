@@ -700,14 +700,15 @@ mod effort_tests {
         }
         assert_eq!(model_for("fable", None), "claude-fable-5-2");
         assert_eq!(model_for("sol", None), "gpt-6.2-sol");
-        assert_eq!(model_for("astra", None), "gpt-6.2-astra");
+        assert_eq!(model_for("astra", None), "gpt-6.3-astra", "Astra 6.3 is the latest (USER 2026-12-12 m85d3b970dfb0)");
+        assert_eq!(model_for("astra", Some("6.2")), "gpt-6.2-astra", "6.2 stays pinnable");
         assert_eq!(model_for("fable", Some("5.1")), "claude-fable-5-1", "a pin stays");
         assert_eq!(model_for("sol", Some("6.1")), "gpt-6.1-sol");
         assert_eq!(model_for("astra", Some("6")), "gpt-6-astra");
-        assert_eq!(display_name(tier("astra").unwrap(), None).as_deref(), Some("ChatGPT Astra 6.2"));
+        assert_eq!(display_name(tier("astra").unwrap(), None).as_deref(), Some("ChatGPT Astra 6.3"));
         assert_eq!(display_name(tier("fable").unwrap(), None).as_deref(), Some("Claude Fable 5.2"));
         assert_eq!(t_versions("sol"), ["6.2", "6.1", "6", "5.6"]);
-        assert_eq!(t_versions("astra"), ["6.2", "6"]);
+        assert_eq!(t_versions("astra"), ["6.3", "6.2", "6"]);
         assert_eq!(t_versions("fable"), ["5.2", "5.1", "5"]);
         let (sol, astra) = (tier("sol").unwrap(), tier("astra").unwrap());
         assert_eq!((sol.seat, sol.prices), (2.0, Some((2.0, 0.10, 10.0))));
@@ -726,6 +727,7 @@ mod effort_tests {
         }
         assert_eq!(version_choice("astra", &serde_json::json!("6")), Ok(Some("6".to_string())));
         assert_eq!(version_choice("sol", &serde_json::json!("6.2")), Ok(Some("6.2".to_string())));
+        assert_eq!(version_choice("astra", &serde_json::json!("6.2")), Ok(Some("6.2".to_string())), "pin 6.2 while 6.3 is unavailable");
         assert!(version_choice("astra", &serde_json::json!("6.1")).is_err(), "not offered by Astra");
         assert!(version_choice("astra", &serde_json::json!(6)).is_err(), "a string");
         assert!(version_choice("agy-opus", &serde_json::json!("5.5")).is_err(), "Antigravity Claude has no version choice");
@@ -735,7 +737,7 @@ mod effort_tests {
     /// How a seat's version reads: "latest" with what it resolves to now, or the pin; and the model id it runs.
     #[test]
     fn a_seats_version_reads_as_latest_or_its_pin() {
-        assert_eq!(version_view("astra", None), serde_json::json!({"model_version": "latest", "resolved_version": "6.2", "model_id": "gpt-6.2-astra"}));
+        assert_eq!(version_view("astra", None), serde_json::json!({"model_version": "latest", "resolved_version": "6.3", "model_id": "gpt-6.3-astra"}));
         assert_eq!(version_view("astra", Some("6")), serde_json::json!({"model_version": "6", "resolved_version": "6", "model_id": "gpt-6-astra"}));
         assert_eq!(version_view("fable", Some("5.1")), serde_json::json!({"model_version": "5.1", "resolved_version": "5.1", "model_id": "claude-fable-5-1"}));
         assert_eq!(version_view("gpt-reserve", None), serde_json::json!({"model_version": "latest", "resolved_version": null, "model_id": "gpt-reserve"}));
