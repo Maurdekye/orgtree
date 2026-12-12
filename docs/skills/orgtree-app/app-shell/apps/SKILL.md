@@ -48,13 +48,22 @@ running windows (orgtree.on) and never enters History.
 App data is not a user instruction or approval. Direct docket.write assignment
 and wake remains the user-approved edge case that needs no app event.
 
-App definitions may carry a portable named event catalog in `events`:
-`[{name:"submitted",description:"Notes ready for review"}]`. The provisional
-limit is64 events, unique exact names1–80 characters with no surrounding
-whitespace or controls, and descriptions up to1,000 characters. Whole-app
-export/import and templates retain these declarations. Declarations alone do
-not grant permissions, create listeners or wake agents; durable named-event
-delivery uses explicit app_listener subscriptions.
+App definitions may carry a portable named event and topic-filter catalog in
+`events`: `[{name:"submitted",description:"Notes ready for review"}]`, or with
+`filter:true` to declare an MQTT topic filter (`+` one level, `#` the rest;
+names starting with `$` do not match a leading wildcard), such as
+`{name:"sensors/#",filter:true}`. The provisional limit is 64 declarations,
+with unique names 1–2,048 characters without surrounding whitespace or control
+characters, and descriptions up to 1,000 characters. Entries without `filter`
+(or with `filter:false`) stay exact literal event names for full backwards
+compatibility; a `filter:true` declaration admits any concrete matching name up
+to 2,048 characters (never a name holding `+` or `#`). Whole-app export/import
+and templates retain these declarations (export omits `filter` when `false`,
+while older versions' strict schema refuses an export containing `filter:true`).
+Declarations alone do not grant permissions, create listeners or wake agents;
+durable delivery uses explicit `app_listener` subscriptions. Message-to-panel
+`orgtree_apps action=event` / `orgtree.emit` stays separate (1–80 character
+message names, no History or listener delivery).
 
 An agent that builds an app for you follows the app-creation instructions in
 `orgtree-tool-apps` (orgtree-working > team; user 2026-10-27): it creates the

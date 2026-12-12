@@ -203,14 +203,23 @@ Retained artifacts means exact catalog entries, not their parent directories.
 
 ## Definitions and saved panels
 
-`definition.events` optionally declares up to64 named events as
-`{name,description?}`. Names are exact and unique,1–80 characters without
-surrounding whitespace or controls; descriptions allow0–1,000 characters.
-Declarations survive app create/update, whole-app import/export and templates;
-catalog metadata and app_get expose them. They carry no permissions, recipient
-identity, listeners or fire actions. Omitted events means an empty catalog.
-Publication uses fire_event and explicit app_listener subscriptions as described
+`definition.events` optionally declares up to 64 named events or topic filters
+as `{name,description?,filter?}`. Names are unique, 1–2,048 characters without
+surrounding whitespace or control characters; descriptions allow 0–1,000
+characters without control characters. Without `filter` (or with
+`filter:false`), an entry is an exact literal event name (preserving exact-event
+compatibility, even when a name contains `+` or `#`); with `filter:true`, `name`
+must be a valid MQTT topic filter (`+` one level, `#` the rest; names starting
+with `$` do not match a leading wildcard), and the app may fire any concrete
+matching name up to 2,048 characters (never a name holding `+` or `#`).
+Declarations survive app create/update, whole-app import/export and templates
+(export omits `filter` when `false`); catalog metadata and `app_get` expose
+them. They carry no permissions, recipient identity, listeners or fire actions.
+Omitted events means an empty catalog. Publication uses `fire_event` (names up
+to 2,048 characters) and explicit `app_listener` subscriptions as described
 above; declarations alone never authorize a broadcast or change panel activity.
+The separate message-to-panel `event` action keeps its own 1–80 character name
+limit and does not use declared events or `app_listener` watchdogs.
 
 - list defaults to kind:apps. Use kind:panels and optional app to list panels.
   limit defaults100, maximum200; after takes the previous next_cursor string.
@@ -276,13 +285,15 @@ float. Mode screen refuses with a pointer to window, and a node anchor refuses
 dimensions are160-4096 by120-4096. The Apps menu mounts saved open panels at these placements. The opaque host
 provides state/events and the permission-checked named action SDK.
 
-event needs panel/name/payload (up to64KiB) and sends a message: running panels
-pass it to the app's orgtree.on, and it never enters History. events needs panel
-and lists the panel's History newest first, limit 1-200 (default 100): pass the
-returned next_cursor as before for older rows, or after=<seq> to read only newer
-rows, oldest first, to follow new ones (user 2026-10-27); both together are
-refused, and next_cursor continues the same way until it is null. name=<event>
-keeps only that event's fires (with messages:true, the messages of that name),
+`event` needs `panel`/`name`/`payload` (message name 1–80 characters, payload
+up to 64 KiB) and sends a message: running panels pass it to the app's
+`orgtree.on`, and it never enters History or wakes `app_listener` watchdogs.
+`events` needs `panel` and lists the panel's History newest first, limit 1-200
+(default 100): pass the returned next_cursor as before for older rows, or
+after=<seq> to read only newer rows, oldest first, to follow new ones (user
+2026-10-27); both together are refused, and next_cursor continues the same way
+until it is null. `name=<event>` (up to 2,048 characters) keeps only that
+event's or topic's fires (with `messages:true`, the messages of that name),
 paged the same way (user 2026-10-27: the Fire event tab's list). History holds
 only event.fired, panel.started (reason opened when an open, show or user duplicate
 starts it; none for panel_start) and panel.stopped (reason stop all or code

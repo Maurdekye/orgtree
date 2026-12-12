@@ -165,14 +165,23 @@ Agents can set an app's initial JSON state. The first panel and each panel made
 with **+** copy that state. Changing the definition's initial state affects future panels;
 existing saved panels keep their data.
 
-An app definition can declare named events in `events`, for example
-`[{"name":"submitted","description":"Notes ready for review"}]`. Declarations
-travel with whole-app export/import and templates. Names are exact and unique,
+An app definition can declare named events and topic filters in `events`, for
+example `[{"name":"submitted","description":"Notes ready for review"}]` or, for
+a topic filter, `{"name":"sensors/#","filter":true}`. Entries without `filter`
+(or with `filter:false`) stay exact literal event names for full compatibility
+with existing apps; entries with `filter:true` must be valid MQTT topic filters
+(`+` matches one level, `#` matches the rest; names starting with `$` do not
+match a leading wildcard) and let the app fire any concrete matching name (never
+a name holding `+` or `#`). Declarations travel with whole-app export/import and
+templates (`filter` is omitted on export when `false`). Names are unique,
 without surrounding whitespace or control characters. The provisional catalog
-limit is64 events, with names up to80 characters and descriptions up to1,000.
-Declarations grant no permission and create no listeners. Named-event listener
-delivery uses explicit app_listener subscriptions; declaring an event alone
-does not wake agents. A panel's History log stays separate from delivery.
+limit is 64 declarations, with names up to 2,048 characters and descriptions up
+to 1,000. Declarations grant no permission and create no listeners. Durable
+delivery uses explicit `app_listener` subscriptions; declaring an event or topic
+filter alone does not wake agents. A panel's History log stays separate from
+delivery, and message-to-panel `orgtree_apps event` / `orgtree.emit` messages
+remain distinct (1–80 character message names, never entering History or waking
+listeners).
 
 Apps open as standard centered modals. There are two separate settings panels,
 both styled like Orgtree's other settings panels. The gear beside an app in Apps
