@@ -912,7 +912,7 @@ export function DraftScopeModal({ draft, map, tree, scope, onSave, close, accoun
       </select></SetRow>}
       {harnessRow?.lane && <AgentHarnessRow row={harnessRow} value={harness} onChange={setHarness} draft />}
       <SetRow label="Thinking effort" hint="Choose how much effort the model spends reasoning."><EffortBar value={effort}
-        level={tree.default_effort || tree.effort_default || 'high'} levels={museTier ? museEffortLevels(draft.tier, modelVersion || null, selectedAccount || null) : tierEffortLevels(tree.slug, draft.tier)}
+        level={tree.default_effort || tree.effort_default || 'high'} levels={museTier ? museEffortLevels(draft.tier, modelVersion || null, selectedAccount || null) : tierEffortLevels(tree.slug, draft.tier, versions.includes(modelVersion) ? modelVersion : null)}
         inheritLabel="Organization default" title={EFFORT_CHANGE_HELP} onSet={setEffort} /></SetRow>
       {supportsFastMode && <SetToggle label="Fast mode" checked={fastOverride ?? tree.default_fast_mode?.[draft.tier] ?? false}
         hint={FAST_MODE_HELP} onChange={setFastOverride} />}
@@ -1999,7 +1999,7 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
           onChange={(value) => setEdit((old) => ({ ...old, harness: value }))} />}
 
         <SetRow label="Thinking effort" hint="Choose how much effort the model spends reasoning."><EffortBar value={effort} level={tree.default_effort || tree.effort_default || 'high'}
-          levels={museModel ? museEffortLevels(model, museVersion, levelsAcct) : tierEffortLevels(tree.slug, model)}
+          levels={museModel ? museEffortLevels(model, museVersion, levelsAcct) : tierEffortLevels(tree.slug, model, versions.includes(modelVersion) ? modelVersion : null)}
           inheritLabel="Organization default" title={EFFORT_CHANGE_HELP} onSet={setEffort} /></SetRow>
         {supportsFastMode && <SetToggle label="Fast mode" checked={fastMode}
           hint={FAST_MODE_HELP} onChange={setFastMode} />}

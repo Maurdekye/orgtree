@@ -2209,7 +2209,7 @@ export const NodeSquare = memo(function NodeSquare({ node, pos, lod, focused: de
           <QueuedModelBadge node={node} />
           <QueuedEffortBadge node={node} effortLevels={MUSE_TIERS.includes(node.tier ?? '')
             ? museEffortLevels(node.tier ?? '', node.scope?.model_version ?? null, node.account ?? null)
-            : tierEffortLevels(slug, node.tier)} />
+            : tierEffortLevels(slug, node.tier, node.scope?.model_version ?? null)} />
           <QueuedFastBadge node={node} />
           {/* NON-DEFAULT THINKING EFFORT (docket
               `show-non-default-effort-level-on-agent-headers`), on the card's
@@ -2222,7 +2222,7 @@ export const NodeSquare = memo(function NodeSquare({ node, pos, lod, focused: de
               ones this whole `.sq-badges` block already carries. */}
           <EffortLevelBadge node={node} effortLevels={MUSE_TIERS.includes(node.tier ?? '')
             ? museEffortLevels(node.tier ?? '', node.scope?.model_version ?? null, node.account ?? null)
-            : tierEffortLevels(slug, node.tier)} />
+            : tierEffortLevels(slug, node.tier, node.scope?.model_version ?? null)} />
           <DndBadge active={node.dnd} nextTurn={node.dnd_next_turn} />
           <SessionZeroBadge node={node} />
           {/* the subtree fold chevron, wearing the hidden count while

@@ -522,7 +522,7 @@ function AgentNavHost({ map, op, slug, toast, goTo, build, providers, accounts, 
     MUSE_TIERS.includes(map.get(id)?.tier ?? '')
       ? museEffortLevels(map.get(id)?.tier ?? '', map.get(id)?.scope?.model_version ?? null,
         map.get(id)?.account ?? null)
-      : tierEffortLevels(slug, map.get(id)?.tier), tree, listenersLive(map)),
+      : tierEffortLevels(slug, map.get(id)?.tier, map.get(id)?.scope?.model_version ?? null), tree, listenersLive(map)),
   // a plain click on an agent link: its chat, when it has an audience with the user
   (id: string) => { const n = map.get(id); return !!n && agentLinkChat(slug, n) })
   // the CARD's confirm — same wording, same op, same undo toast — portaled

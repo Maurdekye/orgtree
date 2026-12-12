@@ -66,6 +66,8 @@ export interface StaffingTier {
   seat: number
   provider?: string
   efforts: string[]
+  /** A Codex tier's levels by version key (each version's own model; Astra 6.3 alone has Persistent) */
+  version_efforts?: Record<string, string[]> | null
   /** Signed-in eligible accounts (accounts with room first, then limited
    *  accounts by soonest reset). Empty means this lane has no registered account
    *  rows (native-only or OpenRouter routed key). */
@@ -300,9 +302,20 @@ export function peekStaffingOptions(org: string): StaffingOptions | undefined {
  *  already loaded (the engine's per-tier `efforts`): `[]` = the model has no
  *  effort setting at all, undefined = not known (not loaded yet, or the tier is not
  *  offered here), in which case the bar shows every level. */
-export function tierEffortLevels(org: string, tier: string | undefined | null): string[] | undefined {
+export function tierEffortLevels(org: string, tier: string | undefined | null, version?: string | null): string[] | undefined {
   if (!tier) return undefined
-  return peekStaffingOptions(org)?.tiers?.find((t) => t.tier === tier)?.efforts
+  return effortLevelsFor(peekStaffingOptions(org)?.tiers?.find((t) => t.tier === tier), version)
+}
+
+/** A tier row's levels for the version a seat runs or a picker names: empty
+ *  = latest, the tier's own; a pinned version, its own list where the engine
+ *  gives one (Codex), else the tier's without Persistent, which only a model
+ *  known to list it offers (Astra 6.3; user 2026-12-12). */
+export function effortLevelsFor(row: Pick<StaffingTier, 'efforts' | 'version_efforts'> | undefined,
+  version?: string | null): string[] | undefined {
+  if (!row) return undefined
+  if (!version) return row.efforts
+  return row.version_efforts?.[version] ?? row.efforts?.filter((l) => l !== 'persistent')
 }
 
 /** Begin loading ONE ticket's staffing context, from a docket row's hover or

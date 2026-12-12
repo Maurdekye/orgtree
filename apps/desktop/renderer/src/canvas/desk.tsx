@@ -4170,13 +4170,13 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
           effortLevels={MUSE_TIERS.includes(node.tier ?? '')
             ? museEffortLevels(node.tier ?? '', node.scope?.model_version ?? null,
               node.pending_account?.account ?? node.account ?? null)
-            : tierEffortLevels(slug, node.tier)} />
+            : tierEffortLevels(slug, node.tier, node.scope?.model_version ?? null)} />
         <QueuedFastBadge node={node} />
         {node.pending_effort && <EffortLevelBadge node={node}
           effortLevels={MUSE_TIERS.includes(node.tier ?? '')
             ? museEffortLevels(node.tier ?? '', node.scope?.model_version ?? null,
               node.pending_account?.account ?? node.account ?? null)
-            : tierEffortLevels(slug, node.tier)} />}
+            : tierEffortLevels(slug, node.tier, node.scope?.model_version ?? null)} />}
         <DndBadge active={node.dnd} nextTurn={node.dnd_next_turn} />
         <SessionZeroBadge node={node} />
         </DeskMetaRow>
@@ -5636,7 +5636,7 @@ export function AgentEffortButton({ node, slug, toast }: { node: CanvasNode; slu
       // (an account change queued behind a turn: the next turn's), its pin's
       levels={MUSE_TIERS.includes(node.tier ?? '')
         ? museEffortLevels(node.tier ?? '', node.scope?.model_version ?? null, node.pending_account?.account ?? node.account ?? null)
-        : tierEffortLevels(slug, node.tier)}
+        : tierEffortLevels(slug, node.tier, node.scope?.model_version ?? null)}
       onSet={(lvl) => saveScope(slug, node.id, { effort: lvl })
         // Quick chat's effort follows the last level selected by hand
         .then((r) => { rememberEffort(slug, lvl); toast([effortChangeToast(node.id, lvl, r)]) })
