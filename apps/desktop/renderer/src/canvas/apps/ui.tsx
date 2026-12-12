@@ -10,7 +10,7 @@ import {useContextMenu,type MenuEntry} from '../contextmenu'
 import {windowExitStarted} from '../../windowlayout'
 import {customAppsRequest} from '../../api'
 import {activateApps,changeApps,createdAt,isRunning,loadAppsMenu,markAppsSeen,useApps} from './store'
-import {devicePopout,setDevicePopout,useDevicePopout,useEngineHostDesktop} from './devicepopout'
+import {devicePopout,lastDocked,rememberDocked,setDevicePopout,useDevicePopout,useEngineHostDesktop} from './devicepopout'
 import {samplePanels,syncPanelRuntime,usePanelCpu} from './runtime'
 import {PanelHtml} from './host'
 import {usePanelMotion,type PanelMotion} from './motion'
@@ -256,8 +256,10 @@ function PanelWindow({slug,panel,app,motion}:{slug:string;panel:CustomPanel;app:
   // fixed at the record's x/y that looked pinned (m4691725be7a7) but had no drag
   // and an unlit pin.
   // In its own window the surface is popped out whatever the record says; out of it (its window not open yet, closed, or
-  // another device's view) it is where the record has it; an agent's popout record has no other place, so centered.
-  const docked=agentSet?{...panel.placement,mode:'float' as const}:panel.placement
+  // another device's view) it is where the record has it. An agent's popout record has no place for a desktop that does
+  // not open it: there the panel stays where this desktop last showed it, else centered (ruling m06ebcaa35ff3).
+  if(!agentSet)rememberDocked(slug,panel.id,panel.placement)
+  const docked=agentSet?lastDocked(slug,panel.id)??{...panel.placement,mode:'float' as const}:panel.placement
   const p=popout&&out?{...panel.placement,mode:'popout' as const}:docked
   // Visible => running is enforced by the caller; a hidden running copy stays
   // mounted, parked. A window pin lives in the org's pin layer with pinned
@@ -277,13 +279,16 @@ function PanelWindow({slug,panel,app,motion}:{slug:string;panel:CustomPanel;app:
     <MovableSurface org={slug} kind={'custom-app:'+panel.id} title={app.name+' · '+panel.label} anchor={pinned?pinLayerFor(slug):undefined} parked={parked} preserveFrames windowed={popout&&!stopping}
       // the panel's own box, without the scale of a zoom-in that has just begun (it keeps its centre)
       sourceBox={()=>{const f=frame.current,r=f?.getBoundingClientRect();if(!f||!r)return null;const w=f.offsetWidth||r.width,h=f.offsetHeight||r.height;return {x:r.x+(r.width-w)/2,y:r.y+(r.height-h)/2,w,h}}} exactSourceBox
-      onDismiss={()=>{if(!stopping&&!windowExitStarted())void changeApps(slug,{action:'panel_update',panel:panel.id,expected_rev:latest.current.rev,open:false}).catch(()=>{})}}
-      onDetached={(detached,reason)=>{setOut(detached);if(stopping||windowExitStarted()||reason==='close')return;const current=latest.current
+      // No onDismiss: closing the native window (the system's close, pagehide, the closed-window poll) is a Return, this
+      // device's own like the pop-out, and writes nothing shared (ruling m06ebcaa35ff3). The header's Hide stays the
+      // shared hide (the panel keeps running).
+      onDetached={detached=>{setOut(detached);if(stopping||windowExitStarted())return;const current=latest.current
         // popping out is this device's (opened again after Power off, it is already): nothing goes to the record
         if(detached){if(!(current.placement.mode==='popout'&&hosting.current))setDevicePopout(slug,panel.id,true);return}
-        // Return is this device's too; only an agent's popout record, on the host that showed it, gets its placement back
+        // Return, or closing its window, is this device's too; only an agent's popout record, on the host that showed it,
+        // gets a placement back (else that host would open it again at once): the one this desktop last showed, else centered
         if(devicePopout(slug,panel.id))setDevicePopout(slug,panel.id,false)
-        if(current.placement.mode==='popout'&&hosting.current)void changeApps(slug,{action:'panel_update',panel:panel.id,expected_rev:current.rev,placement:{...current.placement,mode:'float'}}).catch(()=>{})
+        if(current.placement.mode==='popout'&&hosting.current)void changeApps(slug,{action:'panel_update',panel:panel.id,expected_rev:current.rev,placement:lastDocked(slug,panel.id)??{...current.placement,mode:'float'}}).catch(()=>{})
       }} minDimensions={{width:160,height:120}}>
       <PanelBody slug={slug} app={app} panel={effective} shown={shown} behind={centered&&behind} layer={pinned?{bounds,z:layout.z,key:layout.key}:null} frame={frame} motion={motion}/>
     </MovableSurface>

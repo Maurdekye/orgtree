@@ -13,6 +13,7 @@
 import { useSyncExternalStore } from 'react'
 import { onAppValue } from '../../appfeed'
 import type { RemoteView } from '../../remotes'
+import type { AppPlacement } from './types'
 
 const KEY = 'orgtree.apps.popout.'
 const listeners = new Set<() => void>()
@@ -35,6 +36,23 @@ export function setDevicePopout(slug: string, panel: string, out: boolean): void
 }
 export function useDevicePopout(slug: string, panel: string): boolean {
   return useSyncExternalStore(subscribe, () => devicePopout(slug, panel), () => false)
+}
+// The placement this desktop last showed the panel at while its record did not say popout. An agent's popout record
+// carries no placement of its own for a desktop that does not open it (a remote client): that desktop keeps showing the
+// panel where it was, pinned at the same place or centered (@coordinator-opus ruling 2026-12-12 m06ebcaa35ff3), and is
+// centered only when it never saw another placement. Kept in this origin's storage, as the pop-out is.
+const DOCKED = 'orgtree.apps.docked.'
+const dockedFallback = new Map<string, string>()
+export function lastDocked(slug: string, panel: string): AppPlacement | null {
+  const k = DOCKED + slug + '/' + panel
+  let raw: string | null
+  try { raw = localStorage.getItem(k) } catch { raw = dockedFallback.get(k) ?? null }
+  try { const p = raw ? JSON.parse(raw) as AppPlacement : null; return p && (p.mode === 'float' || p.mode === 'window') ? p : null } catch { return null }
+}
+export function rememberDocked(slug: string, panel: string, placement: AppPlacement): void {
+  if (placement.mode === 'popout') return
+  const k = DOCKED + slug + '/' + panel, raw = JSON.stringify(placement)
+  try { if (localStorage.getItem(k) !== raw) localStorage.setItem(k, raw) } catch { dockedFallback.set(k, raw) }
 }
 // another window of this desktop changed it
 if (typeof window !== 'undefined') window.addEventListener('storage', e => { if (e.key === null || e.key.startsWith(KEY)) notify() })
