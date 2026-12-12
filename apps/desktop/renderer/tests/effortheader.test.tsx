@@ -182,7 +182,8 @@ test('§1g the level list is the composer control\'s list, in order', () => {
   // 20:01Z) it is every name any harness exposes, lowest first, as the
   // engine's catalog::EFFORT_ORDER; each tier offers its own subset, and a
   // bar that does not know its tier's levels yet offers Claude Code's five.
-  assert.deepEqual([...EFFORT_LEVELS], ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+  // Persistent (Astra 6.3, user 2026-12-12) is Codex's level above max.
+  assert.deepEqual([...EFFORT_LEVELS], ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'persistent'])
   assert.deepEqual([...DEFAULT_EFFORT_LEVELS], ['low', 'medium', 'high', 'xhigh', 'max'])
 })
 
