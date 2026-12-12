@@ -1478,7 +1478,12 @@ pub fn effort_names(st: &State, tier: &str) -> Option<Vec<String>> {
     let t = catalog::tier(tier)?;
     match t.provider {
         catalog::CLAUDE => Some(names(catalog::EFFORTS)),
-        catalog::OPENAI => st.codex_efforts.get(t.model).cloned(),
+        // the tier's model's own list; one Codex doesn't list yet (an older CLI) takes the newest listed version's,
+        // without Persistent, which reaches only a model whose own row names it
+        catalog::OPENAI => st.codex_efforts.get(t.model).cloned().or_else(|| {
+            t.versions.iter().find_map(|(_, m)| st.codex_efforts.get(*m))
+                .map(|n| n.iter().filter(|l| *l != "persistent").cloned().collect())
+        }),
         catalog::GOOGLE => Some(catalog::EFFORTS.iter().filter(|e| catalog::antigravity_effort(t.tier, e) == **e).map(|e| e.to_string()).collect()),
         catalog::MUSE => {
             let row = st.muse_probe.as_ref().and_then(|d| d.probe.catalog.as_ref()).and_then(|c| c.offered(t.model))?;

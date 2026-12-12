@@ -140,17 +140,18 @@ fn efforts(t: &catalog::Tier, state: &crate::providers::State) -> Vec<&'static s
 }
 
 /// A Codex tier's levels by version key, each from that version's own model (`model_effort_names`: a version
-/// Codex doesn't list yet never offers Persistent), so a picker set to a version shows only its levels. Null for
-/// other providers and single-version tiers.
+/// Codex doesn't list yet never offers Persistent), so a picker set to a version shows only its levels. A version
+/// with no levels known (no Codex data) is left out, so a picker treats it as unknown, never as "no effort". Null
+/// for other providers and single-version tiers.
 #[logged]
 fn version_efforts(t: &catalog::Tier, state: &crate::providers::State) -> Value {
     if t.provider != catalog::OPENAI || t.versions.len() < 2 {
         return Value::Null;
     }
-    let by: serde_json::Map<String, Value> = t.versions.iter().map(|(key, model)| {
-        let names = crate::providers::model_effort_names(state, t.tier, model).unwrap_or_default();
+    let by: serde_json::Map<String, Value> = t.versions.iter().filter_map(|(key, model)| {
+        let names = crate::providers::model_effort_names(state, t.tier, model)?;
         let levels: Vec<&str> = catalog::EFFORT_ORDER.iter().copied().filter(|e| names.iter().any(|n| n == e)).collect();
-        (key.to_string(), json!(levels))
+        Some((key.to_string(), json!(levels)))
     }).collect();
     Value::Object(by)
 }
