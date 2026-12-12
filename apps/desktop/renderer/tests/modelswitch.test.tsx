@@ -109,9 +109,10 @@ for (const [tier, version] of [['pro', '3.1']]) {
   })
 }
 
-// Sol 6.2 and Astra 6.2 (USER 2026-11-17 md06e7aabe0e3) lead their tiers' versions; Astra seats at 8 ($8 input)
+// Sol 6.2 (USER 2026-11-17 md06e7aabe0e3) and Astra 6.3 (USER 2026-12-12 m85d3b970dfb0) lead their tiers' versions;
+// Astra seats at 8 ($8 input)
 for (const [tier, seat, latest, older] of [
-  ['sol', 2, '6.2', ['6.1', '6', '5.6']], ['astra', 8, '6.2', ['6']], ['terra', 1, '6.1', ['5.6']],
+  ['sol', 2, '6.2', ['6.1', '6', '5.6']], ['astra', 8, '6.3', ['6.2', '6']], ['terra', 1, '6.1', ['5.6']],
   ['luna', 0.1, '6', ['5.6']]] as const) {
   configTest(`${tier} offers ${latest} by default and older versions inside one tier`, async (mount) => {
     const { el, ops } = await mount({ node: { ...node(tier), seat },

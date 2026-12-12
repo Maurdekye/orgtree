@@ -13,7 +13,7 @@ syncFastModes([{ tiers: [row('fable', { legacy_version: '5.1' }), row('opus'),
 test('the blank option is always latest: on a seat, on a move into a tier, on a retired seat', () => {
   assert.equal(blankVersionLabel('fable'), 'latest (5.2)')
   assert.equal(blankVersionLabel('sol'), 'latest (6.2)')
-  assert.equal(blankVersionLabel('astra'), 'latest (6.2)')
+  assert.equal(blankVersionLabel('astra'), 'latest (6.3)')
   assert.match(blankVersionLabel('opus'), /^latest \(/)
 })
 test('an explicit version in the gear saves that pin', () => {
