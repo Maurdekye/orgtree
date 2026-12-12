@@ -997,6 +997,27 @@ mod hire_at_limit_tests {
 mod version_effort_tests {
     use super::*;
 
+    /// `orgtree_list_tiers` gives each tier the staffing options' levels: `efforts` plus a Codex tier's
+    /// `version_efforts`; a Codex tier with no levels known says null (unknown), never [] (4.11.1, @ticket
+    /// persistent-effort-missing-from-orgtree-tool-effo).
+    #[test]
+    fn list_tiers_effort_fields_are_the_staffing_options_levels() {
+        let mut st = crate::providers::State::default();
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        st.codex_efforts.insert("gpt-6.3-astra".into(), names(&["low", "medium", "high", "xhigh", "max", "persistent"]));
+        st.codex_efforts.insert("gpt-6.2-astra".into(), names(&["low", "medium", "high", "xhigh", "max"]));
+        let astra = catalog::tier("astra").unwrap();
+        let f = effort_fields(astra, efforts(astra, &st), version_efforts(astra, &st));
+        assert_eq!(f["efforts"], json!(["low", "medium", "high", "xhigh", "max", "persistent"]));
+        assert_eq!(f["version_efforts"]["6.2"], json!(["low", "medium", "high", "xhigh", "max"]));
+        let none = crate::providers::State::default();
+        assert_eq!(effort_fields(astra, efforts(astra, &none), version_efforts(astra, &none))["efforts"], Value::Null);
+        let opus = catalog::tier("opus").unwrap();
+        let f = effort_fields(opus, efforts(opus, &none), version_efforts(opus, &none));
+        assert_eq!(f["efforts"], json!(catalog::EFFORTS));
+        assert_eq!(f["version_efforts"], Value::Null);
+    }
+
     /// A Codex tier's row lists each version's own levels, so a picker set to an older version never offers a newer
     /// one's Persistent; a version Codex doesn't list yet gets the tier's levels without Persistent (USER 2026-12-12
     /// m0dd588d2c6c4; @integ-sol-d's bounce m81a2013916a3).
