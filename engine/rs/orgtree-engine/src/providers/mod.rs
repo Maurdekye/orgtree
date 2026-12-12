@@ -1770,6 +1770,22 @@ mod model_version_tests {
         assert_eq!(model_effort_names(&st, "opus", "claude-opus-5-5"), effort_names(&st, "opus"));
     }
 
+    /// A Codex too old to list the tier's latest model (0.166.0 lists Astra 6.2 but not 6.3) still gives that tier
+    /// levels: the newest listed version's, without Persistent, never none (USER 2026-12-12 mf1de26fe1990).
+    #[test]
+    fn an_unlisted_latest_codex_model_takes_the_newest_listed_versions_levels() {
+        let mut st = State::default();
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        st.codex_efforts.insert("gpt-6.2-astra".into(), names(&["low", "medium", "high", "xhigh", "max"]));
+        st.codex_efforts.insert("gpt-6-astra".into(), names(&["low", "medium", "high"]));
+        let want = Some(names(&["low", "medium", "high", "xhigh", "max"]));
+        assert_eq!(effort_names(&st, "astra"), want);
+        assert_eq!(model_effort_names(&st, "astra", "gpt-6.3-astra"), want);
+        st.codex_efforts.insert("gpt-6.2-astra".into(), names(&["low", "medium", "high", "xhigh", "max", "persistent"]));
+        assert_eq!(effort_names(&st, "astra"), want, "an unlisted model never takes Persistent from another");
+        assert_eq!(effort_names(&State::default(), "astra"), None, "no data at all stays unknown");
+    }
+
     /// Persistent is sent only when the model's own capability row lists it: with no discovery data (a failed probe,
     /// a signed-out login) a saved Persistent launches as max, so its 24-hour turn never starts on a model that may
     /// lack it; other levels still go unchanged (@integ-sol-d's docs-gate review m9ddbf1a441fa).

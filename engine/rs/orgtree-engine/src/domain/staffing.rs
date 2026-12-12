@@ -1011,4 +1011,20 @@ mod version_effort_tests {
         assert_eq!(v["6"], json!(["low", "medium", "high", "xhigh", "max"]), "unlisted: the tier's, never Persistent");
         assert_eq!(version_efforts(catalog::tier("opus").unwrap(), &st), Value::Null, "only Codex tiers");
     }
+
+    /// Codex 0.166.0 lists Astra 6.2 but not 6.3: the tier's levels and 6.3's are 6.2's (no Persistent), never an
+    /// empty list, which the pickers read as "no effort setting" (USER 2026-12-12 mf1de26fe1990). With no data at all a
+    /// version is left out (unknown), not given [].
+    #[test]
+    fn an_unlisted_latest_version_is_never_given_no_levels() {
+        let mut st = crate::providers::State::default();
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        st.codex_efforts.insert("gpt-6.2-astra".into(), names(&["low", "medium", "high", "xhigh", "max"]));
+        let astra = catalog::tier("astra").unwrap();
+        let five = ["low", "medium", "high", "xhigh", "max"];
+        assert_eq!(efforts(astra, &st), five.to_vec());
+        assert_eq!(version_efforts(astra, &st)["6.3"], json!(five));
+        let none = version_efforts(astra, &crate::providers::State::default());
+        assert!(none.get("6.3").is_none() && none.get("6.2").is_none(), "no data: unknown, not []: {none}");
+    }
 }
