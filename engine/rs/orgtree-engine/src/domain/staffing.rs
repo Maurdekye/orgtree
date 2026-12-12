@@ -27,6 +27,8 @@ struct Offer {
     seat: f64,
     provider: &'static str,
     efforts: Vec<&'static str>,
+    /// a Codex tier's levels by version key (`version_efforts`), else null
+    version_efforts: Value,
 }
 
 /// Tiers this build can run for a new hire: each installed, enabled CLI's
@@ -53,13 +55,14 @@ fn runnable_tiers(engine: &Engine, org_slug: &str) -> Vec<Offer> {
             _ => false,
         })
         .map(|t| Offer { tier: t.tier.to_string(), seat: t.seat, provider: t.provider,
-                         efforts: if t.provider == catalog::MUSE { muse_efforts(engine, t) } else { efforts(t, &st) } })
+                         efforts: if t.provider == catalog::MUSE { muse_efforts(engine, t) } else { efforts(t, &st) },
+                         version_efforts: version_efforts(t, &st) })
         .collect();
     let key_set = engine.settings.get().pointer("/openrouter/key_set").and_then(Value::as_bool).unwrap_or(false);
     if key_set && engine.settings.provider_enabled(catalog::OPENROUTER)
         && host_for(engine, org_slug, "", catalog::OPENROUTER) {
         for (tier, seat, _) in engine.providers.openrouter_tiers() {
-            out.push(Offer { tier, seat, provider: catalog::OPENROUTER, efforts: catalog::EFFORTS.to_vec() });
+            out.push(Offer { tier, seat, provider: catalog::OPENROUTER, efforts: catalog::EFFORTS.to_vec(), version_efforts: Value::Null });
         }
     }
     // the offered models of every enabled language model server whose harness is
@@ -70,7 +73,7 @@ fn runnable_tiers(engine: &Engine, org_slug: &str) -> Vec<Offer> {
                 .map(|(s, _)| crate::harnesses::installed(engine, s["harness"].as_str().unwrap_or("claude-code")))
                 .unwrap_or(false);
             if harness_ok {
-                out.push(Offer { tier, seat, provider: catalog::LANGSERVER, efforts: Vec::new() });
+                out.push(Offer { tier, seat, provider: catalog::LANGSERVER, efforts: Vec::new(), version_efforts: Value::Null });
             }
         }
     }
@@ -134,6 +137,22 @@ fn host_ready(engine: &Engine, provider: &str) -> bool {
 fn efforts(t: &catalog::Tier, state: &crate::providers::State) -> Vec<&'static str> {
     let names = crate::providers::effort_names(state, t.tier).unwrap_or_default();
     catalog::EFFORT_ORDER.iter().copied().filter(|e| names.iter().any(|n| n == e)).collect()
+}
+
+/// A Codex tier's levels by version key, each from that version's own model (`model_effort_names`: a version
+/// Codex doesn't list yet never offers Persistent), so a picker set to a version shows only its levels. Null for
+/// other providers and single-version tiers.
+#[logged]
+fn version_efforts(t: &catalog::Tier, state: &crate::providers::State) -> Value {
+    if t.provider != catalog::OPENAI || t.versions.len() < 2 {
+        return Value::Null;
+    }
+    let by: serde_json::Map<String, Value> = t.versions.iter().map(|(key, model)| {
+        let names = crate::providers::model_effort_names(state, t.tier, model).unwrap_or_default();
+        let levels: Vec<&str> = catalog::EFFORT_ORDER.iter().copied().filter(|e| names.iter().any(|n| n == e)).collect();
+        (key.to_string(), json!(levels))
+    }).collect();
+    Value::Object(by)
 }
 
 /// Whether some Muse login offers `tier`: the user's own, or a registered,
@@ -364,7 +383,7 @@ pub async fn quick_preview(engine: &Engine, org: &OrgHandle, slug: &str) -> Resu
     let models: Vec<Value> = runnable_tiers(engine, &org.slug)
         .into_iter()
         .filter_map(|t| {
-            let mut m = json!({ "tier": t.tier, "seat": t.seat, "efforts": t.efforts });
+            let mut m = json!({ "tier": t.tier, "seat": t.seat, "efforts": t.efforts, "version_efforts": t.version_efforts });
             if !request {
                 let accounts = if accountless(t.provider) { Vec::new() } else { eligible_accounts(engine, &t.tier, &org.slug) };
                 let signed_in = host_for(engine, &org.slug, &t.tier, t.provider)
@@ -755,7 +774,7 @@ pub fn options(engine: &Engine, org_slug: &str) -> Value {
             }
             let mut row = json!({
                 "tier": t.tier, "seat": t.seat, "provider": t.provider, "efforts": t.efforts,
-                "accounts": accounts, "default_ok": signed_in, "native_ok": native_ok, "by_room": by_room
+                "version_efforts": t.version_efforts, "accounts": accounts, "default_ok": signed_in, "native_ok": native_ok, "by_room": by_room
             });
             if let Some(nl) = &native_limit {
                 row["native_limit_warning"] = nl.to_json();

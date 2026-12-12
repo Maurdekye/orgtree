@@ -1507,11 +1507,13 @@ pub fn check_effort(engine: &Engine, tier: &str, level: &str) -> anyhow::Result<
 
 /// `effort_names` for the exact model a seat runs: a Codex model's own
 /// `model/list` levels (a pinned older version lacks a newer one's, such as
-/// Astra 6.3's Persistent), else the tier's.
+/// Astra 6.3's Persistent). A Codex model the list doesn't name takes the
+/// tier's levels without Persistent, which reaches only a model known to list it.
 #[logged]
 pub fn model_effort_names(st: &State, tier: &str, model: &str) -> Option<Vec<String>> {
     match catalog::tier(tier) {
-        Some(t) if t.provider == catalog::OPENAI => st.codex_efforts.get(model).cloned().or_else(|| effort_names(st, tier)),
+        Some(t) if t.provider == catalog::OPENAI => st.codex_efforts.get(model).cloned()
+            .or_else(|| effort_names(st, tier).map(|n| n.into_iter().filter(|l| l != "persistent").collect())),
         _ => effort_names(st, tier),
     }
 }
