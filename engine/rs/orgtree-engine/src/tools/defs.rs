@@ -521,10 +521,10 @@ static OPTIONS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
 });
 const VIS: &[&str] = &["self", "team", "subtree", "full"];
 const PM: &[&str] = &["default", "acceptEdits", "bypassPermissions"];
-/// Every level name a harness exposes (`catalog::EFFORT_ORDER`), and "" to
-/// inherit; each tier takes its own harness and model's names (user
-/// 2026-10-12), which the staffing options list and the engine checks.
-const EFFORT: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max", ""];
+/// Every level name a harness exposes (`catalog::EFFORT_ORDER`, Persistent
+/// included), and "" to inherit; each tier takes its own harness and model's
+/// names (user 2026-10-12), which `orgtree_list_tiers` lists and the engine checks.
+const EFFORT: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max", "persistent", ""];
 
 /// What `add_dirs` does on each tool: a hire (and staff) sets the starting
 /// list, a rehire replaces the list, a retool adds (user ruling 2026-10-10).
@@ -546,7 +546,7 @@ fn scope_props(dirs: &str) -> Value {
         "org_visibility": { "type": "string", "enum": VIS },
         "permission_mode": { "type": "string", "enum": PM },
           "effort": { "type": "string", "enum": EFFORT,
-              "description": "a level its tier's own harness and model name (staffing options list them per tier); \"\" inherits" },
+              "description": "a level its tier's own harness and model name (orgtree_list_tiers lists them per tier and version; persistent only where listed); \"\" inherits" },
           "fast_mode": { "type": "boolean", "description": "next-turn speed; unsupported true refuses. Hire omission uses org tier default; rehire/retool omission keeps saved speed" },
         "account": { "type": "string", "description": "provider account id (default: inherited)" },
         "account_fallback": { "type": "boolean", "description": "move to another account of the same provider when this one hits its usage limit" },
@@ -822,7 +822,7 @@ fn build_tool_usage() -> Value {
 #[inline(never)]
 #[nolog]
 fn build_tool_list_tiers() -> Value {
-    tool("orgtree_list_tiers", "List tiers/prices; refresh rechecks logins (runtime).", json!({
+    tool("orgtree_list_tiers", "List tiers/prices and each tier's effort levels (per version for Codex); refresh rechecks logins (runtime).", json!({
         "refresh":{"type":"boolean","description":"default false; coalesced provider discovery, runtime required"}
     }), &[])
 }
@@ -2178,6 +2178,18 @@ mod builder_stack_tests {
     #[test]
     fn reply_selection_all_tool_json_matches_pre_split_snapshot() {
         let mut expected: serde_json::Value = serde_json::from_slice(include_bytes!("../../testdata/tool-cards-c89111b.json")).unwrap();
+        // 4.11.1 (@ticket persistent-effort-missing-from-orgtree-tool-effo): the four effort enums name Persistent, and
+        // the description points at orgtree_list_tiers, which now lists each tier's levels. Nothing else changes.
+        let mut effort_cards = 0;
+        for card in expected.as_array_mut().unwrap() {
+            if let Some(effort) = card["inputSchema"]["properties"].get_mut("effort") {
+                assert_eq!(effort["enum"], json!(["none","minimal","low","medium","high","xhigh","max",""]));
+                *effort = json!({ "type": "string", "enum": super::EFFORT,
+                    "description": "a level its tier's own harness and model name (orgtree_list_tiers lists them per tier and version; persistent only where listed); \"\" inherits" });
+                effort_cards += 1;
+            }
+        }
+        assert_eq!(effort_cards, 4, "hire, rehire, retool, staff");
         // USER 2026-11-19 mf0951505ba87: orgtree_unstick is called orgtree_thaw. Same place, same schema.
         let thaw = expected.as_array_mut().unwrap().iter_mut().find(|card| card["name"] == "orgtree_unstick").unwrap();
         thaw["name"] = serde_json::json!("orgtree_thaw");
@@ -2579,7 +2591,7 @@ mod builder_stack_tests {
         let at = expected.as_array().unwrap().iter().position(|c| c["name"] == "orgtree_cheap_compact").unwrap() + 1;
         expected.as_array_mut().unwrap().insert(at, super::build_tool_compact());
         let tiers = expected.as_array_mut().unwrap().iter_mut().find(|c| c["name"] == "orgtree_list_tiers").unwrap();
-        tiers["description"] = serde_json::json!("List tiers/prices; refresh rechecks logins (runtime).\nGuide: orgtree-tool-list-tiers.");
+        tiers["description"] = serde_json::json!("List tiers/prices and each tier's effort levels (per version for Codex); refresh rechecks logins (runtime).\nGuide: orgtree-tool-list-tiers.");
         tiers["inputSchema"]["properties"]["refresh"] = serde_json::json!({"type":"boolean","description":"default false; coalesced provider discovery, runtime required"});
         // Approved 4.4.4 selection-reply contract: identity strings/objects
         // remain nested unchanged; the additive wrapper is covered separately.

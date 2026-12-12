@@ -663,17 +663,21 @@ pub async fn list_tiers(engine: &Arc<Engine>, args: &Value) -> Result<Done> {
         if !engine.settings.provider_enabled(t.provider) {
             continue;
         }
-        out.push(tier_entry(t));
+        let mut entry = tier_entry(t);
+        if let (Some(e), Value::Object(f)) = (entry.as_object_mut(), crate::domain::staffing::tier_effort_fields(engine, t)) {
+            e.extend(f);
+        }
+        out.push(entry);
     }
     for (tier, seat, model) in engine.providers.openrouter_tiers() {
-        out.push(json!({ "tier": tier, "provider": "OpenRouter", "seat": seat, "model": model }));
+        out.push(json!({ "tier": tier, "provider": "OpenRouter", "seat": seat, "model": model, "efforts": catalog::EFFORTS }));
     }
     // the models offered on the user's own servers: local, nothing billed
     if engine.settings.provider_enabled(catalog::LANGSERVER) {
         for (tier, seat, model, _, server) in crate::langserver::tiers(engine) {
             let context = crate::langserver::route_of(engine, &tier).map(|(_, m)| crate::langserver::context_of(&m));
             out.push(json!({ "tier": tier, "provider": "Language model server", "seat": seat, "model": model,
-                             "server": server, "context": context }));
+                             "server": server, "context": context, "efforts": [] }));
         }
     }
     Done::json(&json!({ "tiers": out, "seat_floor": catalog::SEAT_FLOOR }))

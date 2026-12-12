@@ -156,6 +156,23 @@ fn version_efforts(t: &catalog::Tier, state: &crate::providers::State) -> Value 
     Value::Object(by)
 }
 
+/// The effort fields `orgtree_list_tiers` gives a built-in tier: the staffing options' `efforts` and
+/// `version_efforts`, from the same data.
+#[logged]
+pub(crate) fn tier_effort_fields(engine: &Engine, t: &catalog::Tier) -> Value {
+    let st = engine.providers.state.load();
+    let levels = if t.provider == catalog::MUSE { muse_efforts(engine, t) } else { efforts(t, &st) };
+    effort_fields(t, levels, version_efforts(t, &st))
+}
+
+/// A Codex tier with no levels known (no discovery data) says null, unknown: every Codex model has levels, so []
+/// would wrongly read as "no effort setting".
+#[nolog]
+fn effort_fields(t: &catalog::Tier, levels: Vec<&str>, version_efforts: Value) -> Value {
+    let efforts = if t.provider == catalog::OPENAI && levels.is_empty() { Value::Null } else { json!(levels) };
+    json!({ "efforts": efforts, "version_efforts": version_efforts })
+}
+
 /// Whether some Muse login offers `tier`: the user's own, or a registered,
 /// enabled one, by its own catalog as last read.
 #[logged]
