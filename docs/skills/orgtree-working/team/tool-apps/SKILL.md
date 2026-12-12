@@ -403,9 +403,13 @@ copying JSON to another panel/import does not copy authority. Native grants and
 paths stay outside portable data. Media is byte-range streamed up to256MiB;
 the exact media GET route uses an asset ticket of the running panel, never a root credential.
 No DB transaction spans disk IO or playback. Paths reject traversal/reparse links;
-chunk allocation is bounded64KiB. Limits:128 persisted grants/app,1024 refs/panel,
-4096 pending/temporary/media records per engine; prompts expire120s and host
-sessions/media tickets expire within30min. File calls share the app rate budget.
+chunk allocation is bounded at 64 KiB. Limits: 128 persisted grants/app,
+2,147,483,647 (2^31 - 1) persisted file references/panel, and 4,096 records
+engine-wide per in-memory class (Allow-once temporary file references, Allow-once
+file scopes, pending file permission prompts, and active media tickets, with 64
+newest media tickets per panel); prompts expire after 120 s, host sessions last
+30 min (renewal keeps links), and media tickets live with their running panel.
+File calls share the app rate budget.
 
 The SDK also has files.grant('orgtree'|'folder'|'computer','read'|'write'), returning
 opaque roots; files.list(directory,{after,limit}), files.collection(root,options),

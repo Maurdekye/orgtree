@@ -270,8 +270,12 @@ single file, a folder with descendants, this org's scratch/uploads/retained-deli
 collection, or the whole computer. Whole-computer access uses your user account
 (your Windows user on Windows) without elevation and can include private files/settings; prefer a narrower folder.
 Allow once lasts while the panel runs, hidden or popped out included; Always
-allow remembers that file or collection. Deny saves a refusal; Cancel leaves grants unchanged.
-Imported apps and replaced code have no remembered grants.
+allow remembers that file or collection. Each panel can remember up to
+2,147,483,647 (2^31 - 1) persisted file references (under Always allow or
+default org-collection access), while Allow-once temporary file references stay
+in memory under a 4,096 engine-wide cap across running panels. Deny saves a
+refusal; Cancel leaves grants unchanged. Imported apps and replaced code have
+no remembered grants.
 
 App settings → Permissions → Files shows Read files and remembered scopes with
 Revoke. Separate Read files and Write files controls govern distinct grants.

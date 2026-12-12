@@ -409,6 +409,9 @@ Windows user on Windows) can reach, without elevation. Prefer a chosen folder wh
 
 For files, Allow once lasts while this panel runs, hidden or popped out included.
 Always allow remembers the selected file or org collection for this app.
+Each panel can remember up to 2,147,483,647 (2^31 - 1) persisted file references
+(under Always allow or default org-collection access), while Allow once temporary
+file references stay in memory under a 4,096 engine-wide cap across running panels.
 The app can keep an opaque file reference in its saved panel state. On reopening
 that same panel it requests a fresh playback link, so a remembered video loads
 without another file selection. Video/audio uses byte ranges, up to256MiB,

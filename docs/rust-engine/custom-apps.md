@@ -474,9 +474,16 @@ Migration0065 adds separate read/write modes and folder/computer scopes. Existin
 grants remain read-only. Native consent warns about whole-computer access under the
 current Windows user, without elevation (its readable-data-plus-mail.send warning went
 with mail.send, USER 2026-10-26). A chosen folder covers descendants; links/reparse points are refused.
-Read and write remain separately overridable capabilities. Grant limits128/app,
-refs1024/panel, registry4096/class; prompts120s, host sessions30min (renewal
-keeps links); media tickets live with their running panel, 64 per panel.
+Read and write remain separately overridable capabilities. Grant limits 128/app,
+persisted refs 2,147,483,647 (2^31 - 1, `PANEL_REFS_MAX`) per panel (USER
+2026-12-12 `mcd180345377d` + `me3ef2f33bd58`), and `REGISTRY_MAX` 4,096
+engine-wide per in-memory class (Allow-once temporary file references, Allow-once
+file scopes, pending file prompts, and active media tickets); prompts 120s, host
+sessions 30min (renewal keeps links); media tickets live with their running
+panel, 64 per panel. Migration `0103_custom_app_file_refs_lookup` indexes
+`ot.custom_app_file_refs (org_id, app_id, panel_id, app_rev, grant_id, md5(path))`
+so `stored_reference()` deduplicates by `md5(path)` + exact `path` without
+scanning the panel's references while keeping the per-panel `count(*)` check exact.
 
 files.grant(scope,mode) requests native consent for orgtree/folder/computer and
 read/write. It returns opaque directory roots; persist these in that panel's
