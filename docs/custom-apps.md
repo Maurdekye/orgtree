@@ -93,9 +93,11 @@ panel and exact events, but it lists a topic filter as if it were an exact event
 and shows a topic listener without its name; update it to use topics.
 Downgrading a host computer to an earlier Orgtree leaves stored topic-only
 listeners armed in place but silent while exact-event listeners keep working.
-Whole-app export omits `filter` when `false` so apps without topic filters still
-import into older Orgtree versions, whereas an export declaring `filter:true` is
-rejected by an older version's strict import schema. Because a panel's History
+Whole-app export omits `filter` when `false`, so an export with only exact event
+declarations whose names fit the older 80-character limit still imports into
+older Orgtree versions; an older version rejects an export declaring
+`filter:true` (strict declaration schema) or any declaration name over 80
+characters. Because a panel's History
 keeps its newest 256 rows across all fired events and start/stop entries, a busy
 topic pushes older fires and start/stop rows out sooner (its name filter still
 finds one name's retained fires, and retained replays add no History rows). A

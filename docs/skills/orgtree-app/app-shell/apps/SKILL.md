@@ -59,7 +59,8 @@ characters, and descriptions up to 1,000 characters. Entries without `filter`
 compatibility; a `filter:true` declaration admits any concrete matching name up
 to 2,048 characters (never a name holding `+` or `#`). Whole-app export/import
 and templates retain these declarations (export omits `filter` when `false`,
-while older versions' strict schema refuses an export containing `filter:true`).
+while older versions refuse an export containing `filter:true` or a declaration
+name over 80 characters).
 Declarations alone do not grant permissions, create listeners or wake agents;
 durable delivery uses explicit `app_listener` subscriptions. Message-to-panel
 `orgtree_apps action=event` / `orgtree.emit` stays separate (1–80 character

@@ -480,9 +480,10 @@ The strict provisional format is `{format:"orgtree-app",version:1,definition,
 panels:[{label,state}]}`. Unknown/version/authority fields refuse. Bundle maximum
 16MiB, saved panels maximum16; use definition-only export for a larger app.
 The existing 4 MiB HTML/2 MiB state/depth limits still apply. Export omits
-`filter` on declared events when `false`, so a bundle with only exact events
-still imports into an older Orgtree; an export declaring `filter:true` is
-rejected by an older version's strict declaration schema. No grants, sessions,
+`filter` on declared events when `false`, so a bundle with only exact event
+declarations whose names fit the older 80-character limit still imports into an
+older Orgtree; an older version rejects an export declaring `filter:true`
+(strict declaration schema) or any declaration name over 80 characters. No grants, sessions,
 credentials, links, IDs, open flags or machine geometry travel. A key named
 permissions inside a saved JSON state remains ordinary app data, never a grant.
 
