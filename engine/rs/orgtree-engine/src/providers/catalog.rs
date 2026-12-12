@@ -61,9 +61,12 @@ pub static TIERS: &[Tier] = &[
         versions: &[("5.5", "claude-haiku-5-5"), ("4.5", "claude-haiku-4-5")], letter: "H",
         context: Some(1_000_000), live_effort: true, legacy: false, conditional: false, prices: None },
     // Sol 6.2 and Astra 6.2 (USER 2026-11-17 md06e7aabe0e3; Codex CLI 0.166.0 lists both on both OpenAI accounts).
-    // Prices follow OpenAI's 6.2 API rates; Astra $8 → seat 8.
-    Tier { tier: "astra", provider: OPENAI, seat: 8.0, model: "gpt-6.2-astra",
-        versions: &[("6.2", "gpt-6.2-astra"), ("6", "gpt-6-astra")], letter: "A",
+    // Astra 6.3 is the latest (USER 2026-12-12 m85d3b970dfb0 "publish it now with it marked as latest"), although
+    // Codex on a ChatGPT account doesn't offer it yet (measured 2026-12-12 03:40Z: not in model/list on either
+    // account; a turn is refused "not supported when using Codex with a ChatGPT account"). Its context and efforts
+    // are 6.2's, unmeasured; its official prices equal 6.2's ($8 / $0.40 / $40), so the seat stays 8.
+    Tier { tier: "astra", provider: OPENAI, seat: 8.0, model: "gpt-6.3-astra",
+        versions: &[("6.3", "gpt-6.3-astra"), ("6.2", "gpt-6.2-astra"), ("6", "gpt-6-astra")], letter: "A",
         context: Some(1_050_000), live_effort: false, legacy: false, conditional: false, prices: Some((8.0, 0.40, 40.0)) },
     Tier { tier: "sol", provider: OPENAI, seat: 2.0, model: "gpt-6.2-sol",
         versions: &[("6.2", "gpt-6.2-sol"), ("6.1", "gpt-6.1-sol"), ("6", "gpt-6-sol"), ("5.6", "gpt-5.6-sol")], letter: "S",
