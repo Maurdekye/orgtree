@@ -1762,6 +1762,17 @@ mod model_version_tests {
         assert_eq!(model_effort_names(&st, "opus", "claude-opus-5-5"), effort_names(&st, "opus"));
     }
 
+    /// Persistent is sent only when the model's own capability row lists it: with no discovery data (a failed probe,
+    /// a signed-out login) a saved Persistent launches as max, so its 24-hour turn never starts on a model that may
+    /// lack it; other levels still go unchanged (@integ-sol-d's docs-gate review m9ddbf1a441fa).
+    #[test]
+    fn without_capability_data_persistent_launches_as_max() {
+        assert_eq!(launch_from(None, "persistent"), ("max".to_string(), true));
+        assert_eq!(launch_from(None, "high"), ("high".to_string(), false));
+        let listed = Some(vec!["max".to_string(), "persistent".to_string()]);
+        assert_eq!(launch_from(listed, "persistent"), ("persistent".to_string(), false));
+    }
+
     /// Astra's row names its latest, 6.3, which every seat without a pin runs; 6 stays pinnable. No row names a
     /// "default" other than the latest (USER 2026-11-18 m62f2d7627923).
     #[test]
