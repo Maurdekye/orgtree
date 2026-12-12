@@ -943,7 +943,11 @@ pub fn effort_names_on(engine: &Engine, tier: &str, version: Option<&str>, accou
         }
     }
     if !catalog::is_muse(tier) {
-        return effort_names(&engine.providers.state.load(), tier);
+        let st = engine.providers.state.load();
+        return match version {
+            Some(_) => model_effort_names(&st, tier, &catalog::model_for(tier, version)),
+            None => effort_names(&st, tier),
+        };
     }
     match muse_offer(engine, account.filter(|a| a.provider == catalog::MUSE), &catalog::model_for(tier, version)) {
         MuseOffer::Offered(row) => Some(catalog::MUSE_EFFORTS.iter().filter(|e| row.variants.iter().any(|v| v == *e)).map(|e| e.to_string()).collect()),
@@ -1501,12 +1505,23 @@ pub fn check_effort(engine: &Engine, tier: &str, level: &str) -> anyhow::Result<
     }
 }
 
-/// The level name a turn on `tier` is sent for the saved `level`
-/// (`catalog::launch_effort` over the tier's own names), and whether it was
-/// mapped. Unknown names for the tier: the level goes unchanged.
+/// `effort_names` for the exact model a seat runs: a Codex model's own
+/// `model/list` levels (a pinned older version lacks a newer one's, such as
+/// Astra 6.3's Persistent), else the tier's.
 #[logged]
-pub fn launch_effort(engine: &Engine, tier: &str, level: &str) -> (String, bool) {
-    match effort_names(&engine.providers.state.load(), tier) {
+pub fn model_effort_names(st: &State, tier: &str, model: &str) -> Option<Vec<String>> {
+    match catalog::tier(tier) {
+        Some(t) if t.provider == catalog::OPENAI => st.codex_efforts.get(model).cloned().or_else(|| effort_names(st, tier)),
+        _ => effort_names(st, tier),
+    }
+}
+
+/// The level name a turn on `tier` running `model` is sent for the saved
+/// `level` (`catalog::launch_effort` over that model's own names), and
+/// whether it was mapped. Unknown names for the tier: the level goes unchanged.
+#[logged]
+pub fn launch_effort(engine: &Engine, tier: &str, model: &str, level: &str) -> (String, bool) {
+    match model_effort_names(&engine.providers.state.load(), tier, model) {
         Some(names) => catalog::launch_effort(level, &names),
         None => (level.to_string(), false),
     }

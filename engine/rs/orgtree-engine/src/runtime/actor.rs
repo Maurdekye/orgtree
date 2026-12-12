@@ -518,6 +518,8 @@ struct Turn {
     muse_quota: Option<DateTime<Utc>>,
     /// Structured reset evidence belongs only to the turn that received it.
     rate_limit: Option<Value>,
+    /// Codex: the CLI runs this turn on the `persistent` effort (Astra 6.3): `turn_limits`
+    persistent: bool,
     /// Muse: the kind of each open item, by item id (deltas name only the id)
     muse_items: HashMap<String, String>,
     muse_thinking: super::muse_thinking::Timing,
@@ -722,6 +724,7 @@ impl Turn {
             muse_error: None,
             muse_quota: None,
             rate_limit: None,
+            persistent: false,
             muse_items: HashMap::new(),
             muse_thinking: Default::default(),
             muse_tools: HashMap::new(),
@@ -1270,7 +1273,7 @@ async fn claude_spec_for(engine: &Arc<Engine>, id: i64, org_id: i64, ctx: &Ctx, 
     // Haiku and OpenRouter; live_effort only controls mid-turn changes.
     // Claude Code's own name for the saved level (`launch_effort`: a level
     // another harness names maps to the nearest one Claude Code takes)
-    let effort = Some(crate::providers::launch_effort(&engine, &ctx.tier, &ctx.effort).0).filter(|e| !e.is_empty());
+    let effort = Some(crate::providers::launch_effort(&engine, &ctx.tier, &ctx.model, &ctx.effort).0).filter(|e| !e.is_empty());
     let spec = SpawnSpec {
         exe,
         cwd: ctx.scratch.clone(),
@@ -1849,7 +1852,8 @@ impl Actor {
         }
         if let Some(t) = &self.turn {
             for at in [t.context_live.due, t.token_metrics.due, t.shell_output.due].into_iter().flatten() { d = d.min(at); }
-            let idle_limit = self.engine.settings.turn_idle_s().min(86_400 * 365);
+            let (idle_limit, total) = turn_limits(self.engine.settings.turn_idle_s(), self.engine.settings.turn_timeout_s(), t.persistent);
+            let idle_limit = idle_limit.min(86_400 * 365);
             if idle_limit > 0 {
                 d = d.min(t.last_event + Duration::from_secs(idle_limit));
             }
@@ -1860,7 +1864,7 @@ impl Actor {
                     }
                 }
             }
-            let total = self.engine.settings.turn_timeout_s().min(86_400 * 365);
+            let total = total.min(86_400 * 365);
             if total > 0 {
                 d = d.min(t.started + Duration::from_secs(total));
             }
@@ -1962,11 +1966,11 @@ impl Actor {
         });
         let (silent, over) = self.turn.as_ref().map_or((false, false), |t| {
             // a model the login's own list lacks is offered anyway (Hydrogen): its silence ends soon
-            let idle_limit = match self.engine.settings.turn_idle_s() {
+            let (idle_limit, total) = turn_limits(self.engine.settings.turn_idle_s(), self.engine.settings.turn_timeout_s(), t.persistent);
+            let idle_limit = match idle_limit {
                 limit if self.agy_model_listed(t) == Some(false) => agyrt::unlisted_idle_s(limit),
                 limit => limit,
             };
-            let total = self.engine.settings.turn_timeout_s();
             (idle_limit > 0 && t.last_event.elapsed() >= Duration::from_secs(idle_limit),
              total > 0 && t.started.elapsed() >= Duration::from_secs(total))
         });
@@ -2520,7 +2524,7 @@ impl Actor {
         let next = |reason: &str| json!({ "delivery": "next_turn", "effort": level, "reason": reason });
         let live = catalog::tier(&ctx.tier).map(|t| t.live_effort).unwrap_or(false);
         if ctx.provider == catalog::CLAUDE && live {
-            let sent = crate::providers::launch_effort(&self.engine, &ctx.tier, &level).0;
+            let sent = crate::providers::launch_effort(&self.engine, &ctx.tier, &ctx.model, &level).0;
             let running = self.turn.is_some();
             let exited = match self.proc.as_mut() { Some(Proc::Claude(p)) => !p.alive(), _ => false };
             let reached = match self.proc.as_ref() {
@@ -4398,7 +4402,7 @@ impl Actor {
             // a gateway model that takes no reasoning gets no effort
             // the Codex model's own name for the saved level (its model/list levels)
             effort: Some(codexrt::codex_effort(&if route.is_none() {
-                crate::providers::launch_effort(&self.engine, &ctx.tier, &ctx.effort).0
+                crate::providers::launch_effort(&self.engine, &ctx.tier, &ctx.model, &ctx.effort).0
             } else {
                 ctx.effort.clone()
             }))
@@ -6104,6 +6108,7 @@ impl Actor {
         turn.serving_tier = ctx.tier.clone();
         // Capture only after the native turn send succeeds. Scope can change
         // during this turn without changing the speed actually sent to it.
+        turn.persistent = matches!(self.proc.as_ref(), Some(Proc::Codex(p)) if p.effort.as_deref() == Some("persistent"));
         turn.fast_mode = match self.proc.as_ref() {
             Some(Proc::Codex(_)) if service_tier.is_some() => Some(fast),
             Some(Proc::Claude(_)) if ctx.provider == catalog::CLAUDE
@@ -11930,6 +11935,16 @@ mod answer_then_tests {
         assert_eq!(answer.await.unwrap(), 7);
         assert!(task.await.unwrap_err().is_panic(), "the panic is not swallowed");
     }
+}
+
+/// A Persistent turn's ceiling (USER 2026-12-12 m0dd588d2c6c4: Codex's Persistent runs a task up to 24 hours).
+const PERSISTENT_TURN_S: u64 = 86_400;
+
+/// A turn's (silence limit, total ceiling) in seconds, 0 = none. A Persistent turn may think silently for hours, so
+/// it has no silence limit and a 24-hour ceiling in place of the seat's own; other turns keep the runtime settings.
+#[nolog]
+fn turn_limits(idle_s: u64, total_s: u64, persistent: bool) -> (u64, u64) {
+    if persistent { (0, PERSISTENT_TURN_S) } else { (idle_s, total_s) }
 }
 
 #[cfg(test)]

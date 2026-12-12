@@ -158,8 +158,11 @@ pub const MUSE_EFFORTS: &[&str] = &["minimal", "low", "medium", "high", "xhigh",
 /// which can include `none` and `minimal`) and Muse's (its catalog
 /// `variants`). Each tier offers its own harness and model's subset under
 /// their own names (user 2026-10-12); the order is what a compatibility
-/// mapping compares. A name outside it is not offered.
-pub const EFFORT_ORDER: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+/// mapping compares. A name outside it is not offered. `persistent` is
+/// Codex's long-running mode above max (Astra 6.3, Codex CLI 0.177.1+; USER
+/// 2026-12-12 m0dd588d2c6c4): offered only where a model lists it, and a
+/// model that doesn't gets its highest level instead.
+pub const EFFORT_ORDER: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max", "persistent"];
 
 /// Where a level name stands in `EFFORT_ORDER`.
 #[nolog]
