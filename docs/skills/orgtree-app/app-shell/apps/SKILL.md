@@ -62,7 +62,13 @@ and templates retain these declarations (export omits `filter` when `false`,
 while older versions refuse an export containing `filter:true` or a declaration
 name over 80 characters).
 Declarations alone do not grant permissions, create listeners or wake agents;
-durable delivery uses explicit `app_listener` subscriptions. Message-to-panel
+durable delivery uses explicit `app_listener` subscriptions. Under load, pending
+deliveries are grouped in batches of up to 64 recipients of one owner (in fire
+then listener order) so high-rate publishing keeps draining while each listener
+still receives its own mail for every matching fire, exactly once and in order;
+an overloaded app refuses new fires before acceptance at 128 pending fires or
+8,192 pending recipient deliveries per app (provisional; see `orgtree-tool-apps`).
+Message-to-panel
 `orgtree_apps action=event` / `orgtree.emit` stays separate (1–80 character
 message names, no History or listener delivery).
 
