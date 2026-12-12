@@ -16,6 +16,8 @@ Runtime > Turn time limits applies across organizations. Agents explain and sugg
 
 The default applies when no value is stored. Explicitly stored values, including `0` (off), are preserved.
 
+**Persistent exception (4.11.0).** A Codex turn whose CLI runs the `persistent` effort (Astra 6.3) ignores both rows: it has no silence limit, since a long silent think is not a stall, and a fixed 86,400-second (24-hour) ceiling, even when the total limit is off or lower. Persistent is sent only to a model whose own capability row lists it; otherwise the turn runs at max under these rows.
+
 The switch enables/disables the row. The amount accepts a positive finite value in minutes or hours, rounds the conversion to seconds, and permits 1 through 31,536,000 seconds in this UI. Disabling sends 0. Re-enabling an empty amount restores that row's default. Invalid, blank or out-of-range amounts are marked invalid and not saved. Changing the unit, leaving the amount field, or pressing Enter commits a valid changed value; typing alone is a draft. The row is disabled during its save, and an error appears if the request fails.
 
 ## Timing and expiration
