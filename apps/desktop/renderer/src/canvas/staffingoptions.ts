@@ -310,12 +310,15 @@ export function tierEffortLevels(org: string, tier: string | undefined | null, v
 /** A tier row's levels for the version a seat runs or a picker names: empty
  *  = latest, the tier's own; a pinned version, its own list where the engine
  *  gives one (Codex), else the tier's without Persistent, which only a model
- *  known to list it offers (Astra 6.3; user 2026-12-12). */
-export function effortLevelsFor(row: Pick<StaffingTier, 'efforts' | 'version_efforts'> | undefined,
+ *  known to list it offers (Astra 6.3; user 2026-12-12). Every Codex model has
+ *  levels, so a Codex row's empty list means not known (a Codex too old to list
+ *  the model, or no data), never "no effort setting" (user 2026-12-12). */
+export function effortLevelsFor(row: Pick<StaffingTier, 'efforts' | 'version_efforts' | 'provider'> | undefined,
   version?: string | null): string[] | undefined {
   if (!row) return undefined
-  if (!version) return row.efforts
-  return row.version_efforts?.[version] ?? row.efforts?.filter((l) => l !== 'persistent')
+  const levels = !version ? row.efforts
+    : row.version_efforts?.[version] ?? row.efforts?.filter((l) => l !== 'persistent')
+  return row.provider === 'openai' && !levels?.length ? undefined : levels
 }
 
 /** Begin loading ONE ticket's staffing context, from a docket row's hover or
