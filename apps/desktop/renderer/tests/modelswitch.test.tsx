@@ -14,6 +14,7 @@ import { AgentNavProvider, useProvideAgentNav } from '../src/canvas/agentnav'
 import { agentTooltipInfo } from '../src/canvas/OrgCanvas'
 import { CODEX_TIER_SEAT, MODEL_VERSIONS, setOpenRouterTiers, TIER_SEAT, USER } from '../src/canvas/shared'
 import type { CanvasNode } from '../src/canvas/shared'
+import { prefetchStaffingOptions, resetStaffingOptionsForTests } from '../src/canvas/staffingoptions'
 import type { OpRequest, OpResult, ProviderInfo, TreeNode, TreePayload } from '../src/types'
 
 const noop = () => {}
@@ -390,3 +391,31 @@ configTest('a grandfathered current tier remains a truthful no-op',
     assert.equal(option(el, 'sol').disabled, false)
     assert.equal(option(el, 'luna').disabled, true)
   })
+
+// Persistent belongs to Astra 6.3 only (USER 2026-12-12 m0dd588d2c6c4; @integ-sol-d's bounce m81a2013916a3): the
+// effort bar follows the version picked, and a version Codex hasn't listed yet never offers it.
+configTest('the effort bar offers Persistent only for an Astra version that lists it', async (mount) => {
+  const levels = ['low', 'medium', 'high', 'xhigh', 'max']
+  const options = { tiers: [{ tier: 'astra', seat: 8, provider: 'openai', efforts: [...levels, 'persistent'],
+    version_efforts: { '6.3': [...levels, 'persistent'], '6.2': levels }, accounts: [], default_ok: true }],
+    at: Date.now(), stale: false, errors: [], loading: false }
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (input, init) => String(input).endsWith('/staffing-options')
+    ? Promise.resolve(new Response(JSON.stringify(options), { headers: { 'Content-Type': 'application/json' } }))
+    : originalFetch(input, init)
+  try {
+    resetStaffingOptionsForTests()
+    await prefetchStaffingOptions('org')
+    const { el } = await mount({ node: { ...node('astra'), seat: 8 },
+      provider: provider({ tiers: [{ tier: 'astra', provider: 'openai', seat: 8, model: 'gpt-6.3-astra', letter: 'A' }] }) })
+    const dots = () => [...el.querySelectorAll('.effort-bar-dot')].map((d) => d.getAttribute('data-level'))
+    assert.deepEqual(dots(), [...levels, 'persistent'], 'latest is 6.3')
+    const versions = [...el.querySelectorAll<HTMLSelectElement>('select')]
+      .find((s) => [...s.options].some((o) => o.value === '6.2'))!
+    const { act } = await import('react')
+    for (const [v, want] of [['6.2', levels], ['6', levels], ['6.3', [...levels, 'persistent']]] as const) {
+      await act(async () => { versions.value = v; versions.dispatchEvent(new Event('change', { bubbles: true })) })
+      assert.deepEqual(dots(), want, `version ${v}`)
+    }
+  } finally { globalThis.fetch = originalFetch; resetStaffingOptionsForTests() }
+})
