@@ -135,7 +135,7 @@ The agent History tab contains retained events; Chat contains its conversation. 
 
 **Developer > Open logs folder** opens local logs without sending them anywhere. **Verbose engine logging** adds diagnostic detail and volume under the logging/redaction policy; it saves immediately unless a process environment override fixes it. Packaged builds default to normal logging. Review logs before sharing, especially paths, identifiers and third-party output.
 
-Normal logs keep each request's route and parameter names but replace the values with `****`, so a panel playing a file does not write its path into the log; **Verbose engine logging** records everything, so turn it off again before sharing verbose logs.
+Normal logs keep each request's route and parameter names but replace the values with `****`, so a panel playing a file does not write its path into the log; **Verbose engine logging** records everything, so turn it off again before sharing verbose logs. Engine diagnostics also record captured HTML presentation bundles, asset collections and raw byte buffers as file counts and byte sizes rather than serialized asset contents.
 
 For intermittent freezes, the desktop records every freeze of the window or app of about half a second or more to `diagnostics/ui-stalls.jsonl` in the data folder: timings and counts, never message text. When a window stalls waiting on the graphics card, it also keeps one short, filtered graphics trace in `diagnostics/stall-traces` (no page text or addresses; set `ORGTREE_STALLTRACE=0` to turn it off). Attach these when reporting a freeze.
 

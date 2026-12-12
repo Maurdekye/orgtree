@@ -63,6 +63,8 @@ not just the entry HTML. Correct the reference or supply the asset, then retry.
 
 The preview embeds captured resources in an isolated sandbox with scripts allowed, but no network connections (WebRTC included), form submission or app access. Prefer inline scripts/styles and local resources; a remote CDN/API dependency is not a working offline preview. The captured preview is separately size-bounded to 25 MiB. The download is HTML for a single file, or a ZIP with original relative layout for an asset bundle. Later source edits do not change either stored capture.
 
+Capture finishes before the presentation is saved and returned, so an image-heavy or multi-file bundle can take time to prepare. Because bundling runs on a blocking worker off the engine's async request workers, other engine requests and agents stay responsive while it prepares. Diagnostic logs record captured asset collections, bundles and raw byte buffers as file counts and byte sizes rather than serialized asset contents.
+
 ## Theme colors
 
 An HTML presentation receives Orgtree's current colors as CSS custom properties (user 2026-10-27: "feed the current theme coloring into html presentations and apps", for "both the main visual theme color and the contrast theme colors"). Use them when the page should look at home in Orgtree, as reports, dashboards, tables and notes usually should. Keep your own colors where the look is the point: a mockup of another product, a brand, print, or colors that carry meaning in a chart. Give every use a fallback, which a downloaded copy uses: `var(--orgtree-bg, #ffffff)`.
