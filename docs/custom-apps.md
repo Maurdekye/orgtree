@@ -44,12 +44,21 @@ and edit/RW scope for writes. App defaults never expand the caller's folders.
 Retained artifacts means exact catalog entries, not their parent directories.
 
 
-Named events connect an app to agents that explicitly listen. An agent creates
-an `app_listener` watchdog for an app ID, a declared event name, and one saved
-panel; it can explicitly choose all panels instead. Fires reach every currently eligible subscribed agent as watchdog mail,
-with normal notice/one-shot/action choices. A listener added later does not get
-an older fire. Removed sources pause affected listeners; restoring a declaration
-does not silently rearm them. Subscriptions and actions are not exported.
+Named events and topics connect an app to agents that explicitly listen. An
+agent creates an `app_listener` watchdog for an app ID, one saved panel (or
+explicitly `all_panels:true`), and either an exact admitted `event_name` or a
+`topic` (`match:"mqtt"` by default for an MQTT topic filter, or `match:"regex"`
+for a regular expression matched against the whole event name), optionally
+narrowed with `payload_pattern` on either form. Fires reach every currently
+eligible matching subscribed agent as watchdog mail, with normal
+notice/one-shot/action choices; subscription fields cannot be edited in place
+(recreate the listener to change them). A listener added later does not get an
+older fire unless it asks for retained values. Removing an app or a selected
+saved panel pauses every listener in that scope; editing an app's declarations
+pauses only exact-event listeners whose name no declaration admits any more,
+while topic listeners stay armed across declaration edits. Restoring a
+declaration does not silently rearm paused listeners. Subscriptions and actions
+are not exported.
 Wherever the listener's watchdog is shown, it names its app, its panel (or all
 panels) and its event by their current names (user 2026-10-27).
 

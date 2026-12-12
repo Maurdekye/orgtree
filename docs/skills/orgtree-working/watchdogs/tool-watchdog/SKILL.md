@@ -16,22 +16,22 @@ Ids are the readable slugs orgtree_apps answers with (`caption-board`,
 the watchdog keeps the slug.
 The source must declare the exact name (or a topic filter that matches it). Its agent owner needs watchdog and
 Org-modifying tools; creator identity grants nothing. One owner cannot
-register overlapping selectors for the same app/event. Pause/resume/remove,
-once, notice and explicit fire_actions retain their usual semantics. No `pattern`
-or silence mode applies.
+register overlapping selectors for the same app and exact event. Pause/resume/remove,
+once, notice and explicit fire_actions retain their usual semantics (`configure` can edit `notice` and `once`, not subscription fields). No `pattern`,
+`quiet_period_s` or silence mode applies (`fire_mode` stays `event`).
 
 Topics (4.11.0): an app event's name is a topic. Instead of `event_name`, give
-`topic`: an MQTT filter (`sensors/+/temp`, `sensors/#`; `match:"mqtt"`, the default)
-or, with `match:"regex"`, a regular expression on the whole name. It hears every
+`topic` (1–2,048 characters; mutually exclusive with `event_name`): an MQTT filter (`sensors/+/temp`, `sensors/#`; `match:"mqtt"`, the default)
+or, with `match:"regex"`, a regular expression matched against the whole name (`match` is refused with `event_name`). It hears every
 name its app may fire that it matches, declared one by one or under the app's own
-topic filters. Either form takes `payload_pattern` (a regex on the data: a JSON
+topic filters. Either form (`event_name` or `topic`) takes `payload_pattern` (an optional regex up to 2,048 characters—blank ignored—on the data: a JSON
 string's own text, otherwise compact JSON) and `retained:true` (each value the panel
 keeps for a matching name arrives once when the dog is created or resumed, marked
 "retained value"). Each matching dog gets its own mail; a topic dog's mail names its
-filter. One owner's identical subscription (same event, or same topic, match and
-payload_pattern) over an overlapping panel scope is refused. A topic dog pauses only
-when its app or panel goes; an event dog also pauses when no declaration admits its
-name any more. Subscription fields are not editable: create the dog again. `orgtree_apps action=listeners` lists connections;
+filter. One owner's identical subscription (for `event_name`, the same exact name; for `topic`, the same `topic`, `match` and
+`payload_pattern`) over an overlapping panel scope is refused. A topic dog pauses only
+when its app or selected panel is removed; an exact `event_name` dog also pauses when an app update leaves no declaration (exact or filter) admitting its
+name any more. Subscription fields (`event_name`, `topic`, `match`, `payload_pattern`, `retained`, `panel`, `all_panels`) are not editable with `configure`: create the dog again. `orgtree_apps action=listeners` lists connections;
 `action=fire_event` publishes from a retained panel without running its HTML.
 
 `list` returns an app_listener's `event_name` (or `topic`, `match`, `payload_pattern`, `retained`) and its `panel` or `all_panels`,
@@ -51,8 +51,12 @@ agent's `fire_event` works at any time.
 
 Each accepted fire snapshots armed matching registrations. New or resumed dogs
 do not join earlier snapshots; delivery rechecks current live owner/tools and
-armed state. Removing an app, event or selected panel pauses its listeners with
-a reason; recreating a same-named app does not reconnect them. Declarations
+armed state. Removing an app or a selected saved panel pauses every listener in
+that scope with a reason; editing an app's declarations pauses only exact
+`event_name` listeners whose name no declaration (exact or filter) admits any
+more, while `topic` listeners stay armed across declaration edits. Restoring a
+declaration or recreating a same-named app does not silently rearm or reconnect
+paused listeners. Declarations
 travel in imports/templates, subscriptions/actions do not. Authorized mail
 retains JSON/provenance with an app-content warning; diagnostics omit payload.
 Pending work survives restart without duplicate event×listener mail. Fire
@@ -139,7 +143,7 @@ requirements, including user-held assignments. Leaving the queue alone does not.
 |---|---|---|
 | `action` | All calls; required | `create`, `list`, `pause`, `resume`, `remove`, `send` (MQTT/WebSocket), or `configure` (MQTT/WebSocket connection notices). |
 | `cursor`, `limit` | List | Resume with the returned `next_cursor`; limit defaults to 50, maximum 100. Each page rechecks your current team reach. |
-| `kind` | Create; required | `file`, `command`, `process`, `stream`, `activity`, `event`, `usage`, `fair_queue`, `slot`, `project_listener`, `listener_watch`, `mqtt` or `websocket`. |
+| `kind` | Create; required | `file`, `command`, `process`, `stream`, `activity`, `event`, `usage`, `fair_queue`, `slot`, `project_listener`, `listener_watch`, `app_listener`, `mqtt` or `websocket`. |
 | `count` | Create, `listener_watch` (required there) | Armed project listeners that fire it, 1–1024. Refused for every other kind. |
 | `batch` | Create, `fair_queue` only | Integer 1–20, default 1: maximum mails per assignment batch and unacked mails in ACK mode. |
 | `slots` | Create, `slot` only | Integer 1–9,999,999, default 1; at most capacity minus your held/pending units. Reserve all requested units as one lease in strict FIFO order. |
@@ -147,10 +151,13 @@ requirements, including user-held assignments. Leaving the queue alone does not.
 | `owner` | Create | A live agent below you that owns the dog (see Watchdogs for a descendant). |
 | `project_delivery` | Create, configure; project dogs only | `event` (default), `broadcast` or `queue`: where the project dog's fires go (see Project watchdogs: delivery forms). |
 | `project` | Create, list | Create: put the watchdog on this project (you must be above or below it): kinds `file`, `command`, `process`, `stream`, `websocket`, `mqtt` only; `notice` true and `fire_actions` are refused. Its fires are the project's event for every armed `project_listener`; the id is `P/uid`, and any agent above or below the project (or the user) can pause, resume, remove, `send` and `configure` it. It runs with the project's hands (the creator must hold them too); prefer inline credentials. List: that project's own watchdogs. |
-| `target` | Create; required | Path, command, `pid:N`/`port:N`, activity agent name, event name/prefix, a project's name for `fair_queue`, `slot`, `project_listener` and `listener_watch`, a broker `mqtt://host[:port]`/`mqtts://host[:port]` for `mqtt`, or a `ws://`/`wss://` URL for `websocket`. |
+| `target` | Create; required | Path, command, `pid:N`/`port:N`, activity agent name, event name/prefix, a project's name for `fair_queue`, `slot`, `project_listener` and `listener_watch`, an app ID (slug or older generic ID) for `app_listener`, a broker `mqtt://host[:port]`/`mqtts://host[:port]` for `mqtt`, or a `ws://`/`wss://` URL for `websocket`. |
+| `event_name` | Create, `app_listener` (mutually exclusive with `topic`) | One exact event name admitted by a declaration (exact or topic filter), 1–2,048 characters without surrounding whitespace or control characters. Refused with `topic` or `match`. |
+| `panel`, `all_panels` | Create, `app_listener` (required, mutually exclusive) | `panel`: one saved panel ID of the app; `all_panels: true`: listen to all current and future saved panels of the app. |
+| `match` | Create, `app_listener` with `topic` only | `mqtt` (default, MQTT topic filter) or `regex` (regular expression matched against the whole event name). Refused with `event_name` or other kinds. |
 | `name` | Create | Optional short name; its normalized slug becomes the owner-local ID. |
-| `pattern` | Create | Regex. Required for `command`; optional otherwise. Process down edges do not use it. For `mqtt` it is required and is the MQTT topic filter (`+`/`#` wildcards), not a regex. For `websocket` it is an optional regex on text messages. |
-| `payload_pattern` | Create, `mqtt` only | Optional regex the payload text must match. |
+| `pattern` | Create | Regex. Required for `command`; optional otherwise. Process down edges do not use it, and `app_listener` refuses it. For `mqtt` it is required and is the MQTT topic filter (`+`/`#` wildcards), not a regex. For `websocket` it is an optional regex on text messages. |
+| `payload_pattern` | Create, `mqtt` and `app_listener` | Optional regex the payload text must match. On `app_listener` (works with either `event_name` or `topic`, up to 2,048 characters; blank ignored): matches a JSON string's own text, otherwise compact JSON. |
 | `retained` | Create, `mqtt` only | Default `false`: retained messages are ignored; `true` fires each retained value once. |
 | `credentials` | Create, `mqtt` and `websocket` | A credentials file path in your folders, or inline: `{username, password, client_id}` (mqtt) or `{headers, bearer, username, password, query, hello}` (websocket); stored encrypted and never shown. See mqtt and websocket below. |
 | `hello` | Create, `websocket` only | Up to 16 messages sent after every connect; JSON values go as compact JSON. |
@@ -160,7 +167,7 @@ requirements, including user-held assignments. Leaving the queue alone does not.
 | `heartbeat` | Create, `websocket` only | `{message, every_s}`: a fixed message sent every `every_s` (5–86400) seconds while connected. |
 | `message` | Send; required unless MQTT payload supplied | Text or compact JSON on the WebSocket/MQTT dog's existing connection; at most 64 KiB. |
 | `payload` | MQTT send | Alias when message is absent; any JSON value is encoded compactly. |
-| `topic` | MQTT send; required | Nonempty topic without NUL or +/# wildcards, at most 65535 UTF-8 bytes. |
+| `topic` | MQTT send (required); Create, `app_listener` (mutually exclusive with `event_name`) | MQTT send: nonempty publish topic without NUL or `+`/`#` wildcards, at most 65,535 UTF-8 bytes. `app_listener`: MQTT topic filter (`+` one level, `#` the rest) or whole-name regex (with `match:"regex"`), 1–2,048 characters, instead of `event_name`. |
 | `qos`, `retain` | MQTT send | QoS 0 by default (1/2 supported); retain false by default. Empty retained payload clears a value. |
 | `interval_s` | Create | Default 60 seconds; poll cadence for file/command/process, minimum fire gap for stream/activity/event/mqtt/websocket. Floor 15 seconds for pollers, 5 seconds for pushed/streamed kinds; capped at 2,147,483,647 seconds. |
 | `fire_mode` | Create | `event` by default; `silence` to fire after no matching event for a quiet period. |
@@ -520,7 +527,7 @@ Inspect `state`, `checks_run`, `last_check`, `last_output`, `last_exit`, `fired`
 
 Health alerts are distinct from matching fires: three consecutive broken command checks pause it; a PID already fired/down for 20 checks can pause as spent work; a file with no growth for at least 60 checks over at least an hour warns but remains armed. Staleness is not proof the writer died. Runner/storage errors retry with backoff and health diagnostics. If a create/management call times out, inspect the existing ID/state before duplicating it.
 
-Common refusals include invalid/missing action/kind/target, `a command watchdog needs a pattern`, `fire_mode silence requires quiet_period_s`, `quiet_period_s applies only to fire_mode silence`, unavailable Bash, paths outside held folders, an activity target outside self/descendants, invalid threshold/scope combinations, duplicate owner/project registrations where uniqueness applies, missing/ambiguous ID, and management outside the owner's superior chain. There is no kept-dog number cap. mqtt adds: `an mqtt watchdog needs pattern: the MQTT topic filter…`, `pattern is not a valid MQTT topic filter`, a target that is not `mqtt://`/`mqtts://` or carries user info, the missing web tool, a credentials file outside your folders or with a bad field, top-level `username`/`password` (`… goes inside credentials`), `payload_pattern, retained and credentials are for kind mqtt only` on other kinds, and a `client_id` already used on that broker with other credentials. websocket adds: a target that is not `ws://`/`wss://`, carries user info or a fragment, or has a secret-named query parameter (`… put it under credentials`), the missing web tool, a credentials field that is not allowed (a `Host` or `Sec-WebSocket-*` header, two kinds of Authorization), top-level `headers`/`bearer`/`token` (`… goes inside credentials`), `hello, protocols and heartbeat are for kind websocket only`, and `message is for action=send` on a create. send adds: `send writes on a websocket or MQTT watchdog's live connection` on another kind, a paused or spent dog, `is not connected to …`, a missing or over-64 KiB message (WebSocket also refuses empty text), and the missing web tool.
+Common refusals include invalid/missing action/kind/target, `a command watchdog needs a pattern`, `fire_mode silence requires quiet_period_s`, `quiet_period_s applies only to fire_mode silence`, unavailable Bash, paths outside held folders, an activity target outside self/descendants, invalid threshold/scope combinations, duplicate owner/project registrations where uniqueness applies, missing/ambiguous ID, and management outside the owner's superior chain. There is no kept-dog number cap. mqtt adds: `an mqtt watchdog needs pattern: the MQTT topic filter…`, `pattern is not a valid MQTT topic filter`, a target that is not `mqtt://`/`mqtts://` or carries user info, the missing web tool, a credentials file outside your folders or with a bad field, top-level `username`/`password` (`… goes inside credentials`), `payload_pattern and retained are for kinds mqtt and app_listener only` (and `credentials` for `mqtt` and `websocket`) on other kinds, and a `client_id` already used on that broker with other credentials. websocket adds: a target that is not `ws://`/`wss://`, carries user info or a fragment, or has a secret-named query parameter (`… put it under credentials`), the missing web tool, a credentials field that is not allowed (a `Host` or `Sec-WebSocket-*` header, two kinds of Authorization), top-level `headers`/`bearer`/`token` (`… goes inside credentials`), `hello, protocols and heartbeat are for kind websocket only`, and `message is for action=send` on a create. send adds: `send writes on a websocket or MQTT watchdog's live connection` on another kind, a paused or spent dog, `is not connected to …`, a missing or over-64 KiB message (WebSocket also refuses empty text), and the missing web tool.
 
 ## Examples
 
