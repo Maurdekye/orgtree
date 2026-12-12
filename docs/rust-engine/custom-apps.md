@@ -907,13 +907,26 @@ undo it. Proof: `tests/customapps-pinrelease.test.tsx` and the per-frame capture
 the pin is hidden in a pop-out, and native pop-outs keep the existing
 saved-window lifecycle. A popout panel goes back to its own window whenever it
 shows (USER 2026-10-27 m1a23cd457070, "if i shut down a popped panel and reopen
-it, it doesnt appear as popped out, and is undraggable"): Power off keeps mode
-popout and the surface's unmount closes its saved window row, keeping the rect.
+it, it doesnt appear as popped out, and is undraggable"): Power off keeps it
+popped out and the surface's unmount closes its saved window row, keeping the rect.
+POP-OUTS PER DEVICE (USER 2026-12-12 md0d597297633, ruling mcf548e5c08c7): a
+panel popped out on the PC also opened a native window on a Steam Frame showing
+the same organization, because the user's pop-out wrote placement popout to the
+shared record. Now the user's pop-out and Return write nothing: the renderer
+keeps them in this origin's localStorage (`canvas/apps/devicepopout.ts`, one key
+per org and panel, so every window of the desktop agrees and a restart keeps it),
+and the record keeps the shared open state and float/window placement. A record
+set to popout (only an agent's orgtree_apps placement now) opens only on the
+engine host's own desktop: the renderer reads the `remotes` app value through
+`onAppValue` without opening the feed, treats an org listed there as remote and
+shows that panel centered, and honours no popout record until the list has come.
+Return from such a window on the host writes float back, as before; a remote
+client never writes it.
 PanelWindow passes MovableSurface `windowed`, whose layout effect opens a
 visible, docked surface before the first paint, at that row's rect (only an
 explicit restore reads a closed row) or exactly over its docked box when there
 is no row; a failed open redocks once, as any failed pop-out. Without its window
-the panel renders at the placement Return restores (this session), else float.
+the panel renders at the record's placement (float for an agent's popout record).
 Before, a docked popout panel was a box fixed at its record's x/y, neither
 centered nor a window pin: no drag rect and an unlit pin (m4691725be7a7).
 Reopening into its window writes nothing. useRestoreWindows starts allowed for

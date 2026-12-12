@@ -188,11 +188,14 @@ centered modal. Drag a pinned title or resize from any edge or corner (the app i
 (user ruling 2026-10-26): a panel pinned there before reopens centered, and
 orgtree_apps refuses mode canvas. The pin is hidden in a pop-out.
 The pin shows filled and highlighted while the panel is pinned.
-Returning from a pop-out restores its preceding placement for this session.
-A popped-out panel stays popped out (user 2026-10-27): powered off and opened
-again, it opens its own window again at that window's last place and size. Where
-that window cannot open (pop-ups blocked, or no desktop), it shows at its
-preceding placement, else centered.
+Popping out is per device (user 2026-12-12): it opens a window only on the
+desktop where the user did it, and other desktops showing the organization (a
+remote org) keep the panel as they had it. Open/hidden and centered/pinned stay
+shared. Returning from a pop-out shows the panel at that shared placement again.
+A popped-out panel stays popped out on its desktop (user 2026-10-27): powered off
+and opened again, it opens its own window again at that window's last place and
+size. Where that window cannot open (pop-ups blocked, or no desktop), it shows at
+its shared placement.
 Stored placements and running or open panels are restored after restart. Reopen a panel
 from Apps if its canvas position is outside the current view.
 

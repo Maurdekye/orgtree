@@ -251,7 +251,11 @@ and after a restart. Unpinning returns the panel to the centered modal. Panels
 no longer pin to the canvas; one pinned there before reopens centered. A
 popped-out panel stays popped out: power it off and open it again, and it comes
 back in its own window, where that window last was and at its size. If that
-window cannot open, the panel shows where it was before you popped it out. The
+window cannot open, the panel shows where it was before you popped it out.
+Popping out belongs to the computer where you did it: another computer showing
+the same organization (a remote org, such as a headset) keeps the panel where it
+had it, and Return is that computer's own too. Whether the panel is open, and
+centered or pinned, is shared by every computer. The
 pin is hidden in a popped-out window. The pin shows filled and highlighted while
 the panel is pinned.
 The title's pop-out opens a separate window; Return restores its previous place.
