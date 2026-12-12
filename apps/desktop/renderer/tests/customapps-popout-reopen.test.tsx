@@ -5,6 +5,8 @@ import {readFileSync} from 'node:fs'
 import path from 'node:path'
 import * as ui from '../src/canvas/apps/ui'
 import {readPinSurfaces,removePinSurface} from '../src/canvas/pinspace'
+import {useRemotes} from '../src/remotes'
+import {remoteFeed,remoteView} from './remotefeed.fixture'
 
 // USER 2026-10-27 m1a23cd457070: "if i shut down a popped panel and reopen it, it doesnt appear as
 // popped out, and is undraggable", and m4691725be7a7: "it appears as though pinned, but the pin button
@@ -257,4 +259,63 @@ test('a popped-out panel ends its header with the window controls a popped-out d
  assert.ok(asked.some(a=>a.startsWith('hide ')),'and its window')
  assert.ok(!asked.some(a=>a.startsWith('close ')),'never closing the window under a running panel')
  assert.equal(f.panels[0]!.running,true,'the panel keeps running')
+})
+
+// USER 2026-12-12 09:22:23Z md0d597297633: a panel popped out on the PC also opened as a native window in the Orgtree on
+// the Steam Frame, connected to the same organization. Ruling 09:24:53Z mcf548e5c08c7 "Pop-outs per device": popping out
+// is this device's own; other desktops leave the panel as they had it. Open state and centered/pinned placement stay
+// shared (the record). Another device is modelled as a fresh window (its own browser storage) on the same record.
+const shared=(panels:Panel[])=>JSON.parse(JSON.stringify(panels)) as Panel[]
+test('a pop-out is this device\'s own: the record keeps its shared placement, and another desktop opens no window',async t=>{
+ const w=windows(t),slug='per-device-a',a=await workspace(t,slug,[copy('clock','Clock',floating())]),mark=a.calls.length
+ await a.click(button(find('clock'),'Open in new window'),'the pop-out button')
+ assert.equal(w.opened.length,1,'it pops out here');assert.equal(find('clock',w)?.ownerDocument,w.opened[0]!.child!.document)
+ assert.deepEqual(a.writes(mark),[],'nothing is written to the shared record')
+ assert.equal(a.panels[0]!.placement.mode,'float','the record still says centered, as every other desktop shows it')
+ // device B: its own window and storage, the same organization's record as it stands now
+ const record=shared(a.panels);localStorage.clear()
+ const b=await workspace(t,'per-device-b',record)
+ assert.equal(w.opened.length,1,'device B opens no window of its own')
+ const there=find('clock');assert.ok(there?.hasAttribute('data-centered'),'device B shows it centered, as it had it')
+ assert.equal(b.panels[0]!.placement.mode,'float')
+})
+
+test('Return from a pop-out is this device\'s own too: nothing is written, the panel is back where the record has it',async t=>{
+ const w=windows(t),slug='per-device-return',f=await workspace(t,slug,[copy('pin','Pinned',{mode:'window',x:120,y:80,width:400,height:300})])
+ const mark=f.calls.length
+ await f.click(button(find('pin'),'Open in new window'),'the pop-out button')
+ await f.click(button(find('pin',w),'Return to main window'),'Return to main window')
+ assert.equal(w.opened[0]!.child!.closed,true,'its window closes')
+ assert.deepEqual(f.writes(mark),[],'neither the pop-out nor the Return writes the record')
+ assert.equal(f.panels[0]!.placement.mode,'window')
+ const back=find('pin');assert.ok(document.querySelector(`[data-pin-layer="${slug}"]`)?.contains(back),'back as the window pin it is everywhere')
+ assert.equal(button(back,'Unpin')?.getAttribute('aria-pressed'),'true')
+})
+
+/** An agent set the record to popout (orgtree_apps placement). `remote`: this desktop opens the organization from a remote
+ *  engine (docs/rust-engine/remote-org.md), so it is not the engine host's own desktop. */
+async function agentPopout(t:test.TestContext,slug:string,remote:boolean){
+ const original=globalThis.fetch
+ let apps:typeof fetch=original
+ const feed=remoteFeed(t,(url,init)=>apps(url,init)),feedFetch=globalThis.fetch
+ const w=windows(t)
+ const conn=await mountView(<Connections/>,e=>e);t.after(()=>conn.unmount())
+ const f=await workspace(t,slug,[copy('clock','Clock',{mode:'popout',x:40,y:40,width:360,height:280})])
+ apps=globalThis.fetch;globalThis.fetch=feedFetch
+ t.after(()=>{globalThis.fetch=original})
+ await feed.remotes(remote?[remoteView({orgs:[{alias:slug,remote_slug:slug,name:'Org',local_id:-1,gone:false}]})]:[])
+ await inAct(tick)
+ return{w,f}
+}
+function Connections(){useRemotes();return null}
+test('an agent-set pop-out opens on the engine host\'s own desktop',async t=>{
+ const {w}=await agentPopout(t,'agent-popout-host',false)
+ assert.equal(w.opened.length,1,'the host desktop opens its window')
+ assert.equal(find('clock',w)?.ownerDocument,w.opened[0]!.child!.document)
+})
+test('an agent-set pop-out opens no window on a remote client, which shows the panel centered',async t=>{
+ const {w,f}=await agentPopout(t,'agent-popout-remote',true)
+ assert.equal(w.opened.length,0,'a remote client opens no window')
+ assert.ok(find('clock')?.hasAttribute('data-centered'),'it shows the panel centered')
+ assert.equal(f.panels[0]!.placement.mode,'popout','and leaves the record alone')
 })
