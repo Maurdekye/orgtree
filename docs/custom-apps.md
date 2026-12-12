@@ -254,7 +254,9 @@ back in its own window, where that window last was and at its size. If that
 window cannot open, the panel shows where it was before you popped it out.
 Popping out belongs to the computer where you did it: another computer showing
 the same organization (a remote org, such as a headset) keeps the panel where it
-had it, and Return is that computer's own too. Whether the panel is open, and
+had it, and Return is that computer's own too, as is closing the panel's own
+window from the system (its taskbar or Alt+F4), which brings the panel back to
+the main window there and leaves it open. Whether the panel is open, and
 centered or pinned, is shared by every computer. The
 pin is hidden in a popped-out window. The pin shows filled and highlighted while
 the panel is pinned.

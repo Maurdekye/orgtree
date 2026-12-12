@@ -277,7 +277,8 @@ included, at that window's last place and size (user 2026-10-27).
 Popping out is per device (user 2026-12-12): a user's pop-out never reaches the
 record, so panel_get keeps reading float or window. placement mode popout set
 with this tool opens only on the engine host's own desktop; a desktop that opens
-the organization from a remote engine shows that panel centered.
+the organization from a remote engine keeps showing that panel where it last
+showed it (pinned at the same place, or centered), else centered.
 
 ## State, placement and events
 

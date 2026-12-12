@@ -191,7 +191,9 @@ The pin shows filled and highlighted while the panel is pinned.
 Popping out is per device (user 2026-12-12): it opens a window only on the
 desktop where the user did it, and other desktops showing the organization (a
 remote org) keep the panel as they had it. Open/hidden and centered/pinned stay
-shared. Returning from a pop-out shows the panel at that shared placement again.
+shared. Returning from a pop-out shows the panel at that shared placement again;
+closing the pop-out window itself (the system's close) is the same Return, on
+that desktop only, and the panel stays open. Only the header's Hide hides it.
 A popped-out panel stays popped out on its desktop (user 2026-10-27): powered off
 and opened again, it opens its own window again at that window's last place and
 size. Where that window cannot open (pop-ups blocked, or no desktop), it shows at

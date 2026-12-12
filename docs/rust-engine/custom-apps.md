@@ -918,10 +918,17 @@ per org and panel, so every window of the desktop agrees and a restart keeps it)
 and the record keeps the shared open state and float/window placement. A record
 set to popout (only an agent's orgtree_apps placement now) opens only on the
 engine host's own desktop: the renderer reads the `remotes` app value through
-`onAppValue` without opening the feed, treats an org listed there as remote and
-shows that panel centered, and honours no popout record until the list has come.
-Return from such a window on the host writes float back, as before; a remote
-client never writes it.
+`onAppValue` without opening the feed, treats an org listed there as remote, and
+honours no popout record until the list has come. Each desktop also remembers the
+last non-popout placement it showed the panel at (`lastDocked`, same storage):
+under an agent's popout record a desktop that opens no window keeps the panel
+there, pinned at the same place or centered, else centered (@coordinator-opus
+ruling 2026-12-12 m06ebcaa35ff3). Return from such a window on the host writes
+that placement back (else float); a remote client never writes it. Closing the
+native pop-out window (system close, pagehide, the closed-window poll) is the
+same local Return: PanelWindow passes MovableSurface no `onDismiss`, so
+`dismissWindow` redocks with reason `close` and nothing shared is written (it
+was a shared open:false). The header's Hide stays the shared hide.
 PanelWindow passes MovableSurface `windowed`, whose layout effect opens a
 visible, docked surface before the first paint, at that row's rect (only an
 explicit restore reads a closed row) or exactly over its docked box when there
