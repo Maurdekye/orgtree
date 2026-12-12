@@ -927,8 +927,12 @@ ruling 2026-12-12 m06ebcaa35ff3). Return from such a window on the host writes
 that placement back (else float); a remote client never writes it. Closing the
 native pop-out window (system close, pagehide, the closed-window poll) is the
 same local Return: PanelWindow passes MovableSurface no `onDismiss`, so
-`dismissWindow` redocks with reason `close` and nothing shared is written (it
-was a shared open:false). The header's Hide stays the shared hide.
+`dismissWindow` redocks with reason `close` and a user's pop-out writes nothing
+shared (it was a shared open:false). The one exception is the host's own Return
+above: an agent's popout record closed natively on the engine host writes the
+remembered placement back, as its Return does, or the host would open it again at
+once (accepted by @coordinator-opus 2026-12-12 me06a1d31863f). The header's Hide
+stays the shared hide.
 PanelWindow passes MovableSurface `windowed`, whose layout effect opens a
 visible, docked surface before the first paint, at that row's rect (only an
 explicit restore reads a closed row) or exactly over its docked box when there

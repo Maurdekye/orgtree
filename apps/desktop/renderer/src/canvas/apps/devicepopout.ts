@@ -8,8 +8,9 @@
 // to its window, USER 2026-10-27 m1a23cd457070), and no other device ever reads it.
 //
 // An agent can still set the record's placement to popout (orgtree_apps). That opens on the engine host's own desktop
-// only: a desktop that opens the organization from a remote engine (docs/rust-engine/remote-org.md) shows the panel as
-// its shared fallback, centered, and until this desktop knows its connection list it treats nobody's record as its own.
+// only: a desktop that opens the organization from a remote engine (docs/rust-engine/remote-org.md) keeps showing the
+// panel where it last showed it (lastDocked below: pinned at the same place, or centered), centered only when it never
+// saw another placement; until this desktop knows its connection list it treats nobody's record as its own.
 import { useSyncExternalStore } from 'react'
 import { onAppValue } from '../../appfeed'
 import type { RemoteView } from '../../remotes'
