@@ -25,9 +25,12 @@ Topics (4.11.0): an app event's name is a topic. Instead of `event_name`, give
 or, with `match:"regex"`, a regular expression matched against the whole name (`match` is refused with `event_name`). It hears every
 name its app may fire that it matches, declared one by one or under the app's own
 topic filters. Either form (`event_name` or `topic`) takes `payload_pattern` (an optional regex up to 2,048 characters—blank ignored—on the data: a JSON
-string's own text, otherwise compact JSON) and `retained:true` (each value the panel
-keeps for a matching name arrives once when the dog is created or resumed, marked
-"retained value"). Each matching dog gets its own mail; a topic dog's mail names its
+string's own text, otherwise compact JSON) and `retained:true` (each matching kept
+value still admitted by the app's declarations is replayed once when the dog is
+created and again whenever it is resumed, ordered newest first, capped at 256 per
+subscription across all panels in scope, delivered through normal authorized mail
+marked `APP EVENT (retained value)` without adding any `event.fired` History row—replay
+is not a new fire, and a `once` listener spends itself on its first delivered mail). Each matching dog gets its own mail; a topic dog's mail names its
 filter. One owner's identical subscription (for `event_name`, the same exact name; for `topic`, the same `topic`, `match` and
 `payload_pattern`) over an overlapping panel scope is refused. A topic dog pauses only
 when its app or selected panel is removed; an exact `event_name` dog also pauses when an app update leaves no declaration (exact or filter) admitting its
@@ -158,7 +161,7 @@ requirements, including user-held assignments. Leaving the queue alone does not.
 | `name` | Create | Optional short name; its normalized slug becomes the owner-local ID. |
 | `pattern` | Create | Regex. Required for `command`; optional otherwise. Process down edges do not use it, and `app_listener` refuses it. For `mqtt` it is required and is the MQTT topic filter (`+`/`#` wildcards), not a regex. For `websocket` it is an optional regex on text messages. |
 | `payload_pattern` | Create, `mqtt` and `app_listener` | Optional regex the payload text must match. On `app_listener` (works with either `event_name` or `topic`, up to 2,048 characters; blank ignored): matches a JSON string's own text, otherwise compact JSON. |
-| `retained` | Create, `mqtt` only | Default `false`: retained messages are ignored; `true` fires each retained value once. |
+| `retained` | Create, `mqtt` and `app_listener` | Default `false`. On `mqtt`: retained messages are ignored unless `true`, which fires each retained value once. On `app_listener` (works with `event_name` or `topic`): `true` replays each matching kept value once on create and on resume, newest first, up to 256 per subscription across panels in scope, through authorized mail marked `APP EVENT (retained value)` with no History row. |
 | `credentials` | Create, `mqtt` and `websocket` | A credentials file path in your folders, or inline: `{username, password, client_id}` (mqtt) or `{headers, bearer, username, password, query, hello}` (websocket); stored encrypted and never shown. See mqtt and websocket below. |
 | `hello` | Create, `websocket` only | Up to 16 messages sent after every connect; JSON values go as compact JSON. |
 | `connection_messages` | Create/configure, `mqtt` and `websocket` | `notice` (default, passive), `wake` (full wake), or `off`. Controls refusal/outage/recovery and WebSocket connected/reconnected mail independently of data delivery. Missing/legacy rows default to notice. Administrative mail never increments fires, spends a one-shot or runs fire actions. |

@@ -24,12 +24,7 @@ Topics (4.11.0): an event's name is a topic. A definition's event entry with
 `"filter": true` is an MQTT topic filter (`+` one level, `#` the rest); the app may
 then fire any name it matches, never one holding `+` or `#`. Entries without it are
 exact names, as before. Names, filters and patterns take up to 2048 characters.
-`fire_event` (and the panel's `orgtree.events.fire(name, data, {retain:true})`) takes
-`retain`: the panel keeps that name's last data for listeners with `retained`
-(at most 256 names a panel; `null` clears one). A name no declaration admits is
-refused: "no declared event or topic filter matches this name". Listen with
-orgtree_watchdog `kind=app_listener` and `event_name` (exact) or `topic`
-(+ `match`, `payload_pattern`, `retained`); see tool-watchdog.
+`fire_event` with `retain:true` (and the panel SDK's `orgtree.events.fire(name, data, {retain:true})` or `orgtree.call('events.fire', {name, payload, retain:true})`, where the SDK omits `retain` unless `true`) keeps that panel's last non-`null` value for that name for listeners with `retained:true` (at most 256 distinct retained names per panel—adding a new name past 256 refuses before anything is written, while updating a kept name succeeds; firing `null` with `retain:true` clears the kept value, and deleting the panel removes its kept values). The original retained fire records an `event.fired` History row (with `retain:true` in its metadata) like any fire, whereas replaying kept values on listener create or resume delivers up to 256 matching values newest first across panels in scope into authorized mail without adding History rows. Upgrading to 4.11.0 adds retained storage without rewriting existing declarations, listeners, History or pending deliveries. A name no declaration admits is refused: "no declared event or topic filter matches this name". Listen with orgtree_watchdog `kind=app_listener` and `event_name` (exact) or `topic` (+ `match`, `payload_pattern`, `retained`); see tool-watchdog.
 Payload limit64KiB, shared3600/minute admission across panels, at most128 pending
 fires and4096 registrations per app (provisional). Backpressure refuses before
 acceptance; zero subscribers succeeds. HTML cannot select a recipient or caller.

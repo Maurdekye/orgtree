@@ -73,17 +73,16 @@ panel fires reaches the agent; a panel you make later is not heard until the
 agent listens to it too.
 
 Agents publish with `orgtree_apps action=fire_event`, naming a saved panel and
-declared name plus JSON data.
+declared name (or admitted topic) plus JSON data, with optional `retain: true`
+to keep that panel's last value for the name.
 
 **Topics (4.11.0).** An event's name is also a topic. An app can declare a topic
 filter instead of a fixed name, such as `sensors/#` marked as a filter, and then
 fire any name it matches (`sensors/kitchen/temp`) without listing each one: `+`
 stands for one level and `#` for the rest. Apps that declare only fixed events work
 exactly as before. Agents listen to one exact event as before, or to a topic filter
-(or a regular expression) with the same listener, optionally only for data matching
-a pattern. A fire can be retained: the panel keeps that name's last data (up to 256
-names a panel) and a listener that asks for it gets it once when it starts listening;
-firing empty data (`null`) clears it. App settings > **Events** marks a topic filter,
+(or a regular expression on the whole name) with the same listener, optionally only for data matching
+a pattern. A fire can be retained—either from an agent with `orgtree_apps action=fire_event` and `retain: true`, or from app HTML with `orgtree.events.fire(name, data, { retain: true })` (the SDK sends `retain` only when `true`): the panel keeps that name's last non-`null` value (up to 256 distinct names per panel; adding a new name past 256 is refused before anything is written) and firing `null` with `retain: true` clears it. An `app_listener` with `retained: true` receives each matching kept value once when created and again whenever it is resumed, newest first and up to 256 per subscription across panels in scope; each replayed value arrives in authorized watchdog mail marked as a retained value without adding a new History row (replay delivers stored values rather than recording a new fire, while the original retained fire is recorded in History like any other fire). Upgrading to 4.11.0 adds retained storage alongside existing data without rewriting existing apps, declarations, listeners, History or pending deliveries. App settings > **Events** marks a topic filter,
 and Fire event offers **Other topic…** for any name the filters allow. An older
 Orgtree on a computer you let into this organization can still run the panel, but
 it lists a filter as if it were an event, cannot keep a value, and shows a topic
@@ -122,8 +121,7 @@ remove are there), or the event to open
 the tab without choosing one). Click a row to see that listener's
 recent fires, newest first: older ones load as you scroll, new ones appear as they
 are delivered, and each one opens to its details like a History entry, with the
-body that was sent. Agents manage their listeners through their ordinary tools. Merely opening settings fires nothing. HTML uses
-`orgtree.events.fire(name,payload)` (or `orgtree.call('events.fire',{name,payload})`).
+body that was sent. Agents manage their listeners through their ordinary tools. Merely opening settings fires nothing. HTML uses `orgtree.events.fire(name, payload)`—or `orgtree.events.fire(name, payload, { retain: true })` to retain that panel's last value (pass `null` with `{ retain: true }` to clear it)—equivalently `orgtree.call('events.fire', { name, payload })` with optional `retain: true` (the SDK omits `retain` unless `true`).
 `orgtree.emit(name,payload)` sends a message to the panel's own running windows,
 which receive it through `orgtree.on(name,fn)`, as do messages agents send with
 orgtree_apps `event`. Messages stay out of History and reach no agent listener.
