@@ -181,41 +181,87 @@ function unreadReveal(slug: string, rows: DocRow[] | null, id: string | null): O
   return row && docUnread(slug, row.id, row.at, row.viewed_at) ? {id:row.id,done:false} : null
 }
 
+const serverRowUnread = (r: DocRow): boolean =>
+  !r.evicted && !!r.at && (!r.viewed_at || r.viewed_at < r.at)
+
 /** Shared "Mark all read" state for DocGalleryModal and AgentGalleryView: marks
  *  every presentation the panel lists at its current version via docviewed.ts
  *  (`/documents/viewed`), paging bounded reads only when unloaded rows exist. */
 function useMarkAllDocsRead({
-  slug, rows, hasUnloaded, node = '', team = false, visible = true, hired = false, search = '',
-  include, toast,
+  slug, rows, windowRows, hasUnloaded, total, serverUnread, openingId, openingMatchesFilter = false,
+  node = '', team = false, visible = true, hired = false, search = '',
+  include, inServerScope, toast,
 }: {
   slug: string
   rows: readonly DocRow[] | undefined
+  windowRows: readonly DocRow[] | null
   hasUnloaded: boolean
+  total: number
+  serverUnread?: number
+  openingId?: string | null
+  openingMatchesFilter?: boolean
   node?: string
   team?: boolean
   visible?: boolean
   hired?: boolean
   search?: string
   include: (r: DocRow) => boolean
+  inServerScope?: (r: DocRow) => boolean
   toast: ToastFn
 }): { hasUnread: boolean; marking: boolean; markAllRead: () => void } {
   useDocViewedVersion()
   const unreadLoaded = (rows ?? []).filter(r => !r.evicted && docUnread(slug, r.id, r.at, r.viewed_at) !== null)
+  const scopeKey = JSON.stringify([slug, node, team, visible, hired, search])
+  const hasUnloadedPages = windowRows != null && hasUnloaded
+  const legacyFingerprint = `${scopeKey}|${total}|${windowRows?.length ?? -1}|${windowRows?.[0]?.id ?? ''}|${windowRows?.[0]?.at ?? ''}`
+  const [cleared, setCleared] = useState<{
+    scope: string
+    windowRows: readonly DocRow[] | null
+    legacyFingerprint: string
+  } | null>(null)
   const [marking, setMarking] = useState(false)
   const markingRef = useRef(false)
   const mountedRef = useRef(true)
+  const latestWindowRows = useRef(windowRows)
+  latestWindowRows.current = windowRows
+  const latestLegacyFp = useRef(legacyFingerprint)
+  latestLegacyFp.current = legacyFingerprint
   useEffect(() => {
     mountedRef.current = true
     return () => { mountedRef.current = false }
   }, [])
+
+  let hasUnloadedUnread = false
+  if (hasUnloadedPages && (rows?.length ?? 0) > 0) {
+    if (typeof serverUnread === 'number') {
+      const scopeMatch = inServerScope ?? include
+      const serverUnreadLoaded = windowRows.reduce(
+        (n, r) => n + (scopeMatch(r) && serverRowUnread(r) ? 1 : 0),
+        0,
+      )
+      const clearedForServer = cleared?.scope === scopeKey && cleared.windowRows === windowRows
+      hasUnloadedUnread = !clearedForServer && Math.max(0, serverUnread - serverUnreadLoaded) > 0
+    } else {
+      const openingRow = openingId ? windowRows.find(r => r.id === openingId) : undefined
+      const openingProvedClean = openingMatchesFilter && openingId !== undefined && (
+        openingId === null || (!!openingRow && !serverRowUnread(openingRow))
+      )
+      const clearedForLegacy = cleared?.scope === scopeKey && cleared.legacyFingerprint === legacyFingerprint
+      hasUnloadedUnread = !openingProvedClean && !clearedForLegacy
+    }
+  }
+  const hasUnread = unreadLoaded.length > 0 || hasUnloadedUnread
+
   const markAllRead = () => {
-    if (markingRef.current || unreadLoaded.length === 0) return
+    if (markingRef.current || !hasUnread) return
     markingRef.current = true
     setMarking(true)
+    const runScope = scopeKey
+    const needsPaging = windowRows == null || hasUnloaded
     void (async () => {
       try {
         let targets: DocRow[] = unreadLoaded
-        if (hasUnloaded) {
+        if (needsPaging) {
           const collected = new Map<string, DocRow>()
           for (const r of rows ?? []) if (include(r)) collected.set(r.id, r)
           let offset = 0
@@ -234,6 +280,13 @@ function useMarkAllDocsRead({
           targets = [...collected.values()].filter(r => docUnread(slug, r.id, r.at, r.viewed_at) !== null)
         }
         await markDocsViewed(slug, targets)
+        if (mountedRef.current) {
+          setCleared({
+            scope: runScope,
+            windowRows: latestWindowRows.current,
+            legacyFingerprint: latestLegacyFp.current,
+          })
+        }
       } catch (e) {
         toast([`error: ${(e as Error).message}`])
       } finally {
@@ -242,7 +295,7 @@ function useMarkAllDocsRead({
       }
     })()
   }
-  return { hasUnread: unreadLoaded.length > 0, marking, markAllRead }
+  return { hasUnread, marking, markAllRead }
 }
 
 /** The list column both galleries render: the scroller that asks for the next
@@ -443,7 +496,9 @@ export function DocGalleryModal({ slug, toast, close, onFocusAgent, onReply,
   const rowGaps = visibleGaps(w, rows ?? [])
   const retiredCt = retired.length
   const markAll = useMarkAllDocsRead({
-    slug, rows, hasUnloaded: w.more || w.gapBefore.length > 0,
+    slug, rows, windowRows: w.rows, hasUnloaded: w.more || w.gapBefore.length > 0, total: w.total,
+    serverUnread: showRetired ? w.unreadTotal : w.unreadHired,
+    openingId: w.openingId, openingMatchesFilter: !showRetired && !searching,
     visible: true, hired: !showRetired, search: query.trim(),
     include: (r) => !r.evicted && (showRetired || isHired(r)), toast,
   })
@@ -936,9 +991,12 @@ export function AgentGalleryView({ slug, nid, node, toast, onFocusAgent, onReply
   }, [w.rows, nid, fallbackRows, dismissed, selectedRow, wide, showRetired])
   const rowGaps = visibleGaps(w, rows)
   const markAll = useMarkAllDocsRead({
-    slug, rows, hasUnloaded: w.rows == null || w.more || w.gapBefore.length > 0,
+    slug, rows, windowRows: w.rows, hasUnloaded: w.more || w.gapBefore.length > 0, total: w.total,
+    serverUnread: showRetired === false ? (w.unreadHired ?? w.unreadTotal) : w.unreadTotal,
+    openingId: w.openingId, openingMatchesFilter: true,
     node: nid, team: effectiveTeam, visible: true, hired: showRetired === false,
     include: (r) => (wide || r.node === nid) && !r.evicted && !dismissed.includes(r.id) && (showRetired !== false || isHired(r)),
+    inServerScope: (r) => (wide || r.node === nid) && !r.evicted && (showRetired !== false || isHired(r)),
     toast,
   })
 

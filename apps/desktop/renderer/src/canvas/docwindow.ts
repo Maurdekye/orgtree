@@ -15,6 +15,7 @@ export interface DocWindow {
   /** the jump the response answered, as requested; `locatedId` is the id the
    *  list holds it by (an old generic id names the presentation's slug) */
   located: string; locatedId: string; seq: unknown; openingId?: string | null
+  unreadTotal?: number; unreadHired?: number
   grow: () => void; retry: () => void
   gapBefore: string[]; fillGap: (id: string) => void
   newer: boolean; growNewer: () => void
@@ -31,7 +32,8 @@ function merged(ranges: Range[]): Range[] {
 const fresh = (): Range[] => [{ start: 0, size: DOC_PAGE }]
 const keyOf = (ranges: Range[]) => JSON.stringify(ranges)
 type Loaded = { ident: string; rows: DocRow[] | null; total: number; more: boolean;
-  error: string; located: string; locatedId: string; seq: unknown; openingId?: string | null; plan: string; gapBefore: string[] }
+  error: string; located: string; locatedId: string; seq: unknown; openingId?: string | null;
+  unreadTotal?: number; unreadHired?: number; plan: string; gapBefore: string[] }
 
 /** Each HTTP read is <=200 rows, including later growth. No opening reads a
  * history-wide prefix. Sparse gaps remain explicit and fill on scroll/click. */
@@ -93,17 +95,22 @@ export function useDocWindow(slug: string, node: string, locate = '', seq: unkno
           if (i > 0 && items.length) gapBefore.push(items[0]!.id)
           for (const r of items) { if (!ids.has(r.id)) { ids.add(r.id); rows.push(r) } }
         }
-        const total = parts[0]?.[0]?.total ?? 0
+        const head = parts[0]?.[0]
+        const total = head?.total ?? 0
+        const unreadTotal = typeof head?.unread_total === 'number' ? head.unread_total : undefined
+        const unreadHired = typeof head?.unread_hired === 'number' ? head.unread_hired : undefined
         const tail = parts.at(-1)?.at(-1)
         state.ranges = ranges; state.opened = true; state.anchor = ranges.length > 1 ? anchor : ''; if (jump) state.aim = aim
         setLast(p => ({ ident, rows, total, more: tail?.next_offset != null,
           error: '', located: jump ? first?.located ?? '' : p.ident === ident ? p.located : '',
           locatedId: jump ? (first?.located ? target : '') : p.ident === ident ? p.locatedId : '', seq,
           openingId: opening ? first?.opening_id : p.ident === ident ? p.openingId : undefined,
+          unreadTotal, unreadHired,
           plan: keyOf(ranges), gapBefore }))
       } catch (e) {
         if (!dead) setLast(p => ({ ...(p.ident === ident ? p : {
-          rows: null, total: 0, more: false, located: '', locatedId: '', plan: '', gapBefore: [], openingId: undefined,
+          rows: null, total: 0, more: false, located: '', locatedId: '', plan: '', gapBefore: [],
+          openingId: undefined, unreadTotal: undefined, unreadHired: undefined,
         }), ident, seq, error: String((e as Error)?.message ?? e) }))
       } finally {
         active = false
@@ -124,10 +131,13 @@ export function useDocWindow(slug: string, node: string, locate = '', seq: unkno
     ranges[gap]!.size += DOC_PAGE
     plan.current.ranges = merged(ranges); setAttempt(n => n + 1)
   }
-  return { rows: last.ident === ident ? last.rows : null, total: last.total, more: last.more,
+  const same = last.ident === ident
+  return { rows: same ? last.rows : null, total: same ? last.total : 0, more: same ? last.more : false,
     busy, error: last.error, located: last.located, locatedId: last.locatedId, seq: last.seq,
-    openingId: last.ident === ident ? last.openingId : undefined,
-    gapBefore: last.gapBefore, fillGap,
+    openingId: same ? last.openingId : undefined,
+    unreadTotal: same ? last.unreadTotal : undefined,
+    unreadHired: same ? last.unreadHired : undefined,
+    gapBefore: same ? last.gapBefore : [], fillGap,
     grow: () => {
       if (busy || last.error || !last.more) return
       const ranges = plan.current.ranges.map(r => ({ ...r })); ranges.at(-1)!.size += DOC_PAGE
