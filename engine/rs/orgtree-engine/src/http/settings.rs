@@ -1727,3 +1727,18 @@ mod reaction_wake_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod headless_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn save_defaults_refuses_headless_as_org_setting() {
+        let e = Engine::for_tests(std::env::temp_dir().join("orgtree-headless-defaults-synthetic"));
+        let mut body = Map::new();
+        body.insert("headless".into(), json!(true));
+        let err = save_defaults(State(e), Json(body)).await.unwrap_err();
+        assert_eq!(err.status, axum::http::StatusCode::BAD_REQUEST, "{err:?}");
+        assert!(err.detail.contains("organization setting"), "unexpected detail: {}", err.detail);
+    }
+}

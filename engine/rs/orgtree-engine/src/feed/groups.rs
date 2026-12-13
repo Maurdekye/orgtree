@@ -389,3 +389,24 @@ mod reaction_wake_tests {
         assert!(crate::domain::templates::ORG_SETTINGS.contains(&"reaction_wake"));
     }
 }
+
+#[cfg(test)]
+mod headless_tests {
+    use super::*;
+
+    #[test]
+    fn effective_settings_keeps_headless_per_org_and_normalizes_null() {
+        let mut app = Map::new();
+        app.insert("headless".into(), json!(true));
+        assert_eq!(
+            effective_settings(&json!({}), &app)["headless"],
+            json!(false),
+            "headless is per-org only and must never inherit from app defaults"
+        );
+        assert_eq!(
+            effective_settings(&json!({"headless": null}), &Map::new())["headless"],
+            json!(false),
+            "a null stored headless value (e.g. from 3.x import) must normalize to bool, not null"
+        );
+    }
+}
