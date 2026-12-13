@@ -186,5 +186,5 @@ tools.orgtree_disabled currently restores no Antigravity tools: its existing nat
 Gemini Neon (`gemini-4-neon`, N) is prepared ahead of availability. Its seat costs 3
 credits, by the user's ruling (2026-11-25). It appears directly after Krypton
 only when the account model list reports it. It offers low, medium, high and xhigh and has one
-version, 4 (also the latest). No access or real turn has been verified. Neon
-makes Carbon opt-in legacy when available. Argon is always opt-in legacy, permanently: it is out of `orgtree_list_tiers` and the staffing options, and seats on it keep running.
+version, 4 (also the latest). No access or real turn has been verified. Carbon
+remains a current model shown alongside Neon whenever Antigravity lists both (not hidden behind **Show legacy models**). Argon is always opt-in legacy, permanently: it is out of `orgtree_list_tiers` and the staffing options, and seats on it keep running.
