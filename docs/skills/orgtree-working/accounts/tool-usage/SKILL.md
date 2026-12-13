@@ -45,14 +45,14 @@ Accounts sort by stable account ID. Continue with the returned `next_cursor` and
 
 The outer object contains `as_of`, `cache_only`, `accounts`, `next_cursor`, and `refresh`. `refresh` is null for an ordinary cache-only call. `cache_only: false` means a refresh was requested, even if it reused a reading or met a cooldown.
 
-Account rows identify `account`, `provider`, `enabled`, `own_account`, `source`, `available`, `reason`, `freshness`, `observed_at`, `age_seconds`, and `windows`. `own_account` uses the account captured for this running turn; a queued move is not substituted for it.
+Account rows identify `account`, `provider`, `enabled`, `own_account`, `source`, `available`, `reason`, `freshness`, `observed_at`, `age_seconds`, and `windows`, plus `credits` (`has_credits`, `unlimited`, `balance`, `unit`) when the provider reports positive or unlimited extra credits (omitted when absent or zero balance). `own_account` uses the account captured for this running turn; a queued move is not substituted for it.
 
 - `no_cache` means no reading; `failed` means the read failed; `signed_out` identifies current negative sign-in evidence. `unknown_observation` means the observation cannot be dated safely.
 - A dated observation under 900 seconds old is `fresh`; at 900 seconds it is `stale`. Stale successful windows can remain visible, dated, while `available` is false. Freshness and limit state are separate.
 - Null means unreported. Unavailable, stale, missing, and unsupported are never a measured zero or proof of room. Newer sign-in evidence can change availability without re-dating old quota bars.
 - Each account exposes at most 64 matching windows, with `window_count` and `windows_truncated` when supplied by its projection. Follow account pagination separately; there is no second page of windows.
 
-A window can contain `kind`, `group`, `model`, `label`, `used_percent`, `amount`, `unit`, `resets_at`, `reset_in_seconds`, `limited`, `marked`, and `state`. `limited` follows the reported percentage/full-state; `marked` reflects stored account marks. State is `limited`, `marked`, `ok`, or `unknown`. A reset countdown is a reported deadline, not evidence that a new reading has arrived.
+A window can contain `kind`, `group`, `model`, `label`, `used_percent`, `amount`, `unit`, `resets_at`, `reset_in_seconds`, `limited`, `marked`, and `state`. `limited` follows the reported percentage/full-state; `marked` reflects stored account marks. State is `limited`, `marked`, `ok`, `ok (extra credits)` (when OpenAI extra credits cover a spent unnamed plan window and no capacity mark applies), or `unknown`. A reset countdown is a reported deadline, not evidence that a new reading has arrived.
 
 Non-OpenRouter API-key rows report local metered spend, with provider quota `unsupported`; `no_recorded_spend` is distinct from zero and a database failure. A language model server row reports unsupported quota and its `concurrency_cap`, not a fictitious usage percentage. OpenRouter uses its key's credit standing; do not infer a rolling reset that the provider did not supply.
 

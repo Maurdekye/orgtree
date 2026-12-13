@@ -99,7 +99,7 @@ Read the observation date, freshness and error alongside each bar:
 
 | Display | Interpretation |
 | --- | --- |
-| Subscription window | Provider-reported allowance for that account/model pool and reset. Multiple windows can apply together. |
+| Subscription window | Provider-reported allowance for that account/model pool and reset. Multiple windows can apply together. OpenAI/Codex accounts with extra credits (positive balance or `unlimited`) remain usable even while the 7-day bar reads 100%, showing their balance in Usage, on agents' `[PROVIDER USAGE]` board (`credits` row, with spent unnamed plan windows reading `ok (extra credits)`), and in `orgtree_usage`; with zero balance or no credits, normal limit behaviour applies. |
 | OpenRouter key | Key spend/cap and account balance, where reported. |
 | API key | Local metering, not a guarantee that the remote provider will accept another request. |
 | Local server | No provider subscription limit reported; its own concurrency and server capacity still matter. |
