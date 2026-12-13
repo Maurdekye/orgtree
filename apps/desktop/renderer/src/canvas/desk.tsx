@@ -4568,7 +4568,7 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
           card leaves on the click, and the answer is queued at once as its
           "Request resolved" entry (see the invariant above pendMail).
           Nulled/interrupted states stay visible on the inbox rows. */}
-      {node.elicitations?.map(request => <AskCard key={request.id} ask={request} slug={slug} toast={toast} />)}
+      {node.elicitations?.map(request => <AskCard key={request.id} ask={request} slug={slug} toast={toast} refs={deskRefs} />)}
       {ask && showAsk && (
         <AskCard ask={ask} slug={slug} toast={toast} refs={deskRefs}
           seat={node.seat ?? 0}
@@ -4780,8 +4780,13 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
         // for real content/controls (typing, clicking, selecting message
         // text must never also drag the map) — a bare press on the desk's
         // own chrome must reach the canvas so the pan can restart.
+        // Match projectdesk.tsx / OrgCanvas.tsx: with "Wrap object mentions"
+        // enabled, every object mention chip renders as <span role="button">,
+        // and <AskCard> (.askcard) lives outside .msgs; any press that reaches
+        // .viewport is pointer-captured there and loses its click
+        // (USER 2026-12-13 meaf550492b80).
         if ((e.target as Element).closest(
-          'button, input, textarea, select, a, label, .msgs, .mailrow, .eff-pop')) {
+          'button, input, textarea, select, a, label, [role="button"], [contenteditable="true"], .msgs, .mailrow, .eff-pop, .askcard')) {
           e.stopPropagation()
         }
       }} {...dropProps}
@@ -4789,7 +4794,7 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
         // clicking the desk's non-interactive space recenters the camera on
         // it (user ruling) — but never steal clicks meant for controls, and
         // never fight an in-progress text selection
-        if ((e.target as Element).closest('button, input, textarea, select, a, label, .mailrow, .eff-pop')) return
+        if ((e.target as Element).closest('button, input, textarea, select, a, label, [role="button"], [contenteditable="true"], .mailrow, .eff-pop, .askcard')) return
         if (bare || surface?.detached || surfaceDocument.defaultView?.getSelection()?.toString()) return
         onRecenter?.()
       }}>

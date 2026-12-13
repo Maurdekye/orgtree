@@ -1101,7 +1101,7 @@ function CreditAsk({ ask, slug, toast, seat, committed, maxTop, segments,
       data-panel-draft={busy || g !== askedG || undefined}>
       <AskHead label="Credit request" node={ask.node} busy={busy}
         closeTitle="deny the request" onClose={() => decide('deny')}
-        fold={fold} line={<FoldLine ask={ask} slug={slug} text={{ text: `${oldG} → ${askedG} credits` }} />} />
+        fold={fold} line={<FoldLine ask={ask} slug={slug} refs={refs} text={{ text: `${oldG} → ${askedG} credits` }} />} />
       <div id={fold.bodyId} className="ask-fold-body" hidden={fold.folded}>
         {/* EVERYTHING sits beside the bar (user ruling 2026-08-05) — the bar
             owns the card's left edge and full height. Non-draft rendering =

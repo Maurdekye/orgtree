@@ -691,7 +691,7 @@ export function RefMdBody({ html, world, onOpen, className, el, mentions, id }: 
         const user = (e.target as Element)?.closest?.('[data-user-identity]')
         if (user && e.currentTarget.contains(user)) {
           const ref = world ? resolveRef({ kind: 'mail', org: world.org, box: 'user', id: '@user' }, world) : null
-          menu.open(e, userMenuEntries(user, user.tagName === 'BUTTON' && onOpen && ref ? () => onOpen(ref) : undefined), user)
+          menu.open(e, userMenuEntries(user, (user.tagName === 'BUTTON' || user.getAttribute('role') === 'button') && onOpen && ref ? () => onOpen(ref) : undefined), user)
           return
         }
         const hub = (e.target as Element)?.closest?.('[data-hub-address]')

@@ -570,7 +570,7 @@ main {
    text selection to lose. */
 .viewport input, .viewport textarea, .viewport [contenteditable],
 .viewport .msgs, .viewport .mailrow, .viewport .overlay,
-.viewport .tray-wrap, .viewport .eff-pop,
+.viewport .tray-wrap, .viewport .eff-pop, .viewport .askcard,
 .viewport .pinwin /* FR-3 pinned desk window — its root stops pointerdown, pins.tsx */ {
   user-select: text; -webkit-user-select: text;
 }

@@ -549,7 +549,7 @@ export function EyeDesk({ map, op, slug, toast, deskEligible = true,
          `button` (`.cc-name-jump`) and the guard excludes buttons. */
       onClick={(e) => {
         if ((e.target as Element).closest(
-          'button, input, textarea, select, a, label, .mailrow, .eff-pop')) return
+          'button, input, textarea, select, a, label, [role="button"], [contenteditable="true"], .mailrow, .eff-pop, .askcard')) return
         if (window.getSelection()?.toString()) return
         onRecenter?.()
       }}>
@@ -1978,7 +1978,7 @@ export const NodeSquare = memo(function NodeSquare({ node, pos, lod, focused: de
         // pile front: center click = zoom onto the focused retiree (user
         // spec); margin clicks (the stack) are handled by the layers behind
         if (!focused && !pile) return
-        if ((e.target as Element).closest('button, input, textarea, select, a, label, [role="button"], [contenteditable="true"]')) return
+        if ((e.target as Element).closest('button, input, textarea, select, a, label, [role="button"], [contenteditable="true"], .mailrow, .eff-pop, .askcard')) return
         if (window.getSelection()?.toString()) return
         const d = downAt.current
         if (!focused && d && Math.hypot(e.clientX - d.x, e.clientY - d.y) > 5) return
