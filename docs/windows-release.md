@@ -458,13 +458,17 @@ all-users install, Setup:
 3. Uninstalls the per-user copy (`/S /KEEP_APP_DATA /currentuser --updated`,
    preserving `%APPDATA%\Orgtree v2` user data) and removes any leftover
    per-user Desktop and Start Menu shortcuts. Under alternate-admin UAC, where
-   the elevated process's `HKCU` is the administrator's hive rather than the
-   original user's, Setup runs the original user's uninstaller under their token
-   via `UAC_AsUser_Call` before `Section "install"` copies files; on any
-   failure or surviving per-user executable/registry entry (on either
-   alternate-admin or same-user UAC), Setup rolls back prepared boot tasks and
-   stops before copying any all-users files rather than leaving two installs
-   behind.
+   the elevated process's `HKCU` and user shell folders belong to the approving
+   administrator rather than the invoking user, Setup runs the original user's
+   uninstaller and shortcut cleanup under their token via `UAC_AsUser_Call`
+   before `Section "install"` copies files, and skips electron-builder's stock
+   `uninstallOldVersion HKEY_CURRENT_USER` call and elevated current-user legacy
+   shortcut cleanup so any separate per-user installation owned by the approving
+   administrator is left completely untouched (even when the invoking user had
+   no per-user installation). On any failure or surviving per-user executable or
+   registry entry (on either alternate-admin or same-user UAC), Setup rolls back
+   prepared boot tasks and stops before copying any all-users files rather than
+   leaving two installs behind.
 4. Updates `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` in the original
    user's hive via `tools/update-peruser-run-entry.ps1`: values whose executable
    points at the old per-user `Orgtree.exe` are rewritten to the new all-users
