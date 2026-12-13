@@ -464,4 +464,99 @@ mod tests {
         overlay_auth(&mut signed_out, Some(true));
         assert_eq!(signed_out["credits"], funded["credits"]);
     }
+
+    #[test]
+    fn extra_usage_projection_whitelists_claude_block_and_omits_missing_or_failed() {
+        let n = now();
+        let reset = crate::util::iso(n + chrono::Duration::days(15));
+        let enabled = reading(
+            Some(&json!({
+                "available": true,
+                "observed_at": crate::util::iso(n - chrono::Duration::seconds(30)),
+                "limits": [{"kind": "weekly_all", "group": "weekly_all", "percent": 100.0, "is_active": true}],
+                "extra_usage": {
+                    "enabled": true, "used": 12.4, "monthly_limit": 50.0,
+                    "utilization": 24.8, "currency": "USD", "resets_at": reset,
+                    "extra_credential": "sentinel"
+                }
+            })),
+            Some(n),
+            n,
+        );
+        assert_eq!(
+            enabled["extra_usage"],
+            json!({
+                "enabled": true, "used": 12.4, "monthly_limit": 50.0,
+                "utilization": 24.8, "currency": "USD", "resets_at": reset
+            })
+        );
+        assert!(!enabled.to_string().contains("sentinel"));
+
+        // Raw Anthropic cents shape is normalized identically.
+        let raw_cents = reading(
+            Some(&json!({
+                "available": true,
+                "limits": [],
+                "extra_usage": {
+                    "is_enabled": true, "used_credits": 1240, "monthly_limit": 5000, "utilization": 24.8
+                }
+            })),
+            Some(n),
+            n,
+        );
+        assert_eq!(
+            raw_cents["extra_usage"],
+            json!({
+                "enabled": true, "used": 12.4, "monthly_limit": 50.0,
+                "utilization": 24.8, "currency": "USD", "resets_at": null
+            })
+        );
+
+        // Disabled block stays explicit with enabled=false and null amounts (never fabricated zero).
+        let disabled = reading(
+            Some(&json!({
+                "available": true,
+                "limits": [],
+                "extra_usage": {"enabled": false, "used": null, "monthly_limit": null, "utilization": null, "currency": "USD"}
+            })),
+            Some(n),
+            n,
+        );
+        assert_eq!(disabled["extra_usage"]["enabled"], false);
+        assert_eq!(disabled["extra_usage"]["used"], Value::Null);
+        assert_eq!(disabled["extra_usage"]["monthly_limit"], Value::Null);
+
+        // Missing block -> omitted (unknown is never zero).
+        let missing = reading(Some(&json!({"available": true, "limits": []})), Some(n), n);
+        assert!(missing.get("extra_usage").is_none(), "missing extra_usage must omit field: {missing}");
+
+        // Failed reading -> never projects extra_usage.
+        let failed = reading(
+            Some(&json!({
+                "available": false,
+                "limits": [],
+                "extra_usage": {"enabled": true, "used": 12.4, "monthly_limit": 50.0, "utilization": 24.8}
+            })),
+            Some(n),
+            n,
+        );
+        assert!(failed.get("extra_usage").is_none(), "failed reading must not project extra_usage: {failed}");
+
+        // Stale successful reading keeps dated extra_usage; auth overlay preserves it.
+        let stale = reading(
+            Some(&json!({
+                "available": true,
+                "observed_at": crate::util::iso(n - chrono::Duration::seconds(900)),
+                "limits": [],
+                "extra_usage": {"enabled": true, "used": 12.4, "monthly_limit": 50.0, "utilization": 24.8, "currency": "USD"}
+            })),
+            Some(n),
+            n,
+        );
+        assert_eq!(stale["freshness"], "stale");
+        assert_eq!(stale["extra_usage"]["enabled"], true);
+        let mut signed_out = enabled.clone();
+        overlay_auth(&mut signed_out, Some(true));
+        assert_eq!(signed_out["extra_usage"], enabled["extra_usage"]);
+    }
 }

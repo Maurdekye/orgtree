@@ -589,4 +589,51 @@ mod tests {
         );
         assert_eq!(claude["windows"][0]["state"], "limited");
     }
+
+    #[test]
+    fn claude_extra_usage_appears_on_usage_tool_row_without_clearing_limited_state() {
+        let engine = temp_engine();
+        let reset = crate::util::iso(Utc::now() + chrono::Duration::days(4));
+        let monthly_reset = crate::util::iso(Utc::now() + chrono::Duration::days(20));
+        let claude_lane = Lane {
+            id: "claude/primary".into(),
+            provider: "claude".into(),
+            key: crate::usage::claude_key(None),
+            account: None,
+            enabled: true,
+            local_cap: None,
+        };
+        let limits = json!([
+            {"kind": "session", "group": "session", "percent": 20.0, "is_active": false, "resets_at": reset},
+            {"kind": "weekly_all", "group": "weekly_all", "percent": 100.0, "is_active": true, "resets_at": reset},
+        ]);
+
+        // Missing block -> no extra_usage field.
+        engine.usage.retain_last_good(&claude_lane.key, json!({"available": true, "limits": limits}));
+        let plain = row(&engine, &claude_lane, "claude/primary", &Selection::default(), None);
+        assert!(plain.get("extra_usage").is_none(), "missing extra_usage must be omitted: {plain}");
+        assert_eq!(plain["windows"][1]["state"], "limited");
+
+        // Enabled extra_usage -> returned on account row, window_count unchanged, 100% weekly STAYS "limited".
+        engine.usage.retain_last_good(&claude_lane.key, json!({
+            "available": true,
+            "limits": limits,
+            "extra_usage": {
+                "enabled": true, "used": 12.4, "monthly_limit": 50.0,
+                "utilization": 24.8, "currency": "USD", "resets_at": monthly_reset
+            }
+        }));
+        let with_extra = row(&engine, &claude_lane, "claude/primary", &Selection::default(), None);
+        assert_eq!(
+            with_extra["extra_usage"],
+            json!({
+                "enabled": true, "used": 12.4, "monthly_limit": 50.0,
+                "utilization": 24.8, "currency": "USD", "resets_at": monthly_reset
+            })
+        );
+        assert_eq!(with_extra["window_count"], 2);
+        assert_eq!(with_extra["windows"][0]["state"], "ok");
+        assert_eq!(with_extra["windows"][1]["limited"], true);
+        assert_eq!(with_extra["windows"][1]["state"], "limited");
+    }
 }

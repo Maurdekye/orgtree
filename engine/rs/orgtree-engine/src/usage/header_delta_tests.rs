@@ -367,3 +367,91 @@ async fn header_usage_openai_credits_delta_material_without_percent_noise() {
     assert!(gone.text.contains("DELTA") && gone.text.contains("| limited") && gone.text.contains("Removed: openai/primary|credits"),
         "funded -> zero must restore limited and remove credits row: {}", gone.text);
 }
+
+#[tokio::test]
+async fn header_usage_claude_extra_usage_row_display_only_and_deltas() {
+    let engine = synthetic_engine();
+    let key = claude_key(None);
+    let future = iso(Utc::now() + chrono::Duration::days(5));
+    let monthly_reset = iso(Utc::now() + chrono::Duration::days(18));
+    let put = |extra: Value| {
+        let mut doc = json!({
+            "available": true,
+            "limits": [
+                {"kind": "session", "group": "session", "percent": 30.0, "is_active": false, "resets_at": future},
+                {"kind": "weekly_all", "group": "weekly_all", "percent": 100.0, "is_active": true, "resets_at": future},
+            ],
+        });
+        if !extra.is_null() {
+            doc["extra_usage"] = extra;
+        }
+        engine.usage.put(&key, &doc);
+    };
+    let take = |prior: &Value| turn_snapshot(&engine, "claude", None, "opus", "synthetic-header-fixture", "s", prior);
+
+    // Control 1: missing extra_usage block -> no "extra usage" row (unknown is never zero).
+    put(Value::Null);
+    let s1 = take(&Value::Null);
+    assert!(!s1.text.contains("| extra usage |"), "missing extra_usage must show nothing: {}", s1.text);
+    let mut prior = s1.record.unwrap();
+
+    // Control 2: disabled extra_usage -> still no "extra usage" row on board.
+    put(json!({"enabled": false, "used": null, "monthly_limit": null, "utilization": null, "currency": "USD", "resets_at": null}));
+    let disabled = take(&prior);
+    assert!(!disabled.text.contains("| extra usage |"), "disabled extra_usage must not show board row: {}", disabled.text);
+    prior = disabled.record.unwrap();
+
+    // Enabled extra_usage: emits DELTA adding "extra usage" row with "$12.40 of $50.00" and "25%",
+    // while Claude's 100% weekly plan window STAYS "limited" (display only; at_limit/has_room unchanged).
+    put(json!({
+        "enabled": true, "used": 12.40, "monthly_limit": 50.00,
+        "utilization": 24.8, "currency": "USD", "resets_at": monthly_reset
+    }));
+    let s2 = take(&prior);
+    let eu_line = s2.text.lines().find(|l| l.starts_with("claude/primary* | extra usage |")).unwrap_or("");
+    assert!(s2.text.contains("DELTA"), "enabling extra_usage must emit DELTA: {}", s2.text);
+    assert!(eu_line.contains("| extra usage | 25% | $12.40 of $50.00 |") && eu_line.ends_with("| ok"),
+        "Claude extra usage row must show percent and used of limit: {}", s2.text);
+    let (full_enabled, _) = turn_board(&engine, "claude", None, "opus", "synthetic-header-fixture");
+    let claude_weekly = full_enabled.lines().find(|l| l.starts_with("claude/primary* | weekly |")).unwrap_or("");
+    assert!(claude_weekly.ends_with("| limited"), "Claude 100% weekly must remain limited when extra usage is enabled: {full_enabled}");
+    assert!(at_limit(&engine, None, "opus").is_some(), "Claude at_limit must remain unchanged when extra usage is enabled");
+    assert!(!has_room(&engine, None, "opus"), "Claude has_room must remain unchanged when extra usage is enabled");
+    prior = s2.record.unwrap();
+
+    // Per-cent spend tick within same 5% band ($12.40 -> $12.45): no DELTA noise.
+    put(json!({
+        "enabled": true, "used": 12.45, "monthly_limit": 50.00,
+        "utilization": 24.9, "currency": "USD", "resets_at": monthly_reset
+    }));
+    let quiet = take(&prior);
+    assert_eq!(quiet.text.lines().count(), 1, "per-cent extra usage tick must not emit DELTA: {}", quiet.text);
+    prior = quiet.record.unwrap();
+
+    // Crossing a 5% band ($15.50 of $50.00 = 31%): emits DELTA.
+    put(json!({
+        "enabled": true, "used": 15.50, "monthly_limit": 50.00,
+        "utilization": 31.0, "currency": "USD", "resets_at": monthly_reset
+    }));
+    let step = take(&prior);
+    assert!(step.text.contains("DELTA") && step.text.contains("| extra usage | 31% | $15.50 of $50.00 |"),
+        "5% extra usage step must emit DELTA: {}", step.text);
+    prior = step.record.unwrap();
+
+    // Reaching 100% of monthly extra usage limit: row state flips to "limited".
+    put(json!({
+        "enabled": true, "used": 50.00, "monthly_limit": 50.00,
+        "utilization": 100.0, "currency": "USD", "resets_at": monthly_reset
+    }));
+    let capped = take(&prior);
+    let cap_line = capped.text.lines().find(|l| l.starts_with("claude/primary* | extra usage |")).unwrap_or("");
+    assert!(capped.text.contains("DELTA") && cap_line.contains("| 100% | $50.00 of $50.00 |") && cap_line.ends_with("| limited"),
+        "spent monthly extra usage limit must say limited: {}", capped.text);
+    prior = capped.record.unwrap();
+
+    // Disabling extra_usage: removes the row in DELTA.
+    put(json!({"enabled": false, "used": null, "monthly_limit": null, "utilization": null, "currency": "USD", "resets_at": null}));
+    let off = take(&prior);
+    assert!(off.text.contains("DELTA") && off.text.contains("Removed: claude/primary|extra_usage"),
+        "disabling extra_usage must remove board row: {}", off.text);
+}
