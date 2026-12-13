@@ -465,3 +465,60 @@ test('OpenRouter quick staffing exposes all standard efforts and forwards the ch
     assert.equal(sent.at(-1)!.effort, 'max')
   } finally { await view.unmount() }
 })
+
+test('Quick staff falls back to standard five efforts (never Persistent) when an OpenAI tier has empty efforts', async t => {
+  const sent = captureFetch(t)
+  // 1. Engine payload with explicit provider: 'openai' and empty efforts (e.g. primary signed out, registered account ready).
+  const direct = preview('top_level')
+  direct.models = [{
+    tier: 'astra', provider: 'openai', seat: 8, efforts: [], default_ok: false,
+    accounts: [{ value: 'openai-1', id: 'openai-1', provider: 'openai', ambient: false, email: null }],
+  }]
+  const directModel = quickStaffEntry('org', 'astra-empty-direct', direct, () => {}).children![0] as MenuItem
+  assert.deepEqual(
+    (directModel.children as MenuItem[] | undefined)?.map(c => c.label),
+    ['low', 'medium', 'high', 'xhigh', 'max'],
+    'OpenAI empty efforts must fall back to standard five, never persistent',
+  )
+  const highRow = (directModel.children as MenuItem[])[2]!
+  assert.equal(highRow.actionDisabled, true, 'default_ok=false keeps bare effort non-actionable')
+  assert.deepEqual((highRow.children as MenuItem[] | undefined)?.map(c => c.label), ['openai-1'])
+  ;(highRow.children![0] as MenuItem).onSelect(); await flush()
+  assert.deepEqual(
+    { mode: sent.at(-1)!.mode, tier: sent.at(-1)!.tier, effort: sent.at(-1)!.effort, account: sent.at(-1)!.account },
+    { mode: 'top_level', tier: 'astra', effort: 'high', account: 'openai-1' },
+  )
+
+  // 2. Older 4.11.0/4.11.1 remote engine payload omitting `provider` on a built-in Codex tier still falls back.
+  const older = preview('request')
+  older.models = [{ tier: 'astra', seat: 8, efforts: [] }]
+  const olderModel = quickStaffEntry('org', 'astra-empty-older', older, () => {}).children![0] as MenuItem
+  assert.deepEqual(
+    (olderModel.children as MenuItem[] | undefined)?.map(c => c.label),
+    ['low', 'medium', 'high', 'xhigh', 'max'],
+    'known Codex tier without provider still falls back to standard five, never persistent',
+  )
+  ;(olderModel.children![3] as MenuItem).onSelect(); await flush()
+  assert.deepEqual(
+    { mode: sent.at(-1)!.mode, tier: sent.at(-1)!.tier, effort: sent.at(-1)!.effort },
+    { mode: 'request', tier: 'astra', effort: 'xhigh' },
+  )
+
+  // 3. Control: populated OpenAI efforts keep discovered Persistent.
+  const populated = preview('request')
+  populated.models = [{
+    tier: 'astra', provider: 'openai', seat: 8,
+    efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'persistent'],
+  }]
+  const popModel = quickStaffEntry('org', 'astra-populated', populated, () => {}).children![0] as MenuItem
+  assert.deepEqual(
+    (popModel.children as MenuItem[] | undefined)?.map(c => c.label),
+    ['low', 'medium', 'high', 'xhigh', 'max', 'persistent'],
+  )
+
+  // 4. Control: non-OpenAI provider (langserver) with empty efforts keeps no effort submenu.
+  const local = preview('request')
+  local.models = [{ tier: 'ls-local', provider: 'langserver', seat: 1, efforts: [] }]
+  const localModel = quickStaffEntry('org', 'ls-empty', local, () => {}).children![0] as MenuItem
+  assert.equal(localModel.children, undefined)
+})

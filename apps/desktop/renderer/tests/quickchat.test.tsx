@@ -832,3 +832,86 @@ test('trayRows: hierarchy first, siblings by the host order, ghosts keep a hidde
   assert.deepEqual(ids(trayRows(map, { compare: alpha })), ['a', '~gone', 'kid', 'b', 'b1', 'b2'])
   assert.deepEqual(ids(trayRows(map, { archived: true, compare: alpha })), ['a', 'gone', 'kid', 'b', 'b1', 'b2'])
 })
+
+test('Quick chat falls back to standard five efforts (never Persistent) when an OpenAI tier has empty efforts', async () => {
+  localStorage.clear()
+  rememberTier('org', 'astra')
+  rememberEffort('org', 'high')
+  providers(['openai'], [{
+    tier: 'astra', provider: 'openai', seat: 8, efforts: [], version_efforts: {}, default_ok: false,
+    accounts: [{ value: 'openai-1', id: 'openai-1', provider: 'openai', ambient: false, email: null }],
+    by_room: ['openai-1'],
+  }])
+  const ops: OpRequest[] = []
+  let view = await mount(ops, [])
+  try {
+    const bar = view.el.querySelector('.effort-bar')!
+    assert.equal(bar.classList.contains('disabled'), false, 'OpenAI empty efforts must not disable Quick chat effort bar')
+    assert.equal(bar.classList.contains('none'), false)
+    const dots = [...view.el.querySelectorAll('.effort-bar-dot')].map(d => d.getAttribute('data-level'))
+    assert.deepEqual(dots, ['low', 'medium', 'high', 'xhigh', 'max'], 'fallback offers standard five, never persistent')
+    const box = view.el.querySelector<HTMLInputElement>('.quickchat-input')!
+    await type(box, 'Run astra high')
+    await enter(box)
+    assert.equal(ops.length, 1)
+    assert.equal(ops[0]!.tier, 'astra')
+    assert.equal(ops[0]!.effort, 'high', 'fallback must submit standard effort instead of stripping it')
+    assert.equal(ops[0]!.account, 'openai-1')
+
+    // Remembered Persistent must never be sent from the empty-efforts fallback.
+    await inAct(() => { rememberEffort('org', 'persistent') })
+    await flush(4)
+    await type(box, 'Never send persistent from fallback')
+    await enter(box)
+    assert.equal(ops.length, 2)
+    assert.equal(ops[1]!.tier, 'astra')
+    assert.equal('effort' in ops[1]!, false, 'fallback must never send persistent')
+  } finally {
+    await view.unmount()
+  }
+
+  // Control 1: non-OpenAI tier with genuinely empty efforts (langserver) stays disabled and omits effort.
+  rememberTier('org', 'ls-local')
+  rememberEffort('org', 'high')
+  providers(['langserver'], [{
+    tier: 'ls-local', provider: 'langserver', seat: 1, efforts: [], accounts: [], default_ok: true,
+  }])
+  const lsOps: OpRequest[] = []
+  view = await mount(lsOps, [])
+  try {
+    const bar = view.el.querySelector('.effort-bar')!
+    assert.equal(bar.classList.contains('disabled'), true, 'langserver with empty efforts keeps effort bar disabled')
+    assert.equal(bar.classList.contains('none'), true)
+    assert.equal(view.el.querySelectorAll('.effort-bar-dot').length, 0)
+    const box = view.el.querySelector<HTMLInputElement>('.quickchat-input')!
+    await type(box, 'Run local model')
+    await enter(box)
+    assert.equal(lsOps.length, 1)
+    assert.equal('effort' in lsOps[0]!, false)
+  } finally {
+    await view.unmount()
+  }
+
+  // Control 2: populated OpenAI efforts including persistent still offer and send persistent.
+  rememberTier('org', 'astra')
+  rememberEffort('org', 'persistent')
+  providers(['openai'], [{
+    tier: 'astra', provider: 'openai', seat: 8,
+    efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'persistent'],
+    accounts: [], default_ok: true,
+  }])
+  const popOps: OpRequest[] = []
+  view = await mount(popOps, [])
+  try {
+    const dots = [...view.el.querySelectorAll('.effort-bar-dot')].map(d => d.getAttribute('data-level'))
+    assert.deepEqual(dots, ['low', 'medium', 'high', 'xhigh', 'max', 'persistent'])
+    const box = view.el.querySelector<HTMLInputElement>('.quickchat-input')!
+    await type(box, 'Run astra persistent')
+    await enter(box)
+    assert.equal(popOps.length, 1)
+    assert.equal(popOps[0]!.effort, 'persistent')
+  } finally {
+    await view.unmount()
+    localStorage.clear()
+  }
+})
