@@ -5786,3 +5786,296 @@ mod hire_at_limit_pg_tests {
         assert!(rh_saved_key.get("limit_warning").is_none());
     }
 }
+
+#[cfg(test)]
+mod frozen_account_switch_pg_tests {
+    use super::*;
+    use crate::accounts::{AccountInfo, Accounts};
+    use crate::providers::{CliStatus, State};
+
+    fn sub_acct(provider: &str, id: &str, auth: &str) -> AccountInfo {
+        AccountInfo {
+            id: id.into(), provider: provider.into(), kind: "subscription".into(),
+            label: id.into(), email: Some(format!("{id}@example.test")), tint_ordinal: 0,
+            auth: auth.into(), config_dir: Some(format!("synthetic/{id}")),
+            enabled: true, origin_org: None, marks: Default::default(), ord: 0,
+            ambient: false, credential: 0, harness: None,
+        }
+    }
+
+    fn claude_reading(percent: f64, reset: &str) -> Value {
+        json!({
+            "available": true,
+            "limits": [
+                { "kind": "session", "label": "5 h", "percent": percent, "is_active": true, "resets_at": reset },
+                { "kind": "weekly_all", "label": "7 d", "percent": percent, "is_active": true, "resets_at": reset }
+            ]
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires an isolated orginbox_queue_fixture database"]
+    async fn switching_usage_limit_frozen_agent_account_acts_like_continue_on_and_preserves_controls() {
+        let url = std::env::var("ORGTREE_ORGINBOX_TEST_URL").expect("explicit synthetic fixture URL");
+        let cfg: tokio_postgres::Config = url.parse().unwrap();
+        assert_eq!(cfg.get_dbname(), Some("orginbox_queue_fixture"));
+        assert_eq!(cfg.get_user(), Some("orginbox_queue_fixture"));
+        let (mut c, connection) = cfg.connect(tokio_postgres::NoTls).await.unwrap();
+        tokio::spawn(async move { let _ = connection.await; });
+        c.batch_execute("DROP SCHEMA IF EXISTS ot CASCADE; DROP TABLE IF EXISTS public.ot_migrations").await.unwrap();
+        crate::migrate::run(&mut c, &|_| {}).await.unwrap();
+
+        let root = std::path::PathBuf::from(std::env::var("ORGTREE_ORGINBOX_TEST_ROOT").expect("owned engine root"));
+        let mut engine = Engine::for_tests(root);
+        let mgr = deadpool_postgres::Manager::from_config(
+            cfg,
+            tokio_postgres::NoTls,
+            deadpool_postgres::ManagerConfig { recycling_method: deadpool_postgres::RecyclingMethod::Fast },
+        );
+        Arc::get_mut(&mut engine).unwrap().db = deadpool_postgres::Pool::builder(mgr)
+            .max_size(8)
+            .runtime(deadpool_postgres::Runtime::Tokio1)
+            .build()
+            .unwrap();
+
+        let org_id: i64 = c.query_one(
+            "INSERT INTO ot.orgs(uuid,slug,name,settings) VALUES(gen_random_uuid(),'frozen-switch-org','Frozen Switch Org','{}') RETURNING id",
+            &[],
+        ).await.unwrap().get(0);
+        let org = Arc::new(crate::orgs::provisional(org_id, "frozen-switch-org".into(), "frozen-switch-org".into(), "Frozen Switch Org".into()));
+        engine.orgs.insert((*org).clone());
+
+        let future = chrono::Utc::now() + chrono::Duration::hours(12);
+        let reset = crate::util::iso(future);
+
+        let c_five = sub_acct("claude", "claude-5", "authenticated");
+        let c_alt = sub_acct("claude", "claude-alt", "authenticated");
+        let c_full = sub_acct("claude", "claude-full", "authenticated");
+        let mut c_marked = sub_acct("claude", "claude-marked", "authenticated");
+        c_marked.marks.insert("all".into(), (future, "observed".into()));
+        let c_out = sub_acct("claude", "claude-out", "unauthenticated");
+        let o_one = sub_acct("openai", "openai-1", "authenticated");
+        Arc::get_mut(&mut engine).unwrap().accounts = Accounts::for_tests(vec![
+            c_five.clone(), c_alt.clone(), c_full.clone(), c_marked.clone(), c_out.clone(), o_one.clone(),
+        ]);
+
+        let exe = Some(std::env::current_exe().unwrap());
+        let mut st = State { probed: true, ..Default::default() };
+        st.claude = CliStatus { installed: true, connected: true, path: exe.clone(), ..Default::default() };
+        st.codex = CliStatus { installed: true, connected: true, path: exe, ..Default::default() };
+        engine.providers.state.store(Arc::new(st));
+
+        // Native claude/primary and claude-alt have room; claude-5 and claude-full are at 100%.
+        engine.usage.put_for_tests(&crate::usage::claude_key(None), &claude_reading(25.0, &reset), std::time::Duration::ZERO);
+        engine.usage.put_for_tests(&crate::usage::claude_key(c_alt.config_dir.as_deref()), &claude_reading(15.0, &reset), std::time::Duration::ZERO);
+        engine.usage.put_for_tests(&crate::usage::claude_key(c_five.config_dir.as_deref()), &claude_reading(100.0, &reset), std::time::Duration::ZERO);
+        engine.usage.put_for_tests(&crate::usage::claude_key(c_full.config_dir.as_deref()), &claude_reading(100.0, &reset), std::time::Duration::ZERO);
+        engine.usage.put_for_tests(&crate::usage::codex_key(o_one.config_dir.as_deref()), &json!({
+            "available": true,
+            "limits": [{ "kind": "weekly_all", "group": "codex", "label": "7 d", "percent": 10.0, "is_active": true, "resets_at": reset }]
+        }), std::time::Duration::ZERO);
+
+        // Hire a lead and subordinate worker on claude-5.
+        run(&engine, &org, Actor::User, &json!({
+            "op": "hire", "name": "lead", "tier": "opus", "grant": 40, "charter": "Lead.", "account": "claude/primary"
+        })).await.unwrap();
+        let lead_id: i64 = c.query_one("SELECT id FROM ot.agents WHERE org_id=$1 AND name='lead'", &[&org_id]).await.unwrap().get(0);
+        run(&engine, &org, Actor::User, &json!({
+            "op": "hire", "name": "worker", "tier": "opus", "parent": "lead", "grant": 0, "charter": "Work.", "account": "claude-5"
+        })).await.unwrap();
+        let worker_id: i64 = c.query_one("SELECT id FROM ot.agents WHERE org_id=$1 AND name='worker'", &[&org_id]).await.unwrap().get(0);
+
+        let freeze_worker = |tag: &str| {
+            json!({
+                "at": crate::util::now_iso(), "until": reset, "limit": true,
+                "error": "usage limit reached", "provenance": "observed", "account": "claude-5",
+                "resume_texts": [format!("REPLAY-{tag}")]
+            })
+        };
+
+        // 1. Direct User op=account on a usage-limit frozen seat (claude-5 -> claude/primary)
+        //    must act like continue_on instead of refusing with 409.
+        c.execute(
+            "UPDATE ot.agents SET account = 'claude-5', frozen = $2, limit_locked = true WHERE id = $1",
+            &[&worker_id, &freeze_worker("DIRECT")],
+        ).await.unwrap();
+        let r1 = run(&engine, &org, Actor::User, &json!({
+            "op": "account", "node": "worker", "account": "claude/primary"
+        })).await.expect("switching a usage-limit frozen agent's account must act like continue_on");
+        assert_eq!(r1["switched"], json!(true));
+        assert_eq!(r1["resumed"], json!(true));
+        assert_eq!(r1["state"], json!("continued"));
+        assert_eq!(r1["account"], json!("claude/primary"));
+        assert_eq!(r1["cache_namespace_changed"], json!(true));
+        let row1 = c.query_one("SELECT account, frozen, limit_locked FROM ot.agents WHERE id=$1", &[&worker_id]).await.unwrap();
+        assert_eq!(row1.get::<_, Option<String>>(0), None, "claude/primary stores unbound NULL account");
+        assert_eq!(row1.get::<_, Option<Value>>(1), None, "usage-limit freeze must be cleared");
+        assert!(!row1.get::<_, bool>(2), "limit_locked must be cleared");
+        let ev1: Value = c.query_one(
+            "SELECT detail FROM ot.events WHERE org_id=$1 AND subject_agent_id=$2 AND op='account_switch' ORDER BY id DESC LIMIT 1",
+            &[&org_id, &worker_id],
+        ).await.unwrap().get(0);
+        assert_eq!(ev1["account"], json!("claude/primary"));
+        assert_eq!(ev1["previous_account"], json!("claude-5"));
+        assert_eq!(ev1["cache_namespace_changed"], json!(true));
+        let mail1: String = c.query_one(
+            "SELECT body FROM ot.mail WHERE org_id=$1 AND recipient_agent_id=$2 AND sender='@system' AND kind='system' AND notice=false ORDER BY id DESC LIMIT 1",
+            &[&org_id, &worker_id],
+        ).await.unwrap().get(0);
+        assert!(mail1.contains("new provider cache namespace"), "wake mail must disclose cache cost: {mail1}");
+        assert!(mail1.contains("REPLAY-DIRECT"), "wake mail must preserve frozen resume_texts: {mail1}");
+
+        // 2. Desktop Settings gesture path (undo::gesture with op=account + op=scope) on a usage-limit frozen seat.
+        c.execute(
+            "UPDATE ot.agents SET account = 'claude-5', frozen = $2, limit_locked = true WHERE id = $1",
+            &[&worker_id, &freeze_worker("GESTURE")],
+        ).await.unwrap();
+        let g = crate::domain::undo::gesture(
+            &engine, &org,
+            &[json!({ "op": "account", "node": "worker", "account": "claude/primary" })],
+            Some("Settings: worker".into()),
+            Some("req-frozen-gesture-1".into()),
+        ).await.expect("Settings gesture account switch on frozen seat must succeed");
+        assert_eq!(g["results"][0]["switched"], json!(true));
+        assert_eq!(g["results"][0]["state"], json!("continued"));
+        assert_eq!(g["results"][0]["cache_namespace_changed"], json!(true));
+        let row2 = c.query_one("SELECT account, frozen FROM ot.agents WHERE id=$1", &[&worker_id]).await.unwrap();
+        assert_eq!(row2.get::<_, Option<String>>(0), None);
+        assert_eq!(row2.get::<_, Option<Value>>(1), None);
+
+        // 3. Agent MCP orgtree_retool with account + charter on a usage-limit frozen descendant.
+        c.execute(
+            "UPDATE ot.agents SET account = 'claude-5', frozen = $2, limit_locked = true WHERE id = $1",
+            &[&worker_id, &freeze_worker("RETOOL")],
+        ).await.unwrap();
+        let r3 = run(&engine, &org, Actor::Agent { id: lead_id, name: "lead".into() }, &json!({
+            "op": "retool", "node": "worker", "account": "claude-alt", "charter": "Updated charter."
+        })).await.expect("orgtree_retool account switch on frozen descendant must act like continue_on");
+        assert_eq!(r3["switched"], json!(true));
+        assert_eq!(r3["resumed"], json!(true));
+        assert_eq!(r3["state"], json!("continued"));
+        assert_eq!(r3["account"], json!("claude-alt"));
+        assert_eq!(r3["cache_namespace_changed"], json!(true));
+        let row3 = c.query_one("SELECT account, frozen, charter FROM ot.agents WHERE id=$1", &[&worker_id]).await.unwrap();
+        assert_eq!(row3.get::<_, Option<String>>(0).as_deref(), Some("claude-alt"));
+        assert_eq!(row3.get::<_, Option<Value>>(1), None);
+        assert_eq!(row3.get::<_, String>(2), "Updated charter.");
+
+        // 4. Ineligible targets on a usage-limit frozen seat refuse with continue_on's exact reason,
+        //    never the old "usage-limit freeze requires continue-on or thaw" denial, and change nothing.
+        let held = freeze_worker("INELIGIBLE");
+        c.execute(
+            "UPDATE ot.agents SET account = 'claude-5', frozen = $2, limit_locked = true WHERE id = $1",
+            &[&worker_id, &held],
+        ).await.unwrap();
+        let mail_before: i64 = c.query_one("SELECT count(*) FROM ot.mail WHERE recipient_agent_id=$1", &[&worker_id]).await.unwrap().get(0);
+        for (target, needle) in [
+            ("claude-full", "at its limit"),
+            ("claude-marked", "itself limited"),
+            ("openai-1", "is a openai account; this agent runs on claude"),
+            ("claude-out", "signed out"),
+        ] {
+            let err = run(&engine, &org, Actor::User, &json!({
+                "op": "account", "node": "worker", "account": target
+            })).await.expect_err(&format!("ineligible target {target} must be refused"));
+            let msg = format!("{err:#}");
+            assert!(!msg.contains("usage-limit freeze requires"), "must not emit old frozen refusal for {target}: {msg}");
+            assert!(msg.contains(needle), "expected continue_on reason ({needle}) for {target}, got: {msg}");
+        }
+        let row4 = c.query_one("SELECT account, frozen, limit_locked FROM ot.agents WHERE id=$1", &[&worker_id]).await.unwrap();
+        assert_eq!(row4.get::<_, Option<String>>(0).as_deref(), Some("claude-5"));
+        assert_eq!(row4.get::<_, Option<Value>>(1), Some(held));
+        assert!(row4.get::<_, bool>(2));
+        let mail_after: i64 = c.query_one("SELECT count(*) FROM ot.mail WHERE recipient_agent_id=$1", &[&worker_id]).await.unwrap().get(0);
+        assert_eq!(mail_after, mail_before, "ineligible switch attempts must queue no wake mail");
+
+        // 5. Mid-turn queued pending_account applied by apply_pending after turn hits a usage-limit freeze
+        //    must continue_on instead of dropping, and a racing fall_back must not overwrite the user's choice.
+        c.execute(
+            "UPDATE ot.agents SET account = 'claude-5', frozen = $2, limit_locked = true,
+                    pending_account = $3 WHERE id = $1",
+            &[&worker_id, &freeze_worker("PENDING"), &json!({
+                "account": "primary", "from": "claude-5", "by": "@user", "actor_id": Value::Null, "seq": 99
+            })],
+        ).await.unwrap();
+        let boundary = apply_pending(&engine, &org, worker_id).await.unwrap();
+        assert_eq!(boundary, Boundary::Applied);
+        let row5 = c.query_one("SELECT account, frozen, limit_locked, pending_account FROM ot.agents WHERE id=$1", &[&worker_id]).await.unwrap();
+        assert_eq!(row5.get::<_, Option<String>>(0), None, "queued primary switch must apply on frozen seat");
+        assert_eq!(row5.get::<_, Option<Value>>(1), None, "queued switch must release the usage-limit freeze");
+        assert!(!row5.get::<_, bool>(2));
+        assert_eq!(row5.get::<_, Option<Value>>(3), None);
+        let dropped: i64 = c.query_one(
+            "SELECT count(*) FROM ot.events WHERE org_id=$1 AND subject_agent_id=$2 AND op='account_queue_dropped'",
+            &[&org_id, &worker_id],
+        ).await.unwrap().get(0);
+        assert_eq!(dropped, 0, "valid queued switch on frozen seat must not be dropped");
+        let mail5: String = c.query_one(
+            "SELECT body FROM ot.mail WHERE org_id=$1 AND recipient_agent_id=$2 AND sender='@system' AND kind='system' AND notice=false ORDER BY id DESC LIMIT 1",
+            &[&org_id, &worker_id],
+        ).await.unwrap().get(0);
+        assert!(mail5.contains("REPLAY-PENDING"), "pending continuation must replay held request: {mail5}");
+        // Racing automatic fall_back sees freeze already released and leaves worker on claude/primary.
+        crate::runtime::freeze::fall_back(&engine, org_id, worker_id, "opus", Some("claude-5"), &org.slug).await;
+        let after_fb: Option<String> = c.query_one("SELECT account FROM ot.agents WHERE id=$1", &[&worker_id]).await.unwrap().get(0);
+        assert_eq!(after_fb, None, "fall_back must not overwrite an account switch that already released the freeze");
+
+        // 6. switch_model changing both tier AND account on a usage-limit frozen seat releases freeze via continue_on;
+        //    an ineligible target rolls back the whole switch_model atomically.
+        let held_sw = freeze_worker("SWITCH");
+        c.execute(
+            "UPDATE ot.agents SET tier = 'opus', account = 'claude-5', frozen = $2, limit_locked = true WHERE id = $1",
+            &[&worker_id, &held_sw],
+        ).await.unwrap();
+        let sw_bad = run(&engine, &org, Actor::User, &json!({
+            "op": "switch_model", "node": "worker", "tier": "sonnet", "account": "claude-full"
+        })).await.expect_err("switch_model onto at-limit account must refuse");
+        assert!(format!("{sw_bad:#}").contains("at its limit"), "switch_model refusal must use continue_on reason: {sw_bad:#}");
+        let row6_bad = c.query_one("SELECT tier, account, frozen FROM ot.agents WHERE id=$1", &[&worker_id]).await.unwrap();
+        assert_eq!(row6_bad.get::<_, String>(0), "opus", "failed switch_model must roll back tier");
+        assert_eq!(row6_bad.get::<_, Option<String>>(1).as_deref(), Some("claude-5"));
+        assert_eq!(row6_bad.get::<_, Option<Value>>(2), Some(held_sw));
+
+        let sw_ok = run(&engine, &org, Actor::User, &json!({
+            "op": "switch_model", "node": "worker", "tier": "sonnet", "account": "claude/primary"
+        })).await.expect("switch_model onto eligible account must release usage-limit freeze");
+        assert_eq!(sw_ok["tier"], json!("sonnet"));
+        assert_eq!(sw_ok["switched"], json!(true));
+        assert_eq!(sw_ok["resumed"], json!(true));
+        assert_eq!(sw_ok["state"], json!("continued"));
+        assert_eq!(sw_ok["account"], json!("claude/primary"));
+        assert_eq!(sw_ok["cache_namespace_changed"], json!(true));
+        let row6_ok = c.query_one("SELECT tier, account, frozen, limit_locked FROM ot.agents WHERE id=$1", &[&worker_id]).await.unwrap();
+        assert_eq!(row6_ok.get::<_, String>(0), "sonnet");
+        assert_eq!(row6_ok.get::<_, Option<String>>(1), None);
+        assert_eq!(row6_ok.get::<_, Option<Value>>(2), None);
+        assert!(!row6_ok.get::<_, bool>(3));
+
+        // 7. Control: non-frozen agent keeps today's account-change behavior unchanged (no continue_on wake).
+        let mail_ctrl_before: i64 = c.query_one("SELECT count(*) FROM ot.mail WHERE recipient_agent_id=$1 AND sender='@system' AND kind='system' AND notice=false", &[&worker_id]).await.unwrap().get(0);
+        let r_ctrl = run(&engine, &org, Actor::User, &json!({
+            "op": "account", "node": "worker", "account": "claude-alt"
+        })).await.expect("non-frozen account switch must succeed normally");
+        assert!(r_ctrl.get("switched").is_none(), "non-frozen switch must not return continue_on fields: {r_ctrl}");
+        assert_eq!(r_ctrl["account"], json!("claude-alt"));
+        assert_eq!(r_ctrl["billing_mode"], json!("subscription"));
+        assert_eq!(r_ctrl["session_boundary"], json!(false));
+        let mail_ctrl_after: i64 = c.query_one("SELECT count(*) FROM ot.mail WHERE recipient_agent_id=$1 AND sender='@system' AND kind='system' AND notice=false", &[&worker_id]).await.unwrap().get(0);
+        assert_eq!(mail_ctrl_after, mail_ctrl_before, "non-frozen account switch must not queue continue_on wake mail");
+
+        // 8. Control: auth-frozen agent keeps existing ops::account rebind behavior (clears freeze without continue_on wake).
+        c.execute(
+            "UPDATE ot.agents SET frozen = $2 WHERE id = $1",
+            &[&worker_id, &json!({ "at": crate::util::now_iso(), "until": Value::Null, "limit": false, "cause": "auth", "error": "expired" })],
+        ).await.unwrap();
+        let r_auth = run(&engine, &org, Actor::User, &json!({
+            "op": "account", "node": "worker", "account": "claude/primary"
+        })).await.expect("auth-frozen rebind must keep existing ops::account behavior");
+        assert!(r_auth.get("switched").is_none(), "auth-frozen rebind must keep ordinary account response: {r_auth}");
+        assert_eq!(r_auth["session_boundary"], json!(false));
+        let auth_frozen: Option<Value> = c.query_one("SELECT frozen FROM ot.agents WHERE id=$1", &[&worker_id]).await.unwrap().get(0);
+        assert_eq!(auth_frozen, None);
+        let mail_auth_after: i64 = c.query_one("SELECT count(*) FROM ot.mail WHERE recipient_agent_id=$1 AND sender='@system' AND kind='system' AND notice=false", &[&worker_id]).await.unwrap().get(0);
+        assert_eq!(mail_auth_after, mail_ctrl_before, "auth-frozen rebind must not queue continue_on wake mail");
+    }
+}
