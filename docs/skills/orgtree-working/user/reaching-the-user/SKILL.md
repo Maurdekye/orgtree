@@ -46,6 +46,14 @@ A question is different from agent review, and a request or card appearing is di
 
 Question cards and presented documents have desktop surfaces; file delivery produces a chat download card, with supported images displayed inline. Their tool successes record those deliveries, not that the user read, downloaded or accepted the content. Cards are also distinct from native notifications. Native alerts depend on application preferences and platform delivery; see `orgtree-app-notifications` (orgtree-app › app-settings) for kinds and defaults. Do not promise that creating a card necessarily produces an OS alert.
 
+## Headless organizations
+
+When an organization runs in **headless mode** (`orgtree-org-autonomy`, on by default on standalone engines), no desktop user is present:
+
+- User-bound `orgtree_ask`, `orgtree_request_credits`, `orgtree_request_scope`, `orgtree_audience action=request target=user`, and user-level `orgtree_present` (without `project`) auto-deny (`Forbidden`); user-bound native questions and MCP elicitations decline immediately.
+- Subordinate superior-routing (`orgtree_ask`, `orgtree_request_scope` and native questions when you hold no user audience), `orgtree_withdraw_ask`, `orgtree_present project=<name>`, `orgtree_send_file` and `orgtree_work` keep working.
+- Agent `orgtree_message` to `user` is stored as a record rather than refused, with a warning that no user is present and no reply is coming. Do not rely on user-notify mentions or user-inbox replies in a headless org; coordinate through `@net:` hub contacts/threads, your reporting chain, or outside senders explicitly authorized by `org.md` or app-wide instructions, and record blockers with `orgtree_status(blocked, ...)`.
+
 ## The user can join project coordination
 
 The user can participate directly from a project desk, without an agent seat. Their registrations appear as @user in the interface and as `user` in agent tool output. They share the agents' slot line, listener counts and fair mail queue, and survive an engine restart. These are user-owned desktop operations: agents, including project ancestors, cannot create, alter, cancel or release them on the user's behalf. There is no agent tool or Hubchat equivalent for these user registrations. The corresponding agent operations use [slot and listener watchdogs](../../watchdogs/tool-watchdog/SKILL.md) and [the project tool](../../team/tool-project/SKILL.md).

@@ -6445,10 +6445,11 @@
    "kind": "setting",
    "registered": false,
    "covers": [
+    "org:headless",
     "org:account_fallback_default",
     "org:auto_resume"
    ],
-   "purpose": "Autonomy: automatic account switching and auto-resume of frozen agents.",
+   "purpose": "Autonomy: headless mode, automatic account switching and auto-resume of frozen agents.",
    "must_cover": [
     "each switch",
     "resume now action"
@@ -6464,6 +6465,10 @@
    "ui_labels": [
     {
      "file": "apps/desktop/renderer/src/App.tsx",
+     "label": "Headless — this org runs with no user present"
+    },
+    {
+     "file": "apps/desktop/renderer/src/App.tsx",
      "label": "Automatically switch accounts after a usage limit"
     },
     {
@@ -6472,6 +6477,13 @@
     }
    ],
    "key_sources": [
+    {
+     "key": "org:headless",
+     "file": "apps/desktop/renderer/src/App.tsx",
+     "needles": [
+      "headless"
+     ]
+    },
     {
      "key": "org:account_fallback_default",
      "file": "apps/desktop/renderer/src/App.tsx",

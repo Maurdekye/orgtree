@@ -3059,3 +3059,32 @@ Mechanics: [context-inspect](context-inspect.md).
     budget is 3600 a minute (shipped first, alone, in 4.10.4-alpha.2); outbox bounds unchanged; names up to 2048;
     4.11.0. Stored manifests, dogs, grants and History rows are read unchanged. Details:
     `custom-apps.md` § App topics (4.11.0).
+
+112. **Per-org headless mode restored, on by default on standalone engines** (USER 2026-12-13
+    m270a9ee89e3e "actually just bring back the headless mode toggle from v1, which is enabled by
+    default in headless engines"; m332e1514abb2 "Yes, existing ones too (Rec.)"; coordinator Q1-Q5
+    rulings maef681fe6e3e; docket `standalone-headless-engines-tell-agents-not-to-a`; 4.11.1).
+    Brings back V1/3.x's post-2026-09-12 behavioral `headless` org toggle (purely "no user present",
+    with no API-key requirement; the stale V1 Codex API-key block in `canvas/modals.tsx` is removed).
+    - **Resolution and defaults:** one helper (`feed::groups::org_headless(org_settings, standalone)`)
+      resolves stored boolean `headless`, falling back to `standalone` when absent or `null` so
+      existing standalone orgs turn headless ON at upgrade without a migration while explicit `false`
+      overrides persist. `http::orgops::create` explicitly writes `"headless": true` on standalone
+      engines. `headless` is per-org only: rejected by `save_defaults` and ignored in `app_defaults`.
+    - **Toggle couplings and warm CLIs:** `false -> true` forces `auto_resume = true` with V1's
+      warning when off; `true -> false` emits V1's inbox-review warning. Dead V1 kiosk/fable-halt
+      refusals and 3.x's `account_fallback` exclusion are not restored. Changing `headless` calls
+      `reconfigure_org` so warm CLIs pick up the updated prompt on their next turn.
+    - **Tool and prompt effects:** when headless is ON, user-bound `orgtree_ask`, `orgtree_request_credits`,
+      `orgtree_request_scope`, `orgtree_audience action=request target=user`, and user-level
+      `orgtree_present` (no `project`) auto-deny (`Forbidden`, with `orgtree_present` not pointing
+      documents at `orgtree_send_file`); user-bound native questions and MCP elicitations decline
+      immediately; subordinate superior-routing (`!may_ask_user`), `orgtree_withdraw_ask`,
+      `orgtree_present project=<name>`, `orgtree_send_file`, and `orgtree_work` stay allowed; agent
+      `orgtree_message` to `user` stores the mail as a record with V1's no-reply warning. Agent
+      system prompts add `rules.headless` and replace contradictory desktop user-mail/ask/notify lines
+      while keeping desktop (`headless: false`) prompts byte-identical and preserving all `tool_groups`
+      invariants and the 16,112-byte tool-card cap.
+    - **Desktop UI:** restored as a `SetToggle` under Org settings > Autonomy > Headless mode with
+      the grey-eye hint; the existing header/statusbar badge and `.viewport.headless` grey empty
+      overseer eye render whenever `tree.headless` is true.

@@ -118,8 +118,28 @@ tree operations. Authenticated `/api/desktop/alive` reports readiness and
 parent process. Windows Ctrl+C and Unix SIGINT/SIGTERM/SIGHUP use clean shutdown.
 
 These standalone-only environment settings do not configure ordinary `serve`
-or `host`. In particular, an ordinary serve process with no desktop token is
+mode or `host`. In particular, an ordinary serve process with no desktop token is
 not equivalent to the mandatory-authenticated standalone mode.
+
+## Default headless mode
+
+Standalone engines run organizations in per-org **headless mode** by default
+(`orgtree-org-autonomy`, orgtree-app › org-settings):
+
+- New organizations created on a standalone engine persist `settings.headless = true`.
+- Existing organizations with no stored `headless` key (or `null`) also resolve
+  to `headless = true` on a standalone engine.
+- Operators can turn headless off for a specific organization (for example when
+  attaching a remote desktop interactively) through **Org settings > Autonomy**
+  or user MCP `orgtree_settings` (`scope: "org"`, `action: "configure"`,
+  `settings: {"headless": false}`); that explicit `false` persists across
+  restarts and reconfigures live agents for their next turn.
+- While headless is on, agents receive `rules.headless` instructions, user-bound
+  asks/credit/scope/user-audience/user-level presentation requests auto-deny,
+  user-bound native questions and MCP elicitations decline immediately, and
+  agent mail to `user` stores a record with a no-reply warning. Subordinate
+  superior-routing, `orgtree_present project=<name>`, `orgtree_send_file` and
+  `orgtree_work` remain available.
 
 Current migrations require PostgreSQL 16 or later; the Docker runtime includes
 PostgreSQL 17. Migrations apply automatically when a newer engine starts and there is no automatic reverse migration: an older engine is not guaranteed to open a newer data root, so back up the data volume (container stopped) before every upgrade if going back may be needed. Repository Docker assets use one persistent `/data` volume, bind inside the

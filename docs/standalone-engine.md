@@ -99,6 +99,20 @@ served over the authenticated HTTP, WebSocket and MCP API. It is for running
 orgs on a server, a home lab or a cloud VM that stays on, and for driving them
 from scripts, MCP clients or apps.
 
+**Per-org headless mode defaults ON here.** On a standalone engine, newly
+created organizations persist `headless: true`, and existing organizations with
+no stored `headless` value also default to headless ON. While headless is on,
+agents are told no desktop user is present (so they coordinate through `@net:`
+hub contacts/threads and their chain instead of waiting on user cards or user
+mail), user-bound asks/credit/scope/user-audience/user-level presentation calls
+auto-deny (while subordinate superior-routing, project presentations and file
+deliveries keep working), user-bound native questions and MCP elicitations
+decline immediately, and agent mail to `user` is stored as a record with a
+no-reply warning. If a desktop user connects remotely and wants interactive
+cards for an org, toggle **Org settings > Autonomy > Headless mode** off (or
+configure `headless: false` via `orgtree_settings scope=org`); the explicit
+choice persists across restarts.
+
 **It is optional.** The Orgtree desktop app (Windows installer, macOS and Linux
 builds) has its own engine and works without this package; nothing in Orgtree
 requires it.

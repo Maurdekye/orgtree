@@ -11,6 +11,8 @@ Use for anything the user is meant to read: report, plan, proposal, write-up, su
 
 Required tool group: `user`, through the ancestor chain. With `project=<P>`, an agent inside P may present to that project without a user audience; this includes agents inside nested projects. An agent above P still needs a user audience. Presenting with no project, or outside a project you belong to, requires a user audience; top-level agents already have access. Project reach remains required, so a user audience alone does not grant access to an unrelated project. Without the required authority, give the path/context to your superior to present or request an [audience](../../mail/tool-audience/SKILL.md). A tool grant alone is insufficient.
 
+In a **headless organization** (`orgtree-org-autonomy`, default ON on standalone engines), user-level `orgtree_present` (with no `project`) auto-denies (`Forbidden`) because no desktop user is present; `orgtree_present` with `project=<P>` stays allowed. Do not substitute `orgtree_send_file` for Markdown documents — present under a project, mail an `@net:` hub contact with attachments where appropriate, or record the deliverable in `orgtree_status` or on the docket.
+
 ## Parameters and limits
 
 | Field | Meaning |

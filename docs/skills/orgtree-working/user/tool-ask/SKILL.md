@@ -11,6 +11,8 @@ Use for missing information or a decision, with enough context for the recipient
 
 Required tool group: `user`, inherited through your ancestor chain. Agents with no agent superior and live, unpaused effective user-audience holders create a card on the user's desk; an inherited project audience counts. Without that audience, the normalized questions go to your nearest agent superior through intervening projects as mail, with their labels/options and docket context; no user card is opened. That superior's reply arrives as mail. This fallback is not a user-audience grant.
 
+In a **headless organization** (`orgtree-org-autonomy`, default ON on standalone engines), user-bound `orgtree_ask` calls auto-deny (`Forbidden`) because no desktop user is present, whereas subordinates without a user audience still route questions to their superior as mail. `orgtree_withdraw_ask` remains available to clear any earlier open request.
+
 ## Parameters
 
 Use either the single-question form or `questions`. A non-null questions field overrides the single form; the call has no required top-level field in the schema, but the handler requires actual question text.
