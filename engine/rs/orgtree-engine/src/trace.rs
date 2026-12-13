@@ -8,7 +8,8 @@
 //! ```
 //!
 //! One file per engine start, named with the start time; rolled over (gzip)
-//! daily or at a size limit; files older than 30 days are removed.
+//! daily or at a size limit; non-active owned logs older than 14 days or past
+//! the 5 GiB total cap are removed oldest first.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -35,7 +36,10 @@ pub const ARG_PREVIEW: usize = 160;
 pub const RET_PREVIEW: usize = 240;
 /// Console mirror: lines cut to this (the file keeps them whole).
 pub const CONSOLE_CAP: usize = 500;
-pub const RETENTION_DAYS: u64 = 30;
+/// Delete non-active owned logs last written before this many days.
+pub const RETENTION_DAYS: u64 = 14;
+/// Maximum combined size of non-active owned logs kept in `diagnostics\logs`.
+pub const MAX_TOTAL_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 /// Roll the file over (gzip) past this size, or daily.
 pub const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -1241,23 +1245,114 @@ fn owned(name: &str) -> bool {
         || (rest.len() == 1 + 32 + 3 && rest[0] == b'.' && rest.ends_with(b".gz") && rest[1..33].iter().all(u8::is_ascii_hexdigit))
 }
 
-/// Remove owned logs last written before the retention window.
+fn is_active(dir: &Path, entry_path: &Path, entry_name: &std::ffi::OsStr, active: Option<&Path>) -> bool {
+    let Some(act) = active else { return false };
+    if entry_path == act {
+        return true;
+    }
+    let Some(act_name) = act.file_name() else { return false };
+    let same_dir = match act.parent() {
+        None => true,
+        Some(p) if p.as_os_str().is_empty() => true,
+        Some(p) if p == dir => true,
+        Some(p) if cfg!(windows) => {
+            let norm = |q: &Path| {
+                q.to_string_lossy()
+                    .trim_start_matches(r"\\?\")
+                    .replace('/', "\\")
+                    .trim_end_matches('\\')
+                    .to_ascii_lowercase()
+            };
+            norm(p) == norm(dir)
+        }
+        Some(_) => false,
+    };
+    if !same_dir {
+        return false;
+    }
+    if cfg!(windows) {
+        entry_name.to_string_lossy().eq_ignore_ascii_case(&act_name.to_string_lossy())
+    } else {
+        entry_name == act_name
+    }
+}
+
+/// Remove non-active owned logs older than `RETENTION_DAYS` (14 days), then
+/// delete the oldest remaining non-active owned logs until total size is at or
+/// under `MAX_TOTAL_BYTES` (5 GiB). The active log, `codex-kills.log*` and
+/// foreign files are never touched or counted.
 pub fn prune(dir: &Path, active: Option<&Path>) {
-    let cutoff = SystemTime::now() - Duration::from_secs(RETENTION_DAYS * 24 * 3600);
+    prune_with(
+        dir,
+        active,
+        SystemTime::now(),
+        Duration::from_secs(RETENTION_DAYS * 24 * 3600),
+        MAX_TOTAL_BYTES,
+    );
+}
+
+fn prune_with(dir: &Path, active: Option<&Path>, now: SystemTime, max_age: Duration, max_bytes: u64) {
+    let cutoff = now.checked_sub(max_age);
     let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut kept: Vec<(Option<SystemTime>, String, PathBuf, u64)> = Vec::new();
+    let mut total: u64 = 0;
+
     for e in entries.flatten() {
         let p = e.path();
-        if Some(p.as_path()) == active {
+        let os_name = e.file_name();
+        if is_active(dir, &p, &os_name, active) {
             continue;
         }
-        let name = e.file_name().to_string_lossy().to_string();
+        let name = os_name.to_string_lossy().into_owned();
         if !owned(&name) {
             continue;
         }
-        if let Ok(md) = e.metadata() {
-            if md.is_file() && md.modified().map(|m| m < cutoff).unwrap_or(false) {
-                let _ = std::fs::remove_file(&p);
+        // Directory-entry check only: never follow symlinks or read log contents.
+        let Ok(ft) = e.file_type() else { continue };
+        if !ft.is_file() {
+            continue;
+        }
+        let Ok(md) = e.metadata() else { continue };
+        let size = md.len();
+        let modified = md.modified().ok();
+        if let (Some(c), Some(m)) = (cutoff, modified) {
+            if m < c {
+                match std::fs::remove_file(&p) {
+                    Ok(()) => continue,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(_) => {
+                        // Still on disk (e.g. open in another process): count its bytes
+                        // against the cap without retrying removal in this pass.
+                        total = total.saturating_add(size);
+                        continue;
+                    }
+                }
             }
+        }
+        total = total.saturating_add(size);
+        kept.push((modified, name, p, size));
+    }
+
+    if total <= max_bytes {
+        return;
+    }
+    kept.sort_by(|a, b| {
+        match (a.0, b.0) {
+            (Some(ta), Some(tb)) => ta.cmp(&tb),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        }
+        .then_with(|| a.1.cmp(&b.1))
+    });
+    for (_, _, p, size) in kept {
+        if total <= max_bytes {
+            break;
+        }
+        match std::fs::remove_file(&p) {
+            Ok(()) => total = total.saturating_sub(size),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => total = total.saturating_sub(size),
+            Err(_) => {}
         }
     }
 }
@@ -1681,5 +1776,56 @@ mod log_retention_tests {
         let mut text = String::new();
         dec.read_to_string(&mut text).unwrap();
         assert_eq!(text, "diagnostic-roll-canary-line\n");
+    }
+
+    #[test]
+    fn prune_with_respects_exact_cap_boundary_and_deterministic_tie_break() {
+        assert_eq!(MAX_TOTAL_BYTES, 5 * GIB);
+        let tmp = TempLogDir::new("boundary");
+        let now = SystemTime::now();
+        let same_t = now - Duration::from_secs(3600);
+
+        let a = make_file(tmp.path(), "2026-12-10_01-00-00.log.00000000000000000000000000000001.gz", 100, same_t);
+        let b = make_file(tmp.path(), "2026-12-11_01-00-00.log.00000000000000000000000000000002.gz", 100, same_t);
+        let c = make_file(tmp.path(), "2026-12-12_01-00-00.log.00000000000000000000000000000003.gz", 100, same_t);
+
+        // Exactly at cap (300 == 300): nothing deleted.
+        prune_with(tmp.path(), None, now, Duration::from_secs(14 * DAY), 300);
+        assert!(a.exists() && b.exists() && c.exists(), "files exactly at cap must all stay");
+
+        // 1 byte over cap (300 > 299): deletes oldest by deterministic name tie-break (`a`), keeping `b` and `c` (200 <= 299).
+        prune_with(tmp.path(), None, now, Duration::from_secs(14 * DAY), 299);
+        assert!(!a.exists(), "oldest lexicographic tie must be deleted first");
+        assert!(b.exists() && c.exists(), "remaining 200 bytes <= 299 must stay");
+    }
+
+    #[test]
+    fn prune_with_skips_directories_handles_early_clock_and_protects_active_variants() {
+        let tmp = TempLogDir::new("edge");
+        let now = SystemTime::now();
+
+        // A subdirectory whose name matches `owned()` is never touched.
+        let fake_dir = tmp.path().join("2020-01-01_00-00-00.log");
+        std::fs::create_dir_all(&fake_dir).unwrap();
+
+        let active = make_file(tmp.path(), "2026-12-13_00-00-00.log", 500, now - Duration::from_secs(30 * DAY));
+        let old1 = make_file(tmp.path(), "2026-12-10_00-00-00.log.00000000000000000000000000000001.gz", 200, now - Duration::from_secs(7200));
+        let new1 = make_file(tmp.path(), "2026-12-12_00-00-00.log.00000000000000000000000000000002.gz", 200, now - Duration::from_secs(3600));
+
+        // On Windows, verify a `\\?\` + mixed-case active path still protects `active`.
+        let active_arg = if cfg!(windows) {
+            PathBuf::from(format!(r"\\?\{}", active.to_string_lossy().to_ascii_uppercase()))
+        } else {
+            active.clone()
+        };
+
+        // Early clock (UNIX_EPOCH + 10s < 14 days): must not panic, and still enforces max_bytes = 250.
+        let early_now = SystemTime::UNIX_EPOCH + Duration::from_secs(10);
+        prune_with(tmp.path(), Some(&active_arg), early_now, Duration::from_secs(14 * DAY), 250);
+
+        assert!(fake_dir.is_dir(), "owned-named directory must never be deleted");
+        assert!(active.exists(), "active log must stay protected even across path casing/prefix");
+        assert!(!old1.exists(), "older file over 250-byte cap must be deleted");
+        assert!(new1.exists(), "newer 200-byte file within 250-byte cap must stay");
     }
 }
