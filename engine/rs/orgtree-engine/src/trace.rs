@@ -1443,3 +1443,243 @@ mod url_credential_log_tests {
         assert!(shown.contains("subscription { doors }"), "a query string stays: {shown}");
     }
 }
+
+#[cfg(test)]
+mod log_retention_tests {
+    use super::*;
+    use std::io::Read as _;
+
+    struct TempLogDir(PathBuf);
+
+    impl TempLogDir {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "orgtree-trace-retention-{tag}-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempLogDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn set_sparse_len(file: &std::fs::File, size: u64) {
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::System::IO::DeviceIoControl;
+            const FSCTL_SET_SPARSE: u32 = 0x0009_00C4;
+            let mut returned: u32 = 0;
+            let ok = unsafe {
+                DeviceIoControl(
+                    file.as_raw_handle() as _,
+                    FSCTL_SET_SPARSE,
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                    &mut returned,
+                    std::ptr::null_mut(),
+                )
+            };
+            assert_ne!(ok, 0, "FSCTL_SET_SPARSE failed: {}", std::io::Error::last_os_error());
+        }
+        file.set_len(size).unwrap();
+    }
+
+    fn make_file(dir: &Path, name: &str, size: u64, modified: SystemTime) -> PathBuf {
+        let p = dir.join(name);
+        let mut f = std::fs::File::create(&p).unwrap();
+        if size > 64 * 1024 {
+            set_sparse_len(&f, size);
+        } else if size > 0 {
+            f.write_all(&vec![b'x'; size as usize]).unwrap();
+        }
+        f.set_modified(modified).unwrap();
+        drop(f);
+        assert_eq!(std::fs::metadata(&p).unwrap().len(), size);
+        p
+    }
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+    const DAY: u64 = 24 * 3600;
+
+    #[test]
+    fn prune_deletes_owned_logs_older_than_14_days_and_preserves_protected_files() {
+        assert_eq!(RETENTION_DAYS, 14, "diagnostic log retention default must be 14 days");
+        let tmp = TempLogDir::new("age14");
+        let now = SystemTime::now();
+
+        let old_gz = make_file(
+            tmp.path(),
+            "2026-11-28_10-00-00.log.00000000000000000000000000000001.gz",
+            1024,
+            now - Duration::from_secs(15 * DAY),
+        );
+        let old_closed_log = make_file(
+            tmp.path(),
+            "2026-11-23_10-00-00.log",
+            2048,
+            now - Duration::from_secs(20 * DAY),
+        );
+        let old_legacy = make_file(
+            tmp.path(),
+            "2026-11-27_10-00-00.log.1",
+            1024,
+            now - Duration::from_secs(16 * DAY),
+        );
+        let fresh_gz = make_file(
+            tmp.path(),
+            "2026-11-30_10-00-00.log.00000000000000000000000000000002.gz",
+            1024,
+            now - Duration::from_secs(13 * DAY),
+        );
+        let fresh_closed_log = make_file(
+            tmp.path(),
+            "2026-12-11_10-00-00.log",
+            2048,
+            now - Duration::from_secs(2 * DAY),
+        );
+        let active_log = make_file(
+            tmp.path(),
+            "2026-11-01_00-00-00.log",
+            4096,
+            now - Duration::from_secs(40 * DAY),
+        );
+        let codex_kills = make_file(tmp.path(), "codex-kills.log", 512, now - Duration::from_secs(40 * DAY));
+        let codex_kills_old = make_file(tmp.path(), "codex-kills.log.old", 512, now - Duration::from_secs(40 * DAY));
+        let foreign_utf8 = make_file(
+            tmp.path(),
+            "2026-10-08_04-16-40.lo\u{20ac}",
+            512,
+            now - Duration::from_secs(40 * DAY),
+        );
+
+        prune(tmp.path(), Some(&active_log));
+
+        assert!(!old_gz.exists(), "15-day-old .gz rotation must be pruned");
+        assert!(!old_closed_log.exists(), "20-day-old closed prior-run .log must be pruned");
+        assert!(!old_legacy.exists(), "16-day-old legacy .log.1 must be pruned");
+        assert!(fresh_gz.exists(), "13-day-old .gz must stay");
+        assert!(fresh_closed_log.exists(), "2-day-old closed .log must stay");
+        assert!(active_log.exists(), "active .log must never be deleted");
+        assert!(codex_kills.exists(), "codex-kills.log must never be deleted");
+        assert!(codex_kills_old.exists(), "codex-kills.log.old must never be deleted");
+        assert!(foreign_utf8.exists(), "foreign multi-byte file must never be deleted");
+    }
+
+    #[test]
+    fn prune_caps_recent_non_active_owned_logs_at_5_gib_oldest_first() {
+        let tmp = TempLogDir::new("size5gib");
+        let now = SystemTime::now();
+
+        // Active log, codex-kills.log and foreign file exceed 5 GiB each and must
+        // neither be deleted nor counted against the 5 GiB retention budget.
+        let active_log = make_file(tmp.path(), "2026-12-13_00-00-00.log", 6 * GIB, now - Duration::from_secs(60));
+        let codex_kills = make_file(tmp.path(), "codex-kills.log", 6 * GIB, now - Duration::from_secs(120));
+        let foreign = make_file(tmp.path(), "2026-10-08_04-16-40.lo\u{20ac}", 6 * GIB, now - Duration::from_secs(180));
+
+        // 7.5 GiB of recent (<= 14 days) non-active owned logs across .log, .gz, .log.N.
+        // Deleting oldest first drops f1 (2 GiB -> 5.5 GiB) and f2 (1.5 GiB -> 4.0 GiB <= 5 GiB).
+        let f1_oldest_log = make_file(tmp.path(), "2026-12-10_01-00-00.log", 2 * GIB, now - Duration::from_secs(6 * 3600));
+        let f2_older_gz = make_file(
+            tmp.path(),
+            "2026-12-11_01-00-00.log.00000000000000000000000000000011.gz",
+            (3 * GIB) / 2,
+            now - Duration::from_secs(5 * 3600),
+        );
+        let f3_legacy = make_file(tmp.path(), "2026-12-12_01-00-00.log.1", (3 * GIB) / 2, now - Duration::from_secs(4 * 3600));
+        let f4_gz = make_file(
+            tmp.path(),
+            "2026-12-12_12-00-00.log.00000000000000000000000000000012.gz",
+            (3 * GIB) / 2,
+            now - Duration::from_secs(3 * 3600),
+        );
+        let f5_newest_gz = make_file(
+            tmp.path(),
+            "2026-12-13_01-00-00.log.00000000000000000000000000000013.gz",
+            GIB,
+            now - Duration::from_secs(2 * 3600),
+        );
+
+        prune(tmp.path(), Some(&active_log));
+
+        assert!(!f1_oldest_log.exists(), "oldest closed .log over 5 GiB cap must be deleted");
+        assert!(!f2_older_gz.exists(), "second oldest .gz over 5 GiB cap must be deleted");
+        assert!(f3_legacy.exists(), "newer legacy .log.1 within 5 GiB cap must stay");
+        assert!(f4_gz.exists(), "newer .gz within 5 GiB cap must stay");
+        assert!(f5_newest_gz.exists(), "newest .gz within 5 GiB cap must stay");
+        assert!(active_log.exists(), "active .log must never be deleted");
+        assert!(codex_kills.exists(), "codex-kills.log must never be deleted");
+        assert!(foreign.exists(), "foreign file must never be deleted");
+    }
+
+    #[test]
+    fn log_file_roll_prunes_old_and_oversize_rotations_and_keeps_new_archive() {
+        let tmp = TempLogDir::new("roll");
+        let now = SystemTime::now();
+        let active_path = tmp.path().join("2026-12-13_09-00-00.log");
+        let mut lf = LogFile::open(active_path.clone()).unwrap();
+        lf.write_all(b"diagnostic-roll-canary-line\n").unwrap();
+        lf.flush().unwrap();
+
+        let old_gz = make_file(
+            tmp.path(),
+            "2026-11-28_09-00-00.log.000000000000000000000000000000aa.gz",
+            4096,
+            now - Duration::from_secs(15 * DAY),
+        );
+        let oversize_oldest = make_file(
+            tmp.path(),
+            "2026-12-12_01-00-00.log.000000000000000000000000000000bb.gz",
+            2 * GIB,
+            now - Duration::from_secs(5 * 3600),
+        );
+        let recent_a = make_file(
+            tmp.path(),
+            "2026-12-12_12-00-00.log.000000000000000000000000000000cc.gz",
+            2 * GIB,
+            now - Duration::from_secs(4 * 3600),
+        );
+        let recent_b = make_file(
+            tmp.path(),
+            "2026-12-13_01-00-00.log.000000000000000000000000000000dd.gz",
+            2 * GIB,
+            now - Duration::from_secs(3 * 3600),
+        );
+
+        lf.roll();
+
+        assert!(active_path.exists(), "active log must remain after roll");
+        assert_eq!(lf.size, 0, "active log size must reset after roll");
+        assert!(!old_gz.exists(), "roll must prune 15-day-old .gz");
+        assert!(!oversize_oldest.exists(), "roll must prune oldest recent .gz past 5 GiB");
+        assert!(recent_a.exists() && recent_b.exists(), "newer rotations within 5 GiB must stay");
+
+        // Verify the newly rolled archive exists and decompresses to the written line.
+        let mut rolled: Vec<PathBuf> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                let name = p.file_name().unwrap().to_string_lossy();
+                name.starts_with("2026-12-13_09-00-00.log.") && name.ends_with(".gz")
+            })
+            .collect();
+        assert_eq!(rolled.len(), 1, "expected exactly one newly rolled .gz archive");
+        let archive = rolled.pop().unwrap();
+        let mut dec = flate2::read::GzDecoder::new(std::fs::File::open(&archive).unwrap());
+        let mut text = String::new();
+        dec.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "diagnostic-roll-canary-line\n");
+    }
+}
