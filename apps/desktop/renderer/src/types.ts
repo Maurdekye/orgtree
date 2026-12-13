@@ -434,6 +434,13 @@ export interface NetHub {
   /** what the hub says it can do (its `/healthz` features), when the engine passes it on; `threads` from Mail hub
    *  2.7.0. Absent: not known here, and nothing is concluded from it (canvas/hubthreads.ts `hubThreadsSupport`). */
   features?: string[]
+  /** Mail hub 2.10.0 access-token state (never carries raw tokens). */
+  token_set?: boolean
+  token_hint?: string | null
+  token_managed?: boolean
+  token_unreadable?: boolean
+  token_error?: string | null
+  token_error_detail?: string | null
 }
 /** The lockdown as the tree carries it (USER 2026-11-25 13:26Z m0388b64a9372; setting 14:10:49Z m405b44961ff5). */
 export interface NetLockdownSummary {

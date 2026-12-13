@@ -22,7 +22,13 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { SetBlock, SetGroup, SetRow, SetToggle } from './settingskit'
-import { getHubConnections, req } from '../api'
+import { ConfirmModal } from './modals'
+import { ProviderDialog } from './providerdialog'
+import { ageTitle } from './listage'
+import {
+  createHubInvite, createHubToken, getHubAccess, getHubConnections, req, revokeHubInvite, revokeHubToken,
+  type HubAccessInvite, type HubAccessOverview, type HubAccessToken,
+} from '../api'
 import type { NetPeer } from '../types'
 import { AutorenewIcon } from '../icons'
 import { PhoneSettingsGroup, removePhoneRuleAfterOff } from './phonelink'
@@ -68,6 +74,8 @@ export interface HubHosting {
   retention_days: number | null
   org_retention_days: number
   max_attachment_bytes?: number
+  /** Mail hub 2.10.0: require access tokens to connect, register and send (off by default). */
+  secure?: boolean
   translation?: HubTranslation
   /** whether an Anthropic API key is stored (the key itself never comes back) */
   translation_key_set?: boolean
@@ -76,7 +84,8 @@ export interface HubHosting {
   /** who may reach the door: set by Connect your phone (tailnet / lan) */
   public_scope?: 'tailnet' | 'lan' | 'all'
   status: { running: boolean; healthy: boolean; address: string; exposed: boolean;
-    hub_name?: string | null; hub_version?: string | null; orgs?: number | null; queued?: number | null
+    hub_name?: string | null; hub_version?: string | null; hub_id?: string | null; orgs?: number | null; queued?: number | null
+    secure?: boolean; supports_secure_hubs?: boolean
     translation?: HubTranslationStatus | null }
   error?: string
   migrated?: { from: string; at: string; notes: string[] }
@@ -96,6 +105,7 @@ export const readHosting = (value: HubHosting): HubHosting => {
     version: 2, port: value.port, bind: value.bind, name: value.name,
     retention_days: value.retention_days, org_retention_days: value.org_retention_days,
     max_attachment_bytes: value.max_attachment_bytes ?? 1024 ** 3,
+    secure: value.secure === true,
     translation: readTranslation(value.translation), translation_key_set: value.translation_key_set === true,
     public_listener: value.public_listener, public_listener_port: value.public_listener_port, public_scope: value.public_scope,
     status: value.status, error: value.error, migrated: value.migrated,
@@ -238,7 +248,9 @@ export function HostHub({ active = true, phone }: { active?: boolean; phone?: Re
               <option value="0.0.0.0">This computer and the local network</option>
             </select>
           </SetRow>
-          {exposed && <SetBlock><p className="ask-warn">Anyone who can reach the hub can read all mail on its page — that page is the operator view and has no login. Share it only on a network where every machine is trusted. The hub does not provide TLS; put a reverse proxy in front if you need encryption.</p></SetBlock>}
+          {exposed && <SetBlock><p className="ask-warn">{config.secure
+            ? 'Access tokens gate API connections and the operator view on this hub, so unauthorized machines cannot connect. The hub still uses plain HTTP without TLS; put Tailscale or an HTTPS reverse proxy in front on untrusted networks.'
+            : 'Anyone who can reach the hub can read all mail on its page — that page is the operator view and has no login. Share it only on a network where every machine is trusted. The hub does not provide TLS; put a reverse proxy in front if you need encryption.'}</p></SetBlock>}
         </SetGroup>
         <SetGroup title="Retention">
           <SetRow label="Keep mail"
@@ -276,7 +288,270 @@ export function HostHub({ active = true, phone }: { active?: boolean; phone?: Re
       {saved && <p role="status">{saved}</p>}
       {running && <p className="dim">The hub's own mail page (the operator view of every message it carries): <a href={config.status.address} target="_blank" rel="noreferrer">{config.status.address}</a></p>}
     </form>}
+    {config && <AccessControlGroup config={config} setConfig={setConfig} running={!!running} revision={reads}
+      onChanged={() => setReads(n => n + 1)} />}
   </section>
+}
+
+const fmtDate = (iso?: string | null): string => {
+  if (!iso) return ''
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' })
+}
+
+/** Mail hub 2.10.0 access control (docket mail-hub-secure-hubs-optional-access-tokens-requ):
+ *  require access tokens (off by default), plus CLI-backed invite & token
+ *  management available even while open for staged rollout. */
+function AccessControlGroup({ config, setConfig, running, revision, onChanged }: {
+  config: HubHosting
+  setConfig: (c: HubHosting) => void
+  running: boolean
+  revision: number
+  onChanged: () => void
+}) {
+  const supports = config.status.supports_secure_hubs === true
+  const [access, setAccess] = useState<HubAccessOverview | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [note, setNote] = useState('')
+  const [error, setError] = useState('')
+  const [confirmEnable, setConfirmEnable] = useState(false)
+  const [creatingInvite, setCreatingInvite] = useState(false)
+  const [creatingToken, setCreatingToken] = useState(false)
+  const [revokingToken, setRevokingToken] = useState<HubAccessToken | null>(null)
+  const [revokingInvite, setRevokingInvite] = useState<HubAccessInvite | null>(null)
+
+  const reloadAccess = async () => {
+    if (!running || !supports) return
+    try {
+      const next = await getHubAccess()
+      setAccess(next)
+    } catch (e) { setError((e as Error).message) }
+  }
+
+  useEffect(() => {
+    if (!running || !supports) return
+    let alive = true
+    getHubAccess().then(
+      next => { if (alive) setAccess(next) },
+      e => { if (alive) setError((e as Error).message) },
+    )
+    return () => { alive = false }
+  }, [running, supports, revision])
+
+  const setSecure = async (next: boolean) => {
+    setBusy(true); setError(''); setNote('')
+    try {
+      const updated = readHosting(await req<HubHosting>(route, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ secure: next }),
+      }))
+      setConfig(updated)
+      onChanged()
+      setNote(next ? 'Access tokens are now required on this hub.' : 'Access token enforcement is now off.')
+    } catch (e) { setError((e as Error).message) }
+    finally { setBusy(false) }
+  }
+
+  const doRevokeToken = async (tok: HubAccessToken) => {
+    setBusy(true); setError(''); setNote('')
+    try {
+      const r = await revokeHubToken(tok.id)
+      await reloadAccess()
+      const ids = r.created_identities?.length ? ` Addresses created with this token: ${r.created_identities.join(', ')}.` : ''
+      setNote(`Revoked token "${tok.label}". Active connections and push notifications using it have been cut off.${ids}`)
+    } catch (e) { setError((e as Error).message) }
+    finally { setBusy(false) }
+  }
+
+  const doRevokeInvite = async (inv: HubAccessInvite) => {
+    setBusy(true); setError(''); setNote('')
+    try {
+      await revokeHubInvite(inv.id)
+      await reloadAccess()
+      setNote(`Revoked invite "${inv.label}".`)
+    } catch (e) { setError((e as Error).message) }
+    finally { setBusy(false) }
+  }
+
+  const tokens = access?.tokens ?? []
+  const invites = access?.invites ?? []
+  const streams = access?.streams
+
+  return <SetGroup title="Access control">
+    <SetToggle label="Require access tokens (secure hub)"
+      checked={!!config.secure}
+      disabled={busy || !running || !supports}
+      onChange={next => {
+        if (next) setConfirmEnable(true)
+        else void setSecure(false)
+      }}
+      hint={!running
+        ? 'Start the hub to change access control.'
+        : !supports
+          ? 'Requires Mail hub 2.10.0 or later.'
+          : 'Off by default. When turned on, every client must present an access token to connect, register or send mail, and the operator page requires an operator token. You can create and test tokens while this is off.'} />
+    {error && <SetBlock><p role="alert" className="ask-warn">{error}</p></SetBlock>}
+    {note && <SetBlock><p role="status">{note}</p></SetBlock>}
+    {running && supports && streams && typeof streams.open === 'number' && <SetBlock
+      hint={`Active live streams: ${streams.with_token ?? 0} with a token, ${streams.without_token ?? 0} without a token.`} />}
+    {running && supports && <SetRow label="Credentials"
+      hint="Create a short-lived invite QR/code for Hubchat or a direct token for headless clients. Works while enforcement is off for staged rollout.">
+      <button type="button" className="primary" disabled={busy} onClick={() => setCreatingInvite(true)}>Create invite…</button>
+      <button type="button" disabled={busy} onClick={() => setCreatingToken(true)}>Create token…</button>
+    </SetRow>}
+    {running && supports && invites.length > 0 && <SetBlock label="Active invites">
+      <ul className="remote-people" aria-label="Active hub invites">
+        {invites.map(inv => <li key={inv.id}>
+          <span>
+            <b>{inv.label}</b>
+            <span className="dim"> · {inv.uses}/{inv.max_uses} used</span>
+            <span className="dim" title={ageTitle(inv.expires_at)}> · expires {fmtDate(inv.expires_at)}</span>
+          </span>
+          <button type="button" disabled={busy} onClick={() => setRevokingInvite(inv)}>Revoke</button>
+        </li>)}
+      </ul>
+    </SetBlock>}
+    {running && supports && <SetBlock label="Access tokens"
+      hint={tokens.length ? undefined : 'No access tokens created yet.'}>
+      {tokens.length > 0 && <ul className="remote-people" aria-label="Hub access tokens">
+        {tokens.map(tok => <li key={tok.id}>
+          <span>
+            <b>{tok.label}</b>{' '}
+            <span className="mono-sm dim">{tok.token_hint}</span>
+            <span className="dim"> · {tok.kind}{tok.managed ? ' · managed by Orgtree' : ''}</span>
+            <span className="dim" title={ageTitle(tok.created_at)}> · created {fmtDate(tok.created_at)}</span>
+            {tok.last_used_at && <span className="dim" title={ageTitle(tok.last_used_at)}> · last used {fmtDate(tok.last_used_at)}</span>}
+            {tok.expires_at && <span className="dim" title={ageTitle(tok.expires_at)}> · expires {fmtDate(tok.expires_at)}</span>}
+          </span>
+          {!tok.managed && <button type="button" disabled={busy} onClick={() => setRevokingToken(tok)}>Revoke</button>}
+        </li>)}
+      </ul>}
+    </SetBlock>}
+    {confirmEnable && <ConfirmModal title="Require access tokens?"
+      body={<p>Connected devices without a token — including Hubchat on this computer, phones, and hubtool sessions — will be disconnected, and older Hubchat versions may fail messages currently being sent. Organizations hosted by Orgtree on this computer stay connected automatically.</p>}
+      confirmLabel="Require access tokens"
+      close={() => setConfirmEnable(false)}
+      onConfirm={() => { setConfirmEnable(false); void setSecure(true) }} />}
+    {revokingToken && <ConfirmModal title={`Revoke "${revokingToken.label}"?`}
+      body={<p>Revoking this token immediately disconnects active streams and parked polls using it and stops its push notifications. Any identities it registered stay on the hub until removed separately.</p>}
+      confirmLabel="Revoke"
+      close={() => setRevokingToken(null)}
+      onConfirm={() => { const tok = revokingToken; setRevokingToken(null); void doRevokeToken(tok) }} />}
+    {revokingInvite && <ConfirmModal title={`Revoke invite "${revokingInvite.label}"?`}
+      body={<p>This invite code can no longer be redeemed. Tokens already redeemed from it remain active unless revoked individually.</p>}
+      confirmLabel="Revoke"
+      close={() => setRevokingInvite(null)}
+      onConfirm={() => { const inv = revokingInvite; setRevokingInvite(null); void doRevokeInvite(inv) }} />}
+    {creatingInvite && <CreateInviteDialog close={() => { setCreatingInvite(false); void reloadAccess() }} />}
+    {creatingToken && <CreateTokenDialog close={() => { setCreatingToken(false); void reloadAccess() }} />}
+  </SetGroup>
+}
+
+function CreateInviteDialog({ close }: { close: () => void }) {
+  const [label, setLabel] = useState('')
+  const [uses, setUses] = useState(1)
+  const [expires, setExpires] = useState('24h')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [created, setCreated] = useState<(HubAccessInvite & { invite: string; hub_url?: string; qr?: string | null }) | null>(null)
+  const [copied, setCopied] = useState('')
+  const copy = (value: string, what: string) => {
+    navigator.clipboard.writeText(value).then(() => setCopied(what)).catch(() => setError('Copy is unavailable; select the text and copy it.'))
+  }
+  return <ProviderDialog title="Create hub invite" busy={busy} close={close}>
+    <div className="ls-add" role="group" aria-label="Create hub invite">
+      {!created ? <>
+        <SetRow label="Label" hint="Shown in the token list after redemption (e.g. a device or person's name).">
+          <input aria-label="Invite label" value={label} placeholder="Alex's phone" onChange={e => setLabel(e.target.value)} />
+        </SetRow>
+        <SetRow label="Maximum uses">
+          <input aria-label="Maximum uses" type="number" min="1" max="1000" value={uses} onChange={e => setUses(Number(e.target.value))} />
+        </SetRow>
+        <SetRow label="Expires in" hint="Duration such as 10m, 24h or 7d.">
+          <input aria-label="Invite expires in" value={expires} onChange={e => setExpires(e.target.value)} />
+        </SetRow>
+        {error && <p role="alert" className="ask-warn">{error}</p>}
+        <div className="row">
+          <button type="button" className="primary" disabled={busy || !label.trim()} onClick={async () => {
+            setBusy(true); setError('')
+            try { setCreated(await createHubInvite({ label: label.trim(), uses, expires: expires.trim() || '24h' })) }
+            catch (e) { setError((e as Error).message) }
+            finally { setBusy(false) }
+          }}>Create invite</button>
+          <button type="button" disabled={busy} onClick={close}>Cancel</button>
+        </div>
+      </> : <>
+        <SetRow label="Invite code" hint="Shown once. Each device that redeems it receives its own member token.">
+          <span className="chip mono" data-streamer-field="secret">{created.invite}</span>
+          <button type="button" onClick={() => copy(created.invite, 'Invite code copied.')}>Copy</button>
+        </SetRow>
+        {created.hub_url && <SetRow label="Hub address">
+          <span className="chip mono" data-streamer-field="ip">{created.hub_url}</span>
+          <button type="button" onClick={() => copy(created.hub_url!, 'Hub address copied.')}>Copy</button>
+        </SetRow>}
+        {created.qr && <SetBlock label="Scan in Hubchat">
+          <div className="phone-qrbox" data-streamer-field="secret" role="img" aria-label="Hub invite QR code"
+            dangerouslySetInnerHTML={{ __html: created.qr }} />
+        </SetBlock>}
+        {copied && <p role="status">{copied}</p>}
+        <div className="row"><button type="button" className="primary" onClick={close}>Done</button></div>
+      </>}
+    </div>
+  </ProviderDialog>
+}
+
+function CreateTokenDialog({ close }: { close: () => void }) {
+  const [label, setLabel] = useState('')
+  const [kind, setKind] = useState<'member' | 'operator'>('member')
+  const [expires, setExpires] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [created, setCreated] = useState<(HubAccessToken & { token: string }) | null>(null)
+  const [copied, setCopied] = useState('')
+  const copy = (value: string) => {
+    navigator.clipboard.writeText(value).then(() => setCopied('Token copied.')).catch(() => setError('Copy is unavailable; select the text and copy it.'))
+  }
+  return <ProviderDialog title="Create hub token" busy={busy} close={close}>
+    <div className="ls-add" role="group" aria-label="Create hub token">
+      {!created ? <>
+        <SetRow label="Label" hint="Identifies the client or service using this token.">
+          <input aria-label="Token label" value={label} placeholder="Remote Orgtree or hubtool" onChange={e => setLabel(e.target.value)} />
+        </SetRow>
+        <SetRow label="Kind" hint="Member tokens connect clients and send mail; operator tokens are read-only for the hub page.">
+          <select aria-label="Token kind" value={kind} onChange={e => setKind(e.target.value as 'member' | 'operator')}>
+            <option value="member">Member (client access)</option>
+            <option value="operator">Operator (read-only hub view)</option>
+          </select>
+        </SetRow>
+        <SetRow label="Expires in (optional)" hint="Leave blank for a non-expiring token, or enter a duration such as 30d or 90d.">
+          <input aria-label="Token expires in" value={expires} placeholder="Never" onChange={e => setExpires(e.target.value)} />
+        </SetRow>
+        {error && <p role="alert" className="ask-warn">{error}</p>}
+        <div className="row">
+          <button type="button" className="primary" disabled={busy || !label.trim()} onClick={async () => {
+            setBusy(true); setError('')
+            try {
+              setCreated(await createHubToken({
+                label: label.trim(),
+                kind,
+                ...(expires.trim() ? { expires: expires.trim() } : {}),
+              }))
+            } catch (e) { setError((e as Error).message) }
+            finally { setBusy(false) }
+          }}>Create token</button>
+          <button type="button" disabled={busy} onClick={close}>Cancel</button>
+        </div>
+      </> : <>
+        <SetRow label="Access token" hint="Shown once — it cannot be retrieved again after closing this dialog.">
+          <span className="chip mono" data-streamer-field="secret">{created.token}</span>
+          <button type="button" onClick={() => copy(created.token)}>Copy</button>
+        </SetRow>
+        {copied && <p role="status">{copied}</p>}
+        <div className="row"><button type="button" className="primary" onClick={close}>Done</button></div>
+      </>}
+    </div>
+  </ProviderDialog>
 }
 
 /** Translation between people on this hub (Mail hub 2.4.0; docket

@@ -16,7 +16,7 @@ import { openPhonePanel } from './phonelink'
 import { RemoteAccess } from './remoteaccess'
 import { useEffect, useRef, useState } from 'react'
 import { SetBlock, SetGroup, SetRow, SetToggle } from './settingskit'
-import { getNetRecent, getOrgNet, probeHub, saveSettings } from '../api'
+import { deleteHubToken, getNetRecent, getOrgNet, probeHub, probeHubWithToken, redeemHubInvite, retryHub, saveSettings, setHubToken, type HubProbeResult } from '../api'
 import type { NetHub, TreePayload, ToastFn } from '../types'
 import { CloseIcon } from '../icons'
 import { PinFrame } from './modalpin'
@@ -34,12 +34,41 @@ export function ConnectionsPanel({ tree, toast, close }: {
   </PinFrame>
 }
 
+const friendlyTokenError = (code?: string | null): string => {
+  switch (code) {
+    case 'hub_token_required': return 'Access token required'
+    case 'hub_token_invalid': return 'Access token invalid'
+    case 'hub_token_revoked': return 'Access token revoked'
+    case 'hub_token_expired': return 'Access token expired'
+    case 'hub_token_scope': return 'Read-only operator token — enter a member token'
+    case 'hub_token_unreadable': return 'Access token unreadable after machine move — re-enter token'
+    default: return 'Access token required'
+  }
+}
+
+const formatProbeStatus = (r: HubProbeResult): string => {
+  if (!r.ok) return 'Not answering right now. You can still add it: mail queues and delivery starts when it comes up.'
+  const parts = [`Reachable — ${r.name || 'unnamed hub'} answered.`]
+  if (r.secure) parts.push('This hub requires an access token.')
+  if (r.token) {
+    if (r.token.valid) {
+      parts.push(r.token.kind === 'operator'
+        ? 'Token valid (operator — read-only; enter a member token for client connections).'
+        : `Token valid (${r.token.kind || 'member'}).`)
+    } else {
+      parts.push(`Token rejected (${friendlyTokenError(r.token.code || 'hub_token_invalid')}).`)
+    }
+  }
+  return parts.join(' ')
+}
+
 /** One hub row's status, in words. The ladder is the V1 hub's own:
- *  connected / retrying — why / connecting… / disabled. */
+ *  connected / token hold / retrying — why / connecting… / disabled. */
 export const hubStatusText = (h: NetHub): string =>
   h.connected ? `Connected · ${hubVersionText(h)}`
     : !h.enabled ? 'Disabled'
-      : h.error ? `Retrying — ${h.error}` : 'Connecting…'
+      : h.token_error ? (h.token_error_detail || friendlyTokenError(h.token_error))
+        : h.error ? `Retrying — ${h.error}` : 'Connecting…'
 
 /** The version a connected hub reports (user request 2026-10-08); a hub that
  *  reports none (mail hub v1) reads as unknown. */
@@ -154,6 +183,7 @@ export function Connections({ tree, toast, adding, setAdding }: {
         {h.id !== 'local' && <SetToggle label="Connection enabled" checked={h.enabled} disabled={busy}
           hint="Connect to this hub to send and receive mail."
           onChange={next => { void apply({ net_hubs: settings.map(x => x.id === h.id ? { ...x, enabled: next } : x) }, 'Connection updated') }} />}
+        {h.id !== 'local' && <HubTokenControls hub={h} toast={toast} />}
         {(h.stuck ?? 0) > 0 && <SetBlock><p className="oi-stuck" title={h.stuck_err}>⚠ {h.stuck} failing — {h.stuck_err}</p></SetBlock>}
         {h.roster?.length ? <SetBlock><ConnectionList rows={h.roster} recent={recent} {...hubListControls(h, blocks)}
           label={`Connections on ${h.name || (h.id === 'local' ? 'this computer' : h.address)}`} /></SetBlock>
@@ -164,6 +194,93 @@ export function Connections({ tree, toast, adding, setAdding }: {
       current={settings} busy={busy} apply={apply} />
     <p className="dim set-foot">Connection changes apply immediately; hub names are discovered on connect.</p>
     <RemoteAccess slug={tree.slug} name={tree.name} toast={toast} />
+  </>
+}
+
+/** Per-hub access token & invite controls (Mail hub 2.10.0). Available on both
+ *  open and secure external hubs so operators can stage and test tokens before
+ *  enabling enforcement. */
+function HubTokenControls({ hub, toast }: { hub: NetHub; toast: ToastFn }) {
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [working, setWorking] = useState(false)
+  const [note, setNote] = useState('')
+  const isInvite = draft.trim().startsWith('mhi1_')
+  const hintText = hub.token_unreadable
+    ? 'Stored token unreadable after machine move — enter a new token or invite code.'
+    : hub.token_error
+      ? (hub.token_error_detail || friendlyTokenError(hub.token_error))
+      : hub.token_set
+        ? `Token saved${hub.token_hint ? ` (${hub.token_hint})` : ''}.`
+        : 'No access token stored. You can stage a token or invite code even while this hub is open.'
+
+  const testCurrent = async (candidate?: string) => {
+    setWorking(true); setNote('')
+    try {
+      const r = candidate ? await probeHubWithToken(hub.address, candidate) : await probeHubWithToken(hub.address)
+      setNote(formatProbeStatus(r))
+    } catch (e) { setNote(`Test failed: ${(e as Error).message}`) }
+    finally { setWorking(false) }
+  }
+
+  const saveDraft = async () => {
+    const val = draft.trim()
+    if (!val) return
+    setWorking(true); setNote('')
+    try {
+      if (val.startsWith('mhi1_')) {
+        await redeemHubInvite(hub.address, val)
+        toast(['Invite redeemed and access token saved'])
+      } else {
+        await setHubToken(hub.address, val)
+        toast(['Access token saved'])
+      }
+      setDraft(''); setEditing(false)
+    } catch (e) { setNote((e as Error).message) }
+    finally { setWorking(false) }
+  }
+
+  const removeToken = async () => {
+    setWorking(true); setNote('')
+    try {
+      await deleteHubToken(hub.address)
+      toast(['Access token removed'])
+    } catch (e) { setNote((e as Error).message) }
+    finally { setWorking(false) }
+  }
+
+  const retry = async () => {
+    setWorking(true); setNote('')
+    try {
+      await retryHub(hub.address)
+      toast(['Retrying hub connection'])
+    } catch (e) { setNote((e as Error).message) }
+    finally { setWorking(false) }
+  }
+
+  return <>
+    <SetRow label="Access token" hint={hintText}>
+      <button type="button" disabled={working} onClick={() => { setEditing(v => !v); setNote('') }}>
+        {hub.token_set ? 'Change token' : 'Set token'}
+      </button>
+      <button type="button" disabled={working} onClick={() => { void testCurrent() }}>Test</button>
+      {hub.token_error && !hub.token_unreadable && <button type="button" disabled={working} onClick={() => { void retry() }}>Retry</button>}
+      {(hub.token_set || hub.token_unreadable) && <button type="button" disabled={working} onClick={() => { void removeToken() }}>Remove</button>}
+    </SetRow>
+    {editing && <SetBlock hint="Paste a member access token (mht1_…) or redeem an invite code (mhi1_…).">
+      <div className="row" style={{ alignItems: 'center' }}>
+        <input type="password" style={{ flex: 1 }} data-streamer-field="secret"
+          aria-label="Hub access token or invite code"
+          placeholder="mht1_… token or mhi1_… invite code"
+          value={draft} onChange={e => { setDraft(e.target.value); setNote('') }} />
+        {!isInvite && <button type="button" disabled={working || !draft.trim()} onClick={() => { void testCurrent(draft.trim()) }}>Test</button>}
+        <button type="button" className="primary" disabled={working || !draft.trim()} onClick={() => { void saveDraft() }}>
+          {isInvite ? 'Redeem invite' : 'Save token'}
+        </button>
+        <button type="button" disabled={working} onClick={() => { setEditing(false); setDraft(''); setNote('') }}>Cancel</button>
+      </div>
+    </SetBlock>}
+    {note && <SetBlock hint={<span role="status">{note}</span>} />}
   </>
 }
 
@@ -179,17 +296,23 @@ export function AddHub({ slug: _slug, address, setAddress, toast, current, busy,
 }) {
   const [probing, setProbing] = useState(false)
   const [probe, setProbe] = useState('')
+  const [showSecret, setShowSecret] = useState(false)
+  const [secret, setSecret] = useState('')
+  const [savingSecret, setSavingSecret] = useState(false)
   const currentAddress = useRef(address)
   currentAddress.current = address
   const test = async () => {
     setProbing(true); setProbe('')
     const tested = address.trim()
+    const trimmedSecret = secret.trim()
     try {
-      const r = await probeHub(tested)
+      const r = trimmedSecret && !trimmedSecret.startsWith('mhi1_')
+        ? await probeHubWithToken(tested, trimmedSecret)
+        : await probeHub(tested)
       if (currentAddress.current.trim() !== tested) return
       if (r.ok && r.address) setAddress(r.address)
-      setProbe(r.ok ? `Reachable — ${r.name || 'unnamed hub'} answered.`
-        : 'Not answering right now. You can still add it: mail queues and delivery starts when it comes up.')
+      if (r.ok && r.secure) setShowSecret(true)
+      setProbe(formatProbeStatus(r))
     } catch (e) {
       if (currentAddress.current.trim() === tested) setProbe(`The test itself failed (${(e as Error).message}) — the address was not changed.`)
     } finally { setProbing(false) }
@@ -199,8 +322,21 @@ export function AddHub({ slug: _slug, address, setAddress, toast, current, busy,
       e.preventDefault()
       const trimmed = address.trim()
       if (!trimmed) return
+      const trimmedSecret = secret.trim()
+      if (trimmedSecret) {
+        setSavingSecret(true)
+        try {
+          if (trimmedSecret.startsWith('mhi1_')) await redeemHubInvite(trimmed, trimmedSecret)
+          else await setHubToken(trimmed, trimmedSecret)
+        } catch (err) {
+          toast([`error: ${(err as Error).message}`])
+          setSavingSecret(false)
+          return
+        }
+        setSavingSecret(false)
+      }
       if (await apply({ net_hubs: [...current, { address: trimmed, enabled: true }] }, 'Hub added — connecting')) {
-        setAddress(''); setProbe('')
+        setAddress(''); setProbe(''); setSecret(''); setShowSecret(false)
       }
     }}>
       <SetBlock label="Hub address"
@@ -209,9 +345,22 @@ export function AddHub({ slug: _slug, address, setAddress, toast, current, busy,
           <input style={{ flex: 1 }} required value={address} aria-label="Hub address" onChange={e => { setAddress(e.target.value); setProbe('') }}
             placeholder="http://host:7370 or https://hub.example" />
           <button type="button" disabled={probing || !address.trim()} onClick={() => { void test() }}>{probing ? 'Testing…' : 'Test'}</button>
-          <button type="submit" disabled={busy || !address.trim()}>Add</button>
+          <button type="submit" disabled={busy || savingSecret || !address.trim()}>Add</button>
         </div>
       </SetBlock>
+      {!showSecret && <SetBlock>
+        <button type="button" className="linkish" onClick={() => setShowSecret(true)}>Add access token or invite code</button>
+      </SetBlock>}
+      {showSecret && <SetBlock label="Access token or invite code"
+        hint="Optional for open hubs (lets you stage a token before access tokens are enabled). Paste a member token (mht1_…) or invite code (mhi1_…).">
+        <div className="row" style={{ alignItems: 'center' }}>
+          <input type="password" style={{ flex: 1 }} data-streamer-field="secret"
+            aria-label="Access token or invite code"
+            placeholder="mht1_… token or mhi1_… invite code"
+            value={secret} onChange={e => setSecret(e.target.value)} />
+          <button type="button" onClick={() => { setShowSecret(false); setSecret('') }}>Hide</button>
+        </div>
+      </SetBlock>}
       {probe && <SetBlock hint={<span role="status">{probe}</span>} />}
     </form>
   </SetGroup>

@@ -1788,10 +1788,106 @@ export const setProjectIcon = (slug: string, node: string, data: string | null):
   req(`/api/orgs/${slug}/project-icon`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ node, data }) })
 // F-06: is a hub reachable at this address right now? (a HINT — the
 // checkbox never gates on it; a hub that is down still gets configured)
-export const probeHub = (
-  address = '',
-): Promise<{ ok: boolean; name?: string | null; address?: string }> =>
+export interface HubProbeResult {
+  ok: boolean
+  name?: string | null
+  version?: string | null
+  address?: string
+  secure?: boolean
+  hub_id?: string | null
+  supports_secure_hubs?: boolean
+  token?: { valid: boolean; kind?: string; id?: string; label?: string; code?: string } | null
+}
+export const probeHub = (address = ''): Promise<HubProbeResult> =>
   req(`/api/net/probe${address ? `?address=${encodeURIComponent(address)}` : ''}`)
+/** Probe a hub with a candidate token in the POST body (never in a query string). */
+export const probeHubWithToken = (address: string, token?: string): Promise<HubProbeResult> =>
+  req('/api/net/probe', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(token ? { address, token } : { address }),
+  })
+/** Seal and store a hub access token for an external hub on this engine. */
+export const setHubToken = (address: string, token: string): Promise<{ ok: boolean; address: string; token_set: boolean; token_hint?: string }> =>
+  req('/api/net/hub-token', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ address, token }),
+  })
+/** Remove the stored access token for an external hub. */
+export const deleteHubToken = (address: string): Promise<{ ok: boolean; address: string; token_set: boolean }> =>
+  req('/api/net/hub-token', {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ address }),
+  })
+/** Redeem an invite code on an external hub and seal its minted token on the engine. */
+export const redeemHubInvite = (
+  address: string,
+  invite: string,
+  label?: string,
+): Promise<{ ok: boolean; address: string; id?: string; token_set: boolean; token_hint?: string; label?: string; expires_at?: string | null }> =>
+  req('/api/net/hub-redeem', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(label ? { address, invite, label } : { address, invite }),
+  })
+/** Clear a recoverable token hold and retry connecting to a hub immediately. */
+export const retryHub = (address: string): Promise<{ ok: boolean; address: string }> =>
+  req('/api/net/hub-retry', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ address }),
+  })
+export interface HubAccessToken {
+  id: string
+  token_hint: string
+  label: string
+  kind: 'member' | 'operator' | string
+  created_at: string
+  expires_at?: string | null
+  last_used_at?: string | null
+  revoked_at?: string | null
+  invite_id?: string | null
+  active?: boolean
+  managed?: boolean
+}
+export interface HubAccessInvite {
+  id: string
+  label: string
+  max_uses: number
+  uses: number
+  created_at: string
+  expires_at: string
+  token_ttl_secs?: number | null
+  revoked_at?: string | null
+  active?: boolean
+}
+export interface HubAccessOverview {
+  secure?: boolean
+  running?: boolean
+  supports_secure_hubs?: boolean
+  tokens: HubAccessToken[]
+  invites: HubAccessInvite[]
+  streams?: { open?: number; welcomed?: number; with_token?: number; without_token?: number } | null
+}
+export const getHubAccess = (): Promise<HubAccessOverview> => req('/api/desktop/hub/access')
+export const createHubToken = (body: { label: string; kind: 'member' | 'operator'; expires?: string }): Promise<HubAccessToken & { token: string }> =>
+  req('/api/desktop/hub/tokens', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+export const revokeHubToken = (id: string): Promise<{ id: string; revoked_at?: string; created_identities?: string[] }> =>
+  req(`/api/desktop/hub/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' })
+export const createHubInvite = (body: { label: string; uses: number; expires: string; token_expires?: string }): Promise<HubAccessInvite & { invite: string; hub_url?: string; qr_url?: string; qr?: string | null }> =>
+  req('/api/desktop/hub/invites', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+export const revokeHubInvite = (id: string): Promise<{ id: string; revoked_at?: string }> =>
+  req(`/api/desktop/hub/invites/${encodeURIComponent(id)}`, { method: 'DELETE' })
 export const saveScope = (slug: string, nid: string, scope: ScopeRequest): Promise<OpResult> =>
   staleAfter(slug, req(`/api/orgs/${slug}/nodes/${nid}/scope`, {
     method: 'POST',

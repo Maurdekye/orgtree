@@ -27,7 +27,7 @@ export interface PhonePerson { address: string; name?: string | null; online?: b
 export interface PhoneState {
   download_url: string
   download_qr?: string | null
-  link: { org: string; address: string; name: string; at: string; via: string } | null
+  link: { org: string; address: string; name: string; at: string; via: string; token_id?: string | null } | null
   org: null | {
     slug: string; name: string; address?: string | null; on_local_hub: boolean
     persons: PhonePerson[]
@@ -36,7 +36,7 @@ export interface PhoneState {
   tailscale: { state: 'T0' | 'T1' | 'T2'; backend?: string; account?: string; pc?: string; ipv4?: string; key_expiry?: string; error?: string }
   access: { state: 'A0' | 'A1' | 'A2'; scope: 'tailnet' | 'lan' | 'all'; port: number; door?: string | null; door_waiting?: boolean
     firewall?: string | null; firewall_wanted?: string }
-  hub: { running: boolean; healthy: boolean; error?: string | null }
+  hub: { running: boolean; healthy: boolean; error?: string | null; secure?: boolean }
   card: { show: boolean; dismissed: boolean; org: string | null }
   warnings: { sleep_minutes?: number | null; key_expiry?: string | null; unattended?: boolean | null }
   hubchat_pc: boolean
@@ -114,8 +114,8 @@ export function PhonePanelHost({ defaultOrg }: { defaultOrg: string | null }) {
   return <PhonePanel org={open.org} onClose={() => { setOpen(null); window.dispatchEvent(new Event(CHANGED_EVENT)) }} />
 }
 
-function Qr({ svg, caption, big }: { svg?: string | null; caption: string; big?: boolean }) {
-  return <div className={'phone-qr' + (big ? ' big' : '')}>
+function Qr({ svg, caption, big, secret }: { svg?: string | null; caption: string; big?: boolean; secret?: boolean }) {
+  return <div className={'phone-qr' + (big ? ' big' : '')} data-streamer-field={secret ? 'secret' : undefined}>
     {svg ? <div className="phone-qrbox" role="img" aria-label={caption} dangerouslySetInnerHTML={{ __html: svg }} />
       : <div className="phone-qrbox empty" aria-label={caption}>…</div>}
     <div className="phone-qrcap">{caption}</div>
@@ -232,6 +232,7 @@ export function PhonePanel({ org: opened, onClose }: { org: string | null; onClo
   const [phoneStep, setPhoneStep] = useState<'download' | 'setup'>('download')
   const [justLinked, setJustLinked] = useState(false)
   const [notYou, setNotYou] = useState<string[]>([])
+  const [revokeOnUnlink, setRevokeOnUnlink] = useState(true)
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState('')
   const [bootEngine, setBootEngine] = useState(false)
@@ -293,7 +294,10 @@ export function PhonePanel({ org: opened, onClose }: { org: string | null; onClo
     setState(await post<PhoneState>('/api/desktop/phone/access', { scope }))
     await reload()
   })
-  const unlink = () => act(async () => { await post('/api/desktop/phone/unlink'); setJustLinked(false); setNotYou([]); await reload() })
+  const unlink = () => act(async () => {
+    await post('/api/desktop/phone/unlink', { revoke_token: revokeOnUnlink })
+    setJustLinked(false); setNotYou([]); setRevokeOnUnlink(true); await reload()
+  })
   const isMe = (address: string) => act(async () => { await post('/api/desktop/phone/link', { org, address }); await reload() })
   const newCode = () => act(async () => { await post('/api/desktop/phone/code', { org }); await reload() })
   const signIn = () => act(async () => { const r = await post<{ url: string }>('/api/desktop/phone/tailscale-login'); openExternal(r.url) })
@@ -350,12 +354,21 @@ export function PhonePanel({ org: opened, onClose }: { org: string | null; onClo
     if (justLinked && state.link) right = <div className="phone-linked">✓ <b>Linked: {state.link.name}</b> ({state.link.address}). The instructions for all orgs now say this address is you and carries your authority.
       <div className="phone-acts"><button type="button" className="linkish" disabled={busy} onClick={unlink}>Undo</button>
         <button type="button" className="primary" onClick={onClose}>Done</button></div></div>
-    else if (state.link) right = <>
+    else if (state.link) {
+      const hasHubToken = !!state.hub?.secure || !!state.link.token_id
+      right = <>
       <div className="phone-linked"><b>Your phone:</b> {state.link.name} · {state.link.address} · linked {fmtDay(state.link.at)}.
+        {hasHubToken && <div className="dim phone-small">
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginTop: 4 }}>
+            <input type="checkbox" checked={revokeOnUnlink} onChange={e => setRevokeOnUnlink(e.target.checked)} />
+            Also revoke this phone’s hub access token when unlinking
+          </label>
+        </div>}
         <div className="phone-acts"><button type="button" className="linkish" disabled={busy} onClick={unlink}>Unlink</button></div></div>
       <div className="phone-step"><p><b>Add another device:</b> install Tailscale and Hubchat on it, choose <b>I already use Hubchat › Scan the QR code from your other device</b> (on a {machine}: <b>Link through a hub</b>), and show the code from Hubchat on your phone (<b>Settings › Devices › Link a device</b>).</p>
         <p className="dim phone-small">On an Android phone, keep Tailscale on: turn on <b>Always-on VPN</b> for it in Android’s <b>Settings › VPN</b>, and set its battery use to <b>Unrestricted</b>.</p></div>
     </>
+    }
     else if (!code && persons.length && state.hubchat_pc) right = <div className="phone-step">
       <p><b>You already use Hubchat on {thisMachine}.</b> Bring that identity to your phone: on the phone choose <b>I already use Hubchat › Scan the QR code from your other device</b>. Then scan the code from the <b>QR button</b> at the bottom of Hubchat’s chat list on {thisMachine}.</p>
       <div className="phone-acts"><button type="button" className="primary" disabled={busy} onClick={() => { void isMe(persons[0].address) }}>Is {persons[0].address} you? Yes</button>
@@ -379,7 +392,7 @@ export function PhonePanel({ org: opened, onClose }: { org: string | null; onClo
             : <><div className="phone-li-row"><div>In Hubchat, tap <b>Scan setup code</b> and scan this.
               <div className="dim phone-small">It works once, for 10 minutes.<br />
                 <button type="button" className="linkish" disabled={busy} onClick={newCode}>New code</button></div></div>
-              <Qr svg={code?.qr} caption="Setup code" big /></div>{back}</>}
+              <Qr svg={code?.qr} caption="Setup code" big secret /></div>{back}</>}
         </li></ol></div>
     }
   }

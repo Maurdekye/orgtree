@@ -37,13 +37,17 @@ test('Mail hub settings are compact and contain no authentication controls', asy
     await inAct(async () => { await flush(8) })
     const tab = [...view.el.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b => b.textContent?.trim() === 'Mail hub')!
     await inAct(async () => { tab.click(); await flush(8) })
-    // the Translation group's Anthropic API key (Mail hub 2.4.0) is the
-    // translation provider's key, not a way into the hub: the retired words
-    // are checked everywhere else
+    // the Translation group's Anthropic API key (Mail hub 2.4.0) and the
+    // optional Access control group (Mail hub 2.10.0, off by default) are
+    // user-approved v2 surfaces, not the retired v1 /hub/peers surface: the
+    // retired words are checked everywhere else
     const surface = view.el.querySelector('.host-hub')!.cloneNode(true) as HTMLElement
     const translation = [...surface.querySelectorAll('.set-group')].filter(g => g.querySelector('.set-group-head')?.textContent === 'Translation')
     assert.equal(translation.length, 1)
     translation.forEach(g => g.remove())
+    const accessControl = [...surface.querySelectorAll('.set-group')].filter(g => g.querySelector('.set-group-head')?.textContent === 'Access control')
+    assert.equal(accessControl.length, 1)
+    accessControl.forEach(g => g.remove())
     const text = surface.textContent!
     assert.match(text, /Mail hub.*Running/s)
     for (const retired of ['credential', 'invitation', 'allowed to connect', 'revoke access', 'token', 'key']) {
