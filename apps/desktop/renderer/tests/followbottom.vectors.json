@@ -1626,6 +1626,152 @@
     {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","top":"end"}}
    ],
    "writes": [["pin",684.67]]
+  },
+  {
+   "name": "follow: Android push at the end, an arrival while held, then no scroll event after lift",
+   "feed": {"client":600,"padBottom":14,"rows":{"count":20,"h":60},"dpr":2.625},
+   "steps": [
+    {"touch":"start","y":300},
+    {"touch":"move","y":280},
+    {"layout":{"add":[["n1",60]]},"expect":{"writes":0}},
+    {"touch":"end"},
+    {"wait":32,"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",674]]
+  },
+  {
+   "name": "follow: Android keyboard opens and late media grows under a drag toward newest, then the keyboard closes",
+   "feed": {"client":600,"padBottom":14,"rows":{"count":20,"h":60},"dpr":2.625},
+   "steps": [
+    {"touch":"start","y":300},
+    {"touch":"move","y":270},
+    {"layout":{"client":320}},
+    {"layout":{"grow":[["r20",100]]},"expect":{"writes":0}},
+    {"touch":"end"},
+    {"wait":32,"expect":{"mode":"following","top":"end"}},
+    {"layout":{"client":600,"notify":"scroll"},"expect":{"mode":"following","top":"end"}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",994],["pin",774]]
+  },
+  {
+   "name": "follow: Android return inside the tail in a new swipe during the previous swipe's second",
+   "feed": {"client":600,"padBottom":14,"rows":{"count":20,"h":60},"dpr":2.625},
+   "steps": [
+    {"touch":"start","y":300},
+    {"touch":"move","y":400},
+    {"scroll":{"to":514}},
+    {"touch":"end"},
+    {"wait":80},
+    {"touch":"start","y":300},
+    {"touch":"move","y":200},
+    {"scroll":{"to":604},"expect":{"mode":"following","writes":0}},
+    {"touch":"end"},
+    {"wait":50,"expect":{"writes":0}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",674]]
+  },
+  {
+   "name": "follow: Android reversed swipe reaches the end, lifts toward newest, then the keyboard closes",
+   "feed": {"client":600,"padBottom":14,"rows":{"count":20,"h":60},"dpr":2.625},
+   "steps": [
+    {"touch":"start","y":300},
+    {"touch":"move","y":340},
+    {"scroll":{"by":-40}},
+    {"touch":"move","y":280},
+    {"scroll":{"to":"end"},"expect":{"mode":"following"}},
+    {"touch":"end"},
+    {"layout":{"client":820},"expect":{"mode":"following","top":"end"}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",454]]
+  },
+  {
+   "name": "follow: Android momentum ends with a coalesced final scroll after the intent window",
+   "feed": {"client":600,"padBottom":14,"rows":{"count":20,"h":60},"dpr":2.625},
+   "steps": [
+    {"release":true},
+    {"scroll":{"to":300}},
+    {"touch":"start","y":300},
+    {"touch":"move","y":270},
+    {"scroll":{"to":450}},
+    {"touch":"end"},
+    {"wait":1100},
+    {"scroll":{"to":604,"quiet":true}},
+    {"scrollend":true,"expect":{"mode":"following","writes":0}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",674]]
+  },
+  {
+   "name": "never sticky: Android coalesced final move up at scrollend still releases",
+   "feed": {"client":600,"padBottom":14,"rows":{"count":20,"h":60},"dpr":2.625},
+   "steps": [
+    {"scroll":{"by":-1,"quiet":true}},
+    {"scrollend":true,"expect":{"mode":"reading"}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"reading","top":613}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: Android tiny upward move before a held pin runs, then the keyboard opens",
+   "feed": {"client":600,"padBottom":14,"rows":{"count":20,"h":60},"dpr":2.625},
+   "steps": [
+    {"touch":"start","y":300},
+    {"touch":"move","y":280},
+    {"layout":{"add":[["n1",60]]}},
+    {"touch":"move","y":281},
+    {"scroll":{"by":-1,"quiet":true}},
+    {"touch":"end"},
+    {"layout":{"client":320}},
+    {"wait":2000,"expect":{"mode":"reading","top":613}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: Android same finger reverses inside the tail without returning to the end",
+   "feed": {"client":600,"padBottom":14,"rows":{"count":20,"h":60},"dpr":2.625},
+   "steps": [
+    {"touch":"start","y":300},
+    {"touch":"move","y":350},
+    {"scroll":{"by":-50}},
+    {"touch":"move","y":305},
+    {"scroll":{"to":604}},
+    {"touch":"end"},
+    {"layout":{"add":[["n1",60]]}},
+    {"wait":2000,"expect":{"mode":"reading","top":604}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "never sticky: Android a physical pixel up on a high-DPR display precedes a late media resize",
+   "feed": {"client":600,"padBottom":14,"rows":{"count":20,"h":60},"dpr":2.625},
+   "only": ["float"],
+   "steps": [
+    {"touch":"start","y":300},
+    {"touch":"move","y":300.4},
+    {"scroll":{"by":-0.381}},
+    {"layout":{"grow":[["r20",90]]}},
+    {"touch":"end"},
+    {"layout":{"client":320}},
+    {"wait":2000,"expect":{"mode":"reading","top":613.619}}
+   ],
+   "writes": []
+  },
+  {
+   "name": "follow: Android a held pin waits for the last finger even when a later touch replaces the first",
+   "feed": {"client":600,"padBottom":14,"rows":{"count":20,"h":60},"dpr":2.625},
+   "steps": [
+    {"touch":"start","y":300},
+    {"touch":"move","y":280},
+    {"layout":{"add":[["n1",60]]}},
+    {"touch":"start","id":2,"ids":[2],"y":220},
+    {"wait":40,"expect":{"writes":0}},
+    {"touch":"end","id":2},
+    {"wait":320,"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",674]]
   }
  ]
 }
