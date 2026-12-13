@@ -427,6 +427,52 @@ setup and running-app behavior. Finish-page launch behavior is unchanged: when
 the user leaves the launch option selected, the upgraded installation starts
 once with the normal update handoff.
 
+### Switching a per-user installation to all users
+
+When Orgtree is already installed for the current user (`HKCU`) and the user
+chooses `Advanced setup` -> `Anyone who uses this computer (all users)`,
+electron-builder elevates via `UAC_RunElevated` without passing `/allusers` on
+the command line; it relies on `MultiUser.InstallModePre` in the elevated inner
+instance (`UAC_IsInnerInstance && UAC_IsAdmin`) to call
+`setInstallModePerAllUsers`. Because `orgtreeUpgradePageShow` runs before the
+install-mode page, it skips on `${UAC_IsInnerInstance}` as well as
+`$OrgUpgradeSelected == "1"`, so the elevated inner instance advances straight
+to the all-users directory page instead of re-showing the per-user Upgrade page.
+Choosing `Advanced setup` (or advancing with `Next`) also clears the stale
+`$OrgUpgradeExe` target so the Finish page launches the newly installed
+`$INSTDIR\Orgtree.exe`.
+
+In outer `preInit`, Setup records any existing `HKCU` per-user installation
+(location, executable, and uninstaller path) and inherits it into the elevated
+inner instance. Before `Prepare` or `Section "install"` touches any files on an
+all-users install, Setup:
+
+1. Verifies the per-user uninstaller exists (under the original user's token
+   when a separate administrator account approved UAC). If missing, Setup stops
+   cleanly before changing any boot tasks or files.
+2. Gracefully closes the running per-user desktop and engine tree through
+   `tools/installer-upgrade.ps1` (without `-BootManaged`, under the original
+   user's token for alternate-admin UAC), offering `Retry` or `Cancel`. `Cancel`
+   stops before `Prepare` and before any uninstaller runs, so no path reaches
+   the uninstaller's stock `Stop-Process -Force`.
+3. Uninstalls the per-user copy (`/S /KEEP_APP_DATA /currentuser --updated`,
+   preserving `%APPDATA%\Orgtree v2` user data) and removes any leftover
+   per-user Desktop and Start Menu shortcuts. Under alternate-admin UAC, where
+   the elevated process's `HKCU` is the administrator's hive rather than the
+   original user's, Setup runs the original user's uninstaller under their token
+   via `UAC_AsUser_Call` before `Section "install"` copies files; on any
+   failure or surviving per-user executable/registry entry (on either
+   alternate-admin or same-user UAC), Setup rolls back prepared boot tasks and
+   stops before copying any all-users files rather than leaving two installs
+   behind.
+4. Updates `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` in the original
+   user's hive via `tools/update-peruser-run-entry.ps1`: values whose executable
+   points at the old per-user `Orgtree.exe` are rewritten to the new all-users
+   executable when `startAtLogin` is on (default true), or removed when
+   `startAtLogin` is off; unrelated `Run` entries are never modified. The
+   all-users boot tasks inherit `$BootOperatorSid` and `startAtLogin` through
+   `Prepare`/`Register`/`Commit` as usual.
+
 ### Where an upgrade shutdown is recorded
 
 An installer-requested shutdown is written down on both sides. 2.1.3-RC1 failed
