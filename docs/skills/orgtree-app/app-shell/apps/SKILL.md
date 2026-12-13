@@ -92,14 +92,17 @@ list (is_new/new_count) and mark_seen with explicit apps:[id,...], up to200 IDs.
 
 ## Running in the background
 
-Closing a panel's window hides it; the panel keeps running (user 2026-10-26).
+Hiding a panel with the header's Hide button (the X at the far right) hides it
+across every desktop while the panel keeps running (user 2026-10-26); closing a
+popped-out panel's OS window from the system instead redocks it locally on that
+desktop (the same Return) and leaves it open (user 2026-12-12).
 The window header has two run controls: Power off (the power symbol) stops the
-panel and closes the window, and Hide (the X at the far right) closes the window
+panel and closes the window, and Hide (the X at the far right) shares the hide
 and keeps the panel running. The X carries every panel's Close tooltip, Close (Esc)
 while the panel floats centred and Close otherwise, over the line "the panel keeps
 running". In a panel's own window (popped out), the header ends with the window
 controls a popped-out desk has: Minimize, Maximize (Restore once maximized), then the
-X, which is still Hide, so the panel keeps running. Each saved-panel row
+X, which is still the shared Hide, so the panel keeps running. Each saved-panel row
 shows its state on its light: filled for running and visible, an accent ring for
 running hidden, a hollow grey ring for off; the tooltip says Running · visible,
 Running · hidden or Off. Its row shows that state as a narrow left edge, the same edge its `@app:` / `@panel:` links wear (like the unread edge on `@doc:` and `@mail:` links), with no fill: the accent (in a provider-coloured desk, the provider's colour) when running, dark grey when powered off (or, for an app, when all its panels are off), and none for an app with no panels, so a running or powered-off panel or app can be told apart the same way in this list and in a message. Running rows show their CPU, sampled every 3 seconds while

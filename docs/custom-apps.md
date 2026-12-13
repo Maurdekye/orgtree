@@ -164,8 +164,11 @@ for its details. New fires appear as they happen, including one you just sent,
 and older ones load as you scroll.
 
 An app is a small HTML program kept by one organization. Each of its panels is
-saved with its own label and JSON data. Closing its window hides it and keeps it
-running; Power off stops it; deleting removes it.
+saved with its own label and JSON data. Using the header's **Hide** button (the
+X) hides the panel across every computer while keeping it running; for a
+popped-out panel, closing its OS window from the system (its taskbar or Alt+F4)
+redocks it locally on that computer and leaves it open; **Power off** stops it;
+deleting removes it.
 Definitions and committed data live in Orgtree's database across restarts.
 
 Open **Apps** beside Presentations in the org header (**Import app** sits at the
@@ -291,10 +294,12 @@ explicit Logo denials. Panel/export JSON use ordinary local clipboard/file actio
 
 ## Running in the background
 
-Closing a panel's window hides it; the panel keeps running. Use **Power off** to
-stop it: the power button in the panel's title bar, or on its row in Apps. The
-title bar's **Hide** button (the X at its far right) only hides the window. A visible panel is
-always running; a hidden one can be running or off.
+The title bar's **Hide** button (the X at its far right) hides a panel across
+every computer while the panel keeps running. For a popped-out panel, closing
+its OS window from the system (its taskbar or Alt+F4) redocks it locally on
+that computer and leaves it open instead of hiding it. Use **Power off** to
+stop it: the power button in the panel's title bar, or on its row in Apps. A
+visible panel is always running; a hidden one can be running or off.
 
 In Apps, each saved panel's light shows its state: filled while it runs visibly,
 an accent ring while it runs hidden, and a hollow grey ring when it is off. Hover
