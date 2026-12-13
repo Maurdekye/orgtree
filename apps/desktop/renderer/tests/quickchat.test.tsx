@@ -61,8 +61,13 @@ function providers(enabled: string[], choices?: StaffingTier[]) {
   globalThis.fetch = legacyAppBackend((async (url: string) => {
     const path = new URL(String(url), 'http://localhost').pathname
     const payload = path === '/api/providers'
-      ? { providers: ['claude', 'openai', 'google', 'openrouter'].map(id => ({
-          id, hire_enabled: enabled.includes(id), status: { installed: enabled.includes(id) } })) }
+      ? { providers: ['claude', 'openai', 'google', 'openrouter'].map(id => {
+          const providerTiers = models.filter(m => 'provider' in m && m.provider === id).map(m => ({ tier: m.tier }))
+          return {
+            id, hire_enabled: enabled.includes(id), status: { installed: enabled.includes(id) },
+            ...(providerTiers.length ? { tiers: providerTiers } : {}),
+          }
+        }) }
       : path.endsWith('/staffing-options') ? { tiers: models, loading: false, errors: [], stale: false, at: 0, generation: 0 } : {}
     return { ok: true, status: 200, headers: new Headers(), json: async () => payload }
   }) as typeof fetch)
@@ -162,41 +167,67 @@ test('the model with no history prefers Opus, then Sol, then Wonder, then anythi
   assert.equal(quickChatTier('fable', ['sonnet', 'opus']), 'opus', 'a model no longer offered falls back')
 })
 
-for (const legacyTier of ['argon', 'carbon']) {
-  test(`Quick chat falls back from a hidden ${legacyTier} preference and restores it when legacy models are enabled`, async () => {
-    localStorage.clear()
-    setOfferedConditionalTiers([{ tier: legacyTier }])
-    rememberTier('org', legacyTier)
-    providers(['google'], [legacyTier, 'hydrogen', 'krypton'].map(tier => ({
-      tier, provider: 'google', seat: 2, efforts: ['low', 'high'], accounts: [], default_ok: true,
-    })))
-    const ops: OpRequest[] = []
-    const view = await mount(ops, [])
-    try {
-      if (legacyTier === 'carbon') {
-        assert.equal(shown(view.el).model, 'carbon', 'Carbon is current until Neon is offered')
-        await inAct(() => setOfferedConditionalTiers([{ tier: 'carbon' }, { tier: 'neon' }]))
-      }
-      assert.equal(shown(view.el).model, 'hydrogen')
-      const box = view.el.querySelector<HTMLInputElement>('.quickchat-input')!
-      await type(box, 'Hire the fallback model')
-      await enter(box)
-      assert.deepEqual(ops.map(op => op.tier), ['hydrogen'])
-      assert.equal(readQuickChat('org').tier, legacyTier, 'the fallback hire preserves the preference')
+test('Quick chat falls back from a hidden argon preference and restores it when legacy models are enabled', async () => {
+  localStorage.clear()
+  setOfferedConditionalTiers([{ tier: 'argon' }])
+  rememberTier('org', 'argon')
+  providers(['google'], ['argon', 'hydrogen', 'krypton'].map(tier => ({
+    tier, provider: 'google', seat: 2, efforts: ['low', 'high'], accounts: [], default_ok: true,
+  })))
+  const ops: OpRequest[] = []
+  const view = await mount(ops, [])
+  try {
+    assert.equal(shown(view.el).model, 'hydrogen')
+    const box = view.el.querySelector<HTMLInputElement>('.quickchat-input')!
+    await type(box, 'Hire the fallback model')
+    await enter(box)
+    assert.deepEqual(ops.map(op => op.tier), ['hydrogen'])
+    assert.equal(readQuickChat('org').tier, 'argon', 'the fallback hire preserves the preference')
 
-      await inAct(() => setShowLegacyModelsOn(true))
-      assert.equal(shown(view.el).model, legacyTier)
-      await type(box, 'Hire the remembered model')
-      await enter(box)
-      assert.deepEqual(ops.map(op => op.tier), ['hydrogen', legacyTier])
-    } finally {
-      await view.unmount()
-      setOfferedConditionalTiers([])
-      setShowLegacyModelsOn(false)
-      localStorage.clear()
-    }
-  })
-}
+    await inAct(() => setShowLegacyModelsOn(true))
+    assert.equal(shown(view.el).model, 'argon')
+    await type(box, 'Hire the remembered model')
+    await enter(box)
+    assert.deepEqual(ops.map(op => op.tier), ['hydrogen', 'argon'])
+  } finally {
+    await view.unmount()
+    setOfferedConditionalTiers([])
+    setShowLegacyModelsOn(false)
+    localStorage.clear()
+  }
+})
+
+test('Quick chat shows Carbon alongside Neon and keeps a Carbon preference with legacy models off', async () => {
+  localStorage.clear()
+  setOfferedConditionalTiers([{ tier: 'argon' }, { tier: 'carbon' }, { tier: 'neon' }])
+  rememberTier('org', 'carbon')
+  providers(['google'], ['argon', 'carbon', 'neon', 'hydrogen', 'krypton'].map(tier => ({
+    tier, provider: 'google', seat: tier === 'carbon' ? 4 : tier === 'neon' ? 3 : 2,
+    efforts: ['low', 'medium', 'high'], accounts: [], default_ok: true,
+  })))
+  const ops: OpRequest[] = []
+  const view = await mount(ops, [])
+  try {
+    assert.equal(shown(view.el).model, 'carbon', 'Carbon stays selected even while Neon is offered and legacy is off')
+    await click(view.el.querySelector('.quickchat-model'))
+    const modelButtons = [...document.querySelectorAll<HTMLButtonElement>('.quickchat-pop .hsof button')]
+    const hasTier = (tier: string) => modelButtons.some(b => b.classList.contains('t-' + tier))
+    assert.equal(hasTier('carbon'), true, 'Quick chat model picker must include Carbon with legacy off')
+    assert.equal(hasTier('neon'), true, 'Quick chat model picker must include Neon with legacy off')
+    assert.equal(hasTier('argon'), false, 'Quick chat model picker keeps Argon hidden with legacy off')
+    await click(view.el.querySelector('.quickchat-model'))
+
+    const box = view.el.querySelector<HTMLInputElement>('.quickchat-input')!
+    await type(box, 'Hire Carbon alongside Neon')
+    await enter(box)
+    assert.deepEqual(ops.map(op => op.tier), ['carbon'])
+  } finally {
+    await view.unmount()
+    setOfferedConditionalTiers([])
+    setShowLegacyModelsOn(false)
+    localStorage.clear()
+  }
+})
 
 test('with no history: Opus, the org default effort, top level; Enter hires, kicks off and focuses', async () => {
   localStorage.clear(); providers(['claude'])

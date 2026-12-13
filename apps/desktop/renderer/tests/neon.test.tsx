@@ -221,15 +221,16 @@ test('Argon and Neon catalog offers are independent with legacy models enabled',
   }
 })
 
-test('Neon stays current and makes Carbon legacy while offered', (t: TestContext) => {
+test('Neon and Carbon both stay current while both are offered', (t: TestContext) => {
   fresh(t)
   setOfferedConditionalTiers([{ tier: 'argon' }, { tier: 'carbon' }])
   assert.equal(isOptInLegacy('carbon'), false)
   assert.equal(isOptInLegacy('argon'), true)
   setOfferedConditionalTiers([{ tier: 'neon' }, { tier: 'argon' }, { tier: 'carbon' }])
   assert.equal(conditionalTierHidden('neon'), false)
+  assert.equal(conditionalTierHidden('carbon'), false)
   assert.equal(isOptInLegacy('neon'), false)
-  assert.equal(isOptInLegacy('carbon'), true)
+  assert.equal(isOptInLegacy('carbon'), false)
   assert.equal(isOptInLegacy('argon'), true)
 })
 
