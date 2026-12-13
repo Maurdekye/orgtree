@@ -452,3 +452,136 @@ pub async fn usage(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Resul
         "accounts":rows,"next_cursor":next,"refresh":refreshed}),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn temp_engine() -> Arc<Engine> {
+        let dir = std::env::temp_dir().join(format!("orgtree-tools-usage-test-{}", uuid::Uuid::new_v4()));
+        Engine::for_tests(PathBuf::from(dir))
+    }
+
+    fn openai_lane(id: &str, config_dir: Option<&str>, account: Option<AccountInfo>) -> Lane {
+        Lane {
+            id: id.into(),
+            provider: "openai".into(),
+            key: crate::usage::codex_key(config_dir),
+            account,
+            enabled: true,
+            local_cap: None,
+        }
+    }
+
+    #[test]
+    fn openai_credits_appear_on_usage_tool_row_and_override_spent_plan_state() {
+        let engine = temp_engine();
+        let lane = openai_lane("openai/primary", None, None);
+        let reset = crate::util::iso(Utc::now() + chrono::Duration::days(4));
+        let limits = json!([
+            {"kind": "session", "group": "codex", "label": "5 h", "percent": 40.0, "is_active": false, "resets_at": reset},
+            {"kind": "weekly_all", "group": "codex", "label": "7 d", "percent": 100.0, "is_active": true, "resets_at": reset},
+            {"kind": "weekly_scoped", "group": "codex_spark", "model": "GPT-5 Codex Spark", "label": "GPT-5 Codex Spark · 7 d", "percent": 100.0, "is_active": true, "resets_at": reset},
+        ]);
+
+        // Control: no credits -> spent plan window is "limited" and credits field absent.
+        engine.usage.retain_last_good(&lane.key, json!({"available": true, "limits": limits}));
+        let plain = row(&engine, &lane, "openai/primary", &Selection::default(), None);
+        assert!(plain.get("credits").is_none(), "no credits when absent: {plain}");
+        assert_eq!(plain["windows"][0]["state"], "ok");
+        assert_eq!(plain["windows"][1]["limited"], true);
+        assert_eq!(plain["windows"][1]["state"], "limited");
+        assert_eq!(plain["windows"][2]["state"], "limited");
+
+        // Control: zero balance -> unchanged.
+        engine.usage.retain_last_good(&lane.key, json!({
+            "available": true, "limits": limits,
+            "credits": {"balance": 0.0, "unit": "credits", "unlimited": false}
+        }));
+        let zero = row(&engine, &lane, "openai/primary", &Selection::default(), None);
+        assert!(zero.get("credits").is_none(), "zero balance omits credits: {zero}");
+        assert_eq!(zero["windows"][1]["state"], "limited");
+
+        // Positive OpenAI balance -> credits object present, spent plan window reads "ok (extra credits)",
+        // non-spent plan window stays "ok", model-scoped window stays "limited".
+        engine.usage.retain_last_good(&lane.key, json!({
+            "available": true, "limits": limits,
+            "credits": {"balance": 12.5, "unit": "credits", "unlimited": false}
+        }));
+        let funded = row(&engine, &lane, "openai/primary", &Selection::default(), None);
+        assert_eq!(
+            funded["credits"],
+            json!({"has_credits": true, "unlimited": false, "balance": 12.5, "unit": "credits"})
+        );
+        assert_eq!(funded["window_count"], 3);
+        assert_eq!(funded["windows"][0]["state"], "ok");
+        assert_eq!(funded["windows"][1]["limited"], true);
+        assert_eq!(funded["windows"][1]["state"], "ok (extra credits)");
+        assert_eq!(funded["windows"][2]["state"], "limited");
+
+        // Window selector still returns account credits without injecting a synthetic window.
+        let filtered = row(
+            &engine,
+            &lane,
+            "openai/primary",
+            &Selection { windows: Some(vec!["weekly_all".into()]), ..Selection::default() },
+            None,
+        );
+        assert_eq!(filtered["window_count"], 1);
+        assert_eq!(filtered["windows"].as_array().unwrap().len(), 1);
+        assert_eq!(filtered["windows"][0]["state"], "ok (extra credits)");
+        assert_eq!(filtered["credits"]["has_credits"], true);
+
+        // Unlimited OpenAI credits -> credits object has unlimited=true, spent plan window reads "ok (extra credits)".
+        engine.usage.retain_last_good(&lane.key, json!({
+            "available": true, "limits": limits,
+            "credits": {"balance": null, "unit": "credits", "unlimited": true}
+        }));
+        let unlim = row(&engine, &lane, "openai/primary", &Selection::default(), None);
+        assert_eq!(
+            unlim["credits"],
+            json!({"has_credits": true, "unlimited": true, "balance": null, "unit": "credits"})
+        );
+        assert_eq!(unlim["windows"][1]["state"], "ok (extra credits)");
+
+        // Active capacity mark overrides "ok (extra credits)" to "marked".
+        let mut marked_acc = AccountInfo {
+            id: "openai-1".into(), provider: "openai".into(), kind: "subscription".into(),
+            label: "openai-1".into(), email: None, tint_ordinal: 0,
+            auth: "authenticated".into(), config_dir: Some("synthetic-marked".into()),
+            enabled: true, origin_org: None, marks: Default::default(), ord: 0, ambient: false,
+            credential: 0, harness: None,
+        };
+        marked_acc.marks.insert("default".into(), (Utc::now() + chrono::Duration::hours(1), "synthetic".into()));
+        let marked_lane = openai_lane("openai-1", Some("synthetic-marked"), Some(marked_acc));
+        engine.usage.retain_last_good(&marked_lane.key, json!({
+            "available": true, "limits": limits,
+            "credits": {"balance": 100.0, "unit": "credits", "unlimited": false}
+        }));
+        let marked = row(&engine, &marked_lane, "openai/primary", &Selection::default(), None);
+        assert_eq!(marked["windows"][1]["marked"], true);
+        assert_eq!(marked["windows"][1]["state"], "marked");
+
+        // Claude account with USD credits exposes credits object but keeps 100% weekly_all "limited".
+        let claude_lane = Lane {
+            id: "claude/primary".into(),
+            provider: "claude".into(),
+            key: crate::usage::claude_key(None),
+            account: None,
+            enabled: true,
+            local_cap: None,
+        };
+        engine.usage.retain_last_good(&claude_lane.key, json!({
+            "available": true,
+            "limits": [{"kind": "weekly_all", "group": "weekly_all", "percent": 100.0, "is_active": true, "resets_at": reset}],
+            "credits": {"balance": 12.5, "unit": "USD", "unlimited": false}
+        }));
+        let claude = row(&engine, &claude_lane, "openai/primary", &Selection::default(), None);
+        assert_eq!(
+            claude["credits"],
+            json!({"has_credits": true, "unlimited": false, "balance": 12.5, "unit": "USD"})
+        );
+        assert_eq!(claude["windows"][0]["state"], "limited");
+    }
+}

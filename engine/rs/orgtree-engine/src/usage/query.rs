@@ -366,4 +366,92 @@ mod tests {
         assert_eq!(passed["limited"], true);
         assert_eq!(passed["reset_in_seconds"], -4);
     }
+
+    #[test]
+    fn credits_projection_whitelists_funded_credits_and_omits_zero_or_failed() {
+        let n = now();
+        let funded = reading(
+            Some(&json!({
+                "available": true,
+                "observed_at": crate::util::iso(n - chrono::Duration::seconds(30)),
+                "limits": [{"kind": "weekly_all", "group": "codex", "percent": 100.0, "is_active": true}],
+                "credits": {"balance": 62036.6481075, "unit": "credits", "unlimited": false, "extra_credential": "sentinel"}
+            })),
+            Some(n),
+            n,
+        );
+        assert_eq!(
+            funded["credits"],
+            json!({"has_credits": true, "unlimited": false, "balance": 62036.6481075, "unit": "credits"})
+        );
+        assert!(!funded.to_string().contains("sentinel"));
+
+        let unlim = reading(
+            Some(&json!({
+                "available": true,
+                "limits": [],
+                "credits": {"balance": null, "unit": "credits", "unlimited": true}
+            })),
+            Some(n),
+            n,
+        );
+        assert_eq!(
+            unlim["credits"],
+            json!({"has_credits": true, "unlimited": true, "balance": null, "unit": "credits"})
+        );
+
+        let str_bal = reading(
+            Some(&json!({
+                "available": true,
+                "limits": [],
+                "credits": {"balance": "12.5", "unlimited": false}
+            })),
+            Some(n),
+            n,
+        );
+        assert_eq!(
+            str_bal["credits"],
+            json!({"has_credits": true, "unlimited": false, "balance": 12.5, "unit": "credits"})
+        );
+
+        let zero = reading(
+            Some(&json!({
+                "available": true,
+                "limits": [],
+                "credits": {"balance": 0.0, "unit": "credits", "unlimited": false}
+            })),
+            Some(n),
+            n,
+        );
+        assert!(zero.get("credits").is_none(), "zero balance must omit credits: {zero}");
+
+        let failed = reading(
+            Some(&json!({
+                "available": false,
+                "limits": [],
+                "credits": {"balance": 50.0, "unit": "credits", "unlimited": false}
+            })),
+            Some(n),
+            n,
+        );
+        assert!(failed.get("credits").is_none(), "failed reading must not project credits: {failed}");
+
+        let stale = reading(
+            Some(&json!({
+                "available": true,
+                "observed_at": crate::util::iso(n - chrono::Duration::seconds(900)),
+                "limits": [{"kind": "weekly_all", "group": "codex", "percent": 100.0}],
+                "credits": {"balance": 20.0, "unit": "credits", "unlimited": false}
+            })),
+            Some(n),
+            n,
+        );
+        assert_eq!(stale["freshness"], "stale");
+        assert_eq!(stale["available"], false);
+        assert_eq!(stale["credits"]["has_credits"], true);
+
+        let mut signed_out = funded.clone();
+        overlay_auth(&mut signed_out, Some(true));
+        assert_eq!(signed_out["credits"], funded["credits"]);
+    }
 }

@@ -200,3 +200,170 @@ async fn header_usage_change_in_use_or_a_rollover_is_still_resent() {
     let rolled = turn_snapshot(&engine,"google",None,"flash","synthetic-header-fixture","s",&prior);
     assert!(rolled.text.contains("DELTA") && rolled.text.contains("| weekly |"), "a weekly rollover is material: {}", rolled.text);
 }
+
+#[tokio::test]
+async fn header_usage_openai_credits_row_and_state_on_board() {
+    let mut engine = synthetic_engine();
+    let future = iso(Utc::now() + chrono::Duration::days(5));
+    let mut marked_acc = crate::accounts::AccountInfo {
+        id: "openai-1".into(), provider: "openai".into(), kind: "subscription".into(),
+        label: "Synthetic marked".into(), email: None, tint_ordinal: 0,
+        auth: "authenticated".into(), config_dir: Some("synthetic-marked-openai".into()),
+        enabled: true, origin_org: None, marks: Default::default(), ord: 0, ambient: false,
+        credential: 0, harness: None,
+    };
+    marked_acc.marks.insert("default".into(), (Utc::now() + chrono::Duration::hours(2), "synthetic".into()));
+    Arc::get_mut(&mut engine).unwrap().accounts = crate::accounts::Accounts::for_tests(vec![marked_acc.clone()]);
+
+    let key = codex_key(None);
+    let base_limits = json!([
+        {"kind": "session", "group": "codex", "label": "5 h", "percent": 15.0, "is_active": false, "resets_at": future},
+        {"kind": "weekly_all", "group": "codex", "label": "7 d", "percent": 100.0, "is_active": true, "resets_at": future},
+        {"kind": "weekly_scoped", "group": "codex_spark", "model": "GPT-5 Codex Spark", "label": "GPT-5 Codex Spark · 7 d", "percent": 100.0, "is_active": true, "resets_at": future},
+    ]);
+
+    // Control 1: 100% with no credits stays "limited" and prints no credits row.
+    engine.usage.put(&key, &json!({"available": true, "limits": base_limits}));
+    let (plain, _) = turn_board(&engine, "openai", None, "sol", "synthetic-header-fixture");
+    let plain_weekly = plain.lines().find(|l| l.starts_with("openai/primary* | 7 d |")).unwrap_or("");
+    assert!(plain_weekly.ends_with("| limited"), "control without credits must be limited: {plain}");
+    assert!(!plain.lines().any(|l| l.starts_with("openai/primary* | credits |")), "no credits row without credits: {plain}");
+
+    // Control 2: zero balance leaves behaviour unchanged.
+    engine.usage.put(&key, &json!({
+        "available": true, "limits": base_limits,
+        "credits": {"balance": 0.0, "unit": "credits", "unlimited": false}
+    }));
+    let (zero, _) = turn_board(&engine, "openai", None, "sol", "synthetic-header-fixture");
+    let zero_weekly = zero.lines().find(|l| l.starts_with("openai/primary* | 7 d |")).unwrap_or("");
+    assert!(zero_weekly.ends_with("| limited"), "zero balance must stay limited: {zero}");
+    assert!(!zero.lines().any(|l| l.starts_with("openai/primary* | credits |")), "zero balance must not add credits row: {zero}");
+
+    // Positive balance: adds credits row with truncated balance and marks spent plan window ok (extra credits).
+    engine.usage.put(&key, &json!({
+        "available": true, "limits": base_limits,
+        "credits": {"balance": 62036.6481075, "unit": "credits", "unlimited": false}
+    }));
+    let (funded, _) = turn_board(&engine, "openai", None, "sol", "synthetic-header-fixture");
+    let funded_session = funded.lines().find(|l| l.starts_with("openai/primary* | 5 h |")).unwrap_or("");
+    let funded_weekly = funded.lines().find(|l| l.starts_with("openai/primary* | 7 d |")).unwrap_or("");
+    let funded_scoped = funded.lines().find(|l| l.starts_with("openai/primary* | GPT-5 Codex Spark · 7 d |")).unwrap_or("");
+    let funded_credits = funded.lines().find(|l| l.starts_with("openai/primary* | credits |")).unwrap_or("");
+    assert!(funded_session.ends_with("| ok"), "non-spent plan window stays ok: {funded_session}");
+    assert!(funded_weekly.ends_with("| ok (extra credits)"), "spent OpenAI plan window with credits must say ok (extra credits): {funded}");
+    assert!(funded_scoped.ends_with("| limited"), "model-scoped Codex window must not claim extra credits cover it: {funded_scoped}");
+    assert!(funded_credits.contains("| credits | - | 62,036 | - |") && funded_credits.ends_with("| ok"), "credits row must show truncated balance: {funded}");
+
+    // Sub-1 positive balance must show fractional digits, never 0.
+    engine.usage.put(&key, &json!({
+        "available": true, "limits": base_limits,
+        "credits": {"balance": 0.4, "unit": "credits", "unlimited": false}
+    }));
+    let (sub_one, _) = turn_board(&engine, "openai", None, "sol", "synthetic-header-fixture");
+    let sub_one_credits = sub_one.lines().find(|l| l.starts_with("openai/primary* | credits |")).unwrap_or("");
+    assert!(sub_one_credits.contains("| credits | - | 0.4 | - |"), "sub-1 balance must not truncate to 0: {sub_one}");
+
+    // Unlimited credits: shows "unlimited" in amount column and ok (extra credits) on spent plan window.
+    engine.usage.put(&key, &json!({
+        "available": true, "limits": base_limits,
+        "credits": {"balance": null, "unit": "credits", "unlimited": true}
+    }));
+    let (unlim, _) = turn_board(&engine, "openai", None, "sol", "synthetic-header-fixture");
+    let unlim_weekly = unlim.lines().find(|l| l.starts_with("openai/primary* | 7 d |")).unwrap_or("");
+    let unlim_credits = unlim.lines().find(|l| l.starts_with("openai/primary* | credits |")).unwrap_or("");
+    assert!(unlim_weekly.ends_with("| ok (extra credits)"), "unlimited credits must cover spent plan window: {unlim}");
+    assert!(unlim_credits.contains("| credits | - | unlimited | - |") && unlim_credits.ends_with("| ok"), "unlimited credits row: {unlim}");
+
+    // Marked OpenAI account with credits still surfaces the recorded capacity mark.
+    let marked_key = codex_key(marked_acc.config_dir.as_deref());
+    engine.usage.put(&marked_key, &json!({
+        "available": true,
+        "limits": [{"kind": "weekly_all", "group": "codex", "label": "7 d", "percent": 100.0, "is_active": true, "resets_at": future}],
+        "credits": {"balance": 50.0, "unit": "credits", "unlimited": false}
+    }));
+    let (marked_board, _) = turn_board(&engine, "openai", None, "sol", "synthetic-header-fixture");
+    let marked_row = marked_board.lines().find(|l| l.starts_with("openai-1 | 7 d |")).unwrap_or("");
+    assert!(marked_row.contains("| limited (marked)"), "recorded capacity mark must not be hidden as ok (extra credits): {marked_row}");
+
+    // Non-OpenAI reading (Claude) with USD credits displays its credits row but keeps 100% window "limited".
+    let claude_k = claude_key(None);
+    engine.usage.put(&claude_k, &json!({
+        "available": true,
+        "limits": [{"kind": "weekly_all", "group": "weekly_all", "percent": 100.0, "is_active": true, "resets_at": future}],
+        "credits": {"balance": 12.5, "unit": "USD", "unlimited": false}
+    }));
+    let (claude_board, _) = turn_board(&engine, "openai", None, "sol", "synthetic-header-fixture");
+    let claude_weekly = claude_board.lines().find(|l| l.starts_with("claude/primary | weekly |")).unwrap_or("");
+    let claude_credits = claude_board.lines().find(|l| l.starts_with("claude/primary | credits |")).unwrap_or("");
+    assert!(claude_weekly.ends_with("| limited"), "Claude 100% must stay limited (openai_has_credits is OpenAI-only): {claude_weekly}");
+    assert!(claude_credits.contains("| credits | - | $12.50 | - |"), "Claude credits row formats currency: {claude_board}");
+}
+
+#[tokio::test]
+async fn header_usage_openai_credits_delta_material_without_percent_noise() {
+    let engine = synthetic_engine();
+    let key = codex_key(None);
+    let future = iso(Utc::now() + chrono::Duration::days(5));
+    let put = |credits: Value| {
+        let mut doc = json!({
+            "available": true,
+            "limits": [{"kind": "weekly_all", "group": "codex", "label": "7 d", "percent": 100.0, "is_active": true, "resets_at": future}],
+        });
+        if !credits.is_null() {
+            doc["credits"] = credits;
+        }
+        engine.usage.put(&key, &doc);
+    };
+    let take = |prior: &Value| turn_snapshot(&engine, "openai", None, "sol", "synthetic-header-fixture", "s", prior);
+
+    // #1: 100%, no credits.
+    put(Value::Null);
+    let s1 = take(&Value::Null);
+    assert!(s1.text.contains("| limited") && !s1.text.contains("| credits |"), "{}", s1.text);
+    let mut prior = s1.record.unwrap();
+
+    // Unfunded -> funded: material DELTA adding credits row and changing 7 d to ok (extra credits).
+    put(json!({"balance": 62036.64, "unit": "credits", "unlimited": false}));
+    let s2 = take(&prior);
+    assert!(s2.text.contains("DELTA") && s2.text.contains("| ok (extra credits)") && s2.text.contains("| credits | - | 62,036 |"),
+        "unfunded -> funded must emit DELTA: {}", s2.text);
+    prior = s2.record.unwrap();
+
+    // Small spend within the same credit band: no per-cent / micro-tick noise.
+    put(json!({"balance": 62020.10, "unit": "credits", "unlimited": false}));
+    let quiet = take(&prior);
+    assert_eq!(quiet.text.lines().count(), 1, "small balance tick within band must not emit DELTA: {}", quiet.text);
+    assert!(quiet.text.contains("unchanged since"), "{}", quiet.text);
+    prior = quiet.record.unwrap();
+
+    // Smaller-scale per-cent tick (12.50 -> 12.49): crossing into 12.50 is material, 12.50 -> 12.49 is quiet.
+    put(json!({"balance": 12.50, "unit": "credits", "unlimited": false}));
+    let drop = take(&prior);
+    assert!(drop.text.contains("DELTA") && drop.text.contains("| credits | - | 12 |"), "major drop must emit DELTA: {}", drop.text);
+    prior = drop.record.unwrap();
+
+    put(json!({"balance": 12.49, "unit": "credits", "unlimited": false}));
+    let cent = take(&prior);
+    assert_eq!(cent.text.lines().count(), 1, "per-cent balance change must not emit DELTA: {}", cent.text);
+    prior = cent.record.unwrap();
+
+    // Finite -> unlimited: material DELTA.
+    put(json!({"balance": null, "unit": "credits", "unlimited": true}));
+    let unlim = take(&prior);
+    assert!(unlim.text.contains("DELTA") && unlim.text.contains("| credits | - | unlimited |"), "finite -> unlimited must emit DELTA: {}", unlim.text);
+    prior = unlim.record.unwrap();
+
+    // Fresh -> stale on funded reading: material DELTA.
+    let mut cached = engine.usage.cache.pin().get(&key).unwrap().clone();
+    cached.at = Instant::now() - Duration::from_secs(901);
+    engine.usage.cache.pin().insert(key.clone(), cached);
+    let stale = take(&prior);
+    assert!(stale.text.contains("DELTA") && stale.text.contains("stale"), "fresh -> stale on credits must emit DELTA: {}", stale.text);
+    prior = stale.record.unwrap();
+
+    // Funded -> zero balance: material DELTA restoring "limited" and removing the credits row.
+    put(json!({"balance": 0.0, "unit": "credits", "unlimited": false}));
+    let gone = take(&prior);
+    assert!(gone.text.contains("DELTA") && gone.text.contains("| limited") && gone.text.contains("Removed: openai/primary|credits"),
+        "funded -> zero must restore limited and remove credits row: {}", gone.text);
+}
