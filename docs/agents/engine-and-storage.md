@@ -73,6 +73,8 @@ Original section: Orgtree 4.0.0 (Rust engine): read this first. Source lines 373
   [verified: `src/trace.rs`; decided: user, DECISIONS 34–36]
 <!-- /preserved:e-aad7fd24eb2bb4c0 -->
 
+Retention update (2026-12-13): `trace::prune` lowers `RETENTION_DAYS` from 30 to 14 and caps combined non-active owned engine logs (`.log.<32hex>.gz`, legacy `.log.<N>`, and closed prior-run `<start time>.log`) at `MAX_TOTAL_BYTES = 5 GiB` (`5 * 1024^3`), deleting oldest first with deterministic filename tie-breaking at startup, after each rollover, and on the daily sweep. The active `.log`, `codex-kills.log*`, directories/symlinks, and foreign files are never deleted or counted. [decided: user 2026-12-13 mfd1c101e33d1; verified: `src/trace.rs`]
+
 <a id="e-8a2c86f559551e4f"></a>
 
 ## Engine code rules
