@@ -1828,4 +1828,176 @@ mod log_retention_tests {
         assert!(!old1.exists(), "older file over 250-byte cap must be deleted");
         assert!(new1.exists(), "newer 200-byte file within 250-byte cap must stay");
     }
+
+    #[test]
+    fn prune_never_deletes_or_marks_open_incumbent_log_for_deletion() {
+        let tmp = TempLogDir::new("open-incumbent");
+        let now = SystemTime::now();
+        let other_launch_log = tmp.path().join("2026-12-13_11-00-00.log");
+
+        // 15-day-old session log held open via LogFile::open (simulates an incumbent engine).
+        let open_old_path = tmp.path().join("2026-11-28_00-00-00.log");
+        {
+            let mut f = std::fs::File::create(&open_old_path).unwrap();
+            f.write_all(b"old-lf-start\n").unwrap();
+            f.flush().unwrap();
+            f.set_modified(now - Duration::from_secs(15 * DAY)).unwrap();
+        }
+        let mut open_old_lf = LogFile::open(open_old_path.clone()).unwrap();
+        assert!(
+            std::fs::metadata(&open_old_path).unwrap().modified().unwrap() < now - Duration::from_secs(14 * DAY),
+            "open_old_lf mtime must stay > 14 days old before prune"
+        );
+
+        // Recent 6 GiB sparse session log held open via LogFile::open (exceeds 5 GiB cap).
+        let open_cap_path = make_file(tmp.path(), "2026-12-10_00-00-00.log", 6 * GIB, now - Duration::from_secs(6 * 3600));
+        let mut open_cap_lf = LogFile::open(open_cap_path.clone()).unwrap();
+
+        // On Windows, also hold a 15-day-old session log open with plain OpenOptions
+        // (Rust default FILE_SHARE_DELETE), matching older Orgtree binaries.
+        #[cfg(windows)]
+        let (open_legacy_path, mut open_legacy_file) = {
+            let p = tmp.path().join("2026-11-26_00-00-00.log");
+            {
+                let mut f = std::fs::File::create(&p).unwrap();
+                f.write_all(b"legacy-start\n").unwrap();
+                f.flush().unwrap();
+                f.set_modified(now - Duration::from_secs(17 * DAY)).unwrap();
+            }
+            let h = std::fs::OpenOptions::new().create(true).append(true).open(&p).unwrap();
+            assert!(
+                std::fs::metadata(&p).unwrap().modified().unwrap() < now - Duration::from_secs(14 * DAY),
+                "open_legacy_file mtime must stay > 14 days old before prune"
+            );
+            (p, h)
+        };
+
+        // Closed controls: old closed .log must still be pruned; recent small .gz stays.
+        let closed_old_log = make_file(tmp.path(), "2026-11-27_00-00-00.log", 2048, now - Duration::from_secs(16 * DAY));
+        let recent_keep_gz = make_file(
+            tmp.path(),
+            "2026-12-12_00-00-00.log.00000000000000000000000000000002.gz",
+            GIB,
+            now - Duration::from_secs(2 * 3600),
+        );
+
+        prune(tmp.path(), Some(&other_launch_log));
+
+        assert!(!closed_old_log.exists(), "closed 16-day-old prior-run .log must still be pruned");
+
+        // Every open log must still be reopenable (not DELETE_PENDING on Windows, not unlinked on Unix).
+        let mut text = String::new();
+        std::fs::File::open(&open_old_path)
+            .expect("incumbent open 15-day-old LogFile must remain reopenable after prune")
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, "old-lf-start\n");
+        open_old_lf.write_all(b"old-lf-after\n").unwrap();
+        open_old_lf.flush().unwrap();
+
+        std::fs::File::open(&open_cap_path)
+            .expect("incumbent open oversize LogFile must remain reopenable after prune");
+        open_cap_lf.flush().unwrap();
+
+        #[cfg(windows)]
+        {
+            let mut legacy_text = String::new();
+            std::fs::File::open(&open_legacy_path)
+                .expect("open incumbent .log with default FILE_SHARE_DELETE must remain reopenable after prune")
+                .read_to_string(&mut legacy_text)
+                .unwrap();
+            assert_eq!(legacy_text, "legacy-start\n");
+            open_legacy_file.write_all(b"legacy-after\n").unwrap();
+            open_legacy_file.flush().unwrap();
+        }
+
+        // After closing the open handles, every log must still exist with all appended bytes.
+        drop(open_old_lf);
+        drop(open_cap_lf);
+        assert_eq!(
+            std::fs::read_to_string(&open_old_path).expect("open_old_path must remain on disk after close"),
+            "old-lf-start\nold-lf-after\n"
+        );
+        assert!(open_cap_path.exists(), "open_cap_path must remain on disk after close");
+        #[cfg(windows)]
+        {
+            drop(open_legacy_file);
+            assert_eq!(
+                std::fs::read_to_string(&open_legacy_path).expect("open_legacy_path must remain on disk after close"),
+                "legacy-start\nlegacy-after\n"
+            );
+        }
+
+        // Once closed, a subsequent prune removes them normally (age + 5 GiB cap).
+        {
+            let f = std::fs::OpenOptions::new().write(true).open(&open_old_path).unwrap();
+            f.set_modified(now - Duration::from_secs(15 * DAY)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            let f = std::fs::OpenOptions::new().write(true).open(&open_legacy_path).unwrap();
+            f.set_modified(now - Duration::from_secs(17 * DAY)).unwrap();
+        }
+        prune(tmp.path(), Some(&other_launch_log));
+        assert!(!open_old_path.exists(), "closed old .log must be pruned once writer closes");
+        assert!(!open_cap_path.exists(), "closed 6 GiB .log must be pruned once writer closes");
+        #[cfg(windows)]
+        assert!(!open_legacy_path.exists(), "closed legacy-opened old .log must be pruned once writer closes");
+        assert!(recent_keep_gz.exists(), "recent 1 GiB .gz within cap must stay");
+    }
+
+    #[test]
+    fn log_file_forbids_external_delete_while_open_and_allows_reads_and_rollover() {
+        let tmp = TempLogDir::new("logfile-share");
+        let active_path = tmp.path().join("2026-12-13_10-00-00.log");
+        let mut lf = LogFile::open(active_path.clone()).unwrap();
+        lf.write_all(b"roll-one\n").unwrap();
+        lf.flush().unwrap();
+
+        assert_eq!(std::fs::read_to_string(&active_path).unwrap(), "roll-one\n");
+
+        #[cfg(windows)]
+        {
+            assert!(
+                std::fs::remove_file(&active_path).is_err(),
+                "Windows LogFile must omit FILE_SHARE_DELETE so external remove_file fails"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&active_path).expect("active log must stay readable after refused delete"),
+                "roll-one\n"
+            );
+        }
+
+        // First rollover + write + second rollover must work while external delete stays blocked.
+        lf.roll();
+        lf.write_all(b"roll-two\n").unwrap();
+        lf.flush().unwrap();
+        assert_eq!(std::fs::read_to_string(&active_path).unwrap(), "roll-two\n");
+
+        #[cfg(windows)]
+        assert!(
+            std::fs::remove_file(&active_path).is_err(),
+            "Windows LogFile must still omit FILE_SHARE_DELETE after rollover reopen"
+        );
+
+        lf.roll();
+        drop(lf);
+
+        let mut archives: Vec<String> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("gz"))
+            .map(|p| {
+                let mut dec = flate2::read::GzDecoder::new(std::fs::File::open(&p).unwrap());
+                let mut text = String::new();
+                dec.read_to_string(&mut text).unwrap();
+                text
+            })
+            .collect();
+        archives.sort();
+        assert_eq!(archives, vec!["roll-one\n".to_string(), "roll-two\n".to_string()]);
+        assert!(active_path.exists(), "active log must remain on disk after close");
+        std::fs::remove_file(&active_path).expect("closed LogFile must be removable");
+    }
 }
