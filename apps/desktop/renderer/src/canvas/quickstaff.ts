@@ -1,13 +1,16 @@
 import { refreshAgyModels, req } from '../api'
 import type { MenuItem } from './contextmenu'
-import { ANTIGRAVITY_TIERS, MUSE_TIERS, museEffortLevels, orderAntigravityTiers, tierLabel } from './shared'
-import { formatLimitWarning, formatLimitWarnings, formatOpWarnings, type LimitWarning, type StaffingAccount } from './staffingoptions'
+import { DEFAULT_EFFORT_LEVELS } from './effortlevels'
+import { ANTIGRAVITY_TIERS, CODEX_TIERS, MUSE_TIERS, museEffortLevels, orderAntigravityTiers, tierLabel } from './shared'
+import { effortLevelsFor, formatLimitWarning, formatLimitWarnings, formatOpWarnings, type LimitWarning, type StaffingAccount } from './staffingoptions'
 import { newHirePlacement } from '../hireposition'
 
 export interface QuickStaffModel {
   tier: string
   seat: number
+  provider?: string
   efforts: string[]
+  version_efforts?: Record<string, string[]> | null
   /** ELIGIBLE accounts only; empty for a lane that has no account at all. */
   accounts?: StaffingAccount[]
   /** may the tier be taken without naming an account. */
@@ -120,8 +123,12 @@ export function quickStaffEntry(org: string, item: string, preview: QuickStaffPr
     // a Muse tier's levels differ by login: one taken without naming an
     // account must be one the signed-in login's row of the model takes
     const ownLevels = MUSE_TIERS.includes(m.tier) ? museEffortLevels(m.tier, null, null) : undefined
-    const children: MenuItem[] = m.efforts.length
-      ? m.efforts.map(e => {
+    // Every Codex model has levels; an empty list means unknown (not "no effort setting"),
+    // so fall back to the standard five (never Persistent), matching `effortLevelsFor`.
+    const provider = m.provider ?? (CODEX_TIERS.includes(m.tier) ? 'openai' : undefined)
+    const efforts = effortLevelsFor({ efforts: m.efforts, version_efforts: m.version_efforts, provider }) ?? DEFAULT_EFFORT_LEVELS
+    const children: MenuItem[] = efforts.length
+      ? efforts.map(e => {
           const accounts = accountRows(m, e)
           return {
             label: e,

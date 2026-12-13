@@ -32,7 +32,8 @@ import { TierChip, nodeTierOf } from './canvas/identity'
 import { ProjectMark } from './canvas/projecttheme'
 import { resolveOrgDefault } from './canvas/effort'
 import { EffortBar } from './canvas/effortbar'
-import { formatLimitWarning, staffingOptions, tierEffortLevels, type StaffingOptions } from './canvas/staffingoptions'
+import { DEFAULT_EFFORT_LEVELS } from './canvas/effortlevels'
+import { effortLevelsFor, formatLimitWarning, staffingOptions, tierEffortLevels, type StaffingOptions } from './canvas/staffingoptions'
 import { museHireAccount, museLandingAccount } from './canvas/musehire'
 import { hireAccount } from './canvas/hireaccount'
 import { agentNavProps } from './canvas/agentnav'
@@ -164,13 +165,20 @@ export function QuickChat({ slug, tree, op, toast, onHired, agentList, label = '
   const effort = quickChatEffort(memo.effort)
   const orgDefault = resolveOrgDefault(tree.default_effort, tree.effort_default)
   // a Muse hire's levels are its model's row on the login it lands on
-  // (`museHireAccount` names one when the default login cannot run it)
-  const levelsFor = (t: string | null | undefined) => choices.find(choice => choice.row.tier === t)?.row.accounts
-    .find(account => account.value === chosen?.account)?.efforts
-    ?? choices.find(choice => choice.row.tier === t)?.row.efforts
-    ?? (t && MUSE_TIERS.includes(t)
-    ? museEffortLevels(t, null, museHireAccount(slug, t, tree.default_account) ?? museLandingAccount(tree.default_account))
-    : tierEffortLevels(slug, t))
+  // (`museHireAccount` names one when the default login cannot run it);
+  // other offered rows go through `effortLevelsFor` so an OpenAI row with
+  // empty `efforts` falls back to `DEFAULT_EFFORT_LEVELS` (never Persistent)
+  const levelsFor = (t: string | null | undefined) => {
+    const match = choices.find(choice => choice.row.tier === t)
+    if (match) {
+      const accountEfforts = match.row.accounts.find(account => account.value === chosen?.account)?.efforts
+      if (accountEfforts !== undefined) return accountEfforts
+      return effortLevelsFor(match.row)
+    }
+    return t && MUSE_TIERS.includes(t)
+      ? museEffortLevels(t, null, museHireAccount(slug, t, tree.default_account) ?? museLandingAccount(tree.default_account))
+      : tierEffortLevels(slug, t)
+  }
   const seats = tree.tiers ?? ALL_TIER_SEAT
   const [text, setText] = useState('')
   const [files, setFiles] = useState<File[]>([])
@@ -343,7 +351,7 @@ export function QuickChat({ slug, tree, op, toast, onHired, agentList, label = '
         const name = quickChatName(message, n => taken.has(n))
         let born: string
         try {
-          const { kickoff, kickoff_kind, ...bare } = quickChatHire({ message, name, tier, effort: (() => { const lv = levelsFor(tier); return lv && !lv.includes(effort) ? '' : effort })(), superior, grant }, nodes)
+          const { kickoff, kickoff_kind, ...bare } = quickChatHire({ message, name, tier, effort: (() => { const lv = levelsFor(tier) ?? DEFAULT_EFFORT_LEVELS; return lv.includes(effort) ? effort : '' })(), superior, grant }, nodes)
           const account = chosen?.account ?? hireAccount(slug, tier, tree.default_account)
           const r = await op({ ...(carry.length || objectReply ? bare : { ...bare, kickoff, kickoff_kind }), ...(account ? { account } : {}) }, { quiet: true })
           born = typeof r?.node === 'string' && r.node ? r.node : name
