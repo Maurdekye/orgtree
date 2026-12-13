@@ -45,7 +45,7 @@ Accounts sort by stable account ID. Continue with the returned `next_cursor` and
 
 The outer object contains `as_of`, `cache_only`, `accounts`, `next_cursor`, and `refresh`. `refresh` is null for an ordinary cache-only call. `cache_only: false` means a refresh was requested, even if it reused a reading or met a cooldown.
 
-Account rows identify `account`, `provider`, `enabled`, `own_account`, `source`, `available`, `reason`, `freshness`, `observed_at`, `age_seconds`, and `windows`, plus `credits` (`has_credits`, `unlimited`, `balance`, `unit`) when the provider reports positive or unlimited extra credits (omitted when absent or zero balance). `own_account` uses the account captured for this running turn; a queued move is not substituted for it.
+Account rows identify `account`, `provider`, `enabled`, `own_account`, `source`, `available`, `reason`, `freshness`, `observed_at`, `age_seconds`, and `windows`, plus `credits` (`has_credits`, `unlimited`, `balance`, `unit`) when the provider reports positive or unlimited extra credits (omitted when absent or zero balance), and `extra_usage` (`enabled`, `used`, `monthly_limit`, `utilization`, `currency`, `resets_at`) when a Claude reading carries an extra-usage block (omitted when absent; unknown is never zero). `own_account` uses the account captured for this running turn; a queued move is not substituted for it.
 
 - `no_cache` means no reading; `failed` means the read failed; `signed_out` identifies current negative sign-in evidence. `unknown_observation` means the observation cannot be dated safely.
 - A dated observation under 900 seconds old is `fresh`; at 900 seconds it is `stale`. Stale successful windows can remain visible, dated, while `available` is false. Freshness and limit state are separate.
