@@ -139,39 +139,10 @@ fn selectors(args: &Value, key: &str) -> Result<Option<Vec<String>>> {
 
 #[nolog]
 fn auth_required(engine: &Engine, lane: &Lane) -> Option<bool> {
-    if lane.local_cap.is_some()
-        || lane.account.as_ref().is_some_and(AccountInfo::is_apikey)
-        || !matches!(lane.provider.as_str(), "claude" | "openai" | "google" | "muse")
-    {
+    if lane.local_cap.is_some() {
         return None;
     }
-    let mut keys = vec![lane.key.clone()];
-    if lane.account.as_ref().is_none_or(|a| a.ambient) {
-        let key = |folder| match lane.provider.as_str() {
-            "claude" => crate::usage::claude_key(folder),
-            "openai" => crate::usage::codex_key(folder),
-            "muse" => crate::usage::muse_key(folder),
-            _ => "agy".to_string(),
-        };
-        keys.push(key(None));
-        // Match the checked continuation physical-login contract. Registry
-        // visibility does not make an alias of this login a separate sign-in;
-        // only the aggregate boolean is consumed, never hidden row metadata.
-        let view = engine.accounts.view();
-        keys.extend(
-            view.all()
-                .into_iter()
-                .filter(|a| {
-                    a.provider == lane.provider
-                        && !a.is_apikey()
-                        && (a.ambient || a.config_dir.is_none())
-                })
-                .map(|a| key(a.config_dir.as_deref())),
-        );
-    }
-    engine
-        .usage
-        .cached_reauth_required_across(keys.iter().map(String::as_str))
+    crate::usage::lane_reauth_required(engine, &lane.provider, &lane.key, lane.account.as_ref())
 }
 
 #[nolog]
@@ -205,7 +176,10 @@ fn row(
             "provider_cache"
         });
     }
-    let openai_credits = crate::usage::openai_has_credits(&lane.provider, &v);
+    let openai_credits = v["available"] == true
+        && v["freshness"] == "fresh"
+        && !crate::usage::lane_account_signed_out(engine, &lane.provider, lane.account.as_ref())
+        && crate::usage::openai_has_credits(&lane.provider, &v);
     if let Some(windows) = v["windows"].as_array_mut() {
         windows.retain(|w| selection.window(w));
         for w in windows {

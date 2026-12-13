@@ -612,6 +612,89 @@ pub(crate) fn openai_has_credits(provider: &str, v: &Value) -> bool {
     provider == crate::providers::catalog::OPENAI && parse_credits(v).is_some()
 }
 
+/// Whether a registered non-API-key account is currently marked signed out in the registry.
+#[nolog]
+pub(crate) fn account_signed_out(account: Option<&crate::accounts::AccountInfo>) -> bool {
+    account.is_some_and(|a| {
+        !a.is_apikey() && matches!(a.auth.as_str(), "signed_out" | "unauthenticated")
+    })
+}
+
+/// Whether a usage lane's registered account (or native ambient alias) is signed out in the registry.
+#[nolog]
+pub(crate) fn lane_account_signed_out(
+    engine: &Engine,
+    provider: &str,
+    account: Option<&crate::accounts::AccountInfo>,
+) -> bool {
+    if account_signed_out(account) {
+        return true;
+    }
+    account.is_none()
+        && engine
+            .accounts
+            .view()
+            .all()
+            .into_iter()
+            .any(|a| a.provider == provider && crate::accounts::is_ambient(a) && account_signed_out(Some(a)))
+}
+
+/// Recent cached sign-out evidence for one usage lane, reconciling physical
+/// aliases of a native sign-in (matching `continuation.rs` and `tools/usage.rs`).
+#[nolog]
+pub(crate) fn lane_reauth_required(
+    engine: &Engine,
+    provider: &str,
+    key: &str,
+    account: Option<&crate::accounts::AccountInfo>,
+) -> Option<bool> {
+    if account.is_some_and(crate::accounts::AccountInfo::is_apikey)
+        || !matches!(provider, "claude" | "openai" | "google" | "muse")
+    {
+        return None;
+    }
+    let mut keys = vec![key.to_string()];
+    if account.is_none_or(|a| a.ambient) {
+        let key_for = |folder| match provider {
+            "claude" => claude_key(folder),
+            "openai" => codex_key(folder),
+            "muse" => muse_key(folder),
+            _ => "agy".to_string(),
+        };
+        keys.push(key_for(None));
+        // Match the checked continuation physical-login contract. Registry
+        // visibility does not make an alias of this login a separate sign-in;
+        // only the aggregate boolean is consumed, never hidden row metadata.
+        let view = engine.accounts.view();
+        keys.extend(
+            view.all()
+                .into_iter()
+                .filter(|a| {
+                    a.provider == provider
+                        && !a.is_apikey()
+                        && (a.ambient || a.config_dir.is_none())
+                })
+                .map(|a| key_for(a.config_dir.as_deref())),
+        );
+    }
+    engine
+        .usage
+        .cached_reauth_required_across(keys.iter().map(String::as_str))
+}
+
+#[nolog]
+fn reading_is_fresh(age: Duration, reading: &Value, now: DateTime<Utc>) -> bool {
+    if age >= BOARD_FRESH {
+        return false;
+    }
+    match reading.get("observed_at") {
+        Some(v) => v.as_str().and_then(crate::util::parse_ts).is_some_and(|t| {
+            t <= now && (now - t) < chrono::Duration::seconds(BOARD_FRESH.as_secs() as i64)
+        }),
+        None => true,
+    }
+}
+
 /// 3.x `account_fallback.exhausted`: positive evidence that this login cannot
 /// run `tier` now, a window the tier spends reading 100% (why, for the
 /// refusal). Silence is never evidence: no reading, a failed one, or a
@@ -3013,9 +3096,17 @@ fn turn_board_parts(engine: &Engine, provider: &str, account: Option<&str>, tier
         }
         let reading = current_reading(key, &c.data, now);
         let limits = reading["limits"].as_array().cloned().unwrap_or_default();
-        let has_openai_credits = openai_has_credits(lane_provider, &reading);
+        let fresh_reading = reading_is_fresh(age, &reading, now);
+        let signed_out = reading["reauth_required"] == true
+            || reading["reauth_evidence"] == "not_connected"
+            || lane_reauth_required(engine, lane_provider, key, lane_account) == Some(true)
+            || lane_account_signed_out(engine, lane_provider, lane_account);
+        let has_openai_credits = fresh_reading
+            && !signed_out
+            && reading["error"].is_null()
+            && openai_has_credits(lane_provider, &reading);
         let credits = parse_credits(&reading);
-        let freshness = if age < BOARD_FRESH { "fresh" } else { "stale" };
+        let freshness = if fresh_reading { "fresh" } else { "stale" };
         if limits.is_empty() {
             lines.push(format!("{lane}{star} | usage | - | - | - | {observed} | unknown; no windows reported"));
             key_lines.push(format!("{lane}|empty|{}", age < BOARD_FRESH));
@@ -3089,8 +3180,17 @@ fn turn_board_parts(engine: &Engine, provider: &str, account: Option<&str>, tier
         if let Some(info) = credits {
             let amount = format_credits_amount(&info);
             let band = credit_band(&info);
-            lines.push(format!("{lane}{star} | credits | - | {amount} | - | {observed} | ok"));
-            key_lines.push(format!("{lane}|credits|{}|{band}|{freshness}", info.unit));
+            let credits_state = if signed_out {
+                "signed out"
+            } else if !fresh_reading {
+                "stale"
+            } else if !reading["error"].is_null() {
+                "unavailable"
+            } else {
+                "ok"
+            };
+            lines.push(format!("{lane}{star} | credits | - | {amount} | - | {observed} | {credits_state}"));
+            key_lines.push(format!("{lane}|credits|{}|{band}|{credits_state}|{freshness}", info.unit));
             row_ids.push(format!("{lane}|credits"));
         }
         if *lane_provider == crate::providers::catalog::CLAUDE {
@@ -3106,7 +3206,17 @@ fn turn_board_parts(engine: &Engine, provider: &str, account: Option<&str>, tier
                 };
                 let spent = eu.utilization.is_some_and(|p| p >= 100.0)
                     || matches!((eu.used, eu.monthly_limit), (Some(u), Some(l)) if l > 0.0 && u >= l);
-                let state = if spent { "limited" } else { "ok" };
+                let state = if signed_out {
+                    "signed out"
+                } else if spent {
+                    "limited"
+                } else if !fresh_reading {
+                    "stale"
+                } else if !reading["error"].is_null() {
+                    "unavailable"
+                } else {
+                    "ok"
+                };
                 let span = reset_span("monthly");
                 let reset_at = eu
                     .resets_at

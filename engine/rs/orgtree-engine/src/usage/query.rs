@@ -129,14 +129,20 @@ pub fn reading_selected(
         None => "unknown",
     };
     let successful = raw["available"].as_bool() == Some(true);
+    let reauth = raw["reauth_required"] == true || raw["reauth_evidence"] == "not_connected";
+    let has_error = !raw["error"].is_null();
     let reason = if !successful {
         Some(if raw["reason"] == "no_recorded_spend" {
             "no_recorded_spend"
-        } else if raw["reauth_required"] == true {
+        } else if reauth {
             "signed_out"
         } else {
             "failed"
         })
+    } else if reauth {
+        Some("signed_out")
+    } else if has_error {
+        Some("failed")
     } else if freshness == "stale" {
         Some("stale")
     } else if freshness == "unknown" {
@@ -167,7 +173,7 @@ pub fn reading_selected(
     } else {
         Vec::new()
     };
-    let mut out = json!({ "available": successful && freshness == "fresh", "reason": reason,
+    let mut out = json!({ "available": successful && !reauth && !has_error && freshness == "fresh", "reason": reason,
         "freshness": freshness, "observed_at": observed.map(crate::util::iso),
         "age_seconds": age.map(|a| a.num_seconds()), "windows": windows,
         "window_count": window_count, "windows_truncated": window_count > 64 });
