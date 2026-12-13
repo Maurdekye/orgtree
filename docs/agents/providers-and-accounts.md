@@ -1,5 +1,16 @@
 # Providers and accounts
 
+## Switching a usage-limit frozen agent's account runs continue_on (2026-12-13, 4.12.0)
+
+Changing the account of a usage-limit frozen live agent no longer refuses with `409 usage-limit freeze requires continue-on or thaw`. Instead, `domain/ops.rs::account` (covering Desktop **Agent settings > Model > Account** via `/gesture` or `/nodes/{id}/account`, `/ops`, `orgtree_retool`, `apply_pending`, and undo/redo) and `domain/ops.rs::switch_model` (when changing model and account lane together on a usage-limit frozen seat) delegate inside the same transaction to `runtime/freeze.rs::continue_on_in_tx` (with post-commit publication through `Effects::continued` -> `apply_continue_effects`).
+
+- **Shared gates**: destination checks run `continuation::resolve` and `continuation::muse_offered` (org allowance, active switches, sign-in/reauth, active marks, 100% usage windows, and Muse/conditional-Claude entitlement) before modifying the row; ineligible targets refuse with `continue_on`'s exact reason.
+- **Unchanged controls**: non-frozen seats, busy-turn queuing, and auth/balance/untrusted freezes keep their existing `ops::account` behavior.
+- **Pending-switch + fallback race**: a mid-turn queued `pending_account` applied by `apply_pending` after a turn hits a usage-limit freeze now continues on the user's chosen account instead of dropping, and `freeze::fall_back` checks the stored `frozen` record both before probing and atomically inside `continue_on_in_tx` so an asynchronous fallback cannot overwrite a freeze already released by a user or queued switch.
+- **Desktop**: `NodeConfig`'s Account picker stays enabled, discloses freeze release + resume + new prompt-cache namespace on usage-limit frozen seats, and formats continuation toasts across gesture, legacy `assignAccount`, combined `switch_model`, and `DeskModelButton`.
+
+[decided: USER 2026-12-13 m6bbb06244062 ("attempting to swithc a frozen agent's account should act like a continue_on rather than be denied"); verified: `runtime/freeze.rs`, `domain/{ops,undo}.rs`, `canvas/{modals,deskmodel}.tsx`, `api.ts`, `types.ts`, `tests/frozen-account-switch.test.tsx`]
+
 ## Gemini Carbon shown alongside Neon (2026-12-13, 4.11.2)
 
 Gemini 4 Carbon is no longer hidden behind **Show legacy models** while Gemini 4 Neon is offered. `carbon` is removed from `SUCCEEDED_LEGACY_TIERS` in `apps/desktop/renderer/src/canvas/shared.ts` (leaving the `SUCCEEDED_LEGACY_TIERS` mechanism intact and `OPT_IN_LEGACY_TIERS = ['pro', 'flash', 'argon']` unchanged), and `ShowLegacyModelsToggle` in `apps/desktop/renderer/src/canvas/accounts.tsx` now uses the fixed label `Show legacy models (Gemini Pro, Gemini Flash, Gemini Argon)`. Whenever Antigravity lists both Neon and Carbon, both appear together as current models across hire chips, HireSheet, context menus, Quick chat, agent settings model switch, lineage rehire and App settings model lists regardless of the legacy toggle. Supersedes the Carbon-under-Neon half of USER 2026-11-19 `me5cc210883ca`.

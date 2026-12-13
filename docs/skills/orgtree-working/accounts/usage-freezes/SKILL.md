@@ -39,7 +39,7 @@ The freeze can retain the request refused before it received an answer. Recovery
 | Situation | Relevant operation |
 | --- | --- |
 | Release the freeze and retry the current account, with authorization | [thaw](../../runtime/tool-thaw/SKILL.md). Read its scope and release behavior. |
-| Explicitly move to an eligible same-provider account and release the freeze | [continue-on](../tool-continue-on/SKILL.md). Read its destination gates and transaction effects. |
+| Explicitly move to an eligible same-provider account and release the freeze | [continue-on](../tool-continue-on/SKILL.md) (or changing the frozen seat's account in Agent settings, the account API, or `orgtree_retool`, which run the same continuation path). Read its destination gates and transaction effects. |
 | Inspect or remove an obsolete recorded account-pool mark | [account-mark](../tool-account-mark/SKILL.md). A clear resumes nobody. |
 | Need current saved quota evidence before deciding | [usage](../tool-usage/SKILL.md). Unknown values are not room. |
 

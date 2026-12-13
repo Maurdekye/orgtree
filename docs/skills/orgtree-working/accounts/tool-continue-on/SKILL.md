@@ -10,7 +10,7 @@ Projects and other nodes without an agent runtime are refused before state chang
 Name the actual agent members to control a project's team. This call targets
 one agent, not a project-wide batch.
 
-Use this tool when authorized to move a frozen descendant to another eligible account of the same provider and continue its held work. It changes account/session configuration and can start a new provider-cache namespace. It does not grant accounts, clear account marks, change provider/model, or release a halt.
+Use this tool when authorized to move a frozen descendant to another eligible account of the same provider and continue its held work. It changes account/session configuration and can start a new provider-cache namespace. It does not grant accounts, clear account marks, change provider/model, or release a halt. Changing a usage-limit frozen live agent's account through **Agent settings > Model > Account**, the account API/ops path, or `orgtree_retool`'s `account` field invokes this same continuation path and enforces the same destination checks.
 
 The short tool description emphasizes frozen recovery, but the implementation also accepts an unfrozen live descendant. That case performs the account switch and queues a wake, returning `switched_nothing_to_release`. Do not use it as a harmless eligibility probe or a routine balancing read.
 
