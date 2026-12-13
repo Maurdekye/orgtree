@@ -1153,3 +1153,23 @@ but give it a longer timeout, say an hour" (23:06Z mac1516a71553); "Yes, widen t
   org holds and the line is exactly that quote, so the reply block shows the context once (user 2026-11-05
   mb1883a706391). A deliberate or inexact quote, a multi-reply's lines (with `Answer:`/`Skipped`) and a body that
   would be left empty stay; a stale-arrival note stays first. Tests `reply_quote_tests`, queue `rq1`.
+
+## Mail hub "secure hubs" (Orgtree 4.12.0 / Mail hub 2.10.0)
+
+- Optional per-hub access-token enforcement (`secure`, default `false`). Outbound external hub tokens are stored
+  per installation in `<data>/secrets/hub-tokens.json`, sealed via `mqtt::seal::seal_with_aad` under
+  `<data>/secrets/hub-tokens.key` with AAD bound to the canonical hub URL (`src/net/tokens.rs`); `ot.orgs.net`
+  never stores hub tokens. Every token/invite route and helper is `#[nolog]` with redacted `Debug`.
+- `src/net/transport.rs` attaches `X-Hub-Token` centrally via `send_for`/`stream_for`/`healthz_for` (never on
+  `POST /api/tokens/redeem`), and refuses system-proxy fallback for loopback URLs (`is_loopback_url`) so local
+  tokens cannot leak to an external proxy while the bundled hub restarts.
+- HTTP `403` JSON `hub_token_*` (including `hub_token_scope`) and WebSocket close `4403` enter a recoverable
+  per-hub hold (`HubTokens::set_hold`): polling/register stops hammering, queued outgoing rows stay queued, and a
+  5-minute `/healthz` check auto-recovers if the hub disables `secure`.
+- Bundled Mail hub hosting (`src/mailhub.rs`) manages two separate sealed local tokens (`member` for local orgs,
+  read-only `operator` for HostHub `/healthz` and `net/recent.rs::ui_data_json`), applies `"secure"` live via
+  `HUB_RUNTIME_CONFIG_FILE` with `/healthz` confirmation and explicit rollback checks, and invokes the local
+  `orgtree-mailhub token|invite ... --json` CLI for HostHub's Access control group.
+- Connect your phone (`src/phone.rs`) emits `hubchat://setup?v=2&...&invite=...` (single-use 10-min invite) when
+  the bundled hub has `secure == true`, persists `pending_enrollment` in `phone.json`, records `link.token_id` on
+  link, revokes abandoned tokens on replacement, and revokes `link.token_id` on Unlink by default (`revoke_token`).
