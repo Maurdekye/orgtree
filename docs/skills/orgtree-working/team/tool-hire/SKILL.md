@@ -44,7 +44,7 @@ The tool's schema is a plain object with no top-level conditionals, so it lists 
 | `audiences` | Optional array, at most 64 string targets; grants are checked under ordinary audience authority before kickoff. A failure rolls back the composite. |
 | `work_item` | Optional existing docket slug assigned to the hire; a staffed backlog opens and assignment mail starts it. Requires the caller's management right on that item. |
 | `kickoff` | Optional nonblank first task message, sent after admission. Without kickoff or assignment/wake mail, a new hire stays idle. |
-| `kickoff_kind` | `message` default, or `question`. Use those offered kinds; legacy request/decision/status input normalizes to message. |
+| `kickoff_kind` | `message` default, or `question`. Use those offered kinds; `request` is retired and refused (legacy `decision`/`status` input normalizes to `message`). |
 
 Orgtree groups are `docket`, `team`, `messaging`, `inspection`, `watchdogs`, `runtime`, `user` and `logo`; unknown names/non-boolean grants are refused. Status remains available. Folder and basic-tool grants cannot exceed the future parent's capabilities; a broader manager grant does not silently pass through an intermediate parent.
 

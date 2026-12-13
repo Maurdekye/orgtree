@@ -64,7 +64,7 @@ The tool's schema is a plain object (no top-level conditionals); the card text a
 | `auto_cheap_compact` | New hire only: `{enabled, occ}` cold-turn compaction override; `occ` is a fraction kept within 0.05–0.95. Omitted/empty object inherits org policy. This does not change ordinary size compaction. |
 | `team_charter` | Optional nonblank standing instructions for the staffed seat's whole team. |
 | `audiences` | At most 64 string targets, checked/granted before kickoff under ordinary audience authority. |
-| `kickoff`, `kickoff_kind` | Optional first task and message default/question kind; legacy kinds normalize to message. Assignment mail already starts the owner. |
+| `kickoff`, `kickoff_kind` | Optional first task and `message` default/`question` kind; `request` is retired and refused (legacy `decision`/`status` kinds normalize to `message`). Assignment mail already starts the owner. |
 
 The four creation-only preferences above are refused when restoring a seat; restoration retains its saved values.
 

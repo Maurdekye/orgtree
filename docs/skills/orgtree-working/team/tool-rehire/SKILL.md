@@ -29,7 +29,7 @@ Requires `team`. Use to restore useful expertise; to inspect its knowledge witho
 | `clear_account_fallback` | True removes the override, using org default; takes precedence over account_fallback. |
 | `audiences` | Up to 64 string targets, granted under ordinary authority in the composite. |
 | `work_item` | Assign an existing item; staffing a backlog opens it. |
-| `kickoff`, `kickoff_kind` | First task text and `message` default or `question`; retired kinds normalize to message. |
+| `kickoff`, `kickoff_kind` | First task text and `message` default or `question`; `request` is retired and refused (legacy `decision`/`status` kinds normalize to `message`). |
 
 Superior rehire must omit `add_dirs`, `tools`, `org_visibility` and `permission_mode`; they come from the target. Its optional `target` names the insertion anchor in this mode. Existing stored effort/account choices remain subject to admission checks.
 

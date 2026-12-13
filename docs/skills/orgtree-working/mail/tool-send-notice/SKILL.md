@@ -31,7 +31,7 @@ The Antigravity flat-schema equivalent is:
 {"to":"coordinator","body":"The reviewed draft is in the shared folder; this is an informational copy."}
 ```
 
-The exposed notice schema has routing, the one-time toggle and body. For attachment, kind, reply or other message fields, use `orgtree_message` with `notice: true` and its documented parameters. That tool accepts `message`, `question`, and `request`; a request is displayed as a request and otherwise behaves like a message. Local agent attachments become authorized path references, while `user` and `@net:` attachments remain uploads. Reply references can accompany multiple recipients and are filtered to each recipient's conversation. `notice` is a delivery flag, not a mail kind.
+The exposed notice schema has routing, the one-time toggle and body. For attachment, kind, reply or other message fields, use `orgtree_message` with `notice: true` and its documented parameters. That tool accepts `message` and `question` (`request` is retired). Local agent attachments become authorized path references, while `user` and `@net:` attachments remain uploads. Reply references can accompany multiple recipients and are filtered to each recipient's conversation. `notice` is a delivery flag, not a mail kind.
 
 Passive delivery alone does not suppress the usual reply grant to a deep descendant. Use `one_time:true` for that. The header remains visible even if the recipient already has reply access; see the [message contract](../tool-message/SKILL.md#recipient-reach-and-fan-out) for lifetime, header and replay details.
 

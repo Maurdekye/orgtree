@@ -23,7 +23,7 @@ The Implementer and Integrator charter presets carry the role text; see orgtree-
 
 ## The job mail
 
-One job per item, posted to the queue project with `orgtree_message` kind=request. Before posting, make sure each integrator can read the item: the item's owner, creator or a superior adds the pool as participants (see orgtree-tool-work in orgtree-working › docket). The body names every field below, so an integrator that has never seen the conversation can run it:
+One job per item, posted to the queue project with `orgtree_message`. Before posting, make sure each integrator can read the item: the item's owner, creator or a superior adds the pool as participants (see orgtree-tool-work in orgtree-working › docket). The body names every field below, so an integrator that has never seen the conversation can run it:
 
 | Field | Content |
 | --- | --- |
