@@ -190,3 +190,15 @@ async fn native_fallback_rechecks_auth_and_quota_after_the_read() {
         assert_eq!(target,None);
     }
 }
+
+#[test]
+fn usage_limit_freeze_predicate_distinguishes_auth_balance_untrusted_and_connection() {
+    assert!(!is_usage_limit_freeze(None));
+    assert!(is_usage_limit_freeze(Some(&json!({"limit": true}))));
+    assert!(is_usage_limit_freeze(Some(&json!({"limit": true, "cause": "rate_limit"}))));
+    assert!(!is_usage_limit_freeze(Some(&json!({"limit": true, "cause": "auth"}))));
+    assert!(!is_usage_limit_freeze(Some(&json!({"limit": true, "cause": "balance"}))));
+    assert!(!is_usage_limit_freeze(Some(&json!({"limit": true, "untrusted": true}))));
+    assert!(!is_usage_limit_freeze(Some(&json!({"limit": false, "cause": "account"}))));
+    assert!(!is_usage_limit_freeze(Some(&json!({"connection": true, "limit": false}))));
+}

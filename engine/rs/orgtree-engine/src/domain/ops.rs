@@ -111,6 +111,8 @@ pub(crate) struct Effects {
     take_backs: Vec<(i64, crate::domain::projects::Reclaimed)>,
     /// passive system notices to send after commit: (agent name, body) (a holder-chain take-back tells the project's nearest agent ancestor)
     notices: Vec<(String, String)>,
+    /// usage-limit frozen seats continued onto another account inside this op's transaction
+    continued: Vec<crate::runtime::freeze::ContinueEffects>,
 }
 
 /// A locked agent row.
@@ -899,6 +901,11 @@ pub(crate) async fn prepare(engine: &Arc<Engine>, org: &Arc<OrgHandle>, req: &Va
     // before the transaction, never inside it
     if muse_op(engine, org, req).await {
         crate::providers::muse_logins_refresh(engine, &org.slug).await;
+        if matches!(crate::accounts::choice(str_arg(req, "account")), crate::accounts::Choice::Primary | crate::accounts::Choice::Unset)
+            && engine.providers.state.load().muse.connected
+        {
+            crate::providers::muse_own_refresh(engine).await;
+        }
     }
     agy_admit(engine, req["op"].as_str().unwrap_or(""), req).await
 }
@@ -1265,6 +1272,9 @@ pub(crate) async fn apply_effects(engine: &Arc<Engine>, org: &Arc<OrgHandle>, fx
     ch.extend(fx.mailboxes.iter().map(|id| Change::Mailbox(*id)));
     ch.extend(fx.pulses);
     crate::changes::notify(engine, org, ch);
+    for c in fx.continued {
+        crate::runtime::freeze::apply_continue_effects(engine, org.id, c);
+    }
     for id in &fx.wake {
         crate::runtime::wake(engine, org.id, *id);
     }
@@ -4129,7 +4139,36 @@ async fn switch_model(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transacti
     if !engine.settings.provider_enabled(to) {
         refuse!(Conflict, "{}", catalog::turned_off(to));
     }
-    validate_account(engine, &org.slug, &tier, str_arg(req, "account"))?;
+    let is_busy = busy(tx, n.id).await?;
+    let frozen: Option<Value> = tx.query_one("SELECT frozen FROM ot.agents WHERE id = $1", &[&n.id]).await?.get(0);
+    let limit_frozen = n.state == "live" && !is_busy && crate::runtime::freeze::is_usage_limit_freeze(frozen.as_ref());
+    let old_lane = n.account.as_deref()
+        .and_then(|a| engine.accounts.view().get(a).map(crate::org_accounts::lane_of))
+        .unwrap_or_else(|| crate::org_accounts::seat_lane(engine, &n.tier, n.account.as_deref())
+            .unwrap_or_else(|| crate::org_accounts::default_lane(from)));
+    let raw_account = str_arg(req, "account");
+    // the login the seat runs on after the switch: the one named, else (same
+    // provider) the one it is on, else the new provider's own login
+    let lands = match crate::accounts::choice(raw_account) {
+        crate::accounts::Choice::Account(a) => Some(a),
+        crate::accounts::Choice::Primary => None,
+        crate::accounts::Choice::Unset => if from == to { n.account.clone() } else { None },
+    };
+    let target_lane = lands.as_deref()
+        .and_then(|a| engine.accounts.view().get(a).map(crate::org_accounts::lane_of))
+        .unwrap_or_else(|| crate::org_accounts::seat_lane(engine, &tier, lands.as_deref())
+            .unwrap_or_else(|| crate::org_accounts::default_lane(to)));
+    let wrong_primary_prefix = raw_account.and_then(|v| v.strip_suffix("/primary")).is_some_and(|p| p != to);
+    let can_continue = matches!(to, catalog::CLAUDE | catalog::OPENAI | catalog::GOOGLE | catalog::MUSE)
+        || (to == catalog::OPENROUTER && lands.is_some());
+    let continue_account = if limit_frozen && (wrong_primary_prefix || (can_continue && target_lane != old_lane)) {
+        raw_account.map(str::to_string).or_else(|| lands.clone()).or_else(|| Some("primary".into()))
+    } else {
+        None
+    };
+    if continue_account.is_none() {
+        validate_account(engine, &org.slug, &tier, raw_account)?;
+    }
     // A language model server's harness is fixed per server, so a move to a model
     // on a server with the other harness (Claude Code <-> Codex) is a crossing
     // too: neither CLI can resume the other's session (coordinator ruling
@@ -4146,15 +4185,10 @@ async fn switch_model(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transacti
         None
     };
     let crossing = from != to || harnesses.is_some();
-    // the login the seat runs on after the switch: the one named, else (same
-    // provider) the one it is on, else the new provider's own login
-    let lands = match crate::accounts::choice(str_arg(req, "account")) {
-        crate::accounts::Choice::Account(a) => Some(a),
-        crate::accounts::Choice::Primary => None,
-        crate::accounts::Choice::Unset => if from == to { n.account.clone() } else { None },
-    };
-    muse_admit(engine, &tier, choice.as_ref().and_then(|c| c.as_deref()), lands.as_deref())?;
-    if busy(tx, n.id).await? {
+    if continue_account.is_none() {
+        muse_admit(engine, &tier, choice.as_ref().and_then(|c| c.as_deref()), lands.as_deref())?;
+    }
+    if is_busy {
         let replaced = queue_config(tx, &n, actor, json!({ "tier": tier, "from": n.tier, "crossing": crossing, "account": req["account"],
             "model_version": req["model_version"] }), true).await?;
         event(tx, org.id, "switch_queued", actor, Some(n.id), json!({ "node": n.name, "old": n.tier, "new": tier, "by": actor.label() }), fx).await?;
@@ -4169,8 +4203,10 @@ async fn switch_model(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transacti
     } else {
         Vec::new()
     };
-    validate_account(engine, &org.slug, &tier, str_arg(req, "account"))?;
-    let picked = crate::accounts::choice(str_arg(req, "account"));
+    if continue_account.is_none() {
+        validate_account(engine, &org.slug, &tier, raw_account)?;
+    }
+    let picked = crate::accounts::choice(raw_account);
     let clear = picked == crate::accounts::Choice::Primary;
     let account = match picked {
         crate::accounts::Choice::Account(a) => Some(a),
@@ -4237,18 +4273,36 @@ async fn switch_model(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transacti
     }
     tx.execute("UPDATE ot.agents SET pending_switch = NULL WHERE id = $1", &[&n.id]).await?;
     event(tx, org.id, "switch_model", actor, Some(n.id), json!({ "node": n.name, "from": n.tier, "to": tier, "seat_old": n.seat, "old_session": n.session, "cascaded": raised }), fx).await?;
-    // An account that moved with the switch gets its own notice right after
-    // it, as the switch's text promises (event_text.rs r_switched).
-    let landed = if crossing { account.clone() } else if clear { None } else { account.clone().or_else(|| n.account.clone()) };
-    let notice = super::settings_notice::account_parts(n.account.as_deref(), Some(landed.as_deref().unwrap_or("primary")), None, None);
-    fx.mailboxes.extend(super::lifecycle::record(tx, org.id, "account", &actor.label(), Some(n.id), &json!({ "notice": notice })).await?);
+    let mut out = json!({ "node": n.name, "previous_tier": n.tier, "tier": tier, "cascaded": raised, "warnings": warnings });
+    if let Some(target_acc) = continue_account {
+        let why = match actor {
+            Actor::User => "user model and account switch".to_string(),
+            Actor::Agent { name, .. } => format!("model and account switch by @{name}"),
+        };
+        let (cont_out, cont_fx) = crate::runtime::freeze::continue_on_in_tx(
+            engine, org.id, &org.slug, tx, n.id, &target_acc, &why,
+            crate::runtime::freeze::ContinueOptions { previous_lane: Some(old_lane), expected_freeze: None },
+        ).await?;
+        fx.continued.push(cont_fx);
+        if let (Some(dst), Some(src)) = (out.as_object_mut(), cont_out.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+    } else {
+        // An account that moved with the switch gets its own notice right after
+        // it, as the switch's text promises (event_text.rs r_switched).
+        let landed = if crossing { account.clone() } else if clear { None } else { account.clone().or_else(|| n.account.clone()) };
+        let notice = super::settings_notice::account_parts(n.account.as_deref(), Some(landed.as_deref().unwrap_or("primary")), None, None);
+        fx.mailboxes.extend(super::lifecycle::record(tx, org.id, "account", &actor.label(), Some(n.id), &json!({ "notice": notice })).await?);
+    }
     fx.agents.insert(n.id);
     if let Some(p) = n.parent {
         fx.agents.insert(p);
     }
     fx.reconfigure.push(n.id);
     fx.events = true;
-    Ok(json!({ "node": n.name, "previous_tier": n.tier, "tier": tier, "cascaded": raised, "warnings": warnings }))
+    Ok(out)
 }
 
 /// Bring this org's live agents on language model server models to their
@@ -4385,6 +4439,26 @@ async fn account(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_
     let n = node_by_name(tx, org.id, str_arg(req, "node").unwrap_or("")).await?;
     agent_only(&n, "change accounts")?;
     authorize(tx, actor, &n, "change the account of").await?;
+    let is_busy = busy(tx, n.id).await?;
+    let frozen: Option<Value> = tx.query_one("SELECT frozen FROM ot.agents WHERE id = $1", &[&n.id]).await?.get(0);
+    let auth = frozen.as_ref().is_some_and(|f| matches!(f["cause"].as_str(), Some("auth" | "balance")) || f["untrusted"] == true);
+    let limit_frozen = crate::runtime::freeze::is_usage_limit_freeze(frozen.as_ref());
+    if n.state == "live" && !is_busy && limit_frozen {
+        // Switching a usage-limit frozen seat's account acts like continue_on
+        // (USER 2026-12-13 m6bbb06244062): validate via continuation::resolve +
+        // muse_offered, release the hold, switch binding, record account_switch
+        // and cache-namespace cost, and queue the wake with held resume_texts.
+        let target = str_arg(req, "account").unwrap_or("primary");
+        let why = match actor {
+            Actor::User => "user account switch".to_string(),
+            Actor::Agent { name, .. } => format!("account switch by @{name}"),
+        };
+        let (out, cont) = crate::runtime::freeze::continue_on_in_tx(
+            engine, org.id, &org.slug, tx, n.id, target, &why, Default::default(),
+        ).await?;
+        fx.continued.push(cont);
+        return Ok(out);
+    }
     let pending: Option<Value> = tx.query_one("SELECT pending_switch FROM ot.agents WHERE id = $1", &[&n.id]).await?.get(0);
     let target_tier = pending.as_ref().and_then(|p| p["tier"].as_str()).unwrap_or(&n.tier);
     validate_account(engine, &org.slug, target_tier, str_arg(req, "account"))?;
@@ -4393,7 +4467,7 @@ async fn account(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_
         _ => None,
     };
     muse_admit(engine, target_tier, pinned(&n.scope), acc.as_deref())?;
-    if busy(tx, n.id).await? {
+    if is_busy {
         if acc == n.account {
             // the change it cancels, for its notice
             let queued: Option<String> = tx.query_one("SELECT pending_account->>'account' FROM ot.agents WHERE id = $1", &[&n.id]).await?.get(0);
@@ -4408,11 +4482,6 @@ async fn account(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_
         event(tx, org.id, "account_queued", actor, Some(n.id), json!({ "node": n.name, "account": acc, "by": actor.label(), "notice": notice }), fx).await?;
         fx.agents.insert(n.id); fx.queued.push(n.id); fx.events = true;
         return Ok(json!({ "node": n.name, "queued": true, "pending_account": acc, "replaced": replaced }));
-    }
-    let frozen: Option<Value> = tx.query_one("SELECT frozen FROM ot.agents WHERE id = $1", &[&n.id]).await?.get(0);
-    let auth = frozen.as_ref().is_some_and(|f| matches!(f["cause"].as_str(), Some("auth" | "balance")) || f["untrusted"] == true);
-    if frozen.as_ref().is_some_and(|f| f["limit"] == true) && !auth {
-        refuse!(Conflict, "usage-limit freeze requires continue-on or thaw; an account rebind cannot release it");
     }
     let view = engine.accounts.view();
     let info = match &acc {

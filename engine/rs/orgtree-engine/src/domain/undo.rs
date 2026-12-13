@@ -986,7 +986,7 @@ async fn apply_logo(org:&Arc<OrgHandle>,tx:&Transaction<'_>,dir:Dir,data:&Value,
 #[logged]
 pub async fn step(engine: &Arc<Engine>, org: &Arc<OrgHandle>, dir: Dir, id: i64, confirm: Option<&str>) -> Result<Value> {
     // what the inverse places is read before the transaction, as the forward op does
-    let mut switches = Vec::new();
+    let mut prepares = Vec::new();
     {
         let client = engine.db.get().await?;
         let row = client.query_opt("SELECT kind, data FROM ot.undo_entries WHERE id = $1 AND org_id = $2", &[&id, &org.id]).await?;
@@ -994,15 +994,23 @@ pub async fn step(engine: &Arc<Engine>, org: &Arc<OrgHandle>, dir: Dir, id: i64,
         if let Some(r) = row.filter(|r| r.get::<_, String>(0) == "retool") {
             let data: Value = r.get(1);
             for a in data["agents"].as_array().into_iter().flatten() {
-                let Some(tier) = a["fields"]["tier"][side].as_str() else { continue };
+                let tier = a["fields"]["tier"][side].as_str();
+                let acct = a["fields"].get("account").map(|f| f[side].as_str().unwrap_or("primary"));
+                if tier.is_none() && acct.is_none() { continue; }
                 let name = client.query_opt("SELECT name FROM ot.agents WHERE id = $1", &[&a["agent"].as_i64()]).await?;
                 if let Some(name) = name.map(|r| r.get::<_, String>(0)) {
-                    switches.push(json!({ "op": "switch_model", "node": name, "tier": tier }));
+                    if let Some(tier) = tier {
+                        let mut req = json!({ "op": "switch_model", "node": name, "tier": tier });
+                        if let Some(acct) = acct { req["account"] = json!(acct); }
+                        prepares.push(req);
+                    } else if let Some(acct) = acct {
+                        prepares.push(json!({ "op": "account", "node": name, "account": acct }));
+                    }
                 }
             }
         }
     }
-    for req in &switches {
+    for req in &prepares {
         ops::prepare(engine, org, req).await?;
     }
     let mut attempt = 0;

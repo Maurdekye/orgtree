@@ -509,31 +509,87 @@ pub async fn muse_pin(engine: &Engine, tier: &str, agent_id: i64) -> Option<Stri
 /// The longest one login's usage read may take when the fallback asks it.
 const FALLBACK_READ: Duration = Duration::from_secs(5);
 
+/// Whether a stored `frozen` record is a usage-limit freeze (as opposed to an
+/// authentication, balance, or untrusted-account freeze).
+#[nolog]
+pub(crate) fn is_usage_limit_freeze(frozen: Option<&Value>) -> bool {
+    let Some(f) = frozen else { return false };
+    let auth = matches!(f["cause"].as_str(), Some("auth" | "balance")) || f["untrusted"] == true;
+    f["limit"] == true && !auth
+}
+
+/// Optional overrides for `continue_on_in_tx`.
+#[derive(Default, Debug)]
+pub(crate) struct ContinueOptions<'a> {
+    /// Pre-switch canonical lane when the caller already updated `tier`/`account`
+    /// earlier in the same transaction (`ops::switch_model`).
+    pub previous_lane: Option<String>,
+    /// Require the locked row's `frozen` value to still equal this record before
+    /// moving it (so an asynchronous `fall_back` cannot overwrite a released freeze).
+    pub expected_freeze: Option<&'a Value>,
+}
+
+/// Post-commit effects produced by `continue_on_in_tx`, published once the
+/// enclosing transaction commits (`apply_continue_effects`).
+#[derive(Debug)]
+pub(crate) struct ContinueEffects {
+    pub agent_id: i64,
+    pub name: String,
+    pub was_frozen: bool,
+    pub wake_uid: String,
+}
+
 /// An opted-in agent frozen by a usage limit moves to another account with
 /// proven room, its held request going with it; without one it stays frozen.
 /// Runs off the agent's actor, after its turn is settled.
 #[logged]
 pub async fn fall_back(engine: &Arc<Engine>, org_id: i64, agent_id: i64, tier: &str, current: Option<&str>, org_slug: &str) {
+    let expected_freeze: Option<Value> = match engine.db.get().await {
+        Ok(c) => match c.query_opt("SELECT frozen FROM ot.agents WHERE id = $1 AND org_id = $2 AND state = 'live'", &[&agent_id, &org_id]).await {
+            Ok(row) => row.and_then(|r| r.get(0)),
+            Err(e) => {
+                tracing::warn!(agent = agent_id, error = %format!("{e:#}"), "account fallback: could not check freeze state");
+                return;
+            }
+        },
+        Err(e) => {
+            tracing::warn!(agent = agent_id, error = %format!("{e:#}"), "account fallback: could not connect to check freeze state");
+            return;
+        }
+    };
+    let Some(expected_freeze) = expected_freeze.filter(|f| is_usage_limit_freeze(Some(f))) else {
+        tracing::info!(agent = agent_id, tier, "account fallback: freeze already released; skipping");
+        return;
+    };
     let version = muse_pin(engine, tier, agent_id).await;
     let Some(acc) = pick_fallback(engine, tier, version.as_deref(), current, org_slug, true).await else {
         tracing::info!(agent = agent_id, tier, "account fallback: no other account can take it; it stays frozen");
         return;
     };
-    if let Err(e) = continue_on(engine, org_id, agent_id, &acc, "account fallback").await {
+    if let Err(e) = continue_on_inner(engine, org_id, agent_id, &acc, "account fallback",
+        ContinueOptions { previous_lane: None, expected_freeze: Some(&expected_freeze) }).await {
         tracing::warn!(agent = agent_id, account = %acc, error = %format!("{e:#}"), "account fallback failed; it stays frozen");
     }
 }
 
-/// Move an agent to `account` and let its held work go on (with the request
-/// its freeze held).
+/// Move a live agent to `account` inside the caller's transaction, running the
+/// shared `continue_on` eligibility gates, clearing `frozen`/`limit_locked`/
+/// `pending_account`, recording `account_switch`, and queuing the wake mail
+/// (with prompt-cache notice and replayed `resume_texts`). Callers must refresh
+/// stale Muse catalogs before starting the transaction and call
+/// `apply_continue_effects` only after commit.
 #[logged]
-pub async fn continue_on(engine: &Arc<Engine>, org_id: i64, agent_id: i64, account: &str, why: &str) -> Result<Value> {
-    let Some(org) = engine.orgs.by_id(org_id) else {
-        crate::refuse!(NotFound, "no such org");
-    };
-    muse_read_target(engine, &org.slug, org_id, agent_id, account).await;
-    let mut client = engine.db.get().await?;
-    let tx = client.transaction().await?;
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn continue_on_in_tx(
+    engine: &Arc<Engine>,
+    org_id: i64,
+    org_slug: &str,
+    tx: &tokio_postgres::Transaction<'_>,
+    agent_id: i64,
+    account: &str,
+    why: &str,
+    opts: ContinueOptions<'_>,
+) -> Result<(Value, ContinueEffects)> {
     let was = tx
         .query_opt("SELECT frozen, tier, account, name, scope FROM ot.agents WHERE id = $1 AND org_id = $2 AND state = 'live' FOR UPDATE", &[&agent_id, &org_id])
         .await?;
@@ -541,6 +597,11 @@ pub async fn continue_on(engine: &Arc<Engine>, org_id: i64, agent_id: i64, accou
         crate::refuse!(NotFound, "that agent is not live");
     };
     let old: Option<Value> = was.get(0);
+    if let Some(expected) = opts.expected_freeze {
+        if old.as_ref() != Some(expected) {
+            crate::refuse!(Conflict, "freeze state changed before account fallback applied");
+        }
+    }
     let tier: String = was.get(1);
     let previous: Option<String> = was.get(2);
     let name: String = was.get(3);
@@ -549,12 +610,14 @@ pub async fn continue_on(engine: &Arc<Engine>, org_id: i64, agent_id: i64, accou
     let was_frozen = old.is_some();
     // every gate, and a Muse login's own catalog for the seat's exact model,
     // before the binding, the freeze, a queued account or any mail changes
-    let target = continuation::resolve(engine, &org.slug, &tier, account)?;
+    let target = continuation::resolve(engine, org_slug, &tier, account)?;
     continuation::muse_offered(engine, &tier, version.as_deref(), &target)?;
     let provider = crate::providers::catalog::provider_of(&tier);
-    let previous_lane = previous.as_deref().and_then(|a| engine.accounts.view().get(a).map(crate::org_accounts::lane_of))
-        .unwrap_or_else(|| crate::org_accounts::seat_lane(engine, &tier, previous.as_deref())
-            .unwrap_or_else(|| crate::org_accounts::default_lane(provider)));
+    let previous_lane = opts.previous_lane.unwrap_or_else(|| {
+        previous.as_deref().and_then(|a| engine.accounts.view().get(a).map(crate::org_accounts::lane_of))
+            .unwrap_or_else(|| crate::org_accounts::seat_lane(engine, &tier, previous.as_deref())
+                .unwrap_or_else(|| crate::org_accounts::default_lane(provider)))
+    });
     let namespace_changed = previous_lane != target.lane;
     let account_id = target.binding.as_deref().unwrap_or(&target.lane);
     tx
@@ -575,23 +638,52 @@ pub async fn continue_on(engine: &Arc<Engine>, org_id: i64, agent_id: i64, accou
         .await?;
     let wake_text = with_replay(&format!("You now run on the account {}. {}Continue where you left off.", target.display,
         if namespace_changed { "This account switch starts a new provider cache namespace. " } else { "" }), old.as_ref());
-    let wake_uid = continuation::queue_wake(&tx, org_id, agent_id, &name, &wake_text).await?;
-    tx.commit().await?;
-    drop(client);
-    if was_frozen {
-        crate::runtime::state_note(engine, org_id, agent_id, Utc::now());
-    }
-    if let Some(h) = engine.agents.get(agent_id) {
-        h.send(AgentMsg::Reconfigured);
-    }
-    changes::notify_id(engine, org_id, vec![Change::Agent(agent_id), Change::Credits, Change::Events, Change::History(agent_id),
-        Change::Mailbox(agent_id), Change::Spark { from: "@system".into(), to: name },
-        Change::EngineEvent(crate::runtime::watchdogs::events::event("mail.waiting",
-            crate::runtime::watchdogs::events::Scope::Agent(org_id, agent_id), json!({"agent_id":agent_id,"mail_id":wake_uid}))) ]);
-    crate::runtime::wake(engine, org_id, agent_id);
-    Ok(json!({
+    let wake_uid = continuation::queue_wake(tx, org_id, agent_id, &name, &wake_text).await?;
+    let out = json!({
         "switched": true, "resumed": true,
         "state": if was_frozen { "continued" } else { "switched_nothing_to_release" },
         "account": account_id, "status": "resumed", "cache_namespace_changed": namespace_changed,
-    }))
+    });
+    Ok((out, ContinueEffects { agent_id, name, was_frozen, wake_uid }))
+}
+
+/// Publish a committed `continue_on_in_tx`'s runtime and feed effects.
+#[logged]
+pub(crate) fn apply_continue_effects(engine: &Arc<Engine>, org_id: i64, fx: ContinueEffects) {
+    if fx.was_frozen {
+        crate::runtime::state_note(engine, org_id, fx.agent_id, Utc::now());
+    }
+    if let Some(h) = engine.agents.get(fx.agent_id) {
+        h.send(AgentMsg::Reconfigured);
+    }
+    changes::notify_id(engine, org_id, vec![
+        Change::Agent(fx.agent_id), Change::Credits, Change::Events, Change::History(fx.agent_id),
+        Change::Mailbox(fx.agent_id), Change::Spark { from: "@system".into(), to: fx.name },
+        Change::EngineEvent(crate::runtime::watchdogs::events::event("mail.waiting",
+            crate::runtime::watchdogs::events::Scope::Agent(org_id, fx.agent_id),
+            json!({"agent_id": fx.agent_id, "mail_id": fx.wake_uid}))),
+    ]);
+    crate::runtime::wake(engine, org_id, fx.agent_id);
+}
+
+#[logged]
+async fn continue_on_inner(engine: &Arc<Engine>, org_id: i64, agent_id: i64, account: &str, why: &str, opts: ContinueOptions<'_>) -> Result<Value> {
+    let Some(org) = engine.orgs.by_id(org_id) else {
+        crate::refuse!(NotFound, "no such org");
+    };
+    muse_read_target(engine, &org.slug, org_id, agent_id, account).await;
+    let mut client = engine.db.get().await?;
+    let tx = client.transaction().await?;
+    let (out, fx) = continue_on_in_tx(engine, org_id, &org.slug, &tx, agent_id, account, why, opts).await?;
+    tx.commit().await?;
+    drop(client);
+    apply_continue_effects(engine, org_id, fx);
+    Ok(out)
+}
+
+/// Move an agent to `account` and let its held work go on (with the request
+/// its freeze held).
+#[logged]
+pub async fn continue_on(engine: &Arc<Engine>, org_id: i64, agent_id: i64, account: &str, why: &str) -> Result<Value> {
+    continue_on_inner(engine, org_id, agent_id, account, why, ContinueOptions::default()).await
 }
