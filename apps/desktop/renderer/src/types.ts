@@ -562,6 +562,8 @@ export interface TreeFrozen {
    *  (`connection: true`, `limit: false`) that retries in minutes.
    *  This field is what a label branch needs to say so. */
   cause?: string | null
+  /** true when the freeze is an untrusted-account hold (cleared on rebind, not a usage-limit freeze) */
+  untrusted?: boolean | null
 }
 
 // ledger.py tree(): one entry of the node's lineage stack (§8)

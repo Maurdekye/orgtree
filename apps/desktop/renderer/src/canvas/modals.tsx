@@ -1687,6 +1687,25 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
     if (found) setConflict(found)
     else toast([`error: ${e.message}`])
   }
+  type AccountOutcome = Awaited<ReturnType<typeof assignAccount>>
+  const usageLimitFrozen = node.state === 'live' && node.frozen?.limit === true
+    && node.frozen.cause !== 'auth' && node.frozen.cause !== 'balance' && node.frozen.untrusted !== true
+  const accountChangeToast = (d: AccountOutcome): string => {
+    if (d.queued) return `${node.id} → account ${d.account} queued — applies when the current turn ends`
+    if (d.cancelled) return `${node.id}: account change cancelled`
+    if (d.switched && d.resumed) {
+      return `${node.id} continues on ${d.account}`
+        + (d.state === 'continued' ? ' — freeze released and work resumed' : '')
+        + (d.cache_namespace_changed ? ' (new prompt-cache namespace)' : '')
+    }
+    return `${node.id} → account ${d.account}`
+      + (d.billing_mode ? ` (${d.billing_mode})` : '')
+      + (d.standing?.state === 'limited'
+        ? ` — WILL WAIT until ${new Date((d.standing.until ?? 0) * 1000).toLocaleString()}`
+          + (d.standing.provenance === 'inferred' ? ' (inferred)' : '')
+        : '')
+      + (d.session_boundary ? ' — session restarts next turn' : '')
+  }
   const runSave = (over?: Record<string, unknown>) => expectOf(over).then((based) => {
     if (tree.undo_history) {
       const steps: Record<string, unknown>[] = []
@@ -1701,48 +1720,32 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
           const lines = savePopups(saved)
           if (cancelModel && !r.duplicate) lines.push(`${node.id}: model change cancelled`)
           for (const result of results.slice(0, -1)) lines.push(...(result.warnings ?? []))
+          if (modelRequested && !r.duplicate) {
+            const sw = results[0] as AccountOutcome | undefined
+            if (sw?.switched && sw.resumed && sw.account) lines.push(accountChangeToast(sw))
+          }
           if (model === node.tier && acctChanged && acct && !r.duplicate) {
-            const d = results[modelRequested ? 1 : 0] as Awaited<ReturnType<typeof assignAccount>> | undefined
-            if (d?.queued) lines.push(`${node.id} → account ${d.account} queued — applies when the current turn ends`)
-            else if (d?.cancelled) lines.push(`${node.id}: account change cancelled`)
-            else if (d) lines.push(`${node.id} → account ${d.account}`
-              + (d.billing_mode ? ` (${d.billing_mode})` : '')
-              + (d.standing?.state === 'limited' ? ` — WILL WAIT until ${new Date((d.standing.until ?? 0) * 1000).toLocaleString()}`
-                + (d.standing.provenance === 'inferred' ? ' (inferred)' : '') : '')
-              + (d.session_boundary ? ' — session restarts next turn' : ''))
+            const d = results[modelRequested ? 1 : 0] as AccountOutcome | undefined
+            if (d) lines.push(accountChangeToast(d))
           }
           toast(lines.length ? lines : [`Saved settings for ${node.id}`], historyUndo(slug, r))
           close()
         }).catch(refused)
     }
+    let switchContinued: string | null = null
     return (
     (modelRequested
       ? op({ op: 'switch_model', node: node.id, tier: model,
              // atomic switch+rebind: the account rides the same act (the
              // backend requires it for a cross-provider switch on a bound
              // node and refuses a mismatched one)
-             ...(acct ? { account: acct } : {}) })
+             ...(acct ? { account: acct } : {}) }).then((r) => {
+               const sw = r as unknown as AccountOutcome | undefined
+               if (sw?.switched && sw.resumed && sw.account) switchContinued = accountChangeToast(sw)
+             })
       : Promise.resolve())
       .then(() => model === node.tier && acctChanged && acct
-        ? assignAccount(slug, node.id, acct).then((d) => {
-            if (d.queued) {
-              toast([`${node.id} → account ${d.account} queued — applies when the current turn ends`])
-              return
-            }
-            if (d.cancelled) {
-              toast([`${node.id}: account change cancelled`])
-              return
-            }
-            toast([`${node.id} → account ${d.account}`
-              + (d.billing_mode ? ` (${d.billing_mode})` : '')
-              + (d.standing?.state === 'limited'
-                ? ` — WILL WAIT until ${new Date(
-                    (d.standing.until ?? 0) * 1000)
-                    .toLocaleString()}`
-                  + (d.standing.provenance === 'inferred' ? ' (inferred)' : '')
-                : '')
-              + (d.session_boundary ? ' — session restarts next turn' : '')])
-          })
+        ? assignAccount(slug, node.id, acct).then((d) => { toast([accountChangeToast(d)]) })
         : Promise.resolve())
       .then(() => harnessChanged ? op({ op: 'harness', node: node.id, harness: harnessOp(harness) }) : undefined)
       .then(() => saveScope(slug, node.id,
@@ -1750,6 +1753,7 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
       .then((r) => {
         const lines = savePopups(r)
         if (cancelModel) lines.push(`${node.id}: model change cancelled`)
+        if (switchContinued) lines.push(switchContinued)
         toast(lines)
         close()
       })
@@ -2006,7 +2010,11 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
         {/* Primary is selectable even if no registry row exists. */}
         {['claude', 'openai', 'google', 'muse'].includes(providerOf(model)) && (
           <>
-        <SetRow label="Account" hint={node.account?.startsWith('missing:') ? `The saved account is missing: ${node.account}.` : 'Choose the account this agent uses.'}><AccountSelect rows={acctRows} provider={providerOf(model)} value={acct}
+        <SetRow label="Account" hint={node.account?.startsWith('missing:')
+          ? `The saved account is missing: ${node.account}.`
+          : usageLimitFrozen
+            ? 'This agent is frozen on a usage limit. Switching to an eligible account releases the freeze, resumes its held work, and starts a new prompt-cache namespace.'
+            : 'Choose the account this agent uses.'}><AccountSelect rows={acctRows} provider={providerOf(model)} value={acct}
               host={hostIdentity} onChange={value => { setAccountPicked(true); setAcct(value) }}
               eligible={museModel ? museEligible : undefined}
               ineligibleNote={museModel ? `does not offer ${tierLabel(model)}${museVersion ? ' ' + museVersion : ''}` : undefined} /></SetRow>

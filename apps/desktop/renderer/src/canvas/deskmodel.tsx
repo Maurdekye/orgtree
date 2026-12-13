@@ -71,6 +71,16 @@ export function DeskModelButton({node, slug, op, toast}: {
     const switchStep={op:'switch_model',node:node.id,tier,
       ...(changedTier?{account}:{})}
     const scope={model_version:''}
+    const outcomeToast=(res:Record<string,unknown>|undefined,queued:boolean)=>{
+      if(cancelModel)return `${node.id}: model change cancelled`
+      if(queued)return `${node.id}: model change queued for next turn`
+      if(res?.switched===true&&res?.resumed===true&&typeof res.account==='string'){
+        return `${node.id} continues on ${res.account}`
+          +(res.state==='continued'?' — freeze released and work resumed':'')
+          +(res.cache_namespace_changed===true?' (new prompt-cache namespace)':'')
+      }
+      return `Model choice saved for ${node.id}`
+    }
     setSaving(true)
     try{
       let queued=node.busy===true
@@ -78,14 +88,15 @@ export function DeskModelButton({node, slug, op, toast}: {
         const steps:Record<string,unknown>[]=[switchStep]
         if(changedTier)steps.push({op:'scope',node:node.id,...scope})
         const result=await userGesture(slug,steps,`Model: ${node.id}`)
-        const reported=result.results?.[0]?.queued
+        const first=result.results?.[0]
+        const reported=first?.queued
         queued=typeof reported==='boolean'?reported:queued
-        toast([cancelModel?`${node.id}: model change cancelled`:queued?`${node.id}: model change queued for next turn`:`Model choice saved for ${node.id}`],historyUndo(slug,result))
+        toast([outcomeToast(first,queued)],historyUndo(slug,result))
       }else{
         const result=await op(switchStep)
         queued=typeof result?.queued==='boolean'?result.queued:queued
         if(changedTier)await saveScope(slug,node.id,scope)
-        toast([cancelModel?`${node.id}: model change cancelled`:queued?`${node.id}: model change queued for next turn`:`Model choice saved for ${node.id}`])
+        toast([outcomeToast(result,queued)])
       }
       setAnchor(null);setConfirmTier(null)
     }catch(error){toast([`error: ${(error as Error).message}`]);setConfirmTier(null)}
