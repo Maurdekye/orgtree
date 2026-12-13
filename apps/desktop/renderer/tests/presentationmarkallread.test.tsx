@@ -265,7 +265,17 @@ test('§4 DocGalleryModal: marks unloaded pages of the listed set and respects S
     const offset = Number(q.get('offset') ?? 0)
     const limit = Number(q.get('limit') ?? 40)
     const slice = pool.slice(offset, offset + limit)
-    return ok({ documents: slice, total: pool.length, offset, next_offset: offset + slice.length < pool.length ? offset + slice.length : null })
+    const isRowUnread = (r: DocRow) => !r.viewed_at || r.viewed_at < r.at
+    const unread_total = pool.filter(isRowUnread).length
+    const unread_hired = pool.filter(r => r.node_state === 'live' && isRowUnread(r)).length
+    return ok({
+      documents: slice,
+      total: pool.length,
+      offset,
+      next_offset: offset + slice.length < pool.length ? offset + slice.length : null,
+      unread_total,
+      unread_hired,
+    })
   }) as typeof fetch
   const view = await mountView(<DocGalleryModal slug={slug} toast={noop} close={noop} />, el => el)
   t.after(async () => {
@@ -455,81 +465,106 @@ test('§7 reopen scroll unread focus clears after Mark all read, and cross-windo
   assert.equal(markButton(view.el), undefined, 'cross-window storage event hides Mark all read')
 })
 
-test('§8 unloaded-only unread: explicit jump, continued selection, sparse gap, filters, all-read paged hiding, and legacy fallback', async t => {
+// Helper building a realistic paged /documents mock (with optional server unread counts & opening_id).
+function servePaged(
+  allRows: DocRow[],
+  {
+    includeUnreadCounts,
+    includeOpening = true,
+    searchField = true,
+  }: { includeUnreadCounts: boolean; includeOpening?: boolean; searchField?: boolean },
+) {
+  const markedIds: string[] = []
+  const markedEntries: { id: string; at: string }[] = []
+  let pageReads = 0
+  let openingReads = 0
+  let viewedWrites = 0
+  const isRowUnread = (r: DocRow) => !r.viewed_at || r.viewed_at < r.at
+  globalThis.fetch = (async (input, init) => {
+    const url = new URL(String(input), 'http://fixture')
+    if (url.pathname.endsWith('/documents/viewed')) {
+      viewedWrites++
+      const body = JSON.parse(String(init?.body ?? '{}')) as { marks?: { id: string; at: string }[] }
+      for (const m of body.marks ?? []) {
+        markedIds.push(m.id)
+        markedEntries.push({ id: m.id, at: m.at })
+        const hit = allRows.find(r => r.id === m.id)
+        if (hit && (!hit.viewed_at || hit.viewed_at < m.at)) hit.viewed_at = m.at
+      }
+      return ok({ ok: true })
+    }
+    const id = url.pathname.match(/\/documents\/([^/]+)$/)?.[1]
+    if (id) {
+      const r = allRows.find(d => d.id === id)
+      return r ? ok({ ...r, body: '# Body ' + id }) : ok({ detail: 'not found' }, 404)
+    }
+    if (url.pathname.endsWith('/documents')) {
+      pageReads++
+      const q = url.searchParams
+      const node = q.get('node') ?? ''
+      const visible = q.get('visible') === 'true'
+      const hired = q.get('hired') === '1'
+      const search = searchField ? (q.get('search') ?? '').trim().toLowerCase() : ''
+      const locate = q.get('locate') ?? ''
+      const opening = q.get('opening') === '1' && !locate && !search
+      const limit = Number(q.get('limit') ?? 40)
+      if (opening) openingReads++
+      const terms = search ? search.split(/\s+/) : []
+      const pool = allRows.filter(r =>
+        (!node || r.node === node)
+        && (!visible || !hired || r.node_state === 'live')
+        && (terms.length === 0 || terms.every(term => `${r.title} ${r.id}`.toLowerCase().includes(term))),
+      )
+      let offset = Number(q.get('offset') ?? 0)
+      let openingId: string | null | undefined
+      if (opening && includeOpening) {
+        const openingPool = allRows.filter(r =>
+          (!node || r.node === node)
+          && (!hired || r.node_state === 'live'),
+        )
+        const unreadCandidates = openingPool.filter(isRowUnread)
+        const chosen = unreadCandidates.length > 0
+          ? unreadCandidates.reduce((oldest, r) => (r.at < oldest.at ? r : oldest))
+          : openingPool[0]
+        const chosenIdx = chosen ? pool.findIndex(r => r.id === chosen.id) : -1
+        if (chosenIdx >= 0) offset = Math.floor(chosenIdx / limit) * limit
+        openingId = chosen ? chosen.id : null
+      } else if (locate) {
+        const idx = pool.findIndex(r => r.id === locate)
+        if (idx >= 0) offset = Math.floor(idx / limit) * limit
+      }
+      const slice = pool.slice(offset, offset + limit)
+      const unread_total = pool.filter(isRowUnread).length
+      const unread_hired = pool.filter(r => r.node_state === 'live' && isRowUnread(r)).length
+      return ok({
+        documents: slice,
+        total: pool.length,
+        offset,
+        next_offset: offset + slice.length < pool.length ? offset + slice.length : null,
+        ...(locate ? { located: locate, located_id: locate } : {}),
+        ...(openingId !== undefined ? { opening_id: openingId } : {}),
+        ...(includeUnreadCounts ? { unread_total, unread_hired } : {}),
+      })
+    }
+    return ok({})
+  }) as typeof fetch
+  return {
+    markedIds,
+    markedEntries,
+    getPageReads: () => pageReads,
+    getOpeningReads: () => openingReads,
+    getViewedWrites: () => viewedWrites,
+    resetCounts: () => { pageReads = 0; openingReads = 0; viewedWrites = 0; markedIds.length = 0; markedEntries.length = 0 },
+  }
+}
+
+test('§8 unloaded-only unread: explicit jump, continued selection, sparse gap, filters, and all-read paged hiding', async t => {
   const savedFetch = globalThis.fetch
   const cleanupSlugs: string[] = []
   t.after(() => {
     globalThis.fetch = savedFetch
     for (const s of cleanupSlugs) localStorage.removeItem('orgtree-docs-viewed-' + s)
   })
-
-  // Helper building a realistic paged /documents mock (with optional server unread counts).
-  const servePaged = (
-    allRows: DocRow[],
-    { includeUnreadCounts, searchField = true }: { includeUnreadCounts: boolean; searchField?: boolean },
-  ) => {
-    const markedIds: string[] = []
-    let pageReads = 0
-    let viewedWrites = 0
-    const isRowUnread = (r: DocRow) => !r.viewed_at || r.viewed_at < r.at
-    globalThis.fetch = (async (input, init) => {
-      const url = new URL(String(input), 'http://fixture')
-      if (url.pathname.endsWith('/documents/viewed')) {
-        viewedWrites++
-        const body = JSON.parse(String(init?.body ?? '{}')) as { marks?: { id: string; at: string }[] }
-        for (const m of body.marks ?? []) {
-          markedIds.push(m.id)
-          const hit = allRows.find(r => r.id === m.id)
-          if (hit && (!hit.viewed_at || hit.viewed_at < m.at)) hit.viewed_at = m.at
-        }
-        return ok({ ok: true })
-      }
-      const id = url.pathname.match(/\/documents\/([^/]+)$/)?.[1]
-      if (id) {
-        const r = allRows.find(d => d.id === id)
-        return r ? ok({ ...r, body: '# Body ' + id }) : ok({ detail: 'not found' }, 404)
-      }
-      if (url.pathname.endsWith('/documents')) {
-        pageReads++
-        const q = url.searchParams
-        const node = q.get('node') ?? ''
-        const visible = q.get('visible') === 'true'
-        const hired = q.get('hired') === '1'
-        const search = searchField ? (q.get('search') ?? '').trim().toLowerCase() : ''
-        const locate = q.get('locate') ?? ''
-        const limit = Number(q.get('limit') ?? 40)
-        const terms = search ? search.split(/\s+/) : []
-        const pool = allRows.filter(r =>
-          (!node || r.node === node)
-          && (!visible || !hired || r.node_state === 'live')
-          && (terms.length === 0 || terms.every(term => `${r.title} ${r.id}`.toLowerCase().includes(term))),
-        )
-        let offset = Number(q.get('offset') ?? 0)
-        if (locate) {
-          const idx = pool.findIndex(r => r.id === locate)
-          if (idx >= 0) offset = Math.floor(idx / limit) * limit
-        }
-        const slice = pool.slice(offset, offset + limit)
-        const unread_total = pool.filter(isRowUnread).length
-        const unread_hired = pool.filter(r => r.node_state === 'live' && isRowUnread(r)).length
-        return ok({
-          documents: slice,
-          total: pool.length,
-          offset,
-          next_offset: offset + slice.length < pool.length ? offset + slice.length : null,
-          ...(locate ? { located: locate, located_id: locate } : {}),
-          ...(includeUnreadCounts ? { unread_total, unread_hired } : {}),
-        })
-      }
-      return ok({})
-    }) as typeof fetch
-    return {
-      markedIds,
-      getPageReads: () => pageReads,
-      getViewedWrites: () => viewedWrites,
-      resetCounts: () => { pageReads = 0; viewedWrites = 0; markedIds.length = 0 },
-    }
-  }
 
   // 8a. DocGalleryModal with explicit jumpTo on an all-read loaded page + unread older row on unloaded page 2 (with engine unread counts)
   {
@@ -605,16 +640,16 @@ test('§8 unloaded-only unread: explicit jump, continued selection, sparse gap, 
     await view.unmount()
   }
 
-  // 8d. AgentGalleryView with continuedSelection on read row + unloaded unread row (legacy server omitting unread_total/unread_hired)
+  // 8d. AgentGalleryView with continuedSelection on read row + unloaded unread row (current server with unread counts)
   {
     useFakeClock()
-    const slug = 'pres-mark-all-continued-legacy'
+    const slug = 'pres-mark-all-continued-current'
     cleanupSlugs.push(slug)
     const rows: DocRow[] = Array.from({ length: 50 }, (_, i) => {
       const ts = new Date(Date.UTC(2026, 9, 20, 0, 0, 50 - i)).toISOString()
       return makeRow(`agent-doc-${i}`, `Agent doc ${i}`, ts, i === 48 ? null : ts, { node: 'writer' })
     })
-    const api = servePaged(rows, { includeUnreadCounts: false })
+    const api = servePaged(rows, { includeUnreadCounts: true })
     const view = await mountView(
       <AgentGalleryView slug={slug} nid="writer" node={{ id: 'writer', kind: 'agent' } as never}
         toast={noop} continuedSelection="agent-doc-0" />,
@@ -625,7 +660,7 @@ test('§8 unloaded-only unread: explicit jump, continued selection, sparse gap, 
 
     assert.equal(view.el.querySelectorAll('.doc-gallery-row.unread').length, 0, '8d: loaded page 0 rows are all read')
     const btn = markButton(view.el)
-    assert.ok(btn, '8d: Mark all read visible even when server omits unread_total and only an unloaded page is unread')
+    assert.ok(btn, '8d: Mark all read visible when continuedSelection lands on read page and only an unloaded page is unread')
     api.resetCounts()
     await inAct(async () => { btn.click(); await flush(20) })
 
@@ -633,12 +668,12 @@ test('§8 unloaded-only unread: explicit jump, continued selection, sparse gap, 
     assert.equal(api.getViewedWrites(), 1, '8d: wrote unloaded unread row via /documents/viewed')
     assert.deepEqual(api.markedIds, ['agent-doc-48'], '8d: marked only the unloaded unread row')
     assert.equal(markButton(view.el), undefined, '8d: button hides immediately after clearing unloaded row')
-    // Ensure bumpLive() refetch (120 ms) does not re-show button on legacy server response
+    // Ensure bumpLive() refetch (120 ms) keeps button hidden on current server
     await inAct(async () => {
       await advance(200)
       await flush(15)
     })
-    assert.equal(markButton(view.el), undefined, '8d: button stays hidden after livebus refetch on legacy server')
+    assert.equal(markButton(view.el), undefined, '8d: button stays hidden after livebus refetch on current server')
     await view.unmount()
     realClock()
   }
@@ -675,6 +710,291 @@ test('§8 unloaded-only unread: explicit jump, continued selection, sparse gap, 
     assert.deepEqual(api.markedIds, ['alpha-44'], '8e: marks only matching unloaded unread doc, not beta-unread')
     assert.equal(markButton(view.el), undefined, '8e: button hides once all search matches are read even though beta-unread is still unread')
     assert.equal(docUnread(slug, 'beta-unread', T4, null), 'new', '8e: non-matching doc remains unread')
+    await view.unmount()
+  }
+})
+
+const T5 = '2026-10-20T01:00:00.000Z'
+
+async function scrollToLoadMore(el: Element) {
+  const list = el.querySelector<HTMLElement>('.mailer-list')!
+  Object.defineProperty(list, 'clientHeight', { configurable: true, value: 200 })
+  Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 1000 })
+  list.scrollTop = 800
+  await inAct(async () => {
+    list.dispatchEvent(new window.Event('scroll'))
+    await flush(20)
+  })
+}
+
+test('§9a legacy server (no unread_total): shows Mark all read while unloaded pages exist, marks unloaded in-place replacement after clean opening, and hides once all pages are loaded and read', async t => {
+  useFakeClock()
+  const savedFetch = globalThis.fetch
+  const slug = 'pres-mark-all-legacy-open-replace'
+  const rows: DocRow[] = Array.from({ length: 50 }, (_, i) => {
+    const ts = new Date(Date.UTC(2026, 9, 20, 0, 0, 50 - i)).toISOString()
+    return makeRow(`doc-${i}`, `Live ${i}`, ts, ts)
+  })
+  const api = servePaged(rows, { includeUnreadCounts: false, includeOpening: true })
+  const view = await mountView(<DocGalleryModal slug={slug} toast={noop} close={noop} />, el => el)
+  t.after(async () => {
+    await view.unmount()
+    globalThis.fetch = savedFetch
+    localStorage.removeItem('orgtree-docs-viewed-' + slug)
+    realClock()
+  })
+  await inAct(async () => { await flush(15) })
+
+  assert.equal(view.el.querySelectorAll('.doc-gallery-row').length, 40, '9a: page 0 loaded (page 1 unloaded)')
+  assert.equal(view.el.querySelectorAll('.doc-gallery-row.unread').length, 0, '9a: page 0 is all read on open')
+  assert.ok(markButton(view.el), '9a: legacy server without unread_total shows Mark all read whenever unloaded pages remain')
+
+  // Replace unloaded row 45 in place: at bumps to T5, d.id/index stays 45, head ID/at and total stay unchanged.
+  const headIdBefore = rows[0]!.id
+  const headAtBefore = rows[0]!.at
+  const oldAt = rows[45]!.at
+  rows[45] = { ...rows[45]!, at: T5, viewed_at: oldAt }
+  assert.equal(rows[0]!.id, headIdBefore)
+  assert.equal(rows[0]!.at, headAtBefore)
+  assert.equal(rows.length, 50)
+
+  await inAct(async () => { await advance(5001); await flush(20) })
+  assert.equal(view.el.querySelectorAll('.doc-gallery-row.unread').length, 0, '9a: loaded page 0 still shows all read')
+  const btn = markButton(view.el)
+  assert.ok(btn, '9a: Mark all read remains available for unloaded in-place replacement')
+
+  api.resetCounts()
+  await inAct(async () => { btn.click(); await flush(20) })
+  assert.ok(api.getPageReads() >= 1, '9a: clicking paged server for unloaded rows')
+  assert.equal(api.getViewedWrites(), 1, '9a: wrote single batch mark for replaced unloaded row')
+  assert.deepEqual(api.markedEntries, [{ id: 'doc-45', at: T5 }], '9a: marked replaced unloaded row at new version T5')
+  assert.equal(docUnread(slug, 'doc-45', T5, rows[45]!.viewed_at), null, '9a: replaced row is now read')
+
+  // Unloaded pages still remain, so legacy server keeps Mark all read visible (a repeat click is a clean no-op).
+  await inAct(async () => { await advance(200); await flush(15) })
+  const btnStill = markButton(view.el)
+  assert.ok(btnStill, '9a: legacy server keeps Mark all read shown while unloaded pages remain')
+  api.resetCounts()
+  await inAct(async () => { btnStill.click(); await flush(20) })
+  assert.equal(api.getViewedWrites(), 0, '9a: repeat click writes nothing when everything is already read')
+
+  // Control: load the remaining page so every row is loaded and read -> button hides.
+  await scrollToLoadMore(view.el)
+  assert.equal(view.el.querySelectorAll('.doc-gallery-row').length, 50, '9a: all 50 rows now loaded')
+  assert.equal(markButton(view.el), undefined, '9a: legacy server hides Mark all read once everything is loaded and read')
+})
+
+test('§9b legacy server (no unread_total): after prior bulk clear on continuedSelection, unloaded in-place replacement with unchanged head/total stays markable, and button hides once all pages load', async t => {
+  useFakeClock()
+  const savedFetch = globalThis.fetch
+  const slug = 'pres-mark-all-legacy-bulk-replace'
+  const rows: DocRow[] = Array.from({ length: 50 }, (_, i) => {
+    const ts = new Date(Date.UTC(2026, 9, 20, 0, 0, 50 - i)).toISOString()
+    return makeRow(`agent-doc-${i}`, `Agent doc ${i}`, ts, i === 45 ? null : ts, { node: 'writer' })
+  })
+  const oldAt = rows[45]!.at
+  const api = servePaged(rows, { includeUnreadCounts: false, includeOpening: true })
+  const view = await mountView(
+    <AgentGalleryView slug={slug} nid="writer" node={{ id: 'writer', kind: 'agent' } as never}
+      toast={noop} continuedSelection="agent-doc-0" />,
+    el => el,
+  )
+  t.after(async () => {
+    await view.unmount()
+    globalThis.fetch = savedFetch
+    localStorage.removeItem('orgtree-docs-viewed-' + slug)
+    realClock()
+  })
+  await inAct(async () => { await flush(15) })
+
+  const btn1 = markButton(view.el)
+  assert.ok(btn1, '9b: Mark all read visible for initial unloaded unread row')
+  api.resetCounts()
+  await inAct(async () => { btn1.click(); await flush(20) })
+  assert.deepEqual(api.markedEntries, [{ id: 'agent-doc-45', at: oldAt }], '9b: first bulk clear saved old version')
+
+  await inAct(async () => { await advance(200); await flush(15) })
+  assert.ok(markButton(view.el), '9b: legacy server keeps Mark all read available while unloaded pages remain')
+
+  // Replace unloaded row 45 in place: head ID, head timestamp, loaded length, and total stay identical.
+  rows[45] = { ...rows[45]!, at: T5, viewed_at: oldAt }
+  await inAct(async () => { await advance(5001); await flush(20) })
+
+  const btn2 = markButton(view.el)
+  assert.ok(btn2, '9b: Mark all read stays available after unloaded in-place replacement with unchanged head/total')
+  api.resetCounts()
+  await inAct(async () => { btn2.click(); await flush(20) })
+  assert.ok(api.getPageReads() >= 1, '9b: second click paged server')
+  assert.equal(api.getViewedWrites(), 1, '9b: second click wrote updated version')
+  assert.deepEqual(api.markedEntries, [{ id: 'agent-doc-45', at: T5 }], '9b: second bulk clear saved new version T5')
+  assert.equal(docUnread(slug, 'agent-doc-45', T5, rows[45]!.viewed_at), null, '9b: replaced row is no longer modified')
+
+  // Control: load remaining page so all 50 rows are loaded and read -> button hides.
+  await scrollToLoadMore(view.el)
+  assert.equal(view.el.querySelectorAll('.doc-gallery-row').length, 50, '9b: all 50 agent rows now loaded')
+  assert.equal(markButton(view.el), undefined, '9b: legacy server hides Mark all read once everything is loaded and read')
+})
+
+test('§9c legacy server (no unread_total): sparse gap shows Mark all read until gap is filled and hides on fully-loaded all-read panel', async t => {
+  const savedFetch = globalThis.fetch
+  const cleanupSlugs: string[] = []
+  t.after(() => {
+    globalThis.fetch = savedFetch
+    for (const s of cleanupSlugs) localStorage.removeItem('orgtree-docs-viewed-' + s)
+  })
+
+  // Sparse gap (w.more === false, w.gapBefore.length > 0): shows Mark all read, marks in-place gap edit, hides once gap is filled.
+  {
+    const slug = 'pres-mark-all-legacy-gap'
+    cleanupSlugs.push(slug)
+    const rows: DocRow[] = Array.from({ length: 280 }, (_, i) => {
+      const ts = new Date(Date.UTC(2026, 9, 20, 0, 0, 0) - i * 60_000).toISOString()
+      return makeRow(`gap-${i}`, `Gap doc ${i}`, ts, ts)
+    })
+    const oldAt = rows[100]!.at
+    const api = servePaged(rows, { includeUnreadCounts: false })
+    const view = await mountView(<DocGalleryModal slug={slug} toast={noop} close={noop} jumpTo={{ id: 'gap-240', seq: 1 }} />, el => el)
+    await inAct(async () => { await flush(20) })
+
+    assert.ok(view.el.querySelector('[data-doc-gap]'), '9c-gap: sparse gap rendered')
+    assert.equal(view.el.querySelectorAll('.doc-gallery-row.unread').length, 0, '9c-gap: loaded pages are all read')
+    assert.ok(markButton(view.el), '9c-gap: legacy server shows Mark all read while a sparse gap remains (even with w.more === false)')
+
+    // In-place edit inside the gap
+    rows[100] = { ...rows[100]!, at: T5, viewed_at: oldAt }
+    api.resetCounts()
+    await inAct(async () => { markButton(view.el)!.click(); await flush(25) })
+    assert.deepEqual(api.markedEntries, [{ id: 'gap-100', at: T5 }], '9c-gap: marked replaced row inside gap at T5')
+    assert.ok(markButton(view.el), '9c-gap: stays visible while sparse gap still exists')
+
+    // Fill the gap completely -> everything loaded and read -> button hides.
+    for (let step = 0; step < 8; step++) {
+      const gapBtn = view.el.querySelector<HTMLButtonElement>('[data-doc-gap] button')
+      if (!gapBtn) break
+      await inAct(async () => { gapBtn.click(); await flush(20) })
+    }
+    assert.equal(view.el.querySelector('[data-doc-gap]'), null, '9c-gap: sparse gap completely filled')
+    assert.equal(view.el.querySelectorAll('.doc-gallery-row').length, 280, '9c-gap: all 280 rows loaded')
+    assert.equal(markButton(view.el), undefined, '9c-gap: hides once every page and gap is loaded and read')
+    await view.unmount()
+  }
+
+  // Control: legacy server with everything on one loaded page (no unloaded pages or gaps) hides immediately when all read.
+  {
+    const slug = 'pres-mark-all-legacy-loaded'
+    cleanupSlugs.push(slug)
+    const rows: DocRow[] = Array.from({ length: 10 }, (_, i) => {
+      const ts = new Date(Date.UTC(2026, 9, 20, 0, 0, 50 - i)).toISOString()
+      return makeRow(`small-${i}`, `Small ${i}`, ts, ts)
+    })
+    servePaged(rows, { includeUnreadCounts: false })
+    const view = await mountView(<DocGalleryModal slug={slug} toast={noop} close={noop} />, el => el)
+    await inAct(async () => { await flush(15) })
+    assert.equal(markButton(view.el), undefined, '9c-loaded: legacy server hides Mark all read when everything is loaded and read')
+    await view.unmount()
+  }
+})
+
+test('§9d current server control (with unread_total/unread_hired): hides when all read despite unloaded pages/gaps and marks unloaded in-place replacements', async t => {
+  useFakeClock()
+  const savedFetch = globalThis.fetch
+  const cleanupSlugs: string[] = []
+  t.after(() => {
+    globalThis.fetch = savedFetch
+    for (const s of cleanupSlugs) localStorage.removeItem('orgtree-docs-viewed-' + s)
+    realClock()
+  })
+
+  // Clean opening + all-read poll + unloaded in-place replacement (unloaded pages exist, yet hidden when unread_hired === 0)
+  {
+    const slug = 'pres-mark-all-current-open-replace'
+    cleanupSlugs.push(slug)
+    const rows: DocRow[] = Array.from({ length: 50 }, (_, i) => {
+      const ts = new Date(Date.UTC(2026, 9, 20, 0, 0, 50 - i)).toISOString()
+      return makeRow(`doc-${i}`, `Live ${i}`, ts, ts)
+    })
+    const oldAt = rows[45]!.at
+    const api = servePaged(rows, { includeUnreadCounts: true, includeOpening: true })
+    const view = await mountView(<DocGalleryModal slug={slug} toast={noop} close={noop} />, el => el)
+    await inAct(async () => { await flush(15) })
+    assert.equal(markButton(view.el), undefined, '9d-open: all-read hidden on open even with unloaded pages')
+    assert.equal(api.getOpeningReads(), 1, '9d-open: single opening query on initial open')
+
+    await inAct(async () => { await advance(5001); await flush(15) })
+    assert.equal(markButton(view.el), undefined, '9d-open: stays hidden on all-read poll')
+    assert.equal(api.getOpeningReads(), 1, '9d-open: zero extra opening probes when unread counts are present')
+
+    rows[45] = { ...rows[45]!, at: T5, viewed_at: oldAt }
+    await inAct(async () => { await advance(5001); await flush(15) })
+    const btn = markButton(view.el)
+    assert.ok(btn, '9d-open: current-server unread count surfaces Mark all read on unloaded replacement')
+    assert.equal(api.getOpeningReads(), 1, '9d-open: still zero extra opening probes')
+    api.resetCounts()
+    await inAct(async () => { btn.click(); await flush(20) })
+    assert.deepEqual(api.markedEntries, [{ id: 'doc-45', at: T5 }], '9d-open: writes new version T5')
+    assert.equal(markButton(view.el), undefined, '9d-open: hides after clearing even while unloaded pages remain')
+    await inAct(async () => { await advance(200); await flush(15) })
+    assert.equal(markButton(view.el), undefined, '9d-open: stays hidden after livebus refetch')
+    assert.equal(api.getOpeningReads(), 0, '9d-open: zero opening probes after bulk clear on current server')
+    await view.unmount()
+  }
+
+  // Explicit jump + prior bulk clear + unloaded in-place replacement
+  {
+    const slug = 'pres-mark-all-current-bulk-replace'
+    cleanupSlugs.push(slug)
+    const rows: DocRow[] = Array.from({ length: 50 }, (_, i) => {
+      const ts = new Date(Date.UTC(2026, 9, 20, 0, 0, 50 - i)).toISOString()
+      return makeRow(`doc-${i}`, `Live ${i}`, ts, i === 45 ? null : ts)
+    })
+    const oldAt = rows[45]!.at
+    const api = servePaged(rows, { includeUnreadCounts: true, includeOpening: true })
+    const view = await mountView(<DocGalleryModal slug={slug} toast={noop} close={noop} jumpTo={{ id: 'doc-0', seq: 1 }} />, el => el)
+    await inAct(async () => { await flush(15) })
+    assert.equal(api.getOpeningReads(), 0, '9d-bulk: zero opening probes on explicit jump when unread counts are present')
+
+    const btn1 = markButton(view.el)
+    assert.ok(btn1, '9d-bulk: visible for initial unloaded unread row')
+    api.resetCounts()
+    await inAct(async () => { btn1.click(); await flush(20) })
+    assert.deepEqual(api.markedEntries, [{ id: 'doc-45', at: oldAt }], '9d-bulk: first bulk clear writes old version')
+    assert.equal(markButton(view.el), undefined, '9d-bulk: hides after first clear')
+
+    rows[45] = { ...rows[45]!, at: T5, viewed_at: oldAt }
+    await inAct(async () => { await advance(5001); await flush(15) })
+    const btn2 = markButton(view.el)
+    assert.ok(btn2, '9d-bulk: reappears on unloaded in-place replacement')
+    api.resetCounts()
+    await inAct(async () => { btn2.click(); await flush(20) })
+    assert.deepEqual(api.markedEntries, [{ id: 'doc-45', at: T5 }], '9d-bulk: second bulk clear writes new version T5')
+    assert.equal(markButton(view.el), undefined, '9d-bulk: hides after second clear')
+    assert.equal(api.getOpeningReads(), 0, '9d-bulk: zero opening probes throughout current-server flow')
+    await view.unmount()
+  }
+
+  // Sparse gap on current server: all-read gap hides Mark all read, replacement inside gap surfaces and clears it
+  {
+    const slug = 'pres-mark-all-current-gap-replace'
+    cleanupSlugs.push(slug)
+    const rows: DocRow[] = Array.from({ length: 280 }, (_, i) => {
+      const ts = new Date(Date.UTC(2026, 9, 20, 0, 0, 0) - i * 60_000).toISOString()
+      return makeRow(`cgap-${i}`, `Gap doc ${i}`, ts, ts)
+    })
+    const oldAt = rows[100]!.at
+    const api = servePaged(rows, { includeUnreadCounts: true })
+    const view = await mountView(<DocGalleryModal slug={slug} toast={noop} close={noop} jumpTo={{ id: 'cgap-240', seq: 1 }} />, el => el)
+    await inAct(async () => { await flush(20) })
+    assert.ok(view.el.querySelector('[data-doc-gap]'), '9d-gap: sparse gap rendered')
+    assert.equal(markButton(view.el), undefined, '9d-gap: current server hides Mark all read when gap is all read')
+
+    rows[100] = { ...rows[100]!, at: T5, viewed_at: oldAt }
+    await inAct(async () => { await advance(5001); await flush(20) })
+    const btn = markButton(view.el)
+    assert.ok(btn, '9d-gap: current server surfaces Mark all read when row inside gap is replaced')
+    api.resetCounts()
+    await inAct(async () => { btn.click(); await flush(25) })
+    assert.deepEqual(api.markedEntries, [{ id: 'cgap-100', at: T5 }], '9d-gap: marked replaced row inside gap at T5')
+    assert.equal(markButton(view.el), undefined, '9d-gap: hides immediately even while gap remains')
     await view.unmount()
   }
 })
