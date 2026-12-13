@@ -146,24 +146,27 @@ fn serve(standalone: bool) -> ExitCode {
         eprintln!("orgtree-engine: {e:#}");
         return ExitCode::from(1);
     }
-    let (_guards, log_file) = trace::init(&cfg);
+    // Acquire the data-root lock BEFORE opening or pruning diagnostics/logs:
+    // a rejected same-root launch must never create a stray log, rotate
+    // codex-kills.log, or prune the incumbent engine's open active log.
+    let lock = match launch::RootLock::acquire(&cfg.data_root) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            launch::refused_root_owned("another engine owns this data root");
+            eprintln!("orgtree-engine: data root is owned by another engine; refusing");
+            return ExitCode::from(3);
+        }
+        Err(e) => {
+            eprintln!("orgtree-engine: could not lock the data root: {e:#}");
+            return ExitCode::from(1);
+        }
+    };
+    let (log_guards, log_file) = trace::init(&cfg, &lock);
     tracing::info!(pid = std::process::id(), root = %cfg.data_root_id, log = %log_file.display(),
                    version = env!("CARGO_PKG_VERSION"), build = if trace::RELEASE_BUILD { "release" } else { "dev" },
                    "engine starting");
     rig::announce();
     winproc::install_root_job();
-    let lock = match launch::RootLock::acquire(&cfg.data_root) {
-        Ok(Some(lock)) => lock,
-        Ok(None) => {
-            launch::refused_root_owned("another engine owns this data root");
-            tracing::warn!("data root is owned by another engine; refusing");
-            return ExitCode::from(3);
-        }
-        Err(e) => {
-            tracing::error!(error = %format!("{e:#}"), "could not lock the data root");
-            return ExitCode::from(1);
-        }
-    };
     launch::progress("engine-start", &cfg.data_root_id);
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -182,6 +185,9 @@ fn serve(standalone: bool) -> ExitCode {
     // Managed engines publish their own descriptor. Remove only that owner's
     // file while the root lock still excludes any replacement publisher.
     host::remove_descriptor(&descriptor_root);
+    // Flush and close the active engine log before releasing the root lock so
+    // the next owner never races with this process's writer handle.
+    drop(log_guards);
     drop(lock);
     code
 }

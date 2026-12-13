@@ -1245,6 +1245,100 @@ fn owned(name: &str) -> bool {
         || (rest.len() == 1 + 32 + 3 && rest[0] == b'.' && rest.ends_with(b".gz") && rest[1..33].iter().all(u8::is_ascii_hexdigit))
 }
 
+fn is_session_log(name: &str) -> bool {
+    name.len() == 23 && owned(name)
+}
+
+#[cfg(windows)]
+fn remove_inactive_session_log(path: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileDispositionInfo, SetFileInformationByHandle, FILE_DISPOSITION_INFO,
+        FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    const DELETE_ACCESS: u32 = 0x0001_0000;
+    // Open with DELETE access and share_mode(0) so ANY currently-open handle
+    // (including an incumbent writer opened with Rust's default FILE_SHARE_DELETE)
+    // fails the open with ERROR_SHARING_VIOLATION before delete disposition is
+    // ever set, never marking an active log DELETE_PENDING.
+    let file = std::fs::OpenOptions::new()
+        .access_mode(DELETE_ACCESS)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle() as _,
+            FileDispositionInfo,
+            (&info as *const FILE_DISPOSITION_INFO).cast(),
+            std::mem::size_of_val(&info) as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn remove_inactive_session_log(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    // Skip any session .log held open by an active LogFile writer (shared flock).
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    match file.try_lock() {
+        Ok(()) => {
+            let res = std::fs::remove_file(path);
+            drop(file);
+            res
+        }
+        Err(std::fs::TryLockError::WouldBlock) => Err(std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "session log is held open by an active writer",
+        )),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
+fn remove_owned_file(path: &Path, session_log: bool) -> std::io::Result<()> {
+    if session_log {
+        remove_inactive_session_log(path)
+    } else {
+        std::fs::remove_file(path)
+    }
+}
+
+fn open_log_file(path: &Path, truncate: bool) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true);
+    if truncate {
+        opts.write(true).truncate(true);
+    } else {
+        opts.append(true);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+        // Omit FILE_SHARE_DELETE while open so external deletes cannot mark an
+        // active log DELETE_PENDING while readers and rollover remain compatible.
+        opts.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+    }
+    let file = opts.open(path)?;
+    #[cfg(not(windows))]
+    {
+        // Shared advisory flock lets rollover open the truncated replacement
+        // before dropping the prior handle while prune's exclusive try_lock
+        // detects any active writer.
+        let _ = file.try_lock_shared();
+    }
+    Ok(file)
+}
+
 fn is_active(dir: &Path, entry_path: &Path, entry_name: &std::ffi::OsStr, active: Option<&Path>) -> bool {
     let Some(act) = active else { return false };
     if entry_path == act {
@@ -1317,7 +1411,7 @@ fn prune_with(dir: &Path, active: Option<&Path>, now: SystemTime, max_age: Durat
         let modified = md.modified().ok();
         if let (Some(c), Some(m)) = (cutoff, modified) {
             if m < c {
-                match std::fs::remove_file(&p) {
+                match remove_owned_file(&p, is_session_log(&name)) {
                     Ok(()) => continue,
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
                     Err(_) => {
@@ -1345,11 +1439,11 @@ fn prune_with(dir: &Path, active: Option<&Path>, now: SystemTime, max_age: Durat
         }
         .then_with(|| a.1.cmp(&b.1))
     });
-    for (_, _, p, size) in kept {
+    for (_, name, p, size) in kept {
         if total <= max_bytes {
             break;
         }
-        match std::fs::remove_file(&p) {
+        match remove_owned_file(&p, is_session_log(&name)) {
             Ok(()) => total = total.saturating_sub(size),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => total = total.saturating_sub(size),
             Err(_) => {}
@@ -1368,7 +1462,7 @@ pub struct LogFile {
 
 impl LogFile {
     pub fn open(path: PathBuf) -> std::io::Result<LogFile> {
-        let file = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
+        let file = open_log_file(&path, false)?;
         let size = file.metadata().map(|m| m.len()).unwrap_or(0);
         Ok(LogFile { path, file, size, next_roll: Instant::now() + Duration::from_secs(24 * 3600) })
     }
@@ -1393,7 +1487,7 @@ impl LogFile {
         let _ = std::fs::remove_file(&tmp);
         if ok.is_ok() {
             // a failed archive keeps the original: never destroy the log we meant to keep
-            if let Ok(f) = std::fs::OpenOptions::new().create(true).write(true).truncate(true).open(&self.path) {
+            if let Ok(f) = open_log_file(&self.path, true) {
                 self.file = f;
                 self.size = 0;
             }
@@ -1420,8 +1514,12 @@ impl std::io::Write for LogFile {
 }
 
 /// Start the log: `<data>\diagnostics\logs\<start time>.log`. Returns the
-/// writer guard (flushes on drop) and the file's path.
-pub fn init(cfg: &crate::config::Config) -> (Vec<tracing_appender::non_blocking::WorkerGuard>, PathBuf) {
+/// writer guard (flushes on drop) and the file's path. Requires a held
+/// `RootLock` so rejected same-root launches can never open or prune logs.
+pub fn init(
+    cfg: &crate::config::Config,
+    _root_lock: &crate::launch::RootLock,
+) -> (Vec<tracing_appender::non_blocking::WorkerGuard>, PathBuf) {
     use tracing_subscriber::prelude::*;
     if let Some(on) = pinned() {
         set_verbose(on);
