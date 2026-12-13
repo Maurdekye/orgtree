@@ -367,18 +367,18 @@ configTest('disconnected Codex tiers stay visible and explain why disabled',
     assert.equal(option(el, 'haiku').disabled, false)
   })
 
-configTest('headless Codex requires an API-key login', async (mount) => {
-  const blocked = await mount({ tree: tree({ headless: true }) })
-  assert.equal(option(blocked.el, 'sol').disabled, true)
-  assert.match(option(blocked.el, 'sol').textContent ?? '', /API-key login/)
+configTest('headless org still allows subscription Codex tiers (2026-09-12 decoupling)', async (mount) => {
+  const sub = await mount({ tree: tree({ headless: true }) })
+  assert.equal(option(sub.el, 'sol').disabled, false)
+  assert.doesNotMatch(option(sub.el, 'sol').textContent ?? '', /API-key login/)
 
-  const allowed = await mount({
+  const keyed = await mount({
     tree: tree({ headless: true }),
     provider: provider({ status: {
       installed: true, connected: true, kind: 'api-key',
     } }),
   })
-  assert.equal(option(allowed.el, 'sol').disabled, false)
+  assert.equal(option(keyed.el, 'sol').disabled, false)
 })
 
 configTest('a grandfathered current tier remains a truthful no-op',

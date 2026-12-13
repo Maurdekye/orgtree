@@ -314,6 +314,35 @@ test('account fallback org default starts off and toggles independently of auto-
   assert.deepEqual(request.body, { account_fallback_default: true })
 })
 
+test('headless mode toggle in Autonomy saves immediately and shows the overseer eye hint', async t => {
+  const seen: { method: string; path: string; body: unknown }[] = []
+  const old = g.fetch
+  stubFetch(seen)
+  const off = await mountOrg({ headless: false })
+  t.after(async () => { await off.view.unmount(); g.fetch = old })
+  await open(off.view.el, 'Autonomy')
+  const box = off.view.el.querySelector<HTMLInputElement>('input[aria-label="Headless — this org runs with no user present"]')
+  assert.ok(box, 'headless toggle switch must render in Autonomy')
+  assert.equal(box.checked, false)
+  assert.doesNotMatch(off.view.el.textContent ?? '', /grey with an empty eye/i)
+  await inAct(async () => { box.click(); await flush() })
+  const onReq = seen.find(x => x.method === 'POST' && x.path.endsWith('/settings'))
+  assert.deepEqual(onReq?.body, { headless: true })
+  await off.view.unmount()
+
+  seen.length = 0
+  const on = await mountOrg({ headless: true })
+  t.after(async () => { await on.view.unmount() })
+  await open(on.view.el, 'Autonomy')
+  const onBox = on.view.el.querySelector<HTMLInputElement>('input[aria-label="Headless — this org runs with no user present"]')
+  assert.ok(onBox)
+  assert.equal(onBox.checked, true)
+  assert.match(on.view.el.textContent ?? '', /grey with an empty eye/i)
+  await inAct(async () => { onBox.click(); await flush() })
+  const offReq = seen.find(x => x.method === 'POST' && x.path.endsWith('/settings'))
+  assert.deepEqual(offReq?.body, { headless: false })
+})
+
 test('⑦  Hire defaults displays current registered MCP servers while wildcard is checked and switches to checklist on uncheck', async () => {
   const seen: { method: string; path: string; body: unknown }[] = []
   const registered = ['filesystem', 'github', 'memory']
