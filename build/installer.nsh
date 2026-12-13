@@ -1,3 +1,36 @@
+!ifdef ORGTREE_DEFINE_UNINSTALL_GUARD
+  !undef ORGTREE_DEFINE_UNINSTALL_GUARD
+  # Replaces electron-builder's stock `!macro uninstallOldVersion` right before
+  # `installSection.nsh:52-58` runs, via `!macroundef` + self-include from
+  # `customCheckAppRunning`. `SHELL_CONTEXT` keeps the exact stock call.
+  # `HKEY_CURRENT_USER` (only expanded inside `${if} $installMode == "all"`)
+  # is skipped whenever alternate-admin UAC is active (so the approving
+  # administrator's separate per-user install is preserved) or when the
+  # invoking user had no per-user installation recorded in outer preInit.
+  # ClearErrors + $R0=0 run AFTER OrgLog so an unwritable installer log cannot
+  # leave a stale NSIS error flag for `customUnInstallCheckCurrentUser`.
+  !macro uninstallOldVersion ROOT_KEY
+    !if "${ROOT_KEY}" == "HKEY_CURRENT_USER"
+      ${if} $OrgPrevPerUserAltAdmin == "1"
+        !insertmacro OrgLog "prev-peruser-skip-admin-hkcu" "skipping stock HKEY_CURRENT_USER uninstall under alternate-admin UAC to preserve the approving administrator's separate per-user install"
+        ClearErrors
+        Push 0
+        Pop $R0
+      ${elseif} $OrgPrevPerUserDir == ""
+        !insertmacro OrgLog "prev-peruser-skip-empty-hkcu" "skipping stock HKEY_CURRENT_USER uninstall because no per-user installation was recorded for the invoking user"
+        ClearErrors
+        Push 0
+        Pop $R0
+      ${else}
+        Push "${ROOT_KEY}"
+        Call uninstallOldVersion
+      ${endif}
+    !else
+      Push "${ROOT_KEY}"
+      Call uninstallOldVersion
+    !endif
+  !macroend
+!else
 # No task operation in customInit: mode and final directory are not selected.
 # ORGTREE_DEV_CHANNEL (defined by installer-dev.nsh for `npm run package:dev`)
 # builds the same installer for the side-by-side development identity, with the
@@ -1417,6 +1450,44 @@ orgtreeSilentElevateDone:
     Pop $0
   FunctionEnd
 
+  Function orgtreeReadInnerPerUserDir
+    Push $0
+    Push $1
+    Push $2
+    ReadRegStr $0 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+    ${if} $0 == ""
+      ReadRegStr $1 HKCU "${UNINSTALL_REGISTRY_KEY}" UninstallString
+      !ifdef UNINSTALL_REGISTRY_KEY_2
+        ${if} $1 == ""
+          ReadRegStr $1 HKCU "${UNINSTALL_REGISTRY_KEY_2}" UninstallString
+        ${endif}
+      !endif
+      ${if} $1 != ""
+        Push $1
+        Call orgtreeExtractExePath
+        Pop $2
+        ${if} $2 != ""
+          Push $2
+          Call orgtreeParentDir
+          Pop $0
+        ${endif}
+      ${endif}
+    ${endif}
+    ${if} $0 != ""
+      Push $0
+      ClearErrors
+      GetFullPathName $0 $0
+      ${if} $0 == ""
+        Pop $0
+      ${else}
+        Pop $1
+      ${endif}
+    ${endif}
+    Pop $2
+    Pop $1
+    Exch $0
+  FunctionEnd
+
   Function orgtreeCheckPrevPerUserUninstallerAsUser
     StrCpy $0 "0"
     ${if} $OrgPrevPerUserUninstall != ""
@@ -1527,6 +1598,9 @@ orgtreeSilentElevateDone:
       Return
     ${endif}
     ReadRegStr $2 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+    ${if} $2 == ""
+      ReadRegStr $2 HKCU "${UNINSTALL_REGISTRY_KEY}" UninstallString
+    ${endif}
     ${if} $2 != ""
       StrCpy $0 "1"
       StrCpy $1 "registry-still-present"
@@ -1563,6 +1637,9 @@ orgtreeSilentElevateDone:
       StrCpy $2 "exe-still-present"
     ${else}
       ReadRegStr $3 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+      ${if} $3 == ""
+        ReadRegStr $3 HKCU "${UNINSTALL_REGISTRY_KEY}" UninstallString
+      ${endif}
       ${if} $3 != ""
         StrCpy $2 "registry-still-present"
       ${endif}
@@ -1725,34 +1802,29 @@ orgtreeSilentElevateDone:
           Quit
         ${endif}
         StrCpy $OrgPrevPerUserAltAdmin "0"
-        ${if} $OrgPrevPerUserDir != ""
-          ${if} ${UAC_IsInnerInstance}
-            nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "[Console]::Write([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)"'
-            Pop $0
-            Pop $OrgInnerSid
-            ${StrTrimNewLines} $OrgInnerSid $OrgInnerSid
-            ${if} $0 != 0
-              StrCpy $OrgInnerSid ""
-            ${endif}
-            ReadRegStr $2 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
-            ${if} $2 != ""
-              Push $2
-              ClearErrors
-              GetFullPathName $2 $2
-              ${if} $2 == ""
-                Pop $2
-              ${else}
-                Pop $3
-              ${endif}
-            ${endif}
-            ${if} $OrgInnerSid == ""
-            ${orif} $BootOperatorSid == ""
-            ${orif} $OrgInnerSid != $BootOperatorSid
-            ${orif} $2 != $OrgPrevPerUserDir
+        ${if} ${UAC_IsInnerInstance}
+          nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "[Console]::Write([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)"'
+          Pop $0
+          Pop $OrgInnerSid
+          ${StrTrimNewLines} $OrgInnerSid $OrgInnerSid
+          ${if} $0 != 0
+            StrCpy $OrgInnerSid ""
+          ${endif}
+          ${if} $OrgInnerSid == ""
+          ${orif} $BootOperatorSid == ""
+          ${orif} $OrgInnerSid != $BootOperatorSid
+            StrCpy $OrgPrevPerUserAltAdmin "1"
+            !insertmacro OrgLog "prev-peruser-alt-admin" "elevated account [$OrgInnerSid] differs from operator [$BootOperatorSid]"
+          ${elseif} $OrgPrevPerUserDir != ""
+            Call orgtreeReadInnerPerUserDir
+            Pop $2
+            ${if} $2 != $OrgPrevPerUserDir
               StrCpy $OrgPrevPerUserAltAdmin "1"
-              !insertmacro OrgLog "prev-peruser-alt-admin" "elevated account [$OrgInnerSid] differs from operator [$BootOperatorSid] or inner HKCU [$2] != [$OrgPrevPerUserDir]"
+              !insertmacro OrgLog "prev-peruser-alt-admin" "inner HKCU [$2] != outer [$OrgPrevPerUserDir]"
             ${endif}
           ${endif}
+        ${endif}
+        ${if} $OrgPrevPerUserDir != ""
           # Verify the old per-user uninstaller exists BEFORE closing the app,
           # touching boot tasks, or copying any files.
           StrCpy $0 "0"
@@ -1814,6 +1886,24 @@ orgtreeSilentElevateDone:
 # existing current-user running-app behavior.
 !macro customCheckAppRunning
   !ifndef BUILD_UNINSTALLER
+  !ifndef ORGTREE_DEV_CHANNEL
+    # `installSection.nsh` expands `CHECK_APP_RUNNING` at compile time directly
+    # before `!insertmacro uninstallOldVersion SHELL_CONTEXT` /
+    # `HKEY_CURRENT_USER`, after `installUtil.nsh` has defined the stock macro.
+    # Replace the macro here so alternate-admin UAC never uninstalls the
+    # approving administrator's separate per-user copy. Note: NSIS 3.04 stores
+    # all macros in one GrowBuf (`m_macros`); this is safe because electron-
+    # builder includes `build/installer.nsh` (`customCheckAppRunning`) and
+    # `allowOnlyOneInstallerInstance.nsh` (`CHECK_APP_RUNNING`) BEFORE
+    # `installer.nsi:91` (`installUtil.nsh`, `uninstallOldVersion`), so
+    # `!macroundef uninstallOldVersion` only shrinks bytes AFTER both active
+    # macros.
+    !ifmacrodef uninstallOldVersion
+      !macroundef uninstallOldVersion
+      !define ORGTREE_DEFINE_UNINSTALL_GUARD
+      !include "${PROJECT_DIR}\build\installer.nsh"
+    !endif
+  !endif
   ${if} $OrgUpgradeSelected == "1"
     Call orgtreeCloseForUpgrade
     Pop $0
@@ -1908,7 +1998,18 @@ orgtreeSilentElevateDone:
 !macroend
 !macro customInstall
   !ifndef ORGTREE_DEV_CHANNEL
-  !insertmacro orgtreeRemoveLegacyShortcuts
+  ${if} $installMode == "all"
+  ${andif} $OrgPrevPerUserAltAdmin == "1"
+    # Under alternate-admin UAC, `SetShellVarContext current` points at the
+    # approving administrator's Start Menu rather than the invoking user's.
+    # Clean only the all-users legacy shortcuts here; any prior per-user
+    # shortcuts for the invoking user were cleaned under their outer token.
+    SetShellVarContext all
+    Delete "$SMPROGRAMS\Orgtree v2.lnk"
+    Delete "$SMPROGRAMS\Orgtree\Orgtree v2.lnk"
+  ${else}
+    !insertmacro orgtreeRemoveLegacyShortcuts
+  ${endif}
   !endif
   !ifndef ORGTREE_DEV_CHANNEL
   ${if} $installMode == "all"
@@ -1977,3 +2078,4 @@ orgtreeSilentElevateDone:
   ${endif}
   !endif
 !macroend
+!endif
