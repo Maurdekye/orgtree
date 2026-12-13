@@ -180,6 +180,9 @@ pub fn reading_selected(
                 "unit": c.unit,
             });
         }
+        if let Some(eu) = crate::usage::parse_extra_usage(raw) {
+            out["extra_usage"] = eu.to_json();
+        }
     }
     if raw["mode"] == "apikey" {
         out["quota"] = json!("unsupported");

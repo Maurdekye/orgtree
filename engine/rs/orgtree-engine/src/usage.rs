@@ -372,6 +372,238 @@ pub(crate) fn parse_credits(v: &Value) -> Option<CreditsInfo> {
     })
 }
 
+/// Parsed Claude subscription extra-usage block (`enabled`, spent amount, monthly limit,
+/// utilization percent, currency, optional reset). Display-only: never alters Claude placement,
+/// `at_limit`, `has_room`, or freeze/thaw rules.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ExtraUsageInfo {
+    pub enabled: bool,
+    pub used: Option<f64>,
+    pub monthly_limit: Option<f64>,
+    pub utilization: Option<f64>,
+    pub currency: String,
+    pub resets_at: Option<String>,
+}
+
+impl ExtraUsageInfo {
+    #[nolog]
+    pub(crate) fn to_json(&self) -> Value {
+        json!({
+            "enabled": self.enabled,
+            "used": self.used,
+            "monthly_limit": self.monthly_limit,
+            "utilization": self.utilization,
+            "currency": self.currency,
+            "resets_at": self.resets_at,
+        })
+    }
+}
+
+/// Parse an Anthropic money object `{amount_minor, currency, exponent}` into major currency units.
+#[nolog]
+fn parse_money(v: &Value) -> Option<(f64, String)> {
+    if !v.is_object() {
+        return None;
+    }
+    let minor = v["amount_minor"].as_f64().filter(|n| n.is_finite())?;
+    let exp = v["exponent"].as_u64().filter(|&e| e <= 6)?;
+    let currency = v["currency"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .chars()
+        .take(16)
+        .collect::<String>()
+        .to_uppercase();
+    let amount = minor / 10_f64.powi(exp as i32);
+    amount.is_finite().then_some((amount, currency))
+}
+
+#[nolog]
+fn parse_currency(v: &Value) -> Option<String> {
+    v.as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(16).collect::<String>().to_uppercase())
+}
+
+/// Parse a Claude `extra_usage` object (either the raw Anthropic `/api/oauth/usage` cents shape
+/// `{is_enabled, used_credits, monthly_limit, utilization}` or the normalized cached shape
+/// `{enabled, used, monthly_limit, utilization, currency, resets_at}`).
+#[nolog]
+fn parse_extra_usage_block(eu: &Value) -> Option<ExtraUsageInfo> {
+    if !eu.is_object() {
+        return None;
+    }
+    let raw_cents = eu.get("is_enabled").is_some() || eu.get("used_credits").is_some();
+    let enabled = eu["is_enabled"].as_bool().or_else(|| eu["enabled"].as_bool())?;
+    let mut currency = parse_currency(&eu["currency"]);
+    if !enabled {
+        return Some(ExtraUsageInfo {
+            enabled: false,
+            used: None,
+            monthly_limit: None,
+            utilization: None,
+            currency: currency.unwrap_or_else(|| "USD".into()),
+            resets_at: None,
+        });
+    }
+    let used = if let Some((a, c)) = parse_money(&eu["used_credits"]).or_else(|| parse_money(&eu["used"])) {
+        if currency.is_none() {
+            currency = Some(c);
+        }
+        (a >= 0.0).then_some(a)
+    } else if raw_cents {
+        eu["used_credits"]
+            .as_f64()
+            .filter(|n| n.is_finite() && *n >= 0.0)
+            .map(|c| c / 100.0)
+    } else {
+        eu["used"].as_f64().filter(|n| n.is_finite() && *n >= 0.0)
+    };
+    let monthly_limit = if let Some((a, c)) = parse_money(&eu["monthly_limit"])
+        .or_else(|| parse_money(&eu["limit"]))
+        .or_else(|| parse_money(&eu["cap"]))
+    {
+        if currency.is_none() {
+            currency = Some(c);
+        }
+        (a > 0.0).then_some(a)
+    } else if raw_cents {
+        eu["monthly_limit"]
+            .as_f64()
+            .filter(|n| n.is_finite() && *n > 0.0)
+            .map(|c| c / 100.0)
+    } else {
+        eu["monthly_limit"]
+            .as_f64()
+            .filter(|n| n.is_finite() && *n > 0.0)
+    };
+    let utilization = eu["utilization"]
+        .as_f64()
+        .or_else(|| eu["percent"].as_f64())
+        .filter(|p| p.is_finite() && *p >= 0.0)
+        .or_else(|| match (used, monthly_limit) {
+            (Some(u), Some(l)) if l > 0.0 => Some((u / l) * 100.0),
+            _ => None,
+        });
+    let resets_at = eu["resets_at"]
+        .as_str()
+        .and_then(crate::util::parse_ts)
+        .map(iso);
+    Some(ExtraUsageInfo {
+        enabled: true,
+        used,
+        monthly_limit,
+        utilization,
+        currency: currency.unwrap_or_else(|| "USD".into()),
+        resets_at,
+    })
+}
+
+/// Parse the modern Claude `/api/oauth/usage` `spend` object (`enabled`, `used`, `limit`/`cap`,
+/// `percent`, optional `resets_at`). Requires boolean `enabled` so API-key metering `spend` rows
+/// never match.
+#[nolog]
+fn parse_claude_spend_extra_usage(spend: &Value) -> Option<ExtraUsageInfo> {
+    if !spend.is_object() {
+        return None;
+    }
+    let enabled = spend["enabled"].as_bool()?;
+    let mut currency = parse_currency(&spend["currency"]);
+    if !enabled {
+        if let Some((_, c)) = parse_money(&spend["used"])
+            .or_else(|| parse_money(&spend["limit"]))
+            .or_else(|| parse_money(&spend["cap"]))
+        {
+            if currency.is_none() {
+                currency = Some(c);
+            }
+        }
+        return Some(ExtraUsageInfo {
+            enabled: false,
+            used: None,
+            monthly_limit: None,
+            utilization: None,
+            currency: currency.unwrap_or_else(|| "USD".into()),
+            resets_at: None,
+        });
+    }
+    let used = if let Some((a, c)) = parse_money(&spend["used"]) {
+        if currency.is_none() {
+            currency = Some(c);
+        }
+        (a >= 0.0).then_some(a)
+    } else {
+        spend["used"].as_f64().filter(|n| n.is_finite() && *n >= 0.0)
+    };
+    let monthly_limit = if let Some((a, c)) = parse_money(&spend["limit"]).or_else(|| parse_money(&spend["cap"])) {
+        if currency.is_none() {
+            currency = Some(c);
+        }
+        (a > 0.0).then_some(a)
+    } else {
+        spend["limit"]
+            .as_f64()
+            .or_else(|| spend["cap"].as_f64())
+            .filter(|n| n.is_finite() && *n > 0.0)
+    };
+    let utilization = spend["percent"]
+        .as_f64()
+        .or_else(|| spend["utilization"].as_f64())
+        .filter(|p| p.is_finite() && *p >= 0.0)
+        .or_else(|| match (used, monthly_limit) {
+            (Some(u), Some(l)) if l > 0.0 => Some((u / l) * 100.0),
+            _ => None,
+        });
+    let resets_at = spend["resets_at"]
+        .as_str()
+        .and_then(crate::util::parse_ts)
+        .map(iso);
+    Some(ExtraUsageInfo {
+        enabled: true,
+        used,
+        monthly_limit,
+        utilization,
+        currency: currency.unwrap_or_else(|| "USD".into()),
+        resets_at,
+    })
+}
+
+/// Extract Claude prepaid usage credits from `/api/oauth/usage` `spend.balance`
+/// (supporting both the measured `{amount_minor, currency, exponent}` money object
+/// and a plain positive float).
+#[nolog]
+fn claude_credits(raw: &Value) -> Option<Value> {
+    let bal = raw.pointer("/spend/balance")?;
+    if let Some((amount, currency)) = parse_money(bal) {
+        if amount > 0.0 {
+            return Some(json!({ "balance": amount, "unit": currency, "unlimited": false }));
+        }
+        return None;
+    }
+    let amount = bal.as_f64().filter(|b| b.is_finite() && *b > 0.0)?;
+    let unit = raw
+        .pointer("/spend/currency")
+        .and_then(parse_currency)
+        .unwrap_or_else(|| "USD".into());
+    Some(json!({ "balance": amount, "unit": unit, "unlimited": false }))
+}
+
+/// Extract Claude subscription extra usage from `/api/oauth/usage` (`extra_usage` or `spend`).
+#[nolog]
+fn claude_extra_usage(raw: &Value) -> Option<Value> {
+    parse_extra_usage_block(&raw["extra_usage"])
+        .or_else(|| parse_claude_spend_extra_usage(&raw["spend"]))
+        .map(|info| info.to_json())
+}
+
+/// Read the cached `extra_usage` block on a usage reading (used by the turn board and `orgtree_usage`).
+#[nolog]
+pub(crate) fn parse_extra_usage(v: &Value) -> Option<ExtraUsageInfo> {
+    parse_extra_usage_block(&v["extra_usage"])
+}
+
 /// Whether an OpenAI/Codex usage reading carries extra credits (unlimited or balance > 0).
 /// Under the 2026-12-08 implementation decision, extra credits count as room even while
 /// the 7-day plan bar reads 100% (no warning, preferred for placement, thaws frozen seats).
@@ -1193,15 +1425,7 @@ async fn fetch_claude(dir: &Path) -> Value {
     match status {
         200 => {
             let raw: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-            let mut out = json!({ "available": true, "limits": claude_limits(&raw), "observed_at": iso(Utc::now()) });
-            if !plan.is_empty() {
-                out["plan"] = json!(plan);
-            }
-            if let Some(b) = raw.pointer("/spend/balance").and_then(Value::as_f64).filter(|b| *b > 0.0) {
-                out["credits"] = json!({ "balance": b, "unit": raw.pointer("/spend/currency").and_then(Value::as_str).unwrap_or("USD"),
-                                         "unlimited": false });
-            }
-            out
+            parse_claude_usage(&raw, &plan, iso(Utc::now()))
         }
         429 => {
             let secs = retry.unwrap_or(60).clamp(1, 6 * 3600);
@@ -1225,6 +1449,22 @@ fn merge(out: &mut Value, extra: Value) {
     if let (Some(o), Value::Object(e)) = (out.as_object_mut(), extra) {
         o.extend(e);
     }
+}
+
+/// Normalize a 200 `/api/oauth/usage` body into Orgtree's cached Claude reading.
+#[nolog]
+fn parse_claude_usage(raw: &Value, plan: &str, observed_at: String) -> Value {
+    let mut out = json!({ "available": true, "limits": claude_limits(raw), "observed_at": observed_at });
+    if !plan.is_empty() {
+        out["plan"] = json!(plan);
+    }
+    if let Some(credits) = claude_credits(raw) {
+        out["credits"] = credits;
+    }
+    if let Some(extra) = claude_extra_usage(raw) {
+        out["extra_usage"] = extra;
+    }
+    out
 }
 
 /// `limits[]` (or the older flat five_hour / seven_day pair) as usage bars.
@@ -2578,6 +2818,57 @@ fn format_credits_amount(info: &CreditsInfo) -> String {
     }
 }
 
+#[nolog]
+fn format_currency_exact(n: f64, currency: &str) -> String {
+    let rounded = format!("{n:.2}");
+    let num = if let Some((whole, frac)) = rounded.split_once('.') {
+        if let Ok(w) = whole.parse::<u64>() {
+            format!("{}.{frac}", format_u64_commas(w))
+        } else {
+            rounded
+        }
+    } else {
+        rounded
+    };
+    match currency {
+        "USD" => format!("${num}"),
+        "EUR" => format!("€{num}"),
+        "GBP" => format!("£{num}"),
+        u => format!("{num} {u}"),
+    }
+}
+
+#[nolog]
+fn format_extra_usage_amount(eu: &ExtraUsageInfo) -> String {
+    match (eu.used, eu.monthly_limit) {
+        (Some(u), Some(l)) => format!(
+            "{} of {}",
+            format_currency_exact(u, &eu.currency),
+            format_currency_exact(l, &eu.currency)
+        ),
+        (Some(u), None) => format!("{} used", format_currency_exact(u, &eu.currency)),
+        (None, Some(l)) => format!("limit {}", format_currency_exact(l, &eu.currency)),
+        (None, None) => "-".into(),
+    }
+}
+
+#[nolog]
+fn amount_band(b: f64) -> String {
+    if !b.is_finite() || b <= 0.0 {
+        return "0".into();
+    }
+    if b < 1.0 {
+        return "<1".into();
+    }
+    if b >= 1e15 {
+        return format!("e{}", b.log10().floor() as i32);
+    }
+    let pow10 = 10_f64.powi(b.log10().floor() as i32);
+    let step = (pow10 / 2.0).max(1.0);
+    let bucket = ((b / step).floor() * step) as u64;
+    bucket.to_string()
+}
+
 /// Coarse credit band for board delta detection: funded vs unfunded and
 /// finite vs unlimited are always material, while per-cent / per-turn micro
 /// ticks inside a magnitude band do not resend the board.
@@ -2589,16 +2880,7 @@ fn credit_band(info: &CreditsInfo) -> String {
     let Some(b) = info.balance.filter(|b| b.is_finite() && *b > 0.0) else {
         return "none".into();
     };
-    if b < 1.0 {
-        return "<1".into();
-    }
-    if b >= 1e15 {
-        return format!("e{}", b.log10().floor() as i32);
-    }
-    let pow10 = 10_f64.powi(b.log10().floor() as i32);
-    let step = (pow10 / 2.0).max(1.0);
-    let bucket = ((b / step).floor() * step) as u64;
-    bucket.to_string()
+    amount_band(b)
 }
 
 /// A usage window's length in seconds, by its kind: a reset must move into
@@ -2811,6 +3093,50 @@ fn turn_board_parts(engine: &Engine, provider: &str, account: Option<&str>, tier
             key_lines.push(format!("{lane}|credits|{}|{band}|{freshness}", info.unit));
             row_ids.push(format!("{lane}|credits"));
         }
+        if *lane_provider == crate::providers::catalog::CLAUDE {
+            if let Some(eu) = parse_extra_usage(&reading).filter(|eu| eu.enabled) {
+                let used = eu
+                    .utilization
+                    .map(|p| format!("{}%", p.round() as i64))
+                    .unwrap_or_else(|| "-".into());
+                let amount = format_extra_usage_amount(&eu);
+                let reset = match eu.resets_at.as_deref().and_then(crate::util::parse_ts) {
+                    Some(t) => format!("{} (in {})", iso(t), countdown((t - now).num_seconds())),
+                    None => "-".into(),
+                };
+                let spent = eu.utilization.is_some_and(|p| p >= 100.0)
+                    || matches!((eu.used, eu.monthly_limit), (Some(u), Some(l)) if l > 0.0 && u >= l);
+                let state = if spent { "limited" } else { "ok" };
+                let span = reset_span("monthly");
+                let reset_at = eu
+                    .resets_at
+                    .as_deref()
+                    .and_then(crate::util::parse_ts)
+                    .map(|t| ((t.timestamp() + 30) / 60 * 60 + span / 2).div_euclid(span));
+                let reset_passed = is_passed_reset(eu.resets_at.as_deref(), 0, now);
+                let pct_band = eu
+                    .utilization
+                    .map(|p| ((p / 5.0).floor() * 5.0) as i64)
+                    .map(|b| b.to_string())
+                    .unwrap_or_else(|| "-".into());
+                let limit_band = eu.monthly_limit.map(amount_band).unwrap_or_else(|| "-".into());
+                let used_band = if eu.utilization.is_none() {
+                    eu.used.map(amount_band).unwrap_or_else(|| "-".into())
+                } else {
+                    "-".into()
+                };
+                let mut line = format!("{lane}{star} | extra usage | {used} | {amount} | {reset} | {observed} | {state}");
+                if reset_passed {
+                    line.push_str("; reset passed, awaiting reading");
+                }
+                lines.push(line);
+                key_lines.push(format!(
+                    "{lane}|extra_usage|{}|{pct_band}|{limit_band}|{used_band}|{reset_at:?}|{state}|{freshness}|{reset_passed}",
+                    eu.currency
+                ));
+                row_ids.push(format!("{lane}|extra_usage"));
+            }
+        }
     }
     // an OpenRouter key is listed above under its lane, not again here
     for a in registered.iter().filter(|a| a.is_apikey() && a.provider != "openrouter") {
@@ -2951,6 +3277,84 @@ mod wham_tests {
     #[test]
     fn no_rate_limits_is_not_available() {
         assert_eq!(codex_limits(&wham_rate_limits(&json!({ "plan_type": "free" })))["available"], json!(false));
+    }
+
+    #[test]
+    fn claude_oauth_usage_parses_extra_usage_cents_and_spend_money_objects() {
+        let obs = "2026-12-13T15:00:00.000Z".to_string();
+        // 1. Flat /api/oauth/usage with extra_usage in cents.
+        let raw_eu = json!({
+            "five_hour": { "utilization": 12.0, "resets_at": "2026-12-13T20:00:00Z" },
+            "seven_day": { "utilization": 100.0, "resets_at": "2026-12-20T00:00:00Z" },
+            "extra_usage": {
+                "is_enabled": true,
+                "monthly_limit": 5000,
+                "used_credits": 1240,
+                "utilization": 24.8,
+                "resets_at": "2027-01-01T00:00:00Z"
+            }
+        });
+        let parsed = super::parse_claude_usage(&raw_eu, "max", obs.clone());
+        assert_eq!(
+            parsed["extra_usage"],
+            json!({
+                "enabled": true, "used": 12.4, "monthly_limit": 50.0,
+                "utilization": 24.8, "currency": "USD", "resets_at": "2027-01-01T00:00:00.000Z"
+            })
+        );
+        assert!(parsed.get("credits").is_none());
+
+        // 2. Derived utilization when null and both used_credits + monthly_limit are given;
+        //    never invented when used_credits or monthly_limit is null.
+        let derived = super::parse_claude_usage(
+            &json!({"extra_usage": {"is_enabled": true, "monthly_limit": 5000, "used_credits": 1250, "utilization": null}}),
+            "", obs.clone(),
+        );
+        assert_eq!(derived["extra_usage"]["utilization"], json!(25.0));
+        let uncapped = super::parse_claude_usage(
+            &json!({"extra_usage": {"is_enabled": true, "monthly_limit": null, "used_credits": 1240, "utilization": null}}),
+            "", obs.clone(),
+        );
+        assert_eq!(uncapped["extra_usage"]["used"], json!(12.4));
+        assert_eq!(uncapped["extra_usage"]["monthly_limit"], serde_json::Value::Null);
+        assert_eq!(uncapped["extra_usage"]["utilization"], serde_json::Value::Null);
+
+        // 3. Modern limits[] + spend shape with {amount_minor, currency, exponent} money objects.
+        let raw_spend = json!({
+            "limits": [],
+            "spend": {
+                "enabled": true,
+                "used": { "amount_minor": 1240, "currency": "usd", "exponent": 2 },
+                "limit": { "amount_minor": 5000, "currency": "usd", "exponent": 2 },
+                "percent": 24.8,
+                "balance": { "amount_minor": 50000, "currency": "usd", "exponent": 2 }
+            }
+        });
+        let parsed_spend = super::parse_claude_usage(&raw_spend, "max", obs.clone());
+        assert_eq!(
+            parsed_spend["extra_usage"],
+            json!({
+                "enabled": true, "used": 12.4, "monthly_limit": 50.0,
+                "utilization": 24.8, "currency": "USD", "resets_at": null
+            })
+        );
+        assert_eq!(
+            parsed_spend["credits"],
+            json!({ "balance": 500.0, "unit": "USD", "unlimited": false })
+        );
+
+        // 4. Disabled spend (measured 2026-10-01 shape) and missing block.
+        let off = super::parse_claude_usage(
+            &json!({"spend": {"enabled": false, "used": {"amount_minor": 0, "currency": "USD", "exponent": 2}, "limit": null, "balance": null}}),
+            "", obs.clone(),
+        );
+        assert_eq!(off["extra_usage"]["enabled"], json!(false));
+        assert_eq!(off["extra_usage"]["used"], serde_json::Value::Null);
+        assert!(off.get("credits").is_none());
+
+        let bare = super::parse_claude_usage(&json!({"limits": []}), "", obs);
+        assert!(bare.get("extra_usage").is_none());
+        assert!(bare.get("credits").is_none());
     }
 }
 
