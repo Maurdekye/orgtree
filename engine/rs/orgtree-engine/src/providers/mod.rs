@@ -2241,3 +2241,358 @@ mod neon_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod codex_probe_fallback_tests {
+    use super::*;
+    use crate::accounts::AccountInfo;
+    use std::ffi::OsString;
+    use std::sync::OnceLock;
+    use tokio::sync::Mutex;
+
+    fn env_lock() -> &'static Mutex<()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+    }
+
+    struct TempRoot(PathBuf);
+    impl TempRoot {
+        fn new() -> Self {
+            let p = std::env::temp_dir().join(format!(
+                "orgtree-codex-probe-fallback-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4()
+            ));
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct EnvGuard(Vec<(&'static str, Option<OsString>)>);
+    impl EnvGuard {
+        fn new() -> Self {
+            Self(Vec::new())
+        }
+        fn set(&mut self, key: &'static str, value: impl AsRef<std::ffi::OsStr>) {
+            if !self.0.iter().any(|(k, _)| *k == key) {
+                self.0.push((key, std::env::var_os(key)));
+            }
+            std::env::set_var(key, value);
+        }
+        fn remove(&mut self, key: &'static str) {
+            if !self.0.iter().any(|(k, _)| *k == key) {
+                self.0.push((key, std::env::var_os(key)));
+            }
+            std::env::remove_var(key);
+        }
+    }
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (k, prev) in self.0.drain(..).rev() {
+                match prev {
+                    Some(v) => std::env::set_var(k, v),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+
+    fn write_fake_codex(root: &Path, primary_codex_dir: &Path, log_path: &Path) -> PathBuf {
+        let model_list_ok = r#"{"jsonrpc":"2.0","id":2,"result":{"data":[{"id":"gpt-6.3-astra","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"},{"reasoningEffort":"xhigh"},{"reasoningEffort":"max"},{"reasoningEffort":"persistent"}],"serviceTiers":[{"id":"default"},{"id":"priority"}]},{"id":"gpt-6.2-astra","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"},{"reasoningEffort":"xhigh"},{"reasoningEffort":"max"}]},{"id":"gpt-6.2-sol","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"},{"reasoningEffort":"xhigh"},{"reasoningEffort":"max"}],"serviceTiers":[{"id":"priority"}]}],"nextCursor":null}}"#;
+        #[cfg(windows)]
+        {
+            // cmd.exe `set /p` buffers up to 1024 bytes per ReadFile and drops any
+            // pipelined second line (`initialized` + `model/list`), so delegate to
+            // a tiny PowerShell line-reader that serves JSON-RPC until stdin EOF.
+            let ps_escape = |s: &str| s.replace('\'', "''");
+            let log_lit = ps_escape(&log_path.to_string_lossy());
+            let primary_lit = ps_escape(&primary_codex_dir.to_string_lossy());
+            let ok_lit = ps_escape(model_list_ok);
+            let ps1_path = root.join("fake-codex.ps1");
+            let ps1_script = format!(
+                "param([Parameter(ValueFromRemainingArguments=$true)][string[]]$CliArgs)\r\n\
+                 if ($CliArgs.Count -gt 0 -and $CliArgs[0] -eq '--version') {{\r\n\
+                   [Console]::Out.WriteLine('codex-cli 0.177.3')\r\n\
+                   exit 0\r\n\
+                 }}\r\n\
+                 if ($CliArgs.Count -eq 0 -or $CliArgs[0] -ne 'app-server') {{ exit 2 }}\r\n\
+                 if ($env:CODEX_HOME) {{\r\n\
+                   [System.IO.File]::AppendAllText('{log}', \"$env:CODEX_HOME`n\")\r\n\
+                   $active = $env:CODEX_HOME\r\n\
+                 }} else {{\r\n\
+                   [System.IO.File]::AppendAllText('{log}', \"UNSET`n\")\r\n\
+                   $active = '{primary}'\r\n\
+                 }}\r\n\
+                 while ($null -ne ($line = [Console]::In.ReadLine())) {{\r\n\
+                   if ($line -match '\"method\"\\s*:\\s*\"initialize\"') {{\r\n\
+                     [Console]::Out.WriteLine('{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"userAgent\":\"fake-codex\"}}}}')\r\n\
+                     [Console]::Out.Flush()\r\n\
+                   }} elseif ($line -match '\"method\"\\s*:\\s*\"model/list\"') {{\r\n\
+                     if (Test-Path -LiteralPath (Join-Path $active 'probe-ok.flag')) {{\r\n\
+                       [Console]::Out.WriteLine('{ok}')\r\n\
+                     }} else {{\r\n\
+                       [Console]::Out.WriteLine('{{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{{\"code\":-32000,\"message\":\"not authenticated\"}}}}')\r\n\
+                     }}\r\n\
+                     [Console]::Out.Flush()\r\n\
+                   }}\r\n\
+                 }}\r\n\
+                 exit 0\r\n",
+                log = log_lit,
+                primary = primary_lit,
+                ok = ok_lit,
+            );
+            std::fs::write(&ps1_path, ps1_script).unwrap();
+            let path = root.join("fake-codex.cmd");
+            let cmd_script = "@echo off\r\npowershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"%~dp0fake-codex.ps1\" %*\r\n";
+            std::fs::write(&path, cmd_script).unwrap();
+            path
+        }
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let sh_escape = |s: &str| s.replace('\'', "'\\''");
+            let log_lit = sh_escape(&log_path.to_string_lossy());
+            let primary_lit = sh_escape(&primary_codex_dir.to_string_lossy());
+            let ok_lit = sh_escape(model_list_ok);
+            let path = root.join("fake-codex.sh");
+            let script = format!(
+                "#!/bin/sh\n\
+                 if [ \"$1\" = \"--version\" ]; then\n\
+                   echo \"codex-cli 0.177.3\"\n\
+                   exit 0\n\
+                 fi\n\
+                 if [ \"$1\" != \"app-server\" ]; then\n\
+                   exit 2\n\
+                 fi\n\
+                 if [ -n \"${{CODEX_HOME:-}}\" ]; then\n\
+                   printf '%s\\n' \"$CODEX_HOME\" >> '{log}'\n\
+                   ACTIVE_HOME=\"$CODEX_HOME\"\n\
+                 else\n\
+                   printf 'UNSET\\n' >> '{log}'\n\
+                   ACTIVE_HOME='{primary}'\n\
+                 fi\n\
+                 while IFS= read -r line; do\n\
+                   case \"$line\" in\n\
+                     *'\"method\":\"initialize\"'*)\n\
+                       printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"userAgent\":\"fake-codex\"}}}}'\n\
+                       ;;\n\
+                     *'\"method\":\"model/list\"'*)\n\
+                       if [ -f \"$ACTIVE_HOME/probe-ok.flag\" ]; then\n\
+                         printf '%s\\n' '{ok}'\n\
+                       else\n\
+                         printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{{\"code\":-32000,\"message\":\"not authenticated\"}}}}'\n\
+                       fi\n\
+                       ;;\n\
+                   esac\n\
+                 done\n\
+                 exit 0\n",
+                log = log_lit,
+                primary = primary_lit,
+                ok = ok_lit,
+            );
+            std::fs::write(&path, script).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        }
+    }
+
+    fn make_codex_dir(dir: &Path, auth: bool, ok: bool) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        if auth {
+            std::fs::write(dir.join("auth.json"), r#"{"tokens":{"access_token":"synthetic"}}"#).unwrap();
+        }
+        if ok {
+            std::fs::write(dir.join("probe-ok.flag"), "ok").unwrap();
+        }
+        dir.to_path_buf()
+    }
+
+    fn acct(id: &str, kind: &str, auth: &str, enabled: bool, ambient: bool, ord: i64, dir: Option<&Path>) -> AccountInfo {
+        AccountInfo {
+            id: id.into(),
+            provider: catalog::OPENAI.into(),
+            kind: kind.into(),
+            label: id.into(),
+            email: None,
+            tint_ordinal: 0,
+            auth: auth.into(),
+            config_dir: dir.map(|d| d.to_string_lossy().to_string()),
+            enabled,
+            origin_org: None,
+            marks: Default::default(),
+            ord,
+            ambient,
+            credential: 0,
+            harness: None,
+        }
+    }
+
+    fn read_log(log: &Path) -> Vec<String> {
+        std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect()
+    }
+
+    /// When primary `~/.codex` is signed out or its `model/list` probe fails, Codex capability discovery falls back
+    /// to the first enabled, signed-in registered OpenAI account (`CODEX_HOME = config_dir`), populating
+    /// `codex_efforts` and `codex_fast_modes` without misreporting primary sign-in status.
+    #[tokio::test]
+    async fn codex_capability_probe_falls_back_to_registered_openai_account() {
+        let _guard = env_lock().lock().await;
+        let tmp = TempRoot::new();
+        let home_dir = tmp.0.join("home");
+        let primary_codex = home_dir.join(".codex");
+        let data_root = tmp.0.join("data");
+        std::fs::create_dir_all(&primary_codex).unwrap();
+        std::fs::create_dir_all(&data_root).unwrap();
+        let log_path = tmp.0.join("probe.log");
+        let fake_exe = write_fake_codex(&tmp.0, &primary_codex, &log_path);
+
+        let dir_disabled = make_codex_dir(&tmp.0.join("acct-disabled"), true, true);
+        let dir_signed_out = make_codex_dir(&tmp.0.join("acct-signed-out"), true, true);
+        let dir_unauth = make_codex_dir(&tmp.0.join("acct-unauth"), true, true);
+        let dir_no_auth = make_codex_dir(&tmp.0.join("acct-no-auth"), false, true);
+        let dir_first = make_codex_dir(&tmp.0.join("acct-first"), true, true);
+        let dir_second = make_codex_dir(&tmp.0.join("acct-second"), true, true);
+        let dir_stale_env = make_codex_dir(&tmp.0.join("stale-env-home"), true, true);
+
+        let mut env = EnvGuard::new();
+        env.set("ORGTREE_TEST_HOME", &home_dir);
+        env.set("ORGTREE_CODEX_BIN", &fake_exe);
+        // Bogus inherited CODEX_HOME verifies probe strips it for primary and overrides it for fallback.
+        env.set("CODEX_HOME", &dir_stale_env);
+        env.remove("ORGTREE_ENGINE_SAFE_START");
+
+        let engine = Engine::for_tests(data_root.clone());
+        let registered = vec![
+            acct("openai-disabled", "managed", "authenticated", false, false, 0, Some(&dir_disabled)),
+            acct("openai-signed-out", "managed", "signed_out", true, false, 1, Some(&dir_signed_out)),
+            acct("openai-unauth", "managed", "unauthenticated", true, false, 2, Some(&dir_unauth)),
+            acct("openai-apikey", "apikey", "authenticated", true, false, 3, None),
+            acct("openai-no-auth", "managed", "unobserved", true, false, 4, Some(&dir_no_auth)),
+            acct("openai-first", "managed", "authenticated", true, false, 5, Some(&dir_first)),
+            acct("openai-second", "managed", "authenticated", true, false, 6, Some(&dir_second)),
+        ];
+        engine.accounts.replace_for_tests(registered.clone());
+
+        // Case 1: Primary ~/.codex signed out -> falls back to first enabled, signed-in registered account.
+        discover_status(&engine, status_refresh::Scope::Codex).await;
+        let st = engine.providers.state.load();
+        assert!(st.codex.installed, "fake Codex binary is installed");
+        assert!(!st.codex.connected, "primary ~/.codex remains signed out");
+        assert_eq!(
+            st.codex_efforts.get("gpt-6.3-astra").map(|v| v.as_slice()),
+            Some(
+                &[
+                    "low".to_string(),
+                    "medium".to_string(),
+                    "high".to_string(),
+                    "xhigh".to_string(),
+                    "max".to_string(),
+                    "persistent".to_string(),
+                ][..]
+            ),
+            "fallback probe populates Astra 6.3 efforts including persistent"
+        );
+        assert_eq!(
+            st.codex_efforts.get("gpt-6.2-astra").map(|v| v.as_slice()),
+            Some(
+                &[
+                    "low".to_string(),
+                    "medium".to_string(),
+                    "high".to_string(),
+                    "xhigh".to_string(),
+                    "max".to_string(),
+                ][..]
+            ),
+            "fallback probe populates Astra 6.2 efforts"
+        );
+        assert_eq!(st.codex_fast_modes.get("gpt-6.3-astra").map(String::as_str), Some("priority"));
+        assert_eq!(st.codex_fast_modes.get("gpt-6.2-sol").map(String::as_str), Some("priority"));
+        assert_eq!(st.codex_efforts_error, None, "successful fallback clears capability error");
+        assert_eq!(
+            read_log(&log_path),
+            vec![dir_first.to_string_lossy().to_string()],
+            "only the first enabled signed-in registered OpenAI account is probed"
+        );
+
+        // Case 2: Primary ~/.codex signed in, primary probe fails -> falls back to openai-first (skipping ambient).
+        std::fs::write(primary_codex.join("auth.json"), r#"{"tokens":{"access_token":"expired"}}"#).unwrap();
+        let _ = std::fs::remove_file(&log_path);
+        let mut with_ambient = vec![acct("openai-ambient", "imported", "authenticated", true, true, -1, Some(&primary_codex))];
+        with_ambient.extend(registered.clone());
+        engine.accounts.replace_for_tests(with_ambient);
+        discover_status(&engine, status_refresh::Scope::Codex).await;
+        let st = engine.providers.state.load();
+        assert!(st.codex.connected, "primary ~/.codex has auth.json");
+        assert_eq!(
+            st.codex_efforts.get("gpt-6.3-astra").and_then(|v| v.last()).map(String::as_str),
+            Some("persistent")
+        );
+        assert_eq!(st.codex_fast_modes.get("gpt-6.3-astra").map(String::as_str), Some("priority"));
+        assert_eq!(st.codex_efforts_error, None);
+        assert_eq!(
+            read_log(&log_path),
+            vec!["UNSET".to_string(), dir_first.to_string_lossy().to_string()],
+            "primary probe strips CODEX_HOME first, then falls back to openai-first"
+        );
+
+        // Case 3 (Control): Primary ~/.codex signed in and primary probe succeeds -> fallback is NOT invoked.
+        std::fs::write(primary_codex.join("probe-ok.flag"), "ok").unwrap();
+        let _ = std::fs::remove_file(&log_path);
+        discover_status(&engine, status_refresh::Scope::Codex).await;
+        let st = engine.providers.state.load();
+        assert!(st.codex.connected);
+        assert_eq!(
+            st.codex_efforts.get("gpt-6.3-astra").and_then(|v| v.last()).map(String::as_str),
+            Some("persistent")
+        );
+        assert_eq!(st.codex_efforts_error, None);
+        assert_eq!(
+            read_log(&log_path),
+            vec!["UNSET".to_string()],
+            "working primary login does not spawn a second fallback probe"
+        );
+
+        // Case 4 (Control): Primary signed out and no eligible registered account -> error & empty maps.
+        let _ = std::fs::remove_file(primary_codex.join("auth.json"));
+        let _ = std::fs::remove_file(primary_codex.join("probe-ok.flag"));
+        let _ = std::fs::remove_file(&log_path);
+        engine.accounts.replace_for_tests(vec![
+            acct("openai-disabled", "managed", "authenticated", false, false, 0, Some(&dir_disabled)),
+            acct("openai-signed-out", "managed", "signed_out", true, false, 1, Some(&dir_signed_out)),
+        ]);
+        discover_status(&engine, status_refresh::Scope::Codex).await;
+        let st = engine.providers.state.load();
+        assert!(!st.codex.connected);
+        assert!(st.codex_efforts.is_empty());
+        assert!(st.codex_fast_modes.is_empty());
+        assert!(st.codex_efforts_error.is_some());
+        assert!(read_log(&log_path).is_empty(), "no ineligible account is probed");
+
+        // Case 5 (Control): SAFE_START skips config_dir outside data_root, probes config_dir inside data_root.
+        env.set("ORGTREE_ENGINE_SAFE_START", "1");
+        let dir_inside = make_codex_dir(&data_root.join("profiles").join("openai-inside"), true, true);
+        let _ = std::fs::remove_file(&log_path);
+        engine.accounts.replace_for_tests(vec![
+            acct("openai-outside", "managed", "authenticated", true, false, 0, Some(&dir_first)),
+            acct("openai-inside", "managed", "authenticated", true, false, 1, Some(&dir_inside)),
+        ]);
+        discover_status(&engine, status_refresh::Scope::Codex).await;
+        let st = engine.providers.state.load();
+        assert_eq!(st.codex_efforts_error, None);
+        assert_eq!(
+            read_log(&log_path),
+            vec![dir_inside.to_string_lossy().to_string()],
+            "safe_start never probes a sign-in folder outside its own data_root"
+        );
+    }
+}

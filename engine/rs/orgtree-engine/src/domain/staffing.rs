@@ -398,13 +398,21 @@ pub async fn quick_preview(engine: &Engine, org: &OrgHandle, slug: &str) -> Resu
     let (_item, mut ctx) = quick_context(engine, org, slug).await?;
     let request = ctx["mode"] == "request";
     let org_default = org_default(engine, org).await?;
-    let models: Vec<Value> = runnable_tiers(engine, &org.slug)
+    let models = quick_preview_models(engine, &org.slug, request, org_default.as_deref());
+    ctx["models"] = json!(models);
+    ctx["availability"] = availability(engine);
+    Ok(ctx)
+}
+
+#[logged]
+fn quick_preview_models(engine: &Engine, org_slug: &str, request: bool, org_default: Option<&str>) -> Vec<Value> {
+    runnable_tiers(engine, org_slug)
         .into_iter()
         .filter_map(|t| {
             let mut m = json!({ "tier": t.tier, "seat": t.seat, "efforts": t.efforts, "version_efforts": t.version_efforts });
             if !request {
-                let accounts = if accountless(t.provider) { Vec::new() } else { eligible_accounts(engine, &t.tier, &org.slug) };
-                let signed_in = host_for(engine, &org.slug, &t.tier, t.provider)
+                let accounts = if accountless(t.provider) { Vec::new() } else { eligible_accounts(engine, &t.tier, org_slug) };
+                let signed_in = host_for(engine, org_slug, &t.tier, t.provider)
                     && (t.provider != catalog::MUSE || crate::providers::muse_offered(engine, &t.tier))
                     && (t.provider != catalog::CLAUDE || crate::providers::claude_offered(engine, &t.tier));
                 if accounts.is_empty() && !signed_in {
@@ -423,7 +431,7 @@ pub async fn quick_preview(engine: &Engine, org: &OrgHandle, slug: &str) -> Resu
                     let has_room = (t.provider != catalog::OPENROUTER && signed_in && native_limit.is_none())
                         || accounts.iter().any(|a| (t.provider == catalog::OPENROUTER || a["kind"] != "apikey") && a.get("limit_warning").is_none());
                     if !has_room {
-                        let dflt_id = match crate::accounts::choice(org_default.as_deref()) {
+                        let dflt_id = match crate::accounts::choice(org_default) {
                             crate::accounts::Choice::Account(id) => Some(id),
                             _ => None,
                         };
@@ -459,10 +467,7 @@ pub async fn quick_preview(engine: &Engine, org: &OrgHandle, slug: &str) -> Resu
             }
             Some(m)
         })
-        .collect();
-    ctx["models"] = json!(models);
-    ctx["availability"] = availability(engine);
-    Ok(ctx)
+        .collect()
 }
 
 /// Placement participates in retry identity; old requests retain their old shape.
@@ -472,6 +477,11 @@ fn quick_selection(body: &Value) -> Value {
                               "tier": body["tier"], "effort": body["effort"], "account": body["account"] });
     if let Some(position) = body.get("user_position") { selection["user_position"] = position.clone(); }
     selection
+}
+
+#[logged]
+fn quick_staff_effort_allowed(info: &Offer, effort: &str) -> bool {
+    info.efforts.contains(&effort)
 }
 
 /// `POST …/quick-staff`: commit the selection (idempotent per request id).
@@ -523,7 +533,7 @@ pub async fn quick_commit(engine: &Arc<Engine>, org: &Arc<OrgHandle>, slug: &str
             refuse!(Unprocessable, "{t} cannot be staffed right now. Reopen Staff….");
         };
         if let Some(e) = effort {
-            if !info.efforts.contains(&e) {
+            if !quick_staff_effort_allowed(&info, e) {
                 refuse!(Unprocessable, "That effort is not currently supported by this model. Reopen Staff….");
             }
         }
@@ -1065,5 +1075,139 @@ mod version_effort_tests {
         assert_eq!(version_efforts(astra, &st)["6.3"], json!(five));
         let none = version_efforts(astra, &crate::providers::State::default());
         assert!(none.get("6.3").is_none() && none.get("6.2").is_none(), "no data: unknown, not []: {none}");
+    }
+
+    /// `quick_preview` rows must carry `provider` (matching `options()`) while keeping `efforts` as `string[]` on the
+    /// wire (`[]` when Codex discovery data is absent, never `null`, so older/strict desktop checks keep working).
+    #[test]
+    fn quick_preview_models_carry_provider_and_array_efforts() {
+        use crate::accounts::{AccountInfo, Accounts};
+        use crate::providers::{CliStatus, State};
+
+        struct TempRoot(std::path::PathBuf);
+        impl Drop for TempRoot {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let tmp = TempRoot(std::env::temp_dir().join(format!(
+            "orgtree-quick-preview-provider-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        )));
+        let mut e = Engine::for_tests(tmp.0.clone());
+        let openai_acct = AccountInfo {
+            id: "openai-1".into(),
+            provider: catalog::OPENAI.into(),
+            kind: "managed".into(),
+            label: "openai-1".into(),
+            email: None,
+            tint_ordinal: 0,
+            auth: "authenticated".into(),
+            config_dir: Some(tmp.0.join("profiles/openai-1").to_string_lossy().to_string()),
+            enabled: true,
+            origin_org: None,
+            marks: Default::default(),
+            ord: 0,
+            ambient: false,
+            credential: 0,
+            harness: None,
+        };
+        Arc::get_mut(&mut e).unwrap().accounts = Accounts::for_tests(vec![openai_acct]);
+        let cli = CliStatus {
+            installed: true,
+            connected: false,
+            path: Some(std::env::current_exe().unwrap()),
+            ..Default::default()
+        };
+        let mut st = State { probed: true, codex: cli.clone(), claude: CliStatus { connected: true, ..cli }, ..Default::default() };
+        e.providers.state.store(Arc::new(st.clone()));
+        let org = format!("qp-provider-{}", uuid::Uuid::new_v4());
+
+        for request in [true, false] {
+            let rows = quick_preview_models(&e, &org, request, None);
+            let astra = rows.iter().find(|r| r["tier"] == "astra")
+                .unwrap_or_else(|| panic!("astra missing in quick_preview_models(request={request}): {rows:?}"));
+            assert_eq!(astra["provider"], json!("openai"), "quick_preview row must carry provider (request={request})");
+            assert_eq!(astra["efforts"], json!([]), "wire efforts stays string[] when Codex data is empty");
+            assert_eq!(astra["version_efforts"], json!({}));
+            let opus = rows.iter().find(|r| r["tier"] == "opus")
+                .unwrap_or_else(|| panic!("opus missing in quick_preview_models(request={request})"));
+            assert_eq!(opus["provider"], json!("claude"));
+            assert_eq!(opus["efforts"], json!(catalog::EFFORTS));
+        }
+
+        // Control: options() also keeps provider and string[] efforts when Codex discovery is empty.
+        let opts = options(&e, &org);
+        let opt_astra = opts["tiers"].as_array().unwrap().iter().find(|r| r["tier"] == "astra").unwrap();
+        assert_eq!(opt_astra["provider"], json!("openai"));
+        assert_eq!(opt_astra["efforts"], json!([]));
+
+        // Populated Codex discovery flows through to quick_preview rows with provider + Persistent.
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        st.codex_efforts.insert("gpt-6.3-astra".into(), names(&["low", "medium", "high", "xhigh", "max", "persistent"]));
+        st.codex_efforts.insert("gpt-6.2-astra".into(), names(&["low", "medium", "high", "xhigh", "max"]));
+        e.providers.state.store(Arc::new(st));
+        let rows = quick_preview_models(&e, &org, false, None);
+        let astra = rows.iter().find(|r| r["tier"] == "astra").unwrap();
+        assert_eq!(astra["provider"], json!("openai"));
+        assert_eq!(astra["efforts"], json!(["low", "medium", "high", "xhigh", "max", "persistent"]));
+        assert_eq!(astra["version_efforts"]["6.2"], json!(["low", "medium", "high", "xhigh", "max"]));
+    }
+
+    /// When Codex discovery has no effort list yet (`efforts: []`), `quick_commit` must accept the
+    /// five standard fallback efforts that Quick staff offers, never `persistent`, while non-OpenAI
+    /// tiers with empty `efforts` (such as local models) still refuse every effort.
+    #[test]
+    fn quick_staff_effort_allowed_falls_back_to_standard_five_for_empty_openai() {
+        let empty_openai = Offer {
+            tier: "astra".into(),
+            seat: 8.0,
+            provider: catalog::OPENAI,
+            efforts: Vec::new(),
+            version_efforts: json!({}),
+        };
+        for level in catalog::EFFORTS {
+            assert!(
+                quick_staff_effort_allowed(&empty_openai, level),
+                "empty OpenAI quick_commit must accept standard fallback effort {level}"
+            );
+        }
+        assert!(
+            !quick_staff_effort_allowed(&empty_openai, "persistent"),
+            "empty OpenAI fallback must never accept persistent"
+        );
+        assert!(!quick_staff_effort_allowed(&empty_openai, "bogus"));
+
+        // Control: non-OpenAI tier with no effort setting (local model) still refuses all efforts.
+        let empty_local = Offer {
+            tier: "local:test".into(),
+            seat: 1.0,
+            provider: catalog::LANGSERVER,
+            efforts: Vec::new(),
+            version_efforts: Value::Null,
+        };
+        assert!(!quick_staff_effort_allowed(&empty_local, "high"));
+
+        // Control: populated OpenAI tiers follow their exact discovered efforts.
+        let astra_63 = Offer {
+            tier: "astra".into(),
+            seat: 8.0,
+            provider: catalog::OPENAI,
+            efforts: vec!["low", "medium", "high", "xhigh", "max", "persistent"],
+            version_efforts: json!({}),
+        };
+        assert!(quick_staff_effort_allowed(&astra_63, "persistent"));
+        assert!(!quick_staff_effort_allowed(&astra_63, "bogus"));
+
+        let astra_62 = Offer {
+            tier: "astra".into(),
+            seat: 8.0,
+            provider: catalog::OPENAI,
+            efforts: catalog::EFFORTS.to_vec(),
+            version_efforts: json!({}),
+        };
+        assert!(!quick_staff_effort_allowed(&astra_62, "persistent"));
+        assert!(quick_staff_effort_allowed(&astra_62, "high"));
     }
 }
