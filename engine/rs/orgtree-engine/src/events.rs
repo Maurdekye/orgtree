@@ -22,7 +22,7 @@ pub fn typed(variant: &str, who: &str, object: Value, fields: Value) -> Value {
 
 #[logged]
 pub fn ordinary(who: &str, kind: &str, notice: bool, body: &str) -> Value {
-    let kind = if notice { "notice" } else if ["message", "question", "request", "decision", "status"].contains(&kind) { kind } else { "message" };
+    let kind = if notice { "notice" } else if ["message", "question", "decision", "status"].contains(&kind) { kind } else { "message" };
     typed(&format!("ordinary.{kind}"), who, Value::Null, json!({ "body": body }))
 }
 

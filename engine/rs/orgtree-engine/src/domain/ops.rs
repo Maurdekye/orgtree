@@ -25,6 +25,25 @@ mod fast_defaults;
 pub(crate) mod import;
 mod user_regs;
 
+/// Validate `kickoff_kind` for hire/rehire/staff ops.
+/// `"request"` is retired (USER 2026-12-13 m5e6b3eefa5b3) and refused;
+/// legacy 2026-10-15 kinds (`"decision"`, `"status"`) retain compatibility mapping to `"message"`.
+#[nolog]
+pub(crate) fn validate_kickoff_kind(raw_kind: &str) -> Result<&'static str> {
+    if raw_kind.trim().eq_ignore_ascii_case("request") {
+        refuse!(
+            BadRequest,
+            "kickoff_kind \"request\" is retired; use \"message\" (or \"question\" when an answer is needed)"
+        );
+    }
+    match raw_kind {
+        "message" => Ok("message"),
+        "question" => Ok("question"),
+        "decision" | "status" => Ok("message"),
+        other => refuse!(BadRequest, "unknown kickoff_kind {other}"),
+    }
+}
+
 /// Who asks.
 #[derive(Clone, Debug)]
 pub enum Actor {
@@ -1132,12 +1151,7 @@ pub(crate) async fn run_in_tx_without_audience_notices(engine: &Arc<Engine>, org
         }
         if let Some(kick) = str_arg(req, "kickoff") {
             let raw_kind = str_arg(req, "kickoff_kind").unwrap_or("message");
-            let kind = match raw_kind {
-                "message" | "question" => raw_kind,
-                // retired kinds (user ruling 2026-10-15) are stored as message
-                "request" | "decision" | "status" => "message",
-                other => refuse!(BadRequest, "unknown kickoff_kind {other}"),
-            };
+            let kind = validate_kickoff_kind(raw_kind)?;
             let target = node_by_name(&tx, org.id, &node).await?;
             let (sender, generation) = match &who {
                 crate::domain::docket::Who::User => (None, None),

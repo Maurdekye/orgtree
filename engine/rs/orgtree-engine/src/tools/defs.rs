@@ -420,7 +420,7 @@ pub enum MailShape {
 fn message_meta() -> Value {
     let mut props = json!({
         "to": TO.clone(),
-        "kind": { "type": "string", "enum": ["message", "question", "request"], "description": "request is displayed as a request and otherwise treated as a message" },
+        "kind": { "type": "string", "enum": KINDS },
         "notice": { "type": "boolean", "description": "FYI only: stored, read at the recipient's next turn, wakes nobody" },
         "one_time": one_time_schema(),
         "attachments": { "type": "array", "maxItems": 10, "items": { "type": "string" },
@@ -1950,7 +1950,7 @@ mod mail_shape_tests {
             "inputSchema": { "type": "object", "properties": {
                 "to": to.clone(),
                 "body": { "type": "string" },
-                "kind": { "type": "string", "enum": ["message", "question", "request"], "description": "request is displayed as a request and otherwise treated as a message" },
+                "kind": { "type": "string", "enum": KINDS },
                 "notice": { "type": "boolean", "description": "FYI only: stored, read at the recipient's next turn, wakes nobody" },
                 "one_time": {"type":"boolean","description":"One-time; no reply audience. Guide."},
                 "attachments": { "type": "array", "maxItems": 10, "items": { "type": "string" },
@@ -2009,7 +2009,7 @@ mod mail_shape_tests {
             let flat_desc = flat["description"].as_str().unwrap().strip_suffix(&guide).expect("flat guide pointer");
             assert!(desc.starts_with(flat_desc) && desc.ends_with("metadata first, body last."), "{desc}");
         }
-        assert_eq!(fm["inputSchema"]["properties"]["kind"]["enum"], json!(["message", "question", "request"]));
+        assert_eq!(fm["inputSchema"]["properties"]["kind"]["enum"], json!(["message", "question"]));
         assert!(fm["description"].as_str().unwrap().contains("Attachments to local agents are shared as authorized path references"));
         assert!(fm["inputSchema"]["properties"]["replies"]["description"].as_str().unwrap().contains("filters each recipient's context to their conversation"));
     }

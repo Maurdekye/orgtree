@@ -389,14 +389,13 @@ pub(crate) fn one_time_recipient(one_time: bool, to: &str) -> Result<()> {
     Ok(())
 }
 
-/// How a stored kind is shown (envelope headers, inbox lists): the kinds
-/// retired by the user ruling of 2026-10-15 (`decision`, `status`) read as
-/// `message`. `request` remains distinct in display and behaves as a message.
-/// Stored rows are never rewritten; this is
+/// How a stored kind is shown (envelope headers, inbox lists): retired kinds
+/// (`request` per USER 2026-12-13 m5e6b3eefa5b3, `decision` and `status` per
+/// USER 2026-10-15) read as `message`. Stored rows are never rewritten; this is
 /// display only, and no behaviour keys on it.
 pub fn shown_kind(kind: &str) -> &str {
     match kind {
-        "decision" | "status" => "message",
+        "request" | "decision" | "status" => "message",
         k => k,
     }
 }

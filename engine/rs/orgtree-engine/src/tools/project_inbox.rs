@@ -352,7 +352,7 @@ mod project_agent_tool_tests {
         assert_eq!(out["status"], "acked");
         assert_eq!(out["queue"]["held_by"], "a");
         assert_eq!(out["queue"]["acked_at"], "later");
-        assert_eq!(out["kind"], "request");
+        assert_eq!(out["kind"], "message");
         let opened=super::super::mailtools::inbox_read_done(&json!({"messages":[out.clone()]}),&[out],9,true).unwrap();
         assert_eq!(opened.card.unwrap()["_manual_mail_reads"],json!([{"uid":"m1","recipient":9}]));
         let sent=shown(&raw,"sent");

@@ -13,15 +13,16 @@ use crate::changes::{self, Change};
 use crate::runtime::Caller;
 use crate::util::{gist, iso};
 
-const KINDS: &[&str] = &["message", "question", "request"];
+const KINDS: &[&str] = &["message", "question"];
 
 /// The kinds still retired by the user ruling of 2026-10-15. An agent (or an
 /// old client) that still sends one is not refused: it is stored as `message`.
-/// Any other unknown kind is refused, as before.
+/// `request` was explicitly retired by USER 2026-12-13 m5e6b3eefa5b3 and is
+/// refused (never silently mapped), along with any other unknown kind.
 const REMOVED_KINDS: &[&str] = &["decision", "status"];
 
-/// The kind a send is stored under: a supported kind as named, a retired kind
-/// as `message`, anything else refused (`None`).
+/// The kind a send is stored under: a supported kind as named, a legacy 2026-10-15
+/// retired kind as `message`, `request` and anything else refused (`None`).
 fn stored_kind(raw: &str) -> Option<&str> {
     if KINDS.contains(&raw) {
         Some(raw)
@@ -108,7 +109,11 @@ async fn message_impl(engine:&Arc<Engine>,caller:&Caller,args:&Value,force_notic
     let client = engine.db.get().await?;
     let me = me(&client, caller).await?;
     drop(client);
-    let kind = match stored_kind(arg_str(args, "kind").unwrap_or("message")) {
+    let raw_kind = arg_str(args, "kind").unwrap_or("message");
+    if raw_kind.trim().eq_ignore_ascii_case("request") {
+        crate::refuse!(BadRequest, "kind \"request\" is retired; send it as \"message\" (or \"question\" when an answer is needed)");
+    }
+    let kind = match stored_kind(raw_kind) {
         Some(k) => k,
         None => crate::refuse!(BadRequest, "kind must be one of {}", KINDS.join(", ")),
     };
@@ -1247,19 +1252,19 @@ mod tests {
     }
 
     #[test]
-    fn request_kind_is_preserved_and_unknown_kinds_refused() {
+    fn request_kind_is_refused_and_unknown_kinds_refused() {
         assert_eq!(stored_kind("message"), Some("message"));
         assert_eq!(stored_kind("question"), Some("question"));
-        assert_eq!(stored_kind("request"), Some("request"));
-        assert_eq!(crate::domain::mail::shown_kind("request"), "request");
+        assert_eq!(stored_kind("request"), None);
+        assert_eq!(crate::domain::mail::shown_kind("request"), "message");
         for retired in ["decision", "status"] {
             assert_eq!(stored_kind(retired), Some("message"), "{retired}");
         }
         assert_eq!(stored_kind("memo"), None);
         assert_eq!(stored_kind("notice"), None);
-        // request remains an available kind; old retired values retain mapping.
+        // request is retired and refused; old 2026-10-15 retired values retain mapping.
         let peers = |m: Value| typing_peers(&m);
-        assert_eq!(peers(json!({ "to": "@net:a.1", "kind": "request" })), Some(vec!["a.1".to_string()]));
+        assert_eq!(peers(json!({ "to": "@net:a.1", "kind": "request" })), None);
         assert_eq!(peers(json!({ "to": "@net:a.1", "kind": "status" })), Some(vec!["a.1".to_string()]));
         // but options still belong to questions only, retired kinds included
         assert_eq!(peers(json!({ "to": "@net:a.1", "kind": "decision", "options": ["Tue", "Thu"] })), None);
@@ -1459,6 +1464,8 @@ pub async fn transfers(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> R
         _ => crate::refuse!(BadRequest,"action must be list, get, retry, cancel or remove"),
     };
     Done::json(&value)
-
-
 }
+
+#[cfg(test)]
+#[path = "retire_request_tests.rs"]
+mod retire_request_tests;

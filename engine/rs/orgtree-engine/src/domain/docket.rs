@@ -1376,7 +1376,7 @@ pub(crate) async fn create_tx(tx: &impl GenericClient, org: &Arc<OrgHandle>, who
     let mut notified = Value::Null;
     if let Some(o) = &owner_name {
         if Some(o.as_str()) != who.name() {
-            tell_tx(tx, post, org.id, &it, o, assignment_text(who, &it), "request", true, assigned_ev(org, who, &it, None)).await?;
+            tell_tx(tx, post, org.id, &it, o, assignment_text(who, &it), "message", true, assigned_ev(org, who, &it, None)).await?;
             notified = json!(o);
         }
     }
@@ -1978,7 +1978,7 @@ pub(crate) async fn update_tx(tx: &impl GenericClient, org: &Arc<OrgHandle>, who
                 json!({ "reviewer": r, "requested_by": who_id(who), "owner": it.owner_name().unwrap_or(""),
                         "objective": it.objective, "done_so_far": it.done, "acceptance": [], "revision": it.rev,
                         "candidate": null, "base": null, "objective_notice": null, "relayed": false }));
-            tell_tx(tx, post, org.id, &it, r, format!("[DOCKET REVIEW REQUEST · {} \"{}\"]\nYou are named as REVIEWER. {} keeps ownership. Read the full scope with orgtree_work get slug={}; then use update with owner set to its current holder and status=approved, done, or in_progress with your findings.\nRequested by {}.\nDescription: {}", it.slug, it.title, it.owner_name().unwrap_or("its owner"), it.slug, who.label(), it.objective), "request", true, Some(ev)).await?;
+            tell_tx(tx, post, org.id, &it, r, format!("[DOCKET REVIEW REQUEST · {} \"{}\"]\nYou are named as REVIEWER. {} keeps ownership. Read the full scope with orgtree_work get slug={}; then use update with owner set to its current holder and status=approved, done, or in_progress with your findings.\nRequested by {}.\nDescription: {}", it.slug, it.title, it.owner_name().unwrap_or("its owner"), it.slug, who.label(), it.objective), "message", true, Some(ev)).await?;
         }
     }
     // Reviewer status transitions retain the old review outcome cards. The
@@ -1997,7 +1997,7 @@ pub(crate) async fn update_tx(tx: &impl GenericClient, org: &Arc<OrgHandle>, who
                     crate::events::work_item_ref(&org.slug, &it.slug, &it.title),
                     json!({ "reviewer": who_id(who), "owner": owner, "note": note, "relayed": false }));
                 let outcome = if it.status == "in_progress" { "CHANGES REQUESTED" } else { "REVIEW PASSED" };
-                tell_tx(tx, post, org.id, &it, owner, format!("[DOCKET REVIEW · {} \"{}\"]\n{outcome} by {}. The item is now {}.\n{}", it.slug, it.title, who.label(), it.status, note.unwrap_or_default()), "request", true, Some(ev)).await?;
+                tell_tx(tx, post, org.id, &it, owner, format!("[DOCKET REVIEW · {} \"{}\"]\n{outcome} by {}. The item is now {}.\n{}", it.slug, it.title, who.label(), it.status, note.unwrap_or_default()), "message", true, Some(ev)).await?;
             }
         }
     }
@@ -2070,7 +2070,7 @@ pub(crate) async fn assign_tx(tx: &impl GenericClient, org: &Arc<OrgHandle>, who
     save(tx, &it).await?;
     history(tx, &it, who, "assign", json!({ "from": prev, "to": owner })).await?;
     if Some(owner.as_str()) != who.name() {
-        tell_tx(tx, post, org.id, &it, &owner, assignment_text(who, &it), "request", true, assigned_ev(org, who, &it, prev.as_deref())).await?;
+        tell_tx(tx, post, org.id, &it, &owner, assignment_text(who, &it), "message", true, assigned_ev(org, who, &it, prev.as_deref())).await?;
     }
     if let Some(p) = prev.as_deref().filter(|p| Some(*p) != who.name()) {
         tell_tx(tx, post, org.id, &it, p, format!("{} reassigned docket item {} — \"{}\" to {owner}; you no longer hold it.", who.label(), it.slug, it.title), "status", false, None).await?;
@@ -2177,7 +2177,7 @@ pub async fn handoff(engine: &Arc<Engine>, org: &Arc<OrgHandle>, who: &Who, slug
         it.slug, it.title, it.status
     );
     let mut out = Outgoing::new(From::Agent { id: *id, name: name.clone(), generation: *generation }, &to, &text);
-    out.kind = "request".into();
+    out.kind = "message".into();
     out.reply_to = Some(reply_to(&it));
     let sent = mail::send(engine, org.id, out).await?;
     changed(engine, org);
@@ -3000,7 +3000,7 @@ pub(crate) async fn recover_abandoned(engine: &Arc<Engine>, org: &Arc<OrgHandle>
             &[&it.id, &json!({ "from": previous, "to": name, "previous_owner_state": state })]).await?;
         let ev = crate::events::docket_assigned(&org.slug, &it.slug, &it.title, &it.status, &it.objective, &it.done, &it.next, &name, previous.as_deref(), "@system");
         let text = format!("[ABANDONED DOCKET RECOVERY] {} — \"{}\" had no live owner for over 30 minutes. You now own it. Read it with orgtree_work get and continue it.\n\n{}", it.slug, it.title, gist(&it.objective, 4000));
-        tell_tx(&*tx, &mut post, org.id, &it, &name, text, "request", true, ev).await?;
+        tell_tx(&*tx, &mut post, org.id, &it, &name, text, "message", true, ev).await?;
         tracing::info!(org = %org.slug, item = %it.slug, owner = %name, previous_owner_state = %state, "abandoned docket ownership recovered");
     }
     tx.commit().await?;

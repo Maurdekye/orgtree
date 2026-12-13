@@ -578,7 +578,7 @@ pub async fn quick_commit(engine: &Arc<Engine>, org: &Arc<OrgHandle>, slug: &str
         docket::update(engine, org, &Who::User, &json!({ "slug": item_slug, "status": "open", "done_so_far": done,
                                                           "working_on_next": next, "owner": nid })).await?;
         let mut out = Outgoing::new(From::User, &nid, &text);
-        out.kind = "request".into();
+        out.kind = "message".into();
         let sent = mail::send(engine, org.id, out).await?;
         json!({ "message": format!("Staffing requested from {nid}; ticket moved to Open."), "requested_from": nid, "mail": sent.uid })
     } else {
