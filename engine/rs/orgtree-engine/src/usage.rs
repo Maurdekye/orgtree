@@ -627,10 +627,15 @@ pub(crate) fn lane_account_signed_out(
     provider: &str,
     account: Option<&crate::accounts::AccountInfo>,
 ) -> bool {
+    if account.is_some_and(crate::accounts::AccountInfo::is_apikey)
+        || !matches!(provider, "claude" | "openai" | "google" | "muse")
+    {
+        return false;
+    }
     if account_signed_out(account) {
         return true;
     }
-    account.is_none()
+    account.is_none_or(|a| a.ambient)
         && engine
             .accounts
             .view()
@@ -682,16 +687,37 @@ pub(crate) fn lane_reauth_required(
         .cached_reauth_required_across(keys.iter().map(String::as_str))
 }
 
+/// Measurement freshness (`"fresh"`, `"stale"`, `"unknown"`) and formatted
+/// `[PROVIDER USAGE]` Observed column for a cached reading.
+///
+/// Mirrors `usage::query::reading_selected`: a valid non-future provider
+/// `observed_at` takes precedence over cache insertion age, while an
+/// explicitly invalid or future `observed_at` stays `"unknown"` (`- (unknown)`)
+/// rather than falling back to cache insertion time.
 #[nolog]
-fn reading_is_fresh(age: Duration, reading: &Value, now: DateTime<Utc>) -> bool {
-    if age >= BOARD_FRESH {
-        return false;
-    }
-    match reading.get("observed_at") {
-        Some(v) => v.as_str().and_then(crate::util::parse_ts).is_some_and(|t| {
-            t <= now && (now - t) < chrono::Duration::seconds(BOARD_FRESH.as_secs() as i64)
-        }),
-        None => true,
+fn board_observation(c: &Cached, now: DateTime<Utc>) -> (&'static str, String) {
+    let cached_at = now - chrono::Duration::from_std(c.at.elapsed()).unwrap_or_default();
+    let observed = match c.data.get("observed_at") {
+        Some(v) => v
+            .as_str()
+            .and_then(crate::util::parse_ts)
+            .filter(|t| *t <= now),
+        None => Some(cached_at),
+    };
+    match observed {
+        Some(t) => {
+            let age = now - t;
+            let freshness = if age < chrono::Duration::seconds(BOARD_FRESH.as_secs() as i64) {
+                "fresh"
+            } else {
+                "stale"
+            };
+            (
+                freshness,
+                format!("{} ({}, {freshness})", iso(t), countdown(age.num_seconds())),
+            )
+        }
+        None => ("unknown", "- (unknown)".into()),
     }
 }
 
@@ -3073,15 +3099,7 @@ fn turn_board_parts(engine: &Engine, provider: &str, account: Option<&str>, tier
             Some(e) => format!("{lane} ({e})"),
             None => lane.clone(),
         });
-        let age = cache_age(key, c, now);
-        let observed = format!(
-            "{} ({}, {})",
-            if key.starts_with("muse:") { c.data["observed_at"].as_str().map(str::to_owned)
-                .unwrap_or_else(|| iso(now - chrono::Duration::from_std(age).unwrap_or_default())) }
-            else { iso(now - chrono::Duration::from_std(age).unwrap_or_default()) },
-            countdown(age.as_secs() as i64),
-            if age < BOARD_FRESH { "fresh" } else { "stale" }
-        );
+        let (freshness, observed) = board_observation(c, now);
         let lane_account = view.get(lane).or_else(|| {
             if lane == "google/primary" {
                 registered.iter().copied().find(|a| a.provider == "google" && crate::accounts::is_ambient(a))
@@ -3090,13 +3108,13 @@ fn turn_board_parts(engine: &Engine, provider: &str, account: Option<&str>, tier
         if !c.data["available"].as_bool().unwrap_or(false) {
             let why = c.data["error"].as_str().map(|e| gist(e, 60)).unwrap_or_else(|| "no reading".into());
             lines.push(format!("{lane}{star} | usage | - | - | - | {observed} | unavailable ({why})"));
-            key_lines.push(format!("{lane}|unavailable|{why}|{}", age < BOARD_FRESH));
+            key_lines.push(format!("{lane}|unavailable|{why}|{freshness}"));
             row_ids.push(format!("{lane}|usage"));
             continue;
         }
         let reading = current_reading(key, &c.data, now);
         let limits = reading["limits"].as_array().cloned().unwrap_or_default();
-        let fresh_reading = reading_is_fresh(age, &reading, now);
+        let fresh_reading = freshness == "fresh";
         let signed_out = reading["reauth_required"] == true
             || reading["reauth_evidence"] == "not_connected"
             || lane_reauth_required(engine, lane_provider, key, lane_account) == Some(true)
@@ -3106,10 +3124,9 @@ fn turn_board_parts(engine: &Engine, provider: &str, account: Option<&str>, tier
             && reading["error"].is_null()
             && openai_has_credits(lane_provider, &reading);
         let credits = parse_credits(&reading);
-        let freshness = if fresh_reading { "fresh" } else { "stale" };
         if limits.is_empty() {
             lines.push(format!("{lane}{star} | usage | - | - | - | {observed} | unknown; no windows reported"));
-            key_lines.push(format!("{lane}|empty|{}", age < BOARD_FRESH));
+            key_lines.push(format!("{lane}|empty|{freshness}"));
             row_ids.push(format!("{lane}|usage"));
         }
         for l in limits {
@@ -3182,8 +3199,8 @@ fn turn_board_parts(engine: &Engine, provider: &str, account: Option<&str>, tier
             let band = credit_band(&info);
             let credits_state = if signed_out {
                 "signed out"
-            } else if !fresh_reading {
-                "stale"
+            } else if freshness != "fresh" {
+                freshness
             } else if !reading["error"].is_null() {
                 "unavailable"
             } else {
@@ -3210,8 +3227,8 @@ fn turn_board_parts(engine: &Engine, provider: &str, account: Option<&str>, tier
                     "signed out"
                 } else if spent {
                     "limited"
-                } else if !fresh_reading {
-                    "stale"
+                } else if freshness != "fresh" {
+                    freshness
                 } else if !reading["error"].is_null() {
                     "unavailable"
                 } else {

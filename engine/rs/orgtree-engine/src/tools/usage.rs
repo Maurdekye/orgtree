@@ -142,6 +142,9 @@ fn auth_required(engine: &Engine, lane: &Lane) -> Option<bool> {
     if lane.local_cap.is_some() {
         return None;
     }
+    if crate::usage::lane_account_signed_out(engine, &lane.provider, lane.account.as_ref()) {
+        return Some(true);
+    }
     crate::usage::lane_reauth_required(engine, &lane.provider, &lane.key, lane.account.as_ref())
 }
 
@@ -160,7 +163,10 @@ fn row(
     } else {
         engine.usage.snapshot_selected(&lane.key, now, selection)
     };
-    crate::usage::query::overlay_auth(&mut v, auth);
+    let signed_out = lane.local_cap.is_none()
+        && crate::usage::lane_account_signed_out(engine, &lane.provider, lane.account.as_ref());
+    let effective_auth = if signed_out { Some(true) } else { auth };
+    crate::usage::query::overlay_auth(&mut v, effective_auth);
     v["account"] = json!(lane.id);
     v["provider"] = json!(lane.provider);
     v["enabled"] = json!(lane.enabled);
@@ -178,7 +184,7 @@ fn row(
     }
     let openai_credits = v["available"] == true
         && v["freshness"] == "fresh"
-        && !crate::usage::lane_account_signed_out(engine, &lane.provider, lane.account.as_ref())
+        && !signed_out
         && crate::usage::openai_has_credits(&lane.provider, &v);
     if let Some(windows) = v["windows"].as_array_mut() {
         windows.retain(|w| selection.window(w));
@@ -220,7 +226,12 @@ pub(crate) fn watchdog_rows(engine: &Engine, org: &str) -> Vec<Value> {
         // Registered Google profiles have their own cache; never borrow Primary.
         if let Some(a)=l.account.as_ref().filter(|a|a.provider=="google" && !a.ambient && a.config_dir.as_deref().is_some_and(|s|!s.is_empty())) {
             let mut reading=engine.usage.snapshot_selected(&format!("agy:{}",a.id),Utc::now(),&Selection::default());
-            crate::usage::query::overlay_auth(&mut reading,engine.usage.cached_reauth_required(&format!("agy:{}",a.id)));
+            let reg_auth = if crate::usage::account_signed_out(Some(a)) {
+                Some(true)
+            } else {
+                engine.usage.cached_reauth_required(&format!("agy:{}",a.id))
+            };
+            crate::usage::query::overlay_auth(&mut reading, reg_auth);
             if let Some(o)=reading.as_object(){for (k,v) in o{projected[k]=v.clone();}}
         }
         projected
