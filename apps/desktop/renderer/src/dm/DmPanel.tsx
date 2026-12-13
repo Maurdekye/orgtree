@@ -245,7 +245,7 @@ const dayLabel = (at: string) => {
 
 /** The mail kinds a bubble names with a small label (USER m1454e651500e,
  *  ruling 5: requests get a small label). An ordinary message has none. */
-const KIND_LABEL: Readonly<Record<string, string>> = { request: 'Request', question: 'Question', decision: 'Decision' }
+const KIND_LABEL: Readonly<Record<string, string>> = { question: 'Question', decision: 'Decision' }
 /** the user's reply on a presentation or a ticket: the bubble under its quote, with this tag (USER 2026-11-27
  *  macaf4dfd8733 "presentation replies still get this unusual card in the chat", m49bccaba0b87 "same here") */
 const REPLY_LABEL: Readonly<Record<string, string>> = { 'reply.document': 'Presentation reply', 'reply.docket': 'Ticket reply' }

@@ -426,7 +426,7 @@ test('an Open chat request whose grant is refused shows the error and opens no e
   assert.ok(s.state.toasts.some(line => /could not open a chat with helper/.test(line)), `the error is shown: ${JSON.stringify(s.state.toasts)}`)
 })
 
-test('a notice keeps its fill and has a thick, widely dashed border in the chat background\'s colour, and no label; a request has its label, and files are chips', async (t) => {
+test('a notice keeps its fill and has a thick, widely dashed border in the chat background\'s colour, and no label; retired request wears no label, and files are chips', async (t) => {
   const s = await setup(t, {
     audiences: [grant('worker')],
     delivered: [
@@ -443,7 +443,8 @@ test('a notice keeps its fill and has a thick, widely dashed border in the chat 
   assert.equal(bubble('n1').querySelector('.dm-kind') === null, true, 'a notice wears no label')
   assert.match(bubble('n1').querySelector('.dm-sr')?.textContent ?? '', /notice/, 'a screen reader is still told it is one')
   assert.equal(bubble('p1').classList.contains('notice'), false, 'an ordinary message is not dashed')
-  assert.equal(bubble('r1').querySelector('.dm-kind')?.textContent, 'Request')
+  // USER 2026-12-13 m5e6b3eefa5b3: kind="request" is retired; historical rows show as plain messages with no label
+  assert.equal(bubble('r1').querySelector('.dm-kind'), null, 'historical request mail wears no Request label')
   assert.equal(bubble('p1').querySelector('.dm-kind') === null, true, 'an ordinary message wears no label')
   const chip = bubble('f1').querySelector<HTMLAnchorElement>('.attach-row a.attach-chip')
   assert.match(chip?.textContent ?? '', /report\.pdf/)
@@ -3077,10 +3078,10 @@ test('a question with no reply target is the bubble with the QUESTION tag, not t
   assert.match(q1.querySelector('.attach-row')?.textContent ?? '', /two\.txt/)
 })
 
-// ...AND SO ARE A REQUEST AND A DECISION WITH NO REPLY TARGET (USER 2026-11-26 mb633b840c662 "Yes, same (rec.)"): the
-// bubble with its REQUEST / DECISION tag, never the framed "<Kind> · <agent>" card
-for (const [kind, label] of [['request', 'Request'], ['decision', 'Decision']] as const) {
-  test(`a ${kind} with no reply target is the bubble with the ${label.toUpperCase()} tag, not the framed card`, async (t) => {
+// Historical request and decision mails with no reply target stay plain bubbles (never framed cards);
+// decision keeps its legacy tag while retired request (USER 2026-12-13 m5e6b3eefa5b3) wears no tag.
+for (const [kind, label] of [['request', null], ['decision', 'Decision']] as const) {
+  test(`a ${kind} with no reply target is a plain bubble (${label ? `with ${label.toUpperCase()} tag` : 'no tag'}), not the framed card`, async (t) => {
     const ev = { v: 1, variant: `ordinary.${kind}`, actor: { kind: 'agent', id: 'worker' }, object: null, engine_authored: false, body: `the ${kind} text` }
     const s = await setup(t, { audiences: [grant('worker')], delivered: [
       mail('k1', 'worker', '2026-11-20T10:00:00Z', { kind, body: `the ${kind} text`, ev,
@@ -3089,9 +3090,9 @@ for (const [kind, label] of [['request', 'Request'], ['decision', 'Decision']] a
     const b = s.all<HTMLElement>('.dm-msg').find(m => m.dataset.dmEntry === 'k1')?.querySelector<HTMLElement>('.dm-bubble')
     assert.ok(b, `POSITIVE CONTROL: the ${kind} is in the chat`)
     assert.equal(/Unsupported message format/.test(b.textContent ?? ''), false, `POSITIVE CONTROL: the ${kind} is a valid typed mail`)
-    assert.equal(b.querySelector('.dm-kind')?.textContent, label, `it wears the ${label} tag`)
+    assert.equal(b.querySelector('.dm-kind')?.textContent ?? null, label, label ? `it wears the ${label} tag` : 'retired request wears no tag')
     assert.equal(b.classList.contains('typed'), false, 'it is the plain bubble, not the framed card')
-    assert.equal(b.querySelector('.event-head') === null, true, `with no "${label} · worker" header box`)
+    assert.equal(b.querySelector('.event-head') === null, true, `with no framed header box`)
     assert.match(b.textContent ?? '', new RegExp(`the ${kind} text`), 'its text is the bubble’s text')
     assert.equal(b.querySelectorAll('.attach-row').length, 1, 'its file is under it')
   })
@@ -3165,4 +3166,18 @@ test('a quote with no text whose target is older than the loaded chat names it f
   assert.match(quote('r1'), /orgtree-eye\.png/, 'an older picture-only message is quoted by its file')
   assert.match(quote('r2'), /^A message with no text\.$/, 'an older message with neither text nor files says so')
   assert.equal(/no longer available/.test(quote('r1') + quote('r2')), false, 'neither is called gone')
+})
+
+test('retire kind=request: historical request mail renders as a plain message with no Request label', async (t) => {
+  const s = await setup(t, {
+    audiences: [grant('worker')],
+    delivered: [
+      mail('hist-req', 'worker', '2026-11-20T10:10:00Z', { kind: 'request', body: 'Historical request body' }),
+      mail('live-q', 'worker', '2026-11-20T10:11:00Z', { kind: 'question', body: 'Real question?' }),
+    ],
+  })
+  await s.openChat('worker')
+  const bubble = (id: string) => s.all<HTMLElement>('.dm-msg').find(m => m.dataset.dmEntry === id)!.querySelector<HTMLElement>('.dm-bubble')!
+  assert.equal(bubble('hist-req').querySelector('.dm-kind'), null, 'historical request mail must wear no Request label')
+  assert.equal(bubble('live-q').querySelector('.dm-kind')?.textContent, 'Question', 'question mail keeps its Question label')
 })

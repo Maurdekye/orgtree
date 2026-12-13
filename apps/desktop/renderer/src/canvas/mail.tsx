@@ -1041,6 +1041,7 @@ export function MailRowView({ m, pile = 1, view, selected, outgoing, flash, part
   const queued = !m._ask && showsQueueState(m.queue)
   const kind = !m._ask && m.kind === 'reaction' ? 'reaction'
     : !m._ask && view && view.event.variant !== 'ordinary.message'
+    && view.event.variant !== 'ordinary.request'
     && (view.event.variant !== 'ordinary.notice' || view.family === 'lifecycle')
     && !(hideMailReplyKind && view.event.variant === 'reply.mail') ? view.title : null
   const rowReactions = reactions ?? m.reactions
@@ -1211,7 +1212,7 @@ export function MailReadPane({ cur, members, org, refs, mdBase, fileHref, sender
   const effectiveReactions = reactions ?? cur.reactions
   const canReact = Boolean(onReact && !run && !custom && canUserReactToMail(cur))
   const metadata = <>
-    <span className="dim">{run ? `${run.length} notices` : typed(cur) ? null : cur.kind}</span>
+    <span className="dim">{run ? `${run.length} notices` : typed(cur) ? null : cur.kind === 'request' ? 'message' : cur.kind}</span>
     {cur.urgent && <span className="urgentkind">urgent</span>}
     <TagChips tags={cur.tags} onTag={onTag}/>
     {cur.relationship && <span className="dim">{cur.relationship}</span>}
