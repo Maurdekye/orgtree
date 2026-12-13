@@ -511,4 +511,51 @@ mod opening_tests {
         }
         drop(client); task.await.unwrap();
     }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated ORGTREE_OPENING_TEST_PG fixture; never an ambient DB"]
+    #[nolog]
+    async fn list_page_counts_unread_and_hired_across_unloaded_pages() {
+        let url = std::env::var("ORGTREE_OPENING_TEST_PG").expect("fresh synthetic PostgreSQL URL required");
+        let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.unwrap();
+        let task = tokio::spawn(async move { connection.await.unwrap() });
+        client.batch_execute("DROP SCHEMA IF EXISTS ot CASCADE; CREATE SCHEMA ot;
+          CREATE TABLE ot.agents(id bigint PRIMARY KEY, org_id bigint, name text, state text, tier text);
+          INSERT INTO ot.agents VALUES
+            (1, 1, 'live-writer', 'live', 'sol'),
+            (2, 1, 'old-writer', 'archived', 'sol');
+          CREATE TABLE ot.documents(id bigint PRIMARY KEY, uid text, slug text, org_id bigint, agent_id bigint,
+            node_name text, title text, format text DEFAULT 'markdown', bytes int DEFAULT 10,
+            at timestamptz, viewed_at timestamptz, dismissed boolean DEFAULT false, presented_by text);
+          INSERT INTO ot.documents(id, uid, slug, org_id, agent_id, node_name, title, at, viewed_at, dismissed, presented_by) VALUES
+            -- page 1 (newest 2 rows): both already read
+            (6, 'u6', 'read-newest', 1, 1, 'live-writer', 'Alpha newest', '2026-10-20T12:00:00Z', '2026-10-20T12:00:00Z', false, 'live-writer'),
+            (5, 'u5', 'read-second', 1, 1, 'live-writer', 'Beta second', '2026-10-20T11:00:00Z', '2026-10-20T11:00:00Z', false, 'live-writer'),
+            -- page 2 (unloaded): 1 unread hired, 1 modified hired, 1 unread retired, 1 unread dismissed
+            (4, 'u4', 'unloaded-unread', 1, 1, 'live-writer', 'Alpha older unread', '2026-10-20T10:00:00Z', NULL, false, 'live-writer'),
+            (3, 'u3', 'unloaded-modified', 1, 1, 'live-writer', 'Beta older modified', '2026-10-20T09:00:00Z', '2026-10-19T09:00:00Z', false, 'live-writer'),
+            (2, 'u2', 'unloaded-retired', 1, 2, 'old-writer', 'Alpha retired unread', '2026-10-20T08:00:00Z', NULL, false, 'old-writer'),
+            (1, 'u1', 'unloaded-dismissed', 1, 1, 'live-writer', 'Alpha dismissed', '2026-10-20T07:00:00Z', NULL, true, 'live-writer');").await.unwrap();
+        let org = crate::orgs::provisional(1, "00000000-0000-0000-0000-000000000001".into(), "unread-test".into(), "Unread Test".into());
+        // Page 0 (limit=2) has only read rows, yet unread_total=3 (2 hired + 1 retired, excluding dismissed) and unread_hired=2.
+        let axum::Json(page) = super::list_page(&client, &org, "", None, 0, 2, None, false, true, None).await.unwrap();
+        assert_eq!(page["documents"].as_array().unwrap().len(), 2);
+        assert_eq!(page["unread_total"], serde_json::json!(3));
+        assert_eq!(page["unread_hired"], serde_json::json!(2));
+        // Search scope ("alpha") counts only matching unread docs: unloaded-unread (hired) + unloaded-retired (retired).
+        let axum::Json(search_page) = super::list_page(&client, &org, "", None, 0, 1, None, false, true, Some(vec!["alpha".into()])).await.unwrap();
+        assert_eq!(search_page["unread_total"], serde_json::json!(2));
+        assert_eq!(search_page["unread_hired"], serde_json::json!(1));
+        // After marking all live rows read, unread_hired drops to 0 while unread_total stays 1 (the retired row).
+        client.batch_execute("UPDATE ot.documents SET viewed_at = at WHERE agent_id = 1").await.unwrap();
+        let axum::Json(after_hired) = super::list_page(&client, &org, "", None, 0, 2, None, false, true, None).await.unwrap();
+        assert_eq!(after_hired["unread_hired"], serde_json::json!(0));
+        assert_eq!(after_hired["unread_total"], serde_json::json!(1));
+        // After marking everything read, both counts are 0.
+        client.batch_execute("UPDATE ot.documents SET viewed_at = at").await.unwrap();
+        let axum::Json(after_all) = super::list_page(&client, &org, "", None, 0, 2, None, false, true, None).await.unwrap();
+        assert_eq!(after_all["unread_hired"], serde_json::json!(0));
+        assert_eq!(after_all["unread_total"], serde_json::json!(0));
+        drop(client); task.await.unwrap();
+    }
 }
