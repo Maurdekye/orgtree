@@ -433,20 +433,25 @@ pub async fn save_org(State(e): State<Arc<Engine>>, Path(slug): Path<String>, Js
     }
     let row = client
         .query_one(
-            "UPDATE ot.orgs SET settings = settings || $2, row_version = row_version + 1 WHERE id = $1 RETURNING settings",
+            "UPDATE ot.orgs SET settings = settings || $2, row_version = row_version + 1 WHERE id = $1 RETURNING settings, row_version",
             &[&o.id, &Value::Object(patch.clone())],
         )
         .await?;
     let stored: Value = row.get(0);
+    let mut row_version: i64 = row.get(1);
     if let Some(name) = &new_name {
         let old_name = o.name.load_full();
         if name != old_name.as_str() {
-            let n = client
-                .execute("UPDATE ot.orgs SET name = $2, row_version = row_version + 1 WHERE id = $1 AND state = 'active'", &[&o.id, name])
-                .await?;
-            if n == 0 {
+            let Some(renamed) = client
+                .query_opt(
+                    "UPDATE ot.orgs SET name = $2, row_version = row_version + 1 WHERE id = $1 AND state = 'active' RETURNING row_version",
+                    &[&o.id, name],
+                )
+                .await?
+            else {
                 return Err(ApiError::conflict("this organization is not active, so it cannot be renamed"));
-            }
+            };
+            row_version = renamed.get(0);
             client
                 .execute(
                     "INSERT INTO ot.events (org_id, op, actor, detail, via) VALUES ($1, 'org_renamed', '@user', $2, $3)",
@@ -505,7 +510,7 @@ pub async fn save_org(State(e): State<Arc<Engine>>, Path(slug): Path<String>, Js
     client.commit().await?;
     drop(conn);
     drop(inbox_pause);
-    o.headless.store(org_headless(&stored, e.cfg.standalone), std::sync::atomic::Ordering::Release);
+    o.set_headless(row_version, org_headless(&stored, e.cfg.standalone));
     if patch.contains_key("org_inbox_enabled") {
         crate::net::kick(&e);
         changes::notify(&e, &o, vec![Change::OrgInbox, Change::Net]);

@@ -97,9 +97,27 @@ pub async fn native_request(engine:&Arc<Engine>,caller:&Caller,params:&Value,sto
     wait_kind(engine,caller,params,stop,TIMEOUT,true).await
 }
 #[nolog]
+async fn is_headless(engine: &Engine, org_id: i64) -> bool {
+    if let Ok(client) = engine.db.get().await {
+        if let Ok(Some(row)) = client
+            .query_opt("SELECT settings, row_version FROM ot.orgs WHERE id = $1", &[&org_id])
+            .await
+        {
+            let raw: Value = row.get(0);
+            let row_version: i64 = row.get(1);
+            let headless = crate::feed::groups::org_headless(&raw, engine.cfg.standalone);
+            if let Some(o) = engine.orgs.by_id(org_id) {
+                o.set_headless(row_version, headless);
+            }
+            return headless;
+        }
+    }
+    engine.orgs.by_id(org_id).map_or(engine.cfg.standalone, |o| o.is_headless())
+}
+#[nolog]
 async fn wait_kind(engine:&Arc<Engine>,caller:&Caller,params:&Value,stop:&CancellationToken,duration:Duration,native:bool)->Value {
     if stop.is_cancelled() || engine.shutdown.is_cancelled() {return json!({"action":"cancel"})}
-    if engine.orgs.by_id(caller.org_id).is_some_and(|o| o.headless.load(std::sync::atomic::Ordering::Acquire)) {
+    if is_headless(engine, caller.org_id).await {
         return json!({"action":"decline"});
     }
     let Ok((id,mut rx,capacity))=engine.elicitations.start_kind(caller,params,duration,native) else {
@@ -335,7 +353,9 @@ mod elicitation_tests {
     async fn headless_org_declines_mcp_elicitations_immediately_without_a_card() {
         let engine=Engine::for_tests(std::env::temp_dir().join("orgtree-headless-elicit-unit"));
         let org=crate::orgs::provisional(9,"u-h".into(),"h-org".into(),"Headless".into());
-        org.headless.store(true,std::sync::atomic::Ordering::Release);
+        org.set_headless(2,true);
+        // An older row_version arriving late must not regress headless mode.
+        org.set_headless(1,false);
         engine.orgs.insert(org);
         let stop=CancellationToken::new();
         let res=tokio::time::timeout(Duration::from_millis(200),request(&engine,&caller(9),&form(),&stop)).await.unwrap();

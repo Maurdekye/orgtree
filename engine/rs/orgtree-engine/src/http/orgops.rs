@@ -207,6 +207,7 @@ pub async fn create(State(e): State<Arc<Engine>>, Json(b): Json<CreateOrg>) -> A
     }
     crate::net::kick(&e);
     let o = crate::orgs::open(&e, id, uuid.to_string(), slug.clone(), name);
+    o.set_headless(0, crate::feed::groups::org_headless(&settings, e.cfg.standalone));
     let watchdog_result = crate::domain::template_links::restore(&e, id, &template_links).await;
     if planned.is_some() {
         ops::apply_effects(&e, &o, fx).await;

@@ -359,10 +359,19 @@ fn identity_segments_for_os(i: &Identity, windows: bool) -> (Vec<Segment>, Vec<S
     }
     let mcp_none = tools["mcp"].as_array().map(|a| a.is_empty()).unwrap_or(false);
     if (!off.is_empty() || mcp_none) && group("user") {
-        s.push_str(
-            "A capability you lack but need is REQUESTABLE: your superior grants what they hold (ask by mail — \
-             your superior controls your scope); past that, orgtree_request_scope asks the user directly. ",
-        );
+        if i.headless && top {
+            // User-bound orgtree_request_scope calls auto-deny in headless mode.
+        } else if i.headless {
+            s.push_str(
+                "A capability you lack but need is REQUESTABLE: ask your superior by mail or orgtree_request_scope \
+                 (your superior controls your scope; user-bound scope requests auto-deny in headless mode). ",
+            );
+        } else {
+            s.push_str(
+                "A capability you lack but need is REQUESTABLE: your superior grants what they hold (ask by mail — \
+                 your superior controls your scope); past that, orgtree_request_scope asks the user directly. ",
+            );
+        }
     }
     let may_write = on("edit") && pm != "plan";
     let agy_no_shell = i.lane == Lane::Antigravity && !may_write;
@@ -439,7 +448,14 @@ fn identity_segments_for_os(i: &Identity, windows: bool) -> (Vec<Segment>, Vec<S
         s.push_str(&trimmed_tool_instructions(tools, top, i.headless));
     } else {
         if crate::domain::tool_groups::GROUPS.iter().all(|g| group(g)) {
-            s.push_str(TOOLS_SENTENCE);
+            if i.headless {
+                s.push_str(&TOOLS_SENTENCE.replace(
+                    "for example the user's inbox and their @net: hub address",
+                    "for example two peers or an agent and an @net: hub address",
+                ));
+            } else {
+                s.push_str(TOOLS_SENTENCE);
+            }
         } else {
             s.push_str(&scoped_tool_instructions(tools));
         }
@@ -581,7 +597,7 @@ fn identity_segments_for_os(i: &Identity, windows: bool) -> (Vec<Segment>, Vec<S
         " — it records your status for the user's dashboard; it does NOT message the user, so send your actual \
          results in an orgtree_message to 'user' (one message — do not duplicate it). "
     } else if top && i.headless {
-        " — it records your status for later review; in headless mode do not mail 'user' expecting a reply (use @net: hub contacts or threads to report to people). "
+        " — it records your status for later review; in headless mode do not send mail to 'user' (use @net: hub contacts or threads to report to people). "
     } else {
         " — that is how your superior learns of it. "
     });
@@ -634,7 +650,7 @@ fn headless_rule(tools: &Value, top: bool) -> String {
     }
     if group("messaging") {
         t.push_str(
-            "Do not send mail to 'user' expecting an answer (it is stored only as a silent record with a warning) and do not request a user audience. \
+            "Do not send mail to 'user' (no desktop user is present to read or answer it) and do not request a user audience. \
              Reach people through @net: hub contacts or hub threads instead, and route decisions through your chain or outside senders explicitly authorized by org.md or app-wide instructions. ",
         );
     } else {
