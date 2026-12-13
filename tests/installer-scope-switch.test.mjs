@@ -530,103 +530,137 @@ test('1D: standard Next opt-out on Page 1 clears stale $OrgUpgradeExe', {
 // GROUP 2: Section "-Orgtree boot preflight" + customUnInstallCheckCurrentUser + customInstall
 // ---------------------------------------------------------------------------
 function rewriteForInertInstallFlow(snippet) {
-  let out = snippet
-  // Route nsExec::ExecToStack to FixtureNsExec (no real PowerShell / task / process work)
-  out = out.replace(
-    /nsExec::ExecToStack\s+'([^']+)'/g,
-    (_m, cmd) => `Push '${cmd}'\n  Call FixtureNsExec`,
-  )
-  out = out.replace(
-    /nsExec::ExecToStack\s+"([^"]+)"/g,
-    (_m, cmd) => `Push "${cmd}"\n  Call FixtureNsExec`,
-  )
-  // Route ExecWait to FixtureExecWait (no real uninstaller binary spawned)
-  out = out.replace(
-    /ExecWait\s+'([^']+)'\s+(\S+)/g,
-    (_m, cmd, outVar) => `Push '${cmd}'\n  Call FixtureExecWait\n  Pop ${outVar}`,
-  )
-  out = out.replace(
-    /ExecWait\s+"([^"]+)"\s+(\S+)/g,
-    (_m, cmd, outVar) => `Push "${cmd}"\n  Call FixtureExecWait\n  Pop ${outVar}`,
-  )
-  // Route CopyFiles to a harmless check + log (no real copy needed in inert ExecWait fixture)
-  out = out.replace(
-    /CopyFiles\s+\/SILENT\s+"([^"]+)"\s+"([^"]+)"/g,
-    (_m, src, dst) => `!insertmacro FixtureNote "COPY|${src}|${dst}"`,
-  )
-  // Route HKCU ReadRegStr to FixtureReadHkcu
-  out = out.replace(
-    /ReadRegStr\s+(\S+)\s+HKCU\s+"([^"]+)"\s+(\S+)/g,
-    (_m, dest, key, val) => `Push "${key}"\n  Push "${val}"\n  Call FixtureReadHkcu\n  Pop ${dest}`,
-  )
-  // Route WriteRegStr to log only
-  out = out.replace(
-    /WriteRegStr\s+(\S+)\s+"([^"]+)"\s+(\S+)\s+"([^"]*)"/g,
-    (_m, hive, key, val, data) => `!insertmacro FixtureNote "WRITEREG|${hive}|${key}|${val}|${data}"`,
-  )
-  // Route SetShellVarContext to track active context in $FixtureShellCtx
-  out = out.replace(
-    /SetShellVarContext\s+(all|current)/g,
-    (_m, ctx) => `StrCpy $FixtureShellCtx "${ctx}"\n  !insertmacro FixtureNote "SHELL_CTX|${ctx}"`,
-  )
-  // Route shortcut Delete / RMDir to real temp files in our fixture sandbox
-  out = out.replace(
-    /Delete\s+"\$DESKTOP\\([^"]+)"/g,
-    (_m, rel) => `Push "DESKTOP"\n  Push "${rel}"\n  Call FixtureDeleteShortcut`,
-  )
-  out = out.replace(
-    /Delete\s+"\$SMPROGRAMS\\([^"]+)"/g,
-    (_m, rel) => `Push "SMPROGRAMS"\n  Push "${rel}"\n  Call FixtureDeleteShortcut`,
-  )
-  out = out.replace(
-    /RMDir\s+"\$SMPROGRAMS\\([^"]+)"/g,
-    (_m, rel) => `Push "SMPROGRAMS"\n  Push "${rel}"\n  Call FixtureRmdirShortcut`,
-  )
-  // Route MessageBox to log + automatic /SD default jump (zero GUI dialogs)
-  out = out.replace(
-    /MessageBox\s+MB_RETRYCANCEL\|MB_ICONEXCLAMATION\s+"([^"]+)"\s+\/SD\s+IDCANCEL\s+IDRETRY\s+(\S+)\s+IDCANCEL\s+(\S+)/g,
-    (_m, text, _retry, cancel) => `!insertmacro FixtureNote "MSGBOX_RETRYCANCEL|${text}"\n  Goto ${cancel}`,
-  )
-  out = out.replace(
-    /MessageBox\s+MB_OK\|[^\r\n]+/g,
-    '!insertmacro FixtureNote "MSGBOX_OK"',
-  )
-  // Remove real SetRegView so fixture stays inert
-  out = out.replace(/SetRegView\s+\S+/g, 'Nop')
-  return out
+  return snippet
+    .split(/\r?\n/)
+    .map((line) => {
+      if (/^[ \t]*(?:#|;)/.test(line)) return line
+      let out = line
+      // Route nsExec::ExecToStack to FixtureNsExec (no real PowerShell / task / process work)
+      out = out.replace(
+        /nsExec::ExecToStack\s+'([^']+)'/g,
+        (_m, cmd) => `Push '${cmd}'\n  Call FixtureNsExec`,
+      )
+      out = out.replace(
+        /nsExec::ExecToStack\s+"([^"]+)"/g,
+        (_m, cmd) => `Push "${cmd}"\n  Call FixtureNsExec`,
+      )
+      // Route ExecWait to FixtureExecWait (no real uninstaller binary spawned)
+      out = out.replace(
+        /ExecWait\s+'([^']+)'\s+(\S+)/g,
+        (_m, cmd, outVar) => `Push '${cmd}'\n  Call FixtureExecWait\n  Pop ${outVar}`,
+      )
+      out = out.replace(
+        /ExecWait\s+"([^"]+)"\s+(\S+)/g,
+        (_m, cmd, outVar) => `Push "${cmd}"\n  Call FixtureExecWait\n  Pop ${outVar}`,
+      )
+      // Route CopyFiles to a harmless check + log (no real copy needed in inert ExecWait fixture)
+      out = out.replace(
+        /CopyFiles\s+\/SILENT\s+"([^"]+)"\s+"([^"]+)"/g,
+        (_m, src, dst) => `!insertmacro FixtureNote "COPY|${src}|${dst}"`,
+      )
+      // Route HKCU ReadRegStr to FixtureReadHkcu
+      out = out.replace(
+        /ReadRegStr\s+(\S+)\s+HKCU\s+"([^"]+)"\s+(\S+)/g,
+        (_m, dest, key, val) => `Push "${key}"\n  Push "${val}"\n  Call FixtureReadHkcu\n  Pop ${dest}`,
+      )
+      // Route WriteRegStr to log only
+      out = out.replace(
+        /WriteRegStr\s+(\S+)\s+"([^"]+)"\s+(\S+)\s+"([^"]*)"/g,
+        (_m, hive, key, val, data) => `!insertmacro FixtureNote "WRITEREG|${hive}|${key}|${val}|${data}"`,
+      )
+      // Route SetShellVarContext to track active context in $FixtureShellCtx
+      out = out.replace(
+        /SetShellVarContext\s+(all|current)/g,
+        (_m, ctx) => `StrCpy $FixtureShellCtx "${ctx}"\n  !insertmacro FixtureNote "SHELL_CTX|${ctx}"`,
+      )
+      // Route shortcut Delete / RMDir to real temp files in our fixture sandbox
+      out = out.replace(
+        /Delete\s+"\$DESKTOP\\([^"]+)"/g,
+        (_m, rel) => `Push "DESKTOP"\n  Push "${rel}"\n  Call FixtureDeleteShortcut`,
+      )
+      out = out.replace(
+        /Delete\s+"\$SMPROGRAMS\\([^"]+)"/g,
+        (_m, rel) => `Push "SMPROGRAMS"\n  Push "${rel}"\n  Call FixtureDeleteShortcut`,
+      )
+      out = out.replace(
+        /RMDir\s+"\$SMPROGRAMS\\([^"]+)"/g,
+        (_m, rel) => `Push "SMPROGRAMS"\n  Push "${rel}"\n  Call FixtureRmdirShortcut`,
+      )
+      // Route MessageBox to log + automatic /SD default jump (zero GUI dialogs)
+      out = out.replace(
+        /MessageBox\s+MB_RETRYCANCEL\|MB_ICONEXCLAMATION\s+"([^"]+)"\s+\/SD\s+IDCANCEL\s+IDRETRY\s+(\S+)\s+IDCANCEL\s+(\S+)/g,
+        (_m, text, _retry, cancel) => `!insertmacro FixtureNote "MSGBOX_RETRYCANCEL|${text}"\n  Goto ${cancel}`,
+      )
+      out = out.replace(
+        /MessageBox\s+MB_OK\|[^\r\n]+/g,
+        '!insertmacro FixtureNote "MSGBOX_OK"',
+      )
+      // Remove real SetRegView so fixture stays inert
+      out = out.replace(/SetRegView\s+\S+/g, 'Nop')
+      return out
+    })
+    .join('\n')
 }
 
 function runInstallTransitionCase(t, name, opts) {
   const dir = makeTempFixture(t, `orgtree-scope-inst-${name}-`)
   const perUserDir = path.join(dir, 'per-user')
+  const adminPerUserDir = path.join(dir, 'admin-per-user')
   const allUsersDir = path.join(dir, 'all-users')
   const desktopUser = path.join(dir, 'desktop-user')
+  const desktopAdmin = path.join(dir, 'desktop-admin')
   const desktopAll = path.join(dir, 'desktop-all')
   const smUser = path.join(dir, 'sm-user')
+  const smAdmin = path.join(dir, 'sm-admin')
   const smAll = path.join(dir, 'sm-all')
-  for (const d of [perUserDir, allUsersDir, desktopUser, desktopAll, path.join(smUser, 'Orgtree'), path.join(smAll, 'Orgtree')]) {
+  for (const d of [
+    perUserDir,
+    adminPerUserDir,
+    allUsersDir,
+    desktopUser,
+    desktopAdmin,
+    desktopAll,
+    path.join(smUser, 'Orgtree'),
+    path.join(smAdmin, 'Orgtree'),
+    path.join(smAll, 'Orgtree'),
+  ]) {
     fs.mkdirSync(d, { recursive: true })
   }
 
   const perUserExe = path.join(perUserDir, 'Orgtree.exe')
   const perUserUninst = path.join(perUserDir, 'Uninstall Orgtree.exe')
+  const adminPerUserExe = path.join(adminPerUserDir, 'Orgtree.exe')
+  const adminPerUserUninst = path.join(adminPerUserDir, 'Uninstall Orgtree.exe')
   const perUserPresent = opts.perUserPresent !== false
+  const adminPerUserPresent = opts.adminPerUserPresent === true
   const uninstallerPresent = opts.uninstallerPresent !== false
   if (perUserPresent) {
     fs.writeFileSync(perUserExe, 'synthetic-per-user-exe')
     if (uninstallerPresent) fs.writeFileSync(perUserUninst, 'synthetic-per-user-uninst')
   }
+  if (adminPerUserPresent) {
+    fs.writeFileSync(adminPerUserExe, 'synthetic-admin-per-user-exe')
+    fs.writeFileSync(adminPerUserUninst, 'synthetic-admin-per-user-uninst')
+  }
 
-  // Create synthetic shortcuts in BOTH user and all-users temp dirs
+  // Create synthetic shortcuts in user, separate-admin, and all-users temp dirs
   const userDesktopLnk = path.join(desktopUser, 'Orgtree.lnk')
   const userSmLnk = path.join(smUser, 'Orgtree', 'Orgtree.lnk')
   const userLegacyLnk = path.join(smUser, 'Orgtree v2.lnk')
+  const adminDesktopLnk = path.join(desktopAdmin, 'Orgtree.lnk')
+  const adminSmLnk = path.join(smAdmin, 'Orgtree', 'Orgtree.lnk')
+  const adminLegacyLnk = path.join(smAdmin, 'Orgtree v2.lnk')
   const allDesktopLnk = path.join(desktopAll, 'Orgtree.lnk')
   const allSmLnk = path.join(smAll, 'Orgtree', 'Orgtree.lnk')
   if (perUserPresent) {
     fs.writeFileSync(userDesktopLnk, 'user-desktop-shortcut')
     fs.writeFileSync(userSmLnk, 'user-sm-shortcut')
     fs.writeFileSync(userLegacyLnk, 'user-legacy-shortcut')
+  }
+  if (adminPerUserPresent) {
+    fs.writeFileSync(adminDesktopLnk, 'admin-desktop-shortcut')
+    fs.writeFileSync(adminSmLnk, 'admin-sm-shortcut')
+    fs.writeFileSync(adminLegacyLnk, 'admin-legacy-shortcut')
   }
   fs.writeFileSync(allDesktopLnk, 'all-desktop-shortcut')
   fs.writeFileSync(allSmLnk, 'all-sm-shortcut')
@@ -638,9 +672,13 @@ function runInstallTransitionCase(t, name, opts) {
     fs.writeFileSync(outerHkcuMarker, perUserDir)
     if (!opts.altAdmin) fs.writeFileSync(innerHkcuMarker, perUserDir)
   }
+  if (opts.altAdmin && adminPerUserPresent) {
+    fs.writeFileSync(innerHkcuMarker, adminPerUserDir)
+  }
 
   const source = readNsh()
   const bootPreflight = rewriteForInertInstallFlow(extractSection(source, '-Orgtree boot preflight'))
+  const customCheckAppRunning = rewriteForInertInstallFlow(extractMacro(source, 'customCheckAppRunning'))
   const customInstall = rewriteForInertInstallFlow(extractMacro(source, 'customInstall'))
   const bootResult = rewriteForInertInstallFlow(extractMacro(source, 'BootResult'))
   const orgLog = extractMacro(source, 'OrgLog')
@@ -660,6 +698,9 @@ function runInstallTransitionCase(t, name, opts) {
   const uninstExit = opts.uninstExit ?? 0
   const uninstLaunchError = opts.uninstLaunchError === true
   const uninstLeavesExe = opts.uninstLeavesExe === true
+  const logFails = opts.logFails === true
+  const innerExpectedDir = opts.altAdmin ? adminPerUserDir : perUserDir
+  const innerExpectedUninst = opts.altAdmin ? adminPerUserUninst : perUserUninst
 
   const nsi = `Unicode true
 !include LogicLib.nsh
@@ -669,6 +710,7 @@ Name "Orgtree install transition fixture"
 OutFile "${path.join(dir, `${name}.exe`)}"
 RequestExecutionLevel user
 SilentInstall silent
+!define PROJECT_DIR "${root}"
 !define VERSION "4.11.2"
 !define PRODUCT_NAME "Orgtree"
 !define APP_EXECUTABLE_FILENAME "Orgtree.exe"
@@ -706,6 +748,7 @@ Var FixtureActiveUser
 ${orgLog}
 Function orgtreeInstallerLog
   !insertmacro FixtureNote "LOG|$OrgLogStage|$OrgLogDetail"
+  ${logFails ? 'SetErrors' : ''}
 FunctionEnd
 
 !macro _UAC_IsAdmin _a _b _t _f
@@ -725,6 +768,10 @@ FunctionEnd
   Pop $FixtureActiveUser
 !macroend
 
+!macro IS_POWERSHELL_AVAILABLE
+!macroend
+!macro _CHECK_APP_RUNNING
+!macroend
 !macro BootHelpers
   !insertmacro FixtureNote "BOOT_HELPERS"
 !macroend
@@ -745,14 +792,20 @@ Function FixtureReadHkcu
   Exch $R7 ; key
   Push $R6
   StrCpy $R6 ""
-  \${if} $R8 == "InstallLocation"
-    \${if} $FixtureActiveUser == "outer"
-      \${if} \${FileExists} "${outerHkcuMarker}"
+  \${if} $FixtureActiveUser == "outer"
+    \${if} \${FileExists} "${outerHkcuMarker}"
+      \${if} $R8 == "InstallLocation"
         StrCpy $R6 "${perUserDir}"
+      \${elseif} $R8 == "UninstallString"
+        StrCpy $R6 '"${perUserUninst}" /currentuser'
       \${endif}
-    \${else}
-      \${if} \${FileExists} "${innerHkcuMarker}"
-        StrCpy $R6 "${perUserDir}"
+    \${endif}
+  \${else}
+    \${if} \${FileExists} "${innerHkcuMarker}"
+      \${if} $R8 == "InstallLocation"
+        StrCpy $R6 "${innerExpectedDir}"
+      \${elseif} $R8 == "UninstallString"
+        StrCpy $R6 '"${innerExpectedUninst}" /currentuser'
       \${endif}
     \${endif}
   \${endif}
@@ -768,12 +821,25 @@ Function FixtureDeleteShortcut
   Exch $R7 ; kind
   Push $R6
   \${if} $FixtureActiveUser == "outer"
-  \${orif} $FixtureShellCtx == "current"
     \${if} $R7 == "DESKTOP"
       StrCpy $R6 "${desktopUser}\\$R8"
     \${else}
       StrCpy $R6 "${smUser}\\$R8"
     \${endif}
+  \${elseif} $FixtureShellCtx == "current"
+    ${opts.altAdmin ? `
+    \${if} $R7 == "DESKTOP"
+      StrCpy $R6 "${desktopAdmin}\\$R8"
+    \${else}
+      StrCpy $R6 "${smAdmin}\\$R8"
+    \${endif}
+    ` : `
+    \${if} $R7 == "DESKTOP"
+      StrCpy $R6 "${desktopUser}\\$R8"
+    \${else}
+      StrCpy $R6 "${smUser}\\$R8"
+    \${endif}
+    `}
   \${else}
     \${if} $R7 == "DESKTOP"
       StrCpy $R6 "${desktopAll}\\$R8"
@@ -793,8 +859,9 @@ Function FixtureRmdirShortcut
   Exch 1
   Exch $R7 ; kind
   \${if} $FixtureActiveUser == "outer"
-  \${orif} $FixtureShellCtx == "current"
     RMDir "${smUser}\\$R8"
+  \${elseif} $FixtureShellCtx == "current"
+    ${opts.altAdmin ? `RMDir "${smAdmin}\\$R8"` : `RMDir "${smUser}\\$R8"`}
   \${else}
     RMDir "${smAll}\\$R8"
   \${endif}
@@ -870,6 +937,22 @@ FunctionEnd
 Function FixtureExecWait
   Exch $R7 ; cmd
   !insertmacro FixtureNote "EXECWAIT|$FixtureActiveUser|$R7"
+  Push $R8
+  Push $R7
+  Push "${adminPerUserDir}"
+  Call FixtureContains
+  Pop $R8
+  \${if} $R8 == "1"
+    ; Command targeted the approving administrator's separate per-user install
+    Pop $R8
+    Pop $R7
+    ClearErrors
+    Delete "${adminPerUserExe}"
+    Delete "${innerHkcuMarker}"
+    Push "0"
+    Return
+  \${endif}
+  Pop $R8
   Pop $R7
   ${uninstLaunchError ? `
   SetErrors
@@ -879,7 +962,7 @@ Function FixtureExecWait
   ${uninstExit === 0 && !uninstLeavesExe ? `
   Delete "${perUserExe}"
   Delete "${outerHkcuMarker}"
-  Delete "${innerHkcuMarker}"
+  ${opts.altAdmin ? '' : `Delete "${innerHkcuMarker}"`}
   ` : ''}
   Push "${uninstExit}"
   `}
@@ -925,8 +1008,47 @@ ${bootResult}
 ${removeLegacy}
 ${prevFns}
 ${prevFns ? '!insertmacro orgtreePrevPerUserFunctions' : ''}
+${customCheckAppRunning}
 ${customUninstCheck}
 ${customInstall}
+
+; Stock electron-builder include/installUtil.nsh:142-248 (inert).
+; Declared AFTER customCheckAppRunning — matching real electron-builder order
+; (build/installer.nsh -> installer.nsi:11 -> installer.nsi:91 installUtil.nsh).
+Function uninstallOldVersion
+  Exch $R1 ; rootKey
+  ClearErrors
+  Push 0
+  Pop $R0
+  \${if} $R1 == "SHELL_CONTEXT"
+    !insertmacro FixtureNote "STOCK_UNINSTALL_SHELL|$FixtureActiveUser"
+    Pop $R1
+    Return
+  \${endif}
+  Push "${'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{fixture-scope}'}"
+  Push "UninstallString"
+  Call FixtureReadHkcu
+  Pop $R2
+  \${if} $R2 == ""
+    ClearErrors
+    Pop $R1
+    Return
+  \${endif}
+  Push "${'Software\\com.maurdekye.orgtree.fixture'}"
+  Push "InstallLocation"
+  Call FixtureReadHkcu
+  Pop $R3
+  !insertmacro FixtureNote "STOCK_UNINSTALL_HKCU|$FixtureActiveUser|$R3"
+  Push '$R2 /S /KEEP_APP_DATA /currentuser --updated _?=$R3'
+  Call FixtureExecWait
+  Pop $R0
+  Pop $R1
+FunctionEnd
+
+!macro uninstallOldVersion ROOT_KEY
+  Push "\${ROOT_KEY}"
+  Call uninstallOldVersion
+!macroend
 
 Function .onInit
   InitPluginsDir
@@ -959,20 +1081,14 @@ ${bootPreflight}
 
 Section "install"
   !insertmacro FixtureNote "INSTALL_SECTION_START"
-  ; Model installSection.nsh:55-58 (uninstallOldVersion HKEY_CURRENT_USER + handleUninstallResult)
+  ; Mirror installSection.nsh:35-37 (compile-time expansion of customCheckAppRunning)
+  \${ifNot} \${UAC_IsInnerInstance}
+    !insertmacro customCheckAppRunning
+  \${endif}
+  ; Mirror installSection.nsh:52-58 (SHELL_CONTEXT + HKEY_CURRENT_USER)
+  !insertmacro uninstallOldVersion SHELL_CONTEXT
   \${if} $installMode == "all"
-    ClearErrors
-    StrCpy $R0 "0"
-    Push "${'Software\\com.maurdekye.orgtree.fixture'}"
-    Push "InstallLocation"
-    Call FixtureReadHkcu
-    Pop $R1
-    \${if} $R1 != ""
-      !insertmacro FixtureNote "STOCK_UNINSTALL_HKCU|$FixtureActiveUser|$R1"
-      Push '"$OrgPrevPerUserUninstall" /S /KEEP_APP_DATA /currentuser --updated _?=$R1'
-      Call FixtureExecWait
-      Pop $R0
-    \${endif}
+    !insertmacro uninstallOldVersion HKEY_CURRENT_USER
     ${customUninstCheck ? `
     !insertmacro customUnInstallCheckCurrentUser
     ` : `
@@ -998,13 +1114,21 @@ SectionEnd
     status: result.status,
     trace,
     perUserDir,
+    adminPerUserDir,
     allUsersDir,
     perUserExe,
+    adminPerUserExe,
     files: {
       perUserExeExists: fs.existsSync(perUserExe),
+      outerHkcuMarkerExists: fs.existsSync(outerHkcuMarker),
+      adminPerUserExeExists: fs.existsSync(adminPerUserExe),
+      innerHkcuMarkerExists: fs.existsSync(innerHkcuMarker),
       userDesktopLnkExists: fs.existsSync(userDesktopLnk),
       userSmLnkExists: fs.existsSync(userSmLnk),
       userLegacyLnkExists: fs.existsSync(userLegacyLnk),
+      adminDesktopLnkExists: fs.existsSync(adminDesktopLnk),
+      adminSmLnkExists: fs.existsSync(adminSmLnk),
+      adminLegacyLnkExists: fs.existsSync(adminLegacyLnk),
       allDesktopLnkExists: fs.existsSync(allDesktopLnk),
       allSmLnkExists: fs.existsSync(allSmLnk),
     },
@@ -1286,6 +1410,103 @@ SectionEnd
   assert.equal(rows['dir-only'].uninst, '')
 
   assert.deepEqual(rows.none, { dir: '', exe: '', uninst: '' })
+})
+
+test('2J: alternate-admin UAC with BOTH accounts populated removes original user copy and preserves approving admin copy', {
+  skip: process.platform !== 'win32' ? 'Windows only' : false,
+}, (t) => {
+  const r = runInstallTransitionCase(t, 'alt-admin-both', {
+    isInner: true,
+    altAdmin: true,
+    perUserPresent: true,
+    adminPerUserPresent: true,
+  })
+  assert.equal(r.status, 0, `dual-account alternate-admin switch must exit 0; trace:\n${r.trace.join('\n')}`)
+
+  const closeIdx = r.trace.findIndex((l) => l.startsWith('NSEXEC|outer|') && l.includes('installer-upgrade.ps1'))
+  const prepareIdx = r.trace.findIndex((l) => l.includes('register-boot-engine.ps1') && l.includes('-Action Prepare'))
+  const outerUninstIdx = r.trace.findIndex((l) => l.startsWith('EXECWAIT|outer|') && l.includes(r.perUserDir))
+  const shellUninstIdx = r.trace.findIndex((l) => l === 'STOCK_UNINSTALL_SHELL|inner')
+  const filesIdx = r.trace.indexOf('INSTALL_APPLICATION_FILES')
+  const runIdx = r.trace.findIndex((l) => l.startsWith('NSEXEC|outer|') && l.includes('update-peruser-run-entry.ps1'))
+
+  assert.ok(closeIdx >= 0, `original user's per-user copy must be closed under outer token; trace:\n${r.trace.join('\n')}`)
+  assert.ok(prepareIdx > closeIdx, 'close must precede Prepare')
+  assert.ok(outerUninstIdx > prepareIdx && outerUninstIdx < filesIdx, 'original user uninstall must run after Prepare and before file copy')
+  assert.ok(shellUninstIdx > outerUninstIdx && shellUninstIdx < filesIdx, 'SHELL_CONTEXT (HKLM) uninstall must still run normally')
+  assert.ok(runIdx > filesIdx, 'original user HKCU Run update must run under outer token after copy')
+
+  assert.ok(
+    !r.trace.some((l) => l.startsWith('STOCK_UNINSTALL_HKCU|')),
+    `stock uninstallOldVersion HKEY_CURRENT_USER must NOT run against approving admin hive; trace:\n${r.trace.join('\n')}`,
+  )
+  assert.ok(
+    !r.trace.some((l) => l.startsWith('EXECWAIT|') && l.includes(r.adminPerUserDir)),
+    `approving admin's uninstaller must NEVER execute; trace:\n${r.trace.join('\n')}`,
+  )
+  assert.ok(
+    r.trace.some((l) => l.includes('LOG|prev-peruser-skip-admin-hkcu|')),
+    `must log prev-peruser-skip-admin-hkcu when skipping stock HKCU uninstall; trace:\n${r.trace.join('\n')}`,
+  )
+
+  // Original user's per-user copy and shortcuts are removed
+  assert.equal(r.files.perUserExeExists, false, 'original user per-user exe must be removed')
+  assert.equal(r.files.outerHkcuMarkerExists, false, 'original user HKCU registration must be removed')
+  assert.equal(r.files.userDesktopLnkExists, false, 'original user desktop shortcut must be removed')
+  assert.equal(r.files.userSmLnkExists, false, 'original user Start Menu shortcut must be removed')
+  assert.equal(r.files.userLegacyLnkExists, false, 'original user legacy Start Menu shortcut must be removed')
+
+  // Approving administrator's separate per-user copy and shortcuts are untouched
+  assert.equal(r.files.adminPerUserExeExists, true, 'approving admin separate per-user exe must remain untouched')
+  assert.equal(r.files.innerHkcuMarkerExists, true, 'approving admin HKCU registration must remain untouched')
+  assert.equal(r.files.adminDesktopLnkExists, true, 'approving admin desktop shortcut must remain untouched')
+  assert.equal(r.files.adminSmLnkExists, true, 'approving admin Start Menu shortcut must remain untouched')
+  assert.equal(r.files.adminLegacyLnkExists, true, 'approving admin legacy Start Menu shortcut must remain untouched')
+
+  // All-users shortcuts remain intact
+  assert.equal(r.files.allDesktopLnkExists, true, 'all-users desktop shortcut must remain intact')
+  assert.equal(r.files.allSmLnkExists, true, 'all-users Start Menu shortcut must remain intact')
+})
+
+test('2K: alternate-admin UAC with no original-user install still preserves approving admin separate per-user copy', {
+  skip: process.platform !== 'win32' ? 'Windows only' : false,
+}, (t) => {
+  const r = runInstallTransitionCase(t, 'alt-admin-only', {
+    isInner: true,
+    altAdmin: true,
+    perUserPresent: false,
+    adminPerUserPresent: true,
+  })
+  assert.equal(r.status, 0, `alternate-admin fresh/upgrade install must exit 0; trace:\n${r.trace.join('\n')}`)
+  assert.ok(!r.trace.some((l) => l.includes('installer-upgrade.ps1')), 'must not close nonexistent original-user copy')
+  assert.ok(!r.trace.some((l) => l.includes('update-peruser-run-entry.ps1')), 'must not touch Run when original user had no per-user copy')
+  assert.ok(r.trace.includes('STOCK_UNINSTALL_SHELL|inner'), 'SHELL_CONTEXT (HKLM) uninstall must still run normally')
+  assert.ok(
+    !r.trace.some((l) => l.startsWith('STOCK_UNINSTALL_HKCU|')),
+    `stock uninstallOldVersion HKEY_CURRENT_USER must NOT remove approving admin copy; trace:\n${r.trace.join('\n')}`,
+  )
+  assert.ok(r.trace.includes('INSTALL_APPLICATION_FILES'))
+  assert.equal(r.files.adminPerUserExeExists, true, 'approving admin per-user exe must remain untouched')
+  assert.equal(r.files.innerHkcuMarkerExists, true, 'approving admin HKCU registration must remain untouched')
+  assert.equal(r.files.adminDesktopLnkExists, true, 'approving admin desktop shortcut must remain untouched')
+  assert.equal(r.files.adminSmLnkExists, true, 'approving admin Start Menu shortcut must remain untouched')
+  assert.equal(r.files.adminLegacyLnkExists, true, 'approving admin legacy Start Menu shortcut must remain untouched')
+})
+
+test('2L: alternate-admin dual-account skip clears stale OrgLog errors before customUnInstallCheckCurrentUser', {
+  skip: process.platform !== 'win32' ? 'Windows only' : false,
+}, (t) => {
+  const r = runInstallTransitionCase(t, 'alt-admin-log-err', {
+    isInner: true,
+    altAdmin: true,
+    perUserPresent: true,
+    adminPerUserPresent: true,
+    logFails: true,
+  })
+  assert.equal(r.status, 0, `unwritable installer log during skip must not trigger false uninstall-failed abort; trace:\n${r.trace.join('\n')}`)
+  assert.ok(r.trace.includes('INSTALL_APPLICATION_FILES'))
+  assert.equal(r.files.perUserExeExists, false, 'original user copy must be removed')
+  assert.equal(r.files.adminPerUserExeExists, true, 'approving admin copy must remain untouched')
 })
 
 // ---------------------------------------------------------------------------
