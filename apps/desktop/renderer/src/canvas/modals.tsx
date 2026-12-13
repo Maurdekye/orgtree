@@ -1791,12 +1791,11 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
   // axis over that one flat tier vocabulary, never a second price table.
   const tierSeat = (t: string) => tree.tiers?.[t] ?? anyTierSeat(t)
   // Keep the same refusal order as provider_hire_gate: provider presence and
-  // login first, then org policy, then the headless authentication rule.
+  // login first, then org policy (headless carries no API-key requirement since
+  // the 2026-09-12 redesign).
   const codexUnavailable = !codexProvider?.hire_enabled
     ? codexProvider?.reason ?? 'provider state unavailable'
-    : tree.headless && codexProvider.status.kind !== 'api-key'
-      ? 'headless requires a Codex API-key login'
-      : null
+    : null
   const antigravityUnavailable = !antigravityProvider?.hire_enabled
     ? antigravityProvider?.reason ?? 'provider state unavailable'
     : null

@@ -3109,6 +3109,13 @@ function AutonomyTab({ tree, toast }: {
           V1 org-key rows that used to sit above it went with the path they
           belonged to. API-key accounts are ordinary accounts now and live in
           App settings › Providers, not in one org's autonomy tab. */}
+      <div className="field-label">Headless mode</div>
+      <SetToggle label="Headless — this org runs with no user present" checked={!!tree.headless}
+        field="headless"
+        hint="Auto-denies user-bound requests (asks, credit/scope requests, user-level presentations, user audiences) and tells agents to use @net: hub contacts or their chain instead. Turning it on forces auto-resume ON."
+        onChange={next => save({ headless: next },
+          next ? 'headless ON — nobody is watching now' : 'headless off')} />
+      {tree.headless && <div className="dim hub-hint">The overseer renders grey with an empty eye while headless is on</div>}
       {/* usage-limit freezes moved here from the header (user 2026-09-10
           header cleanup): the auto toggle keeps its exact old semantics —
           resume every frozen agent one minute after the reported reset —

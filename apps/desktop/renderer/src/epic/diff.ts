@@ -153,7 +153,7 @@ function settingsKey(t: TreePayload): string {
     'name', 'workspace', 'max_top_grant', 'default_top_grant', 'compact_at', 'default_effort',
     'default_visibility', 'permission_mode', 'default_account', 'auto_resume', 'auto_resume_compact',
     'cascade_hire', 'cascade_alloc', 'fable_limit_policy', 'fable_filter_policy', 'prefer_reserve_default',
-    'account_fallback_default',
+    'account_fallback_default', 'headless',
   ].map(k => pick[k] ?? null).concat([
     Array.isArray(t.dirs) ? t.dirs.length : 0,
     JSON.stringify(t.default_tools ?? null).length,
