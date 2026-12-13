@@ -130,8 +130,6 @@ pub async fn set_org_choice(engine: &Arc<Engine>, org_id: i64, agent: &str, choi
     Ok(json!({ "setting": "org", "org_choice": choice, "actual": choice }))
 }
 
-/// Lockdown (USER 2026-11-25 13:37Z Q5): keep an unlisted sender's letter out of delivery. Only its envelope and
-/// inline body are kept: a long body or files are not downloaded (the hub's retention may remove them before
 /// Normalize an inbound hub message `kind` to the canonical values Orgtree stores
 /// (`"question"` or `"message"`). Retired `"request"`, missing, or unknown kinds
 /// normalize to `"message"`.
@@ -144,6 +142,8 @@ pub(crate) fn normalize_inbound_kind(raw: Option<&str>) -> &'static str {
     }
 }
 
+/// Lockdown (USER 2026-11-25 13:37Z Q5): keep an unlisted sender's letter out of delivery. Only its envelope and
+/// inline body are kept: a long body or files are not downloaded (the hub's retention may remove them before
 /// anyone reads it). Nothing routes it: no copies, jobs, promotion, grants, phone setup or notices.
 #[logged]
 pub async fn set_aside_inbound(engine: &Engine, org_id: i64, hub: &str, m: &Value) -> Result<()> {
