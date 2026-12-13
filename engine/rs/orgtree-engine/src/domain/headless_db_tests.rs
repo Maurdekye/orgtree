@@ -110,7 +110,7 @@ async fn setup(standalone: bool, org_settings: Value) -> World {
             },
         );
         eng.db = deadpool_postgres::Pool::builder(mgr)
-            .max_size(4)
+            .max_size(8)
             .runtime(deadpool_postgres::Runtime::Tokio1)
             .build()
             .unwrap();
@@ -459,4 +459,126 @@ async fn headless_agent_prompt_via_context_inspect() {
     actor.send(AgentMsg::Stop(stop_tx));
     let _ = tokio::time::timeout(Duration::from_secs(5), stop_rx).await;
     w.e.shutdown.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn headless_elicitation_follows_committed_mode_across_interleaved_settings_writes() {
+    let w = setup(false, json!({})).await;
+    let top_caller = Caller {
+        org_id: w.org.id,
+        org_slug: w.org.slug.clone(),
+        agent_id: w.top_id,
+        name: "lead".into(),
+    };
+    let elicit_params = json!({
+        "serverName": "synthetic-mcp",
+        "threadId": "t-race",
+        "message": "Allow action?",
+        "requestedSchema": { "type": "object", "properties": { "ok": { "type": "boolean" } }, "required": ["ok"] }
+    });
+    let stop = CancellationToken::new();
+
+    // 1. Deterministic committed-vs-stale-cache check (OFF -> ON):
+    // Commit headless: true in PostgreSQL without touching the in-memory handle,
+    // reproducing the exact state left when an earlier OFF save publishes after a
+    // newer ON save commits (or before the ON save's post-commit publish runs).
+    w.e.db
+        .get()
+        .await
+        .unwrap()
+        .execute(
+            "UPDATE ot.orgs SET settings = settings || '{\"headless\": true}'::jsonb, row_version = row_version + 1 WHERE id = $1",
+            &[&w.org.id],
+        )
+        .await
+        .unwrap();
+    let res = tokio::time::timeout(
+        Duration::from_millis(500),
+        runtime::elicitation::request(&w.e, &top_caller, &elicit_params, &stop),
+    )
+    .await
+    .expect("MCP elicitation must follow committed headless=true in PostgreSQL, not a stale cache");
+    assert_eq!(res, json!({ "action": "decline" }));
+    assert!(w.e.elicitations.cards(w.org.id).is_empty(), "headless elicitation must create no user card");
+
+    // 2. Real interleaved concurrent save_org writes on a multi-threaded Tokio runtime:
+    // Save A (unrelated setting while OFF) overlaps Save B (headless: true).
+    for round in 0..10 {
+        let _ = save(&w.e, &w.org.slug, json!({ "headless": false, "auto_resume": true })).await;
+        let e_a = w.e.clone();
+        let slug_a = w.org.slug.clone();
+        let e_b = w.e.clone();
+        let slug_b = w.org.slug.clone();
+        let t_a = tokio::spawn(async move {
+            save(&e_a, &slug_a, json!({ "auto_resume": false })).await
+        });
+        let t_b = tokio::spawn(async move {
+            save(&e_b, &slug_b, json!({ "headless": true })).await
+        });
+        let (r_a, r_b) = tokio::join!(t_a, t_b);
+        r_a.unwrap();
+        r_b.unwrap();
+
+        let committed_raw: Value = w
+            .e
+            .db
+            .get()
+            .await
+            .unwrap()
+            .query_one("SELECT settings FROM ot.orgs WHERE id = $1", &[&w.org.id])
+            .await
+            .unwrap()
+            .get(0);
+        assert!(
+            crate::feed::groups::org_headless(&committed_raw, false),
+            "round {round}: committed headless must be true"
+        );
+        let asker = asks::asker(&w.e, w.org.id, w.top_id).await.unwrap();
+        assert!(asker.org_headless, "round {round}: orgtree_ask must see headless=true");
+        let elicit = tokio::time::timeout(
+            Duration::from_millis(500),
+            runtime::elicitation::request(&w.e, &top_caller, &elicit_params, &stop),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("round {round}: elicitation hung after interleaved settings writes"));
+        assert_eq!(elicit, json!({ "action": "decline" }), "round {round}");
+        assert!(w.e.elicitations.cards(w.org.id).is_empty(), "round {round}: no card should open");
+    }
+
+    // 3. Reverse direction (ON -> OFF committed in PostgreSQL): elicitation opens a real card and resolves.
+    w.e.db
+        .get()
+        .await
+        .unwrap()
+        .execute(
+            "UPDATE ot.orgs SET settings = settings || '{\"headless\": false}'::jsonb, row_version = row_version + 1 WHERE id = $1",
+            &[&w.org.id],
+        )
+        .await
+        .unwrap();
+    let e_wait = w.e.clone();
+    let caller_wait = top_caller.clone();
+    let params_wait = elicit_params.clone();
+    let stop_wait = stop.clone();
+    let waiter = tokio::spawn(async move {
+        runtime::elicitation::request(&e_wait, &caller_wait, &params_wait, &stop_wait).await
+    });
+    let card_id = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let cards = w.e.elicitations.cards(w.org.id);
+            if let Some(id) = cards.first().and_then(|c| c["id"].as_str()).map(str::to_owned) {
+                break id;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("elicitation must open a card once headless=false is committed in PostgreSQL");
+    w.e.elicitations
+        .resolve(w.org.id, &card_id, &json!({ "action": "accept", "content": { "ok": true } }))
+        .unwrap();
+    let accepted = tokio::time::timeout(Duration::from_secs(2), waiter).await.unwrap().unwrap();
+    assert_eq!(accepted, json!({ "action": "accept", "content": { "ok": true } }));
+    assert!(w.e.elicitations.cards(w.org.id).is_empty());
 }

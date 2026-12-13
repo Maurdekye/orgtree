@@ -2281,4 +2281,45 @@ mod trim_tests {
             }
         }
     }
+
+    #[test]
+    fn headless_prompt_forbids_user_mail_unconditionally_and_omits_user_inbox_example() {
+        let render_mode = |lane: Lane, top: bool, builtin_skills: bool, headless: bool| {
+            let teams = crate::domain::teams::workspaces(std::path::Path::new("D:/data/scratch/org/_teams"), &[(601, "lead".into())]);
+            let scope = crate::domain::scope::with_team_workspaces(
+                &crate::domain::scope::with_org_notes(&all_on(), "D:/data/scratch/org/_shared"), &teams);
+            identity(&Identity {
+                name: "worker", title: "", org_name: "Proof", org_slug: "proof", scratch: "D:/proof",
+                charter: None, team_charter: None, cascade: &[],
+                superior: if top { None } else { Some("coordinator") }, org_md: None, app_md: None, lane, scope: &scope,
+                codex_sandbox: None, mcp_servers: &[], extern_holder: true, extern_weak: false, thread_binder: false, thread_weak: false, folder_notes: &[],
+                own_notes: &[], skills_dir: "C:/Users/someone/.claude/skills", builtin_skills, suggest_agent_feedback: true, headless,
+            })
+        };
+        for lane in [Lane::Claude, Lane::Codex, Lane::Antigravity, Lane::Muse, Lane::OpenCode] {
+            for top in [false, true] {
+                for trim in [false, true] {
+                    let h = render_mode(lane, top, trim, true);
+                    assert!(
+                        h.contains("Do not send mail to 'user'"),
+                        "headless prompt must forbid user mail unconditionally ({lane:?} top={top} trim={trim})"
+                    );
+                    assert!(
+                        !h.contains("expecting an answer") && !h.contains("expecting a reply"),
+                        "headless prompt must not limit user-mail prohibition to mail expecting a reply ({lane:?} top={top} trim={trim})"
+                    );
+                    assert!(
+                        !h.contains("the user's inbox"),
+                        "headless prompt must not suggest the user's inbox as a destination ({lane:?} top={top} trim={trim})"
+                    );
+                }
+                // Desktop full prompt keeps the original example byte-identical.
+                let desktop_full = render_mode(lane, top, false, false);
+                assert!(
+                    desktop_full.contains("for example the user's inbox and their @net: hub address"),
+                    "desktop full prompt must stay unchanged ({lane:?} top={top})"
+                );
+            }
+        }
+    }
 }
