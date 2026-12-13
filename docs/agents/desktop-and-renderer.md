@@ -3662,11 +3662,14 @@ follow-bottom behaviour for every feed"). @ticket:orgtree/implement-unified-foll
 - **One module.** `src/lib/followbottom.ts` holds the rules with no DOM (`createFollow`), the player of the shared
   vectors (`runVector`) and the DOM side (`attachFollow`); `src/lib/usefollowbottom.ts` is the React hook. Both files
   and `tests/followbottom.vectors.json` are THE SAME BYTES AS HUBCHAT'S (its `src/lib/` and `tools/`).
-  `tests/followbottom.test.ts` pins their SHA-256 (line endings aside) and plays the 117 vectors in two variants.
+  `tests/followbottom.test.ts` pins their SHA-256 (line endings aside) and plays 127 vectors with fractional or whole-pixel positions.
   Change them in both repositories or in neither, update the pins in both, and raise `FOLLOW_SPEC` when the behaviour
-  changes (3 since the desk transcript's landing: the reader's row is looked at again at every `changed()`, a jump
+  changes. Revision 4 (2026-12-13) samples visual viewport resizes on the next frame and observes the final fling
+  position at `scrollend`. A new swipe has its own direction history. A pin held during a resize or arrival is
+  checked again after lift, with the same release thresholds. Since revision 3 the reader's row is looked at again
+  at every `changed()`, a jump
   can put its row a given distance under the top edge, `rev()` counts every move of the reader's, and the engine's
-  own end is no move of theirs). Hubchat's `docs/follow-bottom.md` is the long form of the rules and of what was measured (Chromium at four
+  own end is no move of theirs. Hubchat's `docs/follow-bottom.md` is the long form of the rules and of what was measured (Chromium at four
   scales, WebKitGTK 2.50.4 at three zooms).
 - **The rules.** Two modes. Following keeps the newest item in view. Reading never moves toward the newest: its only
   writes keep the row the reader is on where it was. A scroll up lets go at once, at any size: a wheel step or key

@@ -99,7 +99,9 @@ does not mean that older rows were merely released from the screen's cache.
 
 Two or more passive system notices in a row fold into one closed **N system notices** line naming their kinds (its hover adds what each change notice changed). The folded rows are not built until the line is expanded, or until a search, reply quote or mention jump reveals a row inside it; this keeps opening a desk with a long transcript, such as a manager's, quick. Expanding or collapsing the line keeps the row being read in place. Text selected in a transcript stays selected while new rows arrive.
 
-The transcript follows its newest row until you move away from it. Any scroll
+The transcript follows its newest row until you move away from it. When a row
+arrives while you hold a finger at the bottom, the view catches up after
+you lift your finger. A new swipe back down counts on its own. Any scroll
 up lets go at once, however small (the wheel, a key, a finger, the scrollbar,
 find in page), and nothing pulls the view back afterwards. The one exception is at the very end: while you are already pushing further down there (a finger, the wheel or the scrollbar), a movement of 1 px up is the browser settling at its own end and does not stop the following.
 While you read, the row at the top of the view keeps its place when rows above
