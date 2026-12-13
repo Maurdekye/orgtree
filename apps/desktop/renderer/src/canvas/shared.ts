@@ -134,9 +134,12 @@ export const LEGACY_CODEX_TIERS = ['gpt-reserve']
  *  the current tiers, and Flash is offered only with "show legacy models" on. */
 // Argon joined on 2026-11-19 (USER me5cc210883ca).
 export const OPT_IN_LEGACY_TIERS = ['pro', 'flash', 'argon']
-/** a tier that becomes opt-in legacy while its successor is offered (USER 2026-11-17 m32a4af643c1c: 'if carbon is available, put argon behind the legacy models checkbox') */
-// USER 2026-11-19 me5cc210883ca: Carbon becomes legacy while Neon is offered.
-export const SUCCEEDED_LEGACY_TIERS: Record<string, string> = { carbon: 'neon' }
+/** A tier that becomes opt-in legacy while its successor is offered (introduced for Argon
+ *  under USER 2026-11-17 m32a4af643c1c; Argon moved permanently into OPT_IN_LEGACY_TIERS on
+ *  2026-11-19 me5cc210883ca / 2026-12-01 m01c92487688f). Carbon left this table under
+ *  USER 2026-12-13 m07b40268a72a ("also stop hiding carbon when neon is available, show both
+ *  together"), superseding the 2026-11-19 Carbon-under-Neon rule. Keep the mechanism intact. */
+export const SUCCEEDED_LEGACY_TIERS: Record<string, string> = {}
 /** All KNOWN Codex tiers — legacy tokens (for the nodes wearing them) and
  *  the always-offered hireable family. A future rollout tier would be listed
  *  here but not in `CODEX_ALWAYS_TIERS`; `codexTierOffer` would then require
@@ -956,6 +959,8 @@ export const hireTierChoices = (h: HireProviders, order: 'listed' | 'default' = 
 let offeredConditional: string[] = []
 export const isOptInLegacy = (tier: string): boolean => OPT_IN_LEGACY_TIERS.includes(tier)
   || (SUCCEEDED_LEGACY_TIERS[tier] !== undefined && offeredConditional.includes(SUCCEEDED_LEGACY_TIERS[tier]))
+const succeededLegacyKey = (): string =>
+  Object.values(SUCCEEDED_LEGACY_TIERS).filter((s) => offeredConditional.includes(s)).join(',')
 const conditionalSubs = new Set<() => void>()
 const showLegacySubs = new Set<() => void>()
 export const setOfferedConditionalTiers = (
@@ -964,10 +969,10 @@ export const setOfferedConditionalTiers = (
   const next = CONDITIONAL_ANTIGRAVITY_TIERS.filter(
     (t) => (tiers ?? []).some((r) => r.tier === t))
   if (next.join(',') === offeredConditional.join(',')) return
-  const hadNeon = offeredConditional.includes('neon')
+  const prevSucceeded = succeededLegacyKey()
   offeredConditional = next
   for (const fn of [...conditionalSubs]) fn()
-  if (hadNeon !== offeredConditional.includes('neon')) {
+  if (prevSucceeded !== succeededLegacyKey()) {
     for (const fn of [...showLegacySubs]) fn()
   }
 }
@@ -1973,10 +1978,10 @@ const subscribeShowLegacy = (fn: () => void): (() => void) => {
   window.addEventListener('storage', fn)
   return () => { showLegacySubs.delete(fn); window.removeEventListener('storage', fn) }
 }
-const showLegacySnapshot = (): number => (showLegacyModelsOn() ? 2 : 0)
-  + (offeredConditional.includes('neon') ? 1 : 0)
+const showLegacySnapshot = (): string =>
+  (showLegacyModelsOn() ? '1' : '0') + ':' + succeededLegacyKey()
 export const useShowLegacyModels = (): boolean =>
-  useSyncExternalStore(subscribeShowLegacy, showLegacySnapshot) >= 2
+  useSyncExternalStore(subscribeShowLegacy, showLegacySnapshot).startsWith('1')
 /** Is this tier kept out of choosers as legacy? gpt-reserve always; the
  *  opt-in legacy tiers unless "show legacy models" is on. */
 export const tierHiddenAsLegacy = (tier: string): boolean =>
