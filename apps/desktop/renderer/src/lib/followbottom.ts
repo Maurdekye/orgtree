@@ -25,7 +25,7 @@
 //    pushing on toward newer content at the end is no move up either.
 // The core below has no DOM: it sees the feed through a Port. attachFollow() at the end is the DOM side.
 
-export const FOLLOW_SPEC = 3;
+export const FOLLOW_SPEC = 4;
 /** Rounding: scrollHeight and clientHeight are whole numbers over a fractional layout. */
 export const EPS = 2;
 /** A finger that has dragged this far toward older content has scrolled, whatever the view reports. */
@@ -365,7 +365,9 @@ export function createFollow(port: Port, opts: FollowOptions = {}) {
     if (disposed) return;
     const t = port.now();
     let at = Infinity;
-    if (glide) at = t + FRAME_MS;
+    // A drag toward the end may lift without a final scroll event. Recheck any pin a resize
+    // or arrival left waiting under the finger. A new touch or an upward move still wins.
+    if (glide || (seen && pending && mode === "following" && !paused(t))) at = t + FRAME_MS;
     if (pending || anchorDue) {
       if (liftUntil > t) at = Math.min(at, liftUntil);
       if (upWindow(t)) at = Math.min(at, engaged!.until + 1);
@@ -407,8 +409,12 @@ export function createFollow(port: Port, opts: FollowOptions = {}) {
     if (rest.length) { finger = { id: rest[0]!, y: null, minY: null, maxY: null, dir: 0, sense: 0, moved: true, wentUp: f.wentUp, scrolled: f.scrolled, at: t, inner: f.inner }; return; }
     finger = null;
     if (cancelled) latch = false;
-    if (f.scrolled || f.sense) engaged = { dir: f.dir || f.sense, until: t + INTENT_MS, wentUp: f.wentUp };
-    else if (f.moved || cancelled) liftUntil = t + EXTEND_MS;
+    if (f.scrolled || f.sense) {
+      // After a confirmed return, an earlier move up in this drag must not turn a browser
+      // clamp (e.g. keyboard dismissal) into a release. Keep the wobble guard until then.
+      const returned = mode === "following" && f.sense > 0 && f.dir > 0;
+      engaged = { dir: f.dir || f.sense, until: t + INTENT_MS, wentUp: f.wentUp && !returned };
+    } else if (f.moved || cancelled) liftUntil = t + EXTEND_MS;
     else if (o) settle(o); // a clean tap: nothing was scrolled, what waited is written now
   }
   function gone(ids: number[]) {
@@ -437,6 +443,9 @@ export function createFollow(port: Port, opts: FollowOptions = {}) {
       if (finger) { finger.at = t; done(); return; } // a second finger: the first stays the contact
       note("in", "finger down" + (y === null ? "" : " " + Math.round(y)) + (inner ? " inner" : ""));
       observe("input"); learnRest(t); stopGlide();
+      // A new contact stops the previous swipe's momentum. Only this gesture's own
+      // upward movement narrows its return threshold to the very end.
+      engaged = null; latch = false;
       finger = { id, y, minY: y, maxY: y, dir: 0, sense: 0, moved: false, wentUp: false, scrolled: false, at: t, inner };
       done();
     },
@@ -505,7 +514,16 @@ export function createFollow(port: Port, opts: FollowOptions = {}) {
       if (had) liftUntil = port.now() + EXTEND_MS;
       done();
     },
-    scrollEnd() { if (latch) note("in", "scroll end"); latch = false; },
+    scrollEnd() {
+      if (disposed) return;
+      // The last compositor position can arrive here. Read it while the direction of
+      // a long fling is still known, even if its last scroll event was a second ago.
+      const o = observe("scrollend");
+      if (latch) note("in", "scroll end");
+      latch = false;
+      if (o) settle(o);
+      done();
+    },
     /** Find in page is about to show a match inside the feed. */
     beforeMatch() { if (disposed) return; note("in", "find"); if (!observe("input")) return; input(); latch = false; target = null; if (mode === "following") toReading("find"); done(); },
     /** A scroll event of the feed. */
@@ -931,6 +949,16 @@ export function attachFollow(el: HTMLElement, o: AttachOptions = {}): DomFollow 
   const onScrollEnd = () => f.scrollEnd();
   const onBeforeMatch = () => f.beforeMatch();
   const onResize = () => { list = null; measureTail(); f.changed(); };
+  // An Android keyboard can signal a viewport resize before the WebView lays out the
+  // feed. Read the actual box on the next frame. Native insets already size it.
+  const viewport = win.visualViewport;
+  let cancelViewport: (() => void) | null = null;
+  const onViewportResize = () => {
+    if (!cancelViewport) cancelViewport = port.timer(FRAME_MS, () => {
+      cancelViewport = null;
+      onResize();
+    });
+  };
   el.addEventListener("scroll", onScroll, passive);
   el.addEventListener("wheel", onWheel, passive);
   el.addEventListener("touchstart", onTouchStart, passive);
@@ -949,6 +977,7 @@ export function attachFollow(el: HTMLElement, o: AttachOptions = {}): DomFollow 
   doc.addEventListener("visibilitychange", onHidden);
   win.addEventListener("blur", onBlur);
   win.addEventListener("resize", onResize);
+  viewport?.addEventListener("resize", onViewportResize);
   // the element's own window's observer; a realm whose window has none (a test's) may still have a global one
   const RO = (win as unknown as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver ?? (typeof ResizeObserver !== "undefined" ? ResizeObserver : undefined);
   const ro = RO ? new RO(onResize) : null;
@@ -961,6 +990,8 @@ export function attachFollow(el: HTMLElement, o: AttachOptions = {}): DomFollow 
     detach() {
       f.dispose();
       if (ro) ro.disconnect();
+      viewport?.removeEventListener("resize", onViewportResize);
+      cancelViewport?.();
       el.removeEventListener("scroll", onScroll); el.removeEventListener("wheel", onWheel);
       el.removeEventListener("touchstart", onTouchStart); el.removeEventListener("touchmove", onTouchMove);
       el.removeEventListener("touchend", onTouchEnd); el.removeEventListener("touchcancel", onTouchCancel);

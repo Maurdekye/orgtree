@@ -1,5 +1,5 @@
 {
- "spec": 3,
+ "spec": 4,
  "about": "Shared vectors of followbottom.ts: the same file in Hubchat and Orgtree. Each runs with fractional and with whole-pixel positions unless `only` says otherwise. `writes` is the complete series of scroll writes, as [why, resulting top].",
  "vectors": [
   {

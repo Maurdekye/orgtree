@@ -1,5 +1,5 @@
 // The follow-bottom module (src/lib/followbottom.ts), which Orgtree and Hubchat share byte for byte
-// (docs/agents/feed-scrolling.md; user 2026-12-08 mf364dac5fa5f, the approved feed-scroll design):
+// (docs/agents/desktop-and-renderer.md; user 2026-12-08 mf364dac5fa5f, the approved feed-scroll design):
 //  - every shared vector (tests/followbottom.vectors.json), with fractional and with whole-pixel positions;
 //  - the pins that keep this repository's copies the ones Hubchat has.
 import test from 'node:test'
@@ -63,9 +63,9 @@ test('the scroll log holds numbers and fixed words only, and at most 200 lines',
 // The same bytes in both repositories (line endings aside: this checkout has CRLF, the blobs LF). A change here is a
 // change there: update the three values together with Hubchat's copy (src/lib and tools/followbottom.test.ts).
 const PINS: Record<string, string> = {
-  [path.join(__SRC_DIR__, 'lib', 'followbottom.ts')]: 'f852f7c6a748b70c49f249214e8695d6b4e0374c6b40e01990047659e06a2970',
+  [path.join(__SRC_DIR__, 'lib', 'followbottom.ts')]: '12c680f13f510a0393ed0d4c738c32fc4e038adc15af46ffe693d90d69cc408b',
   [path.join(__SRC_DIR__, 'lib', 'usefollowbottom.ts')]: '3a80a94724aa5f378251bc94c6e9452e874e283c92e0ebbc0b76876f43f855c6',
-  [path.join(TESTS, 'followbottom.vectors.json')]: 'ffe6ccc429a3c40d06b295a5f4f94bc1c0004fa02cf5a376f8005f4355143fb2',
+  [path.join(TESTS, 'followbottom.vectors.json')]: 'aa286f2c871709463aa6d43b6da1238be2a1a21f0514b200f64674b2a118ccd1',
 }
 for (const [file, want] of Object.entries(PINS)) {
   test('shared with Hubchat, byte for byte: ' + path.basename(file), () => {
