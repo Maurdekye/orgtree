@@ -562,4 +562,34 @@ mod tests {
         overlay_auth(&mut signed_out, Some(true));
         assert_eq!(signed_out["extra_usage"], enabled["extra_usage"]);
     }
+
+    #[test]
+    fn reauth_and_error_on_retained_reading_clear_available_while_keeping_credits() {
+        let n = now();
+        let obs = crate::util::iso(n - chrono::Duration::seconds(30));
+        let base_limits = json!([{"kind": "weekly_all", "group": "codex", "percent": 100.0, "is_active": true}]);
+        let base_credits = json!({"balance": 20.0, "unit": "credits", "unlimited": false});
+
+        for raw in [
+            json!({"available": true, "observed_at": obs, "reauth_required": true, "limits": base_limits, "credits": base_credits}),
+            json!({"available": true, "observed_at": obs, "reauth_evidence": "not_connected", "limits": base_limits, "credits": base_credits}),
+        ] {
+            let projected = reading(Some(&raw), Some(n), n);
+            assert_eq!(projected["available"], false, "reauth reading must not be available: {projected}");
+            assert_eq!(projected["reason"], "signed_out");
+            assert_eq!(projected["freshness"], "fresh");
+            assert_eq!(projected["credits"]["has_credits"], true);
+            assert_eq!(projected["credits"]["balance"], 20.0);
+            assert_eq!(projected["windows"].as_array().unwrap().len(), 1);
+        }
+
+        let errored = reading(
+            Some(&json!({"available": true, "observed_at": obs, "error": "transient", "limits": base_limits, "credits": base_credits})),
+            Some(n),
+            n,
+        );
+        assert_eq!(errored["available"], false, "errored reading must not be available: {errored}");
+        assert_eq!(errored["reason"], "failed");
+        assert_eq!(errored["credits"]["balance"], 20.0);
+    }
 }

@@ -636,4 +636,132 @@ mod tests {
         assert_eq!(with_extra["windows"][1]["limited"], true);
         assert_eq!(with_extra["windows"][1]["state"], "limited");
     }
+
+    #[test]
+    fn openai_credits_override_requires_fresh_available_signed_in_evidence() {
+        let mut engine = temp_engine();
+        let ambient_alias = AccountInfo {
+            id: "openai-ambient".into(), provider: "openai".into(), kind: "subscription".into(),
+            label: "Ambient alias".into(), email: None, tint_ordinal: 0,
+            auth: "authenticated".into(), config_dir: Some("synthetic-ambient-codex".into()),
+            enabled: true, origin_org: None, marks: Default::default(), ord: 0, ambient: true,
+            credential: 0, harness: None,
+        };
+        let signed_out_reg = AccountInfo {
+            id: "openai-1".into(), provider: "openai".into(), kind: "subscription".into(),
+            label: "Signed out secondary".into(), email: None, tint_ordinal: 0,
+            auth: "signed_out".into(), config_dir: Some("synthetic-signed-out-openai".into()),
+            enabled: true, origin_org: None, marks: Default::default(), ord: 1, ambient: false,
+            credential: 0, harness: None,
+        };
+        Arc::get_mut(&mut engine).unwrap().accounts = crate::accounts::Accounts::for_tests(vec![
+            ambient_alias.clone(),
+            signed_out_reg.clone(),
+        ]);
+
+        let lane = openai_lane("openai/primary", None, None);
+        let reset = crate::util::iso(Utc::now() + chrono::Duration::days(4));
+        let limits = json!([
+            {"kind": "session", "group": "codex", "label": "5 h", "percent": 20.0, "is_active": false, "resets_at": reset},
+            {"kind": "weekly_all", "group": "codex", "label": "7 d", "percent": 100.0, "is_active": true, "resets_at": reset},
+        ]);
+        let funded_doc = json!({
+            "available": true,
+            "limits": limits,
+            "credits": {"balance": 42.5, "unit": "credits", "unlimited": false}
+        });
+        let unlim_doc = json!({
+            "available": true,
+            "limits": limits,
+            "credits": {"balance": null, "unit": "credits", "unlimited": true}
+        });
+
+        // 1. Fresh signed-in control (auth None and Some(false)): available=true, state="ok (extra credits)".
+        engine.usage.put_for_tests(&lane.key, &funded_doc, std::time::Duration::from_secs(30));
+        for auth in [None, Some(false)] {
+            let fresh = row(&engine, &lane, "openai/primary", &Selection::default(), auth);
+            assert_eq!(fresh["available"], true);
+            assert_eq!(fresh["freshness"], "fresh");
+            assert_eq!(fresh["credits"], json!({"has_credits": true, "unlimited": false, "balance": 42.5, "unit": "credits"}));
+            assert_eq!(fresh["windows"][1]["state"], "ok (extra credits)");
+        }
+
+        // 2. Stale at exact 900s cache age: historical credits preserved with provenance, 7 d stays "limited".
+        engine.usage.put_for_tests(&lane.key, &funded_doc, std::time::Duration::from_secs(900));
+        let stale_age = row(&engine, &lane, "openai/primary", &Selection::default(), None);
+        assert_eq!(stale_age["available"], false);
+        assert_eq!(stale_age["freshness"], "stale");
+        assert_eq!(stale_age["reason"], "stale");
+        assert_eq!(stale_age["credits"], json!({"has_credits": true, "unlimited": false, "balance": 42.5, "unit": "credits"}));
+        assert_eq!(stale_age["windows"][1]["limited"], true);
+        assert_eq!(stale_age["windows"][1]["state"], "limited");
+
+        // Unlimited credits stale: historical unlimited preserved, 7 d stays "limited".
+        engine.usage.put_for_tests(&lane.key, &unlim_doc, std::time::Duration::from_secs(900));
+        let stale_unlim = row(&engine, &lane, "openai/primary", &Selection::default(), None);
+        assert_eq!(stale_unlim["available"], false);
+        assert_eq!(stale_unlim["credits"], json!({"has_credits": true, "unlimited": true, "balance": null, "unit": "credits"}));
+        assert_eq!(stale_unlim["windows"][1]["state"], "limited");
+
+        // 3. Stale explicit observed_at (900s ago) and unknown observation (bad/future): historical credits preserved, 7 d stays "limited".
+        for (obs, expected_freshness, expected_reason) in [
+            (json!(crate::util::iso(Utc::now() - chrono::Duration::seconds(900))), "stale", "stale"),
+            (json!("bad-ts"), "unknown", "unknown_observation"),
+            (json!(crate::util::iso(Utc::now() + chrono::Duration::seconds(60))), "unknown", "unknown_observation"),
+        ] {
+            let mut doc = funded_doc.clone();
+            doc["observed_at"] = obs;
+            engine.usage.retain_last_good(&lane.key, doc);
+            let out = row(&engine, &lane, "openai/primary", &Selection::default(), None);
+            assert_eq!(out["available"], false);
+            assert_eq!(out["freshness"], expected_freshness);
+            assert_eq!(out["reason"], expected_reason);
+            assert_eq!(out["credits"]["has_credits"], true);
+            assert_eq!(out["credits"]["balance"], 42.5);
+            assert_eq!(out["windows"][1]["state"], "limited");
+        }
+
+        // 4. Signed-out overlay on fresh funded reading: available=false, reason="signed_out",
+        //    historical credits preserved, 7 d stays "limited".
+        engine.usage.retain_last_good(&lane.key, funded_doc.clone());
+        let signed_out = row(&engine, &lane, "openai/primary", &Selection::default(), Some(true));
+        assert_eq!(signed_out["available"], false);
+        assert_eq!(signed_out["reason"], "signed_out");
+        assert_eq!(signed_out["freshness"], "fresh");
+        assert_eq!(signed_out["credits"], json!({"has_credits": true, "unlimited": false, "balance": 42.5, "unit": "credits"}));
+        assert_eq!(signed_out["windows"][1]["limited"], true);
+        assert_eq!(signed_out["windows"][1]["state"], "limited");
+
+        // 5. Real auth_required() seam via ambient physical-login alias sign-out while primary cache stays fresh.
+        let alias_key = crate::usage::codex_key(ambient_alias.config_dir.as_deref());
+        engine.usage.retain_last_good(&alias_key, json!({"available": false, "reauth_required": true, "error": "signed out"}));
+        let computed_auth = auth_required(&engine, &lane);
+        assert_eq!(computed_auth, Some(true), "ambient alias sign-out must surface via auth_required");
+        let via_auth = row(&engine, &lane, "openai/primary", &Selection::default(), computed_auth);
+        assert_eq!(via_auth["available"], false);
+        assert_eq!(via_auth["reason"], "signed_out");
+        assert_eq!(via_auth["credits"]["balance"], 42.5);
+        assert_eq!(via_auth["windows"][1]["state"], "limited");
+
+        // 6. Raw reading carrying available=true + reauth_required=true (even with auth=None).
+        let mut raw_reauth = funded_doc.clone();
+        raw_reauth["reauth_required"] = json!(true);
+        engine.usage.retain_last_good(&lane.key, raw_reauth);
+        let raw_out = row(&engine, &lane, "openai/primary", &Selection::default(), None);
+        assert_eq!(raw_out["available"], false);
+        assert_eq!(raw_out["reason"], "signed_out");
+        assert_eq!(raw_out["credits"]["balance"], 42.5);
+        assert_eq!(raw_out["windows"][1]["state"], "limited");
+
+        // 7. Registered OpenAI account with auth="signed_out" (or "unauthenticated") and fresh funded cache.
+        for bad_auth in ["signed_out", "unauthenticated"] {
+            let mut acc = signed_out_reg.clone();
+            acc.auth = bad_auth.into();
+            let reg_lane = openai_lane("openai-1", signed_out_reg.config_dir.as_deref(), Some(acc));
+            engine.usage.retain_last_good(&reg_lane.key, funded_doc.clone());
+            let reg_out = row(&engine, &reg_lane, "openai/primary", &Selection::default(), None);
+            assert_eq!(reg_out["credits"]["balance"], 42.5, "historical credits kept for {bad_auth}");
+            assert_eq!(reg_out["windows"][1]["state"], "limited", "registered {bad_auth} must not override to ok (extra credits): {reg_out}");
+        }
+    }
 }

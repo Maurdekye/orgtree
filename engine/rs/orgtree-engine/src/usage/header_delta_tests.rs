@@ -353,12 +353,18 @@ async fn header_usage_openai_credits_delta_material_without_percent_noise() {
     assert!(unlim.text.contains("DELTA") && unlim.text.contains("| credits | - | unlimited |"), "finite -> unlimited must emit DELTA: {}", unlim.text);
     prior = unlim.record.unwrap();
 
-    // Fresh -> stale on funded reading: material DELTA.
+    // Fresh -> stale on funded reading: material DELTA, historical credits stay visible with stale provenance,
+    // and the spent plan window reverts from ok (extra credits) to limited.
     let mut cached = engine.usage.cache.pin().get(&key).unwrap().clone();
     cached.at = Instant::now() - Duration::from_secs(901);
     engine.usage.cache.pin().insert(key.clone(), cached);
     let stale = take(&prior);
+    let stale_weekly = stale.text.lines().find(|l| l.starts_with("openai/primary* | 7 d |")).unwrap_or("");
+    let stale_credits = stale.text.lines().find(|l| l.starts_with("openai/primary* | credits |")).unwrap_or("");
     assert!(stale.text.contains("DELTA") && stale.text.contains("stale"), "fresh -> stale on credits must emit DELTA: {}", stale.text);
+    assert!(stale_weekly.ends_with("| limited"), "stale funded OpenAI window must revert to limited: {}", stale.text);
+    assert!(stale_credits.contains("| credits | - | unlimited | - |") && stale_credits.ends_with("| stale"),
+        "stale funded OpenAI reading must keep historical credits visible with stale state: {}", stale.text);
     prior = stale.record.unwrap();
 
     // Funded -> zero balance: material DELTA restoring "limited" and removing the credits row.
@@ -366,6 +372,146 @@ async fn header_usage_openai_credits_delta_material_without_percent_noise() {
     let gone = take(&prior);
     assert!(gone.text.contains("DELTA") && gone.text.contains("| limited") && gone.text.contains("Removed: openai/primary|credits"),
         "funded -> zero must restore limited and remove credits row: {}", gone.text);
+}
+
+#[tokio::test]
+async fn header_usage_openai_credits_require_fresh_signed_in_evidence() {
+    let mut engine = synthetic_engine();
+    let future = iso(Utc::now() + chrono::Duration::days(5));
+    let ambient_alias = crate::accounts::AccountInfo {
+        id: "openai-ambient".into(), provider: "openai".into(), kind: "subscription".into(),
+        label: "Ambient alias".into(), email: None, tint_ordinal: 0,
+        auth: "authenticated".into(), config_dir: Some("synthetic-ambient-codex".into()),
+        enabled: true, origin_org: None, marks: Default::default(), ord: 0, ambient: true,
+        credential: 0, harness: None,
+    };
+    let signed_out_reg = crate::accounts::AccountInfo {
+        id: "openai-2".into(), provider: "openai".into(), kind: "subscription".into(),
+        label: "Signed out secondary".into(), email: None, tint_ordinal: 0,
+        auth: "signed_out".into(), config_dir: Some("synthetic-signed-out-openai".into()),
+        enabled: true, origin_org: None, marks: Default::default(), ord: 1, ambient: false,
+        credential: 0, harness: None,
+    };
+    Arc::get_mut(&mut engine).unwrap().accounts = crate::accounts::Accounts::for_tests(vec![
+        ambient_alias.clone(),
+        signed_out_reg.clone(),
+    ]);
+
+    let key = codex_key(None);
+    let limits = json!([
+        {"kind": "session", "group": "codex", "label": "5 h", "percent": 15.0, "is_active": false, "resets_at": future},
+        {"kind": "weekly_all", "group": "codex", "label": "7 d", "percent": 100.0, "is_active": true, "resets_at": future},
+    ]);
+    let funded_doc = json!({
+        "available": true,
+        "limits": limits,
+        "credits": {"balance": 12345.67, "unit": "credits", "unlimited": false},
+    });
+    let take = |prior: &Value| turn_snapshot(&engine, "openai", None, "sol", "synthetic-header-fixture", "s", prior);
+
+    // 1. Fresh, signed-in control: 7 d reads ok (extra credits), credits row reads ok.
+    engine.usage.put(&key, &funded_doc);
+    let s1 = take(&Value::Null);
+    let w1 = s1.text.lines().find(|l| l.starts_with("openai/primary* | 7 d |")).unwrap_or("");
+    let c1 = s1.text.lines().find(|l| l.starts_with("openai/primary* | credits |")).unwrap_or("");
+    assert!(w1.ends_with("| ok (extra credits)"), "fresh funded control must say ok (extra credits): {}", s1.text);
+    assert!(c1.contains("| credits | - | 12,345 | - |") && c1.ends_with("| ok"), "fresh credits row: {}", s1.text);
+    let mut prior = s1.record.unwrap();
+
+    // 2. Stale at exact 900s boundary (cache age): historical credits stay visible with stale provenance,
+    //    spent 7 d window must NOT say ok (extra credits).
+    engine.usage.put_for_tests(&key, &funded_doc, Duration::from_secs(900));
+    let s2 = take(&prior);
+    let w2 = s2.text.lines().find(|l| l.starts_with("openai/primary* | 7 d |")).unwrap_or("");
+    let c2 = s2.text.lines().find(|l| l.starts_with("openai/primary* | credits |")).unwrap_or("");
+    assert!(s2.text.contains("DELTA"), "fresh -> stale must emit DELTA: {}", s2.text);
+    assert!(w2.ends_with("| limited") && !w2.contains("ok (extra credits)"), "stale 900s window must be limited: {}", s2.text);
+    assert!(c2.contains("| credits | - | 12,345 | - |") && c2.contains("stale") && c2.ends_with("| stale"),
+        "stale credits row must keep amount with stale provenance: {}", s2.text);
+    prior = s2.record.unwrap();
+
+    // 3. Stale explicit observed_at (900s ago) or invalid/future observed_at even with fresh cache entry.
+    for bad_obs in [
+        json!(iso(Utc::now() - chrono::Duration::seconds(900))),
+        json!("not-a-timestamp"),
+        json!(iso(Utc::now() + chrono::Duration::seconds(60))),
+    ] {
+        let mut stale_obs = funded_doc.clone();
+        stale_obs["observed_at"] = bad_obs.clone();
+        engine.usage.put(&key, &stale_obs);
+        let (board, _) = turn_board(&engine, "openai", None, "sol", "synthetic-header-fixture");
+        let wb = board.lines().find(|l| l.starts_with("openai/primary* | 7 d |")).unwrap_or("");
+        let cb = board.lines().find(|l| l.starts_with("openai/primary* | credits |")).unwrap_or("");
+        assert!(wb.ends_with("| limited") && !wb.contains("ok (extra credits)"),
+            "bad/stale observed_at {bad_obs} must not override to ok (extra credits): {board}");
+        assert!(cb.contains("| credits | - | 12,345 | - |") && cb.ends_with("| stale"),
+            "bad/stale observed_at {bad_obs} must keep historical credits visible as stale: {board}");
+    }
+
+    // 4. Refresh back to fresh -> restores ok (extra credits) and ok credits state.
+    engine.usage.put(&key, &funded_doc);
+    let s4 = take(&prior);
+    let w4 = s4.text.lines().find(|l| l.starts_with("openai/primary* | 7 d |")).unwrap_or("");
+    let c4 = s4.text.lines().find(|l| l.starts_with("openai/primary* | credits |")).unwrap_or("");
+    assert!(w4.ends_with("| ok (extra credits)"), "refreshed reading must restore ok (extra credits): {}", s4.text);
+    assert!(c4.ends_with("| ok"), "refreshed credits row must restore ok: {}", s4.text);
+    prior = s4.record.unwrap();
+
+    // 5. Signed-out via recent negative auth evidence on physical ambient alias while primary cache stays fresh.
+    let alias_key = codex_key(ambient_alias.config_dir.as_deref());
+    engine.usage.auth.pin().insert(alias_key.clone(), AuthEvidence { at: Instant::now(), required: Some(true) });
+    let s5 = take(&prior);
+    let w5 = s5.text.lines().find(|l| l.starts_with("openai/primary* | 7 d |")).unwrap_or("");
+    let c5 = s5.text.lines().find(|l| l.starts_with("openai/primary* | credits |")).unwrap_or("");
+    assert!(s5.text.contains("DELTA"), "sign-out on alias must emit DELTA: {}", s5.text);
+    assert!(w5.ends_with("| limited") && !w5.contains("ok (extra credits)"),
+        "signed-out alias must prevent ok (extra credits) on primary: {}", s5.text);
+    assert!(c5.contains("| credits | - | 12,345 | - |") && c5.ends_with("| signed out"),
+        "signed-out primary must keep historical credits visible as signed out: {}", s5.text);
+    engine.usage.auth.pin().remove(&alias_key);
+
+    // 6. Signed-out via reauth_required directly on the cached reading.
+    let mut reauth_doc = funded_doc.clone();
+    reauth_doc["reauth_required"] = json!(true);
+    engine.usage.put(&key, &reauth_doc);
+    let (reauth_board, _) = turn_board(&engine, "openai", None, "sol", "synthetic-header-fixture");
+    let wr = reauth_board.lines().find(|l| l.starts_with("openai/primary* | 7 d |")).unwrap_or("");
+    let cr = reauth_board.lines().find(|l| l.starts_with("openai/primary* | credits |")).unwrap_or("");
+    assert!(wr.ends_with("| limited") && !wr.contains("ok (extra credits)"),
+        "reauth_required reading must not override to ok (extra credits): {reauth_board}");
+    assert!(cr.contains("| credits | - | 12,345 | - |") && cr.ends_with("| signed out"),
+        "reauth_required reading must keep historical credits visible as signed out: {reauth_board}");
+
+    // 7. Registered secondary account with auth="signed_out" and fresh funded cache must not override 7 d.
+    let reg_key = codex_key(signed_out_reg.config_dir.as_deref());
+    engine.usage.put(&reg_key, &funded_doc);
+    let (reg_board, _) = turn_board(&engine, "openai", None, "sol", "synthetic-header-fixture");
+    let wreg = reg_board.lines().find(|l| l.starts_with("openai-2 | 7 d |")).unwrap_or("");
+    let creg = reg_board.lines().find(|l| l.starts_with("openai-2 | credits |")).unwrap_or("");
+    assert!(wreg.ends_with("| limited") && !wreg.contains("ok (extra credits)"),
+        "signed_out registered account must not say ok (extra credits): {reg_board}");
+    assert!(creg.contains("| credits | - | 12,345 | - |") && creg.ends_with("| signed out"),
+        "signed_out registered account must keep historical credits visible as signed out: {reg_board}");
+
+    // 8. Claude extra usage keeps historical amount visible with stale / signed out provenance.
+    let claude_k = claude_key(None);
+    let claude_doc = json!({
+        "available": true,
+        "limits": [{"kind": "weekly_all", "group": "weekly_all", "percent": 100.0, "is_active": true, "resets_at": future}],
+        "extra_usage": {"enabled": true, "used": 12.40, "monthly_limit": 50.00, "utilization": 24.8, "currency": "USD"},
+    });
+    engine.usage.put_for_tests(&claude_k, &claude_doc, Duration::from_secs(900));
+    let (claude_stale, _) = turn_board(&engine, "claude", None, "opus", "synthetic-header-fixture");
+    let ce_stale = claude_stale.lines().find(|l| l.starts_with("claude/primary* | extra usage |")).unwrap_or("");
+    assert!(ce_stale.contains("$12.40 of $50.00") && ce_stale.ends_with("| stale"),
+        "stale Claude extra usage must keep amount with stale state: {claude_stale}");
+
+    engine.usage.put(&claude_k, &claude_doc);
+    engine.usage.auth.pin().insert(claude_k.clone(), AuthEvidence { at: Instant::now(), required: Some(true) });
+    let (claude_out, _) = turn_board(&engine, "claude", None, "opus", "synthetic-header-fixture");
+    let ce_out = claude_out.lines().find(|l| l.starts_with("claude/primary* | extra usage |")).unwrap_or("");
+    assert!(ce_out.contains("$12.40 of $50.00") && ce_out.ends_with("| signed out"),
+        "signed-out Claude extra usage must keep amount with signed out state: {claude_out}");
 }
 
 #[tokio::test]
