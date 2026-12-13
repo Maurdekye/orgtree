@@ -44,7 +44,7 @@ fn ident<'a>(f: &'a Fixture, scope: &'a Value, lane: Lane, top: bool, trim: bool
         superior: if top { None } else { Some("lead") }, org_md: Some(&f.org_md), app_md: Some(&f.app_md), lane, scope,
         codex_sandbox: if lane == Lane::Codex { Some("workspace-write") } else { None }, mcp_servers: &[],
         extern_holder: top, extern_weak: false, thread_binder: false, thread_weak: false, folder_notes: &f.folders, own_notes: &f.own,
-        skills_dir: "D:/skills", builtin_skills: trim, suggest_agent_feedback: true,
+        skills_dir: "D:/skills", builtin_skills: trim, suggest_agent_feedback: true, headless: false,
     }
 }
 
@@ -118,6 +118,16 @@ fn engine_rules_carry_their_rule_key() {
         assert!(rule("docket").text.contains("THE DOCKET"));
         assert!(rule("watchdogs").text.starts_with("WATCHDOGS"));
         assert!(rule("feedback").text.starts_with("ORGTREE FEEDBACK"));
+        assert!(rules.iter().all(|s| s.origin != "rules.headless"), "desktop prompt has no rules.headless segment");
+        let mut h = ident(&f, scope, Lane::Claude, true, trim);
+        h.headless = true;
+        let (hrules, hnotes) = identity_segments(&h);
+        let (hr, hn) = identity_parts(&h);
+        assert_eq!(joined(&hrules), hr);
+        assert_eq!(joined(&hnotes), hn);
+        let hseg = hrules.iter().find(|s| s.origin == "rules.headless").expect("headless prompt carries rules.headless");
+        assert_eq!((hseg.group, hseg.kind), (ORGTREE, K_RULES));
+        assert!(hseg.text.starts_with("HEADLESS MODE:"));
         assert!(rules.iter().any(|s| s.origin == "scope.folders" && s.text.starts_with("Folders you may work in: ")));
         assert!(rules.iter().any(|s| s.origin == "scope.identity" && s.text.starts_with("You are \"worker\"")));
         for s in rules.iter().filter(|s| s.kind == K_RULES) {

@@ -22,7 +22,7 @@ fn example(coordinator: bool) -> String {
         team_charter:None, cascade:&[], superior:None, org_md:Some(""), app_md:None, lane:Lane::Codex,
         scope:&scope, codex_sandbox:Some("workspace-write"), mcp_servers:&[],
         extern_holder:coordinator, extern_weak:false, thread_binder:false, thread_weak:false, folder_notes:&[], own_notes:&[],
-        skills_dir:"D:/synthetic/home/.claude/skills", builtin_skills:true, suggest_agent_feedback:true,
+        skills_dir:"D:/synthetic/home/.claude/skills", builtin_skills:true, suggest_agent_feedback:true, headless:false,
     })
 }
 
@@ -56,7 +56,7 @@ fn profiles() -> BTreeMap<String, String> {
                         lane:*lane, scope:&scope, codex_sandbox:Some(if readonly {"read-only"} else {"workspace-write"}),
                         mcp_servers:&["synthetic".into()], extern_holder:!readonly, extern_weak:false, thread_binder:false, thread_weak:false,
                         folder_notes:&notes, own_notes:&notes, skills_dir:"D:/synthetic/skills",
-                        builtin_skills:trimmed, suggest_agent_feedback:!readonly,
+                        builtin_skills:trimmed, suggest_agent_feedback:!readonly, headless:false,
                     });
                     out.insert(key, text);
                 }

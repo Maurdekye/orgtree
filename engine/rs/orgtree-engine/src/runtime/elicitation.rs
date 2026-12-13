@@ -99,6 +99,9 @@ pub async fn native_request(engine:&Arc<Engine>,caller:&Caller,params:&Value,sto
 #[nolog]
 async fn wait_kind(engine:&Arc<Engine>,caller:&Caller,params:&Value,stop:&CancellationToken,duration:Duration,native:bool)->Value {
     if stop.is_cancelled() || engine.shutdown.is_cancelled() {return json!({"action":"cancel"})}
+    if engine.orgs.by_id(caller.org_id).is_some_and(|o| o.headless.load(std::sync::atomic::Ordering::Acquire)) {
+        return json!({"action":"decline"});
+    }
     let Ok((id,mut rx,capacity))=engine.elicitations.start_kind(caller,params,duration,native) else {
         // Fail closed without exposing the request (or answers) in diagnostics.
         tracing::warn!(agent=caller.agent_id,"unsupported or over-capacity MCP elicitation");
@@ -327,5 +330,16 @@ mod elicitation_tests {
         r.resolve(1,&a,&json!({"action":"cancel"})).unwrap();assert_eq!(ar.recv().await.unwrap(),json!({"action":"cancel"}));
         let (id,_,_capacity)=r.start(&caller(1),&form(),Duration::ZERO).unwrap();
         assert!(r.resolve(1,&id,&json!({"action":"accept","content":{"allow":true}})).is_err());
+    }
+    #[tokio::test]
+    async fn headless_org_declines_mcp_elicitations_immediately_without_a_card() {
+        let engine=Engine::for_tests(std::env::temp_dir().join("orgtree-headless-elicit-unit"));
+        let org=crate::orgs::provisional(9,"u-h".into(),"h-org".into(),"Headless".into());
+        org.headless.store(true,std::sync::atomic::Ordering::Release);
+        engine.orgs.insert(org);
+        let stop=CancellationToken::new();
+        let res=tokio::time::timeout(Duration::from_millis(200),request(&engine,&caller(9),&form(),&stop)).await.unwrap();
+        assert_eq!(res,json!({"action":"decline"}));
+        assert!(engine.elicitations.cards(9).is_empty());
     }
 }

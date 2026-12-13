@@ -546,7 +546,7 @@ mod phone_authority_tests {
             charter: None, team_charter: None, cascade: &[], superior: Some("lead"),
             org_md: notes, app_md: None, lane, scope: &json!({"tools":{"orgtree":{"messaging":messaging}}}),
             codex_sandbox: None, mcp_servers: &[], extern_holder: messaging, extern_weak: false, thread_binder: false, thread_weak: false,
-            folder_notes: &[], own_notes: &[], skills_dir: "D:/fixture-skills", builtin_skills: false, suggest_agent_feedback: true,
+            folder_notes: &[], own_notes: &[], skills_dir: "D:/fixture-skills", builtin_skills: false, suggest_agent_feedback: true, headless: false,
         })
     }
 
@@ -594,7 +594,7 @@ mod phone_authority_tests {
             charter: None, team_charter: None, cascade: &[], superior: Some("lead"),
             org_md: notes, app_md: Some(app), lane, scope: &json!({"tools":{"orgtree":{"messaging":true}}}),
             codex_sandbox: None, mcp_servers: &[], extern_holder: true, extern_weak: false, thread_binder: false, thread_weak: false,
-            folder_notes: &[], own_notes: &[], skills_dir: "D:/fixture-skills", builtin_skills: false, suggest_agent_feedback: true,
+            folder_notes: &[], own_notes: &[], skills_dir: "D:/fixture-skills", builtin_skills: false, suggest_agent_feedback: true, headless: false,
         })
     }
 

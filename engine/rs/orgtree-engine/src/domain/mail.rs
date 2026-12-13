@@ -535,13 +535,27 @@ pub(crate) async fn send_with_notices(engine: &Arc<Engine>, org_id: i64, mut out
             .await?;
         super::mail_tags::attach(&tx,org_id,inserted.get(0),&out.tags).await?;
         super::mention_navigation::record_mail(&*tx,org.id,&mail_uid,&out.body,out.urgent_reason.as_deref()).await?;
+        let headless_agent_mail = if matches!(out.from, From::Agent { .. }) {
+            let raw: Value = tx
+                .query_one("SELECT settings FROM ot.orgs WHERE id = $1", &[&org_id])
+                .await?
+                .get(0);
+            crate::feed::groups::org_headless(&raw, engine.cfg.standalone)
+        } else {
+            false
+        };
         tx.commit().await?;
         let mut ch = vec![Change::UserMail, Change::Spark { from: sender_name.clone(), to: "@user".into() }];
         if let Some(a) = sender_agent {
             ch.push(Change::Mailbox(a));
         }
         changes::notify(engine, &org, ch);
-        return Ok(Sent { dnd_held: false, transfer_ids: Vec::new(), uid: mail_uid, to: "user".into(), recipient_state: "live".into(), delivery: "delivered to your inbox".into(), deferred: false });
+        let delivery = if headless_agent_mail {
+            "stored — but this org runs HEADLESS: no user is present and no reply is coming. Treat this as a record, not a question."
+        } else {
+            "delivered to your inbox"
+        };
+        return Ok(Sent { dnd_held: false, transfer_ids: Vec::new(), uid: mail_uid, to: "user".into(), recipient_state: "live".into(), delivery: delivery.into(), deferred: false });
     }
     // an agent
     let target = client

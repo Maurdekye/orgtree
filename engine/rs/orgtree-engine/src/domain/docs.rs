@@ -27,6 +27,7 @@ pub struct Presenter {
     pub id: i64,
     pub name: String,
     pub may_present: bool,
+    pub org_headless: bool,
     pub scratch: PathBuf,
     pub dirs: Vec<String>,
     /// every report's working folder (`domain::teams::reports_in`): attachable
@@ -58,7 +59,9 @@ pub(crate) async fn presenter_in<C: tokio_postgres::GenericClient + Sync>(engine
         .get::<_, Option<String>>(1)
         .map(PathBuf::from)
         .unwrap_or_else(|| engine.cfg.scratch_root(&org.slug).join(&name));
-    let settings = crate::feed::groups::effective_settings(&r.get::<_, Value>(3), &engine.settings.defaults());
+    let raw_settings: Value = r.get(3);
+    let org_headless = crate::feed::groups::org_headless(&raw_settings, engine.cfg.standalone);
+    let settings = crate::feed::groups::effective_settings(&raw_settings, &engine.settings.defaults());
     let chain = crate::domain::projects::scope_ancestor_rows(client, agent_id, org.id).await?;
     if chain.first().map(|r| r.get::<_, Option<i64>>(1).is_some()).unwrap_or(true) {
         refuse!(Forbidden, "cannot resolve your complete folder authority chain");
@@ -86,7 +89,7 @@ pub(crate) async fn presenter_in<C: tokio_postgres::GenericClient + Sync>(engine
     }
     let reports = crate::domain::teams::reports_in(client, &engine.cfg.scratch_root(&org.slug), agent_id).await?
         .into_iter().map(|r| r.dir).collect();
-    Ok(Presenter { id: agent_id, name, may_present: r.get(4), scratch, dirs, reports })
+    Ok(Presenter { id: agent_id, name, may_present: r.get(4), org_headless, scratch, dirs, reports })
 }
 
 /// Is the canonical path `c` inside one of `roots` (each canonicalized; a missing root holds nothing)?
@@ -285,8 +288,18 @@ pub(crate) fn requested_slug(args: &Value) -> Result<Option<&str>> {
 #[logged]
 pub async fn present(engine: &Arc<Engine>, org: &Arc<OrgHandle>, p: &Presenter, args: &Value) -> Result<(String, Value)> {
     let project_name = args["project"].as_str().map(str::trim).filter(|s| !s.is_empty());
-    if !p.may_present && project_name.is_none() {
-        refuse!(Forbidden, "presenting to the user needs a user audience (top-level agents hold one); send it to your superior instead");
+    if project_name.is_none() {
+        if p.org_headless {
+            refuse!(
+                Forbidden,
+                "this org runs HEADLESS: no user is present to open a user-level presentation. \
+                 Present under a project (`project=<name>`), mail an @net: hub contact with attachments if appropriate, \
+                 or record what you produced with orgtree_status or on the docket"
+            );
+        }
+        if !p.may_present {
+            refuse!(Forbidden, "presenting to the user needs a user audience (top-level agents hold one); send it to your superior instead");
+        }
     }
     let title = args["title"].as_str().map(str::trim).filter(|t| !t.is_empty());
     let Some(title) = title else { refuse!(BadRequest, "a document needs a title") };
@@ -524,7 +537,7 @@ mod send_file_copy_tests {
         let scratch = root.join("agent");
         std::fs::create_dir_all(&scratch).unwrap();
         std::fs::write(scratch.join("big.bin"), bytes).unwrap();
-        let presenter = Presenter { id: 1, name: "a".into(), may_present: true, scratch: scratch.clone(), dirs: vec![], reports: vec![] };
+        let presenter = Presenter { id: 1, name: "a".into(), may_present: true, org_headless: false, scratch: scratch.clone(), dirs: vec![], reports: vec![] };
         Fixture { root, presenter }
     }
     fn deliveries(f: &Fixture) -> Vec<PathBuf> {

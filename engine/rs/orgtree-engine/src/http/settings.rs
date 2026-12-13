@@ -11,7 +11,7 @@ use serde_json::{json, Map, Value};
 
 use crate::domain::scope;
 use crate::engine::Engine;
-use crate::feed::groups::{effective_settings, setting_defaults};
+use crate::feed::groups::{effective_settings, effective_settings_for, org_headless, setting_defaults};
 use crate::changes::{self, Change};
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::orgs::org;
@@ -297,6 +297,47 @@ pub async fn reconfigure_all(engine: &Engine) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// V1 §9.6 headless toggle couplings & warnings (post-2026-09-12 decoupling;
+/// USER 2026-12-13 m270a9ee89e3e + coordinator Q4 ruling maef681fe6e3e):
+/// - `false -> true`: force `auto_resume = true` with a warning when off so a
+///   usage-limit freeze never parks an unattended org.
+/// - `true -> false`: warn the user to review accumulated user inbox mail.
+/// Returns `(headless_changed, warnings)`.
+#[logged]
+fn apply_headless_couplings(
+    old_settings: &Value,
+    app_defaults: &Map<String, Value>,
+    standalone: bool,
+    patch: &mut Map<String, Value>,
+) -> (bool, Vec<String>) {
+    let mut warnings = Vec::new();
+    let Some(next) = patch.get("headless").and_then(Value::as_bool) else {
+        return (false, warnings);
+    };
+    let was = org_headless(old_settings, standalone);
+    if next && !was {
+        let auto_resume = patch
+            .get("auto_resume")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| {
+                effective_settings(old_settings, app_defaults)["auto_resume"]
+                    .as_bool()
+                    .unwrap_or(true)
+            });
+        if !auto_resume {
+            patch.insert("auto_resume".into(), json!(true));
+            warnings.push(
+                "auto-resume forced ON — a limit freeze must not park an org nobody will un-park".into(),
+            );
+        }
+    } else if !next && was {
+        warnings.push(
+            "headless off — review the user inbox for what accumulated while nobody was watching".into(),
+        );
+    }
+    (next != was, warnings)
+}
+
 #[logged]
 pub async fn save_org(State(e): State<Arc<Engine>>, Path(slug): Path<String>, Json(mut b): Json<Map<String, Value>>) -> ApiResult<Json<Value>> {
     let o = org(&e, &slug)?;
@@ -362,7 +403,7 @@ pub async fn save_org(State(e): State<Arc<Engine>>, Path(slug): Path<String>, Js
     // Org decides: the gate follows the org's stored choice (USER 2026-11-25 14:10:26Z)
     crate::domain::orginbox::resolve_patch(&mut patch, &old);
     if let Some(expect) = &expect {
-        let effective = effective_settings(&old, &e.settings.defaults());
+        let effective = effective_settings_for(&old, &e.settings.defaults(), e.cfg.standalone);
         let name = o.name.load_full();
         let mut changed = crate::domain::expect::differing(expect, |field| org_setting_shown(&effective, name.as_str(), field))
             .map_err(ApiError::bad_request)?;
@@ -375,6 +416,8 @@ pub async fn save_org(State(e): State<Arc<Engine>>, Path(slug): Path<String>, Js
             return Err((&crate::domain::expect::refusal("org", changed)).into());
         }
     }
+    let (headless_changed, headless_warnings) = apply_headless_couplings(&old, &e.settings.defaults(), e.cfg.standalone, &mut patch);
+    warnings.extend(headless_warnings);
     if let Some(acc) = patch.remove("auto_cheap_compact") {
         // 3.x: a partial write keeps the other current value; occ stays within 5–95%
         let current = effective_settings(&old, &e.settings.defaults())["auto_cheap_compact"].clone();
@@ -462,6 +505,7 @@ pub async fn save_org(State(e): State<Arc<Engine>>, Path(slug): Path<String>, Js
     client.commit().await?;
     drop(conn);
     drop(inbox_pause);
+    o.headless.store(org_headless(&stored, e.cfg.standalone), std::sync::atomic::Ordering::Release);
     if patch.contains_key("org_inbox_enabled") {
         crate::net::kick(&e);
         changes::notify(&e, &o, vec![Change::OrgInbox, Change::Net]);
@@ -476,7 +520,7 @@ pub async fn save_org(State(e): State<Arc<Engine>>, Path(slug): Path<String>, Js
         }
     }
     changes::notify(&e, &o, changed);
-    if patch.contains_key("dirs") || patch.contains_key("permission_mode") {
+    if patch.contains_key("dirs") || patch.contains_key("permission_mode") || headless_changed {
         reconfigure_org(&e, o.id).await?;
     }
     if let Some(ids) = patch.get(crate::org_accounts::KEY) {
@@ -488,7 +532,7 @@ pub async fn save_org(State(e): State<Arc<Engine>>, Path(slug): Path<String>, Js
         tokio::spawn(async move { crate::org_accounts::recheck(&eng, org_id).await });
         crate::accounts::publish(&e);
     }
-    let eff = effective_settings(&stored, &e.settings.defaults());
+    let eff = effective_settings_for(&stored, &e.settings.defaults(), e.cfg.standalone);
     Ok(Json(json!({ "dirs": eff["dirs"], "warnings": warnings, "name": o.name.load().as_str() })))
 }
 
@@ -568,6 +612,7 @@ pub async fn save_defaults(State(e): State<Arc<Engine>>, Json(mut b): Json<Map<S
     for (k, v) in &b {
         match k.as_str() {
             "org_inbox_enabled" => return Err(ApiError::bad_request("org mailbox access is an organization setting, not a hire default")),
+            "headless" => return Err(ApiError::bad_request("headless mode is an organization setting, not a hire default")),
             "org_dirs" => {
                 defaults.insert("dirs".into(), Value::Array(dirs_of(v).0));
             }
@@ -1740,5 +1785,41 @@ mod headless_tests {
         let err = save_defaults(State(e), Json(body)).await.unwrap_err();
         assert_eq!(err.status, axum::http::StatusCode::BAD_REQUEST, "{err:?}");
         assert!(err.detail.contains("organization setting"), "unexpected detail: {}", err.detail);
+    }
+
+    #[test]
+    fn headless_couplings_force_auto_resume_and_emit_v1_warnings() {
+        let defaults = Map::new();
+        // Desktop false -> true with auto_resume off forces auto_resume ON + warning.
+        let mut patch = Map::new();
+        patch.insert("headless".into(), json!(true));
+        let (changed, warnings) = apply_headless_couplings(&json!({"auto_resume": false}), &defaults, false, &mut patch);
+        assert!(changed);
+        assert_eq!(patch.get("auto_resume"), Some(&json!(true)));
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("auto-resume forced ON"));
+
+        // Desktop false -> true when auto_resume is already on emits no warning.
+        let mut patch = Map::new();
+        patch.insert("headless".into(), json!(true));
+        let (changed, warnings) = apply_headless_couplings(&json!({}), &defaults, false, &mut patch);
+        assert!(changed);
+        assert!(patch.get("auto_resume").is_none());
+        assert!(warnings.is_empty());
+
+        // Standalone default ON -> false emits inbox-review warning and marks changed.
+        let mut patch = Map::new();
+        patch.insert("headless".into(), json!(false));
+        let (changed, warnings) = apply_headless_couplings(&json!({}), &defaults, true, &mut patch);
+        assert!(changed);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("headless off") && warnings[0].contains("user inbox"));
+
+        // No-op true -> true emits no warning and does not mark changed.
+        let mut patch = Map::new();
+        patch.insert("headless".into(), json!(true));
+        let (changed, warnings) = apply_headless_couplings(&json!({}), &defaults, true, &mut patch);
+        assert!(!changed);
+        assert!(warnings.is_empty());
     }
 }

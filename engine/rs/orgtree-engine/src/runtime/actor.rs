@@ -112,6 +112,7 @@ struct Ctx {
     org_name: String,
     org_slug: String,
     killswitch: bool,
+    headless: bool,
     name: String,
     title: String,
     tier: String,
@@ -3100,7 +3101,8 @@ impl Actor {
         if chain.is_empty() { crate::refuse!(Conflict,"agent ancestry contains a cycle; cannot build launch scope"); }
         drop(client);
         let org_settings: Value = r.get(17);
-        let settings = crate::feed::groups::effective_settings(&org_settings, &self.engine.settings.defaults());
+        let headless = crate::feed::groups::org_headless(&org_settings, self.engine.cfg.standalone);
+        let settings = crate::feed::groups::effective_settings_for(&org_settings, &self.engine.settings.defaults(), self.engine.cfg.standalone);
         let mut eff = scope::org_ceiling(&settings["dirs"]);
         for s in &chain {
             if s.get::<_, &str>(4)!="project" { eff = scope::clamp(&s.get::<_, Value>(0), &eff); }
@@ -3226,6 +3228,7 @@ impl Actor {
             org_name: r.get(15),
             org_slug: slug,
             killswitch: r.get(18),
+            headless,
             org_md,
             app_md,
             org_notes_dir,
@@ -3348,6 +3351,7 @@ impl Actor {
             skills_dir: &skills,
             builtin_skills: prompt::builtin_skills_lane(lane),
             suggest_agent_feedback: self.engine.settings.suggest_agent_feedback(),
+            headless: ctx.headless,
         })
     }
 

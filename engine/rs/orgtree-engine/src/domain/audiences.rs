@@ -205,6 +205,16 @@ pub async fn request(engine: &Arc<Engine>, org: &Arc<OrgHandle>, me: (i64, &str)
     }
     let holder = match target.as_str() {
         USER => {
+            let raw_settings: Value = client
+                .query_one("SELECT settings FROM ot.orgs WHERE id = $1", &[&org.id])
+                .await?
+                .get(0);
+            if crate::feed::groups::org_headless(&raw_settings, engine.cfg.standalone) {
+                refuse!(
+                    Forbidden,
+                    "this org runs HEADLESS: no user is present and user-audience requests are auto-denied — coordinate through your chain and the org mailbox instead"
+                );
+            }
             if my_parent.is_none() && project_manager(&**client, org.id, my_name).await?.is_none() {
                 refuse!(Conflict, "you are a top-level agent: you can already write to the user");
             }

@@ -55,13 +55,34 @@ pub fn setting_defaults() -> Value {
 /// Org settings that moved to App settings > Runtime: any stored value is ignored.
 pub const RETIRED_SETTINGS: &[&str] = &["cascade_hire", "cascade_alloc"];
 
+/// Whether an org runs headless (no user present).
+///
+/// The fallback when `ot.orgs.settings` does not explicitly store a boolean
+/// `"headless"` key lives ONLY here: `standalone` (ON by default on standalone
+/// engines, including existing standalone orgs on upgrade, USER 2026-12-13
+/// m332e1514abb2; OFF on desktop engines).
+#[nolog]
+pub fn org_headless(org_settings: &Value, standalone: bool) -> bool {
+    org_settings
+        .get("headless")
+        .and_then(Value::as_bool)
+        .unwrap_or(standalone)
+}
+
 /// The org's settings with every default filled in.
 #[logged]
 pub fn effective_settings(org_settings: &Value, app_defaults: &Map<String, Value>) -> Value {
+    effective_settings_for(org_settings, app_defaults, false)
+}
+
+/// The org's settings with every default filled in, resolving org-only
+/// `headless` against whether this engine runs standalone.
+#[logged]
+pub fn effective_settings_for(org_settings: &Value, app_defaults: &Map<String, Value>, standalone: bool) -> Value {
     let mut out = setting_defaults();
     let obj = out.as_object_mut().unwrap();
     for (k, v) in app_defaults {
-        if matches!(k.as_str(),"org_inbox_enabled"|"org_inbox_mode") { continue; }
+        if matches!(k.as_str(),"org_inbox_enabled"|"org_inbox_mode"|"headless") { continue; }
         obj.insert(k.clone(), v.clone());
     }
     if let Some(s) = org_settings.as_object() {
@@ -82,6 +103,7 @@ pub fn effective_settings(org_settings: &Value, app_defaults: &Map<String, Value
     obj.insert("org_inbox_mode".into(),json!(crate::domain::orginbox::user_mode(org_settings)));
     obj.insert("org_inbox_org_mode".into(),json!(crate::domain::orginbox::org_choice(org_settings)));
     obj.insert("org_inbox_actual".into(),json!(crate::domain::orginbox::mode(org_settings)));
+    obj.insert("headless".into(), json!(org_headless(org_settings, standalone)));
     out
 }
 
@@ -104,7 +126,7 @@ pub async fn foreground(client: &impl tokio_postgres::GenericClient, org_id: i64
 pub async fn group(engine: &Engine, client: &Client, org: &Value, name: &str) -> Result<Value> {
     let org_id = org["id"].as_i64().unwrap_or(0);
     let slug = org["slug"].as_str().unwrap_or("");
-    let settings = effective_settings(&org["settings"], &engine.settings.defaults());
+    let settings = effective_settings_for(&org["settings"], &engine.settings.defaults(), engine.cfg.standalone);
     Ok(match name {
         "settings" => {
             let workspace = engine.cfg.workspace_dir(slug);
@@ -138,8 +160,7 @@ pub async fn group(engine: &Engine, client: &Client, org: &Value, name: &str) ->
                 "fable_filter_model": settings["fable_filter_model"],
                 "fable_lock": Value::Null,
                 "killswitch": org.get("killswitch").cloned().unwrap_or(Value::Null),
-                // headless is inert in Orgtree 4 (ledger I2c): never claimed
-                "headless": false,
+                "headless": settings["headless"],
                 "primed_restart": Value::Null,
                 // `attribution`: this engine records which computer a user action came through (`via`);
                 // `expect`: a save may say what it was based on and is refused when that is no longer stored
@@ -408,5 +429,20 @@ mod headless_tests {
             json!(false),
             "a null stored headless value (e.g. from 3.x import) must normalize to bool, not null"
         );
+    }
+
+    #[test]
+    fn org_headless_resolves_standalone_default_and_explicit_overrides() {
+        assert!(!org_headless(&json!({}), false));
+        assert!(org_headless(&json!({}), true));
+        assert!(!org_headless(&json!({"headless": null}), false));
+        assert!(org_headless(&json!({"headless": null}), true));
+        assert!(org_headless(&json!({"headless": true}), false));
+        assert!(!org_headless(&json!({"headless": false}), true));
+
+        let mut app = Map::new();
+        app.insert("headless".into(), json!(false));
+        assert_eq!(effective_settings_for(&json!({}), &app, true)["headless"], json!(true));
+        assert_eq!(effective_settings_for(&json!({"headless": false}), &app, true)["headless"], json!(false));
     }
 }

@@ -255,6 +255,7 @@ async fn presenting_a_large_html_bundle_leaves_the_runtime_answering() {
         id: 1,
         name: "presenter".into(),
         may_present: true,
+        org_headless: false,
         scratch: f.0.clone(),
         dirs: vec![],
         reports: vec![],

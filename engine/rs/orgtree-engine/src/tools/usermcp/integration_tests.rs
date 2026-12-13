@@ -74,7 +74,7 @@ async fn tree_group(engine:&Arc<Engine>)->Result<Arc<OrgHandle>> {
 async fn question_group(engine:&Arc<Engine>,org:&Arc<OrgHandle>)->Result<()> {
     let client=engine.db.get().await?;
     let rows=client.query("SELECT id,name,generation FROM ot.agents WHERE org_id=$1 AND state='live' ORDER BY name",&[&org.id]).await?;
-    let asker=|n:usize|crate::domain::asks::Asker{id:rows[n].get(0),name:rows[n].get(1),generation:rows[n].get(2),superior:None,may_ask_user:true};
+    let asker=|n:usize|crate::domain::asks::Asker{id:rows[n].get(0),name:rows[n].get(1),generation:rows[n].get(2),superior:None,may_ask_user:true,org_headless:false};
     drop(client);
     let (a,b)=(asker(0),asker(1));
     crate::domain::asks::ask(engine,org,&a,&json!({"question":"First synthetic question?","options":[{"label":"Go"},{"label":"Stop"}]})).await?;

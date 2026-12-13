@@ -58,6 +58,17 @@ pub(crate) fn validate_org_name(name: &str) -> Result<String, ApiError> {
     Ok(name)
 }
 
+/// Initial `ot.orgs.settings` for a newly created org: on standalone engines,
+/// persist `headless: true` explicitly (USER 2026-12-13 m270a9ee89e3e).
+#[nolog]
+fn initial_org_settings(dirs: Vec<Value>, standalone: bool) -> Value {
+    let mut settings = json!({ "dirs": dirs });
+    if standalone {
+        settings["headless"] = json!(true);
+    }
+    settings
+}
+
 #[logged]
 pub async fn create(State(e): State<Arc<Engine>>, Json(b): Json<CreateOrg>) -> ApiResult<Json<Value>> {
     let name = validate_org_name(&b.name)?;
@@ -105,7 +116,7 @@ pub async fn create(State(e): State<Arc<Engine>>, Json(b): Json<CreateOrg>) -> A
             Some((t, planned))
         }
     };
-    let mut settings = json!({ "dirs": dirs });
+    let mut settings = initial_org_settings(dirs, e.cfg.standalone);
     if let Some((t, planned)) = &planned {
         // the template's org-wide settings, checked as Org settings checks them
         if let Some(s) = &t.settings {
@@ -516,4 +527,17 @@ pub async fn killswitch_release(State(e): State<Arc<Engine>>, Path(slug): Path<S
     drop(client);
     changes::notify(&e, &o, vec![Change::Org]);
     Ok(Json(json!({ "released": released > 0, "status": if released > 0 { "released" } else { "the killswitch is not latched" } })))
+}
+
+#[cfg(test)]
+mod headless_create_tests {
+    use super::*;
+
+    #[test]
+    fn initial_org_settings_sets_headless_on_standalone_only() {
+        let desktop = initial_org_settings(vec![], false);
+        assert!(desktop.get("headless").is_none());
+        let standalone = initial_org_settings(vec![], true);
+        assert_eq!(standalone["headless"], json!(true));
+    }
 }

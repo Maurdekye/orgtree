@@ -80,6 +80,8 @@ pub struct Identity<'a> {
     pub builtin_skills: bool,
     /// App-wide Runtime suggestion; checked at plan time, never probes credentials.
     pub suggest_agent_feedback: bool,
+    /// Whether this organization runs headless (no user present at a desktop).
+    pub headless: bool,
 }
 
 /// Lanes the rig has verified to load the built-in skill library. Only these get
@@ -232,6 +234,10 @@ fn identity_segments_for_os(i: &Identity, windows: bool) -> (Vec<Segment>, Vec<S
          in the [ORG STATE …[END ORG STATE] block at the top of your turn, not here, because they change as the org \
          changes around you. Read that block for them — it is current and this is not.\n"
     });
+    s.rule("headless");
+    if i.headless {
+        s.push_str(&headless_rule(tools, top));
+    }
     if let Some(c) = i.charter.filter(|c| !c.trim().is_empty()) {
         s.begin(ORG, K_CHARTER, format!("charter of {}", i.name));
         s.push_str(&format!("Your charter: {}\n", c.trim()));
@@ -430,14 +436,14 @@ fn identity_segments_for_os(i: &Identity, windows: bool) -> (Vec<Segment>, Vec<S
         }
     });
     if trim {
-        s.push_str(&trimmed_tool_instructions(tools, top));
+        s.push_str(&trimmed_tool_instructions(tools, top, i.headless));
     } else {
         if crate::domain::tool_groups::GROUPS.iter().all(|g| group(g)) {
             s.push_str(TOOLS_SENTENCE);
         } else {
             s.push_str(&scoped_tool_instructions(tools));
         }
-        if top && group("user") {
+        if top && group("user") && !i.headless {
             s.push_str(
                 ", orgtree_request_credits (top-level privilege: ask the user directly for a larger grant — state the new \
                  TOTAL and a reason; the user approves or denies with one click)",
@@ -472,7 +478,13 @@ fn identity_segments_for_os(i: &Identity, windows: bool) -> (Vec<Segment>, Vec<S
     s.rule("background");
     s.push_str(BACKGROUND);
     s.rule("native_tools");
-    if native { s.push_str("Native tools Disabled by Orgtree are enabled for this agent when its harness offers them. Native questions and plan approval use the normal user-audience route, otherwise the superior gets mail and the native call returns without approval. Other tool, folder and audience permissions still apply. "); }
+    if native {
+        if i.headless {
+            s.push_str("Native tools Disabled by Orgtree are enabled for this agent when its harness offers them. In headless mode, user-bound native questions and plan approval auto-decline (subordinates without a user audience still forward to their superior as mail). Other tool, folder and audience permissions still apply. ");
+        } else {
+            s.push_str("Native tools Disabled by Orgtree are enabled for this agent when its harness offers them. Native questions and plan approval use the normal user-audience route, otherwise the superior gets mail and the native call returns without approval. Other tool, folder and audience permissions still apply. ");
+        }
+    }
     s.rule("org_inbox");
     let mailbox_text = (top || i.extern_holder || i.extern_weak) && group("messaging");
     if mailbox_text {
@@ -498,7 +510,30 @@ fn identity_segments_for_os(i: &Identity, windows: bool) -> (Vec<Segment>, Vec<S
         if i.thread_weak { s.push_str(THREAD_WEAK_LINK); }
     }
     s.rule("questions");
-    if trim {
+    if i.headless {
+        if trim {
+            if !native && (group("user") || group("messaging")) { s.push_str("You run headless: AskUserQuestion and plan mode do not exist. "); }
+            if group("user") {
+                if top {
+                    s.push_str("User-bound orgtree_ask calls auto-deny in headless mode (use orgtree_withdraw_ask only to clear an earlier open ask). ");
+                } else {
+                    s.push_str("Subordinates without a user audience still route questions to their superior via orgtree_ask; user-bound asks auto-deny in headless mode (orgtree_withdraw_ask clears any earlier open ask). ");
+                }
+            }
+            if group("messaging") { s.push_str("Ask agents with orgtree_message kind=question, then end your turn; replies arrive as mail. "); }
+            if group("user") {
+                s.push_str("In headless mode, user-level orgtree_present auto-denies (project orgtree_present still works); orgtree_send_file still stores durable files. Use [name](<path>) for local file paths; angle brackets are required (orgtree-reaching-the-user). ");
+            }
+        } else {
+            if !native && (group("user") || group("messaging")) { s.push_str("You run headless: interactive tools (AskUserQuestion, plan mode) do not exist here. "); }
+            if group("user") {
+                s.push_str("User-bound orgtree_ask, orgtree_request_credits, orgtree_request_scope and user-level orgtree_present auto-deny in headless mode (subordinates without a user audience still route asks and scope requests to their superior; orgtree_withdraw_ask clears earlier asks; project orgtree_present and orgtree_send_file still work). ");
+            }
+            if group("messaging") {
+                s.push_str("To ask another agent, send orgtree_message kind=question and end your turn; their reply arrives as mail. ");
+            }
+        }
+    } else if trim {
         if !native && (group("user") || group("messaging")) { s.push_str("You run headless: AskUserQuestion and plan mode do not exist. "); }
         if group("user") { s.push_str(TRIM_ASK_USER); }
         if group("messaging") { s.push_str("Ask agents with orgtree_message kind=question, then end your turn; replies arrive as mail. "); }
@@ -522,9 +557,13 @@ fn identity_segments_for_os(i: &Identity, windows: bool) -> (Vec<Segment>, Vec<S
     if group("docket") {
         if trim {
             s.push_str(TRIM_DOCKET);
-            if group("user") { s.push_str(TRIM_DOCKET_USER); }
+            if i.headless {
+                s.push_str("In headless mode, do not open linked user questions; record blockers in blocked_reason or escalate through your chain or @net: contacts. ");
+            } else if group("user") {
+                s.push_str(TRIM_DOCKET_USER);
+            }
             s.push_str(TRIM_DOCKET_POINTER);
-        } else { s.push_str(&scoped_docket_instructions(tools)); }
+        } else { s.push_str(&scoped_docket_instructions(tools, i.headless)); }
     }
     s.rule("watchdogs");
     if group("watchdogs") { s.push_str(if trim { TRIM_WATCHDOGS } else { WATCHDOGS }); }
@@ -538,9 +577,11 @@ fn identity_segments_for_os(i: &Identity, windows: bool) -> (Vec<Segment>, Vec<S
     }
     s.rule("authentic_channel");
     s.push_str(if trim { TRIM_AUTHENTIC_CHANNEL } else { AUTHENTIC_CHANNEL });
-    s.push_str(if top && group("messaging") {
+    s.push_str(if top && group("messaging") && !i.headless {
         " — it records your status for the user's dashboard; it does NOT message the user, so send your actual \
          results in an orgtree_message to 'user' (one message — do not duplicate it). "
+    } else if top && i.headless {
+        " — it records your status for later review; in headless mode do not mail 'user' expecting a reply (use @net: hub contacts or threads to report to people). "
     } else {
         " — that is how your superior learns of it. "
     });
@@ -577,10 +618,46 @@ fn identity_segments_for_os(i: &Identity, windows: bool) -> (Vec<Segment>, Vec<S
     (s.done(), notes.into_iter().filter(|n| !n.text.is_empty()).collect())
 }
 
+/// Headless-org standing notice (`rules.headless`; USER 2026-12-13 m270a9ee89e3e).
+/// Never names a tool whose group is disabled for this seat.
+#[logged]
+fn headless_rule(tools: &Value, top: bool) -> String {
+    let group = |g: &str| crate::domain::tool_groups::enabled(tools, g);
+    let mut t = String::from(
+        "HEADLESS MODE: this organization runs headless — no user is present at a desktop. \
+         User-bound requests are auto-denied; do not rely on @user notifications or wait for a desktop user reply. ",
+    );
+    if group("user") {
+        t.push_str(
+            "Do not call orgtree_ask, orgtree_request_credits, orgtree_request_scope or user-level orgtree_present to reach a desktop user (they auto-deny; project orgtree_present still works). ",
+        );
+    }
+    if group("messaging") {
+        t.push_str(
+            "Do not send mail to 'user' expecting an answer (it is stored only as a silent record with a warning) and do not request a user audience. \
+             Reach people through @net: hub contacts or hub threads instead, and route decisions through your chain or outside senders explicitly authorized by org.md or app-wide instructions. ",
+        );
+    } else {
+        t.push_str(
+            "Route decisions through your chain or outside senders explicitly authorized by org.md or app-wide instructions. ",
+        );
+    }
+    if top {
+        t.push_str(
+            "Decide autonomously within your charter; when blocked, record it with orgtree_status (blocked) — a human reads statuses later.\n",
+        );
+    } else {
+        t.push_str(
+            "Coordinate with your superior and team; when blocked, record it with orgtree_status (blocked).\n",
+        );
+    }
+    t
+}
+
 /// The trimmed tool paragraph: the seat's tools by name, and only the tool rules
 /// an agent must follow before it would open a tool's skill page.
 #[logged]
-fn trimmed_tool_instructions(tools: &Value, top: bool) -> String {
+fn trimmed_tool_instructions(tools: &Value, top: bool, headless: bool) -> String {
     let group = |g: &str| crate::domain::tool_groups::enabled(tools, g);
     // the tool list itself reaches the agent as tool definitions; naming them
     // again here would only repeat it
@@ -588,14 +665,18 @@ fn trimmed_tool_instructions(tools: &Value, top: bool) -> String {
         "Use Orgtree tools for org actions. Each description is its contract; its Guide names the procedure. ",
     );
     if group("messaging") {
-        text.push_str("orgtree_message wakes its recipient; orgtree_send_notice wakes nobody. Write @user (plain text, never in backticks) in replies, mail, presented documents or docket updates to notify the user: 'I need you to see this'. Anything needing an answer still goes by mail or question. ");
+        if headless {
+            text.push_str("orgtree_message wakes its recipient; orgtree_send_notice wakes nobody. ");
+        } else {
+            text.push_str("orgtree_message wakes its recipient; orgtree_send_notice wakes nobody. Write @user (plain text, never in backticks) in replies, mail, presented documents or docket updates to notify the user: 'I need you to see this'. Anything needing an answer still goes by mail or question. ");
+        }
     }
     if group("team") {
         text.push_str(
             "HIRING ALONE STARTS NO ONE: pass `kickoff` or message the hire. On each hire state charter, folders, tools, visibility and index; never grant above your scope. orgtree_retool on yourself: only team_charter; your superior controls your charter and scope. ",
         );
     }
-    if top && group("user") {
+    if top && group("user") && !headless {
         text.push_str("For a larger grant, use orgtree_request_credits. ");
     }
     text
@@ -703,15 +784,18 @@ fn scope_request_guidance(text: &str, tools: &Value) -> String {
 }
 
 #[logged]
-fn scoped_docket_instructions(tools: &Value) -> String {
+fn scoped_docket_instructions(tools: &Value, headless: bool) -> String {
     let mut text = DOCKET.to_owned();
     text.push_str("\n\nBefore sending an assignment or an exact-SHA review request, add the agent as participant or reviewer. Mentioning their name in the objective or mail grants no access.");
-    if !crate::domain::tool_groups::enabled(tools, "user") {
+    if headless || !crate::domain::tool_groups::enabled(tools, "user") {
         let start = text.find("(5) A question").expect("docket question boundary");
         let end = text.find("(6) THE USER'S OWN REVIEW").expect("docket attention boundary");
         text.replace_range(start..end, "");
         text = text.replace("ask it as an explicit question (5)", "report it as a blocker")
             .replace("QUESTION is an attached orgtree_ask (5)", "QUESTION asks for missing information");
+    }
+    if headless {
+        text.push_str(" In headless mode, do not open linked user questions; record blockers in blocked_reason or escalate through your chain or @net: contacts.");
     }
     if !crate::domain::tool_groups::enabled(tools, "team") {
         let start = text.find("To hand work over and start the agent").expect("docket staffing boundary");
@@ -734,7 +818,7 @@ mod group_tests {
             charter, team_charter: Some("Keep the user's words."), cascade: &[],
             superior: if top { None } else { Some("coordinator") }, org_md: None, app_md: None, lane, scope,
             codex_sandbox: None, mcp_servers: &[], extern_holder: true, extern_weak: false, thread_binder: false, thread_weak: false, folder_notes: &[],
-            own_notes: &[], skills_dir: "D:/skills", builtin_skills: false, suggest_agent_feedback: true,
+            own_notes: &[], skills_dir: "D:/skills", builtin_skills: false, suggest_agent_feedback: true, headless: false,
         })
     }
 
@@ -1716,7 +1800,7 @@ mod trim_tests {
             charter: None, team_charter: None, cascade: &[],
             superior: if top { None } else { Some("coordinator") }, org_md: None, app_md: None, lane, scope: &scope,
             codex_sandbox: None, mcp_servers: &[], extern_holder: true, extern_weak: false, thread_binder: false, thread_weak: false, folder_notes: &[],
-            own_notes: &[], skills_dir: "C:/Users/someone/.claude/skills", builtin_skills, suggest_agent_feedback: true,
+            own_notes: &[], skills_dir: "C:/Users/someone/.claude/skills", builtin_skills, suggest_agent_feedback: true, headless: false,
         })
     }
 
@@ -1740,7 +1824,7 @@ mod trim_tests {
                                 superior: if top { None } else { Some("lead") }, org_md: None, app_md: None, lane, scope,
                                 codex_sandbox: None, mcp_servers: &[], extern_holder: false, extern_weak: false, thread_binder: false, thread_weak: false,
                                 folder_notes: &[], own_notes: &[], skills_dir: "D:/skills", builtin_skills,
-                                suggest_agent_feedback,
+                                suggest_agent_feedback, headless: false,
                             };
                             let (rules, _) = identity_parts(&i);
                             assert_eq!(rules.matches(expected).count(), 1,
@@ -1764,7 +1848,7 @@ mod trim_tests {
                         superior: if top { None } else { Some("lead") }, org_md: None, app_md: None, lane, scope: &scope,
                         codex_sandbox: None, mcp_servers: &[], extern_holder: false, extern_weak: false, thread_binder: false, thread_weak: false,
                         folder_notes: &[], own_notes: &[], skills_dir: "D:/skills", builtin_skills,
-                        suggest_agent_feedback: true,
+                        suggest_agent_feedback: true, headless: false,
                     };
                     let on = identity(&i);
                     assert_eq!(on.matches("ORGTREE FEEDBACK:").count(), 1);
@@ -2072,7 +2156,7 @@ mod trim_tests {
                 charter: None, team_charter: None, cascade: &[],
                 superior: Some("coordinator"), org_md: None, app_md: None, lane, scope: &scope,
                 codex_sandbox, mcp_servers: &[], extern_holder: true, extern_weak: false, thread_binder: false, thread_weak: false, folder_notes: &[],
-                own_notes: &[], skills_dir: "C:/Users/someone/.claude/skills", builtin_skills, suggest_agent_feedback: true,
+                own_notes: &[], skills_dir: "C:/Users/someone/.claude/skills", builtin_skills, suggest_agent_feedback: true, headless: false,
             };
             let (rules, notes) = identity_parts_for_os(&id, windows);
             rules + &notes
@@ -2094,7 +2178,7 @@ mod trim_tests {
                 charter: None, team_charter: None, cascade: &[],
                 superior: Some("coordinator"), org_md: None, app_md: None, lane: Lane::Codex, scope: &scope,
                 codex_sandbox: Some("read-only"), mcp_servers: &[], extern_holder: true, extern_weak: false, thread_binder: false, thread_weak: false, folder_notes: &[],
-                own_notes: &[], skills_dir: "C:/Users/someone/.claude/skills", builtin_skills: true, suggest_agent_feedback: true,
+                own_notes: &[], skills_dir: "C:/Users/someone/.claude/skills", builtin_skills: true, suggest_agent_feedback: true, headless: false,
             };
             assert_eq!(identity(&codex_ro), render_os(Lane::Codex, true, Some("read-only"), true));
         }
@@ -2130,5 +2214,71 @@ mod trim_tests {
         // OA-02: TRIM_CHECKUPS Session 0 note
         assert!(win_claude.contains("Session 0 has no desktop; check your session and use orgtree-session-0-ui-testing for UI work. "));
         assert!(!nix_claude.contains("Session 0") && !nix_claude.contains("orgtree-session-0-ui-testing"));
+    }
+
+    #[test]
+    fn headless_prompt_adds_rules_headless_replaces_desktop_user_guidance_and_obeys_tool_groups() {
+        let render_headless = |scope: &Value, lane: Lane, top: bool, builtin_skills: bool, headless: bool| {
+            let teams = crate::domain::teams::workspaces(std::path::Path::new("D:/data/scratch/org/_teams"), &[(601, "lead".into())]);
+            let scope = crate::domain::scope::with_team_workspaces(
+                &crate::domain::scope::with_org_notes(scope, "D:/data/scratch/org/_shared"), &teams);
+            identity(&Identity {
+                name: "worker", title: "", org_name: "Proof", org_slug: "proof", scratch: "D:/proof",
+                charter: None, team_charter: None, cascade: &[],
+                superior: if top { None } else { Some("coordinator") }, org_md: None, app_md: None, lane, scope: &scope,
+                codex_sandbox: None, mcp_servers: &[], extern_holder: true, extern_weak: false, thread_binder: false, thread_weak: false, folder_notes: &[],
+                own_notes: &[], skills_dir: "C:/Users/someone/.claude/skills", builtin_skills, suggest_agent_feedback: true, headless,
+            })
+        };
+
+        // 1. Desktop (headless=false) matches existing render() byte for byte.
+        for lane in [Lane::Claude, Lane::Codex, Lane::Antigravity, Lane::Muse, Lane::OpenCode] {
+            for top in [false, true] {
+                for trim in [false, true] {
+                    assert_eq!(render_headless(&all_on(), lane, top, trim, false), render(&all_on(), lane, top, trim));
+                }
+            }
+        }
+
+        // 2. Headless (headless=true) snapshot checks across lanes, top/subordinate, full/trimmed, and native_tools.
+        for lane in [Lane::Claude, Lane::Codex, Lane::Antigravity, Lane::Muse, Lane::OpenCode] {
+            for top in [false, true] {
+                for trim in [false, true] {
+                    let h = render_headless(&all_on(), lane, top, trim, true);
+                    assert!(h.contains("HEADLESS MODE: this organization runs headless"), "{lane:?} top={top} trim={trim}");
+                    assert!(h.contains("@net: hub contacts or hub threads"), "{lane:?} top={top} trim={trim}");
+                    assert!(h.contains("org.md or app-wide instructions"), "{lane:?} top={top} trim={trim}");
+                    assert!(h.contains("project orgtree_present still works"), "{lane:?} top={top} trim={trim}");
+                    assert!(!h.contains("send your actual results in an orgtree_message to 'user'"), "{lane:?} top={top} trim={trim}");
+                    assert!(!h.contains("Write @user (plain text, never in backticks) in replies, mail, presented documents or docket updates to notify the user"), "{lane:?} top={top} trim={trim}");
+                    assert!(!h.contains("Ask the user with orgtree_ask"), "{lane:?} top={top} trim={trim}");
+                    assert!(!h.contains("For a larger grant, use orgtree_request_credits"), "{lane:?} top={top} trim={trim}");
+                    if trim {
+                        assert!(h.len() < 20_000, "{lane:?} top={top}: trimmed headless {} bytes", h.len());
+                    }
+                }
+            }
+        }
+
+        // 3. Every combination of tool_groups switches: headless prompt never leaks a disabled tool name.
+        for bits in 0..(1 << GROUPS.len()) {
+            let groups: Map<String, Value> = GROUPS.iter().enumerate()
+                .map(|(n, g)| ((*g).to_owned(), json!(bits & (1 << n) != 0))).collect();
+            let scope = json!({"tools":{"orgtree":groups}});
+            for lane in [Lane::Claude, Lane::Codex, Lane::Antigravity, Lane::Muse, Lane::OpenCode] {
+                for top in [false, true] {
+                    for trim in [false, true] {
+                        let text = render_headless(&scope, lane, top, trim, true);
+                        assert!(text.contains("HEADLESS MODE:"));
+                        assert!(text.contains("orgtree_status"));
+                        for name in crate::tools::defs::implemented() {
+                            if !tool_groups::allows(&scope["tools"], name) {
+                                assert!(!text.contains(name), "headless disabled {name} in {bits} {lane:?} top={top} trim={trim}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

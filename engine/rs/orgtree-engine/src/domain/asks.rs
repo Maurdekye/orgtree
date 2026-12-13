@@ -212,6 +212,7 @@ pub struct Asker {
     pub generation: i32,
     pub superior: Option<String>,
     pub may_ask_user: bool,
+    pub org_headless: bool,
 }
 
 #[logged]
@@ -221,12 +222,15 @@ pub async fn asker(engine: &Engine, org_id: i64, agent_id: i64) -> Result<Asker>
         .query_one(
             "SELECT a.name, a.generation, p.name,
                     p.id IS NULL OR EXISTS (SELECT 1 FROM ot.effective_audiences au WHERE au.org_id = $1 AND au.grantee = a.name
-                         AND au.grantor = '@user' AND au.revoked_at IS NULL AND NOT au.paused)
-               FROM ot.agents a LEFT JOIN ot.agents p ON p.id = ot.superior_of(a.id) WHERE a.id = $2",
+                         AND au.grantor = '@user' AND au.revoked_at IS NULL AND NOT au.paused),
+                    o.settings
+               FROM ot.agents a JOIN ot.orgs o ON o.id = a.org_id LEFT JOIN ot.agents p ON p.id = ot.superior_of(a.id) WHERE a.id = $2",
             &[&org_id, &agent_id],
         )
         .await?;
-    Ok(Asker { id: agent_id, name: r.get(0), generation: r.get(1), superior: r.get(2), may_ask_user: r.get(3) })
+    let raw_settings: Value = r.get(4);
+    let org_headless = crate::feed::groups::org_headless(&raw_settings, engine.cfg.standalone);
+    Ok(Asker { id: agent_id, name: r.get(0), generation: r.get(1), superior: r.get(2), may_ask_user: r.get(3), org_headless })
 }
 
 /// Add to (or open) the agent's one request. Returns the request's id.
@@ -380,6 +384,14 @@ fn question_of(v: &Value) -> Result<Value> {
 /// `orgtree_ask`.
 #[logged]
 pub async fn ask(engine: &Arc<Engine>, org: &Arc<OrgHandle>, a: &Asker, args: &Value) -> Result<String> {
+    if a.may_ask_user && a.org_headless {
+        refuse!(
+            Forbidden,
+            "this org runs HEADLESS: no user is present and questions to the user are auto-denied. \
+             Decide autonomously within your charter, coordinate through your chain or @net: hub contacts, \
+             or record the blocker with orgtree_status(blocked, …)"
+        );
+    }
     let mut qs = Vec::new();
     match args.get("questions").filter(|v| !v.is_null()) {
         Some(value) => {
@@ -516,6 +528,13 @@ pub async fn request_credits(engine: &Arc<Engine>, org: &Arc<OrgHandle>, a: &Ask
     if !a.may_ask_user {
         refuse!(Forbidden, "only top-level agents and holders of a user audience ask the user for credits; ask your superior by mail");
     }
+    if a.org_headless {
+        refuse!(
+            Forbidden,
+            "this org runs HEADLESS: no user is present and credit requests are auto-denied. \
+             Work within the grant you hold, or record the blocker with orgtree_status(blocked, …) — a human reads statuses later"
+        );
+    }
     let new_limit = credit_total(new_limit)?;
     let (grant, room) = credit_room(engine, org.id, a.id).await?;
     if new_limit <= grant {
@@ -621,6 +640,13 @@ fn holds_item(held: &Value, item: &Value) -> bool {
 /// `orgtree_request_scope`.
 #[logged]
 pub async fn request_scope(engine: &Arc<Engine>, org: &Arc<OrgHandle>, a: &Asker, items: &[Value], reason: &str) -> Result<String> {
+    if a.may_ask_user && a.org_headless {
+        refuse!(
+            Forbidden,
+            "this org runs HEADLESS: no user is present and scope requests to the user are auto-denied. \
+             Work within the scope you hold, or record the blocker with orgtree_status(blocked, …)"
+        );
+    }
     if reason.trim().is_empty() {
         refuse!(BadRequest, "a reason is required; say what the access is for");
     }

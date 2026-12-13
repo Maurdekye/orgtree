@@ -1,7 +1,7 @@
 //! The directory of open organizations: slug/id → handle (its feed and
 //! rooms). Lock-free maps; handles are immutable apart from their name.
 
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -21,6 +21,8 @@ pub struct OrgHandle {
     pub working: AtomicI64,
     /// moves on every change to this org: the docket list's ETag
     pub docket: AtomicU64,
+    /// whether this org currently runs headless (synced on load and save_org)
+    pub headless: AtomicBool,
 }
 
 #[logged]
@@ -86,7 +88,7 @@ pub fn open(engine: &Arc<Engine>, id: i64, uuid: String, slug: String, name: Str
     }
     let feed = feed::spawn(engine.clone(), id, uuid.clone());
     let h = Arc::new(OrgHandle { id, uuid, slug, name: ArcSwap::from_pointee(name), feed, rooms: Rooms::default(), working: AtomicI64::new(0),
-                             docket: AtomicU64::new(0) });
+                             docket: AtomicU64::new(0), headless: AtomicBool::new(engine.cfg.standalone) });
     engine.orgs.insert(h.clone());
     crate::domain::apps::events::notify(engine);
     h
@@ -97,18 +99,20 @@ pub fn open(engine: &Arc<Engine>, id: i64, uuid: String, slug: String, name: Str
 #[logged]
 pub fn provisional(id: i64, uuid: String, slug: String, name: String) -> Arc<OrgHandle> {
     Arc::new(OrgHandle { id, uuid, slug, name: ArcSwap::from_pointee(name), feed: feed::detached(), rooms: Rooms::default(),
-                         working: AtomicI64::new(0), docket: AtomicU64::new(0) })
+                         working: AtomicI64::new(0), docket: AtomicU64::new(0), headless: AtomicBool::new(false) })
 }
 
 #[logged]
 pub async fn load_all(engine: &Arc<Engine>) -> Result<()> {
     let mut client = engine.db.get().await?;
     let rows = client
-        .query("SELECT id, uuid::text, slug, name FROM ot.orgs WHERE state = 'active' ORDER BY id", &[])
+        .query("SELECT id, uuid::text, slug, name, settings FROM ot.orgs WHERE state = 'active' ORDER BY id", &[])
         .await?;
     for r in rows {
         crate::domain::mention_navigation::seed(&mut client, r.get(0)).await?;
-        open(engine, r.get(0), r.get(1), r.get(2), r.get(3));
+        let h = open(engine, r.get(0), r.get(1), r.get(2), r.get(3));
+        let raw: serde_json::Value = r.get(4);
+        h.headless.store(crate::feed::groups::org_headless(&raw, engine.cfg.standalone), Ordering::Release);
     }
     Ok(())
 }

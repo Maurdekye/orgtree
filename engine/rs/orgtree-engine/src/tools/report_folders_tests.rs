@@ -139,7 +139,7 @@ fn render(scope: &Value, lane: Lane) -> String {
         name: "worker", title: "", org_name: "Proof", org_slug: "proof", scratch: "D:/proof",
         charter: None, team_charter: None, cascade: &[], superior: Some("coordinator"), org_md: None, app_md: None, lane, scope,
         codex_sandbox: None, mcp_servers: &[], extern_holder: true, extern_weak: false, thread_binder: false, thread_weak: false, folder_notes: &[],
-        own_notes: &[], skills_dir: "D:/skills", builtin_skills: false, suggest_agent_feedback: true,
+        own_notes: &[], skills_dir: "D:/skills", builtin_skills: false, suggest_agent_feedback: true, headless: false,
     })
 }
 
@@ -218,7 +218,7 @@ fn org() -> Org {
         std::fs::create_dir_all(root.join(dir)).unwrap();
         std::fs::write(root.join(dir).join(file), b"bytes").unwrap();
     }
-    let boss = Presenter { id: 1, name: "boss".into(), may_present: true, scratch: root.join("boss"),
+    let boss = Presenter { id: 1, name: "boss".into(), may_present: true, org_headless: false, scratch: root.join("boss"),
         dirs: vec![root.join("repo").to_string_lossy().to_string()], reports: vec![root.join("worker")] };
     Org { root, boss }
 }

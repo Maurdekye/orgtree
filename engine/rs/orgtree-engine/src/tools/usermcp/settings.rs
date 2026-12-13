@@ -26,7 +26,7 @@ pub(super) async fn run(engine: &Arc<Engine>, org: Option<&Arc<OrgHandle>>, args
             let org=org.ok_or_else(||anyhow::anyhow!("scope org requires /api/orgs/<slug>/mcp"))?;
             let client=engine.db.get().await?;
             let stored:Value=client.query_one("SELECT settings FROM ot.orgs WHERE id=$1",&[&org.id]).await?.get(0);
-            json!({"stored":stored,"effective":crate::feed::groups::effective_settings(&stored,&engine.settings.defaults())})
+            json!({"stored":stored,"effective":crate::feed::groups::effective_settings_for(&stored,&engine.settings.defaults(),engine.cfg.standalone)})
         }
         ("org","configure") => {
             let org=org.ok_or_else(||anyhow::anyhow!("scope org requires /api/orgs/<slug>/mcp"))?;

@@ -100,6 +100,17 @@ pub async fn request(engine: &Arc<Engine>, caller: &Caller, harness: Harness, pa
 }
 
 #[nolog]
+fn headless_decline(may_ask_user: bool, org_headless: bool) -> Option<Reply> {
+    (may_ask_user && org_headless).then(|| {
+        Reply::declined(
+            "this org runs HEADLESS: no user is present and native questions to the user are auto-declined. \
+             Decide autonomously within your charter, coordinate through your chain or @net: hub contacts, \
+             or record the blocker with orgtree_status(blocked, …)",
+        )
+    })
+}
+
+#[nolog]
 async fn request_inner(engine: &Arc<Engine>, caller: &Caller, harness: Harness, params: &Value,
     process: uuid::Uuid, stop: &CancellationToken) -> Result<Reply> {
     if stop.is_cancelled() || engine.shutdown.is_cancelled() { return Ok(Reply::declined("Native question cancelled because the process stopped")) }
@@ -112,6 +123,9 @@ async fn request_inner(engine: &Arc<Engine>, caller: &Caller, harness: Harness, 
             q.options.iter().map(|o| format!("- {}",o["label"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n"))})).collect();
         let receipt = asks::ask(engine, &org, &asker, &json!({"questions":forwarded})).await?;
         return Ok(Reply::declined(format!("{receipt} No native approval was granted; the answer will arrive as mail.")))
+    }
+    if let Some(reply) = headless_decline(asker.may_ask_user, asker.org_headless) {
+        return Ok(reply);
     }
     let title = match harness { Harness::Claude => "Claude Code question", Harness::ClaudePlan => "Claude Code plan approval",
         Harness::Codex => "Codex question", Harness::Muse => "Muse question" };
@@ -229,5 +243,12 @@ mod tests {
         assert_eq!(form(&qs,false)["properties"]["q0"]["maxItems"],2);
         let mut duplicate=params.clone(); duplicate["questions"].as_array_mut().unwrap().push(params["questions"][0].clone());
         assert!(questions(Harness::Muse,&duplicate).is_err());
+    }
+    #[test]
+    fn headless_declines_only_user_bound_native_questions() {
+        let reply = headless_decline(true, true).expect("user-bound headless native question must decline");
+        assert!(!reply.approved && reply.reason.contains("HEADLESS"));
+        assert!(headless_decline(false, true).is_none(), "subordinate routing stays unaffected");
+        assert!(headless_decline(true, false).is_none(), "desktop user questions stay unaffected");
     }
 }
