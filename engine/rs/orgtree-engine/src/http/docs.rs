@@ -367,9 +367,20 @@ async fn list_page(
             &[&o.id, &node, &offset, &limit, &members, &visible, &hired, &terms],
         )
         .await?;
-    let total: i64 = client
+    let counts = client
         .query_one(
-            "SELECT count(*) FROM ot.documents d LEFT JOIN ot.agents a ON a.id=d.agent_id
+            "SELECT count(*),
+                    count(*) FILTER (
+                      WHERE NOT d.dismissed
+                        AND (d.viewed_at IS NULL OR d.viewed_at < d.at)
+                        AND (d.viewed_at IS NULL OR date_trunc('milliseconds', d.viewed_at) < date_trunc('milliseconds', d.at))
+                    ),
+                    count(*) FILTER (
+                      WHERE NOT d.dismissed AND a.state = 'live'
+                        AND (d.viewed_at IS NULL OR d.viewed_at < d.at)
+                        AND (d.viewed_at IS NULL OR date_trunc('milliseconds', d.viewed_at) < date_trunc('milliseconds', d.at))
+                    )
+               FROM ot.documents d LEFT JOIN ot.agents a ON a.id=d.agent_id
               WHERE d.org_id = $1 AND CASE WHEN $3::bigint[] IS NULL THEN ($2 = '' OR d.node_name = $2)
                                          ELSE (d.agent_id = ANY($3) OR (d.agent_id IS NULL AND d.node_name = $2)) END
                 AND (NOT $4::boolean OR (NOT d.dismissed AND (NOT $5::boolean OR a.state='live')))
@@ -378,8 +389,10 @@ async fn list_page(
                       WHERE position(term IN lower(d.title || ' ' || d.slug)) = 0))",
             &[&o.id, &node, &members, &visible, &hired, &terms],
         )
-        .await?
-        .get(0);
+        .await?;
+    let total: i64 = counts.get(0);
+    let unread_total: i64 = counts.get(1);
+    let unread_hired: i64 = counts.get(2);
     let docs: Vec<Value> = rows
         .iter()
         .map(|r| {
@@ -393,7 +406,10 @@ async fn list_page(
         })
         .collect();
     let next = if offset + (docs.len() as i64) < total { Some(offset + docs.len() as i64) } else { None };
-    let mut out = json!({ "documents": docs, "total": total, "next_offset": next, "offset": offset });
+    let mut out = json!({
+        "documents": docs, "total": total, "next_offset": next, "offset": offset,
+        "unread_total": unread_total, "unread_hired": unread_hired,
+    });
     if let Some(l) = located {
         out["located"] = json!(l);
     }
