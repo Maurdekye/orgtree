@@ -1249,6 +1249,48 @@ fn is_session_log(name: &str) -> bool {
     name.len() == 23 && owned(name)
 }
 
+fn is_busy_open_error(err: &std::io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+        err.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32)
+    }
+    #[cfg(not(windows))]
+    {
+        err.kind() == std::io::ErrorKind::WouldBlock
+    }
+}
+
+#[cfg(windows)]
+fn session_log_is_open(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    // Open with read access and share_mode(0) without reading any bytes:
+    // Windows reports ERROR_SHARING_VIOLATION iff another handle is open.
+    match std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+    {
+        Ok(_) => false,
+        Err(err) => is_busy_open_error(&err),
+    }
+}
+
+#[cfg(not(windows))]
+fn session_log_is_open(path: &Path) -> bool {
+    use std::os::unix::fs::OpenOptionsExt;
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+    else {
+        return false;
+    };
+    matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+}
+
 #[cfg(windows)]
 fn remove_inactive_session_log(path: &Path) -> std::io::Result<()> {
     use std::os::windows::fs::OpenOptionsExt;
@@ -1406,17 +1448,24 @@ fn prune_with(dir: &Path, active: Option<&Path>, now: SystemTime, max_age: Durat
         if !ft.is_file() {
             continue;
         }
+        let session_log = is_session_log(&name);
+        if session_log && session_log_is_open(&p) {
+            // An open session log belongs to an active writer: neither delete
+            // it nor count its bytes against the 5 GiB non-active budget.
+            continue;
+        }
         let Ok(md) = e.metadata() else { continue };
         let size = md.len();
         let modified = md.modified().ok();
         if let (Some(c), Some(m)) = (cutoff, modified) {
             if m < c {
-                match remove_owned_file(&p, is_session_log(&name)) {
+                match remove_owned_file(&p, session_log) {
                     Ok(()) => continue,
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(err) if session_log && is_busy_open_error(&err) => continue,
                     Err(_) => {
-                        // Still on disk (e.g. open in another process): count its bytes
-                        // against the cap without retrying removal in this pass.
+                        // Still on disk (non-active file that could not be removed):
+                        // count its bytes against the cap without retrying in this pass.
                         total = total.saturating_add(size);
                         continue;
                     }
@@ -1443,9 +1492,11 @@ fn prune_with(dir: &Path, active: Option<&Path>, now: SystemTime, max_age: Durat
         if total <= max_bytes {
             break;
         }
-        match remove_owned_file(&p, is_session_log(&name)) {
+        let session_log = is_session_log(&name);
+        match remove_owned_file(&p, session_log) {
             Ok(()) => total = total.saturating_sub(size),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => total = total.saturating_sub(size),
+            Err(err) if session_log && is_busy_open_error(&err) => total = total.saturating_sub(size),
             Err(_) => {}
         }
     }
