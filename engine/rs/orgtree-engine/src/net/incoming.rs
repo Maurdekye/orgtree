@@ -151,9 +151,17 @@ async fn download(e: &Engine, p: &Part, job: &Job, f: &File) -> Result<u64> {
     if offset > 0 {
         request = request.header("Range", format!("bytes={offset}-")).header("If-Range", f.validator.as_deref().unwrap_or(""));
     }
-    let response = transport::send(request).await?;
+    let response = transport::send_for(e, request).await?;
     let status = response.status().as_u16();
-    if matches!(status, 401 | 403 | 404 | 410 | 413) {
+    if status == 403 {
+        let body = response.json::<Value>().await.unwrap_or(Value::Null);
+        if let Some((code, detail)) = tokens::parse_hub_token_error(403, &body) {
+            note_token_hold(e, &job.address, &code, &detail);
+            return Err(anyhow::anyhow!("{detail}"));
+        }
+        return Err(transfers::permanent("download HTTP 403; retry after correcting the cause"));
+    }
+    if matches!(status, 401 | 404 | 410 | 413) {
         return Err(transfers::permanent(&format!("download HTTP {status}; retry after correcting the cause")));
     }
     let response = response.error_for_status()?;

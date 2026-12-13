@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tokio::net::TcpStream;
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::client::ClientRequestBuilder;
@@ -81,6 +82,8 @@ pub(super) struct Carrier {
     unauthorized_once: bool,
     /// the next retry is an ordinary reconnect: wait out the back-off first
     pause_next: bool,
+    /// SHA-256 of the hub access token used to open `conn` (rotation recycles the socket)
+    token_fp: Option<[u8; 32]>,
     /// test knob: every back-off is divided by it
     div: u32,
 }
@@ -110,10 +113,27 @@ impl Drop for Carrier {
 enum Opening {
     /// 401 at the handshake or the hello
     Unauthorized,
+    /// 403 JSON `hub_token_*` at handshake or 4403 close before welcome
+    TokenRefused(Value),
+    /// 429 rate-limited at handshake
+    RateLimited(Value),
     /// 403 with an empty body: today's hub refusing every upgrade
     Downgraded,
     /// HTTP, and try again after this (None: the schedule's next step)
     Failed(Option<Duration>),
+}
+
+/// Build the synthetic 403 JSON body for a post-upgrade WebSocket close `4403`.
+#[nolog]
+fn close_4403_body(reason: &str) -> Value {
+    let code = match reason.trim() {
+        c @ ("hub_token_required" | "hub_token_invalid" | "hub_token_revoked" | "hub_token_expired" | "hub_token_scope") => c,
+        _ => "hub_token_revoked",
+    };
+    json!({
+        "code": code,
+        "detail": super::tokens::friendly_detail(code, None),
+    })
 }
 
 /// What one trip over the stream came to.
@@ -165,6 +185,7 @@ impl Carrier {
             off_for_good: false,
             unauthorized_once: false,
             pause_next: false,
+            token_fp: None,
             div: 1,
         }
     }
@@ -188,10 +209,36 @@ impl Carrier {
     /// today's poll.
     #[nolog]
     pub(super) async fn poll(&mut self, addr: &str, auth: &str, wait: u64, ask: Option<&serde_json::Value>) -> Polled {
+        self.poll_with_token(addr, auth, None, wait, ask).await
+    }
+
+    /// Like [`poll`], attaching an optional hub access token (`X-Hub-Token`)
+    /// on `/healthz` and the WebSocket upgrade and recycling the socket if the
+    /// token changes.
+    #[nolog]
+    pub(super) async fn poll_with_token(&mut self, addr: &str, auth: &str, hub_token: Option<&str>, wait: u64, ask: Option<&serde_json::Value>) -> Polled {
+        let fp = hub_token.filter(|t| !t.is_empty()).map(|t| {
+            let d: [u8; 32] = Sha256::digest(t.as_bytes()).into();
+            d
+        });
+        if fp != self.token_fp {
+            if let Some(mut c) = self.conn.take() {
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    rt.spawn(async move {
+                        let frame = CloseFrame { code: CloseCode::Normal, reason: "".into() };
+                        let _ = tokio::time::timeout(Duration::from_secs(1), c.ws.close(Some(frame))).await;
+                    });
+                }
+            }
+            self.token_fp = fp;
+            self.next_attempt = None;
+            self.probe_step = 0;
+            self.reconnect_step = 0;
+        }
         let mut handshake_403 = false;
         loop {
             if !self.probed || (!self.listed && self.probed_at.is_some_and(|t| t.elapsed() >= self.scaled(REPROBE))) {
-                if !self.probe(addr).await {
+                if !self.probe(addr, hub_token).await {
                     // the hub could not be read: today's HTTP handling owns the failure
                     return Polled::Http;
                 }
@@ -200,7 +247,7 @@ impl Carrier {
                 return Polled::Http;
             }
             if self.conn.is_none() {
-                match self.open(addr, auth).await {
+                match self.open(addr, auth, hub_token).await {
                     Ok(()) => {}
                     Err(Opening::Unauthorized) => {
                         if self.unauthorized_once {
@@ -209,6 +256,12 @@ impl Carrier {
                         }
                         self.unauthorized_once = true;
                         return Polled::Answer(401, json!({ "detail": "no valid org credentials" }));
+                    }
+                    Err(Opening::TokenRefused(body)) => {
+                        return Polled::Answer(403, body);
+                    }
+                    Err(Opening::RateLimited(body)) => {
+                        return Polled::Answer(429, body);
                     }
                     Err(Opening::Downgraded) if !handshake_403 => {
                         // a 403 with no body is a hub that no longer has the stream: look again
@@ -253,8 +306,9 @@ impl Carrier {
     }
 
     /// Read `/healthz`; false when the hub could not be read.
-    async fn probe(&mut self, addr: &str) -> bool {
-        let Some(health) = super::transport::healthz(addr, PROBE_TIMEOUT).await else { return false };
+    #[nolog]
+    async fn probe(&mut self, addr: &str, hub_token: Option<&str>) -> bool {
+        let Some(health) = super::transport::healthz_with_token(addr, hub_token, PROBE_TIMEOUT).await else { return false };
         self.probed = true;
         self.probed_at = Some(Instant::now());
         self.listed = health["features"].as_array().is_some_and(|f| f.iter().any(|x| x == "stream"));
@@ -295,7 +349,7 @@ impl Carrier {
 
     /// Connect, hello, welcome (spec 9.2).
     #[nolog]
-    async fn open(&mut self, addr: &str, auth: &str) -> Result<(), Opening> {
+    async fn open(&mut self, addr: &str, auth: &str, hub_token: Option<&str>) -> Result<(), Opening> {
         let ep = crate::ws::parse_target(&stream_url(addr)).map_err(|_| Opening::Failed(None))?;
         let attempt = async {
             let tcp = TcpStream::connect((ep.host.as_str(), ep.port)).await.map_err(|_| Opening::Failed(None))?;
@@ -308,7 +362,10 @@ impl Carrier {
                 Box::new(tcp)
             };
             let uri: http::Uri = ep.url().parse().map_err(|_| Opening::Failed(None))?;
-            let req = ClientRequestBuilder::new(uri).with_header("X-Org-Auth", auth.to_string()).with_sub_protocol(PROTO);
+            let mut req = ClientRequestBuilder::new(uri).with_header("X-Org-Auth", auth.to_string()).with_sub_protocol(PROTO);
+            if let Some(tok) = hub_token.filter(|t| !t.is_empty()) {
+                req = req.with_header("X-Hub-Token", tok.to_string());
+            }
             let mut cfg = WebSocketConfig::default();
             cfg.max_message_size = Some(MAX_ANSWER);
             cfg.max_frame_size = Some(MAX_ANSWER);
@@ -316,9 +373,15 @@ impl Carrier {
                 Ok((ws, _)) => Ok(ws),
                 Err(tungstenite::Error::Http(resp)) => {
                     let code = resp.status().as_u16();
-                    let empty = resp.body().as_ref().is_none_or(|b| b.is_empty());
+                    let body_bytes = resp.body().as_deref().unwrap_or(&[]);
+                    let empty = body_bytes.is_empty();
+                    let parsed = (!empty).then(|| serde_json::from_slice::<Value>(body_bytes).ok()).flatten();
                     Err(match code {
                         403 if empty => Opening::Downgraded,
+                        403 if parsed.as_ref().is_some_and(|v| v["code"].as_str().is_some_and(|c| c.starts_with("hub_token_"))) => {
+                            Opening::TokenRefused(parsed.unwrap())
+                        }
+                        429 => Opening::RateLimited(parsed.unwrap_or_else(|| json!({ "detail": "rate limited" }))),
                         401 => Opening::Unauthorized,
                         503 => Opening::Failed(Some(self.scaled(Duration::from_secs(30)))),
                         _ => Opening::Failed(None),
@@ -336,7 +399,7 @@ impl Carrier {
             loop {
                 match ws.next().await {
                     Some(Ok(Message::Text(t))) => return Ok(serde_json::from_str::<Value>(t.as_str()).ok()),
-                    Some(Ok(Message::Close(f))) => return Err(f.map(|f| u16::from(f.code))),
+                    Some(Ok(Message::Close(f))) => return Err(f.map(|f| (u16::from(f.code), f.reason.to_string()))),
                     Some(Ok(_)) => continue,
                     _ => return Err(None),
                 }
@@ -345,9 +408,10 @@ impl Carrier {
         .await;
         match welcome {
             Ok(Ok(Some(w))) if w["type"] == "welcome" => {}
-            Ok(Err(Some(4401))) => return Err(Opening::Unauthorized),
-            Ok(Err(Some(4429))) => return Err(Opening::Failed(Some(self.scaled(Duration::from_secs(15 * 60))))),
-            Ok(Err(Some(1009 | 4400))) => {
+            Ok(Err(Some((4401, _)))) => return Err(Opening::Unauthorized),
+            Ok(Err(Some((4403, reason)))) => return Err(Opening::TokenRefused(close_4403_body(&reason))),
+            Ok(Err(Some((4429, _)))) => return Err(Opening::Failed(Some(self.scaled(Duration::from_secs(15 * 60))))),
+            Ok(Err(Some((1009 | 4400, _)))) => {
                 self.off_for_good = true;
                 tracing::warn!("hub stream refused as a protocol error; long polling until the engine restarts");
                 return Err(Opening::Failed(Some(self.scaled(Duration::from_secs(60 * 60)))));
@@ -394,7 +458,7 @@ impl Carrier {
                                     return Ok((v["status"].as_u64().unwrap_or(500) as u16, v["body"].clone()));
                                 }
                             }
-                            Some(Ok(Message::Close(f))) => return Err(f.map(|f| u16::from(f.code))),
+                            Some(Ok(Message::Close(f))) => return Err(f.map(|f| (u16::from(f.code), f.reason.to_string()))),
                             Some(Ok(_)) => {}
                             _ => return Err(None),
                         }
@@ -413,15 +477,15 @@ impl Carrier {
                 self.short_sessions = 0;
                 Trip::Answer(status, body)
             }
-            Err(code) => self.dropped(code),
+            Err(close) => self.dropped(close),
         }
     }
 
     /// The stream ended (spec 9.3, 9.4): decide what the poll does next.
-    fn dropped(&mut self, code: Option<u16>) -> Trip {
+    fn dropped(&mut self, close: Option<(u16, String)>) -> Trip {
         let conn = self.conn.take();
-        match code {
-            Some(4401) => {
+        match close {
+            Some((4401, _)) => {
                 if self.unauthorized_once {
                     self.fall_back(PROBE_MINUTES[0]);
                     return Trip::Retry;
@@ -429,11 +493,14 @@ impl Carrier {
                 self.unauthorized_once = true;
                 return Trip::Answer(401, json!({ "detail": "no valid org credentials" }));
             }
-            Some(4429) => {
+            Some((4403, reason)) => {
+                return Trip::Answer(403, close_4403_body(&reason));
+            }
+            Some((4429, _)) => {
                 self.fall_back(15);
                 return Trip::Retry;
             }
-            Some(1009 | 4400) => {
+            Some((1009 | 4400, _)) => {
                 self.off_for_good = true;
                 tracing::warn!("hub stream closed as a protocol error; long polling until the engine restarts");
                 self.fall_back(60);
@@ -452,7 +519,7 @@ impl Carrier {
             }
         }
         // 1012: the hub is restarting, so start the back-off higher and re-probe /healthz
-        if code == Some(1012) {
+        if matches!(close, Some((1012, _))) {
             self.probed = false;
             if self.reconnect_step < 1 {
                 self.reconnect_step = 1;

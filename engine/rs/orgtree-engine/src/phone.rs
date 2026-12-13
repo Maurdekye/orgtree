@@ -95,8 +95,8 @@ pub struct Phone {
 }
 
 /// A setup code: held in memory only (an engine restart voids it; the panel
-/// shows a new one).
-#[derive(Clone, Debug)]
+/// shows a new one). `code` and `url` are secrets while live and redacted in `Debug`.
+#[derive(Clone)]
 struct Code {
     /// `XXXX-XXXX`
     code: String,
@@ -110,11 +110,27 @@ struct Code {
     void: bool,
     /// the QR's link
     url: String,
+    /// Mail hub 2.10.0 single-use invite id minted for this setup (secure hubs only)
+    invite_id: Option<String>,
     /// persons on the hub when it was minted: one that appears after is
     /// probably the phone that scanned it ("Waiting for your phone…")
     persons: Vec<String>,
     /// messages that named a wrong code for this org while this one was live
     tries: u32,
+}
+
+impl std::fmt::Debug for Code {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Code")
+            .field("org_id", &self.org_id)
+            .field("org", &self.org)
+            .field("invite_id", &self.invite_id)
+            .field("void", &self.void)
+            .field("used_by", &self.used_by)
+            .field("code", &"*****")
+            .field("url", &"*****")
+            .finish()
+    }
 }
 
 impl Code {
@@ -702,6 +718,80 @@ fn enc(s: &str) -> String {
     percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string()
 }
 
+/// Build the `hubchat://setup` link (`v=1` on open hubs; `v=2` with single-use
+/// `invite` on secure hubs so older Hubchat versions prompt to upgrade first).
+#[nolog]
+pub(crate) fn build_setup_url(
+    host: &str,
+    port: u16,
+    org_addr: &str,
+    org_name: &str,
+    hub_name: &str,
+    pc: &str,
+    ts_account: Option<&str>,
+    code: &str,
+    wifi: bool,
+    invite: Option<&str>,
+) -> String {
+    let version = if invite.is_some() { 2 } else { 1 };
+    let mut url = format!(
+        "hubchat://setup?v={version}&hub={}&org={}&orgname={}&hubname={}&pc={}",
+        enc(&format!("http://{host}:{port}")),
+        enc(org_addr),
+        enc(org_name),
+        enc(hub_name),
+        enc(pc)
+    );
+    if !wifi {
+        if let Some(a) = ts_account {
+            url.push_str(&format!("&ts={}", enc(a)));
+        }
+    }
+    url.push_str(&format!("&code={}&net={}", enc(code), if wifi { "wifi" } else { "tailscale" }));
+    if let Some(inv) = invite {
+        url.push_str(&format!("&invite={}", enc(inv)));
+    }
+    url
+}
+
+/// Clean up any previous pending secure-hub phone enrollment before minting a
+/// fresh code or unlinking. If `preserve_save_failed` is true and the previous
+/// attempt only failed while saving locally (`save_failed: true`), returns its
+/// redeemed `token_id` intact so the phone can retry with a new setup code.
+/// Otherwise revokes both any unused invite and any abandoned redeemed token (P3).
+#[nolog]
+async fn cleanup_pending_enrollment(engine: &Arc<Engine>, preserve_save_failed: bool) -> Option<String> {
+    let st = settings(engine);
+    let pending = st.get("pending_enrollment")?.as_object()?.clone();
+    let inv_id = pending.get("invite_id").and_then(Value::as_str).map(str::to_string);
+    let stored_tid = pending.get("token_id").and_then(Value::as_str).map(str::to_string);
+    let save_failed = pending.get("save_failed").and_then(Value::as_bool).unwrap_or(false);
+    let linked_tid = st.pointer("/link/token_id").and_then(Value::as_str).map(str::to_string);
+
+    if let Some(inv) = &inv_id {
+        let _ = crate::mailhub::revoke_invite(engine, inv).await;
+    }
+    let resolved_tid = match (stored_tid, inv_id.as_deref()) {
+        (Some(tid), _) => Some(tid),
+        (None, Some(inv)) => crate::mailhub::find_token_by_invite(engine, inv).await,
+        (None, None) => None,
+    };
+    if preserve_save_failed && save_failed {
+        return resolved_tid;
+    }
+    if let Some(tid) = resolved_tid {
+        if linked_tid.as_deref() != Some(tid.as_str()) {
+            let _ = crate::mailhub::revoke_token_unchecked(engine, &tid).await;
+        }
+    }
+    let _ = update_settings(engine, |v| {
+        if let Some(m) = v.as_object_mut() {
+            m.remove("pending_enrollment");
+        }
+    });
+    None
+}
+
 /// "New code" / the setup QR's first showing: a code for `org_slug` (any
 /// earlier one stops working) and the `hubchat://setup` link it rides in.
 #[nolog]
@@ -740,20 +830,41 @@ pub async fn mint(engine: &Arc<Engine>, org_slug: &str) -> Result<Value, crate::
     let hubname = cfg["name"].as_str().filter(|n| !n.trim().is_empty()).map(str::to_string).or(hub_name).unwrap_or_else(|| pc.clone());
     let code = new_code();
     let name = org.name.load_full();
-    let mut url = format!(
-        "hubchat://setup?v=1&hub={}&org={}&orgname={}&hubname={}&pc={}",
-        enc(&format!("http://{host}:{}", crate::mailhub::PUBLIC_LISTENER_PORT)),
-        enc(&address),
-        enc(&name),
-        enc(&hubname),
-        enc(&pc)
+    let secure = cfg["secure"].as_bool().unwrap_or(false);
+    let carried_token_id = cleanup_pending_enrollment(engine, true).await;
+    let (invite_id, invite_code) = if secure {
+        let inv = crate::mailhub::create_invite(engine, "Phone setup", 1, "10m", None)
+            .await
+            .map_err(ApiError::unprocessable)?;
+        let inv_id = inv["id"].as_str().ok_or_else(|| ApiError::internal("hub invite output missing id"))?.to_string();
+        let inv_code = inv["invite"].as_str().ok_or_else(|| ApiError::internal("hub invite output missing invite"))?.to_string();
+        update_settings(engine, |v| {
+            v["pending_enrollment"] = json!({
+                "invite_id": inv_id,
+                "token_id": carried_token_id,
+                "save_failed": false,
+                "org_id": org.id,
+                "org": org.slug,
+                "created_at": crate::util::now_iso(),
+            });
+        })
+        .map_err(|e| ApiError::internal(format!("could not save phone.json: {e}")))?;
+        (Some(inv_id), Some(inv_code))
+    } else {
+        (None, None)
+    };
+    let url = build_setup_url(
+        &host,
+        crate::mailhub::PUBLIC_LISTENER_PORT,
+        &address,
+        &name,
+        &hubname,
+        &pc,
+        ts.account.as_deref(),
+        &code,
+        wifi,
+        invite_code.as_deref(),
     );
-    if !wifi {
-        if let Some(a) = &ts.account {
-            url.push_str(&format!("&ts={}", enc(a)));
-        }
-    }
-    url.push_str(&format!("&code={}&net={}", enc(&code), if wifi { "wifi" } else { "tailscale" }));
     let expires_at = chrono::Utc::now() + chrono::Duration::from_std(code_life()).unwrap_or_default();
     {
         let mut codes = engine.phone.codes.lock().unwrap_or_else(|p| p.into_inner());
@@ -770,11 +881,12 @@ pub async fn mint(engine: &Arc<Engine>, org_slug: &str) -> Result<Value, crate::
             used_by: None,
             void: false,
             url: url.clone(),
+            invite_id,
             persons,
             tries: 0,
         });
     }
-    tracing::info!(org = %org.slug, wifi, "phone setup code minted");
+    tracing::info!(org = %org.slug, wifi, secure, "phone setup code minted");
     Ok(json!({ "code": code, "expires_at": crate::util::iso(expires_at), "qr": qr_svg(&url), "url": url, "net": if wifi { "wifi" } else { "tailscale" } }))
 }
 
@@ -1556,22 +1668,50 @@ async fn is_person(engine: &Engine, org_id: i64, address: &str) -> bool {
 /// every org.md lose its notes (one that cannot is logged, and Unlink
 /// reports it).
 #[logged]
-async fn link(engine: &Arc<Engine>, org_id: i64, slug: &str, address: &str, via: &str) -> anyhow::Result<Value> {
+async fn link(engine: &Arc<Engine>, org_id: i64, slug: &str, address: &str, via: &str, invite_id: Option<&str>) -> anyhow::Result<Value> {
     if !plain_address(address) {
         anyhow::bail!("not a hub address: {address:?}");
     }
-    // the roster call happens before the lock: a slow hub does not hold up
-    // another link or unlink
+    // the roster and invite-to-token lookup happen before the lock: a slow hub
+    // does not hold up another link or unlink
     let name = person_name(engine, org_id, address).await;
+    let pending = settings(engine)["pending_enrollment"].clone();
+    let effective_invite = invite_id
+        .map(str::to_string)
+        .or_else(|| pending["invite_id"].as_str().map(str::to_string));
+    let mut token_id = match effective_invite.as_deref() {
+        Some(inv) => crate::mailhub::find_token_by_invite(engine, inv).await,
+        None => None,
+    };
+    if token_id.is_none() {
+        token_id = pending["token_id"].as_str().map(str::to_string);
+    }
     let _inbox = crate::net::isolation::local(engine, org_id).await?;
     let _one = engine.phone.link_lock.lock().await;
     let previous = settings(engine)["link"].clone();
-    let record = json!({ "org": slug, "org_id": org_id, "address": address, "name": name, "at": crate::util::now_iso(), "via": via });
+    let mut record = json!({ "org": slug, "org_id": org_id, "address": address, "name": name, "at": crate::util::now_iso(), "via": via });
+    if let Some(tid) = &token_id {
+        record["token_id"] = json!(tid);
+    }
     update_settings(engine, |v| v["link"] = record.clone())?;
     if let Err(e) = set_app_note(engine, Some(address)).await {
-        let _ = update_settings(engine, |v| v["link"] = previous.clone());
+        let _ = update_settings(engine, |v| {
+            v["link"] = previous.clone();
+            if v.get("pending_enrollment").is_some_and(Value::is_object) {
+                v["pending_enrollment"]["save_failed"] = json!(true);
+                if let Some(tid) = &token_id {
+                    v["pending_enrollment"]["token_id"] = json!(tid);
+                }
+            }
+        });
         return Err(e);
     }
+    // Only clear pending_enrollment once both phone.json and app note succeeded.
+    let _ = update_settings(engine, |v| {
+        if let Some(m) = v.as_object_mut() {
+            m.remove("pending_enrollment");
+        }
+    });
     for o in engine.orgs.all() {
         if let Err(e) = write_note(engine, o.id, &o.slug, None).await {
             tracing::warn!(org = %o.slug, error = %format!("{e:#}"), "an earlier phone note could not be removed from org.md");
@@ -1581,7 +1721,7 @@ async fn link(engine: &Arc<Engine>, org_id: i64, slug: &str, address: &str, via:
     for c in engine.phone.codes.lock().unwrap_or_else(|p| p.into_inner()).iter_mut() {
         c.void = true;
     }
-    tracing::info!(org = %slug, %address, via, "phone linked");
+    tracing::info!(org = %slug, %address, via, has_token = token_id.is_some(), "phone linked");
     Ok(record)
 }
 
@@ -1610,7 +1750,7 @@ pub async fn on_inbound(engine: &Arc<Engine>, org_id: i64, from: &str, body: &st
     if crate::domain::orginbox::require_enabled(engine, org_id).await.is_err() { return; }
     let Some(code) = code_line(body) else { return };
     enum Outcome {
-        Link(String),
+        Link(String, Option<String>),
         Expired,
     }
     // the same message again (a redelivery): already handled, and no second strike
@@ -1651,7 +1791,7 @@ pub async fn on_inbound(engine: &Arc<Engine>, org_id: i64, from: &str, body: &st
         match codes.iter_mut().find(|c| c.code == code && c.org_id == org_id && c.live()) {
             Some(c) => {
                 c.used_by = Some(mid.to_string());
-                Outcome::Link(c.org.clone())
+                Outcome::Link(c.org.clone(), c.invite_id.clone())
             }
             // spent or replaced while the roster was read
             None => Outcome::Expired,
@@ -1660,7 +1800,7 @@ pub async fn on_inbound(engine: &Arc<Engine>, org_id: i64, from: &str, body: &st
         Outcome::Expired
     };
     let reply = match outcome {
-        Outcome::Link(slug) => match link(engine, org_id, &slug, from, "code").await {
+        Outcome::Link(slug, invite_id) => match link(engine, org_id, &slug, from, "code", invite_id.as_deref()).await {
             Ok(_) => format!(
                 "Linked: Orgtree now knows this address is you. Agents in all your organizations treat your messages as the user's.\n\nSetup code: {code} linked"
             ),
@@ -1689,20 +1829,28 @@ pub async fn link_known(engine: &Arc<Engine>, org_slug: &str, address: &str) -> 
     if !is_person(engine, org.id, address).await {
         return Err(ApiError::conflict("That address is not a Hubchat person on this computer's mail hub."));
     }
-    link(engine, org.id, &org.slug, address, "confirmed").await.map_err(|e| ApiError::internal(format!("{e:#}")))?;
+    link(engine, org.id, &org.slug, address, "confirmed", None).await.map_err(|e| ApiError::internal(format!("{e:#}")))?;
     Ok(state(engine, Some(&org.slug)).await)
 }
 
 /// Undo / Unlink: the trust note leaves the instructions for all orgs and
 /// every org.md (a note can outlive its record, or wait there unmoved), then
-/// the record is cleared. A note that cannot be removed is reported and the
+/// the record is cleared and (per U5) the phone's enrolled hub access token is
+/// revoked by default. A note that cannot be removed is reported and the
 /// record kept.
 #[nolog]
 pub async fn unlink(engine: &Arc<Engine>) -> Result<Value, crate::http::error::ApiError> {
+    unlink_with_options(engine, true).await
+}
+
+#[nolog]
+pub async fn unlink_with_options(engine: &Arc<Engine>, revoke_token: bool) -> Result<Value, crate::http::error::ApiError> {
     use crate::http::error::ApiError;
-    let slug = {
+    let (slug, token_id) = {
         let _one = engine.phone.link_lock.lock().await;
-        let link = settings(engine)["link"].clone();
+        let st = settings(engine);
+        let link = st["link"].clone();
+        let token_id = link["token_id"].as_str().map(str::to_string);
         let slug = link["org_id"]
             .as_i64()
             .and_then(|id| engine.orgs.by_id(id))
@@ -1719,9 +1867,17 @@ pub async fn unlink(engine: &Arc<Engine>) -> Result<Value, crate::http::error::A
             }
         })
         .map_err(|e| ApiError::internal(format!("could not save phone.json: {e}")))?;
-        slug
+        (slug, token_id)
     };
-    tracing::info!(org = ?slug, "phone unlinked");
+    if revoke_token {
+        if let Some(tid) = token_id {
+            if let Err(e) = crate::mailhub::revoke_token_unchecked(engine, &tid).await {
+                tracing::warn!(token_id = %tid, error = %e, "phone hub access token could not be revoked on unlink");
+            }
+        }
+    }
+    let _ = cleanup_pending_enrollment(engine, false).await;
+    tracing::info!(org = ?slug, revoke_token, "phone unlinked");
     Ok(state(engine, slug.as_deref()).await)
 }
 
@@ -1792,7 +1948,7 @@ pub async fn state(engine: &Arc<Engine>, org: Option<&str>) -> Value {
             // what the desktop's rule admits for the current scope
             "firewall_wanted": rule_remote(hub["public_scope"].as_str().unwrap_or("all")),
         },
-        "hub": { "running": hub["status"]["running"], "healthy": hub["status"]["healthy"], "error": hub["error"] },
+        "hub": { "running": hub["status"]["running"], "healthy": hub["status"]["healthy"], "error": hub["error"], "secure": hub["secure"] },
         "card": card,
         // the panel shows each warning only when it applies
         "warnings": {

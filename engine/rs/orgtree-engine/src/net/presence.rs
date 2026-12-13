@@ -524,7 +524,7 @@ pub(crate) async fn hub_features_known(engine: &Engine, org_id: i64, hub_id: &st
             return cached.map(|c| c.features);
         }
         let asked_ms = chrono::Utc::now().timestamp_millis();
-        let health = super::transport::healthz(addr, FEATURES_TIMEOUT).await;
+        let health = super::transport::healthz_for(engine, addr, FEATURES_TIMEOUT).await;
         let answered_ms = chrono::Utc::now().timestamp_millis();
         let (read, read_version) = match health {
             Some(health) => {

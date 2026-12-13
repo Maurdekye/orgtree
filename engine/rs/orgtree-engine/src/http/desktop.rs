@@ -141,6 +141,93 @@ pub async fn hub_put(State(e): State<Arc<Engine>>, Json(b): Json<Value>) -> crat
     crate::mailhub::configure(&e, &b).await.map(Json).map_err(crate::http::error::ApiError::unprocessable)
 }
 
+/// `GET /api/desktop/hub/access`: non-secret list of tokens, invites, and stream readiness.
+#[logged]
+pub async fn hub_access_get(State(e): State<Arc<Engine>>) -> ApiResult<Json<Value>> {
+    crate::mailhub::access_overview(&e)
+        .await
+        .map(Json)
+        .map_err(crate::http::error::ApiError::unprocessable)
+}
+
+#[derive(serde::Deserialize)]
+pub struct HubTokenCreateBody {
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    expires: Option<String>,
+}
+
+impl std::fmt::Debug for HubTokenCreateBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HubTokenCreateBody").field("kind", &self.kind).field("expires", &self.expires).finish()
+    }
+}
+
+/// `POST /api/desktop/hub/tokens`: create a direct hub access token (returned once; never logged).
+#[nolog]
+pub async fn hub_tokens_create(State(e): State<Arc<Engine>>, Json(b): Json<HubTokenCreateBody>) -> ApiResult<Json<Value>> {
+    crate::mailhub::create_token(&e, &b.label, &b.kind, b.expires.as_deref())
+        .await
+        .map(Json)
+        .map_err(crate::http::error::ApiError::unprocessable)
+}
+
+/// `DELETE /api/desktop/hub/tokens/{id}`: revoke a hub access token.
+#[logged]
+pub async fn hub_tokens_revoke(State(e): State<Arc<Engine>>, axum::extract::Path(id): axum::extract::Path<String>) -> ApiResult<Json<Value>> {
+    crate::mailhub::revoke_token(&e, &id)
+        .await
+        .map(Json)
+        .map_err(crate::http::error::ApiError::unprocessable)
+}
+
+#[derive(serde::Deserialize)]
+pub struct HubInviteCreateBody {
+    #[serde(default)]
+    label: String,
+    #[serde(default = "default_invite_uses")]
+    uses: u32,
+    #[serde(default = "default_invite_expires")]
+    expires: String,
+    #[serde(default)]
+    token_expires: Option<String>,
+}
+
+fn default_invite_uses() -> u32 {
+    1
+}
+
+fn default_invite_expires() -> String {
+    "24h".into()
+}
+
+impl std::fmt::Debug for HubInviteCreateBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HubInviteCreateBody").field("uses", &self.uses).field("expires", &self.expires).finish()
+    }
+}
+
+/// `POST /api/desktop/hub/invites`: create a hub invite code + QR (returned once; never logged).
+#[nolog]
+pub async fn hub_invites_create(State(e): State<Arc<Engine>>, Json(b): Json<HubInviteCreateBody>) -> ApiResult<Json<Value>> {
+    crate::mailhub::create_invite(&e, &b.label, b.uses, &b.expires, b.token_expires.as_deref())
+        .await
+        .map(Json)
+        .map_err(crate::http::error::ApiError::unprocessable)
+}
+
+/// `DELETE /api/desktop/hub/invites/{id}`: revoke a hub invite code.
+#[logged]
+pub async fn hub_invites_revoke(State(e): State<Arc<Engine>>, axum::extract::Path(id): axum::extract::Path<String>) -> ApiResult<Json<Value>> {
+    crate::mailhub::revoke_invite(&e, &id)
+        .await
+        .map(Json)
+        .map_err(crate::http::error::ApiError::unprocessable)
+}
+
 /// This engine issues no maintenance requests (the agent relaunch tools are
 /// gone): an acknowledgment finds nothing to accept.
 #[logged]
@@ -164,6 +251,98 @@ pub struct ProbeQuery {
 #[logged]
 pub async fn net_probe(State(e): State<Arc<Engine>>, axum::extract::Query(q): axum::extract::Query<ProbeQuery>) -> Json<Value> {
     Json(crate::net::probe(&e, &q.address).await)
+}
+
+#[derive(serde::Deserialize)]
+pub struct ProbePostBody {
+    #[serde(default)]
+    address: String,
+    #[serde(default)]
+    token: Option<String>,
+}
+
+impl std::fmt::Debug for ProbePostBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProbePostBody").field("address", &self.address).field("token", &"*****").finish()
+    }
+}
+
+/// `POST /api/net/probe`: probe a hub with an optional pasted candidate token (never logged).
+#[nolog]
+pub async fn net_probe_post(State(e): State<Arc<Engine>>, Json(b): Json<ProbePostBody>) -> Json<Value> {
+    Json(crate::net::probe_with_token(&e, &b.address, b.token.as_deref()).await)
+}
+
+#[derive(serde::Deserialize)]
+pub struct HubTokenBody {
+    #[serde(default)]
+    address: String,
+    #[serde(default)]
+    token: String,
+}
+
+impl std::fmt::Debug for HubTokenBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HubTokenBody").field("address", &self.address).field("token", &"*****").finish()
+    }
+}
+
+/// `PUT /api/net/hub-token`: seal and store a hub access token for an external hub (never logged).
+#[nolog]
+pub async fn net_hub_token_put(State(e): State<Arc<Engine>>, Json(b): Json<HubTokenBody>) -> ApiResult<Json<Value>> {
+    crate::net::set_hub_token(&e, &b.address, &b.token)
+        .await
+        .map(Json)
+        .map_err(crate::http::error::ApiError::unprocessable)
+}
+
+#[derive(serde::Deserialize, Debug)]
+pub struct HubAddressBody {
+    #[serde(default)]
+    address: String,
+}
+
+/// `DELETE /api/net/hub-token`: remove the stored access token for an external hub.
+#[nolog]
+pub async fn net_hub_token_delete(State(e): State<Arc<Engine>>, Json(b): Json<HubAddressBody>) -> ApiResult<Json<Value>> {
+    crate::net::delete_hub_token(&e, &b.address)
+        .await
+        .map(Json)
+        .map_err(crate::http::error::ApiError::unprocessable)
+}
+
+#[derive(serde::Deserialize)]
+pub struct HubRedeemBody {
+    #[serde(default)]
+    address: String,
+    #[serde(default)]
+    invite: String,
+    #[serde(default)]
+    label: Option<String>,
+}
+
+impl std::fmt::Debug for HubRedeemBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HubRedeemBody").field("address", &self.address).field("invite", &"*****").finish()
+    }
+}
+
+/// `POST /api/net/hub-redeem`: redeem an invite code on an external hub and seal its token (never logged).
+#[nolog]
+pub async fn net_hub_redeem(State(e): State<Arc<Engine>>, Json(b): Json<HubRedeemBody>) -> ApiResult<Json<Value>> {
+    crate::net::redeem_hub_invite(&e, &b.address, &b.invite, b.label.as_deref())
+        .await
+        .map(Json)
+        .map_err(crate::http::error::ApiError::unprocessable)
+}
+
+/// `POST /api/net/hub-retry`: clear a recoverable token hold and retry connecting now.
+#[logged]
+pub async fn net_hub_retry(State(e): State<Arc<Engine>>, Json(b): Json<HubAddressBody>) -> ApiResult<Json<Value>> {
+    crate::net::retry_hub(&e, &b.address)
+        .await
+        .map(Json)
+        .map_err(crate::http::error::ApiError::unprocessable)
 }
 
 /// `GET /api/desktop/phone`: the "Chat from your phone" panel's state.
@@ -209,11 +388,12 @@ pub async fn phone_link(State(e): State<Arc<Engine>>, Json(b): Json<Value>) -> c
     crate::phone::link_known(&e, b["org"].as_str().unwrap_or(""), b["address"].as_str().unwrap_or("")).await.map(Json)
 }
 
-/// `POST /api/desktop/phone/unlink`: Undo / Unlink.
+/// `POST /api/desktop/phone/unlink`: Undo / Unlink (optional `{revoke_token: bool}`, default true).
 // the panel's state carries the live setup code: never logged
 #[nolog]
-pub async fn phone_unlink(State(e): State<Arc<Engine>>) -> crate::http::error::ApiResult<Json<Value>> {
-    crate::phone::unlink(&e).await.map(Json)
+pub async fn phone_unlink(State(e): State<Arc<Engine>>, body: Option<Json<Value>>) -> crate::http::error::ApiResult<Json<Value>> {
+    let revoke_token = body.as_ref().and_then(|b| b["revoke_token"].as_bool()).unwrap_or(true);
+    crate::phone::unlink_with_options(&e, revoke_token).await.map(Json)
 }
 
 /// `POST /api/desktop/phone/dismiss`: the card's × (org windows and Home alike).

@@ -77,7 +77,7 @@ async fn json_request(engine:&Engine,part:&Part,hid:&str,addr:&str,method:reqwes
         let mut request=client.request(method,format!("{addr}{path}")).timeout(Duration::from_secs(10)).header("X-Org-Auth",part.auth());
         if path=="/api/profile-picture" && body.is_none() {request=request.query(&[("slug",slug.unwrap_or(&part.net_slug))]);}
         if let Some(body)=body {request=request.json(&body);}
-        let response=transport::send_with_proxy(request,&proxy).await?;
+        let response=transport::send_for_with_proxy(engine,request,&proxy).await?;
         anyhow::ensure!(response.status().is_success(),"picture HTTP request failed");
         anyhow::ensure!(response.content_length().is_none_or(|n|n<=p::wire::MAX_WIRE_BYTES as u64),"picture response exceeds limit");
         let mut bytes=Vec::new();let mut stream=response.bytes_stream();

@@ -91,6 +91,9 @@ pub const ENGINE: &[&str] = &[
     "/api/templates/resolve",
     "/api/fs",
     "/api/markdown-image",
+    "/api/net/hub-token",
+    "/api/net/hub-redeem",
+    "/api/net/hub-retry",
 ];
 
 /// Routes of this computer: the desktop's own routes, the connections
@@ -108,6 +111,11 @@ pub const LOCAL: &[&str] = &[
     "/api/desktop/hub",
     "/api/desktop/hub/connections",
     "/api/desktop/hub/translation-key",
+    "/api/desktop/hub/access",
+    "/api/desktop/hub/tokens",
+    "/api/desktop/hub/tokens/{id}",
+    "/api/desktop/hub/invites",
+    "/api/desktop/hub/invites/{id}",
     "/api/desktop/phone",
     "/api/desktop/phone/card",
     "/api/desktop/phone/access",

@@ -49,6 +49,7 @@ pub(crate) mod presence;
 pub(crate) mod profile;
 pub(crate) mod reactions;
 pub(crate) mod cancels;
+pub(crate) mod tokens;
 
 pub const LOCAL_HUB_ID: &str = "local";
 pub const DEFAULT_HUB_ADDRESS: &str = "http://127.0.0.1:7370";
@@ -103,9 +104,9 @@ impl AttachmentLimit {
 }
 
 #[logged]
-async fn attachment_limit_at(address: &str) -> AttachmentLimit {
+async fn attachment_limit_at(engine: &Engine, address: &str) -> AttachmentLimit {
     let health = async {
-        let response=transport::send(HTTP.get(format!("{address}/healthz")).timeout(Duration::from_secs(5))).await?;
+        let response=transport::send_for(engine, HTTP.get(format!("{address}/healthz")).timeout(Duration::from_secs(5))).await?;
         Ok::<Value,anyhow::Error>(response.error_for_status()?.json::<Value>().await?)
     }.await.unwrap_or(Value::Null);
     AttachmentLimit::from_health(&health)
@@ -128,7 +129,7 @@ pub async fn attachment_limit(engine: &Engine, org_id: i64, peer: &str) -> Resul
     let Some((_, address)) = pick_hub(engine, p, peer.trim().trim_start_matches("@net:")) else {
         crate::refuse!(BadRequest, "no mail hub is enabled for this organization");
     };
-    isolation::run(engine, &[org_id], async { Ok(attachment_limit_at(&address).await) }).await
+    isolation::run(engine, &[org_id], async { Ok(attachment_limit_at(engine, &address).await) }).await
 }
 
 static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
@@ -243,6 +244,8 @@ pub struct Net {
     pub(crate) lockdown_noticed: papaya::HashMap<i64, Instant>,
     /// Live requests only; durable intent remains in PostgreSQL.
     pub(crate) transfer_stops: papaya::HashMap<String, CancellationToken>,
+    /// Sealed per-hub access tokens + recoverable token hold state (Mail hub 2.10.0).
+    pub(crate) tokens: tokens::HubTokens,
     #[cfg(debug_assertions)]
     rig_workers: std::sync::atomic::AtomicBool,
     kick: tokio::sync::Notify,
@@ -680,11 +683,93 @@ async fn set_registered(engine: &Engine, org_id: i64, hub_id: &str, addr: Option
     Ok(())
 }
 
+/// Record a hub token hold synchronously (from upload/download/profile paths
+/// that hold `&Engine`). Notifies affected orgs immediately.
+#[nolog]
+pub(crate) fn note_token_hold(engine: &Engine, addr: &str, code: &str, detail: &str) {
+    let changed = engine.net.tokens.set_hold(addr, code, detail);
+    let canonical = tokens::canonical_url(addr);
+    for p in engine.net.parts.load().iter() {
+        for (hid, a) in &p.hubs {
+            if tokens::canonical_url(a) == canonical {
+                set_status(engine, p.org_id, hid, false, Some(detail.to_string()));
+                if changed {
+                    if let Some(o) = engine.orgs.by_id(p.org_id) {
+                        changes::notify(engine, &o, vec![Change::Net]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Record a hub token hold; for the bundled local hub, attempts bounded
+/// auto-reprovision of the local `member` token first so local orgs recover
+/// automatically after a machine move or token rotation.
+#[nolog]
+async fn record_token_hold(engine: &Arc<Engine>, addr: &str, code: &str, detail: &str) {
+    let canonical = tokens::canonical_url(addr);
+    if tokens::HubTokens::is_local_hub(engine, &canonical)
+        && code != "hub_token_scope"
+        && crate::mailhub::ensure_local_tokens(engine, true).await.is_ok()
+    {
+        engine.net.tokens.clear_hold(&canonical);
+        succeeded(engine, addr);
+        kick(engine);
+        return;
+    }
+    note_token_hold(engine, addr, code, detail);
+}
+
+#[nolog]
+fn clear_token_hold(engine: &Engine, addr: &str) {
+    if engine.net.tokens.clear_hold(addr) {
+        succeeded(engine, addr);
+        let canonical = tokens::canonical_url(addr);
+        for p in engine.net.parts.load().iter() {
+            for (_, a) in &p.hubs {
+                if tokens::canonical_url(a) == canonical {
+                    if let Some(o) = engine.orgs.by_id(p.org_id) {
+                        changes::notify(engine, &o, vec![Change::Net]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Low-frequency `/healthz` probe for hubs sitting in a token hold: if the hub
+/// turned `secure = false` (or now accepts the stored token), release the hold
+/// automatically so Orgtree recovers without manual intervention.
+#[nolog]
+async fn recheck_held_hubs(engine: &Arc<Engine>) {
+    let due = engine.net.tokens.take_due_rechecks(tokens::RECHECK_INTERVAL);
+    for addr in due {
+        if crate::rig::active() && !(crate::rig::hub() && engine.hub.address.load_full().as_deref() == Some(&addr)) {
+            continue;
+        }
+        let Some(health) = transport::healthz_for(engine, &addr, Duration::from_secs(3)).await else {
+            continue;
+        };
+        if health["ok"] != true {
+            continue;
+        }
+        let secure = health["secure"].as_bool().unwrap_or(false);
+        let tok_ok = health["token"]["valid"].as_bool() == Some(true)
+            && health["token"]["kind"].as_str().is_none_or(|k| k == "member");
+        if !secure || tok_ok {
+            clear_token_hold(engine, &addr);
+            kick(engine);
+        }
+    }
+}
+
 // ------------------------------------------------------------ the loops
 
 /// Start the client (not in a paused run).
 #[logged]
 pub fn start(engine: &Arc<Engine>) {
+    engine.net.tokens.ensure_loaded(engine);
     if offline() {
         tracing::info!("network mail is paused for this run (safe start)");
         return;
@@ -714,6 +799,7 @@ async fn pass(engine: &Arc<Engine>) -> Result<()> {
     if let Err(e) = crate::domain::orginbox::watch_failover(engine).await {
         tracing::warn!(error = %format!("{e:#}"), "org mailbox failover check failed");
     }
+    recheck_held_hubs(engine).await;
     let parts = participants(engine).await?;
     engine.net.parts.store(Arc::new(parts.clone()));
     register_pending(engine, &parts).await;
@@ -738,6 +824,10 @@ async fn register_pending(engine: &Arc<Engine>, parts: &[Part]) {
     for p in parts {
         for (hid, addr) in &p.hubs {
             if p.registered.contains(hid) || backed_off(engine, addr) {
+                continue;
+            }
+            if let Some((_, detail)) = engine.net.tokens.hold_for(addr) {
+                set_status(engine, p.org_id, hid, false, Some(detail));
                 continue;
             }
             let mut body = json!({ "slug": p.net_slug, "org_name": p.name, "username": username(), "client_kinds": true });
@@ -777,10 +867,23 @@ async fn register_pending(engine: &Arc<Engine>, parts: &[Part]) {
                     threads::registered(engine, p.org_id, hid).await;
                     reactions::registered(engine, p.org_id, hid).await;
                     cancels::registered(engine, p.org_id, hid).await;
+                    clear_token_hold(engine, addr);
                     set_status(engine, p.org_id, hid, true, None);
                     succeeded(engine, addr);
                 }
-                Ok(r) => set_status(engine, p.org_id, hid, false, Some(format!("register: HTTP {}", r.status().as_u16()))),
+                Ok(r) if r.status().as_u16() == 403 => {
+                    let body = r.json::<Value>().await.unwrap_or(Value::Null);
+                    if let Some((code, detail)) = tokens::parse_hub_token_error(403, &body) {
+                        record_token_hold(engine, addr, &code, &detail).await;
+                        continue;
+                    }
+                    failed(engine, addr);
+                    set_status(engine, p.org_id, hid, false, Some("register: HTTP 403".into()));
+                }
+                Ok(r) => {
+                    failed(engine, addr);
+                    set_status(engine, p.org_id, hid, false, Some(format!("register: HTTP {}", r.status().as_u16())));
+                }
                 Err(e) => {
                     failed(engine, addr);
                     set_status(engine, p.org_id, hid, false, Some(request_error(&e)));
@@ -792,7 +895,7 @@ async fn register_pending(engine: &Arc<Engine>, parts: &[Part]) {
 
 #[nolog]
 async fn request(engine: &Engine, orgs: &[i64], req: reqwest::RequestBuilder) -> Result<reqwest::Response> {
-    isolation::run(engine, orgs, async { Ok(transport::send(req).await?) }).await
+    isolation::run(engine, orgs, async { Ok(transport::send_for(engine, req).await?) }).await
 }
 
 #[nolog]
@@ -859,7 +962,7 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
             .iter()
             .filter_map(|p| p.hubs.iter().find(|(id, a)| a == &addr && p.registered.contains(id)).map(|(id, _)| (p.clone(), id.clone())))
             .collect();
-        if members.is_empty() || backed_off(&engine, &addr) {
+        if members.is_empty() || backed_off(&engine, &addr) || engine.net.tokens.is_held(&addr) {
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(1)) => {}
                 _ = stop.cancelled() => break,
@@ -888,8 +991,9 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
             wait = 0;
         }
         // the hub's stream when it offers one (Mail hub 2.5.0), else the HTTP long poll
+        let hub_token = engine.net.tokens.token_for(&engine, &addr);
         let polled = tokio::select! {
-            p = carrier.poll(&addr, &auth, wait, ask.as_ref()) => p,
+            p = carrier.poll_with_token(&addr, &auth, hub_token.as_deref(), wait, ask.as_ref()) => p,
             _ = stop.cancelled() => break,
         };
         let (code, data) = match polled {
@@ -918,7 +1022,12 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
                     }
                 };
                 let code = r.status().as_u16();
-                (code, if code == 200 { r.json::<Value>().await.ok() } else { None })
+                let body = if matches!(code, 200 | 403 | 429 | 503) {
+                    r.json::<Value>().await.ok()
+                } else {
+                    None
+                };
+                (code, body)
             }
         };
         // a hub refuses a poll that asks about an address it does not know (HTTP 422): the connection is fine; that
@@ -928,6 +1037,12 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
             continue;
         }
         if code != 200 {
+            if code == 403 {
+                if let Some((tcode, detail)) = data.as_ref().and_then(|b| tokens::parse_hub_token_error(403, b)) {
+                    record_token_hold(&engine, &addr, &tcode, &detail).await;
+                    continue;
+                }
+            }
             failed(&engine, &addr);
             for (p, hid) in &members {
                 set_status(&engine, p.org_id, hid, false, Some(format!("HTTP {code}")));
@@ -940,6 +1055,7 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
             kick(&engine);
             continue;
         }
+        clear_token_hold(&engine, &addr);
         succeeded(&engine, &addr);
         wait = POLL_WAIT_S;
         let Some(data) = data else { continue };
@@ -1280,6 +1396,10 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
             stamp(engine, org_id, row_id, last_err.as_deref(), "no mail hub is enabled for this organization", false).await?;
             continue;
         };
+        if let Some((_, detail)) = engine.net.tokens.hold_for(&addr) {
+            stamp(engine, org_id, row_id, last_err.as_deref(), &detail, false).await?;
+            continue;
+        }
         if !p.registered.contains(&hid) || backed_off(engine, &addr) {
             let why = engine
                 .net
@@ -1378,10 +1498,15 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
                 stamp(engine, org_id, row_id, last_err.as_deref(), "the hub did not recognize this organization — registering again, will retry", true).await?;
             }
             Ok(resp) if resp.status().as_u16() == 403 => {
-                // a block (Mail hub 2.6.0) ends the message; any other 403 is retried as before
+                // a block (Mail hub 2.6.0) ends the message; a hub token refusal
+                // (Mail hub 2.10.0) holds the row in the queue without failing it;
+                // any other 403 is retried as before
                 let answer = resp.json::<Value>().await.unwrap_or(Value::Null);
                 if answer["blocked_by"].is_string() || answer["blocking"].is_string() || answer["locked"].is_string() {
                     blocks::refused(engine, org_id, row_id, &peer, &answer).await?;
+                } else if let Some((tcode, detail)) = tokens::parse_hub_token_error(403, &answer) {
+                    record_token_hold(engine, &addr, &tcode, &detail).await;
+                    stamp(engine, org_id, row_id, last_err.as_deref(), &detail, false).await?;
                 } else {
                     stamp(engine, org_id, row_id, last_err.as_deref(), "HTTP 403", true).await?;
                 }
@@ -2056,6 +2181,12 @@ pub async fn block(engine: &Engine, client: &tokio_postgres::Client, org: &Value
                 .map(|r| r.iter().filter(|x| x["slug"].as_str() != Some(own.as_str())).cloned().collect())
                 .unwrap_or_default();
             let mine = Some(i) == first_enabled;
+            let tmeta = engine.net.tokens.meta_for(engine, &polled, id == LOCAL_HUB_ID);
+            let effective_err = if inbox_enabled {
+                st.error.or_else(|| (!st.connected).then(|| tmeta.hold.as_ref().map(|(_, d)| d.clone())).flatten())
+            } else {
+                Some("org mailbox disabled".into())
+            };
             let mut v = json!({
                 "id": id, "address": h["address"], "enabled": h["enabled"].as_bool().unwrap_or(true),
                 "name": h["name"].as_str().map(str::to_string).or_else(|| names.get(&polled).cloned()),
@@ -2064,9 +2195,15 @@ pub async fn block(engine: &Engine, client: &tokio_postgres::Client, org: &Value
                 "connected": inbox_enabled && st.connected,
                 // the implicit local hub stays out of sight until it has answered once
                 "hidden": id == LOCAL_HUB_ID && !(st.connected || registered),
-                "last_ok": st.last_ok, "error": if inbox_enabled { st.error } else { Some("org mailbox disabled".into()) },
+                "last_ok": st.last_ok, "error": effective_err,
                 "queued": if mine { queued } else { 0 },
                 "roster": roster,
+                "token_set": tmeta.set,
+                "token_hint": tmeta.hint,
+                "token_managed": tmeta.managed,
+                "token_unreadable": tmeta.unreadable,
+                "token_error": tmeta.hold.as_ref().map(|(c, _)| c),
+                "token_error_detail": tmeta.hold.as_ref().map(|(_, d)| d),
             });
             // what the hub said it can do, once read on this connection (absent: not known, which the desktop
             // does not count against threads). USER 2026-12-04 mbbad86631ed1: the desktop says beforehand that a
@@ -2112,17 +2249,172 @@ pub async fn reveal(engine: &Engine, org_id: i64, org_slug: &str) -> Result<Valu
 /// `GET /api/net/probe`: does a hub answer at this address right now? (a hint)
 #[logged]
 pub async fn probe(engine: &Engine, address: &str) -> Value {
-    let addresses=discovery::candidates(address);
+    probe_with_token(engine, address, None).await
+}
+
+/// `POST /api/net/probe`: probe a hub with an optional pasted candidate token
+/// (or the stored token for that address if omitted), returning reachability,
+/// `secure`, `hub_id`, `supports_secure_hubs`, and `/healthz`'s `token` check.
+#[nolog]
+pub async fn probe_with_token(engine: &Engine, address: &str, candidate_token: Option<&str>) -> Value {
+    let addresses = discovery::candidates(address);
     // a rig run asks no hub but the one it hosts
-    let addresses:Vec<_>=addresses.into_iter().filter(|addr| !crate::rig::active()
-        || (crate::rig::hub() && engine.hub.address.load_full().as_deref() == Some(addr))).collect();
+    let addresses: Vec<_> = addresses
+        .into_iter()
+        .filter(|addr| !crate::rig::active() || (crate::rig::hub() && engine.hub.address.load_full().as_deref() == Some(addr)))
+        .collect();
     if addresses.is_empty() {
         return json!({ "ok": false });
     }
-    match discovery::probe_many(addresses,Duration::from_secs(2)).await {
-        Some((addr,h)) => json!({ "ok": true, "name": h["name"], "version": h["version"],"address":addr }),
+    let candidate = candidate_token.map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+    let pairs: Vec<(String, Option<String>)> = addresses
+        .into_iter()
+        .map(|addr| {
+            let tok = candidate.clone().or_else(|| engine.net.tokens.token_for(engine, &addr));
+            (addr, tok)
+        })
+        .collect();
+    match discovery::probe_many_with_tokens(pairs, Duration::from_secs(2)).await {
+        Some((addr, h)) => {
+            let supports_secure_hubs = h["features"].as_array().is_some_and(|fs| fs.iter().any(|f| f == "secure_hubs"));
+            let mut out = json!({
+                "ok": true,
+                "name": h["name"],
+                "version": h["version"],
+                "address": addr,
+                "secure": h["secure"].as_bool().unwrap_or(false),
+                "hub_id": h["hub_id"],
+                "supports_secure_hubs": supports_secure_hubs,
+            });
+            if h.get("token").is_some_and(|t| t.is_object()) {
+                out["token"] = h["token"].clone();
+            }
+            out
+        }
         None => json!({ "ok": false }),
     }
+}
+
+#[nolog]
+fn notify_hub_orgs(engine: &Engine, canonical: &str) {
+    for p in engine.net.parts.load().iter() {
+        if p.hubs.iter().any(|(_, a)| tokens::canonical_url(a) == canonical) {
+            if let Some(o) = engine.orgs.by_id(p.org_id) {
+                changes::notify(engine, &o, vec![Change::Net]);
+            }
+        }
+    }
+}
+
+/// `PUT /api/net/hub-token`: seal and store a `member` access token for an
+/// external hub URL, clear any active hold/backoff, and wake the client.
+#[nolog]
+pub async fn set_hub_token(engine: &Arc<Engine>, address: &str, token: &str) -> Result<Value, String> {
+    let canonical = tokens::canonical_url(address);
+    if canonical.is_empty() {
+        return Err("Hub address must not be empty.".into());
+    }
+    if tokens::HubTokens::is_local_hub(engine, &canonical) {
+        return Err("This computer's bundled hub manages its own local access tokens automatically.".into());
+    }
+    let (canonical, hint) = engine.net.tokens.set_external(engine, &canonical, token)?;
+    succeeded(engine, &canonical);
+    notify_hub_orgs(engine, &canonical);
+    kick(engine);
+    Ok(json!({ "ok": true, "address": canonical, "token_set": true, "token_hint": hint }))
+}
+
+/// `DELETE /api/net/hub-token`: remove a stored external hub access token.
+#[nolog]
+pub async fn delete_hub_token(engine: &Arc<Engine>, address: &str) -> Result<Value, String> {
+    let canonical = tokens::canonical_url(address);
+    if canonical.is_empty() {
+        return Err("Hub address must not be empty.".into());
+    }
+    if tokens::HubTokens::is_local_hub(engine, &canonical) {
+        return Err("This computer's bundled hub manages its own local access tokens automatically.".into());
+    }
+    let canonical = engine.net.tokens.delete_external(engine, &canonical)?;
+    succeeded(engine, &canonical);
+    notify_hub_orgs(engine, &canonical);
+    kick(engine);
+    Ok(json!({ "ok": true, "address": canonical, "token_set": false }))
+}
+
+/// `POST /api/net/hub-redeem`: exchange a Mail hub invite code (`mhi1_...`)
+/// via `POST /api/tokens/redeem`, seal the minted `member` token for that hub
+/// URL, clear hold/backoff, and wake the client. Never returns the raw token.
+#[nolog]
+pub async fn redeem_hub_invite(engine: &Arc<Engine>, address: &str, invite: &str, label: Option<&str>) -> Result<Value, String> {
+    let invite = invite.trim();
+    if invite.is_empty() || invite.len() > 512 || !invite.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("Invite code must be a single line of printable ASCII characters.".into());
+    }
+    let candidates = discovery::candidates(address);
+    let candidates: Vec<_> = candidates
+        .into_iter()
+        .filter(|addr| !crate::rig::active() || (crate::rig::hub() && engine.hub.address.load_full().as_deref() == Some(addr)))
+        .collect();
+    if candidates.is_empty() {
+        return Err("Hub address is empty or unreachable in this mode.".into());
+    }
+    let target = if candidates.len() > 1 {
+        discovery::probe_many(candidates.clone(), Duration::from_secs(2))
+            .await
+            .map(|(a, _)| a)
+            .unwrap_or_else(|| candidates[0].clone())
+    } else {
+        candidates[0].clone()
+    };
+    let canonical = tokens::canonical_url(&target);
+    if tokens::HubTokens::is_local_hub(engine, &canonical) {
+        return Err("This computer's bundled hub manages its own local access tokens automatically.".into());
+    }
+    let default_label = format!("Orgtree ({})", engine.remotes.computer());
+    let chosen_label = label.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&default_label);
+    let req = HTTP
+        .post(format!("{canonical}/api/tokens/redeem"))
+        .timeout(Duration::from_secs(10))
+        .json(&json!({ "invite": invite, "label": chosen_label }));
+    let resp = transport::send(req).await.map_err(|e| format!("Could not reach hub to redeem invite: {}", request_error(&e)))?;
+    let status = resp.status().as_u16();
+    let body: Value = resp.json().await.unwrap_or(Value::Null);
+    if !matches!(status, 200 | 201) {
+        let detail = body["detail"].as_str().filter(|s| !s.is_empty()).unwrap_or("Invite code could not be redeemed.");
+        return Err(detail.to_string());
+    }
+    let raw_token = body["token"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Hub redeem response did not include a token.".to_string())?;
+    let (canonical, hint) = engine.net.tokens.set_external(engine, &canonical, raw_token)?;
+    succeeded(engine, &canonical);
+    notify_hub_orgs(engine, &canonical);
+    kick(engine);
+    Ok(json!({
+        "ok": true,
+        "address": canonical,
+        "id": body["id"],
+        "token_set": true,
+        "token_hint": body["token_hint"].as_str().unwrap_or(&hint),
+        "label": body["label"],
+        "expires_at": body["expires_at"],
+    }))
+}
+
+/// `POST /api/net/hub-retry`: clear a recoverable token hold & backoff and
+/// immediately retry connecting to the hub (e.g. after the hub disabled `secure`).
+#[logged]
+pub async fn retry_hub(engine: &Arc<Engine>, address: &str) -> Result<Value, String> {
+    let canonical = tokens::canonical_url(address);
+    if canonical.is_empty() {
+        return Err("Hub address must not be empty.".into());
+    }
+    engine.net.tokens.clear_hold_for_retry(&canonical)?;
+    succeeded(engine, &canonical);
+    notify_hub_orgs(engine, &canonical);
+    kick(engine);
+    Ok(json!({ "ok": true, "address": canonical }))
 }
 
 /// A deleted org leaves every hub it was on (best effort; a hub that is down
@@ -2150,9 +2442,17 @@ pub fn unregister(engine: &Engine, net: Value) {
         let hosted = engine.hub.address.load_full();
         addrs.retain(|a| hosted.as_deref() == Some(a));
     }
+    let targets: Vec<(String, Option<String>)> = addrs.into_iter().map(|addr| {
+        let tok = engine.net.tokens.token_for(engine, &addr);
+        (addr, tok)
+    }).collect();
     tokio::spawn(async move {
-        for addr in addrs {
-            let _ = transport::send(HTTP.post(format!("{addr}/api/unregister")).timeout(Duration::from_secs(4)).header("X-Org-Auth", auth.clone()).json(&json!({}))).await;
+        for (addr, tok) in targets {
+            let mut req = HTTP.post(format!("{addr}/api/unregister")).timeout(Duration::from_secs(4)).header("X-Org-Auth", auth.clone());
+            if let Some(t) = tok {
+                req = req.header("X-Hub-Token", t);
+            }
+            let _ = transport::send(req.json(&json!({}))).await;
         }
     });
 }

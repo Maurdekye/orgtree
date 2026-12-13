@@ -382,9 +382,17 @@ async fn body(e: &Arc<Engine>, job: &Job, offset: u64, length: u64) -> Result<re
 }
 
 #[logged]
-async fn json_response(r: reqwest::Response) -> Result<Value> {
+async fn json_response(e: &Engine, addr: &str, r: reqwest::Response) -> Result<Value> {
     let code = r.status().as_u16();
-    if matches!(code, 400 | 401 | 403 | 410 | 413 | 422) {
+    if code == 403 {
+        let body = r.json::<Value>().await.unwrap_or(Value::Null);
+        if let Some((tcode, detail)) = tokens::parse_hub_token_error(403, &body) {
+            note_token_hold(e, addr, &tcode, &detail);
+            return Err(anyhow::anyhow!("{detail}"));
+        }
+        return Err(permanent("attachment transfer HTTP 403; retry after correcting the cause"));
+    }
+    if matches!(code, 400 | 401 | 410 | 413 | 422) {
         return Err(permanent(&format!("attachment transfer HTTP {code}; retry after correcting the cause")));
     }
     Ok(r.error_for_status()?.json().await?)
@@ -415,7 +423,7 @@ async fn upload(e: &Arc<Engine>, p: &Part, job: &Job) -> Result<String> {
     drop(file);
     e.db.get().await?.execute("UPDATE ot.net_transfers SET sha256=$2 WHERE id=$1 AND hub=$3 AND address=$4", &[&job.id, &digest, &job.hub, &job.address]).await?;
     let health =
-        transport::send(HTTP.get(format!("{}/healthz", job.address)).timeout(Duration::from_secs(5))).await?.error_for_status()?.json::<Value>().await?;
+        transport::send_for(e, HTTP.get(format!("{}/healthz", job.address)).timeout(Duration::from_secs(5))).await?.error_for_status()?.json::<Value>().await?;
     let limit = AttachmentLimit::from_health(&health);
     if job.total as u64 > limit.bytes {
         return Err(permanent(&limit.message()));
@@ -424,7 +432,9 @@ async fn upload(e: &Arc<Engine>, p: &Part, job: &Job) -> Result<String> {
     if !resumable {
         progress(e, &job.id, &job.hub, &job.address, "uploading", 0, 0).await?;
         let result = json_response(
-            transport::stream(|http| async move {Ok(http.post(format!("{}/api/attachments", job.address))
+            e,
+            &job.address,
+            transport::stream_for(e, |http| async move {Ok(http.post(format!("{}/api/attachments", job.address))
                 .timeout(FILE_TIMEOUT)
                 .header("X-Org-Auth", p.auth())
                 .query(&[("name", job.source["name"].as_str().unwrap_or("file"))])
@@ -437,15 +447,17 @@ async fn upload(e: &Arc<Engine>, p: &Part, job: &Job) -> Result<String> {
     }
     let mut status = Value::Null;
     if let Some(id) = &job.session {
-        let r = transport::send(HTTP.get(format!("{}/api/uploads/{id}", job.address)).timeout(Duration::from_secs(10)).header("X-Org-Auth", p.auth())).await?;
+        let r = transport::send_for(e, HTTP.get(format!("{}/api/uploads/{id}", job.address)).timeout(Duration::from_secs(10)).header("X-Org-Auth", p.auth())).await?;
         if !matches!(r.status().as_u16(), 404 | 410) {
-            status = json_response(r).await?;
+            status = json_response(e, &job.address, r).await?;
         }
         // Missing, expired or damaged sessions start over; transient errors retain them.
     }
     if status.is_null() {
         status = json_response(
-            transport::send(HTTP.post(format!("{}/api/uploads", job.address))
+            e,
+            &job.address,
+            transport::send_for(e, HTTP.post(format!("{}/api/uploads", job.address))
                 .timeout(Duration::from_secs(10))
                 .header("X-Org-Auth", p.auth())
                 .json(&json!({"bytes":job.total,"name":job.source["name"],"sha256":digest})))
@@ -473,7 +485,7 @@ async fn upload(e: &Arc<Engine>, p: &Part, job: &Job) -> Result<String> {
         }
         progress(e, &job.id, &job.hub, &job.address, "uploading", offset as i64, offset as i64).await?;
         let upload_id=&id;
-        let r = transport::stream(|http| async move {Ok(http
+        let r = transport::stream_for(e, |http| async move {Ok(http
             .patch(format!("{}/api/uploads/{upload_id}", job.address))
             .query(&[("offset", offset)])
             .timeout(FILE_TIMEOUT)
@@ -482,7 +494,7 @@ async fn upload(e: &Arc<Engine>, p: &Part, job: &Job) -> Result<String> {
             .body(body(e, job, offset, length).await?))})
             .await?;
         progress(e, &job.id, &job.hub, &job.address, "confirming", (offset + length) as i64, offset as i64).await?;
-        status = json_response(r).await?;
+        status = json_response(e, &job.address, r).await?;
         if status["offset"].as_u64().unwrap_or(0) <= offset {
             return Err(anyhow::anyhow!("hub upload made no confirmed progress"));
         }

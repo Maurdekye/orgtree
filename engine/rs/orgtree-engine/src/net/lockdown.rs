@@ -198,7 +198,7 @@ pub(super) async fn supports(engine: &Engine, addr: &str) -> bool {
             return yes;
         }
     }
-    match super::transport::healthz(addr, Duration::from_secs(5)).await {
+    match super::transport::healthz_for(engine, addr, Duration::from_secs(5)).await {
         Some(health) => {
             let yes = lists_lockdown(&health);
             engine.net.lockdown_feature.pin().insert(addr.to_string(), (yes, Instant::now()));

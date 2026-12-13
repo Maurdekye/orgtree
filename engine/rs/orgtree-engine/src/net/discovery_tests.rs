@@ -115,7 +115,7 @@ async fn proxy_required_test_and_real_mail_preserve_432_connectivity() {
                 let (mut socket,_)=listener.accept().await.unwrap();
                 let mut request=[0;4096];let n=socket.read(&mut request).await.unwrap();
                 let request=String::from_utf8_lossy(&request[..n]);
-                assert!(request.contains("http://127.0.0.1:1/"),"proxy must receive the originally configured endpoint");
+                assert!(request.contains("http://hub.invalid:7370/"),"proxy must receive the originally configured endpoint");
                 socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}").await.unwrap();
             }
         });
@@ -128,9 +128,10 @@ async fn proxy_required_test_and_real_mail_preserve_432_connectivity() {
         tokio::time::timeout(Duration::from_secs(3),server).await.unwrap().unwrap();
         return;
     }
-    // Closed loopback port is deliberately unreachable directly; only the
-    // local proxy can answer. No corporate endpoint or external DNS is used.
-    let address="http://127.0.0.1:1";
+    // Non-loopback RFC 2606 .invalid host is deliberately unreachable directly;
+    // only the local proxy can answer (loopback hubs intentionally never fall
+    // back to a proxy so local hub tokens cannot leak).
+    let address="http://hub.invalid:7370";
     let health=transport::healthz(address,Duration::from_secs(2)).await;
     assert!(health.is_some_and(|h|h["ok"]==true),"Test must fall back to the configured proxy on connect failure");
     let real=transport::send(HTTP.post(format!("{address}/api/register")).timeout(Duration::from_secs(2)).json(&json!({"synthetic":true}))).await.unwrap();

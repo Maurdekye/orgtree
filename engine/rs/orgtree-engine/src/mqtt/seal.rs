@@ -34,7 +34,15 @@ impl std::fmt::Debug for Key {
 /// racing to make it both end up with the one that was written first.
 #[nolog]
 pub fn load_or_create(dir: &Path) -> Result<Key, String> {
-    let file = dir.join(KEY_FILE);
+    load_or_create_named(dir, KEY_FILE)
+}
+
+/// Like [`load_or_create`], for a caller-chosen key filename in `dir`
+/// (e.g. `hub-tokens.key` so hub-token key rotation on a machine move
+/// never disturbs the MQTT watchdog key).
+#[nolog]
+pub fn load_or_create_named(dir: &Path, filename: &str) -> Result<Key, String> {
+    let file = dir.join(filename);
     if let Ok(bytes) = std::fs::read(&file) {
         return decode(&bytes);
     }
@@ -64,6 +72,36 @@ pub fn load_or_create(dir: &Path) -> Result<Key, String> {
         }
         Err(e) => Err(format!("could not create {}: {e}", file.display())),
     }
+}
+
+/// Atomically replace `dir/filename` with a fresh 32-byte key (used after a
+/// machine move when an old DPAPI-wrapped hub-tokens key cannot be opened and
+/// the user or host writes a new token on this machine).
+#[nolog]
+pub fn replace_named(dir: &Path, filename: &str) -> Result<Key, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let mut key = [0u8; 32];
+    SystemRandom::new().fill(&mut key).map_err(|_| "no system randomness for a key".to_string())?;
+    let body = encode(&key)?;
+    let file = dir.join(filename);
+    let tmp = dir.join(format!("{filename}.tmp"));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&tmp).map_err(|e| format!("could not write {}: {e}", tmp.display()))?;
+    f.write_all(&body).and_then(|_| f.flush()).map_err(|e| format!("could not write {}: {e}", tmp.display()))?;
+    drop(f);
+    std::fs::rename(&tmp, &file).map_err(|e| format!("could not replace {}: {e}", file.display()))?;
+    Ok(Key(key))
 }
 
 /// `plain` sealed for the watchdog in row `row`: version, nonce, ciphertext

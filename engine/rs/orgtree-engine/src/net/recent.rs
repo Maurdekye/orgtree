@@ -134,16 +134,41 @@ pub async fn org_recent(engine: &Engine, org_id: i64) -> Result<Value> {
     Ok(json!({ "recent": recent_json(&newest_by_address(&rows, &HashMap::new())), "orgs": recent_json(&orgs) }))
 }
 
-/// The hub's operator view: every registered address with its presence.
-#[logged]
-async fn ui_data(address: &str) -> Result<Vec<Value>, String> {
-    let client = reqwest::Client::builder().timeout(UI_DATA_TIMEOUT).no_proxy().build().map_err(|e| e.to_string())?;
-    let r = client.get(format!("{}/ui/data", address.trim_end_matches('/'))).send().await
-        .map_err(|e| format!("the hub did not answer ({e})"))?;
-    if !r.status().is_success() {
-        return Err(format!("the hub answered {}", r.status()));
+/// The hub's operator view: raw `/ui/data` payload using the dedicated
+/// read-only `operator` token (Mail hub 2.10.0) with 1x auto-reprovision retry
+/// on 403. Strictly `.no_proxy()` and no redirects.
+#[nolog]
+pub(crate) async fn ui_data_json(engine: &Arc<Engine>, address: &str) -> Result<Value, String> {
+    let client = reqwest::Client::builder()
+        .timeout(UI_DATA_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let url = format!("{}/ui/data", address.trim_end_matches('/'));
+    for attempt in 0..2 {
+        let mut req = client.get(&url);
+        if let Some(tok) = engine.net.tokens.local_operator_token(engine) {
+            req = req.header("X-Hub-Token", tok);
+        }
+        let r = req.send().await.map_err(|e| format!("the hub did not answer ({e})"))?;
+        if r.status().as_u16() == 403 && attempt == 0 {
+            if crate::mailhub::ensure_local_tokens(engine, true).await.is_ok() {
+                continue;
+            }
+        }
+        if !r.status().is_success() {
+            return Err(format!("the hub answered {}", r.status()));
+        }
+        return r.json::<Value>().await.map_err(|e| format!("the hub's answer could not be read ({e})"));
     }
-    let v: Value = r.json().await.map_err(|e| format!("the hub's answer could not be read ({e})"))?;
+    Err("the hub answered 403 Forbidden".into())
+}
+
+/// The hub's operator view: every registered address with its presence.
+#[nolog]
+async fn ui_data(engine: &Arc<Engine>, address: &str) -> Result<Vec<Value>, String> {
+    let v = ui_data_json(engine, address).await?;
     Ok(v["orgs"].as_array().cloned().unwrap_or_default())
 }
 
@@ -169,7 +194,7 @@ pub async fn hub_connections(engine: &Arc<Engine>) -> Value {
     let Some(address) = engine.hub.address.load_full() else {
         return json!({ "running": false, "connections": [], "recent": {} });
     };
-    let raw = match ui_data(&address).await {
+    let raw = match ui_data(engine, &address).await {
         Ok(raw) => raw,
         Err(error) => return json!({ "running": true, "connections": [], "recent": {}, "error": error }),
     };

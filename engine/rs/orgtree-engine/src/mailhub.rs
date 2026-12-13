@@ -92,6 +92,10 @@ pub struct MailHub {
     db_error: ArcSwapOption<String>,
     /// one stop-and-start at a time (settings saved, the door's address moved)
     lifecycle: tokio::sync::Mutex<()>,
+    /// serialize lazy provisioning / reprovisioning of the two bundled local tokens
+    local_token_lock: tokio::sync::Mutex<()>,
+    /// rate-limit forced reprovisioning on 403
+    last_reprovision: std::sync::Mutex<Option<std::time::Instant>>,
 }
 
 #[logged]
@@ -198,7 +202,7 @@ async fn ensure_database(cluster: &crate::pg::Cluster) -> anyhow::Result<HubDb> 
 fn default_config() -> Value {
     json!({ "version": 2, "port": DEFAULT_PORT, "bind": "127.0.0.1", "name": "", "retention_days": null,
             "org_retention_days": 45, "public_listener": false, "public_scope": "all", "max_attachment_bytes": DEFAULT_ATTACHMENT_MAX,
-            "translation": default_translation() })
+            "secure": false, "translation": default_translation() })
 }
 
 /// Off, English for senders who set no language, Claude Haiku 5.5, $5 a
@@ -311,10 +315,14 @@ pub fn validate(raw: &Value) -> Result<Value, String> {
         Some(v) => v.as_u64().filter(|n| *n > 0 && *n <= 9_007_199_254_740_991)
             .ok_or("max_attachment_bytes must be a positive safe integer number of bytes")?,
     };
+    let secure = match o.get("secure") {
+        None => false,
+        Some(v) => v.as_bool().ok_or("secure must be a boolean")?,
+    };
     let translation = validate_translation(o.get("translation"))?;
     let mut out = json!({ "version": 2, "port": port, "bind": bind, "name": name, "retention_days": retention,
                           "org_retention_days": org_retention, "public_listener": public, "public_scope": scope,
-                          "max_attachment_bytes": attachment_max, "translation": translation });
+                          "max_attachment_bytes": attachment_max, "secure": secure, "translation": translation });
     if let Some(m) = o.get("migrated").filter(|m| m.is_object()) {
         out["migrated"] = m.clone();
     }
@@ -379,10 +387,14 @@ fn save_config(engine: &Engine, config: &Value) -> std::io::Result<()> {
 }
 
 /// What the running hub reads at each use (`HUB_RUNTIME_CONFIG_FILE`), so
-/// a change to it needs no restart: the attachment limit and (Mail hub
-/// 2.4.0) the translation settings.
+/// a change to it needs no restart: the attachment limit, translation
+/// settings (Mail hub 2.4.0), and access-token enforcement (Mail hub 2.10.0).
 fn runtime_settings(config: &Value) -> Value {
-    json!({ "max_attachment_bytes": config["max_attachment_bytes"], "translation": config["translation"] })
+    json!({
+        "max_attachment_bytes": config["max_attachment_bytes"],
+        "translation": config["translation"],
+        "secure": config["secure"].as_bool().unwrap_or(false),
+    })
 }
 
 /// Shared with the child through a path, never a remotely writable admin route.
@@ -453,12 +465,47 @@ fn hub_binary() -> Result<PathBuf, String> {
 
 #[logged]
 pub async fn healthz(address: &str, timeout: Duration) -> Option<Value> {
-    let client = reqwest::Client::builder().timeout(timeout).no_proxy().build().ok()?;
-    let r = client.get(format!("{address}/healthz")).send().await.ok()?;
+    healthz_with_token(address, None, timeout).await
+}
+
+/// Strictly `.no_proxy()`, no-redirect `/healthz` against the bundled hub with
+/// an optional `X-Hub-Token`. Never logged.
+#[nolog]
+pub async fn healthz_with_token(address: &str, token: Option<&str>, timeout: Duration) -> Option<Value> {
+    let client = reqwest::Client::builder()
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .build()
+        .ok()?;
+    let mut req = client.get(format!("{address}/healthz"));
+    if let Some(tok) = token.filter(|t| !t.is_empty()) {
+        req = req.header("X-Hub-Token", tok);
+    }
+    let r = req.send().await.ok()?;
     if !r.status().is_success() {
         return None;
     }
     r.json::<Value>().await.ok().filter(Value::is_object)
+}
+
+/// `/healthz` against this computer's bundled hub using its dedicated read-only
+/// `operator` token; retries once after auto-reprovisioning if the token was
+/// rejected on a secure hub.
+#[nolog]
+pub async fn healthz_local(engine: &Arc<Engine>, address: &str, timeout: Duration) -> Option<Value> {
+    let tok = engine.net.tokens.local_operator_token(engine);
+    let first = healthz_with_token(address, tok.as_deref(), timeout).await?;
+    let secure = first["secure"].as_bool().unwrap_or(false);
+    let supports = first["features"].as_array().is_some_and(|fs| fs.iter().any(|f| f == "secure_hubs"));
+    let needs_operator = secure && supports && (first["token"]["valid"].as_bool() == Some(false) || first["orgs"].is_null());
+    if needs_operator && ensure_local_tokens(engine, true).await.is_ok() {
+        let retry_tok = engine.net.tokens.local_operator_token(engine);
+        if let Some(second) = healthz_with_token(address, retry_tok.as_deref(), timeout).await {
+            return Some(second);
+        }
+    }
+    Some(first)
 }
 
 /// Host the hub in the background (never delays the engine's start).
@@ -530,6 +577,8 @@ async fn start_now(engine: &Arc<Engine>) {
         .env("HUB_NAME", cfg["name"].as_str().unwrap_or(""))
         .env("HUB_MAX_FILE_BYTES", cfg["max_attachment_bytes"].to_string())
         .env("HUB_RUNTIME_CONFIG_FILE", engine.cfg.path("mailhub-upload-limit.json"))
+        // Mail hub 2.10.0: access token enforcement (off by default)
+        .env("HUB_SECURE", if cfg["secure"].as_bool().unwrap_or(false) { "1" } else { "0" })
         // Mail hub 2.4.0: where its translation key is (read at each call; absent: no translation)
         .env("HUB_TRANSLATE_KEY_FILE", translate_key_path(engine))
         .env("HUB_DATABASE_URL", &db.url)
@@ -622,9 +671,14 @@ async fn start_now(engine: &Arc<Engine>) {
         if run.exited.is_cancelled() {
             return;
         }
-        if healthz(&address, Duration::from_secs(1)).await.is_some() {
+        if let Some(h) = healthz(&address, Duration::from_secs(1)).await {
             hub.set(|s| s.healthy = true);
             hub.address.store(Some(Arc::new(address.clone())));
+            if h["features"].as_array().is_some_and(|fs| fs.iter().any(|f| f == "secure_hubs")) {
+                if let Err(e) = ensure_local_tokens(engine, false).await {
+                    tracing::warn!(error = %e, "could not provision bundled hub local tokens on startup");
+                }
+            }
             crate::net::kick(engine);
             tracing::info!(%address, "mail hub healthy");
             return;
@@ -686,18 +740,22 @@ pub async fn hosting(engine: &Arc<Engine>) -> Value {
     let st = engine.hub.state.load_full();
     let port = cfg["port"].as_u64().unwrap_or(DEFAULT_PORT as u64);
     let address = format!("http://127.0.0.1:{port}");
-    let health = if st.running { healthz(&address, Duration::from_secs(2)).await } else { None };
+    let health = if st.running { healthz_local(engine, &address, Duration::from_secs(2)).await } else { None };
     let h = health.clone().unwrap_or(Value::Null);
+    let supports_secure_hubs = h["features"].as_array().is_some_and(|fs| fs.iter().any(|f| f == "secure_hubs"));
     let mut out = json!({
         "version": 2, "port": port, "bind": cfg["bind"], "name": cfg["name"], "retention_days": cfg["retention_days"],
         "org_retention_days": cfg["org_retention_days"], "public_listener": cfg["public_listener"],
         "public_scope": cfg["public_scope"], "max_attachment_bytes": cfg["max_attachment_bytes"],
+        "secure": cfg["secure"].as_bool().unwrap_or(false),
         "translation": cfg["translation"], "translation_key_set": translate_key_set(&translate_key_path(engine)),
         "public_listener_port": PUBLIC_LISTENER_PORT,
         "status": {
             "running": st.running, "healthy": health.is_some(), "address": address,
             "exposed": cfg["bind"] == json!("0.0.0.0"),
-            "hub_name": h["name"], "hub_version": h["version"], "orgs": h["orgs"], "queued": h["queued"],
+            "hub_name": h["name"], "hub_version": h["version"], "hub_id": h["hub_id"],
+            "orgs": h["orgs"], "queued": h["queued"],
+            "secure": h["secure"], "supports_secure_hubs": supports_secure_hubs,
             // Mail hub 2.4.0's own count: state (ok, no_key, key_refused, off) and this month's spend
             "translation": h["translation"],
             "door": st.door, "door_waiting": st.door_waiting,
@@ -739,20 +797,65 @@ pub async fn configure(engine: &Arc<Engine>, raw: &Value) -> Result<Value, Strin
         }
     }
     let config = validate(&Value::Object(merged))?;
+    let prev_secure = previous["secure"].as_bool().unwrap_or(false);
+    let want_secure = config["secure"].as_bool().unwrap_or(false);
+    let running = engine.hub.state.load().running;
+    let port = config["port"].as_u64().unwrap_or(DEFAULT_PORT as u64);
+    let live_addr = format!("http://127.0.0.1:{port}");
+    if want_secure && !prev_secure && running {
+        let Some(h) = healthz_local(engine, &live_addr, Duration::from_secs(2)).await else {
+            return Err("Cannot enable access tokens while the mail hub is not answering /healthz.".into());
+        };
+        if !h["features"].as_array().is_some_and(|fs| fs.iter().any(|f| f == "secure_hubs")) {
+            return Err("This mail hub binary does not support access tokens (requires Mail hub 2.10.0 or later).".into());
+        }
+        ensure_local_tokens(engine, false).await?;
+    }
     let mut before = previous.as_object().cloned().unwrap_or_default();
     let mut after = config.as_object().cloned().unwrap_or_default();
     // what the running hub reads at each use applies without a restart
-    for live in ["max_attachment_bytes", "translation"] {
+    for live in ["max_attachment_bytes", "translation", "secure"] {
         before.remove(live);
         after.remove(live);
     }
     if before == after {
         save_runtime_file(engine, &config).map_err(|e| format!("could not apply the hub's runtime settings: {e}"))?;
         if let Err(e) = save_config(engine, &config) {
-            let _ = save_runtime_file(engine, &previous);
+            if let Err(re) = save_runtime_file(engine, &previous) {
+                return Err(format!("could not save the hub settings ({e}), and reverting runtime settings also failed ({re})"));
+            }
             return Err(format!("could not save the hub settings: {e}"));
         }
+        if want_secure != prev_secure && running {
+            let mut confirmed = false;
+            for _ in 0..14 {
+                if let Some(h) = healthz_local(engine, &live_addr, Duration::from_secs(1)).await {
+                    if h["secure"].as_bool() == Some(want_secure) {
+                        confirmed = true;
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+            if !confirmed {
+                let mut rollback_errs = Vec::new();
+                if let Err(re) = save_runtime_file(engine, &previous) {
+                    rollback_errs.push(format!("runtime file: {re}"));
+                }
+                if let Err(ce) = save_config(engine, &previous) {
+                    rollback_errs.push(format!("hosting config: {ce}"));
+                }
+                if rollback_errs.is_empty() {
+                    return Err("The running mail hub did not confirm the new access-token setting; the previous setting was restored.".into());
+                }
+                return Err(format!(
+                    "The running mail hub did not confirm the new access-token setting, and rollback failed ({}).",
+                    rollback_errs.join("; ")
+                ));
+            }
+        }
         engine.hub.config.store(Arc::new(config));
+        crate::net::kick(engine);
         return Ok(hosting(engine).await);
     }
     stop(engine).await;
@@ -770,6 +873,324 @@ pub async fn configure(engine: &Arc<Engine>, raw: &Value) -> Result<Value, Strin
         }
     }
     Ok(hosting(engine).await)
+}
+
+// ------------------------------------------------------------ secure hubs CLI
+
+#[nolog]
+fn sanitize_cli_err(raw: &str) -> String {
+    let line = raw
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .next_back()
+        .unwrap_or("mail hub CLI command failed");
+    let stripped = line.trim_start_matches("orgtree-mailhub:").trim();
+    if stripped.contains("mht1_") || stripped.contains("mhi1_") {
+        return "mail hub CLI command failed".into();
+    }
+    crate::trace::cut(stripped, 300).to_string()
+}
+
+#[nolog]
+async fn cli_json(engine: &Engine, args: &[String]) -> Result<Value, String> {
+    let bin = hub_binary()?;
+    let Some(db) = engine.hub.db.load_full() else {
+        let why = engine
+            .hub
+            .db_error
+            .load_full()
+            .map(|e| e.as_str().to_string())
+            .unwrap_or_else(|| "the mail hub's database is not ready".into());
+        return Err(why);
+    };
+    let data = data_dir(engine);
+    let mut cmd = Command::new(&bin);
+    cmd.args(args)
+        .current_dir(&data)
+        .env("HUB_DATA", &data)
+        .env("HUB_DATABASE_URL", &db.url)
+        .env("HUB_DATABASE_PASSWORD", &db.password)
+        .env_remove("ORGTREE_V2_TOKEN")
+        .env_remove("ORGTREE_DATA")
+        .env_remove("ELECTRON_RUN_AS_NODE")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    crate::winproc::no_window(&mut cmd);
+    let output = tokio::time::timeout(Duration::from_secs(15), cmd.output())
+        .await
+        .map_err(|_| "mail hub CLI command timed out".to_string())?
+        .map_err(|e| format!("could not run mail hub CLI: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let msg = if !stderr.trim().is_empty() {
+            sanitize_cli_err(&stderr)
+        } else {
+            sanitize_cli_err(&stdout)
+        };
+        return Err(msg);
+    }
+    serde_json::from_slice::<Value>(&output.stdout).map_err(|e| format!("could not read mail hub CLI JSON output: {e}"))
+}
+
+#[nolog]
+fn valid_token_id(id: &str, prefix: &str) -> bool {
+    id.starts_with(prefix) && id.len() > prefix.len() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+#[nolog]
+fn valid_label(label: &str) -> Result<String, String> {
+    let l = label.trim();
+    if l.is_empty() {
+        return Err("Label must not be empty.".into());
+    }
+    if l.len() > 120 || l.contains(['\r', '\n', '\0']) {
+        return Err("Label must be a single line of at most 120 characters.".into());
+    }
+    Ok(l.to_string())
+}
+
+#[nolog]
+fn valid_duration(raw: &str) -> Result<String, String> {
+    let d = raw.trim();
+    if d.is_empty() || d.len() > 32 || !d.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err("Expiry must be a duration such as 10m, 24h, 7d or 90d.".into());
+    }
+    Ok(d.to_string())
+}
+
+/// Lazily provision (or re-provision on 403 / machine move) the bundled hub's
+/// two distinct local host tokens: `member` for local orgs and read-only
+/// `operator` for HostHub status & connections.
+#[nolog]
+pub async fn ensure_local_tokens(engine: &Arc<Engine>, force: bool) -> Result<(), String> {
+    use crate::net::tokens::LocalRole;
+    if !hosts() || engine.hub.db.load_full().is_none() {
+        return Err("bundled mail hub is not active".into());
+    }
+    let _guard = engine.hub.local_token_lock.lock().await;
+    if force {
+        let mut last = engine.hub.last_reprovision.lock().unwrap_or_else(|p| p.into_inner());
+        if last.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
+            return Err("local token reprovision recently attempted".into());
+        }
+        *last = Some(std::time::Instant::now());
+    }
+    let need_member = force || engine.net.tokens.local_info(engine, LocalRole::Member).is_none();
+    let need_operator = force || engine.net.tokens.local_info(engine, LocalRole::Operator).is_none();
+    if need_member {
+        let args = vec![
+            "token".into(),
+            "create".into(),
+            "--kind=member".into(),
+            "--label=Orgtree local organizations".into(),
+            "--json".into(),
+        ];
+        let v = cli_json(engine, &args).await?;
+        let id = v["id"].as_str().ok_or("token create output missing id")?;
+        let tok = v["token"].as_str().ok_or("token create output missing token")?;
+        engine.net.tokens.save_local(engine, LocalRole::Member, id, tok)?;
+    }
+    if need_operator {
+        let args = vec![
+            "token".into(),
+            "create".into(),
+            "--kind=operator".into(),
+            "--label=Orgtree host status".into(),
+            "--json".into(),
+        ];
+        let v = cli_json(engine, &args).await?;
+        let id = v["id"].as_str().ok_or("token create output missing id")?;
+        let tok = v["token"].as_str().ok_or("token create output missing token")?;
+        engine.net.tokens.save_local(engine, LocalRole::Operator, id, tok)?;
+    }
+    Ok(())
+}
+
+/// `GET /api/desktop/hub/access`: non-secret list of access tokens, invites,
+/// and live stream readiness counts for HostHub's Access control group.
+#[nolog]
+pub async fn access_overview(engine: &Arc<Engine>) -> Result<Value, String> {
+    let cfg = engine.hub.config.load_full();
+    let st = engine.hub.state.load_full();
+    let port = cfg["port"].as_u64().unwrap_or(DEFAULT_PORT as u64);
+    let address = format!("http://127.0.0.1:{port}");
+    let health = if st.running { healthz_local(engine, &address, Duration::from_secs(2)).await } else { None };
+    let supports = health
+        .as_ref()
+        .is_some_and(|h| h["features"].as_array().is_some_and(|fs| fs.iter().any(|f| f == "secure_hubs")));
+    if !hosts() || engine.hub.db.load_full().is_none() {
+        return Ok(json!({
+            "secure": cfg["secure"].as_bool().unwrap_or(false),
+            "running": st.running,
+            "supports_secure_hubs": supports,
+            "tokens": [],
+            "invites": [],
+            "streams": Value::Null,
+        }));
+    }
+    if supports {
+        let _ = ensure_local_tokens(engine, false).await;
+    }
+    let tokens_raw = cli_json(engine, &["token".into(), "list".into(), "--json".into()]).await?;
+    let invites_raw = cli_json(engine, &["invite".into(), "list".into(), "--json".into()]).await?;
+    let mut tokens: Vec<Value> = tokens_raw.as_array().cloned().unwrap_or_default();
+    for t in &mut tokens {
+        let id = t["id"].as_str().unwrap_or("");
+        t["managed"] = json!(engine.net.tokens.is_managed_local_id(engine, id));
+    }
+    let invites = invites_raw.as_array().cloned().unwrap_or_default();
+    let streams = if st.running {
+        crate::net::recent::ui_data_json(engine, &address)
+            .await
+            .ok()
+            .and_then(|v| v.get("streams").cloned())
+    } else {
+        None
+    };
+    Ok(json!({
+        "secure": cfg["secure"].as_bool().unwrap_or(false),
+        "running": st.running,
+        "supports_secure_hubs": supports,
+        "tokens": tokens,
+        "invites": invites,
+        "streams": streams,
+    }))
+}
+
+/// `POST /api/desktop/hub/tokens`: mint a direct raw token (returned once).
+#[nolog]
+pub async fn create_token(engine: &Arc<Engine>, label: &str, kind: &str, expires: Option<&str>) -> Result<Value, String> {
+    let label = valid_label(label)?;
+    let kind = match kind.trim() {
+        "" | "member" => "member",
+        "operator" => "operator",
+        _ => return Err("Token kind must be member or operator.".into()),
+    };
+    let mut args = vec![
+        "token".into(),
+        "create".into(),
+        format!("--label={label}"),
+        format!("--kind={kind}"),
+        "--json".into(),
+    ];
+    if let Some(exp) = expires.map(str::trim).filter(|s| !s.is_empty()) {
+        let exp = valid_duration(exp)?;
+        args.push(format!("--expires={exp}"));
+    }
+    cli_json(engine, &args).await
+}
+
+/// `DELETE /api/desktop/hub/tokens/{id}`: revoke a non-managed hub token.
+#[nolog]
+pub async fn revoke_token(engine: &Arc<Engine>, id: &str) -> Result<Value, String> {
+    if !valid_token_id(id, "tok_") {
+        return Err("Invalid token id.".into());
+    }
+    if engine.net.tokens.is_managed_local_id(engine, id) {
+        return Err("This token is managed by Orgtree for this computer's own hub and cannot be revoked here.".into());
+    }
+    revoke_token_unchecked(engine, id).await
+}
+
+/// Internal revoke without the managed-token UI guard (used by `phone.rs` on
+/// Unlink and abandoned setup cleanup).
+#[nolog]
+pub async fn revoke_token_unchecked(engine: &Arc<Engine>, id: &str) -> Result<Value, String> {
+    if !valid_token_id(id, "tok_") {
+        return Err("Invalid token id.".into());
+    }
+    cli_json(engine, &["token".into(), "revoke".into(), id.to_string(), "--json".into()]).await
+}
+
+/// Shareable hub URL for a `hubchat://hub` invite QR (prefers the open
+/// relay-only door when available, else the local hub address).
+#[nolog]
+async fn shareable_hub_url(engine: &Arc<Engine>) -> String {
+    let st = engine.hub.state.load_full();
+    let cfg = engine.hub.hosting_config();
+    if let Some(door) = st.door.clone().filter(|_| st.running) {
+        let host = if door != "0.0.0.0" {
+            Some(door)
+        } else {
+            crate::phone::tailscale(engine).await.ipv4.or_else(crate::phone::lan_ipv4)
+        };
+        if let Some(h) = host {
+            return format!("http://{h}:{PUBLIC_LISTENER_PORT}");
+        }
+    }
+    let port = cfg["port"].as_u64().unwrap_or(DEFAULT_PORT as u64);
+    format!("http://127.0.0.1:{port}")
+}
+
+/// `POST /api/desktop/hub/invites`: create a short-lived invite code + QR.
+#[nolog]
+pub async fn create_invite(
+    engine: &Arc<Engine>,
+    label: &str,
+    uses: u32,
+    expires: &str,
+    token_expires: Option<&str>,
+) -> Result<Value, String> {
+    let label = valid_label(label)?;
+    if uses == 0 || uses > 1000 {
+        return Err("Invite uses must be between 1 and 1000.".into());
+    }
+    let expires = valid_duration(expires)?;
+    let mut args = vec![
+        "invite".into(),
+        "create".into(),
+        format!("--label={label}"),
+        format!("--uses={uses}"),
+        format!("--expires={expires}"),
+        "--json".into(),
+    ];
+    if let Some(te) = token_expires.map(str::trim).filter(|s| !s.is_empty()) {
+        let te = valid_duration(te)?;
+        args.push(format!("--token-expires={te}"));
+    }
+    let mut v = cli_json(engine, &args).await?;
+    if let Some(code) = v["invite"].as_str() {
+        let hub_url = shareable_hub_url(engine).await;
+        let cfg = engine.hub.hosting_config();
+        let name = cfg["name"].as_str().unwrap_or("").trim();
+        let enc = |s: &str| percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string();
+        let mut qr_url = format!("hubchat://hub?v=1&url={}&invite={}", enc(&hub_url), enc(code));
+        if !name.is_empty() {
+            qr_url.push_str(&format!("&name={}", enc(name)));
+        }
+        v["hub_url"] = json!(hub_url);
+        v["qr_url"] = json!(qr_url);
+        v["qr"] = json!(crate::phone::qr_svg(&qr_url));
+    }
+    Ok(v)
+}
+
+/// `DELETE /api/desktop/hub/invites/{id}`: revoke an invite code.
+#[nolog]
+pub async fn revoke_invite(engine: &Arc<Engine>, id: &str) -> Result<Value, String> {
+    if !valid_token_id(id, "inv_") {
+        return Err("Invalid invite id.".into());
+    }
+    cli_json(engine, &["invite".into(), "revoke".into(), id.to_string(), "--json".into()]).await
+}
+
+/// Look up a minted token's `id` by the `invite_id` that redeemed it (used by
+/// `phone.rs` to bind `link.token_id` and clean up abandoned enrollments).
+#[nolog]
+pub async fn find_token_by_invite(engine: &Arc<Engine>, invite_id: &str) -> Option<String> {
+    if !valid_token_id(invite_id, "inv_") {
+        return None;
+    }
+    let list = cli_json(engine, &["token".into(), "list".into(), "--all".into(), "--json".into()]).await.ok()?;
+    list.as_array()?
+        .iter()
+        .find(|t| t["invite_id"].as_str() == Some(invite_id))
+        .and_then(|t| t["id"].as_str())
+        .map(str::to_string)
 }
 
 #[cfg(test)]
@@ -812,6 +1233,7 @@ mod translation_tests {
         assert_eq!(
             runtime_settings(&v),
             json!({ "max_attachment_bytes": 1024,
+                    "secure": false,
                     "translation": { "enabled": true, "default_language": "en", "model": "claude-haiku-5-5", "monthly_limit_usd": 5.0,
                                      "translate_agents": false } })
         );

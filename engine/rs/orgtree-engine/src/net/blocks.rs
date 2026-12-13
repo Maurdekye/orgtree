@@ -49,7 +49,7 @@ async fn supports(engine: &Engine, addr: &str) -> bool {
             return yes;
         }
     }
-    match super::transport::healthz(addr, Duration::from_secs(5)).await {
+    match super::transport::healthz_for(engine, addr, Duration::from_secs(5)).await {
         Some(health) => {
             let yes = lists_blocking(&health);
             engine.net.blocking_feature.pin().insert(addr.to_string(), (yes, std::time::Instant::now()));

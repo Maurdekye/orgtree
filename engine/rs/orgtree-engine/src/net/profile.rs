@@ -46,7 +46,7 @@ async fn run(engine: &Engine, parts: &[Part], isolated: bool) {
     for p in parts {
         let want = wanted(&p.name);
         for (hid, addr) in &p.hubs {
-            if !p.registered.contains(hid) || backed_off(engine, addr) {
+            if !p.registered.contains(hid) || backed_off(engine, addr) || engine.net.tokens.is_held(addr) {
                 continue;
             }
             let Some(roster) = engine.net.rosters.pin().get(addr).cloned() else { continue };
@@ -61,7 +61,7 @@ async fn run(engine: &Engine, parts: &[Part], isolated: bool) {
                 .timeout(Duration::from_secs(10))
                 .header("X-Org-Auth", p.auth())
                 .json(&json!({ "slug": p.net_slug, "name": want }));
-            let res = if isolated { request(engine, &[p.org_id], req).await } else { transport::send(req).await };
+            let res = if isolated { request(engine, &[p.org_id], req).await } else { transport::send_for(engine, req).await };
             match res {
                 Ok(r) if r.status().is_success() => {
                     succeeded(engine, addr);
@@ -69,6 +69,15 @@ async fn run(engine: &Engine, parts: &[Part], isolated: bool) {
                     let mut next = roster.as_ref().clone();
                     next[at]["org_name"] = json!(want);
                     set_roster(engine, addr, None, None, next);
+                }
+                Ok(r) if r.status().as_u16() == 403 => {
+                    let body = r.json::<Value>().await.unwrap_or(Value::Null);
+                    if let Some((tcode, detail)) = tokens::parse_hub_token_error(403, &body) {
+                        note_token_hold(engine, addr, &tcode, &detail);
+                        continue;
+                    }
+                    engine.net.profile.tried.pin().insert(key, want.clone());
+                    tracing::warn!(org = %p.slug, hub = %hid, status = 403, "the hub refused the org's display name");
                 }
                 // a hub without the route (404), a refused name (422), ...: once per name and run
                 Ok(r) => {

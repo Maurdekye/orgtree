@@ -56,10 +56,15 @@ pub(super) async fn for_connection(engine:&Engine,org:i64,id:&str,input:&str,reg
 
 #[nolog]
 pub(super) async fn probe_many(addresses:Vec<String>,limit:Duration)->Option<(String,Value)> {
+    probe_many_with_tokens(addresses.into_iter().map(|a|(a,None)).collect(),limit).await
+}
+
+#[nolog]
+pub(super) async fn probe_many_with_tokens(addresses:Vec<(String,Option<String>)>,limit:Duration)->Option<(String,Value)> {
     let mut pending=tokio::task::JoinSet::new();
-    for (index,address) in addresses.into_iter().enumerate() {
+    for (index,(address,token)) in addresses.into_iter().enumerate() {
         pending.spawn(async move {
-            transport::healthz(&address,limit).await
+            transport::healthz_with_token(&address,token.as_deref(),limit).await
                 .filter(|h|h["ok"]==true).map(|health|(index,address,health))
         });
     }
