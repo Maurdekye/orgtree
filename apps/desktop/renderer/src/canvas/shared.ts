@@ -1406,7 +1406,7 @@ export interface CanvasNode {
   /** FR-03: presented documents — metadata only; the reader fetches the
    *  body on open */
   documents_count?: number
-  documents?: { id: string; title: string; at: string; format?: 'markdown' | 'html'; bytes?: number }[] | null
+  documents?: { id: string; title: string; at: string; viewed_at?: string | null; format?: 'markdown' | 'html'; bytes?: number }[] | null
   /** FR-01: parked while the user drives this session from another device */
   remote_controlled?: { at?: string } | null
   waiting?: boolean

@@ -6301,6 +6301,7 @@ span.ref-chip.ref-chip {
 .gallery-agent .mailer-read { padding: 8px 10px; }
 .gallery-agent > .pad { padding: 12px 10px; line-height: 1.5; }
 .gallery-agent .desk-presented-head { padding: 0 4px 4px; }
+.gallery-agent > .row { padding-top: 6px; flex: none; }
 
 /* ---------------------------------------- the desk tab's pin/popout/modal corner
    (user request 2026-09-16, extended the same day to the docket and inbox tabs)

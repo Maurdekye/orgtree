@@ -25,7 +25,7 @@ import { DocumentDownload } from './download'
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import type { DocRow } from '../api'
-import { fileBase, mockupUrl } from '../api'
+import { fileBase, getDocuments, mockupUrl } from '../api'
 import { onLiveBump } from '../livebus'
 import { ReplySelectionSurface } from './replyselection'
 import type { SelectionTarget } from '../replySelection'
@@ -37,7 +37,7 @@ import type { ToastFn, TreeNode } from '../types'
 import { CloseIcon, DocIcon } from '../icons'
 import type { LoadedDoc } from './docs'
 import { dismissDoc, HtmlPresentationView, MockupBadge, presentationMenu, useDoc } from './docs'
-import { docStateTitle, docUnread, useDocViewedVersion } from './docviewed'
+import { docStateTitle, docUnread, markDocsViewed, useDocViewedVersion } from './docviewed'
 import { useContextMenu } from './contextmenu'
 import { objectTooltipProps } from './objecttooltip'
 import { PinFrame, raisePinnedModal } from './modalpin'
@@ -171,7 +171,7 @@ export function openingPresentation(slug: string, rows: DocRow[], last: string |
 // individual read remains bounded even after the user expands the list.
 
 export { DOC_PAGE } from './docwindow'
-import { useDocWindow } from './docwindow'
+import { DOC_OPEN_PREFIX, useDocWindow } from './docwindow'
 import type { DocWindow } from './docwindow'
 const DOC_EDGE = 240
 type OpeningReveal = { id: string; done: boolean }
@@ -179,6 +179,70 @@ type OpeningReveal = { id: string; done: boolean }
 function unreadReveal(slug: string, rows: DocRow[] | null, id: string | null): OpeningReveal | null {
   const row = rows?.find(r => r.id === id)
   return row && docUnread(slug, row.id, row.at, row.viewed_at) ? {id:row.id,done:false} : null
+}
+
+/** Shared "Mark all read" state for DocGalleryModal and AgentGalleryView: marks
+ *  every presentation the panel lists at its current version via docviewed.ts
+ *  (`/documents/viewed`), paging bounded reads only when unloaded rows exist. */
+function useMarkAllDocsRead({
+  slug, rows, hasUnloaded, node = '', team = false, visible = true, hired = false, search = '',
+  include, toast,
+}: {
+  slug: string
+  rows: readonly DocRow[] | undefined
+  hasUnloaded: boolean
+  node?: string
+  team?: boolean
+  visible?: boolean
+  hired?: boolean
+  search?: string
+  include: (r: DocRow) => boolean
+  toast: ToastFn
+}): { hasUnread: boolean; marking: boolean; markAllRead: () => void } {
+  useDocViewedVersion()
+  const unreadLoaded = (rows ?? []).filter(r => !r.evicted && docUnread(slug, r.id, r.at, r.viewed_at) !== null)
+  const [marking, setMarking] = useState(false)
+  const markingRef = useRef(false)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+  const markAllRead = () => {
+    if (markingRef.current || unreadLoaded.length === 0) return
+    markingRef.current = true
+    setMarking(true)
+    void (async () => {
+      try {
+        let targets: DocRow[] = unreadLoaded
+        if (hasUnloaded) {
+          const collected = new Map<string, DocRow>()
+          for (const r of rows ?? []) if (include(r)) collected.set(r.id, r)
+          let offset = 0
+          for (;;) {
+            const page = await getDocuments(slug, offset, node, '', DOC_OPEN_PREFIX, team, false, hired, '', visible, search)
+            const docs = page.documents ?? []
+            for (const r of docs) {
+              if (!include(r)) continue
+              const prev = collected.get(r.id)
+              if (!prev || prev.at < r.at) collected.set(r.id, r)
+              else if (prev.at === r.at && r.viewed_at && (!prev.viewed_at || prev.viewed_at < r.viewed_at)) collected.set(r.id, r)
+            }
+            if (page.next_offset == null || page.next_offset <= offset || docs.length === 0) break
+            offset = page.next_offset
+          }
+          targets = [...collected.values()].filter(r => docUnread(slug, r.id, r.at, r.viewed_at) !== null)
+        }
+        await markDocsViewed(slug, targets)
+      } catch (e) {
+        toast([`error: ${(e as Error).message}`])
+      } finally {
+        markingRef.current = false
+        if (mountedRef.current) setMarking(false)
+      }
+    })()
+  }
+  return { hasUnread: unreadLoaded.length > 0, marking, markAllRead }
 }
 
 /** The list column both galleries render: the scroller that asks for the next
@@ -378,6 +442,11 @@ export function DocGalleryModal({ slug, toast, close, onFocusAgent, onReply,
   const rows = all && (showRetired ? [...hired, ...retired] : hired)
   const rowGaps = visibleGaps(w, rows ?? [])
   const retiredCt = retired.length
+  const markAll = useMarkAllDocsRead({
+    slug, rows, hasUnloaded: w.more || w.gapBefore.length > 0,
+    visible: true, hired: !showRetired, search: query.trim(),
+    include: (r) => !r.evicted && (showRetired || isHired(r)), toast,
+  })
   // ⚠ A FILTER CAN EMPTY THE WINDOW WITHOUT EMPTYING THE HISTORY. The default
   // list is currently-hired agents only, and the newest page can be entirely
   // retired ones — with nothing rendered there is no scroller to reach the
@@ -588,6 +657,9 @@ export function DocGalleryModal({ slug, toast, close, onFocusAgent, onReply,
                 </CollapsibleMailer>
               )}
         </div>
+        {markAll.hasUnread && <div className="row">
+          <button type="button" disabled={markAll.marking} onClick={markAll.markAllRead}>Mark all read</button>
+        </div>}
     </PinFrame>
   )
 }
@@ -863,6 +935,12 @@ export function AgentGalleryView({ slug, nid, node, toast, onFocusAgent, onReply
     return includeSelected.filter((r) => !dismissed.includes(r.id) && (showRetired!==false || isHired(r)))
   }, [w.rows, nid, fallbackRows, dismissed, selectedRow, wide, showRetired])
   const rowGaps = visibleGaps(w, rows)
+  const markAll = useMarkAllDocsRead({
+    slug, rows, hasUnloaded: w.rows == null || w.more || w.gapBefore.length > 0,
+    node: nid, team: effectiveTeam, visible: true, hired: showRetired === false,
+    include: (r) => (wide || r.node === nid) && !r.evicted && !dismissed.includes(r.id) && (showRetired !== false || isHired(r)),
+    toast,
+  })
 
   const scope=readerScope('presented',slug,nid,effectiveTeam)
   const [selId, setSelId] = useReaderSelection(scope, initialDocument ?? continuedSelection ?? null)
@@ -1014,6 +1092,9 @@ export function AgentGalleryView({ slug, nid, node, toast, onFocusAgent, onReply
           </div>
         </CollapsibleMailer>
       )}
+      {markAll.hasUnread && <div className="row">
+        <button type="button" disabled={markAll.marking} onClick={markAll.markAllRead}>Mark all read</button>
+      </div>}
     </section>
   )
 }

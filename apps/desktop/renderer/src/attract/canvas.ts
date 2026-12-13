@@ -127,7 +127,7 @@ export function canvasAttractRoutes(get: () => CanvasAttractDeps): AttractRoutes
       const docs: { id: string; node: string | null }[] = []
       for (const n of map.values()) {
         for (const doc of n.documents ?? [])
-          if (docUnread(slug, doc.id, doc.at) !== null && !taken(n.id)) docs.push({ id: doc.id, node: n.id })
+          if (docUnread(slug, doc.id, doc.at, doc.viewed_at) !== null && !taken(n.id)) docs.push({ id: doc.id, node: n.id })
         // a real, live agent seat: no project, draft, pseudo-card or retiree
         if (!n.tier || n.kind === 'project' || n.isBearerOf || n.state === 'archived' || n.state === 'draft') continue
         agents.push({

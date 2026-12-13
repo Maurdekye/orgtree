@@ -18,6 +18,10 @@ import { req } from '../api'
 export type DocUnread = 'new' | 'updated' | null
 
 const KEY = 'orgtree-docs-viewed-'
+/** Engine cap on POST /api/orgs/{slug}/documents/viewed (`http/docs.rs`). */
+const VIEWED_BATCH_MAX = 5000
+/** Stay safely under Chromium's 64 KiB keepalive body ceiling. */
+const KEEPALIVE_BODY_MAX = 48_000
 const cache = new Map<string, Record<string, string>>()
 const pushed = new Set<string>()
 const writes = new Map<string, Promise<void>>()
@@ -31,13 +35,41 @@ function read(slug: string): Record<string, string> {
   return m && typeof m === 'object' ? m : {}
 }
 
+function sendViewed(slug: string, marks: readonly { id: string; at: string }[]): Promise<unknown> {
+  const body = JSON.stringify({ marks })
+  return req(`/api/orgs/${encodeURIComponent(slug)}/documents/viewed`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body,
+    ...(body.length <= KEEPALIVE_BODY_MAX ? { keepalive: true } : {}),
+  })
+}
+
 function post(slug: string, marks: { id: string; at: string }[]): void {
   if (!marks.length) return
   const prior = writes.get(slug) ?? Promise.resolve()
-  const write = req(`/api/orgs/${encodeURIComponent(slug)}/documents/viewed`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ marks }), keepalive: true,
-  }).then(() => {}, () => { /* local state survives; next page load retries */ })
+  const write = (async () => {
+    for (let i = 0; i < marks.length; i += VIEWED_BATCH_MAX) {
+      await sendViewed(slug, marks.slice(i, i + VIEWED_BATCH_MAX))
+    }
+  })().then(() => {}, () => { /* local state survives; next page load retries */ })
   writes.set(slug, Promise.all([prior, write]).then(() => {}))
+}
+
+function commitMarks(slug: string, marks: readonly { id: string; at: string }[]): void {
+  if (!marks.length) return
+  const m = load(slug)
+  // another window may have written since this copy was read
+  const stored = read(slug)
+  for (const [k, v] of Object.entries(stored)) if (m[k] === undefined || m[k] < v) m[k] = v
+  let changed = false
+  for (const { id, at } of marks) {
+    if (m[id] === undefined || m[id] < at) { m[id] = at; changed = true }
+  }
+  if (!changed) return
+  try { localStorage.setItem(KEY + slug, JSON.stringify(m)) } catch { /* private mode */ }
+  version++
+  listeners.forEach((l) => l())
 }
 
 /** An opening decision must follow this origin's pending viewed-state writes,
@@ -74,14 +106,40 @@ export function markDocViewed(slug: string, id: string, at?: string): void {
   if (!id || !at) return
   const m = load(slug)
   if (m[id] !== undefined && m[id] >= at) return
-  // another window may have written since this copy was read
+  commitMarks(slug, [{ id, at }])
+  post(slug, [{ id, at }])
+}
+
+/** Batch counterpart to `markDocViewed` for "Mark all read". Saves to the
+ *  engine through the same `/documents/viewed` endpoint before committing to
+ *  local storage so failures surface via the caller's error toast and leave
+ *  unread flares intact for retry. */
+export async function markDocsViewed(slug: string, docs: readonly { id: string; at?: string }[]): Promise<void> {
+  const byId = new Map<string, string>()
+  for (const d of docs) {
+    if (!d.id || !d.at) continue
+    const prev = byId.get(d.id)
+    if (prev === undefined || prev < d.at) byId.set(d.id, d.at)
+  }
+  if (!byId.size) return
+  const m = load(slug)
   const stored = read(slug)
   for (const [k, v] of Object.entries(stored)) if (m[k] === undefined || m[k] < v) m[k] = v
-  m[id] = at
-  try { localStorage.setItem(KEY + slug, JSON.stringify(m)) } catch { /* private mode */ }
-  post(slug, [{ id, at }])
-  version++
-  listeners.forEach((l) => l())
+  const pending: { id: string; at: string }[] = []
+  for (const [id, at] of byId) {
+    if (m[id] === undefined || m[id] < at) pending.push({ id, at })
+  }
+  if (!pending.length) return
+  const prior = writes.get(slug) ?? Promise.resolve()
+  const done = (async () => {
+    for (let i = 0; i < pending.length; i += VIEWED_BATCH_MAX) {
+      const chunk = pending.slice(i, i + VIEWED_BATCH_MAX)
+      await sendViewed(slug, chunk)
+      commitMarks(slug, chunk)
+    }
+  })()
+  writes.set(slug, Promise.all([prior, done.catch(() => {})]).then(() => {}))
+  return done
 }
 
 if (typeof window !== 'undefined') {
