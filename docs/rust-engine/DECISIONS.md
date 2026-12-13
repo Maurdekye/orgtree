@@ -4,11 +4,17 @@ decision 34's 30-day age-only retention for `<data>/diagnostics/logs`.
 legacy `.log.<N>`, and gzipped `.log.<32hex>.gz` rotations) older than
 `RETENTION_DAYS = 14` days, then deletes the oldest remaining non-active owned
 logs until their combined size is at or under `MAX_TOTAL_BYTES = 5 GiB`
-(`5 * 1024^3`, matching `MAX_FILE_BYTES = 256 MiB`). Pruning runs at engine
-startup, after each rollover, and on the daily retention sweep using directory
-metadata only (never reading log contents). The active `.log`, `codex-kills.log*`,
-directories/symlinks and unrelated/foreign files are never deleted or counted.
-See `engine/rs/orgtree-engine/src/trace.rs` and [Developer controls](../skills/orgtree-app/app-settings/app-developer/SKILL.md).
+(`5 * 1024^3`, matching `MAX_FILE_BYTES = 256 MiB`). `serve()` acquires
+`launch::RootLock` before calling `trace::init(&cfg, &lock)` (and flushes/closes
+log guards before releasing the lock), so rejected same-root launches never
+touch `diagnostics/logs`. Pruning runs at engine startup (after root ownership),
+after each rollover, and on the daily retention sweep using directory metadata
+only (never reading log contents); open session `.log` files are additionally
+protected by `LogFile` handle sharing/locking and non-disruptive deletion checks.
+The active `.log`, `codex-kills.log*`, directories/symlinks and unrelated/foreign
+files are never deleted or counted.
+See `engine/rs/orgtree-engine/src/main.rs`, `engine/rs/orgtree-engine/src/trace.rs`,
+and [Developer controls](../skills/orgtree-app/app-settings/app-developer/SKILL.md).
 
 **Batch queue submission, USER 2026-10-28 m2af169f65d89 (backlogged 2026-10-28 ma1178b464925), authorized USER 2026-11-01 m81708aedacc4:**
 "also need a tool for batch-submitting a large quantity of mail to the queue, so
