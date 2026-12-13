@@ -132,11 +132,24 @@ pub async fn set_org_choice(engine: &Arc<Engine>, org_id: i64, agent: &str, choi
 
 /// Lockdown (USER 2026-11-25 13:37Z Q5): keep an unlisted sender's letter out of delivery. Only its envelope and
 /// inline body are kept: a long body or files are not downloaded (the hub's retention may remove them before
+/// Normalize an inbound hub message `kind` to the canonical values Orgtree stores
+/// (`"question"` or `"message"`). Retired `"request"`, missing, or unknown kinds
+/// normalize to `"message"`.
+#[nolog]
+pub(crate) fn normalize_inbound_kind(raw: Option<&str>) -> &'static str {
+    if raw.is_some_and(|k| k.trim().eq_ignore_ascii_case("question")) {
+        "question"
+    } else {
+        "message"
+    }
+}
+
 /// anyone reads it). Nothing routes it: no copies, jobs, promotion, grants, phone setup or notices.
 #[logged]
 pub async fn set_aside_inbound(engine: &Engine, org_id: i64, hub: &str, m: &Value) -> Result<()> {
     let Some(net_id) = m["id"].as_str().filter(|s| !s.is_empty()) else { return Ok(()) };
     let from = m["from"].as_str().unwrap_or("unknown");
+    let kind = normalize_inbound_kind(m["kind"].as_str());
     let mut body = m["body"].as_str().unwrap_or("").to_owned();
     if m["body_bytes"].is_number() {
         body.push_str("\n\n[set aside by the lockdown: the rest of this long message was not downloaded]");
@@ -147,11 +160,12 @@ pub async fn set_aside_inbound(engine: &Engine, org_id: i64, hub: &str, m: &Valu
         body.push_str(&format!("\n\n[set aside by the lockdown: {} file(s) were not downloaded]", files.len()));
     }
     engine.db.get().await?.execute(
-        "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, net_id, hub, set_aside_at, set_aside_meta)
-         SELECT $1, $2, 'in', $3, $4, $5, $6, now(), $7
+        "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, kind, net_id, hub, set_aside_at, set_aside_meta)
+         SELECT $1, $2, 'in', $3, $4, $8, $5, $6, now(), $7
           WHERE NOT EXISTS (SELECT 1 FROM ot.org_inbox WHERE org_id = $2 AND dir = 'in' AND net_id = $5)",
         &[&uid("m"), &org_id, &format!("@net:{from}"), &crate::util::pg_text(&body).as_ref(), &net_id, &hub,
-          &crate::util::pg_json(&json!({ "files": files, "body_bytes": m["body_bytes"], "reply_to": m["reply_to"], "sent_at": m["sent_at"] })).as_ref()],
+          &crate::util::pg_json(&json!({ "files": files, "body_bytes": m["body_bytes"], "reply_to": m["reply_to"], "sent_at": m["sent_at"] })).as_ref(),
+          &kind],
     ).await?;
     changes::notify_id(engine, org_id, vec![Change::OrgInbox]);
     Ok(())
@@ -1293,7 +1307,7 @@ pub async fn deliver_inbound_replies(engine: &Arc<Engine>, org_id:i64, peer:&str
 #[logged]
 pub async fn deliver_inbound_in(engine: &Arc<Engine>, org_id:i64, peer:&str, body:&str,
     attachments:Vec<Value>, net_id:&str, hub:&str, references:&[String], thread:Option<&str>) -> Result<bool> {
-    deliver_inbound_maybe_staged(engine, org_id, peer, body, attachments, net_id, hub, references, thread, None).await
+    deliver_inbound_maybe_staged(engine, org_id, peer, body, None, attachments, net_id, hub, references, thread, None).await
 }
 
 /// `deliver_inbound_in` that also verifies a staged `ot.net_incoming` row is still live under `admit`
@@ -1301,7 +1315,8 @@ pub async fn deliver_inbound_in(engine: &Arc<Engine>, org_id:i64, peer:&str, bod
 #[allow(clippy::too_many_arguments)]
 #[logged]
 pub(crate) async fn deliver_inbound_maybe_staged(engine: &Arc<Engine>, org_id:i64, peer:&str, body:&str,
-    attachments:Vec<Value>, net_id:&str, hub:&str, references:&[String], thread:Option<&str>, incoming_id:Option<&str>) -> Result<bool> {
+    kind:Option<&str>, attachments:Vec<Value>, net_id:&str, hub:&str, references:&[String], thread:Option<&str>, incoming_id:Option<&str>) -> Result<bool> {
+    let kind = normalize_inbound_kind(kind);
     let Some(org) = engine.orgs.by_id(org_id) else { return Ok(false) };
     // The org row serializes mode changes, extraction and publication.
     let mut client = engine.db.get().await?;
@@ -1336,8 +1351,8 @@ pub(crate) async fn deliver_inbound_maybe_staged(engine: &Arc<Engine>, org_id:i6
         // `thread_refs` and `thread_of`: WHICH thread the mail came in, as the hub that brought it knows it now
         // (the poller takes thread mail only once that hub's catalog is whole): an answer to this row goes into
         // that thread only, surviving hub turnover while another hub still holds the same logical `thread_of`.
-        "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, attachments, net_id, hub, reply_to, replies, hub_thread, thread_refs, thread_of)
-         SELECT $1, $2, 'in', $3, $4, $5, $6, $7, $8, $9, $10::text,
+        "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, kind, attachments, net_id, hub, reply_to, replies, hub_thread, thread_refs, thread_of)
+         SELECT $1, $2, 'in', $3, $4, $11, $5, $6, $7, $8, $9, $10::text,
                 (SELECT jsonb_build_object(t.hub, t.hub_ref) FROM ot.hub_threads t
                   WHERE t.org_id = $2 AND t.hub = $7 AND t.peer = $3 AND t.name = $10::text AND t.hub_ref <> ''),
                 (SELECT NULLIF(t.thread_of, '') FROM ot.hub_threads t
@@ -1345,7 +1360,7 @@ pub(crate) async fn deliver_inbound_maybe_staged(engine: &Arc<Engine>, org_id:i6
           WHERE NOT EXISTS (SELECT 1 FROM ot.org_inbox WHERE org_id=$2 AND dir='in' AND net_id=$6)",
         &[&mention_mail_uid, &org_id, &peer, &crate::util::pg_text(body).as_ref(),
           &crate::util::pg_json(&Value::Array(attachments.clone())).as_ref(), &net_id, &hub,
-          &crate::util::pg_json_option(&stored).as_ref(), &json!(quotes), &thread],
+          &crate::util::pg_json_option(&stored).as_ref(), &json!(quotes), &thread, &kind],
     ).await?;
     if n == 0 { return Ok(false); }
     let (published, held) = publish_new(engine,&tx,org_id,&mention_mail_uid).await?;

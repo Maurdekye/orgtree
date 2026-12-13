@@ -1245,7 +1245,8 @@ async fn publish_inbound(engine: &Arc<Engine>, p: &Part, hub_id: &str, addr: &st
     // the hub thread the message is in (a poll that asked names it; `net/threads.rs`): a name the engine would
     // not take is no thread, and the message is the main conversation's
     let thread = m["thread"].as_str().filter(|t| crate::domain::hub_threads::valid_name(t));
-    let fresh = crate::domain::orginbox::deliver_inbound_maybe_staged(engine, p.org_id, &format!("@net:{from}"), &body, attachments, mid, hub_id, &references, thread, incoming_id).await?;
+    let kind = m["kind"].as_str();
+    let fresh = crate::domain::orginbox::deliver_inbound_maybe_staged(engine, p.org_id, &format!("@net:{from}"), &body, kind, attachments, mid, hub_id, &references, thread, incoming_id).await?;
     if incoming_id.is_some() && !fresh {
         return Ok(());
     }
@@ -2490,3 +2491,7 @@ pub(crate) mod cancel_recipient_tests;
 #[cfg(test)]
 #[path = "net/secure_hubs_tests.rs"]
 mod secure_hubs_tests;
+
+#[cfg(test)]
+#[path = "net/inbound_kind_tests.rs"]
+mod inbound_kind_tests;
