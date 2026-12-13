@@ -205,6 +205,7 @@ fn row(
             "provider_cache"
         });
     }
+    let openai_credits = crate::usage::openai_has_credits(&lane.provider, &v);
     if let Some(windows) = v["windows"].as_array_mut() {
         windows.retain(|w| selection.window(w));
         for w in windows {
@@ -217,11 +218,15 @@ fn row(
                     _ => a.limited(now).is_some(),
                 }
             });
+            let covered_by_credits =
+                openai_credits && crate::usage::spends(&lane.provider, "", w);
             w["marked"] = json!(marked);
-            w["state"] = json!(if w["limited"] == true {
+            w["state"] = json!(if w["limited"] == true && !covered_by_credits {
                 "limited"
             } else if marked {
                 "marked"
+            } else if w["limited"] == true && covered_by_credits {
+                "ok (extra credits)"
             } else if w["limited"] == false {
                 "ok"
             } else {

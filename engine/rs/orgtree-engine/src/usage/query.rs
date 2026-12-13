@@ -171,6 +171,16 @@ pub fn reading_selected(
         "freshness": freshness, "observed_at": observed.map(crate::util::iso),
         "age_seconds": age.map(|a| a.num_seconds()), "windows": windows,
         "window_count": window_count, "windows_truncated": window_count > 64 });
+    if successful {
+        if let Some(c) = crate::usage::parse_credits(raw) {
+            out["credits"] = json!({
+                "has_credits": true,
+                "unlimited": c.unlimited,
+                "balance": c.balance,
+                "unit": c.unit,
+            });
+        }
+    }
     if raw["mode"] == "apikey" {
         out["quota"] = json!("unsupported");
         out["source"] = json!("local_metering");

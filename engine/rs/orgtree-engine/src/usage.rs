@@ -334,25 +334,50 @@ impl LimitDetail {
     }
 }
 
+/// Parsed extra-usage credits carried by a provider reading (unlimited or finite balance > 0).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CreditsInfo {
+    pub unlimited: bool,
+    pub balance: Option<f64>,
+    pub unit: String,
+}
+
+#[nolog]
+pub(crate) fn parse_credits(v: &Value) -> Option<CreditsInfo> {
+    let c = &v["credits"];
+    if !c.is_object() {
+        return None;
+    }
+    if c["has_credits"].as_bool() == Some(false) || c["hasCredits"].as_bool() == Some(false) {
+        return None;
+    }
+    let unlimited = c["unlimited"].as_bool() == Some(true);
+    let balance = c["balance"]
+        .as_f64()
+        .or_else(|| c["balance"].as_str().and_then(|s| s.parse::<f64>().ok()))
+        .filter(|b| b.is_finite());
+    if !unlimited && !balance.is_some_and(|b| b > 0.0) {
+        return None;
+    }
+    let unit = c["unit"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(32).collect::<String>())
+        .unwrap_or_else(|| "credits".into());
+    Some(CreditsInfo {
+        unlimited,
+        balance: if unlimited { balance } else { balance.filter(|b| *b > 0.0) },
+        unit,
+    })
+}
+
 /// Whether an OpenAI/Codex usage reading carries extra credits (unlimited or balance > 0).
 /// Under the 2026-12-08 implementation decision, extra credits count as room even while
 /// the 7-day plan bar reads 100% (no warning, preferred for placement, thaws frozen seats).
 #[nolog]
 pub(crate) fn openai_has_credits(provider: &str, v: &Value) -> bool {
-    if provider != crate::providers::catalog::OPENAI {
-        return false;
-    }
-    let c = &v["credits"];
-    if !c.is_object() {
-        return false;
-    }
-    if c["unlimited"].as_bool() == Some(true) {
-        return true;
-    }
-    let bal = c["balance"]
-        .as_f64()
-        .or_else(|| c["balance"].as_str().and_then(|s| s.parse::<f64>().ok()));
-    bal.is_some_and(|b| b.is_finite() && b > 0.0)
+    provider == crate::providers::catalog::OPENAI && parse_credits(v).is_some()
 }
 
 /// 3.x `account_fallback.exhausted`: positive evidence that this login cannot
@@ -1492,7 +1517,11 @@ fn codex_limits(raw: &Value) -> Value {
         if credits.is_null() && c["hasCredits"] == json!(true) {
             if c["unlimited"] == json!(true) {
                 credits = json!({ "balance": null, "unit": "credits", "unlimited": true });
-            } else if let Some(b) = c["balance"].as_str().and_then(|b| b.parse::<f64>().ok()).filter(|b| *b > 0.0) {
+            } else if let Some(b) = c["balance"]
+                .as_f64()
+                .or_else(|| c["balance"].as_str().and_then(|b| b.parse::<f64>().ok()))
+                .filter(|b| b.is_finite() && *b > 0.0)
+            {
                 credits = json!({ "balance": b, "unit": "credits", "unlimited": false });
             }
         }
@@ -2466,6 +2495,112 @@ fn countdown(secs: i64) -> String {
     }
 }
 
+#[nolog]
+fn format_u64_commas(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+#[nolog]
+fn trunc_below_one(n: f64) -> String {
+    let s = format!("{n}");
+    let Some((int_part, frac)) = s.split_once('.') else {
+        return s;
+    };
+    let mut out = String::from(int_part);
+    out.push('.');
+    let mut sig = 0usize;
+    for ch in frac.chars() {
+        if sig == 0 && ch == '0' {
+            out.push(ch);
+        } else {
+            out.push(ch);
+            sig += 1;
+            if sig == 2 {
+                break;
+            }
+        }
+    }
+    let trimmed = out.trim_end_matches('0').trim_end_matches('.');
+    if trimmed.is_empty() || trimmed == "0" {
+        s
+    } else {
+        trimmed.into()
+    }
+}
+
+#[nolog]
+fn format_money(n: f64) -> String {
+    if n < 0.01 {
+        return trunc_below_one(n);
+    }
+    let rounded = format!("{n:.2}");
+    if let Some((whole, frac)) = rounded.split_once('.') {
+        if let Ok(w) = whole.parse::<u64>() {
+            return format!("{}.{frac}", format_u64_commas(w));
+        }
+    }
+    rounded
+}
+
+/// Format an extra-credits balance for the `[PROVIDER USAGE]` amount column,
+/// matching the desktop Usage panel (`accounts.tsx::creditsText`): truncated
+/// whole credits from 1 up, two truncated significant digits below 1, currency
+/// units with two decimals, or `"unlimited"`.
+#[nolog]
+fn format_credits_amount(info: &CreditsInfo) -> String {
+    if info.unlimited {
+        return "unlimited".into();
+    }
+    let n = info.balance.unwrap_or(0.0);
+    if info.unit.eq_ignore_ascii_case("credits") {
+        if n >= 1e15 {
+            format!("{n:.0}")
+        } else if n >= 1.0 {
+            format_u64_commas(n.floor() as u64)
+        } else {
+            trunc_below_one(n)
+        }
+    } else {
+        match info.unit.as_str() {
+            "USD" => format!("${}", format_money(n)),
+            "EUR" => format!("€{}", format_money(n)),
+            "GBP" => format!("£{}", format_money(n)),
+            u => format!("{} {u}", format_money(n)),
+        }
+    }
+}
+
+/// Coarse credit band for board delta detection: funded vs unfunded and
+/// finite vs unlimited are always material, while per-cent / per-turn micro
+/// ticks inside a magnitude band do not resend the board.
+#[nolog]
+fn credit_band(info: &CreditsInfo) -> String {
+    if info.unlimited {
+        return "unlimited".into();
+    }
+    let Some(b) = info.balance.filter(|b| b.is_finite() && *b > 0.0) else {
+        return "none".into();
+    };
+    if b < 1.0 {
+        return "<1".into();
+    }
+    if b >= 1e15 {
+        return format!("e{}", b.log10().floor() as i32);
+    }
+    let pow10 = 10_f64.powi(b.log10().floor() as i32);
+    let step = (pow10 / 2.0).max(1.0);
+    let bucket = ((b / step).floor() * step) as u64;
+    bucket.to_string()
+}
+
 /// A usage window's length in seconds, by its kind: a reset must move into
 /// another bucket of this length to count as a rollover rather than drift.
 #[nolog]
@@ -2521,44 +2656,44 @@ fn turn_board_parts(engine: &Engine, provider: &str, account: Option<&str>, tier
             .unwrap_or_else(|| "langserver".into()),
         _ => "claude/primary".into(),
     };
-    // (lane name, cache key, email)
-    let mut lanes: Vec<(String, String, Option<String>)> = vec![("claude/primary".into(), claude_key(None), None)];
+    // (lane name, provider, cache key, email)
+    let mut lanes: Vec<(String, &'static str, String, Option<String>)> = vec![("claude/primary".into(), "claude", claude_key(None), None)];
     // another org's legacy org keys are not this agent's lanes (3.x list_accounts(org))
     let registered: Vec<_> = view.all().into_iter().filter(|a| a.available_to(Some(org_slug))).collect();
     for a in registered.iter().filter(|a| a.provider == "claude" && !a.is_apikey() && !crate::accounts::is_ambient(a)) {
-        lanes.push((a.id.clone(), claude_key(a.config_dir.as_deref()), a.email.clone()));
+        lanes.push((a.id.clone(), "claude", claude_key(a.config_dir.as_deref()), a.email.clone()));
     }
-    lanes.push(("openai/primary".into(), codex_key(None), None));
+    lanes.push(("openai/primary".into(), "openai", codex_key(None), None));
     for a in registered.iter().filter(|a| a.provider == "openai" && !a.is_apikey() && !crate::accounts::is_ambient(a)) {
-        lanes.push((a.id.clone(), codex_key(a.config_dir.as_deref()), a.email.clone()));
+        lanes.push((a.id.clone(), "openai", codex_key(a.config_dir.as_deref()), a.email.clone()));
     }
-    lanes.push(("google/primary".into(), "agy".into(), None));
+    lanes.push(("google/primary".into(), "google", "agy".into(), None));
     if engine.providers.state.load().muse.installed || pin.get(&muse_key(None)).is_some() {
-        lanes.push(("muse/primary".into(), muse_key(None), None));
+        lanes.push(("muse/primary".into(), "muse", muse_key(None), None));
     }
     for a in registered.iter().filter(|a| a.provider == "muse" && !a.is_apikey() && !crate::accounts::is_ambient(a)) {
-        lanes.push((a.id.clone(), muse_key(a.config_dir.as_deref()), a.email.clone()));
+        lanes.push((a.id.clone(), "muse", muse_key(a.config_dir.as_deref()), a.email.clone()));
     }
     // every OpenRouter key this org may see, by its id (its lane and cache key)
     for a in registered.iter().filter(|a| a.provider == "openrouter") {
-        lanes.push((a.id.clone(), a.id.clone(), None));
+        lanes.push((a.id.clone(), "openrouter", a.id.clone(), None));
     }
     // a model server that reports usage windows is a lane like the rest
     let langservers = crate::langserver::servers(engine);
     for srv in langservers.iter().filter(|s| s["enabled"].as_bool() != Some(false)) {
         let lane = format!("langserver:{}", srv["id"].as_str().unwrap_or(""));
         if pin.get(&lane).is_some() {
-            lanes.push((lane.clone(), lane, None));
+            lanes.push((lane.clone(), "langserver", lane, None));
         }
     }
     // only the accounts this org may use: an agent never plans onto one it
     // switched off (Org settings › Accounts)
-    lanes.retain(|(lane, _, _)| crate::org_accounts::allowed(Some(org_slug), lane));
+    lanes.retain(|(lane, _, _, _)| crate::org_accounts::allowed(Some(org_slug), lane));
     let mut lines: Vec<String> = Vec::new();
     let mut key_lines: Vec<String> = Vec::new();
     let mut row_ids: Vec<String> = Vec::new();
     let mut roster: Vec<String> = Vec::new();
-    for (lane, key, email) in &lanes {
+    for (lane, lane_provider, key, email) in &lanes {
         let star = if *lane == selected_lane { "*" } else { "" };
         let Some(c) = pin.get(key) else {
             if star == "*" {
@@ -2594,7 +2729,11 @@ fn turn_board_parts(engine: &Engine, provider: &str, account: Option<&str>, tier
             row_ids.push(format!("{lane}|usage"));
             continue;
         }
-        let limits = current_reading(key, &c.data, now)["limits"].as_array().cloned().unwrap_or_default();
+        let reading = current_reading(key, &c.data, now);
+        let limits = reading["limits"].as_array().cloned().unwrap_or_default();
+        let has_openai_credits = openai_has_credits(lane_provider, &reading);
+        let credits = parse_credits(&reading);
+        let freshness = if age < BOARD_FRESH { "fresh" } else { "stale" };
         if limits.is_empty() {
             lines.push(format!("{lane}{star} | usage | - | - | - | {observed} | unknown; no windows reported"));
             key_lines.push(format!("{lane}|empty|{}", age < BOARD_FRESH));
@@ -2628,13 +2767,16 @@ fn turn_board_parts(engine: &Engine, provider: &str, account: Option<&str>, tier
                 Some(p) => p >= 100.0,
                 None => l["is_active"].as_bool().unwrap_or(false),
             };
+            let covered_by_credits = has_openai_credits && spends(lane_provider, "", &l);
             let state = if key.starts_with("muse:") && pct.is_none()
                 && l["resets_at"].as_str().and_then(crate::util::parse_ts).is_some_and(|t| t <= now) {
                 "reset; awaiting reading"
-            } else if spent {
+            } else if spent && !covered_by_credits {
                 "limited"
             } else if marked {
                 "limited (marked)"
+            } else if spent && covered_by_credits {
+                "ok (extra credits)"
             } else if pct.is_none() && l["is_active"].as_bool().is_none() {
                 "unknown"
             } else {
@@ -2657,11 +2799,17 @@ fn turn_board_parts(engine: &Engine, provider: &str, account: Option<&str>, tier
                 .map(|t| ((t.timestamp() + 30) / 60 * 60 + span / 2).div_euclid(span));
             let reset_passed = is_passed_reset(l["resets_at"].as_str(), 0, now);
             let secondary_stop = lane == "openai-1" && l["kind"].as_str().is_some_and(|k| k.starts_with("weekly")) && pct.is_some_and(|p| p >= 80.0);
-            let freshness = if age < BOARD_FRESH { "fresh" } else { "stale" };
             if secondary_stop { if let Some(line) = lines.last_mut() { line.push_str("; openai-1 weekly >=80%: ineligible by policy"); } }
             if reset_passed && !key.starts_with("muse:") { if let Some(line) = lines.last_mut() { line.push_str("; reset passed, awaiting reading"); } }
             key_lines.push(format!("{lane}|{window}|{band}|{reset_at:?}|{state}|{freshness}|{reset_passed}|{secondary_stop}|{amount}"));
             row_ids.push(format!("{lane}|{}|{}|{}|{window}", l["kind"], l["group"], l["model"]));
+        }
+        if let Some(info) = credits {
+            let amount = format_credits_amount(&info);
+            let band = credit_band(&info);
+            lines.push(format!("{lane}{star} | credits | - | {amount} | - | {observed} | ok"));
+            key_lines.push(format!("{lane}|credits|{}|{band}|{freshness}", info.unit));
+            row_ids.push(format!("{lane}|credits"));
         }
     }
     // an OpenRouter key is listed above under its lane, not again here
