@@ -22,6 +22,11 @@ Var pid
   !ifndef ORGTREE_DEV_CHANNEL
     Var OrgBootPending
     Var OrgBootAction
+    Var OrgPrevPerUserDir
+    Var OrgPrevPerUserExe
+    Var OrgPrevPerUserUninstall
+    Var OrgPrevPerUserAltAdmin
+    Var OrgInnerSid
     !define MUI_CUSTOMFUNCTION_ABORT orgtreeRestoreBootTasks
   !endif
 !endif
@@ -153,8 +158,12 @@ Var pid
       !endif
     ${endif}
   !ifndef ORGTREE_DEV_CHANNEL
+    File /oname=$PLUGINSDIR\update-peruser-run-entry.ps1 "${PROJECT_DIR}\tools\update-peruser-run-entry.ps1"
     ${if} ${UAC_IsInnerInstance}
       !insertmacro UAC_AsUser_GetGlobalVar $BootOperatorSid
+      !insertmacro UAC_AsUser_GetGlobalVar $OrgPrevPerUserDir
+      !insertmacro UAC_AsUser_GetGlobalVar $OrgPrevPerUserExe
+      !insertmacro UAC_AsUser_GetGlobalVar $OrgPrevPerUserUninstall
     ${else}
       # Actual process token, not inherited USERNAME/USERDOMAIN environment.
       nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "[Console]::Write([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)"'
@@ -163,6 +172,10 @@ Var pid
       ${StrTrimNewLines} $BootOperatorSid $BootOperatorSid
       ${if} $0 != 0
         StrCpy $BootOperatorSid ""
+      ${endif}
+      Call orgtreeCapturePrevPerUser
+      ${if} $OrgPrevPerUserDir != ""
+        !insertmacro OrgLog "prev-peruser" "dir=[$OrgPrevPerUserDir]; uninstaller=[$OrgPrevPerUserUninstall]"
       ${endif}
     ${endif}
   !endif
@@ -397,14 +410,15 @@ FunctionEnd
 
     Function orgtreeUpgradePageShow
       # The choice is already made — by the --updated entry point, or by the
-      # outer instance whose selection an elevated inner instance inherits in
-      # preInit. Skip the page WITHOUT re-detecting: detection rewrites
+      # outer instance that already passed this page and elevated for an
+      # all-users install (either Upgrade or Advanced setup -> All users).
+      # Skip the page WITHOUT re-detecting: detection rewrites
       # $OrgUpgradeInstallDir and the other recorded values from whatever this
-      # process can read, and an elevated instance does not see the same
-      # per-user registry as the one that made the choice. Re-deriving them
-      # here could point the install at a different directory than the one the
-      # user was shown and agreed to.
+      # process can read, and an elevated inner instance re-runs initMultiUser
+      # without /allusers (so under split-token UAC it still sees the per-user
+      # HKCU record until MultiUser.InstallModePre runs setInstallModePerAllUsers).
       ${if} $OrgUpgradeSelected == "1"
+      ${orif} ${UAC_IsInnerInstance}
         Abort
       ${endif}
       Call orgtreeDetectUpgradeInstall
@@ -476,11 +490,19 @@ FunctionEnd
         StrCpy $OrgUpgradeSelected "1"
       ${elseif} $OrgUpgradeChoice == "advanced"
         StrCpy $OrgUpgradeSelected "0"
+        StrCpy $OrgUpgradeInstallDir ""
+        StrCpy $OrgUpgradeInstallMode ""
+        StrCpy $OrgUpgradeRegistryRoot ""
+        StrCpy $OrgUpgradeExe ""
       ${else}
         # Pressing the standard Next button without choosing is the explicit
         # opt-out: continue through the normal full setup pages.
         StrCpy $OrgUpgradeChoice "advanced"
         StrCpy $OrgUpgradeSelected "0"
+        StrCpy $OrgUpgradeInstallDir ""
+        StrCpy $OrgUpgradeInstallMode ""
+        StrCpy $OrgUpgradeRegistryRoot ""
+        StrCpy $OrgUpgradeExe ""
       ${endif}
     FunctionEnd
     !define ORGTREE_UPGRADE_PAGE_DEFINED
@@ -1255,6 +1277,308 @@ orgtreeSilentElevateDone:
   Call orgtreeInstallerLog
 !macroend
 
+# ----------------------------------------------------- per-user -> all-users
+# When switching an existing per-user installation to all-users, the elevated
+# inner instance inherits the original user's HKCU installation record captured
+# in outer preInit. Before Prepare or Section "install" touches any files,
+# Setup verifies the old uninstaller exists, gracefully closes the per-user
+# tree (never reaching the uninstaller's stock Stop-Process -Force), removes
+# the per-user copy under the original user's token if alternate-admin UAC was
+# used (stopping cleanly before file copy on any failure), cleans leftover
+# per-user shortcuts, and rewrites or removes any HKCU Run entry pointing at
+# the old per-user Orgtree.exe.
+!macro orgtreePrevPerUserFunctions
+  Function orgtreeExtractExePath
+    Exch $R0
+    Push $R1
+    Push $R2
+    Push $R3
+    orgtreeExtractTrim:
+      StrCpy $R1 $R0 1
+      StrCmp $R1 " " 0 orgtreeExtractTrimDone
+      StrCpy $R0 $R0 "" 1
+      Goto orgtreeExtractTrim
+    orgtreeExtractTrimDone:
+    StrCpy $R1 $R0 1
+    StrCmp $R1 '"' 0 orgtreeExtractUnquoted
+    StrCpy $R0 $R0 "" 1
+    StrCpy $R2 0
+    orgtreeExtractQuoteLoop:
+      StrCpy $R3 $R0 1 $R2
+      StrCmp $R3 "" orgtreeExtractQuoteFail
+      StrCmp $R3 '"' orgtreeExtractQuoteFound
+      IntOp $R2 $R2 + 1
+      Goto orgtreeExtractQuoteLoop
+    orgtreeExtractQuoteFail:
+      StrCpy $R0 ""
+      Goto orgtreeExtractDone
+    orgtreeExtractQuoteFound:
+      StrCpy $R0 $R0 $R2
+      Goto orgtreeExtractDone
+    orgtreeExtractUnquoted:
+    StrCpy $R2 0
+    orgtreeExtractSwitchLoop:
+      StrCpy $R3 $R0 2 $R2
+      StrCmp $R3 "" orgtreeExtractDone
+      StrCmp $R3 " /" orgtreeExtractSwitchFound
+      IntOp $R2 $R2 + 1
+      Goto orgtreeExtractSwitchLoop
+    orgtreeExtractSwitchFound:
+      StrCpy $R0 $R0 $R2
+    orgtreeExtractDone:
+    Pop $R3
+    Pop $R2
+    Pop $R1
+    Exch $R0
+  FunctionEnd
+
+  Function orgtreeParentDir
+    Exch $R0
+    Push $R1
+    Push $R2
+    Push $R3
+    StrCpy $R1 0
+    StrLen $R2 $R0
+    orgtreeParentLoop:
+      IntOp $R1 $R1 + 1
+      IntCmp $R1 $R2 orgtreeParentNotFound 0 orgtreeParentNotFound
+      StrCpy $R3 $R0 1 -$R1
+      StrCmp $R3 "\" orgtreeParentFound
+      Goto orgtreeParentLoop
+    orgtreeParentNotFound:
+      StrCpy $R0 ""
+      Goto orgtreeParentDone
+    orgtreeParentFound:
+      StrCpy $R0 $R0 -$R1
+    orgtreeParentDone:
+    Pop $R3
+    Pop $R2
+    Pop $R1
+    Exch $R0
+  FunctionEnd
+
+  Function orgtreeCapturePrevPerUser
+    Push $0
+    Push $1
+    Push $2
+    !ifdef APP_ARM64
+      ${if} ${RunningX64}
+        SetRegView 64
+      ${endif}
+      ${if} ${IsNativeARM64}
+        SetRegView 64
+      ${endif}
+    !else
+      !ifdef APP_64
+        ${if} ${RunningX64}
+          SetRegView 64
+        ${endif}
+      !endif
+    !endif
+    StrCpy $OrgPrevPerUserDir ""
+    StrCpy $OrgPrevPerUserExe ""
+    StrCpy $OrgPrevPerUserUninstall ""
+    ReadRegStr $0 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+    ReadRegStr $1 HKCU "${UNINSTALL_REGISTRY_KEY}" UninstallString
+    !ifdef UNINSTALL_REGISTRY_KEY_2
+      ${if} $1 == ""
+        ReadRegStr $1 HKCU "${UNINSTALL_REGISTRY_KEY_2}" UninstallString
+      ${endif}
+    !endif
+    StrCpy $2 ""
+    ${if} $1 != ""
+      Push $1
+      Call orgtreeExtractExePath
+      Pop $2
+    ${endif}
+    ${if} $0 == ""
+    ${andif} $2 != ""
+      Push $2
+      Call orgtreeParentDir
+      Pop $0
+    ${endif}
+    ${if} $0 != ""
+      ClearErrors
+      GetFullPathName $OrgPrevPerUserDir $0
+      ${if} $OrgPrevPerUserDir == ""
+        StrCpy $OrgPrevPerUserDir $0
+      ${endif}
+      StrCpy $OrgPrevPerUserExe "$OrgPrevPerUserDir\${APP_EXECUTABLE_FILENAME}"
+      ${if} $2 != ""
+        ClearErrors
+        GetFullPathName $OrgPrevPerUserUninstall $2
+        ${if} $OrgPrevPerUserUninstall == ""
+          StrCpy $OrgPrevPerUserUninstall $2
+        ${endif}
+      ${endif}
+    ${endif}
+    Pop $2
+    Pop $1
+    Pop $0
+  FunctionEnd
+
+  Function orgtreeCheckPrevPerUserUninstallerAsUser
+    StrCpy $0 "0"
+    ${if} $OrgPrevPerUserUninstall != ""
+    ${andif} ${FileExists} "$OrgPrevPerUserUninstall"
+      StrCpy $0 "1"
+    ${endif}
+  FunctionEnd
+
+  Function orgtreeClosePrevPerUserExec
+    nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\installer-upgrade.ps1" -InstallDir "$OrgPrevPerUserDir" -ExecutablePath "$OrgPrevPerUserExe" -TimeoutSeconds 45 -EngineStopSeconds 150 -LogPath "$TEMP\orgtree-installer-upgrade.log"'
+    Pop $0
+    Pop $1
+    StrCpy $1 $1 640
+  FunctionEnd
+
+  Function orgtreeClosePrevPerUser
+  orgtreePrevPerUserCloseAttempt:
+    DetailPrint "Requesting a graceful shutdown of the existing per-user Orgtree..."
+    ${if} $OrgPrevPerUserAltAdmin == "1"
+      StrCpy $0 "not-run"
+      StrCpy $1 "original-user graceful shutdown helper did not run"
+      !insertmacro UAC_AsUser_Call Function orgtreeClosePrevPerUserExec ${UAC_SYNCREGISTERS}
+    ${else}
+      Call orgtreeClosePrevPerUserExec
+    ${endif}
+    ${if} $0 == "0"
+      DetailPrint "Previous per-user Orgtree is closed; continuing installation."
+      !insertmacro OrgLog "prev-peruser-closed" "the running per-user Orgtree confirmed a graceful shutdown"
+      Push "1"
+      Return
+    ${endif}
+    DetailPrint "Graceful shutdown of per-user Orgtree did not complete: $1"
+    !insertmacro OrgLog "prev-peruser-close-failed" "exit=$0; $1"
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Orgtree is still running or could not be verified as closed.$\r$\n$1$\r$\nRetry to request a graceful close again, or Cancel to leave the existing installation untouched." /SD IDCANCEL IDRETRY orgtreePrevPerUserCloseAttempt IDCANCEL orgtreePrevPerUserCloseCancel
+    Push "0"
+    Return
+  orgtreePrevPerUserCloseCancel:
+    !insertmacro OrgLog "prev-peruser-close-cancelled" "the user chose to leave the existing installation untouched"
+    Push "0"
+  FunctionEnd
+
+  Function orgtreeRemovePerUserShortcutsHere
+    SetShellVarContext current
+    !ifdef SHORTCUT_NAME
+      Delete "$DESKTOP\${SHORTCUT_NAME}.lnk"
+      Delete "$SMPROGRAMS\${SHORTCUT_NAME}.lnk"
+      !ifdef MENU_FILENAME
+        Delete "$SMPROGRAMS\${MENU_FILENAME}\${SHORTCUT_NAME}.lnk"
+        RMDir "$SMPROGRAMS\${MENU_FILENAME}"
+      !endif
+    !else
+      Delete "$DESKTOP\Orgtree.lnk"
+      Delete "$SMPROGRAMS\Orgtree.lnk"
+      Delete "$SMPROGRAMS\Orgtree\Orgtree.lnk"
+      RMDir "$SMPROGRAMS\Orgtree"
+    !endif
+    Delete "$SMPROGRAMS\Orgtree v2.lnk"
+    Delete "$SMPROGRAMS\Orgtree\Orgtree v2.lnk"
+  FunctionEnd
+
+  Function orgtreeUninstallPrevPerUserAsUser
+    ${if} $OrgPrevPerUserUninstall == ""
+    ${orifNot} ${FileExists} "$OrgPrevPerUserUninstall"
+      StrCpy $0 "1"
+      StrCpy $1 "uninstaller-missing"
+      Return
+    ${endif}
+    InitPluginsDir
+    ClearErrors
+    CopyFiles /SILENT "$OrgPrevPerUserUninstall" "$PLUGINSDIR\old-peruser-uninstaller.exe"
+    ${if} ${Errors}
+      ClearErrors
+      ExecWait '"$OrgPrevPerUserUninstall" /S /KEEP_APP_DATA /currentuser --updated _?=$OrgPrevPerUserDir' $0
+    ${else}
+      ClearErrors
+      ExecWait '"$PLUGINSDIR\old-peruser-uninstaller.exe" /S /KEEP_APP_DATA /currentuser --updated _?=$OrgPrevPerUserDir' $0
+      ${if} ${Errors}
+        ClearErrors
+        ExecWait '"$OrgPrevPerUserUninstall" /S /KEEP_APP_DATA /currentuser --updated _?=$OrgPrevPerUserDir' $0
+      ${endif}
+    ${endif}
+    ${if} ${Errors}
+      StrCpy $0 "1"
+      StrCpy $1 "uninstaller-launch-failed"
+      Return
+    ${endif}
+    ${if} $0 != 0
+      StrCpy $1 "uninstaller-exit-$0"
+      Return
+    ${endif}
+    !ifdef APP_ARM64
+      ${if} ${RunningX64}
+        SetRegView 64
+      ${endif}
+      ${if} ${IsNativeARM64}
+        SetRegView 64
+      ${endif}
+    !else
+      !ifdef APP_64
+        ${if} ${RunningX64}
+          SetRegView 64
+        ${endif}
+      !endif
+    !endif
+    ${if} ${FileExists} "$OrgPrevPerUserExe"
+      StrCpy $0 "1"
+      StrCpy $1 "exe-still-present"
+      Return
+    ${endif}
+    ReadRegStr $2 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+    ${if} $2 != ""
+      StrCpy $0 "1"
+      StrCpy $1 "registry-still-present"
+      Return
+    ${endif}
+    Call orgtreeRemovePerUserShortcutsHere
+    StrCpy $0 "0"
+    StrCpy $1 "ok"
+  FunctionEnd
+
+  Function orgtreeUpdatePrevPerUserRunExec
+    nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\update-peruser-run-entry.ps1" -OldExecutablePath "$OrgPrevPerUserExe" -NewExecutablePath "$R0"'
+    Pop $0
+    Pop $1
+    StrCpy $1 $1 640
+  FunctionEnd
+!macroend
+
+!ifndef BUILD_UNINSTALLER
+!ifndef ORGTREE_DEV_CHANNEL
+!macro customUnInstallCheckCurrentUser
+  StrCpy $2 ""
+  ${if} ${Errors}
+    StrCpy $2 "uninstaller-launch-failed"
+  ${endif}
+  ${if} $2 == ""
+  ${andif} $R0 != 0
+    StrCpy $2 "uninstaller-exit-$R0"
+  ${endif}
+  ${if} $2 == ""
+  ${andif} $OrgPrevPerUserDir != ""
+  ${andif} $OrgPrevPerUserAltAdmin != "1"
+    ${if} ${FileExists} "$OrgPrevPerUserExe"
+      StrCpy $2 "exe-still-present"
+    ${else}
+      ReadRegStr $3 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+      ${if} $3 != ""
+        StrCpy $2 "registry-still-present"
+      ${endif}
+    ${endif}
+  ${endif}
+  ${if} $2 != ""
+    !insertmacro OrgLog "prev-peruser-uninstall-failed" "current-user check failed ($2) for [$OrgPrevPerUserDir]"
+    Call orgtreeRestoreBootTasks
+    MessageBox MB_OK|MB_ICONSTOP "Setup could not remove the existing per-user Orgtree installation in $OrgPrevPerUserDir ($2).$\r$\nUninstall the per-user copy first, then run Setup again.$\r$\nNo all-users files were installed." /SD IDOK
+    SetErrorLevel 2
+    Quit
+  ${endif}
+!macroend
+!endif
+!endif
+
 !macro customHeader
   !ifndef BUILD_UNINSTALLER
     # OrgLogPath/OrgLogStage/OrgLogDetail are declared at the top of this file,
@@ -1339,6 +1663,7 @@ orgtreeSilentElevateDone:
       SectionEnd
     !else
     Var BootOperatorSid
+    !insertmacro orgtreePrevPerUserFunctions
     Function orgtreeRestoreBootTasks
       ${if} $OrgBootPending == "1"
         Push $0
@@ -1399,6 +1724,59 @@ orgtreeSilentElevateDone:
           SetErrorLevel 2
           Quit
         ${endif}
+        StrCpy $OrgPrevPerUserAltAdmin "0"
+        ${if} $OrgPrevPerUserDir != ""
+          ${if} ${UAC_IsInnerInstance}
+            nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "[Console]::Write([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)"'
+            Pop $0
+            Pop $OrgInnerSid
+            ${StrTrimNewLines} $OrgInnerSid $OrgInnerSid
+            ${if} $0 != 0
+              StrCpy $OrgInnerSid ""
+            ${endif}
+            ReadRegStr $2 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+            ${if} $2 != ""
+              Push $2
+              ClearErrors
+              GetFullPathName $2 $2
+              ${if} $2 == ""
+                Pop $2
+              ${else}
+                Pop $3
+              ${endif}
+            ${endif}
+            ${if} $OrgInnerSid == ""
+            ${orif} $BootOperatorSid == ""
+            ${orif} $OrgInnerSid != $BootOperatorSid
+            ${orif} $2 != $OrgPrevPerUserDir
+              StrCpy $OrgPrevPerUserAltAdmin "1"
+              !insertmacro OrgLog "prev-peruser-alt-admin" "elevated account [$OrgInnerSid] differs from operator [$BootOperatorSid] or inner HKCU [$2] != [$OrgPrevPerUserDir]"
+            ${endif}
+          ${endif}
+          # Verify the old per-user uninstaller exists BEFORE closing the app,
+          # touching boot tasks, or copying any files.
+          StrCpy $0 "0"
+          ${if} $OrgPrevPerUserAltAdmin == "1"
+            !insertmacro UAC_AsUser_Call Function orgtreeCheckPrevPerUserUninstallerAsUser ${UAC_SYNCREGISTERS}
+          ${else}
+            Call orgtreeCheckPrevPerUserUninstallerAsUser
+          ${endif}
+          ${if} $0 != "1"
+            !insertmacro OrgLog "prev-peruser-uninstaller-missing" "uninstaller [$OrgPrevPerUserUninstall] for [$OrgPrevPerUserDir] was not found; stopping before any change"
+            MessageBox MB_OK|MB_ICONSTOP "Setup found an existing per-user Orgtree installation in $OrgPrevPerUserDir, but its uninstaller could not be found.$\r$\nUninstall the per-user copy first, then run Setup again to install for all users.$\r$\nNothing has been changed." /SD IDOK
+            SetErrorLevel 2
+            Quit
+          ${endif}
+          # Gracefully close the prior per-user tree before Prepare and before
+          # any uninstaller runs so no path reaches stock Stop-Process -Force.
+          Call orgtreeClosePrevPerUser
+          Pop $0
+          ${if} $0 != "1"
+            !insertmacro OrgLog "exit" "stopped before boot preflight because the per-user Orgtree could not be confirmed closed; nothing was changed"
+            SetErrorLevel 2
+            Quit
+          ${endif}
+        ${endif}
         !insertmacro BootHelpers
         # Prepare restores its own partial suspension on failure. Only a
         # successful Prepare arms our exit hooks; a refused preflight must not
@@ -1408,6 +1786,24 @@ orgtreeSilentElevateDone:
         nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\register-boot-engine.ps1" -Action Prepare -InstallMode all -InstallDir "$INSTDIR" -OperatorSid "$BootOperatorSid"'
         !insertmacro BootResult
         StrCpy $OrgBootPending "1"
+        ${if} $OrgPrevPerUserDir != ""
+        ${andif} $OrgPrevPerUserAltAdmin == "1"
+          # Alternate-admin UAC: stock installSection.nsh checks the admin's
+          # HKCU instead of the original user's. Remove the original user's
+          # per-user copy under their token BEFORE Section "install" copies any
+          # all-users files; on any failure, roll back boot tasks and stop.
+          StrCpy $0 "not-run"
+          StrCpy $1 "original-user uninstaller helper did not run"
+          !insertmacro UAC_AsUser_Call Function orgtreeUninstallPrevPerUserAsUser ${UAC_SYNCREGISTERS}
+          ${if} $0 != "0"
+            !insertmacro OrgLog "prev-peruser-uninstall-failed" "alt-admin exit=$0; detail=$1; dir=[$OrgPrevPerUserDir]"
+            Call orgtreeRestoreBootTasks
+            MessageBox MB_OK|MB_ICONSTOP "Setup could not remove the existing per-user Orgtree installation in $OrgPrevPerUserDir ($1).$\r$\nUninstall the per-user copy first or run Setup from an administrator account, then try again.$\r$\nNo all-users files were installed." /SD IDOK
+            SetErrorLevel 2
+            Quit
+          ${endif}
+          !insertmacro OrgLog "prev-peruser-uninstalled" "removed original user's per-user install [$OrgPrevPerUserDir] via outer user token"
+        ${endif}
       ${endif}
     SectionEnd
     !endif
@@ -1516,6 +1912,22 @@ orgtreeSilentElevateDone:
   !endif
   !ifndef ORGTREE_DEV_CHANNEL
   ${if} $installMode == "all"
+    ${if} $OrgPrevPerUserDir != ""
+      ${if} $OrgPrevPerUserAltAdmin != "1"
+        Call orgtreeRemovePerUserShortcutsHere
+        SetShellVarContext all
+      ${endif}
+      StrCpy $R0 "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+      StrCpy $0 "not-run"
+      StrCpy $1 "per-user Run update helper did not run"
+      ${if} ${UAC_IsInnerInstance}
+        !insertmacro UAC_AsUser_Call Function orgtreeUpdatePrevPerUserRunExec ${UAC_SYNCREGISTERS}
+      ${else}
+        Call orgtreeUpdatePrevPerUserRunExec
+      ${endif}
+      StrCpy $1 $1 640
+      !insertmacro OrgLog "prev-peruser-run" "exit=$0; $1"
+    ${endif}
     !insertmacro BootHelpers
     StrCpy $OrgBootAction "Register"
     nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\register-boot-engine.ps1" -Action Register -InstallMode all -InstallDir "$INSTDIR" -DeferStart'

@@ -1154,6 +1154,140 @@ test('2H: negative control — fresh all-users install with no prior per-user co
   assert.equal(r.files.allSmLnkExists, true)
 })
 
+test('2I: orgtreeCapturePrevPerUser parses quoted/unquoted UninstallString and derives missing InstallLocation', {
+  skip: process.platform !== 'win32' ? 'Windows only' : false,
+}, (t) => {
+  const dir = makeTempFixture(t, 'orgtree-capture-prev-')
+  const source = readNsh()
+  const prevFns = rewriteForInertInstallFlow(extractMacro(source, 'orgtreePrevPerUserFunctions'))
+  const outFile = path.join(dir, 'capture-out.txt')
+  const nsi = `Unicode true
+!include LogicLib.nsh
+Name "Orgtree capture prev per-user fixture"
+OutFile "${path.join(dir, 'capture.exe')}"
+RequestExecutionLevel user
+SilentInstall silent
+!define APP_EXECUTABLE_FILENAME "Orgtree.exe"
+!define SHORTCUT_NAME "Orgtree"
+!define MENU_FILENAME "Orgtree"
+!define INSTALL_REGISTRY_KEY "Software\\com.maurdekye.orgtree.fixture"
+!define UNINSTALL_REGISTRY_KEY "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{fixture-scope}"
+!define UAC_SYNCREGISTERS 0x1
+!macro OrgLog stage detail
+!macroend
+!macro UAC_AsUser_Call type fn flags
+  Call \${fn}
+!macroend
+Var OrgPrevPerUserDir
+Var OrgPrevPerUserExe
+Var OrgPrevPerUserUninstall
+Var OrgPrevPerUserAltAdmin
+Var FixtureShellCtx
+Var FixtureCase
+Var FixtureActiveUser
+
+!macro FixtureNote text
+!macroend
+Function FixtureNsExec
+  Pop $R9
+  Push ""
+  Push "0"
+FunctionEnd
+Function FixtureExecWait
+  Pop $R9
+  Push "0"
+FunctionEnd
+Function FixtureDeleteShortcut
+  Pop $R9
+  Pop $R9
+FunctionEnd
+Function FixtureRmdirShortcut
+  Pop $R9
+  Pop $R9
+FunctionEnd
+Function FixtureReadHkcu
+  Exch $R8 ; val
+  Exch 1
+  Exch $R7 ; key
+  Push $R6
+  StrCpy $R6 ""
+  \${if} $FixtureCase == "quoted"
+    \${if} $R8 == "InstallLocation"
+      StrCpy $R6 "${dir}\\user a\\Orgtree"
+    \${elseif} $R8 == "UninstallString"
+      StrCpy $R6 '"${dir}\\user a\\Orgtree\\Uninstall Orgtree.exe" /currentuser'
+    \${endif}
+  \${elseif} $FixtureCase == "unquoted"
+    \${if} $R8 == "InstallLocation"
+      StrCpy $R6 "${dir}\\user b\\Orgtree"
+    \${elseif} $R8 == "UninstallString"
+      StrCpy $R6 "${dir}\\user b\\Orgtree\\Uninstall Orgtree.exe /currentuser"
+    \${endif}
+  \${elseif} $FixtureCase == "uninst-only"
+    \${if} $R8 == "UninstallString"
+      StrCpy $R6 '"${dir}\\user c\\Orgtree\\Uninstall Orgtree.exe" /currentuser'
+    \${endif}
+  \${elseif} $FixtureCase == "dir-only"
+    \${if} $R8 == "InstallLocation"
+      StrCpy $R6 "${dir}\\user d\\Orgtree"
+    \${endif}
+  \${endif}
+  Exch $R6
+  Exch 2
+  Pop $R8
+  Pop $R7
+FunctionEnd
+
+${prevFns}
+!insertmacro orgtreePrevPerUserFunctions
+
+Section
+  FileOpen $R9 "${outFile}" w
+  StrCpy $FixtureCase "quoted"
+  Call orgtreeCapturePrevPerUser
+  FileWrite $R9 "quoted|$OrgPrevPerUserDir|$OrgPrevPerUserExe|$OrgPrevPerUserUninstall$\\r$\\n"
+  StrCpy $FixtureCase "unquoted"
+  Call orgtreeCapturePrevPerUser
+  FileWrite $R9 "unquoted|$OrgPrevPerUserDir|$OrgPrevPerUserExe|$OrgPrevPerUserUninstall$\\r$\\n"
+  StrCpy $FixtureCase "uninst-only"
+  Call orgtreeCapturePrevPerUser
+  FileWrite $R9 "uninst-only|$OrgPrevPerUserDir|$OrgPrevPerUserExe|$OrgPrevPerUserUninstall$\\r$\\n"
+  StrCpy $FixtureCase "dir-only"
+  Call orgtreeCapturePrevPerUser
+  FileWrite $R9 "dir-only|$OrgPrevPerUserDir|$OrgPrevPerUserExe|$OrgPrevPerUserUninstall$\\r$\\n"
+  StrCpy $FixtureCase "none"
+  Call orgtreeCapturePrevPerUser
+  FileWrite $R9 "none|$OrgPrevPerUserDir|$OrgPrevPerUserExe|$OrgPrevPerUserUninstall$\\r$\\n"
+  FileClose $R9
+SectionEnd
+`
+  const ran = compileAndRun(dir, 'capture', nsi)
+  assert.equal(ran.status, 0)
+  const rows = Object.fromEntries(
+    fs.readFileSync(outFile, 'utf8')
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => {
+        const [k, d, e, u] = line.split('|')
+        return [k, { dir: d, exe: e, uninst: u }]
+      }),
+  )
+  assert.equal(rows.quoted.dir.toLowerCase(), path.join(dir, 'user a', 'Orgtree').toLowerCase())
+  assert.equal(rows.quoted.exe.toLowerCase(), path.join(dir, 'user a', 'Orgtree', 'Orgtree.exe').toLowerCase())
+  assert.equal(rows.quoted.uninst.toLowerCase(), path.join(dir, 'user a', 'Orgtree', 'Uninstall Orgtree.exe').toLowerCase())
+
+  assert.equal(rows.unquoted.uninst.toLowerCase(), path.join(dir, 'user b', 'Orgtree', 'Uninstall Orgtree.exe').toLowerCase())
+
+  assert.equal(rows['uninst-only'].dir.toLowerCase(), path.join(dir, 'user c', 'Orgtree').toLowerCase())
+  assert.equal(rows['uninst-only'].exe.toLowerCase(), path.join(dir, 'user c', 'Orgtree', 'Orgtree.exe').toLowerCase())
+  assert.equal(rows['uninst-only'].uninst.toLowerCase(), path.join(dir, 'user c', 'Orgtree', 'Uninstall Orgtree.exe').toLowerCase())
+
+  assert.equal(rows['dir-only'].dir.toLowerCase(), path.join(dir, 'user d', 'Orgtree').toLowerCase())
+  assert.equal(rows['dir-only'].uninst, '')
+
+  assert.deepEqual(rows.none, { dir: '', exe: '', uninst: '' })
+})
+
 // ---------------------------------------------------------------------------
 // GROUP 3: Isolated PowerShell 5.1 tests for tools/update-peruser-run-entry.ps1
 // (in-memory registry table — ZERO live registry reads or writes)

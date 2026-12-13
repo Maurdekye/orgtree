@@ -97,6 +97,10 @@ ${variables}
   StrCmp "1" "1" \`\${_t}\` \`\${_f}\`
 !macroend
 !define UAC_IsAdmin \`"" Fixture_UAC_IsAdmin ""\`
+!macro _Fixture_UAC_IsInnerInstance _a _b _t _f
+  StrCmp "0" "1" \`\${_t}\` \`\${_f}\`
+!macroend
+!define UAC_IsInnerInstance \`"" Fixture_UAC_IsInnerInstance ""\`
 ${macro('orgtreeUpgradeFunctions')}
 ${macro('customWelcomePage')}
 ${macro('customFinishPage')}

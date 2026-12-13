@@ -59,6 +59,12 @@ const tokenProbeStub = `!ifndef UAC_IsAdmin
   StrCmp "1" "1" \`\${_t}\` \`\${_f}\`
 !macroend
 !define UAC_IsAdmin \`"" Fixture_UAC_IsAdmin ""\`
+!endif
+!ifndef UAC_IsInnerInstance
+!macro _Fixture_UAC_IsInnerInstance _a _b _t _f
+  StrCmp "0" "1" \`\${_t}\` \`\${_f}\`
+!macroend
+!define UAC_IsInnerInstance \`"" Fixture_UAC_IsInnerInstance ""\`
 !endif`
 
 const nsi = `!include LogicLib.nsh
@@ -87,6 +93,10 @@ ${logStub}
   StrCmp "1" "1" \`\${_t}\` \`\${_f}\`
 !macroend
 !define UAC_IsAdmin \`"" UAC_IsAdmin ""\`
+!macro _UAC_IsInnerInstance _a _b _t _f
+  StrCmp "0" "1" \`\${_t}\` \`\${_f}\`
+!macroend
+!define UAC_IsInnerInstance \`"" UAC_IsInnerInstance ""\`
 !macro UAC_RunElevated
   StrCpy $0 "0"
   StrCpy $1 "2"
