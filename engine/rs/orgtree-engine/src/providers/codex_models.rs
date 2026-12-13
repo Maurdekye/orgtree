@@ -51,8 +51,10 @@ async fn request(
 
 /// Same model/list source as 3.x, including hidden rows and pagination. This
 /// reads capabilities only: no thread, agent turn or inference is started.
+/// `codex_home = None` probes `~/.codex`; `Some(home)` sets `CODEX_HOME` for
+/// a registered OpenAI account.
 #[logged]
-pub async fn probe(exe: &Path) -> Result<Capabilities> {
+pub async fn probe(exe: &Path, codex_home: Option<&Path>) -> Result<Capabilities> {
     let mut cmd = Command::new(exe);
     cmd.arg("app-server")
         .stdin(std::process::Stdio::piped())
@@ -74,6 +76,9 @@ pub async fn probe(exe: &Path) -> Result<Capabilities> {
         {
             cmd.env_remove(&k);
         }
+    }
+    if let Some(home) = codex_home {
+        cmd.env("CODEX_HOME", home);
     }
     crate::winproc::no_window(&mut cmd);
     crate::winproc::own_group(&mut cmd);

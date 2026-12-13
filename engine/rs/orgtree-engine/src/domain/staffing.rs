@@ -409,7 +409,7 @@ fn quick_preview_models(engine: &Engine, org_slug: &str, request: bool, org_defa
     runnable_tiers(engine, org_slug)
         .into_iter()
         .filter_map(|t| {
-            let mut m = json!({ "tier": t.tier, "seat": t.seat, "efforts": t.efforts, "version_efforts": t.version_efforts });
+            let mut m = json!({ "tier": t.tier, "seat": t.seat, "provider": t.provider, "efforts": t.efforts, "version_efforts": t.version_efforts });
             if !request {
                 let accounts = if accountless(t.provider) { Vec::new() } else { eligible_accounts(engine, &t.tier, org_slug) };
                 let signed_in = host_for(engine, org_slug, &t.tier, t.provider)
@@ -479,8 +479,14 @@ fn quick_selection(body: &Value) -> Value {
     selection
 }
 
+/// Every Codex model has effort levels; when Codex capability discovery is empty,
+/// accept the five standard levels (`catalog::EFFORTS`, never `persistent`) that
+/// Quick staff offers in the desktop menu.
 #[logged]
 fn quick_staff_effort_allowed(info: &Offer, effort: &str) -> bool {
+    if info.efforts.is_empty() && info.provider == catalog::OPENAI {
+        return catalog::EFFORTS.contains(&effort);
+    }
     info.efforts.contains(&effort)
 }
 

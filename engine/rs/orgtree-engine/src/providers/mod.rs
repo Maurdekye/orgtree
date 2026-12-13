@@ -384,6 +384,107 @@ pub async fn discover(engine: &Arc<Engine>) {
     refresh_status(engine, status_refresh::Scope::All).await;
 }
 
+/// First enabled, signed-in registered OpenAI account's `CODEX_HOME`, used when
+/// the primary `~/.codex` login is signed out or its capability probe fails.
+#[logged]
+fn codex_fallback_home(engine: &Engine) -> Option<(String, PathBuf)> {
+    let safe = crate::mailhub::safe_start();
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let root = safe.then(|| canon(&engine.cfg.data_root));
+    engine
+        .accounts
+        .view()
+        .all()
+        .into_iter()
+        .find_map(|a| {
+            if a.provider != catalog::OPENAI
+                || crate::accounts::is_ambient(a)
+                || !a.enabled
+                || a.is_apikey()
+                || a.auth == "signed_out"
+                || a.auth == "unauthenticated"
+            {
+                return None;
+            }
+            let dir = a.config_dir.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+            if crate::accounts::ambient_dir(catalog::OPENAI, Some(dir)) {
+                return None;
+            }
+            let path = PathBuf::from(dir);
+            if let Some(root) = &root {
+                if !canon(&path).starts_with(root) {
+                    return None;
+                }
+            }
+            if !codex_identity(Some(&path)).0 {
+                return None;
+            }
+            Some((a.id.clone(), path))
+        })
+}
+
+/// Probe Codex model capabilities (`efforts` and `fast_modes`): try the primary
+/// `~/.codex` login when signed in; if primary is signed out or its probe fails,
+/// fall back to the first enabled, signed-in registered OpenAI account
+/// (`CODEX_HOME = config_dir`).
+#[logged]
+async fn probe_codex_capabilities(
+    engine: &Engine,
+    exe: &Path,
+    primary_connected: bool,
+) -> (
+    std::collections::BTreeMap<String, Vec<String>>,
+    std::collections::BTreeMap<String, String>,
+    Option<String>,
+) {
+    let primary_err = if primary_connected {
+        match codex_models::probe(exe, None).await {
+            Ok(capabilities) if !capabilities.efforts.is_empty() => {
+                return (capabilities.efforts, capabilities.fast_modes, None);
+            }
+            Ok(_) => Some("Codex model/list returned no models".to_string()),
+            Err(e) => Some(e.to_string()),
+        }
+    } else {
+        None
+    };
+    if let Some((account_id, fallback_dir)) = codex_fallback_home(engine) {
+        match codex_models::probe(exe, Some(&fallback_dir)).await {
+            Ok(capabilities) if !capabilities.efforts.is_empty() => {
+                tracing::info!(
+                    account = %account_id,
+                    primary_connected,
+                    "Codex capability discovery used registered OpenAI account fallback"
+                );
+                return (capabilities.efforts, capabilities.fast_modes, None);
+            }
+            Ok(_) => {
+                let msg = match primary_err {
+                    Some(e) => format!(
+                        "Codex model capabilities unavailable: {e}; fallback {account_id}: Codex model/list returned no models"
+                    ),
+                    None => format!(
+                        "Codex model capabilities unavailable (fallback {account_id}): Codex model/list returned no models"
+                    ),
+                };
+                return (Default::default(), Default::default(), Some(msg));
+            }
+            Err(e) => {
+                let msg = match primary_err {
+                    Some(pe) => format!("Codex model capabilities unavailable: {pe}; fallback {account_id}: {e}"),
+                    None => format!("Codex model capabilities unavailable (fallback {account_id}): {e}"),
+                };
+                return (Default::default(), Default::default(), Some(msg));
+            }
+        }
+    }
+    let err = match primary_err {
+        Some(e) => format!("Codex model capabilities unavailable: {e}"),
+        None => "Codex model capabilities unavailable: primary login is signed out".to_string(),
+    };
+    (Default::default(), Default::default(), Some(err))
+}
+
 /// Same checks as periodic discovery, shared with explicit refresh and login verification.
 #[logged]
 pub async fn refresh_status(engine: &Arc<Engine>, scope: status_refresh::Scope) {
@@ -417,17 +518,10 @@ async fn discover_status(engine: &Arc<Engine>, scope: status_refresh::Scope) {
         st.codex_efforts_error = None;
         if let Some((p, src)) = locate_codex() {
             let (connected, email, kind) = codex_identity(None);
-            if connected {
-                match codex_models::probe(&p).await {
-                    Ok(capabilities) => {
-                        st.codex_efforts = capabilities.efforts;
-                        st.codex_fast_modes = capabilities.fast_modes;
-                    },
-                    Err(e) => st.codex_efforts_error = Some(format!("Codex model capabilities unavailable: {e}")),
-                }
-            } else {
-                st.codex_efforts_error = Some("Codex model capabilities unavailable: primary login is signed out".into());
-            }
+            let (efforts, fast_modes, error) = probe_codex_capabilities(engine, &p, connected).await;
+            st.codex_efforts = efforts;
+            st.codex_fast_modes = fast_modes;
+            st.codex_efforts_error = error;
             st.codex =
                 CliStatus { installed: true, version: version_of(&p).await, path: Some(p), source: src, connected, email, kind };
         }
