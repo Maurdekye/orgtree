@@ -430,22 +430,107 @@ async fn header_usage_openai_credits_require_fresh_signed_in_evidence() {
         "stale credits row must keep amount with stale provenance: {}", s2.text);
     prior = s2.record.unwrap();
 
-    // 3. Stale explicit observed_at (900s ago) or invalid/future observed_at even with fresh cache entry.
+    // 3a. Just-inserted reading with explicit 900s-old provider observed_at must display
+    //     that measurement timestamp and stale freshness in Observed, matching State.
+    let stale_ts = iso(Utc::now() - chrono::Duration::seconds(900));
+    let mut stale_obs_doc = funded_doc.clone();
+    stale_obs_doc["observed_at"] = json!(stale_ts);
+    engine.usage.put(&key, &stale_obs_doc);
+    let (stale_obs_board, _) = turn_board(&engine, "openai", None, "sol", "synthetic-header-fixture");
+    let wb_stale: Vec<&str> = stale_obs_board
+        .lines()
+        .find(|l| l.starts_with("openai/primary* | 7 d |"))
+        .unwrap_or("")
+        .split(" | ")
+        .collect();
+    let cb_stale: Vec<&str> = stale_obs_board
+        .lines()
+        .find(|l| l.starts_with("openai/primary* | credits |"))
+        .unwrap_or("")
+        .split(" | ")
+        .collect();
+    assert_eq!(wb_stale.len(), 7, "7 d board row columns: {stale_obs_board}");
+    assert_eq!(cb_stale.len(), 7, "credits board row columns: {stale_obs_board}");
+    assert!(
+        wb_stale[5].starts_with(&stale_ts) && wb_stale[5].contains("(15m, stale)") && !wb_stale[5].contains("fresh"),
+        "7 d Observed column must use explicit 900s-old measurement time and stale freshness: {stale_obs_board}"
+    );
+    assert_eq!(wb_stale[6], "limited", "7 d must stay limited on stale observed_at: {stale_obs_board}");
+    assert_eq!(cb_stale[3], "12,345", "credits amount kept on stale observed_at: {stale_obs_board}");
+    assert!(
+        cb_stale[5].starts_with(&stale_ts) && cb_stale[5].contains("(15m, stale)") && !cb_stale[5].contains("fresh"),
+        "credits Observed column must use explicit 900s-old measurement time and stale freshness: {stale_obs_board}"
+    );
+    assert_eq!(cb_stale[6], "stale", "credits State must be stale on 900s-old observed_at: {stale_obs_board}");
+
+    // 3b. Just-inserted reading with explicit fresh provider observed_at (120s ago) must display
+    //     that measurement timestamp (not cache insertion time) and fresh/ok state.
+    let fresh_ts = iso(Utc::now() - chrono::Duration::seconds(120));
+    let mut fresh_obs_doc = funded_doc.clone();
+    fresh_obs_doc["observed_at"] = json!(fresh_ts);
+    engine.usage.put(&key, &fresh_obs_doc);
+    let (fresh_obs_board, _) = turn_board(&engine, "openai", None, "sol", "synthetic-header-fixture");
+    let wb_fresh: Vec<&str> = fresh_obs_board
+        .lines()
+        .find(|l| l.starts_with("openai/primary* | 7 d |"))
+        .unwrap_or("")
+        .split(" | ")
+        .collect();
+    let cb_fresh: Vec<&str> = fresh_obs_board
+        .lines()
+        .find(|l| l.starts_with("openai/primary* | credits |"))
+        .unwrap_or("")
+        .split(" | ")
+        .collect();
+    assert!(
+        cb_fresh.len() == 7 && cb_fresh[5].starts_with(&fresh_ts) && cb_fresh[5].contains("(2m, fresh)"),
+        "credits Observed column must use explicit fresh measurement time: {fresh_obs_board}"
+    );
+    assert_eq!(cb_fresh[6], "ok", "fresh explicit observed_at credits row must be ok: {fresh_obs_board}");
+    assert_eq!(wb_fresh.get(6).copied(), Some("ok (extra credits)"), "fresh explicit observed_at 7 d must be ok (extra credits): {fresh_obs_board}");
+
+    // 3c. Just-inserted reading with explicitly invalid or future observed_at must stay unknown
+    //     in both Observed and credits State (never manufacturing fresh insertion time or stale).
     for bad_obs in [
-        json!(iso(Utc::now() - chrono::Duration::seconds(900))),
         json!("not-a-timestamp"),
+        Value::Null,
         json!(iso(Utc::now() + chrono::Duration::seconds(60))),
     ] {
-        let mut stale_obs = funded_doc.clone();
-        stale_obs["observed_at"] = bad_obs.clone();
-        engine.usage.put(&key, &stale_obs);
+        let mut bad_obs_doc = funded_doc.clone();
+        bad_obs_doc["observed_at"] = bad_obs.clone();
+        engine.usage.put(&key, &bad_obs_doc);
         let (board, _) = turn_board(&engine, "openai", None, "sol", "synthetic-header-fixture");
-        let wb = board.lines().find(|l| l.starts_with("openai/primary* | 7 d |")).unwrap_or("");
-        let cb = board.lines().find(|l| l.starts_with("openai/primary* | credits |")).unwrap_or("");
-        assert!(wb.ends_with("| limited") && !wb.contains("ok (extra credits)"),
-            "bad/stale observed_at {bad_obs} must not override to ok (extra credits): {board}");
-        assert!(cb.contains("| credits | - | 12,345 | - |") && cb.ends_with("| stale"),
-            "bad/stale observed_at {bad_obs} must keep historical credits visible as stale: {board}");
+        let wb: Vec<&str> = board
+            .lines()
+            .find(|l| l.starts_with("openai/primary* | 7 d |"))
+            .unwrap_or("")
+            .split(" | ")
+            .collect();
+        let cb: Vec<&str> = board
+            .lines()
+            .find(|l| l.starts_with("openai/primary* | credits |"))
+            .unwrap_or("")
+            .split(" | ")
+            .collect();
+        assert_eq!(wb.len(), 7, "7 d columns for bad/future observed_at {bad_obs}: {board}");
+        assert_eq!(cb.len(), 7, "credits columns for bad/future observed_at {bad_obs}: {board}");
+        assert_eq!(
+            wb[5], "- (unknown)",
+            "7 d Observed column must be unknown for invalid/future observed_at {bad_obs}: {board}"
+        );
+        assert_eq!(
+            wb[6], "limited",
+            "invalid/future observed_at {bad_obs} must not override 7 d to ok (extra credits): {board}"
+        );
+        assert_eq!(cb[3], "12,345", "credits amount kept for invalid/future observed_at {bad_obs}: {board}");
+        assert_eq!(
+            cb[5], "- (unknown)",
+            "credits Observed column must be unknown for invalid/future observed_at {bad_obs}: {board}"
+        );
+        assert_eq!(
+            cb[6], "unknown",
+            "credits State must be unknown for invalid/future observed_at {bad_obs}: {board}"
+        );
     }
 
     // 4. Refresh back to fresh -> restores ok (extra credits) and ok credits state.
@@ -493,7 +578,7 @@ async fn header_usage_openai_credits_require_fresh_signed_in_evidence() {
     assert!(creg.contains("| credits | - | 12,345 | - |") && creg.ends_with("| signed out"),
         "signed_out registered account must keep historical credits visible as signed out: {reg_board}");
 
-    // 8. Claude extra usage keeps historical amount visible with stale / signed out provenance.
+    // 8. Claude extra usage keeps historical amount visible with stale / unknown / signed out provenance.
     let claude_k = claude_key(None);
     let claude_doc = json!({
         "available": true,
@@ -505,6 +590,38 @@ async fn header_usage_openai_credits_require_fresh_signed_in_evidence() {
     let ce_stale = claude_stale.lines().find(|l| l.starts_with("claude/primary* | extra usage |")).unwrap_or("");
     assert!(ce_stale.contains("$12.40 of $50.00") && ce_stale.ends_with("| stale"),
         "stale Claude extra usage must keep amount with stale state: {claude_stale}");
+
+    let claude_stale_ts = iso(Utc::now() - chrono::Duration::seconds(900));
+    let mut claude_stale_obs = claude_doc.clone();
+    claude_stale_obs["observed_at"] = json!(claude_stale_ts);
+    engine.usage.put(&claude_k, &claude_stale_obs);
+    let (claude_obs_stale, _) = turn_board(&engine, "claude", None, "opus", "synthetic-header-fixture");
+    let ce_obs_stale: Vec<&str> = claude_obs_stale
+        .lines()
+        .find(|l| l.starts_with("claude/primary* | extra usage |"))
+        .unwrap_or("")
+        .split(" | ")
+        .collect();
+    assert!(
+        ce_obs_stale.len() == 7 && ce_obs_stale[5].starts_with(&claude_stale_ts) && ce_obs_stale[5].contains(", stale)"),
+        "Claude extra usage Observed column must use explicit 900s-old timestamp and stale freshness: {claude_obs_stale}"
+    );
+    assert_eq!(ce_obs_stale[6], "stale", "Claude extra usage State must be stale: {claude_obs_stale}");
+
+    let mut claude_bad_obs = claude_doc.clone();
+    claude_bad_obs["observed_at"] = json!("invalid-ts");
+    engine.usage.put(&claude_k, &claude_bad_obs);
+    let (claude_obs_unk, _) = turn_board(&engine, "claude", None, "opus", "synthetic-header-fixture");
+    let ce_obs_unk: Vec<&str> = claude_obs_unk
+        .lines()
+        .find(|l| l.starts_with("claude/primary* | extra usage |"))
+        .unwrap_or("")
+        .split(" | ")
+        .collect();
+    assert!(
+        ce_obs_unk.len() == 7 && ce_obs_unk[5] == "- (unknown)" && ce_obs_unk[6] == "unknown",
+        "Claude extra usage with invalid observed_at must report unknown provenance: {claude_obs_unk}"
+    );
 
     engine.usage.put(&claude_k, &claude_doc);
     engine.usage.auth.pin().insert(claude_k.clone(), AuthEvidence { at: Instant::now(), required: Some(true) });

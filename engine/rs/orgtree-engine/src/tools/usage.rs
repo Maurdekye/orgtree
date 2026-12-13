@@ -727,15 +727,69 @@ mod tests {
         assert_eq!(raw_out["credits"]["balance"], 42.5);
         assert_eq!(raw_out["windows"][1]["state"], "limited");
 
-        // 7. Registered OpenAI account with auth="signed_out" (or "unauthenticated") and fresh funded cache.
+        // 7. Registered OpenAI account with auth="signed_out" (or "unauthenticated") and fresh funded cache
+        //    must report available=false, reason="signed_out" while preserving cached credits, freshness,
+        //    observation timestamp, and spent plan state (usage-query contract).
         for bad_auth in ["signed_out", "unauthenticated"] {
             let mut acc = signed_out_reg.clone();
             acc.auth = bad_auth.into();
             let reg_lane = openai_lane("openai-1", signed_out_reg.config_dir.as_deref(), Some(acc));
             engine.usage.retain_last_good(&reg_lane.key, funded_doc.clone());
-            let reg_out = row(&engine, &reg_lane, "openai/primary", &Selection::default(), None);
-            assert_eq!(reg_out["credits"]["balance"], 42.5, "historical credits kept for {bad_auth}");
-            assert_eq!(reg_out["windows"][1]["state"], "limited", "registered {bad_auth} must not override to ok (extra credits): {reg_out}");
+            let computed = auth_required(&engine, &reg_lane);
+            assert_eq!(
+                computed,
+                Some(true),
+                "registered {bad_auth} lane must report auth_required=Some(true)"
+            );
+            for passed_auth in [None, computed] {
+                let reg_out = row(&engine, &reg_lane, "openai/primary", &Selection::default(), passed_auth);
+                assert_eq!(
+                    reg_out["available"], false,
+                    "registered {bad_auth} row must be unavailable (passed_auth={passed_auth:?}): {reg_out}"
+                );
+                assert_eq!(
+                    reg_out["reason"], "signed_out",
+                    "registered {bad_auth} row must report reason=signed_out (passed_auth={passed_auth:?}): {reg_out}"
+                );
+                assert_eq!(
+                    reg_out["freshness"], "fresh",
+                    "registered {bad_auth} row must keep measurement freshness: {reg_out}"
+                );
+                assert!(
+                    reg_out["observed_at"].is_string(),
+                    "registered {bad_auth} row must keep observed_at: {reg_out}"
+                );
+                assert_eq!(
+                    reg_out["credits"],
+                    json!({"has_credits": true, "unlimited": false, "balance": 42.5, "unit": "credits"}),
+                    "historical credits kept for {bad_auth}"
+                );
+                assert_eq!(
+                    reg_out["windows"][1]["limited"], true,
+                    "spent plan limited flag kept for {bad_auth}"
+                );
+                assert_eq!(
+                    reg_out["windows"][1]["state"], "limited",
+                    "registered {bad_auth} must not override to ok (extra credits): {reg_out}"
+                );
+            }
         }
+
+        // 8. Native primary lane when its ambient registry alias is marked signed_out / unauthenticated.
+        let mut signed_out_ambient = ambient_alias.clone();
+        signed_out_ambient.auth = "signed_out".into();
+        engine.accounts.replace_for_tests(vec![signed_out_ambient, signed_out_reg]);
+        engine.usage.retain_last_good(&lane.key, funded_doc);
+        assert_eq!(
+            auth_required(&engine, &lane),
+            Some(true),
+            "signed_out ambient alias must mark primary auth_required=Some(true)"
+        );
+        let amb_out = row(&engine, &lane, "openai/primary", &Selection::default(), None);
+        assert_eq!(amb_out["available"], false, "signed_out ambient alias must mark primary unavailable: {amb_out}");
+        assert_eq!(amb_out["reason"], "signed_out", "signed_out ambient alias must set reason=signed_out: {amb_out}");
+        assert_eq!(amb_out["freshness"], "fresh");
+        assert_eq!(amb_out["credits"]["balance"], 42.5);
+        assert_eq!(amb_out["windows"][1]["state"], "limited");
     }
 }
