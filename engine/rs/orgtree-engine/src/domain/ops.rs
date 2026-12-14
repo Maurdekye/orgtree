@@ -5338,6 +5338,10 @@ async fn pending_actor(tx: &Transaction<'_>, org: i64, intent: &Value) -> Result
 mod chain_depth_tests;
 
 #[cfg(test)]
+#[path = "ops/switch_effort_tests.rs"]
+mod switch_effort_tests;
+
+#[cfg(test)]
 mod hire_at_limit_pg_tests {
     use super::*;
     use crate::accounts::{AccountInfo, Accounts};

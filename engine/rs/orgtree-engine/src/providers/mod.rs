@@ -1798,6 +1798,14 @@ pub(crate) fn agy_models_recheck_due(engine: &Engine) -> bool {
 }
 
 #[cfg(test)]
+pub(crate) fn seed_agy_models_for_tests(engine: &Engine, ids: Vec<String>) {
+    agy_auth::catalog_test_metadata(engine, Ok(Some(agy_auth::Stamp(1))));
+    agy_auth::record_catalog_identity(engine, agy_auth::Stamp(1), Some("synthetic-test@example.invalid"));
+    let cat = agy_models::Catalog { ids, identity: agy_auth::catalog_identity(engine) };
+    apply_agy_model_read(engine, Ok(cat));
+}
+
+#[cfg(test)]
 mod agy_model_refresh_tests;
 #[cfg(test)]
 mod claude_offer_tests;
