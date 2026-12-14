@@ -282,6 +282,19 @@ publishes port 7430 on host loopback only and stores the data root in a named
 volume mounted at `/data`. With no configured token, read its first-start stderr
 in the container log. Keep the volume when replacing the container.
 
+**PID 1 init and zombie reaping.** A container's PID 1 is responsible for
+reaping orphaned subprocesses (for example, `git` or shell helpers whose
+intermediate parent exited first inside agent CLIs or watchdogs). Without an
+init process as PID 1, those exited processes accumulate as `<defunct>` zombies
+until the container hits its process limit and agents fail to spawn commands.
+Both official images (`standalone/Dockerfile` and `standalone/agents/Dockerfile`)
+run `/usr/bin/tini -s --` as PID 1 (without `-g`, so `SIGTERM` still goes only
+to `orgtree-engine` for clean agent and PostgreSQL shutdown), and
+`standalone/docker-compose.yml` sets `init: true`. If you run an older image or
+a custom entrypoint without `tini`, add `init: true` under the service in your
+`docker-compose.yml` (or pass `--init` to `docker run`) and recreate the
+container (`docker compose up -d`).
+
 The build includes embedded glossary pages, charters, templates and the
 Changelog's release list and notes. Its context allowlist excludes dependency
 installs, build targets and the checkout outside the engine and docs folders.

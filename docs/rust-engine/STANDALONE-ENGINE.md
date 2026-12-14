@@ -66,7 +66,14 @@ curl -H "Authorization: Bearer <token>" http://127.0.0.1:<port from the ready li
 Docker: `standalone/Dockerfile` + `standalone/docker-compose.yml` provide a
 multi-stage Rust build; the runtime image carries PostgreSQL, binds
 `0.0.0.0` **inside** the container with the compose file publishing to
-`127.0.0.1` only, `/data` volume, token from the environment. The image build
+`127.0.0.1` only, `/data` volume, token from the environment. Both Dockerfiles
+wrap their entrypoint with `/usr/bin/tini -s --` (and `standalone/docker-compose.yml`
+sets `init: true`) so orphaned grandchildren (e.g. `git` or shell helpers from
+agent CLIs/watchdogs) are reaped as PID 1 instead of exhausting the container's
+process limit. `-s` avoids non-PID-1 warnings when an operator also enables
+`init: true` / `--init`, and omitting `-g` forwards `SIGTERM` only to
+`orgtree-engine` so graceful agent shutdown (including Codex/Muse durable kill
+records), mail hub stop and `pg_ctl stop -m fast` stay in order. The image build
 and synthetic Linux/amd64 runtime are verified below, along with a separate
 direct Ubuntu WSL run. Real provider sign-in remains unverified.
 

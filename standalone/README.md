@@ -43,6 +43,11 @@ cd standalone && ORGTREE_STANDALONE_TOKEN=<32+ chars> docker compose up -d
 
 First run with no token configured generates one into
 `<data>/standalone-token` and prints it to stderr (the container log) once.
+Both Dockerfiles run `/usr/bin/tini -s --` as PID 1 (and `docker-compose.yml`
+sets `init: true`) so orphaned subprocesses are reaped while `SIGTERM` still
+reaches `orgtree-engine` directly for clean shutdown; on an older image, add
+`init: true` to the compose service (or `--init` to `docker run`) and recreate
+the container.
 
 The build embeds the glossary, charters, organization templates and the
 Changelog's release list and notes; its Dockerfile-specific context allowlist

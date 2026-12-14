@@ -143,7 +143,14 @@ Standalone engines run organizations in per-org **headless mode** by default
 
 Current migrations require PostgreSQL 16 or later; the Docker runtime includes
 PostgreSQL 17. Migrations apply automatically when a newer engine starts and there is no automatic reverse migration: an older engine is not guaranteed to open a newer data root, so back up the data volume (container stopped) before every upgrade if going back may be needed. Repository Docker assets use one persistent `/data` volume, bind inside the
-container and publish to host loopback in the supplied compose file. The
+container and publish to host loopback in the supplied compose file. Both
+images wrap their entrypoint with `/usr/bin/tini -s --` (without `-g`, so
+`SIGTERM` reaches `orgtree-engine` directly for clean agent and PostgreSQL
+shutdown) and `standalone/docker-compose.yml` sets `init: true` so orphaned
+subprocesses (such as `git` from agent CLIs or watchdogs) are reaped instead of
+filling the container's process table; on older images or custom entrypoints,
+add `init: true` to the compose service (or `--init` to `docker run`) and
+recreate the container. The
 build embeds the glossary, charters, templates and the Changelog's release list
 and notes, with an allowlisted build context excluding generated
 targets/dependencies.
