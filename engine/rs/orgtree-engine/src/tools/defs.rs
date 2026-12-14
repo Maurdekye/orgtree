@@ -432,6 +432,22 @@ fn message_meta() -> Value {
         "options": { "type": "array", "minItems": 2, "maxItems": 10, "items": { "type": "string" },
                      "description": "kind question to @net: addresses only: 2-10 preset answers (one line each, up to 100 characters). Hubchat shows them as buttons under the question; the answer comes back as mail with \"Answer: <option>\". The person can also reply in their own words, or skip (a reply with no text). Their first answer or skip is final: to ask again, send a new question" },
         "multiple": { "type": "boolean", "description": "with options: they may pick more than one" },
+        "answers": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": {
+                "type": "object",
+                "required": ["reply"],
+                "additionalProperties": false,
+                "properties": {
+                    "reply": { "type": "string", "minLength": 1, "maxLength": 200, "description": "mail ID of a received @net: question card named in reply_to or replies" },
+                    "picked": { "type": "array", "minItems": 1, "maxItems": 10, "items": { "type": "string" }, "description": "exact option labels picked (1 on single-choice, 1-10 distinct on multi-select)" },
+                    "skip": { "type": "boolean", "description": "true to skip the question card (requires empty body; cannot combine with picked)" }
+                }
+            },
+            "description": "Hubchat question card answers on mail to one @net: contact only: [{reply, picked}] or [{reply, skip: true}]. Sends Hubchat meta.answers and fallback prefix; body holds optional note text (empty when skipping)."
+        },
         "tags": { "type":"array", "maxItems":8, "items":{"type":"string","minLength":1,"maxLength":32}, "description":"Optional custom tags, only on mail to the user; up to 8, case-insensitive. Example: alpha build." },
         "thread": { "type": "string", "description": "Mail to one @net: contact only: the hub thread it goes into (its name). A reply stays in its mail's thread without it." },
         "jobs": { "type": "array", "maxItems": 1000, "items": { "type": "string" },
@@ -1944,6 +1960,7 @@ mod mail_shape_tests {
             { "type": "string" },
             { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 10 },
         ], "description": "agent name, 'user', '@org:<slug>' or '@net:<slug>'; or a list of up to 10 of them" });
+        let meta = message_meta();
         let mut message = json!({
             "name": "orgtree_message",
             "description": format!("{MESSAGE_DESC}\nGuide: orgtree-tool-message."),
@@ -1962,11 +1979,12 @@ mod mail_shape_tests {
                 "options": { "type": "array", "minItems": 2, "maxItems": 10, "items": { "type": "string" },
                              "description": "kind question to @net: addresses only: 2-10 preset answers (one line each, up to 100 characters). Hubchat shows them as buttons under the question; the answer comes back as mail with \"Answer: <option>\". The person can also reply in their own words, or skip (a reply with no text). Their first answer or skip is final: to ask again, send a new question" },
                 "multiple": { "type": "boolean", "description": "with options: they may pick more than one" },
+                // "answers": USER 2026-12-14 md9a6749b878c + m771222695ed3 (docket agents-answer-hubchat-question-cards-the-same-wa)
+                "answers": meta["answers"],
                 "tags": { "type":"array", "maxItems":8, "items":{"type":"string","minLength":1,"maxLength":32}, "description":"Optional custom tags, only on mail to the user; up to 8, case-insensitive. Example: alpha build." },
             }, "required": ["to"] },
             "_meta": { "anthropic/alwaysLoad": true },
         });
-        let meta = message_meta();
         message["inputSchema"]["properties"]["reply_to"] = meta["reply_to"].clone();
         message["inputSchema"]["properties"]["replies"] = meta["replies"].clone();
         // "thread" (USER 2026-12-03 m3bdf028e3871, plan section 4.4: mail to one @net: contact goes into a hub thread) sits
@@ -2427,9 +2445,10 @@ mod builder_stack_tests {
         let got_props=got["inputSchema"]["properties"]["metadata"]["properties"].as_object().unwrap();
         let mut ordered=serde_json::Map::new();
         for k in got_props.keys() {
-            // "thread": USER 2026-12-03 m3bdf028e3871 (docket implement-threads-mail-hub-2-7-0-hubchat-1-6-0-o, plan section 4.4), added
-            // after the capture like the four batch fields; no captured field changed for it
-            let v=if ["jobs","rows","jobs_file","batch_key","thread"].contains(&k.as_str()) { got_props[k].clone() } else { want_props.get(k).cloned().expect("captured message field") };
+            // "thread": USER 2026-12-03 m3bdf028e3871 (docket implement-threads-mail-hub-2-7-0-hubchat-1-6-0-o, plan section 4.4),
+            // "answers": USER 2026-12-14 md9a6749b878c + m771222695ed3 (docket agents-answer-hubchat-question-cards-the-same-wa),
+            // added after the capture like the four batch fields; no captured field changed for them
+            let v=if ["jobs","rows","jobs_file","batch_key","thread","answers"].contains(&k.as_str()) { got_props[k].clone() } else { want_props.get(k).cloned().expect("captured message field") };
             ordered.insert(k.clone(),v);
         }
         message["inputSchema"]["properties"]["metadata"]["properties"]=serde_json::Value::Object(ordered);

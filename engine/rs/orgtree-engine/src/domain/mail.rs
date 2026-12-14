@@ -327,6 +327,8 @@ pub struct Outgoing {
     /// The hub thread a message to an `@net:` contact goes out in (`domain/hub_threads.rs`; USER 2026-12-03
     /// m3bdf028e3871): None is the answered mail's thread, or the main conversation.
     pub thread: Option<String>,
+    /// Structured Hubchat question-card answers (`net_cards::CardAnswer`; USER 2026-12-14 `md9a6749b878c` + `m771222695ed3`).
+    pub answers: Vec<crate::net::cards::CardAnswer>,
 }
 
 #[logged]
@@ -357,6 +359,7 @@ impl Outgoing {
             megaphone: None,
             forward: None,
             thread: None,
+            answers: Vec::new(),
         }
     }
 
@@ -464,12 +467,15 @@ pub(crate) async fn send_with_notices(engine: &Arc<Engine>, org_id: i64, mut out
     }
     let to = out.to.trim().trim_start_matches('@').to_string();
     one_time_recipient(out.one_time, &to)?;
-    if out.body.trim().is_empty() && out.attachments.is_empty() {
+    if out.body.trim().is_empty() && out.attachments.is_empty() && out.answers.is_empty() {
         refuse!(BadRequest, "a message needs a body");
     }
     if to.starts_with("org:") || to.starts_with("net:") || out.to.starts_with("@org:") || out.to.starts_with("@net:") {
         if out.urgent {refuse!(BadRequest,"urgent is only for the user or an agent currently in Do Not Disturb");}
-        return Box::pin(crate::domain::orginbox::send_extern(engine, org_id, &out)).await;
+        return crate::util::boxed(|| crate::domain::orginbox::send_extern(engine, org_id, &out)).await;
+    }
+    if !out.answers.is_empty() {
+        refuse!(BadRequest, "answers are only for Hubchat question cards from a @net: contact");
     }
     let mut client = engine.db.get().await?;
     if !explicit_event {
@@ -570,7 +576,7 @@ pub(crate) async fn send_with_notices(engine: &Arc<Engine>, org_id: i64, mut out
             if out.urgent {refuse!(BadRequest,"urgent is only for the user or an agent currently in Do Not Disturb");}
             drop(client);
             out.to = address;
-            return Box::pin(crate::domain::orginbox::send_extern(engine, org_id, &out)).await;
+            return crate::util::boxed(|| crate::domain::orginbox::send_extern(engine, org_id, &out)).await;
         }
         refuse!(NotFound, "no agent named {to} in this organization; nothing was sent");
     };

@@ -64,6 +64,9 @@ fn spec(args: &Value) -> Result<Spec> {
     if args.get("options").is_some_and(|v| !v.is_null()) || args["multiple"].as_bool() == Some(true) {
         crate::refuse!(BadRequest, "options are for Hubchat questions; a batch goes to a project queue");
     }
+    if args.get("answers").is_some_and(|v| !v.is_null()) {
+        crate::refuse!(BadRequest, "answers are for Hubchat question cards; a batch goes to a project queue");
+    }
     if args["urgent"].as_bool() == Some(true) {
         crate::refuse!(BadRequest, "urgent needs an agent currently in Do Not Disturb; a batch goes to a project queue");
     }
@@ -637,6 +640,7 @@ pub(super) async fn submit(
         attachments: Vec::new(),
         reply: None,
         replies: Vec::new(),
+        answers: Vec::new(),
         client_op: None,
     };
     let mut outcomes: BTreeMap<usize, Outcome> = rendered.rejected.into_iter().map(|(r, why)| (r, Outcome::Rejected(why))).collect();

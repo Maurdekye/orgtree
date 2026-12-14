@@ -1246,7 +1246,8 @@ async fn publish_inbound(engine: &Arc<Engine>, p: &Part, hub_id: &str, addr: &st
     // not take is no thread, and the message is the main conversation's
     let thread = m["thread"].as_str().filter(|t| crate::domain::hub_threads::valid_name(t));
     let kind = m["kind"].as_str();
-    let fresh = crate::domain::orginbox::deliver_inbound_maybe_staged(engine, p.org_id, &format!("@net:{from}"), &body, kind, attachments, mid, hub_id, &references, thread, incoming_id).await?;
+    let hub_question = cards::inbound_question_meta(kind, m.get("meta"));
+    let fresh = crate::domain::orginbox::deliver_inbound_maybe_staged(engine, p.org_id, &format!("@net:{from}"), &body, kind, hub_question.as_ref(), attachments, mid, hub_id, &references, thread, incoming_id).await?;
     if incoming_id.is_some() && !fresh {
         return Ok(());
     }
@@ -1338,7 +1339,8 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
                         (SELECT prev.hub FROM ot.org_inbox prev
                           WHERE prev.org_id = i.org_id AND prev.peer = i.peer
                             AND prev.hub_thread = i.hub_thread AND prev.dir = 'in' AND prev.hub IS NOT NULL
-                          ORDER BY prev.id DESC LIMIT 1) AS last_in_hub
+                          ORDER BY prev.id DESC LIMIT 1) AS last_in_hub,
+                        answers
                    FROM ot.org_inbox i
                   WHERE dir = 'out' AND state = 'queued' AND org_id = ANY($1)
                     AND NOT EXISTS (SELECT 1 FROM ot.org_inbox earlier WHERE earlier.org_id=i.org_id AND earlier.peer=i.peer
@@ -1554,32 +1556,28 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
 #[logged]
 fn outgoing_payload(row: &tokio_postgres::Row, net_id: &str, from: &str, attachments: Vec<String>, thread_ref: Option<&str>) -> Result<Value> {
     let at: chrono::DateTime<chrono::Utc> = row.get(4);
+    let raw_body: String = row.get(3);
+    let kind: String = row.get(8);
+    let first: Option<Value> = row.get(9);
+    let list = row.try_get::<_, Value>("replies").ok();
+    let quotes = crate::domain::replies::snapshots(first.as_ref(), list.as_ref());
+    let answers: Vec<cards::CardAnswer> = row
+        .try_get::<_, Option<Value>>("answers")
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    let (wire_body, meta) = cards::wire_payload(&kind, &raw_body, &quotes, &answers)?;
     let mut payload = json!({ "id": net_id, "to": row.get::<_, String>(2).trim_start_matches("@net:"),
-        "body": row.get::<_, String>(3), "kind": row.get::<_, String>(8),
+        "body": wire_body, "kind": kind,
         "sent_at": crate::util::iso(at), "from": from, "attachments": attachments });
     // a reply names the hub id of the message it answers (when that came
     // over a hub); the hub carries it to the recipient
-    if let Some(answers) = row.get::<_, Option<Value>>(9).as_ref().and_then(|q| q["net_id"].as_str()) {
-        payload["reply_to"] = json!(answers);
+    if let Some(reply_net_id) = first.as_ref().and_then(|q| q["net_id"].as_str()) {
+        payload["reply_to"] = json!(reply_net_id);
     }
-    // a question with preset answers: the list in its body, as the meta
-    // Hubchat shows as buttons (a hub without that feature drops the key)
-    if let Some(meta) = cards::meta(&row.get::<_, String>(8), &row.get::<_, String>(3)) {
+    if let Some(meta) = meta {
         payload["meta"] = meta;
-    }
-    let first=row.get::<_,Option<Value>>(9);
-    let list=row.try_get::<_,Value>("replies").ok();
-    let quotes=crate::domain::replies::snapshots(first.as_ref(),list.as_ref());
-    if quotes.len()>1 {
-        let (body,meta)=crate::domain::replies::wire(&row.get::<_,String>(3),&quotes)?;
-        payload["body"]=json!(body);
-        if let Some(meta)=meta {
-            if payload["meta"].is_object() { for (k,v) in meta.as_object().unwrap() { payload["meta"][k]=v.clone(); } }
-            else { payload["meta"]=meta; }
-        }
-    }
-    if payload.get("meta").is_some_and(|m| serde_json::to_vec(m).map_or(true,|b| b.len()>crate::domain::replies::META_MAX)) {
-        crate::refuse!(BadRequest,"combined question/reply metadata exceeds 4096 bytes");
     }
     // A message in a hub thread names the thread, and `POST /api/threads/send` takes it there (`net/threads.rs`;
     // USER 2026-12-03 m3bdf028e3871). The name is all a hub is told: who handles the thread inside this org never
@@ -1723,6 +1721,7 @@ pub async fn queue(
     attachments: &[Value],
     reply_to: Option<&Value>,
     replies: &[Value],
+    answers: &[cards::CardAnswer],
     job: Option<&crate::domain::orginbox::JobReply<'_>>,
     via_weak: bool,
     thread: Option<&crate::domain::hub_threads::SendPlan>,
@@ -1756,17 +1755,14 @@ pub async fn queue(
             "no organization @net:{peer} is registered on any hub this organization uses (a new registration appears within a minute; orgtree_list_orgs lists the known ones)"
         );
     }
-    let quotes=crate::domain::replies::snapshots(reply_to,Some(&json!(replies)));
-    let (wire_body,reply_meta)=crate::domain::replies::wire(body,&quotes)?;
-    let mut meta=cards::meta(kind,body).unwrap_or(json!({}));
-    if let Some(reply_meta)=reply_meta { for (k,v) in reply_meta.as_object().unwrap() { meta[k]=v.clone(); } }
-    if serde_json::to_vec(&meta)?.len()>crate::domain::replies::META_MAX { crate::refuse!(BadRequest,"combined question/reply metadata exceeds 4096 bytes"); }
-    if !attachments.is_empty() || quotes.len()>1 {
+    let quotes = crate::domain::replies::snapshots(reply_to, Some(&json!(replies)));
+    let (wire_body, _) = cards::wire_payload(kind, body, &quotes, answers)?;
+    if !attachments.is_empty() || quotes.len() > 1 || !answers.is_empty() {
         let limit = attachment_limit(engine, org_id, peer).await?;
         for a in attachments { limit.check(a["bytes"].as_u64().unwrap_or(0))?; }
         limit.check_message(wire_body.len() as u64, attachments.iter().map(|a| a["bytes"].as_u64().unwrap_or(0)).sum())?;
     }
-    queue_row(engine, org_id, peer, body, by, sender, kind, attachments, reply_to, replies, job, via_weak, thread).await
+    queue_row(engine, org_id, peer, body, by, sender, kind, attachments, reply_to, replies, answers, job, via_weak, thread).await
 }
 
 /// Persist only; callers perform the transport/audience checks first.
@@ -1783,6 +1779,7 @@ async fn queue_row(
     attachments: &[Value],
     reply_to: Option<&Value>,
     replies: &[Value],
+    answers: &[cards::CardAnswer],
     job: Option<&crate::domain::orginbox::JobReply<'_>>,
     via_weak: bool,
     thread: Option<&crate::domain::hub_threads::SendPlan>,
@@ -1836,23 +1833,30 @@ async fn queue_row(
             (refs, of)
         }
     };
+    let answers_json = crate::util::pg_json(&serde_json::to_value(answers)?).into_owned();
+    let copy_body = if answers.is_empty() {
+        body.to_string()
+    } else {
+        let quotes = crate::domain::replies::snapshots(reply_to, Some(&json!(replies)));
+        cards::wire_payload(kind, body, &quotes, answers).map(|(b, _)| b).unwrap_or_else(|_| body.to_string())
+    };
     let row = tx
         .query_one(
             // `thread_refs` & `thread_of`: read above; the drain sends the row only as that thread (second batch, finding 2)
-            "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, by_name, state, state_at, net_id, attachments, kind, reply_to, thread_of, sender_agent_id, sender_generation, replies, via_job, via_weak, hub_thread, via_thread_weak, thread_refs)
-             VALUES ($1, $2, 'out', $3, $4, $5, 'queued', now(), $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) RETURNING id",
-            &[&uid, &org_id, &to, &crate::util::pg_text(body).as_ref(), &by, &net_id, &crate::util::pg_json(&Value::Array(attachments.to_vec())).as_ref(), &kind, &reply, &thread_of, &sender_id, &sender_generation, &json!(replies), &via_job, &via_weak, &hub_thread, &thread_weak, &thread_refs],
+            "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, by_name, state, state_at, net_id, attachments, kind, reply_to, thread_of, sender_agent_id, sender_generation, replies, via_job, via_weak, hub_thread, via_thread_weak, thread_refs, answers)
+             VALUES ($1, $2, 'out', $3, $4, $5, 'queued', now(), $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19) RETURNING id",
+            &[&uid, &org_id, &to, &crate::util::pg_text(body).as_ref(), &by, &net_id, &crate::util::pg_json(&Value::Array(attachments.to_vec())).as_ref(), &kind, &reply, &thread_of, &sender_id, &sender_generation, &json!(replies), &via_job, &via_weak, &hub_thread, &thread_weak, &thread_refs, &answers_json],
         )
         .await?;
     let ids = transfers::plan(&tx, org_id, row.get(0), "", "", attachments).await?;
     let copied = match thread {
-        Some(plan) => crate::domain::hub_threads::copy_to_binder(&*tx, org_id, plan, by, sender_id, &uid, body, attachments).await?,
+        Some(plan) => crate::domain::hub_threads::copy_to_binder(&*tx, org_id, plan, by, sender_id, &uid, &copy_body, attachments).await?,
         // the main conversation: with several holders allowed, the other agent holders get a passive copy of a
         // holder's send (USER 2026-12-05 m8d0e03a58e71)
         None => {
             let raw: Value = tx.query_one("SELECT settings FROM ot.orgs WHERE id = $1", &[&org_id]).await?.get(0);
             let multi = crate::feed::groups::effective_settings(&raw, &engine.settings.defaults())["org_inbox_multi_holder"].as_bool().unwrap_or(false);
-            crate::domain::orginbox::copy_to_holders(&*tx, org_id, multi, &to, by, sender_id, &uid, body, attachments).await?
+            crate::domain::orginbox::copy_to_holders(&*tx, org_id, multi, &to, by, sender_id, &uid, &copy_body, attachments).await?
         }
     };
     crate::domain::mention_navigation::record_org_mail(&*tx,org_id,&uid,body).await?;
@@ -1873,10 +1877,10 @@ async fn queue_row(
 pub async fn rig_outgoing(engine: &Engine, org_id: i64, kind: &str, body: &str, replies:Option<&Value>) -> Result<Value> {
     anyhow::ensure!(crate::rig::active(), "rig mode required");
     let quotes=replies.and_then(Value::as_array).cloned().unwrap_or_default();
-    let (uid, _, _) = queue_row(engine, org_id, "peer.rig", body, "agent", None, kind, &[], quotes.first(), &quotes, None, false, None).await?;
+    let (uid, _, _) = queue_row(engine, org_id, "peer.rig", body, "agent", None, kind, &[], quotes.first(), &quotes, &[], None, false, None).await?;
     let client = engine.db.get().await?;
     let row = client.query_one(
-        "SELECT id,org_id,peer,body,at,attachments,net_id,last_err,kind,reply_to,replies FROM ot.org_inbox WHERE uid=$1", &[&uid],
+        "SELECT id,org_id,peer,body,at,attachments,net_id,last_err,kind,reply_to,replies,answers FROM ot.org_inbox WHERE uid=$1", &[&uid],
     ).await?;
     outgoing_payload(&row, &row.get::<_, String>(6), "sender.rig", vec![], None)
 }

@@ -273,6 +273,9 @@ pub fn entry(r: &Value) -> Value {
     }
     let all = super::replies::value(r.get("reply_to"),r.get("replies"));
     if all.as_array().is_some_and(|a| !a.is_empty()) { o.insert("replies".into(),all); }
+    if let Some(a) = r.get("answers").filter(|v| v.as_array().is_some_and(|x| !x.is_empty())) {
+        o.insert("answers".into(), a.clone());
+    }
     // the hub thread the row lies in (absent: the main conversation; USER 2026-12-03 m3bdf028e3871)
     if let Some(t) = r.get("hub_thread").filter(|v| v.is_string()) {
         o.insert("thread".into(), t.clone());
@@ -306,6 +309,9 @@ pub fn sent_entry(r: &Value) -> Value {
     if let Some(q) = r.get("reply_to").filter(|v| v.is_object()) { o.insert("reply_to".into(), q.clone()); }
     let all = super::replies::value(r.get("reply_to"), r.get("replies"));
     if all.as_array().is_some_and(|a| !a.is_empty()) { o.insert("replies".into(), all); }
+    if let Some(a) = r.get("answers").filter(|v| v.as_array().is_some_and(|x| !x.is_empty())) {
+        o.insert("answers".into(), a.clone());
+    }
     // the hub thread it went out in (absent: the main conversation)
     if let Some(t) = r.get("hub_thread").filter(|v| v.is_string()) { o.insert("thread".into(), t.clone()); }
     Value::Object(o)
@@ -521,7 +527,7 @@ pub async fn send_extern(engine: &Arc<Engine>, org_id: i64, out: &Outgoing) -> R
         // D10: the reply remembers its job (written in the queueing transaction itself, after the right is re-checked
         // there), so the peer's answer can route back into the worker's thread (D13)
         let job_reply = match (&via_job, &out.from) { (Some(job), From::Agent { id, .. }) => Some(JobReply { agent: *id, job: job.as_str(), out }), _ => None };
-        let (uid, to, transfer_ids) = crate::net::queue(engine, org_id, peer, &out.body, &by, sender, &out.kind, &out.attachments, out.reply_to.as_ref(), &out.replies, job_reply.as_ref(), via_weak, plan.as_ref()).await?;
+        let (uid, to, transfer_ids) = crate::util::boxed(|| crate::net::queue(engine, org_id, peer, &out.body, &by, sender, &out.kind, &out.attachments, out.reply_to.as_ref(), &out.replies, &out.answers, job_reply.as_ref(), via_weak, plan.as_ref())).await?;
         // which thread it went out in, and whether anyone is listening there (empty for the main conversation)
         let thread_note = match &plan { Some(p) => super::hub_threads::sent_note(engine, org_id, p).await, None => String::new() };
         // the spark ends at the thread's node for mail in a thread, at the mailbox otherwise
@@ -541,6 +547,9 @@ pub async fn send_extern(engine: &Arc<Engine>, org_id: i64, out: &Outgoing) -> R
             },
             deferred: false,
         });
+    }
+    if !out.answers.is_empty() {
+        crate::refuse!(BadRequest, "answers are only for Hubchat question cards from a @net: contact");
     }
     let (sender_agent, sender_gen) = match &out.from { From::Agent { id, generation, .. } => (Some(*id), Some(*generation)), _ => (None, None) };
     let slug = to.strip_prefix("org:").unwrap_or(to).trim();
@@ -1307,7 +1316,7 @@ pub async fn deliver_inbound_replies(engine: &Arc<Engine>, org_id:i64, peer:&str
 #[logged]
 pub async fn deliver_inbound_in(engine: &Arc<Engine>, org_id:i64, peer:&str, body:&str,
     attachments:Vec<Value>, net_id:&str, hub:&str, references:&[String], thread:Option<&str>) -> Result<bool> {
-    deliver_inbound_maybe_staged(engine, org_id, peer, body, None, attachments, net_id, hub, references, thread, None).await
+    deliver_inbound_maybe_staged(engine, org_id, peer, body, None, None, attachments, net_id, hub, references, thread, None).await
 }
 
 /// `deliver_inbound_in` that also verifies a staged `ot.net_incoming` row is still live under `admit`
@@ -1315,7 +1324,7 @@ pub async fn deliver_inbound_in(engine: &Arc<Engine>, org_id:i64, peer:&str, bod
 #[allow(clippy::too_many_arguments)]
 #[logged]
 pub(crate) async fn deliver_inbound_maybe_staged(engine: &Arc<Engine>, org_id:i64, peer:&str, body:&str,
-    kind:Option<&str>, attachments:Vec<Value>, net_id:&str, hub:&str, references:&[String], thread:Option<&str>, incoming_id:Option<&str>) -> Result<bool> {
+    kind:Option<&str>, hub_question:Option<&Value>, attachments:Vec<Value>, net_id:&str, hub:&str, references:&[String], thread:Option<&str>, incoming_id:Option<&str>) -> Result<bool> {
     let kind = normalize_inbound_kind(kind);
     let Some(org) = engine.orgs.by_id(org_id) else { return Ok(false) };
     // The org row serializes mode changes, extraction and publication.
@@ -1351,8 +1360,8 @@ pub(crate) async fn deliver_inbound_maybe_staged(engine: &Arc<Engine>, org_id:i6
         // `thread_refs` and `thread_of`: WHICH thread the mail came in, as the hub that brought it knows it now
         // (the poller takes thread mail only once that hub's catalog is whole): an answer to this row goes into
         // that thread only, surviving hub turnover while another hub still holds the same logical `thread_of`.
-        "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, kind, attachments, net_id, hub, reply_to, replies, hub_thread, thread_refs, thread_of)
-         SELECT $1, $2, 'in', $3, $4, $11, $5, $6, $7, $8, $9, $10::text,
+        "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, kind, hub_question, attachments, net_id, hub, reply_to, replies, hub_thread, thread_refs, thread_of)
+         SELECT $1, $2, 'in', $3, $4, $11, $12, $5, $6, $7, $8, $9, $10::text,
                 (SELECT jsonb_build_object(t.hub, t.hub_ref) FROM ot.hub_threads t
                   WHERE t.org_id = $2 AND t.hub = $7 AND t.peer = $3 AND t.name = $10::text AND t.hub_ref <> ''),
                 (SELECT NULLIF(t.thread_of, '') FROM ot.hub_threads t
@@ -1360,7 +1369,8 @@ pub(crate) async fn deliver_inbound_maybe_staged(engine: &Arc<Engine>, org_id:i6
           WHERE NOT EXISTS (SELECT 1 FROM ot.org_inbox WHERE org_id=$2 AND dir='in' AND net_id=$6)",
         &[&mention_mail_uid, &org_id, &peer, &crate::util::pg_text(body).as_ref(),
           &crate::util::pg_json(&Value::Array(attachments.clone())).as_ref(), &net_id, &hub,
-          &crate::util::pg_json_option(&stored).as_ref(), &json!(quotes), &thread, &kind],
+          &crate::util::pg_json_option(&stored).as_ref(), &json!(quotes), &thread, &kind,
+          &hub_question.map(|v| crate::util::pg_json(v).into_owned())],
     ).await?;
     if n == 0 { return Ok(false); }
     let (published, held) = publish_new(engine,&tx,org_id,&mention_mail_uid).await?;

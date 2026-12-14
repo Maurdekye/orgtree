@@ -58,6 +58,8 @@ pub(super) struct Letter {
     pub(super) attachments: Vec<Value>,
     pub(super) reply: Option<Value>,
     pub(super) replies: Vec<Value>,
+    /// Structured Hubchat question-card answers (`net_cards::CardAnswer`).
+    pub(super) answers: Vec<crate::net::cards::CardAnswer>,
     /// Batch jobs only: the derived idempotency stamp (mailbatch::client_op).
     pub(super) client_op: Option<String>,
     /// The hub thread this mail goes into (USER 2026-12-03 m3bdf028e3871, plan section 4.4): mail to one `@net:` contact only.
@@ -127,7 +129,7 @@ async fn message_impl(engine:&Arc<Engine>,caller:&Caller,args:&Value,force_notic
             crate::refuse!(BadRequest, "a project broadcast cannot carry a batch");
         }
         let batch_notice = args["notice"].as_bool().unwrap_or(false);
-        return super::mailbatch::submit(engine, me, &to, single, args, kind, batch_notice, one_time, tags).await;
+        return crate::util::boxed(|| super::mailbatch::submit(engine, me, &to, single, args, kind, batch_notice, one_time, tags)).await;
     }
     // a question to a Hubchat address may carry preset answers: a numbered
     // list in the body, which the hub payload turns into the buttons Hubchat
@@ -165,43 +167,77 @@ async fn message_impl(engine:&Arc<Engine>,caller:&Caller,args:&Value,force_notic
     if attachments.len() > 10 { crate::refuse!(BadRequest, "at most 10 attachments"); }
     // a hub thread with one @net: contact; `send_one` refuses any other recipient, `domain::hub_threads::plan_send` decides the right
     let thread = arg_str(args, "thread").map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+    // Structured Hubchat question-card answers (USER 2026-12-14 md9a6749b878c + m771222695ed3):
+    // validated in full before attachment staging or queuing.
+    let raw_answers = match args.get("answers").filter(|v| !v.is_null()) {
+        Some(v) => {
+            if force_notice {
+                crate::refuse!(BadRequest, "orgtree_send_notice does not take answers; use orgtree_message to answer Hubchat question cards");
+            }
+            if broadcast {
+                crate::refuse!(BadRequest, "a project broadcast cannot carry Hubchat question answers");
+            }
+            if !single {
+                let all_net = list.as_ref().is_some_and(|l| l.iter().all(|t| t.trim().trim_start_matches('@').starts_with("net:")));
+                if all_net {
+                    crate::refuse!(BadRequest, "answers require a single @net: recipient (the sender of the question card)");
+                }
+                crate::refuse!(BadRequest, "answers are only for Hubchat question cards from a single @net: contact");
+            }
+            if !to.trim().trim_start_matches('@').starts_with("net:") {
+                crate::refuse!(BadRequest, "answers are only for Hubchat question cards from a @net: contact");
+            }
+            let parsed = crate::net::cards::parse_answers_arg(v)?;
+            if args.get("reply_to").filter(|x| !x.is_null()).is_none() && args.get("replies").filter(|x| !x.is_null()).is_none() {
+                crate::refuse!(BadRequest, "answers require reply_to or replies naming every answered question card");
+            }
+            Some(parsed)
+        }
+        None => None,
+    };
     let mut letter = Letter {
         thread,
         tags, me, body, kind: kind.to_string(), urgent_reason, attachments, reply: None, replies: Vec::new(),
+        answers: Vec::new(),
         notice: force_notice || args["notice"].as_bool().unwrap_or(false),
         one_time,
         client_op: None,
     };
     let reply_to = args.get("reply_to").filter(|v| !v.is_null());
     let replies = args.get("replies").filter(|v| !v.is_null());
-    if replies.is_some() || reply_to.is_some_and(Value::is_object) {
+    if replies.is_some() || reply_to.is_some_and(Value::is_object) || raw_answers.is_some() {
         let targets = crate::domain::replies::targets(reply_to, replies)?;
         let org = engine.orgs.by_id(letter.me.org_id).ok_or_else(|| anyhow::anyhow!("organization not open"))?;
         // Resolve every source before admitting any recipient's delivery. Only
         // identity fields are accepted; quote prose always comes from storage.
         for target in targets {
-            letter.replies.push(resolve_tool_reply_target(engine, &org, &letter.me, caller, &target).await?);
+            letter.replies.push(crate::util::boxed(|| resolve_tool_reply_target(engine, &org, &letter.me, caller, &target)).await?);
         }
         letter.reply = letter.replies.first().cloned();
+    }
+    if let Some(parsed) = raw_answers {
+        letter.answers = crate::util::boxed(|| resolve_tool_answers(engine, &letter.me, &to, &letter.body, &letter.replies, &parsed)).await?;
+        // Preflight Hubchat wire metadata size (<= 4096 bytes) before staging attachments or queueing.
+        let _ = crate::net::cards::wire_payload(&letter.kind, &letter.body, &letter.replies, &letter.answers)?;
     }
     if single {
         if broadcast && letter.replies.is_empty() {
             if let Some(r)=arg_str(args,"reply_to") {
-                letter.reply=Some(mail::agent_reply_quote(engine,letter.me.org_id,letter.me.id,&letter.me.name,r).await?);
+                letter.reply=Some(crate::util::boxed(|| mail::agent_reply_quote(engine,letter.me.org_id,letter.me.id,&letter.me.name,r)).await?);
             }
         }
         let direct_reply=if !broadcast && letter.replies.is_empty() {arg_str(args,"reply_to")}else{None};
-        let d = send_one(engine, &letter, &to, !broadcast, direct_reply).await?;
+        let d = crate::util::boxed(|| send_one(engine, &letter, &to, !broadcast, direct_reply)).await?;
         return Ok(Done { text: d.text, card: Some(json!({ "mail": { "id": d.uid, "to": d.box_name, "transfer_ids": d.transfer_ids } })), blocks: vec![] });
     }
     if let Some(r) = arg_str(args, "reply_to").filter(|_| letter.replies.is_empty()) {
-        letter.reply = Some(mail::agent_reply_quote(engine, letter.me.org_id, letter.me.id, &letter.me.name, r).await?);
+        letter.reply = Some(crate::util::boxed(|| mail::agent_reply_quote(engine, letter.me.org_id, letter.me.id, &letter.me.name, r)).await?);
     }
     let list = list.unwrap_or_default();
     let mut lines = Vec::new();
     let mut mails = Vec::new();
     for to in &list {
-        match send_one(engine, &letter, to, false, None).await {
+        match crate::util::boxed(|| send_one(engine, &letter, to, false, None)).await {
             Ok(d) => {
                 lines.push(format!("- {to}: {}", d.text));
                 mails.push(json!({ "id": d.uid, "to": d.box_name, "transfer_ids": d.transfer_ids }));
@@ -254,7 +290,7 @@ fn list_notes(letter: &Letter, list: &[String]) -> Vec<String> {
 
 /// What a message tool's `metadata` may hold: every argument but `body`.
 /// The last four turn a send into a batch (mailbatch::BATCH_KEYS).
-const META_KEYS: &[&str] = &["to", "kind", "notice", "one_time", "attachments", "urgent", "urgent_reason", "reply_to", "replies", "options", "multiple", "tags", "thread", "jobs", "rows", "jobs_file", "batch_key"];
+const META_KEYS: &[&str] = &["to", "kind", "notice", "one_time", "attachments", "urgent", "urgent_reason", "reply_to", "replies", "options", "multiple", "answers", "tags", "thread", "jobs", "rows", "jobs_file", "batch_key"];
 
 #[logged]
 fn one_time_arg(args: &Value) -> Result<bool> {
@@ -344,6 +380,17 @@ pub(crate) fn typing_peers(meta: &Value) -> Option<Vec<String>> {
         }
         None if obj.get("multiple").and_then(Value::as_bool) == Some(true) => return None,
         None => {}
+    }
+    if let Some(ans) = obj.get("answers").filter(|v| !v.is_null()) {
+        if list.len() != 1 || net(&list[0]).is_none() {
+            return None;
+        }
+        if obj.get("reply_to").filter(|v| !v.is_null()).is_none()
+            && obj.get("replies").filter(|v| !v.is_null()).is_none()
+        {
+            return None;
+        }
+        crate::net::cards::parse_answers_arg(ans).ok()?;
     }
     if obj.get("urgent").and_then(Value::as_bool) == Some(true)
         && ((list.len() == 1 && !is_user(&list[0])) || obj.get("urgent_reason").and_then(Value::as_str).is_none())
@@ -439,6 +486,178 @@ async fn resolve_tool_reply_target(
         .ok_or_else(|| anyhow::anyhow!("reply target did not resolve"))
 }
 
+/// Validate structured `answers` entries against the agent's resolved reply
+/// targets and stored `@net:` question cards before attachment staging or
+/// queueing (`agents-answer-hubchat-question-cards-the-same-wa`).
+#[logged]
+async fn resolve_tool_answers(
+    engine: &Engine,
+    me: &super::Me,
+    to: &str,
+    body: &str,
+    replies: &[Value],
+    raw: &[crate::net::cards::RawAnswer],
+) -> Result<Vec<crate::net::cards::CardAnswer>> {
+    let expected_sender = format!(
+        "@net:{}",
+        to.trim().trim_start_matches('@').trim_start_matches("net:").trim()
+    );
+    let client = engine.db.get().await?;
+    let mut resolved = Vec::with_capacity(raw.len());
+    let mut answered_uids = std::collections::HashSet::new();
+
+    for entry in raw {
+        let in_replies = replies.iter().any(|q| {
+            q["id"].as_str() == Some(entry.reply.as_str())
+                && q.get("source_event_ref").is_none()
+                && !matches!(q["kind"].as_str(), Some("document" | "work_item"))
+        });
+        if !in_replies {
+            crate::refuse!(
+                BadRequest,
+                "answers reply \"{}\" must also be named in reply_to or replies",
+                entry.reply
+            );
+        }
+        let row = client
+            .query_opt(
+                "SELECT m.sender, m.kind, m.body, m.net_id,
+                        (SELECT i.hub_question FROM ot.org_inbox i
+                          WHERE i.org_id = m.org_id AND i.dir = 'in' AND i.net_id = m.net_id
+                          LIMIT 1) AS hub_question,
+                        (SELECT i.body FROM ot.org_inbox i
+                          WHERE i.org_id = m.org_id AND i.dir = 'in' AND i.net_id = m.net_id
+                          LIMIT 1) AS inbox_body
+                   FROM ot.mail m
+                  WHERE m.org_id = $1 AND m.recipient_agent_id = $2 AND m.uid = $3
+                  LIMIT 1",
+                &[&me.org_id, &me.id, &entry.reply],
+            )
+            .await?;
+        let Some(row) = row else {
+            crate::refuse!(
+                BadRequest,
+                "answers reply \"{}\" is not a received question card in your mailbox",
+                entry.reply
+            );
+        };
+        let sender: String = row.get(0);
+        let mail_kind: String = row.get(1);
+        let mail_body: String = row.get(2);
+        let net_id: Option<String> = row.get(3);
+        let hub_question: Option<Value> = row.get(4);
+        let inbox_body: Option<String> = row.get(5);
+
+        let Some(card_net_id) = net_id.filter(|s| !s.is_empty()).filter(|_| sender.starts_with("@net:")) else {
+            crate::refuse!(
+                BadRequest,
+                "answers reply \"{}\" is not a Hubchat question card from a @net: contact (sender is {sender})",
+                entry.reply
+            );
+        };
+        if sender != expected_sender {
+            crate::refuse!(
+                BadRequest,
+                "answers reply \"{}\" is from {sender}, not {expected_sender}",
+                entry.reply
+            );
+        }
+        if mail_kind != "question" {
+            crate::refuse!(
+                BadRequest,
+                "answers reply \"{}\" is kind \"{mail_kind}\", not a question card",
+                entry.reply
+            );
+        }
+        let source_body = inbox_body.as_deref().unwrap_or(&mail_body);
+        let quote = Some(crate::net::cards::quote_line(source_body));
+
+        if entry.skip {
+            if !body.trim().is_empty() {
+                crate::refuse!(
+                    BadRequest,
+                    "answers skip: true requires an empty body (in Hubchat, any text settles the card as a typed answer instead of a skip)"
+                );
+            }
+            answered_uids.insert(entry.reply.clone());
+            resolved.push(crate::net::cards::CardAnswer {
+                question: card_net_id,
+                picked: Vec::new(),
+                skip: true,
+                quote,
+            });
+            continue;
+        }
+
+        let card_meta = match hub_question {
+            Some(hq) => crate::net::cards::check_question(&hq),
+            None => crate::net::cards::parse_question(source_body),
+        };
+        let Some(card) = card_meta else {
+            crate::refuse!(
+                BadRequest,
+                "answers reply \"{}\" is a free-response question with no preset options; answer with plain text in body or use skip: true with an empty body",
+                entry.reply
+            );
+        };
+        let picked = entry.picked.clone().unwrap_or_default();
+        for label in &picked {
+            if !card.options.iter().any(|o| o == label) {
+                crate::refuse!(
+                    BadRequest,
+                    "answers reply \"{}\" has unknown option \"{label}\" (valid options: {})",
+                    entry.reply,
+                    card.options.join(", ")
+                );
+            }
+        }
+        if !card.multiple && picked.len() != 1 {
+            crate::refuse!(
+                BadRequest,
+                "answers reply \"{}\" is a single-choice question card and accepts exactly one option ({} given)",
+                entry.reply,
+                picked.len()
+            );
+        }
+        answered_uids.insert(entry.reply.clone());
+        resolved.push(crate::net::cards::CardAnswer {
+            question: card_net_id,
+            picked,
+            skip: false,
+            quote,
+        });
+    }
+
+    // With an empty body, Hubchat settles any OTHER linked received question card as skipped.
+    // Refuse unlisted received question cards so an agent never silently skips a card by accident.
+    if body.trim().is_empty() {
+        for q in replies {
+            let Some(uid) = q["id"].as_str() else { continue };
+            if answered_uids.contains(uid) {
+                continue;
+            }
+            let unlisted_question = client
+                .query_opt(
+                    "SELECT 1 FROM ot.mail
+                      WHERE org_id = $1 AND recipient_agent_id = $2 AND uid = $3
+                        AND sender = $4 AND kind = 'question' AND COALESCE(net_id, '') <> ''
+                      LIMIT 1",
+                    &[&me.org_id, &me.id, &uid, &expected_sender],
+                )
+                .await?
+                .is_some();
+            if unlisted_question {
+                crate::refuse!(
+                    BadRequest,
+                    "body is empty and reply \"{uid}\" is a received question card not listed in answers (Hubchat would silently treat it as skipped); either add an answers entry (picked or skip: true) or include reply text in body"
+                );
+            }
+        }
+    }
+
+    Ok(resolved)
+}
+
 /// Markdown image targets in `body` that are relative paths: they resolve
 /// against the reader's own folder, so only the user's desk renders them.
 #[logged]
@@ -490,6 +709,7 @@ pub(super) async fn send_one(engine: &Arc<Engine>, letter: &Letter, to: &str, si
     let mut out = Outgoing::new(From::Agent { id: me.id, name: me.name.clone(), generation: me.generation }, to, &letter.body);
     out.client_op = letter.client_op.clone();
     out.thread = letter.thread.clone();
+    out.answers = letter.answers.clone();
     out.tags = letter.tags.clone();
     out.kind = letter.kind.clone();
     out.notice = letter.notice;
@@ -560,7 +780,7 @@ pub(super) async fn send_one(engine: &Arc<Engine>, letter: &Letter, to: &str, si
     if !out.replies.is_empty() { out.reply_to = out.replies.first().cloned(); }
     // a reply over the hub links to what it answers only when that came over a hub
     let local_reply = out.reply_to.as_ref().is_some_and(|q| q.get("net_id").is_none());
-    let sent = match mail::send(engine, me.org_id, out).await {
+    let sent = match crate::util::boxed(|| mail::send(engine, me.org_id, out)).await {
         Ok(sent) => sent,
         Err(error) => {
             // mail that was not sent leaves no copies in the other organization's folder

@@ -210,7 +210,7 @@ async fn thread_follow_rescues_queued_replies_retargets_transfers_and_follows_re
     out1.thread = Some("world-creation".into());
     let in1 = hub_threads::thread_of_send(&engine, org, &out1, &format!("net:{WITH}")).await.unwrap().unwrap();
     let plan1 = hub_threads::plan_send(&engine, org, (scout, "scout"), &in1, None, false).await.unwrap();
-    let (uid1, _, _) = net::queue_row(&engine, org, WITH, "reply with attachment", "scout", Some((scout, 1)), "message", &atts, None, &[], None, false, Some(&plan1))
+    let (uid1, _, _) = net::queue_row(&engine, org, WITH, "reply with attachment", "scout", Some((scout, 1)), "message", &atts, None, &[], &[], None, false, Some(&plan1))
         .await
         .unwrap();
     let inbox1: i64 = c.query_one("SELECT id FROM ot.org_inbox WHERE uid = $1", &[&uid1]).await.unwrap().get(0);
@@ -221,7 +221,7 @@ async fn thread_follow_rescues_queued_replies_retargets_transfers_and_follows_re
     let bound_hub: Option<String> = c.query_one("SELECT hub FROM ot.org_inbox WHERE id = $1", &[&inbox1]).await.unwrap().get(0);
     assert_eq!(bound_hub.as_deref(), Some("hub_a"));
 
-    let (uid2, _, _) = net::queue_row(&engine, org, WITH, "second queued reply", "scout", Some((scout, 1)), "message", &[], None, &[], None, false, Some(&plan1))
+    let (uid2, _, _) = net::queue_row(&engine, org, WITH, "second queued reply", "scout", Some((scout, 1)), "message", &[], None, &[], &[], None, false, Some(&plan1))
         .await
         .unwrap();
 
@@ -307,7 +307,7 @@ async fn thread_follow_rescues_queued_replies_retargets_transfers_and_follows_re
     net::set_status(&engine, org, "hub_a", true, None);
     part.registered.insert("hub_a".into());
 
-    let (uid3, _, _) = net::queue_row(&engine, org, WITH, "follow on hub_b", "scout", Some((scout, 1)), "message", &[], None, &[], None, false, Some(&plan1))
+    let (uid3, _, _) = net::queue_row(&engine, org, WITH, "follow on hub_b", "scout", Some((scout, 1)), "message", &[], None, &[], &[], None, false, Some(&plan1))
         .await
         .unwrap();
     net::drain(&engine, std::slice::from_ref(&part)).await.unwrap();
@@ -389,7 +389,7 @@ async fn thread_of_preserves_old_message_replies_across_hub_turnover_and_blocks_
     let plan = hub_threads::plan_send(&engine, org, (scout, "scout"), &in_t, None, false)
         .await
         .expect("plan_send must allow replying to pre-cutover Hub A message while Hub B holds the thread");
-    let (reply_uid, _, _) = net::queue_row(&engine, org, WITH, "reply to old A message", "scout", Some((scout, 1)), "message", &[], reply_out.reply_to.as_ref(), &[], None, false, Some(&plan))
+    let (reply_uid, _, _) = net::queue_row(&engine, org, WITH, "reply to old A message", "scout", Some((scout, 1)), "message", &[], reply_out.reply_to.as_ref(), &[], &[], None, false, Some(&plan))
         .await
         .expect("queue_row must succeed for reply quoting old Hub A message");
     let reply_refs: Value = c.query_one("SELECT thread_refs FROM ot.org_inbox WHERE uid=$1", &[&reply_uid]).await.unwrap().get(0);
