@@ -40,7 +40,7 @@ Start with [relationship terms](team-shape/SKILL.md#relationship-terms) to disti
 - [orgtree-tool-reallocate](tool-reallocate/SKILL.md): Give credits to or take them from a descendant agent.
 - [orgtree-tool-swap](tool-swap/SKILL.md): Swap the seats of two agents below you.
 - [orgtree-tool-self-subjugate](tool-self-subjugate/SKILL.md): Step down so a descendant takes your seat.
-- [orgtree-tool-list-tiers](tool-list-tiers/SKILL.md): Model tiers you can hire on and their seat prices.
+- [orgtree-tool-list-tiers](tool-list-tiers/SKILL.md): Model tiers you can hire on, their offered effort levels (including Astra 6.3 Persistent where listed) and their seat prices.
 - [orgtree-tool-project](tool-project/SKILL.md): Create a project node under you, a descendant, or a project you are inside.
 - [orgtree-tool-import](tool-import/SKILL.md): Import an export file under yourself or a node below you.
 - [orgtree-tool-duplicate](tool-duplicate/SKILL.md): Copy a node below you, alone or with its subtree, inside this organization.

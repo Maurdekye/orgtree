@@ -22,7 +22,7 @@ For STOP ALL's scope, release effects and safety gestures, see `orgtree-kill-swi
 
 ## Engine restart
 
-A deliberate or unexpected engine stop can end running provider processes and their dependent jobs. Startup repairs interrupted mail/turn bookkeeping and sends affected agents a waking restart message; idle live agents can receive a passive informational restart notice. Session continuity is attempted where the harness supports it, but in-flight tool execution is not reconciled into a guaranteed outcome.
+A deliberate or unexpected engine stop can end running provider processes and their dependent jobs. Startup repairs interrupted mail/turn bookkeeping and sends affected agents a waking restart message; idle live agents can receive a passive informational restart notice. Session continuity is attempted where the harness supports it, but in-flight tool execution is not reconciled into a guaranteed outcome. Running CLIs retain their start-time MCP tool schemas until a fresh CLI starts (`listChanged` is false). After an engine upgrade, fresh CLIs receive updated tool enums and descriptions (and Codex updates its rollout's `dynamic_tools` before resume), while a resumed Claude Code session keeps pre-upgrade deferred-tool text in its transcript: re-fetch deferred tools such as `orgtree_retool` via `ToolSearch` (or start a fresh session) rather than relying on an earlier turn's schema.
 
 On a restart notice, re-read breadcrumbs, docket and mail, inspect the actual repository/files/process evidence, and decide what remains. Do not rerun a potentially applied mutation solely because its original reply was lost. Report incomplete or uncertain work honestly. An idle informational notice does not itself require an acknowledgement.
 

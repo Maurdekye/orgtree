@@ -91,7 +91,7 @@ agent cannot change its own. Undo restores the previous choice.
 
 The control uses the model's offered effort levels rather than offering every level for every model. Muse levels also depend on the selected or next-turn login and version. Resolution is the agent's own nonempty level, otherwise the organization's level, otherwise `high`. For a saved level the new model does not offer, launch maps to the highest offered level at or below it, otherwise the lowest offered level; the saved value itself is retained. New invalid choices are refused by validation.
 
-Effort can affect reasoning time and usage. Suggest a lower offered level for routine work or a higher level when the task's difficulty warrants it, while respecting existing staffing choices. Do not infer a model switch is needed solely to change effort.
+Effort can affect reasoning time and usage. Suggest a lower offered level for routine work or a higher level when the task's difficulty warrants it, while respecting existing staffing choices. On Astra 6.3 (`gpt-6.3-astra`), **Persistent** (`persistent`) sits above max for long, uninterrupted deep work: it runs with no silence limit and a 24-hour turn ceiling, so weigh that long-turn cost against routine bounded turns. It is offered only where the seat's model lists it (not on Astra 6.2 or other models, and not as an organization default), and from 4.11.1 agents can set it with `orgtree_hire`, `orgtree_rehire`, `orgtree_retool` and `orgtree_staff` as well as in this tab. Do not infer a model switch is needed solely to change effort.
 
 Hovering over the effort bar previews a level's label without changing the
 setting. Clicking or dragging commits on release; the hover preview clears then

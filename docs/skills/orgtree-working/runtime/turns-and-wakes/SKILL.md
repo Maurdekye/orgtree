@@ -23,7 +23,7 @@ The standing agent instruction is to **never end a turn with your own background
 
 The product can retain Claude/Muse processes for reported background work, but process retention is not permission to disregard that standing workflow rule. Stop, halt, limits, settings-driven process replacement and engine shutdown can still end process-dependent work. Do not rely on an idle watchdog or a warm badge as a job-lifetime guarantee.
 
-The total-turn and silence limits are independent. Silence measures absence of runtime events, not useful progress; changing a limit is a user setting, not an agent workaround for a stalled task. See `orgtree-app-turn-limits` (orgtree-app › app-settings) for values and the Muse tool-call exception.
+The total-turn and silence limits are independent. Silence measures absence of runtime events, not useful progress; changing a limit is a user setting, not an agent workaround for a stalled task. **Persistent exception (Astra 6.3):** a Codex turn whose CLI runs the `persistent` effort (offered only where the model lists it, for long, uninterrupted deep work) has no silence limit and a fixed 24-hour ceiling in place of the runtime turn timeout; weigh that long-turn cost when choosing it. See `orgtree-app-turn-limits` (orgtree-app › app-settings) for values and the Muse tool-call exception.
 
 Finish at natural milestones so mail that cannot be injected mid-turn gets a delivery boundary. Before stopping, save durable progress and report the appropriate [status](../tool-status/SKILL.md). A final response does not automatically mark a docket item done. If waiting is necessary, arrange a wake and leave the item accurate rather than holding a sleeping model turn open.
 

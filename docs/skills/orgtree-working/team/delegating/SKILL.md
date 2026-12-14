@@ -6,7 +6,7 @@ Up: [orgtree-team](../SKILL.md)
 
 # Delegate and supervise
 
-Keep work yourself when delegation would require more explanation than the task, or when the decision depends on context only you hold. Delegate a bounded objective when another worker can make useful independent progress. Write the deliverable, allowed scope, acceptance evidence and escalation point; distinguish the worker's role from its current assignment using [hiring](../hiring/SKILL.md).
+Keep work yourself when delegation would require more explanation than the task, or when the decision depends on context only you hold. Delegate a bounded objective when another worker can make useful independent progress. Write the deliverable, allowed scope, acceptance evidence and escalation point; distinguish the worker's role from its current assignment using [hiring](../hiring/SKILL.md). Match reasoning effort to the work: for long, uninterrupted deep work on an Astra 6.3 seat, `persistent` removes the silence limit and allows a turn of up to 24 hours (only where [list tiers](../tool-list-tiers/SKILL.md) lists it for that model; weigh that long-turn cost against bounded steps).
 
 Give each piece one responsible owner and collaborators with clear boundaries. Use the existing docket item for that work; assignment is ownership, while participation is collaboration. Avoid two agents unknowingly editing the same files or assuming the other is carrying a blocker. The exact access and assignment rules are in [work](../../docket/tool-work/SKILL.md).
 
