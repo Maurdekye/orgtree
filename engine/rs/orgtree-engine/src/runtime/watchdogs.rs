@@ -1421,7 +1421,12 @@ async fn fire_quiet(engine:&Arc<Engine>,dog:&mut Dog)->Result<bool> {
 
 #[logged]
 async fn fire(engine: &Arc<Engine>, dog: &mut Dog, events: &[String], prefix: &str) -> Result<bool> {
-    crate::util::boxed(|| fire_with(engine, dog, events, prefix, None)).await
+    // Erase the Send proof at this existing heap boundary (same pattern as
+    // run_fire_actions) so rustc 1.99+ (rust:1-bookworm / WSL stable) does
+    // not overflow recursion_limit="256" proving Send across fire_slot -> fire_with.
+    let fut: std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool>> + Send + '_>> =
+        crate::util::boxed(|| fire_with(engine, dog, events, prefix, None));
+    fut.await
 }
 
 /// Diagnostic history is metadata only for private app-event batches. The
