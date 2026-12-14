@@ -49,10 +49,10 @@ export default async function (rig) {
     timeout: SEED_SETTLE_TIMEOUT,
   })
 
-  // 1. Default app setting is stream-json.
+  // 1. Default app setting is acp.
   const rt0 = await rig.api('GET', '/api/app-settings/runtime')
-  p.check('default runtime setting antigravity_transport is stream-json',
-    rt0?.antigravity_transport === 'stream-json',
+  p.check('default runtime setting antigravity_transport is acp',
+    rt0?.antigravity_transport === 'acp',
     { rt0: rt0?.antigravity_transport })
 
   await rig.op({ op: 'hire', name: 'worker', parent: 'boss', tier: 'flash', title: 'ACP override worker' })
@@ -79,19 +79,19 @@ export default async function (rig) {
   }
   const log = (agent, kind) => rig.fakeLog(agent).filter(l => !kind || l.kind === kind)
 
-  // 2. Per-agent override via op: worker -> acp while app default stays stream-json.
-  const setRes = await rig.op({ op: 'antigravity_transport', node: 'worker', transport: 'acp' })
-  const wNodeSet = await waitTransport('worker', 'acp')
+  // 2. Per-agent override via op: worker -> stream-json while app default stays acp.
+  const setRes = await rig.op({ op: 'antigravity_transport', node: 'worker', transport: 'stream-json' })
+  const wNodeSet = await waitTransport('worker', 'stream-json')
   const pNodeSet = await nodeOf('peer')
   p.check('op antigravity_transport sets per-agent extra and projects on tree node without changing sibling',
-    setRes?.transport === 'acp' && setRes?.was === null
-    && wNodeSet?.antigravity_transport === 'acp'
+    setRes?.transport === 'stream-json' && setRes?.was === null
+    && wNodeSet?.antigravity_transport === 'stream-json'
     && (pNodeSet?.antigravity_transport == null),
     { setRes, worker: wNodeSet?.antigravity_transport ?? null, peer: pNodeSet?.antigravity_transport ?? null })
 
   await Promise.all([
-    rig.userMail('worker', 'SET-T1: run on per-agent ACP override.'),
-    rig.userMail('peer', 'SET-PEER: run on inherited stream-json default.'),
+    rig.userMail('worker', 'SET-T1: run on per-agent stream-json override.'),
+    rig.userMail('peer', 'SET-PEER: run on inherited ACP default.'),
   ])
   const [[w1], [p1]] = await Promise.all([
     rig.waitTurns('worker', 1, { timeout: SEED_SETTLE_TIMEOUT }),
@@ -99,25 +99,25 @@ export default async function (rig) {
   ])
   const wLive = await nodeOf('worker')
   const pLive = await nodeOf('peer')
-  p.check('worker runs ACP while sibling peer inherits stream-json and desk fields reflect active transports',
+  p.check('worker runs stream-json override while sibling peer inherits ACP default and desk fields reflect active transports',
     !w1.error && !p1.error
-    && log('worker', 'start').some(s => s.mode === 'agy_acp')
-    && log('peer', 'start').every(s => s.mode === 'agy')
-    && wLive?.agy_transport === 'acp' && wLive?.agy_transport_fallback_reason === null
-    && pLive?.agy_transport === 'stream-json' && pLive?.agy_transport_fallback_reason === null,
+    && log('worker', 'start').every(s => s.mode === 'agy')
+    && log('peer', 'start').some(s => s.mode === 'agy_acp')
+    && wLive?.agy_transport === 'stream-json' && wLive?.agy_transport_fallback_reason === null
+    && pLive?.agy_transport === 'acp' && pLive?.agy_transport_fallback_reason === null,
     { wModes: log('worker', 'start').map(s => s.mode), pModes: log('peer', 'start').map(s => s.mode), wLive: wLive?.agy_transport, pLive: pLive?.agy_transport })
 
-  // 3. Clearing override via null restores inherit (stream-json) at next turn boundary.
+  // 3. Clearing override via null restores inherit (acp) at next turn boundary.
   const clrRes = await rig.op({ op: 'antigravity_transport', node: 'worker', transport: null })
   const wNodeClr = await waitTransport('worker', null)
-  await rig.userMail('worker', 'SET-T2: back to inherited stream-json.')
+  await rig.userMail('worker', 'SET-T2: back to inherited ACP.')
   const [, w2] = await rig.waitTurns('worker', 2, { timeout: 25000 })
   const wLive2 = await nodeOf('worker')
-  p.check('clearing per-agent override returns seat to inherited stream-json on next turn',
-    !w2.error && clrRes?.transport === null && clrRes?.was === 'acp'
+  p.check('clearing per-agent override returns seat to inherited ACP on next turn',
+    !w2.error && clrRes?.transport === null && clrRes?.was === 'stream-json'
     && (wNodeClr?.antigravity_transport == null)
-    && log('worker', 'start').some(s => s.mode === 'agy')
-    && wLive2?.agy_transport === 'stream-json',
+    && log('worker', 'start').some(s => s.mode === 'agy_acp')
+    && wLive2?.agy_transport === 'acp',
     { clrRes, treeAfterClear: wNodeClr?.antigravity_transport ?? null, live2: wLive2?.agy_transport })
 
   // 4. Validation refusals: invalid value, non-Google tier, Claude-on-Antigravity acp.
@@ -145,23 +145,23 @@ export default async function (rig) {
   const gRes = await rig.api('POST', `/api/orgs/${rig.org}/gesture`, {
     label: 'Settings: peer',
     steps: [
-      { op: 'antigravity_transport', node: 'peer', transport: 'acp' },
+      { op: 'antigravity_transport', node: 'peer', transport: 'stream-json' },
       { op: 'scope', node: 'peer', effort: 'medium' },
     ],
   })
   const entryId = gRes?.history_entry?.id
-  const peerAfterGesture = (await waitTransport('peer', 'acp'))?.antigravity_transport ?? null
+  const peerAfterGesture = (await waitTransport('peer', 'stream-json'))?.antigravity_transport ?? null
   await rig.api('POST', `/api/orgs/${rig.org}/undo-history/undo`, { id: entryId })
   const peerAfterUndo = (await waitTransport('peer', null))?.antigravity_transport ?? null
   await rig.api('POST', `/api/orgs/${rig.org}/undo-history/redo`, { id: entryId })
-  const peerAfterRedo = (await waitTransport('peer', 'acp'))?.antigravity_transport ?? null
+  const peerAfterRedo = (await waitTransport('peer', 'stream-json'))?.antigravity_transport ?? null
   p.check('gesture + undo + redo cleanly round-trips per-agent antigravity_transport',
-    Boolean(entryId) && peerAfterGesture === 'acp' && peerAfterUndo === null && peerAfterRedo === 'acp',
+    Boolean(entryId) && peerAfterGesture === 'stream-json' && peerAfterUndo === null && peerAfterRedo === 'stream-json',
     { entryId, peerAfterGesture, peerAfterUndo, peerAfterRedo })
 
-  // 5b. Cross-provider Settings gesture (non-Google opus -> Google flash + ACP override):
+  // 5b. Cross-provider Settings gesture (non-Google opus -> Google flash + stream-json override):
   //     undo must restore prior tier AND clear extra.antigravity_transport while keeping
-  //     public non-Google validation strict; redo must restore both tier and ACP override.
+  //     public non-Google validation strict; redo must restore both tier and override.
   await rig.op({ op: 'hire', name: 'cross', parent: 'boss', tier: 'opus', title: 'Cross-provider undo test' })
   const crossId = rig.agentRow('cross').id
   const waitTierAndTransport = async (name, wantTier, wantTr) => {
@@ -178,12 +178,12 @@ export default async function (rig) {
     label: 'Settings: cross',
     steps: [
       { op: 'switch_model', node: 'cross', tier: 'flash' },
-      { op: 'antigravity_transport', node: 'cross', transport: 'acp' },
+      { op: 'antigravity_transport', node: 'cross', transport: 'stream-json' },
       { op: 'scope', node: 'cross', effort: 'medium' },
     ],
   })
   const cgEntryId = cgRes?.history_entry?.id
-  const crossAfterGesture = await waitTierAndTransport('cross', 'flash', 'acp')
+  const crossAfterGesture = await waitTierAndTransport('cross', 'flash', 'stream-json')
   const crossSqlGesture = crossSql()
   let crossUndoErr = null
   try {
@@ -202,19 +202,19 @@ export default async function (rig) {
       crossRedoErr = String(e?.message ?? e)
     }
   }
-  const crossAfterRedo = (crossUndoErr || crossRedoErr) ? await nodeOf('cross') : await waitTierAndTransport('cross', 'flash', 'acp')
+  const crossAfterRedo = (crossUndoErr || crossRedoErr) ? await nodeOf('cross') : await waitTierAndTransport('cross', 'flash', 'stream-json')
   const crossSqlRedo = crossSql()
-  p.check('cross-provider Settings gesture (opus -> flash + ACP) undoes tier and override cleanly, keeps public validation, and redoes both',
+  p.check('cross-provider Settings gesture (opus -> flash + stream-json) undoes tier and override cleanly, keeps public validation, and redoes both',
     Boolean(cgEntryId)
-    && crossAfterGesture?.tier === 'flash' && crossAfterGesture?.antigravity_transport === 'acp'
-    && crossSqlGesture?.tier === 'flash' && crossSqlGesture?.tr === 'acp'
+    && crossAfterGesture?.tier === 'flash' && crossAfterGesture?.antigravity_transport === 'stream-json'
+    && crossSqlGesture?.tier === 'flash' && crossSqlGesture?.tr === 'stream-json'
     && crossUndoErr === null
     && crossAfterUndo?.tier === 'opus' && (crossAfterUndo?.antigravity_transport == null)
     && crossSqlUndo?.tier === 'opus' && (crossSqlUndo?.tr == null)
     && Boolean(crossPublicClearAfterUndo && /Antigravity/i.test(crossPublicClearAfterUndo))
     && crossRedoErr === null
-    && crossAfterRedo?.tier === 'flash' && crossAfterRedo?.antigravity_transport === 'acp'
-    && crossSqlRedo?.tier === 'flash' && crossSqlRedo?.tr === 'acp',
+    && crossAfterRedo?.tier === 'flash' && crossAfterRedo?.antigravity_transport === 'stream-json'
+    && crossSqlRedo?.tier === 'flash' && crossSqlRedo?.tr === 'stream-json',
     {
       cgEntryId,
       gesture: { tier: crossAfterGesture?.tier, tr: crossAfterGesture?.antigravity_transport ?? null, sql: crossSqlGesture },
@@ -225,7 +225,7 @@ export default async function (rig) {
       redo: { tier: crossAfterRedo?.tier, tr: crossAfterRedo?.antigravity_transport ?? null, sql: crossSqlRedo },
     })
 
-  // 6. Toggling global antigravity_transport (acp -> stream-json -> acp) clears the 3-failure latch
+  // 6. Toggling global antigravity_transport (default acp -> stream-json -> acp) clears the 3-failure latch
   //    immediately without needing an intermediate stream-json turn.
   const latchId = rig.agentRow('latch').id
   const latchDir = rig.one(`SELECT scratch_dir FROM ot.agents WHERE id = ${latchId}`).scratch_dir
@@ -233,7 +233,6 @@ export default async function (rig) {
   const latchFixture = path.join(latchDir, 'agy-acp-fixture.json')
   fs.writeFileSync(latchFixture, JSON.stringify({ initError: { code: -32603, message: 'ACP init boom' } }))
 
-  await rig.api('PUT', '/api/app-settings/runtime', { antigravity_transport: 'acp' })
   for (let i = 1; i <= 3; i++) {
     await rig.userMail('latch', `LATCH-${i}: trip failure ${i}.`)
     await rig.waitTurns('latch', i, { timeout: i === 1 ? SEED_SETTLE_TIMEOUT : 25000 })

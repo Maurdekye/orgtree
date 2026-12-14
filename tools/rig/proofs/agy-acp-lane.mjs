@@ -70,11 +70,14 @@ export default async function (rig) {
     timeout: SEED_SETTLE_TIMEOUT,
   })
 
-  // Enable Antigravity ACP transport globally (default remains stream-json).
+  // Verify Antigravity ACP is the default runtime transport (no opt-in PUT required).
   const rtBefore = await rig.api('GET', '/api/app-settings/runtime')
-  p.check('runtime default antigravity_transport is stream-json', rtBefore?.antigravity_transport === 'stream-json', rtBefore)
-  const rtAfter = await rig.api('PUT', '/api/app-settings/runtime', { antigravity_transport: 'acp' })
-  p.check('runtime accepts antigravity_transport=acp', rtAfter?.antigravity_transport === 'acp', rtAfter)
+  p.check('runtime default antigravity_transport is acp', rtBefore?.antigravity_transport === 'acp', rtBefore)
+  const rtExplicit = await rig.api('PUT', '/api/app-settings/runtime', { antigravity_transport: 'stream-json' })
+  const rtBack = await rig.api('PUT', '/api/app-settings/runtime', { antigravity_transport: 'acp' })
+  p.check('runtime round-trips explicit stream-json and acp values',
+    rtExplicit?.antigravity_transport === 'stream-json' && rtBack?.antigravity_transport === 'acp',
+    { rtExplicit: rtExplicit?.antigravity_transport, rtBack: rtBack?.antigravity_transport })
 
   for (const name of AGENTS) {
     await rig.op({ op: 'hire', name, parent: 'boss', tier: 'flash', title: 'Antigravity ACP rig agent' })

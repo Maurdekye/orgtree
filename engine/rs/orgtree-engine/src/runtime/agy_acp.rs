@@ -168,13 +168,18 @@ pub async fn installed_version(engine: &Engine, exe: &Path) -> Option<String> {
 /// separate canary is approved (`m2a3ea7cfc5d2` #2b).
 #[nolog]
 pub fn effective_transport(engine: &Engine, tier: &str, extra: &Value) -> &'static str {
+    effective_transport_for(&engine.settings, tier, extra)
+}
+
+#[nolog]
+pub fn effective_transport_for(settings: &crate::settings::AppSettings, tier: &str, extra: &Value) -> &'static str {
     if catalog::antigravity_claude(tier) {
         return "stream-json";
     }
     match extra.get("antigravity_transport").and_then(Value::as_str) {
         Some("acp") => "acp",
         Some("stream-json") => "stream-json",
-        _ => engine.settings.antigravity_transport(),
+        _ => settings.antigravity_transport(),
     }
 }
 
@@ -1863,5 +1868,34 @@ mod tests {
             + agy::request_cost_in_band("gemini-4-neon", 2000, 1000, 300, 250_000)
             + agy::request_cost_in_band("gemini-4-neon", 500, 400, 100, 260_000);
         assert!((final_v["cost"].as_f64().unwrap() - expected_cost).abs() < 1e-12);
+    }
+
+    #[test]
+    fn effective_transport_defaults_gemini_to_acp_and_pins_claude_to_stream_json() {
+        let default_app = crate::settings::AppSettings::new(json!({}));
+        for tier in ["flash", "hydrogen", "neon", "carbon", "argon", "pro"] {
+            assert_eq!(effective_transport_for(&default_app, tier, &json!({})), "acp", "{tier} defaults to acp");
+            assert_eq!(
+                effective_transport_for(&default_app, tier, &json!({"antigravity_transport": "stream-json"})),
+                "stream-json",
+                "{tier} honors per-seat stream-json override"
+            );
+        }
+        for claude_tier in ["agy-sonnet", "agy-opus"] {
+            assert_eq!(
+                effective_transport_for(&default_app, claude_tier, &json!({})),
+                "stream-json",
+                "{claude_tier} stays pinned to stream-json under default"
+            );
+            assert_eq!(
+                effective_transport_for(&default_app, claude_tier, &json!({"antigravity_transport": "acp"})),
+                "stream-json",
+                "{claude_tier} stays pinned to stream-json even with extra override"
+            );
+        }
+        let sj_app = crate::settings::AppSettings::new(json!({"runtime": {"antigravity_transport": "stream-json"}}));
+        assert_eq!(effective_transport_for(&sj_app, "neon", &json!({})), "stream-json");
+        assert_eq!(effective_transport_for(&sj_app, "neon", &json!({"antigravity_transport": "acp"})), "acp");
+        assert_eq!(effective_transport_for(&sj_app, "agy-sonnet", &json!({})), "stream-json");
     }
 }

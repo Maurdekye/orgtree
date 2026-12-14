@@ -413,3 +413,18 @@ mod feedback_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod antigravity_transport_default_tests {
+    use super::*;
+
+    #[test]
+    fn antigravity_transport_defaults_to_acp_and_round_trips_explicit_choices() {
+        assert_eq!(AppSettings::new(json!({})).antigravity_transport(), "acp");
+        assert_eq!(AppSettings::new(json!({"runtime": {}})).antigravity_transport(), "acp");
+        assert_eq!(AppSettings::new(json!({"runtime": {"antigravity_transport": ""}})).antigravity_transport(), "acp");
+        assert_eq!(AppSettings::new(json!({"runtime": {"antigravity_transport": "unknown"}})).antigravity_transport(), "acp");
+        assert_eq!(AppSettings::new(json!({"runtime": {"antigravity_transport": "stream-json"}})).antigravity_transport(), "stream-json");
+        assert_eq!(AppSettings::new(json!({"runtime": {"antigravity_transport": "acp"}})).antigravity_transport(), "acp");
+    }
+}
