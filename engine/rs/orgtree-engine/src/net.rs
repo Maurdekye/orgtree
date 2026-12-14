@@ -2495,3 +2495,7 @@ mod secure_hubs_tests;
 #[cfg(test)]
 #[path = "net/inbound_kind_tests.rs"]
 mod inbound_kind_tests;
+
+#[cfg(test)]
+#[path = "net/question_answers_tests.rs"]
+mod question_answers_tests;
