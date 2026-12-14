@@ -1737,8 +1737,8 @@ pub async fn handoff_note(client: &Client, agent_id: i64, why: &str, saved: Opti
     Ok(note)
 }
 
-/// Shorten a tool result for display; the agent saw it whole.
-#[logged]
+/// Shorten a tool result or streaming chunk for display; the agent saw it whole.
+#[nolog] // called per chunk on thoughts, answers, and tool outputs; never log private text
 pub fn clip(text: &str, max: usize) -> (String, bool) {
     if text.chars().count() <= max {
         return (text.to_string(), false);
