@@ -70,6 +70,7 @@ import { AgentDirectoryProvider, nodeTierOf, TierChip } from './identity'
 import type { RefRoutes } from './reflinks'
 import { useRecordHistory } from '../recordpanelhooks'
 import { AgentStatesView, liveRecordedState } from './statesview'
+import { AgentUsageView } from './agentusageview'
 import { slotCount } from './slots'
 import { ProjectPolicyFields } from './projectpolicy'
 import { projectThemeFromNode } from '../projecttheme'
@@ -1198,7 +1199,7 @@ export function savePopups(
   return r?.warnings ?? []
 }
 
-type NodeConfigTab = 'charter' | 'model' | 'scope' | 'tools' | 'history' | 'states'
+type NodeConfigTab = 'charter' | 'model' | 'scope' | 'tools' | 'usage' | 'history' | 'states'
 const NODE_CONFIG_TABS = [
   // the label reads General; the id, links and saved tab state keep `charter`, and search still
   // answers to the old name (USER 2026-11-10 23:45:52Z m62522a70ecb4 "rename the first tab to general")
@@ -1208,14 +1209,42 @@ const NODE_CONFIG_TABS = [
   { id: 'tools', label: 'Tools' },
 ] satisfies { id: NodeConfigTab; label: string; aliases?: string[] }[]
 
-/** An agent's settings tabs: the config tabs, then Activity (the state spans; internal id `states`) directly LEFT of History,
- *  which shows only when records exist (USER 2026-11-04 m5d5ae90b5b7b "change the states tab to activity", mc8352401b5c2
- *  "place it to the left of history"). */
+/** An agent's settings tabs: the config tabs, then Usage (USER 2026-12-14 mea6de780a4da), then Activity
+ *  (the state spans; internal id `states`) directly LEFT of History, which shows only when records exist
+ *  (USER 2026-11-04 m5d5ae90b5b7b "change the states tab to activity", mc8352401b5c2 "place it to the left of history"). */
 export const agentSettingsTabs = (hasHistory: boolean) => [
   ...NODE_CONFIG_TABS,
+  { id: 'usage' as const, label: 'Usage' },
   { id: 'states' as const, label: 'Activity' },
   ...(hasHistory ? [{ id: 'history' as const, label: 'History' }] : []),
 ]
+
+/** Project settings tabs: General (id stays `project`), Usage (sum of current descendant agents,
+ *  USER 2026-12-14 mea6de780a4da), and History when records exist. */
+export const projectSettingsTabs = (hasHistory: boolean) => [
+  { id: 'project' as const, label: 'General' /* id stays project (USER 2026-11-10 23:46:58Z m6205aae2dd74) */ },
+  { id: 'usage' as const, label: 'Usage' },
+  ...(hasHistory ? [{ id: 'history' as const, label: 'History' }] : []),
+]
+
+function projectUsageRefreshKey(root: CanvasNode): string {
+  let turns = 0
+  let cost = 0
+  let latest = ''
+  const walk = (n: CanvasNode) => {
+    for (const c of n.children ?? []) {
+      if (c.kind !== 'project') {
+        turns += c.turns?.length ?? 0
+        cost += c.cost_usd ?? 0
+        const at = c.turns?.at(-1)?.at ?? ''
+        if (at > latest) latest = at
+      }
+      walk(c)
+    }
+  }
+  walk(root)
+  return `${turns}:${cost.toFixed(4)}:${latest}`
+}
 
 interface NodeConfigProps {
   node: CanvasNode
@@ -1262,7 +1291,7 @@ export function NodeConfig(props: NodeConfigProps) {
 function ProjectConfig({node,map,tree,slug,op,toast,onScratchFolder,refs,onFocusAgent,close}:NodeConfigProps) {
   const [edit,setEdit] = useState<boolean | undefined>()
   const [busy,setBusy] = useState(false)
-  const [tab,setTab] = useState<'project' | 'history'>('project')
+  const [tab,setTab] = useState<'project' | 'usage' | 'history'>('project')
   // edit buffers, like `edit` above: only what the user typed is held, so an
   // untouched field follows the project (a rename elsewhere, an agent's
   // describe) and save never sends a stale copy back
@@ -1380,7 +1409,7 @@ function ProjectConfig({node,map,tree,slug,op,toast,onScratchFolder,refs,onFocus
         <button type="button" onClick={onScratchFolder}>Open project folder</button>
       </span>}
     </h3>
-    <SettingsTabs tabs={[{ id: 'project' as const, label: 'General' /* id stays project (USER 2026-11-10 23:46:58Z m6205aae2dd74) */ }, ...(hasHistory ? [{ id: 'history' as const, label: 'History' }] : [])]}
+    <SettingsTabs tabs={projectSettingsTabs(hasHistory)}
       tab={tab} setTab={setTab} idBase={tabId} label="Project settings" />
     <SettingsTabPanel id="project" idBase={tabId} active={tab === 'project'}>
       {/* as in Agent settings: Name and actions open the first tab (USER 2026-11-10 m341927c12f35) */}
@@ -1419,6 +1448,10 @@ function ProjectConfig({node,map,tree,slug,op,toast,onScratchFolder,refs,onFocus
             set(patch[key])
           }
         }} />
+    </SettingsTabPanel>
+    <SettingsTabPanel id="usage" idBase={tabId} active={tab === 'usage'}
+      className="app-settings-panel agent-history-tab">
+      {tab === 'usage' && <AgentUsageView slug={slug} nid={node.id} nodeKind="project" refreshKey={projectUsageRefreshKey(node)} />}
     </SettingsTabPanel>
     {hasHistory && <SettingsTabPanel id="history" idBase={tabId} active={tab === 'history'}
       className="app-settings-panel agent-history-tab">
@@ -2138,6 +2171,11 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
           })} />)}
         </SetGroup>
 
+        </SettingsTabPanel>
+        <SettingsTabPanel id="usage" idBase={tabId} active={tab === 'usage'}
+          className="app-settings-panel agent-history-tab">
+          {tab === 'usage' && <AgentUsageView slug={slug} nid={node.id} nodeKind="agent"
+            refreshKey={`${node.turns?.length ?? 0}:${node.turns?.at(-1)?.at ?? ''}:${node.cost_usd ?? 0}`} />}
         </SettingsTabPanel>
         {hasHistory && <SettingsTabPanel id="history" idBase={tabId} active={tab === 'history'}
           className="app-settings-panel agent-history-tab">

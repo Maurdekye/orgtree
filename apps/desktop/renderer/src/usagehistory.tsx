@@ -45,7 +45,7 @@ import { fmtDay, fmtHm, fmtStamp, fmtWhen } from './timefmt'
 import { downloadUsageHistory } from './usagehistoryexport'
 import type { UsageExportFormat } from './usagehistoryexport'
 
-const RANGES: { id: UsageHistoryRange; label: string }[] = [
+export const RANGES: { id: UsageHistoryRange; label: string }[] = [
   { id: '24h', label: '24 hours' }, { id: '7d', label: '7 days' },
   { id: '30d', label: '30 days' }, { id: '90d', label: '90 days' },
 ]
@@ -279,13 +279,13 @@ export function timeTicks(from: number, to: number): { t: number; label: string 
   return out
 }
 
-function niceMax(v: number): number {
+export function niceMax(v: number): number {
   if (v <= 0) return 1
   const p = 10 ** Math.floor(Math.log10(v))
   return [1, 2, 2.5, 5, 10].map((m) => m * p).find((m) => m >= v)!
 }
 
-function useWidth(): [(el: HTMLDivElement | null) => void, number] {
+export function useWidth(): [(el: HTMLDivElement | null) => void, number] {
   const [w, setW] = useState(0)
   const ro = useRef<ResizeObserver | null>(null)
   const ref = useCallback((el: HTMLDivElement | null) => {
@@ -346,8 +346,8 @@ const subscribeAhead = (fn: () => void): (() => void) => {
 /** the remembered projected-ahead share, in percent (a browser-local preference, like the pinned-modal fade) */
 export const useAheadShare = (): number => useSyncExternalStore(subscribeAhead, readAhead, () => AHEAD_DEFAULT)
 
-const H_CHART = 150
-const PAD = { l: 44, r: 12, t: 14, b: 22 }
+export const H_CHART = 150
+export const PAD = { l: 44, r: 12, t: 14, b: 22 }
 
 function Chart({ m, from, to, now, ahead }: { m: SeriesModel; from: number; to: number; now: number; ahead: number }) {
   const [ref, width] = useWidth()
@@ -455,7 +455,7 @@ function Chart({ m, from, to, now, ahead }: { m: SeriesModel; from: number; to: 
   )
 }
 
-function Stat({ label, value, hint }: { label: string; value: string; hint?: string }) {
+export function Stat({ label, value, hint }: { label: string; value: string; hint?: string }) {
   return <div className="uh-stat" title={hint}><span className="uh-stat-label">{label}</span><b>{value}</b></div>
 }
 
@@ -518,7 +518,7 @@ function SeriesCard({ m, from, to, now, ahead }: { m: SeriesModel; from: number;
 
 /** A filter is one compact select; its name is its aria-label and tooltip, and
  *  its "all" entry says what it filters while nothing is chosen. */
-function Select({ label, all, value, set, options }: {
+export function Select({ label, all, value, set, options }: {
   label: string; all: string; value: string; set: (v: string) => void; options: { id: string; label: string }[]
 }) {
   return (

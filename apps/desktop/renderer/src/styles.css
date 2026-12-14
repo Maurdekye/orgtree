@@ -5329,6 +5329,7 @@ main.solo { width: 100%; }
 /* ONE content inset for every agent/project settings tab: the window's own --panel-pad, nothing more (the four config tabs and
    App settings add none). History's list and States used to add 3px 2px and 8px 12px, shifting the content edge between tabs. */
 .settings.cfg .agent-history-tab .agent-states { padding: 0; }
+.settings.cfg .agent-history-tab .agent-usage { padding: 0; }
 .settings.cfg:not(.modalpin-win):not(.modalpin-detached) { position: relative; }
 .settings.cfg:not(.modalpin-win):not(.modalpin-detached) > .modalpin-bar {
   position: absolute; top: var(--panel-pad-y); right: var(--panel-pad-x); margin: 0;
@@ -5385,6 +5386,8 @@ main.solo { width: 100%; }
    account could not be read = hatched band, and the line breaks there. */
 .usage-history-modal { width: 900px; max-width: 96vw; --uh-series: #3987e5; --uh-future: rgba(255, 255, 255, .035); }
 :root:is(.contrast-light, .contrast-solarized-light) .usage-history-modal { --uh-series: #2a78d6; --uh-future: rgba(0, 0, 0, .035); }
+.uh-root { --uh-series: #3987e5; --uh-future: rgba(255, 255, 255, .035); }
+:root:is(.contrast-light, .contrast-solarized-light) .uh-root { --uh-series: #2a78d6; --uh-future: rgba(0, 0, 0, .035); }
 /* THE HEADER IS STICKY (user 2026-10-17): title, period and the four filters stay
    at the top of the panel, which is the scroll container, while the graphs scroll
    under them. ⚠ `top` is the NEGATIVE panel padding, like `.modalpin-bar.on`: a
@@ -5446,6 +5449,8 @@ main.solo { width: 100%; }
 .uh-gridline { stroke: var(--line-soft); stroke-width: 1; }
 .uh-axis { fill: var(--dim); font-size: 10.5px; }
 .uh-line { fill: none; stroke: var(--uh-series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.uh-bar { fill: var(--uh-series); opacity: .82; }
+.uh-bar:hover { opacity: 1; }
 .uh-dot, .uh-end { fill: var(--uh-series); stroke: var(--panel); stroke-width: 2; }
 .uh-proj { fill: none; stroke: var(--uh-series); stroke-width: 2; stroke-dasharray: 6 4; opacity: .8; }
 .uh-proj-label { fill: var(--ink); font-size: 10.5px; font-style: italic; }
@@ -5459,6 +5464,13 @@ main.solo { width: 100%; }
 .uh-exports { margin-left: auto; display: inline-flex; gap: 10px; }
 .uh-export-btn { font-size: 11.5px; background: none; border: 0; padding: 0; color: var(--dim); text-decoration: underline; cursor: pointer; }
 .uh-empty-series { font-size: 12.5px; padding: 6px 0; }
+.agent-usage { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; }
+.agent-usage > .uh-header { top: 0; margin: 0 0 8px; padding: 2px 0 8px; }
+.agent-usage .uh-header .uh-ahead input { width: 160px; }
+.agent-usage .uh-card-head select.uh-filter { width: auto; font-size: 11.5px; line-height: 1.3; padding: 1px 6px; margin-left: auto; }
+.agent-usage .uh-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); }
+.agent-usage-body { transition: opacity .15s; }
+.agent-usage-body.busy { opacity: .55; }
 /* the documents gallery (user request 2026-09-03) — SHAPED ON THE MAIL PANEL
    at the user's instruction ("the gallery ui should probably resemble the mail
    ui"), so it wears .mailer / .mailer-list / .mailrow / .mailer-read as-is and

@@ -1616,6 +1616,109 @@ export interface UsageHistory {
 }
 export const getUsageHistory = (range: UsageHistoryRange): Promise<UsageHistory> =>
   req(`/api/usage/history?range=${range}`)
+
+// Per-agent (and per-project member-sum) usage history over time (4.13.0,
+// @ticket:orgtree/per-agent-usage-tracking-a-usage-history-graph-p).
+export interface AgentUsageBucket {
+  t0: string
+  t1: string
+  turns: number
+  keepalives: number
+  errors: number
+  killed: number
+  input_tokens: number
+  cache_read: number
+  cache_write: number
+  output_tokens: number
+  total_tokens: number
+  /** null when no turn in this bucket had a known cost (never invented as 0) */
+  cost_usd: number | null
+  known_cost_turns: number
+  unknown_cost_turns: number
+  ms: number
+}
+export interface AgentUsageTotals {
+  turns: number
+  keepalives: number
+  errors: number
+  killed: number
+  input_tokens: number
+  cache_read: number
+  cache_write: number
+  output_tokens: number
+  total_tokens: number
+  /** null when no turn in scope had a known cost (never invented as 0) */
+  cost_usd: number | null
+  known_cost_turns: number
+  unknown_cost_turns: number
+  cost_sources: string[]
+  estimated_cost_turns: number
+  ms: number
+  ms_turns: number
+  agent_cost_usd_total: number
+  turns_cost_usd_total: number
+  cost_unknown: boolean
+}
+export interface AgentUsageAccountFilter {
+  id: string
+  label: string
+  provider: string
+}
+export interface AgentUsageSharePoint {
+  t0: string
+  t1: string
+  share_pct: number
+  agent_weight: number
+  total_weight: number
+}
+export interface AgentUsageWindowDelta {
+  window: string
+  label: string
+  account_delta_pts: number
+  est_agent_pts: number
+}
+export interface AgentUsageShare {
+  account: string
+  account_label: string
+  provider: string
+  pool: string
+  method: 'cost' | 'weighted_tokens'
+  share_pct: number | null
+  agent_turns: number
+  total_turns: number
+  points: AgentUsageSharePoint[]
+  window_delta: AgentUsageWindowDelta | null
+}
+export interface AgentUsageHistory {
+  node: string
+  node_kind: 'agent' | 'project'
+  member_count: number
+  members_truncated: boolean
+  range: UsageHistoryRange
+  since: string
+  until: string
+  bucket_s: number
+  oldest: string | null
+  latest: string | null
+  filters: {
+    models: string[]
+    accounts: AgentUsageAccountFilter[]
+  }
+  buckets: AgentUsageBucket[]
+  totals: AgentUsageTotals
+  account_shares: AgentUsageShare[]
+}
+export const getNodeUsageHistory = (
+  slug: string,
+  nid: string,
+  range: UsageHistoryRange = '7d',
+  opts?: { model?: string; account?: string },
+): Promise<AgentUsageHistory> => {
+  const q = new URLSearchParams({ range })
+  if (opts?.model) q.set('model', opts.model)
+  if (opts?.account) q.set('account', opts.account)
+  return req(`/api/orgs/${encodeURIComponent(slug)}/nodes/${encodeURIComponent(nid)}/usage-history?${q.toString()}`)
+}
 // the Changelog (docket changelog-window-one-row-per-version-pinnable-po): one
 // row per published release, newest first, bundled into the engine at build
 // time; a version's notes are read when its row is opened. A release build
