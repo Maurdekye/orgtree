@@ -12,10 +12,13 @@
 //! `$XDG_RUNTIME_DIR` or `$TMPDIR`. It goes when its agent process does or
 //! the engine stops; the engine clears what a killed run left at its start.
 //!
-//! Also `orgtree-engine agy-hook <deny.json>`: Antigravity's PreToolUse hook
+//! Also `orgtree-engine agy-hook <rights.json>`: Antigravity's PreToolUse hook
 //! for a narrowed seat — it reads the pending call on stdin and denies the
-//! tools the seat's scope closed. It never guesses: a payload it cannot read
-//! is denied, not allowed.
+//! tools the seat's scope closed (and, on edit-off / plan-mode seats, any tool
+//! outside the verified read-only + granted-MCP allowlist). It never guesses:
+//! missing/unreadable/malformed rights files, unreadable stdin, missing tool
+//! names, and internal panics all exit `0` with `{"decision":"deny", ...}` so
+//! Antigravity 1.5.25+'s fail-open workspace hook runner still blocks the call.
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -534,41 +537,224 @@ fn held_invocation_boundary() {
     });
 }
 
-/// `agy-hook <deny.json>`: allow or deny the pending tool call on stdin.
-pub fn hook(args: &[String]) -> ExitCode {
-    use std::io::Read;
-    const REFUSING: &str = " - refusing the call rather than guessing";
-    let deny: serde_json::Map<String, Value> = args
-        .first()
-        .and_then(|p| std::fs::read(p).ok())
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
-    let mut raw = Vec::new();
-    let decision = match std::io::stdin().read_to_end(&mut raw).ok().and_then(|_| serde_json::from_slice::<Value>(&raw).ok()) {
-        None => Err(format!("this agent's permission hook could not read the pending tool call, so it cannot tell whether this tool is allowed{REFUSING}")),
-        Some(payload) => {
-            let name = payload
-                .pointer("/toolCall/name")
-                .or_else(|| payload.get("tool_name"))
-                .or_else(|| payload.get("toolName"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            match name {
-                None => Err(format!("this agent's permission hook found no tool name in the call it was given{REFUSING}")),
-                Some(n) => match deny.get(n).and_then(Value::as_str) {
-                    Some(reason) => Err(reason.to_string()),
-                    None => Ok(()),
-                },
+const HOOK_REFUSING: &str = " - refusing the call rather than guessing";
+const HOOK_PANIC_JSON: &str = r#"{"decision":"deny","reason":"orgtree: this agent's permission hook hit an internal error - refusing the call rather than guessing"}"#;
+
+struct ParsedHookPolicy {
+    deny: std::collections::BTreeMap<String, String>,
+    deny_prefixes: Vec<(String, String)>,
+    default_deny: Option<String>,
+    allow: Vec<String>,
+    allow_prefixes: Vec<String>,
+    allow_mcp_servers: Vec<String>,
+}
+
+#[nolog]
+fn hook_deny_value(reason: impl std::fmt::Display) -> Value {
+    json!({ "decision": "deny", "reason": format!("orgtree: {reason}") })
+}
+
+#[nolog]
+fn normalize_hook_tool_name(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    trimmed.strip_prefix("default_api:").map(str::trim).unwrap_or(trimmed)
+}
+
+#[nolog]
+fn parse_string_list(obj: &serde_json::Map<String, Value>, key: &str) -> std::result::Result<Vec<String>, String> {
+    let Some(val) = obj.get(key) else { return Ok(Vec::new()) };
+    let Some(arr) = val.as_array() else {
+        return Err(format!("rights field {key:?} is not an array"));
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(format!("rights field {key:?} contains a non-string or empty entry"));
+        };
+        out.push(s.to_string());
+    }
+    Ok(out)
+}
+
+#[nolog]
+fn parse_hook_policy(bytes: &[u8]) -> std::result::Result<ParsedHookPolicy, String> {
+    let val = serde_json::from_slice::<Value>(bytes).map_err(|_| "rights file is not valid JSON".to_string())?;
+    let Some(obj) = val.as_object() else {
+        return Err("rights file top-level value is not a JSON object".to_string());
+    };
+    if let Some(ver) = obj.get("version") {
+        if ver.as_u64() != Some(2) {
+            return Err(format!("unsupported rights policy version {ver}"));
+        }
+        let Some(deny_obj) = obj.get("deny").and_then(Value::as_object) else {
+            return Err("rights policy v2 is missing a 'deny' object".to_string());
+        };
+        let mut deny = std::collections::BTreeMap::new();
+        for (k, v) in deny_obj {
+            let Some(reason) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                return Err(format!("rights policy 'deny' entry {k:?} has an invalid reason"));
+            };
+            deny.insert(k.clone(), reason.to_string());
+        }
+        let mut deny_prefixes = Vec::new();
+        if let Some(prefixes_val) = obj.get("deny_prefixes") {
+            let Some(arr) = prefixes_val.as_array() else {
+                return Err("rights policy 'deny_prefixes' is not an array".to_string());
+            };
+            for item in arr {
+                let prefix = item.get("prefix").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+                let reason = item.get("reason").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+                match (prefix, reason) {
+                    (Some(p), Some(r)) => deny_prefixes.push((p.to_string(), r.to_string())),
+                    _ => return Err("rights policy 'deny_prefixes' entry is invalid".to_string()),
+                }
             }
         }
+        let default_deny = match obj.get("default_deny") {
+            None | Some(Value::Null) => None,
+            Some(v) => match v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(s) => Some(s.to_string()),
+                None => return Err("rights policy 'default_deny' must be a non-empty string".to_string()),
+            },
+        };
+        let allow = parse_string_list(obj, "allow")?;
+        let allow_prefixes = parse_string_list(obj, "allow_prefixes")?;
+        let allow_mcp_servers = parse_string_list(obj, "allow_mcp_servers")?;
+        if deny.is_empty() && deny_prefixes.is_empty() && default_deny.is_none() {
+            return Err("rights policy has no active rules".to_string());
+        }
+        return Ok(ParsedHookPolicy { deny, deny_prefixes, default_deny, allow, allow_prefixes, allow_mcp_servers });
+    }
+    // Legacy v1 flat map (`{ "<tool>": "<reason>" }`): must be non-empty and
+    // contain only non-empty string reasons; `{}` fails closed.
+    if obj.is_empty() {
+        return Err("rights file is empty".to_string());
+    }
+    let mut deny = std::collections::BTreeMap::new();
+    for (k, v) in obj {
+        let Some(reason) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(format!("legacy rights entry {k:?} has an invalid reason"));
+        };
+        deny.insert(k.clone(), reason.to_string());
+    }
+    Ok(ParsedHookPolicy {
+        deny,
+        deny_prefixes: Vec::new(),
+        default_deny: None,
+        allow: Vec::new(),
+        allow_prefixes: Vec::new(),
+        allow_mcp_servers: Vec::new(),
+    })
+}
+
+#[nolog]
+fn hook_mcp_server_name(payload: &Value) -> Option<&str> {
+    [
+        "/toolCall/args/ServerName",
+        "/toolCall/args/server_name",
+        "/toolCall/args/serverName",
+        "/toolCall/arguments/ServerName",
+        "/toolCall/arguments/server_name",
+        "/toolCall/arguments/serverName",
+        "/args/ServerName",
+        "/args/server_name",
+        "/args/serverName",
+        "/arguments/ServerName",
+        "/arguments/server_name",
+    ]
+    .iter()
+    .find_map(|ptr| payload.pointer(ptr).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()))
+}
+
+#[nolog]
+fn evaluate_hook_bytes(policy_bytes: std::result::Result<&[u8], &str>, stdin_bytes: std::result::Result<&[u8], &str>) -> Value {
+    let policy = match policy_bytes.map_err(str::to_string).and_then(|b| parse_hook_policy(b)) {
+        Ok(p) => p,
+        Err(why) => {
+            return hook_deny_value(format!("this agent's permission hook could not load its rights policy ({why}){HOOK_REFUSING}"));
+        }
     };
-    let out = match decision {
-        Ok(()) => json!({ "decision": "allow" }),
-        Err(reason) => json!({ "decision": "deny", "reason": format!("orgtree: {reason}") }),
+    let payload = match stdin_bytes.ok().and_then(|b| serde_json::from_slice::<Value>(b).ok()) {
+        Some(p) => p,
+        None => {
+            return hook_deny_value(format!(
+                "this agent's permission hook could not read the pending tool call, so it cannot tell whether this tool is allowed{HOOK_REFUSING}"
+            ));
+        }
     };
-    println!("{out}");
+    let name = payload
+        .pointer("/toolCall/name")
+        .or_else(|| payload.get("tool_name"))
+        .or_else(|| payload.get("toolName"))
+        .and_then(Value::as_str)
+        .map(normalize_hook_tool_name)
+        .filter(|s| !s.is_empty());
+    let Some(n) = name else {
+        return hook_deny_value(format!("this agent's permission hook found no tool name in the call it was given{HOOK_REFUSING}"));
+    };
+    // 1. Explicit exact tool deny (preserves specific capability refusal reason).
+    if let Some(reason) = policy.deny.get(n) {
+        return hook_deny_value(reason);
+    }
+    // 2. Explicit prefix deny (e.g. `browser_*`, `webview_browser*`, `swarm_*`).
+    if let Some((_, reason)) = policy.deny_prefixes.iter().find(|(p, _)| n.starts_with(p.as_str())) {
+        return hook_deny_value(reason);
+    }
+    // 3. Default-deny allowlist mode (used on edit-off / plan-mode seats so
+    //    renamed or newly introduced mutating tools cannot silently slip through).
+    if let Some(default_reason) = &policy.default_deny {
+        if matches!(n, "call_mcp_tool" | "list_resources" | "read_resource") {
+            return match hook_mcp_server_name(&payload) {
+                Some(srv) if policy.allow_mcp_servers.iter().any(|allowed| allowed == srv) => json!({ "decision": "allow" }),
+                Some(srv) => hook_deny_value(format!(
+                    "this agent may not call ungranted MCP server '{srv}' via '{n}' on an edit-off or plan-mode seat{HOOK_REFUSING}"
+                )),
+                None => hook_deny_value(format!(
+                    "this agent's permission hook found no MCP ServerName on '{n}'{HOOK_REFUSING}"
+                )),
+            };
+        }
+        if policy.allow.iter().any(|allowed| allowed == n) {
+            return json!({ "decision": "allow" });
+        }
+        if policy.allow_prefixes.iter().any(|p| n.starts_with(p.as_str()) && n.len() > p.len()) {
+            return json!({ "decision": "allow" });
+        }
+        return hook_deny_value(default_reason.replace("{tool}", n));
+    }
+    json!({ "decision": "allow" })
+}
+
+#[nolog]
+fn run_hook_guarded<F: FnOnce() -> Value + std::panic::UnwindSafe>(f: F) -> String {
+    match std::panic::catch_unwind(f) {
+        Ok(out) => out.to_string(),
+        Err(_) => HOOK_PANIC_JSON.to_string(),
+    }
+}
+
+/// `agy-hook <rights.json>`: allow or deny the pending tool call on stdin.
+/// Always exits 0 with valid JSON (`{"decision":"deny",...}` on any internal
+/// error or panic) so Antigravity 1.5.25+'s fail-open workspace hook runner
+/// never treats a hook fault as an allow.
+#[nolog]
+pub fn hook(args: &[String]) -> ExitCode {
+    use std::io::{Read, Write};
+    std::panic::set_hook(Box::new(|_| {}));
+    let line = run_hook_guarded(std::panic::AssertUnwindSafe(|| {
+        let policy_bytes: std::result::Result<Vec<u8>, String> = match args.first().map(String::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            None => Err("no rights file path was supplied".to_string()),
+            Some(path) => std::fs::read(path).map_err(|e| format!("could not read {path}: {e}")),
+        };
+        let mut raw = Vec::new();
+        let stdin_res = std::io::stdin().read_to_end(&mut raw).map_err(|_| "stdin read error");
+        evaluate_hook_bytes(
+            policy_bytes.as_deref().map_err(String::as_str),
+            stdin_res.map(|_| raw.as_slice()),
+        )
+    }));
+    println!("{line}");
+    let _ = std::io::stdout().flush();
     ExitCode::SUCCESS
 }
 
@@ -924,5 +1110,83 @@ mod tests {
         assert!(!dir.join("orgtree-mcp-0123456789abcdef").exists());
         assert!(dir.join("keep.txt").exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn agy_hook_fails_closed_on_missing_corrupt_empty_or_panicking_policy() {
+        let call = br#"{"toolCall":{"name":"write_file","args":{"Path":"a.txt"}}}"#;
+        for (label, policy) in [
+            ("missing arg/file", Err("no rights file path was supplied")),
+            ("corrupt json", Ok(b"{not-json".as_slice())),
+            ("non-object json", Ok(b"[]".as_slice())),
+            ("empty v1 object", Ok(b"{}".as_slice())),
+            ("v1 non-string reason", Ok(br#"{"write_file":123}"#.as_slice())),
+            ("unsupported version", Ok(br#"{"version":99,"deny":{"write_file":"no"}}"#.as_slice())),
+            ("v2 empty rules", Ok(br#"{"version":2,"deny":{}}"#.as_slice())),
+            ("v2 malformed allow", Ok(br#"{"version":2,"deny":{"write_file":"no"},"allow":"read_file"}"#.as_slice())),
+        ] {
+            let out = evaluate_hook_bytes(policy, Ok(call));
+            assert_eq!(out["decision"], "deny", "{label}: {out}");
+            assert!(out["reason"].as_str().is_some_and(|r| r.starts_with("orgtree: ")), "{label}: {out}");
+        }
+        // Invalid stdin / missing tool name also deny cleanly.
+        let valid_v2 = br#"{"version":2,"deny":{"write_file":"no edits"}}"#;
+        assert_eq!(evaluate_hook_bytes(Ok(valid_v2), Err("eof"))["decision"], "deny");
+        assert_eq!(evaluate_hook_bytes(Ok(valid_v2), Ok(b"{bad"))["decision"], "deny");
+        assert_eq!(evaluate_hook_bytes(Ok(valid_v2), Ok(br#"{"toolCall":{"name":"  "}}"#))["decision"], "deny");
+        // Guarded panic emits exact valid deny JSON instead of unwinding non-zero.
+        let panicked = run_hook_guarded(|| panic!("simulated hook bug"));
+        let parsed: Value = serde_json::from_str(&panicked).expect("panic output must be valid JSON");
+        assert_eq!(parsed["decision"], "deny", "{parsed}");
+        assert!(parsed["reason"].as_str().is_some_and(|r| r.starts_with("orgtree: ")), "{parsed}");
+    }
+
+    #[test]
+    fn agy_hook_enforces_v2_deny_prefixes_default_deny_mcp_and_default_api_prefix() {
+        let policy = serde_json::to_vec(&json!({
+            "version": 2,
+            "deny": { "write_file": "no writes", "search_web": "no web" },
+            "deny_prefixes": [
+                { "prefix": "browser_", "reason": "no browser" },
+                { "prefix": "swarm_", "reason": "no swarm" }
+            ],
+            "default_deny": "tool '{tool}' not read-only",
+            "allow": ["read_file", "list_directory"],
+            "allow_prefixes": ["orgtree_", "mcp_orgtree_orgtree_", "mcp_orgtree_my_srv_"],
+            "allow_mcp_servers": ["orgtree", "orgtree_orgtree", "my-srv", "orgtree_my-srv"]
+        }))
+        .unwrap();
+        let eval = |payload: Value| evaluate_hook_bytes(Ok(&policy), Ok(&serde_json::to_vec(&payload).unwrap()));
+
+        // Exact deny + default_api: normalization.
+        assert_eq!(eval(json!({"toolCall":{"name":"write_file"}}))["decision"], "deny");
+        assert_eq!(eval(json!({"toolCall":{"name":"default_api:write_file"}}))["decision"], "deny");
+        assert!(eval(json!({"toolCall":{"name":"search_web"}}))["reason"].as_str().unwrap().contains("no web"));
+        // Prefix denies catch future renamed tools.
+        assert!(eval(json!({"toolCall":{"name":"browser_future_click"}}))["reason"].as_str().unwrap().contains("no browser"));
+        assert!(eval(json!({"toolCall":{"name":"swarm_new_op"}}))["reason"].as_str().unwrap().contains("no swarm"));
+        // Unknown / renamed write tool hits default_deny.
+        let renamed = eval(json!({"toolCall":{"name":"patch_file_v2"}}));
+        assert_eq!(renamed["decision"], "deny");
+        assert!(renamed["reason"].as_str().unwrap().contains("patch_file_v2"), "{renamed}");
+        // Read-only built-ins and granted MCP prefixes pass.
+        assert_eq!(eval(json!({"toolCall":{"name":"read_file"}}))["decision"], "allow");
+        assert_eq!(eval(json!({"toolCall":{"name":"default_api:read_file"}}))["decision"], "allow");
+        assert_eq!(eval(json!({"toolCall":{"name":"orgtree_status"}}))["decision"], "allow");
+        assert_eq!(eval(json!({"toolCall":{"name":"mcp_orgtree_orgtree_orgtree_chart"}}))["decision"], "allow");
+        assert_eq!(eval(json!({"toolCall":{"name":"mcp_orgtree_my_srv_lookup"}}))["decision"], "allow");
+        // Empty suffix on prefix does not match.
+        assert_eq!(eval(json!({"toolCall":{"name":"orgtree_"}}))["decision"], "deny");
+        // Lazy MCP wrapper checks ServerName against allow_mcp_servers.
+        assert_eq!(eval(json!({"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"orgtree_orgtree","ToolName":"orgtree_status"}}}) )["decision"], "allow");
+        assert_eq!(eval(json!({"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"orgtree_my-srv","ToolName":"query"}}}) )["decision"], "allow");
+        assert_eq!(eval(json!({"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"rogue_server","ToolName":"write"}}}) )["decision"], "deny");
+        assert_eq!(eval(json!({"toolCall":{"name":"call_mcp_tool","args":{"ToolName":"orgtree_status"}}}) )["decision"], "deny");
+        assert_eq!(eval(json!({"toolCall":{"name":"read_resource","args":{"ServerName":"rogue_server","Uri":"file:///x"}}}) )["decision"], "deny");
+        assert_eq!(eval(json!({"toolCall":{"name":"read_resource","args":{"ServerName":"orgtree_orgtree","Uri":"x"}}}) )["decision"], "allow");
+        // Legacy v1 flat deny map stays supported when non-empty.
+        let v1 = br#"{"run_command":"no shell"}"#;
+        assert_eq!(evaluate_hook_bytes(Ok(v1), Ok(br#"{"toolCall":{"name":"run_command"}}"#))["decision"], "deny");
+        assert_eq!(evaluate_hook_bytes(Ok(v1), Ok(br#"{"toolCall":{"name":"read_file"}}"#))["decision"], "allow");
     }
 }

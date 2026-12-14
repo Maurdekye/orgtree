@@ -9,7 +9,7 @@
 //! Mid-turn mail reaches a running turn through the CLI's invocation hooks
 //! (`orgtree-engine agy-steer`, as in 3.x); interrupt ends the process tree.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,17 +26,58 @@ use crate::runtime::session_host::{self, Launched};
 use crate::runtime::{AgentMsg, AgentTx, Caller, Post};
 use crate::winproc;
 
-const TOOLS_BASH: &[&str] = &["run_command", "send_command_input", "notebook_execution"];
-const TOOLS_EDIT: &[&str] = &["write_to_file", "replace_file_content", "multi_replace_file_content", "sed_file", "notebook_edit"];
+/// Shell, command/task control, daemon scheduling, script execution, and OS
+/// actuation tools (audited against Antigravity CLI 1.5.30 + legacy Cortex).
+/// `manage_task` pairs with `run_command` (send_input/kill); `schedule` creates
+/// persistent daemon crons/timers cancelled via `manage_task`; `run_workflow`
+/// runs Python scripts; `desktop` actuates the host GUI.
+const TOOLS_BASH: &[&str] = &[
+    "run_command", "manage_task", "schedule", "run_workflow", "desktop",
+    "send_command_input", "notebook_execution", "execute_notebook", "shell_exec", "command_status", "read_terminal",
+];
+/// File-editing and persistent disk/state-mutating tools (Antigravity 1.5.30
+/// `oneharness` names `write_file`/`edit_file` plus legacy Cortex names).
+const TOOLS_EDIT: &[&str] = &[
+    "write_file", "edit_file", "generate_image", "memory_write", "memory_delete", "desktop",
+    "write_to_file", "replace_file_content", "multi_replace_file_content", "sed_file",
+    "notebook_edit", "edit_notebook", "delete_directory", "move", "git_commit", "write_blob", "clipboard",
+];
+/// Web search, remote marketplace, and browser tools (1.5.30 + legacy Cortex).
 const TOOLS_WEB: &[&str] = &[
-    "search_web", "read_url_content", "open_browser_url", "read_browser_page", "list_browser_pages", "click_browser_pixel",
+    "search_web", "webview_browser", "search_marketplace",
+    "read_url_content", "open_browser_url", "read_browser_page", "list_browser_pages", "click_browser_pixel",
     "capture_browser_screenshot", "capture_browser_console_logs", "execute_browser_javascript", "browser_input",
     "browser_press_key", "browser_get_dom", "browser_click_element", "browser_select_option", "browser_refresh_page",
     "browser_resize_window", "browser_scroll", "browser_scroll_down", "browser_scroll_up", "browser_mouse_wheel",
     "browser_mouse_down", "browser_mouse_up", "browser_move_mouse", "browser_drag_pixel_to_pixel",
     "browser_list_network_requests", "browser_get_network_request", "browser_subagent",
 ];
-const TOOLS_SUBAGENT: &[&str] = &["invoke_subagent", "manage_subagents", "browser_subagent"];
+/// Subagent, workflow, and swarm orchestration tools (1.5.30 + legacy).
+const TOOLS_SUBAGENT: &[&str] = &[
+    "invoke_subagent", "define_subagent", "manage_subagents", "send_message",
+    "run_workflow", "swarm", "post_message", "read_board", "swarm_wait", "swarm_manage",
+    "browser_subagent",
+];
+/// Verified read-only and non-mutating built-in tools allowed when edit is off
+/// (or on a plan-mode seat). Unknown or renamed tools outside this allowlist
+/// (and outside granted MCP servers) are denied by `default_deny` so future CLI
+/// renames cannot silently bypass edit-off. `exit_plan_mode` is intentionally
+/// omitted.
+const TOOLS_READONLY_ALLOW: &[&str] = &[
+    "read_file", "list_directory", "search_files", "search_transcript",
+    "view_file", "view_file_outline", "view_code_item", "view_content_chunk",
+    "grep_search", "list_dir", "find_by_name", "find", "find_all_references",
+    "code_search", "read_notebook",
+    "memory_read", "memory_search", "retrieve_memory", "computer_sandbox_read",
+    "update_steps", "update_focus", "finish", "ask_question", "enter_plan_mode",
+    "list_plugin_accounts", "list_permissions", "wait", "wait_5_seconds",
+];
+/// Read-only web tools permitted on edit-off seats only when `spec.web` is on.
+const TOOLS_WEB_READONLY_ALLOW: &[&str] = &[
+    "search_web", "read_url_content", "read_browser_page", "list_browser_pages", "search_marketplace",
+];
+const WRAPPER_FAIL_CLOSED_JSON: &str =
+    r#"{"decision":"deny","reason":"orgtree: permission hook failed to run - refusing the call rather than guessing"}"#;
 /// how a denial by our hook reads in a tool step's error
 pub const HOOK_DENIED: &str = "tool call denied by pre-tool hook: orgtree:";
 /// Antigravity-only per-MCP-tool-call timeout in seconds (300 s).
@@ -569,16 +610,35 @@ async fn guarded_lines(mut stream: impl tokio::io::AsyncRead + Unpin, auth: &Run
     if !pending.is_empty() && auth.inspect(&pending) { line(&pending); }
 }
 
-/// The tools a narrowed seat may not call, each with the reason the model is shown.
+/// Mirrors Antigravity's `customizations.sanitizeMcpNameComponent`: ASCII
+/// `[A-Za-z0-9_-]` kept, other characters replaced with `_`.
+#[nolog]
+fn sanitize_mcp_component(name: &str) -> String {
+    name.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .collect()
+}
+
+/// The v2 PreToolUse rights policy written to `.agents/orgtree-rights.json` for
+/// a narrowed seat, or `None` for a full-rights seat.
+///
+/// Explicit deny maps + prefix denies cover bash/edit/web/subagent switches
+/// with capability-specific reasons; when `spec.edit` is false (edit-off or
+/// plan-mode), `default_deny` additionally denies every tool outside the
+/// verified read-only built-ins and explicitly granted MCP servers so renamed
+/// or newly introduced mutating tools cannot silently slip through.
 #[logged]
-fn denied(spec: &AgySpec) -> BTreeMap<String, String> {
+fn rights_policy(spec: &AgySpec) -> Option<Value> {
+    if spec.bash && spec.edit && spec.web && spec.subagents {
+        return None;
+    }
     let mut deny = BTreeMap::new();
     let rules: [(bool, &[&str], &str); 5] = [
         (spec.bash, TOOLS_BASH, "this agent has no shell rights (bash is off in its orgtree scope) — do not retry the command"),
         (spec.edit, TOOLS_EDIT, "this agent has no file-editing rights (edit is off in its orgtree scope, or it is on a plan-mode seat) — do not retry the write"),
         (spec.web, TOOLS_WEB, "this agent has no web rights (web access is off in its orgtree scope) — do not retry the fetch"),
         (spec.subagents, TOOLS_SUBAGENT, "this agent may not run subagents (subagents are off in its orgtree scope) — do the work in this turn instead"),
-        (spec.edit, TOOLS_BASH, "this agent may not change files (edit is off in its orgtree scope, or it is on a plan-mode seat), and this CLI has no verified read-only shell — so the terminal is closed too. Read with view_file, grep_search, list_dir and find_by_name"),
+        (spec.edit, TOOLS_BASH, "this agent may not change files (edit is off in its orgtree scope, or it is on a plan-mode seat), and this CLI has no verified read-only shell — so the terminal is closed too. Read with read_file, view_file, grep_search, list_dir and find_by_name"),
     ];
     for (allowed, names, reason) in rules {
         if !allowed {
@@ -587,7 +647,88 @@ fn denied(spec: &AgySpec) -> BTreeMap<String, String> {
             }
         }
     }
-    deny
+    let mut deny_prefixes = Vec::new();
+    if !spec.web {
+        let reason = "this agent has no web rights (web access is off in its orgtree scope) — do not retry the fetch";
+        deny_prefixes.push(json!({ "prefix": "browser_", "reason": reason }));
+        deny_prefixes.push(json!({ "prefix": "webview_browser", "reason": reason }));
+    }
+    if !spec.subagents {
+        let reason = "this agent may not run subagents (subagents are off in its orgtree scope) — do the work in this turn instead";
+        deny_prefixes.push(json!({ "prefix": "swarm_", "reason": reason }));
+    }
+    let mut doc = Map::new();
+    doc.insert("version".into(), json!(2));
+    doc.insert("deny".into(), json!(deny));
+    if !deny_prefixes.is_empty() {
+        doc.insert("deny_prefixes".into(), Value::Array(deny_prefixes));
+    }
+    if !spec.edit {
+        doc.insert(
+            "default_deny".into(),
+            json!(
+                "this agent may not change files (edit is off in its orgtree scope, or it is on a plan-mode seat), and tool '{tool}' is not on the verified read-only allowlist — refusing the call rather than guessing"
+            ),
+        );
+        let mut allow: BTreeSet<String> = TOOLS_READONLY_ALLOW.iter().map(|s| (*s).to_string()).collect();
+        if spec.web {
+            allow.extend(TOOLS_WEB_READONLY_ALLOW.iter().map(|s| (*s).to_string()));
+        }
+        let mut allow_prefixes: BTreeSet<String> = ["orgtree_", "mcp__orgtree__", "mcp_orgtree_orgtree_"]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        let mut allow_mcp_servers: BTreeSet<String> = ["orgtree", "orgtree_orgtree"]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        for name in spec.servers.keys() {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let san = sanitize_mcp_component(trimmed);
+            let under = san.replace('-', "_");
+            allow_mcp_servers.insert(trimmed.to_string());
+            allow_mcp_servers.insert(format!("orgtree_{trimmed}"));
+            if san.chars().any(|c| c != '_') {
+                allow_mcp_servers.insert(san.clone());
+                allow_mcp_servers.insert(format!("orgtree_{san}"));
+                allow_prefixes.insert(format!("mcp_{san}_"));
+                allow_prefixes.insert(format!("mcp_orgtree_{san}_"));
+            }
+            if under.chars().any(|c| c != '_') {
+                allow_mcp_servers.insert(under.clone());
+                allow_mcp_servers.insert(format!("orgtree_{under}"));
+                allow_prefixes.insert(format!("mcp_{under}_"));
+                allow_prefixes.insert(format!("mcp_orgtree_{under}_"));
+            }
+            allow_prefixes.insert(format!("mcp__{trimmed}__"));
+        }
+        doc.insert("allow".into(), json!(allow.into_iter().collect::<Vec<_>>()));
+        doc.insert("allow_prefixes".into(), json!(allow_prefixes.into_iter().collect::<Vec<_>>()));
+        doc.insert("allow_mcp_servers".into(), json!(allow_mcp_servers.into_iter().collect::<Vec<_>>()));
+    }
+    Some(Value::Object(doc))
+}
+
+/// Shell wrapper for `.agents/orgtree-rights.{cmd,sh}`: if the engine binary
+/// fails to start or exits non-zero, emit exit 0 + `{"decision":"deny",...}` so
+/// Antigravity 1.5.25+'s workspace PreToolUse runner stays fail-closed.
+#[nolog]
+fn rights_wrapper_body(exe: &str, deny_file: &Path) -> String {
+    if cfg!(windows) {
+        format!(
+            "@echo off\r\nset \"ERRORLEVEL=\"\r\n\"{exe}\" agy-hook \"%~dp0orgtree-rights.json\"\r\nif %ERRORLEVEL% neq 0 (\r\n  echo {WRAPPER_FAIL_CLOSED_JSON}\r\n  exit /b 0\r\n)\r\n"
+        )
+    } else {
+        // the deny file by its full path: the wrapper may run from a copy elsewhere (sh_command)
+        format!(
+            "#!/bin/sh\nif ! {} agy-hook {}; then\n  printf '%s\\n' '{WRAPPER_FAIL_CLOSED_JSON}'\n  exit 0\nfi\n",
+            sh_quote(exe),
+            sh_quote(&deny_file.to_string_lossy())
+        )
+    }
 }
 
 /// `path` as one unquoted cmd token (carets for `& ^ ( )`), or None.
@@ -847,27 +988,17 @@ fn write_workspace(spec: &AgySpec, pipe: &str, data_root: &Path) -> Result<()> {
         }
     }
     std::fs::write(plugin.join("mcp_config.json"), serde_json::to_vec_pretty(&json!({ "mcpServers": servers }))?)?;
-    let deny = denied(spec);
     let hooks = agents.join("hooks.json");
     let deny_file = agents.join("orgtree-rights.json");
     let wrapper = agents.join(if cfg!(windows) { "orgtree-rights.cmd" } else { "orgtree-rights.sh" });
     let mut doc = Map::new();
-    if deny.is_empty() {
-        for p in [&deny_file, &wrapper] {
-            let _ = std::fs::remove_file(p);
-        }
-    } else {
-        std::fs::write(&deny_file, serde_json::to_vec_pretty(&deny)?)?;
-        if cfg!(windows) {
-            std::fs::write(&wrapper, format!("@echo off\r\n\"{exe}\" agy-hook \"%~dp0orgtree-rights.json\"\r\n"))?;
-        } else {
-            // the deny file by its full path: the wrapper may run from a copy elsewhere (sh_command)
-            std::fs::write(&wrapper, format!("#!/bin/sh\nexec {} agy-hook {}\n", sh_quote(&exe), sh_quote(&deny_file.to_string_lossy())))?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755));
-            }
+    if let Some(policy) = rights_policy(spec) {
+        std::fs::write(&deny_file, serde_json::to_vec_pretty(&policy)?)?;
+        std::fs::write(&wrapper, rights_wrapper_body(&exe, &deny_file))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755));
         }
         // resolved before hooks.json is written, so a refusal never leaves an unenforced seat behind
         let command = hook_command(
@@ -878,6 +1009,10 @@ fn write_workspace(spec: &AgySpec, pipe: &str, data_root: &Path) -> Result<()> {
             "orgtree-rights".into(),
             json!({ "PreToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": command, "timeout": 20 }] }] }),
         );
+    } else {
+        for p in [&deny_file, &wrapper] {
+            let _ = std::fs::remove_file(p);
+        }
     }
     // mid-turn mail: the invocation hooks hand a waiting message to the CLI
     match steering_hooks(&agents, &exe, data_root) {
@@ -1073,7 +1208,7 @@ mod hydrogen_cost_tests {
 mod workspace_notes_tests {
     use super::*;
 
-    fn fixture() -> (PathBuf, AgySpec) {
+    pub(super) fn fixture() -> (PathBuf, AgySpec) {
         let root = std::env::temp_dir().join(format!("orgtree-agy-notes-{}", crate::util::random_hex(8)));
         std::fs::create_dir_all(&root).unwrap();
         let spec = AgySpec {
@@ -1637,6 +1772,95 @@ mod guarded_lines_tests {
                 .unwrap()
         };
         assert!(!with_mail.status.success(), "with pending.json present, PreInvocation must invoke the engine binary");
+    }
+
+    #[test]
+    fn rights_policy_covers_1_5_30_tools_and_edit_off_default_deny() {
+        let (root, mut spec) = super::workspace_notes_tests::fixture();
+        let _clean1 = TempRoot(root);
+        assert!(rights_policy(&spec).is_none(), "full-rights seat writes no rights policy");
+
+        // Edit-off seat with granted external MCP server and web enabled.
+        spec.edit = false;
+        spec.servers.insert("my-ext".into(), json!({ "command": "ext" }));
+        let pol = rights_policy(&spec).expect("edit-off seat has policy");
+        assert_eq!(pol["version"], 2);
+        for t in [
+            "write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content",
+            "sed_file", "notebook_edit", "generate_image", "memory_write", "memory_delete", "desktop",
+            "run_command", "manage_task", "schedule", "run_workflow",
+        ] {
+            assert!(pol["deny"][t].is_string(), "edit-off must explicitly deny {t}");
+        }
+        assert!(pol["default_deny"].as_str().is_some_and(|s| s.contains("{tool}")), "edit-off must set default_deny");
+        let allow: Vec<&str> = pol["allow"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        for ok in ["read_file", "list_directory", "search_files", "view_file", "grep_search", "search_web"] {
+            assert!(allow.contains(&ok), "edit-off + web-on should allow {ok}");
+        }
+        assert!(!allow.contains(&"exit_plan_mode"), "exit_plan_mode must not be on read-only allowlist");
+        assert!(!allow.contains(&"write_file"));
+        assert!(!allow.contains(&"edit_file"));
+        let servers: Vec<&str> = pol["allow_mcp_servers"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        for s in ["orgtree", "orgtree_orgtree", "my-ext", "orgtree_my-ext", "my_ext", "orgtree_my_ext"] {
+            assert!(servers.contains(&s), "allow_mcp_servers missing {s}: {servers:?}");
+        }
+        let prefixes: Vec<&str> = pol["allow_prefixes"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        for p in ["orgtree_", "mcp__orgtree__", "mcp_orgtree_orgtree_", "mcp_orgtree_my-ext_", "mcp_orgtree_my_ext_"] {
+            assert!(prefixes.contains(&p), "allow_prefixes missing {p}: {prefixes:?}");
+        }
+
+        // Web-off + subagents-off + bash-off (edit-on) policies.
+        let (root2, mut s2) = super::workspace_notes_tests::fixture();
+        let _clean2 = TempRoot(root2);
+        s2.web = false;
+        s2.subagents = false;
+        s2.bash = false;
+        let pol2 = rights_policy(&s2).expect("narrowed seat has policy");
+        assert!(pol2.get("default_deny").is_none(), "edit-on seat does not set default_deny");
+        for t in [
+            "run_command", "manage_task", "schedule", "run_workflow", "desktop",
+            "search_web", "webview_browser", "search_marketplace",
+            "invoke_subagent", "define_subagent", "manage_subagents", "send_message",
+            "swarm", "post_message", "read_board", "swarm_wait", "swarm_manage",
+        ] {
+            assert!(pol2["deny"][t].is_string(), "narrowed policy missing deny for {t}");
+        }
+        let dpref: Vec<&str> = pol2["deny_prefixes"].as_array().unwrap().iter().filter_map(|v| v["prefix"].as_str()).collect();
+        assert!(dpref.contains(&"browser_") && dpref.contains(&"webview_browser") && dpref.contains(&"swarm_"), "{dpref:?}");
+    }
+
+    #[test]
+    fn rights_wrapper_fails_closed_with_exit_0_when_engine_binary_is_missing() {
+        let root = TempRoot::new("rights-wrapper");
+        let agents = root.0.join(".agents");
+        std::fs::create_dir_all(&agents).unwrap();
+        let deny_file = agents.join("orgtree-rights.json");
+        std::fs::write(&deny_file, b"{}").unwrap();
+        let wrapper = agents.join(if cfg!(windows) { "orgtree-rights.cmd" } else { "orgtree-rights.sh" });
+        let missing = root.0.join("nonexistent-orgtree-engine-sentinel.exe");
+        std::fs::write(&wrapper, rights_wrapper_body(&missing.to_string_lossy(), &deny_file)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let out = if cfg!(windows) {
+            std::process::Command::new("cmd")
+                .args(["/D", "/C", &wrapper.to_string_lossy()])
+                .output()
+                .unwrap()
+        } else {
+            std::process::Command::new("sh")
+                .args(["-c", &sh_quote(&wrapper.to_string_lossy())])
+                .output()
+                .unwrap()
+        };
+        assert!(out.status.success(), "wrapper must exit 0 on missing engine binary: status={:?} stderr={}",
+            out.status.code(), String::from_utf8_lossy(&out.stderr));
+        let parsed: Value = serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim())
+            .expect("wrapper stdout must be valid JSON");
+        assert_eq!(parsed["decision"], "deny", "{parsed}");
+        assert!(parsed["reason"].as_str().is_some_and(|r| r.starts_with("orgtree: ")), "{parsed}");
     }
 }
 
