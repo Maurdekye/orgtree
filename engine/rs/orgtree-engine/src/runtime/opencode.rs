@@ -289,7 +289,8 @@ impl Launch {
             let policy = spec.policy.clone();
             Ok(acp::Spec { exe: spec.exe.clone(), args: vec!["acp".into(), "--log-level".into(), "none".into()],
                 cwd: spec.cwd.clone(), env, who: spec.who.clone(),
-                approval: std::sync::Arc::new(move |method, params| policy.answer(method, params)), host: None })
+                approval: std::sync::Arc::new(move |method, params| policy.answer(method, params)), host: None,
+                error_detail: false, probe_label: "opencode", on_stderr: None, on_non_json: None })
         })();
         match prepared {
             Ok(launch) => Ok(Self { spec: Some(launch), model: format!("orgtree/{}", spec.model), root }),
