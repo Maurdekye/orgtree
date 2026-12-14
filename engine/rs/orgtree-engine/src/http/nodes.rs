@@ -1303,6 +1303,14 @@ pub(crate) async fn apply_user_scope_in_tx(
             Err(why) => crate::refuse!(Unprocessable, "{why}"),
         }
     }
+    // A model_version pin saved without an explicit effort clamps an
+    // unsupported stored explicit effort to the closest supported level.
+    let effort_adjusted = if !effort_saved && b.get("model_version").is_some() {
+        let clamp_login = login.as_deref().and_then(|id| view.get(id));
+        crate::providers::clamp_explicit_effort_on(e, &tier, version.as_deref(), clamp_login, &mut sc)
+    } else {
+        None
+    };
     // A batch passes exactly the approved folders, including reapproval of a
     // retained clamped grant. A desktop whole-list save contributes only its
     // actual additions/upgrades, never unrelated latent configured scope.
@@ -1326,7 +1334,7 @@ pub(crate) async fn apply_user_scope_in_tx(
         let level = |s: &Value| crate::providers::catalog::effective_effort(s, &settings);
         Some((level(&before), level(&sc)))
     } else {
-        None
+        effort_adjusted.clone()
     };
     let charter = b.get("charter").and_then(Value::as_str).map(str::to_string);
     let team_charter = b.get("team_charter").and_then(Value::as_str).map(str::to_string);
@@ -1392,12 +1400,20 @@ pub(crate) async fn apply_user_scope_in_tx(
     }.iter()
         .map(|r| r.get(0))
         .collect();
+    let mut fields: Vec<String> = b.as_object().map(|o|o.keys().filter(|k|["charter","team_charter","tools","add_dirs","effort","account","account_fallback","org_visibility","permission_mode","tier","session","peer_mail","fast_mode"].contains(&k.as_str())).cloned().collect()).unwrap_or_default();
+    if effort_adjusted.is_some() && !fields.iter().any(|k| k == "effort") {
+        fields.push("effort".into());
+    }
+    let mut out = json!({ "ok": true, "cascaded": cascaded });
+    if let Some((from_e, to_e)) = &effort_adjusted {
+        out["effort_adjusted"] = json!({ "from": from_e, "to": to_e });
+    }
     Ok(ScopeEffects {
         agent_id: a.id, subtree, effort_change, notice_ids,
-        fields: b.as_object().map(|o|o.keys().filter(|k|["charter","team_charter","tools","add_dirs","effort","account","account_fallback","org_visibility","permission_mode","tier","session","peer_mail","fast_mode"].contains(&k.as_str())).cloned().collect()).unwrap_or_default(),
+        fields,
         structural: b.as_object().map(|o| o.keys().any(|k| k != "effort" && k != "fast_mode")).unwrap_or(false),
         org_folders_changed,
-        out: json!({ "ok": true, "cascaded": cascaded }),
+        out,
     })
 }
 

@@ -696,6 +696,7 @@ async fn gesture_once(engine: &Arc<Engine>, org: &Arc<OrgHandle>, steps: &[Value
     let mut pending = Pending::default();
     let mut step_agents: Vec<Option<i64>> = Vec::new();
     let mut hired: Vec<i64> = Vec::new();
+    let mut clamped_effort: std::collections::HashMap<String, (String, String)> = std::collections::HashMap::new();
     for (i, raw) in steps.iter().enumerate() {
         let step = resolve(raw, &results)?;
         if op_of(&step) == "scope" {
@@ -705,12 +706,34 @@ async fn gesture_once(engine: &Arc<Engine>, org: &Arc<OrgHandle>, steps: &[Value
                 o.remove("op");
                 o.remove("node");
             }
+            // A prior switch_model in the same Settings save may have clamped
+            // stored explicit effort before this scope step applies the user's
+            // chosen effort; advance expect.effort from the pre-clamp level so
+            // genuine concurrent edits still fail 409 while the save succeeds.
+            if let Some((from_e, to_e)) = clamped_effort.get(&node) {
+                if let Some(exp) = body.get_mut("expect").and_then(Value::as_object_mut) {
+                    if let Some(cur) = exp.get("effort") {
+                        if super::expect::same(cur, &json!(from_e)) {
+                            exp.insert("effort".into(), json!(to_e));
+                        }
+                    }
+                }
+            }
             let sfx = crate::http::nodes::apply_user_scope_in_tx(engine, org, &tx, &node, &body, None).await?;
             results.push(json!({ "node": node }));
             pending.scopes.push((i, sfx));
         } else {
             let mut fx = Effects::default();
             let out = ops::run_in_tx_without_audience_notices(engine, org, &tx, &Actor::User, &step, &mut fx).await?;
+            if op_of(&step) == "switch_model" {
+                if let (Some(node), Some(from_e), Some(to_e)) = (
+                    out["node"].as_str(),
+                    out["effort_adjusted"]["from"].as_str(),
+                    out["effort_adjusted"]["to"].as_str(),
+                ) {
+                    clamped_effort.insert(node.to_string(), (from_e.to_string(), to_e.to_string()));
+                }
+            }
             results.push(out);
             pending.ops.push((i, fx));
         }

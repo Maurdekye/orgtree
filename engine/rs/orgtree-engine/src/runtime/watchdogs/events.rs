@@ -474,9 +474,12 @@ pub fn operation(org: i64, op: &str, subject: Option<i64>, detail: &Value) -> Ve
     };
     let mut payload=json!({"agent_id":subject,"operation":op});
     if name=="agent.settings.changed" {
-        let fields:Vec<&str>=if matches!(op,"account"|"switch_model"){vec![if op=="account"{"account"}else{"tier"}]}
+        let mut fields:Vec<&str>=if matches!(op,"account"|"switch_model"){vec![if op=="account"{"account"}else{"tier"}]}
             else {detail["change"].as_object().map(|o|o.keys().map(String::as_str)
                 .filter(|k|["charter","team_charter","tools","add_dirs","effort","account","account_fallback","org_visibility","permission_mode","tier"].contains(k)).collect()).unwrap_or_default()};
+        if detail["effort_adjusted"].is_object() && !fields.contains(&"effort") {
+            fields.push("effort");
+        }
         payload["fields"]=json!(fields);
     }
     vec![event(name,scope,payload)]

@@ -44,11 +44,18 @@ async fn family(tx: &Transaction<'_>, org: i64, parent: Option<i64>, except: i64
 
 #[logged]
 async fn store(tx: &Transaction<'_>, org: i64, recipient: i64, by: &str, ev: Value, body: &str) -> Result<Option<i64>> {
+    store_with_extra(tx, org, recipient, by, ev, body, None).await
+}
+
+#[logged]
+async fn store_with_extra(tx: &Transaction<'_>, org: i64, recipient: i64, by: &str, ev: Value, body: &str, extra: Option<&Value>) -> Result<Option<i64>> {
     let uid = crate::util::uid("m");
+    let extra_val = extra.cloned().unwrap_or_else(|| json!({}));
     // Never wake a passive notice. The next agent boundary drains it normally.
-    let changed = tx.execute("INSERT INTO ot.mail(uid,org_id,sender,recipient_kind,recipient_agent_id,recipient_name,kind,notice,body,ev,state)
-        SELECT $1,$2,'@system','agent',id,name,'notice',true,$4,$5,'pending' FROM ot.agents
-        WHERE id=$3 AND org_id=$2 AND state='live' AND kind='agent' AND name<>$6", &[&uid,&org,&recipient,&crate::util::pg_text(&body).as_ref(),&crate::util::pg_json(&ev).as_ref(),&by]).await?;
+    let changed = tx.execute("INSERT INTO ot.mail(uid,org_id,sender,recipient_kind,recipient_agent_id,recipient_name,kind,notice,body,ev,extra,state)
+        SELECT $1,$2,'@system','agent',id,name,'notice',true,$4,$5,$7,'pending' FROM ot.agents
+        WHERE id=$3 AND org_id=$2 AND state='live' AND kind='agent' AND name<>$6",
+        &[&uid,&org,&recipient,&crate::util::pg_text(&body).as_ref(),&crate::util::pg_json(&ev).as_ref(),&by,&crate::util::pg_json(&extra_val).as_ref()]).await?;
     Ok((changed>0).then_some(recipient))
 }
 
@@ -240,14 +247,33 @@ pub async fn record(tx: &Transaction<'_>, org: i64, op: &str, by: &str, subject:
             crate::events::node_ref(&slug,name,gen as i64)
         } else { object.clone() };
         let ev=crate::events::typed(variant,by,object,fields);
+        let effort_adj = if (op == "switch_model" || op == "rehire") && matches!(role.as_str(), "self" | "report") {
+            d["effort_adjusted"]["from"].as_str().zip(d["effort_adjusted"]["to"].as_str())
+        } else {
+            None
+        };
+        let extra = effort_adj.map(|(from_e, to_e)| json!({ "effort_adjusted": { "from": from_e, "to": to_e } }));
         let body=match op {
             "cheap_compact" => format!("{} now has a fresh session{}. Its previous session {} remains in history; the seat and team are unchanged.",n.name,
                 d["why"].as_str().map(|w| format!(" ({w})")).unwrap_or_default(),d["old_session"].as_str().unwrap_or("")),
             "compacted" => format!("{}'s provider compacted the conversation within its current session. Earlier history remains readable.",n.name),
-            "switch_model" => format!("{} changed from {} to {} (by {by}). A provider change starts a new provider session and cache namespace.",n.name,d["from"].as_str().unwrap_or(""),n.tier),
+            "switch_model" => {
+                let mut b = format!("{} changed from {} to {} (by {by}). A provider change starts a new provider session and cache namespace.",n.name,d["from"].as_str().unwrap_or(""),n.tier);
+                if let Some((from_e, to_e)) = effort_adj {
+                    b.push_str(&format!(" Explicit effort adjusted: {from_e} → {to_e} ({} does not offer {from_e}).", n.tier));
+                }
+                b
+            }
+            "rehire" => {
+                let mut b = format!("{}: {} changed by {by}.",variant,n.name);
+                if let Some((from_e, to_e)) = effort_adj {
+                    b.push_str(&format!(" Explicit effort adjusted: {from_e} → {to_e}."));
+                }
+                b
+            }
             _ => format!("{}: {} changed by {by}.",variant,n.name),
         };
-        if let Some(id)=store(tx,org,target,by,ev,&body).await? { changed.push(id); }
+        if let Some(id)=store_with_extra(tx,org,target,by,ev,&body,extra.as_ref()).await? { changed.push(id); }
     }
     Ok(changed)
 }

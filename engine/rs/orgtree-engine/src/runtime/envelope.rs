@@ -691,7 +691,13 @@ fn event_text_of(m: &Mail) -> String {
     if v.is_empty() || BODY_WINS.contains(&v) || crossed {
         return m.body.clone();
     }
-    crate::runtime::event_text::render_agent(&m.ev).unwrap_or_else(|| m.body.clone())
+    let mut text = crate::runtime::event_text::render_agent(&m.ev).unwrap_or_else(|| m.body.clone());
+    if matches!(v, "lifecycle.model_switched" | "lifecycle.rehired") {
+        if let Some((from_e, to_e)) = &m.effort_adjusted {
+            text.push_str(&format!(" Explicit effort adjusted: {from_e} → {to_e}."));
+        }
+    }
+    text
 }
 
 /// Sort delivered mail into 3.x's two blocks: org-change notices

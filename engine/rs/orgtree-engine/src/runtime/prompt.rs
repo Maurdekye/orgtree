@@ -59,6 +59,10 @@ pub struct Mail {
     /// other mail's serialization.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thread_note: Option<String>,
+    /// Stored explicit effort clamped on a model switch or rehire (`ot.mail.extra.effort_adjusted`; GitHub #11).
+    /// Rendered on non-crossed `lifecycle.model_switched` and `lifecycle.rehired` notices without adding event keys.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort_adjusted: Option<(String, String)>,
 }
 
 // Bodies, reply snapshots and attachment paths must never enter tracing args.
@@ -355,7 +359,7 @@ x
     fn mail(uid: &str, sender: &str, body: &str) -> Mail {
         Mail { uid: uid.into(), sender: sender.into(), kind: "message".into(), body: body.into(),
             at: chrono::DateTime::from_timestamp(0, 0).unwrap(), attachments: json!([]), notice: false, one_time: false, urgent: false,
-            reply_to: json!({}), replies: json!([]), ev: json!({}), via_project: None, via_project_ack: false, via_project_outside: false, uncertain_mid_turn: false, dm_panel: false, desk: false, private_app: false, hub_thread: None, thread_note: None }
+            reply_to: json!({}), replies: json!([]), ev: json!({}), via_project: None, via_project_ack: false, via_project_outside: false, uncertain_mid_turn: false, dm_panel: false, desk: false, private_app: false, hub_thread: None, thread_note: None, effort_adjusted: None }
     }
     #[test]
     fn reaction_notices_render_inside_org_notices_and_are_counted_in_extras() {
@@ -414,7 +418,7 @@ mod mail_size_tests {
     fn mail(body: String) -> Mail {
         Mail { uid: "large-mail".into(), sender: "sender".into(), kind: "message".into(), body,
             at: chrono::DateTime::from_timestamp(0, 0).unwrap(), attachments: json!([]),
-            notice: false, one_time: false, urgent: false, reply_to: json!({}), replies: json!([]), ev: json!({}), via_project: None, via_project_ack: false, via_project_outside: false, uncertain_mid_turn: false, dm_panel: false, desk: false, private_app: false, hub_thread: None, thread_note: None }
+            notice: false, one_time: false, urgent: false, reply_to: json!({}), replies: json!([]), ev: json!({}), via_project: None, via_project_ack: false, via_project_outside: false, uncertain_mid_turn: false, dm_panel: false, desk: false, private_app: false, hub_thread: None, thread_note: None, effort_adjusted: None }
     }
 
     #[test]
@@ -646,6 +650,7 @@ mod phone_authority_tests {
                 private_app: false,
                 hub_thread: None,
                 thread_note: None,
+                effort_adjusted: None,
             };
             let mail = [m];
             for text in [turn_text(&mail, "", &HashMap::new(), None), replay_text(&mail, &HashMap::new()), steer_text(&mail, &HashMap::new())] {

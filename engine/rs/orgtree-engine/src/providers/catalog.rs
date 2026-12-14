@@ -222,7 +222,7 @@ pub fn muse_effort(level: &str, variants: Option<&[String]>, default: Option<&st
 }
 
 /// Clamp inherited Antigravity effort to the model's vocabulary. Hydrogen and Neon
-/// pass through medium and clamp max to xhigh. Other tiers clamp larger levels to
+/// pass through medium and clamp max and persistent to xhigh. Other tiers clamp larger levels to
 /// high. None and minimal map to low. Staffing offers levels that need no translation.
 /// Neon follows Hydrogen (USER 2026-11-19 mcaafe86eb086). Apply those four levels to
 /// new Gemini models (mc0cf1cebaa48). Neon's provider acceptance is inferred.
@@ -232,7 +232,7 @@ pub fn antigravity_effort<'a>(tier: &str, effort: &'a str) -> &'a str {
         "low" | "high" => effort,
         "none" | "minimal" => "low",
         "medium" if matches!(tier, "flash" | "argon" | "carbon" | "hydrogen" | "neon") || antigravity_claude(tier) => effort,
-        "xhigh" | "max" if matches!(tier, "hydrogen" | "neon") => "xhigh",
+        "xhigh" | "max" | "persistent" if matches!(tier, "hydrogen" | "neon") => "xhigh",
         _ => "high",
     }
 }
@@ -847,5 +847,14 @@ mod effort_tests {
         assert_eq!(groups, old);
         assert_eq!((listed_rank("fable"), listed_rank("nope")), (0, usize::MAX));
         assert!(listed_rank("wonder-full") < listed_rank("wonder") && listed_rank("wonder") < listed_rank("spark"));
+    }
+
+    #[test]
+    fn antigravity_effort_clamps_persistent_to_xhigh_on_hydrogen_and_neon() {
+        assert_eq!(antigravity_effort("neon", "persistent"), "xhigh");
+        assert_eq!(antigravity_effort("hydrogen", "persistent"), "xhigh");
+        assert_eq!(antigravity_effort("neon", "max"), "xhigh");
+        assert_eq!(antigravity_effort("pro", "persistent"), "high");
+        assert_eq!(antigravity_effort("carbon", "persistent"), "high");
     }
 }

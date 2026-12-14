@@ -1068,6 +1068,40 @@ pub fn check_effort_on(engine: &Engine, tier: &str, version: Option<&str>, accou
     }
 }
 
+/// When `scope` stores an explicit effort that `(tier, version, account)` does
+/// not offer, rewrite `scope["effort"]` to the closest supported level using the
+/// exact `catalog::launch_effort` clamp the runtime uses for `sent_as`, and
+/// return `Some((from, to))`. Inherited (absent/empty) effort, unknown catalogs
+/// (`None`), models with no effort setting (`Some([])`), and already-supported
+/// levels are left untouched and return `None` (GitHub #11; USER 2026-12-14
+/// m1e9ffb5361bc).
+#[logged]
+pub fn clamp_explicit_effort_on(
+    engine: &Engine,
+    tier: &str,
+    version: Option<&str>,
+    account: Option<&crate::accounts::AccountInfo>,
+    scope: &mut Value,
+) -> Option<(String, String)> {
+    let stored = scope
+        .get("effort")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && catalog::effort_rank(s).is_some())?
+        .to_string();
+    let offered = effort_names_on(engine, tier, version, account)?;
+    if offered.is_empty() {
+        return None;
+    }
+    let (clamped, mapped) = catalog::launch_effort(&stored, &offered);
+    if !mapped || clamped.is_empty() || clamped == stored {
+        return None;
+    }
+    if let Some(obj) = scope.as_object_mut() {
+        obj.insert("effort".into(), json!(clamped));
+    }
+    Some((stored, clamped))
+}
+
 /// Read the user's own Muse login again now (a manual refresh) and publish
 /// what changed: its catalog, sign-in and usage.
 #[logged]
@@ -2696,5 +2730,67 @@ mod codex_probe_fallback_tests {
             vec![dir_inside.to_string_lossy().to_string()],
             "safe_start never probes a sign-in folder outside its own data_root"
         );
+    }
+
+    #[test]
+    fn clamp_explicit_effort_on_matches_launch_effort_and_preserves_inherited_and_unknown() {
+        let engine = Engine::for_tests(std::path::PathBuf::new());
+
+        // Unknown Codex catalog (empty codex_efforts): never rewrites stored explicit effort.
+        let mut unknown = json!({ "effort": "persistent" });
+        assert_eq!(clamp_explicit_effort_on(&engine, "astra", None, None, &mut unknown), None);
+        assert_eq!(unknown["effort"], json!("persistent"));
+
+        // Seed Codex efforts for Astra 6.3 / 6.2 and Sol 6.2.
+        let mut st = State::default();
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        st.codex_efforts.insert("gpt-6.3-astra".into(), names(&["low", "medium", "high", "xhigh", "max", "persistent"]));
+        st.codex_efforts.insert("gpt-6.2-astra".into(), names(&["low", "medium", "high", "xhigh", "max"]));
+        st.codex_efforts.insert("gpt-6.2-sol".into(), names(&["minimal", "low", "medium", "high", "xhigh"]));
+        engine.providers.state.store(Arc::new(st));
+
+        // Upper-bound clamps across providers and versions.
+        let mut s = json!({ "effort": "persistent" });
+        assert_eq!(clamp_explicit_effort_on(&engine, "neon", None, None, &mut s), Some(("persistent".into(), "xhigh".into())));
+        assert_eq!(s["effort"], json!("xhigh"));
+
+        let mut s = json!({ "effort": "max" });
+        assert_eq!(clamp_explicit_effort_on(&engine, "neon", None, None, &mut s), Some(("max".into(), "xhigh".into())));
+        assert_eq!(s["effort"], json!("xhigh"));
+
+        let mut s = json!({ "effort": "persistent" });
+        assert_eq!(clamp_explicit_effort_on(&engine, "pro", None, None, &mut s), Some(("persistent".into(), "high".into())));
+        assert_eq!(s["effort"], json!("high"));
+
+        let mut s = json!({ "effort": "persistent" });
+        assert_eq!(clamp_explicit_effort_on(&engine, "opus", None, None, &mut s), Some(("persistent".into(), "max".into())));
+        assert_eq!(s["effort"], json!("max"));
+
+        let mut s = json!({ "effort": "persistent" });
+        assert_eq!(clamp_explicit_effort_on(&engine, "astra", Some("6.2"), None, &mut s), Some(("persistent".into(), "max".into())));
+        assert_eq!(s["effort"], json!("max"));
+
+        // Lower-bound clamp (minimal -> low on tiers whose lowest is low).
+        let mut s = json!({ "effort": "minimal" });
+        assert_eq!(clamp_explicit_effort_on(&engine, "neon", None, None, &mut s), Some(("minimal".into(), "low".into())));
+        assert_eq!(s["effort"], json!("low"));
+
+        // Already supported: no clamp.
+        let mut s = json!({ "effort": "persistent" });
+        assert_eq!(clamp_explicit_effort_on(&engine, "astra", None, None, &mut s), None);
+        assert_eq!(s["effort"], json!("persistent"));
+
+        let mut s = json!({ "effort": "high" });
+        assert_eq!(clamp_explicit_effort_on(&engine, "neon", None, None, &mut s), None);
+        assert_eq!(s["effort"], json!("high"));
+
+        // Inherited (absent or empty) stays untouched and is never rewritten to explicit.
+        let mut inherited = json!({});
+        assert_eq!(clamp_explicit_effort_on(&engine, "neon", None, None, &mut inherited), None);
+        assert!(inherited.get("effort").is_none());
+
+        let mut empty = json!({ "effort": "" });
+        assert_eq!(clamp_explicit_effort_on(&engine, "neon", None, None, &mut empty), None);
+        assert_eq!(empty["effort"], json!(""));
     }
 }

@@ -10921,6 +10921,10 @@ pub(crate) fn mail_of(m: &Value) -> Mail {
             .filter(|t| crate::domain::hub_threads::valid_name(t))
             .map(str::to_string),
         thread_note: crate::domain::hub_threads::copy_note(&m["extra"]),
+        effort_adjusted: m["extra"]["effort_adjusted"]["from"]
+            .as_str()
+            .zip(m["extra"]["effort_adjusted"]["to"].as_str())
+            .map(|(f, t)| (f.to_string(), t.to_string())),
     }
 }
 

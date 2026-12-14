@@ -176,6 +176,7 @@ fn opencode_mail_uncertain_warning_survives_typed_events_and_reference_budget() 
         private_app: false,
         hub_thread: None,
         thread_note: None,
+        effort_adjusted: None,
     };
     let result =
         super::super::prompt::batch(&[mail], "", &Default::default(), None, 4096, false).unwrap();

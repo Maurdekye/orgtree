@@ -1108,7 +1108,7 @@ pub(crate) async fn run_in_tx_without_audience_notices(engine: &Arc<Engine>, org
         "mail_take_back" => boxed(|| mail_take_back(engine, org, &tx, actor, req, fx)).await?,
         "held_jobs" => boxed(|| held_jobs(org, &tx, actor, req)).await?,
         "reallocate" => boxed(|| reallocate(engine, org, &tx, actor, req, fx)).await?,
-        "switch_model" => boxed(|| switch_model(engine, org, &tx, actor, req, fx)).await?,
+        "switch_model" => boxed(|| switch_model(engine, org, &tx, actor, req, fx, true)).await?,
         "reorder" => boxed(|| reorder(org, &tx, actor, req, fx)).await?,
         "account" => boxed(|| account(engine, org, &tx, actor, req, fx)).await?,
         "harness" => boxed(|| harness(engine, org, &tx, actor, req, fx)).await?,
@@ -2545,6 +2545,14 @@ async fn rehire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
         None => n.account.clone(),
     };
     muse_admit(engine, &tier, version, effective_account.as_deref())?;
+    let version_owned = version.map(str::to_string);
+    let effort_adjusted = if req.get("effort").and_then(Value::as_str).is_none() {
+        let view = engine.accounts.view();
+        let acct = effective_account.as_deref().and_then(|id| view.get(id));
+        crate::providers::clamp_explicit_effort_on(engine, &tier, version_owned.as_deref(), acct, &mut restored)
+    } else {
+        None
+    };
     let anchor_stake = anchor.as_ref().map(|a| a.seat + a.grant).unwrap_or(0.0);
     let grant = req["grant"].as_f64().unwrap_or(n.grant);
     if grant < 0.0 { refuse!(BadRequest, "a grant cannot be negative"); }
@@ -2635,9 +2643,18 @@ async fn rehire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
         new.to_string()
     } else { n.name.clone() };
     stamp_harness(engine, tx, n.id, &tier, false).await?;
-    event(tx, org.id, "rehire", actor, Some(n.id), json!({ "node": n.name, "parent": parent.as_ref().map(|p| p.name.clone()),
-          "tier": tier, "grant": grant, "cascaded": raised }), fx)
+    let mut rehire_detail = json!({ "node": n.name, "parent": parent.as_ref().map(|p| p.name.clone()),
+          "tier": tier, "grant": grant, "cascaded": raised });
+    if let Some((from_e, to_e)) = &effort_adjusted {
+        rehire_detail["effort_adjusted"] = json!({ "from": from_e, "to": to_e });
+    }
+    event(tx, org.id, "rehire", actor, Some(n.id), rehire_detail, fx)
     .await?;
+    if let Some((from_e, to_e)) = &effort_adjusted {
+        let mut notice = serde_json::Map::new();
+        super::settings_notice::add_value(&mut notice, "effort", Some(from_e.as_str()), Some(to_e.as_str()));
+        fx.mailboxes.extend(super::lifecycle::record(tx, org.id, "retool", &actor.label(), Some(n.id), &json!({ "notice": notice })).await?);
+    }
     fx.agents.insert(n.id);
     if let Some(p) = &parent {
         fx.agents.insert(p.id);
@@ -2652,6 +2669,12 @@ async fn rehire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
     fx.warm.push(n.id);
     let woke = crate::runtime::watchdogs::resume_owned(tx, n.id).await?;
     let mut warnings = Vec::new();
+    if let Some((from_e, to_e)) = &effort_adjusted {
+        let model_id = catalog::model_for(&tier, version_owned.as_deref());
+        warnings.push(format!(
+            "{name}'s explicit effort was adjusted from {from_e} to {to_e} ({model_id} does not offer {from_e})"
+        ));
+    }
     if let Some(note) = rehire_account_notice {
         warnings.push(note);
     }
@@ -2707,6 +2730,9 @@ async fn rehire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
         ));
     }
     let mut out = json!({ "node": name, "cascaded": raised, "warnings": warnings });
+    if let Some((from_e, to_e)) = &effort_adjusted {
+        out["effort_adjusted"] = json!({ "from": from_e, "to": to_e });
+    }
     if let Some(detail) = &limit_detail {
         out["limit_warning"] = detail.to_json();
     }
@@ -4084,7 +4110,7 @@ async fn queue_config(tx: &Transaction<'_>, n: &Node, actor: &Actor, mut intent:
 }
 
 #[logged]
-async fn switch_model(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>, actor: &Actor, req: &Value, fx: &mut Effects) -> Result<Value> {
+async fn switch_model(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>, actor: &Actor, req: &Value, fx: &mut Effects, clamp_effort: bool) -> Result<Value> {
     let n = node_by_name(tx, org.id, str_arg(req, "node").unwrap_or("")).await?;
     agent_only(&n, "switch models")?;
     authorize(tx, actor, &n, "switch the model of").await?;
@@ -4098,7 +4124,7 @@ async fn switch_model(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transacti
         // another version within the tier is a change of the seat's version, not "unchanged": it applies at the turn
         // boundary like a switch (queued behind a running turn), and the CLI restarts on the new model
         if let Some(choice) = &choice {
-            if let Some(next) = version_change(&n.scope, choice.as_deref()) {
+            if let Some(mut next) = version_change(&n.scope, choice.as_deref()) {
                 let choice_word = choice.as_deref().unwrap_or(catalog::LATEST);
                 muse_admit(engine, &tier, choice.as_deref(), n.account.as_deref())?;
                 if busy(tx, n.id).await? {
@@ -4111,17 +4137,39 @@ async fn switch_model(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transacti
                     fx.events = true;
                     return Ok(json!({ "node": n.name, "queued": true, "pending_switch": tier, "model_version": choice_word, "replaced": replaced }));
                 }
+                let effort_adjusted = if clamp_effort {
+                    let view = engine.accounts.view();
+                    let acct = n.account.as_deref().and_then(|id| view.get(id));
+                    crate::providers::clamp_explicit_effort_on(engine, &tier, choice.as_deref(), acct, &mut next)
+                } else {
+                    None
+                };
                 tx.execute("UPDATE ot.agents SET scope = $2, context_window = NULL, pending_switch = NULL, row_version = row_version + 1 WHERE id = $1",
                     &[&n.id, &next]).await?;
-                let notice = super::settings_notice::parts(super::settings_notice::scope_only(&n.scope), super::settings_notice::scope_only(&next));
-                event(tx, org.id, "retool", actor, Some(n.id), json!({ "node": n.name, "change": { "model_version": choice_word }, "notice": notice }), fx).await?;
+                let mut notice = super::settings_notice::parts(super::settings_notice::scope_only(&n.scope), super::settings_notice::scope_only(&next));
+                let mut ev_detail = json!({ "node": n.name, "change": { "model_version": choice_word } });
+                if let Some((from_e, to_e)) = &effort_adjusted {
+                    super::settings_notice::add_value(&mut notice, "effort", Some(from_e.as_str()), Some(to_e.as_str()));
+                    ev_detail["effort_adjusted"] = json!({ "from": from_e, "to": to_e });
+                }
+                ev_detail["notice"] = json!(notice);
+                event(tx, org.id, "retool", actor, Some(n.id), ev_detail, fx).await?;
                 fx.agents.insert(n.id);
                 if let Some(p) = n.parent { fx.agents.insert(p); }
                 fx.reconfigure.push(n.id);
                 fx.events = true;
                 let view = catalog::version_view(&tier, choice.as_deref());
-                return Ok(json!({ "node": n.name, "tier": tier, "model_version": view["model_version"],
-                    "resolved_version": view["resolved_version"], "model_id": view["model_id"] }));
+                let mut out = json!({ "node": n.name, "tier": tier, "model_version": view["model_version"],
+                    "resolved_version": view["resolved_version"], "model_id": view["model_id"] });
+                if let Some((from_e, to_e)) = &effort_adjusted {
+                    let model_id = view["model_id"].as_str().unwrap_or(&tier);
+                    out["effort_adjusted"] = json!({ "from": from_e, "to": to_e });
+                    out["warnings"] = json!([format!(
+                        "{}'s explicit effort was adjusted from {from_e} to {to_e} ({model_id} does not offer {from_e})",
+                        n.name
+                    )]);
+                }
+                return Ok(out);
             }
         }
         let previous: Option<Value> = tx.query_one("SELECT pending_switch FROM ot.agents WHERE id = $1", &[&n.id]).await?.get(0);
@@ -4265,6 +4313,25 @@ async fn switch_model(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transacti
     if let Some(Some(v)) = &choice {
         next_scope["model_version"] = json!(v);
     }
+    if catalog::antigravity_claude(&tier) {
+        if let Some(o) = next_scope.as_object_mut() {
+            o.remove("model_version");
+        }
+    }
+    let effort_adjusted = if clamp_effort {
+        let view = engine.accounts.view();
+        let land_acct = lands.as_deref().and_then(|id| view.get(id));
+        let next_ver = pinned(&next_scope).map(str::to_string);
+        crate::providers::clamp_explicit_effort_on(engine, &tier, next_ver.as_deref(), land_acct, &mut next_scope)
+    } else {
+        None
+    };
+    if let Some((from_e, to_e)) = &effort_adjusted {
+        warnings.push(format!(
+            "{}'s explicit effort was adjusted from {from_e} to {to_e} ({tier} does not offer {from_e})",
+            n.name
+        ));
+    }
     if next_scope != n.scope {
         tx.execute("UPDATE ot.agents SET scope = $2 WHERE id = $1", &[&n.id, &next_scope]).await?;
     }
@@ -4272,8 +4339,15 @@ async fn switch_model(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transacti
         tx.execute("UPDATE ot.agents SET context_window = NULL, scope = scope - 'model_version' WHERE id = $1", &[&n.id]).await?;
     }
     tx.execute("UPDATE ot.agents SET pending_switch = NULL WHERE id = $1", &[&n.id]).await?;
-    event(tx, org.id, "switch_model", actor, Some(n.id), json!({ "node": n.name, "from": n.tier, "to": tier, "seat_old": n.seat, "old_session": n.session, "cascaded": raised }), fx).await?;
+    let mut ev_detail = json!({ "node": n.name, "from": n.tier, "to": tier, "seat_old": n.seat, "old_session": n.session, "cascaded": raised });
+    if let Some((from_e, to_e)) = &effort_adjusted {
+        ev_detail["effort_adjusted"] = json!({ "from": from_e, "to": to_e });
+    }
+    event(tx, org.id, "switch_model", actor, Some(n.id), ev_detail, fx).await?;
     let mut out = json!({ "node": n.name, "previous_tier": n.tier, "tier": tier, "cascaded": raised, "warnings": warnings });
+    if let Some((from_e, to_e)) = &effort_adjusted {
+        out["effort_adjusted"] = json!({ "from": from_e, "to": to_e });
+    }
     if let Some(target_acc) = continue_account {
         let why = match actor {
             Actor::User => "user model and account switch".to_string(),
@@ -4289,11 +4363,19 @@ async fn switch_model(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transacti
                 dst.insert(k.clone(), v.clone());
             }
         }
+        if let Some((from_e, to_e)) = &effort_adjusted {
+            let mut notice = serde_json::Map::new();
+            super::settings_notice::add_value(&mut notice, "effort", Some(from_e.as_str()), Some(to_e.as_str()));
+            fx.mailboxes.extend(super::lifecycle::record(tx, org.id, "retool", &actor.label(), Some(n.id), &json!({ "notice": notice })).await?);
+        }
     } else {
         // An account that moved with the switch gets its own notice right after
         // it, as the switch's text promises (event_text.rs r_switched).
         let landed = if crossing { account.clone() } else if clear { None } else { account.clone().or_else(|| n.account.clone()) };
-        let notice = super::settings_notice::account_parts(n.account.as_deref(), Some(landed.as_deref().unwrap_or("primary")), None, None);
+        let mut notice = super::settings_notice::account_parts(n.account.as_deref(), Some(landed.as_deref().unwrap_or("primary")), None, None);
+        if let Some((from_e, to_e)) = &effort_adjusted {
+            super::settings_notice::add_value(&mut notice, "effort", Some(from_e.as_str()), Some(to_e.as_str()));
+        }
         fx.mailboxes.extend(super::lifecycle::record(tx, org.id, "account", &actor.label(), Some(n.id), &json!({ "notice": notice })).await?);
     }
     fx.agents.insert(n.id);
@@ -4964,7 +5046,8 @@ async fn retool(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
         Some(raw) => {
             if let Err(why) = catalog::version_choice(&n.tier, raw) { refuse!(BadRequest, "{why}") }
             let switch = json!({ "node": n.name, "tier": n.tier, "model_version": raw });
-            Some(boxed(|| switch_model(engine, org, tx, actor, &switch, fx)).await?)
+            let clamp = req.get("effort").and_then(Value::as_str).is_none();
+            Some(boxed(|| switch_model(engine, org, tx, actor, &switch, fx, clamp)).await?)
         }
         None => None,
     };
@@ -5214,6 +5297,14 @@ async fn retool(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
     }
     out["cascaded"] = json!(cascaded);
     let mut warnings = Vec::new();
+    if let Some(ver_out) = version.as_ref().filter(|_| req.get("effort").and_then(Value::as_str).is_none()) {
+        if let Some(adj) = ver_out.get("effort_adjusted").filter(|v| v.is_object()) {
+            out["effort_adjusted"] = adj.clone();
+        }
+        if let Some(ws) = ver_out.get("warnings").and_then(Value::as_array) {
+            warnings.extend(ws.iter().filter_map(Value::as_str).map(str::to_string));
+        }
+    }
     if !cascaded.is_empty() { warnings.push(format!("cascaded permission increase to agents {}", cascaded.join(", "))); }
     if dirs_touched {
         out["folders"] = scope::dirs_diff(&dirs_before, sc["add_dirs"].as_array().map(Vec::as_slice).unwrap_or_default());
@@ -5297,7 +5388,7 @@ pub(crate) async fn apply_pending(engine: &Arc<Engine>, org: &Arc<OrgHandle>, id
     req["node"] = json!(n.name);
     let result = match authority {
         Err(e) => Err(e),
-        Ok(_) if sw.is_some() => switch_model(engine, org, &tx, &actor, &req, &mut fx).await,
+        Ok(_) if sw.is_some() => switch_model(engine, org, &tx, &actor, &req, &mut fx, true).await,
         Ok(_) => account(engine, org, &tx, &actor, &req, &mut fx).await,
     };
     if let Err(e) = result {
