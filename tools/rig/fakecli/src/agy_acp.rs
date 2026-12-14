@@ -768,12 +768,14 @@ impl<'a> StepRunner<'a> {
                 self.run_tool(step);
             } else if let Some(ms) = step["wait_steer_ms"].as_u64() {
                 let wait_more = step["wait_more"].as_bool().unwrap_or(false);
-                let got = if !wait_more && self.steers_applied > 0 {
+                let min_steers = step["min_steers"].as_u64().unwrap_or(if wait_more { self.steers_applied + 1 } else { 1 });
+                let already = self.steers_applied >= min_steers;
+                let got = if already {
                     true
                 } else {
                     self.peer.wait_for_steer(ms)
                 };
-                self.peer.log("wait_steer", json!({ "arrived": got, "already_applied": !wait_more && self.steers_applied > 0 }));
+                self.peer.log("wait_steer", json!({ "arrived": got, "already_applied": already, "steers_applied": self.steers_applied }));
             } else if let Some(bg_ms) = step["background_ms"].as_u64() {
                 // Result 8: prompt stays open while background command finishes, then CLI makes one more call.
                 let call_id = format!("call_bg_{}", self.peer.next_id.fetch_add(1, Ordering::SeqCst) + 1);
@@ -875,6 +877,8 @@ impl<'a> StepRunner<'a> {
             } else if step["hang"].as_bool() == Some(true) {
                 self.peer.log("hang", json!({}));
                 self.peer.sleep_interruptible(600_000);
+            } else if let Some(upd) = step.get("update") {
+                self.peer.update(self.sid, upd.clone());
             } else if let Some(raw) = step.get("raw") {
                 self.peer.send(raw.clone());
             } else if let Some(raw_line) = step["raw_line"].as_str() {

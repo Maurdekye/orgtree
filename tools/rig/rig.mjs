@@ -64,6 +64,7 @@ async function up(flags) {
     steerLateS: flags.steerLateS && Number(flags.steerLateS),
     agyToolCeilingS: flags.agyToolCeilingS && Number(flags.agyToolCeilingS),
     agyMcpTimeoutMs: flags.agyMcpTimeoutMs && Number(flags.agyMcpTimeoutMs),
+    agyAcpCancelGraceMs: flags.agyAcpCancelGraceMs && Number(flags.agyAcpCancelGraceMs),
     maxParked: flags.maxParked && Number(flags.maxParked),
     warming: !!flags.warming,
     fsync: !!flags.fsync })

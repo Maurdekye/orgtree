@@ -139,4 +139,16 @@ mod tests {
         assert_eq!(cap["supported"], true);
         assert!(cap["reason"].is_null());
     }
+    #[test]
+    fn normal_compact_supported_for_antigravity_acp_only() {
+        assert!(!normal_compact_supported("google", None));
+        assert!(!normal_compact_supported("google", Some("antigravity")));
+        assert!(normal_compact_supported("google", Some("antigravity-acp")));
+        let cap_acp = normal_compact_capability("google", Some("antigravity-acp"));
+        assert_eq!(cap_acp["supported"], true);
+        assert!(cap_acp["reason"].is_null());
+        let cap_stream = normal_compact_capability("google", Some("antigravity"));
+        assert_eq!(cap_stream["supported"], false);
+        assert!(cap_stream["reason"].as_str().unwrap().contains("Antigravity"));
+    }
 }
