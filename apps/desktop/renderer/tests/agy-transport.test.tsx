@@ -107,11 +107,11 @@ test('§1 RecordOverlay keeps agy_transport and agy_transport_fallback_reason li
   assert.equal(val?.agy_transport_fallback_reason, 'CLI 1.5.29 < 1.5.30')
 })
 
-test('§2 App settings -> Runtime renders Antigravity transport selector beside antigravity_claude_enabled and saves via PUT', async (t: TestContext) => {
+test('§2 App settings -> Runtime defaults Antigravity transport to ACP beside antigravity_claude_enabled and saves via PUT', async (t: TestContext) => {
   localStorage.clear()
   const prevFetch = globalThis.fetch
   const seen: { method: string; path: string; body: unknown }[] = []
-  let transport: 'stream-json' | 'acp' = 'stream-json'
+  let transport: 'stream-json' | 'acp' | undefined = undefined
   globalThis.fetch = ((url: string, init?: RequestInit) => {
     const pathname = new URL(String(url), 'http://localhost').pathname
     const method = init?.method ?? 'GET'
@@ -127,7 +127,7 @@ test('§2 App settings -> Runtime renders Antigravity transport selector beside 
         working_checkups_enabled: true,
         wait_for_mcp_tools_enabled: false,
         antigravity_claude_enabled: false,
-        antigravity_transport: transport,
+        ...(transport ? { antigravity_transport: transport } : {}),
       } : {}
     return Promise.resolve(new Response(JSON.stringify(payload), { status: 200, headers: { 'Content-Type': 'application/json' } }))
   }) as typeof fetch
@@ -143,35 +143,39 @@ test('§2 App settings -> Runtime renders Antigravity transport selector beside 
 
   const sel = view.el.querySelector<HTMLSelectElement>('select[aria-label="Antigravity transport"]')
   assert.ok(sel, 'Runtime tab renders Antigravity transport selector')
-  assert.equal(sel!.value, 'stream-json')
+  assert.equal(sel!.value, 'acp', 'unset runtime antigravity_transport defaults to acp')
+  const acpOpt = [...sel!.options].find(o => o.value === 'acp')
+  const sjOpt = [...sel!.options].find(o => o.value === 'stream-json')
+  assert.match(acpOpt?.textContent ?? '', /ACP.*default/i, 'ACP option is labelled as default')
+  assert.doesNotMatch(sjOpt?.textContent ?? '', /default/i, 'Stream JSON option is not labelled as default')
   const group = sel!.closest('.set-group')
   assert.ok(group?.querySelector('input[aria-label="Enable Claude Sonnet 5.5 and Opus 5.5 through Antigravity"]'),
     'Antigravity transport selector sits beside antigravity_claude_enabled')
 
   await inAct(async () => {
-    sel!.value = 'acp'
+    sel!.value = 'stream-json'
     sel!.dispatchEvent(new Event('change', { bubbles: true }))
     await flush(10)
   })
-  assert.equal(sel!.value, 'acp')
+  assert.equal(sel!.value, 'stream-json')
   assert.deepEqual(
     seen.find(r => r.method === 'PUT' && r.path === '/api/app-settings/runtime'),
-    { method: 'PUT', path: '/api/app-settings/runtime', body: { antigravity_transport: 'acp' } },
+    { method: 'PUT', path: '/api/app-settings/runtime', body: { antigravity_transport: 'stream-json' } },
   )
 })
 
-test('§3 Agent settings -> Model tab renders per-agent Antigravity transport override for Google seats, respects Claude-on-AGY pin, and saves op/gesture', async (t: TestContext) => {
+test('§3 Agent settings -> Model tab renders per-agent Antigravity transport override for Google seats under ACP default, respects Claude-on-AGY pin, and saves op/gesture', async (t: TestContext) => {
   useFakeClock()
   installFetch(new FakeServer())
   const inner = globalThis.fetch
-  let appTransport: 'stream-json' | 'acp' = 'stream-json'
+  let appTransport: 'stream-json' | 'acp' | undefined = undefined
   const gestures: Record<string, unknown>[][] = []
   globalThis.fetch = ((url: string, init?: RequestInit) => {
     const u = new URL(String(url), 'http://localhost')
     if (u.pathname === '/api/app-settings/runtime') {
       return Promise.resolve(new Response(JSON.stringify({
         warming_enabled: true, working_checkups_enabled: true, wait_for_mcp_tools_enabled: false,
-        antigravity_transport: appTransport,
+        ...(appTransport ? { antigravity_transport: appTransport } : {}),
       }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
     }
     if (/\/gesture$/.test(u.pathname)) {
@@ -209,34 +213,35 @@ test('§3 Agent settings -> Model tab renders per-agent Antigravity transport ov
   assert.equal(nonAgy.sel(), null, 'non-Antigravity seat has no Antigravity transport row')
   await nonAgy.v.unmount()
 
-  // Gemini seat inheriting stream-json -> switch to acp via legacy op.
+  // Gemini seat inheriting default ACP -> switch to stream-json override via legacy op.
   const gem = await mountConfig('neon', null)
   const sel = gem.sel()
   assert.ok(sel, 'Gemini seat renders Antigravity transport select')
   assert.equal(sel!.value, '')
-  assert.match(sel!.options[0]?.textContent ?? '', /Follow app setting.*Stream JSON/i)
+  assert.match(sel!.options[0]?.textContent ?? '', /Follow app setting.*ACP/i)
   await act(async () => {
-    sel!.value = 'acp'
+    sel!.value = 'stream-json'
     sel!.dispatchEvent(new Event('change', { bubbles: true }))
   })
   await settle()
   await gem.save()
   assert.deepEqual(
     gem.ops.filter(o => o.op === 'antigravity_transport'),
-    [{ op: 'antigravity_transport', node: 'agent', transport: 'acp' }],
+    [{ op: 'antigravity_transport', node: 'agent', transport: 'stream-json' }],
   )
   await gem.v.unmount()
 
-  // Gemini seat with override='acp' + undo_history: untouched save sends no step; clearing sends null in gesture.
-  appTransport = 'acp'
-  const undoSame = await mountConfig('neon', 'acp', { undo_history: true } as Partial<TreePayload>)
-  assert.equal(undoSame.sel()?.value, 'acp')
-  assert.match(undoSame.sel()?.options[0]?.textContent ?? '', /Follow app setting.*ACP/i)
+  // Gemini seat with override='stream-json' + undo_history: untouched save sends no step; clearing sends null in gesture.
+  appTransport = 'stream-json'
+  const undoSame = await mountConfig('neon', 'stream-json', { undo_history: true } as Partial<TreePayload>)
+  assert.equal(undoSame.sel()?.value, 'stream-json')
+  assert.match(undoSame.sel()?.options[0]?.textContent ?? '', /Follow app setting.*Stream JSON/i)
   await undoSame.save()
   assert.equal(gestures.at(-1)?.some(s => s.op === 'antigravity_transport'), false, 'untouched save omits transport step')
   await undoSame.v.unmount()
 
-  const undoClr = await mountConfig('neon', 'acp', { undo_history: true } as Partial<TreePayload>)
+  appTransport = 'acp'
+  const undoClr = await mountConfig('neon', 'stream-json', { undo_history: true } as Partial<TreePayload>)
   await act(async () => {
     undoClr.sel()!.value = ''
     undoClr.sel()!.dispatchEvent(new Event('change', { bubbles: true }))
@@ -249,7 +254,7 @@ test('§3 Agent settings -> Model tab renders per-agent Antigravity transport ov
   )
   await undoClr.v.unmount()
 
-  // Claude-on-Antigravity seat: ACP option disabled, hint explains Stream JSON pin.
+  // Claude-on-Antigravity seat under ACP default: ACP option disabled, hint explains Stream JSON pin.
   const claudeAgy = await mountConfig('agy-sonnet', null)
   const cSel = claudeAgy.sel()
   assert.ok(cSel, 'agy-sonnet renders row explaining stream-json pin')
