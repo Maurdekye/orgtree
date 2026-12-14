@@ -73,7 +73,12 @@ agent CLIs/watchdogs) are reaped as PID 1 instead of exhausting the container's
 process limit. `-s` avoids non-PID-1 warnings when an operator also enables
 `init: true` / `--init`, and omitting `-g` forwards `SIGTERM` only to
 `orgtree-engine` so graceful agent shutdown (including Codex/Muse durable kill
-records), mail hub stop and `pg_ctl stop -m fast` stay in order. The image build
+records), mail hub stop and `pg_ctl stop -m fast` stay in order. As defence in
+depth on Linux, `src/reaper.rs` also activates whenever `orgtree-engine` runs
+as PID 1 or a child subreaper (dormant otherwise), reaping unowned zombies via
+`/proc` + `pidfd_open`/`waitid(P_PIDFD)` after a 2 s settle grace without
+stealing exit statuses from `OwnedPid`-guarded or freshly exited children. The
+image build
 and synthetic Linux/amd64 runtime are verified below, along with a separate
 direct Ubuntu WSL run. Real provider sign-in remains unverified.
 

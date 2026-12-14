@@ -290,10 +290,13 @@ until the container hits its process limit and agents fail to spawn commands.
 Both official images (`standalone/Dockerfile` and `standalone/agents/Dockerfile`)
 run `/usr/bin/tini -s --` as PID 1 (without `-g`, so `SIGTERM` still goes only
 to `orgtree-engine` for clean agent and PostgreSQL shutdown), and
-`standalone/docker-compose.yml` sets `init: true`. If you run an older image or
-a custom entrypoint without `tini`, add `init: true` under the service in your
-`docker-compose.yml` (or pass `--init` to `docker run`) and recreate the
-container (`docker compose up -d`).
+`standalone/docker-compose.yml` sets `init: true`. As defence in depth on
+Linux, if `orgtree-engine` is ever started directly as PID 1 or as a child
+subreaper without `tini`, its built-in orphan reaper reaps abandoned zombies
+after a 2 s settle grace while skipping children owned by the engine. If you
+run an older image or a custom entrypoint without `tini`, add `init: true`
+under the service in your `docker-compose.yml` (or pass `--init` to
+`docker run`) and recreate the container (`docker compose up -d`).
 
 The build includes embedded glossary pages, charters, templates and the
 Changelog's release list and notes. Its context allowlist excludes dependency

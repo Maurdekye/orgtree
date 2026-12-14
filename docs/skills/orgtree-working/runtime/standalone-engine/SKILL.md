@@ -150,7 +150,10 @@ shutdown) and `standalone/docker-compose.yml` sets `init: true` so orphaned
 subprocesses (such as `git` from agent CLIs or watchdogs) are reaped instead of
 filling the container's process table; on older images or custom entrypoints,
 add `init: true` to the compose service (or `--init` to `docker run`) and
-recreate the container. The
+recreate the container. As defence in depth on Linux, the engine also activates
+an internal orphan-zombie reaper whenever it runs as PID 1 or a child subreaper
+(dormant under `tini`), reaping unowned zombies after a 2 s settle grace
+without disturbing the engine's own child waits. The
 build embeds the glossary, charters, templates and the Changelog's release list
 and notes, with an allowlisted build context excluding generated
 targets/dependencies.
