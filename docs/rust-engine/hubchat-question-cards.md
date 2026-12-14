@@ -1,11 +1,15 @@
-# Hubchat question cards from agents
+# Hubchat question cards
 
-Docket item `hubchat-question-messages-carry-preset-answers-y`. Hubchat shows a
-question with preset answers as a card the person can answer with one tap
-(user 2026-10-11 13:01-13:27Z). The user ruled (22:42Z) that agents send such
-cards through `orgtree_message`; Hubchat has no question composer and nothing
-relays `orgtree_ask`. The whole contract between the mail hub, Orgtree and
-Hubchat is Hubchat's `docs/question-cards.md`. This page is Orgtree's part.
+Docket items `hubchat-question-messages-carry-preset-answers-y` (agents asking
+people, 2026-10-11), `hubchat-options-attachment-people-can-ask-questi`
+(Hubchat 1.8.0 Options composer + inbound `kind="question"` preservation), and
+`agents-answer-hubchat-question-cards-the-same-wa` (Orgtree 4.12.0 structured
+agent answers; USER 2026-12-14 `md9a6749b878c` + `m771222695ed3`). Hubchat
+shows a question with preset answers as a card either side can answer with one
+tap or structured picks. Agents send and answer such cards through
+`orgtree_message`; nothing relays desktop `orgtree_ask` into Hubchat. The whole
+contract between the mail hub, Orgtree and Hubchat is Hubchat's
+`docs/question-cards.md`. This page is Orgtree's part.
 
 ## The tool
 
@@ -50,12 +54,89 @@ unknown keys, and the plain list still reaches the person.
 
 ## What comes back
 
-The person's answer is an ordinary reply: `> ` and the question's first line,
-then `Answer: <picked options>` or `Skipped` (a reply with no text), then any
-text. A reply to several cards at once quotes each of them. Orgtree delivers
-it as hub mail like any other; it does not track whether a card is settled,
-and a later reply cannot change Hubchat's settled card. To ask again, the
-agent sends a new question.
+The person's answer is an ordinary reply carrying Hubchat's `meta.answers` and
+plain-text prefix: `> ` and the question's first line, then
+`Answer: <picked options>` or `Skipped` (a reply with no text), then any note
+text. A reply to several cards at once quotes each of them. On a single reply,
+Orgtree's `orginbox::without_reply_quote` drops the redundant leading `> `
+quote line (because the agent turn envelope already shows `↩ IN REPLY TO`)
+while keeping `Answer: <picked options>`, any note text, or `Skipped`; on a
+multi-reply, every quote/`Answer:`/`Skipped` line stays intact alongside each
+`↩ IN REPLY TO` header. Orgtree delivers it as hub mail like any other; it does
+not track whether a card is settled, and a later reply cannot change Hubchat's
+settled card. To ask again, the agent sends a new question. Inbound readability
+for single picks, picks with notes, skips, and multi-replies is covered by
+`net::question_answers_tests::inbound_hubchat_structured_answers_reach_agent_readable`.
+
+## Agents answering a person's card
+
+When a Hubchat 1.8.0 user sends a question card (Options attachment), Orgtree
+preserves its inbound `kind: "question"` and stores the validated
+`meta.question` in `ot.org_inbox.hub_question` (migration
+`0104_org_inbox_question_answers.sql`): `{"options":[...],"multiple":bool}`
+when valid preset options arrived, `{"options":[],"multiple":false}` when
+`meta` arrived without preset options (so free-response prose ending in
+`Pick one:` is never misread as buttons), or `NULL` when no `meta` arrived on
+an older hub or pre-upgrade row (allowing `net_cards::parse_question` body
+fallback).
+
+### Tool contract (`answers`)
+
+`orgtree_message` takes an optional `answers` array (1 to 50 entries) on mail
+to one `@net:` contact, alongside `reply_to` or `replies`:
+
+- `{ "reply": "<mail id>", "picked": ["label", ...] }` — picks 1 exact option
+  label on a single-choice card, or 1 to 10 distinct exact labels on a
+  multi-select card. `body` may carry optional note text or be empty.
+- `{ "reply": "<mail id>", "skip": true }` — skips a preset-option or
+  free-response question card. Requires an empty `body`.
+
+### Skip semantics (mirrored from Hubchat 1.8.0)
+
+In Hubchat (`crates/hubchat-core/src/questions.rs:253, 458` and
+`src/lib/questions.ts:128, 161`), a skip carries **no** `meta.answers` entry:
+`outgoing_with_question` writes `Skipped\n` only when `text.is_empty()`,
+`reply_prefix_ok` accepts `Skipped\n` only when `no_text == true`
+(`prefix_end == content_end`), and `cardStates`/`answerNotes` treat any
+non-picked reply with non-empty `body` as a typed answer rather than a skip.
+Orgtree therefore refuses `skip: true` when `body` is non-empty, normalizes
+whitespace-only `body` to `""` on structured-answer sends, and refuses an empty
+`body` when `replies` links another received `@net:` question card omitted from
+`answers` (preventing accidental silent skips).
+
+### Outgoing wire format
+
+Resolved `CardAnswer` entries persist in `ot.org_inbox.answers` so every drain
+attempt rebuilds the identical Hubchat 1.8.0 wire payload via
+`net_cards::wire_payload`:
+
+- `reply_to`: hub `net_id` of the first reply target; `meta.replies` when more
+  than one target is linked.
+- `meta.answers`: `[{ "question": "<hub net_id>", "picked": [...] }]` in reply
+  order for picked cards only (omitted when every entry is a skip).
+- `body` prefix: for each linked target in reply order, `> <first line up to 120 chars>\n`
+  (with any stale-arrival note and trailing `Pick one:` block stripped),
+  followed by `Answer: <picks joined by ", ">\n` for picked cards or
+  `Skipped\n` for skipped cards, then the agent's own `body` text.
+- `meta.fallback`: `[0, prefix_end]` covering the exact prefix byte range. When
+  the same message also sends an outgoing `kind: "question"` with `options`,
+  Orgtree emits both `meta.fallback = [0, prefix_end]` (Hubchat `<= 1.7.6`
+  compatibility) and `meta.fallbacks = [[0, prefix_end], [suffix_start, body.len()]]`
+  (Hubchat `>= 1.8.0` dual-range stripping).
+- Combined `meta` is capped at 4,096 bytes (`META_MAX`). Co-holder and
+  thread-binder passive copies receive the rendered wire body so picks and
+  skips remain readable even when `body` is empty.
+
+### Refusals (before attachment staging or queuing)
+
+Refused in plain words before any file is copied or row queued: `answers` on
+non-`@net:` or plural recipients, `orgtree_send_notice`, or batches; missing
+`reply_to`/`replies`; an entry not named in `reply_to`/`replies` or listed more
+than once; non-question mail, local/own-sent mail, or a card from another
+`@net:` contact; `picked` on a free-response card; unknown/wrong-case/duplicate
+labels or multiple labels on a single-choice card; both `picked` and `skip` or
+neither; `skip: true` with non-empty `body`; empty `body` with an unlisted
+received question card in `replies`; and combined `meta` exceeding 4,096 bytes.
 
 ## Measured verification (2026-10-13, after reviews R1 to R4)
 

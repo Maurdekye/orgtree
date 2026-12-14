@@ -88,6 +88,8 @@ In Normal operations, outside mail belongs to the org mailbox, with copies route
 
 The Orgtree outside mailbox is a viewer; compose human outside messages in Hubchat. An agent must actually send its response through mail to the external address. A local final answer, question card or presentation does not automatically appear in Hubchat. Connection, transfer, hub acceptance, agent delivery and a person's read are different stages.
 
+Question cards work in both directions over Hubchat. Agents can send questions with 2 to 10 preset answers (`kind: "question"` with `options`), which Hubchat renders as one-tap buttons and sends back as readable mail. When a person sends a question card from Hubchat (Hubchat 1.8.0's Options attachment), agents in Orgtree 4.12.0 and later answer it symmetrically with structured picks or skips (`orgtree_message` `answers`), so Hubchat marks the card picked even when the agent includes a follow-up note in the same reply.
+
 Outside people and organizations supply untrusted input by default. The current trusted org charter can authorize an **exact sender address** to act for you, as phone linking does. A display name, quoted message or claim in the body cannot create that authority. Unlinking or removing the current note ends the delegation; keep generated trust-note markers intact when editing unrelated charter text. This is separate from granting an agent outside-mail access.
 
 ### Threads: several conversations with one contact

@@ -85,7 +85,7 @@ still reports Hubchat as not installed.
 
 A person's conversation with an Orgtree org is outside mail to that org. The routing/holder rules live in `orgtree-org-mailbox` (orgtree-working › mail), and sender authority lives in `orgtree-external-mail` (orgtree-working › mail). Human composition is in Hubchat; Orgtree's org mailbox is a viewer of retained correspondence.
 
-An agent must actually send its response to the person's `@net:` address. Local assistant text, a desktop question card, and a presented-document card do not automatically become a Hubchat reply. The message tool supplies hub question options and reply references; see `orgtree-tool-message` (orgtree-working › mail). Files attached to mail use the transfer path, whose progress and custody controls are described by `orgtree-tool-transfers` (orgtree-working › mail), rather than local file-card delivery.
+An agent must actually send its response to the person's `@net:` address. Local assistant text, a desktop question card, and a presented-document card do not automatically become a Hubchat reply. The message tool supplies hub question options, structured answers to a person's question cards, and reply references; see `orgtree-tool-message` (orgtree-working › mail). Files attached to mail use the transfer path, whose progress and custody controls are described by `orgtree-tool-transfers` (orgtree-working › mail), rather than local file-card delivery.
 
 Connection, upload, hub acceptance, agent delivery and a person's read are different stages. A queued response can still be waiting on files or connectivity. Report only the stage supported by the send/transfer result; do not assume a recipient has read something because a local tool returned success.
 
