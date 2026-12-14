@@ -437,4 +437,112 @@ mod tests {
         assert!(result["cost_usd"].is_null());
         assert!(usage(&json!({}))["input_tokens"].is_null());
     }
+
+    #[tokio::test]
+    async fn acp_resume_binds_session_and_suppresses_replay() {
+        let mut f = Fake::new();
+        let c = f.client.clone();
+        let request = tokio::spawn(async move {
+            c.request("session/resume", json!({"sessionId":"resumed-1","cwd":"."}), Duration::from_secs(2)).await
+        });
+        let call = f.read().await;
+        assert_eq!(call["method"], "session/resume");
+        // Any update or permission request emitted during resume must be suppressed/declined.
+        f.send(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"resumed-1","update":{"text":"replay-must-drop"}}})).await;
+        f.send(json!({"jsonrpc":"2.0","id":77,"method":"session/request_permission","params":{"sessionId":"resumed-1","options":[]}})).await;
+        assert!(f.read().await.get("error").is_some(), "permission request during resume must be declined");
+        f.send(json!({"jsonrpc":"2.0","id":call["id"],"result":{"sessionId":"resumed-1"}})).await;
+        request.await.unwrap().unwrap();
+        // After resume succeeds, session must be bound for both permission requests and live updates.
+        f.send(json!({"jsonrpc":"2.0","id":78,"method":"session/request_permission","params":{"sessionId":"resumed-1",
+            "options":[{"kind":"allow_once","optionId":"allow"}]}})).await;
+        assert_eq!(f.read().await["result"]["outcome"]["optionId"], "allow");
+        f.send(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"resumed-1","update":{"text":"live-after-resume"}}})).await;
+        let Event::Notification(v) = tokio::time::timeout(Duration::from_secs(2), f.events.recv()).await.unwrap().unwrap()
+            else { panic!("expected live update after session/resume") };
+        assert_eq!(v["params"]["update"]["text"], "live-after-resume");
+        f.close().await;
+    }
+
+    #[tokio::test]
+    async fn acp_resume_error_leaves_session_unbound_and_allows_fallback() {
+        let mut f = Fake::new();
+        let c = f.client.clone();
+        let req = tokio::spawn(async move {
+            c.request("session/resume", json!({"sessionId":"missing-1","cwd":"."}), Duration::from_secs(2)).await
+        });
+        let call = f.read().await;
+        f.send(json!({"jsonrpc":"2.0","id":call["id"],"error":{"code":-32603,"message":"Failed to read session missing-1"}})).await;
+        assert!(req.await.unwrap().is_err());
+        // Replay flag must be cleared so fallback session/new succeeds on the same connection.
+        f.opened().await;
+        f.send(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"text":"fallback-live"}}})).await;
+        let Event::Notification(v) = tokio::time::timeout(Duration::from_secs(2), f.events.recv()).await.unwrap().unwrap()
+            else { panic!("expected update after fallback session/new") };
+        assert_eq!(v["params"]["update"]["text"], "fallback-live");
+        f.close().await;
+    }
+
+    #[tokio::test]
+    async fn acp_concurrent_prompts_resolve_in_either_order() {
+        let mut f = Fake::new();
+        f.opened().await;
+        // Order 1 (measured AGY 1.5.30 takeover): older prompt P answered first, steer S answered at turn end.
+        let c1 = f.client.clone();
+        let p = tokio::spawn(async move { c1.request("session/prompt", json!({"sessionId":"s","prompt":[{"type":"text","text":"P"}]}), Duration::from_secs(2)).await });
+        let call_p = f.read().await;
+        let c2 = f.client.clone();
+        let s = tokio::spawn(async move { c2.request("session/prompt", json!({"sessionId":"s","prompt":[{"type":"text","text":"S"}]}), Duration::from_secs(2)).await });
+        let call_s = f.read().await;
+        f.send(json!({"jsonrpc":"2.0","id":call_p["id"],"result":{"stopReason":"end_turn"}})).await;
+        assert_eq!(p.await.unwrap().unwrap()["stopReason"], "end_turn");
+        f.send(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"text":"after-takeover"}}})).await;
+        f.send(json!({"jsonrpc":"2.0","id":call_s["id"],"result":{"stopReason":"end_turn","usage":{"inputTokens":5}}})).await;
+        assert_eq!(s.await.unwrap().unwrap()["usage"]["inputTokens"], 5);
+        let Event::Notification(v) = f.events.recv().await.unwrap() else { panic!("expected update") };
+        assert_eq!(v["params"]["update"]["text"], "after-takeover");
+
+        // Order 2 (defensive reverse): newer prompt S2 answered first, older P2 answered at turn end.
+        let c3 = f.client.clone();
+        let p2 = tokio::spawn(async move { c3.request("session/prompt", json!({"sessionId":"s","prompt":[{"type":"text","text":"P2"}]}), Duration::from_secs(2)).await });
+        let call_p2 = f.read().await;
+        let c4 = f.client.clone();
+        let s2 = tokio::spawn(async move { c4.request("session/prompt", json!({"sessionId":"s","prompt":[{"type":"text","text":"S2"}]}), Duration::from_secs(2)).await });
+        let call_s2 = f.read().await;
+        f.send(json!({"jsonrpc":"2.0","id":call_s2["id"],"result":{"stopReason":"end_turn","tag":"s2"}})).await;
+        assert_eq!(s2.await.unwrap().unwrap()["tag"], "s2");
+        f.send(json!({"jsonrpc":"2.0","id":call_p2["id"],"result":{"stopReason":"end_turn","tag":"p2"}})).await;
+        assert_eq!(p2.await.unwrap().unwrap()["tag"], "p2");
+        f.close().await;
+    }
+
+    #[tokio::test]
+    async fn acp_burst_of_512_updates_does_not_stall_healthy_consumer() {
+        let mut f = Fake::new();
+        f.opened().await;
+        // Blast 600 back-to-back session/update frames while the consumer is
+        // briefly busy (20 ms), exceeding both the old 64-slot queue and a 512-chunk burst.
+        let mut writer = f.write;
+        let sender = tokio::spawn(async move {
+            for i in 0..600usize {
+                frame(&mut writer, json!({"jsonrpc":"2.0","method":"session/update",
+                    "params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","seq":i,"content":{"type":"text","text":"x"}}}})).await.unwrap();
+            }
+            writer
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let mut received = 0usize;
+        while received < 600 {
+            match tokio::time::timeout(Duration::from_secs(2), f.events.recv()).await.unwrap().unwrap() {
+                Event::Notification(v) => {
+                    assert_eq!(v["params"]["update"]["seq"], received);
+                    received += 1;
+                }
+                Event::Ended(reason) => panic!("healthy consumer must not stall on burst, got Ended({reason}) after {received} events"),
+            }
+        }
+        let _writer = sender.await.unwrap();
+        f.stop.cancel();
+        f.task.await.unwrap();
+    }
 }
