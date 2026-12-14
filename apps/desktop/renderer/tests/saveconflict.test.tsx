@@ -11,12 +11,12 @@ import type { TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { NodeConfig } from '../src/canvas/modals'
-import { USER } from '../src/canvas/shared'
+import { setOfferedConditionalTiers, USER } from '../src/canvas/shared'
 import type { CanvasNode } from '../src/canvas/shared'
 import { askFailure, submitAsk } from '../src/asksubmitted'
 import { changedBy, conflictSentence, saveConflictOf, settledOf, settledSentence, valueSentence } from '../src/saveconflict'
 import { setDisplayZone } from '../src/timefmt'
-import type { OpResult, ProviderInfo, TreePayload } from '../src/types'
+import type { OpRequest, OpResult, ProviderInfo, TreePayload } from '../src/types'
 
 const rev = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex').slice(0, 16)
 const SAM = { id: 'c-sam', name: 'Sam', on: 'Orgtree desktop (PC2)' }
@@ -221,4 +221,212 @@ test('a text being edited says so at once when the stored text changes underneat
   assert.match(under()?.textContent ?? '', /^This changed while you were editing\./)
   await press(m.el, 'See the new value')
   assert.equal(under()?.querySelector('.save-conflict-theirs')?.textContent, 'the role, changed again')
+})
+
+// ---------------------------------------------------------------- combined model switch + effort save (GitHub #11)
+
+const antigravityProvider = (): ProviderInfo => ({ id: 'google', label: 'Antigravity', cli: 'Antigravity CLI',
+  tiers: [
+    { tier: 'hydrogen', provider: 'google', seat: 1, model: 'gemini-hydrogen', letter: 'H' },
+    { tier: 'neon', provider: 'google', seat: 3, model: 'gemini-4-neon', letter: 'N' },
+  ],
+  status: { installed: true, connected: true, kind: 'api-key' }, hire_enabled: true, reason: null }) as unknown as ProviderInfo
+
+const effortConflict = (stored: string, by: unknown = SAM) => ({ status: 409, body: {
+  detail: 'Sam changed effort since you opened it. Nothing was saved.', code: 'save_conflict',
+  conflict: { target: 'agent:agent', fields: [{ field: 'effort', stored, actor: '@user', changed_by: by, changed_at: '2026-11-13T14:02:00Z' }] } } })
+
+async function mountModelSwitch(t: TestContext, {
+  effort = 'persistent',
+  history = false,
+  opAnswers = [{ node: 'agent', tier: 'neon', effort_adjusted: { from: 'persistent', to: 'xhigh' } }],
+  scopeAnswers = [{ body: { scope: {}, warnings: [] } }],
+  gestureAnswers = [{ body: { results: [{ node: 'agent', tier: 'neon' }, { scope: {}, warnings: [] }] } }],
+}: {
+  effort?: string
+  history?: boolean
+  opAnswers?: Record<string, unknown>[]
+  scopeAnswers?: { status?: number; body: Record<string, unknown> }[]
+  gestureAnswers?: { status?: number; body: Record<string, unknown> }[]
+} = {}) {
+  useFakeClock(); installFetch(new FakeServer())
+  setOfferedConditionalTiers([{ tier: 'neon', provider: 'google', seat: 3, model: 'gemini-4-neon', letter: 'N' }])
+  const scopes: Record<string, unknown>[] = []
+  const gestures: Record<string, unknown>[] = []
+  const real = globalThis.fetch as unknown as (url: string, init?: { body?: string }) => Promise<unknown>
+  const headers = new Headers({ 'X-Orgtree-Instance': 'inst-0' })
+  ;(globalThis as unknown as { fetch: unknown }).fetch = (url: string, init?: { body?: string }) => {
+    const u = String(url)
+    if (/\/scope$/.test(u)) {
+      if (init?.body) scopes.push(JSON.parse(init.body))
+      const answer = scopeAnswers[Math.min(scopes.length, scopeAnswers.length) - 1]!
+      return Promise.resolve(answer.status
+        ? { ok: false, status: answer.status, statusText: 'Conflict', headers, json: () => Promise.resolve(answer.body) }
+        : { ok: true, status: 200, headers, json: () => Promise.resolve(answer.body) })
+    }
+    if (/\/gesture$/.test(u)) {
+      if (init?.body) gestures.push(JSON.parse(init.body))
+      const answer = gestureAnswers[Math.min(gestures.length, gestureAnswers.length) - 1]!
+      return Promise.resolve(answer.status
+        ? { ok: false, status: answer.status, statusText: 'Conflict', headers, json: () => Promise.resolve(answer.body) }
+        : { ok: true, status: 200, headers, json: () => Promise.resolve(answer.body) })
+    }
+    return real(url, init)
+  }
+  setDisplayZone('UTC')
+  t.after(async () => { setOfferedConditionalTiers([]); realClock(); setDisplayZone(null) })
+  let closes = 0
+  const ops: OpRequest[] = []
+  const toasts: string[][] = []
+  const n = node({
+    tier: 'astra', model_id: 'gpt-6.3-astra', seat: 8,
+    scope: {
+      permission_mode: 'acceptEdits', add_dirs: [{ path: 'C:/work', mode: 'rw' }],
+      tools: { bash: true, web: true, edit: true, subagents: true, mcp: [] },
+      org_visibility: 'team', effort,
+    },
+  })
+  const tr = {
+    ...tree(true),
+    tiers: { ...tree(true).tiers, astra: 8, neon: 3 },
+    ...(history ? { undo_history: { rev: 1, undo: null, redo: null } } : {}),
+  } as TreePayload
+  const view = await mountView(
+    <NodeConfig node={n} map={new Map([[n.id, n]])} tree={tr} slug="org"
+      op={(req) => {
+        ops.push(req)
+        const ans = opAnswers[Math.min(ops.length, opAnswers.length) - 1] ?? {}
+        return Promise.resolve(ans as OpResult)
+      }}
+      toast={(lines) => { if (lines?.length) toasts.push(lines) }}
+      codexProvider={codexProvider()} antigravityProvider={antigravityProvider()} close={() => { closes++ }} />,
+    (el) => el,
+  )
+  t.after(() => view.unmount())
+  await flush()
+  return { el: view.el, ops, scopes, gestures, toasts, closed: () => closes }
+}
+
+async function selectNeonAndMedium(el: HTMLElement) {
+  await press(el, 'Model')
+  const sel = el.querySelector<HTMLSelectElement>('select.model-switch')!
+  assert.ok(sel, 'no model-switch select')
+  await act(() => { sel.value = 'neon'; sel.dispatchEvent(new Event('change', { bubbles: true })) })
+  const track = el.querySelector<HTMLElement>('.effort-bar-track')!
+  assert.ok(track, 'no effort-bar-track')
+  track.getBoundingClientRect = () => ({ left: 0, top: 0, right: 140, bottom: 24, width: 140, height: 24, x: 0, y: 0, toJSON() {} }) as DOMRect
+  // DEFAULT_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] -> index 1 = 'medium'
+  const x = 10 + 120 * (1 / 4)
+  const Mouse = (track.ownerDocument.defaultView as unknown as { MouseEvent: typeof MouseEvent }).MouseEvent
+  await act(() => { track.dispatchEvent(new Mouse('pointerdown', { bubbles: true, cancelable: true, clientX: x, button: 0 })) })
+  await act(() => { track.dispatchEvent(new Mouse('pointerup', { bubbles: true, cancelable: true, clientX: x, button: 0 })) })
+}
+
+async function saveAndConfirmCrossProvider(el: HTMLElement) {
+  await press(el, 'Save')
+  const confirmBtn = [...document.body.querySelectorAll<HTMLButtonElement>('button')]
+    .find((b) => /Switch to .* and reset the conversation/i.test(b.textContent ?? ''))
+  assert.ok(confirmBtn, 'cross-provider confirm button not found')
+  await act(() => confirmBtn!.click())
+}
+
+test('settings fallback without undo_history advances expect.effort on a no-race clamped switch_model', async (t) => {
+  const m = await mountModelSwitch(t, {
+    effort: 'persistent',
+    history: false,
+    opAnswers: [{ node: 'agent', tier: 'neon', effort_adjusted: { from: 'persistent', to: 'xhigh' } }],
+  })
+  await selectNeonAndMedium(m.el)
+  await saveAndConfirmCrossProvider(m.el)
+  assert.equal(m.ops.length, 1)
+  assert.equal(m.ops[0]!.op, 'switch_model')
+  assert.equal(m.ops[0]!.tier, 'neon')
+  assert.equal(m.scopes.length, 1, 'scope save runs after switch_model')
+  assert.equal(m.scopes[0]!.effort, 'medium')
+  assert.deepEqual(m.scopes[0]!.expect, { effort: 'xhigh' }, 'must advance expect.effort from persistent -> xhigh to avoid false 409')
+  assert.equal(m.closed(), 1)
+  assert.equal(m.el.querySelector('.save-conflict'), null)
+})
+
+test('settings fallback preserves advanced effort base when another field conflicts and Save mine anyway retries', async (t) => {
+  const m = await mountModelSwitch(t, {
+    effort: 'persistent',
+    history: false,
+    opAnswers: [
+      { node: 'agent', tier: 'neon', effort_adjusted: { from: 'persistent', to: 'xhigh' } },
+      { node: 'agent', tier: 'neon', unchanged: true },
+    ],
+    scopeAnswers: [refusal('the role, as Sam left it'), { body: { scope: {}, warnings: [] } }],
+  })
+  await type(box(m.el), 'the role, rewritten')
+  await selectNeonAndMedium(m.el)
+  await saveAndConfirmCrossProvider(m.el)
+  assert.equal(m.scopes.length, 1)
+  assert.deepEqual(m.scopes[0]!.expect, { charter: { rev: rev('the role') }, effort: 'xhigh' })
+  assert.equal(m.closed(), 0)
+  await press(m.el, 'Save mine anyway')
+  assert.equal(m.scopes.length, 2)
+  assert.deepEqual(m.scopes[1]!.expect, { charter: { rev: rev('the role, as Sam left it') }, effort: 'xhigh' })
+  assert.equal(m.closed(), 1)
+})
+
+test('settings fallback refuses without calling saveScope when stale expect.effort collides with clamp target', async (t) => {
+  const m = await mountModelSwitch(t, {
+    effort: 'xhigh',
+    history: false,
+    opAnswers: [
+      { node: 'agent', tier: 'neon', effort_adjusted: { from: 'persistent', to: 'xhigh' } },
+      { node: 'agent', tier: 'neon', unchanged: true },
+    ],
+  })
+  await selectNeonAndMedium(m.el)
+  await saveAndConfirmCrossProvider(m.el)
+  assert.equal(m.ops.length, 1)
+  assert.equal(m.scopes.length, 0, 'must NOT call saveScope with colliding expect.effort xhigh')
+  assert.equal(m.closed(), 0)
+  assert.equal(
+    m.el.querySelector('.save-conflict-what')?.textContent,
+    'The effort changed since you opened it. Nothing was saved.',
+  )
+  // User explicitly chooses "Save mine anyway" based on the post-clamp stored value (xhigh).
+  await press(m.el, 'Save mine anyway')
+  assert.equal(m.scopes.length, 1)
+  assert.equal(m.scopes[0]!.effort, 'medium')
+  assert.deepEqual(m.scopes[0]!.expect, { effort: 'xhigh' })
+  assert.equal(m.closed(), 1)
+})
+
+test('settings fallback keeps original expect.effort on non-colliding race so engine returns attributed 409', async (t) => {
+  const m = await mountModelSwitch(t, {
+    effort: 'max',
+    history: false,
+    opAnswers: [{ node: 'agent', tier: 'neon', effort_adjusted: { from: 'persistent', to: 'xhigh' } }],
+    scopeAnswers: [effortConflict('xhigh')],
+  })
+  await selectNeonAndMedium(m.el)
+  await saveAndConfirmCrossProvider(m.el)
+  assert.equal(m.scopes.length, 1)
+  assert.deepEqual(m.scopes[0]!.expect, { effort: 'max' }, 'non-matching base must stay max so engine refuses with attribution')
+  assert.equal(m.closed(), 0)
+  assert.equal(
+    m.el.querySelector('.save-conflict-what')?.textContent,
+    'Sam changed the effort at 14:02. Nothing was saved.',
+  )
+})
+
+test('settings gesture path with undo_history sends pre-switch expect.effort in one transactional gesture', async (t) => {
+  const m = await mountModelSwitch(t, {
+    effort: 'persistent',
+    history: true,
+  })
+  await selectNeonAndMedium(m.el)
+  await saveAndConfirmCrossProvider(m.el)
+  assert.equal(m.ops.length, 0)
+  assert.equal(m.scopes.length, 0)
+  assert.equal(m.gestures.length, 1)
+  const steps = m.gestures[0]!.steps as Record<string, unknown>[]
+  assert.equal(steps.length, 2)
+  assert.deepEqual(steps[0], { op: 'switch_model', node: 'agent', tier: 'neon' })
+  assert.deepEqual(steps[1], { op: 'scope', node: 'agent', effort: 'medium', model_version: '', expect: { effort: 'persistent' } })
+  assert.equal(m.closed(), 1)
 })

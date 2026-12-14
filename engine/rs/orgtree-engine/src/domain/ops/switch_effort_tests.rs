@@ -82,6 +82,13 @@ async fn stored_scope(c: &tokio_postgres::Client, org_id: i64, name: &str) -> Va
         .get(0)
 }
 
+async fn stored_tier(c: &tokio_postgres::Client, org_id: i64, name: &str) -> String {
+    c.query_one("SELECT tier FROM ot.agents WHERE org_id = $1 AND name = $2", &[&org_id, &name])
+        .await
+        .unwrap()
+        .get(0)
+}
+
 async fn inspect_node(engine: &Arc<Engine>, caller: &Caller, name: &str) -> Value {
     let (ok, text) = crate::tools::call_tool(engine, caller, "orgtree_state_inspect", &json!({}), None).await;
     assert!(ok, "orgtree_state_inspect failed: {text}");
@@ -392,15 +399,15 @@ async fn desktop_gesture_switch_model_and_effort_edit_preserves_expect_without_f
     run(&engine, &org, Actor::User, &json!({
         "op": "hire", "name": "boss", "tier": "astra", "grant": 64, "charter": "Lead.", "org_visibility": "full"
     })).await.unwrap();
-    for name in ["gest-ok", "gest-race"] {
+    for name in ["gest-ok", "gest-xhigh", "gest-race"] {
         run(&engine, &org, Actor::User, &json!({
             "op": "hire", "name": name, "tier": "astra", "parent": "boss", "grant": 0,
             "charter": "Settings.", "effort": "persistent"
         })).await.unwrap();
     }
 
-    // Switching Astra(persistent) -> Neon AND choosing effort="medium" in one desktop Settings save
-    // sends expect.effort = "persistent"; step 0's clamp must not cause a false 409 on step 1.
+    // 1. Switching Astra(persistent) -> Neon AND choosing effort="medium" in one desktop Settings save
+    // sends expect.effort = "persistent"; the gesture succeeds without false 409 or spurious clamp warning.
     let res = crate::domain::undo::gesture(
         &engine,
         &org,
@@ -412,9 +419,28 @@ async fn desktop_gesture_switch_model_and_effort_edit_preserves_expect_without_f
         None,
     ).await.expect("combined model + effort gesture must not false-conflict");
     assert!(res["results"].is_array());
+    assert!(res["results"][0].get("effort_adjusted").is_none(), "explicit effort in same gesture must not emit spurious clamp: {res}");
+    assert_eq!(stored_tier(&c, org_id, "gest-ok").await, "neon");
     assert_eq!(stored_scope(&c, org_id, "gest-ok").await["effort"], json!("medium"));
 
-    // Control: a genuine concurrent effort edit before the gesture still triggers a 409 save conflict.
+    // 2. Switching Astra(persistent) -> Neon AND explicitly choosing effort="xhigh" (equals clamp target)
+    // succeeds cleanly without spurious effort_adjusted and records effort in scope changed.
+    let res_xh = crate::domain::undo::gesture(
+        &engine,
+        &org,
+        &[
+            json!({ "op": "switch_model", "node": "gest-xhigh", "tier": "neon" }),
+            json!({ "op": "scope", "node": "gest-xhigh", "effort": "xhigh", "model_version": "", "expect": { "effort": "persistent" } }),
+        ],
+        Some("Settings: gest-xhigh".into()),
+        None,
+    ).await.expect("combined model + explicit xhigh gesture must succeed");
+    assert!(res_xh["results"][0].get("effort_adjusted").is_none(), "explicit xhigh in same gesture must not emit spurious clamp: {res_xh}");
+    assert_eq!(stored_tier(&c, org_id, "gest-xhigh").await, "neon");
+    assert_eq!(stored_scope(&c, org_id, "gest-xhigh").await["effort"], json!("xhigh"));
+
+    // 3. Control: a genuine concurrent effort edit before the gesture triggers a 409 save conflict
+    // and rolls back the tier switch.
     c.execute(
         "UPDATE ot.agents SET scope = jsonb_set(scope, '{effort}', '\"high\"'::jsonb, true) WHERE org_id = $1 AND name = 'gest-race'",
         &[&org_id],
@@ -428,8 +454,129 @@ async fn desktop_gesture_switch_model_and_effort_edit_preserves_expect_without_f
         ],
         Some("Settings: gest-race".into()),
         None,
-    ).await;
-    assert!(conflict.is_err(), "stale expect after a real concurrent edit must still refuse");
+    ).await.expect_err("stale expect after a real concurrent edit must still refuse");
+    let coded = conflict.downcast_ref::<crate::domain::undo::Coded>()
+        .expect("conflict must be a Coded 409 error");
+    assert_eq!((coded.status, coded.code), (409, crate::domain::expect::CODE));
+    assert_eq!(coded.extra["conflict"]["fields"][0]["field"], json!("effort"));
+    assert_eq!(coded.extra["conflict"]["fields"][0]["stored"], json!("high"));
+    assert_eq!(stored_tier(&c, org_id, "gest-race").await, "astra", "409 must roll back tier switch");
+    assert_eq!(stored_scope(&c, org_id, "gest-race").await["effort"], json!("high"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+async fn desktop_gesture_stale_expect_colliding_with_clamp_target_returns_409_and_rolls_back_switch() {
+    let (c, engine, org, org_id) = setup_fixture("sw-eff-collide", json!({})).await;
+
+    run(&engine, &org, Actor::User, &json!({
+        "op": "hire", "name": "boss", "tier": "astra", "grant": 64, "charter": "Lead.", "org_visibility": "full"
+    })).await.unwrap();
+    let boss_id = agent_id(&c, org_id, "boss").await;
+    let caller = Caller { org_id, org_slug: "sw-eff-collide".into(), agent_id: boss_id, name: "boss".into() };
+
+    run(&engine, &org, Actor::User, &json!({
+        "op": "hire", "name": "gest-collide", "tier": "astra", "parent": "boss", "grant": 0,
+        "charter": "Settings.", "effort": "xhigh"
+    })).await.unwrap();
+    run(&engine, &org, Actor::User, &json!({
+        "op": "hire", "name": "gest-v62", "tier": "astra", "parent": "boss", "grant": 0,
+        "charter": "Pinned.", "effort": "max"
+    })).await.unwrap();
+    run(&engine, &org, Actor::User, &json!({
+        "op": "hire", "name": "gest-only-model", "tier": "astra", "parent": "boss", "grant": 0,
+        "charter": "Model only.", "effort": "persistent"
+    })).await.unwrap();
+
+    // Concurrent edit moves gest-collide from xhigh -> persistent (whose Neon clamp target IS xhigh!).
+    run(&engine, &org, Actor::Agent { id: boss_id, name: "boss".into() }, &json!({
+        "op": "retool", "node": "gest-collide", "effort": "persistent"
+    })).await.unwrap();
+
+    // 1. Stale draft opened on Astra xhigh selects Neon + medium -> MUST 409 (stored: "persistent", actor: "boss")
+    // and roll back the tier switch so Astra + persistent are retained.
+    let err = crate::domain::undo::gesture(
+        &engine,
+        &org,
+        &[
+            json!({ "op": "switch_model", "node": "gest-collide", "tier": "neon" }),
+            json!({ "op": "scope", "node": "gest-collide", "effort": "medium", "model_version": "", "expect": { "effort": "xhigh" } }),
+        ],
+        Some("Settings: gest-collide".into()),
+        None,
+    ).await.expect_err("stale expect matching Neon clamp target xhigh must refuse 409");
+    let coded = err.downcast_ref::<crate::domain::undo::Coded>()
+        .expect("collision conflict must be a Coded 409 error");
+    assert_eq!((coded.status, coded.code), (409, crate::domain::expect::CODE));
+    assert_eq!(coded.extra["conflict"]["fields"][0]["field"], json!("effort"));
+    assert_eq!(coded.extra["conflict"]["fields"][0]["stored"], json!("persistent"));
+    assert_eq!(coded.extra["conflict"]["fields"][0]["actor"], json!("boss"));
+    assert_eq!(stored_tier(&c, org_id, "gest-collide").await, "astra", "tier switch must roll back on 409");
+    assert_eq!(stored_scope(&c, org_id, "gest-collide").await["effort"], json!("persistent"));
+    assert_eq!(
+        inspect_node(&engine, &caller, "gest-collide").await["effort"],
+        json!({ "level": "persistent", "source": "explicit" })
+    );
+
+    // 2. Same collision when the scope step carries expect.effort WITHOUT editing effort (step 0 clamps
+    // persistent -> xhigh, so pre-switch effort must still be checked and rolled back on 409).
+    let err_no_edit = crate::domain::undo::gesture(
+        &engine,
+        &org,
+        &[
+            json!({ "op": "switch_model", "node": "gest-collide", "tier": "neon" }),
+            json!({ "op": "scope", "node": "gest-collide", "charter": "Changed.", "expect": { "effort": "xhigh" } }),
+        ],
+        Some("Settings: gest-collide charter".into()),
+        None,
+    ).await.expect_err("stale expect.effort without effort edit must still refuse 409");
+    let coded_no_edit = err_no_edit.downcast_ref::<crate::domain::undo::Coded>()
+        .expect("non-effort-edit collision must be a Coded 409 error");
+    assert_eq!((coded_no_edit.status, coded_no_edit.code), (409, crate::domain::expect::CODE));
+    assert_eq!(coded_no_edit.extra["conflict"]["fields"][0]["stored"], json!("persistent"));
+    assert_eq!(coded_no_edit.extra["conflict"]["fields"][0]["actor"], json!("boss"));
+    assert_eq!(stored_tier(&c, org_id, "gest-collide").await, "astra");
+    assert_eq!(stored_scope(&c, org_id, "gest-collide").await["effort"], json!("persistent"));
+
+    // 3. Same-tier model_version switch collision: Astra 6.3 max draft, concurrent edit sets persistent
+    // (whose Astra 6.2 clamp target IS max!), gesture pins 6.2 + medium -> MUST 409 and roll back.
+    run(&engine, &org, Actor::Agent { id: boss_id, name: "boss".into() }, &json!({
+        "op": "retool", "node": "gest-v62", "effort": "persistent"
+    })).await.unwrap();
+    let err_v62 = crate::domain::undo::gesture(
+        &engine,
+        &org,
+        &[
+            json!({ "op": "switch_model", "node": "gest-v62", "tier": "astra", "model_version": "6.2" }),
+            json!({ "op": "scope", "node": "gest-v62", "effort": "medium", "expect": { "effort": "max" } }),
+        ],
+        Some("Settings: gest-v62".into()),
+        None,
+    ).await.expect_err("stale expect matching 6.2 clamp target max must refuse 409");
+    let coded_v62 = err_v62.downcast_ref::<crate::domain::undo::Coded>()
+        .expect("v62 collision must be a Coded 409 error");
+    assert_eq!((coded_v62.status, coded_v62.code), (409, crate::domain::expect::CODE));
+    assert_eq!(coded_v62.extra["conflict"]["fields"][0]["stored"], json!("persistent"));
+    assert_eq!(coded_v62.extra["conflict"]["fields"][0]["actor"], json!("boss"));
+    let v62_scope = stored_scope(&c, org_id, "gest-v62").await;
+    assert_eq!(v62_scope["effort"], json!("persistent"));
+    assert!(v62_scope.get("model_version").is_none(), "version pin must roll back on 409");
+
+    // 4. Control: model-only Settings gesture (no effort edit in scope step) still clamps persistent -> xhigh
+    // and reports effort_adjusted on step 0.
+    let res_only = crate::domain::undo::gesture(
+        &engine,
+        &org,
+        &[
+            json!({ "op": "switch_model", "node": "gest-only-model", "tier": "neon" }),
+            json!({ "op": "scope", "node": "gest-only-model", "model_version": "" }),
+        ],
+        Some("Settings: gest-only-model".into()),
+        None,
+    ).await.expect("model-only gesture must clamp and succeed");
+    assert_eq!(res_only["results"][0]["effort_adjusted"], json!({ "from": "persistent", "to": "xhigh" }));
+    assert_eq!(stored_tier(&c, org_id, "gest-only-model").await, "neon");
+    assert_eq!(stored_scope(&c, org_id, "gest-only-model").await["effort"], json!("xhigh"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
