@@ -1766,6 +1766,7 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
         }).catch(refused)
     }
     let switchContinued: string | null = null
+    let scopeBased = based
     return (
     (modelRequested
       ? op({ op: 'switch_model', node: node.id, tier: model,
@@ -1775,6 +1776,23 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
              ...(acct ? { account: acct } : {}) }).then((r) => {
                const sw = r as unknown as AccountOutcome | undefined
                if (sw?.switched && sw.resumed && sw.account) switchContinued = accountChangeToast(sw)
+               const adj = r?.effort_adjusted
+               if (adj && typeof adj.from === 'string' && typeof adj.to === 'string'
+                 && scopeBased.expect && 'effort' in scopeBased.expect) {
+                 const expected = scopeBased.expect.effort
+                 if (expected === adj.from) {
+                   scopeBased = { expect: { ...scopeBased.expect, effort: adj.to } }
+                   bases.current.effort = adj.to
+                 } else if (expected === adj.to) {
+                   return Promise.reject(Object.assign(new Error('save_conflict'), {
+                     code: 'save_conflict',
+                     conflict: {
+                       target: `agent:${node.id}`,
+                       fields: [{ field: 'effort', stored: adj.to, actor: null, changed_by: null, changed_at: null }],
+                     },
+                   }))
+                 }
+               }
              })
       : Promise.resolve())
       .then(() => model === node.tier && acctChanged && acct
@@ -1782,7 +1800,7 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
         : Promise.resolve())
       .then(() => harnessChanged ? op({ op: 'harness', node: node.id, harness: harnessOp(harness) }) : undefined)
       .then(() => saveScope(slug, node.id,
-        { ...scopeBody, ...based }))
+        { ...scopeBody, ...scopeBased }))
       .then((r) => {
         const lines = savePopups(r)
         if (cancelModel) lines.push(`${node.id}: model change cancelled`)

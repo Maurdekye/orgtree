@@ -3008,6 +3008,7 @@ export interface OpResult {
   history_entry?: import('./historyapi').HistoryEntryRef
   duplicate?: boolean
   warnings?: string[]
+  effort_adjusted?: { from: string; to: string }
   limit_warning?: import('./canvas/staffingoptions').LimitWarning | null
   /** Facts about a save that SUCCEEDED, carrying no action — the other half of
    *  the report from `warnings`, and NOT a thing to pop at the user. Today it
