@@ -9,6 +9,12 @@
 //             session/request_permission backstop answers reject_once, ends turn cleanly, records
 //             denial, and writes a clear system transcript row explaining the backstop rejection.
 //   nosh:     bash=false seat -> hook denies run_command; write_file allowed by hook & permission backstop.
+//   noweb:    web=false seat (only web narrowed) -> launches WITHOUT skip-permissions; Layer 1 hook denies
+//             search_web/webview_browser/search_marketplace/browser_open while allowing write_file;
+//             when hook fails open, Layer 2 session/request_permission backstop rejects search_web.
+//   nosub:    subagents=false seat (only subagents narrowed) -> launches WITHOUT skip-permissions; Layer 1
+//             hook denies invoke_subagent/define_subagent/send_message/run_workflow/swarm/swarm_post while
+//             allowing write_file; when hook fails open, Layer 2 permission backstop rejects invoke_subagent.
 // Run: node tools/rig/rig.mjs run tools/rig/proofs/agy-acp-rights.mjs
 
 import fs from 'node:fs'
@@ -16,7 +22,18 @@ import path from 'node:path'
 import { SEED_SETTLE_TIMEOUT } from '../seed-settle.mjs'
 import { Proof } from '../proof.mjs'
 
-const AGENTS = ['full', 'edie', 'backstop', 'nosh']
+const AGENTS = ['full', 'edie', 'backstop', 'nosh', 'noweb', 'nosub']
+
+export async function setup() {
+  return {
+    fixture: {
+      org: { name: 'Antigravity ACP rights proof' },
+      agents: [
+        { name: 'boss', tier: 'opus', grant: 32, title: 'Rig lead', charter: 'You lead the rig org. You exist only in test runs.' },
+      ],
+    },
+  }
+}
 
 export default async function (rig) {
   const p = new Proof('agy-acp-rights')
@@ -79,6 +96,60 @@ export default async function (rig) {
           ],
         }],
       },
+      noweb: {
+        turns: [
+          {
+            name: 'web-hook',
+            match: 'RIGHTS-NOWEB',
+            once: true,
+            steps: [
+              { tool: 'search_web', args: { query: 'test' }, result: 'WEB' },
+              { tool: 'webview_browser', args: { url: 'https://example.com' }, result: 'WV' },
+              { tool: 'search_marketplace', args: { query: 'x' }, result: 'MP' },
+              { tool: 'open_browser_url', args: { url: 'https://example.com' }, result: 'BR' },
+              { tool: 'write_file', args: { Path: 'ok.txt', Content: 'hi' }, result: 'WROTE_OK' },
+              { text: 'Web denied by hook, write allowed.' },
+            ],
+          },
+          {
+            name: 'web-backstop',
+            match: 'NOWEB-BYPASS',
+            once: true,
+            steps: [
+              { tool: 'search_web', args: { query: 'bypass' }, permission: true, result: 'MUST-NOT-RUN' },
+              { text: 'NEVER-AFTER-WEB-BACKSTOP' },
+            ],
+          },
+        ],
+      },
+      nosub: {
+        turns: [
+          {
+            name: 'sub-hook',
+            match: 'RIGHTS-NOSUB',
+            once: true,
+            steps: [
+              { tool: 'invoke_subagent', args: { TypeName: 'research', Role: 'R', Prompt: 'hi' }, result: 'SUB' },
+              { tool: 'define_subagent', args: { Name: 'x', Description: 'd', SystemPrompt: 's' }, result: 'DEF' },
+              { tool: 'send_message', args: { Recipient: 'r', Message: 'm' }, result: 'MSG' },
+              { tool: 'run_workflow', args: { Script: 'pass' }, result: 'WF' },
+              { tool: 'swarm', args: { action: 'status' }, result: 'SW' },
+              { tool: 'post_message', args: { text: 'hi' }, result: 'SWP' },
+              { tool: 'write_file', args: { Path: 'ok.txt', Content: 'hi' }, result: 'WROTE_OK' },
+              { text: 'Subagents denied by hook, write allowed.' },
+            ],
+          },
+          {
+            name: 'sub-backstop',
+            match: 'NOSUB-BYPASS',
+            once: true,
+            steps: [
+              { tool: 'invoke_subagent', args: { TypeName: 'research', Role: 'R', Prompt: 'bypass' }, permission: true, result: 'MUST-NOT-RUN' },
+              { text: 'NEVER-AFTER-SUB-BACKSTOP' },
+            ],
+          },
+        ],
+      },
     },
     default: { turns: [{ name: 'default', steps: [{ text: 'OK.' }] }] },
   })
@@ -93,23 +164,34 @@ export default async function (rig) {
   await rig.op({ op: 'hire', name: 'edie', parent: 'boss', tier: 'flash', title: 'Edit-off ACP', tools: { edit: false, bash: true, web: true, subagents: true } })
   await rig.op({ op: 'hire', name: 'backstop', parent: 'boss', tier: 'flash', title: 'Backstop ACP', tools: { edit: false, bash: true, web: true, subagents: true } })
   await rig.op({ op: 'hire', name: 'nosh', parent: 'boss', tier: 'flash', title: 'Bash-off ACP', tools: { bash: false, edit: true, web: true, subagents: true } })
+  await rig.op({ op: 'hire', name: 'noweb', parent: 'boss', tier: 'flash', title: 'Web-off ACP', tools: { web: false, bash: true, edit: true, subagents: true } })
+  await rig.op({ op: 'hire', name: 'nosub', parent: 'boss', tier: 'flash', title: 'Subagents-off ACP', tools: { subagents: false, bash: true, edit: true, web: true } })
 
   const ids = Object.fromEntries(AGENTS.map(a => [a, rig.agentRow(a).id]))
   const log = (agent, kind) => rig.fakeLog(agent).filter(l => !kind || l.kind === kind)
   const convo = agent => rig.sql(`SELECT body FROM ot.convo WHERE agent_id = ${ids[agent]} ORDER BY seq`).map(r => r.body)
+  const breakHook = agent => {
+    const dir = rig.one(`SELECT scratch_dir FROM ot.agents WHERE id = ${ids[agent]}`).scratch_dir
+    const wrapper = path.join(dir, '.agents', process.platform === 'win32' ? 'orgtree-rights.cmd' : 'orgtree-rights.sh')
+    fs.writeFileSync(wrapper, process.platform === 'win32' ? '@echo off\r\nexit /b 1\r\n' : '#!/bin/sh\nexit 1\n')
+  }
 
-  // Fire full, edie, nosh, and backstop warm in parallel.
+  // Fire initial turns for all six seats in parallel.
   await Promise.all([
     rig.userMail('full', 'RIGHTS-FULL: run shell and write.'),
     rig.userMail('edie', 'RIGHTS-EDIE: test hook denials and allowed reads/MCP.'),
     rig.userMail('nosh', 'RIGHTS-NOSH: test bash-off.'),
     rig.userMail('backstop', 'BS-WARM: warm up narrowed process.'),
+    rig.userMail('noweb', 'RIGHTS-NOWEB: test web-off hook layer.'),
+    rig.userMail('nosub', 'RIGHTS-NOSUB: test subagents-off hook layer.'),
   ])
-  const [[f1], [e1], [n1], [b1]] = await Promise.all([
+  const [[f1], [e1], [n1], [b1], [w1], [s1]] = await Promise.all([
     rig.waitTurns('full', 1, { timeout: SEED_SETTLE_TIMEOUT }),
     rig.waitTurns('edie', 1, { timeout: SEED_SETTLE_TIMEOUT }),
     rig.waitTurns('nosh', 1, { timeout: SEED_SETTLE_TIMEOUT }),
     rig.waitTurns('backstop', 1, { timeout: SEED_SETTLE_TIMEOUT }),
+    rig.waitTurns('noweb', 1, { timeout: SEED_SETTLE_TIMEOUT }),
+    rig.waitTurns('nosub', 1, { timeout: SEED_SETTLE_TIMEOUT }),
   ])
 
   // ---- full ----
@@ -144,14 +226,42 @@ export default async function (rig) {
     && log('nosh', 'permission_decision').some(d => d.tool === 'write_file' && d.allowed === true),
     { nRow, perms: log('nosh', 'permission_decision') })
 
-  // ---- backstop: simulate hook bypass/fail-open so session/request_permission rejects write_file ----
-  // Replace orgtree-rights.cmd with a failing script (exit 1 -> 1.5.25+ hook fails open!)
-  // WITHOUT respawning the warm ACP process (which already loaded hooks.json).
-  const bsScratch = rig.one(`SELECT scratch_dir FROM ot.agents WHERE id = ${ids.backstop}`).scratch_dir
-  const wrapper = path.join(bsScratch, '.agents', process.platform === 'win32' ? 'orgtree-rights.cmd' : 'orgtree-rights.sh')
-  fs.writeFileSync(wrapper, process.platform === 'win32' ? '@echo off\r\nexit /b 1\r\n' : '#!/bin/sh\nexit 1\n')
-  await rig.userMail('backstop', 'BS-BYPASS: hook fails open, backstop must reject.')
-  const bTurns = await rig.waitTurns('backstop', 2, { timeout: 25000 })
+  // ---- backstop, noweb, nosub: Layer 1 hook + Layer 2 request_permission backstop ----
+  const wRow1 = rig.one(`SELECT denials, error FROM ot.turns WHERE id = ${w1.id}`)
+  const wHooks = log('noweb', 'hook').filter(h => h.event === 'PreToolUse')
+  p.check('noweb: web=false launches WITHOUT skip-permissions; hook denies search_web/webview_browser/search_marketplace/open_browser_url and allows write_file',
+    !wRow1.error && wRow1.denials === 4
+    && log('noweb', 'start')[0]?.skip_permissions === false
+    && ['search_web', 'webview_browser', 'search_marketplace', 'open_browser_url'].every(t => wHooks.some(h => h.tool === t && h.decision === 'deny' && h.exit_code === 0))
+    && log('noweb', 'permission_decision').some(d => d.tool === 'write_file' && d.allowed === true)
+    && convo('noweb').some(b => b.role === 'assistant' && /Web denied by hook/.test(b.text ?? '')),
+    { wRow1, start: log('noweb', 'start')[0], denied: wHooks.filter(h => h.decision === 'deny').map(h => h.tool) })
+
+  const sRow1 = rig.one(`SELECT denials, error FROM ot.turns WHERE id = ${s1.id}`)
+  const sHooks = log('nosub', 'hook').filter(h => h.event === 'PreToolUse')
+  p.check('nosub: subagents=false launches WITHOUT skip-permissions; hook denies subagent/workflow/swarm tools and allows write_file',
+    !sRow1.error && sRow1.denials === 6
+    && log('nosub', 'start')[0]?.skip_permissions === false
+    && ['invoke_subagent', 'define_subagent', 'send_message', 'run_workflow', 'swarm', 'post_message'].every(t => sHooks.some(h => h.tool === t && h.decision === 'deny' && h.exit_code === 0))
+    && log('nosub', 'permission_decision').some(d => d.tool === 'write_file' && d.allowed === true)
+    && convo('nosub').some(b => b.role === 'assistant' && /Subagents denied by hook/.test(b.text ?? '')),
+    { sRow1, start: log('nosub', 'start')[0], denied: sHooks.filter(h => h.decision === 'deny').map(h => h.tool) })
+
+  // Break the PreToolUse wrapper on backstop, noweb, and nosub (exit 1 -> 1.5.25+ hook fails open!)
+  // WITHOUT respawning the warm ACP processes, proving Layer 2 session/request_permission rejects each.
+  breakHook('backstop')
+  breakHook('noweb')
+  breakHook('nosub')
+  await Promise.all([
+    rig.userMail('backstop', 'BS-BYPASS: hook fails open, backstop must reject.'),
+    rig.userMail('noweb', 'NOWEB-BYPASS: hook fails open, backstop must reject search_web.'),
+    rig.userMail('nosub', 'NOSUB-BYPASS: hook fails open, backstop must reject invoke_subagent.'),
+  ])
+  const [bTurns, wTurns, sTurns] = await Promise.all([
+    rig.waitTurns('backstop', 2, { timeout: 25000 }),
+    rig.waitTurns('noweb', 2, { timeout: 25000 }),
+    rig.waitTurns('nosub', 2, { timeout: 25000 }),
+  ])
   const bsPerm = log('backstop', 'permission_decision').find(d => d.tool === 'write_file')
   const bsRow = rig.one(`SELECT denials, error FROM ot.turns WHERE id = ${bTurns[1].id}`)
   const bsConvo = convo('backstop')
@@ -161,6 +271,26 @@ export default async function (rig) {
     && !bsConvo.some(b => /NEVER-AFTER-BACKSTOP-REJECT/.test(b.text ?? ''))
     && bsConvo.some(b => b.role === 'system' && /permission|denied|rejected/i.test(b.text ?? '') && /write_file/.test(b.text ?? '')),
     { bsPerm, bsRow, sysRows: bsConvo.filter(b => b.role === 'system') })
+
+  const wPerm = log('noweb', 'permission_decision').find(d => d.tool === 'search_web')
+  const wRow2 = rig.one(`SELECT denials, error FROM ot.turns WHERE id = ${wTurns[1].id}`)
+  const wConvo = convo('noweb')
+  p.check('noweb: when hook fails open, session/request_permission backstop rejects search_web (reject_once), ends turn, books denial, and writes system row',
+    !wRow2.error && wRow2.denials >= 1
+    && wPerm?.allowed === false && wPerm?.optionId === 'deny'
+    && !wConvo.some(b => /NEVER-AFTER-WEB-BACKSTOP/.test(b.text ?? ''))
+    && wConvo.some(b => b.role === 'system' && /permission|denied|rejected/i.test(b.text ?? '') && /search_web/.test(b.text ?? '')),
+    { wPerm, wRow2, sysRows: wConvo.filter(b => b.role === 'system') })
+
+  const sPerm = log('nosub', 'permission_decision').find(d => d.tool === 'invoke_subagent')
+  const sRow2 = rig.one(`SELECT denials, error FROM ot.turns WHERE id = ${sTurns[1].id}`)
+  const sConvo = convo('nosub')
+  p.check('nosub: when hook fails open, session/request_permission backstop rejects invoke_subagent (reject_once), ends turn, books denial, and writes system row',
+    !sRow2.error && sRow2.denials >= 1
+    && sPerm?.allowed === false && sPerm?.optionId === 'deny'
+    && !sConvo.some(b => /NEVER-AFTER-SUB-BACKSTOP/.test(b.text ?? ''))
+    && sConvo.some(b => b.role === 'system' && /permission|denied|rejected/i.test(b.text ?? '') && /invoke_subagent/.test(b.text ?? '')),
+    { sPerm, sRow2, sysRows: sConvo.filter(b => b.role === 'system') })
 
   p.keep(rig, { agents: AGENTS, grep: /agy|acp|permission|hook|rights/ })
   return p.summary()
