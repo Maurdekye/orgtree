@@ -68,6 +68,7 @@ mod phone;
 mod portable;
 mod profile_pictures;
 mod providers;
+mod reaper;
 mod remote;
 mod remote_access;
 mod rig;
