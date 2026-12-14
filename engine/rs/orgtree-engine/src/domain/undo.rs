@@ -1718,4 +1718,20 @@ mod tests {
         }
         assert_eq!(account_value(Some("claude-5")), json!("claude-5"));
     }
+
+    #[test]
+    fn antigravity_transport_is_an_undoable_retool_op() {
+        assert!(RECORDED_OPS.contains(&"antigravity_transport"));
+        assert_eq!(
+            kind_of(&[json!({ "op": "antigravity_transport", "node": "a", "transport": "acp" })]).unwrap(),
+            "retool",
+        );
+        assert_eq!(
+            kind_of(&[
+                json!({ "op": "antigravity_transport", "node": "a", "transport": null }),
+                json!({ "op": "scope", "node": "a", "effort": "high" }),
+            ]).unwrap(),
+            "retool",
+        );
+    }
 }

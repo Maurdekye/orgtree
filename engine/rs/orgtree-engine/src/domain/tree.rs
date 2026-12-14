@@ -657,4 +657,11 @@ mod idle_runtime_tests {
         let idle: HashMap<String, Value> = idle_runtime().into_iter().collect();
         assert_eq!(idle.get("writing_to_user"), Some(&json!(false)));
     }
+
+    #[test]
+    fn an_idle_agent_resets_antigravity_transport_fields() {
+        let idle: HashMap<String, Value> = idle_runtime().into_iter().collect();
+        assert_eq!(idle.get("agy_transport"), Some(&Value::Null));
+        assert_eq!(idle.get("agy_transport_fallback_reason"), Some(&Value::Null));
+    }
 }
