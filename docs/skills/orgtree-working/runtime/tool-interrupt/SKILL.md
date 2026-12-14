@@ -32,7 +32,8 @@ watchdog wake the next one.
 | Harness actually running | Queued boundary |
 | --- | --- |
 | Claude Code (including OpenRouter routed through Claude) | Held PostToolUse callback after active tools finish. No streamed thought/response pause is claimed. |
-| Antigravity | Held PostInvocation callback after active tools finish. This is an invocation hook, not a post-tool RPC. |
+| Antigravity (`stream-json`) | Held PostInvocation callback after active tools finish. This is an invocation hook, not a post-tool RPC. |
+| Antigravity (ACP, `agy >= 1.5.30`) | Completed/failed tool-call update (`Boundary::Async`, matching Codex/Muse/OpenCode). Explicit interrupt sends non-destructive `session/cancel` keeping the warm PID (10 s grace before graceful-first 5 s teardown). |
 | Codex | Attributed completed tool, reasoning or response item, after observed active items finish. |
 | Muse | Attributed completed tool, reasoning or response item, after observed active items finish. |
 | OpenCode / ACP (OpenRouter and local server lanes) | Completed/failed tool-call update. ACP text/thought chunks have no completion marker. |

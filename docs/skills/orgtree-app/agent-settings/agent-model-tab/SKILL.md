@@ -14,6 +14,7 @@ These are per-agent settings. Agents explain and recommend choices; they do not 
 | Model | `node:tier` through a model-switch operation | Provider-grouped tiers; changing the tier changes the agent's model and seat cost. |
 | Model version | `node:model_version` in scope | Shown when a tier has more than one listed version. **latest (x)** follows the tier's newest version, also after later releases; a listed version pins it and never changes. There is no other default. |
 | Harness | the seat's own harness (`extra.harness_pin`, `extra.harness_pin_to`) through the `harness` operation | OpenRouter and language model server seats only: **Follow key (…)** or **Follow server (…)**, or an installed harness it can run. A change applies at its next turn, on a fresh session that starts with a summary. |
+| Antigravity transport | per-seat override (`extra.antigravity_transport`) through the `antigravity_transport` operation | Antigravity seats only: **Follow app setting (…)**, **Stream JSON**, or **ACP (agy acp, CLI 1.5.30+)**. Applies at the next turn boundary while keeping the conversation (one cold prompt-cache turn); Claude-through-Antigravity tiers stay pinned to Stream JSON. |
 | Thinking effort | `node:effort` in scope | Organization default or a level offered for the chosen harness/model. Empty clears the agent override. |
 
 ## Upgrade history: versions and seat prices
@@ -87,6 +88,10 @@ hire dialog's Harness row, or `orgtree_hire`'s and `orgtree_staff`'s
 `orgtree_retool`'s `harness` (`"follow"` clears it), at the same boundary; an
 agent cannot change its own. Undo restores the previous choice.
 
+## Antigravity transport
+
+Antigravity seats follow the machine-wide App settings > Runtime **Antigravity transport** choice (`stream-json` default, or opt-in `acp` for CLI 1.5.30+) unless given a per-seat override here (**Follow app setting (…)**, **Stream JSON**, or **ACP (agy acp, CLI 1.5.30+)**). Claude models served through Antigravity (`agy-sonnet`, `agy-opus`) stay pinned to Stream JSON and disable the ACP choice. Switching transport takes effect at the next turn boundary without resetting the conversation (expect one cold prompt-cache turn), and toggling the setting also clears a 3-failure ACP fallback latch. Undo restores the previous override; no agent tool changes this setting in v1.
+
 ## Thinking effort
 
 The control uses the model's offered effort levels rather than offering every level for every model. Muse levels also depend on the selected or next-turn login and version. Resolution is the agent's own nonempty level, otherwise the organization's level, otherwise `high`. For a saved level the new model does not offer, launch maps to the highest offered level at or below it, otherwise the lowest offered level; the saved value itself is retained. New invalid choices are refused by validation.
@@ -97,7 +102,7 @@ Hovering over the effort bar previews a level's label without changing the
 setting. Clicking or dragging commits on release; the hover preview clears then
 so the label returns to the chosen or inherited level.
 
-After a saved effective effort change, a supported Claude CLI receives the new level through the control channel, whether a turn is running or the CLI is idle (an idle CLI must acknowledge it), and is kept: an effort-only change does not restart a Claude CLI. A Claude CLI that has exited or does not answer is replaced and the next turn starts with the new level. Other harnesses report next-turn delivery; Muse takes the new level on its next turn. A `sent` result means the request reached the CLI, not proof the model applied it. An unchanged effective level sends nothing.
+After a saved effective effort change, a supported Claude CLI receives the new level through the control channel, whether a turn is running or the CLI is idle (an idle CLI must acknowledge it), and is kept: an effort-only change does not restart a Claude CLI. A Claude CLI that has exited or does not answer is replaced and the next turn starts with the new level. An idle Antigravity seat on **ACP** likewise applies effort (and Gemini model) changes in place via `session/set_config_option` on the same PID (`sent`), while a mid-turn Antigravity ACP effort change is sent and held by the CLI for the next turn (`next_turn`). Other harnesses report next-turn delivery; Muse takes the new level on its next turn. A `sent` result means the request reached the CLI, not proof the model applied it. An unchanged effective level sends nothing.
 
 The full form is a structural save and can replace processes, so it does not promise the narrower behavior of an effort-only action; see [the form's save behavior](../agent-config/SKILL.md). An effort-only control change by itself does not invalidate an unchanged prompt prefix.
 

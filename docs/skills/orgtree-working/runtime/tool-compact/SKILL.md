@@ -29,9 +29,11 @@ and team scope are checked again at actor admission, in case the hierarchy or sc
 ## Capability and result
 
 `capability` only reads the effective harness route. It creates no actor, starts no
-process and performs no compaction. Claude Code and Muse support normal compaction.
-OpenRouter and local routes support it only through Claude Code. Codex, Antigravity,
-OpenCode and unknown routes report `supported:false` with a reason.
+process and performs no compaction. Claude Code, Muse, and Antigravity seats
+running opt-in ACP (`agy >= 1.5.30`) support normal compaction.
+OpenRouter and local routes support it only through Claude Code. Codex,
+Antigravity `stream-json`, OpenCode and unknown routes report `supported:false`
+with a reason.
 
 Both actions return `node`, `supported`, `started` and `reason`. Capability always
 returns `started:false`. For compact, **started:true means admitted**, never finished.

@@ -189,6 +189,18 @@ Only actual matching Codex tool-result events update its observed boundary
 clock; pump polling and steering acknowledgments do not. The earlier
 provider-consumed-before-durable-receipt ambiguity above is unchanged.
 
+On Antigravity's opt-in ACP transport (`agy acp`, CLI `>= 1.5.30`, `docs/rust-engine/antigravity-acp.md`),
+steering hooks are omitted and mid-turn mail is delivered by a native takeover
+`session/prompt` request capped at 32 FIFO carriers per batch with strictly one
+steer in flight at a time (sending two concurrently enters the conversation in
+reverse order on CLI 1.5.30). The immediate non-error `end_turn` answer to the
+previously pending prompt while the steering prompt stays open is the delivery
+receipt committing the batch; a refusal on the steering prompt returns the batch
+to `pending`; a crash or dual termination without that receipt returns the batch
+to `pending` marked `uncertain_mid_turn` ("may already have been delivered").
+Steering never preempts an active tool or generation; queued interrupts on
+Antigravity ACP use `Boundary::Async` (applied when active tools finish).
+
 `tests/test_long_tool_mail.py` covers the adapter, HTTP identity checks,
 single execution, durable completion/retry, restart uncertainty, compaction,
 holds, bounded admission, FIFO and truthful receipts. The explicit
