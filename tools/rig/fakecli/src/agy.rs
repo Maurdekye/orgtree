@@ -278,10 +278,13 @@ fn load_hooks(cwd: &Path) -> Vec<Hook> {
     out
 }
 
-/// Run one hook with `payload` on stdin; its stdout as JSON. Through a shell,
-/// as the real CLI does: cmd on Windows, sh elsewhere (so a command a shell
-/// would split fails here as it would there).
-fn run_hook(h: &Hook, payload: &Value) -> Option<Value> {
+/// Run one hook with `payload` on stdin; returns `(exit_code, parsed_json)`.
+/// Mirrors Antigravity 1.5.25+'s workspace PreToolUse contract: only exit 0
+/// with valid JSON produces a decision; non-zero exit or unparseable stdout
+/// yields `None` (which fails open to allow).
+/// Through a shell, as the real CLI does: cmd on Windows, sh elsewhere (so a
+/// command a shell would split fails here as it would there).
+fn run_hook(h: &Hook, payload: &Value) -> (Option<i32>, Option<Value>) {
     let mut cmd = if cfg!(windows) {
         let mut c = Command::new("cmd");
         c.args(["/D", "/C", &h.command]);
@@ -291,13 +294,22 @@ fn run_hook(h: &Hook, payload: &Value) -> Option<Value> {
         c.args(["-c", &h.command]);
         c
     };
-    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let Ok(mut child) = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
+        return (None, None);
+    };
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(payload.to_string().as_bytes());
     }
-    let out = child.wait_with_output().ok()?;
+    let Ok(out) = child.wait_with_output() else {
+        return (None, None);
+    };
+    let code = out.status.code();
+    if !out.status.success() {
+        return (code, None);
+    }
     let text = String::from_utf8_lossy(&out.stdout);
-    text.lines().rev().find_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
+    let parsed = serde_json::from_str::<Value>(text.trim()).ok().filter(Value::is_object);
+    (code, parsed)
 }
 
 // ------------------------------------------------------------ one turn
@@ -321,7 +333,7 @@ impl Turn<'_> {
     fn invocation_end(&mut self) -> bool {
         let mut got = false;
         for h in self.hooks.iter().filter(|h| h.event == "PostInvocation") {
-            let Some(r) = run_hook(h, &json!({ "event": "PostInvocation" })) else { continue };
+            let (_, Some(r)) = run_hook(h, &json!({ "event": "PostInvocation" })) else { continue };
             for inj in r["injectSteps"].as_array().into_iter().flatten() {
                 if let Some(text) = inj["userMessage"].as_str() {
                     self.agy.log("hook_mail", json!({ "text": text, "termination": r["terminationBehavior"] }));
@@ -353,16 +365,17 @@ impl Turn<'_> {
     }
 
     fn tool(&mut self, step: &Value, mcp: &mut Option<Mcp>) {
-        let name = step["tool"].as_str().unwrap_or("").trim_start_matches("mcp__orgtree__").to_string();
+        let raw_name = step["tool"].as_str().unwrap_or("").to_string();
+        let name = raw_name.trim_start_matches("mcp__orgtree__").to_string();
         let args = if step["args"].is_null() { json!({}) } else { step["args"].clone() };
         let i = self.next_index();
         self.agy.step(json!({ "step_index": i, "step_type": "tool", "state": "ACTIVE", "tool_name": name, "tool_info": { "parameters": args } }));
         // the PreToolUse hooks decide first, as in the CLI
         let mut denied: Option<String> = None;
-        for h in self.hooks.iter().filter(|h| h.event == "PreToolUse" && (h.matcher == "*" || h.matcher == name)) {
-            let r = run_hook(h, &json!({ "toolCall": { "name": name, "args": args } }));
+        for h in self.hooks.iter().filter(|h| h.event == "PreToolUse" && (h.matcher == "*" || h.matcher == raw_name)) {
+            let (exit_code, r) = run_hook(h, &json!({ "toolCall": { "name": raw_name, "args": args } }));
             let decision = r.as_ref().and_then(|r| r["decision"].as_str()).unwrap_or("allow").to_string();
-            self.agy.log("hook", json!({ "event": "PreToolUse", "tool": name, "decision": decision, "reason": r.as_ref().map(|r| r["reason"].clone()) }));
+            self.agy.log("hook", json!({ "event": "PreToolUse", "tool": raw_name, "exit_code": exit_code, "decision": decision, "reason": r.as_ref().map(|r| r["reason"].clone()) }));
             if decision == "deny" {
                 denied = Some(r.as_ref().and_then(|r| r["reason"].as_str()).unwrap_or("denied").to_string());
                 break;
@@ -374,6 +387,19 @@ impl Turn<'_> {
             self.agy.log("tool_hang", json!({ "tool": name, "step_index": i }));
             loop {
                 std::thread::sleep(Duration::from_secs(1));
+            }
+        } else if name == "call_mcp_tool"
+            && matches!(args["ServerName"].as_str(), Some("orgtree" | "orgtree_orgtree"))
+            && args["ToolName"].as_str().is_some_and(|t| t.starts_with("orgtree_"))
+        {
+            if mcp.is_none() {
+                *mcp = Mcp::start(self.agy);
+            }
+            let tname = args["ToolName"].as_str().unwrap_or("");
+            let targs = if args["Arguments"].is_null() { json!({}) } else { args["Arguments"].clone() };
+            match mcp.as_mut() {
+                Some(m) => m.call(tname, &targs),
+                None => ("the orgtree MCP server could not be started".into(), true),
             }
         } else if name.starts_with("orgtree_") {
             if mcp.is_none() {
