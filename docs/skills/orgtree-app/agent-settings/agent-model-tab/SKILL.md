@@ -90,7 +90,7 @@ agent cannot change its own. Undo restores the previous choice.
 
 ## Antigravity transport
 
-Antigravity seats follow the machine-wide App settings > Runtime **Antigravity transport** choice (`stream-json` default, or opt-in `acp` for CLI 1.5.30+) unless given a per-seat override here (**Follow app setting (…)**, **Stream JSON**, or **ACP (agy acp, CLI 1.5.30+)**). Claude models served through Antigravity (`agy-sonnet`, `agy-opus`) stay pinned to Stream JSON and disable the ACP choice. Switching transport takes effect at the next turn boundary without resetting the conversation (expect one cold prompt-cache turn), and toggling the setting also clears a 3-failure ACP fallback latch. Undo restores the previous override; no agent tool changes this setting in v1.
+Antigravity seats follow the machine-wide App settings > Runtime **Antigravity transport** choice (`acp` default for Gemini seats on CLI 1.5.30+ passing handshake, with automatic fallback or explicit `stream-json`) unless given a per-seat override here (**Follow app setting (…)**, **ACP (agy acp, CLI 1.5.30+)**, or **Stream JSON**). Claude models served through Antigravity (`agy-sonnet`, `agy-opus`) stay pinned to Stream JSON and disable the ACP choice. Live seats switch at their next process start (never mid-turn) without resetting the conversation (expect one cold prompt-cache turn), and toggling the setting also clears a 3-failure ACP fallback latch. Undo restores the previous override; no agent tool changes this setting in v1.
 
 ## Thinking effort
 

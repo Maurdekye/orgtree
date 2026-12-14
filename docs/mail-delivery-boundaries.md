@@ -189,7 +189,7 @@ Only actual matching Codex tool-result events update its observed boundary
 clock; pump polling and steering acknowledgments do not. The earlier
 provider-consumed-before-durable-receipt ambiguity above is unchanged.
 
-On Antigravity's opt-in ACP transport (`agy acp`, CLI `>= 1.5.30`, `docs/rust-engine/antigravity-acp.md`),
+On Antigravity's ACP transport (`agy acp`, default for Gemini seats on CLI `>= 1.5.30`, `docs/rust-engine/antigravity-acp.md`),
 steering hooks are omitted and mid-turn mail is delivered by a native takeover
 `session/prompt` request capped at 32 FIFO carriers per batch with strictly one
 steer in flight at a time (sending two concurrently enters the conversation in

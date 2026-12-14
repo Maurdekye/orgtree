@@ -11,7 +11,7 @@ Context occupancy describes the conversation carried into model requests. It can
 
 ## Two different operations
 
-Provider compaction summarizes within the provider session. The org's `compact_at` setting is handed to supported Claude Code/Codex launches; a running CLI retains the value it launched with. The current desk `/compact` path supports Claude-compatible sessions, Muse's session compaction, and Antigravity seats running opt-in ACP (`agy >= 1.5.30`); unsupported lanes (including Antigravity `stream-json`) can refuse it. Setting values and defaults live in `orgtree-org-basic` (orgtree-app › org-settings).
+Provider compaction summarizes within the provider session. The org's `compact_at` setting is handed to supported Claude Code/Codex launches; a running CLI retains the value it launched with. The current desk `/compact` path supports Claude-compatible sessions, Muse's session compaction, and Antigravity seats running ACP (default for Gemini seats on `agy >= 1.5.30`); unsupported lanes (including Antigravity `stream-json`) can refuse it. Setting values and defaults live in `orgtree-org-basic` (orgtree-app › org-settings).
 
 A [cheap compact](../tool-cheap-compact/SKILL.md) replaces the conversation context with a fresh session and a runtime-built handoff on the same agent record. Its tool page owns the idle/session/authority gates, export bounds and summary contents. It is useful when recent decisions and durable files are enough to resume, but the entire old conversational context is no longer worth carrying. Prepare [breadcrumbs](../../workspace/breadcrumbs/SKILL.md) and docket progress first.
 

@@ -30,7 +30,7 @@ and team scope are checked again at actor admission, in case the hierarchy or sc
 
 `capability` only reads the effective harness route. It creates no actor, starts no
 process and performs no compaction. Claude Code, Muse, and Antigravity seats
-running opt-in ACP (`agy >= 1.5.30`) support normal compaction.
+running ACP (default for Gemini seats on `agy >= 1.5.30`) support normal compaction.
 OpenRouter and local routes support it only through Claude Code. Codex,
 Antigravity `stream-json`, OpenCode and unknown routes report `supported:false`
 with a reason.

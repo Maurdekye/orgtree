@@ -28,12 +28,14 @@ Claude/GPT pool; it neither signs in nor creates quota and does not move
 existing native Claude agents. Verify the selected account's offered model
 before hiring. Source at `2ec8c0e`: `canvas/accounts.tsx`, `settings.rs` and
 `providers/agy_models.rs`. Alongside it, **Antigravity transport**
-(`antigravity_transport`, default `stream-json`, opt-in `acp` for CLI 1.5.30+)
-saves immediately through `/api/app-settings/runtime`, sets the machine-wide
-transport default for Antigravity Gemini seats (per-seat override in Agent
-settings > Model tab; Claude-through-Antigravity stays on `stream-json`), and
-clears per-seat 3-failure ACP fallback latches on change; see
-`orgtree-harness-antigravity` (orgtree-app › harnesses).
+(`antigravity_transport`, default `acp` for Gemini seats on CLI 1.5.30+ passing
+handshake, fallback or explicit `stream-json`) saves immediately through
+`/api/app-settings/runtime`, sets the machine-wide transport default for
+Antigravity Gemini seats (per-seat override in Agent settings > Model tab;
+Claude-through-Antigravity stays pinned to `stream-json`; live seats switch at
+their next process start, never mid-turn), and clears per-seat 3-failure ACP
+fallback latches on change; see `orgtree-harness-antigravity`
+(orgtree-app › harnesses).
 
 Warming is bounded by memory checks and the machine-wide parked-process cap, currently 64 idle processes with the longest parked closed first. It is not a promise that every live seat always has a process. Turning warming On requests warming; turning it Off requests cooling. When the engine runs in Windows Session 0, a warm process starts where the agent's next turn would run: after a restart, warming waits for the sign-in helper as a turn does, up to 60 seconds, rather than starting processes in Session 0. When a sign-in helper starts hosting, idle processes parked in Session 0 are closed and warmed again in the user's signed-in session, at most three at once, within the memory checks. A process stays if its turn is running, it holds background work, or the agent's own choice is Session 0. See `orgtree-tool-session` (orgtree-working › runtime). A warm local process is separate from provider prompt-cache compatibility, receipts and expiry.
 

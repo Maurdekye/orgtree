@@ -3116,22 +3116,28 @@ Mechanics: [context-inspect](context-inspect.md).
     label, and 512-update burst handling).
     - **Gate, rollout and retention:** admitted only on `agy >= 1.5.30` passing `initialize`
       (`protocolVersion: 1`, `Antigravity ACP Server`, `resume` + `close`). Controlled by app-wide
-      `antigravity_transport` (`"stream-json"` | `"acp"`, default `"stream-json"` until full proof
-      flips default) and user-only per-seat `extra.antigravity_transport` (`op: "antigravity_transport"`,
-      undoable; no Orgtree agent tool parameter in v1 to preserve prompt caches). Claude-family
-      Antigravity seats (`agy-sonnet`, `agy-opus`) stay pinned to `"stream-json"`. Failed launches
-      fall back to `stream-json` with one runtime notice, a desk header badge (`ACP` / `stream-json`
-      / `stream-json · fallback`), and a 3-failure per-seat latch cleared on restart or setting toggle.
-      `stream-json` stays supported for at least two releases after ACP becomes default.
+      `antigravity_transport` (`"acp"` | `"stream-json"`, default flipped to `"acp"` for Gemini seats
+      per user ruling Q2 after the 2026-12-14 Session 0 live proof set passed on `7319a40`) and
+      user-only per-seat `extra.antigravity_transport` (`op: "antigravity_transport"`, undoable; no
+      Orgtree agent tool parameter in v1 to preserve prompt caches). Claude-family Antigravity seats
+      (`agy-sonnet`, `agy-opus`) stay pinned to `"stream-json"`. Live seats switch at their next
+      process start, never mid-turn. Failed launches fall back to `stream-json` with one runtime
+      notice, a desk header badge (`ACP` / `stream-json` / `stream-json · fallback`), and a
+      3-failure per-seat latch cleared on restart or setting toggle. `stream-json` stays supported
+      for at least two releases after ACP becomes default.
     - **Protocol invariants (measured on CLI 1.5.30):** client-attached `mcpServers` (staying lazy,
       omitting duplicate workspace plugin and steering hooks); never call `session/list`; drop
       `available_commands_update` and `_meta.antigravity.tier` without logging; serial takeover
       `session/prompt` steering (1 in flight, 32-carrier cap, older-prompt receipt, Q6
       `uncertain_mid_turn` redelivery); non-destructive `session/cancel` (10 s grace -> graceful-first
       5 s teardown recording graceful exit or forced kill in `codex-kills.log`, same graceful-first
-      path for ACP close/kill) with `Boundary::Async` queued interrupts (Q3); Q5 idle native `/compact`,
-      inline image blocks (`-32602` path fallback), and in-place idle Gemini model/effort switches;
-      double rights enforcement on narrowed seats (v2 `PreToolUse` hook primary + fail-closed
-      `session/request_permission` backstop); live `agent_thought_chunk` streaming plus cross-harness
-      `convo::clip` marked `#[nolog]` (backported to 4.12.0) so thoughts, answers and tool outputs
-      never enter verbose logs. Details: `docs/rust-engine/antigravity-acp.md`.
+      path for ACP close/kill) with `Boundary::Async` queued interrupts (Q3); Q5 idle native `/compact`
+      (known CLI 1.5.30 quirk: immediate `/compact` after an idle effort change runs on the prior
+      planner step's model/effort via `use_last_planner_model: true`), inline image blocks (`-32602`
+      path fallback), and in-place idle Gemini model/effort switches; double rights enforcement on
+      narrowed seats (v2 `PreToolUse` hook primary + fail-closed `session/request_permission`
+      backstop; live Phase B 9b/9c measured that `1.5.30` sends no permission prompt for `search_web`
+      or `invoke_subagent`, so those two classes rely on the Layer 1 hook alone, not worse than
+      `stream-json`); live `agent_thought_chunk` streaming plus cross-harness `convo::clip` marked
+      `#[nolog]` (backported to 4.12.0) so thoughts, answers and tool outputs never enter verbose
+      logs. Details: `docs/rust-engine/antigravity-acp.md`.
