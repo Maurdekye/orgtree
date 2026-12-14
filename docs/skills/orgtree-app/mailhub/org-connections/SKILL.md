@@ -50,6 +50,16 @@ advisory: a failed test does not block Add, and queued mail can wait for the
 hub. Clear typos and inspect its stage/error rather than treating an
 unreachable test as a permanent identity failure.
 
+**Access tokens (Mail hub 2.10.0+ secure hubs).** Each remote hub row includes
+an **Access token** control (**Set token** / **Change token**, **Test**,
+**Retry** when blocked on a token error, and **Remove**). When adding a hub,
+**Add access token or invite code** opens the optional **Access token or invite
+code** field (also opened automatically if **Test** discovers a secure hub).
+Paste either a member token (`mht1_…`) or a short-lived invite code (`mhi1_…`,
+which Orgtree redeems for a dedicated member token before saving). Tokens are
+stored sealed per hub address for the installation and may be staged and tested
+on an open (`secure=false`) hub before the operator enables token enforcement.
+
 Test and real mail use the same transport: direct first, then the system proxy
 only if the initial connection failed. A read timeout or response failure is
 not replayed through the proxy, because a write may already have arrived.

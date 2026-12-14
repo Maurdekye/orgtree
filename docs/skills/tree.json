@@ -8043,6 +8043,58 @@
     {
      "file": "apps/desktop/renderer/src/canvas/hosthub.tsx",
      "label": "Monthly limit (USD)"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/hosthub.tsx",
+     "label": "Require access tokens (secure hub)"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/hosthub.tsx",
+     "label": "Credentials"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/hosthub.tsx",
+     "label": "Active invites"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/hosthub.tsx",
+     "label": "Access tokens"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/hosthub.tsx",
+     "label": "Label"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/hosthub.tsx",
+     "label": "Maximum uses"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/hosthub.tsx",
+     "label": "Expires in"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/hosthub.tsx",
+     "label": "Invite code"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/hosthub.tsx",
+     "label": "Hub address"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/hosthub.tsx",
+     "label": "Scan in Hubchat"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/hosthub.tsx",
+     "label": "Kind"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/hosthub.tsx",
+     "label": "Expires in (optional)"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/hosthub.tsx",
+     "label": "Access token"
     }
    ],
    "key_sources": [
@@ -8141,6 +8193,14 @@
     {
      "file": "apps/desktop/renderer/src/canvas/connections.tsx",
      "label": "Hub address"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/connections.tsx",
+     "label": "Access token"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/connections.tsx",
+     "label": "Access token or invite code"
     }
    ],
    "key_sources": [
