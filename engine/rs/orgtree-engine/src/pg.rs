@@ -39,6 +39,7 @@ pub struct Cluster {
     pub port: u16,
     pub password: String,
     child: Option<PgChild>,
+    _reaper_guard: Option<crate::reaper::OwnedPid>,
 }
 
 #[logged]
@@ -119,7 +120,11 @@ impl Cluster {
         cmd.args(["-c", "unix_socket_directories="]);
         progress("database-start");
         let child = spawn_postmaster(cmd, log).context("could not start postgres")?;
-        let mut cluster = Cluster { data_dir, cluster_dir, bin, port, password, child: Some(child) };
+        #[cfg(not(windows))]
+        let reaper_guard = Some(crate::reaper::own_child(&child));
+        #[cfg(windows)]
+        let reaper_guard = None;
+        let mut cluster = Cluster { data_dir, cluster_dir, bin, port, password, child: Some(child), _reaper_guard: reaper_guard };
         let ready = tokio::select! {
             biased;
             _ = cancelled.cancelled() => Err(anyhow!("core process exited during database startup")),
@@ -212,6 +217,7 @@ impl Cluster {
             }
             let _ = tokio::time::timeout(Duration::from_secs(10), child.wait()).await;
         }
+        self._reaper_guard = None;
     }
 
     pub async fn ensure_database(&self, db: &str) -> Result<()> {

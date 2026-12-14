@@ -423,6 +423,7 @@ pub async fn tailscale_login() -> Result<Value, crate::http::error::ApiError> {
         .kill_on_drop(true);
     crate::winproc::no_window(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| ApiError::internal(format!("tailscale could not run: {e}")))?;
+    let reaper_guard = crate::reaper::own_child(&child);
     let mut out = tokio::io::BufReader::new(child.stdout.take().expect("piped")).lines();
     let mut err = tokio::io::BufReader::new(child.stderr.take().expect("piped")).lines();
     let found = tokio::time::timeout(Duration::from_secs(20), async {
@@ -444,6 +445,7 @@ pub async fn tailscale_login() -> Result<Value, crate::http::error::ApiError> {
     // the sign-in finishes in the browser; the CLI is left to notice it
     tokio::spawn(async move {
         let _ = tokio::time::timeout(Duration::from_secs(600), child.wait()).await;
+        drop(reaper_guard);
     });
     match found {
         Some(url) => Ok(json!({ "url": url })),

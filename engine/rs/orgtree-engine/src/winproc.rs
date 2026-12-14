@@ -758,6 +758,7 @@ mod imp_unix {
     /// servers and commands it started.
     pub struct ChildJob {
         pub(super) pgid: libc::pid_t,
+        pub(super) _owned: crate::reaper::OwnedPid,
     }
     impl ChildJob {
         /// SIGTERM to the whole group now, SIGKILL to whatever is left a few
@@ -907,7 +908,10 @@ pub fn child_job(child: &tokio::process::Child) -> Option<ChildJob> {
 #[logged]
 pub fn child_job(child: &tokio::process::Child) -> Option<ChildJob> {
     let pid = libc::pid_t::try_from(child.id()?).ok()?;
-    (pid > 0 && unsafe { libc::getpgid(pid) } == pid).then_some(ChildJob { pgid: pid })
+    (pid > 0 && unsafe { libc::getpgid(pid) } == pid).then(|| ChildJob {
+        pgid: pid,
+        _owned: crate::reaper::own_pid(pid as u32),
+    })
 }
 
 /// Unix: start an agent CLI in a process group of its own, so `child_job`

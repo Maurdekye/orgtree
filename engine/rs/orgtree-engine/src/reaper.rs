@@ -19,14 +19,26 @@
 //!    must remain in state `'Z'` with the same `(pid, starttime)` across a
 //!    settle grace (2 s in production) before being reaped.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
 #[cfg(target_os = "linux")]
-use std::sync::atomic::AtomicU64;
+use std::collections::HashSet;
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(target_os = "linux")]
 use std::sync::Arc;
 #[cfg(target_os = "linux")]
-use std::time::Duration;
+use std::time::{Duration, Instant};
 #[cfg(target_os = "linux")]
 use tokio_util::sync::CancellationToken;
+
+#[cfg(target_os = "linux")]
+const DEFAULT_SETTLE_GRACE: Duration = Duration::from_secs(2);
+#[cfg(target_os = "linux")]
+const SWEEP_INTERVAL: Duration = Duration::from_secs(10);
+#[cfg(target_os = "linux")]
+const LOG_SUMMARY_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ProcStat {
@@ -35,50 +47,392 @@ pub(crate) struct ProcStat {
     pub starttime: u64,
 }
 
+/// Parse `/proc/<pid>/stat` safely even when `<comm>` contains spaces or `)`.
+///
+/// Format: `<pid> (<comm>) <state> <ppid> ... <starttime (field 22)>`.
+/// After the LAST `')'`, whitespace-separated fields start at field 3 (`state`):
+/// index 0 = state (field 3), index 1 = ppid (field 4), index 19 = starttime (field 22).
 #[nolog]
-pub(crate) fn parse_proc_stat(_raw: &str) -> Option<ProcStat> {
-    None
-}
-
-#[derive(Debug)]
-pub struct OwnedPid;
-
-#[nolog]
-pub(crate) fn register_owned(_pid: i32, _starttime: Option<u64>) -> OwnedPid {
-    OwnedPid
-}
-
-#[nolog]
-pub(crate) fn is_owned(_pid: i32, _starttime: Option<u64>) -> bool {
-    false
-}
-
-#[nolog]
-pub fn own_pid(_pid: u32) -> OwnedPid {
-    OwnedPid
-}
-
-#[nolog]
-pub fn own_child(_child: &tokio::process::Child) -> OwnedPid {
-    OwnedPid
-}
-
-pub struct ReaperHandle;
-
-#[nolog]
-pub fn should_activate() -> bool {
-    false
-}
-
-#[logged]
-pub fn start_if_needed() -> ReaperHandle {
-    ReaperHandle
+pub(crate) fn parse_proc_stat(raw: &str) -> Option<ProcStat> {
+    let end = raw.rfind(')')?;
+    let mut fields = raw.get(end + 1..)?.split_ascii_whitespace();
+    let state = fields.next()?.chars().next()?;
+    let ppid = fields.next()?.parse::<i32>().ok()?;
+    // After consuming indices 0 and 1, index 19 is 17 items further ahead.
+    let starttime = fields.nth(17)?.parse::<u64>().ok()?;
+    Some(ProcStat { state, ppid, starttime })
 }
 
 #[cfg(target_os = "linux")]
 #[nolog]
-pub(crate) fn spawn_for_test(_settle_grace: Duration, _cancel: CancellationToken) -> Arc<AtomicU64> {
-    Arc::new(AtomicU64::new(0))
+fn read_proc_stat(pid: i32) -> Option<ProcStat> {
+    let raw = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    parse_proc_stat(&raw)
+}
+
+#[nolog]
+fn owned_registry() -> &'static Mutex<HashMap<i32, Vec<Option<u64>>>> {
+    static OWNED: OnceLock<Mutex<HashMap<i32, Vec<Option<u64>>>>> = OnceLock::new();
+    OWNED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// RAII guard protecting a child `(pid, starttime)` from the engine's orphan
+/// reaper while an engine owner still plans to wait on it.
+#[derive(Debug)]
+pub struct OwnedPid {
+    entry: Option<(i32, Option<u64>)>,
+}
+
+impl OwnedPid {
+    #[nolog]
+    pub const fn noop() -> Self {
+        Self { entry: None }
+    }
+}
+
+impl Drop for OwnedPid {
+    fn drop(&mut self) {
+        let Some((pid, starttime)) = self.entry.take() else {
+            return;
+        };
+        let mut map = owned_registry().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entries) = map.get_mut(&pid) {
+            if let Some(pos) = entries.iter().position(|&t| t == starttime) {
+                entries.swap_remove(pos);
+            }
+            if entries.is_empty() {
+                map.remove(&pid);
+            }
+        }
+    }
+}
+
+#[nolog]
+pub(crate) fn register_owned(pid: i32, starttime: Option<u64>) -> OwnedPid {
+    if pid <= 0 {
+        return OwnedPid::noop();
+    }
+    let mut map = owned_registry().lock().unwrap_or_else(|e| e.into_inner());
+    map.entry(pid).or_default().push(starttime);
+    OwnedPid { entry: Some((pid, starttime)) }
+}
+
+/// True when an engine caller currently owns this `(pid, starttime)` instance.
+/// A recorded `starttime` protects ONLY that exact process instance (never a
+/// recycled PID); `None` conservatively protects `pid` until the guard drops.
+#[nolog]
+pub(crate) fn is_owned(pid: i32, starttime: Option<u64>) -> bool {
+    let map = owned_registry().lock().unwrap_or_else(|e| e.into_inner());
+    let Some(entries) = map.get(&pid) else {
+        return false;
+    };
+    entries.iter().any(|&saved| saved.is_none() || starttime.is_none() || saved == starttime)
+}
+
+/// Guard a spawned child PID against the Linux PID 1 / subreaper orphan reaper.
+/// No-op off Linux.
+#[nolog]
+pub fn own_pid(pid: u32) -> OwnedPid {
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(p) = i32::try_from(pid) else {
+            return OwnedPid::noop();
+        };
+        if p <= 0 {
+            return OwnedPid::noop();
+        }
+        let starttime = read_proc_stat(p).map(|s| s.starttime);
+        register_owned(p, starttime)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        OwnedPid::noop()
+    }
+}
+
+/// Guard a `tokio::process::Child` against the Linux orphan reaper.
+#[nolog]
+pub fn own_child(child: &tokio::process::Child) -> OwnedPid {
+    child.id().map(own_pid).unwrap_or_else(OwnedPid::noop)
+}
+
+/// Cancels the background reaper task when dropped at engine shutdown.
+pub struct ReaperHandle {
+    #[cfg(target_os = "linux")]
+    cancel: Option<CancellationToken>,
+}
+
+impl Drop for ReaperHandle {
+    fn drop(&mut self) {
+        #[cfg(target_os = "linux")]
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[nolog]
+fn is_child_subreaper() -> bool {
+    let mut flag: libc::c_int = 0;
+    let rc = unsafe { libc::prctl(libc::PR_GET_CHILD_SUBREAPER, &mut flag as *mut libc::c_int, 0, 0, 0) };
+    rc == 0 && flag != 0
+}
+
+/// True on Linux when this process is PID 1 or a child subreaper.
+#[nolog]
+pub fn should_activate() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::process::id() == 1 || is_child_subreaper()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+/// Start the orphan-zombie reaper task if (and only if) this Linux process is
+/// PID 1 or a child subreaper. Dormant everywhere else.
+#[logged]
+pub fn start_if_needed() -> ReaperHandle {
+    #[cfg(target_os = "linux")]
+    {
+        let is_pid1 = std::process::id() == 1;
+        let subreaper = is_child_subreaper();
+        if !is_pid1 && !subreaper {
+            return ReaperHandle { cancel: None };
+        }
+        let cancel = CancellationToken::new();
+        let reaped = Arc::new(AtomicU64::new(0));
+        tracing::info!(
+            pid = std::process::id(),
+            is_pid1,
+            is_subreaper = subreaper,
+            settle_grace_ms = DEFAULT_SETTLE_GRACE.as_millis() as u64,
+            "Linux orphan-zombie reaper active"
+        );
+        spawn_reaper_task(DEFAULT_SETTLE_GRACE, cancel.clone(), reaped);
+        ReaperHandle { cancel: Some(cancel) }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        ReaperHandle {}
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[nolog]
+pub(crate) fn spawn_for_test(settle_grace: Duration, cancel: CancellationToken) -> Arc<AtomicU64> {
+    let reaped = Arc::new(AtomicU64::new(0));
+    spawn_reaper_task(settle_grace, cancel, reaped.clone());
+    reaped
+}
+
+#[cfg(target_os = "linux")]
+#[nolog]
+fn spawn_reaper_task(settle_grace: Duration, cancel: CancellationToken, reaped: Arc<AtomicU64>) {
+    tokio::spawn(run_loop(settle_grace, cancel, reaped));
+}
+
+/// Discover direct zombie children `(pid, starttime)` of `self_pid`.
+/// Prefers `/proc/self/task/*/children` (O(children) when `CONFIG_PROC_CHILDREN`
+/// is enabled) and falls back to scanning numeric `/proc` entries otherwise
+/// (e.g. WSL2 kernels).
+#[cfg(target_os = "linux")]
+#[nolog]
+fn list_zombie_children(self_pid: i32) -> Vec<(i32, u64)> {
+    let mut saw_children_file = false;
+    let mut candidates = HashSet::new();
+
+    if let Ok(tasks) = std::fs::read_dir("/proc/self/task") {
+        for entry in tasks.flatten() {
+            let path = entry.path().join("children");
+            if let Ok(text) = std::fs::read_to_string(path) {
+                saw_children_file = true;
+                for tok in text.split_ascii_whitespace() {
+                    if let Ok(pid) = tok.parse::<i32>() {
+                        if pid > 0 {
+                            candidates.insert(pid);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut zombies = Vec::new();
+    if saw_children_file {
+        for pid in candidates {
+            if let Some(st) = read_proc_stat(pid) {
+                if st.ppid == self_pid && st.state == 'Z' {
+                    zombies.push((pid, st.starttime));
+                }
+            }
+        }
+        return zombies;
+    }
+
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(pid) = name.to_str().and_then(|s| s.parse::<i32>().ok()) else {
+                continue;
+            };
+            if pid <= 0 || pid == self_pid {
+                continue;
+            }
+            if let Some(st) = read_proc_stat(pid) {
+                if st.ppid == self_pid && st.state == 'Z' {
+                    zombies.push((pid, st.starttime));
+                }
+            }
+        }
+    }
+    zombies
+}
+
+/// Reap a single confirmed, unowned zombie `(pid, expected_starttime)`.
+/// Never calls `waitpid(-1, WNOHANG)`.
+#[cfg(target_os = "linux")]
+#[nolog]
+fn reap_confirmed_zombie(self_pid: i32, pid: i32, expected_starttime: u64) -> bool {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    if is_owned(pid, Some(expected_starttime)) {
+        return false;
+    }
+
+    // Preferred path (Linux 5.4+): pin the exact process instance with pidfd_open,
+    // verify /proc/<pid>/stat while holding the pidfd, then waitid(P_PIDFD).
+    let raw_fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::c_long, 0 as libc::c_uint) };
+    if raw_fd >= 0 {
+        // SAFETY: SYS_pidfd_open returned a fresh owned file descriptor.
+        let fd = unsafe { OwnedFd::from_raw_fd(raw_fd as std::os::fd::RawFd) };
+        let still_target = read_proc_stat(pid)
+            .is_some_and(|s| s.ppid == self_pid && s.state == 'Z' && s.starttime == expected_starttime);
+        if !still_target || is_owned(pid, Some(expected_starttime)) {
+            return false;
+        }
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let rc = unsafe {
+            libc::waitid(
+                libc::P_PIDFD,
+                fd.as_raw_fd() as libc::id_t,
+                &mut info as *mut libc::siginfo_t,
+                libc::WEXITED | libc::WNOHANG,
+            )
+        };
+        if rc == 0 {
+            return info.si_signo != 0;
+        }
+        let err = std::io::Error::last_os_error().raw_os_error();
+        if !matches!(err, Some(libc::EINVAL) | Some(libc::ENOSYS)) {
+            return false;
+        }
+        drop(fd);
+    } else {
+        let err = std::io::Error::last_os_error().raw_os_error();
+        if !matches!(
+            err,
+            Some(libc::ENOSYS) | Some(libc::EPERM) | Some(libc::EMFILE) | Some(libc::ENFILE)
+        ) {
+            return false;
+        }
+    }
+
+    // Fallback (Linux < 5.4 or seccomp blocking pidfd_open): re-verify stat
+    // immediately before targeted waitpid(pid, WNOHANG).
+    let still_target = read_proc_stat(pid)
+        .is_some_and(|s| s.ppid == self_pid && s.state == 'Z' && s.starttime == expected_starttime);
+    if !still_target || is_owned(pid, Some(expected_starttime)) {
+        return false;
+    }
+    let mut status: libc::c_int = 0;
+    unsafe { libc::waitpid(pid, &mut status as *mut libc::c_int, libc::WNOHANG) == pid }
+}
+
+#[cfg(target_os = "linux")]
+#[nolog]
+async fn run_loop(settle_grace: Duration, cancel: CancellationToken, reaped_total: Arc<AtomicU64>) {
+    let self_pid = std::process::id() as i32;
+    let mut sigchld = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child()) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            tracing::warn!(error = %e, "orphan reaper could not subscribe to SIGCHLD; using periodic sweeps only");
+            None
+        }
+    };
+    let mut seen: HashMap<(i32, u64), Instant> = HashMap::new();
+    let mut last_summary = Instant::now();
+    let mut reaped_since_summary: u64 = 0;
+
+    loop {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let now = Instant::now();
+        let current: HashSet<(i32, u64)> = list_zombie_children(self_pid)
+            .into_iter()
+            .filter(|&(pid, st)| !is_owned(pid, Some(st)))
+            .collect();
+        seen.retain(|k, _| current.contains(k));
+
+        let mut reaped_now: u64 = 0;
+        for &(pid, st) in &current {
+            let first_seen = *seen.entry((pid, st)).or_insert(now);
+            if now.saturating_duration_since(first_seen) >= settle_grace {
+                if reap_confirmed_zombie(self_pid, pid, st) {
+                    reaped_now += 1;
+                    seen.remove(&(pid, st));
+                } else {
+                    // Back off by another settle_grace (e.g. ptrace-held or
+                    // transient race) so `next_wait` never busy-spins at 10 ms.
+                    seen.insert((pid, st), now);
+                }
+            }
+        }
+
+        if reaped_now > 0 {
+            let total = reaped_total.fetch_add(reaped_now, Ordering::Relaxed) + reaped_now;
+            reaped_since_summary += reaped_now;
+            tracing::debug!(reaped = reaped_now, total, "reaped orphaned child zombies");
+            if last_summary.elapsed() >= LOG_SUMMARY_INTERVAL || total == reaped_now {
+                tracing::info!(reaped = reaped_since_summary, total, "reaped orphaned child zombies");
+                reaped_since_summary = 0;
+                last_summary = Instant::now();
+            }
+        }
+
+        let next_wait = seen
+            .values()
+            .map(|&first| {
+                let due = first + settle_grace;
+                due.saturating_duration_since(Instant::now()).max(Duration::from_millis(10))
+            })
+            .min()
+            .unwrap_or(SWEEP_INTERVAL)
+            .min(SWEEP_INTERVAL);
+
+        let sleep = tokio::time::sleep(next_wait);
+        tokio::pin!(sleep);
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => break,
+            _ = async {
+                if let Some(s) = sigchld.as_mut() {
+                    if s.recv().await.is_none() {
+                        sigchld = None;
+                        std::future::pending::<()>().await;
+                    }
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {}
+            _ = &mut sleep => {}
+        }
+    }
 }
 
 #[cfg(test)]

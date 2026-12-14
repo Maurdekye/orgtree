@@ -623,6 +623,7 @@ async fn start_now(engine: &Arc<Engine>) {
             return;
         }
     };
+    let reaper_guard = crate::reaper::own_child(&child);
     let run = Arc::new(Run { stop: CancellationToken::new(), exited: CancellationToken::new() });
     hub.run.store(Some(run.clone()));
     hub.set(|s| s.running = true);
@@ -640,6 +641,7 @@ async fn start_now(engine: &Arc<Engine>) {
                 None
             }
         };
+        drop(reaper_guard);
         let asked = watch.stop.is_cancelled();
         let reason = if asked { None } else { exit_reason(&log_path, log_start) };
         let shown = code.map(|c| c.to_string()).unwrap_or_else(|| "?".into());

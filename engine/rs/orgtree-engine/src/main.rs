@@ -196,6 +196,7 @@ fn serve(standalone: bool) -> ExitCode {
 #[logged]
 async fn run(cfg: Config) -> Result<()> {
     let mut startup = core_startup::Startup::begin(&cfg)?;
+    let _reaper = reaper::start_if_needed();
     let root_id = cfg.data_root_id.clone();
     let progress = move |phase: &str| launch::progress(phase, &root_id);
     let listener = launch::bind_port(&cfg.data_root, cfg.bind, cfg.port).context("could not bind the engine port")?;
