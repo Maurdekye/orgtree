@@ -32,6 +32,7 @@ fn provider_hook_and_control_debug_never_formats_payload_fields() {
         ("Claude", AgentMsg::Claude(uuid::Uuid::nil(), payload.clone())),
         ("Codex", AgentMsg::Codex(uuid::Uuid::nil(), payload.clone())),
         ("Agy", AgentMsg::Agy(uuid::Uuid::nil(), payload.clone())),
+        ("AgyAcp", AgentMsg::AgyAcp(uuid::Uuid::nil(), agy_acp::SessionEvent::Update { turn: CANARY.into(), update: payload.clone() })),
         ("Muse", AgentMsg::Muse(uuid::Uuid::nil(), payload.clone())),
         ("Acp", AgentMsg::Acp(uuid::Uuid::nil(), payload.clone())),
         ("Hook", AgentMsg::Hook { process: uuid::Uuid::nil(), input: payload.clone(), reply }),

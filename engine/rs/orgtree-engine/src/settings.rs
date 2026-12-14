@@ -111,6 +111,17 @@ impl AppSettings {
         self.runtime().get("antigravity_claude_enabled").and_then(Value::as_bool).unwrap_or(false)
     }
 
+    /// Global Antigravity transport (`"stream-json"` default, or `"acp"` opt-in
+    /// until the full proof set passes and the default flips per user ruling Q2).
+    #[nolog]
+    pub fn antigravity_transport(&self) -> &'static str {
+        if self.runtime().get("antigravity_transport").and_then(Value::as_str) == Some("acp") {
+            "acp"
+        } else {
+            "stream-json"
+        }
+    }
+
     /// Object links wrap only after the user opts in (user 2026-10-27).
     pub fn wrap_object_mentions(&self) -> bool {
         self.runtime().get("wrap_object_mentions").and_then(Value::as_bool).unwrap_or(false)

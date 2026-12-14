@@ -874,6 +874,7 @@ async fn runtime_payload(engine: &Engine) -> Value {
         "git_periodic_fetch_enabled": false,
         "warming_enabled": engine.settings.keep_warm(),
         "antigravity_claude_enabled": engine.settings.antigravity_claude_enabled(),
+        "antigravity_transport": engine.settings.antigravity_transport(),
         "working_checkups_enabled": sw.checkups,
         "wait_for_mcp_tools_enabled": engine.settings.wait_for_mcp_tools(),
         "project_listener_wake_enabled": engine.settings.project_listener_wake(),
@@ -904,6 +905,7 @@ pub async fn get_runtime(State(e): State<Arc<Engine>>) -> ApiResult<Json<Value>>
 #[logged]
 pub async fn put_runtime(State(e): State<Arc<Engine>>, Json(b): Json<Map<String, Value>>) -> ApiResult<Json<Value>> {
     let feedback_before = e.settings.suggest_agent_feedback();
+    let transport_before = e.settings.antigravity_transport();
     let mut rt = Map::new();
     let mut verbose = None;
     let mut warming = None;
@@ -912,6 +914,11 @@ pub async fn put_runtime(State(e): State<Arc<Engine>>, Json(b): Json<Map<String,
             "antigravity_claude_enabled" | "wrap_object_mentions" => {
                 let on = v.as_bool().ok_or_else(|| ApiError::bad_request(format!("{k} is true or false")))?;
                 rt.insert(k.clone(), json!(on));
+            }
+            "antigravity_transport" => {
+                let mode = v.as_str().filter(|s| ["stream-json", "acp"].contains(s))
+                    .ok_or_else(|| ApiError::bad_request("antigravity_transport is stream-json or acp"))?;
+                rt.insert(k.clone(), json!(mode));
             }
             "enter_key_behavior" => {
                 let mode = v.as_str().filter(|s| ["send", "newline"].contains(s))
@@ -1001,6 +1008,9 @@ pub async fn put_runtime(State(e): State<Arc<Engine>>, Json(b): Json<Map<String,
             crate::accounts::wake_waiting(&e, crate::accounts::Waiting::Native("google".into())).await;
             if e.settings.keep_warm() { crate::runtime::warm_all(&e); }
         }
+    }
+    if b.contains_key("antigravity_transport") && e.settings.antigravity_transport() != transport_before {
+        reconfigure_all(&e).await?;
     }
     if b.contains_key("suggest_agent_feedback_enabled") && e.settings.suggest_agent_feedback() != feedback_before {
         // The prompt changes for every org. Busy turns finish; the next turn

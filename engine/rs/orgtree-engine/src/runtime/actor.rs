@@ -21,6 +21,7 @@ use crate::providers::catalog;
 use crate::runtime::claude::{self, ClaudeProc, SpawnSpec};
 use crate::runtime::codex::{self as codexrt, CodexProc, CodexSpec};
 use crate::runtime::agy::{self as agyrt, AgyProc, AgySpec};
+use crate::runtime::agy_acp::{self as agy_acprt, AgyAcpProc};
 use crate::runtime::muse::{self as musert, MuseProc, MuseSpec};
 use crate::runtime::opencode::{self as opencodert, OpenCodeProc};
 use crate::runtime::acp_scope;
@@ -183,6 +184,8 @@ struct Ctx {
     /// the earlier session could not be carried over: why (the next turn
     /// starts with a handoff note)
     handoff_due: Option<String>,
+    /// Antigravity per-seat extra fields (currently `antigravity_transport` override).
+    agy_extra: Value,
 }
 
 /// How a gateway seat reaches its endpoint: OpenRouter, or one of the
@@ -452,6 +455,7 @@ enum Settling {
     ByHand,
 }
 
+mod agy_acp;
 mod interrupt_control;
 
 struct Turn {
@@ -535,6 +539,15 @@ struct Turn {
     muse_tools: HashMap<String, MuseTool>,
     acp_items: HashMap<String, Value>,
     acp: bool,
+    agy_acp: bool,
+    agy_acp_usage: agy_acprt::AgyAcpUsage,
+    /// Antigravity ACP: single in-flight mid-turn steering batch awaiting Rule 2 receipt:
+    /// `(steer_id, mail_ids, raw_mail_rows, sent_tokens)`.
+    agy_acp_steer: Option<(String, Vec<i64>, Vec<Value>, Value)>,
+    /// Antigravity ACP: deadline after `session/cancel` to escalate to `stop_gracefully`.
+    agy_acp_cancel_due: Option<Instant>,
+    /// Antigravity ACP: effort level sent mid-turn (takes effect from the next turn).
+    agy_acp_applied_effort: Option<String>,
     /// One persisted runner-startup diagnostic and steer attempt per turn.
     codex_runner_hint: bool,
     /// approvals declined during the turn
@@ -738,6 +751,11 @@ impl Turn {
             muse_tools: HashMap::new(),
             acp_items: HashMap::new(),
             acp: false,
+            agy_acp: false,
+            agy_acp_usage: agy_acprt::AgyAcpUsage::default(),
+            agy_acp_steer: None,
+            agy_acp_cancel_due: None,
+            agy_acp_applied_effort: None,
             codex_runner_hint: false,
             denials: Vec::new(),
             agy_text: HashMap::new(),
@@ -897,6 +915,7 @@ enum Proc {
     Claude(ClaudeProc),
     Codex(CodexProc),
     Agy(AgyProc),
+    AgyAcp(AgyAcpProc),
     Muse(MuseProc),
     Acp(OpenCodeProc),
 }
@@ -908,6 +927,7 @@ impl Proc {
     #[nolog]
     fn agy_before(&self, stamp: crate::providers::agy_auth::Stamp) -> bool {
         matches!(self, Proc::Agy(a) if a.primary && a.auth_stamp != stamp)
+            || matches!(self, Proc::AgyAcp(a) if a.primary && a.auth_stamp != stamp)
     }
 
     #[nolog]
@@ -916,6 +936,7 @@ impl Proc {
             Proc::Claude(p) => p.process,
             Proc::Codex(p) => p.process,
             Proc::Agy(p) => p.process,
+            Proc::AgyAcp(p) => p.process,
             Proc::Muse(p) => p.process,
             Proc::Acp(p) => p.process,
         }
@@ -926,6 +947,7 @@ impl Proc {
             Proc::Claude(p) => p.exit_status(reason).await,
             Proc::Codex(p) => p.exit_status(reason).await,
             Proc::Agy(p) => p.exit_status(reason).await,
+            Proc::AgyAcp(p) => p.exit_status(reason).await,
             Proc::Muse(p) => p.exit_status(reason).await,
             Proc::Acp(p) => p.exit_status(reason).await,
         }
@@ -937,6 +959,7 @@ impl Proc {
             Proc::Claude(p) => p.alive(),
             Proc::Codex(p) => p.alive(),
             Proc::Agy(p) => p.alive(),
+            Proc::AgyAcp(p) => p.alive(),
             Proc::Muse(p) => p.alive(),
             Proc::Acp(p) => p.alive(),
         }
@@ -948,6 +971,7 @@ impl Proc {
             Proc::Claude(p) => p.pid,
             Proc::Codex(p) => p.pid,
             Proc::Agy(p) => p.pid,
+            Proc::AgyAcp(p) => p.pid,
             Proc::Muse(p) => p.pid,
             Proc::Acp(p) => p.pid,
         }
@@ -960,6 +984,7 @@ impl Proc {
             Proc::Claude(p) => p.hosted_in(),
             Proc::Codex(p) => p.hosted_in(),
             Proc::Agy(p) => p.hosted_in(),
+            Proc::AgyAcp(p) => p.hosted_in(),
             Proc::Muse(p) => p.hosted_in(),
             Proc::Acp(p) => p.hosted_in(),
         }
@@ -972,6 +997,7 @@ impl Proc {
             Proc::Claude(p) => p.host(),
             Proc::Codex(p) => p.host(),
             Proc::Agy(p) => p.host(),
+            Proc::AgyAcp(p) => p.host(),
             Proc::Muse(p) => p.host(),
             Proc::Acp(p) => p.host(),
         }
@@ -984,6 +1010,7 @@ impl Proc {
             Proc::Claude(p) => p.hosted(),
             Proc::Codex(p) => p.hosted(),
             Proc::Agy(p) => p.hosted(),
+            Proc::AgyAcp(p) => p.hosted(),
             Proc::Muse(p) => p.hosted(),
             Proc::Acp(p) => p.hosted(),
         }
@@ -997,6 +1024,7 @@ impl Proc {
             (Proc::Muse(p), Some(t)) => p.interrupt(t),
             (Proc::Codex(_) | Proc::Muse(_), None) => false,
             (Proc::Agy(p), _) => p.interrupt(),
+            (Proc::AgyAcp(p), _) => p.interrupt(),
             (Proc::Acp(p), _) => p.interrupt(),
         }
     }
@@ -1005,7 +1033,7 @@ impl Proc {
     fn set_effort(&self, level: &str) -> bool {
         match self {
             Proc::Claude(p) => p.set_effort(level),
-            Proc::Codex(_) | Proc::Agy(_) | Proc::Muse(_) | Proc::Acp(_) => false,
+            Proc::Codex(_) | Proc::Agy(_) | Proc::AgyAcp(_) | Proc::Muse(_) | Proc::Acp(_) => false,
         }
     }
 
@@ -1014,6 +1042,7 @@ impl Proc {
             Proc::Claude(p) => p.close().await,
             Proc::Codex(p) => p.close().await,
             Proc::Agy(p) => p.close().await,
+            Proc::AgyAcp(p) => p.close().await,
             Proc::Muse(p) => p.close().await,
             Proc::Acp(p) => p.close().await,
         }
@@ -1022,6 +1051,7 @@ impl Proc {
     async fn close_with_reason(&mut self, reason: &str) {
         match self {
             Proc::Agy(p) => p.close_with_reason(reason).await,
+            Proc::AgyAcp(p) => p.close_with_reason(reason).await,
             other => other.close().await,
         }
     }
@@ -1031,6 +1061,7 @@ impl Proc {
             Proc::Claude(p) => p.kill().await,
             Proc::Codex(p) => p.kill().await,
             Proc::Agy(p) => p.kill().await,
+            Proc::AgyAcp(p) => p.kill().await,
             Proc::Muse(p) => p.kill().await,
             Proc::Acp(p) => p.close().await,
         }
@@ -1046,7 +1077,12 @@ impl Proc {
 
     #[nolog]
     fn is_agy(&self) -> bool {
-        matches!(self, Proc::Agy(_))
+        matches!(self, Proc::Agy(_) | Proc::AgyAcp(_))
+    }
+
+    #[nolog]
+    fn is_agy_acp(&self) -> bool {
+        matches!(self, Proc::AgyAcp(_))
     }
 
     #[nolog]
@@ -1124,6 +1160,12 @@ impl Fingerprint {
     fn same_but_prompt_text(&self, other: &Fingerprint) -> bool {
         self.parts.len() == other.parts.len()
             && self.parts.iter().zip(other.parts.iter()).all(|(a, b)| a.0 == "system_prompt" || a == b)
+    }
+
+    /// Equal except for `model` (used for idle in-place Antigravity ACP model switches).
+    fn same_but_model(&self, other: &Fingerprint) -> bool {
+        self.parts.len() == other.parts.len()
+            && self.parts.iter().zip(other.parts.iter()).all(|(a, b)| a.0 == "model" || a == b)
     }
 
     fn part(&self, name: &str) -> Option<&str> {
@@ -1425,6 +1467,14 @@ struct Actor {
     cost_seen: f64,
     /// Antigravity: the private folder its steer hook reads mid-turn mail from
     agy_steer_dir: Option<PathBuf>,
+    /// Antigravity ACP: consecutive failed ACP startup counter (latches on stream-json at 3).
+    agy_acp_fail_run: u32,
+    /// Antigravity ACP: last fallback reason surfaced in desk status.
+    agy_acp_fallback_reason: Option<String>,
+    /// Antigravity ACP: ensures at most one runtime fallback notice per fallback episode.
+    agy_acp_fallback_noticed: bool,
+    /// Antigravity ACP: last observed effective transport preference (toggling clears the latch).
+    agy_acp_last_transport_pref: Option<&'static str>,
     /// the usage board last sent in full: (session, material key, its number)
     board_sent: Option<Value>,
     provider: String,
@@ -1603,6 +1653,10 @@ impl Actor {
             activity: None,
             cost_seen: row.get(1),
             agy_steer_dir: None,
+            agy_acp_fail_run: 0,
+            agy_acp_fallback_reason: None,
+            agy_acp_fallback_noticed: false,
+            agy_acp_last_transport_pref: None,
             board_sent: None,
             provider: catalog::provider_of(&tier).to_string(),
             codex_total: None,
@@ -1767,6 +1821,11 @@ impl Actor {
                             let span = self.turn.as_ref().map(|t| t.span.clone()).unwrap_or_else(|| self.span.clone());
                             tracing::Instrument::instrument(boxed(|| self.handle_msg(AgentMsg::Agy(process, v))), span).await
                         }
+                        AgentMsg::AgyAcp(process, ev) => {
+                            if !self.owns_process(process) { continue; }
+                            let span = self.turn.as_ref().map(|t| t.span.clone()).unwrap_or_else(|| self.span.clone());
+                            tracing::Instrument::instrument(boxed(|| self.handle_msg(AgentMsg::AgyAcp(process, ev))), span).await
+                        }
                         AgentMsg::Acp(process, v) => {
                             if !self.owns_process(process) { continue; }
                             let span = self.turn.as_ref().map(|t| t.span.clone()).unwrap_or_else(|| self.span.clone());
@@ -1859,7 +1918,7 @@ impl Actor {
             d = d.min(k);
         }
         if let Some(t) = &self.turn {
-            for at in [t.context_live.due, t.token_metrics.due, t.shell_output.due].into_iter().flatten() { d = d.min(at); }
+            for at in [t.context_live.due, t.token_metrics.due, t.shell_output.due, t.agy_acp_cancel_due].into_iter().flatten() { d = d.min(at); }
             let (idle_limit, total) = turn_limits(self.engine.settings.turn_idle_s(), self.engine.settings.turn_timeout_s(), t.persistent);
             let idle_limit = idle_limit.min(86_400 * 365);
             if idle_limit > 0 {
@@ -1960,6 +2019,9 @@ impl Actor {
             self.bg_grace = None;
             self.bg_in_turn.clear();
             self.release_held().await;
+        }
+        if self.turn.as_ref().is_some_and(|t| t.agy_acp_cancel_due.is_some_and(|at| Instant::now() >= at)) {
+            self.agy_acp_cancel_timeout().await?;
         }
         let agy_tool_hung = self.turn.as_ref().and_then(|t| {
             if t.serving_provider != catalog::GOOGLE {
@@ -2169,6 +2231,14 @@ impl Actor {
             AgentMsg::Agy(process, v) => {
                 if self.owns_process(process) { self.track_agy_interrupt(&v); boxed(|| self.on_agy(v)).await?; }
             }
+            AgentMsg::AgyAcp(process, ev) => {
+                if self.owns_process(process) {
+                    let id = self.turn.as_ref().and_then(|t| t.codex_turn.clone());
+                    let boundary = self.track_interrupt(super::interrupt::agy_acp(&ev, id.as_deref()));
+                    boxed(|| self.on_agy_acp(ev)).await?;
+                    if boundary { self.apply_queued_interrupt(); }
+                }
+            }
             AgentMsg::Acp(process, v) => {
                 if self.owns_process(process) {
                     let id=self.turn.as_ref().and_then(|t|t.codex_turn.clone());
@@ -2236,6 +2306,11 @@ impl Actor {
                     let codex_turn = self.turn.as_ref().and_then(|t| t.codex_turn.clone());
                     let sent = self.proc.as_ref().map(|p| p.interrupt(codex_turn.as_deref())).unwrap_or(false);
                     if sent {
+                        if self.proc.as_ref().is_some_and(Proc::is_agy_acp) {
+                            if let Some(t) = self.turn.as_mut() {
+                                t.agy_acp_cancel_due = Some(Instant::now() + agy_acprt::cancel_grace());
+                            }
+                        }
                         json!({ "interrupted": true })
                     } else {
                         json!({ "interrupted": false, "reason": "the process could not be reached" })
@@ -2308,8 +2383,9 @@ impl Actor {
             }
             AgentMsg::Reconfigured => {
                 // a text-only change (app-wide instructions, org.md, a charter) keeps a
-                // warm Claude CLI: the changed sections ride its next turn
-                if !self.text_only_change().await {
+                // warm Claude CLI: the changed sections ride its next turn; an idle
+                // model-only change on Antigravity ACP applies in place on the same PID.
+                if !self.try_agy_acp_inplace_reconfigure().await && !self.text_only_change().await {
                     self.reconfigured = self.proc.is_some();
                     boxed(|| self.replace_idle_process()).await;
                 }
@@ -2513,6 +2589,9 @@ impl Actor {
         if level == previous {
             return json!({ "delivery": "unchanged", "effort": level });
         }
+        if let Some(reply) = self.agy_acp_effort_saved(&ctx, &level).await {
+            return reply;
+        }
         // Muse takes the level with each turn it starts: its host keeps
         // running and the next turn carries the new level (the level the
         // model's catalog row lists, else its default: never a neighbour)
@@ -2599,6 +2678,10 @@ impl Actor {
             return;
         }
         if !self.reconfigured || self.proc.is_none() {
+            return;
+        }
+        if self.try_agy_acp_inplace_reconfigure().await {
+            self.park();
             return;
         }
         self.keep_until = None;
@@ -2881,8 +2964,12 @@ impl Actor {
             // Codex and Muse take mid-turn mail at once (`turn/steer` on the exact turn)
             return self.steer_codex().await;
         }
+        if self.turn.is_some() && !self.stopping && self.proc.as_ref().map(|p| p.is_agy_acp()).unwrap_or(false) {
+            // Antigravity ACP takes mid-turn mail natively via a second session/prompt
+            return self.steer_agy_acp().await;
+        }
         if self.turn.is_some() && !self.stopping && self.proc.as_ref().map(|p| p.is_agy()).unwrap_or(false) {
-            // Antigravity takes it at the next invocation boundary (its steer hook)
+            // Antigravity stream-json takes it at the next invocation boundary (its steer hook)
             return self.steer_agy().await;
         }
         if self.stopping || self.turn.is_some() || self.waiting_since.is_some() || self.slot.is_some() {
@@ -3083,7 +3170,8 @@ impl Actor {
                         EXISTS (SELECT 1 FROM ot.audiences au WHERE au.org_id = a.org_id AND au.grantee = a.name
                                    AND au.grantor = '@extern-weak' AND au.revoked_at IS NULL),
                         EXISTS (SELECT 1 FROM ot.hub_thread_links l WHERE l.node_id = a.id AND l.role = 'primary' AND l.ended_at IS NULL AND NOT l.pending),
-                        EXISTS (SELECT 1 FROM ot.hub_thread_links l WHERE l.node_id = a.id AND l.role = 'weak' AND l.ended_at IS NULL AND NOT l.pending)
+                        EXISTS (SELECT 1 FROM ot.hub_thread_links l WHERE l.node_id = a.id AND l.role = 'weak' AND l.ended_at IS NULL AND NOT l.pending),
+                        a.extra->'antigravity_transport'
                    FROM ot.agents a JOIN ot.orgs o ON o.id = a.org_id
                    -- the superior is the nearest AGENT above: a project is
                    -- transparent for reporting (docs/rust-engine/PROJECT-NODES.md)
@@ -3262,6 +3350,10 @@ impl Actor {
             extern_holder: r.get(24),
             extern_weak: r.get(32), thread_binder: r.get(33), thread_weak: r.get(34),
             cascade,
+            agy_extra: match r.get::<_, Option<Value>>(35) {
+                Some(v) if !v.is_null() => json!({ "antigravity_transport": v }),
+                _ => json!({}),
+            },
         })
     }
 
@@ -4505,6 +4597,47 @@ impl Actor {
         };
         let mut plan = self.plan(ctx);
         let want = self.want_hosted(ctx);
+        let want_transport = agy_acprt::effective_transport(&self.engine, &ctx.tier, &ctx.agy_extra);
+        if self.agy_acp_last_transport_pref != Some(want_transport) {
+            self.agy_acp_fail_run = 0;
+            self.agy_acp_fallback_reason = None;
+            self.agy_acp_fallback_noticed = false;
+            self.agy_acp_last_transport_pref = Some(want_transport);
+        }
+        if want_transport == "acp" && self.agy_acp_fail_run < 3 {
+            match self.ensure_agy_acp(ctx, &exe, &login, stamp, want, &mut plan).await {
+                Ok(()) => {
+                    self.agy_acp_fail_run = 0;
+                    self.agy_acp_fallback_reason = None;
+                    self.agy_acp_fallback_noticed = false;
+                    return Ok(());
+                }
+                Err(agy_acprt::SpawnError::Fatal(e)) => return Err(e),
+                Err(agy_acprt::SpawnError::Fallback(reason)) => {
+                    self.agy_acp_fail_run = self.agy_acp_fail_run.saturating_add(1);
+                    let full_reason = if self.agy_acp_fail_run >= 3 {
+                        format!("{reason} (latched on stream-json after {} failed ACP starts)", self.agy_acp_fail_run)
+                    } else {
+                        reason
+                    };
+                    self.agy_acp_fallback_reason = Some(full_reason.clone());
+                    tracing::warn!(
+                        agent = %self.name,
+                        fail_run = self.agy_acp_fail_run,
+                        reason = %full_reason,
+                        "Antigravity ACP launch fell back to stream-json"
+                    );
+                    if !self.agy_acp_fallback_noticed {
+                        self.agy_acp_fallback_noticed = true;
+                        if let Err(e) = crate::domain::runtime_notices::agy_acp_fallback(
+                            &self.engine, self.org_id, self.id, &full_reason,
+                        ).await {
+                            tracing::warn!(agent = %self.name, error = %format!("{e:#}"), "could not send Antigravity ACP fallback notice");
+                        }
+                    }
+                }
+            }
+        }
         let reuse = match self.proc.as_mut() {
             Some(p) => {
                 matches!(&*p, Proc::Agy(a) if a.auth_stamp == stamp)
@@ -5160,6 +5293,19 @@ impl Actor {
     /// `delivering`, and mark any deferred tail `input_budget_deferred`.
     #[nolog]
     async fn prepare_midturn_batch(&self, turn_id: i64) -> Result<Option<(Vec<Value>, prompt::Batch)>> {
+        self.prepare_midturn_batch_capped(turn_id, None).await
+    }
+
+    /// Same as `prepare_midturn_batch`, with an optional carrier-count cap per
+    /// mid-turn handoff (`Some(32)` for Antigravity ACP's 32-carrier cap;
+    /// rows beyond the cap stay `pending` without `input_budget_deferred` and
+    /// chain after receipt).
+    #[nolog]
+    pub(super) async fn prepare_midturn_batch_capped(
+        &self,
+        turn_id: i64,
+        max_rows: Option<usize>,
+    ) -> Result<Option<(Vec<Value>, prompt::Batch)>> {
         let mut raw: Vec<Value> = {
             let client = self.engine.db.get().await?;
             let peeked = client
@@ -5177,7 +5323,11 @@ impl Actor {
         };
         let mut claimed_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
         while !raw.is_empty() {
-            let mails: Vec<Mail> = raw.iter().map(mail_of).collect();
+            let window = match max_rows {
+                Some(cap) if raw.len() > cap => &raw[..cap],
+                _ => &raw[..],
+            };
+            let mails: Vec<Mail> = window.iter().map(mail_of).collect();
             let rels = self.rels_of(&mails).await;
             let budget = self.mail_input_budget();
             let batch = prompt::batch_with_notices(&mails, "", &rels, None, &[], budget, true)?;
@@ -5185,9 +5335,13 @@ impl Actor {
             if take == 0 {
                 return Ok(None);
             }
-            let selected_raw = &raw[..take];
+            let selected_raw = &window[..take];
             let selected_ids: Vec<i64> = selected_raw.iter().filter_map(|m| m["id"].as_i64()).collect();
-            let deferred_ids: Vec<i64> = raw[take..].iter().filter_map(|m| m["id"].as_i64()).collect();
+            let deferred_ids: Vec<i64> = if take < window.len() {
+                raw[take..].iter().filter_map(|m| m["id"].as_i64()).collect()
+            } else {
+                Vec::new()
+            };
             let candidates = Self::pending_hub_candidates(selected_raw);
             if !candidates.is_empty() {
                 let claim_batch = crate::domain::mail::prepare_hub_read_claims(&self.engine, self.org_id, &candidates).await?;
@@ -6031,7 +6185,7 @@ impl Actor {
         let rels = self.rels_of(&mails).await;
         // the lanes whose usage-limit freeze replays the request (3.x freeze_provider_limit)
         let replay = match self.proc.as_ref() {
-            Some(Proc::Codex(_)) | Some(Proc::Agy(_)) | Some(Proc::Muse(_)) => freeze::replay_tail(&prompt::replay_text(&mails, &rels)),
+            Some(Proc::Codex(_)) | Some(Proc::Agy(_)) | Some(Proc::AgyAcp(_)) | Some(Proc::Muse(_)) => freeze::replay_tail(&prompt::replay_text(&mails, &rels)),
             _ => String::new(),
         };
         let mut codex_turn: Option<String> = None;
@@ -6050,6 +6204,10 @@ impl Actor {
                 } else { p.send_user(&text, images_for(&mails)) }
             },
             Some(Proc::Agy(p)) => p.send_user(&text),
+            Some(Proc::AgyAcp(p)) => match p.start_turn(&text, agy_acp::acp_images_for(&mails)) {
+                Ok(id) => { codex_turn = Some(id); true },
+                Err(e) => { refused = Some(format!("{e:#}")); false },
+            },
             Some(Proc::Codex(p)) => match p.start_turn(&text, codex_images(&mails), service_tier.as_deref()).await {
                 Ok(t) => {
                     codex_turn = Some(t);
@@ -6131,6 +6289,7 @@ impl Actor {
         };
         turn.codex_turn = codex_turn;
         turn.acp = self.proc.as_ref().is_some_and(Proc::is_acp);
+        turn.agy_acp = self.proc.as_ref().is_some_and(Proc::is_agy_acp);
         turn.usage_base = self.codex_total.clone();
         turn.replay = replay;
         self.begin_turn(turn);
@@ -8421,7 +8580,7 @@ impl Actor {
     }
     #[nolog]
     fn metrics_harness(&self) -> Harness {
-        match self.proc { Some(Proc::Codex(_))=>Harness::Codex, Some(Proc::Agy(_))=>Harness::Agy,
+        match self.proc { Some(Proc::Codex(_))=>Harness::Codex, Some(Proc::Agy(_)) | Some(Proc::AgyAcp(_))=>Harness::Agy,
             Some(Proc::Muse(_))=>Harness::Muse, Some(Proc::Acp(_))=>Harness::Acp, _=>Harness::Claude }
     }
 
@@ -8452,7 +8611,7 @@ impl Actor {
         let Some(t)=self.turn.as_mut().filter(|t|!t.interrupted&&!t.killed) else{return;};
         let shell=t.tools.get(id).and_then(|key|t.rows.get(key)).and_then(|(_,row)|row["tools"].as_array())
             .and_then(|tools|tools.iter().find(|tool|tool["id"].as_str()==Some(id)))
-            .is_some_and(|tool|(super::shell_output::is_shell(tool["name"].as_str().unwrap_or("")) || t.acp && t.acp_items.get(id).is_some_and(|i|i["kind"]=="execute"))&&tool["ended_at"].is_null()&&tool["result"].is_null());
+            .is_some_and(|tool|(super::shell_output::is_shell(tool["name"].as_str().unwrap_or("")) || (t.acp || t.agy_acp) && t.acp_items.get(id).is_some_and(|i|i["kind"]=="execute"))&&tool["ended_at"].is_null()&&tool["result"].is_null());
         if shell {t.shell_output.observe(id,text,append,Instant::now());}
     }
 
@@ -9146,7 +9305,7 @@ impl Actor {
         let status = self.proc.as_mut().unwrap().exit_status(reason).await;
         let host = self.proc.as_ref().and_then(|p| p.host());
         let pid = self.proc.as_ref().map(|p| p.pid()).unwrap_or(0);
-        if self.proc.as_ref().is_some_and(Proc::is_acp) {
+        if self.proc.as_ref().is_some_and(|p| p.is_acp() || p.is_agy_acp()) {
             // ACP EOF alone is not proof that its native server has stopped.
             self.close_proc().await;
         }
@@ -9259,7 +9418,7 @@ impl Actor {
         let Some(t)=self.turn.as_ref() else {return Ok(())};
         let key=t.draft_key.clone().unwrap_or_else(||super::incomplete_response::key("turn",&t.id.to_string()));
         let partial=t.incomplete_response(&now_iso());
-        let acp=if t.acp && !t.acp_complete {t.acp_text.as_ref().and_then(|id|t.rows.get(id)).filter(|(_,r)|r["text"].as_str().is_some_and(|s|!s.trim().is_empty())).cloned().into_iter().collect::<Vec<_>>()} else {Vec::new()};
+        let acp=if (t.acp || t.agy_acp) && !t.acp_complete {t.acp_text.as_ref().and_then(|id|t.rows.get(id)).filter(|(_,r)|r["text"].as_str().is_some_and(|s|!s.trim().is_empty())).cloned().into_iter().collect::<Vec<_>>()} else {Vec::new()};
         let interrupted=t.interrupted||t.killed;
         if partial.is_none() && acp.is_empty() {return Ok(())}
         let client=self.engine.db.get().await?;
@@ -9302,6 +9461,13 @@ impl Actor {
             Ok(unconsumed) => unconsumed,
             Err(e) => {
                 tracing::warn!(agent = %self.name, error = %format!("{e:#}"), "mid-turn mail could not be settled");
+                true
+            }
+        };
+        let agy_acp_steer_unconsumed = match self.settle_agy_acp_steer().await {
+            Ok(unconsumed) => unconsumed,
+            Err(e) => {
+                tracing::warn!(agent = %self.name, error = %format!("{e:#}"), "Antigravity ACP mid-turn steer could not be settled");
                 true
             }
         };
@@ -9370,7 +9536,7 @@ impl Actor {
             (n(u,"input_tokens"),n(u,"cache_read_input_tokens"),n(u,"cache_creation_input_tokens"),n(u,"output_tokens"),0,n(u,"context_used") as i32,0.0)
         } else if agy {
             let u = &turn.usage;
-            (n(u, "input"), n(u, "cached"), 0, n(u, "output"), 300, n(u, "last_prompt") as i32, u["cost"].as_f64().unwrap_or(0.0))
+            (n(u, "input"), n(u, "cached"), n(u, "cache_write"), n(u, "output"), 300, n(u, "last_prompt") as i32, u["cost"].as_f64().unwrap_or(0.0))
         } else if muse {
             // Muse publishes neither prices nor a cache lifetime: the cost is
             // unknown (never zero) and so is the TTL. Child runs' usage is
@@ -9549,7 +9715,7 @@ impl Actor {
                 limit.is_some(),
                 turn.agy_active_tools.len(),
                 turn.agy_open_responses.len() + turn.agy_text.len(),
-                agy_steer_unconsumed || turn.agy_steer.is_some(),
+                agy_steer_unconsumed || agy_acp_steer_unconsumed || turn.agy_steer.is_some() || turn.agy_acp_steer.is_some(),
                 turn.agy_status_for_input.as_ref().map(|(s, _)| s.as_str()),
                 turn.agy_final_text_after_tools,
                 e,
@@ -9728,13 +9894,23 @@ impl Actor {
         let succeeded = error.is_none() && limit.is_none() && !turn.limit_signal
             && !turn.interrupted && !turn.killed && !turn.compact && !res.is_null();
         let requeue = error.is_some() && !turn.activity
-            && (turn.codex_turn.is_none() || error.as_deref().is_some_and(prompt::input_length_refusal));
+            && (turn.codex_turn.is_none() || turn.agy_acp || error.as_deref().is_some_and(prompt::input_length_refusal));
         let mut client = self.engine.db.get().await?;
         if let Some((_, ids, _, _)) = &turn.agy_steer {
             // A failed hook settlement is not delivery. Return these rows
             // before the bulk settlement, preserving their original IDs/order.
             client.execute(
                 "UPDATE ot.mail SET state = 'pending', turn_id = NULL
+                  WHERE id = ANY($1) AND turn_id = $2 AND state = 'delivering'",
+                &[ids, &turn.id],
+            ).await?;
+        }
+        if let Some((_, ids, _, _)) = &turn.agy_acp_steer {
+            // A failed ACP steer settlement is ambiguous (Rule 4 / Q6): return
+            // before bulk settlement with `agy_acp_ambiguous = true`.
+            client.execute(
+                "UPDATE ot.mail SET state = 'pending', turn_id = NULL,
+                        extra = extra || '{\"agy_acp_ambiguous\":true}'::jsonb
                   WHERE id = ANY($1) AND turn_id = $2 AND state = 'delivering'",
                 &[ids, &turn.id],
             ).await?;
@@ -10178,6 +10354,9 @@ impl Actor {
             t.killed = true;
         }
         self.kill_proc().await;
+        if let Err(e) = self.settle_agy_acp_steer().await {
+            tracing::warn!(agent = %self.name, error = %format!("{e:#}"), "Antigravity ACP mid-turn steer could not be settled during halt");
+        }
         if self.retain_incomplete().await.is_err() {tracing::warn!(agent=self.id,"unfinished response could not be saved during halt");}
         if let Some(t) = self.take_turn() {
             self.return_mail(t.id, !t.activity).await;
@@ -10237,6 +10416,9 @@ impl Actor {
         let ctx = self.load_ctx().await?;
         if ctx.provider == catalog::MUSE {
             return self.muse_command(&ctx, compact).await;
+        }
+        if ctx.provider == catalog::GOOGLE {
+            return self.agy_acp_command(&ctx, text, compact, admitted_at).await;
         }
         let claude_code = crate::domain::compaction::normal_compact_supported(&ctx.provider,ctx.harness.as_deref());
         if !claude_code {
@@ -10420,6 +10602,12 @@ impl Actor {
             // a message call to the user is being written (Claude Code only; `net::typing::ToUser`)
             "writing_to_user": self.to_user.active(Instant::now()),
             "cache_forecast": self.forecast,
+            "agy_transport": match self.proc.as_ref() {
+                Some(Proc::AgyAcp(_)) => json!("acp"),
+                Some(Proc::Agy(_)) => json!("stream-json"),
+                _ => Value::Null,
+            },
+            "agy_transport_fallback_reason": self.agy_acp_fallback_reason,
         });
         if let Some(context)=self.turn.as_ref().and_then(|t|t.context_live.published) {
             value["occupancy"]=json!(context.used);
@@ -10908,7 +11096,8 @@ pub(crate) fn mail_of(m: &Value) -> Mail {
         via_project: m["extra"]["via_project"]["name"].as_str().map(str::to_string),
         via_project_ack: m["extra"]["via_project"]["ack"].as_bool() == Some(true),
         via_project_outside: m["extra"]["via_project"]["outside"].as_bool() == Some(true),
-        uncertain_mid_turn: m["extra"]["opencode_ambiguous"].as_bool() == Some(true),
+        uncertain_mid_turn: m["extra"]["opencode_ambiguous"].as_bool() == Some(true)
+            || m["extra"]["agy_acp_ambiguous"].as_bool() == Some(true),
         dm_panel: m["extra"]["surface"].as_str() == Some("dm"),
         desk: m["extra"]["surface"].as_str() == Some("desk"),
         private_app: crate::trace::private_app_content(m),

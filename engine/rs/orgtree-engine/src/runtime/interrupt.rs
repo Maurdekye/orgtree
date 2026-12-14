@@ -144,6 +144,32 @@ pub fn acp<'a>(v: &'a Value, turn: Option<&str>) -> Option<(&'a str, bool)> {
     ))
 }
 
+#[nolog]
+pub fn agy_acp<'a>(
+    ev: &'a crate::runtime::agy_acp::SessionEvent,
+    turn: Option<&str>,
+) -> Option<(&'a str, bool)> {
+    let crate::runtime::agy_acp::SessionEvent::Update { turn: ev_turn, update } = ev else {
+        return None;
+    };
+    if turn != Some(ev_turn.as_str()) {
+        return None;
+    }
+    if !matches!(
+        update["sessionUpdate"].as_str()?,
+        "tool_call" | "tool_call_update"
+    ) {
+        return None;
+    }
+    Some((
+        update["toolCallId"].as_str()?,
+        matches!(
+            update["status"].as_str(),
+            Some("completed" | "failed" | "cancelled")
+        ),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,5 +228,16 @@ mod tests {
         assert!(acp(&a, Some("one")).is_none());
         let a = json!({"turn":"one","update":{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"failed"}});
         assert_eq!(acp(&a, Some("one")), Some(("a", true)));
+        let agy_start = crate::runtime::agy_acp::SessionEvent::Update {
+            turn: "one".into(),
+            update: json!({"sessionUpdate":"tool_call","toolCallId":"call_1","status":"in_progress"}),
+        };
+        assert_eq!(agy_acp(&agy_start, Some("one")), Some(("call_1", false)));
+        assert_eq!(agy_acp(&agy_start, Some("two")), None);
+        let agy_done = crate::runtime::agy_acp::SessionEvent::Update {
+            turn: "one".into(),
+            update: json!({"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"completed"}),
+        };
+        assert_eq!(agy_acp(&agy_done, Some("one")), Some(("call_1", true)));
     }
 }

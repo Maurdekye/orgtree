@@ -8,6 +8,7 @@ pub mod actor;
 pub mod acp;
 pub mod acp_scope;
 pub mod agy;
+pub mod agy_acp;
 pub mod agy_thinking;
 pub mod claude;
 pub mod claude_thinking;
@@ -136,6 +137,8 @@ pub enum AgentMsg {
     Codex(uuid::Uuid, Value),
     /// a stream-json event from the Antigravity CLI
     Agy(uuid::Uuid, Value),
+    /// a typed session event from the Antigravity ACP driver (`agy acp`)
+    AgyAcp(uuid::Uuid, agy_acp::SessionEvent),
     /// an MSP notification from the Muse Code host
     Muse(uuid::Uuid, Value),
     /// An attributed ACP session update or prompt completion.
@@ -200,6 +203,7 @@ impl std::fmt::Debug for AgentMsg {
             Self::Claude(..) => "Claude",
             Self::Codex(..) => "Codex",
             Self::Agy(..) => "Agy",
+            Self::AgyAcp(..) => "AgyAcp",
             Self::Muse(..) => "Muse",
             Self::Acp(..) => "Acp",
             Self::Hook { .. } => "Hook",
@@ -302,7 +306,7 @@ pub trait Post {
 impl Post for AgentTx {
     fn post(&self, msg: AgentMsg) -> bool {
         // the CLI's stream lines run under their turn's request
-        let cause = if matches!(msg, AgentMsg::Claude(_, _) | AgentMsg::Codex(_, _) | AgentMsg::Agy(_, _) | AgentMsg::Muse(_, _) | AgentMsg::Acp(_, _)) { None } else { crate::trace::current_rq() };
+        let cause = if matches!(msg, AgentMsg::Claude(_, _) | AgentMsg::Codex(_, _) | AgentMsg::Agy(_, _) | AgentMsg::AgyAcp(_, _) | AgentMsg::Muse(_, _) | AgentMsg::Acp(_, _)) { None } else { crate::trace::current_rq() };
         self.send(Envelope { msg, cause }).is_ok()
     }
 }

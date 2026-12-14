@@ -14,7 +14,13 @@ pub async fn node_capability(engine: &Arc<Engine>, id: i64) -> Result<Value> {
     let account: Option<String> = row.get(1);
     let extra: Value = row.get(2);
     let provider = crate::providers::catalog::provider_of(&tier);
-    let harness = node_harness(engine,&tier,account.as_deref(),&extra);
+    let harness = if provider == "google"
+        && crate::runtime::agy_acp::compaction_eligible(engine, &tier, &extra).await
+    {
+        Some("antigravity-acp".to_string())
+    } else {
+        node_harness(engine, &tier, account.as_deref(), &extra)
+    };
     Ok(normal_compact_capability(provider, harness.as_deref()))
 }
 
@@ -55,6 +61,7 @@ pub fn normal_compact_admission(capability: &Value, mut result: Value) -> Value 
 #[nolog]
 pub fn normal_compact_supported(provider: &str, harness: Option<&str>) -> bool {
     matches!(provider, "claude" | "muse")
+        || (provider == "google" && harness == Some("antigravity-acp"))
         || (matches!(provider, "openrouter" | "langserver") && harness == Some("claude-code"))
 }
 

@@ -335,6 +335,46 @@ impl Drop for AgyProc {
     }
 }
 
+/// Environment variables scrubbed from every Antigravity launch so ambient
+/// provider keys, engine tokens and sibling CLI configs never leak to `agy`
+/// or its MCP children.
+#[nolog]
+pub(crate) fn is_scrubbed_env_key(k: &str) -> bool {
+    k.starts_with("ANTHROPIC_")
+        || k.starts_with("CLAUDE_CODE_")
+        || matches!(
+            k,
+            "CLAUDECODE"
+                | "OPENAI_API_KEY"
+                | "GEMINI_API_KEY"
+                | "GOOGLE_API_KEY"
+                | "GOOGLE_GEMINI_BASE_URL"
+                | "AGY_ADC_AUTH"
+                | "AGY_CLI_CDE_AUTH_ACTION"
+                | "ORGTREE_V2_TOKEN"
+                | "ORGTREE_DATA"
+                | "ELECTRON_RUN_AS_NODE"
+                | "CODEX_HOME"
+        )
+}
+
+/// Complete scrubbed environment for launching `agy acp` (whose ACP transport
+/// calls `env_clear()` and needs the full inherited-minus-scrubbed env list).
+#[nolog]
+pub(crate) fn scrubbed_env(spec: &AgySpec) -> Vec<(String, String)> {
+    let mut map: BTreeMap<String, String> = std::env::vars()
+        .filter(|(k, _)| !is_scrubbed_env_key(k))
+        .collect();
+    map.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into());
+    for (k, v) in &spec.env {
+        map.insert(k.clone(), v.clone());
+    }
+    for (k, v) in spec.login.env() {
+        map.insert(k, v);
+    }
+    map.into_iter().collect()
+}
+
 /// The `agy` command a spec starts, wherever it runs (`session_host::spawn`).
 #[nolog]
 fn command(spec: &AgySpec) -> Command {
@@ -362,12 +402,7 @@ fn command(spec: &AgySpec) -> Command {
     // one credential per spawn: the CLI signs in from the OS keyring, and
     // its MCP children inherit whatever is not scrubbed here
     for (k, _) in std::env::vars() {
-        if k.starts_with("ANTHROPIC_")
-            || k.starts_with("CLAUDE_CODE_")
-            || ["CLAUDECODE", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GEMINI_BASE_URL", "AGY_ADC_AUTH",
-                "ORGTREE_V2_TOKEN", "ORGTREE_DATA", "ELECTRON_RUN_AS_NODE", "CODEX_HOME"]
-                .contains(&k.as_str())
-        {
+        if is_scrubbed_env_key(&k) {
             cmd.env_remove(&k);
         }
     }
@@ -628,7 +663,7 @@ fn sanitize_mcp_component(name: &str) -> String {
 /// verified read-only built-ins and explicitly granted MCP servers so renamed
 /// or newly introduced mutating tools cannot silently slip through.
 #[logged]
-fn rights_policy(spec: &AgySpec) -> Option<Value> {
+pub(crate) fn rights_policy(spec: &AgySpec) -> Option<Value> {
     if spec.bash && spec.edit && spec.web && spec.subagents {
         return None;
     }
@@ -947,47 +982,94 @@ fn move_generated_identity(root: &Path, source: &Path, backup: &Path, bytes: usi
     Ok(())
 }
 
+/// Refresh `.agents/rules/orgtree-identity-*.md` for an already-running
+/// Antigravity ACP seat (e.g. after an in-place model switch).
+#[nolog]
+pub(crate) fn write_identity_rules_for(cwd: &Path, identity: &str, notes_from: usize) -> Result<()> {
+    write_identity_rules(cwd, identity, notes_from)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct WorkspaceMode {
+    pub include_mcp_plugin: bool,
+    pub include_steering_hooks: bool,
+}
+
 /// Everything the CLI discovers in the agent's folder: the identity
-/// (always_on rules), the tools (a workspace plugin), and — for a narrowed seat —
-/// the rights hook; a full-rights seat gets the hook files removed.
+/// (always_on rules), the tools (a workspace plugin for stream-json; omitted
+/// and cleaned on ACP so `mcpServers` in `session/new` is the sole bridge),
+/// the rights hook (for a narrowed seat), and steering hooks (stream-json only).
 #[logged]
 fn write_workspace(spec: &AgySpec, pipe: &str, data_root: &Path) -> Result<()> {
+    write_workspace_with(
+        spec,
+        Some(pipe),
+        data_root,
+        WorkspaceMode { include_mcp_plugin: true, include_steering_hooks: true },
+    )
+}
+
+/// Prepare an Antigravity ACP workspace: keeps identity rules and the v2
+/// PreToolUse rights hook, omits steering hooks and the duplicate workspace
+/// MCP plugin, and cleans stale files left behind by earlier stream-json runs.
+#[logged]
+pub(crate) fn write_workspace_acp(spec: &AgySpec, data_root: &Path) -> Result<()> {
+    write_workspace_with(
+        spec,
+        None,
+        data_root,
+        WorkspaceMode { include_mcp_plugin: false, include_steering_hooks: false },
+    )
+}
+
+#[logged]
+fn write_workspace_with(spec: &AgySpec, pipe: Option<&str>, data_root: &Path, mode: WorkspaceMode) -> Result<()> {
     let cwd = &spec.cwd;
     std::fs::create_dir_all(cwd)?;
     write_identity_rules(cwd, &spec.identity, spec.notes_from)?;
     let agents = cwd.join(".agents");
+    std::fs::create_dir_all(&agents)?;
     let plugin = agents.join("plugins").join("orgtree");
-    std::fs::create_dir_all(&plugin)?;
-    std::fs::write(plugin.join("plugin.json"), json!({ "name": "orgtree" }).to_string())?;
     let exe = std::env::current_exe()?.to_string_lossy().to_string();
-    let mut servers = Map::new();
-    servers.insert(
-        "orgtree".into(),
-        json!({ "command": exe, "args": ["mcp-bridge", "--pipe", pipe], "env": { "GEMINI_API_KEY": "", "GOOGLE_API_KEY": "" } }),
-    );
-    for (name, srv) in &spec.servers {
-        if let Some(command) = srv.get("command").and_then(Value::as_str) {
-            let mut env = json!({ "GEMINI_API_KEY": "", "GOOGLE_API_KEY": "" });
-            if let Some(e) = srv.get("env").and_then(Value::as_object) {
-                for (k, v) in e {
-                    env[k] = json!(v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()));
+    if mode.include_mcp_plugin {
+        let pipe = pipe.ok_or_else(|| anyhow!("Antigravity workspace plugin requires an MCP bridge pipe"))?;
+        std::fs::create_dir_all(&plugin)?;
+        std::fs::write(plugin.join("plugin.json"), json!({ "name": "orgtree" }).to_string())?;
+        let mut servers = Map::new();
+        servers.insert(
+            "orgtree".into(),
+            json!({ "command": exe, "args": ["mcp-bridge", "--pipe", pipe], "env": { "GEMINI_API_KEY": "", "GOOGLE_API_KEY": "" } }),
+        );
+        for (name, srv) in &spec.servers {
+            if let Some(command) = srv.get("command").and_then(Value::as_str) {
+                let mut env = json!({ "GEMINI_API_KEY": "", "GOOGLE_API_KEY": "" });
+                if let Some(e) = srv.get("env").and_then(Value::as_object) {
+                    for (k, v) in e {
+                        env[k] = json!(v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()));
+                    }
                 }
+                let args: Vec<String> = srv
+                    .get("args")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().map(|x| x.as_str().map(str::to_string).unwrap_or_else(|| x.to_string())).collect())
+                    .unwrap_or_default();
+                servers.insert(name.clone(), json!({ "command": command, "args": args, "env": env }));
+            } else if let Some(url) = srv.get("url").and_then(Value::as_str) {
+                let mut entry = json!({ "serverUrl": url });
+                if let Some(h) = srv.get("headers").filter(|h| h.is_object()) {
+                    entry["headers"] = h.clone();
+                }
+                servers.insert(name.clone(), entry);
             }
-            let args: Vec<String> = srv
-                .get("args")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().map(|x| x.as_str().map(str::to_string).unwrap_or_else(|| x.to_string())).collect())
-                .unwrap_or_default();
-            servers.insert(name.clone(), json!({ "command": command, "args": args, "env": env }));
-        } else if let Some(url) = srv.get("url").and_then(Value::as_str) {
-            let mut entry = json!({ "serverUrl": url });
-            if let Some(h) = srv.get("headers").filter(|h| h.is_object()) {
-                entry["headers"] = h.clone();
-            }
-            servers.insert(name.clone(), entry);
         }
+        std::fs::write(plugin.join("mcp_config.json"), serde_json::to_vec_pretty(&json!({ "mcpServers": servers }))?)?;
+    } else {
+        // ACP passes Orgtree + granted MCP servers in `session/new|resume|load`.
+        // Remove any stale workspace plugin so `agy acp` never spawns a late duplicate bridge.
+        let _ = std::fs::remove_file(plugin.join("mcp_config.json"));
+        let _ = std::fs::remove_file(plugin.join("plugin.json"));
+        let _ = std::fs::remove_dir(&plugin);
     }
-    std::fs::write(plugin.join("mcp_config.json"), serde_json::to_vec_pretty(&json!({ "mcpServers": servers }))?)?;
     let hooks = agents.join("hooks.json");
     let deny_file = agents.join("orgtree-rights.json");
     let wrapper = agents.join(if cfg!(windows) { "orgtree-rights.cmd" } else { "orgtree-rights.sh" });
@@ -1014,12 +1096,24 @@ fn write_workspace(spec: &AgySpec, pipe: &str, data_root: &Path) -> Result<()> {
             let _ = std::fs::remove_file(p);
         }
     }
-    // mid-turn mail: the invocation hooks hand a waiting message to the CLI
-    match steering_hooks(&agents, &exe, data_root) {
-        Ok(steer) => {
-            doc.insert("orgtree-steering".into(), steer);
+    if mode.include_steering_hooks {
+        // mid-turn mail: the invocation hooks hand a waiting message to the CLI
+        match steering_hooks(&agents, &exe, data_root) {
+            Ok(steer) => {
+                doc.insert("orgtree-steering".into(), steer);
+            }
+            Err(e) => tracing::warn!(error = %format!("{e:#}"), "mid-turn mail for this agent waits for its next turn"),
         }
-        Err(e) => tracing::warn!(error = %format!("{e:#}"), "mid-turn mail for this agent waits for its next turn"),
+    } else {
+        // ACP steers natively via `session/prompt`; clean stale stream-json steering files.
+        let steer_folder = agents.join("steer");
+        for f in ["pending.json", "claimed.json", "emitted.json", "emitted.tmp", "pending.tmp"] {
+            let _ = std::fs::remove_file(steer_folder.join(f));
+        }
+        for stage in ["pre", "post"] {
+            let _ = std::fs::remove_file(agents.join(format!("orgtree-steer-{stage}.cmd")));
+            let _ = std::fs::remove_file(agents.join(format!("orgtree-steer-{stage}.sh")));
+        }
     }
     if doc.is_empty() {
         let _ = std::fs::remove_file(&hooks);
@@ -1115,6 +1209,13 @@ pub fn unavailable_model_error(display: &str, model: &str, listed: Option<bool>,
 /// the long-context rate on its pro-class models).
 #[logged]
 pub fn request_cost(model: &str, input: i64, cached: i64, output: i64) -> f64 {
+    request_cost_in_band(model, input, cached, output, input + cached)
+}
+
+/// Dollars for one model request priced in the given context band (`context_tokens`,
+/// e.g. `usage_update.used` or `input + cached`).
+#[logged]
+pub fn request_cost_in_band(model: &str, input: i64, cached: i64, output: i64, context_tokens: i64) -> f64 {
     // Antigravity publishes quota fractions, not Claude token prices. Zero is
     // represented as unknown by the existing cost UI; never use Gemini prices.
     if model.starts_with("claude-") {
@@ -1127,7 +1228,7 @@ pub fn request_cost(model: &str, input: i64, cached: i64, output: i64) -> f64 {
         // an ESTIMATE (user 2026-11-13): $1.50 input as the user gave it, the usual tenth cached, output guessed
         // at Flash's 5x ratio. Its turns are marked estimated (`catalog::cost_is_estimate`).
         (1.50, 0.15, 7.50)
-    } else if pro && input + cached > 200_000 {
+    } else if pro && context_tokens > 200_000 {
         (4.00, 0.40, 18.00)
     } else {
         (2.00, 0.20, 12.00)

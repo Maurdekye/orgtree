@@ -307,6 +307,62 @@ pub async fn compacted(engine:&Arc<Engine>,org_id:i64,agent_id:i64,automatic:boo
     Ok(())
 }
 
+/// Passive runtime notice sent once when an Antigravity ACP launch falls back
+/// to `stream-json`. Never wakes the recipient.
+#[logged]
+pub async fn agy_acp_fallback(engine: &Arc<Engine>, org_id: i64, agent_id: i64, reason: &str) -> Result<()> {
+    let c = engine.db.get().await?;
+    let r = c.query_one(
+        "SELECT a.name, a.generation, p.name, o.slug FROM ot.agents a JOIN ot.orgs o ON o.id=a.org_id LEFT JOIN ot.agents p ON p.id=ot.live_superior_of(a.id) WHERE a.id=$1 AND a.org_id=$2",
+        &[&agent_id, &org_id],
+    ).await?;
+    drop(c);
+    let name: String = r.get(0);
+    let parent: Option<String> = r.get(2);
+    let org: String = r.get(3);
+    let target = parent.as_deref().unwrap_or("user");
+    let body = format!("{name} fell back from Antigravity ACP to stream-json: {reason}");
+    let mut out = Outgoing::new(From::System, target, &body);
+    out.kind = "status".into();
+    out.notice = true;
+    out.ev = Some(crate::events::typed(
+        "runtime.agy_acp_fallback",
+        "@system",
+        crate::events::node_ref(&org, &name, r.get::<_, i32>(1) as i64),
+        json!({ "node": name, "reason": reason }),
+    ));
+    mail::send(engine, org_id, out).await?;
+    Ok(())
+}
+
+/// Passive runtime notice sent at most once per process when `agy acp` emits
+/// content/tool updates while no Orgtree turn is running.
+#[logged]
+pub async fn agy_acp_unsolicited(engine: &Arc<Engine>, org_id: i64, agent_id: i64, kind: &str) -> Result<()> {
+    let c = engine.db.get().await?;
+    let r = c.query_one(
+        "SELECT a.name, a.generation, p.name, o.slug FROM ot.agents a JOIN ot.orgs o ON o.id=a.org_id LEFT JOIN ot.agents p ON p.id=ot.live_superior_of(a.id) WHERE a.id=$1 AND a.org_id=$2",
+        &[&agent_id, &org_id],
+    ).await?;
+    drop(c);
+    let name: String = r.get(0);
+    let parent: Option<String> = r.get(2);
+    let org: String = r.get(3);
+    let target = parent.as_deref().unwrap_or("user");
+    let body = format!("{name}'s Antigravity ACP process sent unsolicited {kind} updates while no turn was running.");
+    let mut out = Outgoing::new(From::System, target, &body);
+    out.kind = "status".into();
+    out.notice = true;
+    out.ev = Some(crate::events::typed(
+        "runtime.agy_acp_unsolicited",
+        "@system",
+        crate::events::node_ref(&org, &name, r.get::<_, i32>(1) as i64),
+        json!({ "node": name, "kind": kind }),
+    ));
+    mail::send(engine, org_id, out).await?;
+    Ok(())
+}
+
 /// One logical user send. Only committed deliveries consume an ancestor notice;
 /// a new send starts fresh even when its body and recipients are identical.
 #[derive(Default, Debug)]

@@ -137,8 +137,8 @@ pub fn serve_observed(engine: Arc<Engine>, caller: Caller, cancel: CancellationT
 
 #[cfg(windows)]
 #[logged]
-fn serve_observed_with_timeout(engine: Arc<Engine>, caller: Caller, cancel: CancellationToken, ready: Option<tokio::sync::watch::Sender<bool>>,
-                               shape: MailShape, tool_timeout: Option<std::time::Duration>) -> Result<String> {
+pub fn serve_observed_with_timeout(engine: Arc<Engine>, caller: Caller, cancel: CancellationToken, ready: Option<tokio::sync::watch::Sender<bool>>,
+                                   shape: MailShape, tool_timeout: Option<std::time::Duration>) -> Result<String> {
     use tokio::net::windows::named_pipe::ServerOptions;
     let name = format!(r"\\.\pipe\orgtree-mcp-{}", crate::util::random_hex(16));
     // a CLI the sign-in helper hosts in the user's session connects too,
@@ -174,8 +174,8 @@ pub fn serve_observed(engine: Arc<Engine>, caller: Caller, cancel: CancellationT
 
 #[cfg(unix)]
 #[logged]
-fn serve_observed_with_timeout(engine: Arc<Engine>, caller: Caller, cancel: CancellationToken, ready: Option<tokio::sync::watch::Sender<bool>>,
-                               shape: MailShape, tool_timeout: Option<std::time::Duration>) -> Result<String> {
+pub fn serve_observed_with_timeout(engine: Arc<Engine>, caller: Caller, cancel: CancellationToken, ready: Option<tokio::sync::watch::Sender<bool>>,
+                                   shape: MailShape, tool_timeout: Option<std::time::Duration>) -> Result<String> {
     let name = format!("orgtree-mcp-{}", crate::util::random_hex(8));
     let mut refused = Vec::new();
     for dir in socket_dirs(&engine.cfg.data_root) {
@@ -540,13 +540,59 @@ fn held_invocation_boundary() {
 const HOOK_REFUSING: &str = " - refusing the call rather than guessing";
 const HOOK_PANIC_JSON: &str = r#"{"decision":"deny","reason":"orgtree: this agent's permission hook hit an internal error - refusing the call rather than guessing"}"#;
 
-struct ParsedHookPolicy {
+pub struct AgyRightsPolicy {
     deny: std::collections::BTreeMap<String, String>,
     deny_prefixes: Vec<(String, String)>,
     default_deny: Option<String>,
     allow: Vec<String>,
     allow_prefixes: Vec<String>,
     allow_mcp_servers: Vec<String>,
+}
+
+#[nolog]
+impl AgyRightsPolicy {
+    pub fn parse_value(val: &Value) -> std::result::Result<Self, String> {
+        parse_hook_policy_value(val)
+    }
+
+    /// Evaluate a tool call against this rights policy. Returns `Ok(())` when
+    /// permitted, or `Err(reason)` (without the `"orgtree: "` prefix) when denied.
+    pub fn check(&self, tool_name: Option<&str>, payload_or_args: &Value) -> std::result::Result<(), String> {
+        let Some(n) = tool_name.map(normalize_hook_tool_name).filter(|s| !s.is_empty()) else {
+            return Err(format!("this agent's permission hook found no tool name in the call it was given{HOOK_REFUSING}"));
+        };
+        // 1. Explicit exact tool deny (preserves specific capability refusal reason).
+        if let Some(reason) = self.deny.get(n) {
+            return Err(reason.clone());
+        }
+        // 2. Explicit prefix deny (e.g. `browser_*`, `webview_browser*`, `swarm_*`).
+        if let Some((_, reason)) = self.deny_prefixes.iter().find(|(p, _)| n.starts_with(p.as_str())) {
+            return Err(reason.clone());
+        }
+        // 3. Default-deny allowlist mode (used on edit-off / plan-mode seats so
+        //    renamed or newly introduced mutating tools cannot silently slip through).
+        if let Some(default_reason) = &self.default_deny {
+            if matches!(n, "call_mcp_tool" | "list_resources" | "read_resource") {
+                return match hook_mcp_server_name(payload_or_args) {
+                    Some(srv) if self.allow_mcp_servers.iter().any(|allowed| allowed == srv) => Ok(()),
+                    Some(srv) => Err(format!(
+                        "this agent may not call ungranted MCP server '{srv}' via '{n}' on an edit-off or plan-mode seat{HOOK_REFUSING}"
+                    )),
+                    None => Err(format!(
+                        "this agent's permission hook found no MCP ServerName on '{n}'{HOOK_REFUSING}"
+                    )),
+                };
+            }
+            if self.allow.iter().any(|allowed| allowed == n) {
+                return Ok(());
+            }
+            if self.allow_prefixes.iter().any(|p| n.starts_with(p.as_str()) && n.len() > p.len()) {
+                return Ok(());
+            }
+            return Err(default_reason.replace("{tool}", n));
+        }
+        Ok(())
+    }
 }
 
 #[nolog]
@@ -577,8 +623,13 @@ fn parse_string_list(obj: &serde_json::Map<String, Value>, key: &str) -> std::re
 }
 
 #[nolog]
-fn parse_hook_policy(bytes: &[u8]) -> std::result::Result<ParsedHookPolicy, String> {
+fn parse_hook_policy(bytes: &[u8]) -> std::result::Result<AgyRightsPolicy, String> {
     let val = serde_json::from_slice::<Value>(bytes).map_err(|_| "rights file is not valid JSON".to_string())?;
+    parse_hook_policy_value(&val)
+}
+
+#[nolog]
+fn parse_hook_policy_value(val: &Value) -> std::result::Result<AgyRightsPolicy, String> {
     let Some(obj) = val.as_object() else {
         return Err("rights file top-level value is not a JSON object".to_string());
     };
@@ -623,7 +674,7 @@ fn parse_hook_policy(bytes: &[u8]) -> std::result::Result<ParsedHookPolicy, Stri
         if deny.is_empty() && deny_prefixes.is_empty() && default_deny.is_none() {
             return Err("rights policy has no active rules".to_string());
         }
-        return Ok(ParsedHookPolicy { deny, deny_prefixes, default_deny, allow, allow_prefixes, allow_mcp_servers });
+        return Ok(AgyRightsPolicy { deny, deny_prefixes, default_deny, allow, allow_prefixes, allow_mcp_servers });
     }
     // Legacy v1 flat map (`{ "<tool>": "<reason>" }`): must be non-empty and
     // contain only non-empty string reasons; `{}` fails closed.
@@ -637,7 +688,7 @@ fn parse_hook_policy(bytes: &[u8]) -> std::result::Result<ParsedHookPolicy, Stri
         };
         deny.insert(k.clone(), reason.to_string());
     }
-    Ok(ParsedHookPolicy {
+    Ok(AgyRightsPolicy {
         deny,
         deny_prefixes: Vec::new(),
         default_deny: None,
@@ -656,11 +707,24 @@ fn hook_mcp_server_name(payload: &Value) -> Option<&str> {
         "/toolCall/arguments/ServerName",
         "/toolCall/arguments/server_name",
         "/toolCall/arguments/serverName",
+        "/toolCall/args/ServerName",
+        "/toolCall/args/server_name",
+        "/toolCall/args/serverName",
+        "/toolCall/rawInput/ServerName",
+        "/toolCall/rawInput/server_name",
+        "/toolCall/rawInput/serverName",
         "/args/ServerName",
         "/args/server_name",
         "/args/serverName",
         "/arguments/ServerName",
         "/arguments/server_name",
+        "/arguments/serverName",
+        "/rawInput/ServerName",
+        "/rawInput/server_name",
+        "/rawInput/serverName",
+        "/ServerName",
+        "/server_name",
+        "/serverName",
     ]
     .iter()
     .find_map(|ptr| payload.pointer(ptr).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()))
@@ -686,43 +750,11 @@ fn evaluate_hook_bytes(policy_bytes: std::result::Result<&[u8], &str>, stdin_byt
         .pointer("/toolCall/name")
         .or_else(|| payload.get("tool_name"))
         .or_else(|| payload.get("toolName"))
-        .and_then(Value::as_str)
-        .map(normalize_hook_tool_name)
-        .filter(|s| !s.is_empty());
-    let Some(n) = name else {
-        return hook_deny_value(format!("this agent's permission hook found no tool name in the call it was given{HOOK_REFUSING}"));
-    };
-    // 1. Explicit exact tool deny (preserves specific capability refusal reason).
-    if let Some(reason) = policy.deny.get(n) {
-        return hook_deny_value(reason);
+        .and_then(Value::as_str);
+    match policy.check(name, &payload) {
+        Ok(()) => json!({ "decision": "allow" }),
+        Err(reason) => hook_deny_value(reason),
     }
-    // 2. Explicit prefix deny (e.g. `browser_*`, `webview_browser*`, `swarm_*`).
-    if let Some((_, reason)) = policy.deny_prefixes.iter().find(|(p, _)| n.starts_with(p.as_str())) {
-        return hook_deny_value(reason);
-    }
-    // 3. Default-deny allowlist mode (used on edit-off / plan-mode seats so
-    //    renamed or newly introduced mutating tools cannot silently slip through).
-    if let Some(default_reason) = &policy.default_deny {
-        if matches!(n, "call_mcp_tool" | "list_resources" | "read_resource") {
-            return match hook_mcp_server_name(&payload) {
-                Some(srv) if policy.allow_mcp_servers.iter().any(|allowed| allowed == srv) => json!({ "decision": "allow" }),
-                Some(srv) => hook_deny_value(format!(
-                    "this agent may not call ungranted MCP server '{srv}' via '{n}' on an edit-off or plan-mode seat{HOOK_REFUSING}"
-                )),
-                None => hook_deny_value(format!(
-                    "this agent's permission hook found no MCP ServerName on '{n}'{HOOK_REFUSING}"
-                )),
-            };
-        }
-        if policy.allow.iter().any(|allowed| allowed == n) {
-            return json!({ "decision": "allow" });
-        }
-        if policy.allow_prefixes.iter().any(|p| n.starts_with(p.as_str()) && n.len() > p.len()) {
-            return json!({ "decision": "allow" });
-        }
-        return hook_deny_value(default_reason.replace("{tool}", n));
-    }
-    json!({ "decision": "allow" })
 }
 
 #[nolog]

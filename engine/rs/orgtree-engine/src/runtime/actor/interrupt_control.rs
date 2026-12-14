@@ -100,12 +100,16 @@ impl Actor {
         {
             return json!({"interrupted":false,"reason":"the process could not be reached"});
         }
+        let is_agy_acp = self.proc.as_ref().is_some_and(Proc::is_agy_acp);
         let t = self.turn.as_mut().unwrap();
         t.interrupted = true;
         t.shell_output.clear();
         t.restart = restart;
         t.restart_by = Some(by.into());
         t.queued_interrupt = None;
+        if is_agy_acp {
+            t.agy_acp_cancel_due = Some(Instant::now() + crate::runtime::agy_acp::cancel_grace());
+        }
         if by == self.name {
             tracing::info!(agent=%self.name,restart,"the agent ended its own turn");
         } else {
