@@ -4606,4 +4606,44 @@ mod tests {
             "shell \"bash\" was asked for but no bash is installed on this machine; write the command for sh instead"
         );
     }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_command_timeout_kills_its_grandchild() {
+        struct Guard {
+            file: std::path::PathBuf,
+            pid: Option<u32>,
+        }
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                if let Some(pid) = self.pid {
+                    if let Ok(raw) = libc::pid_t::try_from(pid) {
+                        unsafe { libc::kill(raw, libc::SIGKILL) };
+                    }
+                }
+                let _ = std::fs::remove_file(&self.file);
+            }
+        }
+        let pid_file = std::env::temp_dir().join(format!(
+            "orgtree-dog-gc-{}-{}.pid",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let mut guard = Guard { file: pid_file.clone(), pid: None };
+        let cmd = format!("sleep 60 >/dev/null 2>&1 & echo $! > '{}'; wait", pid_file.display());
+        let out = run_command(&cmd, None, None, 1).await;
+        assert!(out.timed_out, "expected command watchdog to time out");
+        let raw = std::fs::read_to_string(&pid_file).expect("grandchild pid file written");
+        let grandchild: u32 = raw.trim().parse().expect("grandchild pid");
+        guard.pid = Some(grandchild);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while crate::winproc::process_alive(grandchild) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(
+            !crate::winproc::process_alive(grandchild),
+            "timed-out watchdog command left grandchild pid {grandchild} running"
+        );
+        guard.pid = None;
+    }
 }

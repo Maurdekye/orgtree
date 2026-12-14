@@ -158,3 +158,33 @@ test('the standalone build stage holds nothing the engine compile does not read'
   // Pre-release notes (build.rs skips them) and the other docs stay out.
   each(({ rule, stage }) => ({ rule, files: [...stage.keys()].filter(file => !inputs.has(file)).sort() }))
 })
+
+function dockerfileArray(text, instruction) {
+  const re = new RegExp(`^${instruction}\\s+(\\[.*\\])\\s*$`, 'im')
+  const match = text.match(re)
+  assert.ok(match, `expected JSON-form ${instruction}`)
+  return JSON.parse(match[1])
+}
+
+test('standalone/Dockerfile installs tini and uses tini -s -- without -g', () => {
+  const df = read('standalone/Dockerfile')
+  const runtime = df.slice(df.lastIndexOf('FROM '))
+  assert.match(runtime, /apt-get install[^\n]*\btini\b/, 'runtime stage must install tini')
+  const entry = dockerfileArray(runtime, 'ENTRYPOINT')
+  assert.deepEqual(entry, ['/usr/bin/tini', '-s', '--', 'orgtree-engine', 'standalone'])
+  assert.ok(!entry.includes('-g'), 'tini must not use -g (SIGTERM goes only to orgtree-engine)')
+})
+
+test('standalone/agents/Dockerfile wraps its entrypoint with tini -s -- without -g', () => {
+  const df = read('standalone/agents/Dockerfile')
+  const entry = dockerfileArray(df, 'ENTRYPOINT')
+  const cmd = dockerfileArray(df, 'CMD')
+  assert.deepEqual(entry, ['/usr/bin/tini', '-s', '--', 'orgtree-agents-entrypoint'])
+  assert.ok(!entry.includes('-g'), 'tini must not use -g (SIGTERM goes only to orgtree-engine)')
+  assert.deepEqual(cmd, ['standalone'])
+})
+
+test('standalone/docker-compose.yml enables init: true on orgtree-engine', () => {
+  const compose = read('standalone/docker-compose.yml')
+  assert.match(compose, /^\s+init:\s*true\s*(?:#.*)?$/m, 'compose service must set init: true')
+})

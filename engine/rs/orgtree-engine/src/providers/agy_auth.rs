@@ -1123,6 +1123,19 @@ mod tests {
         assert_eq!(cmd.as_std().get_args().count(), 0);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_auth_configure_assigns_own_process_group() {
+        let mut cmd = Command::new("/bin/sleep");
+        cmd.arg("5");
+        configure(&mut cmd);
+        let mut child = cmd.spawn().expect("spawn sleep");
+        let has_job = crate::winproc::child_job(&child).is_some();
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        assert!(has_job, "agy_auth::configure must assign own_group so child_job works on Unix");
+    }
+
     fn account(id: &str, provider: &str, kind: &str, dir: Option<&str>, ambient: bool) -> crate::accounts::AccountInfo {
         crate::accounts::AccountInfo {
             id: id.into(), provider: provider.into(), kind: kind.into(), label: id.into(), email: None,
