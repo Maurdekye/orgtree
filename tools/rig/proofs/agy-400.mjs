@@ -75,6 +75,7 @@ export default async function (rig) {
     if (!mk?.ok) throw new Error(`create project ${proj} failed: ${mk?.text}`)
   }
 
+  await rig.api('PUT', '/api/app-settings/runtime', { antigravity_transport: 'stream-json' })
   const BOSS_AGY = ['schema_agy', 'stubborn400', 'fresh400', 'soft400', 'len400', 'failrec400', 'failwake400']
   for (const name of BOSS_AGY) {
     await rig.op({ op: 'hire', name, parent: 'boss', tier: 'flash', title: 'Antigravity 400 proof seat' })

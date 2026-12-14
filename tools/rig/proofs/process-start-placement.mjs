@@ -33,7 +33,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const parentOf = pid => Number(ps(`(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').ParentProcessId`) || 0)
 // the harness's own launch line (`runtime.claude: CLI started agent=1 pid=22100 ...`); a bare
 // /CLI started/ also matches logged prompt text ("as it was when your CLI started"), which has no pid
-const LAUNCH = / runtime\.(?:claude|agy|codex|muse|opencode|acp): CLI started agent=\d+ pid=([1-9]\d*) /
+const LAUNCH = / runtime\.(?:claude|agy|agy_acp|codex|muse|opencode|acp): CLI started agent=\d+ pid=([1-9]\d*) /
 
 export default async function (rig) {
   const p = new Proof('process-start-placement')

@@ -111,14 +111,16 @@ impl AppSettings {
         self.runtime().get("antigravity_claude_enabled").and_then(Value::as_bool).unwrap_or(false)
     }
 
-    /// Global Antigravity transport (`"stream-json"` default, or `"acp"` opt-in
-    /// until the full proof set passes and the default flips per user ruling Q2).
+    /// Global Antigravity transport (`"acp"` default for Gemini seats on
+    /// `agy >= 1.5.30` passing handshake, or explicit `"stream-json"`).
+    /// Claude-family Antigravity seats stay pinned to `"stream-json"` in
+    /// `runtime::agy_acp::effective_transport`.
     #[nolog]
     pub fn antigravity_transport(&self) -> &'static str {
-        if self.runtime().get("antigravity_transport").and_then(Value::as_str) == Some("acp") {
-            "acp"
-        } else {
+        if self.runtime().get("antigravity_transport").and_then(Value::as_str) == Some("stream-json") {
             "stream-json"
+        } else {
+            "acp"
         }
     }
 

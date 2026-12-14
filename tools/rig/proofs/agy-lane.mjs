@@ -69,11 +69,13 @@ export default async function (rig) {
     default: { turns: [{ name: 'default', steps: [{ text: 'OK.' }] }] },
   })
   await rig.waitFor(() => rig.sql(`SELECT 1 FROM ot.turns WHERE ended_at IS NULL`).length === 0, { what: 'seed turns to settle', timeout: SEED_SETTLE_TIMEOUT })
+  await rig.waitFor(async () => !(await rig.api('GET', '/api/providers')).checking, { what: 'initial provider discovery', timeout: 30000 })
 
   const prov = await rig.api('GET', '/api/providers')
   const agy = (prov?.providers ?? []).find(x => x.id === 'google')
   p.check('providers: Antigravity installed (the rig\'s agy.exe) and signed in', agy?.status?.installed && agy.status.connected
     && agy.status.source === 'rig' && agy.hire_enabled, agy?.status)
+  await rig.api('PUT', '/api/app-settings/runtime', { antigravity_transport: 'stream-json' })
   for (const name of AGENTS) {
     await rig.op({ op: 'hire', name, parent: 'boss', tier: 'flash', title: 'Antigravity rig agent',
                    ...(name === 'ivo' ? { tools: { bash: false } } : {}) })

@@ -142,6 +142,7 @@ export default async function (rig) {
     what: 'seed turns to settle',
     timeout: SEED_SETTLE_TIMEOUT,
   })
+  await rig.api('PUT', '/api/app-settings/runtime', { antigravity_transport: 'stream-json' })
 
   await rig.op({ op: 'hire', name: 'edie', parent: 'boss', tier: 'flash', title: 'Edit-off AGY', tools: { edit: false, bash: true, web: true, subagents: true } })
   await rig.op({ op: 'hire', name: 'plan', parent: 'boss', tier: 'flash', title: 'Plan-mode AGY', permission_mode: 'plan', tools: { edit: true, bash: true, web: true, subagents: true } })

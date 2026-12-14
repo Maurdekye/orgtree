@@ -17,7 +17,7 @@ export function attributeAuthRuntimes(calls, starts, { data, org, rejected }) {
       ? starts.filter(s => s.entry?.kind === 'start' && s.entry.pid === call.pid) : []
     const valid = matches.filter(({ agent, entry }) =>
       typeof agent === 'string' && /^[\w.-]+$/.test(agent) && agent !== '.' && agent !== '..' &&
-      entry.mode === 'agy' && entry.org === org &&
+      (entry.mode === 'agy' || entry.mode === 'agy_acp') && entry.org === org &&
       (entry.agent === undefined || entry.agent === agent) &&
       canonical(entry.cwd) === canonical(path.join(data, 'scratch', org, agent)))
     const owners = [...new Set(valid.map(s => s.agent))]

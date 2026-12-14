@@ -34,6 +34,7 @@ export default async function (rig) {
       providers.some(v => v.id === 'google' && v.status?.connected)
   }, { what: 'synthetic Muse and AGY discovery', timeout: 60000 })
   p.check('synthetic providers discovered before admission', true)
+  await rig.api('PUT', '/api/app-settings/runtime', { antigravity_transport: 'stream-json' })
   const agents = {}
   for (const lane of ['muse', 'agy']) for (const c of cases) {
     const name = lane + c.id

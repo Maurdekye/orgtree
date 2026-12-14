@@ -72,7 +72,7 @@ export default async function (rig) {
   const of = (name, re) => lines(re).filter(l => l.includes(`/${name} `))
   // the harness's own launch line (`runtime.claude: CLI started agent=1 pid=22100 ... hosted=false`); a bare
   // /CLI started/ also matches the logged prompt text ("as it was when your CLI started"), which has no pid
-  const LAUNCH = / runtime\.(?:claude|agy|codex|muse|opencode|acp): CLI started agent=\d+ pid=[1-9]\d* /
+  const LAUNCH = / runtime\.(?:claude|agy|agy_acp|codex|muse|opencode|acp): CLI started agent=\d+ pid=[1-9]\d* /
   const started = name => of(name, LAUNCH).at(-1) ?? ''
   const pidIn = l => Number((l.match(/ pid=(\d+)/) ?? [])[1] ?? 0)
   const hosted = l => / hosted=true/.test(l)

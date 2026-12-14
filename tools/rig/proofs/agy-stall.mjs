@@ -633,6 +633,7 @@ export default async function (rig) {
 
   await rig.waitFor(() => rig.sql(`SELECT 1 FROM ot.turns WHERE ended_at IS NULL`).length === 0,
     { what: 'seed turns to settle', timeout: SEED_SETTLE_TIMEOUT })
+  await rig.api('PUT', '/api/app-settings/runtime', { antigravity_transport: 'stream-json' })
 
   for (const name of AGY_AGENTS) {
     await rig.op({ op: 'hire', name, parent: 'boss', tier: 'flash', title: 'Antigravity stall proof agent' })

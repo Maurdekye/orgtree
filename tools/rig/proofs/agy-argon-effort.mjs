@@ -20,6 +20,7 @@ export default async function (rig) {
     const providers = (await rig.api('GET', '/api/providers')).providers ?? []
     return providers.find(x => x.id === 'google')?.tiers?.some(t => t.tier === 'argon')
   }, { what: 'synthetic Argon registry to be offered', timeout: 60000 })
+  await rig.api('PUT', '/api/app-settings/runtime', { antigravity_transport: 'stream-json' })
 
   await rig.op({ op: 'hire', name: 'argon-effort', parent: 'boss', tier: 'argon',
     effort: 'high', title: 'Synthetic Argon effort subject' })

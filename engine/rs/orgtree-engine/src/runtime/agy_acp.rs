@@ -961,6 +961,8 @@ impl AgyAcpProc {
         );
 
         startup_pipe.disarm();
+        let hosted = inner.hosted();
+        tracing::info!(agent = caller.agent_id, pid, %process, provider = "Agy", transport = "acp", hosted, "CLI started");
         Ok(Self {
             process,
             pid,

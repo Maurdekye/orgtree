@@ -30,7 +30,7 @@ import path from 'node:path'
 const N = 22
 const WORKERS = Array.from({ length: N }, (_, i) => `w${String(i + 1).padStart(2, '0')}`)
 // the harness's own launch line, as warm-placement.mjs reads it
-const LAUNCH = / runtime\.(?:claude|agy|codex|muse|opencode|acp): CLI started agent=\d+ pid=([1-9]\d*) /
+const LAUNCH = / runtime\.(?:claude|agy|agy_acp|codex|muse|opencode|acp): CLI started agent=\d+ pid=([1-9]\d*) /
 const STAMP = /^\S+ +\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3})\d*\]/
 // PostgreSQL's own wording, never a bare SQLSTATE: log text is full of digits
 const CONFLICT = /deadlock detected|could not serialize access/

@@ -1226,7 +1226,7 @@ fn bump_init_fail_counter(peer: &Peer) -> u64 {
 // ------------------------------------------------------------ entrypoint
 
 pub fn run(raw: &[String]) -> i32 {
-    auth_log("runtime_acp");
+    auth_log("runtime");
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     super::skills_probe::observe(&cwd, &[cwd.join(".agents/skills")]);
     let agent = std::env::var("ORGTREE_AGENT").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "probe".into());

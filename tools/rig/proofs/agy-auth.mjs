@@ -137,9 +137,15 @@ export default async function (rig) {
   await rig.op({ op: 'unhalt', nodes: ['auth-held'] })
   const beforeRuntime = rig.turns('auth-held').filter(t => t.ended_at).length
   await rig.userMail('auth-held', 'AUTH-PROMPT-MUST-STOP')
-  await rig.waitTurns('auth-held', beforeRuntime + 1)
-  p.check('agent runtime auth prompt stops and latches', fs.existsSync(latch)
-    && /sign-in required/.test(rig.turns('auth-held').at(-1)?.error ?? ''), rig.turns('auth-held').at(-1))
+  const stopped = await rig.waitFor(() => {
+    const t = rig.turns('auth-held').filter(x => x.ended_at)
+    const turnErr = t.length > beforeRuntime ? t.at(-1)?.error : null
+    const agentErr = rig.agentRow('auth-held')?.last_error
+    const err = /sign-in required/.test(turnErr ?? '') ? turnErr : /sign-in required/.test(agentErr ?? '') ? agentErr : null
+    return fs.existsSync(latch) && err ? { turnErr, agentErr, err } : null
+  }, { what: 'runtime auth prompt stop and latch', timeout: 30000 }).catch(() => null)
+  p.check('agent runtime auth prompt stops and latches', Boolean(stopped && fs.existsSync(latch) && /sign-in required/.test(stopped.err)),
+    stopped ?? { latch: fs.existsSync(latch), last_error: rig.agentRow('auth-held')?.last_error, last_turn: rig.turns('auth-held').at(-1) })
   const runtimeCalls = count('runtime')
   await usage()
   p.check('runtime refusal prevents subsequent background probes', count('runtime') === runtimeCalls && (await usage()).reauth_required === true)

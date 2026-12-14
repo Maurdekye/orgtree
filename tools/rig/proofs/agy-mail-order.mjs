@@ -25,6 +25,7 @@ export default async function (rig) {
   ] }] } }, default: { turns: [{ steps: [{ text: 'OK.' }] }] } })
   await rig.waitFor(() => rig.sql('SELECT 1 FROM ot.turns WHERE ended_at IS NULL').length === 0,
     { what: 'seed turns to settle', timeout: SEED_SETTLE_TIMEOUT })
+  await rig.api('PUT', '/api/app-settings/runtime', { antigravity_transport: 'stream-json' })
   await rig.op({ op: 'hire', name, parent: 'boss', tier: 'flash', title: 'Mail ordering proof' })
   const id = rig.agentRow(name).id
   const before = rig.one(`SELECT coalesce(max(seq), 0) AS seq FROM ot.convo WHERE agent_id = ${id}`).seq
