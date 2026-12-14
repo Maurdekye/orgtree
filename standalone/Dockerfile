@@ -57,7 +57,7 @@ FROM debian:trixie-slim
 # PostgreSQL refuses to run as root, and the engine starts it as its own
 # child, so the whole image runs as an unprivileged user.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends postgresql-17 ca-certificates git \
+ && apt-get install -y --no-install-recommends postgresql-17 ca-certificates git tini \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --create-home --shell /usr/sbin/nologin orgtree \
  && mkdir -p /data && chown orgtree:orgtree /data
@@ -83,4 +83,7 @@ ENV ORGTREE_DATA=/data \
     ORGTREE_PORT=7430
 VOLUME ["/data"]
 EXPOSE 7430
-ENTRYPOINT ["orgtree-engine", "standalone"]
+# tini reaps orphaned children as PID 1; -s stays silent if the operator also
+# sets init: true / --init; no -g so SIGTERM goes only to orgtree-engine
+# (preserving graceful agent shutdown and pg_ctl stop).
+ENTRYPOINT ["/usr/bin/tini", "-s", "--", "orgtree-engine", "standalone"]

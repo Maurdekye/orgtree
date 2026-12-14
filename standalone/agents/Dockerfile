@@ -108,5 +108,7 @@ ENV HOME=/data/home \
     AGY_INSTALL=${AGY_INSTALL} \
     NPM_CONFIG_UPDATE_NOTIFIER=false
 HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 CMD ["orgtree-healthcheck"]
-ENTRYPOINT ["orgtree-agents-entrypoint"]
+# /usr/bin/tini comes from the plain base image; agents-entrypoint.sh execs
+# orgtree-engine in place so SIGTERM still reaches the engine directly.
+ENTRYPOINT ["/usr/bin/tini", "-s", "--", "orgtree-agents-entrypoint"]
 CMD ["standalone"]

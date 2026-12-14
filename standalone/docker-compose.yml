@@ -12,6 +12,7 @@ services:
     build:
       context: ..
       dockerfile: standalone/Dockerfile
+    init: true
     environment:
       ORGTREE_STANDALONE_TOKEN: ${ORGTREE_STANDALONE_TOKEN:-}
     ports:
