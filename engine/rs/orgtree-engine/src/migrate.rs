@@ -130,6 +130,8 @@ mod panel_message_tests;
 mod latest_version_tests;
 #[cfg(test)]
 mod outside_job_copies_tests;
+#[cfg(test)]
+mod agent_usage_history_tests;
 
 #[logged]
 fn checksum(sql: &str) -> String {

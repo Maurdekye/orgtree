@@ -159,3 +159,46 @@ fn log_lines_carry_client_id_method_and_a_trimmed_route() {
     let line = log_line("cid-2", &get, "/api/accounts/x/usage/y", false);
     assert!(!line.contains("usage") && !line.contains("/y"), "{line}");
 }
+
+#[test]
+fn agent_usage_history_route_is_wired_and_classified_for_viewers_and_members() {
+    let route = "/api/orgs/{slug}/nodes/{nid}/usage-history";
+    let routes = route_literals();
+    assert!(routes.iter().any(|r| r == route), "router must register {route}");
+    assert!(allows("GET", "/api/orgs/galaxy/nodes/coder/usage-history"), "viewer GET on own org allowed");
+    assert!(!allows("GET", "/api/orgs/other/nodes/coder/usage-history"), "viewer GET on other org refused");
+    assert!(!allows("POST", "/api/orgs/galaxy/nodes/coder/usage-history"), "viewer POST refused");
+    assert!(crate::remote_access::member::ORG.contains(&route), "member ORG allowlist must include {route}");
+    assert_eq!(
+        crate::remote::routes::class("/api/orgs/galaxy/nodes/coder/usage-history"),
+        crate::remote::routes::Class::Org
+    );
+}
+
+#[tokio::test]
+async fn agent_usage_history_http_endpoint_validates_range_on_live_router() {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    let root = std::env::temp_dir().join(format!("orgtree-agent-usage-route-{}", std::process::id()));
+    let mut engine = crate::engine::Engine::for_tests(root);
+    let e = Arc::get_mut(&mut engine).unwrap();
+    e.cfg.desktop_token = "test-desktop-token".into();
+    let uuid = uuid::Uuid::new_v4().to_string();
+    engine.orgs.insert(crate::orgs::provisional(1, uuid, "demo".into(), "demo".into()));
+    let app = crate::http::router(engine);
+    let req = Request::builder()
+        .method("GET")
+        .uri("/api/orgs/demo/nodes/coder/usage-history?range=bad")
+        .header(crate::http::TOKEN_HEADER, "test-desktop-token")
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::BAD_REQUEST,
+        "unknown range must reach usage-history handler and return 400 (not 404)"
+    );
+}
