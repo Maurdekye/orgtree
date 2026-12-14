@@ -971,15 +971,19 @@ fn local_token_create_args(role: crate::net::tokens::LocalRole) -> Vec<String> {
         LocalRole::Member => vec![
             "token".into(),
             "create".into(),
-            "--kind=member".into(),
-            "--label=Orgtree local organizations".into(),
+            "--kind".into(),
+            "member".into(),
+            "--label".into(),
+            "Orgtree local organizations".into(),
             "--json".into(),
         ],
         LocalRole::Operator => vec![
             "token".into(),
             "create".into(),
-            "--kind=operator".into(),
-            "--label=Orgtree host status".into(),
+            "--kind".into(),
+            "operator".into(),
+            "--label".into(),
+            "Orgtree host status".into(),
             "--json".into(),
         ],
     }
@@ -996,13 +1000,16 @@ fn create_token_args(label: &str, kind: &str, expires: Option<&str>) -> Result<V
     let mut args = vec![
         "token".into(),
         "create".into(),
-        format!("--label={label}"),
-        format!("--kind={kind}"),
+        "--label".into(),
+        label,
+        "--kind".into(),
+        kind.into(),
         "--json".into(),
     ];
     if let Some(exp) = expires.map(str::trim).filter(|s| !s.is_empty()) {
         let exp = valid_duration(exp)?;
-        args.push(format!("--expires={exp}"));
+        args.push("--expires".into());
+        args.push(exp);
     }
     Ok(args)
 }
@@ -1022,35 +1029,46 @@ fn create_invite_args(
     let mut args = vec![
         "invite".into(),
         "create".into(),
-        format!("--label={label}"),
-        format!("--uses={uses}"),
-        format!("--expires={expires}"),
+        "--label".into(),
+        label,
+        "--uses".into(),
+        uses.to_string(),
+        "--expires".into(),
+        expires,
         "--json".into(),
     ];
     if let Some(te) = token_expires.map(str::trim).filter(|s| !s.is_empty()) {
         let te = valid_duration(te)?;
-        args.push(format!("--token-expires={te}"));
+        args.push("--token-ttl".into());
+        args.push(te);
     }
     Ok(args)
 }
 
 #[nolog]
 fn extract_token_list(raw: &Value) -> Vec<Value> {
-    raw.as_array().cloned().unwrap_or_default()
+    raw.get("tokens")
+        .and_then(Value::as_array)
+        .or_else(|| raw.as_array())
+        .cloned()
+        .unwrap_or_default()
 }
 
 #[nolog]
 fn extract_invite_list(raw: &Value) -> Vec<Value> {
-    raw.as_array().cloned().unwrap_or_default()
+    raw.get("invites")
+        .and_then(Value::as_array)
+        .or_else(|| raw.as_array())
+        .cloned()
+        .unwrap_or_default()
 }
 
 #[nolog]
 fn find_token_id_for_invite(raw: &Value, invite_id: &str) -> Option<String> {
-    raw.as_array()?
-        .iter()
+    extract_token_list(raw)
+        .into_iter()
         .find(|t| t["invite_id"].as_str() == Some(invite_id))
-        .and_then(|t| t["id"].as_str())
-        .map(str::to_string)
+        .and_then(|t| t["id"].as_str().map(str::to_string))
 }
 
 /// Lazily provision (or re-provision on 403 / machine move) the bundled hub's
