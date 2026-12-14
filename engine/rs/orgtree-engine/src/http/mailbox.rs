@@ -387,6 +387,48 @@ pub async fn states(State(e): State<Arc<Engine>>, Path((slug, nid)): Path<(Strin
     Ok(Json(out))
 }
 
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct UsageHistoryQuery {
+    pub range: Option<String>,
+    pub model: Option<String>,
+    pub account: Option<String>,
+}
+
+/// Per-agent (or per-project member-sum) usage history over time
+/// (`GET /api/orgs/{slug}/nodes/{nid}/usage-history`).
+///
+/// Mirrors `GET /api/usage/history` (`24h | 7d | 30d | 90d`, default `7d`),
+/// downsampled via PostgreSQL `date_bin` over `ot.turns`, with O(1) account-share
+/// denominators from `ot.account_usage_hourly`. Viewer and remote-member callers
+/// never receive account email addresses.
+#[logged]
+pub async fn usage_history(
+    State(e): State<Arc<Engine>>,
+    Path((slug, nid)): Path<(String, String)>,
+    scope: Option<axum::Extension<crate::client_tokens::Scope>>,
+    Query(q): Query<UsageHistoryQuery>,
+) -> ApiResult<Json<Value>> {
+    use crate::client_tokens::Scope;
+    let range = q.range.as_deref().unwrap_or("7d");
+    if crate::usage_history::range_secs(range).is_none() {
+        return Err(ApiError::bad_request(format!("unknown range {range}")));
+    }
+    let o = org(&e, &slug)?;
+    let a = agent(&e, &o, &nid).await?;
+    let hide_emails = matches!(scope.as_ref().map(|s| &s.0), Some(Scope::Viewer { .. } | Scope::Member { .. }));
+    let out = crate::agent_usage_history::query_history(
+        &e,
+        &a,
+        range,
+        q.model.as_deref(),
+        q.account.as_deref(),
+        hide_emails,
+    )
+    .await?;
+    Ok(Json(out))
+}
+
 #[cfg(test)]
 mod user_by_id_tests {
     use super::*;

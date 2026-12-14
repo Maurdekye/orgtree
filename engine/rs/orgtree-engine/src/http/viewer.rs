@@ -20,6 +20,7 @@ pub const ALLOWED: &[(&str, &str)] = &[
     ("GET", "/api/orgs/{slug}/foreground-tree/{*rest}"),
     ("GET", "/api/orgs/{slug}/nodes/{nid}/detail"),
     ("GET", "/api/orgs/{slug}/nodes/{nid}/states"),
+    ("GET", "/api/orgs/{slug}/nodes/{nid}/usage-history"),
     ("GET", "/api/orgs/{slug}/ws"),
     ("GET", "/api/orgs/{slug}/inbox"),
     ("GET", "/api/orgs/{slug}/mail/{box}/{id}"),

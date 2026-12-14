@@ -141,8 +141,8 @@ pub async fn page(
         ),
         "errors" => (
             "SELECT id, jsonb_build_object('kind', 'turn error', 'body', error, 'at', started_at, 'model', model, 'account', account)
-               FROM ot.turns WHERE agent_id = $1 AND error IS NOT NULL AND id < $2 ORDER BY id DESC LIMIT $3",
-            "SELECT count(*) FROM ot.turns WHERE agent_id = $1 AND error IS NOT NULL",
+               FROM ot.turns WHERE agent_id = $1 AND kind = 'turn' AND error IS NOT NULL AND id < $2 ORDER BY id DESC LIMIT $3",
+            "SELECT count(*) FROM ot.turns WHERE agent_id = $1 AND kind = 'turn' AND error IS NOT NULL",
             agent,
         ),
         "watchdogs" => (
@@ -155,15 +155,15 @@ pub async fn page(
             o.id,
         ),
         "turns" => (
-            "SELECT id, jsonb_build_object('kind', 'turn', 'at', started_at,
+            "SELECT id, jsonb_build_object('kind', kind, 'at', started_at,
                                            'body', concat_ws(' · ', coalesce(model, '?'),
                                                              round(coalesce(cost_usd, 0), 4)::text || ' USD',
                                                              coalesce(toks, 0)::text || ' output tokens',
                                                              round(coalesce(ms, 0) / 1000.0, 1)::text || ' s',
                                                              CASE WHEN error IS NOT NULL THEN 'error: ' || error END),
                                            'detail', jsonb_build_object('input_tokens', input_tokens, 'cache_read', cache_read,
-                                                                        'cache_write', cache_write, 'account', account,
-                                                                        'cost_source', cost_source, 'killed', killed, 'denials', denials))
+                                                                        'cache_write', cache_write, 'account', coalesce(account_lane, account),
+                                                                        'cost_source', cost_source, 'killed', killed, 'denials', denials, 'kind', kind))
                FROM ot.turns WHERE agent_id = $1 AND id < $2 ORDER BY id DESC LIMIT $3",
             "SELECT count(*) FROM ot.turns WHERE agent_id = $1",
             agent,

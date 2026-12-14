@@ -71,7 +71,7 @@ SELECT a.id, (to_jsonb(a) - 'extra') || jsonb_build_object(
                       WHERE c.parent_id = a.id AND c.state = 'live'),
   'x_turns', (SELECT coalesce(jsonb_agg(t ORDER BY t.id), '[]'::jsonb) FROM
                (SELECT id, started_at, ended_at, cost_usd, ms, toks, denials, approvals, killed, estimated, cost_source
-                  FROM ot.turns WHERE agent_id = a.id ORDER BY id DESC LIMIT 8) t),
+                  FROM ot.turns WHERE agent_id = a.id AND kind = 'turn' ORDER BY id DESC LIMIT 8) t),
   'x_docs_count', (SELECT count(*) FROM ot.documents d WHERE d.agent_id = a.id AND NOT d.dismissed),
   'x_docs', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', d.slug, 'title', d.title, 'at', d.at, 'viewed_at', d.viewed_at,
                      'format', d.format, 'bytes', d.bytes, 'node', a.name,

@@ -326,10 +326,12 @@ impl Content {
         if !self.duplicate {
             // the cost ledger and the sessions it ran: an import's, never a duplicate's (question 6)
             self.rows(at, format::TURNS, "INSERT INTO ot.turns (agent_id, started_at, ended_at, cost_usd, cost_source, estimated, toks, input_tokens, cache_read, cache_write,
-                                                                 cache_ttl_s, ms, denials, approvals, killed, error, account, api_key, model, sent_at, do_not_disturb)
+                                                                 cache_ttl_s, ms, denials, approvals, killed, error, account, api_key, model, sent_at, do_not_disturb,
+                                                                 provider, tier, account_lane, kind)
                 SELECT $1::bigint, least(coalesce(r.started_at, $3::timestamptz), $3::timestamptz), least(coalesce(r.ended_at, r.started_at, $3::timestamptz), $3::timestamptz), r.cost_usd, r.cost_source, coalesce(r.estimated, false), r.toks,
                        r.input_tokens, r.cache_read, r.cache_write, r.cache_ttl_s, r.ms, coalesce(r.denials, 0), r.approvals, coalesce(r.killed, false), r.error, r.account,
-                       coalesce(r.api_key, false), r.model, least(r.sent_at, $3::timestamptz), coalesce(r.do_not_disturb, false)
+                       coalesce(r.api_key, false), r.model, least(r.sent_at, $3::timestamptz), coalesce(r.do_not_disturb, false),
+                       r.provider, r.tier, r.account_lane, coalesce(r.kind, 'turn')
                   FROM jsonb_array_elements($2::jsonb) e, jsonb_populate_record(NULL::ot.turns, e) r", 500, Some("turns"))?;
             self.rows(at, format::SESSIONS, "INSERT INTO ot.agent_sessions (agent_id, generation, provider, session_id, started_at, ended_at, end_reason, transcript_file)
                 SELECT $1::bigint, coalesce(r.generation, 1), coalesce(r.provider, ''), r.session_id, least(coalesce(r.started_at, $3::timestamptz), $3::timestamptz), least(coalesce(r.ended_at, $3::timestamptz), $3::timestamptz),

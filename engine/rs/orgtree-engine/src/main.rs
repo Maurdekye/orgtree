@@ -15,6 +15,7 @@ extern crate orgtree_logged;
 
 mod account_marks;
 mod accounts;
+mod agent_usage_history;
 mod app_instructions;
 mod appfeed;
 mod bridge;

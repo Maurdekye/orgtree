@@ -70,6 +70,7 @@ pub const ORG: &[&str] = &[
     "/api/orgs/{slug}/history/{section}",
     "/api/orgs/{slug}/nodes/{nid}/history",
     "/api/orgs/{slug}/nodes/{nid}/states",
+    "/api/orgs/{slug}/nodes/{nid}/usage-history",
     "/api/orgs/{slug}/nodes/{nid}/detail",
     "/api/orgs/{slug}/nodes/{nid}/reader-availability",
     "/api/orgs/{slug}/defaults",

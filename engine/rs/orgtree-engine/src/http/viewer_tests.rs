@@ -12,6 +12,7 @@ const ALLOWED_CASES: &[(&str, &str)] = &[
     ("GET", "/api/orgs/galaxy/foreground-tree/a/b"),
     ("GET", "/api/orgs/galaxy/nodes/12/detail"),
     ("GET", "/api/orgs/galaxy/nodes/12/states"),
+    ("GET", "/api/orgs/galaxy/nodes/12/usage-history"),
     ("GET", "/api/orgs/galaxy/ws"),
     ("GET", "/api/orgs/galaxy/inbox"),
     ("GET", "/api/orgs/galaxy/mail/user/5"),

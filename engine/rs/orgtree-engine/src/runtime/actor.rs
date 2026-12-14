@@ -319,9 +319,14 @@ struct Keepalive {
     /// the fork the CLI made, once it says (its transcript is removed after)
     fork: Option<String>,
     started: Instant,
+    started_at: DateTime<Utc>,
     /// the CLI's folder of session transcripts for this agent
     sessions_dir: PathBuf,
     account: Option<String>,
+    account_lane: Option<String>,
+    provider: String,
+    tier: String,
+    model: String,
     apikey: bool,
     print: Fingerprint,
     result: Option<Value>,
@@ -454,6 +459,7 @@ struct Turn {
     started: Instant,
     admitted_at: DateTime<Utc>,
     serving_account: Option<String>,
+    account_lane: Option<String>,
     serving_provider: String,
     serving_tier: String,
     /// Speed override acknowledged for this admitted turn; commands/unknown routes have no evidence.
@@ -680,6 +686,7 @@ impl Turn {
             started: Instant::now(),
             admitted_at: Utc::now(),
             serving_account: None,
+            account_lane: None,
             serving_provider: String::new(),
             serving_tier: String::new(),
             fast_mode: None,
@@ -5922,10 +5929,12 @@ impl Actor {
             tx.rollback().await?;
             return Ok(false);
         }
+        let account_lane = crate::agent_usage_history::canonical_lane(&self.engine, &ctx.provider, &ctx.tier, ctx.account.as_deref());
         let turn_id: i64 = tx
             .query_one(
-                "INSERT INTO ot.turns (agent_id, started_at, account, api_key, model) VALUES ($1, now(), $2, $3, $4) RETURNING id",
-                &[&self.id, &ctx.account, &ctx.api_key.is_some(), &ctx.model],
+                "INSERT INTO ot.turns (agent_id, started_at, account, api_key, model, provider, tier, account_lane, kind)
+                 VALUES ($1, now(), $2, $3, $4, $5, $6, $7, 'turn') RETURNING id",
+                &[&self.id, &ctx.account, &ctx.api_key.is_some(), &ctx.model, &ctx.provider, &ctx.tier, &account_lane],
             )
             .await?
             .get(0);
@@ -6108,6 +6117,7 @@ impl Actor {
             .find_map(|op| crate::domain::runtime_notices::parse_agy_400_resume_origin(op, self.id));
         turn.admitted_at = admitted_at;
         turn.serving_account = self.serving_account_of(&ctx);
+        turn.account_lane = crate::agent_usage_history::canonical_lane(&self.engine, &ctx.provider, &ctx.tier, ctx.account.as_deref());
         turn.serving_provider = ctx.provider.clone();
         turn.serving_tier = ctx.tier.clone();
         // Capture only after the native turn send succeeds. Scope can change
@@ -8879,7 +8889,7 @@ impl Actor {
         let row = client
             .query_one(
                 "SELECT a.last_status->>'status' = 'working', a.extra->>'cache_keepalive_at',
-                        (SELECT greatest(t.started_at, t.ended_at) FROM ot.turns t WHERE t.agent_id = a.id ORDER BY t.id DESC LIMIT 1),
+                        (SELECT greatest(t.started_at, t.ended_at) FROM ot.turns t WHERE t.agent_id = a.id AND t.kind = 'turn' ORDER BY t.id DESC LIMIT 1),
                         EXISTS (SELECT 1 FROM ot.mail m WHERE ((m.sender NOT LIKE '@org:%' AND m.sender NOT LIKE '@net:%' AND COALESCE(m.ev->>'variant','') <> 'runtime.external_unroutable' AND m.extra->>'transfer_failure' IS NULL) OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=m.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb)) AND m.recipient_agent_id = a.id AND m.state = 'pending'
                                    AND m.ev->>'variant' LIKE 'reminder.%')
                    FROM ot.agents a WHERE a.id = $1",
@@ -8923,6 +8933,7 @@ impl Actor {
         let process = proc.process;
         let sent = proc.send_plain(keepalive::PROMPT);
         tracing::info!(agent = %self.name, %process, session = %session, apikey, "prompt-cache keepalive started");
+        let keepalive_lane = crate::agent_usage_history::canonical_lane(&self.engine, &ctx.provider, &ctx.tier, ctx.account.as_deref());
         self.keepalive = Some(Keepalive {
             proc,
             _skills: skill_use,
@@ -8930,8 +8941,13 @@ impl Actor {
             session,
             fork: None,
             started: Instant::now(),
+            started_at: Utc::now(),
             sessions_dir,
             account: ctx.account.clone(),
+            account_lane: keepalive_lane,
+            provider: ctx.provider.clone(),
+            tier: ctx.tier.clone(),
+            model: ctx.model.clone(),
             apikey,
             print: plan.print,
             result: None,
@@ -9012,31 +9028,80 @@ impl Actor {
     /// on the session it forked, the stamp the keeper counts from and the
     /// cache receipt the next turn's forecast reads.
     async fn bank_keepalive(&mut self, k: &Keepalive, res: &Value, cost: f64, ok: bool) -> Result<()> {
-        let client = self.engine.db.get().await?;
+        let usage = &res["usage"];
+        let n = |p: &str| usage.pointer(p).and_then(Value::as_i64).unwrap_or(0);
+        let inp = n("/input_tokens");
+        let cr = n("/cache_read_input_tokens");
+        let cw = n("/cache_creation_input_tokens");
+        let out_toks = n("/output_tokens");
+        let keepalive_ms = res.get("duration_ms").and_then(Value::as_i64).unwrap_or(k.started.elapsed().as_millis() as i64);
+        let ttl_opt: Option<i32> = if n("/cache_creation/ephemeral_1h_input_tokens") > 0 {
+            Some(3600)
+        } else if n("/cache_creation/ephemeral_5m_input_tokens") > 0 {
+            Some(300)
+        } else {
+            None
+        };
+        let mut client = self.engine.db.get().await?;
+        let tx = client.transaction().await?;
         if cost > 0.0 {
-            client.execute("UPDATE ot.agents SET cost_usd = cost_usd + $2::float8::numeric WHERE id = $1", &[&self.id, &cost]).await?;
+            tx.execute("UPDATE ot.agents SET cost_usd = cost_usd + $2::float8::numeric WHERE id = $1", &[&self.id, &cost]).await?;
             if let Some(acc) = &k.account {
-                client
-                    .execute(
-                        "INSERT INTO ot.account_spend (account, usd_total, turns) VALUES ($1, $2::float8::numeric, 0)
-                         ON CONFLICT (account) DO UPDATE SET usd_total = ot.account_spend.usd_total + EXCLUDED.usd_total, updated_at = now()",
-                        &[acc, &cost],
-                    )
-                    .await?;
+                tx.execute(
+                    "INSERT INTO ot.account_spend (account, usd_total, turns) VALUES ($1, $2::float8::numeric, 0)
+                     ON CONFLICT (account) DO UPDATE SET usd_total = ot.account_spend.usd_total + EXCLUDED.usd_total, updated_at = now()",
+                    &[acc, &cost],
+                )
+                .await?;
             }
         }
-        if !ok {
-            return Ok(());
+        // Q6: record completed prompt-cache keepalives as lightweight kind='keepalive' rows in ot.turns + hourly rollup.
+        if ok || cost > 0.0 || (inp + cr + cw + out_toks) > 0 {
+            let err_note: Option<&str> = (!ok).then_some("keepalive did not succeed");
+            tx.execute(
+                "INSERT INTO ot.turns (agent_id, started_at, ended_at, cost_usd, cost_source, estimated, toks,
+                        input_tokens, cache_read, cache_write, cache_ttl_s, ms, denials, killed, error,
+                        account, api_key, model, provider, tier, account_lane, kind)
+                 VALUES ($1, $2, now(), $3::float8::numeric, 'cli', false, $4,
+                         $5, $6, $7, $8, $9, 0, false, $10,
+                         $11, $12, $13, $14, $15, $16, 'keepalive')",
+                &[
+                    &self.id, &k.started_at, &cost, &out_toks,
+                    &inp, &cr, &cw, &ttl_opt, &keepalive_ms, &err_note,
+                    &k.account, &k.apikey, &k.model, &k.provider, &k.tier, &k.account_lane,
+                ],
+            )
+            .await?;
+            let pool = crate::agent_usage_history::account_pool(&k.provider, &k.tier);
+            crate::agent_usage_history::record_hourly_in_tx(
+                &tx,
+                k.account_lane.as_deref(),
+                &pool,
+                k.started_at,
+                Some(cost),
+                true,
+                inp,
+                cr,
+                cw,
+                out_toks,
+                keepalive_ms,
+            )
+            .await?;
         }
-        let stamped = client
-            .execute(
+        let stamped = if ok {
+            tx.execute(
                 "UPDATE ot.agents SET extra = jsonb_set(extra, '{cache_keepalive_at}', to_jsonb($3::text)) WHERE id = $1 AND session_id = $2",
                 &[&self.id, &k.session, &iso(Utc::now())],
             )
-            .await?;
+            .await?
+        } else {
+            0
+        };
+        tx.commit().await?;
         drop(client);
-        let usage = &res["usage"];
-        let n = |p: &str| usage.pointer(p).and_then(Value::as_i64).unwrap_or(0);
+        if !ok {
+            return Ok(());
+        }
         if stamped == 1 && n("/cache_read_input_tokens") + n("/cache_creation_input_tokens") > 0 {
             // a read refreshes the entry it hit, at the tier it was written with
             let ttl = if n("/cache_creation/ephemeral_1h_input_tokens") > 0 {
@@ -9364,24 +9429,31 @@ impl Actor {
                 cost,
             )
         };
-        // an OpenRouter seat on Claude Code is priced from its favorite's rates
-        // (the CLI's own counter does not know the gateway's prices)
-        let openrouter = self.provider == catalog::OPENROUTER;
-        // a language model server is the user's own hardware: nothing is billed
-        let langserver = self.provider == catalog::LANGSERVER;
-        let cost = if langserver {
-            0.0
-        } else if openrouter && !codex && !turn.acp {
-            let tier = self.tier().await;
-            match crate::openrouter::prices(&self.engine, &tier) {
-                Some((pi, pc, po)) => {
-                    ((input + cache_write) as f64 * pi + cache_read as f64 * pc + output as f64 * po) / 1e6
-                }
-                None => cost,
-            }
+        // Single source of truth for per-turn cost & provenance (including Q7a: OpenRouter on OpenCode ACP).
+        let serving_provider: String = if turn.serving_provider.is_empty() { self.provider.clone() } else { turn.serving_provider.clone() };
+        let openrouter = serving_provider == catalog::OPENROUTER;
+        let langserver = serving_provider == catalog::LANGSERVER;
+        let or_prices = if openrouter && !codex {
+            let tier = if turn.serving_tier.is_empty() { self.tier().await } else { turn.serving_tier.clone() };
+            crate::openrouter::prices(&self.engine, &tier)
         } else {
-            cost
+            None
         };
+        let resolved_cost = crate::agent_usage_history::resolve_turn_cost(
+            &serving_provider,
+            &turn.serving_tier,
+            turn.acp,
+            codex,
+            agy,
+            muse,
+            cost,
+            input,
+            cache_read,
+            cache_write,
+            output,
+            or_prices,
+        );
+        let cost = resolved_cost.cost_usd;
         let ms = res.get("duration_ms").and_then(Value::as_i64).unwrap_or(turn.started.elapsed().as_millis() as i64);
         let mut denials: Vec<Value> = res
             .get("permission_denials")
@@ -9692,25 +9764,45 @@ impl Actor {
         // PostgreSQL transaction so a restart or write failure cannot leave a
         // completed binder/worker/holder turn without its durable thread mark (#6).
         let account_now = turn.serving_account.clone();
+        let turn_lane = turn.account_lane.clone().or_else(|| {
+            crate::agent_usage_history::canonical_lane(&self.engine, &serving_provider, &turn.serving_tier, account_now.as_deref())
+        });
         let tx = client.transaction().await?;
         let turn_times: Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> = tx
             .query_opt(
                 "UPDATE ot.turns SET ended_at = now(), cost_usd = $2::float8::numeric, toks = $3, input_tokens = $4,
                         cache_read = $5, cache_write = $6, cache_ttl_s = $7, ms = $8, denials = $9, killed = $10,
-                        error = $11, model = coalesce($12, model), cost_source = $13, estimated = estimated OR $14
+                        error = $11, model = coalesce($12, model), cost_source = $13, estimated = estimated OR $14,
+                        provider = coalesce(provider, $15), tier = coalesce(tier, $16), account_lane = coalesce(account_lane, $17)
                   WHERE id = $1
                  RETURNING started_at, ended_at",
                 &[
                     &turn.id, &cost, &output, &input, &cache_read, &cache_write, &(!muse && !turn.acp).then_some(ttl), &ms, &(denials.len() as i32),
-                    &turn.killed, &error, &turn.model, &(if (turn.acp && !langserver) || (agy && catalog::antigravity_claude(&turn.serving_tier)) || muse { "unknown" }
-                        else if langserver { "local" } else if codex || agy || openrouter { "priced" } else { "cli" }),
+                    &turn.killed, &error, &turn.model, &resolved_cost.cost_source,
                     // priced from a guess, not a published price (Hydrogen): the spend badge says "est."
-                    &(agy && catalog::cost_is_estimate(&turn.serving_tier)),
+                    &resolved_cost.estimated,
+                    &serving_provider, &turn.serving_tier, &turn_lane,
                 ],
             )
             .await?
             .map(|r| (r.get(0), r.get(1)));
         let thread_bumped = if let Some((started_at, ended_at)) = turn_times {
+            let pool = crate::agent_usage_history::account_pool(&serving_provider, &turn.serving_tier);
+            let cost_known = resolved_cost.cost_source != "unknown";
+            crate::agent_usage_history::record_hourly_in_tx(
+                &tx,
+                turn_lane.as_deref(),
+                &pool,
+                started_at,
+                cost_known.then_some(cost),
+                cost_known,
+                input,
+                cache_read,
+                cache_write,
+                output,
+                ms,
+            )
+            .await?;
             let multi = tx
                 .query_opt("SELECT settings FROM ot.orgs WHERE id = $1", &[&self.org_id])
                 .await?
@@ -9753,7 +9845,7 @@ impl Actor {
                 &[
                     &self.id, &cost, &measured, &occupancy, &window, &session, &json!(denials), &error, &size.estimate,
                     &freeze_rec, &self.cost_seen,
-                    &(turn.acp && !langserver || (agy && catalog::antigravity_claude(&turn.serving_tier) || muse) && input + cache_read + output > 0),
+                    &resolved_cost.mark_agent_cost_unknown,
                     &langserver,
                 ],
             )
@@ -10167,11 +10259,13 @@ impl Actor {
         if !sent {
             return Ok(json!({ "started": false, "reason": "the process could not be reached" }));
         }
+        let cmd_lane = crate::agent_usage_history::canonical_lane(&self.engine, &ctx.provider, &ctx.tier, ctx.account.as_deref());
         let client = self.engine.db.get().await?;
         let turn_id: i64 = client
             .query_one(
-                "INSERT INTO ot.turns (agent_id, started_at, sent_at, account, model) VALUES ($1, now(), now(), $2, $3) RETURNING id",
-                &[&self.id, &ctx.account, &ctx.model],
+                "INSERT INTO ot.turns (agent_id, started_at, sent_at, account, model, provider, tier, account_lane, kind)
+                 VALUES ($1, now(), now(), $2, $3, $4, $5, $6, 'turn') RETURNING id",
+                &[&self.id, &ctx.account, &ctx.model, &ctx.provider, &ctx.tier, &cmd_lane],
             )
             .await?
             .get(0);
@@ -10179,6 +10273,7 @@ impl Actor {
         let mut turn = Turn::new(turn_id, compact);
         turn.admitted_at = admitted_at;
         turn.serving_account = self.serving_account_of(&ctx);
+        turn.account_lane = cmd_lane;
         turn.serving_provider = ctx.provider.clone();
         turn.activity = true;
         turn.serving_tier = ctx.tier.clone();
