@@ -56,7 +56,7 @@ These are researched differences, not additional implemented features. Estimates
 
 | Area | Remaining difference and next work |
 | --- | --- |
-| Rights coverage | Static tool-name restrictions may lag newer documented tools/actions. Audit installed inventory and all four scope switches: 1–3 days. No bypass was reproduced. |
+| Rights coverage | Audited against CLI 1.5.30: v2 rights policy covers current + legacy edit/bash/web/subagent/workflow/swarm/task/schedule tool names, denies unknown tools on edit-off/plan-mode seats outside a verified read-only + granted-MCP allowlist, and fails closed (exit `0` + explicit deny JSON) on hook/policy/wrapper errors. Remaining upstream limit: since CLI 1.5.25, workspace `PreToolUse` hooks still fail open at the CLI layer on outer faults such as a >20 s timeout or missing wrapper; fail-closed hooks are enterprise/admin-only. |
 | Read-only shell and folder enforcement | Read-only seats currently lose shell access. Native sandbox docs cover Linux/macOS; Windows parity is unverified. 2–3 days feasibility; 1–2 weeks native mapping or 3–6 weeks a Windows helper. |
 | Compaction/fork | Interactive `/fork` exists, but a supported headless fork door is unproven; Orgtree normal compaction is refused. 1–2 days probe; 3–6 days summary-to-fresh-session handoff, or 1–3 weeks native integration if supported. |
 | Images | Streaming input accepts text; existing file-view fallback needs an extra tool call. 1–3 days reliability improvements; true inline parity needs another transport or upstream support. |
