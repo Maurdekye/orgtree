@@ -2134,6 +2134,35 @@ mod effort_enum_tests {
         want.push("");
         assert_eq!(super::EFFORT, want.as_slice());
     }
+
+    /// Agent-facing effort schemas (hire, rehire, retool, staff; Split, Flat, Codex dynamic tools and User MCP
+    /// base cards) must make Persistent visible for Astra 6.3 seats: what it is, when to use it, its 24h /
+    /// no-silence-limit cost, and that it is only offered where listed (`orgtree_list_tiers`).
+    #[test]
+    fn effort_description_explains_persistent_mode_use_cost_and_model_gate() {
+        let check = |cards: &[serde_json::Value], label: &str| {
+            for name in ["orgtree_hire", "orgtree_rehire", "orgtree_retool", "orgtree_staff"] {
+                let card = cards.iter().find(|c| c["name"] == name)
+                    .unwrap_or_else(|| panic!("{label}: missing {name}"));
+                let effort = &card["inputSchema"]["properties"]["effort"];
+                assert!(
+                    effort["enum"].as_array().is_some_and(|e| e.iter().any(|v| v == "persistent")),
+                    "{label}/{name}: persistent missing from effort enum"
+                );
+                let desc = effort["description"].as_str().unwrap_or("");
+                for needle in ["orgtree_list_tiers", "persistent", "Astra 6.3", "24h", "no-silence-limit", "deep work", "only where listed"] {
+                    assert!(
+                        desc.contains(needle),
+                        "{label}/{name}: effort description lacks {needle:?}: {desc:?}"
+                    );
+                }
+            }
+        };
+        check(&super::scoped_as(&serde_json::json!({}), super::MailShape::Split), "split");
+        check(&super::scoped_as(&serde_json::json!({}), super::MailShape::Flat), "flat");
+        check(&super::list(), "base");
+        check(&crate::runtime::codex::dynamic_tools(&serde_json::json!({})), "codex-dynamic");
+    }
 }
 
 #[inline(never)]
