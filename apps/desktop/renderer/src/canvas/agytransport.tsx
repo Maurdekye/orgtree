@@ -22,7 +22,7 @@ export const antigravityTransportOp = (value: string): AntigravityTransport | nu
   value === 'acp' || value === 'stream-json' ? value : null
 
 export function useAppAntigravityTransport(shown: boolean): AntigravityTransport {
-  const [mode, setMode] = useState<AntigravityTransport>('stream-json')
+  const [mode, setMode] = useState<AntigravityTransport>('acp')
   useEffect(() => {
     if (!shown) return
     let live = true
@@ -71,8 +71,8 @@ export function AgentAntigravityTransportRow({
         onChange={(e) => onChange(e.target.value)}
       >
         <option value="">{`Follow app setting (${appLabel})`}</option>
-        <option value="stream-json">Stream JSON</option>
         <option value="acp" disabled={claudePin}>ACP (agy acp, CLI 1.5.30+)</option>
+        <option value="stream-json">Stream JSON</option>
       </select>
     </SetRow>
   )

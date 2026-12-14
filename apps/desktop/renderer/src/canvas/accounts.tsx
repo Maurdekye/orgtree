@@ -1088,12 +1088,12 @@ export function AccountsPanel({ toast, close, initialTab, target }: {
           disabled={!runtime || busy} onChange={v => changeRuntime(setAntigravityClaudeEnabled, v)}
           hint="Uses your Antigravity account and its Claude and GPT model limits." />
         <SetRow label="Antigravity transport"
-          hint={'Default transport for Antigravity Gemini seats. ACP enables native mid-turn steering, non-destructive '
-            + 'cancel, live thinking, native compaction, inline images and in-place model switches on agy 1.5.30+; '
-            + 'older CLIs and Claude-on-Antigravity seats fall back to Stream JSON. Switching keeps the conversation; '
-            + 'the next turn starts a fresh prompt cache.'}>
+          hint={'Default transport for Antigravity Gemini seats. ACP (agy acp) enables native mid-turn steering, '
+            + 'non-destructive cancel, live thinking, native compaction, inline images and in-place model switches '
+            + 'on CLI 1.5.30+; older CLIs, failed handshakes and Claude-on-Antigravity seats fall back to Stream JSON. '
+            + 'Live seats switch at their next process start, keeping the conversation with one cold prompt-cache turn.'}>
           <select aria-label="Antigravity transport"
-            value={runtime?.antigravity_transport ?? 'stream-json'}
+            value={runtime?.antigravity_transport ?? 'acp'}
             disabled={!runtime || busy}
             onChange={(event) => {
               setBusy(true)
@@ -1101,8 +1101,8 @@ export function AccountsPanel({ toast, close, initialTab, target }: {
                 .catch((e: Error) => { setError(e.message); toast([e.message]) })
                 .finally(() => setBusy(false))
             }}>
-            <option value="stream-json">Stream JSON (default)</option>
-            <option value="acp">ACP (agy acp, CLI 1.5.30+)</option>
+            <option value="acp">ACP (default, CLI 1.5.30+)</option>
+            <option value="stream-json">Stream JSON</option>
           </select>
         </SetRow>
       </SetGroup>

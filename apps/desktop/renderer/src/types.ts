@@ -2403,7 +2403,7 @@ export interface ProvidersPayload {
 export interface RuntimeSettingsPayload {
   /** Separate Antigravity Claude 5.5 tiers; off by default. */
   antigravity_claude_enabled?: boolean
-  /** Default Antigravity CLI transport (`stream-json` or `acp`); defaults to `stream-json`. */
+  /** Default Antigravity CLI transport (`acp` or `stream-json`); defaults to `acp`. */
   antigravity_transport?: AntigravityTransport
   enter_key_behavior?: import('./composerkeys').EnterKeyBehavior
   /** Opt-in inline wrapping of object mentions; absent is off. */
