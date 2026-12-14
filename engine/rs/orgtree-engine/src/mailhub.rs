@@ -964,6 +964,95 @@ fn valid_duration(raw: &str) -> Result<String, String> {
     Ok(d.to_string())
 }
 
+#[nolog]
+fn local_token_create_args(role: crate::net::tokens::LocalRole) -> Vec<String> {
+    use crate::net::tokens::LocalRole;
+    match role {
+        LocalRole::Member => vec![
+            "token".into(),
+            "create".into(),
+            "--kind=member".into(),
+            "--label=Orgtree local organizations".into(),
+            "--json".into(),
+        ],
+        LocalRole::Operator => vec![
+            "token".into(),
+            "create".into(),
+            "--kind=operator".into(),
+            "--label=Orgtree host status".into(),
+            "--json".into(),
+        ],
+    }
+}
+
+#[nolog]
+fn create_token_args(label: &str, kind: &str, expires: Option<&str>) -> Result<Vec<String>, String> {
+    let label = valid_label(label)?;
+    let kind = match kind.trim() {
+        "" | "member" => "member",
+        "operator" => "operator",
+        _ => return Err("Token kind must be member or operator.".into()),
+    };
+    let mut args = vec![
+        "token".into(),
+        "create".into(),
+        format!("--label={label}"),
+        format!("--kind={kind}"),
+        "--json".into(),
+    ];
+    if let Some(exp) = expires.map(str::trim).filter(|s| !s.is_empty()) {
+        let exp = valid_duration(exp)?;
+        args.push(format!("--expires={exp}"));
+    }
+    Ok(args)
+}
+
+#[nolog]
+fn create_invite_args(
+    label: &str,
+    uses: u32,
+    expires: &str,
+    token_expires: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let label = valid_label(label)?;
+    if uses == 0 || uses > 1000 {
+        return Err("Invite uses must be between 1 and 1000.".into());
+    }
+    let expires = valid_duration(expires)?;
+    let mut args = vec![
+        "invite".into(),
+        "create".into(),
+        format!("--label={label}"),
+        format!("--uses={uses}"),
+        format!("--expires={expires}"),
+        "--json".into(),
+    ];
+    if let Some(te) = token_expires.map(str::trim).filter(|s| !s.is_empty()) {
+        let te = valid_duration(te)?;
+        args.push(format!("--token-expires={te}"));
+    }
+    Ok(args)
+}
+
+#[nolog]
+fn extract_token_list(raw: &Value) -> Vec<Value> {
+    raw.as_array().cloned().unwrap_or_default()
+}
+
+#[nolog]
+fn extract_invite_list(raw: &Value) -> Vec<Value> {
+    raw.as_array().cloned().unwrap_or_default()
+}
+
+#[nolog]
+fn find_token_id_for_invite(raw: &Value, invite_id: &str) -> Option<String> {
+    raw.as_array()?
+        .iter()
+        .find(|t| t["invite_id"].as_str() == Some(invite_id))
+        .and_then(|t| t["id"].as_str())
+        .map(str::to_string)
+}
+
 /// Lazily provision (or re-provision on 403 / machine move) the bundled hub's
 /// two distinct local host tokens: `member` for local orgs and read-only
 /// `operator` for HostHub status & connections.
@@ -984,26 +1073,14 @@ pub async fn ensure_local_tokens(engine: &Arc<Engine>, force: bool) -> Result<()
     let need_member = force || engine.net.tokens.local_info(engine, LocalRole::Member).is_none();
     let need_operator = force || engine.net.tokens.local_info(engine, LocalRole::Operator).is_none();
     if need_member {
-        let args = vec![
-            "token".into(),
-            "create".into(),
-            "--kind=member".into(),
-            "--label=Orgtree local organizations".into(),
-            "--json".into(),
-        ];
+        let args = local_token_create_args(LocalRole::Member);
         let v = cli_json(engine, &args).await?;
         let id = v["id"].as_str().ok_or("token create output missing id")?;
         let tok = v["token"].as_str().ok_or("token create output missing token")?;
         engine.net.tokens.save_local(engine, LocalRole::Member, id, tok)?;
     }
     if need_operator {
-        let args = vec![
-            "token".into(),
-            "create".into(),
-            "--kind=operator".into(),
-            "--label=Orgtree host status".into(),
-            "--json".into(),
-        ];
+        let args = local_token_create_args(LocalRole::Operator);
         let v = cli_json(engine, &args).await?;
         let id = v["id"].as_str().ok_or("token create output missing id")?;
         let tok = v["token"].as_str().ok_or("token create output missing token")?;
@@ -1039,12 +1116,12 @@ pub async fn access_overview(engine: &Arc<Engine>) -> Result<Value, String> {
     }
     let tokens_raw = cli_json(engine, &["token".into(), "list".into(), "--json".into()]).await?;
     let invites_raw = cli_json(engine, &["invite".into(), "list".into(), "--json".into()]).await?;
-    let mut tokens: Vec<Value> = tokens_raw.as_array().cloned().unwrap_or_default();
+    let mut tokens: Vec<Value> = extract_token_list(&tokens_raw);
     for t in &mut tokens {
         let id = t["id"].as_str().unwrap_or("");
         t["managed"] = json!(engine.net.tokens.is_managed_local_id(engine, id));
     }
-    let invites = invites_raw.as_array().cloned().unwrap_or_default();
+    let invites = extract_invite_list(&invites_raw);
     let streams = if st.running {
         crate::net::recent::ui_data_json(engine, &address)
             .await
@@ -1066,23 +1143,7 @@ pub async fn access_overview(engine: &Arc<Engine>) -> Result<Value, String> {
 /// `POST /api/desktop/hub/tokens`: mint a direct raw token (returned once).
 #[nolog]
 pub async fn create_token(engine: &Arc<Engine>, label: &str, kind: &str, expires: Option<&str>) -> Result<Value, String> {
-    let label = valid_label(label)?;
-    let kind = match kind.trim() {
-        "" | "member" => "member",
-        "operator" => "operator",
-        _ => return Err("Token kind must be member or operator.".into()),
-    };
-    let mut args = vec![
-        "token".into(),
-        "create".into(),
-        format!("--label={label}"),
-        format!("--kind={kind}"),
-        "--json".into(),
-    ];
-    if let Some(exp) = expires.map(str::trim).filter(|s| !s.is_empty()) {
-        let exp = valid_duration(exp)?;
-        args.push(format!("--expires={exp}"));
-    }
+    let args = create_token_args(label, kind, expires)?;
     cli_json(engine, &args).await
 }
 
@@ -1137,23 +1198,7 @@ pub async fn create_invite(
     expires: &str,
     token_expires: Option<&str>,
 ) -> Result<Value, String> {
-    let label = valid_label(label)?;
-    if uses == 0 || uses > 1000 {
-        return Err("Invite uses must be between 1 and 1000.".into());
-    }
-    let expires = valid_duration(expires)?;
-    let mut args = vec![
-        "invite".into(),
-        "create".into(),
-        format!("--label={label}"),
-        format!("--uses={uses}"),
-        format!("--expires={expires}"),
-        "--json".into(),
-    ];
-    if let Some(te) = token_expires.map(str::trim).filter(|s| !s.is_empty()) {
-        let te = valid_duration(te)?;
-        args.push(format!("--token-expires={te}"));
-    }
+    let args = create_invite_args(label, uses, expires, token_expires)?;
     let mut v = cli_json(engine, &args).await?;
     if let Some(code) = v["invite"].as_str() {
         let hub_url = shareable_hub_url(engine).await;
@@ -1188,11 +1233,7 @@ pub async fn find_token_by_invite(engine: &Arc<Engine>, invite_id: &str) -> Opti
         return None;
     }
     let list = cli_json(engine, &["token".into(), "list".into(), "--all".into(), "--json".into()]).await.ok()?;
-    list.as_array()?
-        .iter()
-        .find(|t| t["invite_id"].as_str() == Some(invite_id))
-        .and_then(|t| t["id"].as_str())
-        .map(str::to_string)
+    find_token_id_for_invite(&list, invite_id)
 }
 
 #[cfg(test)]
@@ -1255,5 +1296,138 @@ mod translation_tests {
         assert!(!translate_key_set(&path));
         write_translate_key(&path, None).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod cli_contract_tests {
+    use super::*;
+    use crate::net::tokens::LocalRole;
+
+    fn strs(args: &[String]) -> Vec<&str> {
+        args.iter().map(String::as_str).collect()
+    }
+
+    #[test]
+    fn local_token_create_args_match_mailhub_210_parser() {
+        let member = local_token_create_args(LocalRole::Member);
+        assert_eq!(
+            strs(&member),
+            vec!["token", "create", "--kind", "member", "--label", "Orgtree local organizations", "--json"]
+        );
+        assert!(member.iter().all(|a| !a.starts_with("--") || !a.contains('=')), "member args must not use --opt=value: {member:?}");
+
+        let operator = local_token_create_args(LocalRole::Operator);
+        assert_eq!(
+            strs(&operator),
+            vec!["token", "create", "--kind", "operator", "--label", "Orgtree host status", "--json"]
+        );
+        assert!(operator.iter().all(|a| !a.starts_with("--") || !a.contains('=')), "operator args must not use --opt=value: {operator:?}");
+    }
+
+    #[test]
+    fn create_token_args_match_mailhub_210_parser_with_and_without_expiry() {
+        let plain = create_token_args("test", "member", None).unwrap();
+        assert_eq!(strs(&plain), vec!["token", "create", "--label", "test", "--kind", "member", "--json"]);
+        assert!(plain.iter().all(|a| !a.starts_with("--") || !a.contains('=')));
+
+        let with_exp = create_token_args("  CI bot  ", "", Some(" 30d ")).unwrap();
+        assert_eq!(
+            strs(&with_exp),
+            vec!["token", "create", "--label", "CI bot", "--kind", "member", "--json", "--expires", "30d"]
+        );
+
+        let op_exp = create_token_args("Ops view", "operator", Some("24h")).unwrap();
+        assert_eq!(
+            strs(&op_exp),
+            vec!["token", "create", "--label", "Ops view", "--kind", "operator", "--json", "--expires", "24h"]
+        );
+
+        assert!(create_token_args("   ", "member", None).is_err());
+        assert!(create_token_args("test", "admin", None).is_err());
+        assert!(create_token_args("test", "member", Some("30 d")).is_err());
+    }
+
+    #[test]
+    fn create_invite_args_match_mailhub_210_parser_with_and_without_token_ttl() {
+        let plain = create_invite_args("Phone setup", 1, "10m", None).unwrap();
+        assert_eq!(
+            strs(&plain),
+            vec!["invite", "create", "--label", "Phone setup", "--uses", "1", "--expires", "10m", "--json"]
+        );
+        assert!(plain.iter().all(|a| !a.starts_with("--") || !a.contains('=')));
+
+        let with_ttl = create_invite_args("Alex's phone", 3, "24h", Some("90d")).unwrap();
+        assert_eq!(
+            strs(&with_ttl),
+            vec!["invite", "create", "--label", "Alex's phone", "--uses", "3", "--expires", "24h", "--json", "--token-ttl", "90d"]
+        );
+        assert!(!with_ttl.iter().any(|a| a.starts_with("--token-expires")), "Mail hub 2.10.0 expects --token-ttl, not --token-expires");
+        assert!(with_ttl.iter().all(|a| !a.starts_with("--") || !a.contains('=')));
+
+        assert!(create_invite_args("Phone setup", 0, "10m", None).is_err());
+        assert!(create_invite_args("Phone setup", 1001, "10m", None).is_err());
+        assert!(create_invite_args("Phone setup", 1, "bad dur", None).is_err());
+    }
+
+    #[test]
+    fn access_overview_unwraps_mailhub_210_token_and_invite_list_envelopes() {
+        // Exact JSON shapes printed by Mail hub 2.10.0 (096f971) hub/src/tokens.rs:1371 & :1582
+        let tokens_payload = json!({
+            "tokens": [
+                {
+                    "id": "tok_0123456789abcdef",
+                    "token_hint": "mht1_abcd",
+                    "label": "test",
+                    "kind": "member",
+                    "invite_id": null,
+                    "created_at": "2026-12-14T09:00:00Z",
+                    "expires_at": null,
+                    "last_used_at": null,
+                    "revoked_at": null,
+                    "active": true
+                }
+            ]
+        });
+        let tokens = extract_token_list(&tokens_payload);
+        assert_eq!(tokens.len(), 1, "token list --json envelope must unwrap to its tokens array");
+        assert_eq!(tokens[0]["id"].as_str(), Some("tok_0123456789abcdef"));
+
+        let invites_payload = json!({
+            "invites": [
+                {
+                    "id": "inv_0123456789abcdef",
+                    "label": "Phone setup",
+                    "kind": "member",
+                    "max_uses": 1,
+                    "uses": 0,
+                    "token_ttl_secs": null,
+                    "created_at": "2026-12-14T09:00:00Z",
+                    "expires_at": "2026-12-14T09:10:00Z",
+                    "revoked_at": null,
+                    "active": true
+                }
+            ]
+        });
+        let invites = extract_invite_list(&invites_payload);
+        assert_eq!(invites.len(), 1, "invite list --json envelope must unwrap to its invites array");
+        assert_eq!(invites[0]["id"].as_str(), Some("inv_0123456789abcdef"));
+    }
+
+    #[test]
+    fn find_token_id_for_invite_unwraps_mailhub_210_envelope_for_phone_unlink() {
+        // Exact JSON shape printed by Mail hub 2.10.0 `token list --all --json` (hub/src/tokens.rs:1371)
+        let list_payload = json!({
+            "tokens": [
+                { "id": "tok_localmember000001", "invite_id": null },
+                { "id": "tok_phone9988776655", "invite_id": "inv_phone1122334455" }
+            ]
+        });
+        assert_eq!(
+            find_token_id_for_invite(&list_payload, "inv_phone1122334455").as_deref(),
+            Some("tok_phone9988776655"),
+            "phone Unlink must resolve token_id from Mail hub 2.10.0's {{\"tokens\": [...]}} output"
+        );
+        assert_eq!(find_token_id_for_invite(&list_payload, "inv_nonexistent000000"), None);
     }
 }
