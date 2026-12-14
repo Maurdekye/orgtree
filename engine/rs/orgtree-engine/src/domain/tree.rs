@@ -349,6 +349,9 @@ pub fn agent_body(raw: &Value, effective: &Value, parent_key: Option<i64>, ctx: 
         o.insert("user_mention".into(), um.clone());
     }
     o.insert("session_placement".into(), session_placement(&extra));
+    if let Some(tr) = extra.get("antigravity_transport").and_then(Value::as_str).filter(|s| matches!(*s, "acp" | "stream-json")) {
+        o.insert("antigravity_transport".into(), json!(tr));
+    }
     if raw["kind"].as_str() == Some(crate::domain::projects::KIND) {
         project_fields(&mut o);
     }
@@ -495,6 +498,8 @@ pub fn idle_runtime() -> Vec<(String, Value)> {
         ("writing_to_user".into(), json!(false)),
         ("cache_forecast".into(), Value::Null),
         ("ran_as_label".into(), Value::Null),
+        ("agy_transport".into(), Value::Null),
+        ("agy_transport_fallback_reason".into(), Value::Null),
     ]
 }
 

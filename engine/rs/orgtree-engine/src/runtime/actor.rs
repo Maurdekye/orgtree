@@ -1473,8 +1473,8 @@ struct Actor {
     agy_acp_fallback_reason: Option<String>,
     /// Antigravity ACP: ensures at most one runtime fallback notice per fallback episode.
     agy_acp_fallback_noticed: bool,
-    /// Antigravity ACP: last observed effective transport preference (toggling clears the latch).
-    agy_acp_last_transport_pref: Option<&'static str>,
+    /// Antigravity ACP: last observed (per-seat override, global setting) pair; toggling either clears the latch.
+    agy_acp_last_transport_pref: Option<(Option<String>, &'static str)>,
     /// the usage board last sent in full: (session, material key, its number)
     board_sent: Option<Value>,
     provider: String,
@@ -4598,12 +4598,7 @@ impl Actor {
         let mut plan = self.plan(ctx);
         let want = self.want_hosted(ctx);
         let want_transport = agy_acprt::effective_transport(&self.engine, &ctx.tier, &ctx.agy_extra);
-        if self.agy_acp_last_transport_pref != Some(want_transport) {
-            self.agy_acp_fail_run = 0;
-            self.agy_acp_fallback_reason = None;
-            self.agy_acp_fallback_noticed = false;
-            self.agy_acp_last_transport_pref = Some(want_transport);
-        }
+        self.sync_agy_acp_transport_pref(ctx);
         if want_transport == "acp" && self.agy_acp_fail_run < 3 {
             match self.ensure_agy_acp(ctx, &exe, &login, stamp, want, &mut plan).await {
                 Ok(()) => {
@@ -10642,6 +10637,7 @@ impl Actor {
         }
         v.insert("last_error".into(), json!(self.last_error));
         v.insert("interrupt".into(), self.last_interrupt.clone());
+        v.insert("agy_transport_fallback_reason".into(), json!(self.agy_acp_fallback_reason));
         let v = Value::Object(v);
         let old=self.handle.view.swap(Arc::new(v.clone()));
         crate::runtime::watchdogs::events::runtime(&self.engine,self.org_id,self.id,&old,&v);
@@ -10661,12 +10657,32 @@ impl Actor {
         }
     }
 
+    #[nolog]
+    fn sync_agy_acp_transport_pref(&mut self, ctx: &Ctx) {
+        let per_agent = ctx
+            .agy_extra
+            .get("antigravity_transport")
+            .and_then(Value::as_str)
+            .filter(|s| matches!(*s, "acp" | "stream-json"))
+            .map(str::to_string);
+        let pref = (per_agent, self.engine.settings.antigravity_transport());
+        if self.agy_acp_last_transport_pref.as_ref() != Some(&pref) {
+            self.agy_acp_fail_run = 0;
+            self.agy_acp_fallback_reason = None;
+            self.agy_acp_fallback_noticed = false;
+            self.agy_acp_last_transport_pref = Some(pref);
+        }
+    }
+
     /// Refresh next-turn presentation from current settings. This also covers
     /// agent retool and org-default edits, which arrive as Reconfigured.
     async fn update_forecast(&mut self) {
         self.forecast = match self.load_ctx().await {
             Ok(ctx) => {
                 self.session_pref = ctx.session_pref.clone();
+                if ctx.provider == catalog::GOOGLE {
+                    self.sync_agy_acp_transport_pref(&ctx);
+                }
                 self.pending_effort = self.proc_effort.as_ref()
                     .filter(|current| self.turn.is_some() && *current != &ctx.effort)
                     .map(|_| ctx.effort.clone());

@@ -31,9 +31,9 @@ const LABEL_MAX: usize = 120;
 const REQUEST_MAX: usize = 64;
 
 const MOVE_OPS: &[&str] = &["move", "moves", "reorder", "promote", "demote"];
-const RETOOL_OPS: &[&str] = &["retool", "switch_model", "account", "harness", "scope"];
+const RETOOL_OPS: &[&str] = &["retool", "switch_model", "account", "harness", "antigravity_transport", "scope"];
 /// The `/ops` operations a user request records.
-pub const RECORDED_OPS: &[&str] = &["move", "moves", "reorder", "promote", "demote", "hire", "retire", "retool", "switch_model", "account", "harness"];
+pub const RECORDED_OPS: &[&str] = &["move", "moves", "reorder", "promote", "demote", "hire", "retire", "retool", "switch_model", "account", "harness", "antigravity_transport"];
 /// The agent's own configured settings a retool entry restores.
 const SCOPE_FIELDS: &[&str] = &["add_dirs", "tools", "org_visibility", "permission_mode", "effort", "model_version", "account_fallback", "auto_cheap_compact", "session", "peer_mail"];
 /// Step fields that may name an earlier step's agent (`"$0.node"`).
@@ -118,7 +118,7 @@ pub fn kind_of(steps: &[Value]) -> Result<&'static str> {
     let ops: Vec<&str> = steps.iter().map(op_of).collect();
     for op in &ops {
         if !(MOVE_OPS.contains(op) || RETOOL_OPS.contains(op) || matches!(*op, "hire" | "retire")) {
-            return Err(coded(400, "gesture_op", format!("{op:?} is not an undoable step (move, moves, reorder, hire, retire, retool, switch_model, account, harness, scope)"), Value::Null));
+            return Err(coded(400, "gesture_op", format!("{op:?} is not an undoable step (move, moves, reorder, hire, retire, retool, switch_model, account, harness, antigravity_transport, scope)"), Value::Null));
         }
     }
     let all = |set: &[&str]| ops.iter().all(|op| set.contains(op));
@@ -325,6 +325,13 @@ async fn retool_facts(tx: &Transaction<'_>, org: i64, id: i64) -> Result<Option<
     // a harness of its own (the Model tab's Harness row), else it follows
     let extra: Value = r.get(7);
     out.insert("harness".into(), crate::harnesses::seat_pin(&extra).map(Value::String).unwrap_or_else(absent));
+    let agy_tr = extra
+        .get("antigravity_transport")
+        .and_then(Value::as_str)
+        .filter(|s| matches!(*s, "acp" | "stream-json"))
+        .map(|s| Value::String(s.to_string()))
+        .unwrap_or_else(absent);
+    out.insert("antigravity_transport".into(), agy_tr);
     Ok(Some(out))
 }
 
@@ -1509,6 +1516,18 @@ fn scope_body(fields: &Map<String, Value>, side: &str) -> Value {
     Value::Object(b)
 }
 
+/// Clearing a per-seat Antigravity transport override (`extra.antigravity_transport`)
+/// must run BEFORE `switch_model` when the inverse moves the seat off Google,
+/// because `ops::antigravity_transport` validates the seat's tier for normal callers.
+#[nolog]
+fn clear_antigravity_transport_before_switch(fields: &Map<String, Value>, to: &str) -> bool {
+    fields.get("antigravity_transport").is_some_and(|tr| is_absent(&tr[to]))
+        && fields
+            .get("tier")
+            .and_then(|t| t[to].as_str())
+            .is_some_and(|t| crate::providers::catalog::provider_of(t) != crate::providers::catalog::GOOGLE)
+}
+
 #[nolog]
 async fn apply_retool(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>, dir: Dir, data: &Value, pending: &mut Pending) -> Result<Value> {
     let (from, to) = sides(dir);
@@ -1557,6 +1576,10 @@ async fn apply_retool(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transacti
         let (name, _) = who(tx, org.id, id).await?;
         let fields = a["fields"].as_object().cloned().unwrap_or_default();
         let acc = |v: &Value| v.as_str().map(str::to_string).unwrap_or_else(|| "primary".into());
+        let clear_agy_before = clear_antigravity_transport_before_switch(&fields, to);
+        if clear_agy_before {
+            run(engine, org, tx, json!({ "op": "antigravity_transport", "node": name, "transport": Value::Null }), pending).await?;
+        }
         // the model and login first: the levels below are judged on them
         if let Some(t) = fields.get("tier") {
             let mut req = json!({ "op": "switch_model", "node": name, "tier": t[to] });
@@ -1569,6 +1592,13 @@ async fn apply_retool(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transacti
         if let Some(h) = fields.get("harness") {
             let v = if is_absent(&h[to]) { Value::Null } else { h[to].clone() };
             run(engine, org, tx, json!({ "op": "harness", "node": name, "harness": v }), pending).await?;
+        }
+        // its per-seat Antigravity transport override (null: it follows the app setting again)
+        if !clear_agy_before {
+            if let Some(tr) = fields.get("antigravity_transport") {
+                let v = if is_absent(&tr[to]) { Value::Null } else { tr[to].clone() };
+                run(engine, org, tx, json!({ "op": "antigravity_transport", "node": name, "transport": v }), pending).await?;
+            }
         }
         let body = scope_body(&fields, to);
         if body.as_object().is_some_and(|o| !o.is_empty()) {
@@ -1733,5 +1763,41 @@ mod tests {
             ]).unwrap(),
             "retool",
         );
+    }
+
+    #[test]
+    fn cross_provider_undo_clears_antigravity_transport_before_switch() {
+        let cross = json!({
+            "tier": { "before": "opus", "after": "flash" },
+            "antigravity_transport": { "before": { "absent": true }, "after": "acp" },
+        });
+        let cf = cross.as_object().unwrap();
+        assert!(clear_antigravity_transport_before_switch(cf, "before"), "undo to non-Google must clear override before switch_model");
+        assert!(!clear_antigravity_transport_before_switch(cf, "after"), "redo to Google must switch_model before setting override");
+
+        let same_google = json!({
+            "tier": { "before": "neon", "after": "flash" },
+            "antigravity_transport": { "before": { "absent": true }, "after": "acp" },
+        });
+        assert!(!clear_antigravity_transport_before_switch(same_google.as_object().unwrap(), "before"));
+
+        let agy_claude = json!({
+            "tier": { "before": "agy-sonnet", "after": "flash" },
+            "antigravity_transport": { "before": { "absent": true }, "after": "acp" },
+        });
+        assert!(!clear_antigravity_transport_before_switch(agy_claude.as_object().unwrap(), "before"));
+
+        let no_tier_change = json!({
+            "antigravity_transport": { "before": { "absent": true }, "after": "acp" },
+        });
+        assert!(!clear_antigravity_transport_before_switch(no_tier_change.as_object().unwrap(), "before"));
+
+        let leave_google = json!({
+            "tier": { "before": "flash", "after": "opus" },
+            "antigravity_transport": { "before": "acp", "after": { "absent": true } },
+        });
+        let lf = leave_google.as_object().unwrap();
+        assert!(!clear_antigravity_transport_before_switch(lf, "before"));
+        assert!(clear_antigravity_transport_before_switch(lf, "after"));
     }
 }

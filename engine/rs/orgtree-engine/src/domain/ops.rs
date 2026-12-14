@@ -1112,6 +1112,7 @@ pub(crate) async fn run_in_tx_without_audience_notices(engine: &Arc<Engine>, org
         "reorder" => boxed(|| reorder(org, &tx, actor, req, fx)).await?,
         "account" => boxed(|| account(engine, org, &tx, actor, req, fx)).await?,
         "harness" => boxed(|| harness(engine, org, &tx, actor, req, fx)).await?,
+        "antigravity_transport" => boxed(|| antigravity_transport(org, &tx, actor, req, fx)).await?,
         "cheap_compact" => boxed(|| cheap_compact(engine, org, &tx, actor, req, fx)).await?,
         "swap" => boxed(|| swap(engine, org, &tx, actor, req, fx)).await?,
         "self_subjugate" => boxed(|| self_subjugate(engine, org, &tx, actor, req, fx)).await?,
@@ -4522,6 +4523,70 @@ async fn set_harness(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transactio
 #[nolog]
 fn retool_harness_out(r: &Value) -> Value {
     json!({ "pin": r["harness"], "was": r["was"], "applies": "next_turn" })
+}
+
+/// The user's per-seat Antigravity transport override (`extra.antigravity_transport`):
+/// `"acp"`, `"stream-json"`, or null/empty/`"inherit"` to follow the app setting.
+/// No Orgtree agent tool exposes this setting in v1 (preserves prompt caches).
+#[logged]
+async fn antigravity_transport(org: &Arc<OrgHandle>, tx: &Transaction<'_>, actor: &Actor, req: &Value, fx: &mut Effects) -> Result<Value> {
+    if !matches!(actor, Actor::User) {
+        refuse!(Forbidden, "only the user changes an agent's Antigravity transport");
+    }
+    let n = node_by_name(tx, org.id, str_arg(req, "node").unwrap_or("")).await?;
+    agent_only(&n, "choose an Antigravity transport")?;
+    let pending: Option<Value> = tx.query_one("SELECT pending_switch FROM ot.agents WHERE id = $1", &[&n.id]).await?.get(0);
+    let tier = pending.as_ref().and_then(|p| p["tier"].as_str()).unwrap_or(&n.tier).to_string();
+    if catalog::provider_of(&tier) != catalog::GOOGLE {
+        refuse!(
+            BadRequest,
+            "{} runs on {}: Antigravity transport applies only to Antigravity agents",
+            n.name,
+            catalog::provider_label(catalog::provider_of(&tier)),
+        );
+    }
+    let want: Option<&'static str> = match req.get("transport") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => match s.trim() {
+            "" | "inherit" => None,
+            "stream-json" => Some("stream-json"),
+            "acp" => Some("acp"),
+            _ => refuse!(BadRequest, "antigravity_transport is inherit, stream-json or acp"),
+        },
+        Some(_) => refuse!(BadRequest, "antigravity_transport is inherit, stream-json or acp"),
+    };
+    if want == Some("acp") && catalog::antigravity_claude(&tier) {
+        refuse!(
+            BadRequest,
+            "{} runs a Claude model through Antigravity; Claude models through Antigravity currently stay on stream-json",
+            n.name,
+        );
+    }
+    let extra: Value = tx.query_one("SELECT coalesce(extra, '{}'::jsonb) FROM ot.agents WHERE id = $1", &[&n.id]).await?.get(0);
+    let was = extra
+        .get("antigravity_transport")
+        .and_then(Value::as_str)
+        .filter(|s| matches!(*s, "acp" | "stream-json"))
+        .map(str::to_string);
+    match want {
+        Some(tr) => tx.execute(
+            "UPDATE ot.agents SET extra = coalesce(extra, '{}'::jsonb) || jsonb_build_object('antigravity_transport', $2::text),
+                    row_version = row_version + 1 WHERE id = $1",
+            &[&n.id, &tr],
+        ).await?,
+        None => tx.execute(
+            "UPDATE ot.agents SET extra = coalesce(extra, '{}'::jsonb) - 'antigravity_transport',
+                    row_version = row_version + 1 WHERE id = $1",
+            &[&n.id],
+        ).await?,
+    };
+    if was.as_deref() != want {
+        event(tx, org.id, "antigravity_transport", actor, Some(n.id), json!({ "node": n.name, "transport": want, "was": was }), fx).await?;
+        fx.events = true;
+    }
+    fx.agents.insert(n.id);
+    fx.reconfigure.push(n.id);
+    Ok(json!({ "node": n.name, "transport": want, "was": was }))
 }
 
 #[logged]
