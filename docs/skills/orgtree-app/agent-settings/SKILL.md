@@ -1,6 +1,6 @@
 ---
 name: orgtree-agent-settings
-description: Explain one agent's General, Model, Scope, Tools and History settings.
+description: Explain one agent's General, Model, Scope, Tools, Usage, Activity and History settings.
 ---
 
 Up: [orgtree-app](../SKILL.md)
@@ -25,7 +25,8 @@ The pages below distinguish the shared form from separate action buttons and the
 - [orgtree-agent-visibility-access](agent-visibility-access/SKILL.md): Scope tab > visible agents and file and command access.
 - [orgtree-agent-folders-tab](agent-folders-tab/SKILL.md): Scope tab > folders.
 - [orgtree-agent-tools-tab](agent-tools-tab/SKILL.md): Tools tab: native tools, Orgtree tool groups, MCP servers.
-- [orgtree-agent-history-tab](agent-history-tab/SKILL.md): History tab: retained agent event records, shown only when records exist.
+- [orgtree-agent-usage-tab](agent-usage-tab/SKILL.md): Usage tab: per-agent and project Tokens, Cost (USD), Turn time and Account share charts.
+- [orgtree-agent-history-tab](agent-history-tab/SKILL.md): History and Activity tabs: retained agent event records and state-duration timeline.
 
 ## See also
 

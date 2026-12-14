@@ -43,6 +43,8 @@ Changing the period keeps the previous charts in place and dimmed until the new 
 
 CSV/JSONL exports on a series save the recorded points supplied for that chart and their metadata, rather than its projection or aggregate statistics. The history response can be downsampled; this is not a promise of a complete raw observation archive. Reading-history refreshes while the window is open; an engine not running cannot backfill provider observations it never recorded.
 
+For per-agent and per-project usage over time (Tokens, Cost USD with provenance, Turn time and estimated Account share of Orgtree's recorded traffic), open the **Usage** tab inside Agent or Project settings — see [orgtree-agent-usage-tab](../../agent-settings/agent-usage-tab/SKILL.md).
+
 For sign-in/activation advise [Providers](../providers-tab/SKILL.md) or [account registry](../accounts-registry/SKILL.md) changes only when the actual status supports that diagnosis.
 
 ## See also

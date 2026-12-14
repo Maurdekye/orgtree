@@ -123,6 +123,15 @@ Readings separated by 30 minutes or more connect as a step: the earlier value st
 
 **Projected ahead** controls how much of the chart is a future pane. The dashed projection fits retained readings; it is not a promised exhaustion time. Increasing the future share crops older history rather than squeezing the entire period. CSV/JSONL exports contain the recorded points supplied for the chart, not the projection, and can reflect downsampling. An engine that was off cannot reconstruct readings it never observed.
 
+### Per-agent and project usage
+
+Open **Agent settings > Usage** (directly left of **Activity**) to see the usage that one agent drove over the last 24 hours, 7 days (default), 30 days or 90 days. **Project settings > Usage** shows the same graphs summed across that project's current descendant agents (live and archived, up to 512 members; historical turns of an agent moved elsewhere stay with that agent). Archived agents and projects keep their **Usage** tab; pre-hire draft settings do not show it.
+
+- **Per bucket | Cumulative:** starts on per-bucket activity bars. Switching to **Cumulative** plots running totals and enables the **Projected ahead** slider with a linear burn-rate forecast.
+- **Model** and **Account** filters narrow all four cards to one recorded model or account lane (account email addresses are hidden in remote-organization and viewer windows).
+- **Four cards:** **Tokens** (measured, with a Total / Output / Uncached input / Cache read / Cache write selector), **Cost (USD)** (badged by source — CLI, priced, estimated, local or mixed — and never plotting unknown-cost turns such as Muse or Antigravity Claude as `$0`), **Turn time** (measured active wall-clock time, with turn, error, killed and keepalive counts), and **Account share (est.)** (estimated percentage of Orgtree's own recorded traffic on that account lane and model pool, cost-weighted when priced or cache-discounted token-weighted otherwise, with an optional provider-window upper bound that assumes Orgtree-only traffic).
+- **CSV** and **JSONL** export the displayed bucketed series and metadata for the chosen period and filters. Completed prompt-cache keepalives are recorded from 4.13.0 onward without affecting an agent's idle clock; if lifetime spend exceeds recorded turn history from earlier versions, a footnote says so. Viewing a remote organization hosted by an engine older than 4.13.0 shows an update notice on the tab.
+
 ## Tune runtime capacity and reminders
 
 **Runtime > Turns and agent processes** applies across organizations:

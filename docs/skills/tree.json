@@ -6594,9 +6594,10 @@
    "level": 2,
    "kind": "section",
    "registered": false,
-   "purpose": "Agent settings (desk gear or agent menu > Settings): General, Model, Scope, Tools and conditional History tabs.",
+   "purpose": "Agent settings (desk gear or agent menu > Settings): General, Model, Scope, Tools, Usage, Activity and conditional History tabs.",
    "children": [
     "agent-config",
+    "agent-usage-tab",
     "agent-history-tab",
     "agent-charter-tab",
     "agent-model-tab",
@@ -6661,6 +6662,37 @@
       "rename"
      ]
     }
+   ]
+  },
+  {
+   "path": "orgtree-app/agent-settings/agent-usage-tab",
+   "name": "orgtree-agent-usage-tab",
+   "level": 3,
+   "kind": "setting",
+   "registered": false,
+   "covers": [
+    "screen:agent-usage"
+   ],
+   "purpose": "The Usage tab in agent and project settings: per-agent (or project member-sum) Tokens, Cost (USD), Turn time and Account share (est.) charts.",
+   "must_cover": [
+    "four metric cards and provenance rules",
+    "per-bucket versus cumulative projection mode",
+    "project aggregation and draft omission"
+   ],
+   "sources": [
+    "apps/desktop/renderer/src/canvas/modals.tsx#AgentConfig",
+    "apps/desktop/renderer/src/canvas/modals.tsx#ProjectConfig",
+    "apps/desktop/renderer/src/canvas/agentusageview.tsx#AgentUsageView"
+   ],
+   "see_also": [
+    "agent-config",
+    "usage-screens",
+    "usage-windows"
+   ],
+   "writer": "hubchat-detect-neon",
+   "status": "fixed",
+   "components": [
+    "apps/desktop/renderer/src/canvas/agentusageview.tsx#AgentUsageView"
    ]
   },
   {
