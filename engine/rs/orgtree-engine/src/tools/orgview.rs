@@ -122,7 +122,10 @@ async fn rows(engine: &Engine, org_id: i64, archived: bool) -> Result<Vec<Row>> 
         .map(|r| Row {
             effort: if r.get::<_, bool>(14) { None } else {
                 let tier: String = r.get(4);
-                chart_effort(&r.get::<_, Value>(16), &settings, crate::providers::effort_names(&providers, &tier).as_deref())
+                let scope: Value = r.get(16);
+                let pin = scope.get("model_version").and_then(Value::as_str).filter(|v| !v.is_empty());
+                let model = catalog::model_for(&tier, pin);
+                chart_effort(&scope, &settings, crate::providers::model_effort_names(&providers, &tier, &model).as_deref())
             },
             audiences: audiences.get(&r.get::<_, String>(1)).cloned().unwrap_or_default(),
             id: r.get(0),
@@ -517,7 +520,10 @@ pub async fn state_inspect(engine: &Arc<Engine>, caller: &Caller, args: &Value) 
         if let Some(v)=&live { row["interrupt"]=v["interrupt"].clone(); }
         // its effort, with where the level comes from (USER 2026-11-26 m99820c62f071); a project runs no turns
         if row["kind"] != "project" {
-            let offered = crate::providers::effort_names(&providers, row["tier"].as_str().unwrap_or(""));
+            let tier = row["tier"].as_str().unwrap_or("");
+            let pin = scopes[&*id].1.get("model_version").and_then(Value::as_str).filter(|v| !v.is_empty());
+            let model = catalog::model_for(tier, pin);
+            let offered = crate::providers::model_effort_names(&providers, tier, &model);
             row["effort"] = effort_view(&scopes[&*id].1, &settings, offered.as_deref(), live.as_deref());
         }
     }

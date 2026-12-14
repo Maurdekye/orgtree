@@ -546,7 +546,7 @@ fn scope_props(dirs: &str) -> Value {
         "org_visibility": { "type": "string", "enum": VIS },
         "permission_mode": { "type": "string", "enum": PM },
           "effort": { "type": "string", "enum": EFFORT,
-              "description": "a level its tier's own harness and model name (orgtree_list_tiers lists them per tier and version; persistent only where listed); \"\" inherits" },
+              "description": "a level its tier's own harness and model name (orgtree_list_tiers lists them per tier and version; persistent is Astra 6.3's up-to-24h, no-silence-limit mode for long uninterrupted deep work, only where listed); \"\" inherits" },
           "fast_mode": { "type": "boolean", "description": "next-turn speed; unsupported true refuses. Hire omission uses org tier default; rehire/retool omission keeps saved speed" },
         "account": { "type": "string", "description": "provider account id (default: inherited)" },
         "account_fallback": { "type": "boolean", "description": "move to another account of the same provider when this one hits its usage limit" },
@@ -2214,7 +2214,7 @@ mod builder_stack_tests {
             if let Some(effort) = card["inputSchema"]["properties"].get_mut("effort") {
                 assert_eq!(effort["enum"], json!(["none","minimal","low","medium","high","xhigh","max",""]));
                 *effort = json!({ "type": "string", "enum": super::EFFORT,
-                    "description": "a level its tier's own harness and model name (orgtree_list_tiers lists them per tier and version; persistent only where listed); \"\" inherits" });
+                    "description": "a level its tier's own harness and model name (orgtree_list_tiers lists them per tier and version; persistent is Astra 6.3's up-to-24h, no-silence-limit mode for long uninterrupted deep work, only where listed); \"\" inherits" });
                 effort_cards += 1;
             }
         }
