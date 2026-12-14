@@ -33,7 +33,7 @@ import type {
   ScopeRequest,
   SendMessageResult,
   SettingsRequest, SettingsResult, TreePayload, OrgAccountLane,
-  AccountsPayload, AccountUsage, UsageAllPayload,
+  AccountsPayload, AccountUsage, AntigravityTransport, UsageAllPayload,
   AccountRegistryPayload, RegisteredAccountUsage,
   UploadResult, UsagePayload, UsagePeek,
   WorkItemsPayload, WorkItemPayload, WorkItemReplyResult, DismissAttentionResult,
@@ -1402,6 +1402,11 @@ export const setAntigravityClaudeEnabled = (antigravity_claude_enabled: boolean)
   req('/api/app-settings/runtime', {
     method: 'PUT', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ antigravity_claude_enabled }),
+  })
+export const setAntigravityTransport = (antigravity_transport: AntigravityTransport): Promise<RuntimeSettingsPayload> =>
+  req('/api/app-settings/runtime', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ antigravity_transport }),
   })
 export const setEnterKeyBehavior = (enter_key_behavior: import('./composerkeys').EnterKeyBehavior): Promise<RuntimeSettingsPayload> =>
   req('/api/app-settings/runtime', {

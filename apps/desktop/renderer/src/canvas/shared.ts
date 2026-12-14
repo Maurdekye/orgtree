@@ -1368,6 +1368,9 @@ export interface CanvasNode {
   turn_started_at?: string | null
   /** Normal tree-feed placement; never inferred from preference or runtime. */
   session_placement?: TreeNode['session_placement']
+  antigravity_transport?: TreeNode['antigravity_transport']
+  agy_transport?: TreeNode['agy_transport']
+  agy_transport_fallback_reason?: TreeNode['agy_transport_fallback_reason']
   /** D-201 warm-process cache state. Synthetic canvas cards never have one. */
   proc_warm?: boolean
   proc_live?: boolean

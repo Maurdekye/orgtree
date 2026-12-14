@@ -56,6 +56,7 @@ import { fmtAge } from '../timefmt'
 import { ageTitle, turnEndedTitle } from './listage'
 import { AccountSelect } from './accountselect'
 import { AgentHarnessRow, harnessOp, useHireHarness, useNodeHarness } from './agentharness'
+import { AgentAntigravityTransportRow, antigravityTransportOp, isAntigravityClaudeTier, useAppAntigravityTransport } from './agytransport'
 import { formatLimitWarning, peekStaffingOptions, tierEffortLevels, useHireTierLimitWarnings } from './staffingoptions'
 import { useAgyModelsRefresh } from './shared'
 import { draftAccountLimitWarning, hireAccount, hireNeedsChoice } from './hireaccount'
@@ -1560,6 +1561,12 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
   const harnessRow = useNodeHarness(slug, node.id, model)
   const harness = val<string>('harness', harnessRow?.pin ?? '')
   const harnessChanged = 'harness' in edit && !!harnessRow?.lane && !harnessRow.moves && harness !== (harnessRow.pin ?? '')
+  const isGoogleModel = providerOf(model) === 'google'
+  const appAgyTransport = useAppAntigravityTransport(isGoogleModel)
+  const agyTransport = val<string>('agyTransport', node.antigravity_transport ?? '')
+  const agyTransportChanged = 'agyTransport' in edit && isGoogleModel
+    && !(isAntigravityClaudeTier(model) && agyTransport === 'acp')
+    && agyTransport !== (node.antigravity_transport ?? '')
   const setModel = set<string>('model', model)
   const effort = val('effort', scope.effort ?? '')
   const setEffort = set<string>('effort', effort)
@@ -1745,6 +1752,7 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
       if (modelRequested) steps.push({ op: 'switch_model', node: node.id, tier: model, ...(acct ? { account: acct } : {}) })
       if (model === node.tier && acctChanged && acct) steps.push({ op: 'account', node: node.id, account: acct })
       if (harnessChanged) steps.push({ op: 'harness', node: node.id, harness: harnessOp(harness) })
+      if (agyTransportChanged) steps.push({ op: 'antigravity_transport', node: node.id, transport: antigravityTransportOp(agyTransport) })
       steps.push({ op: 'scope', node: node.id, ...scopeBody, ...based })
       return userGesture(slug, steps, `Settings: ${node.id}`)
         .then(r => {
@@ -1799,6 +1807,7 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
         ? assignAccount(slug, node.id, acct).then((d) => { toast([accountChangeToast(d)]) })
         : Promise.resolve())
       .then(() => harnessChanged ? op({ op: 'harness', node: node.id, harness: harnessOp(harness) }) : undefined)
+      .then(() => agyTransportChanged ? op({ op: 'antigravity_transport', node: node.id, transport: antigravityTransportOp(agyTransport) }) : undefined)
       .then(() => saveScope(slug, node.id,
         { ...scopeBody, ...scopeBased }))
       .then((r) => {
@@ -2051,6 +2060,9 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
 
         {harnessRow?.lane && <AgentHarnessRow row={harnessRow} value={harness}
           onChange={(value) => setEdit((old) => ({ ...old, harness: value }))} />}
+        {isGoogleModel && <AgentAntigravityTransportRow tier={model} appTransport={appAgyTransport}
+          value={agyTransport} saved={node.antigravity_transport ?? ''}
+          onChange={(value) => setEdit((old) => ({ ...old, agyTransport: value }))} />}
 
         <SetRow label="Thinking effort" hint="Choose how much effort the model spends reasoning."><EffortBar value={effort} level={tree.default_effort || tree.effort_default || 'high'}
           levels={museModel ? museEffortLevels(model, museVersion, levelsAcct) : tierEffortLevels(tree.slug, model, versions.includes(modelVersion) ? modelVersion : null)}

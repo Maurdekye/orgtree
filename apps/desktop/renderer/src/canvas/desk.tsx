@@ -14,7 +14,7 @@ import { SystemRuns, collapsedStubForMessage, transcriptEntries, revealSystemRun
 import { livePartials } from '../livePartials'
 import { revealPendingRun } from './pendingrun'
 import { TranscriptFlow } from './transcriptflow'
-import { QueuedAccountBadge, QueuedModelBadge, QueuedFastBadge, SessionZeroBadge } from './nextturn'
+import { AgyTransportBadge, QueuedAccountBadge, QueuedModelBadge, QueuedFastBadge, SessionZeroBadge } from './nextturn'
 import { rememberEffort } from '../quickchat'
 import { ToolInputDetails } from './toolinput'
 import { hasHelperTranscript, HelperTranscript } from './helpertranscript'
@@ -4179,6 +4179,7 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
             : tierEffortLevels(slug, node.tier, node.scope?.model_version ?? null)} />}
         <DndBadge active={node.dnd} nextTurn={node.dnd_next_turn} />
         <SessionZeroBadge node={node} />
+        <AgyTransportBadge node={node} />
         </DeskMetaRow>
         } />
       {/* F-01: superior chip at the TOP. For a top-level agent the superior is

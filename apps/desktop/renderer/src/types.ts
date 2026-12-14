@@ -602,8 +602,16 @@ export interface SessionPlacement {
   at: string | null
 }
 
+export type AntigravityTransport = 'stream-json' | 'acp'
+
 export interface TreeNode {
   session_placement?: SessionPlacement | null
+  /** Per-agent Antigravity transport override (`extra.antigravity_transport`); null/absent inherits app setting. */
+  antigravity_transport?: AntigravityTransport | null
+  /** Active Antigravity transport of the live CLI process (`acp` or `stream-json`); null when stopped. */
+  agy_transport?: AntigravityTransport | null
+  /** Backend-owned reason when Antigravity ACP fell back to `stream-json`; null when not in fallback. */
+  agy_transport_fallback_reason?: string | null
   dnd?: boolean
   dnd_next_turn?: boolean
   peer_mail?: boolean
@@ -2395,6 +2403,8 @@ export interface ProvidersPayload {
 export interface RuntimeSettingsPayload {
   /** Separate Antigravity Claude 5.5 tiers; off by default. */
   antigravity_claude_enabled?: boolean
+  /** Default Antigravity CLI transport (`stream-json` or `acp`); defaults to `stream-json`. */
+  antigravity_transport?: AntigravityTransport
   enter_key_behavior?: import('./composerkeys').EnterKeyBehavior
   /** Opt-in inline wrapping of object mentions; absent is off. */
   wrap_object_mentions?: boolean
@@ -2849,6 +2859,8 @@ export interface OpRequest {
   account?: string | null
   /** the harness op: a seat's own harness (null: it follows its key or server) */
   harness?: string | null
+  /** the antigravity_transport op: per-seat transport override ('stream-json' | 'acp' | null to inherit) */
+  transport?: string | null
   grant?: number | null
   name?: string | null
   charter?: string | null

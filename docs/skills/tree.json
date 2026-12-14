@@ -6795,7 +6795,8 @@
    ],
    "sources": [
     "apps/desktop/renderer/src/canvas/modals.tsx:1343-1436",
-    "apps/desktop/renderer/src/canvas/agentharness.tsx"
+    "apps/desktop/renderer/src/canvas/agentharness.tsx",
+    "apps/desktop/renderer/src/canvas/agytransport.tsx"
    ],
    "see_also": [
     "tool-switch-model"
@@ -6818,6 +6819,10 @@
     {
      "file": "apps/desktop/renderer/src/canvas/agentharness.tsx",
      "label": "Harness"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/agytransport.tsx",
+     "label": "Antigravity transport"
     },
     {
      "file": "apps/desktop/renderer/src/canvas/modals.tsx",
@@ -7813,7 +7818,8 @@
    "registered": false,
    "covers": [
     "harness:antigravity",
-    "rt:antigravity_claude_enabled"
+    "rt:antigravity_claude_enabled",
+    "rt:antigravity_transport"
    ],
    "purpose": "Antigravity seats, the flat mail tools, and enabling Claude models through Antigravity.",
    "must_cover": [
@@ -7844,6 +7850,10 @@
     {
      "file": "apps/desktop/renderer/src/canvas/accounts.tsx",
      "label": "Enable Claude Sonnet 5.5 and Opus 5.5 through Antigravity"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/accounts.tsx",
+     "label": "Antigravity transport"
     }
    ],
    "key_sources": [
@@ -7852,6 +7862,13 @@
      "file": "apps/desktop/renderer/src/canvas/accounts.tsx",
      "needles": [
       "antigravity_claude_enabled"
+     ]
+    },
+    {
+     "key": "rt:antigravity_transport",
+     "file": "apps/desktop/renderer/src/canvas/accounts.tsx",
+     "needles": [
+      "antigravity_transport"
      ]
     }
    ]

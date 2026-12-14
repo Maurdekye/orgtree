@@ -24,12 +24,12 @@ import { composerKeyHint, type EnterKeyBehavior } from '../composerkeys'
 import { subscribeProviderLogin } from '../../../../../packages/contracts/provider-login-feed'
 import { PROVIDER_THEME_PRESETS } from '../../../../../packages/contracts/visual-theme'
 import type {
-  AccountRegistryRow, AccountUsage, ProviderInfo, ProvidersPayload, RuntimeSettingsPayload,
+  AccountRegistryRow, AccountUsage, AntigravityTransport, ProviderInfo, ProvidersPayload, RuntimeSettingsPayload,
   TierStanding, ToastFn, UsageCredits, UsageLimit,
 } from '../types'
 import {
   getProviders, peekProviders, getRuntimeSettings, setEnterKeyBehavior, setWrapObjectMentions,
-  setAntigravityClaudeEnabled,
+  setAntigravityClaudeEnabled, setAntigravityTransport,
   setIdleDocketRemindersEnabled, setBlockedDocketRemindersEnabled,
   setMaxConcurrentTurns,
   setProviderEnabled,
@@ -1087,6 +1087,24 @@ export function AccountsPanel({ toast, close, initialTab, target }: {
           checked={runtime?.antigravity_claude_enabled === true}
           disabled={!runtime || busy} onChange={v => changeRuntime(setAntigravityClaudeEnabled, v)}
           hint="Uses your Antigravity account and its Claude and GPT model limits." />
+        <SetRow label="Antigravity transport"
+          hint={'Default transport for Antigravity Gemini seats. ACP enables native mid-turn steering, non-destructive '
+            + 'cancel, live thinking, native compaction, inline images and in-place model switches on agy 1.5.30+; '
+            + 'older CLIs and Claude-on-Antigravity seats fall back to Stream JSON. Switching keeps the conversation; '
+            + 'the next turn starts a fresh prompt cache.'}>
+          <select aria-label="Antigravity transport"
+            value={runtime?.antigravity_transport ?? 'stream-json'}
+            disabled={!runtime || busy}
+            onChange={(event) => {
+              setBusy(true)
+              setAntigravityTransport(event.target.value as AntigravityTransport).then(r => { setRuntime(r); setError('') })
+                .catch((e: Error) => { setError(e.message); toast([e.message]) })
+                .finally(() => setBusy(false))
+            }}>
+            <option value="stream-json">Stream JSON (default)</option>
+            <option value="acp">ACP (agy acp, CLI 1.5.30+)</option>
+          </select>
+        </SetRow>
       </SetGroup>
       <SetGroup title="Agent processes">
         <SetToggle label="Keep agent processes warm" checked={runtime?.warming_enabled !== false}

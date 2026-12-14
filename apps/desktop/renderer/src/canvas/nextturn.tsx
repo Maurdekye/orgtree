@@ -19,6 +19,30 @@ export function SessionZeroBadge({ node }: { node: Pick<CanvasNode, 'session_pla
   return <span className="badge session-0" tabIndex={0} title={detail} aria-label={detail}>Session 0</span>
 }
 
+/** Active Antigravity CLI transport (`ACP` / `stream-json`) and fallback reason on the desk. */
+export function AgyTransportBadge({ node }: {
+  node: Pick<CanvasNode, 'agy_transport' | 'agy_transport_fallback_reason'>
+}) {
+  const reason = node.agy_transport_fallback_reason?.trim() || null
+  if (reason) {
+    const detail = `Antigravity transport: stream-json (ACP fallback: ${reason})`
+    return <span className="badge agy-transport fallback" tabIndex={0}
+      data-agy-transport="stream-json" data-agy-transport-fallback="1"
+      title={detail} aria-label={detail}>stream-json · fallback</span>
+  }
+  if (node.agy_transport === 'acp') {
+    const detail = 'Antigravity transport: ACP'
+    return <span className="badge agy-transport acp" tabIndex={0}
+      data-agy-transport="acp" title={detail} aria-label={detail}>ACP</span>
+  }
+  if (node.agy_transport === 'stream-json') {
+    const detail = 'Antigravity transport: stream-json'
+    return <span className="badge dim agy-transport" tabIndex={0}
+      data-agy-transport="stream-json" title={detail} aria-label={detail}>stream-json</span>
+  }
+  return null
+}
+
 /** The requested target is separate from the value serving this turn. */
 export function NextTurnBadge({ agent, kind, current, next }: {
   agent: string; kind: 'account' | 'model' | 'effort' | 'fast'; current: string; next: string

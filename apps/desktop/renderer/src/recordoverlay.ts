@@ -14,7 +14,7 @@ export const agentRuntimeFields = new Set(`busy waiting queued_for_slot loading_
   mcp_tool_count mcp_tool_count_provider mcp_tool_count_source mcp_tool_count_reason
   mcp_readiness_waiting mcp_readiness_state mcp_readiness_reason
   tasks bg_tasks helper_count last_error activity cache_forecast ask_linger_visible context_window occupancy occupancy_est context_live mail_stages
-  writing_to_user`.split(/\s+/))
+  writing_to_user agy_transport agy_transport_fallback_reason`.split(/\s+/))
 
 /** The first FULL copy on a socket establishes that socket's host epoch.
  * HTTP copies can update an established epoch, never establish a different
