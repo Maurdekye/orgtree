@@ -4110,6 +4110,14 @@ async fn queue_config(tx: &Transaction<'_>, n: &Node, actor: &Actor, mut intent:
 }
 
 #[logged]
+pub(crate) async fn switch_model_in_tx(
+    engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>, actor: &Actor,
+    req: &Value, fx: &mut Effects, clamp_effort: bool,
+) -> Result<Value> {
+    boxed(|| switch_model(engine, org, tx, actor, req, fx, clamp_effort)).await
+}
+
+#[logged]
 async fn switch_model(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>, actor: &Actor, req: &Value, fx: &mut Effects, clamp_effort: bool) -> Result<Value> {
     let n = node_by_name(tx, org.id, str_arg(req, "node").unwrap_or("")).await?;
     agent_only(&n, "switch models")?;

@@ -641,6 +641,25 @@ async fn duplicate(tx: &Transaction<'_>, org: i64, request: &str) -> Result<Opti
     })))
 }
 
+/// True when a later `scope` step in this transactional gesture explicitly sets
+/// or clears `effort` for `node` before any subsequent `switch_model` for `node`.
+/// In that case the earlier `switch_model` skips clamping so `scope` checks
+/// `expect.effort` against the untouched pre-switch row and emits no spurious
+/// `effort_adjusted` warning or notice.
+#[nolog]
+fn later_scope_sets_effort(steps: &[Value], from_idx: usize, node: &str) -> bool {
+    if node.is_empty() { return false; }
+    for raw in &steps[from_idx + 1..] {
+        if raw["node"].as_str().map(str::trim) != Some(node) { continue; }
+        match op_of(raw) {
+            "scope" if raw.get("effort").is_some() => return true,
+            "switch_model" => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
 #[allow(clippy::type_complexity)]
 #[logged]
 async fn gesture_once(engine: &Arc<Engine>, org: &Arc<OrgHandle>, steps: &[Value], kind: &str, label: Option<&str>, request: Option<&str>)
@@ -696,7 +715,7 @@ async fn gesture_once(engine: &Arc<Engine>, org: &Arc<OrgHandle>, steps: &[Value
     let mut pending = Pending::default();
     let mut step_agents: Vec<Option<i64>> = Vec::new();
     let mut hired: Vec<i64> = Vec::new();
-    let mut clamped_effort: std::collections::HashMap<String, (String, String)> = std::collections::HashMap::new();
+    let mut pre_clamp_effort: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for (i, raw) in steps.iter().enumerate() {
         let step = resolve(raw, &results)?;
         if op_of(&step) == "scope" {
@@ -706,32 +725,29 @@ async fn gesture_once(engine: &Arc<Engine>, org: &Arc<OrgHandle>, steps: &[Value
                 o.remove("op");
                 o.remove("node");
             }
-            // A prior switch_model in the same Settings save may have clamped
-            // stored explicit effort before this scope step applies the user's
-            // chosen effort; advance expect.effort from the pre-clamp level so
-            // genuine concurrent edits still fail 409 while the save succeeds.
-            if let Some((from_e, to_e)) = clamped_effort.get(&node) {
-                if let Some(exp) = body.get_mut("expect").and_then(Value::as_object_mut) {
-                    if let Some(cur) = exp.get("effort") {
-                        if super::expect::same(cur, &json!(from_e)) {
-                            exp.insert("effort".into(), json!(to_e));
-                        }
-                    }
-                }
+            let pre_effort = pre_clamp_effort.get(&node).map(String::as_str);
+            let sfx = crate::http::nodes::apply_user_scope_in_tx_with_pre_clamp(engine, org, &tx, &node, &body, None, pre_effort).await?;
+            if body.get("effort").is_some() {
+                pre_clamp_effort.remove(&node);
             }
-            let sfx = crate::http::nodes::apply_user_scope_in_tx(engine, org, &tx, &node, &body, None).await?;
             results.push(json!({ "node": node }));
             pending.scopes.push((i, sfx));
         } else {
             let mut fx = Effects::default();
-            let out = ops::run_in_tx_without_audience_notices(engine, org, &tx, &Actor::User, &step, &mut fx).await?;
-            if op_of(&step) == "switch_model" {
-                if let (Some(node), Some(from_e), Some(to_e)) = (
+            let step_op = op_of(&step);
+            let out = if step_op == "switch_model" {
+                let target_node = step["node"].as_str().unwrap_or("").trim();
+                let clamp_effort = !later_scope_sets_effort(steps, i, target_node);
+                ops::switch_model_in_tx(engine, org, &tx, &Actor::User, &step, &mut fx, clamp_effort).await?
+            } else {
+                ops::run_in_tx_without_audience_notices(engine, org, &tx, &Actor::User, &step, &mut fx).await?
+            };
+            if matches!(step_op, "switch_model" | "rehire") {
+                if let (Some(node), Some(from_e)) = (
                     out["node"].as_str(),
                     out["effort_adjusted"]["from"].as_str(),
-                    out["effort_adjusted"]["to"].as_str(),
                 ) {
-                    clamped_effort.insert(node.to_string(), (from_e.to_string(), to_e.to_string()));
+                    pre_clamp_effort.entry(node.to_string()).or_insert_with(|| from_e.to_string());
                 }
             }
             results.push(out);

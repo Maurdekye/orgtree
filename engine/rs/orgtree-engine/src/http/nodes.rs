@@ -1111,6 +1111,18 @@ pub(crate) async fn apply_user_scope_in_tx(
     e: &Engine, org: &Arc<OrgHandle>, tx: &tokio_postgres::Transaction<'_>, nid: &str, b: &Value,
     approved_dirs: Option<&[Value]>,
 ) -> anyhow::Result<ScopeEffects> {
+    apply_user_scope_in_tx_with_pre_clamp(e, org, tx, nid, b, approved_dirs, None).await
+}
+
+/// Same mutation path when an earlier `switch_model` step in the same
+/// transactional gesture clamped stored explicit effort: compare `expect.effort`
+/// against the pre-switch effort so a stale draft matching the clamp target
+/// still refuses with 409 and rolls back the switch.
+#[logged]
+pub(crate) async fn apply_user_scope_in_tx_with_pre_clamp(
+    e: &Engine, org: &Arc<OrgHandle>, tx: &tokio_postgres::Transaction<'_>, nid: &str, b: &Value,
+    approved_dirs: Option<&[Value]>, pre_clamp_effort: Option<&str>,
+) -> anyhow::Result<ScopeEffects> {
     // What the edit started from, when the window says so (`domain/expect.rs`). It is taken out of
     // the body here, so nothing below sees it and the recorded change does not carry it.
     let (stripped, expect) = crate::domain::expect::split(b)
@@ -1154,6 +1166,10 @@ pub(crate) async fn apply_user_scope_in_tx(
                 "charter" => json!(old_charter),
                 "team_charter" => json!(old_team),
                 "peer_mail" => json!(crate::domain::peer_mail::enabled(&configured)),
+                "effort" => match pre_clamp_effort {
+                    Some(level) => json!(level),
+                    None => configured.get("effort").cloned().unwrap_or(Value::Null),
+                },
                 key if SCOPE_FIELDS.contains(&key) => configured.get(key).cloned().unwrap_or(Value::Null),
                 _ => return None,
             })
