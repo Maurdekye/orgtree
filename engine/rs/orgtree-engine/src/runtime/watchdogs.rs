@@ -1031,6 +1031,7 @@ fn shell_cmd(target: &str, shell: Option<&str>, cwd: Option<&Path>) -> std::io::
     cmd.env_remove("ELECTRON_RUN_AS_NODE");
     cmd.kill_on_drop(true).stdin(std::process::Stdio::null());
     crate::winproc::no_window(&mut cmd);
+    crate::winproc::own_group(&mut cmd);
     Ok(cmd)
 }
 
@@ -1056,6 +1057,16 @@ pub struct CmdOut {
     pub timed_out: bool,
 }
 
+/// End a watchdog shell's whole process tree and reap the direct shell child.
+#[logged]
+async fn stop_child(child: &mut tokio::process::Child, job: Option<&crate::winproc::ChildJob>) {
+    if let Some(j) = job {
+        j.terminate();
+    }
+    let _ = child.start_kill();
+    let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+}
+
 /// Run a command once, stdout and stderr together, stopping its whole tree
 /// at the deadline.
 #[logged]
@@ -1072,6 +1083,7 @@ pub async fn run_command(target: &str, shell: Option<&str>, cwd: Option<&Path>, 
     };
     let job = crate::winproc::child_job(&child);
     let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) else {
+        stop_child(&mut child, job.as_ref()).await;
         return failed("its output could not be read".into());
     };
     let finished = tokio::time::timeout(Duration::from_secs(timeout_s.max(1)), async {
@@ -1090,9 +1102,7 @@ pub async fn run_command(target: &str, shell: Option<&str>, cwd: Option<&Path>, 
     match finished {
         Ok((code, text)) => CmdOut { code, output: text, ran: true, timed_out: false },
         Err(_) => {
-            if let Some(j) = &job {
-                j.terminate();
-            }
+            stop_child(&mut child, job.as_ref()).await;
             CmdOut { code: None, output: String::new(), ran: true, timed_out: true }
         }
     }
@@ -1151,8 +1161,11 @@ async fn run_stream(engine: &Arc<Engine>, dog: Dog, cancel: &CancellationToken) 
             return Ok(());
         }
     };
-    let _job = crate::winproc::child_job(&child);
-    let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) else { return Ok(()) };
+    let job = crate::winproc::child_job(&child);
+    let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) else {
+        stop_child(&mut child, job.as_ref()).await;
+        return Ok(());
+    };
     let (mut a, mut b) = (BufReader::new(out), BufReader::new(err));
     let (mut la, mut lb) = (Vec::new(), Vec::new());
     let (mut ea, mut eb) = (false, false);
@@ -1173,7 +1186,7 @@ async fn run_stream(engine: &Arc<Engine>, dog: Dog, cancel: &CancellationToken) 
             l = next_line(&mut b, &mut lb), if !eb => { if l.is_none() { eb = true; } l }
             _ = tokio::time::sleep(Duration::from_secs(1)) => None,
             _ = cancel.cancelled() => {
-                let _ = child.start_kill();
+                stop_child(&mut child, job.as_ref()).await;
                 return Ok(());
             }
         };
@@ -1200,7 +1213,7 @@ async fn run_stream(engine: &Arc<Engine>, dog: Dog, cancel: &CancellationToken) 
             let ev = std::mem::take(&mut pending);
             last_fire = Some(Instant::now());
             if fire(engine, &mut d, &ev, "").await? {
-                let _ = child.start_kill();
+                stop_child(&mut child, job.as_ref()).await;
                 return Ok(());
             }
         }
@@ -1212,7 +1225,7 @@ async fn run_stream(engine: &Arc<Engine>, dog: Dog, cancel: &CancellationToken) 
             match load(engine, d.row).await? {
                 Some(fresh) if fresh.state == "armed" => d = fresh,
                 _ => {
-                    let _ = child.start_kill();
+                    stop_child(&mut child, job.as_ref()).await;
                     return Ok(());
                 }
             }
@@ -1223,13 +1236,13 @@ async fn run_stream(engine: &Arc<Engine>, dog: Dog, cancel: &CancellationToken) 
             last_auth = Instant::now();
             if let Some(why) = authority_lost(engine, &d).await? {
                 pause(engine, &d, why).await?;
-                let _ = child.start_kill();
+                stop_child(&mut child, job.as_ref()).await;
                 return Ok(());
             }
         }
         if d.due_in().map(|s| s <= 0).unwrap_or(false) {
             if fire_quiet(engine, &mut d).await? {
-                let _ = child.start_kill();
+                stop_child(&mut child, job.as_ref()).await;
                 return Ok(());
             }
         }
@@ -4645,5 +4658,32 @@ mod tests {
             "timed-out watchdog command left grandchild pid {grandchild} running"
         );
         guard.pid = None;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_child_terminates_grandchild_and_reaps_shell() {
+        let mut cmd = shell_cmd("sleep 60 >/dev/null 2>&1 & echo $!; wait", None, None).expect("shell_cmd");
+        cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+        let mut child = cmd.spawn().expect("spawn sh");
+        let job = crate::winproc::child_job(&child).expect("shell_cmd must own its process group");
+        let mut out = child.stdout.take().unwrap();
+        let mut line = String::new();
+        {
+            use tokio::io::AsyncBufReadExt;
+            tokio::io::BufReader::new(&mut out).read_line(&mut line).await.unwrap();
+        }
+        let grandchild: u32 = line.trim().parse().expect("grandchild pid");
+        assert!(crate::winproc::process_alive(grandchild));
+        stop_child(&mut child, Some(&job)).await;
+        assert!(child.try_wait().expect("try_wait").is_some(), "direct shell child must be reaped");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while crate::winproc::process_alive(grandchild) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(
+            !crate::winproc::process_alive(grandchild),
+            "stop_child left grandchild pid {grandchild} running"
+        );
     }
 }

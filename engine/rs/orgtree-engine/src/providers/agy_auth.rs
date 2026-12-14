@@ -614,6 +614,7 @@ pub fn configure(cmd: &mut Command) {
         .env_remove("AGY_CLI_CDE_AUTH_ACTION")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     crate::winproc::no_window(cmd);
+    crate::winproc::own_group(cmd);
 }
 
 #[nolog]
