@@ -2444,6 +2444,15 @@ mod builder_stack_tests {
         let old="`user` and `@net:` receive uploaded copies, and `@org:` attachments are unsupported";
         assert!(files.as_str().unwrap().contains(old));
         *files=serde_json::json!(files.as_str().unwrap().replace(old,"`user`, `@net:` and `@org:` receive copies"));
+        // USER 2026-12-13 17:01:30Z m5e6b3eefa5b3 (docket retire-the-request-message-kind-mail-hub-rejects):
+        // kind="request" is retired; orgtree_message offers only ["message", "question"] and drops the request note.
+        let kind = &mut message["inputSchema"]["properties"]["metadata"]["properties"]["kind"];
+        assert_eq!(*kind, json!({
+            "type": "string",
+            "enum": ["message", "question", "request"],
+            "description": "request is displayed as a request and otherwise treated as a message"
+        }));
+        *kind = json!({ "type": "string", "enum": ["message", "question"] });
         // Approved description-only trim; compare schemas and order unchanged.
         for (name, description) in [
             ("orgtree_work", "Docket by slug; read Guide first. Objective: problem/solution then scope. Updates claim ownership unless owner=current holder; supply lists or revision-checked keep/append. Add participants before assignment/review. Blocked/dropped need reasons. Review=agents; ask(work_item)=user questions. Delete permanent/restricted; prefer archive/drop.\nGuide: orgtree-tool-work."),
