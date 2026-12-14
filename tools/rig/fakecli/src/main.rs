@@ -23,6 +23,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{json, Map, Value};
 
 mod agy;
+mod agy_acp;
 mod codex;
 mod muse;
 mod acp;
@@ -1144,6 +1145,8 @@ fn main() {
     let version = matches!(raw.first().map(String::as_str), Some("--version") | Some("-v"));
     let code = if stem == "agy" && raw.is_empty() && std::env::var("AGY_CLI_CDE_AUTH_ACTION").as_deref() == Ok("check") {
         agy::auth_check()
+    } else if stem == "agy" && raw.first().map(String::as_str) == Some("acp") {
+        agy_acp::run(&raw)
     } else if stem == "agy" && agy::background_control(&raw) {
         0
     } else if raw.first().map(String::as_str) == Some("acp") {
@@ -1162,7 +1165,8 @@ fn main() {
         if let Some(ms) = delay {
             std::thread::sleep(Duration::from_millis(ms));
         }
-        println!("{}", match stem.as_str() { "codex" => codex::VERSION, "agy" => agy::VERSION, s if s.starts_with("muse") => muse::VERSION, _ => VERSION });
+        let agy_ver = agy::version_string();
+        println!("{}", match stem.as_str() { "codex" => codex::VERSION, "agy" => agy_ver.as_str(), s if s.starts_with("muse") => muse::VERSION, _ => VERSION });
         0
     } else if stem == "agy" {
         agy::run(&raw)

@@ -36,14 +36,52 @@ use super::{iso_now, now_ms, pick_for};
 
 pub const VERSION: &str = "1.99.0 (Antigravity fake)";
 
-fn auth_fixture() -> (Option<PathBuf>, Value) {
+pub fn version_string() -> String {
+    let (_, v) = auth_fixture();
+    if let Some(ver) = v["version"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        if ver.contains(' ') {
+            ver.to_string()
+        } else {
+            format!("{ver} (Antigravity fake)")
+        }
+    } else {
+        VERSION.to_string()
+    }
+}
+
+pub(super) fn auth_fixture() -> (Option<PathBuf>, Value) {
     let dir = std::env::var("ORGTREE_FAKECLI_DIR").ok().map(PathBuf::from);
     let value = dir.as_ref().and_then(|d| std::fs::read(d.join("agy-auth.json")).ok())
         .and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(json!({}));
     (dir, value)
 }
 
-fn auth_log(kind: &str) {
+pub(super) fn session_store_dir(dir: Option<&Path>, cwd: &Path) -> PathBuf {
+    match dir {
+        Some(d) => d.join("agy-sessions"),
+        None => cwd.join(".agy-fake-sessions"),
+    }
+}
+
+pub(super) fn record_print_session(dir: Option<&Path>, cwd: &Path, sid: &str, prompt: &str, reply: &str) {
+    let store = session_store_dir(dir, cwd);
+    let _ = std::fs::create_dir_all(&store);
+    let path = store.join(format!("{sid}.json"));
+    let mut doc = super::load_json(&path).unwrap_or_else(|| json!({
+        "sessionId": sid,
+        "cwd": cwd.to_string_lossy(),
+        "history": []
+    }));
+    if let Some(arr) = doc["history"].as_array_mut() {
+        arr.push(json!({"role": "user", "text": prompt}));
+        if !reply.is_empty() {
+            arr.push(json!({"role": "assistant", "text": reply}));
+        }
+    }
+    super::save_json(&path, &doc);
+}
+
+pub(super) fn auth_log(kind: &str) {
     let (dir, _) = auth_fixture();
     if let Some(dir) = dir {
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("agy-auth-calls.jsonl")) {
@@ -249,13 +287,13 @@ impl Drop for Mcp {
 }
 
 /// One hook command from `.agents/hooks.json`.
-struct Hook {
-    event: String,
-    matcher: String,
-    command: String,
+pub(super) struct Hook {
+    pub(super) event: String,
+    pub(super) matcher: String,
+    pub(super) command: String,
 }
 
-fn load_hooks(cwd: &Path) -> Vec<Hook> {
+pub(super) fn load_hooks(cwd: &Path) -> Vec<Hook> {
     let Some(doc) = std::fs::read(cwd.join(".agents").join("hooks.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok())
     else {
         return Vec::new();
@@ -502,6 +540,7 @@ fn run_turn(agy: &Agy, hooks: &[Hook], mcp: &mut Option<Mcp>, prompt: &str, firs
         result["response"] = json!(turn.text);
     }
     result["conversation_id"] = json!(agy.conversation);
+    record_print_session(agy.dir.as_deref(), &agy.cwd, &agy.conversation, prompt, &turn.text);
     agy.emit(json!({ "event": "result", "result": result }));
     agy.log("turn_end", json!({ "script": script, "status": result["status"], "ms": started.elapsed().as_millis() as u64 }));
     if hang_after_result {
