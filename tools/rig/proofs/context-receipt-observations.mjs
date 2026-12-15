@@ -1,3 +1,4 @@
+import { SEED_SETTLE_TIMEOUT } from '../seed-settle.mjs'
 import { Proof } from '../proof.mjs'
 
 export function setup() {
@@ -43,13 +44,15 @@ export default async function (rig) {
   }
   rig.scenario({ agents, default: { turns: [{ steps: [{ text: 'Ready.' }] }] } })
 
-  async function inspect(lane, c, name, expected, again = false) {
+  // This fixture starts with no seeded agents, so the first hired turn bears
+  // the Session 0 sign-in helper grace (60 s) before launching its fake CLI.
+  async function inspect(lane, c, name, expected, again = false, first = false) {
     const text = marker(name, again)
     const route = `/api/orgs/${rig.org}/nodes/${name}/chat?last=60`
     await rig.waitFor(async () => {
       const chat = await rig.api('GET', route)
       return chat.busy && chat.messages.some(row => row.role === 'assistant' && row.text === text)
-    }, { what: `${name} receipt processed during turn`, timeout: 20000, every: 100 })
+    }, { what: `${name} receipt processed during turn`, timeout: first ? SEED_SETTLE_TIMEOUT : 20000, every: 100 })
     // Let the actor's bounded one-second coalescer settle while the fake
     // protocol remains parked. This is not waiting for the expected value.
     await new Promise(resolve => setTimeout(resolve, 1100))
@@ -71,12 +74,14 @@ export default async function (rig) {
       { output: last.toks, input: last.input_tokens, cached: last.cache_read })
   }
 
+  let first = true
   for (const lane of ['muse', 'agy']) for (const c of cases) {
     const name = lane + c.id
     await rig.op({ op: 'hire', name, tier: lane === 'muse' ? 'wonder' : 'flash', title: 'Synthetic receipt control' })
     // A user-created hire waits for its first message before admission.
     await rig.userMail(name, 'FIRST-RECEIPT')
-    await inspect(lane, c, name, typeof c.input === 'number' ? c.input : null)
+    await inspect(lane, c, name, typeof c.input === 'number' ? c.input : null, false, first)
+    first = false
   }
   for (const lane of ['muse', 'agy']) {
     const name = lane + 'positive'
