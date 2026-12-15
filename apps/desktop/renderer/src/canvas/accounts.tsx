@@ -1042,6 +1042,7 @@ export function AccountsPanel({ toast, close, initialTab, target }: {
         {/* Each account row carries its own active checkbox (user 2026-10-06);
             the native subscription's is the provider's subscription switch. */}
         <AccountRegistrySection provider={p.id as AccountProvider} registry={registry} toast={toast}
+          cliVersion={p.status.version}
           native={{ installed: p.status.installed, connected: p.status.connected, email: p.status.email,
             active: lanes.subscription_inference?.[p.id] === undefined ? undefined : lanes.subscription_inference[p.id] !== false,
             busy, onActive: v => changeLane(setSubscriptionInferenceEnabled, p.id, v),
@@ -1256,5 +1257,5 @@ export function AccountsPanel({ toast, close, initialTab, target }: {
     <SettingsTabPanel id="shortcuts" idBase="app-settings" active={tab === 'shortcuts'}>
       <ShortcutsSettings />
     </SettingsTabPanel>
-  </PinFrame>{addAccount && <AddAccountDialog key={addAccount} provider={addAccount} onAdded={registry.reload} close={() => setAddAccount(null)} />}</>
+  </PinFrame>{addAccount && <AddAccountDialog key={addAccount} provider={addAccount} cliVersion={providers?.find(p => p.id === addAccount)?.status.version} onAdded={registry.reload} close={() => setAddAccount(null)} />}</>
 }

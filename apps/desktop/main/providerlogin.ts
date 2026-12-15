@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { mkdirSync } from 'node:fs'
 import { execFile as hostExecFile } from './probe-host'
 import { open, unlink } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
@@ -141,8 +142,86 @@ type Taskkill = (cmd: string, args: string[], done: () => void) => void
 let taskkill: Taskkill = (cmd, args, done) => hostExecFile(cmd, args, { windowsHide: true, timeout: 5000 }, () => done())
 export function _setTaskkillForTests(fn: Taskkill): void { taskkill = fn }
 
-function launchAntigravityTerminal(exe: string): { started: boolean; error?: string } {
-  return launchTerminal(exe, [], undefined, { provider: 'antigravity', exe })
+const MIN_AGY_MULTI_ACCOUNT_VERSION: readonly [number, number, number] = [1, 5, 30]
+
+export function agyMultiAccountSupported(version?: string | null): boolean {
+  if (!version) return false
+  const parts = version.split(/[^0-9]+/).filter(Boolean).slice(0, 3).map(Number)
+  if (parts.length < 3 || parts.some(n => !Number.isFinite(n))) return false
+  const [a, b, c] = parts
+  const [ma, mb, mc] = MIN_AGY_MULTI_ACCOUNT_VERSION
+  return a > ma || (a === ma && (b > mb || (b === mb && c >= mc)))
+}
+
+function isAgyProfileScrubbedKey(key: string): boolean {
+  const up = key.toUpperCase()
+  return up.startsWith('AGY_')
+    || up.startsWith('ANTIGRAVITY_')
+    || up.startsWith('JETSKI_')
+    || up.startsWith('GEMINI_')
+    || up.startsWith('GOOGLE_')
+    || up === 'VSCODE_APPDATA'
+    || up === 'VSCODE_PORTABLE'
+    || up === 'BROWSER'
+    || up === 'USERPROFILE'
+    || up === 'HOME'
+    || up === 'HOMEDRIVE'
+    || up === 'HOMEPATH'
+    || up === 'APPDATA'
+    || up === 'LOCALAPPDATA'
+}
+
+function buildIsolatedAgyEnv(profileDir: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {}
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v === undefined || isAgyProfileScrubbedKey(k)) continue
+    env[k] = v
+  }
+  env.AGY_CLI_DISABLE_AUTO_UPDATE = 'true'
+  env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = 'true'
+  env.USERPROFILE = profileDir
+  env.HOME = profileDir
+  env.APPDATA = path.join(profileDir, 'appdata', 'roaming')
+  env.LOCALAPPDATA = path.join(profileDir, 'appdata', 'local')
+  if (process.platform === 'win32') {
+    const m = /^([A-Za-z]:)(.*)$/.exec(profileDir)
+    if (m) {
+      env.HOMEDRIVE = m[1]
+      env.HOMEPATH = m[2].replace(/\//g, '\\') || '\\'
+    }
+  } else {
+    env.XDG_CONFIG_HOME = path.join(profileDir, 'xdg', 'config')
+    env.XDG_DATA_HOME = path.join(profileDir, 'xdg', 'data')
+    env.XDG_STATE_HOME = path.join(profileDir, 'xdg', 'state')
+    env.XDG_CACHE_HOME = path.join(profileDir, 'xdg', 'cache')
+  }
+  return env
+}
+
+function launchAntigravityTerminal(exe: string, profileDir?: string, version?: string | null): { started: boolean; error?: string } {
+  if (!profileDir) {
+    return launchTerminal(exe, [], undefined, { provider: 'antigravity', exe })
+  }
+  if (!agyMultiAccountSupported(version)) {
+    const found = version?.trim() ? ` (found ${version.trim()})` : ''
+    return {
+      started: false,
+      error: `Secondary Antigravity accounts require Antigravity CLI 1.5.30 or newer${found}. Update the Antigravity CLI or use an API key.`,
+    }
+  }
+  const geminiDir = path.join(profileDir, '.gemini')
+  try {
+    mkdirSync(path.join(geminiDir, 'antigravity-cli'), { recursive: true })
+    mkdirSync(path.join(profileDir, 'appdata', 'roaming'), { recursive: true })
+    mkdirSync(path.join(profileDir, 'appdata', 'local'), { recursive: true })
+  } catch { /* verifyProfileWritable already ran; best-effort layout */ }
+  const env = buildIsolatedAgyEnv(profileDir)
+  return launchTerminal(
+    exe,
+    ['acp', '--login', '--app-data-dir', 'antigravity-cli', '--gemini-dir', geminiDir],
+    env,
+    { provider: 'antigravity', profileDir, exe },
+  )
 }
 
 /** Muse's sign-in, `muse login`, shows a code the user approves in the
@@ -191,6 +270,17 @@ export interface TerminalUnsupportedOptions {
 }
 
 export function terminalUnsupportedError(opts?: TerminalUnsupportedOptions): string {
+  if (opts?.provider === 'antigravity' && opts.profileDir) {
+    const profileDir = opts.profileDir
+    const exe = opts.exe?.trim() ?? ''
+    const hasControl = /[\r\n\0]/.test(profileDir) || /[\r\n\0]/.test(exe)
+    if (!exe || hasControl) {
+      return 'Signing in a managed Antigravity profile from a terminal is not supported on this platform yet.'
+    }
+    const platform = opts.platform ?? process.platform
+    const geminiDir = platform === 'win32' ? path.win32.join(profileDir, '.gemini') : path.posix.join(profileDir, '.gemini')
+    return `Opening a sign-in terminal is only supported on Windows. For this managed Antigravity profile, run in your own terminal: env -u GEMINI_API_KEY -u GOOGLE_API_KEY -u JETSKI_OAUTH_TOKEN AGY_CLI_DISABLE_AUTO_UPDATE=true AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true HOME=${shellQuotePosix(profileDir)} ${shellQuotePosix(exe)} acp --login --app-data-dir antigravity-cli --gemini-dir ${shellQuotePosix(geminiDir)} — then click Refresh.`
+  }
   if (opts?.provider === 'muse' && opts.profileDir) {
     const profileDir = opts.profileDir
     const exe = opts.exe?.trim() ?? ''
@@ -223,7 +313,7 @@ function launchTerminal(
   }
 }
 
-interface ProviderRow { id: string; status: { installed?: boolean; path?: string | null; connected?: boolean } }
+interface ProviderRow { id: string; status: { installed?: boolean; path?: string | null; connected?: boolean; version?: string | null } }
 async function fetchProviders(
   engineOrigin: string, engineToken: string, force = false, cancelSignal?: AbortSignal,
   forceProvider?: Door['apiId'],
@@ -532,7 +622,8 @@ export async function startProviderLogin(
     }
     if (provider === 'antigravity' || provider === 'muse') {
       const launch = provider === 'muse'
-        ? launchMuseTerminal(exe, opts?.profileDir) : launchAntigravityTerminal(exe)
+        ? launchMuseTerminal(exe, opts?.profileDir)
+        : launchAntigravityTerminal(exe, opts?.profileDir, row?.status.version)
       if (!launch.started) {
         return failed({ phase: 'error', ok: false, timedOut: false, output: '', ageMs: 0, started: false, error: launch.error })
       }

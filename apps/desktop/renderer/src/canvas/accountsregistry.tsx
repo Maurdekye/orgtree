@@ -201,6 +201,19 @@ const LABELS: Record<AccountProvider, string> = { claude: 'Claude', openai: 'Cod
   muse: 'Muse' }
 const ANTIGRAVITY_ACCOUNT_PROFILE_ISSUE =
   'https://github.com/google-antigravity/antigravity-cli/issues/381'
+const MIN_AGY_MULTI_ACCOUNT_VERSION: readonly [number, number, number] = [1, 5, 30]
+
+/** Antigravity CLI >= 1.5.30 supports isolated file-based secondary accounts
+ *  (probe 2026-12-14). Unknown or older versions keep the measured one-sign-in
+ *  notice and API-key-only flow. */
+export function agyMultiAccountSupported(version?: string | null): boolean {
+  if (!version) return false
+  const parts = version.split(/[^0-9]+/).filter(Boolean).slice(0, 3).map(Number)
+  if (parts.length < 3 || parts.some(n => !Number.isFinite(n))) return false
+  const [a, b, c] = parts
+  const [ma, mb, mc] = MIN_AGY_MULTI_ACCOUNT_VERSION
+  return a > ma || (a === ma && (b > mb || (b === mb && c >= mc)))
+}
 /** The measured limit (docket antigravity-multi-account-support-via-isolated-p,
  *  two user-approved probes on Antigravity CLI 1.3.5, 2026-10-16): AGY keeps
  *  its sign-in in the Windows Credential Manager under one fixed entry, so a
@@ -288,10 +301,11 @@ const signInText = (auth: string | undefined) => auth === 'authenticated' ? 'Sig
 
 const INACTIVE_NOTE = 'Inactive: its agents wait until it is active again or they move to another account.'
 
-export function AccountRegistrySection({ provider, registry, toast, native }: {
-  provider: AccountProvider; registry: AccountRegistry; toast: ToastFn; native?: NativeLogin
+export function AccountRegistrySection({ provider, registry, toast, native, cliVersion }: {
+  provider: AccountProvider; registry: AccountRegistry; toast: ToastFn; native?: NativeLogin; cliVersion?: string | null
 }) {
   const windowsHost = useIsWindowsHost()
+  const agyMulti = provider === 'google' && agyMultiAccountSupported(cliVersion)
   const [busy, setBusy] = useState<string | null>(null)
   const setActive = async (row: AccountRow, active: boolean) => {
     setBusy(row.id)
@@ -366,6 +380,7 @@ export function AccountRegistrySection({ provider, registry, toast, native }: {
       const keyRow = row.mode === 'apikey'
       const login: LoginProvider | null = row.credential.kind === 'token' || keyRow ? null
         : provider === 'claude' ? 'claude' : provider === 'openai' ? 'codex'
+          : provider === 'google' && agyMulti && !row.ambient ? 'antigravity'
           // a Muse API-key row has no sign-in; a managed one runs `muse login`
           : provider === 'muse' && row.mode !== 'apikey' ? 'muse' : null
       const who = accountIdentity(accountDisplayId(row), row.identity?.email, row.mode === 'apikey')
@@ -406,18 +421,20 @@ export function AccountRegistrySection({ provider, registry, toast, native }: {
         </div>
         <AccountMarks row={row} toast={toast} />
         {row.origin_org && <div className="dim">Available only to {row.origin_org}</div>}
-        {provider === 'google' && row.mode !== 'apikey' && !row.ambient &&
+        {provider === 'google' && !agyMulti && row.mode !== 'apikey' && !row.ambient &&
           <div className="dim account-note agy-one-signin">{windowsHost ? ANTIGRAVITY_ONE_SIGNIN_ROW : ANTIGRAVITY_ONE_SIGNIN_ROW_NON_WINDOWS}</div>}
       </div>
     })}
   </div>
 }
 
-export function AddAccountDialog({ provider, onAdded, close }: {
-  provider: AccountProvider; onAdded: () => Promise<void>; close: () => void
+export function AddAccountDialog({ provider, onAdded, close, cliVersion }: {
+  provider: AccountProvider; onAdded: () => Promise<void>; close: () => void; cliVersion?: string | null
 }) {
   const windowsHost = useIsWindowsHost()
+  const agyMulti = provider === 'google' && agyMultiAccountSupported(cliVersion)
   const [path, setPath] = useState('')
+  const [copyCreds, setCopyCreds] = useState(true)
   const [key, setKey] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -428,16 +445,27 @@ export function AddAccountDialog({ provider, onAdded, close }: {
       || (kind === 'apikey' && !key.trim())) return
     lock.current = true; setBusy(true); setError('')
     try {
-      await req('/api/accounts', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      const created = await req<{ id?: string; account?: { credential?: { path?: string } } }>('/api/accounts', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ provider, kind,
-          ...(kind === 'imported' ? { path: path.trim() } : {}),
-          ...(kind === 'apikey' ? { key: key.trim() } : {}) }) })
+          ...(kind === 'imported' ? { path: path.trim(), ...(provider === 'google' ? { copy: copyCreds } : {}) } : {}),
+          ...(kind === 'apikey' ? { key: key.trim() } : {}) }),
+      })
       // ⚠ THE KEY LEAVES THE RENDERER'S HANDS HERE and is never read back:
       // the server stores it and echoes only a reference. Clearing the field
       // keeps the one copy we held from sitting in component state after the
       // dialog has done its job.
       setKey('')
       await onAdded()
+      if (provider === 'google' && kind === 'managed' && agyMulti) {
+        const profileDir = created?.account?.credential?.path
+        const desk = (window as unknown as {
+          orgtreeDesktop?: { startProviderLogin?: (p: LoginProvider, opts?: { profileDir?: string; accountId?: string }) => Promise<unknown> }
+        }).orgtreeDesktop
+        if (profileDir && typeof desk?.startProviderLogin === 'function') {
+          void desk.startProviderLogin('antigravity', { profileDir, accountId: created?.id })
+        }
+      }
       close()
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not add account') }
     finally { lock.current = false; setBusy(false) }
@@ -452,7 +480,7 @@ export function AddAccountDialog({ provider, onAdded, close }: {
   return <PinFrame kind="add-secondary-account" title={`Add ${LABELS[provider]} account`} panel="settings add-account-dialog"
     close={dismiss} onEsc={dismiss} closable={!busy} pinnable={false} dialogLabel={`Add secondary ${LABELS[provider]} account`}>
     <h3>Add secondary {LABELS[provider]} account</h3>
-    {provider === 'google' ? (
+    {provider === 'google' && !agyMulti ? (
       <section className="account-add-option account-upstream-note">
         <h4>A second Antigravity subscription is not possible yet</h4>
         {(windowsHost ? ANTIGRAVITY_ONE_SIGNIN : ANTIGRAVITY_ONE_SIGNIN_NON_WINDOWS).map(text => <p key={text} className="dim">{text}</p>)}
@@ -461,7 +489,23 @@ export function AddAccountDialog({ provider, onAdded, close }: {
           Track Antigravity CLI account-profile support (issue #381)
         </a>
       </section>
-    ) : <>
+    ) : provider === 'google' ? <>
+      <section className="account-add-option">
+        <h4>Sign in with Google</h4>
+        <p className="dim">Create an isolated Antigravity profile with file-based token storage so your default Google sign-in stays untouched, then sign in with a different Google account.</p>
+        <button disabled={busy} onClick={() => { void create('managed') }}>Sign in with Google</button>
+      </section>
+      <section className="account-add-option">
+        <h4>Import a profile folder</h4>
+        <p className="dim">Adopt an existing isolated Antigravity folder containing <code>.gemini/antigravity-cli/antigravity-oauth-token</code>. Must be signed in as a different Google account from your default.</p>
+        <label>Profile folder<input data-streamer-field="path" aria-label="Profile folder" value={path} disabled={busy} onChange={e => setPath(e.target.value)} /></label>
+        <label className="account-copy-check"><input type="checkbox" checked={copyCreds} disabled={busy} onChange={e => setCopyCreds(e.target.checked)} /> Copy credentials into Orgtree's profiles folder</label>
+        <div className="account-management">
+          <button disabled={busy} onClick={() => { void browse() }}>Browse...</button>
+          <button disabled={busy || !path.trim()} onClick={() => { void create('imported') }}>Import folder</button>
+        </div>
+      </section>
+    </> : <>
       <section className="account-add-option">
         <h4>Create a managed account</h4>
         <p className="dim">Create a separate profile for this account, then sign in.</p>
