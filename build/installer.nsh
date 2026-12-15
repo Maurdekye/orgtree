@@ -2041,6 +2041,16 @@ orgtreeSilentElevateDone:
   WriteRegStr SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" OrgtreeUpgradeMetadata "1"
   WriteRegStr SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" OrgtreeUpgradeMetadata "1"
   !ifndef ORGTREE_DEV_CHANNEL
+  # Register .mailhub-invite under OpenWithProgids so Orgtree appears in
+  # "Open with" and opens double-clicked invite files without forcing or
+  # overwriting the OS default (USER 2026-12-15 mee4bf758c437).
+  WriteRegStr SHELL_CONTEXT "Software\Classes\Orgtree.MailhubInvite" "" "Mail hub invite"
+  WriteRegStr SHELL_CONTEXT "Software\Classes\Orgtree.MailhubInvite\DefaultIcon" "" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
+  WriteRegStr SHELL_CONTEXT "Software\Classes\Orgtree.MailhubInvite\shell\open\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "%1"'
+  WriteRegStr SHELL_CONTEXT "Software\Classes\.mailhub-invite\OpenWithProgids" "Orgtree.MailhubInvite" ""
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
+  !endif
+  !ifndef ORGTREE_DEV_CHANNEL
   ${if} $installMode == "all"
     StrCpy $OrgBootAction "Commit"
     nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\register-boot-engine.ps1" -Action Commit -InstallMode all -InstallDir "$INSTDIR"'
@@ -2076,6 +2086,11 @@ orgtreeSilentElevateDone:
     # Silent un.onInit runs before initMultiUser. Check here with known mode.
     Call un.checkAppRunning
   ${endif}
+  ${unless} ${isUpdated}
+    DeleteRegValue SHELL_CONTEXT "Software\Classes\.mailhub-invite\OpenWithProgids" "Orgtree.MailhubInvite"
+    DeleteRegKey SHELL_CONTEXT "Software\Classes\Orgtree.MailhubInvite"
+    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
+  ${endunless}
   !endif
 !macroend
 !endif

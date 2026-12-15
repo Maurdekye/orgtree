@@ -28,6 +28,14 @@ module.exports = {
     hardenedRuntime: false,
     gatekeeperAssess: false,
     artifactName: 'Orgtree-${version}-${arch}.${ext}',
+    fileAssociations: [
+      {
+        ext: 'mailhub-invite',
+        name: 'Mail hub invite',
+        role: 'Viewer',
+        rank: 'Alternate',
+      },
+    ],
   },
   dmg: { writeUpdateInfo: false },
   publish: null,

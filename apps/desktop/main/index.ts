@@ -95,7 +95,7 @@ import { readRemotes, remoteAliases, REMOTE_WINDOW_REFUSAL } from './remotes'
 import { taskbarOrgs, taskbarTarget, taskbarTasks, taskbarAttentionItems, type TaskbarAttentionItem, type TaskbarOrg, type TaskbarTarget } from './jumplist'
 import { isOrgtreeLinkArg, registerOrgtreeScheme } from './orgtree-link'
 import { inviteFilePathFromArgv, isInviteFileArg, readInviteFilePayload } from './invite-file'
-import { registerLinuxOrgtreeApp, registerLinuxOrgtreeScheme } from './orgtree-link-linux'
+import { registerLinuxInviteFile, registerLinuxOrgtreeApp, registerLinuxOrgtreeScheme } from './orgtree-link-linux'
 import type { VisualTheme, PresetVisualTheme } from '../../../packages/contracts/visual-theme'
 import { hasInstallerUpgradeRequest } from './installer-upgrade'
 import { readRunAsAdministrator, writeRunAsAdministrator } from './runasadmin'
@@ -198,6 +198,7 @@ if (single && !installerUpgradeRequested) {
     // Linux: its own handler entry, and the default only when nothing else is (main/orgtree-link-linux.ts).
     const linux = registerLinuxOrgtreeScheme({ platform: process.platform, isPackaged: app.isPackaged, home: os.userInfo().homedir, version: app.getVersion(), execPath: process.execPath, env: process.env })
     if (linux.default === 'other') console.warn(`orgtree:// links stay with ${linux.other}: Orgtree left that default alone`)
+    registerLinuxInviteFile({ platform: process.platform, isPackaged: app.isPackaged, home: os.userInfo().homedir, version: app.getVersion(), execPath: process.execPath, env: process.env })
   } catch (error) { console.warn('The orgtree:// link scheme could not be registered', error) }
   // Linux extract-and-run AppImage: create or repair our visible orgtree.desktop (and icon if missing).
   try {

@@ -22,6 +22,9 @@ import { appImageExtracted } from './engine-runtime'
 
 export const LINK_ENTRY = 'dev.orgtree.link.desktop'
 export const LINK_MIME = 'x-scheme-handler/orgtree'
+export const INVITE_ENTRY = 'dev.orgtree.mailhub-invite.desktop'
+export const INVITE_MIME = 'application/vnd.orgtree.mailhub-invite+json'
+export const INVITE_MIME_XML = 'orgtree-mailhub-invite.xml'
 export const APP_ENTRY = 'orgtree.desktop'
 const APP_ICON_REL = path.join('icons', 'hicolor', '256x256', 'apps', 'orgtree.png')
 const DEFAULTS = '[Default Applications]'
@@ -464,4 +467,60 @@ export function registerLinuxOrgtreeApp(o: LinuxAppEntryInputs): LinuxAppEntryRe
 
   const icon = installIconIfMissing(dataHome, o.iconSource, o)
   return { entry: entryStatus, icon }
+}
+
+/** Shared-mime-info XML associating `*.mailhub-invite` with `INVITE_MIME`. */
+export function inviteMimeXmlText(): string {
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">',
+    `  <mime-type type="${INVITE_MIME}">`,
+    '    <comment>Mail hub invite</comment>',
+    '    <sub-class-of type="application/json"/>',
+    '    <glob pattern="*.mailhub-invite"/>',
+    '  </mime-type>',
+    '</mime-info>',
+    '',
+  ].join('\n')
+}
+
+/** Desktop handler entry for `.mailhub-invite` files (Open With without forcing default). */
+export function inviteEntryText(o: { program: string; extracted: boolean; version: string }): string {
+  const exec = `${o.extracted ? 'env APPIMAGE_EXTRACT_AND_RUN=1 NO_CLEANUP=1 ' : ''}${desktopExecArg(o.program)} %f`
+  return [
+    '[Desktop Entry]',
+    'Type=Application',
+    'Name=Orgtree',
+    'NoDisplay=true',
+    `Exec=${exec}`,
+    `MimeType=${INVITE_MIME};`,
+    `X-Orgtree-Version=${o.version.replace(/[^0-9A-Za-z.+-]/g, '')}`,
+    '',
+  ].join('\n')
+}
+
+/** Register `.mailhub-invite` on Linux as an Open With handler without touching
+ *  `mimeapps.list` defaults, so Orgtree and Hubchat coexist cleanly and the OS
+ *  chooses the default (USER 2026-12-15 mee4bf758c437). */
+export function registerLinuxInviteFile(o: LinuxLinkInputs): { entry: 'written' | 'current' | 'skipped'; mime: 'written' | 'current' | 'skipped' } {
+  const skipped = { entry: 'skipped' as const, mime: 'skipped' as const }
+  if (o.platform !== 'linux' || !o.isPackaged || !o.home) return skipped
+  if (o.env.ORGTREE_V2_DATA || o.env.ORGTREE_V2_PROFILE) return skipped
+  if (o.env.HOME && !sameFolder(o.env.HOME, o.home)) return skipped
+  const owned = ownAppImage(o.execPath, o.env)
+  const program = owned ? owned.program : o.execPath
+  const extracted = owned ? owned.extracted : false
+  if (desktopExecArg(program) === null) return skipped
+  const dataHome = xdg(o.env.XDG_DATA_HOME, path.join(o.home, '.local', 'share'))
+  const entryPath = path.join(dataHome, 'applications', INVITE_ENTRY)
+  const entryText = inviteEntryText({ program, extracted, version: o.version })
+  let entryCurrent = false
+  try { entryCurrent = fs.readFileSync(entryPath, 'utf8') === entryText } catch { /* not there yet */ }
+  if (!entryCurrent) writeAtomic(entryPath, entryText, o.makeTempPath)
+  const mimePath = path.join(dataHome, 'mime', 'packages', INVITE_MIME_XML)
+  const mimeText = inviteMimeXmlText()
+  let mimeCurrent = false
+  try { mimeCurrent = fs.readFileSync(mimePath, 'utf8') === mimeText } catch { /* not there yet */ }
+  if (!mimeCurrent) writeAtomic(mimePath, mimeText, o.makeTempPath)
+  return { entry: entryCurrent ? 'current' : 'written', mime: mimeCurrent ? 'current' : 'written' }
 }

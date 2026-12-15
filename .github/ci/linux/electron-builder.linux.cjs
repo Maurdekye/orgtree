@@ -38,6 +38,14 @@ module.exports = {
     executableName: 'orgtree',
     maintainer: 'Maurdekye <noreply@github.com>',
     artifactName: appImageName,
+    fileAssociations: [
+      {
+        ext: 'mailhub-invite',
+        name: 'Mail hub invite',
+        mimeType: 'application/vnd.orgtree.mailhub-invite+json',
+        role: 'Viewer',
+      },
+    ],
   },
   deb: {
     artifactName: 'orgtree_${version}_${arch}.${ext}',
