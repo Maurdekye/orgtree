@@ -783,3 +783,93 @@ test('native login validation accepts every implemented provider and rejects unk
   assert.equal((main.match(/asLoginProvider\(provider\)/g) ?? []).length, 4,
     'start, status, code and cancel all use the tested validator')
 })
+
+test('antigravity: secondary profile sign-in gates on CLI >= 1.5.30 and launches isolated acp --login with file token storage', async () => {
+  const profileDir = fs.mkdtempSync(path.join(temp, 'agy-profile-'))
+  // 1. Old CLI (< 1.5.30) refuses profile sign-in without spawning a terminal, while default stays unchanged.
+  const oldState = freshState()
+  oldState.antigravity.version = '1.5.29'
+  await new Promise(resolve => handle.server.close(resolve))
+  handle = await providersServer(oldState)
+  const rOld = await providerlogin.startProviderLogin(handle.origin, TOKEN, 'antigravity', { profileDir, accountId: 'google-2' })
+  assert.equal(rOld.phase, 'error')
+  assert.equal(rOld.ok, false)
+  assert.match(rOld.error ?? '', /1\.5\.30/)
+  assert.equal(antigravitySpawnCalls.length, 0)
+
+  // Unknown version also refuses profile sign-in.
+  oldState.antigravity.version = undefined
+  const rUnknown = await providerlogin.startProviderLogin(handle.origin, TOKEN, 'antigravity', { profileDir, accountId: 'google-2' })
+  assert.equal(rUnknown.phase, 'error')
+  assert.match(rUnknown.error ?? '', /1\.5\.30/)
+  assert.equal(antigravitySpawnCalls.length, 0)
+
+  // Default Antigravity login (no profileDir) still opens bare `agy` even on older CLI.
+  const rDefault = await providerlogin.startProviderLogin(handle.origin, TOKEN, 'antigravity')
+  assert.equal(rDefault.phase, 'done')
+  assert.equal(rDefault.ok, null)
+  assert.equal(antigravitySpawnCalls.length, 1)
+  assert.deepEqual(antigravitySpawnCalls[0].args.slice(-1), [ANTIGRAVITY_FIXTURE])
+  assert.equal(antigravitySpawnCalls[0].opts.env, undefined)
+
+  // 2. CLI >= 1.5.30 launches isolated `agy acp --login --app-data-dir antigravity-cli --gemini-dir <profileDir>\.gemini`.
+  antigravitySpawnCalls.length = 0
+  oldState.antigravity.version = '1.5.30'
+  const savedEnv = {
+    GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+    JETSKI_OAUTH_TOKEN: process.env.JETSKI_OAUTH_TOKEN,
+    VSCODE_APPDATA: process.env.VSCODE_APPDATA,
+    BROWSER: process.env.BROWSER,
+  }
+  process.env.GEMINI_API_KEY = 'ambient-gemini-key'
+  process.env.JETSKI_OAUTH_TOKEN = 'ambient-jetski-token'
+  process.env.VSCODE_APPDATA = 'C:\\ambient\\vscode'
+  process.env.BROWSER = 'ambient-browser'
+  try {
+    const rIso = await providerlogin.startProviderLogin(handle.origin, TOKEN, 'antigravity', { profileDir, accountId: 'google-2' })
+    assert.equal(rIso.phase, 'done')
+    assert.equal(rIso.ok, null)
+    assert.equal(antigravitySpawnCalls.length, 1)
+    const call = antigravitySpawnCalls[0]
+    assert.deepEqual(call.args.slice(3), [
+      ANTIGRAVITY_FIXTURE,
+      'acp',
+      '--login',
+      '--app-data-dir',
+      'antigravity-cli',
+      '--gemini-dir',
+      path.join(profileDir, '.gemini'),
+    ])
+    const env = call.opts.env
+    assert.ok(env, 'isolated Antigravity sign-in passes an explicit isolated env')
+    assert.equal(env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, 'true')
+    assert.equal(env.AGY_CLI_DISABLE_AUTO_UPDATE, 'true')
+    assert.equal(env.USERPROFILE, profileDir)
+    assert.equal(env.HOME, profileDir)
+    assert.equal(env.APPDATA, path.join(profileDir, 'appdata', 'roaming'))
+    assert.equal(env.LOCALAPPDATA, path.join(profileDir, 'appdata', 'local'))
+    assert.equal(env.GEMINI_API_KEY, undefined)
+    assert.equal(env.JETSKI_OAUTH_TOKEN, undefined)
+    assert.equal(env.VSCODE_APPDATA, undefined)
+    assert.equal(env.BROWSER, undefined)
+    if (process.platform === 'win32') {
+      assert.equal(env.HOMEDRIVE, path.win32.parse(profileDir).root.slice(0, 2))
+      assert.equal(env.HOMEPATH, profileDir.slice(2))
+    }
+  } finally {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+  }
+
+  // Non-Windows fallback message prints the exact isolated login command.
+  const unixMsg = providerlogin.terminalUnsupportedError({
+    provider: 'antigravity',
+    profileDir: '/tmp/agy-p2',
+    exe: '/usr/local/bin/agy',
+    platform: 'linux',
+  })
+  assert.match(unixMsg, /AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true/)
+  assert.match(unixMsg, /acp --login --app-data-dir antigravity-cli --gemini-dir '\/tmp\/agy-p2\/\.gemini'/)
+})

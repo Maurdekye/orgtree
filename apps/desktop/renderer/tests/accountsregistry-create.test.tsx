@@ -10,7 +10,7 @@ const account = (id: string, provider = 'claude', auth = 'authenticated') => ({
   identity: { email: id + '@example.test' }, auth, tint_ordinal: 1,
   standing: { auth, state: 'ready', marks: { fable: { until: 2000000000, provenance: 'observed' } } }, bound: [],
 })
-async function setup(t: TestContext, initial = [account('existing-claude'), account('existing-codex', 'openai')]) {
+async function setup(t: TestContext, initial = [account('existing-claude'), account('existing-codex', 'openai')], opts?: { agyVersion?: string | null }) {
   const oldFetch = globalThis.fetch
   const calls: { url: string; method: string; body: string }[] = []
   const notices: string[][] = []
@@ -20,7 +20,9 @@ async function setup(t: TestContext, initial = [account('existing-claude'), acco
     calls.push({ url: String(url), method, body: String(init?.body || '') })
     let body: unknown = {}
     if (String(url).endsWith('/providers')) body = { providers: ['claude', 'openai', 'google'].map((id,i) => ({
-      id, label: ['Claude', 'Codex', 'Antigravity'][i], cli: id, status: { installed: true, connected: true }, tiers: [], hire_enabled: true,
+      id, label: ['Claude', 'Codex', 'Antigravity'][i], cli: id,
+      status: { installed: true, connected: true, ...(id === 'google' && opts?.agyVersion !== undefined ? { version: opts.agyVersion } : {}) },
+      tiers: [], hire_enabled: true,
     })) }
     else if (String(url).endsWith('/identity')) body = { auth: 'unauthenticated' }
     else if (String(url) === '/api/host') body = { os: 'windows' }
@@ -183,3 +185,57 @@ test('refresh queries stable account id but reports its displayed label', async 
   assert.doesNotMatch(document.body.textContent!, /Could not load the account list/)
   assert.equal(lane('claude').querySelectorAll('.account-row').length, 2)  // the native sign-in (default) + the registry row — decision 41
  })
+
+test('Antigravity >= 1.5.30 offers Sign in with Google, profile import with copy-by-default, and API key', async t => {
+  const { calls } = await setup(t, [account('existing-claude')], { agyVersion: '1.5.30' })
+  await open('google')
+  const current = dialog()
+  assert.deepEqual([...current.querySelectorAll('section.account-add-option h4')].map(h => h.textContent), [
+    'Sign in with Google', 'Import a profile folder', 'Use an API key',
+  ])
+  assert.equal(current.querySelector('.account-upstream-link'), null, 'issue #381 block is gone on >= 1.5.30')
+  const copyBox = current.querySelector<HTMLInputElement>('input[type="checkbox"]')
+  assert.ok(copyBox && copyBox.checked === true, 'copy credentials checkbox defaults to checked')
+
+  // Sign in with Google creates a managed Antigravity profile and its row offers Sign in without the one-signin block note.
+  await inAct(async () => { button(current, 'Sign in with Google').click(); await flush() })
+  assert.deepEqual(JSON.parse(calls.find(c => c.url === '/api/accounts' && c.method === 'POST')!.body), { provider: 'google', kind: 'managed' })
+  assert.equal(dialog(), null)
+  const row = [...lane('google').querySelectorAll('.account-row')].find(r => r.textContent?.includes('new-google'))!
+  assert.ok(row, 'new Antigravity row rendered')
+  assert.ok(button(row, 'Sign in'), 'secondary Antigravity row offers Sign in on >= 1.5.30')
+  assert.equal(row.querySelector('.agy-one-signin'), null, 'old one-sign-in-only block note is absent on >= 1.5.30')
+
+  // Import a profile folder sends copy: true by default, and copy: false when unchecked.
+  await open('google')
+  await input('  C:/synthetic-probe/acct2-gemini  ')
+  await inAct(async () => { button(dialog(), 'Import folder').click(); await flush() })
+  assert.deepEqual(
+    JSON.parse(calls.filter(c => c.url === '/api/accounts' && c.method === 'POST').at(-1)!.body),
+    { provider: 'google', kind: 'imported', path: 'C:/synthetic-probe/acct2-gemini', copy: true },
+  )
+
+  await open('google')
+  const box2 = dialog().querySelector<HTMLInputElement>('input[type="checkbox"]')!
+  await inAct(async () => { box2.click(); await flush() })
+  assert.equal(box2.checked, false)
+  await input('C:/synthetic-probe/acct3-gemini')
+  await inAct(async () => { button(dialog(), 'Import folder').click(); await flush() })
+  assert.deepEqual(
+    JSON.parse(calls.filter(c => c.url === '/api/accounts' && c.method === 'POST').at(-1)!.body),
+    { provider: 'google', kind: 'imported', path: 'C:/synthetic-probe/acct3-gemini', copy: false },
+  )
+})
+
+test('Antigravity < 1.5.30 keeps the old one-sign-in message and API key only', async t => {
+  await setup(t, [account('google-2', 'google')], { agyVersion: '1.5.29' })
+  const sub = [...lane('google').querySelectorAll('.account-row')].find(r => r.textContent?.includes('google-2'))!
+  assert.ok(sub.querySelector('.agy-one-signin'), 'old CLI keeps the one-sign-in note on existing rows')
+  assert.equal(button(sub, 'Sign in'), undefined, 'old CLI does not offer secondary Sign in')
+  await open('google')
+  const current = dialog()
+  assert.deepEqual([...current.querySelectorAll('section.account-add-option h4')].map(h => h.textContent), [
+    'A second Antigravity subscription is not possible yet', 'Use an API key',
+  ])
+  assert.ok(current.querySelector('.account-upstream-link'), 'issue #381 link stays on < 1.5.30')
+})
