@@ -406,17 +406,11 @@ async fn run_with_cluster(
             eng.request_shutdown();
         });
     }
-    // Windows has no SIGINT path into stop_on_signals: give a standalone
-    // terminal run the same clean Ctrl+C shutdown Unix gets.
+    // Windows has no SIGINT/SIGTERM path into stop_on_signals: give a standalone
+    // terminal run the same clean console shutdown signals Unix gets.
     #[cfg(windows)]
     if engine.cfg.standalone {
-        let eng = engine.clone();
-        tokio::spawn(async move {
-            if tokio::signal::ctrl_c().await.is_ok() {
-                tracing::warn!("Ctrl+C received; shutting down");
-                eng.request_shutdown();
-            }
-        });
+        stop_on_console_signals(&engine);
     }
 
     let app = http::router(engine.clone());
@@ -454,9 +448,48 @@ async fn run_with_cluster(
             .with_graceful_shutdown(async move { shutdown.cancelled().await }).await?;
     }
     tracing::info!("engine stopping");
-    runtime::shutdown(&engine).await;
+    tokio::join!(runtime::shutdown(&engine), net::shutdown(&engine));
     mailhub::stop(&engine).await;
     Ok(())
+}
+
+/// Console Ctrl+C / Ctrl+Break / close / shutdown signals on Windows standalone
+/// runs, matching Unix `stop_on_signals` so graceful exits send `net::shutdown`
+/// and stop the hosted hub cleanly.
+#[cfg(windows)]
+#[nolog]
+fn spawn_console_signal<F>(engine: &Arc<Engine>, name: &'static str, fut: F)
+where
+    F: std::future::Future<Output = Option<()>> + Send + 'static,
+{
+    let eng = engine.clone();
+    tokio::spawn(async move {
+        if fut.await.is_some() {
+            tracing::warn!(signal = name, "console signal received; shutting down");
+            eng.request_shutdown();
+        }
+    });
+}
+
+#[cfg(windows)]
+#[logged]
+fn stop_on_console_signals(engine: &Arc<Engine>) {
+    match tokio::signal::windows::ctrl_c() {
+        Ok(mut s) => spawn_console_signal(engine, "Ctrl+C", async move { s.recv().await }),
+        Err(e) => tracing::warn!(signal = "Ctrl+C", error = %e, "cannot catch console signal"),
+    }
+    match tokio::signal::windows::ctrl_break() {
+        Ok(mut s) => spawn_console_signal(engine, "Ctrl+Break", async move { s.recv().await }),
+        Err(e) => tracing::warn!(signal = "Ctrl+Break", error = %e, "cannot catch console signal"),
+    }
+    match tokio::signal::windows::ctrl_close() {
+        Ok(mut s) => spawn_console_signal(engine, "CTRL_CLOSE", async move { s.recv().await }),
+        Err(e) => tracing::warn!(signal = "CTRL_CLOSE", error = %e, "cannot catch console signal"),
+    }
+    match tokio::signal::windows::ctrl_shutdown() {
+        Ok(mut s) => spawn_console_signal(engine, "CTRL_SHUTDOWN", async move { s.recv().await }),
+        Err(e) => tracing::warn!(signal = "CTRL_SHUTDOWN", error = %e, "cannot catch console signal"),
+    }
 }
 
 /// SIGTERM, SIGINT and SIGHUP stop the engine cleanly, as they stop the host

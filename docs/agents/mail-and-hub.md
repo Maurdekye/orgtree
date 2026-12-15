@@ -1,5 +1,13 @@
 # Mail and hub
 
+## Graceful shutdown offline presence signal (2026-12-15, 4.13.0)
+
+USER 2026-12-15 `mcdde184744a3` (@ticket:orgtree/orgs-go-offline-on-hubchat-at-once-when-orgtree-s): on a graceful Orgtree shutdown (desktop quit, restart/stop, updater/installer, `install_stop`, boot host/service stop, Unix signals, and Windows standalone `Ctrl+C`/`Ctrl+Break`/`CTRL_CLOSE`/`CTRL_SHUTDOWN`), orgs go offline immediately on Hubchat instead of waiting out the hub's 10 s hang-up grace (or 90 s presence window after a trailing poll/pass).
+
+- **Wire & hub capability (`net/presence.rs::Features.offline`, Mail hub 2.10.1 `POST /api/offline`):** `/healthz` advertises `"offline"`. Older hubs without `"offline"` receive zero extra traffic and keep their existing timeout.
+- **Engine shutdown (`net.rs::shutdown`, `net.rs::start`, `main.rs`):** `net::start` selects `pass(&eng)` against `eng.shutdown.cancelled()` so no trailing pass call can mark orgs seen again during shutdown. `main.rs` runs `tokio::join!(runtime::shutdown(&engine), net::shutdown(&engine))` before `mailhub::stop(&engine)`. `net::shutdown` immediately cancels all active hub pollers, skips safe-start/`ORGTREE_NET_OFFLINE=1`/rig-external/backed-off/token-held/non-`"offline"` hubs, and sends one batched `POST /api/offline` (space-separated `X-Org-Auth`, plus `X-Hub-Token` via `transport::send_for`) per eligible hub in parallel, strictly capped at `SHUTDOWN_OFFLINE_TIMEOUT` (1.5 s) with all errors ignored so shutdown is never delayed.
+- **Tests:** `net::offline_tests` (synthetic loopback hubs only; zero live hub writes).
+
 ## Which hub a plain message takes (2026-12-08, 4.10.x)
 
 - **Rule (`net.rs::pick_hub` -> `choose_hub`):** among the org's enabled hubs, in the org's order: a CONNECTED hub whose cached roster holds the peer; else any hub whose roster holds it (the message waits for a hub that can reach the peer rather than going where the peer is unknown); else a connected hub; else the first. The drain calls it on every pass, so a queued plain row moves to another hub as soon as the first one drops and comes back when it returns.

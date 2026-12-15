@@ -780,12 +780,19 @@ pub fn start(engine: &Arc<Engine>) {
     tokio::spawn(async move {
         loop {
             tokio::select! {
+                biased;
+                _ = eng.shutdown.cancelled() => break,
                 _ = eng.net.kick.notified() => {}
                 _ = tokio::time::sleep(Duration::from_secs(3)) => {}
-                _ = eng.shutdown.cancelled() => break,
             }
-            if let Err(e) = pass(&eng).await {
-                tracing::warn!(error = %format!("{e:#}"), "network mail pass failed");
+            tokio::select! {
+                biased;
+                _ = eng.shutdown.cancelled() => break,
+                r = pass(&eng) => {
+                    if let Err(e) = r {
+                        tracing::warn!(error = %format!("{e:#}"), "network mail pass failed");
+                    }
+                }
             }
         }
         for (_, (_, t)) in eng.net.pollers.pin().iter() {
@@ -797,14 +804,80 @@ pub fn start(engine: &Arc<Engine>) {
 /// Hard upper bound for best-effort `POST /api/offline` notifications on graceful shutdown.
 pub const SHUTDOWN_OFFLINE_TIMEOUT: Duration = Duration::from_millis(1500);
 
+/// Collect `(hub_address, space_separated_X-Org-Auth)` targets for reachable hubs
+/// that advertised the `offline` `/healthz` feature (Mail hub 2.10.1+).
+#[nolog]
+fn shutdown_targets(engine: &Engine) -> Vec<(String, String)> {
+    let parts = engine.net.parts.load_full();
+    let hosted = engine.hub.address.load_full();
+    let mut by_addr: std::collections::BTreeMap<String, (bool, Vec<String>)> = std::collections::BTreeMap::new();
+    for p in parts.iter() {
+        for (hid, addr) in &p.hubs {
+            if !p.registered.contains(hid) {
+                continue;
+            }
+            let entry = by_addr.entry(addr.clone()).or_default();
+            if engine.net.presence.features_read(p.org_id, hid).is_some_and(|f| f.offline) {
+                entry.0 = true;
+            }
+            let auth = p.auth();
+            if !entry.1.contains(&auth) {
+                entry.1.push(auth);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (addr, (supports_offline, auths)) in by_addr {
+        if !supports_offline || auths.is_empty() {
+            continue;
+        }
+        if crate::rig::active() && !(crate::rig::hub() && hosted.as_deref() == Some(&addr)) {
+            continue;
+        }
+        if backed_off(engine, &addr) || engine.net.tokens.is_held(&addr) {
+            continue;
+        }
+        out.push((addr, auths.join(" ")));
+    }
+    out
+}
+
 /// Best-effort graceful shutdown presence signal (Mail hub 2.10.1 `offline` feature).
+/// Cancels active hub pollers immediately and sends one batched `POST /api/offline`
+/// per reachable `"offline"`-capable hub in parallel, bounded by [`SHUTDOWN_OFFLINE_TIMEOUT`].
+/// Never returns an error and never delays shutdown past the timeout.
 #[logged]
 pub async fn shutdown(engine: &Arc<Engine>) {
     shutdown_with(engine, offline()).await;
 }
 
 #[nolog]
-async fn shutdown_with(_engine: &Arc<Engine>, _is_offline: bool) {}
+async fn shutdown_with(engine: &Arc<Engine>, is_offline: bool) {
+    for (_, (_, t)) in engine.net.pollers.pin().iter() {
+        t.cancel();
+    }
+    if is_offline {
+        return;
+    }
+    // Let cancelled poller tasks drop open sockets before or alongside POST /api/offline.
+    tokio::task::yield_now().await;
+    let targets = shutdown_targets(engine);
+    if targets.is_empty() {
+        return;
+    }
+    let futs = targets.into_iter().map(|(addr, auth)| {
+        let eng = engine.clone();
+        async move {
+            let req = HTTP
+                .post(format!("{addr}/api/offline"))
+                .timeout(SHUTDOWN_OFFLINE_TIMEOUT)
+                .header("X-Org-Auth", auth)
+                .json(&json!({}));
+            let _ = transport::send_for(&eng, req).await;
+        }
+    });
+    let _ = tokio::time::timeout(SHUTDOWN_OFFLINE_TIMEOUT, futures::future::join_all(futs)).await;
+}
 
 #[logged]
 async fn pass(engine: &Arc<Engine>) -> Result<()> {

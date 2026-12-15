@@ -317,8 +317,8 @@ fn a_hubs_features_are_named_as_its_healthz_names_them() {
 #[nolog]
 fn a_hubs_features_include_reactions() {
     assert_eq!(
-        Features { last_active: true, threads: true, client_kinds: true, thread_pictures: true, reactions: true, cancel_send: true, offline: false }.names(),
-        ["last_active", "threads", "client_kinds", "thread_pictures", "reactions", "cancel_send"]
+        Features { last_active: true, threads: true, client_kinds: true, thread_pictures: true, reactions: true, cancel_send: true, offline: true }.names(),
+        ["last_active", "threads", "client_kinds", "thread_pictures", "reactions", "cancel_send", "offline"]
     );
 }
 

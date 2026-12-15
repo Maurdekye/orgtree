@@ -503,7 +503,7 @@ impl Features {
     /// carries them once they were read, so the desktop can say beforehand that a hub has no threads.
     #[nolog]
     pub(crate) fn names(self) -> Vec<&'static str> {
-        [(self.last_active, "last_active"), (self.threads, "threads"), (self.client_kinds, "client_kinds"), (self.thread_pictures, "thread_pictures"), (self.reactions, "reactions"), (self.cancel_send, "cancel_send")]
+        [(self.last_active, "last_active"), (self.threads, "threads"), (self.client_kinds, "client_kinds"), (self.thread_pictures, "thread_pictures"), (self.reactions, "reactions"), (self.cancel_send, "cancel_send"), (self.offline, "offline")]
             .into_iter()
             .filter(|f| f.0)
             .map(|f| f.1)
@@ -545,7 +545,7 @@ pub(crate) async fn hub_features_known(engine: &Engine, org_id: i64, hub_id: &st
                         thread_pictures: lists("thread_pictures"),
                         reactions: lists("reactions"),
                         cancel_send: lists("cancel_send"),
-                        offline: false,
+                        offline: lists("offline"),
                     }),
                     ver,
                 )
