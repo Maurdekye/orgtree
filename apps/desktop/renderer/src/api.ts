@@ -1943,6 +1943,36 @@ export const redeemHubInvite = (
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(label ? { address, invite, label } : { address, invite }),
   })
+/** Validate and redeem a `.mailhub-invite` (or legacy admin JSON) file for an organization,
+ *  sealing the minted token and upserting the hub into the org's hub list without duplicates. */
+export interface AcceptHubInviteResult {
+  ok: boolean
+  org?: string
+  address: string
+  hub_name?: string | null
+  already_connected?: boolean
+  reenabled?: boolean
+  id?: string
+  token_set: boolean
+  token_hint?: string
+  label?: string
+  expires_at?: string | null
+}
+export const acceptHubInviteFile = (
+  slug: string,
+  content: string,
+  hubAddress?: string,
+  label?: string,
+): Promise<AcceptHubInviteResult> =>
+  req(`/api/orgs/${encodeURIComponent(slug)}/net/accept-invite`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      content,
+      ...(hubAddress?.trim() ? { hub_address: hubAddress.trim() } : {}),
+      ...(label?.trim() ? { label: label.trim() } : {}),
+    }),
+  })
 /** Clear a recoverable token hold and retry connecting to a hub immediately. */
 export const retryHub = (address: string): Promise<{ ok: boolean; address: string }> =>
   req('/api/net/hub-retry', {
@@ -1991,7 +2021,7 @@ export const createHubToken = (body: { label: string; kind: 'member' | 'operator
   })
 export const revokeHubToken = (id: string): Promise<{ id: string; revoked_at?: string; created_identities?: string[] }> =>
   req(`/api/desktop/hub/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' })
-export const createHubInvite = (body: { label: string; uses: number; expires: string; token_expires?: string }): Promise<HubAccessInvite & { invite: string; hub_url?: string; qr_url?: string; qr?: string | null }> =>
+export const createHubInvite = (body: { label: string; uses: number; expires: string; token_expires?: string }): Promise<HubAccessInvite & { invite: string; hub_url?: string; hub_name?: string; hub_id?: string; qr_url?: string; qr?: string | null }> =>
   req('/api/desktop/hub/invites', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

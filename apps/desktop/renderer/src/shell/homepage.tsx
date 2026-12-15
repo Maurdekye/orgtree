@@ -19,6 +19,7 @@ import type { OrgFreshness } from '../orgstatus'
 import type { OrgListEntry } from '../types'
 import type { ReactNode } from 'react'
 import { PhoneCard, PhonePanelHost } from '../canvas/phonelink'
+import { InviteFileDialogHost } from '../canvas/invitefiledialog'
 
 export interface HomepageViewProps {
   orgs: OrgListEntry[]
@@ -66,6 +67,7 @@ export function HomepageView(props: HomepageViewProps) {
         )}
         <PhoneCard org={null} where="home" />
         <PhonePanelHost defaultOrg={null} />
+        <InviteFileDialogHost defaultOrg={null} />
         {note && <div className="dim org-freshness" role="status">{note}</div>}
         <nav className="shell-homepage-list" aria-label="organizations">
           <OrgRows orgs={shown} slug={null} onPick={onOpenOrg} onDelete={onDelete}

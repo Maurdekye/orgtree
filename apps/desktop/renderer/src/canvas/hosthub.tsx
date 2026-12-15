@@ -32,6 +32,7 @@ import {
 import type { NetPeer } from '../types'
 import { AutorenewIcon } from '../icons'
 import { PhoneSettingsGroup, removePhoneRuleAfterOff } from './phonelink'
+import { buildInviteFileJson, downloadInviteFile, inviteFileName, validateHubUrlString } from '../lib/inviteFile'
 import { windowIdentity } from '../desktop'
 import { ConnectionList, toRecency, type Recency } from './connectionlist'
 import { setLocalHubRoster } from './netmentions'
@@ -454,10 +455,31 @@ function CreateInviteDialog({ close }: { close: () => void }) {
   const [expires, setExpires] = useState('24h')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [created, setCreated] = useState<(HubAccessInvite & { invite: string; hub_url?: string; qr?: string | null }) | null>(null)
+  const [created, setCreated] = useState<(HubAccessInvite & { invite: string; hub_url?: string; hub_name?: string; hub_id?: string; qr?: string | null }) | null>(null)
+  const [hubAddress, setHubAddress] = useState('')
   const [copied, setCopied] = useState('')
   const copy = (value: string, what: string) => {
     navigator.clipboard.writeText(value).then(() => setCopied(what)).catch(() => setError('Copy is unavailable; select the text and copy it.'))
+  }
+  const downloadFile = () => {
+    if (!created) return
+    const trimmedAddr = hubAddress.trim()
+    if (trimmedAddr && !validateHubUrlString(trimmedAddr)) {
+      setError('Hub address must start with http:// or https:// (or leave blank for an address-less invite file).')
+      return
+    }
+    setError('')
+    const jsonText = buildInviteFileJson({
+      invite: created.invite,
+      hubAddress: trimmedAddr || undefined,
+      hubName: created.hub_name,
+      hubId: created.hub_id,
+      label: created.label,
+      expiresAt: created.expires_at,
+    })
+    const fileName = inviteFileName(created.label || 'invite', created.id)
+    downloadInviteFile(document, fileName, jsonText)
+    setCopied(`Downloaded ${fileName}.`)
   }
   return <ProviderDialog title="Create hub invite" busy={busy} close={close}>
     <div className="ls-add" role="group" aria-label="Create hub invite">
@@ -475,27 +497,43 @@ function CreateInviteDialog({ close }: { close: () => void }) {
         <div className="row">
           <button type="button" className="primary" disabled={busy || !label.trim()} onClick={async () => {
             setBusy(true); setError('')
-            try { setCreated(await createHubInvite({ label: label.trim(), uses, expires: expires.trim() || '24h' })) }
+            try {
+              const res = await createHubInvite({ label: label.trim(), uses, expires: expires.trim() || '24h' })
+              setCreated(res)
+              setHubAddress(res.hub_url || '')
+            }
             catch (e) { setError((e as Error).message) }
             finally { setBusy(false) }
           }}>Create invite</button>
           <button type="button" disabled={busy} onClick={close}>Cancel</button>
         </div>
       </> : <>
-        <SetRow label="Invite code" hint="Shown once. Each device that redeems it receives its own member token.">
-          <span className="chip mono" data-streamer-field="secret">{created.invite}</span>
-          <button type="button" onClick={() => copy(created.invite, 'Invite code copied.')}>Copy</button>
+        <SetBlock label="Share invite file" hint="Send the .mailhub-invite file over a private channel. Orgtree and Hubchat open it directly without typing an address or code.">
+          <div className="row" style={{ alignItems: 'center' }}>
+            <button type="button" className="primary" data-streamer-field="secret" onClick={downloadFile}>
+              Download invite file
+            </button>
+          </div>
+        </SetBlock>
+        <SetRow label="Hub address (optional)" hint="Included in the invite file. Clear this field to create an address-less file that asks for the hub address when opened.">
+          <input aria-label="Hub address (optional)" data-streamer-field="ip" value={hubAddress}
+            placeholder="Leave blank for an address-less invite file"
+            onChange={e => { setHubAddress(e.target.value); setError('') }} />
         </SetRow>
-        {created.hub_url && <SetRow label="Hub address">
-          <span className="chip mono" data-streamer-field="ip">{created.hub_url}</span>
-          <button type="button" onClick={() => copy(created.hub_url!, 'Hub address copied.')}>Copy</button>
-        </SetRow>}
-        {created.qr && <SetBlock label="Scan in Hubchat">
+        {created.qr && hubAddress.trim() && <SetBlock label="Scan in Hubchat">
           <div className="phone-qrbox" data-streamer-field="secret" role="img" aria-label="Hub invite QR code"
             dangerouslySetInnerHTML={{ __html: created.qr }} />
         </SetBlock>}
+        <details>
+          <summary>For scripts (raw code)</summary>
+          <SetRow label="Invite code" hint="For automated scripts only. Shown once; each device that redeems it receives its own member token.">
+            <span className="chip mono" data-streamer-field="secret">{created.invite}</span>
+            <button type="button" onClick={() => copy(created.invite, 'Invite code copied.')}>Copy</button>
+          </SetRow>
+        </details>
+        {error && <p role="alert" className="ask-warn">{error}</p>}
         {copied && <p role="status">{copied}</p>}
-        <div className="row"><button type="button" className="primary" onClick={close}>Done</button></div>
+        <div className="row"><button type="button" onClick={close}>Done</button></div>
       </>}
     </div>
   </ProviderDialog>

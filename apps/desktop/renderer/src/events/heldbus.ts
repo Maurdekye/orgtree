@@ -58,6 +58,8 @@ export const HELD_TYPES = [
   'phone-panel',
   // an orgtree:// link's reference for this org window (canvas/openreference.ts)
   'open-reference',
+  // a double-clicked .mailhub-invite file (canvas/invitefiledialog.tsx)
+  'open-invite-file',
 ] as const
 export type HeldType = (typeof HELD_TYPES)[number]
 

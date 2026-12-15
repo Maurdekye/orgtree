@@ -84,6 +84,7 @@ import { EFFORT_LEVELS } from './effortlevels'
 import { TempDeskModal } from './tempdesk'
 import { FirstUseGuide, firstUseToken, firstUseCancel, firstUseHired, useFirstUse } from './firstuse'
 import { PhoneCard, PhonePanelHost } from './phonelink'
+import { InviteFileDialogHost } from './invitefiledialog'
 import { useDoc } from './docs'
 import type { LoadedDoc } from './docs'
 import { AgentGalleryModal } from './gallery'
@@ -5388,6 +5389,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       <FirstUseGuide slug={slug} root={viewportRef} hidden={worldHidden || compact} />
       <PhoneCardAfterGuide slug={slug} hidden={worldHidden || compact} />
       <PhonePanelHost defaultOrg={slug} />
+      <InviteFileDialogHost defaultOrg={slug} toast={toast} />
       <div ref={worldRef}
         className={'canvas-world' + (worldHidden ? ' canvas-world-hidden' : '')}
         aria-hidden={worldHidden || undefined}>

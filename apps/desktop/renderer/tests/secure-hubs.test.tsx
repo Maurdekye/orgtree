@@ -1,5 +1,5 @@
 // Red-first renderer tests for Orgtree 4.12.0 Mail hub "secure hubs" UI
-// (@ticket:orgtree/mail-hub-secure-hubs-optional-access-tokens-requ, Plan v2 Â§5.1).
+// (@ticket:orgtree/mail-hub-secure-hubs-optional-access-tokens-requ, Plan v2 §5.1).
 
 import { flush, inAct, mountView } from './harness'
 import test from 'node:test'
@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { useState } from 'react'
 import { AddHub, Connections, hubStatusText } from '../src/canvas/connections'
 import { HostHub } from '../src/canvas/hosthub'
+import { InviteFileDialog } from '../src/canvas/invitefiledialog'
 import { PhonePanel } from '../src/canvas/phonelink'
 import type { NetHub, TreePayload } from '../src/types'
 
@@ -110,7 +111,7 @@ test('HostHub Access control toggle confirms before turning secure on and lists 
     assert.ok(toggle, 'Require access tokens checkbox must exist')
     assert.equal(toggle.checked, false)
 
-    // Clicking ON opens ConfirmModal first â€” zero PUT /api/desktop/hub until confirmed.
+    // Clicking ON opens ConfirmModal first — zero PUT /api/desktop/hub until confirmed.
     const putsBefore = calls.filter(c => c.url === '/api/desktop/hub' && c.method === 'PUT').length
     await inAct(async () => { toggle.click(); await flush(6) })
     assert.equal(
@@ -140,7 +141,7 @@ test('Connections hubStatusText and row controls handle token_error and open-hub
     roster: [],
   } as unknown as NetHub
   assert.match(hubStatusText(heldHub), /Access token required/i)
-  assert.doesNotMatch(hubStatusText(heldHub), /Retrying â€” HTTP 403/i)
+  assert.doesNotMatch(hubStatusText(heldHub), /Retrying — HTTP 403/i)
 
   g.fetch = async () => new Response(JSON.stringify({ recent: {} }), {
     headers: { 'Content-Type': 'application/json' },
@@ -333,11 +334,134 @@ test('Connections AddHub and HubTokenControls expose .mailhub-invite file import
   try {
     await inAct(async () => { await flush(6) })
     const importBtn = [...view.el.querySelectorAll<HTMLButtonElement>('button')].find(b => /Import invite file/i.test(b.textContent || ''))
-    assert.ok(importBtn, 'AddHub must expose an "Import invite fileâ€¦" button')
+    assert.ok(importBtn, 'AddHub must expose an "Import invite file…" button')
     const rowImportBtn = [...view.el.querySelectorAll<HTMLButtonElement>('button')].find(b => /^Invite file/i.test((b.textContent || '').trim()))
-    assert.ok(rowImportBtn, 'Each external hub row must expose an "Invite fileâ€¦" button')
+    assert.ok(rowImportBtn, 'Each external hub row must expose an "Invite file…" button')
     const fileInputs = [...view.el.querySelectorAll<HTMLInputElement>('input[type="file"]')]
     assert.ok(fileInputs.some(i => (i.accept || '').includes('.mailhub-invite')), 'File input must accept .mailhub-invite')
+  } finally {
+    await view.unmount()
+    delete g.fetch
+  }
+})
+
+test('InviteFileDialog prompts address-first for address-less files and never redeems before Join', async () => {
+  const posts: { url: string; body: string }[] = []
+  g.fetch = async (input: unknown, init?: RequestInit) => {
+    const url = String(input)
+    if (url === '/api/orgs') {
+      return new Response(JSON.stringify([
+        { slug: 'alpha', name: 'Alpha' },
+        { slug: 'beta', name: 'Beta' },
+      ]), { headers: { 'Content-Type': 'application/json' } })
+    }
+    if ((init?.method ?? 'GET').toUpperCase() === 'POST') {
+      posts.push({ url, body: String(init?.body || '') })
+      return new Response(JSON.stringify({
+        ok: true,
+        address: 'https://mailhub.example.com',
+        hub_name: 'Example Hub',
+        already_connected: false,
+        reenabled: false,
+        token_set: true,
+      }), { headers: { 'Content-Type': 'application/json' } })
+    }
+    return new Response('{}', { headers: { 'Content-Type': 'application/json' } })
+  }
+
+  const addrlessJson = JSON.stringify({
+    format: 'orgtree-mailhub-invite',
+    version: 1,
+    invite: 'mhi1_secret_never_render_me_1234',
+    label: 'Work laptop',
+    expires_at: '2026-12-20T00:00:00Z',
+  })
+  const joinedMsgs: string[] = []
+  const view = await mountView(
+    <InviteFileDialog
+      request={{ fileName: 'laptop.mailhub-invite', content: addrlessJson, defaultOrg: 'beta' }}
+      fallbackOrg="beta"
+      onClose={() => {}}
+      onJoined={m => joinedMsgs.push(m)}
+    />,
+    el => el,
+  )
+  try {
+    await inAct(async () => { await flush(6) })
+    const dialog = document.body.querySelector('[role="dialog"]')!
+    assert.match(dialog.textContent || '', /Enter hub address/i, 'Address-less file must open address-first dialog')
+    assert.doesNotMatch(dialog.textContent || '', /mhi1_secret_never_render_me/, 'Raw invite secret must never render in dialog')
+    assert.equal(posts.length, 0, 'Opening an invite file must not redeem anything before Join')
+
+    const addrInput = dialog.querySelector<HTMLInputElement>('input[aria-label="Hub address"]')!
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!
+    await inAct(async () => {
+      setter.call(addrInput, 'https://mailhub.example.com')
+      addrInput.dispatchEvent(new Event('input', { bubbles: true }))
+      await flush(2)
+    })
+    const contBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Continue')!
+    await inAct(async () => { contBtn.click(); await flush(6) })
+
+    assert.match(dialog.textContent || '', /Join secure mail hub/i, 'Continue must advance to confirm screen')
+    assert.match(dialog.textContent || '', /https:\/\/mailhub\.example\.com/)
+    assert.match(dialog.textContent || '', /Work laptop/)
+    assert.equal(posts.length, 0, 'Advancing to confirm screen must still not redeem before Join')
+
+    const select = dialog.querySelector<HTMLSelectElement>('select[aria-label="Organization"]')!
+    assert.equal(select.value, 'beta', 'Org picker must start on the most recently focused org (defaultOrg)')
+
+    const joinBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Join')!
+    await inAct(async () => { joinBtn.click(); await flush(8) })
+    assert.equal(posts.length, 1, 'Clicking Join must call accept-invite once')
+    assert.equal(posts[0]!.url, '/api/orgs/beta/net/accept-invite')
+    const sent = JSON.parse(posts[0]!.body)
+    assert.equal(sent.hub_address, 'https://mailhub.example.com')
+    assert.equal(joinedMsgs.length, 1)
+  } finally {
+    await view.unmount()
+    delete g.fetch
+  }
+})
+
+test('InviteFileDialog with hub address opens confirm screen directly and preselects sole org', async () => {
+  const posts: string[] = []
+  g.fetch = async (input: unknown, init?: RequestInit) => {
+    const url = String(input)
+    if (url === '/api/orgs') {
+      return new Response(JSON.stringify([{ slug: 'solo', name: 'Solo Org' }]), {
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    if ((init?.method ?? 'GET').toUpperCase() === 'POST') {
+      posts.push(url)
+      return new Response(JSON.stringify({ ok: true, address: 'https://vault.example', token_set: true }), {
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    return new Response('{}', { headers: { 'Content-Type': 'application/json' } })
+  }
+  const withHub = JSON.stringify({
+    format: 'orgtree-mailhub-invite',
+    version: 1,
+    hubs: ['https://vault.example'],
+    hub_name: 'Vault Hub',
+    invite: 'mhi1_with_hub_secret_9876',
+    label: 'Desktop',
+  })
+  const view = await mountView(
+    <InviteFileDialog request={{ fileName: 'vault.mailhub-invite', content: withHub }} fallbackOrg={null} onClose={() => {}} />,
+    el => el,
+  )
+  try {
+    await inAct(async () => { await flush(6) })
+    const dialog = document.body.querySelector('[role="dialog"]')!
+    assert.match(dialog.textContent || '', /Join secure mail hub/i, 'File with hubs opens directly on confirm screen')
+    assert.match(dialog.textContent || '', /Vault Hub/)
+    assert.match(dialog.textContent || '', /https:\/\/vault\.example/)
+    assert.equal(posts.length, 0, 'Nothing redeemed before Join')
+    const select = dialog.querySelector<HTMLSelectElement>('select[aria-label="Organization"]')!
+    assert.equal(select.value, 'solo', 'Sole org must be preselected')
   } finally {
     await view.unmount()
     delete g.fetch

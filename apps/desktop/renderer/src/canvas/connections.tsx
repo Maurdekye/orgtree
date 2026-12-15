@@ -16,7 +16,9 @@ import { openPhonePanel } from './phonelink'
 import { RemoteAccess } from './remoteaccess'
 import { useEffect, useRef, useState } from 'react'
 import { SetBlock, SetGroup, SetRow, SetToggle } from './settingskit'
-import { deleteHubToken, getNetRecent, getOrgNet, probeHub, probeHubWithToken, redeemHubInvite, retryHub, saveSettings, setHubToken, type HubProbeResult } from '../api'
+import { acceptHubInviteFile, deleteHubToken, getNetRecent, getOrgNet, probeHub, probeHubWithToken, redeemHubInvite, retryHub, saveSettings, setHubToken, type HubProbeResult } from '../api'
+import { INVITE_FILE_ACCEPT, parseInviteFilePreview, readBrowserInviteFile } from '../lib/inviteFile'
+import { openInviteFileDialog } from './invitefiledialog'
 import type { NetHub, TreePayload, ToastFn } from '../types'
 import { CloseIcon } from '../icons'
 import { PinFrame } from './modalpin'
@@ -183,7 +185,7 @@ export function Connections({ tree, toast, adding, setAdding }: {
         {h.id !== 'local' && <SetToggle label="Connection enabled" checked={h.enabled} disabled={busy}
           hint="Connect to this hub to send and receive mail."
           onChange={next => { void apply({ net_hubs: settings.map(x => x.id === h.id ? { ...x, enabled: next } : x) }, 'Connection updated') }} />}
-        {h.id !== 'local' && <HubTokenControls hub={h} toast={toast} />}
+        {h.id !== 'local' && <HubTokenControls slug={tree.slug} hub={h} toast={toast} />}
         {(h.stuck ?? 0) > 0 && <SetBlock><p className="oi-stuck" title={h.stuck_err}>⚠ {h.stuck} failing — {h.stuck_err}</p></SetBlock>}
         {h.roster?.length ? <SetBlock><ConnectionList rows={h.roster} recent={recent} {...hubListControls(h, blocks)}
           label={`Connections on ${h.name || (h.id === 'local' ? 'this computer' : h.address)}`} /></SetBlock>
@@ -200,11 +202,12 @@ export function Connections({ tree, toast, adding, setAdding }: {
 /** Per-hub access token & invite controls (Mail hub 2.10.0). Available on both
  *  open and secure external hubs so operators can stage and test tokens before
  *  enabling enforcement. */
-function HubTokenControls({ hub, toast }: { hub: NetHub; toast: ToastFn }) {
+function HubTokenControls({ slug, hub, toast }: { slug: string; hub: NetHub; toast: ToastFn }) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
   const [working, setWorking] = useState(false)
   const [note, setNote] = useState('')
+  const fileRef = useRef<HTMLInputElement>(null)
   const isInvite = draft.trim().startsWith('mhi1_')
   const hintText = hub.token_unreadable
     ? 'Stored token unreadable after machine move — enter a new token or invite code.'
@@ -212,7 +215,23 @@ function HubTokenControls({ hub, toast }: { hub: NetHub; toast: ToastFn }) {
       ? (hub.token_error_detail || friendlyTokenError(hub.token_error))
       : hub.token_set
         ? `Token saved${hub.token_hint ? ` (${hub.token_hint})` : ''}.`
-        : 'No access token stored. You can stage a token or invite code even while this hub is open.'
+        : 'No access token stored. You can stage a token or import an invite file even while this hub is open.'
+
+  const importFileForRow = async (file: File | null | undefined) => {
+    if (!file) return
+    setWorking(true); setNote('')
+    try {
+      const read = await readBrowserInviteFile(file)
+      if (!read.ok) { setNote(read.error); return }
+      const parsed = parseInviteFilePreview(read.text)
+      if (!parsed.ok) { setNote(parsed.error); return }
+      const res = await acceptHubInviteFile(slug, read.text, hub.address)
+      const label = res.hub_name ? `${res.hub_name} (${res.address})` : res.address
+      toast([res.reenabled ? `Invite redeemed and re-enabled ${label}` : `Invite redeemed and access token saved for ${label}`])
+      setEditing(false); setDraft('')
+    } catch (e) { setNote((e as Error).message) }
+    finally { setWorking(false) }
+  }
 
   const testCurrent = async (candidate?: string) => {
     setWorking(true); setNote('')
@@ -258,8 +277,18 @@ function HubTokenControls({ hub, toast }: { hub: NetHub; toast: ToastFn }) {
     finally { setWorking(false) }
   }
 
-  return <>
+  return <div
+    onDragOver={e => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault() }}
+    onDrop={e => {
+      const f = e.dataTransfer?.files?.[0]
+      if (!f) return
+      e.preventDefault()
+      void importFileForRow(f)
+    }}>
+    <input ref={fileRef} type="file" accept={INVITE_FILE_ACCEPT} hidden
+      onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; void importFileForRow(f) }} />
     <SetRow label="Access token" hint={hintText}>
+      <button type="button" disabled={working} onClick={() => fileRef.current?.click()}>Invite file…</button>
       <button type="button" disabled={working} onClick={() => { setEditing(v => !v); setNote('') }}>
         {hub.token_set ? 'Change token' : 'Set token'}
       </button>
@@ -281,14 +310,14 @@ function HubTokenControls({ hub, toast }: { hub: NetHub; toast: ToastFn }) {
       </div>
     </SetBlock>}
     {note && <SetBlock hint={<span role="status">{note}</span>} />}
-  </>
+  </div>
 }
 
 /** Add a hub by address — with a TEST that never gates. The daemon retries
  *  forever, so an unreachable hub is still addable (mail queues until it
  *  answers); the test exists so a typo is caught while the field is still
  *  on screen, and its failure names the stage that failed. */
-export function AddHub({ slug: _slug, address, setAddress, toast, current, busy, apply }: {
+export function AddHub({ slug, address, setAddress, toast, current, busy, apply }: {
   slug: string; address: string; setAddress: (address: string) => void; toast: ToastFn
   current: { id: string; address: string; enabled: boolean }[]
   busy: boolean
@@ -299,8 +328,53 @@ export function AddHub({ slug: _slug, address, setAddress, toast, current, busy,
   const [showSecret, setShowSecret] = useState(false)
   const [secret, setSecret] = useState('')
   const [savingSecret, setSavingSecret] = useState(false)
+  const [importingFile, setImportingFile] = useState(false)
   const currentAddress = useRef(address)
   currentAddress.current = address
+  const pickInviteFile = () => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = INVITE_FILE_ACCEPT
+    input.onchange = () => {
+      const f = input.files?.[0]
+      void importInvite(f)
+    }
+    input.click()
+  }
+  const importInvite = async (file: File | null | undefined) => {
+    if (!file) return
+    setImportingFile(true); setProbe('')
+    try {
+      const read = await readBrowserInviteFile(file)
+      if (!read.ok) { setProbe(read.error); return }
+      const parsed = parseInviteFilePreview(read.text)
+      if (!parsed.ok) { setProbe(parsed.error); return }
+      if (parsed.preview.hubs.length === 0) {
+        // Address-less file (or legacy admin JSON): prompt for hub address first ("connect first").
+        openInviteFileDialog({
+          fileName: file.name,
+          content: read.text,
+          lockedOrg: slug,
+          defaultOrg: slug,
+          onJoined: msg => toast([msg]),
+        })
+        return
+      }
+      const res = await acceptHubInviteFile(slug, read.text)
+      const label = res.hub_name ? `${res.hub_name} (${res.address})` : res.address
+      const msg = res.reenabled
+        ? `Invite redeemed and re-enabled ${label}`
+        : res.already_connected
+          ? `Invite redeemed and updated access token for ${label}`
+          : `Joined ${label}`
+      toast([msg])
+      setAddress(''); setProbe(''); setSecret(''); setShowSecret(false)
+    } catch (err) {
+      setProbe((err as Error).message)
+    } finally {
+      setImportingFile(false)
+    }
+  }
   const test = async () => {
     setProbing(true); setProbe('')
     const tested = address.trim()
@@ -318,7 +392,15 @@ export function AddHub({ slug: _slug, address, setAddress, toast, current, busy,
     } finally { setProbing(false) }
   }
   return <SetGroup title="Add a mail hub">
-    <form className="connection-setup connect-hub" onSubmit={async e => {
+    <form className="connection-setup connect-hub"
+      onDragOver={e => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault() }}
+      onDrop={e => {
+        const f = e.dataTransfer?.files?.[0]
+        if (!f) return
+        e.preventDefault()
+        void importInvite(f)
+      }}
+      onSubmit={async e => {
       e.preventDefault()
       const trimmed = address.trim()
       if (!trimmed) return
@@ -339,6 +421,12 @@ export function AddHub({ slug: _slug, address, setAddress, toast, current, busy,
         setAddress(''); setProbe(''); setSecret(''); setShowSecret(false)
       }
     }}>
+      <SetRow label="Join with an invite file"
+        hint="Import or drop a .mailhub-invite file here to add the hub, redeem the invite, and save the token in one step.">
+        <button type="button" className="primary" disabled={busy || importingFile} onClick={pickInviteFile}>
+          {importingFile ? 'Importing…' : 'Import invite file…'}
+        </button>
+      </SetRow>
       <SetBlock label="Hub address"
         hint="A bare host tries ports 7370, 7378 and 7371 and https together. An explicit port or URL is used as typed.">
         <div className="row" style={{ alignItems: 'center' }}>

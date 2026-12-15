@@ -361,6 +361,7 @@ test('§4.1 every held type has a real consumer in the product', () => {
     'window-identity': 'shell/identity.ts',
     'phone-panel': 'canvas/phonelink.tsx',
     'open-reference': 'canvas/openreference.ts',
+    'open-invite-file': 'canvas/invitefiledialog.tsx',
   }
   for (const type of HELD_TYPES) {
     const file = where[type]!
