@@ -1,5 +1,5 @@
 //! Red-first tests for Orgtree 4.12.0 Mail hub "secure hubs" support
-//! (@ticket:orgtree/mail-hub-secure-hubs-optional-access-tokens-requ, Plan v2 §5.1).
+//! (@ticket:orgtree/mail-hub-secure-hubs-optional-access-tokens-requ, Plan v2 Â§5.1).
 
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -321,4 +321,41 @@ fn phone_setup_url_v1_open_and_v2_secure_invite() {
     let v2 = crate::phone::build_setup_url("100.64.0.1", 7371, "org.u.111111", "Acme", "My Hub", "PC", Some("user@ts"), "ABCD-EFGH", false, Some("mhi1_test_invite_code"));
     assert!(v2.starts_with("hubchat://setup?v=2&"), "secure hub must emit v=2: {v2}");
     assert!(v2.contains("&invite=mhi1%5Ftest%5Finvite%5Fcode"), "secure hub must include percent-encoded invite: {v2}");
+}
+
+#[tokio::test]
+async fn accept_invite_route_validates_payload_and_is_not_exposed_to_viewers_or_members() {
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode};
+    use tower::ServiceExt;
+
+    let tmp = TempDir::new("accept-invite-route");
+    let engine = Engine::for_tests(tmp.0.clone());
+    let app = crate::http::router(engine);
+
+    // Invalid invite JSON must reach the handler and return 422 Unprocessable Entity (not 404).
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/orgs/acme/net/accept-invite")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"format":"wrong","version":1,"invite":"mhi1_abc"}"#))
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "POST /api/orgs/{{slug}}/net/accept-invite must exist and return 422 on invalid invite JSON"
+    );
+
+    assert!(
+        !crate::http::viewer::viewer_allows(&Method::POST, "/api/orgs/acme/net/accept-invite", "acme"),
+        "accept-invite must never be allowed for viewers"
+    );
+    assert!(
+        matches!(
+            crate::remote_access::member::verdict(&Method::POST, "/api/orgs/acme/net/accept-invite", "member-1", |_| crate::remote_access::member::Standing::Open),
+            crate::remote_access::member::Verdict::Refuse
+        ),
+        "accept-invite modifies installation-wide HubTokens and must be refused for remote members"
+    );
 }

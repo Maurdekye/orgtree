@@ -1,5 +1,5 @@
 // Red-first renderer tests for Orgtree 4.12.0 Mail hub "secure hubs" UI
-// (@ticket:orgtree/mail-hub-secure-hubs-optional-access-tokens-requ, Plan v2 §5.1).
+// (@ticket:orgtree/mail-hub-secure-hubs-optional-access-tokens-requ, Plan v2 Â§5.1).
 
 import { flush, inAct, mountView } from './harness'
 import test from 'node:test'
@@ -110,7 +110,7 @@ test('HostHub Access control toggle confirms before turning secure on and lists 
     assert.ok(toggle, 'Require access tokens checkbox must exist')
     assert.equal(toggle.checked, false)
 
-    // Clicking ON opens ConfirmModal first — zero PUT /api/desktop/hub until confirmed.
+    // Clicking ON opens ConfirmModal first â€” zero PUT /api/desktop/hub until confirmed.
     const putsBefore = calls.filter(c => c.url === '/api/desktop/hub' && c.method === 'PUT').length
     await inAct(async () => { toggle.click(); await flush(6) })
     assert.equal(
@@ -140,7 +140,7 @@ test('Connections hubStatusText and row controls handle token_error and open-hub
     roster: [],
   } as unknown as NetHub
   assert.match(hubStatusText(heldHub), /Access token required/i)
-  assert.doesNotMatch(hubStatusText(heldHub), /Retrying — HTTP 403/i)
+  assert.doesNotMatch(hubStatusText(heldHub), /Retrying â€” HTTP 403/i)
 
   g.fetch = async () => new Response(JSON.stringify({ recent: {} }), {
     headers: { 'Content-Type': 'application/json' },
@@ -225,6 +225,119 @@ test('PhonePanel masks setup QR and warns about token revocation on unlink when 
     await inAct(async () => { await flush(8) })
     const text = view.el.textContent!
     assert.match(text, /revoke.*access token|access token.*revoked/i, 'Secure hub PhonePanel must explain that Unlink also revokes the phone access token')
+  } finally {
+    await view.unmount()
+    delete g.fetch
+  }
+})
+
+test('HostHub CreateInviteDialog leads with Download invite file and allows address-less download', async () => {
+  g.fetch = async (input: unknown, init?: RequestInit) => {
+    const url = String(input)
+    const method = (init?.method ?? 'GET').toUpperCase()
+    if (url === '/api/desktop/hub') return new Response(JSON.stringify(SECURE_CAPABLE_HUB), { headers: { 'Content-Type': 'application/json' } })
+    if (url === '/api/desktop/hub/access') return new Response(JSON.stringify({ tokens: [], invites: [] }), { headers: { 'Content-Type': 'application/json' } })
+    if (url === '/api/desktop/hub/connections') return new Response(JSON.stringify({ running: true, connections: [], recent: {} }), { headers: { 'Content-Type': 'application/json' } })
+    if (url === '/api/desktop/hub/invites' && method === 'POST') {
+      return new Response(JSON.stringify({
+        id: 'inv_0123456789abcdef',
+        invite: 'mhi1_secret_invite_code_1234',
+        label: 'Alex phone',
+        kind: 'member',
+        max_uses: 1,
+        uses: 0,
+        created_at: '2026-12-15T10:00:00Z',
+        expires_at: '2026-12-16T10:00:00Z',
+        hub_url: 'http://100.64.0.1:7371',
+        hub_name: 'desk',
+        hub_id: '11111111-2222-3333-4444-555555555555',
+        qr: '<svg/>',
+      }), { headers: { 'Content-Type': 'application/json' } })
+    }
+    return new Response('{}', { headers: { 'Content-Type': 'application/json' } })
+  }
+
+  const view = await mountView(<HostHub active />, el => el)
+  try {
+    await inAct(async () => { await flush(10) })
+    const openBtn = [...view.el.querySelectorAll<HTMLButtonElement>('button')].find(b => /Create invite/i.test(b.textContent || ''))!
+    await inAct(async () => { openBtn.click(); await flush(4) })
+    const dialog = document.body.querySelector('[role="dialog"]')!
+    const labelInput = dialog.querySelector<HTMLInputElement>('input[aria-label="Invite label"]')!
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!
+    await inAct(async () => {
+      setter.call(labelInput, 'Alex phone')
+      labelInput.dispatchEvent(new Event('input', { bubbles: true }))
+      await flush(2)
+    })
+    const createBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Create invite')!
+    await inAct(async () => { createBtn.click(); await flush(8) })
+
+    const dlBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(b => /Download invite file/i.test(b.textContent || ''))
+    assert.ok(dlBtn, 'CreateInviteDialog must lead with a "Download invite file" button')
+    assert.ok(dlBtn.classList.contains('primary'), '"Download invite file" must be the primary action')
+
+    // Clearing the optional hub address must NOT disable Download invite file.
+    const addrInput = dialog.querySelector<HTMLInputElement>('input[aria-label*="Hub address" i]')
+    assert.ok(addrInput, 'CreateInviteDialog must expose an editable optional Hub address input')
+    await inAct(async () => {
+      setter.call(addrInput, '')
+      addrInput.dispatchEvent(new Event('input', { bubbles: true }))
+      await flush(2)
+    })
+    assert.equal(dlBtn.disabled, false, 'Download invite file must stay enabled when hub address is cleared (address-less invite)')
+
+    // Raw code must be tucked inside a collapsed scripts disclosure, not shown as primary sharing text.
+    const details = dialog.querySelector('details')
+    assert.ok(details, 'Raw invite code must be tucked inside a <details> disclosure for scripts')
+    assert.equal(details.open, false, 'Raw invite code disclosure must start collapsed')
+  } finally {
+    await view.unmount()
+    delete g.fetch
+  }
+})
+
+test('Connections AddHub and HubTokenControls expose .mailhub-invite file import and drop', async () => {
+  const posted: { url: string; body?: string }[] = []
+  g.fetch = async (input: unknown, init?: RequestInit) => {
+    const url = String(input)
+    if ((init?.method ?? 'GET').toUpperCase() === 'POST') {
+      posted.push({ url, body: typeof init?.body === 'string' ? init.body : undefined })
+      return new Response(JSON.stringify({
+        ok: true,
+        address: 'https://vault.example',
+        hub_name: 'Vault Hub',
+        already_connected: false,
+        reenabled: false,
+      }), { headers: { 'Content-Type': 'application/json' } })
+    }
+    return new Response(JSON.stringify({ recent: {} }), { headers: { 'Content-Type': 'application/json' } })
+  }
+  const heldHub = {
+    id: 'r1',
+    address: 'https://vault.example',
+    enabled: true,
+    connected: false,
+    queued: 0,
+    error: 'Access token required',
+    token_error: 'hub_token_required',
+    token_set: false,
+    roster: [],
+  } as unknown as NetHub
+  const tree = { slug: 'acme', net: { slug: 'acme.user.a1b2c3', hubs: [heldHub] } } as unknown as TreePayload
+  function Fixture() {
+    const [adding, setAdding] = useState('')
+    return <Connections tree={tree} toast={() => {}} adding={adding} setAdding={setAdding} />
+  }
+  const view = await mountView(<Fixture />, el => el)
+  try {
+    await inAct(async () => { await flush(6) })
+    const importBtn = [...view.el.querySelectorAll<HTMLButtonElement>('button')].find(b => /Import invite file/i.test(b.textContent || ''))
+    assert.ok(importBtn, 'AddHub must expose an "Import invite fileâ€¦" button')
+    const rowImportBtn = [...view.el.querySelectorAll<HTMLButtonElement>('button')].find(b => /^Invite file/i.test((b.textContent || '').trim()))
+    assert.ok(rowImportBtn, 'Each external hub row must expose an "Invite fileâ€¦" button')
+    const fileInputs = [...view.el.querySelectorAll<HTMLInputElement>('input[type="file"]')]
+    assert.ok(fileInputs.some(i => (i.accept || '').includes('.mailhub-invite')), 'File input must accept .mailhub-invite')
   } finally {
     await view.unmount()
     delete g.fetch
