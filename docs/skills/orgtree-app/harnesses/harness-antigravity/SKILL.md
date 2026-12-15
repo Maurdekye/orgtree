@@ -121,28 +121,39 @@ AGY maps `none` and `minimal` to `low`. Flash, Argon, Carbon, Hydrogen, Neon and
 
 ## Registered accounts and the Windows sign-in limit
 
-Orgtree currently restricts Antigravity to one Google subscription sign-in per
-user. On Windows, Antigravity CLI 1.3.5 was measured keeping its sign-in in
-Windows Credential Manager under one fixed entry even with a fresh profile
-folder; on Linux without a desktop keyring (measured on CLI 1.5.9), AGY falls
-back to file-backed token storage (`~/.gemini/antigravity-cli/antigravity-oauth-token`)
-where registered profiles are refused (below). Signing in again can replace
-the default login for every AGY agent. The Add account dialog explains this
-limit and offers a Gemini API key, not a second subscription sign-in terminal.
-API billing is separate from a second Google subscription.
+On **Antigravity CLI `>= 1.5.30`** (from 4.13.0, verified by the 2026-12-14
+probe), Orgtree supports secondary Google subscription accounts through isolated
+file-based profiles (`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true`, isolated
+`USERPROFILE`/`HOME`/`APPDATA`/`LOCALAPPDATA`, scrubbed ambient auth variables,
+and `--app-data-dir antigravity-cli --gemini-dir <home>/.gemini` on ACP and
+`agy acp --login`). Each profile keeps its own token at
+`<home>/.gemini/antigravity-cli/antigravity-oauth-token` and leaves the default
+Antigravity sign-in and Windows Credential Manager entry untouched. The Add
+secondary Antigravity account dialog offers **Sign in with Google**, **Import a
+profile folder** (with **Copy credentials into Orgtree's profiles folder**
+checked by default), and **Use an API key**.
 
-Existing registered subscription rows use their own home for launch, silent
-identity checks and usage. Before launch, the profile must name an identity
-different from the default login; missing identity fails closed and the same
-identity is refused as `not_isolated`, leaving mail waiting. There is no silent fallback to
-the default login. Profile quota, admission and placement use that profile's
-own reading; absent/stale/unavailable quota stays unknown instead of borrowing
-the default account's bars. Separate folders therefore do not promise usable
-concurrent subscriptions. The same guard can accept a future upstream version
-that genuinely isolates them.
+On **older or unknown Antigravity CLIs (`< 1.5.30`)**, Orgtree still enforces
+the measured single-sign-in limit: on Windows CLI 1.3.5–1.5.19 used one fixed
+Windows Credential Manager entry regardless of profile folder, so signing in
+again would replace the default login. Below `1.5.30`, the dialog keeps the
+one-sign-in notice, issue #381 link, and Gemini API key only, and the engine
+refuses secondary profile creation or checks (`409`, `unsupported_version`).
+
+Every registered subscription row runs its launches, `agy login --status`
+identity checks, `agy models`, and `/usage` reads in its own isolated home.
+Before launch, the profile must name an identity different from the default
+login (`AGY_CLI_CDE_AUTH_ACTION=check` does not read isolated 1.5.30 file
+tokens, so profiles use `agy login --status`); missing identity fails closed and
+a matching identity is refused as `not_isolated`, leaving mail waiting until a
+distinct sign-in is refreshed (which wakes waiting agents). Profile quota,
+admission, refresh and placement use that profile's own `agy:<id>` reading;
+absent/stale/unavailable quota stays unknown instead of borrowing the default
+account's bars.
 
 A transient launch-check failure gets at most one bounded retry; an actual
-auth refusal or profile-isolation refusal is not converted into success.
+auth refusal, version refusal, or profile-isolation refusal is not converted
+into success.
 
 Off Windows without a desktop keyring (the standalone engine's container), AGY
 keeps the default sign-in in `~/.gemini/antigravity-cli/antigravity-oauth-token`,

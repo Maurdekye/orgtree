@@ -28,17 +28,18 @@ The dialog supplies independent paths rather than converting a subscription into
 | Import folder | Profile-folder path typed or chosen with Browse; uses that existing provider profile. Available for supported Claude/Codex paths, not Muse. |
 | Use API key | Required secret key; bills that provider's API credits. Offered independently of a working subscription. |
 
-Google's dialog explains Orgtree's single-subscription limit: Orgtree currently
-allows one Antigravity Google subscription sign-in per user because Antigravity
-CLI does not reliably isolate separate profile folders across platforms and
-versions (Windows Credential Manager on Windows, measured on CLI 1.3.5;
-file-backed token storage in keyring-less Linux sessions, measured on CLI 1.5.9,
-where registered profiles are refused). A second sign-in would replace the
-default for all agents. It offers an API key and links upstream account-profile
-support, with no second subscription terminal or managed/import path. Existing
-registered Google subscription rows run only when their silent identity check
-proves a distinct login; otherwise they fail closed rather than using the
-default credentials. Their usage and admission checks use their own quota
+On **Antigravity CLI `>= 1.5.30`**, Google's Add secondary account dialog offers
+**Sign in with Google** (creates an isolated file-based profile and launches an
+isolated `agy acp --login` terminal without touching the default sign-in),
+**Import a profile folder** (adopts an existing isolated folder containing
+`.gemini/antigravity-cli/antigravity-oauth-token`, defaulting to copying the
+credentials into Orgtree's profiles folder), and **Use an API key**. Below
+`1.5.30` (or when the CLI version is unknown), Google's dialog keeps the
+measured one-sign-in limit notice, upstream issue #381 link, and API key only.
+In all cases, registered Google subscription rows run only when their isolated
+identity check (`agy login --status`) proves a distinct login from the default
+account; otherwise they fail closed (`409` `not_isolated`) rather than using
+default credentials, and their usage and admission checks use their own quota
 reading. See
 [Antigravity accounts](../../harnesses/harness-antigravity/SKILL.md#registered-accounts-and-the-windows-sign-in-limit).
 Muse manages separate config/data roots and refuses an imported-folder shortcut.
