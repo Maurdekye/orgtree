@@ -373,10 +373,22 @@ x
         assert!(opening.text.contains("[ORG NOTICES — 1 change(s) since your last turn]"), "{}", opening.text);
         assert!(opening.text.contains("Reaction updates on m0 (\"Ready?\"): user added 👍 (now: 👍×1)"), "{}", opening.text);
         assert!(opening.extras.iter().any(|(k, v)| k == "Reaction updates" && v.contains("Reaction updates on m0")));
-        // Steering mid-turn omits passive reaction notices
+        // Steering mid-turn also delivers passive reaction notices (USER 2026-12-15 m6f3c687247a9)
         let mid = batch_with_notices(&mails, "", &rels, None, &rx, 1_000_000, true).unwrap();
-        assert!(!mid.text.contains("Reaction updates on m0"), "{}", mid.text);
-        assert!(mid.extras.is_empty());
+        assert!(mid.text.contains("[ORG NOTICES — 1 change(s) since your last turn]"), "{}", mid.text);
+        assert!(mid.text.contains("Reaction updates on m0 (\"Ready?\"): user added 👍 (now: 👍×1)"), "{}", mid.text);
+        assert!(mid.extras.iter().any(|(k, v)| k == "Reaction updates" && v.contains("Reaction updates on m0")));
+
+        // Steering with ONLY passive reaction notices (no ot.mail rows) still renders [ORG NOTICES]
+        // with the passive notice ping rather than asking the agent to reply to mail.
+        let rx_only = batch_with_notices(&[], "", &rels, None, &rx, 1_000_000, true).unwrap();
+        assert!(rx_only.mail.is_empty());
+        assert!(rx_only.text.contains("[ORGTREE MAIL — delivered mid-task]"), "{}", rx_only.text);
+        assert!(rx_only.text.contains("[ORG NOTICES — 1 change(s) since your last turn]"), "{}", rx_only.text);
+        assert!(rx_only.text.contains("Reaction updates on m0"), "{}", rx_only.text);
+        assert!(rx_only.text.contains("no reply expected"), "{}", rx_only.text);
+        assert!(!rx_only.text.contains("[MAIL —"), "{}", rx_only.text);
+        assert!(rx_only.extras.iter().any(|(k, v)| k == "Reaction updates" && v.contains("Reaction updates on m0")));
     }
 
     /// User 2026-10-27 m7c48d80b13f4, m90b8a18987ea: each message counts as if it were
