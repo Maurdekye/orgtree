@@ -15,4 +15,4 @@
 - Agent guidance explains Astra 6.3's **Persistent** effort, and state inspection resolves the effort against the seat's pinned model version.
 - Antigravity uses the updated rights hooks for CLI 1.5.30, including default-deny handling when editing is off.
 - Linux standalone containers reap orphaned processes without taking another component's child processes.
-- Verbose diagnostics omit clipped thinking, assistant text, and tool output.
+- Verbose diagnostics no longer copy agents' thinking, assistant text or tool output through the conversation clipping helper. Verbose logging still records method arguments by design, so it can contain agent text; keep it off unless you are debugging.

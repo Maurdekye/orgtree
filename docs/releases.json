@@ -2,6 +2,11 @@
  "about": "Every published Orgtree release (GitHub releases that are not pre-releases), newest first. Its notes are docs/release-notes-<version>.md, the GitHub release description. published_at: when GitHub published it, the time the Changelog shows. tagged_at: the time of the commit its tag names. Add a release here after publishing it (docs/ci-release.md).",
  "releases": [
   {
+   "version": "4.12.0",
+   "published_at": "2026-12-15T03:34:33Z",
+   "tagged_at": "2026-12-14T21:39:52Z"
+  },
+  {
    "version": "4.11.2",
    "published_at": "2026-12-14T01:48:52Z",
    "tagged_at": "2026-12-13T21:16:46Z"
