@@ -1529,7 +1529,20 @@ fn the_table_gives_a_member_its_organization_and_refuses_the_rest() {
             assert_eq!(verdict_of(method, &fill(route, "galaxy")), Refuse, "{method} {route}");
         }
     }
-    assert!(routes.iter().filter(|route| route.starts_with("/api/orgs/{slug}")).count() == member::ORG.len() + 3, "ORG, the organization itself, mcp and template");
+    let mut non_org: Vec<&str> = routes.iter().map(String::as_str)
+        .filter(|route| route.starts_with("/api/orgs/{slug}") && !member::ORG.contains(route))
+        .collect();
+    non_org.sort_unstable();
+    assert_eq!(
+        non_org,
+        [
+            "/api/orgs/{slug}",
+            "/api/orgs/{slug}/mcp",
+            "/api/orgs/{slug}/net/accept-invite",
+            "/api/orgs/{slug}/template",
+        ],
+        "ORG, the organization itself, mcp, accept-invite and template",
+    );
 
     // reads that are reads only: the organization itself, and what a window needs of the app
     for path in member::READ.iter().map(|route| fill(route, "galaxy")) {
