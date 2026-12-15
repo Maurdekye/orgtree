@@ -196,29 +196,40 @@ async fn opencode_mail_pg_custody_dnd_order_restart_duplicates_and_atomic_failur
     let cfg: tokio_postgres::Config = url.parse().unwrap();
     assert_eq!(cfg.get_dbname(), Some("opencode_mail_fixture"));
     assert_eq!(cfg.get_user(), Some("opencode_mail_fixture"));
-    let (client, connection) = cfg.connect(tokio_postgres::NoTls).await.unwrap();
+    let (mut client, connection) = cfg.connect(tokio_postgres::NoTls).await.unwrap();
     let connection = tokio::spawn(async move { connection.await.unwrap() });
-    client.batch_execute("CREATE SCHEMA ot;
-        CREATE TABLE ot.agents(id bigint PRIMARY KEY,org_id bigint,generation int,dnd bool);
-        CREATE TABLE ot.turns(id bigint PRIMARY KEY,agent_id bigint);
-        CREATE TABLE ot.orgs(id bigint PRIMARY KEY,settings jsonb);
-        CREATE TABLE ot.mail(id bigint PRIMARY KEY,uid text,recipient_agent_id bigint,state text,
-          turn_id bigint,org_id bigint,sender text,kind text DEFAULT 'message',body text,urgent bool,
-          ev jsonb DEFAULT '{}',extra jsonb DEFAULT '{}',delivered_at timestamptz,net_id text,net_hub text);
-        CREATE TABLE ot.convo(agent_id bigint,seq bigint,ver bigint,body jsonb
-          CHECK(NOT body ? 'synthetic_reject'),tool_inputs jsonb,PRIMARY KEY(agent_id,seq));
-        CREATE FUNCTION ot.agent_dnd(bigint) RETURNS boolean LANGUAGE sql AS
-          'SELECT dnd FROM ot.agents WHERE id=$1';
-        INSERT INTO ot.orgs VALUES(1,'{}');
-        INSERT INTO ot.agents VALUES(1,1,1,true),(2,1,1,false);
-        INSERT INTO ot.turns VALUES(10,1),(11,2);
-        INSERT INTO ot.mail(id,uid,recipient_agent_id,state,org_id,sender,body,urgent)
-          VALUES(1,'m1',1,'pending',1,'sender','normal',false),
-                (2,'m2',1,'pending',1,'sender','urgent',true),
-                (3,'m3',1,'pending',1,'sender','later',false),
-                (4,'m4',2,'pending',1,'sender','other agent',false);").await.unwrap();
     client
-        .batch_execute(include_str!("../../migrations/0042_opencode_mail.sql"))
+        .batch_execute("DROP SCHEMA IF EXISTS ot CASCADE; DROP TABLE IF EXISTS public.ot_migrations")
+        .await
+        .unwrap();
+    crate::migrate::run(&mut client, &|_| {}).await.unwrap();
+    client
+        .batch_execute(
+            "ALTER TABLE ot.convo ADD CONSTRAINT opencode_mail_fixture_reject
+               CHECK (NOT (body ? 'synthetic_reject'));
+             INSERT INTO ot.orgs(id, uuid, slug, name, settings)
+               OVERRIDING SYSTEM VALUE
+               VALUES (1, gen_random_uuid(), 'opencode-fixture', 'OpenCode Fixture', '{}');
+             INSERT INTO ot.agents(id, org_id, name, state, tier, born, generation)
+               OVERRIDING SYSTEM VALUE
+               VALUES (1, 1, 'agent-1', 'live', 'opencode', 'synthetic', 1),
+                      (2, 1, 'agent-2', 'live', 'opencode', 'synthetic', 1);
+             INSERT INTO ot.turns(id, agent_id, started_at, do_not_disturb)
+               OVERRIDING SYSTEM VALUE
+               VALUES (10, 1, now(), true),
+                      (11, 2, now(), false);
+             INSERT INTO ot.mail(id, uid, org_id, sender, recipient_kind, recipient_agent_id,
+                                 recipient_name, kind, body, urgent, state, ev, extra)
+               OVERRIDING SYSTEM VALUE
+               VALUES (1, 'm1', 1, 'sender', 'agent', 1, 'agent-1', 'message', 'normal', false, 'pending', '{}', '{}'),
+                      (2, 'm2', 1, 'sender', 'agent', 1, 'agent-1', 'message', 'urgent', true, 'pending', '{}', '{}'),
+                      (3, 'm3', 1, 'sender', 'agent', 1, 'agent-1', 'message', 'later', false, 'pending', '{}', '{}'),
+                      (4, 'm4', 1, 'sender', 'agent', 2, 'agent-2', 'message', 'other agent', false, 'pending', '{}', '{}');
+             SELECT setval(pg_get_serial_sequence('ot.orgs', 'id'), 100),
+                    setval(pg_get_serial_sequence('ot.agents', 'id'), 100),
+                    setval(pg_get_serial_sequence('ot.turns', 'id'), 100),
+                    setval(pg_get_serial_sequence('ot.mail', 'id'), 100);",
+        )
         .await
         .unwrap();
     let raw = claim(&client, 1, 10).await.unwrap();
@@ -267,7 +278,7 @@ async fn opencode_mail_pg_custody_dnd_order_restart_duplicates_and_atomic_failur
         .is_empty());
     assert!(load(&client, 1).await.unwrap().is_none());
     client
-        .execute("UPDATE ot.agents SET dnd=false WHERE id=1", &[])
+        .execute("UPDATE ot.turns SET do_not_disturb=false WHERE id=10", &[])
         .await
         .unwrap();
     let raw = claim(&client, 1, 10).await.unwrap();
@@ -342,7 +353,7 @@ async fn opencode_mail_pg_custody_dnd_order_restart_duplicates_and_atomic_failur
         .unwrap();
     let raw = claim(&client, 1, 10).await.unwrap();
     client
-        .batch_execute("UPDATE ot.agents SET dnd=true WHERE id=1")
+        .batch_execute("UPDATE ot.turns SET do_not_disturb=true WHERE id=10")
         .await
         .unwrap();
     assert!(persist(&client, 1, 10, "ses_fixture", "text", &raw, &body)
@@ -350,7 +361,7 @@ async fn opencode_mail_pg_custody_dnd_order_restart_duplicates_and_atomic_failur
         .is_err());
     client
         .batch_execute(
-            "UPDATE ot.agents SET dnd=false WHERE id=1; UPDATE ot.mail SET state='read' WHERE id=1",
+            "UPDATE ot.turns SET do_not_disturb=false WHERE id=10; UPDATE ot.mail SET state='read' WHERE id=1",
         )
         .await
         .unwrap();
@@ -383,22 +394,22 @@ async fn opencode_mail_pg_custody_dnd_order_restart_duplicates_and_atomic_failur
     // Exercise the actual context-retry transaction, including its wake and
     // original-mail marker, against a held bridge batch and an ordinary claim.
     // No production engine or provider is started by this isolated fixture.
-    client.batch_execute("ALTER TABLE ot.agents ADD COLUMN name text, ADD COLUMN session_id text,
-        ADD COLUMN state text DEFAULT 'live', ADD COLUMN extra jsonb DEFAULT '{}',
-        ADD COLUMN occupancy int, ADD COLUMN occupancy_est bool, ADD COLUMN compacted_unrun bool,
-        ADD COLUMN inflight_at timestamptz, ADD COLUMN row_version bigint DEFAULT 0;
-        ALTER TABLE ot.turns ADD COLUMN ended_at timestamptz, ADD COLUMN error text;
-        ALTER TABLE ot.mail ADD COLUMN recipient_kind text, ADD COLUMN recipient_name text,
-        ADD COLUMN notice bool, ADD COLUMN attachments jsonb;
-        CREATE SEQUENCE ot.mail_fixture_ids START 100;
-        CREATE UNIQUE INDEX mail_fixture_uid ON ot.mail(uid);
-        ALTER TABLE ot.mail ALTER COLUMN id SET DEFAULT nextval('ot.mail_fixture_ids');
-        CREATE TABLE ot.agent_sessions(agent_id bigint,session_id text,ended_at timestamptz,end_reason text);
-        INSERT INTO ot.agents(id,org_id,generation,dnd,name,session_id) VALUES(3,1,1,false,'fixture','ses_retry');
-        INSERT INTO ot.turns(id,agent_id) VALUES(12,3);
-        INSERT INTO ot.mail(id,uid,recipient_agent_id,state,turn_id,org_id,sender,body,urgent)
-          VALUES(5,'held',3,'pending',NULL,1,'sender','held bridge text',false),
-                (6,'ordinary',3,'delivering',12,1,'sender','ordinary text',false);").await.unwrap();
+    client
+        .batch_execute(
+            "INSERT INTO ot.agents(id, org_id, name, state, tier, born, generation, session_id)
+               OVERRIDING SYSTEM VALUE
+               VALUES (3, 1, 'fixture', 'live', 'opencode', 'synthetic', 1, 'ses_retry');
+             INSERT INTO ot.turns(id, agent_id, started_at, do_not_disturb)
+               OVERRIDING SYSTEM VALUE
+               VALUES (12, 3, now(), false);
+             INSERT INTO ot.mail(id, uid, org_id, sender, recipient_kind, recipient_agent_id,
+                                 recipient_name, kind, body, urgent, state, turn_id, ev, extra)
+               OVERRIDING SYSTEM VALUE
+               VALUES (5, 'held', 1, 'sender', 'agent', 3, 'fixture', 'message', 'held bridge text', false, 'pending', NULL, '{}', '{}'),
+                      (6, 'ordinary', 1, 'sender', 'agent', 3, 'fixture', 'message', 'ordinary text', false, 'delivering', 12, '{}', '{}');",
+        )
+        .await
+        .unwrap();
     let raw = claim(&client, 3, 12).await.unwrap();
     let held = persist(&client, 3, 12, "ses_retry", "held bridge text", &raw,
         &json!({"role":"user","text":"held bridge text","mail_ids":["held"]})).await.unwrap();
