@@ -1228,6 +1228,16 @@ pub async fn create_invite(
             qr_url.push_str(&format!("&name={}", enc(name)));
         }
         v["hub_url"] = json!(hub_url);
+        if !name.is_empty() {
+            v["hub_name"] = json!(name);
+        }
+        if let Some(local_addr) = engine.hub.address.load_full() {
+            if let Some(hz) = healthz_local(engine, local_addr.as_str(), Duration::from_secs(2)).await {
+                if let Some(hid) = hz["hub_id"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    v["hub_id"] = json!(hid);
+                }
+            }
+        }
         v["qr_url"] = json!(qr_url);
         v["qr"] = json!(crate::phone::qr_svg(&qr_url));
     }

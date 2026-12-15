@@ -222,6 +222,7 @@ pub const REFUSED: &[&str] = &[
     "/api/net/hub-token",
     "/api/net/hub-redeem",
     "/api/net/hub-retry",
+    "/api/orgs/{slug}/net/accept-invite",
     "/api/desktop/notifications",
     "/api/crash-report",
     "/api/diagnostics/ui-open",

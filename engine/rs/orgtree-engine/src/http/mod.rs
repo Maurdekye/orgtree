@@ -143,6 +143,7 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .route("/api/orgs/{slug}/transfers", get(orginbox::transfers))
         .route("/api/orgs/{slug}/transfers/{id}", post(orginbox::transfer_change))
         .route("/api/orgs/{slug}/net", get(orginbox::net))
+        .route("/api/orgs/{slug}/net/accept-invite", post(desktop::net_accept_invite).layer(axum::extract::DefaultBodyLimit::max(32 * 1024)))
         .route("/api/orgs/{slug}/net/recent", get(orginbox::net_recent))
         .route("/api/orgs/{slug}/net/blocks", get(orginbox::blocks_get).post(orginbox::blocks_post))
         .route("/api/orgs/{slug}/net/lockdown", get(orginbox::lockdown_get).post(orginbox::lockdown_post))

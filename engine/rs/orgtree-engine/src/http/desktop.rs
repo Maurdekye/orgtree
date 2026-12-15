@@ -336,6 +336,27 @@ pub async fn net_hub_redeem(State(e): State<Arc<Engine>>, Json(b): Json<HubRedee
         .map_err(crate::http::error::ApiError::unprocessable)
 }
 
+#[derive(serde::Deserialize, Debug, Default)]
+pub struct AcceptInviteQuery {
+    #[serde(default)]
+    hub: Option<String>,
+}
+
+/// `POST /api/orgs/{slug}/net/accept-invite`: validate and redeem a `.mailhub-invite`
+/// file (or legacy admin JSON), seal the minted token, and upsert the hub into the
+/// organization's hub list without duplicates (never logged).
+#[nolog]
+pub async fn net_accept_invite(
+    State(e): State<Arc<Engine>>,
+    axum::extract::Path(slug): axum::extract::Path<String>,
+    axum::extract::Query(q): axum::extract::Query<AcceptInviteQuery>,
+    body: axum::body::Bytes,
+) -> ApiResult<Json<Value>> {
+    crate::net::accept_hub_invite(&e, &slug, &body, q.hub.as_deref())
+        .await
+        .map(Json)
+}
+
 /// `POST /api/net/hub-retry`: clear a recoverable token hold and retry connecting now.
 #[logged]
 pub async fn net_hub_retry(State(e): State<Arc<Engine>>, Json(b): Json<HubAddressBody>) -> ApiResult<Json<Value>> {

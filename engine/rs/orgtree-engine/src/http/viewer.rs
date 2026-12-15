@@ -120,6 +120,7 @@ pub const DENIED_FOR_VIEWER: &[&str] = &[
     "/api/orgs/{slug}/transfers",
     "/api/orgs/{slug}/transfers/{id}",
     "/api/orgs/{slug}/net",
+    "/api/orgs/{slug}/net/accept-invite",
     "/api/orgs/{slug}/net/recent",
     "/api/orgs/{slug}/net/blocks",
     "/api/orgs/{slug}/net/lockdown",

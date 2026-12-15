@@ -49,6 +49,7 @@ pub(crate) mod presence;
 pub(crate) mod profile;
 pub(crate) mod reactions;
 pub(crate) mod cancels;
+pub(crate) mod invite_file;
 pub(crate) mod tokens;
 
 pub const LOCAL_HUB_ID: &str = "local";
@@ -2405,6 +2406,261 @@ pub async fn redeem_hub_invite(engine: &Arc<Engine>, address: &str, invite: &str
         "label": body["label"],
         "expires_at": body["expires_at"],
     }))
+}
+
+#[nolog]
+fn friendly_invite_redeem_error(status: u16, retry_after: Option<&str>, body: &Value) -> String {
+    let code = body["code"].as_str().unwrap_or("");
+    match code {
+        "invite_expired" => "This invite has expired. Ask the hub operator for a new invite file.".into(),
+        "invite_used" => "This invite has already been used. Ask the hub operator for a new invite file.".into(),
+        "invite_invalid" => "This hub refused the invite — it may be for a different hub, invalid, or revoked.".into(),
+        "hub_token_rate_limited" => match retry_after.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(secs) => format!("Too many failed attempts on this hub — try again in {secs} seconds."),
+            None => "Too many failed attempts on this hub — wait a minute and try again.".into(),
+        },
+        "hub_config_invalid" => "The hub's security configuration is invalid — contact the hub operator.".into(),
+        _ => {
+            if status == 429 {
+                return match retry_after.map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(secs) => format!("Too many failed attempts on this hub — try again in {secs} seconds."),
+                    None => "Too many failed attempts on this hub — wait a minute and try again.".into(),
+                };
+            }
+            body["detail"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Invite code could not be redeemed.")
+                .to_string()
+        }
+    }
+}
+
+/// Probe candidate hub URLs (checking `is_local_hub`, `secure_hubs`, and
+/// `hub_id` when present in the file), redeem the invite via
+/// `POST /api/tokens/redeem` (no redirects, no `X-Hub-Token`), and seal the
+/// minted token in installation-scoped `HubTokens`.
+#[nolog]
+pub(crate) async fn probe_and_redeem_invite_file(
+    engine: &Arc<Engine>,
+    parsed: &invite_file::ParsedInviteFile,
+    target_override: Option<&str>,
+    existing_hubs: &[String],
+    device_label: Option<&str>,
+) -> Result<Value, String> {
+    let mut raw_candidates: Vec<String> = Vec::new();
+    if let Some(override_addr) = target_override.map(str::trim).filter(|s| !s.is_empty()) {
+        for cand in discovery::candidates(override_addr) {
+            if crate::rig::active()
+                && !(crate::rig::hub()
+                    && engine.hub.address.load_full().as_deref().map(String::as_str) == Some(cand.as_str()))
+            {
+                continue;
+            }
+            if !raw_candidates.contains(&cand) {
+                raw_candidates.push(cand);
+            }
+        }
+        if raw_candidates.is_empty() {
+            return Err("Hub address is empty or unreachable in this mode.".into());
+        }
+    } else if !parsed.hubs.is_empty() {
+        let existing_canon: HashSet<String> = existing_hubs.iter().map(|a| tokens::canonical_url(a)).collect();
+        // Prefer any candidate URL matching an already-configured hub first.
+        for u in &parsed.hubs {
+            if existing_canon.contains(&tokens::canonical_url(u)) && !raw_candidates.contains(u) {
+                raw_candidates.push(u.clone());
+            }
+        }
+        for u in &parsed.hubs {
+            if !raw_candidates.contains(u) {
+                raw_candidates.push(u.clone());
+            }
+        }
+    } else {
+        return Err("This invite file does not include a hub address. Enter a hub address first.".into());
+    }
+
+    let mut chosen: Option<(String, Option<String>)> = None;
+    let mut last_err = String::new();
+    for cand in &raw_candidates {
+        let canonical = tokens::canonical_url(cand);
+        if tokens::HubTokens::is_local_hub(engine, &canonical) {
+            return Err("This computer's bundled hub manages its own local access tokens automatically.".into());
+        }
+        let req = HTTP
+            .get(format!("{canonical}/healthz"))
+            .timeout(Duration::from_secs(5));
+        let resp = match transport::send(req).await {
+            Ok(r) => r,
+            Err(e) => {
+                last_err = format!("{canonical}: {}", request_error(&e));
+                continue;
+            }
+        };
+        let status = resp.status().as_u16();
+        let body: Value = resp.json().await.unwrap_or(Value::Null);
+        if status == 503 && body["code"].as_str() == Some("hub_config_invalid") {
+            return Err("The hub's security configuration is invalid — contact the hub operator.".into());
+        }
+        if status != 200 || body["ok"].as_bool() != Some(true) {
+            last_err = format!("{canonical}: HTTP {status}");
+            continue;
+        }
+        let supports_secure = body["features"]
+            .as_array()
+            .is_some_and(|fs| fs.iter().any(|f| f.as_str() == Some("secure_hubs")));
+        if !supports_secure {
+            return Err(format!(
+                "{canonical} does not support secure-hub invites (needs Mail hub 2.10.0 or newer)."
+            ));
+        }
+        // Check hub_id ONLY when the file includes one; otherwise let the hub decide on redeem.
+        if let Some(expected_id) = parsed.hub_id.as_deref() {
+            if let Some(actual_id) = body["hub_id"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                if actual_id != expected_id {
+                    return Err(
+                        "This invite is for a different hub — check the hub address and try again. The invite was not spent."
+                            .into(),
+                    );
+                }
+            }
+        }
+        let hub_name = body["name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| parsed.hub_name.clone());
+        chosen = Some((canonical, hub_name));
+        break;
+    }
+
+    let (canonical, hub_name) = chosen.ok_or_else(|| {
+        if last_err.is_empty() {
+            "Could not reach the mail hub. The invite file was not used — try again once reachable.".into()
+        } else {
+            format!("Could not reach the mail hub ({last_err}). The invite file was not used — try again once reachable.")
+        }
+    })?;
+
+    let default_label = format!("Orgtree ({})", engine.remotes.computer());
+    let chosen_label = device_label
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&default_label);
+    let req = HTTP
+        .post(format!("{canonical}/api/tokens/redeem"))
+        .timeout(Duration::from_secs(10))
+        .json(&json!({ "invite": parsed.invite, "label": chosen_label }));
+    let resp = transport::send(req)
+        .await
+        .map_err(|e| format!("Could not reach hub to redeem invite: {}", request_error(&e)))?;
+    let status = resp.status().as_u16();
+    let retry_after = resp
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let body: Value = resp.json().await.unwrap_or(Value::Null);
+    if !matches!(status, 200 | 201) {
+        return Err(friendly_invite_redeem_error(status, retry_after.as_deref(), &body));
+    }
+    let raw_token = body["token"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Hub redeem response did not include a token.".to_string())?;
+    let (canonical, hint) = engine.net.tokens.set_external(engine, &canonical, raw_token)?;
+    Ok(json!({
+        "ok": true,
+        "address": canonical,
+        "hub_name": hub_name,
+        "id": body["id"],
+        "token_set": true,
+        "token_hint": body["token_hint"].as_str().unwrap_or(&hint),
+        "label": body["label"],
+        "expires_at": body["expires_at"],
+    }))
+}
+
+/// `POST /api/orgs/{slug}/net/accept-invite`: validate a `.mailhub-invite` (or
+/// legacy 2.10.0 admin JSON) file, probe the target hub(s), redeem the invite,
+/// seal the minted token, and upsert the hub into the organization's `net.hubs`
+/// without creating duplicates (re-enabling it if disabled). Never logged.
+#[nolog]
+pub async fn accept_hub_invite(
+    engine: &Arc<Engine>,
+    org_slug: &str,
+    body_bytes: &[u8],
+    query_hub: Option<&str>,
+) -> Result<Value, crate::http::error::ApiError> {
+    let (parsed, target_override, device_label) = invite_file::parse_accept_request(body_bytes, query_hub)
+        .map_err(crate::http::error::ApiError::unprocessable)?;
+    let o = crate::http::orgs::org(engine, org_slug)?;
+
+    // Confirm DB & org row before touching the remote hub so an invalid/down DB
+    // never burns a single-use invite.
+    let net_before = ensure_identity(engine, o.id, &o.slug)
+        .await
+        .map_err(|e| crate::http::error::ApiError::internal(format!("Could not read organization hub settings: {e}")))?;
+    let existing_addrs: Vec<String> = net_before
+        .get("hubs")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter(|h| h["id"].as_str() != Some(LOCAL_HUB_ID))
+                .filter_map(|h| h["address"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut redeemed = probe_and_redeem_invite_file(
+        engine,
+        &parsed,
+        target_override.as_deref(),
+        &existing_addrs,
+        device_label.as_deref(),
+    )
+    .await
+    .map_err(crate::http::error::ApiError::unprocessable)?;
+
+    let canonical = redeemed["address"].as_str().unwrap_or("").to_string();
+
+    // Persist hub membership atomically without duplicates.
+    let save_res: Result<(bool, bool), anyhow::Error> = async {
+        let mut client = engine.db.get().await?;
+        let tx = client.transaction().await?;
+        let stored: Option<Value> = tx
+            .query_one("SELECT net->'hubs' FROM ot.orgs WHERE id = $1 FOR UPDATE", &[&o.id])
+            .await?
+            .get(0);
+        let (next_hubs, already_connected, reenabled) =
+            invite_file::upsert_org_hub(stored.as_ref(), &canonical);
+        let net_patch = json!({ "hubs": next_hubs });
+        tx.execute("UPDATE ot.orgs SET net = net || $2 WHERE id = $1", &[&o.id, &net_patch])
+            .await?;
+        tx.commit().await?;
+        Ok((already_connected, reenabled))
+    }
+    .await;
+
+    let (already_connected, reenabled) = save_res.map_err(|e| {
+        crate::http::error::ApiError::internal(format!(
+            "The invite was redeemed and the access token was saved for {canonical}, but updating the organization's hub list failed ({e}). Add {canonical} manually — do not reuse the invite."
+        ))
+    })?;
+
+    succeeded(engine, &canonical);
+    notify_hub_orgs(engine, &canonical);
+    kick(engine);
+    changes::notify(engine, &o, vec![Change::Org, Change::Net]);
+
+    if let Some(obj) = redeemed.as_object_mut() {
+        obj.insert("org".into(), json!(o.slug));
+        obj.insert("already_connected".into(), json!(already_connected));
+        obj.insert("reenabled".into(), json!(reenabled));
+    }
+    Ok(redeemed)
 }
 
 /// `POST /api/net/hub-retry`: clear a recoverable token hold & backoff and

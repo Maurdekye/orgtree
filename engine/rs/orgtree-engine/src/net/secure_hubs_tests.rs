@@ -1,5 +1,5 @@
 //! Red-first tests for Orgtree 4.12.0 Mail hub "secure hubs" support
-//! (@ticket:orgtree/mail-hub-secure-hubs-optional-access-tokens-requ, Plan v2 Â§5.1).
+//! (@ticket:orgtree/mail-hub-secure-hubs-optional-access-tokens-requ, Plan v2 §5.1).
 
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -353,9 +353,153 @@ async fn accept_invite_route_validates_payload_and_is_not_exposed_to_viewers_or_
     );
     assert!(
         matches!(
-            crate::remote_access::member::verdict(&Method::POST, "/api/orgs/acme/net/accept-invite", "member-1", |_| crate::remote_access::member::Standing::Open),
+            crate::remote_access::member::verdict(
+                &Method::POST,
+                "/api/orgs/acme/net/accept-invite",
+                "member-1",
+                |_| crate::remote_access::member::Standing::Open,
+            ),
             crate::remote_access::member::Verdict::Refuse
         ),
         "accept-invite modifies installation-wide HubTokens and must be refused for remote members"
     );
+}
+
+#[test]
+fn invite_file_parser_redacts_secret_and_upsert_dedups_and_reenables() {
+    let raw = br#"{
+        "format": "orgtree-mailhub-invite",
+        "version": 1,
+        "hubs": ["https://vault.example/", "http://100.64.1.2:7378"],
+        "invite": "mhi1_super_secret_code_99999",
+        "hub_name": "Vault",
+        "hub_id": "11111111-2222-3333-4444-555555555555",
+        "label": "Desk"
+    }"#;
+    let parsed = invite_file::parse_invite_file_bytes(raw).unwrap();
+    assert_eq!(parsed.hubs, vec!["https://vault.example", "http://100.64.1.2:7378"]);
+    assert!(!parsed.legacy_admin_json);
+    let dbg = format!("{parsed:?}");
+    assert!(!dbg.contains("mhi1_super_secret_code"), "ParsedInviteFile Debug leaked secret: {dbg}");
+    assert!(dbg.contains("*****"));
+
+    // Address-less canonical file & legacy admin JSON are both accepted cleanly.
+    let addrless = invite_file::parse_invite_file_bytes(
+        br#"{"format":"orgtree-mailhub-invite","version":1,"invite":"mhi1_addrless_001"}"#,
+    )
+    .unwrap();
+    assert!(addrless.hubs.is_empty());
+    assert!(addrless.hub_id.is_none());
+
+    let legacy = invite_file::parse_invite_file_bytes(
+        br#"{"id":"inv_1","invite":"mhi1_legacy_001","label":"CLI","kind":"member"}"#,
+    )
+    .unwrap();
+    assert!(legacy.legacy_admin_json);
+    assert!(legacy.hubs.is_empty());
+    assert!(legacy.hub_id.is_none());
+
+    // Rejections: oversize, version > 1, userinfo, bad invite.
+    assert!(invite_file::parse_invite_file_bytes(&vec![b' '; invite_file::INVITE_FILE_MAX_BYTES + 1]).is_err());
+    let v2 = invite_file::parse_invite_file_bytes(
+        br#"{"format":"orgtree-mailhub-invite","version":2,"invite":"mhi1_abc"}"#,
+    )
+    .unwrap_err();
+    assert!(v2.contains("update"), "{v2}");
+    assert!(invite_file::parse_invite_file_bytes(
+        br#"{"format":"orgtree-mailhub-invite","version":1,"hubs":["https://u:p@vault.example"],"invite":"mhi1_abc"}"#,
+    )
+    .is_err());
+
+    // Upsert adds new hub with id, deduplicates canonical URL without duplicates, and re-enables disabled row.
+    let initial = json!([
+        { "id": LOCAL_HUB_ID, "address": "http://127.0.0.1:7370", "enabled": true },
+        { "id": "r1", "address": "https://vault.example/", "enabled": false }
+    ]);
+    let (after_existing, already, reenabled) =
+        invite_file::upsert_org_hub(Some(&initial), "https://vault.example");
+    assert!(already, "canonical match must be treated as already connected");
+    assert!(reenabled, "disabled matching hub must be re-enabled");
+    assert_eq!(after_existing.len(), 2, "must not create a duplicate hub row");
+    assert_eq!(after_existing[1]["id"], json!("r1"));
+    assert_eq!(after_existing[1]["enabled"], json!(true));
+
+    let (after_new, already2, reenabled2) =
+        invite_file::upsert_org_hub(Some(&Value::Array(after_existing)), "http://100.64.1.2:7378");
+    assert!(!already2);
+    assert!(!reenabled2);
+    assert_eq!(after_new.len(), 3);
+    assert!(after_new[2]["id"].as_str().is_some_and(|s| !s.is_empty()));
+}
+
+#[tokio::test]
+async fn invite_file_probe_and_redeem_checks_hub_id_local_guard_and_addressless_wrong_hub() {
+    let tmp = TempDir::new("invite-redeem-flow");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = format!("http://{}", listener.local_addr().unwrap());
+    let redeem_hits = Arc::new(AtomicUsize::new(0));
+    let hits = redeem_hits.clone();
+    let server = tokio::spawn(async move {
+        for _ in 0..10 {
+            let Ok((mut s, _)) = listener.accept().await else { break };
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            if req.starts_with("GET /healthz ") {
+                let body = r#"{"ok":true,"name":"Vault Hub","hub_id":"hub-real-111","version":"2.10.1","secure":true,"features":["stream","secure_hubs"]}"#;
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                let _ = s.write_all(resp.as_bytes()).await;
+            } else if req.starts_with("POST /api/tokens/redeem ") {
+                hits.fetch_add(1, Ordering::SeqCst);
+                if req.contains("mhi1_good_invite_001") {
+                    let body = r#"{"id":"tok_good1","token":"mht1_new_token_from_file_123456","token_hint":"mht1_new_","kind":"member","label":"Orgtree"}"#;
+                    let resp = format!("HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                    let _ = s.write_all(resp.as_bytes()).await;
+                } else {
+                    let body = r#"{"detail":"invalid invite code","code":"invite_invalid"}"#;
+                    let resp = format!("HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                    let _ = s.write_all(resp.as_bytes()).await;
+                }
+            }
+        }
+    });
+
+    let engine = Engine::for_tests(tmp.0.clone());
+    engine.net.tokens.set_external(&engine, &addr, "mht1_prior_working_token_keepme").unwrap();
+
+    // 1. hub_id mismatch refuses BEFORE calling POST /api/tokens/redeem and preserves existing token.
+    let wrong_id = invite_file::parse_invite_file_bytes(
+        format!(r#"{{"format":"orgtree-mailhub-invite","version":1,"hubs":["{addr}"],"invite":"mhi1_good_invite_001","hub_id":"hub-other-999"}}"#).as_bytes(),
+    ).unwrap();
+    let err = probe_and_redeem_invite_file(&engine, &wrong_id, None, &[], None).await.unwrap_err();
+    assert!(err.contains("different hub"), "{err}");
+    assert_eq!(redeem_hits.load(Ordering::SeqCst), 0, "hub_id mismatch must not call /api/tokens/redeem");
+    assert_eq!(engine.net.tokens.token_for(&engine, &addr).as_deref(), Some("mht1_prior_working_token_keepme"));
+
+    // 2. Address-less file WITHOUT hub_id tried against wrong hub: skips hub_id check, hub refuses 403, prior token preserved.
+    let addrless_bad = invite_file::parse_invite_file_bytes(
+        br#"{"format":"orgtree-mailhub-invite","version":1,"invite":"mhi1_for_another_hub_999"}"#,
+    ).unwrap();
+    let err2 = probe_and_redeem_invite_file(&engine, &addrless_bad, Some(&addr), &[], None).await.unwrap_err();
+    assert!(err2.contains("refused") || err2.contains("different hub"), "{err2}");
+    assert_eq!(redeem_hits.load(Ordering::SeqCst), 1, "no-hub_id file lets the hub decide on redeem");
+    assert_eq!(engine.net.tokens.token_for(&engine, &addr).as_deref(), Some("mht1_prior_working_token_keepme"));
+
+    // 3. Matching hub_id redeems and replaces stored token cleanly without echoing raw token.
+    let good_file = invite_file::parse_invite_file_bytes(
+        format!(r#"{{"format":"orgtree-mailhub-invite","version":1,"hubs":["{addr}"],"invite":"mhi1_good_invite_001","hub_id":"hub-real-111"}}"#).as_bytes(),
+    ).unwrap();
+    let ok = probe_and_redeem_invite_file(&engine, &good_file, None, &[], None).await.unwrap();
+    assert!(ok.get("token").is_none(), "must never echo raw token");
+    assert_eq!(ok["hub_name"], json!("Vault Hub"));
+    assert_eq!(engine.net.tokens.token_for(&engine, &addr).as_deref(), Some("mht1_new_token_from_file_123456"));
+
+    // 4. Local bundled hub refuses BEFORE calling /api/tokens/redeem.
+    let hits_before_local = redeem_hits.load(Ordering::SeqCst);
+    engine.hub.address.store(Some(Arc::new(addr.clone())));
+    let local_err = probe_and_redeem_invite_file(&engine, &good_file, None, &[], None).await.unwrap_err();
+    assert!(local_err.contains("bundled hub"), "{local_err}");
+    assert_eq!(redeem_hits.load(Ordering::SeqCst), hits_before_local, "is_local_hub must refuse before redeem");
+
+    server.abort();
 }
