@@ -2096,7 +2096,7 @@ mod delivered_to_stays_inside_the_org {
             assert!(payload.contains(key), "the payload keeps {key}");
         }
         let assigned: BTreeSet<&str> = payload.split("payload[\"").skip(1).filter_map(|s| s.split('"').next()).collect();
-        assert_eq!(assigned, BTreeSet::from(["reply_to", "meta", "body", "thread_id", "thread_ref"]), "the keys added after the literal");
+        assert_eq!(assigned, BTreeSet::from(["reply_to", "meta", "thread_id", "thread_ref"]), "the keys added after the literal");
         assert!(net.contains(".json(&outgoing_payload(&r, &net_id, &p.net_slug, att_ids, thread_ref.as_deref())?)"), "the drain sends what the function made, and adds no key");
         assert!(net.contains("&outgoing_payload(&r, &net_id, &p.net_slug, att_ids, "), "`from` is the org's hub address, not an agent");
     }

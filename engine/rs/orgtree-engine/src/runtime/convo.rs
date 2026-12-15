@@ -3058,3 +3058,25 @@ mod mqtt_credential_tests {
         assert_eq!(inputs["f1"]["input"]["target"], json!("door.log"));
     }
 }
+
+#[cfg(test)]
+mod clip_log_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn clip_never_logs_private_text_under_verbose_logging() {
+        const CANARY: &str = "SYNTHETIC-CONVO-CLIP-CANARY-4120";
+        let capture = crate::trace::LogCapture::start().await;
+        let (whole, truncated) = clip(&format!("{CANARY} trailing"), 64);
+        assert_eq!(whole, format!("{CANARY} trailing"));
+        assert!(!truncated);
+        let (short, cut) = clip(&format!("{CANARY}0123456789"), CANARY.len());
+        assert_eq!(short, CANARY);
+        assert!(cut);
+        let log = capture.finish().await;
+        assert!(
+            !log.contains(CANARY),
+            "convo::clip leaked private text into verbose logs: {log}",
+        );
+    }
+}
