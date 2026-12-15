@@ -38,6 +38,71 @@ pub struct Stamp(pub u64);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Login { Primary, Profile { id: String, home: PathBuf } }
 
+/// Minimum Antigravity CLI version verified to isolate file-based secondary
+/// accounts (`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true`, `agy acp --login`,
+/// `agy login --status`, in-place refresh; probe 2026-12-14).
+pub const MIN_AGY_MULTI_ACCOUNT_VERSION: (u64, u64, u64) = (1, 5, 30);
+
+/// Whether an Antigravity CLI version string supports isolated secondary
+/// accounts (`>= 1.5.30`). Missing or unparseable versions fail closed.
+#[nolog]
+pub fn multi_account_supported(version: Option<&str>) -> bool {
+    let Some(ver) = version else { return false };
+    let parts: Vec<u64> = ver
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .take(3)
+        .filter_map(|s| s.parse().ok())
+        .collect();
+    parts.len() >= 3 && (parts[0], parts[1], parts[2]) >= MIN_AGY_MULTI_ACCOUNT_VERSION
+}
+
+/// Environment variable names scrubbed from every isolated Antigravity profile
+/// launch (case-insensitive) so ambient auth/config variables cannot redirect
+/// the profile onto the user's default sign-in.
+#[nolog]
+pub fn is_profile_scrubbed_key(k: &str) -> bool {
+    let up = k.to_ascii_uppercase();
+    up.starts_with("AGY_")
+        || up.starts_with("ANTIGRAVITY_")
+        || up.starts_with("JETSKI_")
+        || up.starts_with("GEMINI_")
+        || up.starts_with("GOOGLE_")
+        || matches!(up.as_str(), "VSCODE_APPDATA" | "VSCODE_PORTABLE")
+}
+
+/// Ensure the isolated subdirectories a secondary Antigravity profile needs
+/// exist before launching any CLI against it.
+#[nolog]
+pub fn ensure_profile_dirs(home: &Path) {
+    let _ = std::fs::create_dir_all(home.join(".gemini").join("antigravity-cli"));
+    let _ = std::fs::create_dir_all(home.join("appdata").join("roaming"));
+    let _ = std::fs::create_dir_all(home.join("appdata").join("local"));
+    #[cfg(not(windows))]
+    {
+        for sub in ["config", "data", "state", "cache"] {
+            let _ = std::fs::create_dir_all(home.join("xdg").join(sub));
+        }
+    }
+}
+
+#[cfg(windows)]
+#[nolog]
+fn windows_drive_parts(home: &Path) -> Option<(String, String)> {
+    let raw = home.to_string_lossy();
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        let drive = raw[..2].to_string();
+        let rest_raw = &raw[2..];
+        let mut rest = rest_raw.replace('/', "\\");
+        if rest.is_empty() {
+            rest.push('\\');
+        }
+        return Some((drive, rest));
+    }
+    None
+}
+
 #[logged]
 impl Login {
     /// The environment an AGY process for this login runs with. Empty for the
@@ -48,7 +113,26 @@ impl Login {
             Login::Primary => Vec::new(),
             Login::Profile { home, .. } => {
                 let h = home.to_string_lossy().to_string();
-                vec![("USERPROFILE".into(), h.clone()), ("HOME".into(), h)]
+                let mut pairs = vec![
+                    ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), "true".into()),
+                    ("USERPROFILE".into(), h.clone()),
+                    ("HOME".into(), h),
+                    ("APPDATA".into(), home.join("appdata").join("roaming").to_string_lossy().to_string()),
+                    ("LOCALAPPDATA".into(), home.join("appdata").join("local").to_string_lossy().to_string()),
+                ];
+                #[cfg(windows)]
+                if let Some((drive, rest)) = windows_drive_parts(home) {
+                    pairs.push(("HOMEDRIVE".into(), drive));
+                    pairs.push(("HOMEPATH".into(), rest));
+                }
+                #[cfg(not(windows))]
+                {
+                    pairs.push(("XDG_CONFIG_HOME".into(), home.join("xdg").join("config").to_string_lossy().to_string()));
+                    pairs.push(("XDG_DATA_HOME".into(), home.join("xdg").join("data").to_string_lossy().to_string()));
+                    pairs.push(("XDG_STATE_HOME".into(), home.join("xdg").join("state").to_string_lossy().to_string()));
+                    pairs.push(("XDG_CACHE_HOME".into(), home.join("xdg").join("cache").to_string_lossy().to_string()));
+                }
+                pairs
             }
         }
     }
@@ -62,7 +146,17 @@ impl Login {
     /// default sign-in.
     #[nolog]
     pub fn apply(&self, cmd: &mut Command) {
-        for (k, v) in self.env() { cmd.env(k, v); }
+        if matches!(self, Login::Profile { .. }) {
+            for (k, _) in std::env::vars() {
+                if is_profile_scrubbed_key(&k) {
+                    cmd.env_remove(&k);
+                }
+            }
+            cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+            for (k, v) in self.env() {
+                cmd.env(k, v);
+            }
+        }
     }
 }
 
@@ -227,7 +321,7 @@ pub(super) fn catalog_test_metadata(engine: &Engine, stamp: Result<Option<Stamp>
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum Failure { SignedOut, Unavailable, Timeout, OutputLimit, NotIsolated }
+pub enum Failure { SignedOut, Unavailable, Timeout, OutputLimit, NotIsolated, UnsupportedVersion }
 impl std::fmt::Display for Failure {
     #[nolog]
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -238,6 +332,7 @@ impl std::fmt::Display for Failure {
             Self::OutputLimit => "Antigravity background output exceeded its limit",
             Self::NotIsolated => "this Antigravity account is signed in as the same Google account as the default Antigravity sign-in: \
                 Antigravity did not keep the two sign-ins apart, so Orgtree will not run it; sign this account in again in its own terminal",
+            Self::UnsupportedVersion => "secondary Antigravity accounts require Antigravity CLI 1.5.30 or newer; update the Antigravity CLI or use an API key",
         })
     }
 }
@@ -257,6 +352,9 @@ impl Failure {
         }
         if matches!(self, Self::NotIsolated) {
             v["not_isolated"] = json!(true);
+        }
+        if matches!(self, Self::UnsupportedVersion) {
+            v["unsupported_version"] = json!(true);
         }
         v
     }
@@ -360,33 +458,13 @@ fn metadata(engine: &Engine) -> Result<Option<Stamp>, Failure> {
     system_stamp()
 }
 
-/// A profile login's credential metadata: the modification times and sizes of
-/// the token files in its own `.gemini` folder (never their contents).
+/// A profile login's credential metadata: modification time and size of its
+/// isolated file-based token (`<home>/.gemini/antigravity-cli/antigravity-oauth-token`,
+/// measured on AGY 1.5.30, 2026-12-14). Never reads token contents.
 /// No token file: signed out. A change detector only, like the default's.
 #[nolog]
 fn profile_stamp(home: &Path) -> Result<Option<Stamp>, Failure> {
-    let entries = match std::fs::read_dir(home.join(".gemini")) {
-        Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(Failure::Unavailable),
-    };
-    let mut files: Vec<(String, u64, u64)> = Vec::new();
-    for e in entries.flatten() {
-        let name = e.file_name().to_string_lossy().to_string();
-        if !name.contains("token") { continue; }
-        let Ok(m) = e.metadata() else { continue };
-        if !m.is_file() { continue; }
-        let t = m.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| d.as_nanos() as u64).unwrap_or(0);
-        files.push((name, t, m.len()));
-    }
-    if files.is_empty() { return Ok(None); }
-    files.sort();
-    // FNV-1a over names, times and sizes; never 0
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for (n, t, l) in files {
-        for b in n.bytes().chain(t.to_le_bytes()).chain(l.to_le_bytes()) { h ^= b as u64; h = h.wrapping_mul(0x0100_0000_01b3); }
-    }
-    Ok(Some(Stamp(h | 1)))
+    file_token_stamp(home)
 }
 
 /// One login's credential metadata.
@@ -545,6 +623,17 @@ pub fn refuse_for(engine: &Engine, login: &Login, stamp: Stamp, kind: Refusal) {
         connected(engine, false);
         crate::usage::record_agy_auth_failure(engine, Failure::SignedOut.reading());
     }
+}
+
+/// Clear all cached auth state and persisted latch file for one profile id
+/// (used when a failed profile import rolls back its temporary folder).
+#[nolog]
+pub(crate) fn clear_profile_state(engine: &Engine, id: &str) {
+    let login = Login::Profile { id: id.to_string(), home: PathBuf::new() };
+    let gate = &engine.providers.agy_auth;
+    gate.profiles.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
+    gate.preflight_pass.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
+    let _ = std::fs::remove_file(latch_path_for(engine, &login));
 }
 
 /// Clear a login's latch after its silent check passed.
@@ -802,9 +891,149 @@ fn check_command(exe: &Path, login: &Login) -> Command {
     let mut cmd = Command::new(exe);
     configure(&mut cmd);
     cmd.env("AGY_CLI_CDE_AUTH_ACTION", "check");
-    for key in ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GEMINI_BASE_URL", "AGY_ADC_AUTH"] { cmd.env_remove(key); }
+    for (k, _) in std::env::vars() {
+        if matches!(
+            k.to_ascii_uppercase().as_str(),
+            "GEMINI_API_KEY" | "GOOGLE_API_KEY" | "GOOGLE_GEMINI_BASE_URL" | "AGY_ADC_AUTH" | "JETSKI_OAUTH_TOKEN" | "GOOGLE_APPLICATION_CREDENTIALS"
+        ) {
+            cmd.env_remove(&k);
+        }
+    }
     login.apply(&mut cmd);
     cmd
+}
+
+/// `agy login --status` for AGY >= 1.5.30 isolated file-based profiles (and as
+/// fallback for file-token default identity comparison): `AGY_CLI_CDE_AUTH_ACTION=check`
+/// exits 1 on isolated 1.5.30 profiles (measured 2026-12-14), while `login --status`
+/// validates the isolated file token and prints the signed-in account.
+#[nolog]
+fn login_status_command(exe: &Path, login: &Login) -> Command {
+    if let Login::Profile { home, .. } = login {
+        if home.is_dir() {
+            ensure_profile_dirs(home);
+        }
+    }
+    let mut cmd = Command::new(exe);
+    configure(&mut cmd);
+    cmd.args(["login", "--status"]);
+    for (k, _) in std::env::vars() {
+        if matches!(
+            k.to_ascii_uppercase().as_str(),
+            "GEMINI_API_KEY" | "GOOGLE_API_KEY" | "GOOGLE_GEMINI_BASE_URL" | "AGY_ADC_AUTH" | "JETSKI_OAUTH_TOKEN" | "GOOGLE_APPLICATION_CREDENTIALS"
+        ) {
+            cmd.env_remove(&k);
+        }
+    }
+    login.apply(&mut cmd);
+    cmd
+}
+
+/// Interactive OAuth prompt detector for `agy login --status`: kills any
+/// unexpected OAuth prompt immediately, while allowing clean status lines like
+/// `"Not authenticated"` or `"Not signed in"` to reach `login_status_verdict`.
+#[nolog]
+fn login_status_prompt(line: &[u8]) -> bool {
+    let lower = String::from_utf8_lossy(line).to_lowercase();
+    [
+        "starting oauth",
+        "enter the authorization code",
+        "enter authorization code",
+        "enter the code",
+        "accounts.google.com/o/oauth",
+        "oauth2/auth",
+        "waiting for authentication",
+    ]
+    .iter()
+    .any(|p| lower.contains(p))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LoginStatus {
+    Authenticated(String),
+    SignedOut,
+    Untrusted,
+}
+
+#[nolog]
+fn extract_emails(text: &str) -> Vec<String> {
+    let mut seen = Vec::new();
+    for raw in text.split_whitespace() {
+        let token = raw.trim_matches(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '@' | '.' | '_' | '-' | '+' | '%'));
+        let Some((local, domain)) = token.split_once('@') else { continue };
+        if local.is_empty() || domain.is_empty() || domain.contains('@') {
+            continue;
+        }
+        let parts: Vec<&str> = domain.split('.').collect();
+        if parts.len() < 2 || parts.iter().any(|p| p.is_empty()) || parts.last().is_none_or(|tld| tld.len() < 2 || !tld.chars().all(|c| c.is_ascii_alphabetic())) {
+            continue;
+        }
+        let normalized = token.to_ascii_lowercase();
+        if !seen.contains(&normalized) {
+            seen.push(normalized);
+        }
+    }
+    seen
+}
+
+#[nolog]
+fn login_status_verdict(output: &Output) -> LoginStatus {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let combined: Vec<&str> = stdout.lines().chain(stderr.lines()).map(str::trim).filter(|l| !l.is_empty()).collect();
+    if combined.iter().any(|l| login_status_prompt(l.as_bytes())) {
+        return LoginStatus::Untrusted;
+    }
+    let signed_out_line = |l: &str| {
+        let low = l.to_ascii_lowercase();
+        ["not signed in", "not logged in", "not authenticated", "signed out", "logged out", "no active session", "no credentials"]
+            .iter()
+            .any(|p| low.contains(p))
+    };
+    let account_line = |l: &str| {
+        let low = l.to_ascii_lowercase();
+        !signed_out_line(l)
+            && ["authenticated", "signed in", "logged in", "account", "email", "user"]
+                .iter()
+                .any(|p| low.contains(p))
+    };
+    if !output.status.success() {
+        if combined.is_empty() || combined.iter().any(|l| signed_out_line(l)) {
+            return LoginStatus::SignedOut;
+        }
+        return LoginStatus::Untrusted;
+    }
+    if combined.iter().any(|l| signed_out_line(l)) && !combined.iter().any(|l| account_line(l) && !extract_emails(l).is_empty()) {
+        return LoginStatus::SignedOut;
+    }
+    let mut preferred = Vec::new();
+    for l in &combined {
+        if account_line(l) {
+            for e in extract_emails(l) {
+                if !preferred.contains(&e) {
+                    preferred.push(e);
+                }
+            }
+        }
+    }
+    let emails = if !preferred.is_empty() {
+        preferred
+    } else {
+        let mut all = Vec::new();
+        for l in &combined {
+            for e in extract_emails(l) {
+                if !all.contains(&e) {
+                    all.push(e);
+                }
+            }
+        }
+        all
+    };
+    if emails.len() == 1 {
+        LoginStatus::Authenticated(emails.into_iter().next().unwrap())
+    } else {
+        LoginStatus::Untrusted
+    }
 }
 
 /// How long a passing file-token validation is reused for the same stamp.
@@ -911,6 +1140,12 @@ async fn preflight_inner(engine: &Engine, exe: &Path, login: &Login) -> Result<(
 async fn preflight_inner_with<R>(engine: &Engine, exe: &Path, login: &Login, use_file_token: bool, mut run_check: R) -> Result<(Stamp, Option<String>), Failure>
 where R: FnMut(Command) -> BoxFuture<'static, Result<Output, Failure>> {
     let _check = engine.providers.agy_auth.check.lock().await;
+    if *login != Login::Primary {
+        let ver = version_cached(engine, exe).await;
+        if !multi_account_supported(ver.as_deref()) {
+            return Err(Failure::UnsupportedVersion);
+        }
+    }
     let stamp = match metadata_for(engine, login) {
         Ok(Some(s)) => s,
         Ok(None) => {
@@ -947,6 +1182,49 @@ where R: FnMut(Command) -> BoxFuture<'static, Result<Output, Failure>> {
         }
         return Ok((stamp, who));
     }
+    if *login != Login::Primary {
+        let result = capture_with(login_status_command(exe, login), Duration::from_secs(8), login_status_prompt).await;
+        return match result {
+            Ok(output) => match login_status_verdict(&output) {
+                LoginStatus::Authenticated(me) => {
+                    if metadata_for(engine, login).map_err(|e| check_failure("metadata_after_check", e))? != Some(stamp) {
+                        return Err(check_failure("metadata_changed_during_check", Failure::Unavailable));
+                    }
+                    if cfg!(windows) && latched(engine, login, stamp) {
+                        return Err(Failure::SignedOut);
+                    }
+                    if default_identity(engine, exe)
+                        .await
+                        .map_err(|e| check_failure("default_identity_check", e))?
+                        .is_some_and(|d| same_account(&d, &me))
+                    {
+                        refuse_for(engine, login, stamp, Refusal::NotIsolated);
+                        return Err(Failure::NotIsolated);
+                    }
+                    let primary_after = metadata(engine).ok().flatten();
+                    engine.providers.agy_auth.preflight_pass.lock().unwrap_or_else(|p| p.into_inner()).insert(
+                        login_cache_key(login).to_string(),
+                        PreflightPass { exe: exe.to_path_buf(), stamp, primary_stamp: primary_after, who: Some(me.clone()), at: std::time::Instant::now() },
+                    );
+                    release(engine, login);
+                    Ok((stamp, Some(me)))
+                }
+                LoginStatus::SignedOut => {
+                    refuse_for(engine, login, stamp, Refusal::Refused);
+                    Err(Failure::SignedOut)
+                }
+                LoginStatus::Untrusted => {
+                    refuse_for(engine, login, stamp, Refusal::Untrusted);
+                    Err(Failure::SignedOut)
+                }
+            },
+            Err(Failure::SignedOut) => {
+                refuse_for(engine, login, stamp, Refusal::Untrusted);
+                Err(Failure::SignedOut)
+            }
+            Err(e) => Err(e),
+        };
+    }
     let result = run_check(check_command(exe, login)).await;
     match result {
         Ok(output) if check_passed(&output) => {
@@ -956,26 +1234,13 @@ where R: FnMut(Command) -> BoxFuture<'static, Result<Output, Failure>> {
             }
             if cfg!(windows) && latched(engine, login, stamp) { return Err(Failure::SignedOut); }
             let who = check_identity(&output);
-            if *login != Login::Primary {
-                // Fail closed: a profile runs only when its check names an
-                // account and the default sign-in, asked right now, does not
-                // name the same one (shared keyring, measured 2026-10-16).
-                let Some(me) = who.as_deref() else { return Err(check_failure("profile_identity_missing", Failure::Unavailable)) };
-                if default_identity(engine, exe).await.map_err(|e| check_failure("default_identity_check", e))?.is_some_and(|d| same_account(&d, me)) {
-                    refuse_for(engine, login, stamp, Refusal::NotIsolated);
-                    return Err(Failure::NotIsolated);
-                }
-            }
-            let primary_after = if *login == Login::Primary { Some(stamp) } else { metadata(engine).ok().flatten() };
             engine.providers.agy_auth.preflight_pass.lock().unwrap_or_else(|p| p.into_inner()).insert(
                 login_cache_key(login).to_string(),
-                PreflightPass { exe: exe.to_path_buf(), stamp, primary_stamp: primary_after, who: who.clone(), at: std::time::Instant::now() },
+                PreflightPass { exe: exe.to_path_buf(), stamp, primary_stamp: Some(stamp), who: who.clone(), at: std::time::Instant::now() },
             );
             release(engine, login);
-            if *login == Login::Primary {
-                record_catalog_identity(engine, stamp, who.as_deref());
-                connected(engine, true);
-            }
+            record_catalog_identity(engine, stamp, who.as_deref());
+            connected(engine, true);
             Ok((stamp, who))
         }
         // The measured clean signed-out answer: non-zero exit, no output.
@@ -1001,10 +1266,24 @@ async fn default_identity(engine: &Engine, exe: &Path) -> Result<Option<String>,
         Some(_) => return Err(Failure::Unavailable),
         None => {}
     }
-    match capture(check_command(exe, &PRIMARY), Duration::from_secs(8)).await {
-        Ok(output) if check_passed(&output) => check_identity(&output).map(Some).ok_or(Failure::Unavailable),
-        Ok(output) if !output.status.success() && output.stdout.is_empty() && output.stderr.is_empty() => Ok(None),
-        _ => Err(Failure::Unavailable),
+    if !uses_file_token(&PRIMARY) {
+        match capture(check_command(exe, &PRIMARY), Duration::from_secs(8)).await {
+            Ok(output) if check_passed(&output) => {
+                if let Some(who) = check_identity(&output) {
+                    return Ok(Some(who));
+                }
+            }
+            Ok(output) if !output.status.success() && output.stdout.is_empty() && output.stderr.is_empty() => return Ok(None),
+            _ => {}
+        }
+    }
+    match capture_with(login_status_command(exe, &PRIMARY), Duration::from_secs(8), login_status_prompt).await {
+        Ok(output) => match login_status_verdict(&output) {
+            LoginStatus::Authenticated(who) => Ok(Some(who)),
+            LoginStatus::SignedOut => Ok(None),
+            LoginStatus::Untrusted => Err(Failure::Unavailable),
+        },
+        Err(_) => Err(Failure::Unavailable),
     }
 }
 
@@ -1034,6 +1313,11 @@ async fn checked_output_inner(engine: &Engine, exe: &Path, mut cmd: Command, tim
         catalog_identity_of(stamp, who.as_deref())
     } else { None };
     configure(&mut cmd);
+    if let Login::Profile { home, .. } = login {
+        if home.is_dir() {
+            ensure_profile_dirs(home);
+        }
+    }
     login.apply(&mut cmd);
     // Recheck the latch/metadata at the launch edge as another caller may have
     // observed auth failure while this caller was awaiting its silent check.
@@ -1430,6 +1714,55 @@ mod tests {
         assert!(matches!(refused, Err(Failure::SignedOut)));
         assert_eq!(calls.load(Ordering::SeqCst), 3, "refused stamp must stay blocked without spawning");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agy_multi_account_version_gate_requires_1_5_30() {
+        for ok in ["1.5.30", "1.5.31", "1.6.0", "2.0.0", "1.99.0 (Antigravity fake)", "v1.5.30-rc1"] {
+            assert!(multi_account_supported(Some(ok)), "{ok} must be accepted");
+        }
+        for old in ["1.5.29", "1.5.19", "1.5.0", "1.3.5", "0.9.99", "", "unknown", "1.5"] {
+            assert!(!multi_account_supported(Some(old)), "{old} must be refused");
+        }
+        assert!(!multi_account_supported(None));
+        let v = Failure::UnsupportedVersion.reading();
+        assert_eq!(v["unsupported_version"], true);
+        assert!(!Failure::UnsupportedVersion.transient());
+        assert!(Failure::UnsupportedVersion.to_string().contains("1.5.30"));
+    }
+
+    #[test]
+    fn agy_login_status_verdict_parses_1_5_30_replies_and_fails_closed() {
+        assert_eq!(
+            login_status_verdict(&output(0, b"Authenticated as Second@Example.Invalid\n", b"")),
+            LoginStatus::Authenticated("second@example.invalid".into())
+        );
+        assert_eq!(
+            login_status_verdict(&output(0, b"Using file-based token storage\nSigned in as acct2@gmail.com (Google)\r\n", b"")),
+            LoginStatus::Authenticated("acct2@gmail.com".into())
+        );
+        assert_eq!(
+            login_status_verdict(&output(0, b"Not signed in\n", b"")),
+            LoginStatus::SignedOut
+        );
+        assert_eq!(
+            login_status_verdict(&output(1, b"Not authenticated\n", b"")),
+            LoginStatus::SignedOut
+        );
+        assert_eq!(login_status_verdict(&output(1, b"", b"")), LoginStatus::SignedOut);
+        assert_eq!(login_status_verdict(&output(0, b"", b"")), LoginStatus::Untrusted);
+        assert_eq!(
+            login_status_verdict(&output(0, b"Signed in as a@example.invalid and b@example.invalid\n", b"")),
+            LoginStatus::Untrusted
+        );
+        assert_eq!(
+            login_status_verdict(&output(0, b"Enter the authorization code:\n", b"")),
+            LoginStatus::Untrusted
+        );
+        assert!(!login_status_prompt(b"Not authenticated"));
+        assert!(!login_status_prompt(b"Not signed in"));
+        assert!(login_status_prompt(b"Enter the authorization code:"));
+        assert!(login_status_prompt(b"https://accounts.google.com/o/oauth2/auth"));
     }
 }
 

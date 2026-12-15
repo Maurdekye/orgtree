@@ -77,8 +77,22 @@ fn command(exe: &Path, dir: &Path, log: &Path) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(exe);
     cmd.arg("--log-file").arg(log).arg("models").current_dir(dir);
     for (k, _) in std::env::vars() {
-        if k.starts_with("ANTHROPIC_")
-            || ["OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "ORGTREE_V2_TOKEN", "ELECTRON_RUN_AS_NODE"].contains(&k.as_str())
+        let up = k.to_ascii_uppercase();
+        if up.starts_with("ANTHROPIC_")
+            || matches!(
+                up.as_str(),
+                "OPENAI_API_KEY"
+                    | "GEMINI_API_KEY"
+                    | "GOOGLE_API_KEY"
+                    | "GOOGLE_GEMINI_BASE_URL"
+                    | "GOOGLE_APPLICATION_CREDENTIALS"
+                    | "AGY_ADC_AUTH"
+                    | "JETSKI_OAUTH_TOKEN"
+                    | "VSCODE_APPDATA"
+                    | "VSCODE_PORTABLE"
+                    | "ORGTREE_V2_TOKEN"
+                    | "ELECTRON_RUN_AS_NODE"
+            )
         {
             cmd.env_remove(&k);
         }
@@ -112,6 +126,27 @@ pub async fn read(engine: &Engine, exe: &Path) -> Result<Catalog, ReadError> {
         return Err(ReadError::Auth(super::agy_auth::Failure::Unavailable));
     }
     Ok(Catalog { ids: parse(&String::from_utf8_lossy(&out.stdout)), identity })
+}
+
+/// Read the model registry for a specific Antigravity login (primary or
+/// isolated secondary profile). Primary keeps its catalog identity binding.
+#[nolog]
+pub async fn read_for(engine: &Engine, exe: &Path, login: &super::agy_auth::Login) -> Result<Catalog, ReadError> {
+    if *login == super::agy_auth::Login::Primary {
+        return read(engine, exe).await;
+    }
+    let dir = engine.cfg.path("diagnostics").join("agy-probe");
+    std::fs::create_dir_all(&dir).map_err(ReadError::Io)?;
+    let log: PathBuf = dir.join(format!("models-probe.{}.{:x}.log", std::process::id(), rand::random::<u64>()));
+    let out = super::agy_auth::checked_output_for(engine, exe, command(exe, &dir, &log), TIMEOUT, login)
+        .await
+        .map_err(ReadError::Auth);
+    let _ = std::fs::remove_file(&log);
+    let out = out?;
+    if !out.status.success() {
+        return Err(ReadError::Exit(out.status.code()));
+    }
+    Ok(Catalog { ids: parse(&String::from_utf8_lossy(&out.stdout)), identity: None })
 }
 
 /// The one place `agy models` is started: through the auth guard.

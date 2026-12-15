@@ -1969,6 +1969,16 @@ pub async fn antigravity_account(engine: &Arc<Engine>, a: &crate::accounts::Acco
     }
     let key = format!("agy:{}", a.id);
     let Some(_guard) = engine.usage.reserve(&key) else { return engine.usage.busy_reading(&key) };
+    antigravity_account_read(engine, a, force).await
+}
+
+#[nolog]
+async fn antigravity_account_read(engine: &Arc<Engine>, a: &crate::accounts::AccountInfo, force: bool) -> Value {
+    let login = crate::providers::agy_auth::login_of(&engine.accounts.view(), Some(&a.id));
+    if login == crate::providers::agy_auth::Login::Primary {
+        return antigravity_read(engine, force).await;
+    }
+    let key = format!("agy:{}", a.id);
     if force { crate::providers::agy_auth::user_recheck(engine); }
     let observed = Utc::now();
     let mut out = if let Some(failure) = crate::providers::agy_auth::blocked_for(engine, &login) {
@@ -2038,7 +2048,7 @@ async fn agy_usage(engine: &Engine, exe: &Path, login: &crate::providers::agy_au
         .kill_on_drop(true)
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
     for (k, _) in std::env::vars() {
-        if k.starts_with("ANTHROPIC_") || ["OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "ORGTREE_V2_TOKEN", "ELECTRON_RUN_AS_NODE"].contains(&k.as_str()) {
+        if crate::runtime::agy::is_scrubbed_env_key(&k) {
             cmd.env_remove(&k);
         }
     }
@@ -2548,7 +2558,14 @@ pub async fn refresh_permitted(engine: &Arc<Engine>, provider: &str, account: &s
         match provider {
             "claude" => claude_read(engine, folder, false).await,
             "openai" => codex_read(engine, account, folder, false).await,
-            "google" => antigravity_read(engine, false).await,
+            "google" => {
+                let secondary = engine.accounts.view().get(account).cloned()
+                    .filter(|a| crate::providers::agy_auth::login_of(&engine.accounts.view(), Some(&a.id)) != crate::providers::agy_auth::Login::Primary);
+                match secondary {
+                    Some(a) => antigravity_account_read(engine, &a, false).await,
+                    None => antigravity_read(engine, false).await,
+                }
+            }
             // a key row's id
             "openrouter" => openrouter_key_read(engine, account, false).await,
             "muse" => muse_read(engine, account, folder, true).await,

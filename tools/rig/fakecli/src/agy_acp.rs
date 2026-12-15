@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 
-use super::agy::{auth_fixture, auth_log, load_hooks, session_store_dir, Hook};
+use super::agy::{auth_fixture, auth_log_with, load_hooks, session_store_dir, Hook};
 use super::{iso_now, load_json, now_ms, pick_for, save_json};
 
 /// Strict 1.5.25+ PreToolUse hook runner: only exit 0 with valid JSON object
@@ -1226,7 +1226,7 @@ fn bump_init_fail_counter(peer: &Peer) -> u64 {
 // ------------------------------------------------------------ entrypoint
 
 pub fn run(raw: &[String]) -> i32 {
-    auth_log("runtime");
+    auth_log_with("runtime", raw);
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     super::skills_probe::observe(&cwd, &[cwd.join(".agents/skills")]);
     let agent = std::env::var("ORGTREE_AGENT").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "probe".into());

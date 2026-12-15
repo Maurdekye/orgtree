@@ -78,12 +78,112 @@ pub struct AddAccount {
     kind: String,
     path: Option<String>,
     key: Option<String>,
+    #[serde(default)]
+    copy: Option<bool>,
 }
 
 impl std::fmt::Debug for AddAccount {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "AddAccount {{ provider: {:?}, kind: {:?}, path: {:?}, key: *****? }}", self.provider, self.kind, self.path)
+        write!(
+            f,
+            "AddAccount {{ provider: {:?}, kind: {:?}, path: {:?}, copy: {:?}, key: *****? }}",
+            self.provider, self.kind, self.path, self.copy
+        )
     }
+}
+
+#[nolog]
+fn is_symlink_path(p: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(p).map(|m| m.file_type().is_symlink()).unwrap_or(false)
+}
+
+#[nolog]
+fn is_regular_non_symlink(p: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(p).map(|m| m.is_file() && !m.file_type().is_symlink()).unwrap_or(false)
+}
+
+/// Resolve an Antigravity profile folder (profile home, `.gemini`, or
+/// `.gemini/antigravity-cli`) to its non-symlink `antigravity-oauth-token` and
+/// optional `cache/acp-auth-state.json`. Refuses the user's default sign-in home.
+#[nolog]
+fn resolve_google_import_source(raw_dir: &std::path::Path) -> ApiResult<(PathBuf, PathBuf, Option<PathBuf>)> {
+    if is_symlink_path(raw_dir) {
+        return Err(ApiError::bad_request("cannot import a symlinked folder"));
+    }
+    let raw_str = raw_dir.to_string_lossy().to_string();
+    if crate::accounts::ambient_dir("google", Some(&raw_str)) {
+        return Err(ApiError::bad_request("that folder is Antigravity's default sign-in, not a separate profile"));
+    }
+    let home_candidate = raw_dir.join(".gemini").join("antigravity-cli").join("antigravity-oauth-token");
+    let gemini_candidate = raw_dir.join("antigravity-cli").join("antigravity-oauth-token");
+    let direct_candidate = raw_dir.join("antigravity-oauth-token");
+    let (home, token) = if is_regular_non_symlink(&home_candidate) {
+        if is_symlink_path(&raw_dir.join(".gemini")) || is_symlink_path(&raw_dir.join(".gemini").join("antigravity-cli")) {
+            return Err(ApiError::bad_request("cannot import through a symlinked Antigravity credential path"));
+        }
+        (raw_dir.to_path_buf(), home_candidate)
+    } else if is_regular_non_symlink(&gemini_candidate) {
+        if is_symlink_path(&raw_dir.join("antigravity-cli")) {
+            return Err(ApiError::bad_request("cannot import through a symlinked Antigravity credential path"));
+        }
+        let parent = raw_dir.parent().map(std::path::Path::to_path_buf)
+            .ok_or_else(|| ApiError::bad_request("invalid Antigravity .gemini folder"))?;
+        (parent, gemini_candidate)
+    } else if is_regular_non_symlink(&direct_candidate) {
+        let home = raw_dir.parent().and_then(|p| p.parent()).map(std::path::Path::to_path_buf)
+            .ok_or_else(|| ApiError::bad_request("invalid Antigravity credential folder"))?;
+        (home, direct_candidate)
+    } else {
+        return Err(ApiError::bad_request(
+            "no Antigravity token file (.gemini/antigravity-cli/antigravity-oauth-token) found in that folder",
+        ));
+    };
+    let home_str = home.to_string_lossy().to_string();
+    if crate::accounts::ambient_dir("google", Some(&home_str)) {
+        return Err(ApiError::bad_request("that folder belongs to Antigravity's default sign-in, not a separate profile"));
+    }
+    let cache = token
+        .parent()
+        .map(|d| d.join("cache").join("acp-auth-state.json"))
+        .filter(|p| is_regular_non_symlink(p));
+    Ok((home, token, cache))
+}
+
+/// Copy only `antigravity-oauth-token` (and optional `cache/acp-auth-state.json`)
+/// into a fresh managed Orgtree profile directory without logging or reading bytes.
+#[nolog]
+fn copy_google_profile_credentials(dest_home: &std::path::Path, token_src: &std::path::Path, cache_src: Option<&std::path::Path>) -> ApiResult<()> {
+    crate::providers::agy_auth::ensure_profile_dirs(dest_home);
+    let dest_cli = dest_home.join(".gemini").join("antigravity-cli");
+    std::fs::copy(token_src, dest_cli.join("antigravity-oauth-token"))
+        .map_err(|err| ApiError::internal(format!("could not copy Antigravity token: {err}")))?;
+    if let Some(cache) = cache_src {
+        let dest_cache_dir = dest_cli.join("cache");
+        std::fs::create_dir_all(&dest_cache_dir).map_err(|err| ApiError::internal(err.to_string()))?;
+        let _ = std::fs::copy(cache, dest_cache_dir.join("acp-auth-state.json"));
+    }
+    Ok(())
+}
+
+#[nolog]
+async fn require_agy_multi_account_cli(e: &Engine) -> ApiResult<PathBuf> {
+    let exe = match e.providers.agy_path() {
+        Some(p) => Some(p),
+        None => tokio::task::spawn_blocking(crate::providers::locate_agy).await.ok().flatten().map(|(p, _)| p),
+    };
+    let Some(exe) = exe else {
+        return Err(ApiError::conflict(
+            "Secondary Antigravity accounts require Antigravity CLI 1.5.30 or newer, which is not installed on this machine.",
+        ));
+    };
+    let ver = crate::providers::agy_auth::version_cached(e, &exe).await;
+    if !crate::providers::agy_auth::multi_account_supported(ver.as_deref()) {
+        let found = ver.as_deref().unwrap_or("unknown");
+        return Err(ApiError::conflict(format!(
+            "Secondary Antigravity accounts require Antigravity CLI 1.5.30 or newer (found {found}). Update the Antigravity CLI or use an API key."
+        )));
+    }
+    Ok(exe)
 }
 
 /// The next free `<provider>-<n>` id.
@@ -133,16 +233,72 @@ pub async fn add(State(e): State<Arc<Engine>>, Json(b): Json<AddAccount>) -> Api
             if !std::path::Path::new(path).is_dir() {
                 return Err(ApiError::bad_request(format!("{path} is not a folder")));
             }
-            let (signed_in, email) = identity_of(&b.provider, Some(path));
-            client
-                .execute(
-                    "INSERT INTO ot.accounts (id, provider, kind, label, config_dir, identity, auth, enabled, ord)
-                     VALUES ($1, $2, 'imported', $1, $3, $4, $5, true, (SELECT coalesce(max(ord), 0) + 1 FROM ot.accounts WHERE provider = $2))",
-                    &[&id, &b.provider, &path, &json!({ "email": email }), &(if signed_in { "authenticated" } else { "unauthenticated" })],
-                )
-                .await?;
+            if b.provider == "google" {
+                let exe = require_agy_multi_account_cli(&e).await?;
+                let (resolved_home, token_src, cache_src) = resolve_google_import_source(std::path::Path::new(path))?;
+                let copy = b.copy.unwrap_or(false);
+                let (row_kind, final_home, created_dir) = if copy {
+                    let dir = e.cfg.path("profiles").join(format!("google-{}", crate::util::random_hex(16)));
+                    std::fs::create_dir_all(&dir).map_err(|err| ApiError::internal(err.to_string()))?;
+                    if let Err(err) = copy_google_profile_credentials(&dir, &token_src, cache_src.as_deref()) {
+                        let _ = std::fs::remove_dir_all(&dir);
+                        return Err(err);
+                    }
+                    ("managed", dir.clone(), Some(dir))
+                } else {
+                    crate::providers::agy_auth::ensure_profile_dirs(&resolved_home);
+                    ("imported", resolved_home, None)
+                };
+                let login = crate::providers::agy_auth::Login::Profile { id: id.clone(), home: final_home.clone() };
+                crate::providers::agy_auth::user_recheck(&e);
+                let email = match crate::providers::agy_auth::identity_for(&e, &exe, &login).await {
+                    Ok(who) => who,
+                    Err(f @ crate::providers::agy_auth::Failure::NotIsolated) => {
+                        if let Some(d) = created_dir { let _ = std::fs::remove_dir_all(d); }
+                        crate::providers::agy_auth::clear_profile_state(&e, &id);
+                        return Err(ApiError::conflict(f.to_string()).with(json!({ "not_isolated": true })));
+                    }
+                    Err(f @ crate::providers::agy_auth::Failure::UnsupportedVersion) => {
+                        if let Some(d) = created_dir { let _ = std::fs::remove_dir_all(d); }
+                        crate::providers::agy_auth::clear_profile_state(&e, &id);
+                        return Err(ApiError::conflict(f.to_string()).with(json!({ "unsupported_version": true })));
+                    }
+                    Err(crate::providers::agy_auth::Failure::SignedOut) => {
+                        if let Some(d) = created_dir { let _ = std::fs::remove_dir_all(d); }
+                        crate::providers::agy_auth::clear_profile_state(&e, &id);
+                        return Err(ApiError::bad_request(
+                            "the Antigravity token in that folder is signed out or could not be validated",
+                        ));
+                    }
+                    Err(err) => {
+                        if let Some(d) = created_dir { let _ = std::fs::remove_dir_all(d); }
+                        crate::providers::agy_auth::clear_profile_state(&e, &id);
+                        return Err(ApiError::unavailable(err.to_string()));
+                    }
+                };
+                let stored_path = final_home.to_string_lossy().to_string();
+                client
+                    .execute(
+                        "INSERT INTO ot.accounts (id, provider, kind, label, config_dir, identity, auth, enabled, ord)
+                         VALUES ($1, $2, $3, $1, $4, $5, 'authenticated', true, (SELECT coalesce(max(ord), 0) + 1 FROM ot.accounts WHERE provider = $2))",
+                        &[&id, &b.provider, &row_kind, &stored_path, &json!({ "email": email })],
+                    )
+                    .await?;
+            } else {
+                let (signed_in, email) = identity_of(&b.provider, Some(path));
+                client
+                    .execute(
+                        "INSERT INTO ot.accounts (id, provider, kind, label, config_dir, identity, auth, enabled, ord)
+                         VALUES ($1, $2, 'imported', $1, $3, $4, $5, true, (SELECT coalesce(max(ord), 0) + 1 FROM ot.accounts WHERE provider = $2))",
+                        &[&id, &b.provider, &path, &json!({ "email": email }), &(if signed_in { "authenticated" } else { "unauthenticated" })],
+                    )
+                    .await?;
+            }
         }
         "managed" => {
+            if b.provider == "google" {
+                let _ = require_agy_multi_account_cli(&e).await?;
+            }
             let dir = e.cfg.path("profiles").join(format!("{}-{}", b.provider, crate::util::random_hex(16)));
             std::fs::create_dir_all(&dir).map_err(|err| ApiError::internal(err.to_string()))?;
             if b.provider == "muse" {
@@ -150,6 +306,8 @@ pub async fn add(State(e): State<Arc<Engine>>, Json(b): Json<AddAccount>) -> Api
                 for sub in ["config", "data"] {
                     std::fs::create_dir_all(dir.join(sub)).map_err(|err| ApiError::internal(err.to_string()))?;
                 }
+            } else if b.provider == "google" {
+                crate::providers::agy_auth::ensure_profile_dirs(&dir);
             }
             let path = dir.to_string_lossy().to_string();
             client
@@ -240,8 +398,9 @@ pub async fn identity(State(e): State<Arc<Engine>>, Path(id): Path<String>) -> A
         return Ok(Json(json!({ "auth": a.auth })));
     }
     // a registered Antigravity account whose folder did not keep its own
-    // sign-in apart from the default one (`agy_auth::Failure::NotIsolated`)
-    let mut refused: Option<String> = None;
+    // sign-in apart from the default one (`agy_auth::Failure::NotIsolated`) or
+    // whose CLI is below 1.5.30 (`agy_auth::Failure::UnsupportedVersion`)
+    let mut refused: Option<(String, &'static str)> = None;
     let agy_login = crate::providers::agy_auth::login_of(&e.accounts.view(), Some(&a.id));
     let (signed_in, email) = if agy_login != crate::providers::agy_auth::Login::Primary {
         // its own silent check, on its own folder, through its own gate
@@ -253,7 +412,8 @@ pub async fn identity(State(e): State<Arc<Engine>>, Path(id): Path<String>) -> A
         crate::providers::agy_auth::user_recheck(&e);
         match crate::providers::agy_auth::identity_for(&e, &exe, &agy_login).await {
             Ok(who) => (true, who),
-            Err(f @ crate::providers::agy_auth::Failure::NotIsolated) => { refused = Some(f.to_string()); (false, None) }
+            Err(f @ crate::providers::agy_auth::Failure::NotIsolated) => { refused = Some((f.to_string(), "not_isolated")); (false, None) }
+            Err(f @ crate::providers::agy_auth::Failure::UnsupportedVersion) => { refused = Some((f.to_string(), "unsupported_version")); (false, None) }
             Err(_) => (false, None),
         }
     } else if a.provider == "muse" {
@@ -283,8 +443,11 @@ pub async fn identity(State(e): State<Arc<Engine>>, Path(id): Path<String>) -> A
         .await?;
     drop(client);
     refreshed(&e).await;
-    if let Some(why) = refused {
-        return Err(ApiError::conflict(why).with(json!({ "auth": auth, "not_isolated": true })));
+    if signed_in {
+        crate::accounts::wake_waiting(&e, crate::accounts::Waiting::Account(id.clone())).await;
+    }
+    if let Some((why, flag)) = refused {
+        return Err(ApiError::conflict(why).with(json!({ "auth": auth, flag: true })));
     }
     Ok(Json(json!({ "auth": auth, "email": email })))
 }
@@ -788,4 +951,51 @@ pub async fn openrouter_favorite(State(e): State<Arc<Engine>>, Json(b): Json<Fav
     }
     crate::openrouter::publish(&e).await;
     Ok(Json(crate::openrouter::doc(&e, false).await))
+}
+
+#[cfg(test)]
+mod google_import_tests {
+    use super::*;
+
+    #[test]
+    fn google_import_resolves_profile_dot_gemini_and_cli_dirs_and_copies_only_credentials() {
+        let root = std::env::temp_dir().join(format!("orgtree-agy-import-{}", crate::util::random_hex(6)));
+        let src_home = root.join("acct2");
+        let src_cli = src_home.join(".gemini").join("antigravity-cli");
+        let src_cache = src_cli.join("cache");
+        std::fs::create_dir_all(&src_cache).unwrap();
+        std::fs::write(src_cli.join("antigravity-oauth-token"), b"synthetic-token").unwrap();
+        std::fs::write(src_cache.join("acp-auth-state.json"), b"{}").unwrap();
+        std::fs::write(src_home.join(".gemini").join("unrelated.log"), b"ignore").unwrap();
+
+        let (h1, t1, c1) = resolve_google_import_source(&src_home).unwrap();
+        assert_eq!(h1, src_home);
+        assert_eq!(t1, src_cli.join("antigravity-oauth-token"));
+        assert_eq!(c1, Some(src_cache.join("acp-auth-state.json")));
+
+        let (h2, t2, _) = resolve_google_import_source(&src_home.join(".gemini")).unwrap();
+        assert_eq!(h2, src_home);
+        assert_eq!(t2, t1);
+
+        let (h3, t3, _) = resolve_google_import_source(&src_cli).unwrap();
+        assert_eq!(h3, src_home);
+        assert_eq!(t3, t1);
+
+        let dest = root.join("managed-dest");
+        copy_google_profile_credentials(&dest, &t1, c1.as_deref()).unwrap();
+        assert!(dest.join(".gemini").join("antigravity-cli").join("antigravity-oauth-token").is_file());
+        assert!(dest.join(".gemini").join("antigravity-cli").join("cache").join("acp-auth-state.json").is_file());
+        assert!(!dest.join(".gemini").join("unrelated.log").exists());
+        assert!(dest.join("appdata").join("roaming").is_dir());
+        assert!(dest.join("appdata").join("local").is_dir());
+
+        let empty = root.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert!(resolve_google_import_source(&empty).is_err());
+
+        if let Some(real_home) = crate::rig::home_dir() {
+            assert!(resolve_google_import_source(&real_home).is_err(), "OS default home must be refused");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

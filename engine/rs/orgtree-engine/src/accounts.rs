@@ -326,12 +326,22 @@ pub fn default_home(provider: &str) -> Option<std::path::PathBuf> {
 /// Whether a config folder is the provider's own home (the host sign-in).
 #[logged]
 pub fn ambient_dir(provider: &str, config_dir: Option<&str>) -> bool {
-    let (Some(dir), Some(home)) = (config_dir, default_home(provider)) else { return false };
+    let Some(dir) = config_dir.map(str::trim).filter(|d| !d.is_empty()) else { return false };
     let canon = |p: &std::path::Path| std::fs::canonicalize(p).ok();
-    match (canon(std::path::Path::new(dir)), canon(&home)) {
-        (Some(x), Some(y)) => x == y,
-        _ => false,
+    let Some(target) = canon(std::path::Path::new(dir)) else { return false };
+    if provider == "google" {
+        let Some(home) = crate::rig::home_dir() else { return false };
+        return [
+            home.clone(),
+            home.join(".gemini"),
+            home.join(".gemini").join("antigravity-cli"),
+        ]
+        .iter()
+        .filter_map(|p| canon(p))
+        .any(|p| p == target);
     }
+    let Some(home) = default_home(provider) else { return false };
+    canon(&home).is_some_and(|y| target == y)
 }
 
 #[logged]

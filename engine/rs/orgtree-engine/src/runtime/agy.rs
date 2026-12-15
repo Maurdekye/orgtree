@@ -340,17 +340,22 @@ impl Drop for AgyProc {
 /// or its MCP children.
 #[nolog]
 pub(crate) fn is_scrubbed_env_key(k: &str) -> bool {
-    k.starts_with("ANTHROPIC_")
-        || k.starts_with("CLAUDE_CODE_")
+    let up = k.to_ascii_uppercase();
+    up.starts_with("ANTHROPIC_")
+        || up.starts_with("CLAUDE_CODE_")
         || matches!(
-            k,
+            up.as_str(),
             "CLAUDECODE"
                 | "OPENAI_API_KEY"
                 | "GEMINI_API_KEY"
                 | "GOOGLE_API_KEY"
                 | "GOOGLE_GEMINI_BASE_URL"
+                | "GOOGLE_APPLICATION_CREDENTIALS"
                 | "AGY_ADC_AUTH"
                 | "AGY_CLI_CDE_AUTH_ACTION"
+                | "JETSKI_OAUTH_TOKEN"
+                | "VSCODE_APPDATA"
+                | "VSCODE_PORTABLE"
                 | "ORGTREE_V2_TOKEN"
                 | "ORGTREE_DATA"
                 | "ELECTRON_RUN_AS_NODE"
@@ -360,19 +365,29 @@ pub(crate) fn is_scrubbed_env_key(k: &str) -> bool {
 
 /// Complete scrubbed environment for launching `agy acp` (whose ACP transport
 /// calls `env_clear()` and needs the full inherited-minus-scrubbed env list).
+/// Deduplicates keys ASCII-case-insensitively so Windows case variants (e.g.
+/// `UserProfile` vs `USERPROFILE`, `AppData` vs `APPDATA`) never collide.
 #[nolog]
 pub(crate) fn scrubbed_env(spec: &AgySpec) -> Vec<(String, String)> {
-    let mut map: BTreeMap<String, String> = std::env::vars()
-        .filter(|(k, _)| !is_scrubbed_env_key(k))
-        .collect();
-    map.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into());
+    let profile = spec.login != crate::providers::agy_auth::Login::Primary;
+    let mut map: BTreeMap<String, (String, String)> = BTreeMap::new();
+    for (k, v) in std::env::vars() {
+        if is_scrubbed_env_key(&k) {
+            continue;
+        }
+        if profile && crate::providers::agy_auth::is_profile_scrubbed_key(&k) {
+            continue;
+        }
+        map.insert(k.to_ascii_uppercase(), (k, v));
+    }
+    map.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), ("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into()));
     for (k, v) in &spec.env {
-        map.insert(k.clone(), v.clone());
+        map.insert(k.to_ascii_uppercase(), (k.clone(), v.clone()));
     }
     for (k, v) in spec.login.env() {
-        map.insert(k, v);
+        map.insert(k.to_ascii_uppercase(), (k, v));
     }
-    map.into_iter().collect()
+    map.into_values().collect()
 }
 
 /// The `agy` command a spec starts, wherever it runs (`session_host::spawn`).
@@ -411,8 +426,8 @@ fn command(spec: &AgySpec) -> Command {
         cmd.env(k, v);
     }
     // a registered account's folder, after everything inherited or passed
-    spec.login.apply(&mut cmd);
     crate::providers::agy_auth::configure(&mut cmd);
+    spec.login.apply(&mut cmd);
     winproc::own_group(&mut cmd);
     cmd
 }
@@ -431,6 +446,11 @@ impl AgyProc {
             engine.clone(), caller.clone(), pipe.clone(), crate::tools::defs::MailShape::Flat, Some(mcp_tool_timeout()),
         )?;
         write_workspace(&spec, &pipe_name, &engine.cfg.data_root)?;
+        if let crate::providers::agy_auth::Login::Profile { home, .. } = &spec.login {
+            if home.is_dir() {
+                crate::providers::agy_auth::ensure_profile_dirs(home);
+            }
+        }
         if let Some(failure) = crate::providers::agy_auth::blocked_for(&engine, &spec.login) { return Err(failure.into()); }
         let process = uuid::Uuid::new_v4();
         let (started, hosted) = session_host::spawn(&engine, spec.host, false, caller.agent_id, "Antigravity", |_| {

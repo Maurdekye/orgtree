@@ -1145,6 +1145,8 @@ fn main() {
     let version = matches!(raw.first().map(String::as_str), Some("--version") | Some("-v"));
     let code = if stem == "agy" && raw.is_empty() && std::env::var("AGY_CLI_CDE_AUTH_ACTION").as_deref() == Ok("check") {
         agy::auth_check()
+    } else if stem == "agy" && raw.first().map(String::as_str) == Some("login") && raw.iter().any(|a| a == "--status") {
+        agy::login_status(&raw)
     } else if stem == "agy" && raw.first().map(String::as_str) == Some("acp") {
         agy_acp::run(&raw)
     } else if stem == "agy" && agy::background_control(&raw) {

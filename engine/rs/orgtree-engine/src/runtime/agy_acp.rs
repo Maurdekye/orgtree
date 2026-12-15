@@ -648,6 +648,25 @@ pub struct AgyAcpProc {
     worker: Option<tokio::task::JoinHandle<()>>,
 }
 
+/// CLI arguments passed to `agy acp`: primary launches keep the exact existing
+/// argv, while isolated secondary profiles additionally pass `--app-data-dir
+/// antigravity-cli --gemini-dir <home>/.gemini`.
+#[nolog]
+pub(crate) fn acp_cli_args(spec: &AgySpec, narrowed: bool) -> Vec<String> {
+    let cwd_str = spec.cwd.to_string_lossy().to_string();
+    let mut args = vec!["acp".to_string(), "--add-dir".to_string(), cwd_str];
+    if let crate::providers::agy_auth::Login::Profile { home, .. } = &spec.login {
+        args.push("--app-data-dir".to_string());
+        args.push("antigravity-cli".to_string());
+        args.push("--gemini-dir".to_string());
+        args.push(home.join(".gemini").to_string_lossy().to_string());
+    }
+    if !narrowed {
+        args.push("--dangerously-skip-permissions".to_string());
+    }
+    args
+}
+
 #[nolog]
 impl AgyAcpProc {
     pub async fn spawn(
@@ -707,12 +726,14 @@ impl AgyAcpProc {
             .map_err(|e| SpawnError::Fallback(format!("MCP server configuration for ACP failed: {e:#}")))?;
 
         // 5. Build scrubbed environment and CLI args.
+        if let crate::providers::agy_auth::Login::Profile { home, .. } = &spec.login {
+            if home.is_dir() {
+                agy_auth::ensure_profile_dirs(home);
+            }
+        }
         let env = agy::scrubbed_env(&spec);
         let cwd_str = spec.cwd.to_string_lossy().to_string();
-        let mut args = vec!["acp".to_string(), "--add-dir".to_string(), cwd_str.clone()];
-        if !narrowed {
-            args.push("--dangerously-skip-permissions".to_string());
-        }
+        let args = acp_cli_args(&spec, narrowed);
         let who = format!("agent {} (#{})", caller.name, caller.agent_id);
         let host = spec.host.map(|session| (engine.clone(), caller.agent_id, session));
         let process_slot: Arc<Mutex<Option<uuid::Uuid>>> = Arc::new(Mutex::new(None));
@@ -1603,6 +1624,7 @@ fn spawn_worker(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn semver_parser_and_1_5_30_gate() {
@@ -1899,5 +1921,44 @@ mod tests {
         assert_eq!(effective_transport_for(&sj_app, "neon", &json!({})), "stream-json");
         assert_eq!(effective_transport_for(&sj_app, "neon", &json!({"antigravity_transport": "acp"})), "acp");
         assert_eq!(effective_transport_for(&sj_app, "agy-sonnet", &json!({})), "stream-json");
+    }
+
+    #[test]
+    fn acp_cli_args_isolates_profile_dirs_only() {
+        let base = agy::AgySpec {
+            exe: PathBuf::from("fake-agy"),
+            cwd: PathBuf::from("/tmp/work"),
+            model: "gemini-4-neon".into(),
+            effort: None,
+            conversation: None,
+            identity: String::new(),
+            notes_from: 0,
+            servers: Map::new(),
+            bash: true,
+            edit: true,
+            web: true,
+            subagents: true,
+            env: vec![],
+            turn_timeout_s: 0,
+            host: None,
+            login: agy_auth::Login::Primary,
+        };
+        let primary_args = acp_cli_args(&base, false);
+        assert_eq!(primary_args, vec!["acp", "--add-dir", "/tmp/work", "--dangerously-skip-permissions"]);
+        let mut prof = base;
+        prof.login = agy_auth::Login::Profile { id: "google-2".into(), home: PathBuf::from("/tmp/p2") };
+        let prof_args = acp_cli_args(&prof, true);
+        assert_eq!(
+            prof_args,
+            vec![
+                "acp".to_string(),
+                "--add-dir".to_string(),
+                "/tmp/work".to_string(),
+                "--app-data-dir".to_string(),
+                "antigravity-cli".to_string(),
+                "--gemini-dir".to_string(),
+                PathBuf::from("/tmp/p2").join(".gemini").to_string_lossy().to_string(),
+            ]
+        );
     }
 }

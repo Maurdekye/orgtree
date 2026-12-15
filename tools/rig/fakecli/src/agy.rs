@@ -82,13 +82,82 @@ pub(super) fn record_print_session(dir: Option<&Path>, cwd: &Path, sid: &str, pr
 }
 
 pub(super) fn auth_log(kind: &str) {
+    auth_log_with(kind, &[]);
+}
+
+pub(super) fn auth_log_with(kind: &str, raw: &[String]) {
     let (dir, _) = auth_fixture();
     if let Some(dir) = dir {
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("agy-auth-calls.jsonl")) {
-            // `home`: the USERPROFILE the process ran with (a registered
-            // account's AGY runs on its own folder)
-            let _ = writeln!(f, "{}", json!({"kind":kind,"pid":std::process::id(),
-                "home":std::env::var("USERPROFILE").unwrap_or_default()}));
+            let flag = |name: &str| raw.iter().position(|a| a == name).and_then(|i| raw.get(i + 1)).cloned();
+            let mut rec = json!({
+                "kind": kind,
+                "pid": std::process::id(),
+                "home": std::env::var("USERPROFILE").unwrap_or_default(),
+                "force_file": std::env::var("AGY_CLI_FORCE_FILE_TOKEN_STORAGE").unwrap_or_default(),
+                "appdata": std::env::var("APPDATA").unwrap_or_default(),
+                "localappdata": std::env::var("LOCALAPPDATA").unwrap_or_default(),
+            });
+            if let Ok(hd) = std::env::var("HOMEDRIVE") { rec["homedrive"] = json!(hd); }
+            if let Ok(hp) = std::env::var("HOMEPATH") { rec["homepath"] = json!(hp); }
+            if let Some(gd) = flag("--gemini-dir") { rec["gemini_dir"] = json!(gd); }
+            if let Some(ad) = flag("--app-data-dir") { rec["app_data_dir"] = json!(ad); }
+            let _ = writeln!(f, "{rec}");
+        }
+    }
+}
+
+fn synthetic_home_identity() -> Option<String> {
+    let home = std::env::var("USERPROFILE").ok().filter(|s| !s.is_empty())
+        .or_else(|| std::env::var("HOME").ok().filter(|s| !s.is_empty()))?;
+    let base = Path::new(&home);
+    if let Ok(raw) = std::fs::read_to_string(base.join(".gemini").join("rig-agy-identity")) {
+        let s = raw.trim().to_string();
+        if !s.is_empty() {
+            return Some(s);
+        }
+    }
+    if std::env::var("AGY_CLI_FORCE_FILE_TOKEN_STORAGE").as_deref() == Ok("true") {
+        let tok = base.join(".gemini").join("antigravity-cli").join("antigravity-oauth-token");
+        if let Ok(raw) = std::fs::read_to_string(tok) {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                if let Some(id) = v["rig_identity"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    return Some(id.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn login_status(raw: &[String]) -> i32 {
+    auth_log_with("login_status", raw);
+    let (_, v) = auth_fixture();
+    let mode = v["login_status"].as_str().or_else(|| v["check"].as_str()).unwrap_or("ok");
+    match mode {
+        "reject" | "signed_out" => {
+            println!("Not signed in");
+            1
+        }
+        "prompt" => {
+            eprint!("Enter the authorization code:");
+            let _ = std::io::stderr().flush();
+            std::thread::sleep(Duration::from_secs(60));
+            1
+        }
+        "hang" => {
+            std::thread::sleep(Duration::from_secs(60));
+            1
+        }
+        "unsupported" => {
+            println!("unknown status");
+            0
+        }
+        _ => {
+            let own = synthetic_home_identity();
+            let shared = v["identity"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            println!("Authenticated as {}", own.as_deref().or(shared).unwrap_or("rig-user@example.invalid"));
+            0
         }
     }
 }
