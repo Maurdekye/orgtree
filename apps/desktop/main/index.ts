@@ -94,6 +94,7 @@ import { popupBounds, sortTrayRows, trayListHtml, trayNavigationSlug } from './t
 import { readRemotes, remoteAliases, REMOTE_WINDOW_REFUSAL } from './remotes'
 import { taskbarOrgs, taskbarTarget, taskbarTasks, taskbarAttentionItems, type TaskbarAttentionItem, type TaskbarOrg, type TaskbarTarget } from './jumplist'
 import { isOrgtreeLinkArg, registerOrgtreeScheme } from './orgtree-link'
+import { inviteFilePathFromArgv, isInviteFileArg, readInviteFilePayload } from './invite-file'
 import { registerLinuxOrgtreeApp, registerLinuxOrgtreeScheme } from './orgtree-link-linux'
 import type { VisualTheme, PresetVisualTheme } from '../../../packages/contracts/visual-theme'
 import { hasInstallerUpgradeRequest } from './installer-upgrade'
@@ -746,8 +747,53 @@ else {
   // readiness, not a timeout, releases them to the canonical window router.
   const initialTaskbar = taskbarTarget(process.argv)
   const pendingTaskbar: TaskbarTarget[] = initialTaskbar ? [initialTaskbar] : []
+  const initialInviteFile = inviteFilePathFromArgv(process.argv)
+  const pendingInviteFiles: string[] = initialInviteFile ? [initialInviteFile] : []
   let taskbarReady = false
   let taskbarDraining: Promise<void> | undefined
+  const lastUsedLocal = () => {
+    let best: MainWindowRecord | undefined
+    let bestAt = -1
+    for (const entry of windows.list()) {
+      const record = records.get(entry.id)
+      if (!record || record.keptForPanels || record.window.isDestroyed()) continue
+      const org = windows.identity(entry.id)?.org
+      if (org && remoteByAlias.has(org)) continue
+      if (entry.activated > bestAt) { bestAt = entry.activated; best = record }
+    }
+    return best
+  }
+  const lastUsedLocalOrg = (): string | null => {
+    let bestOrg: string | null = null
+    let bestAt = -1
+    for (const entry of windows.list()) {
+      const record = records.get(entry.id)
+      if (!record || record.keptForPanels || record.window.isDestroyed()) continue
+      const org = windows.identity(entry.id)?.org
+      if (!org || remoteByAlias.has(org)) continue
+      if (entry.activated > bestAt) { bestAt = entry.activated; bestOrg = org }
+    }
+    return bestOrg
+  }
+  const openInviteFileInWindow = async (filePath: string) => {
+    const payload = readInviteFilePayload(filePath)
+    const defaultOrg = lastUsedLocalOrg()
+    const record = lastUsedLocal() ?? await createMainWindow?.({ kind: 'homepage' })
+    if (!record) return
+    revealWindow(record)
+    sendTo(record.id, { type: 'open-invite-file', data: { ...payload, defaultOrg } })
+  }
+  const acceptInviteFilePath = (filePath: string): boolean => {
+    if (!isInviteFileArg(filePath)) return false
+    if (!quitting && !installerUpgradeShutdown) pendingInviteFiles.push(filePath.trim())
+    if (taskbarReady) void drainTaskbar()
+    return true
+  }
+  const acceptInviteFileArgv = (argv: readonly string[]): boolean => {
+    const filePath = inviteFilePathFromArgv(argv)
+    if (!filePath) return false
+    return acceptInviteFilePath(filePath)
+  }
   // An orgtree:// link names an org; it opens only one this Orgtree holds
   // (docs/rust-engine/orgtree-links.md). Asked per link, as the tray asks per
   // click; an engine that cannot answer opens nothing.
@@ -775,9 +821,14 @@ else {
           }
         } catch (error) { console.warn('The taskbar destination could not be opened', error) }
       }
+      while (pendingInviteFiles.length && !quitting && !installerUpgradeShutdown) {
+        const filePath = pendingInviteFiles.shift()!
+        try { await openInviteFileInWindow(filePath) }
+        catch (error) { console.warn('The invite file could not be opened', error) }
+      }
     }).finally(() => {
       taskbarDraining = undefined
-      if (pendingTaskbar.length && !quitting && !installerUpgradeShutdown) void drainTaskbar()
+      if ((pendingTaskbar.length || pendingInviteFiles.length) && !quitting && !installerUpgradeShutdown) void drainTaskbar()
     })
     return taskbarDraining
   }
@@ -828,7 +879,7 @@ else {
    *  reveal, an identity that changed, a report of what could not be restored.
    *  Each happens once, and a renderer that was not listening yet has no way
    *  to discover it afterwards. */
-  const HELD_EVENT_TYPES = new Set<DesktopEvent['type']>(['open-org', 'notification-click', 'taskbar-attention', 'window-identity', 'restore-skipped', 'phone-panel', 'open-reference'])
+  const HELD_EVENT_TYPES = new Set<DesktopEvent['type']>(['open-org', 'notification-click', 'taskbar-attention', 'window-identity', 'restore-skipped', 'phone-panel', 'open-reference', 'open-invite-file'])
   /** ⚠ THERE IS NO TIMER, and that is the point. An earlier revision sent
    *  held events anyway once a grace expired, which marks them delivered
    *  whether or not anybody was listening - the original loss with a delay in
@@ -2114,11 +2165,17 @@ else {
     // Sandboxed agent HTML gets no WebRTC UDP, in every window (windows.ts).
     sealWebRtc(contents)
   })
+  app.on('open-file', (event, filePath) => {
+    if (!isInviteFileArg(filePath)) return
+    event.preventDefault()
+    acceptInviteFilePath(filePath)
+  })
   app.on('second-instance', (_event, commandLine) => {
     // A second installed process is the upgrade helper's graceful control
     // request. It reaches the primary instance, whose dedicated refusal-safe
     // lifecycle stops the engine and persists layout before exit.
     if (hasInstallerUpgradeRequest(commandLine)) { void requestInstallerUpgradeShutdown(); return }
+    if (acceptInviteFileArgv(commandLine)) return
     if (acceptTaskbar(commandLine)) return
     // An ordinary second launch is the user asking for the application they
     // already have: restore what they were last in, exactly as a tray
