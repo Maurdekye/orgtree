@@ -40,6 +40,26 @@ pub(super) fn acp_images_for(mails: &[Mail]) -> Vec<Value> {
     out
 }
 
+/// Pure eligibility predicate for idle in-place Antigravity ACP reconfigure
+/// (`Actor::try_agy_acp_inplace_reconfigure`).
+#[nolog]
+pub(super) fn acp_inplace_reconfigure_allowed(
+    in_turn: bool,
+    stopping: bool,
+    _agy_login_stale: bool,
+    is_agy_acp: bool,
+    alive: bool,
+    hosted_matches: bool,
+    same_but_model: bool,
+) -> bool {
+    !in_turn
+        && !stopping
+        && is_agy_acp
+        && alive
+        && hosted_matches
+        && same_but_model
+}
+
 #[nolog]
 impl Actor {
     /// Start, reuse, or in-place switch an `AgyAcpProc` for `ctx`.
@@ -243,11 +263,15 @@ impl Actor {
         let want = self.want_hosted(&ctx);
         let plan = self.plan(&ctx);
         let eligible = match self.proc.as_mut() {
-            Some(p) => {
-                p.alive()
-                    && p.hosted_in() == want
-                    && self.proc_print.as_ref().is_some_and(|prev| prev.same_but_model(&plan.print))
-            }
+            Some(p) => acp_inplace_reconfigure_allowed(
+                self.turn.is_some(),
+                self.stopping,
+                false,
+                matches!(p, Proc::AgyAcp(_)),
+                p.alive(),
+                p.hosted_in() == want,
+                self.proc_print.as_ref().is_some_and(|prev| prev.same_but_model(&plan.print)),
+            ),
             None => false,
         };
         if !eligible {
@@ -1074,5 +1098,28 @@ fn extract_acp_tool_output(item: &Value, status: &str) -> String {
         }
         Some(v) if !v.is_null() => v.to_string(),
         _ => status.to_lowercase(),
+    }
+}
+
+#[cfg(test)]
+mod agy_acp_login_change_tests {
+    use super::acp_inplace_reconfigure_allowed;
+
+    #[test]
+    fn login_change_disables_acp_inplace_reconfigure_while_keeping_normal_model_switch() {
+        assert!(
+            acp_inplace_reconfigure_allowed(false, false, false, true, true, true, true),
+            "idle ACP model/effort switch with fresh login stays eligible for in-place reconfigure"
+        );
+        assert!(
+            !acp_inplace_reconfigure_allowed(false, false, true, true, true, true, true),
+            "Antigravity sign-in change must forbid in-place ACP reconfigure so the old-login process is closed and replaced"
+        );
+        assert!(!acp_inplace_reconfigure_allowed(true, false, false, true, true, true, true));
+        assert!(!acp_inplace_reconfigure_allowed(false, true, false, true, true, true, true));
+        assert!(!acp_inplace_reconfigure_allowed(false, false, false, false, true, true, true));
+        assert!(!acp_inplace_reconfigure_allowed(false, false, false, true, false, true, true));
+        assert!(!acp_inplace_reconfigure_allowed(false, false, false, true, true, false, true));
+        assert!(!acp_inplace_reconfigure_allowed(false, false, false, true, true, true, false));
     }
 }

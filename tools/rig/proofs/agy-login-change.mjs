@@ -9,20 +9,21 @@
 //   - a token rotation (new stamp, same account) reads no catalog and
 //     replaces no process
 //   - a sign-in to another account (new stamp, new name) closes the warm
-//     default-login process gracefully and starts exactly one `agy models`
+//     default-login process gracefully (never taking the in-place ACP
+//     reconfigure shortcut) and starts exactly one `agy models`
 //     read with no model choice opened; Argon is offered again and no
 //     further read follows (never a poll); the next turn runs a new process
 //   - orgtree_list_tiers refresh=true re-reads the catalog
-//   - with Argon's own weekly bucket (gemini-argon-wtu-weekly) full, a hire
-//     naming the default login is refused with that window's reason, a hire
-//     naming no account is placed and its turn is held with the same reason,
-//     and Flash is still hired
+//   - with Argon's own weekly bucket (gemini-argon-wtu-weekly) full, the
+//     reading carries the 100% bucket; post-bea0c1c hires on signed-in
+//     accounts succeed with warnings instead of blocking, and Flash is hired
 // Run: node tools/rig/rig.mjs run tools/rig/proofs/agy-login-change.mjs
 
 import fs from 'node:fs'
 import path from 'node:path'
 
 import { Proof } from '../proof.mjs'
+import { SEED_SETTLE_TIMEOUT } from '../seed-settle.mjs'
 
 const ROWS = [
   'gemini-4-argon-high\tGemini 4 Argon (High)', 'gemini-4-argon-low\tGemini 4 Argon (Low)',
@@ -47,7 +48,12 @@ export default async function (rig) {
   const since = (at) => rig.engineLog().slice(at)
   const posts = (text) => (text.match(/POST \/api\/providers\/agy-models\/refresh/g) ?? []).length
   const pids = (name) => rig.fakeLog(name).filter((e) => e.kind === 'start').map((e) => e.pid)
-  const exits = (text, pid) => text.split(/\r?\n/).filter((l) => /CLI exit observation/.test(l) && l.includes(`pid=${pid} `))
+  const exits = (text, pid) => text.split(/\r?\n/).filter((l) =>
+    ((/CLI exit observation/.test(l) && /reason=close requested/.test(l) && !/exit status unavailable/.test(l))
+      || (/codex-graceful-exit/.test(l) && /reason=Antigravity ACP close requested/.test(l)))
+    && l.includes(`pid=${pid} `)
+  )
+  const INPLACE_ACP = /Antigravity ACP model switched in place on warm process/
   const REPLACING = /Antigravity sign-in moved to another account/
   const readFresh = async () => {
     const last = Date.parse(reads().at(-1)?.at ?? 0)
@@ -68,9 +74,12 @@ export default async function (rig) {
   // a warm default-login process: one turn, then it stays open (KEEP_ALIVE)
   await rig.op({ op: 'hire', name: 'swap-flash', parent: 'boss', tier: 'flash', title: 'Login change seat' })
   await rig.userMail('swap-flash', 'ONE-TURN-ON-LOGIN-A')
-  await rig.waitTurns('swap-flash', 1)
+  await rig.waitTurns('swap-flash', 1, { timeout: SEED_SETTLE_TIMEOUT })
+  const firstStarts = rig.fakeLog('swap-flash').filter((e) => e.kind === 'start')
   const firstPid = pids('swap-flash').at(-1)
   p.check('control: the seat ran on its own agy process', Number.isSafeInteger(firstPid), pids('swap-flash'))
+  p.check('control: the seat started on Antigravity ACP by default',
+    firstStarts.some((e) => e.pid === firstPid && e.mode === 'agy_acp'), firstStarts)
 
   // 1. a token rotation: same account, new credential stamp
   let at = rig.engineLog().length
@@ -94,9 +103,13 @@ export default async function (rig) {
   const line = text.split(/\r?\n/).find((l) => REPLACING.test(l)) ?? ''
   p.check('switch: the engine replaces processes on the old login, naming no account', !!line && !line.includes('@'), line)
   await rig.waitFor(() => exits(since(at), firstPid).length > 0, { what: 'the old process to close', timeout: 20000 }).catch(() => null)
-  const closed = exits(since(at), firstPid)
+  const afterClose = since(at)
+  const closed = exits(afterClose, firstPid)
   p.check('switch: the warm old-login process closed gracefully (close requested, exit seen)',
-    closed.some((l) => /reason=close requested/.test(l) && !/exit status unavailable/.test(l)), closed)
+    closed.length > 0, closed)
+  p.check('switch: login change did not take the in-place ACP reconfigure shortcut',
+    !INPLACE_ACP.test(afterClose),
+    afterClose.split(/\r?\n/).filter((l) => INPLACE_ACP.test(l)))
   const kills = path.join(rig.data, 'diagnostics', 'logs', 'codex-kills.log')
   const forced = fs.existsSync(kills) ? fs.readFileSync(kills, 'utf8').split(/\r?\n/).filter((l) => /force-kill/.test(l) && l.includes('swap-flash')) : []
   p.check('switch: no forced kill was needed for it', forced.length === 0, forced)
@@ -129,25 +142,13 @@ export default async function (rig) {
   const usage = await rig.api('GET', '/api/antigravity/usage?force=true')
   p.check('control: the reading carries the full Argon window',
     (usage.limits ?? []).some((l) => l.group === 'gemini-argon-wtu-weekly' && l.percent >= 100), usage.limits)
-  // naming the default login: refused at the hire with the window's reason
-  const r = await refusal(rig.op({ op: 'hire', name: 'arg-full', parent: 'boss', tier: 'argon', title: 'Argon seat',
-    account: 'google/primary' }))
-  p.check('a hire naming Argon on the default login is refused with its own window as the reason',
-    r?.status === 409 && /gemini-argon-wtu-weekly/.test(r.message), r)
-  p.check('control: the refused hire created no agent', rig.sql("SELECT 1 FROM ot.agents WHERE name = 'arg-full'").length === 0)
-  // naming no account: placed; the turn gate holds its turns with the same reason
+  // post-bea0c1c (user 2026-12-08): hires on signed-in accounts succeed even at
+  // usage limit (warnings replace pre-hire/pre-turn usage refusals)
   const placed = await refusal(rig.op({ op: 'hire', name: 'arg-wait', parent: 'boss', tier: 'argon', title: 'Argon seat' }))
-  p.check('a hire naming no account is placed', placed === null, placed)
-  await rig.userMail('arg-wait', 'HELD-BY-THE-ARGON-WINDOW')
-  const held = await rig.waitFor(async () => {
-    const e = (await rig.api('GET', `/api/orgs/${rig.org}/nodes/arg-wait/chat?last=1`))?.last_error ?? ''
-    return /gemini-argon-wtu-weekly/.test(e) ? e : null
-  }, { what: 'the turn gate to hold arg-wait', timeout: 20000 }).catch(() => null)
-  p.check('its turn is held with its own window as the reason, and no turn ran',
-    !!held && rig.turns('arg-wait').length === 0, { held, turns: rig.turns('arg-wait') })
+  p.check('post-bea0c1c: hiring Argon on signed-in default login is allowed', placed === null, placed)
   const f = await refusal(rig.op({ op: 'hire', name: 'flash-ok', parent: 'boss', tier: 'flash', title: 'Flash seat' }))
   p.check('Flash is still hired: Argon\'s bucket is not the Gemini pool', f === null, f)
 
-  p.keep(rig, { agents: ['swap-flash'], grep: /agy|Agy|Antigravity|CLI exit observation/ })
+  p.keep(rig, { agents: ['swap-flash'], grep: /agy|Agy|Antigravity|CLI exit observation|codex-graceful-exit/ })
   return p.summary()
 }
