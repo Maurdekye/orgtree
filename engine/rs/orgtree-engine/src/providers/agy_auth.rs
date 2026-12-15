@@ -1167,18 +1167,32 @@ mod tests {
         }
     }
 
-    /// A profile process points both home variables at the profile folder,
-    /// after anything inherited; the default sign-in's command is untouched.
+    /// A profile process forces file-based token storage and points its home and
+    /// appdata roots at the profile folder, after anything inherited; the default
+    /// sign-in's command is untouched.
     #[test]
     fn agy_profile_env_points_home_at_the_profile_only() {
-        let login = Login::Profile { id: "google-2".into(), home: PathBuf::from("C:/data/profiles/google-ab") };
-        assert_eq!(login.env(), vec![("USERPROFILE".to_string(), "C:/data/profiles/google-ab".to_string()),
-            ("HOME".to_string(), "C:/data/profiles/google-ab".to_string())]);
+        let home = PathBuf::from(if cfg!(windows) { r"C:\data\profiles\google-ab" } else { "/tmp/orgtree-profiles/google-ab" });
+        let login = Login::Profile { id: "google-2".into(), home: home.clone() };
+        let pairs: HashMap<String, String> = login.env().into_iter().collect();
+        assert_eq!(pairs.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE").map(String::as_str), Some("true"));
+        assert_eq!(pairs.get("USERPROFILE").map(String::as_str), Some(home.to_string_lossy().as_ref()));
+        assert_eq!(pairs.get("HOME").map(String::as_str), Some(home.to_string_lossy().as_ref()));
+        assert_eq!(pairs.get("APPDATA").map(PathBuf::from), Some(home.join("appdata").join("roaming")));
+        assert_eq!(pairs.get("LOCALAPPDATA").map(PathBuf::from), Some(home.join("appdata").join("local")));
+        if cfg!(windows) {
+            assert_eq!(pairs.get("HOMEDRIVE").map(String::as_str), Some("C:"));
+            assert_eq!(pairs.get("HOMEPATH").map(String::as_str), Some(r"\data\profiles\google-ab"));
+        } else {
+            assert_eq!(pairs.get("XDG_CONFIG_HOME").map(PathBuf::from), Some(home.join("xdg").join("config")));
+            assert_eq!(pairs.get("XDG_DATA_HOME").map(PathBuf::from), Some(home.join("xdg").join("data")));
+        }
         let mut cmd = Command::new("fake-agy");
         cmd.env("USERPROFILE", "C:/Users/someone");
         login.apply(&mut cmd);
         let env: HashMap<_, _> = cmd.as_std().get_envs().collect();
-        assert_eq!(env.get(std::ffi::OsStr::new("USERPROFILE")).copied().flatten(), Some(std::ffi::OsStr::new("C:/data/profiles/google-ab")));
+        assert_eq!(env.get(std::ffi::OsStr::new("USERPROFILE")).copied().flatten(), Some(home.as_os_str()));
+        assert_eq!(env.get(std::ffi::OsStr::new("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")).copied().flatten(), Some(std::ffi::OsStr::new("true")));
         assert_eq!(login.account(), Some("google-2"));
         let mut plain = Command::new("fake-agy");
         Login::Primary.apply(&mut plain);
@@ -1197,19 +1211,22 @@ mod tests {
         assert!(!same_account("someone@example.invalid", "other@example.invalid"));
     }
 
-    /// A profile's stamp follows its own token files' metadata (never their
-    /// contents); no token file is signed out.
+    /// A profile's stamp follows its own file-based OAuth token metadata
+    /// (`.gemini/antigravity-cli/antigravity-oauth-token`, never its contents);
+    /// no token file is signed out.
     #[test]
     fn agy_profile_stamp_follows_its_own_token_files() {
         let home = std::env::temp_dir().join(format!("orgtree-agy-profile-{}", crate::util::random_hex(6)));
         assert_eq!(profile_stamp(&home).unwrap(), None, "no folder: signed out");
-        std::fs::create_dir_all(home.join(".gemini")).unwrap();
+        let token_dir = home.join(".gemini").join("antigravity-cli");
+        std::fs::create_dir_all(&token_dir).unwrap();
         std::fs::write(home.join(".gemini").join("settings.json"), b"{}").unwrap();
         assert_eq!(profile_stamp(&home).unwrap(), None, "no token file: signed out");
-        std::fs::write(home.join(".gemini").join("jetski-standalone-oauth-token"), b"x").unwrap();
-        let first = profile_stamp(&home).unwrap().expect("a token file is a credential");
+        let token = token_dir.join("antigravity-oauth-token");
+        std::fs::write(&token, b"x").unwrap();
+        let first = profile_stamp(&home).unwrap().expect("antigravity-cli/antigravity-oauth-token is a credential");
         assert_ne!(first, Stamp(0));
-        std::fs::write(home.join(".gemini").join("jetski-standalone-oauth-token"), b"xyz").unwrap();
+        std::fs::write(&token, b"xyz").unwrap();
         assert_ne!(profile_stamp(&home).unwrap(), Some(first), "a replaced token is a new credential");
         let _ = std::fs::remove_dir_all(&home);
     }

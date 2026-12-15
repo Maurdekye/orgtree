@@ -1963,6 +1963,49 @@ mod guarded_lines_tests {
         assert_eq!(parsed["decision"], "deny", "{parsed}");
         assert!(parsed["reason"].as_str().is_some_and(|r| r.starts_with("orgtree: ")), "{parsed}");
     }
+
+    #[test]
+    fn scrubbed_env_isolates_profile_and_scrubs_extra_auth_keys() {
+        for key in [
+            "JETSKI_OAUTH_TOKEN",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "VSCODE_APPDATA",
+            "VSCODE_PORTABLE",
+            "gemini_api_key",
+            "agy_adc_auth",
+        ] {
+            assert!(is_scrubbed_env_key(key), "{key} must be scrubbed");
+        }
+        let home = std::env::temp_dir().join("orgtree-agy-scrub-profile-test");
+        let spec = AgySpec {
+            exe: PathBuf::from("fake-agy"),
+            cwd: PathBuf::from("."),
+            model: "gemini-4-neon".into(),
+            effort: None,
+            conversation: None,
+            identity: String::new(),
+            notes_from: 0,
+            servers: Map::new(),
+            bash: true,
+            edit: true,
+            web: true,
+            subagents: true,
+            env: vec![],
+            turn_timeout_s: 0,
+            host: None,
+            login: crate::providers::agy_auth::Login::Profile { id: "google-2".into(), home: home.clone() },
+        };
+        let env = scrubbed_env(&spec);
+        let up_keys: Vec<String> = env.iter().map(|(k, _)| k.to_ascii_uppercase()).collect();
+        let userprofile_hits: Vec<&(String, String)> = env.iter().filter(|(k, _)| k.eq_ignore_ascii_case("USERPROFILE")).collect();
+        let appdata_hits: Vec<&(String, String)> = env.iter().filter(|(k, _)| k.eq_ignore_ascii_case("APPDATA")).collect();
+        assert_eq!(userprofile_hits.len(), 1, "no duplicate case-variant USERPROFILE: {userprofile_hits:?}");
+        assert_eq!(userprofile_hits[0].1, home.to_string_lossy());
+        assert_eq!(appdata_hits.len(), 1, "no duplicate case-variant APPDATA: {appdata_hits:?}");
+        assert_eq!(PathBuf::from(&appdata_hits[0].1), home.join("appdata").join("roaming"));
+        assert!(env.iter().any(|(k, v)| k == "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" && v == "true"));
+        assert!(!up_keys.iter().any(|k| k == "JETSKI_OAUTH_TOKEN" || k == "VSCODE_APPDATA" || k == "VSCODE_PORTABLE"));
+    }
 }
 
 #[cfg(all(test, unix))]

@@ -485,4 +485,21 @@ mod tests {
         assert_eq!(next_turn_login(Some("muse-1"), None).as_deref(), Some("muse-1"), "nothing queued: the bound account");
         assert_eq!(next_turn_login(None, None), None);
     }
+
+    #[test]
+    fn ambient_dir_google_matches_default_home_and_dot_gemini() {
+        let Some(home) = crate::rig::home_dir() else { return };
+        let home_str = home.to_string_lossy().to_string();
+        assert!(super::ambient_dir("google", Some(&home_str)), "OS home dir is Antigravity's default login");
+        let dot_gemini = home.join(".gemini");
+        if dot_gemini.is_dir() {
+            let dg = dot_gemini.to_string_lossy().to_string();
+            assert!(super::ambient_dir("google", Some(&dg)), "~/.gemini is Antigravity's default login");
+        }
+        let separate = std::env::temp_dir().join(format!("orgtree-google-sep-{}", crate::util::random_hex(4)));
+        std::fs::create_dir_all(&separate).unwrap();
+        let sep_str = separate.to_string_lossy().to_string();
+        assert!(!super::ambient_dir("google", Some(&sep_str)), "separate profile dir is not ambient");
+        let _ = std::fs::remove_dir_all(&separate);
+    }
 }
