@@ -794,6 +794,18 @@ pub fn start(engine: &Arc<Engine>) {
     });
 }
 
+/// Hard upper bound for best-effort `POST /api/offline` notifications on graceful shutdown.
+pub const SHUTDOWN_OFFLINE_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// Best-effort graceful shutdown presence signal (Mail hub 2.10.1 `offline` feature).
+#[logged]
+pub async fn shutdown(engine: &Arc<Engine>) {
+    shutdown_with(engine, offline()).await;
+}
+
+#[nolog]
+async fn shutdown_with(_engine: &Arc<Engine>, _is_offline: bool) {}
+
 #[logged]
 async fn pass(engine: &Arc<Engine>) -> Result<()> {
     // failover's end, for every org (local org mail too): told once (`orginbox::watch_failover`)
@@ -2759,3 +2771,7 @@ mod inbound_kind_tests;
 #[cfg(test)]
 #[path = "net/question_answers_tests.rs"]
 mod question_answers_tests;
+
+#[cfg(test)]
+#[path = "net/offline_tests.rs"]
+mod offline_tests;

@@ -494,6 +494,8 @@ pub(crate) struct Features {
     pub reactions: bool,
     /// `cancel_send` (Mail hub 2.9.0): unsend unread messages & cancel-aware polling (`net/cancels.rs`)
     pub cancel_send: bool,
+    /// `offline` (Mail hub 2.10.1): immediate graceful-shutdown presence signal (`POST /api/offline`)
+    pub offline: bool,
 }
 
 impl Features {
@@ -543,6 +545,7 @@ pub(crate) async fn hub_features_known(engine: &Engine, org_id: i64, hub_id: &st
                         thread_pictures: lists("thread_pictures"),
                         reactions: lists("reactions"),
                         cancel_send: lists("cancel_send"),
+                        offline: false,
                     }),
                     ver,
                 )
