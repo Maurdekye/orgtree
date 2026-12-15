@@ -41,12 +41,14 @@ pub(super) fn acp_images_for(mails: &[Mail]) -> Vec<Value> {
 }
 
 /// Pure eligibility predicate for idle in-place Antigravity ACP reconfigure
-/// (`Actor::try_agy_acp_inplace_reconfigure`).
+/// (`Actor::try_agy_acp_inplace_reconfigure`). A stale default Antigravity
+/// sign-in (`agy_login_stale`) always returns `false` so the old login's warm
+/// process is closed and replaced instead of reused.
 #[nolog]
 pub(super) fn acp_inplace_reconfigure_allowed(
     in_turn: bool,
     stopping: bool,
-    _agy_login_stale: bool,
+    agy_login_stale: bool,
     is_agy_acp: bool,
     alive: bool,
     hosted_matches: bool,
@@ -54,6 +56,7 @@ pub(super) fn acp_inplace_reconfigure_allowed(
 ) -> bool {
     !in_turn
         && !stopping
+        && !agy_login_stale
         && is_agy_acp
         && alive
         && hosted_matches
@@ -82,6 +85,7 @@ impl Actor {
                     && self.proc_print.as_ref() == Some(&plan.print)
                     && self.proc_effort.as_deref() == Some(ctx.effort.as_str())
                     && !self.reconfigured
+                    && !self.agy_login_stale
                     && p.alive()
                     && p.hosted_in() == want
             }
@@ -96,6 +100,7 @@ impl Actor {
         let can_inplace = match self.proc.as_mut() {
             Some(p) => {
                 matches!(&*p, Proc::AgyAcp(a) if a.auth_stamp == stamp)
+                    && !self.agy_login_stale
                     && p.alive()
                     && p.hosted_in() == want
                     && self.proc_print.as_ref().is_some_and(|prev| prev.same_but_model(&plan.print))
@@ -124,6 +129,7 @@ impl Actor {
         // 3. Fresh ACP launch.
         self.close_proc().await;
         self.reconfigured = false;
+        self.agy_login_stale = false;
         std::fs::create_dir_all(&ctx.scratch).map_err(|e| SpawnError::Fatal(e.into()))?;
         if agyrt::migrate_generated_identity(&ctx.scratch).map_err(SpawnError::Fatal)? {
             *plan = self.plan(ctx);
@@ -235,6 +241,7 @@ impl Actor {
         });
         self.agy_steer_dir = None;
         self.proc = Some(Proc::AgyAcp(proc));
+        self.agy_login_stale = false;
         self.proc_print = Some(plan.print.clone());
         self.proc_notes = Some(plan.notes.clone());
         self.proc_effort = Some(ctx.effort.clone());
@@ -251,7 +258,11 @@ impl Actor {
     /// Attempt an idle in-place model/effort switch on a live `Proc::AgyAcp`
     /// without restarting the process. Returns `true` when handled in place.
     pub(super) async fn try_agy_acp_inplace_reconfigure(&mut self) -> bool {
-        if self.turn.is_some() || self.stopping || !matches!(self.proc, Some(Proc::AgyAcp(_))) {
+        if self.turn.is_some()
+            || self.stopping
+            || self.agy_login_stale
+            || !matches!(self.proc, Some(Proc::AgyAcp(_)))
+        {
             return false;
         }
         let Ok(ctx) = self.load_ctx().await else { return false };
@@ -266,7 +277,7 @@ impl Actor {
             Some(p) => acp_inplace_reconfigure_allowed(
                 self.turn.is_some(),
                 self.stopping,
-                false,
+                self.agy_login_stale,
                 matches!(p, Proc::AgyAcp(_)),
                 p.alive(),
                 p.hosted_in() == want,
@@ -315,6 +326,14 @@ impl Actor {
     pub(super) async fn agy_acp_effort_saved(&mut self, ctx: &Ctx, level: &str) -> Option<Value> {
         if !matches!(self.proc, Some(Proc::AgyAcp(_))) {
             return None;
+        }
+        if self.agy_login_stale {
+            self.reconfigured = true;
+            return Some(json!({
+                "delivery": "next_turn",
+                "effort": level,
+                "reason": "the Antigravity sign-in changed; the process will restart on the next turn"
+            }));
         }
         let wanted = catalog::antigravity_effort(&ctx.tier, level).to_string();
         let running = self.turn.is_some();

@@ -1477,6 +1477,10 @@ struct Actor {
     /// (when, ttl seconds) of the last turn that read or wrote the cache
     receipt: Option<(DateTime<Utc>, i64)>,
     reconfigured: bool,
+    /// Antigravity: true when `AgentMsg::AgyLoginChanged` invalidated the
+    /// currently parked/running default-login process. Forbids in-place ACP
+    /// reconfigure/reuse so the old-login process is always closed and replaced.
+    agy_login_stale: bool,
     /// why the CLI placement last chosen runs in Session 0 (None: it does
     /// not), for the Session 0 badge (`session_notes`)
     placed_why: Option<crate::runtime::session_host::Why>,
@@ -1674,6 +1678,7 @@ impl Actor {
             sent_print,
             receipt,
             reconfigured: false,
+            agy_login_stale: false,
             placed_why: None,
             bypass_seat: false,
             session_pref: crate::runtime::session_host::Pref::SignedIn,
@@ -2432,6 +2437,7 @@ impl Actor {
                 // when busy; background work keeps it until that work is over
                 if self.proc.as_ref().is_some_and(|p| p.agy_before(stamp)) {
                     self.reconfigured = true;
+                    self.agy_login_stale = true;
                     if !self.held {
                         boxed(|| self.replace_idle_process()).await;
                     }
@@ -2714,7 +2720,7 @@ impl Actor {
         if !self.reconfigured || self.proc.is_none() {
             return;
         }
-        if self.try_agy_acp_inplace_reconfigure().await {
+        if !self.agy_login_stale && self.try_agy_acp_inplace_reconfigure().await {
             self.park();
             return;
         }
@@ -4765,6 +4771,7 @@ impl Actor {
         self.proc_skills = Some(skill_use);
         crate::providers::skills::retention::schedule(&self.engine);
         self.proc = Some(Proc::Agy(proc));
+        self.agy_login_stale = false;
         self.proc_print = Some(plan.print);
         self.proc_notes = Some(plan.notes);
         self.proc_effort = Some(ctx.effort.clone());
@@ -5950,6 +5957,7 @@ impl Actor {
         self.proc_skills = None;
         self.proc_print = None;
         self.proc_notes = None;
+        self.agy_login_stale = false;
         self.bg_reset();
         self.claude_own = false;
         self.orphans("the CLI was closed");
@@ -5992,6 +6000,7 @@ impl Actor {
         self.proc_skills = None;
         self.proc_print = None;
         self.proc_notes = None;
+        self.agy_login_stale = false;
         self.bg_reset();
         self.claude_own = false;
         self.orphans("the CLI was closed");
@@ -6014,6 +6023,7 @@ impl Actor {
         self.proc_skills = None;
         self.proc_print = None;
         self.proc_notes = None;
+        self.agy_login_stale = false;
         self.bg_reset();
         self.claude_own = false;
         self.orphans("the CLI was stopped");
@@ -9447,6 +9457,7 @@ impl Actor {
             self.close_proc().await;
         }
         self.proc = None;
+        self.agy_login_stale = false;
         self.proc_skills = None;
         self.proc_print = None;
         self.proc_notes = None;
