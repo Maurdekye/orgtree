@@ -142,6 +142,8 @@ fn opencode_mail_version_and_request_bounds_fail_closed() {
         assert!(!supported(version));
     }
     assert!(request(&json!({"protocol":1,"op":"claim","sessionID":"ses_fixture"})).is_some());
+    assert!(validate_batch_with_reactions("ses_fixture", "[ORG NOTICES]", &[], &[42]).is_ok());
+    assert!(validate_batch_with_reactions("ses_fixture", "[ORG NOTICES]", &[], &[]).is_err());
     for value in [
         json!({"protocol":2,"op":"claim","sessionID":"ses_fixture"}),
         json!({"protocol":1,"op":"claim","sessionID":"../other"}),

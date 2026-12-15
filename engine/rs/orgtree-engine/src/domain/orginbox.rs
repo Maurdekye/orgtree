@@ -636,6 +636,7 @@ pub async fn send_extern(engine: &Arc<Engine>, org_id: i64, out: &Outgoing) -> R
     // a passive copy to read, never a wake
     ch.extend(held_copies.iter().map(|id| Change::Mailbox(*id)));
     changes::notify(engine, &src, ch);
+    crate::runtime::notify_running_many(engine, held_copies);
     changes::notify(engine, &dst, vec![Change::OrgInbox]);
     if audience_changed { changes::notify(engine,&dst,vec![Change::Audiences,Change::Events]); }
     wake_copies(engine, dst.id, delivered, "org_inbox");
@@ -1512,6 +1513,7 @@ fn thread_bound(engine: &Arc<Engine>, org_id: i64, after: super::hub_thread_ops:
     crate::net::kick(engine);
     // the agent whose request the binding answered: its answer is mail that starts its turn (known issue 14)
     super::hub_thread_ops::wake_answered(engine, org_id, after.wake);
+    crate::runtime::notify_running_many(engine, after.notify);
 }
 
 /// A held backlog also queues new Normal-mode arrivals, so none overtake it.

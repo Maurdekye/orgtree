@@ -564,7 +564,7 @@ impl After {
         // who is bound changed: what the org says of its threads goes to the hubs now, not with the next pass
         // (at most 3 seconds later, net.rs `start`; review 2026-12-04, OT-8)
         crate::net::kick(engine);
-        for id in self.wake {
+        for id in &self.wake {
             // a fixture test (it runs under a fake hub) checks the stored mail; it starts no agent
             #[cfg(test)]
             {
@@ -572,8 +572,12 @@ impl After {
                     continue;
                 }
             }
-            crate::runtime::wake(engine, org_id, id);
+            crate::runtime::wake(engine, org_id, *id);
         }
+        crate::runtime::notify_running_many(
+            engine,
+            self.mailboxes.iter().copied().filter(|id| !self.wake.contains(id)),
+        );
     }
 }
 
@@ -2408,7 +2412,8 @@ pub(crate) async fn bind_on_first_mail(tx: &tokio_postgres::Transaction<'_>, org
         ch.push(Change::UserMail);
     }
     ch.extend(after.events);
-    Ok(FirstBound { changes: ch, wake: after.wake })
+    let notify: Vec<i64> = after.mailboxes.into_iter().filter(|id| !after.wake.contains(id)).collect();
+    Ok(FirstBound { changes: ch, wake: after.wake, notify })
 }
 
 /// What a first-mail binding leaves for after the commit of the routing that made it (`orginbox::thread_bound`):
@@ -2417,6 +2422,7 @@ pub(crate) async fn bind_on_first_mail(tx: &tokio_postgres::Transaction<'_>, org
 pub(crate) struct FirstBound {
     pub changes: Vec<Change>,
     pub wake: Vec<i64>,
+    pub notify: Vec<i64>,
 }
 
 /// Start the turn of each agent a first-mail binding answered, after the commit (as `After::publish` wakes whom
@@ -2438,7 +2444,7 @@ pub(crate) fn wake_answered(engine: &Arc<Engine>, org_id: i64, ids: Vec<i64>) {
 impl FirstBound {
     #[nolog]
     pub(crate) fn is_empty(&self) -> bool {
-        self.changes.is_empty() && self.wake.is_empty()
+        self.changes.is_empty() && self.wake.is_empty() && self.notify.is_empty()
     }
     /// Several rows may bind in one pass (a release of waiting mail): what they leave is published together.
     #[nolog]
@@ -2447,6 +2453,11 @@ impl FirstBound {
         for id in other.wake {
             if !self.wake.contains(&id) {
                 self.wake.push(id);
+            }
+        }
+        for id in other.notify {
+            if !self.notify.contains(&id) {
+                self.notify.push(id);
             }
         }
     }

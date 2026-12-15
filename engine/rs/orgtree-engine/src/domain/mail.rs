@@ -189,7 +189,12 @@ pub(crate) fn consumed(engine: &Engine, rows: &[tokio_postgres::Row]) -> Vec<(St
             }
         }
     }
-    rows.iter().map(|r| (r.get(0), r.get(1))).collect()
+    rows.iter()
+        .filter_map(|r| {
+            let uid: String = r.get(0);
+            (!uid.is_empty()).then(|| (uid, r.get(1)))
+        })
+        .collect()
 }
 
 /// Startup-only repair of old unsettled deliveries. A turn timestamp alone
@@ -642,6 +647,7 @@ pub(crate) async fn send_with_notices(engine: &Arc<Engine>, org_id: i64, mut out
         .await?;
     super::mention_navigation::record_mail(&*tx,org.id,&mail_uid,&out.body,out.urgent_reason.as_deref()).await?;
     tx.commit().await?;
+    let forwarded_notify = forwarded.clone();
     notices.committed(forwarded);
     drop(client);
     let mut ch = vec![Change::Mailbox(target_id), Change::Spark { from: out.from.spark(), to: to.clone() }];
@@ -655,6 +661,7 @@ pub(crate) async fn send_with_notices(engine: &Arc<Engine>, org_id: i64, mut out
     }
     ch.extend(contact_changes);
     changes::notify(engine, &org, ch);
+    crate::runtime::notify_running_many(engine, forwarded_notify);
     let (delivery, deferred) = if state != "live" {
         (
             format!("{to} is retired: the message is stored and is delivered if and when {to} is rehired. Nothing schedules a rehire, so send it to a live agent if it matters now."),
@@ -805,6 +812,7 @@ async fn send_project(engine: &Arc<Engine>, org: &crate::orgs::OrgHandle, mut cl
     let first_waiting = matches!(out.from, From::Watchdog { .. })
         && tx.query_one("SELECT count(*) FROM ot.mail WHERE recipient_agent_id = $1 AND state = 'pending'", &[&project.id]).await?.get::<_, i64>(0) == 1;
     tx.commit().await?;
+    let forwarded_notify = forwarded.clone();
     notices.committed(forwarded);
     drop(client);
     let mut ch = vec![
@@ -821,6 +829,7 @@ async fn send_project(engine: &Arc<Engine>, org: &crate::orgs::OrgHandle, mut cl
     }
     ch.extend(contact_changes);
     changes::notify(engine, org, ch);
+    crate::runtime::notify_running_many(engine, forwarded_notify);
     let handed = crate::domain::projects::dispatch(engine, org.id, project.id).await?;
     let delivery = match handed.iter().find(|h| h.mail == mail_uid) {
         Some(h) => format!(

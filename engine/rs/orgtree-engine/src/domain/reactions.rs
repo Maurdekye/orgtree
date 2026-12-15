@@ -712,6 +712,7 @@ fn wake_sender_for_adds(adds: &[Value], fallback: &Actor) -> String {
 
 /// Upsert one net-delta passive reaction notice into `ot.mail_reaction_notices`
 /// (opposite pending delta cancels to net-zero by deleting the pending row).
+/// Returns `true` when a pending notice remains to be delivered.
 #[nolog]
 #[allow(clippy::too_many_arguments)]
 async fn upsert_passive_notice(
@@ -724,7 +725,7 @@ async fn upsert_passive_notice(
     canon: &str,
     delta: &'static str,
     event_at: DateTime<Utc>,
-) -> Result<()> {
+) -> Result<bool> {
     let existing = tx
         .query_opt(
             "SELECT id, delta FROM ot.mail_reaction_notices
@@ -741,12 +742,14 @@ async fn upsert_passive_notice(
             let old_delta: String = row.get(1);
             if old_delta != delta {
                 tx.execute("DELETE FROM ot.mail_reaction_notices WHERE id = $1", &[&id]).await?;
+                Ok(false)
             } else {
                 tx.execute(
                     "UPDATE ot.mail_reaction_notices SET actor_name = $2, at = $3 WHERE id = $1",
                     &[&id, &actor.name, &event_at],
                 )
                 .await?;
+                Ok(true)
             }
         }
         None => {
@@ -757,13 +760,13 @@ async fn upsert_passive_notice(
                 &[&org_id, &recipient_id, &target_kind, &target_uid, &actor.kind, &actor.id, &actor.name, &canon, &delta, &event_at],
             )
             .await?;
+            Ok(true)
         }
     }
-    Ok(())
 }
 
 /// Apply wake / coalesce / retract-cancel / passive-notice rules for one target's live authors.
-/// Returns the list of author agent IDs that were woken.
+/// Returns `(woken, noticed)` author agent IDs.
 #[nolog]
 #[allow(clippy::too_many_arguments)]
 async fn apply_author_effects(
@@ -776,10 +779,10 @@ async fn apply_author_effects(
     canon: &str,
     op: Op,
     event_at: DateTime<Utc>,
-) -> Result<Vec<i64>> {
+) -> Result<(Vec<i64>, Vec<i64>)> {
     let authors = resolve_live_authors(engine, tx, org_id, org_settings, target).await?;
     if authors.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     // Filter out self-reactions (actor == author never wakes, latches, or notices).
     let recipients: Vec<(i64, String)> = authors
@@ -787,7 +790,7 @@ async fn apply_author_effects(
         .filter(|(aid, _)| !(actor.kind == "agent" && actor.id == aid.to_string()))
         .collect();
     if recipients.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
 
     let mode = wake_mode(org_settings, &engine.settings.defaults());
@@ -803,6 +806,7 @@ async fn apply_author_effects(
         "at": now_s,
     });
     let mut woken = Vec::new();
+    let mut noticed = Vec::new();
 
     match op {
         Op::Add => {
@@ -826,7 +830,9 @@ async fn apply_author_effects(
 
             for (recipient_id, recipient_name) in &recipients {
                 if !should_wake {
-                    upsert_passive_notice(tx, org_id, *recipient_id, target_kind, target_uid, actor, canon, "added", event_at).await?;
+                    if upsert_passive_notice(tx, org_id, *recipient_id, target_kind, target_uid, actor, canon, "added", event_at).await? {
+                        noticed.push(*recipient_id);
+                    }
                     continue;
                 }
                 // Cancel any opposite pending 'removed' notice for the same (actor, emoji) so [ORG NOTICES] stays clean.
@@ -946,12 +952,14 @@ async fn apply_author_effects(
                     }
                 }
                 if !cancelled_pending {
-                    upsert_passive_notice(tx, org_id, *recipient_id, target_kind, target_uid, actor, canon, "removed", event_at).await?;
+                    if upsert_passive_notice(tx, org_id, *recipient_id, target_kind, target_uid, actor, canon, "removed", event_at).await? {
+                        noticed.push(*recipient_id);
+                    }
                 }
             }
         }
     }
-    Ok(woken)
+    Ok((woken, noticed))
 }
 
 #[nolog]
@@ -1007,13 +1015,17 @@ async fn collect_changes(tx: &Transaction<'_>, org_id: i64, target: &ResolvedTar
 }
 
 #[nolog]
-fn notify_wakes(engine: &Arc<Engine>, org_id: i64, woken: &[i64], ch: Vec<Change>) {
+fn notify_wakes(engine: &Arc<Engine>, org_id: i64, woken: &[i64], noticed: &[i64], ch: Vec<Change>) {
     for &id in woken {
         crate::runtime::wake(engine, org_id, id);
         if let Some(h) = engine.agents.get(id) {
             h.send(crate::runtime::AgentMsg::Wake);
         }
     }
+    crate::runtime::notify_running_many(
+        engine,
+        noticed.iter().copied().filter(|id| !woken.contains(id)),
+    );
     if !ch.is_empty() {
         changes::notify_id(engine, org_id, ch);
     }
@@ -1115,12 +1127,15 @@ pub async fn agent_react(
     let (changed, active) = mutate_reaction_row(&tx, org_id, target_kind, &target_uid, &actor, &canon, op).await?;
 
     let mut woken = Vec::new();
-    let mut peer_wake: Option<(i64, Vec<i64>, Vec<Change>)> = None;
+    let mut noticed = Vec::new();
+    let mut peer_wake: Option<(i64, Vec<i64>, Vec<i64>, Vec<Change>)> = None;
     let mut hub_delivery = "local".to_string();
 
     if changed {
         let now = Utc::now();
-        woken = apply_author_effects(engine, &tx, org_id, &org_settings, &target, &actor, &canon, op, now).await?;
+        let (w, n) = apply_author_effects(engine, &tx, org_id, &org_settings, &target, &actor, &canon, op, now).await?;
+        woken = w;
+        noticed = n;
 
         if let ResolvedTarget::OrgInbox(oi) = &target {
             let internal_after: i64 = tx
@@ -1189,7 +1204,7 @@ pub async fn agent_react(
                                 mutate_reaction_row(&tx, *peer_org_id, "org_inbox", &peer_oi_uid, &peer_actor, &canon, mop).await?;
                             if peer_changed {
                                 let peer_target = ResolvedTarget::OrgInbox(peer_oi);
-                                let peer_woken = apply_author_effects(
+                                let (peer_woken, peer_noticed) = apply_author_effects(
                                     engine,
                                     &tx,
                                     *peer_org_id,
@@ -1202,7 +1217,7 @@ pub async fn agent_react(
                                 )
                                 .await?;
                                 let peer_ch = collect_changes(&tx, *peer_org_id, &peer_target, &peer_woken).await?;
-                                peer_wake = Some((*peer_org_id, peer_woken, peer_ch));
+                                peer_wake = Some((*peer_org_id, peer_woken, peer_noticed, peer_ch));
                             }
                         }
                     }
@@ -1217,10 +1232,10 @@ pub async fn agent_react(
     drop(conn);
 
     if changed {
-        notify_wakes(engine, org_id, &woken, ch);
+        notify_wakes(engine, org_id, &woken, &noticed, ch);
     }
-    if let Some((pid, pwoken, pch)) = peer_wake {
-        notify_wakes(engine, pid, &pwoken, pch);
+    if let Some((pid, pwoken, pnoticed, pch)) = peer_wake {
+        notify_wakes(engine, pid, &pwoken, &pnoticed, pch);
     }
     if hub_delivery == "queued" {
         crate::net::kick(engine);
@@ -1265,10 +1280,10 @@ pub async fn user_react(
 
     let actor = Actor { kind: "user", id: "@user".into(), name: "user".into() };
     let (changed, active) = mutate_reaction_row(&tx, org_id, target_kind, &target_uid, &actor, &canon, op).await?;
-    let woken = if changed {
+    let (woken, noticed) = if changed {
         apply_author_effects(engine, &tx, org_id, &org_settings, &target, &actor, &canon, op, Utc::now()).await?
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     let reactions = list_for_target(&*tx, org_id, target_kind, &target_uid).await?;
     let ch = if changed { collect_changes(&tx, org_id, &target, &woken).await? } else { Vec::new() };
@@ -1276,7 +1291,7 @@ pub async fn user_react(
     drop(conn);
 
     if changed {
-        notify_wakes(engine, org_id, &woken, ch);
+        notify_wakes(engine, org_id, &woken, &noticed, ch);
     }
 
     Ok(Outcome {
@@ -1809,14 +1824,223 @@ pub async fn preview_notices<C: GenericClient + Sync>(
     Ok(format_notices_and_cards(client, org_id, items).await?.notice_lines)
 }
 
+/// Passive reaction notices claimed mid-turn: exact row IDs so delivery acks
+/// or releases ONLY that mid-turn batch without touching opening-turn notices.
+#[derive(Debug, Clone, Default)]
+pub struct ClaimedMidturnNotices {
+    pub ids: Vec<i64>,
+    pub notice_lines: Vec<(String, String)>,
+    pub transcript_rows: Vec<Value>,
+}
+
+/// Read-only preview of pending passive reaction notices (with exact row IDs)
+/// for mid-turn prompt sizing before atomic claim.
+#[nolog]
+pub async fn preview_notices_with_ids<C: GenericClient + Sync>(
+    client: &C,
+    org_id: i64,
+    agent_id: i64,
+) -> Result<ClaimedMidturnNotices> {
+    let rows = client
+        .query(
+            "SELECT n.id, n.target_kind, n.target_uid, n.actor_kind, n.actor_id,
+                    COALESCE(a.name, n.actor_name) AS by_name, n.emoji, n.delta, n.at
+               FROM ot.mail_reaction_notices n
+               LEFT JOIN ot.agents a
+                 ON n.actor_kind = 'agent' AND a.org_id = n.org_id AND a.id::text = n.actor_id
+              WHERE n.org_id = $1 AND n.recipient_id = $2
+                AND n.claimed_turn IS NULL AND n.delivered_turn IS NULL
+              ORDER BY n.id ASC",
+            &[&org_id, &agent_id],
+        )
+        .await?;
+    if rows.is_empty() {
+        return Ok(ClaimedMidturnNotices::default());
+    }
+    let items: Vec<NoticeRow> = rows
+        .into_iter()
+        .map(|r| NoticeRow {
+            id: r.get(0),
+            target_kind: r.get(1),
+            target_uid: r.get(2),
+            actor_kind: r.get(3),
+            actor_id: r.get(4),
+            by: r.get(5),
+            emoji: r.get(6),
+            delta: r.get(7),
+            at: r.get(8),
+        })
+        .collect();
+    let ids: Vec<i64> = items.iter().map(|i| i.id).collect();
+    let claimed = format_notices_and_cards(client, org_id, items).await?;
+    Ok(ClaimedMidturnNotices {
+        ids,
+        notice_lines: claimed.notice_lines,
+        transcript_rows: claimed.transcript_rows,
+    })
+}
+
+/// Atomically claim specific pending passive reaction notices for mid-turn
+/// delivery inside `turn_id`, re-checking `NOT ot.agent_dnd($2)` under row lock.
+#[logged]
+pub async fn claim_midturn_notices<C: GenericClient + Sync>(
+    client: &C,
+    org_id: i64,
+    agent_id: i64,
+    turn_id: i64,
+    ids: &[i64],
+) -> Result<ClaimedMidturnNotices> {
+    if ids.is_empty() {
+        return Ok(ClaimedMidturnNotices::default());
+    }
+    let rows = client
+        .query(
+            "WITH claimed AS (
+               UPDATE ot.mail_reaction_notices
+                  SET claimed_turn = $3
+                WHERE id IN (
+                      SELECT id FROM ot.mail_reaction_notices
+                       WHERE org_id = $1 AND recipient_id = $2
+                         AND claimed_turn IS NULL AND delivered_turn IS NULL
+                         AND NOT ot.agent_dnd($2)
+                         AND id = ANY($4)
+                       ORDER BY id ASC FOR UPDATE SKIP LOCKED
+                )
+                RETURNING id, org_id, target_kind, target_uid, actor_kind, actor_id, actor_name, emoji, delta, at
+             )
+             SELECT c.id, c.target_kind, c.target_uid, c.actor_kind, c.actor_id,
+                    COALESCE(a.name, c.actor_name) AS by_name, c.emoji, c.delta, c.at
+               FROM claimed c
+               LEFT JOIN ot.agents a
+                 ON c.actor_kind = 'agent' AND a.org_id = c.org_id AND a.id::text = c.actor_id
+              ORDER BY c.id ASC",
+            &[&org_id, &agent_id, &turn_id, &ids],
+        )
+        .await?;
+    if rows.is_empty() {
+        return Ok(ClaimedMidturnNotices::default());
+    }
+    let items: Vec<NoticeRow> = rows
+        .into_iter()
+        .map(|r| NoticeRow {
+            id: r.get(0),
+            target_kind: r.get(1),
+            target_uid: r.get(2),
+            actor_kind: r.get(3),
+            actor_id: r.get(4),
+            by: r.get(5),
+            emoji: r.get(6),
+            delta: r.get(7),
+            at: r.get(8),
+        })
+        .collect();
+    let claimed_ids: Vec<i64> = items.iter().map(|i| i.id).collect();
+    let claimed = format_notices_and_cards(client, org_id, items).await?;
+    Ok(ClaimedMidturnNotices {
+        ids: claimed_ids,
+        notice_lines: claimed.notice_lines,
+        transcript_rows: claimed.transcript_rows,
+    })
+}
+
+/// Mark specific mid-turn claimed reaction notices as delivered without
+/// affecting other notices claimed by the same turn (such as opening notices).
+#[logged]
+pub async fn acknowledge_notice_ids<C: GenericClient + Sync>(client: &C, turn_id: i64, ids: &[i64]) -> Result<u64> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let n = client
+        .execute(
+            "UPDATE ot.mail_reaction_notices
+                SET delivered_turn = claimed_turn
+              WHERE claimed_turn = $1 AND id = ANY($2) AND delivered_turn IS NULL",
+            &[&turn_id, &ids],
+        )
+        .await?;
+    Ok(n)
+}
+
+/// Release ONLY the specific mid-turn reaction notice IDs back to pending when
+/// a steer/hook delivery fails or is unconsumed, coalescing/cancelling cleanly
+/// against any newer pending rows without touching other notices of `turn_id`.
+#[logged]
+pub async fn release_claimed_notice_ids(engine: &Engine, turn_id: i64, ids: &[i64]) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let mut conn = engine.db.get().await?;
+    let tx = conn.transaction().await?;
+    let targets = tx
+        .query(
+            "SELECT DISTINCT org_id, target_kind, target_uid
+               FROM ot.mail_reaction_notices
+              WHERE claimed_turn = $1 AND id = ANY($2) AND delivered_turn IS NULL
+              ORDER BY org_id, target_kind, target_uid",
+            &[&turn_id, &ids],
+        )
+        .await?;
+    if targets.is_empty() {
+        tx.commit().await?;
+        return Ok(());
+    }
+    for t in &targets {
+        lock_target(&tx, t.get(0), &t.get::<_, String>(1), &t.get::<_, String>(2)).await?;
+    }
+    tx.execute(
+        "WITH claimed AS (
+           SELECT id, org_id, recipient_id, target_kind, target_uid, actor_kind, actor_id, emoji, delta
+             FROM ot.mail_reaction_notices
+            WHERE claimed_turn = $1 AND id = ANY($2) AND delivered_turn IS NULL
+         ),
+         cancel_both AS (
+           DELETE FROM ot.mail_reaction_notices p
+            USING claimed c
+            WHERE p.claimed_turn IS NULL AND p.delivered_turn IS NULL
+              AND p.org_id = c.org_id AND p.recipient_id = c.recipient_id
+              AND p.target_kind = c.target_kind AND p.target_uid = c.target_uid
+              AND p.actor_kind = c.actor_kind AND p.actor_id = c.actor_id
+              AND p.emoji = c.emoji AND p.delta <> c.delta
+            RETURNING c.id AS claimed_id
+         ),
+         dup_same AS (
+           SELECT c.id AS claimed_id
+             FROM claimed c
+             JOIN ot.mail_reaction_notices p
+               ON p.claimed_turn IS NULL AND p.delivered_turn IS NULL
+              AND p.org_id = c.org_id AND p.recipient_id = c.recipient_id
+              AND p.target_kind = c.target_kind AND p.target_uid = c.target_uid
+              AND p.actor_kind = c.actor_kind AND p.actor_id = c.actor_id
+              AND p.emoji = c.emoji AND p.delta = c.delta
+         ),
+         drop_claimed AS (
+           DELETE FROM ot.mail_reaction_notices
+            WHERE id IN (SELECT claimed_id FROM cancel_both UNION SELECT claimed_id FROM dup_same)
+            RETURNING id
+         )
+         UPDATE ot.mail_reaction_notices
+            SET claimed_turn = NULL
+          WHERE id IN (SELECT id FROM claimed)
+            AND id NOT IN (SELECT id FROM drop_claimed)",
+        &[&turn_id, &ids],
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Mark claimed reaction notices for `turn_id` as delivered (called on turn ack).
 #[logged]
 pub async fn acknowledge_notices<C: GenericClient + Sync>(client: &C, turn_id: i64) -> Result<u64> {
     let n = client
         .execute(
-            "UPDATE ot.mail_reaction_notices
-                SET delivered_turn = claimed_turn
-              WHERE claimed_turn = $1 AND delivered_turn IS NULL",
+            "UPDATE ot.mail_reaction_notices n
+                SET delivered_turn = n.claimed_turn
+              WHERE n.claimed_turn = $1 AND n.delivered_turn IS NULL
+                AND NOT EXISTS (
+                    SELECT 1 FROM ot.opencode_mail_batches b
+                     WHERE b.agent_id = n.recipient_id AND n.id = ANY(b.reaction_notice_ids)
+                )",
             &[&turn_id],
         )
         .await?;
@@ -1982,6 +2206,7 @@ pub async fn apply_hub_reaction_page(
         .get(0);
 
     let mut all_woken: Vec<i64> = Vec::new();
+    let mut all_noticed: Vec<i64> = Vec::new();
     let mut all_changes: Vec<Change> = Vec::new();
 
     for change in changes {
@@ -2114,6 +2339,7 @@ pub async fn apply_hub_reaction_page(
 
         let target = ResolvedTarget::OrgInbox(oi);
         let mut target_woken: Vec<i64> = Vec::new();
+        let mut target_noticed: Vec<i64> = Vec::new();
 
         if bootstrap {
             // First-ever upgrade bootstrap: seed state and latch historical reacted messages silently
@@ -2135,8 +2361,9 @@ pub async fn apply_hub_reaction_page(
                     id: actor_id.clone(),
                     name: actor_id.clone(),
                 };
-                let w = apply_author_effects(engine, &tx, org_id, &org_settings, &target, &actor, emoji_s, Op::Add, *at).await?;
+                let (w, n) = apply_author_effects(engine, &tx, org_id, &org_settings, &target, &actor, emoji_s, Op::Add, *at).await?;
                 target_woken.extend(w);
+                target_noticed.extend(n);
             }
             let now = Utc::now();
             for (actor_id, emoji_s) in &removed {
@@ -2145,7 +2372,8 @@ pub async fn apply_hub_reaction_page(
                     id: actor_id.clone(),
                     name: actor_id.clone(),
                 };
-                let _ = apply_author_effects(engine, &tx, org_id, &org_settings, &target, &actor, emoji_s, Op::Remove, now).await?;
+                let (_, n) = apply_author_effects(engine, &tx, org_id, &org_settings, &target, &actor, emoji_s, Op::Remove, now).await?;
+                target_noticed.extend(n);
             }
         }
 
@@ -2153,6 +2381,7 @@ pub async fn apply_hub_reaction_page(
             let ch = collect_changes(&tx, org_id, &target, &target_woken).await?;
             all_changes.extend(ch);
             all_woken.extend(target_woken);
+            all_noticed.extend(target_noticed);
         }
     }
 
@@ -2171,8 +2400,10 @@ pub async fn apply_hub_reaction_page(
 
     all_woken.sort_unstable();
     all_woken.dedup();
-    if !all_woken.is_empty() || !all_changes.is_empty() {
-        notify_wakes(engine, org_id, &all_woken, all_changes);
+    all_noticed.sort_unstable();
+    all_noticed.dedup();
+    if !all_woken.is_empty() || !all_noticed.is_empty() || !all_changes.is_empty() {
+        notify_wakes(engine, org_id, &all_woken, &all_noticed, all_changes);
     }
     Ok(())
 }

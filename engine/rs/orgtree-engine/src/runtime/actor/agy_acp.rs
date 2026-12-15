@@ -364,7 +364,7 @@ impl Actor {
         if !matches!(self.proc, Some(Proc::AgyAcp(_))) {
             return Ok(());
         }
-        let Some((raw, batch)) = self
+        let Some(MidturnBatch { raw, batch, reaction_ids, reaction_rows }) = self
             .prepare_midturn_batch_capped(turn_id, Some(AGY_ACP_STEER_MAX_MAILS))
             .await?
         else {
@@ -377,24 +377,29 @@ impl Actor {
             }
         }
         let tokens = self.sent_tokens(&batch.text, batch.own.clone(), batch.extras.clone()).await;
-        let steer_id = format!("t{turn_id}-m{}", ids[0]);
+        let steer_id = steer_handoff_id(turn_id, &ids, &reaction_ids);
         let steered = match self.proc.as_ref() {
             Some(Proc::AgyAcp(p)) => p.steer(&acp_turn, &steer_id, &batch.text).await,
             _ => Err(anyhow!("no Antigravity ACP process")),
         };
         if let Err(e) = steered {
             tracing::info!(agent = %self.name, error = %format!("{e:#}"), "Antigravity ACP turn did not accept steer; returning mail cleanly to pending");
-            let client = self.engine.db.get().await?;
-            client
-                .execute(
-                    "UPDATE ot.mail SET state = 'pending', turn_id = NULL WHERE id = ANY($1) AND turn_id = $2 AND state = 'delivering'",
-                    &[&ids, &turn_id],
-                )
-                .await?;
+            if !ids.is_empty() {
+                let client = self.engine.db.get().await?;
+                client
+                    .execute(
+                        "UPDATE ot.mail SET state = 'pending', turn_id = NULL WHERE id = ANY($1) AND turn_id = $2 AND state = 'delivering'",
+                        &[&ids, &turn_id],
+                    )
+                    .await?;
+            }
+            if !reaction_ids.is_empty() {
+                let _ = crate::domain::reactions::release_claimed_notice_ids(&self.engine, turn_id, &reaction_ids).await;
+            }
             return Ok(());
         }
         if let Some(t) = self.turn.as_mut() {
-            t.agy_acp_steer = Some((steer_id, ids, raw, tokens));
+            t.agy_acp_steer = Some(AgySteer { id: steer_id, mail_ids: ids, raw, tokens, reaction_ids, reaction_rows });
         }
         Ok(())
     }
@@ -404,25 +409,30 @@ impl Actor {
     /// or EOF), return its mails to `pending` marked `agy_acp_ambiguous = true`
     /// so redelivery carries the `uncertain_mid_turn` banner.
     pub(super) async fn settle_agy_acp_steer(&mut self) -> Result<bool> {
-        let Some((turn_id, ids)) = self
+        let Some((turn_id, ids, reaction_ids)) = self
             .turn
             .as_ref()
-            .and_then(|t| t.agy_acp_steer.as_ref().map(|(_, ids, _, _)| (t.id, ids.clone())))
+            .and_then(|t| t.agy_acp_steer.as_ref().map(|s| (t.id, s.mail_ids.clone(), s.reaction_ids.clone())))
         else {
             return Ok(false);
         };
-        let client = self.engine.db.get().await?;
-        client
-            .execute(
-                "UPDATE ot.mail
-                    SET state = 'pending',
-                        turn_id = NULL,
-                        extra = extra || '{\"agy_acp_ambiguous\":true}'::jsonb
-                  WHERE id = ANY($1) AND turn_id = $2 AND state = 'delivering'",
-                &[&ids, &turn_id],
-            )
-            .await?;
-        drop(client);
+        if !ids.is_empty() {
+            let client = self.engine.db.get().await?;
+            client
+                .execute(
+                    "UPDATE ot.mail
+                        SET state = 'pending',
+                            turn_id = NULL,
+                            extra = extra || '{\"agy_acp_ambiguous\":true}'::jsonb
+                      WHERE id = ANY($1) AND turn_id = $2 AND state = 'delivering'",
+                    &[&ids, &turn_id],
+                )
+                .await?;
+            drop(client);
+        }
+        if !reaction_ids.is_empty() {
+            crate::domain::reactions::release_claimed_notice_ids(&self.engine, turn_id, &reaction_ids).await?;
+        }
         if let Some(t) = self.turn.as_mut() {
             t.agy_acp_steer = None;
         }
@@ -554,27 +564,32 @@ impl Actor {
                     return Ok(());
                 }
                 let taken = self.turn.as_mut().and_then(|t| {
-                    if t.agy_acp_steer.as_ref().map(|(id, ..)| id.as_str()) == Some(steer_id.as_str()) {
+                    if t.agy_acp_steer.as_ref().map(|s| s.id.as_str()) == Some(steer_id.as_str()) {
                         t.last_event = Instant::now();
                         t.activity = true;
                         t.agy_acp_usage.on_steer_accepted();
                         t.agy_on_input_delivered(Utc::now());
                         t.codex_row = None;
                         t.acp_text = None;
-                        t.agy_acp_steer.take().map(|(_, ids, raw, tokens)| (t.id, ids, raw, tokens))
+                        t.agy_acp_steer.take().map(|s| (t.id, s))
                     } else {
                         None
                     }
                 });
-                let Some((turn_id, ids, raw, tokens)) = taken else {
+                let Some((turn_id, steer)) = taken else {
                     return Ok(());
                 };
                 let client = self.engine.db.get().await?;
-                let mut row = mail_row(&raw, Some("Delivered into the running turn."));
-                row["tokens"] = tokens;
+                let mut row = mail_row_with_reactions(&steer.raw, &steer.reaction_rows, Some("Delivered into the running turn."));
+                row["tokens"] = steer.tokens;
                 let seq = self.convo.append(&client, row.clone()).await?;
-                let delivered = crate::domain::mail::acknowledge(&self.engine, &client, self.id, turn_id, &ids).await?;
-                crate::runtime::watchdogs::events::mail_delivered(&self.engine, self.org_id, self.id, delivered);
+                if !steer.mail_ids.is_empty() {
+                    let delivered = crate::domain::mail::acknowledge(&self.engine, &client, self.id, turn_id, &steer.mail_ids).await?;
+                    crate::runtime::watchdogs::events::mail_delivered(&self.engine, self.org_id, self.id, delivered);
+                }
+                if !steer.reaction_ids.is_empty() {
+                    let _ = crate::domain::reactions::acknowledge_notice_ids(&**client, turn_id, &steer.reaction_ids).await;
+                }
                 drop(client);
                 let mut committed = row;
                 committed["seq"] = json!(seq);
@@ -607,22 +622,27 @@ impl Actor {
                     return Ok(());
                 }
                 let taken = self.turn.as_mut().and_then(|t| {
-                    if t.agy_acp_steer.as_ref().map(|(id, ..)| id.as_str()) == Some(steer_id.as_str()) {
-                        t.agy_acp_steer.take().map(|(_, ids, _, _)| (t.id, ids))
+                    if t.agy_acp_steer.as_ref().map(|s| s.id.as_str()) == Some(steer_id.as_str()) {
+                        t.agy_acp_steer.take().map(|s| (t.id, s.mail_ids, s.reaction_ids))
                     } else {
                         None
                     }
                 });
-                if let Some((turn_id, ids)) = taken {
+                if let Some((turn_id, ids, reaction_ids)) = taken {
                     tracing::info!(agent = %self.name, %reason, "Antigravity ACP refused steer; returning mail cleanly to pending");
-                    let client = self.engine.db.get().await?;
-                    client
-                        .execute(
-                            "UPDATE ot.mail SET state = 'pending', turn_id = NULL WHERE id = ANY($1) AND turn_id = $2 AND state = 'delivering'",
-                            &[&ids, &turn_id],
-                        )
-                        .await?;
-                    drop(client);
+                    if !ids.is_empty() {
+                        let client = self.engine.db.get().await?;
+                        client
+                            .execute(
+                                "UPDATE ot.mail SET state = 'pending', turn_id = NULL WHERE id = ANY($1) AND turn_id = $2 AND state = 'delivering'",
+                                &[&ids, &turn_id],
+                            )
+                            .await?;
+                        drop(client);
+                    }
+                    if !reaction_ids.is_empty() {
+                        let _ = crate::domain::reactions::release_claimed_notice_ids(&self.engine, turn_id, &reaction_ids).await;
+                    }
                     self.changed(vec![Change::Mailbox(self.id)]);
                 }
             }

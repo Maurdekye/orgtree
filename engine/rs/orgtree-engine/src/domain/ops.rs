@@ -1279,6 +1279,10 @@ pub(crate) async fn apply_effects(engine: &Arc<Engine>, org: &Arc<OrgHandle>, fx
     for id in &fx.wake {
         crate::runtime::wake(engine, org.id, *id);
     }
+    crate::runtime::notify_running_many(
+        engine,
+        fx.mailboxes.iter().copied().filter(|id| !fx.wake.contains(id)),
+    );
     for id in &fx.queued {
         crate::runtime::apply_queued(engine, org.id, *id);
     }

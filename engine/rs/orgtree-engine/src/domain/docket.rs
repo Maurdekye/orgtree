@@ -1212,7 +1212,11 @@ impl AfterCommit {
         for e in self.events {crate::runtime::watchdogs::events::emit(engine,e);}
         for (id, wake) in self.recipients {
             changes::notify(engine, org, vec![Change::Mailbox(id)]);
-            if wake { crate::runtime::wake(engine, org.id, id); }
+            if wake {
+                crate::runtime::wake(engine, org.id, id);
+            } else {
+                crate::runtime::notify_running(engine, id);
+            }
         }
     }
 }

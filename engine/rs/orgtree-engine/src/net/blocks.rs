@@ -169,6 +169,7 @@ pub(super) async fn tell(engine: &Arc<Engine>, org_id: i64, agent: Option<(i64, 
     let mut ch = vec![Change::UserMail];
     ch.extend(agents.iter().map(|a| Change::Mailbox(*a)));
     changes::notify_id(engine, org_id, ch);
+    crate::runtime::notify_running_many(engine, agents);
     Ok(())
 }
 

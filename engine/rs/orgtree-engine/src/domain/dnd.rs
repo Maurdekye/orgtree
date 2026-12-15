@@ -152,4 +152,34 @@ mod tests {
         assert_eq!(read["dnd_read"],true);
         assert!(read.get("dnd_held").is_none());
     }
+    #[test] fn midturn_notice_handler_gates_dnd_before_every_push_harness_and_skips_idle() {
+        let source = include_str!("../runtime/actor.rs");
+        let on_notice = source.split("async fn on_notice(").nth(1).unwrap().split("fn cancel_warm").next().unwrap();
+        assert!(on_notice.contains("self.turn.is_none()"), "on_notice must be a no-op when idle");
+        assert!(on_notice.find("dnd::may_steer").unwrap() < on_notice.find("self.steer_codex()").unwrap());
+        assert!(on_notice.find("dnd::may_steer").unwrap() < on_notice.find("self.steer_agy_acp()").unwrap());
+        assert!(on_notice.find("dnd::may_steer").unwrap() < on_notice.find("self.steer_agy()").unwrap());
+        let handle = source.split("AgentMsg::Notice =>").nth(1).unwrap().split("AgentMsg::WakeIdle").next().unwrap();
+        assert!(!handle.contains("steer_since"), "passive notices must not arm the waking-mail steer_late timer");
+        assert!(handle.contains("self.on_notice()"));
+        // Every direct-SQL passive notice publisher notifies running actors after commit.
+        for (name, src) in [
+            ("domain/audiences.rs", include_str!("audiences.rs")),
+            ("domain/ops.rs", include_str!("ops.rs")),
+            ("domain/undo.rs", include_str!("undo.rs")),
+            ("http/nodes.rs", include_str!("../http/nodes.rs")),
+            ("domain/docket.rs", include_str!("docket.rs")),
+            ("domain/hub_thread_ops.rs", include_str!("hub_thread_ops.rs")),
+            ("domain/orginbox.rs", include_str!("orginbox.rs")),
+            ("domain/runtime_notices.rs", include_str!("runtime_notices.rs")),
+            ("domain/mail.rs", include_str!("mail.rs")),
+            ("net/blocks.rs", include_str!("../net/blocks.rs")),
+            ("domain/reactions.rs", include_str!("reactions.rs")),
+        ] {
+            assert!(
+                src.contains("notify_running(") || src.contains("notify_running_many("),
+                "{name} must notify already-running actors when committing passive notices"
+            );
+        }
+    }
 }

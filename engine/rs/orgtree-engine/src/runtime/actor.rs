@@ -458,6 +458,37 @@ enum Settling {
 mod agy_acp;
 mod interrupt_control;
 
+/// In-flight mid-turn steering payload shared by Antigravity stream-json and ACP.
+#[derive(Clone)]
+pub(super) struct AgySteer {
+    pub id: String,
+    pub mail_ids: Vec<i64>,
+    pub raw: Vec<Value>,
+    pub tokens: Value,
+    pub reaction_ids: Vec<i64>,
+    pub reaction_rows: Vec<Value>,
+}
+
+/// Prepared mid-turn batch: claimed `ot.mail` rows plus claimed passive
+/// `ot.mail_reaction_notices` rows rendered together in one envelope.
+pub(super) struct MidturnBatch {
+    pub raw: Vec<Value>,
+    pub batch: prompt::Batch,
+    pub reaction_ids: Vec<i64>,
+    pub reaction_rows: Vec<Value>,
+}
+
+#[nolog]
+pub(super) fn steer_handoff_id(turn_id: i64, mail_ids: &[i64], reaction_ids: &[i64]) -> String {
+    if let Some(first) = mail_ids.first() {
+        format!("t{turn_id}-m{first}")
+    } else if let Some(first) = reaction_ids.first() {
+        format!("t{turn_id}-r{first}")
+    } else {
+        format!("t{turn_id}-n0")
+    }
+}
+
 struct Turn {
     id: i64,
     started: Instant,
@@ -541,9 +572,8 @@ struct Turn {
     acp: bool,
     agy_acp: bool,
     agy_acp_usage: agy_acprt::AgyAcpUsage,
-    /// Antigravity ACP: single in-flight mid-turn steering batch awaiting Rule 2 receipt:
-    /// `(steer_id, mail_ids, raw_mail_rows, sent_tokens)`.
-    agy_acp_steer: Option<(String, Vec<i64>, Vec<Value>, Value)>,
+    /// Antigravity ACP: single in-flight mid-turn steering batch awaiting Rule 2 receipt.
+    agy_acp_steer: Option<AgySteer>,
     /// Antigravity ACP: deadline after `session/cancel` to escalate to `stop_gracefully`.
     agy_acp_cancel_due: Option<Instant>,
     /// Antigravity ACP: effort level sent mid-turn (takes effect from the next turn).
@@ -557,9 +587,8 @@ struct Turn {
     /// A durable step receipt can suppress result fallback after a replay even
     /// when this actor did not receive that step's original text deltas.
     agy_response_seen: bool,
-    /// Antigravity: mid-turn mail handed to the steer hook and not yet
-    /// emitted: (handoff id, mail ids, the claimed mail rows)
-    agy_steer: Option<(String, Vec<i64>, Vec<Value>, Value)>,
+    /// Antigravity: mid-turn mail handed to the steer hook and not yet emitted.
+    agy_steer: Option<AgySteer>,
     /// Antigravity: active in-flight tool calls for the bounded tool ceiling
     /// and `"stuck in tool <name> since <T>"` stall diagnostics
     agy_active_tools: Vec<AgyActiveTool>,
@@ -2202,6 +2231,11 @@ impl Actor {
                 }
                 boxed(|| self.on_wake()).await?
             }
+            AgentMsg::Notice => {
+                if self.turn.is_some() && !self.stopping {
+                    boxed(|| self.on_notice()).await?;
+                }
+            }
             AgentMsg::WakeIdle(reply) => {
                 let idle = !self.stopping && self.turn.is_none() && self.waiting_since.is_none() && self.slot.is_none()
                     && self.keepalive.is_none();
@@ -3041,6 +3075,39 @@ impl Actor {
         // a stop or halt aborts a load in flight (cancel_warm)
         self.warm_task = warming.then(|| task.abort_handle());
         self.publish();
+        Ok(())
+    }
+
+    /// Passive notice committed while a turn may be running: check DND before
+    /// choosing a harness and steer immediately when permitted, without ever
+    /// starting a turn for an idle agent or arming `steer_since`.
+    async fn on_notice(&mut self) -> Result<()> {
+        if self.turn.is_none() || self.stopping {
+            return Ok(());
+        }
+        let client = self.engine.db.get().await?;
+        let row = client
+            .query_one(
+                "SELECT ot.agent_dnd($1), EXISTS (SELECT 1 FROM ot.mail WHERE recipient_agent_id=$1 AND state='pending' AND urgent)",
+                &[&self.id],
+            )
+            .await?;
+        drop(client);
+        if !crate::domain::dnd::may_steer(row.get(0), row.get(1)) {
+            return Ok(());
+        }
+        self.idle_since = Instant::now();
+        if self.proc.as_ref().map(|p| p.is_codex() || p.is_muse()).unwrap_or(false) {
+            return self.steer_codex().await;
+        }
+        if self.proc.as_ref().map(|p| p.is_agy_acp()).unwrap_or(false) {
+            return self.steer_agy_acp().await;
+        }
+        if self.proc.as_ref().map(|p| p.is_agy()).unwrap_or(false) {
+            return self.steer_agy().await;
+        }
+        // Claude Code (PostToolUse) and OpenCode 2.0.28 (execute.after) pull
+        // pending notices at their next tool boundary.
         Ok(())
     }
 
@@ -4017,7 +4084,8 @@ impl Actor {
                           "text": "The context window filled up and the CLI could not compact the conversation: the agent goes on in a fresh session with a summary" });
         self.convo.append(&client, row).await?;
         drop(client);
-        crate::changes::notify_id(&self.engine, self.org_id, told.into_iter().map(Change::Mailbox).collect());
+        crate::changes::notify_id(&self.engine, self.org_id, told.iter().copied().map(Change::Mailbox).collect());
+        crate::runtime::notify_running_many(&self.engine, told);
         tracing::info!(agent = %self.name, old_session = ?session, "fresh session: the context filled and the CLI could not compact it");
         self.receipt = None;
         self.sent_print = None;
@@ -5142,7 +5210,7 @@ impl Actor {
     #[nolog]
     async fn claim_opencode_batch(&mut self, turn_id: i64, session: &str) -> Result<Option<super::opencode_mail::Batch>> {
         use super::opencode_mail as mail;
-        let mut raw = {
+        let (mut raw, rx_preview) = {
             let client = self.engine.db.get().await?;
             if let Some(batch) = mail::load(&client, self.id).await? {
                 if batch.turn != turn_id || batch.session != session {
@@ -5150,18 +5218,29 @@ impl Actor {
                 }
                 return Ok(Some(batch));
             }
-            mail::claim(&client, self.id, turn_id).await?
+            let dnd: bool = client.query_one("SELECT ot.agent_dnd($1)", &[&self.id]).await?.get(0);
+            let raw = mail::claim(&client, self.id, turn_id).await?;
+            let rx_preview = if !dnd {
+                crate::domain::reactions::preview_notices_with_ids(&**client, self.org_id, self.id).await?
+            } else {
+                Default::default()
+            };
+            (raw, rx_preview)
         };
         let mut claimed_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
-        while !raw.is_empty() {
+        while !raw.is_empty() || !rx_preview.ids.is_empty() {
             let mails: Vec<Mail> = raw.iter().map(mail_of).collect();
-            let rels = self.rels_of(&mails).await;
-            let formatted = prompt::batch(&mails, "", &rels, None, 128_000, true)?;
+            let rels = if mails.is_empty() { HashMap::new() } else { self.rels_of(&mails).await };
+            let formatted = if rx_preview.notice_lines.is_empty() {
+                prompt::batch(&mails, "", &rels, None, 128_000, true)?
+            } else {
+                prompt::batch_with_notices(&mails, "", &rels, None, &rx_preview.notice_lines, 128_000, true)?
+            };
             let take = formatted.mail.len();
-            if take == 0 {
+            if take == 0 && rx_preview.notice_lines.is_empty() {
                 return Ok(None);
             }
-            mail::validate_batch(session, &formatted.text, &raw[..take])?;
+            mail::validate_batch_with_reactions(session, &formatted.text, &raw[..take], &rx_preview.ids)?;
             let selected_candidates = Self::pending_hub_candidates(&raw[..take]);
             if !selected_candidates.is_empty() {
                 let claim_batch = crate::domain::mail::prepare_hub_read_claims(&self.engine, self.org_id, &selected_candidates).await?;
@@ -5202,9 +5281,9 @@ impl Actor {
                 ).await?;
             }
             raw.truncate(take);
-            let mut row = mail_row(&raw, Some("Admitted through the OpenCode tool-boundary mail hook."));
+            let mut row = mail_row_with_reactions(&raw, &rx_preview.transcript_rows, Some("Admitted through the OpenCode tool-boundary mail hook."));
             row["tokens"] = self.sent_tokens(&formatted.text, formatted.own.clone(), formatted.extras.clone()).await;
-            let batch = mail::persist_with_claims(&client, self.id, turn_id, session, &formatted.text, &raw, &row, &hub_claimed_ids).await?;
+            let batch = mail::persist_with_claims_and_reactions(&client, self.id, turn_id, session, &formatted.text, &raw, &rx_preview.ids, &row, &hub_claimed_ids).await?;
             if let Some(guard) = super::watchdogs::events::alert_turn(&self.engine, self.org_id, self.id, &self.name, &raw) {
                 if let Some(t) = self.turn.as_mut() {
                     t.alert_turn = Some(guard);
@@ -5282,27 +5361,23 @@ impl Actor {
         self.settle_opencode_mail().await
     }
 
-    /// Select the budget-fitting ordered prefix of pending mid-turn mail,
-    /// synchronously claim hub read receipts ONLY for that selected prefix
-    /// (never for input-budget-deferred rows), transition ONLY those rows to
-    /// `delivering`, and mark any deferred tail `input_budget_deferred`.
+    /// Select the budget-fitting ordered prefix of pending mid-turn mail plus
+    /// any pending passive reaction notices (when not on DND), synchronously
+    /// claim hub read receipts ONLY for that selected mail prefix (never for
+    /// input-budget-deferred rows), transition ONLY those rows to `delivering`,
+    /// claim those reaction notices for `turn_id`, and mark any deferred tail
+    /// `input_budget_deferred`. Optional `max_rows` caps carriers per handoff
+    /// (`Some(32)` for Antigravity ACP; rows beyond the cap stay `pending`
+    /// without `input_budget_deferred` and chain after receipt).
     #[nolog]
-    async fn prepare_midturn_batch(&self, turn_id: i64) -> Result<Option<(Vec<Value>, prompt::Batch)>> {
-        self.prepare_midturn_batch_capped(turn_id, None).await
-    }
-
-    /// Same as `prepare_midturn_batch`, with an optional carrier-count cap per
-    /// mid-turn handoff (`Some(32)` for Antigravity ACP's 32-carrier cap;
-    /// rows beyond the cap stay `pending` without `input_budget_deferred` and
-    /// chain after receipt).
-    #[nolog]
-    pub(super) async fn prepare_midturn_batch_capped(
+    async fn prepare_midturn_batch(
         &self,
         turn_id: i64,
         max_rows: Option<usize>,
-    ) -> Result<Option<(Vec<Value>, prompt::Batch)>> {
-        let mut raw: Vec<Value> = {
+    ) -> Result<Option<MidturnBatch>> {
+        let (mut raw, rx_preview) = {
             let client = self.engine.db.get().await?;
+            let dnd: bool = client.query_one("SELECT ot.agent_dnd($1)", &[&self.id]).await?.get(0);
             let peeked = client
                 .query(
                     "SELECT id, to_jsonb(ot.mail.*)
@@ -5314,20 +5389,26 @@ impl Actor {
                     &[&self.id],
                 )
                 .await?;
-            peeked.into_iter().map(|r| r.get(1)).collect()
+            let raw: Vec<Value> = peeked.into_iter().map(|r| r.get(1)).collect();
+            let rx_preview = if !dnd {
+                crate::domain::reactions::preview_notices_with_ids(&**client, self.org_id, self.id).await?
+            } else {
+                Default::default()
+            };
+            (raw, rx_preview)
         };
         let mut claimed_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
-        while !raw.is_empty() {
+        while !raw.is_empty() || !rx_preview.ids.is_empty() {
             let window = match max_rows {
                 Some(cap) if raw.len() > cap => &raw[..cap],
                 _ => &raw[..],
             };
             let mails: Vec<Mail> = window.iter().map(mail_of).collect();
-            let rels = self.rels_of(&mails).await;
+            let rels = if mails.is_empty() { HashMap::new() } else { self.rels_of(&mails).await };
             let budget = self.mail_input_budget();
-            let batch = prompt::batch_with_notices(&mails, "", &rels, None, &[], budget, true)?;
+            let batch = prompt::batch_with_notices(&mails, "", &rels, None, &rx_preview.notice_lines, budget, true)?;
             let take = batch.mail.len();
-            if take == 0 {
+            if take == 0 && rx_preview.notice_lines.is_empty() {
                 return Ok(None);
             }
             let selected_raw = &window[..take];
@@ -5363,9 +5444,12 @@ impl Actor {
                 }
             }
             let hub_claimed_ids: Vec<i64> = selected_ids.iter().copied().filter(|id| claimed_ids.contains(id)).collect();
-            let client = self.engine.db.get().await?;
-            let claimed = client
-                .query(
+            let mut client = self.engine.db.get().await?;
+            let tx = client.transaction().await?;
+            let claimed = if selected_ids.is_empty() {
+                Vec::new()
+            } else {
+                tx.query(
                     "UPDATE ot.mail
                         SET state = 'delivering',
                             turn_id = $2,
@@ -5381,9 +5465,10 @@ impl Actor {
                       RETURNING id, to_jsonb(ot.mail.*)",
                     &[&self.id, &turn_id, &selected_ids, &hub_claimed_ids],
                 )
-                .await?;
+                .await?
+            };
             if !deferred_ids.is_empty() {
-                client.execute(
+                tx.execute(
                     "UPDATE ot.mail SET extra = extra || '{\"input_budget_deferred\":true}'::jsonb
                       WHERE recipient_agent_id = $1 AND id = ANY($2) AND state = 'pending'",
                     &[&self.id, &deferred_ids],
@@ -5395,21 +5480,48 @@ impl Actor {
                     "mail input budget deferred the remaining ordered batch"
                 );
             }
+            let claimed_rx = if rx_preview.ids.is_empty() {
+                Default::default()
+            } else {
+                crate::domain::reactions::claim_midturn_notices(&*tx, self.org_id, self.id, turn_id, &rx_preview.ids).await?
+            };
+            tx.commit().await?;
+            drop(client);
             let mut rows: Vec<(i64, Value)> = claimed.iter().map(|r| (r.get(0), r.get(1))).collect();
             rows.sort_by_key(|(id, _)| *id);
-            if rows.is_empty() {
+            if rows.is_empty() && claimed_rx.ids.is_empty() {
                 return Ok(None);
             }
             let claimed_raw: Vec<Value> = rows.into_iter().map(|(_, m)| m).collect();
-            if claimed_raw.len() == selected_ids.len() {
-                return Ok(Some((claimed_raw, batch)));
+            if claimed_raw.len() == selected_ids.len() && claimed_rx.ids == rx_preview.ids {
+                return Ok(Some(MidturnBatch {
+                    raw: claimed_raw,
+                    batch,
+                    reaction_ids: claimed_rx.ids,
+                    reaction_rows: claimed_rx.transcript_rows,
+                }));
             }
             let mails: Vec<Mail> = claimed_raw.iter().map(mail_of).collect();
-            let rels = self.rels_of(&mails).await;
-            let final_batch = prompt::batch_with_notices(&mails, "", &rels, None, &[], budget, true)?;
-            return Ok(Some((claimed_raw, final_batch)));
+            let rels = if mails.is_empty() { HashMap::new() } else { self.rels_of(&mails).await };
+            let final_batch = prompt::batch_with_notices(&mails, "", &rels, None, &claimed_rx.notice_lines, budget, true)?;
+            return Ok(Some(MidturnBatch {
+                raw: claimed_raw,
+                batch: final_batch,
+                reaction_ids: claimed_rx.ids,
+                reaction_rows: claimed_rx.transcript_rows,
+            }));
         }
         Ok(None)
+    }
+
+    /// Child-module entry point (`actor/agy_acp.rs`) for `prepare_midturn_batch`.
+    #[nolog]
+    pub(super) async fn prepare_midturn_batch_capped(
+        &self,
+        turn_id: i64,
+        max_rows: Option<usize>,
+    ) -> Result<Option<MidturnBatch>> {
+        self.prepare_midturn_batch(turn_id, max_rows).await
     }
 
     /// Select the budget-fitting oldest prefix of pending mail for an opening
@@ -5573,10 +5685,9 @@ impl Actor {
         if !matches!(self.proc, Some(Proc::Codex(_)) | Some(Proc::Muse(_))) {
             return Ok(());
         }
-        let Some((raw, batch)) = self.prepare_midturn_batch(turn_id).await? else {
+        let Some(MidturnBatch { raw, batch, reaction_ids, reaction_rows }) = self.prepare_midturn_batch(turn_id, None).await? else {
             return Ok(());
         };
-        let client = self.engine.db.get().await?;
         let ids: Vec<i64> = raw.iter().filter_map(|m| m["id"].as_i64()).collect();
         if let Some(guard)=crate::runtime::watchdogs::events::alert_turn(&self.engine,self.org_id,self.id,&self.name,&raw) {
             if let Some(t)=self.turn.as_mut(){t.alert_turn=Some(guard);}
@@ -5590,19 +5701,31 @@ impl Actor {
         };
         if let Err(e) = steered {
             tracing::info!(agent = %self.name, error = %format!("{e:#}"), "the turn did not take the mail; it waits for the next turn");
-            client
-                .execute("UPDATE ot.mail SET state = 'pending', turn_id = NULL WHERE id = ANY($1) AND state = 'delivering'", &[&ids])
-                .await?;
+            if !ids.is_empty() {
+                let client = self.engine.db.get().await?;
+                client
+                    .execute("UPDATE ot.mail SET state = 'pending', turn_id = NULL WHERE id = ANY($1) AND state = 'delivering'", &[&ids])
+                    .await?;
+            }
+            if !reaction_ids.is_empty() {
+                let _ = crate::domain::reactions::release_claimed_notice_ids(&self.engine, turn_id, &reaction_ids).await;
+            }
             return Ok(());
         }
         // A successful steer is positive custody even if the model has not
         // emitted its next output yet. An error must not redeliver this batch.
         if let Some(t) = self.turn.as_mut() { t.activity = true; }
-        let mut row = mail_row(&raw, Some("Delivered into the running turn."));
+        let client = self.engine.db.get().await?;
+        let mut row = mail_row_with_reactions(&raw, &reaction_rows, Some("Delivered into the running turn."));
         row["tokens"] = tokens;
         let seq = self.convo.append(&client, row.clone()).await?;
-        let delivered = crate::domain::mail::acknowledge(&self.engine, &client, self.id, turn_id, &ids).await?;
-        crate::runtime::watchdogs::events::mail_delivered(&self.engine,self.org_id,self.id,delivered);
+        if !ids.is_empty() {
+            let delivered = crate::domain::mail::acknowledge(&self.engine, &client, self.id, turn_id, &ids).await?;
+            crate::runtime::watchdogs::events::mail_delivered(&self.engine,self.org_id,self.id,delivered);
+        }
+        if !reaction_ids.is_empty() {
+            let _ = crate::domain::reactions::acknowledge_notice_ids(&**client, turn_id, &reaction_ids).await;
+        }
         drop(client);
         let mut committed = row;
         committed["seq"] = json!(seq);
@@ -5620,16 +5743,15 @@ impl Actor {
     async fn steer_agy(&mut self) -> Result<()> {
         let Some(turn_id) = self.turn.as_ref().filter(|t| t.agy_steer.is_none()).map(|t| t.id) else { return Ok(()) };
         let Some(dir) = self.agy_steer_dir.clone() else { return Ok(()) };
-        let Some((raw, batch)) = self.prepare_midturn_batch(turn_id).await? else {
+        let Some(MidturnBatch { raw, batch, reaction_ids, reaction_rows }) = self.prepare_midturn_batch(turn_id, None).await? else {
             return Ok(());
         };
-        let client = self.engine.db.get().await?;
         let ids: Vec<i64> = raw.iter().filter_map(|m| m["id"].as_i64()).collect();
         if let Some(guard)=crate::runtime::watchdogs::events::alert_turn(&self.engine,self.org_id,self.id,&self.name,&raw) {
             if let Some(t)=self.turn.as_mut(){t.alert_turn=Some(guard);}
         }
         let tokens = self.sent_tokens(&batch.text, batch.own.clone(), batch.extras.clone()).await;
-        let id = format!("t{turn_id}-m{}", ids[0]);
+        let id = steer_handoff_id(turn_id, &ids, &reaction_ids);
         let body = json!({ "id": id, "text": batch.text }).to_string();
         let tmp = dir.join("pending.tmp");
         let written = std::fs::create_dir_all(&dir)
@@ -5637,14 +5759,19 @@ impl Actor {
             .and_then(|_| std::fs::rename(&tmp, dir.join("pending.json")));
         if let Err(e) = written {
             tracing::info!(agent = %self.name, error = %e, "mid-turn mail could not be handed over; it waits for the next turn");
-            client
-                .execute("UPDATE ot.mail SET state = 'pending', turn_id = NULL WHERE id = ANY($1) AND state = 'delivering'", &[&ids])
-                .await?;
+            if !ids.is_empty() {
+                let client = self.engine.db.get().await?;
+                client
+                    .execute("UPDATE ot.mail SET state = 'pending', turn_id = NULL WHERE id = ANY($1) AND state = 'delivering'", &[&ids])
+                    .await?;
+            }
+            if !reaction_ids.is_empty() {
+                let _ = crate::domain::reactions::release_claimed_notice_ids(&self.engine, turn_id, &reaction_ids).await;
+            }
             return Ok(());
         }
-        drop(client);
         if let Some(t) = self.turn.as_mut() {
-            t.agy_steer = Some((id, ids, raw, tokens));
+            t.agy_steer = Some(AgySteer { id, mail_ids: ids, raw, tokens, reaction_ids, reaction_rows });
         }
         Ok(())
     }
@@ -5652,7 +5779,7 @@ impl Actor {
     /// The steer hook emitted this turn's handoff: show the mail on the desk
     /// as delivered into the running turn. True when it committed.
     async fn commit_agy_steer(&mut self) -> Result<bool> {
-        let (Some(dir), Some((id, _, _, _))) = (self.agy_steer_dir.clone(), self.turn.as_ref().and_then(|t| t.agy_steer.clone()))
+        let (Some(dir), Some(id)) = (self.agy_steer_dir.clone(), self.turn.as_ref().and_then(|t| t.agy_steer.as_ref().map(|s| s.id.clone())))
         else {
             return Ok(false);
         };
@@ -5669,17 +5796,22 @@ impl Actor {
             .map(|dt| dt.with_timezone(&Utc))
             .unwrap_or_else(Utc::now);
         let Some(turn_id) = self.turn.as_ref().map(|t| t.id) else { return Ok(false) };
-        let Some((_, ids, raw, tokens)) = self.turn.as_mut().and_then(|t| t.agy_steer.take()) else { return Ok(false) };
+        let Some(steer) = self.turn.as_mut().and_then(|t| t.agy_steer.take()) else { return Ok(false) };
         if let Some(t) = self.turn.as_mut() {
             t.activity = true;
             t.agy_on_input_delivered(delivered_at);
         }
         let client = self.engine.db.get().await?;
-        let mut row = mail_row(&raw, Some("Delivered into the running turn."));
-        row["tokens"] = tokens;
+        let mut row = mail_row_with_reactions(&steer.raw, &steer.reaction_rows, Some("Delivered into the running turn."));
+        row["tokens"] = steer.tokens;
         let seq = self.convo.append(&client, row.clone()).await?;
-        let delivered = crate::domain::mail::acknowledge(&self.engine, &client, self.id, turn_id, &ids).await?;
-        crate::runtime::watchdogs::events::mail_delivered(&self.engine,self.org_id,self.id,delivered);
+        if !steer.mail_ids.is_empty() {
+            let delivered = crate::domain::mail::acknowledge(&self.engine, &client, self.id, turn_id, &steer.mail_ids).await?;
+            crate::runtime::watchdogs::events::mail_delivered(&self.engine,self.org_id,self.id,delivered);
+        }
+        if !steer.reaction_ids.is_empty() {
+            let _ = crate::domain::reactions::acknowledge_notice_ids(&**client, turn_id, &steer.reaction_ids).await;
+        }
         drop(client);
         // New tools belong after this mail. Keep tools/rows intact so a tool
         // already in flight still completes on its original assistant row.
@@ -5725,11 +5857,16 @@ impl Actor {
                 return Ok(false);
             }
         }
-        if let Some((_, ids, _, _)) = self.turn.as_ref().and_then(|t| t.agy_steer.as_ref()) {
-            let client = self.engine.db.get().await?;
-            client
-                .execute("UPDATE ot.mail SET state = 'pending', turn_id = NULL WHERE id = ANY($1) AND state = 'delivering'", &[ids])
-                .await?;
+        if let Some((turn_id, mail_ids, reaction_ids)) = self.turn.as_ref().and_then(|t| t.agy_steer.as_ref().map(|s| (t.id, s.mail_ids.clone(), s.reaction_ids.clone()))) {
+            if !mail_ids.is_empty() {
+                let client = self.engine.db.get().await?;
+                client
+                    .execute("UPDATE ot.mail SET state = 'pending', turn_id = NULL WHERE id = ANY($1) AND state = 'delivering'", &[&mail_ids])
+                    .await?;
+            }
+            if !reaction_ids.is_empty() {
+                crate::domain::reactions::release_claimed_notice_ids(&self.engine, turn_id, &reaction_ids).await?;
+            }
             // Retain custody if the database failed, so end_turn can exclude
             // this unconsumed handoff from its delivered batch.
             if let Some(t) = self.turn.as_mut() { t.agy_steer = None; }
@@ -6401,7 +6538,7 @@ impl Actor {
     /// Mid-turn mail after a tool call (the PostToolUse hook).
     async fn on_hook(&mut self, _input: &Value) -> Result<Value> {
         let Some(turn_id) = self.turn.as_ref().map(|t| t.id) else { return Ok(json!({})) };
-        let Some((raw, batch)) = self.prepare_midturn_batch(turn_id).await? else {
+        let Some(MidturnBatch { raw, batch, reaction_ids, reaction_rows }) = self.prepare_midturn_batch(turn_id, None).await? else {
             return Ok(json!({}));
         };
         let client = self.engine.db.get().await?;
@@ -6411,12 +6548,17 @@ impl Actor {
         let tokens = self.sent_tokens(&batch.text, batch.own.clone(), batch.extras.clone()).await;
         let text = batch.text;
         if let Some(t) = self.turn.as_mut() { t.activity = true; }
-        let mut row = mail_row(&raw, Some("Delivered after a tool call."));
+        let mut row = mail_row_with_reactions(&raw, &reaction_rows, Some("Delivered after a tool call."));
         row["tokens"] = tokens;
         let seq = self.convo.append(&client, row.clone()).await?;
         let ids: Vec<i64> = raw.iter().filter_map(|m| m["id"].as_i64()).collect();
-        let delivered = crate::domain::mail::acknowledge(&self.engine, &client, self.id, turn_id, &ids).await?;
-        crate::runtime::watchdogs::events::mail_delivered(&self.engine,self.org_id,self.id,delivered);
+        if !ids.is_empty() {
+            let delivered = crate::domain::mail::acknowledge(&self.engine, &client, self.id, turn_id, &ids).await?;
+            crate::runtime::watchdogs::events::mail_delivered(&self.engine,self.org_id,self.id,delivered);
+        }
+        if !reaction_ids.is_empty() {
+            let _ = crate::domain::reactions::acknowledge_notice_ids(&**client, turn_id, &reaction_ids).await;
+        }
         drop(client);
         let mut committed = row;
         committed["seq"] = json!(seq);
@@ -9891,24 +10033,34 @@ impl Actor {
         let requeue = error.is_some() && !turn.activity
             && (turn.codex_turn.is_none() || turn.agy_acp || error.as_deref().is_some_and(prompt::input_length_refusal));
         let mut client = self.engine.db.get().await?;
-        if let Some((_, ids, _, _)) = &turn.agy_steer {
+        if let Some(steer) = &turn.agy_steer {
             // A failed hook settlement is not delivery. Return these rows
             // before the bulk settlement, preserving their original IDs/order.
-            client.execute(
-                "UPDATE ot.mail SET state = 'pending', turn_id = NULL
-                  WHERE id = ANY($1) AND turn_id = $2 AND state = 'delivering'",
-                &[ids, &turn.id],
-            ).await?;
+            if !steer.mail_ids.is_empty() {
+                client.execute(
+                    "UPDATE ot.mail SET state = 'pending', turn_id = NULL
+                      WHERE id = ANY($1) AND turn_id = $2 AND state = 'delivering'",
+                    &[&steer.mail_ids, &turn.id],
+                ).await?;
+            }
+            if !steer.reaction_ids.is_empty() {
+                let _ = crate::domain::reactions::release_claimed_notice_ids(&self.engine, turn.id, &steer.reaction_ids).await;
+            }
         }
-        if let Some((_, ids, _, _)) = &turn.agy_acp_steer {
+        if let Some(steer) = &turn.agy_acp_steer {
             // A failed ACP steer settlement is ambiguous (Rule 4 / Q6): return
             // before bulk settlement with `agy_acp_ambiguous = true`.
-            client.execute(
-                "UPDATE ot.mail SET state = 'pending', turn_id = NULL,
-                        extra = extra || '{\"agy_acp_ambiguous\":true}'::jsonb
-                  WHERE id = ANY($1) AND turn_id = $2 AND state = 'delivering'",
-                &[ids, &turn.id],
-            ).await?;
+            if !steer.mail_ids.is_empty() {
+                client.execute(
+                    "UPDATE ot.mail SET state = 'pending', turn_id = NULL,
+                            extra = extra || '{\"agy_acp_ambiguous\":true}'::jsonb
+                      WHERE id = ANY($1) AND turn_id = $2 AND state = 'delivering'",
+                    &[&steer.mail_ids, &turn.id],
+                ).await?;
+            }
+            if !steer.reaction_ids.is_empty() {
+                let _ = crate::domain::reactions::release_claimed_notice_ids(&self.engine, turn.id, &steer.reaction_ids).await;
+            }
         }
         // Read BEFORE returning a failed opening prompt. Only genuinely new
         // waiting mail may drive a retry after an error; otherwise a broken

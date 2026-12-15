@@ -137,13 +137,17 @@ pub fn batch(mail: &[Mail], context: &str, rels: &HashMap<String, String>, hando
 }
 
 /// Like `batch`, appending passive `extra_notices` (such as net-delta reaction updates)
-/// into the opening turn's `[ORG NOTICES]` block without waking independently.
+/// into the `[ORG NOTICES]` block without waking independently.
 #[nolog]
 pub fn batch_with_notices(mail: &[Mail], context: &str, rels: &HashMap<String, String>, handoff: Option<&str>,
     extra_notices: &[(String, String)], budget: usize, steering: bool) -> anyhow::Result<Batch> {
-    let extra = if steering { &[][..] } else { extra_notices };
+    let extra = extra_notices;
     let render = |ms: &[Mail]| {
-        let mut text = if steering { steer_text(ms, rels) } else { turn_text_with_notices(ms, context, rels, handoff, extra) };
+        let mut text = if steering {
+            steer_text_with_notices(ms, rels, extra)
+        } else {
+            turn_text_with_notices(ms, context, rels, handoff, extra)
+        };
         let remaining = mail.len().saturating_sub(ms.len());
         if remaining > 0 && !ms.is_empty() {
             text.push_str(&continues_note(remaining));
@@ -274,7 +278,7 @@ pub fn turn_text_with_notices(mail: &[Mail], context: &str, rels: &HashMap<Strin
         s.push_str(context);
         s.push_str("\n\n");
     }
-    let ping = envelope::ping_for(mail);
+    let ping = envelope::ping_for_with_notices(mail, !extra_notices.is_empty());
     let (mut notices, mail) = envelope::split_notices(mail, handoff);
     notices.extend_from_slice(extra_notices);
     if !notices.is_empty() {
@@ -306,13 +310,21 @@ pub fn replay_text(mail: &[Mail], rels: &HashMap<String, String>) -> String {
     envelope::mail_block(&mail, rels, true)
 }
 
-/// Mail handed over mid-turn, after a tool call (3.x's mid-task wrapper).
+/// Mail handed over mid-turn, after a tool call or steer (3.x's mid-task wrapper).
 #[nolog]
 pub fn steer_text(mail: &[Mail], rels: &HashMap<String, String>) -> String {
+    steer_text_with_notices(mail, rels, &[])
+}
+
+/// Like `steer_text`, including passive `extra_notices` (such as net-delta reaction
+/// updates) inside `[ORG NOTICES]` so every notice class reaches a running turn promptly.
+#[nolog]
+pub fn steer_text_with_notices(mail: &[Mail], rels: &HashMap<String, String>, extra_notices: &[(String, String)]) -> String {
     let bounded = inline_mail(mail, rels);
     let mail = bounded.as_slice();
-    let ping = envelope::ping_for(mail);
-    let (notices, mail) = envelope::split_notices(mail, None);
+    let ping = envelope::ping_for_with_notices(mail, !extra_notices.is_empty());
+    let (mut notices, mail) = envelope::split_notices(mail, None);
+    notices.extend_from_slice(extra_notices);
     let mut blocks: Vec<String> = Vec::new();
     if !notices.is_empty() {
         blocks.push(envelope::notices_block(&notices));

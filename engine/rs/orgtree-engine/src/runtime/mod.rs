@@ -82,6 +82,9 @@ pub struct Caller {
 pub enum AgentMsg {
     /// waking mail (or anything else that may need a turn)
     Wake,
+    /// passive notice committed: nudge an already-running turn (respecting DND)
+    /// without starting a turn or touching an idle actor
+    Notice,
     /// an automatic wake (checkup, docket reminder): start a turn only if the
     /// agent is idle; replies whether it asked for one
     WakeIdle(oneshot::Sender<bool>),
@@ -181,6 +184,7 @@ impl std::fmt::Debug for AgentMsg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let kind = match self {
             Self::Wake => "Wake",
+            Self::Notice => "Notice",
             Self::WakeIdle(..) => "WakeIdle",
             Self::CacheKeepalive => "CacheKeepalive",
             Self::Slot(..) => "Slot",
@@ -387,6 +391,27 @@ pub fn actor(engine: &Arc<Engine>, org_id: i64, agent_id: i64) -> Arc<AgentHandl
 #[logged]
 pub fn wake(engine: &Arc<Engine>, org_id: i64, agent_id: i64) {
     actor(engine, org_id, agent_id).send(AgentMsg::Wake);
+}
+
+/// Nudge an already-loaded actor so a running turn picks up newly committed
+/// passive notices promptly (respecting DND), without spawning an actor or
+/// starting a turn when idle (USER 2026-12-15 m6f3c687247a9).
+#[logged]
+pub fn notify_running(engine: &Engine, agent_id: i64) {
+    if let Some(h) = engine.agents.get(agent_id) {
+        h.send(AgentMsg::Notice);
+    }
+}
+
+/// Deduplicated `notify_running` for a set of passive-notice recipients.
+#[logged]
+pub fn notify_running_many(engine: &Engine, ids: impl IntoIterator<Item = i64>) {
+    let mut seen = std::collections::HashSet::new();
+    for id in ids {
+        if seen.insert(id) {
+            notify_running(engine, id);
+        }
+    }
 }
 
 /// Tell an agent's actor that a state fact it does not own changed at

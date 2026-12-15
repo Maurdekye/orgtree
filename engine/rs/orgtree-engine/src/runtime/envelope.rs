@@ -51,7 +51,12 @@ pub const NOTICE_PING: &str =
 /// expects handling, the notice ping when it is all passive notices.
 #[logged]
 pub fn ping_for(mail: &[Mail]) -> &'static str {
-    if !mail.is_empty() && mail.iter().all(|m| m.notice) { NOTICE_PING } else { MAIL_PING }
+    ping_for_with_notices(mail, false)
+}
+
+#[nolog]
+pub fn ping_for_with_notices(mail: &[Mail], has_extra_notices: bool) -> &'static str {
+    if (!mail.is_empty() || has_extra_notices) && mail.iter().all(|m| m.notice) { NOTICE_PING } else { MAIL_PING }
 }
 
 /// The chart's legend (3.x FR-1): the status words are claims, the bracket is their age.

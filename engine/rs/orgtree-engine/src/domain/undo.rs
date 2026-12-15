@@ -572,6 +572,7 @@ async fn publish(engine: &Arc<Engine>, org: &Arc<OrgHandle>, pending: Pending, r
     if !ch.is_empty() {
         crate::changes::notify(engine, org, ch);
     }
+    crate::runtime::notify_running_many(engine, pending.audience_mailboxes.iter().copied());
     // their effective scope changed: the running CLIs pick it up
     for id in &pending.rescoped {
         if let Some(h) = engine.agents.get(*id) {

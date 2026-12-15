@@ -271,7 +271,8 @@ pub async fn released(engine:&Arc<Engine>,org_id:i64,agent_id:i64,automatic:bool
         tx.commit().await?;
     }
     crate::runtime::watchdogs::events::emit(engine,crate::runtime::watchdogs::events::event("agent.unfrozen",crate::runtime::watchdogs::events::Scope::Agent(org_id,agent_id),json!({"agent_id":agent_id})));
-    crate::changes::notify_id(engine,org_id,ids.into_iter().map(crate::changes::Change::Mailbox).collect());
+    crate::changes::notify_id(engine,org_id,ids.iter().copied().map(crate::changes::Change::Mailbox).collect());
+    crate::runtime::notify_running_many(engine, ids);
     Ok(())
 }
 
@@ -303,7 +304,8 @@ pub async fn compacted(engine:&Arc<Engine>,org_id:i64,agent_id:i64,automatic:boo
     let ids=super::lifecycle::record(&tx,org_id,"compacted","@system",Some(agent_id),&json!({"session":session.unwrap_or_default(),"auto":automatic})).await?;
     tx.commit().await?;
     drop(c);
-    crate::changes::notify_id(engine,org_id,ids.into_iter().map(crate::changes::Change::Mailbox).collect());
+    crate::changes::notify_id(engine,org_id,ids.iter().copied().map(crate::changes::Change::Mailbox).collect());
+    crate::runtime::notify_running_many(engine, ids);
     Ok(())
 }
 
@@ -390,7 +392,15 @@ pub async fn deep_reach(engine:&Arc<Engine>,org_id:i64,agent_id:i64,text:&str,co
     let changed=deep_reach_tx(&*tx,org_id,agent_id,text,command).await?;
     tx.commit().await?;
     drop(c);
+    let notify_ids: Vec<i64> = changed
+        .iter()
+        .filter_map(|c| match c {
+            crate::changes::Change::Mailbox(id) => Some(*id),
+            _ => None,
+        })
+        .collect();
     crate::changes::notify_id(engine,org_id,changed);
+    crate::runtime::notify_running_many(engine, notify_ids);
     Ok(())
 }
 

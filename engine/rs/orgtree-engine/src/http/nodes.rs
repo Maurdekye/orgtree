@@ -1439,11 +1439,12 @@ pub(crate) async fn apply_scope_effects(e: &Arc<Engine>, org: &Arc<OrgHandle>, f
     let ScopeEffects { agent_id, subtree, effort_change, structural, org_folders_changed, mut out, notice_ids, fields } = fx;
     crate::runtime::watchdogs::events::emit(e,crate::runtime::watchdogs::events::event("agent.settings.changed",crate::runtime::watchdogs::events::Scope::Agent(org.id,agent_id),json!({"agent_id":agent_id,"fields":fields})));
     let mut ch: Vec<Change> = subtree.iter().map(|id| Change::Agent(*id)).collect();
-    ch.extend(notice_ids.into_iter().map(Change::Mailbox));
+    ch.extend(notice_ids.iter().copied().map(Change::Mailbox));
     ch.push(Change::Events);
     ch.push(Change::History(agent_id));
     if org_folders_changed { ch.push(Change::Org); }
     changes::notify(&e, &org, ch);
+    crate::runtime::notify_running_many(&e, notice_ids);
     if structural {
         for id in &subtree {
             if let Some(h) = e.agents.get(*id) {

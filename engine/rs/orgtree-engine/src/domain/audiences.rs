@@ -315,13 +315,17 @@ async fn grant_once(engine: &Arc<Engine>, org: &Arc<OrgHandle>, actor: &Actor, g
     drop(client);
     if out["granted"] != true && out["answered"] != true { return Ok(out); }
     let mut changes = vec![Change::Audiences, Change::OrgInbox, Change::Events, Change::Agent(gid), Change::Mailbox(gid), Change::UserMail];
-    changes.extend(inherited_recipients.into_iter().map(Change::Mailbox));
+    changes.extend(inherited_recipients.iter().copied().map(Change::Mailbox));
     if let Some(id) = notice_id { if id != gid { changes.push(Change::Mailbox(id)); } }
     changes::notify(engine, org, changes);
     crate::runtime::watchdogs::events::emit(engine,crate::runtime::watchdogs::events::event("audience.granted",crate::runtime::watchdogs::events::Scope::Agent(org.id,gid),json!({"agent_id":gid})));
+    let mut notify_ids = inherited_recipients;
     if out["answered"] == true {
         if let Some(id) = notice_id { crate::runtime::wake(engine, org.id, id); }
+    } else if let Some(id) = notice_id {
+        notify_ids.push(id);
     }
+    crate::runtime::notify_running_many(engine, notify_ids);
     Ok(out)
 }
 
@@ -721,12 +725,15 @@ async fn revoke_once(engine: &Arc<Engine>, org: &Arc<OrgHandle>, actor: &Actor, 
     tx.commit().await?;
     drop(connection);
     let mut ch = vec![Change::Audiences, Change::Events, Change::UserMail];
-    ch.extend(inherited_recipients.into_iter().map(Change::Mailbox));
+    ch.extend(inherited_recipients.iter().copied().map(Change::Mailbox));
     if let Some(id) = explicit_recipient { ch.push(Change::Mailbox(id)); }
     if let Some(g) = gid {
         ch.push(Change::Agent(g));
     }
     changes::notify(engine, org, ch);
+    let mut notify_ids = inherited_recipients;
+    if let Some(id) = explicit_recipient { notify_ids.push(id); }
+    crate::runtime::notify_running_many(engine, notify_ids);
     crate::runtime::watchdogs::events::emit(engine,crate::runtime::watchdogs::events::event("audience.revoked",crate::runtime::watchdogs::events::Scope::NamedAgent(org.id,grantee.clone()),json!({"agent":grantee})));
     Ok(json!({ "ok": true, "revoked": grantee, "grantor": grantor }))
 }

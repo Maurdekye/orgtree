@@ -37,6 +37,7 @@ pub struct Batch {
     pub id: String,
     pub session: String,
     pub text: String,
+    pub reaction_ids: Vec<i64>,
 }
 
 #[nolog]
@@ -89,6 +90,7 @@ fn batch(row: Row) -> Batch {
         id: row.get(4),
         session: row.get(5),
         text: row.get(6),
+        reaction_ids: row.get(7),
     }
 }
 
@@ -96,7 +98,7 @@ fn batch(row: Row) -> Batch {
 pub async fn load(client: &Client, agent: i64) -> Result<Option<Batch>> {
     Ok(client
         .query_opt(
-            "SELECT agent_id,org_id,generation,turn_id,message_id,session_id,text
+            "SELECT agent_id,org_id,generation,turn_id,message_id,session_id,text,reaction_notice_ids
         FROM ot.opencode_mail_batches WHERE agent_id=$1",
             &[&agent],
         )
@@ -129,13 +131,23 @@ pub async fn claim(client: &Client, agent: i64, turn: i64) -> Result<Vec<Value>>
 /// batch can never stamp `read_at` on the hub.
 #[nolog]
 pub(crate) fn validate_batch(session: &str, text: &str, raw: &[Value]) -> Result<()> {
+    validate_batch_with_reactions(session, text, raw, &[])
+}
+
+#[nolog]
+pub(crate) fn validate_batch_with_reactions(
+    session: &str,
+    text: &str,
+    raw: &[Value],
+    reaction_ids: &[i64],
+) -> Result<()> {
     ensure!(
         identifier(session) && !text.is_empty() && text.len() <= 128_000,
         "invalid OpenCode mail batch"
     );
     let ids: Vec<i64> = raw.iter().filter_map(|r| r["id"].as_i64()).collect();
     ensure!(
-        !ids.is_empty() && ids.len() <= 32 && ids.len() == raw.len(),
+        (!ids.is_empty() || !reaction_ids.is_empty()) && ids.len() <= 32 && ids.len() == raw.len(),
         "invalid OpenCode mail selection"
     );
     let sample_id = "msg_00000000000000000000000000000000";
@@ -179,13 +191,42 @@ pub(crate) async fn persist_with_claims(
     transcript: &Value,
     hub_claimed_ids: &[i64],
 ) -> Result<Batch> {
+    persist_with_claims_and_reactions(
+        client,
+        agent,
+        turn,
+        session,
+        text,
+        raw,
+        &[],
+        transcript,
+        hub_claimed_ids,
+    )
+    .await
+}
+
+/// Same as `persist_with_claims`, also atomically claiming passive reaction
+/// notices (`reaction_ids`) under DND check so they reach running OpenCode turns.
+#[allow(clippy::too_many_arguments)]
+#[nolog]
+pub(crate) async fn persist_with_claims_and_reactions(
+    client: &Client,
+    agent: i64,
+    turn: i64,
+    session: &str,
+    text: &str,
+    raw: &[Value],
+    reaction_ids: &[i64],
+    transcript: &Value,
+    hub_claimed_ids: &[i64],
+) -> Result<Batch> {
     ensure!(
         identifier(session) && !text.is_empty() && text.len() <= 128_000,
         "invalid OpenCode mail batch"
     );
     let ids: Vec<i64> = raw.iter().filter_map(|r| r["id"].as_i64()).collect();
     ensure!(
-        !ids.is_empty() && ids.len() <= 32 && ids.len() == raw.len(),
+        (!ids.is_empty() || !reaction_ids.is_empty()) && ids.len() <= 32 && ids.len() == raw.len(),
         "invalid OpenCode mail selection"
     );
     let id = format!("msg_{}", uuid::Uuid::new_v4().simple());
@@ -205,21 +246,34 @@ pub(crate) async fn persist_with_claims(
             AND COALESCE(ev->>'variant','') <> 'runtime.external_unroutable' AND extra->>'transfer_failure' IS NULL)
             OR NOT EXISTS(SELECT 1 FROM ot.orgs o WHERE o.id=ot.mail.org_id AND o.settings->'org_inbox_enabled'='false'::jsonb))
         ORDER BY id FOR UPDATE
+      ), eligible_rx AS MATERIALIZED (
+        SELECT id FROM ot.mail_reaction_notices
+         WHERE recipient_id=$1 AND claimed_turn IS NULL AND delivered_turn IS NULL
+           AND NOT ot.agent_dnd($1) AND id=ANY($9)
+         ORDER BY id FOR UPDATE
       ), held AS (
         INSERT INTO ot.opencode_mail_batches
-        (agent_id,org_id,generation,turn_id,message_id,session_id,text,mail_ids,transcript)
-        SELECT a.id,a.org_id,a.generation,$2,$3,$4,$5,$6,$7 FROM ot.agents a
+        (agent_id,org_id,generation,turn_id,message_id,session_id,text,mail_ids,reaction_notice_ids,transcript)
+        SELECT a.id,a.org_id,a.generation,$2,$3,$4,$5,$6,$9,$7 FROM ot.agents a
         WHERE a.id=$1 AND EXISTS(SELECT 1 FROM ot.turns WHERE id=$2 AND agent_id=$1)
           AND (SELECT count(*) FROM eligible)=cardinality($6)
+          AND (SELECT count(*) FROM eligible_rx)=cardinality($9)
         RETURNING *
       ), claimed AS (
         UPDATE ot.mail m SET state='delivering',turn_id=h.turn_id,
           extra = CASE WHEN m.id=ANY($8) THEN m.extra || '{\"hub_read_claimed\":true}'::jsonb ELSE m.extra END
         FROM held h
         WHERE m.id=ANY(h.mail_ids) AND m.recipient_agent_id=h.agent_id RETURNING m.id
-      ) SELECT agent_id,org_id,generation,turn_id,message_id,session_id,text FROM held
-        WHERE (SELECT count(*) FROM claimed)=cardinality(mail_ids)",
-        &[&agent,&turn,&id,&session,&text,&ids,&transcript,&hub_claimed_ids]).await.map_err(private_error)?;
+      ), claimed_rx AS (
+        UPDATE ot.mail_reaction_notices n SET claimed_turn=h.turn_id
+        FROM held h
+        WHERE n.id=ANY(h.reaction_notice_ids) AND n.recipient_id=h.agent_id
+          AND n.claimed_turn IS NULL AND n.delivered_turn IS NULL
+        RETURNING n.id
+      ) SELECT agent_id,org_id,generation,turn_id,message_id,session_id,text,reaction_notice_ids FROM held
+        WHERE (SELECT count(*) FROM claimed)=cardinality(mail_ids)
+          AND (SELECT count(*) FROM claimed_rx)=cardinality(reaction_notice_ids)",
+        &[&agent,&turn,&id,&session,&text,&ids,&transcript,&hub_claimed_ids,&reaction_ids]).await.map_err(private_error)?;
     row.map(batch)
         .ok_or_else(|| anyhow!("OpenCode mail selection lost custody"))
 }
@@ -237,15 +291,24 @@ pub async fn acknowledge(client: &Client, agent: i64, session: &str, id: &str) -
           AND m.id=ANY(h.mail_ids) AND m.state='delivering'
         RETURNING m.uid,m.kind,m.org_id,m.net_id,m.net_hub,m.sender='@user' AS from_user,
           COALESCE(m.extra->>'hub_read_claimed'='true',false) AS hub_read_claimed
+      ), delivered_rx AS (
+        UPDATE ot.mail_reaction_notices n SET delivered_turn=h.turn_id
+        FROM held h WHERE n.recipient_id=h.agent_id AND n.claimed_turn=h.turn_id
+          AND n.id=ANY(h.reaction_notice_ids) AND n.delivered_turn IS NULL
+        RETURNING n.id
       ), counters AS (
         SELECT coalesce(max(seq),0)+1 AS seq,coalesce(max(ver),0)+1 AS ver FROM ot.convo WHERE agent_id=$1
       ), saved AS (
         INSERT INTO ot.convo(agent_id,seq,ver,body,tool_inputs)
         SELECT h.agent_id,c.seq,c.ver,h.transcript || jsonb_build_object('seq',c.seq,'row_id','r'||c.seq,
           'event_id','e'||c.seq,'convo_revision',c.ver),'{}'::jsonb FROM held h CROSS JOIN counters c
-        WHERE EXISTS(SELECT 1 FROM delivered) RETURNING seq,ver,body
-      ) SELECT d.uid,d.kind,d.org_id,d.net_id,d.net_hub,s.seq,s.ver,s.body,d.from_user,d.hub_read_claimed
-        FROM delivered d CROSS JOIN saved s",
+        WHERE EXISTS(SELECT 1 FROM delivered) OR EXISTS(SELECT 1 FROM delivered_rx)
+        RETURNING seq,ver,body,(SELECT org_id FROM held LIMIT 1) AS org_id
+      ) SELECT coalesce(d.uid,'') AS uid,coalesce(d.kind,'reaction') AS kind,
+               coalesce(d.org_id,s.org_id) AS org_id,d.net_id,d.net_hub,s.seq,s.ver,s.body,
+               coalesce(d.from_user,false) AS from_user,
+               coalesce(d.hub_read_claimed,false) AS hub_read_claimed
+        FROM saved s LEFT JOIN delivered d ON true",
         &[&agent,&session,&id]).await.map_err(private_error)
 }
 
@@ -255,10 +318,13 @@ pub async fn acknowledge(client: &Client, agent: i64, session: &str, id: &str) -
 pub async fn release(client: &Client, agent: i64, id: &str, ambiguous: bool) -> Result<bool> {
     let rows = client.query("WITH held AS (
         DELETE FROM ot.opencode_mail_batches WHERE agent_id=$1 AND message_id=$2 RETURNING *
-      ) UPDATE ot.mail m SET state='pending',turn_id=NULL,
-        extra=m.extra || jsonb_build_object('opencode_ambiguous',$3::boolean,'input_budget_deferred',true)
+      ), returned_mail AS (
+        UPDATE ot.mail m SET state='pending',turn_id=NULL,
+          extra=m.extra || jsonb_build_object('opencode_ambiguous',$3::boolean,'input_budget_deferred',true)
         FROM held h WHERE m.recipient_agent_id=h.agent_id AND m.turn_id=h.turn_id
-          AND m.id=ANY(h.mail_ids) AND m.state='delivering' RETURNING m.id",
+          AND m.id=ANY(h.mail_ids) AND m.state='delivering' RETURNING m.id
+      ) SELECT h.turn_id FROM held h
+        WHERE EXISTS(SELECT 1 FROM returned_mail) OR cardinality(h.reaction_notice_ids) > 0",
         &[&agent,&id,&ambiguous]).await.map_err(private_error)?;
     Ok(!rows.is_empty())
 }
@@ -345,10 +411,13 @@ pub async fn recover_agent(
     if evidence == Evidence::Admitted {
         return acknowledge(client, agent, &b.session, &b.id).await;
     }
-    if release(client, agent, &b.id, evidence == Evidence::Unknown).await?
-        && evidence == Evidence::Unknown
-    {
-        tracing::warn!(agent, "OpenCode mail admission unresolved; next-turn delivery may already have been delivered mid-turn");
+    if release(client, agent, &b.id, evidence == Evidence::Unknown).await? {
+        if !b.reaction_ids.is_empty() {
+            let _ = crate::domain::reactions::release_claimed_notice_ids(engine, b.turn, &b.reaction_ids).await;
+        }
+        if evidence == Evidence::Unknown {
+            tracing::warn!(agent, "OpenCode mail admission unresolved; next-turn delivery may already have been delivered mid-turn");
+        }
     }
     Ok(Vec::new())
 }
