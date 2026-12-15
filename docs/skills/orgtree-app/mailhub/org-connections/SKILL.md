@@ -50,15 +50,28 @@ advisory: a failed test does not block Add, and queued mail can wait for the
 hub. Clear typos and inspect its stage/error rather than treating an
 unreachable test as a permanent identity failure.
 
-**Access tokens (Mail hub 2.10.0+ secure hubs).** Each remote hub row includes
-an **Access token** control (**Set token** / **Change token**, **Test**,
-**Retry** when blocked on a token error, and **Remove**). When adding a hub,
-**Add access token or invite code** opens the optional **Access token or invite
-code** field (also opened automatically if **Test** discovers a secure hub).
-Paste either a member token (`mht1_…`) or a short-lived invite code (`mhi1_…`,
-which Orgtree redeems for a dedicated member token before saving). Tokens are
-stored sealed per hub address for the installation and may be staged and tested
-on an open (`secure=false`) hub before the operator enables token enforcement.
+**Access tokens and invite files (Mail hub 2.10.0+ / 2.10.1+ secure hubs).**
+The canonical way to join a secure hub is a `.mailhub-invite` file:
+- **Double-click / Open with:** opening a `.mailhub-invite` file in Orgtree shows a
+  confirmation dialog (hub name/address, label, expiry, and an organization picker
+  starting on the sole org or the most recently focused local org) and redeems
+  nothing until you click **Join**. An address-less invite file first opens an
+  **Enter hub address** step so you can try it against any hub address; a wrong
+  hub refuses it without spending the invite.
+- **In-app import or drop:** under **Add a mail hub**, **Join with an invite file**
+  (**Import invite file…** or drag-and-drop) adds the hub if new, redeems the
+  invite, and saves the token in one step (or prompts for the hub address first
+  when the file omits it). Each remote hub row also has **Invite file…** (and
+  supports drop) under **Access token** to redeem an invite file (including
+  legacy `invite create --json` output) directly against that hub without
+  creating a duplicate entry, re-enabling a disabled row automatically.
+- **Manual tokens / codes:** each remote hub row keeps **Set token** / **Change
+  token**, **Test**, **Retry** (when blocked on a token error), and **Remove**,
+  and **Add a mail hub** keeps **Add access token or invite code** (opened
+  automatically if **Test** discovers a secure hub). Tokens are stored sealed per
+  hub address for this Orgtree installation — so other organizations can add the
+  same hub later without a new invite — and may be staged and tested while the
+  hub is still open (`secure=false`).
 
 Test and real mail use the same transport: direct first, then the system proxy
 only if the initial connection failed. A read timeout or response failure is

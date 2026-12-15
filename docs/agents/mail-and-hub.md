@@ -1173,3 +1173,25 @@ but give it a longer timeout, say an hour" (23:06Z mac1516a71553); "Yes, widen t
 - Connect your phone (`src/phone.rs`) emits `hubchat://setup?v=2&...&invite=...` (single-use 10-min invite) when
   the bundled hub has `secure == true`, persists `pending_enrollment` in `phone.json`, records `link.token_id` on
   link, revokes abandoned tokens on replacement, and revokes `link.token_id` on Unlink by default (`revoke_token`).
+- **One-step shareable `.mailhub-invite` files (Orgtree 4.13.0 / Mail hub 2.10.1; USER 2026-12-15 `med6f95034c17`,
+  `mcf39bfc36d6f`, `m0bf72296423c`, `mfe3078c9babc`, `mee4bf758c437`, `md7d75b5017b3`):**
+  - `src/net/invite_file.rs` parses canonical `.mailhub-invite` v1 JSON (`format: "orgtree-mailhub-invite"`,
+    `version: 1`, `invite: "mhi1_..."`, optional `hubs[]`/`hub`, `hub_name`, `hub_id`, `label`, `expires_at`, max
+    16 KiB) and legacy 2.10.0 admin `--json` output, with redacted `Debug` (`invite: "*****"`).
+  - `POST /api/orgs/{slug}/net/accept-invite` (`#[nolog]`, denied to viewers in `http/viewer.rs` and remote members
+    in `remote_access/member.rs`) accepts raw `.mailhub-invite` JSON (for headless `curl --data-binary`) or wrapper
+    `{content, hub_address?, label?}`, verifies org + DB + `is_local_hub` + `/healthz` (`secure_hubs` + `hub_id`
+    match ONLY when the file includes `hub_id`) BEFORE calling `POST /api/tokens/redeem` (no redirects), seals the
+    token in `HubTokens`, and upserts `ot.orgs.net->'hubs'` by canonical URL with zero duplicates (re-enabling a
+    disabled row; preserving prior token on any error).
+  - Bundled `mailhub::create_invite` also returns `hub_name` and `hub_id` so HostHub `CreateInviteDialog` leads with
+    **Download invite file** (optional editable hub address, never refusing blank) and tucks raw code into a
+    collapsed scripts `<details>`. `Connections` adds **Import invite file…** / drop in `AddHub` and **Invite file…**
+    / drop per external hub row.
+  - OS double-click / Open With (`apps/desktop/main/invite-file.ts`, `main/index.ts` `process.argv`/`second-instance`/
+    macOS `open-file`, held `open-invite-file` event -> `canvas/invitefiledialog.tsx`): Windows NSIS registers
+    `Orgtree.MailhubInvite` under `OpenWithProgids` (never overwriting `.mailhub-invite` `(Default)`), macOS sets
+    `LSHandlerRank: Alternate`, and Linux writes `dev.orgtree.mailhub-invite.desktop` + `orgtree-mailhub-invite.xml`
+    without touching `mimeapps.list`. Address-less files open the address-first dialog before the confirm screen
+    (hub details, label, expiry, org picker starting on sole org or most recently focused local org) and **Join**;
+    nothing is redeemed until **Join** is clicked.

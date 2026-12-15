@@ -8127,7 +8127,11 @@
     },
     {
      "file": "apps/desktop/renderer/src/canvas/hosthub.tsx",
-     "label": "Hub address"
+     "label": "Share invite file"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/hosthub.tsx",
+     "label": "Hub address (optional)"
     },
     {
      "file": "apps/desktop/renderer/src/canvas/hosthub.tsx",
@@ -8222,6 +8226,9 @@
    ],
    "writer": "comms-sol",
    "status": "fixed",
+   "components": [
+    "apps/desktop/renderer/src/canvas/invitefiledialog.tsx#InviteFileDialog"
+   ],
    "ui_labels": [
     {
      "file": "apps/desktop/renderer/src/App.tsx",
@@ -8250,6 +8257,34 @@
     {
      "file": "apps/desktop/renderer/src/canvas/connections.tsx",
      "label": "Access token or invite code"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/connections.tsx",
+     "label": "Join with an invite file"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/invitefiledialog.tsx",
+     "label": "File"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/invitefiledialog.tsx",
+     "label": "Invite label"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/invitefiledialog.tsx",
+     "label": "Expires"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/invitefiledialog.tsx",
+     "label": "Hub address"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/invitefiledialog.tsx",
+     "label": "Hub name"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/invitefiledialog.tsx",
+     "label": "Organization"
     }
    ],
    "key_sources": [
@@ -8283,6 +8318,11 @@
      "file": "apps/desktop/renderer/src/canvas/connections.tsx",
      "component": "Connections",
      "label": "<><span className={'oi-dot' + (h.connected ? ' ok' : '')} title={hubDotTitle(h)} />{' '} <b>{h.name || (h.id === 'local' ? 'This computer' : h.address)}</b></>"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/invitefiledialog.tsx",
+     "component": "InviteFileDialog",
+     "label": "displayAddresses.length > 1 ? 'Hub addresses' : 'Hub address'"
     }
    ]
   },
