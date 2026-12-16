@@ -194,6 +194,10 @@ Source paths below use `engine/rs/orgtree-engine/src` at `72ea305`, unless a dif
 
 tools.orgtree_disabled currently restores no Antigravity tools: its existing native restrictions are scope-based rather than universal replacement-tool denies. See orgtree-app > agent-settings > agent-tools-tab and orgtree-app > desk > ask-cards for defaults, coverage and routing.
 
+## Conditional Titanium
+
+Gemini Titanium (T, 4.13.0; USER 2026-12-16) is a restricted-access model whose exact id is not known, so it is found by NAME: it is offered only while the account's `agy models` lists a Gemini id with a `titanium` part (bare or with an effort suffix, `-xhigh` included), its levels are exactly the suffixes listed (low and high when the id is listed bare), and its turns run that listed id with the saved level clamped to a listed one. Seat 4 and price are Carbon's, a labelled estimate (spend "est."). A hire or switch on an account without it is refused: "titanium is not available on this account". No real Titanium turn has been verified.
+
 ## Speculative Neon
 
 Gemini Neon (`gemini-4-neon`, N) is prepared ahead of availability. Its seat costs 3

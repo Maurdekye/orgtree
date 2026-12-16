@@ -50,6 +50,8 @@ Terra left this setting in 4.4.6 (user 2026-10-26): it is a current Codex tier a
 
 - [orgtree-accounts-registry](../accounts-registry/SKILL.md)
 
+Gemini Titanium (T, seat 4 as an estimate) appears only while the account model list names a Gemini Titanium model, with the effort levels that list shows (4.13.0).
+
 Gemini Neon is prepared speculatively ahead of provider availability. Like Krypton,
 it appears only after the account model list reports `gemini-4-neon`. Its N
 tier costs 3 credits (the user's ruling, 2026-11-25) and offers low, medium, high and xhigh like
