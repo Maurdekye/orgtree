@@ -10845,8 +10845,11 @@ main:has(> .orgbar.native-header) > .error {
 .hsof button.t-spark { color: var(--tier-spark); border-color: color-mix(in srgb, var(--tier-spark) 45%, var(--line)); }
 /* Hydrogen is near-white: on the light themes' white surfaces its hire button takes the same dark backing as the
    tier chips, the pattern Wonder Full set below. */
-:root:is(.contrast-light, .contrast-solarized-light) :is(.hsof button.t-hydrogen, .hsof button.t-titanium) {
+:root:is(.contrast-light, .contrast-solarized-light) .hsof button.t-hydrogen {
   color: var(--tier-hydrogen); background: #313131;
+}
+:root:is(.contrast-light, .contrast-solarized-light) .hsof button.t-titanium {
+  color: var(--tier-titanium); background: #313131;
 }
 /* Preserve Wonder Full's blue identity on light surfaces without painting
    pale blue text on their white inputs. Same dark backing as tier chips. */

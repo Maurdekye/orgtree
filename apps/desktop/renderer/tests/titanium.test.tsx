@@ -99,4 +99,6 @@ test('Titanium has a colour on every Gemini surface', () => {
     '.sq.prov-google.desk.tier-titanium', '.tier.t-titanium', '.hsof button.t-titanium']) {
     assert.ok(sheet.includes(sel + ' {'), `missing ${sel}`)
   }
+  assert.match(sheet, /:root:is\(\.contrast-light, \.contrast-solarized-light\) \.hsof button\.t-titanium \{\s*color: var\(--tier-titanium\); background: #313131;\s*\}/,
+    'its own colour on the dark backing of the light themes')
 })
