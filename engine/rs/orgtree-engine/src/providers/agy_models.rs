@@ -74,7 +74,8 @@ pub fn listed(model: &str, registry: &[String]) -> bool {
 #[nolog]
 pub fn named_base(part: &str, registry: &[String]) -> Option<String> {
     registry.iter().filter(|id| id.starts_with("gemini-")).find_map(|id| {
-        let base = EFFORT_SUFFIXES.iter().find_map(|s| id.strip_suffix(s)).unwrap_or(id);
+        // the LONGEST matching suffix: "-high" also ends "-xhigh"
+        let base = EFFORT_SUFFIXES.iter().filter_map(|s| id.strip_suffix(s)).min_by_key(|b| b.len()).unwrap_or(id);
         base.split('-').any(|p| p == part).then(|| base.to_string())
     })
 }
