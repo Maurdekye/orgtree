@@ -11,7 +11,7 @@ use crate::engine::Engine;
 
 /// The effort suffixes `agy models` prints on registry ids
 /// (`gemini-3.1-pro-high`, measured agy 1.2.14; `claude-opus-5-5-low`, 1.3.1).
-pub const EFFORT_SUFFIXES: [&str; 4] = ["-low", "-medium", "-high", "-max"];
+pub const EFFORT_SUFFIXES: [&str; 5] = ["-low", "-medium", "-high", "-xhigh", "-max"];
 
 /// How long one `agy models` run may take (3.x: 45 s).
 const TIMEOUT: Duration = Duration::from_secs(45);
@@ -67,6 +67,24 @@ pub fn listed(model: &str, registry: &[String]) -> bool {
         && registry.iter().any(|id| {
             id == model || id.strip_prefix(model).is_some_and(|rest| EFFORT_SUFFIXES.contains(&rest))
         })
+}
+
+/// The base id of the first Gemini registry id with the name part `part` (`gemini-4.2-titanium-preview-high` ->
+/// `gemini-4.2-titanium-preview` for "titanium"): how a tier whose exact id is not known yet is found.
+#[nolog]
+pub fn named_base(part: &str, registry: &[String]) -> Option<String> {
+    registry.iter().filter(|id| id.starts_with("gemini-")).find_map(|id| {
+        let base = EFFORT_SUFFIXES.iter().find_map(|s| id.strip_suffix(s)).unwrap_or(id);
+        base.split('-').any(|p| p == part).then(|| base.to_string())
+    })
+}
+
+/// The effort levels the registry lists for the base id `base`, as suffixes, in the catalog's order.
+#[nolog]
+pub fn suffix_efforts(base: &str, registry: &[String]) -> Vec<String> {
+    crate::providers::catalog::EFFORT_ORDER.iter()
+        .filter(|e| registry.iter().any(|id| id.strip_prefix(base).and_then(|r| r.strip_prefix('-')) == Some(**e)))
+        .map(|e| e.to_string()).collect()
 }
 
 /// `agy --log-file <log> models`, run from the probe folder without

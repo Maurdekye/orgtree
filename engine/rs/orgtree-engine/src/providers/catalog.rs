@@ -122,6 +122,13 @@ pub static TIERS: &[Tier] = &[
     Tier { tier: "carbon", provider: GOOGLE, seat: 4.0, model: "gemini-4-carbon",
         versions: &[("4", "gemini-4-carbon")], letter: "C",
         context: Some(1_000_000), live_effort: false, legacy: false, conditional: true, prices: None },
+    // Gemini Titanium (USER 2026-12-16 m1a4cebc3624c, meaf051b9b61a "Conditional tier now"): a restricted-access
+    // model whose id is not known yet, so it is found by NAME (`agy_named`): offered only while the account's
+    // `agy models` lists a Gemini id with a `titanium` part, and its turns run that id. `gemini-4-titanium` is
+    // only the stand-in. Seat 4 and price are Carbon's, an ESTIMATE: no public figures (`cost_is_estimate`).
+    Tier { tier: "titanium", provider: GOOGLE, seat: 4.0, model: "gemini-4-titanium",
+        versions: &[("4", "gemini-4-titanium")], letter: "T",
+        context: Some(1_000_000), live_effort: false, legacy: false, conditional: true, prices: None },
     Tier { tier: "agy-sonnet", provider: GOOGLE, seat: 2.0, model: "claude-sonnet-5-5-high",
         versions: &[("5.5", "claude-sonnet-5-5-high")], letter: "S",
         context: None, live_effort: false, legacy: false, conditional: false, prices: None },
@@ -232,9 +239,18 @@ pub fn antigravity_effort<'a>(tier: &str, effort: &'a str) -> &'a str {
         "low" | "high" => effort,
         "none" | "minimal" => "low",
         "medium" if matches!(tier, "flash" | "argon" | "carbon" | "hydrogen" | "neon") || antigravity_claude(tier) => effort,
+        // Titanium passes every level it may list; its offer and launch keep to the listed ones (`effort_names`)
+        "medium" | "xhigh" if tier == "titanium" => effort,
         "xhigh" | "max" | "persistent" if matches!(tier, "hydrogen" | "neon") => "xhigh",
         _ => "high",
     }
+}
+
+/// The name part an Antigravity tier is found by, when its exact id is not known (Titanium): a Gemini id in the
+/// account's `agy models` with this part, bare or with an effort suffix (`agy_models::named_base`).
+#[nolog]
+pub fn agy_named(tier: &str) -> Option<&'static str> {
+    (tier == "titanium").then_some("titanium")
 }
 
 #[nolog]
@@ -257,7 +273,8 @@ pub fn antigravity_model(tier: &str, model: &str, effort: &str) -> String {
 /// $1.50 input as given, output guessed from Flash's ratio); drop it here when the real price is known.
 #[nolog]
 pub fn cost_is_estimate(tier: &str) -> bool {
-    tier == "hydrogen"
+    // Titanium: Carbon's price, a labelled estimate (USER 2026-12-16 meaf051b9b61a; no public price)
+    matches!(tier, "hydrogen" | "titanium")
 }
 
 #[nolog]
@@ -316,7 +333,7 @@ pub fn version_view(tier: &str, pin: Option<&str>) -> serde_json::Value {
 
 /// Product and family names shown beside an agent's selected model. Keep
 /// these with the model catalog so every renderer uses the same vendor names.
-fn display_family(t: &Tier) -> Option<&'static str> {
+pub(crate) fn display_family(t: &Tier) -> Option<&'static str> {
     Some(match (t.provider, t.tier) {
         (CLAUDE, "fable") => "Claude Fable",
         (CLAUDE, "mythos") => "Claude Mythos",
@@ -336,6 +353,7 @@ fn display_family(t: &Tier) -> Option<&'static str> {
         (GOOGLE, "krypton") => "Gemini Krypton",
         (GOOGLE, "neon") => "Gemini Neon",
         (GOOGLE, "carbon") => "Gemini Carbon",
+        (GOOGLE, "titanium") => "Gemini Titanium",
         (GOOGLE, "hydrogen") => "Gemini Hydrogen",
         (MUSE, "wonder") => "Muse Wonder",
         (MUSE, "wonder-full") => "Muse Wonder Full",
@@ -774,7 +792,8 @@ mod effort_tests {
         assert_eq!(names(OPENAI), ["astra", "sol", "terra", "gpt-reserve", "luna"]);
         // Carbon seats at 4 (user 2026-11-12), level with agy-opus: equal seats keep catalog order, so it leads.
         // Neon seats at 3 (user 2026-11-25 meb8ff6987262, c57e9bb), so it comes before the seat-2 Gemini tiers
-        assert_eq!(names(GOOGLE), ["carbon", "agy-opus", "neon", "pro", "argon", "krypton", "agy-sonnet", "flash", "hydrogen"]);
+        // Titanium seats at 4 like Carbon (an estimate, USER 2026-12-16 meaf051b9b61a) and is declared after it
+        assert_eq!(names(GOOGLE), ["carbon", "titanium", "agy-opus", "neon", "pro", "argon", "krypton", "agy-sonnet", "flash", "hydrogen"]);
         assert_eq!(names(MUSE), ["wonder-full", "wonder", "spark"]);
         // what a person sees: legacy and not-yet-listed models are hidden
         let seen = |p: &str, conditional: &[&str]| -> Vec<&'static str> {

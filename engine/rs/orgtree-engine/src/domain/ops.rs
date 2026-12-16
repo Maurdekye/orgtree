@@ -810,7 +810,7 @@ async fn muse_op(engine: &Engine, org: &OrgHandle, req: &Value) -> bool {
         .await.ok().flatten().is_some_and(|r| catalog::is_muse(&r.get::<_, String>(0)))
 }
 
-/// A conditional Antigravity tier (Argon, Krypton, Neon, Carbon) is placed only
+/// A conditional Antigravity tier (Argon, Krypton, Neon, Carbon, Titanium) is placed only
 /// while the account's `agy models` lists it (3.x `provider_hire_gate`):
 /// a hire, a model switch, or a rehire NAMING the tier. A plain rehire on the
 /// stored tier is the recovery door and is not gated (3.x D-197), and seats
@@ -825,7 +825,18 @@ async fn agy_admit(engine: &Engine, op: &str, req: &Value) -> Result<()> {
     if crate::providers::agy_admits(engine, tier).await {
         return Ok(());
     }
-    refuse!(Conflict, "{tier} is a conditional Antigravity tier and is not available to this account right now: model '{}' is not in the model list the Antigravity CLI returns for this account yet", t.model)
+    refuse!(Conflict, "{}", agy_unavailable(t))
+}
+
+/// Why a conditional Antigravity tier can't be placed: its model (or, for a tier found by name, any model of
+/// that name) is not in the account's `agy models` list.
+#[nolog]
+fn agy_unavailable(t: &catalog::Tier) -> String {
+    match catalog::agy_named(t.tier) {
+        Some(_) => format!("{} is not available on this account: the model list the Antigravity CLI returns for this account has no {} model",
+            t.tier, catalog::display_family(t).unwrap_or(t.tier)),
+        None => format!("{} is a conditional Antigravity tier and is not available to this account right now: model '{}' is not in the model list the Antigravity CLI returns for this account yet", t.tier, t.model),
+    }
 }
 
 #[cfg(test)]

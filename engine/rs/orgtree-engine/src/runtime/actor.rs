@@ -3278,6 +3278,8 @@ impl Actor {
         let configured = scope::normalize(&r.get::<_, Value>(4));
         let tier: String = r.get(2);
         let model = catalog::model_for(&tier, configured.get("model_version").and_then(Value::as_str));
+        // a tier found by name (Titanium) runs the id the account's agy list gives
+        let model = crate::providers::agy_run_model(&self.engine, &tier, model);
         // an OpenRouter tier runs its favorite's model id
         let openrouter = catalog::is_openrouter(&tier);
         let model = if openrouter {
@@ -3307,6 +3309,12 @@ impl Actor {
         let harness = harness_stamp.clone().or_else(|| harness_want.clone());
         let local_window = local.as_ref().map(|(_, m)| crate::langserver::context_of(m) as i32);
         let effort = catalog::effective_effort(&configured, &settings);
+        // a tier found by name keeps to the levels its listed id carries (a saved max runs as the nearest listed)
+        let effort = if catalog::agy_named(&tier).is_some() && !effort.is_empty() {
+            crate::providers::launch_effort(&self.engine, &tier, &model, &effort).0
+        } else {
+            effort
+        };
         let fallback = configured
             .get("account_fallback")
             .and_then(Value::as_bool)

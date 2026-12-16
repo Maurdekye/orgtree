@@ -1612,7 +1612,15 @@ pub fn effort_names(st: &State, tier: &str) -> Option<Vec<String>> {
             t.versions.iter().find_map(|(_, m)| st.codex_efforts.get(*m))
                 .map(|n| n.iter().filter(|l| *l != "persistent").cloned().collect())
         }),
-        catalog::GOOGLE => Some(catalog::EFFORTS.iter().filter(|e| catalog::antigravity_effort(t.tier, e) == **e).map(|e| e.to_string()).collect()),
+        // a tier found by name (Titanium) takes exactly the levels its listed id carries as suffixes; with none
+        // listed, the safe Gemini pair
+        catalog::GOOGLE => catalog::agy_named(t.tier)
+            .and_then(|part| agy_models::named_base(part, &st.agy_models))
+            .map(|base| agy_models::suffix_efforts(&base, &st.agy_models))
+            .filter(|levels| !levels.is_empty())
+            .or_else(|| Some(catalog::EFFORTS.iter().filter(|e| catalog::antigravity_effort(t.tier, e) == **e)
+                .filter(|e| catalog::agy_named(t.tier).is_none() || matches!(**e, "low" | "high"))
+                .map(|e| e.to_string()).collect())),
         catalog::MUSE => {
             let row = st.muse_probe.as_ref().and_then(|d| d.probe.catalog.as_ref()).and_then(|c| c.offered(t.model))?;
             Some(catalog::MUSE_EFFORTS.iter().filter(|e| row.variants.iter().any(|v| v == *e)).map(|e| e.to_string()).collect())
@@ -1699,9 +1707,27 @@ fn muse_detail(found: Option<&MuseDiscovery>, error: Option<&str>) -> Value {
 #[nolog]
 fn agy_offers(tier: &str, listed: &[String]) -> bool {
     match catalog::tier(tier) {
-        Some(t) if t.conditional && t.provider == catalog::GOOGLE => agy_models::listed(t.model, listed),
+        Some(t) if t.conditional && t.provider == catalog::GOOGLE => match catalog::agy_named(t.tier) {
+            Some(part) => agy_models::named_base(part, listed).is_some(),
+            None => agy_models::listed(t.model, listed),
+        },
         _ => true,
     }
+}
+
+/// The model id a turn on `tier` runs: a tier found by name (Titanium) runs the base id the account's list gives,
+/// else the catalog's `model`.
+#[nolog]
+pub fn agy_run_model(engine: &Engine, tier: &str, model: String) -> String {
+    if catalog::agy_named(tier).is_none() {
+        return model;
+    }
+    agy_run_model_from(tier, &model, agy_catalog_ids(engine, &engine.providers.state.load()))
+}
+
+#[nolog]
+fn agy_run_model_from(tier: &str, model: &str, listed: &[String]) -> String {
+    catalog::agy_named(tier).and_then(|part| agy_models::named_base(part, listed)).unwrap_or_else(|| model.to_string())
 }
 
 /// What the user's own Antigravity login says about `model`: listed (bare or with an effort suffix) or not;
@@ -1760,7 +1786,7 @@ fn apply_agy_model_read(engine: &Engine, result: Result<agy_models::Catalog, agy
             (Vec::new(), None)
         }
     };
-    tracing::info!(conditional = ?catalog::TIERS.iter().filter(|t| t.provider == catalog::GOOGLE && t.conditional && agy_models::listed(t.model, &ids)).map(|t| t.tier).collect::<Vec<_>>(),
+    tracing::info!(conditional = ?catalog::TIERS.iter().filter(|t| t.provider == catalog::GOOGLE && t.conditional && agy_offers(t.tier, &ids)).map(|t| t.tier).collect::<Vec<_>>(),
                    listed = ids.len(), "Antigravity model list");
     if engine.providers.state.load().agy_models == ids && engine.providers.state.load().agy_model_principal == principal {
         return;

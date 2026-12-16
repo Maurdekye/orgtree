@@ -1241,7 +1241,9 @@ pub fn request_cost_in_band(model: &str, input: i64, cached: i64, output: i64, c
     if model.starts_with("claude-") {
         return 0.0;
     }
-    let pro = ["gemini-3.1-pro", "gemini-4-argon", "gemini-4-krypton", "gemini-4-neon", "gemini-4-carbon"].contains(&model);
+    // Titanium's listed id is not known ahead: any Gemini id with a titanium part takes Carbon's price (an estimate)
+    let pro = ["gemini-3.1-pro", "gemini-4-argon", "gemini-4-krypton", "gemini-4-neon", "gemini-4-carbon"].contains(&model)
+        || (model.starts_with("gemini-") && model.split('-').any(|p| p == "titanium"));
     let (pi, pc, po) = if model.contains("flash") {
         (0.75, 0.075, 3.75)
     } else if model.starts_with("gemini-4-hydrogen") {
