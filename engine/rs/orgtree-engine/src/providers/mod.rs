@@ -2388,6 +2388,15 @@ mod neon_tests {
         assert_eq!(agy_run_model_from("titanium", "gemini-4-titanium", &listed), "gemini-4.2-titanium-preview");
         assert_eq!(agy_run_model_from("titanium", "gemini-4-titanium", &[]), "gemini-4-titanium", "unlisted: the catalog's");
         assert_eq!(agy_run_model_from("carbon", "gemini-4-carbon", &listed), "gemini-4-carbon", "other tiers unchanged");
+        // the longest suffix wins: "-xhigh" is not read as "-high" on an "...-x" id (review of 1e97b56)
+        let xfirst = ids(&["gemini-4-titanium-xhigh", "gemini-4-titanium-low"]);
+        assert_eq!(agy_run_model_from("titanium", "gemini-4-titanium", &xfirst), "gemini-4-titanium", "xhigh listed first");
+        st.agy_models = xfirst;
+        assert_eq!(effort_names(&st, "titanium").unwrap(), ["low", "xhigh"]);
+        let xonly = ids(&["gemini-5-titanium-xhigh"]);
+        assert_eq!(agy_run_model_from("titanium", "gemini-4-titanium", &xonly), "gemini-5-titanium", "only xhigh listed");
+        st.agy_models = xonly;
+        assert_eq!(effort_names(&st, "titanium").unwrap(), ["xhigh"]);
         st.agy_models = ids(&["gemini-4-titanium"]);
         assert_eq!(effort_names(&st, "titanium").unwrap(), ["low", "high"], "bare id, no suffixes: the safe Gemini pair");
         let (sent, _) = catalog::launch_effort("max", &ids(&["low", "high", "xhigh"]));
