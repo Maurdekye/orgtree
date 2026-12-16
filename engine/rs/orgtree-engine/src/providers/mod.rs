@@ -2344,6 +2344,34 @@ mod neon_tests {
         assert_eq!(effort_names(&state, "krypton").unwrap(), ["low", "high"]);
     }
 
+    /// Gemini Titanium (USER 2026-12-16 m1a4cebc3624c, meaf051b9b61a "Conditional tier now"): its id is not known,
+    /// so it is found by NAME, a Gemini id with a `titanium` part, bare or with an effort suffix. Offered only
+    /// then, with exactly the levels its listed suffixes name, and its turns run the id the list gives.
+    #[test]
+    fn titanium_is_offered_by_name_with_its_listed_levels_and_runs_the_listed_id() {
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        let measured = ids(&["gemini-4-neon-low", "gemini-4-carbon-high", "gemini-4-hydrogen-xhigh", "claude-opus-5-5-high"]);
+        assert!(!agy_offers("titanium", &measured), "this PC's list (2026-12-16) has none");
+        assert!(!agy_offers("titanium", &[]));
+        assert!(!agy_offers("titanium", &ids(&["gemini-4-titaniumx-high", "claude-titanium-high", "titanium"])), "a part of a Gemini id only");
+        let listed = ids(&["gemini-4-carbon-high", "gemini-4.2-titanium-preview-low", "gemini-4.2-titanium-preview-high", "gemini-4.2-titanium-preview-xhigh"]);
+        assert!(agy_offers("titanium", &listed));
+        let mut st = State::default();
+        st.agy_models = listed.clone();
+        assert_eq!(effort_names(&st, "titanium").unwrap(), ["low", "high", "xhigh"], "exactly the listed suffixes");
+        assert_eq!(agy_run_model_from("titanium", "gemini-4-titanium", &listed), "gemini-4.2-titanium-preview");
+        assert_eq!(agy_run_model_from("titanium", "gemini-4-titanium", &[]), "gemini-4-titanium", "unlisted: the catalog's");
+        assert_eq!(agy_run_model_from("carbon", "gemini-4-carbon", &listed), "gemini-4-carbon", "other tiers unchanged");
+        st.agy_models = ids(&["gemini-4-titanium"]);
+        assert_eq!(effort_names(&st, "titanium").unwrap(), ["low", "high"], "bare id, no suffixes: the safe Gemini pair");
+        let (sent, _) = catalog::launch_effort("max", &ids(&["low", "high", "xhigh"]));
+        assert_eq!(sent, "xhigh", "a saved level launches as the nearest listed one");
+        let t = catalog::tier("titanium").unwrap();
+        assert!(t.conditional && !t.legacy && t.provider == catalog::GOOGLE);
+        assert_eq!((t.seat, catalog::seat_price("titanium")), (4.0, catalog::seat_price("carbon")), "Carbon's seat, an estimate");
+        assert!(catalog::cost_is_estimate("titanium"));
+    }
+
     #[test]
     fn speculative_neon_offers_are_independent_and_require_its_exact_id() {
         for mask in 0..16 {

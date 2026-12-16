@@ -828,6 +828,19 @@ async fn agy_admit(engine: &Engine, op: &str, req: &Value) -> Result<()> {
     refuse!(Conflict, "{tier} is a conditional Antigravity tier and is not available to this account right now: model '{}' is not in the model list the Antigravity CLI returns for this account yet", t.model)
 }
 
+#[cfg(test)]
+mod titanium_refusal_tests {
+    /// A hire or switch to Titanium on an account whose list has none says so plainly (USER 2026-12-16 meaf051b9b61a).
+    #[test]
+    fn titanium_refusal_names_the_account_and_the_missing_model() {
+        let msg = super::agy_unavailable(crate::providers::catalog::tier("titanium").unwrap());
+        assert!(msg.contains("not available on this account"), "{msg}");
+        assert!(msg.contains("no Gemini Titanium model"), "{msg}");
+        let carbon = super::agy_unavailable(crate::providers::catalog::tier("carbon").unwrap());
+        assert!(carbon.contains("model 'gemini-4-carbon'"), "{carbon}");
+    }
+}
+
 /// The seat price of a tier (catalog, an OpenRouter favorite, or a language model server's model).
 #[logged]
 fn seat_of(engine: &Engine, tier: &str) -> Result<f64> {
