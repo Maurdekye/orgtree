@@ -186,22 +186,22 @@ async fn the_unread_pages_of_the_contract_example_for_one_agent() {
     let (front, plain) = (w.ids["front"], w.ids["plain"]);
     read_runs(&w, f, front, &[(1, 3), (5, 7), (9, 9)]).await;
     let cover = covered(&w.c, f, 10).await.unwrap().unwrap();
-    let s = select(&w.c, f, front, &Ask { before: None, unread_only: true, limit: 2, ours: false }, &cover).await.unwrap();
+    let s = select(&w.c, f, front, &Ask { before: None, unread_only: true, limit: 2, ours: false, incoming: false }, &cover).await.unwrap();
     assert_eq!(seqs(&s), vec![8, 10], "oldest first");
     assert!(s.posts.iter().all(|p| !p.read), "the agent's state before");
     assert_eq!((s.more, s.more_unread.clone(), s.before, s.newer, s.newer_unread.clone()), (7, Unread::Exact(1), Some(8), None, None));
     // the read wrapper marks what it returned; here by hand
     read_runs(&w, f, front, &[(8, 8), (10, 10)]).await;
-    let s = select(&w.c, f, front, &Ask { before: Some(8), unread_only: true, limit: 2, ours: false }, &cover).await.unwrap();
+    let s = select(&w.c, f, front, &Ask { before: Some(8), unread_only: true, limit: 2, ours: false, incoming: false }, &cover).await.unwrap();
     assert_eq!(seqs(&s), vec![4]);
     assert_eq!((s.more, s.more_unread.clone(), s.newer, s.newer_unread.clone()), (3, Unread::Exact(0), Some(6), Some(Unread::Exact(0))));
     assert_eq!(s.before, Some(4), "more > 0: a continuation");
     // another agent's marks are its own: plain has read nothing
-    let s = select(&w.c, f, plain, &Ask { before: None, unread_only: true, limit: 2, ours: false }, &cover).await.unwrap();
+    let s = select(&w.c, f, plain, &Ask { before: None, unread_only: true, limit: 2, ours: false, incoming: false }, &cover).await.unwrap();
     assert_eq!((seqs(&s), s.more_unread.clone()), (vec![9, 10], Unread::Exact(8)));
     // nothing left unread: an empty page, no continuation
     read_runs(&w, f, front, &[(4, 4)]).await;
-    let s = select(&w.c, f, front, &Ask { before: None, unread_only: true, limit: 2, ours: false }, &cover).await.unwrap();
+    let s = select(&w.c, f, front, &Ask { before: None, unread_only: true, limit: 2, ours: false, incoming: false }, &cover).await.unwrap();
     assert_eq!((seqs(&s), s.more, s.more_unread.clone(), s.before), (vec![], 0, Unread::Exact(0), None));
 }
 
@@ -216,7 +216,7 @@ async fn an_ordinary_read_offers_the_skip_to_older_unread() {
     let front = w.ids["front"];
     read_runs(&w, f, front, &[(38, 40)]).await;
     let cover = covered(&w.c, f, 45).await.unwrap().unwrap();
-    let s = select(&w.c, f, front, &Ask { before: None, unread_only: false, limit: 5, ours: false }, &cover).await.unwrap();
+    let s = select(&w.c, f, front, &Ask { before: None, unread_only: false, limit: 5, ours: false, incoming: false }, &cover).await.unwrap();
     assert_eq!(seqs(&s), vec![41, 42, 43, 44, 45]);
     assert_eq!((s.before, s.unread_at), (Some(41), Some(38)));
     assert_eq!(s.more, 11 + 29, "the stored ones under the page and the hub's count under the coverage");
@@ -225,7 +225,7 @@ async fn an_ordinary_read_offers_the_skip_to_older_unread() {
     let f = store(&w2, &(30..=45).collect::<Vec<_>>(), &[], &[], 1, 0).await;
     read_runs(&w2, f, w2.ids["front"], &[(38, 39)]).await;
     let cover = covered(&w2.c, f, 45).await.unwrap().unwrap();
-    let s = select(&w2.c, f, w2.ids["front"], &Ask { before: None, unread_only: false, limit: 5, ours: false }, &cover).await.unwrap();
+    let s = select(&w2.c, f, w2.ids["front"], &Ask { before: None, unread_only: false, limit: 5, ours: false, incoming: false }, &cover).await.unwrap();
     assert_eq!((s.before, s.unread_at), (Some(41), None), "40 is unread: only the normal continuation");
     assert_eq!(s.more_unread, Unread::Exact(9), "30..37 and 40");
 }
@@ -238,8 +238,8 @@ async fn ours_is_the_org_s_own_posts_and_the_replies_to_them() {
     let f = store(&w, &[50, 51, 52, 53], &[50], &[(51, 50), (53, 52)], 1, 0).await;
     w.c.execute("UPDATE ot.hub_feed_posts SET hidden = true WHERE feed_id = $1 AND seq = 52", &[&f]).await.unwrap();
     let cover = covered(&w.c, f, 53).await.unwrap().unwrap();
-    let s = select(&w.c, f, w.ids["front"], &Ask { before: None, unread_only: false, limit: 10, ours: true }, &cover).await.unwrap();
+    let s = select(&w.c, f, w.ids["front"], &Ask { before: None, unread_only: false, limit: 10, ours: true, incoming: false }, &cover).await.unwrap();
     assert_eq!(seqs(&s), vec![50, 51]);
-    let s = select(&w.c, f, w.ids["front"], &Ask { before: None, unread_only: false, limit: 10, ours: false }, &cover).await.unwrap();
+    let s = select(&w.c, f, w.ids["front"], &Ask { before: None, unread_only: false, limit: 10, ours: false, incoming: false }, &cover).await.unwrap();
     assert_eq!(seqs(&s), vec![50, 51, 53], "a hidden post is not shown");
 }

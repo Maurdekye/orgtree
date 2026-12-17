@@ -155,6 +155,8 @@ pub(crate) struct Ask {
     pub unread_only: bool,
     pub limit: i64,
     pub ours: bool,
+    /// incoming posts only: the org's own left out (a send's unread result, A4)
+    pub incoming: bool,
 }
 
 /// One agent's page from the store (A3's selection and counts, the agent's own marks).
@@ -190,6 +192,9 @@ pub(crate) async fn select<C: tokio_postgres::GenericClient + Sync>(c: &C, feed:
         if a.ours {
             s.push_str(" AND ");
             s.push_str(OURS);
+        }
+        if a.incoming {
+            s.push_str(" AND NOT p.ours");
         }
         if unread {
             s.push_str(" AND ");

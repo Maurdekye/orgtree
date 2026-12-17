@@ -694,7 +694,7 @@ pub async fn read(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, a: Read
         Some(c) => Some(cursor_in(c, o.feed, agent_id, o.gen)?),
         None => None,
     };
-    let ask = pages::Ask { before, unread_only: a.unread_only, limit, ours: a.ours };
+    let ask = pages::Ask { before, unread_only: a.unread_only, limit, ours: a.ours, incoming: false };
     agent_page(e, org, agent_id, &o, f, &ask).await
 }
 
@@ -896,7 +896,7 @@ pub async fn subscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor
         }
     }
     // the subscribing page: the agent's own history up to H, as `read` selects it; never newer nor the shortcut
-    let ask = pages::Ask { before: Some(o.head + 1), unread_only: a.unread_only.unwrap_or(true), limit, ours: false };
+    let ask = pages::Ask { before: Some(o.head + 1), unread_only: a.unread_only.unwrap_or(true), limit, ours: false, incoming: false };
     let mut page = agent_page(e, org, agent_id, &o, f, &ask).await?;
     page.newer = None;
     page.newer_unread = None;
@@ -1016,8 +1016,216 @@ pub async fn desktop_rows_of(e: &Arc<Engine>, org: i64) -> Result<serde_json::Va
 
 #[logged]
 pub async fn send(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, a: SendArgs) -> Result<SendResult> {
-    let _ = (e, org, agent_id, f, a);
-    Err(not_yet("posting"))
+    require(e, org, agent_id, Need::Write).await?;
+    if !a.files.is_empty() {
+        return Err(not_yet("posting files"));
+    }
+    if a.body.trim().is_empty() {
+        crate::refuse!(BadRequest, "a post needs text");
+    }
+    if a.body.contains('\0') {
+        crate::refuse!(BadRequest, "a post's text cannot hold a NUL character");
+    }
+    if a.body.len() > INLINE_BODY {
+        return Err(not_yet("posting a text over 64 KiB"));
+    }
+    if a.op.trim().is_empty() {
+        crate::refuse!(BadRequest, "a post needs its op, the retry key that keeps a retry from posting twice");
+    }
+    let h = crate::net::feeds::hub(e, org, &f.hub).await?;
+    if hub_key(&h.hub_id) != hub_key(&f.hub_id) {
+        crate::refuse!(Conflict, "{} now reports another hub id than this feed's mention names; look the feed up again", crate::net::feeds::label(e, org, &f.hub));
+    }
+    let name: String = e.db.get().await?.query_one("SELECT name FROM ot.agents WHERE id = $1", &[&agent_id]).await?.get(0);
+    // the op, once per org: a retry of a sent one replays it, a pending one is sent again with the same hub op
+    let row = {
+        let c = e.db.get().await?;
+        let made = c
+            .query_opt(
+                "INSERT INTO ot.hub_feed_sent (org_id, hub, slug, agent_id, agent_name, op, state) VALUES ($1, $2, $3, $4, $5, $6, 'pending')
+                 ON CONFLICT (org_id, op) DO NOTHING RETURNING id",
+                &[&org, &f.hub, &f.slug, &agent_id, &name, &a.op],
+            )
+            .await?;
+        match made {
+            Some(r) => r.get::<_, i64>(0),
+            None => {
+                let r = c
+                    .query_one("SELECT id, agent_id, hub, slug, state, error FROM ot.hub_feed_sent WHERE org_id = $1 AND op = $2", &[&org, &a.op])
+                    .await?;
+                let (id, by, hub, slug, state, error): (i64, Option<i64>, String, String, String, Option<String>) =
+                    (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5));
+                if by != Some(agent_id) || hub != f.hub || slug != f.slug {
+                    crate::refuse!(Conflict, "the op {} was already used for another post; give this post its own op", a.op);
+                }
+                match state.as_str() {
+                    "sent" => return replay(e, org, agent_id, id).await,
+                    "failed" => crate::refuse!(Conflict, "this op failed before ({}); give a new post a new op", error.unwrap_or_default()),
+                    _ => id,
+                }
+            }
+        }
+    };
+    let hub_op = format!("ot-s{row}");
+    let req = crate::net::feeds::SendReq {
+        feed: &f.slug,
+        op: &hub_op,
+        text: Some(crate::net::feeds::Text::Body(&a.body)),
+        reply_to: a.reply_to.as_deref(),
+        files: &[],
+        create: a.create.then_some(a.name.as_deref()),
+    };
+    let ask = crate::net::feeds::send_body(h.sel(), req);
+    let sent = match crate::net::feeds::call(e, org, h.post(crate::net::feeds::http(), "/api/feeds/send", &ask, None)).await? {
+        crate::net::feeds::Answer::Ok(v) => crate::net::feeds::parse_sent(&v).ok_or_else(|| anyhow::anyhow!("feeds: the send receipt of {} could not be read", f.slug))?,
+        crate::net::feeds::Answer::Refused(err) => {
+            let refused = crate::net::feeds::refusal(&crate::net::feeds::label(e, org, &f.hub), &err);
+            // a refusal is final for this op (a retry would be refused again); a 5xx may pass, and stays pending
+            if err.status < 500 {
+                e.db.get().await?.execute("UPDATE ot.hub_feed_sent SET state = 'failed', error = $2 WHERE id = $1", &[&row, &refused.to_string()]).await?;
+            }
+            return Err(refused);
+        }
+    };
+    // the post is the org's own: stored with its writer, read for the writer, the feed inspected (P-6)
+    let feed = {
+        let mut c = e.db.get().await?;
+        let tx = c.transaction().await?;
+        let feed: i64 = tx
+            .query_one(
+                "INSERT INTO ot.hub_feeds (org_id, hub, hub_id, slug, inspected_at) VALUES ($1, $2, $3, $4, now())
+                 ON CONFLICT (org_id, hub, slug) DO UPDATE SET hub_id = EXCLUDED.hub_id, inspected_at = now() RETURNING id",
+                &[&org, &f.hub, &h.hub_id, &f.slug],
+            )
+            .await?
+            .get(0);
+        let post = crate::net::feeds::WPost {
+            id: sent.post_id.clone(),
+            seq: sent.seq,
+            from: h.address().to_string(),
+            author_ref: None,
+            at: sent.at,
+            body: a.body.clone(),
+            body_bytes: None,
+            reply_to: a.reply_to.clone(),
+            files: Vec::new(),
+            reactions: Vec::new(),
+            read: None,
+        };
+        crate::domain::hub_feed_intake::store_post(&tx, feed, &post, true).await?;
+        tx.execute(
+            "UPDATE ot.hub_feed_sent SET state = 'sent', feed_id = $2, post_id = $3, seq = $4, at = $5 WHERE id = $1",
+            &[&row, &feed, &sent.post_id, &(sent.seq as i64), &sent.at],
+        )
+        .await?;
+        mark_seqs(&tx, feed, agent_id, &[sent.seq as i64]).await?;
+        tx.commit().await?;
+        feed
+    };
+    let mut out = SendResult {
+        post_id: sent.post_id.clone(),
+        seq: sent.seq,
+        at: sent.at,
+        created: sent.created,
+        duplicate: sent.duplicate,
+        subscribed: false,
+        unread: None,
+        posts: None,
+        more: None,
+        more_unread: None,
+    };
+    unread_result(e, org, agent_id, &h, feed, &f.slug, row, sent.seq as i64, sent.created, a.return_unread, &mut out).await?;
+    Ok(out)
+}
+
+/// The longest text sent inline as `body` (P1: up to 64 KiB comes whole); a longer one goes as a `body_part`.
+pub const INLINE_BODY: usize = 64 * 1024;
+
+/// The sender's own result beside the receipt (A4 "Orgtree send result"): nothing for a subscribed sender; else its
+/// own unread count of incoming posts before the post, or with `return_unread` those posts (the newest up to the cap,
+/// oldest first, marked read for it alone, the selection kept on the send for a retry). Unavailable, never guessed,
+/// while the store doesn't cover them.
+#[logged]
+#[allow(clippy::too_many_arguments)]
+async fn unread_result(e: &Arc<Engine>, org: i64, agent_id: i64, h: &crate::net::feeds::Hub, feed: i64, slug: &str, row: i64, seq: i64, created: bool, want_posts: bool, out: &mut SendResult) -> Result<()> {
+    let subscribed = e
+        .db
+        .get()
+        .await?
+        .query_opt("SELECT 1 FROM ot.hub_feed_agent_subs WHERE feed_id = $1 AND agent_id = $2 AND ended_at IS NULL", &[&feed, &agent_id])
+        .await?
+        .is_some();
+    if subscribed {
+        out.subscribed = true;
+        return Ok(());
+    }
+    if created {
+        // a first post on a new feed
+        if want_posts {
+            out.posts = Some(Vec::new());
+            out.more = Some(0);
+            out.more_unread = Some(Unread::Exact(0));
+        } else {
+            out.unread = Some(Unread::Exact(0));
+        }
+        return Ok(());
+    }
+    let cap = crate::net::feeds::cap(e, org, &h.hub).unwrap_or(DEFAULT_CAP);
+    let cover = pages::fill(e, org, h, feed, slug, seq - 1, 1, cap, false).await?;
+    let ask = pages::Ask { before: Some(seq), unread_only: true, limit: if want_posts { i64::from(cap) } else { 1 }, ours: false, incoming: true };
+    let sel = pages::select(&**e.db.get().await?, feed, agent_id, &ask, &cover).await?;
+    if !want_posts {
+        // the count alone changes no marks
+        out.unread = Some(match sel.more_unread {
+            Unread::Exact(n) => Unread::Exact(n + sel.posts.len() as u64),
+            u => u,
+        });
+        return Ok(());
+    }
+    let seqs: Vec<i64> = sel.posts.iter().map(|p| p.seq as i64).collect();
+    let ids: Vec<String> = sel.posts.iter().map(|p| p.id.clone()).collect();
+    {
+        let mut c = e.db.get().await?;
+        let tx = c.transaction().await?;
+        mark_seqs(&tx, feed, agent_id, &seqs).await?;
+        tx.execute("UPDATE ot.hub_feed_sent SET selection = $2 WHERE id = $1", &[&row, &json!(ids)]).await?;
+        tx.commit().await?;
+    }
+    out.more = Some(sel.more);
+    out.more_unread = Some(sel.more_unread);
+    out.posts = Some(sel.posts);
+    Ok(())
+}
+
+/// A retry of a send that went through: the same receipt, marked duplicate, with the original selection where it is
+/// still visible and nothing marked again.
+#[logged]
+async fn replay(e: &Arc<Engine>, org: i64, agent_id: i64, row: i64) -> Result<SendResult> {
+    let c = e.db.get().await?;
+    let r = c
+        .query_one("SELECT feed_id, post_id, seq, at, selection FROM ot.hub_feed_sent WHERE id = $1 AND org_id = $2", &[&row, &org])
+        .await?;
+    let (feed, post_id, seq, at, selection): (Option<i64>, Option<String>, Option<i64>, Option<DateTime<Utc>>, Option<serde_json::Value>) =
+        (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4));
+    let (Some(feed), Some(post_id), Some(seq), Some(at)) = (feed, post_id, seq, at) else {
+        anyhow::bail!("feeds: the send record {row} is sent but incomplete");
+    };
+    let subscribed = c
+        .query_opt("SELECT 1 FROM ot.hub_feed_agent_subs WHERE feed_id = $1 AND agent_id = $2 AND ended_at IS NULL", &[&feed, &agent_id])
+        .await?
+        .is_some();
+    let mut out = SendResult { post_id, seq: seq.max(0) as u64, at, created: false, duplicate: true, subscribed, unread: None, posts: None, more: None, more_unread: None };
+    if let Some(ids) = selection.as_ref().and_then(|s| s.as_array()).filter(|_| !subscribed) {
+        let ids: Vec<String> = ids.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
+        let rows = c
+            .query(
+                &format!("SELECT {POST_COLS} FROM ot.hub_feed_posts p WHERE p.feed_id = $1 AND p.post_id = ANY($2) AND NOT p.hidden AND p.removed_at IS NULL ORDER BY p.seq"),
+                &[&feed, &ids],
+            )
+            .await?;
+        out.posts = Some(rows.iter().map(|r| post_of(r, 0, false)).collect());
+    }
+    Ok(out)
 }
 
 #[logged]
