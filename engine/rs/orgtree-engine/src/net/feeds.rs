@@ -6,7 +6,7 @@
 //! never guessed. Sequence numbers, sizes and revisions travel as decimal strings (A1); a number is taken too.
 
 use chrono::{DateTime, Utc};
-use serde_json::Value;
+use serde_json::{json, Map, Value};
 
 /// A decimal string (or a JSON number) as an unsigned count, sequence or revision.
 #[nolog]
@@ -396,51 +396,122 @@ pub(crate) struct SendReq<'a> {
 /// The query of `GET /api/feeds` (A3; booleans only when true, K8).
 #[nolog]
 pub(crate) fn list_query(s: Sel<'_>, q: Option<&str>, mine: bool, limit: Option<u32>, cursor: Option<&str>) -> Vec<(&'static str, String)> {
-    let _ = (s, q, mine, limit, cursor);
-    Vec::new()
+    let mut out = selector_query(s);
+    if let Some(q) = q {
+        out.push(("q", q.to_string()));
+    }
+    if mine {
+        out.push(("mine", "true".into()));
+    }
+    page_query(&mut out, limit, cursor);
+    out
+}
+
+#[nolog]
+fn selector_query(s: Sel<'_>) -> Vec<(&'static str, String)> {
+    vec![("slug", s.slug.to_string()), ("hub_id", s.hub_id.to_string())]
+}
+
+#[nolog]
+fn page_query(out: &mut Vec<(&'static str, String)>, limit: Option<u32>, cursor: Option<&str>) {
+    if let Some(n) = limit {
+        out.push(("limit", n.to_string()));
+    }
+    if let Some(c) = cursor {
+        out.push(("cursor", c.to_string()));
+    }
+}
+
+/// The selector and the feed of a JSON request.
+#[nolog]
+fn base(s: Sel<'_>, feed: &str) -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("slug".into(), json!(s.slug));
+    m.insert("hub_id".into(), json!(s.hub_id));
+    m.insert("feed_id".into(), json!(feed));
+    m
 }
 
 /// The query of `GET /api/feeds/resolve` and `GET /api/feeds/picture`.
 #[nolog]
 pub(crate) fn feed_query(s: Sel<'_>, feed: &str) -> Vec<(&'static str, String)> {
-    let _ = (s, feed);
-    Vec::new()
+    let mut out = selector_query(s);
+    out.push(("feed_id", feed.to_string()));
+    out
 }
 
 /// The query of `GET /api/feeds/subscribers`.
 #[nolog]
 pub(crate) fn subscribers_query(s: Sel<'_>, feed: &str, limit: Option<u32>, cursor: Option<&str>) -> Vec<(&'static str, String)> {
-    let _ = (s, feed, limit, cursor);
-    Vec::new()
+    let mut out = feed_query(s, feed);
+    page_query(&mut out, limit, cursor);
+    out
 }
 
 /// `POST /api/feeds/name`; None clears with an explicit null (K10).
 #[nolog]
 pub(crate) fn name_body(s: Sel<'_>, feed: &str, name: Option<&str>, op: &str) -> Value {
-    let _ = (s, feed, name, op);
-    Value::Null
+    let mut m = base(s, feed);
+    m.insert("name".into(), json!(name));
+    m.insert("op".into(), json!(op));
+    Value::Object(m)
 }
 
 /// `POST /api/feeds/send`.
 #[nolog]
 pub(crate) fn send_body(s: Sel<'_>, r: SendReq<'_>) -> Value {
-    let _ = (s, r);
-    Value::Null
+    let mut m = base(s, r.feed);
+    m.insert("op".into(), json!(r.op));
+    match r.text {
+        Some(Text::Body(b)) => {
+            m.insert("body".into(), json!(b));
+        }
+        Some(Text::Part(id)) => {
+            m.insert("body_part".into(), json!(id));
+        }
+        None => {}
+    }
+    if let Some(p) = r.reply_to {
+        m.insert("reply_to".into(), json!(p));
+    }
+    if !r.files.is_empty() {
+        m.insert("files".into(), json!(r.files));
+    }
+    if let Some(name) = r.create {
+        m.insert("create_if_missing".into(), json!(true));
+        if let Some(n) = name {
+            m.insert("name".into(), json!(n));
+        }
+    }
+    Value::Object(m)
 }
 
 /// `POST /api/feeds/read` (the retry key goes in the header).
 #[nolog]
 pub(crate) fn read_body(s: Sel<'_>, feed: &str, cursor: Option<&str>, unread_only: bool, limit: Option<u32>) -> Value {
-    let _ = (s, feed, cursor, unread_only, limit);
-    Value::Null
+    let mut m = base(s, feed);
+    if let Some(c) = cursor {
+        m.insert("cursor".into(), json!(c));
+    }
+    m.insert("unread_only".into(), json!(unread_only));
+    if let Some(n) = limit {
+        m.insert("limit".into(), json!(n));
+    }
+    Value::Object(m)
 }
 
 /// `POST /api/feeds/subscribe` (the retry key goes in the header). The org's own subscription is `limit: Some(0)`
 /// (A4: one hub subscription with limit 0 while any agent subscribes).
 #[nolog]
 pub(crate) fn subscribe_body(s: Sel<'_>, feed: &str, unread_only: Option<bool>, limit: Option<u32>) -> Value {
-    let _ = (s, feed, unread_only, limit);
-    Value::Null
+    let mut m = base(s, feed);
+    if let Some(u) = unread_only {
+        m.insert("unread_only".into(), json!(u));
+    }
+    if let Some(n) = limit {
+        m.insert("limit".into(), json!(n));
+    }
+    Value::Object(m)
 }
 
 /// `POST /api/feeds/state` (A4 with K28): `if_rev` always, as a decimal string (0 with no state yet); `off`
@@ -448,22 +519,45 @@ pub(crate) fn subscribe_body(s: Sel<'_>, feed: &str, unread_only: Option<bool>, 
 /// refused here.
 #[nolog]
 pub(crate) fn state_body(s: Sel<'_>, feed: &str, op: &str, if_rev: u64, off: bool, listed: Option<bool>) -> Value {
-    let _ = (s, feed, op, if_rev, off, listed);
-    Value::Null
+    let mut m = base(s, feed);
+    m.insert("op".into(), json!(op));
+    m.insert("if_rev".into(), json!(if_rev.to_string()));
+    if off {
+        m.insert("mode".into(), json!("off"));
+    }
+    if let Some(l) = listed {
+        m.insert("listed".into(), json!(l));
+    }
+    Value::Object(m)
 }
 
 /// `POST /api/feeds/delivery` (A4 with K5): `rev` and `cursor` always, an empty cursor at the subscription's start.
 #[nolog]
 pub(crate) fn delivery_body(s: Sel<'_>, feed: &str, rev: u64, cursor: &str, limit: Option<u32>) -> Value {
-    let _ = (s, feed, rev, cursor, limit);
-    Value::Null
+    let mut m = base(s, feed);
+    m.insert("rev".into(), json!(rev.to_string()));
+    m.insert("cursor".into(), json!(cursor));
+    if let Some(n) = limit {
+        m.insert("limit".into(), json!(n));
+    }
+    Value::Object(m)
 }
 
 /// `POST /api/feeds/mark_read` (A4 with K9): exact ids (1 to 100) and/or `through`, and/or `inspected`.
 #[nolog]
 pub(crate) fn mark_read_body(s: Sel<'_>, feed: &str, op: &str, ids: &[String], through: Option<u64>, inspected: bool) -> Value {
-    let _ = (s, feed, op, ids, through, inspected);
-    Value::Null
+    let mut m = base(s, feed);
+    m.insert("op".into(), json!(op));
+    if !ids.is_empty() {
+        m.insert("ids".into(), json!(ids));
+    }
+    if let Some(t) = through {
+        m.insert("through".into(), json!(t.to_string()));
+    }
+    if inspected {
+        m.insert("inspected".into(), json!(true));
+    }
+    Value::Object(m)
 }
 
 #[cfg(test)]
