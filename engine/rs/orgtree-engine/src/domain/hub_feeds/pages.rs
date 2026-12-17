@@ -144,5 +144,39 @@ pub(crate) async fn fill(e: &Engine, org: i64, h: &Hub, feed: i64, slug: &str, t
     }
 }
 
+/// What a per-agent page asks of the store: `before` an exclusive upper boundary (None: from the newest).
+#[derive(Clone, Debug)]
+pub(crate) struct Ask {
+    pub before: Option<i64>,
+    pub unread_only: bool,
+    pub limit: i64,
+    pub ours: bool,
+}
+
+/// One agent's page from the store (A3's selection and counts, the agent's own marks).
+#[derive(Clone, Debug)]
+pub(crate) struct Selected {
+    /// oldest first, `read` the agent's state before
+    pub posts: Vec<super::Post>,
+    pub more: u64,
+    pub more_unread: super::Unread,
+    /// exactly when `before` was given
+    pub newer: Option<u64>,
+    pub newer_unread: Option<super::Unread>,
+    /// the exclusive boundary the next older page starts from
+    pub before: Option<i64>,
+    /// the skip to older unread posts (an ordinary read only): an exclusive boundary just above the nearest older
+    /// unread post
+    pub unread_at: Option<i64>,
+}
+
+/// The agent's page within what the store covers (`cover`), selected and counted from the agent's own marks; marks
+/// nothing.
+#[logged]
+pub(crate) async fn select<C: tokio_postgres::GenericClient + Sync>(c: &C, feed: i64, agent: i64, a: &Ask, cover: &Cover) -> Result<Selected> {
+    let _ = (c, feed, agent, a, cover);
+    Ok(Selected { posts: Vec::new(), more: 0, more_unread: super::Unread::Exact(0), newer: None, newer_unread: None, before: None, unread_at: None })
+}
+
 #[cfg(test)]
 mod tests;

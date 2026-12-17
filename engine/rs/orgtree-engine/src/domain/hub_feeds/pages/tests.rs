@@ -138,3 +138,107 @@ async fn fill_stops_after_eight_pages() {
     let below: Option<String> = w.c.query_one("SELECT below_cursor FROM ot.hub_feed_coverage WHERE feed_id = $1", &[&f]).await.unwrap().get(0);
     assert_eq!(below.as_deref(), Some("B93"));
 }
+
+/// Feed `build`: posts `seqs` stored (ours where listed, replies as given), covered from `lo` up with `more` below.
+#[nolog]
+async fn store(w: &crate::domain::hub_feeds::rights_tests::World, seqs: &[i64], ours: &[i64], replies: &[(i64, i64)], lo: i64, more: i64) -> i64 {
+    let f: i64 = w
+        .c
+        .query_one("INSERT INTO ot.hub_feeds (org_id, hub, hub_id, slug) VALUES ($1, 'h1', 'x', 'build') RETURNING id", &[&w.org])
+        .await
+        .unwrap()
+        .get(0);
+    for s in seqs {
+        let reply: Option<String> = replies.iter().find(|r| r.0 == *s).map(|r| format!("p{}", r.1));
+        w.c.execute(
+            "INSERT INTO ot.hub_feed_posts (feed_id, seq, post_id, from_addr, at, body, reply_to, ours) VALUES ($1, $2, 'p' || $2::text, 'bob.1', now(), 'b', $3, $4)",
+            &[&f, s, &reply, &ours.contains(s)],
+        )
+        .await
+        .unwrap();
+    }
+    let hi = seqs.iter().copied().max().unwrap_or(0);
+    w.c.execute("INSERT INTO ot.hub_feed_coverage (feed_id, lo, hi, below_more, scope_gen) VALUES ($1, $2, $3, $4, 0)", &[&f, &lo, &hi, &more]).await.unwrap();
+    f
+}
+
+#[nolog]
+async fn read_runs(w: &crate::domain::hub_feeds::rights_tests::World, f: i64, agent: i64, runs: &[(i64, i64)]) {
+    for (lo, hi) in runs {
+        w.c.execute("INSERT INTO ot.hub_feed_marks (feed_id, agent_id, lo, hi) VALUES ($1, $2, $3, $4)", &[&f, &agent, lo, hi]).await.unwrap();
+    }
+}
+
+#[nolog]
+fn seqs(s: &Selected) -> Vec<u64> {
+    s.posts.iter().map(|p| p.seq).collect()
+}
+
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn the_unread_pages_of_the_contract_example_for_one_agent() {
+    // A3: "With only 4, 8 and 10 unread out of ten, limit 2 returns 8 and 10, with more=7, more_unread=1 and a
+    // cursor. ... the next unread page returns 4 with more=3, more_unread=0, newer=6 and newer_unread=0."
+    let w = crate::domain::hub_feeds::rights_tests::world(json!({})).await;
+    let f = store(&w, &(1..=10).collect::<Vec<_>>(), &[], &[], 1, 0).await;
+    let (front, plain) = (w.ids["front"], w.ids["plain"]);
+    read_runs(&w, f, front, &[(1, 3), (5, 7), (9, 9)]).await;
+    let cover = covered(&w.c, f, 10).await.unwrap().unwrap();
+    let s = select(&w.c, f, front, &Ask { before: None, unread_only: true, limit: 2, ours: false }, &cover).await.unwrap();
+    assert_eq!(seqs(&s), vec![8, 10], "oldest first");
+    assert!(s.posts.iter().all(|p| !p.read), "the agent's state before");
+    assert_eq!((s.more, s.more_unread.clone(), s.before, s.newer, s.newer_unread.clone()), (7, Unread::Exact(1), Some(8), None, None));
+    // the read wrapper marks what it returned; here by hand
+    read_runs(&w, f, front, &[(8, 8), (10, 10)]).await;
+    let s = select(&w.c, f, front, &Ask { before: Some(8), unread_only: true, limit: 2, ours: false }, &cover).await.unwrap();
+    assert_eq!(seqs(&s), vec![4]);
+    assert_eq!((s.more, s.more_unread.clone(), s.newer, s.newer_unread.clone()), (3, Unread::Exact(0), Some(6), Some(Unread::Exact(0))));
+    assert_eq!(s.before, Some(4), "more > 0: a continuation");
+    // another agent's marks are its own: plain has read nothing
+    let s = select(&w.c, f, plain, &Ask { before: None, unread_only: true, limit: 2, ours: false }, &cover).await.unwrap();
+    assert_eq!((seqs(&s), s.more_unread.clone()), (vec![9, 10], Unread::Exact(8)));
+    // nothing left unread: an empty page, no continuation
+    read_runs(&w, f, front, &[(4, 4)]).await;
+    let s = select(&w.c, f, front, &Ask { before: None, unread_only: true, limit: 2, ours: false }, &cover).await.unwrap();
+    assert_eq!((seqs(&s), s.more, s.more_unread.clone(), s.before), (vec![], 0, Unread::Exact(0), None));
+}
+
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn an_ordinary_read_offers_the_skip_to_older_unread() {
+    // A3: the page begins at 41, post 40 is read and the nearest older unread post is 37: B41 and U37 (a boundary
+    // just above 37); if 40 itself is unread, only the normal continuation
+    let w = crate::domain::hub_feeds::rights_tests::world(json!({})).await;
+    let f = store(&w, &(30..=45).collect::<Vec<_>>(), &[], &[], 30, 29).await;
+    let front = w.ids["front"];
+    read_runs(&w, f, front, &[(38, 40)]).await;
+    let cover = covered(&w.c, f, 45).await.unwrap().unwrap();
+    let s = select(&w.c, f, front, &Ask { before: None, unread_only: false, limit: 5, ours: false }, &cover).await.unwrap();
+    assert_eq!(seqs(&s), vec![41, 42, 43, 44, 45]);
+    assert_eq!((s.before, s.unread_at), (Some(41), Some(38)));
+    assert_eq!(s.more, 11 + 29, "the stored ones under the page and the hub's count under the coverage");
+    assert!(matches!(s.more_unread, Unread::Unavailable(_)), "the store does not reach the bottom: unavailable, never guessed");
+    let w2 = crate::domain::hub_feeds::rights_tests::world(json!({})).await;
+    let f = store(&w2, &(30..=45).collect::<Vec<_>>(), &[], &[], 1, 0).await;
+    read_runs(&w2, f, w2.ids["front"], &[(38, 39)]).await;
+    let cover = covered(&w2.c, f, 45).await.unwrap().unwrap();
+    let s = select(&w2.c, f, w2.ids["front"], &Ask { before: None, unread_only: false, limit: 5, ours: false }, &cover).await.unwrap();
+    assert_eq!((s.before, s.unread_at), (Some(41), None), "40 is unread: only the normal continuation");
+    assert_eq!(s.more_unread, Unread::Exact(9), "30..37 and 40");
+}
+
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn ours_is_the_org_s_own_posts_and_the_replies_to_them() {
+    let w = crate::domain::hub_feeds::rights_tests::world(json!({})).await;
+    let f = store(&w, &[50, 51, 52, 53], &[50], &[(51, 50), (53, 52)], 1, 0).await;
+    w.c.execute("UPDATE ot.hub_feed_posts SET hidden = true WHERE feed_id = $1 AND seq = 52", &[&f]).await.unwrap();
+    let cover = covered(&w.c, f, 53).await.unwrap().unwrap();
+    let s = select(&w.c, f, w.ids["front"], &Ask { before: None, unread_only: false, limit: 10, ours: true }, &cover).await.unwrap();
+    assert_eq!(seqs(&s), vec![50, 51]);
+    let s = select(&w.c, f, w.ids["front"], &Ask { before: None, unread_only: false, limit: 10, ours: false }, &cover).await.unwrap();
+    assert_eq!(seqs(&s), vec![50, 51, 53], "a hidden post is not shown");
+}
