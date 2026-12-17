@@ -63,7 +63,9 @@ function Composer({ candidates }: { candidates: MentionCandidate[] }) {
   const [text, setText] = useState('')
   const box = useRef<HTMLTextAreaElement | null>(null)
   const mentions = useAgentMentions({ value: text, onChange: setText, inputRef: box, candidates, org: 'acme' })
-  return <div><textarea className="fake-composer" ref={box} value={text} onChange={e => setText(e.target.value)}
+  // wired as the desk's composer is (desk.tsx): every change, selection, click and key release tells the list the caret
+  return <div><textarea className="fake-composer" ref={box} value={text} onChange={e => { setText(e.target.value); mentions.syncCaret() }}
+    onSelect={mentions.syncCaret} onClick={mentions.syncCaret} onKeyUp={mentions.syncCaret}
     onKeyDown={e => { mentions.onKeyDown(e) }} />{mentions.menu}</div>
 }
 async function mount(t: TestContext, candidates: MentionCandidate[] = []) {
@@ -78,6 +80,8 @@ async function typeInto(box: HTMLTextAreaElement, value: string, caret = value.l
     box.focus()
     box.setSelectionRange(caret, caret)
     box.dispatchEvent(new window.Event('select', { bubbles: true }))
+    // the caret moved as a person moves it, with an arrow key: its release tells the list
+    box.dispatchEvent(new window.KeyboardEvent('keyup', { key: 'ArrowLeft', bubbles: true }))
     await flush(6)
   })
   for (let i = 0; i < 4; i++) await inAct(async () => { await flush(4) })
