@@ -1,0 +1,48 @@
+//! A known item the engine cannot read is never dropped silently (lead review 2026-12-17 m384fcf8fc57f): a post
+//! or a withdrawal that doesn't parse is reported beside the page with what of it could be read, so the intake logs
+//! it and its range is not claimed as covered. A change of a kind the engine doesn't know is skipped (A7).
+use serde_json::json;
+
+use super::*;
+
+#[test]
+#[nolog]
+fn a_delivery_reports_the_known_changes_it_could_not_read() {
+    let d = parse_delivery(&json!({"changes":[
+            {"type":"post","post":{"id":"p9","seq":"9","from":"a.1","at":"2026-12-17T11:10:00Z","body":"b"}},
+            {"type":"post","post":{"id":"p12","seq":"12","from":"a.1"}},
+            {"type":"post","post":{"seq":"13"}},
+            {"type":"post"},
+            {"type":"removed","post":{"seq":"8","removed":true}},
+            {"type":"reactions","reactions":[]},
+            {"type":"typing"},
+            {"other":1}
+        ],"cursor":"M21","more":false}))
+    .expect("a delivery page");
+    assert_eq!(d.changes.len(), 1, "{:?}", d.changes);
+    assert_eq!(
+        d.unreadable,
+        vec![
+            Unreadable { kind: "post", id: Some("p12".into()), seq: Some(12) },
+            Unreadable { kind: "post", id: None, seq: Some(13) },
+            Unreadable { kind: "post", id: None, seq: None },
+            Unreadable { kind: "removed", id: None, seq: Some(8) },
+            Unreadable { kind: "reactions", id: None, seq: None },
+        ],
+        "an unknown kind is skipped, a known one that doesn't parse is reported"
+    );
+}
+
+#[test]
+#[nolog]
+fn a_page_reports_the_posts_it_could_not_read() {
+    let p = parse_page(&json!({"posts":[
+            {"id":"p41","seq":"41","from":"a.1","at":"2026-12-17T11:10:00Z","body":"b"},
+            {"id":"p42","seq":"42","from":"a.1","body":"no time"}
+        ],"more":"0","more_unread":"0"}))
+    .expect("a page");
+    assert_eq!(p.posts.len(), 1);
+    assert_eq!(p.unreadable, vec![Unreadable { kind: "post", id: Some("p42".into()), seq: Some(42) }]);
+    // a whole page reads nothing as unreadable
+    assert!(parse_page(&json!({"posts":[],"more":0,"more_unread":0})).unwrap().unreadable.is_empty());
+}

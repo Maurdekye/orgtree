@@ -105,6 +105,18 @@ pub(crate) struct WPage {
     pub newer_unread: Option<u64>,
     pub before_cursor: Option<String>,
     pub unread_cursor: Option<String>,
+    /// posts of the page that could not be read (never dropped silently)
+    pub unreadable: Vec<Unreadable>,
+}
+
+/// A known item of an answer that could not be read, with what of it could: the intake logs it with its feed, and
+/// its range is never claimed as covered, so a later read fetches it again (lead review m384fcf8fc57f).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Unreadable {
+    /// `post`, `removed` or `reactions`
+    pub kind: &'static str,
+    pub id: Option<String>,
+    pub seq: Option<u64>,
 }
 
 /// One change of `delivery` (A4, P4).
@@ -125,6 +137,8 @@ pub(crate) struct WDelivery {
     pub more: bool,
     pub reset: bool,
     pub truncated: bool,
+    /// known changes that could not be read (an unknown kind is skipped, A7)
+    pub unreadable: Vec<Unreadable>,
 }
 
 /// The answer of `resolve` (A3).
@@ -263,6 +277,7 @@ pub(crate) fn parse_page(v: &Value) -> Option<WPage> {
         newer_unread: dec(&v["newer_unread"]),
         before_cursor: text(&v["before_cursor"]).filter(|s| !s.is_empty()),
         unread_cursor: text(&v["unread_cursor"]).filter(|s| !s.is_empty()),
+        unreadable: Vec::new(),
     })
 }
 
@@ -291,6 +306,7 @@ pub(crate) fn parse_delivery(v: &Value) -> Option<WDelivery> {
         more: v["more"].as_bool().unwrap_or(false) || truncated,
         reset: v["reset"].as_bool().unwrap_or(false),
         truncated,
+        unreadable: Vec::new(),
     })
 }
 
@@ -647,3 +663,5 @@ mod wire_tests;
 mod request_tests;
 #[cfg(test)]
 mod call_tests;
+#[cfg(test)]
+mod unreadable_tests;
