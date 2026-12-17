@@ -19,7 +19,8 @@ import type { TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { findRefs, parseRef, scanRefs } from '../../../../packages/contracts/reference-tokens'
 import { RefChip, refToken, resolveRef } from '../src/canvas/reflinks'
-import { linkifyRefs } from '../src/canvas/refmd'
+import { linkifyRefs, RefMdBody } from '../src/canvas/refmd'
+import { md } from '../src/canvas/shared'
 import type { RefWorld } from '../src/canvas/reflinks'
 import {
   feedHubPart, feedMention, feedMenuEntries, feedRefAnswer, hubchatFeedLink, matchFeedHashQuery, openFeedRef, resetHubFeeds, resolveFeedHub,
@@ -399,4 +400,22 @@ test('§11 the chip carries the feed\'s picture, fetched once and checked agains
   feedRefAnswer('acme', ref)
   await settle()
   assert.equal(asked.filter(u => u.pathname.endsWith('/feeds/picture')).length, before, 'fetched once per revision')
+})
+
+test('§12 a Markdown body redraws its feed chips when the store learns the feed (its name, a lookup, a picture)', async (t: TestContext) => {
+  resetHubFeeds()
+  t.after(() => resetHubFeeds())
+  const world: RefWorld = { org: 'acme', feed: (x) => feedRefAnswer('acme', x) }
+  const view = await mountView(<RefMdBody html={md('see @feed:96f6f426/shop-app now')} world={world} onOpen={() => {}} />, (el) => el)
+  t.after(() => view.unmount())
+  await settle()
+  assert.equal(view.el.querySelector('.ref-chip.ref-feed.ref-ready'), null, 'nothing known yet: not ready')
+  // the org's feeds arrive (the pushed record, a lookup answer or a picture all reach the store the same way)
+  await inAct(async () => {
+    setHubFeeds('acme', { feeds: [feedRow()], hubs: [{ id: 'h1', hub_id: HUB_A, name: 'Studio', features: ['feeds'] }] })
+  })
+  await settle()
+  const chip = view.el.querySelector<HTMLElement>('.ref-chip.ref-feed.ref-ready')
+  assert.ok(chip, 'the chip is ready without anything else redrawing the body')
+  assert.equal(chip!.querySelector('.feed-chip-name')?.textContent, 'Shop app')
 })
