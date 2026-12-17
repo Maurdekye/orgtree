@@ -599,15 +599,17 @@ impl Hub {
     /// A GET of a feed route with its query.
     #[nolog]
     pub(crate) fn get(&self, client: &reqwest::Client, path: &str, query: &[(&'static str, String)]) -> reqwest::RequestBuilder {
-        let _ = (path, query);
-        client.get(&self.addr)
+        client.get(format!("{}{path}", self.addr)).query(query).timeout(TIMEOUT).header("X-Org-Auth", &self.auth)
     }
 
     /// A JSON POST of a feed route, with the retry key in `Idempotency-Key` for read and subscribe.
     #[nolog]
     pub(crate) fn post(&self, client: &reqwest::Client, path: &str, body: &Value, key: Option<&str>) -> reqwest::RequestBuilder {
-        let _ = (path, body, key);
-        client.post(&self.addr)
+        let req = client.post(format!("{}{path}", self.addr)).timeout(TIMEOUT).header("X-Org-Auth", &self.auth).json(body);
+        match key {
+            Some(k) => req.header(IDEMPOTENCY_KEY, k),
+            None => req,
+        }
     }
 }
 
@@ -622,8 +624,21 @@ pub(crate) enum Answer {
 /// (a body that isn't JSON leaves the status's default code).
 #[nolog]
 pub(crate) async fn answer(resp: reqwest::Response) -> anyhow::Result<Answer> {
-    let _ = resp;
-    anyhow::bail!("feeds: answers are not read yet")
+    use futures::StreamExt;
+    let status = resp.status().as_u16();
+    anyhow::ensure!(resp.content_length().is_none_or(|n| n <= MAX_ANSWER_BYTES as u64), "feeds: the hub's answer exceeds {MAX_ANSWER_BYTES} bytes");
+    let mut bytes = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        anyhow::ensure!(bytes.len() + chunk.len() <= MAX_ANSWER_BYTES, "feeds: the hub's answer exceeds {MAX_ANSWER_BYTES} bytes");
+        bytes.extend_from_slice(&chunk);
+    }
+    if status == 200 {
+        let v = serde_json::from_slice::<Value>(&bytes).map_err(|e| anyhow::anyhow!("feeds: the hub's answer is not JSON ({e})"))?;
+        return Ok(Answer::Ok(v));
+    }
+    Ok(Answer::Refused(parse_error(status, &serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))))
 }
 
 #[cfg(test)]
