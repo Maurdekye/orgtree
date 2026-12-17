@@ -438,3 +438,63 @@ fn agy_acp_hook_deny_continues_turn_while_permission_reject_ends_turn() {
     assert!(p2_text.is_empty(), "permission rejection must end the turn immediately without further model output, got: {p2_text:?}");
     assert_eq!(h.close(), 0);
 }
+
+/// The ACP fake logs each tool result with the same verdict fields as the stream-json fake (`agy.rs`): `denied`
+/// for a hook denial, and `expect`/`ok` (and `expect_error`) for a step that names its expected answer. The Unix
+/// agent-tools smoke (`.github/ci/unix/smoke-json.mjs` status-verdict, noshell-verdict) reads them; without them
+/// both Antigravity lanes failed on v4.13.0 once ACP became the default (CI run 50085267648).
+#[test]
+fn agy_acp_tool_results_carry_the_smoke_verdict_fields() {
+    let tmp = TempDir::new("verdict");
+    let fake_dir = tmp.path().join("fake");
+    let ws = tmp.path().join("ws");
+    std::fs::create_dir_all(ws.join(".agents")).unwrap();
+    std::fs::create_dir_all(&fake_dir).unwrap();
+    let agy_exe = copy_as(tmp.path(), "agy");
+    let hook_cmd = if cfg!(windows) {
+        std::fs::write(
+            ws.join(".agents").join("deny-hook.cmd"),
+            "@echo off\r\necho {\"decision\":\"deny\",\"reason\":\"orgtree: no shell rights\"}\r\n",
+        )
+        .unwrap();
+        r#".agents\deny-hook.cmd"#
+    } else {
+        r#"printf '{"decision":"deny","reason":"orgtree: no shell rights"}'"#
+    };
+    std::fs::write(ws.join(".agents").join("hooks.json"), json!({
+        "hooks": { "PreToolUse": [{ "matcher": "run_command", "hooks": [{ "type": "command", "command": hook_cmd }] }] }
+    }).to_string()).unwrap();
+    std::fs::write(fake_dir.join("scenario.json"), json!({
+        "agents": { "a4": { "turns": [{ "match": "verdict-turn", "steps": [
+            { "tool": "run_command", "args": { "CommandLine": "echo hi" } },
+            { "tool": "view_file", "args": { "AbsolutePath": "x" }, "result": "Status recorded: done", "expect": "status recorded" },
+            { "tool": "view_file", "args": { "AbsolutePath": "y" }, "result": "something else", "expect": "status recorded" },
+            { "tool": "view_file", "args": { "AbsolutePath": "z" }, "result": "boom", "is_error": true, "expect_error": true },
+            { "text": "done" }
+        ]}]}}
+    }).to_string()).unwrap();
+
+    let mut h = Harness::spawn(&agy_exe, &["acp", "--dangerously-skip-permissions"], &ws, &fake_dir, "a4");
+    h.send(json!({"jsonrpc":"2.0","id":"1","method":"initialize","params":{"protocolVersion":1}}));
+    let _ = h.recv_for_id("1", Duration::from_secs(2));
+    h.send(json!({"jsonrpc":"2.0","id":"2","method":"session/new","params":{"cwd":ws,"mcpServers":[]}}));
+    let (_, opened) = h.recv_for_id("2", Duration::from_secs(2));
+    let sid = opened["result"]["sessionId"].as_str().unwrap().to_string();
+    h.send(json!({"jsonrpc":"2.0","id":"p1","method":"session/prompt","params":{"sessionId":sid,"prompt":[{"type":"text","text":"verdict-turn"}]}}));
+    let (_, r1) = h.recv_for_id("p1", Duration::from_secs(5));
+    assert_eq!(r1["result"]["stopReason"], "end_turn");
+    assert_eq!(h.close(), 0);
+
+    let log = std::fs::read_to_string(fake_dir.join("log").join("a4.jsonl")).unwrap();
+    let results: Vec<Value> = log.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|v| v["kind"] == "tool_result").collect();
+    assert_eq!(results.len(), 4, "{log}");
+    let denied = &results[0];
+    assert_eq!((denied["tool"].as_str(), denied["is_error"].as_bool(), denied["denied"].as_bool()),
+        (Some("run_command"), Some(true), Some(true)), "a hook denial: {denied}");
+    assert!(denied["text"].as_str().unwrap().contains("denied by pre-tool hook"), "{denied}");
+    assert_eq!((results[1]["ok"].as_bool(), results[1]["expect"].as_str(), results[1]["denied"].as_bool()),
+        (Some(true), Some("status recorded"), Some(false)), "the expected answer, case-insensitive: {}", results[1]);
+    assert_eq!(results[2]["ok"].as_bool(), Some(false), "another answer is not ok: {}", results[2]);
+    assert_eq!((results[3]["ok"].as_bool(), results[3]["expect_error"].as_bool()), (Some(true), Some(true)), "{}", results[3]);
+}
