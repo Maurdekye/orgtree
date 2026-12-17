@@ -509,6 +509,8 @@ fn identity_segments_for_os(i: &Identity, windows: bool) -> (Vec<Segment>, Vec<S
         // Hub threads (USER 2026-12-03 m3bdf028e3871, plan section 5): the rule goes into the org-mailbox part of every
         // top-level agent's, mailbox holder's and weak-link agent's instructions.
         if !trim { s.push_str(THREAD_RULE); }
+        // Feeds (design rev 14 section 6.3): exactly these agents may use a feed, so they alone get its note.
+        s.push_str(FEEDS);
     }
     // Its short form goes into the trimmed instructions, and to every agent with messaging that does not already get the
     // org-mailbox text: a superior without a mailbox link may bind, so it must know how, and the instructions never depend
