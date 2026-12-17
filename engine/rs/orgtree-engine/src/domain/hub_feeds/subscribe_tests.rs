@@ -92,3 +92,48 @@ async fn agents_subscribe_and_the_org_follows() {
     let u = unsubscribe(&w.e, w.org, &me(front, "front"), front, &f).await.unwrap();
     assert_eq!((u.was, u.org_unsubscribed_now), (Mode::Off, false));
 }
+
+/// Lead m3e995b728e92 (4), design 6.2 "with nothing skipped": an agent's starting point never leaves a post on no
+/// page. The first subscriber: a post that came between its resolve (H0 = 10) and the hub's boundary taken by the
+/// org's subscription (H1 = 11) raises its start to H1 and is in its subscribing page. A later subscriber: a page
+/// the org's delivery stored above this call's resolve (the store's head 12, resolve still 10) starts it there.
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn the_starting_point_skips_nothing() {
+    let w = rights_tests::world(json!({ "org_inbox_multi_holder": true })).await;
+    w.grant("front", "@extern").await;
+    w.grant("plain", "@extern").await;
+    // post 11 arrives while the org subscribes: resolve said 10, the hub's boundary is 11
+    let state = Arc::new(Mutex::new((json!({ "mode": "off", "listed": false, "rev": "1" }), 10u64)));
+    let st = state.clone();
+    let hub = fake_hub::start(Arc::new(move |method: &str, path: &str, _b: &Value| match (method, path) {
+        ("GET", p) if p.starts_with("/api/feeds/resolve") => {
+            let (s, head) = st.lock().unwrap().clone();
+            (200, json!({ "feed": { "id": "build", "state": s }, "head": head.to_string(), "changes": "M1" }))
+        }
+        ("POST", "/api/feeds/read") => (200, json!({ "posts": (1..=11).map(wpost).collect::<Vec<_>>(), "more": "0", "more_unread": "0" })),
+        ("POST", "/api/feeds/subscribe") => {
+            *st.lock().unwrap() = (json!({ "mode": "subscribe", "listed": true, "rev": "2", "start": "11" }), 11);
+            (200, json!({ "posts": [], "more": "0", "more_unread": "0" }))
+        }
+        ("POST", "/api/feeds/delivery") => (200, json!({ "changes": [], "cursor": "M2", "more": false })),
+        _ => (404, json!({ "code": "feed_not_found", "detail": "no route" })),
+    }))
+    .await;
+    fake_hub::connect(&w.e, w.org, "h1", &hub.url, "us.9");
+    let f = FeedRef { hub: "h1".into(), hub_id: fake_hub::HUB_ID.into(), slug: "build".into() };
+    let (front, plain) = (w.ids["front"], w.ids["plain"]);
+    async fn start(c: &tokio_postgres::Client, agent: i64) -> i64 {
+        c.query_one("SELECT start FROM ot.hub_feed_agent_subs WHERE agent_id = $1 AND ended_at IS NULL", &[&agent]).await.unwrap().get(0)
+    }
+
+    let s = subscribe(&w.e, w.org, &Actor::Agent { id: front, name: "front".into() }, front, &f, SubscribeArgs::default()).await.unwrap();
+    assert_eq!(start(&w.c, front).await, 11, "raised to the hub's boundary");
+    assert_eq!(s.page.posts.iter().map(|p| p.seq).collect::<Vec<_>>(), (1..=11).collect::<Vec<u64>>(), "post 11 is in the subscribing page");
+
+    // the org's delivery stored post 12 (the store's head) after the resolve of plain's call, which still says 11
+    w.c.execute("UPDATE ot.hub_feeds SET head = 12 WHERE org_id = $1 AND slug = 'build'", &[&w.org]).await.unwrap();
+    subscribe(&w.e, w.org, &Actor::User, plain, &f, SubscribeArgs { limit: Some(0), ..SubscribeArgs::default() }).await.unwrap();
+    assert_eq!(start(&w.c, plain).await, 12, "no page can have missed it: its start is the store's head");
+}
