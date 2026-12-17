@@ -378,14 +378,22 @@ async fn join(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Result<()> {
         .filter(|hd| hd.feed.state.subscribed)
         .ok_or_else(|| anyhow::anyhow!("feeds: {slug} on {hub_row} was subscribed, but resolve shows no subscription"))?;
     {
-        let c = e.db.get().await?;
-        c.execute(
+        let mut c = e.db.get().await?;
+        let tx = c.transaction().await?;
+        let boundary = hd.feed.state.start.map(|s| s as i64);
+        tx.execute(
             "UPDATE ot.hub_feed_org_subs SET state = 'on', start = $2, rev = $3, delivery_cursor = '', key = NULL, reset_pending = false, changed_at = now()
               WHERE feed_id = $1 AND state = 'joining'",
-            &[&feed, &hd.feed.state.start.map(|s| s as i64), &hd.feed.state.rev.to_string()],
+            &[&feed, &boundary, &hd.feed.state.rev.to_string()],
         )
         .await?;
-        remember(&**c, feed, &hd).await?;
+        // a post between an agent's resolve and this boundary is on no delivery page: the starts of the feed's live
+        // subscriptions rise to the boundary (nobody has had a delivery yet; design 6.2, lead m3e995b728e92)
+        if let Some(b) = boundary {
+            tx.execute("UPDATE ot.hub_feed_agent_subs SET start = greatest(start, $2) WHERE feed_id = $1 AND ended_at IS NULL", &[&feed, &b]).await?;
+        }
+        remember(&tx, feed, &hd).await?;
+        tx.commit().await?;
     }
     hub_feeds::changed(e, org);
     drain(e, org, feed).await?;

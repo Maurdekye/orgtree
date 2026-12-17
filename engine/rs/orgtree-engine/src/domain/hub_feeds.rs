@@ -1043,10 +1043,15 @@ pub async fn subscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor
             return Ok(Subscribed { page, wake, was, org_subscribed_now: false });
         }
         let wake = a.wake.unwrap_or(true);
-        // the starting point: a fresh H from resolve, even while the org already is subscribed (A4 "Orgtree")
+        // the starting point: a fresh H from resolve, even while the org already is subscribed (A4 "Orgtree"), or
+        // the store's head when a delivery page committed above it meanwhile: under the org subscription's row lock
+        // (the one a page's transaction holds), so no page can be between them (design 6.2, lead m3e995b728e92)
+        tx.execute("SELECT 1 FROM ot.hub_feed_org_subs WHERE feed_id = $1 FOR UPDATE", &[&o.feed]).await?;
+        let stored: i64 = tx.query_one("SELECT coalesce(head, 0) FROM ot.hub_feeds WHERE id = $1", &[&o.feed]).await?.get(0);
+        let start = o.head.max(stored);
         tx.execute(
             "INSERT INTO ot.hub_feed_agent_subs (org_id, feed_id, agent_id, wake, start) VALUES ($1, $2, $3, $4, $5)",
-            &[&org, &o.feed, &agent_id, &wake, &o.head],
+            &[&org, &o.feed, &agent_id, &wake, &start],
         )
         .await?;
         // the org's one hub subscription: joined now, or kept on while it was about to leave
@@ -1067,7 +1072,17 @@ pub async fn subscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor
             tracing::warn!(org, feed = %f.slug, error = %format!("{err:#}"), "feeds: the org's subscription waits for the next pass");
         }
     }
-    // the subscribing page: the agent's own history up to H, as `read` selects it; never newer nor the shortcut
+    // the subscribing page: the agent's own history up to its start as it is now (the org's subscription may have
+    // raised it to the hub's boundary), as `read` selects it; never newer nor the shortcut
+    let start: i64 = e
+        .db
+        .get()
+        .await?
+        .query_opt("SELECT start FROM ot.hub_feed_agent_subs WHERE feed_id = $1 AND agent_id = $2 AND ended_at IS NULL", &[&o.feed, &agent_id])
+        .await?
+        .map(|r| r.get(0))
+        .unwrap_or(o.head);
+    let o = Opened { head: start.max(o.head), ..o };
     let ask = pages::Ask { before: Some(o.head + 1), unread_only: a.unread_only.unwrap_or(true), limit, ours: false, incoming: false };
     let mut page = agent_page(e, org, agent_id, &o, f, &ask).await?;
     page.newer = None;
