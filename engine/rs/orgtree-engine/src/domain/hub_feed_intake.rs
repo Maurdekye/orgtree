@@ -348,6 +348,7 @@ async fn join(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Result<()> {
         .await?;
         remember(&**c, feed, &hd).await?;
     }
+    hub_feeds::changed(e, org);
     drain(e, org, feed).await?;
     Ok(())
 }
@@ -409,6 +410,9 @@ async fn left(e: &Engine, feed: i64) -> Result<()> {
         .await?;
     if again == 0 {
         c.execute("DELETE FROM ot.hub_feed_org_subs WHERE feed_id = $1 AND state = 'leaving'", &[&feed]).await?;
+    }
+    if let Some(org) = c.query_opt("SELECT org_id FROM ot.hub_feeds WHERE id = $1", &[&feed]).await?.map(|r| r.get::<_, i64>(0)) {
+        hub_feeds::changed(e, org);
     }
     Ok(())
 }
@@ -592,6 +596,10 @@ pub(crate) async fn drain(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Re
     } else {
         // more is waiting: the feed stays due, and the next pass goes on from its cursor
         e.db.get().await?.execute("UPDATE ot.hub_feed_org_subs SET due_at = coalesce(due_at, now()) WHERE feed_id = $1", &[&feed]).await?;
+    }
+    if out.pages > 0 || !ended.is_empty() {
+        // the feed's newest time, its subscribers or its name may have changed
+        hub_feeds::changed(e, org);
     }
     for (agent, f) in &ended {
         crate::domain::hub_feed_events::unsubscribed(e, org, *agent, f, hub_feeds::RIGHT_LOST).await;

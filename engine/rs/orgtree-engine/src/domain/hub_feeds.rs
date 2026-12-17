@@ -247,6 +247,9 @@ pub async fn require(e: &Arc<Engine>, org: i64, agent_id: i64, need: Need) -> Re
             _ => Vec::new(),
         };
         tx.commit().await?;
+        if !ended.is_empty() {
+            changed(e, org);
+        }
         for f in &ended {
             crate::domain::hub_feed_events::unsubscribed(e, org, agent_id, f, RIGHT_LOST).await;
         }
@@ -801,6 +804,7 @@ pub(crate) async fn agent_page(e: &Arc<Engine>, org: i64, agent_id: i64, o: &Ope
         tx.execute("UPDATE ot.hub_feeds SET inspected_at = now() WHERE id = $1", &[&o.feed]).await?;
         tx.commit().await?;
     }
+    changed(e, org);
     let (unread_cursor, unread_cursor_why) = match (&sel.more_unread, ask.unread_only) {
         (_, true) => (None, None),
         (Unread::Unavailable(why), false) => (None, Some(why.clone())),
@@ -855,6 +859,7 @@ pub async fn subscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor
             }
             tx.commit().await?;
             if wake != old {
+                changed(e, org);
                 crate::domain::hub_feed_events::wake_changed(e, org, agent_id, f, wake).await;
             }
             let was = if old { Mode::Wakeful } else { Mode::Passive };
@@ -889,6 +894,7 @@ pub async fn subscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor
         tx.commit().await?;
         (Mode::Off, wake, joined)
     };
+    changed(e, org);
     crate::domain::hub_feed_events::subscribed(e, org, agent_id, f, wake).await;
     if joined {
         if let Err(err) = crate::domain::hub_feed_intake::settle(e, org).await {
@@ -937,6 +943,7 @@ pub async fn unsubscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Act
         tx.commit().await?;
         (was, leaving)
     };
+    changed(e, org);
     crate::domain::hub_feed_events::unsubscribed(e, org, agent_id, f, "unsubscribed").await;
     if leaving {
         if let Err(err) = crate::domain::hub_feed_intake::settle(e, org).await {
@@ -964,6 +971,12 @@ pub async fn subscribers(e: &Arc<Engine>, org: i64, agent_id: Option<i64>, f: &F
         .collect();
     let count = crate::net::feeds::dec(&v["count"]).unwrap_or(items.len() as u64);
     Ok(SubscribersPage { items, count, next: text(&v["next"]) })
+}
+
+/// The org's feed rows changed (`org_inbox.feeds`, interface 5.1): the desktop's group is sent again.
+#[nolog]
+pub(crate) fn changed(e: &Engine, org: i64) {
+    crate::changes::notify_id(e, org, vec![crate::changes::Change::OrgInbox]);
 }
 
 /// The hub for a call on a feed the org names: connected, with feeds, and the hub the reference names.
@@ -1160,6 +1173,7 @@ pub async fn send(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, a: Send
         tx.commit().await?;
         feed
     };
+    changed(e, org);
     let mut out = SendResult {
         post_id: sent.post_id.clone(),
         seq: sent.seq,
@@ -1342,6 +1356,7 @@ pub async fn set_name(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, nam
             .await?
             .execute("UPDATE ot.hub_feeds SET name = $2, name_by = $3, name_at = $4 WHERE id = $1 AND (name_at IS NULL OR name_at <= $4)", &[&feed, &out.name, &out.by, &out.at])
             .await?;
+        changed(e, org);
     }
     Ok(out)
 }
