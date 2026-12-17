@@ -8,6 +8,8 @@
 //   §3 the feed's subscribers on the hub, with their count
 //   §4 the controls: subscribe an agent (only those that may), change the wake choice, unsubscribe; a refusal says why
 //   §5 a cut post shows whole on request (P1); opening the window at a feed selects it
+//   §6 a post's text is authored prose: Markdown through RefMdBody, as a mail body (spec R1; @coordinator-opus
+//      2026-12-17 23:06Z), its feed mention a live chip
 //
 // Run: ORGTREE_TEST_DEPS=S:\orgtree\orgtree\package.json node apps/desktop/renderer/tests/run.mjs feedstab
 import { flush, inAct, mountView } from './harness'
@@ -43,7 +45,7 @@ const POSTS_NEW = { posts: [
     reply_to: { id: 'p7', quote: 'Checkout tests are ready.' }, reactions: [], files: [{ id: 'f1', name: 'log.txt', mime: 'text/plain', bytes: '2048' }],
     ours: true, agent: 'scout' },
   { id: 'p9', seq: '9', sender: 'acme.home.a1b2c3', at: '2026-12-17T10:06:00Z', body: '', removed: true, reactions: [], files: [], ours: true, agent: 'quill' },
-  { id: 'p10', seq: '10', sender: 'acme.home.a1b2c3', at: '2026-12-17T10:07:00Z', body: 'From the old install.', removed: false, reactions: [], files: [],
+  { id: 'p10', seq: '10', sender: 'acme.home.a1b2c3', at: '2026-12-17T10:07:00Z', body: 'From the **old** install; notes in @feed:96f6f426/release-notes.', removed: false, reactions: [], files: [],
     ours: true, agent_unrecorded: true },
   { id: 'p11', seq: '11', sender: 'shlomi.11abcd', at: '2026-12-17T10:08:00Z', body: 'x'.repeat(200), body_bytes: '90000', removed: false, reactions: [], files: [], ours: false },
 ], more: 6, before_cursor: 'B7' }
@@ -188,4 +190,17 @@ test('§5 a cut post shows whole on request; opening the window at a feed select
   await settle()
   assert.ok(asked.some(a => a.startsWith('/api/orgs/acme/org_inbox/feeds/body?') && a.includes('post=p11')))
   assert.equal(cut.querySelector('.org-feed-body')?.textContent?.length, 90000)
+})
+
+test('§6 a post\'s text renders as Markdown through RefMdBody, its feed mention a live chip', async t => {
+  engine(t)
+  const { el } = await mount(t, { open: { hub: 'h1', slug: 'shop-app', seq: 1 } })
+  const body = el.querySelector<HTMLElement>('.org-feed-post[data-post="p10"] .org-feed-body')!
+  assert.ok(body, 'the post has a body')
+  assert.ok(body.querySelector('.md'), 'the body is a Markdown body (.md), as mail\'s')
+  assert.equal(body.querySelector('strong')?.textContent, 'old', '**old** is bold')
+  assert.ok(!/\*\*/.test(body.textContent ?? ''), 'no Markdown marks left as text')
+  const chip = body.querySelector<HTMLElement>('.ref-chip.ref-feed.ref-ready')
+  assert.ok(chip, 'the feed mention is a live chip')
+  assert.match(chip!.textContent ?? '', /release-notes/)
 })
