@@ -192,6 +192,12 @@ struct Written {
 /// (lead mdb0eb853db36, question 1 (a)). Under Org Do not disturb or a closed mailbox nothing is taken: the rows wait
 /// (design 6.2, "Org Do not disturb holds feed digests like other outside mail").
 #[logged]
+/// The kill switch was released (lead K44): the held rows become digests without waking anyone; the agent finds
+/// them at its next turn, as it finds outside mail that arrived under the switch.
+pub async fn pending_without_waking(engine: &std::sync::Arc<crate::engine::Engine>, org: i64) -> anyhow::Result<()> {
+    pending(engine, org).await
+}
+
 pub async fn pending(engine: &std::sync::Arc<crate::engine::Engine>, org: i64) -> anyhow::Result<()> {
     let mut after = None;
     loop {

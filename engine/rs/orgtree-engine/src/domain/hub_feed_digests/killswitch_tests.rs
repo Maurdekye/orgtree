@@ -1,6 +1,7 @@
 //! Lead K44 (2026-12-17 me0c701ad1d4e; design 6.3: the org's gates apply as they do to outside mail): the kill
 //! switch holds feed digests as it holds outside mail. Rows wait under the switch, nothing is taken or dropped,
-//! and they become one digest when it is released. Against the isolated `orginbox_queue_fixture` database:
+//! and they become one digest when it is released, written as mail without waking anyone: the agent finds it at
+//! its next turn, as outside mail that arrived under the switch. Against the isolated `orginbox_queue_fixture` database:
 //! `cargo test -p orgtree-engine --bin orgtree-engine -- --ignored --test-threads=1 domain::hub_feed_digests::killswitch_tests`.
 use serde_json::json;
 
@@ -46,7 +47,10 @@ async fn the_kill_switch_holds_the_rows_and_its_release_makes_one_digest() {
     assert_eq!(w.c.query_one(waiting, &[&front]).await.unwrap().get::<_, i64>(0), 2, "the rows wait: nothing taken, nothing dropped");
 
     w.c.execute("UPDATE ot.orgs SET killswitch = NULL WHERE id = $1", &[&w.org]).await.unwrap();
-    pending(&w.e, w.org).await.unwrap();
-    let body: String = w.c.query_one("SELECT body FROM ot.mail WHERE recipient_agent_id = $1 AND kind = 'feed'", &[&front]).await.expect("one digest after the release").get(0);
+    pending_without_waking(&w.e, w.org).await.unwrap();
+    let r = w.c.query_one("SELECT body, notice FROM ot.mail WHERE recipient_agent_id = $1 AND kind = 'feed'", &[&front]).await.expect("one digest after the release");
+    let (body, notice): (String, bool) = (r.get(0), r.get(1));
     assert!(body.contains("2 new posts") && body.contains("id p1") && body.contains("id p2"), "{body}");
+    assert!(!notice, "a wakeful subscription's digest stays waking mail for the next turn");
+    assert!(w.e.agents.get(front).is_none(), "the release woke nobody: no actor was loaded for the subscriber");
 }
