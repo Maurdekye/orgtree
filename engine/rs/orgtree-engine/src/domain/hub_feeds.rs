@@ -524,6 +524,8 @@ pub async fn view(e: &Arc<Engine>, org: i64, f: &FeedRef, cursor: Option<String>
     Err(not_yet("view"))
 }
 
+/// For an agent already subscribed it changes only the wake choice (`Subscribed::was`); `limit: Some(0)` returns no
+/// posts (the desktop and the user tools, which show none and so mark none read).
 #[logged]
 pub async fn subscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor, agent_id: i64, f: &FeedRef, a: SubscribeArgs) -> Result<Subscribed> {
     let _ = (e, org, by, agent_id, f, a);
@@ -536,10 +538,71 @@ pub async fn unsubscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Act
     Err(not_yet("unsubscribe"))
 }
 
+/// `agent_id` None: the desktop or the user tools (K31), reading for the org as `picture` and `body` do.
 #[logged]
-pub async fn subscribers(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, cursor: Option<String>, limit: Option<u32>) -> Result<SubscribersPage> {
+pub async fn subscribers(e: &Arc<Engine>, org: i64, agent_id: Option<i64>, f: &FeedRef, cursor: Option<String>, limit: Option<u32>) -> Result<SubscribersPage> {
     let _ = (e, org, agent_id, f, cursor, limit);
     Err(not_yet("subscribers"))
+}
+
+/// One feed found by `search`.
+#[derive(Clone, Debug)]
+pub struct SearchItem {
+    pub feed: FeedRef,
+    /// the K18 mention, sized against the org's hubs
+    pub ref_text: String,
+    pub name: Option<String>,
+    pub picture: Option<PictureMeta>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SearchPage {
+    pub items: Vec<SearchItem>,
+    /// engine-made, over all the org's feeds-capable hubs
+    pub next: Option<String>,
+}
+
+/// The desktop's search (interface 5.2) and the user tools' `list` with `q` (K31): a case-insensitive prefix of the
+/// slug or the display name (K12) across the org's feeds-capable hubs. Creates, subscribes and marks nothing.
+#[logged]
+pub async fn search(e: &Arc<Engine>, org: i64, q: &str, cursor: Option<String>) -> Result<SearchPage> {
+    let _ = (e, org, q, cursor);
+    Err(not_yet("search"))
+}
+
+/// What a mention points at (interface 5.2, `lookup`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Ready,
+    Absent,
+    Unavailable(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct LookupItem {
+    /// the mention as asked
+    pub ref_text: String,
+    pub outcome: Outcome,
+    /// Some when the hub is known
+    pub feed: Option<FeedRef>,
+    pub slug: String,
+    pub name: Option<String>,
+    pub picture: Option<PictureMeta>,
+}
+
+/// The mentions' states for chips (at most 50, K18 forms and bare `@feed:<slug>`); in the asked order. Creates,
+/// subscribes and marks nothing.
+#[logged]
+pub async fn lookup(e: &Arc<Engine>, org: i64, refs: &[String]) -> Result<Vec<LookupItem>> {
+    let _ = (e, org, refs);
+    Err(not_yet("lookup"))
+}
+
+/// `desktop_rows` on a connection of its own (the user tools' `list` without `q`, K31).
+#[logged]
+pub async fn desktop_rows_of(e: &Arc<Engine>, org: i64) -> Result<serde_json::Value> {
+    let c = e.db.get().await?;
+    desktop_rows(&**c, org).await
 }
 
 #[logged]
