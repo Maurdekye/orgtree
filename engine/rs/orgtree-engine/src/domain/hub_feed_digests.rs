@@ -203,7 +203,7 @@ pub async fn pending(engine: &std::sync::Arc<crate::engine::Engine>, org: i64) -
 }
 
 /// One pass of the writer over the org's agents with pending rows; `wake` false writes the same mail (a wakeful
-/// digest keeps `notice=false`) but neither wakes nor nudges anyone (K44's release).
+/// digest keeps `notice=false`) but neither wakes nor nudges anyone nor tells `feed.post.waiting` (K44's release).
 async fn pass(engine: &std::sync::Arc<crate::engine::Engine>, org: i64, wake: bool) -> anyhow::Result<()> {
     let mut after = None;
     loop {
@@ -216,12 +216,13 @@ async fn pass(engine: &std::sync::Arc<crate::engine::Engine>, org: i64, wake: bo
             if written.grown.is_empty() {
                 continue;
             }
-            for (feed, posts) in &written.grown {
-                crate::domain::hub_feed_events::post_waiting(engine, org, *agent, feed, *posts);
-            }
             crate::changes::notify_id(engine, org, vec![crate::changes::Change::Mailbox(*agent)]);
             if !wake {
+                // the release starts no turn, and an event watchdog's fire would be one: no event either (K44)
                 continue;
+            }
+            for (feed, posts) in &written.grown {
+                crate::domain::hub_feed_events::post_waiting(engine, org, *agent, feed, *posts);
             }
             if written.wakes {
                 crate::runtime::wake(engine, org, *agent);

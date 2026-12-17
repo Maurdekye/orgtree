@@ -119,7 +119,7 @@ Three events join the engine's events and are watched with the existing event wa
 | `feed.unsubscribed` | `feed`, `agent`, `why` (`agent`, `user`, `retired`, `right lost`) | The same |
 | `feed.post.waiting` | `feed`, `posts` (how many the digest holds) | Only the agent the digest is for |
 
-They carry no post ids, senders or text. `feed.post.waiting` fires once when a digest becomes deliverable and once more each time it grows, never for your org's own posts or for what comes with subscribing.
+They carry no post ids, senders or text. `feed.post.waiting` fires once when a digest becomes deliverable and once more each time it grows, never for your org's own posts or for what comes with subscribing. Posts that came while the org's kill switch was latched are not announced: their digest is waiting as mail at your next turn after the release, and the next post after it is announced as always.
 
 ## Examples
 
