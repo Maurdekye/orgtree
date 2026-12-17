@@ -1440,11 +1440,13 @@ pub async fn send(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, a: Send
             Some(id) => id,
             None => {
                 let r = c
-                    .query_one("SELECT id, agent_id, hub, slug, state, error FROM ot.hub_feed_sent WHERE org_id = $1 AND op = $2", &[&org, &op])
+                    .query_one("SELECT id, agent_id, hub, slug, state, error, digest FROM ot.hub_feed_sent WHERE org_id = $1 AND op = $2", &[&org, &op])
                     .await?;
-                let (id, by, hub, slug, state, error): (i64, Option<i64>, String, String, String, Option<String>) =
-                    (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5));
-                if by != Some(agent_id) || hub != f.hub || slug != f.slug {
+                let (id, by, hub, slug, state, error, was): (i64, Option<i64>, String, String, String, Option<String>, Option<String>) =
+                    (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5), r.get(6));
+                // another agent, feed or content under a known op, in every state: refused, nothing changed (lead
+                // m3e995b728e92)
+                if by != Some(agent_id) || hub != f.hub || slug != f.slug || was.as_deref() != Some(digest.as_str()) {
                     crate::refuse!(Conflict, "the op {op} was already used for another post; give this post its own op");
                 }
                 match state.as_str() {
