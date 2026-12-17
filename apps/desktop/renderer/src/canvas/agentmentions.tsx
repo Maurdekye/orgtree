@@ -18,12 +18,14 @@ import { RefMark } from './refmarks'
 import type { MentionRow } from '../api'
 import { NetMark, NetName, isCurrentOrgAddress, ensureNetPicture, netRosterEntries, hubAddressTitle, netChipClass, netChipLabel, netMention, orgNetAddress, splitScheme, useNetMentionState } from './netmentions'
 import { touchHubThreads } from './hubthreads'
-import { touchHubFeeds } from './feedrefs'
+import { hubFeedsOf, matchFeedHashQuery, subscribeHubFeeds, touchHubFeeds } from './feedrefs'
+import { useFeedSearch } from './feedsearch'
+import { FeedHex, feedInitials } from './feedmarks'
 
 export interface MentionCandidate {
   id: string
   tier: string
-  kind: 'agent' | 'project' | 'ticket' | 'presentation' | 'app' | 'panel' | 'net' | 'org'
+  kind: 'agent' | 'project' | 'ticket' | 'presentation' | 'app' | 'panel' | 'net' | 'org' | 'feed'
   /** a ticket's, presentation's, app's or panel's org: completing it inserts its reference */
   org?: string
   /** the name shown and matched as well as the id: a ticket's or
@@ -31,6 +33,8 @@ export interface MentionCandidate {
   title?: string
   /** the latest of its last mention, use or presenting (ms), when known */
   at?: number
+  /** a feed only (its `id` is its full mention): its slug, its hub's name and its hexagon's initials */
+  feed?: { slug: string; hub: string; initials: string }
 }
 
 /** What completing a candidate inserts: `@<name>` for an agent or project,
@@ -42,6 +46,8 @@ export function mentionText(c: MentionCandidate): string {
   if (c.kind === 'presentation' && c.org) return refToken({ kind: 'doc', org: c.org, id: c.id })
   if ((c.kind === 'app' || c.kind === 'panel') && c.org) return refToken({ kind: c.kind, org: c.org, id: c.id })
   if (c.kind === 'net' || c.kind === 'org') return `@${c.kind}:${c.id}`
+  // a feed's id is its full mention, `@feed:<hub part>/<slug>` (K18): what is sent is always that form
+  if (c.kind === 'feed') return c.id
   return `@${c.id}`
 }
 
@@ -66,6 +72,9 @@ export const MENTION_PREFIXES: Readonly<Record<string, { kind: MentionCandidate[
   // outside addresses come from the window's own hub rosters and known orgs (netCandidates), not the engine's read
   net: { kind: 'net' },
   org: { kind: 'org' },
+  // Mail hub feeds (4.14.0; design 5.5 "The @feed: filter"): the org's own feeds from the window's record, then the
+  // other feeds on its hubs from the engine's feed search (feedsearch.ts); `#` opens the same list
+  feed: { kind: 'feed' },
 }
 /** each kind's own reference, as a transcript names it (extractMentionRecency) */
 const OWN_TOKEN: Partial<Record<MentionCandidate['kind'], string>> = { ticket: 'item', presentation: 'doc', app: 'app', panel: 'panel', net: 'net', org: 'org' }
@@ -86,6 +95,31 @@ function netCandidates(mentioned: ReadonlyMap<string, number>, mail: ReadonlyMap
     title: e.name ? `${e.name} (@net:${e.slug})` : `@net:${e.slug}` }))
   for (const slug of knownOrgSlugs) out.push({ id: slug, kind: 'org', tier: 'org', at: at('org', slug), title: `@org:${slug}` })
   return out
+}
+
+/** The feeds the list offers in `org`: the org's own (its record, newest activity first: the newest post, else the
+ *  last inspection, else when it was first used), then `found`, the engine's search, less the ones already offered.
+ *  A feed's entry is named by its display name, else `#slug`; it is matched by that and by its mention. */
+function feedCandidates(org: string, found: readonly { hub: string; slug: string; ref: string; name?: string | null }[]): MentionCandidate[] {
+  const known = hubFeedsOf(org)
+  const hubName = (id: string) => { const h = known?.hubs.find(x => x.id === id); return (h?.name || '').trim() || h?.address || id }
+  const entry = (f: { hub: string; slug: string; ref: string; name?: string | null }, at: number): MentionCandidate => ({
+    id: f.ref, kind: 'feed', tier: 'feed', at, title: (f.name ?? '').trim() || `#${f.slug}`,
+    feed: { slug: f.slug, hub: hubName(f.hub), initials: feedInitials(f.name, f.slug) },
+  })
+  const time = (s?: string | null) => (s ? Date.parse(s) || 0 : 0)
+  const out = (known?.feeds ?? []).filter(f => !f.gone && f.ref)
+    .map(f => entry(f, Math.max(1, time(f.newest_at) || time(f.inspected_at) || time(f.first_used_at))))
+  const seen = new Set(out.map(c => c.id))
+  for (const f of found) if (f.ref && !seen.has(f.ref)) { seen.add(f.ref); out.push(entry(f, 0)) }
+  return out
+}
+
+/** Re-render when what the window knows of its org's feeds changes. */
+function useHubFeedsTick(): number {
+  const [tick, setTick] = useState(0)
+  useEffect(() => subscribeHubFeeds(() => setTick(n => n + 1)), [])
+  return tick
 }
 
 type NodeActivity ={ created?: string; last_status?: { at?: unknown } | null; inflight_at?: string | null; turns?: readonly { at: string }[] }
@@ -459,7 +493,13 @@ export function useAgentMentions({
     setCaret(next)
   }, [value, inputRef])
 
-  const activeQuery = useMemo(() => matchMentionQuery(value, caret), [value, caret])
+  // `#` opens the feed list exactly as `@feed:` does (design 5.5; feedrefs.ts `matchFeedHashQuery`)
+  const activeQuery = useMemo<MentionQueryMatch | null>(() => {
+    const at = matchMentionQuery(value, caret)
+    if (at) return at
+    const hash = org ? matchFeedHashQuery(value, caret) : null
+    return hash ? { ...hash, kind: 'feed' } : null
+  }, [value, caret, org])
   const queryKey = activeQuery ? `${activeQuery.start}:${activeQuery.kind ?? ''}:${activeQuery.query}` : null
   const canShow = !disabled && activeQuery !== null && dismissedKey !== queryKey
 
@@ -487,7 +527,10 @@ export function useAgentMentions({
   const searchText = canShow && activeQuery && org ? activeQuery.query : null
   const found = useMentionSearch(org, searchKinds, searchText)
   const netTick = useNetMentionState()
-  const outsidePrefix = prefix === 'net' || prefix === 'org'
+  const outsidePrefix = prefix === 'net' || prefix === 'org' || prefix === 'feed'
+  // the feeds on the org's hubs beyond its own, asked only while `@feed:` or `#` is being completed
+  const feedsFound = useFeedSearch(org, canShow && prefix === 'feed' && activeQuery ? activeQuery.query : null)
+  const feedsTick = useHubFeedsTick()
   // the newest mail sent to or received from each @net: address, read when the list opens
   const [mail, setMail] = useState<ReadonlyMap<string, number>>(new Map())
   useEffect(() => {
@@ -500,11 +543,13 @@ export function useAgentMentions({
   const offered = useMemo(() => {
     const outside = canShow && (!prefix || outsidePrefix) ? netCandidates(found.outside, mail).filter(c => !prefix || c.kind === prefix) : []
     const local = prefix ? candidates.filter(c => c.kind === prefix) : candidates
-    const all = outside.length ? [...local, ...outside] : local
+    // the org's own feeds with every plain @ and under @feed: / #, newest first; the hubs' others only under those
+    const feeds = canShow && org && (!prefix || prefix === 'feed') ? feedCandidates(org, prefix === 'feed' ? feedsFound : []) : []
+    const all = outside.length || feeds.length ? [...local, ...outside, ...feeds] : local
     // under @net: / @org: the engine's rows were asked for their times only
     return found.rows.length && org && !outsidePrefix ? [...all, ...found.rows.map(r => rowCandidate(r, org))] : all
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- netTick: the rosters changed
-  }, [candidates, found.rows, found.outside, mail, prefix, outsidePrefix, org, canShow, netTick])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- netTick: the rosters changed; feedsTick: the org's feeds
+  }, [candidates, found.rows, found.outside, mail, prefix, outsidePrefix, org, canShow, netTick, feedsFound, feedsTick])
   useEffect(() => {
     if (dismissedKey && dismissedKey !== queryKey) setDismissedKey(null)
   }, [queryKey, dismissedKey])
@@ -728,7 +773,7 @@ export function useAgentMentions({
           ref={menuRef}
           className={'agent-mentions' + (rect?.below ? ' below' : '')}
           role="listbox"
-          aria-label="Mentions: agents, projects, tickets, presentations, apps and panels"
+          aria-label="Mentions: agents, projects, tickets, presentations, apps, panels and feeds"
           onScroll={e => {
             const el = e.currentTarget
             if (programmaticScrollTopRef.current !== null && Math.abs(el.scrollTop - programmaticScrollTopRef.current) <= 1) {
@@ -761,7 +806,8 @@ export function useAgentMentions({
                 + (idx === clampedIndex ? ' active on' : '')}
               // a ticket hovers with the one ticket identity every ticket link shows, a presentation with its own;
               // an app or panel with the reference it inserts
-              {...(c.kind === 'ticket' ? { ...objectTooltipProps('ticket', c.id, c.org), 'aria-label': `ticket ${c.title || c.id}` }
+              {...(c.kind === 'feed' ? { title: `${c.id} · ${c.feed?.hub ?? ''}`, 'aria-label': `feed ${c.title || c.id}` }
+                : c.kind === 'ticket' ? { ...objectTooltipProps('ticket', c.id, c.org), 'aria-label': `ticket ${c.title || c.id}` }
                 : c.kind === 'presentation' ? { ...objectTooltipProps('document', c.id, c.org), 'aria-label': `presentation ${c.title || c.id}` }
                   : c.kind === 'app' || c.kind === 'panel' || c.kind === 'net' || c.kind === 'org' ? { title: mentionText(c), 'aria-label': `${c.kind} ${c.title || c.id}` } : {})}
               onMouseDown={e => {
@@ -770,7 +816,9 @@ export function useAgentMentions({
                 complete(c)
               }}
             >
-              {c.kind === 'ticket'
+              {c.kind === 'feed'
+                ? <span className="mention-feed-mark" aria-hidden="true"><FeedHex initials={c.feed?.initials ?? ''} /></span>
+                : c.kind === 'ticket'
                 ? <span className="mention-ticket-mark" aria-hidden="true"><DocketIcon fontSize="inherit" /></span>
                 : c.kind === 'presentation'
                   ? <span className="mention-presentation-mark" aria-hidden="true"><DocIcon fontSize="inherit" /></span>

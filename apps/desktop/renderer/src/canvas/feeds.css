@@ -27,6 +27,10 @@
 /* inside a mention chip the mark is inverted, the tint solid and the letters cut out (mockup .fchip .fav) */
 .feed-hex.feed-hex-chip { color: var(--net-av-feed-bg); background: var(--net-av-feed); }
 
+/* THE MENTION LIST'S ROW (design 5.5): the hexagon in the 16 px slot every other kind's mark takes */
+.agent-mention-item .mention-feed-mark { width: 16px; height: 16px; flex: none; display: inline-flex; align-items: center; justify-content: center; }
+.agent-mention-item .mention-feed-mark .feed-hex { width: 16px; height: 16px; font-size: 16px; }
+
 /* THE MENTION CHIP (USER: "Hexagonal ends"; design 5.5 and 6.1): a stretched hexagon. Its points take the hexagon's
    own corner, 120 degrees, so each point is cut in by half the chip's height times tan 30 degrees and the shape scales
    with the text. A 1 px outline in the feed's tint, drawn as the chip's own fill showing around an inner fill one pixel

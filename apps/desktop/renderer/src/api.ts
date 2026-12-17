@@ -248,6 +248,24 @@ export const nothingSentToRemote = (error: unknown): boolean =>
 // the one wire-boundary cast in the app: runtime JSON is untyped, and each
 // endpoint's declared Promise<T> return type is the contract that types it.
 // T infers from that declared return at every call site - no `any` escapes.
+/** A feed on one of the org's hubs, as the engine's feed search finds it (Mail hub feeds, 4.14.0; feeds C1
+ *  interfaces section 5.2): the hub's `list` with `q` across the org's feed-capable hubs. */
+export interface FeedSearchItem {
+  /** the `net` group's hub row id */
+  hub: string
+  hub_id?: string | null
+  slug: string
+  /** the full mention, `@feed:<hub part>/<slug>` (K18) */
+  ref: string
+  name?: string | null
+  picture?: { revision: string } | null
+}
+
+/** The feeds on the org's hubs whose slug or display name starts with `q` (K12), one page. */
+export const searchOrgFeeds = (slug: string, q: string, cursor?: string | null): Promise<{ items: FeedSearchItem[]; next?: string | null }> =>
+  req(`/api/orgs/${encodeURIComponent(slug)}/org_inbox/feeds/search?q=${encodeURIComponent(q)}`
+    + (cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''))
+
 export const req = <T,>(path: string, init?: RequestInit,
                  timeoutMs: number = DEFAULT_TIMEOUT_MS,
                  expectedStatuses: readonly number[] = [],
