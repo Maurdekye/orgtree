@@ -15,6 +15,8 @@ For a running target, the hold applies to the current turn. For an idle target, 
 
 Call `orgtree_status status=working summary="Focused work" dnd=true` during your own running turn. DND is available with status reporting, even with every tool group off. The card and desk show a small DND badge. It protects every harness, including Antigravity and other harnesses whose mid-turn mail handoff can interrupt work and lose prompt-cache reuse.
 
+Org notices reach a running agent mid-turn on every harness; Do not disturb holds them until the turn ends.
+
 Non-urgent mail stays durably unread in your mailbox. It does not steer, hand off to, or interrupt the running turn. Sender identity makes no exception: user mail and superior mail wait too. Senders see **held (do not disturb)**. Existing checkups and reminder scheduling continue; their non-urgent mail is held by the same rule.
 
 Active DND belongs only to the current turn. When that turn actually ends, including an error, halt or engine restart, DND turns off and all still-unread mail is offered in one ordered admission, **all at once, within the prompt size budget**. There is no ordinary message-count cap for that released batch. A tail that exceeds the hard input-byte budget stays durable and ordered for the next admission. A queue containing only held notices is released too. Halt, freeze and kill-switch admission rules still apply.

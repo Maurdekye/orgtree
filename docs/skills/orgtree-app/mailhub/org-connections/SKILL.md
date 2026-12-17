@@ -52,7 +52,7 @@ unreachable test as a permanent identity failure.
 
 **Access tokens and invite files (Mail hub 2.10.0+ / 2.10.1+ secure hubs).**
 The canonical way to join a secure hub is a `.mailhub-invite` file:
-- **Double-click / Open with:** opening a `.mailhub-invite` file in Orgtree shows a
+- **Open with / double-click:** opening a `.mailhub-invite` file in Orgtree (right-click > **Open with**, or a double-click when Orgtree is your default app for `.mailhub-invite` files) shows a
   confirmation dialog (hub name/address, label, expiry, and an organization picker
   starting on the sole org or the most recently focused local org) and redeems
   nothing until you click **Join**. An address-less invite file first opens an
