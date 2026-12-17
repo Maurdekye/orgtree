@@ -36,6 +36,7 @@ pub mod blocks;
 pub mod lockdown;
 mod stream;
 pub mod threads;
+pub(crate) mod feeds;
 mod incoming;
 pub mod control;
 mod failures;
