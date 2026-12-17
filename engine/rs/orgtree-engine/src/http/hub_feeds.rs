@@ -239,6 +239,8 @@ pub async fn search(State(e): State<Arc<Engine>>, Path(slug): Path<String>, Quer
 #[logged]
 pub async fn act(State(e): State<Arc<Engine>>, Path(slug): Path<String>, Json(b): Json<Act>) -> ApiResult<Json<Value>> {
     let o = org(&e, &slug)?;
+    // behind the open org mailbox, as every other feed route (the agent's own unsubscribe, K41, is the tool's)
+    orginbox::require_enabled(&e, o.id).await?;
     let f = feed_of(&e, o.id, &b.hub, &b.feed)?;
     let agent: Option<i64> = e
         .db
