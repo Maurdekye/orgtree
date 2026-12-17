@@ -117,7 +117,7 @@ pub(crate) struct WPage {
 /// its range is never claimed as covered, so a later read fetches it again (lead review m384fcf8fc57f).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Unreadable {
-    /// `post`, `removed` or `reactions`
+    /// `post`, `removed`, `reactions`, or `file` (with its post's id and sequence; the post itself was read)
     pub kind: &'static str,
     pub id: Option<String>,
     pub seq: Option<u64>,
@@ -255,8 +255,15 @@ pub(crate) fn parse_reactions(v: &Value) -> Vec<WReaction> {
 /// post's id and sequence), never dropped silently (lead m9469b043260f).
 #[nolog]
 pub(crate) fn parse_post(v: &Value, lost: &mut Vec<Unreadable>) -> Option<WPost> {
-    let _ = &lost;
-    Some(WPost {
+    let mut files = Vec::new();
+    let mut bad = 0usize;
+    for f in v["files"].as_array().into_iter().flatten() {
+        match parse_file(f) {
+            Some(f) => files.push(f),
+            None => bad += 1,
+        }
+    }
+    let post = WPost {
         id: text(&v["id"]).filter(|s| !s.is_empty())?,
         seq: dec(&v["seq"])?,
         from: text(&v["from"]).filter(|s| !s.is_empty())?,
@@ -265,10 +272,12 @@ pub(crate) fn parse_post(v: &Value, lost: &mut Vec<Unreadable>) -> Option<WPost>
         body: text(&v["body"]).unwrap_or_default(),
         body_bytes: dec(&v["body_bytes"]),
         reply_to: text(&v["reply_to"]).filter(|s| !s.is_empty()),
-        files: v["files"].as_array().into_iter().flatten().filter_map(parse_file).collect(),
+        files,
         reactions: parse_reactions(&v["reactions"]),
         read: v["read"].as_bool(),
-    })
+    };
+    lost.extend((0..bad).map(|_| Unreadable { kind: "file", id: Some(post.id.clone()), seq: Some(post.seq) }));
+    Some(post)
 }
 
 /// What of an unreadable item could be read.
