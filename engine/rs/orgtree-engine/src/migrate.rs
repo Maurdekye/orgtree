@@ -134,6 +134,8 @@ mod latest_version_tests;
 mod outside_job_copies_tests;
 #[cfg(test)]
 mod agent_usage_history_tests;
+#[cfg(test)]
+mod hub_feeds_tests;
 
 #[logged]
 fn checksum(sql: &str) -> String {
