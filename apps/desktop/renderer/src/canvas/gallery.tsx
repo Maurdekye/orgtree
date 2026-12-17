@@ -53,6 +53,8 @@ import { RefMdBody } from './refmd'
 import type { RefWorld, ResolvedRef } from './reflinks'
 import { refToken, resolveRef } from './reflinks'
 import { useRowCopy } from './rowcopy'
+import type { ScrollAnchor } from './scrollanchor'
+import { captureScroll, restoreScroll } from './scrollanchor'
 import { openLightboxIfEligibleImage } from './lightbox'
 import { fmtFull } from '../timefmt'
 import { MailReplyBox } from './mail'
@@ -755,13 +757,26 @@ function DocPane({ slug, row, toast, onDismissed, close, onFocusAgent, onReply,
 }) {
   // an evicted row has no body to fetch — say so instead of spending a
   // request to render the 404 the endpoint would answer with
-  const { doc, err } = useDoc(slug, row.evicted ? '' : row.id, preloaded)
+  // An update of this card (`replaces`: same id, new `at`) shows in place, at about the same place (USER 2026-12-17
+  // md00d30e6a57c); the reading pane is the scrolling element (.mailer-read)
+  const pane = useRef<HTMLDivElement>(null)
+  const anchor = useRef<ScrollAnchor | null>(null)
+  const bodyOf = () => pane.current?.querySelector<HTMLElement>('.mailer-body')
+  const { doc, err } = useDoc(slug, row.evicted ? '' : row.id, preloaded, { version: row.at, beforeReplace: () => {
+    const body = bodyOf(), scroller = pane.current?.closest<HTMLElement>('.mailer-read')
+    anchor.current = body && scroller ? captureScroll(scroller, body) : null
+  } })
+  useLayoutEffect(() => {
+    const a = anchor.current, body = bodyOf(), scroller = pane.current?.closest<HTMLElement>('.mailer-read')
+    anchor.current = null
+    if (a && body && scroller) restoreScroll(scroller, body, a)
+  }, [doc])
   const replyable = !row.evicted && isHired(row) && Boolean(row.node && !row.node.startsWith('@'))
   const tierOf = (id: string) => refs?.world.tierOf?.(id)
   // an HTML presentation fills the pane's height with its frame (styles.css)
   const htmlPane = !row.evicted && doc?.format === 'html'
   return (
-    <div className={'doc-pane' + (htmlPane ? ' doc-pane-html' : '')}>
+    <div ref={pane} className={'doc-pane' + (htmlPane ? ' doc-pane-html' : '')}>
       <div className="mailer-head doc-pane-head">
         {/* METADATA FIRST, title second (user, 2026-09-04: "swap that row with
             the title row, it should be first, the title second"). */}
@@ -801,7 +816,7 @@ function DocPane({ slug, row, toast, onDismissed, close, onFocusAgent, onReply,
             {err && <div className="ask-warn">could not load the document: {err}</div>}
             {/* relative image srcs resolve against the PRESENTING node's
                 files — `![](outbox/chart.png)` embeds a figure that agent saved */}
-            {doc?.format === 'html' && <HtmlPresentationView slug={slug} docId={row.id} title={row.title} />}
+            {doc?.format === 'html' && <HtmlPresentationView slug={slug} docId={row.id} title={row.title} version={row.at} />}
             {doc && doc.format !== 'html' && <ReplySelectionSurface source={{org:slug,target:{kind:'document',org:slug,id:row.id},part:{part:'document.body'},text:doc.body}}><RefMdBody className="mailer-body md"
               html={md(doc.body, fileBase(slug, doc.node))}
               world={refs?.world} onOpen={refs?.onOpen} /></ReplySelectionSurface>}

@@ -242,6 +242,14 @@ const PRESENTATION_CSP = "default-src 'none'; img-src data: blob:; media-src dat
  *    zero-specificity sheet ahead of the author's own (frametheme.ts), so the
  *    page opts in and its own colors win. A theme switch arrives as a message
  *    from the parent and replaces the sheet: the page is not reloaded.
+ *  - Its place across an update (USER 2026-12-17 md00d30e6a57c, "make sure the
+ *    scroll position is kept roughly when possible"): an update reloads the same
+ *    frame with the new srcdoc, and the frame's window name outlives that. On
+ *    pagehide the frame writes there the last heading at or above its top, how
+ *    far past it, and its relative position; after the next load it scrolls back
+ *    (canvas/scrollanchor.ts is the markdown reader's same rule) and gives the
+ *    name back empty. Nothing goes to the parent: the app still listens to none
+ *    of it. A name the frame did not write is left alone.
  *  - Fit width: content wider than the frame is scaled down to the frame's
  *    width by CSS zoom on the root, measured unzoomed, and fitted again on
  *    resize, load and structural changes. The setting arrives only by a
@@ -263,7 +271,16 @@ const FRAME_SCRIPT = "(()=>{'use strict';let fit=__FIT__;const root=document.doc
   + "if(!a)return;let u;try{u=new URL(a.getAttribute('href'),document.baseURI)}catch{return}"
   + "if(u.protocol==='javascript:')return;u.hash='';if(u.href!==location.href.split('#')[0])e.preventDefault()},true);"
   + "document.addEventListener('DOMContentLoaded',()=>{apply();new MutationObserver(later).observe(root,"
-  + "{childList:true,subtree:true,attributes:true,attributeFilter:['class','hidden','open','width','height']})})})()"
+  + "{childList:true,subtree:true,attributes:true,attributeFilter:['class','hidden','open','width','height']})});"
+  + "const KEY='orgtree-presentation-place:',H='h1,h2,h3,h4,h5,h6',S=()=>document.scrollingElement||root,"
+  + "T=h=>(h.textContent||'').trim(),M=s=>Math.max(0,s.scrollHeight-s.clientHeight);"
+  + "addEventListener('pagehide',()=>{const s=S(),m=M(s),a={h:null,n:0,p:0,r:m>0?s.scrollTop/m:0,t:s.scrollTop<=0},seen={};"
+  + "for(const h of document.querySelectorAll(H)){const t=T(h),n=seen[t]||0;seen[t]=n+1;const y=h.getBoundingClientRect().top;"
+  + "if(y>1)break;if(t){a.h=t;a.n=n;a.p=-y}}try{name=KEY+JSON.stringify(a)}catch{}});"
+  + "if(typeof name==='string'&&name.startsWith(KEY)){let a=null;try{a=JSON.parse(name.slice(KEY.length))}catch{}name='';"
+  + "if(a)addEventListener('load',()=>{apply();const s=S();if(a.t){s.scrollTop=0;return}if(typeof a.h==='string'){let n=0;"
+  + "for(const h of document.querySelectorAll(H)){if(T(h)!==a.h||n++<a.n)continue;s.scrollTop+=h.getBoundingClientRect().top+a.p;return}}"
+  + "s.scrollTop=a.r*M(s)})}})()"
 
 /** Where the author's leading doctype ends (0 without one), after leading
  *  whitespace and comments. A linear scan: a backtracking pattern over
@@ -301,20 +318,25 @@ export function presentationDocument(html: string, fit: boolean, themeCss: strin
 let presentationFit = true
 const mib = (bytes: number) => (bytes / 1048576).toFixed(1)
 
-export function HtmlPresentationView({ slug, docId, title }: { slug: string; docId: string; title: string }) {
+/** `version` is the card's `at`: an update with `replaces` keeps the id and moves it (USER 2026-12-17 md00d30e6a57c, an
+ *  open presentation stayed at its old version until clicked away and back). The old version stays shown until the new
+ *  one has loaded, into the SAME frame, so the frame keeps its place across the reload (FRAME_SCRIPT). */
+export function HtmlPresentationView({ slug, docId, title, version }: { slug: string; docId: string; title: string; version?: string }) {
   const [loaded, setLoaded] = useState<{ html: string } | { tooLarge: number } | { err: string } | null>(null)
   const [fit, setFit] = useState(presentationFit)
   const frame = useRef<HTMLIFrameElement>(null)
   const fitNow = useRef(fit)
   fitNow.current = fit
+  const shown = useRef('')
   useEffect(() => {
     let live = true
-    setLoaded(null)
+    const key = slug + '/' + docId
+    if (shown.current !== key) { shown.current = key; setLoaded(null) }
     getPresentationHtml(slug, docId, HTML_PRESENTATION_INLINE_MAX)
       .then((r) => { if (live) setLoaded(r) })
       .catch((e: Error) => { if (live) setLoaded({ err: e.message }) })
     return () => { live = false }
-  }, [slug, docId])
+  }, [slug, docId, version])
   const html = loaded && 'html' in loaded ? loaded.html : null
   // Built once per load: the setting is posted, so switching keeps the
   // presentation's own state instead of reloading it.
@@ -361,23 +383,38 @@ export function HtmlPresentationView({ slug, docId, title }: { slug: string; doc
  *  body is gone for good, and a request for one would only buy back the 404
  *  the caller already knows about. A hook cannot be called conditionally,
  *  so the condition lives here. */
-export function useDoc(slug: string, docId: string, preloaded?: LoadedDoc): {
+export function useDoc(slug: string, docId: string, preloaded?: LoadedDoc, refresh?: {
+  /** the card's `at`, from the polled list: an update with `replaces` keeps the id and moves it, so a new value
+   *  fetches the body again (USER 2026-12-17 md00d30e6a57c) while the old one stays shown */
+  version?: string
+  /** called just before an update of the same document replaces the shown one, so the reader can note its place */
+  beforeReplace?: () => void
+}): {
   doc: LoadedDoc | null
   err: string | null
 } {
   const [doc, setDoc] = useState<LoadedDoc | null>(null)
   const [err, setErr] = useState<string | null>(null)
+  const shown = useRef('')
+  const before = useRef(refresh?.beforeReplace)
+  before.current = refresh?.beforeReplace
+  const version = refresh?.version
   useEffect(() => {
     let live = true
-    setDoc(null)
+    const key = slug + '/' + docId
+    const same = shown.current === key
+    shown.current = key
+    // another document: blank to loading; the same one updated keeps its old version up until the new one is here
+    if (!same) setDoc(null)
     setErr(null)
     if (!docId) return
-    if (preloaded) { setDoc(preloaded); markDocViewed(slug, docId, preloaded.at); return }
+    const show = (d: LoadedDoc) => { if (same) before.current?.(); setDoc(d); markDocViewed(slug, docId, d.at) }
+    if (preloaded && (version === undefined || preloaded.at === version)) { show(preloaded); return }
     getDocument(slug, docId)
-      .then((d) => { if (live) { setDoc(d); markDocViewed(slug, docId, d.at) } })
+      .then((d) => { if (live) show(d) })
       .catch((e: Error) => { if (live) setErr(e.message) })
     return () => { live = false }
-  }, [slug, docId, preloaded])
+  }, [slug, docId, preloaded, version])
   return { doc, err }
 }
 
