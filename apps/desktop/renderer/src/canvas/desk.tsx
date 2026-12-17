@@ -38,6 +38,7 @@ import { agentNavProps, agentTooltipProps } from './agentnav'
 import { RetiredBadge } from './retiredbadge'
 import { objectNavProps } from './objectnav'
 import { HeldThreadChips } from './hubthreadsui'
+import { HeldFeedChips } from './feeddesk'
 import { mailTargetIdentity } from './mailidentity'
 import { MailIdChip, MailRefChip } from './mailchip'
 import { dismissUserMention, hasUnseenUserMention, markMentionJumpServed, useAgentMentions, useDeskMentionScope, useFreshMentionHighlight, useOrgMentionCandidates, useSeenMentions } from './agentmentions'
@@ -4139,6 +4140,9 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
         {/* the hub threads it holds (4.9.0): one small chip each with ✕ to unbind; a weak thread link in the
             weak-link badge's dotted border */}
         <HeldThreadChips org={slug} id={node.id} toast={toast} />
+        {/* the feeds it is subscribed to (Mail hub feeds, 4.14.0; design 6.4): one small chip each with ✕ to
+            unsubscribe, in the style of the thread chips (feeddesk.tsx) */}
+        <HeldFeedChips org={slug} id={node.id} toast={toast} />
         <SpendBadge node={node} />
         {/* its project slots, held and waiting, right after the $ chip
             (user 2026-10-18 10:52:50Z) */}
