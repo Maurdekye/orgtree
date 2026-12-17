@@ -32,8 +32,13 @@ pub struct FeedRef {
 /// Whether `s` is a feed slug: `[a-z0-9]+(-[a-z0-9]+)*`, 1 to 64 characters.
 #[nolog]
 pub fn valid_slug(s: &str) -> bool {
-    let _ = s;
-    false
+    !s.is_empty() && s.len() <= 64 && s.split('-').all(|g| !g.is_empty() && g.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()))
+}
+
+/// Whether `s` is a K18 hub part: 8 to 32 lowercase hex digits.
+#[nolog]
+fn valid_hub_part(s: &str) -> bool {
+    (8..=32).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// A feed mention or `to` read as a whole string (K18, the shared `feed-mention-fixture.json` `parse`):
@@ -41,13 +46,24 @@ pub fn valid_slug(s: &str) -> bool {
 /// part (None: the bare form) and the slug. Grammar only: nothing is looked up.
 #[nolog]
 pub fn parse_ref(s: &str) -> Result<(Option<String>, String)> {
-    crate::refuse!(BadRequest, "not a feed mention: {s}")
+    let Some(rest) = s.strip_prefix("@feed:") else {
+        crate::refuse!(BadRequest, "a feed is named @feed:<hub>/<name> or @feed:<name>, not {}", crate::util::gist(s, 80));
+    };
+    let (hub, slug) = match rest.split_once('/') {
+        Some((hub, slug)) if valid_hub_part(hub) => (Some(hub.to_string()), slug),
+        Some(_) => crate::refuse!(BadRequest, "the hub part of a feed mention is 8 to 32 lowercase hex digits of the hub's id: {}", crate::util::gist(s, 80)),
+        None => (None, rest),
+    };
+    if !valid_slug(slug) {
+        crate::refuse!(BadRequest, "{SLUG_RULE}: {}", crate::util::gist(s, 80));
+    }
+    Ok((hub, slug.to_string()))
 }
 
 /// A hub id as K18 compares it: hyphens removed, lowercase.
 #[nolog]
 pub fn hub_key(hub_id: &str) -> String {
-    hub_id.to_string()
+    hub_id.chars().filter(|c| *c != '-').flat_map(char::to_lowercase).collect()
 }
 
 /// The hub part a writer puts in a mention of a feed on `hub` (K18): the first 8 hex digits of its id, 4 more at
@@ -55,8 +71,13 @@ pub fn hub_key(hub_id: &str) -> String {
 /// The same hub under two saved URLs is one hub.
 #[nolog]
 pub fn hub_part(hubs: &[&str], hub: &str) -> String {
-    let _ = (hubs, hub);
-    String::new()
+    let me = hub_key(hub);
+    let others: Vec<String> = hubs.iter().map(|h| hub_key(h)).filter(|k| *k != me).collect();
+    let mut len = 8;
+    while len < me.len() && others.iter().any(|o| o.get(..len) == me.get(..len)) {
+        len += 4;
+    }
+    me.get(..len.min(me.len())).unwrap_or(&me).to_string()
 }
 
 /// Why a mention names none of the reader's hubs (the fixture's `_reasons`).
@@ -86,8 +107,27 @@ impl MentionError {
 /// message) when there is one, else the one hub where `has_slug` is true. Returns the matching id as given.
 #[nolog]
 pub fn resolve_mention<'a>(hubs: &[&'a str], hub: Option<&str>, via: Option<&'a str>, has_slug: &dyn Fn(&str) -> bool) -> Result<&'a str, MentionError> {
-    let _ = (hubs, hub, via, has_slug);
-    Err(MentionError::Missing)
+    // one hub under two saved URLs is one hub: count distinct ids, answer the first spelling
+    let distinct = |pick: &dyn Fn(&str) -> bool| -> Result<&'a str, usize> {
+        let mut found: Vec<(String, &'a str)> = Vec::new();
+        for h in hubs {
+            let k = hub_key(h);
+            if pick(h) && !found.iter().any(|(f, _)| *f == k) {
+                found.push((k, *h));
+            }
+        }
+        match found.as_slice() {
+            [(_, one)] => Ok(*one),
+            many => Err(many.len()),
+        }
+    };
+    match hub {
+        Some(part) => distinct(&|h| hub_key(h).starts_with(part)).map_err(|n| if n == 0 { MentionError::NoHub } else { MentionError::Ambiguous }),
+        None => match via {
+            Some(v) => Ok(v),
+            None => distinct(has_slug).map_err(|n| if n == 0 { MentionError::Missing } else { MentionError::Ambiguous }),
+        },
+    }
 }
 
 /// The feed rights (design 6.3): the same as for outside mail, never a second copy of that logic (lead,
