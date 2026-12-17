@@ -1964,12 +1964,43 @@ pub async fn kept_file(e: &Arc<Engine>, org: i64, f: &FeedRef, post_id: &str, fi
 #[nolog]
 fn kept_name(name: &str) -> String {
     let last = std::path::Path::new(name).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let clean = crate::domain::forward::clean_name(&last);
+    let clean = bounded(&crate::domain::forward::clean_name(&last), KEPT_NAME_UNITS);
     if crate::http::scratch_files::upload_name(&clean) {
         return clean;
     }
     let with = clean.rsplit_once('.').map(|(_, ext)| format!("file.{ext}")).filter(|w| w != "file." && crate::http::scratch_files::upload_name(w));
     with.unwrap_or_else(|| "file".into())
+}
+
+/// A kept name's bound in UTF-16 units (lead mc20d0540969b): the agent's copy adds its feed, post and file before it,
+/// and one path component holds 255.
+const KEPT_NAME_UNITS: usize = 100;
+
+/// `name` cut to at most `max` UTF-16 units, counted by character (never inside one): the stem is cut and an extension
+/// of up to 16 units kept; a longer extension is cut with the rest.
+#[nolog]
+fn bounded(name: &str, max: usize) -> String {
+    if name.encode_utf16().count() <= max {
+        return name.to_string();
+    }
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() && e.encode_utf16().count() <= 16 => (s, Some(e)),
+        _ => (name, None),
+    };
+    let room = max - ext.map_or(0, |e| e.encode_utf16().count() + 1);
+    let (mut out, mut n) = (String::new(), 0);
+    for c in stem.chars() {
+        if n + c.len_utf16() > room {
+            break;
+        }
+        n += c.len_utf16();
+        out.push(c);
+    }
+    if let Some(e) = ext {
+        out.push('.');
+        out.push_str(e);
+    }
+    out
 }
 
 /// The whole text of a long post (P1). Marks nothing. `agent_id` None: the desktop.
