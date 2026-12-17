@@ -1773,3 +1773,5 @@ mod subscribe_tests;
 mod send_tests;
 #[cfg(test)]
 mod ops_tests;
+#[cfg(test)]
+mod browse_tests;
