@@ -58,8 +58,27 @@ function stubPointerCapture(): () => void {
   proto.setPointerCapture = () => {}; proto.releasePointerCapture = () => {}; proto.hasPointerCapture = () => false
   return () => { proto.setPointerCapture = had.s; proto.releasePointerCapture = had.r; proto.hasPointerCapture = had.h }
 }
+// a measured viewport, as userlines.test.tsx sets it: jsdom measures 0 x 0, the opening fit then lands at far zoom
+// (lod mini), where the tile's chips are hidden by design
+function stubViewport(): () => void {
+  const proto = W.HTMLElement.prototype
+  const old = { rect: proto.getBoundingClientRect, w: Object.getOwnPropertyDescriptor(proto, 'clientWidth'),
+    h: Object.getOwnPropertyDescriptor(proto, 'clientHeight') }
+  proto.getBoundingClientRect = function (this: HTMLElement) {
+    return this.classList.contains('viewport') ? { left: 0, top: 0, right: 1600, bottom: 1000, width: 1600, height: 1000 } as DOMRect
+      : old.rect.call(this)
+  }
+  Object.defineProperty(proto, 'clientWidth', { configurable: true, get(this: HTMLElement) { return this.classList.contains('viewport') ? 1600 : 0 } })
+  Object.defineProperty(proto, 'clientHeight', { configurable: true, get(this: HTMLElement) { return this.classList.contains('viewport') ? 1000 : 0 } })
+  return () => {
+    proto.getBoundingClientRect = old.rect
+    if (old.w) Object.defineProperty(proto, 'clientWidth', old.w)
+    if (old.h) Object.defineProperty(proto, 'clientHeight', old.h)
+  }
+}
 async function mountCanvas(t: TestContext): Promise<HTMLElement> {
   t.after(stubPointerCapture())
+  t.after(stubViewport())
   useFakeClock()
   // the org view with the eye and the tile, as the visual fixtures draw it (the tile is placed from the eye)
   setChartLayout('row'); setStartView('org'); setStartZoomOn(false)
@@ -79,7 +98,8 @@ const card = (el: HTMLElement, id: string) => el.querySelector<HTMLElement>(`[da
 test('§1 the chip under the tile, with the short tether and no line to a subscriber', async (t: TestContext) => {
   const el = await mountCanvas(t)
   const chip = el.querySelector<HTMLElement>('.wd-chip.feed-tile-chip')
-  assert.ok(chip, `the feed chip is drawn (tile ${!!el.querySelector('.sq.orginbox')}, chips ${el.querySelectorAll('.wd-chip').length}, `
+  assert.ok(chip, `the feed chip is drawn (tile ${!!el.querySelector('.sq.orginbox')}, far ${!!el.querySelector('.sq.orginbox-far')}, `
+    + `chips ${el.querySelectorAll('.wd-chip').length}, `
     + `cards ${el.querySelectorAll('[data-first-use-agent]').length})`)
   assert.equal(chip!.querySelector('.wd-name')?.textContent, 'Shop app')
   assert.equal(el.querySelectorAll('.edge.tether.wd').length, 1, 'one tether: the feed chip\'s (no thread chips here)')
