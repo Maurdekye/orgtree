@@ -11,8 +11,11 @@ use serde_json::Value;
 /// A decimal string (or a JSON number) as an unsigned count, sequence or revision.
 #[nolog]
 pub(crate) fn dec(v: &Value) -> Option<u64> {
-    let _ = v;
-    None
+    match v {
+        Value::String(s) if !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit()) => s.parse().ok(),
+        Value::Number(n) => n.as_u64(),
+        _ => None,
+    }
 }
 
 #[nolog]
@@ -178,69 +181,184 @@ pub(crate) struct WError {
 
 #[nolog]
 pub(crate) fn parse_state(v: &Value) -> WState {
-    let _ = v;
-    WState::default()
+    let subscribed = v["mode"] == "subscribe";
+    WState {
+        subscribed,
+        listed: v["listed"].as_bool().unwrap_or(false),
+        rev: dec(&v["rev"]).unwrap_or(0),
+        read_rev: dec(&v["read_rev"]).unwrap_or(0),
+        start: if subscribed { dec(&v["start"]) } else { None },
+        last_inspected_at: ts(&v["last_inspected_at"]),
+        last_seen_post: text(&v["last_seen_post"]),
+    }
 }
 
 #[nolog]
 pub(crate) fn parse_feed(v: &Value) -> Option<WFeed> {
-    let _ = v;
-    None
+    Some(WFeed {
+        id: slug(&v["id"])?,
+        name: text(&v["name"]),
+        name_at: ts(&v["name_at"]),
+        name_by: text(&v["name_by"]),
+        picture_at: ts(&v["picture_at"]),
+        state: parse_state(&v["state"]),
+    })
 }
 
 #[nolog]
 pub(crate) fn parse_file(v: &Value) -> Option<WFile> {
-    let _ = v;
-    None
+    Some(WFile {
+        id: text(&v["id"]).filter(|s| !s.is_empty())?,
+        name: text(&v["name"])?,
+        bytes: dec(&v["bytes"])?,
+        mime: text(&v["mime"]).unwrap_or_else(|| "application/octet-stream".to_string()),
+        sha256: text(&v["sha256"])?,
+    })
 }
 
 #[nolog]
 pub(crate) fn parse_reactions(v: &Value) -> Vec<WReaction> {
-    let _ = v;
-    Vec::new()
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            Some(WReaction {
+                emoji: text(&r["emoji"]).filter(|e| !e.is_empty() && e.len() <= 64)?,
+                count: dec(&r["count"]).and_then(|n| u32::try_from(n).ok())?,
+                actors: r["actors"].as_array().into_iter().flatten().filter_map(|a| text(a)).collect(),
+            })
+        })
+        .collect()
 }
 
 #[nolog]
 pub(crate) fn parse_post(v: &Value) -> Option<WPost> {
-    let _ = v;
-    None
+    Some(WPost {
+        id: text(&v["id"]).filter(|s| !s.is_empty())?,
+        seq: dec(&v["seq"])?,
+        from: text(&v["from"]).filter(|s| !s.is_empty())?,
+        author_ref: text(&v["author_ref"]),
+        at: ts(&v["at"])?,
+        body: text(&v["body"]).unwrap_or_default(),
+        body_bytes: dec(&v["body_bytes"]),
+        reply_to: text(&v["reply_to"]).filter(|s| !s.is_empty()),
+        files: v["files"].as_array().into_iter().flatten().filter_map(parse_file).collect(),
+        reactions: parse_reactions(&v["reactions"]),
+        read: v["read"].as_bool(),
+    })
+}
+
+#[nolog]
+fn posts(v: &Value) -> Vec<WPost> {
+    v.as_array().into_iter().flatten().filter_map(parse_post).collect()
 }
 
 #[nolog]
 pub(crate) fn parse_page(v: &Value) -> Option<WPage> {
-    let _ = v;
-    None
+    Some(WPage {
+        posts: posts(&v["posts"]),
+        more: dec(&v["more"])?,
+        more_unread: dec(&v["more_unread"])?,
+        newer: dec(&v["newer"]),
+        newer_unread: dec(&v["newer_unread"]),
+        before_cursor: text(&v["before_cursor"]).filter(|s| !s.is_empty()),
+        unread_cursor: text(&v["unread_cursor"]).filter(|s| !s.is_empty()),
+    })
 }
 
 #[nolog]
 pub(crate) fn parse_delivery(v: &Value) -> Option<WDelivery> {
-    let _ = v;
-    None
+    let changes = v["changes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| match c["type"].as_str()? {
+            "post" => parse_post(&c["post"]).map(WChange::Post),
+            "removed" => Some(WChange::Removed { post_id: text(&c["post"]["id"]).filter(|s| !s.is_empty())?, seq: dec(&c["post"]["seq"]) }),
+            "reactions" => Some(WChange::Reactions {
+                post_id: text(&c["post_id"]).filter(|s| !s.is_empty())?,
+                reactions: c.get("reactions").filter(|r| r.is_array()).map(parse_reactions),
+            }),
+            "name" => Some(WChange::Name { at: ts(&c["at"]) }),
+            "picture" => Some(WChange::Picture { revision: text(&c["revision"]), at: ts(&c["at"]) }),
+            _ => None,
+        })
+        .collect();
+    let truncated = v["truncated"].as_bool().unwrap_or(false);
+    Some(WDelivery {
+        changes,
+        cursor: text(&v["cursor"])?,
+        more: v["more"].as_bool().unwrap_or(false) || truncated,
+        reset: v["reset"].as_bool().unwrap_or(false),
+        truncated,
+    })
 }
 
 #[nolog]
 pub(crate) fn parse_head(v: &Value) -> Option<WHead> {
-    let _ = v;
-    None
+    Some(WHead { feed: parse_feed(&v["feed"])?, head: dec(&v["head"])?, changes: text(&v["changes"]).unwrap_or_default(), now: ts(&v["now"]) })
 }
 
 #[nolog]
 pub(crate) fn parse_sent(v: &Value) -> Option<WSent> {
-    let _ = v;
-    None
+    Some(WSent {
+        feed_id: slug(&v["feed_id"])?,
+        post_id: text(&v["post_id"]).filter(|s| !s.is_empty())?,
+        seq: dec(&v["seq"])?,
+        at: ts(&v["at"])?,
+        created: v["created"].as_bool().unwrap_or(false),
+        duplicate: v["duplicate"].as_bool().unwrap_or(false),
+        unread: dec(&v["unread"]),
+        posts: v.get("posts").filter(|p| p.is_array()).map(posts),
+        more: dec(&v["more"]),
+        more_unread: dec(&v["more_unread"]),
+    })
 }
 
 #[nolog]
 pub(crate) fn parse_news(v: &Value) -> Option<WNews> {
-    let _ = v;
-    None
+    let changes = v["changes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            let hint = match c["type"].as_str()? {
+                "dirty" => Hint::Dirty,
+                "refresh" => Hint::Refresh,
+                "state" => Hint::State,
+                "gone" => Hint::Gone,
+                _ => return None,
+            };
+            Some((slug(&c["feed_id"])?, hint))
+        })
+        .collect();
+    Some(WNews { cursor: text(&v["cursor"])?, changes, more: v["more"].as_bool().unwrap_or(false), reset: v["reset"].as_bool().unwrap_or(false) })
 }
 
 /// A refusal's envelope, whatever the hub put in it (an older route's `{"detail"}` included).
 #[nolog]
 pub(crate) fn parse_error(status: u16, v: &Value) -> WError {
-    let _ = v;
-    WError { status, code: String::new(), reason: None, rev: None, detail: String::new() }
+    let default = match status {
+        400 => "feed_malformed",
+        401 => "identity_required",
+        403 => "feed_forbidden",
+        404 => "feed_not_found",
+        405 => "method_not_allowed",
+        409 => "feed_conflict",
+        410 => "feed_gone",
+        413 => "feed_too_large",
+        416 => "feed_range",
+        422 => "feed_invalid",
+        503 => "feed_unavailable",
+        _ => "",
+    };
+    WError {
+        status,
+        code: text(&v["code"]).filter(|c| !c.is_empty()).unwrap_or_else(|| default.to_string()),
+        reason: text(&v["reason"]),
+        rev: text(&v["rev"]),
+        detail: text(&v["detail"]).map(|d| crate::util::gist(&d, 300)).unwrap_or_else(|| format!("HTTP {status}")),
+    }
 }
 
 #[cfg(test)]
