@@ -175,7 +175,7 @@ test('native shell updates only for changed contents and remains Windows-only', 
   const end = source.indexOf('  /** ⚠ THE EVENTS', start)
   assert.ok(start >= 0 && end > start)
   const writes = [], warnings = []
-  const ctx = vm.createContext({
+  const ctx = vm.createContext({ inviteFilePathFromArgv: () => undefined,
     taskbarTasks, taskbarIcons: { prepare: async () => false, paths: () => ({}) },
     process: { platform: 'win32', execPath: 'app.exe' },
     app: { isPackaged: true, setJumpList: list => { writes.push(plain(list)); return 'ok' } },
@@ -206,7 +206,7 @@ test('second-instance and cold launch queue the requested view until window rout
   const opens = [], creates = [], reveals = []
   let release
   const ready = new Promise(resolve => { release = resolve })
-  const context = vm.createContext({
+  const context = vm.createContext({ inviteFilePathFromArgv: () => undefined,
     process: { argv: ['app.exe', '--orgtree-taskbar=org:alpha'] }, taskbarTarget, isOrgtreeLinkArg,
     quitting: false, installerUpgradeShutdown: false, console, path,
     app: { getPath: () => 'C:/synthetic/taskbar' }, JumpListIcons: class {},
@@ -259,7 +259,7 @@ test('shipping wiring publishes feed changes and preserves installer control pri
   assert.ok(helperStart >= 0 && helperEnd > helperStart && relaunchStart >= 0 && relaunchEnd > relaunchStart)
   const relaunched = []
   const argv = ['C:\\Orgtree.exe', '--background', '--core-recovered', '--orgtree-taskbar=org:alpha', 'orgtree://alpha', '--keep']
-  const ctx = vm.createContext({
+  const ctx = vm.createContext({ inviteFilePathFromArgv: () => undefined,
     linuxAppImage: undefined, process: { argv, pid: 1 }, isOrgtreeLinkArg,
     app: { relaunch: opts => relaunched.push(opts.args) },
     appImageRelaunch: () => ({ file: '', args: [] }), appImageRelaunchEnv: env => env,

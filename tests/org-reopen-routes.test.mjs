@@ -75,7 +75,7 @@ class Window {
 async function fixture() {
   const file = path.join(out, `windows-${++sequence}.json`), placement = new OrgPlacement(file)
   const records = new Map(), callbacks = new Map(), signals = new Map()
-  const context = vm.createContext({ console, records, placement, performClose, planRestore, orgOfKey,
+  const context = vm.createContext({ inviteFilePathFromArgv: () => undefined, console, records, placement, performClose, planRestore, orgOfKey,
     quitting: false, quitComplete: false, quitConfirmed: true, quitPrompting: false,
     installerUpgradeShutdown: false, installerUpgradePending: false, engineReady: true,
     coreStopRequested: false, coreQuitPrepared: true, poll: undefined, trayPopupSeq: 0,
@@ -132,7 +132,7 @@ async function fixture() {
 }
 async function startup(file, { background = false, mode = 'restore', unavailableOrg } = {}) {
   const placement = new OrgPlacement(file), records = new Map(), order = []
-  const context = vm.createContext({ console, placement, records, planRestore, orgOfKey, taskbarTarget,
+  const context = vm.createContext({ inviteFilePathFromArgv: () => undefined, console, placement, records, planRestore, orgOfKey, taskbarTarget,
     quitting: false, installerUpgradeShutdown: false,
     // Stop engine's lifecycle (4.10.3): no user stop, the production defaults
     engineStoppedByUser: false, engineStopping: false, quitAfterStop: false, relaunchScheduled: false,

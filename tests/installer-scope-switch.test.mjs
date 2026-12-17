@@ -563,10 +563,26 @@ function rewriteForInertInstallFlow(snippet) {
         /ReadRegStr\s+(\S+)\s+HKCU\s+"([^"]+)"\s+(\S+)/g,
         (_m, dest, key, val) => `Push "${key}"\n  Push "${val}"\n  Call FixtureReadHkcu\n  Pop ${dest}`,
       )
-      // Route WriteRegStr to log only
+      // Route WriteRegStr to log only. Each argument may be double-quoted, single-quoted or bare
+      // (the .mailhub-invite OpenWithProgids block uses an empty "" value and a single-quoted
+      // command line), so unquote every token and escape inner double quotes for the note.
+      const regToken = `("(?:[^"]*)"|'(?:[^']*)'|\\S+)`
+      const unquote = (token) => (/^(["']).*\1$/.test(token) ? token.slice(1, -1) : token)
+      const noteArg = (token) => unquote(token).replace(/"/g, '$\\"')
       out = out.replace(
-        /WriteRegStr\s+(\S+)\s+"([^"]+)"\s+(\S+)\s+"([^"]*)"/g,
-        (_m, hive, key, val, data) => `!insertmacro FixtureNote "WRITEREG|${hive}|${key}|${val}|${data}"`,
+        new RegExp(`WriteRegStr\\s+(\\S+)\\s+${regToken}\\s+${regToken}\\s+${regToken}`, 'g'),
+        (_m, hive, key, val, data) =>
+          `!insertmacro FixtureNote "WRITEREG|${hive}|${noteArg(key)}|${noteArg(val)}|${noteArg(data)}"`,
+      )
+      out = out.replace(
+        new RegExp(`DeleteReg(Value|Key)\\s+(\\S+)\\s+${regToken}(?:\\s+${regToken})?`, 'g'),
+        (_m, kind, hive, key, val) =>
+          `!insertmacro FixtureNote "DELETEREG${kind.toUpperCase()}|${hive}|${noteArg(key)}|${val ? noteArg(val) : ''}"`,
+      )
+      // The shell change notification is a real system broadcast: keep it inert.
+      out = out.replace(
+        /System::Call\s+'shell32::SHChangeNotify\([^']*\)'/g,
+        '!insertmacro FixtureNote "SHCHANGENOTIFY"',
       )
       // Route SetShellVarContext to track active context in $FixtureShellCtx
       out = out.replace(

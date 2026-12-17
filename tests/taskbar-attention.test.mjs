@@ -77,7 +77,7 @@ test('shipping cold-launch queue delivers the exact attention identity and curre
  const entry=list.taskbarAttentionItems({allNotices:()=>[notices[1]]})[0]
  const argument=list.taskbarTasks([],'app.exe',undefined,{},[entry])[0].items[0].args
  const reveals=[];let questionTarget='desk'
- const ctx=vm.createContext({process:{argv:['app.exe',argument]},taskbarTarget:list.taskbarTarget,
+ const ctx=vm.createContext({ inviteFilePathFromArgv: () => undefined,process:{argv:['app.exe',argument]},taskbarTarget:list.taskbarTarget,
   quitting:false,installerUpgradeShutdown:false,console,path:req('node:path'),app:{getPath:()=> 'C:/synthetic'},JumpListIcons:class{},
   preferences:{get:()=>({questionTarget})},revealOrgItem:async(org,event)=>reveals.push({org,event}),
   requestOrgWindow:()=>assert.fail('attention uses item routing'),createMainWindow:()=>assert.fail('no homepage'),revealWindow:()=>{},

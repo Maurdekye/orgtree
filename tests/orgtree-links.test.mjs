@@ -119,7 +119,7 @@ test('a link opens only in an org this Orgtree has; anything else opens nothing'
   assert.ok(start >= 0 && end > start, 'shipping taskbar router exists')
   const opens = [], reveals = [], asked = []
   let rows = [{ slug: 'alpha', name: 'Alpha', live: 0 }]
-  const context = vm.createContext({
+  const context = vm.createContext({ inviteFilePathFromArgv: () => undefined,
     process: { argv: ['Orgtree.exe', 'orgtree://item/alpha/one'] }, taskbarTarget, isOrgtreeLinkArg,
     quitting: false, installerUpgradeShutdown: false, console: { warn() {} }, path,
     app: { getPath: () => 'C:/synthetic/taskbar' }, JumpListIcons: class {}, preferences: { get: () => ({}) },
