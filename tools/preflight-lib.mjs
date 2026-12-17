@@ -65,8 +65,8 @@ export function assertNoUpdateFixture(info, bundle = 'dist/main/index.cjs', io =
  *  is `git submodule status -- engine/mailhub` output; `head` is the
  *  submodule checkout's actual HEAD. */
 export function assertMailhubSubmodule(info, status, head, io = fs) {
-  // mail hub v2: the Rust hub (hub/), its client hubtool.py and its contract
-  for (const probe of ['engine/mailhub/hub/src/main.rs', 'engine/mailhub/hubtool.py', 'engine/mailhub/docs/v2.md']) {
+  // mail hub v2: the Rust hub (hub/), its Rust client hubtool (hubtool/) and its contract
+  for (const probe of ['engine/mailhub/hub/src/main.rs', 'engine/mailhub/hubtool/Cargo.toml', 'engine/mailhub/docs/v2.md']) {
     if (!io.existsSync(probe)) {
       throw new Error('Packaging refuses an absent or uninitialized orgtree-mailhub submodule ('
         + probe + ' is missing). Run: git submodule update --init')

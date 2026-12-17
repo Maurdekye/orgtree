@@ -12,9 +12,9 @@
 //     node tools/check-mailhub-repo.mjs
 //
 // The Python script also ran the pinned submodule's own hubtool suites
-// (tests/test_hubtool*.py). Those belong to the orgtree-mailhub repository,
-// which still ships hubtool.py and its Python tests; Orgtree itself no longer
-// carries a Python runtime to run them with.
+// (tests/test_hubtool*.py). Those belong to the orgtree-mailhub repository;
+// since Mail hub 2.11.0 they drive the Rust hubtool binary (hubtool.py is
+// retired), and Orgtree itself carries no Python runtime to run them with.
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -47,7 +47,7 @@ function assert(condition, message) {
 
 function submodulePresent() {
   // mail hub v2: the Rust hub (hub/), its client and its contract
-  for (const probe of ['hub/src/main.rs', 'Cargo.toml', 'hubtool.py', 'Dockerfile', 'docs/PROVENANCE.md', 'docs/v2.md', 'tests/test_hubtool.py']) {
+  for (const probe of ['hub/src/main.rs', 'Cargo.toml', 'hubtool/Cargo.toml', 'Dockerfile', 'docs/PROVENANCE.md', 'docs/v2.md', 'tests/test_hubtool_binary.py']) {
     const file = path.join(SUB, probe)
     assert(fs.existsSync(file) && fs.statSync(file).isFile(),
       `engine/mailhub/${probe} is missing — the submodule is absent or uninitialized. Run: git submodule update --init`)

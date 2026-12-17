@@ -16,7 +16,7 @@ desktop's behaviour is unchanged, except where noted below.
 | `tools/worktree.py` | `tools/worktree.mjs` (+ `tests/worktree.test.mjs`) |
 | `tools/provision-postgres.py` (+ `pg-custodian.exe`) | `tools/provision-postgres.mjs`; the PostgreSQL manifest is schema v2, and `pg-custodian.exe` is neither built nor shipped. `--rewrite-manifest` converts a v1 payload without re-downloading |
 | `tools/source-audits.py --rust-only` | `node tools/project-reporting-guard.mjs --self-test [--json-output PATH]` |
-| `tests/test_mailhub_repo.py` | `node tools/check-mailhub-repo.mjs` (by hand; the pinned hubtool suites are Python and stay with orgtree-mailhub) |
+| `tests/test_mailhub_repo.py` | `node tools/check-mailhub-repo.mjs` (by hand; the pinned hubtool suites are Python, drive the Rust hubtool binary since Mail hub 2.11.0, and stay with orgtree-mailhub) |
 | `tests/fixtures/fake_*_login.py` | `.cjs` doubles; `providerlogin.ts` runs a `.cjs` double under `node` |
 | `agentdrawerwidth_probe.py` (Playwright + Edge) | `apps/desktop/renderer/tests/agentdrawerwidth.capture.cjs` (Session 0 Electron capture) |
 | `python3 -c` JSON one-liners in macOS/Linux CI | `node -e`/`node -p`, and `.github/ci/unix/smoke-json.mjs` |

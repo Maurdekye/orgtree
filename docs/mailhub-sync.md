@@ -10,11 +10,11 @@ the two can never silently diverge the way the V1 and V2 hubs did.
 
 **[github.com/Maurdekye/orgtree-mailhub](https://github.com/Maurdekye/orgtree-mailhub)
 is the sole authoritative repository for shared mail-hub implementation and
-contracts** — the server (`mailhub/`), the session-client tool
-(`hubtool.py`), the wire protocol, the storage schema, the Docker assets,
-and the characterization suites that define the contract
-(`tests/test_hub.py`, `tests/test_hubtool.py`,
-`tests/test_hubtool_migration.py`). Its provenance back to the Orgtree V1
+contracts** — the server (`hub/`), the session-client tool (the Rust
+`hubtool/`; `hubtool.py` was retired in Mail hub 2.11.0), the wire protocol,
+the storage schema, the Docker assets, and the suites that define the
+contract (`hub/tests/`, and `tests/test_hubtool_binary.py` /
+`tests/test_hubtool_secure.py` against the hubtool binary). Its provenance back to the Orgtree V1
 baseline, and every intentional deviation from that baseline, are recorded
 in its own `docs/PROVENANCE.md`.
 
@@ -33,7 +33,7 @@ only to the standalone distribution.
 ## How a change flows
 
 1. A shared hub change lands in `orgtree-mailhub` first, with its suites
-   green there (`test_hub.py`, `test_hubtool.py`, Docker verification via
+   green there (`hub/tests/`, the hubtool binary suites, Docker verification via
    `tools/verify-docker.py` when transport or lifecycle changed).
 2. Orgtree adopts it in a SEPARATE reviewed commit that moves only the
    submodule pointer (plus any adapter/UI work the change needs). A new
