@@ -189,4 +189,17 @@ async fn a_refresh_hint_rebuilds_the_delivery() {
     let (cursor, pending): (String, bool) =
         w.c.query_one("SELECT delivery_cursor, reset_pending FROM ot.hub_feed_org_subs WHERE feed_id = $1", &[&f]).await.map(|r| (r.get(0), r.get(1))).unwrap();
     assert_eq!((cursor.as_str(), pending), ("M5", false));
+    // lead m3e995b728e92 (3): the hidden post's row still waiting goes with it
+    let waiting: Vec<String> = w
+        .c
+        .query(
+            "SELECT p.post_id FROM ot.hub_feed_deliveries d JOIN ot.hub_feed_posts p ON p.id = d.post_row WHERE d.feed_id = $1 AND d.state = 'pending' ORDER BY p.seq",
+            &[&f],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(waiting, vec!["p1".to_string(), "p3".to_string()], "p2's waiting row left with its hiding");
 }

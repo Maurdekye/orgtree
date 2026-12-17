@@ -352,3 +352,32 @@ async fn a_post_under_the_kill_switch_waits_as_a_row() {
     let pending: i64 = w.c.query_one("SELECT count(*) FROM ot.hub_feed_deliveries WHERE feed_id = $1 AND state = 'pending'", &[&f]).await.unwrap().get(0);
     assert_eq!(pending, 3, "pending until the release takes them");
 }
+
+/// Lead m3e995b728e92 (3): a withdrawn post's rows still waiting (a hold: Do not disturb, the kill switch) go with
+/// it in the page's transaction, so a digest made later can't show it; a row already taken stays, so nothing is
+/// delivered twice if the post comes back.
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_withdrawn_post_takes_its_waiting_rows_with_it() {
+    let mut w = world(json!({ "org_inbox_multi_holder": true })).await;
+    let f = feed(&w).await;
+    let cx = Ctx { org: w.org, hub: "h1".into(), addr: US.into() };
+    let e = w.e.clone();
+    let tx = w.c.transaction().await.unwrap();
+    apply(&e, &tx, &cx, f, &[post(5, "bob.1", None), post(6, "bob.1", None)], &[]).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(rows(&w, f).await, vec![row("front", "p5", "post", true), row("front", "p6", "post", true), row("plain", "p6", "post", false)]);
+    // front's p5 already went into a digest
+    w.c.execute(
+        "UPDATE ot.hub_feed_deliveries d SET state = 'taken' FROM ot.hub_feed_posts p WHERE p.id = d.post_row AND d.agent_id = $1 AND p.post_id = 'p5'",
+        &[&w.ids["front"]],
+    )
+    .await
+    .unwrap();
+    let gone = vec![WChange::Removed { post_id: "p5".into(), seq: Some(5) }, WChange::Removed { post_id: "p6".into(), seq: Some(6) }];
+    let tx = w.c.transaction().await.unwrap();
+    apply(&e, &tx, &cx, f, &gone, &[]).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(rows(&w, f).await, vec![row("front", "p5", "post", true)], "the waiting rows are gone; the taken one stays");
+}
