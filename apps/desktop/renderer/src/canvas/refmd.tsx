@@ -31,7 +31,7 @@ import { createNodeLinkEl } from './identity'
 import { objectNavProps } from './objectnav'
 import { mailLinkProps } from './mailidentity'
 import { threadKey } from './hubthreads'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { feedOffTitle, isMessageRef, projectFormPlain, refChipTitle, resolveRef, refToken, scanInlineMentions } from './reflinks'
 import type { RefOutcome, RefWorld, ResolvedRef } from './reflinks'
 import { ticketFlare } from './docketstatus'
@@ -45,6 +45,7 @@ import { createObjectMentionButton, objectMentionsWrap, useObjectMentionsWrap } 
 import { createNetMarkEl, createNetNameEls, isCurrentOrgAddress, ensureNetPicture, hubAddressTitle, netChipClass, netChipLabel, netChipSig, netMention, splitScheme, useNetMentionState } from './netmentions'
 import { createThreadMarkEl, threadMarkSig, useThreadPictureState } from './threadpictures'
 import { createFeedHexEl } from './feedmarks'
+import { hubFeedsVersion, subscribeHubFeeds } from './feedrefs'
 
 /** the attribute that makes an injected chip findable again on the next pass.
  *  It holds the ORIGINAL TOKEN, so undoing the injection is exact — the chip's
@@ -659,6 +660,9 @@ export function useRefMd(world: RefWorld | null | undefined,
   useHubAddressState()
   useNetMentionState()
   useThreadPictureState()
+  // a feed chip's name, picture or verdict arrives later (the pushed record, a batched lookup, a picture fetch):
+  // redraw then, as RefChip does (Mail hub feeds, 4.14.0)
+  useSyncExternalStore(subscribeHubFeeds, hubFeedsVersion, hubFeedsVersion)
   useObjectMentionsWrap()
   const host = useRef<HTMLDivElement | null>(null)
   const worldRef = useRef(world)
