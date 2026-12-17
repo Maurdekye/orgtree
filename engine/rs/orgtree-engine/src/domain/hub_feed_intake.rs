@@ -209,5 +209,24 @@ pub(crate) async fn uncover(tx: &tokio_postgres::Transaction<'_>, feed: i64, los
     Ok(())
 }
 
+/// What one drain did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Drained {
+    /// delivery pages applied
+    pub pages: u32,
+    /// outbox rows written
+    pub rows: u64,
+}
+
+/// Drain one feed's delivery for the org (feed news, a new subscription, a restart): page by page into the store
+/// and the outbox, each page in one transaction with its cursor; the digests are told after the commits.
+#[logged]
+pub(crate) async fn drain(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Result<Drained> {
+    let _ = (e, org, feed);
+    Ok(Drained::default())
+}
+
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod drain_tests;

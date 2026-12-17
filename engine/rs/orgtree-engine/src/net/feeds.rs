@@ -823,3 +823,5 @@ mod request_tests;
 mod call_tests;
 #[cfg(test)]
 mod unreadable_tests;
+#[cfg(test)]
+pub(crate) mod fake_hub;
