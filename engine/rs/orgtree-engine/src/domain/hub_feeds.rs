@@ -163,8 +163,50 @@ impl Need {
 /// This agent's feed right now, or None (no right, or the org's own gates are shut).
 #[logged]
 pub async fn right(e: &Arc<Engine>, org: i64, agent_id: i64) -> Result<Option<Right>> {
-    let _ = (e, org, agent_id);
-    Ok(None)
+    let (name, multi) = {
+        let c = e.db.get().await?;
+        let Some(a) = c
+            .query_opt("SELECT name FROM ot.agents WHERE id = $1 AND org_id = $2 AND state = 'live' AND kind = 'agent'", &[&agent_id, &org])
+            .await?
+        else {
+            return Ok(None);
+        };
+        let Some(o) = gates(e, &**c, org).await? else {
+            return Ok(None);
+        };
+        (a.get::<_, String>(0), o)
+    };
+    // the outside-mail right itself, as a send asks it
+    if !orginbox::may_send_extern(e, org, agent_id, &name).await? {
+        return Ok(None);
+    }
+    let c = e.db.get().await?;
+    // which kind of right it is, from the same helpers: a holder of the org mailbox, or a top-level agent while
+    // nobody else holds it (an outside send would make it the holder); anyone else who may send outside mail sends
+    // as a weak link
+    if orginbox::holder_agents(&**c, org, multi).await?.iter().any(|h| *h == name) {
+        return Ok(Some(Right::Holder));
+    }
+    let top = c.query_opt("SELECT 1 FROM ot.agents WHERE id = $1 AND ot.outside_top_level(id)", &[&agent_id]).await?.is_some();
+    if top && orginbox::holder_rows(&**c, org, multi).await?.is_empty() {
+        return Ok(Some(Right::Holder));
+    }
+    Ok(Some(Right::Weak))
+}
+
+/// The org's own gates (design 6.3: as for outside mail): the org mailbox is open and the kill switch is off.
+/// Some(multi-holder mode) when they are.
+#[logged]
+async fn gates<C: tokio_postgres::GenericClient + Sync>(e: &Engine, c: &C, org: i64) -> Result<Option<bool>> {
+    let Some(o) = c.query_opt("SELECT settings, killswitch IS NOT NULL FROM ot.orgs WHERE id = $1", &[&org]).await? else {
+        return Ok(None);
+    };
+    let raw: serde_json::Value = o.get(0);
+    if orginbox::check(&raw).is_err() || o.get::<_, bool>(1) {
+        return Ok(None);
+    }
+    let settings = crate::feed::groups::effective_settings(&raw, &e.settings.defaults());
+    Ok(Some(settings["org_inbox_multi_holder"].as_bool().unwrap_or(false)))
 }
 
 /// The right a call needs, or the coded refusal naming what is missing (HTTP 403, `code: "feed_right"`).
@@ -200,8 +242,20 @@ fn refusal(need: Need, has: Option<Right>, detail: &str) -> anyhow::Error {
 /// The live agents that may hold a subscription now (the desktop's `may_subscribe`): the feed holders.
 #[logged]
 pub async fn may_subscribe(e: &Arc<Engine>, org: i64) -> Result<Vec<String>> {
-    let _ = (e, org, orginbox::enabled);
-    Ok(Vec::new())
+    let c = e.db.get().await?;
+    let Some(multi) = gates(e, &**c, org).await? else {
+        return Ok(Vec::new());
+    };
+    let mut out = orginbox::holder_agents(&**c, org, multi).await?;
+    if orginbox::holder_rows(&**c, org, multi).await?.is_empty() {
+        let tops = c
+            .query("SELECT name FROM ot.agents WHERE org_id = $1 AND state = 'live' AND kind = 'agent' AND ot.outside_top_level(id) ORDER BY name", &[&org])
+            .await?;
+        out.extend(tops.iter().map(|r| r.get::<_, String>(0)));
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
 }
 
 // ---- The rest of the fixed interface (c1-interface-draft.md section 2). Until the core lands these refuse with
