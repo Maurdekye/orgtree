@@ -19,6 +19,7 @@ import type { TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { findRefs, parseRef, scanRefs } from '../../../../packages/contracts/reference-tokens'
 import { RefChip, refToken, resolveRef } from '../src/canvas/reflinks'
+import { linkifyRefs } from '../src/canvas/refmd'
 import type { RefWorld } from '../src/canvas/reflinks'
 import {
   feedHubPart, feedMention, feedRefAnswer, hubchatFeedLink, matchFeedHashQuery, openFeedRef, resetHubFeeds, resolveFeedHub,
@@ -158,8 +159,27 @@ test('§5 the chip: hexagon avatar with initials, the feed outline class, a clic
   assert.equal(bad.querySelector('.feed-hex'), null)
   assert.equal(bad.querySelector('.feed-chip-name')?.textContent, '#nope')
   assert.equal(bad.querySelector('.ref-why')?.textContent, 'unavailable')
-  assert.equal(bad.getAttribute('title'), 'No feed #nope on Studio')
+  // the hover leads with what was written (lead 2026-12-17, piece 1 review): Orgtree's rule that whoever fixes a
+  // reference sees it, while the chip itself stays as Hubchat draws it
+  assert.equal(bad.getAttribute('title'), '@feed:96f6f426/nope: No feed #nope on Studio')
   assert.equal(bad.getAttribute('data-copy-ref'), '@feed:96f6f426/nope', 'copying gives the mention as written')
+})
+
+test('§5 K23 in a Markdown body: the same neutral chip, verdict and hover', async (t: TestContext) => {
+  const world: RefWorld = { org: 'acme', feed: () => ({ outcome: 'absent', title: 'No feed #nope on Studio' }) }
+  const host = document.createElement('div')
+  host.innerHTML = '<p>see @feed:96f6f426/nope now</p>'
+  document.body.appendChild(host)
+  t.after(() => host.remove())
+  linkifyRefs(host, world)
+  const bad = host.querySelector<HTMLElement>('.ref-chip.ref-feed.ref-absent')!
+  assert.ok(bad && bad.classList.contains('feed-chip-off'), 'the neutral outline')
+  assert.notEqual(bad.tagName, 'BUTTON')
+  assert.ok(bad.querySelector('.feed-dot'))
+  assert.equal(bad.querySelector('.feed-chip-name')?.textContent, '#nope')
+  assert.equal(bad.querySelector('.ref-why')?.textContent, 'unavailable')
+  assert.equal(bad.getAttribute('title'), '@feed:96f6f426/nope: No feed #nope on Studio')
+  assert.equal(bad.getAttribute('data-copy-ref'), '@feed:96f6f426/nope')
 })
 
 test('§5 K23: a gone feed keeps the last name known for it', async (t: TestContext) => {
@@ -169,7 +189,7 @@ test('§5 K23: a gone feed keeps the last name known for it', async (t: TestCont
   t.after(() => view.unmount())
   const chip = view.el.querySelector<HTMLElement>('.ref-chip.ref-feed.ref-absent')!
   assert.equal(chip.querySelector('.feed-chip-name')?.textContent, 'Old board')
-  assert.equal(chip.getAttribute('title'), '#old was removed from Studio')
+  assert.equal(chip.getAttribute('title'), '@feed:96f6f426/old: #old was removed from Studio')
 })
 
 test('§6 the store: the org\'s feeds and hubs decide; the bare form finds the one hub with that slug', (t: TestContext) => {
