@@ -324,3 +324,31 @@ async fn feed_news_marks_the_drains_due_before_its_cursor_moves() {
     let gone: bool = w.c.query_one("SELECT gone_at IS NOT NULL FROM ot.hub_feeds WHERE id = $1", &[&ids["quiet"]]).await.unwrap().get(0);
     assert!(gone);
 }
+
+/// K44 (lead m61c1fcd4597c): a post that arrives under the kill switch waits as a row for each subscribed holder,
+/// by its right with the switch left out, so the release can make the digest (C2's writer); a reply to a weak
+/// link's own post waits the same way. The switch ends nothing (K37): `helper`, with no right, stays subscribed
+/// until a pass with the gates open.
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_post_under_the_kill_switch_waits_as_a_row() {
+    let mut w = world(json!({ "org_inbox_multi_holder": true })).await;
+    let f = feed(&w).await;
+    w.c.execute("UPDATE ot.orgs SET killswitch = '{\"by\": \"user\"}' WHERE id = $1", &[&w.org]).await.unwrap();
+    let cx = Ctx { org: w.org, hub: "h1".into(), addr: US.into() };
+    let e = w.e.clone();
+    let tx = w.c.transaction().await.unwrap();
+    let got = apply(&e, &tx, &cx, f, &[post(12, "bob.1", Some("p10"))], &[]).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        rows(&w, f).await,
+        vec![row("front", "p12", "post", true), row("plain", "p12", "post", false), row("scout", "p12", "reply", true)],
+        "under the switch the rows are written and wait"
+    );
+    assert_eq!((got.rows, got.ended.len()), (3, 0), "and nothing is ended under a gate");
+    let live: i64 = w.c.query_one("SELECT count(*) FROM ot.hub_feed_agent_subs WHERE feed_id = $1 AND ended_at IS NULL", &[&f]).await.unwrap().get(0);
+    assert_eq!(live, 3);
+    let pending: i64 = w.c.query_one("SELECT count(*) FROM ot.hub_feed_deliveries WHERE feed_id = $1 AND state = 'pending'", &[&f]).await.unwrap().get(0);
+    assert_eq!(pending, 3, "pending until the release takes them");
+}
