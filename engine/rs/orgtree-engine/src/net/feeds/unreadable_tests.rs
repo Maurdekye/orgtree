@@ -58,3 +58,21 @@ fn a_page_reports_the_posts_it_could_not_read() {
     // a whole page reads nothing as unreadable
     assert!(parse_page(&json!({"posts":[],"more":0,"more_unread":0})).unwrap().unreadable.is_empty());
 }
+
+/// Lead meea0a9c08b6c (8): a feed list's row or a subscriber row that doesn't parse is reported beside the rows
+/// that do (the caller logs them with the hub), never dropped silently; the answer still goes out.
+#[test]
+#[nolog]
+fn a_list_and_a_subscriber_page_report_the_rows_they_could_not_read() {
+    let (feeds, lost) = parse_list(&json!({"items":[
+        {"id":"build","state":{"mode":"off"}},
+        {"id":"Not A Slug","state":{"mode":"off"}},
+        {"name":"no id"}
+    ]}));
+    assert_eq!(feeds.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), vec!["build"]);
+    assert_eq!(lost, vec![Unreadable { kind: "feed", id: Some("Not A Slug".into()), seq: None }, Unreadable { kind: "feed", id: None, seq: None }]);
+    let (subs, lost) = parse_subscribers(&json!({"items":[{"from":"a.1"},{"author_ref":"x"},{"from":""}],"count":"3"}));
+    assert_eq!(subs, vec![("a.1".to_string(), None)]);
+    assert_eq!(lost.len(), 2, "both rows without a sender are reported");
+    assert!(lost.iter().all(|u| u.kind == "subscriber"));
+}

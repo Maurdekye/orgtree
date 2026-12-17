@@ -215,6 +215,19 @@ pub(crate) fn parse_state(v: &Value) -> WState {
     }
 }
 
+/// A feed list's `items` (A3 List), with the rows that could not be read (lead meea0a9c08b6c).
+#[nolog]
+pub(crate) fn parse_list(v: &Value) -> (Vec<WFeed>, Vec<Unreadable>) {
+    (v["items"].as_array().into_iter().flatten().filter_map(parse_feed).collect(), Vec::new())
+}
+
+/// A subscriber list's `items` as (from, author_ref), with the rows that could not be read (lead meea0a9c08b6c).
+#[nolog]
+pub(crate) fn parse_subscribers(v: &Value) -> (Vec<(String, Option<String>)>, Vec<Unreadable>) {
+    let items = v["items"].as_array().into_iter().flatten().filter_map(|i| Some((text(&i["from"]).filter(|s| !s.is_empty())?, text(&i["author_ref"]).filter(|s| !s.is_empty())))).collect();
+    (items, Vec::new())
+}
+
 #[nolog]
 pub(crate) fn parse_feed(v: &Value) -> Option<WFeed> {
     Some(WFeed {

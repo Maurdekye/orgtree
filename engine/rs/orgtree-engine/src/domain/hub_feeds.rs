@@ -760,13 +760,9 @@ pub(crate) async fn list_page(
             crate::net::feeds::Answer::Ok(v) => v,
             crate::net::feeds::Answer::Refused(err) => return Err(crate::net::feeds::refusal(&crate::net::feeds::label(e, org, &hs.hub), &err)),
         };
-        let rows: Vec<(FeedRef, crate::net::feeds::WFeed)> = v["items"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(crate::net::feeds::parse_feed)
-            .map(|wf| (FeedRef { hub: hs.hub.clone(), hub_id: h.hub_id.clone(), slug: wf.id.clone() }, wf))
-            .collect();
+        let (feeds, _lost) = crate::net::feeds::parse_list(&v);
+        let rows: Vec<(FeedRef, crate::net::feeds::WFeed)> =
+            feeds.into_iter().map(|wf| (FeedRef { hub: hs.hub.clone(), hub_id: h.hub_id.clone(), slug: wf.id.clone() }, wf)).collect();
         let next = v["next"].as_str().filter(|s| !s.is_empty()).map(str::to_string);
         let cursor_out = match &next {
             Some(n) => Some(format!("m1.{at}.{n}")),
@@ -1144,12 +1140,8 @@ pub async fn subscribers(e: &Arc<Engine>, org: i64, agent_id: Option<i64>, f: &F
     let q = crate::net::feeds::subscribers_query(h.sel(), &f.slug, limit, cursor.as_deref());
     let v = answered(e, org, f, crate::net::feeds::call(e, org, h.get(crate::net::feeds::http(), "/api/feeds/subscribers", &q)).await?)?;
     let text = |x: &serde_json::Value| x.as_str().filter(|s| !s.is_empty()).map(str::to_string);
-    let items: Vec<Subscriber> = v["items"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|i| Some(Subscriber { from: text(&i["from"])?, author_ref: text(&i["author_ref"]) }))
-        .collect();
+    let (read, _lost) = crate::net::feeds::parse_subscribers(&v);
+    let items: Vec<Subscriber> = read.into_iter().map(|(from, author_ref)| Subscriber { from, author_ref }).collect();
     let count = crate::net::feeds::dec(&v["count"]).unwrap_or(items.len() as u64);
     Ok(SubscribersPage { items, count, next: text(&v["next"]) })
 }
