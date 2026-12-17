@@ -26,7 +26,17 @@
 // `@thread:<org>/<contact address>/<name>`. The contact is a hub address, the one segment of the family that
 // admits dots and underscores; the name is the thread grammar (lowercase letters and digits in groups joined by
 // single hyphens, 1 to 64). A reference only names a thread: it never creates, reopens, binds or requests one.
-export type RefKind = 'item' | 'doc' | 'agent' | 'mail' | 'app' | 'panel' | 'thread'
+//
+// ⚠ A FEED IS NAMED BY ITS HUB, NOT BY AN ORG (4.14.0; feeds design rev 14 section 5.5, clarification K18):
+// `@feed:<hub>/<slug>`. A feed belongs to one mail hub and to no org, so this is the one token that carries no org:
+// a DELIBERATE exception to "every token carries its org" below (lead @threads-fable 2026-12-17). Its `org` is ''.
+// The hub part is the hub's id (the UUID from /healthz) in lowercase hex without hyphens, cut to 8 characters and
+// grown 4 at a time while two of the writer's hubs share it, so a reader accepts 8 to 32 hex digits and resolves
+// them as a prefix of one of ITS OWN hubs' ids (canvas/feedrefs.ts); no match or two matches is unavailable, never
+// a guess. `@feed:<slug>` alone is accepted as typed by hand. The slug is the thread grammar. A mention only points
+// at a feed: it never creates, subscribes or posts. Every parser (Hubchat, the engine, the hubtool, this one)
+// tests against one shared fixture, the feeds team's mention-fixture.json.
+export type RefKind = 'item' | 'doc' | 'agent' | 'mail' | 'app' | 'panel' | 'thread' | 'feed'
 export type MailBox = 'user' | 'org' | 'node'
 
 export interface TypedRef {
@@ -44,6 +54,8 @@ export interface TypedRef {
   node?: string
   /** thread only: the contact's hub address, bare (no `@net:`) */
   contact?: string
+  /** feed only: the hub part as written (8 to 32 lowercase hex digits); absent in the hand-typed `@feed:<slug>` */
+  hub?: string
 }
 
 /** org slugs, item slugs, document ids and mail ids */
@@ -60,6 +72,8 @@ const ADDRESS = '[a-z0-9][a-z0-9._-]{0,127}'
 /** A THREAD'S NAME: lowercase letters and digits in groups joined by single hyphens, 1 to 64 characters. The
  *  lookahead is the length bound: a longer run of name characters is not a name cut short, it is not a name. */
 const THREAD = '(?=[a-z0-9-]{1,64}(?![a-z0-9-]))[a-z0-9]+(?:-[a-z0-9]+)*'
+/** A FEED'S HUB PART (K18): 8 to 32 lowercase hex digits, always followed by the slug. */
+const FEED_HUB = '[0-9a-f]{8,32}'
 
 /** ⚠ A TOKEN ENDS AT A BOUNDARY, or it is not a token. Without this a
  *  malformed token does not fail — it TRUNCATES, and the prefix that survives
@@ -73,7 +87,7 @@ const THREAD = '(?=[a-z0-9-]{1,64}(?![a-z0-9-]))[a-z0-9]+(?:-[a-z0-9]+)*'
  *  (so a match cannot be the prefix of a longer name), and a bare `@` — except
  *  when it opens another canonical token, because `…/alpha@item:org/beta` is
  *  two adjacent references and both must survive. */
-const END = '(?![A-Za-z0-9_/-])(?!@(?!(?:item|ticket|doc|agent|project|mail|app|panel|thread):))'
+const END = '(?![A-Za-z0-9_/-])(?!@(?!(?:item|ticket|doc|agent|project|mail|app|panel|thread|feed):))'
 
 /** the family, for scanning prose. Only the node positions admit `@`, and
  *  only as `@<digits>`, so a following `@item:…` is never swallowed. A thread's
@@ -83,7 +97,8 @@ export const REF_TOKEN_RE = new RegExp(
   `@(?:(item|ticket|doc|app|panel):(${SEG}/${SEG})`
   + `|(agent|project):(${SEG}/${NODE})`
   + `|(mail):(${SEG}/(?:user|org)/${SEG}|${SEG}/node/${NODE}/${SEG})`
-  + `|(thread):(${SEG}/${ADDRESS}/${THREAD}))`
+  + `|(thread):(${SEG}/${ADDRESS}/${THREAD})`
+  + `|(feed):((?:${FEED_HUB}/)?${THREAD}))`
   + END, 'g')
 
 /** ⚠ AND A TOKEN STARTS AT A BOUNDARY TOO. `x@agent:org/alpha` inside an
@@ -141,7 +156,9 @@ export function findRefs(text: string): [string, string][] {
         ? `${ref.org}/${ref.box}/${ref.id}`
         : ref.kind === 'thread'
           ? `${ref.org}/${ref.contact}/${ref.id}`
-          : `${ref.org}/${ref.id}`,
+          : ref.kind === 'feed'
+            ? (ref.hub ? `${ref.hub}/${ref.id}` : ref.id)
+            : `${ref.org}/${ref.id}`,
   ])
 }
 
@@ -150,8 +167,11 @@ export function findRefs(text: string): [string, string][] {
 export function parseRef(token: string): TypedRef | null {
   const m = new RegExp(`^${REF_TOKEN_RE.source}$`).exec(String(token ?? ''))
   if (!m) return null
-  const written = m[1] ?? m[3] ?? m[5] ?? m[7]
-  const seg = String(m[2] ?? m[4] ?? m[6] ?? m[8]).split('/')
+  const written = m[1] ?? m[3] ?? m[5] ?? m[7] ?? m[9]
+  const seg = String(m[2] ?? m[4] ?? m[6] ?? m[8] ?? m[10]).split('/')
+  // a feed names its hub, not an org: `org` is '' and `hub` is absent in the bare form
+  if (written === 'feed') return seg.length === 2 ? { kind: 'feed', org: '', hub: seg[0] as string, id: seg[1] as string }
+    : { kind: 'feed', org: '', id: seg[0] as string }
   // a project's long form is a node reference that must name a project
   if (written === 'project') return { kind: 'agent', org: seg[0] as string, id: seg[1] as string, as: 'project' }
   // a thread is named by its contact and its name; neither segment holds a `/`

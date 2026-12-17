@@ -40,6 +40,8 @@
   --net-av-system: #4fd1c5; --net-av-system-bg: rgba(79, 209, 197, .17);
   --net-av-custom: #c09cf7; --net-av-custom-bg: rgba(192, 156, 247, .17);
   --net-av-me: #f2c2b0; --net-av-me-bg: #6b3a2c;
+  /* a feed's hexagon (Mail hub feeds, Orgtree 4.14.0; feeds.css): Hubchat's --k-feed on --k-feed-bg, rose, opaque */
+  --net-av-feed: #f28fb1; --net-av-feed-bg: #4a2a37;
 }
 :root:is(.contrast-light, .contrast-solarized-light) {
   --net-av-org: #b04f2c; --net-av-org-bg: rgba(217, 119, 87, .18);
@@ -48,6 +50,7 @@
   --net-av-system: #0f766e; --net-av-system-bg: rgba(15, 118, 110, .13);
   --net-av-custom: #6e44b5; --net-av-custom-bg: rgba(110, 68, 181, .13);
   --net-av-me: #7a3420; --net-av-me-bg: #f3c9b8;
+  --net-av-feed: #a8325e; --net-av-feed-bg: #f3d3df;
 }
 /* Four classes outrank `.ref-chip.ref-chip`'s reset and `.settings button`. */
 .ref-chip.ref-chip.ref-hub.net-chip {

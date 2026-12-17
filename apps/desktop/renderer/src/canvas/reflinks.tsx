@@ -44,6 +44,10 @@ import { threadRefAnswer } from './threadrefs'
 import type { ThreadRefAnswer } from './threadrefs'
 import { hubThreadsOf, hubThreadsVersion, subscribeHubThreads, threadKey, threadNeedsSeenTick } from './hubthreads'
 import { useRefNames } from './refnames'
+import { feedRefAnswer, hubFeedsVersion, openFeedRef, subscribeHubFeeds } from './feedrefs'
+import type { FeedRefAnswer } from './feedrefs'
+import { FeedHex, feedInitials } from './feedmarks'
+import './feeds.css'
 import type { RefFlare, RefNameAnswer } from './refnames'
 import { agentReferences } from '../api'
 import type { TreePayload } from '../types'
@@ -97,6 +101,10 @@ export interface RefWorld {
    *  `threadRefAnswer`; `useThreadRefs` builds it). Omitted means this surface cannot say: the chip stays a
    *  control and the org mailbox window reports what it finds. */
   thread?: (ref: TypedRef) => ThreadRefAnswer
+  /** a Mail hub feed (`@feed:<hub>/<slug>`, 4.14.0), judged against the org's hubs and feeds (feedrefs.ts
+   *  `feedRefAnswer`; `useFeedRefs` builds it). A feed names its hub, not an org, so it is never `foreign`.
+   *  Omitted means this surface cannot say: the chip stays a control labelled `#slug`. */
+  feed?: (ref: TypedRef) => FeedRefAnswer
   /** THE AGENT WHOSE SURFACE THIS IS, when the surface has one.
    *
    *  A reference to the agent whose focused desk you are already reading is
@@ -149,6 +157,9 @@ export interface ResolvedRef {
   /** a ticket's status or a presentation's unread/modified state, only on a
    *  ready chip whose name read answered (refnames.ts) */
   flare?: RefFlare
+  /** a feed only: what its chip draws (the hexagon's initials or picture) and the full mention Copy reference
+   *  gives (feeds design 6.1), when known */
+  feed?: { initials: string; picture?: string | null; full?: string }
 }
 
 /** A link to one message, not the user's inbox identity (`@user` is a mail ref too and keeps its own look): its chip wears
@@ -157,6 +168,7 @@ export const isMessageRef = (r: Pick<ResolvedRef, 'ref'>): boolean => r.ref.kind
 
 const KIND_WORD: Record<TypedRef['kind'], string> = {
   item: 'docket item', doc: 'document', agent: 'agent', mail: 'mail', app: 'app', panel: 'panel', thread: 'thread',
+  feed: 'feed',
 }
 
 function boxWord(ref: TypedRef): string {
@@ -177,6 +189,19 @@ function judge(index: RefIndexOf, id: string): [RefOutcome, string | null] {
 export function resolveRef(ref: TypedRef, world: RefWorld): ResolvedRef {
   const token = refToken(ref)
   const kind = KIND_WORD[ref.kind]
+  // A FEED (4.14.0) NAMES ITS HUB, NOT AN ORG (reference-tokens.ts), so the org rule below does not apply to it: it is
+  // judged against the org's own hubs and feeds, and shown by its display name or `#slug`, with the hexagon.
+  if (ref.kind === 'feed') {
+    if (world.handles && !world.handles.has('feed')) {
+      return { ref, token, outcome: 'elsewhere', label: `#${ref.id}`, why: 'this feed is not opened from this panel' }
+    }
+    const answer = world.feed?.(ref) ?? { outcome: 'ready' as const }
+    const label = answer.label ?? `#${ref.id}`
+    return { ref, token, outcome: answer.outcome, label,
+      feed: { initials: feedInitials(answer.feed?.name, ref.id), ...(answer.full ? { full: answer.full } : {}) },
+      why: answer.title ?? (answer.outcome === 'ready' ? `#${ref.id} · Open feed`
+        : answer.outcome === 'pending' ? "still finding this org's feeds" : `no feed #${ref.id} here`) }
+  }
   // ⚠ ORG FIRST, ALWAYS, BEFORE ANY LOOKUP. Prose gets copied between orgs and
   // two orgs can hold the same item slug, document id or agent name, so a
   // token from elsewhere that happened to match locally would open a
@@ -303,6 +328,8 @@ export function refToken(ref: TypedRef): string {
   if (ref.kind === 'item') return `@ticket:${org}/${ref.id}`
   // a hub thread: its contact's address, then its name
   if (ref.kind === 'thread') return `@thread:${org}/${ref.contact ?? ''}/${ref.id}`
+  // a feed: its hub part as written (none in the hand-typed bare form), then its slug; never an org
+  if (ref.kind === 'feed') return ref.hub ? `@feed:${ref.hub}/${ref.id}` : `@feed:${ref.id}`
   if (ref.kind !== 'mail') return `@${ref.kind}:${org}/${ref.id}`
   if (ref.box === 'node') {
     return `@mail:${org}/node/${ref.node}/${ref.id}`
@@ -418,6 +445,14 @@ export function useThreadRefs(org: string, refName?: (ref: TypedRef) => RefNameA
   return useMemo(() => (ref: TypedRef) => threadRefAnswer(org, ref, orgInboxThreadRoute(), ORG_INBOX_CLOSED_TOOLTIP, refName, seenTick), [org, refName, threadsNow, seenTick])
 }
 
+/** A surface's verdict on feed references in `org` (`RefWorld.feed`). It changes identity whenever what the desktop
+ *  knows of the org's feeds and hubs changes, or an org mailbox registers or closes, so the chips are decided again. */
+export function useFeedRefs(org: string): (ref: TypedRef) => FeedRefAnswer {
+  const feedsNow = useSyncExternalStore(subscribeHubFeeds, hubFeedsVersion)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useMemo(() => (ref: TypedRef) => feedRefAnswer(org, ref), [org, feedsNow])
+}
+
 /** What clicking a hub thread reference does: this window's org mailbox, at that thread. It only navigates, and
  *  the window checks the thread itself each time it is opened. */
 export function openThreadRef(ref: TypedRef): void {
@@ -458,6 +493,7 @@ export function useRefRoutes(org: string, agents: ReadonlyMap<string, unknown> |
   const agentOutcome = useAgentOutcome(org, agents, view)
   const refName = useRefNames(org)
   const thread = useThreadRefs(org, refName)
+  const feed = useFeedRefs(org)
   const world = useMemo<RefWorld>(() => {
     const handles = new Set<RefKind>()
     if (onOpenItem) handles.add('item')
@@ -472,6 +508,9 @@ export function useRefRoutes(org: string, agents: ReadonlyMap<string, unknown> |
     // the canvas registered (agentmentions.tsx `openOrgInboxThread`). A window without one says so per chip
     // (`thread` below answers "not from here"), so the kind is never advertised by a surface that cannot open it.
     handles.add('thread')
+    // A FEED opens in Hubchat, or in the window's org mailbox at its Feeds tab (feedrefs.ts `openFeedRef`); the
+    // chip itself says when neither can (`feed` below).
+    handles.add('feed')
     return {
       org,
       agents: agents
@@ -480,6 +519,7 @@ export function useRefRoutes(org: string, agents: ReadonlyMap<string, unknown> |
       ...(agentOutcome ? { agentOutcome } : {}),
       refName,
       thread,
+      feed,
       mail: (r) => (r.box !== 'node' ? 'ready'
         : !agents ? 'pending'
           : agentOutcome ? agentOutcome(String(r.node ?? ''))
@@ -489,7 +529,7 @@ export function useRefRoutes(org: string, agents: ReadonlyMap<string, unknown> |
       handles,
     }
   }, [org, agents, onOpenItem, onFocusAgent, onOpenDoc, onOpenMail,
-    destination, effectiveTierOf, agentOutcome, refName, thread])
+    destination, effectiveTierOf, agentOutcome, refName, thread, feed])
   // an @agent chip in written text is an agent link too: its chat first, when the agent holds a user
   // audience (mailboxpref.ts `agentLinkChat`; USER 2026-11-25 m1038dab63302 clicked one in prose)
   const chat = useAgentLinkChat()
@@ -505,6 +545,7 @@ export function useRefRoutes(org: string, agents: ReadonlyMap<string, unknown> |
     else if (r.ref.kind === 'mail') onOpenMail?.(r.ref)
     else if (r.ref.kind === 'app' || r.ref.kind === 'panel') openAppRef(org, r.ref)
     else if (r.ref.kind === 'thread') openThreadRef(r.ref)
+    else if (r.ref.kind === 'feed') openFeedRef(org, r.ref)
   }, [org, onOpenItem, onFocusAgent, onOpenDoc, onOpenMail, chat])
   // ⚠ CALLERS PASS INLINE ARROWS, so `routes` is a fresh object each render
   // and this memo recomputes with it. Downstream compares by rendered
@@ -730,6 +771,17 @@ export function RefChip({ r, onOpen }: {
   const cls = `ref-chip ref-${r.ref.kind} ref-${r.outcome}` + (isMessageRef(r) ? ' ref-message' : '')
     + (r.atDestination ? ' ref-here' : '') + (r.flare ? ` ref-flare ${r.flare.cls}` : '')
   if (r.ref.kind === 'mail' && r.ref.id === '@user' && r.outcome === 'ready') return <UserIdentityLink className={cls} open={onOpen ? () => onOpen(r) : undefined} />
+  // a feed: the hexagon and its name in the pointed-end outline (feeds.css `.feed-chip`); it never wraps, so it is
+  // always one button (or one span without a route)
+  if (r.ref.kind === 'feed' && r.outcome === 'ready') {
+    const body = <><FeedHex chip initials={r.feed?.initials ?? feedInitials(null, r.ref.id)} picture={r.feed?.picture} />
+      <span className="feed-chip-name">{r.label}</span></>
+    const props = { className: cls + ' feed-chip', title: r.why, 'data-copy-ref': r.feed?.full ?? r.token,
+      onMouseDown: (e: React.MouseEvent) => { if (e.button !== 0) e.stopPropagation() } }
+    return onOpen
+      ? <button type="button" {...props} onClick={(e) => { e.stopPropagation(); onOpen(r) }}>{body}</button>
+      : <span {...props}>{body}</span>
+  }
   if (r.ref.kind === 'agent' && r.outcome === 'ready') {
     return (
       <NodeLink

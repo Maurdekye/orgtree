@@ -18,6 +18,7 @@ import { RefMark } from './refmarks'
 import type { MentionRow } from '../api'
 import { NetMark, NetName, isCurrentOrgAddress, ensureNetPicture, netRosterEntries, hubAddressTitle, netChipClass, netChipLabel, netMention, orgNetAddress, splitScheme, useNetMentionState } from './netmentions'
 import { touchHubThreads } from './hubthreads'
+import { touchHubFeeds } from './feedrefs'
 
 export interface MentionCandidate {
   id: string
@@ -1004,7 +1005,14 @@ export const isHubAddress = (id: string): boolean => id.startsWith('@net:') || i
 /** `openThread`: the same window at ONE hub thread (4.9.0), by its contact (`@net:<address>`) and its name: where
  *  every link to a thread goes (a chip, a `@thread:` reference, a thread's menu). The window checks what it is
  *  asked for itself: a thread the org does not have shows as unavailable, never as the main conversation. */
-export interface OrgInboxOpener { closed: boolean; open: (address: string) => void; openThread?: (address: string, name: string) => void }
+/** `openFeed`: the same window's Feeds tab at one feed (Mail hub feeds, 4.14.0), by its hub (the `net` group's row id)
+ *  and its slug: where a feed mention goes when Hubchat isn't installed (feeds design 6.1). It only views. */
+export interface OrgInboxOpener {
+  closed: boolean
+  open: (address: string) => void
+  openThread?: (address: string, name: string) => void
+  openFeed?: (hub: string, slug: string) => void
+}
 let orgInboxOpener: OrgInboxOpener | null = null
 export const ORG_INBOX_CLOSED_TOOLTIP = 'The org mailbox is closed off'
 
@@ -1013,7 +1021,14 @@ export function registerOrgInboxOpener(opener: OrgInboxOpener): () => void {
   orgInboxOpener = opener
   // a thread link is judged by whether its window can open it: decide the ones on screen again
   touchHubThreads()
-  return () => { if (orgInboxOpener === opener) { orgInboxOpener = null; touchHubThreads() } }
+  touchHubFeeds()
+  return () => { if (orgInboxOpener === opener) { orgInboxOpener = null; touchHubThreads(); touchHubFeeds() } }
+}
+
+/** This window's way to its org mailbox's Feeds tab, or null (no mailbox here, it is closed off, or it has no tab). */
+export function orgInboxFeedOpener(): ((hub: string, slug: string) => void) | null {
+  const opener = orgInboxOpener
+  return opener?.openFeed && !opener.closed ? opener.openFeed : null
 }
 
 /** Can this window open its org mailbox at a thread: `none` where no canvas registered one that can. */

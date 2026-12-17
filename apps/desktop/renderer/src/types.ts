@@ -341,6 +341,36 @@ export interface HubThreadPictureMeta {
   height: number
   bytes: number
 }
+/** A Mail hub feed the org uses (Orgtree 4.14.0; the engine's `org_inbox.feeds`, feeds C1 interfaces section 5.1):
+ *  an agent is subscribed to it, an agent read it, or the org posted to it. */
+export interface HubFeed {
+  /** the `net` group's hub row id: the hub whose connection list the feed is a row of */
+  hub: string
+  /** that hub's own id, full (for Hubchat's link and for matching mentions) */
+  hub_id?: string | null
+  /** the feed's id, a readable slug, written `#slug` */
+  slug: string
+  /** the full mention, `@feed:<hub part>/<slug>` (K18) */
+  ref: string
+  /** the display name anyone who can post may set; null shows `#slug` */
+  name?: string | null
+  picture?: { revision: string; sha256?: string; width?: number; height?: number; bytes?: string | number } | null
+  /** how many of the org's agents are subscribed, and how many of them wakefully */
+  subscribed: number
+  wakeful: number
+  agents: { name: string; wake: boolean }[]
+  /** the org's account is subscribed on the hub (at least one agent is) */
+  org_subscribed: boolean
+  /** the newest post the org knows of */
+  newest_at?: string | null
+  /** an agent's last read or subscribe page, or the org's last post; never the desktop's own view */
+  inspected_at?: string | null
+  /** when the org first used the feed: the sort key while no agent has inspected it */
+  first_used_at?: string | null
+  /** removed by the hub's operator: the slug is gone for good */
+  gone?: boolean
+}
+
 /** A thread audience request the viewer decides (hub-threads.md section 8). */
 export interface HubThreadRequest {
   id: string | number
@@ -434,6 +464,11 @@ export interface NetHub {
   /** what the hub says it can do (its `/healthz` features), when the engine passes it on; `threads` from Mail hub
    *  2.7.0. Absent: not known here, and nothing is concluded from it (canvas/hubthreads.ts `hubThreadsSupport`). */
   features?: string[]
+  /** the hub's own id, full, as its `/healthz` reports it (Mail hub feeds, 4.14.0): feed mentions name a hub by it
+   *  (`@feed:<first hex digits>/<slug>`) and Hubchat's feed link carries it. Absent until read, and on older engines. */
+  hub_id?: string | null
+  /** the most posts a feed subscription may ask for on this hub, when it advertises it (Mail hub 2.11.0) */
+  max_feed_history?: number | null
   /** Mail hub 2.10.0 access-token state (never carries raw tokens). */
   token_set?: boolean
   token_hint?: string | null
@@ -1289,6 +1324,11 @@ export interface TreePayload {
     thread_requests?: HubThreadRequest[]
     /** thread presets a template brought, inert until applied to a contact */
     thread_presets?: HubThreadPreset[]
+    /** Mail hub feeds (4.14.0): every feed the org uses, at most 500, newest activity first. Missing on older engines:
+     *  no feed UI at all. The closed-off mailbox carries `[]`. */
+    feeds?: HubFeed[]
+    /** the live agents that may hold a feed subscription now (the holder rule; never a project) */
+    may_subscribe?: string[]
     multi_holder_enabled: boolean
     visible: boolean
   }

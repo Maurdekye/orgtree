@@ -44,6 +44,7 @@ import { createRefMarkEl, hasRefMark } from './refmarks'
 import { createObjectMentionButton, objectMentionsWrap, useObjectMentionsWrap } from './mentionwrap'
 import { createNetMarkEl, createNetNameEls, isCurrentOrgAddress, ensureNetPicture, hubAddressTitle, netChipClass, netChipLabel, netChipSig, netMention, splitScheme, useNetMentionState } from './netmentions'
 import { createThreadMarkEl, threadMarkSig, useThreadPictureState } from './threadpictures'
+import { createFeedHexEl } from './feedmarks'
 
 /** the attribute that makes an injected chip findable again on the next pass.
  *  It holds the ORIGINAL TOKEN, so undoing the injection is exact — the chip's
@@ -87,7 +88,8 @@ function chipSig(r: ResolvedRef, live: boolean): string {
     ? threadMarkSig(r.ref.org, r.ref.contact ?? '', r.ref.id) : ''
   return [r.outcome, live ? '1' : '0', r.label, r.why,
     r.tier ?? '', r.atDestination ? '1' : '0', r.copyTitle === undefined ? '0' : '1',
-    r.copyTitle ?? '', r.flare ? `${r.flare.cls}|${r.flare.tip}` : '', threadPic].join(' ')
+    r.copyTitle ?? '', r.flare ? `${r.flare.cls}|${r.flare.tip}` : '', threadPic,
+    r.feed ? `${r.feed.initials}|${r.feed.picture ? 'p' : ''}|${r.feed.full ?? ''}` : ''].join(' ')
 }
 
 function hubChipSig(address: string): string {
@@ -157,6 +159,24 @@ function chipEl(doc: Document, r: ResolvedRef,
     el.setAttribute(TOK, r.token)
     el.setAttribute(OUT, r.outcome)
     el.setAttribute(SIG, chipSig(r, live))
+    return el
+  }
+  // a feed: the hexagon and its name in the pointed-end outline, as `RefChip` draws it; never wrapped
+  if (r.ref.kind === 'feed' && r.outcome === 'ready') {
+    const el = doc.createElement(live ? 'button' : 'span')
+    if (live) (el as HTMLButtonElement).type = 'button'
+    el.className = cls + ' feed-chip'
+    el.title = r.why
+    el.setAttribute(TOK, r.token)
+    el.setAttribute(OUT, r.outcome)
+    el.setAttribute(SIG, chipSig(r, live))
+    el.setAttribute('data-copy-ref', r.feed?.full ?? r.token)
+    el.addEventListener('mousedown', (e) => { if (e.button !== 0) e.stopPropagation() })
+    el.appendChild(createFeedHexEl(doc, r.feed?.initials ?? '', r.feed?.picture, true))
+    const name = doc.createElement('span')
+    name.className = 'feed-chip-name'
+    name.textContent = r.label
+    el.appendChild(name)
     return el
   }
   const el: HTMLElement = live && hasRefMark(r.ref.kind) ? createObjectMentionButton(doc)

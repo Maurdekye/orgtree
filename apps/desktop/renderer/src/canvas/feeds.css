@@ -1,0 +1,65 @@
+/* MAIL HUB FEEDS IN THE DESKTOP (Orgtree 4.14.0; feeds design rev 14 sections 5.4, 5.5 and 6.4; feeds-mockup.html).
+   Colours are theme variables only: the feed's tint is --net-av-feed on --net-av-feed-bg (netmentions.css, beside
+   the other kinds, Hubchat's own --k-feed and --k-feed-bg), the badges --ink-strong and --dim. */
+
+/* THE FLAT HEXAGON (USER: "we'll go with the hexagon", "flat faces are on the top and bottom"): the mockup's polygon,
+   stroked with round joins so the corners round as it draws them, as a CSS mask over the whole mark, so a picture
+   and the tint take one outline. The same mask Hubchat's list uses (base.css .av.k-feed), so the two apps draw one
+   shape. The hexagon is 86 by 76 inside its square box, as in the mockup. */
+.feed-hex {
+  --feed-hex-mask: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20100%20100%22%3E%3Cpolygon%20points%3D%227%2C50%2028.5%2C12%2071.5%2C12%2093%2C50%2071.5%2C88%2028.5%2C88%22%20fill%3D%22%23000%22%20stroke%3D%22%23000%22%20stroke-width%3D%2210%22%20stroke-linejoin%3D%22round%22%2F%3E%3C%2Fsvg%3E");
+  flex: none; align-self: center; position: relative; box-sizing: border-box;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 1.25em; height: 1.25em; padding: 0; overflow: hidden;
+  color: var(--net-av-feed); background: var(--net-av-feed-bg);
+  line-height: 1; text-align: center; text-decoration: none;
+  -webkit-mask-image: var(--feed-hex-mask); mask-image: var(--feed-hex-mask);
+  -webkit-mask-size: 100% 100%; mask-size: 100% 100%;
+  -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
+  -webkit-mask-position: center; mask-position: center;
+}
+/* the initials, drawn from the attribute so the text beside the mark stays the name; no letter-spacing (two letters
+   would sit right of centre, .letter-chip's rule) */
+.feed-hex-letters::before { content: attr(data-initials); font-size: .5em; font-weight: 700; letter-spacing: 0; }
+.feed-hex img { display: block; width: 100%; height: 100%; object-fit: cover; }
+/* the connection list's 24 px form (mockup section 4: `av k-feed s24`) */
+.feed-hex.feed-hex-row { width: 24px; height: 24px; font-size: 20px; }
+/* inside a mention chip the mark is inverted, the tint solid and the letters cut out (mockup .fchip .fav) */
+.feed-hex.feed-hex-chip { color: var(--net-av-feed-bg); background: var(--net-av-feed); }
+
+/* THE MENTION CHIP (USER: "Hexagonal ends"; design 5.5 and 6.1): a stretched hexagon. Its points take the hexagon's
+   own corner, 120 degrees, so each point is cut in by half the chip's height times tan 30 degrees and the shape scales
+   with the text. A 1 px outline in the feed's tint, drawn as the chip's own fill showing around an inner fill one pixel
+   in. Every other mention chip is rounded or a plain link: this is where a feed deliberately differs. Four classes
+   outrank `.ref-chip.ref-chip`'s reset and `.settings button`. */
+.ref-chip.ref-chip.ref-feed.feed-chip {
+  --feed-chip-h: 1.45em;
+  --feed-chip-p: calc(var(--feed-chip-h) * .2887);
+  position: relative; box-sizing: border-box; isolation: isolate;
+  display: inline-flex; align-items: center; gap: .3em;
+  height: var(--feed-chip-h); max-width: 100%; margin: 0; margin-block: -2px;
+  padding: 0 calc(var(--feed-chip-p) + .3em) 0 calc(var(--feed-chip-p) + .12em);
+  vertical-align: middle; white-space: nowrap; overflow: hidden;
+  font: inherit; line-height: 1; color: var(--net-av-feed); text-decoration: none;
+  border: 0; border-radius: 0; background: var(--net-av-feed); cursor: pointer;
+  clip-path: polygon(var(--feed-chip-p) 0, calc(100% - var(--feed-chip-p)) 0, 100% 50%,
+    calc(100% - var(--feed-chip-p)) 100%, var(--feed-chip-p) 100%, 0 50%);
+}
+.ref-chip.ref-chip.ref-feed.feed-chip::before {
+  content: ""; position: absolute; inset: 1px; z-index: -1; background: var(--net-av-feed-bg);
+  clip-path: polygon(calc(var(--feed-chip-p) - 1px) 0, calc(100% - var(--feed-chip-p) + 1px) 0, 100% 50%,
+    calc(100% - var(--feed-chip-p) + 1px) 100%, calc(var(--feed-chip-p) - 1px) 100%, 0 50%);
+}
+.ref-chip.ref-chip.ref-feed.feed-chip > .feed-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+button.ref-chip.ref-chip.ref-feed.feed-chip:is(:hover, :focus-visible) > .feed-chip-name {
+  text-decoration: underline; text-underline-offset: 2px;
+}
+button.ref-chip.ref-chip.ref-feed.feed-chip:focus-visible { outline: none; }
+button.ref-chip.ref-chip.ref-feed.feed-chip:focus-visible::before { background: color-mix(in srgb, var(--net-av-feed) 22%, var(--net-av-feed-bg)); }
+
+/* THE BADGE in the hub connection list (6.4): where a client has its presence dot, the bell in --ink-strong when an
+   agent of the org is subscribed wakefully, else the crossed bell in --dim; both neutral, in every theme. */
+.feed-bell { flex: none; display: inline-grid; place-items: center; width: 14px; height: 14px; margin: 0 -2px; }
+.feed-bell svg { display: block; width: 14px; height: 14px; fill: currentColor; }
+.feed-bell.on { color: var(--ink-strong); }
+.feed-bell.off { color: var(--dim); }

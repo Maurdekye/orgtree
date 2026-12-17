@@ -95,6 +95,7 @@ import type { TypedRef } from './workrefs'
 import { hasUnseenUserMention, liveMentionCandidatesFromTree, noteKnownOrg, registerOrgInboxOpener, setOrgMentionCandidates, useSeenMentions } from './agentmentions'
 import { dragReleaseMissed } from './dragrelease'
 import { THREAD_CHIP, THREAD_FOLD, setHubThreads, sparkBoxNode, threadChipDropAction, threadChipId, threadChips, threadDropHint, threadLines, threadPeer, threadQueueLinks, tileThreadChoice } from './hubthreads'
+import { setHubFeeds } from './feedrefs'
 import { HubThreadChips } from './hubthreadsui'
 import { setNetRoster } from './netmentions'
 import { NodeInboxModal, OrgInboxModal } from './mail'
@@ -1275,6 +1276,8 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   // every surface of this window reads the org's hub threads from ONE store (hubthreads.ts): the chips, a desk
   // header's chips, a thread link's hover and menu, a `@thread:` reference's verdict
   useEffect(() => { if (tree.slug === slug) setHubThreads(slug, tree.org_inbox, tree.net?.hubs ?? null) }, [slug, tree.slug, tree.org_inbox, tree.net?.hubs])
+  // Mail hub feeds (4.14.0): what feed chips, the connection list and the Feeds tab judge against (feedrefs.ts)
+  useEffect(() => { if (tree.slug === slug) setHubFeeds(slug, { feeds: tree.org_inbox?.feeds, hubs: tree.net?.hubs }) }, [slug, tree.slug, tree.org_inbox?.feeds, tree.net?.hubs])
   usePersistedModalOpen('org-inbox', slug, oiOpen)
   usePersistedModalOpen('agent-list', slug, trayOpen)
   useEffect(() => {
