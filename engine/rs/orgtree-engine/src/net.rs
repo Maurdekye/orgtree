@@ -284,11 +284,11 @@ pub(crate) fn fixture_hubs(engine: &Engine, org_id: i64, net_slug: &str, hubs: &
     }]));
 }
 
-/// Wake the sender now (a send queued a row, settings changed, the hub came up).
-#[logged]
 /// How long a poller leaves feed news out after its hub refused it (HTTP 422).
 const FEEDS_REFUSED_FOR: Duration = Duration::from_secs(300);
 
+/// Wake the sender now (a send queued a row, settings changed, the hub came up).
+#[logged]
 pub fn kick(engine: &Engine) {
     engine.net.kick.notify_one();
 }

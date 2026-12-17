@@ -194,27 +194,24 @@ async fn an_unreadable_item_is_never_claimed_as_covered() {
     let cx = Ctx { org: w.org, hub: "h1".into(), addr: US.into() };
     w.c.execute("INSERT INTO ot.hub_feed_coverage (feed_id, lo, hi, below_cursor, scope_gen) VALUES ($1, 1, 20, 'B1', 0)", &[&f]).await.unwrap();
     let e = w.e.clone();
-    let cover = |w: &World| {
-        let c = &w.c;
-        async move {
-            c.query("SELECT lo, hi, below_cursor FROM ot.hub_feed_coverage WHERE feed_id = $1 ORDER BY lo", &[&f])
-                .await
-                .unwrap()
-                .iter()
-                .map(|r| (r.get::<_, i64>(0), r.get::<_, i64>(1), r.get::<_, Option<String>>(2)))
-                .collect::<Vec<_>>()
-        }
-    };
+    async fn cover(c: &tokio_postgres::Client, f: i64) -> Vec<(i64, i64, Option<String>)> {
+        c.query("SELECT lo, hi, below_cursor FROM ot.hub_feed_coverage WHERE feed_id = $1 ORDER BY lo", &[&f])
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| (r.get::<_, i64>(0), r.get::<_, i64>(1), r.get::<_, Option<String>>(2)))
+            .collect::<Vec<_>>()
+    }
     let lost = [crate::net::feeds::Unreadable { kind: "post", id: Some("p12".into()), seq: Some(12) }];
     let tx = w.c.transaction().await.unwrap();
     let got = apply(&e, &tx, &cx, f, &[], &lost).await.unwrap();
     tx.commit().await.unwrap();
     assert_eq!(got.lost, lost.to_vec());
-    assert_eq!(cover(&w).await, vec![(1, 11, Some("B1".into())), (13, 20, None)], "the range around it stays; nothing claims post 12");
+    assert_eq!(cover(&w.c, f).await, vec![(1, 11, Some("B1".into())), (13, 20, None)], "the range around it stays; nothing claims post 12");
     let tx = w.c.transaction().await.unwrap();
     apply(&e, &tx, &cx, f, &[], &[crate::net::feeds::Unreadable { kind: "removed", id: None, seq: None }]).await.unwrap();
     tx.commit().await.unwrap();
-    assert_eq!(cover(&w).await, vec![], "a lost item with no sequence could be anywhere: nothing stays claimed");
+    assert_eq!(cover(&w.c, f).await, vec![], "a lost item with no sequence could be anywhere: nothing stays claimed");
 }
 
 #[tokio::test]
@@ -285,21 +282,17 @@ async fn feed_news_marks_the_drains_due_before_its_cursor_moves() {
         }
         ids.insert(slug, f);
     }
-    let due = |w: &World| {
-        let c = &w.c;
-        async move {
-            c.query("SELECT f.slug FROM ot.hub_feed_org_subs o JOIN ot.hub_feeds f ON f.id = o.feed_id WHERE o.org_id = $1 AND o.due_at IS NOT NULL ORDER BY f.slug", &[&w.org])
-                .await
-                .unwrap()
-                .iter()
-                .map(|r| r.get::<_, String>(0))
-                .collect::<Vec<_>>()
-        }
-    };
-    let cursor = |w: &World| {
-        let c = &w.c;
-        async move { c.query_opt("SELECT cursor FROM ot.hub_feed_news WHERE org_id = $1 AND hub = 'h1'", &[&w.org]).await.unwrap().map(|r| r.get::<_, String>(0)) }
-    };
+    async fn due(c: &tokio_postgres::Client, org: i64) -> Vec<String> {
+        c.query("SELECT f.slug FROM ot.hub_feed_org_subs o JOIN ot.hub_feeds f ON f.id = o.feed_id WHERE o.org_id = $1 AND o.due_at IS NOT NULL ORDER BY f.slug", &[&org])
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get::<_, String>(0))
+            .collect::<Vec<_>>()
+    }
+    async fn cursor(c: &tokio_postgres::Client, org: i64) -> Option<String> {
+        c.query_opt("SELECT cursor FROM ot.hub_feed_news WHERE org_id = $1 AND hub = 'h1'", &[&org]).await.unwrap().map(|r| r.get::<_, String>(0))
+    }
     use crate::net::feeds::{Hint, WNews};
     let news = WNews {
         cursor: "N3".into(),
@@ -311,8 +304,8 @@ async fn feed_news_marks_the_drains_due_before_its_cursor_moves() {
     let tx = w.c.transaction().await.unwrap();
     note_news(&tx, w.org, "h1", &news).await.unwrap();
     tx.commit().await.unwrap();
-    assert_eq!(due(&w).await, vec!["build", "ops"], "only the subscribed feeds it names; an unknown feed is ignored");
-    assert_eq!(cursor(&w).await.as_deref(), Some("N3"));
+    assert_eq!(due(&w.c, w.org).await, vec!["build", "ops"], "only the subscribed feeds it names; an unknown feed is ignored");
+    assert_eq!(cursor(&w.c, w.org).await.as_deref(), Some("N3"));
     let gen: i64 = w.c.query_one("SELECT scope_gen FROM ot.hub_feeds WHERE id = $1", &[&ids["ops"]]).await.unwrap().get(0);
     assert_eq!(gen, 1, "refresh: the org's view changed, older cursors are refused");
 
@@ -320,14 +313,14 @@ async fn feed_news_marks_the_drains_due_before_its_cursor_moves() {
     let tx = w.c.transaction().await.unwrap();
     note_news(&tx, w.org, "h1", &WNews { cursor: "".into(), changes: vec![], more: false, reset: true, unreadable: 0 }).await.unwrap();
     tx.commit().await.unwrap();
-    assert_eq!(due(&w).await, vec!["build", "ops", "quiet"], "a reset makes every subscribed feed due");
-    assert_eq!(cursor(&w).await.as_deref(), Some(""));
+    assert_eq!(due(&w.c, w.org).await, vec!["build", "ops", "quiet"], "a reset makes every subscribed feed due");
+    assert_eq!(cursor(&w.c, w.org).await.as_deref(), Some(""));
 
     w.c.execute("UPDATE ot.hub_feed_org_subs SET due_at = NULL WHERE org_id = $1", &[&w.org]).await.unwrap();
     let tx = w.c.transaction().await.unwrap();
     note_news(&tx, w.org, "h1", &WNews { cursor: "N4".into(), changes: vec![("quiet".into(), Hint::Gone)], more: false, reset: false, unreadable: 1 }).await.unwrap();
     tx.commit().await.unwrap();
-    assert_eq!(due(&w).await, vec!["build", "ops", "quiet"], "a hint that could not be read could be any feed's");
+    assert_eq!(due(&w.c, w.org).await, vec!["build", "ops", "quiet"], "a hint that could not be read could be any feed's");
     let gone: bool = w.c.query_one("SELECT gone_at IS NOT NULL FROM ot.hub_feeds WHERE id = $1", &[&ids["quiet"]]).await.unwrap().get(0);
     assert!(gone);
 }

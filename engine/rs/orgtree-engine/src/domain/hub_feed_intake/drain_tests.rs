@@ -53,20 +53,17 @@ async fn the_drain_follows_the_cursor_a_stale_subscription_and_a_reset() {
     }))
     .await;
     fake_hub::connect(&w.e, w.org, "h1", &hub.url, "us.9");
-    let sub = |w: &crate::domain::hub_feeds::rights_tests::World| {
-        let c = &w.c;
-        async move {
-            let r = c.query_one("SELECT state, rev, delivery_cursor, reset_pending FROM ot.hub_feed_org_subs WHERE feed_id = $1", &[&f]).await.unwrap();
-            (r.get::<_, String>(0), r.get::<_, Option<String>>(1), r.get::<_, String>(2), r.get::<_, bool>(3))
-        }
-    };
+    async fn sub(c: &tokio_postgres::Client, f: i64) -> (String, Option<String>, String, bool) {
+        let r = c.query_one("SELECT state, rev, delivery_cursor, reset_pending FROM ot.hub_feed_org_subs WHERE feed_id = $1", &[&f]).await.unwrap();
+        (r.get::<_, String>(0), r.get::<_, Option<String>>(1), r.get::<_, String>(2), r.get::<_, bool>(3))
+    }
 
     w.c.execute("UPDATE ot.hub_feed_org_subs SET due_at = now() WHERE feed_id = $1", &[&f]).await.unwrap();
     let d = drain(&w.e, w.org, f).await.unwrap();
     assert_eq!((d.pages, d.rows), (2, 2));
     let due: bool = w.c.query_one("SELECT due_at IS NOT NULL FROM ot.hub_feed_org_subs WHERE feed_id = $1", &[&f]).await.unwrap().get(0);
     assert!(!due, "a completed drain is no longer due");
-    assert_eq!(sub(&w).await, ("on".into(), Some("5".into()), "M2".into(), false));
+    assert_eq!(sub(&w.c, f).await, ("on".into(), Some("5".into()), "M2".into(), false));
     let asked: Vec<(String, String)> = hub
         .asked
         .lock()
@@ -87,7 +84,7 @@ async fn the_drain_follows_the_cursor_a_stale_subscription_and_a_reset() {
     ]);
     let d = drain(&w.e, w.org, f).await.unwrap();
     assert_eq!(d.rows, 0, "what came again is not delivered again");
-    assert_eq!(sub(&w).await, ("on".into(), Some("6".into()), "M9".into(), false));
+    assert_eq!(sub(&w.c, f).await, ("on".into(), Some("6".into()), "M9".into(), false));
 
     // K5: a reset starts again from the boundary; a post the rebuild no longer shows is hidden
     script.lock().unwrap().extend([
@@ -96,7 +93,7 @@ async fn the_drain_follows_the_cursor_a_stale_subscription_and_a_reset() {
     ]);
     let d = drain(&w.e, w.org, f).await.unwrap();
     assert_eq!(d.rows, 1, "only post 3 is new");
-    assert_eq!(sub(&w).await, ("on".into(), Some("6".into()), "M12".into(), false));
+    assert_eq!(sub(&w.c, f).await, ("on".into(), Some("6".into()), "M12".into(), false));
     let hidden: Vec<(String, bool)> = w
         .c
         .query("SELECT post_id, hidden FROM ot.hub_feed_posts WHERE feed_id = $1 ORDER BY seq", &[&f])
@@ -112,5 +109,5 @@ async fn the_drain_follows_the_cursor_a_stale_subscription_and_a_reset() {
     script.lock().unwrap().push_back((409, json!({ "code": "feed_conflict", "reason": "scope", "detail": "not subscribed" })));
     let d = drain(&w.e, w.org, f).await.unwrap();
     assert_eq!(d.pages, 0);
-    assert_eq!(sub(&w).await.0, "joining", "the org subscribes again (limit 0) through the worker");
+    assert_eq!(sub(&w.c, f).await.0, "joining", "the org subscribes again (limit 0) through the worker");
 }

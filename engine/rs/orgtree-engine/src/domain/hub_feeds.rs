@@ -241,9 +241,9 @@ pub async fn require(e: &Arc<Engine>, org: i64, agent_id: i64, need: Need) -> Re
     let has = {
         let mut c = e.db.get().await?;
         let tx = c.transaction().await?;
-        let s = standing(e, &tx, org, agent_id).await?;
+        let s = standing(e, &*tx, org, agent_id).await?;
         let ended = match s {
-            Standing::Has(r) if r != Some(Right::Holder) => end_lost(&tx, org, agent_id).await?,
+            Standing::Has(r) if r != Some(Right::Holder) => end_lost(&*tx, org, agent_id).await?,
             _ => Vec::new(),
         };
         tx.commit().await?;
@@ -1437,7 +1437,5 @@ mod outbox_tests;
 mod locate_tests;
 #[cfg(test)]
 mod read_tests;
-#[cfg(test)]
-mod subscribe_tests;
 #[cfg(test)]
 mod subscribe_tests;

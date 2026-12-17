@@ -104,7 +104,7 @@ pub(crate) async fn fill(e: &Engine, org: i64, h: &Hub, feed: i64, slug: &str, t
         let ask = feeds::read_body(h.sel(), slug, cursor.as_deref(), false, Some(cap));
         let key = format!("ot-{}", uuid::Uuid::new_v4().simple());
         pages += 1;
-        let v = match feeds::call(e, org, h.post(&feeds::HTTP, "/api/feeds/read", &ask, Some(&key))).await? {
+        let v = match feeds::call(e, org, h.post(feeds::http(), "/api/feeds/read", &ask, Some(&key))).await? {
             feeds::Answer::Ok(v) => v,
             // the org's view of the feed changed: what was covered is stale, start again from the top
             feeds::Answer::Refused(err) if err.status == 409 => {
@@ -120,7 +120,7 @@ pub(crate) async fn fill(e: &Engine, org: i64, h: &Hub, feed: i64, slug: &str, t
         anyhow::ensure!(lo <= hi, "feeds: a read page of {slug} on {} said more is older but held no post", h.hub);
         let mut c = e.db.get().await?;
         let tx = c.transaction().await?;
-        let (gen, ranges) = load(&tx, feed).await?;
+        let (gen, ranges) = load(&*tx, feed).await?;
         let ids: Vec<&str> = page.posts.iter().map(|p| p.id.as_str()).collect();
         for p in &page.posts {
             crate::domain::hub_feed_intake::store_post(&tx, feed, p, p.from == h.address()).await?;

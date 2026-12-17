@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 
 use super::*;
+use crate::domain::hub_feeds::Unread;
 
 #[nolog]
 fn r(lo: i64, hi: i64, below: Option<&str>, more: Option<i64>) -> Range {

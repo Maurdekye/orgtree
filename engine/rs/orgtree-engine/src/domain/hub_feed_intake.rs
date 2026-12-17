@@ -324,7 +324,7 @@ async fn join(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Result<()> {
     };
     let h = feeds::hub(e, org, &hub_row).await?;
     let ask = feeds::subscribe_body(h.sel(), &slug, None, Some(0));
-    match feeds::call(e, org, h.post(&feeds::HTTP, "/api/feeds/subscribe", &ask, Some(&key))).await? {
+    match feeds::call(e, org, h.post(feeds::http(), "/api/feeds/subscribe", &ask, Some(&key))).await? {
         feeds::Answer::Ok(_) => {}
         feeds::Answer::Refused(err) if err.status == 410 => {
             let c = e.db.get().await?;
@@ -374,7 +374,7 @@ async fn leave(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Result<()> {
     let h = feeds::hub(e, org, &hub_row).await?;
     for _ in 0..3 {
         let ask = feeds::state_body(h.sel(), &slug, &key, rev, true, None);
-        match feeds::call(e, org, h.post(&feeds::HTTP, "/api/feeds/state", &ask, None)).await? {
+        match feeds::call(e, org, h.post(feeds::http(), "/api/feeds/state", &ask, None)).await? {
             feeds::Answer::Ok(_) => return left(e, feed).await,
             feeds::Answer::Refused(err) if err.status == 404 || err.status == 410 => return left(e, feed).await,
             feeds::Answer::Refused(err) if err.status == 409 => {
@@ -514,7 +514,7 @@ pub(crate) async fn drain(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Re
             continue;
         }
         let ask = feeds::delivery_body(h.sel(), &slug, rev.parse().unwrap_or(0), &cursor, Some(PAGE));
-        let v = match feeds::call(e, org, h.post(&feeds::HTTP, "/api/feeds/delivery", &ask, None)).await? {
+        let v = match feeds::call(e, org, h.post(feeds::http(), "/api/feeds/delivery", &ask, None)).await? {
             feeds::Answer::Ok(v) => v,
             feeds::Answer::Refused(err) if err.status == 409 => {
                 again += 1;
@@ -564,8 +564,8 @@ pub(crate) async fn drain(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Re
         }
         let applied = apply(e, &tx, &cx, feed, &d.changes, &d.unreadable).await?;
         let done = !d.more;
-        let ended = done && rebuild.is_some();
-        if let (true, Some(t)) = (ended, rebuild) {
+        let rebuilt = done && rebuild.is_some();
+        if let (true, Some(t)) = (rebuilt, rebuild) {
             tx.execute(
                 "UPDATE ot.hub_feed_posts SET hidden = true WHERE feed_id = $1 AND seq > $2 AND seen_at < $3 AND removed_at IS NULL AND NOT hidden",
                 &[&feed, &start, &t],
@@ -574,7 +574,7 @@ pub(crate) async fn drain(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Re
         }
         tx.execute(
             "UPDATE ot.hub_feed_org_subs SET delivery_cursor = $2, reset_pending = reset_pending AND NOT $3 WHERE feed_id = $1",
-            &[&feed, &d.cursor, &ended],
+            &[&feed, &d.cursor, &rebuilt],
         )
         .await?;
         tx.commit().await?;

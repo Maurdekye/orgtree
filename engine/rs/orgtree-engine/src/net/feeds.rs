@@ -8,7 +8,7 @@
 use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
 
-pub(crate) use super::HTTP;
+use super::HTTP;
 use crate::domain::hub_feeds::HubSupport;
 use crate::engine::Engine;
 
@@ -819,6 +819,12 @@ pub(crate) async fn heard(engine: &Engine, data: &Value, asked: &[(i64, String, 
         super::kick(engine);
     }
     more
+}
+
+/// The engine's HTTP client for hub calls (`net::HTTP`).
+#[nolog]
+pub(crate) fn http() -> &'static reqwest::Client {
+    &HTTP
 }
 
 /// The hub's cap on posts per read (`max_feed_history`), as its `/healthz` last said. Read from memory alone.

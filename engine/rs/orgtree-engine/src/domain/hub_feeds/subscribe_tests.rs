@@ -47,12 +47,12 @@ async fn agents_subscribe_and_the_org_follows() {
     let f = FeedRef { hub: "h1".into(), hub_id: fake_hub::HUB_ID.into(), slug: "build".into() };
     let (front, plain, scout) = (w.ids["front"], w.ids["plain"], w.ids["scout"]);
     let me = |id: i64, name: &str| Actor::Agent { id, name: name.into() };
-    let org_sub = |c: &tokio_postgres::Client| async move {
+    async fn org_sub(c: &tokio_postgres::Client) -> Option<String> {
         c.query_opt("SELECT o.state FROM ot.hub_feed_org_subs o JOIN ot.hub_feeds f ON f.id = o.feed_id WHERE f.slug = 'build'", &[])
             .await
             .unwrap()
             .map(|r| r.get::<_, String>(0))
-    };
+    }
 
     // a weak link may not subscribe
     let e = subscribe(&w.e, w.org, &me(scout, "scout"), scout, &f, SubscribeArgs::default()).await.unwrap_err();
