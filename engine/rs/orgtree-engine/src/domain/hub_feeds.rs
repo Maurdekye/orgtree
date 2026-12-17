@@ -2032,3 +2032,5 @@ mod send_tests;
 mod ops_tests;
 #[cfg(test)]
 mod browse_tests;
+#[cfg(test)]
+mod picture_tests;
