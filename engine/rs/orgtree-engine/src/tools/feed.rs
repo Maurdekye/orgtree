@@ -32,14 +32,47 @@ fn fields(action: &str) -> Option<&'static [&'static str]> {
 }
 
 /// The right an agent's action needs (lead K41, design 6.3), checked before any feed is named to the engine, looked
-/// up on a hub or read from the store. `unsubscribe` itself needs none, but an agent with neither right has no
-/// subscription left (K37: the check ends them), so it gets the same refusal as everything else and learns nothing.
+/// up on a hub or read from the store. `unsubscribe` needs none and asks no hub: it looks only among the agent's
+/// own live subscriptions (`own_subscription`).
 #[nolog]
-fn need_of(action: &str) -> feeds::Need {
-    match action {
+fn need_of(action: &str) -> Option<feeds::Need> {
+    Some(match action {
+        "unsubscribe" => return None,
         "subscribe" => feeds::Need::Subscribe,
         "remove" | "name" | "picture" => feeds::Need::Write,
         _ => feeds::Need::Inspect,
+    })
+}
+
+/// The feed `raw` names among the agent's own live subscriptions in the store, by the slug and by the hub part
+/// when it is written (lead K41): no hub is asked. None: the agent isn't subscribed to it. A bare slug that two
+/// of its subscriptions share is refused with both, never guessed (as K21).
+async fn own_subscription(engine: &Arc<Engine>, caller: &Caller, raw: &str) -> Result<Option<FeedRef>> {
+    let (hub, slug) = feeds::parse_ref(raw)?;
+    let client = engine.db.get().await?;
+    let rows = client
+        .query(
+            "SELECT f.hub, f.hub_id, f.slug FROM ot.hub_feed_agent_subs s JOIN ot.hub_feeds f ON f.id = s.feed_id
+              WHERE f.org_id = $1 AND s.agent_id = $2 AND s.ended_at IS NULL AND f.slug = $3 ORDER BY f.id",
+            &[&caller.org_id, &caller.agent_id, &slug],
+        )
+        .await?;
+    drop(client);
+    let found: Vec<FeedRef> = rows
+        .iter()
+        .map(|r| FeedRef { hub: r.get(0), hub_id: r.get::<_, Option<String>>(1).unwrap_or_default(), slug: r.get(2) })
+        .filter(|f| hub.as_deref().map_or(true, |h| feeds::hub_key(&f.hub_id).starts_with(h)))
+        .collect();
+    match found.len() {
+        0 => Ok(None),
+        1 => Ok(found.into_iter().next()),
+        _ => {
+            let mut names = Vec::new();
+            for f in &found {
+                names.push(feeds::ref_text(engine, caller.org_id, f).await);
+            }
+            crate::refuse!(BadRequest, "you are subscribed to more than one feed called {slug}: name one of {}", names.join(", "))
+        }
     }
 }
 
@@ -221,7 +254,9 @@ pub async fn run(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Result<
         crate::refuse!(BadRequest, "{action} takes {}; not {}", allowed.join(", "), extra.join(", "));
     }
     // the right first, whatever is named (K41); each operation checks it again for itself
-    feeds::require(engine, caller.org_id, caller.agent_id, need_of(action)).await?;
+    if let Some(need) = need_of(action) {
+        feeds::require(engine, caller.org_id, caller.agent_id, need).await?;
+    }
     let org = caller.org_id;
     let me = caller.agent_id;
     let by = Actor::Agent { id: me, name: caller.name.clone() };
@@ -276,7 +311,13 @@ pub async fn run(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Result<
             done(out, lines)
         }
         "unsubscribe" => {
-            let f = feed_of(engine, caller, args).await?;
+            let Some(raw) = text(args, "feed")? else {
+                crate::refuse!(BadRequest, "feed is required: the @feed: mention of a feed you are subscribed to");
+            };
+            let Some(f) = own_subscription(engine, caller, raw).await? else {
+                let said = format!("You were not subscribed to {}; nothing changed.", raw.trim());
+                return done(json!({"feed": raw.trim(), "subscription": "off"}), vec![said]);
+            };
             let u = feeds::unsubscribe(engine, org, &by, me, &f).await?;
             let name = feeds::ref_text(engine, org, &f).await;
             let said = match u.was {
