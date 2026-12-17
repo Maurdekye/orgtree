@@ -111,7 +111,8 @@ pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: 
             }
             WChange::Removed { post_id, .. } => {
                 tx.execute("UPDATE ot.hub_feed_posts SET removed_at = coalesce(removed_at, now()) WHERE feed_id = $1 AND post_id = $2", &[&feed, post_id]).await?;
-                // K42: out of every digest still waiting
+                // its rows still waiting go with it; K42: out of every digest still waiting
+                drop_waiting(tx, feed, post_id).await?;
                 crate::domain::hub_feed_digests::withdrawn(tx, cx.org, &feed_ref(tx, feed).await?, post_id).await?;
             }
             WChange::Reactions { post_id, reactions: Some(r) } => {
@@ -127,6 +128,18 @@ pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: 
         uncover(tx, feed, lost).await?;
     }
     Ok(out)
+}
+
+/// A withdrawn or hidden post's delivery rows still waiting are deleted with it, in the caller's transaction (lead
+/// m3e995b728e92); a taken row stays, so the post is never delivered twice if it comes back.
+#[logged]
+async fn drop_waiting(tx: &tokio_postgres::Transaction<'_>, feed: i64, post_id: &str) -> Result<()> {
+    tx.execute(
+        "DELETE FROM ot.hub_feed_deliveries d USING ot.hub_feed_posts p WHERE p.id = d.post_row AND p.feed_id = $1 AND p.post_id = $2 AND d.state = 'pending'",
+        &[&feed, &post_id],
+    )
+    .await?;
+    Ok(())
 }
 
 /// The feed's reference from its row.
@@ -606,6 +619,7 @@ pub(crate) async fn drain(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Re
             if !gone.is_empty() {
                 let f = feed_ref(&tx, feed).await?;
                 for r in &gone {
+                    drop_waiting(&tx, feed, r.get::<_, &str>(0)).await?;
                     crate::domain::hub_feed_digests::withdrawn(&tx, org, &f, r.get::<_, &str>(0)).await?;
                 }
             }
