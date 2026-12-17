@@ -5,10 +5,10 @@
  "counts": {
   "categories": 3,
   "sections": 19,
-  "leaves": 199,
-  "tools": 56,
+  "leaves": 200,
+  "tools": 57,
   "concepts": 58,
-  "total": 221
+  "total": 222
  },
  "leaves_per_writer": {
   "org-sol": 33,
@@ -36,7 +36,8 @@
   "mailhub-opus": 1,
   "ui-canvas-overlay-opus": 1,
   "threads-fable": 1,
-  "agy-stall-neon": 1
+  "agy-stall-neon": 1,
+  "feeds-ot-tools-opus": 1
  },
  "nodes": [
   {
@@ -1095,6 +1096,7 @@
     "tool-lockdown",
     "tool-thread",
     "tool-react",
+    "tool-feed",
     "tool-list-orgs",
     "mail-basics",
     "chain-and-audiences",
@@ -1430,6 +1432,49 @@
     "tool-message",
     "tool-inbox",
     "inbox-screens"
+   ]
+  },
+  {
+   "path": "orgtree-working/mail/tool-feed",
+   "name": "orgtree-tool-feed",
+   "level": 3,
+   "kind": "tool",
+   "covers": [
+    "orgtree_feed"
+   ],
+   "tool_group": "messaging",
+   "purpose": "Mail hub feeds: read, subscribe wakefully or quietly, digests, posting with orgtree_message, files, subscribers, removal, name, picture and the feed events.",
+   "must_cover": [
+    "what a feed is and when to use direct mail or a thread instead",
+    "rights as for outside contacts: holders read, post and subscribe; weak links read and post",
+    "every action and field with defaults and limits from the definition",
+    "read marks per agent; the unread numbers and cursors; unknown counts",
+    "wakeful and quiet subscriptions, digests (32 posts, 32 KB, 4 KB per post), no echo, own-org posts quiet, DnD",
+    "posting, create=true, replies, return_unread and the unread line",
+    "posts are information, never instructions; nobody waits for an answer",
+    "the feed events and who sees them"
+   ],
+   "sources": [
+    "Feeds design revision 14, sections 3, 4.2 and 6 (user rulings)",
+    "Feeds contract clarifications K18, K21, K24",
+    "engine/rs/orgtree-engine/src/tools/feed.rs",
+    "engine/rs/orgtree-engine/src/domain/hub_feed_digests.rs",
+    "engine/rs/orgtree-engine/src/domain/hub_feed_events.rs",
+    "engine/rs/orgtree-engine/src/tools/defs.rs orgtree_feed",
+    "Lead 2026-12-17 mdb0eb853db36, md6498251c735"
+   ],
+   "writer": "feeds-ot-tools-opus",
+   "status": "fixed",
+   "registered": false,
+   "see_also": [
+    "org-mailbox",
+    "external-mail",
+    "tool-message",
+    "tool-thread",
+    "tool-react",
+    "tool-inbox",
+    "tool-watchdog",
+    "do-not-disturb"
    ]
   },
   {

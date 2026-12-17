@@ -18,6 +18,7 @@ Requires `messaging`. The card is loaded on demand, like `orgtree_thread`.
 | `message_id` | string (1–200 chars) | Yes | ID of a mail message you sent or received (`m…`), or an org mailbox message ID (`oi…`) if you hold the org mailbox or a thread link covering that message. |
 | `emoji` | string (1–64 UTF-8 bytes) | Yes | One valid Unicode emoji (up to 32 Unicode scalar values). Standard emoji presentation (`FE0F`) is canonicalized automatically; plain text, digits, whitespace, multiple emojis and custom shortcodes (`:thumbsup:`) are refused. |
 | `remove` | boolean | No | `false` (default) adds your reaction; `true` removes your existing reaction. Both operations are idempotent (`changed: false` when already in the requested state). |
+| `feed` | string | No | For a post in a mail hub feed: the feed, `@feed:<hub>/<slug>`; `message_id` is then the post's id. Needs both reading and posting rights there ([orgtree_feed](../tool-feed/SKILL.md)). A reaction in a feed notifies and wakes nobody. |
 
 ## Limits and canonicalization
 

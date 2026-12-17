@@ -1511,7 +1511,7 @@ fn read_agent_image(p: &super::docs::Presenter, raw: &str) -> Result<Vec<u8>> {
 /// Decode and normalize a thread picture from an agent's local file path, or build a removal tombstone.
 /// `Actor::User` (HTTP / user MCP) is never permitted to supply a host file path.
 #[nolog]
-async fn prepare_agent_picture(
+pub(crate) async fn prepare_agent_picture(
     engine: &Arc<Engine>,
     org_id: i64,
     actor: &Actor,
