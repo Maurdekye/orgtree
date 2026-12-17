@@ -887,9 +887,12 @@ pub(crate) async fn download(
     let resp = super::request(engine, &[org_id], h.get_open(&HTTP, &format!("/api/feeds/files/{file_id}"), &q)).await?;
     let status = resp.status().as_u16();
     if status != 200 {
-        let body = tokio::time::timeout(IDLE, resp.bytes()).await.ok().and_then(|b| b.ok()).unwrap_or_default();
-        let body = if body.len() > 64 * 1024 { Value::Null } else { serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null) };
-        return Ok(Err(parse_error(status, &body)));
+        // through the bounded reader of every answer (lead meea0a9c08b6c); a silent hub leaves the status's default
+        return match tokio::time::timeout(IDLE, answer(resp)).await {
+            Ok(Ok(Answer::Refused(err))) => Ok(Err(err)),
+            Ok(Ok(Answer::Ok(_))) | Err(_) => Ok(Err(parse_error(status, &Value::Null))),
+            Ok(Err(err)) => Err(err),
+        };
     }
     anyhow::ensure!(resp.content_length().is_none_or(|n| n <= max), "feeds: the file is larger than its post says");
     let mut file = tokio::fs::File::create(to).await?;
