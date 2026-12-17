@@ -912,6 +912,7 @@ button.ref-chip.ref-chip.ref-chip.ref-ready.ref-thread:is(:hover, :focus-visible
 }
 .org-threads-nobinder { border-style: dashed; }
 .org-threads-empty { padding: 14px 8px; }
+.org-threads-showclosed { align-self: flex-start; }
 /* the mail tab showing one thread: one bar that says so, with the way back at its end */
 .org-thread-banner {
   padding: 6px 10px; border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line)); border-radius: 8px;

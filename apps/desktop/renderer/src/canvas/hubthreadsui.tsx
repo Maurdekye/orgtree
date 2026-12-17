@@ -386,7 +386,7 @@ function NodePick({ label, choices, nodes, onPick, disabled, title }: {
 }
 
 /** THE ORG MAILBOX WINDOW'S THREADS TAB: every thread of the org, open and closed (the engine's whole list, with
- *  the feed's newer rows over it), with its state, its binder, its weak links and both sides' status; creating,
+ *  the feed's newer rows over it; closed ones only with "Show closed threads" ticked), with its state, its binder, its weak links and both sides' status; creating,
  *  binding, moving, unbinding, weak links, closing and reopening; the pending requests; the template's presets.
  *  The window stays a viewer: nothing is written to a contact from here. */
 export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, newBinder, newBinderSeq = 0 }: {
@@ -426,12 +426,18 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
   const [binder, setBinder] = useState('')
   const [presetContact, setPresetContact] = useState<Record<string, string>>({})
   const [presetBinder, setPresetBinder] = useState<Record<string, string>>({})
+  // Closed threads are hidden until this is ticked (USER 2026-12-17 m39e6795c9075: "hide closed threads by default, and
+  // add a checkbox for "show closed threads", disabled by default"). Unticked at each opening: no sibling filter in this
+  // window is remembered.
+  const [showClosed, setShowClosed] = useState(false)
   // "Open a thread…" on the tile: the create form opens with that agent as the binder
   useEffect(() => { if (newBinder) setBinder('a:' + newBinder) }, [newBinder, newBinderSeq])
   const merged = mergeThreads(all, inbox?.threads)
   const nowMs = useSeenTick(support !== 'none' && merged.some(threadNeedsSeenTick))
   if (support === 'none') return null
-  const rows = threadRows(merged, nowMs)
+  const allRows = threadRows(merged, nowMs)
+  const closedCount = allRows.filter((r) => !r.thread.open).length
+  const rows = showClosed ? allRows : allRows.filter((r) => r.thread.open)
   const contacts = threadContactOptions(threadContacts(net), mailAt)
   const peer = threadPeer(contact), slugName = threadSlug(title)
   // per contact: off when every hub that reaches the one typed says it has no threads (hubthreads.ts `newThreadOff`)
@@ -496,8 +502,17 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
         </div>
       )}
       {err && <div className="dim" role="alert">The whole list did not load ({err}); open and linked threads are shown. <button type="button" onClick={again}>retry</button></div>}
+      {/* the gallery's "Show retired agents" checkbox, with its count */}
+      {allRows.length > 0 && (
+        <label className="checkline org-threads-showclosed">
+          <input type="checkbox" checked={showClosed} onChange={(e) => setShowClosed(e.target.checked)} />
+          Show closed threads
+          {closedCount > 0 && <span className="dim"> · {closedCount}</span>}
+        </label>
+      )}
       {rows.length === 0
-        ? <div className="dim org-threads-empty">{all || err ? 'No threads yet.' : 'Loading threads…'}</div>
+        ? <div className="dim org-threads-empty">{allRows.length > 0 ? 'All threads are closed. Tick Show closed threads to see them.'
+            : all || err ? 'No threads yet.' : 'Loading threads…'}</div>
         : (
           <div className="org-threads-rows" role="list">
             {/* what each column holds, said once (the rows carry no labels of their own) */}
