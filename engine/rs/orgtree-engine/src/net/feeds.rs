@@ -8,7 +8,7 @@
 use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
 
-use super::HTTP;
+pub(crate) use super::HTTP;
 use crate::domain::hub_feeds::HubSupport;
 use crate::engine::Engine;
 
@@ -763,6 +763,12 @@ impl Hub {
     #[nolog]
     pub(crate) fn new(hub: &str, hub_id: &str, addr: &str, slug: &str, auth: &str) -> Hub {
         Hub { hub: hub.into(), hub_id: hub_id.into(), addr: addr.trim_end_matches('/').into(), auth: auth.into(), slug: slug.into() }
+    }
+
+    /// The org's own address on this hub: a post from it is the org's own.
+    #[nolog]
+    pub(crate) fn address(&self) -> &str {
+        &self.slug
     }
 
     #[nolog]

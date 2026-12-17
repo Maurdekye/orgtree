@@ -5,11 +5,12 @@
 //! never loses or doubles a delivery. The digests (C2) take the rows after commit.
 
 use anyhow::Result;
+use chrono::{DateTime, Utc};
 use serde_json::json;
 
 use crate::domain::hub_feeds::{self, Right};
 use crate::engine::Engine;
-use crate::net::feeds::{Unreadable, WChange, WPost, WReaction};
+use crate::net::feeds::{self, Unreadable, WChange, WPost, WReaction};
 
 /// The feed's hub as the intake needs it: the org, its hub row, and the org's own address there (a post from it is
 /// the org's own).
@@ -220,10 +221,151 @@ pub(crate) struct Drained {
 
 /// Drain one feed's delivery for the org (feed news, a new subscription, a restart): page by page into the store
 /// and the outbox, each page in one transaction with its cursor; the digests are told after the commits.
+///
+/// The hub call is made outside any transaction; the page's transaction first checks, under the subscription row's
+/// lock, that the cursor and `rev` it answered are still the subscription's (another drain may have moved it), and
+/// asks the hub again otherwise. A stale subscription (409, K4) is read again with `resolve`: still on, it starts
+/// again from its boundary with the new `rev` (rows are deduplicated, so nothing arrives twice); off, it goes back to
+/// `joining` for the subscription worker. A reset (K5) starts again from the boundary; when the rebuild ends, a
+/// stored post above the boundary that it did not show again is hidden.
 #[logged]
 pub(crate) async fn drain(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Result<Drained> {
-    let _ = (e, org, feed);
-    Ok(Drained::default())
+    let mut out = Drained::default();
+    let row = e.db.get().await?.query_opt("SELECT hub, slug FROM ot.hub_feeds WHERE id = $1 AND org_id = $2", &[&feed, &org]).await?;
+    let Some(row) = row else {
+        return Ok(out);
+    };
+    let (hub_row, slug): (String, String) = (row.get(0), row.get(1));
+    let h = feeds::hub(e, org, &hub_row).await?;
+    let cx = Ctx { org, hub: hub_row.clone(), addr: h.address().to_string() };
+    let mut meta = false;
+    // the database time a reset's rebuild began (a rebuild interrupted earlier starts again from the boundary)
+    let mut rebuild: Option<DateTime<Utc>> = None;
+    let mut again = 0u32;
+    for _ in 0..MAX_PAGES {
+        let sub = e
+            .db
+            .get()
+            .await?
+            .query_opt("SELECT state, coalesce(rev, '0'), delivery_cursor, reset_pending, coalesce(start, 0) FROM ot.hub_feed_org_subs WHERE feed_id = $1", &[&feed])
+            .await?;
+        let Some(sub) = sub.filter(|s| s.get::<_, &str>(0) == "on") else {
+            break;
+        };
+        let (rev, cursor, pending, start): (String, String, bool, i64) = (sub.get(1), sub.get(2), sub.get(3), sub.get(4));
+        if pending && rebuild.is_none() {
+            let t: DateTime<Utc> = e
+                .db
+                .get()
+                .await?
+                .query_one("UPDATE ot.hub_feed_org_subs SET delivery_cursor = '' WHERE feed_id = $1 RETURNING now()", &[&feed])
+                .await?
+                .get(0);
+            rebuild = Some(t);
+            continue;
+        }
+        let ask = feeds::delivery_body(h.sel(), &slug, rev.parse().unwrap_or(0), &cursor, Some(PAGE));
+        let v = match feeds::call(e, org, h.post(&feeds::HTTP, "/api/feeds/delivery", &ask, None)).await? {
+            feeds::Answer::Ok(v) => v,
+            feeds::Answer::Refused(err) if err.status == 409 => {
+                again += 1;
+                anyhow::ensure!(again <= 3, "feeds: the delivery of {slug} on {hub_row} stayed stale after the subscription was read again");
+                let head = feeds::resolve(e, org, &h, &slug).await?;
+                let c = e.db.get().await?;
+                match head.filter(|hd| hd.feed.state.subscribed) {
+                    Some(hd) => {
+                        c.execute(
+                            "UPDATE ot.hub_feed_org_subs SET rev = $2, start = coalesce($3, start), delivery_cursor = '', changed_at = now() WHERE feed_id = $1 AND state = 'on'",
+                            &[&feed, &hd.feed.state.rev.to_string(), &hd.feed.state.start.map(|s| s as i64)],
+                        )
+                        .await?;
+                        continue;
+                    }
+                    None => {
+                        c.execute("UPDATE ot.hub_feed_org_subs SET state = 'joining', key = NULL, changed_at = now() WHERE feed_id = $1 AND state = 'on'", &[&feed]).await?;
+                        break;
+                    }
+                }
+            }
+            feeds::Answer::Refused(err) if err.status == 410 => {
+                e.db.get().await?.execute("UPDATE ot.hub_feeds SET gone_at = coalesce(gone_at, now()) WHERE id = $1", &[&feed]).await?;
+                break;
+            }
+            feeds::Answer::Refused(err) => return Err(feeds::refusal(&feeds::label(e, org, &hub_row), &err)),
+        };
+        let d = feeds::parse_delivery(&v).ok_or_else(|| anyhow::anyhow!("feeds: a delivery page of {slug} on {hub_row} could not be read"))?;
+        let mut c = e.db.get().await?;
+        let tx = c.transaction().await?;
+        let now = tx.query_opt("SELECT delivery_cursor, coalesce(rev, '0') FROM ot.hub_feed_org_subs WHERE feed_id = $1 AND state = 'on' FOR UPDATE", &[&feed]).await?;
+        if now.map(|r| (r.get::<_, String>(0), r.get::<_, String>(1))) != Some((cursor.clone(), rev.clone())) {
+            // another drain moved it meanwhile: ask again from where it is now
+            drop(tx);
+            continue;
+        }
+        if d.reset {
+            let t: DateTime<Utc> = tx
+                .query_one("UPDATE ot.hub_feed_org_subs SET delivery_cursor = '', reset_pending = true WHERE feed_id = $1 RETURNING now()", &[&feed])
+                .await?
+                .get(0);
+            tx.commit().await?;
+            rebuild = Some(t);
+            continue;
+        }
+        let applied = apply(e, &tx, &cx, feed, &d.changes, &d.unreadable).await?;
+        let done = !d.more;
+        let ended = done && rebuild.is_some();
+        if let (true, Some(t)) = (ended, rebuild) {
+            tx.execute(
+                "UPDATE ot.hub_feed_posts SET hidden = true WHERE feed_id = $1 AND seq > $2 AND seen_at < $3 AND removed_at IS NULL AND NOT hidden",
+                &[&feed, &start, &t],
+            )
+            .await?;
+        }
+        tx.execute(
+            "UPDATE ot.hub_feed_org_subs SET delivery_cursor = $2, reset_pending = reset_pending AND NOT $3 WHERE feed_id = $1",
+            &[&feed, &d.cursor, &ended],
+        )
+        .await?;
+        tx.commit().await?;
+        out.pages += 1;
+        out.rows += applied.rows;
+        meta |= applied.meta;
+        if done {
+            break;
+        }
+    }
+    if out.rows > 0 {
+        crate::domain::hub_feed_digests::pending(e, org).await?;
+    }
+    if meta {
+        refresh(e, org, &h, feed, &slug).await?;
+    }
+    Ok(out)
+}
+
+/// Pages one drain applies at most (a page holds at most `PAGE` changes); the next feed news continues.
+const MAX_PAGES: usize = 1000;
+/// Changes per delivery page (K5: 100 at most).
+const PAGE: u32 = 100;
+
+/// Read the feed again (its name, who set it and when, its head) and keep it.
+#[logged]
+pub(crate) async fn refresh(e: &Engine, org: i64, h: &feeds::Hub, feed: i64, slug: &str) -> Result<()> {
+    if let Some(hd) = feeds::resolve(e, org, h, slug).await? {
+        remember(&**e.db.get().await?, feed, &hd).await?;
+    }
+    Ok(())
+}
+
+/// What `resolve` said of a feed, kept on its row.
+#[logged]
+pub(crate) async fn remember<C: tokio_postgres::GenericClient + Sync>(c: &C, feed: i64, hd: &feeds::WHead) -> Result<()> {
+    c.execute(
+        "UPDATE ot.hub_feeds SET name = $2, name_by = $3, name_at = $4, head = greatest(coalesce(head, 0), $5) WHERE id = $1",
+        &[&feed, &hd.feed.name, &hd.feed.name_by, &hd.feed.name_at, &(hd.head as i64)],
+    )
+    .await?;
+    Ok(())
 }
 
 #[cfg(test)]
