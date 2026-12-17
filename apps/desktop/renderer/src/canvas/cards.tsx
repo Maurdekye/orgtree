@@ -1446,6 +1446,8 @@ interface NodeSquareProps {
   focused: boolean
   dragging: boolean
   isDrop: boolean
+  /** a subscriber of the feed chip under the pointer or focused (feedchips.tsx): the drop ring's look, not a drop */
+  lit?: boolean
   seats: Record<string, number>
   codexHire?: HireState | null
   antigravityHire?: HireState | null
@@ -1670,7 +1672,7 @@ export function FarZoomStateIcon({ node, hiddenWorking = false }: {
 
 const EMPTY_NODE_MAP = new Map<string, CanvasNode>()
 
-export const NodeSquare = memo(function NodeSquare({ node, pos, lod, focused: deskOpen, dragging, isDrop, seats, codexHire, antigravityHire, claudeHire, openrouterHire, langserverHire, museHire, onNoHarness, map, mapRef, maxGrant, maxGhost: maxGhostProp, hasLiveTeam, op, slug, quickChatDefaults,
+export const NodeSquare = memo(function NodeSquare({ node, pos, lod, focused: deskOpen, dragging, isDrop, lit, seats, codexHire, antigravityHire, claudeHire, openrouterHire, langserverHire, museHire, onNoHarness, map, mapRef, maxGrant, maxGhost: maxGhostProp, hasLiveTeam, op, slug, quickChatDefaults,
   toast, pxc, zoom, onSpawn, onSpawnSide, onSpawnTop, onConfig, onInbox, onTeam, onDocket, onTeamDocket, onLineage, onOpenDoc, onOpenAgentGallery,
   onRecenter, onJump, onNewProject, onNewProjectAt, cascadeAlloc, maxTop, pile, compactAt,
   onMailLink, onWorkLink, onDragStart, onDragMove, onDragEnd, onDragCancel,
@@ -1797,6 +1799,7 @@ export const NodeSquare = memo(function NodeSquare({ node, pos, lod, focused: de
   if (node.busy) cls.push('busy')
   if (dragging) cls.push('lifted')
   if (isDrop) cls.push('drop')
+  if (lit) cls.push('feed-lit')
   if (node.bearer_state) cls.push('bearer')
   if (node.limit_locked) cls.push('locked')
   if (node.frozen) cls.push('frozen')

@@ -1,6 +1,7 @@
 import { useSurfaceDocument } from '../popout'
 import { isUserName } from './username'
 import { THREAD_CHIP, THREAD_CHIP_LIMIT, THREAD_FOLD, THREAD_FOLD_W } from './hubthreads'
+import { FEED_CHIP, FEED_FOLD } from './feedchipids'
 import type { ListenerLive } from './listeners'
 import { projectBunches, contractBunches, expandBunches, layoutBunchRows } from './projectbunch'
 import { creditSegments } from './creditsegments'
@@ -2639,6 +2640,8 @@ export function sizeOf(id: string): { w: number; h: number } {
   if (id.startsWith('dog:')) return { w: DOG_W, h: DOG_H }
   // a hub thread's chip under the org mailbox tile is built like a watchdog chip; its fold like a watchdog group
   if (id.startsWith(THREAD_CHIP)) return { w: id === THREAD_FOLD ? THREAD_FOLD_W : DOG_W, h: DOG_H }
+  // a feed's chip (4.14.0; K32) is built and folded as a thread's
+  if (id.startsWith(FEED_CHIP)) return { w: id === FEED_FOLD ? THREAD_FOLD_W : DOG_W, h: DOG_H }
   return { w: NODE_W, h: NODE_H }
 }
 
@@ -2652,23 +2655,44 @@ export function threadChipsHeight(count: number): number {
 }
 /** Where each thread chip goes under the tile at `p` (top-left): `ids` in chip order, or the fold's one id. */
 export function placeThreadChips(p: Pt, ids: readonly string[]): Map<string, Pt> {
-  const out = new Map<string, Pt>()
-  if (ids.length === 1 && ids[0] === THREAD_FOLD) {
-    out.set(THREAD_FOLD, { x: p.x + USER_W / 2 - THREAD_FOLD_W / 2, y: p.y + INBOX_H + THREAD_DROP })
-    return out
+  return placeTileChips(p, ids)
+}
+
+/** THE CHIPS UNDER THE ORG MAILBOX TILE in their rows (4.14.0, K32): the thread chips, then the feed chips, three to
+ *  a row, each row centred under the tile; a fold ("N threads", "N feeds") takes a row of its own. With threads
+ *  alone this is the thread chips' old layout exactly. */
+function tileChipRows(ids: readonly string[]): string[][] {
+  const rows: string[][] = []
+  let row: string[] = []
+  for (const id of ids) {
+    if (id === THREAD_FOLD || id === FEED_FOLD) {
+      if (row.length) rows.push(row)
+      rows.push([id])
+      row = []
+      continue
+    }
+    row.push(id)
+    if (row.length === THREAD_ROW) { rows.push(row); row = [] }
   }
-  ids.forEach((id, i) => {
-    const row = Math.floor(i / THREAD_ROW), col = i % THREAD_ROW
-    const inRow = Math.min(THREAD_ROW, ids.length - row * THREAD_ROW)
-    const rowW = inRow * DOG_W + (inRow - 1) * THREAD_GAP_X
-    out.set(id, { x: p.x + USER_W / 2 - rowW / 2 + col * (DOG_W + THREAD_GAP_X), y: p.y + INBOX_H + THREAD_DROP + row * (DOG_H + THREAD_GAP_Y) })
+  if (row.length) rows.push(row)
+  return rows
+}
+export function placeTileChips(p: Pt, ids: readonly string[]): Map<string, Pt> {
+  const out = new Map<string, Pt>()
+  tileChipRows(ids).forEach((row, r) => {
+    const widths = row.map(id => sizeOf(id).w)
+    const rowW = widths.reduce((a, b) => a + b, 0) + (row.length - 1) * THREAD_GAP_X
+    let x = p.x + USER_W / 2 - rowW / 2
+    const y = p.y + INBOX_H + THREAD_DROP + r * (DOG_H + THREAD_GAP_Y)
+    row.forEach((id, i) => { out.set(id, { x, y }); x += widths[i]! + THREAD_GAP_X })
   })
   return out
 }
-
-/** STUB for the red test (filled in next) */
-export function placeTileChips(_p: Pt, _ids: readonly string[]): Map<string, Pt> { return new Map() }
-export function tileChipsHeight(_ids: readonly string[]): number { return 0 }
+/** The room the chips under the tile take (`placeTileChips`); 0 without any. */
+export function tileChipsHeight(ids: readonly string[]): number {
+  const rows = tileChipRows(ids).length
+  return rows ? THREAD_DROP + rows * DOG_H + (rows - 1) * THREAD_GAP_Y : 0
+}
 
 /** World px kept clear between the org mailbox and any other card: room for a
  *  card's popped-out name above it and its hover hire tokens beside it. */

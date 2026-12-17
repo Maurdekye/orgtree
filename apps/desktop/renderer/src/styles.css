@@ -1080,7 +1080,9 @@ button.ref-chip.ref-chip.ref-chip.ref-ready.ref-thread:is(:hover, :focus-visible
   box-shadow: 0 14px 44px rgba(0, 0, 0, .6);
   opacity: .92;
 }
-.sq.drop {
+/* .feed-lit: an agent subscribed to the feed chip under the pointer or focused (feedchips.tsx; Mail hub feeds
+   4.14.0); the drop ring's look, under its own name */
+.sq.drop, .sq.feed-lit {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent),
     0 0 18px color-mix(in srgb, var(--accent) 30%, transparent);

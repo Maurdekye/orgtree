@@ -2571,6 +2571,8 @@ interface OrgInboxModalProps {
   /** open ON the Feeds tab AT one feed (Mail hub feeds, 4.14.0): a feed mention's click when Hubchat isn't
    *  installed (design 6.1). `seq` is the request's identity */
   feed?: { hub: string; slug: string; seq: number } | null
+  /** open ON the Feeds tab (the "N feeds" chip under the tile): a request's identity, as `threadsTabSeq` is */
+  feedsTabSeq?: number
   jumpTo?: string | null
   /** the REQUEST's identity: a repeat click on the same target is a new
    *  request, an unrelated repoll is not (`jumpKey`) */
@@ -2656,11 +2658,12 @@ function DeliveredTo({ names, map, slug, onFocus }: {
 }
 
 export function OrgInboxModal({ inbox, net, map, slug, toast, close, jumpTo,
-  jumpSeq, refs, onFocusAgent, party, thread, threadsTabSeq = 0, newThreadBinder = null, feed = null }: OrgInboxModalProps) {
+  jumpSeq, refs, onFocusAgent, party, thread, threadsTabSeq = 0, newThreadBinder = null, feed = null, feedsTabSeq = 0 }: OrgInboxModalProps) {
   // reworked (user spec 2026-08-05): no blurb, mailservers on their own TAB,
   // holders as bare chips with a drag-to-grant tip
   const [tab, setTab] = useState<'mail' | 'servers' | 'threads' | 'feeds'>(
-    feed ? 'feeds' : threadsTabSeq > 0 && !thread ? 'threads' : 'mail')
+    feed || feedsTabSeq > 0 ? 'feeds' : threadsTabSeq > 0 && !thread ? 'threads' : 'mail')
+  useEffect(() => { if (feedsTabSeq > 0) { setView(null); setTab('feeds') } }, [feedsTabSeq])
   // a feed mention asks for its feed: each click is a request, the window open or not
   useEffect(() => { if (feed) { setView(null); setTab('feeds') } }, [feed?.seq])   // eslint-disable-line react-hooks/exhaustive-deps
   // the fold chip asks for the list of threads: each click is a request, the window open or not

@@ -1,6 +1,7 @@
 // Shared display projection for the canvas and reparent landing ghosts.
 import type { TreePayload } from '../types'
-import { DRAFT, DOG_W, DOG_H, NODE_W, NODE_H, INBOX, ROOT_BADGE_H, USER, canvasOwner, layout, placeOrgInbox, cardFurniture, placeThreadChips, threadChipsHeight } from './shared'
+import { DRAFT, DOG_W, DOG_H, NODE_W, NODE_H, INBOX, ROOT_BADGE_H, USER, canvasOwner, layout, placeOrgInbox, cardFurniture, placeTileChips, tileChipsHeight } from './shared'
+import { FEED_FOLD, feedChipId, feedChips } from './feedchipids'
 import type { CanvasNode, Pile, ChartLayout } from './shared'
 import { WATCHDOG_CARD_LIMIT, WATCHDOG_GROUP_W } from './watchdoggroup'
 import { THREAD_FOLD, threadChipId, threadChips } from './hubthreads'
@@ -197,7 +198,11 @@ export function canvasTargets(vroot: CanvasNode, map: ReadonlyMap<string, Canvas
       // HUB THREADS (4.9.0): one chip per open thread that has a binder or a weak link, in rows under the tile
       // like an owner's watchdog chips; more than eight fold into one. The tile keeps their room clear too.
       const chips = threadChips(tree.org_inbox)
-      const chipIds = chips.folded ? [THREAD_FOLD] : chips.threads.map(threadChipId)
+      // MAIL HUB FEEDS (4.14.0; K32): one chip per subscribed feed, in the same rows after the thread chips; more
+      // than eight fold into one "N feeds"
+      const feeds = feedChips(tree.org_inbox)
+      const chipIds = [...(chips.folded ? [THREAD_FOLD] : chips.threads.map(threadChipId)),
+        ...(feeds.folded ? [FEED_FOLD] : feeds.feeds.map(feedChipId))]
       const at = placeOrgInbox(t, (id, p) => {
         const n = map.get(id)
         return cardFurniture(id, p, inboxPxc, {
@@ -205,10 +210,10 @@ export function canvasTargets(vroot: CanvasNode, map: ReadonlyMap<string, Canvas
             : n && n.state === 'live' && !n.isBearerOf ? n.seat! + n.grant! : undefined,
           docs: n?.documents?.length ?? 0,
         })
-      }, threadChipsHeight(chips.threads.length))
+      }, tileChipsHeight(chipIds))
       if (at) {
         t.set(INBOX, at)
-        for (const [id, p] of placeThreadChips(at, chipIds)) t.set(id, p)
+        for (const [id, p] of placeTileChips(at, chipIds)) t.set(id, p)
       }
     }
     let minY = Infinity

@@ -56,7 +56,7 @@ import { newHirePlacement, useNewHirePosition } from '../hireposition'
 import { memo, Fragment, useCallback, useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { ReactNode } from 'react'
-import type { AccountRegistryPayload, AudienceGrant, HubThread, OpResult, ProviderInfo, ToastFn, TreeNode, TreePayload, Watchdog } from '../types'
+import type { AccountRegistryPayload, AudienceGrant, HubFeed, HubThread, OpResult, ProviderInfo, ToastFn, TreeNode, TreePayload, Watchdog } from '../types'
 import { audienceAction, getAccountRegistry, getProviders, orgInboxRead, orgThreadAction, reorderNode } from '../api'
 import { useAgyModelsRefresh, museEffortLevels } from './shared'
 import { ringReorderSlot, type RingReorderSlot } from './ringreorder'
@@ -97,6 +97,8 @@ import { dragReleaseMissed } from './dragrelease'
 import { THREAD_CHIP, THREAD_FOLD, setHubThreads, sparkBoxNode, threadChipDropAction, threadChipId, threadChips, threadDropHint, threadLines, threadPeer, threadQueueLinks, tileThreadChoice } from './hubthreads'
 import { setFeedsScreenOrg, setHubFeeds } from './feedrefs'
 import { HubThreadChips } from './hubthreadsui'
+import { HubFeedChips } from './feedchips'
+import { FEED_FOLD, feedChipId, feedChips, feedLitAgents } from './feedchipids'
 import { setNetRoster } from './netmentions'
 import { NodeInboxModal, OrgInboxModal } from './mail'
 import { AgentDocketModal } from './agentdocket'
@@ -681,6 +683,8 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   const [oiThreadsTab, setOiThreadsTab] = useState(0)
   // the org mailbox AT one feed (Mail hub feeds, 4.14.0): a feed mention's click without Hubchat (design 6.1)
   const [oiFeed, setOiFeed] = useState<{ hub: string; slug: string; seq: number } | null>(null)
+  // ...or on the Feeds tab (the "N feeds" chip under the tile): each click is a request
+  const [oiFeedsTab, setOiFeedsTab] = useState(0)
   // ...with this agent chosen as the binder of the thread about to be made (the tile's "Open a thread…")
   const [oiNewBinder, setOiNewBinder] = useState<string | null>(null)
   // the lineage panel is not rendered in Orgtree 4 (ledger B1), so its one
@@ -1537,6 +1541,8 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   const [threadHint, setThreadHint] = useState<string | null>(null)
   // the chip under the pointer or focused: a project-bound thread lights its project's queue and relay lines
   const [hotThread, setHotThread] = useState<HubThread | null>(null)
+  // the feed chip under the pointer or focused (Mail hub feeds, 4.14.0; K32): its subscribers are lit
+  const [hotFeed, setHotFeed] = useState<HubFeed | null>(null)
   const [threadDrop, setThreadDrop] = useState<{ id: string; project: boolean; peer: string; name: string; replaces: string | null; weakOk: boolean } | null>(null)
   const inboxDragModeRef = useRef(inboxDragMode); inboxDragModeRef.current = inboxDragMode
   const surfaceBody = useSurfaceDocument().body
@@ -1544,7 +1550,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
     if (tree.org_inbox?.enabled === false || !tree.org_inbox?.visible) {
       // (the tile and the thread chips under it go together: a drop target, hint or lit chip of theirs goes too)
       setDropId(current => current === INBOX || current?.startsWith(THREAD_CHIP) ? null : current)
-      setThreadHint(null); setHotThread(null)
+      setThreadHint(null); setHotThread(null); setHotFeed(null)
     }
   }, [tree.org_inbox?.enabled, tree.org_inbox?.visible])
   // FR-3: desks pinned to screenspace (pins.tsx). Desktop only — the mobile
@@ -5201,6 +5207,9 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   // the pointer, at far zoom, folded into "N threads", closed or unbound, fires no leave; review 2026-12-04, OT-23)
   const hotChips = hotThread && !compact && lod !== 'mini' && tree.org_inbox?.enabled !== false && tree.org_inbox?.visible
     ? threadChips(tree.org_inbox) : null
+  // the agents a hovered or focused feed chip lights (K32): only while its chip is drawn, by the record NOW
+  const feedLit = hotFeed && !compact && lod !== 'mini' && tree.org_inbox?.enabled !== false && tree.org_inbox?.visible
+    ? feedLitAgents(tree.org_inbox, hotFeed) : null
   const hotNow = hotThread && hotChips && !hotChips.folded
     ? hotChips.threads.find((t) => threadChipId(t) === threadChipId(hotThread)) ?? null : null
   const hotQueue = hotNow?.binder?.kind === 'project'
@@ -5245,6 +5254,15 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
         const g = sizeOf(id)
         const cx = p.x + g.w / 2
         wires.push({ key: 'tt:' + id, cls: 'edge tether wd' + (!tc.folded && !t.listening ? ' off' : ''), seg: { kind: 'l', pts: [
+          { x: cx, y: p.y + 4 }, { x: Math.min(Math.max(cx, a.x + 8), a.x + ga.w - 8), y: a.y + ga.h - 2 }] } })
+      }
+      // a feed chip keeps the same short tether to the tile (K32); it draws no line to its subscribers
+      const fc = feedChips(tree.org_inbox)
+      for (const id of fc.folded ? [FEED_FOLD] : fc.feeds.map(feedChipId)) {
+        const p = posOf(id)
+        if (!p) continue
+        const cx = p.x + sizeOf(id).w / 2
+        wires.push({ key: 'tt:' + id, cls: 'edge tether wd', seg: { kind: 'l', pts: [
           { x: cx, y: p.y + 4 }, { x: Math.min(Math.max(cx, a.x + 8), a.x + ga.w - 8), y: a.y + ga.h - 2 }] } })
       }
     }
@@ -5631,6 +5649,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
               onOpenTemporary={setTempDeskId}
               dragging={nodeDrag.current?.id === n.id && nodeDrag.current!.moved}
               isDrop={dropId === n.id}
+              lit={!!feedLit?.has(n.id)}
               seats={seats} codexHire={codexHire} antigravityHire={antigravityHire}
               openrouterHire={openrouterHire} langserverHire={langserverHire} museHire={museHire}
               claudeHire={claudeHire} onNoHarness={onAccounts}
@@ -5725,10 +5744,17 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
             onHot={setHotThread}
             onFold={() => { setOiThread(null); setOiNewBinder(null); setOiThreadsTab((n) => n + 1); toggleOrRaiseModal('org-inbox', true, setOiOpen, slug, true) }} />
         )}
+        {/* MAIL HUB FEEDS (4.14.0; design 6.4, K32): one chip per subscribed feed, in the same rows after the thread
+            chips, hidden at far zoom as they are. Its click opens the Feeds tab; pointer over or focus lights its
+            subscribers; no lines to them and no drop (feedchips.tsx). */}
+        {!compact && lod !== 'mini' && tree.org_inbox?.enabled !== false && tree.org_inbox?.visible && posOf(INBOX) && (
+          <HubFeedChips org={slug} inbox={tree.org_inbox} position={posOf} onHot={setHotFeed}
+            onFold={() => { setOiThread(null); setOiFeed(null); setOiFeedsTab((n) => n + 1); toggleOrRaiseModal('org-inbox', true, setOiOpen, slug, true) }} />
+        )}
         {(tree.org_inbox?.enabled !== false && tree.org_inbox?.visible) && posOf(INBOX) && (
           <div className={'sq orginbox' + (lod === 'mini' ? ' orginbox-far' : '') + (dropId === INBOX ? ' drop' : '')
             // the thread chips sit right under the tile: the drop note is drawn above it then, not over them
-            + (!compact && lod !== 'mini' && threadChips(tree.org_inbox).threads.length > 0 ? ' hint-above' : '')}
+            + (!compact && lod !== 'mini' && (threadChips(tree.org_inbox).threads.length > 0 || feedChips(tree.org_inbox).feeds.length > 0) ? ' hint-above' : '')}
             data-drop-hint={dropId === INBOX && inboxHint ? inboxHint : undefined}
             style={{
               transform: `translate(${posOf(INBOX)!.x}px, ${posOf(INBOX)!.y}px)`,
@@ -6072,11 +6098,11 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       )}
       {oiOpen && tree.org_inbox?.enabled !== false && (
         <MaybePortal><OrgInboxModal inbox={tree.org_inbox} net={tree.net} map={map} slug={slug} toast={toast}
-          jumpTo={oiJump?.id ?? null} jumpSeq={oiJump?.seq} party={oiParty} thread={oiThread} threadsTabSeq={oiThreadsTab} newThreadBinder={oiNewBinder} feed={oiFeed}
+          jumpTo={oiJump?.id ?? null} jumpSeq={oiJump?.seq} party={oiParty} thread={oiThread} threadsTabSeq={oiThreadsTab} newThreadBinder={oiNewBinder} feed={oiFeed} feedsTabSeq={oiFeedsTab}
           refs={canvasRefs}
           onFocusAgent={centerOn}
           close={() => {
-            setOiOpen(false); setOiJump(null); setOiParty(null); setOiThread(null); setOiThreadsTab(0); setOiNewBinder(null); setOiFeed(null)
+            setOiOpen(false); setOiJump(null); setOiParty(null); setOiThread(null); setOiThreadsTab(0); setOiNewBinder(null); setOiFeed(null); setOiFeedsTab(0)
             // closing the panel acknowledges the whole log (same idiom as the
             // eye's glow: opening acknowledges attention)
             if (tree.org_inbox?.unread) orgInboxRead(slug).catch(() => {})

@@ -27,6 +27,10 @@
 /* inside a mention chip the mark is inverted, the tint solid and the letters cut out (mockup .fchip .fav) */
 .feed-hex.feed-hex-chip { color: var(--net-av-feed-bg); background: var(--net-av-feed); }
 
+/* THE FEED CHIPS UNDER THE ORG MAILBOX TILE (design 6.4, K32; feedchips.tsx): the watchdog/thread chip (`wd-chip`)
+   with the hexagon in its glyph slot. */
+.wd-chip.feed-tile-chip .wd-glyph .feed-hex { width: 14px; height: 14px; font-size: 14px; }
+
 /* THE DESK HEADER'S FEED CHIPS (design 6.4; feeddesk.tsx): the feed's mention chip and its x in one small badge, as
    a held thread's (styles.css .badge.thread-held) */
 .badge.feed-held { display: inline-flex; align-items: center; gap: 3px; }
