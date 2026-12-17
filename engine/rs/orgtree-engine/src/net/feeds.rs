@@ -361,5 +361,112 @@ pub(crate) fn parse_error(status: u16, v: &Value) -> WError {
     }
 }
 
+// ------------------------------------------------------------ requests
+
+/// The `Idempotency-Key` header that `read` and `subscribe` require (A1, K16); other mutations carry `op`.
+pub(crate) const IDEMPOTENCY_KEY: &str = "Idempotency-Key";
+
+/// Who asks, on which hub: the common selector of every feed request (A1). `slug` is the org's identity on the hub,
+/// `hub_id` the hub's own id, both in the same place as the request's other fields (query or JSON).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Sel<'a> {
+    pub slug: &'a str,
+    pub hub_id: &'a str,
+}
+
+/// The text of a post: inline, or a staged upload of long text (A3 `body_part`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Text<'a> {
+    Body(&'a str),
+    Part(&'a str),
+}
+
+/// A post to send (A3). `create` is Some on a first post (`create_if_missing`), with the initial name if any.
+/// Orgtree never forwards `return_unread` under the org's identity (A4 "Orgtree send result"), so it has none.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SendReq<'a> {
+    pub feed: &'a str,
+    pub op: &'a str,
+    pub text: Option<Text<'a>>,
+    pub reply_to: Option<&'a str>,
+    pub files: &'a [String],
+    pub create: Option<Option<&'a str>>,
+}
+
+/// The query of `GET /api/feeds` (A3; booleans only when true, K8).
+#[nolog]
+pub(crate) fn list_query(s: Sel<'_>, q: Option<&str>, mine: bool, limit: Option<u32>, cursor: Option<&str>) -> Vec<(&'static str, String)> {
+    let _ = (s, q, mine, limit, cursor);
+    Vec::new()
+}
+
+/// The query of `GET /api/feeds/resolve` and `GET /api/feeds/picture`.
+#[nolog]
+pub(crate) fn feed_query(s: Sel<'_>, feed: &str) -> Vec<(&'static str, String)> {
+    let _ = (s, feed);
+    Vec::new()
+}
+
+/// The query of `GET /api/feeds/subscribers`.
+#[nolog]
+pub(crate) fn subscribers_query(s: Sel<'_>, feed: &str, limit: Option<u32>, cursor: Option<&str>) -> Vec<(&'static str, String)> {
+    let _ = (s, feed, limit, cursor);
+    Vec::new()
+}
+
+/// `POST /api/feeds/name`; None clears with an explicit null (K10).
+#[nolog]
+pub(crate) fn name_body(s: Sel<'_>, feed: &str, name: Option<&str>, op: &str) -> Value {
+    let _ = (s, feed, name, op);
+    Value::Null
+}
+
+/// `POST /api/feeds/send`.
+#[nolog]
+pub(crate) fn send_body(s: Sel<'_>, r: SendReq<'_>) -> Value {
+    let _ = (s, r);
+    Value::Null
+}
+
+/// `POST /api/feeds/read` (the retry key goes in the header).
+#[nolog]
+pub(crate) fn read_body(s: Sel<'_>, feed: &str, cursor: Option<&str>, unread_only: bool, limit: Option<u32>) -> Value {
+    let _ = (s, feed, cursor, unread_only, limit);
+    Value::Null
+}
+
+/// `POST /api/feeds/subscribe` (the retry key goes in the header). The org's own subscription is `limit: Some(0)`
+/// (A4: one hub subscription with limit 0 while any agent subscribes).
+#[nolog]
+pub(crate) fn subscribe_body(s: Sel<'_>, feed: &str, unread_only: Option<bool>, limit: Option<u32>) -> Value {
+    let _ = (s, feed, unread_only, limit);
+    Value::Null
+}
+
+/// `POST /api/feeds/state` (A4 with K28): `if_rev` always, as a decimal string (0 with no state yet); `off`
+/// unsubscribes; `listed` changes the row. The hub alone knows whether `listed: false` ends off (K28), so it is not
+/// refused here.
+#[nolog]
+pub(crate) fn state_body(s: Sel<'_>, feed: &str, op: &str, if_rev: u64, off: bool, listed: Option<bool>) -> Value {
+    let _ = (s, feed, op, if_rev, off, listed);
+    Value::Null
+}
+
+/// `POST /api/feeds/delivery` (A4 with K5): `rev` and `cursor` always, an empty cursor at the subscription's start.
+#[nolog]
+pub(crate) fn delivery_body(s: Sel<'_>, feed: &str, rev: u64, cursor: &str, limit: Option<u32>) -> Value {
+    let _ = (s, feed, rev, cursor, limit);
+    Value::Null
+}
+
+/// `POST /api/feeds/mark_read` (A4 with K9): exact ids (1 to 100) and/or `through`, and/or `inspected`.
+#[nolog]
+pub(crate) fn mark_read_body(s: Sel<'_>, feed: &str, op: &str, ids: &[String], through: Option<u64>, inspected: bool) -> Value {
+    let _ = (s, feed, op, ids, through, inspected);
+    Value::Null
+}
+
 #[cfg(test)]
 mod wire_tests;
+#[cfg(test)]
+mod request_tests;
