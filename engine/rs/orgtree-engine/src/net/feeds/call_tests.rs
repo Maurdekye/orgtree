@@ -132,15 +132,17 @@ async fn an_answer_past_the_bound_is_not_read() {
 
 /// Lead meea0a9c08b6c (7): a download's refusal is read through the same bounded reader as every other answer, so a
 /// hub can't make the engine hold an error body of any size; nothing is written to the file.
+/// The database: every hub request first asks `orginbox::require_enabled` (the shared tip build at b1e6d81).
 #[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
 async fn a_download_refusal_past_the_bound_is_not_read() {
+    let w = crate::domain::hub_feeds::rights_tests::world(json!({ "org_inbox_multi_holder": true })).await;
     let big = format!(r#"{{"code":"feed_not_found","detail":"{}"}}"#, "a".repeat(MAX_ANSWER_BYTES));
     let (addr, _seen) = serve_once("404 Not Found", big).await;
     let root = std::env::temp_dir().join(format!("feeds-dl-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(&root).unwrap();
-    let e = crate::engine::Engine::for_tests(root.clone());
     let to = root.join("part");
-    let got = download(&e, 1, &hub(&addr), "build", "p1", "f1", &to, 5).await;
+    let got = download(&w.e, w.org, &hub(&addr), "build", "p1", "f1", &to, 5).await;
     assert!(got.as_ref().is_err_and(|err| err.to_string().contains("exceeds")), "{:?}", got.map(|r| r.map(|(n, _)| n)));
     assert!(!to.exists(), "no file was started");
     let _ = std::fs::remove_dir_all(&root);
