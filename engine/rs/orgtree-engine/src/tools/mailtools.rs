@@ -101,7 +101,7 @@ async fn message_impl(engine:&Arc<Engine>,caller:&Caller,args:&Value,force_notic
     }
     // a post's id as reply_to with any other `to` is refused with the reason (lead mdb0eb853db36, question 3 (a))
     if let Some(r) = args.get("reply_to").and_then(Value::as_str) {
-        super::feed::refuse_post_id_elsewhere(engine, caller.org_id, r).await?;
+        super::feed::refuse_post_id_elsewhere(engine, caller, r).await?;
     }
     let one_time = one_time_arg(args)?;
     let tags=crate::domain::mail_tags::normalize(args.get("tags"))?;

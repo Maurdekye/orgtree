@@ -351,7 +351,8 @@ pub(crate) fn addressed(args: &Value) -> Result<bool> {
 /// A `reply_to` that names a post of one of the org's feeds while `to` is not that feed is refused with the reason
 /// (lead mdb0eb853db36, question 3 (a)): nothing is re-routed. Mail ids (`m...`, `oi...`) are never looked up here.
 #[logged]
-pub(crate) async fn refuse_post_id_elsewhere(engine: &Arc<Engine>, org: i64, reply_to: &str) -> Result<()> {
+pub(crate) async fn refuse_post_id_elsewhere(engine: &Arc<Engine>, caller: &Caller, reply_to: &str) -> Result<()> {
+    let org = caller.org_id;
     let id = reply_to.trim();
     if id.is_empty() || id.starts_with('m') || id.starts_with("oi") || id.len() > 200 {
         return Ok(());
@@ -657,6 +658,9 @@ async fn picture_png(engine: &Arc<Engine>, caller: &Caller, path: &str, crop: Op
     use base64::Engine as _;
     Ok(base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| crate::domain::user_err(UserError::BadRequest, "the picture could not be read"))?)
 }
+
+#[cfg(test)]
+mod rights_first_tests;
 
 #[cfg(test)]
 mod post_tests {
