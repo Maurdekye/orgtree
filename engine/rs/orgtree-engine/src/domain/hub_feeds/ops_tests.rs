@@ -38,13 +38,13 @@ async fn the_smaller_calls_go_to_the_hub_and_keep_the_store_in_step() {
         .unwrap()
         .get(0);
     w.c.execute("INSERT INTO ot.hub_feed_posts (feed_id, seq, post_id, from_addr, at, ours) VALUES ($1, 3, 'p3', 'us.9', now(), true)", &[&feed]).await.unwrap();
-    let (front, scout, worker) = (w.ids["front"], w.ids["scout"], w.ids["worker"]);
+    let (front, scout, plain) = (w.ids["front"], w.ids["scout"], w.ids["plain"]);
 
     let page = subscribers(&w.e, w.org, Some(scout), &f, None, None).await.unwrap();
     assert_eq!(page.items, vec![Subscriber { from: "team.123abc".into(), author_ref: Some("u2".into()) }, Subscriber { from: "us.9".into(), author_ref: None }]);
     assert_eq!((page.count, page.next.clone()), (2, None));
     assert!(subscribers(&w.e, w.org, None, &f, None, None).await.is_ok(), "the desktop reads it for the org");
-    assert!(subscribers(&w.e, w.org, Some(worker), &f, None, None).await.is_err(), "no right, no list");
+    assert!(subscribers(&w.e, w.org, Some(plain), &f, None, None).await.is_err(), "no right, no list");
 
     let r = react(&w.e, w.org, scout, &f, "p3", true, "👍", "e1").await.unwrap();
     assert_eq!(r, vec![Reaction { emoji: "👍".into(), count: 2, actors: vec!["team.123abc".into(), "us.9".into()] }]);
@@ -59,7 +59,7 @@ async fn the_smaller_calls_go_to_the_hub_and_keep_the_store_in_step() {
     remove(&w.e, w.org, front, &f, "p3", "d1").await.unwrap();
     let removed: bool = w.c.query_one("SELECT removed_at IS NOT NULL FROM ot.hub_feed_posts WHERE feed_id = $1 AND post_id = 'p3'", &[&feed]).await.unwrap().get(0);
     assert!(removed);
-    assert!(remove(&w.e, w.org, worker, &f, "p3", "d2").await.is_err(), "no right, no withdrawal");
+    assert!(remove(&w.e, w.org, plain, &f, "p3", "d2").await.is_err(), "no right, no withdrawal");
 
     assert_eq!(body(&w.e, w.org, Some(front), &f, "p3").await.unwrap(), "the whole long text");
     let asked: Vec<(String, Value)> = hub.asked.lock().unwrap().iter().map(|a| (a.1.clone(), a.2.clone())).collect();

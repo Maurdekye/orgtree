@@ -152,7 +152,7 @@ async fn store(w: &crate::domain::hub_feeds::rights_tests::World, seqs: &[i64], 
     for s in seqs {
         let reply: Option<String> = replies.iter().find(|r| r.0 == *s).map(|r| format!("p{}", r.1));
         w.c.execute(
-            "INSERT INTO ot.hub_feed_posts (feed_id, seq, post_id, from_addr, at, body, reply_to, ours) VALUES ($1, $2, 'p' || $2::text, 'bob.1', now(), 'b', $3, $4)",
+            "INSERT INTO ot.hub_feed_posts (feed_id, seq, post_id, from_addr, at, body, reply_to, ours) VALUES ($1, $2::bigint, 'p' || $2::bigint::text, 'bob.1', now(), 'b', $3, $4)",
             &[&f, s, &reply, &ours.contains(s)],
         )
         .await

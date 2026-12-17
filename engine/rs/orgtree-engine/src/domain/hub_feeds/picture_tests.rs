@@ -73,7 +73,7 @@ async fn the_picture_is_read_verified_and_written() {
     assert!(writes[1].get("data").is_some_and(Value::is_null), "an explicit null clears");
     assert!(set_picture(&w.e, w.org, front, &f, Some(b"not a png".to_vec()), "i3").await.is_err());
     assert_eq!(hub.asked.lock().unwrap().iter().filter(|a| a.0 == "POST").count(), 2, "an invalid picture is refused here, before the hub");
-    assert!(set_picture(&w.e, w.org, w.ids["worker"], &f, None, "i4").await.is_err(), "no right");
+    assert!(set_picture(&w.e, w.org, w.ids["plain"], &f, None, "i4").await.is_err(), "no right");
 
     // a digest's cursor: an ordinary read from just below a post, for that agent
     let c = cursor_before(&w.e, w.org, front, &f, 5).await.unwrap();

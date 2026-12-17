@@ -36,7 +36,7 @@ async fn outbox(w: &World) -> (i64, Vec<i64>) {
             .c
             .query_one(
                 "INSERT INTO ot.hub_feed_posts (feed_id, seq, post_id, from_addr, at, body, files, reactions, ours)
-                 VALUES ($1, $2, 'p' || $2::text, $3, '2026-12-17T10:00:00Z'::timestamptz + make_interval(mins => $2::int), 'post ' || $2::text, $4, $5, $6)
+                 VALUES ($1, $2::bigint, 'p' || $2::bigint::text, $3, '2026-12-17T10:00:00Z'::timestamptz + make_interval(mins => $2::bigint::int), 'post ' || $2::bigint::text, $4, $5, $6)
                  RETURNING id",
                 &[&feed, &seq, &from, &files, &reactions, &ours],
             )

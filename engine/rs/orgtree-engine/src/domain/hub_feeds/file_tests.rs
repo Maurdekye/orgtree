@@ -51,7 +51,7 @@ async fn a_file_is_fetched_once_checked_and_kept() {
     assert_eq!(again, path);
     assert_eq!(hub.asked.lock().unwrap().len(), 1);
     // the right is checked on every open of the copy
-    assert!(fetch_file(&w.e, w.org, w.ids["worker"], &f, "p4", "f1").await.is_err());
+    assert!(fetch_file(&w.e, w.org, w.ids["plain"], &f, "p4", "f1").await.is_err());
     // bytes that don't match the post's digest are never kept
     *content.lock().unwrap() = "xyz".into();
     assert!(fetch_file(&w.e, w.org, front, &f, "p4", "f2").await.is_err());
