@@ -560,7 +560,75 @@ pub(crate) fn mark_read_body(s: Sel<'_>, feed: &str, op: &str, ids: &[String], t
     Value::Object(m)
 }
 
+// ------------------------------------------------------------ calls
+
+/// The largest answer the engine reads from a feed route: a read page holds at most `max_feed_history` posts (256 by
+/// default, A8), each with a preview of at most 20,000 characters (P1) and its files and reactions.
+pub(crate) const MAX_ANSWER_BYTES: usize = 32 << 20;
+const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// One hub the org reaches for feeds: the org's hub row, the hub's own id, its address and the org's identity there.
+#[derive(Clone)]
+pub(crate) struct Hub {
+    /// the org's row id of the hub (`FeedRef::hub`)
+    pub hub: String,
+    /// the hub's own id from its `/healthz` (`FeedRef::hub_id`)
+    pub hub_id: String,
+    addr: String,
+    auth: String,
+    slug: String,
+}
+
+impl std::fmt::Debug for Hub {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hub").field("hub", &self.hub).field("hub_id", &self.hub_id).field("addr", &self.addr).field("slug", &self.slug).field("auth", &"*****").finish()
+    }
+}
+
+impl Hub {
+    #[nolog]
+    pub(crate) fn new(hub: &str, hub_id: &str, addr: &str, slug: &str, auth: &str) -> Hub {
+        Hub { hub: hub.into(), hub_id: hub_id.into(), addr: addr.trim_end_matches('/').into(), auth: auth.into(), slug: slug.into() }
+    }
+
+    #[nolog]
+    pub(crate) fn sel(&self) -> Sel<'_> {
+        Sel { slug: &self.slug, hub_id: &self.hub_id }
+    }
+
+    /// A GET of a feed route with its query.
+    #[nolog]
+    pub(crate) fn get(&self, client: &reqwest::Client, path: &str, query: &[(&'static str, String)]) -> reqwest::RequestBuilder {
+        let _ = (path, query);
+        client.get(&self.addr)
+    }
+
+    /// A JSON POST of a feed route, with the retry key in `Idempotency-Key` for read and subscribe.
+    #[nolog]
+    pub(crate) fn post(&self, client: &reqwest::Client, path: &str, body: &Value, key: Option<&str>) -> reqwest::RequestBuilder {
+        let _ = (path, body, key);
+        client.post(&self.addr)
+    }
+}
+
+/// What a hub answered: the JSON of a 200, or its refusal.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Answer {
+    Ok(Value),
+    Refused(WError),
+}
+
+/// Read a feed route's answer, at most `MAX_ANSWER_BYTES`. A refusal is any status but 200, parsed as A7 says
+/// (a body that isn't JSON leaves the status's default code).
+#[nolog]
+pub(crate) async fn answer(resp: reqwest::Response) -> anyhow::Result<Answer> {
+    let _ = resp;
+    anyhow::bail!("feeds: answers are not read yet")
+}
+
 #[cfg(test)]
 mod wire_tests;
 #[cfg(test)]
 mod request_tests;
+#[cfg(test)]
+mod call_tests;
