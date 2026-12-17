@@ -413,6 +413,42 @@ async fn left(e: &Engine, feed: i64) -> Result<()> {
     Ok(())
 }
 
+/// The engine's net pass for feeds (`net::pass`): each taking-part org's subscriptions settled, then its due feeds
+/// drained, a bounded share each. A failure is logged and the next pass tries again.
+#[logged]
+pub(crate) async fn pass(e: &std::sync::Arc<Engine>, orgs: &[i64]) {
+    for &org in orgs {
+        if let Err(err) = settle(e, org).await {
+            tracing::warn!(org, error = %format!("{err:#}"), "feeds: settling the org's subscriptions failed");
+        }
+        let due: Vec<i64> = match e.db.get().await {
+            Ok(c) => match c
+                .query(
+                    "SELECT feed_id FROM ot.hub_feed_org_subs WHERE org_id = $1 AND state = 'on' AND (due_at IS NOT NULL OR reset_pending)
+                      ORDER BY due_at NULLS FIRST, feed_id LIMIT 20",
+                    &[&org],
+                )
+                .await
+            {
+                Ok(rows) => rows.iter().map(|r| r.get(0)).collect(),
+                Err(err) => {
+                    tracing::warn!(org, error = %err, "feeds: the due feeds could not be read");
+                    continue;
+                }
+            },
+            Err(err) => {
+                tracing::warn!(org, error = %err, "feeds: no database connection for the due feeds");
+                continue;
+            }
+        };
+        for feed in due {
+            if let Err(err) = drain(e, org, feed).await {
+                tracing::warn!(org, feed, error = %format!("{err:#}"), "feeds: a drain failed; the feed stays due");
+            }
+        }
+    }
+}
+
 /// What one drain did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Drained {
@@ -448,7 +484,13 @@ pub(crate) async fn drain(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Re
     // the database time a reset's rebuild began (a rebuild interrupted earlier starts again from the boundary)
     let mut rebuild: Option<DateTime<Utc>> = None;
     let mut again = 0u32;
+    // ended for now: the hub has nothing more, or the subscription is no longer this drain's to follow
+    let mut finished = false;
     for _ in 0..MAX_PAGES {
+        // a pass drains a bounded share and leaves the feed due; a rebuild is followed to its end
+        if rebuild.is_none() && out.pages >= PASS_PAGES {
+            break;
+        }
         let sub = e
             .db
             .get()
@@ -456,6 +498,7 @@ pub(crate) async fn drain(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Re
             .query_opt("SELECT state, coalesce(rev, '0'), delivery_cursor, reset_pending, coalesce(start, 0) FROM ot.hub_feed_org_subs WHERE feed_id = $1", &[&feed])
             .await?;
         let Some(sub) = sub.filter(|s| s.get::<_, &str>(0) == "on") else {
+            finished = true;
             break;
         };
         let (rev, cursor, pending, start): (String, String, bool, i64) = (sub.get(1), sub.get(2), sub.get(3), sub.get(4));
@@ -489,12 +532,14 @@ pub(crate) async fn drain(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Re
                     }
                     None => {
                         c.execute("UPDATE ot.hub_feed_org_subs SET state = 'joining', key = NULL, changed_at = now() WHERE feed_id = $1 AND state = 'on'", &[&feed]).await?;
+                        finished = true;
                         break;
                     }
                 }
             }
             feeds::Answer::Refused(err) if err.status == 410 => {
                 e.db.get().await?.execute("UPDATE ot.hub_feeds SET gone_at = coalesce(gone_at, now()) WHERE id = $1", &[&feed]).await?;
+                finished = true;
                 break;
             }
             feeds::Answer::Refused(err) => return Err(feeds::refusal(&feeds::label(e, org, &hub_row), &err)),
@@ -538,10 +583,16 @@ pub(crate) async fn drain(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Re
         meta |= applied.meta;
         ended.extend(applied.ended);
         if done {
+            finished = true;
             break;
         }
     }
-    e.db.get().await?.execute("UPDATE ot.hub_feed_org_subs SET due_at = NULL WHERE feed_id = $1 AND due_at <= $2", &[&feed, &began]).await?;
+    if finished {
+        e.db.get().await?.execute("UPDATE ot.hub_feed_org_subs SET due_at = NULL WHERE feed_id = $1 AND due_at <= $2", &[&feed, &began]).await?;
+    } else {
+        // more is waiting: the feed stays due, and the next pass goes on from its cursor
+        e.db.get().await?.execute("UPDATE ot.hub_feed_org_subs SET due_at = coalesce(due_at, now()) WHERE feed_id = $1", &[&feed]).await?;
+    }
     for (agent, f) in &ended {
         crate::domain::hub_feed_events::unsubscribed(e, org, *agent, f, hub_feeds::RIGHT_LOST).await;
     }
@@ -554,8 +605,11 @@ pub(crate) async fn drain(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Re
     Ok(out)
 }
 
-/// Pages one drain applies at most (a page holds at most `PAGE` changes); the next feed news continues.
+/// Pages one drain applies at most, a rebuild included (a page holds at most `PAGE` changes).
 const MAX_PAGES: usize = 1000;
+/// Pages one drain applies outside a rebuild before it leaves the rest to the next pass (the feed stays due), so
+/// one busy feed doesn't hold up the engine's net pass.
+const PASS_PAGES: u32 = 20;
 /// Changes per delivery page (K5: 100 at most).
 const PAGE: u32 = 100;
 

@@ -286,6 +286,9 @@ pub(crate) fn fixture_hubs(engine: &Engine, org_id: i64, net_slug: &str, hubs: &
 
 /// Wake the sender now (a send queued a row, settings changed, the hub came up).
 #[logged]
+/// How long a poller leaves feed news out after its hub refused it (HTTP 422).
+const FEEDS_REFUSED_FOR: Duration = Duration::from_secs(300);
+
 pub fn kick(engine: &Engine) {
     engine.net.kick.notify_one();
 }
@@ -899,6 +902,8 @@ async fn pass(engine: &Arc<Engine>) -> Result<()> {
     presence::declare(engine, &parts).await;
     drain(engine, &parts).await?;
     reactions::drain(engine, &parts).await;
+    // hub feeds: the org's subscriptions settled, the feeds feed news made due drained
+    crate::domain::hub_feed_intake::pass(engine, &parts.iter().map(|p| p.org_id).collect::<Vec<_>>()).await;
     flush_receipts(engine, &parts).await;
     blocks::reconcile(engine, &parts).await;
     lockdown::reconcile(engine, &parts).await;
@@ -1043,6 +1048,8 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
     // has more thread news to give at once
     let mut asker = threads::Asker::default();
     let mut more = false;
+    // when this hub last refused the poll's feed news (HTTP 422)
+    let mut feeds_refused: Option<std::time::Instant> = None;
     while !stop.is_cancelled() {
         let parts = engine.net.parts.load_full();
         let members: Vec<(Part, String)> = parts
@@ -1074,6 +1081,13 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
         };
         let sent_reactions = reactions::attach_poll(&engine, &members, &addr, &mut ask, &sent, asker.refused()).await;
         let sent_cancels = cancels::attach_poll(&engine, &members, &addr, &mut ask, &sent, asker.refused()).await;
+        // hub feeds (Mail hub 2.11.0): feed news for the members holding a subscription there, unless this hub
+        // refused it lately
+        let sent_feeds = if feeds_refused.is_some_and(|t| t.elapsed() < FEEDS_REFUSED_FOR) {
+            Vec::new()
+        } else {
+            feeds::attach_poll(&engine, &members, &addr, &mut ask).await
+        };
         if quick || std::mem::take(&mut more) {
             wait = 0;
         }
@@ -1121,6 +1135,12 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
         // member is found and the others are asked for (`threads::Asker`)
         if code == 422 && !sent.is_empty() {
             asker.refused_poll(&sent);
+            continue;
+        }
+        // a 422 for a poll that asked only for feed news: the hub refused the feeds map; mail goes on without it
+        if code == 422 && !sent_feeds.is_empty() {
+            tracing::warn!(hub = %addr, "feeds: the hub refused the poll's feed news (HTTP 422); polling without it for a while");
+            feeds_refused = Some(std::time::Instant::now());
             continue;
         }
         if code != 200 {
@@ -1191,6 +1211,9 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
         if !sent.is_empty() {
             asker.answered(&sent);
             (more, whole) = threads::heard(&engine, &members, &data, &sent).await;
+        }
+        if !sent_feeds.is_empty() && feeds::heard(&engine, &data, &sent_feeds).await {
+            more = true;
         }
         if unlabelled {
             wait = 0;

@@ -739,19 +739,86 @@ pub(crate) async fn resolve(engine: &Engine, org_id: i64, h: &Hub, slug: &str) -
     }
 }
 
-/// Feed news on the poll (A6), opt-in (`feeds: {address: cursor}`). Returns the members asked, as (org, hub row,
-/// address), for `heard`.
+/// Feed news on the poll (A6), opt-in: a member org is asked about when its hub here lists `feeds` and it holds a
+/// subscription on that hub row (joining, on or leaving), as `feeds: {address: cursor}` (`""` at the start). The
+/// poll of a hub without feeds, or of members without subscriptions, is today's poll, byte for byte. Returns the
+/// members asked, as (org, hub row, address), for `heard`.
 #[logged]
 pub(crate) async fn attach_poll(engine: &Engine, members: &[(super::Part, String)], addr: &str, ask: &mut Option<Value>) -> Vec<(i64, String, String)> {
-    let _ = (engine, members, addr, ask);
-    Vec::new()
+    let Some((first, first_hid)) = members.first() else {
+        return Vec::new();
+    };
+    if !super::presence::hub_features_known(engine, first.org_id, first_hid, addr).await.is_some_and(|f| f.feeds) {
+        return Vec::new();
+    }
+    let orgs: Vec<i64> = members.iter().map(|(p, _)| p.org_id).collect();
+    let Ok(c) = engine.db.get().await else {
+        return Vec::new();
+    };
+    let Ok(rows) = c
+        .query(
+            "SELECT DISTINCT f.org_id, f.hub, coalesce(n.cursor, '')
+               FROM ot.hub_feed_org_subs o JOIN ot.hub_feeds f ON f.id = o.feed_id
+               LEFT JOIN ot.hub_feed_news n ON n.org_id = f.org_id AND n.hub = f.hub
+              WHERE f.org_id = ANY($1)",
+            &[&orgs],
+        )
+        .await
+    else {
+        return Vec::new();
+    };
+    let mut map = Map::new();
+    let mut asked = Vec::new();
+    for (p, hid) in members {
+        if let Some(r) = rows.iter().find(|r| r.get::<_, i64>(0) == p.org_id && r.get::<_, String>(1) == *hid) {
+            map.insert(p.net_slug.clone(), json!(r.get::<_, String>(2)));
+            asked.push((p.org_id, hid.clone(), p.net_slug.clone()));
+        }
+    }
+    if asked.is_empty() {
+        return asked;
+    }
+    let body = ask.get_or_insert_with(|| json!({}));
+    if let Some(o) = body.as_object_mut() {
+        o.insert("feeds".into(), Value::Object(map));
+    }
+    asked
 }
 
-/// The feed news a poll answered for the members asked. True when there is more at once.
+/// The feed news a poll answered for the members asked (`attach_poll`): noted for each before its cursor moves
+/// (`hub_feed_intake::note_news`), and the net pass kicked to drain what became due. True when a member's news
+/// said there is more at once.
 #[logged]
 pub(crate) async fn heard(engine: &Engine, data: &Value, asked: &[(i64, String, String)]) -> bool {
-    let _ = (engine, data, asked);
-    false
+    let mut more = false;
+    let mut due = false;
+    for (org, hub, address) in asked {
+        let v = &data["feeds"][address.as_str()];
+        if v.is_null() {
+            continue;
+        }
+        let Some(news) = parse_news(v) else {
+            tracing::warn!(org, hub = %hub, "feeds: a poll's feed news could not be read; its cursor stays");
+            continue;
+        };
+        more |= news.more;
+        let noted = async {
+            let mut c = engine.db.get().await?;
+            let tx = c.transaction().await?;
+            crate::domain::hub_feed_intake::note_news(&tx, *org, hub, &news).await?;
+            tx.commit().await?;
+            anyhow::Ok(())
+        }
+        .await;
+        match noted {
+            Ok(()) => due |= news.reset || news.unreadable > 0 || !news.changes.is_empty(),
+            Err(err) => tracing::warn!(org, hub = %hub, error = %format!("{err:#}"), "feeds: feed news could not be noted; its cursor stays"),
+        }
+    }
+    if due {
+        super::kick(engine);
+    }
+    more
 }
 
 /// The largest answer the engine reads from a feed route: a read page holds at most `max_feed_history` posts (256 by
