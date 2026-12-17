@@ -120,7 +120,7 @@ async fn the_drain_follows_the_cursor_a_stale_subscription_and_a_reset() {
 #[ignore = "needs the isolated orginbox_queue_fixture database"]
 #[nolog]
 async fn a_refresh_hint_rebuilds_the_delivery() {
-    let w = world(json!({ "org_inbox_multi_holder": true })).await;
+    let mut w = world(json!({ "org_inbox_multi_holder": true })).await;
     w.grant("front", "@extern").await;
     let f: i64 = w
         .c
