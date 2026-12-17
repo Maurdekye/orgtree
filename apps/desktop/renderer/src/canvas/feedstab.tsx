@@ -14,7 +14,7 @@
 // `OrgThreadsTab`): one row per feed in three columns, who is subscribed drawn as the mailbox's holder badges with the
 // icon ✕, and the searchable picker for choosing an agent. Where a feed differs: the badge's mark is the bell or the
 // crossed bell (its wake choice), and pressing it changes that choice.
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { feedPostsPage, feedSubscribersPage, feedWholeBody, orgFeedAction, feedFileUrl } from '../api'
 import type { FeedSubscribersAnswer, FeedViewPost } from '../api'
 import type { HubFeed, NetHub, ToastFn } from '../types'
@@ -133,7 +133,10 @@ export function OrgFeedsTab({ slug, inbox, net, nodes, toast, onFocusAgent, open
 
 /** One feed opened in the tab: its posts, oldest first and the newest last, paging back like any history, and its
  *  subscribers on the hub. Reading here marks nothing. The first page is read again when the feed's newest post
- *  moves in the window's record. */
+ *  moves in the window's record.
+ *  Where the list stands (lead ruling 2026-12-17 18:27Z, look A): when the feed's first page arrives the list is at its
+ *  end, the newest post, as a chat opens; when older posts load the reader's place stays. Nothing follows new posts
+ *  while the feed is open: that is the feed-scroll committee's subject. */
 function FeedView({ org, feed, hubName, tierOf, onFocusAgent }: {
   org: string; feed: HubFeed; hubName: string; tierOf: ReadonlyMap<string, string | undefined>
   onFocusAgent?: (id: string) => void
@@ -143,10 +146,22 @@ function FeedView({ org, feed, hubName, tierOf, onFocusAgent }: {
   const [err, setErr] = useState<string | null>(null)
   const [subs, setSubs] = useState<FeedSubscribersAnswer | null>(null)
   const [busy, setBusy] = useState(false)
+  const list = useRef<HTMLDivElement | null>(null)
+  // what the next drawing of the posts does to the list's scroll: go to the end (the first page), or keep the
+  // reader's place (older posts above it: the distance from the bottom stays), or nothing
+  const place = useRef<'end' | { top: number; height: number } | null>(null)
+  const firstPage = useRef(true)
+  useLayoutEffect(() => {
+    const l = list.current, p = place.current
+    if (!l || !p || posts === null) return
+    place.current = null
+    l.scrollTop = p === 'end' ? l.scrollHeight : p.top + (l.scrollHeight - p.height)
+  }, [posts])
   useEffect(() => {
     let dead = false
     feedPostsPage(org, feed.hub, feed.slug).then(page => {
       if (dead) return
+      if (firstPage.current) { firstPage.current = false; place.current = 'end' }
       setPosts(was => merge(was, page.posts))
       setOlder(o => (o === null ? page.before_cursor ?? null : o))
       setErr(null)
@@ -162,6 +177,8 @@ function FeedView({ org, feed, hubName, tierOf, onFocusAgent }: {
     if (!older || busy) return
     setBusy(true)
     feedPostsPage(org, feed.hub, feed.slug, older).then(page => {
+      const l = list.current
+      if (l) place.current = { top: l.scrollTop, height: l.scrollHeight }
       setPosts(was => merge(was, page.posts))
       setOlder(page.before_cursor ?? null)
     }, (e: Error) => setErr(e.message || 'failed')).finally(() => setBusy(false))
@@ -175,7 +192,7 @@ function FeedView({ org, feed, hubName, tierOf, onFocusAgent }: {
   const onOpen = (r: ResolvedRef) => { if (r.ref.kind === 'feed') openFeedRef(org, r.ref) }
   return (
     <div className="org-feed-view" role="region" aria-label={`Posts of #${feed.slug}`}>
-      <div className="org-feed-posts">
+      <div className="org-feed-posts" ref={list}>
         {older && <button type="button" className="org-feed-older" disabled={busy} onClick={loadOlder}>{busy ? 'Loading…' : 'Show older posts'}</button>}
         {err && <div className="dim" role="alert">The posts did not load ({err}).</div>}
         {posts === null && !err && <div className="dim">Loading posts…</div>}

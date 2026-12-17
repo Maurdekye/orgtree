@@ -141,7 +141,9 @@ button.ref-chip.ref-chip.ref-feed.feed-chip:focus-visible::before { background: 
   grid-column: 1 / -1; display: flex; flex-direction: column; gap: 10px; margin: 0 8px 8px;
   padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: color-mix(in srgb, var(--input) 45%, transparent);
 }
-.org-feed-posts { display: flex; flex-direction: column; gap: 8px; max-height: 420px; overflow-y: auto; }
+/* the list opens at its end and keeps the reader's place when older posts load (feedstab.tsx FeedView); the browser's
+   own scroll anchoring is off so that one rule moves it, not two */
+.org-feed-posts { display: flex; flex-direction: column; gap: 8px; max-height: 420px; overflow-y: auto; overflow-anchor: none; }
 .org-feed-older { align-self: center; }
 .org-feed-post { display: flex; flex-direction: column; gap: 3px; padding: 6px 8px; border-radius: 6px; font-size: 12.5px; }
 .org-feed-post.ours { background: color-mix(in srgb, var(--accent) 6%, transparent); }
