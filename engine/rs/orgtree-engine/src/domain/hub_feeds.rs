@@ -309,17 +309,10 @@ pub async fn may_subscribe_with<C: tokio_postgres::GenericClient + Sync>(e: &Eng
     Ok(out)
 }
 
-// ---- The rest of the fixed interface (c1-interface-draft.md section 2). Until the core lands these refuse with
-// `not_yet`, so the tool (C2) and the desktop (C3) build against the real names and shapes now.
+// ---- The rest of the fixed interface (c1-interface-draft.md section 2).
 
 pub use crate::profile_pictures::wire::{PictureMeta, PictureRecord};
 use chrono::{DateTime, Utc};
-
-/// The refusal of an operation whose core is not built yet in this engine.
-#[nolog]
-fn not_yet(what: &str) -> anyhow::Error {
-    crate::domain::user_err(crate::domain::UserError::Unprocessable, format!("feeds: {what} is not built yet in this engine"))
-}
 
 /// This agent's subscription to a feed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
