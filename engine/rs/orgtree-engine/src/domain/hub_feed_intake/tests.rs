@@ -216,3 +216,53 @@ async fn an_unreadable_item_is_never_claimed_as_covered() {
     tx.commit().await.unwrap();
     assert_eq!(cover(&w).await, vec![], "a lost item with no sequence could be anywhere: nothing stays claimed");
 }
+
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn an_agent_that_stops_being_a_holder_is_unsubscribed() {
+    // K37 (lead mdc938adaad71): a subscribed top-level agent, then a second holder appointed; the next post
+    let mut w = world(json!({})).await;
+    let f: i64 = w
+        .c
+        .query_one("INSERT INTO ot.hub_feeds (org_id, hub, hub_id, slug) VALUES ($1, 'h1', '96f6f4261c2b4a5d9e8f0123456789ab', 'build') RETURNING id", &[&w.org])
+        .await
+        .unwrap()
+        .get(0);
+    w.c.execute("INSERT INTO ot.hub_feed_org_subs (feed_id, org_id, state, start) VALUES ($1, $2, 'on', 0)", &[&f, &w.org]).await.unwrap();
+    let boss = w.ids["boss"];
+    w.c.execute("INSERT INTO ot.hub_feed_agent_subs (org_id, feed_id, agent_id, wake, start) VALUES ($1, $2, $3, true, 0)", &[&w.org, &f, &boss]).await.unwrap();
+    assert_eq!(hub_feeds::right(&w.e, w.org, boss).await.unwrap(), Some(Right::Holder), "a top-level agent while nobody holds the mailbox");
+    w.grant("front", "@extern").await;
+    let cx = Ctx { org: w.org, hub: "h1".into(), addr: US.into() };
+    let e = w.e.clone();
+    let tx = w.c.transaction().await.unwrap();
+    let got = apply(&e, &tx, &cx, f, &[post(1, "bob.1", None)], &[]).await.unwrap();
+    tx.commit().await.unwrap();
+    let build = hub_feeds::FeedRef { hub: "h1".into(), hub_id: "96f6f4261c2b4a5d9e8f0123456789ab".into(), slug: "build".into() };
+    assert_eq!((got.rows, got.ended.clone()), (0, vec![(boss, build.clone())]), "no row, and the subscription reported ended");
+    let (why, org_state): (Option<String>, String) = w
+        .c
+        .query_one(
+            "SELECT (SELECT ended_why FROM ot.hub_feed_agent_subs WHERE agent_id = $2), (SELECT state FROM ot.hub_feed_org_subs WHERE feed_id = $1)",
+            &[&f, &boss],
+        )
+        .await
+        .map(|r| (r.get(0), r.get(1)))
+        .unwrap();
+    assert_eq!((why.as_deref(), org_state.as_str()), (Some("right lost"), "leaving"), "the last one gone, the org leaves");
+
+    // a right that comes back restores nothing
+    w.c.execute("UPDATE ot.audiences SET revoked_at = now() WHERE org_id = $1 AND grantee = 'front'", &[&w.org]).await.unwrap();
+    let tx = w.c.transaction().await.unwrap();
+    let got = apply(&e, &tx, &cx, f, &[post(2, "bob.1", None)], &[]).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!((got.rows, got.ended.len()), (0, 0));
+
+    // any feed call by such an agent ends its subscriptions too: subscribed again as a holder, then not
+    w.c.execute("INSERT INTO ot.hub_feed_agent_subs (org_id, feed_id, agent_id, wake, start) VALUES ($1, $2, $3, true, 2)", &[&w.org, &f, &boss]).await.unwrap();
+    w.grant("front", "@extern").await;
+    assert_eq!(hub_feeds::require(&w.e, w.org, boss, hub_feeds::Need::Inspect).await.unwrap(), Right::Weak, "a weak link may still inspect");
+    let live: i64 = w.c.query_one("SELECT count(*) FROM ot.hub_feed_agent_subs WHERE agent_id = $1 AND ended_at IS NULL", &[&boss]).await.unwrap().get(0);
+    assert_eq!(live, 0, "and its subscription ended at the call");
+}

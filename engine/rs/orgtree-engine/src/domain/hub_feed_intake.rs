@@ -30,6 +30,8 @@ pub(crate) struct Applied {
     pub meta: bool,
     /// the known items the page could not read, logged and kept out of coverage
     pub lost: Vec<Unreadable>,
+    /// subscriptions ended because their agent lost the holder's right (K37), for the events after commit
+    pub ended: Vec<(i64, hub_feeds::FeedRef)>,
 }
 
 /// One page of changes into the store and the outbox, inside the caller's transaction (which also moves the

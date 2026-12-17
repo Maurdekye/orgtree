@@ -975,7 +975,8 @@ pub async fn take_feed(tx: &tokio_postgres::Transaction<'_>, org: i64, agent_id:
 /// right is read with, from memory (lead ma42e6919583d). A post needs the holder's right: a weak link cannot hold a
 /// subscription (design 6.3), so one whose right weakened receives nothing through it.
 #[logged]
-pub async fn may_receive<C: tokio_postgres::GenericClient + Sync>(e: &Engine, c: &C, org: i64, agent_id: i64, d: &Delivery) -> Result<bool> {
+pub async fn may_receive<C: tokio_postgres::GenericClient + Sync>(e: &Engine, c: &C, org: i64, agent_id: i64, d: &Delivery, ended: &mut Vec<FeedRef>) -> Result<bool> {
+    let _ = &ended;
     let Some(has) = right_on(e, c, org, agent_id).await? else {
         return Ok(false);
     };
