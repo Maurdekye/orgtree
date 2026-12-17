@@ -687,8 +687,137 @@ pub async fn list(e: &Arc<Engine>, org: i64, agent_id: i64, a: ListArgs) -> Resu
 
 #[logged]
 pub async fn read(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, a: ReadArgs) -> Result<ReadPage> {
-    let _ = (e, org, agent_id, f, a);
-    Err(not_yet("read"))
+    require(e, org, agent_id, Need::Inspect).await?;
+    let o = open(e, org, f).await?;
+    let limit = limit_of(a.limit, o.cap, false)?;
+    let before = match &a.cursor {
+        Some(c) => Some(cursor_in(c, o.feed, agent_id, o.gen)?),
+        None => None,
+    };
+    let ask = pages::Ask { before, unread_only: a.unread_only, limit, ours: a.ours };
+    agent_page(e, org, agent_id, &o, f, &ask).await
+}
+
+/// A feed opened for a call: its hub, its row in the store (made or refreshed from `resolve`), its head, its view
+/// generation and the hub's cap.
+pub(crate) struct Opened {
+    pub h: crate::net::feeds::Hub,
+    pub feed: i64,
+    pub head: i64,
+    pub gen: i64,
+    pub cap: u32,
+}
+
+/// Open a feed on its hub: the hub must be the one the reference names; resolve gives the head and the name, kept
+/// on the feed's row (made on first use). Creates nothing on the hub.
+#[logged]
+pub(crate) async fn open(e: &Arc<Engine>, org: i64, f: &FeedRef) -> Result<Opened> {
+    let h = crate::net::feeds::hub(e, org, &f.hub).await?;
+    if hub_key(&h.hub_id) != hub_key(&f.hub_id) {
+        crate::refuse!(Conflict, "{} now reports another hub id than this feed's mention names; look the feed up again", crate::net::feeds::label(e, org, &f.hub));
+    }
+    let Some(hd) = crate::net::feeds::resolve(e, org, &h, &f.slug).await? else {
+        crate::refuse!(NotFound, "no feed #{} on {}", f.slug, crate::net::feeds::label(e, org, &f.hub));
+    };
+    let c = e.db.get().await?;
+    let row = c
+        .query_one(
+            "INSERT INTO ot.hub_feeds (org_id, hub, hub_id, slug, name, name_by, name_at, head) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             ON CONFLICT (org_id, hub, slug) DO UPDATE
+                SET hub_id = EXCLUDED.hub_id, name = EXCLUDED.name, name_by = EXCLUDED.name_by, name_at = EXCLUDED.name_at,
+                    head = greatest(coalesce(ot.hub_feeds.head, 0), EXCLUDED.head)
+             RETURNING id, scope_gen",
+            &[&org, &f.hub, &h.hub_id, &f.slug, &hd.feed.name, &hd.feed.name_by, &hd.feed.name_at, &(hd.head as i64)],
+        )
+        .await?;
+    let cap = crate::net::feeds::cap(e, org, &f.hub).unwrap_or(DEFAULT_CAP);
+    Ok(Opened { h, feed: row.get(0), head: hd.head as i64, gen: row.get(1), cap })
+}
+
+/// The hub's cap on posts per read when it reports none (A8: initially 256).
+pub const DEFAULT_CAP: u32 = 256;
+
+/// A page size: 1 to the hub's cap (0 too where `zero`: a subscription with no posts), 32 or the cap when lower
+/// if not given (A8).
+#[nolog]
+pub(crate) fn limit_of(limit: Option<u32>, cap: u32, zero: bool) -> Result<i64> {
+    match limit {
+        None => Ok(i64::from(32.min(cap))),
+        Some(0) if zero => Ok(0),
+        Some(n) if n >= 1 && n <= cap => Ok(i64::from(n)),
+        Some(n) => crate::refuse!(BadRequest, "limit {n} is outside 1 to {cap}, this hub's most posts per read"),
+    }
+}
+
+/// Orgtree's own read cursor: opaque to the agent, bound to the feed, the agent and the org's view of the feed.
+#[nolog]
+pub(crate) fn cursor_out(feed: i64, agent: i64, gen: i64, before: i64) -> String {
+    format!("c1.{feed}.{agent}.{gen}.{before}")
+}
+
+/// The boundary a cursor holds, if it is one of this agent's on this feed and the view it was made in still holds.
+#[nolog]
+pub(crate) fn cursor_in(c: &str, feed: i64, agent: i64, gen: i64) -> Result<i64> {
+    let parts: Vec<&str> = c.split('.').collect();
+    let num = |i: usize| parts.get(i).and_then(|p| p.parse::<i64>().ok());
+    match (parts.first(), num(1), num(2), num(3), num(4)) {
+        (Some(&"c1"), Some(fd), Some(ag), Some(g), Some(b)) if parts.len() == 5 && fd == feed && ag == agent => {
+            if g != gen {
+                crate::refuse!(Conflict, "the feed's view changed since this cursor was made; read again without a cursor");
+            }
+            Ok(b)
+        }
+        _ => crate::refuse!(BadRequest, "this cursor is not one of your reads of this feed"),
+    }
+}
+
+/// One agent's page: the store filled (fresh from the hub's newest page when reading from the newest while the org
+/// is not subscribed), selected from the agent's own marks; exactly the returned posts marked read for that agent,
+/// and the feed inspected (P-6).
+#[logged]
+pub(crate) async fn agent_page(e: &Arc<Engine>, org: i64, agent_id: i64, o: &Opened, f: &FeedRef, ask: &pages::Ask) -> Result<ReadPage> {
+    let org_on = e
+        .db
+        .get()
+        .await?
+        .query_opt("SELECT 1 FROM ot.hub_feed_org_subs WHERE feed_id = $1 AND state = 'on'", &[&o.feed])
+        .await?
+        .is_some();
+    let cover = if ask.limit == 0 {
+        pages::Cover { lo: o.head + 1, bottom: false, more: None }
+    } else {
+        pages::fill(e, org, &o.h, o.feed, &f.slug, o.head, 1, o.cap, !org_on && ask.before.is_none()).await?
+    };
+    let sel = if ask.limit == 0 {
+        pages::Selected { posts: Vec::new(), more: 0, more_unread: Unread::Exact(0), newer: None, newer_unread: None, before: None, unread_at: None }
+    } else {
+        pages::select(&**e.db.get().await?, o.feed, agent_id, ask, &cover).await?
+    };
+    {
+        let mut c = e.db.get().await?;
+        let tx = c.transaction().await?;
+        let seqs: Vec<i64> = sel.posts.iter().map(|p| p.seq as i64).collect();
+        mark_seqs(&tx, o.feed, agent_id, &seqs).await?;
+        tx.execute("UPDATE ot.hub_feeds SET inspected_at = now() WHERE id = $1", &[&o.feed]).await?;
+        tx.commit().await?;
+    }
+    let (unread_cursor, unread_cursor_why) = match (&sel.more_unread, ask.unread_only) {
+        (_, true) => (None, None),
+        (Unread::Unavailable(why), false) => (None, Some(why.clone())),
+        (Unread::Exact(n), false) if *n > 0 => (sel.unread_at.map(|b| cursor_out(o.feed, agent_id, o.gen, b)), None),
+        _ => (None, None),
+    };
+    Ok(ReadPage {
+        before_cursor: sel.before.map(|b| cursor_out(o.feed, agent_id, o.gen, b)),
+        posts: sel.posts,
+        more: sel.more,
+        more_unread: sel.more_unread,
+        newer: sel.newer,
+        newer_unread: sel.newer_unread,
+        unread_cursor,
+        unread_cursor_why,
+        max_feed_history: o.cap,
+    })
 }
 
 #[logged]

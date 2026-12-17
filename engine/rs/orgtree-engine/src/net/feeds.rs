@@ -821,6 +821,12 @@ pub(crate) async fn heard(engine: &Engine, data: &Value, asked: &[(i64, String, 
     more
 }
 
+/// The hub's cap on posts per read (`max_feed_history`), as its `/healthz` last said. Read from memory alone.
+#[nolog]
+pub(crate) fn cap(engine: &Engine, org_id: i64, hub: &str) -> Option<u32> {
+    engine.net.presence.features_read(org_id, hub).and_then(|f| f.max_feed_history)
+}
+
 /// The largest answer the engine reads from a feed route: a read page holds at most `max_feed_history` posts (256 by
 /// default, A8), each with a preview of at most 20,000 characters (P1) and its files and reactions.
 pub(crate) const MAX_ANSWER_BYTES: usize = 32 << 20;

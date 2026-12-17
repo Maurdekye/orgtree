@@ -70,10 +70,13 @@ pub(crate) async fn covered<C: tokio_postgres::GenericClient + Sync>(c: &C, feed
 }
 
 /// Make the store cover the feed from `top` down to `want` (or its bottom), walking at most `FILL_PAGES` ordinary
-/// hub reads of `cap` posts. Returns what is covered from `top` down afterwards.
+/// hub reads of `cap` posts. `fresh`: the first read is the hub's newest page even when the store covers it (an
+/// inspecting agent's read sees fresh posts, reactions and visibility; while the org is subscribed delivery keeps
+/// the store current). Returns what is covered from `top` down afterwards.
 #[logged]
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn fill(e: &Engine, org: i64, h: &Hub, feed: i64, slug: &str, top: i64, want: i64, cap: u32) -> Result<Cover> {
+pub(crate) async fn fill(e: &Engine, org: i64, h: &Hub, feed: i64, slug: &str, top: i64, want: i64, cap: u32, fresh: bool) -> Result<Cover> {
+    let mut fresh = fresh;
     if top <= 0 {
         // nothing was ever posted
         return Ok(Cover { lo: 1, bottom: true, more: Some(0) });
@@ -83,7 +86,7 @@ pub(crate) async fn fill(e: &Engine, org: i64, h: &Hub, feed: i64, slug: &str, t
     loop {
         let (_, ranges) = load(&**e.db.get().await?, feed).await?;
         let at = ranges.iter().find(|r| r.lo <= top && top <= r.hi).cloned();
-        if let Some(r) = &at {
+        if let Some(r) = at.as_ref().filter(|_| !fresh) {
             if r.lo <= want || r.more == Some(0) {
                 return Ok(of(r));
             }
@@ -94,9 +97,10 @@ pub(crate) async fn fill(e: &Engine, org: i64, h: &Hub, feed: i64, slug: &str, t
         // from the newest page when nothing covers the top, or when the range has no continuation (split around an
         // item that could not be read); else on from the range's continuation
         let (cursor, hi, from_top) = match &at {
-            Some(r) if r.below.is_some() => (r.below.clone(), r.lo - 1, false),
+            Some(r) if r.below.is_some() && !fresh => (r.below.clone(), r.lo - 1, false),
             _ => (None, top, true),
         };
+        fresh = false;
         let ask = feeds::read_body(h.sel(), slug, cursor.as_deref(), false, Some(cap));
         let key = format!("ot-{}", uuid::Uuid::new_v4().simple());
         pages += 1;

@@ -74,10 +74,10 @@ async fn fill_walks_older_pages_until_it_covers_what_is_needed() {
     let h = crate::net::feeds::hub(&w.e, w.org, "h1").await.unwrap();
 
     // what a read at the top needs: one page
-    let c = fill(&w.e, w.org, &h, f, "build", 10, 8, 3).await.unwrap();
+    let c = fill(&w.e, w.org, &h, f, "build", 10, 8, 3, false).await.unwrap();
     assert_eq!(c, Cover { lo: 8, bottom: false, more: Some(6) });
     // down to post 2: two more pages, the last one reaching the bottom
-    let c = fill(&w.e, w.org, &h, f, "build", 10, 2, 3).await.unwrap();
+    let c = fill(&w.e, w.org, &h, f, "build", 10, 2, 3, false).await.unwrap();
     assert_eq!(c, Cover { lo: 1, bottom: true, more: Some(0) });
     let ranges: Vec<(i64, i64)> = w
         .c
@@ -97,12 +97,12 @@ async fn fill_walks_older_pages_until_it_covers_what_is_needed() {
     let n: i64 = w.c.query_one("SELECT count(*) FROM ot.hub_feed_posts WHERE feed_id = $1 AND NOT hidden", &[&f]).await.unwrap().get(0);
     assert_eq!(n, 9);
     // covered: asking again reads nothing
-    fill(&w.e, w.org, &h, f, "build", 10, 1, 3).await.unwrap();
+    fill(&w.e, w.org, &h, f, "build", 10, 1, 3, false).await.unwrap();
     assert_eq!(hub.asked.lock().unwrap().len(), 3);
     // a refresh hint (scope_gen raised) makes the old coverage stale
     w.c.execute("UPDATE ot.hub_feeds SET scope_gen = scope_gen + 1 WHERE id = $1", &[&f]).await.unwrap();
     pages.lock().unwrap().push_back(json!({ "posts": [wpost(9), wpost(10)], "more": "7", "more_unread": "0", "before_cursor": "B9" }));
-    let c = fill(&w.e, w.org, &h, f, "build", 10, 9, 3).await.unwrap();
+    let c = fill(&w.e, w.org, &h, f, "build", 10, 9, 3, false).await.unwrap();
     assert_eq!(c, Cover { lo: 9, bottom: false, more: Some(7) });
 }
 
@@ -132,7 +132,7 @@ async fn fill_stops_after_eight_pages() {
     .await;
     crate::net::feeds::fake_hub::connect(&w.e, w.org, "h1", &hub.url, "us.9");
     let h = crate::net::feeds::hub(&w.e, w.org, "h1").await.unwrap();
-    let c = fill(&w.e, w.org, &h, f, "build", 100, 1, 1).await.unwrap();
+    let c = fill(&w.e, w.org, &h, f, "build", 100, 1, 1, false).await.unwrap();
     assert_eq!(c, Cover { lo: 93, bottom: false, more: Some(92) }, "8 pages, then the continuation is kept for the next call");
     assert_eq!(hub.asked.lock().unwrap().len(), 8);
     let below: Option<String> = w.c.query_one("SELECT below_cursor FROM ot.hub_feed_coverage WHERE feed_id = $1", &[&f]).await.unwrap().get(0);
