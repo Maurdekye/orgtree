@@ -99,6 +99,8 @@ pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: 
             }
             WChange::Removed { post_id, .. } => {
                 tx.execute("UPDATE ot.hub_feed_posts SET removed_at = coalesce(removed_at, now()) WHERE feed_id = $1 AND post_id = $2", &[&feed, post_id]).await?;
+                // K42: out of every digest still waiting
+                crate::domain::hub_feed_digests::withdrawn(tx, cx.org, &feed_ref(tx, feed).await?, post_id).await?;
             }
             WChange::Reactions { post_id, reactions: Some(r) } => {
                 tx.execute("UPDATE ot.hub_feed_posts SET reactions = $3 WHERE feed_id = $1 AND post_id = $2", &[&feed, post_id, &reactions_json(r)]).await?;
@@ -113,6 +115,13 @@ pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: 
         uncover(tx, feed, lost).await?;
     }
     Ok(out)
+}
+
+/// The feed's reference from its row.
+#[logged]
+async fn feed_ref(tx: &tokio_postgres::Transaction<'_>, feed: i64) -> Result<hub_feeds::FeedRef> {
+    let r = tx.query_one("SELECT hub, coalesce(hub_id, ''), slug FROM ot.hub_feeds WHERE id = $1", &[&feed]).await?;
+    Ok(hub_feeds::FeedRef { hub: r.get(0), hub_id: r.get(1), slug: r.get(2) })
 }
 
 /// A post into the store (as the hub shows it to the org now), the feed's head and newest time with it. Returns the
@@ -570,11 +579,19 @@ pub(crate) async fn drain(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Re
         let done = !d.more;
         let rebuilt = done && rebuild.is_some();
         if let (true, Some(t)) = (rebuilt, rebuild) {
-            tx.execute(
-                "UPDATE ot.hub_feed_posts SET hidden = true WHERE feed_id = $1 AND seq > $2 AND seen_at < $3 AND removed_at IS NULL AND NOT hidden",
-                &[&feed, &start, &t],
-            )
-            .await?;
+            let gone = tx
+                .query(
+                    "UPDATE ot.hub_feed_posts SET hidden = true WHERE feed_id = $1 AND seq > $2 AND seen_at < $3 AND removed_at IS NULL AND NOT hidden RETURNING post_id",
+                    &[&feed, &start, &t],
+                )
+                .await?;
+            // K42: what the rebuild no longer shows leaves the digests still waiting
+            if !gone.is_empty() {
+                let f = feed_ref(&tx, feed).await?;
+                for r in &gone {
+                    crate::domain::hub_feed_digests::withdrawn(&tx, org, &f, r.get::<_, &str>(0)).await?;
+                }
+            }
         }
         tx.execute(
             "UPDATE ot.hub_feed_org_subs SET delivery_cursor = $2, reset_pending = reset_pending AND NOT $3 WHERE feed_id = $1",
