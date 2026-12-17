@@ -5,7 +5,7 @@
 //      the light is its own class, never the drop target's; leaving clears it
 //
 // Run: ORGTREE_TEST_DEPS=S:\orgtree\orgtree\package.json node apps/desktop/renderer/tests/run.mjs feedcanvasmount
-import { advance, FakeServer, flush, inAct, installFetch, mountView } from './harness'
+import { advance, FakeServer, flush, inAct, installFetch, mountView, realClock, useFakeClock } from './harness'
 import test from 'node:test'
 import type { TestContext } from 'node:test'
 import assert from 'node:assert/strict'
@@ -59,6 +59,8 @@ function stubPointerCapture(): () => void {
 }
 async function mountCanvas(t: TestContext): Promise<HTMLElement> {
   t.after(stubPointerCapture())
+  useFakeClock()
+  t.after(() => realClock())
   resetConvos()
   resetHubFeeds()
   const had = (globalThis as { fetch?: typeof fetch }).fetch
