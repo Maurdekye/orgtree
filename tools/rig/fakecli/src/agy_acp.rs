@@ -1006,7 +1006,7 @@ impl<'a> StepRunner<'a> {
                 "rawOutput": msg,
                 "content": [{ "type": "content", "content": { "type": "text", "text": msg } }]
             }));
-            self.peer.log("tool_result", json!({ "tool": raw_name, "is_error": true, "denied_by": "hook", "text": msg }));
+            self.peer.log("tool_result", verdict(step, json!({ "tool": raw_name, "is_error": true, "denied": true, "denied_by": "hook", "text": msg })));
             return;
         }
 
@@ -1157,12 +1157,13 @@ impl<'a> StepRunner<'a> {
             "rawOutput": raw_output,
             "content": [{ "type": "content", "content": { "type": "text", "text": text } }]
         }));
-        self.peer.log("tool_result", json!({
+        self.peer.log("tool_result", verdict(step, json!({
             "tool": raw_name,
             "toolCallId": call_id,
             "is_error": is_error,
+            "denied": false,
             "text": text
-        }));
+        })));
         self.peer.append_history(self.sid, json!({
             "role": "tool",
             "toolCallId": call_id,
@@ -1172,6 +1173,22 @@ impl<'a> StepRunner<'a> {
             "text": text
         }));
     }
+}
+
+/// The verdict fields the stream-json fake (`agy.rs`) adds to a tool result, which the Unix agent-tools smoke
+/// reads: `expect`/`ok` (the answer contains the step's `expect`, case-insensitive) and `expect_error`.
+fn verdict(step: &Value, mut check: Value) -> Value {
+    let text = check["text"].as_str().unwrap_or("").to_lowercase();
+    let is_error = check["is_error"].as_bool().unwrap_or(false);
+    if let Some(want) = step["expect"].as_str() {
+        check["expect"] = json!(want);
+        check["ok"] = json!(text.contains(&want.to_lowercase()));
+    }
+    if let Some(want) = step["expect_error"].as_bool() {
+        check["expect_error"] = json!(want);
+        check["ok"] = json!(check["ok"].as_bool().unwrap_or(true) && want == is_error);
+    }
+    check
 }
 
 fn infer_tool_kind(name: &str) -> &'static str {
