@@ -2,7 +2,9 @@
 // feed the agent is subscribed to, with ✕ to unsubscribe, in the style of thread chips"):
 //   §1 one chip per feed the agent is subscribed to (the feed's mention chip, as a thread's held chip is its thread
 //      chip), never another agent's, never a removed feed; nothing for an agent with none
-//   §2 the chip opens the feed; ✕ unsubscribes that agent from it and says so
+//   §2 the chip opens the org mailbox's Feeds tab at the feed, also with Hubchat installed (K32, lead 2026-12-17: a
+//      subscription chip opens where the subscription is shown and changed; only a mention opens Hubchat first);
+//      ✕ unsubscribes that agent from it and says so
 //
 // Run: ORGTREE_TEST_DEPS=S:\orgtree\orgtree\package.json node apps/desktop/renderer/tests/run.mjs feeddesk
 import { flush, inAct, mountView } from './harness'
@@ -45,9 +47,13 @@ function setup(t: TestContext) {
   }) as typeof fetch
   const opened: string[] = []
   const off = registerOrgInboxOpener({ closed: false, open: () => {}, openFeed: (hub: string, slug: string) => { opened.push(`${hub}/${slug}`) } })
-  setHubchatInstalled(false)
-  t.after(() => { globalThis.fetch = original; off(); resetHubFeeds() })
-  return { posted, opened }
+  // Hubchat installed: the chip still opens the Feeds tab (K32)
+  setHubchatInstalled(true)
+  const urls: string[] = []
+  const oldOpen = window.open
+  window.open = ((u: string) => { urls.push(u); return null }) as typeof window.open
+  t.after(() => { globalThis.fetch = original; off(); resetHubFeeds(); setHubchatInstalled(false); window.open = oldOpen })
+  return { posted, opened, urls }
 }
 
 test('§1 one chip per feed the agent is subscribed to; not another agent\'s, not a removed one; none for none', async (t: TestContext) => {
@@ -64,8 +70,8 @@ test('§1 one chip per feed the agent is subscribed to; not another agent\'s, no
   assert.equal(other.el.querySelector('.quiet')!.childElementCount, 0, 'nothing for an agent with no feed')
 })
 
-test('§2 the chip opens the feed; ✕ unsubscribes the agent and says so', async (t: TestContext) => {
-  const { posted, opened } = setup(t)
+test('§2 the chip opens the Feeds tab, also with Hubchat installed (K32); ✕ unsubscribes the agent and says so', async (t: TestContext) => {
+  const { posted, opened, urls } = setup(t)
   const toasts: string[] = []
   const view = await mountView(<div><HeldFeedChips org="acme" id="scout" toast={(l) => { toasts.push(...l) }} /></div>, (el) => el)
   t.after(() => view.unmount())
@@ -73,6 +79,7 @@ test('§2 the chip opens the feed; ✕ unsubscribes the agent and says so', asyn
   const shop = [...view.el.querySelectorAll<HTMLElement>('.badge.feed-held')][0]!
   await inAct(async () => { shop.querySelector<HTMLElement>('.ref-chip.ref-feed')!.click() })
   assert.deepEqual(opened, ['h1/shop-app'])
+  assert.deepEqual(urls, [], 'not Hubchat: a subscription chip opens the org mailbox')
   const x = shop.querySelector<HTMLElement>('.chip-x')!
   assert.equal(x.getAttribute('aria-label'), 'Unsubscribe scout from #shop-app')
   await inAct(async () => { x.click() })
