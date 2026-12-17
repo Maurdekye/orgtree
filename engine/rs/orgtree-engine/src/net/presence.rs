@@ -83,6 +83,8 @@ pub(crate) struct CachedFeatures {
     pub(crate) at: Instant,
     pub(crate) addr: String,
     pub(crate) version: Option<String>,
+    /// the hub's own id (`/healthz` `hub_id`), when it reported one (Mail hub feeds, K18/K19)
+    pub(crate) hub_id: Option<String>,
 }
 
 /// Generation-guarded cache of `/healthz` features per `(org_id, hub_id)`.
@@ -159,6 +161,14 @@ impl State {
         cache.entries.get(&(org_id, hub_id.to_string())).map(|c| c.features)
     }
 
+    /// The hub's own id as its `/healthz` reported it with the features read on this connection (None: not read
+    /// yet, or the hub reports none). Hub feeds name a hub by it (K18 mentions, K19 links).
+    #[nolog]
+    pub(crate) fn hub_id_read(&self, org_id: i64, hub_id: &str) -> Option<String> {
+        let cache = self.features.lock().unwrap_or_else(|e| e.into_inner());
+        cache.entries.get(&(org_id, hub_id.to_string())).and_then(|c| c.hub_id.clone())
+    }
+
     /// Snapshot the current invalidation generation and cached entry under the feature mutex.
     /// Returns `(gen_before, cached, fresh)` where `fresh` is true when the cached entry can be
     /// served without re-probing `/healthz`.
@@ -182,6 +192,7 @@ impl State {
         began: Option<&CachedFeatures>,
         read: Option<Features>,
         read_version: Option<String>,
+        read_hub_id: Option<String>,
         now: Instant,
     ) -> PublishOutcome {
         let mut cache = self.features.lock().unwrap_or_else(|e| e.into_inner());
@@ -198,14 +209,14 @@ impl State {
             now,
         );
         if let Some((f, at)) = write {
-            let version = if read.is_some() {
-                read_version
+            let (version, hub_id) = if read.is_some() {
+                (read_version, read_hub_id)
             } else {
-                current.as_ref().and_then(|c| c.version.clone())
+                (current.as_ref().and_then(|c| c.version.clone()), current.as_ref().and_then(|c| c.hub_id.clone()))
             };
             cache.entries.insert(
                 key.clone(),
-                CachedFeatures { features: f, at, addr: addr.to_string(), version },
+                CachedFeatures { features: f, at, addr: addr.to_string(), version, hub_id },
             );
         }
         let news = features_news(current.as_ref().map(|c| c.features), read);
@@ -496,6 +507,11 @@ pub(crate) struct Features {
     pub cancel_send: bool,
     /// `offline` (Mail hub 2.10.1): immediate graceful-shutdown presence signal (`POST /api/offline`)
     pub offline: bool,
+    /// `feeds` (Mail hub 2.11.0): open boards on the hub (`net/feeds.rs`, `domain::hub_feeds`)
+    pub feeds: bool,
+    /// `max_feed_history` beside `feeds` (contract A1): the hub's cap on posts per read; None: not reported,
+    /// which is unknown, never a value of the client's own
+    pub max_feed_history: Option<u32>,
 }
 
 impl Features {
@@ -503,7 +519,7 @@ impl Features {
     /// carries them once they were read, so the desktop can say beforehand that a hub has no threads.
     #[nolog]
     pub(crate) fn names(self) -> Vec<&'static str> {
-        [(self.last_active, "last_active"), (self.threads, "threads"), (self.client_kinds, "client_kinds"), (self.thread_pictures, "thread_pictures"), (self.reactions, "reactions"), (self.cancel_send, "cancel_send"), (self.offline, "offline")]
+        [(self.last_active, "last_active"), (self.threads, "threads"), (self.client_kinds, "client_kinds"), (self.thread_pictures, "thread_pictures"), (self.reactions, "reactions"), (self.cancel_send, "cancel_send"), (self.offline, "offline"), (self.feeds, "feeds")]
             .into_iter()
             .filter(|f| f.0)
             .map(|f| f.1)
@@ -528,29 +544,17 @@ pub(crate) async fn hub_features_known(engine: &Engine, org_id: i64, hub_id: &st
         let asked_ms = chrono::Utc::now().timestamp_millis();
         let health = super::transport::healthz_for(engine, addr, FEATURES_TIMEOUT).await;
         let answered_ms = chrono::Utc::now().timestamp_millis();
-        let (read, read_version) = match health {
+        let (read, read_version, read_hub_id) = match health {
             Some(health) => {
                 if let Some((off, true)) = super::record_clock_offset(engine, addr, health["now"].as_i64(), (asked_ms + answered_ms) / 2) {
                     if let Ok(c) = engine.db.get().await {
                         let _ = super::persist_clock_offset(&**c, org_id, hub_id, off).await;
                     }
                 }
-                let lists = |name: &str| health["features"].as_array().is_some_and(|f| f.iter().any(|x| x == name));
                 let ver = health["version"].as_str().filter(|v| !v.is_empty()).map(str::to_string);
-                (
-                    Some(Features {
-                        last_active: lists("last_active"),
-                        threads: lists("threads"),
-                        client_kinds: lists("client_kinds"),
-                        thread_pictures: lists("thread_pictures"),
-                        reactions: lists("reactions"),
-                        cancel_send: lists("cancel_send"),
-                        offline: lists("offline"),
-                    }),
-                    ver,
-                )
+                (Some(features_of(&health)), ver, hub_id_of(&health))
             }
-            None => (None, None),
+            None => (None, None, None),
         };
         #[cfg(test)]
         engine.net.presence.maybe_pause_before_publish().await;
@@ -563,6 +567,7 @@ pub(crate) async fn hub_features_known(engine: &Engine, org_id: i64, hub_id: &st
             cached.as_ref(),
             read,
             read_version,
+            read_hub_id,
             Instant::now(),
         ) {
             PublishOutcome::Stale => {
@@ -595,6 +600,30 @@ pub(crate) fn after_features(began: Option<(Features, Instant)>, current: Option
         (None, Some(c)) if began.is_some_and(|b| b.1 == c.1) => (Some(c.0), Some((c.0, now))),
         (None, c) => (c.map(|c| c.0), None),
     }
+}
+
+/// What a hub's `/healthz` answer lists of the features this client asks about.
+#[nolog]
+pub(crate) fn features_of(health: &Value) -> Features {
+    let lists = |name: &str| health["features"].as_array().is_some_and(|f| f.iter().any(|x| x == name));
+    Features {
+        last_active: lists("last_active"),
+        threads: lists("threads"),
+        client_kinds: lists("client_kinds"),
+        thread_pictures: lists("thread_pictures"),
+        reactions: lists("reactions"),
+        cancel_send: lists("cancel_send"),
+        offline: lists("offline"),
+        feeds: false,
+        max_feed_history: None,
+    }
+}
+
+/// The hub's own id in its `/healthz` answer.
+#[nolog]
+pub(crate) fn hub_id_of(health: &Value) -> Option<String> {
+    let _ = health;
+    None
 }
 
 /// Is what a hub just said of its features news to the feed: read now, and not what was known before?

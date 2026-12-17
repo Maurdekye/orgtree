@@ -291,23 +291,24 @@ async fn the_pass_tells_a_hub_with_last_active_the_turn_and_an_older_hub_only_a_
 #[test]
 #[nolog]
 fn a_hubs_features_are_named_as_its_healthz_names_them() {
-    assert_eq!(Features { last_active: true, threads: true, client_kinds: true, thread_pictures: true, reactions: false, cancel_send: false, offline: false }.names(), ["last_active", "threads", "client_kinds", "thread_pictures"]);
-    assert_eq!(Features { last_active: true, threads: true, client_kinds: true, thread_pictures: false, reactions: false, cancel_send: false, offline: false }.names(), ["last_active", "threads", "client_kinds"]);
-    assert_eq!(Features { last_active: true, threads: true, client_kinds: false, thread_pictures: false, reactions: false, cancel_send: false, offline: false }.names(), ["last_active", "threads"]);
-    assert_eq!(Features { last_active: true, threads: false, client_kinds: false, thread_pictures: false, reactions: false, cancel_send: false, offline: false }.names(), ["last_active"]);
+    assert_eq!(Features { last_active: true, threads: true, client_kinds: true, thread_pictures: true, reactions: false, cancel_send: false, offline: false, ..Default::default() }.names(), ["last_active", "threads", "client_kinds", "thread_pictures"]);
+    assert_eq!(Features { last_active: true, threads: true, client_kinds: true, thread_pictures: false, reactions: false, cancel_send: false, offline: false, ..Default::default() }.names(), ["last_active", "threads", "client_kinds"]);
+    assert_eq!(Features { last_active: true, threads: true, client_kinds: false, thread_pictures: false, reactions: false, cancel_send: false, offline: false, ..Default::default() }.names(), ["last_active", "threads"]);
+    assert_eq!(Features { last_active: true, threads: false, client_kinds: false, thread_pictures: false, reactions: false, cancel_send: false, offline: false, ..Default::default() }.names(), ["last_active"]);
     assert!(Features::default().names().is_empty());
     let state = State::default();
     assert_eq!(state.features_read(1, "office"), None, "not read yet: nothing is said of it");
     state.features.lock().unwrap().entries.insert(
         (1, "office".to_string()),
         CachedFeatures {
-            features: Features { last_active: true, threads: false, client_kinds: false, thread_pictures: false, reactions: false, cancel_send: false, offline: false },
+            features: Features { last_active: true, threads: false, client_kinds: false, thread_pictures: false, reactions: false, cancel_send: false, offline: false, ..Default::default() },
             at: std::time::Instant::now(),
             addr: String::new(),
             version: None,
+            hub_id: None,
         },
     );
-    assert_eq!(state.features_read(1, "office"), Some(Features { last_active: true, threads: false, client_kinds: false, thread_pictures: false, reactions: false, cancel_send: false, offline: false }));
+    assert_eq!(state.features_read(1, "office"), Some(Features { last_active: true, threads: false, client_kinds: false, thread_pictures: false, reactions: false, cancel_send: false, offline: false, ..Default::default() }));
     assert_eq!(state.features_read(2, "office"), None);
     state.forget(1, "office");
     assert_eq!(state.features_read(1, "office"), None, "a lost connection forgets them");
@@ -317,7 +318,7 @@ fn a_hubs_features_are_named_as_its_healthz_names_them() {
 #[nolog]
 fn a_hubs_features_include_reactions() {
     assert_eq!(
-        Features { last_active: true, threads: true, client_kinds: true, thread_pictures: true, reactions: true, cancel_send: true, offline: true }.names(),
+        Features { last_active: true, threads: true, client_kinds: true, thread_pictures: true, reactions: true, cancel_send: true, offline: true, ..Default::default() }.names(),
         ["last_active", "threads", "client_kinds", "thread_pictures", "reactions", "cancel_send", "offline"]
     );
 }
@@ -328,8 +329,8 @@ fn a_hubs_features_include_reactions() {
 #[nolog]
 fn a_hubs_features_are_news_to_the_feed_when_first_known_or_changed() {
     let (old, new) = (
-        Features { last_active: true, threads: false, client_kinds: false, thread_pictures: false, reactions: false, cancel_send: false, offline: false },
-        Features { last_active: true, threads: true, client_kinds: true, thread_pictures: true, reactions: false, cancel_send: false, offline: false },
+        Features { last_active: true, threads: false, client_kinds: false, thread_pictures: false, reactions: false, cancel_send: false, offline: false, ..Default::default() },
+        Features { last_active: true, threads: true, client_kinds: true, thread_pictures: true, reactions: false, cancel_send: false, offline: false, ..Default::default() },
     );
     assert!(features_news(None, Some(old)), "first known");
     assert!(features_news(Some(old), Some(new)), "upgraded in place");
@@ -344,8 +345,8 @@ fn a_hubs_features_are_news_to_the_feed_when_first_known_or_changed() {
 #[nolog]
 fn a_failed_read_keeps_a_newer_answer_of_a_hubs_features() {
     let (old, new) = (
-        Features { last_active: true, threads: false, client_kinds: false, thread_pictures: false, reactions: false, cancel_send: false, offline: false },
-        Features { last_active: true, threads: true, client_kinds: false, thread_pictures: false, reactions: false, cancel_send: false, offline: false },
+        Features { last_active: true, threads: false, client_kinds: false, thread_pictures: false, reactions: false, cancel_send: false, offline: false, ..Default::default() },
+        Features { last_active: true, threads: true, client_kinds: false, thread_pictures: false, reactions: false, cancel_send: false, offline: false, ..Default::default() },
     );
     let t = Instant::now();
     let (mid, later) = (t + Duration::from_secs(1), t + Duration::from_secs(2));
@@ -1168,4 +1169,28 @@ async fn overlapping_reads_before_first_roster_observation_never_overwrite_match
         2,
         "retaining matching 2.9.0 cache entry must preserve no-extra-probe cold-start behavior"
     );
+}
+
+
+/// Mail hub feeds (contract A1, K18): a hub that lists `feeds` says so, with its cap on posts per read beside it
+/// and its own id; a missing or invalid cap is unknown, never a number of the client's own.
+#[test]
+#[nolog]
+fn a_hub_that_lists_feeds_says_so_with_its_cap_and_its_id() {
+    let id = "96f6f426-1c2b-4a5d-9e8f-0123456789ab";
+    let f = features_of(&json!({ "features": ["threads", "feeds"], "max_feed_history": 256, "hub_id": id }));
+    assert!(f.feeds && f.threads);
+    assert_eq!(f.max_feed_history, Some(256));
+    assert_eq!(f.names(), ["threads", "feeds"]);
+    assert_eq!(hub_id_of(&json!({ "hub_id": id })), Some(id.to_string()));
+    assert_eq!(hub_id_of(&json!({ "hub_id": "" })), None);
+    assert_eq!(hub_id_of(&json!({})), None);
+    // an older hub: no feeds, no cap
+    let old = features_of(&json!({ "features": ["threads"], "max_feed_history": 256 }));
+    assert!(!old.feeds);
+    assert_eq!(old.max_feed_history, None, "a cap means nothing without the feature");
+    for bad in [json!(0), json!(-1), json!("256"), json!(1.5), json!(null), json!(4294967296u64)] {
+        assert_eq!(features_of(&json!({ "features": ["feeds"], "max_feed_history": bad })).max_feed_history, None, "{bad}");
+    }
+    assert!(features_of(&json!({ "features": ["feeds"] })).feeds);
 }
