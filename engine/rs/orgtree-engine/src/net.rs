@@ -2302,6 +2302,14 @@ pub async fn block(engine: &Engine, client: &tokio_postgres::Client, org: &Value
             // thread cannot be opened on a hub without them (hubthreads.ts `newThreadOff`, `hubThreadsSupport`)
             if let Some(f) = engine.net.presence.features_read(org_id, &id) {
                 v["features"] = json!(f.names());
+                // hub feeds (Mail hub 2.11.0; interface 5.1): the hub's cap on posts per read, when it lists feeds
+                if let Some(cap) = f.max_feed_history {
+                    v["max_feed_history"] = json!(cap);
+                }
+            }
+            // the hub's own id from its /healthz (K18 mentions, K19 links), once read on this connection
+            if let Some(hub_id) = engine.net.presence.hub_id_read(org_id, &id) {
+                v["hub_id"] = json!(hub_id);
             }
             // whom the org blocks there and who blocks it there (Mail hub 2.6.0)
             if let Some((b, by)) = engine.net.blocks.pin().get(&(polled.clone(), own.clone())) {
