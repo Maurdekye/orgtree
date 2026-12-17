@@ -2158,7 +2158,7 @@ pub(crate) async fn mark_seqs(tx: &tokio_postgres::Transaction<'_>, feed: i64, a
         // the runs this sequence touches: the one holding it, or those ending just below and starting just above
         let near = tx
             .query(
-                "SELECT lo, hi FROM ot.hub_feed_marks WHERE feed_id = $1 AND agent_id = $2 AND lo <= $3 + 1 AND hi >= $3 - 1",
+                "SELECT lo, hi FROM ot.hub_feed_marks WHERE feed_id = $1 AND agent_id = $2 AND lo <= $3::bigint + 1 AND hi >= $3::bigint - 1",
                 &[&feed, &agent_id, &s],
             )
             .await?;
