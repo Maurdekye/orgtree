@@ -2232,3 +2232,5 @@ mod browse_tests;
 mod picture_tests;
 #[cfg(test)]
 mod file_tests;
+#[cfg(test)]
+mod resend_tests;

@@ -57,6 +57,9 @@ fn migration_0107_registers_the_hub_feeds_schema() {
         // feed news noted before the news cursor moves: the drain it asks for is due until one completes
         "due_at          timestamptz,",
         "CREATE TABLE ot.hub_feed_files (",
+        // K43: an unanswered post is found by its writer, feed and content
+        "digest      text,",
+        "CREATE INDEX hub_feed_sent_pending ON ot.hub_feed_sent (org_id, agent_id, digest) WHERE state = 'pending'",
     ] {
         assert!(sql.contains(needle), "0107_hub_feeds lacks `{needle}`");
     }
