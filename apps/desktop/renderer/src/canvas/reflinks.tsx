@@ -819,6 +819,19 @@ export function RefChip({ r, onOpen }: {
         ? <ThreadPictureMark org={r.ref.org} peer={r.ref.contact ?? ''} name={r.ref.id} />
         : hasRefMark(r.ref.kind) && <RefMark kind={r.ref.kind} />}{r.label}</span>
   }
+  // A FEED THAT CAN'T OPEN (K23, lead 2026-12-17; as Hubchat draws it): the pointed outline drawn neutral, a grey dot
+  // where the hexagon was, `#slug` or the last name known for a gone feed, the reason on hover and the one-word
+  // verdict every failed reference shows. Inert; copying still gives the mention as written.
+  if (r.ref.kind === 'feed') {
+    return (
+      <span className={cls + ' feed-chip feed-chip-off'} title={r.why} data-copy-ref={r.token}
+        onMouseDown={(e) => { if (e.button !== 0) e.stopPropagation() }}>
+        <span className="feed-dot" aria-hidden="true" /><span className="feed-chip-name">{r.label}</span>
+        <span className="ref-why">{r.outcome === 'pending' ? '…'
+          : r.outcome === 'elsewhere' ? 'not from here' : 'unavailable'}</span>
+      </span>
+    )
+  }
   // ⚠ THE TOKEN IS SHOWN ON A FAILED REF, not the bare id. Whoever has to fix
   // the reference needs to see what was actually written, and on `foreign`
   // the org segment is the entire explanation.

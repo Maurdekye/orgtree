@@ -57,6 +57,24 @@ button.ref-chip.ref-chip.ref-feed.feed-chip:is(:hover, :focus-visible) > .feed-c
 button.ref-chip.ref-chip.ref-feed.feed-chip:focus-visible { outline: none; }
 button.ref-chip.ref-chip.ref-feed.feed-chip:focus-visible::before { background: color-mix(in srgb, var(--net-av-feed) 22%, var(--net-av-feed-bg)); }
 
+/* A FEED THAT CAN'T OPEN (K23, lead 2026-12-17, as Hubchat draws it): the same pointed outline, neutral: the line in
+   --line, no kind colour and no fill (the ring is cut with an even-odd clip path, so what lies behind shows through),
+   muted text, a small grey dot where the hexagon was. Orgtree's inert-reference rule applies: no pointer, no
+   underline; `.ref-why` carries the one-word verdict as on every failed reference. The 1 px ring's inner points sit
+   1/sin(60deg) = 1.155 px in at the tips and tan(30deg) = .577 px along the flat edges. */
+.ref-chip.ref-chip.ref-feed.feed-chip.feed-chip-off { background: transparent; color: var(--dim); cursor: default; }
+.ref-chip.ref-chip.ref-feed.feed-chip.feed-chip-off::before {
+  inset: 0; background: var(--line);
+  clip-path: polygon(evenodd,
+    var(--feed-chip-p) 0, calc(100% - var(--feed-chip-p)) 0, 100% 50%, calc(100% - var(--feed-chip-p)) 100%,
+    var(--feed-chip-p) 100%, 0 50%, var(--feed-chip-p) 0,
+    calc(var(--feed-chip-p) + .577px) 1px, 1.155px 50%, calc(var(--feed-chip-p) + .577px) calc(100% - 1px),
+    calc(100% - var(--feed-chip-p) - .577px) calc(100% - 1px), calc(100% - 1.155px) 50%,
+    calc(100% - var(--feed-chip-p) - .577px) 1px, calc(var(--feed-chip-p) + .577px) 1px);
+}
+.feed-chip-off > .feed-dot { flex: none; width: .45em; height: .45em; border-radius: 50%; background: var(--dim); }
+.feed-chip-off > .ref-why { margin-left: .1em; }
+
 /* THE BADGE in the hub connection list (6.4): where a client has its presence dot, the bell in --ink-strong when an
    agent of the org is subscribed wakefully, else the crossed bell in --dim; both neutral, in every theme. */
 .feed-bell { flex: none; display: inline-grid; place-items: center; width: 14px; height: 14px; margin: 0 -2px; }

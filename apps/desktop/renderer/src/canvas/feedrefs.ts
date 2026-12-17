@@ -190,7 +190,8 @@ const noFeeds = (h: FeedHub): boolean => Array.isArray(h.features) && !h.feature
 
 function readyAnswer(k: Known, hub: FeedHub, slug: string, feed: HubFeed | undefined): FeedRefAnswer {
   const where = hubWord(hub)
-  if (feed?.gone) return { outcome: 'absent', hub: hub.id, title: `#${slug} was removed from ${where}` }
+  // a gone feed keeps the last name known for it (K23)
+  if (feed?.gone) return { outcome: 'absent', hub: hub.id, label: (feed.name ?? '').trim() || `#${slug}`, title: `#${slug} was removed from ${where}` }
   const full = feed?.ref || feedMention(hub.hub_id ?? '', slug, k.hubs.map(h => h.hub_id)) || undefined
   return {
     outcome: 'ready', label: (feed?.name ?? '').trim() || `#${slug}`, title: `#${slug} · ${where} · Open feed`,

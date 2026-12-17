@@ -179,6 +179,28 @@ function chipEl(doc: Document, r: ResolvedRef,
     el.appendChild(name)
     return el
   }
+  // a feed that can't open (K23): the neutral outline, a grey dot, its name and the one-word verdict, as `RefChip`
+  if (r.ref.kind === 'feed') {
+    const el = doc.createElement('span')
+    el.className = cls + ' feed-chip feed-chip-off'
+    el.title = r.why
+    el.setAttribute(TOK, r.token)
+    el.setAttribute(OUT, r.outcome)
+    el.setAttribute(SIG, chipSig(r, false))
+    el.setAttribute('data-copy-ref', r.token)
+    el.addEventListener('mousedown', (e) => { if (e.button !== 0) e.stopPropagation() })
+    const dot = doc.createElement('span')
+    dot.className = 'feed-dot'
+    dot.setAttribute('aria-hidden', 'true')
+    const name = doc.createElement('span')
+    name.className = 'feed-chip-name'
+    name.textContent = r.label
+    const why = doc.createElement('span')
+    why.className = 'ref-why'
+    why.textContent = WHY_WORD[r.outcome]
+    el.append(dot, name, why)
+    return el
+  }
   const el: HTMLElement = live && hasRefMark(r.ref.kind) ? createObjectMentionButton(doc)
     : doc.createElement(live ? 'button' : 'span')
   if (live && el.tagName === 'BUTTON') (el as HTMLButtonElement).type = 'button'
