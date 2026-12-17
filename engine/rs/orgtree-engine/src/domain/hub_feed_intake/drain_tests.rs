@@ -147,6 +147,9 @@ async fn a_refresh_hint_rebuilds_the_delivery() {
     }))
     .await;
     fake_hub::connect(&w.e, w.org, "h1", &hub.url, "us.9");
+    // the rows are held (the kill switch, K44), so the hiding below has a waiting row to take with it; without a
+    // hold the digest writer takes them at the drain
+    w.c.execute("UPDATE ot.orgs SET killswitch = '{\"by\": \"user\"}' WHERE id = $1", &[&w.org]).await.unwrap();
     let d = drain(&w.e, w.org, f).await.unwrap();
     assert_eq!(d.rows, 2);
 
