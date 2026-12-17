@@ -405,6 +405,8 @@ pub(crate) fn delivered(engine: &crate::engine::Engine, org: i64, agent: i64, ui
 
 #[cfg(test)]
 mod withdrawn_tests;
+#[cfg(test)]
+mod killswitch_tests;
 
 #[cfg(test)]
 mod render_tests {
