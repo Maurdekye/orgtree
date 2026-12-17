@@ -61,7 +61,7 @@ export function OrgFeedsTab({ slug, inbox, net, nodes, toast, onFocusAgent, open
   const feeds = useMemo(() => (inbox?.feeds ?? []).filter(f => !f.gone), [inbox?.feeds])
   const may = inbox?.may_subscribe ?? []
   const hubs = net?.hubs ?? []
-  const tierOf = new Map(nodes.map(n => [n.id, n.tier] as const))
+  const tierOf = new Map(nodes.map(n => [n.id, n.tier ?? undefined] as const))
   const [shown, setShown] = useState<string | null>(open ? feedKey(open) : null)
   useEffect(() => { if (open) setShown(feedKey(open)) }, [open?.hub, open?.slug, open?.seq])   // eslint-disable-line react-hooks/exhaustive-deps
   const why = noFeedsHubsWhy(hubs)
