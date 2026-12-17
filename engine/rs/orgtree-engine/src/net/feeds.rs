@@ -163,6 +163,8 @@ pub(crate) struct WSent {
     pub posts: Option<Vec<WPost>>,
     pub more: Option<u64>,
     pub more_unread: Option<u64>,
+    /// posts of `posts` that could not be read
+    pub unreadable: Vec<Unreadable>,
 }
 
 /// A feed news hint on the poll (A6): `dirty`, `refresh`, `state` or `gone`.
@@ -262,43 +264,71 @@ pub(crate) fn parse_post(v: &Value) -> Option<WPost> {
     })
 }
 
+/// What of an unreadable item could be read.
 #[nolog]
-fn posts(v: &Value) -> Vec<WPost> {
-    v.as_array().into_iter().flatten().filter_map(parse_post).collect()
+fn unreadable(kind: &'static str, v: &Value) -> Unreadable {
+    Unreadable { kind, id: text(&v["id"]).filter(|s| !s.is_empty()), seq: dec(&v["seq"]) }
+}
+
+#[nolog]
+fn posts(v: &Value, lost: &mut Vec<Unreadable>) -> Vec<WPost> {
+    let mut out = Vec::new();
+    for p in v.as_array().into_iter().flatten() {
+        match parse_post(p) {
+            Some(post) => out.push(post),
+            None => lost.push(unreadable("post", p)),
+        }
+    }
+    out
+}
+
+/// Log what an answer left out, with the hub and the feed (warn: a post or a withdrawal the org did not get).
+#[nolog]
+pub(crate) fn log_unreadable(hub: &str, feed: &str, what: &str, lost: &[Unreadable]) {
+    for u in lost {
+        tracing::warn!(hub = %hub, feed = %feed, kind = u.kind, id = ?u.id, seq = ?u.seq, "feeds: a {what} held a {} that could not be read; it was left out", u.kind);
+    }
 }
 
 #[nolog]
 pub(crate) fn parse_page(v: &Value) -> Option<WPage> {
+    let mut lost = Vec::new();
     Some(WPage {
-        posts: posts(&v["posts"]),
+        posts: posts(&v["posts"], &mut lost),
         more: dec(&v["more"])?,
         more_unread: dec(&v["more_unread"])?,
         newer: dec(&v["newer"]),
         newer_unread: dec(&v["newer_unread"]),
         before_cursor: text(&v["before_cursor"]).filter(|s| !s.is_empty()),
         unread_cursor: text(&v["unread_cursor"]).filter(|s| !s.is_empty()),
-        unreadable: Vec::new(),
+        unreadable: lost,
     })
 }
 
 #[nolog]
 pub(crate) fn parse_delivery(v: &Value) -> Option<WDelivery> {
-    let changes = v["changes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|c| match c["type"].as_str()? {
-            "post" => parse_post(&c["post"]).map(WChange::Post),
-            "removed" => Some(WChange::Removed { post_id: text(&c["post"]["id"]).filter(|s| !s.is_empty())?, seq: dec(&c["post"]["seq"]) }),
-            "reactions" => Some(WChange::Reactions {
-                post_id: text(&c["post_id"]).filter(|s| !s.is_empty())?,
-                reactions: c.get("reactions").filter(|r| r.is_array()).map(parse_reactions),
-            }),
-            "name" => Some(WChange::Name { at: ts(&c["at"]) }),
-            "picture" => Some(WChange::Picture { revision: text(&c["revision"]), at: ts(&c["at"]) }),
-            _ => None,
-        })
-        .collect();
+    let mut changes = Vec::new();
+    let mut lost = Vec::new();
+    for c in v["changes"].as_array().into_iter().flatten() {
+        match c["type"].as_str().unwrap_or("") {
+            "post" => match parse_post(&c["post"]) {
+                Some(p) => changes.push(WChange::Post(p)),
+                None => lost.push(unreadable("post", &c["post"])),
+            },
+            "removed" => match text(&c["post"]["id"]).filter(|s| !s.is_empty()) {
+                Some(post_id) => changes.push(WChange::Removed { post_id, seq: dec(&c["post"]["seq"]) }),
+                None => lost.push(unreadable("removed", &c["post"])),
+            },
+            "reactions" => match text(&c["post_id"]).filter(|s| !s.is_empty()) {
+                Some(post_id) => changes.push(WChange::Reactions { post_id, reactions: c.get("reactions").filter(|r| r.is_array()).map(parse_reactions) }),
+                None => lost.push(Unreadable { kind: "reactions", id: None, seq: None }),
+            },
+            "name" => changes.push(WChange::Name { at: ts(&c["at"]) }),
+            "picture" => changes.push(WChange::Picture { revision: text(&c["revision"]), at: ts(&c["at"]) }),
+            // a kind this engine doesn't know (A7)
+            _ => {}
+        }
+    }
     let truncated = v["truncated"].as_bool().unwrap_or(false);
     Some(WDelivery {
         changes,
@@ -306,7 +336,7 @@ pub(crate) fn parse_delivery(v: &Value) -> Option<WDelivery> {
         more: v["more"].as_bool().unwrap_or(false) || truncated,
         reset: v["reset"].as_bool().unwrap_or(false),
         truncated,
-        unreadable: Vec::new(),
+        unreadable: lost,
     })
 }
 
@@ -317,6 +347,7 @@ pub(crate) fn parse_head(v: &Value) -> Option<WHead> {
 
 #[nolog]
 pub(crate) fn parse_sent(v: &Value) -> Option<WSent> {
+    let mut lost = Vec::new();
     Some(WSent {
         feed_id: slug(&v["feed_id"])?,
         post_id: text(&v["post_id"]).filter(|s| !s.is_empty())?,
@@ -325,9 +356,10 @@ pub(crate) fn parse_sent(v: &Value) -> Option<WSent> {
         created: v["created"].as_bool().unwrap_or(false),
         duplicate: v["duplicate"].as_bool().unwrap_or(false),
         unread: dec(&v["unread"]),
-        posts: v.get("posts").filter(|p| p.is_array()).map(posts),
+        posts: v.get("posts").filter(|p| p.is_array()).map(|p| posts(p, &mut lost)),
         more: dec(&v["more"]),
         more_unread: dec(&v["more_unread"]),
+        unreadable: lost,
     })
 }
 
