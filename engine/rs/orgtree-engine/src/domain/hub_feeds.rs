@@ -231,8 +231,29 @@ async fn gates<C: tokio_postgres::GenericClient + Sync>(e: &Engine, c: &C, org: 
     if orginbox::check(&raw).is_err() || o.get::<_, bool>(1) {
         return Ok(None);
     }
-    let settings = crate::feed::groups::effective_settings(&raw, &e.settings.defaults());
-    Ok(Some(settings["org_inbox_multi_holder"].as_bool().unwrap_or(false)))
+    Ok(Some(multi_of(e, &raw)))
+}
+
+/// The org's holder mode from its settings and the app-wide defaults.
+#[nolog]
+fn multi_of(e: &Engine, raw: &serde_json::Value) -> bool {
+    let settings = crate::feed::groups::effective_settings(raw, &e.settings.defaults());
+    settings["org_inbox_multi_holder"].as_bool().unwrap_or(false)
+}
+
+/// The right with the kill switch left out, while the org mailbox is open (K44, lead m61c1fcd4597c): under the
+/// switch the intake still writes the rows, which wait for its release as outside mail does, and ends nothing by
+/// it (K37). None while the org mailbox is closed.
+#[logged]
+pub(crate) async fn right_past_switch<C: tokio_postgres::GenericClient + Sync>(e: &Engine, c: &C, org: i64, agent_id: i64) -> Result<Option<Right>> {
+    let Some(o) = c.query_opt("SELECT settings FROM ot.orgs WHERE id = $1", &[&org]).await? else {
+        return Ok(None);
+    };
+    let raw: serde_json::Value = o.get(0);
+    if orginbox::check(&raw).is_err() {
+        return Ok(None);
+    }
+    right_with(c, org, agent_id, multi_of(e, &raw)).await
 }
 
 /// The right a call needs, or the coded refusal naming what is missing (HTTP 403, `code: "feed_right"`).

@@ -43,6 +43,8 @@ pub(crate) struct Applied {
 /// the org's lockdown would drop or set aside as mail reaches nobody (it is stored: inspection still shows it). A
 /// reply to a weak link's own post reaches that weak link while the org is subscribed, waking when any of the
 /// org's subscriptions does. Rows are deduplicated by post and recipient, so a page applied again adds nothing.
+/// Under the kill switch the rows are written by the right with the switch left out and wait for its release
+/// (K44); nothing is ended under a gate (K37).
 #[logged]
 pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: &Ctx, feed: i64, changes: &[WChange], lost: &[Unreadable]) -> Result<Applied> {
     let mut out = Applied { lost: lost.to_vec(), ..Applied::default() };
@@ -55,8 +57,13 @@ pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: 
         let agent: i64 = s.get(0);
         match hub_feeds::standing(e, tx, cx.org, agent).await? {
             hub_feeds::Standing::Has(Some(Right::Holder)) => holders.push((agent, s.get(1), s.get(2))),
-            // the org's gates end nothing (K37)
-            hub_feeds::Standing::Gated => {}
+            // the org's gates end nothing (K37); under the kill switch the rows are written and wait for its
+            // release (K44), by the right with the switch left out
+            hub_feeds::Standing::Gated => {
+                if hub_feeds::right_past_switch(e, tx, cx.org, agent).await? == Some(Right::Holder) {
+                    holders.push((agent, s.get(1), s.get(2)));
+                }
+            }
             // a lost holder's right ends its subscriptions, every feed's (K37)
             hub_feeds::Standing::Has(_) => out.ended.extend(hub_feeds::end_lost(tx, cx.org, agent).await?.into_iter().map(|f| (agent, f))),
         }
@@ -91,7 +98,12 @@ pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: 
                         .await?
                         .and_then(|r| r.get(0));
                     if let Some(a) = author.filter(|a| Some(*a) != writer && !holders.iter().any(|h| h.0 == *a)) {
-                        if hub_feeds::right_on(e, tx, cx.org, a).await? == Some(Right::Weak) {
+                        let right = match hub_feeds::standing(e, tx, cx.org, a).await? {
+                            hub_feeds::Standing::Has(r) => r,
+                            // under the kill switch the reply waits too (K44)
+                            hub_feeds::Standing::Gated => hub_feeds::right_past_switch(e, tx, cx.org, a).await?,
+                        };
+                        if right == Some(Right::Weak) {
                             out.rows += deliver(tx, cx.org, a, feed, row, "reply", !ours && org_wakes).await?;
                         }
                     }
