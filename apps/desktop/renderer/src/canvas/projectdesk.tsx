@@ -51,6 +51,7 @@ import type { RefRoutes } from './reflinks'
 import { ageClockNow, DeskReportRow, HeldAudienceChips, LastTurnAge, NavChip, subscribeAgeClock } from './desk'
 import { heldHubThreads } from './hubthreads'
 import { HeldThreadChips } from './hubthreadsui'
+import { HeldFeedChips } from './feeddesk'
 import { PresentationCard, recentDocumentChips } from './docs'
 import { DocIcon } from '../icons'
 import { subtreeAgents } from './bulkcompact'
@@ -849,6 +850,9 @@ export function ProjectDesk({ node, slug, tree, map, op, toast, refs, bare, focu
           <HeldAudienceChips node={node} map={map} slug={slug} toast={toast} onJump={onJump ? (id) => onJump(id) : undefined} />
           {/* the hub threads bound to it (4.9.0), each with ✕ to unbind, as on the agent desk's header */}
           <HeldThreadChips org={slug} id={node.id} toast={toast} />
+          {/* the feed chips, as on an agent's desk (design 6.4); a project holds no feed subscription today (the
+              holder rule names agents only), so this stays empty until one may */}
+          <HeldFeedChips org={slug} id={node.id} toast={toast} />
         </DeskMetaRow>} />
       {upRow}
       {/* Own-only header chips (user 2026-10-20 18:58Z), matching its Presented tab. */}
