@@ -1746,10 +1746,86 @@ pub async fn picture(e: &Arc<Engine>, org: i64, agent_id: Option<i64>, f: &FeedR
     Ok(shown.map(|_| record))
 }
 
+/// Fetched once for the org into `uploads/<org>/@feeds/<feed>/<post>/<file>/<its name>`, checked against the post's
+/// size and digest, kept (`ot.hub_feed_files`) and opened from the copy afterwards; untrusted like any outside file.
+/// The right is checked on every call, the copy's too.
 #[logged]
 pub async fn fetch_file(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, post_id: &str, file_id: &str) -> Result<std::path::PathBuf> {
-    let _ = (e, org, agent_id, f, post_id, file_id);
-    Err(not_yet("fetching a file"))
+    require(e, org, agent_id, Need::Inspect).await?;
+    let Some(feed) = known(e, org, f).await? else {
+        crate::refuse!(NotFound, "read #{} first: its posts and files are not known here yet", f.slug);
+    };
+    let files: Option<serde_json::Value> = e
+        .db
+        .get()
+        .await?
+        .query_opt("SELECT files FROM ot.hub_feed_posts WHERE feed_id = $1 AND post_id = $2 AND NOT hidden AND removed_at IS NULL", &[&feed, &post_id])
+        .await?
+        .map(|r| r.get(0));
+    let Some(files) = files else {
+        crate::refuse!(NotFound, "no post {post_id} you can see in #{}", f.slug);
+    };
+    let Some(meta) = files.as_array().and_then(|a| a.iter().find(|x| x["id"] == file_id)).cloned() else {
+        crate::refuse!(NotFound, "post {post_id} has no file {file_id}");
+    };
+    let (bytes, sha) = (meta["bytes"].as_u64().unwrap_or(0), meta["sha256"].as_str().unwrap_or_default().to_string());
+    let name = std::path::Path::new(meta["name"].as_str().unwrap_or("file"))
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|n| !n.is_empty() && n != "." && n != "..")
+        .unwrap_or_else(|| "file".into());
+    // the kept copy, when it is still the post's
+    let kept = e
+        .db
+        .get()
+        .await?
+        .query_opt("SELECT path, bytes, sha256 FROM ot.hub_feed_files WHERE feed_id = $1 AND post_id = $2 AND file_id = $3", &[&feed, &post_id, &file_id])
+        .await?;
+    if let Some(r) = kept {
+        let (path, kb, ks): (String, i64, String) = (r.get(0), r.get(1), r.get(2));
+        let path = std::path::PathBuf::from(path);
+        if ks == sha && kb as u64 == bytes && tokio::fs::metadata(&path).await.is_ok_and(|m| m.len() == bytes) {
+            return Ok(path);
+        }
+    }
+    let Some(org_slug) = e.orgs.by_id(org).map(|o| o.slug.clone()) else {
+        crate::refuse!(NotFound, "no such organization");
+    };
+    let safe = |s: &str| s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect::<String>();
+    let dir = e.cfg.path("uploads").join(&org_slug).join("@feeds").join(feed.to_string()).join(safe(post_id)).join(safe(file_id));
+    tokio::fs::create_dir_all(&dir).await?;
+    let tmp = dir.join(format!(".part-{}", uuid::Uuid::new_v4().simple()));
+    let to = dir.join(&name);
+    let h = hub_for(e, org, f).await?;
+    let got = crate::net::feeds::download(e, org, &h, &f.slug, post_id, file_id, &tmp, bytes).await;
+    let fail = |tmp: std::path::PathBuf| async move {
+        let _ = tokio::fs::remove_file(&tmp).await;
+    };
+    match got {
+        Ok(Ok((n, digest))) if n == bytes && digest == sha => {}
+        Ok(Ok(_)) => {
+            fail(tmp).await;
+            crate::refuse!(Unprocessable, "the file {name} from {} did not match its post's size and digest; it was not kept", crate::net::feeds::label(e, org, &f.hub));
+        }
+        Ok(Err(err)) => {
+            fail(tmp).await;
+            return Err(crate::net::feeds::refusal(&crate::net::feeds::label(e, org, &f.hub), &err));
+        }
+        Err(err) => {
+            fail(tmp).await;
+            return Err(err);
+        }
+    }
+    tokio::fs::rename(&tmp, &to).await?;
+    e.db.get()
+        .await?
+        .execute(
+            "INSERT INTO ot.hub_feed_files (feed_id, post_id, file_id, path, bytes, sha256) VALUES ($1, $2, $3, $4, $5, $6)
+             ON CONFLICT (feed_id, post_id, file_id) DO UPDATE SET path = EXCLUDED.path, bytes = EXCLUDED.bytes, sha256 = EXCLUDED.sha256, fetched_at = now()",
+            &[&feed, &post_id, &file_id, &to.to_string_lossy().as_ref(), &(bytes as i64), &sha],
+        )
+        .await?;
+    Ok(to)
 }
 
 /// The whole text of a long post (P1). Marks nothing. `agent_id` None: the desktop.

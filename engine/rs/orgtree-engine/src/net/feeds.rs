@@ -856,6 +856,60 @@ pub(crate) fn hub_id(engine: &Engine, org_id: i64, hub: &str) -> Option<String> 
     engine.net.presence.hub_id_read(org_id, hub)
 }
 
+/// How long a whole-file transfer may go without a byte before it is given up (no fixed total limit: a file may be
+/// up to the hub's largest).
+pub(crate) const IDLE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// `GET /api/feeds/files/{id}` (A3 Download): the bytes into `to`, at most `max`, each chunk within `IDLE` of the
+/// last. Returns the count and the SHA-256 of what came, or the hub's refusal.
+#[logged]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn download(
+    engine: &Engine,
+    org_id: i64,
+    h: &Hub,
+    feed: &str,
+    post_id: &str,
+    file_id: &str,
+    to: &std::path::Path,
+    max: u64,
+) -> anyhow::Result<Result<(u64, String), WError>> {
+    use futures::StreamExt;
+    use sha2::Digest;
+    use tokio::io::AsyncWriteExt;
+    anyhow::ensure!(
+        !file_id.is_empty() && file_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.'),
+        "feeds: a file id that can't go in a path: {}",
+        crate::util::gist(file_id, 40)
+    );
+    let mut q = feed_query(h.sel(), feed);
+    q.push(("post_id", post_id.to_string()));
+    let resp = super::request(engine, &[org_id], h.get_open(&HTTP, &format!("/api/feeds/files/{file_id}"), &q)).await?;
+    let status = resp.status().as_u16();
+    if status != 200 {
+        let body = tokio::time::timeout(IDLE, resp.bytes()).await.ok().and_then(|b| b.ok()).unwrap_or_default();
+        let body = if body.len() > 64 * 1024 { Value::Null } else { serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null) };
+        return Ok(Err(parse_error(status, &body)));
+    }
+    anyhow::ensure!(resp.content_length().is_none_or(|n| n <= max), "feeds: the file is larger than its post says");
+    let mut file = tokio::fs::File::create(to).await?;
+    let mut hasher = sha2::Sha256::new();
+    let mut n = 0u64;
+    let mut stream = resp.bytes_stream();
+    loop {
+        let next = tokio::time::timeout(IDLE, stream.next()).await.map_err(|_| anyhow::anyhow!("feeds: the hub sent nothing of the file for {} s", IDLE.as_secs()))?;
+        let Some(chunk) = next else { break };
+        let chunk = chunk?;
+        n += chunk.len() as u64;
+        anyhow::ensure!(n <= max, "feeds: the file is larger than its post says");
+        hasher.update(&chunk);
+        file.write_all(&chunk).await?;
+    }
+    file.flush().await?;
+    file.sync_all().await?;
+    Ok(Ok((n, hex::encode(hasher.finalize()))))
+}
+
 /// The engine's HTTP client for hub calls (`net::HTTP`).
 #[nolog]
 pub(crate) fn http() -> &'static reqwest::Client {
@@ -912,6 +966,12 @@ impl Hub {
     #[nolog]
     pub(crate) fn get(&self, client: &reqwest::Client, path: &str, query: &[(&'static str, String)]) -> reqwest::RequestBuilder {
         client.get(format!("{}{path}", self.addr)).query(query).timeout(TIMEOUT).header("X-Org-Auth", &self.auth)
+    }
+
+    /// A GET of a whole-file route (a download): no total time limit, the reader bounds it by size and idle time.
+    #[nolog]
+    pub(crate) fn get_open(&self, client: &reqwest::Client, path: &str, query: &[(&'static str, String)]) -> reqwest::RequestBuilder {
+        client.get(format!("{}{path}", self.addr)).query(query).header("X-Org-Auth", &self.auth)
     }
 
     /// A JSON POST of a feed route, with the retry key in `Idempotency-Key` for read and subscribe.
