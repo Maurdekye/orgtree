@@ -22,11 +22,13 @@ import { RefChip, refToken, resolveRef } from '../src/canvas/reflinks'
 import { linkifyRefs } from '../src/canvas/refmd'
 import type { RefWorld } from '../src/canvas/reflinks'
 import {
-  feedHubPart, feedMention, feedRefAnswer, hubchatFeedLink, matchFeedHashQuery, openFeedRef, resetHubFeeds, resolveFeedHub,
+  feedHubPart, feedMention, feedMenuEntries, feedRefAnswer, hubchatFeedLink, matchFeedHashQuery, openFeedRef, resetHubFeeds, resolveFeedHub,
   resolveFeedMention, setHubFeeds,
 } from '../src/canvas/feedrefs'
 import { feedInitials } from '../src/canvas/feedmarks'
-import { registerOrgInboxOpener, setHubchatInstalled } from '../src/canvas/agentmentions'
+import { ORG_INBOX_CLOSED_TOOLTIP, registerOrgInboxOpener, setHubchatInstalled } from '../src/canvas/agentmentions'
+import { isMenuItem } from '../src/canvas/contextmenu'
+import type { MenuItem } from '../src/canvas/contextmenu'
 
 // ⚠ `__SRC_DIR__`, NOT `import.meta.url`: run.mjs bundles each suite elsewhere (docketrefs.test.tsx says why)
 declare const __SRC_DIR__: string
@@ -147,6 +149,9 @@ test('§5 the chip: hexagon avatar with initials, the feed outline class, a clic
   assert.equal(hex.getAttribute('data-initials'), 'SA')
   assert.equal(chip.textContent, 'Shop app', 'the initials are drawn by CSS, so the text is the name alone')
   assert.equal(chip.getAttribute('title'), '#shop-app · Studio · Open feed')
+  // its right-click menu is the feed's (K19: feedMenuEntries), keyed by the full mention
+  assert.equal(chip.getAttribute('data-object-nav'), 'feed')
+  assert.equal(chip.getAttribute('data-object-id'), '@feed:96f6f426/shop-app')
   await inAct(async () => { chip.click() })
   assert.deepEqual(opened, ['@feed:96f6f426/shop-app'])
   // K23 (lead 2026-12-17): the pointed outline drawn neutral, a grey dot where the hexagon was, `#slug`, the reason on
@@ -280,4 +285,37 @@ test('§8 the shared fixture: grammar, writer, reader and the # trigger agree wi
     assert.ok(got, `# opens in ${JSON.stringify(h.text)}`)
     assert.equal(got.query, h.query, `the query in ${JSON.stringify(h.text)}`)
   }
+})
+
+test('§9 K19: the chip\'s menu offers Hubchat and the org mailbox; each says why it can\'t', (t: TestContext) => {
+  resetHubFeeds()
+  const oldOpen = window.open
+  const urls: string[] = []
+  window.open = ((u: string) => { urls.push(u); return null }) as typeof window.open
+  const tabs: string[] = []
+  let off = registerOrgInboxOpener({ closed: false, open: () => {}, openFeed: (hub: string, slug: string) => { tabs.push(`${hub}/${slug}`) } })
+  t.after(() => { window.open = oldOpen; off(); setHubchatInstalled(false); resetHubFeeds() })
+  setHubFeeds('acme', { feeds: [feedRow()], hubs: [{ id: 'h1', hub_id: HUB_A, name: 'Studio', features: ['feeds'] }] })
+  const items = (token: string) => feedMenuEntries('acme', token).filter(isMenuItem) as MenuItem[]
+  const pick = (token: string, label: string) => items(token).find(i => i.label === label)!
+  const shop = '@feed:96f6f426/shop-app'
+  setHubchatInstalled(false)
+  assert.deepEqual(items(shop).map(i => i.label), ['Open in Hubchat', 'Open in the org mailbox'])
+  assert.equal(pick(shop, 'Open in Hubchat').disabled, true)
+  assert.equal(pick(shop, 'Open in Hubchat').title, 'Hubchat is not installed on this computer')
+  pick(shop, 'Open in the org mailbox').onSelect()
+  assert.deepEqual(tabs, ['h1/shop-app'])
+  setHubchatInstalled(true)
+  assert.ok(!pick(shop, 'Open in Hubchat').disabled)
+  pick(shop, 'Open in Hubchat').onSelect()
+  assert.deepEqual(urls, [`hubchat://feed?hub=${HUB_A}&feed=shop-app`])
+  pick(shop, 'Open in the org mailbox').onSelect()
+  assert.deepEqual(tabs, ['h1/shop-app', 'h1/shop-app'], 'the mailbox entry opens the mailbox even with Hubchat installed')
+  off()
+  off = registerOrgInboxOpener({ closed: true, open: () => {}, openFeed: () => { tabs.push('closed') } })
+  assert.equal(pick(shop, 'Open in the org mailbox').disabled, true)
+  assert.equal(pick(shop, 'Open in the org mailbox').title, ORG_INBOX_CLOSED_TOOLTIP)
+  const gone = items('@feed:deadbeef/x')
+  assert.ok(gone.every(i => i.disabled), 'an unavailable feed opens nowhere')
+  assert.match(gone[0]!.title ?? '', /#x/)
 })

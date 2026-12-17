@@ -247,6 +247,9 @@ export function openFeed(hub: string, slug: string, hubId?: string | null): bool
   return openFeedInOrgInbox(hub, slug)
 }
 
+/** STUB for the red test (filled in next) */
+export function feedMenuEntries(_org: string, _token: string): { label: string }[] { return [] }
+
 /** The org mailbox window's Feeds tab at that feed; false when this window has no open org mailbox. */
 export function openFeedInOrgInbox(hub: string, slug: string): boolean {
   const opener = orgInboxFeedOpener()
