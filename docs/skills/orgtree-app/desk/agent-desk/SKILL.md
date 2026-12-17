@@ -118,8 +118,9 @@ A hub thread the agent is bound to shows as a small chip in the header, with ✕
 to unbind, and a project's desk shows its threads the same way. A weak thread
 link shows in the weak-link badge style. See
 [thread chips](../../canvas/org-mailbox-tile/SKILL.md#thread-chips) (4.9.0).
-Each feed the agent is subscribed to shows the same way (4.14.0): the feed's chip,
-which opens the org mailbox window's Feeds tab at that feed (also when Hubchat is
+Each feed the agent is subscribed to shows the same way (4.14.0): the feed's chip
+(at this size its hexagon is plain, in the feed's colour, without initials; a
+picture still shows), which opens the org mailbox window's Feeds tab at that feed (also when Hubchat is
 installed), and ✕ to unsubscribe the agent. The feeds themselves are in
 [the org mailbox's Feeds tab](../inbox-screens/SKILL.md#feeds-in-the-org-mailbox).
 

@@ -34,6 +34,9 @@
 /* THE DESK HEADER'S FEED CHIPS (design 6.4; feeddesk.tsx): the feed's mention chip and its x in one small badge, as
    a held thread's (styles.css .badge.thread-held) */
 .badge.feed-held { display: inline-flex; align-items: center; gap: 3px; }
+/* at badge size the initials can't be read (lead ruling 2026-12-17 18:27Z, look B): the mark is the plain hexagon in
+   the feed's tint, the name beside it; a picture still shows. Only here: the mention chip in running text keeps them */
+.badge.feed-held .feed-hex-letters::before { content: none; }
 
 /* THE MENTION LIST'S ROW (design 5.5): the hexagon in the 16 px slot every other kind's mark takes */
 .agent-mention-item .mention-feed-mark { width: 16px; height: 16px; flex: none; display: inline-flex; align-items: center; justify-content: center; }
