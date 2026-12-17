@@ -238,7 +238,8 @@ pub(crate) async fn uncover(tx: &tokio_postgres::Transaction<'_>, feed: i64, los
 }
 
 /// Feed news heard on a poll (A6) for the org on its hub row `hub`, noted in one transaction before the news cursor
-/// moves: a feed it names is due for a drain (`due_at`) until one completes.
+/// moves: a feed it names is due for a drain (`due_at`) until one completes; a `refresh` also makes that drain a
+/// rebuild from the empty cursor (`reset_pending`).
 #[logged]
 pub(crate) async fn note_news(tx: &tokio_postgres::Transaction<'_>, org: i64, hub: &str, news: &feeds::WNews) -> Result<()> {
     if news.reset || news.unreadable > 0 {
@@ -258,6 +259,10 @@ pub(crate) async fn note_news(tx: &tokio_postgres::Transaction<'_>, org: i64, hu
         match hint {
             feeds::Hint::Refresh => {
                 tx.execute("UPDATE ot.hub_feeds SET scope_gen = scope_gen + 1 WHERE id = $1", &[&feed]).await?;
+                // what the org sees changed (a block either way, its lockdown): the delivery starts again from the
+                // empty cursor and the rebuild hides what it leaves out (the hub's "Feed news" rule; lead
+                // m61c1fcd4597c)
+                tx.execute("UPDATE ot.hub_feed_org_subs SET reset_pending = true WHERE feed_id = $1 AND state = 'on'", &[&feed]).await?;
             }
             feeds::Hint::Gone => {
                 tx.execute("UPDATE ot.hub_feeds SET gone_at = coalesce(gone_at, now()) WHERE id = $1", &[&feed]).await?;
