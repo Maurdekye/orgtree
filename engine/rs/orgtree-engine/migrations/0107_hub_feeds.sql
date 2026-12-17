@@ -26,8 +26,12 @@ CREATE TABLE ot.hub_feeds (
   first_used_at timestamptz NOT NULL DEFAULT now(),
   scope_gen     bigint NOT NULL DEFAULT 0,
   gone_at       timestamptz,
+  last_at       timestamptz GENERATED ALWAYS AS (greatest(first_used_at, newest_at, inspected_at)) STORED,
   UNIQUE (org_id, hub, slug)
 );
+-- last_at: the newest of the three times, the desktop's order (most recent activity first, at most 500 rows),
+-- read through this index rather than sorting every row the org ever inspected
+CREATE INDEX hub_feeds_recent ON ot.hub_feeds (org_id, last_at DESC, id);
 
 -- hub_feed_org_subs: the org's ONE hub subscription to a feed, held while at least one of its agents is
 -- subscribed (taken with limit 0, ended by the last agent leaving). start: the hub's Feed.state.start (H of

@@ -483,8 +483,9 @@ pub struct ViewPage {
 /// The mention and `to` form of a feed (K18), with the hub part sized against the org's connected hubs.
 #[logged]
 pub async fn ref_text(e: &Arc<Engine>, org: i64, f: &FeedRef) -> String {
-    let _ = (e, org);
-    format!("@feed:{}/{}", hub_part(&[], &f.hub_id), f.slug)
+    let hubs = crate::net::feeds::org_hub_ids(e, org);
+    let ids: Vec<&str> = hubs.iter().map(String::as_str).collect();
+    format!("@feed:{}/{}", hub_part(&ids, &f.hub_id), f.slug)
 }
 
 /// Which of the org's hubs a feed is on (section 2 of the interface).
@@ -601,8 +602,9 @@ pub async fn lookup(e: &Arc<Engine>, org: i64, refs: &[String]) -> Result<Vec<Lo
 /// `desktop_rows` on a connection of its own (the user tools' `list` without `q`, K31).
 #[logged]
 pub async fn desktop_rows_of(e: &Arc<Engine>, org: i64) -> Result<serde_json::Value> {
+    let hubs = crate::net::feeds::org_hub_ids(e, org);
     let c = e.db.get().await?;
-    desktop_rows(&**c, org, &[]).await
+    desktop_rows(&**c, org, &hubs).await
 }
 
 #[logged]
@@ -742,7 +744,6 @@ pub async fn nodes_gone(tx: &tokio_postgres::Transaction<'_>, org: i64, ids: &[i
 /// activity first, at most 500.
 #[logged]
 pub async fn desktop_rows<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64, hubs: &[String]) -> Result<serde_json::Value> {
-    let _ = hubs;
     let rows = c
         .query(
             "SELECT f.hub, f.hub_id, f.slug, f.name, f.picture_meta, f.newest_at, f.inspected_at, f.first_used_at,
@@ -753,15 +754,13 @@ pub async fn desktop_rows<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i
                                WHERE s.feed_id = f.id AND s.ended_at IS NULL), '[]'::jsonb)
                FROM ot.hub_feeds f
               WHERE f.org_id = $1
-              ORDER BY greatest(f.newest_at, f.inspected_at, f.first_used_at) DESC, f.id
+              ORDER BY f.last_at DESC, f.id
               LIMIT 500",
             &[&org],
         )
         .await?;
-    // the mention's hub part is sized against the hubs these feeds are on (FEEDS-TODO: the org's connected hubs,
-    // once the hubs' own ids are read with their features)
-    let ids: Vec<String> = rows.iter().filter_map(|r| r.get::<_, Option<String>>(1)).collect();
-    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    // the mention's hub part is sized against the org's hubs (K18), given by the caller (`net::feeds::org_hub_ids`)
+    let ids: Vec<&str> = hubs.iter().map(String::as_str).collect();
     let out: Vec<serde_json::Value> = rows
         .iter()
         .map(|r| {

@@ -8,6 +8,8 @@
 use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
 
+use crate::engine::Engine;
+
 /// A decimal string (or a JSON number) as an unsigned count, sequence or revision.
 #[nolog]
 pub(crate) fn dec(v: &Value) -> Option<u64> {
@@ -609,6 +611,17 @@ pub(crate) fn mark_read_body(s: Sel<'_>, feed: &str, op: &str, ids: &[String], t
 }
 
 // ------------------------------------------------------------ calls
+
+/// The own ids of the org's enabled hubs, as far as their `/healthz` was read: what a K18 mention's hub part is
+/// sized against. Read from memory alone.
+#[nolog]
+pub(crate) fn org_hub_ids(engine: &Engine, org_id: i64) -> Vec<String> {
+    let parts = engine.net.parts.load_full();
+    let Some(p) = parts.iter().find(|p| p.org_id == org_id) else {
+        return Vec::new();
+    };
+    p.hubs.iter().filter_map(|(id, _)| engine.net.presence.hub_id_read(org_id, id)).collect()
+}
 
 /// The largest answer the engine reads from a feed route: a read page holds at most `max_feed_history` posts (256 by
 /// default, A8), each with a preview of at most 20,000 characters (P1) and its files and reactions.
