@@ -244,12 +244,15 @@ const PRESENTATION_CSP = "default-src 'none'; img-src data: blob:; media-src dat
  *    from the parent and replaces the sheet: the page is not reloaded.
  *  - Its place across an update (USER 2026-12-17 md00d30e6a57c, "make sure the
  *    scroll position is kept roughly when possible"): an update reloads the same
- *    frame with the new srcdoc, and the frame's window name outlives that. On
- *    pagehide the frame writes there the last heading at or above its top, how
- *    far past it, and its relative position; after the next load it scrolls back
- *    (canvas/scrollanchor.ts is the markdown reader's same rule) and gives the
- *    name back empty. Nothing goes to the parent: the app still listens to none
- *    of it. A name the frame did not write is left alone.
+ *    frame with the new srcdoc, and the frame's window name outlives that
+ *    (measured in Chromium 152, Electron 44: a name set while the page is shown
+ *    survives a srcdoc change; one set in pagehide does not). Shortly after each
+ *    scroll the frame writes there the last heading at or above its top, how far
+ *    past it, and its relative position; the next document reads it before the
+ *    author's scripts run, which see the name empty, and after its load scrolls
+ *    back (canvas/scrollanchor.ts is the markdown reader's same rule) and writes
+ *    its place again. Nothing goes to the parent: the app still listens to none
+ *    of it. A name the page set itself is never overwritten.
  *  - Fit width: content wider than the frame is scaled down to the frame's
  *    width by CSS zoom on the root, measured unzoomed, and fitted again on
  *    resize, load and structural changes. The setting arrives only by a
@@ -274,13 +277,15 @@ const FRAME_SCRIPT = "(()=>{'use strict';let fit=__FIT__;const root=document.doc
   + "{childList:true,subtree:true,attributes:true,attributeFilter:['class','hidden','open','width','height']})});"
   + "const KEY='orgtree-presentation-place:',H='h1,h2,h3,h4,h5,h6',S=()=>document.scrollingElement||root,"
   + "T=h=>(h.textContent||'').trim(),M=s=>Math.max(0,s.scrollHeight-s.clientHeight);"
-  + "addEventListener('pagehide',()=>{const s=S(),m=M(s),a={h:null,n:0,p:0,r:m>0?s.scrollTop/m:0,t:s.scrollTop<=0},seen={};"
+  + "const save=()=>{if(typeof name!=='string'||(name!==''&&!name.startsWith(KEY)))return;"
+  + "const s=S(),m=M(s),a={h:null,n:0,p:0,r:m>0?s.scrollTop/m:0,t:s.scrollTop<=0},seen={};"
   + "for(const h of document.querySelectorAll(H)){const t=T(h),n=seen[t]||0;seen[t]=n+1;const y=h.getBoundingClientRect().top;"
-  + "if(y>1)break;if(t){a.h=t;a.n=n;a.p=-y}}try{name=KEY+JSON.stringify(a)}catch{}});"
-  + "if(typeof name==='string'&&name.startsWith(KEY)){let a=null;try{a=JSON.parse(name.slice(KEY.length))}catch{}name='';"
-  + "if(a)addEventListener('load',()=>{apply();const s=S();if(a.t){s.scrollTop=0;return}if(typeof a.h==='string'){let n=0;"
-  + "for(const h of document.querySelectorAll(H)){if(T(h)!==a.h||n++<a.n)continue;s.scrollTop+=h.getBoundingClientRect().top+a.p;return}}"
-  + "s.scrollTop=a.r*M(s)})}})()"
+  + "if(y>1)break;if(t){a.h=t;a.n=n;a.p=-y}}try{name=KEY+JSON.stringify(a)}catch{}};"
+  + "let pend=0;addEventListener('scroll',()=>{if(!pend)pend=setTimeout(()=>{pend=0;save()},150)},true);"
+  + "let a=null;if(typeof name==='string'&&name.startsWith(KEY)){try{a=JSON.parse(name.slice(KEY.length))}catch{}name=''}"
+  + "addEventListener('load',()=>{if(!a)return;apply();const s=S(),done=()=>{a=null;save()};if(a.t){s.scrollTop=0;done();return}"
+  + "if(typeof a.h==='string'){let n=0;for(const h of document.querySelectorAll(H)){if(T(h)!==a.h||n++<a.n)continue;"
+  + "s.scrollTop+=h.getBoundingClientRect().top+a.p;done();return}}s.scrollTop=a.r*M(s);done()})})()"
 
 /** Where the author's leading doctype ends (0 without one), after leading
  *  whitespace and comments. A linear scan: a backtracking pattern over
