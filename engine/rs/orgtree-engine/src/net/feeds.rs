@@ -739,6 +739,21 @@ pub(crate) async fn resolve(engine: &Engine, org_id: i64, h: &Hub, slug: &str) -
     }
 }
 
+/// Feed news on the poll (A6), opt-in (`feeds: {address: cursor}`). Returns the members asked, as (org, hub row,
+/// address), for `heard`.
+#[logged]
+pub(crate) async fn attach_poll(engine: &Engine, members: &[(super::Part, String)], addr: &str, ask: &mut Option<Value>) -> Vec<(i64, String, String)> {
+    let _ = (engine, members, addr, ask);
+    Vec::new()
+}
+
+/// The feed news a poll answered for the members asked. True when there is more at once.
+#[logged]
+pub(crate) async fn heard(engine: &Engine, data: &Value, asked: &[(i64, String, String)]) -> bool {
+    let _ = (engine, data, asked);
+    false
+}
+
 /// The largest answer the engine reads from a feed route: a read page holds at most `max_feed_history` posts (256 by
 /// default, A8), each with a preview of at most 20,000 characters (P1) and its files and reactions.
 pub(crate) const MAX_ANSWER_BYTES: usize = 32 << 20;
@@ -834,3 +849,5 @@ mod call_tests;
 mod unreadable_tests;
 #[cfg(test)]
 pub(crate) mod fake_hub;
+#[cfg(test)]
+mod news_tests;
