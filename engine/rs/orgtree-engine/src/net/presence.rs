@@ -606,6 +606,7 @@ pub(crate) fn after_features(began: Option<(Features, Instant)>, current: Option
 #[nolog]
 pub(crate) fn features_of(health: &Value) -> Features {
     let lists = |name: &str| health["features"].as_array().is_some_and(|f| f.iter().any(|x| x == name));
+    let feeds = lists("feeds");
     Features {
         last_active: lists("last_active"),
         threads: lists("threads"),
@@ -614,16 +615,15 @@ pub(crate) fn features_of(health: &Value) -> Features {
         reactions: lists("reactions"),
         cancel_send: lists("cancel_send"),
         offline: lists("offline"),
-        feeds: false,
-        max_feed_history: None,
+        feeds,
+        max_feed_history: if feeds { health["max_feed_history"].as_u64().filter(|n| *n > 0).and_then(|n| u32::try_from(n).ok()) } else { None },
     }
 }
 
 /// The hub's own id in its `/healthz` answer.
 #[nolog]
 pub(crate) fn hub_id_of(health: &Value) -> Option<String> {
-    let _ = health;
-    None
+    health["hub_id"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
 }
 
 /// Is what a hub just said of its features news to the feed: read now, and not what was known before?
