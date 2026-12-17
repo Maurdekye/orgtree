@@ -164,6 +164,415 @@ pub async fn may_subscribe(e: &Arc<Engine>, org: i64) -> Result<Vec<String>> {
     Ok(Vec::new())
 }
 
+// ---- The rest of the fixed interface (c1-interface-draft.md section 2). Until the core lands these refuse with
+// `not_yet`, so the tool (C2) and the desktop (C3) build against the real names and shapes now.
+
+pub use crate::profile_pictures::wire::{PictureMeta, PictureRecord};
+use chrono::{DateTime, Utc};
+
+/// The refusal of an operation whose core is not built yet in this engine.
+#[nolog]
+fn not_yet(what: &str) -> anyhow::Error {
+    crate::domain::user_err(crate::domain::UserError::Unprocessable, format!("feeds: {what} is not built yet in this engine"))
+}
+
+/// This agent's subscription to a feed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Off,
+    Wakeful,
+    Passive,
+}
+
+/// An unread count: exact, or reported unavailable, never guessed (lead Q1, 2026-12-17 mce2de160aaa3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unread {
+    Exact(u64),
+    Unavailable(String),
+}
+
+/// What the org knows of one hub's feeds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HubSupport {
+    pub hub: String,
+    pub hub_id: Option<String>,
+    /// None: the hub's features were not read yet
+    pub feeds: Option<bool>,
+    pub max_feed_history: Option<u32>,
+    pub why: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ListArgs {
+    pub q: Option<String>,
+    pub mine: bool,
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct FeedItem {
+    pub feed: FeedRef,
+    pub name: Option<String>,
+    pub name_by: Option<String>,
+    pub name_at: Option<DateTime<Utc>>,
+    pub picture: Option<PictureMeta>,
+    /// this agent's
+    pub mode: Mode,
+    /// this agent's own unread count
+    pub unread: Unread,
+}
+
+#[derive(Clone, Debug)]
+pub struct FeedList {
+    pub items: Vec<FeedItem>,
+    pub next: Option<String>,
+    pub hubs: Vec<HubSupport>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ReadArgs {
+    pub cursor: Option<String>,
+    pub unread_only: bool,
+    pub limit: Option<u32>,
+    pub ours: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeedFile {
+    pub id: String,
+    pub name: String,
+    pub bytes: u64,
+    pub mime: String,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reaction {
+    pub emoji: String,
+    pub count: u32,
+    pub actors: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Post {
+    pub id: String,
+    pub seq: u64,
+    /// the sender's hub address
+    pub from: String,
+    pub author_ref: Option<String>,
+    pub at: DateTime<Utc>,
+    pub body: String,
+    /// Some: `body` is the 20,000-character preview of a longer text (P1); `body()` fetches it all
+    pub body_bytes: Option<u64>,
+    pub reply_to: Option<String>,
+    pub files: Vec<FeedFile>,
+    pub reactions: Vec<Reaction>,
+    /// this agent's state before this call (in a delivery: at intake); false in a `view`
+    pub read: bool,
+    /// sent by the org's own address on that hub
+    pub ours: bool,
+    /// the writing agent when ours and recorded; ours with None: "agent not recorded"
+    pub agent: Option<String>,
+    /// withdrawn (only the org's own removed posts keep their line, design 6.5)
+    pub removed: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ReadPage {
+    /// oldest first
+    pub posts: Vec<Post>,
+    /// the hub's shared count
+    pub more: u64,
+    /// this agent's own
+    pub more_unread: Unread,
+    /// exactly when a cursor was given
+    pub newer: Option<u64>,
+    pub newer_unread: Option<Unread>,
+    pub before_cursor: Option<String>,
+    /// left out, with `unread_cursor_why`, while the unread count is unavailable
+    pub unread_cursor: Option<String>,
+    pub unread_cursor_why: Option<String>,
+    /// the cap used
+    pub max_feed_history: u32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SubscribeArgs {
+    /// default true (A8)
+    pub unread_only: Option<bool>,
+    /// 0 allowed: no posts
+    pub limit: Option<u32>,
+    /// default true: wakeful
+    pub wake: Option<bool>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Subscribed {
+    pub page: ReadPage,
+    pub wake: bool,
+    pub was: Mode,
+    pub org_subscribed_now: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Unsubscribed {
+    pub was: Mode,
+    pub org_unsubscribed_now: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Subscriber {
+    pub from: String,
+    pub author_ref: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SubscribersPage {
+    pub items: Vec<Subscriber>,
+    pub count: u64,
+    pub next: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SendArgs {
+    /// the caller's retry key: the same op again replays
+    pub op: String,
+    pub body: String,
+    pub reply_to: Option<String>,
+    /// agent-readable local paths, already checked against the agent's folders by the caller
+    pub files: Vec<std::path::PathBuf>,
+    /// create_if_missing
+    pub create: bool,
+    /// the initial display name, on actual creation only
+    pub name: Option<String>,
+    pub return_unread: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct SendResult {
+    pub post_id: String,
+    pub seq: u64,
+    pub at: DateTime<Utc>,
+    pub created: bool,
+    pub duplicate: bool,
+    /// the AGENT's subscription; true: the four fields below are None
+    pub subscribed: bool,
+    pub unread: Option<Unread>,
+    pub posts: Option<Vec<Post>>,
+    pub more: Option<u64>,
+    pub more_unread: Option<Unread>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Named {
+    pub name: Option<String>,
+    pub by: String,
+    pub at: DateTime<Utc>,
+    pub duplicate: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ViewPage {
+    pub posts: Vec<Post>,
+    pub more: u64,
+    pub newer: Option<u64>,
+    pub before_cursor: Option<String>,
+}
+
+/// The mention and `to` form of a feed (K18), with the hub part sized against the org's connected hubs.
+#[logged]
+pub async fn ref_text(e: &Arc<Engine>, org: i64, f: &FeedRef) -> String {
+    let _ = (e, org);
+    format!("@feed:{}/{}", hub_part(&[], &f.hub_id), f.slug)
+}
+
+/// Which of the org's hubs a feed is on (section 2 of the interface).
+#[logged]
+pub async fn locate(e: &Arc<Engine>, org: i64, hub: Option<&str>, slug: &str, create: bool) -> Result<FeedRef> {
+    let _ = (e, org, hub, slug, create);
+    Err(not_yet("finding a feed"))
+}
+
+#[logged]
+pub async fn hubs(e: &Arc<Engine>, org: i64) -> Result<Vec<HubSupport>> {
+    let _ = (e, org);
+    Err(not_yet("the hubs' feed support"))
+}
+
+#[logged]
+pub async fn list(e: &Arc<Engine>, org: i64, agent_id: i64, a: ListArgs) -> Result<FeedList> {
+    let _ = (e, org, agent_id, a);
+    Err(not_yet("list"))
+}
+
+#[logged]
+pub async fn read(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, a: ReadArgs) -> Result<ReadPage> {
+    let _ = (e, org, agent_id, f, a);
+    Err(not_yet("read"))
+}
+
+#[logged]
+pub async fn cursor_before(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, seq: u64) -> Result<String> {
+    let _ = (e, org, agent_id, f, seq);
+    Err(not_yet("a cursor from a post"))
+}
+
+#[logged]
+pub async fn view(e: &Arc<Engine>, org: i64, f: &FeedRef, cursor: Option<String>, limit: Option<u32>) -> Result<ViewPage> {
+    let _ = (e, org, f, cursor, limit);
+    Err(not_yet("view"))
+}
+
+#[logged]
+pub async fn subscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor, agent_id: i64, f: &FeedRef, a: SubscribeArgs) -> Result<Subscribed> {
+    let _ = (e, org, by, agent_id, f, a);
+    Err(not_yet("subscribe"))
+}
+
+#[logged]
+pub async fn unsubscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor, agent_id: i64, f: &FeedRef) -> Result<Unsubscribed> {
+    let _ = (e, org, by, agent_id, f);
+    Err(not_yet("unsubscribe"))
+}
+
+#[logged]
+pub async fn subscribers(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, cursor: Option<String>, limit: Option<u32>) -> Result<SubscribersPage> {
+    let _ = (e, org, agent_id, f, cursor, limit);
+    Err(not_yet("subscribers"))
+}
+
+#[logged]
+pub async fn send(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, a: SendArgs) -> Result<SendResult> {
+    let _ = (e, org, agent_id, f, a);
+    Err(not_yet("posting"))
+}
+
+#[logged]
+pub async fn remove(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, post_id: &str, op: &str) -> Result<()> {
+    let _ = (e, org, agent_id, f, post_id, op);
+    Err(not_yet("remove"))
+}
+
+#[logged]
+#[allow(clippy::too_many_arguments)]
+pub async fn react(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, post_id: &str, add: bool, emoji: &str, op: &str) -> Result<Vec<Reaction>> {
+    let _ = (e, org, agent_id, f, post_id, add, emoji, op);
+    Err(not_yet("reactions"))
+}
+
+#[logged]
+pub async fn set_name(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, name: Option<&str>, op: &str) -> Result<Named> {
+    let _ = (e, org, agent_id, f, name, op);
+    Err(not_yet("the display name"))
+}
+
+/// `png` None clears the picture.
+#[nolog]
+pub async fn set_picture(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, png: Option<Vec<u8>>, op: &str) -> Result<PictureMeta> {
+    let _ = (e, org, agent_id, f, png, op);
+    Err(not_yet("the picture"))
+}
+
+/// `agent_id` None: the desktop.
+#[nolog]
+pub async fn picture(e: &Arc<Engine>, org: i64, agent_id: Option<i64>, f: &FeedRef) -> Result<Option<PictureRecord>> {
+    let _ = (e, org, agent_id, f);
+    Err(not_yet("the picture"))
+}
+
+#[logged]
+pub async fn fetch_file(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, post_id: &str, file_id: &str) -> Result<std::path::PathBuf> {
+    let _ = (e, org, agent_id, f, post_id, file_id);
+    Err(not_yet("fetching a file"))
+}
+
+/// The whole text of a long post (P1). Marks nothing. `agent_id` None: the desktop.
+#[nolog]
+pub async fn body(e: &Arc<Engine>, org: i64, agent_id: Option<i64>, f: &FeedRef, post_id: &str) -> Result<String> {
+    let _ = (e, org, agent_id, f, post_id);
+    Err(not_yet("a long post's text"))
+}
+
+// ---- The delivery outbox (interface section 3): intake writes it, the digests (C2) take from it.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    Post,
+    Reply,
+}
+
+#[derive(Clone, Debug)]
+pub struct Delivery {
+    pub id: i64,
+    pub agent_id: i64,
+    pub feed: FeedRef,
+    pub feed_name: Option<String>,
+    pub why: Why,
+    pub wake: bool,
+    pub post: Post,
+}
+
+#[derive(Clone, Debug)]
+pub struct PendingFeed {
+    pub feed: FeedRef,
+    pub feed_name: Option<String>,
+    pub count: u64,
+    pub through_row: i64,
+    pub wakes: bool,
+}
+
+/// Agents with pending deliveries, paged by agent id.
+#[logged]
+pub async fn pending_agents<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64, after: Option<i64>, limit: i64) -> Result<Vec<i64>> {
+    let _ = (c, org, after, limit);
+    Ok(Vec::new())
+}
+
+/// One agent's feeds with pending rows.
+#[logged]
+pub async fn pending_feeds(tx: &tokio_postgres::Transaction<'_>, org: i64, agent_id: i64) -> Result<Vec<PendingFeed>> {
+    let _ = (tx, org, agent_id);
+    Ok(Vec::new())
+}
+
+/// The newest `limit` pending rows of one agent and feed, NEWEST FIRST, up to `through_row`.
+#[logged]
+pub async fn pending_for_feed(tx: &tokio_postgres::Transaction<'_>, org: i64, agent_id: i64, f: &FeedRef, through_row: i64, limit: i64) -> Result<Vec<Delivery>> {
+    let _ = (tx, org, agent_id, f, through_row, limit);
+    Ok(Vec::new())
+}
+
+/// Marks every pending row of that agent and feed up to `through_row` taken.
+#[logged]
+pub async fn take_feed(tx: &tokio_postgres::Transaction<'_>, org: i64, agent_id: i64, f: &FeedRef, through_row: i64) -> Result<u64> {
+    let _ = (tx, org, agent_id, f, through_row);
+    Ok(0)
+}
+
+/// The recheck at delivery. Post: the right and the agent's subscription stand. Reply: the right stands and the
+/// org is still subscribed.
+#[logged]
+pub async fn may_receive<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64, agent_id: i64, d: &Delivery) -> Result<bool> {
+    let _ = (c, org, agent_id, d);
+    Ok(false)
+}
+
+/// The posts a digest showed count as read for that agent (lead Q3). Exact ids; no hole is bridged.
+#[logged]
+pub async fn mark_delivered(tx: &tokio_postgres::Transaction<'_>, org: i64, agent_id: i64, f: &FeedRef, post_ids: &[String]) -> Result<()> {
+    let _ = (tx, org, agent_id, f, post_ids);
+    Err(not_yet("marking a digest read"))
+}
+
+/// Retired or deleted nodes: their subscriptions end (called beside `hub_thread_ops::nodes_gone`). Returns what
+/// ended, for the events after commit.
+#[logged]
+pub async fn nodes_gone(tx: &tokio_postgres::Transaction<'_>, org: i64, ids: &[i64]) -> Result<Vec<(i64, FeedRef)>> {
+    let _ = (tx, org, ids);
+    Ok(Vec::new())
+}
+
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
