@@ -32,7 +32,7 @@ import { objectNavProps } from './objectnav'
 import { mailLinkProps } from './mailidentity'
 import { threadKey } from './hubthreads'
 import { useEffect, useRef } from 'react'
-import { isMessageRef, projectFormPlain, refChipTitle, resolveRef, refToken, scanInlineMentions } from './reflinks'
+import { feedOffTitle, isMessageRef, projectFormPlain, refChipTitle, resolveRef, refToken, scanInlineMentions } from './reflinks'
 import type { RefOutcome, RefWorld, ResolvedRef } from './reflinks'
 import { ticketFlare } from './docketstatus'
 import { parseRef, scanRefs, splitRefs } from './workrefs'
@@ -183,7 +183,7 @@ function chipEl(doc: Document, r: ResolvedRef,
   if (r.ref.kind === 'feed') {
     const el = doc.createElement('span')
     el.className = cls + ' feed-chip feed-chip-off'
-    el.title = r.why
+    el.title = feedOffTitle(r)
     el.setAttribute(TOK, r.token)
     el.setAttribute(OUT, r.outcome)
     el.setAttribute(SIG, chipSig(r, false))
