@@ -138,7 +138,7 @@ pub fn render(feed: &str, name: Option<&str>, sel: &Selection, cursor: &str) -> 
         None => format!("#{slug}"),
     };
     let mut out = format!("Feed {title} ({feed}) · {posts}");
-    if sel.counted > 0 {
+    if sel.counted > 0 && !sel.shown.is_empty() {
         out.push_str(&format!(", the newest {} shown", sel.shown.len()));
     }
     for p in &sel.shown {
@@ -290,6 +290,8 @@ async fn digest_agent(engine: &std::sync::Arc<crate::engine::Engine>, org: i64, 
         let extra = serde_json::json!({
             "hub": pf.feed.hub, "hub_id": pf.feed.hub_id, "slug": pf.feed.slug, "key": key,
             "shown": sel.shown, "total": total,
+            // what a rewrite after a withdrawal needs without asking anything outside its transaction (K42)
+            "feed": feed, "name": pf.feed_name, "cursor": cursor,
         });
         match &waiting {
             Some(w) => {
@@ -327,7 +329,36 @@ async fn digest_agent(engine: &std::sync::Arc<crate::engine::Engine>, org: i64, 
 /// A post of `f` was withdrawn (lead K42): take it out of every waiting digest that shows it, on the intake's
 /// transaction (C1 calls it from the `Removed` arm and the reconcile after a reset).
 pub async fn withdrawn(tx: &tokio_postgres::Transaction<'_>, org: i64, f: &crate::domain::hub_feeds::FeedRef, post_id: &str) -> anyhow::Result<()> {
-    let _ = (tx, org, f, post_id);
+    // only digests still waiting: one that reached a turn is never changed (`state` moves on at delivery)
+    let rows = tx
+        .query(
+            "SELECT id, extra->'feed_digest' FROM ot.mail
+              WHERE org_id = $1 AND kind = 'feed' AND state = 'pending' AND extra->'feed_digest'->>'key' = $2
+                AND extra->'feed_digest'->'shown' @> jsonb_build_array(jsonb_build_object('id', $3::text))
+              FOR UPDATE",
+            &[&org, &digest_key(f), &post_id],
+        )
+        .await?;
+    for r in rows {
+        let id: i64 = r.get(0);
+        let mut d: serde_json::Value = r.get(1);
+        let shown: Vec<DigestPost> = serde_json::from_value(d["shown"].clone()).unwrap_or_default();
+        let kept: Vec<DigestPost> = shown.into_iter().filter(|p| p.id != post_id).collect();
+        let total = d["total"].as_u64().unwrap_or(0).saturating_sub(1);
+        if kept.is_empty() && total == 0 {
+            tx.execute("DELETE FROM ot.mail WHERE id = $1 AND state = 'pending'", &[&id]).await?;
+            continue;
+        }
+        // the same digest without the post's block: the shown posts stay as they were cut, the count drops by one,
+        // and the closing read call keeps its cursor (nothing below it moved)
+        let counted = total.saturating_sub(kept.len() as u64);
+        let feed = d["feed"].as_str().map(str::to_owned).unwrap_or_else(|| format!("@feed:{}/{}", f.hub_id.get(..8).unwrap_or(&f.hub_id), f.slug));
+        let cursor = d["cursor"].as_str().unwrap_or("").to_owned();
+        let body = render(&feed, d["name"].as_str(), &Selection { shown: kept.clone(), counted }, &cursor);
+        d["shown"] = serde_json::json!(kept);
+        d["total"] = serde_json::json!(total);
+        tx.execute("UPDATE ot.mail SET body = $2, extra = jsonb_set(extra, '{feed_digest}', $3::jsonb) WHERE id = $1", &[&id, &body, &d]).await?;
+    }
     Ok(())
 }
 
