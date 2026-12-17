@@ -573,7 +573,19 @@ pub async fn nodes_gone(tx: &tokio_postgres::Transaction<'_>, org: i64, ids: &[i
     Ok(Vec::new())
 }
 
+// ---- What the desktop reads (interface section 5).
+
+/// The org's feed rows for the pushed record (`org_inbox.feeds`, interface 5.1): every feed the org uses, newest
+/// activity first, at most 500.
+#[logged]
+pub async fn desktop_rows<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64) -> Result<serde_json::Value> {
+    let _ = (c, org);
+    Ok(json!([]))
+}
+
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod rights_tests;
+#[cfg(test)]
+mod desktop_tests;
