@@ -53,8 +53,12 @@ pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: 
     let mut holders: Vec<(i64, bool, i64)> = Vec::new();
     for s in &subs {
         let agent: i64 = s.get(0);
-        if hub_feeds::right_on(e, tx, cx.org, agent).await? == Some(Right::Holder) {
-            holders.push((agent, s.get(1), s.get(2)));
+        match hub_feeds::standing(e, tx, cx.org, agent).await? {
+            hub_feeds::Standing::Has(Some(Right::Holder)) => holders.push((agent, s.get(1), s.get(2))),
+            // the org's gates end nothing (K37)
+            hub_feeds::Standing::Gated => {}
+            // a lost holder's right ends its subscriptions, every feed's (K37)
+            hub_feeds::Standing::Has(_) => out.ended.extend(hub_feeds::end_lost(tx, cx.org, agent).await?.into_iter().map(|f| (agent, f))),
         }
     }
     let org_wakes = holders.iter().any(|h| h.1);
@@ -241,6 +245,7 @@ pub(crate) async fn drain(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Re
     let h = feeds::hub(e, org, &hub_row).await?;
     let cx = Ctx { org, hub: hub_row.clone(), addr: h.address().to_string() };
     let mut meta = false;
+    let mut ended: Vec<(i64, hub_feeds::FeedRef)> = Vec::new();
     // the database time a reset's rebuild began (a rebuild interrupted earlier starts again from the boundary)
     let mut rebuild: Option<DateTime<Utc>> = None;
     let mut again = 0u32;
@@ -332,9 +337,13 @@ pub(crate) async fn drain(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Re
         out.pages += 1;
         out.rows += applied.rows;
         meta |= applied.meta;
+        ended.extend(applied.ended);
         if done {
             break;
         }
+    }
+    for (agent, f) in &ended {
+        crate::domain::hub_feed_events::unsubscribed(e, org, *agent, f, hub_feeds::RIGHT_LOST).await;
     }
     if out.rows > 0 {
         crate::domain::hub_feed_digests::pending(e, org).await?;

@@ -173,6 +173,31 @@ pub async fn right(e: &Arc<Engine>, org: i64, agent_id: i64) -> Result<Option<Ri
 /// defaults, from memory.
 #[logged]
 pub async fn right_on<C: tokio_postgres::GenericClient + Sync>(e: &Engine, c: &C, org: i64, agent_id: i64) -> Result<Option<Right>> {
+    Ok(match standing(e, c, org, agent_id).await? {
+        Standing::Gated => None,
+        Standing::Has(r) => r,
+    })
+}
+
+/// An agent's standing for feeds: the org's own gates are shut (a closed org mailbox, the kill switch: they hold or
+/// drop as for mail and end nothing, K37), or the agent's right (None: none at all).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Standing {
+    Gated,
+    Has(Option<Right>),
+}
+
+#[logged]
+pub(crate) async fn standing<C: tokio_postgres::GenericClient + Sync>(e: &Engine, c: &C, org: i64, agent_id: i64) -> Result<Standing> {
+    let Some(multi) = gates(e, c, org).await? else {
+        return Ok(Standing::Gated);
+    };
+    Ok(Standing::Has(right_with(c, org, agent_id, multi).await?))
+}
+
+/// The right with the org's gates open and its holder mode read.
+#[logged]
+async fn right_with<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64, agent_id: i64, multi: bool) -> Result<Option<Right>> {
     let Some(a) = c
         .query_opt("SELECT name, ot.outside_top_level(id) FROM ot.agents WHERE id = $1 AND org_id = $2 AND state = 'live' AND kind = 'agent'", &[&agent_id, &org])
         .await?
@@ -180,9 +205,6 @@ pub async fn right_on<C: tokio_postgres::GenericClient + Sync>(e: &Engine, c: &C
         return Ok(None);
     };
     let (name, top): (String, bool) = (a.get(0), a.get::<_, Option<bool>>(1).unwrap_or(false));
-    let Some(multi) = gates(e, c, org).await? else {
-        return Ok(None);
-    };
     // which kind of right it is: a holder of the org mailbox, or a top-level agent while nobody else holds it (an
     // outside send would make it the holder); a weak link, or a top-level agent beside another holder, sends as a
     // weak link
@@ -216,7 +238,23 @@ async fn gates<C: tokio_postgres::GenericClient + Sync>(e: &Engine, c: &C, org: 
 /// The right a call needs, or the coded refusal naming what is missing (HTTP 403, `code: "feed_right"`).
 #[logged]
 pub async fn require(e: &Arc<Engine>, org: i64, agent_id: i64, need: Need) -> Result<Right> {
-    let has = right(e, org, agent_id).await?;
+    let has = {
+        let mut c = e.db.get().await?;
+        let tx = c.transaction().await?;
+        let s = standing(e, &tx, org, agent_id).await?;
+        let ended = match s {
+            Standing::Has(r) if r != Some(Right::Holder) => end_lost(&tx, org, agent_id).await?,
+            _ => Vec::new(),
+        };
+        tx.commit().await?;
+        for f in &ended {
+            crate::domain::hub_feed_events::unsubscribed(e, org, agent_id, f, RIGHT_LOST).await;
+        }
+        match s {
+            Standing::Gated => None,
+            Standing::Has(r) => r,
+        }
+    };
     match (has, need) {
         (Some(Right::Holder), _) => Ok(Right::Holder),
         (Some(Right::Weak), Need::Inspect | Need::Write | Need::React) => Ok(Right::Weak),
@@ -976,9 +1014,17 @@ pub async fn take_feed(tx: &tokio_postgres::Transaction<'_>, org: i64, agent_id:
 /// subscription (design 6.3), so one whose right weakened receives nothing through it.
 #[logged]
 pub async fn may_receive<C: tokio_postgres::GenericClient + Sync>(e: &Engine, c: &C, org: i64, agent_id: i64, d: &Delivery, ended: &mut Vec<FeedRef>) -> Result<bool> {
-    let _ = &ended;
-    let Some(has) = right_on(e, c, org, agent_id).await? else {
-        return Ok(false);
+    let has = match standing(e, c, org, agent_id).await? {
+        Standing::Gated => return Ok(false),
+        Standing::Has(r) => {
+            if r != Some(Right::Holder) {
+                ended.extend(end_lost(c, org, agent_id).await?);
+            }
+            match r {
+                Some(r) => r,
+                None => return Ok(false),
+            }
+        }
     };
     let Some(feed) = feed_row(c, org, &d.feed).await? else {
         return Ok(false);
@@ -1050,16 +1096,33 @@ pub async fn mark_delivered(tx: &tokio_postgres::Transaction<'_>, org: i64, agen
 /// drops them.
 #[logged]
 pub async fn nodes_gone(tx: &tokio_postgres::Transaction<'_>, org: i64, ids: &[i64]) -> Result<Vec<(i64, FeedRef)>> {
+    end_subs(tx, org, ids, "retired").await
+}
+
+/// `ended_why` (and the event's `why`) of a subscription whose agent lost the holder's right (K37).
+pub const RIGHT_LOST: &str = "right lost";
+
+/// K37 (lead mdc938adaad71): an agent that no longer has the holder's right is unsubscribed from every feed, as a
+/// retired one is; the org's subscription leaves with its last agent. A right that comes back restores nothing.
+/// Returns the feeds that ended, for the events after commit.
+#[logged]
+pub(crate) async fn end_lost<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64, agent_id: i64) -> Result<Vec<FeedRef>> {
+    Ok(end_subs(c, org, &[agent_id], RIGHT_LOST).await?.into_iter().map(|(_, f)| f).collect())
+}
+
+/// Ends these agents' live subscriptions with `why`, and queues the org's leaving for a feed left with none.
+#[logged]
+async fn end_subs<C: tokio_postgres::GenericClient + Sync>(tx: &C, org: i64, ids: &[i64], why: &str) -> Result<Vec<(i64, FeedRef)>> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
     let ended = tx
         .query(
-            "UPDATE ot.hub_feed_agent_subs s SET ended_at = now(), ended_why = 'retired'
+            "UPDATE ot.hub_feed_agent_subs s SET ended_at = now(), ended_why = $3
                FROM ot.hub_feeds f
               WHERE s.org_id = $1 AND s.agent_id = ANY($2) AND s.ended_at IS NULL AND f.id = s.feed_id
              RETURNING s.agent_id, f.id, f.hub, coalesce(f.hub_id, ''), f.slug",
-            &[&org, &ids],
+            &[&org, &ids, &why],
         )
         .await?;
     let mut feeds: Vec<i64> = ended.iter().map(|r| r.get(1)).collect();
