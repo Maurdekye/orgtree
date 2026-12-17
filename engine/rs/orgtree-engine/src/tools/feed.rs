@@ -31,6 +31,27 @@ fn fields(action: &str) -> Option<&'static [&'static str]> {
     })
 }
 
+/// The right an agent's action needs (lead K41, design 6.3), checked before any feed is named to the engine, looked
+/// up on a hub or read from the store. `unsubscribe` itself needs none, but an agent with neither right has no
+/// subscription left (K37: the check ends them), so it gets the same refusal as everything else and learns nothing.
+#[nolog]
+fn need_of(action: &str) -> feeds::Need {
+    match action {
+        "subscribe" => feeds::Need::Subscribe,
+        "remove" | "name" | "picture" => feeds::Need::Write,
+        _ => feeds::Need::Inspect,
+    }
+}
+
+/// Whether the agent holds `need`: false on the `feed_right` refusal, any other failure passed on.
+async fn holds(engine: &Arc<Engine>, caller: &Caller, need: feeds::Need) -> Result<bool> {
+    match feeds::require(engine, caller.org_id, caller.agent_id, need).await {
+        Ok(_) => Ok(true),
+        Err(e) if e.downcast_ref::<crate::domain::undo::Coded>().is_some_and(|c| c.code == "feed_right") => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 const ACTIONS: &str = "list, read, fetch, subscribe, unsubscribe, subscribers, remove, name or picture";
 
 /// What an agent reads when its own unread count can't be told exactly yet (lead 2026-12-17, wording given).
@@ -199,6 +220,8 @@ pub async fn run(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Result<
     if !extra.is_empty() {
         crate::refuse!(BadRequest, "{action} takes {}; not {}", allowed.join(", "), extra.join(", "));
     }
+    // the right first, whatever is named (K41); each operation checks it again for itself
+    feeds::require(engine, caller.org_id, caller.agent_id, need_of(action)).await?;
     let org = caller.org_id;
     let me = caller.agent_id;
     let by = Actor::Agent { id: me, name: caller.name.clone() };
@@ -357,6 +380,10 @@ pub(crate) async fn refuse_post_id_elsewhere(engine: &Arc<Engine>, caller: &Call
     if id.is_empty() || id.starts_with('m') || id.starts_with("oi") || id.len() > 200 {
         return Ok(());
     }
+    // nothing about the org's feeds for an agent that may not read them (K41): its mail goes on as it asked
+    if !holds(engine, caller, feeds::Need::Inspect).await? {
+        return Ok(());
+    }
     let client = engine.db.get().await?;
     let row = client
         .query_opt(
@@ -433,6 +460,8 @@ pub(crate) fn post_shape(args: &Value, force_notice: bool) -> Result<PostShape> 
 /// `args` is the flat form. Rights, the hub and the unread recount are `hub_feeds::send` (C1).
 #[logged]
 pub(crate) async fn post(engine: &Arc<Engine>, caller: &Caller, args: &Value, force_notice: bool) -> Result<Done> {
+    // the right first, before the digest lookup and before any hub is asked (K41)
+    feeds::require(engine, caller.org_id, caller.agent_id, feeds::Need::Write).await?;
     let PostShape { to, reply_to, create, return_unread } = post_shape(args, force_notice)?;
     let org = caller.org_id;
     let me = caller.agent_id;
@@ -501,6 +530,8 @@ pub(crate) async fn post(engine: &Arc<Engine>, caller: &Caller, args: &Value, fo
 /// (design 6.3); rights and the hub's limits are `hub_feeds::react` (C1). A reaction in a feed notifies nobody.
 #[logged]
 pub(crate) async fn react(engine: &Arc<Engine>, caller: &Caller, feed: &Value, post: &str, emoji: &str, remove: bool) -> Result<Done> {
+    // the right first, whatever is named (K41)
+    feeds::require(engine, caller.org_id, caller.agent_id, feeds::Need::React).await?;
     let Some(raw) = feed.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
         crate::refuse!(BadRequest, "feed must be @feed:<hub>/<slug>, with message_id the post's id");
     };

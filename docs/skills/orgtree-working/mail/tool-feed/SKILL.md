@@ -24,7 +24,7 @@ The rights are the ones you have for outside contacts; there is no separate righ
 | A top-level agent | As a holder when the org has no other holder, otherwise as a weak link | As that | Yes |
 | Any other agent | No | No | No |
 
-A thread link or a job from a project's queue gives nothing in a feed. Reacting with [orgtree_react](../tool-react/SKILL.md) needs both reading and posting. The org's own gates apply as for outside mail: a closed mailbox, lockdown, blocks, the kill switch and Org Do not disturb. Rights are checked again on every call, when a digest is delivered and when a file is opened, so a right taken away stops working at once. An agent without the right is refused with the right that is missing.
+A thread link or a job from a project's queue gives nothing in a feed. Reacting with [orgtree_react](../tool-react/SKILL.md) needs both reading and posting. The org's own gates apply as for outside mail: a closed mailbox, lockdown, blocks, the kill switch and Org Do not disturb. Rights are checked again on every call, when a digest is delivered and when a file is opened, so a right taken away stops working at once. An agent without the right is refused with the right that is missing, before any feed is looked up: the refusal is the same whatever feed it names, one that exists or not.
 
 ## Naming a feed
 
