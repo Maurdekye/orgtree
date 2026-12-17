@@ -46,12 +46,11 @@ async fn an_agent_without_a_right_learns_nothing_about_any_feed_and_no_hub_is_as
     for list in [json!({ "action": "list" }), json!({ "action": "list", "q": "bu" })] {
         seen.insert(right_refusal(&format!("{list}"), run(&w.e, &worker, &list).await));
     }
-    for name in [format!("@feed:{short}/build"), "build".to_string(), format!("@feed:{short}/ghost"), "ghost".to_string()] {
+    for name in [format!("@feed:{short}/build"), "@feed:build".to_string(), format!("@feed:{short}/ghost"), "@feed:ghost".to_string()] {
         for args in [
             json!({ "action": "read", "feed": name }),
             json!({ "action": "fetch", "feed": name, "post": "p3", "file": "f1" }),
             json!({ "action": "subscribe", "feed": name }),
-            json!({ "action": "unsubscribe", "feed": name }),
             json!({ "action": "subscribers", "feed": name }),
             json!({ "action": "remove", "feed": name, "post": "p3" }),
             json!({ "action": "name", "feed": name, "name": "Build news" }),
@@ -59,7 +58,10 @@ async fn an_agent_without_a_right_learns_nothing_about_any_feed_and_no_hub_is_as
         ] {
             seen.insert(right_refusal(&format!("{args}"), run(&w.e, &worker, &args).await));
         }
-        let to = if name.starts_with("@feed:") { name.clone() } else { format!("@feed:{name}") };
+        let to = name.clone();
+        // leaving needs no right and asks no hub: the agent's own subscriptions are looked up in the store only
+        let left = run(&w.e, &worker, &json!({ "action": "unsubscribe", "feed": name })).await.expect("unsubscribe needs no right");
+        assert!(format!("{left:?}").contains(&format!("You were not subscribed to {name}; nothing changed.")), "{left:?}");
         seen.insert(right_refusal("a post", post(&w.e, &worker, &json!({ "to": to, "body": "hello" }), false).await));
         seen.insert(right_refusal("a reply to a stored post", post(&w.e, &worker, &json!({ "to": to, "body": "hi", "reply_to": "p3" }), false).await));
         seen.insert(right_refusal("a reaction", react(&w.e, &worker, &json!(to), "p3", "👍", false).await));
