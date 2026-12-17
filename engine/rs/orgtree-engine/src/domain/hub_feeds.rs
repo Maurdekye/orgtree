@@ -1841,6 +1841,13 @@ pub async fn picture(e: &Arc<Engine>, org: i64, agent_id: Option<i64>, f: &FeedR
 #[logged]
 pub async fn fetch_file(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, post_id: &str, file_id: &str) -> Result<std::path::PathBuf> {
     require(e, org, agent_id, Need::Inspect).await?;
+    kept_file(e, org, f, post_id, file_id).await
+}
+
+/// `fetch_file` without an agent: the desktop's download, for the org (the user as the actor). Returns the kept
+/// copy's path.
+#[logged]
+pub async fn kept_file(e: &Arc<Engine>, org: i64, f: &FeedRef, post_id: &str, file_id: &str) -> Result<std::path::PathBuf> {
     let Some(feed) = known(e, org, f).await? else {
         crate::refuse!(NotFound, "read #{} first: its posts and files are not known here yet", f.slug);
     };

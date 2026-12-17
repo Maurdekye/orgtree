@@ -283,13 +283,34 @@ pub async fn picture(State(e): State<Arc<Engine>>, Path(slug): Path<String>, Que
     }))
 }
 
-/// `GET /api/orgs/{slug}/org_inbox/feeds/file?hub&feed&post&file`: a post's file as a download.
+/// `GET /api/orgs/{slug}/org_inbox/feeds/file?hub&feed&post&file`: a post's file as a download (the org's kept
+/// copy, fetched once and checked), streamed, never rendered inline.
 #[logged]
 pub async fn file(State(e): State<Arc<Engine>>, Path(slug): Path<String>, Query(q): Query<FeedQuery>) -> ApiResult<Response> {
     let o = org(&e, &slug)?;
     orginbox::require_enabled(&e, o.id).await?;
-    let _ = (feed_of(&e, o.id, &q.hub, &q.feed)?, q.post, q.file);
-    Err(crate::domain::user_err(crate::domain::UserError::Unprocessable, "feeds: downloading a post's file is not built yet in this engine").into())
+    let f = feed_of(&e, o.id, &q.hub, &q.feed)?;
+    let (Some(post), Some(file)) = (q.post.as_deref(), q.file.as_deref()) else {
+        return Err(crate::domain::user_err(crate::domain::UserError::BadRequest, "post and file are required").into());
+    };
+    let path = hub_feeds::kept_file(&e, o.id, &f, post, file).await?;
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
+    let opened = tokio::fs::File::open(&path).await.map_err(anyhow::Error::from)?;
+    let len = opened.metadata().await.map_err(anyhow::Error::from)?.len();
+    let body = axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(opened));
+    // the name quoted, with anything that could break the header (or isn't ASCII) replaced
+    let quoted: String = name.chars().map(|c| if c == '"' || c == '\\' || c.is_control() || !c.is_ascii() { '_' } else { c }).collect();
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{quoted}\"")),
+            (header::CONTENT_LENGTH, len.to_string()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            (header::CACHE_CONTROL, "private, no-store".to_string()),
+        ],
+        body,
+    )
+        .into_response())
 }
 
 #[cfg(test)]
