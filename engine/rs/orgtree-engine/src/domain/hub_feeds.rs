@@ -2154,3 +2154,5 @@ mod ops_tests;
 mod browse_tests;
 #[cfg(test)]
 mod picture_tests;
+#[cfg(test)]
+mod file_tests;
