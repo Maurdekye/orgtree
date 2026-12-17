@@ -28,7 +28,7 @@ async fn the_kill_switch_holds_the_rows_and_its_release_makes_one_digest() {
             .c
             .query_one(
                 "INSERT INTO ot.hub_feed_posts (feed_id, seq, post_id, from_addr, at, body, ours)
-                 VALUES ($1, $2, 'p' || $2::text, '@net:bob.1', now(), 'post ' || $2::text, false) RETURNING id",
+                 VALUES ($1, $2::bigint, 'p' || $2::bigint::text, '@net:bob.1', now(), 'post ' || $2::bigint::text, false) RETURNING id",
                 &[&feed, &seq],
             )
             .await
@@ -50,10 +50,14 @@ async fn the_kill_switch_holds_the_rows_and_its_release_makes_one_digest() {
     let (_sub, mut events) = crate::runtime::watchdogs::events::subscribe(&w.e, 991_001);
     w.c.execute("UPDATE ot.orgs SET killswitch = NULL WHERE id = $1", &[&w.org]).await.unwrap();
     pending_without_waking(&w.e, w.org).await.unwrap();
-    assert!(events.try_recv().is_err(), "no feed.post_waiting for posts that came under the kill switch");
+    // other events (mail, changes) may come; only the feed's own counts
+    let told = |rx: &mut tokio::sync::mpsc::Receiver<crate::runtime::watchdogs::events::Event>| {
+        std::iter::from_fn(|| rx.try_recv().ok()).filter(|e| e.name == crate::domain::hub_feed_events::POST_WAITING).count()
+    };
+    assert_eq!(told(&mut events), 0, "no feed.post_waiting for posts that came under the kill switch");
     // control: the same receiver does see the event when it is told
     crate::domain::hub_feed_events::post_waiting(&w.e, w.org, front, "@feed:96f6f426/build", 2);
-    assert_eq!(events.try_recv().expect("the control event arrives").name, crate::domain::hub_feed_events::POST_WAITING);
+    assert_eq!(told(&mut events), 1, "the control event arrives");
     let r = w.c.query_one("SELECT body, notice FROM ot.mail WHERE recipient_agent_id = $1 AND kind = 'feed'", &[&front]).await.expect("one digest after the release");
     let (body, notice): (String, bool) = (r.get(0), r.get(1));
     assert!(body.contains("2 new posts") && body.contains("id p1") && body.contains("id p2"), "{body}");
