@@ -185,11 +185,11 @@ test('§5 a cut post shows whole on request; opening the window at a feed select
   const view = el.querySelector<HTMLElement>('.org-feed-view')!
   assert.ok(view, 'opened at the feed')
   const cut = view.querySelector<HTMLElement>('.org-feed-post[data-post="p11"]')!
-  assert.equal(cut.querySelector('.org-feed-body')?.textContent?.length, 200)
+  assert.equal(cut.querySelector('.org-feed-body .md p')?.textContent?.length, 200)
   await inAct(async () => { cut.querySelector<HTMLElement>('.org-feed-whole')!.click() })
   await settle()
   assert.ok(asked.some(a => a.startsWith('/api/orgs/acme/org_inbox/feeds/body?') && a.includes('post=p11')))
-  assert.equal(cut.querySelector('.org-feed-body')?.textContent?.length, 90000)
+  assert.equal(cut.querySelector('.org-feed-body .md p')?.textContent?.length, 90000)
 })
 
 test('§6 a post\'s text renders as Markdown through RefMdBody, its feed mention a live chip', async t => {
