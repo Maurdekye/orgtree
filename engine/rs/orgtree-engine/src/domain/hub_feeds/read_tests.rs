@@ -56,7 +56,7 @@ async fn an_agent_reads_with_its_own_marks() {
     assert!(inspected, "an agent's read moves inspected_at (P-6)");
 
     // front's own unread pages (A3's example)
-    for (lo, hi) in [(1, 3), (5, 7), (9, 9)] {
+    for (lo, hi) in [(1i64, 3i64), (5, 7), (9, 9)] {
         w.c.execute("INSERT INTO ot.hub_feed_marks (feed_id, agent_id, lo, hi) VALUES ($1, $2, $3, $4)", &[&feed, &front, &lo, &hi]).await.unwrap();
     }
     let p = read(&w.e, w.org, front, &f, ReadArgs { unread_only: true, limit: Some(2), ..ReadArgs::default() }).await.unwrap();
