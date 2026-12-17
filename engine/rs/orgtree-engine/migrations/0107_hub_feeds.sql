@@ -37,7 +37,8 @@ CREATE INDEX hub_feeds_recent ON ot.hub_feeds (org_id, last_at DESC, id);
 -- subscribed (taken with limit 0, ended by the last agent leaving). start: the hub's Feed.state.start (H of
 -- the org's subscription); rev: the hub's state revision (delivery `rev`, state `if_rev`); delivery_cursor:
 -- where the delivery drain goes on ('' = from the subscription boundary); key: the retry key of the subscribe
--- or state call in flight, kept so a lost answer is retried with the same key.
+-- or state call in flight, kept so a lost answer is retried with the same key. due_at: feed news named the
+-- feed (noted before the news cursor moved); a drain is due until one that began after it completes.
 CREATE TABLE ot.hub_feed_org_subs (
   feed_id         bigint PRIMARY KEY REFERENCES ot.hub_feeds (id) ON DELETE CASCADE,
   org_id          bigint NOT NULL REFERENCES ot.orgs (id) ON DELETE CASCADE,
@@ -47,6 +48,7 @@ CREATE TABLE ot.hub_feed_org_subs (
   delivery_cursor text NOT NULL DEFAULT '',
   key             text,
   reset_pending   boolean NOT NULL DEFAULT false,
+  due_at          timestamptz,
   changed_at      timestamptz NOT NULL DEFAULT now()
 );
 

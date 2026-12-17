@@ -220,7 +220,36 @@ pub(crate) async fn uncover(tx: &tokio_postgres::Transaction<'_>, feed: i64, los
 /// moves: a feed it names is due for a drain (`due_at`) until one completes.
 #[logged]
 pub(crate) async fn note_news(tx: &tokio_postgres::Transaction<'_>, org: i64, hub: &str, news: &feeds::WNews) -> Result<()> {
-    let _ = (tx, org, hub, news);
+    if news.reset || news.unreadable > 0 {
+        if news.unreadable > 0 {
+            tracing::warn!(org, hub = %hub, count = news.unreadable, "feeds: feed news held hints whose feed could not be read; every subscribed feed there is drained");
+        }
+        tx.execute(
+            "UPDATE ot.hub_feed_org_subs o SET due_at = now() FROM ot.hub_feeds f WHERE f.id = o.feed_id AND f.org_id = $1 AND f.hub = $2",
+            &[&org, &hub],
+        )
+        .await?;
+    }
+    for (slug, hint) in &news.changes {
+        let Some(feed) = tx.query_opt("SELECT id FROM ot.hub_feeds WHERE org_id = $1 AND hub = $2 AND slug = $3", &[&org, &hub, slug]).await?.map(|r| r.get::<_, i64>(0)) else {
+            continue;
+        };
+        match hint {
+            feeds::Hint::Refresh => {
+                tx.execute("UPDATE ot.hub_feeds SET scope_gen = scope_gen + 1 WHERE id = $1", &[&feed]).await?;
+            }
+            feeds::Hint::Gone => {
+                tx.execute("UPDATE ot.hub_feeds SET gone_at = coalesce(gone_at, now()) WHERE id = $1", &[&feed]).await?;
+            }
+            feeds::Hint::Dirty | feeds::Hint::State => {}
+        }
+        tx.execute("UPDATE ot.hub_feed_org_subs SET due_at = now() WHERE feed_id = $1", &[&feed]).await?;
+    }
+    tx.execute(
+        "INSERT INTO ot.hub_feed_news (org_id, hub, cursor) VALUES ($1, $2, $3) ON CONFLICT (org_id, hub) DO UPDATE SET cursor = EXCLUDED.cursor",
+        &[&org, &hub, &news.cursor],
+    )
+    .await?;
     Ok(())
 }
 
@@ -250,6 +279,8 @@ pub(crate) async fn drain(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Re
         return Ok(out);
     };
     let (hub_row, slug): (String, String) = (row.get(0), row.get(1));
+    // news noted before this drain began is answered by it (`due_at`)
+    let began: DateTime<Utc> = e.db.get().await?.query_one("SELECT now()", &[]).await?.get(0);
     let h = feeds::hub(e, org, &hub_row).await?;
     let cx = Ctx { org, hub: hub_row.clone(), addr: h.address().to_string() };
     let mut meta = false;
@@ -350,6 +381,7 @@ pub(crate) async fn drain(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Re
             break;
         }
     }
+    e.db.get().await?.execute("UPDATE ot.hub_feed_org_subs SET due_at = NULL WHERE feed_id = $1 AND due_at <= $2", &[&feed, &began]).await?;
     for (agent, f) in &ended {
         crate::domain::hub_feed_events::unsubscribed(e, org, *agent, f, hub_feeds::RIGHT_LOST).await;
     }

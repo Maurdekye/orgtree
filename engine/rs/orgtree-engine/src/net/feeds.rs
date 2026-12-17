@@ -383,22 +383,23 @@ pub(crate) fn parse_sent(v: &Value) -> Option<WSent> {
 
 #[nolog]
 pub(crate) fn parse_news(v: &Value) -> Option<WNews> {
-    let changes = v["changes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|c| {
-            let hint = match c["type"].as_str()? {
-                "dirty" => Hint::Dirty,
-                "refresh" => Hint::Refresh,
-                "state" => Hint::State,
-                "gone" => Hint::Gone,
-                _ => return None,
-            };
-            Some((slug(&c["feed_id"])?, hint))
-        })
-        .collect();
-    Some(WNews { cursor: text(&v["cursor"])?, changes, more: v["more"].as_bool().unwrap_or(false), reset: v["reset"].as_bool().unwrap_or(false), unreadable: 0 })
+    let mut changes = Vec::new();
+    let mut unreadable = 0u32;
+    for c in v["changes"].as_array().into_iter().flatten() {
+        let hint = match c["type"].as_str().unwrap_or("") {
+            "dirty" => Hint::Dirty,
+            "refresh" => Hint::Refresh,
+            "state" => Hint::State,
+            "gone" => Hint::Gone,
+            // a kind this engine doesn't know (A7)
+            _ => continue,
+        };
+        match slug(&c["feed_id"]) {
+            Some(f) => changes.push((f, hint)),
+            None => unreadable += 1,
+        }
+    }
+    Some(WNews { cursor: text(&v["cursor"])?, changes, more: v["more"].as_bool().unwrap_or(false), reset: v["reset"].as_bool().unwrap_or(false), unreadable })
 }
 
 /// A refusal's envelope, whatever the hub put in it (an older route's `{"detail"}` included).
