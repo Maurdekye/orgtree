@@ -3678,9 +3678,14 @@ lead's clarifications live with the feeds team (design revision 14, sections 6.1
   a `.drop`).
 - **Connection lists.** Org settings > Connections lists the org's feeds; App settings > Mail hub lists the feeds of
   the org on screen and none when no org is (K27); the lockdown list has none.
+- **A post's text is authored prose.** The Feeds tab draws it through `md()` and `RefMdBody`, as a mail body is drawn
+  (spec R1, `richformat-audit` RT-A; coordinator 2026-12-17 23:06Z: fix, don't exempt). So its Markdown, its
+  mentions and its images follow the mail body's rules. A new surface that draws authored text runs
+  `richformat-audit`.
 
-[decided: user, feeds design rev 14; lead K18/K19/K23/K27/K32 2026-12-17; verified: `canvas/{feedrefs.ts,feedchipids.ts,
-feedmarks,feedchips,feeddesk,feedstab,refmd}.tsx`, `tests/feed*.test.tsx`]
+[decided: user, feeds design rev 14; lead K18/K19/K23/K27/K32 2026-12-17; coordinator 2026-12-17 23:06Z; verified:
+`canvas/{feedrefs.ts,feedchipids.ts,feedmarks,feedchips,feeddesk,feedstab,refmd}.tsx`, `tests/feed*.test.tsx`,
+`tests/richformat-audit.test.ts`]
 
 ## Feeds that follow their newest item (2026-12-09)
 
