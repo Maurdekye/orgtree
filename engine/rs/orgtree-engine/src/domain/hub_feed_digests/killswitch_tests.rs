@@ -64,3 +64,42 @@ async fn the_kill_switch_holds_the_rows_and_its_release_makes_one_digest() {
     assert!(!notice, "a wakeful subscription's digest stays waking mail for the next turn");
     assert!(w.e.agents.get(front).is_none(), "the release woke nobody: no actor was loaded for the subscriber");
 }
+
+/// The intake's half and the writer's together (lead m1e063b8bc572, fault 1): a post that ARRIVES under the switch
+/// gets its rows (C1's `a_post_under_the_kill_switch_waits_as_a_row`), and the release turns them into one digest
+/// per agent and feed, waking nobody and telling no event.
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_post_that_arrives_under_the_kill_switch_is_a_digest_after_the_release() {
+    use crate::domain::hub_feed_intake::tests::{feed, post, US};
+    let mut w = rights_tests::world(json!({ "org_inbox_multi_holder": true })).await;
+    let f = feed(&w).await;
+    w.c.execute("UPDATE ot.orgs SET killswitch = '{\"by\": \"user\"}' WHERE id = $1", &[&w.org]).await.unwrap();
+    let cx = crate::domain::hub_feed_intake::Ctx { org: w.org, hub: "h1".into(), addr: US.into() };
+    let e = w.e.clone();
+    let tx = w.c.transaction().await.unwrap();
+    crate::domain::hub_feed_intake::apply(&e, &tx, &cx, f, &[post(12, "bob.1", Some("p10"))], &[]).await.unwrap();
+    tx.commit().await.unwrap();
+    pending(&w.e, w.org).await.unwrap();
+    let mails = "SELECT a.name, m.body, m.notice FROM ot.mail m JOIN ot.agents a ON a.id = m.recipient_agent_id WHERE m.org_id = $1 AND m.kind = 'feed' ORDER BY a.name";
+    assert!(w.c.query(mails, &[&w.org]).await.unwrap().is_empty(), "no digest while the switch is latched");
+
+    let (_sub, mut events) = crate::runtime::watchdogs::events::subscribe(&w.e, 991_002);
+    w.c.execute("UPDATE ot.orgs SET killswitch = NULL WHERE id = $1", &[&w.org]).await.unwrap();
+    pending_without_waking(&w.e, w.org).await.unwrap();
+    let got: Vec<(String, String, bool)> = w.c.query(mails, &[&w.org]).await.unwrap().iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect();
+    let names: Vec<&str> = got.iter().map(|g| g.0.as_str()).collect();
+    assert_eq!(names, vec!["front", "plain", "scout"], "one digest per agent with a row: {got:#?}");
+    for (name, body, notice) in &got {
+        assert!(body.contains("id p12"), "{name}: {body}");
+        assert_eq!(*notice, name == "plain", "{name}: only the passive subscription's digest is a notice");
+    }
+    let left: i64 = w.c.query_one("SELECT count(*) FROM ot.hub_feed_deliveries WHERE feed_id = $1 AND state = 'pending'", &[&f]).await.unwrap().get(0);
+    assert_eq!(left, 0, "the release took every row");
+    for name in ["front", "plain", "scout"] {
+        assert!(w.e.agents.get(w.ids[name]).is_none(), "{name}: the release woke nobody");
+    }
+    let told = std::iter::from_fn(|| events.try_recv().ok()).filter(|e| e.name == crate::domain::hub_feed_events::POST_WAITING).count();
+    assert_eq!(told, 0, "no feed.post.waiting at the release");
+}
