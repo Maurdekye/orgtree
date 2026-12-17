@@ -111,3 +111,82 @@ async fn the_drain_follows_the_cursor_a_stale_subscription_and_a_reset() {
     assert_eq!(d.pages, 0);
     assert_eq!(sub(&w.c, f).await.0, "joining", "the org subscribes again (limit 0) through the worker");
 }
+
+/// A `refresh` hint (a block either way or the org's lockdown changed what the org sees; the hub's "Feed news"
+/// rule for a client that keeps posts) rebuilds the delivery from the empty cursor (lead m61c1fcd4597c): a stored
+/// post the rebuild leaves out is hidden (and, through K42, leaves the waiting digests: C2's half), and a post the
+/// hub held back above the live cursor gets its row.
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_refresh_hint_rebuilds_the_delivery() {
+    let w = world(json!({ "org_inbox_multi_holder": true })).await;
+    w.grant("front", "@extern").await;
+    let f: i64 = w
+        .c
+        .query_one("INSERT INTO ot.hub_feeds (org_id, hub, hub_id, slug) VALUES ($1, 'h1', $2, 'build') RETURNING id", &[&w.org, &fake_hub::HUB_ID])
+        .await
+        .unwrap()
+        .get(0);
+    w.c.execute("INSERT INTO ot.hub_feed_org_subs (feed_id, org_id, state, start, rev) VALUES ($1, $2, 'on', 0, '5')", &[&f, &w.org]).await.unwrap();
+    w.c.execute("INSERT INTO ot.hub_feed_agent_subs (org_id, feed_id, agent_id, wake, start) VALUES ($1, $2, $3, true, 0)", &[&w.org, &f, &w.ids["front"]])
+        .await
+        .unwrap();
+    let script: Arc<Mutex<VecDeque<(u16, Value)>>> = Arc::new(Mutex::new(VecDeque::from(vec![
+        // the live delivery: posts 1 and 2; post 3 is held back (its sender blocked), the cursor passes it
+        (200, json!({ "changes": [{ "type": "post", "post": wpost(1) }, { "type": "post", "post": wpost(2) }], "cursor": "M4", "more": false })),
+        // after the refresh, from the empty cursor: post 2's sender is blocked now, post 3's no longer
+        (200, json!({ "changes": [{ "type": "post", "post": wpost(1) }, { "type": "post", "post": wpost(3) }], "cursor": "M5", "more": false })),
+    ])));
+    let s2 = script.clone();
+    let hub = fake_hub::start(Arc::new(move |method: &str, path: &str, _body: &Value| {
+        if method == "POST" && path == "/api/feeds/delivery" {
+            return s2.lock().unwrap().pop_front().unwrap_or((500, json!({ "detail": "script ended" })));
+        }
+        (404, json!({ "code": "feed_not_found", "detail": "no route" }))
+    }))
+    .await;
+    fake_hub::connect(&w.e, w.org, "h1", &hub.url, "us.9");
+    let d = drain(&w.e, w.org, f).await.unwrap();
+    assert_eq!(d.rows, 2);
+
+    use crate::net::feeds::{Hint, WNews};
+    let tx = w.c.transaction().await.unwrap();
+    note_news(&tx, w.org, "h1", &WNews { cursor: "N7".into(), changes: vec![("build".into(), Hint::Refresh)], more: false, reset: false, unreadable: 0 }).await.unwrap();
+    tx.commit().await.unwrap();
+    let pending: bool = w.c.query_one("SELECT reset_pending FROM ot.hub_feed_org_subs WHERE feed_id = $1", &[&f]).await.unwrap().get(0);
+    assert!(pending, "a refresh makes the delivery rebuild");
+    let d = drain(&w.e, w.org, f).await.unwrap();
+    assert_eq!(d.rows, 1, "only post 3 is new to front");
+    let cursors: Vec<String> = hub
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|a| a.1 == "/api/feeds/delivery")
+        .map(|a| a.2["cursor"].as_str().unwrap_or("?").to_string())
+        .collect();
+    assert_eq!(cursors, vec!["".to_string(), "".to_string()], "the rebuild starts again from the empty cursor, not from M4");
+    let posts: Vec<(String, bool)> = w
+        .c
+        .query("SELECT post_id, hidden FROM ot.hub_feed_posts WHERE feed_id = $1 ORDER BY seq", &[&f])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    assert_eq!(posts, vec![("p1".into(), false), ("p2".into(), true), ("p3".into(), false)], "what the rebuild leaves out is hidden");
+    let rows: i64 = w
+        .c
+        .query_one(
+            "SELECT count(*) FROM ot.hub_feed_deliveries d JOIN ot.hub_feed_posts p ON p.id = d.post_row WHERE d.feed_id = $1 AND p.post_id = 'p3' AND d.agent_id = $2",
+            &[&f, &w.ids["front"]],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(rows, 1, "the post held back before reaches front");
+    let (cursor, pending): (String, bool) =
+        w.c.query_one("SELECT delivery_cursor, reset_pending FROM ot.hub_feed_org_subs WHERE feed_id = $1", &[&f]).await.map(|r| (r.get(0), r.get(1))).unwrap();
+    assert_eq!((cursor.as_str(), pending), ("M5", false));
+}
