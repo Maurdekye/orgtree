@@ -54,3 +54,19 @@ async fn a_kept_file_gets_a_name_windows_keeps() {
     #[cfg(windows)]
     assert!(base.join("f1").join("a_b_.txt").is_file(), "the last part by the upload route's rule");
 }
+
+/// Lead mc20d0540969b: a kept name is at most 100 UTF-16 units, counted by character; the stem is cut and the
+/// extension kept, and a name of exactly 100 units stays as it is.
+#[test]
+#[nolog]
+fn a_kept_name_is_bounded_with_its_extension() {
+    let long = format!("{}.pdf", "a".repeat(296));
+    let k = kept_name(&long);
+    assert_eq!((k.encode_utf16().count(), k.ends_with(".pdf")), (100, true), "{k}");
+    let exact = format!("{}.pdf", "b".repeat(96));
+    assert_eq!(kept_name(&exact), exact);
+    // two units a character (an alphanumeric one, which clean_name keeps), never cut inside one
+    let wide = format!("{}.pdf", "\u{1D400}".repeat(150));
+    let k = kept_name(&wide);
+    assert_eq!((k.encode_utf16().count(), k.ends_with(".pdf")), (100, true), "{k}");
+}
