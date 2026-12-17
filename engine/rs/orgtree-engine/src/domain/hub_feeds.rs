@@ -684,8 +684,89 @@ pub async fn hubs(e: &Arc<Engine>, org: i64) -> Result<Vec<HubSupport>> {
 
 #[logged]
 pub async fn list(e: &Arc<Engine>, org: i64, agent_id: i64, a: ListArgs) -> Result<FeedList> {
-    let _ = (e, org, agent_id, a);
-    Err(not_yet("list"))
+    require(e, org, agent_id, Need::Inspect).await?;
+    let (rows, next, hubs) = list_page(e, org, a.q.as_deref(), a.mine, a.limit, a.cursor.as_deref()).await?;
+    let c = e.db.get().await?;
+    let mut items = Vec::with_capacity(rows.len());
+    for (f, wf) in rows {
+        let known = c
+            .query_opt(
+                "SELECT f.id, coalesce(f.head, 0), f.picture_meta,
+                        (SELECT s.wake FROM ot.hub_feed_agent_subs s WHERE s.feed_id = f.id AND s.agent_id = $4 AND s.ended_at IS NULL)
+                   FROM ot.hub_feeds f WHERE f.org_id = $1 AND f.hub = $2 AND f.slug = $3",
+                &[&org, &f.hub, &f.slug, &agent_id],
+            )
+            .await?;
+        let (mode, unread, picture) = match known {
+            Some(r) => {
+                let mode = match r.get::<_, Option<bool>>(3) {
+                    Some(true) => Mode::Wakeful,
+                    Some(false) => Mode::Passive,
+                    None => Mode::Off,
+                };
+                let picture = r.get::<_, Option<serde_json::Value>>(2).and_then(|v| serde_json::from_value::<PictureMeta>(v).ok());
+                (mode, pages::unread_total(&**c, r.get(0), agent_id, r.get(1)).await?, picture)
+            }
+            None => (Mode::Off, Unread::Unavailable("not counted until the feed is read".into()), None),
+        };
+        items.push(FeedItem { feed: f, name: wf.name, name_by: wf.name_by, name_at: wf.name_at, picture, mode, unread });
+    }
+    Ok(FeedList { items, next, hubs })
+}
+
+/// One page of the hubs' `list` across the org's feeds hubs, one hub at a time in the hubs' order, with one
+/// engine-made cursor (K21: `m1.<hub index>.<the hub's cursor>`). Returns the feeds with their references, the next
+/// cursor and what the hubs support.
+#[logged]
+pub(crate) async fn list_page(
+    e: &Arc<Engine>,
+    org: i64,
+    q: Option<&str>,
+    mine: bool,
+    limit: Option<u32>,
+    cursor: Option<&str>,
+) -> Result<(Vec<(FeedRef, crate::net::feeds::WFeed)>, Option<String>, Vec<HubSupport>)> {
+    let sup = crate::net::feeds::supports(e, org).await;
+    let hubs: Vec<HubSupport> = feeds_hubs(&sup).into_iter().cloned().collect();
+    let (mut at, mut hub_cursor) = match cursor {
+        None => (0usize, None),
+        Some(c) => {
+            let mut parts = c.splitn(3, '.');
+            match (parts.next(), parts.next().and_then(|i| i.parse::<usize>().ok()), parts.next()) {
+                (Some("m1"), Some(i), Some(rest)) => (i, Some(rest.to_string()).filter(|r| !r.is_empty())),
+                _ => crate::refuse!(BadRequest, "this cursor is not one of a feed list's"),
+            }
+        }
+    };
+    while at < hubs.len() {
+        let hs = &hubs[at];
+        let h = crate::net::feeds::hub(e, org, &hs.hub).await?;
+        let query = crate::net::feeds::list_query(h.sel(), q, mine, limit, hub_cursor.as_deref());
+        let v = match crate::net::feeds::call(e, org, h.get(crate::net::feeds::http(), "/api/feeds", &query)).await? {
+            crate::net::feeds::Answer::Ok(v) => v,
+            crate::net::feeds::Answer::Refused(err) => return Err(crate::net::feeds::refusal(&crate::net::feeds::label(e, org, &hs.hub), &err)),
+        };
+        let rows: Vec<(FeedRef, crate::net::feeds::WFeed)> = v["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(crate::net::feeds::parse_feed)
+            .map(|wf| (FeedRef { hub: hs.hub.clone(), hub_id: h.hub_id.clone(), slug: wf.id.clone() }, wf))
+            .collect();
+        let next = v["next"].as_str().filter(|s| !s.is_empty()).map(str::to_string);
+        let cursor_out = match next {
+            Some(n) => Some(format!("m1.{at}.{n}")),
+            None if at + 1 < hubs.len() => Some(format!("m1.{}.", at + 1)),
+            None => None,
+        };
+        if rows.is_empty() && next.is_none() {
+            at += 1;
+            hub_cursor = None;
+            continue;
+        }
+        return Ok((rows, cursor_out, sup));
+    }
+    Ok((Vec::new(), None, sup))
 }
 
 #[logged]
@@ -830,10 +911,77 @@ pub async fn cursor_before(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef
     Err(not_yet("a cursor from a post"))
 }
 
+/// The desktop's (and the user tools') look at a feed: marks nothing for any agent, never moves inspected_at, and
+/// stores nothing for a feed the org doesn't use (read straight from the hub then; cursor `h.<the hub's>`).
 #[logged]
 pub async fn view(e: &Arc<Engine>, org: i64, f: &FeedRef, cursor: Option<String>, limit: Option<u32>) -> Result<ViewPage> {
-    let _ = (e, org, f, cursor, limit);
-    Err(not_yet("view"))
+    let h = hub_for(e, org, f).await?;
+    let Some(hd) = crate::net::feeds::resolve(e, org, &h, &f.slug).await? else {
+        crate::refuse!(NotFound, "no feed #{} on {}", f.slug, crate::net::feeds::label(e, org, &f.hub));
+    };
+    let cap = crate::net::feeds::cap(e, org, &f.hub).unwrap_or(DEFAULT_CAP);
+    let limit = limit_of(limit, cap, false)?;
+    let Some(feed) = known(e, org, f).await? else {
+        let hub_cursor = match cursor.as_deref() {
+            None => None,
+            Some(c) => match c.strip_prefix("h.") {
+                Some(rest) => Some(rest.to_string()),
+                None => crate::refuse!(BadRequest, "this cursor is not one of this view's"),
+            },
+        };
+        let ask = crate::net::feeds::read_body(h.sel(), &f.slug, hub_cursor.as_deref(), false, Some(limit as u32));
+        let key = format!("ot-{}", uuid::Uuid::new_v4().simple());
+        let v = answered(e, org, f, crate::net::feeds::call(e, org, h.post(crate::net::feeds::http(), "/api/feeds/read", &ask, Some(&key))).await?)?;
+        let page = crate::net::feeds::parse_page(&v).ok_or_else(|| anyhow::anyhow!("feeds: a read page of {} could not be read", f.slug))?;
+        if !page.unreadable.is_empty() {
+            crate::net::feeds::log_unreadable(&f.hub, &f.slug, "view page", &page.unreadable);
+        }
+        return Ok(ViewPage {
+            posts: page.posts.iter().map(|p| post_from(p, p.from == h.address())).collect(),
+            more: page.more,
+            newer: page.newer,
+            before_cursor: page.before_cursor.map(|c| format!("h.{c}")),
+        });
+    };
+    let c = e.db.get().await?;
+    let gen: i64 = c.query_one("SELECT scope_gen FROM ot.hub_feeds WHERE id = $1", &[&feed]).await?.get(0);
+    let before = match &cursor {
+        Some(cur) => Some(cursor_in(cur, feed, 0, gen)?),
+        None => None,
+    };
+    let org_on = c.query_opt("SELECT 1 FROM ot.hub_feed_org_subs WHERE feed_id = $1 AND state = 'on'", &[&feed]).await?.is_some();
+    drop(c);
+    let cover = pages::fill(e, org, &h, feed, &f.slug, hd.head as i64, 1, cap, !org_on && before.is_none()).await?;
+    // no agent's marks: agent id 0 matches none
+    let ask = pages::Ask { before, unread_only: false, limit, ours: false, incoming: false };
+    let sel = pages::select(&**e.db.get().await?, feed, 0, &ask, &cover).await?;
+    Ok(ViewPage {
+        posts: sel.posts.into_iter().map(|p| Post { read: false, ..p }).collect(),
+        more: sel.more,
+        newer: sel.newer,
+        before_cursor: sel.before.map(|b| cursor_out(feed, 0, gen, b)),
+    })
+}
+
+/// A post as the hub gave it, before the store: `ours` from the org's address, no writer recorded, unread.
+#[nolog]
+pub(crate) fn post_from(p: &crate::net::feeds::WPost, ours: bool) -> Post {
+    Post {
+        id: p.id.clone(),
+        seq: p.seq,
+        from: p.from.clone(),
+        author_ref: p.author_ref.clone(),
+        at: p.at,
+        body: p.body.clone(),
+        body_bytes: p.body_bytes,
+        reply_to: p.reply_to.clone(),
+        files: p.files.iter().map(|f| FeedFile { id: f.id.clone(), name: f.name.clone(), bytes: f.bytes, mime: f.mime.clone(), sha256: f.sha256.clone() }).collect(),
+        reactions: p.reactions.iter().map(|r| Reaction { emoji: r.emoji.clone(), count: r.count, actors: r.actors.clone() }).collect(),
+        read: false,
+        ours,
+        agent: None,
+        removed: false,
+    }
 }
 
 /// For an agent already subscribed it changes only the wake choice (`Subscribed::was`); `limit: Some(0)` returns no
@@ -1025,8 +1173,21 @@ pub struct SearchPage {
 /// slug or the display name (K12) across the org's feeds-capable hubs. Creates, subscribes and marks nothing.
 #[logged]
 pub async fn search(e: &Arc<Engine>, org: i64, q: &str, cursor: Option<String>) -> Result<SearchPage> {
-    let _ = (e, org, q, cursor);
-    Err(not_yet("search"))
+    let (rows, next, _) = list_page(e, org, Some(q).filter(|q| !q.is_empty()), false, None, cursor.as_deref()).await?;
+    let ids = crate::net::feeds::org_hub_ids(e, org);
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let c = e.db.get().await?;
+    let mut items = Vec::with_capacity(rows.len());
+    for (f, wf) in rows {
+        let picture = c
+            .query_opt("SELECT picture_meta FROM ot.hub_feeds WHERE org_id = $1 AND hub = $2 AND slug = $3", &[&org, &f.hub, &f.slug])
+            .await?
+            .and_then(|r| r.get::<_, Option<serde_json::Value>>(0))
+            .and_then(|v| serde_json::from_value::<PictureMeta>(v).ok());
+        let ref_text = format!("@feed:{}/{}", hub_part(&ids, &f.hub_id), f.slug);
+        items.push(SearchItem { feed: f, ref_text, name: wf.name, picture });
+    }
+    Ok(SearchPage { items, next })
 }
 
 /// What a mention points at (interface 5.2, `lookup`).
@@ -1053,8 +1214,104 @@ pub struct LookupItem {
 /// subscribes and marks nothing.
 #[logged]
 pub async fn lookup(e: &Arc<Engine>, org: i64, refs: &[String]) -> Result<Vec<LookupItem>> {
-    let _ = (e, org, refs);
-    Err(not_yet("lookup"))
+    if refs.len() > 50 {
+        crate::refuse!(BadRequest, "at most 50 mentions are looked up at once");
+    }
+    let sup = crate::net::feeds::supports(e, org).await;
+    let ids: Vec<String> = sup.iter().filter_map(|s| s.hub_id.clone()).collect();
+    let mut out = Vec::with_capacity(refs.len());
+    for r in refs {
+        out.push(look(e, org, &sup, &ids, r).await?);
+    }
+    Ok(out)
+}
+
+/// One mention's state for its chip. Creates, subscribes and marks nothing.
+#[logged]
+async fn look(e: &Arc<Engine>, org: i64, sup: &[HubSupport], ids: &[String], r: &str) -> Result<LookupItem> {
+    let unavailable = |slug: &str, why: &str| LookupItem { ref_text: r.to_string(), outcome: Outcome::Unavailable(why.to_string()), feed: None, slug: slug.to_string(), name: None, picture: None };
+    let (part, slug) = match parse_ref(r) {
+        Ok(p) => p,
+        Err(err) => return Ok(unavailable("", &err.to_string())),
+    };
+    let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    // the hub row the mention names
+    let hub_row: Option<String> = match &part {
+        Some(p) => match resolve_mention(&id_refs, Some(p), None, &|_| false) {
+            Ok(id) => sup.iter().find(|s| s.hub_id.as_deref() == Some(id) && usable(s)).or_else(|| sup.iter().find(|s| s.hub_id.as_deref() == Some(id))).map(|s| s.hub.clone()),
+            Err(m) => return Ok(unavailable(&slug, m.reason())),
+        },
+        None => {
+            let stored: Vec<String> = e
+                .db
+                .get()
+                .await?
+                .query("SELECT hub FROM ot.hub_feeds WHERE org_id = $1 AND slug = $2 AND gone_at IS NULL", &[&org, &slug])
+                .await?
+                .iter()
+                .map(|r| r.get(0))
+                .collect();
+            if stored.len() == 1 {
+                Some(stored[0].clone())
+            } else {
+                None
+            }
+        }
+    };
+    let candidates: Vec<String> = match hub_row {
+        Some(h) => vec![h],
+        None => feeds_hubs(sup).into_iter().map(|s| s.hub.clone()).collect(),
+    };
+    let mut found: Vec<LookupItem> = Vec::new();
+    let mut failed: Option<String> = None;
+    for hub in &candidates {
+        let hub_id = sup.iter().find(|s| s.hub == *hub).and_then(|s| s.hub_id.clone()).unwrap_or_default();
+        let f = FeedRef { hub: hub.clone(), hub_id, slug: slug.clone() };
+        // known to the store: answered from it
+        let row = e
+            .db
+            .get()
+            .await?
+            .query_opt("SELECT name, picture_meta, gone_at IS NOT NULL FROM ot.hub_feeds WHERE org_id = $1 AND hub = $2 AND slug = $3", &[&org, hub, &slug])
+            .await?;
+        if let Some(row) = row {
+            if row.get::<_, bool>(2) {
+                return Ok(unavailable(&slug, "That feed was removed."));
+            }
+            let picture = row.get::<_, Option<serde_json::Value>>(1).and_then(|v| serde_json::from_value::<PictureMeta>(v).ok());
+            found.push(LookupItem { ref_text: r.to_string(), outcome: Outcome::Ready, feed: Some(f), slug: slug.clone(), name: row.get(0), picture });
+            continue;
+        }
+        let h = match crate::net::feeds::hub(e, org, hub).await {
+            Ok(h) => h,
+            Err(err) => {
+                failed = Some(err.to_string());
+                continue;
+            }
+        };
+        let ask = crate::net::feeds::feed_query(h.sel(), &slug);
+        match crate::net::feeds::call(e, org, h.get(crate::net::feeds::http(), "/api/feeds/resolve", &ask)).await {
+            Ok(crate::net::feeds::Answer::Ok(v)) => {
+                let name = crate::net::feeds::parse_head(&v).and_then(|hd| hd.feed.name);
+                found.push(LookupItem { ref_text: r.to_string(), outcome: Outcome::Ready, feed: Some(f), slug: slug.clone(), name, picture: None });
+            }
+            Ok(crate::net::feeds::Answer::Refused(err)) if err.status == 404 => {}
+            Ok(crate::net::feeds::Answer::Refused(err)) if err.status == 410 => return Ok(unavailable(&slug, "That feed was removed.")),
+            Ok(crate::net::feeds::Answer::Refused(err)) => failed = Some(err.detail),
+            Err(err) => failed = Some(err.to_string()),
+        }
+    }
+    Ok(match (found.len(), failed) {
+        (1, None) => found.remove(0),
+        (1, Some(why)) if part.is_some() => {
+            let _ = why;
+            found.remove(0)
+        }
+        (0, None) => LookupItem { ref_text: r.to_string(), outcome: Outcome::Absent, feed: None, slug, name: None, picture: None },
+        (0, Some(why)) => unavailable(&slug, &why),
+        (1, Some(why)) => unavailable(&slug, &format!("a hub could not be asked, so the feed may be on more than one ({why})")),
+        _ => unavailable(&slug, MentionError::Ambiguous.reason()),
+    })
 }
 
 /// `desktop_rows` on a connection of its own (the user tools' `list` without `q`, K31).
