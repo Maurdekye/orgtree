@@ -8,6 +8,8 @@
 use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
 
+use super::HTTP;
+use crate::domain::hub_feeds::HubSupport;
 use crate::engine::Engine;
 
 /// A decimal string (or a JSON number) as an unsigned count, sequence or revision.
@@ -621,6 +623,105 @@ pub(crate) fn org_hub_ids(engine: &Engine, org_id: i64) -> Vec<String> {
         return Vec::new();
     };
     p.hubs.iter().filter_map(|(id, _)| engine.net.presence.hub_id_read(org_id, id)).collect()
+}
+
+/// A hub's name in a refusal: the name it gave, else its address.
+#[nolog]
+pub(crate) fn label(engine: &Engine, org_id: i64, hub: &str) -> String {
+    let parts = engine.net.parts.load_full();
+    let addr = parts.iter().find(|p| p.org_id == org_id).and_then(|p| p.hubs.iter().find(|(h, _)| h == hub).map(|(_, a)| a.clone()));
+    match addr {
+        Some(a) => format!("mail hub {}", engine.net.names.pin().get(&a).cloned().unwrap_or(a)),
+        None => format!("mail hub {hub}"),
+    }
+}
+
+/// What each of the org's enabled hubs says of feeds (`hub_feeds::hubs`): a connected hub's features are read from
+/// its `/healthz` when due; one that is not connected says so, with what was last read of it.
+#[logged]
+pub(crate) async fn supports(engine: &Engine, org_id: i64) -> Vec<HubSupport> {
+    let parts = engine.net.parts.load_full();
+    let Some(p) = parts.iter().find(|p| p.org_id == org_id) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(p.hubs.len());
+    for (hid, addr) in &p.hubs {
+        let up = p.registered.contains(hid) && super::connected(engine, org_id, hid);
+        let f = if up { super::presence::hub_features_known(engine, org_id, hid, addr).await } else { engine.net.presence.features_read(org_id, hid) };
+        let why = if !up {
+            Some("not connected".to_string())
+        } else if f.is_none() {
+            Some("its features could not be read".to_string())
+        } else {
+            None
+        };
+        out.push(HubSupport {
+            hub: hid.clone(),
+            hub_id: engine.net.presence.hub_id_read(org_id, hid),
+            feeds: f.as_ref().map(|f| f.feeds),
+            max_feed_history: f.as_ref().and_then(|f| f.max_feed_history),
+            why,
+        });
+    }
+    out
+}
+
+/// The hub for feed calls on the org's hub row `hub`, or the refusal that says why it can't be used now (an older
+/// hub is refused here, before any feed route is asked: contract A7).
+#[logged]
+pub(crate) async fn hub(engine: &Engine, org_id: i64, hub: &str) -> anyhow::Result<Hub> {
+    let parts = engine.net.parts.load_full();
+    let Some(p) = parts.iter().find(|p| p.org_id == org_id) else {
+        crate::refuse!(Unprocessable, "no mail hub is connected for this organization (its org mailbox is closed, or no hub is enabled)");
+    };
+    let name = label(engine, org_id, hub);
+    let Some((_, addr)) = p.hubs.iter().find(|(h, _)| h == hub) else {
+        crate::refuse!(NotFound, "{name} is not one of this organization's mail hubs");
+    };
+    if !(p.registered.contains(hub) && super::connected(engine, org_id, hub)) {
+        crate::refuse!(Unprocessable, "{name} is not connected now; try again when it is");
+    }
+    match super::presence::hub_features_known(engine, org_id, hub, addr).await {
+        Some(f) if f.feeds => {}
+        Some(_) => crate::refuse!(Unprocessable, "{name} has no feeds: feeds need Mail hub 2.11.0 or later"),
+        None => crate::refuse!(Unprocessable, "{name} could not be asked what it supports; try again"),
+    }
+    let Some(id) = engine.net.presence.hub_id_read(org_id, hub) else {
+        crate::refuse!(Unprocessable, "{name} did not report its id, which feeds need");
+    };
+    Ok(Hub::new(hub, &id, addr, &p.net_slug, &p.auth()))
+}
+
+/// One feed call through the engine's transport (the org's isolation gate, hub tokens), and its answer.
+#[nolog]
+pub(crate) async fn call(engine: &Engine, org_id: i64, req: reqwest::RequestBuilder) -> anyhow::Result<Answer> {
+    let resp = super::request(engine, &[org_id], req).await?;
+    answer(resp).await
+}
+
+/// A hub's refusal in the words the tool shows, by its status (A7): the hub's own detail with its name.
+#[nolog]
+pub(crate) fn refusal(name: &str, e: &WError) -> anyhow::Error {
+    use crate::domain::UserError;
+    let text = format!("{name} refused: {} ({})", e.detail, e.code);
+    anyhow::Error::new(match e.status {
+        400 | 413 | 416 | 422 => UserError::BadRequest(text),
+        401 | 403 => UserError::Forbidden(text),
+        404 | 410 => UserError::NotFound(text),
+        409 => UserError::Conflict(text),
+        _ => UserError::Unprocessable(text),
+    })
+}
+
+/// `GET /api/feeds/resolve` (A3): the feed and its head, or None when the hub has no such feed (404). Creates,
+/// subscribes and marks nothing.
+#[logged]
+pub(crate) async fn resolve(engine: &Engine, org_id: i64, h: &Hub, slug: &str) -> anyhow::Result<Option<WHead>> {
+    match call(engine, org_id, h.get(&HTTP, "/api/feeds/resolve", &feed_query(h.sel(), slug))).await? {
+        Answer::Ok(v) => Ok(Some(parse_head(&v).ok_or_else(|| anyhow::anyhow!("feeds: the resolve answer of {} could not be read", h.hub))?)),
+        Answer::Refused(e) if e.status == 404 => Ok(None),
+        Answer::Refused(e) => Err(refusal(&label(engine, org_id, &h.hub), &e)),
+    }
 }
 
 /// The largest answer the engine reads from a feed route: a read page holds at most `max_feed_history` posts (256 by

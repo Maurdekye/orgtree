@@ -506,21 +506,139 @@ pub(crate) enum Found {
 /// `label` names a hub in a refusal. Never a guess.
 #[nolog]
 pub(crate) fn choose(sup: &[HubSupport], label: &dyn Fn(&str) -> String, part: Option<&str>, slug: &str, create: bool, found: &[(String, Found)]) -> Result<FeedRef> {
-    let _ = (sup, label, part, slug, create, found);
-    Err(not_yet("finding a feed"))
+    if sup.is_empty() {
+        crate::refuse!(Unprocessable, "no mail hub is connected for this organization (its org mailbox is closed, or no hub is enabled)");
+    }
+    let all: Vec<&str> = sup.iter().filter_map(|s| s.hub_id.as_deref()).collect();
+    let refer = |h: &HubSupport| format!("@feed:{}/{slug}", hub_part(&all, h.hub_id.as_deref().unwrap_or_default()));
+    let feed_of = |h: &HubSupport| FeedRef { hub: h.hub.clone(), hub_id: h.hub_id.clone().unwrap_or_default(), slug: slug.to_string() };
+    let labels = |hs: &[&HubSupport]| hs.iter().map(|h| label(&h.hub)).collect::<Vec<_>>().join(", ");
+    let picked = distinct(sup, &|h: &HubSupport| match part {
+        Some(p) => h.hub_id.as_deref().is_some_and(|id| hub_key(id).starts_with(p)),
+        None => usable(h),
+    });
+    if let Some(part) = part {
+        return match picked.as_slice() {
+            [] => crate::refuse!(NotFound, "@feed:{part}/{slug} is not on a hub you're connected to"),
+            [h] if usable(h) => Ok(feed_of(h)),
+            [h] => crate::refuse!(Unprocessable, "@feed:{part}/{slug} cannot be used: {}", unable(h, label)),
+            many => crate::refuse!(Unprocessable, "@feed:{part}/{slug} matches more than one of your hubs ({}); write more of the hub's id", labels(many)),
+        };
+    }
+    if picked.is_empty() {
+        let mut seen = std::collections::BTreeSet::new();
+        let why: Vec<String> = sup.iter().filter(|h| seen.insert(h.hub.clone())).map(|h| unable(h, label)).collect();
+        crate::refuse!(Unprocessable, "none of your mail hubs has feeds: {}", why.join("; "));
+    }
+    if create {
+        return match picked.as_slice() {
+            [h] => Ok(feed_of(h)),
+            many => crate::refuse!(
+                Unprocessable,
+                "a new feed needs its hub named, because Orgtree never picks the hub of a new feed: write {}",
+                many.iter().map(|h| refer(h)).collect::<Vec<_>>().join(" or ")
+            ),
+        };
+    }
+    let mut yes: Vec<&HubSupport> = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
+    for h in &picked {
+        match found.iter().find(|(r, _)| *r == h.hub).map(|(_, f)| f) {
+            Some(Found::Yes) => yes.push(h),
+            Some(Found::No) => {}
+            Some(Found::Failed(w)) => failed.push(format!("{} ({w})", label(&h.hub))),
+            None => failed.push(format!("{} (not asked)", label(&h.hub))),
+        }
+    }
+    match (yes.as_slice(), failed.is_empty()) {
+        ([h], true) => Ok(feed_of(h)),
+        ([], true) => crate::refuse!(NotFound, "no feed #{slug} on {}", labels(&picked)),
+        ([], false) => crate::refuse!(Unprocessable, "no feed #{slug} found; {} could not be asked, so try again later", failed.join(", ")),
+        ([h], false) => crate::refuse!(
+            Unprocessable,
+            "#{slug} is on {} ({}), but {} could not be asked and may have one too; write {} to use that one",
+            label(&h.hub),
+            refer(h),
+            failed.join(", "),
+            refer(h)
+        ),
+        (many, _) => crate::refuse!(
+            Unprocessable,
+            "#{slug} is on more than one of your hubs: {}; write one of them",
+            many.iter().map(|h| refer(h)).collect::<Vec<_>>().join(", ")
+        ),
+    }
 }
 
-/// Which of the org's hubs a feed is on (section 2 of the interface).
+/// A hub that can carry feed calls now: connected (no reason given against it), `feeds` listed, its own id read.
+#[nolog]
+fn usable(h: &HubSupport) -> bool {
+    h.why.is_none() && h.feeds == Some(true) && h.hub_id.is_some()
+}
+
+/// Why a hub can't carry feed calls, in a refusal's words.
+#[nolog]
+fn unable(h: &HubSupport, label: &dyn Fn(&str) -> String) -> String {
+    match (&h.why, h.feeds, &h.hub_id) {
+        (Some(w), _, _) => format!("{}: {w}", label(&h.hub)),
+        (None, Some(false), _) => format!("{}: no feeds (feeds need Mail hub 2.11.0 or later)", label(&h.hub)),
+        (None, Some(true), None) => format!("{}: it did not report its id", label(&h.hub)),
+        (None, Some(true), Some(_)) => format!("{}: usable", label(&h.hub)),
+        (None, None, _) => format!("{}: its features could not be read", label(&h.hub)),
+    }
+}
+
+/// The hubs `pick` takes, one row per hub (one hub under two saved addresses is one hub): the first row, or the
+/// first usable one.
+#[nolog]
+fn distinct<'a>(sup: &'a [HubSupport], pick: &dyn Fn(&HubSupport) -> bool) -> Vec<&'a HubSupport> {
+    let mut out: Vec<&'a HubSupport> = Vec::new();
+    for h in sup.iter().filter(|h| pick(h)) {
+        let key = h.hub_id.as_deref().map(hub_key);
+        match out.iter().position(|o| key.is_some() && o.hub_id.as_deref().map(hub_key) == key) {
+            Some(i) if !usable(out[i]) && usable(h) => out[i] = h,
+            Some(_) => {}
+            None => out.push(h),
+        }
+    }
+    out
+}
+
+/// The feeds hubs `locate` resolves a bare slug on: one row per hub.
+#[nolog]
+pub(crate) fn feeds_hubs(sup: &[HubSupport]) -> Vec<&HubSupport> {
+    distinct(sup, &usable)
+}
+
+/// Which of the org's hubs a feed is on (section 2 of the interface): `choose`, after resolving a bare slug on each
+/// feeds hub. Creates nothing anywhere.
 #[logged]
 pub async fn locate(e: &Arc<Engine>, org: i64, hub: Option<&str>, slug: &str, create: bool) -> Result<FeedRef> {
-    let _ = (e, org, hub, slug, create);
-    Err(not_yet("finding a feed"))
+    if !valid_slug(slug) {
+        crate::refuse!(BadRequest, "{SLUG_RULE}");
+    }
+    let sup = crate::net::feeds::supports(e, org).await;
+    let mut found = Vec::new();
+    if hub.is_none() && !create {
+        for h in feeds_hubs(&sup) {
+            let f = match crate::net::feeds::hub(e, org, &h.hub).await {
+                Ok(at) => match crate::net::feeds::resolve(e, org, &at, slug).await {
+                    Ok(Some(_)) => Found::Yes,
+                    Ok(None) => Found::No,
+                    Err(err) => Found::Failed(crate::util::gist(&err.to_string(), 200)),
+                },
+                Err(err) => Found::Failed(crate::util::gist(&err.to_string(), 200)),
+            };
+            found.push((h.hub.clone(), f));
+        }
+    }
+    choose(&sup, &|h| crate::net::feeds::label(e, org, h), hub, slug, create, &found)
 }
 
+/// What each of the org's enabled hubs says of feeds, read from its `/healthz` when due.
 #[logged]
 pub async fn hubs(e: &Arc<Engine>, org: i64) -> Result<Vec<HubSupport>> {
-    let _ = (e, org);
-    Err(not_yet("the hubs' feed support"))
+    Ok(crate::net::feeds::supports(e, org).await)
 }
 
 #[logged]
