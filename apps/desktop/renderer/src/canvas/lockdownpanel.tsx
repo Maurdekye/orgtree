@@ -85,6 +85,7 @@ export function LockdownPanel({ slug, lockdown, change, hubs, blocks }: {
             : [...byHub.entries()].map(([hub, g]) => (
               <div key={hub} className="oi-lock-hub">
                 <div className="oi-origin">{g.name}</div>
+                {/* no feed rows here (K27, lead 2026-12-17): the lockdown list allows addresses, and a feed has none */}
                 <ConnectionList rows={g.rows} recent={NO_RECENCY} label={`On the lockdown list on ${g.name}`}
                   status={(p) => contactStatus(hubs.find((h) => h.id === hub), p, blocks)}
                   x={(p) => ({ title: `Take @net:${p.slug} off the lockdown list`, onClick: () => void change({ remove: [{ hub, address: p.slug }] }) })} />

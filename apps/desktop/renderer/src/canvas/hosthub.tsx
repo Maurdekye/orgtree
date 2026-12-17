@@ -20,7 +20,7 @@
 // were), and Chat from your phone comes after the list (m6b0d9089462e "and
 // move all this stuff lower down").
 
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { SetBlock, SetGroup, SetRow, SetToggle } from './settingskit'
 import { ConfirmModal } from './modals'
 import { ProviderDialog } from './providerdialog'
@@ -35,6 +35,7 @@ import { PhoneSettingsGroup, removePhoneRuleAfterOff } from './phonelink'
 import { buildInviteFileJson, downloadInviteFile, inviteFileName, validateHubUrlString } from '../lib/inviteFile'
 import { windowIdentity } from '../desktop'
 import { ConnectionList, toRecency, type Recency } from './connectionlist'
+import { hubFeedsVersion, screenOrgFeeds, subscribeHubFeeds } from './feedrefs'
 import { setLocalHubRoster } from './netmentions'
 import { LANGUAGES, languageName } from './languages'
 
@@ -135,10 +136,16 @@ function LocalHubConnections({ revision }: { revision: number }) {
     return () => { alive = false }
   }, [revision])
   useEffect(() => () => setLocalHubRoster(null), [])
+  // Mail hub feeds (4.14.0; K27): the feeds the org on screen uses on this computer's hub, with that org's badge and
+  // words; none with no org on screen. One input, kept apart from the rows (connectionlist.tsx), so a hub-wide
+  // source could replace it without touching them.
+  const feedsNow = useSyncExternalStore(subscribeHubFeeds, hubFeedsVersion)
+  const feeds = useMemo(() => screenOrgFeeds('local'), [feedsNow])   // eslint-disable-line react-hooks/exhaustive-deps
   return <>
     {error && <SetBlock><p role="alert" className="ask-warn">The hub's connections could not be read: {error}</p></SetBlock>}
-    {list && (list.rows.length
-      ? <SetBlock><ConnectionList rows={list.rows} recent={list.recent} label="Connections on this computer's mail hub" /></SetBlock>
+    {list && (list.rows.length || feeds.length
+      ? <SetBlock><ConnectionList rows={list.rows} recent={list.recent} label="Connections on this computer's mail hub"
+        feeds={feeds} hubName="This computer" /></SetBlock>
       : !error && <SetBlock hint="Nothing is registered on this hub yet." />)}
   </>
 }

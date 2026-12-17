@@ -52,6 +52,22 @@
 .oi-peer > button.conn-x.unblock:hover { background: color-mix(in srgb, var(--ok) 16%, transparent); opacity: 1; }
 .conn-row:hover > button.conn-x, .conn-row > button.conn-x:focus-visible { opacity: 1; }
 .conn-row > button.conn-x:hover { background: color-mix(in srgb, var(--bad) 16%, transparent); opacity: 1; }
+/* A FEED'S ROW (Mail hub feeds, 4.14.0; feeds design 6.4): the badge (feeds.css .feed-bell) where a client has its
+   dot, the feed's chip (the hexagon and its name, a button like a client's chip) and, where a feed deliberately
+   differs from a client row, its words at the row's end in the list's quiet grey. */
+.conn-row > button.feed-row-chip {
+  display: inline-flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%;
+  padding: 0; margin: 0; border: 0; background: transparent; font: inherit; color: var(--ink-strong);
+  cursor: pointer; white-space: nowrap; overflow: hidden;
+}
+.conn-row > button.feed-row-chip > .feed-row-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.conn-row > button.feed-row-chip:is(:hover, :focus-visible) > .feed-row-name {
+  color: var(--agent-accent-text, var(--accent)); text-decoration: underline; text-underline-offset: 2px;
+}
+.conn-row > .conn-trail {
+  flex: 0 1 auto; min-width: 0; margin-left: auto; padding-left: 8px;
+  color: var(--dim); font-size: .86em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .presence-dot {
   flex: none; display: inline-block; box-sizing: border-box;
   width: 10px; height: 10px; border-radius: 50%;

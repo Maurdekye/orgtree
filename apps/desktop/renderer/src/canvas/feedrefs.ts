@@ -153,8 +153,21 @@ function feedsSig(k: Known): string {
 }
 
 export function hubFeedsOf(org: string): Known | undefined { return known.get(org) }
-/** STUB for the red test (filled in next) */
-export function setFeedsScreenOrg(_org: string | null): void {}
+
+/** THE ORG ON SCREEN in this window (its canvas sets it, and clears it when it goes), for the one feed list that
+ *  belongs to no org: App settings › Mail hub (K27, lead 2026-12-17) shows the feeds the org on screen uses on this
+ *  computer's hub, with that org's badge and words; with no org on screen, none. */
+let screenOrg: string | null = null
+export function setFeedsScreenOrg(org: string | null): void {
+  if (screenOrg === org) return
+  screenOrg = org
+  notify()
+}
+/** The feeds of the org on screen on its hub row `hub` (`local` is this computer's hub), not removed. */
+export function screenOrgFeeds(hub: string): HubFeed[] {
+  const k = screenOrg ? known.get(screenOrg) : undefined
+  return (k?.feeds ?? []).filter(f => f.hub === hub && !f.gone)
+}
 export function subscribeHubFeeds(fn: () => void): () => void {
   listeners.add(fn)
   return () => { listeners.delete(fn) }

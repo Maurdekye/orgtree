@@ -95,7 +95,7 @@ import type { TypedRef } from './workrefs'
 import { hasUnseenUserMention, liveMentionCandidatesFromTree, noteKnownOrg, registerOrgInboxOpener, setOrgMentionCandidates, useSeenMentions } from './agentmentions'
 import { dragReleaseMissed } from './dragrelease'
 import { THREAD_CHIP, THREAD_FOLD, setHubThreads, sparkBoxNode, threadChipDropAction, threadChipId, threadChips, threadDropHint, threadLines, threadPeer, threadQueueLinks, tileThreadChoice } from './hubthreads'
-import { setHubFeeds } from './feedrefs'
+import { setFeedsScreenOrg, setHubFeeds } from './feedrefs'
 import { HubThreadChips } from './hubthreadsui'
 import { setNetRoster } from './netmentions'
 import { NodeInboxModal, OrgInboxModal } from './mail'
@@ -1278,6 +1278,8 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   useEffect(() => { if (tree.slug === slug) setHubThreads(slug, tree.org_inbox, tree.net?.hubs ?? null) }, [slug, tree.slug, tree.org_inbox, tree.net?.hubs])
   // Mail hub feeds (4.14.0): what feed chips, the connection list and the Feeds tab judge against (feedrefs.ts)
   useEffect(() => { if (tree.slug === slug) setHubFeeds(slug, { feeds: tree.org_inbox?.feeds, hubs: tree.net?.hubs }) }, [slug, tree.slug, tree.org_inbox?.feeds, tree.net?.hubs])
+  // the org on screen, for App settings › Mail hub's feed rows (K27)
+  useEffect(() => { setFeedsScreenOrg(slug); return () => setFeedsScreenOrg(null) }, [slug])
   usePersistedModalOpen('org-inbox', slug, oiOpen)
   usePersistedModalOpen('agent-list', slug, trayOpen)
   useEffect(() => {

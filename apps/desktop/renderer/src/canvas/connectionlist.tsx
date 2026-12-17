@@ -37,8 +37,20 @@
 // row its own status (a blocked or lockdown badge in place of the dot), a
 // trailing control and the list's small red × at the row's end (block, or
 // take off the lockdown list): `RowControls`.
+//
+// FEEDS ARE ROWS OF THE SAME LIST (Mail hub feeds, Orgtree 4.14.0; feeds design rev 14 section 6.4): where a client
+// has its presence dot a feed has the bell (an agent of this org is subscribed wakefully, --ink-strong) or the
+// crossed bell (--dim), then its hexagon and its display name or #slug, and, where a feed deliberately differs from
+// a client row, in words who is subscribed ("feed · 2 agents subscribed, 1 wakefully"): a client's words live in its
+// chip's hover, a feed's state has no other place in this list. No unread marks, as for every row here. The order
+// mirrors the user's sort rule for Hubchat: a feed an agent is subscribed to sorts among the online clients by its
+// newest post; any other among the offline ones by when an agent last inspected it (else when the org first used
+// it), so a new post never moves it. The caller passes its hub's feeds (`feeds`). Callers: Org settings ›
+// Connections and the org mailbox window's mailservers tab; not the lockdown list (a feed has no address to allow).
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { NetHub, NetPeer } from '../types'
+import type { HubFeed, NetHub, NetPeer } from '../types'
+import { FeedBell, FeedHex, feedInitials } from './feedmarks'
+import { openFeed } from './feedrefs'
 import { HubContactChip } from './agentmentions'
 import { NET_PRESENCE_WORD, PRESENCE_RANK, netPresence, peerPresence, useNetMentionState, type NetPresence } from './netmentions'
 import { BlockIcon, CheckIcon } from '../icons'
@@ -90,6 +102,51 @@ export function sortConnections(rows: readonly NetPeer[], recent: Recency,
     .map(k => k.p)
 }
 
+/** A feed's time in the list's order (6.4): its newest post while an agent is subscribed, else the last inspection
+ *  by one of the org's agents, else when the org first used it; null when none is known. */
+export function feedSortTime(f: HubFeed): number | null {
+  const t = (s?: string | null) => { const v = s ? Date.parse(s) : NaN; return Number.isFinite(v) ? v : null }
+  return f.org_subscribed ? t(f.newest_at) : t(f.inspected_at) ?? t(f.first_used_at)
+}
+
+/** One row of a hub's list: a client, or a feed of that hub. */
+export type ConnectionRow = { key: string; peer: NetPeer; feed?: undefined } | { key: string; feed: HubFeed; peer?: undefined }
+
+/** The list's whole order (6.4): clients and feeds together, presence first (a subscribed feed with the online
+ *  clients, any other with the offline ones), then the newest time, none last, then A-Z by the shown name. */
+export function sortConnectionRows(rows: readonly NetPeer[], feeds: readonly HubFeed[], recent: Recency,
+  presence: (p: NetPeer) => NetPresence = peerPresence): ConnectionRow[] {
+  const keyed = [
+    ...rows.map(p => ({ row: { key: 'net:' + p.slug, peer: p } as ConnectionRow, rank: PRESENCE_RANK[presence(p)],
+      at: recent.get(p.slug.toLowerCase()) ?? null, name: connectionName(p), id: p.slug })),
+    ...feeds.filter(f => !f.gone).map(f => ({ row: { key: `feed:${f.hub}/${f.slug}`, feed: f } as ConnectionRow,
+      rank: PRESENCE_RANK[f.org_subscribed ? 'online' : 'offline'], at: feedSortTime(f), name: (f.name ?? '').trim() || f.slug, id: '#' + f.slug })),
+  ]
+  return keyed.sort((a, b) => a.rank - b.rank
+    || (a.at === b.at ? 0 : a.at === null ? 1 : b.at === null ? -1 : b.at - a.at)
+    || collator.compare(a.name, b.name)
+    || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .map(k => k.row)
+}
+
+/** A feed row's words (6.4): how many agents are subscribed, and how many of them wakefully. */
+export function feedSubscriptionWords(f: Pick<HubFeed, 'subscribed' | 'wakeful'>): string {
+  const n = Math.max(0, f.subscribed | 0), m = Math.max(0, f.wakeful | 0)
+  if (!n) return 'feed · nobody subscribed'
+  return `feed · ${n} agent${n === 1 ? '' : 's'} subscribed, ${m ? m : 'none'} wakefully`
+}
+
+/** A feed's chip in its row: the hexagon and the name or #slug. It opens the feed, in Hubchat with the full hub id
+ *  when it is installed, else in the org mailbox window's Feeds tab (feedrefs.ts `openFeed`). */
+export function FeedRowChip({ feed, hubName }: { feed: HubFeed; hubName: string }) {
+  const name = (feed.name ?? '').trim()
+  return <button type="button" className="feed-row-chip" data-feed-slug={feed.slug} data-copy-ref={feed.ref}
+    title={`#${feed.slug} · ${hubName} · Open feed`} onClick={(e) => { e.stopPropagation(); openFeed(feed.hub, feed.slug, feed.hub_id) }}>
+    <FeedHex size="row" initials={feedInitials(feed.name, feed.slug)} />
+    <span className="feed-row-name">{name || `#${feed.slug}`}</span>
+  </button>
+}
+
 /** A hub's own dot (connected or not, beside its status words), in words: its hover. */
 export const hubDotTitle = (h: NetHub): string => h.connected ? 'Connected' : 'Not connected'
 
@@ -132,9 +189,13 @@ export interface RowControls {
 
 /** One hub's connections: rows, sorted, scrolling past VISIBLE_ROWS, with
  *  only the rows near the view mounted. Renders nothing for an empty list. */
-export function ConnectionList({ rows, recent, label, status, trail, x }: { rows: readonly NetPeer[]; recent: Recency; label: string } & RowControls) {
+export function ConnectionList({ rows, recent, label, status, trail, x, feeds, hubName }: {
+  rows: readonly NetPeer[]; recent: Recency; label: string
+  /** this hub's feeds the org uses (6.4), and the hub's name for their hover */
+  feeds?: readonly HubFeed[]; hubName?: string
+} & RowControls) {
   const tick = useNetMentionState()   // presence the hubs list moves rows
-  const sorted = useMemo(() => sortConnections(rows, recent, rowPresence), [rows, recent, tick])   // eslint-disable-line react-hooks/exhaustive-deps
+  const sorted = useMemo(() => sortConnectionRows(rows, feeds ?? [], recent, rowPresence), [rows, feeds, recent, tick])   // eslint-disable-line react-hooks/exhaustive-deps
 
   // Held while the user works in the list: rows keep their places, rows that
   // left drop out and new ones join at the end, until the user stops.
@@ -147,12 +208,12 @@ export function ConnectionList({ rows, recent, label, status, trail, x }: { rows
   const shown = useRef<string[]>([])
   const order = useMemo(() => {
     if (!held) return sorted
-    const bySlug = new Map(sorted.map(p => [p.slug, p]))
-    const kept = shown.current.filter(s => bySlug.has(s))
+    const byKey = new Map(sorted.map(r => [r.key, r]))
+    const kept = shown.current.filter(s => byKey.has(s))
     const keep = new Set(kept)
-    return [...kept.map(s => bySlug.get(s)!), ...sorted.filter(p => !keep.has(p.slug))]
+    return [...kept.map(s => byKey.get(s)!), ...sorted.filter(r => !keep.has(r.key))]
   }, [held, sorted])
-  useLayoutEffect(() => { shown.current = order.map(p => p.slug) }, [order])
+  useLayoutEffect(() => { shown.current = order.map(r => r.key) }, [order])
 
   // The window. Rows have one height (CSS, in em); it is measured from a
   // mounted row so the spacers stay exact at any text size.
@@ -185,8 +246,21 @@ export function ConnectionList({ rows, recent, label, status, trail, x }: { rows
       recheck()
     }}>
     {first > 0 && <div className="conn-gap" aria-hidden="true" style={{ height: first * rowPx }} />}
-    {order.slice(first, last).map((p, i) =>
-      <div key={p.slug} className="conn-row" role="listitem" aria-posinset={first + i + 1} aria-setsize={order.length}>
+    {order.slice(first, last).map((r, i) => r.feed
+      ? <div key={r.key} className="conn-row conn-feed" role="listitem" aria-posinset={first + i + 1} aria-setsize={order.length}>
+        <FeedBell wakeful={r.feed.wakeful > 0} />
+        <FeedRowChip feed={r.feed} hubName={hubName ?? r.feed.hub} />
+        <span className="conn-trail">{feedSubscriptionWords(r.feed)}</span>
+      </div>
+      : <PeerRow key={r.key} p={r.peer} pos={first + i + 1} size={order.length} status={status} trail={trail} x={x} />)}
+    {last < order.length && <div className="conn-gap" aria-hidden="true" style={{ height: (order.length - last) * rowPx }} />}
+  </div>
+}
+
+/** A client's row, as it always was: its status (the presence dot), its chip, a caller's trailing control and the
+ *  small red control at the end. */
+function PeerRow({ p, pos, size, status, trail, x }: { p: NetPeer; pos: number; size: number } & RowControls) {
+  return <div className="conn-row" role="listitem" aria-posinset={pos} aria-setsize={size}>
         {status ? status(p) : <PresenceDot state={rowPresence(p)} />}
         <HubContactChip address={'@net:' + p.slug} />
         {trail?.(p)}
@@ -196,7 +270,5 @@ export function ConnectionList({ rows, recent, label, status, trail, x }: { rows
           return act && <button type="button" className={'conn-x' + (act.block ? ' block' : '')}
             title={act.title} aria-label={act.title} onClick={act.onClick}>{act.block ? <BlockedSign /> : '×'}</button>
         })()}
-      </div>)}
-    {last < order.length && <div className="conn-gap" aria-hidden="true" style={{ height: (order.length - last) * rowPx }} />}
-  </div>
+      </div>
 }

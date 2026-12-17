@@ -36,7 +36,7 @@ import { useCheckWhenShort } from './loadmore'
 import { mailTagKey, mailTagHue, mailMatchesTags, toggleMailTag } from './mailtags'
 import { MailTagPicker } from './mailtagpicker'
 import type { MailTagPickerProps } from './mailtagpicker'
-import type { HubThread, InboxPayload, MailQueueState, MailReaction, NetLockdown, OrgInboxEntry, ToastFn, TreePayload } from '../types'
+import type { HubFeed, HubThread, InboxPayload, MailQueueState, MailReaction, NetLockdown, OrgInboxEntry, ToastFn, TreePayload } from '../types'
 import { EmojiPicker, ReactionBar, ReactionPicker, canUserReactToMail, quickReactionStrip, type AnchorRect } from './reactions'
 import {
   audienceAction, fileBase, fileUrl, getMailById, getNetLockdown, getOrgInbox, orgInboxRead,
@@ -3057,7 +3057,7 @@ export function OrgInboxModal({ inbox, net, map, slug, toast, close, jumpTo,
             </div>
           </div>
         </>) : (
-          <NetSection net={net} slug={slug} lockKey={JSON.stringify(inbox?.lockdown ?? null)} />
+          <NetSection net={net} slug={slug} lockKey={JSON.stringify(inbox?.lockdown ?? null)} feeds={inbox?.feeds} />
         )}
     </PinFrame>
   )
@@ -3068,9 +3068,14 @@ export function OrgInboxModal({ inbox, net, map, slug, toast, close, jumpTo,
 // m4c84e393768e "thought the gray dot meant offline"): a green dot online, a
 // hollow grey ring offline (m019c9500d23a), never a filled grey bullet.
 // Each hub's contacts are the shared ConnectionList with the org's block × (USER 2026-11-25 21:49:37Z m8ee22829e340).
-function NetSection({ net, slug, lockKey }: { net?: TreePayload['net']; slug: string
+/** a hub without the org's feeds */
+const NO_HUB_FEEDS: HubFeed[] = []
+
+function NetSection({ net, slug, lockKey, feeds }: { net?: TreePayload['net']; slug: string
   /** the tree's lockdown summary: a change made elsewhere (org settings, an agent) reads the lockdown again */
-  lockKey?: string }) {
+  lockKey?: string
+  /** Mail hub feeds (4.14.0; design 6.4): the org's feeds, each a row of its own hub's list */
+  feeds?: readonly HubFeed[] }) {
   const [err, setErr] = useState<string | null>(null)
   const hubsKey = JSON.stringify((net?.hubs ?? []).map((h) => [h.blocks, h.blocked_by, h.locked]))
   // Mail hub 2.6.0: blocking, for the whole org (user 2026-11-24); the row's red × blocks at once
@@ -3085,6 +3090,9 @@ function NetSection({ net, slug, lockKey }: { net?: TreePayload['net']; slug: st
   const lockChange = (change: Parameters<typeof setNetLockdown>[1]) =>
     setNetLockdown(slug, change).then((l) => { setLockdown(l); setErr(null) })
       .catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e)))
+  const feedsByHub = new Map<string, HubFeed[]>()
+  for (const f of feeds ?? []) if (!f.gone) feedsByHub.set(f.hub, [...(feedsByHub.get(f.hub) ?? []), f])
+  const hubFeedsHere = (hub: string): HubFeed[] => feedsByHub.get(hub) ?? NO_HUB_FEEDS
   const unblock = (address: string) => <UnblockCheck title={`Unblock @net:${address}`} onClick={() => blocks.change(address, false)} />
   return (
     <div className="oi-net">
@@ -3108,10 +3116,11 @@ function NetSection({ net, slug, lockKey }: { net?: TreePayload['net']; slug: st
               </span>
             )}
           </div>
-          {h.roster.length > 0 && <div className="pad-s">
-            <ConnectionList rows={h.roster} recent={NO_RECENCY} label={`Connections on ${h.name || h.address}`} {...hubListControls(h, blocks)} />
+          {(h.roster.length > 0 || hubFeedsHere(h.id).length > 0) && <div className="pad-s">
+            <ConnectionList rows={h.roster} recent={NO_RECENCY} label={`Connections on ${h.name || h.address}`} {...hubListControls(h, blocks)}
+              feeds={hubFeedsHere(h.id)} hubName={h.name || h.address} />
           </div>}
-          {h.connected && !h.roster.length &&
+          {h.connected && !h.roster.length && !hubFeedsHere(h.id).length &&
             <div className="dim pad-s">no other orgs on this hub yet</div>}
           {h.connected && h.blocks === undefined && h.version &&
             <div className="dim pad-s">this mail hub needs an update before it can block contacts</div>}

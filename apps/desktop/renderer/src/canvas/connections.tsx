@@ -14,17 +14,20 @@
 
 import { openPhonePanel } from './phonelink'
 import { RemoteAccess } from './remoteaccess'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { SetBlock, SetGroup, SetRow, SetToggle } from './settingskit'
 import { acceptHubInviteFile, deleteHubToken, getNetRecent, getOrgNet, probeHub, probeHubWithToken, redeemHubInvite, retryHub, saveSettings, setHubToken, type HubProbeResult } from '../api'
 import { INVITE_FILE_ACCEPT, parseInviteFilePreview, readBrowserInviteFile } from '../lib/inviteFile'
 import { openInviteFileDialog } from './invitefiledialog'
-import type { NetHub, TreePayload, ToastFn } from '../types'
+import type { HubFeed, NetHub, TreePayload, ToastFn } from '../types'
 import { CloseIcon } from '../icons'
 import { PinFrame } from './modalpin'
 import { ConnectionList, NO_RECENCY, hubDotTitle, toRecency, type Recency } from './connectionlist'
 import { parseNetKind } from './netmentions'
 import { hubListControls, useOrgBlocks } from './orgblocks'
+
+/** a hub without feeds of the org's: one empty list, so the rows' input keeps its identity */
+const NO_FEEDS: HubFeed[] = []
 
 export function ConnectionsPanel({ tree, toast, close }: {
   tree: TreePayload; toast: ToastFn; close: () => void
@@ -111,6 +114,13 @@ export function Connections({ tree, toast, adding, setAdding }: {
 }) {
   const hubs = tree.net?.hubs ?? []
   const recent = useNetRecent(tree.slug, tree)
+  // Mail hub feeds (4.14.0): each hub's list carries the feeds of that hub the org uses (connectionlist.tsx)
+  const feeds = tree.org_inbox?.feeds
+  const feedsOf = useMemo(() => {
+    const by = new Map<string, HubFeed[]>()
+    for (const f of feeds ?? []) if (!f.gone) by.set(f.hub, [...(by.get(f.hub) ?? []), f])
+    return (hub: string) => by.get(hub) ?? NO_FEEDS
+  }, [feeds])
   // Mail hub 2.6.0: each row's red × blocks for this org (USER 2026-11-25 21:50:37Z m706c3054c21d)
   const blocks = useOrgBlocks(tree.slug, JSON.stringify(hubs.map(h => [h.blocks, h.blocked_by])),
     message => { if (message) toast([`error: ${message}`]) })
@@ -187,7 +197,8 @@ export function Connections({ tree, toast, adding, setAdding }: {
           onChange={next => { void apply({ net_hubs: settings.map(x => x.id === h.id ? { ...x, enabled: next } : x) }, 'Connection updated') }} />}
         {h.id !== 'local' && <HubTokenControls slug={tree.slug} hub={h} toast={toast} />}
         {(h.stuck ?? 0) > 0 && <SetBlock><p className="oi-stuck" title={h.stuck_err}>⚠ {h.stuck} failing — {h.stuck_err}</p></SetBlock>}
-        {h.roster?.length ? <SetBlock><ConnectionList rows={h.roster} recent={recent} {...hubListControls(h, blocks)}
+        {h.roster?.length || feedsOf(h.id).length ? <SetBlock><ConnectionList rows={h.roster ?? []} recent={recent} {...hubListControls(h, blocks)}
+          feeds={feedsOf(h.id)} hubName={h.name || (h.id === 'local' ? 'This computer' : h.address)}
           label={`Connections on ${h.name || (h.id === 'local' ? 'this computer' : h.address)}`} /></SetBlock>
           : h.connected ? <SetBlock hint="No other organizations on this hub yet." /> : null}
       </section>)}
