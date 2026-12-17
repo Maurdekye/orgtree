@@ -170,3 +170,42 @@ async fn a_closed_mailbox_or_the_kill_switch_shuts_every_right() {
     w.c.execute("UPDATE ot.agents SET state = 'archived' WHERE id = $1", &[&w.ids["front"]]).await.unwrap();
     assert_eq!(w.feed_right("front").await, None, "a retired holder");
 }
+
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_thread_link_or_a_queue_job_gives_nothing_in_a_feed() {
+    // design 6.3: "A link to a thread, or a job taken from a project's queue, gives nothing in a feed."
+    let w = world(json!({ "org_inbox_multi_holder": true })).await;
+    w.grant("front", "@extern").await;
+    // `plain` binds a hub thread and `scout` is its weak link: neither is a holder or a weak link of the mailbox
+    for (node, role) in [("plain", "primary"), ("scout", "weak")] {
+        w.c.execute(
+            "INSERT INTO ot.hub_thread_links (org_id, peer, name, node_id, role, granted_by) VALUES ($1, '@net:bob.1', 'auth-fix', $2, $3, 'fixture')",
+            &[&w.org, &w.ids[node], &role],
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(w.feed_right("plain").await, None, "a thread's binder has no feed right");
+    assert_eq!(w.feed_right("scout").await, None, "a thread's weak link has no feed right");
+    // `pool` holds the mailbox as a project; `worker` took one of its outside jobs, the way the queue hands it
+    // out (orginbox::queue_tests t8): the job and the worker's copy
+    w.grant("pool", "@extern").await;
+    let job = format!("m{}", uuid::Uuid::new_v4().simple());
+    let copy = format!("m{}", uuid::Uuid::new_v4().simple());
+    w.c.execute(
+        "INSERT INTO ot.mail(uid,org_id,sender,recipient_kind,recipient_agent_id,recipient_name,body,state,extra) VALUES($1,$2,'@net:bob.1','agent',$3,'pool','hello','read',$4)",
+        &[&job, &w.org, &w.ids["pool"], &json!({ "org_inbox": true, "claimed": { "by_id": w.ids["worker"], "ack": true, "copy": copy } })],
+    )
+    .await
+    .unwrap();
+    w.c.execute(
+        "INSERT INTO ot.mail(uid,org_id,sender,recipient_kind,recipient_agent_id,recipient_name,body,state,extra) VALUES($1,$2,'@net:bob.1','agent',$3,'worker','hello','pending',$4)",
+        &[&copy, &w.org, &w.ids["worker"], &json!({ "outside_job": job, "via_project": { "id": w.ids["pool"], "name": "pool", "mail": job, "ack": true, "outside": true } })],
+    )
+    .await
+    .unwrap();
+    assert_eq!(w.feed_right("worker").await, None, "a worker holding an outside job has no feed right");
+    assert!(!may_subscribe(&w.e, w.org).await.unwrap().iter().any(|h| h == "worker" || h == "plain"));
+}
