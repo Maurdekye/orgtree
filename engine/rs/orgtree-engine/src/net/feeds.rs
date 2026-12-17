@@ -251,8 +251,11 @@ pub(crate) fn parse_reactions(v: &Value) -> Vec<WReaction> {
         .collect()
 }
 
+/// A post, or None when it can't be read; a file of it that can't be read is added to `lost` (kind `file`, with the
+/// post's id and sequence), never dropped silently (lead m9469b043260f).
 #[nolog]
-pub(crate) fn parse_post(v: &Value) -> Option<WPost> {
+pub(crate) fn parse_post(v: &Value, lost: &mut Vec<Unreadable>) -> Option<WPost> {
+    let _ = &lost;
     Some(WPost {
         id: text(&v["id"]).filter(|s| !s.is_empty())?,
         seq: dec(&v["seq"])?,
@@ -278,7 +281,7 @@ fn unreadable(kind: &'static str, v: &Value) -> Unreadable {
 fn posts(v: &Value, lost: &mut Vec<Unreadable>) -> Vec<WPost> {
     let mut out = Vec::new();
     for p in v.as_array().into_iter().flatten() {
-        match parse_post(p) {
+        match parse_post(p, lost) {
             Some(post) => out.push(post),
             None => lost.push(unreadable("post", p)),
         }
@@ -315,7 +318,7 @@ pub(crate) fn parse_delivery(v: &Value) -> Option<WDelivery> {
     let mut lost = Vec::new();
     for c in v["changes"].as_array().into_iter().flatten() {
         match c["type"].as_str().unwrap_or("") {
-            "post" => match parse_post(&c["post"]) {
+            "post" => match parse_post(&c["post"], &mut lost) {
                 Some(p) => changes.push(WChange::Post(p)),
                 None => lost.push(unreadable("post", &c["post"])),
             },

@@ -52,7 +52,7 @@ fn a_feed_and_its_callers_state() {
 fn a_post_with_its_files_reactions_and_long_body() {
     let p = parse_post(&json!({"id":"p9","feed_id":"build","seq":"9","from":"team.123abc","author_ref":"u2","at":"2026-12-17T11:10:00Z","body":"Ready",
         "reply_to":"p8","files":[{"id":"a1","name":"plan.pdf","bytes":"1040","mime":"application/pdf","sha256":"ab"}],
-        "reactions":[{"emoji":"👍","count":2,"actors":["team.123abc","dev.11abcd"]}],"read":false}))
+        "reactions":[{"emoji":"👍","count":2,"actors":["team.123abc","dev.11abcd"]}],"read":false}), &mut Vec::new())
     .expect("a post");
     assert_eq!((p.id.as_str(), p.seq, p.from.as_str(), p.author_ref.as_deref()), ("p9", 9, "team.123abc", Some("u2")));
     assert_eq!(p.at, at("2026-12-17T11:10:00Z"));
@@ -61,20 +61,23 @@ fn a_post_with_its_files_reactions_and_long_body() {
     assert_eq!(p.reactions, vec![WReaction { emoji: "👍".into(), count: 2, actors: vec!["team.123abc".into(), "dev.11abcd".into()] }]);
     // P1: a cut body carries the whole text's size; no reply is null; reactions without actors (replay, K10)
     let long = parse_post(&json!({"id":"p10","seq":"10","from":"dev.11abcd","at":"2026-12-17T11:11:00Z","body":"x","body_bytes":"70000","reply_to":null,
-        "files":[],"reactions":[{"emoji":"🎉","count":1}]}))
+        "files":[],"reactions":[{"emoji":"🎉","count":1}]}), &mut Vec::new())
     .unwrap();
     assert_eq!((long.body_bytes, long.reply_to, long.read), (Some(70000), None, None));
     assert_eq!(long.reactions, vec![WReaction { emoji: "🎉".into(), count: 1, actors: vec![] }]);
-    // a file that does not parse is left out; a post without an id, a sequence, a sender or a time is no post
-    let half = parse_post(&json!({"id":"p11","seq":"11","from":"x.1","at":"2026-12-17T11:12:00Z","body":"y","files":[{"id":"a2"}]})).unwrap();
+    // a file that does not parse is left out and reported; a post without an id, a sequence, a sender or a time is
+    // no post
+    let mut lost = Vec::new();
+    let half = parse_post(&json!({"id":"p11","seq":"11","from":"x.1","at":"2026-12-17T11:12:00Z","body":"y","files":[{"id":"a2"}]}), &mut lost).unwrap();
     assert!(half.files.is_empty());
+    assert_eq!(lost, vec![Unreadable { kind: "file", id: Some("p11".into()), seq: Some(11) }]);
     for bad in [
         json!({"seq":"9","from":"a.1","at":"2026-12-17T11:10:00Z","body":""}),
         json!({"id":"p9","seq":"x","from":"a.1","at":"2026-12-17T11:10:00Z","body":""}),
         json!({"id":"p9","seq":"9","at":"2026-12-17T11:10:00Z","body":""}),
         json!({"id":"p9","seq":"9","from":"a.1","at":"yesterday","body":""}),
     ] {
-        assert!(parse_post(&bad).is_none(), "{bad}");
+        assert!(parse_post(&bad, &mut Vec::new()).is_none(), "{bad}");
     }
 }
 

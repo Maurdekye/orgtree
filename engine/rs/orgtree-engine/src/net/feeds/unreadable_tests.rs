@@ -43,6 +43,18 @@ fn a_page_reports_the_posts_it_could_not_read() {
     .expect("a page");
     assert_eq!(p.posts.len(), 1);
     assert_eq!(p.unreadable, vec![Unreadable { kind: "post", id: Some("p42".into()), seq: Some(42) }]);
+    // a file that can't be read leaves its post and is reported with it (lead m9469b043260f)
+    let file = json!({"id":"f1","name":"a.txt","bytes":"3","mime":"text/plain","sha256":"ab"});
+    let p = parse_page(&json!({"posts":[
+            {"id":"p43","seq":"43","from":"a.1","at":"2026-12-17T11:10:00Z","body":"b","files":[file.clone(), {"id":"f2","name":"b.txt","bytes":"3"}]}
+        ],"more":"0","more_unread":"0"}))
+    .expect("a page");
+    assert_eq!(p.posts[0].files.len(), 1, "the readable file stays");
+    assert_eq!(p.unreadable, vec![Unreadable { kind: "file", id: Some("p43".into()), seq: Some(43) }]);
+    let d = parse_delivery(&json!({"changes":[{"type":"post","post":{"id":"p44","seq":"44","from":"a.1","at":"2026-12-17T11:10:00Z","files":[{"name":"x"}]}}],"cursor":"M22"}))
+        .expect("a delivery page");
+    assert_eq!(d.changes.len(), 1);
+    assert_eq!(d.unreadable, vec![Unreadable { kind: "file", id: Some("p44".into()), seq: Some(44) }]);
     // a whole page reads nothing as unreadable
     assert!(parse_page(&json!({"posts":[],"more":0,"more_unread":0})).unwrap().unreadable.is_empty());
 }
