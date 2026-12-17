@@ -1,0 +1,244 @@
+// feedrefs.test.tsx — feed mentions in Orgtree's desktop (Orgtree 4.14.0, Mail hub 2.11.0 feeds; design rev 14
+// sections 5.5 and 6.1, clarification K18, the lead's link ruling of 2026-12-17):
+//   §1 the grammar: `@feed:<hub>/<slug>` and the hand-typed `@feed:<slug>`, boundaries, refusals
+//   §2 the writer: the hub part is the hyphen-free hub id cut to 8, grown 4 at a time while two hubs share it
+//   §3 the reader: a hub part names the one hub whose id it prefixes; none or two is unavailable, never a guess
+//   §4 resolveRef: a feed token is judged against its hub, never against an org; label, hover, copy
+//   §5 the chip: the hexagon avatar with initials or the picture, the pointed-end outline's class, the click
+//   §6 the store's answer: the org's feeds and hubs decide ready / absent; the bare form finds the one hub
+//   §7 the click: Hubchat's feed link with the full hub id, else the org mailbox's Feeds tab
+//   §8 the feeds team's shared fixture (feed-mention-fixture.json, a byte-for-byte copy of the team's
+//      feeds-design/mention-fixture.json): parse, prose, write, resolve and the `#` trigger rows
+//
+// Run: ORGTREE_TEST_DEPS=S:\orgtree\orgtree\package.json node apps/desktop/renderer/tests/run.mjs feedrefs
+import { flush, inAct, mountView } from './harness'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import test from 'node:test'
+import type { TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import { findRefs, parseRef, scanRefs } from '../../../../packages/contracts/reference-tokens'
+import { RefChip, refToken, resolveRef } from '../src/canvas/reflinks'
+import type { RefWorld } from '../src/canvas/reflinks'
+import {
+  feedHubPart, feedMention, feedRefAnswer, hubchatFeedLink, matchFeedHashQuery, openFeedRef, resetHubFeeds, resolveFeedHub,
+  resolveFeedMention, setHubFeeds,
+} from '../src/canvas/feedrefs'
+import { feedInitials } from '../src/canvas/feedmarks'
+import { registerOrgInboxOpener, setHubchatInstalled } from '../src/canvas/agentmentions'
+
+// ⚠ `__SRC_DIR__`, NOT `import.meta.url`: run.mjs bundles each suite elsewhere (docketrefs.test.tsx says why)
+declare const __SRC_DIR__: string
+const FIXTURE = JSON.parse(readFileSync(path.join(__SRC_DIR__, '..', 'tests', 'feed-mention-fixture.json'), 'utf8')) as {
+  _hubs: Record<string, string>
+  parse: Record<string, Record<string, string> | null>
+  prose: Record<string, [string, string][]>
+  write: { hubs: string[]; hub: string; slug: string; mention: string }[]
+  resolve: { hubs: string[]; mention: string; via?: string; feeds?: Record<string, string[]>; result: { hub?: string; error?: string } }[]
+  hash_trigger: { text: string; caret?: number; open: boolean; query?: string }[]
+}
+const HUB_A = '96f6f426-0b1c-4d2e-8f30-123456789abc'
+const HUB_B = '5a5b5c5d-0000-4000-8000-000000000001'
+const settle = () => inAct(async () => { await flush(8) })
+const feedRow = (over: Record<string, unknown> = {}) => ({
+  hub: 'h1', slug: 'shop-app', ref: '@feed:96f6f426/shop-app', name: 'Shop app', picture: null,
+  subscribed: 2, wakeful: 1, agents: [{ name: 'a1', wake: true }, { name: 'a2', wake: false }],
+  org_subscribed: true, newest_at: '2026-12-17T11:10:00Z', inspected_at: '2026-12-17T11:00:00Z', gone: false, ...over,
+})
+
+test('§1 the grammar: hub part 8 to 32 lowercase hex, a thread-style slug, the bare form, and nothing else', () => {
+  assert.deepEqual({ ...parseRef('@feed:96f6f426/shop-app') }, { kind: 'feed', org: '', hub: '96f6f426', id: 'shop-app' })
+  assert.deepEqual({ ...parseRef('@feed:shop-app') }, { kind: 'feed', org: '', id: 'shop-app' })
+  assert.deepEqual({ ...parseRef('@feed:96f6f4260b1c/x1') }, { kind: 'feed', org: '', hub: '96f6f4260b1c', id: 'x1' })
+  assert.deepEqual({ ...parseRef('@feed:96f6f4260b1c4d2e8f30123456789abc/x1') },
+    { kind: 'feed', org: '', hub: '96f6f4260b1c4d2e8f30123456789abc', id: 'x1' })
+  // a reader is lenient about the length (the writer emits 8, 12, ... 32)
+  assert.equal(parseRef('@feed:96f6f4260/x1')?.hub, '96f6f4260')
+  for (const bad of [
+    '@feed:', '@feed:/shop-app', '@feed:96f6f42/shop-app', '@feed:96f6f4260b1c4d2e8f30123456789abcd/x',
+    '@feed:96F6F426/shop-app', '@feed:96f6f426-0b1c-4d2e-8f30-123456789abc/shop-app', '@feed:96f6f42g/shop-app',
+    '@feed:96f6f426/', '@feed:96f6f426/shop-app/x', '@feed:96f6f426/Shop', '@feed:96f6f426/shop--app',
+    '@feed:96f6f426/-shop', '@feed:96f6f426/shop-', '@feed:96f6f426/shop_app', '@feed:96f6f426/shop.app',
+    '@feed:96f6f426/' + 'a'.repeat(65), '@feed:Shop', '@feed:shop@x', '@feeds:96f6f426/shop-app',
+  ]) assert.equal(parseRef(bad), null, `${JSON.stringify(bad)} must not parse`)
+  assert.equal(parseRef('@feed:96f6f426/' + 'a'.repeat(64))?.id, 'a'.repeat(64))
+})
+
+test('§1 the grammar in prose: boundaries on both sides, glued tokens survive, the sentence dot ends it', () => {
+  assert.deepEqual(findRefs('Tracked in @feed:96f6f426/shop-app.'), [['feed', '96f6f426/shop-app']])
+  assert.deepEqual(findRefs('see @feed:release-notes, then'), [['feed', 'release-notes']])
+  assert.deepEqual(findRefs('(@feed:96f6f426/a)'), [['feed', '96f6f426/a']])
+  assert.deepEqual(findRefs('@feed:96f6f426/a@ticket:acme/x'), [['feed', '96f6f426/a'], ['item', 'acme/x']])
+  assert.deepEqual(findRefs('@ticket:acme/x@feed:shop-app'), [['item', 'acme/x'], ['feed', 'shop-app']])
+  assert.deepEqual(findRefs('@thread:acme/pat.3f9c2a/notes@feed:96f6f426/b'), [['thread', 'acme/pat.3f9c2a/notes'], ['feed', '96f6f426/b']])
+  assert.deepEqual(findRefs('x@feed:96f6f426/a and issue#12 and @feed:96F6F426/a'), [])
+  assert.deepEqual(findRefs('@feed:96f6f426/a/extra'), [])
+  const hit = scanRefs('a @feed:96f6f426/shop-app b')[0]!
+  assert.equal(hit.index, 2)
+  assert.equal(hit.token, '@feed:96f6f426/shop-app')
+})
+
+test('§2 the writer: 8 hex characters, 4 more at a time while another of the org\'s hubs shares them', () => {
+  assert.equal(feedHubPart(HUB_A, [HUB_A, HUB_B]), '96f6f426')
+  assert.equal(feedHubPart(HUB_A.toUpperCase(), []), '96f6f426')
+  assert.equal(feedHubPart(HUB_A, ['96f6f426-ffff-4000-8000-000000000000']), '96f6f4260b1c')
+  assert.equal(feedHubPart(HUB_A, ['96f6f426-0b1c-ffff-8000-000000000000']), '96f6f4260b1c4d2e')
+  assert.equal(feedHubPart(HUB_A, ['96f6f426-0b1c-4d2e-8f30-12345678ffff']), '96f6f4260b1c4d2e8f30123456789abc')
+  assert.equal(feedHubPart('not-a-hub-id', []), null, 'an id that is not 32 hex digits names no hub')
+  assert.equal(feedMention(HUB_A, 'shop-app', [HUB_B]), '@feed:96f6f426/shop-app')
+  assert.equal(feedMention('', 'shop-app', []), null)
+})
+
+test('§3 the reader: a prefix of one hub\'s hyphen-free id; none or several is unavailable', () => {
+  const hubs = [{ id: 'h1', hub_id: HUB_A }, { id: 'h2', hub_id: HUB_B }]
+  assert.deepEqual(resolveFeedHub('96f6f426', hubs), { hub: hubs[0] })
+  assert.deepEqual(resolveFeedHub('96f6f4260b1c4d2e', hubs), { hub: hubs[0] })
+  assert.deepEqual(resolveFeedHub('deadbeef', hubs), { none: true })
+  const twins = [{ id: 'h1', hub_id: HUB_A }, { id: 'h3', hub_id: '96f6f426-ffff-4000-8000-000000000000' }]
+  assert.deepEqual(resolveFeedHub('96f6f426', twins), { ambiguous: ['h1', 'h3'] })
+  assert.deepEqual(resolveFeedHub('96f6f4260b1c', twins), { hub: twins[0] })
+  assert.deepEqual(resolveFeedHub('96f6f426', [{ id: 'h9', hub_id: null }]), { none: true }, 'a hub whose id is not read yet matches nothing')
+  // one hub saved under two URLs is one hub: the first of its rows
+  const dup = [{ id: 'h1', hub_id: HUB_A }, { id: 'h1b', hub_id: HUB_A.toUpperCase() }]
+  assert.deepEqual(resolveFeedHub('96f6f426', dup), { hub: dup[0] })
+})
+
+test('§4 resolveRef: a feed is never "another org\'s"; it shows the display name or #slug and copies its full form', () => {
+  const ref = parseRef('@feed:96f6f426/shop-app')!
+  const named: RefWorld = { org: 'acme', feed: () => ({ outcome: 'ready', label: 'Shop app', title: '#shop-app · Studio · Open feed', full: '@feed:96f6f426/shop-app' }) }
+  const r = resolveRef(ref, named)
+  assert.equal(r.outcome, 'ready')
+  assert.equal(r.label, 'Shop app')
+  assert.equal(r.why, '#shop-app · Studio · Open feed')
+  assert.equal(r.token, '@feed:96f6f426/shop-app')
+  // unanswered: the slug, still a control (the destination judges)
+  const bare = resolveRef(parseRef('@feed:release-notes')!, { org: 'acme' })
+  assert.equal(bare.outcome, 'ready')
+  assert.equal(bare.label, '#release-notes')
+  assert.equal(bare.token, '@feed:release-notes', 'the bare form is kept as written')
+  assert.equal(refToken(parseRef('@feed:96f6f426/shop-app')!), '@feed:96f6f426/shop-app')
+  const gone = resolveRef(ref, { org: 'acme', feed: () => ({ outcome: 'absent', title: 'No feed #shop-app on Studio' }) })
+  assert.equal(gone.outcome, 'absent')
+  assert.equal(gone.why, 'No feed #shop-app on Studio')
+  const here = resolveRef(ref, { org: 'acme', handles: new Set(['item']) })
+  assert.equal(here.outcome, 'elsewhere')
+})
+
+test('§5 the chip: hexagon avatar with initials, the feed outline class, a click opens; a failed chip says why', async (t: TestContext) => {
+  assert.equal(feedInitials('Shop app', 'shop-app'), 'SA')
+  assert.equal(feedInitials(null, 'release-notes'), 'RN')
+  assert.equal(feedInitials('', 'build'), 'B')
+  const opened: string[] = []
+  const world: RefWorld = { org: 'acme', feed: (ref) => ref.id === 'shop-app'
+    ? { outcome: 'ready', label: 'Shop app', title: '#shop-app · Studio · Open feed', full: '@feed:96f6f426/shop-app' }
+    : { outcome: 'absent', title: 'No feed #nope on Studio' } }
+  const ok = resolveRef(parseRef('@feed:96f6f426/shop-app')!, world)
+  const no = resolveRef(parseRef('@feed:96f6f426/nope')!, world)
+  const view = await mountView(<div><RefChip r={ok} onOpen={(r) => opened.push(r.token)} /><RefChip r={no} onOpen={() => {}} /></div>, (el) => el)
+  t.after(() => view.unmount())
+  await settle()
+  const chip = view.el.querySelector<HTMLElement>('.ref-chip.ref-feed.ref-ready')!
+  assert.ok(chip, 'a ready feed chip')
+  assert.equal(chip.tagName, 'BUTTON')
+  assert.ok(chip.classList.contains('feed-chip'), 'it wears the pointed-end outline class')
+  const hex = chip.querySelector('.feed-hex')!
+  assert.ok(hex, 'the hexagon avatar sits inside')
+  assert.equal(hex.getAttribute('data-initials'), 'SA')
+  assert.equal(chip.textContent, 'Shop app', 'the initials are drawn by CSS, so the text is the name alone')
+  assert.equal(chip.getAttribute('title'), '#shop-app · Studio · Open feed')
+  await inAct(async () => { chip.click() })
+  assert.deepEqual(opened, ['@feed:96f6f426/shop-app'])
+  const bad = view.el.querySelector<HTMLElement>('.ref-chip.ref-feed.ref-absent')!
+  assert.ok(bad.textContent!.startsWith('@feed:96f6f426/nope'))
+  assert.match(bad.textContent!, /unavailable$/)
+  assert.equal(bad.getAttribute('title'), 'No feed #nope on Studio')
+})
+
+test('§6 the store: the org\'s feeds and hubs decide; the bare form finds the one hub with that slug', (t: TestContext) => {
+  resetHubFeeds()
+  t.after(() => resetHubFeeds())
+  setHubFeeds('acme', {
+    feeds: [feedRow(), feedRow({ hub: 'h2', slug: 'notes', ref: '@feed:5a5b5c5d/notes', name: null })],
+    hubs: [{ id: 'h1', hub_id: HUB_A, name: 'Studio', features: ['feeds'] }, { id: 'h2', hub_id: HUB_B, name: 'Lab', features: ['feeds'] }],
+  })
+  const a = feedRefAnswer('acme', parseRef('@feed:96f6f426/shop-app')!)
+  assert.equal(a.outcome, 'ready')
+  assert.equal(a.label, 'Shop app')
+  assert.equal(a.full, '@feed:96f6f426/shop-app')
+  assert.equal(a.hubId, HUB_A)
+  assert.match(a.title ?? '', /#shop-app/)
+  assert.match(a.title ?? '', /Studio/)
+  const n = feedRefAnswer('acme', parseRef('@feed:notes')!)
+  assert.equal(n.outcome, 'ready')
+  assert.equal(n.label, '#notes', 'no display name: #slug')
+  assert.equal(n.full, '@feed:5a5b5c5d/notes', 'Copy reference gives the full form')
+  const none = feedRefAnswer('acme', parseRef('@feed:deadbeef/shop-app')!)
+  assert.equal(none.outcome, 'absent')
+  assert.match(none.title ?? '', /not on a hub this org is connected to/)
+  const notFeedHub = feedRefAnswer('acme', parseRef('@feed:zzz-unknown')!)
+  assert.equal(notFeedHub.outcome, 'absent', 'a bare slug no hub of the org has')
+  assert.match(notFeedHub.title ?? '', /no feed with that name on this org's hubs/)
+  // a feed the org does not use, on a hub with feeds: still a control, named by its slug (the destination looks)
+  const other = feedRefAnswer('acme', parseRef('@feed:96f6f426/other')!)
+  assert.equal(other.outcome, 'ready')
+  assert.equal(other.label, '#other')
+  assert.equal(other.full, '@feed:96f6f426/other')
+  setHubFeeds('acme', { feeds: [], hubs: [{ id: 'h1', hub_id: HUB_A, name: 'Studio', features: [] }] })
+  const old = feedRefAnswer('acme', parseRef('@feed:96f6f426/shop-app')!)
+  assert.equal(old.outcome, 'absent')
+  assert.match(old.title ?? '', /does not support feeds/)
+  assert.equal(feedRefAnswer('other', parseRef('@feed:96f6f426/shop-app')!).outcome, 'pending', 'nothing known for that org yet')
+})
+
+test('§7 the click: Hubchat gets the full hub id; without Hubchat the org mailbox opens at the feed', (t: TestContext) => {
+  resetHubFeeds()
+  const oldOpen = window.open
+  const urls: string[] = []
+  window.open = ((u: string) => { urls.push(u); return null }) as typeof window.open
+  const tabs: string[] = []
+  const off = registerOrgInboxOpener({ closed: false, open: () => {}, openFeed: (hub: string, slug: string) => { tabs.push(`${hub}/${slug}`) } })
+  t.after(() => { window.open = oldOpen; off(); setHubchatInstalled(false); resetHubFeeds() })
+  setHubFeeds('acme', { feeds: [feedRow()], hubs: [{ id: 'h1', hub_id: HUB_A, name: 'Studio', features: ['feeds'] }] })
+  assert.equal(hubchatFeedLink(HUB_A, 'shop-app'), `hubchat://feed?hub=${HUB_A}&feed=shop-app`)
+  const ref = parseRef('@feed:96f6f426/shop-app')!
+  setHubchatInstalled(true)
+  assert.equal(openFeedRef('acme', ref), true)
+  assert.deepEqual(urls, [`hubchat://feed?hub=${HUB_A}&feed=shop-app`])
+  setHubchatInstalled(false)
+  assert.equal(openFeedRef('acme', ref), true)
+  assert.deepEqual(tabs, ['h1/shop-app'])
+  assert.equal(openFeedRef('acme', parseRef('@feed:deadbeef/x')!), false, 'an unavailable feed opens nothing')
+})
+
+test('§8 the shared fixture: grammar, writer, reader and the # trigger agree with every other app', () => {
+  const H = FIXTURE._hubs
+  let parsed = 0
+  for (const [token, want] of Object.entries(FIXTURE.parse)) {
+    const got = parseRef(token)
+    if (want === null) { assert.equal(got, null, `${JSON.stringify(token)} must not parse`); continue }
+    // a feed names no org: Orgtree's TypedRef carries org '' for it, which the shared shape leaves out
+    const { org, ...rest } = { ...got! }
+    if (rest.kind === 'feed') assert.equal(org, '', `${token}: a feed's org is ''`)
+    assert.deepEqual(rest.kind === 'feed' ? rest : { org, ...rest }, want, `${JSON.stringify(token)} parsed differently`)
+    parsed++
+  }
+  assert.ok(parsed >= 10 && Object.values(FIXTURE.parse).filter(v => v === null).length >= 10, 'both halves are really there')
+  for (const [text, want] of Object.entries(FIXTURE.prose)) assert.deepEqual(findRefs(text), want, `prose ${JSON.stringify(text)}`)
+  for (const w of FIXTURE.write) {
+    assert.equal(feedMention(H[w.hub]!, w.slug, w.hubs.map(k => H[k]!)), w.mention, `write ${JSON.stringify(w)}`)
+  }
+  for (const r of FIXTURE.resolve) {
+    // the reader's hubs as rows named by their fixture letter
+    const hubs = r.hubs.map(k => ({ id: k, hub_id: H[k]! }))
+    const feeds = r.feeds && new Map(Object.entries(r.feeds).map(([k, slugs]) => [k, slugs]))
+    const got = resolveFeedMention(parseRef(r.mention)!, hubs, { via: r.via, feeds })
+    const norm = (v: unknown) => (v && typeof v === 'object' && 'hub' in v) ? { hub: (v as { hub: { id: string } }).hub.id } : v
+    assert.deepEqual(norm(got), r.result, `resolve ${JSON.stringify(r)}`)
+  }
+  for (const h of FIXTURE.hash_trigger) {
+    const got = matchFeedHashQuery(h.text, h.caret ?? h.text.length)
+    if (!h.open) { assert.equal(got, null, `# must not open in ${JSON.stringify(h.text)}`); continue }
+    assert.ok(got, `# opens in ${JSON.stringify(h.text)}`)
+    assert.equal(got.query, h.query, `the query in ${JSON.stringify(h.text)}`)
+  }
+})
