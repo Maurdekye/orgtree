@@ -3652,6 +3652,36 @@ These entries were moved verbatim from the root AGENTS.md to keep it under its s
 
 - **Folder pickers use the OS native dialog on local desktop windows** (`dialog.showOpenDialog` via `handleHere('desktop:pick-folder')`, `openDirectory` + `createDirectory`, modal to the asking window, seeded from an existing field directory), narrowing v1 `1ec63e8`; remote-engine orgs (`remoteHere()`) and browser surfaces without the preload bridge keep the `/api/fs` picker. See [native folder picker](docs/agents/desktop-and-renderer.md#native-os-folder-picker-for-local-organizations-2026-11-13-460). [decided: user 2026-11-13 m365cee9110b5, m98bc74e8a3c7]
 
+## Mail hub feeds on the desktop (2026-12-17, 4.14.0)
+
+The desktop shows feeds and never writes in them: people post in Hubchat, agents through tools. The design and the
+lead's clarifications live with the feeds team (design revision 14, sections 6.1 and 6.4; K18, K19, K23, K27, K32).
+
+- **The mention is `@feed:<hub>/<slug>`** (`packages/contracts/reference-tokens.ts`). The hub part is the hyphen-free
+  hub id cut to 8 hex characters, grown 4 at a time while two of the org's hubs share it; a reader takes the one hub
+  whose id it prefixes, and none or two is unavailable, never a guess (K18). The token names a hub, not an org.
+  `tests/feed-mention-fixture.json` is a byte copy of the feeds team's shared fixture: change it there, through its
+  owner, and copy it again.
+- **One store** (`canvas/feedrefs.ts`) holds each org's feeds and hubs from the pushed record, plus the batched
+  lookups and the verified pictures. EVERY surface that draws a feed chip subscribes to it (`subscribeHubFeeds` /
+  `hubFeedsVersion`): `RefChip`, `useRefMd`, the desk header chips, the canvas chips, the mention menu. A surface
+  that doesn't keeps its first drawing: Markdown bodies did until 2bcdcec (pictures never appeared, a looked-up
+  mention stayed pending).
+- **Clicks.** A mention opens Hubchat (`hubchat://feed?hub=<full hub id>&feed=<slug>`), else the org mailbox window's
+  Feeds tab. A subscription chip (desk header, canvas) always opens the Feeds tab, where the subscription is shown
+  and changed (K32). Every feed chip's menu offers both (K19). An unavailable feed is the neutral outline with a grey
+  dot, `#slug` or its last known name and the word "unavailable"; its hover leads with the mention as written (K23).
+- **Canvas.** The feed chips follow the thread chips in their rows under the org mailbox tile, the same size, each
+  with the short tether and no line to a subscriber (`shared.ts` `placeTileChips`; ids `feed:<hub row>/<slug>`, the
+  fold `feed:*`, in `canvas/feedchipids.ts`). Past 8 feeds one "N feeds" chip opens the Feeds tab. Pointer over or
+  focus marks every subscriber's card `.sq.feed-lit` (the drop ring's look under its own class: a subscriber is never
+  a `.drop`).
+- **Connection lists.** Org settings > Connections lists the org's feeds; App settings > Mail hub lists the feeds of
+  the org on screen and none when no org is (K27); the lockdown list has none.
+
+[decided: user, feeds design rev 14; lead K18/K19/K23/K27/K32 2026-12-17; verified: `canvas/{feedrefs.ts,feedchipids.ts,
+feedmarks,feedchips,feeddesk,feedstab,refmd}.tsx`, `tests/feed*.test.tsx`]
+
 ## Feeds that follow their newest item (2026-12-09)
 
 USER 2026-12-08 mc05cd7d8a475: feeds lose the bottom, and one solution should fix it "once and for all" without
