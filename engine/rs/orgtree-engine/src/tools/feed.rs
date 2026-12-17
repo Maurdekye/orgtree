@@ -540,7 +540,9 @@ pub(crate) async fn post(engine: &Arc<Engine>, caller: &Caller, args: &Value, fo
         crate::refuse!(BadRequest, "a feed post needs a body or at least one attachment");
     }
     let had_files = !files.is_empty();
-    let sent = feeds::send(engine, org, me, &f, feeds::SendArgs { op: crate::util::uid("op"), body, reply_to, files, create, name: None, return_unread }).await?;
+    // no op of the tool's own: the engine keys the post, and a resend of the same post after a lost answer reuses
+    // that key, so it is never posted twice (K43); its refusal (`feed_unanswered`) says so and passes through as is
+    let sent = feeds::send(engine, org, me, &f, feeds::SendArgs { op: String::new(), body, reply_to, files, create, name: None, return_unread }).await?;
     let mut lines = Vec::new();
     let said = if sent.created { format!("Posted to {name}, a new feed made with this post") } else { format!("Posted to {name}") };
     lines.push(format!("{said} (post {}). Everyone on that hub can read it.", sent.post_id));
