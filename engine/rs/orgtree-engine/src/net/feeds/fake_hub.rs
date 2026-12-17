@@ -67,8 +67,12 @@ pub(crate) async fn start(route: Route) -> FakeHub {
                     log.lock().unwrap().push((method.clone(), path.clone(), body.clone()));
                     route(&method, &path, &body)
                 };
-                let text = answer.to_string();
-                let resp = format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
+                // a JSON string answers as plain text (the long body route, P1)
+                let (kind, text) = match &answer {
+                    Value::String(s) => ("text/plain; charset=utf-8", s.clone()),
+                    a => ("application/json", a.to_string()),
+                };
+                let resp = format!("HTTP/1.1 {status} X\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
                 let _ = s.write_all(resp.as_bytes()).await;
                 let _ = s.shutdown().await;
             });
