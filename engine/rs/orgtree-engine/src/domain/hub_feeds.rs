@@ -2285,3 +2285,5 @@ mod picture_tests;
 mod file_tests;
 #[cfg(test)]
 mod resend_tests;
+#[cfg(test)]
+mod upload_tests;
