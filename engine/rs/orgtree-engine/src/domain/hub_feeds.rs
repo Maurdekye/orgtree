@@ -2357,6 +2357,8 @@ mod read_tests;
 #[cfg(test)]
 mod subscribe_tests;
 #[cfg(test)]
+mod kept_tests;
+#[cfg(test)]
 mod send_tests;
 #[cfg(test)]
 mod ops_tests;
