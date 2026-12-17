@@ -1008,6 +1008,27 @@ mod dm_panel_tests {
 }
 
 #[cfg(test)]
+mod feed_envelope_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Feeds (design 6.2): a feed digest comes from the feed and carries the existing outside-party label, waking or quiet.
+    #[test]
+    fn a_feed_digest_carries_the_outside_party_label() {
+        for notice in [false, true] {
+            let raw = json!({
+                "uid": "mf1", "sender": "@feed:96f6f426/shop-app", "kind": "message", "body": "1 new post", "notice": notice,
+                "created_at": "2026-12-17T14:00:00Z", "attachments": [], "extra": {}
+            });
+            let m = crate::runtime::actor::mail_of(&raw);
+            let text = mail_block(&[&m], &HashMap::new(), true);
+            assert!(text.contains("FROM @feed:96f6f426/shop-app (outside party · see EXTERNAL)"), "{text}");
+            assert!(!text.contains("an agent"), "{text}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod reaction_envelope_tests {
     use super::*;
     use serde_json::json;

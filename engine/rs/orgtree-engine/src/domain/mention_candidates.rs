@@ -96,6 +96,21 @@ pub fn scan(body: &str, org: &str) -> Vec<(&'static str, String)> {
     out
 }
 
+/// One `@feed:` token (design 5.5; lead K18): the hub part when written, the slug, and where the token ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FeedToken<'a> {
+    pub hub: Option<&'a str>,
+    pub slug: &'a str,
+    pub end: usize,
+}
+
+/// The `@feed:` token that starts at byte `at` of `body` (which must be its `@`), by the shared fixture's grammar.
+#[nolog]
+pub fn feed_token(body: &str, at: usize) -> Option<FeedToken<'_>> {
+    let _ = (body, at);
+    None
+}
+
 /// Reads the mail written since the last catch-up for mentions, at most BATCH
 /// messages, and keeps each thing's newest mention. A catch-up already running
 /// elsewhere is not waited for.
@@ -283,6 +298,44 @@ mod tests {
         // outside addresses are read whole, in any org; a closing dot is not part of one
         assert_eq!(scan("Ask @net:Alice.77ded7. Cc @org:other-org, not x@net:y", "acme"),
             vec![("net", "alice.77ded7".to_string()), ("org", "other-org".to_string())]);
+    }
+
+    /// The shared feed-mention fixture (lead K18, owner feeds-hc-list-opus), pinned byte for byte.
+    const FEED_FIXTURE: &str = include_str!("../../testdata/feed-mention-fixture.json");
+
+    /// Feeds (design 5.5 and 6.1; lead K18): one `@feed:` token, `[kind, rest]` as the fixture's `parse` rows say,
+    /// for every row: a token that is the whole string, or none.
+    #[test]
+    fn feed_token_follows_the_shared_fixture_parse_rows() {
+        let fixture: serde_json::Value = serde_json::from_str(FEED_FIXTURE).unwrap();
+        let rows = fixture["parse"].as_object().unwrap();
+        assert_eq!(rows.len(), 37, "the pinned fixture");
+        for (text, want) in rows {
+            let got = feed_token(text, 0).filter(|t| t.end == text.len())
+                .map(|t| match t.hub { Some(h) => json!({"kind": "feed", "hub": h, "id": t.slug}), None => json!({"kind": "feed", "id": t.slug}) });
+            let want = if want.is_null() || want["kind"] != "feed" { None } else { Some(want.clone()) };
+            assert_eq!(got, want, "{text:?}");
+        }
+    }
+
+    /// The scanner finds every feed mention the fixture's `prose` rows find, in any org, and nothing else of kind
+    /// `feed`; a feed mention is never also a node.
+    #[test]
+    fn scan_finds_the_feed_mentions_of_the_shared_fixture_prose_rows() {
+        let fixture: serde_json::Value = serde_json::from_str(FEED_FIXTURE).unwrap();
+        let rows = fixture["prose"].as_object().unwrap();
+        assert_eq!(rows.len(), 30, "the pinned fixture");
+        for (text, want) in rows {
+            let mut want: Vec<String> = want.as_array().unwrap().iter().filter(|t| t[0] == "feed").map(|t| t[1].as_str().unwrap().to_string()).collect();
+            want.sort();
+            want.dedup();
+            for org in ["alpha", "acme"] {
+                let found = scan(text, org);
+                let got: Vec<String> = found.iter().filter(|(k, _)| *k == "feed").map(|(_, key)| key.clone()).collect();
+                assert_eq!(got, want, "{text:?} in org {org}");
+                assert!(!found.iter().any(|(k, key)| *k == "node" && key == "feed"), "{text:?}");
+            }
+        }
     }
 
     #[test]

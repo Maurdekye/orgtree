@@ -43,6 +43,9 @@ pub enum Scope {
     /// contact and the thread's name. `only`: the agents that receive that mail (`thread.mail.waiting`), nobody else sees
     /// it. `about`: the nodes the change is about (a link's node, a request's grantee and requester).
     Thread { org: i64, peer: String, thread: String, only: Option<Vec<i64>>, about: Vec<i64> },
+    /// A feed digest became deliverable to `agent`, or grew (`domain::hub_feed_events`, `feed.post.waiting`; lead ruling
+    /// 2026-12-17 mdb0eb853db36): seen by that agent alone.
+    FeedDigest { org: i64, agent: i64 },
 }
 
 #[derive(Clone)]
@@ -241,6 +244,7 @@ impl Access {
             // a thread's events have their own audience (hub-threads.md section 7), not the owner's org visibility:
             // the same answer when the event is matched and when its line is delivered
             Scope::Thread{org,..}=>return *org==self.me.org_id && self.threads.sees(self.me.id,e),
+            Scope::FeedDigest{..}=>return false,
         };
         // CLI teardown happens long after the alert-turn guard is gone. Own
         // CLI events are never useful wake triggers: watch another agent instead.

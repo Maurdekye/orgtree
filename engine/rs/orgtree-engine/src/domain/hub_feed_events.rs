@@ -1,27 +1,109 @@
-//! Feed events (design 6.1: subscribed, unsubscribed, post waiting): OWNED BY C2 (@feeds-ot-tools-opus). C1 lands
-//! these stubs with the signatures agreed with C2 (2026-12-17 m1119fcea66d3) and calls them after commit from
-//! `hub_feeds::subscribe`, `unsubscribe` and `nodes_gone`; C2 replaces the bodies.
+//! The three `feed.*` engine events (design rev 14 section 6.1; lead ruling 2026-12-17 mdb0eb853db36, question 4):
+//! `feed.subscribed`, `feed.unsubscribed` and `feed.post.waiting`, watched with the existing event watchdog by an
+//! exact name or `feed.*`. No new watchdog kind.
+//!
+//! A payload is scalars only and never carries message text, a post id, a sender or a file name.
+//! - `feed.subscribed` `{feed, agent, wake}`: an agent subscribed, or changed only its wake choice.
+//! - `feed.unsubscribed` `{feed, agent, why}`: `why` is `agent`, `user`, `retired` or `right lost`.
+//! - `feed.post.waiting` `{feed, posts}`: a digest became deliverable to its agent, or grew. Seen by that agent
+//!   only; never for the org's own posts or for catch-up (the digest is only written for live posts of others).
+//!
+//! Who sees them: `feed.post.waiting` only the agent the digest is for; the other two the agent itself and whoever
+//! may see that agent under the ordinary org visibility (`Scope::Agent`).
 
 use std::sync::Arc;
 
+use serde_json::{json, Value};
+
 use crate::domain::hub_feeds::FeedRef;
 use crate::engine::Engine;
+use crate::runtime::watchdogs::events::{self, Event, Scope};
 
-/// The agent subscribed to the feed (wakeful or not).
+pub const SUBSCRIBED: &str = "feed.subscribed";
+pub const UNSUBSCRIBED: &str = "feed.unsubscribed";
+pub const POST_WAITING: &str = "feed.post.waiting";
+
+/// Why a subscription ended, as `feed.unsubscribed` says it.
+pub const WHY: [&str; 4] = ["agent", "user", "retired", "right lost"];
+
+/// `feed.subscribed` for `agent` on `feed` (`@feed:<hub>/<slug>`).
+#[nolog]
+pub fn subscribed_event(org: i64, agent_id: i64, agent: &str, feed: &str, wake: bool) -> Event {
+    let _ = (org, agent_id, agent, feed, wake);
+    events::event("", Scope::Machine, json!({}))
+}
+
+/// `feed.unsubscribed`; a `why` outside `WHY` is left out.
+#[nolog]
+pub fn unsubscribed_event(org: i64, agent_id: i64, agent: &str, feed: &str, why: &str) -> Event {
+    let _ = (org, agent_id, agent, feed, why);
+    events::event("", Scope::Machine, json!({}))
+}
+
+/// `feed.post.waiting` for the one agent the digest is for.
+#[nolog]
+pub fn post_waiting_event(org: i64, agent_id: i64, feed: &str, posts: u64) -> Event {
+    let _ = (org, agent_id, feed, posts);
+    events::event("", Scope::Machine, json!({}))
+}
+
+/// After commit (`hub_feeds::subscribe`): the agent subscribed to the feed (wakeful or not).
 #[logged]
 pub async fn subscribed(engine: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, wake: bool) {
     let _ = (engine, org, agent_id, f, wake);
 }
 
-/// The agent, already subscribed, changed only its wake choice.
+/// After commit: the agent, already subscribed, changed only its wake choice.
 #[logged]
 pub async fn wake_changed(engine: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, wake: bool) {
     let _ = (engine, org, agent_id, f, wake);
 }
 
-/// The agent's subscription ended. `why`: "agent" (it unsubscribed itself), "user" (the desktop or the user
-/// tool), "retired" (`nodes_gone`) or "right lost".
+/// After commit: the agent's subscription ended. `why`: "agent" (it unsubscribed itself), "user" (the desktop or
+/// the user tool), "retired" (`nodes_gone`) or "right lost".
 #[logged]
 pub async fn unsubscribed(engine: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, why: &str) {
     let _ = (engine, org, agent_id, f, why);
+}
+
+/// After commit: a digest became deliverable to `agent_id`, or grew.
+#[logged]
+pub fn post_waiting(engine: &Engine, org: i64, agent_id: i64, feed: &str, posts: u64) {
+    events::emit(engine, post_waiting_event(org, agent_id, feed, posts));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FEED: &str = "@feed:96f6f426/shop-app";
+
+    #[test]
+    fn subscribed_names_the_feed_the_agent_and_the_wake_choice() {
+        let e = subscribed_event(7, 4, "scout", FEED, false);
+        assert_eq!(e.name, SUBSCRIBED);
+        assert_eq!(e.payload, json!({"feed": FEED, "agent": "scout", "wake": false}));
+        assert!(matches!(e.scope, Scope::Agent(7, 4)), "{:?}", e.scope);
+    }
+
+    #[test]
+    fn unsubscribed_names_why_from_the_allowed_four_only() {
+        for why in WHY {
+            let e = unsubscribed_event(7, 4, "scout", FEED, why);
+            assert_eq!(e.name, UNSUBSCRIBED);
+            assert_eq!(e.payload, json!({"feed": FEED, "agent": "scout", "why": why}));
+            assert!(matches!(e.scope, Scope::Agent(7, 4)));
+        }
+        assert_eq!(unsubscribed_event(7, 4, "scout", FEED, "because the post said so").payload, json!({"feed": FEED, "agent": "scout"}));
+    }
+
+    /// "post waiting" carries a count only (no ids, senders or text) and is seen by the digest's agent alone.
+    #[test]
+    fn post_waiting_is_for_the_digests_agent_only() {
+        let e = post_waiting_event(7, 4, FEED, 3);
+        assert_eq!(e.name, POST_WAITING);
+        assert_eq!(e.payload, json!({"feed": FEED, "posts": 3}));
+        assert!(matches!(e.scope, Scope::FeedDigest { org: 7, agent: 4 }), "{:?}", e.scope);
+        assert!(events::accepts("feed.*", &e.name) && events::valid_target("feed.*"));
+    }
 }
