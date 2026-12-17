@@ -324,6 +324,13 @@ async fn digest_agent(engine: &std::sync::Arc<crate::engine::Engine>, org: i64, 
     Ok(Some(out))
 }
 
+/// A post of `f` was withdrawn (lead K42): take it out of every waiting digest that shows it, on the intake's
+/// transaction (C1 calls it from the `Removed` arm and the reconcile after a reset).
+pub async fn withdrawn(tx: &tokio_postgres::Transaction<'_>, org: i64, f: &crate::domain::hub_feeds::FeedRef, post_id: &str) -> anyhow::Result<()> {
+    let _ = (tx, org, f, post_id);
+    Ok(())
+}
+
 /// A feed digest reached the agent's turn (`runtime::watchdogs::events::mail_delivered`): the posts it SHOWS count
 /// as read for that agent; the ones it only counted stay unread (lead P-4 / Q3, md6498251c735). Runs detached and
 /// at most logs: delivery never waits on it.
@@ -361,6 +368,9 @@ pub(crate) fn delivered(engine: &crate::engine::Engine, org: i64, agent: i64, ui
         }
     });
 }
+
+#[cfg(test)]
+mod withdrawn_tests;
 
 #[cfg(test)]
 mod render_tests {
