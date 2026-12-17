@@ -12,6 +12,7 @@ import assert from 'node:assert/strict'
 import { OrgCanvas } from '../src/canvas/OrgCanvas'
 import { resetConvos } from '../src/convo'
 import { resetHubFeeds } from '../src/canvas/feedrefs'
+import { setChartLayout, setStartView, setStartZoomOn } from '../src/canvas/shared'
 import type { TreePayload } from '../src/types'
 
 const W = window as unknown as Window & typeof globalThis
@@ -60,6 +61,8 @@ function stubPointerCapture(): () => void {
 async function mountCanvas(t: TestContext): Promise<HTMLElement> {
   t.after(stubPointerCapture())
   useFakeClock()
+  // the org view with the eye and the tile, as the visual fixtures draw it (the tile is placed from the eye)
+  setChartLayout('row'); setStartView('org'); setStartZoomOn(false)
   t.after(() => realClock())
   resetConvos()
   resetHubFeeds()
@@ -76,7 +79,8 @@ const card = (el: HTMLElement, id: string) => el.querySelector<HTMLElement>(`[da
 test('§1 the chip under the tile, with the short tether and no line to a subscriber', async (t: TestContext) => {
   const el = await mountCanvas(t)
   const chip = el.querySelector<HTMLElement>('.wd-chip.feed-tile-chip')
-  assert.ok(chip, 'the feed chip is drawn')
+  assert.ok(chip, `the feed chip is drawn (tile ${!!el.querySelector('.sq.orginbox')}, chips ${el.querySelectorAll('.wd-chip').length}, `
+    + `cards ${el.querySelectorAll('[data-first-use-agent]').length})`)
   assert.equal(chip!.querySelector('.wd-name')?.textContent, 'Shop app')
   assert.equal(el.querySelectorAll('.edge.tether.wd').length, 1, 'one tether: the feed chip\'s (no thread chips here)')
   assert.equal(el.querySelectorAll('.thread-line').length, 0, 'no line from the chip to its subscribers')

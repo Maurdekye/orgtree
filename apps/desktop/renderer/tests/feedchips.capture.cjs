@@ -105,7 +105,7 @@ app.whenReady().then(async()=>{
       assert(geo.feeds.every(f=>f.h===geo.threads[0].h),'the same height as the thread chips')
       assert(geo.feeds[0].y===geo.threads[0].y,'the first feed chip shares the thread chips\' row')
       assert(geo.feeds.every(f=>f.y>=geo.tile.y+geo.tile.h),'under the tile')
-      assert.equal(geo.tethers,5,'one short tether per chip');assert.equal(geo.lines,0,'no line to a subscriber')
+      assert.equal(geo.tethers,5,'one short tether per chip');assert.equal(geo.lines,geo.threads.length,'only the thread chips\' lines to their binders: none from a feed chip')
       assert([geo.tile,...geo.threads,...geo.feeds].every(b=>b.x>=0&&b.y>=0&&b.x+b.w<=geo.vw&&b.y+b.h<=geo.vh),'tile and chips in view')
       const box=[geo.tile,...geo.threads,...geo.feeds,...geo.cards].reduce((a,b)=>({x0:Math.min(a.x0,b.x),y0:Math.min(a.y0,b.y),x1:Math.max(a.x1,b.x+b.w),y1:Math.max(a.y1,b.y+b.h)}),{x0:1e9,y0:1e9,x1:0,y1:0})
       const crop={x:Math.max(0,box.x0-24),y:Math.max(0,box.y0-24),width:Math.min(geo.vw,box.x1+24)-Math.max(0,box.x0-24),height:Math.min(geo.vh,box.y1+24)-Math.max(0,box.y0-24)}
