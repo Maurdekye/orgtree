@@ -218,14 +218,13 @@ test('§6 the store: the org\'s feeds and hubs decide; the bare form finds the o
   const none = feedRefAnswer('acme', parseRef('@feed:deadbeef/shop-app')!)
   assert.equal(none.outcome, 'absent')
   assert.match(none.title ?? '', /not on a hub this org is connected to/)
+  // a bare slug no hub of the list has, and a feed the org does not use: the engine's lookup decides (section 10;
+  // lead 2026-12-17), so both wait for it; an engine that can't answer leaves them as before (section 10)
   const notFeedHub = feedRefAnswer('acme', parseRef('@feed:zzz-unknown')!)
-  assert.equal(notFeedHub.outcome, 'absent', 'a bare slug no hub of the org has')
-  assert.match(notFeedHub.title ?? '', /no feed with that name on this org's hubs/)
-  // a feed the org does not use, on a hub with feeds: still a control, named by its slug (the destination looks)
+  assert.equal(notFeedHub.outcome, 'pending', 'a bare slug no hub of the list has')
   const other = feedRefAnswer('acme', parseRef('@feed:96f6f426/other')!)
-  assert.equal(other.outcome, 'ready')
+  assert.equal(other.outcome, 'pending')
   assert.equal(other.label, '#other')
-  assert.equal(other.full, '@feed:96f6f426/other')
   setHubFeeds('acme', { feeds: [], hubs: [{ id: 'h1', hub_id: HUB_A, name: 'Studio', features: [] }] })
   const old = feedRefAnswer('acme', parseRef('@feed:96f6f426/shop-app')!)
   assert.equal(old.outcome, 'absent')
@@ -318,4 +317,86 @@ test('§9 K19: the chip\'s menu offers Hubchat and the org mailbox; each says wh
   const gone = items('@feed:deadbeef/x')
   assert.ok(gone.every(i => i.disabled), 'an unavailable feed opens nowhere')
   assert.match(gone[0]!.title ?? '', /#x/)
+})
+
+/** a fetch stub for the engine's feed lookup and picture routes; `lookup: null` answers 404 (an older engine) */
+function feedRoutes(t: TestContext, opts: { lookup?: Record<string, Record<string, unknown>> | null; picture?: Record<string, unknown> | null }) {
+  const asked: URL[] = []
+  const old = globalThis.fetch
+  globalThis.fetch = (async (raw: RequestInfo | URL) => {
+    const url = new URL(String(raw), 'http://local')
+    asked.push(url)
+    const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'Content-Type': 'application/json' } })
+    if (url.pathname === '/api/orgs/acme/org_inbox/feeds/lookup') {
+      if (opts.lookup === null) return json({ detail: 'not found' }, 404)
+      return json({ items: url.searchParams.getAll('ref').map(r => ({ ref: r, ...(opts.lookup?.[r] ?? { outcome: 'unavailable', reason: 'no such feed' }) })) })
+    }
+    if (url.pathname === '/api/orgs/acme/org_inbox/feeds/picture') return json({ picture: opts.picture ?? null })
+    return json({})
+  }) as typeof fetch
+  t.after(() => { globalThis.fetch = old })
+  return asked
+}
+
+test('§10 a mention the org\'s list does not answer is looked up, batched: name and picture, or why it can\'t open', async (t: TestContext) => {
+  resetHubFeeds()
+  t.after(() => resetHubFeeds())
+  const asked = feedRoutes(t, { lookup: {
+    '@feed:96f6f426/other': { outcome: 'ready', hub: 'h1', hub_id: HUB_A, slug: 'other', name: 'Other board', picture: null },
+    '@feed:96f6f426/nope': { outcome: 'absent', slug: 'nope', reason: 'No feed #nope on Studio' },
+  } })
+  setHubFeeds('acme', { feeds: [feedRow()], hubs: [{ id: 'h1', hub_id: HUB_A, name: 'Studio', features: ['feeds'] }] })
+  const answer = (token: string) => feedRefAnswer('acme', parseRef(token)!)
+  assert.equal(answer('@feed:96f6f426/shop-app').outcome, 'ready', 'the org\'s own feed answers at once')
+  assert.equal(answer('@feed:96f6f426/other').outcome, 'pending', 'another feed waits for the engine')
+  assert.equal(answer('@feed:96f6f426/nope').outcome, 'pending')
+  await settle()
+  const lookups = asked.filter(u => u.pathname.endsWith('/feeds/lookup'))
+  assert.equal(lookups.length, 1, 'one request for the mentions drawn together')
+  assert.deepEqual(lookups[0]!.searchParams.getAll('ref').sort(), ['@feed:96f6f426/nope', '@feed:96f6f426/other'], 'never the org\'s own')
+  const other = answer('@feed:96f6f426/other')
+  assert.equal(other.outcome, 'ready')
+  assert.equal(other.label, 'Other board')
+  const nope = answer('@feed:96f6f426/nope')
+  assert.equal(nope.outcome, 'absent')
+  assert.equal(nope.title, 'No feed #nope on Studio')
+  answer('@feed:96f6f426/other')
+  await settle()
+  assert.equal(asked.filter(u => u.pathname.endsWith('/feeds/lookup')).length, 1, 'an answer is kept: not asked again at once')
+})
+
+test('§10 an engine without the lookup route: the mention stays openable as #slug', async (t: TestContext) => {
+  resetHubFeeds()
+  t.after(() => resetHubFeeds())
+  feedRoutes(t, { lookup: null })
+  setHubFeeds('acme', { feeds: [feedRow()], hubs: [{ id: 'h1', hub_id: HUB_A, name: 'Studio', features: ['feeds'] }] })
+  feedRefAnswer('acme', parseRef('@feed:96f6f426/other')!)
+  await settle()
+  const a = feedRefAnswer('acme', parseRef('@feed:96f6f426/other')!)
+  assert.equal(a.outcome, 'ready')
+  assert.equal(a.label, '#other')
+})
+
+test('§11 the chip carries the feed\'s picture, fetched once and checked against its sha256', async (t: TestContext) => {
+  resetHubFeeds()
+  t.after(() => resetHubFeeds())
+  const asked = feedRoutes(t, { picture: { revision: 'r2', sha256: 'abc123', width: 64, height: 64, bytes: 90, data: 'iVBORw0KGgo=' } })
+  setHubFeeds('acme', { feeds: [feedRow({ picture: { revision: 'r2', sha256: 'abc123' } }), feedRow({ slug: 'bad', ref: '@feed:96f6f426/bad', picture: { revision: 'r1', sha256: 'zzz' } })],
+    hubs: [{ id: 'h1', hub_id: HUB_A, name: 'Studio', features: ['feeds'] }] })
+  const ref = parseRef('@feed:96f6f426/shop-app')!
+  assert.equal(feedRefAnswer('acme', ref).picture ?? null, null, 'initials until it has loaded')
+  feedRefAnswer('acme', parseRef('@feed:96f6f426/bad')!)
+  await settle()
+  const pics = asked.filter(u => u.pathname.endsWith('/feeds/picture'))
+  assert.ok(pics.some(u => u.searchParams.get('hub') === 'h1' && u.searchParams.get('feed') === 'shop-app'))
+  assert.equal(feedRefAnswer('acme', ref).picture, 'data:image/png;base64,iVBORw0KGgo=')
+  assert.equal(feedRefAnswer('acme', parseRef('@feed:96f6f426/bad')!).picture ?? null, null, 'a picture whose sha256 differs is not shown')
+  const r = resolveRef(ref, { org: 'acme', feed: (x) => feedRefAnswer('acme', x) })
+  const view = await mountView(<RefChip r={r} onOpen={() => {}} />, (el) => el)
+  t.after(() => view.unmount())
+  assert.equal(view.el.querySelector('.feed-chip .feed-hex img')?.getAttribute('src'), 'data:image/png;base64,iVBORw0KGgo=')
+  const before = asked.filter(u => u.pathname.endsWith('/feeds/picture')).length
+  feedRefAnswer('acme', ref)
+  await settle()
+  assert.equal(asked.filter(u => u.pathname.endsWith('/feeds/picture')).length, before, 'fetched once per revision')
 })
