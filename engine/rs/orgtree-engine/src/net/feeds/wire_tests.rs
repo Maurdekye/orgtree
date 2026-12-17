@@ -145,6 +145,7 @@ fn resolve_send_and_news_answers() {
     .expect("news");
     assert_eq!(n.cursor, "N3");
     assert_eq!(n.changes, vec![("build".into(), Hint::Dirty), ("ops".into(), Hint::State), ("old".into(), Hint::Gone), ("x".into(), Hint::Refresh)]);
+    assert_eq!(n.unreadable, 1, "a known hint without a feed is counted (the mystery kind is skipped)");
     assert!(parse_news(&json!({"changes":[]})).is_none(), "news without a cursor");
 }
 

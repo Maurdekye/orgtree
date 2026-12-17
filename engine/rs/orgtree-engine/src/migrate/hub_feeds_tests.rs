@@ -52,6 +52,8 @@ fn migration_0107_registers_the_hub_feeds_schema() {
         "CREATE TABLE ot.hub_feed_news (",
         "PRIMARY KEY (org_id, hub)",
         "delivery_cursor text NOT NULL DEFAULT ''",
+        // feed news noted before the news cursor moves: the drain it asks for is due until one completes
+        "due_at          timestamptz,",
         "CREATE TABLE ot.hub_feed_files (",
     ] {
         assert!(sql.contains(needle), "0107_hub_feeds lacks `{needle}`");

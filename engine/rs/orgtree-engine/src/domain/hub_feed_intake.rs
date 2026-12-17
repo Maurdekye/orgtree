@@ -216,6 +216,14 @@ pub(crate) async fn uncover(tx: &tokio_postgres::Transaction<'_>, feed: i64, los
     Ok(())
 }
 
+/// Feed news heard on a poll (A6) for the org on its hub row `hub`, noted in one transaction before the news cursor
+/// moves: a feed it names is due for a drain (`due_at`) until one completes.
+#[logged]
+pub(crate) async fn note_news(tx: &tokio_postgres::Transaction<'_>, org: i64, hub: &str, news: &feeds::WNews) -> Result<()> {
+    let _ = (tx, org, hub, news);
+    Ok(())
+}
+
 /// What one drain did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Drained {

@@ -61,8 +61,11 @@ async fn the_drain_follows_the_cursor_a_stale_subscription_and_a_reset() {
         }
     };
 
+    w.c.execute("UPDATE ot.hub_feed_org_subs SET due_at = now() WHERE feed_id = $1", &[&f]).await.unwrap();
     let d = drain(&w.e, w.org, f).await.unwrap();
     assert_eq!((d.pages, d.rows), (2, 2));
+    let due: bool = w.c.query_one("SELECT due_at IS NOT NULL FROM ot.hub_feed_org_subs WHERE feed_id = $1", &[&f]).await.unwrap().get(0);
+    assert!(!due, "a completed drain is no longer due");
     assert_eq!(sub(&w).await, ("on".into(), Some("5".into()), "M2".into(), false));
     let asked: Vec<(String, String)> = hub
         .asked

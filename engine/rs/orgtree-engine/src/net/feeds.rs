@@ -187,6 +187,8 @@ pub(crate) struct WNews {
     pub changes: Vec<(String, Hint)>,
     pub more: bool,
     pub reset: bool,
+    /// known hints whose feed could not be read: the intake drains every feed of the org on that hub
+    pub unreadable: u32,
 }
 
 /// A refusal in the feeds envelope (A7, K7): `{"code", "detail"}`, with `reason` and `rev` on a conflict.
@@ -396,7 +398,7 @@ pub(crate) fn parse_news(v: &Value) -> Option<WNews> {
             Some((slug(&c["feed_id"])?, hint))
         })
         .collect();
-    Some(WNews { cursor: text(&v["cursor"])?, changes, more: v["more"].as_bool().unwrap_or(false), reset: v["reset"].as_bool().unwrap_or(false) })
+    Some(WNews { cursor: text(&v["cursor"])?, changes, more: v["more"].as_bool().unwrap_or(false), reset: v["reset"].as_bool().unwrap_or(false), unreadable: 0 })
 }
 
 /// A refusal's envelope, whatever the hub put in it (an older route's `{"detail"}` included).

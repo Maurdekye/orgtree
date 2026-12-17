@@ -266,3 +266,68 @@ async fn an_agent_that_stops_being_a_holder_is_unsubscribed() {
     let live: i64 = w.c.query_one("SELECT count(*) FROM ot.hub_feed_agent_subs WHERE agent_id = $1 AND ended_at IS NULL", &[&boss]).await.unwrap().get(0);
     assert_eq!(live, 0, "and its subscription ended at the call");
 }
+
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn feed_news_marks_the_drains_due_before_its_cursor_moves() {
+    let mut w = world(json!({ "org_inbox_multi_holder": true })).await;
+    let mut ids = std::collections::BTreeMap::new();
+    for slug in ["build", "ops", "quiet", "other"] {
+        let f: i64 = w
+            .c
+            .query_one("INSERT INTO ot.hub_feeds (org_id, hub, hub_id, slug) VALUES ($1, 'h1', '96f6f4261c2b4a5d9e8f0123456789ab', $2) RETURNING id", &[&w.org, &slug])
+            .await
+            .unwrap()
+            .get(0);
+        if slug != "other" {
+            w.c.execute("INSERT INTO ot.hub_feed_org_subs (feed_id, org_id, state, start) VALUES ($1, $2, 'on', 0)", &[&f, &w.org]).await.unwrap();
+        }
+        ids.insert(slug, f);
+    }
+    let due = |w: &World| {
+        let c = &w.c;
+        async move {
+            c.query("SELECT f.slug FROM ot.hub_feed_org_subs o JOIN ot.hub_feeds f ON f.id = o.feed_id WHERE o.org_id = $1 AND o.due_at IS NOT NULL ORDER BY f.slug", &[&w.org])
+                .await
+                .unwrap()
+                .iter()
+                .map(|r| r.get::<_, String>(0))
+                .collect::<Vec<_>>()
+        }
+    };
+    let cursor = |w: &World| {
+        let c = &w.c;
+        async move { c.query_opt("SELECT cursor FROM ot.hub_feed_news WHERE org_id = $1 AND hub = 'h1'", &[&w.org]).await.unwrap().map(|r| r.get::<_, String>(0)) }
+    };
+    use crate::net::feeds::{Hint, WNews};
+    let news = WNews {
+        cursor: "N3".into(),
+        changes: vec![("build".into(), Hint::Dirty), ("ops".into(), Hint::Refresh), ("other".into(), Hint::Dirty), ("nobody".into(), Hint::State)],
+        more: false,
+        reset: false,
+        unreadable: 0,
+    };
+    let tx = w.c.transaction().await.unwrap();
+    note_news(&tx, w.org, "h1", &news).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(due(&w).await, vec!["build", "ops"], "only the subscribed feeds it names; an unknown feed is ignored");
+    assert_eq!(cursor(&w).await.as_deref(), Some("N3"));
+    let gen: i64 = w.c.query_one("SELECT scope_gen FROM ot.hub_feeds WHERE id = $1", &[&ids["ops"]]).await.unwrap().get(0);
+    assert_eq!(gen, 1, "refresh: the org's view changed, older cursors are refused");
+
+    w.c.execute("UPDATE ot.hub_feed_org_subs SET due_at = NULL WHERE org_id = $1", &[&w.org]).await.unwrap();
+    let tx = w.c.transaction().await.unwrap();
+    note_news(&tx, w.org, "h1", &WNews { cursor: "".into(), changes: vec![], more: false, reset: true, unreadable: 0 }).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(due(&w).await, vec!["build", "ops", "quiet"], "a reset makes every subscribed feed due");
+    assert_eq!(cursor(&w).await.as_deref(), Some(""));
+
+    w.c.execute("UPDATE ot.hub_feed_org_subs SET due_at = NULL WHERE org_id = $1", &[&w.org]).await.unwrap();
+    let tx = w.c.transaction().await.unwrap();
+    note_news(&tx, w.org, "h1", &WNews { cursor: "N4".into(), changes: vec![("quiet".into(), Hint::Gone)], more: false, reset: false, unreadable: 1 }).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(due(&w).await, vec!["build", "ops", "quiet"], "a hint that could not be read could be any feed's");
+    let gone: bool = w.c.query_one("SELECT gone_at IS NOT NULL FROM ot.hub_feeds WHERE id = $1", &[&ids["quiet"]]).await.unwrap().get(0);
+    assert!(gone);
+}
