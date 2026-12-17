@@ -153,6 +153,8 @@ function feedsSig(k: Known): string {
 }
 
 export function hubFeedsOf(org: string): Known | undefined { return known.get(org) }
+/** STUB for the red test (filled in next) */
+export function setFeedsScreenOrg(_org: string | null): void {}
 export function subscribeHubFeeds(fn: () => void): () => void {
   listeners.add(fn)
   return () => { listeners.delete(fn) }
