@@ -492,6 +492,24 @@ pub async fn ref_text(e: &Arc<Engine>, org: i64, f: &FeedRef) -> String {
     format!("@feed:{}/{}", hub_part(&ids, &f.hub_id), f.slug)
 }
 
+/// What resolving a slug found on one hub (`locate` without a hub part).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Found {
+    Yes,
+    No,
+    /// the hub could not be asked: why
+    Failed(String),
+}
+
+/// `locate`'s choice of hub (interface section 2; K18; design 6.1), given what the org's hubs support (`hubs`) and,
+/// without a hub part and without `create`, what resolving the slug found on each feeds hub (`found`, by hub row).
+/// `label` names a hub in a refusal. Never a guess.
+#[nolog]
+pub(crate) fn choose(sup: &[HubSupport], label: &dyn Fn(&str) -> String, part: Option<&str>, slug: &str, create: bool, found: &[(String, Found)]) -> Result<FeedRef> {
+    let _ = (sup, label, part, slug, create, found);
+    Err(not_yet("finding a feed"))
+}
+
 /// Which of the org's hubs a feed is on (section 2 of the interface).
 #[logged]
 pub async fn locate(e: &Arc<Engine>, org: i64, hub: Option<&str>, slug: &str, create: bool) -> Result<FeedRef> {
@@ -1002,3 +1020,5 @@ mod rights_tests;
 mod desktop_tests;
 #[cfg(test)]
 mod outbox_tests;
+#[cfg(test)]
+mod locate_tests;
