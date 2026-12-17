@@ -222,17 +222,19 @@ pub async fn pending(engine: &std::sync::Arc<crate::engine::Engine>, org: i64) -
 }
 
 /// One agent's pending feed rows into its digests, in one transaction. `None`: the org's outside mail is held (Org
-/// Do not disturb or a closed mailbox), so nothing was taken and the pass stops.
+/// Do not disturb, a closed mailbox or the kill switch), so nothing was taken and the pass stops.
 #[logged]
 async fn digest_agent(engine: &std::sync::Arc<crate::engine::Engine>, org: i64, agent: i64) -> anyhow::Result<Option<Written>> {
     use crate::domain::hub_feeds as feeds;
     let mut client = engine.db.get().await?;
     let tx = client.transaction().await?;
-    let Some(o) = tx.query_opt("SELECT settings FROM ot.orgs WHERE id = $1 AND state = 'active' FOR SHARE", &[&org]).await? else {
+    let Some(o) = tx.query_opt("SELECT settings, killswitch IS NOT NULL FROM ot.orgs WHERE id = $1 AND state = 'active' FOR SHARE", &[&org]).await? else {
         return Ok(None);
     };
     let settings: serde_json::Value = o.get(0);
-    if !crate::domain::orginbox::enabled(&settings) || crate::domain::orginbox::mode(&settings) == "dnd" {
+    // the org's gates hold the rows as they hold outside mail: Org Do not disturb, a closed mailbox and the kill
+    // switch (lead K44); nothing is taken, so nothing is dropped
+    if o.get::<_, bool>(1) || !crate::domain::orginbox::enabled(&settings) || crate::domain::orginbox::mode(&settings) == "dnd" {
         return Ok(None);
     }
     let Some(a) = tx.query_opt("SELECT name FROM ot.agents WHERE id = $1 AND org_id = $2 AND state = 'live'", &[&agent, &org]).await? else {
