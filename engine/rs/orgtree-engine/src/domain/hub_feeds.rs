@@ -1418,9 +1418,9 @@ pub async fn send(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, a: Send
             Some(id) => Some(id),
             None => c
                 .query_opt(
-                    "INSERT INTO ot.hub_feed_sent (org_id, hub, slug, agent_id, agent_name, op, state, digest) VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7)
+                    "INSERT INTO ot.hub_feed_sent (org_id, hub, slug, agent_id, agent_name, op, state, digest, request) VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7, $8)
                      ON CONFLICT (org_id, op) DO NOTHING RETURNING id",
-                    &[&org, &f.hub, &f.slug, &agent_id, &name, &op, &digest],
+                    &[&org, &f.hub, &f.slug, &agent_id, &name, &op, &digest, &json!({ "create": a.create, "name": a.name, "return_unread": a.return_unread })],
                 )
                 .await?
                 .map(|r| r.get::<_, i64>(0)),
@@ -1443,6 +1443,17 @@ pub async fn send(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, a: Send
                 }
             }
         }
+    };
+    // a post sent again goes as the first call asked it: its create, name and return_unread (K43)
+    let first: Option<serde_json::Value> = e.db.get().await?.query_one("SELECT request FROM ot.hub_feed_sent WHERE id = $1", &[&row]).await?.get(0);
+    let a = match first {
+        Some(r) => SendArgs {
+            create: r["create"].as_bool().unwrap_or(a.create),
+            name: r["name"].as_str().map(str::to_string),
+            return_unread: r["return_unread"].as_bool().unwrap_or(a.return_unread),
+            ..a
+        },
+        None => a,
     };
     let hub_op = format!("ot-s{row}");
     let req = crate::net::feeds::SendReq {
@@ -1535,12 +1546,12 @@ fn unanswered() -> anyhow::Error {
     })
 }
 
-/// What makes a post the same post (K43): its feed, text, reply, files and creation.
+/// What makes a post the same post (K43, corrected mdf68b31d8b99): its feed, text, reply and files.
 #[nolog]
 fn content_digest(f: &FeedRef, a: &SendArgs) -> String {
     use sha2::Digest as _;
     let files: Vec<String> = a.files.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-    let v = json!({ "hub": f.hub, "slug": f.slug, "body": a.body, "reply_to": a.reply_to, "files": files, "create": a.create, "name": a.name });
+    let v = json!({ "hub": f.hub, "slug": f.slug, "body": a.body, "reply_to": a.reply_to, "files": files });
     hex::encode(sha2::Sha256::digest(v.to_string().as_bytes()))
 }
 
