@@ -67,3 +67,61 @@ async fn a_lost_answer_is_finished_by_the_same_call_again() {
     let _ = send(&w.e, w.org, front, &f, post("call-4", "Changed")).await;
     assert_eq!(posts.lock().unwrap().len(), 3);
 }
+
+/// Lead m3e995b728e92 (5): an op used again with another content is refused like an op of another agent or feed,
+/// in every state, and changes nothing: a sent op doesn't replay its receipt for a new text, and a pending one is
+/// neither sent under its old hub key with other arguments nor marked failed, so the same post can still finish it.
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn an_op_used_again_with_another_content_is_refused() {
+    let w = rights_tests::world(json!({ "org_inbox_multi_holder": true })).await;
+    w.grant("front", "@extern").await;
+    // the hub answers, or loses its answers while `lose` is set
+    let lose = Arc::new(Mutex::new(false));
+    let sent: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+    let (l2, s2) = (lose.clone(), sent.clone());
+    let hub = fake_hub::start(Arc::new(move |method: &str, path: &str, b: &Value| match (method, path) {
+        ("GET", p) if p.starts_with("/api/feeds/resolve") => (200, json!({ "feed": { "id": "build", "state": { "mode": "off" } }, "head": "0", "changes": "M0" })),
+        ("POST", "/api/feeds/read") => (200, json!({ "posts": [], "more": "0", "more_unread": "0" })),
+        ("POST", "/api/feeds/send") => {
+            let mut sent = s2.lock().unwrap();
+            sent.push((b["op"].as_str().unwrap_or("").to_string(), b["body"].as_str().unwrap_or("").to_string()));
+            if *l2.lock().unwrap() {
+                return (503, json!({ "code": "feed_unavailable", "detail": "the answer was lost" }));
+            }
+            let n = sent.len();
+            (200, json!({ "feed_id": "build", "post_id": format!("p{n}"), "seq": n.to_string(), "at": "2026-12-17T11:00:00Z", "created": false, "duplicate": false }))
+        }
+        _ => (404, json!({ "code": "feed_not_found", "detail": "no route" })),
+    }))
+    .await;
+    fake_hub::connect(&w.e, w.org, "h1", &hub.url, "us.9");
+    let f = FeedRef { hub: "h1".into(), hub_id: fake_hub::HUB_ID.into(), slug: "build".into() };
+    let front = w.ids["front"];
+    let post = |op: &str, body: &str| SendArgs { op: op.into(), body: body.into(), ..SendArgs::default() };
+    async fn state(c: &tokio_postgres::Client, op: &str) -> String {
+        c.query_one("SELECT state FROM ot.hub_feed_sent WHERE op = $1", &[&op]).await.unwrap().get(0)
+    }
+
+    // a sent op: the same op with another text is refused, the hub asked nothing
+    send(&w.e, w.org, front, &f, post("op-1", "Ready")).await.unwrap();
+    let e = send(&w.e, w.org, front, &f, post("op-1", "Changed")).await.unwrap_err();
+    assert!(e.to_string().contains("already used for another post"), "{e}");
+    assert_eq!(sent.lock().unwrap().len(), 1);
+    assert_eq!(state(&w.c, "op-1").await, "sent");
+
+    // a pending op: the same refusal, and the post stays pending
+    *lose.lock().unwrap() = true;
+    assert!(send(&w.e, w.org, front, &f, post("op-2", "Later")).await.is_err());
+    let e = send(&w.e, w.org, front, &f, post("op-2", "Other")).await.unwrap_err();
+    assert!(e.to_string().contains("already used for another post"), "{e}");
+    assert_eq!(sent.lock().unwrap().len(), 2, "nothing sent under the old key with other arguments");
+    assert_eq!(state(&w.c, "op-2").await, "pending", "still the unanswered post K43 lets the same call finish");
+    // the same post again finishes it under its first hub key
+    *lose.lock().unwrap() = false;
+    send(&w.e, w.org, front, &f, post("op-3", "Later")).await.unwrap();
+    let sends = sent.lock().unwrap().clone();
+    assert_eq!((sends[1].0 == sends[2].0, sends[2].1.as_str()), (true, "Later"));
+    assert_eq!(state(&w.c, "op-2").await, "sent");
+}
