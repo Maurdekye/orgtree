@@ -15,6 +15,7 @@ pub mod history;
 pub mod langserver;
 pub mod orginbox;
 pub mod hub_threads;
+pub mod hub_feeds;
 pub mod reports;
 pub mod retired;
 pub mod error;
