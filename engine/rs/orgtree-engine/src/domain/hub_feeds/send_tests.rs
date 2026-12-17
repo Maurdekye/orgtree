@@ -102,7 +102,17 @@ async fn an_agent_posts_and_learns_what_it_has_not_read() {
 
     // a weak link may post; an agent without the right may not
     assert!(send(&w.e, w.org, w.ids["scout"], &f, args("op-4", "Weak")).await.is_ok());
-    let e = send(&w.e, w.org, w.ids["worker"], &f, args("op-5", "No")).await.unwrap_err();
+    // (not worker: under the top-level project pool it counts as top-level and has a right; the shared tip build)
+    let nobody: i64 = w
+        .c
+        .query_one(
+            "INSERT INTO ot.agents(org_id,name,parent_id,kind,tier,state,scope,born) VALUES($1,'nobody',$2,'agent','sol','live','{}','2026-12-17') RETURNING id",
+            &[&w.org, &w.ids["boss"]],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let e = send(&w.e, w.org, nobody, &f, args("op-5", "No")).await.unwrap_err();
     assert!(e.to_string().contains("outside mail"), "{e}");
 
     // a first post creates the feed with its name

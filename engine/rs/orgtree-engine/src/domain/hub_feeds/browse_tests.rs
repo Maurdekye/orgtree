@@ -85,7 +85,8 @@ async fn list_search_lookup_and_view() {
     assert!(q[0].contains("q=b"), "{q:?}");
     let l2 = list(&w.e, w.org, front, ListArgs { cursor: l.next.clone(), ..ListArgs::default() }).await.unwrap();
     assert_eq!((l2.items.iter().map(|i| i.feed.slug.as_str()).collect::<Vec<_>>(), l2.next.clone()), (vec!["deploy"], None));
-    assert!(list(&w.e, w.org, w.ids["worker"], ListArgs::default()).await.is_err(), "no right, no list");
+    // plain, under boss with no grant here (worker counts as top-level under the project pool and has a right)
+    assert!(list(&w.e, w.org, w.ids["plain"], ListArgs::default()).await.is_err(), "no right, no list");
 
     // the desktop's search
     let s = search(&w.e, w.org, "bu", None).await.unwrap();
