@@ -46,8 +46,14 @@ async fn the_kill_switch_holds_the_rows_and_its_release_makes_one_digest() {
     assert_eq!(w.c.query_one(digests, &[&front]).await.unwrap().get::<_, i64>(0), 0, "no digest under the kill switch");
     assert_eq!(w.c.query_one(waiting, &[&front]).await.unwrap().get::<_, i64>(0), 2, "the rows wait: nothing taken, nothing dropped");
 
+    // an event watchdog's view of the engine's events: a fire would be a turn, so the release tells nothing
+    let (_sub, mut events) = crate::runtime::watchdogs::events::subscribe(&w.e, 991_001);
     w.c.execute("UPDATE ot.orgs SET killswitch = NULL WHERE id = $1", &[&w.org]).await.unwrap();
     pending_without_waking(&w.e, w.org).await.unwrap();
+    assert!(events.try_recv().is_err(), "no feed.post_waiting for posts that came under the kill switch");
+    // control: the same receiver does see the event when it is told
+    crate::domain::hub_feed_events::post_waiting(&w.e, w.org, front, "@feed:96f6f426/build", 2);
+    assert_eq!(events.try_recv().expect("the control event arrives").name, crate::domain::hub_feed_events::POST_WAITING);
     let r = w.c.query_one("SELECT body, notice FROM ot.mail WHERE recipient_agent_id = $1 AND kind = 'feed'", &[&front]).await.expect("one digest after the release");
     let (body, notice): (String, bool) = (r.get(0), r.get(1));
     assert!(body.contains("2 new posts") && body.contains("id p1") && body.contains("id p2"), "{body}");
