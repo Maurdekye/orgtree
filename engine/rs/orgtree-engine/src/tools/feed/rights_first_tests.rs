@@ -38,8 +38,9 @@ async fn an_agent_without_a_right_learns_nothing_about_any_feed_and_no_hub_is_as
         .unwrap()
         .get(0);
     w.c.execute("INSERT INTO ot.hub_feed_posts (feed_id, seq, post_id, from_addr, at, ours) VALUES ($1, 3, 'p3', 'us.9', now(), true)", &[&feed]).await.unwrap();
-    // `worker` sits under a project with no grants: neither holder nor weak link
-    let worker = Caller { org_id: w.org, org_slug: "feeds-r".into(), agent_id: w.ids["worker"], name: "worker".into() };
+    // `plain` sits under `boss` with no grant: neither holder nor weak link (`worker`, under the top-level project
+    // `pool`, counts as top-level and has a right)
+    let worker = Caller { org_id: w.org, org_slug: "feeds-r".into(), agent_id: w.ids["plain"], name: "plain".into() };
     let short = &fake_hub::HUB_ID[..8];
 
     let mut seen = std::collections::BTreeSet::new();
