@@ -255,9 +255,161 @@ pub(crate) async fn note_news(tx: &tokio_postgres::Transaction<'_>, org: i64, hu
 
 /// Settle the org's hub subscriptions (contract A4 "Orgtree": one hub subscription with `limit=0` while any agent is
 /// subscribed; only the last departure stops it): each `joining` feed is subscribed, each `leaving` one set off.
+/// A feed that fails is logged and left for the next pass; the others go on.
 #[logged]
 pub(crate) async fn settle(e: &std::sync::Arc<Engine>, org: i64) -> Result<()> {
-    let _ = (e, org);
+    let rows = e
+        .db
+        .get()
+        .await?
+        .query("SELECT feed_id, state FROM ot.hub_feed_org_subs WHERE org_id = $1 AND state IN ('joining', 'leaving') ORDER BY feed_id LIMIT 100", &[&org])
+        .await?;
+    for r in rows {
+        let (feed, state): (i64, String) = (r.get(0), r.get(1));
+        let done = if state == "joining" { join(e, org, feed).await } else { leave(e, org, feed).await };
+        if let Err(err) = done {
+            tracing::warn!(org, feed, state = %state, error = %format!("{err:#}"), "feeds: the org's subscription could not be settled; the next pass tries again");
+        }
+    }
+    Ok(())
+}
+
+/// A fresh retry key for a subscribe or state call.
+#[nolog]
+fn new_key() -> String {
+    format!("ot-{}", uuid::Uuid::new_v4().simple())
+}
+
+/// The org's subscription row under its lock, if it is in `state`: the feed's hub row and slug, the retry key to
+/// use (kept on the row before the call, so a lost answer is retried with it), the last revision heard, and
+/// whether any agent is subscribed now.
+#[logged]
+async fn claim(tx: &tokio_postgres::Transaction<'_>, feed: i64, state: &str) -> Result<Option<(String, String, String, u64, bool)>> {
+    let row = tx
+        .query_opt(
+            "SELECT f.hub, f.slug, o.key, coalesce(o.rev, '0'),
+                    EXISTS (SELECT 1 FROM ot.hub_feed_agent_subs s WHERE s.feed_id = o.feed_id AND s.ended_at IS NULL)
+               FROM ot.hub_feed_org_subs o JOIN ot.hub_feeds f ON f.id = o.feed_id
+              WHERE o.feed_id = $1 AND o.state = $2
+                FOR UPDATE OF o",
+            &[&feed, &state],
+        )
+        .await?;
+    let Some(r) = row else {
+        return Ok(None);
+    };
+    let key = r.get::<_, Option<String>>(2).unwrap_or_else(new_key);
+    tx.execute("UPDATE ot.hub_feed_org_subs SET key = $2 WHERE feed_id = $1", &[&feed, &key]).await?;
+    Ok(Some((r.get(0), r.get(1), key, r.get::<_, String>(3).parse().unwrap_or(0), r.get(4))))
+}
+
+/// `joining` -> subscribed on the hub with `limit` 0 (no history, no marks), the boundary and revision taken from
+/// `resolve` (contract A4: "retain the initial subscription boundary from the hub, via resolve"), then drained.
+/// Nobody subscribed any more: the row goes, and the hub is not asked.
+#[logged]
+async fn join(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Result<()> {
+    let (hub_row, slug, key) = {
+        let mut c = e.db.get().await?;
+        let tx = c.transaction().await?;
+        let Some((hub_row, slug, key, _, wanted)) = claim(&tx, feed, "joining").await? else {
+            return Ok(());
+        };
+        if !wanted {
+            tx.execute("DELETE FROM ot.hub_feed_org_subs WHERE feed_id = $1 AND state = 'joining'", &[&feed]).await?;
+            tx.commit().await?;
+            return Ok(());
+        }
+        tx.commit().await?;
+        (hub_row, slug, key)
+    };
+    let h = feeds::hub(e, org, &hub_row).await?;
+    let ask = feeds::subscribe_body(h.sel(), &slug, None, Some(0));
+    match feeds::call(e, org, h.post(&feeds::HTTP, "/api/feeds/subscribe", &ask, Some(&key))).await? {
+        feeds::Answer::Ok(_) => {}
+        feeds::Answer::Refused(err) if err.status == 410 => {
+            let c = e.db.get().await?;
+            c.execute("UPDATE ot.hub_feeds SET gone_at = coalesce(gone_at, now()) WHERE id = $1", &[&feed]).await?;
+            c.execute("DELETE FROM ot.hub_feed_org_subs WHERE feed_id = $1 AND state = 'joining'", &[&feed]).await?;
+            return Ok(());
+        }
+        feeds::Answer::Refused(err) => return Err(feeds::refusal(&feeds::label(e, org, &hub_row), &err)),
+    }
+    let hd = feeds::resolve(e, org, &h, &slug)
+        .await?
+        .filter(|hd| hd.feed.state.subscribed)
+        .ok_or_else(|| anyhow::anyhow!("feeds: {slug} on {hub_row} was subscribed, but resolve shows no subscription"))?;
+    {
+        let c = e.db.get().await?;
+        c.execute(
+            "UPDATE ot.hub_feed_org_subs SET state = 'on', start = $2, rev = $3, delivery_cursor = '', key = NULL, reset_pending = false, changed_at = now()
+              WHERE feed_id = $1 AND state = 'joining'",
+            &[&feed, &hd.feed.state.start.map(|s| s as i64), &hd.feed.state.rev.to_string()],
+        )
+        .await?;
+        remember(&**c, feed, &hd).await?;
+    }
+    drain(e, org, feed).await?;
+    Ok(())
+}
+
+/// `leaving` -> set off on the hub with `if_rev` (K28), the listing left as it is. A stale revision (409) is
+/// re-decided from the current state with a fresh op, never repeated blindly; already off (or no such feed) is
+/// done. An agent subscribed again meanwhile keeps it on.
+#[logged]
+async fn leave(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Result<()> {
+    let (hub_row, slug, mut key, mut rev) = {
+        let mut c = e.db.get().await?;
+        let tx = c.transaction().await?;
+        let Some((hub_row, slug, key, rev, wanted)) = claim(&tx, feed, "leaving").await? else {
+            return Ok(());
+        };
+        if wanted {
+            tx.execute("UPDATE ot.hub_feed_org_subs SET state = 'on', key = NULL, changed_at = now() WHERE feed_id = $1", &[&feed]).await?;
+            tx.commit().await?;
+            return Ok(());
+        }
+        tx.commit().await?;
+        (hub_row, slug, key, rev)
+    };
+    let h = feeds::hub(e, org, &hub_row).await?;
+    for _ in 0..3 {
+        let ask = feeds::state_body(h.sel(), &slug, &key, rev, true, None);
+        match feeds::call(e, org, h.post(&feeds::HTTP, "/api/feeds/state", &ask, None)).await? {
+            feeds::Answer::Ok(_) => return left(e, feed).await,
+            feeds::Answer::Refused(err) if err.status == 404 || err.status == 410 => return left(e, feed).await,
+            feeds::Answer::Refused(err) if err.status == 409 => {
+                let Some(hd) = feeds::resolve(e, org, &h, &slug).await?.filter(|hd| hd.feed.state.subscribed) else {
+                    return left(e, feed).await;
+                };
+                rev = hd.feed.state.rev;
+                key = new_key();
+                e.db.get()
+                    .await?
+                    .execute("UPDATE ot.hub_feed_org_subs SET key = $2, rev = $3 WHERE feed_id = $1 AND state = 'leaving'", &[&feed, &key, &rev.to_string()])
+                    .await?;
+            }
+            feeds::Answer::Refused(err) => return Err(feeds::refusal(&feeds::label(e, org, &hub_row), &err)),
+        }
+    }
+    anyhow::bail!("feeds: {slug} on {hub_row} stayed at a stale revision; the next pass tries again")
+}
+
+/// The hub holds no subscription for the org any more: the row goes, unless an agent subscribed meanwhile, which
+/// makes the org join again.
+#[logged]
+async fn left(e: &Engine, feed: i64) -> Result<()> {
+    let c = e.db.get().await?;
+    let again = c
+        .execute(
+            "UPDATE ot.hub_feed_org_subs o SET state = 'joining', key = NULL, start = NULL, delivery_cursor = '', changed_at = now()
+              WHERE o.feed_id = $1 AND o.state = 'leaving'
+                AND EXISTS (SELECT 1 FROM ot.hub_feed_agent_subs s WHERE s.feed_id = o.feed_id AND s.ended_at IS NULL)",
+            &[&feed],
+        )
+        .await?;
+    if again == 0 {
+        c.execute("DELETE FROM ot.hub_feed_org_subs WHERE feed_id = $1 AND state = 'leaving'", &[&feed]).await?;
+    }
     Ok(())
 }
 
