@@ -285,7 +285,10 @@ async fn digest_agent(engine: &std::sync::Arc<crate::engine::Engine>, org: i64, 
         let sel = select(newest_first, total);
         let Some(oldest) = sel.shown.first() else { continue };
         let feed = feeds::ref_text(engine, org, &pf.feed).await;
-        let cursor = feeds::cursor_before(engine, org, agent, &pf.feed, oldest.seq).await?;
+        // on this transaction, never through `cursor_before`: its own right check would open a second transaction
+        // that can wait on the subscriptions this one just ended (K37); the kept rows' right is checked already
+        let r = tx.query_one("SELECT id, scope_gen FROM ot.hub_feeds WHERE org_id = $1 AND hub = $2 AND slug = $3", &[&org, &pf.feed.hub, &pf.feed.slug]).await?;
+        let cursor = feeds::cursor_out(r.get(0), agent, r.get(1), oldest.seq as i64);
         let body = render(&feed, pf.feed_name.as_deref(), &sel, &cursor);
         let extra = serde_json::json!({
             "hub": pf.feed.hub, "hub_id": pf.feed.hub_id, "slug": pf.feed.slug, "key": key,
