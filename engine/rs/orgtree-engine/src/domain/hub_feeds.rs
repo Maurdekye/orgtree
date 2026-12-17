@@ -836,14 +836,114 @@ pub async fn view(e: &Arc<Engine>, org: i64, f: &FeedRef, cursor: Option<String>
 /// posts (the desktop and the user tools, which show none and so mark none read).
 #[logged]
 pub async fn subscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor, agent_id: i64, f: &FeedRef, a: SubscribeArgs) -> Result<Subscribed> {
-    let _ = (e, org, by, agent_id, f, a);
-    Err(not_yet("subscribe"))
+    // the desktop and the user tools act for the named agent, with that agent's own right (K31)
+    let _ = by;
+    require(e, org, agent_id, Need::Subscribe).await?;
+    let o = open(e, org, f).await?;
+    let limit = limit_of(a.limit, o.cap, true)?;
+    let (was, wake, joined) = {
+        let mut c = e.db.get().await?;
+        let tx = c.transaction().await?;
+        let cur = tx
+            .query_opt("SELECT id, wake FROM ot.hub_feed_agent_subs WHERE feed_id = $1 AND agent_id = $2 AND ended_at IS NULL FOR UPDATE", &[&o.feed, &agent_id])
+            .await?;
+        if let Some(r) = cur {
+            let (id, old): (i64, bool) = (r.get(0), r.get(1));
+            let wake = a.wake.unwrap_or(old);
+            if wake != old {
+                tx.execute("UPDATE ot.hub_feed_agent_subs SET wake = $2 WHERE id = $1", &[&id, &wake]).await?;
+            }
+            tx.commit().await?;
+            if wake != old {
+                crate::domain::hub_feed_events::wake_changed(e, org, agent_id, f, wake).await;
+            }
+            let was = if old { Mode::Wakeful } else { Mode::Passive };
+            let page = ReadPage {
+                posts: Vec::new(),
+                more: 0,
+                more_unread: Unread::Exact(0),
+                newer: None,
+                newer_unread: None,
+                before_cursor: None,
+                unread_cursor: None,
+                unread_cursor_why: None,
+                max_feed_history: o.cap,
+            };
+            return Ok(Subscribed { page, wake, was, org_subscribed_now: false });
+        }
+        let wake = a.wake.unwrap_or(true);
+        // the starting point: a fresh H from resolve, even while the org already is subscribed (A4 "Orgtree")
+        tx.execute(
+            "INSERT INTO ot.hub_feed_agent_subs (org_id, feed_id, agent_id, wake, start) VALUES ($1, $2, $3, $4, $5)",
+            &[&org, &o.feed, &agent_id, &wake, &o.head],
+        )
+        .await?;
+        // the org's one hub subscription: joined now, or kept on while it was about to leave
+        let joined = tx
+            .execute("INSERT INTO ot.hub_feed_org_subs (feed_id, org_id, state) VALUES ($1, $2, 'joining') ON CONFLICT (feed_id) DO NOTHING", &[&o.feed, &org])
+            .await?
+            == 1;
+        if !joined {
+            tx.execute("UPDATE ot.hub_feed_org_subs SET state = 'on', key = NULL, changed_at = now() WHERE feed_id = $1 AND state = 'leaving'", &[&o.feed]).await?;
+        }
+        tx.commit().await?;
+        (Mode::Off, wake, joined)
+    };
+    crate::domain::hub_feed_events::subscribed(e, org, agent_id, f, wake).await;
+    if joined {
+        if let Err(err) = crate::domain::hub_feed_intake::settle(e, org).await {
+            tracing::warn!(org, feed = %f.slug, error = %format!("{err:#}"), "feeds: the org's subscription waits for the next pass");
+        }
+    }
+    // the subscribing page: the agent's own history up to H, as `read` selects it; never newer nor the shortcut
+    let ask = pages::Ask { before: Some(o.head + 1), unread_only: a.unread_only.unwrap_or(true), limit, ours: false };
+    let mut page = agent_page(e, org, agent_id, &o, f, &ask).await?;
+    page.newer = None;
+    page.newer_unread = None;
+    page.unread_cursor = None;
+    page.unread_cursor_why = None;
+    Ok(Subscribed { page, wake, was, org_subscribed_now: joined })
 }
 
 #[logged]
 pub async fn unsubscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor, agent_id: i64, f: &FeedRef) -> Result<Unsubscribed> {
-    let _ = (e, org, by, agent_id, f);
-    Err(not_yet("unsubscribe"))
+    // leaving needs no right: an agent may always stop receiving
+    let _ = by;
+    let (was, leaving) = {
+        let mut c = e.db.get().await?;
+        let tx = c.transaction().await?;
+        let Some(feed) = tx.query_opt("SELECT id FROM ot.hub_feeds WHERE org_id = $1 AND hub = $2 AND slug = $3", &[&org, &f.hub, &f.slug]).await?.map(|r| r.get::<_, i64>(0)) else {
+            return Ok(Unsubscribed { was: Mode::Off, org_unsubscribed_now: false });
+        };
+        let ended = tx
+            .query_opt(
+                "UPDATE ot.hub_feed_agent_subs SET ended_at = now(), ended_why = 'unsubscribed' WHERE feed_id = $1 AND agent_id = $2 AND ended_at IS NULL RETURNING wake",
+                &[&feed, &agent_id],
+            )
+            .await?;
+        let Some(r) = ended else {
+            return Ok(Unsubscribed { was: Mode::Off, org_unsubscribed_now: false });
+        };
+        let was = if r.get::<_, bool>(0) { Mode::Wakeful } else { Mode::Passive };
+        // the last departure ends the org's subscription (a joining one with nobody left is forgotten by settle)
+        let leaving = tx
+            .execute(
+                "UPDATE ot.hub_feed_org_subs o SET state = 'leaving', changed_at = now() WHERE o.feed_id = $1 AND o.state = 'on'
+                   AND NOT EXISTS (SELECT 1 FROM ot.hub_feed_agent_subs s WHERE s.feed_id = o.feed_id AND s.ended_at IS NULL)",
+                &[&feed],
+            )
+            .await?
+            == 1;
+        tx.commit().await?;
+        (was, leaving)
+    };
+    crate::domain::hub_feed_events::unsubscribed(e, org, agent_id, f, "unsubscribed").await;
+    if leaving {
+        if let Err(err) = crate::domain::hub_feed_intake::settle(e, org).await {
+            tracing::warn!(org, feed = %f.slug, error = %format!("{err:#}"), "feeds: the org's unsubscribe waits for the next pass");
+        }
+    }
+    Ok(Unsubscribed { was, org_unsubscribed_now: leaving })
 }
 
 /// `agent_id` None: the desktop or the user tools (K31), reading for the org as `picture` and `body` do.
@@ -1337,5 +1437,7 @@ mod outbox_tests;
 mod locate_tests;
 #[cfg(test)]
 mod read_tests;
+#[cfg(test)]
+mod subscribe_tests;
 #[cfg(test)]
 mod subscribe_tests;
