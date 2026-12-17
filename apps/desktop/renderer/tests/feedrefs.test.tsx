@@ -148,10 +148,28 @@ test('§5 the chip: hexagon avatar with initials, the feed outline class, a clic
   assert.equal(chip.getAttribute('title'), '#shop-app · Studio · Open feed')
   await inAct(async () => { chip.click() })
   assert.deepEqual(opened, ['@feed:96f6f426/shop-app'])
+  // K23 (lead 2026-12-17): the pointed outline drawn neutral, a grey dot where the hexagon was, `#slug`, the reason on
+  // hover, and Orgtree's one-word verdict after it as every failed reference has; inert; copying gives it as written
   const bad = view.el.querySelector<HTMLElement>('.ref-chip.ref-feed.ref-absent')!
-  assert.ok(bad.textContent!.startsWith('@feed:96f6f426/nope'))
-  assert.match(bad.textContent!, /unavailable$/)
+  assert.ok(bad, 'an unavailable feed chip')
+  assert.notEqual(bad.tagName, 'BUTTON', 'a click opens nothing')
+  assert.ok(bad.classList.contains('feed-chip') && bad.classList.contains('feed-chip-off'), 'the outline, neutral')
+  assert.ok(bad.querySelector('.feed-dot'), 'a grey dot where the hexagon was')
+  assert.equal(bad.querySelector('.feed-hex'), null)
+  assert.equal(bad.querySelector('.feed-chip-name')?.textContent, '#nope')
+  assert.equal(bad.querySelector('.ref-why')?.textContent, 'unavailable')
   assert.equal(bad.getAttribute('title'), 'No feed #nope on Studio')
+  assert.equal(bad.getAttribute('data-copy-ref'), '@feed:96f6f426/nope', 'copying gives the mention as written')
+})
+
+test('§5 K23: a gone feed keeps the last name known for it', async (t: TestContext) => {
+  const world: RefWorld = { org: 'acme', feed: () => ({ outcome: 'absent', label: 'Old board', title: '#old was removed from Studio' }) }
+  const r = resolveRef(parseRef('@feed:96f6f426/old')!, world)
+  const view = await mountView(<RefChip r={r} onOpen={() => {}} />, (el) => el)
+  t.after(() => view.unmount())
+  const chip = view.el.querySelector<HTMLElement>('.ref-chip.ref-feed.ref-absent')!
+  assert.equal(chip.querySelector('.feed-chip-name')?.textContent, 'Old board')
+  assert.equal(chip.getAttribute('title'), '#old was removed from Studio')
 })
 
 test('§6 the store: the org\'s feeds and hubs decide; the bare form finds the one hub with that slug', (t: TestContext) => {
