@@ -300,12 +300,11 @@ pub async fn file(State(e): State<Arc<Engine>>, Path(slug): Path<String>, Query(
     let opened = tokio::fs::File::open(&path).await.map_err(anyhow::Error::from)?;
     let len = opened.metadata().await.map_err(anyhow::Error::from)?.len();
     let body = axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(opened));
-    // the name quoted, with anything that could break the header (or isn't ASCII) replaced
-    let quoted: String = name.chars().map(|c| if c == '"' || c == '\\' || c.is_control() || !c.is_ascii() { '_' } else { c }).collect();
     Ok((
         [
             (header::CONTENT_TYPE, "application/octet-stream".to_string()),
-            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{quoted}\"")),
+            // the plain form for old clients, and the exact name through filename*=UTF-8''
+            (header::CONTENT_DISPOSITION, crate::http::scratch_files::disposition(&name)),
             (header::CONTENT_LENGTH, len.to_string()),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
             (header::CACHE_CONTROL, "private, no-store".to_string()),
