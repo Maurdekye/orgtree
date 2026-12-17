@@ -636,7 +636,8 @@ fn relationship(m: &Mail, rels: &HashMap<String, String>) -> String {
         // a short tag names the standing passage that holds the rule (user
         // 2026-10-20 09:21Z); no bare "untrusted": the user's own phone,
         // authorized in org.md, writes from an @net: address too
-        s if s.starts_with("@org:") || s.starts_with("@net:") => rels.get(s).cloned().unwrap_or_else(|| outside_party(None)),
+        // a feed digest comes from the feed itself, outside input like the rest (design 6.2)
+        s if s.starts_with("@org:") || s.starts_with("@net:") || s.starts_with("@feed:") => rels.get(s).cloned().unwrap_or_else(|| outside_party(None)),
         s => rels.get(s).cloned().unwrap_or_else(|| if m.kind == "watchdog" { "your watchdog".into() } else { "an agent".into() }),
     }
 }

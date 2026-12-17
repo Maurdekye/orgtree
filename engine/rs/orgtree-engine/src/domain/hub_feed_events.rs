@@ -13,9 +13,9 @@
 
 use std::sync::Arc;
 
-use serde_json::{json, Value};
+use serde_json::json;
 
-use crate::domain::hub_feeds::FeedRef;
+use crate::domain::hub_feeds::{self, FeedRef};
 use crate::engine::Engine;
 use crate::runtime::watchdogs::events::{self, Event, Scope};
 
@@ -29,41 +29,53 @@ pub const WHY: [&str; 4] = ["agent", "user", "retired", "right lost"];
 /// `feed.subscribed` for `agent` on `feed` (`@feed:<hub>/<slug>`).
 #[nolog]
 pub fn subscribed_event(org: i64, agent_id: i64, agent: &str, feed: &str, wake: bool) -> Event {
-    let _ = (org, agent_id, agent, feed, wake);
-    events::event("", Scope::Machine, json!({}))
+    events::event(SUBSCRIBED, Scope::Agent(org, agent_id), json!({"feed": feed, "agent": agent, "wake": wake}))
 }
 
 /// `feed.unsubscribed`; a `why` outside `WHY` is left out.
 #[nolog]
 pub fn unsubscribed_event(org: i64, agent_id: i64, agent: &str, feed: &str, why: &str) -> Event {
-    let _ = (org, agent_id, agent, feed, why);
-    events::event("", Scope::Machine, json!({}))
+    let mut payload = json!({"feed": feed, "agent": agent});
+    if WHY.contains(&why) {
+        payload["why"] = json!(why);
+    }
+    events::event(UNSUBSCRIBED, Scope::Agent(org, agent_id), payload)
 }
 
 /// `feed.post.waiting` for the one agent the digest is for.
 #[nolog]
 pub fn post_waiting_event(org: i64, agent_id: i64, feed: &str, posts: u64) -> Event {
-    let _ = (org, agent_id, feed, posts);
-    events::event("", Scope::Machine, json!({}))
+    events::event(POST_WAITING, Scope::FeedDigest { org, agent: agent_id }, json!({"feed": feed, "posts": posts}))
+}
+
+/// The feed's mention form and the agent's name, as the payloads carry them.
+#[nolog]
+async fn names(engine: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef) -> (String, String) {
+    let feed = hub_feeds::ref_text(engine, org, f).await;
+    let agent = crate::domain::projects::node_name(engine, agent_id).await.unwrap_or_default();
+    (feed, agent)
 }
 
 /// After commit (`hub_feeds::subscribe`): the agent subscribed to the feed (wakeful or not).
 #[logged]
 pub async fn subscribed(engine: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, wake: bool) {
-    let _ = (engine, org, agent_id, f, wake);
+    let (feed, agent) = names(engine, org, agent_id, f).await;
+    events::emit(engine, subscribed_event(org, agent_id, &agent, &feed, wake));
 }
 
-/// After commit: the agent, already subscribed, changed only its wake choice.
+/// After commit: the agent, already subscribed, changed only its wake choice. It is told as `feed.subscribed` with
+/// the new `wake` (lead ruling mdb0eb853db36: three events, no fourth).
 #[logged]
 pub async fn wake_changed(engine: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, wake: bool) {
-    let _ = (engine, org, agent_id, f, wake);
+    subscribed(engine, org, agent_id, f, wake).await;
 }
 
 /// After commit: the agent's subscription ended. `why`: "agent" (it unsubscribed itself), "user" (the desktop or
 /// the user tool), "retired" (`nodes_gone`) or "right lost".
 #[logged]
 pub async fn unsubscribed(engine: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, why: &str) {
-    let _ = (engine, org, agent_id, f, why);
+    let (feed, agent) = names(engine, org, agent_id, f).await;
+    events::emit(engine, unsubscribed_event(org, agent_id, &agent, &feed, why));
 }
 
 /// After commit: a digest became deliverable to `agent_id`, or grew.

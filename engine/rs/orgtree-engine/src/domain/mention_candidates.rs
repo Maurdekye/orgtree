@@ -39,16 +39,31 @@ const OUTSIDE_MAX: i64 = 500;
 /// bare `@names` (nodes). A token starts at the start or after anything but a
 /// letter, a digit or `_ . % + - @`, as the renderer's do; another org's
 /// tokens are its own. `@user` is not a node.
+///
+/// Feed mentions (`@feed:<hub>/<slug>` and the bare `@feed:<slug>`, kind `feed`; design 5.5, lead K18) follow the
+/// shared fixture's rule instead: not after a letter, a digit, `_`, `@` or `-`, except right where another token
+/// ended, and they belong to no org.
 #[nolog]
 pub fn scan(body: &str, org: &str) -> Vec<(&'static str, String)> {
     let b = body.as_bytes();
     let word = |c: u8| c.is_ascii_alphanumeric() || c == b'-' || c == b'_';
     let mut out: Vec<(&'static str, String)> = Vec::new();
+    // where the last token of any shape ended: a feed mention may follow it directly (the fixture's glued rows)
+    let mut last_end: Option<usize> = None;
     let mut i = 0;
     while i < b.len() {
         if b[i] != b'@' { i += 1; continue; }
         let at = i;
         i += 1;
+        if b[at..].starts_with(b"@feed:") {
+            let free = at == 0 || last_end == Some(at) || !(b[at - 1].is_ascii_alphanumeric() || b"_@-".contains(&b[at - 1]));
+            if let Some(t) = feed_token(body, at).filter(|_| free) {
+                out.push(("feed", match t.hub { Some(h) => format!("{h}/{}", t.slug), None => t.slug.to_string() }));
+                last_end = Some(t.end);
+                i = t.end;
+            }
+            continue;
+        }
         if at > 0 && (b[at - 1].is_ascii_alphanumeric() || b"_.%+-@".contains(&b[at - 1])) { continue; }
         let mut j = i;
         while j < b.len() && (word(b[j])) { j += 1; }
@@ -62,8 +77,13 @@ pub fn scan(body: &str, org: &str) -> Vec<(&'static str, String)> {
             let mut end = start;
             while end < b.len() && (b[end].is_ascii_alphanumeric() || b"-_.".contains(&b[end])) { end += 1; }
             while end > start && b[end - 1] == b'.' { end -= 1; }
-            if end > start && end - start <= 200 { out.push((kind, body[start..end].to_ascii_lowercase())); }
+            if end > start && end - start <= 200 { out.push((kind, body[start..end].to_ascii_lowercase())); last_end = Some(end); }
             i = end.max(j);
+            continue;
+        }
+        if j < b.len() && b[j] == b':' && head == "thread" {
+            // `@thread:<org>/<contact>/<name>` is no recency kind, but a feed mention may follow it directly
+            if let Some(end) = thread_end(b, j + 1) { last_end = Some(end); i = end; }
             continue;
         }
         if j < b.len() && b[j] == b':' {
@@ -74,12 +94,18 @@ pub fn scan(body: &str, org: &str) -> Vec<(&'static str, String)> {
             // <org>/<id>, a node's id may carry its @<generation>
             let mut k = j + 1;
             while k < b.len() && (b[k].is_ascii_alphanumeric() || b[k] == b'-') { k += 1; }
-            if k >= b.len() || b[k] != b'/' || &body[j + 1..k] != org { i = j; continue; }
+            if k >= b.len() || b[k] != b'/' { i = j; continue; }
+            let own = &body[j + 1..k] == org;
             let start = k + 1;
             let mut end = start;
             while end < b.len() && (b[end].is_ascii_alphanumeric() || b[end] == b'-') { end += 1; }
             if end > start && end - start <= 200 && !(end < b.len() && (b[end] == b'_' || b[end] == b'/')) {
-                out.push((kind, body[start..end].to_ascii_lowercase()));
+                // another org's token is its own, but it still ends where it ends
+                if own { out.push((kind, body[start..end].to_ascii_lowercase())); }
+                last_end = Some(end);
+            } else if !own {
+                i = j;
+                continue;
             }
             i = end;
             continue;
@@ -104,11 +130,70 @@ pub struct FeedToken<'a> {
     pub end: usize,
 }
 
-/// The `@feed:` token that starts at byte `at` of `body` (which must be its `@`), by the shared fixture's grammar.
+/// The `@feed:` token that starts at byte `at` of `body` (which must be its `@`), by the shared fixture's grammar:
+/// an optional hub part of 8 to 32 lowercase hex digits and `/`, then a slug by the thread rule
+/// (`[a-z0-9]+(-[a-z0-9]+)*`, 1 to 64 characters), ending at a boundary: no letter, digit, `_`, `/` or `-` right
+/// after it, and no `@` unless another token starts there. Where it may start is the caller's rule (`scan`).
 #[nolog]
 pub fn feed_token(body: &str, at: usize) -> Option<FeedToken<'_>> {
-    let _ = (body, at);
-    None
+    let b = body.as_bytes();
+    if !b.get(at..)?.starts_with(b"@feed:") { return None; }
+    let run = |from: usize| {
+        let mut e = from;
+        while e < b.len() && (b[e].is_ascii_lowercase() || b[e].is_ascii_digit() || b[e] == b'-') { e += 1; }
+        e
+    };
+    let first = at + 6;
+    let first_end = run(first);
+    let (hub, slug_start) = if b.get(first_end) == Some(&b'/') {
+        let hub = &body[first..first_end];
+        if !(8..=32).contains(&hub.len()) || !hub.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) { return None; }
+        (Some(hub), first_end + 1)
+    } else {
+        (None, first)
+    };
+    let end = run(slug_start);
+    let slug = &body[slug_start..end];
+    if slug.is_empty() || slug.len() > 64 || slug.starts_with('-') || slug.ends_with('-') || slug.contains("--") { return None; }
+    match b.get(end) {
+        Some(c) if c.is_ascii_alphanumeric() || b"_/-".contains(c) => return None,
+        Some(b'@') if !token_starts(body, end) => return None,
+        _ => {}
+    }
+    Some(FeedToken { hub, slug, end })
+}
+
+/// A typed token (`@<kind>:`) starts at `at`; a feed one only when it parses.
+#[nolog]
+fn token_starts(body: &str, at: usize) -> bool {
+    let rest = &body.as_bytes()[at..];
+    if rest.starts_with(b"@feed:") {
+        return feed_token(body, at).is_some();
+    }
+    ["ticket", "item", "doc", "app", "panel", "agent", "project", "thread", "mail", "net", "org"].iter().any(|k| {
+        rest.len() > k.len() + 1 && rest[1..=k.len()].eq_ignore_ascii_case(k.as_bytes()) && rest[k.len() + 1] == b':'
+    })
+}
+
+/// Where `@thread:<org>/<contact>/<name>` ends, from just after its colon, when it has that shape.
+#[nolog]
+fn thread_end(b: &[u8], from: usize) -> Option<usize> {
+    let mut k = from;
+    while k < b.len() && (b[k].is_ascii_lowercase() || b[k].is_ascii_digit() || b[k] == b'-') { k += 1; }
+    if k == from || b.get(k) != Some(&b'/') { return None; }
+    let c = k + 1;
+    let mut m = c;
+    while m < b.len() && (b[m].is_ascii_alphanumeric() || b"._-".contains(&b[m])) { m += 1; }
+    if m == c || b.get(m) != Some(&b'/') { return None; }
+    let n = m + 1;
+    let mut end = n;
+    while end < b.len() && (b[end].is_ascii_lowercase() || b[end].is_ascii_digit() || b[end] == b'-') { end += 1; }
+    let name = std::str::from_utf8(&b[n..end]).ok()?;
+    if !crate::domain::hub_threads::valid_name(name) { return None; }
+    match b.get(end) {
+        Some(x) if x.is_ascii_alphanumeric() || b"_/-".contains(x) => None,
+        _ => Some(end),
+    }
 }
 
 /// Reads the mail written since the last catch-up for mentions, at most BATCH
@@ -128,6 +213,8 @@ pub async fn catch_up(client: &mut Client) -> Result<()> {
     for row in &rows {
         let (org, slug, body, at): (i64, String, String, DateTime<Utc>) = (row.get(1), row.get(2), row.get(3), row.get(4));
         for (kind, key) in scan(&body, &slug) {
+            // feed mentions are not kept for the @ menu (the table's kind check has no `feed`); a bare one names no hub
+            if kind == "feed" { continue; }
             let newest = seen.entry((org, kind, key)).or_insert(at);
             if at > *newest { *newest = at; }
         }

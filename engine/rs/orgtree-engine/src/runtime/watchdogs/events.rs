@@ -244,7 +244,8 @@ impl Access {
             // a thread's events have their own audience (hub-threads.md section 7), not the owner's org visibility:
             // the same answer when the event is matched and when its line is delivered
             Scope::Thread{org,..}=>return *org==self.me.org_id && self.threads.sees(self.me.id,e),
-            Scope::FeedDigest{..}=>return false,
+            // a feed digest's "post waiting": its agent alone, the same answer when matched and when delivered
+            Scope::FeedDigest{org,agent}=>return *org==self.me.org_id && *agent==self.me.id,
         };
         // CLI teardown happens long after the alert-turn guard is gone. Own
         // CLI events are never useful wake triggers: watch another agent instead.
