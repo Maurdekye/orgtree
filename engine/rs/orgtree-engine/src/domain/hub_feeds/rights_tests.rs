@@ -9,17 +9,17 @@ use tokio_postgres::NoTls;
 
 use super::*;
 
-pub(super) struct World {
-    pub(super) e: Arc<Engine>,
-    pub(super) c: tokio_postgres::Client,
-    pub(super) org: i64,
-    pub(super) ids: std::collections::BTreeMap<&'static str, i64>,
+pub(crate) struct World {
+    pub(crate) e: Arc<Engine>,
+    pub(crate) c: tokio_postgres::Client,
+    pub(crate) org: i64,
+    pub(crate) ids: std::collections::BTreeMap<&'static str, i64>,
 }
 
 /// Org `feeds-r`: top-level `boss` with `front`, `scout` and `plain` under it; a top-level project `pool` with
 /// `worker` under it; a top-level project `side` with `helper` under it. No grants yet.
 #[nolog]
-pub(super) async fn world(settings: Value) -> World {
+pub(crate) async fn world(settings: Value) -> World {
     let url = std::env::var("ORGTREE_ORGINBOX_TEST_URL").expect("explicit synthetic fixture URL");
     let cfg: tokio_postgres::Config = url.parse().unwrap();
     assert_eq!(cfg.get_dbname(), Some("orginbox_queue_fixture"));
@@ -74,7 +74,7 @@ pub(super) async fn world(settings: Value) -> World {
 
 impl World {
     #[nolog]
-    pub(super) async fn grant(&self, grantee: &str, grantor: &str) {
+    pub(crate) async fn grant(&self, grantee: &str, grantor: &str) {
         self.c
             .execute("INSERT INTO ot.audiences (org_id, grantee, grantor, reason) VALUES ($1,$2,$3,'fixture')", &[&self.org, &grantee, &grantor])
             .await

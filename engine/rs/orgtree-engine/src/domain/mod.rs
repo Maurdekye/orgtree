@@ -34,6 +34,7 @@ pub mod hub_threads;
 pub mod hub_thread_events;
 pub mod hub_thread_ops;
 pub mod hub_feeds;
+pub mod hub_feed_intake;
 pub mod hub_feed_digests;
 pub mod hub_feed_events;
 pub mod dead_letters;
