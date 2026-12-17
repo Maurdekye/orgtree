@@ -23,6 +23,9 @@ fn migration_0107_registers_the_hub_feeds_schema() {
         // the feeds the org knows per hub
         "CREATE TABLE ot.hub_feeds (",
         "UNIQUE (org_id, hub, slug)",
+        // the desktop's order, stored and indexed (no sort by an expression over every row on each push)
+        "last_at       timestamptz GENERATED ALWAYS AS (greatest(first_used_at, newest_at, inspected_at)) STORED",
+        "CREATE INDEX hub_feeds_recent ON ot.hub_feeds (org_id, last_at DESC, id)",
         // the org's one hub subscription
         "CREATE TABLE ot.hub_feed_org_subs (",
         "CHECK (state IN ('joining', 'on', 'leaving'))",

@@ -67,7 +67,7 @@ async fn the_desktop_sees_each_used_feed_with_its_subscribers_and_sort_inputs() 
         .await
         .unwrap();
 
-    let rows = desktop_rows(&c, org).await.unwrap();
+    let rows = desktop_rows(&c, org, &[hub.to_string()]).await.unwrap();
     let rows = rows.as_array().expect("an array");
     let slugs: Vec<&str> = rows.iter().map(|r| r["slug"].as_str().unwrap()).collect();
     assert_eq!(slugs, vec!["build", "quiet", "fresh"], "newest activity first");
@@ -89,4 +89,19 @@ async fn the_desktop_sees_each_used_feed_with_its_subscribers_and_sort_inputs() 
     assert_eq!((q["subscribed"].clone(), q["wakeful"].clone(), q["org_subscribed"].clone()), (json!(0), json!(0), json!(false)), "an ended subscription does not count");
     assert_eq!(q["agents"], json!([]));
     assert_eq!(rows[2]["inspected_at"], Value::Null, "never inspected: the desktop sorts it by first_used_at");
+
+    // K18: the mention's hub part is sized against the org's connected hubs, not against the hubs of its feed rows
+    let twin = "96f6f426-9999-4a5d-9e8f-0123456789ab";
+    let rows = desktop_rows(&c, org, &[hub.to_string(), twin.to_string()]).await.unwrap();
+    assert_eq!(rows[0]["ref"], "@feed:96f6f4261c2b/build", "another connected hub shares the first 8 digits");
+    // the order comes from the stored, indexed last_at (lead review m384fcf8fc57f: no sort of every row by an
+    // unindexed expression on each push)
+    let last: Vec<String> = c
+        .query("SELECT slug FROM ot.hub_feeds WHERE org_id = $1 ORDER BY last_at DESC, id", &[&org])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(last, vec!["build", "quiet", "fresh"]);
 }

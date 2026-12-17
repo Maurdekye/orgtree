@@ -602,7 +602,7 @@ pub async fn lookup(e: &Arc<Engine>, org: i64, refs: &[String]) -> Result<Vec<Lo
 #[logged]
 pub async fn desktop_rows_of(e: &Arc<Engine>, org: i64) -> Result<serde_json::Value> {
     let c = e.db.get().await?;
-    desktop_rows(&**c, org).await
+    desktop_rows(&**c, org, &[]).await
 }
 
 #[logged]
@@ -741,7 +741,8 @@ pub async fn nodes_gone(tx: &tokio_postgres::Transaction<'_>, org: i64, ids: &[i
 /// The org's feed rows for the pushed record (`org_inbox.feeds`, interface 5.1): every feed the org uses, newest
 /// activity first, at most 500.
 #[logged]
-pub async fn desktop_rows<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64) -> Result<serde_json::Value> {
+pub async fn desktop_rows<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64, hubs: &[String]) -> Result<serde_json::Value> {
+    let _ = hubs;
     let rows = c
         .query(
             "SELECT f.hub, f.hub_id, f.slug, f.name, f.picture_meta, f.newest_at, f.inspected_at, f.first_used_at,
