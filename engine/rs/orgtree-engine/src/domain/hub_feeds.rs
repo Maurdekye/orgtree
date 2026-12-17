@@ -716,10 +716,11 @@ pub async fn take_feed(tx: &tokio_postgres::Transaction<'_>, org: i64, agent_id:
 }
 
 /// The recheck at delivery. Post: the right and the agent's subscription stand. Reply: the right stands and the
-/// org is still subscribed.
+/// org is still subscribed. On the caller's client (C2's transaction); the engine gives the app-wide defaults the
+/// right is read with, from memory (lead ma42e6919583d).
 #[logged]
-pub async fn may_receive<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64, agent_id: i64, d: &Delivery) -> Result<bool> {
-    let _ = (c, org, agent_id, d);
+pub async fn may_receive<C: tokio_postgres::GenericClient + Sync>(e: &Engine, c: &C, org: i64, agent_id: i64, d: &Delivery) -> Result<bool> {
+    let _ = (e, c, org, agent_id, d);
     Ok(false)
 }
 
@@ -796,3 +797,5 @@ mod tests;
 mod rights_tests;
 #[cfg(test)]
 mod desktop_tests;
+#[cfg(test)]
+mod outbox_tests;
