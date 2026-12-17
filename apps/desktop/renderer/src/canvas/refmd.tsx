@@ -171,6 +171,8 @@ function chipEl(doc: Document, r: ResolvedRef,
     el.setAttribute(OUT, r.outcome)
     el.setAttribute(SIG, chipSig(r, live))
     el.setAttribute('data-copy-ref', r.feed?.full ?? r.token)
+    // its right-click menu (K19), as RefChip's
+    if (live) for (const [key, value] of Object.entries(objectNavProps('feed', r.feed?.full ?? r.token))) if (value !== undefined) el.setAttribute(key, String(value))
     el.addEventListener('mousedown', (e) => { if ((e as MouseEvent).button !== 0) e.stopPropagation() })
     el.appendChild(createFeedHexEl(doc, r.feed?.initials ?? '', r.feed?.picture, true))
     const name = doc.createElement('span')

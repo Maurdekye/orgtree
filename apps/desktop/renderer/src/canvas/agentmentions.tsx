@@ -1080,6 +1080,12 @@ export function orgInboxFeedOpener(): ((hub: string, slug: string) => void) | nu
 }
 
 /** Can this window open its org mailbox at a thread: `none` where no canvas registered one that can. */
+/** Can this window's org mailbox open a feed: ready, closed off, or no mailbox opened from here. */
+export function orgInboxFeedRoute(): 'ready' | 'closed' | 'none' {
+  if (!orgInboxOpener?.openFeed) return 'none'
+  return orgInboxOpener.closed ? 'closed' : 'ready'
+}
+
 export function orgInboxThreadRoute(): 'ready' | 'closed' | 'none' {
   if (!orgInboxOpener?.openThread) return 'none'
   return orgInboxOpener.closed ? 'closed' : 'ready'

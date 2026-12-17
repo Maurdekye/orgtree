@@ -777,6 +777,8 @@ export function RefChip({ r, onOpen }: {
     const body = <><FeedHex chip initials={r.feed?.initials ?? feedInitials(null, r.ref.id)} picture={r.feed?.picture} />
       <span className="feed-chip-name">{r.label}</span></>
     const props = { className: cls + ' feed-chip', title: r.why, 'data-copy-ref': r.feed?.full ?? r.token,
+      // its right-click menu (K19: Hubchat, the org mailbox), keyed by the full mention
+      ...(onOpen ? objectNavProps('feed', r.feed?.full ?? r.token) : {}),
       onMouseDown: (e: React.MouseEvent) => { if (e.button !== 0) e.stopPropagation() } }
     return onOpen
       ? <button type="button" {...props} onClick={(e) => { e.stopPropagation(); onOpen(r) }}>{body}</button>

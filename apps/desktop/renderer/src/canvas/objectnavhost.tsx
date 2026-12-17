@@ -21,6 +21,7 @@ import { askForMailbox, chatPeerOf, isChatMail, viewMailIn } from '../mailboxpre
 import { isMailboxViewLabel, mailboxViewEntries, mailPlaceAt } from './mailboxviews'
 import { requestTranscriptMail } from './agentmentions'
 import { ThreadPictureDialogHost, hubThreadMenuEntries } from './hubthreadsui'
+import { feedMenuEntries } from './feedrefs'
 
 /** The current org's existing routes, shared by links and direct object menus. */
 export function ObjectNavHost({ org, dogs, openDog, openTicket, openDocument, openMail, focusAgent, toast, isProject, isNode }:
@@ -119,6 +120,8 @@ export function ObjectNavHost({ org, dogs, openDog, openTicket, openDocument, op
     // A hub thread (4.9.0): every link to one (chip, desk header, Threads row, message label, `@thread:` reference)
     // raises this one menu. Its id is `<contact address>/<name>` (hubthreads.ts `threadKey`).
     if (kind === 'thread') return hubThreadMenuEntries(org, id, anchor, toast, focusAgent)
+    // a feed chip (K19): Hubchat and the org mailbox; `id` is the full mention
+    if (kind === 'feed') return feedMenuEntries(org, id)
     if (kind === 'app') {
       const row = appRefRow(org, id)
       return row ? appLinkMenu(org, row.id, anchor, toast) : []

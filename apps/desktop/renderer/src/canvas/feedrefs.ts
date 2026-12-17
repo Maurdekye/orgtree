@@ -17,7 +17,10 @@
 // in this release); the chip's menu also offers the org mailbox.
 import type { RefOutcome } from './reflinks'
 import type { TypedRef } from './workrefs'
-import { isHubchatInstalled, orgInboxFeedOpener } from './agentmentions'
+import { ORG_INBOX_CLOSED_TOOLTIP, isHubchatInstalled, orgInboxFeedOpener, orgInboxFeedRoute } from './agentmentions'
+import { ORG_INBOX_NOT_HERE } from './threadrefs'
+import type { MenuEntry } from './contextmenu'
+import { parseRef } from './workrefs'
 import type { HubFeed } from '../types'
 
 /** A hub as feeds need it: the `net` group's row id (`id`), the hub's own id (`hub_id`, absent until read), its
@@ -247,8 +250,25 @@ export function openFeed(hub: string, slug: string, hubId?: string | null): bool
   return openFeedInOrgInbox(hub, slug)
 }
 
-/** STUB for the red test (filled in next) */
-export function feedMenuEntries(_org: string, _token: string): { label: string }[] { return [] }
+/** THE MENU of a feed chip (K19; objectnavhost.tsx, kind `feed`; `token` is the full mention): "Open in Hubchat"
+ *  and "Open in the org mailbox", as a thread link's menu offers Hubchat and its own window. Each is disabled with
+ *  its reason. Copy reference is the shared menu's (the chip's `data-copy-ref`). */
+export function feedMenuEntries(org: string, token: string): MenuEntry[] {
+  const ref = parseRef(token)
+  const a = ref?.kind === 'feed' ? feedRefAnswer(org, ref) : null
+  const why = !a ? `${token} is not a feed` : a.outcome !== 'ready' || !a.hub ? a.title : null
+  const slug = ref?.id ?? ''
+  const route = orgInboxFeedRoute()
+  const hubchatWhy = why ?? (!isHubchatInstalled() ? 'Hubchat is not installed on this computer'
+    : !a?.hubId ? 'This hub does not say its id, so Hubchat cannot find the feed' : null)
+  const inboxWhy = why ?? (route === 'closed' ? ORG_INBOX_CLOSED_TOOLTIP : route === 'none' ? ORG_INBOX_NOT_HERE : null)
+  return [
+    { label: 'Open in Hubchat', disabled: !!hubchatWhy, title: hubchatWhy ?? undefined,
+      onSelect: () => { if (!hubchatWhy && a?.hubId) window.open(hubchatFeedLink(a.hubId, slug), '_blank', 'noopener') } },
+    { label: 'Open in the org mailbox', disabled: !!inboxWhy, title: inboxWhy ?? undefined,
+      onSelect: () => { if (!inboxWhy && a?.hub) openFeedInOrgInbox(a.hub, slug) } },
+  ]
+}
 
 /** The org mailbox window's Feeds tab at that feed; false when this window has no open org mailbox. */
 export function openFeedInOrgInbox(hub: string, slug: string): boolean {
