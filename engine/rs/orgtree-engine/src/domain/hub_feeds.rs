@@ -1125,6 +1125,59 @@ pub async fn subscribers(e: &Arc<Engine>, org: i64, agent_id: Option<i64>, f: &F
     Ok(SubscribersPage { items, count, next: text(&v["next"]) })
 }
 
+/// The first 200 characters of each visible stored post among `ids` (a reply's quote in the Feeds tab).
+#[logged]
+pub async fn quotes(e: &Arc<Engine>, org: i64, f: &FeedRef, ids: &[String]) -> Result<std::collections::HashMap<String, String>> {
+    let Some(feed) = known(e, org, f).await? else {
+        return Ok(Default::default());
+    };
+    if ids.is_empty() {
+        return Ok(Default::default());
+    }
+    Ok(e.db
+        .get()
+        .await?
+        .query("SELECT post_id, left(body, 200) FROM ot.hub_feed_posts WHERE feed_id = $1 AND post_id = ANY($2) AND NOT hidden AND removed_at IS NULL", &[&feed, &ids])
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect())
+}
+
+/// This agent's subscription to the feed now.
+#[logged]
+pub async fn mode_of(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef) -> Result<Mode> {
+    let Some(feed) = known(e, org, f).await? else {
+        return Ok(Mode::Off);
+    };
+    let w: Option<bool> = e
+        .db
+        .get()
+        .await?
+        .query_opt("SELECT wake FROM ot.hub_feed_agent_subs WHERE feed_id = $1 AND agent_id = $2 AND ended_at IS NULL", &[&feed, &agent_id])
+        .await?
+        .map(|r| r.get(0));
+    Ok(match w {
+        Some(true) => Mode::Wakeful,
+        Some(false) => Mode::Passive,
+        None => Mode::Off,
+    })
+}
+
+/// Whether the org holds (or is taking) its hub subscription to the feed.
+#[logged]
+pub async fn org_subscribed(e: &Arc<Engine>, org: i64, f: &FeedRef) -> Result<bool> {
+    let Some(feed) = known(e, org, f).await? else {
+        return Ok(false);
+    };
+    Ok(e.db
+        .get()
+        .await?
+        .query_opt("SELECT 1 FROM ot.hub_feed_org_subs WHERE feed_id = $1 AND state IN ('joining', 'on')", &[&feed])
+        .await?
+        .is_some())
+}
+
 /// The org's feed rows changed (`org_inbox.feeds`, interface 5.1): the desktop's group is sent again.
 #[nolog]
 pub(crate) fn changed(e: &Engine, org: i64) {
@@ -2025,6 +2078,12 @@ async fn end_subs<C: tokio_postgres::GenericClient + Sync>(tx: &C, org: i64, ids
 /// activity first, at most 500.
 #[logged]
 pub async fn desktop_rows<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64, hubs: &[String]) -> Result<serde_json::Value> {
+    desktop_rows_upto(c, org, hubs, 500).await
+}
+
+/// `desktop_rows` with another bound (the Feeds tab's own read: 2000).
+#[logged]
+pub async fn desktop_rows_upto<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64, hubs: &[String], limit: i64) -> Result<serde_json::Value> {
     let rows = c
         .query(
             "SELECT f.hub, f.hub_id, f.slug, f.name, f.picture_meta, f.newest_at, f.inspected_at, f.first_used_at,
@@ -2036,8 +2095,8 @@ pub async fn desktop_rows<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i
                FROM ot.hub_feeds f
               WHERE f.org_id = $1
               ORDER BY f.last_at DESC, f.id
-              LIMIT 500",
-            &[&org],
+              LIMIT $2",
+            &[&org, &limit],
         )
         .await?;
     // the mention's hub part is sized against the org's hubs (K18), given by the caller (`net::feeds::org_hub_ids`)

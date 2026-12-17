@@ -850,6 +850,12 @@ pub(crate) async fn heard(engine: &Engine, data: &Value, asked: &[(i64, String, 
     more
 }
 
+/// The hub's own id for the org's hub row, as its `/healthz` last said. Read from memory alone.
+#[nolog]
+pub(crate) fn hub_id(engine: &Engine, org_id: i64, hub: &str) -> Option<String> {
+    engine.net.presence.hub_id_read(org_id, hub)
+}
+
 /// The engine's HTTP client for hub calls (`net::HTTP`).
 #[nolog]
 pub(crate) fn http() -> &'static reqwest::Client {
