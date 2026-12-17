@@ -138,10 +138,14 @@ CREATE TABLE ot.hub_feed_sent (
   at          timestamptz,
   error       text,
   selection   jsonb,
+  digest      text,
   created_at  timestamptz NOT NULL DEFAULT now(),
   UNIQUE (org_id, op)
 );
 CREATE INDEX hub_feed_sent_post ON ot.hub_feed_sent (feed_id, post_id) WHERE post_id IS NOT NULL;
+-- digest: the post's content (feed, text, reply, files, creation), so an unanswered post is sent again under its
+-- first hub key by the same call again (K43), never posted twice
+CREATE INDEX hub_feed_sent_pending ON ot.hub_feed_sent (org_id, agent_id, digest) WHERE state = 'pending';
 
 -- hub_feed_deliveries: the delivery outbox, written in the same transaction as the post and the delivery
 -- cursor that brought it, one row per post and recipient. why: 'post' (the agent is subscribed) or 'reply' (a

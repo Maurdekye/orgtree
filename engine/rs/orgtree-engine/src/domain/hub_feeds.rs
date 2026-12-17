@@ -1394,34 +1394,47 @@ pub async fn send(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, a: Send
     if a.body.len() > INLINE_BODY {
         return Err(not_yet("posting a text over 64 KiB"));
     }
-    if a.op.trim().is_empty() {
-        crate::refuse!(BadRequest, "a post needs its op, the retry key that keeps a retry from posting twice");
-    }
+    // a caller without its own retry key: the engine's (K43 finds an unanswered post by its content anyway)
+    let op = if a.op.trim().is_empty() { format!("auto-{}", uuid::Uuid::new_v4().simple()) } else { a.op.clone() };
     let h = crate::net::feeds::hub(e, org, &f.hub).await?;
     if hub_key(&h.hub_id) != hub_key(&f.hub_id) {
         crate::refuse!(Conflict, "{} now reports another hub id than this feed's mention names; look the feed up again", crate::net::feeds::label(e, org, &f.hub));
     }
     let name: String = e.db.get().await?.query_one("SELECT name FROM ot.agents WHERE id = $1", &[&agent_id]).await?.get(0);
-    // the op, once per org: a retry of a sent one replays it, a pending one is sent again with the same hub op
+    let digest = content_digest(f, &a);
+    // K43: the same agent's unanswered post with this content (7 days at most) is sent again under its hub key;
+    // else the op, once per org: a retry of a sent one replays it, a pending one is sent again with the same hub op
     let row = {
         let c = e.db.get().await?;
-        let made = c
+        let pending = c
             .query_opt(
-                "INSERT INTO ot.hub_feed_sent (org_id, hub, slug, agent_id, agent_name, op, state) VALUES ($1, $2, $3, $4, $5, $6, 'pending')
-                 ON CONFLICT (org_id, op) DO NOTHING RETURNING id",
-                &[&org, &f.hub, &f.slug, &agent_id, &name, &a.op],
+                "SELECT id FROM ot.hub_feed_sent WHERE org_id = $1 AND agent_id = $2 AND digest = $3 AND state = 'pending' AND hub = $4 AND slug = $5
+                   AND created_at > now() - interval '7 days' ORDER BY id DESC LIMIT 1",
+                &[&org, &agent_id, &digest, &f.hub, &f.slug],
             )
-            .await?;
+            .await?
+            .map(|r| r.get::<_, i64>(0));
+        let made = match pending {
+            Some(id) => Some(id),
+            None => c
+                .query_opt(
+                    "INSERT INTO ot.hub_feed_sent (org_id, hub, slug, agent_id, agent_name, op, state, digest) VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7)
+                     ON CONFLICT (org_id, op) DO NOTHING RETURNING id",
+                    &[&org, &f.hub, &f.slug, &agent_id, &name, &op, &digest],
+                )
+                .await?
+                .map(|r| r.get::<_, i64>(0)),
+        };
         match made {
-            Some(r) => r.get::<_, i64>(0),
+            Some(id) => id,
             None => {
                 let r = c
-                    .query_one("SELECT id, agent_id, hub, slug, state, error FROM ot.hub_feed_sent WHERE org_id = $1 AND op = $2", &[&org, &a.op])
+                    .query_one("SELECT id, agent_id, hub, slug, state, error FROM ot.hub_feed_sent WHERE org_id = $1 AND op = $2", &[&org, &op])
                     .await?;
                 let (id, by, hub, slug, state, error): (i64, Option<i64>, String, String, String, Option<String>) =
                     (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5));
                 if by != Some(agent_id) || hub != f.hub || slug != f.slug {
-                    crate::refuse!(Conflict, "the op {} was already used for another post; give this post its own op", a.op);
+                    crate::refuse!(Conflict, "the op {op} was already used for another post; give this post its own op");
                 }
                 match state.as_str() {
                     "sent" => return replay(e, org, agent_id, id).await,
@@ -1441,14 +1454,21 @@ pub async fn send(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, a: Send
         create: a.create.then_some(a.name.as_deref()),
     };
     let ask = crate::net::feeds::send_body(h.sel(), req);
-    let sent = match crate::net::feeds::call(e, org, h.post(crate::net::feeds::http(), "/api/feeds/send", &ask, None)).await? {
+    // no answer, or a 5xx: the post may or may not be there; it stays pending under its hub key (K43)
+    let answer = match crate::net::feeds::call(e, org, h.post(crate::net::feeds::http(), "/api/feeds/send", &ask, None)).await {
+        Ok(a) => a,
+        Err(err) => {
+            tracing::warn!(org, feed = %f.slug, error = %format!("{err:#}"), "feeds: a post's answer was lost; it stays pending");
+            return Err(unanswered());
+        }
+    };
+    let sent = match answer {
         crate::net::feeds::Answer::Ok(v) => crate::net::feeds::parse_sent(&v).ok_or_else(|| anyhow::anyhow!("feeds: the send receipt of {} could not be read", f.slug))?,
+        crate::net::feeds::Answer::Refused(err) if err.status >= 500 => return Err(unanswered()),
         crate::net::feeds::Answer::Refused(err) => {
+            // a refusal finishes the post (a retry would be refused again)
             let refused = crate::net::feeds::refusal(&crate::net::feeds::label(e, org, &f.hub), &err);
-            // a refusal is final for this op (a retry would be refused again); a 5xx may pass, and stays pending
-            if err.status < 500 {
-                e.db.get().await?.execute("UPDATE ot.hub_feed_sent SET state = 'failed', error = $2 WHERE id = $1", &[&row, &refused.to_string()]).await?;
-            }
+            e.db.get().await?.execute("UPDATE ot.hub_feed_sent SET state = 'failed', error = $2 WHERE id = $1", &[&row, &refused.to_string()]).await?;
             return Err(refused);
         }
     };
@@ -1502,6 +1522,26 @@ pub async fn send(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, a: Send
     };
     unread_result(e, org, agent_id, &h, feed, &f.slug, row, sent.seq as i64, sent.created, a.return_unread, &mut out).await?;
     Ok(out)
+}
+
+/// K43's refusal for a post whose answer was lost, told apart by its code (C2 m8713f14fe029, mec19aad69b69).
+#[nolog]
+fn unanswered() -> anyhow::Error {
+    anyhow::Error::new(crate::domain::undo::Coded {
+        status: 504,
+        code: "feed_unanswered",
+        detail: "The hub didn't answer, so the post may or may not be there. Send the same post again to finish it safely: it won't be posted twice. A changed text would be a second post.".into(),
+        extra: json!({}),
+    })
+}
+
+/// What makes a post the same post (K43): its feed, text, reply, files and creation.
+#[nolog]
+fn content_digest(f: &FeedRef, a: &SendArgs) -> String {
+    use sha2::Digest as _;
+    let files: Vec<String> = a.files.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    let v = json!({ "hub": f.hub, "slug": f.slug, "body": a.body, "reply_to": a.reply_to, "files": files, "create": a.create, "name": a.name });
+    hex::encode(sha2::Sha256::digest(v.to_string().as_bytes()))
 }
 
 /// The longest text sent inline as `body` (P1: up to 64 KiB comes whole); a longer one goes as a `body_part`.
