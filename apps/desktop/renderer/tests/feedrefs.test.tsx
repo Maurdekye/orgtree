@@ -229,7 +229,8 @@ test('§7 the click: Hubchat gets the full hub id; without Hubchat the org mailb
 })
 
 test('§8 the shared fixture: grammar, writer, reader and the # trigger agree with every other app', () => {
-  const H = FIXTURE._hubs
+  // a row names a hub by its fixture letter, or gives the hub id itself (the capitals row)
+  const H = (k: string): string => (FIXTURE._hubs as Record<string, string>)[k] ?? k
   let parsed = 0
   for (const [token, want] of Object.entries(FIXTURE.parse)) {
     const got = parseRef(token)
@@ -243,11 +244,11 @@ test('§8 the shared fixture: grammar, writer, reader and the # trigger agree wi
   assert.ok(parsed >= 10 && Object.values(FIXTURE.parse).filter(v => v === null).length >= 10, 'both halves are really there')
   for (const [text, want] of Object.entries(FIXTURE.prose)) assert.deepEqual(findRefs(text), want, `prose ${JSON.stringify(text)}`)
   for (const w of FIXTURE.write) {
-    assert.equal(feedMention(H[w.hub]!, w.slug, w.hubs.map(k => H[k]!)), w.mention, `write ${JSON.stringify(w)}`)
+    assert.equal(feedMention(H(w.hub), w.slug, w.hubs.map(H)), w.mention, `write ${JSON.stringify(w)}`)
   }
   for (const r of FIXTURE.resolve) {
     // the reader's hubs as rows named by their fixture letter
-    const hubs = r.hubs.map(k => ({ id: k, hub_id: H[k]! }))
+    const hubs = r.hubs.map(k => ({ id: k, hub_id: H(k) }))
     const feeds = r.feeds && new Map(Object.entries(r.feeds).map(([k, slugs]) => [k, slugs]))
     const got = resolveFeedMention(parseRef(r.mention)!, hubs, { via: r.via, feeds })
     const norm = (v: unknown) => (v && typeof v === 'object' && 'hub' in v) ? { hub: (v as { hub: { id: string } }).hub.id } : v
