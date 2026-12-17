@@ -527,6 +527,13 @@ pub async fn killswitch_release(State(e): State<Arc<Engine>>, Path(slug): Path<S
         .await?;
     drop(client);
     changes::notify(&e, &o, vec![Change::Org]);
+    if released > 0 {
+        // feed rows held under the switch become digests now, waking nobody (lead K44), as outside mail that arrived
+        // meanwhile waits for the agent's next turn
+        if let Err(error) = crate::domain::hub_feed_digests::pending_without_waking(&e, o.id).await {
+            tracing::warn!(org_id = o.id, %error, "feed digests deferred to the next delivery");
+        }
+    }
     Ok(Json(json!({ "released": released > 0, "status": if released > 0 { "released" } else { "the killswitch is not latched" } })))
 }
 

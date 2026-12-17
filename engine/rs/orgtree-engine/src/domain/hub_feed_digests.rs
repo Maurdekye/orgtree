@@ -195,10 +195,16 @@ struct Written {
 /// The kill switch was released (lead K44): the held rows become digests without waking anyone; the agent finds
 /// them at its next turn, as it finds outside mail that arrived under the switch.
 pub async fn pending_without_waking(engine: &std::sync::Arc<crate::engine::Engine>, org: i64) -> anyhow::Result<()> {
-    pending(engine, org).await
+    pass(engine, org, false).await
 }
 
 pub async fn pending(engine: &std::sync::Arc<crate::engine::Engine>, org: i64) -> anyhow::Result<()> {
+    pass(engine, org, true).await
+}
+
+/// One pass of the writer over the org's agents with pending rows; `wake` false writes the same mail (a wakeful
+/// digest keeps `notice=false`) but neither wakes nor nudges anyone (K44's release).
+async fn pass(engine: &std::sync::Arc<crate::engine::Engine>, org: i64, wake: bool) -> anyhow::Result<()> {
     let mut after = None;
     loop {
         let client = engine.db.get().await?;
@@ -214,6 +220,9 @@ pub async fn pending(engine: &std::sync::Arc<crate::engine::Engine>, org: i64) -
                 crate::domain::hub_feed_events::post_waiting(engine, org, *agent, feed, *posts);
             }
             crate::changes::notify_id(engine, org, vec![crate::changes::Change::Mailbox(*agent)]);
+            if !wake {
+                continue;
+            }
             if written.wakes {
                 crate::runtime::wake(engine, org, *agent);
             } else if let Some(h) = engine.agents.get(*agent) {
