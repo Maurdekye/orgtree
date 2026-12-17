@@ -41,6 +41,8 @@ fn migration_0107_registers_the_hub_feeds_schema() {
         "UNIQUE (feed_id, post_id)",
         "UNIQUE (feed_id, seq)",
         "CREATE TABLE ot.hub_feed_coverage (",
+        // the hub's count of visible posts under a range when it was read (0: the bottom)
+        "below_more   bigint,",
         // the writing agent of each own post (design 6.5), and the send's retry record
         "CREATE TABLE ot.hub_feed_sent (",
         "UNIQUE (org_id, op)",

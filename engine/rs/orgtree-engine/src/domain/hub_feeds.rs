@@ -1196,6 +1196,8 @@ pub async fn desktop_rows<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i
 
 #[cfg(test)]
 mod tests;
+pub(crate) mod pages;
+
 #[cfg(test)]
 pub(crate) mod rights_tests;
 #[cfg(test)]
