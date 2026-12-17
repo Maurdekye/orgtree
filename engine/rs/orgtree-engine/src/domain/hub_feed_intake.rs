@@ -253,6 +253,14 @@ pub(crate) async fn note_news(tx: &tokio_postgres::Transaction<'_>, org: i64, hu
     Ok(())
 }
 
+/// Settle the org's hub subscriptions (contract A4 "Orgtree": one hub subscription with `limit=0` while any agent is
+/// subscribed; only the last departure stops it): each `joining` feed is subscribed, each `leaving` one set off.
+#[logged]
+pub(crate) async fn settle(e: &std::sync::Arc<Engine>, org: i64) -> Result<()> {
+    let _ = (e, org);
+    Ok(())
+}
+
 /// What one drain did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Drained {
@@ -423,3 +431,5 @@ pub(crate) async fn remember<C: tokio_postgres::GenericClient + Sync>(c: &C, fee
 mod tests;
 #[cfg(test)]
 mod drain_tests;
+#[cfg(test)]
+mod settle_tests;
