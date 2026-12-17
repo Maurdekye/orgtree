@@ -243,11 +243,17 @@ fn refusal(need: Need, has: Option<Right>, detail: &str) -> anyhow::Error {
 #[logged]
 pub async fn may_subscribe(e: &Arc<Engine>, org: i64) -> Result<Vec<String>> {
     let c = e.db.get().await?;
-    let Some(multi) = gates(e, &**c, org).await? else {
+    may_subscribe_with(e, &**c, org).await
+}
+
+/// `may_subscribe` on a connection the caller holds (the pushed record's group).
+#[logged]
+pub async fn may_subscribe_with<C: tokio_postgres::GenericClient + Sync>(e: &Engine, c: &C, org: i64) -> Result<Vec<String>> {
+    let Some(multi) = gates(e, c, org).await? else {
         return Ok(Vec::new());
     };
-    let mut out = orginbox::holder_agents(&**c, org, multi).await?;
-    if orginbox::holder_rows(&**c, org, multi).await?.is_empty() {
+    let mut out = orginbox::holder_agents(c, org, multi).await?;
+    if orginbox::holder_rows(c, org, multi).await?.is_empty() {
         let tops = c
             .query("SELECT name FROM ot.agents WHERE org_id = $1 AND state = 'live' AND kind = 'agent' AND ot.outside_top_level(id) ORDER BY name", &[&org])
             .await?;
@@ -673,8 +679,52 @@ pub async fn nodes_gone(tx: &tokio_postgres::Transaction<'_>, org: i64, ids: &[i
 /// activity first, at most 500.
 #[logged]
 pub async fn desktop_rows<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64) -> Result<serde_json::Value> {
-    let _ = (c, org);
-    Ok(json!([]))
+    let rows = c
+        .query(
+            "SELECT f.hub, f.hub_id, f.slug, f.name, f.picture_meta, f.newest_at, f.inspected_at, f.first_used_at,
+                    f.gone_at IS NOT NULL,
+                    EXISTS (SELECT 1 FROM ot.hub_feed_org_subs o WHERE o.feed_id = f.id AND o.state = 'on'),
+                    coalesce((SELECT jsonb_agg(jsonb_build_object('name', a.name, 'wake', s.wake) ORDER BY a.name)
+                                FROM ot.hub_feed_agent_subs s JOIN ot.agents a ON a.id = s.agent_id
+                               WHERE s.feed_id = f.id AND s.ended_at IS NULL), '[]'::jsonb)
+               FROM ot.hub_feeds f
+              WHERE f.org_id = $1
+              ORDER BY greatest(f.newest_at, f.inspected_at, f.first_used_at) DESC, f.id
+              LIMIT 500",
+            &[&org],
+        )
+        .await?;
+    // the mention's hub part is sized against the hubs these feeds are on (FEEDS-TODO: the org's connected hubs,
+    // once the hubs' own ids are read with their features)
+    let ids: Vec<String> = rows.iter().filter_map(|r| r.get::<_, Option<String>>(1)).collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let out: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| {
+            let hub_id: Option<String> = r.get(1);
+            let slug: String = r.get(2);
+            let agents: serde_json::Value = r.get(10);
+            let list = agents.as_array().cloned().unwrap_or_default();
+            let wakeful = list.iter().filter(|a| a["wake"] == json!(true)).count();
+            json!({
+                "hub": r.get::<_, String>(0),
+                "hub_id": hub_id,
+                "slug": slug,
+                "ref": match &hub_id { Some(h) => format!("@feed:{}/{slug}", hub_part(&ids, h)), None => format!("@feed:{slug}") },
+                "name": r.get::<_, Option<String>>(3),
+                "picture": r.get::<_, Option<serde_json::Value>>(4),
+                "subscribed": list.len(),
+                "wakeful": wakeful,
+                "agents": agents,
+                "org_subscribed": r.get::<_, bool>(9),
+                "newest_at": crate::util::iso_opt(r.get(5)),
+                "inspected_at": crate::util::iso_opt(r.get(6)),
+                "first_used_at": crate::util::iso_opt(Some(r.get(7))),
+                "gone": r.get::<_, bool>(8),
+            })
+        })
+        .collect();
+    Ok(serde_json::Value::Array(out))
 }
 
 #[cfg(test)]

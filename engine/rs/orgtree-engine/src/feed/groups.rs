@@ -299,6 +299,7 @@ pub async fn group(engine: &Engine, client: &Client, org: &Value, name: &str) ->
                 return Ok(json!({"org_inbox": {"enabled": false, "mode":"closed", "visible": false,
                     "entries": [], "total": 0, "unread": 0, "holders": [], "weak": [],
                     "threads": [], "thread_requests": [], "thread_presets": [],
+                    "feeds": [], "may_subscribe": [],
                     "multi_holder_enabled": settings["org_inbox_multi_holder"].as_bool().unwrap_or(false)}}));
             }
             let preview = client
@@ -333,6 +334,11 @@ pub async fn group(engine: &Engine, client: &Client, org: &Value, name: &str) ->
             // hub threads (USER 2026-12-03 m3bdf028e3871, plan section 4.6): those that are open or have a link (at most 500),
             // the pending requests and the template presets; the `threads` array tells the desktop this engine knows threads
             let threads = crate::domain::hub_thread_ops::feed_with(client, org_id, false, &crate::net::thread_view_context(engine, org_id)).await?;
+            // hub feeds (Orgtree 4.14.0; design 6.4, interface 5.1): the feeds the org uses and who may subscribe; the
+            // `feeds` array tells the desktop this engine knows feeds
+            let feeds = crate::domain::hub_feeds::desktop_rows(client, org_id).await?;
+            let may_subscribe = crate::domain::hub_feeds::may_subscribe_with(engine, client, org_id).await?;
+            let uses_feeds = feeds.as_array().is_some_and(|a| !a.is_empty());
             json!({ "org_inbox": {
                 "mode": crate::domain::orginbox::mode(&org["settings"]),
                 "setting": crate::domain::orginbox::user_mode(&org["settings"]),
@@ -348,11 +354,15 @@ pub async fn group(engine: &Engine, client: &Client, org: &Value, name: &str) ->
                 "threads": threads["threads"],
                 "thread_requests": threads["thread_requests"],
                 "thread_presets": threads["thread_presets"],
+                "feeds": feeds,
+                "may_subscribe": may_subscribe,
                 "multi_holder_enabled": settings["org_inbox_multi_holder"].as_bool().unwrap_or(false),
                 "enabled": settings["org_inbox_enabled"].as_bool().unwrap_or(true), "visible": settings["org_inbox_enabled"].as_bool().unwrap_or(true)
                     && (total > 0 || !holders.is_empty() || !weak.is_empty()
                         // an org that has only threads, requests for them or a template's presets has a mailbox to show too
-                        || ["threads", "thread_requests", "thread_presets"].iter().any(|k| threads[*k].as_array().is_some_and(|a| !a.is_empty()))),
+                        || ["threads", "thread_requests", "thread_presets"].iter().any(|k| threads[*k].as_array().is_some_and(|a| !a.is_empty()))
+                        // an org that uses feeds has a mailbox to show too
+                        || uses_feeds),
             }})
         }
         "net" => {
