@@ -91,7 +91,7 @@ async fn fill_walks_older_pages_until_it_covers_what_is_needed() {
     let asked: Vec<Value> = hub.asked.lock().unwrap().iter().map(|a| a.2.clone()).collect();
     assert_eq!(asked.len(), 3);
     assert_eq!((asked[0].get("cursor"), asked[1]["cursor"].clone(), asked[2]["cursor"].clone()), (None, json!("B8"), json!("B4")));
-    assert!(asked.iter().all(|a| a["limit"] == json!(3) && a.get("unread_only").is_none()), "ordinary reads at the cap");
+    assert!(asked.iter().all(|a| a["limit"] == json!(3) && a["unread_only"] == json!(false)), "ordinary reads at the cap");
     let hidden: bool = w.c.query_one("SELECT hidden FROM ot.hub_feed_posts WHERE feed_id = $1 AND seq = 6", &[&f]).await.unwrap().get(0);
     assert!(hidden, "a stored post the hub no longer shows in a covered range is hidden");
     let n: i64 = w.c.query_one("SELECT count(*) FROM ot.hub_feed_posts WHERE feed_id = $1 AND NOT hidden", &[&f]).await.unwrap().get(0);

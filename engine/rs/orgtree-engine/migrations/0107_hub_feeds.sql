@@ -107,12 +107,14 @@ CREATE INDEX hub_feed_posts_reply ON ot.hub_feed_posts (feed_id, reply_to) WHERE
 
 -- hub_feed_coverage: the sequence ranges the store holds completely (every visible post in [lo, hi] has a row;
 -- a missing sequence is removed or hidden), with the hub's read cursor that continues below lo (hub read
--- cursors do not expire while the feed and the org's view stay valid). A range of an older scope_gen is stale.
+-- cursors do not expire while the feed and the org's view stay valid), and below_more, the hub's count of visible
+-- posts under lo when it was read (0: nothing older). A range of an older scope_gen is stale.
 CREATE TABLE ot.hub_feed_coverage (
   feed_id      bigint NOT NULL REFERENCES ot.hub_feeds (id) ON DELETE CASCADE,
   lo           bigint NOT NULL,
   hi           bigint NOT NULL CHECK (hi >= lo),
   below_cursor text,
+  below_more   bigint,
   scope_gen    bigint NOT NULL,
   PRIMARY KEY (feed_id, lo)
 );
