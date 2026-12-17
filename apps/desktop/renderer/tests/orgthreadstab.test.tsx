@@ -9,6 +9,8 @@
 //      done; open ones first, a closed one says so, and no row lists a side's activity
 //   §2 binding, moving and adding a weak link choose from THE searchable picker, and picking sends the action
 //   §3 a new thread: the contact is typed or taken from the list, the binder is chosen in the picker
+//   §7 closed threads are hidden until "Show closed threads" is ticked (USER 2026-12-17 m39e6795c9075: "hide closed
+//      threads by default, and add a checkbox for "show closed threads", disabled by default")
 //
 // Run:  cd apps/desktop/renderer && node tests/run.mjs orgthreadstab
 import { flush, inAct, mountView } from './harness'
@@ -67,10 +69,24 @@ const typeInto = async (el: HTMLInputElement, value: string) => {
 const down = async (el: Element) => { await inAct(async () => { el.dispatchEvent(new (W().MouseEvent)('mousedown', { bubbles: true, cancelable: true })); await flush(4) }) }
 const offered = () => [...document.querySelectorAll('.pick-list .agent-mention-item .agent-mention-name')].map((b) => b.textContent)
 const by = (el: ParentNode, label: string) => el.querySelector<HTMLElement>(`[aria-label="${label}"]`)
+const closedBox = (el: ParentNode) => [...el.querySelectorAll<HTMLLabelElement>('label.checkline')]
+  .find((l) => /Show closed threads/.test(l.textContent ?? ''))?.querySelector<HTMLInputElement>('input[type="checkbox"]') ?? null
+// an engine whose whole list is `threads`
+const stub = (t: TestContext, threads: HubThread[]) => {
+  const old = globalThis.fetch
+  globalThis.fetch = (async (url: unknown) => {
+    const path = new URL(String(url), 'http://localhost').pathname
+    if (path === '/api/orgs/acme/net/recent') return new Response(JSON.stringify({ recent: {} }))
+    return new Response(JSON.stringify({ threads }))
+  }) as typeof fetch
+  t.after(() => { globalThis.fetch = old })
+}
+const showClosed = async (el: ParentNode) => { const box = closedBox(el); assert.ok(box, 'the Show closed threads checkbox'); await inAct(async () => { box.click(); await flush(2) }) }
 
 test('§1 one bar, then one row per thread: thread and contact, who handles it, what can be done', async (t) => {
   engine(t)
   const { view } = await mount(t)
+  await showClosed(view.el)
   const rows = [...view.el.querySelectorAll('.org-threads-row')]
   assert.equal(rows.length, 3, 'POSITIVE CONTROL: the three threads are listed')
   const cells = (r: Element) => [...r.children].map((c) => c.className)
@@ -242,4 +258,43 @@ test('§6 no hub of the org has threads: the hubs are named on Create and on a p
   assert.deepEqual([create.disabled, create.title], [true, why])
   const use = [...view.el.querySelectorAll('.org-threads-preset button')].find((b) => b.textContent === 'Use') as HTMLButtonElement
   assert.deepEqual([use.disabled, use.title], [true, why])
+})
+
+test('§7 closed threads are hidden until "Show closed threads" is ticked, then shown as before with Reopen', async (t) => {
+  engine(t)
+  const { view } = await mount(t)
+  const names = () => [...view.el.querySelectorAll('.org-threads-row')].map((r) => /auth-fix|billing|old/.exec(r.querySelector('.org-threads-id')!.textContent ?? '')?.[0])
+  const box = closedBox(view.el)
+  assert.ok(box, 'a "Show closed threads" checkbox')
+  assert.equal(box.checked, false, 'unticked by default')
+  assert.match(box.closest('label')!.textContent ?? '', /^Show closed threads · 1$/, 'with how many are closed, as Show retired agents does')
+  assert.deepEqual(names(), ['auth-fix', 'billing'], 'the closed thread is hidden')
+  await showClosed(view.el)
+  assert.equal(closedBox(view.el)!.checked, true)
+  assert.deepEqual(names(), ['auth-fix', 'billing', 'old'], 'ticked, the closed thread is back')
+  const old = [...view.el.querySelectorAll('.org-threads-row')][2]!
+  assert.equal(old.className, 'org-threads-row closed first-closed', 'with its closed look')
+  assert.equal(old.querySelector('.org-threads-state')?.textContent, 'closed')
+  assert.ok([...old.querySelectorAll('.org-threads-actions button')].some((b) => b.textContent === 'Reopen'), 'and its Reopen button')
+  await showClosed(view.el)
+  assert.deepEqual(names(), ['auth-fix', 'billing'], 'unticked, hidden again')
+})
+
+test('§7 every thread closed and hidden: the list says closed threads are hidden', async (t) => {
+  const closed = [th({ name: 'old', open: false }), th({ name: 'older', open: false })]
+  stub(t, closed)
+  const { view } = await mount(t, NET, { threads: closed })
+  assert.equal(view.el.querySelectorAll('.org-threads-row').length, 0, 'nothing open, nothing listed')
+  assert.equal(view.el.querySelector('.org-threads-empty')?.textContent, 'All threads are closed. Tick Show closed threads to see them.')
+  assert.ok(closedBox(view.el), 'the checkbox stays, so they can be shown')
+  await showClosed(view.el)
+  assert.equal(view.el.querySelectorAll('.org-threads-row.closed').length, 2)
+  assert.equal(view.el.querySelector('.org-threads-empty'), null)
+})
+
+test('§7 no threads at all: no checkbox, and the list says so as before', async (t) => {
+  stub(t, [])
+  const { view } = await mount(t, NET, { threads: [] })
+  assert.equal(closedBox(view.el), null)
+  assert.equal(view.el.querySelector('.org-threads-empty')?.textContent, 'No threads yet.')
 })
