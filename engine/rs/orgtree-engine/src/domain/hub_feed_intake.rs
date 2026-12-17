@@ -156,7 +156,7 @@ pub(crate) async fn store_post(tx: &tokio_postgres::Transaction<'_>, feed: i64, 
 }
 
 #[nolog]
-fn reactions_json(r: &[WReaction]) -> serde_json::Value {
+pub(crate) fn reactions_json(r: &[WReaction]) -> serde_json::Value {
     serde_json::Value::Array(r.iter().map(|x| json!({ "emoji": x.emoji, "count": x.count, "actors": x.actors })).collect())
 }
 

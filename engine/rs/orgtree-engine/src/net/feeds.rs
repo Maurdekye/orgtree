@@ -553,6 +553,26 @@ pub(crate) fn send_body(s: Sel<'_>, r: SendReq<'_>) -> Value {
     Value::Object(m)
 }
 
+/// `POST /api/feeds/remove` (A3): the org's own post, with the caller's op.
+#[nolog]
+pub(crate) fn remove_body(s: Sel<'_>, feed: &str, post_id: &str, op: &str) -> Value {
+    let mut m = base(s, feed);
+    m.insert("post_id".into(), json!(post_id));
+    m.insert("op".into(), json!(op));
+    Value::Object(m)
+}
+
+/// `POST /api/feeds/reactions` (A3): `add` or `remove` one emoji, with the caller's op.
+#[nolog]
+pub(crate) fn react_body(s: Sel<'_>, feed: &str, post_id: &str, add: bool, emoji: &str, op: &str) -> Value {
+    let mut m = base(s, feed);
+    m.insert("post_id".into(), json!(post_id));
+    m.insert("action".into(), json!(if add { "add" } else { "remove" }));
+    m.insert("emoji".into(), json!(emoji));
+    m.insert("op".into(), json!(op));
+    Value::Object(m)
+}
+
 /// `POST /api/feeds/read` (the retry key goes in the header).
 #[nolog]
 pub(crate) fn read_body(s: Sel<'_>, feed: &str, cursor: Option<&str>, unread_only: bool, limit: Option<u32>) -> Value {
@@ -895,6 +915,27 @@ impl Hub {
 pub(crate) enum Answer {
     Ok(Value),
     Refused(WError),
+}
+
+/// A feed call whose 200 is text (`GET /api/feeds/body`, P1): the whole text, at most `MAX_ANSWER_BYTES`, checked as
+/// UTF-8 once assembled; any other status is the A7 refusal.
+#[nolog]
+pub(crate) async fn call_text(engine: &Engine, org_id: i64, req: reqwest::RequestBuilder) -> anyhow::Result<Result<String, WError>> {
+    use futures::StreamExt;
+    let resp = super::request(engine, &[org_id], req).await?;
+    let status = resp.status().as_u16();
+    anyhow::ensure!(resp.content_length().is_none_or(|n| n <= MAX_ANSWER_BYTES as u64), "feeds: the hub's answer exceeds {MAX_ANSWER_BYTES} bytes");
+    let mut bytes = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        anyhow::ensure!(bytes.len() + chunk.len() <= MAX_ANSWER_BYTES, "feeds: the hub's answer exceeds {MAX_ANSWER_BYTES} bytes");
+        bytes.extend_from_slice(&chunk);
+    }
+    if status == 200 {
+        return Ok(Ok(String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("feeds: a post's text from the hub is not UTF-8"))?));
+    }
+    Ok(Err(parse_error(status, &serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))))
 }
 
 /// Read a feed route's answer, at most `MAX_ANSWER_BYTES`. A refusal is any status but 200, parsed as A7 says

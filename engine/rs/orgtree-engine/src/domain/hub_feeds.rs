@@ -949,8 +949,46 @@ pub async fn unsubscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Act
 /// `agent_id` None: the desktop or the user tools (K31), reading for the org as `picture` and `body` do.
 #[logged]
 pub async fn subscribers(e: &Arc<Engine>, org: i64, agent_id: Option<i64>, f: &FeedRef, cursor: Option<String>, limit: Option<u32>) -> Result<SubscribersPage> {
-    let _ = (e, org, agent_id, f, cursor, limit);
-    Err(not_yet("subscribers"))
+    if let Some(a) = agent_id {
+        require(e, org, a, Need::Inspect).await?;
+    }
+    let h = hub_for(e, org, f).await?;
+    let q = crate::net::feeds::subscribers_query(h.sel(), &f.slug, limit, cursor.as_deref());
+    let v = answered(e, org, f, crate::net::feeds::call(e, org, h.get(crate::net::feeds::http(), "/api/feeds/subscribers", &q)).await?)?;
+    let text = |x: &serde_json::Value| x.as_str().filter(|s| !s.is_empty()).map(str::to_string);
+    let items: Vec<Subscriber> = v["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|i| Some(Subscriber { from: text(&i["from"])?, author_ref: text(&i["author_ref"]) }))
+        .collect();
+    let count = crate::net::feeds::dec(&v["count"]).unwrap_or(items.len() as u64);
+    Ok(SubscribersPage { items, count, next: text(&v["next"]) })
+}
+
+/// The hub for a call on a feed the org names: connected, with feeds, and the hub the reference names.
+#[logged]
+pub(crate) async fn hub_for(e: &Arc<Engine>, org: i64, f: &FeedRef) -> Result<crate::net::feeds::Hub> {
+    let h = crate::net::feeds::hub(e, org, &f.hub).await?;
+    if hub_key(&h.hub_id) != hub_key(&f.hub_id) {
+        crate::refuse!(Conflict, "{} now reports another hub id than this feed's mention names; look the feed up again", crate::net::feeds::label(e, org, &f.hub));
+    }
+    Ok(h)
+}
+
+/// A hub's answer, or its refusal in the words the tool shows.
+#[nolog]
+fn answered(e: &Engine, org: i64, f: &FeedRef, a: crate::net::feeds::Answer) -> Result<serde_json::Value> {
+    match a {
+        crate::net::feeds::Answer::Ok(v) => Ok(v),
+        crate::net::feeds::Answer::Refused(err) => Err(crate::net::feeds::refusal(&crate::net::feeds::label(e, org, &f.hub), &err)),
+    }
+}
+
+/// The feed's row id in this org, if the org knows the feed.
+#[logged]
+async fn known(e: &Engine, org: i64, f: &FeedRef) -> Result<Option<i64>> {
+    Ok(e.db.get().await?.query_opt("SELECT id FROM ot.hub_feeds WHERE org_id = $1 AND hub = $2 AND slug = $3", &[&org, &f.hub, &f.slug]).await?.map(|r| r.get(0)))
 }
 
 /// One feed found by `search`.
@@ -1228,23 +1266,84 @@ async fn replay(e: &Arc<Engine>, org: i64, agent_id: i64, row: i64) -> Result<Se
     Ok(out)
 }
 
+/// Withdraw one of the org's own posts (the hub refuses a post that isn't the org's). Its line stays in the store.
 #[logged]
 pub async fn remove(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, post_id: &str, op: &str) -> Result<()> {
-    let _ = (e, org, agent_id, f, post_id, op);
-    Err(not_yet("remove"))
+    require(e, org, agent_id, Need::Write).await?;
+    let h = hub_for(e, org, f).await?;
+    let ask = crate::net::feeds::remove_body(h.sel(), &f.slug, post_id, op);
+    answered(e, org, f, crate::net::feeds::call(e, org, h.post(crate::net::feeds::http(), "/api/feeds/remove", &ask, None)).await?)?;
+    if let Some(feed) = known(e, org, f).await? {
+        e.db.get()
+            .await?
+            .execute("UPDATE ot.hub_feed_posts SET removed_at = coalesce(removed_at, now()) WHERE feed_id = $1 AND post_id = $2", &[&feed, &post_id])
+            .await?;
+    }
+    Ok(())
 }
 
 #[logged]
 #[allow(clippy::too_many_arguments)]
 pub async fn react(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, post_id: &str, add: bool, emoji: &str, op: &str) -> Result<Vec<Reaction>> {
-    let _ = (e, org, agent_id, f, post_id, add, emoji, op);
-    Err(not_yet("reactions"))
+    require(e, org, agent_id, Need::React).await?;
+    let h = hub_for(e, org, f).await?;
+    let ask = crate::net::feeds::react_body(h.sel(), &f.slug, post_id, add, emoji, op);
+    let v = answered(e, org, f, crate::net::feeds::call(e, org, h.post(crate::net::feeds::http(), "/api/feeds/reactions", &ask, None)).await?)?;
+    let feed = known(e, org, f).await?;
+    // a replay may leave the reactions out (K10): the store's stand
+    let Some(list) = v.get("reactions").filter(|r| r.is_array()).map(crate::net::feeds::parse_reactions) else {
+        let Some(feed) = feed else { return Ok(Vec::new()) };
+        let stored: Option<serde_json::Value> = e
+            .db
+            .get()
+            .await?
+            .query_opt("SELECT reactions FROM ot.hub_feed_posts WHERE feed_id = $1 AND post_id = $2", &[&feed, &post_id])
+            .await?
+            .map(|r| r.get(0));
+        let as_text = |x: &serde_json::Value| x.as_str().unwrap_or_default().to_string();
+        return Ok(stored
+            .and_then(|s| s.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .map(|x| Reaction {
+                emoji: as_text(&x["emoji"]),
+                count: x["count"].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32,
+                actors: x["actors"].as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+            })
+            .collect());
+    };
+    if let Some(feed) = feed {
+        e.db.get()
+            .await?
+            .execute(
+                "UPDATE ot.hub_feed_posts SET reactions = $3 WHERE feed_id = $1 AND post_id = $2",
+                &[&feed, &post_id, &crate::domain::hub_feed_intake::reactions_json(&list)],
+            )
+            .await?;
+    }
+    Ok(list.into_iter().map(|r| Reaction { emoji: r.emoji, count: r.count, actors: r.actors }).collect())
 }
 
 #[logged]
 pub async fn set_name(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, name: Option<&str>, op: &str) -> Result<Named> {
-    let _ = (e, org, agent_id, f, name, op);
-    Err(not_yet("the display name"))
+    require(e, org, agent_id, Need::Write).await?;
+    let h = hub_for(e, org, f).await?;
+    let ask = crate::net::feeds::name_body(h.sel(), &f.slug, name, op);
+    let v = answered(e, org, f, crate::net::feeds::call(e, org, h.post(crate::net::feeds::http(), "/api/feeds/name", &ask, None)).await?)?;
+    let at = v["at"].as_str().and_then(crate::util::parse_ts).ok_or_else(|| anyhow::anyhow!("feeds: the name receipt of {} has no time", f.slug))?;
+    let out = Named {
+        name: v["name"].as_str().map(str::to_string),
+        by: v["by"].as_str().unwrap_or_default().to_string(),
+        at,
+        duplicate: v["duplicate"].as_bool().unwrap_or(false),
+    };
+    if let Some(feed) = known(e, org, f).await? {
+        e.db.get()
+            .await?
+            .execute("UPDATE ot.hub_feeds SET name = $2, name_by = $3, name_at = $4 WHERE id = $1 AND (name_at IS NULL OR name_at <= $4)", &[&feed, &out.name, &out.by, &out.at])
+            .await?;
+    }
+    Ok(out)
 }
 
 /// `png` None clears the picture.
@@ -1270,8 +1369,16 @@ pub async fn fetch_file(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, p
 /// The whole text of a long post (P1). Marks nothing. `agent_id` None: the desktop.
 #[nolog]
 pub async fn body(e: &Arc<Engine>, org: i64, agent_id: Option<i64>, f: &FeedRef, post_id: &str) -> Result<String> {
-    let _ = (e, org, agent_id, f, post_id);
-    Err(not_yet("a long post's text"))
+    if let Some(a) = agent_id {
+        require(e, org, a, Need::Inspect).await?;
+    }
+    let h = hub_for(e, org, f).await?;
+    let mut q = crate::net::feeds::feed_query(h.sel(), &f.slug);
+    q.push(("post_id", post_id.to_string()));
+    match crate::net::feeds::call_text(e, org, h.get(crate::net::feeds::http(), "/api/feeds/body", &q)).await? {
+        Ok(text) => Ok(text),
+        Err(err) => Err(crate::net::feeds::refusal(&crate::net::feeds::label(e, org, &f.hub), &err)),
+    }
 }
 
 // ---- The delivery outbox (interface section 3): intake writes it, the digests (C2) take from it.
