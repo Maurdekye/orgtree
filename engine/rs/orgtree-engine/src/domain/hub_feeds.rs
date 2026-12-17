@@ -907,8 +907,12 @@ pub(crate) async fn agent_page(e: &Arc<Engine>, org: i64, agent_id: i64, o: &Ope
 
 #[logged]
 pub async fn cursor_before(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, seq: u64) -> Result<String> {
-    let _ = (e, org, agent_id, f, seq);
-    Err(not_yet("a cursor from a post"))
+    require(e, org, agent_id, Need::Inspect).await?;
+    let Some(feed) = known(e, org, f).await? else {
+        crate::refuse!(NotFound, "the org has not read #{} yet; read it without a cursor", f.slug);
+    };
+    let gen: i64 = e.db.get().await?.query_one("SELECT scope_gen FROM ot.hub_feeds WHERE id = $1", &[&feed]).await?.get(0);
+    Ok(cursor_out(feed, agent_id, gen, seq as i64))
 }
 
 /// The desktop's (and the user tools') look at a feed: marks nothing for any agent, never moves inspected_at, and
@@ -1621,15 +1625,72 @@ pub async fn set_name(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, nam
 /// `png` None clears the picture.
 #[nolog]
 pub async fn set_picture(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, png: Option<Vec<u8>>, op: &str) -> Result<PictureMeta> {
-    let _ = (e, org, agent_id, f, png, op);
-    Err(not_yet("the picture"))
+    use base64::Engine as _;
+    use sha2::Digest as _;
+    require(e, org, agent_id, Need::Write).await?;
+    // checked here before the hub sees it: a square PNG of at most 512 pixels, only IHDR, IDAT and IEND
+    let checked = match &png {
+        Some(bytes) => {
+            let size = png_size(bytes).unwrap_or(0);
+            if crate::profile_pictures::wire::validate_png(bytes, size).is_err() {
+                crate::refuse!(BadRequest, "a feed's picture is a square 8-bit RGB or RGBA PNG of at most 512 by 512 pixels with no extra chunks");
+            }
+            Some((base64::engine::general_purpose::STANDARD.encode(bytes), size, hex::encode(sha2::Sha256::digest(bytes)), bytes.len() as u32))
+        }
+        None => None,
+    };
+    let h = hub_for(e, org, f).await?;
+    let ask = crate::net::feeds::picture_body(h.sel(), &f.slug, op, checked.as_ref().map(|c| c.0.as_str()));
+    let v = answered(e, org, f, crate::net::feeds::call(e, org, h.post(crate::net::feeds::http(), "/api/feeds/picture", &ask, None)).await?)?;
+    let Some(revision) = v["revision"].as_str().map(str::to_string) else {
+        anyhow::bail!("feeds: the picture receipt of {} has no revision", f.slug);
+    };
+    let meta = match checked {
+        Some((_, size, sha, bytes)) => PictureMeta { revision, sha256: Some(sha), width: size, height: size, bytes },
+        None => PictureMeta { revision, sha256: None, width: 0, height: 0, bytes: 0 },
+    };
+    keep_picture(e, org, f, &meta).await?;
+    Ok(meta)
+}
+
+/// A PNG's width from its IHDR chunk.
+#[nolog]
+fn png_size(bytes: &[u8]) -> Option<u32> {
+    (bytes.len() >= 24 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") && &bytes[12..16] == b"IHDR").then(|| u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]))
+}
+
+/// The picture's meta kept on the feed's row (the desktop's chips read it), when the org knows the feed.
+#[logged]
+async fn keep_picture(e: &Arc<Engine>, org: i64, f: &FeedRef, meta: &PictureMeta) -> Result<()> {
+    if let Some(feed) = known(e, org, f).await? {
+        e.db.get().await?.execute("UPDATE ot.hub_feeds SET picture_meta = $2 WHERE id = $1", &[&feed, &serde_json::to_value(meta)?]).await?;
+        changed(e, org);
+    }
+    Ok(())
 }
 
 /// `agent_id` None: the desktop.
 #[nolog]
 pub async fn picture(e: &Arc<Engine>, org: i64, agent_id: Option<i64>, f: &FeedRef) -> Result<Option<PictureRecord>> {
-    let _ = (e, org, agent_id, f);
-    Err(not_yet("the picture"))
+    if let Some(a) = agent_id {
+        require(e, org, a, Need::Inspect).await?;
+    }
+    let h = hub_for(e, org, f).await?;
+    let q = crate::net::feeds::feed_query(h.sel(), &f.slug);
+    let v = answered(e, org, f, crate::net::feeds::call(e, org, h.get(crate::net::feeds::http(), "/api/feeds/picture", &q)).await?)?;
+    // never set: no revision at all
+    let Some(revision) = v["revision"].as_str().map(str::to_string) else {
+        return Ok(None);
+    };
+    let num = |x: &serde_json::Value| crate::net::feeds::dec(x).and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+    let record = PictureRecord {
+        meta: PictureMeta { revision, sha256: v["sha256"].as_str().map(str::to_string), width: num(&v["width"]), height: num(&v["height"]), bytes: num(&v["bytes"]) },
+        data: v["data"].as_str().map(str::to_string),
+    };
+    // shown only when its bytes match its hash and are a valid PNG; a clear keeps its revision
+    let shown = record.decoded().map_err(|_| anyhow::anyhow!("feeds: the picture of {} on {} did not verify", f.slug, f.hub))?;
+    keep_picture(e, org, f, &record.meta).await?;
+    Ok(shown.map(|_| record))
 }
 
 #[logged]

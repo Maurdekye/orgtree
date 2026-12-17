@@ -573,6 +573,15 @@ pub(crate) fn react_body(s: Sel<'_>, feed: &str, post_id: &str, add: bool, emoji
     Value::Object(m)
 }
 
+/// `POST /api/feeds/picture` (A3, K10): standard base64 PNG data, or an explicit null to clear.
+#[nolog]
+pub(crate) fn picture_body(s: Sel<'_>, feed: &str, op: &str, data: Option<&str>) -> Value {
+    let mut m = base(s, feed);
+    m.insert("op".into(), json!(op));
+    m.insert("data".into(), data.map(|d| json!(d)).unwrap_or(Value::Null));
+    Value::Object(m)
+}
+
 /// `POST /api/feeds/read` (the retry key goes in the header).
 #[nolog]
 pub(crate) fn read_body(s: Sel<'_>, feed: &str, cursor: Option<&str>, unread_only: bool, limit: Option<u32>) -> Value {
