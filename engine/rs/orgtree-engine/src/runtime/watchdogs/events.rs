@@ -589,6 +589,9 @@ async fn credit_baseline(engine: &Engine, owner: i64) -> Result<Value> {
 /// Receipt metadata only; never echo a watchdog's own mail into the event bus.
 #[logged]
 pub(crate) fn mail_delivered(engine:&Engine,org:i64,agent:i64,rows:Vec<(String,String)>) {
+    // a feed digest's shown posts count as read for this agent once it reaches the turn (lead P-4, md6498251c735)
+    let digests:Vec<String>=rows.iter().filter(|(_,kind)|kind=="feed").map(|(uid,_)|uid.clone()).collect();
+    if !digests.is_empty() {crate::domain::hub_feed_digests::delivered(engine,org,agent,digests);}
     for (uid,kind) in rows {if kind!="watchdog" {
         emit(engine,event("mail.delivered",Scope::Agent(org,agent),json!({"agent_id":agent,"mail_id":uid})));
     }}

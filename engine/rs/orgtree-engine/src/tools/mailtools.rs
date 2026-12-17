@@ -95,6 +95,14 @@ pub(super) async fn project_broadcast_to(engine:&Arc<Engine>,caller:&Caller,args
 async fn message_impl(engine:&Arc<Engine>,caller:&Caller,args:&Value,force_notice:bool,broadcast:bool)->Result<Done> {
     // the split shape {metadata, body} reads as the flat one from here on
     let args = &flat_args(args)?;
+    // a feed post (design rev 14 section 6.1) goes its own way: alone, never a notice, never a batch
+    if !broadcast && super::feed::addressed(args)? {
+        return crate::util::boxed(|| super::feed::post(engine, caller, args, force_notice)).await;
+    }
+    // a post's id as reply_to with any other `to` is refused with the reason (lead mdb0eb853db36, question 3 (a))
+    if let Some(r) = args.get("reply_to").and_then(Value::as_str) {
+        super::feed::refuse_post_id_elsewhere(engine, caller.org_id, r).await?;
+    }
     let one_time = one_time_arg(args)?;
     let tags=crate::domain::mail_tags::normalize(args.get("tags"))?;
     let list = match args.get("to") {
@@ -1636,8 +1644,8 @@ pub async fn react(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Resul
         crate::refuse!(BadRequest, "orgtree_react arguments must be an object");
     };
     for key in obj.keys() {
-        if !["message_id", "emoji", "remove"].contains(&key.as_str()) {
-            crate::refuse!(BadRequest, "orgtree_react takes message_id, emoji and optional remove only");
+        if !["message_id", "emoji", "remove", "feed"].contains(&key.as_str()) {
+            crate::refuse!(BadRequest, "orgtree_react takes message_id, emoji, optional remove and, for a feed post, feed");
         }
     }
     let message_id = need_str(args, "message_id")?;
@@ -1650,6 +1658,10 @@ pub async fn react(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Resul
         Some(Value::Bool(b)) => *b,
         Some(_) => crate::refuse!(BadRequest, "remove must be true or false"),
     };
+    // a feed post (lead 2026-12-17 mdb0eb853db36, question 2 (a)): `feed` names the feed, message_id the post
+    if let Some(feed) = args.get("feed").filter(|v| !v.is_null()) {
+        return super::feed::react(engine, caller, feed, message_id, emoji, remove).await;
+    }
     let client = engine.db.get().await?;
     let me = me(&client, caller).await?;
     drop(client);

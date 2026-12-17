@@ -213,7 +213,8 @@ pub async fn catch_up(client: &mut Client) -> Result<()> {
     for row in &rows {
         let (org, slug, body, at): (i64, String, String, DateTime<Utc>) = (row.get(1), row.get(2), row.get(3), row.get(4));
         for (kind, key) in scan(&body, &slug) {
-            // feed mentions are not kept for the @ menu (the table's kind check has no `feed`); a bare one names no hub
+            // feed mentions are not kept here: the @ menu orders feeds by the org's feed record (newest post, inspection;
+            // C3), and a bare one names no hub
             if kind == "feed" { continue; }
             let newest = seen.entry((org, kind, key)).or_insert(at);
             if at > *newest { *newest = at; }

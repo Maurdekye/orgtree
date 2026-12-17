@@ -130,6 +130,19 @@ fn resolve(p: &Presenter, raw: &str, reports: bool) -> Result<PathBuf> {
     Ok(canon)
 }
 
+/// A file the agent may attach to a hub post without a copy (a feed post, design rev 14 section 6.1): what
+/// `attachable` allows, inside the agent's own working folder or a report's, never a granted folder (USER
+/// 2026-12-10 12:09Z, answer 2a, as for network attachments). BLOCKING (canonicalizes the path).
+#[logged]
+pub(crate) fn network_attachable(p: &Presenter, raw: &str) -> Result<PathBuf> {
+    let src = attachable(p, raw)?;
+    if !src.is_file() { refuse!(BadRequest, "attachment is not a file"); }
+    if !inside_any(&src.to_string_lossy(), std::iter::once(p.scratch.as_path()).chain(p.reports.iter().map(PathBuf::as_path))) {
+        refuse!(Forbidden, "network attachments must be inside your working folder or a report's");
+    }
+    Ok(src)
+}
+
 /// Room left on the outbox's drive beyond the copy itself.
 pub(crate) const FREE_MARGIN: u64 = 64 * 1024 * 1024;
 

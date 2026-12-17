@@ -1701,6 +1701,10 @@ pub async fn resume_pending(engine:&Arc<Engine>,org:i64) {
             Err(error)=>{tracing::warn!(org_id=org,%error,"org mailbox release deferred to runtime recovery");break;}
         }
     }
+    // feed digests held while Org Do not disturb was on (design 6.2) go out now
+    if let Err(error)=crate::domain::hub_feed_digests::pending(engine,org).await {
+        tracing::warn!(org_id=org,%error,"feed digests deferred to the next delivery");
+    }
 }
 
 /// Mail kept back while its hub thread's create-and-bind was pending (`thread_held`; USER 2026-12-03 m3bdf028e3871,

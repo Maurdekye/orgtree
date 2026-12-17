@@ -268,7 +268,7 @@ pub async fn run(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Result<
             if limit.is_some_and(|n| !(1..=100).contains(&n)) {
                 crate::refuse!(BadRequest, "subscribers takes limit 1 to 100 (50 by default)");
             }
-            let page = feeds::subscribers(engine, org, me, &f, text(args, "cursor")?.map(str::to_owned), limit).await?;
+            let page = feeds::subscribers(engine, org, Some(me), &f, text(args, "cursor")?.map(str::to_owned), limit).await?;
             let name = feeds::ref_text(engine, org, &f).await;
             let mut out = json!({"feed": name, "count": page.count, "subscribers": page.items.iter().map(|s| json!(s.from)).collect::<Vec<_>>()});
             if let Some(n) = &page.next { out["next"] = json!(n); }
@@ -325,6 +325,302 @@ pub async fn run(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Result<
     }
 }
 
+/// What a feed post may not carry, with what to do instead (lead rulings 2026-12-17 m9d450b303c79 and mdb0eb853db36).
+const POST_ALONE: &str = "a feed post goes alone: everyone on the hub reads it, so send it as its own call with to=@feed:<hub>/<slug>, and the private mail as another";
+const POST_NOTICE: &str = "a feed post wakes nobody by itself: who is woken is each reader's own choice. Send it with orgtree_message without notice";
+const POST_QUESTION: &str = "a feed has no question cards: post it as a message, or ask one person directly with orgtree_message to their address";
+const POST_REPLIES: &str = "a feed post answers one post: name it with reply_to=<post id>";
+
+/// `to` names a feed: true for `@feed:...` alone. A feed in a list refuses the whole call (lead m9d450b303c79, 1 (a)).
+#[nolog]
+pub(crate) fn addressed(args: &Value) -> Result<bool> {
+    let is_feed = |s: &str| s.trim().to_ascii_lowercase().starts_with("@feed:");
+    match args.get("to") {
+        Some(Value::String(s)) => Ok(is_feed(s)),
+        Some(Value::Array(a)) => {
+            let feeds = a.iter().filter(|v| v.as_str().is_some_and(is_feed)).count();
+            if feeds > 0 && a.len() > 1 {
+                crate::refuse!(BadRequest, "{POST_ALONE}");
+            }
+            Ok(feeds == 1)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// A `reply_to` that names a post of one of the org's feeds while `to` is not that feed is refused with the reason
+/// (lead mdb0eb853db36, question 3 (a)): nothing is re-routed. Mail ids (`m...`, `oi...`) are never looked up here.
+#[logged]
+pub(crate) async fn refuse_post_id_elsewhere(engine: &Arc<Engine>, org: i64, reply_to: &str) -> Result<()> {
+    let id = reply_to.trim();
+    if id.is_empty() || id.starts_with('m') || id.starts_with("oi") || id.len() > 200 {
+        return Ok(());
+    }
+    let client = engine.db.get().await?;
+    let row = client
+        .query_opt(
+            "SELECT f.hub, f.hub_id, f.slug FROM ot.hub_feed_posts p JOIN ot.hub_feeds f ON f.id = p.feed_id
+             WHERE f.org_id = $1 AND p.post_id = $2 ORDER BY p.id DESC LIMIT 1",
+            &[&org, &id],
+        )
+        .await?;
+    drop(client);
+    if let Some(r) = row {
+        let f = FeedRef { hub: r.get(0), hub_id: r.get::<_, Option<String>>(1).unwrap_or_default(), slug: r.get(2) };
+        let name = feeds::ref_text(engine, org, &f).await;
+        crate::refuse!(BadRequest, "{id} is a post in {name}: a reply to it goes to the feed, to={name} reply_to={id}");
+    }
+    Ok(())
+}
+
+/// A feed post's arguments, checked before anything is looked up.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct PostShape {
+    pub to: String,
+    pub reply_to: Option<String>,
+    pub create: bool,
+    pub return_unread: bool,
+}
+
+/// The checks a feed post passes before any lookup: what it may not carry, and the one post it answers.
+#[nolog]
+pub(crate) fn post_shape(args: &Value, force_notice: bool) -> Result<PostShape> {
+    if force_notice || args["notice"].as_bool() == Some(true) {
+        crate::refuse!(BadRequest, "{POST_NOTICE}");
+    }
+    if args["urgent"].as_bool() == Some(true) {
+        crate::refuse!(BadRequest, "urgent is only for the user or an agent currently in Do Not Disturb");
+    }
+    let kind = args.get("kind").and_then(Value::as_str).unwrap_or("message");
+    if kind == "question" || args.get("options").is_some_and(|v| !v.is_null()) || args.get("answers").is_some_and(|v| !v.is_null()) {
+        crate::refuse!(BadRequest, "{POST_QUESTION}");
+    }
+    for (key, why) in [
+        ("thread", "thread is for mail to one @net: contact; a feed has no threads"),
+        ("tags", "tags are for mail to the user"),
+        ("one_time", "one_time is for mail inside the org"),
+    ] {
+        if args.get(key).is_some_and(|v| !v.is_null() && v != &json!(false) && v != &json!([])) {
+            crate::refuse!(BadRequest, "{why}");
+        }
+    }
+    let to = match args.get("to") {
+        Some(Value::String(s)) => s.trim().to_owned(),
+        Some(Value::Array(a)) => a.first().and_then(Value::as_str).unwrap_or("").trim().to_owned(),
+        _ => String::new(),
+    };
+    let reply_to = match (args.get("reply_to").filter(|v| !v.is_null()), args.get("replies").filter(|v| !v.is_null())) {
+        (_, Some(Value::Array(r))) if r.len() > 1 => crate::refuse!(BadRequest, "{POST_REPLIES}; replies with several targets is not for a feed"),
+        (Some(Value::String(s)), r) => {
+            if r.and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_str).is_some_and(|x| x.trim() != s.trim()) {
+                crate::refuse!(BadRequest, "reply_to and replies name different posts; {POST_REPLIES}");
+            }
+            Some(s.trim().to_owned())
+        }
+        (None, Some(Value::Array(r))) => match r.first() {
+            Some(Value::String(s)) => Some(s.trim().to_owned()),
+            _ => crate::refuse!(BadRequest, "{POST_REPLIES}"),
+        },
+        (Some(_), _) | (None, Some(_)) => crate::refuse!(BadRequest, "{POST_REPLIES}"),
+        (None, None) => None,
+    }
+    .filter(|s| !s.is_empty());
+    Ok(PostShape { to, reply_to, create: args["create"].as_bool().unwrap_or(false), return_unread: args["return_unread"].as_bool().unwrap_or(false) })
+}
+
+/// `orgtree_message` to `@feed:<hub>/<slug>` (design rev 14 section 6.1; lead K21, mdb0eb853db36, m9d450b303c79).
+/// `args` is the flat form. Rights, the hub and the unread recount are `hub_feeds::send` (C1).
+#[logged]
+pub(crate) async fn post(engine: &Arc<Engine>, caller: &Caller, args: &Value, force_notice: bool) -> Result<Done> {
+    let PostShape { to, reply_to, create, return_unread } = post_shape(args, force_notice)?;
+    let org = caller.org_id;
+    let me = caller.agent_id;
+    if let Some(id) = &reply_to {
+        // a digest's own mail id: the agent meant one of the posts it shows (lead mdb0eb853db36, question 3 (a))
+        let client = engine.db.get().await?;
+        let digest = client
+            .query_opt("SELECT 1 FROM ot.mail WHERE uid = $1 AND org_id = $2 AND kind = 'feed'", &[id, &org])
+            .await?
+            .is_some();
+        drop(client);
+        if digest {
+            crate::refuse!(BadRequest, "{id} is a digest, not a post: reply_to takes the id of one of the posts it shows (each post's id is in the digest)");
+        }
+    }
+    let (hub, slug) = feeds::parse_ref(&to)?;
+    let f = feeds::locate(engine, org, hub.as_deref(), &slug, create).await?;
+    let name = feeds::ref_text(engine, org, &f).await;
+    // files: what the agent may attach to outside mail (its working folder or a report's), checked here (C1 uploads)
+    let mut files = Vec::new();
+    if let Some(list) = args.get("attachments").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+        if list.len() > 10 {
+            crate::refuse!(BadRequest, "at most 10 attachments");
+        }
+        let handle = engine.orgs.by_id(org).ok_or_else(|| anyhow::anyhow!("organization not open"))?;
+        let presenter = crate::domain::docs::presenter(engine, &handle, me).await?;
+        for a in list {
+            let Some(raw) = a.as_str() else { crate::refuse!(BadRequest, "attachment paths must be strings") };
+            let (p, raw) = (presenter.clone(), raw.to_owned());
+            files.push(tokio::task::spawn_blocking(move || crate::domain::docs::network_attachable(&p, &raw)).await??);
+        }
+    }
+    let body = args.get("body").and_then(Value::as_str).unwrap_or("").to_owned();
+    if body.trim().is_empty() && files.is_empty() {
+        crate::refuse!(BadRequest, "a feed post needs a body or at least one attachment");
+    }
+    let had_files = !files.is_empty();
+    let sent = feeds::send(engine, org, me, &f, feeds::SendArgs { op: crate::util::uid("op"), body, reply_to, files, create, name: None, return_unread }).await?;
+    let mut lines = Vec::new();
+    let said = if sent.created { format!("Posted to {name}, a new feed made with this post") } else { format!("Posted to {name}") };
+    lines.push(format!("{said} (post {}). Everyone on that hub can read it.", sent.post_id));
+    if had_files {
+        lines.push("Everyone on that hub can open its attachments too.".to_owned());
+    }
+    let mut out = json!({"feed": name, "post": sent.post_id, "seq": sent.seq, "at": crate::util::iso(sent.at), "created": sent.created});
+    if !sent.subscribed {
+        if let Some(posts) = &sent.posts {
+            out["posts"] = Value::Array(posts.iter().map(|p| post_json(&name, p)).collect());
+            if let Some(n) = sent.more { out["more"] = json!(n); }
+            if let Some(u) = &sent.more_unread { out["more_unread"] = unread_json(u, &mut lines); }
+            if let Some(n) = sent.more_unread.as_ref().and_then(exact).filter(|n| *n > 0) {
+                lines.push(format!("{n} more unread there: orgtree_feed action=read feed={name} unread_only=true"));
+            }
+        } else if let Some(u) = &sent.unread {
+            out["unread"] = unread_json(u, &mut lines);
+            if let Some(n) = exact(u).filter(|n| *n > 0) {
+                let posts = if n == 1 { "1 post".to_owned() } else { format!("{n} posts") };
+                lines.push(format!("You haven't read {posts} there: read before you rely on the feed, orgtree_feed action=read feed={name} unread_only=true"));
+            }
+        }
+    }
+    done(out, lines)
+}
+
+/// `orgtree_react` on a feed post: `feed` is `@feed:<hub>/<slug>`, `post` the post's id. Needs both reading and posting
+/// (design 6.3); rights and the hub's limits are `hub_feeds::react` (C1). A reaction in a feed notifies nobody.
+#[logged]
+pub(crate) async fn react(engine: &Arc<Engine>, caller: &Caller, feed: &Value, post: &str, emoji: &str, remove: bool) -> Result<Done> {
+    let Some(raw) = feed.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+        crate::refuse!(BadRequest, "feed must be @feed:<hub>/<slug>, with message_id the post's id");
+    };
+    let emoji = crate::domain::reactions::emoji::canonicalize(emoji).map_err(|why| crate::domain::user_err(UserError::BadRequest, why))?;
+    let (hub, slug) = feeds::parse_ref(raw)?;
+    let f = feeds::locate(engine, caller.org_id, hub.as_deref(), &slug, false).await?;
+    let reactions = feeds::react(engine, caller.org_id, caller.agent_id, &f, post, !remove, &emoji, &crate::util::uid("op")).await?;
+    let name = feeds::ref_text(engine, caller.org_id, &f).await;
+    Done::json(&json!({
+        "ok": true,
+        "feed": name,
+        "message_id": post,
+        "emoji": emoji,
+        "active": !remove,
+        "reactions": reactions.iter().map(|r| json!({"emoji": r.emoji, "count": r.count, "actors": r.actors})).collect::<Vec<_>>(),
+        "woke_author": false,
+    }))
+}
+
+/// The user's `orgtree_feed` (lead K31): the desktop's Feeds tab.
+pub(crate) const USER_DESC: &str = "Mail hub feeds as the user: list the feeds this org uses and which agents are subscribed, or q to search the org's hubs; read a feed's posts (cursor, limit; marks nothing for anyone); subscribers; subscribe an agent (agent, wake=false for quiet notices; again to change only wake) or unsubscribe it. People post in Hubchat; agents post with orgtree_message.";
+
+/// The fields each user action takes besides `action`.
+#[nolog]
+fn user_fields(action: &str) -> Option<&'static [&'static str]> {
+    Some(match action {
+        "list" => &["q", "cursor"],
+        "read" => &["feed", "cursor", "limit"],
+        "subscribers" => &["feed", "cursor"],
+        "subscribe" => &["feed", "agent", "wake"],
+        "unsubscribe" => &["feed", "agent"],
+        _ => return None,
+    })
+}
+
+/// `orgtree_feed` on the user endpoint (lead K31, m8f0da592d84a). The user acts as on the desktop: `read` is the
+/// desktop's view (marks nothing, no unread numbers, never moves `inspected_at`, a long post as its preview); a
+/// subscription is the named agent's and needs that agent's own right (design 6.3), refused as the desktop is.
+#[logged]
+pub(crate) async fn run_as_user(engine: &Arc<Engine>, org: &Arc<crate::orgs::OrgHandle>, args: &Value) -> Result<Done> {
+    const USER_ACTIONS: &str = "list, read, subscribers, subscribe or unsubscribe";
+    let action = args.get("action").and_then(Value::as_str).unwrap_or("");
+    let Some(allowed) = user_fields(action) else { crate::refuse!(BadRequest, "action must be {USER_ACTIONS}") };
+    let extra: Vec<&str> = args.as_object().into_iter().flatten().map(|(k, _)| k.as_str()).filter(|k| *k != "action" && !allowed.contains(k)).collect();
+    if !extra.is_empty() {
+        crate::refuse!(BadRequest, "{action} takes {}; not {}", allowed.join(", "), extra.join(", "));
+    }
+    let o = org.id;
+    let feed = || async {
+        let Some(raw) = text(args, "feed")? else { crate::refuse!(BadRequest, "feed is required: @feed:<hub>/<slug>") };
+        let (hub, slug) = feeds::parse_ref(raw)?;
+        feeds::locate(engine, o, hub.as_deref(), &slug, false).await
+    };
+    let agent = || async {
+        let Some(name) = text(args, "agent")? else { crate::refuse!(BadRequest, "{action} needs agent: the agent the subscription is for") };
+        let a = crate::http::nodes::agent(engine, org, name).await.map_err(|e| crate::domain::user_err(UserError::NotFound, e.detail))?;
+        Ok::<_, anyhow::Error>((a.id, name.to_owned()))
+    };
+    match action {
+        "list" => match text(args, "q")? {
+            Some(q) => {
+                let page = feeds::search(engine, o, q, text(args, "cursor")?.map(str::to_owned)).await?;
+                let mut items = Vec::new();
+                for it in &page.items {
+                    let mut row = json!({"feed": it.ref_text});
+                    if let Some(n) = &it.name { row["name"] = json!(n); }
+                    items.push(row);
+                }
+                let mut out = json!({"feeds": items});
+                if let Some(n) = &page.next { out["next"] = json!(n); }
+                Done::json(&out)
+            }
+            None => {
+                if text(args, "cursor")?.is_some() {
+                    crate::refuse!(BadRequest, "cursor goes with q: the org's own feeds come in one list");
+                }
+                Done::json(&json!({"feeds": feeds::desktop_rows_of(engine, o).await?}))
+            }
+        },
+        "read" => {
+            let f = feed().await?;
+            let page = feeds::view(engine, o, &f, text(args, "cursor")?.map(str::to_owned), number(args, "limit")?).await?;
+            let name = feeds::ref_text(engine, o, &f).await;
+            let posts: Vec<Value> = page.posts.iter().map(|p| {
+                let mut v = post_json(&name, p);
+                // the user endpoint has no folder for a whole text and no read record (K31)
+                if let Some(m) = v.as_object_mut() { m.remove("whole"); m.remove("read"); }
+                v
+            }).collect();
+            let mut out = json!({"feed": name, "posts": posts, "more": page.more});
+            if let Some(n) = page.newer { out["newer"] = json!(n); }
+            if let Some(c) = &page.before_cursor { out["before_cursor"] = json!(c); }
+            Done::json(&out)
+        }
+        "subscribers" => {
+            let f = feed().await?;
+            let page = feeds::subscribers(engine, o, None, &f, text(args, "cursor")?.map(str::to_owned), None).await?;
+            let mut out = json!({"feed": feeds::ref_text(engine, o, &f).await, "count": page.count,
+                "subscribers": page.items.iter().map(|s| json!(s.from)).collect::<Vec<_>>()});
+            if let Some(n) = &page.next { out["next"] = json!(n); }
+            Done::json(&out)
+        }
+        "subscribe" => {
+            let f = feed().await?;
+            let (id, name) = agent().await?;
+            // what comes with subscribing goes to nobody here: the user's subscribe takes no posts along (limit 0)
+            let s = feeds::subscribe(engine, o, &Actor::User, id, &f, feeds::SubscribeArgs { unread_only: Some(true), limit: Some(0), wake: flag(args, "wake")? }).await?;
+            Done::json(&json!({"feed": feeds::ref_text(engine, o, &f).await, "agent": name,
+                "subscription": if s.wake { "wakeful" } else { "passive" }, "was": mode_word(&s.was), "org_subscribed_now": s.org_subscribed_now}))
+        }
+        "unsubscribe" => {
+            let f = feed().await?;
+            let (id, name) = agent().await?;
+            let u = feeds::unsubscribe(engine, o, &Actor::User, id, &f).await?;
+            Done::json(&json!({"feed": feeds::ref_text(engine, o, &f).await, "agent": name, "subscription": "off", "was": mode_word(&u.was),
+                "org_unsubscribed_now": u.org_unsubscribed_now}))
+        }
+        _ => crate::refuse!(BadRequest, "action must be {USER_ACTIONS}"),
+    }
+}
+
 /// `fetch` without `file`: the whole text of a long post (P1), saved into the agent's own folder as
 /// `feeds/<slug>-<post>.txt` (lead K21, question 2 (a)). Marks nothing.
 #[logged]
@@ -360,4 +656,63 @@ async fn picture_png(engine: &Arc<Engine>, caller: &Caller, path: &str, crop: Op
     let Some(data) = record.data else { crate::refuse!(BadRequest, "the picture could not be read") };
     use base64::Engine as _;
     Ok(base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| crate::domain::user_err(UserError::BadRequest, "the picture could not be read"))?)
+}
+
+#[cfg(test)]
+mod post_tests {
+    use super::*;
+
+    const FEED: &str = "@feed:96f6f426/shop-app";
+
+    #[nolog]
+    fn refusal(r: Result<impl std::fmt::Debug>) -> String {
+        format!("{}", r.expect_err("must be refused"))
+    }
+
+    /// Lead m9d450b303c79, 1 (a): a feed is a recipient only by itself; in a list the whole call is refused.
+    #[test]
+    fn a_feed_is_a_recipient_only_by_itself() {
+        assert!(addressed(&json!({"to": FEED})).unwrap());
+        assert!(addressed(&json!({"to": [FEED]})).unwrap());
+        assert!(!addressed(&json!({"to": "lead"})).unwrap());
+        assert!(!addressed(&json!({"to": ["lead", "@net:alex.3f9c2a"]})).unwrap());
+        let why = refusal(addressed(&json!({"to": [FEED, "lead"]})));
+        assert!(why.contains("a feed post goes alone") && why.contains("its own call"), "{why}");
+    }
+
+    /// Lead m9d450b303c79, 2 and 3 (a); design 6.1 (no question cards); each refusal says what to do instead.
+    #[test]
+    fn a_feed_post_is_never_a_notice_urgent_or_a_question() {
+        let why = refusal(post_shape(&json!({"to": FEED, "body": "x"}), true));
+        assert!(why.contains("wakes nobody by itself") && why.contains("without notice"), "{why}");
+        let why = refusal(post_shape(&json!({"to": FEED, "body": "x", "notice": true}), false));
+        assert!(why.contains("wakes nobody by itself"), "{why}");
+        let why = refusal(post_shape(&json!({"to": FEED, "body": "x", "urgent": true, "urgent_reason": "now"}), false));
+        assert_eq!(why, "urgent is only for the user or an agent currently in Do Not Disturb");
+        for extra in [json!({"kind": "question"}), json!({"options": ["a", "b"]}), json!({"answers": [{"reply": "m1", "skip": true}]})] {
+            let mut args = json!({"to": FEED, "body": "x"});
+            args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let why = refusal(post_shape(&args, false));
+            assert!(why.contains("no question cards") && why.contains("post it as a message"), "{why}");
+        }
+        for key in ["thread", "tags", "one_time"] {
+            let v = if key == "tags" { json!(["a"]) } else if key == "one_time" { json!(true) } else { json!("t") };
+            let mut args = json!({"to": FEED, "body": "x"});
+            args[key] = v;
+            assert!(post_shape(&args, false).is_err(), "{key}");
+        }
+    }
+
+    /// Lead mdb0eb853db36, question 3 (a): a reply names one post; several targets are refused.
+    #[test]
+    fn a_feed_post_answers_one_post() {
+        let s = post_shape(&json!({"to": FEED, "body": "x", "reply_to": "p9", "create": true}), false).unwrap();
+        assert_eq!(s, PostShape { to: FEED.into(), reply_to: Some("p9".into()), create: true, return_unread: false });
+        let s = post_shape(&json!({"to": [FEED], "body": "x", "replies": ["p9"], "return_unread": true}), false).unwrap();
+        assert_eq!((s.reply_to.as_deref(), s.return_unread), (Some("p9"), true));
+        let why = refusal(post_shape(&json!({"to": FEED, "body": "x", "replies": ["p8", "p9"]}), false));
+        assert!(why.contains("reply_to=<post id>"), "{why}");
+        assert!(post_shape(&json!({"to": FEED, "body": "x", "reply_to": "p8", "replies": ["p9"]}), false).is_err());
+        assert!(post_shape(&json!({"to": FEED, "body": "x", "reply_to": {"kind": "document", "org": "o", "id": "d"}}), false).is_err());
+    }
 }

@@ -40,7 +40,7 @@ const ORG_TOOLS: &[&str] = &[
     "orgtree_inbox", "orgtree_work", "orgtree_hire", "orgtree_retire", "orgtree_interrupt",
     "orgtree_answer", "orgtree_create_org", "orgtree_move", "orgtree_reorder", "orgtree_retool",
     "orgtree_rehire", "orgtree_reallocate", "orgtree_questions", "orgtree_settings", "orgtree_accounts",
-    "orgtree_thread",
+    "orgtree_thread", "orgtree_feed",
 ];
 
 /// One JSON-RPC message from a remote MCP client → its response, the same
@@ -106,6 +106,16 @@ fn cards(org_scoped: bool) -> Vec<Value> {
                     "peer":{"type":"string"},"thread":{"type":"string"},"agent":{"type":"string"},"project":{"type":"string"},
                     "role":{"type":"string","enum":["primary","weak"]},"preset":{"type":"string"},"reason":{"type":"string"},
                     "remove":{"type":"boolean"}}), &["action"]),
+            // feeds (design rev 14 section 6.1 "the same operations exist for you in the desktop and the user tools";
+            // lead K31, m8f0da592d84a): the desktop's Feeds tab, nothing more. People post in Hubchat.
+            "orgtree_feed" => *card = user_card("orgtree_feed", super::feed::USER_DESC,
+                json!({"action":{"type":"string","enum":["list","read","subscribers","subscribe","unsubscribe"]},
+                    "feed":{"type":"string","description":"@feed:<hub>/<slug>; the hub part may be left out when only one of the org's hubs has that slug"},
+                    "q":{"type":"string","description":"list: search the org's hubs by a prefix of the slug or the display name"},
+                    "cursor":{"type":"string"},
+                    "limit":{"type":"integer","minimum":1,"maximum":256,"description":"read: posts, 32 by default, up to the hub's maximum"},
+                    "agent":{"type":"string","description":"subscribe, unsubscribe: the agent it is for"},
+                    "wake":{"type":"boolean","description":"subscribe: true (default) new posts wake the agent; false: quiet notices. For an agent already subscribed it changes only this"}}), &["action"]),
             "orgtree_inbox" => *card = user_card("orgtree_inbox",
                 "Read the user's own inbox. list (default): limit 1–200 per pending/delivered/sent list, default 50. fetch: 1–20 message_ids. settings reads the org outside-mailbox mode; configure with mode normal|dnd|closed changes it as the user. Each action accepts only its own fields; no project/org-mailbox pulls, chunk or conversation reads.",
                 json!({"action":{"type":"string","enum":["list","fetch","settings","configure"]},
@@ -319,6 +329,7 @@ async fn dispatch(engine: &Arc<Engine>, org: Option<&Arc<OrgHandle>>, name: &str
             let user = Actor::User;
             Done::json(&crate::util::boxed(|| crate::domain::hub_thread_ops::run(engine, org.id, &user, &input)).await?)
         }
+        "orgtree_feed" => crate::util::boxed(|| super::feed::run_as_user(engine, org, args)).await,
         "orgtree_work" => super::work_with(engine, org, &Who::User, args).await,
         "orgtree_hire" => crate::util::boxed(||tree_op(engine, org, "hire", args)).await,
         "orgtree_retire" => crate::util::boxed(||tree_op(engine, org, "retire", args)).await,
@@ -606,6 +617,22 @@ mod tests {
         sorted.sort();
         sorted.dedup();
         assert_eq!(sorted.len(), n.len(), "no duplicate cards");
+    }
+
+    /// Lead K31 (m8f0da592d84a): the user's orgtree_feed is the desktop's Feeds tab: list (q), read, subscribers,
+    /// subscribe (wake) and unsubscribe for a named agent. No posting, fetch, removal, name or picture.
+    #[test]
+    fn the_user_feed_card_is_the_desktops_feeds_tab() {
+        let all = cards(true);
+        let card = all.iter().find(|c| c["name"] == "orgtree_feed").expect("orgtree_feed on the user endpoint");
+        let props = &card["inputSchema"]["properties"];
+        assert_eq!(props["action"]["enum"], json!(["list", "read", "subscribers", "subscribe", "unsubscribe"]));
+        let mut fields: Vec<&str> = props.as_object().unwrap().keys().map(String::as_str).collect();
+        fields.sort();
+        assert_eq!(fields, ["action", "agent", "cursor", "feed", "limit", "q", "wake"]);
+        let d = card["description"].as_str().unwrap();
+        assert!(d.contains("marks nothing") && d.contains("People post in Hubchat"), "{d}");
+        assert!(!cards(false).iter().any(|c| c["name"] == "orgtree_feed"), "feeds need an organization");
     }
 
     #[test]

@@ -17,7 +17,7 @@ pub const MAX_BYTES: usize = 32 * 1024;
 pub const POST_MAX: usize = 4 * 1024;
 
 /// A file on a post, as a digest names it: by name, type and size, with the id `fetch` takes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DigestFile {
     pub id: String,
     pub name: String,
@@ -25,8 +25,9 @@ pub struct DigestFile {
     pub bytes: u64,
 }
 
-/// One post as a digest shows it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One post as a digest shows it (kept in the waiting digest's `extra.feed_digest.shown`, so a growing digest can
+/// show it again).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DigestPost {
     pub id: String,
     pub seq: u64,
@@ -154,12 +155,211 @@ pub fn render(feed: &str, name: Option<&str>, sel: &Selection, cursor: &str) -> 
     out
 }
 
-/// New pending feed deliveries for `org` were committed (C1's intake calls this after each such commit): turn them
-/// into digests.
+/// The key a waiting digest is found by: one digest per agent and feed.
+#[nolog]
+fn digest_key(f: &crate::domain::hub_feeds::FeedRef) -> String {
+    format!("{}/{}", if f.hub_id.is_empty() { &f.hub } else { &f.hub_id }, f.slug)
+}
+
+/// A delivered post as a digest shows it.
+#[nolog]
+fn digest_post(p: &crate::domain::hub_feeds::Post) -> DigestPost {
+    DigestPost {
+        id: p.id.clone(),
+        seq: p.seq,
+        from: p.from.clone(),
+        at: crate::util::iso(p.at),
+        body: p.body.clone(),
+        body_bytes: p.body_bytes,
+        reply_to: p.reply_to.clone(),
+        files: p.files.iter().map(|f| DigestFile { id: f.id.clone(), name: f.name.clone(), mime: f.mime.clone(), bytes: f.bytes }).collect(),
+        ours: p.ours,
+        agent: p.agent.clone(),
+        cut: false,
+    }
+}
+
+/// What one pass wrote for one agent: (feed mention, posts the digest now holds) per digest made or grown, and
+/// whether any of them wakes.
+struct Written {
+    grown: Vec<(String, u64)>,
+    wakes: bool,
+}
+
+/// New pending feed deliveries for `org` were committed (C1's intake calls this after each such commit, and the org
+/// mailbox calls it when Org Do not disturb ends): one digest per agent and feed. A waiting digest of the same feed
+/// is extended, never doubled; a quiet one becomes waking when a waking post joins it, a waking one never turns quiet
+/// (lead mdb0eb853db36, question 1 (a)). Under Org Do not disturb or a closed mailbox nothing is taken: the rows wait
+/// (design 6.2, "Org Do not disturb holds feed digests like other outside mail").
 #[logged]
 pub async fn pending(engine: &std::sync::Arc<crate::engine::Engine>, org: i64) -> anyhow::Result<()> {
-    let _ = (engine, org);
-    Ok(())
+    let mut after = None;
+    loop {
+        let client = engine.db.get().await?;
+        let agents = crate::domain::hub_feeds::pending_agents(&**client, org, after, 100).await?;
+        drop(client);
+        let Some(last) = agents.last().copied() else { return Ok(()) };
+        for agent in &agents {
+            let Some(written) = crate::util::boxed(|| digest_agent(engine, org, *agent)).await? else { return Ok(()) };
+            if written.grown.is_empty() {
+                continue;
+            }
+            for (feed, posts) in &written.grown {
+                crate::domain::hub_feed_events::post_waiting(engine, org, *agent, feed, *posts);
+            }
+            crate::changes::notify_id(engine, org, vec![crate::changes::Change::Mailbox(*agent)]);
+            if written.wakes {
+                crate::runtime::wake(engine, org, *agent);
+            } else if let Some(h) = engine.agents.get(*agent) {
+                h.send(crate::runtime::AgentMsg::Notice);
+            }
+        }
+        if agents.len() < 100 {
+            return Ok(());
+        }
+        after = Some(last);
+    }
+}
+
+/// One agent's pending feed rows into its digests, in one transaction. `None`: the org's outside mail is held (Org
+/// Do not disturb or a closed mailbox), so nothing was taken and the pass stops.
+#[logged]
+async fn digest_agent(engine: &std::sync::Arc<crate::engine::Engine>, org: i64, agent: i64) -> anyhow::Result<Option<Written>> {
+    use crate::domain::hub_feeds as feeds;
+    let mut client = engine.db.get().await?;
+    let tx = client.transaction().await?;
+    let Some(o) = tx.query_opt("SELECT settings FROM ot.orgs WHERE id = $1 AND state = 'active' FOR SHARE", &[&org]).await? else {
+        return Ok(None);
+    };
+    let settings: serde_json::Value = o.get(0);
+    if !crate::domain::orginbox::enabled(&settings) || crate::domain::orginbox::mode(&settings) == "dnd" {
+        return Ok(None);
+    }
+    let Some(a) = tx.query_opt("SELECT name FROM ot.agents WHERE id = $1 AND org_id = $2 AND state = 'live'", &[&agent, &org]).await? else {
+        return Ok(Some(Written { grown: vec![], wakes: false }));
+    };
+    let agent_name: String = a.get(0);
+    let mut out = Written { grown: vec![], wakes: false };
+    // feeds whose subscription the recheck ended because the agent lost the holder's right (K37)
+    let mut ended: Vec<feeds::FeedRef> = Vec::new();
+    for pf in feeds::pending_feeds(&tx, org, agent).await? {
+        let rows = feeds::pending_for_feed(&tx, org, agent, &pf.feed, pf.through_row, MAX_POSTS as i64).await?;
+        let mut kept = Vec::new();
+        let mut dropped = 0u64;
+        for d in rows {
+            if !d.post.removed && feeds::may_receive(engine, &*tx, org, agent, &d, &mut ended).await? {
+                kept.push(d);
+            } else {
+                dropped += 1;
+            }
+        }
+        // rows beyond the loaded ones are only counted; whether one of them wakes is the feed's summary
+        let loaded = kept.len() as u64 + dropped;
+        let new_total = pf.count.saturating_sub(dropped);
+        let wakes = kept.iter().any(|d| d.wake) || (pf.count > loaded && pf.wakes);
+        feeds::take_feed(&tx, org, agent, &pf.feed, pf.through_row).await?;
+        if new_total == 0 {
+            continue;
+        }
+        let key = digest_key(&pf.feed);
+        let waiting = tx
+            .query_opt(
+                "SELECT id, notice, extra->'feed_digest' FROM ot.mail
+                  WHERE org_id = $1 AND recipient_agent_id = $2 AND kind = 'feed' AND state = 'pending'
+                    AND extra->'feed_digest'->>'key' = $3
+                  ORDER BY id DESC LIMIT 1 FOR UPDATE",
+                &[&org, &agent, &key],
+            )
+            .await?;
+        // newest first: the new posts, then those the waiting digest already shows
+        let mut newest_first: Vec<DigestPost> = kept.iter().map(|d| digest_post(&d.post)).collect();
+        let (mut total, mut notice) = (new_total, !wakes);
+        if let Some(w) = &waiting {
+            let old: serde_json::Value = w.get(2);
+            let shown: Vec<DigestPost> = serde_json::from_value(old["shown"].clone()).unwrap_or_default();
+            let seen: std::collections::HashSet<String> = newest_first.iter().map(|p| p.id.clone()).collect();
+            newest_first.extend(shown.into_iter().rev().filter(|p| !seen.contains(&p.id)));
+            total += old["total"].as_u64().unwrap_or(0);
+            notice = w.get::<_, bool>(1) && !wakes;
+        }
+        let sel = select(newest_first, total);
+        let Some(oldest) = sel.shown.first() else { continue };
+        let feed = feeds::ref_text(engine, org, &pf.feed).await;
+        let cursor = feeds::cursor_before(engine, org, agent, &pf.feed, oldest.seq).await?;
+        let body = render(&feed, pf.feed_name.as_deref(), &sel, &cursor);
+        let extra = serde_json::json!({
+            "hub": pf.feed.hub, "hub_id": pf.feed.hub_id, "slug": pf.feed.slug, "key": key,
+            "shown": sel.shown, "total": total,
+        });
+        match &waiting {
+            Some(w) => {
+                let id: i64 = w.get(0);
+                tx.execute(
+                    "UPDATE ot.mail SET body = $2, notice = $3, sender = $4, extra = jsonb_set(extra, '{feed_digest}', $5::jsonb) WHERE id = $1",
+                    &[&id, &body, &notice, &feed, &extra],
+                )
+                .await?;
+            }
+            None => {
+                let uid = crate::util::uid("m");
+                tx.execute(
+                    "INSERT INTO ot.mail (uid, org_id, sender, recipient_kind, recipient_agent_id, recipient_name, kind, notice, body, state, extra)
+                     VALUES ($1, $2, $3, 'agent', $4, $5, 'feed', $6, $7, 'pending', jsonb_build_object('feed_digest', $8::jsonb))",
+                    &[&uid, &org, &feed, &agent, &agent_name, &notice, &body, &extra],
+                )
+                .await?;
+            }
+        }
+        out.wakes |= !notice;
+        out.grown.push((feed, total));
+    }
+    tx.commit().await?;
+    // the events go out only after the subscriptions really ended (K37)
+    let mut told = std::collections::HashSet::new();
+    for f in ended {
+        if told.insert(f.clone()) {
+            crate::domain::hub_feed_events::unsubscribed(engine, org, agent, &f, feeds::RIGHT_LOST).await;
+        }
+    }
+    Ok(Some(out))
+}
+
+/// A feed digest reached the agent's turn (`runtime::watchdogs::events::mail_delivered`): the posts it SHOWS count
+/// as read for that agent; the ones it only counted stay unread (lead P-4 / Q3, md6498251c735). Runs detached and
+/// at most logs: delivery never waits on it.
+#[logged]
+pub(crate) fn delivered(engine: &crate::engine::Engine, org: i64, agent: i64, uids: Vec<String>) {
+    let db = engine.db.clone();
+    tokio::spawn(async move {
+        let result: anyhow::Result<()> = async {
+            let mut client = db.get().await?;
+            let tx = client.transaction().await?;
+            for uid in &uids {
+                let Some(r) = tx
+                    .query_opt("SELECT extra->'feed_digest' FROM ot.mail WHERE uid = $1 AND org_id = $2 AND recipient_agent_id = $3 AND kind = 'feed'", &[uid, &org, &agent])
+                    .await?
+                else {
+                    continue;
+                };
+                let d: serde_json::Value = r.get(0);
+                let f = crate::domain::hub_feeds::FeedRef {
+                    hub: d["hub"].as_str().unwrap_or_default().to_owned(),
+                    hub_id: d["hub_id"].as_str().unwrap_or_default().to_owned(),
+                    slug: d["slug"].as_str().unwrap_or_default().to_owned(),
+                };
+                let ids: Vec<String> = d["shown"].as_array().into_iter().flatten().filter_map(|p| p["id"].as_str().map(str::to_owned)).collect();
+                if !ids.is_empty() {
+                    crate::domain::hub_feeds::mark_delivered(&tx, org, agent, &f, &ids).await?;
+                }
+            }
+            tx.commit().await?;
+            Ok(())
+        }
+        .await;
+        if let Err(error) = result {
+            tracing::warn!(org_id = org, agent_id = agent, %error, "feed digest read marks deferred");
+        }
+    });
 }
 
 #[cfg(test)]
