@@ -1337,3 +1337,5 @@ mod outbox_tests;
 mod locate_tests;
 #[cfg(test)]
 mod read_tests;
+#[cfg(test)]
+mod subscribe_tests;
