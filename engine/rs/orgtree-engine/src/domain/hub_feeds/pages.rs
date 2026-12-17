@@ -174,8 +174,95 @@ pub(crate) struct Selected {
 /// nothing.
 #[logged]
 pub(crate) async fn select<C: tokio_postgres::GenericClient + Sync>(c: &C, feed: i64, agent: i64, a: &Ask, cover: &Cover) -> Result<Selected> {
-    let _ = (c, feed, agent, a, cover);
-    Ok(Selected { posts: Vec::new(), more: 0, more_unread: super::Unread::Exact(0), newer: None, newer_unread: None, before: None, unread_at: None })
+    use super::Unread;
+    // $1 feed, $2 agent, $3 the coverage's lowest sequence, $4 a sequence bound (and $5 the page's limit)
+    const UNREAD: &str = "NOT EXISTS (SELECT 1 FROM ot.hub_feed_marks m WHERE m.feed_id = p.feed_id AND m.agent_id = $2 AND m.lo <= p.seq AND m.hi >= p.seq)";
+    const OURS: &str = "(p.ours OR EXISTS (SELECT 1 FROM ot.hub_feed_posts q WHERE q.feed_id = p.feed_id AND q.post_id = p.reply_to AND q.ours))";
+    // shown: visible, and the org's own withdrawn posts keep their line (design 6.5); counted: visible, not withdrawn
+    const SHOWN: &str = "NOT p.hidden AND (p.removed_at IS NULL OR p.ours)";
+    const COUNTED: &str = "NOT p.hidden AND p.removed_at IS NULL";
+    let filt = |base: &str, unread: bool| {
+        let mut s = format!("p.feed_id = $1 AND $2::bigint IS NOT NULL AND p.seq >= $3 AND {base}");
+        if a.ours {
+            s.push_str(" AND ");
+            s.push_str(OURS);
+        }
+        if unread {
+            s.push_str(" AND ");
+            s.push_str(UNREAD);
+        }
+        s
+    };
+    let count = |cond: String, bound: i64| async move {
+        let n: i64 = c.query_one(&format!("SELECT count(*) FROM ot.hub_feed_posts p WHERE {cond}"), &[&feed, &agent, &cover.lo, &bound]).await?.get(0);
+        anyhow::Ok(n.max(0) as u64)
+    };
+    let before = a.before.unwrap_or(i64::MAX);
+    let sql = format!(
+        "SELECT {}, {UNREAD} FROM ot.hub_feed_posts p WHERE {} AND p.seq < $4 ORDER BY p.seq DESC LIMIT $5",
+        super::POST_COLS,
+        filt(SHOWN, a.unread_only)
+    );
+    let rows = c.query(&sql, &[&feed, &agent, &cover.lo, &before, &a.limit.max(0)]).await?;
+    let mut posts: Vec<super::Post> = rows.iter().map(|r| super::post_of(r, 0, !r.get::<_, bool>(13))).collect();
+    posts.reverse();
+    let (Some(oldest), Some(newest)) = (posts.first().map(|p| p.seq as i64), posts.last().map(|p| p.seq as i64)) else {
+        // nothing left that matches: an empty page, no continuation (A3)
+        let newer = match a.before {
+            Some(b) => Some(count(format!("{} AND p.seq >= $4", filt(COUNTED, false)), b).await?),
+            None => None,
+        };
+        let newer_unread = match a.before {
+            Some(b) => Some(Unread::Exact(count(format!("{} AND p.seq >= $4", filt(COUNTED, true)), b).await?)),
+            None => None,
+        };
+        return Ok(Selected { posts, more: 0, more_unread: Unread::Exact(0), newer, newer_unread, before: None, unread_at: None });
+    };
+    let below_store = count(format!("{} AND p.seq < $4", filt(COUNTED, false)), oldest).await?;
+    let more = below_store + if cover.bottom || a.ours { 0 } else { cover.more.unwrap_or(0).max(0) as u64 };
+    let more_unread = if exact_below(c, feed, agent, cover).await? {
+        Unread::Exact(count(format!("{} AND p.seq < $4", filt(COUNTED, true)), oldest).await?)
+    } else {
+        Unread::Unavailable("the org's copy of this feed does not reach its oldest posts yet, so the unread count below this page is not known; reading older pages fills it".into())
+    };
+    let (newer, newer_unread) = match a.before {
+        Some(_) => (
+            Some(count(format!("{} AND p.seq > $4", filt(COUNTED, false)), newest).await?),
+            Some(Unread::Exact(count(format!("{} AND p.seq > $4", filt(COUNTED, true)), newest).await?)),
+        ),
+        None => (None, None),
+    };
+    let unread_below = !matches!(more_unread, Unread::Exact(0));
+    let before = (more > 0 || (a.unread_only && unread_below)).then_some(oldest);
+    // the skip to older unread posts (an ordinary read only): the nearest older post is read, an older one is not
+    let unread_at = if a.unread_only {
+        None
+    } else {
+        let next = c
+            .query_opt(&format!("SELECT {UNREAD} FROM ot.hub_feed_posts p WHERE {} AND p.seq < $4 ORDER BY p.seq DESC LIMIT 1", filt(COUNTED, false)), &[&feed, &agent, &cover.lo, &oldest])
+            .await?
+            .map(|r| r.get::<_, bool>(0));
+        match next {
+            Some(false) => c
+                .query_opt(&format!("SELECT p.seq FROM ot.hub_feed_posts p WHERE {} AND p.seq < $4 ORDER BY p.seq DESC LIMIT 1", filt(COUNTED, true)), &[&feed, &agent, &cover.lo, &oldest])
+                .await?
+                .map(|r| r.get::<_, i64>(0) + 1),
+            _ => None,
+        }
+    };
+    Ok(Selected { posts, more, more_unread, newer, newer_unread, before, unread_at })
+}
+
+/// Whether the agent's unread count under the coverage is known: the store reaches the bottom, or the agent has
+/// read every post below it.
+#[logged]
+async fn exact_below<C: tokio_postgres::GenericClient + Sync>(c: &C, feed: i64, agent: i64, cover: &Cover) -> Result<bool> {
+    if cover.bottom || cover.lo <= 1 {
+        return Ok(true);
+    }
+    Ok(c.query_opt("SELECT 1 FROM ot.hub_feed_marks WHERE feed_id = $1 AND agent_id = $2 AND lo <= 1 AND hi >= $3", &[&feed, &agent, &(cover.lo - 1)])
+        .await?
+        .is_some())
 }
 
 #[cfg(test)]
