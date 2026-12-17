@@ -729,10 +729,21 @@ async fn own_feeds_dir(engine: &Arc<Engine>, caller: &Caller) -> Result<std::pat
 }
 
 /// A fetched file as the agent may read it: the org's kept copy (`uploads/<org>/@feeds/...`, in no agent's folder
-/// list) given into `dir`, the agent's own `feeds/` folder (lead ma4397de165a9, point 10). BLOCKING.
+/// list) copied into `dir`, the agent's own `feeds/` folder (lead ma4397de165a9, point 10), as
+/// `<feed>-<post>-<file>-<kept name>`. A copy, not a link: what the agent does to it never reaches the kept copy, and
+/// each fetch gives the post's bytes again (written aside, then moved into place). BLOCKING.
 #[nolog]
-pub(crate) fn agent_copy(kept: &std::path::Path, _dir: &std::path::Path, _slug: &str, _post: &str, _file: &str) -> Result<std::path::PathBuf> {
-    Ok(kept.to_path_buf())
+pub(crate) fn agent_copy(kept: &std::path::Path, dir: &std::path::Path, slug: &str, post: &str, file: &str) -> Result<std::path::PathBuf> {
+    let safe = |s: &str| s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect::<String>();
+    let name = kept.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
+    std::fs::create_dir_all(dir)?;
+    let to = dir.join(format!("{}-{}-{}-{name}", safe(slug), safe(post), safe(file)));
+    let part = dir.join(format!(".part-{}", uuid::Uuid::new_v4().simple()));
+    if let Err(e) = std::fs::copy(kept, &part).and_then(|_| std::fs::rename(&part, &to)) {
+        let _ = std::fs::remove_file(&part);
+        return Err(e.into());
+    }
+    Ok(to)
 }
 
 /// `picture`: a local image in the agent's readable folders, cropped and made a PNG as a thread's picture is.
