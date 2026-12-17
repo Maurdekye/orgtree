@@ -118,6 +118,9 @@ A hub thread the agent is bound to shows as a small chip in the header, with ✕
 to unbind, and a project's desk shows its threads the same way. A weak thread
 link shows in the weak-link badge style. See
 [thread chips](../../canvas/org-mailbox-tile/SKILL.md#thread-chips) (4.9.0).
+Each feed the agent is subscribed to shows the same way (4.14.0): the feed's chip,
+which opens the feed, and ✕ to unsubscribe the agent. The feeds themselves are in
+[the org mailbox's Feeds tab](../inbox-screens/SKILL.md#feeds-in-the-org-mailbox).
 
 Idle age measures time since the last completed turn ended, including killed turns, across every harness. Open or legacy records without a completion time retain their start-time fallback. Active time measures the current turn's admission; ordinary Antigravity mid-turn hook mail keeps that original active clock. The card and tray use the same idle reference. Halted and usage-freeze clocks retain their own timestamps. The idle, active and halted ages read on the common age scale (seconds, minutes, hours up to 36 hours, then days, weeks, months and years: 45s, 12m, 5h, 3d, 3w), and hovering one shows the full local date and time it counts from. A usage freeze's reset or wake countdown is not an age and keeps its own wording.
 
