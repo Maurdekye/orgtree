@@ -85,3 +85,66 @@ button.ref-chip.ref-chip.ref-feed.feed-chip:focus-visible::before { background: 
 .feed-bell svg { display: block; width: 14px; height: 14px; fill: currentColor; }
 .feed-bell.on { color: var(--ink-strong); }
 .feed-bell.off { color: var(--dim); }
+
+/* THE ORG MAILBOX WINDOW'S FEEDS TAB (design 6.5; feedstab.tsx). Drawn as the Threads tab is (styles.css "THE
+   THREADS TAB"): one quiet table on one grid, a feed and its hub, who is subscribed and how (the mailbox's holder
+   badges with the bell as their mark), the picker to subscribe one more. An opened feed spans the row below it: its
+   posts, oldest first, then its subscribers on the hub. A viewer: no composer, no unread divider, no jump. */
+.org-feeds { display: flex; flex-direction: column; gap: 12px; container-type: inline-size; }
+.org-feeds-note, .org-feeds-empty { padding: 6px 8px; }
+.org-feeds-rows { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.3fr) auto; column-gap: 12px; }
+.org-feeds-head, .org-feeds-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; padding: 0 8px; }
+.org-feeds-head { padding-bottom: 4px; font-size: 11.5px; color: var(--dim); }
+.org-feeds-row { min-height: 38px; padding-block: 5px; border-top: 1px solid var(--line); font-size: 12.5px; }
+.org-feeds-row:hover, .org-feeds-row.on { background: color-mix(in srgb, var(--input) 55%, transparent); }
+.org-feeds-id, .org-feeds-links, .org-feeds-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.org-feeds-actions { justify-content: flex-end; flex-wrap: nowrap; }
+.org-feeds-actions :is(button, .pick-trigger, .pick-input) { height: 28px; padding: 0 10px; font-size: 12.5px; line-height: 1; box-sizing: border-box; }
+.org-feeds-id > button.org-feeds-open {
+  display: inline-flex; align-items: center; gap: 7px; min-width: 0; padding: 0; margin: 0; border: 0;
+  background: transparent; font: inherit; color: var(--ink-strong); cursor: pointer;
+}
+.org-feeds-id > button.org-feeds-open:is(:hover, :focus-visible) > .org-feeds-name { text-decoration: underline; text-underline-offset: 2px; }
+.org-feeds-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.org-feeds-slug, .org-feeds-hub { font-size: 11.5px; white-space: nowrap; }
+.org-feeds-links .badge { white-space: nowrap; max-width: 100%; min-width: 0; box-sizing: border-box; overflow: hidden; }
+.org-feeds-links .aud-badge .cc-name { overflow: hidden; text-overflow: ellipsis; }
+.org-feeds-nobody { color: var(--dim); }
+/* the wake choice as the holder badge's mark: the bell (wakeful) or the crossed bell (passive), a button */
+.org-feeds-agent > button.org-feeds-wake {
+  display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; flex: none;
+  padding: 0; margin: 0; border: 0; background: transparent; cursor: pointer; color: var(--dim);
+}
+.org-feeds-agent > button.org-feeds-wake.on { color: var(--ink-strong); }
+.org-feeds-agent > button.org-feeds-wake:is(:hover, :focus-visible) { color: var(--accent); }
+.org-feeds-agent > button.org-feeds-wake > svg { width: 14px; height: 14px; fill: currentColor; }
+@container (max-width: 700px) {
+  .org-feeds-rows { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .org-feeds-head > :last-child { display: none; }
+  .org-feeds-actions { grid-column: 1 / -1; justify-content: flex-start; flex-wrap: wrap; padding-top: 4px; }
+}
+@container (max-width: 460px) {
+  .org-feeds-rows { grid-template-columns: minmax(0, 1fr); }
+  .org-feeds-head { display: none; }
+  .org-feeds-row { row-gap: 4px; }
+}
+/* an opened feed: below its row, across the table */
+.org-feed-view {
+  grid-column: 1 / -1; display: flex; flex-direction: column; gap: 10px; margin: 0 8px 8px;
+  padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: color-mix(in srgb, var(--input) 45%, transparent);
+}
+.org-feed-posts { display: flex; flex-direction: column; gap: 8px; max-height: 420px; overflow-y: auto; }
+.org-feed-older { align-self: center; }
+.org-feed-post { display: flex; flex-direction: column; gap: 3px; padding: 6px 8px; border-radius: 6px; font-size: 12.5px; }
+.org-feed-post.ours { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.org-feed-by { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
+.org-feed-at { margin-left: auto; font-size: 11px; white-space: nowrap; }
+.org-feed-reply { padding-left: 8px; border-left: 2px solid var(--line); color: var(--dim); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.org-feed-body { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); }
+.org-feed-removed { font-style: italic; }
+.org-feed-whole { align-self: flex-start; }
+.org-feed-files, .org-feed-reactions { display: flex; flex-wrap: wrap; gap: 6px; }
+.org-feed-file { font-size: 12px; }
+.org-feed-reaction { padding: 1px 7px; border-radius: 9px; border: 1px solid var(--line); font-size: 11.5px; }
+.org-feed-subscribers { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+.org-feed-subscribers > .field-label { flex-basis: 100%; }

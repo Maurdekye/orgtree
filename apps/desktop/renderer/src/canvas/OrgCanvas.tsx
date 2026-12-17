@@ -679,6 +679,8 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   const [oiThread, setOiThread] = useState<{ peer: string; name: string; seq: number } | null>(null)
   // the "N threads" chip opens the org mailbox window on its Threads tab (review 2026-12-04, OT-14)
   const [oiThreadsTab, setOiThreadsTab] = useState(0)
+  // the org mailbox AT one feed (Mail hub feeds, 4.14.0): a feed mention's click without Hubchat (design 6.1)
+  const [oiFeed, setOiFeed] = useState<{ hub: string; slug: string; seq: number } | null>(null)
   // ...with this agent chosen as the binder of the thread about to be made (the tile's "Open a thread…")
   const [oiNewBinder, setOiNewBinder] = useState<string | null>(null)
   // the lineage panel is not rendered in Orgtree 4 (ledger B1), so its one
@@ -1260,6 +1262,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
     open: (address) => {
       setOiJump(null)
       setOiThread(null)
+      setOiFeed(null)
       setOiParty({ address, seq: jumpTo(address).seq })
       toggleOrRaiseModal('org-inbox', true, setOiOpen, slug, true)
     },
@@ -1269,7 +1272,16 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       if (!peer) return
       setOiJump(null)
       setOiParty(null)
+      setOiFeed(null)
       setOiThread((was) => ({ peer, name, seq: (was?.seq ?? 0) + 1 }))
+      toggleOrRaiseModal('org-inbox', true, setOiOpen, slug, true)
+    },
+    // a feed mention without Hubchat opens the Feeds tab AT that feed (feedrefs.ts `openFeedInOrgInbox`); it views
+    openFeed: (hub, feedSlug) => {
+      setOiJump(null)
+      setOiParty(null)
+      setOiThread(null)
+      setOiFeed((was) => ({ hub, slug: feedSlug, seq: (was?.seq ?? 0) + 1 }))
       toggleOrRaiseModal('org-inbox', true, setOiOpen, slug, true)
     },
   }), [slug, orgInboxClosed])
@@ -6060,11 +6072,11 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       )}
       {oiOpen && tree.org_inbox?.enabled !== false && (
         <MaybePortal><OrgInboxModal inbox={tree.org_inbox} net={tree.net} map={map} slug={slug} toast={toast}
-          jumpTo={oiJump?.id ?? null} jumpSeq={oiJump?.seq} party={oiParty} thread={oiThread} threadsTabSeq={oiThreadsTab} newThreadBinder={oiNewBinder}
+          jumpTo={oiJump?.id ?? null} jumpSeq={oiJump?.seq} party={oiParty} thread={oiThread} threadsTabSeq={oiThreadsTab} newThreadBinder={oiNewBinder} feed={oiFeed}
           refs={canvasRefs}
           onFocusAgent={centerOn}
           close={() => {
-            setOiOpen(false); setOiJump(null); setOiParty(null); setOiThread(null); setOiThreadsTab(0); setOiNewBinder(null)
+            setOiOpen(false); setOiJump(null); setOiParty(null); setOiThread(null); setOiThreadsTab(0); setOiNewBinder(null); setOiFeed(null)
             // closing the panel acknowledges the whole log (same idiom as the
             // eye's glow: opening acknowledges attention)
             if (tree.org_inbox?.unread) orgInboxRead(slug).catch(() => {})

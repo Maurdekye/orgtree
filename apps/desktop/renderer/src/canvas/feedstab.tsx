@@ -1,2 +1,244 @@
-// canvas/feedstab.tsx — STUB for the red test: the org mailbox window's Feeds tab (filled in next).
-export function OrgFeedsTab(_props: Record<string, unknown>) { return null }
+// canvas/feedstab.tsx — the org mailbox window's Feeds tab (Mail hub feeds, Orgtree 4.14.0; feeds design rev 14
+// sections 6.4 and 6.5; feeds C1 interfaces section 5.2).
+//
+// Every feed the org uses (`org_inbox.feeds`): its hexagon and name, its hub, which agents are subscribed and whether
+// wakefully or passively, and the controls to subscribe an agent, change its wake choice and unsubscribe it. Opening
+// a feed shows its posts, with the writing agent's name on the org's own (Orgtree's record; "agent not recorded" for
+// one it has no record of), and the feed's subscribers on the hub.
+//
+// ⚠ IT STAYS A VIEWER: people write in Hubchat, agents through their tools; there is no composer. ⚠ IT HAS NO UNREAD
+// DIVIDER AND NO JUMP BUTTON (design 6.4; committee choice 55): what is read is each agent's own record, and the tab
+// belongs to no agent, so reading here marks nothing for anyone (the engine's `view`). It pages back like any history.
+//
+// UX symmetry (USER 2026-10-29 mb6da9f3ee862): it is laid out as the Threads tab beside it (hubthreadsui.tsx
+// `OrgThreadsTab`): one row per feed in three columns, who is subscribed drawn as the mailbox's holder badges with the
+// icon ✕, and the searchable picker for choosing an agent. Where a feed differs: the badge's mark is the bell or the
+// crossed bell (its wake choice), and pressing it changes that choice.
+import { useEffect, useMemo, useState } from 'react'
+import { feedPostsPage, feedSubscribersPage, feedWholeBody, orgFeedAction, feedFileUrl } from '../api'
+import type { FeedSubscribersAnswer, FeedViewPost } from '../api'
+import type { HubFeed, NetHub, ToastFn } from '../types'
+import { HubContactChip } from './agentmentions'
+import { AgentName } from './identity'
+import { PickField } from './pickfield'
+import { threadNodeOptions } from './hubthreadsui'
+import type { ThreadNode } from './hubthreads'
+import { CloseIcon } from '../icons'
+import { BELL_OFF_PATH, BELL_PATH, FeedHex, feedInitials } from './feedmarks'
+import { feedSubscriptionWords } from './connectionlist'
+import { feedRefAnswer } from './feedrefs'
+import { TypedRefText } from './reflinks'
+import type { RefWorld, ResolvedRef } from './reflinks'
+import { openFeedRef } from './feedrefs'
+import { fmtShort } from '../timefmt'
+
+type FeedsInbox = { feeds?: HubFeed[]; may_subscribe?: string[] } | null | undefined
+type FeedsNet = { hubs?: readonly NetHub[] } | null | undefined
+const feedKey = (f: { hub: string; slug: string }) => `${f.hub}/${f.slug}`
+const hubWord = (h: NetHub | undefined, id: string) => (h?.name || '').trim() || h?.address || id
+
+/** Send one subscription action for one agent; the engine's answer is the result (a toast, or its refusal). */
+function send(org: string, toast: ToastFn, body: Parameters<typeof orgFeedAction>[1], done: string): void {
+  void orgFeedAction(org, body).then(() => toast([done])).catch((e: Error) => toast([`error: ${e.message}`]))
+}
+
+/** The hubs of the org that say they have no feeds, named in one sentence (design 8: "without feed controls for that
+ *  hub, and the app says why"); null when every hub has them or none is known to lack them. */
+export function noFeedsHubsWhy(hubs: readonly NetHub[] | null | undefined): string | null {
+  const off = (hubs ?? []).filter(h => !h.hidden && Array.isArray(h.features) && !h.features.includes('feeds'))
+  if (!off.length) return null
+  const names = off.map(h => hubWord(h, h.id))
+  const list = names.length === 1 ? names[0]! : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
+  return `${list} ${off.length === 1 ? 'does' : 'do'} not support feeds yet: feeds need Mail hub 2.11.0 or later.`
+}
+
+/** THE ORG MAILBOX WINDOW'S FEEDS TAB. `open` opens it at one feed (a feed mention clicked without Hubchat). */
+export function OrgFeedsTab({ slug, inbox, net, nodes, toast, onFocusAgent, open }: {
+  slug: string; inbox: FeedsInbox; net?: FeedsNet; nodes: readonly ThreadNode[]; toast: ToastFn
+  onFocusAgent?: (id: string) => void
+  open?: { hub: string; slug: string; seq: number } | null
+}) {
+  const feeds = useMemo(() => (inbox?.feeds ?? []).filter(f => !f.gone), [inbox?.feeds])
+  const may = inbox?.may_subscribe ?? []
+  const hubs = net?.hubs ?? []
+  const tierOf = new Map(nodes.map(n => [n.id, n.tier] as const))
+  const [shown, setShown] = useState<string | null>(open ? feedKey(open) : null)
+  useEffect(() => { if (open) setShown(feedKey(open)) }, [open?.hub, open?.slug, open?.seq])   // eslint-disable-line react-hooks/exhaustive-deps
+  const why = noFeedsHubsWhy(hubs)
+  return (
+    <div className="org-feeds">
+      {why && <div className="dim org-feeds-note" role="note">{why}</div>}
+      {feeds.length === 0
+        ? <div className="dim org-feeds-empty">No feeds yet. A feed joins this list when an agent of this organization reads it, subscribes to it or posts to it.</div>
+        : (
+          <div className="org-feeds-rows" role="list">
+            <div className="org-feeds-head" aria-hidden="true"><span>feed</span><span>subscribed</span><span /></div>
+            {feeds.map(f => {
+              const key = feedKey(f)
+              const hub = hubs.find(h => h.id === f.hub)
+              const name = (f.name ?? '').trim()
+              const subscribed = new Set(f.agents.map(a => a.name))
+              const choices = may.filter(a => !subscribed.has(a)).map(id => ({ id, project: false }))
+              const base = { hub: f.hub, feed: f.slug }
+              return [
+                <div key={key} role="listitem" className={'org-feeds-row' + (shown === key ? ' on' : '')} data-feed={f.slug} data-hub={f.hub}>
+                  <span className="org-feeds-id">
+                    <button type="button" className="org-feeds-open" aria-expanded={shown === key}
+                      title={shown === key ? `Hide the posts of #${f.slug}` : `Show the posts of #${f.slug}`}
+                      onClick={() => setShown(s => s === key ? null : key)}>
+                      <FeedHex size="row" initials={feedInitials(f.name, f.slug)} />
+                      <span className="org-feeds-name">{name || `#${f.slug}`}</span>
+                    </button>
+                    {name && <span className="org-feeds-slug dim">#{f.slug}</span>}
+                    <span className="org-feeds-hub dim">on {hubWord(hub, f.hub)}</span>
+                  </span>
+                  <span className="org-feeds-links">
+                    {f.agents.length ? f.agents.map(a => {
+                      const mode = a.wake ? 'wakeful' : 'passive'
+                      const flip = a.wake ? `${a.name} is subscribed wakefully: new posts wake it. Make it passive`
+                        : `${a.name} is subscribed passively: new posts arrive as quiet notices. Make it wakeful`
+                      const off = `Unsubscribe ${a.name} from #${f.slug}`
+                      return (
+                        <span key={a.name} className="badge aud-badge free org-feeds-agent" data-agent={a.name} data-wake={mode}>
+                          {/* the holder badge of the mailbox (HolderChips, the Threads tab's binders), with the wake
+                              choice as its mark: the bell or the crossed bell, a button that changes it */}
+                          <button type="button" className={'org-feeds-wake ' + (a.wake ? 'on' : 'off')} title={flip} aria-label={flip}
+                            onClick={() => send(slug, toast, { action: 'wake', ...base, agent: a.name, wake: !a.wake },
+                              a.wake ? `${a.name} now gets #${f.slug} passively` : `${a.name} is now woken by #${f.slug}`)}>
+                            <svg viewBox="0 0 24 24" focusable="false" aria-hidden="true"><path d={a.wake ? BELL_PATH : BELL_OFF_PATH} /></svg>
+                          </button>
+                          <AgentName id={a.name} tier={tierOf.get(a.name)} onFocus={onFocusAgent} />
+                          <button type="button" className="chip-x" title={off} aria-label={off}
+                            onClick={() => send(slug, toast, { action: 'unsubscribe', ...base, agent: a.name },
+                              `${a.name} is no longer subscribed to #${f.slug}`)}><CloseIcon fontSize="inherit" /></button>
+                        </span>
+                      )
+                    }) : <span className="org-feeds-nobody">{feedSubscriptionWords(f).replace(/^feed · /, '')}</span>}
+                  </span>
+                  <span className="org-feeds-actions">
+                    <PickField label="Subscribe an agent…" disabled={!choices.length}
+                      title={choices.length ? undefined : 'Every agent that may subscribe is subscribed'}
+                      options={threadNodeOptions(choices, nodes)}
+                      onPick={o => { if (o.id) send(slug, toast, { action: 'subscribe', ...base, agent: o.id, wake: true }, `${o.id} is subscribed to #${f.slug}, wakefully`) }} />
+                  </span>
+                </div>,
+                shown === key ? <FeedView key={key + ':view'} org={slug} feed={f} hubName={hubWord(hub, f.hub)} tierOf={tierOf} onFocusAgent={onFocusAgent} /> : null,
+              ]
+            })}
+          </div>
+        )}
+    </div>
+  )
+}
+
+/** One feed opened in the tab: its posts, oldest first and the newest last, paging back like any history, and its
+ *  subscribers on the hub. Reading here marks nothing. The first page is read again when the feed's newest post
+ *  moves in the window's record. */
+function FeedView({ org, feed, hubName, tierOf, onFocusAgent }: {
+  org: string; feed: HubFeed; hubName: string; tierOf: ReadonlyMap<string, string | undefined>
+  onFocusAgent?: (id: string) => void
+}) {
+  const [posts, setPosts] = useState<FeedViewPost[] | null>(null)
+  const [older, setOlder] = useState<string | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  const [subs, setSubs] = useState<FeedSubscribersAnswer | null>(null)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    let dead = false
+    feedPostsPage(org, feed.hub, feed.slug).then(page => {
+      if (dead) return
+      setPosts(was => merge(was, page.posts))
+      setOlder(o => (o === null ? page.before_cursor ?? null : o))
+      setErr(null)
+    }, (e: Error) => { if (!dead) setErr(e.message || 'failed') })
+    return () => { dead = true }
+  }, [org, feed.hub, feed.slug, feed.newest_at])
+  useEffect(() => {
+    let dead = false
+    feedSubscribersPage(org, feed.hub, feed.slug).then(s => { if (!dead) setSubs(s) }, () => { /* the count stays unknown */ })
+    return () => { dead = true }
+  }, [org, feed.hub, feed.slug, feed.subscribed])
+  const loadOlder = () => {
+    if (!older || busy) return
+    setBusy(true)
+    feedPostsPage(org, feed.hub, feed.slug, older).then(page => {
+      setPosts(was => merge(was, page.posts))
+      setOlder(page.before_cursor ?? null)
+    }, (e: Error) => setErr(e.message || 'failed')).finally(() => setBusy(false))
+  }
+  const moreSubs = () => {
+    if (!subs?.next) return
+    feedSubscribersPage(org, feed.hub, feed.slug, subs.next).then(s => setSubs(was => ({ ...s, items: [...(was?.items ?? []), ...s.items] })), () => {})
+  }
+  // a mention inside a post: a feed opens (on this post's hub for the bare form); other kinds are not opened here
+  const world = useMemo<RefWorld>(() => ({ org, feed: ref => feedRefAnswer(org, ref, feed.hub), handles: new Set(['feed']) }), [org, feed.hub])
+  const onOpen = (r: ResolvedRef) => { if (r.ref.kind === 'feed') openFeedRef(org, r.ref) }
+  return (
+    <div className="org-feed-view" role="region" aria-label={`Posts of #${feed.slug}`}>
+      <div className="org-feed-posts">
+        {older && <button type="button" className="org-feed-older" disabled={busy} onClick={loadOlder}>{busy ? 'Loading…' : 'Show older posts'}</button>}
+        {err && <div className="dim" role="alert">The posts did not load ({err}).</div>}
+        {posts === null && !err && <div className="dim">Loading posts…</div>}
+        {posts?.length === 0 && <div className="dim">No posts yet.</div>}
+        {posts?.map(p => <FeedPostRow key={p.id} org={org} feed={feed} post={p} tierOf={tierOf} onFocusAgent={onFocusAgent} world={world} onOpen={onOpen} />)}
+      </div>
+      <div className="org-feed-subscribers">
+        <div className="field-label">{subs ? `${subs.count} subscriber${subs.count === 1 ? '' : 's'}` : 'subscribers'} on {hubName}</div>
+        {subs?.items.map(s => <span key={s.from + '/' + (s.author_ref ?? '')} className="org-feed-subscriber"><HubContactChip address={'@net:' + s.from} /></span>)}
+        {subs?.next && <button type="button" className="link" onClick={moreSubs}>more</button>}
+      </div>
+    </div>
+  )
+}
+
+/** Posts by id, oldest first by sequence; a page read again replaces the posts it holds. */
+function merge(was: FeedViewPost[] | null, page: readonly FeedViewPost[]): FeedViewPost[] {
+  const by = new Map((was ?? []).map(p => [p.id, p]))
+  for (const p of page) by.set(p.id, p)
+  return [...by.values()].sort((a, b) => Number(a.seq) - Number(b.seq))
+}
+
+const size = (bytes: string | number) => {
+  const n = Number(bytes)
+  return !Number.isFinite(n) ? '' : n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`
+}
+
+/** One post: who sent it (the org's own with the agent that wrote it), when, the post it answers, its text (or
+ *  "Post removed", K24: Hubchat's words), its files and its reactions. */
+function FeedPostRow({ org, feed, post: p, tierOf, onFocusAgent, world, onOpen }: {
+  org: string; feed: HubFeed; post: FeedViewPost; tierOf: ReadonlyMap<string, string | undefined>
+  onFocusAgent?: (id: string) => void; world: RefWorld; onOpen: (r: ResolvedRef) => void
+}) {
+  const [whole, setWhole] = useState<string | null>(null)
+  const [loading, setLoading] = useState(false)
+  const showWhole = () => {
+    setLoading(true)
+    feedWholeBody(org, feed.hub, feed.slug, p.id).then(setWhole, () => {}).finally(() => setLoading(false))
+  }
+  return (
+    <div className={'org-feed-post' + (p.ours ? ' ours' : '')} data-post={p.id}>
+      <div className="org-feed-by">
+        {p.ours && <span className="org-feed-agent">
+          {p.agent ? <AgentName id={p.agent} tier={tierOf.get(p.agent)} onFocus={onFocusAgent} /> : <span className="dim">agent not recorded</span>}
+          <span className="dim"> as </span></span>}
+        <HubContactChip address={'@net:' + p.sender} />
+        <span className="dim org-feed-at" title={p.at}>{fmtShort(p.at)}</span>
+      </div>
+      {p.reply_to && <div className="org-feed-reply">{p.reply_to.quote ?? 'a post that is not available'}</div>}
+      {p.removed
+        ? <div className="org-feed-removed dim">Post removed</div>
+        : <div className="org-feed-body"><TypedRefText text={whole ?? p.body} world={world} onOpen={onOpen} /></div>}
+      {!p.removed && p.body_bytes && whole === null && (
+        <button type="button" className="link org-feed-whole" disabled={loading} onClick={showWhole}>
+          {loading ? 'Loading…' : `Show the whole post (${size(p.body_bytes)})`}</button>
+      )}
+      {p.files.length > 0 && <div className="org-feed-files">
+        {p.files.map(f => <a key={f.id} className="org-feed-file" href={feedFileUrl(org, feed.hub, feed.slug, p.id, f.id)} download={f.name}>
+          {f.name} <span className="dim">· {f.mime} · {size(f.bytes)}</span></a>)}
+      </div>}
+      {p.reactions.length > 0 && <div className="org-feed-reactions">
+        {p.reactions.map(r => <span key={r.emoji} className="org-feed-reaction" title={r.actors.join(', ')}>{r.emoji} {r.count}</span>)}
+      </div>}
+    </div>
+  )
+}

@@ -64,6 +64,7 @@ import { WatchdogLink } from './watchdoglink'
 import { HubContactChip, requestTranscriptMail, useAgentMentions, useOrgMentionCandidates } from './agentmentions'
 import { hubThreadsOf, mailRowThread, sameThread, threadChips, threadPeer, threadPictureWhyNot, threadViewState, threadsKnown, threadsSig } from './hubthreads'
 import { OrgThreadsTab, ThreadLink } from './hubthreadsui'
+import { OrgFeedsTab } from './feedstab'
 import { openThreadPictureEditor } from './threadpictures'
 import { ConnectionList, NO_RECENCY, UnblockCheck, hubDotTitle } from './connectionlist'
 import { hubListControls, useOrgBlocks } from './orgblocks'
@@ -2567,6 +2568,9 @@ interface OrgInboxModalProps {
   threadsTabSeq?: number
   /** ...with this agent as the binder of the thread about to be made (the tile's "Open a thread…") */
   newThreadBinder?: string | null
+  /** open ON the Feeds tab AT one feed (Mail hub feeds, 4.14.0): a feed mention's click when Hubchat isn't
+   *  installed (design 6.1). `seq` is the request's identity */
+  feed?: { hub: string; slug: string; seq: number } | null
   jumpTo?: string | null
   /** the REQUEST's identity: a repeat click on the same target is a new
    *  request, an unrelated repoll is not (`jumpKey`) */
@@ -2652,10 +2656,13 @@ function DeliveredTo({ names, map, slug, onFocus }: {
 }
 
 export function OrgInboxModal({ inbox, net, map, slug, toast, close, jumpTo,
-  jumpSeq, refs, onFocusAgent, party, thread, threadsTabSeq = 0, newThreadBinder = null }: OrgInboxModalProps) {
+  jumpSeq, refs, onFocusAgent, party, thread, threadsTabSeq = 0, newThreadBinder = null, feed = null }: OrgInboxModalProps) {
   // reworked (user spec 2026-08-05): no blurb, mailservers on their own TAB,
   // holders as bare chips with a drag-to-grant tip
-  const [tab, setTab] = useState<'mail' | 'servers' | 'threads'>(threadsTabSeq > 0 && !thread ? 'threads' : 'mail')
+  const [tab, setTab] = useState<'mail' | 'servers' | 'threads' | 'feeds'>(
+    feed ? 'feeds' : threadsTabSeq > 0 && !thread ? 'threads' : 'mail')
+  // a feed mention asks for its feed: each click is a request, the window open or not
+  useEffect(() => { if (feed) { setView(null); setTab('feeds') } }, [feed?.seq])   // eslint-disable-line react-hooks/exhaustive-deps
   // the fold chip asks for the list of threads: each click is a request, the window open or not
   useEffect(() => { if (threadsTabSeq > 0) { setView(null); setTab('threads') } }, [threadsTabSeq])
   // THE WINDOW AT ONE HUB THREAD (4.9.0). A thread link opens it here (`thread`); the list is then that thread's
@@ -2763,6 +2770,9 @@ export function OrgInboxModal({ inbox, net, map, slug, toast, close, jumpTo,
   // fetch landed.
   const logLen = full?.total ?? (view ? entries.length : inbox?.total ?? entries.length)
   const hubsVisible = (net?.hubs ?? []).some((h) => !h.hidden)
+  // Mail hub feeds (4.14.0): an engine that knows feeds lists them, `[]` when there are none; an older one leaves
+  // the field out, and then there is no Feeds tab
+  const feedsKnown = Array.isArray(inbox?.feeds)
   // the org mailbox tracks read state as ONE high-water mark over the log — the
   // tail beyond it renders as unread; any read action clears the whole mark
   //
@@ -2889,7 +2899,7 @@ export function OrgInboxModal({ inbox, net, map, slug, toast, close, jumpTo,
     <PinFrame kind="org-inbox" title="The org mailbox" panel="settings wide"
       close={close}>
         <h3><PublicIcon fontSize="inherit" /> The org mailbox</h3>
-        {(hubsVisible || threadsKnown(inbox)) && (
+        {(hubsVisible || threadsKnown(inbox) || feedsKnown) && (
           <div className="adv-tabs">
             <button className={'adv-tab' + (tab === 'mail' ? ' on' : '')}
               onClick={() => setTab('mail')}>mail</button>
@@ -2898,13 +2908,21 @@ export function OrgInboxModal({ inbox, net, map, slug, toast, close, jumpTo,
               <button className={'adv-tab' + (tab === 'threads' ? ' on' : '')}
                 onClick={() => setTab('threads')}>threads</button>
             )}
+            {/* Mail hub feeds (4.14.0; design 6.5): only an engine that lists feeds has the tab */}
+            {feedsKnown && (
+              <button className={'adv-tab' + (tab === 'feeds' ? ' on' : '')}
+                onClick={() => setTab('feeds')}>feeds</button>
+            )}
             {hubsVisible && (
               <button className={'adv-tab' + (tab === 'servers' ? ' on' : '')}
                 onClick={() => setTab('servers')}>mailservers</button>
             )}
           </div>
         )}
-        {tab === 'threads' ? (
+        {tab === 'feeds' && feedsKnown ? (
+          <OrgFeedsTab slug={slug} inbox={inbox} net={net} nodes={[...map.values()]} toast={toast}
+            onFocusAgent={focusAgent} open={feed} />
+        ) : tab === 'threads' ? (
           <OrgThreadsTab slug={slug} inbox={inbox} net={net} nodes={[...map.values()]} toast={toast}
             onFocusAgent={focusAgent} newBinder={newThreadBinder} newBinderSeq={threadsTabSeq} />
         ) : tab === 'mail' ? (<>

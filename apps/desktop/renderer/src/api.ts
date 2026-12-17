@@ -2103,6 +2103,65 @@ export const uploadFile = (slug: string, nid: string, file: File, signal?: Abort
   req<UploadResult>(`/api/orgs/${slug}/nodes/${nid}/upload?name=${encodeURIComponent(file.name)}`, {
     method: 'POST', body: file, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(SLOW_TIMEOUT_MS)]) : undefined,
   }, SLOW_TIMEOUT_MS)
+// ------------------------------------------------------------------- Mail hub feeds (4.14.0), the Feeds tab
+// The org mailbox window's Feeds tab reads and acts through these (feeds C1 interfaces section 5.2). Reading marks
+// nothing for any agent; subscribing acts for the named agent, who must hold the right (the coded `feed_right`).
+
+const feedsBase = (slug: string) => `/api/orgs/${encodeURIComponent(slug)}/org_inbox/feeds`
+const feedQuery = (hub: string, feed: string) => `hub=${encodeURIComponent(hub)}&feed=${encodeURIComponent(feed)}`
+
+/** One post as the tab shows it (C1's pinned `ViewPost`). */
+export interface FeedViewPost {
+  id: string
+  /** the post's sequence on its feed, a decimal string */
+  seq: string
+  /** the sender's hub address, bare */
+  sender: string
+  at: string
+  body: string
+  /** present when the text was cut (P1): the whole text's size in bytes, a decimal string */
+  body_bytes?: string
+  reply_to?: { id: string; quote?: string | null } | null
+  removed: boolean
+  reactions: { emoji: string; count: number; actors: string[] }[]
+  files: { id: string; name: string; mime: string; bytes: string | number }[]
+  /** one of the org's own posts */
+  ours: boolean
+  /** the agent that wrote it (Orgtree's record) */
+  agent?: string | null
+  /** the org's own post without a record of its agent */
+  agent_unrecorded?: boolean
+}
+
+/** One page of a feed's posts; `before_cursor` continues with older ones. */
+export const feedPostsPage = (slug: string, hub: string, feed: string, cursor?: string | null):
+  Promise<{ posts: FeedViewPost[]; more?: number; newer?: number; before_cursor?: string | null }> =>
+  req(`${feedsBase(slug)}/posts?${feedQuery(hub, feed)}` + (cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''))
+
+/** The feed's subscribers on the hub (the hub's page: each subscribed address once, the org among them). */
+export interface FeedSubscribersAnswer { items: { from: string; author_ref?: string }[]; count: number; next?: string | null }
+export const feedSubscribersPage = (slug: string, hub: string, feed: string, cursor?: string | null): Promise<FeedSubscribersAnswer> =>
+  req(`${feedsBase(slug)}/subscribers?${feedQuery(hub, feed)}` + (cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''))
+
+/** The whole text of a post that came cut (P1), as text. */
+export const feedWholeBody = async (slug: string, hub: string, feed: string, post: string): Promise<string> => {
+  const r = await fetch(`${feedsBase(slug)}/body?${feedQuery(hub, feed)}&post=${encodeURIComponent(post)}`, { signal: timeoutSignal(DEFAULT_TIMEOUT_MS) })
+  if (!r.ok) throw await failure(r)
+  return r.text()
+}
+
+/** A post's file, as a download (the browser handles the transfer). */
+export const feedFileUrl = (slug: string, hub: string, feed: string, post: string, file: string): string =>
+  `${feedsBase(slug)}/file?${feedQuery(hub, feed)}&post=${encodeURIComponent(post)}&file=${encodeURIComponent(file)}`
+
+/** Subscribe an agent (always quiet, no posts), change its wake choice, or unsubscribe it. */
+export type OrgFeedAction =
+  | { action: 'subscribe'; hub: string; feed: string; agent: string; wake: boolean }
+  | { action: 'wake'; hub: string; feed: string; agent: string; wake: boolean }
+  | { action: 'unsubscribe'; hub: string; feed: string; agent: string }
+export const orgFeedAction = (slug: string, body: OrgFeedAction): Promise<{ mode: string; org_subscribed: boolean }> =>
+  req(feedsBase(slug), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+
 // direct <a href> download target (browser handles the transfer)
 export const fileBase = (slug: string, nid: string): string =>
   `/api/orgs/${slug}/nodes/${nid}/file?path=`
