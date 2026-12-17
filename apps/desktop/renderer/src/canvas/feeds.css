@@ -153,7 +153,8 @@ button.ref-chip.ref-chip.ref-feed.feed-chip:focus-visible::before { background: 
 .org-feed-by { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
 .org-feed-at { margin-left: auto; font-size: 11px; white-space: nowrap; }
 .org-feed-reply { padding-left: 8px; border-left: 2px solid var(--line); color: var(--dim); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.org-feed-body { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); }
+/* a Markdown body (RefMdBody .md, as mail's): no pre-wrap, which would draw md()'s own line breaks between blocks */
+.org-feed-body { min-width: 0; overflow-wrap: anywhere; color: var(--ink); }
 .org-feed-removed { font-style: italic; }
 .org-feed-whole { align-self: flex-start; }
 .org-feed-files, .org-feed-reactions { display: flex; flex-wrap: wrap; gap: 6px; }

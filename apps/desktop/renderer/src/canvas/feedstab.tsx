@@ -27,7 +27,8 @@ import { CloseIcon } from '../icons'
 import { BELL_OFF_PATH, BELL_PATH, FeedHex, feedInitials } from './feedmarks'
 import { feedSubscriptionWords } from './connectionlist'
 import { feedRefAnswer } from './feedrefs'
-import { TypedRefText } from './reflinks'
+import { RefMdBody } from './refmd'
+import { md } from './shared'
 import type { RefWorld, ResolvedRef } from './reflinks'
 import { openFeedRef } from './feedrefs'
 import { fmtShort } from '../timefmt'
@@ -220,7 +221,8 @@ const size = (bytes: string | number) => {
   return !Number.isFinite(n) ? '' : n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`
 }
 
-/** One post: who sent it (the org's own with the agent that wrote it), when, the post it answers, its text (or
+/** One post: who sent it (the org's own with the agent that wrote it), when, the post it answers, its text as Markdown
+ *  through RefMdBody, authored prose as a mail body is (spec R1; @coordinator-opus 2026-12-17 23:06Z) (or
  *  "Post removed", K24: Hubchat's words), its files and its reactions. */
 function FeedPostRow({ org, feed, post: p, tierOf, onFocusAgent, world, onOpen }: {
   org: string; feed: HubFeed; post: FeedViewPost; tierOf: ReadonlyMap<string, string | undefined>
@@ -244,7 +246,7 @@ function FeedPostRow({ org, feed, post: p, tierOf, onFocusAgent, world, onOpen }
       {p.reply_to && <div className="org-feed-reply">{p.reply_to.quote ?? 'a post that is not available'}</div>}
       {p.removed
         ? <div className="org-feed-removed dim">Post removed</div>
-        : <div className="org-feed-body"><TypedRefText text={whole ?? p.body} world={world} onOpen={onOpen} /></div>}
+        : <div className="org-feed-body"><RefMdBody className="md" html={md(whole ?? p.body)} world={world} onOpen={onOpen} /></div>}
       {!p.removed && p.body_bytes && whole === null && (
         <button type="button" className="link org-feed-whole" disabled={loading} onClick={showWhole}>
           {loading ? 'Loading…' : `Show the whole post (${size(p.body_bytes)})`}</button>
