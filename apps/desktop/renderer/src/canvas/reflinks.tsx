@@ -198,7 +198,8 @@ export function resolveRef(ref: TypedRef, world: RefWorld): ResolvedRef {
     const answer = world.feed?.(ref) ?? { outcome: 'ready' as const }
     const label = answer.label ?? `#${ref.id}`
     return { ref, token, outcome: answer.outcome, label,
-      feed: { initials: feedInitials(answer.feed?.name, ref.id), ...(answer.full ? { full: answer.full } : {}) },
+      feed: { initials: feedInitials(answer.feed?.name ?? answer.name, ref.id), ...(answer.full ? { full: answer.full } : {}),
+        ...(answer.picture ? { picture: answer.picture } : {}) },
       why: answer.title ?? (answer.outcome === 'ready' ? `#${ref.id} · Open feed`
         : answer.outcome === 'pending' ? "still finding this org's feeds" : `no feed #${ref.id} here`) }
   }

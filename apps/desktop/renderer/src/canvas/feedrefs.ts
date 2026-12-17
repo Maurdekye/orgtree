@@ -22,6 +22,8 @@ import { ORG_INBOX_NOT_HERE } from './threadrefs'
 import type { MenuEntry } from './contextmenu'
 import { parseRef } from './workrefs'
 import type { HubFeed } from '../types'
+import { getFeedPicture, lookupOrgFeeds } from '../api'
+import type { FeedLookupItem } from '../api'
 
 /** A hub as feeds need it: the `net` group's row id (`id`), the hub's own id (`hub_id`, absent until read), its
  *  name, and what it says it can do (`features`; absent = not known, and nothing is concluded from it). */
@@ -180,7 +182,103 @@ export function hubFeedsVersion(): number { return version }
 export function touchHubFeeds(): void { notify() }
 export function resetHubFeeds(): void {
   known.clear()
+  pictures.clear()
+  picturesPending.clear()
+  looked.clear()
+  lookupRunning.clear()
+  lookupQueue.clear()
   notify()
+}
+
+// ------------------------------------------------------------------------------------------------ pictures
+
+/** THE FEED'S PICTURE (design 5.5 and 6.1: the hexagon carries the picture or the initials), kept as thread pictures
+ *  are (threadpictures.tsx): fetched through the engine once per `(revision, sha256)`, shown only when the bytes the
+ *  engine returns carry the sha256 the feed's record names; a failure retries after a minute. */
+type FeedPictureMeta = { revision: string; sha256?: string | null } | null | undefined
+const PIC_RETRY_MS = 60_000
+const MAX_PICTURES = 256
+const pictures = new Map<string, { want: string; data: string | null; at: number; failed: boolean }>()
+const picturesPending = new Set<string>()
+const pictureWant = (m: FeedPictureMeta): string | null => (m?.sha256 ? `${m.revision}:${m.sha256}` : null)
+
+/** The verified data URL of the feed `slug` on hub row `hub`, or null (the initials) while it has none, is loading
+ *  or failed. Asks the engine when it hasn't yet for this revision; the answer re-renders every feed surface. */
+export function feedPicture(org: string, hub: string, slug: string, meta: FeedPictureMeta): string | null {
+  const want = pictureWant(meta)
+  if (!want) return null
+  const key = `${org}|${hub}/${slug}`
+  const have = pictures.get(key)
+  const current = have?.want === want ? have : undefined
+  if ((!current || (current.failed && Date.now() - current.at >= PIC_RETRY_MS)) && !picturesPending.has(key)) {
+    picturesPending.add(key)
+    getFeedPicture(org, hub, slug).then((r) => {
+      const p = r?.picture
+      const ok = !!p?.data && !!p.sha256 && p.sha256 === meta!.sha256
+      pictures.set(key, { want, data: ok ? `data:image/png;base64,${p!.data}` : null, at: Date.now(), failed: false })
+    }, () => {
+      pictures.set(key, { want, data: current?.data ?? null, at: Date.now(), failed: true })
+    }).finally(() => {
+      picturesPending.delete(key)
+      while (pictures.size > MAX_PICTURES) pictures.delete(pictures.keys().next().value!)
+      notify()
+    })
+  }
+  return current?.data ?? null
+}
+
+// ------------------------------------------------------------------------------------------------ the lookup
+
+/** MENTIONS THE ORG'S OWN LIST DOESN'T ANSWER (lead 2026-12-17, piece 1 review): a feed the org doesn't use, on one
+ *  of its hubs, or a bare `@feed:<slug>` that no hub in the list has. The engine's lookup (C1 draft 2, 5.2) says
+ *  whether it exists, with its name and picture; it creates, subscribes and marks nothing. The mentions drawn in one
+ *  render go in one request (a microtask), at most 50 each. An answer is kept a minute. An engine that can't answer
+ *  (older, or offline) leaves the mention as it was before the lookup existed, and is asked again after 30 s. */
+const LOOKUP_KEEP_MS = 60_000
+const LOOKUP_RETRY_MS = 30_000
+const LOOKUP_MAX = 50
+const MAX_LOOKED = 1024
+const looked = new Map<string, { item: FeedLookupItem | null; at: number }>()
+const lookupRunning = new Set<string>()
+const lookupQueue = new Map<string, Set<string>>()
+let lookupScheduled = false
+
+/** The engine's answer for `token` in `org`; 'pending' until the first one arrives (and the lookup is started). */
+function lookedUp(org: string, token: string): FeedLookupItem | null | 'pending' {
+  const key = `${org}|${token}`
+  const have = looked.get(key)
+  const fresh = have && Date.now() - have.at < (have.item ? LOOKUP_KEEP_MS : LOOKUP_RETRY_MS)
+  if (!fresh && !lookupRunning.has(key)) {
+    lookupRunning.add(key)
+    let q = lookupQueue.get(org)
+    if (!q) lookupQueue.set(org, q = new Set())
+    q.add(token)
+    if (!lookupScheduled) { lookupScheduled = true; queueMicrotask(runLookups) }
+  }
+  return have ? have.item : 'pending'
+}
+
+function runLookups(): void {
+  lookupScheduled = false
+  const batches = [...lookupQueue]
+  lookupQueue.clear()
+  for (const [org, set] of batches) {
+    const all = [...set]
+    for (let i = 0; i < all.length; i += LOOKUP_MAX) {
+      const refs = all.slice(i, i + LOOKUP_MAX)
+      const done = (by: Map<string, FeedLookupItem> | null) => {
+        for (const ref of refs) {
+          const key = `${org}|${ref}`
+          looked.delete(key)
+          looked.set(key, { item: by?.get(ref) ?? null, at: Date.now() })
+          lookupRunning.delete(key)
+        }
+        while (looked.size > MAX_LOOKED) looked.delete(looked.keys().next().value!)
+        notify()
+      }
+      lookupOrgFeeds(org, refs).then((r) => done(new Map((r?.items ?? []).map(it => [it.ref, it]))), () => done(null))
+    }
+  }
 }
 
 // ------------------------------------------------------------------------------------------------ one mention
@@ -200,21 +298,47 @@ export interface FeedRefAnswer {
   hubId?: string
   /** the org's own row for this feed, when it uses it (name, picture, subscribers) */
   feed?: HubFeed
+  /** the display name the engine's lookup gave, for a feed the org doesn't use (for the initials) */
+  name?: string | null
+  /** the feed's picture, verified, as a data URL; none: the initials */
+  picture?: string | null
 }
 
 const hubWord = (h: FeedHub): string => (h.name || '').trim() || h.address || h.id
 /** A hub that says it has no feeds. Absent features are "not known", and conclude nothing. */
 const noFeeds = (h: FeedHub): boolean => Array.isArray(h.features) && !h.features.includes('feeds')
 
-function readyAnswer(k: Known, hub: FeedHub, slug: string, feed: HubFeed | undefined): FeedRefAnswer {
+function readyAnswer(org: string, k: Known, hub: FeedHub, slug: string, feed: HubFeed | undefined,
+  found?: FeedLookupItem): FeedRefAnswer {
   const where = hubWord(hub)
   // a gone feed keeps the last name known for it (K23)
   if (feed?.gone) return { outcome: 'absent', hub: hub.id, label: (feed.name ?? '').trim() || `#${slug}`, title: `#${slug} was removed from ${where}` }
   const full = feed?.ref || feedMention(hub.hub_id ?? '', slug, k.hubs.map(h => h.hub_id)) || undefined
+  const name = (feed?.name ?? found?.name ?? '').trim()
+  const picture = feedPicture(org, hub.id, slug, feed ? feed.picture : found?.picture)
   return {
-    outcome: 'ready', label: (feed?.name ?? '').trim() || `#${slug}`, title: `#${slug} · ${where} · Open feed`,
+    outcome: 'ready', label: name || `#${slug}`, title: `#${slug} · ${where} · Open feed`,
     hub: hub.id, ...(hub.hub_id ? { hubId: hub.hub_id } : {}), ...(full ? { full } : {}), ...(feed ? { feed } : {}),
+    ...(!feed && name ? { name } : {}), ...(picture ? { picture } : {}),
   }
+}
+
+/** A feed the org's list doesn't have, by the engine's lookup: pending until it answers; then ready with its name and
+ *  picture, or absent with the engine's reason. `fallback`: what it was before the lookup existed, for an engine
+ *  that can't answer. */
+function lookedUpAnswer(org: string, k: Known, ref: TypedRef, hub: FeedHub | null, fallback: () => FeedRefAnswer): FeedRefAnswer {
+  const slug = ref.id
+  const token = ref.hub ? `@feed:${ref.hub}/${slug}` : `@feed:${slug}`
+  const item = lookedUp(org, token)
+  if (item === 'pending') {
+    return { outcome: 'pending', label: `#${slug}`, ...(hub ? { hub: hub.id } : {}),
+      title: hub ? `looking for #${slug} on ${hubWord(hub)}` : `looking for #${slug} on this org's hubs` }
+  }
+  if (!item) return fallback()
+  const at = hub ?? k.hubs.find(h => h.id === item.hub) ?? null
+  if (item.outcome === 'ready' && at) return readyAnswer(org, k, at, slug, undefined, item)
+  return { outcome: 'absent', label: `#${slug}`, ...(at ? { hub: at.id } : {}),
+    title: (item.reason ?? '').trim() || (at ? `No feed #${slug} on ${hubWord(at)}` : `#${slug}: ${FEED_MENTION_REASON.missing}`) }
 }
 
 /** THE VERDICT ON ONE MENTION in `org`, from what the desktop knows. A feed the org does not use on a hub that has
@@ -227,10 +351,16 @@ export function feedRefAnswer(org: string, ref: TypedRef, via?: string | null): 
   const feeds = new Map<string, string[]>()
   for (const f of k.feeds) if (!f.gone) feeds.set(f.hub, [...(feeds.get(f.hub) ?? []), f.slug])
   const found = resolveFeedMention(ref, k.hubs, { via, feeds })
-  if ('error' in found) return { outcome: 'absent', title: `#${slug}: ${FEED_MENTION_REASON[found.error]}` }
+  if ('error' in found) {
+    const absent = (): FeedRefAnswer => ({ outcome: 'absent', title: `#${slug}: ${FEED_MENTION_REASON[found.error]}` })
+    // a bare `@feed:<slug>` that no hub in the list has: the engine may find it on one of the org's hubs
+    return !ref.hub && found.error === 'missing' ? lookedUpAnswer(org, k, ref, null, absent) : absent()
+  }
   if (noFeeds(found.hub)) return { outcome: 'absent', hub: found.hub.id, title: `${hubWord(found.hub)} does not support feeds` }
   const same = new Set(k.hubs.filter(h => bareHubId(h.hub_id) && bareHubId(h.hub_id) === bareHubId(found.hub.hub_id)).map(h => h.id))
-  return readyAnswer(k, found.hub, slug, k.feeds.find(f => (f.hub === found.hub.id || same.has(f.hub)) && f.slug === slug))
+  const own = k.feeds.find(f => (f.hub === found.hub.id || same.has(f.hub)) && f.slug === slug)
+  if (own) return readyAnswer(org, k, found.hub, slug, own)
+  return lookedUpAnswer(org, k, ref, found.hub, () => readyAnswer(org, k, found.hub, slug, undefined))
 }
 
 /** Open a mentioned feed: Hubchat when it is installed, else this window's org mailbox at the feed (6.1). False

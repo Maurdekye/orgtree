@@ -2154,6 +2154,28 @@ export const feedWholeBody = async (slug: string, hub: string, feed: string, pos
 export const feedFileUrl = (slug: string, hub: string, feed: string, post: string, file: string): string =>
   `${feedsBase(slug)}/file?${feedQuery(hub, feed)}&post=${encodeURIComponent(post)}&file=${encodeURIComponent(file)}`
 
+/** The engine's verdict on feed mentions the org's own list doesn't answer (C1 draft 2, 5.2): at most 50 per call,
+ *  the bare `@feed:<slug>` too. It creates, subscribes and marks nothing. */
+export interface FeedLookupItem {
+  /** the mention as asked */
+  ref: string
+  outcome: 'ready' | 'absent' | 'unavailable'
+  reason?: string | null
+  hub?: string | null
+  hub_id?: string | null
+  slug: string
+  name?: string | null
+  picture?: { revision: string; sha256?: string | null } | null
+}
+export const lookupOrgFeeds = (slug: string, refs: readonly string[]): Promise<{ items: FeedLookupItem[] }> =>
+  req(`${feedsBase(slug)}/lookup?` + refs.map(r => `ref=${encodeURIComponent(r)}`).join('&'))
+
+/** A feed's picture, verified by the engine (as a thread's); `revision` equal to the current one answers
+ *  `{revision, unchanged: true}` without bytes. */
+export const getFeedPicture = (slug: string, hub: string, feed: string, revision?: string | null):
+  Promise<{ picture: (Partial<OrgPicture> & { revision: string; unchanged?: boolean }) | null }> =>
+  req(`${feedsBase(slug)}/picture?${feedQuery(hub, feed)}` + (revision ? `&revision=${encodeURIComponent(revision)}` : ''))
+
 /** Subscribe an agent (always quiet, no posts), change its wake choice, or unsubscribe it. */
 export type OrgFeedAction =
   | { action: 'subscribe'; hub: string; feed: string; agent: string; wake: boolean }
