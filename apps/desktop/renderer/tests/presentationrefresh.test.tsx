@@ -129,7 +129,15 @@ function frameWindow(html: string, name: string, layout: Record<string, number>)
       }
     },
   })
-  return { dom, root: dom.window.document.documentElement, leave: () => { dom.window.dispatchEvent(new dom.window.Event('pagehide')); saved = dom.window.name; return saved } }
+  // the reader scrolls, and the frame writes its place a moment later (Chromium keeps a name set while the page is
+  // shown across the srcdoc change, but not one set in pagehide: measured in Electron 44 / Chromium 152)
+  const scrolled = async () => {
+    dom.window.document.dispatchEvent(new dom.window.Event('scroll'))
+    await new Promise((r) => dom.window.setTimeout(r, 250))
+    saved = dom.window.name
+    return saved
+  }
+  return { dom, root: dom.window.document.documentElement, scrolled }
 }
 const loaded = (dom: JSDOM) => new Promise<void>((done) => {
   if (dom.window.document.readyState === 'complete') dom.window.setTimeout(done, 5)
@@ -140,21 +148,34 @@ test('the HTML frame keeps the reader at the same heading across the reload of a
   const first = frameWindow('<!doctype html><h2>Alpha</h2><h2>Beta</h2><h2>Gamma</h2>', '', { Alpha: 0, Beta: 800, Gamma: 1600 })
   await loaded(first.dom)
   first.root.scrollTop = 900 // 100 px into Beta
-  const name = first.leave()
+  const name = await first.scrolled()
   first.dom.window.close()
   assert.notEqual(name, '', 'the frame left its place in its window name')
-  const next = frameWindow('<!doctype html><h2>Alpha</h2><h2>New</h2><h2>Beta</h2><h2>Gamma</h2>', name, { Alpha: 0, New: 800, Beta: 1600, Gamma: 2400 })
+  let seenByPage = 'unset'
+  const next = frameWindow('<!doctype html><h2>Alpha</h2><h2>New</h2><h2>Beta</h2><h2>Gamma</h2>'
+    + '<script>window.seenByPage = window.name</script>', name, { Alpha: 0, New: 800, Beta: 1600, Gamma: 2400 })
+  seenByPage = (next.dom.window as unknown as { seenByPage: string }).seenByPage
   await loaded(next.dom)
   assert.equal(next.root.scrollTop, 1700, 'still 100 px into Beta')
-  assert.equal(next.dom.window.name, '', 'and the name is the page\'s own again')
+  assert.equal(seenByPage, '', "the page's own scripts see the name empty")
+  assert.match(next.dom.window.name, /^orgtree-presentation-place:/, 'and the restored place is kept for the next update')
   next.dom.window.close()
+})
+
+test('a name the page set itself is never overwritten by scrolling', async () => {
+  const page = frameWindow('<!doctype html><h2>Alpha</h2><h2>Beta</h2>', '', { Alpha: 0, Beta: 800 })
+  await loaded(page.dom)
+  page.dom.window.name = 'the-page-s-own'
+  page.root.scrollTop = 900
+  assert.equal(await page.scrolled(), 'the-page-s-own')
+  page.dom.window.close()
 })
 
 test('the HTML frame falls back to the same relative position when the heading is gone', async () => {
   const first = frameWindow('<!doctype html><p>no headings</p>', '', {})
   await loaded(first.dom)
   first.root.scrollTop = 1250 // halfway: 3000 high, 500 shown
-  const name = first.leave()
+  const name = await first.scrolled()
   first.dom.window.close()
   const next = frameWindow('<!doctype html><p>still none</p>', name, {})
   await loaded(next.dom)
