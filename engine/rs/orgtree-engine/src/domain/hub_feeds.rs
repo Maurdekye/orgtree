@@ -747,7 +747,7 @@ pub(crate) async fn list_page(
             .map(|wf| (FeedRef { hub: hs.hub.clone(), hub_id: h.hub_id.clone(), slug: wf.id.clone() }, wf))
             .collect();
         let next = v["next"].as_str().filter(|s| !s.is_empty()).map(str::to_string);
-        let cursor_out = match next {
+        let cursor_out = match &next {
             Some(n) => Some(format!("m1.{at}.{n}")),
             None if at + 1 < hubs.len() => Some(format!("m1.{}.", at + 1)),
             None => None,

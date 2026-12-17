@@ -961,7 +961,8 @@ pub(crate) async fn upload(
         .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
         .header(reqwest::header::CONTENT_LENGTH, size)
         .body(body);
-    let sending = super::request(engine, &[org_id], req);
+    let orgs = [org_id];
+    let sending = super::request(engine, &orgs, req);
     tokio::pin!(sending);
     let resp = loop {
         tokio::select! {
