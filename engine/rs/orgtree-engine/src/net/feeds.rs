@@ -117,7 +117,8 @@ pub(crate) struct WPage {
 /// its range is never claimed as covered, so a later read fetches it again (lead review m384fcf8fc57f).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Unreadable {
-    /// `post`, `removed`, `reactions`, or `file` (with its post's id and sequence; the post itself was read)
+    /// `post`, `removed`, `reactions`, or `file` (with its post's id and sequence; the post itself was read); in a
+    /// list, `feed` (with its id when it has one) or `subscriber`
     pub kind: &'static str,
     pub id: Option<String>,
     pub seq: Option<u64>,
@@ -218,14 +219,27 @@ pub(crate) fn parse_state(v: &Value) -> WState {
 /// A feed list's `items` (A3 List), with the rows that could not be read (lead meea0a9c08b6c).
 #[nolog]
 pub(crate) fn parse_list(v: &Value) -> (Vec<WFeed>, Vec<Unreadable>) {
-    (v["items"].as_array().into_iter().flatten().filter_map(parse_feed).collect(), Vec::new())
+    let (mut out, mut lost) = (Vec::new(), Vec::new());
+    for f in v["items"].as_array().into_iter().flatten() {
+        match parse_feed(f) {
+            Some(feed) => out.push(feed),
+            None => lost.push(Unreadable { kind: "feed", id: text(&f["id"]).filter(|s| !s.is_empty()), seq: None }),
+        }
+    }
+    (out, lost)
 }
 
 /// A subscriber list's `items` as (from, author_ref), with the rows that could not be read (lead meea0a9c08b6c).
 #[nolog]
 pub(crate) fn parse_subscribers(v: &Value) -> (Vec<(String, Option<String>)>, Vec<Unreadable>) {
-    let items = v["items"].as_array().into_iter().flatten().filter_map(|i| Some((text(&i["from"]).filter(|s| !s.is_empty())?, text(&i["author_ref"]).filter(|s| !s.is_empty())))).collect();
-    (items, Vec::new())
+    let (mut out, mut lost) = (Vec::new(), Vec::new());
+    for i in v["items"].as_array().into_iter().flatten() {
+        match text(&i["from"]).filter(|s| !s.is_empty()) {
+            Some(from) => out.push((from, text(&i["author_ref"]).filter(|s| !s.is_empty()))),
+            None => lost.push(Unreadable { kind: "subscriber", id: None, seq: None }),
+        }
+    }
+    (out, lost)
 }
 
 #[nolog]
