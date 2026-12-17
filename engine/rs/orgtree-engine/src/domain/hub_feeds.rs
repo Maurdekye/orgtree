@@ -1382,17 +1382,14 @@ pub async fn desktop_rows_of(e: &Arc<Engine>, org: i64) -> Result<serde_json::Va
 #[logged]
 pub async fn send(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, a: SendArgs) -> Result<SendResult> {
     require(e, org, agent_id, Need::Write).await?;
-    if !a.files.is_empty() {
-        return Err(not_yet("posting files"));
+    if a.body.trim().is_empty() && a.files.is_empty() {
+        crate::refuse!(BadRequest, "a post needs text or at least one file");
     }
-    if a.body.trim().is_empty() {
-        crate::refuse!(BadRequest, "a post needs text");
+    if a.files.len() > 10 {
+        crate::refuse!(BadRequest, "a post carries at most 10 files");
     }
     if a.body.contains('\0') {
         crate::refuse!(BadRequest, "a post's text cannot hold a NUL character");
-    }
-    if a.body.len() > INLINE_BODY {
-        return Err(not_yet("posting a text over 64 KiB"));
     }
     // a caller without its own retry key: the engine's (K43 finds an unanswered post by its content anyway)
     let op = if a.op.trim().is_empty() { format!("auto-{}", uuid::Uuid::new_v4().simple()) } else { a.op.clone() };
@@ -1456,12 +1453,60 @@ pub async fn send(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, a: Send
         None => a,
     };
     let hub_op = format!("ot-s{row}");
+    // files and a long text are staged first, each under a key of this post's own, so a retry stages nothing twice
+    let label = crate::net::feeds::label(e, org, &f.hub);
+    let staged = |r: anyhow::Result<Result<String, crate::net::feeds::WError>>| -> Result<Result<String, anyhow::Error>> {
+        match r {
+            Ok(Ok(id)) => Ok(Ok(id)),
+            Ok(Err(err)) if err.status >= 500 => Err(unanswered()),
+            Ok(Err(err)) => Ok(Err(crate::net::feeds::refusal(&label, &err))),
+            Err(err) => {
+                tracing::warn!(org, feed = %f.slug, error = %format!("{err:#}"), "feeds: staging a post's file got no answer; the post stays pending");
+                Err(unanswered())
+            }
+        }
+    };
+    let mut file_ids: Vec<String> = Vec::with_capacity(a.files.len());
+    for (i, p) in a.files.iter().enumerate() {
+        let (size, sha) = crate::net::feeds::digest_file(p).await?;
+        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
+        let mime = mime_guess::from_path(p).first_or_octet_stream().essence_str().to_string();
+        let r = crate::net::feeds::upload(e, org, &h, &f.slug, &format!("{hub_op}-f{i}"), &name, crate::net::feeds::Source::File(p.clone()), size, &sha, &mime, a.create).await;
+        match staged(r)? {
+            Ok(id) => file_ids.push(id),
+            Err(refused) => {
+                e.db.get().await?.execute("UPDATE ot.hub_feed_sent SET state = 'failed', error = $2 WHERE id = $1", &[&row, &refused.to_string()]).await?;
+                return Err(refused);
+            }
+        }
+    }
+    let part = if a.body.len() > INLINE_BODY {
+        use sha2::Digest as _;
+        let bytes = a.body.as_bytes().to_vec();
+        let sha = hex::encode(sha2::Sha256::digest(&bytes));
+        let size = bytes.len() as u64;
+        let r = crate::net::feeds::upload(e, org, &h, &f.slug, &format!("{hub_op}-b"), "message.txt", crate::net::feeds::Source::Bytes(bytes), size, &sha, "text/plain; charset=utf-8", a.create).await;
+        match staged(r)? {
+            Ok(id) => Some(id),
+            Err(refused) => {
+                e.db.get().await?.execute("UPDATE ot.hub_feed_sent SET state = 'failed', error = $2 WHERE id = $1", &[&row, &refused.to_string()]).await?;
+                return Err(refused);
+            }
+        }
+    } else {
+        None
+    };
+    let text = match (&part, a.body.is_empty()) {
+        (Some(id), _) => Some(crate::net::feeds::Text::Part(id)),
+        (None, true) => None,
+        (None, false) => Some(crate::net::feeds::Text::Body(&a.body)),
+    };
     let req = crate::net::feeds::SendReq {
         feed: &f.slug,
         op: &hub_op,
-        text: Some(crate::net::feeds::Text::Body(&a.body)),
+        text,
         reply_to: a.reply_to.as_deref(),
-        files: &[],
+        files: &file_ids,
         create: a.create.then_some(a.name.as_deref()),
     };
     let ask = crate::net::feeds::send_body(h.sel(), req);

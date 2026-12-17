@@ -910,6 +910,94 @@ pub(crate) async fn download(
     Ok(Ok((n, hex::encode(hasher.finalize()))))
 }
 
+/// What an upload sends: a file streamed from disk, or bytes in memory (a long text's `body_part`).
+pub(crate) enum Source {
+    File(std::path::PathBuf),
+    Bytes(Vec<u8>),
+}
+
+/// `POST /api/feeds/files` (A3 Upload): stage one file for this feed under the post's key `op`, with its name, size,
+/// digest and type (and `create_if_missing` for a first post). No total time limit: the transfer is given up after
+/// `IDLE` without progress. Returns the staged file's id, or the hub's refusal.
+#[logged]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn upload(
+    engine: &Engine,
+    org_id: i64,
+    h: &Hub,
+    feed: &str,
+    op: &str,
+    name: &str,
+    source: Source,
+    size: u64,
+    sha256: &str,
+    mime: &str,
+    create: bool,
+) -> anyhow::Result<Result<String, WError>> {
+    use futures::StreamExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let mut q = feed_query(h.sel(), feed);
+    q.extend([("op", op.to_string()), ("name", name.to_string()), ("bytes", size.to_string()), ("sha256", sha256.to_string()), ("mime", mime.to_string())]);
+    if create {
+        q.push(("create_if_missing", "true".into()));
+    }
+    let started = std::time::Instant::now();
+    let progress = std::sync::Arc::new(AtomicU64::new(0));
+    let body = match source {
+        Source::Bytes(b) => reqwest::Body::from(b),
+        Source::File(p) => {
+            let file = tokio::fs::File::open(&p).await?;
+            let seen = progress.clone();
+            reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::new(file).map(move |chunk| {
+                seen.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
+                chunk
+            }))
+        }
+    };
+    let req = HTTP
+        .post(format!("{}/api/feeds/files", h.addr))
+        .query(&q)
+        .header("X-Org-Auth", &h.auth)
+        .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+        .header(reqwest::header::CONTENT_LENGTH, size)
+        .body(body);
+    let sending = super::request(engine, &[org_id], req);
+    tokio::pin!(sending);
+    let resp = loop {
+        tokio::select! {
+            r = &mut sending => break r?,
+            _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {
+                let last = std::time::Duration::from_millis(progress.load(Ordering::Relaxed));
+                anyhow::ensure!(started.elapsed().saturating_sub(last) < IDLE, "feeds: the hub took nothing of {name} for {} s", IDLE.as_secs());
+            }
+        }
+    };
+    match answer(resp).await? {
+        Answer::Ok(v) => Ok(Ok(v["file"]["id"].as_str().filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| anyhow::anyhow!("feeds: the hub staged {name} without an id"))?)),
+        Answer::Refused(err) => Ok(Err(err)),
+    }
+}
+
+/// A file's size and SHA-256, read through once.
+#[logged]
+pub(crate) async fn digest_file(p: &std::path::Path) -> anyhow::Result<(u64, String)> {
+    use sha2::Digest;
+    use tokio::io::AsyncReadExt;
+    let mut f = tokio::fs::File::open(p).await?;
+    let mut hasher = sha2::Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut n = 0u64;
+    loop {
+        let k = f.read(&mut buf).await?;
+        if k == 0 {
+            break;
+        }
+        hasher.update(&buf[..k]);
+        n += k as u64;
+    }
+    Ok((n, hex::encode(hasher.finalize())))
+}
+
 /// The engine's HTTP client for hub calls (`net::HTTP`).
 #[nolog]
 pub(crate) fn http() -> &'static reqwest::Client {
