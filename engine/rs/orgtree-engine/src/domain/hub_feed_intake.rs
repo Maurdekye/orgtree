@@ -392,7 +392,7 @@ async fn join(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Result<()> {
         if let Some(b) = boundary {
             tx.execute("UPDATE ot.hub_feed_agent_subs SET start = greatest(start, $2) WHERE feed_id = $1 AND ended_at IS NULL", &[&feed, &b]).await?;
         }
-        remember(&tx, feed, &hd).await?;
+        remember(&*tx, feed, &hd).await?;
         tx.commit().await?;
     }
     hub_feeds::changed(e, org);
