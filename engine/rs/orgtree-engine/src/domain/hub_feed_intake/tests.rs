@@ -10,10 +10,10 @@ use super::*;
 use crate::domain::hub_feeds::rights_tests::{world, World};
 use crate::net::feeds::{WChange, WPost, WReaction};
 
-const US: &str = "us.9";
+pub(crate) const US: &str = "us.9";
 
 #[nolog]
-fn post(seq: u64, from: &str, reply_to: Option<&str>) -> WChange {
+pub(crate) fn post(seq: u64, from: &str, reply_to: Option<&str>) -> WChange {
     WChange::Post(WPost {
         id: format!("p{seq}"),
         seq,
@@ -33,7 +33,7 @@ fn post(seq: u64, from: &str, reply_to: Option<&str>) -> WChange {
 /// with post 9 read; `helper` subscribed with no right at all; `scout` a weak link. `front` wrote post 7 and
 /// `scout` post 10; post 8 is the org's own, recorded by nobody.
 #[nolog]
-async fn feed(w: &World) -> i64 {
+pub(crate) async fn feed(w: &World) -> i64 {
     w.grant("front", "@extern").await;
     w.grant("plain", "@extern").await;
     w.grant("scout", "@extern-weak").await;
@@ -62,7 +62,7 @@ async fn feed(w: &World) -> i64 {
 }
 
 #[nolog]
-async fn rows(w: &World, f: i64) -> Vec<(String, String, String, bool)> {
+pub(crate) async fn rows(w: &World, f: i64) -> Vec<(String, String, String, bool)> {
     w.c.query(
         "SELECT a.name, p.post_id, d.why, d.wake FROM ot.hub_feed_deliveries d JOIN ot.agents a ON a.id = d.agent_id JOIN ot.hub_feed_posts p ON p.id = d.post_row
           WHERE d.feed_id = $1 ORDER BY a.name, p.seq",

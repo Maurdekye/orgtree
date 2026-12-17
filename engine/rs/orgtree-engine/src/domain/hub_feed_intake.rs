@@ -676,7 +676,7 @@ pub(crate) async fn remember<C: tokio_postgres::GenericClient + Sync>(c: &C, fee
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
 mod drain_tests;
 #[cfg(test)]
