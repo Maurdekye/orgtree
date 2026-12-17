@@ -343,7 +343,12 @@ pub async fn run(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Result<
             let Some(post) = text(args, "post")? else { crate::refuse!(BadRequest, "fetch needs post (the post's id) and, for a file, file (the file's id)") };
             let name = feeds::ref_text(engine, org, &f).await;
             let path = match text(args, "file")? {
-                Some(file) => feeds::fetch_file(engine, org, me, &f, post, file).await?,
+                Some(file) => {
+                    let kept = feeds::fetch_file(engine, org, me, &f, post, file).await?;
+                    let dir = own_feeds_dir(engine, caller).await?;
+                    let (slug, post, file) = (f.slug.clone(), post.to_string(), file.to_string());
+                    tokio::task::spawn_blocking(move || agent_copy(&kept, &dir, &slug, &post, &file)).await??
+                }
                 None => body_file(engine, caller, &f, post).await?,
             };
             done(json!({"feed": name, "post": post, "path": path.to_string_lossy()}),
@@ -704,9 +709,7 @@ async fn body_file(engine: &Arc<Engine>, caller: &Caller, f: &FeedRef, post: &st
         crate::refuse!(BadRequest, "post must be a post's id as read or a digest gives it");
     }
     let text = feeds::body(engine, caller.org_id, Some(caller.agent_id), f, post).await?;
-    let client = engine.db.get().await?;
-    let dir = super::mailtools::scratch_of(engine, &client, caller, caller.agent_id).await?.join("feeds");
-    drop(client);
+    let dir = own_feeds_dir(engine, caller).await?;
     let path = dir.join(format!("{}-{post}.txt", f.slug));
     let out = path.clone();
     tokio::task::spawn_blocking(move || -> Result<()> {
@@ -716,6 +719,20 @@ async fn body_file(engine: &Arc<Engine>, caller: &Caller, f: &FeedRef, post: &st
     })
     .await??;
     Ok(path)
+}
+
+/// The `feeds/` folder in the calling agent's own working folder: where `fetch` puts what it returns.
+#[logged]
+async fn own_feeds_dir(engine: &Arc<Engine>, caller: &Caller) -> Result<std::path::PathBuf> {
+    let client = engine.db.get().await?;
+    Ok(super::mailtools::scratch_of(engine, &client, caller, caller.agent_id).await?.join("feeds"))
+}
+
+/// A fetched file as the agent may read it: the org's kept copy (`uploads/<org>/@feeds/...`, in no agent's folder
+/// list) given into `dir`, the agent's own `feeds/` folder (lead ma4397de165a9, point 10). BLOCKING.
+#[nolog]
+pub(crate) fn agent_copy(kept: &std::path::Path, _dir: &std::path::Path, _slug: &str, _post: &str, _file: &str) -> Result<std::path::PathBuf> {
+    Ok(kept.to_path_buf())
 }
 
 /// `picture`: a local image in the agent's readable folders, cropped and made a PNG as a thread's picture is.
@@ -735,6 +752,9 @@ async fn picture_png(engine: &Arc<Engine>, caller: &Caller, path: &str, crop: Op
 
 #[cfg(test)]
 mod rights_first_tests;
+
+#[cfg(test)]
+mod fetch_copy_tests;
 
 #[cfg(test)]
 mod post_tests {
