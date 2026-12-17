@@ -2666,6 +2666,10 @@ export function placeThreadChips(p: Pt, ids: readonly string[]): Map<string, Pt>
   return out
 }
 
+/** STUB for the red test (filled in next) */
+export function placeTileChips(_p: Pt, _ids: readonly string[]): Map<string, Pt> { return new Map() }
+export function tileChipsHeight(_ids: readonly string[]): number { return 0 }
+
 /** World px kept clear between the org mailbox and any other card: room for a
  *  card's popped-out name above it and its hover hire tokens beside it. */
 export const INBOX_CLEAR = 48
