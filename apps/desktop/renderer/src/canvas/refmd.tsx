@@ -171,7 +171,7 @@ function chipEl(doc: Document, r: ResolvedRef,
     el.setAttribute(OUT, r.outcome)
     el.setAttribute(SIG, chipSig(r, live))
     el.setAttribute('data-copy-ref', r.feed?.full ?? r.token)
-    el.addEventListener('mousedown', (e) => { if (e.button !== 0) e.stopPropagation() })
+    el.addEventListener('mousedown', (e) => { if ((e as MouseEvent).button !== 0) e.stopPropagation() })
     el.appendChild(createFeedHexEl(doc, r.feed?.initials ?? '', r.feed?.picture, true))
     const name = doc.createElement('span')
     name.className = 'feed-chip-name'
