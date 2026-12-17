@@ -1439,3 +1439,5 @@ mod locate_tests;
 mod read_tests;
 #[cfg(test)]
 mod subscribe_tests;
+#[cfg(test)]
+mod send_tests;
