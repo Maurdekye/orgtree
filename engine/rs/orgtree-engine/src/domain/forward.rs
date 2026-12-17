@@ -351,9 +351,9 @@ pub struct Staged {
     created: Vec<(String, PathBuf)>,
 }
 
-/// The upload route's file name rule.
+/// The upload route's file name rule (also a kept feed file's name on disk, `hub_feeds::kept_name`).
 #[nolog]
-fn clean_name(name: &str) -> String {
+pub(crate) fn clean_name(name: &str) -> String {
     let clean = name.chars().map(|c| if c.is_alphanumeric() || ".-_ ()".contains(c) { c } else { '_' }).collect::<String>().trim().to_string();
     if clean.is_empty() { "file".into() } else { clean }
 }

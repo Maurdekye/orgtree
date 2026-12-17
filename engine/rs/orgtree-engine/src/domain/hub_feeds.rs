@@ -1903,11 +1903,8 @@ pub async fn kept_file(e: &Arc<Engine>, org: i64, f: &FeedRef, post_id: &str, fi
         crate::refuse!(NotFound, "post {post_id} has no file {file_id}");
     };
     let (bytes, sha) = (meta["bytes"].as_u64().unwrap_or(0), meta["sha256"].as_str().unwrap_or_default().to_string());
-    let name = std::path::Path::new(meta["name"].as_str().unwrap_or("file"))
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .filter(|n| !n.is_empty() && n != "." && n != "..")
-        .unwrap_or_else(|| "file".into());
+    // the post's own name, as shown; the copy on disk has its kept name
+    let name = meta["name"].as_str().unwrap_or("file").to_string();
     // the kept copy, when it is still the post's
     let kept = e
         .db
@@ -1929,7 +1926,7 @@ pub async fn kept_file(e: &Arc<Engine>, org: i64, f: &FeedRef, post_id: &str, fi
     let dir = e.cfg.path("uploads").join(&org_slug).join("@feeds").join(feed.to_string()).join(safe(post_id)).join(safe(file_id));
     tokio::fs::create_dir_all(&dir).await?;
     let tmp = dir.join(format!(".part-{}", uuid::Uuid::new_v4().simple()));
-    let to = dir.join(&name);
+    let to = dir.join(kept_name(&name));
     let h = hub_for(e, org, f).await?;
     let got = crate::net::feeds::download(e, org, &h, &f.slug, post_id, file_id, &tmp, bytes).await;
     let fail = |tmp: std::path::PathBuf| async move {
@@ -1960,6 +1957,20 @@ pub async fn kept_file(e: &Arc<Engine>, org: i64, f: &FeedRef, post_id: &str, fi
         )
         .await?;
     Ok(to)
+}
+
+/// A kept file's name on disk (lead m4f039f462332): the last part of the post's file name by the upload route's rule
+/// (`forward::clean_name`); one Windows would still change or reserve (`scratch_files::upload_name`) becomes `file`
+/// with its extension when that is clean, else `file`. The name shown stays the post's own.
+#[nolog]
+fn kept_name(name: &str) -> String {
+    let last = std::path::Path::new(name).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let clean = crate::domain::forward::clean_name(&last);
+    if crate::http::scratch_files::upload_name(&clean) {
+        return clean;
+    }
+    let with = clean.rsplit_once('.').map(|(_, ext)| format!("file.{ext}")).filter(|w| w != "file." && crate::http::scratch_files::upload_name(w));
+    with.unwrap_or_else(|| "file".into())
 }
 
 /// The whole text of a long post (P1). Marks nothing. `agent_id` None: the desktop.
