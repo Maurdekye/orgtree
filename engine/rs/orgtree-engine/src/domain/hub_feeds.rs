@@ -503,6 +503,16 @@ impl Subscribed {
     }
 }
 
+/// What the org's switch for a feed did (K55 org level; interface 8.5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrgReferencesOnly {
+    pub was: bool,
+    pub now: bool,
+    /// the live subscribed agents whose own references_only is off (theirs is the delivery that changes); empty when
+    /// `was == now`
+    pub affected: Vec<i64>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Unsubscribed {
     pub was: Mode,
@@ -2372,6 +2382,13 @@ pub async fn take_feed(tx: &tokio_postgres::Transaction<'_>, org: i64, agent_id:
         .collect())
 }
 
+/// STUB (red).
+#[logged]
+pub async fn set_org_references_only(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor, f: &FeedRef, on: bool) -> Result<OrgReferencesOnly> {
+    let _ = (e, org, by, f, on);
+    Ok(OrgReferencesOnly { was: false, now: false, affected: Vec::new() })
+}
+
 /// The recheck at delivery, per row, with the agent's right as the digest pass read it once for the whole pass
 /// (K54 completion, lead m56fe91f19cc8; the pass ends a lost right's subscriptions after its commit, never here).
 /// Post: the holder's right and the agent's subscription stand (a weak link cannot hold a subscription, design 6.3,
@@ -2742,6 +2759,8 @@ mod outbox_tests;
 mod flags_outbox_tests;
 #[cfg(test)]
 mod flags_subscribe_tests;
+#[cfg(test)]
+mod flags_org_tests;
 #[cfg(test)]
 mod k54_tests;
 #[cfg(test)]
