@@ -499,7 +499,8 @@ export function AddAccountDialog({ provider, onAdded, close, cliVersion }: {
         <h4>Import a profile folder</h4>
         <p className="dim">Adopt an existing isolated Antigravity folder containing <code>.gemini/antigravity-cli/antigravity-oauth-token</code>. Must be signed in as a different Google account from your default.</p>
         <label>Profile folder<input data-streamer-field="path" aria-label="Profile folder" value={path} disabled={busy} onChange={e => setPath(e.target.value)} /></label>
-        <label className="account-copy-check"><input type="checkbox" checked={copyCreds} disabled={busy} onChange={e => setCopyCreds(e.target.checked)} /> Copy credentials into Orgtree's profiles folder</label>
+        {/* the shared settings checkbox row, like "Fall back to Claude API-key accounts" (USER 2026-12-18 m970c4d4ba6f5) */}
+        <SetToggle label="Copy credentials into Orgtree's profiles folder" checked={copyCreds} disabled={busy} onChange={setCopyCreds} />
         <div className="account-management">
           <button disabled={busy} onClick={() => { void browse() }}>Browse...</button>
           <button disabled={busy || !path.trim()} onClick={() => { void create('imported') }}>Import folder</button>
