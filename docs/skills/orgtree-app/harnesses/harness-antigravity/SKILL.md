@@ -24,6 +24,8 @@ When an Antigravity turn's latest delivered input (original prompt or last deliv
 
 When a mid-turn Antigravity step aborts with `INVALID_ARGUMENT` (code 400) without qualifying as a soft end-of-turn or an input-length refusal, Orgtree closes the errored `agy` process gracefully-first (writing a durable graceful-exit or forced-kill record in `codex-kills.log`), keeps held project slot leases and ack-mode mail queue items intact across the recovery, and queues at most one automatic resume per original turn on the same conversation with a short note advising flat `orgtree_work` evidence calls. A second `INVALID_ARGUMENT` (400) on the resumed turn, or any failure to durably record or wake the resume, escalates terminally to the superior and releases project holdings as usual. Other lanes are untouched.
 
+The Antigravity CLI sometimes shows an API error as the turn's last answer instead of failing the request, `⚠ <STATUS> (code <NNN>): <message>`, and then reports a normal end of turn. Orgtree ends such a turn with that error, never as a clean finish. `NOT_FOUND` (code 404) gets the same single automatic resume on the same conversation as the 400 above (its note names the 404 and leaves out the evidence advice); every other status is an ordinary turn error with no automatic resume. The CLI writes its own log, with the failing request, under the sign-in's `.gemini/antigravity-cli/log` folder: the user's home for the main sign-in, the account's profile folder under Orgtree's app data for a registered one.
+
 ## Information and timing
 
 Argon and Carbon offer low, medium and high effort. The saved choice reaches `agy` as
