@@ -117,7 +117,13 @@ async fn pending_rows_are_paged_by_agent_and_read_newest_first() {
     assert_eq!(upto[0].feed, build());
 
     // taking up to the second row leaves the third pending
-    assert_eq!(take_feed(&tx, w.org, front, &build(), rows[1]).await.unwrap(), vec![(rows[0], true), (rows[1], true)], "what it took, by id");
+    // front has read post 1 meanwhile (its marks): take_feed says so for that row
+    tx.execute("INSERT INTO ot.hub_feed_marks (feed_id, agent_id, lo, hi) SELECT feed_id, $2, 1, 1 FROM ot.hub_feed_deliveries WHERE id = $1", &[&rows[0], &front]).await.unwrap();
+    assert_eq!(
+        take_feed(&tx, w.org, front, &build(), rows[1]).await.unwrap(),
+        vec![Taken { id: rows[0], wake: true, read: true }, Taken { id: rows[1], wake: true, read: false }],
+        "what it took, by id, and whether each post was read"
+    );
     let pf = pending_feeds(&tx, w.org, front).await.unwrap();
     assert_eq!((pf[0].count, pf[0].wakes), (1, false), "only the quiet own post is left");
     let scout_rows = pending_feeds(&tx, w.org, scout).await.unwrap();

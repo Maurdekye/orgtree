@@ -259,15 +259,15 @@ pub(crate) struct Counted {
 /// taken rows beyond the loaded ones are only counted, without a recheck, as before; a row the recheck dropped is
 /// taken and not counted. The read's summary (`PendingFeed::count`, `wakes`) decides nothing.
 #[nolog]
-pub(crate) fn counts(loaded: &[Loaded], taken: &[(i64, bool)]) -> Counted {
-    let took: std::collections::HashSet<i64> = taken.iter().map(|t| t.0).collect();
+pub(crate) fn counts(loaded: &[Loaded], taken: &[crate::domain::hub_feeds::Taken]) -> Counted {
+    let took: std::collections::HashSet<i64> = taken.iter().map(|t| t.id).collect();
     let read: std::collections::HashSet<i64> = loaded.iter().map(|l| l.id).collect();
     let shown: Vec<&Loaded> = loaded.iter().filter(|l| l.kept && took.contains(&l.id)).collect();
-    let beyond: Vec<&(i64, bool)> = taken.iter().filter(|t| !read.contains(&t.0)).collect();
+    let beyond: Vec<&crate::domain::hub_feeds::Taken> = taken.iter().filter(|t| !read.contains(&t.id)).collect();
     Counted {
         kept: shown.iter().map(|l| l.id).collect(),
         total: (shown.len() + beyond.len()) as u64,
-        wakes: shown.iter().any(|l| l.wake) || beyond.iter().any(|t| t.1),
+        wakes: shown.iter().any(|l| l.wake) || beyond.iter().any(|t| t.wake),
     }
 }
 

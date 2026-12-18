@@ -2183,12 +2183,20 @@ pub async fn pending_for_feed(tx: &tokio_postgres::Transaction<'_>, org: i64, ag
         .collect())
 }
 
+/// A row `take_feed` really took: its id, whether it wakes, and whether the agent has read its post (its marks).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Taken {
+    pub id: i64,
+    pub wake: bool,
+    pub read: bool,
+}
+
 /// Marks every pending row of that agent and feed up to `through_row` taken, without loading bodies, and returns
-/// the rows it really took (id, wake): a row an ending deleted or another pass took meanwhile is not among them, and
-/// the digest counts only these (K54 completion, lead m56fe91f19cc8). The rows are locked by ascending id, the order
-/// of `hub_feed_digests::forget`.
+/// the rows it really took: a row an ending deleted or another pass took meanwhile is not among them, and the digest
+/// counts only these (K54 completion, lead m56fe91f19cc8). The rows are locked by ascending id, the order of
+/// `hub_feed_digests::forget`.
 #[logged]
-pub async fn take_feed(tx: &tokio_postgres::Transaction<'_>, org: i64, agent_id: i64, f: &FeedRef, through_row: i64) -> Result<Vec<(i64, bool)>> {
+pub async fn take_feed(tx: &tokio_postgres::Transaction<'_>, org: i64, agent_id: i64, f: &FeedRef, through_row: i64) -> Result<Vec<Taken>> {
     let Some(feed) = feed_row(tx, org, f).await? else {
         return Ok(Vec::new());
     };
@@ -2204,7 +2212,8 @@ pub async fn take_feed(tx: &tokio_postgres::Transaction<'_>, org: i64, agent_id:
         )
         .await?
         .iter()
-        .map(|r| (r.get(0), r.get(1)))
+        // RED: whether the post was read is not asked yet
+        .map(|r| Taken { id: r.get(0), wake: r.get(1), read: false })
         .collect())
 }
 
