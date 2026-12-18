@@ -348,7 +348,7 @@ async fn e6_poll_frame_forwards_reactions_when_present_and_omits_when_absent() {
 async fn e6_poll_frame_forwards_feeds_when_present_and_omits_when_absent() {
     let f = fake(&["poll", "stream", "threads", "feeds"]).await;
     let mut c = Carrier::with_time_div(600);
-    let feeds = json!({ "ann.fake": { "e2e-news": "3" } });
+    let feeds = json!({ "ann.fake": "N2" });
     let ask_feeds = json!({ "threads": { "ann.fake": "7" }, "feeds": feeds.clone() });
     let (s, _) = answer(
         tokio::time::timeout(Duration::from_secs(5), c.poll(&f.addr, "ann.fake:secret", 0, Some(&ask_feeds)))

@@ -431,18 +431,20 @@ impl Carrier {
         self.next_id += 1;
         let id = self.next_id;
         let mut frame = json!({ "type": "poll", "id": id, "body": { "wait": wait, "client_kinds": true } });
-        // A poll that asks for thread news (Mail hub 2.7.0; USER 2026-12-03 m3bdf028e3871): the frame's body carries
-        // the `threads` map the HTTP poll's body does. `client_kinds: true` (Mail hub 2.8.0) opts into canonical
-        // kinds on reads while older hubs ignore the key.
-        // [verified: mail hub hub/src/api/stream.rs, the poll frame reads `body.threads` and `body.client_kinds`]
-        if let Some(threads) = ask.and_then(|a| a.get("threads")) {
-            frame["body"]["threads"] = threads.clone();
-        }
-        if let Some(reactions) = ask.and_then(|a| a.get("reactions")) {
-            frame["body"]["reactions"] = reactions.clone();
-        }
-        if let Some(cancels) = ask.and_then(|a| a.get("cancels")) {
-            frame["body"]["cancels"] = cancels.clone();
+        // The frame's body carries every key of the HTTP poll's body (`ask`): `threads` (Mail hub 2.7.0; USER
+        // 2026-12-03 m3bdf028e3871), `reactions`, `cancels` and `feeds` (Mail hub 2.11.0) today. One loop, so the
+        // stream can't fall behind the HTTP body again: it once left `feeds` out and a subscribed org never heard a
+        // post over the stream (`stream_tests::e6_poll_frame_forwards_feeds_when_present_and_omits_when_absent`).
+        // The frame's own keys stay. `client_kinds: true` (Mail hub 2.8.0) opts into canonical kinds on reads while
+        // older hubs ignore the key.
+        // [verified: mail hub hub/src/api/stream.rs, the poll frame reads `body.threads`, `body.feeds` and
+        // `body.client_kinds`]
+        if let (Some(ask), Some(body)) = (ask.and_then(|a| a.as_object()), frame["body"].as_object_mut()) {
+            for (key, value) in ask {
+                if !body.contains_key(key) {
+                    body.insert(key.clone(), value.clone());
+                }
+            }
         }
         let deadline = Duration::from_secs(wait) + ANSWER_SLACK;
         let outcome = {
