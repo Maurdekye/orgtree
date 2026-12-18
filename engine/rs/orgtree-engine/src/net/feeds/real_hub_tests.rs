@@ -171,6 +171,7 @@ impl RealHub {
 
 /// Another account on the hub, registered over plain HTTP the way any client registers.
 struct Account {
+    slug: String,
     auth: String,
 }
 
@@ -182,7 +183,7 @@ impl Account {
         let auth = format!("{slug}:{id}");
         let (s, v) = hub.call(&auth, "POST", "/api/register", Some(json!({ "slug": slug, "org_name": name, "username": name }))).await;
         assert!((200..300).contains(&s), "{slug} could not register: HTTP {s} {v}");
-        Account { auth }
+        Account { slug, auth }
     }
 }
 
@@ -198,6 +199,59 @@ async fn tool(e: &Arc<Engine>, who: &Caller, name: &str, args: Value) -> Value {
     println!("[{} {name}] {args}\n{text}\n", who.name);
     assert!(ok, "{} {name} {args} was refused: {text}", who.name);
     serde_json::Deserializer::from_str(&text).into_iter::<Value>().next().and_then(Result::ok).unwrap_or(Value::Null)
+}
+
+/// One tool call that must be refused; its text.
+#[nolog]
+async fn refused(e: &Arc<Engine>, who: &Caller, name: &str, args: Value) -> String {
+    let (ok, text) = crate::tools::call_tool(e, who, name, &args, None).await;
+    println!("[{} {name}] {args}\n{text}\n", who.name);
+    assert!(!ok, "{} {name} {args} was answered: {text}", who.name);
+    text
+}
+
+/// The hub's own subscribers of the scenario's feed, as `bob` sees them: how often the org appears, and the count.
+#[nolog]
+async fn hub_subscribers(hub: &RealHub, bob: &Account, us: &str) -> (usize, Value) {
+    let (s, v) = hub.call(&bob.auth, "GET", &format!("/api/feeds/subscribers?feed_id={SLUG}"), None).await;
+    assert_eq!(s, 200, "the subscribers of {SLUG}: {v}");
+    (v["items"].as_array().map(|a| a.iter().filter(|i| i["from"] == json!(us)).count()).unwrap_or(0), v["count"].clone())
+}
+
+/// The scenario's feed as `bob` reads it on the hub: its posts.
+#[nolog]
+async fn hub_posts(hub: &RealHub, bob: &Account) -> Vec<Value> {
+    let (s, v) = hub.call(&bob.auth, "POST", "/api/feeds/read", Some(json!({ "feed_id": SLUG, "limit": 64 }))).await;
+    assert_eq!(s, 200, "bob reads {SLUG}: {v}");
+    v["posts"].as_array().cloned().unwrap_or_default()
+}
+
+/// A post of a tool's read answer by id.
+#[nolog]
+fn post_in(page: &Value, id: &str) -> Value {
+    page["posts"].as_array().and_then(|ps| ps.iter().find(|p| p["id"] == json!(id))).cloned().unwrap_or_else(|| panic!("{id} is not on the page: {page}"))
+}
+
+/// The row of `post_id` the engine stored, waited for (the poll, then the drain).
+#[nolog]
+async fn stored(w: &World, hub: &RealHub, post_id: &str) -> i64 {
+    let began = Instant::now();
+    loop {
+        let r = w
+            .c
+            .query_opt(
+                "SELECT p.id FROM ot.hub_feed_posts p JOIN ot.hub_feeds f ON f.id = p.feed_id WHERE f.org_id = $1 AND p.post_id = $2",
+                &[&w.org, &post_id],
+            )
+            .await
+            .unwrap();
+        if let Some(r) = r {
+            println!("[engine] {post_id} stored after {} ms", began.elapsed().as_millis());
+            return r.get(0);
+        }
+        assert!(began.elapsed() < Duration::from_secs(120), "the engine did not store {post_id} in 120 s{}", hub.logs());
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
 }
 
 /// The org's hub list holds the real hub, and the engine's own net path connects it: registration, the features
@@ -259,6 +313,10 @@ async fn the_engine_meets_the_real_hub() {
         (json!(us), json!("front"), json!("First post from the engine"), json!(true)),
         "the org's own post, by its agent, read: {mine}"
     );
+    // the card's other feed key in metadata (lead m5dc0d57601e8): an agent that isn't subscribed asks for its unread
+    // posts with its post, and the answer carries them (none: the agent has read the feed)
+    let second = tool(&w.e, &front, "orgtree_message", json!({ "metadata": { "to": feed, "return_unread": true }, "body": "Second post, asking for what I haven't read" })).await;
+    assert_eq!((second["created"].clone(), second["posts"].clone()), (json!(false), json!([])), "the unread posts come with the post: {second}");
 
     // 3. the holder subscribes; the hub itself, asked by another account, shows the org's one subscription
     println!("== step 3");
@@ -284,23 +342,7 @@ async fn the_engine_meets_the_real_hub() {
     let (s, posted) = hub.call(&bob.auth, "POST", "/api/feeds/send", Some(json!({ "feed_id": SLUG, "op": "bob-1", "body": "Hello from another account" }))).await;
     assert_eq!(s, 200, "another account's post: {posted}");
     let theirs = posted["post_id"].as_str().unwrap_or_else(|| panic!("no post_id: {posted}")).to_string();
-    let began = Instant::now();
-    let row: i64 = loop {
-        let r = w
-            .c
-            .query_opt(
-                "SELECT p.id FROM ot.hub_feed_posts p JOIN ot.hub_feeds f ON f.id = p.feed_id WHERE f.org_id = $1 AND p.post_id = $2",
-                &[&w.org, &theirs],
-            )
-            .await
-            .unwrap();
-        if let Some(r) = r {
-            break r.get(0);
-        }
-        assert!(began.elapsed() < Duration::from_secs(120), "the engine did not store {theirs} in 120 s{}", hub.logs());
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    };
-    println!("[engine] {theirs} stored after {} ms", began.elapsed().as_millis());
+    let row = stored(&w, &hub, &theirs).await;
     let delivery = w
         .c
         .query_opt("SELECT why, wake FROM ot.hub_feed_deliveries WHERE post_row = $1 AND agent_id = $2", &[&row, &w.ids["front"]])
@@ -336,6 +378,160 @@ async fn the_engine_meets_the_real_hub() {
     assert_eq!((listed["feeds"][0]["mode"].clone(), listed["feeds"][0]["unread"].clone()), (json!("wakeful"), json!(0)), "{listed}");
 
     println!("== steps 1 to 4 passed");
+
+    // 5. a weak link inspects and posts, but can't subscribe; another account's reply to its post reaches it while
+    //    the org is subscribed (design 6.2, the delivery outbox's `why` 'reply')
+    println!("== step 5");
+    let scout = caller(&w, "scout");
+    let seen = tool(&w.e, &scout, "orgtree_feed", json!({ "action": "read", "feed": feed })).await;
+    post_in(&seen, &theirs);
+    let said = tool(&w.e, &scout, "orgtree_message", json!({ "metadata": { "to": feed }, "body": "A weak link's post" })).await;
+    let weak_post = said["post"].as_str().unwrap_or_else(|| panic!("no post id: {said}")).to_string();
+    let no = refused(&w.e, &scout, "orgtree_feed", json!({ "action": "subscribe", "feed": feed })).await;
+    assert!(no.contains("holder"), "the refusal names what it takes: {no}");
+    let (s, reply) = hub
+        .call(&bob.auth, "POST", "/api/feeds/send", Some(json!({ "feed_id": SLUG, "op": "bob-2", "body": "A reply to the weak link", "reply_to": weak_post })))
+        .await;
+    assert_eq!(s, 200, "another account's reply: {reply}");
+    let reply_id = reply["post_id"].as_str().unwrap_or_else(|| panic!("no post_id: {reply}")).to_string();
+    let reply_row = stored(&w, &hub, &reply_id).await;
+    let to_scout = w
+        .c
+        .query_opt("SELECT why FROM ot.hub_feed_deliveries WHERE post_row = $1 AND agent_id = $2", &[&reply_row, &w.ids["scout"]])
+        .await
+        .unwrap()
+        .map(|r| r.get::<_, String>(0));
+    assert_eq!(to_scout.as_deref(), Some("reply"), "the reply to the weak link's post reaches it");
+
+    // 6. a file post and the fetch of its file (by the agent and by another account); a long text and its whole body
+    println!("== step 6");
+    let folder = w.e.cfg.scratch_root("feeds-r").join("front");
+    std::fs::create_dir_all(&folder).unwrap();
+    let content = "a file from the engine\nsecond line\n".repeat(40);
+    let local = folder.join("e2e-notes.txt");
+    std::fs::write(&local, &content).unwrap();
+    let with_file = tool(
+        &w.e,
+        &front,
+        "orgtree_message",
+        json!({ "metadata": { "to": feed, "attachments": [local.to_string_lossy()] }, "body": "A post with a file" }),
+    )
+    .await;
+    let file_post = with_file["post"].as_str().unwrap_or_else(|| panic!("no post id: {with_file}")).to_string();
+    let page = tool(&w.e, &front, "orgtree_feed", json!({ "action": "read", "feed": feed })).await;
+    let fp = post_in(&page, &file_post);
+    assert_eq!((fp["files"][0]["name"].clone(), fp["files"][0]["bytes"].clone()), (json!("e2e-notes.txt"), json!(content.len())), "{fp}");
+    let file_id = fp["files"][0]["id"].as_str().unwrap_or_else(|| panic!("no file id: {fp}")).to_string();
+    let fetched = tool(&w.e, &front, "orgtree_feed", json!({ "action": "fetch", "feed": feed, "post": file_post, "file": file_id })).await;
+    let copy = fetched["path"].as_str().unwrap_or_else(|| panic!("no path: {fetched}")).to_string();
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), content, "the fetched copy holds the file's bytes");
+    let got = http()
+        .get(format!("{}/api/feeds/files/{file_id}?hub_id={}&feed_id={SLUG}", hub.url, hub.hub_id))
+        .header("X-Org-Auth", &bob.auth)
+        .send()
+        .await
+        .unwrap();
+    let status = got.status().as_u16();
+    let bytes = got.bytes().await.unwrap_or_default();
+    println!("[hub] GET /api/feeds/files/{file_id} as {} -> {status}, {} bytes", bob.slug, bytes.len());
+    assert_eq!((status, bytes.as_ref()), (200, content.as_bytes()), "another account downloads the same bytes");
+    let long: String = (0..2600).map(|i| format!("line {i:05} of a long text from the engine\n")).collect();
+    assert!(long.len() > 64 * 1024, "the text is long enough to go as a body_part: {}", long.len());
+    let said = tool(&w.e, &front, "orgtree_message", json!({ "metadata": { "to": feed }, "body": long })).await;
+    let long_post = said["post"].as_str().unwrap_or_else(|| panic!("no post id: {said}")).to_string();
+    let page = tool(&w.e, &front, "orgtree_feed", json!({ "action": "read", "feed": feed, "limit": 1 })).await;
+    let lp = post_in(&page, &long_post);
+    assert_eq!(lp["body_bytes"], json!(long.len()), "the hub gives a preview and the whole size: {}", lp["body_bytes"]);
+    let whole = tool(&w.e, &front, "orgtree_feed", json!({ "action": "fetch", "feed": feed, "post": long_post })).await;
+    let path = whole["path"].as_str().unwrap_or_else(|| panic!("no path: {whole}")).to_string();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), long, "the whole text, saved");
+
+    // 7. a reaction; withdrawing an own post; the name
+    println!("== step 7");
+    tool(&w.e, &front, "orgtree_react", json!({ "feed": feed, "message_id": theirs, "emoji": "👍" })).await;
+    let posts = hub_posts(&hub, &bob).await;
+    let reacted = posts.iter().find(|p| p["id"] == json!(theirs)).cloned().unwrap_or_else(|| panic!("{theirs} is not in bob's read"));
+    let thumbs = reacted["reactions"].as_array().and_then(|rs| rs.iter().find(|r| r["emoji"] == json!("👍"))).cloned();
+    assert_eq!(thumbs.as_ref().map(|r| r["count"].clone()), Some(json!(1)), "the hub holds the reaction: {reacted}");
+    tool(&w.e, &front, "orgtree_feed", json!({ "action": "remove", "feed": feed, "post": first })).await;
+    let posts = hub_posts(&hub, &bob).await;
+    assert!(
+        !posts.iter().any(|p| p["id"] == json!(first) && p["body"] == json!("First post from the engine")),
+        "the withdrawn post's text is gone on the hub: {posts:?}"
+    );
+    let page = tool(&w.e, &front, "orgtree_feed", json!({ "action": "read", "feed": feed, "limit": 64 })).await;
+    assert_eq!(post_in(&page, &first)["removed"], json!(true), "the engine shows it removed");
+    let named = tool(&w.e, &front, "orgtree_feed", json!({ "action": "name", "feed": feed, "name": "E2E news" })).await;
+    assert_eq!(named["name"], json!("E2E news"), "{named}");
+    let (s, head) = hub.call(&bob.auth, "GET", &format!("/api/feeds/resolve?feed_id={SLUG}"), None).await;
+    assert_eq!((s, head["feed"]["name"].clone()), (200, json!("E2E news")), "the hub holds the name: {head}");
+
+    // 8. unsubscribe: the org's one subscription on the hub ends with its last subscribed agent
+    println!("== step 8");
+    w.grant("boss", "@extern").await;
+    let boss = caller(&w, "boss");
+    tool(&w.e, &boss, "orgtree_feed", json!({ "action": "subscribe", "feed": feed, "limit": 0 })).await;
+    tool(&w.e, &front, "orgtree_feed", json!({ "action": "unsubscribe", "feed": feed })).await;
+    let (ours, count) = hub_subscribers(&hub, &bob, &us).await;
+    assert_eq!((ours, count), (1, json!(1)), "another agent is still subscribed: the org stays");
+    tool(&w.e, &boss, "orgtree_feed", json!({ "action": "unsubscribe", "feed": feed })).await;
+    let began = Instant::now();
+    loop {
+        let (ours, count) = hub_subscribers(&hub, &bob, &us).await;
+        let on: bool = w
+            .c
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM ot.hub_feed_org_subs o JOIN ot.hub_feeds f ON f.id = o.feed_id WHERE f.org_id = $1 AND f.slug = $2 AND o.state = 'on')",
+                &[&w.org, &SLUG],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if ours == 0 && !on {
+            assert_eq!(count, json!(0), "nobody is subscribed now");
+            break;
+        }
+        assert!(began.elapsed() < Duration::from_secs(30), "the org is still subscribed on the hub 30 s after its last agent left");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+
+    // 9. the desktop's routes for the Feeds tab, on the same data
+    println!("== step 9");
+    use axum::extract::{Path as P, Query, State};
+    let q = |post: Option<&str>| crate::http::hub_feeds::FeedQuery {
+        hub: "h1".into(),
+        feed: SLUG.into(),
+        cursor: None,
+        limit: Some(64),
+        post: post.map(str::to_string),
+        file: None,
+        revision: None,
+    };
+    let list = crate::http::hub_feeds::list(State(w.e.clone()), P("feeds-r".to_string())).await.unwrap().0;
+    println!("[desktop] list {list}");
+    let row = list["feeds"].as_array().and_then(|r| r.iter().find(|f| f["slug"] == json!(SLUG))).cloned().unwrap_or_else(|| panic!("{SLUG} is not in the tab: {list}"));
+    assert_eq!(
+        (row["ref"].clone(), row["name"].clone(), row["hub_id"].clone(), row["subscribed"].clone(), row["org_subscribed"].clone()),
+        (json!(feed), json!("E2E news"), json!(hub.hub_id), json!(0), json!(false)),
+        "{row}"
+    );
+    assert!(list["hubs"].as_array().is_some_and(|h| h.iter().any(|h| h["hub"] == json!("h1") && h["feeds"] == json!(true))), "{list}");
+    let posts = crate::http::hub_feeds::posts(State(w.e.clone()), P("feeds-r".to_string()), Query(q(None))).await.unwrap().0;
+    println!("[desktop] posts {posts}");
+    let view = |id: &str| posts["posts"].as_array().and_then(|ps| ps.iter().find(|p| p["id"] == json!(id))).cloned().unwrap_or_else(|| panic!("{id} is not in the tab's posts"));
+    assert_eq!((view(&theirs)["sender"].clone(), view(&theirs)["ours"].clone()), (json!(bob.slug), json!(false)));
+    assert_eq!((view(&file_post)["ours"].clone(), view(&file_post)["agent"].clone()), (json!(true), json!("front")));
+    assert_eq!(view(&first)["removed"], json!(true));
+    assert_eq!(view(&long_post)["body_bytes"], json!(long.len().to_string()));
+    assert_eq!(view(&reply_id)["reply_to"]["id"], json!(weak_post));
+    let body = crate::http::hub_feeds::body(State(w.e.clone()), P("feeds-r".to_string()), Query(q(Some(&long_post)))).await.unwrap();
+    let body = axum::body::to_bytes(body.into_body(), 1 << 20).await.unwrap();
+    assert_eq!(body.as_ref(), long.as_bytes(), "the tab's whole text of the long post");
+    let subs = crate::http::hub_feeds::subscribers(State(w.e.clone()), P("feeds-r".to_string()), Query(q(None))).await.unwrap().0;
+    println!("[desktop] subscribers {subs}");
+    assert_eq!((subs["count"].clone(), subs["items"].clone()), (json!(0), json!([])), "the hub's page: nobody subscribed after step 8");
+
+    println!("== steps 5 to 9 passed");
     w.e.shutdown.cancel();
     tokio::time::sleep(Duration::from_millis(500)).await;
     hub.stop().await;
