@@ -893,8 +893,9 @@ async fn unread_of(s: &Scene, who: &Caller) -> i64 {
     }
 }
 
-/// 10. (K55) a quiet subscription that a mention of the org still wakes: another account names the org's address as
-///     the hub gives it, in other letter case (K57.4); the row wakes, and the digest's head line says why.
+/// 10. (K55) a quiet subscription that a mention of the org still wakes: a plain post makes a quiet digest; then
+///     another account names the org's address as the hub gives it, in other letter case (K57.4); the row wakes, the
+///     same digest turns waking, and its head line says why.
 #[nolog]
 async fn step10(s: &Scene) {
     println!("== step 10");
@@ -908,17 +909,21 @@ async fn step10(s: &Scene) {
     );
     assert_eq!(sub["delivery"], json!("passive; a mention of your org or a reply to its posts still wakes you"), "{sub}");
     assert!(text.contains("Subscribed, passive; a mention of your org or a reply to its posts still wakes you."), "{text}");
+    // a plain post first: it wakes nobody, and its digest is a quiet notice (front's earlier digests went with step 8's
+    // unsubscribe, so this one is new)
     let before = last_feed_mail(w, "front").await;
-    let (id, row) = bob_says(s, "bob-10", &format!("Please look, @net:{}", s.us.to_uppercase()), None).await;
+    let (plain, row) = bob_says(s, "bob-10a", "A plain post", None).await;
+    assert_eq!(row_of(w, row, "front").await, Some(Row { wake: false, mention: false, reply_to: None, held: false }), "front's row of the plain post");
+    let (quiet, notice, _) = digest_with(s, "front", &plain).await;
+    assert!(quiet > before && notice, "a new digest of a post that wakes nobody is a quiet notice");
+    // the mention joins that waiting digest, and the digest turns waking (K55: a reference turns a quiet digest waking)
+    let (id, row) = bob_says(s, "bob-10b", &format!("Please look, @net:{}", s.us.to_uppercase()), None).await;
     assert_eq!(row_of(w, row, "front").await, Some(Row { wake: true, mention: true, reply_to: None, held: false }), "front's row of the mention");
     let (mail, notice, body) = digest_with(s, "front", &id).await;
+    assert_eq!((mail, notice), (quiet, false), "the mention extends the same mail, which now wakes");
+    assert!(body.contains(&plain), "the plain post stays in it: {body}");
     let head = head_of(&body, &id);
     assert!(head.ends_with(" · mentions your org"), "the head line says why: {head}");
-    if mail > before {
-        assert!(!notice, "a new digest of a post that wakes is no notice");
-    } else {
-        println!("[engine] the mention extended front's waiting digest {mail}");
-    }
 }
 
 /// 11. a reply to the org's own post wakes the quiet subscription too; then `wake_on_reference=false` alone changes
