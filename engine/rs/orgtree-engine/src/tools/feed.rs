@@ -701,10 +701,28 @@ pub(crate) async fn run_as_user(engine: &Arc<Engine>, org: &Arc<crate::orgs::Org
     }
 }
 
-/// `list`'s `hubs_without_feeds`: each of the org's hubs whose feeds the page can't hold.
+/// `list`'s `hubs_without_feeds`: each of the org's saved hubs whose feeds the page can't hold, named as refusals
+/// name it (`label`) and with why, in the words `net::feeds::hub` refuses with (4.14.0-alpha.1 finding, lead
+/// m1e89bb4301cc). A hub whose feeds the page holds under another of its saved addresses is not named.
 #[nolog]
-fn hubs_without_feeds(sup: &[HubSupport], _label: &dyn Fn(&str) -> String) -> Vec<Value> {
-    sup.iter().filter(|h| h.feeds != Some(true)).map(|h| json!({"hub": h.hub, "why": h.why})).collect()
+fn hubs_without_feeds(sup: &[HubSupport], label: &dyn Fn(&str) -> String) -> Vec<Value> {
+    let served = feeds::feeds_hubs(sup);
+    sup.iter()
+        .filter(|h| {
+            let k = h.hub_id.as_deref().map(feeds::hub_key);
+            !served.iter().any(|s| s.hub == h.hub || (k.is_some() && s.hub_id.as_deref().map(feeds::hub_key) == k))
+        })
+        .filter_map(|h| {
+            let why = match (&h.why, h.feeds, &h.hub_id) {
+                (Some(w), _, _) => w.clone(),
+                (None, Some(false), _) => "has no feeds: feeds need Mail hub 2.11.0 or later".to_string(),
+                (None, Some(true), None) => "did not report its id, which feeds need".to_string(),
+                (None, None, _) => "its features could not be read".to_string(),
+                (None, Some(true), Some(_)) => return None,
+            };
+            Some(json!({"hub": h.hub, "name": label(&h.hub), "why": why}))
+        })
+        .collect()
 }
 
 /// `fetch` without `file`: the whole text of a long post (P1), saved into the agent's own folder as

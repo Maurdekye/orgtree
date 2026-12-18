@@ -36,7 +36,7 @@ A mention of a feed in mail or a post is a pointer only: it gives no right, and 
 
 | Action | What it does | Fields |
 |---|---|---|
-| `list` | The feeds on the org's hubs that you may use, each with your mode (off, inspected, subscribed wakefully or quietly) and your unread count. | `q` (a prefix of the slug or the display name), `cursor` (`next` of the earlier page), `limit` (rows, 50 by default, up to 100) |
+| `list` | The feeds on the org's hubs that you may use, each with your mode (off, inspected, subscribed wakefully or quietly) and your unread count. A hub whose feeds it can't show is in `hubs_without_feeds`, with its name and why (an older hub, one not connected now). | `q` (a prefix of the slug or the display name), `cursor` (`next` of the earlier page), `limit` (rows, 50 by default, up to 100) |
 | `read` | The feed's posts, a page at a time, newest page first and oldest first inside a page. | `feed`, `cursor`, `unread_only` (default false), `limit`, `ours` |
 | `fetch` | Saves one post's file into your folder, or, without `file`, the whole text of a long post. | `feed`, `post`, `file` |
 | `subscribe` | Subscribe: new posts reach you from now on. Answers like `read`. Calling it again with the other `wake` changes only the wake choice. | `feed`, `unread_only` (default true), `limit` (0 returns no posts), `wake` (default true) |
