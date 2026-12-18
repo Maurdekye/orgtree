@@ -2337,6 +2337,80 @@ mod hire_by_account_tests {
     }
 }
 
+/// Gemini Helium (USER 2026-12-18 m9f848c4ef116, m95b52e782358 "light hydrogen tier model. it likely replaces
+/// hydrogen, but dont replace it yet. only wben listed"): a light conditional tier, offered only while the account's
+/// `agy models` lists its exact id `gemini-helium` (measured on google-1, agy 1.5.32, 2026-12-18: no version part),
+/// Hydrogen's levels, seat and published price; Hydrogen stays always offered and current.
+#[cfg(test)]
+mod helium_tests {
+    use super::*;
+
+    fn ids(v: &[&str]) -> Vec<String> { v.iter().map(|s| s.to_string()).collect() }
+
+    /// The google-1 list as `agy models` printed it, 2026-12-18 17:58Z.
+    const MEASURED: &[&str] = &["gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-4-neon-medium", "gemini-4-neon-low",
+        "gemini-4-carbon-medium", "gemini-4-carbon-high", "gemini-4-carbon-low", "gemini-helium-high", "gemini-helium-xhigh",
+        "gemini-helium-medium", "gemini-helium-low", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh",
+        "gemini-4-hydrogen-medium", "gemini-4-hydrogen-low", "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator",
+        "claude-opus-5-5-low", "claude-opus-5-5-medium", "claude-opus-5-5-high", "claude-sonnet-5-5-low",
+        "claude-sonnet-5-5-medium", "claude-sonnet-5-5-high"];
+
+    #[test]
+    fn helium_is_a_light_conditional_gemini_tier_named_like_its_agy_label() {
+        let h = catalog::tier("helium").expect("Gemini Helium tier");
+        assert_eq!((h.provider, h.model, h.seat, h.conditional, h.legacy, h.live_effort), (catalog::GOOGLE, "gemini-helium", 1.0, true, false, false));
+        assert_eq!(h.seat, crate::openrouter::seat_for(1.5), "the input-price seat rule: $1.50, Hydrogen's");
+        assert_eq!(h.context, Some(1_048_576));
+        assert_eq!(h.letter, "E", "H is Hydrogen's in the Gemini family");
+        assert_eq!(catalog::display_name(h, None).as_deref(), Some("Gemini Helium"), "agy's own label, no version");
+        assert_eq!(catalog::model_for("helium", None), "gemini-helium");
+        assert_eq!(catalog::antigravity_pool("helium"), "gemini");
+        assert!(!catalog::cost_is_estimate("helium"), "Google publishes its price");
+        // Hydrogen is not replaced: still always offered and current
+        let hy = catalog::tier("hydrogen").unwrap();
+        assert!(!hy.conditional && !hy.legacy);
+    }
+
+    #[test]
+    fn helium_is_offered_only_while_agy_lists_its_exact_id() {
+        assert!(agy_offers("helium", &ids(MEASURED)));
+        assert!(!agy_offers("helium", &[]));
+        assert!(!agy_offers("helium", &ids(&["gemini-4-hydrogen-high", "gemini-4-neon-low"])));
+        assert!(!agy_offers("helium", &ids(&["gemini-heliumx-high", "gemini-4-helium-high", "claude-helium-high"])), "exact id only");
+        for id in ["gemini-helium", "gemini-helium-low", "gemini-helium-xhigh"] {
+            assert!(agy_offers("helium", &ids(&[id])), "{id}");
+        }
+        assert!(agy_offers("hydrogen", &[]), "Hydrogen stays offered regardless");
+    }
+
+    #[test]
+    fn helium_takes_hydrogens_levels_and_keeps_its_id() {
+        let state = State::default();
+        assert_eq!(effort_names(&state, "helium").unwrap(), ["low", "medium", "high", "xhigh"]);
+        assert_eq!(effort_names(&state, "helium"), effort_names(&state, "hydrogen"));
+        for (saved, sent) in [("minimal", "low"), ("low", "low"), ("medium", "medium"), ("high", "high"), ("xhigh", "xhigh"), ("max", "xhigh"), ("persistent", "xhigh")] {
+            assert_eq!(catalog::antigravity_effort("helium", saved), sent, "{saved}");
+        }
+        assert_eq!(catalog::antigravity_model("helium", "gemini-helium", "xhigh"), "gemini-helium", "the effort is a flag, not an id suffix");
+    }
+
+    #[test]
+    fn helium_turns_are_priced_at_its_published_rate() {
+        // $1.50 in, $7.50 out per million (Google, 2026-12-18); cached at the usual tenth (inferred)
+        let cost = crate::runtime::agy::request_cost("gemini-helium", 1_000_000, 1_000_000, 1_000_000);
+        assert!((cost - (1.50 + 0.15 + 7.50)).abs() < 1e-9, "{cost}");
+    }
+
+    #[test]
+    fn helium_is_listed_after_hydrogen_and_its_row_reaches_the_providers_payload() {
+        let names: Vec<_> = catalog::listed().iter().filter(|t| t.provider == catalog::GOOGLE).map(|t| t.tier).collect();
+        assert_eq!(&names[names.len() - 3..], &["flash", "hydrogen", "helium"]);
+        let rows = tier_rows(catalog::GOOGLE, false);
+        let row = rows.iter().find(|r| r["tier"] == "helium").expect("helium row");
+        assert_eq!((row["display_name"].as_str(), row["letter"].as_str(), row["seat"].as_f64()), (Some("Gemini Helium"), Some("E"), Some(1.0)));
+    }
+}
+
 #[cfg(test)]
 mod neon_tests {
     use super::*;
