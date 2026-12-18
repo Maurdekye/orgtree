@@ -71,7 +71,16 @@ pub fn org_switch_notice(feed: &str, references_only: bool) -> String {
 /// never waking it (lead m146a9e671249, carrier (b)); a notice that can't be written is logged and stops nothing.
 #[logged]
 pub async fn org_references_only(engine: &Arc<Engine>, org: i64, f: &FeedRef, now: bool, agents: &[i64]) {
-    let _ = (engine, org, f, now, agents);
+    if agents.is_empty() {
+        return;
+    }
+    let feed = hub_feeds::ref_text(engine, org, f).await;
+    let line = org_switch_notice(&feed, now);
+    for agent in agents {
+        if let Err(err) = crate::domain::mail::system_event(engine, org, *agent, &line, true, None).await {
+            tracing::warn!(org_id = org, agent_id = *agent, feed = %feed, error = %format!("{err:#}"), "feeds: the org switch's notice line was not written");
+        }
+    }
 }
 
 /// The feed's mention form and the agent's name, as the payloads carry them.
@@ -94,14 +103,6 @@ pub async fn subscribed(engine: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedR
 #[logged]
 pub async fn choices_changed(engine: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, c: &hub_feeds::Choices, org_references_only: bool) {
     subscribed(engine, org, agent_id, f, c, org_references_only).await;
-}
-
-/// After commit (`hub_feeds::set_org_references_only`): the user switched the org's value for the feed; `agents` are
-/// the live subscribers whose own references_only is off. C2's (interface 8.5): each gets one passive one-line
-/// system notice, no wake. A no-op until C2 lands it.
-#[logged]
-pub async fn org_references_only(engine: &Arc<Engine>, org: i64, f: &FeedRef, now: bool, agents: &[i64]) {
-    let _ = (engine, org, f, now, agents);
 }
 
 /// After commit: the agent's subscription ended. `why`: "agent" (it unsubscribed itself), "user" (the desktop or
