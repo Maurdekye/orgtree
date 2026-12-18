@@ -440,12 +440,23 @@ async fn digest_agent(engine: &std::sync::Arc<crate::engine::Engine>, org: i64, 
         return Ok(Some(Written { grown: vec![], wakes: false }));
     };
     let agent_name: String = a.get(0);
-    // K54 completion (lead m56fe91f19cc8): every pending row of the agent, locked by ascending id before anything
-    // else of feeds (the order of `forget` and the intake: rows by id, then mail by id). An ending that touches them
-    // waits for this commit and then deletes the digest written here; one that came first left them deleted, and
+    // K54 completion and K55 point 12 (lead m56fe91f19cc8, mad9982a32199, m1906606ab404; interface 8.4): the due
+    // feeds' rows up to their `through_row`, held ones included, locked by ascending id before anything else of feeds
+    // (the order of `forget` and the intake: rows by id, then mail by id); the pass works on exactly that set. Then
+    // only those feeds' waiting digests, by ascending id, so a turn's claim (SKIP LOCKED) skips nothing the pass
+    // leaves alone. Held rows no reference has reached stay unlocked. An ending that touches the locked rows waits
+    // for this commit and then deletes the digest written here; one that came first left them deleted, and
     // `take_feed` below takes only what is still here.
-    tx.execute("SELECT 1 FROM ot.hub_feed_deliveries WHERE org_id = $1 AND agent_id = $2 AND state = 'pending' ORDER BY id FOR UPDATE", &[&org, &agent])
+    let due = feeds::lock_due(&tx, org, agent).await?;
+    if !due.is_empty() {
+        let keys: Vec<String> = due.iter().map(|pf| digest_key(&pf.feed)).collect();
+        tx.execute(
+            "SELECT id FROM ot.mail WHERE org_id = $1 AND recipient_agent_id = $2 AND kind = 'feed' AND state = 'pending'
+                AND extra->'feed_digest'->>'key' = ANY($3) ORDER BY id FOR UPDATE",
+            &[&org, &agent, &keys],
+        )
         .await?;
+    }
     // the agent's right, read once for the whole pass (the tools seat's point (a)(i)). An agent without the holder's
     // right that still holds a subscription lost it (K37): its rows are taken, nothing is written, nobody is told or
     // woken, and its subscriptions end after commit in a transaction of their own, so no `forget` ever runs inside
@@ -458,7 +469,7 @@ async fn digest_agent(engine: &std::sync::Arc<crate::engine::Engine>, org: i64, 
         && tx.query_opt("SELECT 1 FROM ot.hub_feed_agent_subs WHERE org_id = $1 AND agent_id = $2 AND ended_at IS NULL LIMIT 1", &[&org, &agent]).await?.is_some();
     let writes = right.is_some() && !lost;
     let mut out = Written { grown: vec![], wakes: false };
-    for pf in feeds::pending_feeds(&tx, org, agent).await? {
+    for pf in due {
         if !writes {
             feeds::take_feed(&tx, org, agent, &pf.feed, pf.through_row).await?;
             continue;
@@ -473,6 +484,16 @@ async fn digest_agent(engine: &std::sync::Arc<crate::engine::Engine>, org: i64, 
                 checked.push(d);
             }
         }
+        // a held row among the rows this pass takes, loaded or not (lead md241d806598f: a catch-up page after leaving
+        // the mode can push every held row out of the 32 loaded): the agent is references only, or has just left it
+        let had_held: bool = tx
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM ot.hub_feed_deliveries d JOIN ot.hub_feeds f ON f.id = d.feed_id
+                  WHERE f.org_id = $1 AND f.hub = $3 AND f.slug = $4 AND d.agent_id = $2 AND d.state = 'pending' AND d.held AND d.id <= $5)",
+                &[&org, &agent, &pf.feed.hub, &pf.feed.slug, &pf.through_row],
+            )
+            .await?
+            .get(0);
         let taken = feeds::take_feed(&tx, org, agent, &pf.feed, pf.through_row).await?;
         let c = counts(&loaded, &taken);
         let kept: Vec<feeds::Delivery> = checked.into_iter().filter(|d| c.kept.contains(&d.id)).collect();
@@ -490,8 +511,18 @@ async fn digest_agent(engine: &std::sync::Arc<crate::engine::Engine>, org: i64, 
                 &[&org, &agent, &key],
             )
             .await?;
-        // newest first: the new posts, then those the waiting digest already shows
-        let mut newest_first: Vec<DigestPost> = kept.iter().map(|d| digest_post(&d.post, None)).collect();
+        // the form (K55 rev 17 point 3): a waiting digest keeps its own; a new one is the read form when the agent is
+        // references only now (its own value or the org's)
+        let form = match &waiting {
+            Some(w) => form_of(&w.get::<_, serde_json::Value>(2)),
+            None if pf.references_only => Form::Read,
+            None => Form::Digest,
+        };
+        // newest first: the new posts, then those the waiting digest already shows; each says why it is a reference
+        let mut newest_first: Vec<DigestPost> = kept
+            .iter()
+            .map(|d| digest_post(&d.post, d.reference.as_ref().map(|r| DigestRef { mention: r.mention, reply_to: r.reply_to.clone() })))
+            .collect();
         let (mut total, mut notice) = (new_total, !wakes);
         if let Some(w) = &waiting {
             let old: serde_json::Value = w.get(2);
@@ -501,17 +532,41 @@ async fn digest_agent(engine: &std::sync::Arc<crate::engine::Engine>, org: i64, 
             total += old["total"].as_u64().unwrap_or(0);
             notice = w.get::<_, bool>(1) && !wakes;
         }
-        let sel = select(newest_first, total);
+        let mut sel = select_in(form, newest_first, total);
         let Some(oldest) = sel.shown.first() else { continue };
+        let oldest_seq = oldest.seq as i64;
+        // the unread posts behind the page, from the store and the agent's marks, never from rows (the bound of 32
+        // held rows drops rows, not unread posts: K55 point 13): the read form's `more_unread`, and today's count
+        // where held rows were among the rows (the leaving case), so that no digest states a smaller number
+        let behind = if form == Form::Read || had_held {
+            match feeds::unread_behind(&*tx, org, agent, &pf.feed, oldest_seq).await? {
+                feeds::Unread::Exact(n) => Some(n),
+                feeds::Unread::Unavailable(_) => None,
+            }
+        } else {
+            None
+        };
+        match (form, behind) {
+            (Form::Read, _) => total = sel.shown.len() as u64,
+            (Form::Digest, Some(n)) if had_held => {
+                sel.counted = n;
+                total = sel.shown.len() as u64 + n;
+            }
+            _ => {}
+        }
         let feed = feeds::ref_text(engine, org, &pf.feed).await;
         // on this transaction, never through `cursor_before`: its own right check would open a second transaction,
         // which an ending waiting on this one's row locks could hold up; the kept rows' right is checked already
         let r = tx.query_one("SELECT id, scope_gen FROM ot.hub_feeds WHERE org_id = $1 AND hub = $2 AND slug = $3", &[&org, &pf.feed.hub, &pf.feed.slug]).await?;
-        let cursor = feeds::cursor_out(r.get(0), agent, r.get(1), oldest.seq as i64);
-        let body = render(&feed, pf.feed_name.as_deref(), &sel, &cursor);
+        let cursor = feeds::cursor_out(r.get(0), agent, r.get(1), oldest_seq);
+        let body = match form {
+            Form::Read => render_read(&feed, pf.feed_name.as_deref(), &sel, behind, Some(cursor.as_str())),
+            Form::Digest => render(&feed, pf.feed_name.as_deref(), &sel, &cursor),
+        };
+        let more_unread = if form == Form::Read { serde_json::json!(behind) } else { serde_json::Value::Null };
         let extra = serde_json::json!({
             "hub": pf.feed.hub, "hub_id": pf.feed.hub_id, "slug": pf.feed.slug, "key": key,
-            "shown": sel.shown, "total": total,
+            "shown": sel.shown, "total": total, "form": form, "more_unread": more_unread,
             // what a rewrite after a withdrawal needs without asking anything outside its transaction (K42)
             "feed": feed, "name": pf.feed_name, "cursor": cursor,
         });
@@ -553,7 +608,7 @@ pub async fn withdrawn(tx: &tokio_postgres::Transaction<'_>, org: i64, f: &crate
     // only digests still waiting: one that reached a turn is never changed (`state` moves on at delivery)
     let rows = tx
         .query(
-            "SELECT id, extra->'feed_digest' FROM ot.mail
+            "SELECT id, extra->'feed_digest', recipient_agent_id FROM ot.mail
               WHERE org_id = $1 AND kind = 'feed' AND state = 'pending' AND extra->'feed_digest'->>'key' = $2
                 AND extra->'feed_digest'->'shown' @> jsonb_build_array(jsonb_build_object('id', $3::text))
               ORDER BY id FOR UPDATE",
@@ -577,8 +632,20 @@ pub async fn withdrawn(tx: &tokio_postgres::Transaction<'_>, org: i64, f: &crate
         let cursor = d["cursor"].as_str().unwrap_or("").to_owned();
         let sel = Selection { shown: kept.clone(), counted };
         let body = match form_of(&d) {
-            // the read form keeps its number behind the page and its cursor (K55 rev 17 point 3)
-            Form::Read => render_read(&feed, d["name"].as_str(), &sel, d["more_unread"].as_u64(), (!cursor.is_empty()).then_some(cursor.as_str())),
+            // the read form keeps its cursor and asks its number behind the page again, on this transaction (lead
+            // m36fa9feb1ba8): the withdrawn post may have been behind the page
+            Form::Read => {
+                let agent: Option<i64> = r.get(2);
+                let behind = match (agent, kept.first()) {
+                    (Some(a), Some(oldest)) => match crate::domain::hub_feeds::unread_behind(tx, org, a, f, oldest.seq as i64).await? {
+                        crate::domain::hub_feeds::Unread::Exact(n) => Some(n),
+                        crate::domain::hub_feeds::Unread::Unavailable(_) => None,
+                    },
+                    _ => None,
+                };
+                d["more_unread"] = serde_json::json!(behind);
+                render_read(&feed, d["name"].as_str(), &sel, behind, (!cursor.is_empty()).then_some(cursor.as_str()))
+            }
             Form::Digest => render(&feed, d["name"].as_str(), &sel, &cursor),
         };
         d["shown"] = serde_json::json!(kept);
