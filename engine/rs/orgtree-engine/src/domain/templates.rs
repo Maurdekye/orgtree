@@ -1716,39 +1716,40 @@ mod tests {
         assert!(m.agents.iter().all(|s| catalog::is_muse(&s.tier) && s.fallback.is_empty()));
         // user 2026-11-13 mb720ed1d4d06 (replaces 2026-10-14 "Argon ... curator Flash"): "change the implementer
         // in the antigravity devteam to carbon, and make every other seat hydrogen". Hydrogen is always offered
-        // (m6258781910ea), so no seat names a fallback.
+        // (m6258781910ea), so no seat names a fallback. USER 2026-12-18 m4d51625d1e65 made Carbon permanently
+        // legacy ("like argon"), so the implementer moved to Neon, the current Gemini tier that follows it.
         let g = bundled("devteam-antigravity");
         assert_eq!(g.name, "devteam (antigravity)");
         let tiers: Vec<_> = g.agents.iter().map(|s| (s.name.as_str(), s.tier.as_str())).collect();
-        assert_eq!(tiers, [("coordinator", "hydrogen"), ("implementer", "carbon"), ("redteam", "hydrogen"), ("curator", "hydrogen")]);
+        assert_eq!(tiers, [("coordinator", "hydrogen"), ("implementer", "neon"), ("redteam", "hydrogen"), ("curator", "hydrogen")]);
         assert!(validate(&g).is_empty(), "{:?}", validate(&g));
         assert!(g.agents.iter()
             .all(|s| catalog::tier(&s.tier).is_some_and(|t| t.provider == catalog::GOOGLE) && s.fallback.is_empty()));
     }
 
-    /// A machine whose Antigravity lists Carbon. Hydrogen is offered on every Antigravity machine; Flash is
-    /// legacy and no offer names it.
+    /// A machine whose Antigravity lists Neon. Hydrogen is offered on every Antigravity machine; Flash, Argon and
+    /// Carbon are legacy and no offer names them.
     fn agy_only() -> Avail {
         let mut tiers = HashMap::new();
         tiers.insert("hydrogen".into(), offer(1.0, "google"));
-        tiers.insert("carbon".into(), offer(4.0, "google"));
+        tiers.insert("neon".into(), offer(3.0, "google"));
         Avail { tiers, ..Avail::default() }
     }
 
     #[test]
-    fn the_antigravity_built_in_is_planned_on_hydrogen_and_carbon() {
+    fn the_antigravity_built_in_is_planned_on_hydrogen_and_neon() {
         let (p, blocked) = plan(&bundled("devteam-antigravity"), &Choices::default(), &agy_only(), &[]).unwrap();
         assert!(blocked.is_empty());
         let got: Vec<_> = p.iter().map(|x| (x.name.as_str(), x.tier.as_deref(), x.seat)).collect();
-        assert_eq!(got, [("coordinator", Some("hydrogen"), 1.0), ("implementer", Some("carbon"), 4.0),
+        assert_eq!(got, [("coordinator", Some("hydrogen"), 1.0), ("implementer", Some("neon"), 3.0),
                          ("redteam", Some("hydrogen"), 1.0), ("curator", Some("hydrogen"), 1.0)]);
-        assert_eq!(p[0].grant, 10.0 + 4.0 + 1.0 + 1.0);
+        assert_eq!(p[0].grant, 10.0 + 3.0 + 1.0 + 1.0);
         assert!(p[1..].iter().all(|x| x.grant == 0.0 && x.parent.as_deref() == Some("coordinator") && x.note.is_none()));
         assert_eq!(quick_chat_for(&bundled("devteam-antigravity"), &p), Some(json!({ "superior": "coordinator", "tier": "hydrogen" })));
-        // Carbon is conditional on Antigravity listing it: unlisted, the implementer blocks until another model
+        // Neon is conditional on Antigravity listing it: unlisted, the implementer blocks until another model
         // is picked, and the Hydrogen seats are unaffected
         let mut av = agy_only();
-        av.tiers.remove("carbon");
+        av.tiers.remove("neon");
         let (p, blocked) = plan(&bundled("devteam-antigravity"), &Choices::default(), &av, &[]).unwrap();
         assert_eq!(blocked, vec!["implementer".to_string()]);
         assert_eq!((p[0].tier.as_deref(), p[1].tier.as_deref(), p[3].tier.as_deref()), (Some("hydrogen"), None, Some("hydrogen")));
@@ -1765,6 +1766,23 @@ mod tests {
         let (p, blocked) = plan(&t, &Choices::default(), &agy_only(), &[]).unwrap();
         assert_eq!(blocked, vec!["coordinator".to_string(), "curator".to_string()]);
         assert_eq!((p[0].tier.as_deref(), p[3].tier.as_deref()), (None, None));
+    }
+
+    /// USER 2026-12-18 m4d51625d1e65: Carbon is legacy like Argon. A saved template (the 4.13 devteam (antigravity)
+    /// among them) whose seat names Carbon blocks with the legacy reason, not a sign-in one; with an offered
+    /// fallback it takes the fallback and says why.
+    #[test]
+    fn a_saved_carbon_seat_blocks_with_the_legacy_reason_or_takes_its_fallback() {
+        let mut t = bundled("devteam-antigravity");
+        t.agents[1].tier = "carbon".into();
+        let (p, blocked) = plan(&t, &Choices::default(), &agy_only(), &[]).unwrap();
+        assert_eq!(blocked, vec!["implementer".to_string()]);
+        assert_eq!((p[1].tier.as_deref(), p[1].note.as_deref()), (None, Some("carbon is a legacy model and is no longer offered")));
+        t.agents[1].fallback = vec!["neon".into()];
+        let (p, blocked) = plan(&t, &Choices::default(), &agy_only(), &[]).unwrap();
+        assert!(blocked.is_empty());
+        assert_eq!((p[1].tier.as_deref(), p[1].note.as_deref()),
+            (Some("neon"), Some("carbon → neon: carbon is a legacy model and is no longer offered")));
     }
 
     const ANTIGRAVITY_430: &str = include_str!("../../testdata/template-devteam-antigravity-4.3.0.json");

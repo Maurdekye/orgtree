@@ -2439,6 +2439,20 @@ mod neon_tests {
             assert!(!google.iter().any(|r| r["tier"] == gone), "POSITIVE CONTROL: legacy {gone} has no row, as before");
         }
     }
+
+    /// USER 2026-12-18 13:55:18Z m4d51625d1e65 "mark carbon as legacy again, fully this time, like argon": Carbon is
+    /// permanently legacy exactly as Argon is (out of list_tiers and the staffing options), and its Antigravity row
+    /// stays while agy lists it, as the desktop's evidence behind "Show legacy models". Neon stays current.
+    #[test]
+    fn carbon_is_permanently_legacy_like_argon_and_its_row_stays_as_availability() {
+        let carbon = catalog::tier("carbon").unwrap();
+        assert!(carbon.legacy, "Carbon is legacy");
+        assert!(carbon.conditional, "and still offered only while agy lists it");
+        assert_eq!((carbon.seat, carbon.letter, carbon.model), (4.0, "C", "gemini-4-carbon"), "seats on it keep their identity");
+        let google = super::tier_rows(catalog::GOOGLE, false);
+        assert!(google.iter().any(|r| r["tier"] == "carbon"), "the availability row stays");
+        assert!(!catalog::tier("neon").unwrap().legacy, "POSITIVE CONTROL: Neon stays current");
+    }
 }
 
 #[cfg(test)]
