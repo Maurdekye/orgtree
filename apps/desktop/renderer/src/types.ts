@@ -358,7 +358,13 @@ export interface HubFeed {
   /** how many of the org's agents are subscribed, and how many of them wakefully */
   subscribed: number
   wakeful: number
-  agents: { name: string; wake: boolean }[]
+  /** each subscribed agent's OWN stored choices (K55; C1 interface 8.6): `wake`, `wake_on_reference` (default on) and
+   *  `references_only`. The effective references only is the agent's own OR the feed's `org_references_only`, worked
+   *  out here (feedstab.tsx `feedModeWords`); the engine sends stored values only */
+  agents: { name: string; wake: boolean; wake_on_reference?: boolean; references_only?: boolean }[]
+  /** the org's references-only value for this feed, set by the user only (K55 org level 2): an upper limit for the
+   *  org's agents and the default for one that subscribes without choosing */
+  org_references_only?: boolean
   /** the org's account is subscribed on the hub (at least one agent is) */
   org_subscribed: boolean
   /** the newest post the org knows of */

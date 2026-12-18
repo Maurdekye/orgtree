@@ -14,6 +14,13 @@
 // `OrgThreadsTab`): one row per feed in three columns, who is subscribed drawn as the mailbox's holder badges with the
 // icon ✕, and the searchable picker for choosing an agent. Where a feed differs: the badge's mark is the bell or the
 // crossed bell (its wake choice), and pressing it changes that choice.
+//
+// THE SUBSCRIPTION FLAGS (K55; design rev 16 6.4; C1 interface 8.6 and 8.7). Each badge says the agent's full mode in
+// words in its tooltip (`feedModeWords`), worked out here from the agent's own stored `wake`, `wake_on_reference` and
+// `references_only` and the feed's `org_references_only`: the engine sends stored values only. The agent's own flags
+// get no control (the user's answer 4a: the agent tool and the user tools set them). One tick box per feed row, the
+// window's own (the Threads tab's "Show closed threads"), sets the org's value, which only the user may set: it posts
+// on the tab's own route, so a viewer token is refused there as for the tab's other controls (http/viewer.rs).
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { feedPostsPage, feedSubscribersPage, feedWholeBody, orgFeedAction, feedFileUrl } from '../api'
 import type { FeedSubscribersAnswer, FeedViewPost } from '../api'
@@ -41,6 +48,19 @@ const hubWord = (h: NetHub | undefined, id: string) => (h?.name || '').trim() ||
 /** Send one subscription action for one agent; the engine's answer is the result (a toast, or its refusal). */
 function send(org: string, toast: ToastFn, body: Parameters<typeof orgFeedAction>[1], done: string): void {
   void orgFeedAction(org, body).then(() => toast([done])).catch((e: Error) => toast([`error: ${e.message}`]))
+}
+
+/** An agent's full subscription mode in words (K55; lead 2026-12-18 m5e848b57a5f3): wakeful or passive; for a
+ *  passive one whether a mention or a reply still wakes it (`wake_on_reference`, on unless stored off; it matters
+ *  only while passive); "references only" where the effective value (its own OR the org's) is on, and "(the org's
+ *  setting)" only where its own is "all" and the org limits it. */
+export function feedModeWords(a: HubFeed['agents'][number], orgReferencesOnly: boolean | undefined): string {
+  const only = a.references_only ? 'references only' : orgReferencesOnly ? 'references only (the org\'s setting)' : null
+  if (a.wake) return only ? `wakeful; ${only}` : 'wakeful'
+  if (a.wake_on_reference !== false) {
+    return only ? `passive, ${only}; a mention or a reply still wakes it` : 'passive; a mention or a reply still wakes it'
+  }
+  return only ? `passive; ${only}` : 'passive'
 }
 
 /** The hubs of the org that say they have no feeds, named in one sentence (design 8: "without feed controls for that
@@ -96,13 +116,14 @@ export function OrgFeedsTab({ slug, inbox, net, nodes, toast, onFocusAgent, open
                   <span className="org-feeds-links">
                     {f.agents.length ? f.agents.map(a => {
                       const mode = a.wake ? 'wakeful' : 'passive'
-                      const flip = a.wake ? `${a.name} is subscribed wakefully: new posts wake it. Make it passive`
-                        : `${a.name} is subscribed passively: new posts arrive as quiet notices. Make it wakeful`
+                      const words = feedModeWords(a, f.org_references_only)
+                      const flip = `${a.name}: ${words}. Make it ${a.wake ? 'passive' : 'wakeful'}.`
                       const off = `Unsubscribe ${a.name} from #${f.slug}`
                       return (
-                        <span key={a.name} className="badge aud-badge free org-feeds-agent" data-agent={a.name} data-wake={mode}>
+                        <span key={a.name} className="badge aud-badge free org-feeds-agent" data-agent={a.name} data-wake={mode} title={words}>
                           {/* the holder badge of the mailbox (HolderChips, the Threads tab's binders), with the wake
-                              choice as its mark: the bell or the crossed bell, a button that changes it */}
+                              choice as its mark: the bell or the crossed bell, a button that changes it; the badge's
+                              tooltip is the full mode, the bell's the mode and what pressing it does */}
                           <button type="button" className={'org-feeds-wake ' + (a.wake ? 'on' : 'off')} title={flip} aria-label={flip}
                             onClick={() => send(slug, toast, { action: 'wake', ...base, agent: a.name, wake: !a.wake },
                               a.wake ? `${a.name} now gets #${f.slug} passively` : `${a.name} is now woken by #${f.slug}`)}>
@@ -121,6 +142,17 @@ export function OrgFeedsTab({ slug, inbox, net, nodes, toast, onFocusAgent, open
                       title={choices.length ? undefined : 'Every agent that may subscribe is subscribed'}
                       options={threadNodeOptions(choices, nodes)}
                       onPick={o => { if (o.id) send(slug, toast, { action: 'subscribe', ...base, agent: o.id, wake: true }, `${o.id} is subscribed to #${f.slug}, wakefully`) }} />
+                    {/* the org's references-only value for the feed (K55 org level 2), on every row, also a feed nobody
+                        is subscribed to: the window's own tick box (the Threads tab's "Show closed threads"), checked
+                        as the pushed record says, so a refused click changes nothing */}
+                    <label className="checkline org-feeds-refsonly"
+                      title={`Only posts that mention this organization or reply to its posts are sent to its agents in #${f.slug}. `
+                        + 'It limits every subscribed agent, and agents that subscribe without choosing get it. Only you can change it.'}>
+                      <input type="checkbox" checked={!!f.org_references_only}
+                        onChange={e => send(slug, toast, { action: 'org_references_only', ...base, org_references_only: e.target.checked },
+                          e.target.checked ? `#${f.slug}: the org's agents are now sent only references` : `#${f.slug}: each agent's own choice applies again`)} />
+                      References only
+                    </label>
                   </span>
                 </div>,
                 shown === key ? <FeedView key={key + ':view'} org={slug} feed={f} hubName={hubWord(hub, f.hub)} tierOf={tierOf} onFocusAgent={onFocusAgent} /> : null,

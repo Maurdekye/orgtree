@@ -111,6 +111,9 @@ button.ref-chip.ref-chip.ref-feed.feed-chip:focus-visible::before { background: 
 .org-feeds-id, .org-feeds-links, .org-feeds-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .org-feeds-actions { justify-content: flex-end; flex-wrap: nowrap; }
 .org-feeds-actions :is(button, .pick-trigger, .pick-input) { height: 28px; padding: 0 10px; font-size: 12.5px; line-height: 1; box-sizing: border-box; }
+/* the org's references-only value (K55), the window's own tick box (the Threads tab's .checkline), under the picker */
+.org-feeds-actions { flex-direction: column; align-items: flex-end; gap: 4px; }
+.org-feeds-actions > .org-feeds-refsonly { white-space: nowrap; }
 .org-feeds-id > button.org-feeds-open {
   display: inline-flex; align-items: center; gap: 7px; min-width: 0; padding: 0; margin: 0; border: 0;
   background: transparent; font: inherit; color: var(--ink-strong); cursor: pointer;
@@ -132,7 +135,7 @@ button.ref-chip.ref-chip.ref-feed.feed-chip:focus-visible::before { background: 
 @container (max-width: 700px) {
   .org-feeds-rows { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .org-feeds-head > :last-child { display: none; }
-  .org-feeds-actions { grid-column: 1 / -1; justify-content: flex-start; flex-wrap: wrap; padding-top: 4px; }
+  .org-feeds-actions { grid-column: 1 / -1; flex-direction: row; align-items: center; justify-content: flex-start; flex-wrap: wrap; gap: 6px 12px; padding-top: 4px; }
 }
 @container (max-width: 460px) {
   .org-feeds-rows { grid-template-columns: minmax(0, 1fr); }

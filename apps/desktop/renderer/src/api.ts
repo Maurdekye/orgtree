@@ -2176,11 +2176,14 @@ export const getFeedPicture = (slug: string, hub: string, feed: string, revision
   Promise<{ picture: (Partial<OrgPicture> & { revision: string; unchanged?: boolean }) | null }> =>
   req(`${feedsBase(slug)}/picture?${feedQuery(hub, feed)}` + (revision ? `&revision=${encodeURIComponent(revision)}` : ''))
 
-/** Subscribe an agent (always quiet, no posts), change its wake choice, or unsubscribe it. */
+/** Subscribe an agent (always quiet, no posts), change its wake choice, unsubscribe it, or set the org's
+ *  references-only value for the feed. */
 export type OrgFeedAction =
   | { action: 'subscribe'; hub: string; feed: string; agent: string; wake: boolean }
   | { action: 'wake'; hub: string; feed: string; agent: string; wake: boolean }
   | { action: 'unsubscribe'; hub: string; feed: string; agent: string }
+  /** the org's references-only value for the feed (K55 org level 2; the user only; C1 interface 8.7) */
+  | { action: 'org_references_only'; hub: string; feed: string; org_references_only: boolean }
 export const orgFeedAction = (slug: string, body: OrgFeedAction): Promise<{ mode: string; org_subscribed: boolean }> =>
   req(feedsBase(slug), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 
