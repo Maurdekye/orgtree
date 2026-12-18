@@ -1081,8 +1081,12 @@ pub async fn subscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor
 
 #[logged]
 pub async fn unsubscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor, agent_id: i64, f: &FeedRef) -> Result<Unsubscribed> {
-    // leaving needs no right: an agent may always stop receiving
-    let _ = by;
+    // leaving needs no right: an agent may always stop receiving. Who left it is the event's `why` (lead
+    // mf5a25ff78796): `agent` for the agent's own tool, `user` for the user tools and the desktop route
+    let why = match by {
+        crate::domain::ops::Actor::User => "user",
+        _ => "agent",
+    };
     let (was, leaving, x) = {
         let mut c = e.db.get().await?;
         let tx = c.transaction().await?;
@@ -1115,7 +1119,7 @@ pub async fn unsubscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Act
         (was, leaving, Ending { ended: vec![(agent_id, f.clone())], forgot: vec![target], told, leaving })
     };
     // the change, the mailboxes, the event, the second sweep and the org's hub unsubscribe (`after_ending`)
-    after_ending(e, org, x, Some("unsubscribed")).await;
+    after_ending(e, org, x, Some(why)).await;
     Ok(Unsubscribed { was, org_unsubscribed_now: leaving })
 }
 
