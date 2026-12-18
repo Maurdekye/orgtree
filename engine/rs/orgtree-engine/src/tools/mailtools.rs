@@ -303,12 +303,28 @@ pub(crate) fn sorted(args: &Value, broadcast: bool) -> Result<(Value, bool)> {
     // the split shape {metadata, body} reads as the flat one from here on
     let args = flat_args(args)?;
     let feed = !broadcast && super::feed::addressed(&args)?;
+    if !feed {
+        // the card's "@feed: only" (lead mbb45d6bdf518): other mail with either key is refused, never silently sent
+        if let Some(key) = FEED_ONLY.iter().find(|k| asks(&args, k)) {
+            crate::refuse!(BadRequest, "{key} is only for a post to a feed (@feed:<hub>/<slug>)");
+        }
+    }
     Ok((args, feed))
 }
 
+/// The message tools' keys that only a feed post takes (`feed::post_shape`).
+const FEED_ONLY: &[&str] = &["create", "return_unread"];
+
+/// A key set to anything but false or null.
+#[nolog]
+fn asks(args: &Value, key: &str) -> bool {
+    args.get(key).is_some_and(|v| !v.is_null() && v != &Value::Bool(false))
+}
+
 /// What a message tool's `metadata` may hold: every argument but `body`.
+/// `create` and `return_unread` are a feed post's only (FEED_ONLY).
 /// The last four turn a send into a batch (mailbatch::BATCH_KEYS).
-const META_KEYS: &[&str] = &["to", "kind", "notice", "one_time", "attachments", "urgent", "urgent_reason", "reply_to", "replies", "options", "multiple", "answers", "tags", "thread", "jobs", "rows", "jobs_file", "batch_key"];
+const META_KEYS: &[&str] = &["to", "kind", "notice", "one_time", "attachments", "urgent", "urgent_reason", "reply_to", "replies", "options", "multiple", "answers", "tags", "thread", "create", "return_unread", "jobs", "rows", "jobs_file", "batch_key"];
 
 #[logged]
 fn one_time_arg(args: &Value) -> Result<bool> {
@@ -365,6 +381,10 @@ pub(crate) fn typing_peers(meta: &Value) -> Option<Vec<String>> {
     if super::mailbatch::is_batch(meta) { return None; }
     if !crate::domain::mail_tags::normalize(obj.get("tags")).ok()?.is_empty() { return None; }
     if obj.keys().any(|k| !META_KEYS.contains(&k.as_str())) {
+        return None;
+    }
+    // a feed post's keys on other mail: the send refuses it (`sorted`)
+    if FEED_ONLY.iter().any(|k| asks(meta, k)) {
         return None;
     }
     let list = match obj.get("to")? {
