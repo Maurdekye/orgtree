@@ -259,26 +259,9 @@ pub(crate) async fn right_past_switch<C: tokio_postgres::GenericClient + Sync>(e
 /// The right a call needs, or the coded refusal naming what is missing (HTTP 403, `code: "feed_right"`).
 #[logged]
 pub async fn require(e: &Arc<Engine>, org: i64, agent_id: i64, need: Need) -> Result<Right> {
-    let has = {
-        let mut c = e.db.get().await?;
-        let tx = c.transaction().await?;
-        let s = standing(e, &*tx, org, agent_id).await?;
-        let (ended, told) = match s {
-            Standing::Has(r) if r != Some(Right::Holder) => end_lost(&*tx, org, agent_id).await?,
-            _ => (Vec::new(), Vec::new()),
-        };
-        tx.commit().await?;
-        if !ended.is_empty() {
-            changed(e, org);
-        }
-        crate::domain::hub_feed_digests::told(e, org, &told);
-        for f in &ended {
-            crate::domain::hub_feed_events::unsubscribed(e, org, agent_id, f, RIGHT_LOST).await;
-        }
-        match s {
-            Standing::Gated => None,
-            Standing::Has(r) => r,
-        }
+    let has = match standing_ending(e, org, agent_id).await? {
+        Standing::Gated => None,
+        Standing::Has(r) => r,
     };
     match (has, need) {
         (Some(Right::Holder), _) => Ok(Right::Holder),
@@ -1100,7 +1083,7 @@ pub async fn subscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor
 pub async fn unsubscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor, agent_id: i64, f: &FeedRef) -> Result<Unsubscribed> {
     // leaving needs no right: an agent may always stop receiving
     let _ = by;
-    let (was, leaving, told) = {
+    let (was, leaving, x) = {
         let mut c = e.db.get().await?;
         let tx = c.transaction().await?;
         let Some(feed) = tx.query_opt("SELECT id FROM ot.hub_feeds WHERE org_id = $1 AND hub = $2 AND slug = $3", &[&org, &f.hub, &f.slug]).await?.map(|r| r.get::<_, i64>(0)) else {
@@ -1126,18 +1109,13 @@ pub async fn unsubscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Act
             .await?
             == 1;
         // K54: what still waits goes with the subscription: this agent's, or the whole feed's when the org leaves
-        let told = crate::domain::hub_feed_digests::forget(&*tx, org, feed, if leaving { None } else { Some(agent_id) }).await?;
+        let target = crate::domain::hub_feed_digests::Target { feed: Some(feed), agent: if leaving { None } else { Some(agent_id) } };
+        let told = crate::domain::hub_feed_digests::forget(&tx, org, &[target]).await?;
         tx.commit().await?;
-        (was, leaving, told)
+        (was, leaving, Ending { ended: vec![(agent_id, f.clone())], forgot: vec![target], told, leaving })
     };
-    changed(e, org);
-    crate::domain::hub_feed_digests::told(e, org, &told);
-    crate::domain::hub_feed_events::unsubscribed(e, org, agent_id, f, "unsubscribed").await;
-    if leaving {
-        if let Err(err) = crate::domain::hub_feed_intake::settle(e, org).await {
-            tracing::warn!(org, feed = %f.slug, error = %format!("{err:#}"), "feeds: the org's unsubscribe waits for the next pass");
-        }
-    }
+    // the change, the mailboxes, the event, the second sweep and the org's hub unsubscribe (`after_ending`)
+    after_ending(e, org, x, Some("unsubscribed")).await;
     Ok(Unsubscribed { was, org_unsubscribed_now: leaving })
 }
 
@@ -2205,48 +2183,40 @@ pub async fn pending_for_feed(tx: &tokio_postgres::Transaction<'_>, org: i64, ag
         .collect())
 }
 
-/// Marks every pending row of that agent and feed up to `through_row` taken, without loading bodies.
+/// Marks every pending row of that agent and feed up to `through_row` taken, without loading bodies, and returns
+/// the rows it really took (id, wake): a row an ending deleted or another pass took meanwhile is not among them, and
+/// the digest counts only these (K54 completion, lead m56fe91f19cc8). The rows are locked by ascending id, the order
+/// of `hub_feed_digests::forget`.
 #[logged]
-pub async fn take_feed(tx: &tokio_postgres::Transaction<'_>, org: i64, agent_id: i64, f: &FeedRef, through_row: i64) -> Result<u64> {
+pub async fn take_feed(tx: &tokio_postgres::Transaction<'_>, org: i64, agent_id: i64, f: &FeedRef, through_row: i64) -> Result<Vec<(i64, bool)>> {
     let Some(feed) = feed_row(tx, org, f).await? else {
-        return Ok(0);
+        return Ok(Vec::new());
     };
     Ok(tx
-        .execute(
+        .query(
             "UPDATE ot.hub_feed_deliveries SET state = 'taken'
-              WHERE org_id = $1 AND agent_id = $2 AND feed_id = $3 AND state = 'pending' AND id <= $4",
+              WHERE state = 'pending'
+                AND id IN (SELECT id FROM ot.hub_feed_deliveries
+                            WHERE org_id = $1 AND agent_id = $2 AND feed_id = $3 AND state = 'pending' AND id <= $4
+                            ORDER BY id FOR UPDATE)
+             RETURNING id, wake",
             &[&org, &agent_id, &feed, &through_row],
         )
-        .await?)
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect())
 }
 
-/// The recheck at delivery. Post: the right and the agent's subscription stand. Reply: the right stands and the
-/// org is still subscribed. On the caller's client (C2's transaction); the engine gives the app-wide defaults the
-/// right is read with, from memory (lead ma42e6919583d). A post needs the holder's right: a weak link cannot hold a
-/// subscription (design 6.3), so one whose right weakened receives nothing through it.
+/// The recheck at delivery, per row, with the agent's right as the digest pass read it once for the whole pass
+/// (K54 completion, lead m56fe91f19cc8; the pass ends a lost right's subscriptions after its commit, never here).
+/// Post: the holder's right and the agent's subscription stand (a weak link cannot hold a subscription, design 6.3,
+/// so one whose right weakened receives nothing through it). Reply: a right and the org still subscribed. On the
+/// caller's client (C2's transaction).
 #[logged]
-pub async fn may_receive<C: tokio_postgres::GenericClient + Sync>(
-    e: &Engine,
-    c: &C,
-    org: i64,
-    agent_id: i64,
-    d: &Delivery,
-    ended: &mut Vec<FeedRef>,
-    told: &mut Vec<i64>,
-) -> Result<bool> {
-    let has = match standing(e, c, org, agent_id).await? {
-        Standing::Gated => return Ok(false),
-        Standing::Has(r) => {
-            if r != Some(Right::Holder) {
-                let (feeds, mailboxes) = end_lost(c, org, agent_id).await?;
-                ended.extend(feeds);
-                told.extend(mailboxes);
-            }
-            match r {
-                Some(r) => r,
-                None => return Ok(false),
-            }
-        }
+pub async fn may_receive<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64, agent_id: i64, right: Option<Right>, d: &Delivery) -> Result<bool> {
+    let Some(has) = right else {
+        return Ok(false);
     };
     let Some(feed) = feed_row(c, org, &d.feed).await? else {
         return Ok(false);
@@ -2312,20 +2282,105 @@ pub async fn mark_delivered(tx: &tokio_postgres::Transaction<'_>, org: i64, agen
     mark_seqs(tx, feed, agent_id, &seqs).await
 }
 
-/// Retired or deleted nodes: their subscriptions end (called beside `hub_thread_ops::nodes_gone`), and a feed left
-/// with no subscribed agent queues the org's unsubscribe (`leaving`; the hub call is made outside the transaction).
-/// Returns what ended, by agent and feed, for the events after commit, and the mailboxes that lost a waiting digest
-/// (K54: what waits goes with the subscription; `hub_feed_digests::forget`).
+/// What an ending did in its transaction, for `after_ending` once it committed (K54 completion, lead
+/// m56fe91f19cc8): the subscriptions that ended (agent, feed), what `forget` was asked to take (taken again after
+/// commit), the mailboxes that lost a waiting digest, and whether an org subscription now leaves.
+#[derive(Debug, Default)]
+pub struct Ending {
+    pub ended: Vec<(i64, FeedRef)>,
+    pub forgot: Vec<crate::domain::hub_feed_digests::Target>,
+    pub told: Vec<i64>,
+    pub leaving: bool,
+}
+
+impl Ending {
+    #[nolog]
+    pub fn is_empty(&self) -> bool {
+        self.ended.is_empty() && self.forgot.is_empty() && self.told.is_empty() && !self.leaving
+    }
+    #[nolog]
+    pub fn absorb(&mut self, o: Ending) {
+        self.ended.extend(o.ended);
+        self.forgot.extend(o.forgot);
+        self.told.extend(o.told);
+        self.leaving |= o.leaving;
+    }
+}
+
+/// After an ending committed: the desktop's change, the mailboxes told, the `unsubscribed` events with `why` (None:
+/// none, the start-up repair for nodes long gone), the second sweep (`hub_feed_digests::sweep`), and the org's
+/// hub unsubscribe for a feed it leaves (`settle`).
 #[logged]
-pub async fn nodes_gone(tx: &tokio_postgres::Transaction<'_>, org: i64, ids: &[i64]) -> Result<(Vec<(i64, FeedRef)>, Vec<i64>)> {
-    end_subs(tx, org, ids, "retired").await
+pub async fn after_ending(e: &Arc<Engine>, org: i64, x: Ending, why: Option<&str>) {
+    if x.is_empty() {
+        return;
+    }
+    if !x.ended.is_empty() || x.leaving {
+        changed(e, org);
+    }
+    crate::domain::hub_feed_digests::told(e, org, &x.told);
+    if let Some(why) = why {
+        let mut seen = std::collections::HashSet::new();
+        for (agent, f) in &x.ended {
+            if seen.insert((*agent, f.clone())) {
+                crate::domain::hub_feed_events::unsubscribed(e, org, *agent, f, why).await;
+            }
+        }
+    }
+    crate::domain::hub_feed_digests::sweep(e, org, &x.forgot).await;
+    if x.leaving {
+        // boxed: settle -> join -> drain -> standing_ending -> after_ending is a cycle of async calls
+        if let Err(err) = crate::util::boxed(|| crate::domain::hub_feed_intake::settle(e, org)).await {
+            tracing::warn!(org, error = %format!("{err:#}"), "feeds: the org's unsubscribe waits for the next pass");
+        }
+    }
+}
+
+/// Retired, dissolved or deleted nodes (design 6.2: "A retired agent's subscriptions end"; called beside
+/// `hub_thread_ops::nodes_gone` in the three ops, and by the start-up repair): their subscriptions end ("retired"),
+/// a feed left with no subscribed agent queues the org's unsubscribe, and what waits for them goes for EVERY feed,
+/// not only the subscribed ones (a weak link has reply rows and digests without a subscription). The op hands the
+/// result to `after_ending` through its effects.
+#[logged]
+pub async fn nodes_gone(tx: &tokio_postgres::Transaction<'_>, org: i64, ids: &[i64]) -> Result<Ending> {
+    let every_feed: Vec<crate::domain::hub_feed_digests::Target> =
+        ids.iter().map(|id| crate::domain::hub_feed_digests::Target { feed: None, agent: Some(*id) }).collect();
+    end_subs(tx, org, ids, "retired", &every_feed).await
 }
 
 /// The start-up repair for installs that ran 4.14.0-alpha.1 or alpha.2, whose retire, dissolve and delete ended no
-/// feed subscription (lead m04e854a00402). STUB for the red tests: does nothing yet.
+/// feed subscription (lead m04e854a00402): `nodes_gone` for every node of the org that is not live and still has a
+/// live subscription, a pending row or a waiting feed digest. No `unsubscribed` events (nothing listens for nodes
+/// long gone); the mailboxes are told, the desktop's change raised and `settle` run. Idempotent: a second run finds
+/// nothing. It also catches what a crash left between an ending's commit and its second sweep.
 #[logged]
 pub async fn repair_gone(e: &Arc<Engine>, org: i64) -> Result<()> {
-    let _ = (e, org);
+    let x = {
+        let mut c = e.db.get().await?;
+        let tx = c.transaction().await?;
+        let ids: Vec<i64> = tx
+            .query(
+                "SELECT a.id FROM ot.agents a
+                  WHERE a.org_id = $1 AND a.state <> 'live'
+                    AND (EXISTS (SELECT 1 FROM ot.hub_feed_agent_subs s WHERE s.agent_id = a.id AND s.ended_at IS NULL)
+                      OR EXISTS (SELECT 1 FROM ot.hub_feed_deliveries d WHERE d.agent_id = a.id AND d.state = 'pending')
+                      OR EXISTS (SELECT 1 FROM ot.mail m WHERE m.recipient_agent_id = a.id AND m.org_id = a.org_id AND m.kind = 'feed' AND m.state = 'pending'))
+                  ORDER BY a.id",
+                &[&org],
+            )
+            .await?
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        tracing::info!(org, nodes = ids.len(), "feeds: ending what the alphas left for gone nodes");
+        let x = nodes_gone(&tx, org, &ids).await?;
+        tx.commit().await?;
+        x
+    };
+    after_ending(e, org, x, None).await;
     Ok(())
 }
 
@@ -2334,26 +2389,56 @@ pub const RIGHT_LOST: &str = "right lost";
 
 /// K37 (lead mdc938adaad71): an agent that no longer has the holder's right is unsubscribed from every feed, as a
 /// retired one is; the org's subscription leaves with its last agent. A right that comes back restores nothing.
-/// Returns the feeds that ended, for the events after commit, and the mailboxes that lost a waiting digest (K54).
 #[logged]
-pub(crate) async fn end_lost<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64, agent_id: i64) -> Result<(Vec<FeedRef>, Vec<i64>)> {
-    let (ended, told) = end_subs(c, org, &[agent_id], RIGHT_LOST).await?;
-    Ok((ended.into_iter().map(|(_, f)| f).collect(), told))
+pub(crate) async fn end_lost<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64, agent_id: i64) -> Result<Ending> {
+    end_subs(c, org, &[agent_id], RIGHT_LOST, &[]).await
+}
+
+/// The agent's standing, read in a transaction of its own; found without the holder's right (the org's gates open),
+/// its subscriptions end there (K37) and `after_ending` runs after commit. `require` uses it, and the digest pass
+/// and the intake call it after their own commit for an agent they found without the right, so that no
+/// subscription ends inside another writer's transaction (lead m83bb2763986a: subscription rows after delivery rows
+/// would cross every ending's order).
+#[logged]
+pub(crate) async fn standing_ending(e: &Arc<Engine>, org: i64, agent_id: i64) -> Result<Standing> {
+    let (s, x) = {
+        let mut c = e.db.get().await?;
+        let tx = c.transaction().await?;
+        let s = standing(e, &*tx, org, agent_id).await?;
+        let x = match s {
+            Standing::Has(r) if r != Some(Right::Holder) => end_lost(&*tx, org, agent_id).await?,
+            _ => Ending::default(),
+        };
+        tx.commit().await?;
+        (s, x)
+    };
+    after_ending(e, org, x, Some(RIGHT_LOST)).await;
+    Ok(s)
 }
 
 /// Ends these agents' live subscriptions with `why`, and queues the org's leaving for a feed left with none. What
-/// still waits goes with them (K54): each ended agent's waiting digest and pending rows of the feed, and every one
-/// of the feed's when the org leaves. Returns what ended and the mailboxes that lost a waiting digest.
+/// still waits goes with them (K54), in ONE `forget`: each ended agent's waiting digest and pending rows of the feed,
+/// every one of the feed's when the org leaves, and the `extra` targets (`nodes_gone`: every feed of a gone node).
+/// One call keeps the order rows by id, then mail by id, for the whole transaction (see `forget`). The subscription
+/// rows are locked by ascending id first, so two endings of one agent never cross.
 #[logged]
-async fn end_subs<C: tokio_postgres::GenericClient + Sync>(tx: &C, org: i64, ids: &[i64], why: &str) -> Result<(Vec<(i64, FeedRef)>, Vec<i64>)> {
-    if ids.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
+async fn end_subs<C: tokio_postgres::GenericClient + Sync>(
+    tx: &C,
+    org: i64,
+    ids: &[i64],
+    why: &str,
+    extra: &[crate::domain::hub_feed_digests::Target],
+) -> Result<Ending> {
+    use crate::domain::hub_feed_digests::Target;
+    if ids.is_empty() && extra.is_empty() {
+        return Ok(Ending::default());
     }
     let ended = tx
         .query(
             "UPDATE ot.hub_feed_agent_subs s SET ended_at = now(), ended_why = $3
                FROM ot.hub_feeds f
-              WHERE s.org_id = $1 AND s.agent_id = ANY($2) AND s.ended_at IS NULL AND f.id = s.feed_id
+              WHERE s.ended_at IS NULL AND f.id = s.feed_id
+                AND s.id IN (SELECT id FROM ot.hub_feed_agent_subs WHERE org_id = $1 AND agent_id = ANY($2) AND ended_at IS NULL ORDER BY id FOR UPDATE)
              RETURNING s.agent_id, f.id, f.hub, coalesce(f.hub_id, ''), f.slug",
             &[&org, &ids, &why],
         )
@@ -2361,9 +2446,9 @@ async fn end_subs<C: tokio_postgres::GenericClient + Sync>(tx: &C, org: i64, ids
     let mut feeds: Vec<i64> = ended.iter().map(|r| r.get(1)).collect();
     feeds.sort_unstable();
     feeds.dedup();
-    let mut told = Vec::new();
+    let mut left: Vec<i64> = Vec::new();
     if !feeds.is_empty() {
-        let left: Vec<i64> = tx
+        left = tx
             .query(
                 "UPDATE ot.hub_feed_org_subs o SET state = 'leaving', changed_at = now()
                   WHERE o.feed_id = ANY($1) AND o.state IN ('joining', 'on')
@@ -2375,21 +2460,20 @@ async fn end_subs<C: tokio_postgres::GenericClient + Sync>(tx: &C, org: i64, ids
             .iter()
             .map(|r| r.get(0))
             .collect();
-        for r in &ended {
-            let feed: i64 = r.get(1);
-            if !left.contains(&feed) {
-                told.extend(crate::domain::hub_feed_digests::forget(tx, org, feed, Some(r.get(0))).await?);
-            }
-        }
-        for feed in left {
-            told.extend(crate::domain::hub_feed_digests::forget(tx, org, feed, None).await?);
+    }
+    let mut targets: Vec<Target> = Vec::new();
+    for r in &ended {
+        let feed: i64 = r.get(1);
+        if !left.contains(&feed) {
+            targets.push(Target { feed: Some(feed), agent: Some(r.get(0)) });
         }
     }
-    told.sort_unstable();
-    told.dedup();
+    targets.extend(left.iter().map(|f| Target { feed: Some(*f), agent: None }));
+    targets.extend_from_slice(extra);
+    let told = crate::domain::hub_feed_digests::forget(tx, org, &targets).await?;
     let mut out: Vec<(i64, FeedRef)> = ended.iter().map(|r| (r.get(0), FeedRef { hub: r.get(2), hub_id: r.get(3), slug: r.get(4) })).collect();
     out.sort_by(|a, b| (a.0, &a.1.hub, &a.1.slug).cmp(&(b.0, &b.1.hub, &b.1.slug)));
-    Ok((out, told))
+    Ok(Ending { ended: out, forgot: targets, told, leaving: !left.is_empty() })
 }
 
 // ---- What the desktop reads (interface section 5).

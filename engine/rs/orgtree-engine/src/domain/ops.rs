@@ -113,6 +113,10 @@ pub(crate) struct Effects {
     notices: Vec<(String, String)>,
     /// usage-limit frozen seats continued onto another account inside this op's transaction
     continued: Vec<crate::runtime::freeze::ContinueEffects>,
+    /// feed subscriptions of retired, dissolved or deleted nodes that ended in this op's transaction (design 6.2):
+    /// their events, the desktop's change, the mailboxes told, the second sweep and the org's hub unsubscribe come
+    /// after commit (`hub_feeds::after_ending`)
+    feeds: crate::domain::hub_feeds::Ending,
 }
 
 /// A locked agent row.
@@ -1233,8 +1237,11 @@ pub(crate) async fn run_in_tx_without_audience_notices(engine: &Arc<Engine>, org
 }
 
 #[logged]
-pub(crate) async fn apply_effects(engine: &Arc<Engine>, org: &Arc<OrgHandle>, fx: Effects) {
+pub(crate) async fn apply_effects(engine: &Arc<Engine>, org: &Arc<OrgHandle>, mut fx: Effects) {
     for path in &fx.scratch { let _ = std::fs::create_dir_all(path); }
+    // hub feeds of gone nodes (design 6.2, K54): the op committed, so their events and the second sweep go now
+    let feeds = std::mem::take(&mut fx.feeds);
+    crate::domain::hub_feeds::after_ending(engine, org.id, feeds, Some("retired")).await;
     if let Some(post) = fx.docket { post.publish(engine, org); }
     for id in &fx.stop {
         if let Some(h) = engine.agents.get(*id) {
@@ -2828,6 +2835,9 @@ async fn retire(org: &Arc<OrgHandle>, tx: &Transaction<'_>, actor: &Actor, req: 
     fx.mailboxes.extend(threads.notify);
     fx.wake.extend(threads.wake);
     fx.pulses.extend(threads.changes);
+    // hub feeds (design 6.2 "A retired agent's subscriptions end", K54): the subscriptions end and what waits for
+    // these nodes goes, for every feed
+    fx.feeds.absorb(super::hub_feeds::nodes_gone(tx, org.id, &ids).await?);
     fx.slot_rechecks.extend(super::slots::departing_projects(tx, org.id, &ids).await?);
     fx.dogs_off.extend(crate::runtime::watchdogs::pause_owned(tx, &ids).await?);
     let mut clawed = 0.0;
@@ -2896,6 +2906,8 @@ async fn dissolve(org: &Arc<OrgHandle>, tx: &Transaction<'_>, actor: &Actor, req
     fx.mailboxes.extend(threads.notify);
     fx.wake.extend(threads.wake);
     fx.pulses.extend(threads.changes);
+    // hub feeds: as a retire (design 6.2, K54)
+    fx.feeds.absorb(super::hub_feeds::nodes_gone(tx, org.id, &done).await?);
     fx.slot_rechecks.extend(super::slots::departing_projects(tx, org.id, &done).await?);
     fx.dogs_off.extend(crate::runtime::watchdogs::pause_owned(tx, &done).await?);
     event(tx, org.id, "dissolve", actor, Some(n.id), json!({ "node": n.name, "nodes": done.len() }), fx).await?;
@@ -2927,6 +2939,8 @@ async fn delete(org: &Arc<OrgHandle>, tx: &Transaction<'_>, actor: &Actor, req: 
     fx.mailboxes.extend(threads.notify);
     fx.wake.extend(threads.wake);
     fx.pulses.extend(threads.changes);
+    // hub feeds: as a retire (design 6.2, K54); a node archived before lost them then
+    fx.feeds.absorb(super::hub_feeds::nodes_gone(tx, org.id, &ids).await?);
     tx.execute(
         "UPDATE ot.mail SET state = 'retracted' WHERE recipient_agent_id = ANY($1) AND state IN ('pending', 'delivering')",
         &[&ids],

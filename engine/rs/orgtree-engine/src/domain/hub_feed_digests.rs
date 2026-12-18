@@ -253,16 +253,23 @@ pub(crate) struct Counted {
     pub wakes: bool,
 }
 
-/// The counts of one feed's digest from the rows loaded (newest first, at most `MAX_POSTS`), the rows `take_feed`
-/// really took (`taken`: id and wake), and the feed's summary (`pf_count` rows, whether any wakes). Rows beyond the
-/// loaded ones are only counted.
+/// The counts of one feed's digest from the rows loaded (newest first, at most `MAX_POSTS`) and the rows `take_feed`
+/// really took (`taken`: id and wake; K54 completion, lead m56fe91f19cc8, agreed with the tools seat me90b02f980c1).
+/// A loaded row that was not taken (an ending deleted it, or another pass took it) is neither shown nor counted;
+/// taken rows beyond the loaded ones are only counted, without a recheck, as before; a row the recheck dropped is
+/// taken and not counted. `pf_count` and `pf_wakes`, the read's summary, no longer decide anything.
 #[nolog]
 pub(crate) fn counts(loaded: &[Loaded], taken: &[(i64, bool)], pf_count: u64, pf_wakes: bool) -> Counted {
-    let _ = taken;
-    let kept: Vec<i64> = loaded.iter().filter(|l| l.kept).map(|l| l.id).collect();
-    let dropped = (loaded.len() - kept.len()) as u64;
-    let wakes = loaded.iter().any(|l| l.kept && l.wake) || (pf_count > loaded.len() as u64 && pf_wakes);
-    Counted { kept, total: pf_count.saturating_sub(dropped), wakes }
+    let _ = (pf_count, pf_wakes);
+    let took: std::collections::HashSet<i64> = taken.iter().map(|t| t.0).collect();
+    let read: std::collections::HashSet<i64> = loaded.iter().map(|l| l.id).collect();
+    let shown: Vec<&Loaded> = loaded.iter().filter(|l| l.kept && took.contains(&l.id)).collect();
+    let beyond: Vec<&(i64, bool)> = taken.iter().filter(|t| !read.contains(&t.0)).collect();
+    Counted {
+        kept: shown.iter().map(|l| l.id).collect(),
+        total: (shown.len() + beyond.len()) as u64,
+        wakes: shown.iter().any(|l| l.wake) || beyond.iter().any(|t| t.1),
+    }
 }
 
 /// One agent's pending feed rows into its digests, in one transaction. `None`: the org's outside mail is held (Org
@@ -285,24 +292,41 @@ async fn digest_agent(engine: &std::sync::Arc<crate::engine::Engine>, org: i64, 
         return Ok(Some(Written { grown: vec![], wakes: false }));
     };
     let agent_name: String = a.get(0);
+    // K54 completion (lead m56fe91f19cc8): every pending row of the agent, locked by ascending id before anything
+    // else of feeds (the order of `forget` and the intake: rows by id, then mail by id). An ending that touches them
+    // waits for this commit and then deletes the digest written here; one that came first left them deleted, and
+    // `take_feed` below takes only what is still here.
+    tx.execute("SELECT 1 FROM ot.hub_feed_deliveries WHERE org_id = $1 AND agent_id = $2 AND state = 'pending' ORDER BY id FOR UPDATE", &[&org, &agent])
+        .await?;
+    // the agent's right, read once for the whole pass (the tools seat's point (a)(i)). An agent without the holder's
+    // right that still holds a subscription lost it (K37): its rows are taken, nothing is written, nobody is told or
+    // woken, and its subscriptions end after commit in a transaction of their own, so no `forget` ever runs inside
+    // a pass. The gates closed meanwhile: hold, as above.
+    let right = match feeds::standing(engine, &*tx, org, agent).await? {
+        feeds::Standing::Gated => return Ok(None),
+        feeds::Standing::Has(r) => r,
+    };
+    let lost = right != Some(feeds::Right::Holder)
+        && tx.query_opt("SELECT 1 FROM ot.hub_feed_agent_subs WHERE org_id = $1 AND agent_id = $2 AND ended_at IS NULL LIMIT 1", &[&org, &agent]).await?.is_some();
+    let writes = right.is_some() && !lost;
     let mut out = Written { grown: vec![], wakes: false };
-    // feeds whose subscription the recheck ended because the agent lost the holder's right (K37)
-    let mut ended: Vec<feeds::FeedRef> = Vec::new();
-    // and the mailboxes whose waiting digest went with them (K54)
-    let mut lost_digests: Vec<i64> = Vec::new();
     for pf in feeds::pending_feeds(&tx, org, agent).await? {
+        if !writes {
+            feeds::take_feed(&tx, org, agent, &pf.feed, pf.through_row).await?;
+            continue;
+        }
         let rows = feeds::pending_for_feed(&tx, org, agent, &pf.feed, pf.through_row, MAX_POSTS as i64).await?;
         let mut loaded = Vec::new();
         let mut checked = Vec::new();
         for d in rows {
-            let keep = !d.post.removed && feeds::may_receive(engine, &*tx, org, agent, &d, &mut ended, &mut lost_digests).await?;
+            let keep = !d.post.removed && feeds::may_receive(&*tx, org, agent, right, &d).await?;
             loaded.push(Loaded { id: d.id, kept: keep, wake: d.wake });
             if keep {
                 checked.push(d);
             }
         }
-        feeds::take_feed(&tx, org, agent, &pf.feed, pf.through_row).await?;
-        let c = counts(&loaded, &[], pf.count, pf.wakes);
+        let taken = feeds::take_feed(&tx, org, agent, &pf.feed, pf.through_row).await?;
+        let c = counts(&loaded, &taken, pf.count, pf.wakes);
         let kept: Vec<feeds::Delivery> = checked.into_iter().filter(|d| c.kept.contains(&d.id)).collect();
         let (new_total, wakes) = (c.total, c.wakes);
         if new_total == 0 {
@@ -332,8 +356,8 @@ async fn digest_agent(engine: &std::sync::Arc<crate::engine::Engine>, org: i64, 
         let sel = select(newest_first, total);
         let Some(oldest) = sel.shown.first() else { continue };
         let feed = feeds::ref_text(engine, org, &pf.feed).await;
-        // on this transaction, never through `cursor_before`: its own right check would open a second transaction
-        // that can wait on the subscriptions this one just ended (K37); the kept rows' right is checked already
+        // on this transaction, never through `cursor_before`: its own right check would open a second transaction,
+        // which an ending waiting on this one's row locks could hold up; the kept rows' right is checked already
         let r = tx.query_one("SELECT id, scope_gen FROM ot.hub_feeds WHERE org_id = $1 AND hub = $2 AND slug = $3", &[&org, &pf.feed.hub, &pf.feed.slug]).await?;
         let cursor = feeds::cursor_out(r.get(0), agent, r.get(1), oldest.seq as i64);
         let body = render(&feed, pf.feed_name.as_deref(), &sel, &cursor);
@@ -366,12 +390,10 @@ async fn digest_agent(engine: &std::sync::Arc<crate::engine::Engine>, org: i64, 
         out.grown.push((feed, total));
     }
     tx.commit().await?;
-    told(engine, org, &lost_digests);
-    // the events go out only after the subscriptions really ended (K37)
-    let mut told = std::collections::HashSet::new();
-    for f in ended {
-        if told.insert(f.clone()) {
-            crate::domain::hub_feed_events::unsubscribed(engine, org, agent, &f, feeds::RIGHT_LOST).await;
+    if lost {
+        // after commit, in its own transaction, with the events and the second sweep (`standing_ending`)
+        if let Err(err) = feeds::standing_ending(engine, org, agent).await {
+            tracing::warn!(org, agent, error = %format!("{err:#}"), "feeds: a lost right's subscriptions end at the next pass");
         }
     }
     Ok(Some(out))
@@ -386,7 +408,7 @@ pub async fn withdrawn(tx: &tokio_postgres::Transaction<'_>, org: i64, f: &crate
             "SELECT id, extra->'feed_digest' FROM ot.mail
               WHERE org_id = $1 AND kind = 'feed' AND state = 'pending' AND extra->'feed_digest'->>'key' = $2
                 AND extra->'feed_digest'->'shown' @> jsonb_build_array(jsonb_build_object('id', $3::text))
-              FOR UPDATE",
+              ORDER BY id FOR UPDATE",
             &[&org, &digest_key(f), &post_id],
         )
         .await?;
@@ -413,35 +435,110 @@ pub async fn withdrawn(tx: &tokio_postgres::Transaction<'_>, org: i64, f: &crate
     Ok(())
 }
 
+/// What `forget` takes: the waiting digests and pending delivery rows of one feed (`feed`) or of every feed (None),
+/// of one agent (`agent`) or of every agent of the org (None). Never both None (such a target is ignored).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub feed: Option<i64>,
+    pub agent: Option<i64>,
+}
+
 /// K54 (the user, 2026-12-18 mcc1b3a0fd06b): a subscription that ends takes what still waits with it, on the
-/// transaction that ends it: the waiting digest of `feed` (pending, never delivered into a turn) and the pending
-/// delivery rows, of `agent`, or of every agent of the org when `agent` is None (the org's subscription leaves with
-/// its last agent, so the weak links' reply copies go too). A digest that reached a turn and a taken row stay; the
-/// posts stay unread. Returns the agents that lost a waiting digest, for `told` after commit.
+/// transaction that ends it: the waiting digests (pending, never delivered into a turn) and the pending delivery
+/// rows the targets name. An agent's own subscription ending names that agent and feed; the org's subscription
+/// leaving with its last agent names the feed for every agent (a weak link's reply copy goes too); a gone node
+/// names the agent for every feed. A digest that reached a turn and a taken row stay; the posts stay unread.
+/// Returns the agents that lost a waiting digest, for `told` after commit.
+///
+/// The ORDER carries weight (lead m04e854a00402, m56fe91f19cc8; AGENTS.md "Feed subscriptions that end"): first
+/// every delivery row of all targets in ONE statement, locked by ascending id, then every digest, locked by
+/// ascending id. The digest pass locks its agent's rows the same way before its digest, so the two never wait on
+/// each other crosswise. And rows before mail closes the race with a pass: when the pass took the rows first, the
+/// row delete waits for its commit and skips them (taken), and the mail delete, a new statement with a new
+/// snapshot, then sees and deletes the digest the pass just wrote; when the delete came first, `take_feed` finds
+/// the rows gone and the pass writes nothing for them. Never swap the two statements.
 #[logged]
-pub(crate) async fn forget<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64, feed: i64, agent: Option<i64>) -> anyhow::Result<Vec<i64>> {
-    let Some(r) = c.query_opt("SELECT hub, coalesce(hub_id, ''), slug FROM ot.hub_feeds WHERE id = $1 AND org_id = $2", &[&feed, &org]).await? else {
+pub(crate) async fn forget<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64, targets: &[Target]) -> anyhow::Result<Vec<i64>> {
+    let targets: Vec<Target> = targets.iter().copied().filter(|t| t.feed.is_some() || t.agent.is_some()).collect();
+    if targets.is_empty() {
         return Ok(Vec::new());
-    };
-    let f = crate::domain::hub_feeds::FeedRef { hub: r.get(0), hub_id: r.get(1), slug: r.get(2) };
+    }
+    let feeds: Vec<Option<i64>> = targets.iter().map(|t| t.feed).collect();
+    let agents: Vec<Option<i64>> = targets.iter().map(|t| t.agent).collect();
     c.execute(
-        "DELETE FROM ot.hub_feed_deliveries WHERE org_id = $1 AND feed_id = $2 AND state = 'pending' AND ($3::bigint IS NULL OR agent_id = $3)",
-        &[&org, &feed, &agent],
+        "DELETE FROM ot.hub_feed_deliveries
+          WHERE state = 'pending'
+            AND id IN (SELECT d.id FROM ot.hub_feed_deliveries d
+                        WHERE d.org_id = $1 AND d.state = 'pending'
+                          AND EXISTS (SELECT 1 FROM unnest($2::bigint[], $3::bigint[]) AS t(feed, agent)
+                                       WHERE (t.feed IS NULL OR d.feed_id = t.feed) AND (t.agent IS NULL OR d.agent_id = t.agent))
+                        ORDER BY d.id FOR UPDATE OF d)",
+        &[&org, &feeds, &agents],
     )
     .await?;
+    // each named feed's digest key; a feed the org has no row for has no digest either
+    let named: Vec<i64> = targets.iter().filter_map(|t| t.feed).collect();
+    let mut keys = std::collections::HashMap::new();
+    for r in c.query("SELECT id, hub, coalesce(hub_id, ''), slug FROM ot.hub_feeds WHERE org_id = $1 AND id = ANY($2)", &[&org, &named]).await? {
+        let f = crate::domain::hub_feeds::FeedRef { hub: r.get(1), hub_id: r.get(2), slug: r.get(3) };
+        keys.insert(r.get::<_, i64>(0), digest_key(&f));
+    }
+    let mut mail_keys: Vec<Option<String>> = Vec::new();
+    let mut mail_agents: Vec<Option<i64>> = Vec::new();
+    for t in &targets {
+        match t.feed {
+            Some(f) => match keys.get(&f) {
+                Some(k) => mail_keys.push(Some(k.clone())),
+                None => continue,
+            },
+            None => mail_keys.push(None),
+        }
+        mail_agents.push(t.agent);
+    }
+    if mail_keys.is_empty() {
+        return Ok(Vec::new());
+    }
     let gone = c
         .query(
             "DELETE FROM ot.mail
-              WHERE org_id = $1 AND kind = 'feed' AND state = 'pending' AND extra->'feed_digest'->>'key' = $2
-                AND ($3::bigint IS NULL OR recipient_agent_id = $3)
+              WHERE state = 'pending'
+                AND id IN (SELECT m.id FROM ot.mail m
+                            WHERE m.org_id = $1 AND m.kind = 'feed' AND m.state = 'pending'
+                              AND EXISTS (SELECT 1 FROM unnest($2::text[], $3::bigint[]) AS t(key, agent)
+                                           WHERE (t.key IS NULL OR m.extra->'feed_digest'->>'key' = t.key)
+                                             AND (t.agent IS NULL OR m.recipient_agent_id = t.agent))
+                            ORDER BY m.id FOR UPDATE OF m)
              RETURNING recipient_agent_id",
-            &[&org, &digest_key(&f), &agent],
+            &[&org, &mail_keys, &mail_agents],
         )
         .await?;
     let mut out: Vec<i64> = gone.iter().filter_map(|r| r.get::<_, Option<i64>>(0)).collect();
     out.sort_unstable();
     out.dedup();
     Ok(out)
+}
+
+/// The second `forget` of an ending, after its commit, in a transaction of its own (lead m68d057e847dd). It takes a
+/// row the drain inserted after the ending's delete (decided from a read before the ending committed), and a digest
+/// a pass committed that a serializable ending's snapshot could not see (retire, dissolve, delete). Idempotent; an
+/// error is logged, and the next ending or the start-up repair finds what is left.
+#[logged]
+pub(crate) async fn sweep(engine: &crate::engine::Engine, org: i64, targets: &[Target]) {
+    if targets.is_empty() {
+        return;
+    }
+    let result: anyhow::Result<Vec<i64>> = async {
+        let mut client = engine.db.get().await?;
+        let tx = client.transaction().await?;
+        let lost = forget(&*tx, org, targets).await?;
+        tx.commit().await?;
+        Ok(lost)
+    }
+    .await;
+    match result {
+        Ok(lost) => told(engine, org, &lost),
+        Err(err) => tracing::warn!(org, error = %format!("{err:#}"), "feeds: the second sweep after an ending failed"),
+    }
 }
 
 /// After commit: the mailboxes whose waiting digest `forget` took (K54), as the digest writer tells them.

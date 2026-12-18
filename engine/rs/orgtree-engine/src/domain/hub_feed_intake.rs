@@ -30,10 +30,9 @@ pub(crate) struct Applied {
     pub meta: bool,
     /// the known items the page could not read, logged and kept out of coverage
     pub lost: Vec<Unreadable>,
-    /// subscriptions ended because their agent lost the holder's right (K37), for the events after commit
-    pub ended: Vec<(i64, hub_feeds::FeedRef)>,
-    /// the mailboxes whose waiting digest went with those subscriptions (K54), told after commit
-    pub told: Vec<i64>,
+    /// agents found without the holder's right while subscribed (K37): their subscriptions end after commit, each
+    /// in a transaction of its own (`hub_feeds::standing_ending`), never inside the page's (lead m83bb2763986a)
+    pub lost_right: Vec<i64>,
 }
 
 /// One page of changes into the store and the outbox, inside the caller's transaction (which also moves the
@@ -66,16 +65,15 @@ pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: 
                     holders.push((agent, s.get(1), s.get(2)));
                 }
             }
-            // a lost holder's right ends its subscriptions, every feed's (K37)
-            hub_feeds::Standing::Has(_) => {
-                let (feeds, told) = hub_feeds::end_lost(tx, cx.org, agent).await?;
-                out.ended.extend(feeds.into_iter().map(|f| (agent, f)));
-                out.told.extend(told);
-            }
+            // a lost holder's right ends its subscriptions, every feed's (K37): after the page's commit, as no row is
+            // made for it here
+            hub_feeds::Standing::Has(_) => out.lost_right.push(agent),
         }
     }
     let org_wakes = holders.iter().any(|h| h.1);
     let org_on = tx.query_opt("SELECT 1 FROM ot.hub_feed_org_subs WHERE feed_id = $1 AND state = 'on'", &[&feed]).await?.is_some();
+    // the page's withdrawn posts
+    let mut removed: Vec<String> = Vec::new();
     for ch in changes {
         match ch {
             WChange::Post(p) => {
@@ -117,9 +115,8 @@ pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: 
             }
             WChange::Removed { post_id, .. } => {
                 tx.execute("UPDATE ot.hub_feed_posts SET removed_at = coalesce(removed_at, now()) WHERE feed_id = $1 AND post_id = $2", &[&feed, post_id]).await?;
-                // its rows still waiting go with it; K42: out of every digest still waiting
-                drop_waiting(tx, feed, post_id).await?;
-                crate::domain::hub_feed_digests::withdrawn(tx, cx.org, &feed_ref(tx, feed).await?, post_id).await?;
+                // its rows still waiting go with it, and K42: out of every digest still waiting; both after the loop
+                removed.push(post_id.clone());
             }
             WChange::Reactions { post_id, reactions: Some(r) } => {
                 tx.execute("UPDATE ot.hub_feed_posts SET reactions = $3 WHERE feed_id = $1 AND post_id = $2", &[&feed, post_id, &reactions_json(r)]).await?;
@@ -140,6 +137,7 @@ pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: 
             }
         }
     }
+    withdraw(tx, cx.org, feed, &removed).await?;
     if !lost.is_empty() {
         let slug: String = tx.query_one("SELECT slug FROM ot.hub_feeds WHERE id = $1", &[&feed]).await?.get(0);
         crate::net::feeds::log_unreadable(&cx.hub, &slug, "delivery page", lost);
@@ -148,15 +146,39 @@ pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: 
     Ok(out)
 }
 
-/// A withdrawn or hidden post's delivery rows still waiting are deleted with it, in the caller's transaction (lead
-/// m3e995b728e92); a taken row stays, so the post is never delivered twice if it comes back.
+/// Withdrawn or hidden posts' delivery rows still waiting are deleted with them, in the caller's transaction (lead
+/// m3e995b728e92); a taken row stays, so a post is never delivered twice if it comes back. One statement, the rows
+/// locked by ascending id (the order of `hub_feed_digests::forget` and the digest pass).
 #[logged]
-async fn drop_waiting(tx: &tokio_postgres::Transaction<'_>, feed: i64, post_id: &str) -> Result<()> {
+async fn drop_waiting(tx: &tokio_postgres::Transaction<'_>, feed: i64, post_ids: &[String]) -> Result<()> {
+    if post_ids.is_empty() {
+        return Ok(());
+    }
     tx.execute(
-        "DELETE FROM ot.hub_feed_deliveries d USING ot.hub_feed_posts p WHERE p.id = d.post_row AND p.feed_id = $1 AND p.post_id = $2 AND d.state = 'pending'",
-        &[&feed, &post_id],
+        "DELETE FROM ot.hub_feed_deliveries
+          WHERE state = 'pending'
+            AND id IN (SELECT d.id FROM ot.hub_feed_deliveries d JOIN ot.hub_feed_posts p ON p.id = d.post_row
+                        WHERE p.feed_id = $1 AND p.post_id = ANY($2) AND d.state = 'pending'
+                        ORDER BY d.id FOR UPDATE OF d)",
+        &[&feed, &post_ids],
     )
     .await?;
+    Ok(())
+}
+
+/// Posts that left the feed (withdrawn, or no longer shown after a rebuild): ALL their waiting rows first, then each
+/// out of the digests still waiting (K42). Rows before mail, as everywhere (lead m83bb2763986a point 2): a page with
+/// two withdrawals never locks a digest and then waits on rows a digest pass holds while it wants that digest.
+#[logged]
+async fn withdraw(tx: &tokio_postgres::Transaction<'_>, org: i64, feed: i64, post_ids: &[String]) -> Result<()> {
+    if post_ids.is_empty() {
+        return Ok(());
+    }
+    drop_waiting(tx, feed, post_ids).await?;
+    let f = feed_ref(tx, feed).await?;
+    for id in post_ids {
+        crate::domain::hub_feed_digests::withdrawn(tx, org, &f, id).await?;
+    }
     Ok(())
 }
 
@@ -482,11 +504,28 @@ async fn left(e: &Engine, feed: i64) -> Result<()> {
     Ok(())
 }
 
+/// The orgs whose start-up repair for gone nodes ran in this engine process (`hub_feeds::repair_gone`).
+static REPAIRED: std::sync::Mutex<std::collections::BTreeSet<i64>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// True once per org and engine process: the repair is due.
+#[nolog]
+fn repair_due(org: i64) -> bool {
+    REPAIRED.lock().unwrap_or_else(|p| p.into_inner()).insert(org)
+}
+
 /// The engine's net pass for feeds (`net::pass`): each taking-part org's subscriptions settled, then its due feeds
 /// drained, a bounded share each. A failure is logged and the next pass tries again.
 #[logged]
 pub(crate) async fn pass(e: &std::sync::Arc<Engine>, orgs: &[i64]) {
     for &org in orgs {
+        // once per org and engine start: end what 4.14.0-alpha.1 and alpha.2 left for gone nodes (lead m04e854a00402;
+        // retried at the next pass when it fails)
+        if repair_due(org) {
+            if let Err(err) = hub_feeds::repair_gone(e, org).await {
+                tracing::warn!(org, error = %format!("{err:#}"), "feeds: the repair for gone nodes waits for the next pass");
+                REPAIRED.lock().unwrap_or_else(|p| p.into_inner()).remove(&org);
+            }
+        }
         if let Err(err) = settle(e, org).await {
             tracing::warn!(org, error = %format!("{err:#}"), "feeds: settling the org's subscriptions failed");
         }
@@ -549,8 +588,7 @@ pub(crate) async fn drain(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Re
     let h = feeds::hub(e, org, &hub_row).await?;
     let cx = Ctx { org, hub: hub_row.clone(), addr: h.address().to_string() };
     let mut meta = false;
-    let mut ended: Vec<(i64, hub_feeds::FeedRef)> = Vec::new();
-    let mut told: Vec<i64> = Vec::new();
+    let mut lost_right: Vec<i64> = Vec::new();
     // the database time a reset's rebuild began (a rebuild interrupted earlier starts again from the boundary)
     let mut rebuild: Option<DateTime<Utc>> = None;
     let mut again = 0u32;
@@ -644,11 +682,8 @@ pub(crate) async fn drain(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Re
                 .await?;
             // K42: what the rebuild no longer shows leaves the digests still waiting
             if !gone.is_empty() {
-                let f = feed_ref(&tx, feed).await?;
-                for r in &gone {
-                    drop_waiting(&tx, feed, r.get::<_, &str>(0)).await?;
-                    crate::domain::hub_feed_digests::withdrawn(&tx, org, &f, r.get::<_, &str>(0)).await?;
-                }
+                let ids: Vec<String> = gone.iter().map(|r| r.get::<_, String>(0)).collect();
+                withdraw(&tx, org, feed, &ids).await?;
             }
         }
         tx.execute(
@@ -660,8 +695,7 @@ pub(crate) async fn drain(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Re
         out.pages += 1;
         out.rows += applied.rows;
         meta |= applied.meta;
-        ended.extend(applied.ended);
-        told.extend(applied.told);
+        lost_right.extend(applied.lost_right);
         if done {
             finished = true;
             break;
@@ -673,13 +707,18 @@ pub(crate) async fn drain(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Re
         // more is waiting: the feed stays due, and the next pass goes on from its cursor
         e.db.get().await?.execute("UPDATE ot.hub_feed_org_subs SET due_at = coalesce(due_at, now()) WHERE feed_id = $1", &[&feed]).await?;
     }
-    if out.pages > 0 || !ended.is_empty() {
+    if out.pages > 0 {
         // the feed's newest time, its subscribers or its name may have changed
         hub_feeds::changed(e, org);
     }
-    crate::domain::hub_feed_digests::told(e, org, &told);
-    for (agent, f) in &ended {
-        crate::domain::hub_feed_events::unsubscribed(e, org, *agent, f, hub_feeds::RIGHT_LOST).await;
+    // K37 after the commit: each agent found without the holder's right, in a transaction of its own, with its
+    // events, the desktop's change and the second sweep
+    lost_right.sort_unstable();
+    lost_right.dedup();
+    for agent in lost_right {
+        if let Err(err) = hub_feeds::standing_ending(e, org, agent).await {
+            tracing::warn!(org, agent, error = %format!("{err:#}"), "feeds: a lost right's subscriptions end at the next check");
+        }
     }
     if out.rows > 0 {
         crate::domain::hub_feed_digests::pending(e, org).await?;

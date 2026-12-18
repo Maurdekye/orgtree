@@ -236,8 +236,9 @@ async fn an_agent_that_stops_being_a_holder_is_unsubscribed() {
     let tx = w.c.transaction().await.unwrap();
     let got = apply(&e, &tx, &cx, f, &[post(1, "bob.1", None)], &[]).await.unwrap();
     tx.commit().await.unwrap();
-    let build = hub_feeds::FeedRef { hub: "h1".into(), hub_id: "96f6f4261c2b4a5d9e8f0123456789ab".into(), slug: "build".into() };
-    assert_eq!((got.rows, got.ended.clone()), (0, vec![(boss, build.clone())]), "no row, and the subscription reported ended");
+    assert_eq!((got.rows, got.lost_right.clone()), (0, vec![boss]), "no row, and the agent reported without the right");
+    // the drain ends its subscriptions after the page's commit, in a transaction of its own (K54, lead m83bb2763986a)
+    hub_feeds::standing_ending(&e, w.org, boss).await.unwrap();
     let (why, org_state): (Option<String>, String) = w
         .c
         .query_one(
@@ -254,7 +255,7 @@ async fn an_agent_that_stops_being_a_holder_is_unsubscribed() {
     let tx = w.c.transaction().await.unwrap();
     let got = apply(&e, &tx, &cx, f, &[post(2, "bob.1", None)], &[]).await.unwrap();
     tx.commit().await.unwrap();
-    assert_eq!((got.rows, got.ended.len()), (0, 0));
+    assert_eq!((got.rows, got.lost_right.len()), (0, 0));
 
     // any feed call by such an agent ends its subscriptions too: subscribed again as a holder, then not
     w.c.execute("INSERT INTO ot.hub_feed_agent_subs (org_id, feed_id, agent_id, wake, start) VALUES ($1, $2, $3, true, 2)", &[&w.org, &f, &boss]).await.unwrap();
@@ -346,7 +347,7 @@ async fn a_post_under_the_kill_switch_waits_as_a_row() {
         vec![row("front", "p12", "post", true), row("plain", "p12", "post", false), row("scout", "p12", "reply", true)],
         "under the switch the rows are written and wait"
     );
-    assert_eq!((got.rows, got.ended.len()), (3, 0), "and nothing is ended under a gate");
+    assert_eq!((got.rows, got.lost_right.len()), (3, 0), "and nothing is ended under a gate");
     let live: i64 = w.c.query_one("SELECT count(*) FROM ot.hub_feed_agent_subs WHERE feed_id = $1 AND ended_at IS NULL", &[&f]).await.unwrap().get(0);
     assert_eq!(live, 3);
     let pending: i64 = w.c.query_one("SELECT count(*) FROM ot.hub_feed_deliveries WHERE feed_id = $1 AND state = 'pending'", &[&f]).await.unwrap().get(0);
