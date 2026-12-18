@@ -46,23 +46,33 @@ pub(crate) struct Applied {
 /// org's subscriptions does. Rows are deduplicated by post and recipient, so a page applied again adds nothing.
 /// Under the kill switch the rows are written by the right with the switch left out and wait for its release
 /// (K44); nothing is ended under a gate (K37).
+///
+/// The subscription flags (K55, interface 8.9): a post row records why the post references the org
+/// (`reference::reference`: it names the org's address, or replies to a post the org sent whose writer is not a weak
+/// link) and wakes when not the org's own and (`wake` or (`wake_on_reference` and a reference)). Under an effective
+/// `references_only` (the agent's own or the org's `org_references_only`) a post that is no reference is written
+/// held, wake false: it waits for the next reference. A reply row to a weak link is never held and carries no
+/// reference fields (design 6.2).
 #[logged]
 pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: &Ctx, feed: i64, changes: &[WChange], lost: &[Unreadable]) -> Result<Applied> {
     let mut out = Applied { lost: lost.to_vec(), ..Applied::default() };
     // the recipients, once per page: subscribed agents holding the holder's right now
     let subs = tx
-        .query("SELECT agent_id, wake, start FROM ot.hub_feed_agent_subs WHERE feed_id = $1 AND ended_at IS NULL ORDER BY agent_id", &[&feed])
+        .query(
+            "SELECT agent_id, wake, start, wake_on_reference, references_only FROM ot.hub_feed_agent_subs WHERE feed_id = $1 AND ended_at IS NULL ORDER BY agent_id",
+            &[&feed],
+        )
         .await?;
-    let mut holders: Vec<(i64, bool, i64)> = Vec::new();
+    let mut holders: Vec<Holder> = Vec::new();
     for s in &subs {
         let agent: i64 = s.get(0);
         match hub_feeds::standing(e, tx, cx.org, agent).await? {
-            hub_feeds::Standing::Has(Some(Right::Holder)) => holders.push((agent, s.get(1), s.get(2))),
+            hub_feeds::Standing::Has(Some(Right::Holder)) => holders.push(Holder::of(s)),
             // the org's gates end nothing (K37); under the kill switch the rows are written and wait for its
             // release (K44), by the right with the switch left out
             hub_feeds::Standing::Gated => {
                 if hub_feeds::right_past_switch(e, tx, cx.org, agent).await? == Some(Right::Holder) {
-                    holders.push((agent, s.get(1), s.get(2)));
+                    holders.push(Holder::of(s));
                 }
             }
             // a lost holder's right ends its subscriptions, every feed's (K37): after the page's commit, as no row is
@@ -70,7 +80,9 @@ pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: 
             hub_feeds::Standing::Has(_) => out.lost_right.push(agent),
         }
     }
-    let org_wakes = holders.iter().any(|h| h.1);
+    let org_wakes = holders.iter().any(|h| h.wake);
+    // the org's own limit for the feed (K55 org level), on its permanent row
+    let org_ro: bool = tx.query_one("SELECT org_references_only FROM ot.hub_feeds WHERE id = $1", &[&feed]).await?.get(0);
     let org_on = tx.query_opt("SELECT 1 FROM ot.hub_feed_org_subs WHERE feed_id = $1 AND state = 'on'", &[&feed]).await?.is_some();
     // the page's withdrawn posts
     let mut removed: Vec<String> = Vec::new();
@@ -90,25 +102,28 @@ pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: 
                     continue;
                 }
                 let seq = p.seq as i64;
-                for (agent, wake, start) in &holders {
-                    if seq <= *start || Some(*agent) == writer || read(tx, feed, *agent, seq).await? {
+                let refr = if holders.is_empty() { None } else { reference::reference(e, tx, cx.org, feed, &cx.addr, p, ours).await? };
+                for h in &holders {
+                    if seq <= h.start || Some(h.agent) == writer || read(tx, feed, h.agent, seq).await? {
                         continue;
                     }
-                    out.rows += deliver(tx, cx.org, *agent, feed, row, "post", !ours && *wake).await?;
+                    let held = (h.references_only || org_ro) && refr.is_none();
+                    let wake = !held && !ours && (h.wake || (h.wake_on_reference && refr.is_some()));
+                    out.rows += deliver(tx, cx.org, h.agent, feed, row, "post", wake, refr.as_ref(), held).await?;
                 }
                 if let (Some(parent), true) = (&p.reply_to, org_on) {
                     let author: Option<i64> = tx
                         .query_opt("SELECT agent_id FROM ot.hub_feed_sent WHERE feed_id = $1 AND post_id = $2 ORDER BY id LIMIT 1", &[&feed, parent])
                         .await?
                         .and_then(|r| r.get(0));
-                    if let Some(a) = author.filter(|a| Some(*a) != writer && !holders.iter().any(|h| h.0 == *a)) {
+                    if let Some(a) = author.filter(|a| Some(*a) != writer && !holders.iter().any(|h| h.agent == *a)) {
                         let right = match hub_feeds::standing(e, tx, cx.org, a).await? {
                             hub_feeds::Standing::Has(r) => r,
                             // under the kill switch the reply waits too (K44)
                             hub_feeds::Standing::Gated => hub_feeds::right_past_switch(e, tx, cx.org, a).await?,
                         };
                         if right == Some(Right::Weak) {
-                            out.rows += deliver(tx, cx.org, a, feed, row, "reply", !ours && org_wakes).await?;
+                            out.rows += deliver(tx, cx.org, a, feed, row, "reply", !ours && org_wakes, None, false).await?;
                         }
                     }
                 }
@@ -243,14 +258,46 @@ async fn read(tx: &tokio_postgres::Transaction<'_>, feed: i64, agent: i64, seq: 
         .is_some())
 }
 
-/// One outbox row, once per post and recipient. Returns 1 when it was written.
+/// A subscribed holder as `apply` reads it, with its flags (K55).
+struct Holder {
+    agent: i64,
+    wake: bool,
+    start: i64,
+    wake_on_reference: bool,
+    references_only: bool,
+}
+
+impl Holder {
+    /// From a row of `agent_id, wake, start, wake_on_reference, references_only`.
+    #[nolog]
+    fn of(r: &tokio_postgres::Row) -> Self {
+        Holder { agent: r.get(0), wake: r.get(1), start: r.get(2), wake_on_reference: r.get(3), references_only: r.get(4) }
+    }
+}
+
+/// One outbox row, once per post and recipient, with why the post references the org (post rows only) and whether
+/// it is held (K55). Returns 1 when it was written.
 #[logged]
-async fn deliver(tx: &tokio_postgres::Transaction<'_>, org: i64, agent: i64, feed: i64, post_row: i64, why: &str, wake: bool) -> Result<u64> {
+#[allow(clippy::too_many_arguments)]
+async fn deliver(
+    tx: &tokio_postgres::Transaction<'_>,
+    org: i64,
+    agent: i64,
+    feed: i64,
+    post_row: i64,
+    why: &str,
+    wake: bool,
+    refr: Option<&hub_feeds::Reference>,
+    held: bool,
+) -> Result<u64> {
+    let mention = refr.is_some_and(|r| r.mention);
+    let reply_to = refr.and_then(|r| r.reply_to.as_deref());
     Ok(tx
         .execute(
-            "INSERT INTO ot.hub_feed_deliveries (org_id, agent_id, feed_id, post_row, why, wake) VALUES ($1, $2, $3, $4, $5, $6)
+            "INSERT INTO ot.hub_feed_deliveries (org_id, agent_id, feed_id, post_row, why, wake, ref_mention, ref_reply_to, held)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
              ON CONFLICT (agent_id, post_row) DO NOTHING",
-            &[&org, &agent, &feed, &post_row, &why, &wake],
+            &[&org, &agent, &feed, &post_row, &why, &wake, &mention, &reply_to, &held],
         )
         .await?)
 }
