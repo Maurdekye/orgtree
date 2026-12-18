@@ -2321,6 +2321,14 @@ pub async fn nodes_gone(tx: &tokio_postgres::Transaction<'_>, org: i64, ids: &[i
     end_subs(tx, org, ids, "retired").await
 }
 
+/// The start-up repair for installs that ran 4.14.0-alpha.1 or alpha.2, whose retire, dissolve and delete ended no
+/// feed subscription (lead m04e854a00402). STUB for the red tests: does nothing yet.
+#[logged]
+pub async fn repair_gone(e: &Arc<Engine>, org: i64) -> Result<()> {
+    let _ = (e, org);
+    Ok(())
+}
+
 /// `ended_why` (and the event's `why`) of a subscription whose agent lost the holder's right (K37).
 pub const RIGHT_LOST: &str = "right lost";
 

@@ -119,3 +119,151 @@ async fn the_org_leaving_takes_the_weak_links_waiting_reply_digest() {
     assert!(!kept(&w, reply).await, "no subscription of the org: the weak link's reply digest goes");
     assert_eq!(rows(&w, scout, feed, "pending").await, 0, "and its reply row");
 }
+
+// ---------------------------------------------------------------- retire, dissolve, delete (design 6.2, K54)
+//
+// Design 6.2: "A retired agent's subscriptions end." The three operations end the subscriptions of the nodes that
+// go, and what waits for those nodes goes for EVERY feed, not only the ones they were subscribed to: a weak link
+// has reply rows and digests without a subscription. Run through the op itself, as the desktop, the tools and
+// undo run it.
+
+/// One op as the user runs it.
+#[nolog]
+async fn op(w: &World, req: serde_json::Value) {
+    let h = w.e.orgs.by_id(w.org).expect("the fixture's org handle");
+    crate::domain::ops::run(&w.e, &h, Actor::User, &req).await.unwrap();
+}
+
+/// Why the agent's newest subscription to the feed ended (None: it is live, or there is none).
+#[nolog]
+async fn ended_why(w: &World, agent: i64, feed: i64) -> Option<String> {
+    w.c.query_opt("SELECT ended_why FROM ot.hub_feed_agent_subs WHERE agent_id = $1 AND feed_id = $2 ORDER BY id DESC LIMIT 1", &[&agent, &feed])
+        .await
+        .unwrap()
+        .and_then(|r| r.get(0))
+}
+
+#[nolog]
+async fn org_on(w: &World, feed: i64) -> bool {
+    w.c.query_one("SELECT EXISTS (SELECT 1 FROM ot.hub_feed_org_subs WHERE feed_id = $1 AND state = 'on')", &[&feed]).await.unwrap().get(0)
+}
+
+/// A reply row for `agent` (as the intake makes one for a weak link's post), copied from the fixture's own.
+#[nolog]
+async fn reply_row(w: &World, agent: i64, feed: i64) {
+    w.c.execute(
+        "INSERT INTO ot.hub_feed_deliveries (org_id, agent_id, feed_id, post_row, why, wake)
+         SELECT org_id, $1, feed_id, post_row, 'reply', true FROM ot.hub_feed_deliveries WHERE feed_id = $2 AND why = 'reply' LIMIT 1",
+        &[&agent, &feed],
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn retiring_an_agent_ends_its_subscriptions_and_takes_what_waits_for_every_feed() {
+    let w = world(json!({ "org_inbox_multi_holder": true })).await;
+    let (feed, _) = outbox(&w).await;
+    let (front, scout) = (w.ids["front"], w.ids["scout"]);
+    let boss = boss_subscribed(&w, feed).await;
+    let waiting = digest(&w, front, "build", "pending").await;
+    let other_feed = digest(&w, front, "shop", "pending").await;
+    let reached = digest(&w, front, "build", "delivered").await;
+    let others = digest(&w, boss, "build", "pending").await;
+
+    op(&w, json!({ "op": "retire", "node": "front" })).await;
+
+    assert_eq!(ended_why(&w, front, feed).await.as_deref(), Some("retired"), "a retired agent's subscriptions end (design 6.2)");
+    assert_eq!(rows(&w, front, feed, "pending").await, 0, "its pending rows go");
+    assert!(!kept(&w, waiting).await, "its waiting digest goes");
+    assert!(!kept(&w, other_feed).await, "for every feed: also a waiting digest of a feed it held no subscription to");
+    assert!(kept(&w, reached).await, "a digest that reached a turn stays");
+    assert!(kept(&w, others).await, "another agent's digest stays");
+    assert!(org_on(&w, feed).await, "boss is still subscribed: the org stays");
+    assert_eq!(rows(&w, scout, feed, "pending").await, 1, "and the weak link's reply row stays");
+}
+
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn retiring_the_last_subscriber_ends_the_orgs_subscription_and_the_weak_links_reply_digest() {
+    let w = world(json!({ "org_inbox_multi_holder": true })).await;
+    let (feed, _) = outbox(&w).await;
+    let (front, scout) = (w.ids["front"], w.ids["scout"]);
+    let reply = digest(&w, scout, "build", "pending").await;
+
+    op(&w, json!({ "op": "retire", "node": "front" })).await;
+
+    assert_eq!(ended_why(&w, front, feed).await.as_deref(), Some("retired"));
+    // (the hub call after commit fails here, as no hub is connected: the row stays `leaving`)
+    assert!(!org_on(&w, feed).await, "the last subscriber gone ends the org's subscription");
+    assert!(!kept(&w, reply).await, "no subscription of the org: the weak link's reply digest goes");
+    assert_eq!(rows(&w, scout, feed, "pending").await, 0, "and its reply row");
+}
+
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn dissolving_a_project_takes_its_members_reply_rows_and_digests() {
+    let w = world(json!({ "org_inbox_multi_holder": true })).await;
+    let (feed, _) = outbox(&w).await;
+    let (worker, scout) = (w.ids["worker"], w.ids["scout"]);
+    reply_row(&w, worker, feed).await;
+    let waiting = digest(&w, worker, "build", "pending").await;
+
+    op(&w, json!({ "op": "dissolve", "node": "pool" })).await;
+
+    assert_eq!(rows(&w, worker, feed, "pending").await, 0, "a gone node's reply rows go, though it held no subscription");
+    assert!(!kept(&w, waiting).await, "and its waiting digest");
+    assert!(org_on(&w, feed).await, "front is still subscribed");
+    assert_eq!(rows(&w, scout, feed, "pending").await, 1, "another weak link's reply row stays");
+}
+
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn deleting_an_agent_ends_its_subscriptions_and_its_rows() {
+    let w = world(json!({ "org_inbox_multi_holder": true })).await;
+    let (feed, _) = outbox(&w).await;
+    let front = w.ids["front"];
+    boss_subscribed(&w, feed).await;
+
+    op(&w, json!({ "op": "delete", "node": "front" })).await;
+
+    assert_eq!(ended_why(&w, front, feed).await.as_deref(), Some("retired"), "a deleted agent's subscriptions end");
+    assert_eq!(rows(&w, front, feed, "pending").await, 0, "and its pending rows go");
+    assert!(org_on(&w, feed).await, "boss is still subscribed");
+}
+
+/// Installs that ran 4.14.0-alpha.1 or alpha.2 retired agents without ending their subscriptions. The start-up
+/// repair ends them, queues the org's leaving where no subscribed agent is left and takes what waits; it sends no
+/// `unsubscribed` events (lead m04e854a00402) and a second run changes nothing.
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn the_start_up_repair_ends_what_the_alphas_left_for_gone_nodes() {
+    let w = world(json!({ "org_inbox_multi_holder": true })).await;
+    let (feed, _) = outbox(&w).await;
+    let (front, scout, worker) = (w.ids["front"], w.ids["scout"], w.ids["worker"]);
+    reply_row(&w, worker, feed).await;
+    let waiting = digest(&w, front, "build", "pending").await;
+    let workers = digest(&w, worker, "build", "pending").await;
+    let scouts = digest(&w, scout, "build", "pending").await;
+    // what an alpha's retire left: the nodes archived, everything of feeds untouched
+    w.c.execute("UPDATE ot.agents SET state = 'archived', archived_at = now() WHERE id = ANY($1)", &[&vec![front, worker]]).await.unwrap();
+
+    repair_gone(&w.e, w.org).await.unwrap();
+
+    assert_eq!(ended_why(&w, front, feed).await.as_deref(), Some("retired"), "a gone node's subscription ends");
+    assert_eq!(rows(&w, front, feed, "pending").await, 0, "its rows go");
+    assert!(!kept(&w, waiting).await, "its waiting digest goes");
+    assert_eq!(rows(&w, worker, feed, "pending").await, 0, "a gone node's reply rows go too");
+    assert!(!kept(&w, workers).await);
+    assert!(!org_on(&w, feed).await, "no subscribed agent left: the org's subscription leaves");
+    assert!(!kept(&w, scouts).await, "and with it a live weak link's waiting reply digest");
+
+    repair_gone(&w.e, w.org).await.unwrap();
+    assert_eq!(ended_why(&w, front, feed).await.as_deref(), Some("retired"), "a second run changes nothing");
+}

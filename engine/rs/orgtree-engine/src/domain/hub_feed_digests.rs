@@ -237,6 +237,34 @@ async fn pass(engine: &std::sync::Arc<crate::engine::Engine>, org: i64, wake: bo
     }
 }
 
+/// One loaded row of a feed in a digest pass: its id, whether the recheck kept it, and whether it wakes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Loaded {
+    pub id: i64,
+    pub kept: bool,
+    pub wake: bool,
+}
+
+/// What a feed's digest gets from one pass: the kept rows it shows, the posts it adds in all, and whether it wakes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Counted {
+    pub kept: Vec<i64>,
+    pub total: u64,
+    pub wakes: bool,
+}
+
+/// The counts of one feed's digest from the rows loaded (newest first, at most `MAX_POSTS`), the rows `take_feed`
+/// really took (`taken`: id and wake), and the feed's summary (`pf_count` rows, whether any wakes). Rows beyond the
+/// loaded ones are only counted.
+#[nolog]
+pub(crate) fn counts(loaded: &[Loaded], taken: &[(i64, bool)], pf_count: u64, pf_wakes: bool) -> Counted {
+    let _ = taken;
+    let kept: Vec<i64> = loaded.iter().filter(|l| l.kept).map(|l| l.id).collect();
+    let dropped = (loaded.len() - kept.len()) as u64;
+    let wakes = loaded.iter().any(|l| l.kept && l.wake) || (pf_count > loaded.len() as u64 && pf_wakes);
+    Counted { kept, total: pf_count.saturating_sub(dropped), wakes }
+}
+
 /// One agent's pending feed rows into its digests, in one transaction. `None`: the org's outside mail is held (Org
 /// Do not disturb, a closed mailbox or the kill switch), so nothing was taken and the pass stops.
 #[logged]
@@ -264,20 +292,19 @@ async fn digest_agent(engine: &std::sync::Arc<crate::engine::Engine>, org: i64, 
     let mut lost_digests: Vec<i64> = Vec::new();
     for pf in feeds::pending_feeds(&tx, org, agent).await? {
         let rows = feeds::pending_for_feed(&tx, org, agent, &pf.feed, pf.through_row, MAX_POSTS as i64).await?;
-        let mut kept = Vec::new();
-        let mut dropped = 0u64;
+        let mut loaded = Vec::new();
+        let mut checked = Vec::new();
         for d in rows {
-            if !d.post.removed && feeds::may_receive(engine, &*tx, org, agent, &d, &mut ended, &mut lost_digests).await? {
-                kept.push(d);
-            } else {
-                dropped += 1;
+            let keep = !d.post.removed && feeds::may_receive(engine, &*tx, org, agent, &d, &mut ended, &mut lost_digests).await?;
+            loaded.push(Loaded { id: d.id, kept: keep, wake: d.wake });
+            if keep {
+                checked.push(d);
             }
         }
-        // rows beyond the loaded ones are only counted; whether one of them wakes is the feed's summary
-        let loaded = kept.len() as u64 + dropped;
-        let new_total = pf.count.saturating_sub(dropped);
-        let wakes = kept.iter().any(|d| d.wake) || (pf.count > loaded && pf.wakes);
         feeds::take_feed(&tx, org, agent, &pf.feed, pf.through_row).await?;
+        let c = counts(&loaded, &[], pf.count, pf.wakes);
+        let kept: Vec<feeds::Delivery> = checked.into_iter().filter(|d| c.kept.contains(&d.id)).collect();
+        let (new_total, wakes) = (c.total, c.wakes);
         if new_total == 0 {
             continue;
         }
@@ -465,6 +492,8 @@ pub(crate) fn delivered(engine: &crate::engine::Engine, org: i64, agent: i64, ui
 
 #[cfg(test)]
 mod withdrawn_tests;
+#[cfg(test)]
+mod counts_tests;
 #[cfg(test)]
 mod killswitch_tests;
 
