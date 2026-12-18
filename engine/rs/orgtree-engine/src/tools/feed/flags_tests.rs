@@ -39,13 +39,15 @@ fn the_org_switch_notice_lines() {
     let f = "@feed:96f6f426/shop-app";
     assert_eq!(
         org_switch_notice(f, true),
-        "@feed:96f6f426/shop-app: the user set this feed to references only for your org. From now on you are sent only posts that mention your org or reply to its posts; the others stay unread (orgtree_feed action=read feed=@feed:96f6f426/shop-app unread_only=true)."
+        "@feed:96f6f426/shop-app: the user set this feed to references only for your org. From now on posts reach you only with a post that mentions your org or replies to one of its posts; that post brings the ones held before it. orgtree_feed action=read feed=@feed:96f6f426/shop-app unread_only=true shows them any time."
     );
     assert_eq!(
         org_switch_notice(f, false),
-        "@feed:96f6f426/shop-app: the user set this feed back to all posts for your org. Your own choice applies again: you are sent every new post. Posts that arrived meanwhile were not sent and stay unread (orgtree_feed action=read feed=@feed:96f6f426/shop-app unread_only=true)."
+        "@feed:96f6f426/shop-app: the user set this feed back to all posts for your org. Your own choice applies again: each new post reaches you as it arrives, and the posts held so far come with the next one."
     );
 }
+
+// The wording follows the amended K55 (references_only holds posts; lead mdcf44567cdcf).
 
 // ---- The subscribe result and the list row (lead m33311048a739 C and question 1 (a); interface 8.2).
 
@@ -75,11 +77,11 @@ fn a_new_subscription_says_its_mode() {
     assert_eq!(subscribe_said(&Mode::Off, None, ch(false, true, false), false, false), format!("Subscribed, {PASSIVE_WAKES}. The posts above came with subscribing; they wake nobody."));
     assert_eq!(
         subscribe_said(&Mode::Off, None, ch(false, true, true), false, false),
-        "Subscribed, references only: you are sent only posts that mention your org or reply to its posts, and they wake you. The posts above came with subscribing; they wake nobody."
+        "Subscribed, references only: posts reach you only with a post that mentions your org or replies to one of its posts; that post brings the ones held before it, and it wakes you. The posts above came with subscribing; they wake nobody."
     );
     assert_eq!(
         subscribe_said(&Mode::Off, None, ch(false, false, true), false, false),
-        "Subscribed, references only: you are sent only posts that mention your org or reply to its posts, as quiet notices. The posts above came with subscribing; they wake nobody."
+        "Subscribed, references only: posts reach you only with a post that mentions your org or replies to one of its posts; that post brings the ones held before it, as a quiet notice. The posts above came with subscribing; they wake nobody."
     );
 }
 
@@ -87,10 +89,10 @@ fn a_new_subscription_says_its_mode() {
 /// that didn't ask in this call finds the reason in the phrase alone.
 #[test]
 fn the_clamp_is_explained_when_the_agent_asked_for_every_post() {
-    let clamp = "You asked for every post, but the user set this feed to references only for your org, so you are references only. Your own choice is kept and applies again if the org goes back to all posts.";
+    let clamp = "You asked for every post as it arrives, but the user set this feed to references only for your org, so posts reach you only with a reference. Your own choice is kept and applies again if the org goes back to all posts.";
     assert_eq!(
         subscribe_said(&Mode::Off, None, ch(true, true, false), true, true),
-        format!("Subscribed, references only (the user's setting for your org): you are sent only posts that mention your org or reply to its posts, and they wake you. The posts above came with subscribing; they wake nobody. {clamp}")
+        format!("Subscribed, references only (the user's setting for your org): posts reach you only with a post that mentions your org or replies to one of its posts; that post brings the ones held before it, and it wakes you. The posts above came with subscribing; they wake nobody. {clamp}")
     );
     let before = ch(true, true, false);
     let said = subscribe_said(&Mode::Wakeful, Some(before), ch(false, true, false), true, false);
@@ -112,7 +114,7 @@ fn already_subscribed_and_a_change() {
 #[test]
 fn the_users_org_action_says_what_changed() {
     let f = "@feed:96f6f426/shop-app";
-    assert_eq!(org_said(f, false, true, 2), "@feed:96f6f426/shop-app: the org's subscription is now references only; 2 subscribed agents are sent only references from now on.");
+    assert_eq!(org_said(f, false, true, 2), "@feed:96f6f426/shop-app: the org's subscription is now references only; 2 subscribed agents get posts only with a reference from now on.");
     assert_eq!(org_said(f, true, false, 1), "@feed:96f6f426/shop-app: the org's subscription is now all posts; 1 agent's own choice applies again.");
     assert_eq!(org_said(f, true, true, 0), "@feed:96f6f426/shop-app: the org's subscription was references only already; nothing changed.");
     assert_eq!(org_said(f, false, false, 0), "@feed:96f6f426/shop-app: the org's subscription was all posts already; nothing changed.");

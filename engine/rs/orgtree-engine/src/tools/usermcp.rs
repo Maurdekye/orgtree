@@ -639,6 +639,7 @@ mod tests {
         assert!(d.contains("org (feed, org_references_only)") && d.contains("Agents can't change it."), "{d}");
         assert_eq!(props["references_only"]["type"], "boolean");
         assert_eq!(props["org_references_only"]["type"], "boolean");
+        assert_eq!(props["references_only"]["description"], "subscribe: true: the agent's posts wait for a mention of the org or a reply to its posts, which brings them; unsaid: the org's value");
         assert!(!props["references_only"]["description"].as_str().unwrap().contains("org:"), "references_only is the agent's own value only (lead m05a6dc385af3)");
         assert_eq!(props["wake_on_reference"]["type"], "boolean");
         assert!(!cards(false).iter().any(|c| c["name"] == "orgtree_feed"), "feeds need an organization");
