@@ -31,7 +31,7 @@ The Antigravity CLI sometimes shows an API error as the turn's last answer inste
 Argon and Carbon offer low, medium and high effort. The saved choice reaches `agy` as
 `--effort` when its process starts; changing it takes effect at the next turn
 through process replacement, not mid-turn. Flash and AGY Claude also offer
-medium. Pro and Krypton offer low and high. Hydrogen and Neon offer low,
+medium. Pro and Krypton offer low and high. Hydrogen, Neon and Helium offer low,
 medium, high and xhigh. Model availability still depends
 on the account's registry. These controls do not promise a measured change in
 reasoning tokens, latency or answer quality.
@@ -119,7 +119,7 @@ Both `agy-hook` and its `.agents/orgtree-rights.{cmd,sh}` wrapper fail closed fr
 
 Use the discovered Google catalog. Gemini tiers spend Gemini windows; `agy-sonnet`/`agy-opus` require the app's `antigravity_claude_enabled` opt-in and the appropriate catalog offer. Its default is false. The runtime setting belongs to the app Runtime controls; enabling it neither signs in nor creates quota.
 
-AGY maps `none` and `minimal` to `low`. Flash, Argon, Carbon, Hydrogen, Neon and AGY Claude offer `medium`. Hydrogen and Neon map `max` to `xhigh`. Other tiers clamp those larger levels to `high`. On `stream-json`, Gemini effort is passed in `--effort` and changes via process replacement at the next turn; AGY Claude's model IDs encode effort variants. On **ACP**, `session/set_config_option` selects `model` then `thought_level` after every session open/resume and updates idle Gemini model or effort changes in place on the same PID (`delivery: "sent"`); mid-turn effort changes are sent and retained for the next turn (`delivery: "next_turn"`), while mid-turn model switches wait for turn end.
+AGY maps `none` and `minimal` to `low`. Flash, Argon, Carbon, Hydrogen, Neon, Helium and AGY Claude offer `medium`. Hydrogen, Neon and Helium map `max` to `xhigh`. Other tiers clamp those larger levels to `high`. On `stream-json`, Gemini effort is passed in `--effort` and changes via process replacement at the next turn; AGY Claude's model IDs encode effort variants. On **ACP**, `session/set_config_option` selects `model` then `thought_level` after every session open/resume and updates idle Gemini model or effort changes in place on the same PID (`delivery: "sent"`); mid-turn effort changes are sent and retained for the next turn (`delivery: "next_turn"`), while mid-turn model switches wait for turn end.
 
 ## Registered accounts and the Windows sign-in limit
 
@@ -195,6 +195,10 @@ Source paths below use `engine/rs/orgtree-engine/src` at `72ea305`, unless a dif
 ## Disabled by Orgtree opt-in
 
 tools.orgtree_disabled currently restores no Antigravity tools: its existing native restrictions are scope-based rather than universal replacement-tool denies. See orgtree-app > agent-settings > agent-tools-tab and orgtree-app > desk > ask-cards for defaults, coverage and routing.
+
+## Conditional Helium
+
+Gemini Helium (`gemini-helium`, E, 4.14.0; USER 2026-12-18) is a light model in Hydrogen's class: seat 1, Hydrogen's price and its four levels (low, medium, high, xhigh). It is offered only while the account's `agy models` lists `gemini-helium`, bare or with an effort suffix; the id has no version part, so there is no version pin. Hydrogen is not replaced and stays always offered. No real Helium turn has been verified.
 
 ## Conditional Titanium
 
