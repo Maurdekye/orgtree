@@ -206,3 +206,66 @@ async fn under_references_only_what_is_no_reference_is_held() {
         "plain passive with wake_on_reference off: the reference comes quietly, not held"
     );
 }
+
+/// K55 point 13 (lead ma145a5f51ca4, per stretch mb54c077647d8): an agent keeps at most the digest's post cap
+/// (`MAX_POSTS`, 32) of held rows per stretch; writing a held row deletes that agent's held rows in that feed that have
+/// 32 held rows of their own stretch above them, a stretch ending at each pending row that isn't held. Never a
+/// reference's row, never a row under "all", never another agent's.
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn an_agent_keeps_at_most_32_held_rows_per_stretch() {
+    use crate::domain::hub_feed_digests::MAX_POSTS;
+    let mut w = world(json!({ "org_inbox_multi_holder": true })).await;
+    let f = feed(&w).await;
+    w.c.execute("UPDATE ot.hub_feed_agent_subs SET references_only = true WHERE feed_id = $1 AND agent_id = $2", &[&f, &w.ids["plain"]]).await.unwrap();
+    let plain_posts = |from: u64, to: u64| (from..=to).map(|s| post(s, "bob.1", None)).collect::<Vec<_>>();
+    page(&mut w, f, &plain_posts(10, 44)).await;
+    let held = |v: &[(String, bool, bool, Option<String>, bool)]| v.iter().filter(|x| x.4).map(|x| x.0.clone()).collect::<Vec<_>>();
+    let names = |from: u64, to: u64| (from..=to).map(|s| format!("p{s}")).collect::<Vec<_>>();
+    assert_eq!(MAX_POSTS, 32);
+    assert_eq!(held(&flag_rows(&w, f, "plain").await), names(13, 44), "35 posts held: the newest 32 rows stay");
+    assert_eq!(flag_rows(&w, f, "front").await.len(), 35, "front is on all: every row stays");
+
+    page(&mut w, f, &[said(45, "bob.1", None, "@net:us.9 here")]).await;
+    page(&mut w, f, &plain_posts(46, 49)).await;
+    let plain = flag_rows(&w, f, "plain").await;
+    let mut want = names(13, 44);
+    want.extend(names(46, 49));
+    assert_eq!(held(&plain), want, "the mention ends a stretch: the 32 held rows nearest it stay, and the 4 after it are their own");
+    page(&mut w, f, &plain_posts(50, 77)).await;
+    let mut want = names(13, 44);
+    want.extend(names(46, 77));
+    assert_eq!(held(&flag_rows(&w, f, "plain").await), want, "32 held rows after the mention: none goes yet");
+    page(&mut w, f, &plain_posts(78, 80)).await;
+    let plain = flag_rows(&w, f, "plain").await;
+    let mut want = names(13, 44);
+    want.extend(names(49, 80));
+    assert_eq!(held(&plain), want, "35 after it: the oldest 3 of that stretch go, the stretch before it stays");
+    assert!(plain.iter().any(|x| x.0 == "p45" && x.2 && !x.4), "the reference's row stays");
+    assert_eq!(flag_rows(&w, f, "front").await.len(), 71, "front's rows are untouched");
+}
+
+/// K55 point 13, per stretch (lead mb54c077647d8): a held row goes only when 32 held rows of its own stretch lie above
+/// it, a stretch ending at each pending row that isn't held. A catch-up page with 99 plain posts, a mention and 100
+/// plain posts keeps the 32 held rows nearest the mention, the mention's row, and the newest 32 after it.
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn the_held_rows_nearest_a_reference_stay_whatever_follows_it() {
+    let mut w = world(json!({ "org_inbox_multi_holder": true })).await;
+    let f = feed(&w).await;
+    w.c.execute("UPDATE ot.hub_feed_agent_subs SET references_only = true WHERE feed_id = $1 AND agent_id = $2", &[&f, &w.ids["plain"]]).await.unwrap();
+    let mut changes: Vec<WChange> = (10..=108).map(|s| post(s, "bob.1", None)).collect();
+    changes.push(said(109, "bob.1", None, "@net:us.9 a question"));
+    changes.extend((110..=209).map(|s| post(s, "bob.1", None)));
+    page(&mut w, f, &changes).await;
+    let plain = flag_rows(&w, f, "plain").await;
+    let held: Vec<String> = plain.iter().filter(|x| x.4).map(|x| x.0.clone()).collect();
+    let mut want: Vec<String> = (77..=108).map(|s| format!("p{s}")).collect();
+    want.extend((178..=209).map(|s| format!("p{s}")));
+    assert_eq!(held, want, "the 32 held rows just before the mention and the newest 32 after it");
+    assert!(plain.iter().any(|x| x.0 == "p109" && x.2 && !x.4), "the mention's row");
+    assert_eq!(plain.len(), 65);
+    assert_eq!(flag_rows(&w, f, "front").await.len(), 200, "front is on all: every row stays");
+}
