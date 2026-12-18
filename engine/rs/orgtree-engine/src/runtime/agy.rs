@@ -232,6 +232,58 @@ pub fn is_agy_invalid_argument_400(err: &str) -> bool {
     b.contains("invalid_argument") && b.contains("400")
 }
 
+/// Whether an Antigravity error is an API `NOT_FOUND (code 404)` rejection:
+/// live 2026-12-18 a turn's request named a server-side entity that no longer
+/// existed, and the same conversation went on cleanly when asked again.
+#[nolog]
+pub fn is_agy_not_found_404(err: &str) -> bool {
+    let b = err.to_lowercase();
+    b.contains("not_found") && b.contains("404")
+}
+
+/// The Antigravity API errors that get the one-time automatic resume on the
+/// same conversation (`plan_agy_400_resume`): `INVALID_ARGUMENT (400)` and
+/// `NOT_FOUND (404)`. Every other status stays terminal.
+#[nolog]
+pub fn is_agy_resumable_api_error(err: &str) -> bool {
+    is_agy_invalid_argument_400(err) || is_agy_not_found_404(err)
+}
+
+/// An Antigravity API error that the CLI rendered as the turn's last assistant
+/// text instead of failing the request, `⚠ <STATUS> (code <NNN>): <message>`
+/// (live 2026-12-18: "⚠ NOT_FOUND (code 404): Requested entity was not
+/// found.", followed by a plain `end_turn`). Returns the error without its
+/// warning sign; None for any other last line.
+#[nolog]
+pub fn agy_api_error_in_text(text: &str) -> Option<String> {
+    let last = text.lines().rev().map(str::trim).find(|l| !l.is_empty())?;
+    let rest = last.strip_prefix('\u{26a0}')?.trim_start_matches('\u{fe0f}').trim_start();
+    let (status, after) = rest.split_once(" (code ")?;
+    if status.is_empty() || !status.bytes().all(|b| b.is_ascii_uppercase() || b == b'_') {
+        return None;
+    }
+    let (code, after) = after.split_once(')')?;
+    if code.len() != 3 || !code.bytes().all(|b| b.is_ascii_digit()) || !after.starts_with(':') {
+        return None;
+    }
+    Some(rest.to_string())
+}
+
+/// How an Antigravity ACP turn that the CLI answered ends: its stop reason,
+/// and an API error left as the last assistant text of an `end_turn`, are
+/// turn errors; `end_turn` (and `cancelled` when Orgtree interrupted it) is a
+/// clean finish otherwise.
+#[nolog]
+pub fn acp_stop_error(stop_reason: &str, interrupted: bool, last_text: Option<&str>) -> Option<String> {
+    match stop_reason {
+        "end_turn" => last_text
+            .and_then(agy_api_error_in_text)
+            .map(|e| format!("Antigravity API error ended the turn: {e}")),
+        "cancelled" if interrupted => None,
+        other => Some(format!("Antigravity ACP turn stopped: {other}")),
+    }
+}
+
 /// Whether a trailing Antigravity error is eligible for soft end-of-turn
 /// classification once the turn has already settled cleanly.
 #[nolog]
@@ -239,7 +291,7 @@ pub fn is_soft_post_final_error(err: &str) -> bool {
     if crate::runtime::recovery::looks_like_connection_failure(err) || looks_like_agy_connection_failure(err) {
         return true;
     }
-    is_agy_invalid_argument_400(err)
+    is_agy_resumable_api_error(err)
 }
 
 /// Complete predicate for classifying a trailing Antigravity error as a soft
@@ -1776,6 +1828,82 @@ mod tool_ceiling_tests {
         ] {
             assert!(!is_agy_invalid_argument_400(rejected), "must reject: {rejected}");
         }
+    }
+
+    // 2026-12-18: an Antigravity ACP turn ended with this assistant text and a
+    // plain end_turn, and Orgtree ended it as a clean finish.
+    const NOT_FOUND_TEXT: &str = "\u{26a0} NOT_FOUND (code 404): Requested entity was not found.";
+
+    #[test]
+    fn an_api_error_left_as_the_last_assistant_text_is_read_as_the_error() {
+        for (text, want) in [
+            (NOT_FOUND_TEXT, "NOT_FOUND (code 404): Requested entity was not found."),
+            ("\u{26a0}\u{fe0f} NOT_FOUND (code 404): Requested entity was not found.\n", "NOT_FOUND (code 404): Requested entity was not found."),
+            ("Checking the file.\n\n\u{26a0} INVALID_ARGUMENT (code 400): Request contains an invalid argument.", "INVALID_ARGUMENT (code 400): Request contains an invalid argument."),
+            ("\u{26a0} RESOURCE_EXHAUSTED (code 429): Quota exceeded.", "RESOURCE_EXHAUSTED (code 429): Quota exceeded."),
+        ] {
+            assert_eq!(agy_api_error_in_text(text).as_deref(), Some(want), "{text:?}");
+        }
+        for text in [
+            "Done.",
+            "",
+            // the error sign mid-answer, or the shape anywhere but the last line
+            "\u{26a0} NOT_FOUND (code 404): gone.\nThen I retried and it worked.",
+            "The API said NOT_FOUND (code 404): Requested entity was not found.",
+            "\u{26a0} Careful: this deletes files.",
+            "\u{26a0} not_found (code 404): lower case is no API status.",
+            "\u{26a0} NOT_FOUND (code 4040): too long a code.",
+            "\u{26a0} NOT_FOUND (code 404) without its colon",
+        ] {
+            assert_eq!(agy_api_error_in_text(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn an_acp_end_turn_whose_last_text_is_an_api_error_ends_as_an_error() {
+        let got = acp_stop_error("end_turn", false, Some(NOT_FOUND_TEXT)).expect("a turn error, not a clean finish");
+        assert!(got.contains("NOT_FOUND (code 404)"), "{got}");
+        assert!(is_agy_resumable_api_error(&got), "gets the one automatic resume: {got}");
+        assert!(!got.contains('\u{26a0}'));
+        assert_eq!(acp_stop_error("end_turn", false, Some("All done.")), None);
+        assert_eq!(acp_stop_error("end_turn", false, None), None);
+        assert_eq!(acp_stop_error("cancelled", true, Some(NOT_FOUND_TEXT)), None, "Orgtree's own interrupt");
+        assert_eq!(acp_stop_error("max_tokens", false, None).as_deref(), Some("Antigravity ACP turn stopped: max_tokens"));
+        assert_eq!(acp_stop_error("cancelled", false, None).as_deref(), Some("Antigravity ACP turn stopped: cancelled"));
+    }
+
+    #[test]
+    fn not_found_404_is_resumable_like_400_and_other_statuses_are_not() {
+        for err in [
+            "Antigravity API error ended the turn: NOT_FOUND (code 404): Requested entity was not found.",
+            "API error: NOT_FOUND (code 404): Requested entity was not found.",
+            "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+        ] {
+            assert!(is_agy_resumable_api_error(err), "{err}");
+            assert!(is_soft_post_final_error(err), "trailing after a finished turn stays soft: {err}");
+        }
+        for err in [
+            "Antigravity API error ended the turn: PERMISSION_DENIED (code 403): denied",
+            "Antigravity API error ended the turn: RESOURCE_EXHAUSTED (code 429): Quota exceeded.",
+            "API error: INVALID_ARGUMENT (code 400): input exceeds the maximum length",
+            "NOT_FOUND without status code",
+            "the Antigravity turn ended error",
+        ] {
+            assert!(!is_agy_resumable_api_error(err), "{err}");
+        }
+        assert!(!is_agy_invalid_argument_400("API error: NOT_FOUND (code 404): gone"), "the 400 predicate is unchanged");
+    }
+
+    #[test]
+    fn the_automatic_resume_names_the_error_it_resumes_after() {
+        use crate::domain::runtime_notices::agy_resume_text;
+        let after_404 = agy_resume_text("Antigravity API error ended the turn: NOT_FOUND (code 404): Requested entity was not found.");
+        assert!(after_404.contains("NOT_FOUND (code 404)"), "{after_404}");
+        assert!(after_404.contains("same conversation"));
+        assert!(!after_404.contains("INVALID_ARGUMENT"));
+        let after_400 = agy_resume_text("INVALID_ARGUMENT (code 400): Request contains an invalid argument.");
+        assert!(after_400.starts_with("Your previous turn aborted mid-stream with INVALID_ARGUMENT (code 400)"), "unchanged: {after_400}");
+        assert!(after_400.contains("flat orgtree_work"));
     }
 }
 

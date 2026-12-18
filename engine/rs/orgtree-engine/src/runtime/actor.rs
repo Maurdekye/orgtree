@@ -7856,6 +7856,10 @@ impl Actor {
                 };
                 // a response that arrived only in the result still becomes a row
                 let text = r["response"].as_str().unwrap_or("").to_string();
+                // an API error the CLI left as the last answer is no clean finish
+                let error = error.or_else(|| {
+                    agyrt::agy_api_error_in_text(&text).map(|e| format!("Antigravity API error ended the turn: {e}"))
+                });
                 let wrote = self.turn.as_ref().map(|t| t.agy_response_seen || t.rows.keys().any(|k| k.starts_with("agy-resp-"))).unwrap_or(true);
                 if !wrote && !text.trim().is_empty() {
                     let row = json!({ "role": "assistant", "text": text, "tools": [], "ts": now_iso(), "assistant_id": "agy-result" });
@@ -9976,7 +9980,8 @@ impl Actor {
         } else {false};
         if native_retry { classified=true; self.receipt=None; self.sent_print=None; self.reconfigured=true; }
         // Antigravity: bounded one-time automatic resume on a mid-turn
-        // INVALID_ARGUMENT (code 400), mirroring `plan_agy_tool_hang_resume`.
+        // INVALID_ARGUMENT (code 400) or NOT_FOUND (code 404), mirroring
+        // `plan_agy_tool_hang_resume`.
         // Excludes `input_length_refusal` and `is_soft_trailing_end` (already
         // cleared `error` above), closes the errored agy process gracefully
         // (with a durable forced-kill record if it must be killed), holds
@@ -9996,15 +10001,19 @@ impl Actor {
                 && !native_full
                 && soft_trailing_err.is_none(),
         ) {
-            if agyrt::is_agy_invalid_argument_400(e) {
+            if agyrt::is_agy_resumable_api_error(e) {
                 let orig_err = e.to_string();
                 let origin_turn_id = turn.agy_400_origin_turn.unwrap_or(turn.id);
-                self.close_proc_with_reason("Antigravity mid-turn INVALID_ARGUMENT (400)").await;
+                self.close_proc_with_reason(if agyrt::is_agy_not_found_404(e) {
+                    "Antigravity mid-turn NOT_FOUND (404)"
+                } else {
+                    "Antigravity mid-turn INVALID_ARGUMENT (400)"
+                }).await;
                 let plan = boxed(|| {
                     recovery::plan_agy_400_resume(
                         self.stopping,
                         || recovery::agy_400_reserve(&self.engine, self.id, origin_turn_id, &orig_err),
-                        || crate::domain::runtime_notices::agy_400_resume(&self.engine, self.org_id, self.id, origin_turn_id),
+                        || crate::domain::runtime_notices::agy_400_resume(&self.engine, self.org_id, self.id, origin_turn_id, &orig_err),
                         || crate::domain::runtime_notices::agy_400_resume_reconcile(&self.engine, self.org_id, self.id, origin_turn_id),
                     )
                 }).await;

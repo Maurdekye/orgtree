@@ -120,22 +120,35 @@ pub fn parse_agy_400_resume_origin(client_op: &str, agent_id: i64) -> Option<i64
     client_op.strip_prefix(&prefix)?.parse::<i64>().ok().filter(|id| *id > 0)
 }
 
-/// An Antigravity turn aborted mid-stream with `INVALID_ARGUMENT (code 400)`:
-/// queue one fresh turn on the same conversation naming the 400 abort before
-/// the last step's tools ran and advising flat evidence calls.
+/// What the automatic resume after an Antigravity API error tells the agent.
+/// A 400 names the abort before the last step's tools ran and advises flat
+/// evidence calls; a 404 (an entity the request named was gone) says only
+/// that the turn stopped part-way.
+#[nolog]
+pub fn agy_resume_text(error: &str) -> &'static str {
+    if crate::runtime::agy::is_agy_not_found_404(error) {
+        return "Your previous turn stopped part-way with the Antigravity API error NOT_FOUND (code 404): Requested entity was not found. The Antigravity process was restarted on this same conversation.\n\n\
+        Earlier completed steps were not undone; check state if unsure and continue where you left off. If this resumed turn hits another such error, Orgtree will stop and report it instead of resuming again.";
+    }
+    "Your previous turn aborted mid-stream with INVALID_ARGUMENT (code 400) before the last step's tool calls ran, and the Antigravity process was restarted on this same conversation.\n\n\
+        Earlier completed steps were not undone; check state if unsure and continue where you left off. When recording docket evidence, use flat orgtree_work(action=\"evidence\", slug, kind, ref, note) calls (one per item) rather than a batch `items` array. If this resumed turn hits another 400, Orgtree will stop and report it instead of resuming again."
+}
+
+/// An Antigravity turn aborted mid-stream with `INVALID_ARGUMENT (code 400)`
+/// or `NOT_FOUND (code 404)`: queue one fresh turn on the same conversation
+/// that says so (`agy_resume_text`).
 #[logged]
 pub async fn agy_400_resume(
     engine: &Arc<Engine>,
     org_id: i64,
     agent_id: i64,
     origin_turn_id: i64,
+    error: &str,
 ) -> Result<String> {
     let client = engine.db.get().await?;
     let name: String = client.query_one("SELECT name FROM ot.agents WHERE id = $1", &[&agent_id]).await?.get(0);
     drop(client);
-    let text = "Your previous turn aborted mid-stream with INVALID_ARGUMENT (code 400) before the last step's tool calls ran, and the Antigravity process was restarted on this same conversation.\n\n\
-        Earlier completed steps were not undone; check state if unsure and continue where you left off. When recording docket evidence, use flat orgtree_work(action=\"evidence\", slug, kind, ref, note) calls (one per item) rather than a batch `items` array. If this resumed turn hits another 400, Orgtree will stop and report it instead of resuming again.";
-    let mut out = Outgoing::new(From::System, &name, text);
+    let mut out = Outgoing::new(From::System, &name, agy_resume_text(error));
     out.kind = "system".into();
     out.notice = false;
     out.client_op = Some(agy_400_resume_client_op(agent_id, origin_turn_id));

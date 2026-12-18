@@ -734,11 +734,16 @@ impl Actor {
                         if let Some((txt, out)) = calibrate_candidate {
                             token_counts::calibrate(Harness::Agy, txt, out).await;
                         }
-                        let error = match outcome.stop_reason.as_str() {
-                            "end_turn" => None,
-                            "cancelled" if interrupted => None,
-                            other => Some(format!("Antigravity ACP turn stopped: {other}")),
-                        };
+                        // the turn's last assistant text, where the CLI leaves
+                        // an API error it did not fail the request with
+                        let last_text = self.turn.as_ref().and_then(|t| {
+                            let mid = t.acp_text.as_deref()?;
+                            t.rows.get(mid)?.1["text"].as_str().map(str::to_string)
+                        });
+                        let error = agyrt::acp_stop_error(&outcome.stop_reason, interrupted, last_text.as_deref());
+                        if let Some(t) = self.turn.as_mut().filter(|_| error.is_some()) {
+                            t.acp_complete = false;
+                        }
                         if is_compact {
                             if error.is_none() {
                                 self.compact_close("done", Value::Null).await?;
