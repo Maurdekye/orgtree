@@ -340,3 +340,35 @@ async fn e6_poll_frame_forwards_reactions_when_present_and_omits_when_absent() {
     assert_eq!(bodies[1]["threads"], json!({ "ann.fake": "7" }));
     assert!(bodies[1].get("reactions").is_none(), "older hubs must not receive reactions key");
 }
+
+/// A poll that asks for feed news (Mail hub 2.11.0) carries the `feeds` map in the stream frame's body as the HTTP
+/// poll's body does; the real hub reads `body.feeds` (hub/src/api/stream.rs). Before this the frame left it out and
+/// a subscribed org never heard a post over the stream (the real-hub test, step 4; lead m5747f6691552).
+#[tokio::test]
+async fn e6_poll_frame_forwards_feeds_when_present_and_omits_when_absent() {
+    let f = fake(&["poll", "stream", "threads", "feeds"]).await;
+    let mut c = Carrier::with_time_div(600);
+    let feeds = json!({ "ann.fake": { "e2e-news": "3" } });
+    let ask_feeds = json!({ "threads": { "ann.fake": "7" }, "feeds": feeds.clone() });
+    let (s, _) = answer(
+        tokio::time::timeout(Duration::from_secs(5), c.poll(&f.addr, "ann.fake:secret", 0, Some(&ask_feeds)))
+            .await
+            .expect("poll finished"),
+    );
+    assert_eq!(s, 200);
+    let ask_threads_only = json!({ "threads": { "ann.fake": "7" } });
+    let (s, _) = answer(
+        tokio::time::timeout(Duration::from_secs(5), c.poll(&f.addr, "ann.fake:secret", 0, Some(&ask_threads_only)))
+            .await
+            .expect("poll finished"),
+    );
+    assert_eq!(s, 200);
+
+    let bodies = f.state.lock().unwrap().bodies.clone();
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0]["feeds"], feeds, "the frame carries the poll's feeds map");
+    assert_eq!(bodies[0]["threads"], json!({ "ann.fake": "7" }));
+    assert_eq!(bodies[0]["wait"], json!(0), "the frame's own keys stay");
+    assert_eq!(bodies[0]["client_kinds"], json!(true));
+    assert!(bodies[1].get("feeds").is_none(), "a poll that asks no feed news carries no feeds key");
+}
