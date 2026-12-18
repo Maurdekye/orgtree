@@ -508,12 +508,13 @@ function AgentShortcutsToggle() {
    hire or tier chooser offers it; on, it comes back marked "legacy". Terra
    left the switch on 2026-10-26 (GPT-6.1 Terra is current). Flash joined
    2026-11-13 and Argon joined permanently 2026-11-19 / 2026-12-01. Carbon
-   left the switch 2026-12-13 (USER m07b40268a72a: show Carbon alongside Neon). */
+   left the switch 2026-12-13 (USER m07b40268a72a) and joined it permanently
+   2026-12-18 (USER m4d51625d1e65 "like argon"). */
 function ShowLegacyModelsToggle() {
   const on = useShowLegacyModels()
   return (
     <SetGroup title="Legacy models">
-      <SetToggle label="Show legacy models (Gemini Pro, Gemini Flash, Gemini Argon)" checked={on}
+      <SetToggle label="Show legacy models (Gemini Pro, Gemini Flash, Gemini Argon, Gemini Carbon)" checked={on}
         onChange={setShowLegacyModelsOn}
         hint={'Off: hire and model choices, and the model tier lists, leave the legacy models out. '
           + 'Agents already on a legacy model keep running and show their model either way.'} />

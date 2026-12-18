@@ -133,13 +133,15 @@ export const LEGACY_CODEX_TIERS = ['gpt-reserve']
  *  sure to take terra out of the legacy models checkbox"). */
 /** Gemini 3.8 Flash joined on 2026-11-13 (user md16909f83245 "Now"): Gemini 4 Hydrogen takes its place among
  *  the current tiers, and Flash is offered only with "show legacy models" on. */
-// Argon joined on 2026-11-19 (USER me5cc210883ca).
-export const OPT_IN_LEGACY_TIERS = ['pro', 'flash', 'argon']
+// Argon joined on 2026-11-19 (USER me5cc210883ca). Carbon joined permanently on 2026-12-18 (USER m4d51625d1e65 "mark
+// carbon as legacy again, fully this time, like argon"), superseding 2026-12-13 m07b40268a72a. Mirrors catalog.rs legacy.
+export const OPT_IN_LEGACY_TIERS = ['pro', 'flash', 'argon', 'carbon']
 /** A tier that becomes opt-in legacy while its successor is offered (introduced for Argon
  *  under USER 2026-11-17 m32a4af643c1c; Argon moved permanently into OPT_IN_LEGACY_TIERS on
  *  2026-11-19 me5cc210883ca / 2026-12-01 m01c92487688f). Carbon left this table under
  *  USER 2026-12-13 m07b40268a72a ("also stop hiding carbon when neon is available, show both
- *  together"), superseding the 2026-11-19 Carbon-under-Neon rule. Keep the mechanism intact. */
+ *  together"), superseding the 2026-11-19 Carbon-under-Neon rule; since 2026-12-18 (m4d51625d1e65) Carbon is in
+ *  OPT_IN_LEGACY_TIERS outright, with no successor condition. Keep the mechanism intact. */
 export const SUCCEEDED_LEGACY_TIERS: Record<string, string> = {}
 /** All KNOWN Codex tiers — legacy tokens (for the nodes wearing them) and
  *  the always-offered hireable family. A future rollout tier would be listed
