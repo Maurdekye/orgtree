@@ -6,7 +6,7 @@
 //! catch-up line, an unavailable count's reason). Posts are outside input: the answer never turns one into an
 //! instruction.
 use super::Done;
-use crate::domain::hub_feeds::{self as feeds, FeedRef, Mode, Post, ReadPage, Unread};
+use crate::domain::hub_feeds::{self as feeds, FeedRef, HubSupport, Mode, Post, ReadPage, Unread};
 use crate::domain::ops::Actor;
 use crate::domain::UserError;
 use crate::{engine::Engine, runtime::Caller};
@@ -277,7 +277,7 @@ pub async fn run(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Result<
             }
             let mut out = json!({"feeds": items});
             if let Some(n) = &page.next { out["next"] = json!(n); }
-            let unusable: Vec<Value> = page.hubs.iter().filter(|h| h.feeds != Some(true)).map(|h| json!({"hub": h.hub, "why": h.why})).collect();
+            let unusable = hubs_without_feeds(&page.hubs, &|h| crate::net::feeds::label(engine, org, h));
             if !unusable.is_empty() { out["hubs_without_feeds"] = Value::Array(unusable); }
             done(out, lines)
         }
@@ -701,6 +701,12 @@ pub(crate) async fn run_as_user(engine: &Arc<Engine>, org: &Arc<crate::orgs::Org
     }
 }
 
+/// `list`'s `hubs_without_feeds`: each of the org's hubs whose feeds the page can't hold.
+#[nolog]
+fn hubs_without_feeds(sup: &[HubSupport], _label: &dyn Fn(&str) -> String) -> Vec<Value> {
+    sup.iter().filter(|h| h.feeds != Some(true)).map(|h| json!({"hub": h.hub, "why": h.why})).collect()
+}
+
 /// `fetch` without `file`: the whole text of a long post (P1), saved into the agent's own folder as
 /// `feeds/<slug>-<post>.txt` (lead K21, question 2 (a)). Marks nothing.
 #[logged]
@@ -766,6 +772,9 @@ mod rights_first_tests;
 
 #[cfg(test)]
 mod fetch_copy_tests;
+
+#[cfg(test)]
+mod list_hubs_tests;
 
 #[cfg(test)]
 mod post_tests {
