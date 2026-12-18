@@ -453,6 +453,29 @@ mod tests {
         Engine::for_tests(PathBuf::from(dir))
     }
 
+    /// A registered Antigravity profile reads its own cache (`agy:<id>`), never google/primary's (`agy`): with
+    /// the primary at 100 % the profile shows its own 0 %, and a profile with no reading of its own is unknown
+    /// (report 2026-12-18 m14e209f8eca2: google-1 showed the primary's Gemini weekly 100 %).
+    #[tokio::test]
+    async fn a_google_profile_row_shows_its_own_reading_never_the_primarys() {
+        let used = |v: &Value| v["windows"].as_array().unwrap().iter().map(|w| w["used_percent"].as_f64().unwrap()).collect::<Vec<_>>();
+        let engine = crate::usage::agy_reading_tests::placement_engine(100, 0);
+        let all = lanes(&engine, "synthetic-org");
+        let primary = row(&engine, &all["google/primary"], "google-2", &Selection::default(), None);
+        assert_eq!(used(&primary), [100.0], "control: the primary's own reading");
+        let own = row(&engine, &all["google-2"], "google-2", &Selection::default(), None);
+        assert_eq!(used(&own), [0.0], "its own cache, not the primary's: {own}");
+        assert_eq!(watchdog_rows(&engine, "synthetic-org").iter().find(|r| r["account"] == "google-2").map(used), Some(vec![0.0]));
+
+        let mut fresh = crate::usage::agy_reading_tests::profile("google-3");
+        fresh.ord = 1;
+        let mut engine = crate::usage::agy_reading_tests::placement_engine(100, 0);
+        Arc::get_mut(&mut engine).unwrap().accounts = crate::accounts::Accounts::for_tests(vec![fresh]);
+        let all = lanes(&engine, "synthetic-org");
+        let new = row(&engine, &all["google-3"], "google-3", &Selection::default(), None);
+        assert_eq!((new["available"].as_bool(), new["windows"].clone()), (Some(false), json!([])), "unknown until its own reading: {new}");
+    }
+
     fn openai_lane(id: &str, config_dir: Option<&str>, account: Option<AccountInfo>) -> Lane {
         Lane {
             id: id.into(),

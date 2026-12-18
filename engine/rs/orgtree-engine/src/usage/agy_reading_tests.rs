@@ -4,7 +4,7 @@ use super::*;
 use crate::accounts::AccountInfo;
 use crate::providers::catalog::GOOGLE;
 
-fn profile(id: &str) -> AccountInfo {
+pub(crate) fn profile(id: &str) -> AccountInfo {
     AccountInfo {
         id: id.into(), provider: GOOGLE.into(), kind: "managed".into(),
         label: String::new(), email: None, tint_ordinal: 0,
@@ -34,6 +34,27 @@ pub(crate) fn placement_engine(native: u32, own: u32) -> Arc<Engine> {
     engine.usage.put("agy", &reading(native, 24));
     engine.usage.put("agy:google-2", &reading(own, 5));
     engine
+}
+
+/// The usage board gives each registered Antigravity profile its own row from its own cache, like Claude, Codex
+/// and Muse profiles; a profile with no reading of its own is "not read yet", never google/primary's windows
+/// (report 2026-12-18 m14e209f8eca2).
+#[tokio::test]
+async fn the_board_shows_a_google_profile_from_its_own_reading() {
+    let engine = placement_engine(100, 0);
+    let (text, _) = turn_board(&engine, "google", Some("google-2"), "hydrogen", "synthetic-org");
+    let rows = |lane: &str| text.lines().filter(|l| l.starts_with(&format!("{lane} |")) || l.starts_with(&format!("{lane}* |")))
+        .map(str::to_string).collect::<Vec<_>>();
+    assert!(rows("google/primary").iter().any(|l| l.contains("| 100% |")), "control: the primary's row\n{text}");
+    let own = rows("google-2");
+    assert!(!own.is_empty() && own.iter().all(|l| l.starts_with("google-2* |")), "its own starred row\n{text}");
+    assert!(own.iter().any(|l| l.contains("| 0% |")) && !own.iter().any(|l| l.contains("100%")), "its own 0 %, not the primary's\n{text}");
+
+    let mut engine = placement_engine(100, 0);
+    Arc::get_mut(&mut engine).unwrap().accounts = crate::accounts::Accounts::for_tests(vec![profile("google-3")]);
+    let (text, _) = turn_board(&engine, "google", Some("google-3"), "hydrogen", "synthetic-org");
+    let new = text.lines().filter(|l| l.starts_with("google-3")).collect::<Vec<_>>();
+    assert_eq!(new, ["google-3* | usage | - | - | - | - | not read yet"], "unknown until its own reading\n{text}");
 }
 
 #[tokio::test]
