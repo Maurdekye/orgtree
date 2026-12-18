@@ -285,8 +285,8 @@ pub(crate) fn subscribe_said(was: &Mode, was_choices: Option<feeds::Choices>, no
     let mut said = if *was == Mode::Off || was_choices.is_none() {
         if now.references_only || org_references_only {
             let head = if now.references_only { "references only" } else { "references only (the user's setting for your org)" };
-            let how = if now.wake || now.wake_on_reference { ", and they wake you." } else { ", as quiet notices." };
-            format!("Subscribed, {head}: you are sent only posts that mention your org or reply to its posts{how} The posts above came with subscribing; they wake nobody.")
+            let how = if now.wake || now.wake_on_reference { ", and it wakes you." } else { ", as a quiet notice." };
+            format!("Subscribed, {head}: posts reach you only with a post that mentions your org or replies to one of its posts; that post brings the ones held before it{how} The posts above came with subscribing; they wake nobody.")
         } else {
             format!("Subscribed, {phrase}. The posts above came with subscribing; they wake nobody.")
         }
@@ -296,7 +296,7 @@ pub(crate) fn subscribe_said(was: &Mode, was_choices: Option<feeds::Choices>, no
         format!("Still subscribed; now {phrase}. Notices already waiting stay as they are.")
     };
     if asked_all && clamped {
-        said.push_str(" You asked for every post, but the user set this feed to references only for your org, so you are references only. Your own choice is kept and applies again if the org goes back to all posts.");
+        said.push_str(" You asked for every post as it arrives, but the user set this feed to references only for your org, so posts reach you only with a reference. Your own choice is kept and applies again if the org goes back to all posts.");
     }
     said
 }
@@ -309,8 +309,8 @@ pub(crate) fn org_said(feed: &str, was: bool, now: bool, affected: usize) -> Str
         return format!("{feed}: the org's subscription was {} already; nothing changed.", word(now));
     }
     if now {
-        let who = if affected == 1 { "1 subscribed agent is".to_owned() } else { format!("{affected} subscribed agents are") };
-        format!("{feed}: the org's subscription is now references only; {who} sent only references from now on.")
+        let who = if affected == 1 { "1 subscribed agent gets".to_owned() } else { format!("{affected} subscribed agents get") };
+        format!("{feed}: the org's subscription is now references only; {who} posts only with a reference from now on.")
     } else {
         let whose = if affected == 1 { "1 agent's".to_owned() } else { format!("{affected} agents'") };
         format!("{feed}: the org's subscription is now all posts; {whose} own choice applies again.")

@@ -117,7 +117,7 @@ fn cards(org_scoped: bool) -> Vec<Value> {
                     "agent":{"type":"string","description":"subscribe, unsubscribe: the agent it is for"},
                     "wake":{"type":"boolean","description":"subscribe: true (default) new posts wake the agent; false: quiet notices. For an agent already subscribed it changes only this"},
                     "wake_on_reference":{"type":"boolean","description":"subscribe: default true; false: mentions of the org and replies to its posts don't wake the agent's quiet subscription"},
-                    "references_only":{"type":"boolean","description":"subscribe: true: the agent is sent only mentions of the org and replies to its posts; unsaid: the org's value"},
+                    "references_only":{"type":"boolean","description":"subscribe: true: the agent's posts wait for a mention of the org or a reply to its posts, which brings them; unsaid: the org's value"},
                     "org_references_only":{"type":"boolean","description":"org: true limits every agent of the org to references only for this feed and is the default for agents that don't say; false: all posts"}}), &["action"]),
             "orgtree_inbox" => *card = user_card("orgtree_inbox",
                 "Read the user's own inbox. list (default): limit 1–200 per pending/delivered/sent list, default 50. fetch: 1–20 message_ids. settings reads the org outside-mailbox mode; configure with mode normal|dnd|closed changes it as the user. Each action accepts only its own fields; no project/org-mailbox pulls, chunk or conversation reads.",

@@ -60,9 +60,9 @@ pub fn post_waiting_event(org: i64, agent_id: i64, feed: &str, posts: u64) -> Ev
 pub fn org_switch_notice(feed: &str, references_only: bool) -> String {
     let rest = format!("orgtree_feed action=read feed={feed} unread_only=true");
     if references_only {
-        format!("{feed}: the user set this feed to references only for your org. From now on you are sent only posts that mention your org or reply to its posts; the others stay unread ({rest}).")
+        format!("{feed}: the user set this feed to references only for your org. From now on posts reach you only with a post that mentions your org or replies to one of its posts; that post brings the ones held before it. {rest} shows them any time.")
     } else {
-        format!("{feed}: the user set this feed back to all posts for your org. Your own choice applies again: you are sent every new post. Posts that arrived meanwhile were not sent and stay unread ({rest}).")
+        format!("{feed}: the user set this feed back to all posts for your org. Your own choice applies again: each new post reaches you as it arrives, and the posts held so far come with the next one.")
     }
 }
 
