@@ -66,6 +66,14 @@ pub fn org_switch_notice(feed: &str, references_only: bool) -> String {
     }
 }
 
+/// After the commit of the user's switch of the org's `references_only` for `f` (interface 8.5): each agent in
+/// `agents` (its delivery changed) gets `org_switch_notice` as one quiet system notice, read at its next turn and
+/// never waking it (lead m146a9e671249, carrier (b)); a notice that can't be written is logged and stops nothing.
+#[logged]
+pub async fn org_references_only(engine: &Arc<Engine>, org: i64, f: &FeedRef, now: bool, agents: &[i64]) {
+    let _ = (engine, org, f, now, agents);
+}
+
 /// The feed's mention form and the agent's name, as the payloads carry them.
 #[nolog]
 async fn names(engine: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef) -> (String, String) {
@@ -109,6 +117,9 @@ pub async fn unsubscribed(engine: &Arc<Engine>, org: i64, agent_id: i64, f: &Fee
 pub fn post_waiting(engine: &Engine, org: i64, agent_id: i64, feed: &str, posts: u64) {
     events::emit(engine, post_waiting_event(org, agent_id, feed, posts));
 }
+
+#[cfg(test)]
+mod switch_tests;
 
 #[cfg(test)]
 mod tests {
