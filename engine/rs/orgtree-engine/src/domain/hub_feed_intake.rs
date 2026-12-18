@@ -119,7 +119,19 @@ pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: 
                 tx.execute("UPDATE ot.hub_feed_posts SET reactions = $3 WHERE feed_id = $1 AND post_id = $2", &[&feed, post_id, &reactions_json(r)]).await?;
             }
             WChange::Reactions { reactions: None, .. } => {}
-            WChange::Name { .. } | WChange::Picture { .. } => out.meta = true,
+            WChange::Name { .. } => out.meta = true,
+            WChange::Picture { revision, .. } => {
+                // a picture the row doesn't keep (set or cleared outside the org, or with no revision): the row is owed
+                // it again, and `refresh` fetches it after commit (lead m3053fa255bb7). The kept revision (the org's
+                // own set coming back) changes nothing and costs no request.
+                tx.execute(
+                    "UPDATE ot.hub_feeds SET picture_meta = NULL
+                      WHERE id = $1 AND picture_meta IS NOT NULL AND ($2::text IS NULL OR picture_meta->>'revision' IS DISTINCT FROM $2::text)",
+                    &[&feed, revision],
+                )
+                .await?;
+                out.meta = true;
+            }
         }
     }
     if !lost.is_empty() {
@@ -677,11 +689,14 @@ const PASS_PAGES: u32 = 20;
 /// Changes per delivery page (K5: 100 at most).
 const PAGE: u32 = 100;
 
-/// Read the feed again (its name, who set it and when, its head) and keep it.
+/// Read the feed again (its name, who set it and when, its head) and keep it, and its picture when the row is owed
+/// one (`hub_feeds::picture_owed`).
 #[logged]
-pub(crate) async fn refresh(e: &Engine, org: i64, h: &feeds::Hub, feed: i64, slug: &str) -> Result<()> {
+pub(crate) async fn refresh(e: &std::sync::Arc<Engine>, org: i64, h: &feeds::Hub, feed: i64, slug: &str) -> Result<()> {
     if let Some(hd) = feeds::resolve(e, org, h, slug).await? {
         remember(&**e.db.get().await?, feed, &hd).await?;
+        let f = hub_feeds::FeedRef { hub: h.hub.clone(), hub_id: h.hub_id.clone(), slug: slug.to_string() };
+        hub_feeds::picture_owed(e, org, &f, &hd).await;
     }
     Ok(())
 }

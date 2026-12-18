@@ -828,6 +828,8 @@ pub(crate) async fn open(e: &Arc<Engine>, org: i64, f: &FeedRef) -> Result<Opene
             &[&org, &f.hub, &h.hub_id, &f.slug, &hd.feed.name, &hd.feed.name_by, &hd.feed.name_at, &(hd.head as i64)],
         )
         .await?;
+    drop(c);
+    picture_owed(e, org, f, &hd).await;
     let cap = crate::net::feeds::cap(e, org, &f.hub).unwrap_or(DEFAULT_CAP);
     Ok(Opened { h, feed: row.get(0), head: hd.head as i64, gen: row.get(1), cap })
 }
@@ -961,6 +963,7 @@ pub async fn view(e: &Arc<Engine>, org: i64, f: &FeedRef, cursor: Option<String>
             before_cursor: page.before_cursor.map(|c| format!("h.{c}")),
         });
     };
+    picture_owed(e, org, f, &hd).await;
     let c = e.db.get().await?;
     let gen: i64 = c.query_one("SELECT scope_gen FROM ot.hub_feeds WHERE id = $1", &[&feed]).await?.get(0);
     let before = match &cursor {
@@ -1870,6 +1873,30 @@ pub async fn picture(e: &Arc<Engine>, org: i64, agent_id: Option<i64>, f: &FeedR
     let shown = record.decoded().map_err(|_| anyhow::anyhow!("feeds: the picture of {} on {} did not verify", f.slug, f.hub))?;
     keep_picture(e, org, f, &record.meta).await?;
     Ok(shown.map(|_| record))
+}
+
+/// The picture of a feed the org keeps, fetched when the head just heard says the feed has one (`picture_at`) and the
+/// row keeps none (lead m3053fa255bb7): after a delivered picture change (`hub_feed_intake::refresh`), at `open` and at
+/// `view`. Nothing else starts it. `picture` verifies, keeps and pushes it. Never fails its caller: a failure is
+/// logged and the row stays owed until a head is heard again.
+#[logged]
+pub(crate) async fn picture_owed(e: &Arc<Engine>, org: i64, f: &FeedRef, hd: &crate::net::feeds::WHead) {
+    if hd.feed.picture_at.is_none() {
+        return;
+    }
+    let owed = async {
+        let Some(feed) = known(e, org, f).await? else { return anyhow::Ok(false) };
+        let none: bool = e.db.get().await?.query_one("SELECT picture_meta IS NULL FROM ot.hub_feeds WHERE id = $1", &[&feed]).await?.get(0);
+        anyhow::Ok(none)
+    };
+    let got = match owed.await {
+        Ok(false) => return,
+        Ok(true) => picture(e, org, None, f).await.map(|_| ()),
+        Err(err) => Err(err),
+    };
+    if let Err(err) = got {
+        tracing::warn!(org, hub = %f.hub, feed = %f.slug, error = %format!("{err:#}"), "feeds: the feed's picture could not be fetched; it is asked again when its head is heard next");
+    }
 }
 
 /// Fetched once for the org into `uploads/<org>/@feeds/<feed>/<post>/<file>/<its name>`, checked against the post's
