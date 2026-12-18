@@ -105,8 +105,13 @@ pub struct Act {
     pub action: String,
     pub hub: String,
     pub feed: String,
-    pub agent: String,
+    /// required for subscribe, wake and unsubscribe; none for org_references_only (K55, interface 8.7)
+    pub agent: Option<String>,
     pub wake: Option<bool>,
+    pub wake_on_reference: Option<bool>,
+    pub references_only: Option<bool>,
+    /// org_references_only: the org's value for the feed
+    pub org_references_only: Option<bool>,
 }
 
 /// The feed a route names by the org's hub row and the slug, with the hub's own id as last read.
@@ -234,40 +239,65 @@ pub async fn search(State(e): State<Arc<Engine>>, Path(slug): Path<String>, Quer
     })))
 }
 
-/// `POST /api/orgs/{slug}/org_inbox/feeds` `{action, hub, feed, agent, wake?}`: `subscribe` (no posts), `wake`
-/// (only the choice of a live subscription) or `unsubscribe`, for the named agent with its own right.
+/// `POST /api/orgs/{slug}/org_inbox/feeds` `{action, hub, feed, agent, wake?, wake_on_reference?, references_only?}`:
+/// `subscribe` (no posts; only what is given changes), `wake` (only the choice of a live subscription) or
+/// `unsubscribe`, for the named agent with its own right; the answer of the first two names the agent's own flags
+/// and the org's value. `{action: "org_references_only", hub, feed, org_references_only}` (no agent) sets the org's
+/// value for the feed and answers it with the number of agents it affected (K55, interface 8.7).
 #[logged]
 pub async fn act(State(e): State<Arc<Engine>>, Path(slug): Path<String>, Json(b): Json<Act>) -> ApiResult<Json<Value>> {
     let o = org(&e, &slug)?;
     // behind the open org mailbox, as every other feed route (the agent's own unsubscribe, K41, is the tool's)
     orginbox::require_enabled(&e, o.id).await?;
     let f = feed_of(&e, o.id, &b.hub, &b.feed)?;
+    // the org's value for the feed (K55 org level, interface 8.7): no agent
+    if b.action == "org_references_only" {
+        let Some(on) = b.org_references_only else {
+            return Err(crate::domain::user_err(crate::domain::UserError::BadRequest, "org_references_only needs org_references_only: true or false").into());
+        };
+        let r = hub_feeds::set_org_references_only(&e, o.id, &Actor::User, &f, on).await?;
+        return Ok(Json(json!({ "org_references_only": r.now, "affected": r.affected.len() })));
+    }
+    let Some(name) = b.agent.as_deref() else {
+        return Err(crate::domain::user_err(crate::domain::UserError::BadRequest, format!("{} needs the agent it acts for", b.action)).into());
+    };
     let agent: Option<i64> = e
         .db
         .get()
         .await?
-        .query_opt("SELECT id FROM ot.agents WHERE org_id = $1 AND name = $2 AND state = 'live' AND kind = 'agent'", &[&o.id, &b.agent])
+        .query_opt("SELECT id FROM ot.agents WHERE org_id = $1 AND name = $2 AND state = 'live' AND kind = 'agent'", &[&o.id, &name])
         .await?
         .map(|r| r.get(0));
     let Some(agent) = agent else {
-        return Err(crate::domain::user_err(crate::domain::UserError::NotFound, format!("no live agent named {} in this organization", b.agent)).into());
+        return Err(crate::domain::user_err(crate::domain::UserError::NotFound, format!("no live agent named {name} in this organization")).into());
     };
-    let mode = match b.action.as_str() {
+    let (mode, flags) = match b.action.as_str() {
         "subscribe" | "wake" => {
             if b.action == "wake" && hub_feeds::mode_of(&e, o.id, agent, &f).await? == Mode::Off {
-                return Err(crate::domain::user_err(crate::domain::UserError::BadRequest, format!("{} is not subscribed to #{}; subscribe it instead", b.agent, f.slug)).into());
+                return Err(crate::domain::user_err(crate::domain::UserError::BadRequest, format!("{name} is not subscribed to #{}; subscribe it instead", f.slug)).into());
             }
-            let s = hub_feeds::subscribe(&e, o.id, &Actor::User, agent, &f, SubscribeArgs { unread_only: None, limit: Some(0), wake: Some(b.wake.unwrap_or(true)), wake_on_reference: None, references_only: None }).await?;
-            if s.wake { "wakeful" } else { "passive" }
+            // subscribe changes only what is given (a new subscription takes the defaults); wake keeps its default on
+            let wake = if b.action == "wake" { Some(b.wake.unwrap_or(true)) } else { b.wake };
+            let args = SubscribeArgs { unread_only: None, limit: Some(0), wake, wake_on_reference: b.wake_on_reference, references_only: b.references_only };
+            let s = hub_feeds::subscribe(&e, o.id, &Actor::User, agent, &f, args).await?;
+            (if s.wake { "wakeful" } else { "passive" }, Some((s.choices, s.org_references_only)))
         }
         "unsubscribe" => {
             hub_feeds::unsubscribe(&e, o.id, &Actor::User, agent, &f).await?;
-            "off"
+            ("off", None)
         }
-        other => return Err(crate::domain::user_err(crate::domain::UserError::BadRequest, format!("action is subscribe, wake or unsubscribe, not {other}")).into()),
+        other => {
+            return Err(crate::domain::user_err(crate::domain::UserError::BadRequest, format!("action is subscribe, wake, unsubscribe or org_references_only, not {other}")).into())
+        }
     };
     let org_subscribed = hub_feeds::org_subscribed(&e, o.id, &f).await?;
-    Ok(Json(json!({ "mode": mode, "org_subscribed": org_subscribed })))
+    let mut out = json!({ "mode": mode, "org_subscribed": org_subscribed });
+    if let Some((c, org_value)) = flags {
+        out["wake_on_reference"] = json!(c.wake_on_reference);
+        out["references_only"] = json!(c.references_only);
+        out["org_references_only"] = json!(org_value);
+    }
+    Ok(Json(out))
 }
 
 /// `GET /api/orgs/{slug}/org_inbox/feeds/picture?hub&feed&revision`: the verified picture, `{revision,

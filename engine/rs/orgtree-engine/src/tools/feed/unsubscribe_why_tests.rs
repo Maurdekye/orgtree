@@ -54,7 +54,16 @@ async fn each_manual_unsubscribe_tells_who_left_it() {
     assert_eq!(whys(&mut events), vec![("boss".to_string(), Some("user".to_string()))], "the user left it for boss");
 
     // the desktop route, for a named agent
-    let act = crate::http::hub_feeds::Act { action: "unsubscribe".into(), hub: "h1".into(), feed: "build".into(), agent: "scout".into(), wake: None };
+    let act = crate::http::hub_feeds::Act {
+        action: "unsubscribe".into(),
+        hub: "h1".into(),
+        feed: "build".into(),
+        agent: Some("scout".into()),
+        wake: None,
+        wake_on_reference: None,
+        references_only: None,
+        org_references_only: None,
+    };
     let _ = crate::http::hub_feeds::act(axum::extract::State(w.e.clone()), axum::extract::Path("feeds-r".to_string()), axum::Json(act))
         .await
         .map_err(|_| "the route refused")
