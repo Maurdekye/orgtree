@@ -45,6 +45,51 @@ pub struct DigestPost {
     pub agent: Option<String>,
     /// `select` cut the text at `POST_MAX`
     pub cut: bool,
+    /// why the post is a reference for the org (K55), as the digest words it
+    #[serde(default)]
+    pub reference: Option<DigestRef>,
+    /// its reactions as stored when the digest was written (the read form shows them, as `read` would have)
+    #[serde(default)]
+    pub reactions: Vec<DigestReaction>,
+}
+
+/// Why a post is a reference for the org (K55; interface 8.3's `Reference`): it names the org's address, or it
+/// replies to the org's post `reply_to`, or both.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DigestRef {
+    pub mention: bool,
+    pub reply_to: Option<String>,
+}
+
+/// A reaction on a post, as `read` shows it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DigestReaction {
+    pub emoji: String,
+    pub count: u32,
+    pub actors: Vec<String>,
+}
+
+/// A digest's form (K55 rev 17 point 3): today's, or the answer of `orgtree_feed read` for an agent that is
+/// references only. A waiting digest keeps it in `extra.feed_digest.form`; one written before the flags has none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Form {
+    Digest,
+    Read,
+}
+
+/// The form a waiting digest's `extra.feed_digest` names; today's when it names none.
+#[nolog]
+pub fn form_of(d: &serde_json::Value) -> Form {
+    let _ = d;
+    Form::Digest
+}
+
+/// The reason in words (lead m33311048a739 A): "mentions your org", "reply to p7 (your org's post)", or both.
+#[nolog]
+pub fn reason_words(r: &DigestRef) -> String {
+    let _ = r;
+    String::new()
 }
 
 /// What one digest shows: the shown posts oldest first, and how many newer-than-anything-before posts it only counts.
@@ -161,9 +206,9 @@ fn digest_key(f: &crate::domain::hub_feeds::FeedRef) -> String {
     format!("{}/{}", if f.hub_id.is_empty() { &f.hub } else { &f.hub_id }, f.slug)
 }
 
-/// A delivered post as a digest shows it.
+/// A delivered post as a digest shows it, with why it is a reference when it is one.
 #[nolog]
-fn digest_post(p: &crate::domain::hub_feeds::Post) -> DigestPost {
+fn digest_post(p: &crate::domain::hub_feeds::Post, reference: Option<DigestRef>) -> DigestPost {
     DigestPost {
         id: p.id.clone(),
         seq: p.seq,
@@ -176,7 +221,32 @@ fn digest_post(p: &crate::domain::hub_feeds::Post) -> DigestPost {
         ours: p.ours,
         agent: p.agent.clone(),
         cut: false,
+        reference,
+        reactions: p.reactions.iter().map(|r| DigestReaction { emoji: r.emoji.clone(), count: r.count, actors: r.actors.clone() }).collect(),
     }
+}
+
+/// `select` for a form: today's measures each post's block, the read form the JSON it renders to.
+#[nolog]
+pub fn select_in(form: Form, newest_first: Vec<DigestPost>, total: u64) -> Selection {
+    let _ = form;
+    select(newest_first, total)
+}
+
+/// One post in the read form: `post_json`'s fields, then `reference` and `cut` when they apply.
+#[nolog]
+pub fn read_post_json(feed: &str, p: &DigestPost) -> serde_json::Value {
+    let _ = (feed, p);
+    serde_json::json!({})
+}
+
+/// The digest for an agent that is references only (K55 rev 17 point 3; lead mdcf44567cdcf approving
+/// m88b88a3f72e2): a first line, the object `orgtree_feed read` answers with, and the line a read result ends with.
+/// `more_unread`: the agent's unread posts behind the oldest shown one (None: unknown); `cursor`: `before_cursor`.
+#[nolog]
+pub fn render_read(feed: &str, name: Option<&str>, sel: &Selection, more_unread: Option<u64>, cursor: Option<&str>) -> String {
+    let _ = (feed, name, sel, more_unread, cursor);
+    String::new()
 }
 
 /// What one pass wrote for one agent: (feed mention, posts the digest now holds) per digest made or grown, and
@@ -344,7 +414,7 @@ async fn digest_agent(engine: &std::sync::Arc<crate::engine::Engine>, org: i64, 
             )
             .await?;
         // newest first: the new posts, then those the waiting digest already shows
-        let mut newest_first: Vec<DigestPost> = kept.iter().map(|d| digest_post(&d.post)).collect();
+        let mut newest_first: Vec<DigestPost> = kept.iter().map(|d| digest_post(&d.post, None)).collect();
         let (mut total, mut notice) = (new_total, !wakes);
         if let Some(w) = &waiting {
             let old: serde_json::Value = w.get(2);
@@ -593,6 +663,8 @@ mod withdrawn_tests;
 #[cfg(test)]
 mod counts_tests;
 #[cfg(test)]
+mod read_form_tests;
+#[cfg(test)]
 mod killswitch_tests;
 
 #[cfg(test)]
@@ -605,6 +677,7 @@ mod render_tests {
         DigestPost {
             id: format!("p{seq}"), seq, from: "team.123abc".into(), at: format!("2026-12-17T11:{:02}:00Z", seq % 60),
             body: body.into(), body_bytes: None, reply_to: None, files: vec![], ours: false, agent: None, cut: false,
+            reference: None, reactions: vec![],
         }
     }
 

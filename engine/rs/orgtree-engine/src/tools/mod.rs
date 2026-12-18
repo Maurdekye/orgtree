@@ -22,7 +22,7 @@ mod logo;
 mod block;
 mod lockdown;
 mod thread;
-mod feed;
+pub(crate) mod feed;
 mod next_turn;
 mod portable;
 pub(crate) mod result_timing;

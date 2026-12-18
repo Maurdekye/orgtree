@@ -26,6 +26,8 @@ fn post(id: &str, seq: u64, body: &str) -> DigestPost {
         ours: false,
         agent: None,
         cut: false,
+        reference: None,
+        reactions: vec![],
     }
 }
 
@@ -91,4 +93,51 @@ async fn a_withdrawn_post_leaves_the_waiting_digests_and_an_empty_one_is_deleted
 
     assert_eq!(mail(&w.c, delivered).await, before_delivered, "a digest that reached a turn is never changed");
     assert_eq!(mail(&w.c, elsewhere).await, before_elsewhere, "another feed's digest is not touched");
+}
+
+/// K42 in the read form (K55 rev 17 point 3; lead mdcf44567cdcf): a digest written for an agent that is references
+/// only remembers its form, and the rewrite after a withdrawal renders it as a read answer again, with the same
+/// `more_unread` and `before_cursor`; the reference that brought it may itself go, and the first line then says so.
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_withdrawal_rewrites_a_read_form_digest_in_its_form() {
+    let w = rights_tests::world(json!({})).await;
+    let boss = w.ids["boss"];
+    let f = FeedRef { hub: "h1".into(), hub_id: "96f6f426-1c2b-4a5d-9e8f-0123456789ab".into(), slug: "build".into() };
+    let mut reference = post("p3", 3, "@net:acme.4f1e2d look");
+    reference.reference = Some(DigestRef { mention: true, reply_to: None });
+    let sel = select_in(Form::Read, vec![reference, post("p2", 2, "second"), post("p1", 1, "first")], 3);
+    let body = render_read(FEED, None, &sel, Some(4), Some(CURSOR));
+    let extra = json!({
+        "hub": f.hub, "hub_id": f.hub_id, "slug": f.slug, "key": digest_key(&f), "form": "read", "more_unread": 4,
+        "feed": FEED, "name": null, "cursor": CURSOR, "shown": sel.shown, "total": 3,
+    });
+    let id: i64 = w
+        .c
+        .query_one(
+            "INSERT INTO ot.mail (uid, org_id, sender, recipient_kind, recipient_agent_id, recipient_name, kind, notice, body, state, extra)
+             VALUES ($1, $2, $3, 'agent', $4, 'boss', 'feed', false, $5, 'pending', jsonb_build_object('feed_digest', $6::jsonb)) RETURNING id",
+            &[&crate::util::uid("m"), &w.org, &FEED, &boss, &body, &extra],
+        )
+        .await
+        .unwrap()
+        .get(0);
+
+    let mut c = w.e.db.get().await.unwrap();
+    let tx = c.transaction().await.unwrap();
+    withdrawn(&tx, w.org, &f, "p2").await.unwrap();
+    tx.commit().await.unwrap();
+    let (body, extra) = mail(&w.c, id).await.expect("two posts are left");
+    let left = vec![sel.shown[0].clone(), sel.shown[2].clone()];
+    assert_eq!(body, render_read(FEED, None, &Selection { shown: left, counted: 0 }, Some(4), Some(CURSOR)), "a read answer again");
+    assert_eq!((extra["form"].clone(), extra["more_unread"].clone(), extra["total"].clone()), (json!("read"), json!(4), json!(2)));
+
+    // the reference itself is withdrawn: what it brought stays, and the first line no longer claims a reference
+    let mut c = w.e.db.get().await.unwrap();
+    let tx = c.transaction().await.unwrap();
+    withdrawn(&tx, w.org, &f, "p3").await.unwrap();
+    tx.commit().await.unwrap();
+    let (body, _) = mail(&w.c, id).await.expect("p1 is left");
+    assert!(body.starts_with("Feed #build (@feed:96f6f426/build) · references only: 1 new post held for you, as orgtree_feed action=read answers them:"), "{body}");
 }
