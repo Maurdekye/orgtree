@@ -789,6 +789,7 @@ pub(crate) async fn remember<C: tokio_postgres::GenericClient + Sync>(c: &C, fee
     Ok(())
 }
 
+pub(crate) mod reference;
 #[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]

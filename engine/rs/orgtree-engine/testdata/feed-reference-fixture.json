@@ -1,0 +1,321 @@
+{
+  "_note": "Feed references (K55, K57): the shared cases for whether a post references a reader. Owner @feeds-ot-engine-opus; changes go through @threads-fable. `mention`: does `text` mention `reader` (the reader's address on that hub, the string in FeedPost.from)? Rule K57: code goes first (Orgtree's strip_markdown_code: ``` and ~~~ fences, closed or not; blocks indented by 4 spaces or a tab after a blank line; <pre> and <code>; inline spans between equal runs of backticks); a mention starts at the start or after any character but an ASCII letter, a digit or one of `_ . % + - @`; the token is `@`, `net:` in any case, then [A-Za-z0-9]((\\.|[_-]+)?[A-Za-z0-9])* as long as it goes; it mentions the reader when the token, lowercased, equals the reader exactly; only the first 100 distinct addresses of a post count. `reply`: whether a post that is not the reader's own references it by replying (its reply_to names a post the reader's org sent whose writer is not a weak link now); `parent`: `sent` (recorded with a writer), `ours_unrecorded` (the org's own post with no recorded writer), `other`, or null (no reply_to); `writer`: the writer's right now. Cases marked `orgtree_only` need what only Orgtree knows (a weak link, an unrecorded own post): the hub skips them. A post that is the reader's own (`ours`) is never a reference.",
+  "mention": [
+    {
+      "text": "@NET:LEE.0B93F2",
+      "reader": "lee.0b93f2",
+      "mentions": true,
+      "why": "any letter case, the address compared lowercased"
+    },
+    {
+      "text": "@Net:lee.0b93f2",
+      "reader": "lee.0b93f2",
+      "mentions": true,
+      "why": "`net:` in any letter case"
+    },
+    {
+      "text": "hi @net:lee.0b93f2 there",
+      "reader": "lee.0b93f2",
+      "mentions": true
+    },
+    {
+      "text": "@net:lee.0b93f2.",
+      "reader": "lee.0b93f2",
+      "mentions": true,
+      "why": "a trailing `.` joins nothing: the token ends at its last letter or digit"
+    },
+    {
+      "text": "(@net:lee.0b93f2),",
+      "reader": "lee.0b93f2",
+      "mentions": true
+    },
+    {
+      "text": "**@net:lee.0b93f2**",
+      "reader": "lee.0b93f2",
+      "mentions": true
+    },
+    {
+      "text": "@net:lee.0b93f2@3",
+      "reader": "lee.0b93f2",
+      "mentions": true,
+      "why": "the token ends at `@`"
+    },
+    {
+      "text": "@net:lee.0b93f2_",
+      "reader": "lee.0b93f2",
+      "mentions": true,
+      "why": "a trailing `_` joins nothing"
+    },
+    {
+      "text": "@net:lee.0b93f2/x",
+      "reader": "lee.0b93f2",
+      "mentions": true
+    },
+    {
+      "text": "see:@net:lee.0b93f2",
+      "reader": "lee.0b93f2",
+      "mentions": true,
+      "why": "a mention may follow `:` (not @user's rule)"
+    },
+    {
+      "text": "a/@net:lee.0b93f2",
+      "reader": "lee.0b93f2",
+      "mentions": true,
+      "why": "a mention may follow `/`"
+    },
+    {
+      "text": "x `@net:lee.0b93f2",
+      "reader": "lee.0b93f2",
+      "mentions": true,
+      "why": "an unclosed single backtick is no code span"
+    },
+    {
+      "text": "`x`@net:lee.0b93f2",
+      "reader": "lee.0b93f2",
+      "mentions": true,
+      "why": "right after a closed code span (the span becomes a space)"
+    },
+    {
+      "text": "text\n    @net:lee.0b93f2",
+      "reader": "lee.0b93f2",
+      "mentions": true,
+      "why": "an indented line with no blank line before it is no code block"
+    },
+    {
+      "text": "@net:lee.0b93f2@net:other.1",
+      "reader": "lee.0b93f2",
+      "mentions": true,
+      "why": "the first of two glued mentions counts"
+    },
+    {
+      "text": "@net:a0.x @net:a1.x @net:a2.x @net:a3.x @net:a4.x @net:a5.x @net:a6.x @net:a7.x @net:a8.x @net:a9.x @net:a10.x @net:a11.x @net:a12.x @net:a13.x @net:a14.x @net:a15.x @net:a16.x @net:a17.x @net:a18.x @net:a19.x @net:a20.x @net:a21.x @net:a22.x @net:a23.x @net:a24.x @net:a25.x @net:a26.x @net:a27.x @net:a28.x @net:a29.x @net:a30.x @net:a31.x @net:a32.x @net:a33.x @net:a34.x @net:a35.x @net:a36.x @net:a37.x @net:a38.x @net:a39.x @net:a40.x @net:a41.x @net:a42.x @net:a43.x @net:a44.x @net:a45.x @net:a46.x @net:a47.x @net:a48.x @net:a49.x @net:a50.x @net:a51.x @net:a52.x @net:a53.x @net:a54.x @net:a55.x @net:a56.x @net:a57.x @net:a58.x @net:a59.x @net:a60.x @net:a61.x @net:a62.x @net:a63.x @net:a64.x @net:a65.x @net:a66.x @net:a67.x @net:a68.x @net:a69.x @net:a70.x @net:a71.x @net:a72.x @net:a73.x @net:a74.x @net:a75.x @net:a76.x @net:a77.x @net:a78.x @net:a79.x @net:a80.x @net:a81.x @net:a82.x @net:a83.x @net:a84.x @net:a85.x @net:a86.x @net:a87.x @net:a88.x @net:a89.x @net:a90.x @net:a91.x @net:a92.x @net:a93.x @net:a94.x @net:a95.x @net:a96.x @net:a97.x @net:a98.x @net:lee.0b93f2",
+      "reader": "lee.0b93f2",
+      "mentions": true,
+      "why": "the 100th distinct address still counts"
+    },
+    {
+      "text": "@net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:a1.x @net:lee.0b93f2",
+      "reader": "lee.0b93f2",
+      "mentions": true,
+      "why": "a repeated address counts once toward the 100"
+    },
+    {
+      "text": "@net:lee.0b93f2.extra",
+      "reader": "lee.0b93f2",
+      "mentions": false,
+      "why": "a single `.` joins: the token is lee.0b93f2.extra"
+    },
+    {
+      "text": "@net:lee.0b93f2-x",
+      "reader": "lee.0b93f2",
+      "mentions": false,
+      "why": "a run of `-` joins: the token is lee.0b93f2-x"
+    },
+    {
+      "text": "x@net:lee.0b93f2",
+      "reader": "lee.0b93f2",
+      "mentions": false,
+      "why": "not after a letter or digit"
+    },
+    {
+      "text": ".@net:lee.0b93f2",
+      "reader": "lee.0b93f2",
+      "mentions": false,
+      "why": "not after `.`"
+    },
+    {
+      "text": "_@net:lee.0b93f2",
+      "reader": "lee.0b93f2",
+      "mentions": false,
+      "why": "not after `_`"
+    },
+    {
+      "text": "%@net:lee.0b93f2",
+      "reader": "lee.0b93f2",
+      "mentions": false,
+      "why": "not after `%`"
+    },
+    {
+      "text": "+@net:lee.0b93f2",
+      "reader": "lee.0b93f2",
+      "mentions": false,
+      "why": "not after `+`"
+    },
+    {
+      "text": "-@net:lee.0b93f2",
+      "reader": "lee.0b93f2",
+      "mentions": false,
+      "why": "not after `-`"
+    },
+    {
+      "text": "@lee.0b93f2",
+      "reader": "lee.0b93f2",
+      "mentions": false,
+      "why": "only `@net:` is a mention"
+    },
+    {
+      "text": "@org:lee.0b93f2",
+      "reader": "lee.0b93f2",
+      "mentions": false,
+      "why": "only `@net:` is a mention"
+    },
+    {
+      "text": "`@net:lee.0b93f2`",
+      "reader": "lee.0b93f2",
+      "mentions": false,
+      "why": "inside a closed single-backtick span"
+    },
+    {
+      "text": "``a @net:lee.0b93f2 b``",
+      "reader": "lee.0b93f2",
+      "mentions": false,
+      "why": "inside a double-backtick span"
+    },
+    {
+      "text": "```\n@net:lee.0b93f2\n```",
+      "reader": "lee.0b93f2",
+      "mentions": false,
+      "why": "inside a ``` fence"
+    },
+    {
+      "text": "```\n@net:lee.0b93f2",
+      "reader": "lee.0b93f2",
+      "mentions": false,
+      "why": "inside an unclosed ``` fence"
+    },
+    {
+      "text": "~~~\n@net:lee.0b93f2\n~~~",
+      "reader": "lee.0b93f2",
+      "mentions": false,
+      "why": "inside a ~~~ fence"
+    },
+    {
+      "text": "text\n\n    @net:lee.0b93f2",
+      "reader": "lee.0b93f2",
+      "mentions": false,
+      "why": "in a block indented by four spaces after a blank line"
+    },
+    {
+      "text": "text\n\n\t@net:lee.0b93f2",
+      "reader": "lee.0b93f2",
+      "mentions": false,
+      "why": "in a block indented by a tab after a blank line"
+    },
+    {
+      "text": "<code>@net:lee.0b93f2</code>",
+      "reader": "lee.0b93f2",
+      "mentions": false,
+      "why": "inside <code>"
+    },
+    {
+      "text": "<pre>@net:lee.0b93f2</pre>",
+      "reader": "lee.0b93f2",
+      "mentions": false,
+      "why": "inside <pre>"
+    },
+    {
+      "text": "@net:other.1@net:lee.0b93f2",
+      "reader": "lee.0b93f2",
+      "mentions": false,
+      "why": "glued after another mention (after a digit)"
+    },
+    {
+      "text": "@net:a0.x @net:a1.x @net:a2.x @net:a3.x @net:a4.x @net:a5.x @net:a6.x @net:a7.x @net:a8.x @net:a9.x @net:a10.x @net:a11.x @net:a12.x @net:a13.x @net:a14.x @net:a15.x @net:a16.x @net:a17.x @net:a18.x @net:a19.x @net:a20.x @net:a21.x @net:a22.x @net:a23.x @net:a24.x @net:a25.x @net:a26.x @net:a27.x @net:a28.x @net:a29.x @net:a30.x @net:a31.x @net:a32.x @net:a33.x @net:a34.x @net:a35.x @net:a36.x @net:a37.x @net:a38.x @net:a39.x @net:a40.x @net:a41.x @net:a42.x @net:a43.x @net:a44.x @net:a45.x @net:a46.x @net:a47.x @net:a48.x @net:a49.x @net:a50.x @net:a51.x @net:a52.x @net:a53.x @net:a54.x @net:a55.x @net:a56.x @net:a57.x @net:a58.x @net:a59.x @net:a60.x @net:a61.x @net:a62.x @net:a63.x @net:a64.x @net:a65.x @net:a66.x @net:a67.x @net:a68.x @net:a69.x @net:a70.x @net:a71.x @net:a72.x @net:a73.x @net:a74.x @net:a75.x @net:a76.x @net:a77.x @net:a78.x @net:a79.x @net:a80.x @net:a81.x @net:a82.x @net:a83.x @net:a84.x @net:a85.x @net:a86.x @net:a87.x @net:a88.x @net:a89.x @net:a90.x @net:a91.x @net:a92.x @net:a93.x @net:a94.x @net:a95.x @net:a96.x @net:a97.x @net:a98.x @net:a99.x @net:lee.0b93f2",
+      "reader": "lee.0b93f2",
+      "mentions": false,
+      "why": "the 101st distinct address does not count"
+    },
+    {
+      "text": "@net:a..b",
+      "reader": "a",
+      "mentions": true,
+      "why": "the token cannot spell `a..b`: it is `a`"
+    },
+    {
+      "text": "@net:a..b",
+      "reader": "a..b",
+      "mentions": false,
+      "why": "an address the token cannot spell is never mentioned"
+    },
+    {
+      "text": "@net:a_-b",
+      "reader": "a_-b",
+      "mentions": true,
+      "why": "a run of `_` and `-` joins two parts"
+    },
+    {
+      "text": "@net:a--b",
+      "reader": "a--b",
+      "mentions": true
+    },
+    {
+      "text": "@net:a.-b",
+      "reader": "a.-b",
+      "mentions": false,
+      "why": "`.-` joins nothing: the token is `a`"
+    },
+    {
+      "text": "@net:a._b",
+      "reader": "a",
+      "mentions": true
+    }
+  ],
+  "reply": [
+    {
+      "case": "a reply to a post the org sent, written by a holder",
+      "parent": "sent",
+      "writer": "holder",
+      "reference": true
+    },
+    {
+      "case": "a reply to a post the org sent, written by an agent with no right now",
+      "parent": "sent",
+      "writer": "none",
+      "reference": true,
+      "why": "only a weak link's post is excluded"
+    },
+    {
+      "case": "a reply to a weak link's post",
+      "parent": "sent",
+      "writer": "weak",
+      "reference": false,
+      "orgtree_only": true,
+      "why": "it goes to the weak link (design 6.2); for the subscribed agents it is an ordinary post"
+    },
+    {
+      "case": "a reply to the org's own post with no recorded writer",
+      "parent": "ours_unrecorded",
+      "writer": null,
+      "reference": true,
+      "orgtree_only": true
+    },
+    {
+      "case": "a reply to someone else's post",
+      "parent": "other",
+      "writer": null,
+      "reference": false
+    },
+    {
+      "case": "a post that replies to nothing",
+      "parent": null,
+      "writer": null,
+      "reference": false
+    },
+    {
+      "case": "the org's own post replying to its own post",
+      "parent": "sent",
+      "writer": "holder",
+      "ours": true,
+      "reference": false,
+      "why": "the org's own post is never a reference"
+    },
+    {
+      "case": "the org's own post mentioning the org",
+      "parent": null,
+      "writer": null,
+      "ours": true,
+      "text": "@net:lee.0b93f2",
+      "reference": false
+    }
+  ]
+}
