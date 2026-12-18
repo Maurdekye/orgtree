@@ -2127,14 +2127,15 @@ async fn feed_row<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64, f: &
     Ok(c.query_opt("SELECT id FROM ot.hub_feeds WHERE org_id = $1 AND hub = $2 AND slug = $3", &[&org, &f.hub, &f.slug]).await?.map(|r| r.get(0)))
 }
 
-/// Agents with pending deliveries, paged by agent id. Pending rows live until a digest takes them, so the scan is
-/// bounded by what is waiting, not by history (the partial index holds pending rows only).
+/// Agents with pending deliveries that are due, paged by agent id: a held row (K55) makes nobody due until a row that
+/// isn't held arrives (the partial index `hub_feed_deliveries_due` holds exactly those rows). Pending rows live until
+/// a digest takes them, so the scan is bounded by what is waiting, not by history.
 #[logged]
 pub async fn pending_agents<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64, after: Option<i64>, limit: i64) -> Result<Vec<i64>> {
     let rows = c
         .query(
             "SELECT DISTINCT agent_id FROM ot.hub_feed_deliveries
-              WHERE org_id = $1 AND state = 'pending' AND agent_id > coalesce($2::bigint, 0)
+              WHERE org_id = $1 AND state = 'pending' AND NOT held AND agent_id > coalesce($2::bigint, 0)
               ORDER BY agent_id LIMIT $3",
             &[&org, &after, &limit.max(0)],
         )
@@ -2142,16 +2143,31 @@ pub async fn pending_agents<C: tokio_postgres::GenericClient + Sync>(c: &C, org:
     Ok(rows.iter().map(|r| r.get(0)).collect())
 }
 
-/// One agent's feeds with pending rows: each with its count, its newest row id and whether any row wakes; the feed
-/// with the oldest newest row first.
+/// One agent's due feeds (K55, interface 8.4): a feed with only held rows is not due. Each with `through_row`, its
+/// newest pending row that is not held; `count`, every pending row at or below it, held ones included (for the log;
+/// `counts` decides what is shown); `wakes` over the rows not held (a held row never wakes); `references_only`, the
+/// agent's effective value now (its live subscription's own OR the org's, false without a subscription). The feed
+/// with the oldest `through_row` first.
 #[logged]
 pub async fn pending_feeds(tx: &tokio_postgres::Transaction<'_>, org: i64, agent_id: i64) -> Result<Vec<PendingFeed>> {
+    Ok(due_feeds(tx, org, agent_id).await?.into_iter().map(|(_, p)| p).collect())
+}
+
+/// `pending_feeds` with each feed's row id.
+#[logged]
+async fn due_feeds(tx: &tokio_postgres::Transaction<'_>, org: i64, agent_id: i64) -> Result<Vec<(i64, PendingFeed)>> {
     let rows = tx
         .query(
-            "SELECT f.hub, coalesce(f.hub_id, ''), f.slug, f.name, d.n, d.through, d.wakes
-               FROM (SELECT feed_id, count(*) AS n, max(id) AS through, bool_or(wake) AS wakes
+            "SELECT f.hub, coalesce(f.hub_id, ''), f.slug, f.name,
+                    (SELECT count(*) FROM ot.hub_feed_deliveries x
+                      WHERE x.org_id = $1 AND x.agent_id = $2 AND x.feed_id = d.feed_id AND x.state = 'pending' AND x.id <= d.through),
+                    d.through, d.wakes,
+                    EXISTS (SELECT 1 FROM ot.hub_feed_agent_subs s
+                             WHERE s.feed_id = f.id AND s.agent_id = $2 AND s.ended_at IS NULL AND (s.references_only OR f.org_references_only)),
+                    f.id
+               FROM (SELECT feed_id, max(id) AS through, bool_or(wake) AS wakes
                        FROM ot.hub_feed_deliveries
-                      WHERE org_id = $1 AND agent_id = $2 AND state = 'pending'
+                      WHERE org_id = $1 AND agent_id = $2 AND state = 'pending' AND NOT held
                       GROUP BY feed_id) d
                JOIN ot.hub_feeds f ON f.id = d.feed_id
               ORDER BY d.through",
@@ -2160,26 +2176,69 @@ pub async fn pending_feeds(tx: &tokio_postgres::Transaction<'_>, org: i64, agent
         .await?;
     Ok(rows
         .iter()
-        .map(|r| PendingFeed {
-            feed: FeedRef { hub: r.get(0), hub_id: r.get(1), slug: r.get(2) },
-            feed_name: r.get(3),
-            count: r.get::<_, i64>(4).max(0) as u64,
-            through_row: r.get(5),
-            wakes: r.get(6),
-            references_only: false,
+        .map(|r| {
+            (
+                r.get(8),
+                PendingFeed {
+                    feed: FeedRef { hub: r.get(0), hub_id: r.get(1), slug: r.get(2) },
+                    feed_name: r.get(3),
+                    count: r.get::<_, i64>(4).max(0) as u64,
+                    through_row: r.get(5),
+                    wakes: r.get(6),
+                    references_only: r.get(7),
+                },
+            )
         })
         .collect())
 }
 
-/// The newest `limit` pending rows of one agent and feed, NEWEST FIRST, up to `through_row`. A delivered post is
-/// unread at intake (intake makes no row for a post the agent read), so `read` is false.
+/// Locks, by ascending id, the agent's pending rows the digest pass will take: every row at or below each due feed's
+/// `through_row`, held ones included, and nothing else (K55 point 12: never all pending rows, which would grow with
+/// held rows). Returns the due feeds with the `through_row` locked up to; the pass works on exactly that set and
+/// does not ask `pending_feeds` again, so a reference arriving after the lock waits for the next pass and
+/// `take_feed` never locks a row this didn't (lead mad9982a32199 point 1). Rows before mail, as everywhere.
+#[logged]
+pub async fn lock_due(tx: &tokio_postgres::Transaction<'_>, org: i64, agent_id: i64) -> Result<Vec<PendingFeed>> {
+    let due = due_feeds(tx, org, agent_id).await?;
+    if due.is_empty() {
+        return Ok(Vec::new());
+    }
+    let feeds: Vec<i64> = due.iter().map(|(f, _)| *f).collect();
+    let through: Vec<i64> = due.iter().map(|(_, p)| p.through_row).collect();
+    tx.execute(
+        "SELECT d.id FROM ot.hub_feed_deliveries d
+           JOIN unnest($3::bigint[], $4::bigint[]) AS u(feed_id, through) ON u.feed_id = d.feed_id
+          WHERE d.org_id = $1 AND d.agent_id = $2 AND d.state = 'pending' AND d.id <= u.through
+          ORDER BY d.id FOR UPDATE OF d",
+        &[&org, &agent_id, &feeds, &through],
+    )
+    .await?;
+    Ok(due.into_iter().map(|(_, p)| p).collect())
+}
+
+/// The agent's unread count in the feed OLDER than `below_seq`, exactly as `read` gives `more_unread` for a page
+/// whose oldest post is `below_seq` (interface 8.4), with read's own words while the store doesn't cover it. On the
+/// caller's client; nothing is fetched.
+#[logged]
+pub async fn unread_behind<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64, agent_id: i64, f: &FeedRef, below_seq: i64) -> Result<Unread> {
+    let Some(r) = c.query_opt("SELECT id, coalesce(head, 0) FROM ot.hub_feeds WHERE org_id = $1 AND hub = $2 AND slug = $3", &[&org, &f.hub, &f.slug]).await? else {
+        return Ok(Unread::Unavailable("not counted until the feed is read".into()));
+    };
+    pages::unread_below(c, r.get(0), agent_id, r.get(1), below_seq).await
+}
+
+/// The newest `limit` pending rows of one agent and feed, NEWEST FIRST, up to `through_row`, held ones included (the
+/// posts nearest the reference, K55 point 6), each with its reference and held flag and `post.read` from the agent's
+/// marks now (a post read after its row was written is refused by `may_receive`, point 5).
 #[logged]
 pub async fn pending_for_feed(tx: &tokio_postgres::Transaction<'_>, org: i64, agent_id: i64, f: &FeedRef, through_row: i64, limit: i64) -> Result<Vec<Delivery>> {
     let Some(feed) = feed_row(tx, org, f).await? else {
         return Ok(Vec::new());
     };
     let sql = format!(
-        "SELECT d.id, d.why, d.wake, f.hub, coalesce(f.hub_id, ''), f.slug, f.name, {POST_COLS}
+        "SELECT d.id, d.why, d.wake, f.hub, coalesce(f.hub_id, ''), f.slug, f.name, {POST_COLS},
+                d.ref_mention, d.ref_reply_to, d.held,
+                EXISTS (SELECT 1 FROM ot.hub_feed_marks m WHERE m.feed_id = p.feed_id AND m.agent_id = d.agent_id AND m.lo <= p.seq AND m.hi >= p.seq)
            FROM ot.hub_feed_deliveries d
            JOIN ot.hub_feed_posts p ON p.id = d.post_row
            JOIN ot.hub_feeds f ON f.id = d.feed_id
@@ -2197,23 +2256,14 @@ pub async fn pending_for_feed(tx: &tokio_postgres::Transaction<'_>, org: i64, ag
             wake: r.get(2),
             feed: FeedRef { hub: r.get(3), hub_id: r.get(4), slug: r.get(5) },
             feed_name: r.get(6),
-            post: post_of(r, 7, false),
-            reference: None,
-            held: false,
+            post: post_of(r, 7, r.get(23)),
+            reference: {
+                let (mention, reply_to): (bool, Option<String>) = (r.get(20), r.get(21));
+                (mention || reply_to.is_some()).then_some(Reference { mention, reply_to })
+            },
+            held: r.get(22),
         })
         .collect())
-}
-
-/// STUB (red): the due set, nothing locked.
-#[logged]
-pub async fn lock_due(tx: &tokio_postgres::Transaction<'_>, org: i64, agent_id: i64) -> Result<Vec<PendingFeed>> {
-    pending_feeds(tx, org, agent_id).await
-}
-
-/// STUB (red).
-#[logged]
-pub async fn unread_behind<C: tokio_postgres::GenericClient + Sync>(_c: &C, _org: i64, _agent_id: i64, _f: &FeedRef, _below_seq: i64) -> Result<Unread> {
-    Ok(Unread::Unavailable("stub".into()))
 }
 
 /// A row `take_feed` really took: its id, whether it wakes, and whether the agent has read its post (its marks).
@@ -2260,6 +2310,10 @@ pub async fn take_feed(tx: &tokio_postgres::Transaction<'_>, org: i64, agent_id:
 /// caller's client (C2's transaction).
 #[logged]
 pub async fn may_receive<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64, agent_id: i64, right: Option<Right>, d: &Delivery) -> Result<bool> {
+    // a post the agent has read meanwhile is neither shown nor counted, held or not (K55 point 5)
+    if d.post.read {
+        return Ok(false);
+    }
     let Some(has) = right else {
         return Ok(false);
     };

@@ -287,6 +287,32 @@ pub(crate) async fn unread_total<C: tokio_postgres::GenericClient + Sync>(c: &C,
     Ok(Unread::Exact(n.max(0) as u64))
 }
 
+/// The agent's unread count below `below_seq` as `select` gives `more_unread` for a page whose oldest post is
+/// `below_seq` (`hub_feeds::unread_behind`): exact when the store covers the feed from `head` down to its bottom (or
+/// the agent read everything below), with read's own words otherwise. Nothing is fetched.
+#[logged]
+pub(crate) async fn unread_below<C: tokio_postgres::GenericClient + Sync>(c: &C, feed: i64, agent: i64, head: i64, below_seq: i64) -> Result<super::Unread> {
+    use super::Unread;
+    if head <= 0 {
+        return Ok(Unread::Exact(0));
+    }
+    let Some(cover) = covered(c, feed, head).await? else {
+        return Ok(Unread::Unavailable("not counted until the feed is read".into()));
+    };
+    if !exact_below(c, feed, agent, &cover).await? {
+        return Ok(Unread::Unavailable("the org's copy of this feed does not reach its oldest posts yet, so the unread count below this page is not known; reading older pages fills it".into()));
+    }
+    let n: i64 = c
+        .query_one(
+            "SELECT count(*) FROM ot.hub_feed_posts p WHERE p.feed_id = $1 AND p.seq >= $3 AND p.seq < $4 AND NOT p.hidden AND p.removed_at IS NULL
+                AND NOT EXISTS (SELECT 1 FROM ot.hub_feed_marks m WHERE m.feed_id = p.feed_id AND m.agent_id = $2 AND m.lo <= p.seq AND m.hi >= p.seq)",
+            &[&feed, &agent, &cover.lo, &below_seq],
+        )
+        .await?
+        .get(0);
+    Ok(Unread::Exact(n.max(0) as u64))
+}
+
 /// Whether the agent's unread count under the coverage is known: the store reaches the bottom, or the agent has
 /// read every post below it.
 #[logged]
