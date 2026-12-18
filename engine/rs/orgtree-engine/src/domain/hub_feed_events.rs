@@ -3,7 +3,9 @@
 //! exact name or `feed.*`. No new watchdog kind.
 //!
 //! A payload is scalars only and never carries message text, a post id, a sender or a file name.
-//! - `feed.subscribed` `{feed, agent, wake}`: an agent subscribed, or changed only its wake choice.
+//! - `feed.subscribed` `{feed, agent, wake, wake_on_reference, references_only, org_references_only}`: an agent
+//!   subscribed, or changed any of its three choices (K55; interface 8.8: `references_only` is the agent's own
+//!   value, `org_references_only` the org's for the feed). The org's switch emits nothing (its notice line tells).
 //! - `feed.unsubscribed` `{feed, agent, why}`: `why` is `agent`, `user`, `retired` or `right lost`.
 //! - `feed.post.waiting` `{feed, posts}`: a digest became deliverable to its agent, or grew. Seen by that agent
 //!   only; never for the org's own posts or for catch-up (the digest is only written for live posts of others).
@@ -26,10 +28,11 @@ pub const POST_WAITING: &str = "feed.post.waiting";
 /// Why a subscription ended, as `feed.unsubscribed` says it.
 pub const WHY: [&str; 4] = ["agent", "user", "retired", "right lost"];
 
-/// `feed.subscribed` for `agent` on `feed` (`@feed:<hub>/<slug>`).
+/// `feed.subscribed` for `agent` on `feed` (`@feed:<hub>/<slug>`): its three stored choices and the org's value.
 #[nolog]
-pub fn subscribed_event(org: i64, agent_id: i64, agent: &str, feed: &str, wake: bool) -> Event {
-    events::event(SUBSCRIBED, Scope::Agent(org, agent_id), json!({"feed": feed, "agent": agent, "wake": wake}))
+pub fn subscribed_event(org: i64, agent_id: i64, agent: &str, feed: &str, c: &hub_feeds::Choices, org_references_only: bool) -> Event {
+    let _ = org_references_only;
+    events::event(SUBSCRIBED, Scope::Agent(org, agent_id), json!({"feed": feed, "agent": agent, "wake": c.wake}))
 }
 
 /// `feed.unsubscribed`; a `why` outside `WHY` is left out.
@@ -68,17 +71,15 @@ async fn names(engine: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef) -> (S
     (feed, agent)
 }
 
-/// After commit (`hub_feeds::subscribed`): the agent subscribed to the feed, with its three stored choices and the
-/// org's value (K55, interface 8.8; the payload is C2's to word: today's `wake` only until then).
+/// After commit (`hub_feeds::subscribe`): the agent subscribed to the feed, with its choices and the org's value.
 #[logged]
 pub async fn subscribed(engine: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, c: &hub_feeds::Choices, org_references_only: bool) {
-    let _ = org_references_only;
     let (feed, agent) = names(engine, org, agent_id, f).await;
-    events::emit(engine, subscribed_event(org, agent_id, &agent, &feed, c.wake));
+    events::emit(engine, subscribed_event(org, agent_id, &agent, &feed, c, org_references_only));
 }
 
-/// After commit: the agent, already subscribed, changed one or more of its choices (was `wake_changed`). It is told
-/// as `feed.subscribed` (lead ruling mdb0eb853db36: three events, no fourth).
+/// After commit: the agent, already subscribed, changed any of its three choices. It is told as `feed.subscribed`
+/// with the new values (lead ruling mdb0eb853db36: three events, no fourth; interface 8.8).
 #[logged]
 pub async fn choices_changed(engine: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, c: &hub_feeds::Choices, org_references_only: bool) {
     subscribed(engine, org, agent_id, f, c, org_references_only).await;
@@ -113,10 +114,15 @@ mod tests {
     const FEED: &str = "@feed:96f6f426/shop-app";
 
     #[test]
-    fn subscribed_names_the_feed_the_agent_and_the_wake_choice() {
-        let e = subscribed_event(7, 4, "scout", FEED, false);
+    fn subscribed_names_the_feed_the_agent_and_the_three_choices() {
+        let c = hub_feeds::Choices { wake: false, wake_on_reference: true, references_only: false };
+        let e = subscribed_event(7, 4, "scout", FEED, &c, true);
         assert_eq!(e.name, SUBSCRIBED);
-        assert_eq!(e.payload, json!({"feed": FEED, "agent": "scout", "wake": false}));
+        // K55, interface 8.8: the agent's own values and the org's, scalars only
+        assert_eq!(
+            e.payload,
+            json!({"feed": FEED, "agent": "scout", "wake": false, "wake_on_reference": true, "references_only": false, "org_references_only": true})
+        );
         assert!(matches!(e.scope, Scope::Agent(7, 4)), "{:?}", e.scope);
     }
 
