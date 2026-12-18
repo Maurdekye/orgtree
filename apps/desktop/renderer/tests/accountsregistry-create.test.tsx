@@ -2,6 +2,10 @@ import { flush, inAct, mountView } from './harness'
 import test from 'node:test'
 import type { TestContext } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+
+declare const __SRC_DIR__: string
 import { AccountsPanel } from '../src/canvas/accounts'
 import { clearHostOs, noteHostOs } from '../src/hostos'
 
@@ -238,4 +242,25 @@ test('Antigravity < 1.5.30 keeps the old one-sign-in message and API key only', 
     'A second Antigravity subscription is not possible yet', 'Use an API key',
   ])
   assert.ok(current.querySelector('.account-upstream-link'), 'issue #381 link stays on < 1.5.30')
+})
+
+// USER 2026-12-18 15:59:35Z m970c4d4ba6f5 "small ui bug btw": the Copy credentials checkbox sat centred on its
+// own line above its label (@ticket:orgtree/add-secondary-antigravity-account-copy-credentia). It is the
+// shared settings checkbox row (SetToggle, like "Fall back to Claude API-key accounts"), and the dialog's
+// generic stacked-field rules (label grid, input width 100%) leave that row and checkboxes alone.
+test('the Copy credentials checkbox is a settings checkbox row beside its label, untouched by the field rules', async t => {
+  await setup(t, [account('existing-claude')], { agyVersion: '1.5.30' })
+  await open('google')
+  const box = dialog().querySelector<HTMLInputElement>('input[type="checkbox"]')!
+  const row = box.closest('.set-row')
+  assert.ok(row, 'checkbox sits in a shared .set-row')
+  assert.equal(row!.querySelector('.set-label')?.textContent, "Copy credentials into Orgtree's profiles folder")
+  assert.equal(box.getAttribute('aria-label'), "Copy credentials into Orgtree's profiles folder")
+  assert.match(row!.querySelector('.set-state')?.textContent ?? '', /^on$/)
+  const css = readFileSync(path.join(__SRC_DIR__, 'styles.css'), 'utf8')
+  const rule = (sel: string) => css.split(/\r?\n/).some(l => l.startsWith(sel + '{') || l.startsWith(sel + ' {'))
+  assert.equal(rule('.account-add-option label'), false, 'the stacked-field label rule must not match .set-row labels')
+  assert.equal(rule('.account-add-option input'), false, 'the full-width input rule must not match checkboxes')
+  assert.ok(rule('.account-add-option label:not(.set-row)'), 'stacked fields keep their grid label')
+  assert.ok(rule('.account-add-option input:not([type="checkbox"])'), 'text fields keep full width')
 })
