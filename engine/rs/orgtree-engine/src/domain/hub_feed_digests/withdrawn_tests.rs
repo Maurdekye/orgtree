@@ -96,8 +96,9 @@ async fn a_withdrawn_post_leaves_the_waiting_digests_and_an_empty_one_is_deleted
 }
 
 /// K42 in the read form (K55 rev 17 point 3; lead mdcf44567cdcf): a digest written for an agent that is references
-/// only remembers its form, and the rewrite after a withdrawal renders it as a read answer again, with the same
-/// `more_unread` and `before_cursor`; the reference that brought it may itself go, and the first line then says so.
+/// only remembers its form, and the rewrite after a withdrawal renders it as a read answer again; its number behind
+/// the page is asked again (lead m36fa9feb1ba8), and this feed has no store row, so it is unknown (null) instead of
+/// the stored 4. `before_cursor` stays; the reference that brought it may itself go, and the first line then says so.
 #[tokio::test]
 #[ignore = "needs the isolated orginbox_queue_fixture database"]
 #[nolog]
@@ -130,8 +131,8 @@ async fn a_withdrawal_rewrites_a_read_form_digest_in_its_form() {
     tx.commit().await.unwrap();
     let (body, extra) = mail(&w.c, id).await.expect("two posts are left");
     let left = vec![sel.shown[0].clone(), sel.shown[2].clone()];
-    assert_eq!(body, render_read(FEED, None, &Selection { shown: left, counted: 0 }, Some(4), Some(CURSOR)), "a read answer again");
-    assert_eq!((extra["form"].clone(), extra["more_unread"].clone(), extra["total"].clone()), (json!("read"), json!(4), json!(2)));
+    assert_eq!(body, render_read(FEED, None, &Selection { shown: left, counted: 0 }, None, Some(CURSOR)), "a read answer again");
+    assert_eq!((extra["form"].clone(), extra["more_unread"].clone(), extra["total"].clone()), (json!("read"), serde_json::Value::Null, json!(2)));
 
     // the reference itself is withdrawn: what it brought stays, and the first line no longer claims a reference
     let mut c = w.e.db.get().await.unwrap();

@@ -748,6 +748,8 @@ mod counts_tests;
 mod read_form_tests;
 #[cfg(test)]
 mod killswitch_tests;
+#[cfg(test)]
+mod flags_pass_tests;
 
 #[cfg(test)]
 mod render_tests {
