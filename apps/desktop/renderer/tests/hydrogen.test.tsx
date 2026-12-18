@@ -67,7 +67,8 @@ test('§1 hydrogen is always offered, never conditional; flash is an opt-in lega
   assert.equal(ANTIGRAVITY_TIER_SEAT.hydrogen, 1, 'the $1.5 input band, like Flash')
   // right after Flash in the default order, so it takes Flash's place while Flash is hidden
   assert.equal(ANTIGRAVITY_TIERS.indexOf('hydrogen'), ANTIGRAVITY_TIERS.indexOf('flash') + 1)
-  assert.equal(ANTIGRAVITY_TIERS_LISTED.indexOf('hydrogen'), ANTIGRAVITY_TIERS_LISTED.length - 1, 'cheapest, listed last')
+  // cheapest, listed last but for Helium (USER 2026-12-18 m95b52e782358), its seat-1 peer declared after it
+  assert.deepEqual(ANTIGRAVITY_TIERS_LISTED.slice(-2), ['hydrogen', 'helium'], 'cheapest, listed last with Helium')
   // offered with no payload evidence at all, where the conditional tiers hide
   assert.equal(antigravityTierOffer(ON, 'hydrogen'), 'offer')
   assert.equal(antigravityTierOffer(BARE, 'hydrogen'), 'offer')
