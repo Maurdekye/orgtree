@@ -81,15 +81,23 @@ pub enum Form {
 /// The form a waiting digest's `extra.feed_digest` names; today's when it names none.
 #[nolog]
 pub fn form_of(d: &serde_json::Value) -> Form {
-    let _ = d;
-    Form::Digest
+    match d.get("form").and_then(serde_json::Value::as_str) {
+        Some("read") => Form::Read,
+        _ => Form::Digest,
+    }
 }
 
 /// The reason in words (lead m33311048a739 A): "mentions your org", "reply to p7 (your org's post)", or both.
 #[nolog]
 pub fn reason_words(r: &DigestRef) -> String {
-    let _ = r;
-    String::new()
+    let mut parts = Vec::new();
+    if let Some(post) = &r.reply_to {
+        parts.push(format!("reply to {post} (your org's post)"));
+    }
+    if r.mention {
+        parts.push("mentions your org".to_owned());
+    }
+    parts.join("; ")
 }
 
 /// What one digest shows: the shown posts oldest first, and how many newer-than-anything-before posts it only counts.
@@ -108,6 +116,13 @@ const LONGEST_REF: usize = "@feed:".len() + 32 + 1 + 64;
 /// first. The run is contiguous, so every older post is only counted and the closing `read` call reaches it.
 #[nolog]
 pub fn select(newest_first: Vec<DigestPost>, total: u64) -> Selection {
+    select_in(Form::Digest, newest_first, total)
+}
+
+/// `select` for a form: today's measures each post's block, the read form the JSON it renders to (lead
+/// mdcf44567cdcf: the 32 KB stays the whole digest's budget).
+#[nolog]
+pub fn select_in(form: Form, newest_first: Vec<DigestPost>, total: u64) -> Selection {
     let placeholder = "x".repeat(LONGEST_REF);
     let mut shown = Vec::new();
     let mut bytes = 0usize;
@@ -119,7 +134,10 @@ pub fn select(newest_first: Vec<DigestPost>, total: u64) -> Selection {
             post.body = cut(&post.body, POST_MAX).to_owned();
             post.cut = true;
         }
-        let size = post_block(&placeholder, &post).len();
+        let size = match form {
+            Form::Digest => post_block(&placeholder, &post).len(),
+            Form::Read => serde_json::to_string_pretty(&read_post_json(&placeholder, &post)).map(|s| s.len()).unwrap_or(0),
+        };
         if !shown.is_empty() && bytes + size > MAX_BYTES {
             break;
         }
@@ -154,7 +172,12 @@ fn post_block(feed: &str, p: &DigestPost) -> String {
     }
     head.push_str(&format!(" · {}", p.at));
     if let Some(r) = &p.reply_to {
-        head.push_str(&format!(" · reply to {r}"));
+        // the reason (K55; lead m33311048a739 A): a reply to the org's own post says so
+        let to_ours = p.reference.as_ref().and_then(|x| x.reply_to.as_deref()) == Some(r.as_str());
+        head.push_str(&if to_ours { format!(" · reply to {r} (your org's post)") } else { format!(" · reply to {r}") });
+    }
+    if p.reference.as_ref().is_some_and(|x| x.mention) {
+        head.push_str(" · mentions your org");
     }
     let mut out = format!("{head}\n{}", p.body.trim_end());
     if let Some(all) = p.body_bytes {
@@ -226,18 +249,41 @@ fn digest_post(p: &crate::domain::hub_feeds::Post, reference: Option<DigestRef>)
     }
 }
 
-/// `select` for a form: today's measures each post's block, the read form the JSON it renders to.
-#[nolog]
-pub fn select_in(form: Form, newest_first: Vec<DigestPost>, total: u64) -> Selection {
-    let _ = form;
-    select(newest_first, total)
-}
-
 /// One post in the read form: `post_json`'s fields, then `reference` and `cut` when they apply.
 #[nolog]
 pub fn read_post_json(feed: &str, p: &DigestPost) -> serde_json::Value {
-    let _ = (feed, p);
-    serde_json::json!({})
+    use serde_json::json;
+    let mut o = serde_json::Map::new();
+    o.insert("id".into(), json!(p.id));
+    o.insert("seq".into(), json!(p.seq));
+    o.insert("from".into(), json!(p.from));
+    o.insert("at".into(), json!(p.at));
+    if p.ours {
+        o.insert("by".into(), json!(p.agent.as_deref().unwrap_or("agent not recorded")));
+    }
+    if let Some(r) = &p.reply_to {
+        o.insert("reply_to".into(), json!(r));
+    }
+    o.insert("body".into(), json!(p.body));
+    if let Some(all) = p.body_bytes {
+        o.insert("body_bytes".into(), json!(all));
+        o.insert("whole".into(), json!(format!("orgtree_feed action=fetch feed={feed} post={} saves the whole text", p.id)));
+    }
+    if !p.files.is_empty() {
+        o.insert("files".into(), json!(p.files));
+    }
+    if !p.reactions.is_empty() {
+        o.insert("reactions".into(), json!(p.reactions));
+    }
+    // a digest shows only posts unread for the agent (K55 point 5): `read` as `read` says it
+    o.insert("read".into(), json!(false));
+    if let Some(r) = &p.reference {
+        o.insert("reference".into(), json!(reason_words(r)));
+    }
+    if p.cut {
+        o.insert("cut".into(), json!(format!("at 4 KB: orgtree_feed action=read feed={feed} shows it whole")));
+    }
+    serde_json::Value::Object(o)
 }
 
 /// The digest for an agent that is references only (K55 rev 17 point 3; lead mdcf44567cdcf approving
@@ -245,8 +291,39 @@ pub fn read_post_json(feed: &str, p: &DigestPost) -> serde_json::Value {
 /// `more_unread`: the agent's unread posts behind the oldest shown one (None: unknown); `cursor`: `before_cursor`.
 #[nolog]
 pub fn render_read(feed: &str, name: Option<&str>, sel: &Selection, more_unread: Option<u64>, cursor: Option<&str>) -> String {
-    let _ = (feed, name, sel, more_unread, cursor);
-    String::new()
+    use serde_json::json;
+    let slug = feed.rsplit(['/', ':']).next().unwrap_or(feed);
+    let title = match name.map(str::trim).filter(|n| !n.is_empty()) {
+        Some(n) => format!("#{slug} \"{n}\""),
+        None => format!("#{slug}"),
+    };
+    let n = sel.shown.len();
+    // the reference that brought them may have been read meanwhile or withdrawn (lead mdcf44567cdcf point 3)
+    let what = match (n == 1, sel.shown.iter().any(|p| p.reference.is_some())) {
+        (true, true) => "1 new post that references your org".to_owned(),
+        (false, true) => format!("{n} new posts up to the newest that references your org"),
+        (true, false) => "1 new post held for you".to_owned(),
+        (false, false) => format!("{n} new posts held for you"),
+    };
+    let mut o = serde_json::Map::new();
+    o.insert("feed".into(), json!(feed));
+    o.insert("posts".into(), serde_json::Value::Array(sel.shown.iter().map(|p| read_post_json(feed, p)).collect()));
+    o.insert("more_unread".into(), more_unread.map_or(serde_json::Value::Null, |n| json!(n)));
+    if let Some(c) = cursor {
+        o.insert("before_cursor".into(), json!(c));
+    }
+    let mut out = format!("Feed {title} ({feed}) · references only: {what}, as orgtree_feed action=read answers them:\n");
+    out.push_str(&serde_json::to_string_pretty(&serde_json::Value::Object(o)).unwrap_or_default());
+    // read's own lines (`tools::feed::page_json` with unread_only)
+    match (more_unread, cursor) {
+        (None, _) => {
+            out.push('\n');
+            out.push_str(crate::tools::feed::UNREAD_UNKNOWN);
+        }
+        (Some(n), Some(c)) if n > 0 => out.push_str(&format!("\n{n} more unread behind this page: orgtree_feed action=read feed={feed} cursor={c} unread_only=true")),
+        _ => {}
+    }
+    out
 }
 
 /// What one pass wrote for one agent: (feed mention, posts the digest now holds) per digest made or grown, and
@@ -498,7 +575,12 @@ pub async fn withdrawn(tx: &tokio_postgres::Transaction<'_>, org: i64, f: &crate
         let counted = total.saturating_sub(kept.len() as u64);
         let feed = d["feed"].as_str().map(str::to_owned).unwrap_or_else(|| format!("@feed:{}/{}", f.hub_id.get(..8).unwrap_or(&f.hub_id), f.slug));
         let cursor = d["cursor"].as_str().unwrap_or("").to_owned();
-        let body = render(&feed, d["name"].as_str(), &Selection { shown: kept.clone(), counted }, &cursor);
+        let sel = Selection { shown: kept.clone(), counted };
+        let body = match form_of(&d) {
+            // the read form keeps its number behind the page and its cursor (K55 rev 17 point 3)
+            Form::Read => render_read(&feed, d["name"].as_str(), &sel, d["more_unread"].as_u64(), (!cursor.is_empty()).then_some(cursor.as_str())),
+            Form::Digest => render(&feed, d["name"].as_str(), &sel, &cursor),
+        };
         d["shown"] = serde_json::json!(kept);
         d["total"] = serde_json::json!(total);
         tx.execute("UPDATE ot.mail SET body = $2, extra = jsonb_set(extra, '{feed_digest}', $3::jsonb) WHERE id = $1", &[&id, &body, &d]).await?;
