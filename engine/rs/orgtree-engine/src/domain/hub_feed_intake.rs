@@ -51,7 +51,7 @@ pub(crate) struct Applied {
 /// (`reference::reference`: it names the org's address, or replies to a post the org sent whose writer is not a weak
 /// link) and wakes when not the org's own and (`wake` or (`wake_on_reference` and a reference)). Under an effective
 /// `references_only` (the agent's own or the org's `org_references_only`) a post that is no reference is written
-/// held, wake false: it waits for the next reference. A reply row to a weak link is never held and carries no
+/// held, wake false: it waits for the next reference; an agent keeps at most 32 held rows per feed (`drop_waiting`). A reply row to a weak link is never held and carries no
 /// reference fields (design 6.2).
 #[logged]
 pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: &Ctx, feed: i64, changes: &[WChange], lost: &[Unreadable]) -> Result<Applied> {
@@ -84,8 +84,9 @@ pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: 
     // the org's own limit for the feed (K55 org level), on its permanent row
     let org_ro: bool = tx.query_one("SELECT org_references_only FROM ot.hub_feeds WHERE id = $1", &[&feed]).await?.get(0);
     let org_on = tx.query_opt("SELECT 1 FROM ot.hub_feed_org_subs WHERE feed_id = $1 AND state = 'on'", &[&feed]).await?.is_some();
-    // the page's withdrawn posts
+    // the page's withdrawn posts, and the agents that got a held row (K55 point 13)
     let mut removed: Vec<String> = Vec::new();
+    let mut trim: Vec<i64> = Vec::new();
     for ch in changes {
         match ch {
             WChange::Post(p) => {
@@ -109,7 +110,11 @@ pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: 
                     }
                     let held = (h.references_only || org_ro) && refr.is_none();
                     let wake = !held && !ours && (h.wake || (h.wake_on_reference && refr.is_some()));
-                    out.rows += deliver(tx, cx.org, h.agent, feed, row, "post", wake, refr.as_ref(), held).await?;
+                    let n = deliver(tx, cx.org, h.agent, feed, row, "post", wake, refr.as_ref(), held).await?;
+                    if held && n > 0 && !trim.contains(&h.agent) {
+                        trim.push(h.agent);
+                    }
+                    out.rows += n;
                 }
                 if let (Some(parent), true) = (&p.reply_to, org_on) {
                     let author: Option<i64> = tx
@@ -152,7 +157,7 @@ pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: 
             }
         }
     }
-    withdraw(tx, cx.org, feed, &removed).await?;
+    withdraw(tx, cx.org, feed, &removed, &trim).await?;
     if !lost.is_empty() {
         let slug: String = tx.query_one("SELECT slug FROM ot.hub_feeds WHERE id = $1", &[&feed]).await?.get(0);
         crate::net::feeds::log_unreadable(&cx.hub, &slug, "delivery page", lost);
@@ -163,19 +168,34 @@ pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: 
 
 /// Withdrawn or hidden posts' delivery rows still waiting are deleted with them, in the caller's transaction (lead
 /// m3e995b728e92); a taken row stays, so a post is never delivered twice if it comes back. One statement, the rows
-/// locked by ascending id (the order of `hub_feed_digests::forget` and the digest pass).
+/// locked by ascending id (the order of `hub_feed_digests::forget` and the digest pass). In the same statement, so
+/// that a page locks existing rows only once and in one order: K55 point 13 (lead ma145a5f51ca4), an agent keeps at
+/// most the digest's post cap of held rows per stretch (lead mb54c077647d8): a stretch of an agent's pending rows in
+/// the feed ends at each row that isn't held, and a held row of the `trim` agents goes only when `MAX_POSTS` held rows
+/// of its own stretch lie above it (newer). Never a reference's row, a row that isn't held or another agent's.
+/// Nothing a digest shows is lost, whenever the pass runs: one shows the `MAX_POSTS` posts nearest the row that ends
+/// it, and the read form's numbers come from the store and the marks (`hub_feeds::unread_behind`). Bounded by the pending index (`hub_feed_deliveries_pending`).
 #[logged]
-async fn drop_waiting(tx: &tokio_postgres::Transaction<'_>, feed: i64, post_ids: &[String]) -> Result<()> {
-    if post_ids.is_empty() {
+async fn drop_waiting(tx: &tokio_postgres::Transaction<'_>, org: i64, feed: i64, post_ids: &[String], trim: &[i64]) -> Result<()> {
+    if post_ids.is_empty() && trim.is_empty() {
         return Ok(());
     }
     tx.execute(
         "DELETE FROM ot.hub_feed_deliveries
           WHERE state = 'pending'
-            AND id IN (SELECT d.id FROM ot.hub_feed_deliveries d JOIN ot.hub_feed_posts p ON p.id = d.post_row
-                        WHERE p.feed_id = $1 AND p.post_id = ANY($2) AND d.state = 'pending'
+            AND id IN (SELECT d.id FROM ot.hub_feed_deliveries d
+                        WHERE d.state = 'pending'
+                          AND (d.id IN (SELECT x.id FROM ot.hub_feed_deliveries x JOIN ot.hub_feed_posts p ON p.id = x.post_row
+                                         WHERE p.feed_id = $1 AND p.post_id = ANY($2) AND x.state = 'pending')
+                               OR d.id IN (SELECT t.id FROM (SELECT id, row_number() OVER (PARTITION BY agent_id, stretch ORDER BY id DESC) AS n
+                                                               FROM (SELECT id, agent_id, held,
+                                                                            count(*) FILTER (WHERE NOT held) OVER (PARTITION BY agent_id ORDER BY id DESC) AS stretch
+                                                                       FROM ot.hub_feed_deliveries
+                                                                      WHERE org_id = $3 AND agent_id = ANY($4) AND feed_id = $1 AND state = 'pending') s
+                                                              WHERE held) t
+                                            WHERE t.n > $5))
                         ORDER BY d.id FOR UPDATE OF d)",
-        &[&feed, &post_ids],
+        &[&feed, &post_ids, &org, &trim, &(crate::domain::hub_feed_digests::MAX_POSTS as i64)],
     )
     .await?;
     Ok(())
@@ -185,11 +205,11 @@ async fn drop_waiting(tx: &tokio_postgres::Transaction<'_>, feed: i64, post_ids:
 /// out of the digests still waiting (K42). Rows before mail, as everywhere (lead m83bb2763986a point 2): a page with
 /// two withdrawals never locks a digest and then waits on rows a digest pass holds while it wants that digest.
 #[logged]
-async fn withdraw(tx: &tokio_postgres::Transaction<'_>, org: i64, feed: i64, post_ids: &[String]) -> Result<()> {
+async fn withdraw(tx: &tokio_postgres::Transaction<'_>, org: i64, feed: i64, post_ids: &[String], trim: &[i64]) -> Result<()> {
+    drop_waiting(tx, org, feed, post_ids, trim).await?;
     if post_ids.is_empty() {
         return Ok(());
     }
-    drop_waiting(tx, feed, post_ids).await?;
     let f = feed_ref(tx, feed).await?;
     for id in post_ids {
         crate::domain::hub_feed_digests::withdrawn(tx, org, &f, id).await?;
@@ -734,7 +754,7 @@ pub(crate) async fn drain(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Re
             // K42: what the rebuild no longer shows leaves the digests still waiting
             if !gone.is_empty() {
                 let ids: Vec<String> = gone.iter().map(|r| r.get::<_, String>(0)).collect();
-                withdraw(&tx, org, feed, &ids).await?;
+                withdraw(&tx, org, feed, &ids, &[]).await?;
             }
         }
         tx.execute(
