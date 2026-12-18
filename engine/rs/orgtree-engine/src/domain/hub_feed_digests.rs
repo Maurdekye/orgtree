@@ -260,12 +260,14 @@ async fn digest_agent(engine: &std::sync::Arc<crate::engine::Engine>, org: i64, 
     let mut out = Written { grown: vec![], wakes: false };
     // feeds whose subscription the recheck ended because the agent lost the holder's right (K37)
     let mut ended: Vec<feeds::FeedRef> = Vec::new();
+    // and the mailboxes whose waiting digest went with them (K54)
+    let mut lost_digests: Vec<i64> = Vec::new();
     for pf in feeds::pending_feeds(&tx, org, agent).await? {
         let rows = feeds::pending_for_feed(&tx, org, agent, &pf.feed, pf.through_row, MAX_POSTS as i64).await?;
         let mut kept = Vec::new();
         let mut dropped = 0u64;
         for d in rows {
-            if !d.post.removed && feeds::may_receive(engine, &*tx, org, agent, &d, &mut ended).await? {
+            if !d.post.removed && feeds::may_receive(engine, &*tx, org, agent, &d, &mut ended, &mut lost_digests).await? {
                 kept.push(d);
             } else {
                 dropped += 1;
@@ -337,6 +339,7 @@ async fn digest_agent(engine: &std::sync::Arc<crate::engine::Engine>, org: i64, 
         out.grown.push((feed, total));
     }
     tx.commit().await?;
+    told(engine, org, &lost_digests);
     // the events go out only after the subscriptions really ended (K37)
     let mut told = std::collections::HashSet::new();
     for f in ended {
@@ -381,6 +384,45 @@ pub async fn withdrawn(tx: &tokio_postgres::Transaction<'_>, org: i64, f: &crate
         tx.execute("UPDATE ot.mail SET body = $2, extra = jsonb_set(extra, '{feed_digest}', $3::jsonb) WHERE id = $1", &[&id, &body, &d]).await?;
     }
     Ok(())
+}
+
+/// K54 (the user, 2026-12-18 mcc1b3a0fd06b): a subscription that ends takes what still waits with it, on the
+/// transaction that ends it: the waiting digest of `feed` (pending, never delivered into a turn) and the pending
+/// delivery rows, of `agent`, or of every agent of the org when `agent` is None (the org's subscription leaves with
+/// its last agent, so the weak links' reply copies go too). A digest that reached a turn and a taken row stay; the
+/// posts stay unread. Returns the agents that lost a waiting digest, for `told` after commit.
+#[logged]
+pub(crate) async fn forget<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64, feed: i64, agent: Option<i64>) -> anyhow::Result<Vec<i64>> {
+    let Some(r) = c.query_opt("SELECT hub, coalesce(hub_id, ''), slug FROM ot.hub_feeds WHERE id = $1 AND org_id = $2", &[&feed, &org]).await? else {
+        return Ok(Vec::new());
+    };
+    let f = crate::domain::hub_feeds::FeedRef { hub: r.get(0), hub_id: r.get(1), slug: r.get(2) };
+    c.execute(
+        "DELETE FROM ot.hub_feed_deliveries WHERE org_id = $1 AND feed_id = $2 AND state = 'pending' AND ($3::bigint IS NULL OR agent_id = $3)",
+        &[&org, &feed, &agent],
+    )
+    .await?;
+    let gone = c
+        .query(
+            "DELETE FROM ot.mail
+              WHERE org_id = $1 AND kind = 'feed' AND state = 'pending' AND extra->'feed_digest'->>'key' = $2
+                AND ($3::bigint IS NULL OR recipient_agent_id = $3)
+             RETURNING recipient_agent_id",
+            &[&org, &digest_key(&f), &agent],
+        )
+        .await?;
+    let mut out: Vec<i64> = gone.iter().filter_map(|r| r.get::<_, Option<i64>>(0)).collect();
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
+}
+
+/// After commit: the mailboxes whose waiting digest `forget` took (K54), as the digest writer tells them.
+#[logged]
+pub(crate) fn told(engine: &crate::engine::Engine, org: i64, agents: &[i64]) {
+    if !agents.is_empty() {
+        crate::changes::notify_id(engine, org, agents.iter().map(|a| crate::changes::Change::Mailbox(*a)).collect());
+    }
 }
 
 /// A feed digest reached the agent's turn (`runtime::watchdogs::events::mail_delivered`): the posts it SHOWS count

@@ -32,6 +32,8 @@ pub(crate) struct Applied {
     pub lost: Vec<Unreadable>,
     /// subscriptions ended because their agent lost the holder's right (K37), for the events after commit
     pub ended: Vec<(i64, hub_feeds::FeedRef)>,
+    /// the mailboxes whose waiting digest went with those subscriptions (K54), told after commit
+    pub told: Vec<i64>,
 }
 
 /// One page of changes into the store and the outbox, inside the caller's transaction (which also moves the
@@ -65,7 +67,11 @@ pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: 
                 }
             }
             // a lost holder's right ends its subscriptions, every feed's (K37)
-            hub_feeds::Standing::Has(_) => out.ended.extend(hub_feeds::end_lost(tx, cx.org, agent).await?.into_iter().map(|f| (agent, f))),
+            hub_feeds::Standing::Has(_) => {
+                let (feeds, told) = hub_feeds::end_lost(tx, cx.org, agent).await?;
+                out.ended.extend(feeds.into_iter().map(|f| (agent, f)));
+                out.told.extend(told);
+            }
         }
     }
     let org_wakes = holders.iter().any(|h| h.1);
@@ -544,6 +550,7 @@ pub(crate) async fn drain(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Re
     let cx = Ctx { org, hub: hub_row.clone(), addr: h.address().to_string() };
     let mut meta = false;
     let mut ended: Vec<(i64, hub_feeds::FeedRef)> = Vec::new();
+    let mut told: Vec<i64> = Vec::new();
     // the database time a reset's rebuild began (a rebuild interrupted earlier starts again from the boundary)
     let mut rebuild: Option<DateTime<Utc>> = None;
     let mut again = 0u32;
@@ -654,6 +661,7 @@ pub(crate) async fn drain(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Re
         out.rows += applied.rows;
         meta |= applied.meta;
         ended.extend(applied.ended);
+        told.extend(applied.told);
         if done {
             finished = true;
             break;
@@ -669,6 +677,7 @@ pub(crate) async fn drain(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Re
         // the feed's newest time, its subscribers or its name may have changed
         hub_feeds::changed(e, org);
     }
+    crate::domain::hub_feed_digests::told(e, org, &told);
     for (agent, f) in &ended {
         crate::domain::hub_feed_events::unsubscribed(e, org, *agent, f, hub_feeds::RIGHT_LOST).await;
     }

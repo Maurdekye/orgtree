@@ -139,29 +139,29 @@ async fn the_recheck_at_delivery_follows_the_right_and_the_subscriptions() {
     let pf = pending_feeds(&tx, w.org, scout).await.unwrap();
     let reply = pending_for_feed(&tx, w.org, scout, &build(), pf[0].through_row, 1).await.unwrap().remove(0);
     tx.commit().await.unwrap();
-    assert!(may_receive(&w.e, &w.c, w.org, front, &post, &mut Vec::new()).await.unwrap(), "a subscribed holder");
-    assert!(may_receive(&w.e, &w.c, w.org, scout, &reply, &mut Vec::new()).await.unwrap(), "a weak link's reply while the org is subscribed");
+    assert!(may_receive(&w.e, &w.c, w.org, front, &post, &mut Vec::new(), &mut Vec::new()).await.unwrap(), "a subscribed holder");
+    assert!(may_receive(&w.e, &w.c, w.org, scout, &reply, &mut Vec::new(), &mut Vec::new()).await.unwrap(), "a weak link's reply while the org is subscribed");
 
     // the org's subscription ends: the reply stops, the agent's own subscription still carries its post
     w.c.execute("UPDATE ot.hub_feed_org_subs SET state = 'leaving' WHERE feed_id = $1", &[&feed]).await.unwrap();
-    assert!(!may_receive(&w.e, &w.c, w.org, scout, &reply, &mut Vec::new()).await.unwrap(), "no reply once the org is unsubscribed");
+    assert!(!may_receive(&w.e, &w.c, w.org, scout, &reply, &mut Vec::new(), &mut Vec::new()).await.unwrap(), "no reply once the org is unsubscribed");
     w.c.execute("UPDATE ot.hub_feed_org_subs SET state = 'on' WHERE feed_id = $1", &[&feed]).await.unwrap();
 
     // the weak link loses its right
     w.c.execute("UPDATE ot.audiences SET revoked_at = now() WHERE org_id = $1 AND grantee = 'scout'", &[&w.org]).await.unwrap();
-    assert!(!may_receive(&w.e, &w.c, w.org, scout, &reply, &mut Vec::new()).await.unwrap(), "no right, no reply");
+    assert!(!may_receive(&w.e, &w.c, w.org, scout, &reply, &mut Vec::new(), &mut Vec::new()).await.unwrap(), "no right, no reply");
 
     // the org mailbox closes (the org's own gate): nothing is delivered, and nothing ends (K37)
     w.c.execute("UPDATE ot.orgs SET killswitch = '{}'::jsonb WHERE id = $1", &[&w.org]).await.unwrap();
     let mut ended = Vec::new();
-    assert!(!may_receive(&w.e, &w.c, w.org, front, &post, &mut ended).await.unwrap(), "kill switch");
+    assert!(!may_receive(&w.e, &w.c, w.org, front, &post, &mut ended, &mut Vec::new()).await.unwrap(), "kill switch");
     assert!(ended.is_empty(), "a gate ends no subscription");
     w.c.execute("UPDATE ot.orgs SET killswitch = NULL WHERE id = $1", &[&w.org]).await.unwrap();
-    assert!(may_receive(&w.e, &w.c, w.org, front, &post, &mut Vec::new()).await.unwrap(), "the gate open again, the subscription carries again");
+    assert!(may_receive(&w.e, &w.c, w.org, front, &post, &mut Vec::new(), &mut Vec::new()).await.unwrap(), "the gate open again, the subscription carries again");
 
     // the agent's subscription ends
     w.c.execute("UPDATE ot.hub_feed_agent_subs SET ended_at = now(), ended_why = 'unsubscribed' WHERE agent_id = $1", &[&front]).await.unwrap();
-    assert!(!may_receive(&w.e, &w.c, w.org, front, &post, &mut Vec::new()).await.unwrap(), "unsubscribed");
+    assert!(!may_receive(&w.e, &w.c, w.org, front, &post, &mut Vec::new(), &mut Vec::new()).await.unwrap(), "unsubscribed");
     w.c.execute("UPDATE ot.hub_feed_agent_subs SET ended_at = NULL, ended_why = NULL WHERE agent_id = $1", &[&front]).await.unwrap();
 
     // K37: the holder becomes a weak link: a weak link cannot hold a subscription (design 6.3), so it is ended,
@@ -169,12 +169,12 @@ async fn the_recheck_at_delivery_follows_the_right_and_the_subscriptions() {
     w.c.execute("UPDATE ot.audiences SET revoked_at = now() WHERE org_id = $1 AND grantee = 'front'", &[&w.org]).await.unwrap();
     w.grant("front", "@extern-weak").await;
     let mut ended = Vec::new();
-    assert!(!may_receive(&w.e, &w.c, w.org, front, &post, &mut ended).await.unwrap(), "a weak link's subscription carries nothing");
+    assert!(!may_receive(&w.e, &w.c, w.org, front, &post, &mut ended, &mut Vec::new()).await.unwrap(), "a weak link's subscription carries nothing");
     assert_eq!(ended, vec![build()]);
     let why: Option<String> = w.c.query_one("SELECT ended_why FROM ot.hub_feed_agent_subs WHERE agent_id = $1", &[&front]).await.unwrap().get(0);
     assert_eq!(why.as_deref(), Some("right lost"));
     w.grant("front", "@extern").await;
-    assert!(!may_receive(&w.e, &w.c, w.org, front, &post, &mut Vec::new()).await.unwrap(), "the right is back; the subscription is not");
+    assert!(!may_receive(&w.e, &w.c, w.org, front, &post, &mut Vec::new(), &mut Vec::new()).await.unwrap(), "the right is back; the subscription is not");
 }
 
 #[tokio::test]
@@ -199,13 +199,13 @@ async fn the_recheck_reads_a_changed_app_wide_default() {
         d
     };
     assert_eq!(right(&w.e, w.org, front).await.unwrap(), Some(Right::Holder));
-    assert!(may_receive(&w.e, &w.c, w.org, front, &post, &mut Vec::new()).await.unwrap());
+    assert!(may_receive(&w.e, &w.c, w.org, front, &post, &mut Vec::new(), &mut Vec::new()).await.unwrap());
     // only the app-wide default changes: the newest grant alone holds the mailbox, and front has no right left
     let mut c = w.e.db.get().await.unwrap();
     w.e.settings.merge(&mut c, json!({ "defaults": { "org_inbox_multi_holder": false } })).await.unwrap();
     drop(c);
     assert_eq!(right(&w.e, w.org, front).await.unwrap(), None);
-    assert!(!may_receive(&w.e, &w.c, w.org, front, &post, &mut Vec::new()).await.unwrap(), "the recheck agrees with right()");
+    assert!(!may_receive(&w.e, &w.c, w.org, front, &post, &mut Vec::new(), &mut Vec::new()).await.unwrap(), "the recheck agrees with right()");
 }
 
 #[tokio::test]
@@ -236,7 +236,7 @@ async fn retirement_ends_the_subscriptions_and_the_last_one_queues_the_org_leavi
     let (front, boss) = (w.ids["front"], w.ids["boss"]);
     w.c.execute("INSERT INTO ot.hub_feed_agent_subs (org_id, feed_id, agent_id, wake, start) VALUES ($1, $2, $3, false, 2)", &[&w.org, &feed, &boss]).await.unwrap();
     let tx = w.c.transaction().await.unwrap();
-    assert_eq!(nodes_gone(&tx, w.org, &[front]).await.unwrap(), vec![(front, build())]);
+    assert_eq!(nodes_gone(&tx, w.org, &[front]).await.unwrap().0, vec![(front, build())]);
     tx.commit().await.unwrap();
     let state: String = w.c.query_one("SELECT state FROM ot.hub_feed_org_subs WHERE feed_id = $1", &[&feed]).await.unwrap().get(0);
     assert_eq!(state, "on", "boss is still subscribed");
@@ -246,7 +246,7 @@ async fn retirement_ends_the_subscriptions_and_the_last_one_queues_the_org_leavi
     assert_eq!(pending, 0, "the rows go with the subscription (K54): nothing queued before alerts after");
 
     let tx = w.c.transaction().await.unwrap();
-    assert_eq!(nodes_gone(&tx, w.org, &[boss, front]).await.unwrap(), vec![(boss, build())], "what already ended is not ended again");
+    assert_eq!(nodes_gone(&tx, w.org, &[boss, front]).await.unwrap().0, vec![(boss, build())], "what already ended is not ended again");
     tx.commit().await.unwrap();
     let state: String = w.c.query_one("SELECT state FROM ot.hub_feed_org_subs WHERE feed_id = $1", &[&feed]).await.unwrap().get(0);
     assert_eq!(state, "leaving", "the last agent gone queues the org's unsubscribe");
