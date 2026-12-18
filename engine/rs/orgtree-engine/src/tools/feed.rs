@@ -21,7 +21,7 @@ fn fields(action: &str) -> Option<&'static [&'static str]> {
         "list" => &["q", "cursor", "limit"],
         "read" => &["feed", "cursor", "unread_only", "limit", "ours"],
         "fetch" => &["feed", "post", "file"],
-        "subscribe" => &["feed", "unread_only", "limit", "wake"],
+        "subscribe" => &["feed", "unread_only", "limit", "wake", "wake_on_reference", "references_only"],
         "unsubscribe" => &["feed"],
         "subscribers" => &["feed", "cursor", "limit"],
         "remove" => &["feed", "post"],
@@ -269,22 +269,60 @@ pub(crate) fn delivery_phrase(voice: Voice, wake: bool, wake_on_reference: bool,
 /// question 1 (a)): the agent's own stored values, the org's, and the effective mode in words.
 #[nolog]
 pub(crate) fn flags_json(voice: Voice, c: &feeds::Choices, org_references_only: bool) -> Value {
-    let _ = (voice, c, org_references_only);
-    Value::Null
+    json!({
+        "wake_on_reference": c.wake_on_reference,
+        "references_only": c.references_only,
+        "org_references_only": org_references_only,
+        "delivery": delivery_phrase(voice, c.wake, c.wake_on_reference, c.references_only, org_references_only),
+    })
 }
 
 /// The subscribe result's first line (lead m33311048a739 C). `asked_all`: this call gave `references_only=false`.
 #[nolog]
 pub(crate) fn subscribe_said(was: &Mode, was_choices: Option<feeds::Choices>, now: feeds::Choices, org_references_only: bool, asked_all: bool) -> String {
-    let _ = (was, was_choices, now, org_references_only, asked_all);
-    String::new()
+    let phrase = delivery_phrase(Voice::Agent, now.wake, now.wake_on_reference, now.references_only, org_references_only);
+    let clamped = org_references_only && !now.references_only;
+    let mut said = if *was == Mode::Off || was_choices.is_none() {
+        if now.references_only || org_references_only {
+            let head = if now.references_only { "references only" } else { "references only (the user's setting for your org)" };
+            let how = if now.wake || now.wake_on_reference { ", and they wake you." } else { ", as quiet notices." };
+            format!("Subscribed, {head}: you are sent only posts that mention your org or reply to its posts{how} The posts above came with subscribing; they wake nobody.")
+        } else {
+            format!("Subscribed, {phrase}. The posts above came with subscribing; they wake nobody.")
+        }
+    } else if was_choices == Some(now) {
+        format!("Already subscribed, {phrase}.")
+    } else {
+        format!("Still subscribed; now {phrase}. Notices already waiting stay as they are.")
+    };
+    if asked_all && clamped {
+        said.push_str(" You asked for every post, but the user set this feed to references only for your org, so you are references only. Your own choice is kept and applies again if the org goes back to all posts.");
+    }
+    said
 }
 
 /// The user's `org` action in one sentence (lead m33311048a739 F): `affected` agents' delivery changed.
 #[nolog]
 pub(crate) fn org_said(feed: &str, was: bool, now: bool, affected: usize) -> String {
-    let _ = (feed, was, now, affected);
-    String::new()
+    let word = |on: bool| if on { "references only" } else { "all posts" };
+    if was == now {
+        return format!("{feed}: the org's subscription was {} already; nothing changed.", word(now));
+    }
+    if now {
+        let who = if affected == 1 { "1 subscribed agent is".to_owned() } else { format!("{affected} subscribed agents are") };
+        format!("{feed}: the org's subscription is now references only; {who} sent only references from now on.")
+    } else {
+        let whose = if affected == 1 { "1 agent's".to_owned() } else { format!("{affected} agents'") };
+        format!("{feed}: the org's subscription is now all posts; {whose} own choice applies again.")
+    }
+}
+
+/// Adds `extra`'s keys to the object `out`.
+#[nolog]
+fn merge(out: &mut Value, extra: Value) {
+    if let (Some(o), Value::Object(e)) = (out.as_object_mut(), extra) {
+        o.extend(e);
+    }
 }
 
 #[nolog]
@@ -326,6 +364,11 @@ pub async fn run(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Result<
             let mut items = Vec::new();
             for it in &page.items {
                 let mut row = json!({"feed": feeds::ref_text(engine, org, &it.feed).await, "mode": mode_word(&it.mode)});
+                // the flags (K55; lead m33311048a739 question 1 (a)): the stored values while subscribed, the org's always
+                match &it.choices {
+                    Some(c) => merge(&mut row, flags_json(Voice::Agent, c, it.org_references_only)),
+                    None => row["org_references_only"] = json!(it.org_references_only),
+                }
                 if let Some(n) = &it.name { row["name"] = json!(n); }
                 row["unread"] = unread_json(&it.unread, &mut lines);
                 items.push(row);
@@ -352,16 +395,20 @@ pub async fn run(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Result<
             let f = feed_of(engine, caller, args).await?;
             let unread_only = flag(args, "unread_only")?;
             let wake = flag(args, "wake")?;
-            let s = feeds::subscribe(engine, org, &by, me, &f, feeds::SubscribeArgs { unread_only, limit: number(args, "limit")?, wake, wake_on_reference: None, references_only: None }).await?;
+            let references_only = flag(args, "references_only")?;
+            let s = feeds::subscribe(engine, org, &by, me, &f, feeds::SubscribeArgs {
+                unread_only,
+                limit: number(args, "limit")?,
+                wake,
+                wake_on_reference: flag(args, "wake_on_reference")?,
+                references_only,
+            })
+            .await?;
             let name = feeds::ref_text(engine, org, &f).await;
             let mut out = page_json(&name, &s.page, unread_only.unwrap_or(true), &mut lines);
-            let now = if s.wake { "wakeful: new posts wake you" } else { "passive: new posts arrive as quiet notices" };
-            let said = match s.was {
-                Mode::Off => format!("Subscribed, {now}. The posts above came with subscribing; they wake nobody."),
-                m if m == (if s.wake { Mode::Wakeful } else { Mode::Passive }) => format!("Already subscribed, {now}."),
-                _ => format!("Still subscribed; the wake choice is now {now}. Notices already waiting stay as they are."),
-            };
+            let said = subscribe_said(&s.was, s.was_choices, s.choices, s.org_references_only, references_only == Some(false));
             out["subscription"] = json!(if s.wake { "wakeful" } else { "passive" });
+            merge(&mut out, flags_json(Voice::Agent, &s.choices, s.org_references_only));
             lines.insert(0, said);
             done(out, lines)
         }
@@ -664,8 +711,9 @@ fn user_fields(action: &str) -> Option<&'static [&'static str]> {
         "list" => &["q", "cursor"],
         "read" => &["feed", "cursor", "limit"],
         "subscribers" => &["feed", "cursor"],
-        "subscribe" => &["feed", "agent", "wake"],
+        "subscribe" => &["feed", "agent", "wake", "wake_on_reference", "references_only"],
         "unsubscribe" => &["feed", "agent"],
+        "org" => &["feed", "org_references_only"],
         _ => return None,
     })
 }
@@ -675,7 +723,7 @@ fn user_fields(action: &str) -> Option<&'static [&'static str]> {
 /// subscription is the named agent's and needs that agent's own right (design 6.3), refused as the desktop is.
 #[logged]
 pub(crate) async fn run_as_user(engine: &Arc<Engine>, org: &Arc<crate::orgs::OrgHandle>, args: &Value) -> Result<Done> {
-    const USER_ACTIONS: &str = "list, read, subscribers, subscribe or unsubscribe";
+    const USER_ACTIONS: &str = "list, read, subscribers, subscribe, unsubscribe or org";
     let action = args.get("action").and_then(Value::as_str).unwrap_or("");
     let Some(allowed) = user_fields(action) else { crate::refuse!(BadRequest, "action must be {USER_ACTIONS}") };
     let extra: Vec<&str> = args.as_object().into_iter().flatten().map(|(k, _)| k.as_str()).filter(|k| *k != "action" && !allowed.contains(k)).collect();
@@ -741,9 +789,29 @@ pub(crate) async fn run_as_user(engine: &Arc<Engine>, org: &Arc<crate::orgs::Org
             let f = feed().await?;
             let (id, name) = agent().await?;
             // what comes with subscribing goes to nobody here: the user's subscribe takes no posts along (limit 0)
-            let s = feeds::subscribe(engine, o, &Actor::User, id, &f, feeds::SubscribeArgs { unread_only: Some(true), limit: Some(0), wake: flag(args, "wake")?, wake_on_reference: None, references_only: None }).await?;
-            Done::json(&json!({"feed": feeds::ref_text(engine, o, &f).await, "agent": name,
-                "subscription": if s.wake { "wakeful" } else { "passive" }, "was": mode_word(&s.was), "org_subscribed_now": s.org_subscribed_now}))
+            let s = feeds::subscribe(engine, o, &Actor::User, id, &f, feeds::SubscribeArgs {
+                unread_only: Some(true),
+                limit: Some(0),
+                wake: flag(args, "wake")?,
+                wake_on_reference: flag(args, "wake_on_reference")?,
+                references_only: flag(args, "references_only")?,
+            })
+            .await?;
+            let mut out = json!({"feed": feeds::ref_text(engine, o, &f).await, "agent": name,
+                "subscription": if s.wake { "wakeful" } else { "passive" }, "was": mode_word(&s.was), "org_subscribed_now": s.org_subscribed_now});
+            merge(&mut out, flags_json(Voice::User, &s.choices, s.org_references_only));
+            Done::json(&out)
+        }
+        "org" => {
+            // the org's value for the feed (K55 org level; interface 8.5): the user's alone, set here and on the desktop
+            let Some(on) = flag(args, "org_references_only")? else {
+                crate::refuse!(BadRequest, "org needs org_references_only: true limits the org's agents to references only, false sends all posts");
+            };
+            let f = feed().await?;
+            let r = feeds::set_org_references_only(engine, o, &Actor::User, &f, on).await?;
+            let name = feeds::ref_text(engine, o, &f).await;
+            let said = org_said(&name, r.was, r.now, r.affected.len());
+            Done::json(&json!({"feed": name, "org_references_only": r.now, "affected": r.affected.len(), "said": said}))
         }
         "unsubscribe" => {
             let f = feed().await?;
