@@ -93,10 +93,10 @@ pub(super) async fn project_broadcast_to(engine:&Arc<Engine>,caller:&Caller,args
 
 #[logged]
 async fn message_impl(engine:&Arc<Engine>,caller:&Caller,args:&Value,force_notice:bool,broadcast:bool)->Result<Done> {
-    // the split shape {metadata, body} reads as the flat one from here on
-    let args = &flat_args(args)?;
+    let (args, feed) = sorted(args, broadcast)?;
+    let args = &args;
     // a feed post (design rev 14 section 6.1) goes its own way: alone, never a notice, never a batch
-    if !broadcast && super::feed::addressed(args)? {
+    if feed {
         return crate::util::boxed(|| super::feed::post(engine, caller, args, force_notice)).await;
     }
     // a post's id as reply_to with any other `to` is refused with the reason (lead mdb0eb853db36, question 3 (a))
@@ -294,6 +294,16 @@ fn list_notes(letter: &Letter, list: &[String]) -> Vec<String> {
             images.join(", "), others.join(", ")));
     }
     notes
+}
+
+/// What a message tool call is before anything is looked up: its arguments read as the flat shape (`flat_args`), and
+/// whether it is a feed post (true: `feed::post` takes it) or other mail. A project broadcast is never a feed post.
+#[logged]
+pub(crate) fn sorted(args: &Value, broadcast: bool) -> Result<(Value, bool)> {
+    // the split shape {metadata, body} reads as the flat one from here on
+    let args = flat_args(args)?;
+    let feed = !broadcast && super::feed::addressed(&args)?;
+    Ok((args, feed))
 }
 
 /// What a message tool's `metadata` may hold: every argument but `body`.
@@ -1701,3 +1711,7 @@ pub async fn transfers(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> R
 #[cfg(test)]
 #[path = "retire_request_tests.rs"]
 mod retire_request_tests;
+
+#[cfg(test)]
+#[path = "feed_meta_tests.rs"]
+mod feed_meta_tests;
