@@ -224,6 +224,12 @@ async fn feed_ref(tx: &tokio_postgres::Transaction<'_>, feed: i64) -> Result<hub
     Ok(hub_feeds::FeedRef { hub: r.get(0), hub_id: r.get(1), slug: r.get(2) })
 }
 
+/// The org's own post as `send` stores it, in the send's transaction (which holds the feed row's lock).
+#[logged]
+pub(crate) async fn store_sent(tx: &tokio_postgres::Transaction<'_>, feed: i64, p: &WPost) -> Result<i64> {
+    store_post(tx, feed, p, true).await
+}
+
 /// A post into the store (as the hub shows it to the org now), the feed's head and newest time with it. Returns the
 /// post's row id.
 #[logged]
@@ -861,6 +867,8 @@ pub(crate) mod reference;
 pub(crate) mod tests;
 #[cfg(test)]
 mod flags_tests;
+#[cfg(test)]
+mod coverage_tests;
 #[cfg(test)]
 mod drain_tests;
 #[cfg(test)]

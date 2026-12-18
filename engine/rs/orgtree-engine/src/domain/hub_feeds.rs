@@ -1651,7 +1651,7 @@ pub async fn send(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, a: Send
             reactions: Vec::new(),
             read: None,
         };
-        crate::domain::hub_feed_intake::store_post(&tx, feed, &post, true).await?;
+        crate::domain::hub_feed_intake::store_sent(&tx, feed, &post).await?;
         tx.execute(
             "UPDATE ot.hub_feed_sent SET state = 'sent', feed_id = $2, post_id = $3, seq = $4, at = $5 WHERE id = $1",
             &[&row, &feed, &sent.post_id, &(sent.seq as i64), &sent.at],
