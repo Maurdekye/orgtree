@@ -1165,3 +1165,5 @@ mod unreadable_tests;
 pub(crate) mod fake_hub;
 #[cfg(test)]
 mod news_tests;
+#[cfg(test)]
+mod real_hub_tests;
