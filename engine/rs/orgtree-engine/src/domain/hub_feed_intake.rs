@@ -793,6 +793,8 @@ pub(crate) mod reference;
 #[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]
+mod flags_tests;
+#[cfg(test)]
 mod drain_tests;
 #[cfg(test)]
 mod settle_tests;
