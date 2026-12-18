@@ -267,3 +267,78 @@ async fn the_start_up_repair_ends_what_the_alphas_left_for_gone_nodes() {
     repair_gone(&w.e, w.org).await.unwrap();
     assert_eq!(ended_why(&w, front, feed).await.as_deref(), Some("retired"), "a second run changes nothing");
 }
+
+// ---------------------------------------------------------------- an org subscription left with nobody (lead me31306fc9d89)
+//
+// Two last subscribers ending at the same moment each see the other still live, so neither marks the org's
+// subscription `leaving`: it stays `on` with no subscribed agent. The drain and the start-up repair close it under the
+// org subscription's row lock. The stuck state is built here with plain rows; no race is needed.
+
+/// A fake hub whose delivery has nothing new, so a drain at the base runs to its end and the test fails on its own
+/// assertion (lead m6b6ae1b17ee6), not on a missing hub.
+#[nolog]
+async fn quiet_hub(w: &World) -> crate::net::feeds::fake_hub::FakeHub {
+    use crate::net::feeds::fake_hub;
+    let hub = fake_hub::start(std::sync::Arc::new(|method: &str, path: &str, _body: &serde_json::Value| {
+        if method == "POST" && path == "/api/feeds/delivery" {
+            return (200, json!({ "changes": [], "cursor": "M1", "more": false }));
+        }
+        (404, json!({ "code": "feed_not_found", "detail": "no route" }))
+    }))
+    .await;
+    fake_hub::connect(&w.e, w.org, "h1", &hub.url, "us.9");
+    hub
+}
+
+/// `outbox`'s feed with front's subscription ended as such a race leaves it: the org's row still `on`.
+#[nolog]
+async fn stuck(w: &World) -> i64 {
+    let (feed, _) = outbox(w).await;
+    w.c.execute("UPDATE ot.hub_feed_agent_subs SET ended_at = now(), ended_why = 'unsubscribed' WHERE feed_id = $1", &[&feed]).await.unwrap();
+    feed
+}
+
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_drain_ends_an_org_subscription_no_agent_holds() {
+    let w = world(json!({ "org_inbox_multi_holder": true })).await;
+    let feed = stuck(&w).await;
+    let scout = w.ids["scout"];
+    let reply = digest(&w, scout, "build", "pending").await;
+    let _hub = quiet_hub(&w).await;
+
+    crate::domain::hub_feed_intake::drain(&w.e, w.org, feed).await.unwrap();
+
+    assert!(!org_on(&w, feed).await, "nobody subscribed: the org's subscription leaves");
+    assert!(!kept(&w, reply).await, "and what waits goes with it (K54): the weak link's reply digest");
+    assert_eq!(rows(&w, scout, feed, "pending").await, 0, "and its reply row");
+}
+
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_drain_leaves_an_org_subscription_an_agent_holds() {
+    let w = world(json!({ "org_inbox_multi_holder": true })).await;
+    let (feed, _) = outbox(&w).await;
+    let scout = w.ids["scout"];
+    let _hub = quiet_hub(&w).await;
+    crate::domain::hub_feed_intake::drain(&w.e, w.org, feed).await.unwrap();
+    assert!(org_on(&w, feed).await, "an agent holds a subscription: the org's stays");
+    assert_eq!(rows(&w, scout, feed, "pending").await, 1);
+}
+
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn the_start_up_repair_ends_an_org_subscription_no_agent_holds() {
+    let w = world(json!({ "org_inbox_multi_holder": true })).await;
+    let feed = stuck(&w).await;
+    let scout = w.ids["scout"];
+    let reply = digest(&w, scout, "build", "pending").await;
+
+    repair_gone(&w.e, w.org).await.unwrap();
+
+    assert!(!org_on(&w, feed).await, "nobody subscribed: the org's subscription leaves");
+    assert!(!kept(&w, reply).await, "and the weak link's reply digest goes");
+}
