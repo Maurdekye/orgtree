@@ -316,3 +316,5 @@ pub async fn file(State(e): State<Arc<Engine>>, Path(slug): Path<String>, Query(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod flags_tests;
