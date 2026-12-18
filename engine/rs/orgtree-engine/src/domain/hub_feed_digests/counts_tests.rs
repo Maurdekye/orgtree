@@ -58,3 +58,11 @@ fn a_taken_row_the_agent_has_read_is_neither_counted_nor_waking() {
     let got = counts(&loaded, &[t(3, true, true), t(4, false, true), t(5, false, false), t(9, false, false)]);
     assert_eq!(got, Counted { kept: vec![9], total: 2, wakes: false }, "9 shown and 5 counted; 3 and 4 were read, and 3 does not wake");
 }
+
+/// And a loaded row whose post was read is not shown again (K55 point 5), here as in `may_receive`.
+#[test]
+fn a_loaded_row_the_agent_has_read_is_not_shown() {
+    let loaded = [l(9, true, true), l(8, true, false)];
+    let got = counts(&loaded, &[t(8, false, false), t(9, true, true)]);
+    assert_eq!(got, Counted { kept: vec![8], total: 1, wakes: false });
+}

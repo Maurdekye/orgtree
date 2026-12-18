@@ -2202,18 +2202,21 @@ pub async fn take_feed(tx: &tokio_postgres::Transaction<'_>, org: i64, agent_id:
     };
     Ok(tx
         .query(
-            "UPDATE ot.hub_feed_deliveries SET state = 'taken'
-              WHERE state = 'pending'
-                AND id IN (SELECT id FROM ot.hub_feed_deliveries
-                            WHERE org_id = $1 AND agent_id = $2 AND feed_id = $3 AND state = 'pending' AND id <= $4
-                            ORDER BY id FOR UPDATE)
-             RETURNING id, wake",
+            "UPDATE ot.hub_feed_deliveries d SET state = 'taken'
+               FROM ot.hub_feed_posts p
+              WHERE p.id = d.post_row AND d.state = 'pending'
+                AND d.id IN (SELECT id FROM ot.hub_feed_deliveries
+                              WHERE org_id = $1 AND agent_id = $2 AND feed_id = $3 AND state = 'pending' AND id <= $4
+                              ORDER BY id FOR UPDATE)
+             RETURNING d.id, d.wake,
+                       EXISTS (SELECT 1 FROM ot.hub_feed_marks m
+                                WHERE m.feed_id = p.feed_id AND m.agent_id = d.agent_id AND m.lo <= p.seq AND m.hi >= p.seq)",
             &[&org, &agent_id, &feed, &through_row],
         )
         .await?
         .iter()
-        // RED: whether the post was read is not asked yet
-        .map(|r| Taken { id: r.get(0), wake: r.get(1), read: false })
+        // read: on the taking statement's own snapshot (the tools seat's m7937ffd984b6)
+        .map(|r| Taken { id: r.get(0), wake: r.get(1), read: r.get(2) })
         .collect())
 }
 

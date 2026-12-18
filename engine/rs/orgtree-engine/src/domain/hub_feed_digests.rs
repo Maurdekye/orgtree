@@ -257,13 +257,15 @@ pub(crate) struct Counted {
 /// really took (`taken`: id and wake; K54 completion, lead m56fe91f19cc8, agreed with the tools seat me90b02f980c1).
 /// A loaded row that was not taken (an ending deleted it, or another pass took it) is neither shown nor counted;
 /// taken rows beyond the loaded ones are only counted, without a recheck, as before; a row the recheck dropped is
-/// taken and not counted. The read's summary (`PendingFeed::count`, `wakes`) decides nothing.
+/// taken and not counted. A taken row whose post the agent has read is neither shown, counted nor waking (lead
+/// mad9982a32199 point 2, agreed with the tools seat m7937ffd984b6). The read's summary (`PendingFeed::count`,
+/// `wakes`) decides nothing.
 #[nolog]
 pub(crate) fn counts(loaded: &[Loaded], taken: &[crate::domain::hub_feeds::Taken]) -> Counted {
-    let took: std::collections::HashSet<i64> = taken.iter().map(|t| t.id).collect();
-    let read: std::collections::HashSet<i64> = loaded.iter().map(|l| l.id).collect();
+    let took: std::collections::HashSet<i64> = taken.iter().filter(|t| !t.read).map(|t| t.id).collect();
+    let loaded_ids: std::collections::HashSet<i64> = loaded.iter().map(|l| l.id).collect();
     let shown: Vec<&Loaded> = loaded.iter().filter(|l| l.kept && took.contains(&l.id)).collect();
-    let beyond: Vec<&crate::domain::hub_feeds::Taken> = taken.iter().filter(|t| !read.contains(&t.id)).collect();
+    let beyond: Vec<&crate::domain::hub_feeds::Taken> = taken.iter().filter(|t| !t.read && !loaded_ids.contains(&t.id)).collect();
     Counted {
         kept: shown.iter().map(|l| l.id).collect(),
         total: (shown.len() + beyond.len()) as u64,
