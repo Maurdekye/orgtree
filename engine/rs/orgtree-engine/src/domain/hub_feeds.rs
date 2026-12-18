@@ -1110,7 +1110,7 @@ pub async fn unsubscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Act
             == 1;
         // K54: what still waits goes with the subscription: this agent's, or the whole feed's when the org leaves
         let target = crate::domain::hub_feed_digests::Target { feed: Some(feed), agent: if leaving { None } else { Some(agent_id) } };
-        let told = crate::domain::hub_feed_digests::forget(&tx, org, &[target]).await?;
+        let told = crate::domain::hub_feed_digests::forget(&*tx, org, &[target]).await?;
         tx.commit().await?;
         (was, leaving, Ending { ended: vec![(agent_id, f.clone())], forgot: vec![target], told, leaving })
     };
@@ -2351,10 +2351,36 @@ pub async fn nodes_gone(tx: &tokio_postgres::Transaction<'_>, org: i64, ids: &[i
 /// The start-up repair for installs that ran 4.14.0-alpha.1 or alpha.2, whose retire, dissolve and delete ended no
 /// feed subscription (lead m04e854a00402): `nodes_gone` for every node of the org that is not live and still has a
 /// live subscription, a pending row or a waiting feed digest. No `unsubscribed` events (nothing listens for nodes
-/// long gone); the mailboxes are told, the desktop's change raised and `settle` run. Idempotent: a second run finds
-/// nothing. It also catches what a crash left between an ending's commit and its second sweep.
+/// long gone); the mailboxes are told, the desktop's change raised and `settle` run. Then every org subscription
+/// left `on` with no subscribed agent leaves (`hub_feed_intake::leave_if_unheld`, lead me31306fc9d89). Idempotent: a
+/// second run finds nothing. It also catches what a crash left between an ending's commit and its second sweep.
 #[logged]
 pub async fn repair_gone(e: &Arc<Engine>, org: i64) -> Result<()> {
+    repair_nodes(e, org).await?;
+    let unheld: Vec<i64> = e
+        .db
+        .get()
+        .await?
+        .query(
+            "SELECT o.feed_id FROM ot.hub_feed_org_subs o
+              WHERE o.org_id = $1 AND o.state = 'on'
+                AND NOT EXISTS (SELECT 1 FROM ot.hub_feed_agent_subs s WHERE s.feed_id = o.feed_id AND s.ended_at IS NULL)
+              ORDER BY o.feed_id",
+            &[&org],
+        )
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    for feed in unheld {
+        crate::domain::hub_feed_intake::leave_if_unheld(e, org, feed).await?;
+    }
+    Ok(())
+}
+
+/// `repair_gone`'s first half: the gone nodes.
+#[logged]
+async fn repair_nodes(e: &Arc<Engine>, org: i64) -> Result<()> {
     let x = {
         let mut c = e.db.get().await?;
         let tx = c.transaction().await?;

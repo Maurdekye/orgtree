@@ -582,6 +582,10 @@ pub(crate) async fn drain(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Re
     let Some(row) = row else {
         return Ok(out);
     };
+    // an org subscription no agent holds any more leaves first, and nothing is asked of the hub for it
+    if leave_if_unheld(e, org, feed).await? {
+        return Ok(out);
+    }
     let (hub_row, slug): (String, String) = (row.get(0), row.get(1));
     // news noted before this drain began is answered by it (`due_at`)
     let began: DateTime<Utc> = e.db.get().await?.query_one("SELECT now()", &[]).await?.get(0);
@@ -727,6 +731,31 @@ pub(crate) async fn drain(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Re
         refresh(e, org, &h, feed, &slug).await?;
     }
     Ok(out)
+}
+
+/// An org subscription `on` with no live agent subscription leaves (lead me31306fc9d89): two last subscribers that
+/// end at the same moment each see the other still live, so neither marks it `leaving`. Checked under the org
+/// subscription's row lock, the lock the drain's pages and `subscribe` take first; agent subscriptions are only read
+/// (one whose ending is not committed yet looks live and is left alone). What waits for the feed in the org goes with
+/// it (K54), and `after_ending` tells, sweeps and settles after commit. True when it left.
+#[logged]
+pub(crate) async fn leave_if_unheld(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Result<bool> {
+    let x = {
+        let mut c = e.db.get().await?;
+        let tx = c.transaction().await?;
+        let on = tx.query_opt("SELECT 1 FROM ot.hub_feed_org_subs WHERE feed_id = $1 AND org_id = $2 AND state = 'on' FOR UPDATE", &[&feed, &org]).await?;
+        if on.is_none() || tx.query_opt("SELECT 1 FROM ot.hub_feed_agent_subs WHERE feed_id = $1 AND ended_at IS NULL LIMIT 1", &[&feed]).await?.is_some() {
+            return Ok(false);
+        }
+        tx.execute("UPDATE ot.hub_feed_org_subs SET state = 'leaving', changed_at = now() WHERE feed_id = $1 AND state = 'on'", &[&feed]).await?;
+        let target = crate::domain::hub_feed_digests::Target { feed: Some(feed), agent: None };
+        let told = crate::domain::hub_feed_digests::forget(&*tx, org, &[target]).await?;
+        tx.commit().await?;
+        hub_feeds::Ending { ended: Vec::new(), forgot: vec![target], told, leaving: true }
+    };
+    tracing::info!(org, feed, "feeds: the org's subscription had no subscribed agent left; it leaves");
+    hub_feeds::after_ending(e, org, x, None).await;
+    Ok(true)
 }
 
 /// Pages one drain applies at most, a rebuild included (a page holds at most `PAGE` changes).
