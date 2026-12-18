@@ -260,3 +260,16 @@ async fn the_send_claims_the_orgs_own_post_right_above_the_covered_top() {
     assert_eq!((cover(&w, f).await, head(&w, f).await), (vec![(1, 11, Some(0))], 13));
     assert!(matches!(unread(&w, f, "front").await, Unread::Unavailable(_)));
 }
+
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_page_of_old_posts_never_lowers_or_splits_a_range() {
+    let mut w = world(json!({ "org_inbox_multi_holder": true })).await;
+    let f = read_to_bottom(&mut w).await;
+    // a rebuild delivers retained posts again
+    page(&mut w, f, &[post(3, "bob.1", None), post(4, "bob.1", None), post(5, "bob.1", None)], &[]).await;
+    assert_eq!(cover(&w, f).await, vec![(1, 10, Some(0))], "inside the range: nothing changes");
+    page(&mut w, f, &[post(8, "bob.1", None), post(9, "bob.1", None), post(10, "bob.1", None), post(11, "bob.1", None), post(12, "bob.1", None)], &[]).await;
+    assert_eq!(cover(&w, f).await, vec![(1, 12, Some(0))], "the range holds the page's lowest post: its top rises");
+}
