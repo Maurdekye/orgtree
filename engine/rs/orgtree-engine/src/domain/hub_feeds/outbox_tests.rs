@@ -7,13 +7,13 @@ use serde_json::json;
 use super::rights_tests::{world, World};
 use super::*;
 
-const HUB_ID: &str = "96f6f4261c2b4a5d9e8f0123456789ab";
+pub(super) const HUB_ID: &str = "96f6f4261c2b4a5d9e8f0123456789ab";
 
 /// Feed `build` on hub `h1` with posts 1 to 3 (3 is the org's own, written by `boss`); the org subscribed; `front`
 /// (a holder) subscribed wakefully from 0 with pending rows for all three (the own post quietly); `scout` (a weak
 /// link) with a pending reply row for post 2. Returns the feed's row id and its delivery row ids, oldest first.
 #[nolog]
-async fn outbox(w: &World) -> (i64, Vec<i64>) {
+pub(super) async fn outbox(w: &World) -> (i64, Vec<i64>) {
     w.grant("front", "@extern").await;
     w.grant("scout", "@extern-weak").await;
     let feed: i64 = w
@@ -72,7 +72,7 @@ async fn outbox(w: &World) -> (i64, Vec<i64>) {
 }
 
 #[nolog]
-fn build() -> FeedRef {
+pub(super) fn build() -> FeedRef {
     FeedRef { hub: "h1".into(), hub_id: HUB_ID.into(), slug: "build".into() }
 }
 
@@ -243,7 +243,7 @@ async fn retirement_ends_the_subscriptions_and_the_last_one_queues_the_org_leavi
     let why: Option<String> = w.c.query_one("SELECT ended_why FROM ot.hub_feed_agent_subs WHERE agent_id = $1", &[&front]).await.unwrap().get(0);
     assert_eq!(why.as_deref(), Some("retired"));
     let pending: i64 = w.c.query_one("SELECT count(*) FROM ot.hub_feed_deliveries WHERE agent_id = $1 AND state = 'pending'", &[&front]).await.unwrap().get(0);
-    assert_eq!(pending, 3, "the rows stay; the recheck at delivery drops them");
+    assert_eq!(pending, 0, "the rows go with the subscription (K54): nothing queued before alerts after");
 
     let tx = w.c.transaction().await.unwrap();
     assert_eq!(nodes_gone(&tx, w.org, &[boss, front]).await.unwrap(), vec![(boss, build())], "what already ended is not ended again");

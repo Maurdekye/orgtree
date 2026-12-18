@@ -2419,6 +2419,8 @@ mod desktop_tests;
 #[cfg(test)]
 mod outbox_tests;
 #[cfg(test)]
+mod k54_tests;
+#[cfg(test)]
 mod locate_tests;
 #[cfg(test)]
 mod read_tests;
