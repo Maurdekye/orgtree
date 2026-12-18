@@ -3682,6 +3682,14 @@ lead's clarifications live with the feeds team (design revision 14, sections 6.1
   (spec R1, `richformat-audit` RT-A; coordinator 2026-12-17 23:06Z: fix, don't exempt). So its Markdown, its
   mentions and its images follow the mail body's rules. A new surface that draws authored text runs
   `richformat-audit`.
+- **The subscription flags (K55, 2026-12-18).** The pushed record sends stored values only: per agent its own
+  `wake`, `wake_on_reference` and `references_only`, per feed the org's `org_references_only` (`references_only` is
+  always the agent's own). The Feeds tab derives the effective mode (own OR org's) in one function,
+  `feedstab.tsx` `feedModeWords`, and says it in words on each badge; "(the org's setting)" only where the agent's
+  own value is "all". The org's value is the row's tick box, the window's own `.checkline` (the Threads tab's "Show
+  closed threads"), checked as the record says; it posts the `org_references_only` action on the tab's own route, so
+  a viewer token is refused like the tab's other actions. The agent's own flags get no control (the user's answer
+  4a).
 
 [decided: user, feeds design rev 14; lead K18/K19/K23/K27/K32 2026-12-17; coordinator 2026-12-17 23:06Z; verified:
 `canvas/{feedrefs.ts,feedchipids.ts,feedmarks,feedchips,feeddesk,feedstab,refmd}.tsx`, `tests/feed*.test.tsx`,
