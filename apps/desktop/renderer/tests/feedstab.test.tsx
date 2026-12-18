@@ -118,6 +118,13 @@ test('§1 every feed the org uses, with its hub and who is subscribed how; a hub
   assert.match(el.querySelector('[role="note"]')?.textContent ?? '', /Old depot.*feeds/, 'a hub without feeds says why')
 })
 
+test('§1 no feeds yet: the sentence names every way a feed joins the list, the user\'s setting too (C1 8.6)', async t => {
+  engine(t)
+  const { el } = await mount(t, { inbox: inbox({ feeds: [] }) as never })
+  assert.equal(el.querySelector('.org-feeds-empty')?.textContent, 'No feeds yet. A feed joins this list when an agent of this organization '
+    + 'reads it, subscribes to it or posts to it, or when you set it to references only.')
+})
+
 test('§2 a feed\'s posts: senders, the writing agent on the org\'s own, removed, reply, reactions, files; paging back; a viewer', async t => {
   const { asked } = engine(t)
   const { el } = await mount(t)
