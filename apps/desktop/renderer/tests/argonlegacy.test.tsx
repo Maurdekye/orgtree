@@ -1,5 +1,6 @@
 // USER 2026-11-19 me5cc210883ca: Argon permanently legacy.
-// USER 2026-12-13 m07b40268a72a: Carbon is shown alongside Neon (no longer hidden behind legacy while Neon is offered).
+// USER 2026-12-18 13:55:18Z m4d51625d1e65 "mark carbon as legacy again, fully this time, like argon" (supersedes
+// 2026-12-13 m07b40268a72a): Carbon is permanently legacy like Argon, behind "Show legacy models"; Neon stays current.
 import { FakeServer, flush, inAct, installFetch, mountView } from './harness'
 import test from 'node:test'
 import type { TestContext } from 'node:test'
@@ -53,24 +54,23 @@ function fresh(t: TestContext) {
   t.after(() => { offered(); setShowLegacyModelsOn(false); localStorage.clear() })
 }
 
-test('Carbon and Neon are both offered as current models when legacy is off', (t) => {
+test('Carbon is legacy like Argon: hidden with the checkbox off while Neon is offered', (t) => {
   fresh(t)
   offered('argon', 'carbon', 'neon')
   const h = hire('hydrogen', 'argon', 'carbon', 'neon')
   assert.equal('carbon' in SUCCEEDED_LEGACY_TIERS, false)
-  assert.equal(isOptInLegacy('carbon'), false)
-  assert.equal(optInLegacyHidden('carbon'), false)
-  assert.equal(legacyMark('carbon'), '')
-  assert.equal(antigravityTierOffer(h, 'carbon'), 'offer')
+  assert.equal(isOptInLegacy('carbon'), true)
+  assert.equal(optInLegacyHidden('carbon'), true)
+  assert.equal(legacyMark('carbon'), ' · legacy')
+  assert.equal(antigravityTierOffer(h, 'carbon'), 'hide')
   assert.equal(antigravityTierOffer(h, 'neon'), 'offer')
   const tiers = hireTierChoices({ antigravityHire: h }).map(c => c.tier)
-  assert.equal(tiers.includes('carbon'), true, 'shared hire choices must include Carbon alongside Neon')
+  assert.equal(tiers.includes('carbon'), false, 'shared hire choices leave legacy Carbon out')
   assert.equal(tiers.includes('neon'), true, 'shared hire choices must include Neon')
   assert.equal(tiers.includes('argon'), false, 'Argon stays hidden while legacy is off')
-  assert.equal(antigravityTierOffer(hire('hydrogen', 'neon'), 'carbon'), 'hide', 'Carbon still needs its own offer')
 })
 
-test('Carbon and Neon both appear in hire, model switch, rehire and settings pickers with legacy off', async (t) => {
+test('Carbon is left out of the hire, model switch, rehire and settings pickers with legacy off; Neon stays', async (t) => {
   fresh(t)
   offered('argon', 'carbon', 'neon')
   const googleHire = hire('hydrogen', 'argon', 'carbon', 'neon')
@@ -93,8 +93,7 @@ test('Carbon and Neon both appear in hire, model switch, rehire and settings pic
   t.after(() => chipView.unmount())
   const chip = (tier: string) =>
     [...chipView.el.querySelectorAll<HTMLButtonElement>('.hsof button')].find(b => hasClass(b, 't-' + tier))
-  assert.ok(chip('carbon'), 'canvas hire chips must show Carbon alongside Neon')
-  assert.equal(hasClass(chip('carbon')!, 'legacy'), false, 'Carbon chip must not wear the legacy class')
+  assert.equal(Boolean(chip('carbon')), false, 'canvas hire chips leave legacy Carbon out')
   assert.ok(chip('neon'), 'canvas hire chips must show Neon')
   assert.equal(Boolean(chip('argon')), false, 'Argon stays hidden with legacy off')
   await chipView.unmount()
@@ -108,7 +107,7 @@ test('Carbon and Neon both appear in hire, model switch, rehire and settings pic
   await flush()
   const sheetBtn = (tier: string) =>
     [...document.querySelectorAll<HTMLButtonElement>('.hs-tier')].find(b => hasClass(b, 't-' + tier))
-  assert.ok(sheetBtn('carbon'), 'hire sheet must show Carbon alongside Neon')
+  assert.equal(Boolean(sheetBtn('carbon')), false, 'hire sheet leaves legacy Carbon out')
   assert.ok(sheetBtn('neon'), 'hire sheet must show Neon')
   assert.equal(Boolean(sheetBtn('argon')), false, 'hire sheet keeps Argon hidden with legacy off')
   await sheetView.unmount()
@@ -129,7 +128,7 @@ test('Carbon and Neon both appear in hire, model switch, rehire and settings pic
   t.after(() => cfgView.unmount())
   const switchOpt = (tier: string) =>
     [...cfgView.el.querySelectorAll<HTMLOptionElement>('.model-switch option')].find(o => o.value === tier)
-  assert.ok(switchOpt('carbon'), 'model switch must list Carbon alongside Neon')
+  assert.equal(Boolean(switchOpt('carbon')), false, 'model switch leaves legacy Carbon out')
   assert.ok(switchOpt('neon'), 'model switch must list Neon')
   assert.equal(Boolean(switchOpt('argon')), false, 'model switch keeps Argon hidden with legacy off')
   await cfgView.unmount()
@@ -143,7 +142,7 @@ test('Carbon and Neon both appear in hire, model switch, rehire and settings pic
   t.after(() => linView.unmount())
   const linOpt = (tier: string) =>
     [...linView.el.querySelectorAll<HTMLOptionElement>('.lin-row select option')].find(o => o.value === tier)
-  assert.ok(linOpt('carbon'), 'rehire list must offer Carbon alongside Neon')
+  assert.equal(Boolean(linOpt('carbon')), false, 'rehire list leaves legacy Carbon out')
   assert.ok(linOpt('neon'), 'rehire list must offer Neon')
   assert.equal(Boolean(linOpt('argon')), false, 'rehire list keeps Argon hidden with legacy off')
   await linView.unmount()
@@ -162,31 +161,31 @@ test('Carbon and Neon both appear in hire, model switch, rehire and settings pic
   await inAct(async () => { await flush(10) })
   const tierEls = [...settingsView.el.querySelectorAll<HTMLElement>('[aria-label="Antigravity model tiers"] .acct-provider-tier')]
   const tierNames = tierEls.map(el => el.querySelector('.acct-provider-tier-name')?.textContent ?? '')
-  assert.ok(tierNames.includes('Carbon'), `Providers tier list must include Carbon unmarked: ${JSON.stringify(tierNames)}`)
+  assert.equal(tierNames.some(n => n.includes('Carbon')), false, `Providers tier list leaves legacy Carbon out: ${JSON.stringify(tierNames)}`)
   assert.ok(tierNames.includes('Neon'), `Providers tier list must include Neon: ${JSON.stringify(tierNames)}`)
   assert.equal(tierNames.some(n => n.includes('Argon')), false, 'Providers tier list keeps Argon hidden with legacy off')
-  assert.equal(tierNames.some(n => /Carbon.*legacy/i.test(n)), false, 'Carbon must not carry a legacy mark')
 })
 
-test('Carbon stays unmarked as a current model with Neon offered and the checkbox on', (t) => {
+test('Carbon is offered and marked legacy with the checkbox on; Neon stays unmarked', (t) => {
   fresh(t)
   offered('argon', 'carbon', 'neon')
   setShowLegacyModelsOn(true)
   assert.equal(antigravityTierOffer(hire('argon', 'carbon', 'neon'), 'carbon'), 'offer')
-  assert.equal(legacyMark('carbon'), '')
+  assert.equal(legacyMark('carbon'), ' · legacy')
   assert.equal(legacyMark('neon'), '')
   assert.equal(legacyMark('argon'), ' · legacy')
   assert.equal(antigravityTierOffer(hire('neon'), 'carbon'), 'hide', 'Carbon still needs its own offer')
 })
 
-test('Carbon stays current while Neon is absent', (t) => {
+test('Carbon is legacy whether or not Neon is offered: no successor condition', (t) => {
   fresh(t)
   offered('argon', 'carbon')
-  assert.equal(antigravityTierOffer(hire('argon', 'carbon'), 'carbon'), 'offer')
-  assert.equal(legacyMark('carbon'), '')
+  assert.equal(antigravityTierOffer(hire('argon', 'carbon'), 'carbon'), 'hide')
+  assert.equal(legacyMark('carbon'), ' · legacy')
+  assert.equal('carbon' in SUCCEEDED_LEGACY_TIERS, false, 'permanent, not a successor rule')
 })
 
-test('signed-out Antigravity keeps Carbon and Neon greyed as current models while Argon stays hidden', (t) => {
+test('signed-out Antigravity keeps Neon greyed while legacy Argon and Carbon leave the tokens', (t) => {
   fresh(t)
   setShowLegacyModelsOn(true)
   offered('argon', 'carbon', 'neon')
@@ -194,7 +193,7 @@ test('signed-out Antigravity keeps Carbon and Neon greyed as current models whil
     enabled: false, installed: true, reason: 'sign in to Antigravity', signedOut: true,
     previewTiers: ['hydrogen', 'argon', 'neon', 'carbon'], offeredTiers: [],
   }
-  assert.equal(antigravityTierOffer(h, 'carbon'), 'disable')
+  assert.equal(antigravityTierOffer(h, 'carbon'), 'hide')
   assert.equal(antigravityTierOffer(h, 'neon'), 'disable')
   assert.equal(antigravityTierOffer(h, 'argon'), 'hide')
 })
@@ -216,10 +215,10 @@ test('Argon is offered and marked legacy when the checkbox is on, even without C
   assert.equal(legacyMark('argon'), ' · legacy')
 })
 
-test('SUCCEEDED_LEGACY_TIERS mechanism remains intact while Neon no longer hides Carbon', async (t) => {
+test('SUCCEEDED_LEGACY_TIERS mechanism remains intact; Carbon is hidden by the permanent list instead', async (t) => {
   fresh(t)
   offered('carbon', 'neon')
-  assert.equal(optInLegacyHidden('carbon'), false)
+  assert.equal(optInLegacyHidden('carbon'), true)
 
   // Verify the SUCCEEDED_LEGACY_TIERS mechanism still works for any configured entry
   SUCCEEDED_LEGACY_TIERS.krypton = 'neon'
@@ -247,7 +246,7 @@ test('SUCCEEDED_LEGACY_TIERS mechanism remains intact while Neon no longer hides
   assert.equal(renders, withoutSuccessor, 'unrelated conditional tiers should not notify legacy subscribers')
 })
 
-test('the legacy toggle names Pro, Flash and Argon and never names Carbon even while Neon is offered', async (t) => {
+test('the legacy toggle names Pro, Flash, Argon and Carbon, with or without Neon', async (t) => {
   fresh(t)
   offered('argon', 'carbon')
   const v = await mountView(<AccountsPanel toast={noop} close={noop} />, el => el)
@@ -255,9 +254,7 @@ test('the legacy toggle names Pro, Flash and Argon and never names Carbon even w
   await inAct(async () => { await flush(10) })
   const label = () => [...v.el.querySelectorAll('label')]
     .find(el => el.textContent?.includes('Show legacy models'))?.textContent ?? ''
-  assert.match(label(), /Show legacy models \(Gemini Pro, Gemini Flash, Gemini Argon\)/)
-  assert.doesNotMatch(label(), /Gemini Carbon/)
+  assert.match(label(), /Show legacy models \(Gemini Pro, Gemini Flash, Gemini Argon, Gemini Carbon\)/)
   await inAct(() => { offered('argon', 'carbon', 'neon') })
-  assert.match(label(), /Show legacy models \(Gemini Pro, Gemini Flash, Gemini Argon\)/)
-  assert.doesNotMatch(label(), /Gemini Carbon/)
+  assert.match(label(), /Show legacy models \(Gemini Pro, Gemini Flash, Gemini Argon, Gemini Carbon\)/)
 })

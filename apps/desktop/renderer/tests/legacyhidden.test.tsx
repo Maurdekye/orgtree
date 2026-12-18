@@ -21,25 +21,25 @@ function legacyOn(t: TestContext) {
   installFetch(new FakeServer())
   setShowLegacyModelsOn(true)
   assert.equal(localStorage.getItem('orgtree-show-legacy-models'), '1', 'POSITIVE CONTROL: the switch is on')
-  offered('argon', 'krypton')
+  offered('argon', 'krypton', 'carbon')
   t.after(() => { offered(); setShowLegacyModelsOn(false) })
 }
 
 test('signed out, with "Show legacy models" on: the legacy Gemini tokens are hidden, current ones greyed', (t) => {
   legacyOn(t)
   const h: HireState = { enabled: false, installed: true, reason: 'sign in to Antigravity', signedOut: true,
-    previewTiers: ['flash', 'hydrogen', 'pro', 'argon', 'krypton'], offeredTiers: [] }
-  for (const legacy of ['flash', 'pro', 'argon']) assert.equal(antigravityTierOffer(h, legacy), 'hide', legacy)
+    previewTiers: ['flash', 'hydrogen', 'pro', 'argon', 'krypton', 'carbon'], offeredTiers: [] }
+  for (const legacy of ['flash', 'pro', 'argon', 'carbon']) assert.equal(antigravityTierOffer(h, legacy), 'hide', legacy)
   for (const current of ['hydrogen', 'krypton']) assert.equal(antigravityTierOffer(h, current), 'disable', `POSITIVE CONTROL: ${current}`)
   const listed = hireTierChoices({ antigravityHire: h }).map(c => c.tier)
-  assert.deepEqual(['flash', 'pro', 'argon'].filter(x => listed.includes(x)), [], 'the shared hire choices agree')
+  assert.deepEqual(['flash', 'pro', 'argon', 'carbon'].filter(x => listed.includes(x)), [], 'the shared hire choices agree')
   assert.ok(listed.includes('hydrogen'), 'POSITIVE CONTROL: a current tier stays, greyed')
 })
 
 test('a harness installed but not enabled: legacy tokens hidden there too, by the shared verdict', (t) => {
   legacyOn(t)
-  const h: HireState = { enabled: false, installed: true, reason: 'not enabled', offeredTiers: ['argon', 'krypton'] }
-  for (const legacy of ['flash', 'pro', 'argon']) assert.equal(modelTierOffer('antigravity', h, legacy), 'hide', legacy)
+  const h: HireState = { enabled: false, installed: true, reason: 'not enabled', offeredTiers: ['argon', 'krypton', 'carbon'] }
+  for (const legacy of ['flash', 'pro', 'argon', 'carbon']) assert.equal(modelTierOffer('antigravity', h, legacy), 'hide', legacy)
   assert.equal(modelTierOffer('antigravity', h, 'hydrogen'), 'disable', 'POSITIVE CONTROL: current stays greyed')
 })
 
@@ -51,4 +51,9 @@ test('POSITIVE CONTROL: a signed-in harness still offers the legacy tiers with t
 
 test('Quick chat never defaults to Argon: a legacy tier is no default', () => {
   assert.equal(QUICK_MODEL_PREFERENCE.includes('argon'), false)
+})
+
+// USER 2026-12-18 m4d51625d1e65 "mark carbon as legacy again, fully this time, like argon"
+test('Quick chat never defaults to Carbon either: a legacy tier is no default', () => {
+  assert.equal(QUICK_MODEL_PREFERENCE.includes('carbon'), false)
 })
