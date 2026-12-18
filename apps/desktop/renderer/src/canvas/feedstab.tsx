@@ -90,7 +90,7 @@ export function OrgFeedsTab({ slug, inbox, net, nodes, toast, onFocusAgent, open
     <div className="org-feeds">
       {why && <div className="dim org-feeds-note" role="note">{why}</div>}
       {feeds.length === 0
-        ? <div className="dim org-feeds-empty">No feeds yet. A feed joins this list when an agent of this organization reads it, subscribes to it or posts to it.</div>
+        ? <div className="dim org-feeds-empty">No feeds yet. A feed joins this list when an agent of this organization reads it, subscribes to it or posts to it, or when you set it to references only.</div>
         : (
           <div className="org-feeds-rows" role="list">
             <div className="org-feeds-head" aria-hidden="true"><span>feed</span><span>subscribed</span><span /></div>
