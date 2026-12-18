@@ -629,12 +629,14 @@ mod tests {
         assert_eq!(props["action"]["enum"], json!(["list", "read", "subscribers", "subscribe", "unsubscribe", "org"]));
         let mut fields: Vec<&str> = props.as_object().unwrap().keys().map(String::as_str).collect();
         fields.sort();
-        assert_eq!(fields, ["action", "agent", "cursor", "feed", "limit", "q", "references_only", "wake", "wake_on_reference"]);
+        assert_eq!(fields, ["action", "agent", "cursor", "feed", "limit", "org_references_only", "q", "references_only", "wake", "wake_on_reference"]);
         let d = card["description"].as_str().unwrap();
         assert!(d.contains("marks nothing") && d.contains("People post in Hubchat"), "{d}");
-        // the subscription flags (K55; lead m33311048a739 F): the org's value is set here and on the desktop only
-        assert!(d.contains("org (feed, references_only)") && d.contains("Agents can't change it."), "{d}");
+        // the subscription flags (K55; lead m33311048a739 F, m05a6dc385af3): the org's value is set here and on the desktop only
+        assert!(d.contains("org (feed, org_references_only)") && d.contains("Agents can't change it."), "{d}");
         assert_eq!(props["references_only"]["type"], "boolean");
+        assert_eq!(props["org_references_only"]["type"], "boolean");
+        assert!(!props["references_only"]["description"].as_str().unwrap().contains("org:"), "references_only is the agent's own value only (lead m05a6dc385af3)");
         assert_eq!(props["wake_on_reference"]["type"], "boolean");
         assert!(!cards(false).iter().any(|c| c["name"] == "orgtree_feed"), "feeds need an organization");
     }
