@@ -257,7 +257,7 @@ pub async fn act(State(e): State<Arc<Engine>>, Path(slug): Path<String>, Json(b)
             if b.action == "wake" && hub_feeds::mode_of(&e, o.id, agent, &f).await? == Mode::Off {
                 return Err(crate::domain::user_err(crate::domain::UserError::BadRequest, format!("{} is not subscribed to #{}; subscribe it instead", b.agent, f.slug)).into());
             }
-            let s = hub_feeds::subscribe(&e, o.id, &Actor::User, agent, &f, SubscribeArgs { unread_only: None, limit: Some(0), wake: Some(b.wake.unwrap_or(true)) }).await?;
+            let s = hub_feeds::subscribe(&e, o.id, &Actor::User, agent, &f, SubscribeArgs { unread_only: None, limit: Some(0), wake: Some(b.wake.unwrap_or(true)), wake_on_reference: None, references_only: None }).await?;
             if s.wake { "wakeful" } else { "passive" }
         }
         "unsubscribe" => {

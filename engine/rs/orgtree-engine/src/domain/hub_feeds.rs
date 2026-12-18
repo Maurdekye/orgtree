@@ -364,6 +364,10 @@ pub struct FeedItem {
     pub mode: Mode,
     /// this agent's own unread count
     pub unread: Unread,
+    /// this agent's own three choices (K55; None when `mode` is Off)
+    pub choices: Option<Choices>,
+    /// the org's value for the feed (K55 org level)
+    pub org_references_only: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -448,14 +452,55 @@ pub struct SubscribeArgs {
     pub limit: Option<u32>,
     /// default true: wakeful
     pub wake: Option<bool>,
+    /// a new subscription: default true (K55)
+    pub wake_on_reference: Option<bool>,
+    /// a new subscription: default the org's value at that moment (K55)
+    pub references_only: Option<bool>,
+}
+
+/// The agent's three own choices for one feed, as stored (K55; interface 8.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Choices {
+    pub wake: bool,
+    pub wake_on_reference: bool,
+    pub references_only: bool,
+}
+
+impl Choices {
+    /// The effective references_only under the org's value.
+    #[nolog]
+    pub fn references_only_under(&self, org_value: bool) -> bool {
+        self.references_only || org_value
+    }
 }
 
 #[derive(Clone, Debug)]
 pub struct Subscribed {
     pub page: ReadPage,
+    /// = `choices.wake`, kept
     pub wake: bool,
     pub was: Mode,
     pub org_subscribed_now: bool,
+    /// stored now (the agent's own values)
+    pub choices: Choices,
+    /// None: it was not subscribed
+    pub was_choices: Option<Choices>,
+    /// the org's value now
+    pub org_references_only: bool,
+}
+
+impl Subscribed {
+    /// references_only in effect: the agent's own or the org's.
+    #[nolog]
+    pub fn effective_references_only(&self) -> bool {
+        self.choices.references_only_under(self.org_references_only)
+    }
+
+    /// References only because of the org's setting: the org's value on, the agent's own off.
+    #[nolog]
+    pub fn clamped(&self) -> bool {
+        self.org_references_only && !self.choices.references_only
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -707,7 +752,7 @@ pub async fn list(e: &Arc<Engine>, org: i64, agent_id: i64, a: ListArgs) -> Resu
             }
             None => (Mode::Off, Unread::Unavailable("not counted until the feed is read".into()), None),
         };
-        items.push(FeedItem { feed: f, name: wf.name, name_by: wf.name_by, name_at: wf.name_at, picture, mode, unread });
+        items.push(FeedItem { feed: f, name: wf.name, name_by: wf.name_by, name_at: wf.name_at, picture, mode, unread, choices: None, org_references_only: false });
     }
     Ok(FeedList { items, next, hubs })
 }
@@ -1027,7 +1072,8 @@ pub async fn subscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor
                 unread_cursor_why: None,
                 max_feed_history: o.cap,
             };
-            return Ok(Subscribed { page, wake, was, org_subscribed_now: false });
+            let choices = Choices { wake, wake_on_reference: true, references_only: false };
+            return Ok(Subscribed { page, wake, was, org_subscribed_now: false, choices, was_choices: None, org_references_only: false });
         }
         let wake = a.wake.unwrap_or(true);
         // the starting point: a fresh H from resolve, even while the org already is subscribed (A4 "Orgtree"), or
@@ -1076,7 +1122,8 @@ pub async fn subscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor
     page.newer_unread = None;
     page.unread_cursor = None;
     page.unread_cursor_why = None;
-    Ok(Subscribed { page, wake, was, org_subscribed_now: joined })
+    let choices = Choices { wake, wake_on_reference: true, references_only: false };
+    Ok(Subscribed { page, wake, was, org_subscribed_now: joined, choices, was_choices: None, org_references_only: false })
 }
 
 #[logged]
@@ -2671,6 +2718,8 @@ mod desktop_tests;
 mod outbox_tests;
 #[cfg(test)]
 mod flags_outbox_tests;
+#[cfg(test)]
+mod flags_subscribe_tests;
 #[cfg(test)]
 mod k54_tests;
 #[cfg(test)]

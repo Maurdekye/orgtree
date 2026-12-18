@@ -297,7 +297,7 @@ pub async fn run(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Result<
             let f = feed_of(engine, caller, args).await?;
             let unread_only = flag(args, "unread_only")?;
             let wake = flag(args, "wake")?;
-            let s = feeds::subscribe(engine, org, &by, me, &f, feeds::SubscribeArgs { unread_only, limit: number(args, "limit")?, wake }).await?;
+            let s = feeds::subscribe(engine, org, &by, me, &f, feeds::SubscribeArgs { unread_only, limit: number(args, "limit")?, wake, wake_on_reference: None, references_only: None }).await?;
             let name = feeds::ref_text(engine, org, &f).await;
             let mut out = page_json(&name, &s.page, unread_only.unwrap_or(true), &mut lines);
             let now = if s.wake { "wakeful: new posts wake you" } else { "passive: new posts arrive as quiet notices" };
@@ -686,7 +686,7 @@ pub(crate) async fn run_as_user(engine: &Arc<Engine>, org: &Arc<crate::orgs::Org
             let f = feed().await?;
             let (id, name) = agent().await?;
             // what comes with subscribing goes to nobody here: the user's subscribe takes no posts along (limit 0)
-            let s = feeds::subscribe(engine, o, &Actor::User, id, &f, feeds::SubscribeArgs { unread_only: Some(true), limit: Some(0), wake: flag(args, "wake")? }).await?;
+            let s = feeds::subscribe(engine, o, &Actor::User, id, &f, feeds::SubscribeArgs { unread_only: Some(true), limit: Some(0), wake: flag(args, "wake")?, wake_on_reference: None, references_only: None }).await?;
             Done::json(&json!({"feed": feeds::ref_text(engine, o, &f).await, "agent": name,
                 "subscription": if s.wake { "wakeful" } else { "passive" }, "was": mode_word(&s.was), "org_subscribed_now": s.org_subscribed_now}))
         }
