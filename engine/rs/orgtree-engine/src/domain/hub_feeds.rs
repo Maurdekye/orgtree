@@ -1149,6 +1149,15 @@ pub async fn subscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor
         .map(|r| r.get(0))
         .unwrap_or(o.head);
     let o = Opened { head: start.max(o.head), ..o };
+    // the org's copy read down to the oldest post (ticket feeds-an-agent-s-unread-count-of-a-subscribed-fe, lead
+    // m1d7ceb168a73), so the agent's unread number is known at once and the delivery's claims keep it so. A page
+    // (`limit` above 0) already reads that far (`agent_page`'s fill); without one it is done here, best-effort: a
+    // failed read leaves the number unknown until a read, and the subscription stands. Covered already: no request.
+    if limit == 0 {
+        if let Err(err) = pages::fill(e, org, &o.h, o.feed, &f.slug, o.head, 1, o.cap, false).await {
+            tracing::warn!(org, feed = %f.slug, error = %format!("{err:#}"), "feeds: the feed's history was not read at subscribe; its unread number waits for a read");
+        }
+    }
     let ask = pages::Ask { before: Some(o.head + 1), unread_only: a.unread_only.unwrap_or(true), limit, ours: false, incoming: false };
     let mut page = agent_page(e, org, agent_id, &o, f, &ask).await?;
     page.newer = None;
