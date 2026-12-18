@@ -249,10 +249,10 @@ async fn feed_ref(tx: &tokio_postgres::Transaction<'_>, feed: i64) -> Result<hub
 /// The org's own post as `send` stores it, in the send's transaction (which holds the feed row's lock).
 #[logged]
 pub(crate) async fn store_sent(tx: &tokio_postgres::Transaction<'_>, feed: i64, p: &WPost) -> Result<i64> {
-    let row = store_post(tx, feed, p, true).await?;
-    // claimed by itself, no head (pages::claim): right above the covered top it is covered before its page comes
-    hub_feeds::pages::claim(tx, feed, p.seq as i64, p.seq as i64, None).await?;
-    Ok(row)
+    // Only stores, never claims (lead ma91d15e5bc1b): coverage only ever covers posts stored in the hub's own form, a
+    // hub read's page or a delivery page. This copy from the send's receipt is not that form (no files, no body_bytes,
+    // no reactions); the own post is claimed when its page comes, or when a read fetches it.
+    store_post(tx, feed, p, true).await
 }
 
 /// A post into the store (as the hub shows it to the org now), the feed's head and newest time with it. Returns the

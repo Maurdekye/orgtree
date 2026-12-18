@@ -1,8 +1,8 @@
 //! The delivery raises the store's coverage (ticket feeds-an-agent-s-unread-count-of-a-subscribed-fe; design 6
 //! "your unread count"): a delivered page only raises the top of a range a hub read made, never makes or lowers one
 //! (lead m1d7ceb168a73). The range is the one that holds the page's lowest post or ends right under it; else the one
-//! that holds the head found before the page, when that head is at least the org subscription's start. The org's own
-//! post is claimed the same way by the send that stores it. Sound because the hub numbers a feed's posts and logs them
+//! that holds the head found before the page, when that head is at least the org subscription's start. The send never
+//! claims: its copy of the org's own post is not in the hub's form, so the post's page or a read covers it. Sound because the hub numbers a feed's posts and logs them
 //! strictly in commit order (a send holds the feed's row lock from `seq = head + 1` to commit: hub
 //! `hub/src/api/feeds/send.rs`), a delivery page is a contiguous piece of that log (K5) and a change in what the org
 //! sees comes as Refresh (a new `scope_gen`). What stays unknown is unknown, never wrong, until the next read.
