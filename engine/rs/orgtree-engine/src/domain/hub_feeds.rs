@@ -2056,6 +2056,10 @@ pub struct Delivery {
     pub why: Why,
     pub wake: bool,
     pub post: Post,
+    /// why the post references the org (K55, interface 8.3): `Why::Post` rows only
+    pub reference: Option<Reference>,
+    /// the row waited for a reference under `references_only` (K55 point 1); it never wakes
+    pub held: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -2065,6 +2069,8 @@ pub struct PendingFeed {
     pub count: u64,
     pub through_row: i64,
     pub wakes: bool,
+    /// the agent's effective references_only now (own OR the org's): the digest's form (K55 point 3)
+    pub references_only: bool,
 }
 
 /// The post store's columns `post_of` reads, for `p` (ot.hub_feed_posts): the writing agent from the org's send
@@ -2160,6 +2166,7 @@ pub async fn pending_feeds(tx: &tokio_postgres::Transaction<'_>, org: i64, agent
             count: r.get::<_, i64>(4).max(0) as u64,
             through_row: r.get(5),
             wakes: r.get(6),
+            references_only: false,
         })
         .collect())
 }
@@ -2191,8 +2198,22 @@ pub async fn pending_for_feed(tx: &tokio_postgres::Transaction<'_>, org: i64, ag
             feed: FeedRef { hub: r.get(3), hub_id: r.get(4), slug: r.get(5) },
             feed_name: r.get(6),
             post: post_of(r, 7, false),
+            reference: None,
+            held: false,
         })
         .collect())
+}
+
+/// STUB (red): the due set, nothing locked.
+#[logged]
+pub async fn lock_due(tx: &tokio_postgres::Transaction<'_>, org: i64, agent_id: i64) -> Result<Vec<PendingFeed>> {
+    pending_feeds(tx, org, agent_id).await
+}
+
+/// STUB (red).
+#[logged]
+pub async fn unread_behind<C: tokio_postgres::GenericClient + Sync>(_c: &C, _org: i64, _agent_id: i64, _f: &FeedRef, _below_seq: i64) -> Result<Unread> {
+    Ok(Unread::Unavailable("stub".into()))
 }
 
 /// A row `take_feed` really took: its id, whether it wakes, and whether the agent has read its post (its marks).
@@ -2594,6 +2615,8 @@ pub(crate) mod rights_tests;
 mod desktop_tests;
 #[cfg(test)]
 mod outbox_tests;
+#[cfg(test)]
+mod flags_outbox_tests;
 #[cfg(test)]
 mod k54_tests;
 #[cfg(test)]
