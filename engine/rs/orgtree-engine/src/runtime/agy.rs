@@ -1302,6 +1302,9 @@ pub fn request_cost_in_band(model: &str, input: i64, cached: i64, output: i64, c
         // an ESTIMATE (user 2026-11-13): $1.50 input as the user gave it, the usual tenth cached, output guessed
         // at Flash's 5x ratio. Its turns are marked estimated (`catalog::cost_is_estimate`).
         (1.50, 0.15, 7.50)
+    } else if model.starts_with("gemini-helium") {
+        // Google's published price (2026-12-18): $1.50 in, $7.50 out; cached at the usual tenth (inferred)
+        (1.50, 0.15, 7.50)
     } else if pro && context_tokens > 200_000 {
         (4.00, 0.40, 18.00)
     } else {

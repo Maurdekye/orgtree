@@ -98,6 +98,15 @@ pub static TIERS: &[Tier] = &[
     Tier { tier: "hydrogen", provider: GOOGLE, seat: 1.0, model: "gemini-4-hydrogen",
         versions: &[("4", "gemini-4-hydrogen")], letter: "H",
         context: Some(1_000_000), live_effort: false, legacy: false, conditional: false, prices: None },
+    // Gemini Helium (USER 2026-12-18 m9f848c4ef116, m95b52e782358 "light hydrogen tier model. it likely replaces
+    // hydrogen, but dont replace it yet. only wben listed"): a light tier in Hydrogen's class, CONDITIONAL on the
+    // exact id `gemini-helium` (measured on google-1, agy 1.5.32, 2026-12-18: `gemini-helium-{low,medium,high,xhigh}`,
+    // "Gemini Helium (High)"; no version part, so no version pin). Google's launch notes (2026-12-18): Hydrogen's
+    // price, $1.50 in / $7.50 out, so seat 1 by the input-price rule; context 1,048,576. Hydrogen stays current and
+    // always offered. Letter E: H is Hydrogen's in this family. Declared after Hydrogen, so it lists right after it.
+    Tier { tier: "helium", provider: GOOGLE, seat: 1.0, model: "gemini-helium",
+        versions: &[], letter: "E",
+        context: Some(1_048_576), live_effort: false, legacy: false, conditional: true, prices: None },
     Tier { tier: "pro", provider: GOOGLE, seat: 2.0, model: "gemini-3.1-pro",
         versions: &[("3.1", "gemini-3.1-pro")], letter: "P",
         context: Some(1_000_000), live_effort: false, legacy: true, conditional: false, prices: None },
@@ -235,17 +244,17 @@ pub fn muse_effort(level: &str, variants: Option<&[String]>, default: Option<&st
 /// Clamp inherited Antigravity effort to the model's vocabulary. Hydrogen and Neon
 /// pass through medium and clamp max and persistent to xhigh. Other tiers clamp larger levels to
 /// high. None and minimal map to low. Staffing offers levels that need no translation.
-/// Neon follows Hydrogen (USER 2026-11-19 mcaafe86eb086). Apply those four levels to
+/// Neon follows Hydrogen (USER 2026-11-19 mcaafe86eb086); so does Helium (agy lists the same four, measured 2026-12-18). Apply those four levels to
 /// new Gemini models (mc0cf1cebaa48). Neon's provider acceptance is inferred.
 #[logged]
 pub fn antigravity_effort<'a>(tier: &str, effort: &'a str) -> &'a str {
     match effort {
         "low" | "high" => effort,
         "none" | "minimal" => "low",
-        "medium" if matches!(tier, "flash" | "argon" | "carbon" | "hydrogen" | "neon") || antigravity_claude(tier) => effort,
+        "medium" if matches!(tier, "flash" | "argon" | "carbon" | "hydrogen" | "neon" | "helium") || antigravity_claude(tier) => effort,
         // Titanium passes every level it may list; its offer and launch keep to the listed ones (`effort_names`)
         "medium" | "xhigh" if tier == "titanium" => effort,
-        "xhigh" | "max" | "persistent" if matches!(tier, "hydrogen" | "neon") => "xhigh",
+        "xhigh" | "max" | "persistent" if matches!(tier, "hydrogen" | "neon" | "helium") => "xhigh",
         _ => "high",
     }
 }
@@ -359,6 +368,7 @@ pub(crate) fn display_family(t: &Tier) -> Option<&'static str> {
         (GOOGLE, "carbon") => "Gemini Carbon",
         (GOOGLE, "titanium") => "Gemini Titanium",
         (GOOGLE, "hydrogen") => "Gemini Hydrogen",
+        (GOOGLE, "helium") => "Gemini Helium",
         (MUSE, "wonder") => "Muse Wonder",
         (MUSE, "wonder-full") => "Muse Wonder Full",
         (MUSE, "spark") => "Muse Spark",
@@ -797,7 +807,8 @@ mod effort_tests {
         // Carbon seats at 4 (user 2026-11-12), level with agy-opus: equal seats keep catalog order, so it leads.
         // Neon seats at 3 (user 2026-11-25 meb8ff6987262, c57e9bb), so it comes before the seat-2 Gemini tiers
         // Titanium seats at 4 like Carbon (an estimate, USER 2026-12-16 meaf051b9b61a) and is declared after it
-        assert_eq!(names(GOOGLE), ["carbon", "titanium", "agy-opus", "neon", "pro", "argon", "krypton", "agy-sonnet", "flash", "hydrogen"]);
+        // Helium seats at 1 like Hydrogen (USER 2026-12-18 m95b52e782358) and is declared after it
+        assert_eq!(names(GOOGLE), ["carbon", "titanium", "agy-opus", "neon", "pro", "argon", "krypton", "agy-sonnet", "flash", "hydrogen", "helium"]);
         assert_eq!(names(MUSE), ["wonder-full", "wonder", "spark"]);
         // what a person sees: legacy and not-yet-listed models are hidden
         let seen = |p: &str, conditional: &[&str]| -> Vec<&'static str> {

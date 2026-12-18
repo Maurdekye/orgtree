@@ -1897,7 +1897,7 @@ mod tests {
     #[test]
     fn effective_transport_defaults_gemini_to_acp_and_pins_claude_to_stream_json() {
         let default_app = crate::settings::AppSettings::new(json!({}));
-        for tier in ["flash", "hydrogen", "neon", "carbon", "argon", "pro"] {
+        for tier in ["flash", "hydrogen", "helium", "neon", "carbon", "argon", "pro"] {
             assert_eq!(effective_transport_for(&default_app, tier, &json!({})), "acp", "{tier} defaults to acp");
             assert_eq!(
                 effective_transport_for(&default_app, tier, &json!({"antigravity_transport": "stream-json"})),
