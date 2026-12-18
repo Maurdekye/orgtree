@@ -57,7 +57,7 @@ const hasClass = (el: Element, c: string) => el.className.split(/\s+/).includes(
 test('§1 neon is a conditional Antigravity tier; hydrogen and pro are not', (t: TestContext) => {
   fresh(t)
   assert.ok(ANTIGRAVITY_TIERS.includes('neon'))
-  assert.deepEqual(CONDITIONAL_ANTIGRAVITY_TIERS, ['argon', 'krypton', 'neon', 'carbon', 'titanium', 'agy-sonnet', 'agy-opus'])
+  assert.deepEqual(CONDITIONAL_ANTIGRAVITY_TIERS, ['argon', 'krypton', 'neon', 'carbon', 'titanium', 'helium', 'agy-sonnet', 'agy-opus'])
   assert.equal(TIER_LETTER.neon, 'N')
   assert.equal(ANTIGRAVITY_TIER_SEAT.neon, 3, 'Neon costs 3 credits (USER 2026-11-25 meb8ff6987262)')
   // no payload evidence: hidden

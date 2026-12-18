@@ -1362,6 +1362,7 @@ button.badge.audience-fold.alert {
 .chip.agents b.t-hydrogen { color: var(--tier-hydrogen); }
 .chip.agents b.t-carbon { color: var(--tier-carbon); }
 .chip.agents b.t-titanium { color: var(--tier-titanium); }
+.chip.agents b.t-helium { color: var(--tier-helium); }
 /* credit requests (inbox panel): old → new (+Δ), reason, one-click verdict */
 .credreq {
   background: var(--bg); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line-soft));
@@ -1622,6 +1623,7 @@ button.badge.audience-fold.alert {
 .sq.tier-hydrogen { --tier-accent: var(--tier-hydrogen); border-top-color: color-mix(in srgb, var(--tier-hydrogen) 55%, var(--line)); }
 .sq.tier-carbon { --tier-accent: var(--tier-carbon); border-top-color: color-mix(in srgb, var(--tier-carbon) 55%, var(--line)); }
 .sq.tier-titanium { --tier-accent: var(--tier-titanium); border-top-color: color-mix(in srgb, var(--tier-titanium) 55%, var(--line)); }
+.sq.tier-helium { --tier-accent: var(--tier-helium); border-top-color: color-mix(in srgb, var(--tier-helium) 55%, var(--line)); }
 .sq.mini.tier-luna { --mini-tier: var(--tier-luna); }
 .sq.mini.tier-gpt-6-luna { --mini-tier: var(--tier-luna); }
 .sq.mini.tier-gpt-reserve { --mini-tier: var(--tier-luna); }
@@ -1637,6 +1639,7 @@ button.badge.audience-fold.alert {
 .sq.mini.tier-hydrogen { --mini-tier: var(--tier-hydrogen); }
 .sq.mini.tier-carbon { --mini-tier: var(--tier-carbon); }
 .sq.mini.tier-titanium { --mini-tier: var(--tier-titanium); }
+.sq.mini.tier-helium { --mini-tier: var(--tier-helium); }
 /* At map zoom the old provider signal collapsed to a sub-pixel busy border,
    so provider could only be inferred from the tier token. Give the mini card
    a large-area family wash plus a solid rail: orange for Claude, teal for
@@ -1737,6 +1740,7 @@ button.badge.audience-fold.alert {
 .sq.prov-google.desk.tier-hydrogen { border-top-color: var(--tier-hydrogen); }
 .sq.prov-google.desk.tier-carbon { border-top-color: var(--tier-carbon); }
 .sq.prov-google.desk.tier-titanium { border-top-color: var(--tier-titanium); }
+.sq.prov-google.desk.tier-helium { border-top-color: var(--tier-helium); }
 /* the OpenRouter family's card dressing (2026-09-02) — same inherited-chrome
    contract; the per-tier top-edge reassertion is GENERATED per favorite
    (shared.ts `openrouterTierCss`), since the tiers are not known here. */
@@ -3155,6 +3159,11 @@ button.cc-name:focus-visible {
      every other tier farther; 5.92:1 on the #313131 token backing. On the light themes its hire button takes the
      dark backing Hydrogen uses. */
   --tier-titanium: #a7b0b9;
+  /* Helium (Gemini Helium, conditional; USER 2026-12-18 m95b52e782358): helium's pale pink discharge glow.
+     MEASURED 2026-12-18 (CIE76 dE, D65): 29.5 from --tier-mythos-backing, 30.1 from --tier-astra, 32.7 from
+     --tier-titanium, every other tier farther; nearest of any colour --danger-ink 18.9. 7.88:1 on the #313131 token
+     backing; 1.65:1 on white, so on the light themes its hire button takes the dark backing Hydrogen uses. */
+  --tier-helium: #ffb6c1;
   /* the provider ACCENT — the teal counterpart of --accent: desk border,
      desk shadow ring and busy border for codex agents (the class comes from
      cards.tsx `prov-openai`).
@@ -3227,6 +3236,7 @@ button.cc-name:focus-visible {
 .tier.t-hydrogen { color: var(--tier-hydrogen); border-color: color-mix(in srgb, var(--tier-hydrogen) 45%, var(--line)); }
 .tier.t-carbon { color: var(--tier-carbon); border-color: color-mix(in srgb, var(--tier-carbon) 45%, var(--line)); }
 .tier.t-titanium { color: var(--tier-titanium); border-color: color-mix(in srgb, var(--tier-titanium) 45%, var(--line)); }
+.tier.t-helium { color: var(--tier-helium); border-color: color-mix(in srgb, var(--tier-helium) 45%, var(--line)); }
 /* lifecycle fills: archived fades (existing); knowledge bearers wash grey.
 
    ⚠ THE WASH IS A LIFECYCLE FILL, SO IT ONLY BELONGS ON A CARD THAT IS NOT
@@ -5003,6 +5013,7 @@ button.stackbadge:hover { border-color: var(--button-accent); color: var(--agent
 .hsof button.t-hydrogen { color: var(--tier-hydrogen); border-color: color-mix(in srgb, var(--tier-hydrogen) 45%, var(--line)); }
 .hsof button.t-carbon { color: var(--tier-carbon); border-color: color-mix(in srgb, var(--tier-carbon) 45%, var(--line)); }
 .hsof button.t-titanium { color: var(--tier-titanium); border-color: color-mix(in srgb, var(--tier-titanium) 45%, var(--line)); }
+.hsof button.t-helium { color: var(--tier-helium); border-color: color-mix(in srgb, var(--tier-helium) 45%, var(--line)); }
 .hsof button.codex-preview:disabled, .hs-tier.codex-preview:disabled { opacity: .45; border-style: dashed; }
 .hsof button.limit-warn:not(:disabled) {
   box-shadow: 0 0 0 1.5px var(--warn, #b3541e);
@@ -10853,6 +10864,9 @@ main:has(> .orgbar.native-header) > .error {
 }
 :root:is(.contrast-light, .contrast-solarized-light) .hsof button.t-titanium {
   color: var(--tier-titanium); background: #313131;
+}
+:root:is(.contrast-light, .contrast-solarized-light) .hsof button.t-helium {
+  color: var(--tier-helium); background: #313131;
 }
 /* Preserve Wonder Full's blue identity on light surfaces without painting
    pale blue text on their white inputs. Same dark backing as tier chips. */

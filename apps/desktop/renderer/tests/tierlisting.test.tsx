@@ -96,7 +96,7 @@ test('§2 each provider lists its models dearest first, and the provider-neutral
   assert.deepEqual(CODEX_TIERS_LISTED, ['astra', 'sol', 'terra', 'gpt-reserve', 'luna'])
   // Claude-backed tiers are one group, followed by Gemini tiers; Carbon's 4 (user 2026-11-12) leads the Gemini group,
   // then Neon's 3 (USER 2026-11-25 meb8ff6987262), then the 2-credit tiers in declared order.
-  assert.deepEqual(ANTIGRAVITY_TIERS_LISTED, ['agy-opus', 'agy-sonnet', 'carbon', 'titanium', 'neon', 'pro', 'argon', 'krypton', 'flash', 'hydrogen'])
+  assert.deepEqual(ANTIGRAVITY_TIERS_LISTED, ['agy-opus', 'agy-sonnet', 'carbon', 'titanium', 'neon', 'pro', 'argon', 'krypton', 'flash', 'hydrogen', 'helium'])
   assert.deepEqual(MUSE_TIERS_LISTED, ['wonder-full', 'wonder', 'spark'])
   assert.deepEqual(ALL_TIERS, [...TIERS_LISTED, ...CODEX_TIERS_LISTED, ...ANTIGRAVITY_TIERS_LISTED, ...MUSE_TIERS_LISTED])
 })
@@ -105,7 +105,7 @@ test('§2 the order a DEFAULT is taken from did not move (the hire sheet and Qui
   // Mythos is declared last: it is conditional, and never the first offered
   assert.deepEqual(TIERS, ['haiku', 'sonnet', 'opus', 'fable', 'mythos'])
   assert.deepEqual(CODEX_TIERS, ['gpt-reserve', 'luna', 'terra', 'sol', 'astra'])
-  assert.deepEqual(ANTIGRAVITY_TIERS, ['flash', 'hydrogen', 'pro', 'argon', 'krypton', 'neon', 'carbon', 'titanium', 'agy-sonnet', 'agy-opus'])
+  assert.deepEqual(ANTIGRAVITY_TIERS, ['flash', 'hydrogen', 'helium', 'pro', 'argon', 'krypton', 'neon', 'carbon', 'titanium', 'agy-sonnet', 'agy-opus'])
   assert.deepEqual(MUSE_TIERS, ['wonder', 'wonder-full', 'spark'])
 })
 
