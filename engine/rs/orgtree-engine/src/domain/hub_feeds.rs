@@ -2039,6 +2039,14 @@ pub enum Why {
     Reply,
 }
 
+/// Why a delivered post references the org (K55; interface 8.3): it mentions the org's address, or it replies to the
+/// org's post (that post's hub id), or both; at least one holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reference {
+    pub mention: bool,
+    pub reply_to: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Delivery {
     pub id: i64,
