@@ -2382,11 +2382,43 @@ pub async fn take_feed(tx: &tokio_postgres::Transaction<'_>, org: i64, agent_id:
         .collect())
 }
 
-/// STUB (red).
+/// The org's value for a feed (K55 org level; interface 8.5): the user only (the desktop, the user tools). It
+/// rewrites no agent's own value; `affected` names the live subscribers whose own `references_only` is off, empty
+/// when nothing changed. A feed the org doesn't know yet gets its row through subscribe's resolve (`open`); the
+/// switch moves the feed's `last_at` as a use does (lead m75560a369818: a feed whose value the user set is in the
+/// pushed record and the Feeds tab, so it can always be seen and undone). Takes only the feed's own row lock. After
+/// commit: the desktop's change, then each affected agent's one quiet line (`hub_feed_events::org_references_only`).
 #[logged]
 pub async fn set_org_references_only(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor, f: &FeedRef, on: bool) -> Result<OrgReferencesOnly> {
-    let _ = (e, org, by, f, on);
-    Ok(OrgReferencesOnly { was: false, now: false, affected: Vec::new() })
+    if !matches!(by, crate::domain::ops::Actor::User) {
+        crate::refuse!(Forbidden, "only the user limits a feed to references for the whole organization; your own choice is subscribe's references_only");
+    }
+    let o = open(e, org, f).await?;
+    let out = {
+        let mut c = e.db.get().await?;
+        let tx = c.transaction().await?;
+        let was: bool = tx.query_one("SELECT org_references_only FROM ot.hub_feeds WHERE id = $1 FOR UPDATE", &[&o.feed]).await?.get(0);
+        tx.execute("UPDATE ot.hub_feeds SET org_references_only = $2, inspected_at = now() WHERE id = $1", &[&o.feed, &on]).await?;
+        let affected: Vec<i64> = if was == on {
+            Vec::new()
+        } else {
+            tx.query(
+                "SELECT agent_id FROM ot.hub_feed_agent_subs WHERE feed_id = $1 AND ended_at IS NULL AND NOT references_only ORDER BY agent_id",
+                &[&o.feed],
+            )
+            .await?
+            .iter()
+            .map(|r| r.get(0))
+            .collect()
+        };
+        tx.commit().await?;
+        OrgReferencesOnly { was, now: on, affected }
+    };
+    changed(e, org);
+    if out.was != out.now {
+        crate::domain::hub_feed_events::org_references_only(e, org, f, out.now, &out.affected).await;
+    }
+    Ok(out)
 }
 
 /// The recheck at delivery, per row, with the agent's right as the digest pass read it once for the whole pass

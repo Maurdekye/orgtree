@@ -72,6 +72,14 @@ pub async fn choices_changed(engine: &Arc<Engine>, org: i64, agent_id: i64, f: &
     subscribed(engine, org, agent_id, f, c, org_references_only).await;
 }
 
+/// After commit (`hub_feeds::set_org_references_only`): the user switched the org's value for the feed; `agents` are
+/// the live subscribers whose own references_only is off. C2's (interface 8.5): each gets one passive one-line
+/// system notice, no wake. A no-op until C2 lands it.
+#[logged]
+pub async fn org_references_only(engine: &Arc<Engine>, org: i64, f: &FeedRef, now: bool, agents: &[i64]) {
+    let _ = (engine, org, f, now, agents);
+}
+
 /// After commit: the agent's subscription ended. `why`: "agent" (it unsubscribed itself), "user" (the desktop or
 /// the user tool), "retired" (`nodes_gone`) or "right lost".
 #[logged]
