@@ -146,11 +146,12 @@ export function OrgFeedsTab({ slug, inbox, net, nodes, toast, onFocusAgent, open
                         is subscribed to: the window's own tick box (the Threads tab's "Show closed threads"), checked
                         as the pushed record says, so a refused click changes nothing */}
                     <label className="checkline org-feeds-refsonly"
-                      title={`Only posts that mention this organization or reply to its posts are sent to its agents in #${f.slug}. `
-                        + 'It limits every subscribed agent, and agents that subscribe without choosing get it. Only you can change it.'}>
+                      title={`Posts in #${f.slug} reach this organization's agents only when one mentions the organization or replies to one `
+                        + 'of its posts. That post brings the ones held before it. It applies to every subscribed agent, and agents that '
+                        + 'subscribe without choosing get it. Only you can change it.'}>
                       <input type="checkbox" checked={!!f.org_references_only}
                         onChange={e => send(slug, toast, { action: 'org_references_only', ...base, org_references_only: e.target.checked },
-                          e.target.checked ? `#${f.slug}: the org's agents are now sent only references` : `#${f.slug}: each agent's own choice applies again`)} />
+                          e.target.checked ? `#${f.slug}: the org's agents now get posts only with a mention or a reply` : `#${f.slug}: each agent's own choice applies again`)} />
                       References only
                     </label>
                   </span>
