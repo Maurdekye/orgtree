@@ -272,15 +272,16 @@ test('§8 one tick box on every feed row sets the org\'s references-only value, 
   assert.equal(line('shop-app').textContent?.trim(), 'References only')
   assert.equal(box('shop-app').checked, false)
   assert.equal(box('release-notes').checked, true, 'also on a feed nobody of the org is subscribed to (K55 org level 1)')
-  assert.equal(line('shop-app').getAttribute('title'), 'Only posts that mention this organization or reply to its posts are sent to its agents in #shop-app. '
-    + 'It limits every subscribed agent, and agents that subscribe without choosing get it. Only you can change it.')
+  assert.equal(line('shop-app').getAttribute('title'), 'Posts in #shop-app reach this organization\'s agents only when one mentions the organization '
+    + 'or replies to one of its posts. That post brings the ones held before it. It applies to every subscribed agent, and agents that '
+    + 'subscribe without choosing get it. Only you can change it.')
   const picker = rowOf(el, 'shop-app').querySelector('.org-feeds-actions')!
   assert.ok(picker.querySelector('[aria-label="Subscribe an agent…"]')!.compareDocumentPosition(line('shop-app')) & Node.DOCUMENT_POSITION_FOLLOWING, 'after the picker')
   await inAct(async () => { box('shop-app').click() })
   await settle()
   assert.deepEqual(posted.at(-1), { action: 'org_references_only', hub: 'h1', feed: 'shop-app', org_references_only: true })
   assert.ok(asked.includes('/api/orgs/acme/org_inbox/feeds'), 'the tab\'s own route, the one a viewer token is refused (http/viewer.rs)')
-  assert.ok(toasts.includes('#shop-app: the org\'s agents are now sent only references'), JSON.stringify(toasts))
+  assert.ok(toasts.includes('#shop-app: the org\'s agents now get posts only with a mention or a reply'), JSON.stringify(toasts))
   await inAct(async () => { box('release-notes').click() })
   await settle()
   assert.deepEqual(posted.at(-1), { action: 'org_references_only', hub: 'h1', feed: 'release-notes', org_references_only: false })
