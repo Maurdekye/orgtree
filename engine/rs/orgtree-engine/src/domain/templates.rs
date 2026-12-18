@@ -39,6 +39,8 @@ const SHIPPED_EARLIER: &[(&str, &[&str])] = &[
     ]),
     ("devteam-antigravity.json", &[
         "92e68a608d7e7879b94a52ece90e6d8d37f75cf0c00b11455b831150ac04fdc8",
+        // before Carbon became legacy (USER 2026-12-18 m4d51625d1e65): its implementer was Carbon
+        "562e7c0e19bbfd9c43ebeee998edc1a4e17a7437f34f4546cfa4b995cf01cf83",
     ]),
     ("heavy-dev-shop.json", &[
         // before Argon became legacy (USER 2026-12-01 m01c92487688f): its developer-argon seat
@@ -1832,7 +1834,7 @@ mod tests {
             ("devteam-claude.json", "0652804769bb831d1fb1fd61aebc88d5be6892fd5a9ecaee18322598058f5a6c"),
             ("devteam-codex.json", "ce1ef5b21152cd6f582ec4051d1749ce0e930b102899efc6a39de2efa3ee4908"),
             ("devteam-muse.json", "993cec32790eee02e632500e89c9c3c701a80013d666570eb0a925315f99fba9"),
-            ("devteam-antigravity.json", "562e7c0e19bbfd9c43ebeee998edc1a4e17a7437f34f4546cfa4b995cf01cf83"),
+            ("devteam-antigravity.json", "7489c36e1ca6a1e19e1ce2fcb465f3de9ef7fb525ab1c5500677f5ca71c40138"),
             ("heavy-dev-shop.json", "13525a24c67adbaae414341a54114fabfe5095a84292fa3b3eb59811fc73e70f"),
         ];
         assert_eq!(CURRENT.len(), BUNDLED.len());

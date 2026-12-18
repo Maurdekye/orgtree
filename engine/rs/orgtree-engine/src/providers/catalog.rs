@@ -119,9 +119,13 @@ pub static TIERS: &[Tier] = &[
     // Gemini 4 Carbon (speculative 2026-10-10, confirmed on a real turn 2026-11-11): offered only while the
     // account's `agy models` lists it. Seat 4 by the user's ruling (2026-11-12 m18bc0505e597 "change carbon's
     // credit cost to 4"), no longer the placeholder 2 copied from Pro; seats hired at 2 keep it until rehired.
+    // Carbon is LEGACY, permanently, like Argon (USER 2026-12-18 13:55:18Z m4d51625d1e65 "mark carbon as legacy
+    // again, fully this time, like argon"; supersedes 2026-12-13 m07b40268a72a): out of list_tiers and the staffing
+    // options, behind "Show legacy models" on the desktop. Still conditional: its agy row (tier_rows) is the
+    // evidence it can run. Seats on it keep running.
     Tier { tier: "carbon", provider: GOOGLE, seat: 4.0, model: "gemini-4-carbon",
         versions: &[("4", "gemini-4-carbon")], letter: "C",
-        context: Some(1_000_000), live_effort: false, legacy: false, conditional: true, prices: None },
+        context: Some(1_000_000), live_effort: false, legacy: true, conditional: true, prices: None },
     // Gemini Titanium (USER 2026-12-16 m1a4cebc3624c, meaf051b9b61a "Conditional tier now"): a restricted-access
     // model whose id is not known yet, so it is found by NAME (`agy_named`): offered only while the account's
     // `agy models` lists a Gemini id with a `titanium` part, and its turns run that id. `gemini-4-titanium` is
