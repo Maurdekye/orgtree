@@ -87,8 +87,15 @@ async fn holds(engine: &Arc<Engine>, caller: &Caller, need: feeds::Need) -> Resu
 
 const ACTIONS: &str = "list, read, fetch, subscribe, unsubscribe, subscribers, remove, name or picture";
 
-/// What an agent reads when its own unread count can't be told exactly yet (lead 2026-12-17, wording given).
-pub(crate) const UNREAD_UNKNOWN: &str = "The unread count is not known yet: this feed's history is still being read. Read again shortly.";
+/// What an agent reads when its own unread count can't be told exactly (lead K59, m58a72cec47fa, wording given; it
+/// replaced "still being read, read again shortly" of 2026-12-17: nothing reads by itself, only a read makes it
+/// known). `feed`: the answer is about that one feed; `None` (list) stands for each row's own address.
+pub(crate) fn unread_unknown(feed: Option<&str>) -> String {
+    format!(
+        "An unread count of null is not known until you read that feed: orgtree_feed action=read feed={} unread_only=true",
+        feed.unwrap_or("<its address>")
+    )
+}
 
 #[nolog]
 fn text<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>> {
@@ -129,14 +136,21 @@ async fn feed_of(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Result<
     feeds::locate(engine, caller.org_id, hub.as_deref(), &slug, false).await
 }
 
-/// An agent's own unread number: the number, or null with `UNREAD_UNKNOWN` added once to `lines`.
+/// An agent's own unread number in a list row: the number, or null with `unread_unknown(None)` added once to `lines`.
 #[nolog]
 fn unread_json(u: &Unread, lines: &mut Vec<String>) -> Value {
+    unread_json_in(u, None, lines)
+}
+
+/// An agent's own unread number: the number, or null with `unread_unknown(feed)` added once to `lines`.
+#[nolog]
+fn unread_json_in(u: &Unread, feed: Option<&str>, lines: &mut Vec<String>) -> Value {
     match u {
         Unread::Exact(n) => json!(n),
         Unread::Unavailable(_) => {
-            if !lines.iter().any(|l| l == UNREAD_UNKNOWN) {
-                lines.push(UNREAD_UNKNOWN.to_owned());
+            let line = unread_unknown(feed);
+            if !lines.contains(&line) {
+                lines.push(line);
             }
             Value::Null
         }
@@ -197,12 +211,12 @@ pub(crate) fn page_json(feed: &str, page: &ReadPage, unread_only: bool, lines: &
     o.insert("feed".into(), json!(feed));
     o.insert("posts".into(), Value::Array(page.posts.iter().map(|p| post_json(feed, p)).collect()));
     o.insert("more".into(), json!(page.more));
-    o.insert("more_unread".into(), unread_json(&page.more_unread, lines));
+    o.insert("more_unread".into(), unread_json_in(&page.more_unread, Some(feed), lines));
     if let Some(n) = page.newer {
         o.insert("newer".into(), json!(n));
     }
     if let Some(u) = &page.newer_unread {
-        o.insert("newer_unread".into(), unread_json(u, lines));
+        o.insert("newer_unread".into(), unread_json_in(u, Some(feed), lines));
     }
     if let Some(c) = &page.before_cursor {
         o.insert("before_cursor".into(), json!(c));
@@ -661,12 +675,12 @@ pub(crate) async fn post(engine: &Arc<Engine>, caller: &Caller, args: &Value, fo
         if let Some(posts) = &sent.posts {
             out["posts"] = Value::Array(posts.iter().map(|p| post_json(&name, p)).collect());
             if let Some(n) = sent.more { out["more"] = json!(n); }
-            if let Some(u) = &sent.more_unread { out["more_unread"] = unread_json(u, &mut lines); }
+            if let Some(u) = &sent.more_unread { out["more_unread"] = unread_json_in(u, Some(name.as_str()), &mut lines); }
             if let Some(n) = sent.more_unread.as_ref().and_then(exact).filter(|n| *n > 0) {
                 lines.push(format!("{n} more unread there: orgtree_feed action=read feed={name} unread_only=true"));
             }
         } else if let Some(u) = &sent.unread {
-            out["unread"] = unread_json(u, &mut lines);
+            out["unread"] = unread_json_in(u, Some(name.as_str()), &mut lines);
             if let Some(n) = exact(u).filter(|n| *n > 0) {
                 let posts = if n == 1 { "1 post".to_owned() } else { format!("{n} posts") };
                 lines.push(format!("You haven't read {posts} there: read before you rely on the feed, orgtree_feed action=read feed={name} unread_only=true"));

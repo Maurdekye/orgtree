@@ -318,7 +318,7 @@ pub fn render_read(feed: &str, name: Option<&str>, sel: &Selection, more_unread:
     match (more_unread, cursor) {
         (None, _) => {
             out.push('\n');
-            out.push_str(crate::tools::feed::UNREAD_UNKNOWN);
+            out.push_str(&crate::tools::feed::unread_unknown(Some(feed)));
         }
         (Some(n), Some(c)) if n > 0 => out.push_str(&format!("\n{n} more unread behind this page: orgtree_feed action=read feed={feed} cursor={c} unread_only=true")),
         _ => {}
