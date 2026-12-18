@@ -136,7 +136,8 @@ fn more_unread_and_the_cursor_as_read_gives_them() {
     let sel = select_in(Form::Read, vec![post("p5", 5, "dana.7c21aa", "a")], 1);
     let (_, v, lines) = parts(&render_read(FEED, None, &sel, None, Some("B5")));
     assert_eq!(v["more_unread"], Value::Null);
-    assert_eq!(lines, [crate::tools::feed::UNREAD_UNKNOWN]);
+    // lead K59: the digest is about one feed, so the call names it
+    assert_eq!(lines, [format!("An unread count of null is not known until you read that feed: orgtree_feed action=read feed={FEED} unread_only=true")]);
     let (_, v, lines) = parts(&render_read(FEED, None, &sel, Some(0), Some("B5")));
     assert_eq!(v["more_unread"], 0);
     assert!(lines.is_empty(), "{lines:?}");

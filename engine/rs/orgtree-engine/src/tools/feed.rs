@@ -979,4 +979,46 @@ mod post_tests {
         assert!(post_shape(&json!({"to": FEED, "body": "x", "reply_to": "p8", "replies": ["p9"]}), false).is_err());
         assert!(post_shape(&json!({"to": FEED, "body": "x", "reply_to": {"kind": "document", "org": "o", "id": "d"}}), false).is_err());
     }
+
+    /// Lead K59 (m58a72cec47fa): an unknown unread number says that reading the feed makes it known and gives the
+    /// call; it never says that anything is being read or to try again later. list, one line for several feeds.
+    #[test]
+    fn an_unknown_count_in_list_says_reading_that_feed_makes_it_known() {
+        let mut lines = Vec::new();
+        assert_eq!(unread_json(&Unread::Unavailable("not counted until the feed is read".into()), &mut lines), Value::Null);
+        assert_eq!(unread_json(&Unread::Unavailable("another feed".into()), &mut lines), Value::Null);
+        assert_eq!(unread_json(&Unread::Exact(4), &mut lines), json!(4));
+        assert_eq!(
+            lines,
+            ["An unread count of null is not known until you read that feed: orgtree_feed action=read feed=<its address> unread_only=true"],
+            "one line for every unknown row"
+        );
+    }
+
+    /// Lead K59: an answer about one feed (a read or subscribe page) names that feed in the call.
+    #[test]
+    fn an_unknown_count_on_a_page_names_its_feed_in_the_call() {
+        for unread_only in [false, true] {
+            let page = crate::domain::hub_feeds::ReadPage {
+                posts: Vec::new(),
+                more: 3,
+                more_unread: Unread::Unavailable("the org's copy of this feed does not reach its oldest posts yet".into()),
+                newer: None,
+                newer_unread: None,
+                before_cursor: None,
+                unread_cursor: None,
+                unread_cursor_why: None,
+                max_feed_history: 256,
+            };
+            let mut lines = Vec::new();
+            let v = page_json(FEED, &page, unread_only, &mut lines);
+            assert_eq!(v["more_unread"], Value::Null);
+            assert_eq!(
+                lines,
+                [format!("An unread count of null is not known until you read that feed: orgtree_feed action=read feed={FEED} unread_only=true")],
+                "unread_only={unread_only}"
+            );
+            assert!(lines.iter().all(|l| !l.contains("being read") && !l.contains("shortly") && !l.contains("again")), "{lines:?}");
+        }
+    }
 }
