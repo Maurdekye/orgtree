@@ -31,8 +31,11 @@ pub const WHY: [&str; 4] = ["agent", "user", "retired", "right lost"];
 /// `feed.subscribed` for `agent` on `feed` (`@feed:<hub>/<slug>`): its three stored choices and the org's value.
 #[nolog]
 pub fn subscribed_event(org: i64, agent_id: i64, agent: &str, feed: &str, c: &hub_feeds::Choices, org_references_only: bool) -> Event {
-    let _ = org_references_only;
-    events::event(SUBSCRIBED, Scope::Agent(org, agent_id), json!({"feed": feed, "agent": agent, "wake": c.wake}))
+    let payload = json!({
+        "feed": feed, "agent": agent, "wake": c.wake, "wake_on_reference": c.wake_on_reference,
+        "references_only": c.references_only, "org_references_only": org_references_only,
+    });
+    events::event(SUBSCRIBED, Scope::Agent(org, agent_id), payload)
 }
 
 /// `feed.unsubscribed`; a `why` outside `WHY` is left out.
