@@ -2736,9 +2736,11 @@ pub async fn desktop_rows_upto<C: tokio_postgres::GenericClient + Sync>(c: &C, o
             "SELECT f.hub, f.hub_id, f.slug, f.name, f.picture_meta, f.newest_at, f.inspected_at, f.first_used_at,
                     f.gone_at IS NOT NULL,
                     EXISTS (SELECT 1 FROM ot.hub_feed_org_subs o WHERE o.feed_id = f.id AND o.state = 'on'),
-                    coalesce((SELECT jsonb_agg(jsonb_build_object('name', a.name, 'wake', s.wake) ORDER BY a.name)
+                    coalesce((SELECT jsonb_agg(jsonb_build_object('name', a.name, 'wake', s.wake, 'wake_on_reference', s.wake_on_reference,
+                                                          'references_only', s.references_only) ORDER BY a.name)
                                 FROM ot.hub_feed_agent_subs s JOIN ot.agents a ON a.id = s.agent_id
-                               WHERE s.feed_id = f.id AND s.ended_at IS NULL), '[]'::jsonb)
+                               WHERE s.feed_id = f.id AND s.ended_at IS NULL), '[]'::jsonb),
+                    f.org_references_only
                FROM ot.hub_feeds f
               WHERE f.org_id = $1
               ORDER BY f.last_at DESC, f.id
@@ -2771,6 +2773,9 @@ pub async fn desktop_rows_upto<C: tokio_postgres::GenericClient + Sync>(c: &C, o
                 "inspected_at": crate::util::iso_opt(r.get(6)),
                 "first_used_at": crate::util::iso_opt(Some(r.get(7))),
                 "gone": r.get::<_, bool>(8),
+                // K55 (interface 8.6): the org's value; each agent entry carries its own two values, and the desktop
+                // derives the effective one
+                "org_references_only": r.get::<_, bool>(11),
             })
         })
         .collect();
