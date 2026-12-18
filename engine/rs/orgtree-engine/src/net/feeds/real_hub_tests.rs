@@ -218,10 +218,24 @@ async fn hub_subscribers(hub: &RealHub, bob: &Account, us: &str) -> (usize, Valu
     (v["items"].as_array().map(|a| a.iter().filter(|i| i["from"] == json!(us)).count()).unwrap_or(0), v["count"].clone())
 }
 
-/// The scenario's feed as `bob` reads it on the hub: its posts.
+/// The scenario's feed as `bob` reads it on the hub: its posts. The hub's read needs an `Idempotency-Key` (K16),
+/// a new one for each read: a key used again gives back the first answer.
 #[nolog]
 async fn hub_posts(hub: &RealHub, bob: &Account) -> Vec<Value> {
-    let (s, v) = hub.call(&bob.auth, "POST", "/api/feeds/read", Some(json!({ "feed_id": SLUG, "limit": 64 }))).await;
+    static READS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let key = format!("bob-read-{}", READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
+    let resp = http()
+        .post(format!("{}/api/feeds/read", hub.url))
+        .header("X-Org-Auth", &bob.auth)
+        .header("Idempotency-Key", &key)
+        .json(&json!({ "hub_id": hub.hub_id, "feed_id": SLUG, "limit": 64 }))
+        .send()
+        .await
+        .unwrap_or_else(|e| panic!("POST /api/feeds/read: {e}{}", hub.logs()));
+    let s = resp.status().as_u16();
+    let text = resp.text().await.unwrap_or_default();
+    let v: Value = serde_json::from_str(&text).unwrap_or(Value::String(text));
+    println!("[hub] POST /api/feeds/read ({key}) as {} -> {s}, {} posts", bob.slug, v["posts"].as_array().map_or(0, Vec::len));
     assert_eq!(s, 200, "bob reads {SLUG}: {v}");
     v["posts"].as_array().cloned().unwrap_or_default()
 }
@@ -505,7 +519,7 @@ async fn step6(s: &Scene) -> (String, String, String) {
     let copy = fetched["path"].as_str().unwrap_or_else(|| panic!("no path: {fetched}")).to_string();
     assert_eq!(std::fs::read_to_string(&copy).unwrap(), content, "the fetched copy holds the file's bytes");
     let got = http()
-        .get(format!("{}/api/feeds/files/{file_id}?hub_id={}&feed_id={SLUG}", s.hub.url, s.hub.hub_id))
+        .get(format!("{}/api/feeds/files/{file_id}?hub_id={}&feed_id={SLUG}&post_id={file_post}", s.hub.url, s.hub.hub_id))
         .header("X-Org-Auth", &s.bob.auth)
         .send()
         .await
