@@ -626,12 +626,16 @@ mod tests {
         let all = cards(true);
         let card = all.iter().find(|c| c["name"] == "orgtree_feed").expect("orgtree_feed on the user endpoint");
         let props = &card["inputSchema"]["properties"];
-        assert_eq!(props["action"]["enum"], json!(["list", "read", "subscribers", "subscribe", "unsubscribe"]));
+        assert_eq!(props["action"]["enum"], json!(["list", "read", "subscribers", "subscribe", "unsubscribe", "org"]));
         let mut fields: Vec<&str> = props.as_object().unwrap().keys().map(String::as_str).collect();
         fields.sort();
-        assert_eq!(fields, ["action", "agent", "cursor", "feed", "limit", "q", "wake"]);
+        assert_eq!(fields, ["action", "agent", "cursor", "feed", "limit", "q", "references_only", "wake", "wake_on_reference"]);
         let d = card["description"].as_str().unwrap();
         assert!(d.contains("marks nothing") && d.contains("People post in Hubchat"), "{d}");
+        // the subscription flags (K55; lead m33311048a739 F): the org's value is set here and on the desktop only
+        assert!(d.contains("org (feed, references_only)") && d.contains("Agents can't change it."), "{d}");
+        assert_eq!(props["references_only"]["type"], "boolean");
+        assert_eq!(props["wake_on_reference"]["type"], "boolean");
         assert!(!cards(false).iter().any(|c| c["name"] == "orgtree_feed"), "feeds need an organization");
     }
 

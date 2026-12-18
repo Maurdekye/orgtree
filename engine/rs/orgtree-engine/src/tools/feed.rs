@@ -232,6 +232,21 @@ fn done(value: Value, lines: Vec<String>) -> Result<Done> {
     Done::text(text)
 }
 
+/// Who a mode phrase speaks to: the agent itself ("you", "your org") or the user about an agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Voice {
+    Agent,
+    User,
+}
+
+/// The effective mode in words (lead m33311048a739 B): `references_only` is the agent's own stored value,
+/// `org_references_only` the org's for the feed; the org's setting is named only when it is the reason.
+#[nolog]
+pub(crate) fn delivery_phrase(voice: Voice, wake: bool, wake_on_reference: bool, references_only: bool, org_references_only: bool) -> String {
+    let _ = (voice, wake, wake_on_reference, references_only, org_references_only);
+    String::new()
+}
+
 #[nolog]
 fn mode_word(m: &Mode) -> &'static str {
     match m {
@@ -795,6 +810,9 @@ mod fetch_copy_tests;
 
 #[cfg(test)]
 mod list_hubs_tests;
+
+#[cfg(test)]
+mod flags_tests;
 
 #[cfg(test)]
 mod post_tests {
