@@ -56,18 +56,20 @@ async fn names(engine: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef) -> (S
     (feed, agent)
 }
 
-/// After commit (`hub_feeds::subscribe`): the agent subscribed to the feed (wakeful or not).
+/// After commit (`hub_feeds::subscribed`): the agent subscribed to the feed, with its three stored choices and the
+/// org's value (K55, interface 8.8; the payload is C2's to word: today's `wake` only until then).
 #[logged]
-pub async fn subscribed(engine: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, wake: bool) {
+pub async fn subscribed(engine: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, c: &hub_feeds::Choices, org_references_only: bool) {
+    let _ = org_references_only;
     let (feed, agent) = names(engine, org, agent_id, f).await;
-    events::emit(engine, subscribed_event(org, agent_id, &agent, &feed, wake));
+    events::emit(engine, subscribed_event(org, agent_id, &agent, &feed, c.wake));
 }
 
-/// After commit: the agent, already subscribed, changed only its wake choice. It is told as `feed.subscribed` with
-/// the new `wake` (lead ruling mdb0eb853db36: three events, no fourth).
+/// After commit: the agent, already subscribed, changed one or more of its choices (was `wake_changed`). It is told
+/// as `feed.subscribed` (lead ruling mdb0eb853db36: three events, no fourth).
 #[logged]
-pub async fn wake_changed(engine: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, wake: bool) {
-    subscribed(engine, org, agent_id, f, wake).await;
+pub async fn choices_changed(engine: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, c: &hub_feeds::Choices, org_references_only: bool) {
+    subscribed(engine, org, agent_id, f, c, org_references_only).await;
 }
 
 /// After commit: the agent's subscription ended. `why`: "agent" (it unsubscribed itself), "user" (the desktop or

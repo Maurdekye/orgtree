@@ -734,25 +734,27 @@ pub async fn list(e: &Arc<Engine>, org: i64, agent_id: i64, a: ListArgs) -> Resu
     for (f, wf) in rows {
         let known = c
             .query_opt(
-                "SELECT f.id, coalesce(f.head, 0), f.picture_meta,
-                        (SELECT s.wake FROM ot.hub_feed_agent_subs s WHERE s.feed_id = f.id AND s.agent_id = $4 AND s.ended_at IS NULL)
-                   FROM ot.hub_feeds f WHERE f.org_id = $1 AND f.hub = $2 AND f.slug = $3",
+                "SELECT f.id, coalesce(f.head, 0), f.picture_meta, s.wake, s.wake_on_reference, s.references_only, f.org_references_only
+                   FROM ot.hub_feeds f
+                   LEFT JOIN ot.hub_feed_agent_subs s ON s.feed_id = f.id AND s.agent_id = $4 AND s.ended_at IS NULL
+                  WHERE f.org_id = $1 AND f.hub = $2 AND f.slug = $3",
                 &[&org, &f.hub, &f.slug, &agent_id],
             )
             .await?;
-        let (mode, unread, picture) = match known {
+        let (mode, unread, picture, choices, org_references_only) = match known {
             Some(r) => {
-                let mode = match r.get::<_, Option<bool>>(3) {
+                let choices = r.get::<_, Option<bool>>(3).map(|wake| Choices { wake, wake_on_reference: r.get(4), references_only: r.get(5) });
+                let mode = match choices.map(|c| c.wake) {
                     Some(true) => Mode::Wakeful,
                     Some(false) => Mode::Passive,
                     None => Mode::Off,
                 };
                 let picture = r.get::<_, Option<serde_json::Value>>(2).and_then(|v| serde_json::from_value::<PictureMeta>(v).ok());
-                (mode, pages::unread_total(&**c, r.get(0), agent_id, r.get(1)).await?, picture)
+                (mode, pages::unread_total(&**c, r.get(0), agent_id, r.get(1)).await?, picture, choices, r.get(6))
             }
-            None => (Mode::Off, Unread::Unavailable("not counted until the feed is read".into()), None),
+            None => (Mode::Off, Unread::Unavailable("not counted until the feed is read".into()), None, None, false),
         };
-        items.push(FeedItem { feed: f, name: wf.name, name_by: wf.name_by, name_at: wf.name_at, picture, mode, unread, choices: None, org_references_only: false });
+        items.push(FeedItem { feed: f, name: wf.name, name_by: wf.name_by, name_at: wf.name_at, picture, mode, unread, choices, org_references_only });
     }
     Ok(FeedList { items, next, hubs })
 }
@@ -1034,8 +1036,11 @@ pub(crate) fn post_from(p: &crate::net::feeds::WPost, ours: bool) -> Post {
     }
 }
 
-/// For an agent already subscribed it changes only the wake choice (`Subscribed::was`); `limit: Some(0)` returns no
-/// posts (the desktop and the user tools, which show none and so mark none read).
+/// For an agent already subscribed it changes only the choices given (`Subscribed::was`, `was_choices`); nothing
+/// changed tells nobody. A new subscription stores `wake` (default on), `wake_on_reference` (default on) and
+/// `references_only` (default the org's value at that moment); under a references-only org an agent that asks for
+/// all is stored off and `clamped()`, never refused (K55, interface 8.2). `limit: Some(0)` returns no posts (the
+/// desktop and the user tools, which show none and so mark none read).
 #[logged]
 pub async fn subscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor, agent_id: i64, f: &FeedRef, a: SubscribeArgs) -> Result<Subscribed> {
     // the desktop and the user tools act for the named agent, with that agent's own right (K31)
@@ -1043,24 +1048,38 @@ pub async fn subscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor
     require(e, org, agent_id, Need::Subscribe).await?;
     let o = open(e, org, f).await?;
     let limit = limit_of(a.limit, o.cap, true)?;
-    let (was, wake, joined) = {
+    let (was, choices, org_ro, joined) = {
         let mut c = e.db.get().await?;
         let tx = c.transaction().await?;
         let cur = tx
-            .query_opt("SELECT id, wake FROM ot.hub_feed_agent_subs WHERE feed_id = $1 AND agent_id = $2 AND ended_at IS NULL FOR UPDATE", &[&o.feed, &agent_id])
+            .query_opt(
+                "SELECT id, wake, wake_on_reference, references_only FROM ot.hub_feed_agent_subs WHERE feed_id = $1 AND agent_id = $2 AND ended_at IS NULL FOR UPDATE",
+                &[&o.feed, &agent_id],
+            )
             .await?;
+        let org_ro: bool = tx.query_one("SELECT org_references_only FROM ot.hub_feeds WHERE id = $1", &[&o.feed]).await?.get(0);
         if let Some(r) = cur {
-            let (id, old): (i64, bool) = (r.get(0), r.get(1));
-            let wake = a.wake.unwrap_or(old);
-            if wake != old {
-                tx.execute("UPDATE ot.hub_feed_agent_subs SET wake = $2 WHERE id = $1", &[&id, &wake]).await?;
+            let id: i64 = r.get(0);
+            let old = Choices { wake: r.get(1), wake_on_reference: r.get(2), references_only: r.get(3) };
+            let now = Choices {
+                wake: a.wake.unwrap_or(old.wake),
+                wake_on_reference: a.wake_on_reference.unwrap_or(old.wake_on_reference),
+                references_only: a.references_only.unwrap_or(old.references_only),
+            };
+            if now != old {
+                tx.execute(
+                    "UPDATE ot.hub_feed_agent_subs SET wake = $2, wake_on_reference = $3, references_only = $4 WHERE id = $1",
+                    &[&id, &now.wake, &now.wake_on_reference, &now.references_only],
+                )
+                .await?;
             }
             tx.commit().await?;
-            if wake != old {
+            if now != old {
                 changed(e, org);
-                crate::domain::hub_feed_events::wake_changed(e, org, agent_id, f, wake).await;
+                crate::domain::hub_feed_events::choices_changed(e, org, agent_id, f, &now, org_ro).await;
             }
-            let was = if old { Mode::Wakeful } else { Mode::Passive };
+            let was = if old.wake { Mode::Wakeful } else { Mode::Passive };
+            let wake = now.wake;
             let page = ReadPage {
                 posts: Vec::new(),
                 more: 0,
@@ -1072,10 +1091,13 @@ pub async fn subscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor
                 unread_cursor_why: None,
                 max_feed_history: o.cap,
             };
-            let choices = Choices { wake, wake_on_reference: true, references_only: false };
-            return Ok(Subscribed { page, wake, was, org_subscribed_now: false, choices, was_choices: None, org_references_only: false });
+            return Ok(Subscribed { page, wake, was, org_subscribed_now: false, choices: now, was_choices: Some(old), org_references_only: org_ro });
         }
-        let wake = a.wake.unwrap_or(true);
+        let choices = Choices {
+            wake: a.wake.unwrap_or(true),
+            wake_on_reference: a.wake_on_reference.unwrap_or(true),
+            references_only: a.references_only.unwrap_or(org_ro),
+        };
         // the starting point: a fresh H from resolve, even while the org already is subscribed (A4 "Orgtree"), or
         // the store's head when a delivery page committed above it meanwhile: under the org subscription's row lock
         // (the one a page's transaction holds), so no page can be between them (design 6.2, lead m3e995b728e92)
@@ -1083,8 +1105,8 @@ pub async fn subscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor
         let stored: i64 = tx.query_one("SELECT coalesce(head, 0) FROM ot.hub_feeds WHERE id = $1", &[&o.feed]).await?.get(0);
         let start = o.head.max(stored);
         tx.execute(
-            "INSERT INTO ot.hub_feed_agent_subs (org_id, feed_id, agent_id, wake, start) VALUES ($1, $2, $3, $4, $5)",
-            &[&org, &o.feed, &agent_id, &wake, &start],
+            "INSERT INTO ot.hub_feed_agent_subs (org_id, feed_id, agent_id, wake, start, wake_on_reference, references_only) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            &[&org, &o.feed, &agent_id, &choices.wake, &start, &choices.wake_on_reference, &choices.references_only],
         )
         .await?;
         // the org's one hub subscription: joined now, or kept on while it was about to leave
@@ -1096,10 +1118,11 @@ pub async fn subscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor
             tx.execute("UPDATE ot.hub_feed_org_subs SET state = 'on', key = NULL, changed_at = now() WHERE feed_id = $1 AND state = 'leaving'", &[&o.feed]).await?;
         }
         tx.commit().await?;
-        (Mode::Off, wake, joined)
+        (Mode::Off, choices, org_ro, joined)
     };
+    let wake = choices.wake;
     changed(e, org);
-    crate::domain::hub_feed_events::subscribed(e, org, agent_id, f, wake).await;
+    crate::domain::hub_feed_events::subscribed(e, org, agent_id, f, &choices, org_ro).await;
     if joined {
         if let Err(err) = crate::domain::hub_feed_intake::settle(e, org).await {
             tracing::warn!(org, feed = %f.slug, error = %format!("{err:#}"), "feeds: the org's subscription waits for the next pass");
@@ -1122,8 +1145,7 @@ pub async fn subscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor
     page.newer_unread = None;
     page.unread_cursor = None;
     page.unread_cursor_why = None;
-    let choices = Choices { wake, wake_on_reference: true, references_only: false };
-    Ok(Subscribed { page, wake, was, org_subscribed_now: joined, choices, was_choices: None, org_references_only: false })
+    Ok(Subscribed { page, wake, was, org_subscribed_now: joined, choices, was_choices: None, org_references_only: org_ro })
 }
 
 #[logged]
