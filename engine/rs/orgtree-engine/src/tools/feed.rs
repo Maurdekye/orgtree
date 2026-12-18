@@ -265,6 +265,28 @@ pub(crate) fn delivery_phrase(voice: Voice, wake: bool, wake_on_reference: bool,
     out
 }
 
+/// A subscription's flags as `list`, the subscribe result and the user tools carry them (lead m33311048a739
+/// question 1 (a)): the agent's own stored values, the org's, and the effective mode in words.
+#[nolog]
+pub(crate) fn flags_json(voice: Voice, c: &feeds::Choices, org_references_only: bool) -> Value {
+    let _ = (voice, c, org_references_only);
+    Value::Null
+}
+
+/// The subscribe result's first line (lead m33311048a739 C). `asked_all`: this call gave `references_only=false`.
+#[nolog]
+pub(crate) fn subscribe_said(was: &Mode, was_choices: Option<feeds::Choices>, now: feeds::Choices, org_references_only: bool, asked_all: bool) -> String {
+    let _ = (was, was_choices, now, org_references_only, asked_all);
+    String::new()
+}
+
+/// The user's `org` action in one sentence (lead m33311048a739 F): `affected` agents' delivery changed.
+#[nolog]
+pub(crate) fn org_said(feed: &str, was: bool, now: bool, affected: usize) -> String {
+    let _ = (feed, was, now, affected);
+    String::new()
+}
+
 #[nolog]
 fn mode_word(m: &Mode) -> &'static str {
     match m {
