@@ -856,41 +856,13 @@ async fn unmarked(w: &World, agent: &str, rows: &[i64]) -> i64 {
     .get(0)
 }
 
-/// The agent reads the scenario's feed page by page, from the newest post down to the oldest (at most 20 pages of
-/// 256), so that the org's copy covers the whole feed and the agent has read everything in it.
-#[nolog]
-async fn read_to_bottom(s: &Scene, who: &Caller) {
-    let mut cursor: Option<String> = None;
-    for _ in 0..20 {
-        let mut args = json!({ "action": "read", "feed": s.feed, "limit": 256 });
-        if let Some(c) = &cursor {
-            args["cursor"] = json!(c);
-        }
-        let page = s.tool(who, "orgtree_feed", args).await;
-        let more = page["more"].as_i64().unwrap_or_else(|| panic!("{}'s read page has no number of older posts: {page}", who.name));
-        if more == 0 {
-            return;
-        }
-        cursor = Some(page["before_cursor"].as_str().unwrap_or_else(|| panic!("{} older posts but no before_cursor: {page}", more)).to_owned());
-    }
-    panic!("{} did not reach the bottom of {} in 20 pages", who.name, s.feed);
-}
-
-/// The agent's unread number of the scenario's feed as `list` gives it, asked again while it is not known yet ("the
-/// unread count is not known yet"), for up to 30 s; the caller first makes the org's copy cover the feed.
+/// The agent's unread number of the scenario's feed as `list` gives it, asked once: it must be known at once.
 #[nolog]
 async fn unread_of(s: &Scene, who: &Caller) -> i64 {
-    let began = Instant::now();
-    loop {
-        let l = s.tool(who, "orgtree_feed", json!({ "action": "list" })).await;
-        let row = l["feeds"].as_array().and_then(|fs| fs.iter().find(|f| f["feed"] == json!(s.feed))).cloned();
-        let row = row.unwrap_or_else(|| panic!("{} is not in {}'s list: {l}", s.feed, who.name));
-        if let Some(n) = row["unread"].as_i64() {
-            return n;
-        }
-        assert!(began.elapsed() < Duration::from_secs(30), "{}'s unread number is still not known after 30 s: {l}", who.name);
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
+    let l = s.tool(who, "orgtree_feed", json!({ "action": "list" })).await;
+    let row = l["feeds"].as_array().and_then(|fs| fs.iter().find(|f| f["feed"] == json!(s.feed))).cloned();
+    let row = row.unwrap_or_else(|| panic!("{} is not in {}'s list: {l}", s.feed, who.name));
+    row["unread"].as_i64().unwrap_or_else(|| panic!("{}'s unread number is not known: {l}", who.name))
 }
 
 /// 10. (K55) a quiet subscription that a mention of the org still wakes: a plain post makes a quiet digest; then
@@ -997,9 +969,6 @@ async fn step12(s: &Scene) {
         text.contains("Subscribed, references only: posts reach you only with a post that mentions your org or replies to one of its posts; that post brings the ones held before it, and it wakes you."),
         "{text}"
     );
-    // `list` counts only what the org's copy of the feed covers down to its oldest post, and fetches nothing; after
-    // a subscribe with limit 0 that copy may not reach the bottom, so boss first reads the feed down to it.
-    read_to_bottom(s, &boss).await;
     let u0 = unread_of(s, &boss).await;
     let (a, a_row) = bob_says(s, "bob-12a", "Plain post A", None).await;
     let (b, b_row) = bob_says(s, "bob-12b", "Plain post B", None).await;
@@ -1010,12 +979,11 @@ async fn step12(s: &Scene) {
     digest_with(s, "front", &b).await;
     assert_eq!(row_of(w, b_row, "front").await.map(|r| (r.wake, r.held)), Some((false, false)), "front is on all posts");
     assert!(feed_mail_with(w, "boss", &a).await.is_none() && feed_mail_with(w, "boss", &b).await.is_none(), "no digest brings boss a held post");
-    // A and B wait unread, and list marks nothing. list can't count them now: delivered posts don't extend the org's
-    // copy's coverage, so its unread number is unknown again until a read; the read marks are asked directly.
-    let l = s.tool(&boss, "orgtree_feed", json!({ "action": "list" })).await;
-    assert!(l["feeds"].as_array().is_some_and(|fs| fs.iter().any(|f| f["feed"] == json!(s.feed))), "{l}");
-    assert_eq!(u0, 0, "boss read the whole feed before A and B");
-    assert_eq!(unmarked(w, "boss", &[a_row, b_row]).await, 2, "A and B wait unread (list marks nothing)");
+    // A and B wait unread, and list marks nothing: delivered posts keep the org's copy covering the feed, so list's
+    // number is exact at once (ticket feeds-an-agent-s-unread-count-of-a-subscribed-fe); the read marks say the same
+    let u1 = unread_of(s, &boss).await;
+    assert_eq!(u1, u0 + 2, "A and B wait unread (list marks nothing)");
+    assert_eq!(unmarked(w, "boss", &[a_row, b_row]).await, 2, "boss has no read mark on A or B");
 
     // point 5: boss reads B alone (a page of one, the newest)
     let page = s.tool(&boss, "orgtree_feed", json!({ "action": "read", "feed": s.feed, "limit": 1 })).await;
