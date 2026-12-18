@@ -11,7 +11,12 @@ Changing the account of a usage-limit frozen live agent no longer refuses with `
 
 [decided: USER 2026-12-13 m6bbb06244062 ("attempting to swithc a frozen agent's account should act like a continue_on rather than be denied"); verified: `runtime/freeze.rs`, `domain/{ops,undo}.rs`, `canvas/{modals,deskmodel}.tsx`, `api.ts`, `types.ts`, `tests/frozen-account-switch.test.tsx`]
 
-## Gemini Carbon shown alongside Neon (2026-12-13, 4.11.2)
+## Gemini Carbon permanently legacy, like Argon (2026-12-18, 4.14.0)
+
+Gemini 4 Carbon is permanently a legacy model, the way Argon became one in 4.8.1. The engine catalog marks it `legacy: true` (still `conditional`), so `orgtree_list_tiers` and the staffing options leave it out while its Antigravity row stays in the providers payload as the desktop's evidence it can run. The desktop adds `carbon` to `OPT_IN_LEGACY_TIERS` (no successor rule), so every hire, switch, rehire and settings list shows it only with **Show legacy models** on, marked legacy, and `legacyWithoutHarness` hides it from the greyed tokens when Antigravity cannot hire. The toggle label is `Show legacy models (Gemini Pro, Gemini Flash, Gemini Argon, Gemini Carbon)`. The built-in devteam (antigravity) implementer moves from Carbon to Neon (seat 3); the Carbon text's digest is in `SHIPPED_EARLIER`, so an unedited seeded copy refreshes. A saved template seat on Carbon shows "carbon is a legacy model and is no longer offered", or takes its own fallback with that reason. Seats already on Carbon keep running with their letter, colour and seat. Quick chat never defaulted to Carbon. Supersedes the 4.11.2 section below.
+[decided: USER 2026-12-18 13:55:18Z m4d51625d1e65 ("mark carbon as legacy again, fully this time, like argon"); verified: `providers/catalog.rs`, `providers/mod.rs` and `domain/templates.rs` tests, `canvas/shared.ts`, `canvas/accounts.tsx`, `tests/{argonlegacy,legacyhidden}.test.tsx`]
+
+## Gemini Carbon shown alongside Neon (2026-12-13, 4.11.2; superseded 2026-12-18)
 
 Gemini 4 Carbon is no longer hidden behind **Show legacy models** while Gemini 4 Neon is offered. `carbon` is removed from `SUCCEEDED_LEGACY_TIERS` in `apps/desktop/renderer/src/canvas/shared.ts` (leaving the `SUCCEEDED_LEGACY_TIERS` mechanism intact and `OPT_IN_LEGACY_TIERS = ['pro', 'flash', 'argon']` unchanged), and `ShowLegacyModelsToggle` in `apps/desktop/renderer/src/canvas/accounts.tsx` now uses the fixed label `Show legacy models (Gemini Pro, Gemini Flash, Gemini Argon)`. Whenever Antigravity lists both Neon and Carbon, both appear together as current models across hire chips, HireSheet, context menus, Quick chat, agent settings model switch, lineage rehire and App settings model lists regardless of the legacy toggle. Supersedes the Carbon-under-Neon half of USER 2026-11-19 `me5cc210883ca`.
 [decided: USER 2026-12-13 m07b40268a72a ("also stop hiding carbon when neon is available, show both together"); verified: `canvas/shared.ts`, `canvas/accounts.tsx`, `tests/{argonlegacy,neon,quickchat}.test.tsx`]
@@ -123,7 +128,7 @@ Latest resolves to version 4, and version 4 may be pinned. Neon offers low,
 medium, high and xhigh like Hydrogen. Antigravity's acceptance of Neon's
 effort levels is inferred from Hydrogen's mapping.
 Gemini 4 Argon shows only with **Show legacy models** on, marked legacy.
-Gemini 4 Carbon remains a current model shown alongside Neon (USER 2026-12-13 m07b40268a72a, superseding the 2026-11-19 Carbon-under-Neon rule). A legacy model whose provider is not signed in or not enabled is hidden from the hire tokens, not greyed, even with this setting on.
+Gemini 4 Carbon is permanently legacy like Argon (USER 2026-12-18 m4d51625d1e65, superseding 2026-12-13 m07b40268a72a). A legacy model whose provider is not signed in or not enabled is hidden from the hire tokens, not greyed, even with this setting on.
 Its tier colour is neon-sign red-orange `#ff3a1f`, on all six tier surfaces.
 
 When adding a Gemini tier, offer low, medium, high and xhigh using Hydrogen's
@@ -175,10 +180,11 @@ at most five attempts, then the failure is reported once. Claude, gateways and M
   name. A saved template with a Flash seat has that seat blocked until a current model is picked, as one with a Gemini
   Pro seat always had. [decided: user 2026-11-13 md16909f83245 "Now"; verified: `providers/catalog.rs`,
   `domain/staffing/menu_availability_tests.rs`, `domain/templates.rs` tests]
-  Gemini 4 Argon is a legacy model: it shows only with this setting on, marked legacy. Gemini 4 Carbon remains a current model alongside Neon (USER 2026-12-13 m07b40268a72a). A legacy model whose provider is not signed in or not enabled is hidden from the hire tokens, not greyed, even with this setting on.
-- **The built-in Antigravity team** is Hydrogen for the coordinator, redteam and curator and Carbon for the
-  implementer; Quick chat starts on Hydrogen. Carbon is conditional: where agy does not list it only the implementer
-  blocks until another model is picked. [decided: user 2026-11-13 mb720ed1d4d06; verified:
+  Gemini 4 Argon and Gemini 4 Carbon are legacy models: they show only with this setting on, marked legacy (Carbon since USER 2026-12-18 m4d51625d1e65). A legacy model whose provider is not signed in or not enabled is hidden from the hire tokens, not greyed, even with this setting on.
+- **The built-in Antigravity team** is Hydrogen for the coordinator, redteam and curator and Neon for the
+  implementer (Carbon until USER 2026-12-18 m4d51625d1e65 made it legacy); Quick chat starts on Hydrogen. Neon is
+  conditional: where agy does not list it only the implementer blocks until another model is picked. [decided: user
+  2026-11-13 mb720ed1d4d06, 2026-12-18 m4d51625d1e65; verified:
   `engine/docs/templates/devteam-antigravity.json`, `domain/templates.rs` tests]
 - **Fable in the built-in teams.** devteam (claude): the implementer is Fable (was Opus); coordinator, redteam and
   curator are unchanged, and the template names no effort, as before. Heavy dev shop: one more developer,
@@ -262,7 +268,7 @@ legacy tier is marked legacy); coordinator 2026-10-26 (fix in 4.5.0); verified:
 `canvas/agentmenu.tsx`, `canvas/shared.ts`, `providers/mod.rs`,
 `domain/staffing.rs`]
 
-Gemini 4 Argon is a legacy model: it shows only with this setting on, marked legacy. Gemini 4 Carbon remains a current model alongside Neon (USER 2026-12-13 m07b40268a72a). A legacy model whose provider is not signed in or not enabled is hidden from the hire tokens, not greyed, even with this setting on.
+Gemini 4 Argon and Gemini 4 Carbon are legacy models: they show only with this setting on, marked legacy (Carbon since USER 2026-12-18 m4d51625d1e65). A legacy model whose provider is not signed in or not enabled is hidden from the hire tokens, not greyed, even with this setting on.
 
 ## GPT-6.1 Terra (2026-10-26)
 
@@ -285,7 +291,7 @@ ruling. [decided: user 2026-10-26 18:19Z "get 4.4.6 out with this", "make sure
 to take terra out of the legacy models checkbox"; verified: `providers/catalog.rs`,
 `runtime/actor.rs`, `canvas/shared.ts`, `canvas/accounts.tsx`]
 
-Gemini 4 Argon is a legacy model: it shows only with this setting on, marked legacy. Gemini 4 Carbon remains a current model alongside Neon (USER 2026-12-13 m07b40268a72a). A legacy model whose provider is not signed in or not enabled is hidden from the hire tokens, not greyed, even with this setting on.
+Gemini 4 Argon and Gemini 4 Carbon are legacy models: they show only with this setting on, marked legacy (Carbon since USER 2026-12-18 m4d51625d1e65). A legacy model whose provider is not signed in or not enabled is hidden from the hire tokens, not greyed, even with this setting on.
 
 ## Native limit fallback (2026-10-24)
 

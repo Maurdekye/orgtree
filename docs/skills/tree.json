@@ -7341,7 +7341,7 @@
    "ui_labels": [
     {
      "file": "apps/desktop/renderer/src/canvas/accounts.tsx",
-     "label": "Show legacy models (Gemini Pro, Gemini Flash, Gemini Argon)"
+     "label": "Show legacy models (Gemini Pro, Gemini Flash, Gemini Argon, Gemini Carbon)"
     }
    ],
    "key_sources": [
