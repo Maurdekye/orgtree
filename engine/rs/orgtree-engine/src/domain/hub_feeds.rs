@@ -829,7 +829,7 @@ pub(crate) async fn open(e: &Arc<Engine>, org: i64, f: &FeedRef) -> Result<Opene
         )
         .await?;
     drop(c);
-    picture_owed(e, org, f, &hd).await;
+    crate::util::boxed(|| picture_owed(e, org, f, &hd)).await;
     let cap = crate::net::feeds::cap(e, org, &f.hub).unwrap_or(DEFAULT_CAP);
     Ok(Opened { h, feed: row.get(0), head: hd.head as i64, gen: row.get(1), cap })
 }
@@ -963,7 +963,7 @@ pub async fn view(e: &Arc<Engine>, org: i64, f: &FeedRef, cursor: Option<String>
             before_cursor: page.before_cursor.map(|c| format!("h.{c}")),
         });
     };
-    picture_owed(e, org, f, &hd).await;
+    crate::util::boxed(|| picture_owed(e, org, f, &hd)).await;
     let c = e.db.get().await?;
     let gen: i64 = c.query_one("SELECT scope_gen FROM ot.hub_feeds WHERE id = $1", &[&feed]).await?.get(0);
     let before = match &cursor {

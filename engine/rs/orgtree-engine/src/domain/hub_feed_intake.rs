@@ -696,7 +696,7 @@ pub(crate) async fn refresh(e: &std::sync::Arc<Engine>, org: i64, h: &feeds::Hub
     if let Some(hd) = feeds::resolve(e, org, h, slug).await? {
         remember(&**e.db.get().await?, feed, &hd).await?;
         let f = hub_feeds::FeedRef { hub: h.hub.clone(), hub_id: h.hub_id.clone(), slug: slug.to_string() };
-        hub_feeds::picture_owed(e, org, &f, &hd).await;
+        crate::util::boxed(|| hub_feeds::picture_owed(e, org, &f, &hd)).await;
     }
     Ok(())
 }
