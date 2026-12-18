@@ -28,7 +28,7 @@ fn lanes(engine: &Engine, org: &str) -> BTreeMap<String, Lane> {
         let key = match p {
             "claude" => crate::usage::claude_key(None),
             "openai" => crate::usage::codex_key(None),
-            _ => "agy".into(),
+            _ => crate::usage::agy_key(None),
         };
         out.insert(
             id.clone(),
@@ -68,7 +68,8 @@ fn lanes(engine: &Engine, org: &str) -> BTreeMap<String, Lane> {
             match a.provider.as_str() {
                 "claude" => crate::usage::claude_key(a.config_dir.as_deref()),
                 "openai" => crate::usage::codex_key(a.config_dir.as_deref()),
-                "google" => "agy".into(),
+                // a profile reads its own cache, never google/primary's
+                "google" => crate::usage::agy_key(Some(a)),
                 "muse" => crate::usage::muse_key(a.config_dir.as_deref()),
                 _ => format!("unsupported:{}", a.id),
             }
@@ -221,21 +222,8 @@ fn row(
 /// inspection grant is needed for the usage already in every turn envelope.
 #[nolog]
 pub(crate) fn watchdog_rows(engine: &Engine, org: &str) -> Vec<Value> {
-    lanes(engine,org).values().map(|l| {
-        let mut projected=row(engine,l,"",&Selection::default(),auth_required(engine,l));
-        // Registered Google profiles have their own cache; never borrow Primary.
-        if let Some(a)=l.account.as_ref().filter(|a|a.provider=="google" && !a.ambient && a.config_dir.as_deref().is_some_and(|s|!s.is_empty())) {
-            let mut reading=engine.usage.snapshot_selected(&format!("agy:{}",a.id),Utc::now(),&Selection::default());
-            let reg_auth = if crate::usage::account_signed_out(Some(a)) {
-                Some(true)
-            } else {
-                engine.usage.cached_reauth_required(&format!("agy:{}",a.id))
-            };
-            crate::usage::query::overlay_auth(&mut reading, reg_auth);
-            if let Some(o)=reading.as_object(){for (k,v) in o{projected[k]=v.clone();}}
-        }
-        projected
-    }).collect()
+    // a registered Google profile's lane already reads its own cache (`usage::agy_key`)
+    lanes(engine,org).values().map(|l| row(engine,l,"",&Selection::default(),auth_required(engine,l))).collect()
 }
 
 #[logged]

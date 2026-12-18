@@ -193,6 +193,17 @@ fn agy_spends(tier: &str, group: &str) -> bool {
 /// The cached reading of one login (never a fetch): `None` is the
 /// provider's own sign-in, a row its folder's; an API key has none.
 #[nolog]
+/// The usage cache key of an Antigravity login, the same physical-login rule as `agy_auth::login_of` and
+/// `antigravity_account`: a registered profile with its own folder reads `agy:<id>`; the user's own sign-in
+/// (no account, an ambient row, or a row without a folder) reads `agy`. The one rule for admission, the usage
+/// board and orgtree_usage, so a profile never shows google/primary's windows (report 2026-12-18 m14e209f8eca2).
+#[nolog]
+pub fn agy_key(account: Option<&crate::accounts::AccountInfo>) -> String {
+    account.filter(|a| !a.ambient)
+        .filter(|a| a.config_dir.as_deref().is_some_and(|d| !d.trim().is_empty()))
+        .map(|a| format!("agy:{}", a.id)).unwrap_or_else(|| "agy".to_owned())
+}
+
 fn reading_of(engine: &Engine, provider: &str, account: Option<&crate::accounts::AccountInfo>) -> Option<Value> {
     use crate::providers::catalog;
     // an OpenRouter key's reading is its credit standing, by its id (`None`
@@ -213,9 +224,7 @@ fn reading_of(engine: &Engine, provider: &str, account: Option<&crate::accounts:
         catalog::OPENAI => codex_key(folder),
         // Match agy_auth::login_of and antigravity_account: a profile's
         // admission/balancing evidence belongs to its id, never Primary.
-        catalog::GOOGLE => account.filter(|a| !a.ambient)
-            .filter(|a| a.config_dir.as_deref().is_some_and(|d| !d.trim().is_empty()))
-            .map(|a| format!("agy:{}", a.id)).unwrap_or_else(|| "agy".to_owned()),
+        catalog::GOOGLE => agy_key(account),
         catalog::MUSE => muse_key(folder),
         _ => return None,
     };
@@ -243,9 +252,7 @@ fn freeze_cached(usage: &Usage, provider: &str, account: Option<&crate::accounts
         catalog::OPENAI => codex_key(folder),
         // Same physical-login rule as agy_auth::login_of and
         // antigravity_account: ambient/missing-folder rows use Primary.
-        catalog::GOOGLE => account.filter(|a| !a.ambient)
-            .filter(|a| a.config_dir.as_deref().is_some_and(|d| !d.trim().is_empty()))
-            .map(|a| format!("agy:{}", a.id)).unwrap_or_else(|| "agy".to_owned()),
+        catalog::GOOGLE => agy_key(account),
         catalog::MUSE => muse_key(folder),
         _ => return None,
     };
@@ -3076,7 +3083,11 @@ fn turn_board_parts(engine: &Engine, provider: &str, account: Option<&str>, tier
     for a in registered.iter().filter(|a| a.provider == "openai" && !a.is_apikey() && !crate::accounts::is_ambient(a)) {
         lanes.push((a.id.clone(), "openai", codex_key(a.config_dir.as_deref()), a.email.clone()));
     }
-    lanes.push(("google/primary".into(), "google", "agy".into(), None));
+    lanes.push(("google/primary".into(), "google", agy_key(None), None));
+    // each registered Antigravity profile is its own lane, read from its own cache (`agy_key`)
+    for a in registered.iter().filter(|a| a.provider == "google" && !a.is_apikey() && !crate::accounts::is_ambient(a)) {
+        lanes.push((a.id.clone(), "google", agy_key(Some(a)), a.email.clone()));
+    }
     if engine.providers.state.load().muse.installed || pin.get(&muse_key(None)).is_some() {
         lanes.push(("muse/primary".into(), "muse", muse_key(None), None));
     }
