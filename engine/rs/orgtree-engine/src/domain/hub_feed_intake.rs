@@ -703,3 +703,5 @@ pub(crate) mod tests;
 mod drain_tests;
 #[cfg(test)]
 mod settle_tests;
+#[cfg(test)]
+mod picture_tests;
