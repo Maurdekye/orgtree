@@ -137,3 +137,52 @@ async fn the_starting_point_skips_nothing() {
     subscribe(&w.e, w.org, &Actor::User, plain, &f, SubscribeArgs { limit: Some(0), ..SubscribeArgs::default() }).await.unwrap();
     assert_eq!(start(&w.c, plain).await, 12, "no page can have missed it: its start is the store's head");
 }
+
+/// Ticket feeds-an-agent-s-unread-count-of-a-subscribed-fe (lead m1d7ceb168a73, "subscribe fill"): a subscribe reads
+/// the org's copy of the feed down to its oldest post also with `limit: 0`, after the org's subscription is taken and
+/// best-effort, so the agent's unread number is known at once; a second subscriber finds it covered and reads nothing.
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_subscribe_without_a_page_still_reads_the_history_to_the_bottom() {
+    let w = rights_tests::world(json!({ "org_inbox_multi_holder": true })).await;
+    w.grant("front", "@extern").await;
+    w.grant("plain", "@extern").await;
+    let state = Arc::new(Mutex::new(json!({ "mode": "off", "listed": false, "rev": "1" })));
+    let st = state.clone();
+    let hub = fake_hub::start(Arc::new(move |method: &str, path: &str, _b: &Value| match (method, path) {
+        ("GET", p) if p.starts_with("/api/feeds/resolve") => (200, json!({ "feed": { "id": "build", "state": st.lock().unwrap().clone() }, "head": "10", "changes": "M1" })),
+        ("POST", "/api/feeds/read") => (200, json!({ "posts": (1..=10).map(wpost).collect::<Vec<_>>(), "more": "0", "more_unread": "0" })),
+        ("POST", "/api/feeds/subscribe") => {
+            *st.lock().unwrap() = json!({ "mode": "subscribe", "listed": true, "rev": "2", "start": "10" });
+            (200, json!({ "posts": [], "more": "0", "more_unread": "0" }))
+        }
+        ("POST", "/api/feeds/delivery") => (200, json!({ "changes": [], "cursor": "M2", "more": false })),
+        _ => (404, json!({ "code": "feed_not_found", "detail": "no route" })),
+    }))
+    .await;
+    fake_hub::connect(&w.e, w.org, "h1", &hub.url, "us.9");
+    let f = FeedRef { hub: "h1".into(), hub_id: fake_hub::HUB_ID.into(), slug: "build".into() };
+    let (front, plain) = (w.ids["front"], w.ids["plain"]);
+    let paths = || hub.asked.lock().unwrap().iter().map(|a| a.1.clone()).filter(|p| p == "/api/feeds/read" || p == "/api/feeds/subscribe").collect::<Vec<String>>();
+
+    let s = subscribe(&w.e, w.org, &Actor::Agent { id: front, name: "front".into() }, front, &f, SubscribeArgs { limit: Some(0), ..SubscribeArgs::default() }).await.unwrap();
+    assert!(s.page.posts.is_empty(), "the answer is as before: no page");
+    assert_eq!(paths(), vec!["/api/feeds/subscribe", "/api/feeds/read"], "one read, after the org's subscription is taken");
+    let feed: i64 = w.c.query_one("SELECT id FROM ot.hub_feeds WHERE slug = 'build'", &[]).await.unwrap().get(0);
+    let cover: Vec<(i64, i64, Option<i64>)> = w
+        .c
+        .query("SELECT lo, hi, below_more FROM ot.hub_feed_coverage WHERE feed_id = $1", &[&feed])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect();
+    assert_eq!(cover, vec![(1, 10, Some(0))], "the org's copy reaches the bottom");
+    assert_eq!(pages::unread_total(&w.c, feed, front, 10).await.unwrap(), Unread::Exact(10), "known at once, nothing marked read");
+
+    // a second subscriber: already covered, no read
+    subscribe(&w.e, w.org, &Actor::User, plain, &f, SubscribeArgs { limit: Some(0), ..SubscribeArgs::default() }).await.unwrap();
+    assert_eq!(paths().len(), 2);
+    assert_eq!(pages::unread_total(&w.c, feed, plain, 10).await.unwrap(), Unread::Exact(10));
+}
