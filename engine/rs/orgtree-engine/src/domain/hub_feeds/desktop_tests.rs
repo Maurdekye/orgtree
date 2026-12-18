@@ -67,6 +67,10 @@ async fn the_desktop_sees_each_used_feed_with_its_subscribers_and_sort_inputs() 
         .await
         .unwrap();
 
+    // K55 (interface 8.6): a2 limits itself to references on build; the user limited quiet for the org
+    c.execute("UPDATE ot.hub_feed_agent_subs SET references_only = true WHERE feed_id = $1 AND agent_id = $2 AND ended_at IS NULL", &[&build, &a2]).await.unwrap();
+    c.execute("UPDATE ot.hub_feeds SET org_references_only = true WHERE id = $1", &[&quiet]).await.unwrap();
+
     let rows = desktop_rows(&c, org, &[hub.to_string()]).await.unwrap();
     let rows = rows.as_array().expect("an array");
     let slugs: Vec<&str> = rows.iter().map(|r| r["slug"].as_str().unwrap()).collect();
@@ -78,7 +82,15 @@ async fn the_desktop_sees_each_used_feed_with_its_subscribers_and_sort_inputs() 
     assert_eq!(b["name"], "Build updates");
     assert_eq!(b["subscribed"], 2);
     assert_eq!(b["wakeful"], 1);
-    assert_eq!(b["agents"], json!([{ "name": "a1", "wake": true }, { "name": "a2", "wake": false }]));
+    assert_eq!(
+        b["agents"],
+        json!([
+            { "name": "a1", "wake": true, "wake_on_reference": true, "references_only": false },
+            { "name": "a2", "wake": false, "wake_on_reference": true, "references_only": true }
+        ]),
+        "each agent's own stored values; the desktop derives the effective one"
+    );
+    assert_eq!((b["org_references_only"].clone(), rows[1]["org_references_only"].clone()), (json!(false), json!(true)));
     assert_eq!(b["org_subscribed"], true);
     assert_eq!(b["newest_at"], "2026-12-17T11:10:00.000Z");
     assert_eq!(b["inspected_at"], "2026-12-17T11:00:00.000Z");
