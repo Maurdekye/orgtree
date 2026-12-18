@@ -249,16 +249,17 @@ async fn a_page_without_a_post_claims_nothing() {
 #[tokio::test]
 #[ignore = "needs the isolated orginbox_queue_fixture database"]
 #[nolog]
-async fn the_send_claims_the_orgs_own_post_right_above_the_covered_top() {
+async fn the_send_never_claims_the_orgs_own_post_its_page_does() {
     let mut w = world(json!({ "org_inbox_multi_holder": true })).await;
     let f = read_to_bottom(&mut w).await;
+    // coverage only covers posts stored in the hub's own form; the send's copy from its receipt is not (no files, no
+    // body_bytes, no reactions), so a covered copy would be served to a read instead of the hub's post
     sent(&mut w, f, 11).await;
-    assert_eq!(cover(&w, f).await, vec![(1, 11, Some(0))], "covered at once, before its page");
-    assert_eq!(unread(&w, f, "front").await, Unread::Exact(1));
-    // 12 not yet delivered: a post above the gap changes nothing
-    sent(&mut w, f, 13).await;
-    assert_eq!((cover(&w, f).await, head(&w, f).await), (vec![(1, 11, Some(0))], 13));
+    assert_eq!((cover(&w, f).await, head(&w, f).await), (vec![(1, 10, Some(0))], 11), "right above the covered top, still not covered");
     assert!(matches!(unread(&w, f, "front").await, Unread::Unavailable(_)));
+    page(&mut w, f, &[post(11, US, None)], &[]).await;
+    assert_eq!(cover(&w, f).await, vec![(1, 11, Some(0))], "its page claims it");
+    assert_eq!(unread(&w, f, "front").await, Unread::Exact(1));
 }
 
 #[tokio::test]
