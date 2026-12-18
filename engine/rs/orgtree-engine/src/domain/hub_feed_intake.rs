@@ -84,6 +84,17 @@ pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: 
     // the org's own limit for the feed (K55 org level), on its permanent row
     let org_ro: bool = tx.query_one("SELECT org_references_only FROM ot.hub_feeds WHERE id = $1", &[&feed]).await?.get(0);
     let org_on = tx.query_opt("SELECT 1 FROM ot.hub_feed_org_subs WHERE feed_id = $1 AND state = 'on'", &[&feed]).await?.is_some();
+    // the delivery's claim (pages::claim): the head and the org subscription's start as found before the page, read
+    // under the feed row's lock that the page's first stored post would take (the same order), and the lowest and
+    // highest seq of its posts
+    let found: Option<(i64, i64)> = tx
+        .query_opt(
+            "SELECT coalesce(f.head, 0), coalesce(o.start, 0) FROM ot.hub_feeds f JOIN ot.hub_feed_org_subs o ON o.feed_id = f.id AND o.state = 'on' WHERE f.id = $1 FOR UPDATE OF f",
+            &[&feed],
+        )
+        .await?
+        .map(|r| (r.get(0), r.get(1)));
+    let mut seqs: Option<(i64, i64)> = None;
     // the page's withdrawn posts, and the agents that got a held row (K55 point 13)
     let mut removed: Vec<String> = Vec::new();
     let mut trim: Vec<i64> = Vec::new();
@@ -92,6 +103,8 @@ pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: 
             WChange::Post(p) => {
                 let ours = p.from == cx.addr;
                 let row = store_post(tx, feed, p, ours).await?;
+                let s = p.seq as i64;
+                seqs = Some(seqs.map_or((s, s), |(lo, hi)| (lo.min(s), hi.max(s))));
                 let writer: Option<i64> = if ours {
                     tx.query_opt("SELECT agent_id FROM ot.hub_feed_sent WHERE feed_id = $1 AND post_id = $2 ORDER BY id LIMIT 1", &[&feed, &p.id])
                         .await?
@@ -156,6 +169,15 @@ pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: 
                 out.meta = true;
             }
         }
+    }
+    // an unreadable item's known seq moves the head, so no later page finds it in a range; the claim comes before
+    // `uncover`, which cuts it out of this one. One with no seq could be anywhere: its page claims nothing, and
+    // `uncover` drops every range, so nothing is raised until a read from the top makes a range again.
+    if let Some(s) = lost.iter().filter_map(|u| u.seq).max() {
+        tx.execute("UPDATE ot.hub_feeds SET head = greatest(coalesce(head, 0), $2) WHERE id = $1", &[&feed, &(s as i64)]).await?;
+    }
+    if let Some((lo, hi)) = seqs.filter(|_| lost.iter().all(|u| u.seq.is_some())) {
+        hub_feeds::pages::claim(tx, feed, lo, hi, found).await?;
     }
     withdraw(tx, cx.org, feed, &removed, &trim).await?;
     if !lost.is_empty() {
@@ -227,7 +249,10 @@ async fn feed_ref(tx: &tokio_postgres::Transaction<'_>, feed: i64) -> Result<hub
 /// The org's own post as `send` stores it, in the send's transaction (which holds the feed row's lock).
 #[logged]
 pub(crate) async fn store_sent(tx: &tokio_postgres::Transaction<'_>, feed: i64, p: &WPost) -> Result<i64> {
-    store_post(tx, feed, p, true).await
+    let row = store_post(tx, feed, p, true).await?;
+    // claimed by itself, no head (pages::claim): right above the covered top it is covered before its page comes
+    hub_feeds::pages::claim(tx, feed, p.seq as i64, p.seq as i64, None).await?;
+    Ok(row)
 }
 
 /// A post into the store (as the hub shows it to the org now), the feed's head and newest time with it. Returns the
@@ -339,15 +364,15 @@ pub(crate) async fn uncover(tx: &tokio_postgres::Transaction<'_>, feed: i64, los
             return Ok(());
         };
         let hit = tx
-            .query("SELECT lo, hi, below_cursor, scope_gen FROM ot.hub_feed_coverage WHERE feed_id = $1 AND lo <= $2 AND hi >= $2", &[&feed, &s])
+            .query("SELECT lo, hi, below_cursor, scope_gen, below_more FROM ot.hub_feed_coverage WHERE feed_id = $1 AND lo <= $2 AND hi >= $2", &[&feed, &s])
             .await?;
         for r in &hit {
-            let (lo, hi, below, gen): (i64, i64, Option<String>, i64) = (r.get(0), r.get(1), r.get(2), r.get(3));
+            let (lo, hi, below, gen, more): (i64, i64, Option<String>, i64, Option<i64>) = (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4));
             tx.execute("DELETE FROM ot.hub_feed_coverage WHERE feed_id = $1 AND lo = $2", &[&feed, &lo]).await?;
             if lo < s {
                 tx.execute(
-                    "INSERT INTO ot.hub_feed_coverage (feed_id, lo, hi, below_cursor, scope_gen) VALUES ($1, $2, $3, $4, $5)",
-                    &[&feed, &lo, &(s - 1), &below, &gen],
+                    "INSERT INTO ot.hub_feed_coverage (feed_id, lo, hi, below_cursor, below_more, scope_gen) VALUES ($1, $2, $3, $4, $5, $6)",
+                    &[&feed, &lo, &(s - 1), &below, &more, &gen],
                 )
                 .await?;
             }

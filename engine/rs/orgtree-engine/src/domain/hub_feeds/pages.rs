@@ -120,7 +120,6 @@ pub(crate) async fn fill(e: &Engine, org: i64, h: &Hub, feed: i64, slug: &str, t
         anyhow::ensure!(lo <= hi, "feeds: a read page of {slug} on {} said more is older but held no post", h.hub);
         let mut c = e.db.get().await?;
         let tx = c.transaction().await?;
-        let (gen, ranges) = load(&*tx, feed).await?;
         let ids: Vec<&str> = page.posts.iter().map(|p| p.id.as_str()).collect();
         for p in &page.posts {
             crate::domain::hub_feed_intake::store_post(&tx, feed, p, p.from == h.address()).await?;
@@ -131,6 +130,10 @@ pub(crate) async fn fill(e: &Engine, org: i64, h: &Hub, feed: i64, slug: &str, t
             &[&feed, &lo, &hi, &ids],
         )
         .await?;
+        // the coverage is read under the feed row's lock (the posts' head update takes it, and this takes it when the
+        // page held none), as the delivery's claim writes it: a claim committed meanwhile is never overwritten
+        tx.execute("SELECT 1 FROM ot.hub_feeds WHERE id = $1 FOR UPDATE", &[&feed]).await?;
+        let (gen, ranges) = load(&*tx, feed).await?;
         let merged = merge(&ranges, Range { lo, hi, below: page.before_cursor.clone(), more: Some(page.more as i64) });
         tx.execute("DELETE FROM ot.hub_feed_coverage WHERE feed_id = $1", &[&feed]).await?;
         for r in &merged {
@@ -174,6 +177,35 @@ pub(crate) struct Selected {
     /// the skip to older unread posts (an ordinary read only): an exclusive boundary just above the nearest older
     /// unread post
     pub unread_at: Option<i64>,
+}
+
+/// The delivery's claim (ticket feeds-an-agent-s-unread-count-of-a-subscribed-fe, lead m1d7ceb168a73): raises the
+/// top of a range a hub read made to `hi`, and never makes a range or lowers one. `lo`, `hi`: the lowest and highest
+/// seq of the stored posts. The range is the one that holds `lo` or ends at `lo - 1` (a visible post with a seq
+/// between two of a page's posts is in that page: the hub logs a feed's posts in seq order and a page is a contiguous
+/// piece of the log); else, with `found` = (the head, the org subscription's start) as read before the page and the
+/// head at least the start, the one that holds the head (a visible post between it and `lo` was delivered before, so
+/// stored). Its continuation and count stay: it is the lowest of what merges. The caller holds the feed row's lock
+/// (the head update of the stored posts), as `fill` does when it writes coverage.
+#[logged]
+pub(crate) async fn claim(tx: &tokio_postgres::Transaction<'_>, feed: i64, lo: i64, hi: i64, found: Option<(i64, i64)>) -> Result<()> {
+    let (gen, ranges) = load(tx, feed).await?;
+    let at = ranges.iter().find(|r| r.lo <= lo && lo <= r.hi + 1).or_else(|| {
+        found.filter(|&(head, start)| head >= start).and_then(|(head, _)| ranges.iter().find(|r| r.lo <= head && head <= r.hi))
+    });
+    let Some(top) = at.map(|r| r.hi).filter(|&top| hi > top) else {
+        return Ok(());
+    };
+    let merged = merge(&ranges, Range { lo: top + 1, hi, below: None, more: None });
+    tx.execute("DELETE FROM ot.hub_feed_coverage WHERE feed_id = $1", &[&feed]).await?;
+    for r in &merged {
+        tx.execute(
+            "INSERT INTO ot.hub_feed_coverage (feed_id, lo, hi, below_cursor, below_more, scope_gen) VALUES ($1, $2, $3, $4, $5, $6)",
+            &[&feed, &r.lo, &r.hi, &r.below, &r.more, &gen],
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// The agent's page within what the store covers (`cover`), selected and counted from the agent's own marks; marks
