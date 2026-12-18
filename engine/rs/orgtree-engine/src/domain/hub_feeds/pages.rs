@@ -120,6 +120,10 @@ pub(crate) async fn fill(e: &Engine, org: i64, h: &Hub, feed: i64, slug: &str, t
         anyhow::ensure!(lo <= hi, "feeds: a read page of {slug} on {} said more is older but held no post", h.hub);
         let mut c = e.db.get().await?;
         let tx = c.transaction().await?;
+        // the feed row's lock first, before any post row (`store_post` locks the post's row, then the feed's for the
+        // head): the order of `apply` and `send`, so a read page and a delivery page that share posts never deadlock;
+        // the coverage is read and written under it, so a claim committed meanwhile is never overwritten
+        tx.execute("SELECT 1 FROM ot.hub_feeds WHERE id = $1 FOR UPDATE", &[&feed]).await?;
         let ids: Vec<&str> = page.posts.iter().map(|p| p.id.as_str()).collect();
         for p in &page.posts {
             crate::domain::hub_feed_intake::store_post(&tx, feed, p, p.from == h.address()).await?;
@@ -130,9 +134,6 @@ pub(crate) async fn fill(e: &Engine, org: i64, h: &Hub, feed: i64, slug: &str, t
             &[&feed, &lo, &hi, &ids],
         )
         .await?;
-        // the coverage is read under the feed row's lock (the posts' head update takes it, and this takes it when the
-        // page held none), as the delivery's claim writes it: a claim committed meanwhile is never overwritten
-        tx.execute("SELECT 1 FROM ot.hub_feeds WHERE id = $1 FOR UPDATE", &[&feed]).await?;
         let (gen, ranges) = load(&*tx, feed).await?;
         let merged = merge(&ranges, Range { lo, hi, below: page.before_cursor.clone(), more: Some(page.more as i64) });
         tx.execute("DELETE FROM ot.hub_feed_coverage WHERE feed_id = $1", &[&feed]).await?;
