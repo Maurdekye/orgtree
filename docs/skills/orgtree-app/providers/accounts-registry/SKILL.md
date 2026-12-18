@@ -32,8 +32,9 @@ On **Antigravity CLI `>= 1.5.30`**, Google's Add secondary account dialog offers
 **Sign in with Google** (creates an isolated file-based profile and launches an
 isolated `agy acp --login` terminal without touching the default sign-in),
 **Import a profile folder** (adopts an existing isolated folder containing
-`.gemini/antigravity-cli/antigravity-oauth-token`, defaulting to copying the
-credentials into Orgtree's profiles folder), and **Use an API key**. Below
+`.gemini/antigravity-cli/antigravity-oauth-token`; its **Copy credentials into
+Orgtree's profiles folder** checkbox, a settings row that is on by default,
+copies the credentials there instead of using the folder in place), and **Use an API key**. Below
 `1.5.30` (or when the CLI version is unknown), Google's dialog keeps the
 measured one-sign-in limit notice, upstream issue #381 link, and API key only.
 In all cases, registered Google subscription rows run only when their isolated

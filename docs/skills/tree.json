@@ -7395,6 +7395,12 @@
    ],
    "writer": "providers-sol",
    "status": "fixed",
+   "ui_labels": [
+    {
+     "file": "apps/desktop/renderer/src/canvas/accountsregistry.tsx",
+     "label": "Copy credentials into Orgtree's profiles folder"
+    }
+   ],
    "components": [
     "apps/desktop/renderer/src/canvas/accountsregistry.tsx#ClearMarkDialog",
     "apps/desktop/renderer/src/canvas/accountsregistry.tsx#AddAccountDialog"
