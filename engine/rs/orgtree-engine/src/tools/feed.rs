@@ -243,8 +243,26 @@ pub(crate) enum Voice {
 /// `org_references_only` the org's for the feed; the org's setting is named only when it is the reason.
 #[nolog]
 pub(crate) fn delivery_phrase(voice: Voice, wake: bool, wake_on_reference: bool, references_only: bool, org_references_only: bool) -> String {
-    let _ = (voice, wake, wake_on_reference, references_only, org_references_only);
-    String::new()
+    let (org, wakes) = match voice {
+        Voice::Agent => ("your org", "wakes you"),
+        Voice::User => ("the org", "wakes it"),
+    };
+    let mut out = if wake {
+        "wakeful".to_owned()
+    } else if wake_on_reference {
+        format!("passive; a mention of {org} or a reply to its posts still {wakes}")
+    } else {
+        "passive".to_owned()
+    };
+    if references_only {
+        out.push_str("; references only");
+    } else if org_references_only {
+        out.push_str(match voice {
+            Voice::Agent => "; references only (the user's setting for your org)",
+            Voice::User => "; references only (the org's setting)",
+        });
+    }
+    out
 }
 
 #[nolog]
@@ -615,7 +633,7 @@ pub(crate) async fn react(engine: &Arc<Engine>, caller: &Caller, feed: &Value, p
 }
 
 /// The user's `orgtree_feed` (lead K31): the desktop's Feeds tab.
-pub(crate) const USER_DESC: &str = "Mail hub feeds as the user: list the feeds this org uses and which agents are subscribed, or q to search the org's hubs; read a feed's posts (cursor, limit; marks nothing for anyone); subscribers; subscribe an agent (agent, wake=false for quiet notices; again to change only wake) or unsubscribe it. People post in Hubchat; agents post with orgtree_message.";
+pub(crate) const USER_DESC: &str = "Mail hub feeds as the user: list the feeds this org uses and which agents are subscribed, or q to search the org's hubs; read a feed's posts (cursor, limit; marks nothing for anyone); subscribers; subscribe an agent (agent, wake=false for quiet notices, wake_on_reference, references_only; again to change only what you give) or unsubscribe it; org (feed, org_references_only): the org's whole subscription to the feed: true limits every agent to references only and is the default for agents that don't say; false: all posts. Agents can't change it. People post in Hubchat; agents post with orgtree_message.";
 
 /// The fields each user action takes besides `action`.
 #[nolog]

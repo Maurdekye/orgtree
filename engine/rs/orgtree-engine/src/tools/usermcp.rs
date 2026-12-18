@@ -109,13 +109,16 @@ fn cards(org_scoped: bool) -> Vec<Value> {
             // feeds (design rev 14 section 6.1 "the same operations exist for you in the desktop and the user tools";
             // lead K31, m8f0da592d84a): the desktop's Feeds tab, nothing more. People post in Hubchat.
             "orgtree_feed" => *card = user_card("orgtree_feed", super::feed::USER_DESC,
-                json!({"action":{"type":"string","enum":["list","read","subscribers","subscribe","unsubscribe"]},
+                json!({"action":{"type":"string","enum":["list","read","subscribers","subscribe","unsubscribe","org"]},
                     "feed":{"type":"string","description":"@feed:<hub>/<slug>; the hub part may be left out when only one of the org's hubs has that slug"},
                     "q":{"type":"string","description":"list: search the org's hubs by a prefix of the slug or the display name"},
                     "cursor":{"type":"string"},
                     "limit":{"type":"integer","minimum":1,"maximum":256,"description":"read: posts, 32 by default, up to the hub's maximum"},
                     "agent":{"type":"string","description":"subscribe, unsubscribe: the agent it is for"},
-                    "wake":{"type":"boolean","description":"subscribe: true (default) new posts wake the agent; false: quiet notices. For an agent already subscribed it changes only this"}}), &["action"]),
+                    "wake":{"type":"boolean","description":"subscribe: true (default) new posts wake the agent; false: quiet notices. For an agent already subscribed it changes only this"},
+                    "wake_on_reference":{"type":"boolean","description":"subscribe: default true; false: mentions of the org and replies to its posts don't wake the agent's quiet subscription"},
+                    "references_only":{"type":"boolean","description":"subscribe: true: the agent is sent only mentions of the org and replies to its posts; unsaid: the org's value"},
+                    "org_references_only":{"type":"boolean","description":"org: true limits every agent of the org to references only for this feed and is the default for agents that don't say; false: all posts"}}), &["action"]),
             "orgtree_inbox" => *card = user_card("orgtree_inbox",
                 "Read the user's own inbox. list (default): limit 1–200 per pending/delivered/sent list, default 50. fetch: 1–20 message_ids. settings reads the org outside-mailbox mode; configure with mode normal|dnd|closed changes it as the user. Each action accepts only its own fields; no project/org-mailbox pulls, chunk or conversation reads.",
                 json!({"action":{"type":"string","enum":["list","fetch","settings","configure"]},

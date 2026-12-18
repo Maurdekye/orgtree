@@ -52,8 +52,12 @@ pub fn post_waiting_event(org: i64, agent_id: i64, feed: &str, posts: u64) -> Ev
 /// `references_only` for a feed and the agent's delivery changes (K55; lead m33311048a739 E). No wake, no event.
 #[nolog]
 pub fn org_switch_notice(feed: &str, references_only: bool) -> String {
-    let _ = (feed, references_only);
-    String::new()
+    let rest = format!("orgtree_feed action=read feed={feed} unread_only=true");
+    if references_only {
+        format!("{feed}: the user set this feed to references only for your org. From now on you are sent only posts that mention your org or reply to its posts; the others stay unread ({rest}).")
+    } else {
+        format!("{feed}: the user set this feed back to all posts for your org. Your own choice applies again: you are sent every new post. Posts that arrived meanwhile were not sent and stay unread ({rest}).")
+    }
 }
 
 /// The feed's mention form and the agent's name, as the payloads carry them.
