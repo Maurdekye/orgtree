@@ -257,10 +257,9 @@ pub(crate) struct Counted {
 /// really took (`taken`: id and wake; K54 completion, lead m56fe91f19cc8, agreed with the tools seat me90b02f980c1).
 /// A loaded row that was not taken (an ending deleted it, or another pass took it) is neither shown nor counted;
 /// taken rows beyond the loaded ones are only counted, without a recheck, as before; a row the recheck dropped is
-/// taken and not counted. `pf_count` and `pf_wakes`, the read's summary, no longer decide anything.
+/// taken and not counted. The read's summary (`PendingFeed::count`, `wakes`) decides nothing.
 #[nolog]
-pub(crate) fn counts(loaded: &[Loaded], taken: &[(i64, bool)], pf_count: u64, pf_wakes: bool) -> Counted {
-    let _ = (pf_count, pf_wakes);
+pub(crate) fn counts(loaded: &[Loaded], taken: &[(i64, bool)]) -> Counted {
     let took: std::collections::HashSet<i64> = taken.iter().map(|t| t.0).collect();
     let read: std::collections::HashSet<i64> = loaded.iter().map(|l| l.id).collect();
     let shown: Vec<&Loaded> = loaded.iter().filter(|l| l.kept && took.contains(&l.id)).collect();
@@ -326,7 +325,7 @@ async fn digest_agent(engine: &std::sync::Arc<crate::engine::Engine>, org: i64, 
             }
         }
         let taken = feeds::take_feed(&tx, org, agent, &pf.feed, pf.through_row).await?;
-        let c = counts(&loaded, &taken, pf.count, pf.wakes);
+        let c = counts(&loaded, &taken);
         let kept: Vec<feeds::Delivery> = checked.into_iter().filter(|d| c.kept.contains(&d.id)).collect();
         let (new_total, wakes) = (c.total, c.wakes);
         if new_total == 0 {
