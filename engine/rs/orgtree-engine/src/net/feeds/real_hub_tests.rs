@@ -698,7 +698,405 @@ async fn step9(s: &Scene, m: &Made) {
     assert_eq!((subs["count"].clone(), subs["items"].clone()), (json!(0), json!([])), "the hub's page: nobody subscribed after step 8");
 }
 
-/// The lead's scenario (m379c7ca85781, m5dc0d57601e8, m8d323ee9e610), each step in a frame of its own.
+/// Another account's post on the scenario's feed (a reply when `reply_to` is given), stored by the engine. Answers
+/// its id and the engine's row.
+#[nolog]
+async fn bob_says(s: &Scene, op: &str, body: &str, reply_to: Option<&str>) -> (String, i64) {
+    let mut req = json!({ "feed_id": SLUG, "op": op, "body": body });
+    if let Some(r) = reply_to {
+        req["reply_to"] = json!(r);
+    }
+    let (st, posted) = s.hub.call(&s.bob.auth, "POST", "/api/feeds/send", Some(req)).await;
+    assert_eq!(st, 200, "another account's post {op}: {posted}");
+    let id = posted["post_id"].as_str().unwrap_or_else(|| panic!("no post_id: {posted}")).to_string();
+    let row = stored(&s.w, &s.hub, &id).await;
+    (id, row)
+}
+
+/// One agent's delivery row of a stored post, with the flags' columns (interface 8.1, migration 0108).
+#[derive(Debug, PartialEq)]
+struct Row {
+    wake: bool,
+    mention: bool,
+    reply_to: Option<String>,
+    held: bool,
+}
+
+#[nolog]
+async fn row_of(w: &World, post_row: i64, agent: &str) -> Option<Row> {
+    w.c.query_opt(
+        "SELECT wake, ref_mention, ref_reply_to, held FROM ot.hub_feed_deliveries WHERE post_row = $1 AND agent_id = $2",
+        &[&post_row, &w.ids[agent]],
+    )
+    .await
+    .unwrap()
+    .map(|r| Row { wake: r.get(0), mention: r.get(1), reply_to: r.get(2), held: r.get(3) })
+}
+
+/// The agent's newest feed mail so far (0 if none). A digest above it is new; one at or below it was a waiting digest
+/// the pass extended, whose `notice` the earlier posts already decided (an agent of this scene never takes its mail).
+#[nolog]
+async fn last_feed_mail(w: &World, agent: &str) -> i64 {
+    w.c.query_one(
+        "SELECT COALESCE(max(id), 0) FROM ot.mail WHERE org_id = $1 AND recipient_agent_id = $2 AND kind = 'feed'",
+        &[&w.org, &w.ids[agent]],
+    )
+    .await
+    .unwrap()
+    .get(0)
+}
+
+/// The agent's feed mail (a digest, new or extended) whose text holds `needle`, if any: its id, notice and body.
+#[nolog]
+async fn feed_mail_with(w: &World, agent: &str, needle: &str) -> Option<(i64, bool, String)> {
+    w.c.query_opt(
+        "SELECT id, notice, body FROM ot.mail WHERE org_id = $1 AND recipient_agent_id = $2 AND kind = 'feed' AND strpos(body, $3) > 0
+          ORDER BY id DESC LIMIT 1",
+        &[&w.org, &w.ids[agent], &needle],
+    )
+    .await
+    .unwrap()
+    .map(|r| (r.get(0), r.get(1), r.get(2)))
+}
+
+/// `feed_mail_with`, waited for (the drain, then the digest pass).
+#[nolog]
+async fn digest_with(s: &Scene, agent: &str, needle: &str) -> (i64, bool, String) {
+    let began = Instant::now();
+    loop {
+        if let Some(m) = feed_mail_with(&s.w, agent, needle).await {
+            println!("[engine] {agent}'s digest {} (notice {}) holds {needle} after {} ms:\n{}\n", m.0, m.1, began.elapsed().as_millis(), m.2);
+            return m;
+        }
+        assert!(began.elapsed() < Duration::from_secs(30), "{agent} got no digest holding {needle} in 30 s{}", s.hub.logs());
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// The digest's head line of the post `id` (`— id <id> · …`).
+#[nolog]
+fn head_of<'a>(body: &'a str, id: &str) -> &'a str {
+    let at = format!("— id {id} ");
+    body.lines().find(|l| l.starts_with(&at)).unwrap_or_else(|| panic!("no head line names {id}: {body}"))
+}
+
+/// The object of a digest in the read form (K55 rev 17 point 3): the JSON after its first line.
+#[nolog]
+fn read_form(body: &str) -> Value {
+    let rest = body.split_once('\n').map(|x| x.1).unwrap_or("");
+    serde_json::Deserializer::from_str(rest)
+        .into_iter::<Value>()
+        .next()
+        .and_then(Result::ok)
+        .unwrap_or_else(|| panic!("no read answer in the digest: {body}"))
+}
+
+/// One agent tool call, answered: its JSON head and its whole text (the lines after the JSON say what happened).
+#[nolog]
+async fn tool_text(s: &Scene, who: &Caller, name: &str, args: Value) -> (Value, String) {
+    let (ok, text) = crate::util::boxed(|| crate::tools::call_tool(&s.w.e, who, name, &args, None)).await;
+    println!("[{} {name}] {args}\n{text}\n", who.name);
+    assert!(ok, "{} {name} {args} was refused: {text}", who.name);
+    let head = serde_json::Deserializer::from_str(&text).into_iter::<Value>().next().and_then(Result::ok).unwrap_or(Value::Null);
+    (head, text)
+}
+
+/// One call of the user tools as the user's MCP connection sends it (`tools/call` through `usermcp::handle`); its
+/// JSON.
+#[nolog]
+async fn user_tool(s: &Scene, name: &str, args: Value) -> Value {
+    let org = s.w.e.orgs.by_id(s.w.org).expect("the fixture's org handle");
+    let msg = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
+    let res = crate::util::boxed(|| crate::tools::usermcp::handle(&s.w.e, Some(&org), &msg)).await;
+    let text = res["result"]["content"][0]["text"].as_str().unwrap_or_default().to_string();
+    println!("[user {name}] {args}\n{text}\n");
+    assert_ne!(res["result"]["isError"], json!(true), "the user's {name} {args} was refused: {text}");
+    serde_json::Deserializer::from_str(&text).into_iter::<Value>().next().and_then(Result::ok).unwrap_or(Value::Null)
+}
+
+/// The agent's system notices about the scenario's feed (the org switch's lines): notice flag and text, oldest first.
+#[nolog]
+async fn switch_lines(s: &Scene, agent: &str) -> Vec<(bool, String)> {
+    let rows = s
+        .w
+        .c
+        .query(
+            "SELECT notice, body FROM ot.mail WHERE org_id = $1 AND recipient_agent_id = $2 AND kind = 'system' AND sender = '@system'
+               AND strpos(body, $3) > 0 ORDER BY id",
+            &[&s.w.org, &s.w.ids[agent], &s.feed],
+        )
+        .await
+        .unwrap();
+    rows.iter().map(|r| (r.get(0), r.get(1))).collect()
+}
+
+/// The agent's own `references_only` on its live subscription of the scenario's feed, as stored.
+#[nolog]
+async fn own_references_only(w: &World, agent: &str) -> bool {
+    w.c.query_one(
+        "SELECT s.references_only FROM ot.hub_feed_agent_subs s JOIN ot.hub_feeds f ON f.id = s.feed_id
+          WHERE f.org_id = $1 AND f.slug = $2 AND s.agent_id = $3 AND s.ended_at IS NULL",
+        &[&w.org, &SLUG, &w.ids[agent]],
+    )
+    .await
+    .unwrap()
+    .get(0)
+}
+
+/// How many of these stored posts (`ot.hub_feed_posts` rows) the agent has no read mark on.
+#[nolog]
+async fn unmarked(w: &World, agent: &str, rows: &[i64]) -> i64 {
+    w.c.query_one(
+        "SELECT count(*) FROM ot.hub_feed_posts p WHERE p.id = ANY($1)
+            AND NOT EXISTS (SELECT 1 FROM ot.hub_feed_marks m WHERE m.feed_id = p.feed_id AND m.agent_id = $2 AND m.lo <= p.seq AND m.hi >= p.seq)",
+        &[&rows, &w.ids[agent]],
+    )
+    .await
+    .unwrap()
+    .get(0)
+}
+
+/// The agent reads the scenario's feed page by page, from the newest post down to the oldest (at most 20 pages of
+/// 256), so that the org's copy covers the whole feed and the agent has read everything in it.
+#[nolog]
+async fn read_to_bottom(s: &Scene, who: &Caller) {
+    let mut cursor: Option<String> = None;
+    for _ in 0..20 {
+        let mut args = json!({ "action": "read", "feed": s.feed, "limit": 256 });
+        if let Some(c) = &cursor {
+            args["cursor"] = json!(c);
+        }
+        let page = s.tool(who, "orgtree_feed", args).await;
+        let more = page["more"].as_i64().unwrap_or_else(|| panic!("{}'s read page has no number of older posts: {page}", who.name));
+        if more == 0 {
+            return;
+        }
+        cursor = Some(page["before_cursor"].as_str().unwrap_or_else(|| panic!("{} older posts but no before_cursor: {page}", more)).to_owned());
+    }
+    panic!("{} did not reach the bottom of {} in 20 pages", who.name, s.feed);
+}
+
+/// The agent's unread number of the scenario's feed as `list` gives it, asked again while it is not known yet ("the
+/// unread count is not known yet"), for up to 30 s; the caller first makes the org's copy cover the feed.
+#[nolog]
+async fn unread_of(s: &Scene, who: &Caller) -> i64 {
+    let began = Instant::now();
+    loop {
+        let l = s.tool(who, "orgtree_feed", json!({ "action": "list" })).await;
+        let row = l["feeds"].as_array().and_then(|fs| fs.iter().find(|f| f["feed"] == json!(s.feed))).cloned();
+        let row = row.unwrap_or_else(|| panic!("{} is not in {}'s list: {l}", s.feed, who.name));
+        if let Some(n) = row["unread"].as_i64() {
+            return n;
+        }
+        assert!(began.elapsed() < Duration::from_secs(30), "{}'s unread number is still not known after 30 s: {l}", who.name);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// 10. (K55) a quiet subscription that a mention of the org still wakes: another account names the org's address as
+///     the hub gives it, in other letter case (K57.4); the row wakes, and the digest's head line says why.
+#[nolog]
+async fn step10(s: &Scene) {
+    println!("== step 10");
+    let w = &s.w;
+    assert_eq!(s.us, s.us.to_lowercase(), "the hub gives the org's address in lower case");
+    let (sub, text) = tool_text(s, &s.front, "orgtree_feed", json!({ "action": "subscribe", "feed": s.feed, "wake": false, "limit": 0 })).await;
+    assert_eq!(
+        (sub["subscription"].clone(), sub["wake_on_reference"].clone(), sub["references_only"].clone(), sub["org_references_only"].clone()),
+        (json!("passive"), json!(true), json!(false), json!(false)),
+        "{sub}"
+    );
+    assert_eq!(sub["delivery"], json!("passive; a mention of your org or a reply to its posts still wakes you"), "{sub}");
+    assert!(text.contains("Subscribed, passive; a mention of your org or a reply to its posts still wakes you."), "{text}");
+    let before = last_feed_mail(w, "front").await;
+    let (id, row) = bob_says(s, "bob-10", &format!("Please look, @net:{}", s.us.to_uppercase()), None).await;
+    assert_eq!(row_of(w, row, "front").await, Some(Row { wake: true, mention: true, reply_to: None, held: false }), "front's row of the mention");
+    let (mail, notice, body) = digest_with(s, "front", &id).await;
+    let head = head_of(&body, &id);
+    assert!(head.ends_with(" · mentions your org"), "the head line says why: {head}");
+    if mail > before {
+        assert!(!notice, "a new digest of a post that wakes is no notice");
+    } else {
+        println!("[engine] the mention extended front's waiting digest {mail}");
+    }
+}
+
+/// 11. a reply to the org's own post wakes the quiet subscription too; then `wake_on_reference=false` alone changes
+///     only that, and the next mention doesn't wake; a reply to the weak link's post reaches the weak link (as in
+///     step 5) and is no reference for front (K55 2a, the user's exception).
+#[nolog]
+async fn step11(s: &Scene, weak_post: &str) {
+    println!("== step 11");
+    let w = &s.w;
+    let said = s.tool(&s.front, "orgtree_message", json!({ "metadata": { "to": s.feed }, "body": "The org's post, for a reply" })).await;
+    let ours = said["post"].as_str().unwrap_or_else(|| panic!("no post id: {said}")).to_string();
+    let (reply, row) = bob_says(s, "bob-11a", "A reply to the org's post", Some(&ours)).await;
+    assert_eq!(
+        row_of(w, row, "front").await,
+        Some(Row { wake: true, mention: false, reply_to: Some(ours.clone()), held: false }),
+        "front's row of the reply to the org's post"
+    );
+    let (_, _, body) = digest_with(s, "front", &reply).await;
+    let head = head_of(&body, &reply);
+    assert!(head.contains(&format!(" · reply to {ours} (your org's post)")), "the head line says why: {head}");
+
+    // wake_on_reference=false alone, on front's subscription: the answer names the new mode
+    let (sub, text) = tool_text(s, &s.front, "orgtree_feed", json!({ "action": "subscribe", "feed": s.feed, "wake_on_reference": false })).await;
+    assert_eq!(
+        (sub["subscription"].clone(), sub["wake_on_reference"].clone(), sub["references_only"].clone(), sub["delivery"].clone()),
+        (json!("passive"), json!(false), json!(false), json!("passive")),
+        "{sub}"
+    );
+    assert!(text.contains("Still subscribed; now passive. Notices already waiting stay as they are."), "{text}");
+    let before = last_feed_mail(w, "front").await;
+    let (id, row) = bob_says(s, "bob-11b", &format!("@net:{} once more", s.us), None).await;
+    assert_eq!(row_of(w, row, "front").await, Some(Row { wake: false, mention: true, reply_to: None, held: false }), "the mention no longer wakes front");
+    let (mail, notice, _) = digest_with(s, "front", &id).await;
+    if mail > before {
+        assert!(notice, "a new digest of a post that wakes nobody is a quiet notice");
+    } else {
+        println!("[engine] the mention extended front's waiting digest {mail}");
+    }
+
+    // the weak link's case
+    let (reply, row) = bob_says(s, "bob-11c", "Another reply to the weak link", Some(weak_post)).await;
+    let to_scout = w
+        .c
+        .query_opt("SELECT why FROM ot.hub_feed_deliveries WHERE post_row = $1 AND agent_id = $2", &[&row, &w.ids["scout"]])
+        .await
+        .unwrap()
+        .map(|r| r.get::<_, String>(0));
+    assert_eq!(to_scout.as_deref(), Some("reply"), "the reply {reply} to the weak link's post reaches it");
+    assert_eq!(
+        row_of(w, row, "front").await,
+        Some(Row { wake: false, mention: false, reply_to: None, held: false }),
+        "for front a reply to the weak link's post is no reference"
+    );
+}
+
+/// 12. (K55 rev 17) references only: plain posts are held (rows, no digest, still unread), a post the agent reads
+///     meanwhile is not brought again (point 5), and a mention brings the rest and itself as one digest in the read
+///     form.
+#[nolog]
+async fn step12(s: &Scene) {
+    println!("== step 12");
+    let w = &s.w;
+    let boss = caller(w, "boss");
+    let (sub, text) = tool_text(s, &boss, "orgtree_feed", json!({ "action": "subscribe", "feed": s.feed, "references_only": true, "limit": 0 })).await;
+    assert_eq!(
+        (sub["subscription"].clone(), sub["references_only"].clone(), sub["org_references_only"].clone(), sub["delivery"].clone()),
+        (json!("wakeful"), json!(true), json!(false), json!("wakeful; references only")),
+        "{sub}"
+    );
+    assert!(
+        text.contains("Subscribed, references only: posts reach you only with a post that mentions your org or replies to one of its posts; that post brings the ones held before it, and it wakes you."),
+        "{text}"
+    );
+    // `list` counts only what the org's copy of the feed covers down to its oldest post, and fetches nothing; after
+    // a subscribe with limit 0 that copy may not reach the bottom, so boss first reads the feed down to it.
+    read_to_bottom(s, &boss).await;
+    let u0 = unread_of(s, &boss).await;
+    let (a, a_row) = bob_says(s, "bob-12a", "Plain post A", None).await;
+    let (b, b_row) = bob_says(s, "bob-12b", "Plain post B", None).await;
+    for (id, row) in [(&a, a_row), (&b, b_row)] {
+        assert_eq!(row_of(w, row, "boss").await, Some(Row { wake: false, mention: false, reply_to: None, held: true }), "boss's row of {id} is held");
+    }
+    // front, quiet, gets A and B as they come: its digest shows that the pass has run past them
+    digest_with(s, "front", &b).await;
+    assert_eq!(row_of(w, b_row, "front").await.map(|r| (r.wake, r.held)), Some((false, false)), "front is on all posts");
+    assert!(feed_mail_with(w, "boss", &a).await.is_none() && feed_mail_with(w, "boss", &b).await.is_none(), "no digest brings boss a held post");
+    // A and B wait unread, and list marks nothing. list can't count them now: delivered posts don't extend the org's
+    // copy's coverage, so its unread number is unknown again until a read; the read marks are asked directly.
+    let l = s.tool(&boss, "orgtree_feed", json!({ "action": "list" })).await;
+    assert!(l["feeds"].as_array().is_some_and(|fs| fs.iter().any(|f| f["feed"] == json!(s.feed))), "{l}");
+    assert_eq!(u0, 0, "boss read the whole feed before A and B");
+    assert_eq!(unmarked(w, "boss", &[a_row, b_row]).await, 2, "A and B wait unread (list marks nothing)");
+
+    // point 5: boss reads B alone (a page of one, the newest)
+    let page = s.tool(&boss, "orgtree_feed", json!({ "action": "read", "feed": s.feed, "limit": 1 })).await;
+    let ids: Vec<&str> = page["posts"].as_array().into_iter().flatten().filter_map(|p| p["id"].as_str()).collect();
+    assert_eq!(ids, vec![b.as_str()], "a page of one is the newest post: {page}");
+
+    let (c, c_row) = bob_says(s, "bob-12c", &format!("C names @net:{}", s.us), None).await;
+    assert_eq!(row_of(w, c_row, "boss").await, Some(Row { wake: true, mention: true, reply_to: None, held: false }), "boss's row of the mention");
+    let (_, notice, body) = digest_with(s, "boss", &c).await;
+    assert!(!notice, "the reference wakes boss");
+    let first = body.lines().next().unwrap_or("");
+    assert_eq!(
+        first,
+        format!("Feed #{SLUG} \"E2E news\" ({}) · references only: 2 new posts up to the newest that references your org, as orgtree_feed action=read answers them:", s.feed),
+        "the read form's first line"
+    );
+    let o = read_form(&body);
+    assert_eq!(o["feed"], json!(s.feed), "{o}");
+    let got: Vec<(Value, Value)> = o["posts"]
+        .as_array()
+        .map(|ps| ps.iter().map(|p| (p["id"].clone(), p.get("reference").cloned().unwrap_or(Value::Null))).collect())
+        .unwrap_or_default();
+    assert_eq!(got, vec![(json!(a), Value::Null), (json!(c), json!("mentions your org"))], "A (held, unread) and C, oldest first; B, read, is not brought: {o}");
+    assert!(o["more_unread"].is_number() || o["more_unread"].is_null(), "more_unread is a count or unknown: {o}");
+}
+
+/// 13. (K55, the org level) the user's switch through the user tools: front, on all, is held from then on and gets
+///     the notice line; boss asking for all is clamped and told, and its own value is kept; back to all, both get
+///     the line back, and what was held arrives with the next post delivered (point 8).
+#[nolog]
+async fn step13(s: &Scene) {
+    println!("== step 13");
+    let w = &s.w;
+    let boss = caller(w, "boss");
+    let on = user_tool(s, "orgtree_feed", json!({ "action": "org", "feed": s.feed, "org_references_only": true })).await;
+    assert_eq!(
+        (on["org_references_only"].clone(), on["affected"].clone()),
+        (json!(true), json!(1)),
+        "front, on all, is the one agent whose delivery changes; boss is references only by its own choice: {on}"
+    );
+    let line_on = crate::domain::hub_feed_events::org_switch_notice(&s.feed, true);
+    assert_eq!(switch_lines(s, "front").await, vec![(true, line_on.clone())], "front's one quiet line");
+    assert_eq!(switch_lines(s, "boss").await, Vec::<(bool, String)>::new(), "boss's delivery didn't change");
+
+    // the clamp: boss asks for every post while the org's value is on
+    let (sub, text) = tool_text(s, &boss, "orgtree_feed", json!({ "action": "subscribe", "feed": s.feed, "references_only": false })).await;
+    assert_eq!(
+        (sub["subscription"].clone(), sub["references_only"].clone(), sub["org_references_only"].clone(), sub["delivery"].clone()),
+        (json!("wakeful"), json!(false), json!(true), json!("wakeful; references only (the user's setting for your org)")),
+        "{sub}"
+    );
+    assert!(
+        text.contains("Still subscribed; now wakeful; references only (the user's setting for your org). Notices already waiting stay as they are. You asked for every post as it arrives, but the user set this feed to references only for your org, so posts reach you only with a reference. Your own choice is kept and applies again if the org goes back to all posts."),
+        "{text}"
+    );
+    assert!(!own_references_only(w, "boss").await, "boss's own value is stored as all");
+
+    let (d, d_row) = bob_says(s, "bob-13d", "Plain post D", None).await;
+    for agent in ["front", "boss"] {
+        assert_eq!(row_of(w, d_row, agent).await.map(|r| (r.wake, r.held)), Some((false, true)), "{agent}'s row of D is held under the org's value");
+    }
+    // a held row is never due (index hub_feed_deliveries_due); a pass that wrongly took it has these seconds to show it
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    for agent in ["front", "boss"] {
+        assert!(feed_mail_with(w, agent, &d).await.is_none(), "no digest brings {agent} D while it is held");
+    }
+
+    let off = user_tool(s, "orgtree_feed", json!({ "action": "org", "feed": s.feed, "org_references_only": false })).await;
+    assert_eq!(
+        (off["org_references_only"].clone(), off["affected"].clone()),
+        (json!(false), json!(2)),
+        "front and boss (its own value is all) both go back to all posts: {off}"
+    );
+    let line_off = crate::domain::hub_feed_events::org_switch_notice(&s.feed, false);
+    assert_eq!(switch_lines(s, "front").await, vec![(true, line_on), (true, line_off.clone())], "front's line back");
+    assert_eq!(switch_lines(s, "boss").await, vec![(true, line_off)], "boss's line back");
+
+    let (e, _) = bob_says(s, "bob-13e", "Plain post E", None).await;
+    for agent in ["front", "boss"] {
+        let (_, _, body) = digest_with(s, agent, &e).await;
+        assert!(body.contains(&d), "{agent}: D, held, comes with E: {body}");
+    }
+}
+
+/// The lead's scenario (m379c7ca85781, m5dc0d57601e8, m8d323ee9e610; the flags' steps 10 to 13, m559c66c4033a),
+/// each step in a frame of its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs the isolated orginbox_queue_fixture database and a real Mail hub (ORGTREE_FEEDS_E2E_HUB_EXE, ORGTREE_FEEDS_E2E_PG_ADMIN)"]
 #[nolog]
@@ -718,6 +1116,11 @@ async fn the_engine_meets_the_real_hub() {
     let made = Made { first, theirs, weak_post, reply_id, file_post, long_post, long };
     boxed(|| step9(&s, &made)).await;
     println!("== steps 5 to 9 passed");
+    boxed(|| step10(&s)).await;
+    boxed(|| step11(&s, &made.weak_post)).await;
+    boxed(|| step12(&s)).await;
+    boxed(|| step13(&s)).await;
+    println!("== steps 10 to 13 passed");
     let Scene { hub, w, .. } = s;
     w.e.shutdown.cancel();
     tokio::time::sleep(Duration::from_millis(500)).await;
