@@ -5,6 +5,8 @@
 // other two" — a copy of Krypton, hidden until listed. User 2026-10-28
 // (m09d1c2c45be4): "i want its model color to be a light charcoal grey" — it
 // began as chartreuse #c6ff00 and is now #6d7e8c (§4b measures it).
+// USER 2026-12-18 m4d51625d1e65 "mark carbon as legacy again, fully this time, like argon": Carbon is
+// permanently opt-in legacy, so §1-§2 prove its payload gate with "Show legacy models" on.
 import { FakeServer, flush, inAct, installFetch, mountView } from './harness'
 import test from 'node:test'
 import type { TestContext } from 'node:test'
@@ -41,7 +43,8 @@ function fresh(t: TestContext) {
   localStorage.clear()
   installFetch(new FakeServer())
   setOfferedConditionalTiers([])
-  t.after(() => setOfferedConditionalTiers([]))
+  setShowLegacyModelsOn(true)
+  t.after(() => { setOfferedConditionalTiers([]); setShowLegacyModelsOn(false) })
 }
 
 function agent(tier = 'haiku', lineage: LineageEntry[] = []): CanvasNode {
@@ -66,17 +69,22 @@ test('§1 carbon is a conditional Antigravity tier; hydrogen and pro are not', (
   assert.equal(TIER_LETTER.carbon, 'C')
   assert.equal(ANTIGRAVITY_TIER_SEAT.carbon, 4, 'Carbon costs 4 credits (user 2026-11-12), like Opus')
   assert.equal(ANTIGRAVITY_TIER_SEAT.neon, 3, 'Neon costs 3 credits (USER 2026-11-25 meb8ff6987262 "neon should cost 3")')
+  // legacy (USER 2026-12-18 m4d51625d1e65): listed or not, hidden while "Show legacy models" is off
+  setShowLegacyModelsOn(false)
+  assert.equal(antigravityTierOffer(google(true), 'carbon'), 'hide')
+  setShowLegacyModelsOn(true)
   // no payload evidence: hidden
   assert.equal(antigravityTierOffer(null, 'carbon'), 'hide')
   assert.equal(antigravityTierOffer(ON, 'carbon'), 'hide')
   assert.equal(antigravityTierOffer(google(false), 'carbon'), 'hide')
   assert.equal(antigravityTierOffer(google(true), 'carbon'), 'offer')
   // the family verdict still applies once listed
-  assert.equal(antigravityTierOffer({ ...google(true), enabled: false }, 'carbon'), 'disable')
+  // …except a harness that cannot hire hides a legacy tier rather than greying it (legacyWithoutHarness)
+  assert.equal(antigravityTierOffer({ ...google(true), enabled: false }, 'carbon'), 'hide')
   assert.equal(antigravityTierOffer({ ...google(true), userEnabled: false }, 'carbon'), 'hide')
-  // hydrogen is unaffected either way; pro keeps its legacy-toggle rule
+  // hydrogen is unaffected either way; pro keeps its legacy-toggle rule (on here, so offered)
   assert.equal(antigravityTierOffer(google(false), 'hydrogen'), 'offer')
-  assert.equal(antigravityTierOffer(google(false), 'pro'), 'hide')
+  assert.equal(antigravityTierOffer(google(false), 'pro'), 'offer')
   // the store for surfaces without a HireState
   assert.equal(conditionalTierHidden('carbon'), true)
   setOfferedConditionalTiers(rows(true))

@@ -189,7 +189,7 @@ test('§5 canvas hire chips: each family cheapest first', async (t: TestContext)
   const seen = [...v.el.querySelectorAll<HTMLButtonElement>('.hsof:not(.side) button')].map(tierOf)
   assert.deepEqual(within(seen, TIERS), ['haiku', 'sonnet', 'opus', 'fable'])
   assert.deepEqual(within(seen, CODEX_TIERS), ['luna', 'terra', 'sol', 'astra'])
-  assert.deepEqual(within(seen, ANTIGRAVITY_TIERS), ['agy-sonnet', 'agy-opus', 'hydrogen', 'krypton', 'neon', 'carbon'])
+  assert.deepEqual(within(seen, ANTIGRAVITY_TIERS), ['agy-sonnet', 'agy-opus', 'hydrogen', 'krypton', 'neon']) // Carbon offered but legacy (USER 2026-12-18 m4d51625d1e65)
   assert.deepEqual(within(seen, MUSE_TIERS), ['spark', 'wonder', 'wonder-full'])
 })
 
@@ -200,14 +200,14 @@ for (const side of [undefined, 'left', 'right', 'top'] as const) {
       luna: 6, sol: 2, astra: .5, spark: 11, wonder: 4, 'wonder-full': .75 }
     const hired: string[] = []
     const v = await mountView(<SpawnChips side={side} seats={custom} onSpawn={tier => hired.push(tier)}
-      claudeHire={ON} codexHire={ON} antigravityHire={{ ...ON, offeredTiers: ['hydrogen', 'carbon', 'agy-sonnet', 'agy-opus'] }} />, el => el)
+      claudeHire={ON} codexHire={ON} antigravityHire={{ ...ON, offeredTiers: ['hydrogen', 'neon', 'agy-sonnet', 'agy-opus'] }} />, el => el)
     t.after(() => v.unmount())
     const rows = [...v.el.querySelectorAll('.hs-fam')].map(row => [...row.querySelectorAll('button')].map(tierOf))
     // families go outward by how many tiers each offers, ties in family order:
     // Codex offers four again now that Terra is current (GPT-6.1 Terra, 2026-10-26)
     const expected = [
       ['fable', 'sonnet', 'opus', 'haiku'], ['astra', 'terra', 'sol', 'luna'],
-      ['agy-sonnet', 'agy-opus', 'hydrogen', 'carbon'], ['wonder-full', 'wonder', 'spark'],
+      ['agy-sonnet', 'agy-opus', 'hydrogen', 'neon'], ['wonder-full', 'wonder', 'spark'],
     ]
     assert.deepEqual(rows, side === 'top' || side === 'left' ? [...expected].reverse() : expected)
     const sonnet = [...v.el.querySelectorAll<HTMLButtonElement>('button')].find(button => tierOf(button) === 'sonnet')!
@@ -215,7 +215,7 @@ for (const side of [undefined, 'left', 'right', 'top'] as const) {
     await inAct(() => sonnet.click()); assert.deepEqual(hired, ['sonnet'])
     // A price refresh reorders the existing strip without changing groups.
     await v.render(<SpawnChips side={side} seats={{ ...custom, haiku: .1 }} onSpawn={tier => hired.push(tier)}
-      claudeHire={ON} codexHire={ON} antigravityHire={{ ...ON, offeredTiers: ['hydrogen', 'carbon', 'agy-sonnet', 'agy-opus'] }} />)
+      claudeHire={ON} codexHire={ON} antigravityHire={{ ...ON, offeredTiers: ['hydrogen', 'neon', 'agy-sonnet', 'agy-opus'] }} />)
     const claude = [...v.el.querySelectorAll('.hs-fam')].find(row => row.querySelector('.t-haiku'))!
     assert.deepEqual([...claude.querySelectorAll('button')].map(tierOf), ['haiku', 'fable', 'sonnet', 'opus'])
     assert.equal(v.el.querySelector('.t-pro'), null, 'legacy hidden remains hidden')
@@ -269,7 +269,7 @@ test('§5 hire sheet: each family dearest first, and it still opens on the first
   const family = (tier: string) => rows.find((r) => r.includes(tier))!
   assert.deepEqual(family('haiku'), ['fable', 'opus', 'sonnet', 'haiku'])
   assert.deepEqual(family('luna'), ['astra', 'sol', 'terra', 'luna'])
-  assert.deepEqual(family('hydrogen'), ['agy-opus', 'agy-sonnet', 'carbon', 'neon', 'krypton', 'hydrogen'], 'Neon (3) before Krypton (2)')
+  assert.deepEqual(family('hydrogen'), ['agy-opus', 'agy-sonnet', 'neon', 'krypton', 'hydrogen'], 'Neon (3) before Krypton (2); legacy Carbon left out')
   assert.deepEqual(family('spark'), ['wonder-full', 'wonder', 'spark'])
   // the pre-selected model is the first OFFERED one in the old order (haiku), not the first on screen (fable)
   const on = [...document.querySelectorAll<HTMLButtonElement>('.hs-tier.on')].map(tierOf)

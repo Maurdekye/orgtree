@@ -197,7 +197,8 @@ test('Quick chat falls back from a hidden argon preference and restores it when 
   }
 })
 
-test('Quick chat shows Carbon alongside Neon and keeps a Carbon preference with legacy models off', async () => {
+// USER 2026-12-18 m4d51625d1e65 "mark carbon as legacy again, fully this time, like argon" (supersedes 2026-12-13 m07b40268a72a)
+test('Quick chat leaves legacy Carbon out with legacy models off: a Carbon preference falls back, Neon is offered', async () => {
   localStorage.clear()
   setOfferedConditionalTiers([{ tier: 'argon' }, { tier: 'carbon' }, { tier: 'neon' }])
   rememberTier('org', 'carbon')
@@ -208,19 +209,20 @@ test('Quick chat shows Carbon alongside Neon and keeps a Carbon preference with 
   const ops: OpRequest[] = []
   const view = await mount(ops, [])
   try {
-    assert.equal(shown(view.el).model, 'carbon', 'Carbon stays selected even while Neon is offered and legacy is off')
+    assert.notEqual(shown(view.el).model, 'carbon', 'a remembered Carbon is no longer offered with legacy off')
     await click(view.el.querySelector('.quickchat-model'))
     const modelButtons = [...document.querySelectorAll<HTMLButtonElement>('.quickchat-pop .hsof button')]
     const hasTier = (tier: string) => modelButtons.some(b => b.classList.contains('t-' + tier))
-    assert.equal(hasTier('carbon'), true, 'Quick chat model picker must include Carbon with legacy off')
+    assert.equal(hasTier('carbon'), false, 'Quick chat model picker leaves legacy Carbon out with legacy off')
     assert.equal(hasTier('neon'), true, 'Quick chat model picker must include Neon with legacy off')
     assert.equal(hasTier('argon'), false, 'Quick chat model picker keeps Argon hidden with legacy off')
     await click(view.el.querySelector('.quickchat-model'))
 
     const box = view.el.querySelector<HTMLInputElement>('.quickchat-input')!
-    await type(box, 'Hire Carbon alongside Neon')
+    await type(box, 'Hire someone without Carbon')
     await enter(box)
-    assert.deepEqual(ops.map(op => op.tier), ['carbon'])
+    assert.equal(ops.length, 1)
+    assert.notEqual(ops[0]!.tier, 'carbon', 'the hire never lands on legacy Carbon')
   } finally {
     await view.unmount()
     setOfferedConditionalTiers([])

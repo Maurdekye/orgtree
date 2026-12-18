@@ -221,16 +221,17 @@ test('Argon and Neon catalog offers are independent with legacy models enabled',
   }
 })
 
-test('Neon and Carbon both stay current while both are offered', (t: TestContext) => {
+// USER 2026-12-18 m4d51625d1e65 "mark carbon as legacy again, fully this time, like argon" (supersedes 2026-12-13 m07b40268a72a)
+test('Neon stays current and Carbon is legacy, with or without Neon offered', (t: TestContext) => {
   fresh(t)
   setOfferedConditionalTiers([{ tier: 'argon' }, { tier: 'carbon' }])
-  assert.equal(isOptInLegacy('carbon'), false)
+  assert.equal(isOptInLegacy('carbon'), true)
   assert.equal(isOptInLegacy('argon'), true)
   setOfferedConditionalTiers([{ tier: 'neon' }, { tier: 'argon' }, { tier: 'carbon' }])
   assert.equal(conditionalTierHidden('neon'), false)
   assert.equal(conditionalTierHidden('carbon'), false)
   assert.equal(isOptInLegacy('neon'), false)
-  assert.equal(isOptInLegacy('carbon'), false)
+  assert.equal(isOptInLegacy('carbon'), true)
   assert.equal(isOptInLegacy('argon'), true)
 })
 

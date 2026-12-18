@@ -77,7 +77,7 @@ test('signed-out preview inventory preserves Antigravity model switches and lega
   assert.equal(antigravityTierOffer(hire,'argon'),'hide')
   assert.equal(antigravityTierOffer(hire,'krypton'),'disable')
   assert.equal(antigravityTierOffer(hire,'neon'),'disable')
-  assert.equal(antigravityTierOffer(hire,'carbon'),'disable')
+  assert.equal(antigravityTierOffer(hire,'carbon'),'hide') // legacy since USER 2026-12-18 m4d51625d1e65
   assert.equal(antigravityTierOffer(hire,'agy-opus'),'hide')
   assert.equal(antigravityTierOffer(hire,'pro'),'hide')
 })
