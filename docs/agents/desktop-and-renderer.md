@@ -3690,6 +3690,13 @@ lead's clarifications live with the feeds team (design revision 14, sections 6.1
   closed threads"), checked as the record says; it posts the `org_references_only` action on the tab's own route, so
   a viewer token is refused like the tab's other actions. The agent's own flags get no control (the user's answer
   4a).
+- A feed delivery mail (kind `feed`) draws in the transcript as its card (`canvas/feeddigestcard.tsx`): the feed's
+  chip and the count in the header, one block per post (author link, local time, Markdown body, reference tags,
+  files, reactions), counted or older unread posts in words. The renderer gets only the mail's text, so
+  `canvas/feeddigest.ts` parses the engine's two forms (`hub_feed_digests.rs` `render` and `render_read`) strictly:
+  anything it doesn't understand completely renders as the raw text (never a half card). Change the engine's digest
+  text and this parser together (`tests/feeddigest.test.ts`). The mail's text, its copy and raw view stay as they
+  were (user 2026-12-19 14:08Z/14:10Z; lead m64ab1be4f777).
 
 [decided: user, feeds design rev 14; lead K18/K19/K23/K27/K32 2026-12-17; coordinator 2026-12-17 23:06Z; verified:
 `canvas/{feedrefs.ts,feedchipids.ts,feedmarks,feedchips,feeddesk,feedstab,refmd}.tsx`, `tests/feed*.test.tsx`,
