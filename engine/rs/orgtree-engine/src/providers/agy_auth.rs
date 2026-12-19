@@ -1,5 +1,6 @@
 //! Background AGY authentication. Credential metadata is a change detector,
-//! never proof of validity. Only the CLI's silent, zero-argument check validates.
+//! never proof of validity. Only a guarded CLI check validates. The Windows
+//! unified credential uses the named login status check, like managed profiles.
 //! The check/use race remains: a later OAuth attempt is killed and latched.
 //! A clean silent refusal is revalidated silently (check mode only): on a
 //! user's forced read and on a bounded cadence, because a token refreshed in
@@ -19,8 +20,7 @@
 //! when its silent check names an account AND the default sign-in, asked right
 //! then, does not name the same one; otherwise it is refused
 //! (`Refusal::NotIsolated`) and never silently runs on the default sign-in.
-//! Fail closed. Today that refuses every profile; a future AGY that keeps
-//! sign-ins per home passes the same check with no code change.
+//! AGY 1.5.30+ supports forced file storage for those profiles.
 
 use std::{collections::HashMap, path::{Path, PathBuf}, process::{Output, Stdio}, sync::Mutex, time::{Duration, SystemTime}};
 use serde::{Deserialize, Serialize};
@@ -369,7 +369,20 @@ fn system_stamp() -> Result<Option<Stamp>, Failure> {
 #[cfg(any(windows, test))]
 #[nolog]
 fn windows_stamp(mut read: impl FnMut(&str) -> Result<Option<Stamp>, Failure>) -> Result<Option<Stamp>, Failure> {
-    read("gemini:antigravity")
+    // The unified CLI can leave the old target behind. Mark the source
+    // in the unused high bit of a contemporary Windows FILETIME so even
+    // matching LastWritten times invalidate cached checks and latches.
+    match read("gemini:antigravity-unified")? {
+        Some(Stamp(t)) => Ok(Some(Stamp(t | UNIFIED_TARGET))),
+        None => read("gemini:antigravity"),
+    }
+}
+
+const UNIFIED_TARGET: u64 = 1 << 63;
+
+#[nolog]
+fn unified_primary(stamp: Stamp) -> bool {
+    cfg!(any(windows, test)) && stamp.0 & UNIFIED_TARGET != 0
 }
 
 #[cfg(windows)]
@@ -436,8 +449,8 @@ fn file_token_stamp(home: &Path) -> Result<Option<Stamp>, Failure> {
 /// instead of the silent check: AGY 1.5.9's `AGY_CLI_CDE_AUTH_ACTION=check`
 /// never reads that file (measured with strace, 2026-11-16), so it answers
 /// "signed out" for a valid file sign-in. The default sign-in only, off
-/// Windows (the rig's fake home on any platform). Windows and every profile
-/// login keep the silent check unchanged.
+/// Windows (the rig's fake home on any platform). Managed profiles and
+/// unified Windows credentials use the guarded named status command.
 #[nolog]
 fn uses_file_token(login: &Login) -> bool {
     file_token_applies(login, crate::rig::home_dir().as_deref(), cfg!(windows), crate::rig::active())
@@ -589,16 +602,22 @@ pub fn blocked_for(engine: &Engine, login: &Login) -> Option<Failure> {
         },
         Err(e) => Some(e),
     };
-    if failure.is_some() && *login == Login::Primary { connected(engine, false); }
+    if let (Login::Primary, Some(f)) = (login, failure) {
+        connected(engine, false, matches!(f, Failure::SignedOut).then_some(true));
+    }
     failure
 }
 
 #[nolog]
-fn connected(engine: &Engine, yes: bool) {
-    if engine.providers.state.load().agy.connected == yes { return; }
+fn connected(engine: &Engine, yes: bool, signed_out: Option<bool>) {
+    // A usage refresh can recover before the next discovery pass. Update
+    // the value used by placement together with the provider tile.
+    let st = engine.providers.state.load();
+    if st.agy.connected == yes && st.agy_signed_out == signed_out { return; }
     engine.providers.state.rcu(|old| {
         let mut state = (**old).clone();
         state.agy.connected = yes;
+        state.agy_signed_out = signed_out;
         if !yes { state.agy.email = None; state.agy.kind = None; }
         state
     });
@@ -632,7 +651,7 @@ pub fn refuse_for(engine: &Engine, login: &Login, stamp: Stamp, kind: Refusal) {
     }
     if *login == Login::Primary {
         record_catalog_identity(engine, stamp, None);
-        connected(engine, false);
+        connected(engine, false, Some(true));
         crate::usage::record_agy_auth_failure(engine, Failure::SignedOut.reading());
     }
 }
@@ -915,7 +934,7 @@ fn check_command(exe: &Path, login: &Login) -> Command {
     cmd
 }
 
-/// `agy login --status` for AGY >= 1.5.30 isolated file-based profiles (and as
+/// Named status for unified Windows credentials and isolated profiles (and as
 /// fallback for file-token default identity comparison): `AGY_CLI_CDE_AUTH_ACTION=check`
 /// exits 1 on isolated 1.5.30 profiles (measured 2026-12-14), while `login --status`
 /// validates the isolated file token and prints the signed-in account.
@@ -1139,18 +1158,18 @@ async fn file_preflight(engine: &Engine, exe: &Path, login: &Login, stamp: Stamp
     }
     release(engine, login);
     record_catalog_identity(engine, stamp, who.as_deref());
-    connected(engine, true);
+    connected(engine, true, Some(false));
     Ok((stamp, who))
 }
 
 #[nolog]
 async fn preflight_inner(engine: &Engine, exe: &Path, login: &Login) -> Result<(Stamp, Option<String>), Failure> {
-    preflight_inner_with(engine, exe, login, uses_file_token(login), |cmd| capture(cmd, Duration::from_secs(8))).await
+    preflight_inner_with(engine, exe, login, uses_file_token(login), |cmd, prompt| capture_with(cmd, Duration::from_secs(8), prompt)).await
 }
 
 #[nolog]
 async fn preflight_inner_with<R>(engine: &Engine, exe: &Path, login: &Login, use_file_token: bool, mut run_check: R) -> Result<(Stamp, Option<String>), Failure>
-where R: FnMut(Command) -> BoxFuture<'static, Result<Output, Failure>> {
+where R: FnMut(Command, fn(&[u8]) -> bool) -> BoxFuture<'static, Result<Output, Failure>> {
     let _check = engine.providers.agy_auth.check.lock().await;
     if *login != Login::Primary {
         let ver = version_cached(engine, exe).await;
@@ -1163,7 +1182,7 @@ where R: FnMut(Command) -> BoxFuture<'static, Result<Output, Failure>> {
         Ok(None) => {
             if *login == Login::Primary {
                 record_catalog_identity(engine, Stamp(0), None);
-                connected(engine, false);
+                connected(engine, false, Some(true));
             }
             return Err(Failure::SignedOut);
         }
@@ -1190,12 +1209,12 @@ where R: FnMut(Command) -> BoxFuture<'static, Result<Output, Failure>> {
         release(engine, login);
         if *login == Login::Primary {
             record_catalog_identity(engine, stamp, who.as_deref());
-            connected(engine, true);
+            connected(engine, true, Some(false));
         }
         return Ok((stamp, who));
     }
-    if *login != Login::Primary {
-        let result = capture_with(login_status_command(exe, login), Duration::from_secs(8), login_status_prompt).await;
+    if *login != Login::Primary || unified_primary(stamp) {
+        let result = run_check(login_status_command(exe, login), login_status_prompt).await;
         return match result {
             Ok(output) => match login_status_verdict(&output) {
                 LoginStatus::Authenticated(me) => {
@@ -1205,7 +1224,7 @@ where R: FnMut(Command) -> BoxFuture<'static, Result<Output, Failure>> {
                     if cfg!(windows) && latched(engine, login, stamp) {
                         return Err(Failure::SignedOut);
                     }
-                    if default_identity(engine, exe)
+                    if *login != Login::Primary && default_identity(engine, exe)
                         .await
                         .map_err(|e| check_failure("default_identity_check", e))?
                         .is_some_and(|d| same_account(&d, &me))
@@ -1213,12 +1232,16 @@ where R: FnMut(Command) -> BoxFuture<'static, Result<Output, Failure>> {
                         refuse_for(engine, login, stamp, Refusal::NotIsolated);
                         return Err(Failure::NotIsolated);
                     }
-                    let primary_after = metadata(engine).ok().flatten();
+                    let primary_after = if *login == Login::Primary { Some(stamp) } else { metadata(engine).ok().flatten() };
                     engine.providers.agy_auth.preflight_pass.lock().unwrap_or_else(|p| p.into_inner()).insert(
                         login_cache_key(login).to_string(),
                         PreflightPass { exe: exe.to_path_buf(), stamp, primary_stamp: primary_after, who: Some(me.clone()), at: std::time::Instant::now() },
                     );
                     release(engine, login);
+                    if *login == Login::Primary {
+                        record_catalog_identity(engine, stamp, Some(&me));
+                        connected(engine, true, Some(false));
+                    }
                     Ok((stamp, Some(me)))
                 }
                 LoginStatus::SignedOut => {
@@ -1237,7 +1260,7 @@ where R: FnMut(Command) -> BoxFuture<'static, Result<Output, Failure>> {
             Err(e) => Err(e),
         };
     }
-    let result = run_check(check_command(exe, login)).await;
+    let result = run_check(check_command(exe, login), auth_prompt).await;
     match result {
         Ok(output) if check_passed(&output) => {
             // A credential changed while checking: don't authorize the old result.
@@ -1252,7 +1275,7 @@ where R: FnMut(Command) -> BoxFuture<'static, Result<Output, Failure>> {
             );
             release(engine, login);
             record_catalog_identity(engine, stamp, who.as_deref());
-            connected(engine, true);
+            connected(engine, true, Some(false));
             Ok((stamp, who))
         }
         // The measured clean signed-out answer: non-zero exit, no output.
@@ -1278,7 +1301,7 @@ async fn default_identity(engine: &Engine, exe: &Path) -> Result<Option<String>,
         Some(_) => return Err(Failure::Unavailable),
         None => {}
     }
-    if !uses_file_token(&PRIMARY) {
+    if !uses_file_token(&PRIMARY) && !unified_primary(stamp) {
         match capture(check_command(exe, &PRIMARY), Duration::from_secs(8)).await {
             Ok(output) if check_passed(&output) => {
                 if let Some(who) = check_identity(&output) {
@@ -1679,7 +1702,7 @@ mod tests {
         let calls = AtomicUsize::new(0);
         let ok_reply = || output(0, b"Already authenticated as user@example.invalid\n", b"");
 
-        let (s1, who1) = preflight_inner_with(&engine, &exe, &Login::Primary, false, |_| {
+        let (s1, who1) = preflight_inner_with(&engine, &exe, &Login::Primary, false, |_, _| {
             calls.fetch_add(1, Ordering::SeqCst);
             let o = ok_reply();
             Box::pin(async move { Ok(o) })
@@ -1689,7 +1712,7 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
         // Repeat on the same stamp within TTL: reuses cached pass with zero subprocesses.
-        let (s2, who2) = preflight_inner_with(&engine, &exe, &Login::Primary, false, |_| {
+        let (s2, who2) = preflight_inner_with(&engine, &exe, &Login::Primary, false, |_, _| {
             calls.fetch_add(1, Ordering::SeqCst);
             let o = ok_reply();
             Box::pin(async move { Ok(o) })
@@ -1699,7 +1722,7 @@ mod tests {
 
         // User forced recheck invalidates the pass cache.
         user_recheck(&engine);
-        let _ = preflight_inner_with(&engine, &exe, &Login::Primary, false, |_| {
+        let _ = preflight_inner_with(&engine, &exe, &Login::Primary, false, |_, _| {
             calls.fetch_add(1, Ordering::SeqCst);
             let o = ok_reply();
             Box::pin(async move { Ok(o) })
@@ -1708,7 +1731,7 @@ mod tests {
 
         // New credential metadata stamp invalidates the pass cache immediately.
         catalog_test_metadata(&engine, Ok(Some(Stamp(101))));
-        let (s3, _) = preflight_inner_with(&engine, &exe, &Login::Primary, false, |_| {
+        let (s3, _) = preflight_inner_with(&engine, &exe, &Login::Primary, false, |_, _| {
             calls.fetch_add(1, Ordering::SeqCst);
             let o = ok_reply();
             Box::pin(async move { Ok(o) })
@@ -1718,7 +1741,7 @@ mod tests {
 
         // Refusal clears the pass cache and latches the stamp.
         refuse_for(&engine, &Login::Primary, Stamp(101), Refusal::Untrusted);
-        let refused = preflight_inner_with(&engine, &exe, &Login::Primary, false, |_| {
+        let refused = preflight_inner_with(&engine, &exe, &Login::Primary, false, |_, _| {
             calls.fetch_add(1, Ordering::SeqCst);
             let o = ok_reply();
             Box::pin(async move { Ok(o) })
@@ -1756,14 +1779,14 @@ mod tests {
         let stamp = Stamp((1 << 63) | 42);
         catalog_test_metadata(&engine, Ok(Some(stamp)));
         let exe = dir.join("fake-agy.exe");
-        let (_, who) = preflight_inner_with(&engine, &exe, &Login::Primary, false, |cmd| {
+        let (_, who) = preflight_inner_with(&engine, &exe, &Login::Primary, false, |cmd, _| {
             assert!(cmd.as_std().get_args().eq(["login", "--status"]));
             Box::pin(async { Ok(output(0, b"Authenticated as user@example.invalid\n", b"")) })
         }).await.unwrap();
         assert_eq!(who.as_deref(), Some("user@example.invalid"));
         assert_eq!(engine.providers.state.load().agy_signed_out, Some(false));
         user_recheck(&engine);
-        let denied = preflight_inner_with(&engine, &exe, &Login::Primary, false, |_| {
+        let denied = preflight_inner_with(&engine, &exe, &Login::Primary, false, |_, _| {
             Box::pin(async { Ok(output(0, b"Not signed in\n", b"")) })
         }).await;
         assert!(matches!(denied, Err(Failure::SignedOut)));
