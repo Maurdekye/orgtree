@@ -36,8 +36,10 @@ medium, high and xhigh. Model availability still depends
 on the account's registry. These controls do not promise a measured change in
 reasoning tokens, latency or answer quality.
 
-Conditional models such as Argon appear after the account's model catalog lists
-their exact model ID. A temporary catalog/auth-check failure keeps the last
+A conditional tier such as Neon appears when the default login or an enabled
+registered profile lists its model. The account chosen for a hire, model switch
+or rehire naming that tier must offer it itself. Restoring the saved tier on
+the saved login still works without a fresh catalog. A temporary catalog/auth-check failure keeps the last
 confirmed list only for the same verified login. If credentials change, one
 bounded silent identity recheck can retain it for that same account; a changed
 or unverified login loses the old list. It does not make an unknown model
@@ -46,7 +48,7 @@ catalog that omits the model removes it, as does a sign-out or account-isolation
 refusal. A late result from the previous login cannot give models to the new
 login. A later successful read can restore them. Model menus request a refresh
 when opened, reusing attempts for up to 30 seconds for the same login; the cache
-starts empty after an engine restart. After a sign-in to another account,
+starts empty after an engine restart. After the default login changes,
 Orgtree reads the new login's catalog by itself within seconds of noticing the
 change, once per login, so its conditional models come back without opening a
 menu. A token refresh of the same account reads nothing new.
@@ -122,6 +124,10 @@ Use the discovered Google catalog. Gemini tiers spend Gemini windows; `agy-sonne
 AGY maps `none` and `minimal` to `low`. Flash, Argon, Carbon, Hydrogen, Neon, Helium and AGY Claude offer `medium`. Hydrogen, Neon and Helium map `max` to `xhigh`. Other tiers clamp those larger levels to `high`. On `stream-json`, Gemini effort is passed in `--effort` and changes via process replacement at the next turn; AGY Claude's model IDs encode effort variants. On **ACP**, `session/set_config_option` selects `model` then `thought_level` after every session open/resume and updates idle Gemini model or effort changes in place on the same PID (`delivery: "sent"`); mid-turn effort changes are sent and retained for the next turn (`delivery: "next_turn"`), while mid-turn model switches wait for turn end.
 
 ## Registered accounts and the Windows sign-in limit
+
+For the default Windows account, Orgtree recognizes both the unified sign-in
+used by CLI 1.6.1 and the legacy credential. It verifies a unified sign-in
+with `agy login --status`. Refresh Providers after signing in to recheck it.
 
 On **Antigravity CLI `>= 1.5.30`** (from 4.13.0, verified by the 2026-12-14
 probe), Orgtree supports secondary Google subscription accounts through isolated
