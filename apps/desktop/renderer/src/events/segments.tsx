@@ -37,6 +37,8 @@ type AnySegment = Segment
 export { isSegments } from './wire'
 import { isSegments } from './wire'
 import { attachmentOnlyBody } from '../canvas/attachonly'
+import { parseFeedDigest } from '../canvas/feeddigest'
+import { FeedDigestBody, FeedDigestHead } from '../canvas/feeddigestcard'
 export function authoredUserLabel(segments: unknown, profile: EventProfile): string | null {
   if (!isSegments(segments, profile)) return null
   let label: string | null = null
@@ -198,12 +200,16 @@ export function MailMessage({ row, profile, slug, nid, world, onOpen, actor,
     : <EventCard row={value} profile={profile} org={slug} preview={preview} part={part}
       world={world} onOpen={onOpen} actor={actor} imgBase={base} foldKey={keys} />
   const isNotice = isNoticeRow(row)
+  // a feed delivery draws as its card when its text parses completely; otherwise as its text (feeddigest.ts)
+  const feedDigest = row.kind === 'feed' && decoded.kind !== 'known' ? parseFeedDigest(row.body) : null
+  const feedBody = feedDigest ? <ReceivedMailBody foldKey={keys}><FeedDigestBody d={feedDigest} world={world} onOpen={onOpen} actor={actor} base={base} /></ReceivedMailBody> : null
   return <section
         {...surface} className={'turn-mail ' + surface.className + (isReactionWake ? ' turn-mail-reaction' : '') + (isNotice ? ' passive event-notice' : '') + (row.urgent ? ' urgent-mail' : '')} data-mail-id={annotation ? undefined : row.id ?? undefined}
         data-reply-mail={annotation ? undefined : row.id ?? undefined} data-reply-event={!annotation && row.id ? `mail:${row.id}` : undefined}
         data-reply-sender={row.from} data-reply-quote={row.body}>
-        <header className="turn-mail-head event-head">{card(row, false, "header")}{row.urgent && <span className="urgentkind" title={row.urgent_reason ? `urgent — ${row.urgent_reason}` : 'urgent'}>urgent</span>}<time>{fmtFull(row.at)}</time><MessageTokens own={own} envelope={envelope} />
-          {decoded.kind !== 'known' && !ordinaryLegacy && !isReactionWake && <>
+        <header className="turn-mail-head event-head">{feedDigest ? null : card(row, false, "header")}{row.urgent && <span className="urgentkind" title={row.urgent_reason ? `urgent — ${row.urgent_reason}` : 'urgent'}>urgent</span>}<time>{fmtFull(row.at)}</time><MessageTokens own={own} envelope={envelope} />
+          {feedDigest && <><FeedDigestHead d={feedDigest} world={world} onOpen={onOpen} /><span className="event-row-kind">{row.kind}</span></>}
+          {!feedDigest && decoded.kind !== 'known' && !ordinaryLegacy && !isReactionWake && <>
             {/* label-subordinate-messages-and-link-their-sender: an untyped
                 row (most agent-to-agent mail — plain body, no schema'd `ev`)
                 used to fall to `<b>{row.from}</b><span>{row.kind}</span>`,
@@ -230,7 +236,7 @@ export function MailMessage({ row, profile, slug, nid, world, onOpen, actor,
             _segments_for's mail rows), it was simply never rendered. */}
         {!annotation && <MailReplyPreview row={row} org={slug} world={world} onOpen={onOpen}
           replyAvailable={replyAvailable} onLocateReply={onLocateReply} />}
-        {!annotation && row.id ? <ReplySelectionSurface source={{org:slug,target:{kind:'mail',org:slug,id:row.id},part:{part:'mail.body'},text:row.body}}>{card(row, true, "body")}</ReplySelectionSurface> : card(row, true, "body")}<SegmentAttachments values={row.attachments} slug={slug} nid={nid}/>
+        {!annotation && row.id ? <ReplySelectionSurface source={{org:slug,target:{kind:'mail',org:slug,id:row.id},part:{part:'mail.body'},text:row.body}}>{feedBody ?? card(row, true, "body")}</ReplySelectionSurface> : feedBody ?? card(row, true, "body")}<SegmentAttachments values={row.attachments} slug={slug} nid={nid}/>
         {!annotation && effectiveReactions && effectiveReactions.length > 0 && (
           <div className="turn-mail-reactions">
             <ReactionBar reactions={effectiveReactions} compact readonly />

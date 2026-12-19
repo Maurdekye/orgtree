@@ -103,6 +103,7 @@ import { EventCard, eventSurface } from '../events/card'
 import { MailReplyPreview, recordedMailReply } from './mailreply'
 import type { LocateMail } from './mailreply'
 import { ReplyPreviewFrame } from './replypreview'
+import { feedDigestBrief } from './feeddigest'
 import { forwardBrief, forwardedFiles, mailForward, ownFiles } from './forwardmail'
 import { centerTranscriptTarget } from './deskscroll'
 import type { InboxSelectionRequest } from '../inboxselection'
@@ -1149,7 +1150,7 @@ export function MailRowView({ m, pile = 1, view, selected, outgoing, flash, part
           <span className="mail-preview-text">{reply && <span className="dim" title={[reply.from, reply.at && fmtFull(reply.at), reply.gist].filter(Boolean).join(' · ')}>
             ↩ {briefLine(reply.gist || 'original unavailable')} · </span>}
           {/* a forward says its note or what it forwards, never the frame its agent reads (forwardmail.ts) */}
-          {briefLine(forwardBrief(m) ?? (view ? noticeSummary(view.event, m.from) : m.body))}</span></div>}
+          {briefLine(forwardBrief(m) ?? (view ? noticeSummary(view.event, m.from) : (m.kind === 'feed' && feedDigestBrief(m.body)) || m.body))}</span></div>}
       {!m._ask && rowReactions && rowReactions.length > 0 && (
         <div className="mail-row-reactions">
           <ReactionBar reactions={rowReactions} compact readonly />

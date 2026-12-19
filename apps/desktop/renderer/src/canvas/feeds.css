@@ -165,3 +165,13 @@ button.ref-chip.ref-chip.ref-feed.feed-chip:focus-visible::before { background: 
 .org-feed-reaction { padding: 1px 7px; border-radius: 9px; border: 1px solid var(--line); font-size: 11.5px; }
 .org-feed-subscribers { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
 .org-feed-subscribers > .field-label { flex-basis: 100%; }
+/* a feed delivery in the transcript (feeddigestcard.tsx): the feed's chip and the count in the header, one block per post */
+.feed-digest-head { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.feed-digest-count { color: var(--dim); font-size: 11.5px; white-space: nowrap; }
+.feed-digest { display: flex; flex-direction: column; gap: 10px; }
+.feed-digest-post + .feed-digest-post { padding-top: 10px; border-top: 1px solid var(--line); }
+.feed-digest-post-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 12px; margin-bottom: 4px; }
+.feed-digest-post-head time { font-variant-numeric: tabular-nums; }
+.feed-digest-files { margin: 4px 0 0; padding: 0; list-style: none; font-size: 12px; }
+.feed-digest-reactions { margin-top: 4px; }
+.feed-digest-partial, .feed-digest-more { font-size: 12px; font-style: italic; }
