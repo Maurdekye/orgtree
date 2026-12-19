@@ -97,7 +97,7 @@ mod project_agent_tool_tests {
             assert_eq!(props[field]["type"], kind, "{field}");
         }
         assert_eq!(props.as_object().unwrap().len(), 16, "no field beyond the approved card: {props}");
-        assert_eq!(props["wake_on_reference"]["description"], "subscribe: default true; false: mentions and replies don't wake a quiet subscription");
+        assert_eq!(props["wake_on_reference"]["description"], "subscribe: default true; false: mentions and replies don't wake a passive subscription");
         assert_eq!(props["references_only"]["description"], "subscribe: true: posts wait for a mention or reply to your org, which brings them; unsaid: your org's value");
         assert!(!props["action"]["enum"].as_array().unwrap().contains(&json!("org")), "the org's value is the user's alone");
         assert_eq!((props["limit"]["minimum"].clone(), props["limit"]["maximum"].clone()), (json!(0), json!(256)));
@@ -1587,7 +1587,7 @@ fn build_tool_feed() -> Value {
             "limit": { "type": "integer", "minimum": 0, "maximum": 256, "description": "read, subscribe: posts, 32 by default, up to the hub's maximum (256 unless its operator set another); 0 only on subscribe. list, subscribers: rows, 50 by default, up to 100" },
             "ours": { "type": "boolean", "description": "read: only the org's own posts and the replies to them" },
             "wake": { "type": "boolean", "description": "subscribe: true (default) new posts wake you; false: they arrive as quiet notices" },
-            "wake_on_reference": { "type": "boolean", "description": "subscribe: default true; false: mentions and replies don't wake a quiet subscription" },
+            "wake_on_reference": { "type": "boolean", "description": "subscribe: default true; false: mentions and replies don't wake a passive subscription" },
             "references_only": { "type": "boolean", "description": "subscribe: true: posts wait for a mention or reply to your org, which brings them; unsaid: your org's value" },
             "post": { "type": "string", "description": "fetch, remove: the post's id" },
             "file": { "type": "string", "description": "fetch: the file's id; without it, fetch saves the whole text of a long post" },

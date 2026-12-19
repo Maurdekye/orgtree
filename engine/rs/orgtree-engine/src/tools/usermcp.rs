@@ -116,7 +116,7 @@ fn cards(org_scoped: bool) -> Vec<Value> {
                     "limit":{"type":"integer","minimum":1,"maximum":256,"description":"read: posts, 32 by default, up to the hub's maximum"},
                     "agent":{"type":"string","description":"subscribe, unsubscribe: the agent it is for"},
                     "wake":{"type":"boolean","description":"subscribe: true (default) new posts wake the agent; false: quiet notices. For an agent already subscribed it changes only this"},
-                    "wake_on_reference":{"type":"boolean","description":"subscribe: default true; false: mentions of the org and replies to its posts don't wake the agent's quiet subscription"},
+                    "wake_on_reference":{"type":"boolean","description":"subscribe: default true; false: mentions of the org and replies to its posts don't wake the agent's passive subscription"},
                     "references_only":{"type":"boolean","description":"subscribe: true: the agent's posts wait for a mention of the org or a reply to its posts, which brings them; unsaid: the org's value"},
                     "org_references_only":{"type":"boolean","description":"org: true limits every agent of the org to references only for this feed and is the default for agents that don't say; false: all posts"}}), &["action"]),
             "orgtree_inbox" => *card = user_card("orgtree_inbox",
