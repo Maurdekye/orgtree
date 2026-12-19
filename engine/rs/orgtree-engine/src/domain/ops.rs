@@ -749,6 +749,25 @@ mod agy_placement_tests {
     use crate::usage::agy_reading_tests::placement_engine;
 
     #[tokio::test]
+    async fn agy_account_catalog_cannot_borrow_primary_neon_for_an_unread_profile() {
+        let engine = placement_engine(2, 3);
+        crate::providers::seed_agy_models_for_tests(&engine, vec!["gemini-4-neon-high".into()]);
+        assert!(super::login_offers_model(&engine, "neon", None, None));
+        assert!(super::login_offers_model(&engine, "neon", None, Some("google-native-alias")));
+        assert!(super::login_offers_model(&engine, "hydrogen", None, Some("google-2")));
+        assert!(!super::login_offers_model(&engine, "neon", None, Some("google-2")));
+    }
+
+    #[tokio::test]
+    async fn agy_account_catalog_autoplacement_excludes_unconfirmed_neon() {
+        let engine = placement_engine(100, 3);
+        crate::providers::seed_agy_models_for_tests(&engine, vec!["gemini-4-neon-xhigh".into()]);
+        let best = |tier| crate::org_accounts::best_allowed_for(&engine, "synthetic-agy-placement", tier, None);
+        assert_eq!(best("hydrogen").as_deref(), Some("google-2"));
+        assert_eq!(best("neon"), None, "only primary confirmed this model");
+    }
+
+    #[tokio::test]
     async fn placement_uses_selected_profile_quota_and_preserves_native_refusal() {
         let engine = placement_engine(100, 12);
         assert!(validate_account(&engine, "synthetic-agy-placement", "flash", Some("google-2")).is_ok());
