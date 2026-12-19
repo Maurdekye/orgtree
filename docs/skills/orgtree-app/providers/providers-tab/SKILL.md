@@ -50,12 +50,12 @@ Terra left this setting in 4.4.6 (user 2026-10-26): it is a current Codex tier a
 
 - [orgtree-accounts-registry](../accounts-registry/SKILL.md)
 
-Gemini Titanium (T, seat 4 as an estimate) appears only while the account model list names a Gemini Titanium model, with the effort levels that list shows (4.13.0).
+Gemini Titanium (T, seat 4 as an estimate) appears while the default or an enabled registered Antigravity account's model list names a Gemini Titanium model, with the effort levels that list shows; the chosen login itself must list it when placing or switching (4.13.0).
 
-Gemini Helium (E, seat 1, right after Hydrogen) appears only while the account model list reports `gemini-helium`, with low, medium, high and xhigh like Hydrogen; Hydrogen stays offered beside it (4.14.0).
+Gemini Helium (E, seat 1, right after Hydrogen) appears while the default or an enabled registered Antigravity account's model list reports `gemini-helium`, with low, medium, high and xhigh like Hydrogen; the chosen login itself must list it when placing or switching, and Hydrogen stays offered beside it (4.14.0).
 
 Gemini Neon is prepared speculatively ahead of provider availability. Like Krypton,
-it appears only after the account model list reports `gemini-4-neon`. Its N
+it appears after the default or an enabled registered Antigravity account's model list reports `gemini-4-neon`, and the chosen login itself must list it when placing or switching. Its N
 tier costs 3 credits (the user's ruling, 2026-11-25) and offers low, medium, high and xhigh like
 Hydrogen. See the Runtime legacy-model rules above.
 

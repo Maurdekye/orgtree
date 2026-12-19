@@ -1818,6 +1818,18 @@ an unlisted conditional tier still returns the catalog-absence reason (409).
 [verified: `providers/{agy_auth,agy_models,mod}.rs`, `providers/agy_model_refresh_tests.rs`,
 `usage/agy_reading_tests.rs`, `domain/ops.rs`; 2026-10-22]
 
+**Current 4.14.1 behavior (2026-12-19):** each Antigravity login reuses its own
+recent model list for 30 seconds (`providers::refresh_agy_models`), read through
+`agy_auth::checked_catalog_output` for each eligible login. The hire strips,
+staffing and `orgtree_list_tiers` use the union of confirmed lists. A transient
+failure can keep a list for the same verified account, while an empty successful
+list removes that login's offers. A hire, model switch or rehire naming a
+conditional tier requires the selected login's own offer (`ops::agy_admit_on`,
+3.x `provider_hire_gate`), whereas a plain rehire on the stored tier is not gated
+and running seats are never touched.
+[verified: `providers/{agy_auth,agy_models,agy_profiles,mod}.rs`,
+`domain/ops.rs`; 2026-12-19]
+
 Original section: Providers, accounts and usage. Source lines 4812–4837.
 
 <!-- preserved:e-f9bfc5ac5f086eb7 -->
@@ -1835,15 +1847,14 @@ Original section: Providers, accounts and usage. Source lines 4812–4837.
   `POST /api/providers/agy-models/refresh`, which every model choice sends as it opens
   (hire sheet and menus, agent Model tab, rehire list, hire defaults, quick staffing,
   Quick chat's model pop-up, the Providers tab: `useAgyModelsRefresh`/`refreshAgyModels`).
-  Each login reuses its own recent list for 30 seconds. Changes are republished live
+  One read in flight, a result under 30 s reused; a changed list is republished live
   (`providers::refresh_agy_models`). [decided: user 2026-10-14] The read is
   `agy --log-file diagnostics/agy-probe/models-probe.log models`, rows `<id>	<label>`,
-  started through `agy_auth::checked_catalog_output` for each eligible login.
-  The hire strips, staffing and `orgtree_list_tiers` use the union of confirmed
-  lists. A transient failure can keep a list for the same verified account.
-  An empty successful list removes that login's offers. A hire, model switch
-  or rehire naming a conditional tier requires the selected login's own offer
-  (`ops::agy_admit_on`, 3.x `provider_hire_gate`). A plain rehire on the stored tier is not
+  started only through `agy_auth::checked_output` (never bare).
+  A failed or empty read (signed out) offers none of the three; the hire strips,
+  staffing and `orgtree_list_tiers` all follow `providers::agy_offered`. A hire, a model
+  switch or a rehire naming one that is not listed is refused (409) after one fresh read
+  (`ops::agy_admit`, 3.x `provider_hire_gate`); a plain rehire on the stored tier is not
   gated and running seats are never touched. [decided: coordinator 2026-10-14, 3.x parity] Until
   2026-10-14 the port never filled `agy_models`, so none was ever offered. Rig:
   `fakecli/agy-models.txt`. [verified: `providers/agy_models.rs`,
