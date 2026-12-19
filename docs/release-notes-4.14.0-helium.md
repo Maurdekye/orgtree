@@ -1,1 +1,0 @@
-- **Gemini Helium is available through Antigravity.** It's a light model like Gemini Hydrogen, at the same 1-credit seat and price, with low, medium, high and xhigh effort. It appears right after Hydrogen once your Antigravity account's model list includes it, separately for each Google account. Hydrogen stays available beside it.
