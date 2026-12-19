@@ -419,3 +419,21 @@ test('§12 a Markdown body redraws its feed chips when the store learns the feed
   assert.ok(chip, 'the chip is ready without anything else redrawing the body')
   assert.equal(chip!.querySelector('.feed-chip-name')?.textContent, 'Shop app')
 })
+
+// The lead 2026-12-19 m0afdc84c7abd (ticket feed-mention-chips-show-initials-instead-of-the-f): a chip drawn in a body
+// follows a rename the pushed record brings (the engine rewrites the feed's name when the hub reports it). Behaviour
+// that was already there; this pins it.
+test('§12b a drawn feed chip takes the new name when the pushed record renames the feed', async (t: TestContext) => {
+  resetHubFeeds()
+  t.after(() => resetHubFeeds())
+  const hubs = [{ id: 'h1', hub_id: HUB_A, name: 'Studio', features: ['feeds'] }]
+  await inAct(async () => { setHubFeeds('acme', { feeds: [feedRow({ name: 'Orgtree test' })], hubs }) })
+  const world: RefWorld = { org: 'acme', feed: (x) => feedRefAnswer('acme', x) }
+  const view = await mountView(<RefMdBody html={md('see @feed:96f6f426/shop-app now')} world={world} onOpen={() => {}} />, (el) => el)
+  t.after(() => view.unmount())
+  await settle()
+  assert.equal(view.el.querySelector('.ref-chip.ref-feed .feed-chip-name')?.textContent, 'Orgtree test')
+  await inAct(async () => { setHubFeeds('acme', { feeds: [feedRow({ name: 'Orgtree lab' })], hubs }) })
+  await settle()
+  assert.equal(view.el.querySelector('.ref-chip.ref-feed .feed-chip-name')?.textContent, 'Orgtree lab', 'the chip shows the current name')
+})
