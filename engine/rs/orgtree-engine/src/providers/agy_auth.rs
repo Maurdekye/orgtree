@@ -363,8 +363,20 @@ impl Failure {
 #[cfg(windows)]
 #[nolog] // No CredentialBlob, UserName or other credential content is read.
 fn system_stamp() -> Result<Option<Stamp>, Failure> {
+    windows_stamp(credential_stamp)
+}
+
+#[cfg(any(windows, test))]
+#[nolog]
+fn windows_stamp(mut read: impl FnMut(&str) -> Result<Option<Stamp>, Failure>) -> Result<Option<Stamp>, Failure> {
+    read("gemini:antigravity")
+}
+
+#[cfg(windows)]
+#[nolog]
+fn credential_stamp(target: &str) -> Result<Option<Stamp>, Failure> {
     use windows_sys::Win32::{Foundation::{GetLastError, ERROR_NOT_FOUND}, Security::Credentials::{CredEnumerateW, CredFree, CREDENTIALW}};
-    let target: Vec<u16> = "gemini:antigravity\0".encode_utf16().collect();
+    let target: Vec<u16> = target.encode_utf16().chain([0]).collect();
     let mut count = 0;
     let mut entries: *mut *mut CREDENTIALW = std::ptr::null_mut();
     unsafe {
@@ -1714,6 +1726,49 @@ mod tests {
         assert!(matches!(refused, Err(Failure::SignedOut)));
         assert_eq!(calls.load(Ordering::SeqCst), 3, "refused stamp must stay blocked without spawning");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agy_unified_metadata_detects_either_target_and_distinguishes_equal_timestamps() {
+        let read = |legacy, unified| windows_stamp(|name| match name {
+            "gemini:antigravity" => Ok(legacy),
+            "gemini:antigravity-unified" => Ok(unified),
+            _ => panic!("unexpected target"),
+        }).unwrap();
+        assert_eq!(read(None, None), None);
+        assert_eq!(read(Some(Stamp(8)), None), Some(Stamp(8)));
+        let unified = read(None, Some(Stamp(8))).expect("unified-only sign-in should reach CLI validation");
+        assert_ne!(unified, Stamp(8));
+        assert_eq!(read(Some(Stamp(9)), Some(Stamp(8))), Some(unified));
+        assert!(matches!(windows_stamp(|_| Err(Failure::Unavailable)), Err(Failure::Unavailable)));
+    }
+
+    #[tokio::test]
+    async fn agy_unified_preflight_validates_named_status_and_recovers_hire_state() {
+        let dir = std::env::temp_dir().join(format!("orgtree-agy-unified-{}", crate::util::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = Engine::for_tests(dir.clone());
+        engine.providers.state.rcu(|s| {
+            let mut st = (**s).clone();
+            st.agy_signed_out = Some(true);
+            st
+        });
+        let stamp = Stamp((1 << 63) | 42);
+        catalog_test_metadata(&engine, Ok(Some(stamp)));
+        let exe = dir.join("fake-agy.exe");
+        let (_, who) = preflight_inner_with(&engine, &exe, &Login::Primary, false, |cmd| {
+            assert!(cmd.as_std().get_args().eq(["login", "--status"]));
+            Box::pin(async { Ok(output(0, b"Authenticated as user@example.invalid\n", b"")) })
+        }).await.unwrap();
+        assert_eq!(who.as_deref(), Some("user@example.invalid"));
+        assert_eq!(engine.providers.state.load().agy_signed_out, Some(false));
+        user_recheck(&engine);
+        let denied = preflight_inner_with(&engine, &exe, &Login::Primary, false, |_| {
+            Box::pin(async { Ok(output(0, b"Not signed in\n", b"")) })
+        }).await;
+        assert!(matches!(denied, Err(Failure::SignedOut)));
+        assert_eq!(engine.providers.state.load().agy_signed_out, Some(true));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
