@@ -33,6 +33,17 @@ live sign-in, status, or models probes without explicit coordinator OK: they
 share the default sign-in, and a token refresh or overwrite can end their own
 session.
 
+### CLI 1.6.1 on Windows (2026-12-19)
+
+A signed-in default CLI reported its account through `agy login --status`.
+Only the Windows Credential Manager target `gemini:antigravity-unified`
+was present. The old `gemini:antigravity` target and the default token file
+were absent. The probe checks unified metadata first, using a distinct stamp
+even when both targets have the same last-write time. A guarded named status
+check validates this sign-in and identifies the default for profile isolation.
+Legacy-only installs keep their silent check. Successful checks also clear
+the signed-out flag used for placement, including on a usage refresh.
+
 ## What Orgtree does
 
 - **CLI version gate (`>= 1.5.30`)**: `providers::agy_auth::MIN_AGY_MULTI_ACCOUNT_VERSION`
@@ -40,10 +51,17 @@ session.
   validation, isolated sign-in terminal launch, and the Add account dialog.
   Older or unknown CLIs keep the measured one-sign-in notice, issue #381 link,
   and API-key-only flow; `POST /api/accounts` and profile checks refuse with
-  `409` (`unsupported_version`). The default Antigravity sign-in is unchanged.
-- `providers::agy_auth::Login`: `Primary` (the user's own sign-in, unchanged)
+  `409` (`unsupported_version`). This version gate only applies to secondary profiles.
+- `providers::agy_auth::Login`: `Primary` (the user's own sign-in)
   or `Profile { id, home }` for a registered Antigravity subscription row that
   is not an API key and not the default sign-in (`login_of`).
+- Conditional models come from each login's own guarded `agy models`.
+  Discovery includes the offers of enabled registered profiles even if the
+  default login is signed out. Explicit placement and automatic account
+  selection check the login that will run the seat. A changed credential
+  hides the list until rechecked. The same named login can keep its list
+  across a rotation or a transient error. A successful omission removes
+  the offer. Lists and checked account fingerprints stay in memory.
 - Every AGY process for a registered profile (ACP agent in `runtime/agy_acp.rs`,
   stream-json agent in `runtime/agy.rs`, `agy login --status`, `agy models`,
   `/usage`, and interactive sign-in terminal in `apps/desktop/main/providerlogin.ts`)

@@ -744,7 +744,12 @@ Original section: AGENTS.md — working on Orgtree. Source lines 2362–2379.
 
 <a id="e-9b5a9e6395aa4974"></a>
 
-## Antigravity keeps ONE sign-in per Windows user (Credential Manager target
+## Antigravity sign-ins on Windows
+
+The shared-keyring note below records CLI 1.3.5. Since 1.5.30, registered
+profiles can use isolated file storage. For the default Windows sign-in,
+check `gemini:antigravity-unified` first (observed on 1.6.1), then the legacy
+target if absent. See [current sign-in checks](../rust-engine/antigravity-accounts.md).
 
 Original section: AGENTS.md — working on Orgtree. Source lines 2389–2400.
 
@@ -1830,14 +1835,15 @@ Original section: Providers, accounts and usage. Source lines 4812–4837.
   `POST /api/providers/agy-models/refresh`, which every model choice sends as it opens
   (hire sheet and menus, agent Model tab, rehire list, hire defaults, quick staffing,
   Quick chat's model pop-up, the Providers tab: `useAgyModelsRefresh`/`refreshAgyModels`).
-  One read in flight, a result under 30 s reused; a changed list is republished live
+  Each login reuses its own recent list for 30 seconds. Changes are republished live
   (`providers::refresh_agy_models`). [decided: user 2026-10-14] The read is
   `agy --log-file diagnostics/agy-probe/models-probe.log models`, rows `<id>	<label>`,
-  started only through `agy_auth::checked_output` (never bare).
-  A failed or empty read (signed out) offers none of the three; the hire strips,
-  staffing and `orgtree_list_tiers` all follow `providers::agy_offered`. A hire, a model
-  switch or a rehire naming one that is not listed is refused (409) after one fresh read
-  (`ops::agy_admit`, 3.x `provider_hire_gate`); a plain rehire on the stored tier is not
+  started through `agy_auth::checked_catalog_output` for each eligible login.
+  The hire strips, staffing and `orgtree_list_tiers` use the union of confirmed
+  lists. A transient failure can keep a list for the same verified account.
+  An empty successful list removes that login's offers. A hire, model switch
+  or rehire naming a conditional tier requires the selected login's own offer
+  (`ops::agy_admit_on`, 3.x `provider_hire_gate`). A plain rehire on the stored tier is not
   gated and running seats are never touched. [decided: coordinator 2026-10-14, 3.x parity] Until
   2026-10-14 the port never filled `agy_models`, so none was ever offered. Rig:
   `fakecli/agy-models.txt`. [verified: `providers/agy_models.rs`,
