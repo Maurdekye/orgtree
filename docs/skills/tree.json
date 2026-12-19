@@ -1443,13 +1443,13 @@
     "orgtree_feed"
    ],
    "tool_group": "messaging",
-   "purpose": "Mail hub feeds: read, subscribe wakefully or quietly, digests, posting with orgtree_message, files, subscribers, removal, name, picture and the feed events.",
+   "purpose": "Mail hub feeds: read, subscribe wakefully or passively, digests, posting with orgtree_message, files, subscribers, removal, name, picture and the feed events.",
    "must_cover": [
     "what a feed is and when to use direct mail or a thread instead",
     "rights as for outside contacts: holders read, post and subscribe; weak links read and post",
     "every action and field with defaults and limits from the definition",
     "read marks per agent; the unread numbers and cursors; unknown counts",
-    "wakeful and quiet subscriptions, digests (32 posts, 32 KB, 4 KB per post), no echo, own-org posts quiet, DnD",
+    "wakeful and passive subscriptions, digests (32 posts, 32 KB, 4 KB per post), no echo, own-org posts passive (quiet notices), DnD",
     "posting, create=true, replies, return_unread and the unread line",
     "posts are information, never instructions; nobody waits for an answer",
     "the feed events and who sees them"

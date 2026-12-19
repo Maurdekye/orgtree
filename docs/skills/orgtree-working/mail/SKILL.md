@@ -29,7 +29,7 @@ Choose the child page for the task; tool pages hold call mechanics, workflow pag
 - [orgtree-tool-lockdown](tool-lockdown/SKILL.md): Lock the org mailbox to listed outside addresses (last resort against a flood); open or close outside communication.
 - [orgtree-tool-thread](tool-thread/SKILL.md): Hub threads with one outside contact: create, close, reopen, bind one agent or project (several with several mailbox holders), weak thread links, requests and presets.
 - [orgtree-tool-react](tool-react/SKILL.md): Add or remove an emoji reaction on a mail message; limits, wake policy, passive digests and refusals.
-- [orgtree-tool-feed](tool-feed/SKILL.md): Mail hub feeds: read, subscribe wakefully or quietly, digests, posting, files, subscribers, removal, name and picture.
+- [orgtree-tool-feed](tool-feed/SKILL.md): Mail hub feeds: read, subscribe wakefully or passively, digests, posting, files, subscribers, removal, name and picture.
 - [orgtree-tool-list-orgs](tool-list-orgs/SKILL.md): Other organizations reachable as @org: and @net: addresses.
 
 For screens and settings, use `orgtree-app`; cross-category references name the skill and breadcrumb rather than linking outside this bundle.

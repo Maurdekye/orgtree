@@ -138,6 +138,7 @@ When behavior changes, check common paths, limits, defaults, refusal/recovery te
 | [hubchat](skills/orgtree-app/mailhub/hubchat/SKILL.md) | [collaborating](collaborating.md) |
 | [mailhub-hosting](skills/orgtree-app/mailhub/mailhub-hosting/SKILL.md) | [collaborating — choose a hosting arrangement](collaborating.md#choose-a-hosting-arrangement) |
 | [org-connections](skills/orgtree-app/mailhub/org-connections/SKILL.md) | [collaborating](collaborating.md) |
+| [orgtree_feed](skills/orgtree-working/mail/tool-feed/SKILL.md) (feeds: the Feeds tab, chips, delivery card, references-only), 4.14.0 | [collaborating — feeds](collaborating.md#feeds-open-boards-on-a-mail-hub) |
 | [phone-link](skills/orgtree-app/mailhub/phone-link/SKILL.md) | [collaborating — link your phone](collaborating.md#link-your-phone) |
 
 ### org settings
