@@ -3,6 +3,7 @@
 //! offers. Discovery runs in the background and publishes the `providers` value.
 
 pub mod agy_models;
+mod agy_profiles;
 pub mod claude_models;
 pub mod catalog;
 pub mod fast_mode;
@@ -90,6 +91,7 @@ pub struct Providers {
     /// (`CLAUDE_OWN` for the engine's own sign-in, else the account id). Memory
     /// only: empty after a restart until a CLI starts on the login again.
     claude_logins: ArcSwap<std::collections::HashMap<String, ClaudeLoginRead>>,
+    agy_profiles: agy_profiles::Profiles,
     /// when `agy models` was last read: held across a read, so at most one
     /// runs and a caller arriving meanwhile reuses its answer
     agy_models_read: tokio::sync::Mutex<Option<(std::time::Instant, Option<agy_auth::Principal>)>>,
@@ -1305,7 +1307,7 @@ pub fn payload(engine: &Engine) -> Value {
             if catalog::antigravity_claude(tier) && !engine.settings.antigravity_claude_enabled() {
                 return false;
             }
-            agy_offers(tier, models)
+            agy_offers(tier, models) || agy_profiles::offered(engine, tier)
         });
         let mut e = entry(catalog::GOOGLE, "Antigravity", "agy", &st.agy, tiers);
         e["preview_tiers"] = json!(catalog::listed().iter()
@@ -1718,9 +1720,16 @@ fn agy_offers(tier: &str, listed: &[String]) -> bool {
 /// The model id a turn on `tier` runs: a tier found by name (Titanium) runs the base id the account's list gives,
 /// else the catalog's `model`.
 #[nolog]
-pub fn agy_run_model(engine: &Engine, tier: &str, model: String) -> String {
+pub fn agy_run_model(engine: &Engine, tier: &str, model: String, account: Option<&str>) -> String {
     if catalog::agy_named(tier).is_none() {
         return model;
+    }
+    let login = agy_auth::login_of(&engine.accounts.view(), account);
+    if login != agy_auth::Login::Primary {
+        return match agy_profiles::models(engine, &login) {
+            Some((_, ids)) => agy_run_model_from(tier, &model, &ids),
+            None => model,
+        };
     }
     agy_run_model_from(tier, &model, agy_catalog_ids(engine, &engine.providers.state.load()))
 }
@@ -1744,7 +1753,20 @@ pub fn agy_lists(engine: &Engine, model: &str) -> Option<bool> {
 /// and the tier list offer.
 #[nolog]
 pub fn agy_offered(engine: &Engine, tier: &str) -> bool {
-    agy_offers(tier, agy_catalog_ids(engine, &engine.providers.state.load()))
+    agy_offered_on(engine, tier, None) || agy_profiles::offered(engine, tier)
+}
+
+/// Discovery takes the union. Admission and balancing use only the selected
+/// login, including the native alias. No CLI reads in a transaction.
+#[nolog]
+pub fn agy_offered_on(engine: &Engine, tier: &str, account: Option<&str>) -> bool {
+    if agy_offers(tier, &[]) { return true; }
+    let login = agy_auth::login_of(&engine.accounts.view(), account);
+    if login == agy_auth::Login::Primary {
+        agy_offers(tier, agy_catalog_ids(engine, &engine.providers.state.load()))
+    } else {
+        agy_profiles::models(engine, &login).is_some_and(|(_, ids)| agy_offers(tier, &ids))
+    }
 }
 
 #[nolog]
@@ -1824,6 +1846,14 @@ fn agy_models_reusable(last: Option<(std::time::Instant, Option<agy_auth::Princi
 /// list is published, so hire tokens and selectors follow it live.
 #[logged]
 pub async fn refresh_agy_models(engine: &Engine) {
+    refresh_agy_primary(engine).await;
+    if let Some(exe) = engine.providers.agy_path() {
+        agy_profiles::refresh(engine, &exe, None).await;
+    }
+}
+
+#[nolog]
+async fn refresh_agy_primary(engine: &Engine) {
     let mut last = engine.providers.agy_models_read.lock().await;
     if agy_models_reusable(*last, agy_auth::catalog_identity(engine).map(|i| i.principal)) {
         return;
@@ -1870,17 +1900,24 @@ mod agy_model_refresh_tests;
 #[cfg(test)]
 mod claude_offer_tests;
 
-/// Whether a conditional Antigravity tier may be placed now (3.x
-/// `conditional_antigravity_availability`): the last read lists it, or a
-/// fresh one does, so a model Google switched on a minute ago is not refused
-/// on a stale list. Run before an op's transaction, never inside it.
+/// Refresh before the transaction. A named login missing the tier can
+/// check its own registry directly. An omitted login can land on any
+/// eligible account, so refresh all of them using the short reuse window.
 #[logged]
-pub async fn agy_admits(engine: &Engine, tier: &str) -> bool {
-    if agy_offered(engine, tier) {
-        return true;
+pub async fn refresh_agy_placement(engine: &Engine, tier: &str, account: Option<&str>) {
+    let account = account.map(str::trim);
+    match crate::accounts::choice(account) {
+        crate::accounts::Choice::Unset => refresh_agy_models(engine).await,
+        _ if agy_offered_on(engine, tier, account) => {}
+        _ => match agy_auth::login_of(&engine.accounts.view(), account) {
+            agy_auth::Login::Primary => refresh_agy_primary(engine).await,
+            agy_auth::Login::Profile { id, .. } => {
+                if let Some(exe) = engine.providers.agy_path() {
+                    agy_profiles::refresh(engine, &exe, Some(&id)).await;
+                }
+            }
+        },
     }
-    refresh_agy_models(engine).await;
-    agy_offered(engine, tier)
 }
 
 #[logged]

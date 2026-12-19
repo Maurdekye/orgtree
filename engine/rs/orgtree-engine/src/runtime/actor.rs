@@ -3279,7 +3279,8 @@ impl Actor {
         let tier: String = r.get(2);
         let model = catalog::model_for(&tier, configured.get("model_version").and_then(Value::as_str));
         // a tier found by name (Titanium) runs the id the account's agy list gives
-        let model = crate::providers::agy_run_model(&self.engine, &tier, model);
+        let account: Option<String> = r.get(3);
+        let model = crate::providers::agy_run_model(&self.engine, &tier, model, account.as_deref());
         // an OpenRouter tier runs its favorite's model id
         let openrouter = catalog::is_openrouter(&tier);
         let model = if openrouter {
@@ -3387,7 +3388,7 @@ impl Actor {
             provider: catalog::provider_of(&tier).to_string(),
             tier,
             model,
-            account: r.get(3),
+            account,
             api_key: r.get(19),
             effective: eff,
             charter: r.get(5),

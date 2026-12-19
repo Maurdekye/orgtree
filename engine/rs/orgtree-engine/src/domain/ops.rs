@@ -611,7 +611,7 @@ fn login_offers_model(engine: &Engine, tier: &str, version: Option<&str>, accoun
             crate::providers::ClaudeOffer::Offered(_)
         );
     }
-    true
+    crate::providers::agy_offered_on(engine, tier, account)
 }
 
 /// When the provider's native default login is compatible but currently at its
@@ -839,16 +839,12 @@ async fn muse_op(engine: &Engine, org: &OrgHandle, req: &Value) -> bool {
 /// stored tier is the recovery door and is not gated (3.x D-197), and seats
 /// already running on the tier are never touched.
 #[logged]
-async fn agy_admit(engine: &Engine, op: &str, req: &Value) -> Result<()> {
-    if !matches!(op, "hire" | "rehire" | "switch_model") {
-        return Ok(());
-    }
-    let Some(tier) = str_arg(req, "tier") else { return Ok(()) };
+fn agy_admit_on(engine: &Engine, tier: &str, account: Option<&str>) -> Result<()> {
     let Some(t) = catalog::tier(tier).filter(|t| t.conditional && t.provider == catalog::GOOGLE) else { return Ok(()) };
-    if crate::providers::agy_admits(engine, tier).await {
-        return Ok(());
+    if !crate::providers::agy_offered_on(engine, tier, account) {
+        refuse!(Conflict, "{}", agy_unavailable(t))
     }
-    refuse!(Conflict, "{}", agy_unavailable(t))
+    Ok(())
 }
 
 /// Why a conditional Antigravity tier can't be placed: its model (or, for a tier found by name, any model of
@@ -954,7 +950,14 @@ pub(crate) async fn prepare(engine: &Arc<Engine>, org: &Arc<OrgHandle>, req: &Va
             crate::providers::muse_own_refresh(engine).await;
         }
     }
-    agy_admit(engine, req["op"].as_str().unwrap_or(""), req).await
+    // A selector can be omitted. Refresh here, judge the actual login
+    // inside the operation once the default or saved account is known.
+    if matches!(str_arg(req, "op"), Some("hire" | "rehire" | "switch_model")) {
+        if let Some(t) = str_arg(req, "tier").and_then(catalog::tier).filter(|t| t.conditional && t.provider == catalog::GOOGLE) {
+            crate::providers::refresh_agy_placement(engine, t.tier, str_arg(req, "account")).await;
+        }
+    }
+    Ok(())
 }
 
 /// Publish an op's effects after its transaction committed.
@@ -2124,6 +2127,7 @@ async fn hire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>, 
             }
         }
     }
+    agy_admit_on(engine, &tier, account.as_deref())?;
     // a conditional Claude seat (Mythos): a hire that names no account lands on a login that offers it, the
     // one with the most room, when the login it would otherwise take does not; a named account is judged as named
     if catalog::claude_conditional(&tier) {
@@ -2529,10 +2533,13 @@ async fn rehire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
         let native_lane = crate::org_accounts::default_lane(provider);
         let native_allowed = crate::org_accounts::allowed(Some(&org.slug), &native_lane);
         let native_signed_in = !or_tier && native_allowed && host_signed_in_for_hire(engine, provider);
-        let native_offers = native_signed_in && login_offers_model(engine, &tier, version, None);
+        // Preserve the saved Antigravity binding on a plain restore even
+        // if its current model list is unavailable (D-197).
+        let restoring_agy = provider == catalog::GOOGLE && str_arg(req, "tier").is_none();
+        let native_offers = native_signed_in && (restoring_agy || login_offers_model(engine, &tier, version, None));
         if let Some(saved) = n.account.as_deref() {
             let saved_valid = validate_hire_account(engine, &org.slug, &tier, Some(saved)).is_ok();
-            let saved_offers = saved_valid && login_offers_model(engine, &tier, version, Some(saved));
+            let saved_offers = saved_valid && (restoring_agy || login_offers_model(engine, &tier, version, Some(saved)));
             if !saved_offers {
                 if native_offers {
                     let chosen = prefer_best_over_limited_native(engine, &org.slug, &tier, version, now)
@@ -2599,6 +2606,9 @@ async fn rehire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
         },
         None => n.account.clone(),
     };
+    if str_arg(req, "tier").is_some() {
+        agy_admit_on(engine, &tier, effective_account.as_deref())?;
+    }
     muse_admit(engine, &tier, version, effective_account.as_deref())?;
     let version_owned = version.map(str::to_string);
     let effort_adjusted = if req.get("effort").and_then(Value::as_str).is_none() {
@@ -4191,6 +4201,7 @@ async fn switch_model(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transacti
         None => None,
     };
     if tier == n.tier {
+        agy_admit_on(engine, &tier, n.account.as_deref())?;
         // another version within the tier is a change of the seat's version, not "unchanged": it applies at the turn
         // boundary like a switch (queued behind a running turn), and the CLI restarts on the new model
         if let Some(choice) = &choice {
@@ -4272,6 +4283,7 @@ async fn switch_model(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transacti
         crate::accounts::Choice::Primary => None,
         crate::accounts::Choice::Unset => if from == to { n.account.clone() } else { None },
     };
+    agy_admit_on(engine, &tier, lands.as_deref())?;
     let target_lane = lands.as_deref()
         .and_then(|a| engine.accounts.view().get(a).map(crate::org_accounts::lane_of))
         .unwrap_or_else(|| crate::org_accounts::seat_lane(engine, &tier, lands.as_deref())

@@ -392,6 +392,7 @@ pub fn best_allowed_for(engine: &Engine, org_slug: &str, tier: &str, version: Op
             // a Muse login only where its own catalog offers the exact model
             && (provider != catalog::MUSE || matches!(
                 crate::providers::muse_offer(engine, Some(a), &catalog::model_for(tier, version)), crate::providers::MuseOffer::Offered(_)))
+            && crate::providers::agy_offered_on(engine, tier, Some(&a.id))
             // a conditional Claude tier (Mythos) only where the login's own list names it
             && matches!(crate::providers::claude_offer(engine, Some(a), tier), crate::providers::ClaudeOffer::Offered(_)))
         .collect();

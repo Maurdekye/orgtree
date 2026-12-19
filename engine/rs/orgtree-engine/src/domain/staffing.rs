@@ -112,6 +112,7 @@ fn host_for(engine: &Engine, org_slug: &str, tier: &str, provider: &str) -> bool
     }
     let lane = crate::org_accounts::tier_lane(engine, tier).unwrap_or_else(|| crate::org_accounts::primary(provider));
     host_ready(engine, provider) && crate::org_accounts::allowed(Some(org_slug), &lane)
+        && crate::providers::agy_offered_on(engine, tier, None)
 }
 
 /// Whether a hire that names no account can run `provider`: the host login
@@ -233,6 +234,7 @@ fn eligible_accounts(engine: &Engine, tier: &str, org_slug: &str) -> Vec<Value> 
                 // a Muse login offers the tier by its own catalog, never by another's
                 && (provider != catalog::MUSE || matches!(
                     crate::providers::muse_offer(engine, Some(a), &catalog::model_for(tier, None)), crate::providers::MuseOffer::Offered(_)))
+                && crate::providers::agy_offered_on(engine, tier, Some(&a.id))
                 // a conditional Claude tier (Mythos) by the login's own model list, never by another's
                 && matches!(crate::providers::claude_offer(engine, Some(a), tier), crate::providers::ClaudeOffer::Offered(_))
         })

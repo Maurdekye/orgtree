@@ -255,7 +255,7 @@ pub struct CatalogIdentity {
 }
 
 #[nolog]
-fn catalog_identity_of(stamp: Stamp, who: Option<&str>) -> Option<CatalogIdentity> {
+pub(super) fn catalog_identity_of(stamp: Stamp, who: Option<&str>) -> Option<CatalogIdentity> {
     use sha2::{Digest, Sha256};
     who.map(str::trim).filter(|s| !s.is_empty()).map(|who| CatalogIdentity {
         principal: Principal(Sha256::digest(who.to_ascii_lowercase().as_bytes()).into()), stamp,
@@ -488,7 +488,7 @@ fn metadata(engine: &Engine) -> Result<Option<Stamp>, Failure> {
 /// measured on AGY 1.5.30, 2026-12-14). Never reads token contents.
 /// No token file: signed out. A change detector only, like the default's.
 #[nolog]
-fn profile_stamp(home: &Path) -> Result<Option<Stamp>, Failure> {
+pub(super) fn profile_stamp(home: &Path) -> Result<Option<Stamp>, Failure> {
     file_token_stamp(home)
 }
 
@@ -499,6 +499,13 @@ fn metadata_for(engine: &Engine, login: &Login) -> Result<Option<Stamp>, Failure
         Login::Primary => metadata(engine),
         Login::Profile { home, .. } => profile_stamp(home),
     }
+}
+
+/// Bind a managed catalog to the metadata checked for that model command.
+#[nolog]
+pub(super) fn profile_matches(engine: &Engine, login: &Login, identity: CatalogIdentity) -> bool {
+    matches!(login, Login::Profile { .. }) && metadata_for(engine, login).ok().flatten() == Some(identity.stamp)
+        && !latched(engine, login, identity.stamp)
 }
 
 #[nolog]
@@ -640,7 +647,10 @@ pub fn refuse_for(engine: &Engine, login: &Login, stamp: Stamp, kind: Refusal) {
             *gate.refused.lock().unwrap_or_else(|p| p.into_inner()) = Some((stamp, kind, SystemTime::now()));
             *gate.file_pass.lock().unwrap_or_else(|p| p.into_inner()) = None;
         }
-        Login::Profile { id, .. } => { gate.profiles.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone(), (stamp, kind, SystemTime::now())); }
+        Login::Profile { id, .. } => {
+            super::agy_profiles::forget(engine, id);
+            gate.profiles.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone(), (stamp, kind, SystemTime::now()));
+        }
     }
     // The file contains only last-write metadata and the refusal kind, never
     // a token, prompt or account name.
@@ -660,6 +670,7 @@ pub fn refuse_for(engine: &Engine, login: &Login, stamp: Stamp, kind: Refusal) {
 /// (used when a failed profile import rolls back its temporary folder).
 #[nolog]
 pub(crate) fn clear_profile_state(engine: &Engine, id: &str) {
+    super::agy_profiles::forget(engine, id);
     let login = Login::Profile { id: id.to_string(), home: PathBuf::new() };
     let gate = &engine.providers.agy_auth;
     gate.profiles.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
@@ -1210,6 +1221,8 @@ where R: FnMut(Command, fn(&[u8]) -> bool) -> BoxFuture<'static, Result<Output, 
         if *login == Login::Primary {
             record_catalog_identity(engine, stamp, who.as_deref());
             connected(engine, true, Some(false));
+        } else if let Some(identity) = catalog_identity_of(stamp, who.as_deref()) {
+            super::agy_profiles::verified(engine, login, identity);
         }
         return Ok((stamp, who));
     }
@@ -1241,6 +1254,8 @@ where R: FnMut(Command, fn(&[u8]) -> bool) -> BoxFuture<'static, Result<Output, 
                     if *login == Login::Primary {
                         record_catalog_identity(engine, stamp, Some(&me));
                         connected(engine, true, Some(false));
+                    } else if let Some(identity) = catalog_identity_of(stamp, Some(&me)) {
+                        super::agy_profiles::verified(engine, login, identity);
                     }
                     Ok((stamp, Some(me)))
                 }
@@ -1335,18 +1350,16 @@ pub fn checked_output_for<'a>(engine: &'a Engine, exe: &'a Path, cmd: Command, t
 
 /// Catalogs need the identity from their own check, not a later caller's check.
 #[nolog]
-pub(super) fn checked_catalog_output<'a>(engine: &'a Engine, exe: &'a Path, cmd: Command, timeout: Duration)
+pub(super) fn checked_catalog_output<'a>(engine: &'a Engine, exe: &'a Path, cmd: Command, timeout: Duration, login: &'a Login)
     -> BoxFuture<'a, Result<(Output, Option<CatalogIdentity>), Failure>> {
-    Box::pin(checked_output_inner(engine, exe, cmd, timeout, &PRIMARY))
+    Box::pin(checked_output_inner(engine, exe, cmd, timeout, login))
 }
 
 #[nolog]
 async fn checked_output_inner(engine: &Engine, exe: &Path, mut cmd: Command, timeout: Duration, login: &Login) -> Result<(Output, Option<CatalogIdentity>), Failure> {
     let (stamp, who) = identified_preflight(engine, exe, login).await?;
-    let identity = if *login == Login::Primary {
-        // The check's own value, even if another check updates the cache meanwhile.
-        catalog_identity_of(stamp, who.as_deref())
-    } else { None };
+    // The check's own value, even if another check updates the cache meanwhile.
+    let identity = catalog_identity_of(stamp, who.as_deref());
     configure(&mut cmd);
     if let Login::Profile { home, .. } = login {
         if home.is_dir() {

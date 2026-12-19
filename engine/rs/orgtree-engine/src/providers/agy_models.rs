@@ -156,21 +156,21 @@ pub async fn read_for(engine: &Engine, exe: &Path, login: &super::agy_auth::Logi
     let dir = engine.cfg.path("diagnostics").join("agy-probe");
     std::fs::create_dir_all(&dir).map_err(ReadError::Io)?;
     let log: PathBuf = dir.join(format!("models-probe.{}.{:x}.log", std::process::id(), rand::random::<u64>()));
-    let out = super::agy_auth::checked_output_for(engine, exe, command(exe, &dir, &log), TIMEOUT, login)
+    let out = super::agy_auth::checked_catalog_output(engine, exe, command(exe, &dir, &log), TIMEOUT, login)
         .await
         .map_err(ReadError::Auth);
     let _ = std::fs::remove_file(&log);
-    let out = out?;
+    let (out, identity) = out?;
     if !out.status.success() {
         return Err(ReadError::Exit(out.status.code()));
     }
-    Ok(Catalog { ids: parse(&String::from_utf8_lossy(&out.stdout)), identity: None })
+    Ok(Catalog { ids: parse(&String::from_utf8_lossy(&out.stdout)), identity })
 }
 
 /// The one place `agy models` is started: through the auth guard.
 #[nolog]
 async fn run(engine: &Engine, exe: &Path, cmd: tokio::process::Command) -> Result<(std::process::Output, Option<super::agy_auth::CatalogIdentity>), ReadError> {
-    super::agy_auth::checked_catalog_output(engine, exe, cmd, TIMEOUT).await.map_err(ReadError::Auth)
+    super::agy_auth::checked_catalog_output(engine, exe, cmd, TIMEOUT, &super::agy_auth::Login::Primary).await.map_err(ReadError::Auth)
 }
 
 #[cfg(test)]
