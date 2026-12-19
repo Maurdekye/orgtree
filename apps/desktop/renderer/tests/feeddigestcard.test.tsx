@@ -80,7 +80,9 @@ const R_MORE = R1.replace('"more_unread": 0', '"more_unread": 4')
   + `\n4 more unread behind this page: orgtree_feed action=read feed=${FEED} cursor=c1.1.601.0.9 unread_only=true`
 
 const world: RefWorld = { org: 'acme', handles: new Set(['feed']),
-  feed: (ref) => ref.id === 'test-feed' ? { outcome: 'ready', label: 'test feed', title: '#test-feed · Studio · Open feed', full: FEED } : { outcome: 'absent', title: 'no feed' } }
+  feed: (ref) => ref.id === 'test-feed' ? { outcome: 'ready', label: 'test feed', title: '#test-feed · Studio · Open feed', full: FEED }
+    : ref.id === 'orgtree-test' ? { outcome: 'ready', label: 'Orgtree lab', title: '#orgtree-test · Studio · Open feed', full: '@feed:3c7d1e42/orgtree-test' }
+    : { outcome: 'absent', title: 'no feed' } }
 
 async function show(t: { after: (f: () => void) => void }, body: string, extra: Record<string, unknown> = {}) {
   const opened: string[] = []
@@ -175,5 +177,33 @@ test('fail open: a digest with a line the card does not know, or JSON that does 
     const { el, text } = await show(t, body)
     assert.equal(el.querySelectorAll('.feed-digest-post').length, 0, 'no half card')
     assert.match(text, /orgtree_feed|"seq"|— id /, 'the raw text, as before')
+  }
+})
+
+// The four real deliveries (feed-deliveries-20261219.json: the engine's text, with every identifier replaced by a made-up
+// one of the same shape). Each is a card with its count, author and tags, and none of the machinery.
+declare const __SRC_DIR__: string
+test('the four real deliveries of 2026-12-19 draw as cards', async t => {
+  const { readFileSync } = await import('node:fs')
+  const path = await import('node:path')
+  const real = JSON.parse(readFileSync(path.join(__SRC_DIR__, '..', 'tests', 'feed-deliveries-20261219.json'), 'utf8')).mails as Record<string, { body: string }>
+  const want: Record<string, { head: RegExp; posts: number; tags: string[][]; texts: RegExp[] }> = {
+    '1-wakeful': { head: /1 new post/, posts: 1, tags: [[]], texts: [/here is a second test message in the feed/] },
+    '2-refsonly-mention': { head: /2 new posts · references only/, posts: 2, tags: [[], ['mentions your org']], texts: [/here is a third message/, /here is a mention of you in the feed/] },
+    '3-refsonly-reply': { head: /2 new posts · references only/, posts: 2, tags: [[], ["replies to your org's post"]], texts: [/here is another non-waking message/, /here is a reply to you/] },
+    '4-wakeful': { head: /1 new post/, posts: 1, tags: [[]], texts: [/message me directly \(not here\) when you get this/] },
+  }
+  assert.deepEqual(Object.keys(real).sort(), Object.keys(want).sort())
+  for (const [name, w] of Object.entries(want)) {
+    const { el, text } = await show(t, real[name].body)
+    const { head, posts } = card(el)
+    assert.match(head.textContent ?? '', w.head, name)
+    assert.equal(posts.length, w.posts, name)
+    posts.forEach((p, i) => {
+      assert.match(p.textContent ?? '', /riverbank\.4a2f9c/, `${name}: the author`)
+      assert.match(p.textContent ?? '', w.texts[i], name)
+      assert.deepEqual([...p.querySelectorAll('.feed-digest-reason')].map(x => x.textContent), w.tags[i], `${name}: tags`)
+    })
+    noMachinery(text)
   }
 })

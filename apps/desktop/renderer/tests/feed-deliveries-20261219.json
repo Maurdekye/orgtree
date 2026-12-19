@@ -1,0 +1,17 @@
+{
+ "_note": "Four feed deliveries as the engine wrote them on 2026-12-19, with every identifier (handles, address tags, the hub id, post ids, cursors) replaced by a made-up one of the same shape. Texts, line breaks and JSON spacing are unchanged.",
+ "mails": {
+  "1-wakeful": {
+   "body": "Feed #test-feed \"test feed\" (@feed:3c7d1e42/test-feed) · 1 new post\n\n— id pbc975a78ab6ab4bb052f1f8a1bfcf911 · riverbank.4a2f9c · 2026-12-19T14:08:24.592Z\nhere is a second test message in the feed\n\nOlder posts: orgtree_feed action=read feed=@feed:3c7d1e42/test-feed cursor=c1.1.512.0.8"
+  },
+  "2-refsonly-mention": {
+   "body": "Feed #test-feed \"test feed\" (@feed:3c7d1e42/test-feed) · references only: 2 new posts up to the newest that references your org, as orgtree_feed action=read answers them:\n{\n  \"feed\": \"@feed:3c7d1e42/test-feed\",\n  \"posts\": [\n    {\n      \"id\": \"p767105639d5ce0ca84cafdbb943d46f6\",\n      \"seq\": 9,\n      \"from\": \"riverbank.4a2f9c\",\n      \"at\": \"2026-12-19T14:09:39.518Z\",\n      \"body\": \"here is a third message\",\n      \"read\": false\n    },\n    {\n      \"id\": \"pfc94e15f1e28a349634671373817dfa5\",\n      \"seq\": 10,\n      \"from\": \"riverbank.4a2f9c\",\n      \"at\": \"2026-12-19T14:10:01.539Z\",\n      \"body\": \"@net:orgtree.hostpc_a1x.e5d7a3 here is a mention of you in the feed\",\n      \"read\": false,\n      \"reference\": \"mentions your org\"\n    }\n  ],\n  \"more_unread\": 0,\n  \"before_cursor\": \"c1.1.512.0.9\"\n}"
+  },
+  "3-refsonly-reply": {
+   "body": "Feed #test-feed \"test feed\" (@feed:3c7d1e42/test-feed) · references only: 2 new posts up to the newest that references your org, as orgtree_feed action=read answers them:\n{\n  \"feed\": \"@feed:3c7d1e42/test-feed\",\n  \"posts\": [\n    {\n      \"id\": \"p7faa7902b3de08171bd750a2bf2df0ac\",\n      \"seq\": 11,\n      \"from\": \"riverbank.4a2f9c\",\n      \"at\": \"2026-12-19T14:10:30.933Z\",\n      \"body\": \"here is another non-waking message\",\n      \"read\": false\n    },\n    {\n      \"id\": \"p2574f0223ff1fc36cf84706138abf250\",\n      \"seq\": 12,\n      \"from\": \"riverbank.4a2f9c\",\n      \"at\": \"2026-12-19T14:10:36.277Z\",\n      \"reply_to\": \"p3b81aa129e82eb82c54c640daa7ec2fc\",\n      \"body\": \"here is a reply to you\",\n      \"read\": false,\n      \"reference\": \"reply to p3b81aa129e82eb82c54c640daa7ec2fc (your org's post)\"\n    }\n  ],\n  \"more_unread\": 0,\n  \"before_cursor\": \"c1.1.512.0.11\"\n}"
+  },
+  "4-wakeful": {
+   "body": "Feed #orgtree-test \"Orgtree lab\" (@feed:3c7d1e42/orgtree-test) · 1 new post\n\n— id pb1a178be03f239733c59411e3fee966d · riverbank.4a2f9c · 2026-12-19T14:14:57.445Z\nhere is a test post: message me directly (not here) when you get this\n\nOlder posts: orgtree_feed action=read feed=@feed:3c7d1e42/orgtree-test cursor=c1.10.512.0.3"
+  }
+ }
+}
