@@ -1,0 +1,121 @@
+{
+  "config": {
+    "from": {
+      "slug": "bob.fake",
+      "owner": "b0175066fe1d74f7a0b30677847a0eefeceda79a614cf77ed43d8132bf6e66e8"
+    },
+    "to": {
+      "slug": "acme.fake",
+      "owner": "159cc6030bb7390768310dbdd835e457b9a666c280029cef6650257911de3acd"
+    },
+    "pins": [
+      {
+        "hub_id": "bd9f2d7d-9fe7-4ffd-bae1-35995c34d5de",
+        "key_version": "1",
+        "public_key": "vhO-g53wGb-_xIMRZQstCLrrVntekbelFB0EmeCBbPE"
+      },
+      {
+        "hub_id": "a3f37ad2-b3ff-44ad-9099-2e2edf295505",
+        "key_version": "1",
+        "public_key": "3niMxrHvBTBxgNJkfpYQtiCDn-RM4T_29ZZ6esrf0UE"
+      }
+    ]
+  },
+  "recipe": {
+    "repeat": "line ☃\r\n",
+    "count": 6553
+  },
+  "cases": [
+    {
+      "suffix": "é🙂",
+      "body_bytes": 65536,
+      "body_sha256": "1a343fab36519e7d05aa2f971bfd9ff29e55ec0c419fdeeea735cf89ed74479b",
+      "envelope": {
+        "id": "text-main",
+        "from": "bob.fake",
+        "to": "acme.fake",
+        "kind": "message",
+        "sent_at": "2026-12-20T00:00:00Z",
+        "thread_id": "opaque-main",
+        "attachments": [],
+        "conversation": "main",
+        "content_digest": "0474d97e720ed3fa915babca89fcfeb2854b24eab98e7e50ecfabdefcf606f0e"
+      },
+      "copies": [
+        {
+          "fact": {
+            "hub_id": "bd9f2d7d-9fe7-4ffd-bae1-35995c34d5de",
+            "name": "North",
+            "id": "text-main",
+            "from_owner": "b0175066fe1d74f7a0b30677847a0eefeceda79a614cf77ed43d8132bf6e66e8",
+            "to_owner": "159cc6030bb7390768310dbdd835e457b9a666c280029cef6650257911de3acd",
+            "content_digest": "0474d97e720ed3fa915babca89fcfeb2854b24eab98e7e50ecfabdefcf606f0e",
+            "accepted_at": "2026-12-20T00:00:01.000Z",
+            "key_version": "1",
+            "signature": "oNEaf29Ffv9s804kYaWLC_7p2954gavbu5PAL5AFE9LlVJzJqZTuWfXWxPyA62elvfO3HMtW7hT_vlPsQg5jAw"
+          }
+        },
+        {
+          "fact": {
+            "hub_id": "a3f37ad2-b3ff-44ad-9099-2e2edf295505",
+            "name": "South",
+            "id": "text-main",
+            "from_owner": "b0175066fe1d74f7a0b30677847a0eefeceda79a614cf77ed43d8132bf6e66e8",
+            "to_owner": "159cc6030bb7390768310dbdd835e457b9a666c280029cef6650257911de3acd",
+            "content_digest": "0474d97e720ed3fa915babca89fcfeb2854b24eab98e7e50ecfabdefcf606f0e",
+            "accepted_at": "2026-12-20T00:00:02.000Z",
+            "key_version": "1",
+            "signature": "4lXmpYvftqpQsiKU2LoAXTr7uAk9_aqLmCyuO0MZrDo92oE0Vs0xXxLYJZCC_WxsaAOYwQl00kyN_SHl-YRuCA"
+          }
+        }
+      ]
+    },
+    {
+      "suffix": "éx🙂",
+      "body_bytes": 65537,
+      "body_sha256": "612b2ba5faa3b54b212145a2fc1cc947ac7cd4ba2be02073a2acf0622f8b787a",
+      "envelope": {
+        "id": "text-named",
+        "from": "bob.fake",
+        "to": "acme.fake",
+        "kind": "message",
+        "sent_at": "2026-12-20T00:00:00Z",
+        "thread_id": "review",
+        "thread": "review",
+        "attachments": [],
+        "conversation": "thread:review",
+        "content_digest": "1148095ec93ee446a19f98ae798d8530fe91d96c9aa3083ce7e1b36713e30578"
+      },
+      "copies": [
+        {
+          "thread_ref": "42",
+          "fact": {
+            "hub_id": "bd9f2d7d-9fe7-4ffd-bae1-35995c34d5de",
+            "name": "North",
+            "id": "text-named",
+            "from_owner": "b0175066fe1d74f7a0b30677847a0eefeceda79a614cf77ed43d8132bf6e66e8",
+            "to_owner": "159cc6030bb7390768310dbdd835e457b9a666c280029cef6650257911de3acd",
+            "content_digest": "1148095ec93ee446a19f98ae798d8530fe91d96c9aa3083ce7e1b36713e30578",
+            "accepted_at": "2026-12-20T00:00:01.000Z",
+            "key_version": "1",
+            "signature": "7XopSkuu3TtuBGci7GYy5c1bLvG0bcccZIwZMRELw_8A0mZS3xkNmnKgKzwSBPlcGPdyu7kCFAmPkv-DM8SUDw"
+          }
+        },
+        {
+          "thread_ref": "83",
+          "fact": {
+            "hub_id": "a3f37ad2-b3ff-44ad-9099-2e2edf295505",
+            "name": "South",
+            "id": "text-named",
+            "from_owner": "b0175066fe1d74f7a0b30677847a0eefeceda79a614cf77ed43d8132bf6e66e8",
+            "to_owner": "159cc6030bb7390768310dbdd835e457b9a666c280029cef6650257911de3acd",
+            "content_digest": "1148095ec93ee446a19f98ae798d8530fe91d96c9aa3083ce7e1b36713e30578",
+            "accepted_at": "2026-12-20T00:00:02.000Z",
+            "key_version": "1",
+            "signature": "lZzGNAuwjeuDsCTOUf8_dJyU0ltYIURNiZSN21oqjwls4cnl1itaeSyVXkXdXd1tp1g8ScvctGwZPE_mZ7TlCg"
+          }
+        }
+      ]
+    }
+  ]
+}
