@@ -157,7 +157,7 @@ pub(crate) async fn set_aside_maybe_staged(engine: &Engine, org_id: i64, hub: &s
     let mut c = engine.db.get().await?;
     let tx = c.transaction().await?;
     admit(&tx, &[org_id]).await?;
-    if !crate::net::receiver::authorize_publication(&tx, org_id, mid, hub, incoming_id, m["thread"].as_str()).await? {
+    if !crate::net::receiver::authorize_publication(engine, &tx, org_id, mid, hub, incoming_id, m["thread"].as_str()).await? {
         return Ok(());
     }
     store_aside(&*tx, org_id, hub, m).await?;
@@ -1369,7 +1369,7 @@ pub(crate) async fn deliver_inbound_maybe_staged(engine: &Arc<Engine>, org_id:i6
     // Serialize only this org's publication boundary, including the duplicate
     // check; different hubs may concurrently deliver to the same org.
     admit(&tx, &[org_id]).await?;
-    if !crate::net::receiver::authorize_publication(&tx, org_id, net_id, hub, incoming_id, thread).await? {
+    if !crate::net::receiver::authorize_publication(engine, &tx, org_id, net_id, hub, incoming_id, thread).await? {
         return Ok(false);
     }
     let mention_mail_uid=uid("x");

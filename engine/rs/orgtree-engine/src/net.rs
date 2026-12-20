@@ -38,6 +38,7 @@ mod stream;
 pub mod threads;
 pub(crate) mod feeds;
 mod incoming;
+mod payload;
 pub(crate) mod receiver;
 pub mod control;
 mod failures;
@@ -192,6 +193,7 @@ impl Part {
 
 #[derive(Default)]
 pub struct Net {
+    payload: payload::State,
     pub isolation: isolation::Gates,
     pictures: pictures::State,
     /// Fair bounded admission scan; unavailable peers cannot pin the first page.
@@ -1092,6 +1094,9 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
         if quick || std::mem::take(&mut more) {
             wait = 0;
         }
+        // Bind each member before either transport can dispatch. A new
+        // session cannot validate an old response from the same address.
+        let sessions: Vec<_> = members.iter().map(|(p, h)| payload::capture(&engine, p, h, &addr)).collect();
         // the hub's stream when it offers one (Mail hub 2.5.0), else the HTTP long poll
         let hub_token = engine.net.tokens.token_for(&engine, &addr);
         let polled = tokio::select! {
@@ -1125,7 +1130,7 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
                 };
                 let code = r.status().as_u16();
                 let body = if matches!(code, 200 | 403 | 429 | 503) {
-                    r.json::<Value>().await.ok()
+                    r.bytes().await.ok().and_then(|raw| payload::decode(&raw).ok())
                 } else {
                     None
                 };
@@ -1220,7 +1225,7 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
             wait = 0;
         }
         // inbound: deliver first, then acknowledge custody
-        for (p, hid) in &members {
+        for ((p, hid), session) in members.iter().zip(&sessions) {
             let mine: Vec<&Value> =
                 data["messages"].as_array().map(|ms| ms.iter().filter(|m| m["to"].as_str() == Some(p.net_slug.as_str())).collect()).unwrap_or_default();
             if mine.is_empty() || unlabelled {
@@ -1233,8 +1238,10 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
                 .filter_map(Value::as_str)
                 .collect();
             let mut ack = Vec::new();
+            let ambiguous = payload::ambiguous(&mine);
+            let mut routed = Vec::new();
             for m in mine {
-                if m["id"].as_str().is_some_and(|id| cancelled_here.contains(id)) {
+                if m["id"].as_str().is_some_and(|id| cancelled_here.contains(id) || ambiguous.contains(id)) {
                     continue;
                 }
                 // Thread mail is taken only on proof that this organization's catalog is whole for this answer
@@ -1244,11 +1251,28 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
                 if m["thread"].is_string() && !whole.contains(&p.org_id) {
                     continue;
                 }
+                if payload::marked(m) {
+                    let Some(scope) = session else { continue };
+                    if members.iter().filter(|(peer, _)| peer.net_slug == p.net_slug).count() != 1 { continue; }
+                    let result = tokio::select! {
+                        _ = stop.cancelled() => return,
+                        result = payload::receive(&engine, p, scope, &data, m) => result,
+                    };
+                    match result {
+                        Ok(Some(id)) => routed.push(id),
+                        Ok(None) => {}
+                        Err(_) => tracing::warn!(org = %p.slug, "copy verification or storage deferred"),
+                    }
+                    continue;
+                }
                 match deliver_inbound(&engine, p, hid, &addr, m).await {
                     Ok(Some(id)) => ack.push(id),
                     Ok(None) => {}
                     Err(e) => tracing::warn!(org = %p.slug, error = %format!("{e:#}"), "inbound network mail could not be stored"),
                 }
+            }
+            if !stop.is_cancelled() && session.as_ref().is_some_and(|s| s.current(&engine, p)) {
+                ack.extend(routed);
             }
             if !ack.is_empty() {
                 let cancel_aware = sent_cancels.iter().any(|c| c.org_id == p.org_id);

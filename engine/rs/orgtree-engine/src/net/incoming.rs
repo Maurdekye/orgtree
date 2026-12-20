@@ -10,7 +10,7 @@ pub(super) struct Job {
     pub org: i64,
     pub hub: String,
     pub address: String,
-    envelope: Value,
+    pub(super) envelope: Value,
     attempt: i32,
 }
 
@@ -28,8 +28,15 @@ pub(super) async fn stage(e: &Engine, p: &Part, hub: &str, address: &str, m: &Va
 /// Insert custody inside the caller's org admission transaction.
 #[nolog]
 pub(super) async fn enqueue(e: &Engine, tx: &tokio_postgres::Transaction<'_>, org: i64, slug: &str, hub: &str, address: &str, m: &Value) -> Result<()> {
+    enqueue_ready(e,tx,org,slug,hub,address,m,None).await
+}
+
+/// Only the verified adapter can supply an already synced, private job.
+#[allow(clippy::too_many_arguments)]
+#[nolog]
+pub(super) async fn enqueue_ready(e: &Engine, tx: &tokio_postgres::Transaction<'_>, org: i64, slug: &str, hub: &str, address: &str, m: &Value, prepared: Option<&str>) -> Result<()> {
     let mid = m["id"].as_str().unwrap_or("");
-    let id = crate::util::uid("incoming");
+    let id = prepared.map(String::from).unwrap_or_else(|| crate::util::uid("incoming"));
     let mut files = Vec::new();
     if let Some(total) = m["body_bytes"].as_u64() {
         files.push((json!(["api", "messages", mid, "body"]), "message.txt".to_owned(), Some(total), true));
@@ -47,7 +54,9 @@ pub(super) async fn enqueue(e: &Engine, tx: &tokio_postgres::Transaction<'_>, or
             &[&id, &org, &hub, &address, &mid, &crate::util::pg_json(m).as_ref()],
         )
         .await?;
+    anyhow::ensure!(prepared.is_none() || added == 1, "copy lost staging admission");
     if added > 0 {
+        let count = files.len();
         for (index, (route, name, total, body)) in files.into_iter().enumerate() {
             let total = total.map(i64::try_from).transpose()?;
             let path = e.cfg.path("uploads").join(slug).join("@org-inbox").join(&id).join(format!("{index}.part"));
@@ -65,6 +74,12 @@ pub(super) async fn enqueue(e: &Engine, tx: &tokio_postgres::Transaction<'_>, or
                 ],
             )
             .await?;
+        }
+        if prepared.is_some() {
+            let complete = tx.execute(
+                "UPDATE ot.net_downloads SET processed=total,confirmed=total,complete=true
+                  WHERE incoming_id=$1 AND total IS NOT NULL", &[&id]).await?;
+            anyhow::ensure!(complete == count as u64, "incomplete copy staging plan");
         }
     }
     Ok(())
@@ -237,12 +252,16 @@ async fn download(e: &Engine, p: &Part, job: &Job, f: &File) -> Result<u64> {
 #[logged]
 pub(super) async fn run(e: &Arc<Engine>, p: &Part, job: &Job) -> Result<String> {
     let c = e.db.get().await?;
-    let rows=c.query("SELECT id,route,name,path,body,total,confirmed,validator,complete,updated_at<now()-interval '24 hours' FROM ot.net_downloads WHERE incoming_id=$1 ORDER BY file_no",&[&job.id]).await?;
+    let rows=c.query("SELECT id,route,name,path,body,total,confirmed,validator,complete,updated_at<now()-interval '24 hours',file_no FROM ot.net_downloads WHERE incoming_id=$1 ORDER BY file_no",&[&job.id]).await?;
     drop(c);
-    let verified = receiver::checked_stage(e, p, job, job.envelope["id"].as_str().unwrap_or("")).await?;
+    let (verified,body_hash) = receiver::checked_stage(e, p, job, job.envelope["id"].as_str().unwrap_or("")).await?;
+    let offset = usize::from(job.envelope["body_bytes"].is_u64());
+    if verified {
+        anyhow::ensure!(rows.len() == offset + job.envelope["attachments"].as_array().map_or(0,Vec::len), "missing copy part");
+    }
     let mut body = job.envelope["body"].as_str().unwrap_or("").to_owned();
     let mut attachments = Vec::new();
-    for r in rows {
+    for (index,r) in rows.into_iter().enumerate() {
         let f = File {
             id: r.get(0),
             route: r.get(1),
@@ -255,15 +274,28 @@ pub(super) async fn run(e: &Arc<Engine>, p: &Part, job: &Job) -> Result<String> 
             complete: r.get(8),
             expired: r.get(9),
         };
-        let bytes = isolation::run(e, &[p.org_id], download(e, p, job, &f)).await?;
         if verified {
-            receiver::verify_file(&f.path, &job.envelope["attachments"][attachments.len()]).await?;
+            anyhow::ensure!(r.get::<_,i32>(10) == index as i32 && f.body == (index < offset), "copy part order changed");
+            let (route,size) = if f.body {
+                (json!(["api","messages",job.envelope["id"],"body"]), &job.envelope["body_bytes"])
+            } else {
+                let descriptor = &job.envelope["attachments"][index-offset];
+                (json!(["api","attachments",descriptor["id"]]), &descriptor["bytes"])
+            };
+            anyhow::ensure!(f.route == route && f.total == size.as_i64(), "copy locator changed");
+        }
+        let bytes = isolation::run(e, &[p.org_id], download(e, p, job, &f)).await?;
+        if verified && f.body {
+            body = payload::read_body(&f.path, bytes, body_hash.as_deref().ok_or_else(||anyhow::anyhow!("no body proof"))?).await?;
+            if bytes <= WHOLE_BODY_INLINE { continue; }
+        } else if verified {
+            receiver::verify_file(&f.path, &job.envelope["attachments"][index-offset]).await?;
         }
         if f.body && bytes <= WHOLE_BODY_INLINE {
             body = String::from_utf8_lossy(&tokio::fs::read(&f.path).await?).into_owned();
         } else {
             if f.body {
-                let preview = body.rfind(CONTINUES).map_or(body.as_str(), |i| &body[..i]);
+                let preview = if verified { body.as_str() } else { body.rfind(CONTINUES).map_or(body.as_str(), |i| &body[..i]) };
                 body = format!("{preview}\n\n[this message is {bytes} bytes long: the whole of it is attached as message.txt]");
             }
             attachments.push(json!({"name":f.name,"path":f.path.to_string_lossy(),"bytes":bytes}));
@@ -272,7 +304,7 @@ pub(super) async fn run(e: &Arc<Engine>, p: &Part, job: &Job) -> Result<String> 
     // A short atomic boundary decides whether cancel or delivery wins.
     // The configured recipient or hub may have changed during a download.
     if verified {
-        anyhow::ensure!(receiver::checked_stage(e, p, job, job.envelope["id"].as_str().unwrap_or("")).await?, "lost copy source");
+        anyhow::ensure!(receiver::checked_stage(e, p, job, job.envelope["id"].as_str().unwrap_or("")).await?.0, "lost copy source");
     }
     // Once delivering, controls cannot cancel or retry this envelope.
     let n = e.db.get().await?.execute("UPDATE ot.net_incoming SET state='delivering' WHERE id=$1 AND state='downloading'", &[&job.id]).await?;

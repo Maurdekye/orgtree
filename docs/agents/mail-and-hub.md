@@ -2,12 +2,10 @@
 
 ## Multi-hub receiver fixtures (2026-12-20)
 
-This private milestone exercises the engine below the verified-copy boundary.
-The production poller still uses the existing single-copy protocol. The engine
-does not advertise receiver support or send redundant copies. The Mail hub
-gitlink stays at 1c1894a8. Before connecting this path, use the shared
-canonicalizer and direct acceptance verifier with pinned hub keys, owner
-evidence, negotiated features and complete long bodies. A remote envelope or a
+The original private fixtures at `811e84f` exercise the engine below the
+verified-copy boundary with Mail hub `1c1894a8`. The separate payload
+integration uses the private `c6b8d2d` gitlink. The engine does not
+advertise receiver support or send redundant copies. A remote envelope or a
 reported third-party route alone never establishes local custody.
 
 - In `net/receiver.rs`, the fixture supplies a validated direct copy. Migration
@@ -109,8 +107,8 @@ stored name and derive `bytes` and `sha256` from the decoded binary.
   reordered or changed files prevent custody even after a successful
   body GET. These are expectations for the future integration run.
 
-**Before wiring the adapter.** Use a reviewed shared client and server
-baseline. These are integration requirements, not enabled behavior.
+**Requirements at the fixture baseline.** The private adapter below uses
+the reviewed shared client and server. Activation remains separate.
 
 1. On both HTTP and stream paths capture the per-org authenticated poll
    identity before dispatch. Validate negotiated raw JSON before conversion
@@ -127,7 +125,7 @@ baseline. These are integration requirements, not enabled behavior.
    UTF-8 without NUL. Hash exact bytes with the shared content projection.
    In `net/incoming.rs`, a body download is separate from numbered file
    descriptors. Keep its own index and validate completed bytes on resume.
-   The current verified path rejects `body_bytes` and strips it at staging.
+   The original fixture path rejects `body_bytes` and strips it at staging.
    Lifting that guard alone would lose the body or index the wrong file.
 4. Keep incomplete evidence out of `ot.net_received`. Either leave the
    poll unacknowledged or first persist a bounded, recoverable per-holder
@@ -140,6 +138,47 @@ baseline. These are integration requirements, not enabled behavior.
 [verified: Mail hub `08f855a` docs/multi-hub-v1.md §§1,4–5 and
 `487c76f` hub/src/api/{mail,copies,retention}.rs, Orgtree `811e84f`
 net/{receiver,cancels,incoming,stream}.rs and net.rs, 2026-12-20]
+
+### Private payload adapter (source only, 2026-12-20)
+
+This branch uses Mail hub `e23574b` plus its client change `c6b8d2d`.
+Only the transport-independent routing crate is a dependency. The engine
+retains its own HTTP, WebSocket and credential handling. Keep the submodule
+at the recorded gitlink when compiling the engine. Use a separate checkout
+for the earlier isolated inline test and its original gitlink.
+
+- Both poll transports parse the original JSON with duplicate detection.
+  Dispatch checks for a copy marker before the legacy ID shortcut. A marker
+  without proof or without an independently confirmed session leaves the
+  message at the hub. A normal legacy attachment can lack a checksum.
+- Only `net/payload::bind_fixture` in test builds can establish a session.
+  The harness must provide an independent key, the credential fingerprint,
+  a byte ceiling and an authenticated raw health answer for the specific
+  endpoint. Both feature flags are required. The reviewed server keeps
+  advertisement off. Substituting synthetic flags in a test would give
+  no evidence of real negotiation. Pin history is confined to that run.
+- The local signature covers the UUID, accepted time, owners, ID and
+  content digest. Require both roster identities. Named mail also requires
+  the current local thread reference and peer owner. Long text uses a
+  validated UTF-8 stream and its own file position. Compare the ordered
+  stored names, lengths and hashes, including repeated entries. Check
+  actual bytes before admission and again on the publication path.
+- The JSON column `ot.net_received_holders.files` holds a tagged direct
+  fact, body hash and holder-specific projected envelope. Only the old
+  tests may use bare arrays or null. The initial job adopts synced parts
+  in its existing transfer directory. A replacement job starts fresh from
+  that holder's locators and verifies every part. Absent trust stalls it.
+  The session is checked again under org admission before publication.
+- An unverified set-aside stays at the hub without a download or ACK.
+  A concurrent policy change after staging still goes through lockdown.
+  Interrupted work before database adoption may leave private files.
+  Preserve them when a commit outcome is uncertain. Crash cleanup,
+  durable enrollment, cancellation during long transfers, metadata
+  recovery, operational limits and live interoperability require separate
+  verification before any rollout.
+
+[source: `net/{payload,receiver,incoming,stream}`, `net.rs`,
+`domain/orginbox.rs`, Mail hub `c6b8d2d` client/routing/src/wire.rs]
 
 ## Graceful shutdown offline presence signal (2026-12-15, 4.13.0)
 

@@ -1,7 +1,7 @@
 //! Inbound reconciliation below the authenticated copy adapter. The adapter
 //! must supply a *locally* verified direct acceptance and recomputed digest.
 //! Nothing in ordinary poll JSON is proof. No capability is advertised here.
-use super::{cancels::CancelOrigin, incoming, kick, lockdown, Part};
+use super::{cancels::CancelOrigin, incoming, kick, lockdown, payload, Part};
 use crate::{domain::orginbox, engine::Engine};
 use anyhow::{ensure, Result};
 use serde_json::Value;
@@ -31,7 +31,7 @@ pub(super) fn owner(p: &Part) -> String {
 }
 
 #[nolog]
-fn active(e: &Engine, p: &Part, hub: &str, address: &str, instance: uuid::Uuid) -> bool {
+pub(super) fn active(e: &Engine, p: &Part, hub: &str, address: &str, instance: uuid::Uuid) -> bool {
     p.registered.contains(hub)
         && p.hubs.iter().any(|(h, a)| h == hub && a == address)
         && e.net.parts.load().iter().any(|current| {
@@ -47,9 +47,8 @@ fn active(e: &Engine, p: &Part, hub: &str, address: &str, instance: uuid::Uuid) 
             .is_some_and(|u| u == instance.to_string())
 }
 
-/// Pre-wire private boundary. Until the key-pinned receiver is connected
-/// only the disposable fixture can supply this evidence.
-#[allow(dead_code)]
+/// Only offline fixtures can supply a bare verification without the adapter.
+#[cfg(test)]
 #[nolog]
 pub(super) async fn accept(
     e: &Engine,
@@ -58,7 +57,20 @@ pub(super) async fn accept(
     address: &str,
     v: Verified<'_>,
 ) -> Result<Option<String>> {
+    accept_inner(e, p, hub, address, v, None).await
+}
+
+#[nolog]
+pub(super) async fn accept_inner(
+    e: &Engine,
+    p: &Part,
+    hub: &str,
+    address: &str,
+    v: Verified<'_>,
+    mut prepared: Option<&mut payload::Prepared<'_>>,
+) -> Result<Option<String>> {
     let m = v.envelope;
+    ensure!(prepared.is_some() || cfg!(test));
     let org = p.org_id;
     let mid = m["id"]
         .as_str()
@@ -89,9 +101,8 @@ pub(super) async fn accept(
         m.get("thread").is_none_or(|s| s.is_null() || s.is_string()),
         "bad thread"
     );
-    // Until the adapter verifies the full long body, leave custody at the hub.
     ensure!(
-        !m["body_bytes"].is_number(),
+        prepared.is_some() || !m["body_bytes"].is_number(),
         "long body requires verified full content"
     );
     for file in m["attachments"].as_array().into_iter().flatten() {
@@ -103,6 +114,7 @@ pub(super) async fn accept(
     let mut c = e.db.get().await?;
     let tx = c.transaction().await?;
     orginbox::admit(&tx, &[org]).await?;
+    ensure!(prepared.as_ref().is_none_or(|r| r.current(e,p) && r.record["envelope"] == *m));
     let ack = Some(mid.to_owned());
     // Only news for this authenticated identity and this instance can
     // precede its copy. The legacy slot-only ring has no authority here.
@@ -127,6 +139,7 @@ pub(super) async fn accept(
             return Ok(ack);
         }
         lockdown::Admission::SetAside => {
+            if prepared.is_some() { return Ok(None); }
             if tx
                 .query_opt(
                     "SELECT 1 FROM ot.net_received WHERE org_id=$1 AND net_id=$2",
@@ -150,10 +163,13 @@ pub(super) async fn accept(
                 && thread_ref.is_some_and(|s| !s.is_empty()) =>
         {
             let row = tx.query_opt(
-                "SELECT thread_of FROM ot.hub_threads
+                "SELECT thread_of,peer_owner FROM ot.hub_threads
                  WHERE org_id=$1 AND hub=$2 AND peer=$3 AND name=$4 AND hub_ref=$5 AND thread_of<>'' AND NOT stale FOR SHARE",
                 &[&org,&hub,&format!("@net:{from}"),&name,&thread_ref]).await?;
             let Some(row) = row else { return Ok(None) };
+            if prepared.is_some() && row.get::<_,Option<&str>>(1) != Some(v.sender_owner) {
+                return Ok(None);
+            }
             Some(row.get::<_, String>(0))
         }
         _ => return Ok(None),
@@ -176,8 +192,11 @@ pub(super) async fn accept(
             .await?
             .get(0);
     }
-    let existing=tx.query_opt("SELECT hub=$3 AND instance=$4 AND address=$5 AND thread_ref IS NOT DISTINCT FROM $6 FROM ot.net_received_holders
+    let existing=tx.query_opt("SELECT hub=$3 AND instance=$4 AND address=$5 AND thread_ref IS NOT DISTINCT FROM $6,files->'fact' FROM ot.net_received_holders
  WHERE org_id=$1 AND net_id=$2 AND (hub=$3 OR instance=$4) LIMIT 1",&[&org,&mid,&hub,&v.instance,&address,&thread_ref]).await?;
+    if let (Some(held),Some(adapter)) = (&existing,prepared.as_ref()) {
+        mismatch |= held.get::<_,Option<Value>>(1).as_ref() != adapter.record.get("fact");
+    }
     if mismatch || existing.as_ref().is_some_and(|r| !r.get::<_, bool>(0)) {
         tx.execute("INSERT INTO ot.net_receive_conflicts(org_id,net_id,hub) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",&[&org,&mid,&hub]).await?;
         tx.commit().await?;
@@ -204,13 +223,20 @@ pub(super) async fn accept(
              VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             &[&org,&mid,&hub,&from,&p.net_slug,&v.sender_owner,&v.recipient_owner,&incarnation,&v.digest]).await?;
     }
+    let evidence = prepared.as_ref().map(|r| &r.record).or_else(|| m.get("attachments"));
     tx.execute("INSERT INTO ot.net_received_holders(org_id,net_id,hub,address,instance,accepted_at,thread_ref,files,delivered_at,read_at)
      SELECT org_id,net_id,$3,$4,$5,$6,$7,$8,CASE WHEN published_at IS NOT NULL THEN now() END,read_at
      FROM ot.net_received WHERE org_id=$1 AND net_id=$2",
-     &[&org,&mid,&hub,&address,&v.instance,&v.accepted_at,&thread_ref,&m.get("attachments")]).await?;
+     &[&org,&mid,&hub,&address,&v.instance,&v.accepted_at,&thread_ref,&evidence]).await?;
     // One durable stage even for inline copies. The transfer worker owns the
     // only publication attempt, including phone, forwarding and thread effects.
-    if known.is_none() {
+    if let Some(r) = prepared.as_deref_mut() {
+        if known.is_none() {
+            incoming::enqueue_ready(e, &tx, org, &p.slug, hub, address, m, Some(r.job_id())).await?;
+        }
+        ensure!(r.current(e,p), "copy session changed before commit");
+        if known.is_none() { r.retain(); }
+    } else if known.is_none() {
         let mut envelope = m.clone();
         if let Some(obj) = envelope.as_object_mut() {
             obj.retain(|key, _| {
@@ -244,18 +270,29 @@ pub(super) async fn checked_stage(
     p: &Part,
     job: &incoming::Job,
     mid: &str,
-) -> Result<bool> {
+) -> Result<(bool, Option<String>)> {
     let row =
         e.db.get()
             .await?
             .query_opt(
-                "SELECT m.to_owner,h.instance,h.address,h.cancelled,m.anchor FROM ot.net_received m
+                "SELECT m.to_owner,h.instance,h.address,h.cancelled,m.anchor,h.files,m.digest,m.from_owner FROM ot.net_received m
  JOIN ot.net_received_holders h USING(org_id,net_id)
  WHERE m.org_id=$1 AND m.net_id=$2 AND h.hub=$3",
                 &[&job.org, &mid, &job.hub],
             )
             .await?;
-    let Some(r) = row else { return Ok(false) };
+    let Some(r) = row else {
+        ensure!(job.envelope.get("content_digest").is_none(), "copy lost its holder");
+        return Ok((false,None))
+    };
+    let record = r.get::<_,Option<Value>>(5);
+    ensure!(payload::retained(e,p,&job.hub,&job.address,mid,record.as_ref()), "unconfirmed holder");
+    let mut body_hash = None;
+    if let Some(proof) = record.filter(Value::is_object) {
+        ensure!(proof["envelope"] == job.envelope && proof["fact"]["content_digest"] == r.get::<_,&str>(6)
+            && proof["fact"]["from_owner"] == r.get::<_,&str>(7), "copy stage differs from acceptance");
+        body_hash = proof["body_sha256"].as_str().map(String::from);
+    }
     ensure!(
         owner(p) == r.get::<_, &str>(0)
             && job.hub == r.get::<_, &str>(4)
@@ -264,7 +301,7 @@ pub(super) async fn checked_stage(
             && active(e, p, &job.hub, &job.address, r.get(1)),
         "stale copy source"
     );
-    Ok(true)
+    Ok((true,body_hash))
 }
 
 #[nolog]
@@ -294,6 +331,7 @@ pub(super) async fn verify_file(path: &std::path::Path, file: &Value) -> Result<
 /// same transaction as the inbox insert, even after a long download.
 #[nolog]
 pub(crate) async fn authorize_publication(
+    e: &Engine,
     tx: &Transaction<'_>,
     org: i64,
     mid: &str,
@@ -317,7 +355,9 @@ pub(crate) async fn authorize_publication(
     }
     let Some(r) = tx
         .query_opt(
-            "SELECT anchor,thread_of,sender FROM ot.net_received WHERE org_id=$1 AND net_id=$2",
+            "SELECT m.anchor,m.thread_of,m.sender,h.files,h.address,m.from_owner,h.cancelled FROM ot.net_received m
+            LEFT JOIN ot.net_received_holders h ON h.org_id=m.org_id AND h.net_id=m.net_id AND h.hub=m.anchor
+            WHERE m.org_id=$1 AND m.net_id=$2",
             &[&org, &mid],
         )
         .await?
@@ -327,11 +367,19 @@ pub(crate) async fn authorize_publication(
     if job.is_none() || r.get::<_, &str>(0) != hub {
         return Ok(false);
     }
+    ensure!(r.get::<_,Option<bool>>(6) == Some(false),"missing or cancelled copy holder");
+    let proof: Option<Value> = r.get(3);
+    if proof.as_ref().is_some_and(Value::is_object) {
+        let parts = e.net.parts.load_full();
+        ensure!(parts.iter().any(|p| p.org_id == org && payload::retained(e,p,hub,r.get(4),mid,proof.as_ref())),
+            "copy binding changed before publication");
+    }
     if let Some(token) = r.get::<_, Option<String>>(1) {
         ensure!(tx.query_opt(
  "SELECT 1 FROM ot.hub_threads t JOIN ot.net_received_holders h ON t.org_id=h.org_id AND t.hub=h.hub AND t.hub_ref=h.thread_ref
- WHERE h.org_id=$1 AND h.net_id=$2 AND h.hub=$3 AND t.peer=$4 AND t.name=$5 AND t.thread_of=$6 AND NOT t.stale AND NOT h.cancelled FOR SHARE OF t",
- &[&org,&mid,&hub,&format!("@net:{}",r.get::<_,&str>(2)),&thread,&token]).await?.is_some(),"thread changed before delivery");
+ WHERE h.org_id=$1 AND h.net_id=$2 AND h.hub=$3 AND t.peer=$4 AND t.name=$5 AND t.thread_of=$6 AND NOT t.stale AND NOT h.cancelled
+ AND (jsonb_typeof(h.files) IS DISTINCT FROM 'object' OR t.peer_owner=$7) FOR SHARE OF t",
+ &[&org,&mid,&hub,&format!("@net:{}",r.get::<_,&str>(2)),&thread,&token,&r.get::<_,&str>(5)]).await?.is_some(),"thread changed before delivery");
     }
     Ok(true)
 }
@@ -424,7 +472,7 @@ async fn flush_holder(e: &Engine, p: &Part, hub: &str, addr: &str) -> Result<()>
  AND ((h.delivered_at IS NOT NULL AND NOT h.delivered_sent) OR (h.read_at IS NOT NULL AND NOT h.read_sent))
  AND h.next_at<=now() ORDER BY h.next_at,h.net_id LIMIT 128 FOR UPDATE OF h SKIP LOCKED)
  UPDATE ot.net_received_holders h SET next_at=now()+interval '30 seconds' FROM due WHERE h.org_id=$1 AND h.hub=$2 AND h.net_id=due.net_id
- RETURNING h.net_id,CASE WHEN NOT delivered_sent THEN delivered_at END, CASE WHEN NOT read_sent THEN read_at END",
+ RETURNING h.net_id,CASE WHEN NOT delivered_sent THEN delivered_at END, CASE WHEN NOT read_sent THEN read_at END,h.files",
  &[&p.org_id,&hub,&instance,&addr,&recipient]).await?;
     if rows.is_empty() {
         return Ok(());
@@ -434,6 +482,7 @@ async fn flush_holder(e: &Engine, p: &Part, hub: &str, addr: &str) -> Result<()>
     let mut read = Vec::new();
     for row in &rows {
         let mid: String = row.get(0);
+        if !payload::retained(e,p,hub,addr,&mid,row.get::<_,Option<Value>>(3).as_ref()) {continue;}
         for (i, state, ids) in [(1, "delivered", &mut delivered), (2, "read", &mut read)] {
             if let Some(at) = row.get::<_, Option<chrono::DateTime<chrono::Utc>>>(i) {
                 body.push(serde_json::json!({"id":mid,"state":state,"at":at.to_rfc3339_opts(chrono::SecondsFormat::Millis,true)}));
@@ -441,7 +490,7 @@ async fn flush_holder(e: &Engine, p: &Part, hub: &str, addr: &str) -> Result<()>
             }
         }
     }
-    if !active(e, p, hub, addr, instance) {
+    if body.is_empty() || !active(e, p, hub, addr, instance) {
         return Ok(());
     }
     let req = super::HTTP
@@ -476,7 +525,7 @@ pub(crate) async fn cancel(
 ) -> Result<Option<String>> {
     let record = tx
         .query_opt(
-            "SELECT m.anchor, m.published_at IS NOT NULL, m.read_at IS NOT NULL, m.to_owner, h.instance
+            "SELECT m.anchor, m.published_at IS NOT NULL, m.read_at IS NOT NULL, m.to_owner, h.instance,h.address,h.files
          FROM ot.net_received m LEFT JOIN ot.net_received_holders h
            ON (h.org_id,h.net_id,h.hub)=(m.org_id,m.net_id,$3)
          WHERE m.org_id=$1 AND m.net_id=$2",
@@ -497,6 +546,11 @@ pub(crate) async fn cancel(
     };
     if origin.recipient != row.get::<_, &str>(3) || origin.instance != row.get::<_, uuid::Uuid>(4) {
         return Ok(None);
+    }
+    let proof:Option<Value> = row.get(6);
+    if proof.as_ref().is_some_and(Value::is_object) && !e.net.parts.load().iter()
+        .any(|p| p.org_id == org && payload::retained(e,p,hub,row.get(5),mid,proof.as_ref())) {
+        anyhow::bail!("unconfirmed cancellation holder");
     }
     let anchor: String = row.get(0);
     let n = tx
@@ -534,8 +588,16 @@ pub(crate) async fn cancel(
         {
             replaced.push(stage.get(1));
             let mut envelope: Value = stage.get(0);
-            envelope["attachments"] = other.get::<_, Option<Value>>(3).unwrap_or(Value::Null);
-            envelope["thread_ref"] = Value::from(other.get::<_, Option<String>>(2));
+            let source = other.get::<_, Option<Value>>(3).unwrap_or(Value::Null);
+            if source.is_object() {
+                // This holder may expose a different preview, full-body
+                // locator, thread reference and file handles. Start at zero.
+                ensure!(source["v"] == 1 && source["envelope"]["id"] == mid);
+                envelope = source["envelope"].clone();
+            } else {
+                envelope["attachments"] = source;
+                envelope["thread_ref"] = Value::from(other.get::<_, Option<String>>(2));
+            }
             incoming::enqueue(e, tx, org, slug, &next, other.get(1), &envelope).await?;
             tx.execute(
                 "UPDATE ot.net_received SET anchor=$3 WHERE org_id=$1 AND net_id=$2",
@@ -565,7 +627,7 @@ pub(crate) async fn claim_batch(
     }
     let ids: Vec<_> = items.iter().map(|(mid, _)| mid.clone()).collect();
     let rows=e.db.get().await?.query(
- "SELECT m.net_id,m.anchor,m.to_owner,h.hub,h.address,h.instance,h.cancelled,m.read_at IS NOT NULL
+ "SELECT m.net_id,m.anchor,m.to_owner,h.hub,h.address,h.instance,h.cancelled,m.read_at IS NOT NULL,h.files
  FROM ot.net_received m JOIN ot.net_received_holders h USING(org_id,net_id)
  WHERE m.org_id=$1 AND m.net_id=ANY($2)",&[&org,&ids]).await?;
     let part = super::part_for_org(e, org).await;
@@ -586,6 +648,7 @@ pub(crate) async fn claim_batch(
             && !row.get::<_, bool>(7)
             && part.as_ref().is_some_and(|p| {
                 owner(p) == row.get::<_, &str>(2) && active(e, p, &hub, row.get(4), row.get(5))
+                    && payload::retained(e,p,&hub,row.get(4),&mid,row.get::<_,Option<Value>>(8).as_ref())
             })
         {
             tracked.insert(

@@ -455,9 +455,10 @@ impl Carrier {
                     loop {
                         match conn.ws.next().await {
                             Some(Ok(Message::Text(t))) => {
-                                let Ok(v) = serde_json::from_str::<Value>(t.as_str()) else { continue };
+                                let Ok(v) = super::payload::decode(t.as_bytes()) else { return Err(None) };
                                 if v["type"] == "answer" && v["id"].as_u64() == Some(id) {
-                                    return Ok((v["status"].as_u64().unwrap_or(500) as u16, v["body"].clone()));
+                                    let code = v["status"].as_u64().and_then(|n| u16::try_from(n).ok()).unwrap_or(500);
+                                    return Ok((code, v["body"].clone()));
                                 }
                             }
                             Some(Ok(Message::Close(f))) => return Err(f.map(|f| (u16::from(f.code), f.reason.to_string()))),
