@@ -6,7 +6,7 @@ Up: [orgtree-docket](../SKILL.md)
 
 # Write for the next owner
 
-Begin by finding the existing work item and reading its current objective. Keep one item through implementation, review, reassignment and resumed work rather than creating a new ticket for each session. Use its returned readable slug in evidence and handoffs; retitling does not create a new identity.
+Begin by finding the existing work item and reading its current objective. Keep one item through implementation, review, reassignment and resumed work rather than creating a new ticket for each session. Copy the returned canonical `ref` (`@ticket:<org>/<slug>`) verbatim when citing the ticket in mail, reports, docket text or handoffs rather than deriving a slug from the title: slugs truncate at 48 characters, add `-2` on collisions, and stay fixed after retitling. Use its bare `slug` (or the returned `ref`) in tool arguments.
 
 Make the description standalone. Open with a brief statement of the problem and proposed solution. Put every requirement, default, exception, exclusion and signed decision after that paragraph. When a ruling arrives, update the description with the decision and enough rationale to prevent it being re-litigated. A progress bullet or coordination message is not the authoritative scope. Before sending an assignment or exact-SHA review request, add the agent as a participant or reviewer; mentioning an agent in the objective or mail grants no docket access.
 

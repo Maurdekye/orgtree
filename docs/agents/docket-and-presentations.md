@@ -1059,3 +1059,24 @@ exclude schemas, and the combined description total has little room.
 [decided: user 2026-10-27 mfb9bf14964f3, mea228250b31e, mdcb7ce9a8103;
 verified: `migrations/0074_requested_document_slugs.sql`, `domain/docs.rs`,
 `tools/defs.rs`, `migrate/document_slug_tests.rs`]
+
+## Paste-ready canonical `@ticket` refs in docket results and notifications (2026-12-20, 4.14.3)
+
+Every docket action (`create`, `get`, `list`, `update`, `accept`, `assign`,
+`handoff`, `participants`, `evidence`, `archive`, `supersede`, `move`, `delete`,
+including no-op/unchanged returns), `orgtree_staff`, `hire`/`rehire` with
+`work_item`, Quick staff (`quick_commit`), visible `dependencies[]` entries,
+docket assignment/participation/review/handoff/dismiss/reply/recovery
+notifications (`domain/docket.rs`, `runtime/event_text.rs`), `slug_hint`
+suggestions, and fresh-session `handoff_note` docket hints (`runtime/convo.rs`)
+carry the canonical paste-ready `@ticket:<org>/<slug>` reference (`ref`, plus
+`parent_ref`/`by_ref` and `hire.item_ref`) additively alongside the existing
+bare slug keys. Built-in `MENTIONS` guidance (`runtime/identity.rs`) and the
+docket/mail skills direct agents to copy the returned `ref` verbatim rather
+than deriving a slug from the title. Legacy `@item:<org>/<slug>` lookups,
+bare-slug tool arguments, explicit `fields` projections, and legacy events
+without `object.org` remain compatible. Proof: `domain/docket_ref_tests.rs`
+(unit + isolated PG) and `apps/desktop/renderer/tests/reflinks.test.tsx` §14.
+[decided: user 2026-12-20 m3d7c44827405; verified: `domain/{docket,ops,staffing}.rs`,
+`runtime/{event_text,convo,identity}.rs`, `tools/mod.rs`, `domain/docket_ref_tests.rs`,
+`apps/desktop/renderer/tests/reflinks.test.tsx`]

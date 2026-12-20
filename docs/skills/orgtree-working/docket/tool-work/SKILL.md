@@ -14,7 +14,7 @@ Requires `docket`. Use for substantive work whose scope, ownership, progress and
 
 ## Actions and authority
 
-`action` is required. Every action except list/create also requires `slug`, the fixed readable name returned at creation. Use that identity everywhere even after retitling.
+`action` is required. Every action except list/create also requires `slug`, the fixed readable name returned at creation (either the bare slug or `@ticket:<org>/<slug>` / `@item:<org>/<slug>` is accepted). Every action result also carries the paste-ready canonical `ref` (`@ticket:<org>/<slug>`) alongside the bare slug (`move` also returns `parent_ref` when nested, `supersede` returns `by_ref`, and visible `dependencies` entries carry `ref`; explicit `fields` selection returns only requested fields plus `slug`). Copy the returned `ref` verbatim when citing the ticket in reader-facing text rather than guessing from the title. Use that identity everywhere even after retitling.
 
 | Action | Inputs and effect |
 | --- | --- |
@@ -84,7 +84,7 @@ Read rev before using a patch:
 
 The example assumes the actual item read at revision 7: it keeps done_so_far and replaces working_on_next and the status, so it is refused only if working_on_next or the status changed after revision 7. Supplying a whole list and keep/append for that same list is refused. If the refusal names a changed field, read and reconcile before retrying. If a mutation timed out, re-read first: a lost response is not proof nothing was written.
 
-Refusals point at the fix: a slug that names no item suggests the nearest live (unarchived) item you may read ("did you mean …?"; an item you may not read is never named), and an unreadable item says to ask the agent who gave you the slug, or to be added as a participant. (User 2026-10-27, from a survey of failed docket calls.)
+Refusals point at the fix: a slug that names no item suggests the nearest live (unarchived) item you may read ("did you mean <slug> (@ticket:<org>/<slug>)?"; an item you may not read is never named), and an unreadable item says to ask the agent who gave you the slug, or to be added as a participant. (User 2026-10-27, from a survey of failed docket calls.)
 
 **Omitting owner on your update takes the item.** Reviewers/participants must pass the current holder when preserving ownership. Assignment mail starts the new owner. Item-linked user replies default to the current manual-attention raiser when one exists, otherwise the owner; the user may choose another eligible recipient. Plain assign retains backlog status; staffing through [staff](../tool-staff/SKILL.md) or hire/rehire work_item opens the staffed backlog. A backlog assignment is not permission to start it.
 
