@@ -1,0 +1,81 @@
+{
+  "pins": [
+    {
+      "hub_id": "7fc31a9e-a321-40a5-a43d-eb7958868bb2",
+      "key_version": "1",
+      "public_key": "3KMaYbNdaqqgebr3JZ4HRgz1ll-CErqtLTvi3O_lQpg"
+    },
+    {
+      "hub_id": "802af298-80c9-42a4-8916-c5d42e40bee5",
+      "key_version": "1",
+      "public_key": "uyXmIdNX7xPyeYfUTP82gsFoMMnQP7GRKEY9hbecnd4"
+    }
+  ],
+  "payloads": [
+    {
+      "name": "message.txt",
+      "base64url": "YWJj"
+    },
+    {
+      "name": "名-😀.bin",
+      "base64url": "AP8qgAA"
+    },
+    {
+      "name": "empty.dat",
+      "base64url": ""
+    }
+  ],
+  "samples": [
+    {
+      "id": "files-main",
+      "files": [
+        1
+      ],
+      "content_digest": "db650f4327588b3045adb03ea7ba574cafe39d06dd77018ab3b4460b3d7a5915",
+      "holders": [
+        {
+          "handles": [
+            "f9721a1ab3b74b5eb68c4f0062ace781"
+          ],
+          "signature": "L2JL91QfsInHNtxLj1MazqrVEmFtKqG7gs41uClH3lDfOOX8g-iI4aJq7Rcez2qmdDbhGOsUEFsuk_4SWTz0Aw"
+        },
+        {
+          "handles": [
+            "49868ea993f24addaf569314916451fa"
+          ],
+          "signature": "TArSbx8dEn-YwNO1gxhQT-JNG1Z-xKXBsurciooVXS5hGls9qHLsFkfWdn-gvBmUCzfvDyHeMB6bXHApSNEbDA"
+        }
+      ]
+    },
+    {
+      "id": "mixed-named",
+      "files": [
+        0,
+        1,
+        2,
+        1
+      ],
+      "content_digest": "e92941b8b4d00228e1fb5ec7396430376729ab8272e636eb291e2d0fae8d4c19",
+      "holders": [
+        {
+          "handles": [
+            "d59be62d6f504ea7b658523447f59616",
+            "79c75231d2164fbc925807455a75fa0c",
+            "5602ba7cee8e4248a2a9b7c2062d4724",
+            "79c75231d2164fbc925807455a75fa0c"
+          ],
+          "signature": "hxcQ1LWXPL1duum7Mya03I7D2IwBBGhHqOT1iDT7Q7wvqSgHujc_DgTyJZGX3W2jA73AU4I_zIQ-p66HqqlyBQ"
+        },
+        {
+          "handles": [
+            "aeea5c304968465c93548f881bdcd6cf",
+            "7d85da253b614b649f4c7ace10a2a0e5",
+            "aa650c061c7f4f519b8442d8011a3c79",
+            "dd2d21b13e854ce88e47b0cb1cafe960"
+          ],
+          "signature": "raVVze9Lq988MjJfubAtZRYYWxfYE1LMv7iwYiHSiewGL0PH-Fl9jyK-BP7fQiiU1stBdh9ctBsYg9YXuqRsCA"
+        }
+      ]
+    }
+  ]
+}
