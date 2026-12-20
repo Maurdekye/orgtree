@@ -147,7 +147,22 @@ pub(crate) fn normalize_inbound_kind(raw: Option<&str>) -> &'static str {
 /// anyone reads it). Nothing routes it: no copies, jobs, promotion, grants, phone setup or notices.
 #[logged]
 pub async fn set_aside_inbound(engine: &Engine, org_id: i64, hub: &str, m: &Value) -> Result<()> {
-    store_aside(&**engine.db.get().await?, org_id, hub, m).await?;
+    set_aside_maybe_staged(engine, org_id, hub, m, None).await
+}
+
+/// A legacy contender cannot occupy the set-aside row of an admitted stage.
+#[nolog]
+pub(crate) async fn set_aside_maybe_staged(engine: &Engine, org_id: i64, hub: &str, m: &Value, incoming_id: Option<&str>) -> Result<()> {
+    let Some(mid) = m["id"].as_str().filter(|s| !s.is_empty()) else { return Ok(()) };
+    let mut c = engine.db.get().await?;
+    let tx = c.transaction().await?;
+    admit(&tx, &[org_id]).await?;
+    if !crate::net::receiver::authorize_publication(&tx, org_id, mid, hub, incoming_id, m["thread"].as_str()).await? {
+        return Ok(());
+    }
+    store_aside(&*tx, org_id, hub, m).await?;
+    tx.commit().await?;
+    drop(c);
     changes::notify_id(engine, org_id, vec![Change::OrgInbox]);
     Ok(())
 }
@@ -1323,7 +1338,7 @@ pub async fn deliver_inbound_replies(engine: &Arc<Engine>, org_id:i64, peer:&str
 #[logged]
 pub async fn deliver_inbound_in(engine: &Arc<Engine>, org_id:i64, peer:&str, body:&str,
     attachments:Vec<Value>, net_id:&str, hub:&str, references:&[String], thread:Option<&str>) -> Result<bool> {
-    deliver_inbound_maybe_staged(engine, org_id, peer, body, None, None, attachments, net_id, hub, references, thread, None).await
+    deliver_inbound_maybe_staged(engine, org_id, peer, body, None, None, attachments, net_id, hub, references, thread, None, None).await
 }
 
 /// `deliver_inbound_in` that also verifies a staged `ot.net_incoming` row is still live under `admit`
@@ -1331,7 +1346,7 @@ pub async fn deliver_inbound_in(engine: &Arc<Engine>, org_id:i64, peer:&str, bod
 #[allow(clippy::too_many_arguments)]
 #[logged]
 pub(crate) async fn deliver_inbound_maybe_staged(engine: &Arc<Engine>, org_id:i64, peer:&str, body:&str,
-    kind:Option<&str>, hub_question:Option<&Value>, attachments:Vec<Value>, net_id:&str, hub:&str, references:&[String], thread:Option<&str>, incoming_id:Option<&str>) -> Result<bool> {
+    kind:Option<&str>, hub_question:Option<&Value>, attachments:Vec<Value>, net_id:&str, hub:&str, references:&[String], thread:Option<&str>, incoming_id:Option<&str>, phone_sender:Option<&str>) -> Result<bool> {
     let kind = normalize_inbound_kind(kind);
     let Some(org) = engine.orgs.by_id(org_id) else { return Ok(false) };
     // The org row serializes mode changes, extraction and publication.
@@ -1347,6 +1362,7 @@ pub(crate) async fn deliver_inbound_maybe_staged(engine: &Arc<Engine>, org_id:i6
     // One answered message we hold: Hubchat's quote of it is the reply block's job (a multi-reply's quote lines,
     // with their Answer/Skipped lines, stay as they came).
     let shown=if quotes.len()==1 { answered.as_deref().and_then(|o| without_reply_quote(body,o)) } else { None };
+    let received_body = body;
     let body=shown.as_deref().unwrap_or(body);
     let stored=quotes.first().cloned();
     let tx = client.transaction().await?;
@@ -1355,15 +1371,6 @@ pub(crate) async fn deliver_inbound_maybe_staged(engine: &Arc<Engine>, org_id:i6
     admit(&tx, &[org_id]).await?;
     if !crate::net::receiver::authorize_publication(&tx, org_id, net_id, hub, incoming_id, thread).await? {
         return Ok(false);
-    }
-    if let Some(inc_id) = incoming_id {
-        if tx
-            .query_opt("SELECT 1 FROM ot.net_incoming WHERE id = $1 AND state = 'delivering' AND org_id=$2 AND net_id=$3 AND hub=$4 FOR UPDATE", &[&inc_id,&org_id,&net_id,&hub])
-            .await?
-            .is_none()
-        {
-            return Ok(false);
-        }
     }
     let mention_mail_uid=uid("x");
     let n = tx.execute(
@@ -1392,6 +1399,11 @@ pub(crate) async fn deliver_inbound_maybe_staged(engine: &Arc<Engine>, org_id:i6
     super::mention_navigation::record_org_mail(&*tx,org_id,&mention_mail_uid,body).await?;
     tx.commit().await?;
     drop(client);
+    // A rejected copy must never spend a setup attempt. Use the original
+    // pre-quote body outside the transaction, before waking the recipients.
+    if let Some(from) = phone_sender {
+        crate::phone::on_inbound(engine, org_id, from, received_body, net_id).await;
+    }
     thread_bound(engine, org_id, bound);
     wake_copies(engine, org_id, delivered, &super::hub_threads::spark_end(peer, thread));
     // mail in a hub thread says `thread.mail.waiting` to whoever it reached (never while Org Do not disturb holds it)

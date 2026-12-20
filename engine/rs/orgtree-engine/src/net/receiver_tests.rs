@@ -667,3 +667,38 @@ async fn review_inline_admission_before_phone_and_delivery_effects() {
         assert_eq!(sent(&h[0], id, "delivered"), usize::from(!accepted));
     }
 }
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn late_lockdown_reserves_set_aside_for_the_winning_stage() {
+    let (mut w, h) = pair().await;
+    let mid = "aside";
+    let m = message(mid);
+    inject(&w, 0, &m).await.unwrap();
+    w.c.execute(
+        "INSERT INTO ot.net_lockdown(org_id,user_mode,set_aside) VALUES ($1,'on',true)",
+        &[&w.org],
+    )
+    .await
+    .unwrap();
+    // B passed its early ID check before A was staged. Now lockdown applies.
+    publish_inbound(
+        &w.engine,
+        &w.part,
+        "h2",
+        &h[1].addr,
+        &m,
+        "other".into(),
+        vec![],
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(count(&w, mid).await, (0, 0));
+    publish(&w).await;
+    assert_eq!(count(&w, mid).await, (1, 0));
+    assert!(w.c.query_one("SELECT hub='h1' AND set_aside_at IS NOT NULL FROM ot.org_inbox WHERE org_id=$1 AND net_id=$2", &[&w.org,&mid]).await.unwrap().get::<_,bool>(0));
+    assert!(w.front_rx.try_recv().is_err());
+}

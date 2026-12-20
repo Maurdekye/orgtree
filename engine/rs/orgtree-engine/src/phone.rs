@@ -1752,7 +1752,8 @@ fn first_answer(engine: &Engine, mid: &str) -> bool {
 /// sender when the code is live for this org and the sender is a Hubchat
 /// person here. Answered (`Setup code: X linked` / `expired`) only for a
 /// code this PC minted in the last hour, once per message; a wrong code
-/// counts against the live one. Called before the agents get the message.
+/// counts against the live one. Called after admission commits and before
+/// the publication path wakes the agents.
 #[nolog]
 pub async fn on_inbound(engine: &Arc<Engine>, org_id: i64, from: &str, body: &str, mid: &str) {
     if crate::domain::orginbox::require_enabled(engine, org_id).await.is_err() { return; }

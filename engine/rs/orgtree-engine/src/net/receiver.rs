@@ -301,6 +301,20 @@ pub(crate) async fn authorize_publication(
     job: Option<&str>,
     thread: Option<&str>,
 ) -> Result<bool> {
+    // Both delivery and lockdown storage must still own the exact stage.
+    if let Some(id) = job {
+        if tx
+            .query_opt(
+                "SELECT 1 FROM ot.net_incoming WHERE id=$1 AND state='delivering'
+             AND org_id=$2 AND net_id=$3 AND hub=$4 FOR UPDATE",
+                &[&id, &org, &mid, &hub],
+            )
+            .await?
+            .is_none()
+        {
+            return Ok(false);
+        }
+    }
     let Some(r) = tx
         .query_opt(
             "SELECT anchor,thread_of,sender FROM ot.net_received WHERE org_id=$1 AND net_id=$2",
