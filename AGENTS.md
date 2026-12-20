@@ -165,8 +165,6 @@ Retry/Quit without bypassing Session 0. See [update recovery](docs/rust-engine/r
 
 [Antigravity](docs/rust-engine/antigravity-accounts.md) checks unified Windows credentials first. Only a login listing a conditional model can place it. [verified: `providers/agy_{auth,profiles}.rs`, 2026-12-19]
 
-Codex resume refreshes both the rollout header and the latest effective compaction or update. [Verified 2026-12-20, CLI 0.179.0](docs/agents/providers-and-accounts.md#codex-tool-cards-on-resume)
-
 Providers Refresh and post-login verification share serialized ordinary discovery; the default Codex row reuses the native sign-in flow. Tool refresh requires inspection + runtime. See [provider refresh](docs/agents/providers-and-accounts.md#explicit-provider-refresh-and-default-codex-sign-in-2026-10-23). [verified: `providers/status_refresh.rs`, `canvas/accountsregistry.tsx`;2026-10-23]
 
 1. **Work on the assigned line and scope.** Current development is the Rust engine in `engine/rs/` on local `rust-engine`; the assignment/team notes name the current release line and exact base. The 3.x Python rewrite is stopped; its procedures are historical. Read [PLAN §10](docs/rust-engine/PLAN.md#10-user-facing-differences--complete-ledger), [DECISIONS](docs/rust-engine/DECISIONS.md) and [HANDOFF](docs/rust-engine/HANDOFF.md). Preserve 3.x product behavior unless a signed decision changes it. Current user rulings and the assignment take precedence over old notes. [decided: user 2026-10-06, DECISIONS 1–2, 45]

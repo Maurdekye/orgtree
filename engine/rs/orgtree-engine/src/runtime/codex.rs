@@ -1218,9 +1218,9 @@ mod rollout_tool_tests {
         (home, file)
     }
 
-    fn meta(tools: Vec<Value>) -> String {
+    fn meta(thread: &str, tools: Vec<Value>) -> String {
         json!({ "timestamp": "2026-10-18T13:00:00.000Z", "type": "session_meta",
-                "payload": { "id": "t1", "cwd": "C:/scratch", "base_instructions": { "text": "keep me" },
+                "payload": { "id": thread, "cwd": "C:/scratch", "base_instructions": { "text": "keep me" },
                              "dynamic_tools": tools, "history_mode": "full" } }).to_string()
     }
 
@@ -1242,7 +1242,7 @@ mod rollout_tool_tests {
                 "dynamic_tools":{"thread_id":"t1","tools":current}}}}));
             let tail = format!("\r\n{}\n{REST}", json!({"type":"dynamic_tools_updated","payload":{"thread_id":"other","tools":old}}));
             let row = json!({"ordinal":12,"type":kind,"payload":stale});
-            let header = meta(current.clone());
+            let header = meta("t1", current.clone());
             let (home, file) = home_with("t1", &header, &format!("{prefix}{row}{tail}"));
             assert!(sync_rollout_tools("t1", home.to_str(), &current), "{kind}");
             let mut expected = row.clone();
@@ -1251,6 +1251,7 @@ mod rollout_tool_tests {
             target["tools"] = json!(current);
             assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{header}\n{prefix}{expected}{tail}"));
             assert!(!sync_rollout_tools("t1", home.to_str(), &current));
+            // The earlier compacted row will now be stale. Only the last one matters.
             assert!(sync_rollout_tools("t1", home.to_str(), &[]));
             assert!(!sync_rollout_tools("t1", home.to_str(), &[]));
             std::fs::remove_dir_all(home).unwrap();
@@ -1261,6 +1262,10 @@ mod rollout_tool_tests {
     #[test]
     #[ignore = "manual Codex compact/resume fixture"]
     fn refresh_synthetic_rollout() {
+        // The probe pipes {"fixture":"<synthetic JSONL>", "cards":[...]} to this test.
+        if std::env::var("ORGTREE_CODEX_ROLLOUT_PROBE").as_deref() != Ok("1") {
+            return;
+        }
         let request: Value = serde_json::from_reader(std::io::stdin()).unwrap();
         let (header, rest) = request["fixture"].as_str().unwrap().split_once('\n').unwrap();
         let thread = serde_json::from_str::<Value>(header).unwrap()["payload"]["id"].as_str().unwrap().parse::<uuid::Uuid>().unwrap().to_string();
@@ -1272,7 +1277,7 @@ mod rollout_tool_tests {
 
     #[test]
     fn a_resume_gets_the_current_cards_in_the_rollout_and_nothing_else_changes() {
-        let (home, file) = home_with("t1", &meta(vec![card("orgtree_status")]), REST);
+        let (home, file) = home_with("t1", &meta("t1", vec![card("orgtree_status")]), REST);
         let now = vec![card("orgtree_status"), card("orgtree_project")];
         assert!(sync_rollout_tools("t1", home.to_str(), &now), "the cards differ, so the rollout is rewritten");
         let text = std::fs::read_to_string(&file).unwrap();
@@ -1291,11 +1296,16 @@ mod rollout_tool_tests {
     #[test]
     fn a_rollout_is_left_alone_when_the_cards_match_or_it_is_not_one_codex_wrote() {
         let same = vec![card("orgtree_status")];
-        let (home, file) = home_with("t2", &meta(same.clone()), REST);
+        let (home, file) = home_with("t2", &meta("t2", same.clone()), REST);
         let before = std::fs::read(&file).unwrap();
         assert!(!sync_rollout_tools("t2", home.to_str(), &same));
         assert_eq!(std::fs::read(&file).unwrap(), before);
         assert!(!sync_rollout_tools("missing", home.to_str(), &same), "no rollout for the thread");
+        let (wrong, path) = home_with("t2", &meta("t1", vec![]), REST);
+        let untouched = std::fs::read(&path).unwrap();
+        assert!(!sync_rollout_tools("t2", wrong.to_str(), &same));
+        assert_eq!(std::fs::read(path).unwrap(), untouched);
+        std::fs::remove_dir_all(wrong).unwrap();
         let (home2, file2) = home_with("t3", r#"{"type":"turn_context"}"#, REST);
         let before2 = std::fs::read(&file2).unwrap();
         assert!(!sync_rollout_tools("t3", home2.to_str(), &[card("orgtree_project")]), "line 1 is not a session_meta");
