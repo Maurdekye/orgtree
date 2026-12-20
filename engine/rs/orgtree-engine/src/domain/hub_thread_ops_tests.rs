@@ -2530,3 +2530,117 @@ async fn thread_pictures_enforce_permissions_turnover_tombstone_and_cache_invali
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn descendant_queue_actions_through_inbox() {
+    faked(vec![], async {
+        let w = world().await;
+        w.run(&Actor::User, json!({"action":"create","peer":PEER,"thread":"auth-fix","agent":"kid"})).await.unwrap();
+        w.known("13", "auth-fix", true, 1).await;
+        w.c.execute("UPDATE ot.agents SET frozen=$2 WHERE id=$1",
+            &[&w.kid, &json!({"limit":true,"resume_texts":["held request"]})]).await.unwrap();
+        for (id, body) in [("intended","selected body"),("other","other body")] {
+            let files = vec![json!({"name":"private.txt","path":"private-fixture"})];
+            assert!(crate::domain::orginbox::deliver_inbound_in(
+                &w.e, w.org, PEER, body, files, id, HUB, &[], Some("auth-fix")
+            ).await.unwrap());
+        }
+        let reader = |agent_id, name: &str| crate::runtime::Caller {
+            org_id:w.org, org_slug:"thread-a".into(), agent_id, name:name.into(),
+        };
+        let boss = reader(w.boss, "boss");
+        let snapshot = || async {
+            w.c.query_one("SELECT jsonb_build_array(
+                (SELECT jsonb_agg(to_jsonb(m) ORDER BY id) FROM ot.mail m WHERE org_id=$1),
+                (SELECT jsonb_agg(to_jsonb(i) ORDER BY id) FROM ot.org_inbox i WHERE org_id=$1),
+                (SELECT to_jsonb(a) FROM ot.agents a WHERE id=$2))",
+                &[&w.org,&w.kid]).await.unwrap().get::<_,Value>(0)
+        };
+        let uid: String = w.c.query_one("SELECT uid FROM ot.mail WHERE recipient_agent_id=$1 AND net_id='intended'", &[&w.kid]).await.unwrap().get(0);
+        let call = async |caller: &crate::runtime::Caller, args: Value| {
+            crate::tools::call_tool(&w.e, caller, "orgtree_inbox", &args, None).await
+        };
+        let ok = async |args: Value| {
+            let (success,out) = call(&boss,args).await;
+            assert!(success,"{out}");
+            serde_json::from_str::<Value>(&out).unwrap()
+        };
+        let before = snapshot().await;
+        let page = ok(json!({"action":"pending_list","node":"kid","limit":1})).await;
+        assert_eq!(page["messages"][0]["thread"],"auth-fix");
+        assert_eq!(page["messages"][0]["message_id"],uid);
+        let next = ok(json!({"action":"pending_list","node":"kid","cursor":page["next_cursor"]})).await;
+        assert_eq!(next["messages"][0]["preview"],"other body");
+        let read = json!({"action":"pending_read","node":"kid","message_id":uid});
+        let cancel = json!({"action":"pending_cancel","node":"kid","message_id":uid});
+        for args in [read.clone(),cancel.clone(),json!({"action":"pending_list","node":"kid"})] {
+            assert!(!call(&reader(w.front,"front"),args.clone()).await.0);
+            assert!(!call(&reader(w.kid,"kid"),args.clone()).await.0);
+            assert!(!call(&crate::runtime::Caller {org_slug:"thread-b".into(),..reader(w.boss,"boss")},args).await.0);
+        }
+        let other: i64 = w.c.query_one("INSERT INTO ot.orgs(uuid,slug,name) VALUES(gen_random_uuid(),'thread-b','b') RETURNING id",&[]).await.unwrap().get(0);
+        w.c.execute("INSERT INTO ot.agents(org_id,name,tier,state,born) VALUES($1,'foreign','sol','live','2026-12-03')",&[&other]).await.unwrap();
+        for args in [
+            json!({"action":"pending_list","node":"foreign"}),
+            json!({"action":"pending_read","node":"leaf","message_id":uid}),
+            json!({"action":"pending_cancel","node":"kid","message_id":uid,"project":"bad"}),
+            json!({"action":"pending_cancel","node":"kid"}),
+            json!({"action":"pending_list","node":"leaf","cursor":page["next_cursor"]}),
+        ] { assert!(!call(&boss,args.clone()).await.0,"{args}"); }
+        let item = ok(read.clone()).await;
+        assert_eq!(item["content"],"selected body");
+        assert!(!item.to_string().contains("private-fixture"));
+        assert_eq!(before,snapshot().await);
+        let (a,b) = tokio::join!(ok(cancel.clone()),ok(cancel.clone()));
+        let mut outcomes = [a["status"].as_str().unwrap(),b["status"].as_str().unwrap()];
+        outcomes.sort();
+        assert_eq!(outcomes,["already_cancelled","cancelled"]);
+        assert!(!call(&boss,read).await.0);
+        assert_eq!(ok(cancel).await["status"],"already_cancelled");
+        let after = snapshot().await;
+        assert_eq!(before[1],after[1]);
+        assert_eq!(before[2],after[2]);
+        assert_eq!(after[0][1],before[0][1]);
+        assert_eq!(after[0][0]["state"],"retracted");
+        assert!(after[0][0]["read_at"].is_null());
+        assert!(!call(&reader(w.kid,"kid"),json!({"action":"fetch","message_ids":[uid]})).await.1.contains("selected body"));
+
+        // A direct, live recipient. Cancellation must preserve a separate recipient's copy.
+        for (id,target,name) in [("plain",w.front,"front"),("copy",w.scout,"scout"),("race",w.front,"front")] {
+            w.c.execute("INSERT INTO ot.mail(org_id,uid,recipient_agent_id,recipient_name,recipient_kind,sender,state,body,notice)
+                VALUES($1,$2,$3,$4,'agent','@user','pending',repeat('z',66000),true)", &[&w.org,&id,&target,&name]).await.unwrap();
+        }
+        let tail = ok(json!({"action":"pending_read","node":"front","message_id":"plain","chunk_index":1})).await;
+        assert_eq!(tail["content"].as_str().unwrap().len(),464);
+        assert_eq!(ok(json!({"action":"pending_cancel","node":"front","message_id":"plain"})).await["status"],"cancelled");
+        let claim = async |id: &'static str| w.c.execute(
+            "UPDATE ot.mail SET state='delivering' WHERE uid=$1 AND state='pending'", &[&id]).await;
+        assert_eq!(claim("plain").await.unwrap(),0);
+        assert_eq!(claim("copy").await.unwrap(),1);
+        let copied = json!({"action":"pending_cancel","node":"scout","message_id":"copy"});
+        assert_eq!(ok(copied.clone()).await["status"],"delivering");
+        w.c.execute("UPDATE ot.mail SET state='delivered',delivered_at=now() WHERE uid='copy'",&[]).await.unwrap();
+        assert_eq!(ok(copied).await["status"],"already_delivered");
+        let race = json!({"action":"pending_cancel","node":"front","message_id":"race"});
+        let (out,claimed) = tokio::join!(ok(race.clone()),claim("race"));
+        match claimed.unwrap() {
+            1 => {
+                assert_eq!(out["status"],"delivering");
+                w.c.execute("UPDATE ot.mail SET state='pending' WHERE uid='race' AND state='delivering'",&[]).await.unwrap();
+                assert_eq!(ok(race.clone()).await["status"],"cancelled");
+            }
+            _ => assert_eq!(out["status"],"cancelled"),
+        }
+        assert_eq!(claim("race").await.unwrap(),0);
+        assert_eq!(ok(race).await["status"],"already_cancelled");
+        let audit = w.c.query("SELECT op, detail FROM ot.events WHERE org_id=$1 AND op IN ('pending_list','pending_read','pending_cancel')",&[&w.org]).await.unwrap();
+        assert!(audit.len()>=7);
+        for r in audit {
+            let detail: Value = r.get(1);
+            assert_eq!(detail["reader"],w.boss);
+            assert!(!detail.to_string().contains("body") && !detail.to_string().contains("private"));
+        }
+    }).await;
+}
