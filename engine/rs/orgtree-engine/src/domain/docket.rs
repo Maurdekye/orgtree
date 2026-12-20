@@ -3230,3 +3230,7 @@ mod parallel_mutation_pg_tests {
         assert!(b_arch_after, "item B is archived once its lock is released");
     }
 }
+
+#[cfg(test)]
+#[path = "docket_ref_tests.rs"]
+mod docket_ref_tests;

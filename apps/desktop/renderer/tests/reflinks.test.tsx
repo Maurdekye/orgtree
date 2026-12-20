@@ -636,3 +636,47 @@ test('§13 useThreadRefs reads hubThreadsOf(org).list and re-ticks Contact last 
   assert.equal([...timers.values()].filter((entry) => entry.ms === 30_000).length, 0)
   assert.match(btn().title, /Contact active now/, `active-now title: ${btn().title}`)
 })
+
+test('§14 canonical @ticket refs for truncated, colliding, and retitled tickets resolve while title guesses stay absent', () => {
+  const longSlug = 'return-ready-to-paste-ticket-mentions-inside-doc'
+  const dupSlug = 'duplicate-ticket-collision-check-2'
+  const retitledSlug = 'original-ticket-slug'
+  const items = new Map<string, string>([
+    [longSlug, 'Return ready to paste ticket mentions inside docket tool results'],
+    [dupSlug, 'Duplicate ticket collision check'],
+    [retitledSlug, 'Completely renamed display title'],
+  ])
+  const w = world({ items })
+
+  // Canonical @ticket refs from tool output & notifications resolve to ready with current display titles.
+  for (const [slug, title] of items.entries()) {
+    const canon = decide(`@ticket:${HERE}/${slug}`, w)
+    assert.equal(canon.outcome, 'ready', `@ticket:${HERE}/${slug} must resolve`)
+    assert.equal(canon.label, title)
+    const legacy = decide(`@item:${HERE}/${slug}`, w)
+    assert.equal(legacy.outcome, 'ready', `legacy @item:${HERE}/${slug} must keep resolving`)
+    assert.equal(legacy.label, title)
+  }
+
+  // Title-derived guesses for truncated, colliding (missing -2), and retitled tickets stay absent.
+  for (const wrong of [
+    `@ticket:${HERE}/return-ready-to-paste-ticket-mentions-inside-docket-tool-results`,
+    `@ticket:${HERE}/duplicate-ticket-collision-check`,
+    `@ticket:${HERE}/completely-renamed-display-title`,
+  ]) {
+    assert.equal(decide(wrong, w).outcome, 'absent', `wrong guess ${wrong} must not resolve`)
+  }
+
+  // Assignment, review, and fresh-session handoff lines split cleanly into clickable ticket refs.
+  const samples = [
+    `[DOCKET ASSIGNMENT · @ticket:${HERE}/${longSlug} "Return ready to paste ticket mentions"] You own it.`,
+    `[DOCKET REVIEW REQUEST · @ticket:${HERE}/${retitledSlug} "Completely renamed display title"]`,
+    `- @ticket:${HERE}/${dupSlug} · open · Duplicate ticket collision check`,
+  ]
+  for (const [idx, expectedSlug] of [longSlug, retitledSlug, dupSlug].entries()) {
+    const refs = splitTypedRefs(samples[idx]!, w).filter((r) => r.ref).map((r) => r.ref!)
+    assert.equal(refs.length, 1, `sample ${idx} should yield exactly one typed ref`)
+    assert.equal(refs[0]!.outcome, 'ready')
+    assert.equal(refs[0]!.ref.id, expectedSlug)
+  }
+})
