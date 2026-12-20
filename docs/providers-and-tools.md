@@ -47,6 +47,84 @@ The default Codex row offers **Sign in / Sign in again**, opening Codex's browse
 
 **Providers > Refresh** immediately requests ordinary discovery/sign-in checking instead of only reading the periodic snapshot. One check runs at a time; overlapping requests and results completed within the last two seconds are shared. After a sign-in, verification checks that provider without probing unrelated providers. Discovery is separate from **Usage** account refresh and does not perform model inference, switch accounts or authorize the browser for you. An authorized agent can request the same discovery through its tier-list refresh, while browser sign-in remains a human action.
 
+## Customize model tiers and versions (`model-catalog.json`)
+
+When a provider introduces a new model ID, adds a new version inside an existing tier, or changes effort levels or legacy status after app updates stop, you can extend Orgtree's built-in catalog without rebuilding the app by placing a local JSON overlay at `<data_root>/model-catalog.json` (in Orgtree's data directory, alongside `settings.json`).
+
+- **Shipped defaults on first run.** When `model-catalog.json` does not exist, Orgtree uses its embedded 24-tier defaults (`claude`, `openai`, `google`, `muse`). OpenRouter (`or-*`) and Language model servers (`ls-*`) keep their own separate dynamic registries in **App settings > Providers**.
+- **Additive overlay, loaded at engine startup.** Entries match by stable `tier` ID. You can add new model versions to an existing tier, adjust mutable metadata (default `model`, `seat`, `letter`, `display_family`, `label`, `color`, `effort`, `availability`, `legacy`, `pricing`, `context`), or add new custom tiers for existing providers (`claude`, `openai`, `google`, `muse`). Restart Orgtree after editing `model-catalog.json` to load changes.
+- **Compatibility and safety guardrails.**
+  - Built-in tier IDs always remain representable; retired tiers can be marked `"legacy": { "mode": "opt_in" }` or `"hard"` while existing seats keep their identity.
+  - Existing pinned version keys keep their exact wire model IDs; conflicting remappings for an existing version key, provider changes on an existing tier, or switching a Google tier between the `claude` and `gemini` adapter groups are rejected.
+  - If a saved agent's custom tier or pinned `model_version` is removed from `model-catalog.json`, Orgtree refuses launch or rehire with a clear unavailable error rather than silently starting a different model.
+  - Authentication, launch transport/process boundaries (including keeping Antigravity Claude tiers on `stream-json`), and account/quota enforcement stay code-owned; the JSON catalog only supplies validated model metadata mapped to existing supported adapters and trusted runtime facts.
+- **Atomic validation and error reporting.** Orgtree validates the entire file before applying any entry. If any field is invalid (bad hex color, unknown effort level, conflicting version pin, unsupported provider, or invalid legacy condition), the whole overlay is rejected, shipped defaults remain active, and every field-scoped error appears in **App settings > Providers**.
+
+### Editable `model-catalog.json` example
+
+```json
+{
+  "schema_version": 1,
+  "mode": "overlay",
+  "tiers": [
+    {
+      "tier": "opus",
+      "model": "claude-opus-5-6",
+      "versions": [
+        { "key": "5.6", "model": "claude-opus-5-6", "fast_mode": true }
+      ]
+    },
+    {
+      "tier": "xenon",
+      "provider": "google",
+      "seat": 5.0,
+      "letter": "X",
+      "display_family": "Gemini Xenon",
+      "group": "gemini",
+      "model": "gemini-5-xenon",
+      "versions": [
+        { "key": "5", "model": "gemini-5-xenon" }
+      ],
+      "color": {
+        "hex": "#f4f9ff",
+        "light_backing": "#313131",
+        "light_backing_scope": "token_and_hire"
+      },
+      "context": 1000000,
+      "availability": { "mode": "provider_listed_exact" },
+      "effort": {
+        "source": "static",
+        "levels": ["low", "medium", "high", "xhigh"]
+      },
+      "pricing": {
+        "input": 2.0,
+        "cached_input": 0.2,
+        "output": 12.0,
+        "long_context": {
+          "above_tokens": 200000,
+          "input": 4.0,
+          "cached_input": 0.4,
+          "output": 18.0
+        },
+        "estimated": false
+      }
+    },
+    {
+      "tier": "neon",
+      "legacy": {
+        "mode": "conditional",
+        "then": "opt_in",
+        "when": {
+          "any_tier_offered": ["xenon"]
+        }
+      }
+    }
+  ]
+}
+```
+
+Supported `legacy` modes: `"none"`, `"opt_in"` (shown only with **Show legacy models** enabled), `"hard"` (always hidden from choosers while keeping saved seats readable), and `"conditional"` (with `"then": "opt_in" | "hard"` and `"when"` matching trusted runtime facts: `any_tier_offered`, `all_tiers_offered`, `provider_lists_model`, `provider_lists_name_part`, `setting_equals` for `antigravity_claude_enabled`, and `any_of`). Supported `availability` modes: `"always"`, `"provider_listed_exact"`, `"agy_name_part"` (Google only, matching a name segment like `"titanium"`), and `"setting"` (`"setting": "antigravity_claude_enabled"` for Google Claude tiers). Supported `effort` levels follow `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `persistent`, with `source`: `"static"`, `"provider_catalog"`, `"claude_initialize"`, or `"agy_suffixes"`, optional `live: true` on Claude, and optional `clamp_overrides`.
+
 ## Choose a harness and a model
 
 A **harness** runs tools and manages the agent session. A **model provider or server** supplies inference. Claude Code, Codex, Antigravity, Muse Code and OpenCode are harnesses; OpenRouter and Language model servers are routes through installed harnesses. Gemini models use Antigravity in Orgtree.
