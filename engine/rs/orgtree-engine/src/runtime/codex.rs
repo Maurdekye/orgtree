@@ -1155,6 +1155,48 @@ mod rollout_tool_tests {
 "#;
 
     #[test]
+    fn matching_header_does_not_hide_a_stale_compaction_or_later_update() {
+        let old = vec![card("orgtree_message"), card("orgtree_obsolete")];
+        let mut current = vec![card("orgtree_message"), card("orgtree_thread")];
+        current[0]["inputSchema"]["properties"]["thread"] = json!({"type":"string"});
+        for kind in ["compacted", "dynamic_tools_updated"] {
+            let saved = json!({"thread_id":"t1","tools":old});
+            let stale = if kind == "compacted" {
+                json!({"resume_metadata":{"dynamic_tools":saved},"replacement_history":[{"keep":1}]})
+            } else { saved };
+            let prefix = format!("{REST}{}\r\n", json!({"type":"compacted","payload":{"resume_metadata":{
+                "dynamic_tools":{"thread_id":"t1","tools":current}}}}));
+            let tail = format!("\r\n{}\n{REST}", json!({"type":"dynamic_tools_updated","payload":{"thread_id":"other","tools":old}}));
+            let row = json!({"ordinal":12,"type":kind,"payload":stale});
+            let header = meta(current.clone());
+            let (home, file) = home_with("t1", &header, &format!("{prefix}{row}{tail}"));
+            assert!(sync_rollout_tools("t1", home.to_str(), &current), "{kind}");
+            let mut expected = row.clone();
+            let target = if kind == "compacted" { &mut expected["payload"]["resume_metadata"]["dynamic_tools"] }
+                else { &mut expected["payload"] };
+            target["tools"] = json!(current);
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{header}\n{prefix}{expected}{tail}"));
+            assert!(!sync_rollout_tools("t1", home.to_str(), &current));
+            assert!(sync_rollout_tools("t1", home.to_str(), &[]));
+            assert!(!sync_rollout_tools("t1", home.to_str(), &[]));
+            std::fs::remove_dir_all(home).unwrap();
+        }
+    }
+
+    // Optional loopback app-server probe. Only accepts bytes on stdin, never a caller-supplied path.
+    #[test]
+    #[ignore = "manual Codex compact/resume fixture"]
+    fn refresh_synthetic_rollout() {
+        let request: Value = serde_json::from_reader(std::io::stdin()).unwrap();
+        let (header, rest) = request["fixture"].as_str().unwrap().split_once('\n').unwrap();
+        let thread = serde_json::from_str::<Value>(header).unwrap()["payload"]["id"].as_str().unwrap().parse::<uuid::Uuid>().unwrap().to_string();
+        let (home, file) = home_with(&thread, header, rest);
+        assert!(sync_rollout_tools(&thread, home.to_str(), request["cards"].as_array().unwrap()));
+        println!("FIXTURE={}", json!(std::fs::read_to_string(file).unwrap()));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
     fn a_resume_gets_the_current_cards_in_the_rollout_and_nothing_else_changes() {
         let (home, file) = home_with("t1", &meta(vec![card("orgtree_status")]), REST);
         let now = vec![card("orgtree_status"), card("orgtree_project")];
