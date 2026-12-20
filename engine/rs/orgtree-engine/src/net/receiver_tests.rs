@@ -510,3 +510,156 @@ async fn same_id_in_two_orgs_keeps_custody_and_cancellation_separate() {
     flush_receipts_for_test(&w.engine, &a).await;
     assert_eq!(sent(&h[0], mid, "delivered"), 1);
 }
+
+// Capture exactly what the poller sent. The reply may arrive after the slot
+// has been rebound, so constructing a new identity at response time is unsafe.
+#[nolog]
+async fn cancel_request(w: &World) -> Vec<cancels::SentCancel> {
+    let members = [(w.part.clone(), "h1".to_owned())];
+    let mut ask = None;
+    let sent = cancels::attach_poll(
+        &w.engine,
+        &members,
+        &w.part.hubs[0].1,
+        &mut ask,
+        &[],
+        &HashSet::new(),
+    )
+    .await;
+    assert_eq!(sent.len(), 1);
+    assert!(ask.unwrap()["cancels"][RECIPIENT_SLUG].is_string());
+    sent
+}
+
+#[nolog]
+async fn cancel_news(w: &World, sent: &[cancels::SentCancel], ids: &[&str]) {
+    let data = json!({"cancels":{RECIPIENT_SLUG:{"ids":ids,"cursor":"7","more":false}}});
+    let members = [(w.part.clone(), "h1".to_owned())];
+    assert!(!cancels::heard(&w.engine, &members, &data, sent).await);
+}
+
+#[nolog]
+async fn replace_uuid(w: &World, h: &FakeHub290, uuid: &str) {
+    w.engine.net.presence.forget(w.org, "h1");
+    h.state.lock().unwrap().hub_id = Some(uuid.to_owned());
+    presence::hub_features_known(&w.engine, w.org, "h1", &h.addr)
+        .await
+        .unwrap();
+    assert_eq!(
+        w.engine.net.presence.hub_id_read(w.org, "h1").as_deref(),
+        Some(uuid)
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn review_cancel_news_from_replaced_slot_cannot_win_claim_or_suppress_first_copy() {
+    let (w, h) = pair().await;
+    let mid = "resident";
+    let m = message(mid);
+    assert_eq!(sender_send(&h[0].addr, m.clone()).await.0, 200);
+    inject(&w, 0, &m).await.unwrap();
+    publish(&w).await;
+    replace_uuid(&w, &h[0], UUIDS[1]).await;
+    let request = cancel_request(&w).await;
+    cancel_news(&w, &request, &[mid, "before"]).await;
+    // The old, unscoped memory ring must continue serving single-copy reads.
+    assert!(cancels::has_local_cancel_news(&w.engine, w.org, "h1", mid).await);
+    assert_eq!(count(&w, mid).await, (1, 1));
+    replace_uuid(&w, &h[0], UUIDS[0]).await;
+    let result = claim(&w, mid).await;
+    assert_eq!(sent(&h[0], mid, "read"), 1);
+    assert_eq!(result.hub_claimed_ids.len(), 1);
+    assert_eq!(count(&w, mid).await, (1, 1));
+    inject(&w, 0, &message("before")).await.unwrap();
+    publish(&w).await;
+    assert_eq!(count(&w, "before").await, (1, 1));
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn review_cancel_news_uses_owner_at_request_and_matching_early_tombstones() {
+    let (mut w, _h) = pair().await;
+    let old = w.part.clone();
+    w.part.secret.push('x');
+    w.engine.net.parts.store(Arc::new(vec![w.part.clone()]));
+    let other = cancel_request(&w).await;
+    cancel_news(&w, &other, &["old-owner"]).await;
+    w.part = old;
+    w.engine.net.parts.store(Arc::new(vec![w.part.clone()]));
+    let mine = cancel_request(&w).await;
+    cancel_news(&w, &mine, &["early"]).await;
+    w.engine.net.local_cancels.pin().retain(|_| false);
+    inject(&w, 0, &message("early")).await.unwrap();
+    publish(&w).await;
+    assert_eq!(count(&w, "early").await, (0, 0));
+    inject(&w, 0, &message("old-owner")).await.unwrap();
+    publish(&w).await;
+    assert_eq!(count(&w, "old-owner").await, (1, 1));
+    cancel_news(&w, &mine, &["old-owner"]).await;
+    assert_eq!(count(&w, "old-owner").await, (0, 0));
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn review_delayed_cancel_reply_keeps_poll_identity() {
+    let (w, h) = pair().await;
+    let mid = "delayed";
+    inject(&w, 0, &message(mid)).await.unwrap();
+    publish(&w).await;
+    replace_uuid(&w, &h[0], UUIDS[1]).await;
+    let sent = cancel_request(&w).await;
+    replace_uuid(&w, &h[0], UUIDS[0]).await;
+    cancel_news(&w, &sent, &[mid]).await;
+    assert_eq!(count(&w, mid).await, (1, 1));
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn review_inline_admission_before_phone_and_delivery_effects() {
+    let (mut w, h) = pair().await;
+    for (id, accepted) in [("ordinary", true), ("race", false)] {
+        // Reproduce the instant after B's seen check, with A winning admission.
+        if !accepted {
+            inject(&w, 0, &message(id)).await.unwrap();
+        }
+        let body = "Synthetic\nSetup code: TEST-0000";
+        let m = json!({"from":SENDER_SLUG,"to":RECIPIENT_SLUG,"id":id,"body":body});
+        publish_inbound(
+            &w.engine,
+            &w.part,
+            "h2",
+            &h[1].addr,
+            &m,
+            body.to_owned(),
+            vec![],
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        let owed = w
+            .engine
+            .net
+            .owed
+            .pin()
+            .contains_key(&(w.org, id.to_owned(), "delivered"));
+        assert_eq!(
+            (crate::phone::answered_in_test(&w.engine, id), owed),
+            (accepted, accepted)
+        );
+        assert_eq!(w.front_rx.try_recv().is_ok(), accepted);
+        if !accepted {
+            publish(&w).await;
+            assert!(w.front_rx.try_recv().is_ok());
+        }
+        assert_eq!(count(&w, id).await, (1, 1));
+        flush_receipts_for_test(&w.engine, &w.part).await;
+        assert_eq!(sent(&h[1], id, "delivered"), usize::from(accepted));
+        assert_eq!(sent(&h[0], id, "delivered"), usize::from(!accepted));
+    }
+}

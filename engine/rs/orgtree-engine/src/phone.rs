@@ -1727,6 +1727,12 @@ async fn link(engine: &Arc<Engine>, org_id: i64, slug: &str, address: &str, via:
     Ok(record)
 }
 
+#[cfg(test)]
+#[nolog]
+pub(crate) fn answered_in_test(engine: &Engine, mid: &str) -> bool {
+    engine.phone.answered.lock().unwrap().iter().any(|s| s == mid)
+}
+
 /// Remember that hub message `mid` carried a setup code; false if it already
 /// was seen (a redelivery).
 #[logged]
