@@ -1450,7 +1450,20 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
                           WHERE prev.org_id = i.org_id AND prev.peer = i.peer
                             AND prev.hub_thread = i.hub_thread AND prev.dir = 'in' AND prev.hub IS NOT NULL
                           ORDER BY prev.id DESC LIMIT 1) AS last_in_hub,
-                        answers
+                        answers,
+                        CASE WHEN i.hub IS NULL AND i.hub_thread IS NULL THEN
+                          (SELECT src.hub FROM ot.org_inbox src
+                            WHERE src.org_id=i.org_id AND src.dir='in' AND src.peer=i.peer
+                              AND src.net_id=(i.reply_to->>'net_id') AND src.hub_thread IS NULL
+                              AND src.set_aside_at IS NULL AND src.hub IS NOT NULL
+                            ORDER BY src.id DESC LIMIT 1)
+                        END AS reply_hub,
+                        CASE WHEN i.hub IS NULL AND i.hub_thread IS NOT NULL THEN
+                          (SELECT main.hub FROM ot.org_inbox main
+                            WHERE main.org_id=i.org_id AND main.peer=i.peer AND main.dir='in'
+                              AND main.hub_thread IS NULL AND main.hub IS NOT NULL AND main.set_aside_at IS NULL
+                            ORDER BY main.at DESC, main.id DESC LIMIT 1)
+                        END AS main_hub
                    FROM ot.org_inbox i
                   WHERE dir = 'out' AND state = 'queued' AND org_id = ANY($1)
                     AND NOT EXISTS (SELECT 1 FROM ot.org_inbox earlier WHERE earlier.org_id=i.org_id AND earlier.peer=i.peer
@@ -1494,16 +1507,28 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
             }
         }
         let last_in_hub: Option<String> = r.get(14);
+        // A reply names its source by the same net_id we send on the wire.
+        // Only the retained inbound envelope supplies a route. The sender
+        // (including a temporary holder) and quote text cannot specify one.
+        let reply_hub: Option<String> = r.get("reply_hub");
+        // A thread with no inbound history or bound transfer may prefer
+        // the contact's main route, still strictly within its own refs.
+        let main_hub: Option<String> = r.get("main_hub");
         let selected = match (&pinned, &thread) {
             (Some(id), None) => p.hubs.iter().find(|(h,_)| h==id).cloned(),
-            (_, Some(name)) => match threads::hub_for(engine, p, &peer, name, &refs, last_in_hub.as_deref().or(pinned.as_deref())) {
+            (_, Some(name)) => match threads::hub_for(engine, p, &peer, name, &refs, last_in_hub.as_deref().or(pinned.as_deref()).or(main_hub.as_deref())) {
                 Ok(hub) => Some(hub),
                 Err(why) => {
                     stamp(engine, org_id, row_id, last_err.as_deref(), &why, false).await?;
                     continue;
                 }
             },
-            (None, None) => pick_hub(engine,p,&peer),
+            (None, None) => p.hubs.iter().find(|(id, addr)| {
+                reply_hub.as_ref() == Some(id) && p.registered.contains(id)
+                    && connected(engine, org_id, id) && !backed_off(engine, addr)
+                    && engine.net.tokens.hold_for(addr).is_none()
+                    && threads::lists(engine, addr, &peer)
+            }).cloned().or_else(|| pick_hub(engine, p, &peer)),
         };
         let Some((hid, addr)) = selected else {
             stamp(engine, org_id, row_id, last_err.as_deref(), "no mail hub is enabled for this organization", false).await?;

@@ -475,7 +475,7 @@ pub(super) async fn heard(engine: &Arc<Engine>, members: &[(Part, String)], data
 // ------------------------------------------------------------ calls
 
 #[nolog]
-fn lists(engine: &Engine, addr: &str, address: &str) -> bool {
+pub(super) fn lists(engine: &Engine, addr: &str, address: &str) -> bool {
     engine.net.rosters.pin().get(addr).map(|r| r.iter().any(|x| x["slug"].as_str() == Some(address))).unwrap_or(false)
 }
 

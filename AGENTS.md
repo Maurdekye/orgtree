@@ -427,7 +427,7 @@ Read the topic relevant to your change, then its linked source/contract. The pre
 | [Instructions and skills](docs/agents/instructions-and-skills.md) | Identity prefixes, tool cards, notes, globals, shared skills and glossary delivery. |
 | [Organization tree and tools](docs/agents/org-tree-and-tools.md) | Scope, authority, topology, credits, hiring, lifecycle and typed tool contracts. |
 | [Projects and concurrency](docs/agents/projects-and-concurrency.md) | Project folders, policy, slots, listeners, watchdogs, queues and coordination. |
-| [Mail and hub](docs/agents/mail-and-hub.md) | Delivery, mentions, inboxes, outside authority, files, Hubchat and hub transport. |
+| [Mail and hub](docs/agents/mail-and-hub.md) | Inbox, files, hub reply routing [verified: net.rs, 2026-12-20], outside authority. |
 | [Docket and presentations](docs/agents/docket-and-presentations.md) | Work records, questions, documents, attachments, viewers and attention. |
 | [Desktop and renderer](docs/agents/desktop-and-renderer.md) | Canvas, desks, links, menus, windows, geometry, rendering and visual behavior. |
 | [Startup and release](docs/agents/startup-and-release.md) | Boot, shutdown, placement, installers, native integration, updates and release evidence. |
