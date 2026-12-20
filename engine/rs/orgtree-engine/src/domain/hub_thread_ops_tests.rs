@@ -2570,7 +2570,48 @@ async fn descendant_queue_actions_through_inbox() {
             assert!(success,"{out}");
             serde_json::from_str::<Value>(&out).unwrap()
         };
+        // A project between the reporting agents doesn't confer sibling access.
+        let project: i64 = w.c.query_one(
+            "INSERT INTO ot.agents(org_id,name,kind,parent_id,tier,state,born)
+             VALUES($1,'pool','project',$2,'project','live','2026-12-20') RETURNING id",
+            &[&w.org,&w.scout]).await.unwrap().get(0);
+        w.c.execute("UPDATE ot.agents SET parent_id=$1 WHERE id=$2",&[&project,&w.kid]).await.unwrap();
+        assert!(!call(&boss,json!({"action":"pending_list","node":"pool"})).await.0);
+
+        w.c.execute("INSERT INTO ot.mail(org_id,uid,recipient_agent_id,recipient_name,recipient_kind,sender,state,body,ev,extra)
+            VALUES($1,'org-copy',$2,'kid','agent','@org:other','pending','outside',NULL,'{}'),
+                  ($1,'unroutable',$2,'kid','agent','@user','pending','outside',jsonb_build_object('variant','runtime.external_unroutable'),'{}'),
+                  ($1,'transfer',$2,'kid','agent','@user','pending','outside',NULL,jsonb_build_object('transfer_failure',true))",
+            &[&w.org,&w.kid]).await.unwrap();
+        w.c.execute("INSERT INTO ot.mail(org_id,uid,recipient_agent_id,recipient_name,recipient_kind,sender,state,body,kind)
+            VALUES($1,'internal',$2,'kid','agent','@user','pending','inside','request')",
+            &[&w.org,&w.kid]).await.unwrap();
         let before = snapshot().await;
+        w.c.execute("UPDATE ot.orgs SET settings=jsonb_build_object('org_inbox_enabled',false) WHERE id=$1",&[&w.org]).await.unwrap();
+        let internal = ok(json!({"action":"pending_list","node":"kid","limit":1})).await;
+        assert_eq!(internal["messages"][0]["message_id"],"internal");
+        assert!(internal["next_cursor"].is_null());
+        assert_eq!(internal["messages"][0]["kind"],"message");
+        for action in ["pending_read","pending_cancel"] {
+            for hidden in [uid.as_str(),"org-copy","unroutable","transfer"] {
+                let (success,why) = call(&boss,json!({"action":action,"node":"kid","message_id":hidden})).await;
+                assert!(!success && why.contains("no such"),"{why}");
+            }
+        }
+        let plain = ok(json!({"action":"pending_read","node":"kid","message_id":"internal","chunk_index":null})).await;
+        assert_eq!(plain["kind"],"message");
+        assert_eq!(plain["content"],"inside");
+        w.c.execute("UPDATE ot.orgs SET settings=settings-'org_inbox_enabled' WHERE id=$1",&[&w.org]).await.unwrap();
+        let restored = ok(json!({"action":"pending_list","node":"kid","cursor":null,"limit":null})).await;
+        assert_eq!(restored["messages"][0]["message_id"],uid);
+        for args in [
+            json!({"action":"pending_list","node":"kid","cursor":"bogus"}),
+            json!({"action":"pending_list","node":"kid","limit":0}),
+            json!({"action":"pending_read","node":"kid","message_id":uid,"chunk_index":-1}),
+        ] {
+            let (success,why) = call(&boss,args).await;
+            assert!(!success && !why.contains("failed inside the engine"),"{why}");
+        }
         let page = ok(json!({"action":"pending_list","node":"kid","limit":1})).await;
         assert_eq!(page["messages"][0]["thread"],"auth-fix");
         assert_eq!(page["messages"][0]["message_id"],uid);
@@ -2601,7 +2642,7 @@ async fn descendant_queue_actions_through_inbox() {
         w.c.execute("UPDATE ot.agents SET parent_id=$1 WHERE id=$2",&[&w.mid,&w.kid]).await.unwrap();
         assert!(!call(&scout,read.clone()).await.0);
         assert!(!call(&scout,cancel.clone()).await.0);
-        w.c.execute("UPDATE ot.agents SET parent_id=$1 WHERE id=$2",&[&w.scout,&w.kid]).await.unwrap();
+        w.c.execute("UPDATE ot.agents SET parent_id=$1 WHERE id=$2",&[&project,&w.kid]).await.unwrap();
         let (a,b) = tokio::join!(ok(cancel.clone()),ok(cancel.clone()));
         let mut outcomes = [a["status"].as_str().unwrap(),b["status"].as_str().unwrap()];
         outcomes.sort();
