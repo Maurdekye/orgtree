@@ -811,16 +811,53 @@ pub fn ensure_rollout(thread: &str, home: Option<&str>, others: &[std::path::Pat
     false
 }
 
-/// Codex keeps a thread's dynamic tools from its START: `thread/resume` takes
-/// no `dynamicTools` (codex-cli 0.160.0, measured 2026-10-18: a resumed turn
-/// offered the model only the start-time cards) and restores them from the
-/// rollout's first line, `session_meta.payload.dynamic_tools`. Before a resume
-/// the current cards go there, so tools added since (an engine upgrade, a scope
-/// change, a schema fix) reach the agent. Only line 1 changes; the rest is
-/// copied byte for byte. Returns whether the rollout was rewritten.
+/// 0.179.0 resumes from the latest matching update or compaction, ahead of
+/// session_meta. Borrow just the array so a rewrite cannot reserialize history,
+/// even history embedded in the same (potentially very large) compacted row.
+#[nolog]
+fn rollout_override<'a>(line: &'a str, thread: &str) -> Option<&'a str> {
+    use serde::Deserialize;
+    use serde_json::value::RawValue;
+
+    #[derive(Deserialize)]
+    struct Row<'a> {
+        #[serde(rename = "type")]
+        kind: &'a str,
+        #[serde(borrow)]
+        payload: &'a RawValue,
+    }
+    #[derive(Deserialize)]
+    struct Compacted<'a> {
+        #[serde(borrow)]
+        resume_metadata: Metadata<'a>,
+    }
+    #[derive(Deserialize)]
+    struct Metadata<'a> {
+        #[serde(borrow)]
+        dynamic_tools: Update<'a>,
+    }
+    #[derive(Deserialize)]
+    struct Update<'a> {
+        thread_id: &'a str,
+        #[serde(borrow)]
+        tools: &'a RawValue,
+    }
+
+    let row: Row<'_> = serde_json::from_str(line).ok()?;
+    let update: Update<'_> = match row.kind {
+        "dynamic_tools_updated" => serde_json::from_str(row.payload.get()).ok()?,
+        "compacted" => serde_json::from_str::<Compacted<'_>>(row.payload.get()).ok()?.resume_metadata.dynamic_tools,
+        _ => return None,
+    };
+    let tools = update.tools.get();
+    (update.thread_id == thread && tools.starts_with('[')).then_some(tools)
+}
+
+/// Refresh the header for older clients and the effective override, if any.
+/// Earlier snapshots, other threads, ordinals and unrelated records stay intact.
 #[logged]
 pub fn sync_rollout_tools(thread: &str, home: Option<&str>, cards: &[Value]) -> bool {
-    use std::io::{BufRead, Write};
+    use std::io::{BufRead, Read, Seek, SeekFrom, Write};
     let target = home.map(PathBuf::from).unwrap_or_else(default_home);
     let Some((path, _)) = find_rollout(&target, thread) else { return false };
     let Ok(file) = std::fs::File::open(&path) else { return false };
@@ -832,21 +869,58 @@ pub fn sync_rollout_tools(thread: &str, home: Option<&str>, cards: &[Value]) -> 
     let body = first.trim_end_matches(['\r', '\n']);
     let ending = &first[body.len()..];
     let Ok(mut meta) = serde_json::from_str::<Value>(body) else { return false };
-    if meta["type"] != "session_meta" || !meta["payload"].is_object() {
+    if meta["type"] != "session_meta" || !meta["payload"].is_object() || meta["payload"]["id"].as_str() != Some(thread) {
         return false;
     }
     let wanted = Value::Array(cards.to_vec());
-    if meta["payload"]["dynamic_tools"] == wanted {
+    let header_changed = meta["payload"]["dynamic_tools"] != wanted;
+    let mut offset = first.len() as u64;
+    let mut replacement = None;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) => break,
+            Ok(n) => {
+                if let Ok(text) = std::str::from_utf8(&line) {
+                    if text.contains("dynamic_tools") {
+                        if let Some(raw) = rollout_override(text, thread) {
+                            let start = offset + (raw.as_ptr() as usize - text.as_ptr() as usize) as u64;
+                            // A later already-current override supersedes any stale one.
+                            replacement = (serde_json::from_str::<Value>(raw).ok().as_ref() != Some(&wanted))
+                                .then_some((start, start + raw.len() as u64));
+                        }
+                    }
+                }
+                offset += n as u64;
+            }
+            Err(_) => return false,
+        }
+    }
+    if !header_changed && replacement.is_none() {
         return false;
     }
-    meta["payload"]["dynamic_tools"] = wanted;
     // beside the rollout, then renamed over it: a crash leaves the old thread
     let tmp = path.with_file_name(format!(".{}.orgtree-{}", path.file_name().and_then(|n| n.to_str()).unwrap_or("rollout"),
         crate::util::random_hex(4)));
     let written = (|| -> std::io::Result<()> {
         let mut out = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
-        out.write_all(meta.to_string().as_bytes())?;
-        out.write_all(ending.as_bytes())?;
+        let mut pos = 0;
+        if header_changed {
+            meta["payload"]["dynamic_tools"] = wanted.clone();
+            serde_json::to_writer(&mut out, &meta)?;
+            out.write_all(ending.as_bytes())?;
+            pos = first.len() as u64;
+        }
+        reader.seek(SeekFrom::Start(pos))?;
+        if let Some((start, end)) = replacement {
+            let copied = std::io::copy(&mut reader.by_ref().take(start - pos), &mut out)?;
+            if copied != start - pos {
+                return Err(std::io::Error::other("rollout shortened during sync"));
+            }
+            serde_json::to_writer(&mut out, &wanted)?;
+            reader.seek(SeekFrom::Start(end))?;
+        }
         std::io::copy(&mut reader, &mut out)?;
         out.into_inner().map_err(|e| e.into_error())?.sync_all()?;
         drop(reader);

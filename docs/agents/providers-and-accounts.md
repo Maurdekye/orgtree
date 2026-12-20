@@ -819,18 +819,18 @@ Original section: AGENTS.md — working on Orgtree. Source lines 2440–2445.
 
 <a id="e-5e375afe25817588"></a>
 
-## Codex thread/resume IGNORES dynamicTools (codex-cli 0.160.0): a resumed
-
-Original section: AGENTS.md — working on Orgtree. Source lines 2460–2466.
+## Codex tool cards on resume
 
 <!-- preserved:e-5e375afe25817588 -->
-- Codex `thread/resume` IGNORES `dynamicTools` (codex-cli 0.160.0): a resumed
-  thread keeps the cards it STARTED with, restored from its rollout's first line
-  (`session_meta.payload.dynamic_tools`). Before every resume the actor writes
-  the current cards there (`codex::sync_rollout_tools`); without it Codex agents
-  never see new tools, kinds or scope changes. A probe that resumes with the
-  SAME tools proves nothing. [verified: `runtime/{codex,actor}.rs`, real Codex +
-  fakellm probe, 2026-10-18]
+Codex CLI 0.179.0 has no `thread/resume` override for dynamic tools.
+Its latest matching `dynamic_tools_updated` record or
+`compacted.payload.resume_metadata.dynamic_tools` snapshot takes precedence
+over `session_meta.payload.dynamic_tools`. Codex 0.160.0 restored the header.
+Before resuming, `runtime/actor.rs` calls `runtime/codex.rs::sync_rollout_tools`
+to update the header and the effective override even if the header is already
+current. Keep prior snapshots and unrelated history intact. Verify the tools
+offered and dispatched after resume with additions, changed schemas and removals.
+[verified 2026-12-20, disposable CLI sessions against a loopback model]
 <!-- /preserved:e-5e375afe25817588 -->
 
 <a id="e-2be2b5793b619ee6"></a>
