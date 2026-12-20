@@ -2541,6 +2541,9 @@ async fn descendant_queue_actions_through_inbox() {
         w.known("13", "auth-fix", true, 1).await;
         w.c.execute("UPDATE ot.agents SET frozen=$2 WHERE id=$1",
             &[&w.kid, &json!({"limit":true,"resume_texts":["held request"]})]).await.unwrap();
+        // Finish the binding notices before queueing the two deliveries under test.
+        w.c.execute("UPDATE ot.mail SET state='delivered',delivered_at=now() WHERE org_id=$1 AND state='pending'",
+            &[&w.org]).await.unwrap();
         for (id, body) in [("intended","selected body"),("other","other body")] {
             let files = vec![json!({"name":"private.txt","path":"private-fixture"})];
             assert!(crate::domain::orginbox::deliver_inbound_in(
@@ -2593,6 +2596,12 @@ async fn descendant_queue_actions_through_inbox() {
         assert_eq!(item["content"],"selected body");
         assert!(!item.to_string().contains("private-fixture"));
         assert_eq!(before,snapshot().await);
+        let scout = reader(w.scout,"scout");
+        assert!(call(&scout,read.clone()).await.0);
+        w.c.execute("UPDATE ot.agents SET parent_id=$1 WHERE id=$2",&[&w.mid,&w.kid]).await.unwrap();
+        assert!(!call(&scout,read.clone()).await.0);
+        assert!(!call(&scout,cancel.clone()).await.0);
+        w.c.execute("UPDATE ot.agents SET parent_id=$1 WHERE id=$2",&[&w.scout,&w.kid]).await.unwrap();
         let (a,b) = tokio::join!(ok(cancel.clone()),ok(cancel.clone()));
         let mut outcomes = [a["status"].as_str().unwrap(),b["status"].as_str().unwrap()];
         outcomes.sort();
@@ -2602,9 +2611,14 @@ async fn descendant_queue_actions_through_inbox() {
         let after = snapshot().await;
         assert_eq!(before[1],after[1]);
         assert_eq!(before[2],after[2]);
-        assert_eq!(after[0][1],before[0][1]);
-        assert_eq!(after[0][0]["state"],"retracted");
-        assert!(after[0][0]["read_at"].is_null());
+        for (index,row) in before[0].as_array().unwrap().iter().enumerate() {
+            if row["uid"] == uid {
+                assert_eq!(after[0][index]["state"],"retracted");
+                assert!(after[0][index]["read_at"].is_null());
+            } else {
+                assert_eq!(after[0][index],*row);
+            }
+        }
         assert!(!call(&reader(w.kid,"kid"),json!({"action":"fetch","message_ids":[uid]})).await.1.contains("selected body"));
 
         // A direct, live recipient. Cancellation must preserve a separate recipient's copy.
@@ -2639,7 +2653,7 @@ async fn descendant_queue_actions_through_inbox() {
         assert!(audit.len()>=7);
         for r in audit {
             let detail: Value = r.get(1);
-            assert_eq!(detail["reader"],w.boss);
+            assert!(detail["reader"]==w.boss || detail["reader"]==w.scout);
             assert!(!detail.to_string().contains("body") && !detail.to_string().contains("private"));
         }
     })).await;
