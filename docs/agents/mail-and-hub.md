@@ -21,6 +21,16 @@ reported third-party route alone never establishes local custody.
   thread before publication, verify attachment bytes, and commit the
   publication and receipt debt together. A new holder learns an existing
   read without another queue entry or wake. A failed hub retries separately.
+- The first ID lookup is only a shortcut. Recheck publication and lockdown
+  storage under the admission lock. A rejected inline copy gets a poll ACK
+  only. Run phone setup after the winning commit and before explicit wakes,
+  outside the transaction, using the body before reply quotes are stripped.
+- Capture the hub instance UUID and recipient owner with a cancellation
+  request. A delayed poll from a replaced identity cannot withdraw a copy.
+  Hold early cancellations in `cancel_seen_routes` (2,048 entries per org
+  and hub slot, scoped by UUID, owner and message ID). For admitted copies
+  the holder row records cancellation durably. Only legacy mail uses
+  `cancel_seen` or its slot-only in-memory cache to decide a read.
 - Claim eligible holders concurrently under the existing three-second limit,
   outside the transaction. A cancelled leg cannot withdraw a surviving claim.
   With cancellation and only uncertain survivors, leave the queue pending.
