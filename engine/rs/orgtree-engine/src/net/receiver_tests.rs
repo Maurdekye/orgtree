@@ -327,6 +327,14 @@ async fn attachment_fails_closed_and_surviving_holder_uses_own_locator() {
             }
             inject(&w, i, &m).await.unwrap();
         }
+        let paused = if mid == "corrupt" {
+            let id: String = w.c.query_one(
+                "SELECT id FROM ot.net_incoming WHERE org_id=$1 AND net_id=$2 AND hub='h1'",
+                &[&w.org, &mid],
+            ).await.unwrap().get(0);
+            control::change(&w.engine, w.org, Some(w.front), &id, "cancel").await.unwrap();
+            Some(id)
+        } else { None };
         cancel_news(&w, &cancel_request(&w).await, &[mid]).await;
         if mid == "good" {
             publish(&w).await;
@@ -336,6 +344,21 @@ async fn attachment_fails_closed_and_surviving_holder_uses_own_locator() {
             assert_eq!(sent(&h[0], mid, "delivered"), 0);
             assert_eq!(sent(&h[1], mid, "delivered"), 1);
         } else {
+            let old = paused.unwrap();
+            let id: String = w.c.query_one(
+                "SELECT n.id FROM ot.net_incoming n JOIN ot.net_received m USING(org_id,net_id)
+                 JOIN ot.net_downloads d ON d.incoming_id=n.id
+                 JOIN ot.net_transfer_failures f ON f.message_key=n.id AND NOT f.resolved
+                 WHERE n.org_id=$1 AND n.net_id=$2 AND n.hub='h2' AND m.anchor=n.hub
+                   AND n.state='cancelled' AND n.cancelled_by=$3 AND f.detail->>'transfer_id'=n.id
+                   AND d.route->>2='corrupt-1' AND d.confirmed=0 AND NOT d.complete",
+                &[&w.org, &mid, &format!("agent:{}",w.front)],
+            ).await.unwrap().get(0);
+            assert_ne!(old, id);
+            assert!(incoming::claim(&w.engine, &HashSet::new()).await.unwrap().is_none());
+            control::change(&w.engine, w.org, None, &id, "retry").await.unwrap();
+            assert!(w.c.query_one("SELECT resolved FROM ot.net_transfer_failures WHERE message_key=$1",
+                &[&id]).await.unwrap().get::<_,bool>(0));
             let (job, p) = incoming::claim(&w.engine, &HashSet::new())
                 .await
                 .unwrap()
@@ -345,6 +368,22 @@ async fn attachment_fails_closed_and_surviving_holder_uses_own_locator() {
             incoming::settle(&w.engine, &job, Err(err)).await.unwrap();
             assert_eq!(count(&w, mid).await, (0, 0));
             assert!(w.front_rx.try_recv().is_err());
+            assert_eq!(job.id, id);
+            assert!(w.c.query_one(
+                "SELECT NOT complete AND processed=0 AND confirmed=0 AND validator IS NULL AND total=3
+                   FROM ot.net_downloads WHERE incoming_id=$1", &[&id],
+            ).await.unwrap().get::<_,bool>(0));
+            // The bad three-byte file is still on disk. A complete shortcut
+            // or stale resume will fail to publish the corrected bytes.
+            h[1].state.lock().unwrap().attachments.insert("corrupt-1".into(), b"abc".to_vec());
+            control::change(&w.engine, w.org, None, &id, "retry").await.unwrap();
+            publish(&w).await;
+            assert_eq!(count(&w, mid).await, (1, 1));
+            assert!(w.front_rx.try_recv().is_ok());
+            assert!(w.front_rx.try_recv().is_err());
+            flush_receipts_for_test(&w.engine, &w.part).await;
+            assert_eq!(sent(&h[0], mid, "delivered"), 0);
+            assert_eq!(sent(&h[1], mid, "delivered"), 1);
         }
     }
 }
@@ -509,6 +548,11 @@ async fn same_id_in_two_orgs_keeps_custody_and_cancellation_separate() {
 // has been rebound, so constructing a new identity at response time is unsafe.
 #[nolog]
 async fn cancel_request(w: &World) -> Vec<cancels::SentCancel> {
+    cancel_page(w).await.0
+}
+
+#[nolog]
+async fn cancel_page(w: &World) -> (Vec<cancels::SentCancel>, String) {
     let members = [(w.part.clone(), "h1".to_owned())];
     let mut ask = None;
     let sent = cancels::attach_poll(
@@ -518,11 +562,11 @@ async fn cancel_request(w: &World) -> Vec<cancels::SentCancel> {
         &mut ask,
         &[],
         &HashSet::new(),
+        &[payload::capture(&w.engine, &w.part, "h1", &w.part.hubs[0].1).map(|s| s.epoch)],
     )
     .await;
     assert_eq!(sent.len(), 1);
-    assert!(ask.unwrap()["cancels"][RECIPIENT_SLUG].is_string());
-    sent
+    (sent, ask.unwrap()["cancels"][RECIPIENT_SLUG].as_str().unwrap().to_owned())
 }
 
 #[nolog]
@@ -619,6 +663,96 @@ async fn review_delayed_cancel_reply_keeps_poll_identity() {
         .await
         .unwrap()
         .get::<_, bool>(0));
+    signed_cancellation_session(&w, &h[0]).await;
+}
+
+// Exercise the normal binder, signed envelope, poll ingestion and admission
+// on this same disposable database. No new fixture startup or DDL here.
+#[nolog]
+async fn signed_cancellation_session(w: &World, h: &FakeHub290) {
+    let text = payload::decode(include_bytes!("receiver-text-v1.json")).unwrap();
+    let config = &text["config"];
+    let pin = &config["pins"][0];
+    let case = &text["cases"][0];
+    let fact = &case["copies"][0]["fact"];
+    let mid = fact["id"].as_str().unwrap();
+    let mut m = case["envelope"].clone();
+    let mut body = text["recipe"]["repeat"].as_str().unwrap().repeat(text["recipe"]["count"].as_u64().unwrap() as usize);
+    body.push_str(case["suffix"].as_str().unwrap());
+    m["body"] = json!(body);
+    m["received_at"] = fact["accepted_at"].clone();
+    m["route_facts"] = json!({"generation":"1","settled":false,"facts":[fact]});
+    let roster: Vec<_> = ["from","to"].iter().map(|&side| {
+        json!({"slug":config[side]["slug"],"picture_owner":config[side]["owner"]})
+    }).collect();
+    let poll = json!({"roster":roster});
+    replace_uuid(w, h, pin["hub_id"].as_str().unwrap()).await;
+    w.engine.net.rosters.pin().insert(h.addr.clone(), Arc::new(roster));
+    let key = json!({"version":pin["key_version"],"public_key":pin["public_key"]});
+    let health = serde_json::to_vec(&json!({
+        "ok":true,"secure":false,"hub_id":pin["hub_id"],"route_key":key,"route_keys":[key],
+        "features":["message_copies_v1","route_facts_v1"],"max_message_bytes":1000000
+    })).unwrap();
+    let bind = || {
+        payload::bind_fixture(&w.engine, &w.part, "h1", &h.addr, pin, &health, None, 1_000_000).unwrap();
+        payload::capture(&w.engine, &w.part, "h1", &h.addr).unwrap()
+    };
+    // Unbound evidence for this exact slot, UUID, owner and message is
+    // legitimate legacy news, but has no authority over signed custody.
+    let unbound = cancel_request(w).await;
+    cancel_news(w, &unbound, &[mid]).await;
+    assert_eq!(cancel_page(w).await.1, "7");
+    assert!(cancels::has_local_cancel_news(&w.engine, w.org, "h1", mid).await);
+    let first = bind();
+    let (early, cursor) = cancel_page(w).await;
+    assert_eq!(cursor, "0");
+    cancel_news(w, &unbound, &[mid]).await;
+    assert_eq!(cancel_page(w).await.1, "0");
+    {
+        let mut db = w.engine.db.get().await.unwrap();
+        let tx = db.transaction().await.unwrap();
+        assert!(!early[0].origin.as_ref().unwrap().seen(&tx, w.org, "h1", mid).await.unwrap());
+    }
+    // A matching early withdrawal earns ACK only. No holder is inserted.
+    cancel_news(w, &early, &[mid]).await;
+    assert_eq!(cancel_page(w).await.1, "7");
+    assert_eq!(payload::receive(&w.engine, &w.part, &first, &poll, &m).await.unwrap().as_deref(), Some(mid));
+    assert_eq!(w.c.query_one("SELECT count(*) FROM ot.net_received WHERE org_id=$1 AND net_id=$2",
+        &[&w.org, &mid]).await.unwrap().get::<_,i64>(0), 0);
+    // Same identity and key, different session. Neither a delayed poll
+    // nor its old cursor and marker may suppress this copy.
+    let second = bind();
+    assert_ne!(first.epoch, second.epoch);
+    cancel_news(w, &early, &[mid]).await;
+    let (now, cursor) = cancel_page(w).await;
+    assert_eq!(cursor, "0");
+    assert_eq!(payload::receive(&w.engine, &w.part, &second, &poll, &m).await.unwrap().as_deref(), Some(mid));
+    let pending = "SELECT count(*) FROM ot.net_received_holders h JOIN ot.net_incoming n USING(org_id,net_id,hub)
+                   WHERE h.org_id=$1 AND h.net_id=$2 AND NOT h.cancelled AND n.state='queued'";
+    assert_eq!(w.c.query_one(pending, &[&w.org,&mid]).await.unwrap().get::<_,i64>(0), 1);
+    // A late poll and a direct claim from the old session also fail
+    // after custody. A fresh matching cancellation removes the stage.
+    cancel_news(w, &early, &[mid]).await;
+    assert!(crate::domain::orginbox::cancel_inbound_from(&w.engine,w.org,"h1",mid,early[0].origin.as_ref()).await.is_err());
+    assert_eq!(cancel_page(w).await.1, "0");
+    assert_eq!(w.c.query_one(pending, &[&w.org,&mid]).await.unwrap().get::<_,i64>(0), 1);
+    // Lose the binding entirely. Neither a late bound response nor an
+    // ordinary page under the same UUID can withdraw this tagged holder.
+    assert!(payload::bind_fixture(&w.engine, &w.part, "h1", &h.addr, pin, b"{}", None, 1_000_000).is_err());
+    assert!(payload::capture(&w.engine, &w.part, "h1", &h.addr).is_none());
+    cancel_news(w, &now, &[mid]).await;
+    cancel_news(w, &cancel_request(w).await, &[mid]).await;
+    assert_eq!(w.c.query_one(pending, &[&w.org,&mid]).await.unwrap().get::<_,i64>(0), 1);
+    let _fresh = bind();
+    let (fresh, cursor) = cancel_page(w).await;
+    assert_eq!(cursor, "0");
+    cancel_news(w, &fresh, &[mid]).await;
+    assert_eq!(cancel_page(w).await.1, "7");
+    assert!(w.c.query_one(
+        "SELECT cancelled AND NOT EXISTS(SELECT 1 FROM ot.net_incoming WHERE org_id=$1 AND net_id=$2)
+           FROM ot.net_received_holders WHERE org_id=$1 AND net_id=$2 AND hub='h1'", &[&w.org,&mid],
+    ).await.unwrap().get::<_,bool>(0));
+    assert_eq!(count(w,mid).await, (0,0));
 }
 
 #[tokio::test]

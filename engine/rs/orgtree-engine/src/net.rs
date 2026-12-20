@@ -1083,7 +1083,11 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
             threads::Ask::Threads { body, sent, quick } => (Some(body), sent, quick),
         };
         let sent_reactions = reactions::attach_poll(&engine, &members, &addr, &mut ask, &sent, asker.refused()).await;
-        let sent_cancels = cancels::attach_poll(&engine, &members, &addr, &mut ask, &sent, asker.refused()).await;
+        // One binding per member for both cancellation news and copies,
+        // captured before selecting cursors or dispatching either transport.
+        let sessions: Vec<_> = members.iter().map(|(p, h)| payload::capture(&engine, p, h, &addr)).collect();
+        let epochs: Vec<_> = sessions.iter().map(|s| s.as_ref().map(|s| s.epoch)).collect();
+        let sent_cancels = cancels::attach_poll(&engine, &members, &addr, &mut ask, &sent, asker.refused(), &epochs).await;
         // hub feeds (Mail hub 2.11.0): feed news for the members holding a subscription there, unless this hub
         // refused it lately
         let sent_feeds = if feeds_refused.is_some_and(|t| t.elapsed() < FEEDS_REFUSED_FOR) {
@@ -1094,9 +1098,6 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
         if quick || std::mem::take(&mut more) {
             wait = 0;
         }
-        // Bind each member before either transport can dispatch. A new
-        // session cannot validate an old response from the same address.
-        let sessions: Vec<_> = members.iter().map(|(p, h)| payload::capture(&engine, p, h, &addr)).collect();
         // the hub's stream when it offers one (Mail hub 2.5.0), else the HTTP long poll
         let hub_token = engine.net.tokens.token_for(&engine, &addr);
         let polled = tokio::select! {

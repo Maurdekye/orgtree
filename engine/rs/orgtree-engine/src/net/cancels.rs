@@ -10,8 +10,8 @@
 //! remove unread local copies and staged downloads via
 //! `domain::orginbox::cancel_inbound`.
 //!
-//! Cursors live in `ot.orgs.net->'cancel_cursors'->hub_id` (no schema
-//! migration needed) and clear when an org re-registers on that hub.
+//! Legacy cursors remain strings in cancel_cursors. Bound polls use a
+//! separate, session-tagged value per slot in cancel_verified_cursors.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -239,19 +239,80 @@ pub(crate) struct SentCancel {
 pub(crate) struct CancelOrigin {
     pub instance: uuid::Uuid,
     pub recipient: String,
+    pub epoch: Option<uuid::Uuid>,
 }
 
 impl CancelOrigin {
     #[nolog]
-    fn observe(engine: &Engine, p: &Part, hub: &str) -> Option<Self> {
+    fn observe(engine: &Engine, p: &Part, hub: &str, epoch: Option<uuid::Uuid>) -> Option<Self> {
         let instance = engine.net.presence.hub_id_read(p.org_id, hub)?.parse().ok()?;
-        Some(Self { instance, recipient: super::receiver::owner(p) })
+        Some(Self { instance, recipient: super::receiver::owner(p), epoch })
+    }
+
+    #[nolog]
+    pub(crate) fn current(&self, engine: &Engine, org: i64, hub: &str) -> bool {
+        engine.net.parts.load().iter().any(|p| {
+            p.org_id == org && p.registered.contains(hub) && p.hubs.iter().any(|(id, addr)| {
+                id == hub && Self::observe(engine, p, hub, super::payload::capture(engine, p, hub, addr)
+                    .map(|s| s.epoch)).as_ref() == Some(self)
+            })
+        })
+    }
+
+    #[nolog]
+    pub(super) fn ring(&self) -> &'static str {
+        if self.epoch.is_some() { "cancel_seen_verified" } else { "cancel_seen_routes" }
     }
 
     #[nolog]
     pub(super) fn marker(&self, mid: &str) -> String {
-        // The UUID and the owner digest have fixed width.
-        format!("{}:{}:{mid}", self.instance, self.recipient)
+        match self.epoch {
+            Some(epoch) => format!("{epoch}:{}:{}:{mid}", self.instance, self.recipient),
+            None => format!("{}:{}:{mid}", self.instance, self.recipient),
+        }
+    }
+
+    #[nolog]
+    pub(super) async fn seen(&self, tx: &tokio_postgres::Transaction<'_>, org: i64, hub: &str, mid: &str) -> anyhow::Result<bool> {
+        // Only the old, bare test adapter consumes pre-session entries.
+        anyhow::ensure!(self.epoch.is_some() || cfg!(test));
+        Ok(tx.query_one(
+            "SELECT coalesce((net->$4::text->$2::text) ? $3,false) FROM ot.orgs WHERE id=$1",
+            &[&org, &hub, &self.marker(mid), &self.ring()],
+        ).await?.get(0))
+    }
+}
+
+impl SentCancel {
+    #[nolog]
+    fn current(&self, engine: &Engine) -> bool {
+        match self.origin.as_ref() {
+            Some(o) => o.current(engine, self.org_id, &self.hub_id)
+                && engine.net.parts.load().iter().any(|p| p.org_id == self.org_id && p.net_slug == self.net_slug),
+            None => !engine.net.parts.load().iter().any(|p| p.org_id == self.org_id && p.hubs.iter().any(|(id, addr)| {
+                id == &self.hub_id && super::payload::capture(engine, p, id, addr).is_some()
+            })),
+        }
+    }
+
+    #[nolog]
+    fn epoch(&self) -> Option<uuid::Uuid> {
+        self.origin.as_ref().and_then(|o| o.epoch)
+    }
+
+    #[nolog]
+    fn cursor<'a>(&self, stored: &'a Value) -> &'a str {
+        // The empty cursor skips to the head. Replay retained news from
+        // zero on a fresh binding, never from a legacy or prior session.
+        let (value, fallback) = match self.epoch() {
+            Some(epoch) => {
+                let bound = &stored[1][&self.hub_id];
+                if bound["epoch"] != epoch.to_string() { return "0"; }
+                (&bound["cursor"], "0")
+            }
+            None => (&stored[0][&self.hub_id], ""),
+        };
+        value.as_str().filter(|s| !s.is_empty() && valid_cursor(s)).unwrap_or(fallback)
     }
 }
 
@@ -272,7 +333,9 @@ pub(crate) async fn attach_poll(
     ask: &mut Option<Value>,
     sent_threads: &[(i64, String)],
     refused: &HashSet<i64>,
+    epochs: &[Option<uuid::Uuid>],
 ) -> Vec<SentCancel> {
+    if epochs.len() != members.len() { return Vec::new(); }
     let Some((first, first_hid)) = members.first() else {
         return Vec::new();
     };
@@ -283,22 +346,18 @@ pub(crate) async fn attach_poll(
         return Vec::new();
     }
 
-    let who: Vec<&(Part, String)> = if !sent_threads.is_empty() {
-        members
-            .iter()
-            .filter(|(p, _)| sent_threads.iter().any(|(oid, _)| *oid == p.org_id))
-            .collect()
-    } else {
-        members.iter().filter(|(p, _)| !refused.contains(&p.org_id)).collect()
-    };
+    let who: Vec<_> = members.iter().zip(epochs).filter(|((p, _), _)| {
+        if sent_threads.is_empty() { !refused.contains(&p.org_id) }
+        else { sent_threads.iter().any(|(oid, _)| *oid == p.org_id) }
+    }).collect();
     if who.is_empty() {
         return Vec::new();
     }
 
-    let org_ids: Vec<i64> = who.iter().map(|(p, _)| p.org_id).collect();
+    let org_ids: Vec<i64> = who.iter().map(|((p, _), _)| p.org_id).collect();
     let stored: HashMap<i64, Value> = match engine.db.get().await {
         Ok(c) => match c
-            .query("SELECT id, net->'cancel_cursors' FROM ot.orgs WHERE id = ANY($1)", &[&org_ids])
+            .query("SELECT id, jsonb_build_array(net->'cancel_cursors',net->'cancel_verified_cursors') FROM ot.orgs WHERE id = ANY($1)", &[&org_ids])
             .await
         {
             Ok(rows) => rows
@@ -318,22 +377,18 @@ pub(crate) async fn attach_poll(
 
     let mut cmap = serde_json::Map::new();
     let mut sent = Vec::with_capacity(who.len());
-    for (p, hid) in who {
-        let cursor = stored
-            .get(&p.org_id)
-            .and_then(|v| v.get(hid))
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty() && valid_cursor(s))
-            .unwrap_or("")
-            .to_string();
-        cmap.insert(p.net_slug.clone(), json!(cursor));
-        sent.push(SentCancel {
+    for ((p, hid), &epoch) in who {
+        let sc = SentCancel {
             org_id: p.org_id,
             hub_id: hid.clone(),
             net_slug: p.net_slug.clone(),
-            origin: CancelOrigin::observe(engine, p, hid),
-        });
+            origin: CancelOrigin::observe(engine, p, hid, epoch),
+        };
+        if sc.epoch() != epoch || !sc.current(engine) { continue; }
+        cmap.insert(p.net_slug.clone(), json!(sc.cursor(stored.get(&p.org_id).unwrap_or(&Value::Null))));
+        sent.push(sc);
     }
+    if sent.is_empty() { return sent; }
 
     if let Some(Value::Object(obj)) = ask.as_mut() {
         obj.insert("cancels".into(), Value::Object(cmap));
@@ -341,6 +396,28 @@ pub(crate) async fn attach_poll(
         *ask = Some(json!({ "cancels": Value::Object(cmap) }));
     }
     sent
+}
+
+#[cfg(test)]
+#[test]
+#[nolog]
+fn session_cursors_and_early_markers_reject_prior_evidence() {
+    let a = uuid::Uuid::from_u128(1);
+    let b = uuid::Uuid::from_u128(2);
+    let origin = CancelOrigin { instance: uuid::Uuid::from_u128(3), recipient: "0".repeat(64), epoch: None };
+    let mut sc = SentCancel { org_id: 1, hub_id: "h1".into(), net_slug: "acme.fake".into(), origin: Some(origin.clone()) };
+    let stored = json!([{"h1":"42"}, {"h1":{"epoch":a.to_string(),"cursor":"7"}}]);
+    assert_eq!(sc.cursor(&stored), "42");
+    let first = CancelOrigin { epoch: Some(a), ..origin.clone() };
+    sc.origin = Some(first.clone());
+    assert_eq!(sc.cursor(&stored), "7");
+    assert_ne!(first.ring(), origin.ring());
+    assert_ne!(first.marker("m"), origin.marker("m"));
+    let second = CancelOrigin { epoch: Some(b), ..origin };
+    sc.origin = Some(second.clone());
+    assert_eq!(sc.cursor(&stored), "0");
+    assert_eq!(sc.cursor(&Value::Null), "0");
+    assert_ne!(first.marker("m"), second.marker("m"));
 }
 
 /// Record local cancel news for `(org_id, hub_id, net_id)` both in memory and
@@ -454,14 +531,7 @@ pub(crate) async fn heard(
         };
         // A late page may not advance a replacement's cursor or write into
         // its legacy ring. A fresh poll on the original can fetch it again.
-        if let Some(origin) = &sc.origin {
-            if !engine.net.parts.load().iter().any(|p| {
-                p.org_id == sc.org_id && p.net_slug == sc.net_slug && p.registered.contains(&sc.hub_id)
-                    && CancelOrigin::observe(engine, p, &sc.hub_id).as_ref() == Some(origin)
-            }) {
-                continue;
-            }
-        }
+        if !sc.current(engine) { continue; }
         if entry["more"].as_bool() == Some(true) {
             more = true;
         }
@@ -470,6 +540,7 @@ pub(crate) async fn heard(
             if id.is_empty() {
                 continue;
             }
+            if !sc.current(engine) { all_ok = false; break; }
             note_local_cancel(engine, sc.org_id, &sc.hub_id, id).await;
             if let Err(e) = crate::domain::orginbox::cancel_inbound_from(engine, sc.org_id, &sc.hub_id, id, sc.origin.as_ref()).await {
                 tracing::warn!(org_id = sc.org_id, hub = %sc.hub_id, net_id = %id, error = %format!("{e:#}"), "inbound cancel could not be applied");
@@ -482,29 +553,33 @@ pub(crate) async fn heard(
         let Some(next_cursor) = entry["cursor"].as_str().filter(|s| !s.is_empty() && valid_cursor(s)) else {
             continue;
         };
-        if let Ok(c) = engine.db.get().await {
-            if let Err(e) = c
-                .execute(
-                    "UPDATE ot.orgs
-                        SET net = jsonb_set(
-                            CASE WHEN jsonb_typeof(coalesce(net, '{}'::jsonb)->'cancel_cursors') = 'object'
-                                 THEN coalesce(net, '{}'::jsonb)
-                                 ELSE jsonb_set(coalesce(net, '{}'::jsonb), '{cancel_cursors}', '{}'::jsonb, true)
-                            END,
-                            ARRAY['cancel_cursors', $2::text],
-                            to_jsonb($3::text),
-                            true
-                        )
-                      WHERE id = $1",
-                    &[&sc.org_id, &sc.hub_id, &next_cursor],
-                )
-                .await
-            {
-                tracing::warn!(org_id = sc.org_id, hub = %sc.hub_id, error = %format!("{e:#}"), "cancel cursor could not be saved");
-            }
+        if let Err(e) = save_cursor(engine, sc, next_cursor).await {
+            tracing::warn!(org_id = sc.org_id, hub = %sc.hub_id, error = %format!("{e:#}"), "cancel cursor could not be saved");
         }
     }
     more
+}
+
+#[nolog]
+async fn save_cursor(engine: &Engine, sc: &SentCancel, cursor: &str) -> anyhow::Result<()> {
+    let (key, value) = match sc.epoch() {
+        Some(epoch) => ("cancel_verified_cursors", json!({"epoch":epoch.to_string(),"cursor":cursor})),
+        None => ("cancel_cursors", json!(cursor)),
+    };
+    let mut c = engine.db.get().await?;
+    let tx = c.transaction().await?;
+    if !sc.current(engine) { return Ok(()); }
+    tx.execute(
+        "UPDATE ot.orgs SET net = jsonb_set(
+           CASE WHEN jsonb_typeof(net->$4::text) = 'object' THEN net
+           ELSE jsonb_set(coalesce(net, '{}'::jsonb), ARRAY[$4::text], '{}'::jsonb, true) END,
+           ARRAY[$4::text, $2::text], $3::jsonb, true) WHERE id=$1",
+        &[&sc.org_id, &sc.hub_id, &value, &key],
+    ).await?;
+    // An in-flight replacement cannot inherit this tagged cursor, even
+    // if the binding changes during COMMIT itself.
+    if sc.current(engine) { tx.commit().await?; }
+    Ok(())
 }
 
 /// Clear the stored cancel cursor and recent local cancel news when an org
@@ -517,6 +592,13 @@ pub(crate) async fn registered(engine: &Engine, org_id: i64, hub_id: &str) {
         .pin()
         .retain(|(oid, hid, _)| !(*oid == org_id && hid == hub_id));
     if let Ok(c) = engine.db.get().await {
+        for key in ["cancel_verified_cursors", "cancel_seen_verified"] {
+            let _ = c.execute(
+                "UPDATE ot.orgs SET net=jsonb_set(net,ARRAY[$3::text],(net->$3::text)-$2::text)
+                   WHERE id=$1 AND jsonb_typeof(net->$3::text)='object'",
+                &[&org_id, &hub_id, &key],
+            ).await;
+        }
         let _ = c
             .execute(
                 "UPDATE ot.orgs

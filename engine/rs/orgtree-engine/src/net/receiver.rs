@@ -121,15 +121,10 @@ pub(super) async fn accept_inner(
     let origin = CancelOrigin {
         instance: v.instance,
         recipient: v.recipient_owner.into(),
+        epoch: prepared.as_ref().map(|r| r.epoch()),
     };
-    if tx
-        .query_one(
-            "SELECT coalesce((net->'cancel_seen_routes'->$2) ? $3,false) FROM ot.orgs WHERE id=$1",
-            &[&org, &hub, &origin.marker(mid)],
-        )
-        .await?
-        .get::<_, bool>(0)
-    {
+    if origin.seen(&tx, org, hub, mid).await? {
+        ensure!(prepared.as_ref().is_none_or(|r| r.current(e, p)));
         return Ok(ack);
     }
     match lockdown::admit(&*tx, org, hub, from).await? {
@@ -537,20 +532,30 @@ pub(crate) async fn cancel(
     let Some(origin) = origin else {
         return Ok(record.is_none().then(|| hub.into()));
     };
+    ensure!(origin.current(e, org, hub), "cancellation binding changed");
     let Some(row) = record
         .as_ref()
         .filter(|r| r.get::<_, Option<uuid::Uuid>>(4).is_some())
     else {
-        super::cancels::remember(tx, org, hub, "cancel_seen_routes", &origin.marker(mid)).await?;
+        // The unbound ring exists only for the original offline adapter.
+        // It never suppresses a signed copy, even in a test build.
+        if origin.epoch.is_some() || cfg!(test) {
+            super::cancels::remember(tx, org, hub, origin.ring(), &origin.marker(mid)).await?;
+        }
         return Ok(record.is_none().then(|| hub.into()));
     };
     if origin.recipient != row.get::<_, &str>(3) || origin.instance != row.get::<_, uuid::Uuid>(4) {
         return Ok(None);
     }
     let proof:Option<Value> = row.get(6);
-    if proof.as_ref().is_some_and(Value::is_object) && !e.net.parts.load().iter()
-        .any(|p| p.org_id == org && payload::retained(e,p,hub,row.get(5),mid,proof.as_ref())) {
-        anyhow::bail!("unconfirmed cancellation holder");
+    if proof.as_ref().is_some_and(Value::is_object) {
+        // An ordinary poll can still consume legacy news on this hub.
+        // The bound cursor will replay the page when trust is available.
+        if origin.epoch.is_none() { return Ok(None); }
+        ensure!(e.net.parts.load().iter().any(|p| p.org_id == org
+            && payload::retained(e,p,hub,row.get(5),mid,proof.as_ref())), "unconfirmed cancellation holder");
+    } else if !cfg!(test) {
+        return Ok(None);
     }
     let anchor: String = row.get(0);
     let n = tx
@@ -580,8 +585,8 @@ pub(crate) async fn cancel(
         if let Some(stage) = tx
             .query_opt(
                 "DELETE FROM ot.net_incoming WHERE org_id=$1 AND net_id=$2 AND hub=$3
-             AND state IN ('queued','retry_wait','failed','downloading','delivering')
-             RETURNING envelope,id",
+             AND state IN ('queued','retry_wait','failed','downloading','delivering','cancelled')
+             RETURNING envelope,id,state,cancelled_by,error,created_at",
                 &[&org, &mid, &hub],
             )
             .await?
@@ -599,6 +604,24 @@ pub(crate) async fn cancel(
                 envelope["thread_ref"] = Value::from(other.get::<_, Option<String>>(2));
             }
             incoming::enqueue(e, tx, org, slug, &next, other.get(1), &envelope).await?;
+            if stage.get::<_, &str>(2) == "cancelled" {
+                // A local pause belongs to the message. Move it atomically
+                // with the anchor, using a new ID so the retired writer and
+                // its cleanup cannot race the replacement's files or Retry.
+                let old: &str = stage.get(1);
+                let new: String = tx.query_one(
+                    "UPDATE ot.net_incoming SET state='cancelled',cancelled_by=$4,error=$5,created_at=$6
+                     WHERE org_id=$1 AND net_id=$2 AND hub=$3 AND state='queued' RETURNING id",
+                    &[&org, &mid, &next, &stage.get::<_, Option<String>>(3), &stage.get::<_, Option<String>>(4),
+                      &stage.get::<_, chrono::DateTime<chrono::Utc>>(5)],
+                ).await?.get(0);
+                // A pending agent-cancel notice must resolve on the new ID.
+                tx.execute(
+                    "UPDATE ot.net_transfer_failures SET message_key=$3,detail=jsonb_set(detail,'{transfer_id}',to_jsonb($3::text))
+                     WHERE org_id=$1 AND message_key=$2 AND NOT resolved",
+                    &[&org, &old, &new],
+                ).await?;
+            }
             tx.execute(
                 "UPDATE ot.net_received SET anchor=$3 WHERE org_id=$1 AND net_id=$2",
                 &[&org, &mid, &next],
@@ -644,20 +667,20 @@ pub(crate) async fn claim_batch(
         }
         let hub: String = row.get(3);
         anchors.insert(mid.clone(), anchor);
-        if !row.get::<_, bool>(6)
-            && !row.get::<_, bool>(7)
-            && part.as_ref().is_some_and(|p| {
-                owner(p) == row.get::<_, &str>(2) && active(e, p, &hub, row.get(4), row.get(5))
-                    && payload::retained(e,p,&hub,row.get(4),&mid,row.get::<_,Option<Value>>(8).as_ref())
-            })
+        let Some(p) = part.as_ref() else { continue };
+        let proof: Option<Value> = row.get(8);
+        let origin = CancelOrigin {
+            instance: row.get(5),
+            recipient: row.get(2),
+            epoch: payload::capture(e, p, &hub, row.get(4)).map(|s| s.epoch),
+        };
+        if !row.get::<_, bool>(6) && !row.get::<_, bool>(7)
+            && owner(p) == origin.recipient && active(e, p, &hub, row.get(4), origin.instance)
+            && (origin.epoch.is_some() || !proof.as_ref().is_some_and(Value::is_object))
+            && payload::retained(e, p, &hub, row.get(4), &mid, proof.as_ref())
+            && origin.current(e, org, &hub)
         {
-            tracked.insert(
-                (mid, hub),
-                CancelOrigin {
-                    instance: row.get(5),
-                    recipient: row.get(2),
-                },
-            );
+            tracked.insert((mid, hub), origin);
         }
     }
     items.retain(|(mid, _)| !decisions.contains_key(mid));
@@ -669,6 +692,7 @@ pub(crate) async fn claim_batch(
     // Poll cancellations already commit on the exact holder under admit,
     // even if they raced the read. Never reinterpret the legacy ID cache.
     for (key, origin) in &tracked {
+        ensure!(origin.current(e, org, &key.1), "read claim binding changed");
         if outcomes.get(key) == Some(&ClaimOutcome::Cancelled) {
             let (mid, hub) = key;
             orginbox::cancel_inbound_from(e, org, hub, mid, Some(origin)).await?;

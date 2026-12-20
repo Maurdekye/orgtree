@@ -249,6 +249,41 @@ async fn download(e: &Engine, p: &Part, job: &Job, f: &File) -> Result<u64> {
     Ok(at)
 }
 
+// The download checkpoint proves only that bytes reached disk. A rejected
+// part must miss both the complete shortcut and the range-resume path. Keep
+// its signed size and all sibling progress. The next full response truncates
+// this private part before writing, without unlinking any path on failure.
+#[nolog]
+async fn verify_part(
+    e: &Engine, job: &Job, f: &File, index: usize, bytes: u64,
+    body_hash: Option<&str>, descriptor: Option<&Value>,
+) -> Result<Option<String>> {
+    let checked = if f.body {
+        let digest = body_hash.ok_or_else(|| anyhow::anyhow!("no body proof"))?;
+        payload::read_body(&f.path, bytes, digest).await.map(Some)
+    } else {
+        let file = descriptor.ok_or_else(|| anyhow::anyhow!("no attachment proof"))?;
+        receiver::verify_file(&f.path, file).await.map(|_| None)
+    };
+    let err = match checked {
+        Ok(ok) => return Ok(ok),
+        // A transient file-open/read failure is not a content verdict.
+        Err(err) if err.is::<std::io::Error>() => return Err(err),
+        Err(err) => err,
+    };
+    let reset = e.db.get().await?.execute(
+        "UPDATE ot.net_downloads d SET complete=false,processed=0,confirmed=0,validator=NULL,
+            restart_reason='rejected content, retry from zero',updated_at=now()
+         FROM ot.net_incoming n WHERE d.id=$1 AND d.incoming_id=$2 AND d.file_no=$3 AND d.path=$4
+            AND d.total=$5 AND n.id=d.incoming_id AND n.org_id=$6 AND n.hub=$7 AND n.attempt=$8
+            AND n.state IN ('downloading','cancelled')",
+        &[&f.id, &job.id, &(index as i32), &f.path.to_string_lossy().as_ref(), &f.total,
+          &job.org, &job.hub, &(job.attempt + 1)],
+    ).await?;
+    anyhow::ensure!(reset == 1, "rejected download no longer belongs to this attempt");
+    Err(transfers::permanent(&err.to_string()))
+}
+
 #[logged]
 pub(super) async fn run(e: &Arc<Engine>, p: &Part, job: &Job) -> Result<String> {
     let c = e.db.get().await?;
@@ -285,11 +320,12 @@ pub(super) async fn run(e: &Arc<Engine>, p: &Part, job: &Job) -> Result<String> 
             anyhow::ensure!(f.route == route && f.total == size.as_i64(), "copy locator changed");
         }
         let bytes = isolation::run(e, &[p.org_id], download(e, p, job, &f)).await?;
-        if verified && f.body {
-            body = payload::read_body(&f.path, bytes, body_hash.as_deref().ok_or_else(||anyhow::anyhow!("no body proof"))?).await?;
-            if bytes <= WHOLE_BODY_INLINE { continue; }
-        } else if verified {
-            receiver::verify_file(&f.path, &job.envelope["attachments"][index-offset]).await?;
+        if verified {
+            let descriptor = (!f.body).then(|| &job.envelope["attachments"][index-offset]);
+            if let Some(text) = verify_part(e, job, &f, index, bytes, body_hash.as_deref(), descriptor).await? {
+                body = text;
+                if bytes <= WHOLE_BODY_INLINE { continue; }
+            }
         }
         if f.body && bytes <= WHOLE_BODY_INLINE {
             body = String::from_utf8_lossy(&tokio::fs::read(&f.path).await?).into_owned();

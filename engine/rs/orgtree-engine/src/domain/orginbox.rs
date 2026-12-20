@@ -1442,11 +1442,16 @@ pub(crate) async fn cancel_inbound_from(engine: &Engine, org_id: i64, hub: &str,
     admit(&tx, &[org_id]).await?;
 
     let mut staged_ids = Vec::new();
+    let binding_ok = || origin.is_none_or(|o| o.current(engine, org_id, hub));
     let Some(anchor) = crate::net::receiver::cancel(engine, &tx, org_id, &org.slug, hub, net_id, origin, &mut staged_ids).await? else {
+        anyhow::ensure!(binding_ok(), "cancellation binding changed before commit");
         tx.commit().await?;
         drop(client);
         clean_cancelled_stages(engine, &org.slug, &staged_ids).await;
-        if !staged_ids.is_empty() { crate::net::kick(engine); }
+        if !staged_ids.is_empty() {
+            changes::notify_id(engine, org_id, vec![Change::OrgInbox]);
+            crate::net::kick(engine);
+        }
         return Ok(false);
     };
     let hub = anchor.as_str();
@@ -1506,6 +1511,7 @@ pub(crate) async fn cancel_inbound_from(engine: &Engine, org_id: i64, hub: &str,
         false
     };
 
+    anyhow::ensure!(binding_ok(), "cancellation binding changed before withdrawal");
     tx.commit().await?;
     drop(client);
 

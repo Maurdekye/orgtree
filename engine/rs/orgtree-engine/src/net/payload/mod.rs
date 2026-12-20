@@ -21,6 +21,9 @@ pub(super) struct State {
 }
 
 pub(super) struct Session {
+    // A fresh local identity on every bind, including the same key and URL.
+    // Never copy credentials or trust a generation supplied on the wire.
+    pub(super) epoch: uuid::Uuid,
     org: i64,
     hub: String,
     address: String,
@@ -65,6 +68,7 @@ pub(super) fn bind_fixture(
     let (keys, limit) = keys.negotiated(&decode(health)?, credential, ceiling)?;
     ensure!(receiver::active(e, p, hub, address, keys.instance));
     let session = Arc::new(Session {
+        epoch: uuid::Uuid::new_v4(),
         org: p.org_id,
         hub: hub.into(),
         address: address.into(),
@@ -166,6 +170,10 @@ pub(super) struct Prepared<'a> {
 
 #[nolog]
 impl Prepared<'_> {
+    pub fn epoch(&self) -> uuid::Uuid {
+        self.session.epoch
+    }
+
     pub fn job_id(&self) -> &str {
         &self.scratch.id
     }
@@ -234,15 +242,10 @@ pub(super) async fn receive(
         let origin = cancels::CancelOrigin {
             instance: session.keys.instance,
             recipient: session.recipient.clone(),
+            epoch: Some(session.epoch),
         };
-        if tx
-            .query_one(
-                "SELECT coalesce((net->'cancel_seen_routes'->$2) ? $3,false) FROM ot.orgs WHERE id=$1",
-                &[&p.org_id, &session.hub, &origin.marker(id)],
-            )
-            .await?
-            .get::<_, bool>(0)
-        {
+        if origin.seen(&tx, p.org_id, &session.hub, id).await? {
+            ensure!(session.current(e, p));
             return Ok(Some(id.to_owned()));
         }
         if let Some(name) = m["thread"].as_str() {
