@@ -45,6 +45,78 @@ reported third-party route alone never establishes local custody.
   and recreates the test schema. Its local digest projection is for these
   vectors only. These tests give no evidence of live signature negotiation.
 
+### Preparing the negotiated receiver (2026-12-20, private)
+
+Run `node tools/check-receiver-text.mjs` from the repo root. It reads the
+synthetic org and peer in `net/cancel_recipient_tests.rs` and the public
+fixtures in `net/receiver-text-v1.json`. Ephemeral test signers produced the
+four facts. Only their public keys are retained. The checker verifies the
+frozen fact and rotation from `08f855a`, both new content digests and both
+holders per message. It checks that a preview, a same-size change, a wrong
+opaque ID slot and the other holder's key fail. This is an offline fixture
+check. The engine and a hub have not run this exchange.
+
+**Fixture recipe.** Set up two isolated hubs with the UUIDs and independent
+pins from `config.pins` in array order. Supply `config.from` and `config.to`
+as roster evidence. Keep this setup separate from the network payload.
+For each case concatenate `recipe.repeat` exactly `recipe.count` times and
+append `suffix` with no line ending changes. Serve the full UTF-8 bytes at
+the authenticated message body GET. The last scalar of the 65,537-byte
+body straddles a 64 KiB chunk boundary.
+
+- Start each simulated poll message with `envelope`. Add its `body_bytes`,
+  the first 20,000 Unicode scalars as `body` followed by the hub's
+  `continues_line(body_bytes)`, and `received_at` from that copy's
+  `fact.accepted_at`. Both texts exceed the poll character limit.
+  For sync/history the 65,536-byte main message instead arrives whole
+  without `body_bytes`. The larger message arrives with its plain prefix
+  and byte count. Both are text submissions with no uploaded parts.
+- Add the copy's `thread_ref` when present. Preload refs 42 and 83 as
+  belonging to one verified incarnation. Require the echoed `thread_id`
+  to match the named thread and hash null in that slot. Preserve the
+  main message's opaque ID. Set `route_facts` to generation `"1"`,
+  `settled: false` and a `facts` array containing only that hub's
+  `fact`. A carried fact cannot authorize a second holder.
+- Exercise both arrival orders and restart with a partial download.
+  Expected results are one inbox row, one wake, independent receipts
+  and the original bytes. For the larger body keep the existing
+  `message.txt` presentation and derive the displayed prefix from
+  verified bytes. Repeat with a changed final byte, a replaced hub, a
+  reused thread name and a cancellation during the GET. No rejected
+  copy should deliver, notify or overwrite a surviving copy.
+
+**Before wiring the adapter.** Use a reviewed shared client and server
+baseline. These are integration requirements, not enabled behavior.
+
+1. On both HTTP and stream paths capture the per-org authenticated poll
+   identity before dispatch. Validate negotiated raw JSON before conversion
+   to a map. Distinguish genuine legacy mail from incomplete routed input
+   before the ID-only shortcut in `net.rs::deliver_inbound`. Fail closed
+   on ambiguous proof. Never let another slug in a batch supply evidence.
+2. Require the configured connection's negotiated copy and fact support,
+   independently enrolled UUID and key, verified owners and local thread
+   catalog. Check key history and endorsed forward rotation. Suspend use
+   of a changed key or unconfirmed alias, including withdrawals and receipt
+   retries. Scope delayed work to the original org, owner and instance.
+3. Check the direct signature and fetch the complete body outside the
+   admission lock. Enforce declared length, configured limits and strict
+   UTF-8 without NUL. Hash exact bytes with the shared content projection.
+   In `net/incoming.rs`, a body download is separate from numbered file
+   descriptors. Keep its own index and validate completed bytes on resume.
+   The current verified path rejects `body_bytes` and strips it at staging.
+   Lifting that guard alone would lose the body or index the wrong file.
+4. Keep incomplete evidence out of `ot.net_received`. Either leave the
+   poll unacknowledged or first persist a bounded, recoverable per-holder
+   pending record. Recheck identity, cancellation, inbox policy and
+   incarnation under admission before promotion. Retain original signed
+   facts separately from mutable outcomes. On a cancelled sender copy,
+   metadata recovery can update an existing record only. It cannot create
+   an inbox entry, wake an agent or settle an incomplete plan.
+
+[verified: Mail hub `08f855a` docs/multi-hub-v1.md §§1,4–5 and
+`487c76f` hub/src/api/{mail,copies,retention}.rs, Orgtree `811e84f`
+net/{receiver,cancels,incoming,stream}.rs and net.rs, 2026-12-20]
+
 ## Graceful shutdown offline presence signal (2026-12-15, 4.13.0)
 
 USER 2026-12-15 `mcdde184744a3` (@ticket:orgtree/orgs-go-offline-on-hubchat-at-once-when-orgtree-s): on a graceful Orgtree shutdown (desktop quit, restart/stop, updater/installer, `install_stop`, boot host/service stop, Unix signals, and Windows standalone `Ctrl+C`/`Ctrl+Break`/`CTRL_CLOSE`/`CTRL_SHUTDOWN`), orgs go offline immediately on Hubchat instead of waiting out the hub's 10 s hang-up grace (or 90 s presence window after a trailing poll/pass).
