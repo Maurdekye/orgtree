@@ -49,12 +49,13 @@ reported third-party route alone never establishes local custody.
 
 Run `node tools/check-receiver-text.mjs` from the repo root. It reads the
 synthetic org and peer in `net/cancel_recipient_tests.rs` and the public
-fixtures in `net/receiver-text-v1.json`. Ephemeral test signers produced the
-four facts. Only their public keys are retained. The checker verifies the
-frozen fact and rotation from `08f855a`, both new content digests and both
-holders per message. It checks that a preview, a same-size change, a wrong
-opaque ID slot and the other holder's key fail. This is an offline fixture
-check. The engine and a hub have not run this exchange.
+fixtures in `net/receiver-text-v1.json` and `net/receiver-files-v1.json`.
+Ephemeral test signers produced the eight facts. Only their public keys
+are retained. The checker verifies the frozen fact and rotation from
+`08f855a`, four content digests and two holders per message. It checks
+that a preview, a same-size change, a wrong opaque ID slot and the other
+holder's key fail. This is an offline fixture check. The engine and a hub
+have not run this exchange.
 
 **Fixture recipe.** Set up two isolated hubs with the UUIDs and independent
 pins from `config.pins` in array order. Supply `config.from` and `config.to`
@@ -84,6 +85,29 @@ body straddles a 64 KiB chunk boundary.
   verified bytes. Repeat with a changed final byte, a replaced hub, a
   reused thread name and a cancellation during the GET. No rejected
   copy should deliver, notify or overwrite a surviving copy.
+
+**File cases.** Use the file fixture's own two pins in a separate world.
+Start from the text case and copy at the corresponding indexes. Keep
+the owners, conversation, local references, name and times. Replace
+the message and fact IDs with the sample ID, both content digests with
+the sample digest, the fact's hub and key version with the local pin's
+values and its signature with the local holder's signature. Populate
+`attachments` in `sample.files` order. Each number indexes `payloads`.
+Pair it with the holder's handle at that position as `id`. Keep the
+stored name and derive `bytes` and `sha256` from the decoded binary.
+
+- `files-main` has an empty body and no `body_bytes`. Serve its binary
+  attachment even though the message has no text.
+- `mixed-named` uses the larger text case. Download zero is the body.
+  Downloads one through four correspond to attachment positions zero
+  through three. A real file named `message.txt` remains distinct from
+  the generated long-body file. Preserve the zero-byte file and both
+  occurrences of the binary file. One holder uses three distinct handles
+  and the other uses four. Local handles never enter the content digest.
+  On a holder switch after partial download, resolve new locators and
+  revalidate the complete bytes before publication. Check that missing,
+  reordered or changed files prevent custody even after a successful
+  body GET. These are expectations for the future integration run.
 
 **Before wiring the adapter.** Use a reviewed shared client and server
 baseline. These are integration requirements, not enabled behavior.
