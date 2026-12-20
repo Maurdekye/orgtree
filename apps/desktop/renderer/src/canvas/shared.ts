@@ -36,7 +36,7 @@ import { onLiveBump } from '../livebus'
 import { fmtFull, fmtWhen, localizeStamps } from '../timefmt'
 import type { DependencyList } from 'react'
 import type {
-  AccountRegistryRow, ActivityInfo, AskInfo, CacheForecast, CodexRouteInfo, DirGrant, MailEntry, NodeState,
+  AccountRegistryRow, ActivityInfo, AskInfo, CacheForecast, CatalogPayload, CatalogTierEntry, CodexRouteInfo, DirGrant, MailEntry, NodeState,
   MuseLoginDoc, MuseModelLevels, NodeStatus, OpRequest, OpResult, PendingSwitch, ProviderInfo, ProviderTier, ReserveInfo,
   ServingAccount, ToolGrant, TreeNode, TreePayload, Watchdog,
 } from '../types'
@@ -213,22 +213,55 @@ export const bySeatDesc = (tiers: readonly string[], seatOf: (tier: string) => n
   tiers.map((tier, at) => ({ tier, at, seat: Number.isFinite(seatOf(tier)) ? seatOf(tier) : 0 }))
     .sort((a, b) => b.seat - a.seat || a.at - b.at)
     .map((e) => e.tier)
-/** Antigravity tier lists group Claude-backed tiers before Gemini tiers
- *  tiers. Keep that group order shared across surfaces; each surface supplies
+/** Antigravity tier lists group Claude-backed tiers before Gemini tiers.
+ *  Keep that group order shared across surfaces; each surface supplies
  *  its own seat direction, and equal seats retain their incoming order. */
-const ANTIGRAVITY_GROUP_ORDER = ['claude', 'gemini'] as const
-const antigravityGroup = (tier: string): typeof ANTIGRAVITY_GROUP_ORDER[number] =>
-  tier.startsWith('agy-') ? 'claude' : 'gemini'
+const DEFAULT_ANTIGRAVITY_GROUP_ORDER = ['claude', 'gemini']
+let catalogProviderGroups: Record<string, string[]> = { google: [...DEFAULT_ANTIGRAVITY_GROUP_ORDER] }
+const catalogGroups: Record<string, string> = {
+  flash: 'gemini', hydrogen: 'gemini', helium: 'gemini', pro: 'gemini',
+  argon: 'gemini', krypton: 'gemini', neon: 'gemini', carbon: 'gemini', titanium: 'gemini',
+  'agy-sonnet': 'claude', 'agy-opus': 'claude',
+}
+const catalogLabels: Record<string, string> = {
+  'agy-sonnet': 'sonnet (antigravity)',
+  'agy-opus': 'opus (antigravity)',
+}
+const catalogDisplayFamilies: Record<string, string> = {
+  haiku: 'Claude Haiku', sonnet: 'Claude Sonnet', opus: 'Claude Opus', fable: 'Claude Fable', mythos: 'Claude Mythos',
+  'gpt-reserve': 'ChatGPT Reserve', luna: 'ChatGPT Luna', terra: 'ChatGPT Terra', sol: 'ChatGPT Sol', astra: 'ChatGPT Astra',
+  flash: 'Gemini Flash', hydrogen: 'Gemini Hydrogen', helium: 'Gemini Helium', pro: 'Gemini Pro',
+  argon: 'Gemini Argon', krypton: 'Gemini Krypton', neon: 'Gemini Neon', carbon: 'Gemini Carbon', titanium: 'Gemini Titanium',
+  'agy-sonnet': 'Claude Sonnet', 'agy-opus': 'Claude Opus',
+  wonder: 'Muse Wonder', 'wonder-full': 'Muse Wonder Full', spark: 'Muse Spark',
+}
+const catalogHardLegacy = new Set<string>(['gpt-reserve'])
+const catalogExcludeAutopsy = new Set<string>(['fable', 'mythos'])
+const catalogAntigravityClaude = new Set<string>(['agy-sonnet', 'agy-opus'])
+const SHIPPED_OPT_IN_ORDER = ['pro', 'flash', 'argon', 'carbon']
+
+const antigravityGroup = (tier: string): string =>
+  catalogGroups[tier] ?? (tier.startsWith('agy-') ? 'claude' : 'gemini')
 export const orderAntigravityTiers = (
   tiers: readonly string[], seatOf: (tier: string) => number, direction: 'asc' | 'desc',
 ): string[] => {
-  const groupRank = new Map(ANTIGRAVITY_GROUP_ORDER.map((group, index) => [group, index]))
+  const order = catalogProviderGroups.google?.length ? catalogProviderGroups.google : DEFAULT_ANTIGRAVITY_GROUP_ORDER
+  const groupRank = new Map(order.map((group, index) => [group, index]))
   return tiers.map((tier, at) => ({ tier, at,
-    group: groupRank.get(antigravityGroup(tier))!,
+    group: groupRank.get(antigravityGroup(tier)) ?? order.length,
     seat: Number.isFinite(seatOf(tier)) ? seatOf(tier) : 0,
   })).sort((a, b) => a.group - b.group
     || (direction === 'asc' ? a.seat - b.seat : b.seat - a.seat)
     || a.at - b.at).map(({ tier }) => tier)
+}
+export const isCatalogAntigravityClaudeTier = (tier: string): boolean =>
+  catalogAntigravityClaude.has(tier)
+export const optInLegacyDisplayNames = (): string[] => {
+  const ordered = [
+    ...SHIPPED_OPT_IN_ORDER.filter((t) => OPT_IN_LEGACY_TIERS.includes(t)),
+    ...OPT_IN_LEGACY_TIERS.filter((t) => !SHIPPED_OPT_IN_ORDER.includes(t)),
+  ]
+  return ordered.map((t) => catalogDisplayFamilies[t] || tierLabel(t))
 }
 export const TIERS_LISTED = bySeatDesc(TIERS, (t) => TIER_SEAT[t] ?? 0)
 export const CODEX_TIERS_LISTED = bySeatDesc(CODEX_TIERS, (t) => CODEX_TIER_SEAT[t] ?? 0)
@@ -495,17 +528,306 @@ export const setLangServerTiers = (tiers: ProviderTier[] | null | undefined): vo
   }
   el.textContent = langserverTierCss(lsTiers)
 }
-/** Both runtime tier registries from one providers payload. The app feed
- *  calls this before any consumer re-renders (appfeed.ts `onAppValue`), so
- *  every tier picker sees a newly offered model in the same render as the
- *  payload that offers it; the component effects that also call the two
- *  setters stay for an engine without the feed. */
+/* ── EDITABLE LOCAL MODEL CATALOG HYDRATION ──────────────────────────────
+ * Hydrates shipped defaults + optional `<data_root>/model-catalog.json`
+ * overlay from `/api/providers`'s `catalog` descriptor, mutating the live
+ * family arrays, maps, and injected CSS stylesheet in place while preserving
+ * the separate `or-*` (OpenRouter) and `ls-*` (Language model server) dynamic
+ * registries and all shipped styles.css rules. */
+const CATALOG_STYLE_ID = 'orgtree-catalog-tiers'
+const CATALOG_TIER_RE = /^[a-z0-9][a-z0-9-]{0,63}$/
+const CATALOG_PROVIDERS = new Set(['claude', 'openai', 'google', 'muse'])
+let catalogStatus: CatalogPayload | null = null
+let catalogDigest = ''
+let catalogRevision = 0
+const catalogSubs = new Set<() => void>()
+
+const SHIPPED_SNAPSHOT = {
+  TIERS: [...TIERS],
+  TIER_SEAT: { ...TIER_SEAT },
+  CONDITIONAL_CLAUDE_TIERS: [...CONDITIONAL_CLAUDE_TIERS],
+  MODEL_VERSIONS: Object.fromEntries(Object.entries(MODEL_VERSIONS).map(([k, v]) => [k, [...v]])),
+  CODEX_ALWAYS_TIERS: [...CODEX_ALWAYS_TIERS],
+  LEGACY_CODEX_TIERS: [...LEGACY_CODEX_TIERS],
+  OPT_IN_LEGACY_TIERS: [...OPT_IN_LEGACY_TIERS],
+  CODEX_TIERS: [...CODEX_TIERS],
+  CODEX_TIER_LETTER: { ...CODEX_TIER_LETTER },
+  CODEX_TIER_SEAT: { ...CODEX_TIER_SEAT },
+  ANTIGRAVITY_TIERS: [...ANTIGRAVITY_TIERS],
+  ANTIGRAVITY_TIER_LETTER: { ...ANTIGRAVITY_TIER_LETTER },
+  ANTIGRAVITY_TIER_SEAT: { ...ANTIGRAVITY_TIER_SEAT },
+  CONDITIONAL_ANTIGRAVITY_TIERS: [...CONDITIONAL_ANTIGRAVITY_TIERS],
+  MUSE_TIERS: [...MUSE_TIERS],
+  MUSE_TIER_LETTER: { ...MUSE_TIER_LETTER },
+  MUSE_TIER_SEAT: { ...MUSE_TIER_SEAT },
+  TIER_LETTER: { ...TIER_LETTER },
+  catalogGroups: { ...catalogGroups },
+  catalogLabels: { ...catalogLabels },
+  catalogDisplayFamilies: { ...catalogDisplayFamilies },
+  catalogHardLegacy: [...catalogHardLegacy],
+  catalogExcludeAutopsy: [...catalogExcludeAutopsy],
+  catalogAntigravityClaude: [...catalogAntigravityClaude],
+}
+
+const replaceArray = (target: string[], next: readonly string[]): void => {
+  target.splice(0, target.length, ...next)
+}
+
+const replaceRecord = <T,>(target: Record<string, T>, next: Record<string, T>, keepKey?: (k: string) => boolean): void => {
+  for (const k of Object.keys(target)) {
+    if (!keepKey?.(k)) delete target[k]
+  }
+  for (const [k, v] of Object.entries(next)) {
+    target[k] = v
+  }
+}
+
+const rebuildListedAndTotals = (): void => {
+  replaceArray(TIERS_LISTED, bySeatDesc(TIERS, (t) => TIER_SEAT[t] ?? 0))
+  replaceArray(CODEX_TIERS_LISTED, bySeatDesc(CODEX_TIERS, (t) => CODEX_TIER_SEAT[t] ?? 0))
+  replaceArray(ANTIGRAVITY_TIERS_LISTED, orderAntigravityTiers(ANTIGRAVITY_TIERS, (t) => ANTIGRAVITY_TIER_SEAT[t] ?? 0, 'desc'))
+  replaceArray(MUSE_TIERS_LISTED, bySeatDesc(MUSE_TIERS, (t) => MUSE_TIER_SEAT[t] ?? 0))
+  replaceArray(ALL_TIERS, [...TIERS_LISTED, ...CODEX_TIERS_LISTED, ...ANTIGRAVITY_TIERS_LISTED, ...MUSE_TIERS_LISTED])
+  replaceRecord(ALL_TIER_SEAT, { ...TIER_SEAT, ...CODEX_TIER_SEAT, ...ANTIGRAVITY_TIER_SEAT, ...MUSE_TIER_SEAT })
+}
+
+const notifyCatalogChange = (): void => {
+  catalogRevision++
+  for (const fn of [...catalogSubs]) fn()
+  for (const fn of [...conditionalSubs]) fn()
+  for (const fn of [...showLegacySubs]) fn()
+}
+
+export const catalogTierCss = (tiers: readonly CatalogTierEntry[]): string => {
+  const vars: string[] = []
+  const rules: string[] = []
+  for (const t of tiers) {
+    if (!CATALOG_TIER_RE.test(t.tier) || isOpenRouterTier(t.tier) || isLangServerTier(t.tier) || t.tier === 'project') continue
+    if (!CATALOG_PROVIDERS.has(t.provider)) continue
+    const hex = t.color?.hex
+    if (!hex || !OR_COLOR_RE.test(hex)) continue
+    const id = t.tier
+    const backing = t.color.backing && OR_COLOR_RE.test(t.color.backing) ? t.color.backing : null
+    const accent = t.color.accent && OR_COLOR_RE.test(t.color.accent) ? t.color.accent : null
+    const lightBacking = t.color.light_backing && OR_COLOR_RE.test(t.color.light_backing) ? t.color.light_backing : null
+    const lightScope = t.color.light_backing_scope === 'token_and_hire' ? 'token_and_hire' : 'hire'
+    vars.push(`--tier-${id}:${hex};`)
+    if (backing) vars.push(`--tier-${id}-backing:${backing};`)
+    const colorRef = `var(--tier-${id})`
+    const mix = (pct: number) => `color-mix(in srgb,${colorRef} ${pct}%,var(--line))`
+    const classes = [id, ...(t.css_aliases ?? []).filter((a) => CATALOG_TIER_RE.test(a) && !isOpenRouterTier(a) && !isLangServerTier(a))]
+    for (const cls of classes) {
+      if (backing) {
+        const bgRef = `var(--tier-${id}-backing)`
+        rules.push(
+          `.tier.t-${cls}{color:${colorRef};background:${bgRef};border-color:${mix(45)}}`,
+          `.hsof button.t-${cls}{color:${colorRef};background:${bgRef};border-color:${mix(45)}}`,
+          `.hsof button.t-${cls}:hover:not(:disabled){border-color:${colorRef}}`,
+          `:root:is(.contrast-light,.contrast-solarized-light) :is(.tier.t-${cls},.hsof button.t-${cls}){color:${colorRef};background:${bgRef}}`,
+          `.chip.agents b.t-${cls}{color:${colorRef};background:${bgRef};border-radius:2px;padding:0 2px}`,
+          `.sq.tier-${cls}{--tier-accent:${colorRef};border-top-color:${mix(55)}}`,
+          `.sq.mini.tier-${cls}{--mini-tier:${colorRef}}`,
+          `.sq.prov-${t.provider}.desk.tier-${cls}{border-top-color:${colorRef}}`,
+        )
+      } else if (isDarkTierColor(hex)) {
+        const rim = accent ?? 'color-mix(in srgb,var(--ink) 40%,var(--line))'
+        const fill = `color:var(--ink-strong);background:${colorRef};border-color:${rim}`
+        rules.push(
+          `.tier.t-${cls}{${fill}}`,
+          `.hsof button.t-${cls}{${fill}}`,
+          `.hsof button.t-${cls}:hover:not(:disabled){border-color:var(--ink-strong)}`,
+          `.chip.agents b.t-${cls}{${fill};border:1px solid ${rim};border-radius:3px;padding:0 3px}`,
+          `.sq.tier-${cls}{--tier-accent:${colorRef};border-top-color:${colorRef}}`,
+          `.sq.mini.tier-${cls}{--mini-tier:${colorRef}}`,
+          `.sq.prov-${t.provider}.desk.tier-${cls}{border-top-color:${colorRef}}`,
+        )
+      } else {
+        rules.push(
+          `.tier.t-${cls}{color:${colorRef};border-color:${mix(45)}}`,
+          `.hsof button.t-${cls}{color:${colorRef};border-color:${mix(45)}}`,
+          `.chip.agents b.t-${cls}{color:${colorRef}}`,
+          `.sq.tier-${cls}{--tier-accent:${colorRef};border-top-color:${mix(55)}}`,
+          `.sq.mini.tier-${cls}{--mini-tier:${colorRef}}`,
+          `.sq.prov-${t.provider}.desk.tier-${cls}{border-top-color:${colorRef}}`,
+        )
+        if (lightBacking) {
+          if (lightScope === 'token_and_hire') {
+            rules.push(`:root:is(.contrast-light,.contrast-solarized-light) :is(.tier.t-${cls},.hsof button.t-${cls}){color:${colorRef};background:${lightBacking}}`)
+          } else {
+            rules.push(`:root:is(.contrast-light,.contrast-solarized-light) .hsof button.t-${cls}{color:${colorRef};background:${lightBacking}}`)
+          }
+        }
+      }
+    }
+  }
+  if (!vars.length && !rules.length) return ''
+  return `:root{${vars.join('')}}\n${rules.join('\n')}`
+}
+
+export const getCatalogStatus = (): CatalogPayload | null => catalogStatus
+const subscribeCatalog = (fn: () => void): (() => void) => {
+  catalogSubs.add(fn)
+  return () => { catalogSubs.delete(fn) }
+}
+export const useCatalogStatus = (): CatalogPayload | null =>
+  useSyncExternalStore(subscribeCatalog, getCatalogStatus)
+
+export const setCatalogTiers = (catalog: CatalogPayload | null | undefined): void => {
+  if (!catalog) return
+  const digest = JSON.stringify(catalog)
+  if (digest === catalogDigest) return
+  catalogDigest = digest
+  catalogStatus = catalog
+
+  const tiers = Array.isArray(catalog.tiers)
+    ? catalog.tiers.filter((t) => CATALOG_TIER_RE.test(t.tier) && CATALOG_PROVIDERS.has(t.provider)
+      && !isOpenRouterTier(t.tier) && !isLangServerTier(t.tier) && t.tier !== 'project')
+    : []
+  if (!tiers.length) {
+    notifyCatalogChange()
+    return
+  }
+
+  const byDefaultOrder = (prov: string): CatalogTierEntry[] => tiers
+    .map((entry, idx) => ({ entry, idx }))
+    .filter(({ entry }) => entry.provider === prov)
+    .sort((a, b) => (a.entry.default_order ?? 100) - (b.entry.default_order ?? 100) || a.idx - b.idx)
+    .map(({ entry }) => entry)
+
+  const claude = byDefaultOrder('claude')
+  const openai = byDefaultOrder('openai')
+  const google = byDefaultOrder('google')
+  const muse = byDefaultOrder('muse')
+
+  catalogProviderGroups = {
+    google: catalog.provider_groups?.google?.length ? [...catalog.provider_groups.google] : [...DEFAULT_ANTIGRAVITY_GROUP_ORDER],
+    ...(catalog.provider_groups ?? {}),
+  }
+
+  replaceArray(TIERS, claude.map((t) => t.tier))
+  replaceRecord(TIER_SEAT, Object.fromEntries(claude.map((t) => [t.tier, t.seat])))
+  replaceArray(CONDITIONAL_CLAUDE_TIERS, claude.filter((t) => t.conditional).map((t) => t.tier))
+
+  replaceArray(LEGACY_CODEX_TIERS, openai.filter((t) => t.effective_legacy === 'hard').map((t) => t.tier))
+  replaceArray(CODEX_ALWAYS_TIERS, openai.filter((t) => t.effective_legacy !== 'hard' && !t.conditional).map((t) => t.tier))
+  replaceArray(CODEX_TIERS, openai.map((t) => t.tier))
+  replaceRecord(CODEX_TIER_LETTER, Object.fromEntries(openai.map((t) => [t.tier, t.letter])))
+  replaceRecord(CODEX_TIER_SEAT, Object.fromEntries(openai.map((t) => [t.tier, t.seat])))
+
+  replaceArray(ANTIGRAVITY_TIERS, google.map((t) => t.tier))
+  replaceRecord(ANTIGRAVITY_TIER_LETTER, Object.fromEntries(google.map((t) => [t.tier, t.letter])))
+  replaceRecord(ANTIGRAVITY_TIER_SEAT, Object.fromEntries(google.map((t) => [t.tier, t.seat])))
+  replaceArray(CONDITIONAL_ANTIGRAVITY_TIERS, google.filter((t) => t.conditional).map((t) => t.tier))
+
+  replaceArray(MUSE_TIERS, muse.map((t) => t.tier))
+  replaceRecord(MUSE_TIER_LETTER, Object.fromEntries(muse.map((t) => [t.tier, t.letter])))
+  replaceRecord(MUSE_TIER_SEAT, Object.fromEntries(muse.map((t) => [t.tier, t.seat])))
+
+  const optInRaw = tiers.filter((t) => t.effective_legacy === 'opt_in').map((t) => t.tier)
+  replaceArray(OPT_IN_LEGACY_TIERS, [
+    ...SHIPPED_OPT_IN_ORDER.filter((t) => optInRaw.includes(t)),
+    ...optInRaw.filter((t) => !SHIPPED_OPT_IN_ORDER.includes(t)),
+  ])
+
+  const nextLetters: Record<string, string> = { project: '▣' }
+  const nextVersions: Record<string, string[]> = {}
+  const nextGroups: Record<string, string> = {}
+  const nextLabels: Record<string, string> = {}
+  const nextFamilies: Record<string, string> = {}
+  catalogHardLegacy.clear()
+  catalogExcludeAutopsy.clear()
+  catalogAntigravityClaude.clear()
+
+  for (const t of tiers) {
+    nextLetters[t.tier] = t.letter
+    if (t.allow_version_pin !== false && Array.isArray(t.versions) && t.versions.length > 1) {
+      nextVersions[t.tier] = [...t.versions]
+    }
+    if (t.group) nextGroups[t.tier] = t.group
+    if (t.label) nextLabels[t.tier] = t.label
+    if (t.display_family) nextFamilies[t.tier] = t.display_family
+    if (t.effective_legacy === 'hard') catalogHardLegacy.add(t.tier)
+    if (t.exclude_from_autopsy) catalogExcludeAutopsy.add(t.tier)
+    if (t.provider === 'google' && (t.group === 'claude' || t.setting_gated)) {
+      catalogAntigravityClaude.add(t.tier)
+    }
+  }
+
+  replaceRecord(TIER_LETTER, nextLetters, (k) => k === 'project' || isOpenRouterTier(k) || isLangServerTier(k))
+  replaceRecord(MODEL_VERSIONS, nextVersions)
+  replaceRecord(catalogGroups, nextGroups)
+  replaceRecord(catalogLabels, nextLabels)
+  replaceRecord(catalogDisplayFamilies, nextFamilies)
+
+  rebuildListedAndTotals()
+
+  if (typeof document !== 'undefined') {
+    let el = document.getElementById(CATALOG_STYLE_ID)
+    if (!el) {
+      el = document.createElement('style')
+      el.id = CATALOG_STYLE_ID
+      document.head.appendChild(el)
+    }
+    el.textContent = catalogTierCss(tiers)
+  }
+
+  notifyCatalogChange()
+}
+
+export const resetCatalogToShipped = (): void => {
+  catalogStatus = null
+  catalogDigest = ''
+  catalogProviderGroups = { google: [...DEFAULT_ANTIGRAVITY_GROUP_ORDER] }
+  replaceArray(TIERS, SHIPPED_SNAPSHOT.TIERS)
+  replaceRecord(TIER_SEAT, SHIPPED_SNAPSHOT.TIER_SEAT)
+  replaceArray(CONDITIONAL_CLAUDE_TIERS, SHIPPED_SNAPSHOT.CONDITIONAL_CLAUDE_TIERS)
+  replaceRecord(
+    MODEL_VERSIONS,
+    Object.fromEntries(Object.entries(SHIPPED_SNAPSHOT.MODEL_VERSIONS).map(([k, v]) => [k, [...v]])),
+  )
+  replaceArray(CODEX_ALWAYS_TIERS, SHIPPED_SNAPSHOT.CODEX_ALWAYS_TIERS)
+  replaceArray(LEGACY_CODEX_TIERS, SHIPPED_SNAPSHOT.LEGACY_CODEX_TIERS)
+  replaceArray(OPT_IN_LEGACY_TIERS, SHIPPED_SNAPSHOT.OPT_IN_LEGACY_TIERS)
+  replaceArray(CODEX_TIERS, SHIPPED_SNAPSHOT.CODEX_TIERS)
+  replaceRecord(CODEX_TIER_LETTER, SHIPPED_SNAPSHOT.CODEX_TIER_LETTER)
+  replaceRecord(CODEX_TIER_SEAT, SHIPPED_SNAPSHOT.CODEX_TIER_SEAT)
+  replaceArray(ANTIGRAVITY_TIERS, SHIPPED_SNAPSHOT.ANTIGRAVITY_TIERS)
+  replaceRecord(ANTIGRAVITY_TIER_LETTER, SHIPPED_SNAPSHOT.ANTIGRAVITY_TIER_LETTER)
+  replaceRecord(ANTIGRAVITY_TIER_SEAT, SHIPPED_SNAPSHOT.ANTIGRAVITY_TIER_SEAT)
+  replaceArray(CONDITIONAL_ANTIGRAVITY_TIERS, SHIPPED_SNAPSHOT.CONDITIONAL_ANTIGRAVITY_TIERS)
+  replaceArray(MUSE_TIERS, SHIPPED_SNAPSHOT.MUSE_TIERS)
+  replaceRecord(MUSE_TIER_LETTER, SHIPPED_SNAPSHOT.MUSE_TIER_LETTER)
+  replaceRecord(MUSE_TIER_SEAT, SHIPPED_SNAPSHOT.MUSE_TIER_SEAT)
+  replaceRecord(TIER_LETTER, SHIPPED_SNAPSHOT.TIER_LETTER, (k) => k === 'project' || isOpenRouterTier(k) || isLangServerTier(k))
+  replaceRecord(catalogGroups, SHIPPED_SNAPSHOT.catalogGroups)
+  replaceRecord(catalogLabels, SHIPPED_SNAPSHOT.catalogLabels)
+  replaceRecord(catalogDisplayFamilies, SHIPPED_SNAPSHOT.catalogDisplayFamilies)
+  catalogHardLegacy.clear()
+  for (const t of SHIPPED_SNAPSHOT.catalogHardLegacy) catalogHardLegacy.add(t)
+  catalogExcludeAutopsy.clear()
+  for (const t of SHIPPED_SNAPSHOT.catalogExcludeAutopsy) catalogExcludeAutopsy.add(t)
+  catalogAntigravityClaude.clear()
+  for (const t of SHIPPED_SNAPSHOT.catalogAntigravityClaude) catalogAntigravityClaude.add(t)
+  rebuildListedAndTotals()
+  if (typeof document !== 'undefined') {
+    document.getElementById(CATALOG_STYLE_ID)?.remove()
+  }
+  notifyCatalogChange()
+}
+
+/** Hydrate the editable model catalog and both runtime tier registries from
+ *  one providers payload. The app feed calls this before any consumer
+ *  re-renders (appfeed.ts `onAppValue`), so every tier picker sees custom
+ *  tiers, new model versions, and live conditional legacy changes in the same
+ *  render as the payload that carries them. */
 export const syncProviderRegistries = (payload: unknown): void => {
-  const providers = (payload as { providers?: { id?: string; tiers?: ProviderTier[] }[] } | null)?.providers
+  const p = payload as { catalog?: CatalogPayload; providers?: { id?: string; tiers?: ProviderTier[] }[] } | null
+  if (p?.catalog) setCatalogTiers(p.catalog)
+  const providers = p?.providers
   if (!Array.isArray(providers)) return
   syncFastModes(providers)
-  setOpenRouterTiers(providers.find((p) => p.id === 'openrouter')?.tiers)
-  setLangServerTiers(providers.find((p) => p.id === 'langserver')?.tiers)
+  setOpenRouterTiers(providers.find((x) => x.id === 'openrouter')?.tiers)
+  setLangServerTiers(providers.find((x) => x.id === 'langserver')?.tiers)
 }
 export const langserverTiers = (): ProviderTier[] => lsTiers
 export const langserverTierIds = (keep?: string | null): string[] => {
@@ -551,8 +873,7 @@ export const noteTierModels = (
  *  remembered tier→model table, else (a tier nothing has ever described)
  *  the slug without its `or-` prefix. */
 export const tierLabel = (tier: string): string => {
-  if (tier === 'agy-sonnet') return 'sonnet (antigravity)'
-  if (tier === 'agy-opus') return 'opus (antigravity)'
+  if (catalogLabels[tier]) return catalogLabels[tier]
   if (isLangServerTier(tier)) {
     const l = langserverTier(tier)
     if (l) return l.name ?? l.label ?? l.model
@@ -998,7 +1319,8 @@ const subscribeConditional = (fn: () => void): (() => void) => {
   conditionalSubs.add(fn)
   return () => { conditionalSubs.delete(fn) }
 }
-const offeredConditionalKey = (): string => offeredConditional.join(',') + '|' + offeredClaude.join(',')
+const offeredConditionalKey = (): string =>
+  offeredConditional.join(',') + '|' + offeredClaude.join(',') + '|' + catalogRevision
 export const useOfferedConditionalTiers = (): string =>
   useSyncExternalStore(subscribeConditional, offeredConditionalKey)
 /** Re-read the account's `agy models` list each time a model choice opens
@@ -1214,13 +1536,17 @@ export function availableAutopsyModels(
   payload: { providers: ProviderInfo[] } | null | undefined,
   currentValue?: string | null,
 ): AutopsyModelGroup[] {
+  const excluded = (tier: string): boolean =>
+    catalogExcludeAutopsy.has(tier) || tier === 'fable' || tier === 'mythos'
   const normCurrent = currentValue && currentValue !== 'fable' ? currentValue : null
   if (!payload?.providers) {
-    const defaultModels: AutopsyModelOption[] = ['opus', 'sonnet', 'haiku'].map((t) => ({
-      tier: t,
-      label: tierLabel(t),
-      seat: anyTierSeat(t),
-    }))
+    const defaultModels: AutopsyModelOption[] = TIERS_LISTED
+      .filter((t) => !excluded(t) && !tierHiddenAsLegacy(t))
+      .map((t) => ({
+        tier: t,
+        label: tierLabel(t),
+        seat: anyTierSeat(t),
+      }))
     return [{ label: 'Claude', models: defaultModels }]
   }
 
@@ -1231,7 +1557,7 @@ export function availableAutopsyModels(
     if (!p.hire_enabled) continue
     const models: AutopsyModelOption[] = []
     for (const t of p.tiers || []) {
-      if (t.tier === 'fable' || t.tier === 'mythos') continue // ⚠ FABLE NOT SELECTABLE (ruling 2026-09-03), NOR MYTHOS
+      if (excluded(t.tier)) continue // ⚠ FABLE NOT SELECTABLE (ruling 2026-09-03), NOR MYTHOS
       // not a tier any more (gpt-reserve), or an opt-in legacy tier with the
       // toggle off — but a CONFIGURED value is kept, like every other list
       if (tierHiddenAsLegacy(t.tier) && t.tier !== normCurrent) continue
@@ -1988,13 +2314,13 @@ const subscribeShowLegacy = (fn: () => void): (() => void) => {
   return () => { showLegacySubs.delete(fn); window.removeEventListener('storage', fn) }
 }
 const showLegacySnapshot = (): string =>
-  (showLegacyModelsOn() ? '1' : '0') + ':' + succeededLegacyKey()
+  (showLegacyModelsOn() ? '1' : '0') + ':' + succeededLegacyKey() + ':' + catalogRevision
 export const useShowLegacyModels = (): boolean =>
   useSyncExternalStore(subscribeShowLegacy, showLegacySnapshot).startsWith('1')
-/** Is this tier kept out of choosers as legacy? gpt-reserve always; the
- *  opt-in legacy tiers unless "show legacy models" is on. */
+/** Is this tier kept out of choosers as legacy? Hard-legacy tiers (e.g.
+ *  gpt-reserve) always; opt-in legacy tiers unless "show legacy models" is on. */
 export const tierHiddenAsLegacy = (tier: string): boolean =>
-  LEGACY_CODEX_TIERS.includes(tier) || optInLegacyHidden(tier)
+  LEGACY_CODEX_TIERS.includes(tier) || catalogHardLegacy.has(tier) || optInLegacyHidden(tier)
 /** only the opt-in half: an opt-in legacy tier while the toggle is off */
 export const optInLegacyHidden = (tier: string): boolean =>
   isOptInLegacy(tier) && !showLegacyModelsOn()

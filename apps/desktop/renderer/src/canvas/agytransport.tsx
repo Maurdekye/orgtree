@@ -11,9 +11,10 @@ import { useEffect, useState } from 'react'
 import { getRuntimeSettings } from '../api'
 import type { AntigravityTransport } from '../types'
 import { SetRow } from './settingskit'
+import { isCatalogAntigravityClaudeTier } from './shared'
 
 export const isAntigravityClaudeTier = (tier: string): boolean =>
-  tier === 'agy-sonnet' || tier === 'agy-opus'
+  isCatalogAntigravityClaudeTier(tier)
 
 export const antigravityTransportLabel = (mode: AntigravityTransport): string =>
   mode === 'acp' ? 'ACP' : 'Stream JSON'
