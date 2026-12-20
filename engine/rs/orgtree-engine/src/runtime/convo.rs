@@ -1597,6 +1597,10 @@ async fn docket_items(client: &Client, agent_id: i64) -> Result<String> {
          WHERE w.org_id = (SELECT org_id FROM ot.agents WHERE id = $1) AND w.reviewer_agent_id = $1
            AND w.owner_agent_id IS DISTINCT FROM $1 AND w.status = 'review'
            AND w.archived_at IS NULL AND NOT coalesce((w.extra->>'deleted')::boolean, false)";
+    let org_slug: String = client
+        .query_one("SELECT o.slug FROM ot.agents a JOIN ot.orgs o ON o.id = a.org_id WHERE a.id = $1", &[&agent_id])
+        .await?
+        .get(0);
     let rows = client
         .query(&format!("SELECT * FROM ({ITEMS}) t ORDER BY (status = 'backlogged'), updated_at DESC, id DESC LIMIT {}", DOCKET_HINT_MAX + 1), &[&agent_id])
         .await?;
@@ -1616,20 +1620,22 @@ async fn docket_items(client: &Client, agent_id: i64) -> Result<String> {
     let (mut live, mut backlog, mut review) = (Vec::new(), Vec::new(), Vec::new());
     for r in rows.iter().take(DOCKET_HINT_MAX) {
         let (slug, title, status): (String, String, String) = (r.get(0), r.get(1), r.get(2));
+        let rf = crate::domain::docket::item_ref(&org_slug, &slug);
         let next = r.get::<_, Option<String>>(3).filter(|n| !n.trim().is_empty()).map(|n| format!(" — next: {}", short(&n))).unwrap_or_default();
-        let details = recovery_scope(&r.get::<_, String>(8), r.get::<_, Option<String>>(9).as_deref(), &r.get::<_, Vec<String>>(10));
+        let details = recovery_scope(&org_slug, &r.get::<_, String>(8), r.get::<_, Option<String>>(9).as_deref(), &r.get::<_, Vec<String>>(10));
         if r.get::<_, bool>(4) {
             let owner: String = r.get(5);
-            review.push(format!("- {slug} · {} (owner {owner}){next}{details}", short(&title)));
+            review.push(format!("- {rf} · {} (owner {owner}){next}{details}", short(&title)));
         } else if status == "backlogged" {
-            backlog.push(format!("- {slug} · {}{next}{details}", short(&title)));
+            backlog.push(format!("- {rf} · {}{next}{details}", short(&title)));
         } else {
-            live.push(format!("- {slug} · {status} · {}{next}{details}", short(&title)));
+            live.push(format!("- {rf} · {status} · {}{next}{details}", short(&title)));
         }
     }
     let mut s = String::from(
-        "Your live docket items, as this session starts (newest updated first; the docket is the record, and \
-         scope/blocker/dependency excerpts below are bounded; orgtree_work action=get slug=<slug> reads one in full):\n",
+        "Your live docket items, as this session starts (newest updated first; copy each @ticket reference verbatim \
+         when citing it; the docket is the record, and scope/blocker/dependency excerpts below are bounded; \
+         orgtree_work action=get slug=<slug> reads one in full):\n",
     );
     for (head, lines) in [("", &live), ("Waiting for your review:\n", &review), ("Backlogged, not started yet:\n", &backlog)] {
         if !lines.is_empty() {
@@ -1648,13 +1654,14 @@ async fn docket_items(client: &Client, agent_id: i64) -> Result<String> {
 }
 
 #[nolog]
-fn recovery_scope(scope: &str, blocked: Option<&str>, dependencies: &[String]) -> String {
+fn recovery_scope(org_slug: &str, scope: &str, blocked: Option<&str>, dependencies: &[String]) -> String {
     let mut out = format!("\n  Current scope (excerpt): {}", scope.replace('\n', "\n  "));
     if let Some(blocked) = blocked.filter(|s| !s.is_empty()) {
         out.push_str(&format!("\n  Blocked: {blocked}"));
     }
     if !dependencies.is_empty() {
-        out.push_str(&format!("\n  Declared dependencies (first 10; check current status): {}", dependencies.join(", ")));
+        let refs: Vec<String> = dependencies.iter().map(|d| crate::domain::docket::item_ref(org_slug, d)).collect();
+        out.push_str(&format!("\n  Declared dependencies (first 10; check current status): {}", refs.join(", ")));
     }
     out
 }

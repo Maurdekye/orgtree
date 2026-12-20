@@ -561,10 +561,11 @@ pub async fn quick_commit(engine: &Arc<Engine>, org: &Arc<OrgHandle>, slug: &str
         }
     }
     let item_slug = item["slug"].as_str().unwrap_or(slug).to_string();
+    let item_ref = docket::item_ref(&org.slug, &item_slug);
     let title = item["title"].as_str().unwrap_or("").to_string();
     let result = if mode == "request" {
         let nid = ctx["owner"]["node"].as_str().unwrap_or("").to_string();
-        let mut text = format!("Please staff the docket ticket {item_slug} ({title}).");
+        let mut text = format!("Please staff the docket ticket {item_ref} ({title}).");
         if let Some(t) = tier {
             text.push_str(&format!(" Suggested model: {t}."));
         }
@@ -582,7 +583,7 @@ pub async fn quick_commit(engine: &Arc<Engine>, org: &Arc<OrgHandle>, slug: &str
         let mut out = Outgoing::new(From::User, &nid, &text);
         out.kind = "message".into();
         let sent = mail::send(engine, org.id, out).await?;
-        json!({ "message": format!("Staffing requested from {nid}; ticket moved to Open."), "requested_from": nid, "mail": sent.uid })
+        json!({ "message": format!("Staffing requested from {nid}; ticket moved to Open."), "item": item_slug, "ref": item_ref, "requested_from": nid, "mail": sent.uid })
     } else {
         let tier = tier.unwrap_or_default().to_string();
         let top = mode == "top_level";
@@ -605,7 +606,7 @@ pub async fn quick_commit(engine: &Arc<Engine>, org: &Arc<OrgHandle>, slug: &str
         let mut req = json!({
             "op": "hire", "name": name, "tier": tier,
             "grant": if top { eff["default_top_grant"].as_f64().unwrap_or(20.0) } else { 0.0 },
-            "charter": format!("Own the docket item {item_slug}: {title}. Read its full description and complete its requirements. Keep the docket current."),
+            "charter": format!("Own the docket item {item_ref}: {title}. Read its full description and complete its requirements. Keep the docket current."),
         });
         let assignee = ctx["owner"]["node"].as_str().map(str::to_string);
         if let Some(position) = body.get("user_position") { req["user_position"] = position.clone(); }
@@ -628,11 +629,11 @@ pub async fn quick_commit(engine: &Arc<Engine>, org: &Arc<OrgHandle>, slug: &str
             if top { "at top level".to_string() } else { format!("under {}", assignee.clone().unwrap_or_default()) },
             account.map(|a| format!(" on {a}")).unwrap_or_default()
         );
-        let mut out = json!({ "node": node, "message": "" });
+        let mut out = json!({ "node": node, "item": item_slug, "ref": item_ref, "message": "" });
         if !top {
             if let Some(a) = &assignee {
                 let mut notice = format!(
-                    "[QUICK STAFFING · {item_slug} \"{}\"]\nThe user initiated immediate staffing beneath you, and {node} is now staffed under you. Selected model: {tier}.",
+                    "[QUICK STAFFING · {item_ref} \"{}\"]\nThe user initiated immediate staffing beneath you, and {node} is now staffed under you. Selected model: {tier}.",
                     gist(&title, 80)
                 );
                 if let Some(e) = effort {
@@ -727,7 +728,7 @@ pub async fn staff(engine: &Arc<Engine>, org: &Arc<OrgHandle>, me: (i64, &str, i
     req["_caller_generation"] = json!(my_gen);
     req["staff_item"] = args.clone();
     let hired = ops::run(engine, org, Actor::Agent { id: my_id, name: my_name.to_string() }, &req).await?;
-    let mut out = json!({ "node": hired["node"], "item": hired["item"], "hire": hired,
+    let mut out = json!({ "node": hired["node"], "item": hired["item"], "ref": hired["item_ref"], "hire": hired,
         "status": "Seat and docket committed together; the assignment mail starts the agent." });
     if let Some(w) = hired.get("warnings").filter(|v| v.as_array().is_some_and(|a| !a.is_empty())) {
         out["warnings"] = w.clone();

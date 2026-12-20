@@ -454,7 +454,7 @@ pub fn view(it: &Item, ctx: &Ctx, detail: Option<(&[Value], &[Value])>) -> Value
         .dependencies
         .iter()
         .map(|d| match ctx.titles.get(d) {
-            Some((t, s)) => json!({ "slug": d, "visible": true, "title": t, "status": s }),
+            Some((t, s)) => json!({ "slug": d, "ref": item_ref(&ctx.org, d), "visible": true, "title": t, "status": s }),
             None => json!({ "visible": false }),
         })
         .collect();
@@ -1175,11 +1175,11 @@ fn participant_ev(org: &OrgHandle, who: &Who, it: &Item) -> Value {
     crate::events::participant_added(&org.slug, &it.slug, &it.title, &who_id(who), it.owner_name().unwrap_or(""), &it.objective)
 }
 
-fn assignment_text(who: &Who, it: &Item) -> String {
+fn assignment_text(org: &OrgHandle, who: &Who, it: &Item) -> String {
+    let rf = item_ref(&org.slug, &it.slug);
     let mut s = format!(
-        "{} assigned you docket item {} — \"{}\" (status {}). You own it now: you hold the item and the user's replies on it reach you.\n\n",
+        "{} assigned you docket item {rf} — \"{}\" (status {}). You own it now: you hold the item and the user's replies on it reach you.\n\n",
         who.label(),
-        it.slug,
         it.title,
         it.status
     );
@@ -1380,14 +1380,15 @@ pub(crate) async fn create_tx(tx: &impl GenericClient, org: &Arc<OrgHandle>, who
     let mut notified = Value::Null;
     if let Some(o) = &owner_name {
         if Some(o.as_str()) != who.name() {
-            tell_tx(tx, post, org.id, &it, o, assignment_text(who, &it), "message", true, assigned_ev(org, who, &it, None)).await?;
+            tell_tx(tx, post, org.id, &it, o, assignment_text(org, who, &it), "message", true, assigned_ev(org, who, &it, None)).await?;
             notified = json!(o);
         }
     }
     let notices = participation_notices_tx(tx, post, org, who, &it, &participants).await?;
+    let rf = item_ref(&org.slug, &it.slug);
     let mut out = json!({
-        "created": it.slug, "slug": it.slug, "rev": 1, "owner": it.owner, "notified": notified,
-        "status": format!("work item {} created — that name is its only identity; use it in mail, reports and every later update, question and handoff", it.slug),
+        "created": it.slug, "slug": it.slug, "ref": rf, "rev": 1, "owner": it.owner, "notified": notified,
+        "status": format!("work item {} created — copy {} verbatim when citing it (slug stays fixed even if retitled)", it.slug, rf),
     });
     out.as_object_mut().unwrap().extend(notices);
     Ok(out)
@@ -1433,9 +1434,10 @@ async fn participation_notices_tx(tx: &impl GenericClient, post: &mut AfterCommi
                 (name.as_str(), Some(*sender_id), Some(*generation))
             }
         };
+        let rf = item_ref(&org.slug, &it.slug);
         let body = format!(
-            "{} added you as a participant on docket item {} — \"{}\". You may update its state and add evidence; the owner is {}.",
-            who.label(), it.slug, it.title, it.owner_name().unwrap_or("nobody yet"),
+            "{} added you as a participant on docket item {rf} — \"{}\". You may update its state and add evidence; the owner is {}.",
+            who.label(), it.title, it.owner_name().unwrap_or("nobody yet"),
         );
         tx.execute("INSERT INTO ot.mail (uid, org_id, sender, sender_agent_id, sender_generation, recipient_kind,
                        recipient_agent_id, recipient_name, kind, notice, body, attachments, reply_to, ev, state, via)
@@ -1821,7 +1823,7 @@ pub(crate) async fn update_tx(tx: &impl GenericClient, org: &Arc<OrgHandle>, who
     if !substantive {
         if args["reopen"] == true && !reopen {
             // only an ignored reopen: nothing to write
-            return Ok(json!({ "updated": it.slug, "rev": it.rev, "status": it.status, "owner": it.owner_name(),
+            return Ok(json!({ "updated": it.slug, "ref": item_ref(&org.slug, &it.slug), "rev": it.rev, "status": it.status, "owner": it.owner_name(),
                               "manual_attention": it.attention.is_some(), "unchanged": true, "notes": notes }));
         }
         refuse!(BadRequest, "nothing to update: send done_so_far and working_on_next, and any status, attention or scope change");
@@ -1972,8 +1974,9 @@ pub(crate) async fn update_tx(tx: &impl GenericClient, org: &Arc<OrgHandle>, who
     )
     .await?;
     sweep(tx, org.id).await?;
+    let rf = item_ref(&org.slug, &it.slug);
     if let Some(prev) = claim.filter(|p| !p.is_empty()) {
-        tell_tx(tx, post, org.id, &it, &prev, format!("{} took over docket item {} — \"{}\" with its own update; it owns the item now.", who.label(), it.slug, it.title), "status", false, None).await?;
+        tell_tx(tx, post, org.id, &it, &prev, format!("{} took over docket item {rf} — \"{}\" with its own update; it owns the item now.", who.label(), it.title), "status", false, None).await?;
     }
     if it.status == "review" && from_status != "review" {
         if let Some(r) = it.reviewer_name() {
@@ -1982,7 +1985,7 @@ pub(crate) async fn update_tx(tx: &impl GenericClient, org: &Arc<OrgHandle>, who
                 json!({ "reviewer": r, "requested_by": who_id(who), "owner": it.owner_name().unwrap_or(""),
                         "objective": it.objective, "done_so_far": it.done, "acceptance": [], "revision": it.rev,
                         "candidate": null, "base": null, "objective_notice": null, "relayed": false }));
-            tell_tx(tx, post, org.id, &it, r, format!("[DOCKET REVIEW REQUEST · {} \"{}\"]\nYou are named as REVIEWER. {} keeps ownership. Read the full scope with orgtree_work get slug={}; then use update with owner set to its current holder and status=approved, done, or in_progress with your findings.\nRequested by {}.\nDescription: {}", it.slug, it.title, it.owner_name().unwrap_or("its owner"), it.slug, who.label(), it.objective), "message", true, Some(ev)).await?;
+            tell_tx(tx, post, org.id, &it, r, format!("[DOCKET REVIEW REQUEST · {rf} \"{}\"]\nYou are named as REVIEWER. {} keeps ownership. Read the full scope with orgtree_work get slug={}; then use update with owner set to its current holder and status=approved, done, or in_progress with your findings.\nRequested by {}.\nDescription: {}", it.title, it.owner_name().unwrap_or("its owner"), it.slug, who.label(), it.objective), "message", true, Some(ev)).await?;
         }
     }
     // Reviewer status transitions retain the old review outcome cards. The
@@ -2001,11 +2004,11 @@ pub(crate) async fn update_tx(tx: &impl GenericClient, org: &Arc<OrgHandle>, who
                     crate::events::work_item_ref(&org.slug, &it.slug, &it.title),
                     json!({ "reviewer": who_id(who), "owner": owner, "note": note, "relayed": false }));
                 let outcome = if it.status == "in_progress" { "CHANGES REQUESTED" } else { "REVIEW PASSED" };
-                tell_tx(tx, post, org.id, &it, owner, format!("[DOCKET REVIEW · {} \"{}\"]\n{outcome} by {}. The item is now {}.\n{}", it.slug, it.title, who.label(), it.status, note.unwrap_or_default()), "message", true, Some(ev)).await?;
+                tell_tx(tx, post, org.id, &it, owner, format!("[DOCKET REVIEW · {rf} \"{}\"]\n{outcome} by {}. The item is now {}.\n{}", it.title, who.label(), it.status, note.unwrap_or_default()), "message", true, Some(ev)).await?;
             }
         }
     }
-    let mut out = json!({ "updated": it.slug, "rev": it.rev, "status": it.status, "owner": it.owner_name(),
+    let mut out = json!({ "updated": it.slug, "ref": rf, "rev": it.rev, "status": it.status, "owner": it.owner_name(),
                           "manual_attention": it.attention.is_some() });
     // The locked row is the authority for the before-state. No-op writes
     // intentionally omit this, as do creation and archival-only actions.
@@ -2056,9 +2059,10 @@ pub(crate) async fn assign_tx(tx: &impl GenericClient, org: &Arc<OrgHandle>, who
             refuse!(Forbidden, "you may assign an item to yourself or a subordinate — {owner} is neither");
         }
     }
+    let rf = item_ref(&org.slug, &it.slug);
     if !assign_write(&it.slug, it.owner_name(), &owner)? {
-        return Ok(json!({ "assigned": it.slug, "owner": owner, "status": it.status, "rev": it.rev, "unchanged": true,
-                          "notes": [format!("{owner} already owns {}; nothing changed", it.slug)] }));
+        return Ok(json!({ "assigned": it.slug, "ref": rf, "owner": owner, "status": it.status, "rev": it.rev, "unchanged": true,
+                          "notes": [format!("{owner} already owns {rf}; nothing changed")] }));
     }
     let prev = it.owner_name().map(str::to_string);
     it.owner = Some(json!({ "node": owner, "generation": gen }));
@@ -2074,12 +2078,12 @@ pub(crate) async fn assign_tx(tx: &impl GenericClient, org: &Arc<OrgHandle>, who
     save(tx, &it).await?;
     history(tx, &it, who, "assign", json!({ "from": prev, "to": owner })).await?;
     if Some(owner.as_str()) != who.name() {
-        tell_tx(tx, post, org.id, &it, &owner, assignment_text(who, &it), "message", true, assigned_ev(org, who, &it, prev.as_deref())).await?;
+        tell_tx(tx, post, org.id, &it, &owner, assignment_text(org, who, &it), "message", true, assigned_ev(org, who, &it, prev.as_deref())).await?;
     }
     if let Some(p) = prev.as_deref().filter(|p| Some(*p) != who.name()) {
-        tell_tx(tx, post, org.id, &it, p, format!("{} reassigned docket item {} — \"{}\" to {owner}; you no longer hold it.", who.label(), it.slug, it.title), "status", false, None).await?;
+        tell_tx(tx, post, org.id, &it, p, format!("{} reassigned docket item {rf} — \"{}\" to {owner}; you no longer hold it.", who.label(), it.title), "status", false, None).await?;
     }
-    Ok(json!({ "assigned": it.slug, "owner": owner, "status": it.status, "rev": it.rev }))
+    Ok(json!({ "assigned": it.slug, "ref": rf, "owner": owner, "status": it.status, "rev": it.rev }))
 }
 
 /// All seat-associated docket work uses the seat transaction, including its notices.
@@ -2132,7 +2136,8 @@ pub(crate) async fn staff_tx(tx: &impl GenericClient, org: &Arc<OrgHandle>, who:
     let mut updated = update_tx(tx, org, who, &u, post).await?;
     let assigned = assign_tx(tx, org, who, slug, node, true, post).await?;
     updated.as_object_mut().unwrap().extend(assigned.as_object().unwrap().clone());
-    updated["slug"] = json!(slug);
+    updated["slug"] = json!(it.slug);
+    updated["ref"] = json!(item_ref(&org.slug, &it.slug));
     Ok(updated)
 }
 
@@ -2176,16 +2181,17 @@ pub async fn handoff(engine: &Arc<Engine>, org: &Arc<OrgHandle>, who: &Who, slug
         )
         .await?;
     drop(client);
+    let rf = item_ref(&org.slug, &it.slug);
     let text = format!(
-        "{name} asks you to take over docket item {} — \"{}\" ({}): {reason}\nOwnership is unchanged until you assign it (orgtree_work assign).",
-        it.slug, it.title, it.status
+        "{name} asks you to take over docket item {rf} — \"{}\" ({}): {reason}\nOwnership is unchanged until you assign it (orgtree_work assign).",
+        it.title, it.status
     );
     let mut out = Outgoing::new(From::Agent { id: *id, name: name.clone(), generation: *generation }, &to, &text);
     out.kind = "message".into();
     out.reply_to = Some(reply_to(&it));
     let sent = mail::send(engine, org.id, out).await?;
     changed(engine, org);
-    Ok(json!({ "requested": to, "item": it.slug, "ownership": "unchanged", "delivery": sent.delivery }))
+    Ok(json!({ "requested": to, "item": it.slug, "ref": rf, "ownership": "unchanged", "delivery": sent.delivery }))
 }
 
 /// `participants`: add and remove collaborators.
@@ -2206,8 +2212,9 @@ pub async fn participants(engine: &Arc<Engine>, org: &Arc<OrgHandle>, who: &Who,
     let before = it.participants.len();
     it.participants.retain(|p| !remove.contains(p));
     let removed = before - it.participants.len();
+    let rf = item_ref(&org.slug, &it.slug);
     if !participants_write(added.len(), removed)? {
-        return Ok(json!({ "item": it.slug, "participants": it.participants, "rev": it.rev, "unchanged": true,
+        return Ok(json!({ "item": it.slug, "ref": rf, "participants": it.participants, "rev": it.rev, "unchanged": true,
                           "notes": ["nothing changed: the named agents were already on the item, or not on it to remove"] }));
     }
     added.retain(|p| it.participants.contains(p));
@@ -2220,7 +2227,7 @@ pub async fn participants(engine: &Arc<Engine>, org: &Arc<OrgHandle>, who: &Who,
     tx.commit().await?;
     drop(client);
     post.publish(engine, org);
-    let mut out = json!({ "item": it.slug, "participants": it.participants, "rev": it.rev });
+    let mut out = json!({ "item": it.slug, "ref": rf, "participants": it.participants, "rev": it.rev });
     out.as_object_mut().unwrap().extend(notices);
     Ok(out)
 }
@@ -2290,7 +2297,7 @@ pub async fn evidence(engine: &Arc<Engine>, org: &Arc<OrgHandle>, who: &Who, slu
     tx.commit().await?;
     drop(client);
     changed(engine, org);
-    Ok(json!({ "item": it.slug, "evidence": it.evidence.as_array().map(|a| a.len()).unwrap_or(0), "rev": it.rev }))
+    Ok(json!({ "item": it.slug, "ref": item_ref(&org.slug, &it.slug), "evidence": it.evidence.as_array().map(|a| a.len()).unwrap_or(0), "rev": it.rev }))
 }
 
 /// `archive` (close the row early), `supersede` (by another item), `move` (nest under a parent).
@@ -2303,6 +2310,7 @@ pub async fn arrange(engine: &Arc<Engine>, org: &Arc<OrgHandle>, who: &Who, acti
     let from_status = it.status.clone();
     let now = Utc::now();
     let mut audit = json!({});
+    let rf = item_ref(&org.slug, &it.slug);
     let mut out = match action {
         "archive" => {
             if !attention_sources(&it, &ctx).is_empty() {
@@ -2312,10 +2320,10 @@ pub async fn arrange(engine: &Arc<Engine>, org: &Arc<OrgHandle>, who: &Who, acti
                 refuse!(Conflict, "only done|superseded|dropped items archive; {} is {}", it.slug, it.status);
             }
             if archived(&it, &ctx) {
-                return Ok(json!({ "archived": it.slug, "already": true }));
+                return Ok(json!({ "archived": it.slug, "ref": rf, "already": true }));
             }
             it.archived_at = Some(now);
-            json!({ "archived": it.slug })
+            json!({ "archived": it.slug, "ref": rf })
         }
         "supersede" => {
             let Some(by) = text_arg(args, "by").or(text_arg(args, "superseded_by")).or(text_arg(args, "target")) else {
@@ -2359,7 +2367,7 @@ pub async fn arrange(engine: &Arc<Engine>, org: &Arc<OrgHandle>, who: &Who, acti
             it.dropped_reason = None;
             it.status_at = Some(now);
             it.docket_at = Some(now);
-            json!({ "superseded": it.slug, "by": by })
+            json!({ "superseded": it.slug, "ref": rf, "by": by, "by_ref": item_ref(&org.slug, &by) })
         }
         "move" => {
             let parent = text_arg(args, "parent").filter(|p| *p != "null" && *p != "none");
@@ -2371,7 +2379,11 @@ pub async fn arrange(engine: &Arc<Engine>, org: &Arc<OrgHandle>, who: &Who, acti
                 }
             }
             audit = json!({ "from": was, "to": it.parent });
-            json!({ "moved": it.slug, "parent": it.parent, "changed": was != it.parent })
+            let mut res = json!({ "moved": it.slug, "ref": rf, "parent": it.parent, "changed": was != it.parent });
+            if let Some(p) = &it.parent {
+                res["parent_ref"] = json!(item_ref(&org.slug, p));
+            }
+            res
         }
         other => refuse!(BadRequest, "unknown action {other}"),
     };
@@ -2469,7 +2481,7 @@ pub async fn delete(engine: &Arc<Engine>, org: &Arc<OrgHandle>, who: &Who, slug:
     tx.commit().await?;
     drop(client);
     changed(engine, org);
-    Ok(json!({ "deleted": it.slug, "pointers_cleared": cleared }))
+    Ok(json!({ "deleted": it.slug, "ref": item_ref(&org.slug, &it.slug), "pointers_cleared": cleared }))
 }
 
 // ------------------------------------------------------------ the agent's reads
@@ -2712,7 +2724,7 @@ pub async fn dismiss(engine: &Arc<Engine>, org: &Arc<OrgHandle>, slug: &str, set
             o,
             format!(
                 "The user dismissed the attention flag on docket item {} — \"{}\" (\"{}\").{}",
-                it.slug,
+                item_ref(&org.slug, &it.slug),
                 it.title,
                 gist(&reason, 300),
                 if keep { String::new() } else { " The item is now BLOCKED on that; update it when you know how to proceed.".into() }
@@ -2763,12 +2775,13 @@ pub async fn reply(engine: &Arc<Engine>, org: &Arc<OrgHandle>, slug: &str, body:
         .map(|r| r.get(0));
     let Some(state) = state else { refuse!(NotFound, "{target} no longer exists; nothing was sent") };
     drop(client);
+    let rf = item_ref(&org.slug, &it.slug);
     let how = if role == "attention_raiser" {
-        format!("(the user replied on docket item {} because you raised its attention flag — the item is owned by {}; act on the request and coordinate any item update with the owner; this reply does not grant docket access)", it.slug, it.owner_name().unwrap_or("nobody"))
+        format!("(the user replied on docket item {rf} because you raised its attention flag — the item is owned by {}; act on the request and coordinate any item update with the owner; this reply does not grant docket access)", it.owner_name().unwrap_or("nobody"))
     } else if role == "participant" {
-        format!("(the user replied on docket item {} ADDRESSED TO YOU AS A PARTICIPANT — the item is owned by {}, not by you; act on it and coordinate any update with the owner)", it.slug, it.owner_name().unwrap_or("nobody"))
+        format!("(the user replied on docket item {rf} ADDRESSED TO YOU AS A PARTICIPANT — the item is owned by {}, not by you; act on it and coordinate any update with the owner)", it.owner_name().unwrap_or("nobody"))
     } else {
-        format!("(the user replied on docket item {} — treat it as item-linked mail and update the item if it changes the work)", it.slug)
+        format!("(the user replied on docket item {rf} — treat it as item-linked mail and update the item if it changes the work)")
     };
     let mut out = Outgoing::new(From::User, &target, &format!("{text}\n\n{how}"));
     out.notice = notice;
@@ -3003,7 +3016,7 @@ pub(crate) async fn recover_abandoned(engine: &Arc<Engine>, org: &Arc<OrgHandle>
         tx.execute("INSERT INTO ot.work_events (work_id, by, op, detail) VALUES ($1, to_jsonb('@system'::text), 'abandoned-owner', $2)",
             &[&it.id, &json!({ "from": previous, "to": name, "previous_owner_state": state })]).await?;
         let ev = crate::events::docket_assigned(&org.slug, &it.slug, &it.title, &it.status, &it.objective, &it.done, &it.next, &name, previous.as_deref(), "@system");
-        let text = format!("[ABANDONED DOCKET RECOVERY] {} — \"{}\" had no live owner for over 30 minutes. You now own it. Read it with orgtree_work get and continue it.\n\n{}", it.slug, it.title, gist(&it.objective, 4000));
+        let text = format!("[ABANDONED DOCKET RECOVERY] {} — \"{}\" had no live owner for over 30 minutes. You now own it. Read it with orgtree_work get and continue it.\n\n{}", item_ref(&org.slug, &it.slug), it.title, gist(&it.objective, 4000));
         tell_tx(&*tx, &mut post, org.id, &it, &name, text, "message", true, ev).await?;
         tracing::info!(org = %org.slug, item = %it.slug, owner = %name, previous_owner_state = %state, "abandoned docket ownership recovered");
     }

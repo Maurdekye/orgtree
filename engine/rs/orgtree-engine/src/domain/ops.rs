@@ -1199,12 +1199,14 @@ pub(crate) async fn run_in_tx_without_audience_notices(engine: &Arc<Engine>, org
             let mut post = crate::domain::docket::AfterCommit::default();
             let item = crate::domain::docket::staff_tx(&*tx, org, &who, docket, &node, &mut post).await?;
             out["item"] = item["slug"].clone();
+            out["item_ref"] = item["ref"].clone();
             crate::domain::docket::copy_notice_metadata(&item, &mut out);
             fx.docket = Some(post);
         } else if let Some(item) = str_arg(req, "work_item") {
             let mut post = crate::domain::docket::AfterCommit::default();
-            crate::domain::docket::assign_tx(&*tx, org, &who, item, &node, true, &mut post).await?;
-            out["item"] = json!(item);
+            let assigned = crate::domain::docket::assign_tx(&*tx, org, &who, item, &node, true, &mut post).await?;
+            out["item"] = assigned["assigned"].clone();
+            out["item_ref"] = assigned["ref"].clone();
             fx.docket = Some(post);
         }
         if let Some(kick) = str_arg(req, "kickoff") {

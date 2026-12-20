@@ -864,7 +864,7 @@ async fn slug_hint(engine: &Arc<Engine>, org: &Arc<crate::orgs::OrgHandle>, who:
     };
     let Some((slug, msg)) = missing else { return e };
     match crate::domain::docket::closest_readable_slug(engine, org, who, slug).await {
-        Ok(Some(near)) => anyhow::Error::new(UserError::NotFound(format!("{msg}; did you mean {near}?"))),
+        Ok(Some(near)) => anyhow::Error::new(UserError::NotFound(format!("{msg}; did you mean {near} ({})?", crate::domain::docket::item_ref(&org.slug, &near)))),
         _ => e,
     }
 }

@@ -728,14 +728,15 @@ mod pg_tests {
         .unwrap();
         let bl_slug = backlog["slug"].as_str().unwrap().to_string();
         let bl_ref = format!("@ticket:acme/{bl_slug}");
+        let prev = staffing::quick_preview(&engine, &org, &bl_slug).await.unwrap();
         let qc = staffing::quick_commit(
             &engine,
             &org,
             &bl_slug,
             &json!({
-                "mode": "request",
-                "configured_mode": "request",
-                "owner": {"node": "lead"},
+                "mode": prev["mode"],
+                "configured_mode": prev["configured_mode"],
+                "owner": prev["owner"],
                 "request_id": "req-ref-1"
             }),
         )

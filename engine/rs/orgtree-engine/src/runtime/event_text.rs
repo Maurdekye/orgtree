@@ -452,11 +452,20 @@ fn note(ev: &Value, what: &str) -> String {
 }
 
 #[nolog]
+fn ticket_ref(org: Option<&str>, slug: &str) -> String {
+    match org.filter(|o| !o.is_empty()) {
+        Some(o) => format!("@ticket:{o}/{slug}"),
+        None => slug.to_string(),
+    }
+}
+
+#[nolog]
 fn docket_head(tag: &str, ev: &Value) -> Option<String> {
     let o = obj(ev);
     let slug = f(o, "slug")?;
+    let rf = ticket_ref(opt(o, "org").as_str(), &slug);
     let title = take(&or_str(opt(o, "title"), ""), 80);
-    Some(format!("[DOCKET {tag} · {slug} \"{title}\"] "))
+    Some(format!("[DOCKET {tag} · {rf} \"{title}\"] "))
 }
 
 #[nolog]
@@ -499,9 +508,10 @@ the work)"
             .to_string()
     };
     let slug = f(o, "slug")?;
+    let rf = ticket_ref(opt(o, "org").as_str(), &slug);
     let title = take(&or_str(opt(o, "title"), ""), 80);
     let body = f(ev, "body")?;
-    Some(format!("[DOCKET REPLY · {slug} \"{title}\"] {how}\n{body}"))
+    Some(format!("[DOCKET REPLY · {rf} \"{title}\"] {how}\n{body}"))
 }
 
 #[nolog]
@@ -726,10 +736,12 @@ touches it; no reply is expected to this notice."
 
 #[nolog]
 fn r_attention(ev: &Value) -> Option<String> {
-    let slug = f(obj(ev), "slug")?;
+    let o = obj(ev);
+    let slug = f(o, "slug")?;
+    let rf = ticket_ref(opt(o, "org").as_str(), &slug);
     let reason = prose(req(ev, "reason")?);
     Some(format!(
-        "[DOCKET · {slug}] The user saw your attention flag \
+        "[DOCKET · {rf}] The user saw your attention flag \
 (\"{reason}\") and chose to say nothing. \
 This is not approval, rejection, or substantive feedback. Do not \
 re-raise that same reason without material new information."
@@ -2339,9 +2351,11 @@ fn idle_role(role: &str) -> &'static str {
 
 #[nolog]
 fn r_idle_docket(ev: &Value) -> Option<String> {
+    let org = opt(obj(ev), "org").as_str();
     let mut lines: Vec<String> = Vec::new();
     for it in items(req(ev, "items")?)? {
         let slug = f(it, "slug")?;
+        let rf = ticket_ref(org, &slug);
         let status = f(it, "status")?;
         let role = match req(it, "role")? {
             Value::String(s) => idle_role(s),
@@ -2349,7 +2363,7 @@ fn r_idle_docket(ev: &Value) -> Option<String> {
             _ => "",
         };
         let title = f(it, "title")?;
-        lines.push(format!("- {slug} ({status}{role}): {title}"));
+        lines.push(format!("- {rf} ({status}{role}): {title}"));
     }
     let more = py_int(req(ev, "more")?)?;
     if more != 0 {
