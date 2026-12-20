@@ -7338,12 +7338,7 @@
    ],
    "writer": "providers-sol",
    "status": "fixed",
-   "ui_labels": [
-    {
-     "file": "apps/desktop/renderer/src/canvas/accounts.tsx",
-     "label": "Show legacy models (Gemini Pro, Gemini Flash, Gemini Argon, Gemini Carbon)"
-    }
-   ],
+   "ui_labels": [],
    "key_sources": [
     {
      "key": "api:providers/{id}/enabled",
@@ -7365,6 +7360,11 @@
      "file": "apps/desktop/renderer/src/canvas/accounts.tsx",
      "component": "ProviderSwitch",
      "label": "`${provider.label} enabled for new agents`"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/accounts.tsx",
+     "component": "ShowLegacyModelsToggle",
+     "label": "label"
     }
    ]
   },

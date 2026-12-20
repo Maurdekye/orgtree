@@ -54,7 +54,7 @@ When a provider introduces a new model ID, adds a new version inside an existing
 - **Shipped defaults on first run.** When `model-catalog.json` does not exist, Orgtree uses its embedded 24-tier defaults (`claude`, `openai`, `google`, `muse`). OpenRouter (`or-*`) and Language model servers (`ls-*`) keep their own separate dynamic registries in **App settings > Providers**.
 - **Additive overlay, loaded at engine startup.** Entries match by stable `tier` ID. You can add new model versions to an existing tier, adjust mutable metadata (default `model`, `seat`, `letter`, `display_family`, `label`, `color`, `effort`, `availability`, `legacy`, `pricing`, `context`), or add new custom tiers for existing providers (`claude`, `openai`, `google`, `muse`). Restart Orgtree after editing `model-catalog.json` to load changes.
 - **Compatibility and safety guardrails.**
-  - Built-in tier IDs always remain representable; retired tiers can be marked `"legacy": { "mode": "opt_in" }` or `"hard"` while existing seats keep their identity.
+  - Built-in tier IDs always remain representable; retired tiers can be marked `"legacy": "opt_in"` or `"legacy": "hard"` while existing seats keep their identity.
   - Existing pinned version keys keep their exact wire model IDs; conflicting remappings for an existing version key, provider changes on an existing tier, or switching a Google tier between the `claude` and `gemini` adapter groups are rejected.
   - If a saved agent's custom tier or pinned `model_version` is removed from `model-catalog.json`, Orgtree refuses launch or rehire with a clear unavailable error rather than silently starting a different model.
   - Authentication, launch transport/process boundaries (including keeping Antigravity Claude tiers on `stream-json`), and account/quota enforcement stay code-owned; the JSON catalog only supplies validated model metadata mapped to existing supported adapters and trusted runtime facts.
@@ -91,7 +91,7 @@ When a provider introduces a new model ID, adds a new version inside an existing
         "light_backing_scope": "token_and_hire"
       },
       "context": 1000000,
-      "availability": { "mode": "provider_listed_exact" },
+      "availability": { "mode": "provider_listed", "match": "exact" },
       "effort": {
         "source": "static",
         "levels": ["low", "medium", "high", "xhigh"]
@@ -123,7 +123,7 @@ When a provider introduces a new model ID, adds a new version inside an existing
 }
 ```
 
-Supported `legacy` modes: `"none"`, `"opt_in"` (shown only with **Show legacy models** enabled), `"hard"` (always hidden from choosers while keeping saved seats readable), and `"conditional"` (with `"then": "opt_in" | "hard"` and `"when"` matching trusted runtime facts: `any_tier_offered`, `all_tiers_offered`, `provider_lists_model`, `provider_lists_name_part`, `setting_equals` for `antigravity_claude_enabled`, and `any_of`). Supported `availability` modes: `"always"`, `"provider_listed_exact"`, `"agy_name_part"` (Google only, matching a name segment like `"titanium"`), and `"setting"` (`"setting": "antigravity_claude_enabled"` for Google Claude tiers). Supported `effort` levels follow `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `persistent`, with `source`: `"static"`, `"provider_catalog"`, `"claude_initialize"`, or `"agy_suffixes"`, optional `live: true` on Claude, and optional `clamp_overrides`.
+Supported `legacy` values: `"none"`, `"opt_in"` (shown only with **Show legacy models** enabled), `"hard"` (always hidden from choosers while keeping saved seats readable), or a conditional object `{ "mode": "conditional", "then": "opt_in" | "hard", "when": { ... } }` matching trusted runtime facts (`any_tier_offered`, `all_tiers_offered`, `provider_lists_model`, `provider_lists_name_part`, `setting_equals` as `{ "key": "antigravity_claude_enabled", "value": true | false }`, and `any_of`). Supported `availability` modes: `"always"`, `"provider_listed"` (with `"match": "exact"` by default, or `"match": "agy_name_part"` with `"name_part"` on Google, such as `"titanium"`), and `"setting"` (`"setting": "antigravity_claude_enabled"` for Google Claude tiers). Supported `effort` levels follow `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `persistent`, with `source`: `"static"`, `"provider_catalog"`, `"claude_initialize"`, or `"agy_suffixes"`, optional `live: true` on Claude, and optional `clamp_overrides`.
 
 ## Choose a harness and a model
 
