@@ -1,7 +1,7 @@
 //! Inbound reconciliation below the authenticated copy adapter. The adapter
 //! must supply a *locally* verified direct acceptance and recomputed digest.
 //! Nothing in ordinary poll JSON is proof. No capability is advertised here.
-use super::{incoming, kick, lockdown, Part};
+use super::{cancels::CancelOrigin, incoming, kick, lockdown, Part};
 use crate::{domain::orginbox, engine::Engine};
 use anyhow::{ensure, Result};
 use serde_json::Value;
@@ -104,6 +104,22 @@ pub(super) async fn accept(
     let tx = c.transaction().await?;
     orginbox::admit(&tx, &[org]).await?;
     let ack = Some(mid.to_owned());
+    // Only news for this authenticated identity and this instance can
+    // precede its copy. The legacy slot-only ring has no authority here.
+    let origin = CancelOrigin {
+        instance: v.instance,
+        recipient: v.recipient_owner.into(),
+    };
+    if tx
+        .query_one(
+            "SELECT coalesce((net->'cancel_seen_routes'->$2) ? $3,false) FROM ot.orgs WHERE id=$1",
+            &[&org, &hub, &origin.marker(mid)],
+        )
+        .await?
+        .get::<_, bool>(0)
+    {
+        return Ok(ack);
+    }
     match lockdown::admit(&*tx, org, hub, from).await? {
         lockdown::Admission::Deliver => {}
         lockdown::Admission::Drop => {
@@ -125,16 +141,6 @@ pub(super) async fn accept(
             crate::changes::notify_id(e, org, vec![crate::changes::Change::OrgInbox]);
             return Ok(ack);
         }
-    }
-    if tx
-        .query_one(
-            "SELECT coalesce((net->'cancel_seen'->$2) ? $3,false) FROM ot.orgs WHERE id=$1",
-            &[&org, &hub, &mid],
-        )
-        .await?
-        .get::<_, bool>(0)
-    {
-        return Ok(ack);
     }
     let thread_ref = m["thread_ref"].as_str();
     let incarnation = match m["thread"].as_str() {
@@ -451,31 +457,31 @@ pub(crate) async fn cancel(
     slug: &str,
     hub: &str,
     mid: &str,
+    origin: Option<&CancelOrigin>,
     replaced: &mut Vec<String>,
 ) -> Result<Option<String>> {
-    let Some(row) = tx
+    let record = tx
         .query_opt(
-            "SELECT m.anchor, m.published_at IS NOT NULL, m.read_at IS NOT NULL, m.to_owner,
-                h.address, h.instance
+            "SELECT m.anchor, m.published_at IS NOT NULL, m.read_at IS NOT NULL, m.to_owner, h.instance
          FROM ot.net_received m LEFT JOIN ot.net_received_holders h
            ON (h.org_id,h.net_id,h.hub)=(m.org_id,m.net_id,$3)
          WHERE m.org_id=$1 AND m.net_id=$2",
             &[&org, &mid, &hub],
         )
-        .await?
+        .await?;
+    // Record pre-arrival evidence under the same admission lock as accept.
+    // Legacy cancellations can still withdraw legacy mail, never a holder.
+    let Some(origin) = origin else {
+        return Ok(record.is_none().then(|| hub.into()));
+    };
+    let Some(row) = record
+        .as_ref()
+        .filter(|r| r.get::<_, Option<uuid::Uuid>>(4).is_some())
     else {
-        return Ok(Some(hub.into()));
+        super::cancels::remember(tx, org, hub, "cancel_seen_routes", &origin.marker(mid)).await?;
+        return Ok(record.is_none().then(|| hub.into()));
     };
-    // A hub slot may be reused. Neither its replacement nor an unrelated
-    // route can retract an old copy by supplying the same bare message ID.
-    let Some(address) = row.get::<_, Option<String>>(4) else {
-        return Ok(None);
-    };
-    let parts = e.net.parts.load_full();
-    let Some(part) = parts.iter().find(|p| p.org_id == org) else {
-        return Ok(None);
-    };
-    if owner(part) != row.get::<_, &str>(3) || !active(e, part, hub, &address, row.get(5)) {
+    if origin.recipient != row.get::<_, &str>(3) || origin.instance != row.get::<_, uuid::Uuid>(4) {
         return Ok(None);
     }
     let anchor: String = row.get(0);
@@ -550,8 +556,7 @@ pub(crate) async fn claim_batch(
  WHERE m.org_id=$1 AND m.net_id=ANY($2)",&[&org,&ids]).await?;
     let part = super::part_for_org(e, org).await;
     let mut decisions = HashMap::new();
-    let mut tracked = HashSet::new();
-    let mut eligible = Vec::new();
+    let mut tracked = HashMap::new();
     let mut anchors = HashMap::new();
     let wanted: HashSet<_> = items.iter().cloned().collect();
     for row in rows {
@@ -563,28 +568,33 @@ pub(crate) async fn claim_batch(
         }
         let hub: String = row.get(3);
         anchors.insert(mid.clone(), anchor);
-        tracked.insert((mid.clone(), hub.clone()));
         if !row.get::<_, bool>(6)
             && !row.get::<_, bool>(7)
             && part.as_ref().is_some_and(|p| {
                 owner(p) == row.get::<_, &str>(2) && active(e, p, &hub, row.get(4), row.get(5))
             })
         {
-            eligible.push((mid, hub));
+            tracked.insert(
+                (mid, hub),
+                CancelOrigin {
+                    instance: row.get(5),
+                    recipient: row.get(2),
+                },
+            );
         }
     }
     items.retain(|(mid, _)| !decisions.contains_key(mid));
-    items.extend(eligible);
+    items.extend(tracked.keys().cloned());
     let outcomes = cancels::claim_reads(e, org, &items, part, &tracked).await;
     if decisions.is_empty() {
         return Ok((outcomes, decisions));
     }
-    for (mid, hub) in &tracked {
-        let outcome = outcomes.get(&(mid.clone(), hub.clone()));
-        if outcome == Some(&ClaimOutcome::Cancelled)
-            || cancels::has_local_cancel_news(e, org, hub, mid).await
-        {
-            orginbox::cancel_inbound(e, org, hub, mid).await?;
+    // Poll cancellations already commit on the exact holder under admit,
+    // even if they raced the read. Never reinterpret the legacy ID cache.
+    for (key, origin) in &tracked {
+        if outcomes.get(key) == Some(&ClaimOutcome::Cancelled) {
+            let (mid, hub) = key;
+            orginbox::cancel_inbound_from(e, org, hub, mid, Some(origin)).await?;
         }
     }
     // Never keep a DB transaction open across a hub request. A concurrent

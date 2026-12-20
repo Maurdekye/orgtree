@@ -48,7 +48,7 @@ pub(crate) async fn claim_reads(
     org_id: i64,
     items: &[(String, String)],
     part: Option<Part>,
-    tracked: &HashSet<(String, String)>,
+    tracked: &HashMap<(String, String), CancelOrigin>,
 ) -> HashMap<(String, String), ClaimOutcome> {
     let mut by_hub: HashMap<String, Vec<String>> = HashMap::new();
     let mut seen: HashSet<(String, String)> = HashSet::new();
@@ -144,7 +144,7 @@ pub(crate) async fn claim_reads(
                                 Some("read" | "already_read") => ClaimOutcome::Claimed,
                                 Some("cancelled") => ClaimOutcome::Cancelled,
                                 Some("not_found") => ClaimOutcome::NotFound,
-                                _ if tracked.contains(&(mid.into(), hid.clone())) => ClaimOutcome::Unreachable,
+                                _ if tracked.contains_key(&(mid.into(), hid.clone())) => ClaimOutcome::Unreachable,
                                 _ => ClaimOutcome::Claimed,
                             };
                             per_id.insert(mid.to_string(), outcome);
@@ -153,7 +153,7 @@ pub(crate) async fn claim_reads(
                         // Older hub (pre-schema 25) answered 2xx without per-id `results`.
                         let recorded = body.get("recorded").and_then(Value::as_u64).unwrap_or(1);
                         for mid in &mids {
-                            let outcome = if tracked.contains(&(mid.clone(), hid.clone())) {
+                            let outcome = if tracked.contains_key(&(mid.clone(), hid.clone())) {
                                 ClaimOutcome::Unreachable
                             } else if recorded == 0
                                 && has_local_cancel_news(engine, org_id, &hid, mid).await
@@ -230,6 +230,29 @@ pub(crate) struct SentCancel {
     pub org_id: i64,
     pub hub_id: String,
     pub net_slug: String,
+    pub origin: Option<CancelOrigin>,
+}
+
+/// The owner and hub *when the request was made*. Never rebuild this from
+/// a slot at reply time. A legacy hub may have no instance identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CancelOrigin {
+    pub instance: uuid::Uuid,
+    pub recipient: String,
+}
+
+impl CancelOrigin {
+    #[nolog]
+    fn observe(engine: &Engine, p: &Part, hub: &str) -> Option<Self> {
+        let instance = engine.net.presence.hub_id_read(p.org_id, hub)?.parse().ok()?;
+        Some(Self { instance, recipient: super::receiver::owner(p) })
+    }
+
+    #[nolog]
+    pub(super) fn marker(&self, mid: &str) -> String {
+        // The UUID and the owner digest have fixed width.
+        format!("{}:{}:{mid}", self.instance, self.recipient)
+    }
 }
 
 /// A hub cancel-log cursor: digits (at most 18 chars) or empty to bootstrap at head.
@@ -308,6 +331,7 @@ pub(crate) async fn attach_poll(
             org_id: p.org_id,
             hub_id: hid.clone(),
             net_slug: p.net_slug.clone(),
+            origin: CancelOrigin::observe(engine, p, hid),
         });
     }
 
@@ -334,15 +358,26 @@ pub(crate) async fn note_local_cancel(engine: &Engine, org_id: i64, hub_id: &str
         .pin()
         .insert((org_id, hub_id.to_string(), net_id.to_string()));
     if let Ok(c) = engine.db.get().await {
-        if let Err(e) = c
-            .execute(
+        if let Err(e) = remember(&**c, org_id, hub_id, "cancel_seen", net_id).await {
+            tracing::warn!(org_id, hub = %hub_id, net_id = %net_id, error = %format!("{e:#}"), "local cancel news could not be persisted");
+        }
+    }
+}
+
+/// The legacy and scoped pre-arrival rings have independent 2,048-entry
+/// budgets. A verified holder's permanent cancellation lives on its own row.
+#[nolog]
+pub(super) async fn remember<C: tokio_postgres::GenericClient + Sync>(
+    c: &C, org_id: i64, hub_id: &str, ring: &str, entry: &str,
+) -> anyhow::Result<()> {
+    c.execute(
                 "UPDATE ot.orgs
                     SET net = jsonb_set(
-                        CASE WHEN jsonb_typeof(coalesce(net, '{}'::jsonb)->'cancel_seen') = 'object'
+                        CASE WHEN jsonb_typeof(coalesce(net, '{}'::jsonb)->$4::text) = 'object'
                              THEN coalesce(net, '{}'::jsonb)
-                             ELSE jsonb_set(coalesce(net, '{}'::jsonb), '{cancel_seen}', '{}'::jsonb, true)
+                             ELSE jsonb_set(coalesce(net, '{}'::jsonb), ARRAY[$4::text], '{}'::jsonb, true)
                         END,
-                        ARRAY['cancel_seen', $2::text],
+                        ARRAY[$4::text, $2::text],
                         (
                             SELECT coalesce(jsonb_agg(elem ORDER BY ord), '[]'::jsonb)
                               FROM (
@@ -350,8 +385,8 @@ pub(crate) async fn note_local_cancel(engine: &Engine, org_id: i64, hub_id: &str
                                   FROM (
                                     SELECT elem, ord
                                       FROM jsonb_array_elements_text(
-                                          CASE WHEN jsonb_typeof(coalesce(net, '{}'::jsonb)->'cancel_seen'->$2) = 'array'
-                                               THEN coalesce(net, '{}'::jsonb)->'cancel_seen'->$2
+                                          CASE WHEN jsonb_typeof(coalesce(net, '{}'::jsonb)->$4::text->$2) = 'array'
+                                               THEN coalesce(net, '{}'::jsonb)->$4::text->$2
                                                ELSE '[]'::jsonb
                                           END
                                       ) WITH ORDINALITY AS t(elem, ord)
@@ -366,13 +401,10 @@ pub(crate) async fn note_local_cancel(engine: &Engine, org_id: i64, hub_id: &str
                         true
                     )
                   WHERE id = $1",
-                &[&org_id, &hub_id, &net_id],
+                &[&org_id, &hub_id, &entry, &ring],
             )
-            .await
-        {
-            tracing::warn!(org_id, hub = %hub_id, net_id = %net_id, error = %format!("{e:#}"), "local cancel news could not be persisted");
-        }
-    }
+            .await?;
+    Ok(())
 }
 
 /// True when Orgtree already holds local cancel news (in memory or persisted
@@ -420,6 +452,16 @@ pub(crate) async fn heard(
         let Some(entry) = cancels_obj.get(&sc.net_slug) else {
             continue;
         };
+        // A late page may not advance a replacement's cursor or write into
+        // its legacy ring. A fresh poll on the original can fetch it again.
+        if let Some(origin) = &sc.origin {
+            if !engine.net.parts.load().iter().any(|p| {
+                p.org_id == sc.org_id && p.net_slug == sc.net_slug && p.registered.contains(&sc.hub_id)
+                    && CancelOrigin::observe(engine, p, &sc.hub_id).as_ref() == Some(origin)
+            }) {
+                continue;
+            }
+        }
         if entry["more"].as_bool() == Some(true) {
             more = true;
         }
@@ -429,7 +471,7 @@ pub(crate) async fn heard(
                 continue;
             }
             note_local_cancel(engine, sc.org_id, &sc.hub_id, id).await;
-            if let Err(e) = crate::domain::orginbox::cancel_inbound(engine, sc.org_id, &sc.hub_id, id).await {
+            if let Err(e) = crate::domain::orginbox::cancel_inbound_from(engine, sc.org_id, &sc.hub_id, id, sc.origin.as_ref()).await {
                 tracing::warn!(org_id = sc.org_id, hub = %sc.hub_id, net_id = %id, error = %format!("{e:#}"), "inbound cancel could not be applied");
                 all_ok = false;
             }

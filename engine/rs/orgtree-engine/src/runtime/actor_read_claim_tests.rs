@@ -463,6 +463,7 @@ async fn red_hub_unreachable_delivers_after_3s_logs_limit_and_retries_late_read(
         }
     });
     let sent_cancel = vec![crate::net::cancels::SentCancel {
+        origin: None,
         org_id: w.org,
         hub_id: "h1".into(),
         net_slug: hub_fx::RECIPIENT_SLUG.into(),
@@ -785,6 +786,7 @@ async fn red_not_found_with_local_cancel_news_is_not_approved() {
         }
     });
     let sent = vec![crate::net::cancels::SentCancel {
+        origin: None,
         org_id: w.org,
         hub_id: "h1".into(),
         net_slug: hub_fx::RECIPIENT_SLUG.into(),

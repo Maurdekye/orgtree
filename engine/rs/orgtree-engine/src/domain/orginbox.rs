@@ -1417,13 +1417,20 @@ pub(crate) async fn deliver_inbound_maybe_staged(engine: &Arc<Engine>, org_id:i6
 /// clears any owed `"delivered"` receipt.
 #[logged]
 pub(crate) async fn cancel_inbound(engine: &Engine, org_id: i64, hub: &str, net_id: &str) -> Result<bool> {
+    cancel_inbound_from(engine, org_id, hub, net_id, None).await
+}
+
+/// Direct poll or read-claim evidence is scoped at request time.
+#[nolog]
+pub(crate) async fn cancel_inbound_from(engine: &Engine, org_id: i64, hub: &str, net_id: &str,
+    origin: Option<&crate::net::cancels::CancelOrigin>) -> Result<bool> {
     let Some(org) = engine.orgs.by_id(org_id) else { return Ok(false) };
     let mut client = engine.db.get().await?;
     let tx = client.transaction().await?;
     admit(&tx, &[org_id]).await?;
 
     let mut staged_ids = Vec::new();
-    let Some(anchor) = crate::net::receiver::cancel(engine, &tx, org_id, &org.slug, hub, net_id, &mut staged_ids).await? else {
+    let Some(anchor) = crate::net::receiver::cancel(engine, &tx, org_id, &org.slug, hub, net_id, origin, &mut staged_ids).await? else {
         tx.commit().await?;
         drop(client);
         clean_cancelled_stages(engine, &org.slug, &staged_ids).await;

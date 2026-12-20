@@ -327,9 +327,7 @@ async fn attachment_fails_closed_and_surviving_holder_uses_own_locator() {
             }
             inject(&w, i, &m).await.unwrap();
         }
-        crate::domain::orginbox::cancel_inbound(&w.engine, w.org, "h1", mid)
-            .await
-            .unwrap();
+        cancel_news(&w, &cancel_request(&w).await, &[mid]).await;
         if mid == "good" {
             publish(&w).await;
             assert_eq!(count(&w, mid).await, (1, 1));
@@ -447,9 +445,7 @@ async fn failed_receipt_retries_only_on_the_original_instance() {
             Some(id)
         );
         if id != UUIDS[0] {
-            crate::domain::orginbox::cancel_inbound(&w.engine, w.org, "h1", mid)
-                .await
-                .unwrap();
+            cancel_news(&w, &cancel_request(&w).await, &[mid]).await;
         }
         flush_receipts_for_test(&w.engine, &w.part).await;
         assert_eq!(sent(&h[0], mid, "delivered"), usize::from(id == UUIDS[0]));
@@ -499,9 +495,7 @@ async fn same_id_in_two_orgs_keeps_custody_and_cancellation_separate() {
     publish(&w).await;
     assert_eq!(count(&w, mid).await, (1, 0));
     assert!(w.front_rx.try_recv().is_err());
-    crate::domain::orginbox::cancel_inbound(&w.engine, w.org, "h1", mid)
-        .await
-        .unwrap();
+    cancel_news(&w, &cancel_request(&w).await, &[mid]).await;
     assert_eq!(count(&w, mid).await, (0, 0));
     w.org = a.org_id;
     assert_eq!(count(&w, mid).await, (1, 1));
@@ -615,6 +609,16 @@ async fn review_delayed_cancel_reply_keeps_poll_identity() {
     replace_uuid(&w, &h[0], UUIDS[0]).await;
     cancel_news(&w, &sent, &[mid]).await;
     assert_eq!(count(&w, mid).await, (1, 1));
+    assert!(!cancels::has_local_cancel_news(&w.engine, w.org, "h1", mid).await);
+    assert!(w
+        .c
+        .query_one(
+            "SELECT (net->'cancel_cursors'->>'h1') IS DISTINCT FROM '7' FROM ot.orgs WHERE id=$1",
+            &[&w.org]
+        )
+        .await
+        .unwrap()
+        .get::<_, bool>(0));
 }
 
 #[tokio::test]
