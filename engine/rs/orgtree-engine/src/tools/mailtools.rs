@@ -986,6 +986,9 @@ pub(super) fn mail_chunk(body: &str, index: usize) -> Result<Value> {
 #[logged]
 pub async fn inbox(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Result<Done> {
     let action = need_str(args, "action")?;
+    if matches!(action, "pending_list" | "pending_read" | "pending_cancel") {
+        return Box::pin(super::pending_queue::run(engine, caller, args)).await;
+    }
     if matches!(action,"pull"|"settings"|"configure") || args.get("org_inbox").is_some() {
         return super::org_inbox::read(engine,caller,args).await;
     }
@@ -1069,7 +1072,7 @@ pub async fn inbox(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Resul
     // are validated BEFORE any synchronous hub read claim: rejected requests and
     // `deferred_ids` must never stamp `read_at` on the hub.
     let rows = client.query("SELECT uid, sender, kind, state, created_at, body, attachments, coalesce(recipient_agent_id = $1, false), recipient_name, reply_to, replies, extra->'one_time', extra->>'hub_thread', COALESCE(extra->>'org_inbox_source', extra->'org_inbox'->>'uid'), id, net_id, net_hub, COALESCE(extra->>'hub_read_claimed' = 'true', false)
-          FROM ot.mail WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL) OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb)) AND uid = ANY($2) AND (recipient_agent_id = $1 OR sender_agent_id = $1)
+          FROM ot.mail WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL) OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb)) AND uid = ANY($2) AND ((recipient_agent_id = $1 AND state <> 'retracted') OR sender_agent_id = $1)
         UNION ALL
         SELECT o.uid, coalesce(o.by_name, 'user'), o.kind, coalesce(o.state, 'queued'), o.at, o.body, o.attachments, false, o.peer, o.reply_to, o.replies, NULL::jsonb, o.hub_thread, o.uid, NULL::bigint, NULL::text, NULL::text, false
           FROM ot.org_inbox o JOIN ot.agents a ON a.id = $1
@@ -1218,6 +1221,22 @@ pub async fn inbox(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Resul
     }
     let shown_ids:Vec<String>=items.iter().filter_map(|m|m["id"].as_str().map(str::to_string)).collect();
     let read=mail::read_held(engine,&client,me.id,&shown_ids).await?;
+    // A cancellation can win after the initial SELECT, including while
+    // awaiting a hub claim. Never hand a stale prepared body to its recipient.
+    if items.iter().any(|m| m["direction"] == "received" && m["state"] == "pending"
+        && !read.iter().any(|id| m["id"] == id.as_str())) {
+        let gone = client.query(
+            "SELECT uid FROM ot.mail WHERE recipient_agent_id=$1 AND uid=ANY($2) AND state='retracted'",
+            &[&me.id, &shown_ids],
+        ).await?;
+        items.retain(|m| {
+            if m["direction"] == "received" && gone.iter().any(|r| m["id"] == r.get::<_, &str>(0)) {
+                missing.push(m["id"].as_str().unwrap().to_owned());
+                return false;
+            }
+            true
+        });
+    }
     for item in &mut items {
         if item["id"].as_str().is_some_and(|id|read.iter().any(|r|r==id)) {
             item["state"]=json!("read"); item["will_redeliver"]=json!(false);

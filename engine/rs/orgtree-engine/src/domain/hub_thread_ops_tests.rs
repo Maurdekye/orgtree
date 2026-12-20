@@ -2535,7 +2535,7 @@ async fn thread_pictures_enforce_permissions_turnover_tombstone_and_cache_invali
 #[ignore = "requires an isolated orginbox_queue_fixture database"]
 #[nolog]
 async fn descendant_queue_actions_through_inbox() {
-    faked(vec![], async {
+    faked(vec![], Box::pin(async {
         let w = world().await;
         w.run(&Actor::User, json!({"action":"create","peer":PEER,"thread":"auth-fix","agent":"kid"})).await.unwrap();
         w.known("13", "auth-fix", true, 1).await;
@@ -2560,7 +2560,7 @@ async fn descendant_queue_actions_through_inbox() {
         };
         let uid: String = w.c.query_one("SELECT uid FROM ot.mail WHERE recipient_agent_id=$1 AND net_id='intended'", &[&w.kid]).await.unwrap().get(0);
         let call = async |caller: &crate::runtime::Caller, args: Value| {
-            crate::tools::call_tool(&w.e, caller, "orgtree_inbox", &args, None).await
+            Box::pin(crate::tools::call_tool(&w.e, caller, "orgtree_inbox", &args, None)).await
         };
         let ok = async |args: Value| {
             let (success,out) = call(&boss,args).await;
@@ -2642,5 +2642,5 @@ async fn descendant_queue_actions_through_inbox() {
             assert_eq!(detail["reader"],w.boss);
             assert!(!detail.to_string().contains("body") && !detail.to_string().contains("private"));
         }
-    }).await;
+    })).await;
 }

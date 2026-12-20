@@ -7,6 +7,7 @@ pub(crate) mod compaction;
 pub mod defs;
 pub mod usermcp;
 mod mailtools;
+mod pending_queue;
 mod mailbatch;
 mod project_inbox;
 mod org_inbox;
