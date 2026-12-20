@@ -30,9 +30,9 @@ struct Outcome {
 /// A Muse session lives in its login's own data root, so a seat moved off a
 /// Muse login starts a new one too.
 #[logged]
-fn session_boundary(removed_provider: &str, tier: &str, session_provider: Option<&str>) -> bool {
+fn session_boundary(cat: &catalog::Catalog, removed_provider: &str, tier: &str, session_provider: Option<&str>) -> bool {
     matches!(removed_provider, "openai" | "google" | "muse")
-        || matches!(catalog::provider_of(tier), "openai" | "google" | "muse")
+        || matches!(cat.provider_of(tier), "openai" | "google" | "muse")
         || matches!(session_provider, Some("openai" | "muse"))
 }
 
@@ -43,11 +43,11 @@ fn thaw_on_rebind(frozen: &Value) -> bool {
 }
 
 #[logged]
-fn rebound_queue(queue: &Value, id: &str, primary: &str, model_switch: bool) -> Value {
+fn rebound_queue(cat: &catalog::Catalog, queue: &Value, id: &str, primary: &str, model_switch: bool) -> Value {
     let mut next = queue.clone();
     if next["account"].as_str() != Some(id) { return next; }
     if model_switch {
-        let provider = catalog::provider_of(next["tier"].as_str().unwrap_or(""));
+        let provider = cat.provider_of(next["tier"].as_str().unwrap_or(""));
         if provider == catalog::OPENROUTER {
             if let Some(o) = next.as_object_mut() { o.remove("account"); }
         } else {
@@ -102,7 +102,7 @@ fn muse_target(engine: &Engine, org_slug: &str, tier: &str, version: Option<&str
     Err(format!(
         "no Muse login this org may use can run {} now: the user's own login cannot ({}), no other subscription login \
          offers it and passes every check, and a removal never moves an agent onto an API key",
-        catalog::model_for(tier, version),
+        engine.catalog.model_for(tier, version),
         own.trim_end_matches("; nothing changed")
     ))
 }
@@ -248,9 +248,9 @@ async fn remove_once(engine: &Arc<Engine>, id: &str, provider: &str, config_dir:
             let ps = r.get::<_, Option<Value>>(7).unwrap_or(Value::Null);
             let frozen = r.get::<_, Option<Value>>(8).unwrap_or(Value::Null);
             let live = state == "live";
-            let boundary = live && bound && session_boundary(provider, &tier, r.get::<_, Option<String>>(11).as_deref());
+            let boundary = live && bound && session_boundary(&engine.catalog, provider, &tier, r.get::<_, Option<String>>(11).as_deref());
             if live && bound {
-                if catalog::provider_of(&tier) != provider {
+                if engine.catalog.provider_of(&tier) != provider {
                     refuse!(Conflict, "{name} cannot move to {primary}: its tier belongs to another provider");
                 }
                 let busy = r.get::<_, bool>(9)
@@ -281,7 +281,7 @@ async fn remove_once(engine: &Arc<Engine>, id: &str, provider: &str, config_dir:
                 // a queued account move runs the tier the seat will run when
                 // it lands (a queued switch's, as the account op judges it);
                 // with no login to take it, it is dropped
-                let lands = ps["tier"].as_str().filter(|t| catalog::is_muse(t)).unwrap_or(&tier).to_string();
+                let lands = ps["tier"].as_str().filter(|t| engine.catalog.is_muse(t)).unwrap_or(&tier).to_string();
                 let next_pa = match pa["account"].as_str() == Some(id) {
                     true => match to(&lands) {
                         Ok(login) => requeue(&pa, Some(login.unwrap_or_else(|| primary.clone()))),
@@ -292,13 +292,13 @@ async fn remove_once(engine: &Arc<Engine>, id: &str, provider: &str, config_dir:
                 // a queued switch naming it names the first login that offers
                 // its model, else none: it lands where the seat is, judged
                 // there as any switch is
-                let next_ps = match (ps["account"].as_str() == Some(id), ps["tier"].as_str().filter(|t| catalog::is_muse(t))) {
+                let next_ps = match (ps["account"].as_str() == Some(id), ps["tier"].as_str().filter(|t| engine.catalog.is_muse(t))) {
                     (true, Some(t)) => requeue(&ps, to(t).ok().map(|login| login.unwrap_or_else(|| primary.clone()))),
-                    _ => rebound_queue(&ps, id, &primary, true),
+                    _ => rebound_queue(&engine.catalog, &ps, id, &primary, true),
                 };
                 (binding, next_pa, next_ps, stranded)
             } else {
-                (None, rebound_queue(&pa, id, &primary, false), rebound_queue(&ps, id, &primary, true), None)
+                (None, rebound_queue(&engine.catalog, &pa, id, &primary, false), rebound_queue(&engine.catalog, &ps, id, &primary, true), None)
             };
             // no login can run a live seat: its freeze says why and replaces
             // any it had (keeping the request that one held), since waiting
@@ -502,7 +502,7 @@ async fn remove_key_once(engine: &Arc<Engine>, id: &str) -> Result<(Outcome, Vec
                 None
             };
             let boundary = live && billed && target.is_some()
-                && session_boundary(catalog::OPENROUTER, &tier, r.get::<_, Option<String>>(11).as_deref());
+                && session_boundary(&engine.catalog, catalog::OPENROUTER, &tier, r.get::<_, Option<String>>(11).as_deref());
             if boundary {
                 let busy = r.get::<_, bool>(9)
                     || engine.agents.get(aid).map(|h| h.view.load()["busy"].as_bool() == Some(true)).unwrap_or(false)

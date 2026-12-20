@@ -494,6 +494,7 @@ async fn insert_agents(
     removed: &HashSet<String>,
 ) -> Result<HashMap<String, i64>> {
     let tiers = src.doc.get("tiers").cloned().unwrap_or(Value::Null);
+    let catalog = catalog::load_from_data_root(&cfg.data_root);
     let scratch_root = cfg.scratch_root(&src.slug);
     let mut ids: HashMap<String, i64> = HashMap::new();
     let mut parents: Vec<(i64, String)> = Vec::new();
@@ -503,7 +504,7 @@ async fn insert_agents(
             continue;
         }
         let tier = s(n, "model").unwrap_or_else(|| "sonnet".into());
-        let provider = catalog::provider_of(&tier);
+        let provider = catalog.provider_of(&tier);
         let (session, account) = match provider {
             catalog::OPENAI => (s(n, "codex_thread"), s(n, "codex_account").or_else(|| s(n, "account"))),
             catalog::GOOGLE => (s(n, "antigravity_conversation"), s(n, "antigravity_account").or_else(|| s(n, "account"))),
@@ -512,7 +513,7 @@ async fn insert_agents(
         let account = account.filter(|a| !removed.contains(a));
         let pending_switch = obj(n, "pending_switch")
             .filter(|p| !p["account"].as_str().map(|a| removed.contains(a)).unwrap_or(false));
-        let seat = f(&tiers, &tier).unwrap_or_else(|| catalog::seat_price(&tier));
+        let seat = f(&tiers, &tier).unwrap_or_else(|| catalog.seat_price(&tier));
         let scope = normalize_scope(n.get("scope"));
         let status = |k: &str| -> Option<Value> {
             let st = n.get(k).filter(|v| v.is_object())?;

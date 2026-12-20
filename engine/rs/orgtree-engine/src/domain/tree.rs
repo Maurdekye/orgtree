@@ -16,6 +16,7 @@ pub struct TreeCtx<'a> {
     pub org_settings: &'a Value,
     pub now: DateTime<Utc>,
     pub accounts: &'a crate::accounts::AccountsView,
+    pub catalog: &'a catalog::Catalog,
     /// Native continuations eligible in the published settings/auth/usage snapshots.
     pub continue_primaries: &'a std::collections::HashSet<String>,
     /// every Muse login's catalog as last read: a frozen Muse seat's choices
@@ -180,7 +181,7 @@ pub fn agent_body(raw: &Value, effective: &Value, parent_key: Option<i64>, ctx: 
     o.insert("ord".into(), raw["id"].clone());
     o.insert("title".into(), raw["title"].clone());
     o.insert("tier".into(), json!(tier));
-    o.insert("model_id".into(), json!(catalog::model_for(tier, model_version)));
+    o.insert("model_id".into(), json!(ctx.catalog.model_for(tier, model_version)));
     if let Some(acc) = account {
         o.insert("account".into(), json!(acc));
         if let Some(info) = ctx.accounts.get(acc) {
@@ -213,7 +214,7 @@ pub fn agent_body(raw: &Value, effective: &Value, parent_key: Option<i64>, ctx: 
         .get("context_window")
         .filter(|v| !v.is_null())
         .cloned()
-        .or_else(|| catalog::tier(tier).and_then(|t| t.context).map(|c| json!(c)))
+        .or_else(|| ctx.catalog.tier(tier).and_then(|t| t.context).map(|c| json!(c)))
         .unwrap_or(Value::Null);
     o.insert("context_window".into(), ctxw);
     o.insert("charter".into(), raw.get("charter").cloned().unwrap_or(Value::Null));
@@ -244,13 +245,13 @@ pub fn agent_body(raw: &Value, effective: &Value, parent_key: Option<i64>, ctx: 
         let mut choices = ctx.accounts.continue_candidates(tier, account, ctx.org_slug);
         let already_native = account.is_none() || account.and_then(|a| ctx.accounts.get(a)).is_some_and(|a| a.ambient);
         if !already_native && ctx.continue_primaries.contains(tier) {
-            choices.push(crate::org_accounts::primary(catalog::provider_of(tier)));
+            choices.push(crate::org_accounts::primary(ctx.catalog.provider_of(tier)));
         }
         // a Muse seat is offered no login whose own catalog lacks its exact
         // model, pinned version included (never another login's entitlement;
         // one not read yet stays a choice: continue-on reads it, then decides)
-        if catalog::is_muse(tier) {
-            let model = catalog::model_for(tier, model_version);
+        if ctx.catalog.is_muse(tier) {
+            let model = ctx.catalog.model_for(tier, model_version);
             choices.retain(|id| {
                 let login = match crate::accounts::choice(Some(id)) {
                     crate::accounts::Choice::Account(a) => ctx.accounts.get(&a),
@@ -261,7 +262,7 @@ pub fn agent_body(raw: &Value, effective: &Value, parent_key: Option<i64>, ctx: 
         }
         // a conditional Claude tier (Mythos) likewise: never a login whose own list lacks it; one not read
         // yet stays a choice, and continue-on judges it then
-        if catalog::claude_conditional(tier) {
+        if ctx.catalog.claude_conditional(tier) {
             choices.retain(|id| {
                 let login = match crate::accounts::choice(Some(id)) {
                     crate::accounts::Choice::Account(a) => ctx.accounts.get(&a),
@@ -330,7 +331,7 @@ pub fn agent_body(raw: &Value, effective: &Value, parent_key: Option<i64>, ctx: 
         o.insert("last_error".into(), Value::Null);
     }
     // an idle agent (no actor running) forecasts from its last cache receipt
-    if let Some(f) = stored_forecast(raw, ctx.now, cc_occ) {
+    if let Some(f) = stored_forecast_in(ctx.catalog, raw, ctx.now, cc_occ) {
         o.insert("cache_forecast".into(), f);
     }
     // a secondary account wears its card whether or not a turn is running
@@ -394,11 +395,11 @@ fn project_fields(o: &mut Map<String, Value>) {
 /// desk decays it on time itself), expired after. The prompt-prefix check
 /// needs the agent's actor and is made when one runs.
 #[nolog]
-pub fn stored_forecast(raw: &Value, now: DateTime<Utc>, threshold: Option<f64>) -> Option<Value> {
+pub fn stored_forecast_in(cat: &catalog::Catalog, raw: &Value, now: DateTime<Utc>, threshold: Option<f64>) -> Option<Value> {
     let action = cold_turn_action(
         threshold,
         raw["occupancy"].as_i64(),
-        raw["context_window"].as_i64().or_else(|| catalog::tier(raw["tier"].as_str().unwrap_or("")).and_then(|t| t.context).map(i64::from)),
+        raw["context_window"].as_i64().or_else(|| cat.tier(raw["tier"].as_str().unwrap_or("")).and_then(|t| t.context).map(i64::from)),
         !raw["occupancy_est"].as_bool().unwrap_or(true) && !raw["compacted_unrun"].as_bool().unwrap_or(false),
         raw["state"] == "live" && raw["frozen"].is_null() && raw["halt"].is_null()
             && !raw["limit_locked"].as_bool().unwrap_or(false),

@@ -39,8 +39,9 @@ pub struct CliStatus {
     pub kind: Option<String>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct State {
+    pub catalog: Arc<catalog::Catalog>,
     pub claude: CliStatus,
     pub codex: CliStatus,
     pub agy: CliStatus,
@@ -65,6 +66,30 @@ pub struct State {
     /// provider that reads as signed out has not been checked yet: staffing
     /// surfaces say "checking sign-ins" rather than "not signed in".
     pub probed: bool,
+}
+
+impl Default for State {
+    #[nolog]
+    fn default() -> Self {
+        Self {
+            catalog: catalog::shipped_arc(),
+            claude: Default::default(),
+            codex: Default::default(),
+            agy: Default::default(),
+            agy_signed_out: None,
+            openrouter: Vec::new(),
+            agy_models: Vec::new(),
+            agy_model_principal: None,
+            codex_efforts: Default::default(),
+            codex_fast_modes: Default::default(),
+            codex_efforts_error: None,
+            muse: Default::default(),
+            opencode: Default::default(),
+            muse_probe: None,
+            muse_error: None,
+            probed: false,
+        }
+    }
 }
 
 /// The last Muse metadata read and when it was taken.
@@ -140,6 +165,13 @@ pub enum MuseOffer {
 
 #[logged]
 impl Providers {
+    #[nolog]
+    pub fn with_catalog(catalog: Arc<catalog::Catalog>) -> Self {
+        let mut p = Self::default();
+        p.state = ArcSwap::from_pointee(State { catalog, ..State::default() });
+        p
+    }
+
     pub fn openrouter_tiers(&self) -> Vec<(String, f64, String)> {
         self.state.load().openrouter.iter().map(|(t, s, m, _, _, _, _)| (t.clone(), *s, m.clone())).collect()
     }
@@ -885,9 +917,9 @@ pub fn claude_login_key(account: Option<&crate::accounts::AccountInfo>) -> Strin
 #[nolog]
 pub fn claude_login_seen(engine: &Engine, key: &str, answer: &Value) {
     let Some(models) = claude_models::parse(answer) else { return };
-    let offers = |m: Option<&claude_models::Models>| -> Vec<&'static str> {
-        catalog::TIERS.iter().filter(|t| t.provider == catalog::CLAUDE && t.conditional && m.is_some_and(|m| m.tier_row(t).is_some()))
-            .map(|t| t.tier).collect()
+    let offers = |m: Option<&claude_models::Models>| -> Vec<&str> {
+        engine.catalog.tiers().iter().filter(|t| t.provider == catalog::CLAUDE && t.conditional && m.is_some_and(|m| m.tier_row(t).is_some()))
+            .map(|t| t.tier.as_str()).collect()
     };
     let before = engine.providers.claude_logins.load().get(key).map(|r| r.models.clone());
     if before.as_ref() != Some(&models) {
@@ -956,10 +988,10 @@ impl ClaudeLists {
     /// another login's, never inferred. A tier that is not conditional is
     /// offered by every login.
     pub fn offer(&self, account: Option<&crate::accounts::AccountInfo>, tier: &str) -> ClaudeOffer {
-        let Some(t) = catalog::tier(tier).filter(|t| t.provider == catalog::CLAUDE && t.conditional) else {
-            return ClaudeOffer::Offered(claude_models::Row { value: catalog::model_for(tier, None), resolved: None, efforts: None, fast: None });
+        let Some(t) = self.state.catalog.tier(tier).filter(|t| t.provider == catalog::CLAUDE && t.conditional) else {
+            return ClaudeOffer::Offered(claude_models::Row { value: self.state.catalog.model_for(tier, None), resolved: None, efforts: None, fast: None });
         };
-        let name = catalog::display_name(t, None).unwrap_or_else(|| t.model.to_string());
+        let name = catalog::display_name(t, None).unwrap_or_else(|| t.model.clone());
         let key = claude_login_key(account);
         let (who, email, out) = match account.filter(|_| key != CLAUDE_OWN) {
             Some(a) => (format!("the Claude account {}", a.id), a.email.clone(), claude_signed_out(a)),
@@ -998,7 +1030,7 @@ pub fn claude_offered(engine: &Engine, tier: &str) -> bool {
 /// on, each by its own list. True for a Claude tier that is not conditional.
 #[logged]
 pub fn claude_somewhere(engine: &Engine, tier: &str) -> bool {
-    !catalog::claude_conditional(tier) || claude_offered(engine, tier) || !claude_logins_offering(engine, tier).is_empty()
+    !engine.catalog.claude_conditional(tier) || claude_offered(engine, tier) || !claude_logins_offering(engine, tier).is_empty()
 }
 
 /// The registered Claude logins, switched on, that offer the conditional tier `tier`, by their own lists.
@@ -1029,23 +1061,23 @@ pub async fn muse_own_refresh(engine: &Arc<Engine>) {
 /// its pinned version included, in the catalog of the login it runs on).
 #[logged]
 pub fn effort_names_on(engine: &Engine, tier: &str, version: Option<&str>, account: Option<&crate::accounts::AccountInfo>) -> Option<Vec<String>> {
-    if catalog::claude_conditional(tier) {
+    if engine.catalog.claude_conditional(tier) {
         // the levels the login's own row names, in Claude Code's order; a row that names none, or a login not
-        // read yet, takes Claude Code's own set
+        // read yet, takes the tier's configured Claude set
         if let ClaudeOffer::Offered(claude_models::Row { efforts: Some(levels), .. }) = claude_offer(engine, account.filter(|a| a.provider == catalog::CLAUDE), tier) {
             if !levels.is_empty() {
                 return Some(catalog::EFFORTS.iter().filter(|e| levels.iter().any(|l| l == *e)).map(|e| e.to_string()).collect());
             }
         }
     }
-    if !catalog::is_muse(tier) {
+    if !engine.catalog.is_muse(tier) {
         let st = engine.providers.state.load();
         return match version {
-            Some(_) => model_effort_names(&st, tier, &catalog::model_for(tier, version)),
+            Some(_) => model_effort_names(&st, tier, &engine.catalog.model_for(tier, version)),
             None => effort_names(&st, tier),
         };
     }
-    match muse_offer(engine, account.filter(|a| a.provider == catalog::MUSE), &catalog::model_for(tier, version)) {
+    match muse_offer(engine, account.filter(|a| a.provider == catalog::MUSE), &engine.catalog.model_for(tier, version)) {
         MuseOffer::Offered(row) => Some(catalog::MUSE_EFFORTS.iter().filter(|e| row.variants.iter().any(|v| v == *e)).map(|e| e.to_string()).collect()),
         _ => None,
     }
@@ -1064,7 +1096,7 @@ pub fn check_effort_on(engine: &Engine, tier: &str, version: Option<&str>, accou
         Some(names) if names.iter().any(|n| n == level) => Ok(()),
         Some(names) if names.is_empty() => crate::refuse!(BadRequest, "{tier} has no effort setting"),
         Some(names) => crate::refuse!(BadRequest, "{} takes the effort levels {}; {level} is not one of them",
-            catalog::model_for(tier, version), names.join(", ")),
+            engine.catalog.model_for(tier, version), names.join(", ")),
         None if catalog::effort_rank(level).is_some() => Ok(()),
         None => crate::refuse!(BadRequest, "unknown effort {level}"),
     }
@@ -1191,18 +1223,92 @@ pub fn refresh_openrouter(engine: &Engine) {
     });
 }
 
+/// Snapshot trusted live runtime/provider facts used to evaluate data-driven conditional legacy rules.
+#[nolog]
+pub fn runtime_facts(engine: &Engine) -> catalog::RuntimeFacts {
+    let st = engine.providers.state.load();
+    let mut agy_models = agy_catalog_ids(engine, &st).to_vec();
+    agy_models.extend(agy_profiles::all_models(engine));
+
+    let mut claude_models = Vec::new();
+    for read in engine.providers.claude_logins.load().values() {
+        for r in &read.models.rows {
+            claude_models.push(r.value.clone());
+            if let Some(res) = &r.resolved {
+                claude_models.push(res.clone());
+            }
+        }
+    }
+
+    let mut muse_models = Vec::new();
+    if let Some(c) = st.muse_probe.as_ref().and_then(|d| d.probe.catalog.as_ref()) {
+        for m in &c.models {
+            if m.account_row {
+                muse_models.push(m.id.clone());
+            }
+        }
+    }
+    for read in engine.providers.muse_logins.load().values() {
+        if read.signed_in != Some(false) && read.error.is_none() {
+            if let Some(c) = &read.catalog {
+                for m in &c.models {
+                    if m.account_row {
+                        muse_models.push(m.id.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    let openai_models: Vec<String> = st.codex_efforts.keys().cloned().collect();
+    let antigravity_claude_enabled = engine.settings.antigravity_claude_enabled();
+
+    let mut offered_tiers = std::collections::HashSet::new();
+    let muse_view = engine.accounts.view();
+    for t in engine.catalog.tiers() {
+        let offered = match &t.availability {
+            catalog::Availability::Always => true,
+            catalog::Availability::SettingAntigravityClaude => antigravity_claude_enabled,
+            catalog::Availability::ProviderListedExact | catalog::Availability::AgyNamePart(_) => match t.provider {
+                catalog::GOOGLE => agy_offered(engine, &t.tier),
+                catalog::CLAUDE => claude_somewhere(engine, &t.tier),
+                catalog::MUSE => {
+                    muse_offers_in(&engine.catalog, &t.tier, st.muse_probe.as_ref())
+                        || muse_view
+                            .all()
+                            .into_iter()
+                            .filter(|a| a.provider == catalog::MUSE && crate::accounts::active(engine, catalog::MUSE, Some(a)))
+                            .any(|a| muse_tier_on(engine, Some(a), t))
+                }
+                _ => false,
+            },
+        };
+        if offered {
+            offered_tiers.insert(t.tier.clone());
+        }
+    }
+
+    catalog::RuntimeFacts {
+        offered_tiers,
+        agy_models,
+        claude_models,
+        muse_models,
+        openai_models,
+        antigravity_claude_enabled,
+    }
+}
+
 #[logged]
-fn tier_rows(provider: &str, legacy_ok: bool) -> Vec<Value> {
-    catalog::listed()
-        .iter()
-        .copied()
-        // a legacy CONDITIONAL tier (Argon) keeps its row: there it is the evidence the account can run it, which the
+fn tier_rows_in(cat: &catalog::Catalog, facts: &catalog::RuntimeFacts, provider: &str, legacy_ok: bool) -> Vec<Value> {
+    cat.listed()
+        .into_iter()
+        // a legacy CONDITIONAL tier (Argon, Carbon) keeps its row: there it is the evidence the account can run it, which the
         // desktop needs to offer it behind "Show legacy models"; no list of current tiers is built from these rows
-        .filter(|t| t.provider == provider && (legacy_ok || !t.legacy || t.conditional))
+        .filter(|t| t.provider == provider && (legacy_ok || !cat.effective_legacy(t, facts).is_legacy() || t.conditional))
         .map(|t| {
             let display_versions: std::collections::HashMap<&str, String> = t.versions.iter()
-                .filter_map(|(version, _)| catalog::display_name(t, Some(version))
-                    .map(|name| (*version, name)))
+                .filter_map(|v| catalog::display_name(t, Some(&v.key))
+                    .map(|name| (v.key.as_str(), name)))
                 .collect();
             json!({
                 "tier": t.tier, "provider": t.provider, "seat": t.seat,
@@ -1214,16 +1320,21 @@ fn tier_rows(provider: &str, legacy_ok: bool) -> Vec<Value> {
         .collect()
 }
 
+#[cfg(test)]
+fn tier_rows(provider: &str, legacy_ok: bool) -> Vec<Value> {
+    tier_rows_in(catalog::shipped(), &catalog::RuntimeFacts::default(), provider, legacy_ok)
+}
+
 /// The Claude rows of the providers payload. A conditional tier (Mythos) is listed only while a signed-in
 /// login offers it by its own list: the engine's own sign-in (`own`) or registered logins switched on
 /// (`logins`, their ids), as a Muse row says where it is offered. Not offered anywhere, or not read yet: no row,
 /// so no window shows it (USER 2026-11-19 m8c9e34510689).
 #[logged]
-fn claude_tier_rows(engine: &Engine) -> Vec<Value> {
+fn claude_tier_rows(engine: &Engine, facts: &catalog::RuntimeFacts) -> Vec<Value> {
     let lists = claude_lists(engine);
-    tier_rows(catalog::CLAUDE, false).into_iter().filter_map(|mut row| {
+    tier_rows_in(&engine.catalog, facts, catalog::CLAUDE, false).into_iter().filter_map(|mut row| {
         let tier = row["tier"].as_str().unwrap_or("").to_string();
-        if !catalog::claude_conditional(&tier) {
+        if !engine.catalog.claude_conditional(&tier) {
             return Some(row);
         }
         let own = matches!(lists.offer(None, &tier), ClaudeOffer::Offered(_));
@@ -1241,14 +1352,16 @@ fn claude_tier_rows(engine: &Engine) -> Vec<Value> {
 #[logged]
 pub fn payload(engine: &Engine) -> Value {
     let st = engine.providers.state.load();
+    let cat = &engine.catalog;
+    let facts = runtime_facts(engine);
     let settings = engine.settings.get();
     let entry = |id: &str, label: &str, cli: &str, s: &CliStatus, mut tiers: Vec<Value>| {
         for row in &mut tiers {
             let tier = row["tier"].as_str().unwrap_or("").to_string();
             // what a NEW hire gets (Fable 5.2 offers fast mode; a seat with no saved version is still 5.1)
             row["fast_mode"] = json!(fast_mode::supported(&st, &tier, None));
-            let versions: std::collections::BTreeMap<&str, bool> = catalog::tier(&tier)
-                .map(|t| t.versions.iter().map(|(v,_)| (*v,fast_mode::supported(&st,&tier,Some(v)))).collect()).unwrap_or_default();
+            let versions: std::collections::BTreeMap<&str, bool> = cat.tier(&tier)
+                .map(|t| t.versions.iter().map(|v| (v.key.as_str(), fast_mode::supported(&st, &tier, Some(&v.key)))).collect()).unwrap_or_default();
             row["fast_mode_versions"] = json!(versions);
         }
         let enabled = engine.settings.provider_enabled(id);
@@ -1294,26 +1407,26 @@ pub fn payload(engine: &Engine) -> Value {
     };
     let mut providers = vec![];
     if st.claude.installed {
-        providers.push(by_account(entry(catalog::CLAUDE, "Claude", "claude", &st.claude, claude_tier_rows(engine)), catalog::CLAUDE, &st.claude));
+        providers.push(by_account(entry(catalog::CLAUDE, "Claude", "claude", &st.claude, claude_tier_rows(engine, &facts)), catalog::CLAUDE, &st.claude));
     }
     if st.codex.installed {
-        providers.push(by_account(entry(catalog::OPENAI, "Codex", "codex", &st.codex, tier_rows(catalog::OPENAI, false)), catalog::OPENAI, &st.codex));
+        providers.push(by_account(entry(catalog::OPENAI, "Codex", "codex", &st.codex, tier_rows_in(cat, &facts, catalog::OPENAI, false)), catalog::OPENAI, &st.codex));
     }
     if st.agy.installed {
-        let mut tiers = tier_rows(catalog::GOOGLE, false);
+        let mut tiers = tier_rows_in(cat, &facts, catalog::GOOGLE, false);
         let models = agy_catalog_ids(engine, &st);
         tiers.retain(|t| {
             let tier = t["tier"].as_str().unwrap_or("");
-            if catalog::antigravity_claude(tier) && !engine.settings.antigravity_claude_enabled() {
+            if cat.antigravity_claude(tier) && !engine.settings.antigravity_claude_enabled() {
                 return false;
             }
-            agy_offers(tier, models) || agy_profiles::offered(engine, tier)
+            agy_offers_in(cat, tier, models) || agy_profiles::offered(engine, tier)
         });
         let mut e = entry(catalog::GOOGLE, "Antigravity", "agy", &st.agy, tiers);
-        e["preview_tiers"] = json!(catalog::listed().iter()
+        e["preview_tiers"] = json!(cat.listed().into_iter()
             .filter(|t| t.provider == catalog::GOOGLE
-                && (!catalog::antigravity_claude(t.tier) || engine.settings.antigravity_claude_enabled()))
-            .map(|t| t.tier).collect::<Vec<_>>());
+                && (!cat.antigravity_claude(&t.tier) || engine.settings.antigravity_claude_enabled()))
+            .map(|t| t.tier.as_str()).collect::<Vec<_>>());
         providers.push(by_account(e, catalog::GOOGLE, &st.agy));
     }
     if st.muse.installed {
@@ -1329,28 +1442,27 @@ pub fn payload(engine: &Engine) -> Value {
         // a tier the own login's catalog lists stays listed while it is signed
         // out (disabled, with the reason, unless another login offers models)
         let own_out = found.and_then(|d| d.probe.account_state.as_deref()) == Some("loggedOut");
-        let tiers: Vec<Value> = catalog::listed()
-            .iter()
-            .copied()
-            .filter(|t| t.provider == catalog::MUSE && !t.legacy)
+        let tiers: Vec<Value> = cat.listed()
+            .into_iter()
+            .filter(|t| t.provider == catalog::MUSE && !cat.effective_legacy(t, &facts).is_legacy())
             .filter_map(|t| {
-                let listed = muse_offers(t.tier, found);
+                let listed = muse_offers_in(cat, &t.tier, found);
                 let own = listed && !own_out;
                 let on: Vec<&&crate::accounts::AccountInfo> = registered.iter().filter(|a| muse_tier_on(engine, Some(a), t)).collect();
                 if !listed && on.is_empty() {
                     return None;
                 }
                 let row = if listed {
-                    found.and_then(|d| d.probe.catalog.as_ref()).and_then(|c| c.offered(t.model)).cloned()
+                    found.and_then(|d| d.probe.catalog.as_ref()).and_then(|c| c.offered(&t.model)).cloned()
                 } else {
-                    on.iter().find_map(|a| match muse_offer(engine, Some(a), t.model) { MuseOffer::Offered(m) => Some(m), _ => None })
+                    on.iter().find_map(|a| match muse_offer(engine, Some(a), &t.model) { MuseOffer::Offered(m) => Some(m), _ => None })
                 };
                 Some(json!({ "tier": t.tier, "provider": t.provider, "seat": t.seat, "model": t.model, "letter": t.letter,
                         "efforts": row.as_ref().map(|r| r.variants.clone()), "default_effort": row.as_ref().and_then(|r| r.default_effort.clone()),
                         "context": row.as_ref().and_then(|r| r.context),
                         "display_name": catalog::display_name(t, None),
-                        "display_versions": t.versions.iter().filter_map(|(version, _)| catalog::display_name(t, Some(version))
-                            .map(|name| ((*version).to_string(), name))).collect::<std::collections::HashMap<_, _>>(),
+                        "display_versions": t.versions.iter().filter_map(|v| catalog::display_name(t, Some(&v.key))
+                            .map(|name| (v.key.clone(), name))).collect::<std::collections::HashMap<_, _>>(),
                         "own": own, "logins": on.iter().map(|a| a.id.clone()).collect::<Vec<_>>() }))
             })
             .collect();
@@ -1449,6 +1561,7 @@ pub fn payload(engine: &Engine) -> Value {
         "checking": !st.probed,
         "apikey_fallback": map("apikey_fallback", false),
         "subscription_inference": map("subscription_inference", true),
+        "catalog": cat.payload(&facts),
     })
 }
 
@@ -1522,16 +1635,16 @@ mod signed_out_hire_tests {
 /// row of the signed-in account's authenticated catalog. A bundled row, a
 /// failed discovery or no discovery yet offers nothing.
 #[nolog]
-fn muse_offers(tier: &str, found: Option<&MuseDiscovery>) -> bool {
-    let (Some(t), Some(c)) = (catalog::tier(tier), found.and_then(|d| d.probe.catalog.as_ref())) else { return false };
-    std::iter::once(t.model).chain(t.versions.iter().map(|(_, m)| *m)).any(|m| c.offered(m).is_some())
+fn muse_offers_in(cat: &catalog::Catalog, tier: &str, found: Option<&MuseDiscovery>) -> bool {
+    let (Some(t), Some(c)) = (cat.tier(tier), found.and_then(|d| d.probe.catalog.as_ref())) else { return false };
+    std::iter::once(t.model.as_str()).chain(t.versions.iter().map(|v| v.model.as_str())).any(|m| c.offered(m).is_some())
 }
 
 /// Whether one Muse login offers `t` (its latest model or one of its
 /// versions) by its own catalog as last read (`muse_offer`).
 #[nolog]
 fn muse_tier_on(engine: &Engine, account: Option<&crate::accounts::AccountInfo>, t: &catalog::Tier) -> bool {
-    std::iter::once(t.model).chain(t.versions.iter().map(|(_, m)| *m))
+    std::iter::once(t.model.as_str()).chain(t.versions.iter().map(|v| v.model.as_str()))
         .any(|m| matches!(muse_offer(engine, account, m), MuseOffer::Offered(_)))
 }
 
@@ -1569,11 +1682,12 @@ fn muse_login_doc(engine: &Engine, account: Option<&crate::accounts::AccountInfo
         _ => None,
     };
     let mut tiers = serde_json::Map::new();
-    for t in catalog::listed().iter().copied().filter(|t| t.provider == catalog::MUSE && !t.legacy) {
-        let latest = row(t.model);
-        let versions: serde_json::Map<String, Value> = t.versions.iter().filter_map(|(v, m)| row(m).map(|r| (v.to_string(), r))).collect();
+    let facts = runtime_facts(engine);
+    for t in engine.catalog.listed().into_iter().filter(|t| t.provider == catalog::MUSE && !engine.catalog.effective_legacy(t, &facts).is_legacy()) {
+        let latest = row(&t.model);
+        let versions: serde_json::Map<String, Value> = t.versions.iter().filter_map(|v| row(&v.model).map(|r| (v.key.clone(), r))).collect();
         if latest.is_some() || !versions.is_empty() {
-            tiers.insert(t.tier.to_string(), json!({ "latest": latest, "versions": versions }));
+            tiers.insert(t.tier.clone(), json!({ "latest": latest, "versions": versions }));
         }
     }
     json!({
@@ -1587,7 +1701,7 @@ fn muse_login_doc(engine: &Engine, account: Option<&crate::accounts::AccountInfo
 /// refuse one it does not).
 #[logged]
 pub fn muse_offered(engine: &Engine, tier: &str) -> bool {
-    muse_offers(tier, engine.providers.state.load().muse_probe.as_ref())
+    muse_offers_in(&engine.catalog, tier, engine.providers.state.load().muse_probe.as_ref())
 }
 
 /// The effort level names `tier`'s harness and model expose, lowest first,
@@ -1605,26 +1719,37 @@ pub fn effort_names(st: &State, tier: &str) -> Option<Vec<String>> {
     if catalog::is_openrouter(tier) {
         return Some(names(catalog::EFFORTS));
     }
-    let t = catalog::tier(tier)?;
+    let t = st.catalog.tier(tier)?;
     match t.provider {
-        catalog::CLAUDE => Some(names(catalog::EFFORTS)),
+        catalog::CLAUDE => Some(
+            catalog::EFFORT_ORDER
+                .iter()
+                .filter(|e| t.effort.levels.iter().any(|l| l == *e))
+                .map(|e| (*e).to_string())
+                .collect(),
+        ),
         // the tier's model's own list; one Codex doesn't list yet (an older CLI) takes the newest listed version's,
         // without Persistent, which reaches only a model whose own row names it
-        catalog::OPENAI => st.codex_efforts.get(t.model).cloned().or_else(|| {
-            t.versions.iter().find_map(|(_, m)| st.codex_efforts.get(*m))
+        catalog::OPENAI => st.codex_efforts.get(&t.model).cloned().or_else(|| {
+            t.versions.iter().find_map(|v| st.codex_efforts.get(&v.model))
                 .map(|n| n.iter().filter(|l| *l != "persistent").cloned().collect())
         }),
         // a tier found by name (Titanium) takes exactly the levels its listed id carries as suffixes; with none
-        // listed, the safe Gemini pair
-        catalog::GOOGLE => catalog::agy_named(t.tier)
+        // listed, its configured fallback pair
+        catalog::GOOGLE => t.agy_name_part()
+            .filter(|_| t.effort.source == catalog::EffortSource::AgySuffixes)
             .and_then(|part| agy_models::named_base(part, &st.agy_models))
             .map(|base| agy_models::suffix_efforts(&base, &st.agy_models))
             .filter(|levels| !levels.is_empty())
-            .or_else(|| Some(catalog::EFFORTS.iter().filter(|e| catalog::antigravity_effort(t.tier, e) == **e)
-                .filter(|e| catalog::agy_named(t.tier).is_none() || matches!(**e, "low" | "high"))
-                .map(|e| e.to_string()).collect())),
+            .or_else(|| Some(
+                catalog::EFFORT_ORDER
+                    .iter()
+                    .filter(|e| t.effort.levels.iter().any(|l| l == *e))
+                    .map(|e| (*e).to_string())
+                    .collect(),
+            )),
         catalog::MUSE => {
-            let row = st.muse_probe.as_ref().and_then(|d| d.probe.catalog.as_ref()).and_then(|c| c.offered(t.model))?;
+            let row = st.muse_probe.as_ref().and_then(|d| d.probe.catalog.as_ref()).and_then(|c| c.offered(&t.model))?;
             Some(catalog::MUSE_EFFORTS.iter().filter(|e| row.variants.iter().any(|v| v == *e)).map(|e| e.to_string()).collect())
         }
         _ => None,
@@ -1654,7 +1779,7 @@ pub fn check_effort(engine: &Engine, tier: &str, level: &str) -> anyhow::Result<
 /// tier's levels without Persistent, which reaches only a model known to list it.
 #[logged]
 pub fn model_effort_names(st: &State, tier: &str, model: &str) -> Option<Vec<String>> {
-    match catalog::tier(tier) {
+    match st.catalog.tier(tier) {
         Some(t) if t.provider == catalog::OPENAI => st.codex_efforts.get(model).cloned()
             .or_else(|| effort_names(st, tier).map(|n| n.into_iter().filter(|l| l != "persistent").collect())),
         _ => effort_names(st, tier),
@@ -1704,39 +1829,51 @@ fn muse_detail(found: Option<&MuseDiscovery>, error: Option<&str>) -> Value {
 }
 
 /// Whether an Antigravity tier is offered: always, unless it is CONDITIONAL
-/// (Argon, Krypton, Carbon), which is offered only while the account's
-/// `agy models` lists its exact model id, bare or with an effort suffix.
+/// (Argon, Krypton, Carbon, Helium, Neon, Titanium, or custom conditional Google tiers),
+/// which is offered only while the account's `agy models` lists its model id or name part.
 #[nolog]
-fn agy_offers(tier: &str, listed: &[String]) -> bool {
-    match catalog::tier(tier) {
-        Some(t) if t.conditional && t.provider == catalog::GOOGLE => match catalog::agy_named(t.tier) {
+pub(super) fn agy_offers_in(cat: &catalog::Catalog, tier: &str, listed: &[String]) -> bool {
+    match cat.tier(tier) {
+        Some(t) if t.conditional && t.provider == catalog::GOOGLE => match t.agy_name_part() {
             Some(part) => agy_models::named_base(part, listed).is_some(),
-            None => agy_models::listed(t.model, listed),
+            None => agy_models::listed(&t.model, listed),
         },
         _ => true,
     }
+}
+
+#[cfg(test)]
+#[nolog]
+fn agy_offers(tier: &str, listed: &[String]) -> bool {
+    agy_offers_in(catalog::shipped(), tier, listed)
 }
 
 /// The model id a turn on `tier` runs: a tier found by name (Titanium) runs the base id the account's list gives,
 /// else the catalog's `model`.
 #[nolog]
 pub fn agy_run_model(engine: &Engine, tier: &str, model: String, account: Option<&str>) -> String {
-    if catalog::agy_named(tier).is_none() {
+    if engine.catalog.agy_named(tier).is_none() {
         return model;
     }
     let login = agy_auth::login_of(&engine.accounts.view(), account);
     if login != agy_auth::Login::Primary {
         return match agy_profiles::models(engine, &login) {
-            Some((_, ids)) => agy_run_model_from(tier, &model, &ids),
+            Some((_, ids)) => agy_run_model_from_in(&engine.catalog, tier, &model, &ids),
             None => model,
         };
     }
-    agy_run_model_from(tier, &model, agy_catalog_ids(engine, &engine.providers.state.load()))
+    agy_run_model_from_in(&engine.catalog, tier, &model, agy_catalog_ids(engine, &engine.providers.state.load()))
 }
 
 #[nolog]
+fn agy_run_model_from_in(cat: &catalog::Catalog, tier: &str, model: &str, listed: &[String]) -> String {
+    cat.agy_named(tier).and_then(|part| agy_models::named_base(part, listed)).unwrap_or_else(|| model.to_string())
+}
+
+#[cfg(test)]
+#[nolog]
 fn agy_run_model_from(tier: &str, model: &str, listed: &[String]) -> String {
-    catalog::agy_named(tier).and_then(|part| agy_models::named_base(part, listed)).unwrap_or_else(|| model.to_string())
+    agy_run_model_from_in(catalog::shipped(), tier, model, listed)
 }
 
 /// What the user's own Antigravity login says about `model`: listed (bare or with an effort suffix) or not;
@@ -1760,12 +1897,12 @@ pub fn agy_offered(engine: &Engine, tier: &str) -> bool {
 /// login, including the native alias. No CLI reads in a transaction.
 #[nolog]
 pub fn agy_offered_on(engine: &Engine, tier: &str, account: Option<&str>) -> bool {
-    if agy_offers(tier, &[]) { return true; }
+    if agy_offers_in(&engine.catalog, tier, &[]) { return true; }
     let login = agy_auth::login_of(&engine.accounts.view(), account);
     if login == agy_auth::Login::Primary {
-        agy_offers(tier, agy_catalog_ids(engine, &engine.providers.state.load()))
+        agy_offers_in(&engine.catalog, tier, agy_catalog_ids(engine, &engine.providers.state.load()))
     } else {
-        agy_profiles::models(engine, &login).is_some_and(|(_, ids)| agy_offers(tier, &ids))
+        agy_profiles::models(engine, &login).is_some_and(|(_, ids)| agy_offers_in(&engine.catalog, tier, &ids))
     }
 }
 
@@ -1808,7 +1945,7 @@ fn apply_agy_model_read(engine: &Engine, result: Result<agy_models::Catalog, agy
             (Vec::new(), None)
         }
     };
-    tracing::info!(conditional = ?catalog::TIERS.iter().filter(|t| t.provider == catalog::GOOGLE && t.conditional && agy_offers(t.tier, &ids)).map(|t| t.tier).collect::<Vec<_>>(),
+    tracing::info!(conditional = ?engine.catalog.tiers().iter().filter(|t| t.provider == catalog::GOOGLE && t.conditional && agy_offers_in(&engine.catalog, &t.tier, &ids)).map(|t| t.tier.as_str()).collect::<Vec<_>>(),
                    listed = ids.len(), "Antigravity model list");
     if engine.providers.state.load().agy_models == ids && engine.providers.state.load().agy_model_principal == principal {
         return;
@@ -2054,9 +2191,9 @@ mod model_version_tests {
 
     #[test]
     fn every_numbered_static_model_has_a_default_display_version() {
-        for tier in catalog::TIERS.iter().filter(|tier| tier.model.bytes().any(|c| c.is_ascii_digit())) {
-            let version = tier.versions.iter().find(|(_, model)| *model == tier.model)
-                .unwrap_or_else(|| panic!("{} lacks its default model version", tier.tier)).0;
+        for tier in catalog::tiers().iter().filter(|tier| tier.model.bytes().any(|c| c.is_ascii_digit())) {
+            let version = tier.versions.iter().find(|v| v.model == tier.model)
+                .unwrap_or_else(|| panic!("{} lacks its default model version", tier.tier)).key.as_str();
             assert!(catalog::display_name(tier, None).unwrap().ends_with(&format!(" {version}")));
         }
         assert_eq!(catalog::display_name(catalog::tier("gpt-reserve").unwrap(), None).as_deref(),
@@ -2223,7 +2360,7 @@ mod conditional_tests {
         assert!(!agy_offers("argon", &[]) && !agy_offers("krypton", &[]));
         assert!(agy_offers("flash", &[]));
         let row = super::catalog::tier("carbon").unwrap();
-        assert_eq!((row.provider, row.model, row.letter, row.seat, row.conditional), (super::catalog::GOOGLE, "gemini-4-carbon", "C", 4.0, true));
+        assert_eq!((row.provider, row.model.as_str(), row.letter.as_str(), row.seat, row.conditional), (super::catalog::GOOGLE, "gemini-4-carbon", "C", 4.0, true));
     }
 }
 
@@ -2396,7 +2533,7 @@ mod helium_tests {
     #[test]
     fn helium_is_a_light_conditional_gemini_tier_named_like_its_agy_label() {
         let h = catalog::tier("helium").expect("Gemini Helium tier");
-        assert_eq!((h.provider, h.model, h.seat, h.conditional, h.legacy, h.live_effort), (catalog::GOOGLE, "gemini-helium", 1.0, true, false, false));
+        assert_eq!((h.provider, h.model.as_str(), h.seat, h.conditional, h.legacy, h.live_effort), (catalog::GOOGLE, "gemini-helium", 1.0, true, false, false));
         assert_eq!(h.seat, crate::openrouter::seat_for(1.5), "the input-price seat rule: $1.50, Hydrogen's");
         assert_eq!(h.context, Some(1_048_576));
         assert_eq!(h.letter, "E", "H is Hydrogen's in the Gemini family");
@@ -2441,7 +2578,7 @@ mod helium_tests {
 
     #[test]
     fn helium_is_listed_after_hydrogen_and_its_row_reaches_the_providers_payload() {
-        let names: Vec<_> = catalog::listed().iter().filter(|t| t.provider == catalog::GOOGLE).map(|t| t.tier).collect();
+        let names: Vec<_> = catalog::listed().iter().filter(|t| t.provider == catalog::GOOGLE).map(|t| t.tier.as_str()).collect();
         assert_eq!(&names[names.len() - 3..], &["flash", "hydrogen", "helium"]);
         let rows = tier_rows(catalog::GOOGLE, false);
         let row = rows.iter().find(|r| r["tier"] == "helium").expect("helium row");
@@ -2456,14 +2593,15 @@ mod neon_tests {
     #[test]
     fn neon_catalog_preserves_identity_and_resolves_latest_or_pin() {
         let n = catalog::tier("neon").expect("speculative Neon tier");
-        assert_eq!((n.provider, n.model, n.letter, n.seat), (catalog::GOOGLE, "gemini-4-neon", "N", 3.0), "USER 2026-11-25 meb8ff6987262: neon should cost 3");
-        assert_eq!(n.versions, &[("4", "gemini-4-neon")]);
+        assert_eq!((n.provider, n.model.as_str(), n.letter.as_str(), n.seat), (catalog::GOOGLE, "gemini-4-neon", "N", 3.0), "USER 2026-11-25 meb8ff6987262: neon should cost 3");
+        let pairs: Vec<(&str, &str)> = n.versions.iter().map(|v| (v.key.as_str(), v.model.as_str())).collect();
+        assert_eq!(pairs, &[("4", "gemini-4-neon")]);
         assert_eq!(n.context, Some(1_000_000));
-        assert!(!n.live_effort && !n.legacy && n.conditional && n.prices.is_none());
+        assert!(!n.live_effort && !n.legacy && n.conditional && n.pricing.is_some());
         assert_eq!(catalog::display_name(n, None).as_deref(), Some("Gemini Neon 4"));
         assert_eq!(catalog::version_view("neon", None)["resolved_version"], "4");
         assert_eq!(catalog::model_for("neon", Some("4")), "gemini-4-neon");
-        let names: Vec<_> = catalog::TIERS.iter().map(|t| t.tier).collect();
+        let names: Vec<_> = catalog::tiers().iter().map(|t| t.tier.as_str()).collect();
         let k = names.iter().position(|t| *t == "krypton").unwrap();
         assert_eq!(&names[k..k+3], &["krypton", "neon", "carbon"]);
     }
@@ -2560,7 +2698,7 @@ mod neon_tests {
         let carbon = catalog::tier("carbon").unwrap();
         assert!(carbon.legacy, "Carbon is legacy");
         assert!(carbon.conditional, "and still offered only while agy lists it");
-        assert_eq!((carbon.seat, carbon.letter, carbon.model), (4.0, "C", "gemini-4-carbon"), "seats on it keep their identity");
+        assert_eq!((carbon.seat, carbon.letter.as_str(), carbon.model.as_str()), (4.0, "C", "gemini-4-carbon"), "seats on it keep their identity");
         let google = super::tier_rows(catalog::GOOGLE, false);
         assert!(google.iter().any(|r| r["tier"] == "carbon"), "the availability row stays");
         assert!(!catalog::tier("neon").unwrap().legacy, "POSITIVE CONTROL: Neon stays current");

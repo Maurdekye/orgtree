@@ -1278,39 +1278,42 @@ pub fn unavailable_model_error(display: &str, model: &str, listed: Option<bool>,
 }
 
 /// Dollars for one model request (Google bills prompt tokens above 200K at
-/// the long-context rate on its pro-class models).
+/// the long-context rate on its pro-class models), using the active catalog.
 #[logged]
-pub fn request_cost(model: &str, input: i64, cached: i64, output: i64) -> f64 {
-    request_cost_in_band(model, input, cached, output, input + cached)
+pub fn request_cost_with(
+    cat: &crate::providers::catalog::Catalog,
+    model: &str,
+    input: i64,
+    cached: i64,
+    output: i64,
+) -> f64 {
+    request_cost_in_band_with(cat, model, input, cached, output, input + cached)
 }
 
 /// Dollars for one model request priced in the given context band (`context_tokens`,
-/// e.g. `usage_update.used` or `input + cached`).
+/// e.g. `usage_update.used` or `input + cached`), using the active catalog.
 #[logged]
+pub fn request_cost_in_band_with(
+    cat: &crate::providers::catalog::Catalog,
+    model: &str,
+    input: i64,
+    cached: i64,
+    output: i64,
+    context_tokens: i64,
+) -> f64 {
+    cat.agy_request_cost_in_band(model, input, cached, output, context_tokens)
+}
+
+#[cfg(test)]
+#[nolog]
+pub fn request_cost(model: &str, input: i64, cached: i64, output: i64) -> f64 {
+    request_cost_with(crate::providers::catalog::shipped(), model, input, cached, output)
+}
+
+#[cfg(test)]
+#[nolog]
 pub fn request_cost_in_band(model: &str, input: i64, cached: i64, output: i64, context_tokens: i64) -> f64 {
-    // Antigravity publishes quota fractions, not Claude token prices. Zero is
-    // represented as unknown by the existing cost UI; never use Gemini prices.
-    if model.starts_with("claude-") {
-        return 0.0;
-    }
-    // Titanium's listed id is not known ahead: any Gemini id with a titanium part takes Carbon's price (an estimate)
-    let pro = ["gemini-3.1-pro", "gemini-4-argon", "gemini-4-krypton", "gemini-4-neon", "gemini-4-carbon"].contains(&model)
-        || (model.starts_with("gemini-") && model.split('-').any(|p| p == "titanium"));
-    let (pi, pc, po) = if model.contains("flash") {
-        (0.75, 0.075, 3.75)
-    } else if model.starts_with("gemini-4-hydrogen") {
-        // an ESTIMATE (user 2026-11-13): $1.50 input as the user gave it, the usual tenth cached, output guessed
-        // at Flash's 5x ratio. Its turns are marked estimated (`catalog::cost_is_estimate`).
-        (1.50, 0.15, 7.50)
-    } else if model.starts_with("gemini-helium") {
-        // Google's published price (2026-12-18): $1.50 in, $7.50 out; cached at the usual tenth (inferred)
-        (1.50, 0.15, 7.50)
-    } else if pro && context_tokens > 200_000 {
-        (4.00, 0.40, 18.00)
-    } else {
-        (2.00, 0.20, 12.00)
-    };
-    (input as f64 * pi + cached as f64 * pc + output as f64 * po) / 1e6
+    request_cost_in_band_with(crate::providers::catalog::shipped(), model, input, cached, output, context_tokens)
 }
 
 #[cfg(test)]

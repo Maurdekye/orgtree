@@ -126,7 +126,7 @@ pub async fn create(State(e): State<Arc<Engine>>, Json(b): Json<CreateOrg>) -> A
                 settings[k] = v;
             }
         }
-        if let Some(q) = crate::domain::templates::quick_chat_for(t, planned) {
+        if let Some(q) = crate::domain::templates::quick_chat_for_in(&e.catalog, t, planned) {
             settings["quick_chat"] = q;
         }
     }

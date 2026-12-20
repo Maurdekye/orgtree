@@ -170,9 +170,9 @@ pub async fn group(engine: &Engine, client: &Client, org: &Value, name: &str) ->
         "tiers" => {
             let mut tiers = Map::new();
             let mut models = Map::new();
-            for t in catalog::listed().iter().copied() {
-                tiers.insert(t.tier.into(), json!(t.seat));
-                models.insert(t.tier.into(), json!(t.model));
+            for t in engine.catalog.listed() {
+                tiers.insert(t.tier.clone(), json!(t.seat));
+                models.insert(t.tier.clone(), json!(t.model));
             }
             for (tier, seat, model) in engine.providers.openrouter_tiers() {
                 tiers.insert(tier.clone(), json!(seat));

@@ -1,6 +1,6 @@
 //! A managed login's model evidence belongs to the checked account in that
 //! folder. The primary catalog has its own lifecycle in providers::mod.
-use super::{agy_auth::{self, CatalogIdentity, Login}, agy_models, agy_offers, catalog, Engine, AGY_MODELS_REUSE};
+use super::{agy_auth::{self, CatalogIdentity, Login}, agy_models, agy_offers_in, catalog, Engine, AGY_MODELS_REUSE};
 use std::{collections::HashMap, path::{Path, PathBuf}, sync::Mutex, time::Instant};
 
 #[derive(Default)]
@@ -61,8 +61,21 @@ pub(super) fn offered(engine: &Engine, tier: &str) -> bool {
     let view = engine.accounts.view();
     view.all().into_iter().filter(|a| enabled(a)).any(|a| {
         let login = agy_auth::login_of(&view, Some(&a.id));
-        models(engine, &login).is_some_and(|(_, ids)| agy_offers(tier, &ids))
+        models(engine, &login).is_some_and(|(_, ids)| agy_offers_in(&engine.catalog, tier, &ids))
     })
+}
+
+#[nolog]
+pub(super) fn all_models(engine: &Engine) -> Vec<String> {
+    let view = engine.accounts.view();
+    let mut out = Vec::new();
+    for a in view.all().into_iter().filter(|a| enabled(a)) {
+        let login = agy_auth::login_of(&view, Some(&a.id));
+        if let Some((_, ids)) = models(engine, &login) {
+            out.extend(ids);
+        }
+    }
+    out
 }
 
 /// Apply only a result from the command's own checked identity. A successful

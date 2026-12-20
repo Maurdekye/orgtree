@@ -88,7 +88,7 @@ pub(super) async fn initial(engine:&Arc<Engine>,org_id:i64,owner:i64,config:&Val
         for r in frozen {
             let rec:Value=r.get(1);let tier:String=r.get(3);
             let account=rec["account"].as_str().map(str::to_string).or(r.get::<_,Option<String>>(2))
-                .or_else(||crate::providers::catalog::tier(&tier).map(|t|crate::org_accounts::primary(t.provider)));
+                .or_else(||engine.catalog.tier(&tier).map(|t|crate::org_accounts::primary(t.provider)));
             let Some(account)=account else{continue};
             if !refusal_delivered(config,rows,&json!({"account":account,"window":rec["window"]}),"frozen") {continue;}
             let payload=json!({"event":"frozen","agent_id":r.get::<_,i64>(0),"account":account,"window":rec["window"],

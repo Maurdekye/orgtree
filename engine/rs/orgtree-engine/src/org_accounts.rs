@@ -219,7 +219,7 @@ pub fn barred(engine: &Engine, org_slug: &str, tier: &str, account: Option<&str>
             Some(l) => l,
             // an unknown id is the other gates' business
             None if account.is_some() => return None,
-            None => primary(catalog::provider_of(tier)),
+            None => primary(engine.catalog.provider_of(tier)),
         },
     };
     (!allowed(Some(org_slug), &lane)).then_some(lane)
@@ -242,7 +242,7 @@ pub async fn leave(engine: &Arc<Engine>, org_id: i64, org_slug: &str, agent_id: 
                 return;
             }
         }
-        let provider = catalog::provider_of(tier);
+        let provider = engine.catalog.provider_of(tier);
         // a Muse seat goes only where its exact model (pin included) is
         // offered, by that login's own catalog; the gates below stay as they are
         let muse = provider == catalog::MUSE;
@@ -280,7 +280,7 @@ pub async fn leave(engine: &Arc<Engine>, org_id: i64, org_slug: &str, agent_id: 
         format!(
             "{lane} is not used by the org {org_slug}, and it allows no other {} account this agent could run on; \
              tick one in Org settings › Accounts (or move the agent to another tier)",
-            catalog::provider_label(catalog::provider_of(tier))
+            catalog::provider_label(engine.catalog.provider_of(tier))
         )
     };
     let rec = json!({ "at": crate::util::now_iso(), "until": null, "error": error, "limit": false, "cause": CAUSE,
@@ -380,7 +380,7 @@ pub fn best_allowed(engine: &Engine, org_slug: &str, tier: &str) -> Option<Strin
 /// pinned model version when `version` is `Some`.
 #[logged]
 pub fn best_allowed_for(engine: &Engine, org_slug: &str, tier: &str, version: Option<&str>) -> Option<String> {
-    let provider = catalog::provider_of(tier);
+    let provider = engine.catalog.provider_of(tier);
     let now = chrono::Utc::now();
     let view = engine.accounts.view();
     let usable: Vec<&AccountInfo> = view.all().into_iter()
@@ -391,7 +391,7 @@ pub fn best_allowed_for(engine: &Engine, org_slug: &str, tier: &str, version: Op
             && (a.is_apikey() || (a.auth != "signed_out" && a.auth != "unauthenticated"))
             // a Muse login only where its own catalog offers the exact model
             && (provider != catalog::MUSE || matches!(
-                crate::providers::muse_offer(engine, Some(a), &catalog::model_for(tier, version)), crate::providers::MuseOffer::Offered(_)))
+                crate::providers::muse_offer(engine, Some(a), &engine.catalog.model_for(tier, version)), crate::providers::MuseOffer::Offered(_)))
             && crate::providers::agy_offered_on(engine, tier, Some(&a.id))
             // a conditional Claude tier (Mythos) only where the login's own list names it
             && matches!(crate::providers::claude_offer(engine, Some(a), tier), crate::providers::ClaudeOffer::Offered(_)))

@@ -271,6 +271,8 @@ async fn run_with_cluster(
     let (app, app_inbox) = appfeed::AppFeed::new();
     let (sched, sched_inbox) = runtime::sched::Scheduler::new(max_turns);
     let (core, core_inbox) = core_monitor::Core::channel();
+    let catalog = providers::catalog::load_from_data_root(&cfg.data_root);
+    let providers = providers::Providers::with_catalog(catalog.clone());
     let engine = Arc::new(Engine {
         cfg: cfg.clone(),
         clients: if cfg.standalone { Some(Arc::new(client_tokens::Registry::open(&cfg.data_root)?)) } else { None },
@@ -287,8 +289,9 @@ async fn run_with_cluster(
         sched,
         settings,
         app_instructions: app_instructions::AppInstructions::new(app_doc),
-        accounts: accounts::Accounts::default(),
-        providers: providers::Providers::default(),
+        accounts: accounts::Accounts::with_catalog(catalog.clone()),
+        catalog,
+        providers,
         langserver_probes: Default::default(),
         hub: mailhub::MailHub::default(),
         phone: phone::Phone::default(),

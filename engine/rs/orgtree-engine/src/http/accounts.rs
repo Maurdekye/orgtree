@@ -530,10 +530,11 @@ fn readout_doc(e: &Engine) -> Value {
         })
         .collect();
     let mut assignments = serde_json::Map::new();
+    let facts = crate::providers::runtime_facts(e);
     // a conditional Claude tier (Mythos) only while the own sign-in's model list names it
-    for t in crate::providers::catalog::listed().iter().copied().filter(|t| t.provider == "claude" && !t.legacy)
-        .filter(|t| !t.conditional || crate::providers::claude_offered(e, t.tier)) {
-        assignments.insert(t.tier.to_string(), json!({ "account": "primary", "available": true, "refresh_at": null }));
+    for t in e.catalog.listed().into_iter().filter(|t| t.provider == "claude" && !e.catalog.effective_legacy(t, &facts).is_legacy())
+        .filter(|t| !t.conditional || crate::providers::claude_offered(e, &t.tier)) {
+        assignments.insert(t.tier.clone(), json!({ "account": "primary", "available": true, "refresh_at": null }));
     }
     json!({ "version": 2, "primary": { "signed_in": signed_in, "email": email }, "keys": keys, "assignments": assignments })
 }
@@ -704,11 +705,11 @@ async fn primary_row(e: &Arc<Engine>) -> Value {
 #[nolog]
 async fn key_row(e: &Engine, a: &AccountInfo) -> Value {
     let now = chrono::Utc::now();
-    let tiers: Vec<Value> = crate::providers::catalog::listed()
-        .iter()
-        .copied()
+    let facts = crate::providers::runtime_facts(e);
+    let tiers: Vec<Value> = e.catalog.listed()
+        .into_iter()
         // a conditional Claude tier (Mythos) is never offered on a metered key: its list is not judged
-        .filter(|t| t.provider == "claude" && !t.legacy && !t.conditional)
+        .filter(|t| t.provider == "claude" && !e.catalog.effective_legacy(t, &facts).is_legacy() && !t.conditional)
         .map(|t| json!({ "tier": t.tier, "available": a.limited(now).is_none(),
                          "refresh_at": a.limited(now).map(crate::util::iso), "pool": null }))
         .collect();

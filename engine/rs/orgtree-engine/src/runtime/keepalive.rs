@@ -121,7 +121,7 @@ pub async fn pass(engine: &Arc<Engine>, org: &Arc<OrgHandle>) -> Result<()> {
     let accounts = engine.accounts.view();
     for r in rows {
         let (id, tier, account): (i64, String, Option<String>) = (r.get(0), r.get(1), r.get(2));
-        if catalog::provider_of(&tier) != catalog::CLAUDE {
+        if engine.catalog.provider_of(&tier) != catalog::CLAUDE {
             continue;
         }
         let Some(last) = last_request(r.get::<_, Option<String>>(3).as_deref(), r.get(4)) else { continue };

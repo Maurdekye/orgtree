@@ -36,17 +36,18 @@ struct Offer {
 #[logged]
 fn runnable_tiers(engine: &Engine, org_slug: &str) -> Vec<Offer> {
     let st = engine.providers.state.load();
-    let mut out: Vec<Offer> = catalog::listed()
-        .iter()
-        .copied()
+    let facts = crate::providers::runtime_facts(engine);
+    let mut out: Vec<Offer> = engine.catalog.listed()
+        .into_iter()
         // a Muse tier is conditional on a Muse login's own catalog: the user's
         // own, or a registered one (primary entitlement is no prerequisite)
-        .filter(|t| !t.legacy && (!t.conditional || (t.provider == catalog::MUSE && muse_somewhere(engine, t.tier))
-                || (t.provider == catalog::GOOGLE && crate::providers::agy_offered(engine, t.tier))
+        .filter(|t| !engine.catalog.effective_legacy(t, &facts).is_legacy()
+            && (!t.conditional || (t.provider == catalog::MUSE && muse_somewhere(engine, &t.tier))
+                || (t.provider == catalog::GOOGLE && crate::providers::agy_offered(engine, &t.tier))
                 // a conditional Claude tier (Mythos): some signed-in login's own list names it
-                || (t.provider == catalog::CLAUDE && crate::providers::claude_somewhere(engine, t.tier)))
+                || (t.provider == catalog::CLAUDE && crate::providers::claude_somewhere(engine, &t.tier)))
             && engine.settings.provider_enabled(t.provider))
-        .filter(|t| !catalog::antigravity_claude(t.tier) || engine.settings.antigravity_claude_enabled())
+        .filter(|t| !engine.catalog.antigravity_claude(&t.tier) || engine.settings.antigravity_claude_enabled())
         .filter(|t| match t.provider {
             catalog::CLAUDE => st.claude.installed,
             catalog::OPENAI => st.codex.installed,
@@ -54,7 +55,7 @@ fn runnable_tiers(engine: &Engine, org_slug: &str) -> Vec<Offer> {
             catalog::MUSE => st.muse.installed,
             _ => false,
         })
-        .map(|t| Offer { tier: t.tier.to_string(), seat: t.seat, provider: t.provider,
+        .map(|t| Offer { tier: t.tier.clone(), seat: t.seat, provider: t.provider,
                          efforts: if t.provider == catalog::MUSE { muse_efforts(engine, t) } else { efforts(t, &st) },
                          version_efforts: version_efforts(t, &st) })
         .collect();
@@ -136,7 +137,7 @@ fn host_ready(engine: &Engine, provider: &str) -> bool {
 /// lowest first; none while they are not known.
 #[logged]
 fn efforts(t: &catalog::Tier, state: &crate::providers::State) -> Vec<&'static str> {
-    let names = crate::providers::effort_names(state, t.tier).unwrap_or_default();
+    let names = crate::providers::effort_names(state, &t.tier).unwrap_or_default();
     catalog::EFFORT_ORDER.iter().copied().filter(|e| names.iter().any(|n| n == e)).collect()
 }
 
@@ -149,10 +150,10 @@ fn version_efforts(t: &catalog::Tier, state: &crate::providers::State) -> Value 
     if t.provider != catalog::OPENAI || t.versions.len() < 2 {
         return Value::Null;
     }
-    let by: serde_json::Map<String, Value> = t.versions.iter().filter_map(|(key, model)| {
-        let names = crate::providers::model_effort_names(state, t.tier, model)?;
+    let by: serde_json::Map<String, Value> = t.versions.iter().filter_map(|v| {
+        let names = crate::providers::model_effort_names(state, &t.tier, &v.model)?;
         let levels: Vec<&str> = catalog::EFFORT_ORDER.iter().copied().filter(|e| names.iter().any(|n| n == e)).collect();
-        Some((key.to_string(), json!(levels)))
+        Some((v.key.clone(), json!(levels)))
     }).collect();
     Value::Object(by)
 }
@@ -178,7 +179,7 @@ fn effort_fields(t: &catalog::Tier, levels: Vec<&str>, version_efforts: Value) -
 /// enabled one, by its own catalog as last read.
 #[logged]
 fn muse_somewhere(engine: &Engine, tier: &str) -> bool {
-    let model = catalog::model_for(tier, None);
+    let model = engine.catalog.model_for(tier, None);
     crate::providers::muse_offered(engine, tier)
         || engine.accounts.view().all().into_iter().filter(|a| a.provider == catalog::MUSE && a.enabled)
             .any(|a| matches!(crate::providers::muse_offer(engine, Some(a), &model), crate::providers::MuseOffer::Offered(_)))
@@ -192,9 +193,9 @@ fn muse_somewhere(engine: &Engine, tier: &str) -> bool {
 #[logged]
 fn muse_efforts(engine: &Engine, t: &catalog::Tier) -> Vec<&'static str> {
     let view = engine.accounts.view();
-    let names: Vec<String> = std::iter::once(crate::providers::effort_names_on(engine, t.tier, None, None))
+    let names: Vec<String> = std::iter::once(crate::providers::effort_names_on(engine, &t.tier, None, None))
         .chain(view.all().into_iter().filter(|a| a.provider == catalog::MUSE && a.enabled)
-            .map(|a| crate::providers::effort_names_on(engine, t.tier, None, Some(a))))
+            .map(|a| crate::providers::effort_names_on(engine, &t.tier, None, Some(a))))
         .flatten().flatten().collect();
     catalog::EFFORT_ORDER.iter().copied().filter(|e| names.iter().any(|n| n == e)).collect()
 }
@@ -214,7 +215,7 @@ async fn org_default(engine: &Engine, org: &OrgHandle) -> Result<Option<String>>
 /// accounts ordered by soonest reset.
 #[logged]
 fn eligible_accounts(engine: &Engine, tier: &str, org_slug: &str) -> Vec<Value> {
-    let provider = catalog::provider_of(tier);
+    let provider = engine.catalog.provider_of(tier);
     let now = Utc::now();
     let view = engine.accounts.view();
     let mut with_room: Vec<Value> = Vec::new();
@@ -233,7 +234,7 @@ fn eligible_accounts(engine: &Engine, tier: &str, org_slug: &str) -> Vec<Value> 
                 && (a.is_apikey() || (a.auth != "signed_out" && a.auth != "unauthenticated"))
                 // a Muse login offers the tier by its own catalog, never by another's
                 && (provider != catalog::MUSE || matches!(
-                    crate::providers::muse_offer(engine, Some(a), &catalog::model_for(tier, None)), crate::providers::MuseOffer::Offered(_)))
+                    crate::providers::muse_offer(engine, Some(a), &engine.catalog.model_for(tier, None)), crate::providers::MuseOffer::Offered(_)))
                 && crate::providers::agy_offered_on(engine, tier, Some(&a.id))
                 // a conditional Claude tier (Mythos) by the login's own model list, never by another's
                 && matches!(crate::providers::claude_offer(engine, Some(a), tier), crate::providers::ClaudeOffer::Offered(_))

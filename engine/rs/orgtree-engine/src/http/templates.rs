@@ -90,7 +90,7 @@ pub fn plan_pick(e: &Engine, pick: &Pick, slug: &str, dirs: &[Value])
 pub async fn resolve(State(e): State<Arc<Engine>>, Json(b): Json<ResolveBody>) -> ApiResult<Json<Value>> {
     let slug = crate::util::slugify(&b.name, 200);
     let (t, planned, blocked) = plan_pick(&e, &b.pick, &slug, &org_dirs(&b.dirs))?;
-    let mut out = templates::plan_json(&t, &planned, &blocked);
+    let mut out = templates::plan_json_in(&e.catalog, &t, &planned, &blocked);
     // the preview shows the thread presets the template brings; two of one name with different links stay apart
     out["thread_presets"] = json!(t.thread_presets);
     let av = templates::avail(&e, &slug);
@@ -184,7 +184,7 @@ pub async fn save(State(e): State<Arc<Engine>>, Path(slug): Path<String>, Json(b
     crate::domain::apps::templates::capture(&e,o.id,&mut t.root).await?;
     let body = t.body().map_err(ApiError::unprocessable)?;
     let parsed = templates::parse(&body).map_err(ApiError::unprocessable)?;
-    let problems = templates::validate(&parsed);
+    let problems = templates::validate_in(&e.catalog, &parsed);
     let path = templates::write(&id, &body, b.replace).map_err(|(code, msg)| {
         ApiError::new(StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), msg)
     })?;

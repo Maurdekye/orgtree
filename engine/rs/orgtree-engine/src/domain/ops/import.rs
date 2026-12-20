@@ -101,7 +101,7 @@ fn settings_here(engine: &Engine, tier: &str, stored: &Value, pin: Option<&str>,
         notes.push("its Orgtree tool groups were not ones this version knows; it has them all".into());
     }
     if let Some(version) = members.get("model_version").cloned() {
-        match catalog::version_choice(tier, &version) {
+        match catalog::version_choice(&engine.catalog, tier, &version) {
             Ok(Some(_)) => {}
             Ok(None) => {
                 members.remove("model_version");
@@ -242,7 +242,7 @@ async fn gather(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
         let project = node.kind == crate::domain::projects::KIND;
         let mut notes = Vec::new();
         let staffed = !project && tiers.contains_key(&node.tier);
-        if !project && !staffed && avail.checking && matches!(catalog::provider_of(&node.tier), catalog::CLAUDE | catalog::OPENAI) && !checking.contains(&node.tier) {
+        if !project && !staffed && avail.checking && matches!(engine.catalog.provider_of(&node.tier), catalog::CLAUDE | catalog::OPENAI) && !checking.contains(&node.tier) {
             checking.push(node.tier.clone());
         }
         let (scope, pin) = if project {
@@ -390,7 +390,7 @@ async fn create_once(engine: &Arc<Engine>, org: &Arc<OrgHandle>, actor: &Actor, 
             let project = planned.project;
             let tier = if project { crate::domain::projects::TIER } else { planned.tier.as_str() };
             let kind = if project { crate::domain::projects::KIND } else { "agent" };
-            let provider = (!project).then(|| catalog::provider_of(tier));
+            let provider = (!project).then(|| engine.catalog.provider_of(tier));
             let scratch = (!project).then(|| scratch_root.join(&planned.name).to_string_lossy().to_string());
             let charter = node.charter.as_deref().filter(|c| !c.trim().is_empty()).map(|c| crate::portable::names::rewrite_mentions(c, &renamed));
             let team_charter = node.team_charter.as_deref().filter(|c| !c.trim().is_empty()).map(|c| crate::portable::names::rewrite_mentions(c, &renamed));

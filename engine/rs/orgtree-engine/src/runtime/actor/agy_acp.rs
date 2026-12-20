@@ -75,8 +75,8 @@ impl Actor {
         want: Option<u32>,
         plan: &mut Plan,
     ) -> std::result::Result<(), SpawnError> {
-        let wanted_model = catalog::antigravity_model(&ctx.tier, &ctx.model, &ctx.effort);
-        let wanted_effort = catalog::antigravity_effort(&ctx.tier, &ctx.effort).to_string();
+        let wanted_model = self.engine.catalog.antigravity_model(&ctx.tier, &ctx.model, &ctx.effort);
+        let wanted_effort = self.engine.catalog.antigravity_effort(&ctx.tier, &ctx.effort).to_string();
 
         // 1. Exact warm reuse (same stamp, fingerprint, effort, host, alive).
         let exact_reuse = match self.proc.as_mut() {
@@ -288,8 +288,8 @@ impl Actor {
         if !eligible {
             return false;
         }
-        let wanted_model = catalog::antigravity_model(&ctx.tier, &ctx.model, &ctx.effort);
-        let wanted_effort = catalog::antigravity_effort(&ctx.tier, &ctx.effort).to_string();
+        let wanted_model = self.engine.catalog.antigravity_model(&ctx.tier, &ctx.model, &ctx.effort);
+        let wanted_effort = self.engine.catalog.antigravity_effort(&ctx.tier, &ctx.effort).to_string();
         let applied = match self.proc.as_mut() {
             Some(Proc::AgyAcp(p)) => p.select_model_and_effort(&wanted_model, Some(&wanted_effort)).await,
             _ => return false,
@@ -335,7 +335,7 @@ impl Actor {
                 "reason": "the Antigravity sign-in changed; the process will restart on the next turn"
             }));
         }
-        let wanted = catalog::antigravity_effort(&ctx.tier, level).to_string();
+        let wanted = self.engine.catalog.antigravity_effort(&ctx.tier, level).to_string();
         let running = self.turn.is_some();
         let (alive, offered) = match self.proc.as_mut() {
             Some(Proc::AgyAcp(p)) => (p.alive(), p.offers_effort(&wanted)),
@@ -718,8 +718,8 @@ impl Actor {
                     Ok(outcome) => {
                         let mut calibrate_candidate: Option<(String, u64)> = None;
                         if let Some(t) = self.turn.as_mut() {
-                            let priced = !catalog::antigravity_claude(&t.serving_tier);
-                            t.usage = t.agy_acp_usage.finalize(&outcome.prompt_usages, &model, priced);
+                            let priced = !self.engine.catalog.antigravity_claude(&t.serving_tier);
+                            t.usage = t.agy_acp_usage.finalize_with(&self.engine.catalog, &outcome.prompt_usages, &model, priced);
                             t.acp_complete = outcome.stop_reason == "end_turn";
                             if t.agy_acp_usage.total_thought_tokens == 0 && outcome.stop_reason == "end_turn" {
                                 if let (Some(out), Some(mid)) = (t.usage["output"].as_u64().filter(|&n| n > 0), t.acp_text.as_deref()) {
@@ -1078,8 +1078,8 @@ impl Actor {
                     _ => String::new(),
                 };
                 if let Some(t) = self.turn.as_mut() {
-                    let priced = !catalog::antigravity_claude(&t.serving_tier);
-                    t.agy_acp_usage.observe_update(update, &model, priced);
+                    let priced = !self.engine.catalog.antigravity_claude(&t.serving_tier);
+                    t.agy_acp_usage.observe_update_with(&self.engine.catalog, update, &model, priced);
                     t.usage = t.agy_acp_usage.current_value();
                 }
             }

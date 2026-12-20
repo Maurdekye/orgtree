@@ -1521,12 +1521,22 @@ fn scope_body(fields: &Map<String, Value>, side: &str) -> Value {
 /// must run BEFORE `switch_model` when the inverse moves the seat off Google,
 /// because `ops::antigravity_transport` validates the seat's tier for normal callers.
 #[nolog]
-fn clear_antigravity_transport_before_switch(fields: &Map<String, Value>, to: &str) -> bool {
+fn clear_antigravity_transport_before_switch_in(
+    cat: &crate::providers::catalog::Catalog,
+    fields: &Map<String, Value>,
+    to: &str,
+) -> bool {
     fields.get("antigravity_transport").is_some_and(|tr| is_absent(&tr[to]))
         && fields
             .get("tier")
             .and_then(|t| t[to].as_str())
-            .is_some_and(|t| crate::providers::catalog::provider_of(t) != crate::providers::catalog::GOOGLE)
+            .is_some_and(|t| cat.provider_of(t) != crate::providers::catalog::GOOGLE)
+}
+
+#[cfg(test)]
+#[nolog]
+fn clear_antigravity_transport_before_switch(fields: &Map<String, Value>, to: &str) -> bool {
+    clear_antigravity_transport_before_switch_in(crate::providers::catalog::shipped(), fields, to)
 }
 
 #[nolog]
@@ -1577,7 +1587,7 @@ async fn apply_retool(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transacti
         let (name, _) = who(tx, org.id, id).await?;
         let fields = a["fields"].as_object().cloned().unwrap_or_default();
         let acc = |v: &Value| v.as_str().map(str::to_string).unwrap_or_else(|| "primary".into());
-        let clear_agy_before = clear_antigravity_transport_before_switch(&fields, to);
+        let clear_agy_before = clear_antigravity_transport_before_switch_in(&engine.catalog, &fields, to);
         if clear_agy_before {
             run(engine, org, tx, json!({ "op": "antigravity_transport", "node": name, "transport": Value::Null }), pending).await?;
         }

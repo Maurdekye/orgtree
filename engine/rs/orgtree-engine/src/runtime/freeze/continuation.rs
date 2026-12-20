@@ -17,7 +17,7 @@ pub(super) struct Target {
 
 #[nolog]
 pub(super) fn resolve(engine: &Engine, org: &str, tier: &str, raw: &str) -> Result<Target> {
-    let provider = catalog::provider_of(tier);
+    let provider = engine.catalog.provider_of(tier);
     let raw = raw.trim();
     let view = engine.accounts.view();
     let account: Option<AccountInfo> = match accounts::choice(Some(raw)) {
@@ -117,10 +117,10 @@ pub(super) fn resolve(engine: &Engine, org: &str, tier: &str, raw: &str) -> Resu
     // A primary alias cannot bypass a mark stored on an ambient registry row.
     let until = if native {
         native_accounts.iter()
-            .filter_map(|a| a.limited_for(tier, now))
+            .filter_map(|a| a.limited_for_in(&engine.catalog, tier, now))
             .max()
     } else {
-        account.as_ref().and_then(|a| a.limited_for(tier, now))
+        account.as_ref().and_then(|a| a.limited_for_in(&engine.catalog, tier, now))
     };
     if let Some(until) = until {
         crate::refuse!(
@@ -161,7 +161,7 @@ pub(super) fn resolve(engine: &Engine, org: &str, tier: &str, raw: &str) -> Resu
 #[logged]
 pub(super) fn muse_offered(engine: &Engine, tier: &str, version: Option<&str>, target: &Target) -> Result<()> {
     // a conditional Claude tier (Mythos) the same way, by the target login's own model list
-    if catalog::claude_conditional(tier) {
+    if engine.catalog.claude_conditional(tier) {
         let view = engine.accounts.view();
         let login = target.binding.as_deref().and_then(|id| view.get(id));
         return match crate::providers::claude_offer(engine, login, tier) {
@@ -177,12 +177,12 @@ pub(super) fn muse_offered(engine: &Engine, tier: &str, version: Option<&str>, t
             ),
         };
     }
-    if !catalog::is_muse(tier) {
+    if !engine.catalog.is_muse(tier) {
         return Ok(());
     }
     let view = engine.accounts.view();
     let login = target.binding.as_deref().and_then(|id| view.get(id));
-    let model = catalog::model_for(tier, version);
+    let model = engine.catalog.model_for(tier, version);
     match crate::providers::muse_offer(engine, login, &model) {
         crate::providers::MuseOffer::Offered(_) => Ok(()),
         crate::providers::MuseOffer::NotOffered(why) => crate::refuse!(
@@ -201,10 +201,10 @@ pub(super) fn muse_offered(engine: &Engine, tier: &str, version: Option<&str>, t
 /// requires fresh proven room and its provider-specific candidate order.
 #[nolog]
 pub fn primary_tiers(engine: &Engine, org: &str) -> std::collections::HashSet<String> {
-    catalog::TIERS
+    engine.catalog.tiers()
         .iter()
-        .filter(|t| resolve(engine, org, t.tier, "primary").is_ok())
-        .map(|t| t.tier.to_string())
+        .filter(|t| resolve(engine, org, &t.tier, "primary").is_ok())
+        .map(|t| t.tier.clone())
         .collect()
 }
 

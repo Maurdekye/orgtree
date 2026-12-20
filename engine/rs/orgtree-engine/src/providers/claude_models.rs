@@ -100,7 +100,7 @@ impl Models {
     /// first, that the list names exactly.
     #[nolog]
     pub fn tier_row(&self, t: &catalog::Tier) -> Option<&Row> {
-        std::iter::once(t.model).chain(t.versions.iter().map(|(_, m)| *m)).find_map(|m| self.row(m))
+        std::iter::once(t.model.as_str()).chain(t.versions.iter().map(|v| v.model.as_str())).find_map(|m| self.row(m))
     }
 
     /// Whether the list was read under `email` (case aside). Unknown on either
@@ -121,15 +121,21 @@ impl Models {
 /// Antigravity seat's is. Only a conditional Claude model is judged. The `[1m]` marker and a dated snapshot of
 /// the same id (`-YYYYMMDD`) are the model asked for; an empty report says nothing.
 #[nolog]
-pub fn substituted(asked: &str, served: &str) -> Option<String> {
+pub fn substituted_in(cat: &catalog::Catalog, asked: &str, served: &str) -> Option<String> {
     let (asked, served) = (base(asked), base(served));
-    if served.is_empty() || !catalog::TIERS.iter().any(|t| t.provider == catalog::CLAUDE && t.conditional && catalog::runs_model(t.tier, asked)) {
+    if served.is_empty() || !cat.tiers().iter().any(|t| t.provider == catalog::CLAUDE && t.conditional && t.runs_model(asked)) {
         return None;
     }
     let dated = |rest: &str| rest.len() == 9 && rest.starts_with('-') && rest[1..].bytes().all(|b| b.is_ascii_digit());
     let same = served.eq_ignore_ascii_case(asked)
         || served.get(..asked.len()).is_some_and(|head| head.eq_ignore_ascii_case(asked)) && dated(&served[asked.len()..]);
     (!same).then(|| format!("model pin refused: Claude Code is serving {served}, not {asked}. This sign-in may no longer offer {asked};         choose another model for this agent, or sign in with an account that offers it"))
+}
+
+#[cfg(test)]
+#[nolog]
+pub fn substituted(asked: &str, served: &str) -> Option<String> {
+    substituted_in(catalog::shipped(), asked, served)
 }
 
 #[cfg(test)]

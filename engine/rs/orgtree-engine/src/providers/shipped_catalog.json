@@ -1,0 +1,512 @@
+{
+  "schema_version": 1,
+  "mode": "overlay",
+  "provider_groups": {
+    "google": ["claude", "gemini"]
+  },
+  "tiers": [
+    {
+      "tier": "fable",
+      "provider": "claude",
+      "seat": 8.0,
+      "letter": "F",
+      "display_family": "Claude Fable",
+      "default_order": 4,
+      "model": "claude-fable-5-2",
+      "versions": [
+        { "key": "5.2", "model": "claude-fable-5-2", "fast_mode": true },
+        { "key": "5.1", "model": "claude-fable-5-1", "fast_mode": false },
+        { "key": "5", "model": "claude-fable-5", "fast_mode": false }
+      ],
+      "color": "#e8b04b",
+      "context": 1000000,
+      "effort": { "source": "static", "levels": ["low", "medium", "high", "xhigh", "max"], "live": true },
+      "availability": { "mode": "always" },
+      "legacy": "none",
+      "fast_mode": "static",
+      "fast_mode_default": false,
+      "exclude_from_autopsy": true
+    },
+    {
+      "tier": "mythos",
+      "provider": "claude",
+      "seat": 8.0,
+      "letter": "M",
+      "display_family": "Claude Mythos",
+      "default_order": 5,
+      "model": "claude-mythos-5-2",
+      "versions": [
+        { "key": "5.2", "model": "claude-mythos-5-2", "fast_mode": true },
+        { "key": "5.1", "model": "claude-mythos-5-1", "fast_mode": false },
+        { "key": "5", "model": "claude-mythos-5", "fast_mode": false }
+      ],
+      "color": { "hex": "#785a20", "backing": "#f6e6cf" },
+      "context": 1000000,
+      "effort": { "source": "claude_initialize", "levels": ["low", "medium", "high", "xhigh", "max"], "live": true },
+      "availability": { "mode": "provider_listed", "match": "exact" },
+      "legacy": "none",
+      "fast_mode": "static",
+      "fast_mode_default": false,
+      "exclude_from_autopsy": true
+    },
+    {
+      "tier": "opus",
+      "provider": "claude",
+      "seat": 4.0,
+      "letter": "O",
+      "display_family": "Claude Opus",
+      "default_order": 3,
+      "model": "claude-opus-5-6",
+      "versions": [
+        { "key": "5.6", "model": "claude-opus-5-6", "fast_mode": true },
+        { "key": "5.5", "model": "claude-opus-5-5", "fast_mode": true },
+        { "key": "5", "model": "claude-opus-5", "fast_mode": true },
+        { "key": "4.8", "model": "claude-opus-4-8", "fast_mode": true }
+      ],
+      "color": "#dcb0f5",
+      "context": 1000000,
+      "effort": { "source": "static", "levels": ["low", "medium", "high", "xhigh", "max"], "live": true },
+      "availability": { "mode": "always" },
+      "legacy": "none",
+      "fast_mode": "static",
+      "fast_mode_default": true
+    },
+    {
+      "tier": "sonnet",
+      "provider": "claude",
+      "seat": 2.0,
+      "letter": "S",
+      "display_family": "Claude Sonnet",
+      "default_order": 2,
+      "model": "claude-sonnet-5-6",
+      "versions": [
+        { "key": "5.6", "model": "claude-sonnet-5-6" },
+        { "key": "5.5", "model": "claude-sonnet-5-5" },
+        { "key": "5", "model": "claude-sonnet-5" }
+      ],
+      "color": "#3d8ce6",
+      "context": 1000000,
+      "effort": { "source": "static", "levels": ["low", "medium", "high", "xhigh", "max"], "live": true },
+      "availability": { "mode": "always" },
+      "legacy": "none",
+      "fast_mode": "none"
+    },
+    {
+      "tier": "haiku",
+      "provider": "claude",
+      "seat": 0.5,
+      "letter": "H",
+      "display_family": "Claude Haiku",
+      "default_order": 1,
+      "model": "claude-haiku-5-5",
+      "versions": [
+        { "key": "5.5", "model": "claude-haiku-5-5" },
+        { "key": "4.5", "model": "claude-haiku-4-5" }
+      ],
+      "color": "#4fd6a3",
+      "context": 1000000,
+      "effort": { "source": "static", "levels": ["low", "medium", "high", "xhigh", "max"], "live": true },
+      "availability": { "mode": "always" },
+      "legacy": "none",
+      "fast_mode": "none"
+    },
+    {
+      "tier": "astra",
+      "provider": "openai",
+      "seat": 8.0,
+      "letter": "A",
+      "display_family": "ChatGPT Astra",
+      "default_order": 5,
+      "model": "gpt-6.3-astra",
+      "versions": [
+        { "key": "6.3", "model": "gpt-6.3-astra" },
+        { "key": "6.2", "model": "gpt-6.2-astra" },
+        { "key": "6", "model": "gpt-6-astra" }
+      ],
+      "color": "#f2eeff",
+      "context": 1050000,
+      "effort": { "source": "provider_catalog" },
+      "availability": { "mode": "always" },
+      "legacy": "none",
+      "fast_mode": "provider_catalog",
+      "pricing": { "input": 8.0, "cached_input": 0.4, "output": 40.0 }
+    },
+    {
+      "tier": "sol",
+      "provider": "openai",
+      "seat": 2.0,
+      "letter": "S",
+      "display_family": "ChatGPT Sol",
+      "default_order": 4,
+      "model": "gpt-6.2-sol",
+      "versions": [
+        { "key": "6.2", "model": "gpt-6.2-sol" },
+        { "key": "6.1", "model": "gpt-6.1-sol" },
+        { "key": "6", "model": "gpt-6-sol" },
+        { "key": "5.6", "model": "gpt-5.6-sol" }
+      ],
+      "color": "#ff8a3d",
+      "css_aliases": ["gpt-6-sol"],
+      "context": 1050000,
+      "effort": { "source": "provider_catalog" },
+      "availability": { "mode": "always" },
+      "legacy": "none",
+      "fast_mode": "provider_catalog",
+      "pricing": { "input": 2.0, "cached_input": 0.1, "output": 10.0 }
+    },
+    {
+      "tier": "terra",
+      "provider": "openai",
+      "seat": 1.0,
+      "letter": "T",
+      "display_family": "ChatGPT Terra",
+      "default_order": 3,
+      "model": "gpt-6.1-terra",
+      "versions": [
+        { "key": "6.1", "model": "gpt-6.1-terra" },
+        { "key": "5.6", "model": "gpt-5.6-terra" }
+      ],
+      "color": "#7fae5f",
+      "context": 1050000,
+      "effort": { "source": "provider_catalog" },
+      "availability": { "mode": "always" },
+      "legacy": "none",
+      "fast_mode": "provider_catalog",
+      "pricing": { "input": 1.0, "cached_input": 0.05, "output": 5.0 }
+    },
+    {
+      "tier": "luna",
+      "provider": "openai",
+      "seat": 0.1,
+      "letter": "L",
+      "display_family": "ChatGPT Luna",
+      "default_order": 2,
+      "model": "gpt-6-luna",
+      "versions": [
+        { "key": "6", "model": "gpt-6-luna" },
+        { "key": "5.6", "model": "gpt-5.6-luna" }
+      ],
+      "color": "#9bb7dc",
+      "css_aliases": ["gpt-6-luna"],
+      "context": null,
+      "effort": { "source": "provider_catalog" },
+      "availability": { "mode": "always" },
+      "legacy": "none",
+      "fast_mode": "provider_catalog",
+      "pricing": { "input": 0.1, "cached_input": 0.01, "output": 0.6 }
+    },
+    {
+      "tier": "gpt-reserve",
+      "provider": "openai",
+      "seat": 0.2,
+      "letter": "R",
+      "display_family": "ChatGPT Reserve",
+      "default_order": 1,
+      "model": "gpt-reserve",
+      "versions": [],
+      "color": "#9bb7dc",
+      "context": null,
+      "effort": { "source": "provider_catalog" },
+      "availability": { "mode": "always" },
+      "legacy": "hard",
+      "fast_mode": "provider_catalog",
+      "pricing": { "input": 0.2, "cached_input": 0.02, "output": 1.2 }
+    },
+    {
+      "tier": "flash",
+      "provider": "google",
+      "group": "gemini",
+      "seat": 1.0,
+      "letter": "F",
+      "display_family": "Gemini Flash",
+      "default_order": 1,
+      "model": "gemini-3.8-flash",
+      "versions": [
+        { "key": "3.8", "model": "gemini-3.8-flash" },
+        { "key": "3.7", "model": "gemini-3.7-flash" },
+        { "key": "3.6", "model": "gemini-3.6-flash" }
+      ],
+      "color": "#aee2f9",
+      "context": 1000000,
+      "effort": { "source": "static", "levels": ["low", "medium", "high"] },
+      "availability": { "mode": "always" },
+      "legacy": "opt_in",
+      "pricing": { "input": 0.75, "cached_input": 0.075, "output": 3.75 }
+    },
+    {
+      "tier": "hydrogen",
+      "provider": "google",
+      "group": "gemini",
+      "seat": 1.0,
+      "letter": "H",
+      "display_family": "Gemini Hydrogen",
+      "default_order": 2,
+      "model": "gemini-4-hydrogen",
+      "versions": [
+        { "key": "4", "model": "gemini-4-hydrogen" }
+      ],
+      "color": { "hex": "#f7fff0", "light_backing": "#313131", "light_backing_scope": "hire" },
+      "context": 1000000,
+      "effort": { "source": "static", "levels": ["low", "medium", "high", "xhigh"] },
+      "availability": { "mode": "always" },
+      "legacy": "none",
+      "pricing": { "input": 1.5, "cached_input": 0.15, "output": 7.5, "estimated": true }
+    },
+    {
+      "tier": "helium",
+      "provider": "google",
+      "group": "gemini",
+      "seat": 1.0,
+      "letter": "E",
+      "display_family": "Gemini Helium",
+      "default_order": 3,
+      "model": "gemini-helium",
+      "versions": [],
+      "color": { "hex": "#ffb6c1", "light_backing": "#313131", "light_backing_scope": "hire" },
+      "context": 1048576,
+      "effort": { "source": "static", "levels": ["low", "medium", "high", "xhigh"] },
+      "availability": { "mode": "provider_listed", "match": "exact" },
+      "legacy": "none",
+      "pricing": { "input": 1.5, "cached_input": 0.15, "output": 7.5 }
+    },
+    {
+      "tier": "pro",
+      "provider": "google",
+      "group": "gemini",
+      "seat": 2.0,
+      "letter": "P",
+      "display_family": "Gemini Pro",
+      "default_order": 4,
+      "model": "gemini-3.1-pro",
+      "versions": [
+        { "key": "3.1", "model": "gemini-3.1-pro" }
+      ],
+      "color": "#6b45d6",
+      "context": 1000000,
+      "effort": { "source": "static", "levels": ["low", "high"], "clamp_overrides": { "medium": "high" } },
+      "availability": { "mode": "always" },
+      "legacy": "opt_in",
+      "pricing": {
+        "input": 2.0,
+        "cached_input": 0.2,
+        "output": 12.0,
+        "long_context": { "above_tokens": 200000, "input": 4.0, "cached_input": 0.4, "output": 18.0 }
+      }
+    },
+    {
+      "tier": "argon",
+      "provider": "google",
+      "group": "gemini",
+      "seat": 2.0,
+      "letter": "A",
+      "display_family": "Gemini Argon",
+      "default_order": 5,
+      "model": "gemini-4-argon",
+      "versions": [
+        { "key": "4", "model": "gemini-4-argon" }
+      ],
+      "color": "#ff2bd6",
+      "context": 1000000,
+      "effort": { "source": "static", "levels": ["low", "medium", "high"] },
+      "availability": { "mode": "provider_listed", "match": "exact" },
+      "legacy": "opt_in",
+      "pricing": {
+        "input": 2.0,
+        "cached_input": 0.2,
+        "output": 12.0,
+        "long_context": { "above_tokens": 200000, "input": 4.0, "cached_input": 0.4, "output": 18.0 }
+      }
+    },
+    {
+      "tier": "krypton",
+      "provider": "google",
+      "group": "gemini",
+      "seat": 2.0,
+      "letter": "K",
+      "display_family": "Gemini Krypton",
+      "default_order": 6,
+      "model": "gemini-4-krypton",
+      "versions": [
+        { "key": "4", "model": "gemini-4-krypton" }
+      ],
+      "color": "#cdc8fb",
+      "context": 1000000,
+      "effort": { "source": "static", "levels": ["low", "high"], "clamp_overrides": { "medium": "high" } },
+      "availability": { "mode": "provider_listed", "match": "exact" },
+      "legacy": "none",
+      "pricing": {
+        "input": 2.0,
+        "cached_input": 0.2,
+        "output": 12.0,
+        "long_context": { "above_tokens": 200000, "input": 4.0, "cached_input": 0.4, "output": 18.0 }
+      }
+    },
+    {
+      "tier": "neon",
+      "provider": "google",
+      "group": "gemini",
+      "seat": 3.0,
+      "letter": "N",
+      "display_family": "Gemini Neon",
+      "default_order": 7,
+      "model": "gemini-4-neon",
+      "versions": [
+        { "key": "4", "model": "gemini-4-neon" }
+      ],
+      "color": "#ff3a1f",
+      "context": 1000000,
+      "effort": { "source": "static", "levels": ["low", "medium", "high", "xhigh"] },
+      "availability": { "mode": "provider_listed", "match": "exact" },
+      "legacy": "none",
+      "pricing": {
+        "input": 2.0,
+        "cached_input": 0.2,
+        "output": 12.0,
+        "long_context": { "above_tokens": 200000, "input": 4.0, "cached_input": 0.4, "output": 18.0 }
+      }
+    },
+    {
+      "tier": "carbon",
+      "provider": "google",
+      "group": "gemini",
+      "seat": 4.0,
+      "letter": "C",
+      "display_family": "Gemini Carbon",
+      "default_order": 8,
+      "model": "gemini-4-carbon",
+      "versions": [
+        { "key": "4", "model": "gemini-4-carbon" }
+      ],
+      "color": "#6d7e8c",
+      "context": 1000000,
+      "effort": { "source": "static", "levels": ["low", "medium", "high"] },
+      "availability": { "mode": "provider_listed", "match": "exact" },
+      "legacy": "opt_in",
+      "pricing": {
+        "input": 2.0,
+        "cached_input": 0.2,
+        "output": 12.0,
+        "long_context": { "above_tokens": 200000, "input": 4.0, "cached_input": 0.4, "output": 18.0 }
+      }
+    },
+    {
+      "tier": "titanium",
+      "provider": "google",
+      "group": "gemini",
+      "seat": 4.0,
+      "letter": "T",
+      "display_family": "Gemini Titanium",
+      "default_order": 9,
+      "model": "gemini-4-titanium",
+      "versions": [
+        { "key": "4", "model": "gemini-4-titanium" }
+      ],
+      "color": { "hex": "#a7b0b9", "light_backing": "#313131", "light_backing_scope": "hire" },
+      "context": 1000000,
+      "effort": { "source": "agy_suffixes", "levels": ["low", "high"] },
+      "availability": { "mode": "provider_listed", "match": "agy_name_part", "name_part": "titanium" },
+      "legacy": "none",
+      "pricing": {
+        "input": 2.0,
+        "cached_input": 0.2,
+        "output": 12.0,
+        "long_context": { "above_tokens": 200000, "input": 4.0, "cached_input": 0.4, "output": 18.0 },
+        "estimated": true
+      }
+    },
+    {
+      "tier": "agy-sonnet",
+      "provider": "google",
+      "group": "claude",
+      "seat": 2.0,
+      "letter": "S",
+      "display_family": "Sonnet",
+      "label": "sonnet (antigravity)",
+      "default_order": 10,
+      "model": "claude-sonnet-5-5-high",
+      "versions": [
+        { "key": "5.5", "model": "claude-sonnet-5-5-high" }
+      ],
+      "allow_version_pin": false,
+      "color": "#3d8ce6",
+      "context": null,
+      "effort": { "source": "static", "levels": ["low", "medium", "high"] },
+      "availability": { "mode": "setting", "setting": "antigravity_claude_enabled" },
+      "legacy": "none",
+      "pricing": null
+    },
+    {
+      "tier": "agy-opus",
+      "provider": "google",
+      "group": "claude",
+      "seat": 4.0,
+      "letter": "O",
+      "display_family": "Opus",
+      "label": "opus (antigravity)",
+      "default_order": 11,
+      "model": "claude-opus-5-5-high",
+      "versions": [
+        { "key": "5.5", "model": "claude-opus-5-5-high" }
+      ],
+      "allow_version_pin": false,
+      "color": "#dcb0f5",
+      "context": null,
+      "effort": { "source": "static", "levels": ["low", "medium", "high"] },
+      "availability": { "mode": "setting", "setting": "antigravity_claude_enabled" },
+      "legacy": "none",
+      "pricing": null
+    },
+    {
+      "tier": "wonder",
+      "provider": "muse",
+      "seat": 4.0,
+      "letter": "W",
+      "display_family": "Muse Wonder",
+      "default_order": 1,
+      "model": "muse-wonder-1.0",
+      "versions": [
+        { "key": "1.0", "model": "muse-wonder-1.0" }
+      ],
+      "color": "#97edd0",
+      "context": null,
+      "effort": { "source": "provider_catalog" },
+      "availability": { "mode": "provider_listed", "match": "exact" },
+      "legacy": "none"
+    },
+    {
+      "tier": "wonder-full",
+      "provider": "muse",
+      "seat": 10.0,
+      "letter": "F",
+      "display_family": "Muse Wonder Full",
+      "default_order": 2,
+      "model": "muse-wonder-full-1.0",
+      "versions": [
+        { "key": "1.0", "model": "muse-wonder-full-1.0" }
+      ],
+      "color": { "hex": "#80b8ff", "light_backing": "#313131", "light_backing_scope": "token_and_hire" },
+      "context": null,
+      "effort": { "source": "provider_catalog" },
+      "availability": { "mode": "provider_listed", "match": "exact" },
+      "legacy": "none"
+    },
+    {
+      "tier": "spark",
+      "provider": "muse",
+      "seat": 2.0,
+      "letter": "S",
+      "display_family": "Muse Spark",
+      "default_order": 3,
+      "model": "muse-spark-1.3",
+      "versions": [
+        { "key": "1.3", "model": "muse-spark-1.3" },
+        { "key": "1.2", "model": "muse-spark-1.2" }
+      ],
+      "color": "#ffff7a",
+      "context": null,
+      "effort": { "source": "provider_catalog" },
+      "availability": { "mode": "provider_listed", "match": "exact" },
+      "legacy": "none"
+    }
+  ]
+}

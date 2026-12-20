@@ -417,6 +417,7 @@ async fn copy_sections(
         )
         .await?;
     let scratch_root = cfg.scratch_root(slug);
+    let catalog = catalog::load_from_data_root(&cfg.data_root);
     let mut map: HashMap<i64, i64> = HashMap::new();
     let mut names: HashMap<i64, String> = HashMap::new();
     let mut parents: Vec<(i64, i64)> = Vec::new();
@@ -424,13 +425,13 @@ async fn copy_sections(
         let old_id: i64 = r.get("id");
         let name: String = r.get("name");
         let tier = opt_s(r, "model").unwrap_or_else(|| "sonnet".into());
-        let provider = catalog::provider_of(&tier);
+        let provider = catalog.provider_of(&tier);
         let session = match provider {
             catalog::OPENAI => opt_s(r, "codex_thread"),
             catalog::GOOGLE => opt_s(r, "antigravity_conversation"),
             _ => opt_s(r, "session_id"),
         };
-        let seat = prices.get(&tier).copied().unwrap_or_else(|| catalog::seat_price(&tier));
+        let seat = prices.get(&tier).copied().unwrap_or_else(|| catalog.seat_price(&tier));
         let mut tools = json!({
             "bash": opt_b(r, "scope_tools_bash").unwrap_or(true),
             "web": opt_b(r, "scope_tools_web").unwrap_or(true),

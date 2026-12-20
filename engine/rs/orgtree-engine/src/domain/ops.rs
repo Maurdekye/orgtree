@@ -513,7 +513,7 @@ fn harness_label(harness: &str) -> &'static str {
 /// Validate a selector before storing it; qualified primary selectors also name a provider.
 #[logged]
 fn validate_account(engine: &Engine, org_slug: &str, tier: &str, raw: Option<&str>) -> Result<()> {
-    let provider = catalog::provider_of(tier);
+    let provider = engine.catalog.provider_of(tier);
     let agy_login = crate::providers::agy_auth::login_of(&engine.accounts.view(), raw);
     if agy_login == crate::providers::agy_auth::Login::Primary {
         if let Some(reason) = crate::usage::antigravity_limit(engine, tier) {
@@ -559,12 +559,12 @@ fn validate_account(engine: &Engine, org_slug: &str, tier: &str, raw: Option<&st
                     refuse!(Conflict, "{id}: {reason}");
                 }
             }
-            if let Some(until) = a.limited_for(tier, chrono::Utc::now()) {
+            if let Some(until) = a.limited_for_in(&engine.catalog, tier, chrono::Utc::now()) {
                 refuse!(Conflict, "{id} has exhausted this Antigravity model group's quota until {until}");
             }
         }
         if provider == catalog::MUSE {
-            if let Some(until) = a.limited_for(tier, chrono::Utc::now()) {
+            if let Some(until) = a.limited_for_in(&engine.catalog, tier, chrono::Utc::now()) {
                 refuse!(Conflict, "Muse refused {tier} on {id} for its quota until {until}");
             }
         }
@@ -595,15 +595,15 @@ fn host_signed_in_for_hire(engine: &Engine, provider: &str) -> bool {
 /// own catalog/model list. Non-Muse, non-conditional tiers always return true.
 #[nolog]
 fn login_offers_model(engine: &Engine, tier: &str, version: Option<&str>, account: Option<&str>) -> bool {
-    if catalog::is_muse(tier) {
+    if engine.catalog.is_muse(tier) {
         let view = engine.accounts.view();
         let login = account.and_then(|id| view.get(id)).filter(|a| a.provider == catalog::MUSE);
         return matches!(
-            crate::providers::muse_offer(engine, login, &catalog::model_for(tier, version)),
+            crate::providers::muse_offer(engine, login, &engine.catalog.model_for(tier, version)),
             crate::providers::MuseOffer::Offered(_)
         );
     }
-    if catalog::claude_conditional(tier) {
+    if engine.catalog.claude_conditional(tier) {
         let view = engine.accounts.view();
         let login = account.and_then(|id| view.get(id)).filter(|a| a.provider == catalog::CLAUDE);
         return matches!(
@@ -645,7 +645,7 @@ fn prefer_best_over_limited_native(
 /// subscription login is signed in; hires never auto-pick a metered API key).
 #[nolog]
 fn has_any_signed_in_apikey(engine: &Engine, org_slug: &str, tier: &str, version: Option<&str>) -> bool {
-    let provider = catalog::provider_of(tier);
+    let provider = engine.catalog.provider_of(tier);
     engine.accounts.view().all().into_iter().any(|a| {
         a.provider == provider
             && a.is_apikey()
@@ -661,7 +661,7 @@ fn has_any_signed_in_apikey(engine: &Engine, org_slug: &str, tier: &str, version
 /// `account`, and `continue_on` keep the stricter `validate_account` above.
 #[logged]
 fn validate_hire_account(engine: &Engine, org_slug: &str, tier: &str, raw: Option<&str>) -> Result<()> {
-    let provider = catalog::provider_of(tier);
+    let provider = engine.catalog.provider_of(tier);
     if let Some(prefix) = raw.and_then(|v| v.strip_suffix("/primary")) {
         if prefix != provider {
             refuse!(BadRequest, "{prefix}/primary cannot serve {provider}");
@@ -710,13 +710,13 @@ fn validate_hire_account(engine: &Engine, org_slug: &str, tier: &str, raw: Optio
 /// (`ops::run`, `providers::muse_logins_refresh`); this only consults them.
 #[logged]
 fn muse_admit(engine: &Engine, tier: &str, version: Option<&str>, account: Option<&str>) -> Result<()> {
-    if !catalog::is_muse(tier) {
+    if !engine.catalog.is_muse(tier) {
         // every caller places a seat on a login: a conditional Claude tier is judged here too
         return claude_admit(engine, tier, account);
     }
     let view = engine.accounts.view();
     let login = account.and_then(|id| view.get(id)).filter(|a| a.provider == catalog::MUSE).cloned();
-    match crate::providers::muse_offer(engine, login.as_ref(), &catalog::model_for(tier, version)) {
+    match crate::providers::muse_offer(engine, login.as_ref(), &engine.catalog.model_for(tier, version)) {
         crate::providers::MuseOffer::Offered(_) => Ok(()),
         crate::providers::MuseOffer::NotOffered(why) => {
             refuse!(Conflict, "{why} now, so it cannot run {tier} (App settings › Providers › Muse lists what each login offers)")
@@ -731,7 +731,7 @@ fn muse_admit(engine: &Engine, tier: &str, version: Option<&str>, account: Optio
 /// read is refused as unknown, not inferred. Other tiers pass.
 #[logged]
 fn claude_admit(engine: &Engine, tier: &str, account: Option<&str>) -> Result<()> {
-    if !catalog::claude_conditional(tier) {
+    if !engine.catalog.claude_conditional(tier) {
         return Ok(());
     }
     let view = engine.accounts.view();
@@ -824,13 +824,13 @@ async fn muse_op(engine: &Engine, org: &OrgHandle, req: &Value) -> bool {
     if !matches!(req["op"].as_str().unwrap_or(""), "hire" | "rehire" | "switch_model" | "account" | "retool") {
         return false;
     }
-    if str_arg(req, "tier").is_some_and(catalog::is_muse) {
+    if str_arg(req, "tier").is_some_and(|t| engine.catalog.is_muse(t)) {
         return true;
     }
     let Some(node) = str_arg(req, "node") else { return false };
     let Ok(client) = engine.db.get().await else { return false };
     client.query_opt("SELECT tier FROM ot.agents WHERE org_id = $1 AND name = $2 AND state <> 'deleted' LIMIT 1", &[&org.id, &node])
-        .await.ok().flatten().is_some_and(|r| catalog::is_muse(&r.get::<_, String>(0)))
+        .await.ok().flatten().is_some_and(|r| engine.catalog.is_muse(&r.get::<_, String>(0)))
 }
 
 /// A conditional Antigravity tier (Argon, Krypton, Neon, Carbon, Titanium, Helium) is placed only
@@ -840,7 +840,7 @@ async fn muse_op(engine: &Engine, org: &OrgHandle, req: &Value) -> bool {
 /// already running on the tier are never touched.
 #[logged]
 fn agy_admit_on(engine: &Engine, tier: &str, account: Option<&str>) -> Result<()> {
-    let Some(t) = catalog::tier(tier).filter(|t| t.conditional && t.provider == catalog::GOOGLE) else { return Ok(()) };
+    let Some(t) = engine.catalog.tier(tier).filter(|t| t.conditional && t.provider == catalog::GOOGLE) else { return Ok(()) };
     if !crate::providers::agy_offered_on(engine, tier, account) {
         refuse!(Conflict, "{}", agy_unavailable(t))
     }
@@ -851,9 +851,9 @@ fn agy_admit_on(engine: &Engine, tier: &str, account: Option<&str>) -> Result<()
 /// that name) is not in the account's `agy models` list.
 #[nolog]
 fn agy_unavailable(t: &catalog::Tier) -> String {
-    match catalog::agy_named(t.tier) {
+    match t.agy_name_part() {
         Some(_) => format!("{} is not available on this account: the model list the Antigravity CLI returns for this account has no {} model",
-            t.tier, catalog::display_family(t).unwrap_or(t.tier)),
+            t.tier, (!t.display_family.is_empty()).then_some(t.display_family.as_str()).unwrap_or(&t.tier)),
         None => format!("{} is a conditional Antigravity tier and is not available to this account right now: model '{}' is not in the model list the Antigravity CLI returns for this account yet", t.tier, t.model),
     }
 }
@@ -874,11 +874,11 @@ mod titanium_refusal_tests {
 /// The seat price of a tier (catalog, an OpenRouter favorite, or a language model server's model).
 #[logged]
 fn seat_of(engine: &Engine, tier: &str) -> Result<f64> {
-    if catalog::antigravity_claude(tier) && !engine.settings.antigravity_claude_enabled() {
+    if engine.catalog.antigravity_claude(tier) && !engine.settings.antigravity_claude_enabled() {
         refuse!(Conflict, "Claude models through Antigravity are turned off in App settings > Runtime");
     }
     // a Muse tier's placement is judged once its login is known (`muse_admit`)
-    if let Some(t) = catalog::tier(tier) {
+    if let Some(t) = engine.catalog.tier(tier) {
         return Ok(t.seat);
     }
     if let Some((_, seat, _)) = engine.providers.openrouter_tiers().into_iter().find(|(t, _, _)| t == tier) {
@@ -953,8 +953,8 @@ pub(crate) async fn prepare(engine: &Arc<Engine>, org: &Arc<OrgHandle>, req: &Va
     // A selector can be omitted. Refresh here, judge the actual login
     // inside the operation once the default or saved account is known.
     if matches!(str_arg(req, "op"), Some("hire" | "rehire" | "switch_model")) {
-        if let Some(t) = str_arg(req, "tier").and_then(catalog::tier).filter(|t| t.conditional && t.provider == catalog::GOOGLE) {
-            crate::providers::refresh_agy_placement(engine, t.tier, str_arg(req, "account")).await;
+        if let Some(t) = str_arg(req, "tier").and_then(|tier| engine.catalog.tier(tier)).filter(|t| t.conditional && t.provider == catalog::GOOGLE) {
+            crate::providers::refresh_agy_placement(engine, &t.tier, str_arg(req, "account")).await;
         }
     }
     Ok(())
@@ -1162,7 +1162,7 @@ pub(crate) async fn run_in_tx_without_audience_notices(engine: &Arc<Engine>, org
         "reorder" => boxed(|| reorder(org, &tx, actor, req, fx)).await?,
         "account" => boxed(|| account(engine, org, &tx, actor, req, fx)).await?,
         "harness" => boxed(|| harness(engine, org, &tx, actor, req, fx)).await?,
-        "antigravity_transport" => boxed(|| antigravity_transport(org, &tx, actor, req, fx)).await?,
+        "antigravity_transport" => boxed(|| antigravity_transport(engine, org, &tx, actor, req, fx)).await?,
         "cheap_compact" => boxed(|| cheap_compact(engine, org, &tx, actor, req, fx)).await?,
         "swap" => boxed(|| swap(engine, org, &tx, actor, req, fx)).await?,
         "self_subjugate" => boxed(|| self_subjugate(engine, org, &tx, actor, req, fx)).await?,
@@ -1455,10 +1455,10 @@ fn hire_scope(caps: &OrgCaps, req: &Value) -> Value {
 /// Pure validation of preferences staged before a node exists. The final hire
 /// INSERT stores this same scope, including superior-insertion hires.
 #[nolog]
-fn normalize_hire_preferences(tier: &str, sc: &mut Value) -> Result<()> {
+fn normalize_hire_preferences_in(cat: &catalog::Catalog, tier: &str, sc: &mut Value) -> Result<()> {
     // a hire starts on LATEST unless it names a version (USER 2026-11-18 m62f2d7627923): latest is stored as nothing
     if let Some(value) = sc.get("model_version").cloned() {
-        match catalog::version_choice(tier, &value) {
+        match catalog::version_choice(cat, tier, &value) {
             Ok(Some(version)) => sc["model_version"] = json!(version),
             Ok(None) => { sc.as_object_mut().unwrap().remove("model_version"); }
             Err(why) => refuse!(BadRequest, "{why}"),
@@ -1483,6 +1483,12 @@ fn normalize_hire_preferences(tier: &str, sc: &mut Value) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[nolog]
+fn normalize_hire_preferences(tier: &str, sc: &mut Value) -> Result<()> {
+    normalize_hire_preferences_in(catalog::shipped(), tier, sc)
 }
 
 #[cfg(test)]
@@ -1883,13 +1889,13 @@ async fn hire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>, 
     let name = valid_name(str_arg(req, "name").unwrap_or(""))?;
     let tier = str_arg(req, "tier").unwrap_or("").to_string();
     let seat = seat_of(engine, &tier)?;
-    let provider = catalog::provider_of(&tier);
+    let provider = engine.catalog.provider_of(&tier);
     if !engine.settings.provider_enabled(provider) {
         refuse!(Conflict, "{}", catalog::turned_off(provider));
     }
     // A non-Muse seat uses the exact staged version, before funding changes.
     // Muse validation waits for its selected login below.
-    if let Some(e) = str_arg(req, "effort").filter(|_| !catalog::is_muse(&tier)) {
+    if let Some(e) = str_arg(req, "effort").filter(|_| !engine.catalog.is_muse(&tier)) {
         crate::providers::check_effort_on(engine, &tier,
             req["model_version"].as_str().filter(|v| !v.is_empty()), None, e)?;
     }
@@ -2032,7 +2038,7 @@ async fn hire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>, 
         }
         sc
     };
-    normalize_hire_preferences(&tier, &mut sc)?;
+    normalize_hire_preferences_in(&engine.catalog, &tier, &mut sc)?;
     sc["fast_mode"] = json!(crate::providers::fast_mode::hire_enabled(
         &engine.providers.state.load(), &tier, req, &caps.settings)?);
     // An omitted choice uses a valid compatible org default (preferring an
@@ -2040,7 +2046,7 @@ async fn hire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>, 
     // parent's bound account. Explicit empty/primary means provider primary.
     let explicit = req.get("account").and_then(Value::as_str);
     let now = chrono::Utc::now();
-    let provider = catalog::provider_of(&tier);
+    let provider = engine.catalog.provider_of(&tier);
     let or_tier = catalog::is_openrouter(&tier);
     let version = pinned(&sc);
     let mut limited_default: Option<String> = None;
@@ -2132,7 +2138,7 @@ async fn hire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>, 
     agy_admit_on(engine, &tier, account.as_deref())?;
     // a conditional Claude seat (Mythos): a hire that names no account lands on a login that offers it, the
     // one with the most room, when the login it would otherwise take does not; a named account is judged as named
-    if catalog::claude_conditional(&tier) {
+    if engine.catalog.claude_conditional(&tier) {
         if explicit.is_none() {
             let view = engine.accounts.view();
             let lands = account.as_deref().and_then(|id| view.get(id));
@@ -2147,7 +2153,7 @@ async fn hire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>, 
     // a Muse seat: the login it lands on (explicit, the org's default, the
     // best allowed, or the user's own) must offer the model, and its level
     // must be one that model names there
-    if catalog::is_muse(&tier) {
+    if engine.catalog.is_muse(&tier) {
         muse_admit(engine, &tier, version, account.as_deref())?;
         if let Some(e) = str_arg(req, "effort") {
             let view = engine.accounts.view();
@@ -2196,7 +2202,7 @@ async fn hire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>, 
                 &[&id, &h]).await?;
         } else {
             // any other tier always runs on its own CLI: naming that one is a no-op
-            let native = match catalog::provider_of(&tier) {
+            let native = match engine.catalog.provider_of(&tier) {
                 catalog::OPENAI => "codex-cli",
                 catalog::GOOGLE => "antigravity",
                 _ => "claude-code",
@@ -2498,7 +2504,7 @@ async fn rehire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
     let (parent, anchor) = restore_position(org, tx, actor, &n, req, parent).await?;
     let tier = str_arg(req, "tier").map(str::to_string).unwrap_or(n.tier.clone());
     let seat = seat_of(engine, &tier)?;
-    let provider = catalog::provider_of(&tier);
+    let provider = engine.catalog.provider_of(&tier);
     if !engine.settings.provider_enabled(provider) {
         refuse!(Conflict, "provider is disabled for {tier}");
     }
@@ -2507,10 +2513,13 @@ async fn rehire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
     let mut restored = n.scope.clone();
     scope_on_switch(&n.tier, &tier, &mut restored);
     if let Some(raw) = req.get("model_version") {
-        let choice = match catalog::version_choice(&tier, raw) { Ok(c) => c, Err(why) => refuse!(BadRequest, "{why}") };
+        let choice = match catalog::version_choice(&engine.catalog, &tier, raw) { Ok(c) => c, Err(why) => refuse!(BadRequest, "{why}") };
         if let Some(next) = version_change(&restored, choice.as_deref()) { restored = next; }
     }
     let version = pinned(&restored);
+    if let Err(why) = engine.catalog.resolve_launch_model(&tier, version) {
+        refuse!(Conflict, "{why}");
+    }
     let now = chrono::Utc::now();
     let or_tier = catalog::is_openrouter(&tier);
     let explicit_acct = str_arg(req, "account");
@@ -2673,12 +2682,12 @@ async fn rehire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
     }
     if let Some(a) = &anchor {
         tx.execute("UPDATE ot.agents SET scope = $2, provider = $3, sibling_order = (SELECT sibling_order FROM ot.agents WHERE id = $4) WHERE id = $1",
-            &[&n.id, inherited_scope.as_ref().unwrap(), &catalog::provider_of(&tier), &a.id]).await?;
+            &[&n.id, inherited_scope.as_ref().unwrap(), &engine.catalog.provider_of(&tier), &a.id]).await?;
         tx.execute("UPDATE ot.agents SET parent_id = $2, sibling_order = 1, row_version = row_version + 1 WHERE id = $1", &[&a.id, &n.id]).await?;
         fx.agents.insert(a.id);
         fx.reconfigure.push(a.id);
     } else {
-        tx.execute("UPDATE ot.agents SET provider = $2 WHERE id = $1", &[&n.id, &catalog::provider_of(&tier)]).await?;
+        tx.execute("UPDATE ot.agents SET provider = $2 WHERE id = $1", &[&n.id, &engine.catalog.provider_of(&tier)]).await?;
         if restored != n.scope {
             tx.execute("UPDATE ot.agents SET scope = $2 WHERE id = $1", &[&n.id, &restored]).await?;
         }
@@ -2737,7 +2746,7 @@ async fn rehire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
     let woke = crate::runtime::watchdogs::resume_owned(tx, n.id).await?;
     let mut warnings = Vec::new();
     if let Some((from_e, to_e)) = &effort_adjusted {
-        let model_id = catalog::model_for(&tier, version_owned.as_deref());
+        let model_id = engine.catalog.model_for(&tier, version_owned.as_deref());
         warnings.push(format!(
             "{name}'s explicit effort was adjusted from {from_e} to {to_e} ({model_id} does not offer {from_e})"
         ));
@@ -4199,7 +4208,7 @@ async fn switch_model(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transacti
     let tier = str_arg(req, "tier").unwrap_or("").to_string();
     // a version named with the switch: "latest" or an offered version of the target tier (USER 2026-11-18 m62f2d7627923)
     let choice: Option<Option<String>> = match req.get("model_version").filter(|v| !v.is_null()) {
-        Some(raw) => Some(match catalog::version_choice(&tier, raw) { Ok(c) => c, Err(why) => refuse!(BadRequest, "{why}") }),
+        Some(raw) => Some(match catalog::version_choice(&engine.catalog, &tier, raw) { Ok(c) => c, Err(why) => refuse!(BadRequest, "{why}") }),
         None => None,
     };
     if matches!(actor, Actor::Agent { .. }) && req.get("account").is_some_and(|v| !v.is_null()) {
@@ -4249,7 +4258,7 @@ async fn switch_model(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transacti
                 if let Some(p) = n.parent { fx.agents.insert(p); }
                 fx.reconfigure.push(n.id);
                 fx.events = true;
-                let view = catalog::version_view(&tier, choice.as_deref());
+                let view = engine.catalog.version_view(&tier, choice.as_deref());
                 let mut out = json!({ "node": n.name, "tier": tier, "model_version": view["model_version"],
                     "resolved_version": view["resolved_version"], "model_id": view["model_id"] });
                 if let Some((from_e, to_e)) = &effort_adjusted {
@@ -4273,8 +4282,8 @@ async fn switch_model(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transacti
         return Ok(json!({ "node": n.name, "tier": tier, "unchanged": true }));
     }
     let seat = seat_of(engine, &tier)?;
-    let from = catalog::provider_of(&n.tier);
-    let to = catalog::provider_of(&tier);
+    let from = engine.catalog.provider_of(&n.tier);
+    let to = engine.catalog.provider_of(&tier);
     if !engine.settings.provider_enabled(to) {
         refuse!(Conflict, "{}", catalog::turned_off(to));
     }
@@ -4405,7 +4414,7 @@ async fn switch_model(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transacti
     if let Some(Some(v)) = &choice {
         next_scope["model_version"] = json!(v);
     }
-    if catalog::antigravity_claude(&tier) {
+    if engine.catalog.antigravity_claude(&tier) {
         if let Some(o) = next_scope.as_object_mut() {
             o.remove("model_version");
         }
@@ -4427,11 +4436,11 @@ async fn switch_model(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transacti
     if next_scope != n.scope {
         tx.execute("UPDATE ot.agents SET scope = $2 WHERE id = $1", &[&n.id, &next_scope]).await?;
     }
-    if catalog::antigravity_claude(&tier) {
+    if engine.catalog.antigravity_claude(&tier) {
         tx.execute("UPDATE ot.agents SET context_window = NULL, scope = scope - 'model_version' WHERE id = $1", &[&n.id]).await?;
     }
     tx.execute("UPDATE ot.agents SET pending_switch = NULL WHERE id = $1", &[&n.id]).await?;
-    let mut ev_detail = json!({ "node": n.name, "from": n.tier, "to": tier, "seat_old": n.seat, "old_session": n.session, "cascaded": raised });
+    let mut ev_detail = json!({ "node": n.name, "from": n.tier, "to": tier, "old_provider": from, "new_provider": to, "seat_old": n.seat, "old_session": n.session, "cascaded": raised });
     if let Some((from_e, to_e)) = &effort_adjusted {
         ev_detail["effort_adjusted"] = json!({ "from": from_e, "to": to_e });
     }
@@ -4575,7 +4584,7 @@ async fn set_harness(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transactio
     let tier = pending.as_ref().and_then(|p| p["tier"].as_str()).unwrap_or(&n.tier).to_string();
     if !(catalog::is_openrouter(&tier) || catalog::is_langserver(&tier)) {
         refuse!(BadRequest, "{} runs on {}: a harness is chosen only for OpenRouter and language model server agents",
-            n.name, catalog::provider_label(catalog::provider_of(&tier)));
+            n.name, catalog::provider_label(engine.catalog.provider_of(&tier)));
     }
     if let Some(h) = want {
         crate::harnesses::require_seat_choice(engine, &tier, h)?;
@@ -4612,7 +4621,7 @@ fn retool_harness_out(r: &Value) -> Value {
 /// `"acp"`, `"stream-json"`, or null/empty/`"inherit"` to follow the app setting.
 /// No Orgtree agent tool exposes this setting in v1 (preserves prompt caches).
 #[logged]
-async fn antigravity_transport(org: &Arc<OrgHandle>, tx: &Transaction<'_>, actor: &Actor, req: &Value, fx: &mut Effects) -> Result<Value> {
+async fn antigravity_transport(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>, actor: &Actor, req: &Value, fx: &mut Effects) -> Result<Value> {
     if !matches!(actor, Actor::User) {
         refuse!(Forbidden, "only the user changes an agent's Antigravity transport");
     }
@@ -4620,12 +4629,12 @@ async fn antigravity_transport(org: &Arc<OrgHandle>, tx: &Transaction<'_>, actor
     agent_only(&n, "choose an Antigravity transport")?;
     let pending: Option<Value> = tx.query_one("SELECT pending_switch FROM ot.agents WHERE id = $1", &[&n.id]).await?.get(0);
     let tier = pending.as_ref().and_then(|p| p["tier"].as_str()).unwrap_or(&n.tier).to_string();
-    if catalog::provider_of(&tier) != catalog::GOOGLE {
+    if engine.catalog.provider_of(&tier) != catalog::GOOGLE {
         refuse!(
             BadRequest,
             "{} runs on {}: Antigravity transport applies only to Antigravity agents",
             n.name,
-            catalog::provider_label(catalog::provider_of(&tier)),
+            catalog::provider_label(engine.catalog.provider_of(&tier)),
         );
     }
     let want: Option<&'static str> = match req.get("transport") {
@@ -4638,7 +4647,7 @@ async fn antigravity_transport(org: &Arc<OrgHandle>, tx: &Transaction<'_>, actor
         },
         Some(_) => refuse!(BadRequest, "antigravity_transport is inherit, stream-json or acp"),
     };
-    if want == Some("acp") && catalog::antigravity_claude(&tier) {
+    if want == Some("acp") && engine.catalog.antigravity_claude(&tier) {
         refuse!(
             BadRequest,
             "{} runs a Claude model through Antigravity; Claude models through Antigravity currently stay on stream-json",
@@ -4725,7 +4734,7 @@ async fn account(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_
     let info = match &acc {
         Some(a) => match view.get(a) {
             Some(i) => {
-                let provider = catalog::provider_of(&n.tier);
+                let provider = engine.catalog.provider_of(&n.tier);
                 if i.provider != provider {
                     refuse!(BadRequest, "{a} is a {} account and {} runs on {}", i.provider, n.name, provider);
                 }
@@ -5200,7 +5209,7 @@ async fn retool(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
     // the switch path (at the turn boundary, queued behind a running turn); the rest of the call reads the seat after
     let version = match req.get("model_version").filter(|v| !v.is_null()) {
         Some(raw) => {
-            if let Err(why) = catalog::version_choice(&n.tier, raw) { refuse!(BadRequest, "{why}") }
+            if let Err(why) = catalog::version_choice(&engine.catalog, &n.tier, raw) { refuse!(BadRequest, "{why}") }
             let switch = json!({ "node": n.name, "tier": n.tier, "model_version": raw });
             let clamp = req.get("effort").and_then(Value::as_str).is_none();
             Some(boxed(|| switch_model(engine, org, tx, actor, &switch, fx, clamp)).await?)

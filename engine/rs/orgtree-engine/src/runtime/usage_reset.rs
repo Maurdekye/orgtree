@@ -105,18 +105,25 @@ pub fn window(info: Option<&Value>) -> Option<&str> {
 }
 
 #[nolog]
-pub fn cached_reset(provider: &str, tier: &str, window: Option<&str>, reading: &Value,
+pub fn cached_reset_in(cat: &crate::providers::catalog::Catalog, provider: &str, tier: &str, window: Option<&str>, reading: &Value,
     reported_at: DateTime<Utc>, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     if reading["available"] != true || !reading["error"].is_null() || reading["reauth_required"] == true { return None; }
     let observed = reading["observed_at"].as_str().and_then(crate::util::parse_ts)?;
     if observed < reported_at || observed > now { return None; }
     reading["limits"].as_array()?.iter()
-        .filter(|w| crate::usage::spends(provider, tier, w))
+        .filter(|w| crate::usage::spends_in(cat, provider, tier, w))
         .filter(|w| window.is_none_or(|win| w["kind"].as_str().is_some_and(|k| window_kind(k) == window_kind(win))
             || w["group"] == win))
         .filter(|w| w["percent"].as_f64().is_some_and(|p| p.is_finite() && p >= 100.0) || w["is_active"] == true)
         .filter_map(|w| w["resets_at"].as_str().and_then(crate::util::parse_ts))
         .filter(|t| *t > now).max()
+}
+
+#[cfg(test)]
+#[nolog]
+pub fn cached_reset(provider: &str, tier: &str, window: Option<&str>, reading: &Value,
+    reported_at: DateTime<Utc>, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    cached_reset_in(crate::providers::catalog::shipped(), provider, tier, window, reading, reported_at, now)
 }
 
 #[cfg(test)]

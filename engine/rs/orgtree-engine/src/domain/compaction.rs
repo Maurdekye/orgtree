@@ -13,7 +13,7 @@ pub async fn node_capability(engine: &Arc<Engine>, id: i64) -> Result<Value> {
     let tier: String = row.get(0);
     let account: Option<String> = row.get(1);
     let extra: Value = row.get(2);
-    let provider = crate::providers::catalog::provider_of(&tier);
+    let provider = engine.catalog.provider_of(&tier);
     let harness = if provider == "google"
         && crate::runtime::agy_acp::compaction_eligible(engine, &tier, &extra).await
     {
@@ -35,7 +35,7 @@ pub(crate) fn node_harness(engine:&Engine,tier:&str,account:Option<&str>,extra:&
         // what its session runs on, else (never stamped) what it would run on
         extra["harness"].as_str().map(str::to_string).or_else(|| crate::langserver::route_of(engine, tier)
             .map(|(server, _)| crate::langserver::seat_harness(&server, crate::harnesses::seat_pin(extra).as_deref())))
-    } else { Some(match crate::providers::catalog::provider_of(tier) {
+    } else { Some(match engine.catalog.provider_of(tier) {
         "claude"=>"claude-code", "openai"=>"codex-cli", "google"=>"antigravity", "muse"=>"muse", _=>return None,
     }.to_string()) }
 }
