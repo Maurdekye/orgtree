@@ -111,44 +111,7 @@ async fn row_state(c: &tokio_postgres::Client, uid: &str) -> String {
 #[ignore = "requires an isolated orginbox_queue_fixture database"]
 #[nolog]
 async fn plain_weak_send_retry_uses_hub_received_at_adjusted_for_clock_offset() {
-    let url = std::env::var("ORGTREE_ORGINBOX_TEST_URL").expect("explicit synthetic fixture URL");
-    let cfg: tokio_postgres::Config = url.parse().unwrap();
-    assert_eq!(cfg.get_dbname(), Some("orginbox_queue_fixture"));
-    assert_eq!(cfg.get_user(), Some("orginbox_queue_fixture"));
-    let (mut c, connection) = cfg.connect(NoTls).await.unwrap();
-    tokio::spawn(async move {
-        let _ = connection.await;
-    });
-    c.batch_execute("DROP SCHEMA IF EXISTS ot CASCADE; DROP TABLE IF EXISTS public.ot_migrations")
-        .await
-        .unwrap();
-    crate::migrate::run(&mut c, &|_| {}).await.unwrap();
-
-    let org: i64 = c
-        .query_one(
-            "INSERT INTO ot.orgs(uuid,slug,name,settings) VALUES(gen_random_uuid(),'acme','Acme','{}') RETURNING id",
-            &[],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    let mut engine = crate::engine::Engine::for_tests(std::path::PathBuf::from(
-        std::env::var("ORGTREE_ORGINBOX_TEST_ROOT").expect("owned engine root"),
-    ));
-    let mgr = deadpool_postgres::Manager::from_config(
-        cfg,
-        NoTls,
-        deadpool_postgres::ManagerConfig { recycling_method: deadpool_postgres::RecyclingMethod::Fast },
-    );
-    Arc::get_mut(&mut engine).unwrap().db = deadpool_postgres::Pool::builder(mgr)
-        .max_size(4)
-        .runtime(deadpool_postgres::Runtime::Tokio1)
-        .build()
-        .unwrap();
-    engine
-        .orgs
-        .insert(crate::orgs::provisional(org, "acme".into(), "acme".into(), "Acme".into()));
-
+    let (engine, c, org) = isolated().await;
     let (hub_url, scripted, recorded, stub_task) = spawn_send_stub().await;
     let part = super::Part {
         org_id: org,
@@ -269,4 +232,120 @@ async fn plain_weak_send_retry_uses_hub_received_at_adjusted_for_clock_offset() 
 
     assert_eq!(recorded.lock().unwrap().len(), 9, "all 9 plain sends must hit /api/send");
     stub_task.abort();
+}
+
+#[nolog]
+async fn isolated() -> (Arc<crate::engine::Engine>, tokio_postgres::Client, i64) {
+    let url = std::env::var("ORGTREE_ORGINBOX_TEST_URL").expect("explicit synthetic fixture URL");
+    let cfg: tokio_postgres::Config = url.parse().unwrap();
+    assert_eq!(cfg.get_dbname(), Some("orginbox_queue_fixture"));
+    assert_eq!(cfg.get_user(), Some("orginbox_queue_fixture"));
+    let (mut c, connection) = cfg.connect(NoTls).await.unwrap();
+    tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    c.batch_execute("DROP SCHEMA IF EXISTS ot CASCADE; DROP TABLE IF EXISTS public.ot_migrations")
+        .await
+        .unwrap();
+    crate::migrate::run(&mut c, &|_| {}).await.unwrap();
+
+    let org: i64 = c
+        .query_one(
+            "INSERT INTO ot.orgs(uuid,slug,name,settings) VALUES(gen_random_uuid(),'acme','Acme','{}') RETURNING id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let mut engine = crate::engine::Engine::for_tests(std::path::PathBuf::from(
+        std::env::var("ORGTREE_ORGINBOX_TEST_ROOT").expect("owned engine root"),
+    ));
+    let mgr = deadpool_postgres::Manager::from_config(
+        cfg,
+        NoTls,
+        deadpool_postgres::ManagerConfig { recycling_method: deadpool_postgres::RecyclingMethod::Fast },
+    );
+    Arc::get_mut(&mut engine).unwrap().db = deadpool_postgres::Pool::builder(mgr)
+        .max_size(4)
+        .runtime(deadpool_postgres::Runtime::Tokio1)
+        .build()
+        .unwrap();
+    engine
+        .orgs
+        .insert(crate::orgs::provisional(org, "acme".into(), "acme".into(), "Acme".into()));
+
+    (engine, c, org)
+}
+
+/// The org is connected to both hubs. The recipient can use only the second
+/// on this device. A different device could still acknowledge the first.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn replies_take_the_incoming_hub_when_both_rosters_list_the_contact() {
+    let (engine, c, org) = isolated().await;
+    let (private, a, a_log, a_task) = spawn_send_stub().await;
+    let (public, b, b_log, b_task) = spawn_send_stub().await;
+    for stub in [&a, &b] {
+        for _ in 0..12 {
+            stub.lock().unwrap().push_back((200, "{}".into()));
+        }
+    }
+    let roster = &["alex.3f9c2a"][..];
+    super::fixture_hubs(&engine, org, "acme.user.111111", &[
+        ("first",&private,Some("2.11.0"),roster),
+        ("second",&public,Some("2.11.0"),roster),
+    ]);
+    let parts = engine.net.parts.load_full();
+    let incoming = async |mid: &str, hub: &str, thread: Option<&str>| {
+        c.execute("INSERT INTO ot.org_inbox(uid,org_id,dir,peer,body,net_id,hub,hub_thread)
+                   VALUES($1,$2,'in','@net:alex.3f9c2a','question',$1,$3,$4)",
+            &[&mid,&org,&hub,&thread]).await.unwrap();
+    };
+    let send = async |id: &str, reply: Option<&str>, refs: Option<Value>, pin: Option<&str>| {
+        queue_plain(&c,org,id,id,false).await;
+        let quote = reply.map(|net| serde_json::json!({"net_id":net,"gist":"question"}));
+        let name = refs.as_ref().map(|_| "test-thread");
+        c.execute("UPDATE ot.org_inbox SET reply_to=$2,hub_thread=$3,thread_refs=$4,hub=$5 WHERE uid=$1",
+            &[&id,&quote,&name,&refs,&pin]).await.unwrap();
+        super::drain(&engine, &parts).await.unwrap();
+        assert_eq!(row_state(&c,id).await,"sent","{id}");
+    };
+    let both = serde_json::json!({"first":"11","second":"22"});
+    incoming("mobile","second",None).await;
+    send("reply",Some("mobile"),None,None).await;
+    send("named",None,Some(both.clone()),None).await;
+    send("private-only",None,Some(serde_json::json!({"first":"11"})),None).await;
+    incoming("desktop","first",None).await;
+    send("older-reply",Some("mobile"),None,None).await;
+    send("no-quote",None,None,None).await;
+    send("unknown-quote",Some("unknown"),None,None).await;
+    send("pinned",Some("mobile"),None,Some("first")).await;
+    incoming("thread-mobile","second",Some("test-thread")).await;
+    send("thread-reply",Some("thread-mobile"),Some(both),None).await;
+    engine.net.status.pin().remove(&(org,"second".into()));
+    send("disconnected",Some("mobile"),None,None).await;
+    // A device checking only the public hub cannot see the private-only
+    // post. A different device reporting that exact id still advances the
+    // account receipt, without advancing a different, public reply.
+    assert_eq!(row_state(&c,"private-only").await,"sent");
+    super::apply_receipts(&engine,&[org],&[
+        serde_json::json!({"id":"private-only","state":"delivered"}),
+        serde_json::json!({"id":"reply","state":"fetched"}),
+    ]).await.unwrap();
+    assert_eq!(row_state(&c,"private-only").await,"delivered");
+    assert_eq!(row_state(&c,"reply").await,"sent");
+    a_task.abort();
+    b_task.abort();
+    let ids = |rows: &[(String,Value)]| rows.iter().map(|(_,v)| v["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let local = a_log.lock().unwrap();
+    let remote = b_log.lock().unwrap();
+    assert_eq!((ids(&local),ids(&remote)),(
+        ["private-only","no-quote","unknown-quote","pinned","disconnected"].map(String::from).to_vec(),
+        ["reply","named","older-reply","thread-reply"].map(String::from).to_vec()));
+    assert!(remote[0].0.starts_with("POST /api/send "));
+    assert_eq!(remote[0].1["reply_to"],"mobile");
+    assert!(remote[1].0.starts_with("POST /api/threads/send "));
+    assert_eq!(remote[1].1["thread_ref"],"22");
+    assert_eq!(local[0].1["thread_ref"],"11");
 }
