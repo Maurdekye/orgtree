@@ -7,7 +7,7 @@ use tokio_postgres::Transaction;
 use super::{mailtools::mail_chunk, need_str, Done};
 use crate::{
     changes::{self, Change},
-    domain::{projects, tool_groups},
+    domain::{mail::shown_kind, projects, tool_groups, UserError},
     engine::Engine,
     runtime::Caller,
     util::{gist, iso},
@@ -30,8 +30,12 @@ async fn descendant(tx: &Transaction<'_>, caller: &Caller, name: &str) -> Result
         crate::refuse!(Forbidden, "{DENIED}")
     };
     let target: i64 = row.get(0);
-    let path =
-        projects::locked_ancestor_rows(tx, target, "a.id, a.parent_id, a.org_id, a.name, a.kind, a.state").await?;
+    let path = projects::locked_ancestor_rows(
+        tx,
+        target,
+        "a.id, a.parent_id, a.org_id, a.name, a.kind, a.state",
+    )
+    .await?;
     let mut previous = None;
     let mut found = false;
     for a in path {
@@ -46,7 +50,9 @@ async fn descendant(tx: &Transaction<'_>, caller: &Caller, name: &str) -> Result
                 && a.get::<_, &str>(5) == "live";
         }
         if id == target
-            && (a.get::<_, &str>(3) != name || a.get::<_, &str>(4) != "agent" || a.get::<_, &str>(5) == "deleted")
+            && (a.get::<_, &str>(3) != name
+                || a.get::<_, &str>(4) != "agent"
+                || a.get::<_, &str>(5) == "deleted")
         {
             crate::refuse!(Forbidden, "{DENIED}");
         }
@@ -65,20 +71,28 @@ async fn descendant(tx: &Transaction<'_>, caller: &Caller, name: &str) -> Result
 async fn page(tx: &Transaction<'_>, caller: &Caller, target: i64, args: &Value) -> Result<Value> {
     let prefix = format!("pq1:{}:{}:{target}:", caller.org_id, caller.agent_id);
     let after = match args.get("cursor") {
-        None => 0,
+        None | Some(Value::Null) => 0,
         Some(v) => v
             .as_str()
             .and_then(|s| s.strip_prefix(&prefix))
             .and_then(|s| s.parse::<i64>().ok())
             .filter(|&n| n >= 0)
-            .ok_or_else(|| anyhow::anyhow!("invalid descendant queue cursor"))?,
+            .ok_or_else(|| UserError::BadRequest("invalid descendant queue cursor".into()))?,
     };
-    let limit = super::org_inbox::limit(args, false)?;
+    let limit = match args.get("limit") {
+        None | Some(Value::Null) => 50,
+        Some(v) => v
+            .as_i64()
+            .filter(|n| (1..=200).contains(n))
+            .ok_or_else(|| {
+                UserError::BadRequest("limit must be an integer from 1 to 200".into())
+            })?,
+    };
     let rows = tx
         .query(
-            "SELECT id,uid,sender,kind,created_at,notice,urgent,extra->>'hub_thread',left(body,201)
-           FROM ot.mail WHERE org_id=$1 AND recipient_agent_id=$2 AND recipient_kind='agent'
-             AND state='pending' AND id>$3 ORDER BY id LIMIT $4",
+            &format!("SELECT id,uid,sender,kind,created_at,notice,urgent,extra->>'hub_thread',left(body,201)
+           FROM ot.mail m WHERE {} AND org_id=$1 AND recipient_agent_id=$2 AND recipient_kind='agent'
+             AND state='pending' AND id>$3 ORDER BY id LIMIT $4", super::PROJECT_MAIL_VISIBLE_SQL),
             &[&caller.org_id, &target, &after, &(limit + 1)],
         )
         .await?;
@@ -86,29 +100,36 @@ async fn page(tx: &Transaction<'_>, caller: &Caller, target: i64, args: &Value) 
     for r in rows.iter().take(limit as usize) {
         messages.push(json!({
             "message_id":r.get::<_, &str>(1), "from":r.get::<_, &str>(2),
-            "kind":r.get::<_, &str>(3), "at":iso(r.get(4)), "notice":r.get::<_, bool>(5),
+            "kind":shown_kind(r.get(3)), "at":iso(r.get(4)), "notice":r.get::<_, bool>(5),
             "urgent":r.get::<_, bool>(6), "thread":r.get::<_, Option<&str>>(7),
             "preview":gist(r.get(8),200),
         }));
     }
-    let next = (rows.len() > messages.len()).then(|| format!("{prefix}{}", rows[messages.len() - 1].get::<_, i64>(0)));
+    let next = (rows.len() > messages.len())
+        .then(|| format!("{prefix}{}", rows[messages.len() - 1].get::<_, i64>(0)));
     Ok(json!({"messages":messages,"next_cursor":next}))
 }
 
 #[logged]
-async fn read(tx: &Transaction<'_>, org: i64, target: i64, uid: &str, args: &Value) -> Result<Value> {
+async fn read(
+    tx: &Transaction<'_>,
+    org: i64,
+    target: i64,
+    uid: &str,
+    args: &Value,
+) -> Result<Value> {
     let index = match args.get("chunk_index") {
-        None => 0,
+        None | Some(Value::Null) => 0,
         Some(v) => v
             .as_u64()
             .and_then(|n| usize::try_from(n).ok())
-            .ok_or_else(|| anyhow::anyhow!("expected a nonnegative chunk_index"))?,
+            .ok_or_else(|| UserError::BadRequest("expected a nonnegative chunk_index".into()))?,
     };
     let Some(r) = tx
         .query_opt(
-            "SELECT body,sender,kind,extra->>'hub_thread',created_at,notice,urgent
-           FROM ot.mail WHERE org_id=$1 AND recipient_agent_id=$2 AND recipient_kind='agent'
-             AND uid=$3 AND state='pending'",
+            &format!("SELECT body,sender,kind,extra->>'hub_thread',created_at,notice,urgent
+           FROM ot.mail m WHERE {} AND org_id=$1 AND recipient_agent_id=$2 AND recipient_kind='agent'
+             AND uid=$3 AND state='pending'", super::PROJECT_MAIL_VISIBLE_SQL),
             &[&org, &target, &uid],
         )
         .await?
@@ -117,7 +138,7 @@ async fn read(tx: &Transaction<'_>, org: i64, target: i64, uid: &str, args: &Val
     };
     let mut item = mail_chunk(r.get(0), index)?;
     item["from"] = json!(r.get::<_, &str>(1));
-    item["kind"] = json!(r.get::<_, &str>(2));
+    item["kind"] = json!(shown_kind(r.get(2)));
     item["thread"] = json!(r.get::<_, Option<&str>>(3));
     item["at"] = json!(iso(r.get(4)));
     item["notice"] = json!(r.get::<_, bool>(5));
@@ -145,7 +166,7 @@ pub(super) async fn run(engine: &Engine, caller: &Caller, args: &Value) -> Resul
     let tx = client.transaction().await?;
     let target = descendant(&tx, caller, node).await?;
     let mut audit = json!({"reader":caller.agent_id});
-    let mut changes = Vec::new();
+    let mut changes = vec![Change::Events];
     let mut answer = if action == "pending_list" {
         let page = page(&tx, caller, target, args).await?;
         audit["messages"] = json!(page["messages"]
@@ -167,8 +188,11 @@ pub(super) async fn run(engine: &Engine, caller: &Caller, args: &Value) -> Resul
             // roll back to pending, so distinguish it from a completed turn.
             let Some(r) = tx
                 .query_opt(
-                    "SELECT id,state,sender_agent_id FROM ot.mail WHERE org_id=$1
+                    &format!(
+                        "SELECT id,state,sender_agent_id FROM ot.mail m WHERE {} AND org_id=$1
                  AND recipient_agent_id=$2 AND recipient_kind='agent' AND uid=$3 FOR UPDATE",
+                        super::PROJECT_MAIL_VISIBLE_SQL
+                    ),
                     &[&caller.org_id, &target, &uid],
                 )
                 .await?
@@ -207,8 +231,6 @@ pub(super) async fn run(engine: &Engine, caller: &Caller, args: &Value) -> Resul
     )
     .await?;
     tx.commit().await?;
-    if !changes.is_empty() {
-        changes::notify_id(engine, caller.org_id, changes);
-    }
+    changes::notify_id(engine, caller.org_id, changes);
     Done::json(&answer)
 }
