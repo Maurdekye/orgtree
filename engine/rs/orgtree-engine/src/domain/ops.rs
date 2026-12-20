@@ -6164,9 +6164,10 @@ mod frozen_account_switch_pg_tests {
         let mut c_marked = sub_acct("claude", "claude-marked", "authenticated");
         c_marked.marks.insert("all".into(), (future, "observed".into()));
         let c_out = sub_acct("claude", "claude-out", "unauthenticated");
+        let o_full = sub_acct("openai", "openai-full", "authenticated");
         let o_one = sub_acct("openai", "openai-1", "authenticated");
         Arc::get_mut(&mut engine).unwrap().accounts = Accounts::for_tests(vec![
-            c_five.clone(), c_alt.clone(), c_full.clone(), c_marked.clone(), c_out.clone(), o_one.clone(),
+            c_five.clone(), c_alt.clone(), c_full.clone(), c_marked.clone(), c_out.clone(), o_one.clone(), o_full.clone(),
         ]);
 
         let exe = Some(std::env::current_exe().unwrap());
@@ -6183,6 +6184,11 @@ mod frozen_account_switch_pg_tests {
         engine.usage.put_for_tests(&crate::usage::codex_key(o_one.config_dir.as_deref()), &json!({
             "available": true,
             "limits": [{ "kind": "weekly_all", "group": "codex", "label": "7 d", "percent": 10.0, "is_active": true, "resets_at": reset }]
+        }), std::time::Duration::ZERO);
+
+        engine.usage.put_for_tests(&crate::usage::codex_key(o_full.config_dir.as_deref()), &json!({
+            "available": true,
+            "limits": [{ "kind": "weekly_all", "group": "codex", "label": "7 d", "percent": 100.0, "is_active": true, "resets_at": reset }]
         }), std::time::Duration::ZERO);
 
         // Hire a lead and subordinate worker on claude-5.
@@ -6387,5 +6393,48 @@ mod frozen_account_switch_pg_tests {
         assert_eq!(auth_frozen, None);
         let mail_auth_after: i64 = c.query_one("SELECT count(*) FROM ot.mail WHERE recipient_agent_id=$1 AND sender='@system' AND kind='system' AND notice=false", &[&worker_id]).await.unwrap().get(0);
         assert_eq!(mail_auth_after, mail_ctrl_before, "auth-frozen rebind must not queue continue_on wake mail");
+
+        // 9. Exercise the advertised agent tool with native OpenAI use disabled.
+        engine.settings.merge(&mut c, json!({"subscription_inference":{"openai":false}})).await.unwrap();
+        let held = freeze_worker("CROSS");
+        c.execute("UPDATE ot.agents SET account='claude-5', frozen=$2, limit_locked=true, session_id='old-session' WHERE id=$1",
+            &[&worker_id, &held]).await.unwrap();
+        c.execute("INSERT INTO ot.hub_thread_links (org_id, peer, name, node_id, role, granted_by)
+                   VALUES ($1, '@net:bob.1', 'case', $2, 'primary', 'fixture')", &[&org_id, &worker_id]).await.unwrap();
+        c.execute("INSERT INTO ot.mail (uid, org_id, sender, recipient_kind, recipient_agent_id, recipient_name, kind, notice, body, state)
+                   VALUES ('mcross', $1, '@system', 'agent', $2, 'worker', 'system', false, 'queued', 'pending')",
+            &[&org_id, &worker_id]).await.unwrap();
+        let caller = crate::runtime::Caller { org_id, org_slug: org.slug.clone(), agent_id: lead_id, name: "lead".into() };
+        let original: Value = c.query_one("SELECT to_jsonb(a) FROM ot.agents a WHERE id=$1", &[&worker_id]).await.unwrap().get(0);
+        for (tool, args, reason) in [
+            ("orgtree_switch_model", json!({"node":"worker","tier":"astra"}), "inactive"),
+            ("orgtree_switch_model", json!({"node":"worker","tier":"astra","account":"openai-full"}), "at its limit"),
+            ("orgtree_switch_model", json!({"node":"worker","tier":"astra","account":"claude-alt"}), "claude"),
+            ("orgtree_switch_model", json!({"node":"worker","tier":"astra","account":42}), "account"),
+            ("orgtree_switch_model", json!({"node":"worker","tier":"sonnet","account":"claude-alt"}), "orgtree_retool"),
+            ("orgtree_retool", json!({"node":"worker","tier":"astra","account":"openai-1"}), "orgtree_switch_model"),
+        ] {
+            let (ok, msg) = crate::tools::call_tool(&engine, &caller, tool, &args, None).await;
+            assert!(!ok && msg.contains(reason), "{args}: {msg}");
+            let after: Value = c.query_one("SELECT to_jsonb(a) FROM ot.agents a WHERE id=$1", &[&worker_id]).await.unwrap().get(0);
+            assert_eq!(after, original, "a refusal rolls the entire switch back");
+        }
+        let (ok, msg) = crate::tools::call_tool(&engine, &caller, "orgtree_switch_model",
+            &json!({"node":"worker","tier":"astra","account":"openai-1"}), None).await;
+        assert!(ok, "{msg}");
+        let after: Value = c.query_one("SELECT to_jsonb(a) FROM ot.agents a WHERE id=$1", &[&worker_id]).await.unwrap().get(0);
+        assert_eq!(after["tier"], "astra");
+        assert_eq!(after["provider"], "openai");
+        assert_eq!(after["account"], "openai-1");
+        assert!(after["session_id"].is_null() && after["extra"]["handoff_due"].is_string());
+        assert!(after["frozen"].is_null() && after["limit_locked"] == false);
+        assert_eq!(after["generation"], original["generation"]);
+        for sql in [
+            "SELECT count(*) FROM ot.hub_thread_links WHERE node_id=$1 AND name='case' AND role='primary'",
+            "SELECT count(*) FROM ot.mail WHERE recipient_agent_id=$1 AND uid='mcross' AND state='pending' AND body='queued'",
+            "SELECT count(*) FROM ot.mail WHERE recipient_agent_id=$1 AND sender='@system' AND NOT notice AND body LIKE '%REPLAY-CROSS%'",
+        ] {
+            assert_eq!(c.query_one(sql, &[&worker_id]).await.unwrap().get::<_, i64>(0), 1, "{sql}");
+        }
     }
 }

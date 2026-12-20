@@ -2851,9 +2851,11 @@ mod builder_stack_tests {
         let got = actual.iter().find(|c| c["name"] == "orgtree_switch_model").unwrap();
         let mut probe = got.clone();
         assert!(probe["inputSchema"]["properties"].as_object_mut().unwrap().remove("model_version").is_some());
+        let account = probe["inputSchema"]["properties"].as_object_mut().unwrap().remove("account").expect("destination login");
+        assert_eq!(account["type"], "string");
         assert!(probe["description"].as_str().unwrap().contains("another tier or version at its next turn boundary"));
         probe["description"] = switch["description"].clone();
-        assert_eq!(*switch, probe, "orgtree_switch_model: only model_version and the description changed");
+        assert_eq!(*switch, probe, "orgtree_switch_model: only model_version, account and the description changed");
         *switch = got.clone();
         // USER 2026-11-23 10:32Z mb05f4fda0d92 (docket agent-team-project-export-import-and-duplication): three new tools,
         // export, import and duplicate, each after every card the capture holds. No earlier card changed for them.
