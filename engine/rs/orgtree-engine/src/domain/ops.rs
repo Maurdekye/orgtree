@@ -4200,6 +4200,14 @@ async fn switch_model(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transacti
         Some(raw) => Some(match catalog::version_choice(&tier, raw) { Ok(c) => c, Err(why) => refuse!(BadRequest, "{why}") }),
         None => None,
     };
+    if matches!(actor, Actor::Agent { .. }) && req.get("account").is_some_and(|v| !v.is_null()) {
+        if str_arg(req, "account").is_none() {
+            refuse!(BadRequest, "account must be a nonempty destination account id");
+        }
+        if tier == n.tier {
+            refuse!(BadRequest, "to change just the account within a tier, use orgtree_retool");
+        }
+    }
     if tier == n.tier {
         agy_admit_on(engine, &tier, n.account.as_deref())?;
         // another version within the tier is a change of the seat's version, not "unchanged": it applies at the turn

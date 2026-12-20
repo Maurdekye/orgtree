@@ -2,6 +2,8 @@
 
 ## Switching a usage-limit frozen agent's account runs continue_on (2026-12-13, 4.12.0)
 
+On a tier change, `orgtree_switch_model` accepts the destination `account` in the same transaction. The named account is checked against the target tier even when that provider's native login is inactive. `orgtree_retool` refuses a tier argument. See [the switch tool](../skills/orgtree-working/team/tool-switch-model/SKILL.md). [verified 2026-12-20, tools/defs.rs and domain/ops.rs]
+
 Changing the account of a usage-limit frozen live agent no longer refuses with `409 usage-limit freeze requires continue-on or thaw`. Instead, `domain/ops.rs::account` (covering Desktop **Agent settings > Model > Account** via `/gesture` or `/nodes/{id}/account`, `/ops`, `orgtree_retool`, `apply_pending`, and undo/redo) and `domain/ops.rs::switch_model` (when changing model and account lane together on a usage-limit frozen seat) delegate inside the same transaction to `runtime/freeze.rs::continue_on_in_tx` (with post-commit publication through `Effects::continued` -> `apply_continue_effects`).
 
 - **Shared gates**: destination checks run `continuation::resolve` and `continuation::muse_offered` (org allowance, active switches, sign-in/reauth, active marks, 100% usage windows, and Muse/conditional-Claude entitlement) before modifying the row; ineligible targets refuse with `continue_on`'s exact reason.

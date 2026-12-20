@@ -1243,6 +1243,7 @@ fn build_tool_switch_model() -> Value {
         "orgtree_switch_model",
         "Move an agent below you to another tier or version at its next turn boundary. An effort-only change on an eligible Claude seat applies at its next model call, mid-turn.",
         json!({ "node": { "type": "string" }, "tier": { "type": "string" },
+                "account": { "type": "string", "description": "optional on a tier change: destination provider account id or primary. For account alone use orgtree_retool." },
                 "model_version": { "type": "string", "description": "\"latest\" or an offered version key of the tier to pin; omitted: a new tier starts on latest, the same tier is unchanged" } }),
         &["node", "tier"],
     )

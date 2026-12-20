@@ -26,6 +26,9 @@ pub async fn run(engine: &Arc<Engine>, caller: &Caller, args: &Value, op: &str) 
     }
     req["op"] = json!(op);
     match op {
+        "retool" if args.get("tier").is_some_and(|t| !t.is_null()) => {
+            crate::refuse!(BadRequest, "to change tier, use orgtree_switch_model with node, tier and optional destination account");
+        }
         "hire" => {
             req["_caller_generation"] = json!(me.generation);
             if arg_str(args, "hire_type") == Some("superior") {
