@@ -1421,6 +1421,7 @@ dependencies = [
  "libc",
  "mime_guess",
  "orgtree-logged",
+ "orgtree-mailhub-routing",
  "papaya",
  "percent-encoding",
  "png 0.17.16",
@@ -1470,6 +1471,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "orgtree-mailhub-routing"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
