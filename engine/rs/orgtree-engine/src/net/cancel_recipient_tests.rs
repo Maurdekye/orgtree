@@ -81,6 +81,7 @@ pub(crate) struct HubState {
     pub(crate) after_claim_notify: Option<Arc<Notify>>,
     /// When set, `POST /api/receipts` sleeps this long before answering (simulates hub outage).
     pub(crate) hang_receipts: Option<Duration>,
+    pub(crate) reject_next_receipts: bool,
 }
 
 pub(crate) struct FakeHub290 {
@@ -602,6 +603,10 @@ async fn serve_conn(
             return;
         }
         let claim = body_json.get("claim") == Some(&Value::Bool(true));
+        if std::mem::take(&mut state.lock().unwrap().reject_next_receipts) {
+            write_json(&mut sock, 503, &json!({ "detail": "retry later" })).await;
+            return;
+        }
         let hang = state.lock().unwrap().hang_receipts;
         if let Some(delay) = hang {
             tokio::time::sleep(delay).await;

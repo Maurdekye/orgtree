@@ -16,6 +16,18 @@ pub(super) struct Job {
 
 #[logged]
 pub(super) async fn stage(e: &Engine, p: &Part, hub: &str, address: &str, m: &Value) -> Result<()> {
+    let mut c = e.db.get().await?;
+    let tx = c.transaction().await?;
+    crate::domain::orginbox::admit(&tx, &[p.org_id]).await?;
+    enqueue(e,&tx,p.org_id,&p.slug,hub,address,m).await?;
+    tx.commit().await?;
+    changes::notify_id(e, p.org_id, vec![Change::OrgInbox]);
+    Ok(())
+}
+
+/// Insert custody inside the caller's org admission transaction.
+#[nolog]
+pub(super) async fn enqueue(e: &Engine, tx: &tokio_postgres::Transaction<'_>, org: i64, slug: &str, hub: &str, address: &str, m: &Value) -> Result<()> {
     let mid = m["id"].as_str().unwrap_or("");
     let id = crate::util::uid("incoming");
     let mut files = Vec::new();
@@ -29,19 +41,16 @@ pub(super) async fn stage(e: &Engine, p: &Part, hub: &str, address: &str, m: &Va
         files.push((json!(["api", "attachments", fid]), safe, a["bytes"].as_u64(), false));
     }
     anyhow::ensure!(files.len() <= 1024, "incoming attachment manifest is too large");
-    let mut c = e.db.get().await?;
-    let tx = c.transaction().await?;
-    crate::domain::orginbox::admit(&tx, &[p.org_id]).await?;
     let added = tx
         .execute(
             "INSERT INTO ot.net_incoming(id,org_id,hub,address,net_id,envelope) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(org_id,net_id) DO NOTHING",
-            &[&id, &p.org_id, &hub, &address, &mid, &crate::util::pg_json(m).as_ref()],
+            &[&id, &org, &hub, &address, &mid, &crate::util::pg_json(m).as_ref()],
         )
         .await?;
     if added > 0 {
         for (index, (route, name, total, body)) in files.into_iter().enumerate() {
             let total = total.map(i64::try_from).transpose()?;
-            let path = e.cfg.path("uploads").join(&p.slug).join("@org-inbox").join(&id).join(format!("{index}.part"));
+            let path = e.cfg.path("uploads").join(slug).join("@org-inbox").join(&id).join(format!("{index}.part"));
             tx.execute(
                 "INSERT INTO ot.net_downloads(id,incoming_id,file_no,route,name,path,total,body) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
                 &[
@@ -58,8 +67,6 @@ pub(super) async fn stage(e: &Engine, p: &Part, hub: &str, address: &str, m: &Va
             .await?;
         }
     }
-    tx.commit().await?;
-    changes::notify_id(e, p.org_id, vec![Change::OrgInbox]);
     Ok(())
 }
 
@@ -232,6 +239,7 @@ pub(super) async fn run(e: &Arc<Engine>, p: &Part, job: &Job) -> Result<String> 
     let c = e.db.get().await?;
     let rows=c.query("SELECT id,route,name,path,body,total,confirmed,validator,complete,updated_at<now()-interval '24 hours' FROM ot.net_downloads WHERE incoming_id=$1 ORDER BY file_no",&[&job.id]).await?;
     drop(c);
+    let verified = receiver::checked_stage(e, p, job, job.envelope["id"].as_str().unwrap_or("")).await?;
     let mut body = job.envelope["body"].as_str().unwrap_or("").to_owned();
     let mut attachments = Vec::new();
     for r in rows {
@@ -248,6 +256,9 @@ pub(super) async fn run(e: &Arc<Engine>, p: &Part, job: &Job) -> Result<String> 
             expired: r.get(9),
         };
         let bytes = isolation::run(e, &[p.org_id], download(e, p, job, &f)).await?;
+        if verified {
+            receiver::verify_file(&f.path, &job.envelope["attachments"][attachments.len()]).await?;
+        }
         if f.body && bytes <= WHOLE_BODY_INLINE {
             body = String::from_utf8_lossy(&tokio::fs::read(&f.path).await?).into_owned();
         } else {
@@ -259,10 +270,14 @@ pub(super) async fn run(e: &Arc<Engine>, p: &Part, job: &Job) -> Result<String> 
         }
     }
     // A short atomic boundary decides whether cancel or delivery wins.
+    // The configured recipient or hub may have changed during a download.
+    if verified {
+        anyhow::ensure!(receiver::checked_stage(e, p, job, job.envelope["id"].as_str().unwrap_or("")).await?, "lost copy source");
+    }
     // Once delivering, controls cannot cancel or retry this envelope.
     let n = e.db.get().await?.execute("UPDATE ot.net_incoming SET state='delivering' WHERE id=$1 AND state='downloading'", &[&job.id]).await?;
     if n == 0 { return Err(anyhow::anyhow!("transfer was stopped before delivery")); }
-    publish_inbound(e, p, &job.hub, &job.address, &job.envelope, body, attachments, Some(job.id.as_str())).await?;
+    publish_inbound(e, p, &job.hub, &job.address, &job.envelope, body, attachments, Some(job.id.as_str()), verified).await?;
     Ok(job.envelope["id"].as_str().unwrap_or("").to_owned())
 }
 

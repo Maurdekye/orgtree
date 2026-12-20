@@ -47,6 +47,8 @@ pub(crate) async fn claim_reads(
     engine: &Engine,
     org_id: i64,
     items: &[(String, String)],
+    part: Option<Part>,
+    tracked: &HashSet<(String, String)>,
 ) -> HashMap<(String, String), ClaimOutcome> {
     let mut by_hub: HashMap<String, Vec<String>> = HashMap::new();
     let mut seen: HashSet<(String, String)> = HashSet::new();
@@ -82,7 +84,7 @@ pub(crate) async fn claim_reads(
     if super::offline() {
         return mark_all_unreachable("network mail offline", &by_hub);
     }
-    let Some(part) = super::part_for_org(engine, org_id).await else {
+    let Some(part) = part else {
         return mark_all_unreachable("org hub credentials unavailable", &by_hub);
     };
 
@@ -142,6 +144,7 @@ pub(crate) async fn claim_reads(
                                 Some("read" | "already_read") => ClaimOutcome::Claimed,
                                 Some("cancelled") => ClaimOutcome::Cancelled,
                                 Some("not_found") => ClaimOutcome::NotFound,
+                                _ if tracked.contains(&(mid.into(), hid.clone())) => ClaimOutcome::Unreachable,
                                 _ => ClaimOutcome::Claimed,
                             };
                             per_id.insert(mid.to_string(), outcome);
@@ -150,7 +153,9 @@ pub(crate) async fn claim_reads(
                         // Older hub (pre-schema 25) answered 2xx without per-id `results`.
                         let recorded = body.get("recorded").and_then(Value::as_u64).unwrap_or(1);
                         for mid in &mids {
-                            let outcome = if recorded == 0
+                            let outcome = if tracked.contains(&(mid.clone(), hid.clone())) {
+                                ClaimOutcome::Unreachable
+                            } else if recorded == 0
                                 && has_local_cancel_news(engine, org_id, &hid, mid).await
                             {
                                 ClaimOutcome::Cancelled

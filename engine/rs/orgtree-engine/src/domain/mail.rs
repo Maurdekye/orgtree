@@ -32,11 +32,12 @@ pub(crate) struct PendingHubCandidate {
 pub(crate) struct HubClaimBatch {
     /// Row ids approved to enter delivery/read.
     pub approved_ids: Vec<i64>,
-    /// Subset of `approved_ids` whose hub read claim succeeded (`extra.hub_read_claimed = true`).
+    /// Subset of `approved_ids` with a hub claim or durable per-holder retry (`extra.hub_read_claimed = true`).
     pub hub_claimed_ids: Vec<i64>,
     /// Subset of `approved_ids` delivered under the 3 s hub-unreachable availability fallback.
     pub unreachable_ids: Vec<i64>,
-    /// Subset of candidate ids rejected as cancelled on the hub (withdrawn locally).
+    /// Excluded this pass. Includes uncertain siblings of a cancelled route,
+    /// which remain pending for the next claim instead of being withdrawn.
     pub cancelled_ids: Vec<i64>,
 }
 
@@ -56,18 +57,24 @@ pub(crate) async fn prepare_hub_read_claims(
         .filter(|c| !c.already_claimed)
         .filter_map(|c| Some((c.net_id.clone()?, c.net_hub.clone()?)))
         .collect();
-    let outcomes = if to_claim.is_empty() {
-        std::collections::HashMap::new()
-    } else {
-        crate::net::cancels::claim_reads(engine, org_id, &to_claim).await
-    };
+    let (outcomes, tracked) = crate::net::receiver::claim_batch(engine, org_id, to_claim).await?;
 
     let mut batch = HubClaimBatch::default();
     let mut cancelled_pairs: Vec<(String, String)> = Vec::new();
     for c in candidates {
         match (&c.net_id, &c.net_hub) {
             (Some(mid), Some(hub)) => {
-                if c.already_claimed {
+                if let Some(&survives) = tracked.get(mid) {
+                    if survives {
+                        batch.approved_ids.push(c.id);
+                        // The child ledger owns any outstanding receipts.
+                        batch.hub_claimed_ids.push(c.id);
+                    } else {
+                        // Exclude this pass only. An uncertain surviving copy
+                        // remains pending until a later claim can settle it.
+                        batch.cancelled_ids.push(c.id);
+                    }
+                } else if c.already_claimed {
                     batch.approved_ids.push(c.id);
                     batch.hub_claimed_ids.push(c.id);
                 } else {

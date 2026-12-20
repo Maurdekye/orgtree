@@ -40,7 +40,77 @@ fn message(mid: &str) -> Value {
 #[nolog]
 async fn inject(w: &World, i: usize, m: &Value) -> Result<Option<String>> {
     let (hid, addr) = &w.part.hubs[i];
-    deliver_inbound(&w.engine, &w.part, hid, addr, m).await
+    let wire: Value = serde_json::from_str(include_str!("routing-wire-v1.json")).unwrap();
+    let sender = wire["viewer"].as_str().unwrap();
+    let recipient = receiver::owner(&w.part);
+    let conversation = m["thread"]
+        .as_str()
+        .map(|s| format!("thread:{s}"))
+        .unwrap_or_else(|| "main".into());
+    let files: Vec<_> = m["attachments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|a| json!([a["name"], a["bytes"], a["sha256"]]))
+        .collect();
+    let body = sha(m["body"].as_str().unwrap().as_bytes());
+    let projected = json!([
+        "mailhub/content/v1",
+        sender,
+        recipient,
+        conversation,
+        m["id"],
+        m["kind"],
+        m["sent_at"],
+        null,
+        m["reply_to"],
+        m["meta"],
+        body,
+        files
+    ]);
+    receiver::accept(
+        &w.engine,
+        &w.part,
+        hid,
+        addr,
+        receiver::Verified {
+            envelope: m,
+            instance: UUIDS[i].parse().unwrap(),
+            sender_owner: sender,
+            recipient_owner: &recipient,
+            digest: &sha(&canonical(projected)),
+            accepted_at: chrono::Utc::now(),
+        },
+    )
+    .await
+}
+
+// Only for these offline test vectors. Real peers must come through the
+// shared canonicalizer and pinned direct acceptance verifier.
+#[nolog]
+fn sha(input: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(input))
+}
+#[nolog]
+fn canonical(mut m: Value) -> Vec<u8> {
+    m.sort_all_objects();
+    serde_json::to_vec(&m).unwrap()
+}
+#[test]
+#[nolog]
+fn exact_frozen_fixture() {
+    let bytes = include_str!("routing-wire-v1.json").replace("\r\n", "\n");
+    assert_eq!(
+        sha(bytes.as_bytes()),
+        "923e2909fa8363e3d3cd6a0e5a4ededfad9ceff89e78b39df1323db230571abd"
+    );
+    let wire: Value = serde_json::from_str(&bytes).unwrap();
+    for v in [&wire, &wire["controls"]] {
+        let raw = canonical(v["input"].clone());
+        assert_eq!(raw, v["canonical"].as_str().unwrap().as_bytes());
+        assert_eq!(sha(&raw), v["content_digest"]);
+    }
 }
 #[nolog]
 async fn publish(w: &World) {
@@ -152,4 +222,291 @@ async fn partial_cancel_preserves_other_claim_and_late_holder_read() {
         assert_eq!(sent(&h[1], mid, "read"), 1);
         assert_eq!(sent(&h[0], mid, "read"), 1);
     }
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn cancel_all_or_uncertain_never_reads_cancelled_leg() {
+    let (w, h) = pair().await;
+    for mid in ["uncertain", "allgone"] {
+        let m = message(mid);
+        for i in 0..2 {
+            if i == 0 || mid == "allgone" {
+                assert_eq!(sender_send(&h[i].addr, m.clone()).await.0, 200);
+            }
+            inject(&w, i, &m).await.unwrap();
+        }
+        publish(&w).await;
+        assert_eq!(sender_cancel(&h[0].addr, mid).await.0, 200);
+        if mid == "allgone" {
+            assert_eq!(sender_cancel(&h[1].addr, mid).await.0, 200);
+        }
+        let b = claim(&w, mid).await;
+        assert!(b.approved_ids.is_empty());
+        assert_eq!(b.cancelled_ids.len(), 1);
+        if mid == "uncertain" {
+            assert_eq!(count(&w, mid).await, (1, 1));
+            assert_eq!(sender_send(&h[1].addr, m.clone()).await.0, 200);
+            assert_eq!(claim(&w, mid).await.approved_ids.len(), 1);
+            assert_eq!(sent(&h[0], mid, "read"), 1);
+        } else {
+            for i in 0..2 {
+                inject(&w, i, &m).await.unwrap();
+            }
+            publish(&w).await;
+            assert_eq!(count(&w, mid).await, (0, 0));
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn conflicting_content_and_untrusted_routes_do_not_earn_receipts() {
+    let (mut w, h) = pair().await;
+    let mid = "conflict";
+    let m = message(mid);
+    inject(&w, 0, &m).await.unwrap();
+    let mut other = m.clone();
+    other["body"] = json!("different");
+    inject(&w, 1, &other).await.unwrap();
+    other = m.clone();
+    other["from"] = json!("another-sender");
+    inject(&w, 1, &other).await.unwrap();
+    publish(&w).await;
+    let r=w.c.query_one("SELECT (SELECT count(*) FROM ot.net_receive_conflicts WHERE org_id=$1),(SELECT count(*) FROM ot.net_received_holders WHERE org_id=$1)",&[&w.org]).await.unwrap();
+    assert_eq!((r.get::<_, i64>(0), r.get::<_, i64>(1)), (1, 1));
+    let mut legacy = m.clone();
+    legacy["route_facts"] = json!({"hub":UUIDS[1]});
+    assert!(
+        deliver_inbound(&w.engine, &w.part, "h2", &h[1].addr, &legacy)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    flush_receipts_for_test(&w.engine, &w.part).await;
+    assert_eq!(sent(&h[1], mid, "delivered"), 0);
+    w.part.registered.remove("h2");
+    assert!(inject(&w, 1, &m).await.is_err());
+    w.part.registered.insert("h2".into());
+    w.part.secret.push('x');
+    assert!(inject(&w, 1, &m).await.is_err());
+    assert_eq!(count(&w, mid).await, (1, 1));
+    assert_eq!(
+        w.c.query_one(
+            "SELECT count(*) FROM ot.net_received_holders WHERE org_id=$1",
+            &[&w.org]
+        )
+        .await
+        .unwrap()
+        .get::<_, i64>(0),
+        1
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn attachment_fails_closed_and_surviving_holder_uses_own_locator() {
+    let (mut w, h) = pair().await;
+    for mid in ["good", "corrupt"] {
+        for i in 0..2 {
+            let mut m = message(mid);
+            let fid = format!("{mid}-{i}");
+            m["attachments"] = json!([{"id":fid,"name":"one.txt","bytes":3,"sha256":sha(b"abc")}]);
+            if i == 1 {
+                h[i].state.lock().unwrap().attachments.insert(
+                    fid,
+                    if mid == "good" {
+                        b"abc".to_vec()
+                    } else {
+                        b"xyz".to_vec()
+                    },
+                );
+            }
+            inject(&w, i, &m).await.unwrap();
+        }
+        crate::domain::orginbox::cancel_inbound(&w.engine, w.org, "h1", mid)
+            .await
+            .unwrap();
+        if mid == "good" {
+            publish(&w).await;
+            assert_eq!(count(&w, mid).await, (1, 1));
+            assert!(w.front_rx.try_recv().is_ok());
+            flush_receipts_for_test(&w.engine, &w.part).await;
+            assert_eq!(sent(&h[0], mid, "delivered"), 0);
+            assert_eq!(sent(&h[1], mid, "delivered"), 1);
+        } else {
+            let (job, p) = incoming::claim(&w.engine, &HashSet::new())
+                .await
+                .unwrap()
+                .unwrap();
+            let err = incoming::run(&w.engine, &p, &job).await.unwrap_err();
+            assert!(err.to_string().contains("file differs"), "{err}");
+            incoming::settle(&w.engine, &job, Err(err)).await.unwrap();
+            assert_eq!(count(&w, mid).await, (0, 0));
+            assert!(w.front_rx.try_recv().is_err());
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn lockdown_and_thread_incarnation_precede_publication() {
+    let (mut w, _h) = pair().await;
+    w.c.execute(
+        "INSERT INTO ot.net_lockdown(org_id,user_mode,set_aside) VALUES ($1,'on',true)",
+        &[&w.org],
+    )
+    .await
+    .unwrap();
+    for i in 0..2 {
+        inject(&w, i, &message("blocked")).await.unwrap();
+    }
+    assert_eq!(count(&w, "blocked").await, (1, 0));
+    w.c.execute(
+        "UPDATE ot.net_lockdown SET user_mode='off' WHERE org_id=$1",
+        &[&w.org],
+    )
+    .await
+    .unwrap();
+    let mut m = message("named");
+    m["thread"] = json!("review");
+    m["thread_ref"] = json!("r0");
+    assert!(inject(&w, 0, &m).await.unwrap().is_none());
+    for i in 0..2 {
+        let reference = format!("r{i}");
+        w.c.execute("INSERT INTO ot.hub_threads(org_id,hub,peer,name,hub_ref,open,thread_of) VALUES ($1,$2,$3,'review',$4,true,$5)",&[&w.org,&w.part.hubs[i].0,&format!("@net:{SENDER_SLUG}"),&reference,&format!("t{i}")]).await.unwrap();
+        m["thread_ref"] = json!(reference);
+        inject(&w, i, &m).await.unwrap();
+    }
+    assert_eq!(
+        w.c.query_one(
+            "SELECT count(*) FROM ot.net_received_holders WHERE org_id=$1",
+            &[&w.org]
+        )
+        .await
+        .unwrap()
+        .get::<_, i64>(0),
+        1
+    );
+    w.c.execute(
+        "UPDATE ot.hub_threads SET thread_of='recreated' WHERE org_id=$1",
+        &[&w.org],
+    )
+    .await
+    .unwrap();
+    let (job, p) = incoming::claim(&w.engine, &HashSet::new())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(incoming::run(&w.engine, &p, &job)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("thread changed"));
+    assert_eq!(count(&w, "named").await, (0, 0));
+    assert!(w.front_rx.try_recv().is_err());
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn failed_receipt_retries_only_on_the_original_instance() {
+    let (w, h) = pair().await;
+    let mid = "retry";
+    for i in 0..2 {
+        inject(&w, i, &message(mid)).await.unwrap();
+    }
+    publish(&w).await;
+    h[0].state.lock().unwrap().reject_next_receipts = true;
+    flush_receipts_for_test(&w.engine, &w.part).await;
+    assert!(!h[0].state.lock().unwrap().reject_next_receipts);
+    assert_eq!(sent(&h[0], mid, "delivered"), 0);
+    assert_eq!(sent(&h[1], mid, "delivered"), 1);
+    assert_eq!(
+        w.c.execute(
+            "UPDATE ot.net_received_holders SET next_at=now()
+         WHERE org_id=$1 AND net_id=$2 AND NOT delivered_sent AND next_at>now()",
+            &[&w.org, &mid]
+        )
+        .await
+        .unwrap(),
+        1
+    );
+    for id in [UUIDS[1], UUIDS[0]] {
+        w.engine.net.presence.forget(w.org, "h1");
+        h[0].state.lock().unwrap().hub_id = Some(id.into());
+        presence::hub_features_known(&w.engine, w.org, "h1", &h[0].addr)
+            .await
+            .unwrap();
+        assert_eq!(
+            w.engine.net.presence.hub_id_read(w.org, "h1").as_deref(),
+            Some(id)
+        );
+        if id != UUIDS[0] {
+            crate::domain::orginbox::cancel_inbound(&w.engine, w.org, "h1", mid)
+                .await
+                .unwrap();
+        }
+        flush_receipts_for_test(&w.engine, &w.part).await;
+        assert_eq!(sent(&h[0], mid, "delivered"), usize::from(id == UUIDS[0]));
+        assert_eq!(sent(&h[1], mid, "delivered"), 1);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn same_id_in_two_orgs_keeps_custody_and_cancellation_separate() {
+    let (mut w, h) = pair().await;
+    let mid = "overlap";
+    let a = w.part.clone();
+    inject(&w, 0, &message(mid)).await.unwrap();
+    publish(&w).await;
+    assert_eq!(count(&w, mid).await, (1, 1));
+    assert!(w.front_rx.try_recv().is_ok());
+    // The second org deliberately has no external mailbox audience.
+    w.org =
+        w.c.query_one(
+            "INSERT INTO ot.orgs(uuid,slug,name,settings,net)
+        SELECT gen_random_uuid(),'other','Other','{}',net FROM ot.orgs WHERE id=$1 RETURNING id",
+            &[&a.org_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    w.engine.orgs.insert(crate::orgs::provisional(
+        w.org,
+        "other".into(),
+        "other".into(),
+        "Other".into(),
+    ));
+    w.part.org_id = w.org;
+    w.part.slug = "other".into();
+    w.engine
+        .net
+        .parts
+        .store(Arc::new(vec![a.clone(), w.part.clone()]));
+    presence::hub_features_known(&w.engine, w.org, "h1", &h[0].addr)
+        .await
+        .unwrap();
+    let mut other = message(mid);
+    other["body"] = json!("other content");
+    inject(&w, 0, &other).await.unwrap();
+    publish(&w).await;
+    assert_eq!(count(&w, mid).await, (1, 0));
+    assert!(w.front_rx.try_recv().is_err());
+    crate::domain::orginbox::cancel_inbound(&w.engine, w.org, "h1", mid)
+        .await
+        .unwrap();
+    assert_eq!(count(&w, mid).await, (0, 0));
+    w.org = a.org_id;
+    assert_eq!(count(&w, mid).await, (1, 1));
+    flush_receipts_for_test(&w.engine, &w.part).await;
+    assert_eq!(sent(&h[0], mid, "delivered"), 0);
+    flush_receipts_for_test(&w.engine, &a).await;
+    assert_eq!(sent(&h[0], mid, "delivered"), 1);
 }

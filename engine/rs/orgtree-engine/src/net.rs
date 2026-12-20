@@ -38,6 +38,7 @@ mod stream;
 pub mod threads;
 pub(crate) mod feeds;
 mod incoming;
+pub(crate) mod receiver;
 pub mod control;
 mod failures;
 pub mod isolation;
@@ -1290,7 +1291,8 @@ async fn deliver_inbound(engine: &Arc<Engine>, p: &Part, hub_id: &str, addr: &st
     let seen = {
         let client = engine.db.get().await?;
         client
-            .query_opt("SELECT 1 FROM ot.org_inbox WHERE org_id = $1 AND dir = 'in' AND net_id = $2 LIMIT 1", &[&p.org_id, &mid])
+            .query_opt("SELECT 1 WHERE EXISTS (SELECT 1 FROM ot.org_inbox WHERE org_id = $1 AND dir = 'in' AND net_id = $2)
+                             OR EXISTS (SELECT 1 FROM ot.net_received WHERE org_id=$1 AND net_id=$2)", &[&p.org_id, &mid])
             .await?
             .is_some()
     };
@@ -1314,13 +1316,13 @@ async fn deliver_inbound(engine: &Arc<Engine>, p: &Part, hub_id: &str, addr: &st
         // Persisted custody is acknowledged; inbox and agent delivery wait for files.
         return Ok(Some(mid.to_string()));
     }
-    publish_inbound(engine, p, hub_id, addr, m, m["body"].as_str().unwrap_or("").to_owned(), vec![], None).await?;
+    publish_inbound(engine, p, hub_id, addr, m, m["body"].as_str().unwrap_or("").to_owned(), vec![], None, false).await?;
     Ok(Some(mid.to_string()))
 }
 
 #[allow(clippy::too_many_arguments)]
 #[logged]
-async fn publish_inbound(engine: &Arc<Engine>, p: &Part, hub_id: &str, addr: &str, m: &Value, mut body: String, attachments: Vec<Value>, incoming_id: Option<&str>) -> Result<()> {
+async fn publish_inbound(engine: &Arc<Engine>, p: &Part, hub_id: &str, addr: &str, m: &Value, mut body: String, attachments: Vec<Value>, incoming_id: Option<&str>, verified: bool) -> Result<()> {
     crate::domain::orginbox::require_enabled(engine, p.org_id).await?;
     let mid = m["id"].as_str().unwrap_or("");
     let from = m["from"].as_str().unwrap_or("unknown");
@@ -1358,6 +1360,10 @@ async fn publish_inbound(engine: &Arc<Engine>, p: &Part, hub_id: &str, addr: &st
     let kind = m["kind"].as_str();
     let hub_question = cards::inbound_question_meta(kind, m.get("meta"));
     let fresh = crate::domain::orginbox::deliver_inbound_maybe_staged(engine, p.org_id, &format!("@net:{from}"), &body, kind, hub_question.as_ref(), attachments, mid, hub_id, &references, thread, incoming_id).await?;
+    if verified {
+        kick(engine);
+        return Ok(());
+    }
     if incoming_id.is_some() && !fresh {
         return Ok(());
     }
@@ -1753,6 +1759,9 @@ async fn stamp(engine: &Engine, org_id: i64, row_id: i64, prev: Option<&str>, er
 /// Send the delivered/read receipts we owe (best effort: a failure keeps them).
 #[logged]
 async fn flush_receipts(engine: &Engine, parts: &[Part]) {
+    if let Err(err) = receiver::flush(engine, parts).await {
+        tracing::warn!(error=%err, "could not settle holder receipts");
+    }
     {
         let pending = engine.net.read_owed.pin();
         let owed = engine.net.owed.pin();

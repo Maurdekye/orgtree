@@ -1,5 +1,40 @@
 # Mail and hub
 
+## Multi-hub receiver fixtures (2026-12-20)
+
+This private milestone exercises the engine below the verified-copy boundary.
+The production poller still uses the existing single-copy protocol. The engine
+does not advertise receiver support or send redundant copies. The Mail hub
+gitlink stays at 1c1894a8. Before connecting this path, use the shared
+canonicalizer and direct acceptance verifier with pinned hub keys, owner
+evidence, negotiated features and complete long bodies. A remote envelope or a
+reported third-party route alone never establishes local custody.
+
+- In `net/receiver.rs`, the fixture supplies a validated direct copy. Migration
+  0109 records the first anchor per org and message ID. Its sender, recipient,
+  owners, thread incarnation and digest must agree across copies. Legacy
+  associations and conflicts grant no new receipt rights. Each direct holder
+  records its local hub ID, address, instance UUID, attachment handles and
+  separate delivery and read obligations.
+- Admission serializes on the existing org inbox lock. Only one staged job
+  publishes to that inbox and its agents. Check current membership and the
+  thread before publication, verify attachment bytes, and commit the
+  publication and receipt debt together. A new holder learns an existing
+  read without another queue entry or wake. A failed hub retries separately.
+- Claim eligible holders concurrently under the existing three-second limit,
+  outside the transaction. A cancelled leg cannot withdraw a surviving claim.
+  With cancellation and only uncertain survivors, leave the queue pending.
+  Without cancellation retain the normal availability rule. Replacing a
+  cancelled source before publication rebuilds its stage with the other
+  holder’s locators. Retain the tombstone when all known copies are cancelled.
+  Sender settlement and recovery of additional holders remain future work.
+- `net/receiver_tests.rs` pins the two canonical vectors from Mail hub
+  `08f855aa4760e92146f896c23ac043f791f36d01:docs/routing-wire-v1.json`.
+  Use only the disposable `orginbox_queue_fixture` PostgreSQL database,
+  private test root, two loopback hubs and inert actors. The fixture drops
+  and recreates the test schema. Its local digest projection is for these
+  vectors only. These tests give no evidence of live signature negotiation.
+
 ## Graceful shutdown offline presence signal (2026-12-15, 4.13.0)
 
 USER 2026-12-15 `mcdde184744a3` (@ticket:orgtree/orgs-go-offline-on-hubchat-at-once-when-orgtree-s): on a graceful Orgtree shutdown (desktop quit, restart/stop, updater/installer, `install_stop`, boot host/service stop, Unix signals, and Windows standalone `Ctrl+C`/`Ctrl+Break`/`CTRL_CLOSE`/`CTRL_SHUTDOWN`), orgs go offline immediately on Hubchat instead of waiting out the hub's 10 s hang-up grace (or 90 s presence window after a trailing poll/pass).

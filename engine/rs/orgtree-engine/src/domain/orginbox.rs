@@ -147,6 +147,13 @@ pub(crate) fn normalize_inbound_kind(raw: Option<&str>) -> &'static str {
 /// anyone reads it). Nothing routes it: no copies, jobs, promotion, grants, phone setup or notices.
 #[logged]
 pub async fn set_aside_inbound(engine: &Engine, org_id: i64, hub: &str, m: &Value) -> Result<()> {
+    store_aside(&**engine.db.get().await?, org_id, hub, m).await?;
+    changes::notify_id(engine, org_id, vec![Change::OrgInbox]);
+    Ok(())
+}
+
+#[nolog]
+pub(crate) async fn store_aside<C: tokio_postgres::GenericClient + Sync>(c:&C, org_id:i64, hub:&str, m:&Value) -> Result<()> {
     let Some(net_id) = m["id"].as_str().filter(|s| !s.is_empty()) else { return Ok(()) };
     let from = m["from"].as_str().unwrap_or("unknown");
     let kind = normalize_inbound_kind(m["kind"].as_str());
@@ -159,7 +166,7 @@ pub async fn set_aside_inbound(engine: &Engine, org_id: i64, hub: &str, m: &Valu
     if !files.is_empty() {
         body.push_str(&format!("\n\n[set aside by the lockdown: {} file(s) were not downloaded]", files.len()));
     }
-    engine.db.get().await?.execute(
+    c.execute(
         "INSERT INTO ot.org_inbox (uid, org_id, dir, peer, body, kind, net_id, hub, set_aside_at, set_aside_meta)
          SELECT $1, $2, 'in', $3, $4, $8, $5, $6, now(), $7
           WHERE NOT EXISTS (SELECT 1 FROM ot.org_inbox WHERE org_id = $2 AND dir = 'in' AND net_id = $5)",
@@ -167,7 +174,6 @@ pub async fn set_aside_inbound(engine: &Engine, org_id: i64, hub: &str, m: &Valu
           &crate::util::pg_json(&json!({ "files": files, "body_bytes": m["body_bytes"], "reply_to": m["reply_to"], "sent_at": m["sent_at"] })).as_ref(),
           &kind],
     ).await?;
-    changes::notify_id(engine, org_id, vec![Change::OrgInbox]);
     Ok(())
 }
 
@@ -1347,9 +1353,12 @@ pub(crate) async fn deliver_inbound_maybe_staged(engine: &Arc<Engine>, org_id:i6
     // Serialize only this org's publication boundary, including the duplicate
     // check; different hubs may concurrently deliver to the same org.
     admit(&tx, &[org_id]).await?;
+    if !crate::net::receiver::authorize_publication(&tx, org_id, net_id, hub, incoming_id, thread).await? {
+        return Ok(false);
+    }
     if let Some(inc_id) = incoming_id {
         if tx
-            .query_opt("SELECT 1 FROM ot.net_incoming WHERE id = $1 AND state = 'delivering' FOR UPDATE", &[&inc_id])
+            .query_opt("SELECT 1 FROM ot.net_incoming WHERE id = $1 AND state = 'delivering' AND org_id=$2 AND net_id=$3 AND hub=$4 FOR UPDATE", &[&inc_id,&org_id,&net_id,&hub])
             .await?
             .is_none()
         {
@@ -1374,6 +1383,9 @@ pub(crate) async fn deliver_inbound_maybe_staged(engine: &Arc<Engine>, org_id:i6
           &hub_question.map(|v| crate::util::pg_json(v).into_owned())],
     ).await?;
     if n == 0 { return Ok(false); }
+    if let Some(inc_id) = incoming_id {
+        crate::net::receiver::published(&tx, org_id, net_id, hub, inc_id).await?;
+    }
     let (published, held) = publish_new(engine,&tx,org_id,&mention_mail_uid).await?;
     let jobs::Published { route, copies: delivered, jobs: queued, changed: audience_changed, thread_mail, after: bound, .. } = published;
     let holders = &route.to;
@@ -1410,6 +1422,15 @@ pub(crate) async fn cancel_inbound(engine: &Engine, org_id: i64, hub: &str, net_
     let tx = client.transaction().await?;
     admit(&tx, &[org_id]).await?;
 
+    let mut staged_ids = Vec::new();
+    let Some(anchor) = crate::net::receiver::cancel(engine, &tx, org_id, &org.slug, hub, net_id, &mut staged_ids).await? else {
+        tx.commit().await?;
+        drop(client);
+        clean_cancelled_stages(engine, &org.slug, &staged_ids).await;
+        if !staged_ids.is_empty() { crate::net::kick(engine); }
+        return Ok(false);
+    };
+    let hub = anchor.as_str();
     let staged = tx
         .query(
             "DELETE FROM ot.net_incoming
@@ -1418,7 +1439,7 @@ pub(crate) async fn cancel_inbound(engine: &Engine, org_id: i64, hub: &str, net_
             &[&org_id, &hub, &net_id],
         )
         .await?;
-    let staged_ids: Vec<String> = staged.iter().map(|r| r.get(0)).collect();
+    staged_ids.extend(staged.iter().map(|r| r.get::<_,String>(0)));
 
     let pending_mail = tx
         .query(
@@ -1469,21 +1490,7 @@ pub(crate) async fn cancel_inbound(engine: &Engine, org_id: i64, hub: &str, net_
     tx.commit().await?;
     drop(client);
 
-    for sid in &staged_ids {
-        if let Some(tok) = engine.net.transfer_stops.pin().get(sid) {
-            tok.cancel();
-        }
-    }
-    if !staged_ids.is_empty() {
-        let base = engine.cfg.path("uploads").join(&org.slug).join("@org-inbox");
-        let dirs: Vec<std::path::PathBuf> = staged_ids.iter().map(|sid| base.join(sid)).collect();
-        let _ = tokio::task::spawn_blocking(move || {
-            for dir in dirs {
-                let _ = std::fs::remove_dir_all(dir);
-            }
-        })
-        .await;
-    }
+    clean_cancelled_stages(engine, &org.slug, &staged_ids).await;
 
     if consumed {
         crate::net::clear_owed_delivered_only(engine, org_id, net_id);
@@ -1500,6 +1507,25 @@ pub(crate) async fn cancel_inbound(engine: &Engine, org_id: i64, hub: &str, net_
         changes::notify(engine, &org, ch);
     }
     Ok(changed)
+}
+
+#[nolog]
+async fn clean_cancelled_stages(engine: &Engine, slug: &str, staged_ids: &[String]) {
+    for sid in staged_ids {
+        if let Some(tok) = engine.net.transfer_stops.pin().get(sid) {
+            tok.cancel();
+        }
+    }
+    if !staged_ids.is_empty() {
+        let base = engine.cfg.path("uploads").join(slug).join("@org-inbox");
+        let dirs: Vec<std::path::PathBuf> = staged_ids.iter().map(|sid| base.join(sid)).collect();
+        let _ = tokio::task::spawn_blocking(move || {
+            for dir in dirs {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        })
+        .await;
+    }
 }
 
 /// After the commit of a routing that gave a hub thread its binder (`hub_thread_ops::bind_on_first_mail`): the
@@ -1878,8 +1904,9 @@ fn wake_copies(engine: &Arc<Engine>, org_id: i64, delivered: Vec<(i64, String, S
         ch.push(Change::EngineEvent(crate::runtime::watchdogs::events::event(
             "mail.waiting",crate::runtime::watchdogs::events::Scope::Agent(org_id,id),json!({"agent_id":id,"mail_id":mail_uid}),
         )));
+        // runtime::wake already sends Wake to a loaded actor.
         if wake { crate::runtime::wake(engine,org_id,id); }
-        if let Some(h) = engine.agents.get(id) { h.send(crate::runtime::AgentMsg::Wake); }
+        else if let Some(h) = engine.agents.get(id) { h.send(crate::runtime::AgentMsg::Wake); }
     }
     changes::notify_id(engine, org_id, ch);
  }

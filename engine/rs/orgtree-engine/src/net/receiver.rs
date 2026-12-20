@@ -1,0 +1,635 @@
+//! Inbound reconciliation below the authenticated copy adapter. The adapter
+//! must supply a *locally* verified direct acceptance and recomputed digest.
+//! Nothing in ordinary poll JSON is proof. No capability is advertised here.
+use super::{incoming, kick, lockdown, Part};
+use crate::{domain::orginbox, engine::Engine};
+use anyhow::{ensure, Result};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use tokio_postgres::Transaction;
+
+/// Input to the private adapter, never deserialized from the network. The
+/// verifier associates the authenticated roster and the local pinned key
+/// with the exact envelope. Third-party facts are not direct copies.
+#[allow(dead_code)]
+pub(super) struct Verified<'a> {
+    pub envelope: &'a Value,
+    pub instance: uuid::Uuid,
+    pub sender_owner: &'a str,
+    pub recipient_owner: &'a str,
+    pub digest: &'a str,
+    pub accepted_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[nolog]
+pub(super) fn owner(p: &Part) -> String {
+    let fp = hex::encode(Sha256::digest(p.secret.as_bytes()));
+    hex::encode(Sha256::digest(format!(
+        "orgtree-picture-owner-v1\0{}\0{fp}",
+        p.net_slug
+    )))
+}
+
+#[nolog]
+fn active(e: &Engine, p: &Part, hub: &str, address: &str, instance: uuid::Uuid) -> bool {
+    p.registered.contains(hub)
+        && p.hubs.iter().any(|(h, a)| h == hub && a == address)
+        && e.net.parts.load().iter().any(|current| {
+            current.org_id == p.org_id
+                && current.net_slug == p.net_slug
+                && current.secret == p.secret
+                && current.registered.contains(hub)
+                && current.hubs.iter().any(|(h, a)| h == hub && a == address)
+        })
+        && e.net
+            .presence
+            .hub_id_read(p.org_id, hub)
+            .is_some_and(|u| u == instance.to_string())
+}
+
+/// Pre-wire private boundary. Until the key-pinned receiver is connected
+/// only the disposable fixture can supply this evidence.
+#[allow(dead_code)]
+#[nolog]
+pub(super) async fn accept(
+    e: &Engine,
+    p: &Part,
+    hub: &str,
+    address: &str,
+    v: Verified<'_>,
+) -> Result<Option<String>> {
+    let m = v.envelope;
+    let org = p.org_id;
+    let mid = m["id"]
+        .as_str()
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 128
+                && !matches!(*s, "." | "..")
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".-_~".contains(&b))
+        })
+        .ok_or_else(|| anyhow::anyhow!("missing message ID"))?;
+    let from = m["from"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("missing sender"))?;
+    ensure!(
+        m["to"] == p.net_slug && owner(p) == v.recipient_owner,
+        "wrong recipient"
+    );
+    ensure!(active(e, p, hub, address, v.instance), "unverified holder");
+    let hash = |s: &str| {
+        s.len() == 64
+            && s.bytes()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    };
+    ensure!(hash(v.digest) && hash(v.sender_owner), "invalid provenance");
+    ensure!(
+        m.get("thread").is_none_or(|s| s.is_null() || s.is_string()),
+        "bad thread"
+    );
+    // Until the adapter verifies the full long body, leave custody at the hub.
+    ensure!(
+        !m["body_bytes"].is_number(),
+        "long body requires verified full content"
+    );
+    for file in m["attachments"].as_array().into_iter().flatten() {
+        ensure!(
+            file["sha256"].as_str().is_some_and(hash) && file["bytes"].as_u64().is_some(),
+            "missing immutable file facts"
+        );
+    }
+    let mut c = e.db.get().await?;
+    let tx = c.transaction().await?;
+    orginbox::admit(&tx, &[org]).await?;
+    let ack = Some(mid.to_owned());
+    match lockdown::admit(&*tx, org, hub, from).await? {
+        lockdown::Admission::Deliver => {}
+        lockdown::Admission::Drop => {
+            tx.commit().await?;
+            return Ok(ack);
+        }
+        lockdown::Admission::SetAside => {
+            if tx
+                .query_opt(
+                    "SELECT 1 FROM ot.net_received WHERE org_id=$1 AND net_id=$2",
+                    &[&org, &mid],
+                )
+                .await?
+                .is_none()
+            {
+                orginbox::store_aside(&*tx, org, hub, m).await?;
+            }
+            tx.commit().await?;
+            crate::changes::notify_id(e, org, vec![crate::changes::Change::OrgInbox]);
+            return Ok(ack);
+        }
+    }
+    if tx
+        .query_one(
+            "SELECT coalesce((net->'cancel_seen'->$2) ? $3,false) FROM ot.orgs WHERE id=$1",
+            &[&org, &hub, &mid],
+        )
+        .await?
+        .get::<_, bool>(0)
+    {
+        return Ok(ack);
+    }
+    let thread_ref = m["thread_ref"].as_str();
+    let incarnation = match m["thread"].as_str() {
+        None if thread_ref.is_none() => None,
+        Some(name)
+            if crate::domain::hub_threads::valid_name(name)
+                && thread_ref.is_some_and(|s| !s.is_empty()) =>
+        {
+            let row = tx.query_opt(
+                "SELECT thread_of FROM ot.hub_threads
+                 WHERE org_id=$1 AND hub=$2 AND peer=$3 AND name=$4 AND hub_ref=$5 AND thread_of<>'' AND NOT stale FOR SHARE",
+                &[&org,&hub,&format!("@net:{from}"),&name,&thread_ref]).await?;
+            let Some(row) = row else { return Ok(None) };
+            Some(row.get::<_, String>(0))
+        }
+        _ => return Ok(None),
+    };
+    let known=tx.query_opt("SELECT sender=$3 AND recipient=$4 AND from_owner=$5 AND to_owner=$6 AND thread_of IS NOT DISTINCT FROM $7 AND digest=$8, published_at, read_at
+ FROM ot.net_received WHERE org_id=$1 AND net_id=$2",&[&org,&mid,&from,&p.net_slug,&v.sender_owner,&v.recipient_owner,&incarnation,&v.digest]).await?;
+    let mut mismatch = known.as_ref().is_some_and(|row| !row.get::<_, bool>(0));
+    if known.is_none() {
+        // Never promote a v2 or ambiguous historical association by ID alone.
+        mismatch = tx
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM ot.org_inbox
+             WHERE org_id=$1 AND dir='in' AND net_id=$2)
+             OR EXISTS(SELECT 1 FROM ot.net_incoming
+             WHERE org_id=$1 AND net_id=$2)
+             OR EXISTS(SELECT 1 FROM ot.net_received_legacy
+             WHERE org_id=$1 AND net_id=$2)",
+                &[&org, &mid],
+            )
+            .await?
+            .get(0);
+    }
+    let existing=tx.query_opt("SELECT hub=$3 AND instance=$4 AND address=$5 AND thread_ref IS NOT DISTINCT FROM $6 FROM ot.net_received_holders
+ WHERE org_id=$1 AND net_id=$2 AND (hub=$3 OR instance=$4) LIMIT 1",&[&org,&mid,&hub,&v.instance,&address,&thread_ref]).await?;
+    if mismatch || existing.as_ref().is_some_and(|r| !r.get::<_, bool>(0)) {
+        tx.execute("INSERT INTO ot.net_receive_conflicts(org_id,net_id,hub) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",&[&org,&mid,&hub]).await?;
+        tx.commit().await?;
+        return Ok(ack);
+    }
+    if existing.is_some() {
+        return Ok(ack);
+    }
+    if known.is_some()
+        && !tx
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM ot.net_received_holders
+                       WHERE org_id=$1 AND net_id=$2 AND NOT cancelled)",
+                &[&org, &mid],
+            )
+            .await?
+            .get::<_, bool>(0)
+    {
+        return Ok(ack);
+    }
+    if known.is_none() {
+        tx.execute(
+            "INSERT INTO ot.net_received(org_id,net_id,anchor,sender,recipient,from_owner,to_owner,thread_of,digest)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+            &[&org,&mid,&hub,&from,&p.net_slug,&v.sender_owner,&v.recipient_owner,&incarnation,&v.digest]).await?;
+    }
+    tx.execute("INSERT INTO ot.net_received_holders(org_id,net_id,hub,address,instance,accepted_at,thread_ref,files,delivered_at,read_at)
+     SELECT org_id,net_id,$3,$4,$5,$6,$7,$8,CASE WHEN published_at IS NOT NULL THEN now() END,read_at
+     FROM ot.net_received WHERE org_id=$1 AND net_id=$2",
+     &[&org,&mid,&hub,&address,&v.instance,&v.accepted_at,&thread_ref,&m.get("attachments")]).await?;
+    // One durable stage even for inline copies. The transfer worker owns the
+    // only publication attempt, including phone, forwarding and thread effects.
+    if known.is_none() {
+        let mut envelope = m.clone();
+        if let Some(obj) = envelope.as_object_mut() {
+            obj.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "id" | "from"
+                        | "to"
+                        | "body"
+                        | "kind"
+                        | "meta"
+                        | "sent_at"
+                        | "reply_to"
+                        | "thread"
+                        | "thread_ref"
+                        | "attachments"
+                )
+            });
+        }
+        incoming::enqueue(e, &tx, org, &p.slug, hub, address, &envelope).await?;
+    }
+    tx.commit().await?;
+    kick(e);
+    Ok(ack)
+}
+
+/// Check the pinned connection again before reading a staged file. Do not
+/// infer verification from arbitrary keys in the envelope.
+#[nolog]
+pub(super) async fn checked_stage(
+    e: &Engine,
+    p: &Part,
+    job: &incoming::Job,
+    mid: &str,
+) -> Result<bool> {
+    let row =
+        e.db.get()
+            .await?
+            .query_opt(
+                "SELECT m.to_owner,h.instance,h.address,h.cancelled,m.anchor FROM ot.net_received m
+ JOIN ot.net_received_holders h USING(org_id,net_id)
+ WHERE m.org_id=$1 AND m.net_id=$2 AND h.hub=$3",
+                &[&job.org, &mid, &job.hub],
+            )
+            .await?;
+    let Some(r) = row else { return Ok(false) };
+    ensure!(
+        owner(p) == r.get::<_, &str>(0)
+            && job.hub == r.get::<_, &str>(4)
+            && !r.get::<_, bool>(3)
+            && job.address == r.get::<_, &str>(2)
+            && active(e, p, &job.hub, &job.address, r.get(1)),
+        "stale copy source"
+    );
+    Ok(true)
+}
+
+#[nolog]
+pub(super) async fn verify_file(path: &std::path::Path, file: &Value) -> Result<()> {
+    use tokio::io::AsyncReadExt;
+    let mut f = tokio::fs::File::open(path).await?;
+    let mut hash = Sha256::new();
+    let mut buf = vec![0; 65536];
+    let mut size = 0_u64;
+    loop {
+        let n = f.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+        size += n as u64;
+    }
+    if file["bytes"].as_u64() != Some(size) || file["sha256"] != hex::encode(hash.finalize()) {
+        return Err(super::transfers::permanent(
+            "file differs from accepted message",
+        ));
+    }
+    Ok(())
+}
+
+/// Only the elected job may publish. Recheck thread incarnation in the
+/// same transaction as the inbox insert, even after a long download.
+#[nolog]
+pub(crate) async fn authorize_publication(
+    tx: &Transaction<'_>,
+    org: i64,
+    mid: &str,
+    hub: &str,
+    job: Option<&str>,
+    thread: Option<&str>,
+) -> Result<bool> {
+    let Some(r) = tx
+        .query_opt(
+            "SELECT anchor,thread_of,sender FROM ot.net_received WHERE org_id=$1 AND net_id=$2",
+            &[&org, &mid],
+        )
+        .await?
+    else {
+        return Ok(true);
+    };
+    if job.is_none() || r.get::<_, &str>(0) != hub {
+        return Ok(false);
+    }
+    if let Some(token) = r.get::<_, Option<String>>(1) {
+        ensure!(tx.query_opt(
+ "SELECT 1 FROM ot.hub_threads t JOIN ot.net_received_holders h ON t.org_id=h.org_id AND t.hub=h.hub AND t.hub_ref=h.thread_ref
+ WHERE h.org_id=$1 AND h.net_id=$2 AND h.hub=$3 AND t.peer=$4 AND t.name=$5 AND t.thread_of=$6 AND NOT t.stale AND NOT h.cancelled FOR SHARE OF t",
+ &[&org,&mid,&hub,&format!("@net:{}",r.get::<_,&str>(2)),&thread,&token]).await?.is_some(),"thread changed before delivery");
+    }
+    Ok(true)
+}
+
+/// Publication and the liability to each holder commit together.
+#[nolog]
+pub(crate) async fn published(
+    tx: &Transaction<'_>,
+    org: i64,
+    mid: &str,
+    hub: &str,
+    inc_id: &str,
+) -> Result<()> {
+    let first = tx
+        .execute(
+            "UPDATE ot.net_received SET published_at=now()
+         WHERE org_id=$1 AND net_id=$2 AND anchor=$3 AND published_at IS NULL",
+            &[&org, &mid, &hub],
+        )
+        .await?;
+    if first > 0 {
+        tx.execute(
+            "UPDATE ot.net_incoming SET state='complete',updated_at=now() WHERE id=$1",
+            &[&inc_id],
+        )
+        .await?;
+        tx.execute(
+            "UPDATE ot.net_received_holders SET delivered_at=now()
+                    WHERE org_id=$1 AND net_id=$2 AND NOT cancelled",
+            &[&org, &mid],
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Only an exact local connection and identity can settle this route's debt.
+/// The WHERE guard ensures a late delivered ACK cannot clear a later read.
+#[nolog]
+pub(super) async fn flush(e: &Engine, parts: &[Part]) -> Result<()> {
+    if parts.is_empty() {
+        return Ok(());
+    }
+    // A single partial-index check for the whole pass when no receipts are due.
+    let orgs: Vec<_> = parts.iter().map(|p| p.org_id).collect();
+    let due =
+        e.db.get()
+            .await?
+            .query(
+                "SELECT DISTINCT org_id, hub FROM ot.net_received_holders
+         WHERE org_id=ANY($1) AND NOT cancelled AND next_at<=now()
+         AND ((delivered_at IS NOT NULL AND NOT delivered_sent)
+           OR (read_at IS NOT NULL AND NOT read_sent))",
+                &[&orgs],
+            )
+            .await?;
+    let mut calls = Vec::new();
+    for row in due {
+        let org: i64 = row.get(0);
+        let id: &str = row.get(1);
+        if let Some(p) = parts
+            .iter()
+            .find(|p| p.org_id == org && p.registered.contains(id))
+        {
+            if let Some((hub, addr)) = p.hubs.iter().find(|(h, _)| h == id) {
+                calls.push(flush_holder(e, p, hub, addr));
+            }
+        }
+    }
+    for result in futures::future::join_all(calls).await {
+        result?;
+    }
+    Ok(())
+}
+
+#[nolog]
+async fn flush_holder(e: &Engine, p: &Part, hub: &str, addr: &str) -> Result<()> {
+    let recipient = owner(p);
+    let Some(instance) = e
+        .net
+        .presence
+        .hub_id_read(p.org_id, hub)
+        .and_then(|s| uuid::Uuid::parse_str(&s).ok())
+    else {
+        return Ok(());
+    };
+    let rows=e.db.get().await?.query(
+ "WITH due AS (SELECT h.net_id FROM ot.net_received_holders h JOIN ot.net_received m USING(org_id,net_id)
+ WHERE h.org_id=$1 AND h.hub=$2 AND h.instance=$3 AND h.address=$4 AND m.to_owner=$5 AND NOT h.cancelled
+ AND ((h.delivered_at IS NOT NULL AND NOT h.delivered_sent) OR (h.read_at IS NOT NULL AND NOT h.read_sent))
+ AND h.next_at<=now() ORDER BY h.next_at,h.net_id LIMIT 128 FOR UPDATE OF h SKIP LOCKED)
+ UPDATE ot.net_received_holders h SET next_at=now()+interval '30 seconds' FROM due WHERE h.org_id=$1 AND h.hub=$2 AND h.net_id=due.net_id
+ RETURNING h.net_id,CASE WHEN NOT delivered_sent THEN delivered_at END, CASE WHEN NOT read_sent THEN read_at END",
+ &[&p.org_id,&hub,&instance,&addr,&recipient]).await?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut body = Vec::new();
+    let mut delivered = Vec::new();
+    let mut read = Vec::new();
+    for row in &rows {
+        let mid: String = row.get(0);
+        for (i, state, ids) in [(1, "delivered", &mut delivered), (2, "read", &mut read)] {
+            if let Some(at) = row.get::<_, Option<chrono::DateTime<chrono::Utc>>>(i) {
+                body.push(serde_json::json!({"id":mid,"state":state,"at":at.to_rfc3339_opts(chrono::SecondsFormat::Millis,true)}));
+                ids.push(mid.clone());
+            }
+        }
+    }
+    if !active(e, p, hub, addr, instance) {
+        return Ok(());
+    }
+    let req = super::HTTP
+        .post(format!("{addr}/api/receipts"))
+        .timeout(std::time::Duration::from_secs(10))
+        .header("X-Org-Auth", p.auth())
+        .json(&serde_json::json!({"receipts":body}));
+    if super::request(e, &[p.org_id], req)
+        .await
+        .is_ok_and(|r| r.status().is_success())
+    {
+        e.db.get().await?.execute(
+ "UPDATE ot.net_received_holders SET delivered_sent=delivered_sent OR net_id=ANY($4),read_sent=read_sent OR net_id=ANY($5),next_at=now()
+ WHERE org_id=$1 AND hub=$2 AND instance=$3 AND (net_id=ANY($4) OR net_id=ANY($5)) AND NOT cancelled",
+ &[&p.org_id,&hub,&instance,&delivered,&read]).await?;
+    }
+    Ok(())
+}
+
+/// Return the original routing anchor only when ordinary withdrawal should
+/// run. A tombstone affects one leg, not its siblings or the inbox's identity.
+#[nolog]
+pub(crate) async fn cancel(
+    e: &Engine,
+    tx: &Transaction<'_>,
+    org: i64,
+    slug: &str,
+    hub: &str,
+    mid: &str,
+    replaced: &mut Vec<String>,
+) -> Result<Option<String>> {
+    let Some(row) = tx
+        .query_opt(
+            "SELECT m.anchor, m.published_at IS NOT NULL, m.read_at IS NOT NULL, m.to_owner,
+                h.address, h.instance
+         FROM ot.net_received m LEFT JOIN ot.net_received_holders h
+           ON (h.org_id,h.net_id,h.hub)=(m.org_id,m.net_id,$3)
+         WHERE m.org_id=$1 AND m.net_id=$2",
+            &[&org, &mid, &hub],
+        )
+        .await?
+    else {
+        return Ok(Some(hub.into()));
+    };
+    // A hub slot may be reused. Neither its replacement nor an unrelated
+    // route can retract an old copy by supplying the same bare message ID.
+    let Some(address) = row.get::<_, Option<String>>(4) else {
+        return Ok(None);
+    };
+    let parts = e.net.parts.load_full();
+    let Some(part) = parts.iter().find(|p| p.org_id == org) else {
+        return Ok(None);
+    };
+    if owner(part) != row.get::<_, &str>(3) || !active(e, part, hub, &address, row.get(5)) {
+        return Ok(None);
+    }
+    let anchor: String = row.get(0);
+    let n = tx
+        .execute(
+            "UPDATE ot.net_received_holders SET cancelled=true
+         WHERE org_id=$1 AND net_id=$2 AND hub=$3 AND NOT cancelled",
+            &[&org, &mid, &hub],
+        )
+        .await?;
+    if n == 0 || row.get::<_, bool>(2) {
+        return Ok(None);
+    }
+    let other = tx
+        .query_opt(
+            "SELECT hub,address,thread_ref,files FROM ot.net_received_holders
+         WHERE org_id=$1 AND net_id=$2 AND NOT cancelled ORDER BY fetched_at,hub LIMIT 1",
+            &[&org, &mid],
+        )
+        .await?;
+    let Some(other) = other else {
+        return Ok(Some(anchor));
+    };
+    if hub == anchor && !row.get::<_, bool>(1) {
+        // The original source went away before publication. Rebuild its download
+        // plan with the sibling's handles, never the old offsets or old file paths.
+        let next: String = other.get(0);
+        if let Some(stage) = tx
+            .query_opt(
+                "DELETE FROM ot.net_incoming WHERE org_id=$1 AND net_id=$2 AND hub=$3
+             AND state IN ('queued','retry_wait','failed','downloading','delivering')
+             RETURNING envelope,id",
+                &[&org, &mid, &hub],
+            )
+            .await?
+        {
+            replaced.push(stage.get(1));
+            let mut envelope: Value = stage.get(0);
+            envelope["attachments"] = other.get::<_, Option<Value>>(3).unwrap_or(Value::Null);
+            envelope["thread_ref"] = Value::from(other.get::<_, Option<String>>(2));
+            incoming::enqueue(e, tx, org, slug, &next, other.get(1), &envelope).await?;
+            tx.execute(
+                "UPDATE ot.net_received SET anchor=$3 WHERE org_id=$1 AND net_id=$2",
+                &[&org, &mid, &next],
+            )
+            .await?;
+        }
+    }
+    Ok(None)
+}
+
+// Return a decision only for a verified inbound ID. Legacy candidates use
+// the original per-anchor result. Resolve all IDs under the same 3 s window.
+#[nolog]
+pub(crate) async fn claim_batch(
+    e: &Engine,
+    org: i64,
+    mut items: Vec<(String, String)>,
+) -> Result<(
+    std::collections::HashMap<(String, String), super::cancels::ClaimOutcome>,
+    std::collections::HashMap<String, bool>,
+)> {
+    use super::cancels::{self, ClaimOutcome};
+    use std::collections::{HashMap, HashSet};
+    if items.is_empty() {
+        return Ok((HashMap::new(), HashMap::new()));
+    }
+    let ids: Vec<_> = items.iter().map(|(mid, _)| mid.clone()).collect();
+    let rows=e.db.get().await?.query(
+ "SELECT m.net_id,m.anchor,m.to_owner,h.hub,h.address,h.instance,h.cancelled,m.read_at IS NOT NULL
+ FROM ot.net_received m JOIN ot.net_received_holders h USING(org_id,net_id)
+ WHERE m.org_id=$1 AND m.net_id=ANY($2)",&[&org,&ids]).await?;
+    let part = super::part_for_org(e, org).await;
+    let mut decisions = HashMap::new();
+    let mut tracked = HashSet::new();
+    let mut eligible = Vec::new();
+    let mut anchors = HashMap::new();
+    let wanted: HashSet<_> = items.iter().cloned().collect();
+    for row in rows {
+        let mid: String = row.get(0);
+        let anchor: String = row.get(1);
+        decisions.insert(mid.clone(), false);
+        if !wanted.contains(&(mid.clone(), anchor.clone())) {
+            continue;
+        }
+        let hub: String = row.get(3);
+        anchors.insert(mid.clone(), anchor);
+        tracked.insert((mid.clone(), hub.clone()));
+        if !row.get::<_, bool>(6)
+            && !row.get::<_, bool>(7)
+            && part.as_ref().is_some_and(|p| {
+                owner(p) == row.get::<_, &str>(2) && active(e, p, &hub, row.get(4), row.get(5))
+            })
+        {
+            eligible.push((mid, hub));
+        }
+    }
+    items.retain(|(mid, _)| !decisions.contains_key(mid));
+    items.extend(eligible);
+    let outcomes = cancels::claim_reads(e, org, &items, part, &tracked).await;
+    if decisions.is_empty() {
+        return Ok((outcomes, decisions));
+    }
+    for (mid, hub) in &tracked {
+        let outcome = outcomes.get(&(mid.clone(), hub.clone()));
+        if outcome == Some(&ClaimOutcome::Cancelled)
+            || cancels::has_local_cancel_news(e, org, hub, mid).await
+        {
+            orginbox::cancel_inbound(e, org, hub, mid).await?;
+        }
+    }
+    // Never keep a DB transaction open across a hub request. A concurrent
+    // tombstone or new holder wins according to the state under admission.
+    let mut client = e.db.get().await?;
+    let tx = client.transaction().await?;
+    orginbox::admit(&tx, &[org]).await?;
+    for (mid, anchor) in anchors {
+        let holders=tx.query(
+ "SELECT h.hub,h.cancelled,m.read_at IS NOT NULL FROM ot.net_received m JOIN ot.net_received_holders h USING(org_id,net_id)
+ WHERE m.org_id=$1 AND m.net_id=$2 AND m.anchor=$3 AND m.published_at IS NOT NULL
+ AND EXISTS(SELECT 1 FROM ot.org_inbox WHERE org_id=$1 AND dir='in' AND net_id=$2 AND hub=$3 AND set_aside_at IS NULL)",&[&org,&mid,&anchor]).await?;
+        let mut cancelled = false;
+        let mut claimed = Vec::new();
+        if holders.is_empty() {
+            continue;
+        }
+        if !holders[0].get::<_, bool>(2) {
+            for h in holders {
+                let hub: String = h.get(0);
+                if h.get::<_, bool>(1) {
+                    cancelled = true;
+                } else if outcomes.get(&(mid.clone(), hub.clone())) == Some(&ClaimOutcome::Claimed)
+                {
+                    claimed.push(hub);
+                }
+            }
+            // Uncertain survivors stay pending, not withdrawn. In the absence
+            // of any cancellation retain the existing availability fallback.
+            if cancelled && claimed.is_empty() {
+                continue;
+            }
+            tx.execute(
+                "UPDATE ot.net_received SET read_at=now() WHERE org_id=$1 AND net_id=$2",
+                &[&org, &mid],
+            )
+            .await?;
+            tx.execute(
+                "UPDATE ot.net_received_holders SET read_at=now(),read_sent=(hub=ANY($3)),next_at=now()
+                 WHERE org_id=$1 AND net_id=$2 AND NOT cancelled",
+                &[&org,&mid,&claimed]).await?;
+        }
+        decisions.insert(mid, true);
+    }
+    tx.commit().await?;
+    kick(e);
+    Ok((outcomes, decisions))
+}
