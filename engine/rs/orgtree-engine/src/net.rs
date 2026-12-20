@@ -2891,6 +2891,10 @@ mod pick_hub_tests;
 pub(crate) mod cancel_recipient_tests;
 
 #[cfg(test)]
+#[path = "net/receiver_tests.rs"]
+mod receiver_tests;
+
+#[cfg(test)]
 #[path = "net/secure_hubs_tests.rs"]
 mod secure_hubs_tests;
 

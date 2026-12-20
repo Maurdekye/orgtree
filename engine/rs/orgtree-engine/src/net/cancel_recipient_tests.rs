@@ -54,6 +54,7 @@ pub(crate) struct StoredMessage {
 
 #[derive(Default)]
 pub(crate) struct HubState {
+    pub(crate) hub_id: Option<String>,
     pub(crate) features: Vec<String>,
     pub(crate) version: String,
     pub(crate) messages: Vec<StoredMessage>,
@@ -507,6 +508,7 @@ async fn serve_conn(
             let st = state.lock().unwrap();
             json!({
                 "ok": true,
+                "hub_id": st.hub_id,
                 "name": "fake-290",
                 "orgs": 2,
                 "version": st.version,

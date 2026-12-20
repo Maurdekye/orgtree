@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "owner": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "viewer": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "epoch": 42,
+  "nonce": "AAECAwQFBgcICQoLDA0ODw",
+  "p256dh": "BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU",
+  "alias": "lzmy8yx3l15XYMdhHkzq2Q",
+  "group": "ZmC72TR84D6d6NpOKXsBwg",
+  "body": "Hello ☃",
+  "file_base64url": "YWJj",
+  "input": [
+    "mailhub/content/v1",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "main",
+    "m1",
+    "message",
+    "2026-12-20T00:00:00Z",
+    null,
+    "m0",
+    {
+      "z": [
+        "x",
+        "y"
+      ],
+      "a": {
+        "type": "question",
+        "n": 1
+      }
+    },
+    "7f4e1ed0296f1c111d6361eaae3e7480d608619d10fdc9b37ebc617a0e22b56f",
+    [
+      [
+        "one.txt",
+        3,
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+      ]
+    ]
+  ],
+  "canonical": "[\"mailhub/content/v1\",\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"main\",\"m1\",\"message\",\"2026-12-20T00:00:00Z\",null,\"m0\",{\"a\":{\"n\":1,\"type\":\"question\"},\"z\":[\"x\",\"y\"]},\"7f4e1ed0296f1c111d6361eaae3e7480d608619d10fdc9b37ebc617a0e22b56f\",[[\"one.txt\",3,\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"]]]",
+  "content_digest": "61a5a506c80a57eb3eab5673c43e07e32bffc4a45351753673c6e3fab13687da",
+  "controls": {
+    "input": [
+      "mailhub/content/v1",
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "thread:review",
+      "m1",
+      "message",
+      "2026-12-20T00:00:00Z",
+      null,
+      "m0",
+      {
+        "😀": [
+          -1,
+          0
+        ],
+        "": "é名",
+        "q": "\b\t\n\f\r\"\\\u001b"
+      },
+      "7f4e1ed0296f1c111d6361eaae3e7480d608619d10fdc9b37ebc617a0e22b56f",
+      [
+        [
+          "名-😀.txt",
+          3,
+          "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        ]
+      ]
+    ],
+    "canonical": "[\"mailhub/content/v1\",\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"thread:review\",\"m1\",\"message\",\"2026-12-20T00:00:00Z\",null,\"m0\",{\"q\":\"\\b\\t\\n\\f\\r\\\"\\\\\\u001b\",\"\":\"é名\",\"😀\":[-1,0]},\"7f4e1ed0296f1c111d6361eaae3e7480d608619d10fdc9b37ebc617a0e22b56f\",[[\"名-😀.txt\",3,\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"]]]",
+    "content_digest": "87347bc56461218f8ee1d37bf85da3f20bfa7660e4be314abe4e30a3d1a26b5d"
+  },
+  "fact": {
+    "input": [
+      "mailhub/fact/v1",
+      "95ab826a-1406-46a2-b5be-dfb138ae3d98",
+      "Public",
+      "m1",
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "87347bc56461218f8ee1d37bf85da3f20bfa7660e4be314abe4e30a3d1a26b5d",
+      "2026-12-20T00:00:00.000Z",
+      "1"
+    ],
+    "canonical": "[\"mailhub/fact/v1\",\"95ab826a-1406-46a2-b5be-dfb138ae3d98\",\"Public\",\"m1\",\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"87347bc56461218f8ee1d37bf85da3f20bfa7660e4be314abe4e30a3d1a26b5d\",\"2026-12-20T00:00:00.000Z\",\"1\"]",
+    "public_key": "jJWYm0RlGUaZn5eCZHf5WgEMpIfu_vtXRyqbm5U3r2s",
+    "signature": "w1rbZkBWXc0NRMfqdC1L0ZxBxyzYx2kVA1Dafk7XnfDiR_-WWfiBWd9GJpe1kWEzGJIUx5HdtnzT2PT27hoiAA"
+  },
+  "rotation": {
+    "input": [
+      "mailhub/rotation/v1",
+      "95ab826a-1406-46a2-b5be-dfb138ae3d98",
+      "1",
+      "2",
+      "uZ6U7aHZS8RliXRO697JvTIjBWp5sHp2_PyLoMs_rv0"
+    ],
+    "canonical": "[\"mailhub/rotation/v1\",\"95ab826a-1406-46a2-b5be-dfb138ae3d98\",\"1\",\"2\",\"uZ6U7aHZS8RliXRO697JvTIjBWp5sHp2_PyLoMs_rv0\"]",
+    "public_key": "jJWYm0RlGUaZn5eCZHf5WgEMpIfu_vtXRyqbm5U3r2s",
+    "signature": "0BHrUj-L81pcEP5A8cZmXgTL96aXXyvVH4mrKRp-ZOzz41AcbgHG2i0cwfrC9p7l_D25ypku5VDYrIQehstnCg"
+  }
+}
