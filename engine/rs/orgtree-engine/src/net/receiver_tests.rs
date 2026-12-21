@@ -939,6 +939,17 @@ async fn a_hubs_key_is_remembered_on_first_connection_and_changes_only_when_sign
     // an answer that names another instance than the connection's opens nothing
     observe(health_of(UUIDS[1], &[one.wire()])).await;
     assert!(session().is_none() && saved_keys(&w, UUIDS[1]).await.is_none());
+    // a rebuilt hub at the same address is a new hub with its own key; the old instance keeps its own
+    let rebuilt = "0b0e7c1e-9a53-4d0f-8f5e-2f7f3f9f1a11";
+    replace_uuid(&w, &h[0], rebuilt).await;
+    observe(health_of(rebuilt, &[other.wire()])).await;
+    assert!(session().is_some());
+    assert_eq!(saved_keys(&w, rebuilt).await.unwrap().0, json!({"2": other.public()}));
+    assert_eq!(saved_keys(&w, hub).await.unwrap().0, json!({"1": one.public(), "2": two.public()}));
+    // back as the old instance, the new one's key does not speak for it
+    replace_uuid(&w, &h[0], hub).await;
+    observe(health_of(hub, &[other.wire()])).await;
+    assert!(session().is_none());
     // the hub turned the feature off
     observe(health_of(hub, &[one.wire(), one.endorses(hub, &two)])).await;
     assert!(session().is_some());
@@ -989,7 +1000,7 @@ async fn a_copy_without_a_session_or_with_a_bad_proof_is_ordinary_mail_once() {
     assert_eq!(payload::receive(&w.engine, &w.part, &session, &poll, &good).await.unwrap().as_deref(), Some("good"));
     publish(&w).await;
     assert_eq!(count(&w, "good").await, (1, 1));
-    // the same message through a hub without a session adds nothing
+    // the same message through a hub without a session adds nothing once the verified one is here
     assert_eq!(deliver_inbound(&w.engine, &w.part, "h2", &h[1].addr, &good).await.unwrap().as_deref(), Some("good"));
     assert_eq!(count(&w, "good").await, (1, 1));
     // a proof that does not hold up: ordinary mail, delivered once
@@ -1000,10 +1011,33 @@ async fn a_copy_without_a_session_or_with_a_bad_proof_is_ordinary_mail_once() {
         assert_eq!(deliver_inbound(&w.engine, &w.part, "h1", &h[0].addr, &bad).await.unwrap().as_deref(), Some("bad"));
     }
     assert_eq!(count(&w, "bad").await, (1, 1));
-    // a verified copy that comes after it adds nothing either
+    // the real message, coming later, is not kept out by it: both stand, and only the real one has the ID
+    let bodies = || async {
+        w.c.query("SELECT body, net_id, uid FROM ot.org_inbox WHERE org_id=$1 AND dir='in' AND body LIKE '%forged%' OR net_id='bad' ORDER BY id", &[&w.org])
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| (r.get::<_, String>(0).contains("forged"), r.get::<_, Option<String>>(1)))
+            .collect::<Vec<_>>()
+    };
+    w.c.execute("UPDATE ot.org_inbox SET body='forged' WHERE org_id=$1 AND net_id='bad'", &[&w.org]).await.unwrap();
     assert_eq!(payload::receive(&w.engine, &w.part, &session, &poll, &copy("bad")).await.unwrap().as_deref(), Some("bad"));
     publish(&w).await;
     assert_eq!(count(&w, "bad").await, (1, 1));
+    assert_eq!(bodies().await, vec![(true, None), (false, Some("bad".into()))]);
+    // the failed one earned nothing: the real message has its one holder, and no agent copy of the other claims or cancels it
+    let r = w.c.query_one("SELECT (SELECT count(*) FROM ot.net_received_holders WHERE org_id=$1 AND net_id='bad'),
+        (SELECT count(*) FROM ot.mail WHERE org_id=$1 AND sender='@net:bob.fake' AND net_id IS NULL AND net_hub IS NULL)", &[&w.org]).await.unwrap();
+    assert_eq!((r.get::<_, i64>(0), r.get::<_, i64>(1)), (1, 1));
+    // the failed one again, from either hub: the real message stays as it is
+    for (hub, h) in [("h1", &h[0]), ("h2", &h[1])] {
+        assert_eq!(deliver_inbound(&w.engine, &w.part, hub, &h.addr, &bad).await.unwrap().as_deref(), Some("bad"));
+    }
+    assert_eq!(bodies().await, vec![(true, None), (false, Some("bad".into()))]);
+    // the sender takes the real message back: the other one is not touched
+    let asked = cancel_request(&w).await;
+    cancel_news(&w, &asked, &["bad"]).await;
+    assert_eq!(bodies().await.first(), Some(&(true, None)));
     // unmarked mail never takes the verified path
     assert!(!payload::live::verifiable(&session, &w.part, &poll, &message("plain")));
 }

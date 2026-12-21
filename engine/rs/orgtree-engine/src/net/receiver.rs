@@ -173,19 +173,25 @@ pub(super) async fn accept_inner(
  FROM ot.net_received WHERE org_id=$1 AND net_id=$2",&[&org,&mid,&from,&p.net_slug,&v.sender_owner,&v.recipient_owner,&incarnation,&v.digest]).await?;
     let mut mismatch = known.as_ref().is_some_and(|row| !row.get::<_, bool>(0));
     if known.is_none() {
-        // Never promote a v2 or ambiguous historical association by ID alone.
-        mismatch = tx
-            .query_one(
-                "SELECT EXISTS(SELECT 1 FROM ot.org_inbox
-             WHERE org_id=$1 AND dir='in' AND net_id=$2)
-             OR EXISTS(SELECT 1 FROM ot.net_incoming
-             WHERE org_id=$1 AND net_id=$2)
-             OR EXISTS(SELECT 1 FROM ot.net_received_legacy
-             WHERE org_id=$1 AND net_id=$2)",
-                &[&org, &mid],
-            )
+        // Mail nobody vouched for may already stand under this ID: a copy whose
+        // check failed, or a hub without a session. It is not this message, so
+        // it neither becomes its copy nor keeps it out. One still arriving is
+        // waited for (the hub offers this copy again); one that is here gives up
+        // the ID and stays as the ordinary mail it is (@coordinator-opus
+        // 2026-12-21 maec1fcb446a7: twice on screen is acceptable, losing the
+        // real one is not).
+        let arriving: bool = tx
+            .query_one("SELECT EXISTS(SELECT 1 FROM ot.net_incoming WHERE org_id=$1 AND net_id=$2 AND state<>'complete')", &[&org, &mid])
             .await?
             .get(0);
+        if arriving {
+            return Ok(None);
+        }
+        tx.execute("UPDATE ot.org_inbox SET net_id=NULL WHERE org_id=$1 AND dir='in' AND net_id=$2", &[&org, &mid]).await?;
+        // no read claim, receipt or cancellation of the real message reaches it
+        tx.execute("UPDATE ot.mail SET net_id=NULL, net_hub=NULL WHERE org_id=$1 AND net_id=$2 AND net_hub IS NOT NULL", &[&org, &mid]).await?;
+        tx.execute("DELETE FROM ot.net_received_legacy WHERE org_id=$1 AND net_id=$2", &[&org, &mid]).await?;
+        tx.execute("DELETE FROM ot.net_incoming WHERE org_id=$1 AND net_id=$2 AND state='complete'", &[&org, &mid]).await?;
     }
     let existing=tx.query_opt("SELECT hub=$3 AND instance=$4 AND address=$5 AND thread_ref IS NOT DISTINCT FROM $6,files->'fact' FROM ot.net_received_holders
  WHERE org_id=$1 AND net_id=$2 AND (hub=$3 OR instance=$4) LIMIT 1",&[&org,&mid,&hub,&v.instance,&address,&thread_ref]).await?;

@@ -2981,6 +2981,9 @@ mod pick_hub_tests;
 pub(crate) mod cancel_recipient_tests;
 
 #[cfg(test)]
+#[path = "net/real_hubs_tests.rs"]
+mod real_hubs_tests;
+#[cfg(test)]
 #[path = "net/legs_tests.rs"]
 mod legs_tests;
 #[cfg(test)]

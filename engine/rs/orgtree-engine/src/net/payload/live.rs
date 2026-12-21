@@ -61,6 +61,13 @@ async fn bind(e: &Engine, p: &Part, hub: &str, address: &str, health: &Value, cr
         .query_opt("SELECT keys FROM ot.net_hub_keys WHERE org_id=$1 AND hub=$2 AND instance=$3", &[&p.org_id, &hub, &instance])
         .await?
         .map(|r| r.get(0));
+    if saved.is_none() {
+        // A rebuilt hub is another hub: the earlier instance keeps its own keys,
+        // and nothing this one signs counts for it.
+        for r in client.query("SELECT instance FROM ot.net_hub_keys WHERE org_id=$1 AND hub=$2", &[&p.org_id, &hub]).await? {
+            tracing::warn!(org = %p.slug, hub = %address, old = %r.get::<_, uuid::Uuid>(0), new = %instance, "this address now answers as another mail hub instance; it is remembered as a new hub");
+        }
+    }
     let known = match &saved {
         Some(keys) => trust::Keys::restore(instance, keys)?,
         None => trust::Keys::first(instance, &health["route_key"])?,
