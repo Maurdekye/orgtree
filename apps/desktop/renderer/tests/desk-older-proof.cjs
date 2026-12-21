@@ -54,7 +54,10 @@ module.exports = async (page, ctx) => {
         }
         await page.sleep(1200)
         await page.cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x: t.x, y: Math.max(y, 0), button: 'left', buttons: 0, clickCount: 1 })
-        await page.sleep(800)
+        // a page asked for on the release lands under no held thumb
+        await page.sleep(2500)
+        const k = (await geo()).n
+        if (k > last + 3) landings.push({ released: true, from: last, to: k })
       }
       const rounds = mode === 'thumb' ? 0 : mode === 'repeat' ? 2 : 1
       for (let round = 0; round < rounds; round++) {
