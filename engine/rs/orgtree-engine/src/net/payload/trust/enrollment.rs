@@ -1,6 +1,5 @@
-//! Local comparison only. One serialized gate per (org, saved slot). No
-//! network, fixture pin, session map or persistence. A match here is input
-//! to a future guarded trust transaction and grants no receiver authority.
+//! Local comparison and simulated atomic decisions only. One serialized
+//! gate per (org, saved slot). No network, session installation or real store.
 use super::{decimal, decode, decode_fixed, sha256, text, verify};
 use crate::http::receiver_verification::{Action, Owner};
 use rand::RngCore;
@@ -12,7 +11,9 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 mod binding;
+mod decisions;
 use binding::{Binding, Response, Saved};
+use decisions::{Expected, Ledger};
 mod tests;
 
 const DEADLINE: Duration = Duration::from_secs(120);
@@ -38,10 +39,34 @@ struct Evidence {
     advertised: u64,
     limit: u64,
     history: Vec<Value>,
+    keys: std::collections::BTreeMap<u64, [u8; 32]>,
+}
+
+enum Observation {
+    NotAdmitted,
+    ReplacedUuid(Uuid),
+    ReplacedMember,
+    ContinuityFailure,
+    Valid(Evidence),
 }
 
 #[nolog]
 fn inspect(binding: &Binding, reply: &Response<'_>) -> Option<Evidence> {
+    match classify(binding, reply, None) {
+        Observation::Valid(evidence) => Some(evidence),
+        _ => None,
+    }
+}
+
+#[nolog]
+fn classify(binding: &Binding, reply: &Response<'_>, member: Option<&str>) -> Observation {
+    admitted(binding, reply, member).unwrap_or(Observation::NotAdmitted)
+}
+
+// Establish channel, admission and eligibility before treating any history
+// error as evidence against a known UUID. Never learn a replacement's keys.
+#[nolog]
+fn admitted(binding: &Binding, reply: &Response<'_>, member: Option<&str>) -> Option<Observation> {
     if !binding.accepts(reply) || reply.body.len() > HEALTH_BYTES {
         return None;
     }
@@ -61,7 +86,7 @@ fn inspect(binding: &Binding, reply: &Response<'_>) -> Option<Evidence> {
     }
     let raw_id = text(&h, "hub_id").ok()?;
     let hub_id = Uuid::parse_str(raw_id).ok()?;
-    if hub_id != binding.registered_instance || hub_id.to_string() != raw_id {
+    if hub_id.is_nil() || hub_id.to_string() != raw_id {
         return None;
     }
     let mut features = BTreeSet::new();
@@ -81,6 +106,39 @@ fn inspect(binding: &Binding, reply: &Response<'_>) -> Option<Evidence> {
         return None;
     }
 
+    if hub_id != binding.subject.registered_instance {
+        return Some(Observation::ReplacedUuid(hub_id));
+    }
+    if member.is_some_and(|expected| member_id != expected) {
+        return Some(Observation::ReplacedMember);
+    }
+    Some(match verified_keys(&h, raw_id) {
+        None => Observation::ContinuityFailure,
+        Some(keys) => {
+            let (&version, current) = keys.last_key_value()?;
+            Observation::Valid(Evidence {
+                display: Comparison {
+                    origin: binding.subject.origin.clone(),
+                    hub_id: raw_id.to_owned(),
+                    role: "current",
+                    version: version.to_string(),
+                    fingerprint: format!("ed25519-sha256:{}", sha256(current)),
+                },
+                channel: reply.channel,
+                member_id: member_id.to_owned(),
+                features,
+                advertised,
+                limit: advertised.min(binding.ceiling),
+                history: h["route_keys"].as_array()?.clone(),
+                keys,
+            })
+        }
+    })
+}
+
+#[nolog]
+fn verified_keys(h: &Value, raw_id: &str) -> Option<std::collections::BTreeMap<u64, [u8; 32]>> {
+    let mut keys = std::collections::BTreeMap::new();
     // Match the public projection, including the unendorsed v1 root.
     // Validate every link, even those preceding the offered current key.
     // This does not confer trust on any historical version.
@@ -109,9 +167,10 @@ fn inspect(binding: &Binding, reply: &Response<'_>) -> Option<Evidence> {
         } else if fields != 2 || version != 1 {
             return None;
         }
+        keys.insert(version, key);
         last = Some((version, key));
     }
-    let (version, current) = last?;
+    let (version, _) = last?;
     let tail = &h["route_key"];
     if tail.as_object()?.len() != 2
         || decimal(&tail["version"]).ok()? != version
@@ -119,25 +178,17 @@ fn inspect(binding: &Binding, reply: &Response<'_>) -> Option<Evidence> {
     {
         return None;
     }
-    Some(Evidence {
-        display: Comparison {
-            origin: binding.origin.clone(),
-            hub_id: raw_id.to_owned(),
-            role: "current",
-            version: version.to_string(),
-            fingerprint: format!("ed25519-sha256:{}", sha256(&current)),
-        },
-        channel: reply.channel,
-        member_id: member_id.to_owned(),
-        features,
-        advertised,
-        limit: advertised.min(binding.ceiling),
-        history: history.clone(),
-    })
+    Some(keys)
 }
 
-#[derive(PartialEq, Eq)]
 struct Handle([u8; 32]);
+
+#[nolog]
+impl Handle {
+    fn matches(&self, other: &Self) -> bool {
+        crate::client_tokens::constant_eq(&self.0, &other.0)
+    }
+}
 
 struct Offer {
     display: Comparison,
@@ -153,6 +204,7 @@ struct Attempt {
     generation: Arc<()>,
     session: Uuid,
     binding: Binding,
+    expected: Expected,
     phase: Phase,
 }
 
@@ -174,6 +226,8 @@ struct Gate {
     org: i64,
     slot: String,
     pending: Option<Attempt>,
+    lifetime: Arc<()>,
+    ledger: std::rc::Rc<std::cell::RefCell<Ledger>>,
 }
 
 #[nolog]
@@ -183,6 +237,8 @@ impl Gate {
             org,
             slot: slot.to_owned(),
             pending: None,
+            lifetime: Arc::new(()),
+            ledger: Default::default(),
         }
     }
 
@@ -190,6 +246,7 @@ impl Gate {
     // before publishing a mutation, closing the owner window or revoking.
     fn invalidate(&mut self) {
         self.pending = None;
+        self.lifetime = Arc::new(());
     }
 
     fn begin(&mut self, owner: Owner, saved: &Saved<'_>) -> Option<First> {
@@ -203,6 +260,7 @@ impl Gate {
         self.pending = Some(Attempt {
             generation: generation.clone(),
             session,
+            expected: self.start_version(&binding)?,
             binding,
             phase: Phase::Probing,
         });
@@ -229,7 +287,7 @@ impl Gate {
         {
             return None;
         }
-        let evidence = inspect(&attempt.binding, reply)?;
+        let evidence = self.first_observation(&attempt, reply)?;
         let display = evidence.display.clone();
         let mut opaque = [0u8; 32];
         rand::rngs::OsRng.try_fill_bytes(&mut opaque).ok()?;
@@ -259,11 +317,14 @@ impl Gate {
         let pending = self.pending.as_ref()?;
         if session != pending.session
             || !matches!(&pending.phase,
-            Phase::Offered { handle, .. } if *handle == offer.handle)
+            Phase::Offered { handle, .. } if handle.matches(&offer.handle))
         {
             return None;
         }
         let mut attempt = self.pending.take()?;
+        if !self.current(&attempt) {
+            return None;
+        }
         let Phase::Offered {
             handle,
             deadline,
@@ -292,7 +353,7 @@ impl Gate {
     fn cancel(&mut self, owner: Owner, handle: &Handle) -> Option<()> {
         let session = owner.session(self.org, &self.slot, Action::Cancel)?;
         let pending = self.pending.as_ref()?;
-        if session != pending.session {
+        if session != pending.session || !self.current(pending) {
             return None;
         }
         match &pending.phase {
@@ -302,15 +363,14 @@ impl Gate {
             }
             | Phase::Confirming {
                 handle: current, ..
-            } if current != handle => return None,
+            } if !current.matches(handle) => return None,
             _ => self.invalidate(),
         }
         Some(())
     }
 
-    // Synchronous decision under the same serialization as cancellation.
-    // Sample the monotonic clock *after* proof checks. No public key, live
-    // permit or authorization escapes this dry comparison.
+    // The private write and cancellation share a serialized decision. Only
+    // the public comparison may escape, never a grant or session.
     fn finish(
         &mut self,
         second: Second,
@@ -318,19 +378,6 @@ impl Gate {
         reply: &Response<'_>,
         clock: impl FnOnce() -> Instant,
     ) -> Option<Comparison> {
-        let attempt = self.take(&second.0)?;
-        let Phase::Confirming {
-            deadline, evidence, ..
-        } = attempt.phase
-        else {
-            return None;
-        };
-        if inspect(&attempt.binding, reply)? != evidence
-            || Binding::capture(saved, &self.slot)? != attempt.binding
-            || clock() >= deadline
-        {
-            return None;
-        }
-        Some(evidence.display)
+        self.finish_with_ledger(second, saved, reply, clock)
     }
 }

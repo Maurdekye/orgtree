@@ -6,12 +6,17 @@ use crate::http::receiver_verification::{Caller, Context};
 use crate::net::{tokens::SecretToken, Part};
 use std::net::SocketAddr;
 
-const ORIGIN: &str = "https://receiver.test";
-const SLOT: &str = "external";
+pub(super) const ORIGIN: &str = "https://receiver.test";
+pub(super) const SLOT: &str = "external";
 const TOKEN: &str = "synthetic-external";
 
 #[nolog]
 fn owner_for(session: u128, action: Action) -> Owner {
+    scoped_owner(1, SLOT, session, action)
+}
+
+#[nolog]
+pub(super) fn scoped_owner(org: i64, slot: &str, session: u128, action: Action) -> Owner {
     let mut headers = axum::http::HeaderMap::new();
     headers.insert(crate::http::TOKEN_HEADER, "desktop".parse().unwrap());
     Context {
@@ -21,7 +26,7 @@ fn owner_for(session: u128, action: Action) -> Owner {
         launcher_token: "desktop",
         headers: &headers,
     }
-    .authorize(1, SLOT, action)
+    .authorize(org, slot, action)
     .unwrap()
 }
 
@@ -30,29 +35,33 @@ fn owner(action: Action) -> Owner {
     owner_for(7, action)
 }
 
-struct Fixture {
-    net: Value,
-    part: Part,
+pub(super) struct Fixture {
+    pub(super) net: Value,
+    pub(super) part: Part,
     token: SecretToken,
-    now: Instant,
+    pub(super) now: Instant,
 }
 
 #[nolog]
 impl Fixture {
-    fn new(origin: &str) -> Self {
+    pub(super) fn new(origin: &str) -> Self {
+        Self::at(1, SLOT, origin)
+    }
+
+    pub(super) fn at(org: i64, slot: &str, origin: &str) -> Self {
         let net = json!({
             "identity":{"slug":"demo","secret":"synthetic"},
-            "hubs":[{"id":SLOT,"address":origin,"enabled":true}],
-            "state":{"external":{"address":origin,"registered_at":"2026-12-21T00:00:00Z"}},
+            "hubs":[{"id":slot,"address":origin,"enabled":true}],
+            "state":{(slot):{"address":origin,"registered_at":"2026-12-21T00:00:00Z"}},
         });
         let part = Part {
-            org_id: 1,
+            org_id: org,
             slug: "demo".into(),
             name: "Demo".into(),
             net_slug: "demo".into(),
             secret: "synthetic".into(),
-            hubs: vec![(SLOT.into(), origin.into())],
-            registered: [SLOT.to_owned()].into_iter().collect(),
+            hubs: vec![(slot.into(), origin.into())],
+            registered: [slot.to_owned()].into_iter().collect(),
         };
         Self {
             net,
@@ -62,9 +71,11 @@ impl Fixture {
         }
     }
 
-    fn saved(&self) -> Saved<'_> {
+    pub(super) fn saved(&self) -> Saved<'_> {
         Saved {
-            org: 1,
+            org: self.part.org_id,
+            slot_incarnation: Uuid::from_u128(101),
+            registration_id: Uuid::from_u128(102),
             desktop_session: Uuid::from_u128(7),
             registered_instance: "95ab826a-1406-46a2-b5be-dfb138ae3d98".parse().unwrap(),
             active_inbox: true,
@@ -110,7 +121,7 @@ impl Fixture {
 }
 
 #[nolog]
-fn health(rotated: bool) -> Value {
+pub(super) fn health(rotated: bool) -> Value {
     let wire = decode(include_bytes!("../../../routing-wire-v1.json")).unwrap();
     let input = &wire["rotation"]["input"];
     let mut h = json!({
@@ -132,7 +143,7 @@ fn health(rotated: bool) -> Value {
 }
 
 #[nolog]
-fn response(body: &[u8]) -> Response<'_> {
+pub(super) fn response(body: &[u8]) -> Response<'_> {
     Response {
         origin: ORIGIN,
         status: 200,

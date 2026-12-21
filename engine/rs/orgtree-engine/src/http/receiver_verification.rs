@@ -119,9 +119,12 @@ fn only_an_explicit_local_desktop_can_authorize_each_action() {
         assert!(check().session(1, "s", action) == Some(session));
         assert!(check().session(2, "s", action).is_none());
         assert!(check().session(1, "t", action).is_none());
-        if action != Action::Begin {
-            assert!(check().session(1, "s", Action::Begin).is_none());
-        }
+        let wrong = if action == Action::Begin {
+            Action::Confirm
+        } else {
+            Action::Begin
+        };
+        assert!(check().session(1, "s", wrong).is_none());
     }
     for caller in [
         Caller::Desktop(Uuid::nil()),
@@ -154,6 +157,9 @@ fn only_an_explicit_local_desktop_can_authorize_each_action() {
     headers.insert(crate::remote::HEADER, "remote".parse().unwrap());
     assert!(!accepts(&headers, "local", desktop, false, None));
     headers.remove(crate::remote::HEADER);
+    headers.insert(AUTHORIZATION, "Bearer local".parse().unwrap());
+    assert!(!accepts(&headers, "local", desktop, false, None));
+    headers.remove(AUTHORIZATION);
     headers.append(TOKEN_HEADER, "local".parse().unwrap());
     assert!(!accepts(&headers, "local", desktop, false, None));
 }

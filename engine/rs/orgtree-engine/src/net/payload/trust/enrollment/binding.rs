@@ -34,6 +34,9 @@ pub(super) struct Saved<'a> {
     // Evidence from the current registration generation. net.state stores
     // address and time only. Never fill this from the comparison reply.
     pub registered_instance: Uuid,
+    // Stable across restart, replaced even if the textual ID is reused.
+    pub slot_incarnation: Uuid,
+    pub registration_id: Uuid,
     pub active_inbox: bool,
     pub net: &'a Value,
     pub part: &'a Part,
@@ -48,18 +51,26 @@ pub(super) struct Saved<'a> {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub(super) struct Binding {
-    pub(super) org: i64,
-    slot: String,
-    pub(super) desktop_session: Uuid,
-    pub(super) registered_instance: Uuid,
-    pub(super) origin: String,
-    slug: String,
+pub(super) struct Subject {
+    pub org: i64,
+    pub slot: String,
+    slot_incarnation: Uuid,
+    pub registered_instance: Uuid,
+    registration_id: Uuid,
+    pub origin: String,
     owner: String,
     registered_at: String,
     root_id: String,
     installation: Uuid,
     entry_generation: Uuid,
+}
+
+// Only Subject belongs in the durable projection. Credentials, carrier,
+// desktop session and volatile generations stay in this request binding.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Binding {
+    pub subject: Subject,
+    desktop_session: Uuid,
     credential: [u8; 32],
     changes: Revisions,
     fixture: Option<SocketAddr>,
@@ -74,12 +85,24 @@ fn origin(input: &str, saved: &Saved<'_>) -> Option<String> {
     let canonical = url.origin().ascii_serialization();
     let port = url.port_or_known_default()?;
     let host = url.host_str()?;
+    if let Some(raw) = saved.hosted {
+        let hosted = reqwest::Url::parse(raw).ok()?;
+        if !matches!(hosted.scheme(), "https" | "http")
+            || hosted.host_str().is_none()
+            || hosted.port_or_known_default()? == 0
+            || !hosted.username().is_empty()
+            || hosted.password().is_some()
+            || hosted.path() != "/"
+            || hosted.query().is_some()
+            || hosted.fragment().is_some()
+            || hosted.origin() == url.origin()
+        {
+            return None;
+        }
+    }
     if input.strip_suffix('/').unwrap_or(input) != canonical
         || port == 0
         || saved.configured_port == 0
-        || saved
-            .hosted
-            .is_some_and(|a| a.trim_end_matches('/') == canonical)
     {
         return None;
     }
@@ -119,10 +142,18 @@ fn origin(input: &str, saved: &Saved<'_>) -> Option<String> {
 #[nolog]
 impl Binding {
     pub(super) fn capture(s: &Saved<'_>, slot: &str) -> Option<Self> {
+        if s.desktop_session.is_nil() {
+            return None;
+        }
+        Self::headless(s, slot)
+    }
+
+    pub(super) fn headless(s: &Saved<'_>, slot: &str) -> Option<Self> {
         let part = s.part;
         if slot.is_empty()
             || slot == LOCAL_HUB_ID
-            || s.desktop_session.is_nil()
+            || s.slot_incarnation.is_nil()
+            || s.registration_id.is_nil()
             || s.registered_instance.is_nil()
             || !s.active_inbox
             || part.org_id != s.org
@@ -179,17 +210,21 @@ impl Binding {
             return None;
         }
         Some(Self {
-            org: s.org,
-            slot: slot.to_owned(),
+            subject: Subject {
+                org: s.org,
+                slot: slot.to_owned(),
+                slot_incarnation: s.slot_incarnation,
+                registration_id: s.registration_id,
+                registered_instance: s.registered_instance,
+                origin: endpoint,
+
+                owner: receiver::owner(part),
+                registered_at: text(current, "registered_at").ok()?.to_owned(),
+                root_id: s.root_id.to_owned(),
+                installation: entry.installation,
+                entry_generation: entry.entry_generation,
+            },
             desktop_session: s.desktop_session,
-            registered_instance: s.registered_instance,
-            origin: endpoint,
-            slug: part.net_slug.clone(),
-            owner: receiver::owner(part),
-            registered_at: text(current, "registered_at").ok()?.to_owned(),
-            root_id: s.root_id.to_owned(),
-            installation: entry.installation,
-            entry_generation: entry.entry_generation,
             credential: Sha256::digest(raw.as_bytes()).into(),
             changes: s.revisions.clone(),
             fixture: s.fixture,
@@ -199,7 +234,7 @@ impl Binding {
 
     pub(super) fn accepts(&self, evidence: &Response<'_>) -> bool {
         evidence.status == 200
-            && evidence.origin == self.origin
+            && evidence.origin == self.subject.origin
             && evidence.credential == self.credential
             && evidence.carrier == self.changes.carrier
             && match (self.fixture, evidence.channel) {
@@ -207,10 +242,15 @@ impl Binding {
                 (None, Channel::DirectVerifiedTls(peer)) => {
                     !peer.ip().to_canonical().is_loopback()
                         && !peer.ip().to_canonical().is_unspecified()
-                        && reqwest::Url::parse(&self.origin)
-                            .ok()
-                            .and_then(|u| u.port_or_known_default())
-                            == Some(peer.port())
+                        && reqwest::Url::parse(&self.subject.origin).is_ok_and(|url| {
+                            url.port_or_known_default() == Some(peer.port())
+                                && url.host_str().is_some_and(|host| {
+                                    match host.trim_matches(['[', ']']).parse::<IpAddr>() {
+                                        Ok(ip) => ip.to_canonical() == peer.ip().to_canonical(),
+                                        Err(_) => true,
+                                    }
+                                })
+                        })
                 }
                 _ => false,
             }
@@ -233,4 +273,36 @@ pub(super) struct Response<'a> {
     pub credential: [u8; 32],
     pub carrier: u64,
     pub body: &'a [u8],
+}
+
+// Exhaustive by design. A new durable field requires an explicit review.
+#[test]
+#[nolog]
+fn stored_subject_contains_only_the_saved_identity_and_generations() {
+    use super::tests::{Fixture, ORIGIN, SLOT};
+    let f = Fixture::new(ORIGIN);
+    let s = f.saved();
+    let Subject {
+        org,
+        slot,
+        slot_incarnation,
+        registered_instance,
+        registration_id,
+        origin,
+        owner,
+        registered_at,
+        root_id,
+        installation,
+        entry_generation,
+    } = Binding::capture(&s, SLOT).unwrap().subject;
+    let entry = s.external.as_ref().unwrap();
+    assert!(org == s.org && slot == SLOT && slot_incarnation == s.slot_incarnation);
+    assert!(registered_instance == s.registered_instance && registration_id == s.registration_id);
+    assert!(origin == ORIGIN && owner == receiver::owner(s.part));
+    assert!(registered_at == s.net["state"][SLOT]["registered_at"].as_str().unwrap());
+    assert!(
+        root_id == s.root_id
+            && installation == entry.installation
+            && entry_generation == entry.entry_generation
+    );
 }
