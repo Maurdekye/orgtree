@@ -254,8 +254,10 @@ fn candidate_matches_full_without_instance() {
             Binding::headless_candidate(&s, SLOT).is_none()
                 && Binding::headless(&s, SLOT).is_none()
         );
-        let mut bad_view = view(&bad);
-        bad_view.place = v.place.clone();
+        // view() derives revisions through saved(), which needs a first hub.
+        let mut bad_view = view(&f);
+        bad_view.net = &bad.net;
+        bad_view.part = &bad.part;
         for op in PURPOSES {
             assert!(a.initiate_observe(&bad_view, op).is_none());
         }
