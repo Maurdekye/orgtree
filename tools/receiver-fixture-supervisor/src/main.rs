@@ -3,6 +3,7 @@
 //!   1. `attachment_fails_closed_and_surviving_holder_uses_own_locator`
 //!   2. `review_delayed_cancel_reply_keeps_poll_identity`
 //! Storage withdrawal requires its own explicit `--case withdrawal_pg`.
+//! Denial recovery requires its own explicit `--case denial_pg`.
 //!
 //! Each invocation pins the approved local Windows x64 PostgreSQL 18.6-4
 //! closure and target test binary with read-only handles (denying write/delete),
@@ -54,6 +55,11 @@ const WITHDRAWAL_ONLY: [AllowedCase; 1] = [AllowedCase {
     short_name: CASE_WITHDRAWAL,
     full_test_name: "net::payload::trust::storage::tests::withdrawal_pg",
 }];
+const CASE_DENIAL: &str = "denial_pg";
+const DENIAL_ONLY: [AllowedCase; 1] = [AllowedCase {
+    short_name: CASE_DENIAL,
+    full_test_name: "net::payload::trust::storage::denial::tests::denial_pg",
+}];
 
 const MAX_SETUP_SECS: u64 = 120;
 const MAX_FINISH_SECS: u64 = 270;
@@ -69,6 +75,7 @@ enum CaseSelection {
     Cancel,
     All,
     Withdrawal,
+    Denial,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +102,7 @@ impl CaseSelection {
             CaseSelection::Cancel => &ALLOWED_CASES[1..2],
             CaseSelection::All => &ALLOWED_CASES[..],
             CaseSelection::Withdrawal => &WITHDRAWAL_ONLY,
+            CaseSelection::Denial => &DENIAL_ONLY,
         }
     }
 }
@@ -237,6 +245,7 @@ where
                     CASE_ATTACHMENT => CaseSelection::Attachment,
                     CASE_CANCEL => CaseSelection::Cancel,
                     CASE_WITHDRAWAL => CaseSelection::Withdrawal,
+                    CASE_DENIAL => CaseSelection::Denial,
                     "all" => CaseSelection::All,
                     _ => bail!("unsupported --case {v:?}"),
                 });
@@ -965,6 +974,34 @@ mod tests {
             "--case".into(),
             case.into(),
         ]
+    }
+
+    #[test]
+    fn denial_requires_its_exact_short_name_and_stays_out_of_all() {
+        let d = parse_args(sample_args("denial_pg")).unwrap();
+        assert_eq!(d.selection, CaseSelection::Denial);
+        assert_eq!(d.selection.cases().len(), 1);
+        let case = d.selection.cases()[0];
+        assert_eq!(case.short_name, "denial_pg");
+        assert_eq!(
+            case.full_test_name,
+            "net::payload::trust::storage::denial::tests::denial_pg"
+        );
+        for rejected in [
+            case.full_test_name,
+            "denial",
+            "denial_pg ",
+            "DENIAL_PG",
+            "*",
+        ] {
+            assert!(parse_args(sample_args(rejected)).is_err());
+        }
+        let mut duplicate = sample_args("denial_pg");
+        duplicate.extend(["--case".into(), "withdrawal_pg".into()]);
+        assert!(parse_args(duplicate).is_err());
+        let all = parse_args(sample_args("all")).unwrap();
+        assert_eq!(all.selection.cases(), &ALLOWED_CASES[..]);
+        assert_eq!(all.selection.cases().len(), 2);
     }
 
     #[test]
