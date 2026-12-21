@@ -38,6 +38,7 @@ mod stream;
 pub mod threads;
 pub(crate) mod feeds;
 mod incoming;
+mod legs;
 mod payload;
 pub(crate) mod receiver;
 pub mod control;
@@ -904,6 +905,7 @@ async fn pass(engine: &Arc<Engine>) -> Result<()> {
     threads::pass(engine).await;
     presence::declare(engine, &parts).await;
     drain(engine, &parts).await?;
+    legs::drain(engine, &parts).await?;
     reactions::drain(engine, &parts).await;
     // hub feeds: the org's subscriptions settled, the feeds feed news made due drained
     crate::domain::hub_feed_intake::pass(engine, &parts.iter().map(|p| p.org_id).collect::<Vec<_>>()).await;
@@ -1095,6 +1097,7 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
         let epochs: Vec<_> = sessions.iter().map(|s| s.as_ref().map(|s| s.epoch)).collect();
         let sent_cancels = cancels::attach_poll(&engine, &members, &addr, &mut ask, &sent, asker.refused(), &epochs).await;
         payload::live::attach_poll(&members, &sessions, &mut ask);
+        let sent_routes = payload::routes::attach_poll(&engine, &members, &sessions, &mut ask);
         // hub feeds (Mail hub 2.11.0): feed news for the members holding a subscription there, unless this hub
         // refused it lately
         let sent_feeds = if feeds_refused.is_some_and(|t| t.elapsed() < FEEDS_REFUSED_FOR) {
@@ -1232,6 +1235,8 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
         if unlabelled {
             wait = 0;
         }
+        // who can be reached on this hub, for choosing hubs when sending
+        more |= payload::routes::heard(&engine, &data, &sent_routes);
         // inbound: deliver first, then acknowledge custody
         for ((p, hid), session) in members.iter().zip(&sessions) {
             let mine: Vec<&Value> =
@@ -1499,9 +1504,12 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
                             WHERE main.org_id=i.org_id AND main.peer=i.peer AND main.dir='in'
                               AND main.hub_thread IS NULL AND main.hub IS NOT NULL AND main.set_aside_at IS NULL
                             ORDER BY main.at DESC, main.id DESC LIMIT 1)
-                        END AS main_hub
+                        END AS main_hub,
+                        EXISTS (SELECT 1 FROM ot.net_sent_legs l WHERE l.inbox_id=i.id) AS tried_copies
                    FROM ot.org_inbox i
                   WHERE dir = 'out' AND state = 'queued' AND org_id = ANY($1)
+                    -- a message with copies under way is theirs (`legs::drain`)
+                    AND NOT EXISTS (SELECT 1 FROM ot.net_sent_legs l WHERE l.inbox_id=i.id AND l.state<>'refused')
                     AND NOT EXISTS (SELECT 1 FROM ot.org_inbox earlier WHERE earlier.org_id=i.org_id AND earlier.peer=i.peer
                         AND earlier.hub_thread IS NOT DISTINCT FROM i.hub_thread
                         AND earlier.dir='out' AND earlier.state='queued' AND earlier.id<i.id) ORDER BY (id<=$2),id LIMIT 100",
@@ -1550,7 +1558,42 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
         // A thread with no inbound history or bound transfer may prefer
         // the contact's main route, still strictly within its own refs.
         let main_hub: Option<String> = r.get("main_hub");
+        // the hubs that reach everyone this contact can be reached on now, when they say so
+        // (docs/agents/mail-and-hub.md, "Sending through several hubs"); otherwise it goes as it always did
+        let mut only: Option<String> = None;
+        if pinned.is_none() && !r.get::<_, bool>("tried_copies") && r.get::<_, Value>(5).as_array().is_none_or(|a| a.is_empty()) {
+            let ways: Vec<payload::routes::Way> = p
+                .hubs
+                .iter()
+                .filter(|(id, addr)| {
+                    (thread.is_none() || refs.contains_key(id))
+                        && p.registered.contains(id)
+                        && connected(engine, org_id, id)
+                        && !backed_off(engine, addr)
+                        && engine.net.tokens.hold_for(addr).is_none()
+                        && threads::lists(engine, addr, &peer)
+                })
+                .map(|(id, addr)| payload::routes::Way {
+                    hub: id.clone(),
+                    address: addr.clone(),
+                    quoted: reply_hub.as_ref() == Some(id),
+                    recent: last_in_hub.as_ref().or(main_hub.as_ref()) == Some(id),
+                })
+                .collect();
+            match payload::routes::choose(engine, p, &peer, &ways) {
+                payload::routes::Choice::AsBefore => {}
+                payload::routes::Choice::One(hub) => only = Some(hub),
+                payload::routes::Choice::Several(chosen) => {
+                    let base = outgoing_payload(&r, &net_id, &p.net_slug, Vec::new(), None)?;
+                    if legs::queue(engine, org_id, row_id, &base, &chosen, thread.as_deref(), &refs).await? {
+                        continue;
+                    }
+                }
+            }
+        }
+        let only = only.and_then(|id| p.hubs.iter().find(|(h, _)| *h == id).cloned());
         let selected = match (&pinned, &thread) {
+            _ if only.is_some() => only,
             (Some(id), None) => p.hubs.iter().find(|(h,_)| h==id).cloned(),
             (_, Some(name)) => match threads::hub_for(engine, p, &peer, name, &refs, last_in_hub.as_deref().or(pinned.as_deref()).or(main_hub.as_deref())) {
                 Ok(hub) => Some(hub),
@@ -1621,51 +1664,7 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
         match res {
             Ok(resp) if resp.status().is_success() => {
                 let answer = resp.json::<Value>().await.unwrap_or(Value::Null);
-                let client = engine.db.get().await?;
-                let mem_offset = engine.net.clock_offsets.pin().get(&addr).copied();
-                let hub_offset = match mem_offset {
-                    Some(off) => off,
-                    None => persisted_clock_offset(&**client, org_id, &hid).await.unwrap_or(0),
-                };
-                let weak: Option<bool> = client
-                    .query_opt(
-                        // only the row this pass took, still queued: what ended it meanwhile stands
-                        "UPDATE ot.org_inbox SET state = 'sent', state_at = now(), hub = $2, last_err = NULL, tries = 0 WHERE id = $1 AND state = 'queued' RETURNING via_weak",
-                        &[&row_id, &hid],
-                    )
-                    .await?
-                    .map(|r| r.get(0));
-                if weak.is_none() {
-                    tracing::warn!(org_id, row_id, "the mail hub took a message whose row had ended meanwhile; the row keeps how it ended");
-                }
-                // Derive the local-clock send timestamp from the hub's original `received_at` (adjusted for
-                // clock skew and clamped at now), leaving activity marks alone on ambiguous/truncated 2xx
-                // receipts or duplicate retries omitting `received_at`.
-                let activity_at = crate::domain::hub_threads::send_activity_at(&answer, hub_offset, chrono::Utc::now());
-                // the hub took it: a weak link's send moves the org's last seen (USER meb7815aff52d)
-                let mut weak_bumped = false;
-                if weak == Some(true) {
-                    if let Some(at) = activity_at {
-                        weak_bumped = crate::domain::orginbox::weak_sent_at(&**client, org_id, at).await?;
-                    }
-                }
-                // a thread send moves that thread's per-thread last seen using the same hub receipt timestamp
-                let mut thread_bumped = false;
-                if let Some(name) = &thread {
-                    if let Some(at) = activity_at {
-                        match crate::domain::hub_threads::thread_sent(&**client, org_id, &format!("@net:{peer}"), name, at).await {
-                            Ok(moved) => thread_bumped = moved,
-                            Err(e) => tracing::warn!(org_id, error = %format!("{e:#}"), "thread last-seen mark could not be raised"),
-                        }
-                    }
-                }
-                drop(client);
-                if weak_bumped || thread_bumped { kick(engine); }
-                set_status(engine, org_id, &hid, true, None);
-                succeeded(engine, &addr);
-                if let Some(o) = engine.orgs.by_id(org_id) {
-                    changes::notify(engine, &o, vec![Change::OrgInbox]);
-                }
+                accepted(engine, org_id, row_id, &hid, &addr, &peer, thread.as_deref(), &answer).await?;
             }
             Ok(resp) if resp.status().as_u16() == 401 => {
                 set_registered(engine, org_id, &hid, None).await?;
@@ -1719,6 +1718,58 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
                 stamp(engine, org_id, row_id, last_err.as_deref(), &request_error(&e), true).await?;
             }
         }
+    }
+    Ok(())
+}
+
+/// A mail hub took a queued message: the row is sent, and what it moves on screen and at the hubs follows.
+#[allow(clippy::too_many_arguments)]
+#[logged]
+async fn accepted(engine: &Arc<Engine>, org_id: i64, row_id: i64, hid: &str, addr: &str, peer: &str, thread: Option<&str>, answer: &Value) -> Result<()> {
+    let client = engine.db.get().await?;
+    let mem_offset = engine.net.clock_offsets.pin().get(addr).copied();
+    let hub_offset = match mem_offset {
+        Some(off) => off,
+        None => persisted_clock_offset(&**client, org_id, hid).await.unwrap_or(0),
+    };
+    let weak: Option<bool> = client
+        .query_opt(
+            // only the row this pass took, still queued: what ended it meanwhile stands
+            "UPDATE ot.org_inbox SET state = 'sent', state_at = now(), hub = $2, last_err = NULL, tries = 0 WHERE id = $1 AND state = 'queued' RETURNING via_weak",
+            &[&row_id, &hid],
+        )
+        .await?
+        .map(|r| r.get(0));
+    if weak.is_none() {
+        tracing::warn!(org_id, row_id, "the mail hub took a message whose row had ended meanwhile; the row keeps how it ended");
+    }
+    // Derive the local-clock send timestamp from the hub's original `received_at` (adjusted for
+    // clock skew and clamped at now), leaving activity marks alone on ambiguous/truncated 2xx
+    // receipts or duplicate retries omitting `received_at`.
+    let activity_at = crate::domain::hub_threads::send_activity_at(&answer, hub_offset, chrono::Utc::now());
+    // the hub took it: a weak link's send moves the org's last seen (USER meb7815aff52d)
+    let mut weak_bumped = false;
+    if weak == Some(true) {
+        if let Some(at) = activity_at {
+            weak_bumped = crate::domain::orginbox::weak_sent_at(&**client, org_id, at).await?;
+        }
+    }
+    // a thread send moves that thread's per-thread last seen using the same hub receipt timestamp
+    let mut thread_bumped = false;
+    if let Some(name) = thread {
+        if let Some(at) = activity_at {
+            match crate::domain::hub_threads::thread_sent(&**client, org_id, &format!("@net:{peer}"), name, at).await {
+                Ok(moved) => thread_bumped = moved,
+                Err(e) => tracing::warn!(org_id, error = %format!("{e:#}"), "thread last-seen mark could not be raised"),
+            }
+        }
+    }
+    drop(client);
+    if weak_bumped || thread_bumped { kick(engine); }
+    set_status(engine, org_id, hid, true, None);
+    succeeded(engine, addr);
+    if let Some(o) = engine.orgs.by_id(org_id) {
+        changes::notify(engine, &o, vec![Change::OrgInbox]);
     }
     Ok(())
 }
@@ -2929,6 +2980,9 @@ mod pick_hub_tests;
 #[path = "net/cancel_recipient_tests.rs"]
 pub(crate) mod cancel_recipient_tests;
 
+#[cfg(test)]
+#[path = "net/legs_tests.rs"]
+mod legs_tests;
 #[cfg(test)]
 #[path = "net/receiver_tests.rs"]
 mod receiver_tests;

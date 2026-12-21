@@ -8,6 +8,7 @@ use std::collections::HashMap;
 mod bytes;
 mod envelope;
 pub(super) mod live;
+pub(super) mod routes;
 #[cfg(test)]
 mod tests;
 mod trust;
@@ -17,8 +18,17 @@ pub(super) use self::bytes::read_body;
 #[derive(Default)]
 pub(super) struct State {
     sessions: papaya::HashMap<(i64, String), Arc<Session>>,
+    book: std::sync::Mutex<routes::Book>,
     #[cfg(test)]
     history: std::sync::Mutex<HashMap<(i64, String), Arc<Session>>>,
+}
+
+/// How the organization shows itself on a hub that tells senders who can be reached there.
+pub(super) struct RouteId {
+    nonce: String,
+    generation: i64,
+    /// the hub also says which browsers it would notify
+    push: bool,
 }
 
 pub(super) struct Session {
@@ -32,6 +42,7 @@ pub(super) struct Session {
     credential: Option<[u8; 32]>,
     keys: trust::Keys,
     limit: u64,
+    route: Option<RouteId>,
 }
 
 // Only the future isolated harness may supply a local trust root, captured
@@ -77,6 +88,7 @@ pub(super) fn bind_fixture(
         keys,
         credential,
         limit,
+        route: None,
     });
     history.insert(key.clone(), session.clone());
     sessions.insert(key, session);

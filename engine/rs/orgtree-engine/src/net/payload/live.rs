@@ -80,20 +80,34 @@ async fn bind(e: &Engine, p: &Part, hub: &str, address: &str, health: &Value, cr
         ensure!(wrote == 1, "another key was saved for this hub");
     }
     ensure!(receiver::active(e, p, hub, address, instance), "the hub connection changed");
+    let lists = |f: &str| health["features"].as_array().is_some_and(|l| l.iter().any(|v| v == f));
+    // An unchanged session keeps its epoch: cancel cursors and holders are bound to it.
+    if capture(e, p, hub, address).is_some_and(|old| {
+        old.keys == keys
+            && old.limit == limit
+            && old.route.is_some() == lists("device_routes_v1")
+            && old.route.as_ref().is_none_or(|r| r.push == lists("push_ids_v1"))
+    }) {
+        return Ok(());
+    }
+    let recipient = receiver::owner(p);
+    let route = if lists("device_routes_v1") {
+        let (nonce, generation) = routes::number(&**client, p.org_id, &recipient).await?;
+        Some(RouteId { nonce, generation, push: lists("push_ids_v1") })
+    } else {
+        None
+    };
     let session = Session {
         epoch: uuid::Uuid::new_v4(),
         org: p.org_id,
         hub: hub.into(),
         address: address.into(),
-        recipient: receiver::owner(p),
+        recipient,
         keys,
         credential,
         limit,
+        route,
     };
-    // An unchanged session keeps its epoch: cancel cursors and holders are bound to it.
-    if capture(e, p, hub, address).is_some_and(|old| old.keys == session.keys && old.limit == session.limit) {
-        return Ok(());
-    }
     e.net.payload.sessions.pin().insert((p.org_id, hub.to_owned()), Arc::new(session));
     Ok(())
 }
