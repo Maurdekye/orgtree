@@ -4,6 +4,7 @@
 //!   2. `review_delayed_cancel_reply_keeps_poll_identity`
 //! Storage withdrawal requires its own explicit `--case withdrawal_pg`.
 //! Denial recovery requires its own explicit `--case denial_pg`.
+//! Credential fence recovery requires its own explicit `--case fence_pg`.
 //!
 //! Each invocation pins the approved local Windows x64 PostgreSQL 18.6-4
 //! closure and target test binary with read-only handles (denying write/delete),
@@ -60,6 +61,11 @@ const DENIAL_ONLY: [AllowedCase; 1] = [AllowedCase {
     short_name: CASE_DENIAL,
     full_test_name: "net::payload::trust::storage::denial::tests::denial_pg",
 }];
+const CASE_FENCE: &str = "fence_pg";
+const FENCE_ONLY: [AllowedCase; 1] = [AllowedCase {
+    short_name: CASE_FENCE,
+    full_test_name: "net::payload::trust::storage::fence::tests::fence_pg",
+}];
 
 const MAX_SETUP_SECS: u64 = 120;
 const MAX_FINISH_SECS: u64 = 270;
@@ -76,6 +82,7 @@ enum CaseSelection {
     All,
     Withdrawal,
     Denial,
+    Fence,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +110,7 @@ impl CaseSelection {
             CaseSelection::All => &ALLOWED_CASES[..],
             CaseSelection::Withdrawal => &WITHDRAWAL_ONLY,
             CaseSelection::Denial => &DENIAL_ONLY,
+            CaseSelection::Fence => &FENCE_ONLY,
         }
     }
 }
@@ -246,6 +254,7 @@ where
                     CASE_CANCEL => CaseSelection::Cancel,
                     CASE_WITHDRAWAL => CaseSelection::Withdrawal,
                     CASE_DENIAL => CaseSelection::Denial,
+                    CASE_FENCE => CaseSelection::Fence,
                     "all" => CaseSelection::All,
                     _ => bail!("unsupported --case {v:?}"),
                 });
@@ -974,6 +983,28 @@ mod tests {
             "--case".into(),
             case.into(),
         ]
+    }
+
+    #[test]
+    fn fence_requires_its_exact_short_name_and_stays_out_of_all() {
+        let f = parse_args(sample_args("fence_pg")).unwrap();
+        assert_eq!(f.selection, CaseSelection::Fence);
+        assert_eq!(f.selection.cases().len(), 1);
+        let case = f.selection.cases()[0];
+        assert_eq!(case.short_name, "fence_pg");
+        assert_eq!(
+            case.full_test_name,
+            "net::payload::trust::storage::fence::tests::fence_pg"
+        );
+        for rejected in [case.full_test_name, "fence", "fence_pg ", "FENCE_PG", "*"] {
+            assert!(parse_args(sample_args(rejected)).is_err());
+        }
+        let mut duplicate = sample_args("fence_pg");
+        duplicate.extend(["--case".into(), "denial_pg".into()]);
+        assert!(parse_args(duplicate).is_err());
+        let all = parse_args(sample_args("all")).unwrap();
+        assert_eq!(all.selection.cases(), &ALLOWED_CASES[..]);
+        assert_eq!(all.selection.cases().len(), 2);
     }
 
     #[test]
