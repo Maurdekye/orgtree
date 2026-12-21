@@ -158,6 +158,24 @@ pub fn hub() -> bool {
     active() && std::env::var("ORGTREE_RIG_HUB").as_deref() == Ok("1")
 }
 
+/// Whether a run may reach this hub address: any address outside rig mode; in a
+/// rig run that has a hub (`hub`) the one it hosts, and the loopback hubs its
+/// script started itself (`ORGTREE_RIG_HUBS`, comma-separated).
+#[nolog]
+pub fn reaches(hosted: Option<&str>, addr: &str) -> bool {
+    if !active() {
+        return true;
+    }
+    hub() && (hosted == Some(addr) || std::env::var("ORGTREE_RIG_HUBS").is_ok_and(|list| listed(&list, addr)))
+}
+
+/// `addr` is on the list and is plain `http://127.0.0.1:<port>`, whatever else the list says.
+#[nolog]
+fn listed(list: &str, addr: &str) -> bool {
+    let loopback = addr.strip_prefix("http://127.0.0.1:").is_some_and(|port| port.parse::<u16>().is_ok_and(|p| p > 0));
+    loopback && list.split(',').any(|a| a.trim() == addr)
+}
+
 /// A rig run that stands in for the boot task's engine
 /// (`ORGTREE_RIG_BOOT_ISOLATED=1`, `rig up --boot-isolated`): the credential
 /// context reports the S4U isolation, so CLIs get the credential bridge's
@@ -398,5 +416,19 @@ mod routes {
         .await;
         let parsed = serde_json::from_str::<Value>(&text).ok();
         Ok(Json(json!({ "ok": ok, "text": text, "json": parsed })))
+    }
+}
+
+#[cfg(test)]
+mod reach_tests {
+    #[test]
+    #[nolog]
+    fn a_script_can_only_list_loopback_hubs() {
+        let list = "http://127.0.0.1:7401, http://127.0.0.1:7402,https://hub.example.com,http://10.0.0.5:7370,http://127.0.0.1:7403/x";
+        assert!(super::listed(list, "http://127.0.0.1:7401"));
+        assert!(super::listed(list, "http://127.0.0.1:7402"));
+        for other in ["http://127.0.0.1:7404", "https://hub.example.com", "http://10.0.0.5:7370", "http://127.0.0.1:7403/x", ""] {
+            assert!(!super::listed(list, other), "{other}");
+        }
     }
 }

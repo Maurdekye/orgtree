@@ -489,9 +489,9 @@ async fn participants(engine: &Engine) -> Result<Vec<Part>> {
             let address=discovery::for_connection(engine,org_id,id,input,known).await;
             hubs.push((id.to_owned(),address));
         }
-        // a rig run reaches the hub it hosts, never another
+        // a rig run reaches the hub it hosts and those its script started, never another
         if crate::rig::hub() {
-            hubs.retain(|(_, a)| hosted.as_deref() == Some(a.as_str()));
+            hubs.retain(|(_, a)| crate::rig::reaches(hosted.as_deref(), a));
         }
         // lockdown: a hub that can't enforce it carries none of the org's
         // mail, presence or registration while it is on (user 2026-11-25 14:08Z, answer 5)
@@ -754,7 +754,7 @@ fn clear_token_hold(engine: &Engine, addr: &str) {
 async fn recheck_held_hubs(engine: &Arc<Engine>) {
     let due = engine.net.tokens.take_due_rechecks(tokens::RECHECK_INTERVAL);
     for addr in due {
-        if crate::rig::active() && !(crate::rig::hub() && engine.hub.address.load_full().as_deref() == Some(&addr)) {
+        if !crate::rig::reaches(engine.hub.address.load_full().as_deref().map(String::as_str), &addr) {
             continue;
         }
         let Some(health) = transport::healthz_for(engine, &addr, Duration::from_secs(3)).await else {
@@ -839,7 +839,7 @@ fn shutdown_targets(engine: &Engine) -> Vec<(String, String)> {
         if !supports_offline || auths.is_empty() {
             continue;
         }
-        if crate::rig::active() && !(crate::rig::hub() && hosted.as_deref() == Some(&addr)) {
+        if !crate::rig::reaches(hosted.as_deref().map(String::as_str), &addr) {
             continue;
         }
         if backed_off(engine, &addr) || engine.net.tokens.is_held(&addr) {
@@ -2933,10 +2933,10 @@ pub fn unregister(engine: &Engine, net: Value) {
               Some(discovery::known_address(input,registered))
           }).collect())
         .unwrap_or_default();
-    // a rig run reaches the hub it hosts, never another
+    // a rig run reaches the hub it hosts and those its script started, never another
     if crate::rig::hub() {
         let hosted = engine.hub.address.load_full();
-        addrs.retain(|a| hosted.as_deref() == Some(a));
+        addrs.retain(|a| crate::rig::reaches(hosted.as_deref().map(String::as_str), a));
     }
     let targets: Vec<(String, Option<String>)> = addrs.into_iter().map(|addr| {
         let tok = engine.net.tokens.token_for(engine, &addr);

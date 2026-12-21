@@ -60,6 +60,8 @@ if (run.streamProbe) env.ORGTREE_RIG_STREAM_PROBE = '1'
 if (run.hub) {
   env.ORGTREE_RIG_HUB = '1'
   env.ORGTREE_HUB_BIN = run.hub
+  // loopback hubs the run's script started itself (src/rig.rs `reaches`)
+  if (run.reachHubs?.length) env.ORGTREE_RIG_HUBS = run.reachHubs.join(',')
   delete env.ORGTREE_NET_OFFLINE
 }
 if (run.recover) env.ORGTREE_RIG_RECOVER = '1'

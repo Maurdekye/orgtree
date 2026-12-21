@@ -692,7 +692,7 @@ export async function startRun(opts = {}) {
       // the automatic wakes a safe start holds back, swept every N seconds (true: 5)
       reminders: opts.reminders || null,
       reminderPauseMs: opts.reminderPauseMs || null,
-      hub, hubPort,
+      hub, hubPort, reachHubs: opts.reachHubs ?? null,
       // the agents' CLIs are the installed Claude Code and Codex (`up --real-cli`)
       realCli: !!opts.realCli,
       // the Muse lane's binary is the installed Muse Code, copied (`up --real-muse`)

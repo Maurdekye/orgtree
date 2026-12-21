@@ -39,10 +39,10 @@ pub(super) fn known_address(input:&str,registered:Option<&str>)->String {
 pub(super) async fn for_connection(engine:&Engine,org:i64,id:&str,input:&str,registered:Option<&str>)->String {
     let mut addresses=candidates(input);
     let fallback=known_address(input,registered);
-    // As elsewhere in net, synthetic rigs may reach only their hosted hub.
+    // As elsewhere in net, synthetic rigs may reach only their own hubs.
     if crate::rig::active() {
         let hosted=engine.hub.address.load_full();
-        addresses.retain(|a|crate::rig::hub()&&hosted.as_deref()==Some(a));
+        addresses.retain(|a|crate::rig::reaches(hosted.as_deref().map(String::as_str),a));
         return addresses.into_iter().next().unwrap_or(fallback);
     }
     let connected=engine.net.status.pin().get(&(org,id.to_owned())).is_some_and(|s|s.connected);
