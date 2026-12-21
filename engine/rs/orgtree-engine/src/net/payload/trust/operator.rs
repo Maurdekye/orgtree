@@ -12,7 +12,7 @@ const MAX_KEYS: usize = 64;
 // Operator input must already be a canonical external origin. Do not
 // normalize a path, credentials, default port or alias into a match.
 #[nolog]
-fn external(origin: &str) -> Option<()> {
+pub(super) fn external(origin: &str) -> Option<()> {
     let url = reqwest::Url::parse(origin).ok()?;
     if url.scheme() != "https"
         || url.origin().ascii_serialization() != origin

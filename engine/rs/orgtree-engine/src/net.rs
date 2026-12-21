@@ -2928,6 +2928,10 @@ pub(crate) mod cancel_recipient_tests;
 mod receiver_tests;
 
 #[cfg(test)]
+#[path = "net/receiver_fixture/mod.rs"]
+mod receiver_fixture;
+
+#[cfg(test)]
 #[path = "net/secure_hubs_tests.rs"]
 mod secure_hubs_tests;
 

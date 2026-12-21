@@ -9,6 +9,10 @@ use std::collections::BTreeMap;
 #[cfg_attr(not(test), allow(dead_code))]
 mod operator;
 
+// Storage facts and withdrawals only. No runtime entry point or migration.
+#[cfg_attr(not(test), allow(dead_code))]
+mod storage;
+
 // No route, session installation or key store. Exercise the local comparison
 // protocol separately from the fixture binder and the ordinary receiver.
 #[cfg(test)]
