@@ -34,8 +34,8 @@ use pg_bootstrap::{DisposableCluster, PgStopReport};
 use pg_pin::{verify_pinned_pg_root, VerifiedPgToolchain};
 use proc_job::{
     build_list_env, disable_error_dialogs, host_env_utf8, sanitize_diagnostic_text, spawn_in_job,
-    validate_rust_backtrace, JobContainment, JobDrainReport, JobDrainState, StdioTarget,
-    JOB_LIMITS_LIST, JOB_LIMITS_TEST_CHILD, MAX_BOOTSTRAP_FRAME_BYTES,
+    validate_rust_backtrace, DrainEvidence, JobContainment, JobDrainReport, JobDrainState,
+    StdioTarget, JOB_LIMITS_LIST, JOB_LIMITS_TEST_CHILD, MAX_BOOTSTRAP_FRAME_BYTES,
 };
 use serde::Serialize;
 use std::ffi::OsString;
@@ -129,6 +129,8 @@ struct CaseReceipt {
     child_stdout_truncated: bool,
     child_stderr_truncated: bool,
     child_output_drain_timed_out: bool,
+    drains: Vec<DrainEvidence>,
+    list_exact_match: Option<bool>,
     list_job_state: JobDrainState,
     list_job_active_processes: Option<u32>,
     child_job_state: JobDrainState,
@@ -448,6 +450,7 @@ fn preflight_verify_listed_case(
     roots: &ExclusiveRunRoots,
     full_test_name: &str,
     deadline: Instant,
+    receipt: &mut CaseReceipt,
 ) -> (JobDrainReport, Result<()>) {
     let list_job = match JobContainment::new(JOB_LIMITS_LIST) {
         Ok(j) => j,
@@ -477,7 +480,7 @@ fn preflight_verify_listed_case(
     ) {
         Ok(p) => p,
         Err(e) => {
-            let report = list_job.drain_and_verify(1, Duration::from_secs(3));
+            let report = list_job.drain_immediately(Duration::from_secs(3));
             return (
                 report,
                 Err(e.context("could not spawn pinned test binary for --list pre-flight")),
@@ -487,8 +490,19 @@ fn preflight_verify_listed_case(
     let wait_limit = deadline.min(Instant::now() + LIST_TIMEOUT);
     let wait_res = proc.wait_until(wait_limit);
     // ALWAYS drain list_job BEFORE collecting captured output.
-    let report = list_job.drain_and_verify(1, Duration::from_secs(5));
+    let report = list_job.drain_after_wait(
+        "list",
+        proc.pid,
+        &wait_res,
+        wait_limit,
+        Duration::from_secs(5),
+        &mut receipt.drains,
+    );
     let out = proc.take_captured_output(OUTPUT_DRAIN_TIMEOUT);
+    let listed = verify_listed_ignored_exact(&out.stdout, full_test_name);
+    if !out.drain_timed_out && !out.stdout_truncated {
+        receipt.list_exact_match = Some(listed.is_ok());
+    }
 
     let check = (|| -> Result<()> {
         if !report.is_proven_empty() {
@@ -499,7 +513,7 @@ fn preflight_verify_listed_case(
         }
         ensure!(
             report.state == JobDrainState::CleanZero,
-            "--list Job required forced termination of lingering process(es)"
+            "--list Job required forced cleanup; see drain accounting"
         );
         let code = wait_res?;
         ensure!(
@@ -515,7 +529,7 @@ fn preflight_verify_listed_case(
             !out.stdout_truncated,
             "pinned test binary --list pre-flight output exceeded capture bound"
         );
-        verify_listed_ignored_exact(&out.stdout, full_test_name)?;
+        listed?;
         // Revalidate every root handle and prove --list created zero stray entries.
         roots.verify_all_pristine()?;
         Ok(())
@@ -582,6 +596,8 @@ async fn run_single_case(
         child_stdout_truncated: false,
         child_stderr_truncated: false,
         child_output_drain_timed_out: false,
+        drains: Vec::new(),
+        list_exact_match: None,
         list_job_state: JobDrainState::NotStarted,
         list_job_active_processes: None,
         child_job_state: JobDrainState::NotStarted,
@@ -616,8 +632,9 @@ async fn run_single_case(
 
         // 3. Verify the pinned test binary lists EXACTLY this ignored test
         // under restricted Medium token + Job limits, then revalidate pristine roots.
-        let (list_report, list_res) =
-            preflight_verify_listed_case(&pinned_bin, &roots, case.full_test_name, setup_deadline);
+        let (list_report, list_res) = preflight_verify_listed_case(
+            &pinned_bin, &roots, case.full_test_name, setup_deadline, &mut receipt,
+        );
         receipt.list_job_state = list_report.state;
         receipt.list_job_active_processes = list_report.active_processes;
         if let Err(err) = list_res {
@@ -634,7 +651,9 @@ async fn run_single_case(
 
         // 4. Start exclusive PG 18.6-4 cluster & bootstrap pristine DB on same connections.
         let (mut cluster, mut target) =
-            match DisposableCluster::start_and_bootstrap(toolchain, &roots, setup_deadline).await {
+            match DisposableCluster::start_and_bootstrap(
+                toolchain, &roots, setup_deadline, &mut receipt.drains,
+            ).await {
                 Ok(v) => v,
                 Err(pg_err) => {
                     receipt.pg_job_state = pg_err.stop_report.job_report.state;
@@ -714,10 +733,11 @@ async fn run_single_case(
                     Ok(mut child) => {
                         receipt.child_pid = child.pid;
                         receipt.child_created_at_100ns = child.created_at_100ns;
-                        match child.wait_until(finish_deadline) {
+                        let waited = child.wait_until(finish_deadline);
+                        match &waited {
                             Ok(Some(code)) => {
-                                receipt.child_exit_code = Some(code);
-                                child_clean_exit = code == 0;
+                                receipt.child_exit_code = Some(*code);
+                                child_clean_exit = *code == 0;
                             }
                             Ok(None) => {
                                 errors.push(format!(
@@ -732,12 +752,15 @@ async fn run_single_case(
                         let drain_budget = run_deadline
                             .saturating_duration_since(Instant::now())
                             .clamp(Duration::from_secs(2), Duration::from_secs(10));
-                        child_report = child_job.drain_and_verify(1, drain_budget);
+                        child_report = child_job.drain_after_wait(
+                            "child", child.pid, &waited, finish_deadline, drain_budget,
+                            &mut receipt.drains,
+                        );
                         receipt.child_job_state = child_report.state;
                         receipt.child_job_active_processes = child_report.active_processes;
                         if child_clean_exit && child_report.state == JobDrainState::ForcedZero {
                             errors.push(
-                                "child Job required forced termination of lingering descendant process(es)"
+                                "child Job required forced cleanup; see drain accounting"
                                     .to_owned(),
                             );
                         }
@@ -776,7 +799,7 @@ async fn run_single_case(
                         }
                     }
                     Err(e) => {
-                        child_report = child_job.drain_and_verify(1, Duration::from_secs(3));
+                        child_report = child_job.drain_immediately(Duration::from_secs(3));
                         receipt.child_job_state = child_report.state;
                         receipt.child_job_active_processes = child_report.active_processes;
                         errors.push(format!("could not spawn test child: {e}"));
@@ -807,7 +830,9 @@ async fn run_single_case(
         }
 
         // 7. Stop PostgreSQL and capture structured drain & port-closure report.
-        let pg_stop: PgStopReport = cluster.stop_and_verify(toolchain, &roots, run_deadline).await;
+        let pg_stop: PgStopReport = cluster
+            .stop_and_verify(toolchain, &roots, run_deadline, &mut receipt.drains)
+            .await;
         receipt.pg_job_state = pg_stop.job_report.state;
         receipt.pg_job_active_processes = pg_stop.job_report.active_processes;
         receipt.pg_ctl_job_state = pg_stop.pg_ctl_job_report.state;
@@ -1111,6 +1136,8 @@ mod tests {
                 child_stdout_truncated: false,
                 child_stderr_truncated: false,
                 child_output_drain_timed_out: false,
+                drains: Vec::new(),
+                list_exact_match: Some(true),
                 list_job_state: JobDrainState::CleanZero,
                 list_job_active_processes: Some(0),
                 child_job_state: JobDrainState::ForcedZero,

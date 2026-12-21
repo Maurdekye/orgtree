@@ -38,11 +38,12 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
-    JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation, QueryInformationJobObject,
-    SetInformationJobObject, TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-    JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
-    JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_UILIMIT_DESKTOP,
+    JobObjectBasicProcessIdList, JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation,
+    QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_UI_RESTRICTIONS,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+    JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_JOB_MEMORY,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_UILIMIT_DESKTOP,
     JOB_OBJECT_UILIMIT_DISPLAYSETTINGS, JOB_OBJECT_UILIMIT_EXITWINDOWS,
     JOB_OBJECT_UILIMIT_GLOBALATOMS, JOB_OBJECT_UILIMIT_HANDLES, JOB_OBJECT_UILIMIT_READCLIPBOARD,
     JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
@@ -700,6 +701,119 @@ pub(crate) struct JobContainment {
 unsafe impl Send for JobContainment {}
 unsafe impl Sync for JobContainment {}
 
+// A signalled process handle and Job accounting need not settle on the
+// same observation. Spend part of the existing budget, never extend it.
+const NATURAL_DRAIN: Duration = Duration::from_millis(250);
+const DRAIN_STEP: Duration = Duration::from_millis(10);
+
+#[derive(Debug, Default, Serialize)]
+struct DrainMetrics {
+    initial_active: Option<u32>,
+    // Best effort, local Job members only. No command lines or environment.
+    initial_member_pids: Option<Vec<usize>>,
+    first_query_error: Option<u32>,
+    force_attempted: bool,
+    force_error: Option<u32>,
+    elapsed_ms: u128,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct DrainEvidence {
+    phase: &'static str,
+    pid: u32,
+    wait: &'static str,
+    exit_code: Option<i32>,
+    #[serde(flatten)]
+    metrics: DrainMetrics,
+    final_state: JobDrainState,
+    final_active: Option<u32>,
+}
+
+fn observe_drain(
+    signalled_until: Option<Instant>,
+    budget: Duration,
+    mut count: impl FnMut() -> Result<u32, u32>,
+    members: impl FnOnce() -> Option<Vec<usize>>,
+    force: impl FnOnce() -> Result<(), u32>,
+    now: impl Fn() -> Instant,
+    pause: impl Fn(Duration),
+) -> (JobDrainReport, DrainMetrics) {
+    let start = now();
+    let end = start + budget;
+    let grace = signalled_until
+        .unwrap_or(start)
+        .min(end)
+        .min(start + NATURAL_DRAIN);
+    let mut sample = count();
+    let mut metrics = DrainMetrics {
+        initial_active: sample.ok(),
+        ..Default::default()
+    };
+    if !matches!(sample, Ok(0)) {
+        metrics.initial_member_pids = members();
+    }
+    // A timeout, failed wait or aborted spawn never gets a grace period.
+    while matches!(sample, Ok(n) if n != 0) {
+        let remaining = grace.saturating_duration_since(now());
+        if remaining.is_zero() {
+            break;
+        }
+        pause(remaining.min(DRAIN_STEP));
+        if now() > grace {
+            break;
+        }
+        sample = count();
+    }
+    if sample == Ok(0) {
+        metrics.elapsed_ms = now().saturating_duration_since(start).as_millis();
+        return (
+            JobDrainReport {
+                state: JobDrainState::CleanZero,
+                active_processes: Some(0),
+                error: None,
+            },
+            metrics,
+        );
+    }
+
+    // Unreadable accounting latches failure. A confirmed zero after an
+    // attempted termination permits cleanup only, even if termination failed.
+    metrics.first_query_error = sample.err();
+    metrics.force_attempted = true;
+    metrics.force_error = force().err();
+    let report = loop {
+        sample = count();
+        let remaining = end.saturating_duration_since(now());
+        if let Err(code) = sample {
+            metrics.first_query_error.get_or_insert(code);
+        }
+        if sample == Ok(0) {
+            break JobDrainReport {
+                state: JobDrainState::ForcedZero,
+                active_processes: Some(0),
+                error: None,
+            };
+        }
+        if remaining.is_zero() {
+            break JobDrainReport {
+                state: if sample.is_ok() {
+                    JobDrainState::Live
+                } else {
+                    JobDrainState::Unknown
+                },
+                active_processes: sample.ok(),
+                error: Some(format!(
+                    "Job drain exhausted: final count {sample:?}, terminate error {:?}",
+                    metrics.force_error
+                )),
+            };
+        }
+        pause(remaining.min(DRAIN_STEP));
+    };
+    metrics.elapsed_ms = now().saturating_duration_since(start).as_millis();
+    (report, metrics)
+}
+
 impl JobContainment {
     pub(crate) fn new(limits: JobLimits) -> Result<Self> {
         ensure!(
@@ -767,96 +881,99 @@ impl JobContainment {
         Ok(())
     }
 
-    pub(crate) fn active_processes(&self) -> Result<u32> {
+    fn active_processes(&self) -> Result<u32, u32> {
         unsafe {
             let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
-            ensure!(
-                QueryInformationJobObject(
-                    self.job,
-                    JobObjectBasicAccountingInformation,
-                    &mut info as *mut _ as *mut c_void,
-                    std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
-                    std::ptr::null_mut(),
-                ) != 0,
-                "QueryInformationJobObject failed ({})",
-                GetLastError()
-            );
+            if QueryInformationJobObject(
+                self.job,
+                JobObjectBasicAccountingInformation,
+                &mut info as *mut _ as *mut c_void,
+                std::mem::size_of_val(&info) as u32,
+                std::ptr::null_mut(),
+            ) == 0
+            {
+                return Err(GetLastError());
+            }
             Ok(info.ActiveProcesses)
         }
     }
 
-    /// Observe or forcibly drain the Job and return an honest `JobDrainReport`
-    /// distinguishing `CleanZero`, `ForcedZero`, `Live(n)`, and `Unknown`.
-    pub(crate) fn drain_and_verify(&self, exit_code: u32, timeout: Duration) -> JobDrainReport {
-        match self.active_processes() {
-            Ok(0) => {
-                return JobDrainReport {
-                    state: JobDrainState::CleanZero,
-                    active_processes: Some(0),
-                    error: None,
-                };
-            }
-            Ok(_) => {}
-            Err(e) => {
-                // Best-effort terminate before re-querying.
-                let _ = unsafe { TerminateJobObject(self.job, exit_code) };
-                if let Ok(0) = self.active_processes() {
-                    return JobDrainReport {
-                        state: JobDrainState::ForcedZero,
-                        active_processes: Some(0),
-                        error: None,
-                    };
-                }
-                return JobDrainReport {
-                    state: JobDrainState::Unknown,
-                    active_processes: None,
-                    error: Some(format!("could not query Job active processes: {e}")),
-                };
-            }
+    fn member_pids(&self) -> Option<Vec<usize>> {
+        // JOBOBJECT_BASIC_PROCESS_ID_LIST has two DWORDs then ULONG_PTRs.
+        // The largest private Job is capped at 96 processes. Never act on a PID.
+        #[repr(C)]
+        struct Members {
+            assigned: u32,
+            count: u32,
+            ids: [usize; JOB_LIMITS_POSTGRES.active_process_limit as usize],
         }
+        unsafe {
+            let mut list: Members = std::mem::zeroed();
+            if QueryInformationJobObject(
+                self.job,
+                JobObjectBasicProcessIdList,
+                &mut list as *mut _ as *mut c_void,
+                std::mem::size_of_val(&list) as u32,
+                std::ptr::null_mut(),
+            ) == 0
+            {
+                return None;
+            }
+            Some(list.ids.get(..list.count as usize)?.to_vec())
+        }
+    }
 
-        let term_ok = unsafe { TerminateJobObject(self.job, exit_code) } != 0;
-        let term_err = if term_ok {
-            None
-        } else {
-            Some(unsafe { GetLastError() })
+    fn drain(
+        &self,
+        signalled_until: Option<Instant>,
+        timeout: Duration,
+    ) -> (JobDrainReport, DrainMetrics) {
+        observe_drain(
+            signalled_until,
+            timeout,
+            || self.active_processes(),
+            || self.member_pids(),
+            || unsafe {
+                if TerminateJobObject(self.job, 1) == 0 {
+                    Err(GetLastError())
+                } else {
+                    Ok(())
+                }
+            },
+            Instant::now,
+            std::thread::sleep,
+        )
+    }
+
+    pub(crate) fn drain_immediately(&self, timeout: Duration) -> JobDrainReport {
+        self.drain(None, timeout).0
+    }
+
+    pub(crate) fn drain_after_wait(
+        &self,
+        phase: &'static str,
+        pid: u32,
+        result: &Result<Option<i32>>,
+        deadline: Instant,
+        timeout: Duration,
+        evidence: &mut Vec<DrainEvidence>,
+    ) -> JobDrainReport {
+        let (wait, exit_code) = match result {
+            Ok(Some(code)) => ("signalled", Some(*code)),
+            Ok(None) => ("timeout", None),
+            Err(_) => ("error", None),
         };
-        let deadline = Instant::now() + timeout;
-        loop {
-            match self.active_processes() {
-                Ok(0) => {
-                    return JobDrainReport {
-                        state: JobDrainState::ForcedZero,
-                        active_processes: Some(0),
-                        error: None,
-                    };
-                }
-                Ok(remaining) => {
-                    if Instant::now() >= deadline {
-                        let extra = term_err
-                            .map(|c| format!(" (TerminateJobObject error {c})"))
-                            .unwrap_or_default();
-                        return JobDrainReport {
-                            state: JobDrainState::Live,
-                            active_processes: Some(remaining),
-                            error: Some(format!(
-                                "Job still reports {remaining} active process(es) after {timeout:?}{extra}"
-                            )),
-                        };
-                    }
-                }
-                Err(e) => {
-                    if Instant::now() >= deadline {
-                        return JobDrainReport {
-                            state: JobDrainState::Unknown,
-                            active_processes: None,
-                            error: Some(format!("Job query failed during teardown: {e}")),
-                        };
-                    }
-                }
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        let (report, metrics) = self.drain(exit_code.map(|_| deadline), timeout);
+        evidence.push(DrainEvidence {
+            phase,
+            pid,
+            wait,
+            exit_code,
+            metrics,
+            final_state: report.state,
+            final_active: report.active_processes,
+        });
+        report
     }
 }
 
@@ -1250,6 +1367,111 @@ mod tests {
             r#""S:\path with spaces\test.exe" --exact "a \"quoted\" arg\\" """#
         );
         assert!(windows_command_line(OsStr::new("a\0b"), &[]).is_err());
+    }
+
+    // Drive the same decision loop as the Windows calls. A virtual clock
+    // makes the final pre-deadline and post-termination observations exact.
+    fn scripted_drain(
+        wait_ms: Option<u64>,
+        budget_ms: u64,
+        samples: &[Result<u32, u32>],
+    ) -> (JobDrainReport, DrainMetrics, Option<u64>) {
+        use std::cell::Cell;
+        let start = Instant::now();
+        let tick = Cell::new(Duration::ZERO);
+        let forced = Cell::new(None);
+        let mut reads = samples.iter().copied();
+        let (report, metrics) = observe_drain(
+            wait_ms.map(|ms| start + Duration::from_millis(ms)),
+            Duration::from_millis(budget_ms),
+            || reads.next().unwrap_or(*samples.last().unwrap()),
+            || Some(vec![123]),
+            || {
+                assert!(forced
+                    .replace(Some(tick.get().as_millis() as u64))
+                    .is_none());
+                Ok(())
+            },
+            || start + tick.get(),
+            |dt| tick.set(tick.get() + dt),
+        );
+        (report, metrics, forced.get())
+    }
+
+    #[test]
+    fn signalled_exit_allows_accounting_to_settle_without_termination() {
+        let (report, m, forced) = scripted_drain(Some(500), 5000, &[Ok(1), Ok(1), Ok(0)]);
+        assert_eq!(m.initial_active, Some(1));
+        assert_eq!(m.initial_member_pids, Some(vec![123]));
+        assert_eq!(m.elapsed_ms, 20);
+        assert_eq!(report.state, JobDrainState::CleanZero);
+        assert_eq!(report.active_processes, Some(0));
+        assert!(!m.force_attempted && forced.is_none());
+    }
+
+    #[test]
+    fn natural_drain_respects_both_deadlines_and_never_extends_force_budget() {
+        let (last, _, forced) = scripted_drain(Some(7), 30, &[Ok(1), Ok(0)]);
+        assert_eq!(last.state, JobDrainState::CleanZero);
+        assert_eq!(forced, None);
+        let (late, _, forced) = scripted_drain(Some(7), 30, &[Ok(1), Ok(1), Ok(0)]);
+        assert_eq!(late.state, JobDrainState::ForcedZero);
+        assert_eq!(forced, Some(7));
+        for (limit, budget, at) in [(5000, 300, 250), (7, 30, 7), (800, 5, 5)] {
+            let (report, m, forced) = scripted_drain(Some(limit), budget, &[Ok(1)]);
+            assert_eq!(forced, Some(at));
+            assert_eq!(m.elapsed_ms, u128::from(budget));
+            assert_eq!(report.state, JobDrainState::Live);
+            assert!(!report.is_proven_empty());
+        }
+    }
+
+    #[test]
+    fn timeout_or_expired_deadline_forces_immediately_and_zero_only_allows_cleanup() {
+        for limit in [None, Some(0)] {
+            let (report, m, forced) = scripted_drain(limit, 100, &[Ok(1), Ok(0)]);
+            assert_eq!(forced, Some(0));
+            assert!(m.force_attempted);
+            assert_eq!(report.state, JobDrainState::ForcedZero);
+            assert!(report.is_proven_empty());
+        }
+    }
+
+    #[test]
+    fn unreadable_count_never_recovers_to_clean_zero() {
+        let (report, m, forced) = scripted_drain(Some(100), 300, &[Err(5), Ok(0)]);
+        assert_eq!(m.initial_active, None);
+        assert_eq!(m.first_query_error, Some(5));
+        assert_eq!(forced, Some(0));
+        assert_eq!(report.state, JobDrainState::ForcedZero);
+        let (report, m, forced) = scripted_drain(Some(100), 300, &[Ok(1), Err(6), Ok(0)]);
+        assert_eq!(m.first_query_error, Some(6));
+        assert_eq!(forced, Some(10));
+        assert_eq!(report.state, JobDrainState::ForcedZero);
+        let (report, _, _) = scripted_drain(Some(100), 30, &[Err(5)]);
+        assert_eq!(report.state, JobDrainState::Unknown);
+        assert!(!report.is_proven_empty());
+    }
+
+    #[test]
+    fn empty_windows_job_records_exit_and_zero_without_starting_any_process() {
+        let job = JobContainment::new(JOB_LIMITS_LIST).unwrap();
+        let mut evidence = Vec::new();
+        let report = job.drain_after_wait(
+            "list",
+            123,
+            &Ok(Some(0)),
+            Instant::now(),
+            Duration::from_secs(1),
+            &mut evidence,
+        );
+        assert_eq!(report.state, JobDrainState::CleanZero);
+        let row = serde_json::to_value(&evidence[0]).unwrap();
+        assert_eq!(row["initial_active"], 0);
+        assert_eq!(row["final_active"], 0);
+        assert_eq!(row["exit_code"], 0);
+        assert_eq!(row["wait"], "signalled");
+        assert_eq!(row["force_attempted"], false);
     }
 
     #[test]

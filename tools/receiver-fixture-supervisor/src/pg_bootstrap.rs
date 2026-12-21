@@ -16,8 +16,8 @@ use crate::fs_guard::{
 };
 use crate::pg_pin::VerifiedPgToolchain;
 use crate::proc_job::{
-    build_pg_env, host_env_utf8, sanitize_diagnostic_text, spawn_in_job, JobContainment,
-    JobDrainReport, JobDrainState, ManagedProcess, StdioTarget, JOB_LIMITS_INITDB,
+    build_pg_env, host_env_utf8, sanitize_diagnostic_text, spawn_in_job, DrainEvidence,
+    JobContainment, JobDrainReport, JobDrainState, ManagedProcess, StdioTarget, JOB_LIMITS_INITDB,
     JOB_LIMITS_PG_CTL, JOB_LIMITS_POSTGRES,
 };
 use anyhow::{anyhow, bail, ensure, Context, Result};
@@ -281,6 +281,7 @@ impl DisposableCluster {
         toolchain: &VerifiedPgToolchain,
         roots: &ExclusiveRunRoots,
         setup_deadline: Instant,
+        evidence: &mut Vec<DrainEvidence>,
     ) -> std::result::Result<(Self, BootstrappedTarget), PgStartError> {
         let prep = (|| -> Result<(PathBuf, PathBuf, PathBuf, PathBuf, Vec<(String, String)>)> {
             toolchain.verify_live_for_launch()?;
@@ -345,14 +346,21 @@ impl DisposableCluster {
             ) {
                 Ok(p) => p,
                 Err(e) => {
-                    initdb_job_report = initdb_job.drain_and_verify(1, Duration::from_secs(3));
+                    initdb_job_report = initdb_job.drain_immediately(Duration::from_secs(3));
                     return Err(e.context("could not start initdb"));
                 }
             };
             let wait_limit = setup_deadline.min(Instant::now() + Duration::from_secs(60));
             let wait_res = proc.wait_until(wait_limit);
             // ALWAYS drain initdb_job BEFORE collecting captured output.
-            initdb_job_report = initdb_job.drain_and_verify(1, Duration::from_secs(5));
+            initdb_job_report = initdb_job.drain_after_wait(
+                "initdb",
+                proc.pid,
+                &wait_res,
+                wait_limit,
+                Duration::from_secs(5),
+                evidence,
+            );
             let out = proc.take_captured_output(OUTPUT_DRAIN_TIMEOUT);
             if !initdb_job_report.is_proven_empty() {
                 bail!(
@@ -365,7 +373,7 @@ impl DisposableCluster {
             }
             ensure!(
                 initdb_job_report.state == JobDrainState::CleanZero,
-                "initdb Job required forced termination of lingering process(es)"
+                "initdb Job required forced cleanup; see drain accounting"
             );
             let code = wait_res?.ok_or_else(|| anyhow!("initdb timed out"))?;
             ensure!(
@@ -454,7 +462,7 @@ impl DisposableCluster {
             ) {
                 Ok(p) => p,
                 Err(e) => {
-                    pg_spawn_report = pg_job.drain_and_verify(1, Duration::from_secs(3));
+                    pg_spawn_report = pg_job.drain_immediately(Duration::from_secs(3));
                     return Err(e.context("could not start disposable postgres"));
                 }
             };
@@ -506,7 +514,12 @@ impl DisposableCluster {
                 zeroize_bytes(&mut fixture_pw);
                 zeroize_bytes(&mut marker);
                 let stop_report = cluster
-                    .stop_and_verify(toolchain, roots, Instant::now() + Duration::from_secs(20))
+                    .stop_and_verify(
+                        toolchain,
+                        roots,
+                        Instant::now() + Duration::from_secs(20),
+                        evidence,
+                    )
                     .await;
                 Err(PgStartError { stop_report, error })
             }
@@ -730,6 +743,7 @@ impl DisposableCluster {
         toolchain: &VerifiedPgToolchain,
         roots: &ExclusiveRunRoots,
         deadline: Instant,
+        evidence: &mut Vec<DrainEvidence>,
     ) -> PgStopReport {
         let mut errors = Vec::new();
         let mut pg_ctl_job_report = JobDrainReport::not_started();
@@ -763,15 +777,25 @@ impl DisposableCluster {
                             Ok(mut proc) => {
                                 let wait_limit =
                                     deadline.min(Instant::now() + Duration::from_secs(14));
-                                let _ = proc.wait_until(wait_limit);
+                                let waited = proc.wait_until(wait_limit);
                                 // Drain pg_ctl_job FIRST, then bounded output collect.
-                                pg_ctl_job_report =
-                                    pg_ctl_job.drain_and_verify(1, Duration::from_secs(3));
+                                pg_ctl_job_report = pg_ctl_job.drain_after_wait(
+                                    "pg_ctl",
+                                    proc.pid,
+                                    &waited,
+                                    wait_limit,
+                                    Duration::from_secs(3),
+                                    evidence,
+                                );
+                                if !matches!(waited, Ok(Some(0))) {
+                                    errors.push(
+                                        "pg_ctl stop did not confirm successful exit".to_owned(),
+                                    );
+                                }
                                 let _ = proc.take_captured_output(Duration::from_secs(1));
                                 if pg_ctl_job_report.state == JobDrainState::ForcedZero {
                                     errors.push(
-                                        "pg_ctl stop timed out and required forced Job termination"
-                                            .to_owned(),
+                                        "pg_ctl stop required forced Job termination".to_owned(),
                                     );
                                 }
                                 if let Some(ref e) = pg_ctl_job_report.error {
@@ -792,14 +816,17 @@ impl DisposableCluster {
 
         // 2. Check whether postmaster exited gracefully before forcing Job drain.
         let mut graceful_exit = false;
+        let mut postmaster_wait = None;
         if let Some(pm) = self.postmaster.as_ref() {
             let wait_limit = deadline.min(Instant::now() + Duration::from_secs(4));
-            match pm.wait_until(wait_limit) {
+            let waited = pm.wait_until(wait_limit);
+            match &waited {
                 Ok(Some(_)) => graceful_exit = true,
                 Ok(None) => errors
                     .push("postmaster did not exit gracefully; forcing Job termination".to_owned()),
                 Err(e) => errors.push(format!("postmaster wait error: {e}")),
             }
+            postmaster_wait = Some((pm.pid, waited, wait_limit));
         } else {
             graceful_exit = true;
         }
@@ -809,7 +836,17 @@ impl DisposableCluster {
         let drain_budget = deadline
             .saturating_duration_since(Instant::now())
             .clamp(Duration::from_secs(2), Duration::from_secs(10));
-        let job_report = self.pg_job.drain_and_verify(1, drain_budget);
+        let job_report = match postmaster_wait {
+            Some((pid, waited, limit)) => self.pg_job.drain_after_wait(
+                "postgres",
+                pid,
+                &waited,
+                limit,
+                drain_budget,
+                evidence,
+            ),
+            None => self.pg_job.drain_immediately(drain_budget),
+        };
         if let Some(ref e) = job_report.error {
             errors.push(format!("PostgreSQL Job teardown failed: {e}"));
         }
