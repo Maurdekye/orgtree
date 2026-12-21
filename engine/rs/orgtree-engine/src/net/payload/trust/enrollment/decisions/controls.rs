@@ -119,6 +119,69 @@ fn headless_refresh_never_bootstraps_or_promotes_uncompared_history() {
 
 #[test]
 #[nolog]
+fn headless_refresh_requires_each_read_signal_and_cancel_send() {
+    let f = Fixture::new(ORIGIN);
+    let g = confirmed(&f);
+    let _alias = alias(&g);
+    let mut s = f.saved();
+    s.desktop_session = Uuid::nil();
+    let before = book(&g);
+    let versions = [SLOT, "alias"].map(|slot| {
+        let db = g.ledger.borrow();
+        let state = db.expected(g.org, slot, s.registered_instance).unwrap();
+        assert!(state.confirmation.is_some());
+        state
+    });
+
+    let check = |h: &Value, admitted: bool| {
+        // A failed start must not count as denial of the supplied reply.
+        let request = g.begin_refresh(&s).unwrap();
+        assert!(request.expected == versions[0]);
+        let raw = h.to_string();
+        let r = reply(&s, raw.as_bytes());
+        let member = before.slots[SLOT].member.as_str();
+        let observed = classify(&request.binding, &r, Some(member));
+        let outcome = if admitted {
+            assert!(matches!(observed, Observation::Valid(_)));
+            Outcome::Applied
+        } else {
+            assert!(matches!(observed, Observation::NotAdmitted));
+            Outcome::Denied
+        };
+        assert!(g.refresh(request, &s, &r, Fault::None) == outcome);
+        assert!(book(&g) == before);
+        let db = g.ledger.borrow();
+        assert!(versions.iter().all(|v| db.current(v)));
+    };
+
+    const READ: &str = "retained_copy_reads_v1";
+    const POLL: &str = "retained_poll_v1";
+    const CANCEL: &str = "cancel_send";
+    let mut full = health(false);
+    full["features"] = json!([READ, POLL, CANCEL, "message_copies_v1", "route_facts_v1"]);
+    check(&full, true);
+    for (missing, a, b) in [
+        (READ, POLL, CANCEL),
+        (POLL, READ, CANCEL),
+        (CANCEL, READ, POLL),
+    ] {
+        let mut h = full.clone();
+        let flags = h["features"].as_array_mut().unwrap();
+        let i = flags
+            .iter()
+            .position(|v| v.as_str() == Some(missing))
+            .unwrap();
+        let removed = flags.remove(i);
+        assert!(h["features"] == json!([a, b, "message_copies_v1", "route_facts_v1"]));
+        check(&h, false);
+        h["features"].as_array_mut().unwrap().insert(i, removed);
+        assert!(h == full);
+        check(&h, true);
+    }
+}
+
+#[test]
+#[nolog]
 fn rotation_survives_restart_and_rollback_requires_selected_reconfirmation() {
     let f = Fixture::new(ORIGIN);
     let s = f.saved();
