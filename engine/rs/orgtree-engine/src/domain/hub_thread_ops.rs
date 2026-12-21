@@ -516,6 +516,16 @@ async fn end_link<C: GenericClient + Sync>(c: &C, id: i64, why: &str) -> Result<
     Ok(c.execute("UPDATE ot.hub_thread_links SET ended_at = now(), ended_why = $2 WHERE id = $1 AND ended_at IS NULL", &[&id, &why]).await? == 1)
 }
 
+/// `hub_threads::hold_stranded` inside a binding change: the agents whose unread copies went back see their mailbox
+/// change, and held rows are released after the commit (`After::release`).
+#[nolog]
+async fn stranded(tx: &tokio_postgres::Transaction<'_>, org_id: i64, peer: &str, name: &str, why: &str, after: &mut After) -> Result<()> {
+    let s = hub_threads::hold_stranded(tx, org_id, peer, name, why).await?;
+    after.holders(s.agents);
+    after.release |= s.held > 0;
+    Ok(())
+}
+
 /// What a committed change tells the feed, the mailboxes and the event watchers.
 #[derive(Default)]
 struct After {
@@ -1345,6 +1355,8 @@ async fn grant_once(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &str
             insert_link(tx, org_id, peer, name, node.id, Role::Primary, &by, false).await?;
             let others: Vec<String> = if multi { held.iter().filter(|h| h.role == Role::Primary).map(|h| h.node.called()).collect() } else { Vec::new() };
             warnings = bound(tx, org_id, actor, peer, name, &node, binder.as_ref().map(|b| &b.node), &weak, &others, &mut after).await?;
+            // what the binder it replaced never got goes to the new one, in order (`hold_stranded`)
+            stranded(tx, org_id, peer, name, &format!("thread moved to {} by {by}", node.name), &mut after).await?;
         }
         Role::Weak => {
             match own.as_ref().map(|o| o.role) {
@@ -1417,6 +1429,10 @@ async fn revoke_once(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &st
     let own = matches!(actor, Actor::Agent { id, .. } if *id == target.node.id);
     end_link(tx, target.id, &if own { "given up by its holder".to_string() } else { format!("revoked by {by}") }).await?;
     let mut after = After { release: target.pending, ..After::default() };
+    if target.role == Role::Primary && !target.pending {
+        // what the unbound binder never got: the thread's next binder gets it, in order (`hold_stranded`)
+        stranded(tx, org_id, peer, name, &format!("thread unbound by {by}"), &mut after).await?;
+    }
     let weak: Vec<String> = held.iter().filter(|h| h.role == Role::Weak && h.id != target.id).map(|h| h.node.name.clone()).collect();
     let (text, note, event, extra, op) = match target.role {
         Role::Primary => (
@@ -2176,6 +2192,9 @@ pub async fn run(engine: &Arc<Engine>, org_id: i64, actor: &Actor, a: &Args) -> 
             }
             match retry!("thread link", grant_once(engine, org_id, actor, &peer, &name, &w, role))? {
                 Granted::Done(out, after) => {
+                    if after.release {
+                        released(engine, org_id, &peer, &name).await;
+                    }
                     after.publish(engine, org_id);
                     Ok(out)
                 }
@@ -2295,8 +2314,12 @@ pub(crate) async fn bind_on_first_mail(tx: &tokio_postgres::Transaction<'_>, org
     if held.iter().any(|h| h.pending || h.role == Role::Primary) {
         return Ok(FirstBound::default());
     }
+    // mail a former binder never got (its link ended without handing it on, as before this rule did): it is
+    // held back now, so it goes to the binder found below ahead of this row (`hub_threads::hold_stranded`)
+    let stranded = hub_threads::hold_stranded(tx, org_id, peer, name, "the thread had no binder when more mail came").await?;
     if tx.query_opt("SELECT 1 FROM ot.org_inbox WHERE org_id = $1 AND thread_held AND peer = $2 AND hub_thread = $3 AND id < $4 LIMIT 1", &[&org_id, &peer, &name, &row_id]).await?.is_some() {
-        return Ok(FirstBound::default());
+        let changes = if stranded.agents.is_empty() { Vec::new() } else { std::iter::once(Change::OrgInbox).chain(stranded.agents.into_iter().map(Change::Mailbox)).collect() };
+        return Ok(FirstBound { changes, ..FirstBound::default() });
     }
     let weak_here: Vec<i64> = held.iter().map(|h| h.node.id).collect();
     let weak_names: Vec<String> = held.iter().map(|h| h.node.name.clone()).collect();
@@ -2494,6 +2517,18 @@ pub(crate) async fn nodes_gone(tx: &tokio_postgres::Transaction<'_>, org_id: i64
             &[&org_id, &ids, &why],
         )
         .await?;
+    // what a gone binder never got waits for the thread's next binder, in order, and later mail waits behind it;
+    // the network pass hands it on (`hub_threads::hold_stranded`, `sweep_held`)
+    let mut seen: Vec<(String, String)> = Vec::new();
+    for r in rows.iter().filter(|r| r.get::<_, String>(2) == "primary") {
+        let key: (String, String) = (r.get(0), r.get(1));
+        if seen.contains(&key) {
+            continue;
+        }
+        let s = hub_threads::hold_stranded(tx, org_id, &key.0, &key.1, why).await?;
+        gone.changes.extend(s.agents.into_iter().map(Change::Mailbox));
+        seen.push(key);
+    }
     let asked = tx
         .execute(
             "UPDATE ot.hub_thread_requests SET settled_at = now(), outcome = 'denied', settled_by = '@system'

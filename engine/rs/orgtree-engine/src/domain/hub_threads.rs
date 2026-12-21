@@ -1147,6 +1147,79 @@ pub(crate) async fn route_in(c: &impl GenericClient, org: i64, row: &Value) -> R
     }))
 }
 
+/// What `hold_stranded` did: how many rows it held back for the thread's next binder, and the agents whose
+/// unread copies it took back (their mailboxes change).
+#[derive(Debug, Default)]
+pub(crate) struct Stranded {
+    pub held: usize,
+    pub agents: Vec<i64>,
+}
+
+/// Thread mail that waits for a node that is no longer the thread's binder (USER 2026-12-20 08:40Z, docket
+/// `threads-mail-left-undelivered-for-an-agent-that-c`: "those undelivered messages are stranged and undelivered,
+/// and readable by nobody"). A frozen or halted binder's copy waits in its own mailbox (`In::Agent`); when the
+/// thread is re-bound (a grant moves it, a revoke, the binder retired, archived, dissolved or deleted, or a link
+/// that ended before this rule) that copy would wait for an agent the thread no longer goes to.
+///
+/// Called right after the binding changed, in the same transaction. Every UNREAD (`pending`) direct copy of a row
+/// of TODAY's thread held by an agent that was once its binder and is not one now is taken back (`retracted`, with
+/// `extra.thread_moved`), and its name leaves the row's `delivered_to`. A row nobody else got is then kept back
+/// (`thread_held`), so the existing held path hands it on in arrival order to whoever the thread goes to now
+/// (`release_held`, the network pass's `sweep_held`), binding it first when it has no binder, and later mail of
+/// the thread waits behind it (`route_in`). Read or delivered copies stay where they are, as history; passive
+/// copies (`thread_copy`) and rows pulled, read, set aside or held for Do not disturb are left alone. A copy taken
+/// back is never delivered, so a binder that thaws later gets nothing twice. A project's queued jobs are not
+/// moved (a project's queue is handed out by its own rules).
+#[logged]
+pub(crate) async fn hold_stranded(c: &impl GenericClient, org: i64, peer: &str, name: &str, why: &str) -> Result<Stranded> {
+    let taken = c
+        .query(
+            &format!(
+                "WITH taken AS (
+                   UPDATE ot.mail m SET state = 'retracted',
+                          extra = m.extra || jsonb_build_object('thread_moved', jsonb_build_object('at', now(), 'why', $4::text))
+                     FROM ot.org_inbox i
+                    WHERE m.org_id = $1 AND m.recipient_kind = 'agent' AND m.state = 'pending'
+                      AND NOT (m.extra ? 'thread_copy') AND m.extra->>'org_inbox_source' = i.uid
+                      AND i.org_id = $1 AND i.dir = 'in' AND i.peer = $2 AND i.hub_thread = $3
+                      AND NOT i.read AND i.pulled_by IS NULL AND i.set_aside_at IS NULL AND NOT i.dnd_held AND NOT i.thread_held
+                      AND {ROW_IN_TODAYS_THREAD}
+                      AND EXISTS (SELECT 1 FROM ot.hub_thread_links l
+                                   WHERE l.org_id = $1 AND l.peer = $2 AND l.name = $3 AND l.role = 'primary' AND l.node_id = m.recipient_agent_id)
+                      AND NOT EXISTS (SELECT 1 FROM ot.hub_thread_links l JOIN ot.agents a ON a.id = l.node_id AND a.state = 'live'
+                                       WHERE l.org_id = $1 AND l.peer = $2 AND l.name = $3 AND l.role = 'primary' AND l.node_id = m.recipient_agent_id
+                                         AND l.ended_at IS NULL AND NOT l.pending)
+                   RETURNING i.id, i.uid, m.recipient_name, m.recipient_agent_id)
+                 SELECT uid, array_agg(recipient_name), array_agg(DISTINCT recipient_agent_id) FROM taken GROUP BY id, uid ORDER BY id"
+            ),
+            &[&org, &peer, &name, &why],
+        )
+        .await?;
+    let mut out = Stranded::default();
+    for r in &taken {
+        let (uid, names, agents): (String, Vec<String>, Vec<i64>) = (r.get(0), r.get(1), r.get(2));
+        let held: bool = c
+            .query_one(
+                "UPDATE ot.org_inbox SET delivered_to = COALESCE((SELECT jsonb_agg(v ORDER BY n) FROM jsonb_array_elements(delivered_to) WITH ORDINALITY AS d(v, n)
+                                                                   WHERE NOT (v #>> '{}' = ANY($2))), '[]'::jsonb)
+                  WHERE uid = $1 RETURNING delivered_to = '[]'::jsonb",
+                &[&uid, &names],
+            )
+            .await?
+            .get(0);
+        if held {
+            c.execute("UPDATE ot.org_inbox SET thread_held = true WHERE uid = $1", &[&uid]).await?;
+            out.held += 1;
+        }
+        for a in agents {
+            if !out.agents.contains(&a) {
+                out.agents.push(a);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Whether this agent is the binder of any thread (the Do not disturb pull admits it for its own threads' mail).
 #[logged]
 pub(crate) async fn binds_any(c: &impl GenericClient, org: i64, node_id: i64) -> Result<bool> {
