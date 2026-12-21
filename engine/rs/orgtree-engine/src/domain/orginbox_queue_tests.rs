@@ -39,8 +39,9 @@ async fn stall_alert_outside_delivery_resets_live_holder_but_not_halted() {
             assert!(matches!(envelope.msg, crate::runtime::AgentMsg::Wake));
             wakes += 1;
         }
-        // Existing running-handle notification remains even for a halted holder.
-        assert_eq!(wakes, if halted { 1 } else { 2 });
+        // One message, one wake: a live holder's `runtime::wake` is not repeated by the running-handle
+        // notification, which remains for a halted holder (integrate-multi-hub-deliveries, "wakes the agent once").
+        assert_eq!(wakes, 1);
         assert!(Arc::ptr_eq(&crate::runtime::actor(&w.e, w.org, target), &handle));
     }
 }

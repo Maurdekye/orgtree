@@ -4,8 +4,8 @@
 
 The original private fixtures at `811e84f` exercise the engine below the
 verified-copy boundary with Mail hub `1c1894a8`. The separate payload
-integration uses the private `c6b8d2d` gitlink. The engine does not
-advertise receiver support or send redundant copies. A remote envelope or a
+integration uses the private `c6b8d2d` gitlink. Until "Live receiver" below
+the engine did not advertise receiver support or send redundant copies. A remote envelope or a
 reported third-party route alone never establishes local custody.
 
 - In `net/receiver.rs`, the fixture supplies a validated direct copy. Migration
@@ -42,6 +42,46 @@ reported third-party route alone never establishes local custody.
   private test root, two loopback hubs and inert actors. The fixture drops
   and recreates the test schema. Its local digest projection is for these
   vectors only. These tests give no evidence of live signature negotiation.
+
+### Live receiver and sending through several hubs (2026-12-22, 4.15.0 alpha)
+
+Everything here depends on the hub: a Mail hub without `HUB_MULTIHUB=1`
+advertises none of it, and an organization on such a hub sends and receives
+exactly as before.
+
+- **The hub's key** (`net/payload/live.rs`, migration 0110). The first time an
+  organization is connected to a hub instance that offers copies, the engine
+  remembers the signing key from that hub's own `/healthz` answer. No message,
+  receipt or other hub ever supplies one. A later key is accepted only when the
+  remembered key signed it. Otherwise the saved key stays, the change is logged
+  and that hub's mail is ordinary single-hub mail. Removing the hub from the
+  organization and saving forgets its keys. `accepted` keeps how the first key
+  was taken, for a comparison by hand later. [decided: @coordinator-opus
+  2026-12-21 m7d8731b3f91a, on the approved routing design]
+- **Mail keeps flowing.** The poller takes a marked copy down the verified path
+  only when the hub has a session and the proof holds up
+  (`payload::live::verifiable`). Anything else goes through `deliver_inbound`,
+  where the message ID still keeps it to one entry.
+- **Who can be reached** (`net/payload/routes.rs`). With each poll the
+  organization shows a random routing number (`ot.net_route_ids`, never
+  exported or logged, renewed when its hub identity changes) and asks which
+  devices of its contacts the hub reaches. The answers live in memory only and
+  go with the session.
+- **Sending** (`net/legs.rs`, migration 0111). The shared planner picks the
+  fewest hubs that reach every known device. One hub: an ordinary message
+  through that hub. Several: one row per hub in `ot.net_sent_legs`, each with
+  the exact request, written before anything is sent. The message is sent when
+  the first hub accepts it. A leg that fails is repeated by itself with the
+  same request, for up to seven days. When every leg has its outcome, each hub
+  that has the message gets the full list of receipts. If every hub refuses the
+  copies, the message goes once more through one hub under the same ID.
+- **Several hubs are not used** when a message has files, when the contact is
+  somebody else on one of the hubs, when an older app that may show a message
+  twice is reachable on more than one of them, or when the hubs have not said
+  which of them notifies each browser.
+
+[source: the files named above; tests `net/legs_tests.rs` and the last two in
+`net/receiver_tests.rs`]
 
 ### Preparing the negotiated receiver (2026-12-20, private)
 
