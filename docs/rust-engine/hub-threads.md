@@ -225,6 +225,18 @@ thread keeps its links. A thread removed from every holding hub (full dissolutio
 one hub while another still holds it keeps the thread, links and reply continuity intact) ends its links (`thread_gone`),
 the holders are told, and a thread made later under the same name does not get them or old reply continuity back.
 
+Re-binding hands on what the old binder never got (USER 2026-12-20 08:40Z, docket
+`threads-mail-left-undelivered-for-an-agent-that-c`: mail waiting for a frozen or halted binder was stranded when the
+thread moved). Whenever a binder stops being one (a grant moves the thread, a revoke, `node_gone`) and when the next
+mail binds a thread that has none, `hub_threads::hold_stranded` takes back every UNREAD direct copy of today's thread
+held by an agent that was once its binder and is not one now (`state = 'retracted'`, `extra.thread_moved`) and drops
+its name from `delivered_to`. A row nobody else got is kept back (`thread_held`): the held path (`release_held`
+right after a grant or revoke, else the network pass's `sweep_held`) hands it on in arrival order to whoever the
+thread goes to now, binding it first in the usual order when it has no binder, and later mail of the thread waits
+behind it. What the old binder read stays its history; a binder that thaws later gets nothing twice. Passive copies,
+rows pulled, read, set aside or held for Do not disturb, and a project binder's queued jobs are not moved. With
+several binders, a row another binder already got is not sent again; only the leaving binder's unread copy goes.
+
 ## 7. Events (watched with `orgtree_watchdog kind=event`)
 
 `thread.created`, `thread.closed`, `thread.reopened` (payload `by`: `us` or `them`), `thread.removed`,
