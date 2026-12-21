@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 license = "MIT"
-description = "Test-only supervisor for the two guarded ignored Orgtree engine receiver DB fixtures (never shipped)"
+description = "Windows test-only supervisor for the two guarded ignored Orgtree engine receiver DB fixtures (never shipped)"
 
 [[bin]]
 name = "orgtree-receiver-fixture-supervisor"
@@ -26,13 +26,11 @@ windows-sys = { version = "0.59", features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_Debug",
     "Win32_System_JobObjects",
     "Win32_System_Pipes",
     "Win32_System_Threading",
 ] }
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
 
 # Standalone test-only workspace: never part of engine/rs, never packaged.
 [workspace]

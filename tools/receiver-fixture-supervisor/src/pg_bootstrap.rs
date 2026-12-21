@@ -11,14 +11,16 @@
 //!   `inet_server_port()`, `pg_backend_pid()`, and canonical `data_directory`.
 
 use crate::fs_guard::{
-    check_ancestors_plain, open_pinned_dir, write_exclusive_new_file, ExclusiveRunRoots,
+    check_ancestors_plain, open_pinned_dir, plain_regular_file, write_exclusive_new_file,
+    zeroize_bytes, zeroize_string, ExclusiveRunRoots,
 };
 use crate::pg_pin::VerifiedPgToolchain;
 use crate::proc_job::{
     build_pg_env, host_env_utf8, sanitize_diagnostic_text, spawn_in_job, JobContainment,
-    ManagedProcess, StdioTarget,
+    JobDrainReport, JobDrainState, ManagedProcess, StdioTarget, JOB_LIMITS_INITDB,
+    JOB_LIMITS_PG_CTL, JOB_LIMITS_POSTGRES,
 };
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use rand::RngCore;
 use std::ffi::OsString;
 use std::fs::OpenOptions;
@@ -35,6 +37,7 @@ const DEFAULT_PG_PORT: u16 = 5432;
 const DEFAULT_HUB_PORT: u16 = 7370;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const CONN_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
+const OUTPUT_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 const ADMIN_OBSERVE_SQL: &str = "
 SELECT current_database()::text,
@@ -85,6 +88,45 @@ pub(crate) struct BootstrappedTarget {
     pub(crate) password: [u8; 32],
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct PgStopReport {
+    pub(crate) job_report: JobDrainReport,
+    pub(crate) pg_ctl_job_report: JobDrainReport,
+    pub(crate) port_closed: bool,
+    pub(crate) graceful_exit: bool,
+    pub(crate) errors: Vec<String>,
+}
+
+impl PgStopReport {
+    pub(crate) fn not_started() -> Self {
+        Self {
+            job_report: JobDrainReport::not_started(),
+            pg_ctl_job_report: JobDrainReport::not_started(),
+            port_closed: true,
+            graceful_exit: true,
+            errors: Vec::new(),
+        }
+    }
+
+    pub(crate) fn is_safe_to_clean(&self) -> bool {
+        self.job_report.is_proven_empty()
+            && self.pg_ctl_job_report.is_proven_empty()
+            && self.port_closed
+    }
+}
+
+pub(crate) struct PgStartError {
+    pub(crate) stop_report: PgStopReport,
+    pub(crate) error: anyhow::Error,
+}
+
+fn pg_err(context: &str, err: impl std::fmt::Display) -> anyhow::Error {
+    anyhow!(
+        "{context}: {}",
+        sanitize_diagnostic_text(&err.to_string(), 300)
+    )
+}
+
 pub(crate) fn valid_pg_port(port: u16) -> bool {
     port > 1024 && port != DEFAULT_PG_PORT && port != DEFAULT_HUB_PORT
 }
@@ -132,6 +174,7 @@ pub(crate) fn admin_observation_matches(
 }
 
 /// Pure gate called directly before any admin DDL on the checked connection.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn permit_admin_ddl(
     expected_db: &str,
     expected_port: u16,
@@ -168,8 +211,11 @@ pub(crate) fn permit_admin_ddl(
 async fn observe_admin(client: &Client, expected_data_dir: &Path) -> Result<AdminObservation> {
     let row = tokio::time::timeout(PROBE_TIMEOUT, client.query_one(ADMIN_OBSERVE_SQL, &[]))
         .await
-        .context("admin identity observation timed out")??;
-    let raw_data_dir: String = row.try_get(6)?;
+        .context("admin identity observation timed out")?
+        .map_err(|e| pg_err("admin identity query failed", e))?;
+    let raw_data_dir: String = row
+        .try_get(6)
+        .map_err(|e| pg_err("data_directory col", e))?;
     let data_path = PathBuf::from(&raw_data_dir);
     ensure!(
         data_path.is_absolute(),
@@ -186,14 +232,14 @@ async fn observe_admin(client: &Client, expected_data_dir: &Path) -> Result<Admi
         expected_data_dir.display()
     );
     Ok(AdminObservation {
-        db: row.try_get(0)?,
-        current_user: row.try_get(1)?,
-        session_user: row.try_get(2)?,
-        host: row.try_get(3)?,
-        port: row.try_get(4)?,
-        pid: row.try_get(5)?,
+        db: row.try_get(0).map_err(|e| pg_err("db col", e))?,
+        current_user: row.try_get(1).map_err(|e| pg_err("current_user col", e))?,
+        session_user: row.try_get(2).map_err(|e| pg_err("session_user col", e))?,
+        host: row.try_get(3).map_err(|e| pg_err("host col", e))?,
+        port: row.try_get(4).map_err(|e| pg_err("port col", e))?,
+        pid: row.try_get(5).map_err(|e| pg_err("pid col", e))?,
         data_directory: canon,
-        db_oid: row.try_get(7)?,
+        db_oid: row.try_get(7).map_err(|e| pg_err("oid col", e))?,
     })
 }
 
@@ -216,8 +262,8 @@ async fn close_direct_connection(
     drop(client);
     match tokio::time::timeout(CONN_JOIN_TIMEOUT, driver).await {
         Ok(Ok(Ok(()))) => Ok(()),
-        Ok(Ok(Err(e))) => bail!("admin PostgreSQL driver error on close: {e}"),
-        Ok(Err(e)) => bail!("admin PostgreSQL driver panicked: {e}"),
+        Ok(Ok(Err(e))) => Err(pg_err("admin PostgreSQL driver error on close", e)),
+        Ok(Err(e)) => Err(pg_err("admin PostgreSQL driver panicked", e)),
         Err(_) => bail!("admin PostgreSQL driver did not exit within teardown timeout"),
     }
 }
@@ -228,7 +274,6 @@ pub(crate) struct DisposableCluster {
     port: u16,
     pg_data_dos: PathBuf,
     pg_tmp_dos: PathBuf,
-    pg_ctl: PathBuf,
 }
 
 impl DisposableCluster {
@@ -236,28 +281,43 @@ impl DisposableCluster {
         toolchain: &VerifiedPgToolchain,
         roots: &ExclusiveRunRoots,
         setup_deadline: Instant,
-    ) -> Result<(Self, BootstrappedTarget)> {
-        roots.verify_all_live()?;
-        let pg_data_dos = roots.pg_data.plain_dos_path()?;
-        let pg_tmp_dos = roots.pg_tmp.plain_dos_path()?;
-        let pg_secrets_dos = roots.pg_secrets.plain_dos_path()?;
-        let pg_log_dos = roots.pg_log.plain_dos_path()?;
+    ) -> std::result::Result<(Self, BootstrappedTarget), PgStartError> {
+        let prep = (|| -> Result<(PathBuf, PathBuf, PathBuf, PathBuf, Vec<(String, String)>)> {
+            toolchain.verify_live_for_launch()?;
+            roots.verify_all_pristine()?;
+            let pg_data_dos = roots.pg_data.plain_dos_path()?;
+            let pg_tmp_dos = roots.pg_tmp.plain_dos_path()?;
+            let pg_secrets_dos = roots.pg_secrets.plain_dos_path()?;
+            let pg_log_dos = roots.pg_log.plain_dos_path()?;
+            let pg_env = build_pg_env(&pg_tmp_dos, host_env_utf8)?;
+            Ok((pg_data_dos, pg_tmp_dos, pg_secrets_dos, pg_log_dos, pg_env))
+        })();
+        let (pg_data_dos, pg_tmp_dos, pg_secrets_dos, pg_log_dos, pg_env) = match prep {
+            Ok(v) => v,
+            Err(error) => {
+                return Err(PgStartError {
+                    stop_report: PgStopReport::not_started(),
+                    error,
+                });
+            }
+        };
 
         let mut admin_pw = random_nonzero_32();
         let mut admin_pw_hex = hex::encode(admin_pw);
-        let fixture_pw = random_nonzero_32();
+        let mut fixture_pw = random_nonzero_32();
         let mut marker = random_nonzero_32();
         while marker == fixture_pw || marker == admin_pw {
             marker = random_nonzero_32();
         }
 
-        let pg_env = build_pg_env(&pg_tmp_dos, cfg!(windows), host_env_utf8)?;
-
         // 1. Run `initdb` in its own kill-on-close Job with an ephemeral pwfile
-        // overwritten and deleted only after `initdb` and all descendants exit.
+        // overwritten and deleted ONLY after `initdb_job` is drained.
         let pwfile = pg_secrets_dos.join(".initdb-pw.tmp");
+        let mut initdb_job_report = JobDrainReport::not_started();
         let initdb_res = (|| -> Result<()> {
-            let initdb_job = JobContainment::new().context("could not create initdb Job")?;
+            toolchain.verify_live_for_launch()?;
+            let initdb_job =
+                JobContainment::new(JOB_LIMITS_INITDB).context("could not create initdb Job")?;
             write_exclusive_new_file(&pwfile, admin_pw_hex.as_bytes())
                 .context("could not write temporary initdb pwfile")?;
             let initdb_args: Vec<OsString> = vec![
@@ -273,24 +333,45 @@ impl DisposableCluster {
                 OsString::from("--locale=C"),
                 OsString::from("--no-instructions"),
             ];
-            let mut proc = spawn_in_job(
+            let mut proc = match spawn_in_job(
                 &initdb_job,
                 &toolchain.initdb,
                 &initdb_args,
-                &pg_tmp_dos,
+                &roots.pg_tmp,
                 &pg_env,
-                cfg!(windows),
                 StdioTarget::Capture,
                 None,
                 None,
-            )
-            .context("could not start initdb")?;
+            ) {
+                Ok(p) => p,
+                Err(e) => {
+                    initdb_job_report = initdb_job.drain_and_verify(1, Duration::from_secs(3));
+                    return Err(e.context("could not start initdb"));
+                }
+            };
             let wait_limit = setup_deadline.min(Instant::now() + Duration::from_secs(60));
             let wait_res = proc.wait_until(wait_limit);
-            let drain_res = initdb_job.terminate_and_wait_zero(1, Duration::from_secs(5));
-            let out = proc.take_captured_output();
-            let code = wait_res?.ok_or_else(|| anyhow::anyhow!("initdb timed out"))?;
-            let _ = drain_res?;
+            // ALWAYS drain initdb_job BEFORE collecting captured output.
+            initdb_job_report = initdb_job.drain_and_verify(1, Duration::from_secs(5));
+            let out = proc.take_captured_output(OUTPUT_DRAIN_TIMEOUT);
+            if !initdb_job_report.is_proven_empty() {
+                bail!(
+                    "initdb Job did not drain to zero active processes: {}",
+                    initdb_job_report
+                        .error
+                        .as_deref()
+                        .unwrap_or("active processes remain")
+                );
+            }
+            ensure!(
+                initdb_job_report.state == JobDrainState::CleanZero,
+                "initdb Job required forced termination of lingering process(es)"
+            );
+            let code = wait_res?.ok_or_else(|| anyhow!("initdb timed out"))?;
+            ensure!(
+                !out.drain_timed_out,
+                "initdb output drain timed out after exit"
+            );
             ensure!(
                 code == 0,
                 "initdb failed with exit code {code}: {}",
@@ -298,69 +379,103 @@ impl DisposableCluster {
             );
             Ok(())
         })();
-        // Overwrite and remove temporary pwfile unconditionally before proceeding.
-        if let Ok(mut f) = OpenOptions::new().write(true).open(&pwfile) {
-            let _ = f.write_all(&vec![0u8; admin_pw_hex.len()]);
-            let _ = f.sync_all();
+
+        // Best-effort overwrite & remove temporary pwfile whenever pg_secrets
+        // is verified live and pwfile is a plain regular file (never leave
+        // plaintext admin password on disk even if a suspect root is preserved).
+        if roots.pg_secrets.verify_live().is_ok() && plain_regular_file(&pwfile).is_ok() {
+            if let Ok(mut f) = OpenOptions::new().write(true).open(&pwfile) {
+                let zeros = vec![0u8; admin_pw_hex.len()];
+                let _ = f.write_all(&zeros);
+                let _ = f.sync_all();
+            }
+            let _ = std::fs::remove_file(&pwfile);
         }
-        let _ = std::fs::remove_file(&pwfile);
-        if let Err(err) = initdb_res {
-            admin_pw.fill(0);
-            unsafe { admin_pw_hex.as_bytes_mut().fill(0) };
-            return Err(err);
+        if let Err(error) = initdb_res {
+            zeroize_bytes(&mut admin_pw);
+            zeroize_string(&mut admin_pw_hex);
+            zeroize_bytes(&mut fixture_pw);
+            zeroize_bytes(&mut marker);
+            let mut stop_report = PgStopReport::not_started();
+            if let Some(ref e) = initdb_job_report.error {
+                stop_report.errors.push(e.clone());
+            }
+            stop_report.job_report = initdb_job_report;
+            return Err(PgStartError { stop_report, error });
         }
 
-        // 2. Start `postgres` with restricted token inside a dedicated `pg_job`
-        // on a valid non-reserved loopback port.
-        let pg_job = JobContainment::new().context("could not create PostgreSQL Job")?;
-        let port = pick_valid_pg_port()?;
-        let log_file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(pg_log_dos.join("postgres.log"))
-            .context("could not create postgres.log")?;
-        let mut pg_args: Vec<OsString> = vec![
-            OsString::from("-D"),
-            pg_data_dos.as_os_str().to_os_string(),
-            OsString::from("-p"),
-            OsString::from(port.to_string()),
-            OsString::from("-c"),
-            OsString::from("listen_addresses=127.0.0.1"),
-            OsString::from("-c"),
-            OsString::from("ssl=off"),
-            OsString::from("-c"),
-            OsString::from("max_connections=64"),
-            OsString::from("-c"),
-            OsString::from("shared_buffers=64MB"),
-            OsString::from("-c"),
-            OsString::from("fsync=off"),
-            OsString::from("-c"),
-            OsString::from("synchronous_commit=off"),
-            OsString::from("-c"),
-            OsString::from("full_page_writes=off"),
-            OsString::from("-c"),
-            OsString::from("jit=off"),
-            OsString::from("-c"),
-            OsString::from("logging_collector=off"),
-        ];
-        #[cfg(unix)]
-        {
-            pg_args.push(OsString::from("-c"));
-            pg_args.push(OsString::from("unix_socket_directories="));
-        }
-        let postmaster = spawn_in_job(
-            &pg_job,
-            &toolchain.postgres,
-            &pg_args,
-            &pg_tmp_dos,
-            &pg_env,
-            cfg!(windows),
-            StdioTarget::LogFile(&log_file),
-            None,
-            None,
-        )
-        .context("could not start disposable postgres")?;
-        drop(log_file);
+        // 2. Start `postgres` with restricted Medium token inside a dedicated
+        // `pg_job` on a valid non-reserved loopback port.
+        let mut pg_spawn_report = JobDrainReport::not_started();
+        let spawn_pg = (|| -> Result<(JobContainment, ManagedProcess, u16)> {
+            toolchain.verify_live_for_launch()?;
+            roots.verify_all_live()?;
+            let pg_job =
+                JobContainment::new(JOB_LIMITS_POSTGRES).context("could not create PG Job")?;
+            let port = pick_valid_pg_port()?;
+            let log_file = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(pg_log_dos.join("postgres.log"))
+                .context("could not create postgres.log")?;
+            let pg_args: Vec<OsString> = vec![
+                OsString::from("-D"),
+                pg_data_dos.as_os_str().to_os_string(),
+                OsString::from("-p"),
+                OsString::from(port.to_string()),
+                OsString::from("-c"),
+                OsString::from("listen_addresses=127.0.0.1"),
+                OsString::from("-c"),
+                OsString::from("ssl=off"),
+                OsString::from("-c"),
+                OsString::from("max_connections=64"),
+                OsString::from("-c"),
+                OsString::from("shared_buffers=64MB"),
+                OsString::from("-c"),
+                OsString::from("fsync=off"),
+                OsString::from("-c"),
+                OsString::from("synchronous_commit=off"),
+                OsString::from("-c"),
+                OsString::from("full_page_writes=off"),
+                OsString::from("-c"),
+                OsString::from("jit=off"),
+                OsString::from("-c"),
+                OsString::from("logging_collector=off"),
+            ];
+            let postmaster = match spawn_in_job(
+                &pg_job,
+                &toolchain.postgres,
+                &pg_args,
+                &roots.pg_tmp,
+                &pg_env,
+                StdioTarget::LogFile(&log_file),
+                None,
+                None,
+            ) {
+                Ok(p) => p,
+                Err(e) => {
+                    pg_spawn_report = pg_job.drain_and_verify(1, Duration::from_secs(3));
+                    return Err(e.context("could not start disposable postgres"));
+                }
+            };
+            drop(log_file);
+            Ok((pg_job, postmaster, port))
+        })();
+        let (pg_job, postmaster, port) = match spawn_pg {
+            Ok(v) => v,
+            Err(error) => {
+                zeroize_bytes(&mut admin_pw);
+                zeroize_string(&mut admin_pw_hex);
+                zeroize_bytes(&mut fixture_pw);
+                zeroize_bytes(&mut marker);
+                let mut stop_report = PgStopReport::not_started();
+                if let Some(ref e) = pg_spawn_report.error {
+                    stop_report.errors.push(e.clone());
+                }
+                stop_report.job_report = pg_spawn_report;
+                return Err(PgStartError { stop_report, error });
+            }
+        };
 
         let mut cluster = Self {
             pg_job,
@@ -368,15 +483,14 @@ impl DisposableCluster {
             port,
             pg_data_dos,
             pg_tmp_dos,
-            pg_ctl: toolchain.pg_ctl.clone(),
         };
 
         let bootstrap_res = cluster
             .bootstrap_same_connection(roots, &admin_pw_hex, &fixture_pw, &marker, setup_deadline)
             .await;
 
-        admin_pw.fill(0);
-        unsafe { admin_pw_hex.as_bytes_mut().fill(0) };
+        zeroize_bytes(&mut admin_pw);
+        zeroize_string(&mut admin_pw_hex);
 
         match bootstrap_res {
             Ok(database_oid) => Ok((
@@ -388,11 +502,13 @@ impl DisposableCluster {
                     password: fixture_pw,
                 },
             )),
-            Err(err) => {
-                let _ = cluster
-                    .stop_and_verify(roots, Instant::now() + Duration::from_secs(20))
+            Err(error) => {
+                zeroize_bytes(&mut fixture_pw);
+                zeroize_bytes(&mut marker);
+                let stop_report = cluster
+                    .stop_and_verify(toolchain, roots, Instant::now() + Duration::from_secs(20))
                     .await;
-                Err(err)
+                Err(PgStartError { stop_report, error })
             }
         }
     }
@@ -461,8 +577,11 @@ impl DisposableCluster {
             self.verify_pg_data_identity(roots, &first.data_directory)?;
             let pristine: bool =
                 tokio::time::timeout(PROBE_TIMEOUT, c1.query_one(MAINTENANCE_PRISTINE_SQL, &[]))
-                    .await??
-                    .try_get(0)?;
+                    .await
+                    .context("maintenance pristine query timed out")?
+                    .map_err(|e| pg_err("maintenance pristine query failed", e))?
+                    .try_get(0)
+                    .map_err(|e| pg_err("maintenance pristine col", e))?;
             let second = observe_admin(&c1, &roots.pg_data.canonical).await?;
             permit_admin_ddl(
                 "postgres",
@@ -488,17 +607,19 @@ impl DisposableCluster {
             );
             let role_res =
                 tokio::time::timeout(PROBE_TIMEOUT, c1.batch_execute(&create_role_sql)).await;
-            unsafe {
-                fixture_pw_hex.as_bytes_mut().fill(0);
-                create_role_sql.as_bytes_mut().fill(0);
-            }
-            role_res??;
+            zeroize_string(&mut fixture_pw_hex);
+            zeroize_string(&mut create_role_sql);
+            role_res
+                .context("CREATE ROLE timed out")?
+                .map_err(|e| pg_err("CREATE ROLE failed", e))?;
 
             let create_db_sql = format!(
                 "CREATE DATABASE {FIXTURE_DB} OWNER {ADMIN_ROLE} TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'"
             );
             tokio::time::timeout(Duration::from_secs(30), c1.batch_execute(&create_db_sql))
-                .await??;
+                .await
+                .context("CREATE DATABASE timed out")?
+                .map_err(|e| pg_err("CREATE DATABASE failed", e))?;
 
             let oid: i64 = tokio::time::timeout(
                 PROBE_TIMEOUT,
@@ -507,8 +628,11 @@ impl DisposableCluster {
                     &[&FIXTURE_DB],
                 ),
             )
-            .await??
-            .try_get(0)?;
+            .await
+            .context("database OID query timed out")?
+            .map_err(|e| pg_err("database OID query failed", e))?
+            .try_get(0)
+            .map_err(|e| pg_err("database OID col", e))?;
             ensure!(oid > 0, "invalid created database OID");
             let after = observe_admin(&c1, &roots.pg_data.canonical).await?;
             ensure!(
@@ -533,8 +657,11 @@ impl DisposableCluster {
             self.verify_pg_data_identity(roots, &first.data_directory)?;
             let pristine: bool =
                 tokio::time::timeout(PROBE_TIMEOUT, c2.query_one(TARGET_DB_PRISTINE_SQL, &[]))
-                    .await??
-                    .try_get(0)?;
+                    .await
+                    .context("target DB pristine query timed out")?
+                    .map_err(|e| pg_err("target DB pristine query failed", e))?
+                    .try_get(0)
+                    .map_err(|e| pg_err("target DB pristine col", e))?;
             let second = observe_admin(&c2, &roots.pg_data.canonical).await?;
             permit_admin_ddl(
                 FIXTURE_DB,
@@ -559,7 +686,10 @@ impl DisposableCluster {
                  REVOKE ALL ON TABLE fixture_guard.run_identity FROM PUBLIC;
                  GRANT SELECT ON TABLE fixture_guard.run_identity TO {FIXTURE_ROLE};"
             );
-            tokio::time::timeout(PROBE_TIMEOUT, c2.batch_execute(&setup_sql)).await??;
+            tokio::time::timeout(PROBE_TIMEOUT, c2.batch_execute(&setup_sql))
+                .await
+                .context("fixture_guard setup DDL timed out")?
+                .map_err(|e| pg_err("fixture_guard setup DDL failed", e))?;
             tokio::time::timeout(
                 PROBE_TIMEOUT,
                 c2.execute(
@@ -567,13 +697,18 @@ impl DisposableCluster {
                     &[&marker.as_slice()],
                 ),
             )
-            .await??;
+            .await
+            .context("run_identity marker insert timed out")?
+            .map_err(|e| pg_err("run_identity marker insert failed", e))?;
             let count: i64 = tokio::time::timeout(
                 PROBE_TIMEOUT,
                 c2.query_one("SELECT count(*) FROM fixture_guard.run_identity", &[]),
             )
-            .await??
-            .try_get(0)?;
+            .await
+            .context("run_identity count query timed out")?
+            .map_err(|e| pg_err("run_identity count query failed", e))?
+            .try_get(0)
+            .map_err(|e| pg_err("run_identity count col", e))?;
             ensure!(count == 1, "expected exactly 1 run_identity marker row");
             let after = observe_admin(&c2, &roots.pg_data.canonical).await?;
             ensure!(
@@ -592,68 +727,92 @@ impl DisposableCluster {
 
     pub(crate) async fn stop_and_verify(
         &mut self,
+        toolchain: &VerifiedPgToolchain,
         roots: &ExclusiveRunRoots,
         deadline: Instant,
-    ) -> Result<u32> {
+    ) -> PgStopReport {
         let mut errors = Vec::new();
-        // Graceful fast shutdown via pinned `pg_ctl` only while pinned pg/data is live.
-        if roots.pg_data.verify_live().is_ok() {
-            let pg_env = build_pg_env(&self.pg_tmp_dos, cfg!(windows), host_env_utf8);
-            if let Ok(env) = pg_env {
-                let stop_args: Vec<OsString> = vec![
-                    OsString::from("-D"),
-                    self.pg_data_dos.as_os_str().to_os_string(),
-                    OsString::from("stop"),
-                    OsString::from("-m"),
-                    OsString::from("fast"),
-                    OsString::from("-w"),
-                    OsString::from("-t"),
-                    OsString::from("15"),
-                ];
-                if let Ok(mut proc) = spawn_in_job(
-                    &self.pg_job,
-                    &self.pg_ctl,
-                    &stop_args,
-                    &self.pg_tmp_dos,
-                    &env,
-                    cfg!(windows),
-                    StdioTarget::Capture,
-                    None,
-                    None,
-                ) {
-                    let wait_limit = deadline.min(Instant::now() + Duration::from_secs(18));
-                    let _ = proc.wait_until(wait_limit);
-                    let _ = proc.take_captured_output();
+        let mut pg_ctl_job_report = JobDrainReport::not_started();
+
+        // 1. Attempt graceful fast shutdown via pinned `pg_ctl` inside its own
+        // isolated Job so `pg_ctl` timeout/drain never blocks or tangles `pg_job`.
+        if roots.pg_data.verify_live().is_ok() && toolchain.verify_live_for_launch().is_ok() {
+            if let Ok(env) = build_pg_env(&self.pg_tmp_dos, host_env_utf8) {
+                match JobContainment::new(JOB_LIMITS_PG_CTL) {
+                    Ok(pg_ctl_job) => {
+                        let stop_args: Vec<OsString> = vec![
+                            OsString::from("-D"),
+                            self.pg_data_dos.as_os_str().to_os_string(),
+                            OsString::from("stop"),
+                            OsString::from("-m"),
+                            OsString::from("fast"),
+                            OsString::from("-w"),
+                            OsString::from("-t"),
+                            OsString::from("12"),
+                        ];
+                        match spawn_in_job(
+                            &pg_ctl_job,
+                            &toolchain.pg_ctl,
+                            &stop_args,
+                            &roots.pg_tmp,
+                            &env,
+                            StdioTarget::Capture,
+                            None,
+                            None,
+                        ) {
+                            Ok(mut proc) => {
+                                let wait_limit =
+                                    deadline.min(Instant::now() + Duration::from_secs(14));
+                                let _ = proc.wait_until(wait_limit);
+                                // Drain pg_ctl_job FIRST, then bounded output collect.
+                                pg_ctl_job_report =
+                                    pg_ctl_job.drain_and_verify(1, Duration::from_secs(3));
+                                let _ = proc.take_captured_output(Duration::from_secs(1));
+                                if pg_ctl_job_report.state == JobDrainState::ForcedZero {
+                                    errors.push(
+                                        "pg_ctl stop timed out and required forced Job termination"
+                                            .to_owned(),
+                                    );
+                                }
+                                if let Some(ref e) = pg_ctl_job_report.error {
+                                    errors.push(format!("pg_ctl Job drain failed: {e}"));
+                                }
+                            }
+                            Err(e) => errors.push(format!("could not spawn pg_ctl stop: {e}")),
+                        }
+                    }
+                    Err(e) => errors.push(format!("could not create pg_ctl Job: {e}")),
                 }
             }
         } else {
-            errors.push("pg/data handle verification failed before pg_ctl stop".to_owned());
+            errors.push(
+                "pg/data or pinned PG toolchain verification failed before pg_ctl stop".to_owned(),
+            );
         }
 
+        // 2. Check whether postmaster exited gracefully before forcing Job drain.
+        let mut graceful_exit = false;
         if let Some(pm) = self.postmaster.as_ref() {
-            let wait_limit = deadline.min(Instant::now() + Duration::from_secs(5));
+            let wait_limit = deadline.min(Instant::now() + Duration::from_secs(4));
             match pm.wait_until(wait_limit) {
-                Ok(Some(_)) => {}
+                Ok(Some(_)) => graceful_exit = true,
                 Ok(None) => errors
                     .push("postmaster did not exit gracefully; forcing Job termination".to_owned()),
                 Err(e) => errors.push(format!("postmaster wait error: {e}")),
             }
+        } else {
+            graceful_exit = true;
         }
 
-        let remaining = match self
-            .pg_job
-            .terminate_and_wait_zero(1, Duration::from_secs(10))
-        {
-            Ok(0) => 0,
-            Ok(n) => {
-                errors.push(format!("PostgreSQL Job still has {n} active process(es)"));
-                n
-            }
-            Err(e) => {
-                errors.push(format!("PostgreSQL Job teardown failed: {e}"));
-                self.pg_job.active_processes().unwrap_or(1)
-            }
-        };
+        // 3. Drain `pg_job` and obtain honest tri-state report (CleanZero vs
+        // ForcedZero vs Live vs Unknown).
+        let drain_budget = deadline
+            .saturating_duration_since(Instant::now())
+            .clamp(Duration::from_secs(2), Duration::from_secs(10));
+        let job_report = self.pg_job.drain_and_verify(1, drain_budget);
+        if let Some(ref e) = job_report.error {
+            errors.push(format!("PostgreSQL Job teardown failed: {e}"));
+        }
 
         if let Some(pm) = self.postmaster.take() {
             match pm.try_wait() {
@@ -665,19 +824,23 @@ impl DisposableCluster {
             }
         }
 
-        // Verify loopback socket is no longer accepting connections.
+        // 4. Verify loopback socket is no longer accepting connections.
         let addr: SocketAddr = ([127, 0, 0, 1], self.port).into();
-        if TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
+        let port_closed = TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_err();
+        if !port_closed {
             errors.push(format!(
                 "loopback port {} still accepts connections after PostgreSQL shutdown",
                 self.port
             ));
         }
 
-        if remaining != 0 || !errors.is_empty() {
-            bail!("PostgreSQL teardown error: {}", errors.join("; "));
+        PgStopReport {
+            job_report,
+            pg_ctl_job_report,
+            port_closed,
+            graceful_exit,
+            errors,
         }
-        Ok(0)
     }
 }
 
@@ -687,11 +850,7 @@ mod tests {
 
     #[test]
     fn admin_ddl_gate_refuses_every_mismatch_with_zero_ddl_calls() {
-        let expected_dir = PathBuf::from(if cfg!(windows) {
-            r"\\?\S:\orgtree\build\fix\run-1\pg\data"
-        } else {
-            "/tmp/fix/run-1/pg/data"
-        });
+        let expected_dir = PathBuf::from(r"\\?\S:\orgtree\build\fix\run-1\pg\data");
         let valid = || AdminObservation {
             db: FIXTURE_DB.into(),
             current_user: ADMIN_ROLE.into(),
@@ -718,7 +877,7 @@ mod tests {
             |o| o.port = 41235,
             |o| o.pid = 100,
             |o| o.db_oid = 16385,
-            |o| o.data_directory = PathBuf::from("/wrong/data"),
+            |o| o.data_directory = PathBuf::from(r"\\?\S:\wrong\data"),
         ] {
             let mut a = valid();
             mutate(&mut a);
@@ -741,7 +900,7 @@ mod tests {
             valid(),
             valid(),
             true,
-            Err(anyhow::anyhow!("drifted handle")),
+            Err(anyhow!("drifted handle")),
         );
         assert_eq!(ddl_calls, 0);
         assert!(permit_admin_ddl(
@@ -755,6 +914,64 @@ mod tests {
             Ok(())
         )
         .is_ok());
+    }
+
+    #[test]
+    fn stop_report_allows_cleanup_after_forced_zero_when_port_closed_but_blocks_live_or_unknown() {
+        let forced_ok = PgStopReport {
+            job_report: JobDrainReport {
+                state: JobDrainState::ForcedZero,
+                active_processes: Some(0),
+                error: None,
+            },
+            pg_ctl_job_report: JobDrainReport {
+                state: JobDrainState::CleanZero,
+                active_processes: Some(0),
+                error: None,
+            },
+            port_closed: true,
+            graceful_exit: false,
+            errors: vec!["postmaster forced".into()],
+        };
+        assert!(forced_ok.is_safe_to_clean());
+
+        let port_open = PgStopReport {
+            port_closed: false,
+            ..forced_ok.clone()
+        };
+        assert!(!port_open.is_safe_to_clean());
+
+        let live_job = PgStopReport {
+            job_report: JobDrainReport {
+                state: JobDrainState::Live,
+                active_processes: Some(1),
+                error: Some("active".into()),
+            },
+            ..forced_ok.clone()
+        };
+        assert!(!live_job.is_safe_to_clean());
+
+        let unknown_ctl = PgStopReport {
+            pg_ctl_job_report: JobDrainReport {
+                state: JobDrainState::Unknown,
+                active_processes: None,
+                error: Some("query failed".into()),
+            },
+            ..forced_ok
+        };
+        assert!(!unknown_ctl.is_safe_to_clean());
+    }
+
+    #[test]
+    fn pg_err_redacts_secrets_at_source() {
+        let pw = "cc".repeat(32);
+        let err = pg_err(
+            "CREATE ROLE failed",
+            format!("syntax error near PASSWORD '{pw}' postgres://u:{pw}@127.0.0.1:41234/db"),
+        );
+        let msg = err.to_string();
+        assert!(!msg.contains(&pw));
+        assert!(!msg.contains("postgres://"));
     }
 
     #[test]

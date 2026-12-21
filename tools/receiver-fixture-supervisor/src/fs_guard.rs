@@ -1,5 +1,7 @@
-//! Owned directory pinning, ACL/owner trust checks, exclusive per-run root
-//! creation, regular-file hashing, and verified bottom-up no-reparse cleanup.
+//! Owned directory and read-only file pinning, two-pass ACL/owner trust checks,
+//! exclusive per-run root creation, single-handle hashing, secret zeroization,
+//! and verified bottom-up no-reparse cleanup (Windows-only, matching the
+//! approved local Windows x64 PostgreSQL 18.6-4 pin).
 //!
 //! Mirrors `engine/rs/orgtree-engine/src/data_location.rs` (`verify_directory_trust`)
 //! and `engine/rs/orgtree-engine/src/net/receiver_fixture/mod.rs` (`OwnedRoots`).
@@ -8,30 +10,46 @@ use anyhow::{bail, ensure, Context, Result};
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{compiler_fence, Ordering};
+use windows_sys::Win32::Foundation::HANDLE;
+use windows_sys::Win32::Storage::FileSystem::{
+    GetFileInformationByHandle, GetFileType, GetFinalPathNameByHandleW, BY_HANDLE_FILE_INFORMATION,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_NAME_NORMALIZED, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, VOLUME_NAME_DOS,
+};
 
 const MAX_CLEAN_DEPTH: usize = 16;
+const DISALLOWED_ATTRS: u32 = 0x400 | 0x1000 | 0x40000 | 0x400000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg(windows)]
 pub(crate) struct FileId {
     volume: u32,
     index: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg(unix)]
-pub(crate) struct FileId {
-    dev: u64,
-    ino: u64,
+/// Volatile secret wipe with compiler barrier so dead-store elimination cannot
+/// remove zeroization of passwords, nonces, SQL strings, or bootstrap frames.
+pub(crate) fn zeroize_bytes(buf: &mut [u8]) {
+    for b in buf.iter_mut() {
+        unsafe {
+            std::ptr::write_volatile(b, 0);
+        }
+    }
+    compiler_fence(Ordering::SeqCst);
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg(not(any(windows, unix)))]
-pub(crate) struct FileId;
+/// Volatile wipe of an owned UTF-8 `String` (zeros are valid UTF-8) before drop.
+pub(crate) fn zeroize_string(s: &mut String) {
+    unsafe {
+        zeroize_bytes(s.as_bytes_mut());
+    }
+    s.clear();
+}
 
-#[cfg(windows)]
 pub(crate) fn is_drive_root(folder: &Path) -> bool {
     let text = folder.as_os_str().to_string_lossy();
     let plain = text.strip_prefix(r"\\?\").unwrap_or(&text);
@@ -50,16 +68,12 @@ pub(crate) fn plain_directory(dir: &Path) -> Result<()> {
         "path is not a plain directory: {}",
         dir.display()
     );
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if !is_drive_root(dir) {
-            ensure!(
-                meta.file_attributes() & (0x400 | 0x1000 | 0x40000 | 0x400000) == 0,
-                "directory has reparse point or placeholder attribute: {}",
-                dir.display()
-            );
-        }
+    if !is_drive_root(dir) {
+        ensure!(
+            meta.file_attributes() & DISALLOWED_ATTRS == 0,
+            "directory has reparse point or placeholder attribute: {}",
+            dir.display()
+        );
     }
     Ok(())
 }
@@ -72,15 +86,11 @@ pub(crate) fn plain_regular_file(file: &Path) -> Result<u64> {
         "path is not a plain regular file: {}",
         file.display()
     );
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        ensure!(
-            meta.file_attributes() & (0x400 | 0x1000 | 0x40000 | 0x400000) == 0,
-            "file has reparse point or placeholder attribute: {}",
-            file.display()
-        );
-    }
+    ensure!(
+        meta.file_attributes() & DISALLOWED_ATTRS == 0,
+        "file has reparse point or placeholder attribute: {}",
+        file.display()
+    );
     Ok(meta.len())
 }
 
@@ -118,47 +128,6 @@ pub(crate) fn strip_verbatim_prefix(canonical: &Path) -> Result<PathBuf> {
     Ok(plain)
 }
 
-pub(crate) fn hash_regular_file(path: &Path) -> Result<(PathBuf, u64, String)> {
-    ensure!(
-        path.is_absolute(),
-        "file path must be absolute: {}",
-        path.display()
-    );
-    ensure!(
-        !path.components().any(|c| matches!(c, Component::ParentDir)),
-        "file path traversal refused: {}",
-        path.display()
-    );
-    let parent = path
-        .parent()
-        .with_context(|| format!("file has no parent directory: {}", path.display()))?;
-    check_ancestors_plain(parent)?;
-    let expected_len = plain_regular_file(path)?;
-    let canonical = path
-        .canonicalize()
-        .with_context(|| format!("could not canonicalize {}", path.display()))?;
-    let mut f = File::open(&canonical)
-        .with_context(|| format!("could not open {}", canonical.display()))?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    let mut total = 0u64;
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-        total = total.saturating_add(n as u64);
-    }
-    ensure!(
-        total == expected_len,
-        "file size changed while hashing {}",
-        canonical.display()
-    );
-    Ok((canonical, total, hex::encode(hasher.finalize())))
-}
-
-#[cfg(windows)]
 mod win_trust {
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
@@ -326,81 +295,46 @@ mod win_trust {
     }
 }
 
+/// Two-pass directory trust check matching `data_location::verify_directory_trust`:
+/// verifies plain ancestors and owner/DACL on BOTH the requested path and its
+/// canonicalized target.
 pub(crate) fn verify_directory_trust(dir: &Path) -> Result<()> {
     check_ancestors_plain(dir)?;
-    #[cfg(windows)]
-    {
-        win_trust::verify_dir(dir)
-            .map_err(|e| anyhow::anyhow!("untrusted directory {}: {e}", dir.display()))?;
-        Ok(())
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let uid = unsafe { libc::getuid() };
-        let euid = unsafe { libc::geteuid() };
-        ensure!(uid == euid, "refusing directory while running setuid");
-        let meta = std::fs::symlink_metadata(dir)?;
-        ensure!(meta.is_dir() && !meta.file_type().is_symlink());
-        ensure!(
-            meta.uid() == uid || meta.uid() == 0,
-            "directory {} is not owned by this account",
-            dir.display()
-        );
-        ensure!(
-            (meta.mode() & 0o022) == 0,
-            "directory {} is writable by group or others",
-            dir.display()
-        );
-        for ancestor in dir.ancestors().skip(1) {
-            let am = std::fs::symlink_metadata(ancestor)?;
-            ensure!(am.is_dir() && !am.file_type().is_symlink());
-            let sticky = (am.mode() & 0o1000) != 0;
-            ensure!(
-                am.uid() == uid || am.uid() == 0,
-                "ancestor {} is not owned by this account or root",
-                ancestor.display()
-            );
-            if !sticky {
-                ensure!(
-                    (am.mode() & 0o022) == 0,
-                    "non-sticky ancestor {} is writable by group or others",
-                    ancestor.display()
-                );
-            }
-        }
-        Ok(())
-    }
-    #[cfg(not(any(windows, unix)))]
-    {
-        bail!("unsupported platform for directory trust verification");
-    }
+    win_trust::verify_dir(dir)
+        .map_err(|e| anyhow::anyhow!("untrusted directory {}: {e}", dir.display()))?;
+    let real = dir
+        .canonicalize()
+        .with_context(|| format!("could not canonicalize {}", dir.display()))?;
+    check_ancestors_plain(&real)?;
+    win_trust::verify_dir(&real)
+        .map_err(|e| anyhow::anyhow!("untrusted canonical directory {}: {e}", real.display()))?;
+    Ok(())
 }
 
-#[cfg(windows)]
-pub(crate) fn query_pinned_dir(file: &File, expected: &Path) -> Result<FileId> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::HANDLE;
-    use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, GetFileType, GetFinalPathNameByHandleW,
-        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_NAME_NORMALIZED, FILE_TYPE_DISK, VOLUME_NAME_DOS,
-    };
-
+fn query_pinned_handle(file: &File, expected: &Path, expect_dir: bool) -> Result<(FileId, u64)> {
     let handle = file.as_raw_handle() as HANDLE;
     ensure!(
         unsafe { GetFileType(handle) } == FILE_TYPE_DISK,
-        "pinned directory handle is not a disk directory"
+        "pinned handle is not a disk object: {}",
+        expected.display()
     );
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
     if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0 {
         return Err(std::io::Error::last_os_error().into());
     }
+    let is_dir = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
     ensure!(
-        info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0
-            && info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0,
-        "pinned directory handle is not a plain directory"
+        is_dir == expect_dir,
+        "pinned handle file/directory type mismatch for {}",
+        expected.display()
     );
+    if !expect_dir || !is_drive_root(expected) {
+        ensure!(
+            info.dwFileAttributes & DISALLOWED_ATTRS == 0,
+            "pinned handle has reparse point or placeholder attribute: {}",
+            expected.display()
+        );
+    }
     let mut buf = vec![0u16; 512];
     loop {
         let n = unsafe {
@@ -415,31 +349,32 @@ pub(crate) fn query_pinned_dir(file: &File, expected: &Path) -> Result<FileId> {
             return Err(std::io::Error::last_os_error().into());
         }
         if n >= buf.len() {
-            ensure!(n < 32_768, "pinned directory path too long");
+            ensure!(n < 32_768, "pinned path too long");
             buf.resize(n + 1, 0);
             continue;
         }
         let actual = PathBuf::from(String::from_utf16(&buf[..n])?);
         ensure!(
             actual == expected,
-            "pinned directory path drifted from {}",
+            "pinned path drifted from {}",
             expected.display()
         );
         break;
     }
-    Ok(FileId {
+    let id = FileId {
         volume: info.dwVolumeSerialNumber,
         index: ((info.nFileIndexHigh as u64) << 32) | u64::from(info.nFileIndexLow),
-    })
+    };
+    let size = ((info.nFileSizeHigh as u64) << 32) | u64::from(info.nFileSizeLow);
+    Ok((id, size))
 }
 
-#[cfg(windows)]
-pub(crate) fn open_pinned_dir(path: &Path) -> Result<(File, FileId)> {
-    use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    };
+pub(crate) fn query_pinned_dir(file: &File, expected: &Path) -> Result<FileId> {
+    let (id, _) = query_pinned_handle(file, expected, true)?;
+    Ok(id)
+}
 
+pub(crate) fn open_pinned_dir(path: &Path) -> Result<(File, FileId)> {
     let file = OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
@@ -450,48 +385,287 @@ pub(crate) fn open_pinned_dir(path: &Path) -> Result<(File, FileId)> {
     Ok((file, id))
 }
 
-#[cfg(unix)]
-pub(crate) fn query_pinned_dir(file: &File, _expected: &Path) -> Result<FileId> {
-    use std::os::unix::fs::MetadataExt;
-    let uid = unsafe { libc::getuid() };
-    let euid = unsafe { libc::geteuid() };
-    ensure!(uid == euid, "refusing directory while running setuid");
-    let meta = file.metadata()?;
-    ensure!(meta.is_dir(), "pinned handle is not a directory");
+/// Probe the canonical path and NTFS `FileId` of an existing regular file
+/// without allowing write or delete races. Used to verify suspended child image
+/// paths from `QueryFullProcessImageNameW`.
+pub(crate) fn probe_regular_file_identity(path: &Path) -> Result<(PathBuf, FileId)> {
     ensure!(
-        meta.uid() == uid || meta.uid() == 0,
-        "pinned directory is not owned by this account"
+        path.is_absolute(),
+        "image path must be absolute: {}",
+        path.display()
     );
     ensure!(
-        (meta.mode() & 0o022) == 0,
-        "pinned directory is writable by group or others"
+        !path.components().any(|c| matches!(c, Component::ParentDir)),
+        "image path traversal refused: {}",
+        path.display()
     );
-    Ok(FileId {
-        dev: meta.dev(),
-        ino: meta.ino(),
-    })
-}
-
-#[cfg(unix)]
-pub(crate) fn open_pinned_dir(path: &Path) -> Result<(File, FileId)> {
-    use std::os::unix::fs::OpenOptionsExt;
+    let parent = path
+        .parent()
+        .with_context(|| format!("image path has no parent: {}", path.display()))?;
+    check_ancestors_plain(parent)?;
+    let _ = plain_regular_file(path)?;
+    let canonical = path
+        .canonicalize()
+        .with_context(|| format!("could not canonicalize {}", path.display()))?;
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)
-        .with_context(|| format!("could not pin directory {}", path.display()))?;
-    let id = query_pinned_dir(&file, path)?;
-    Ok((file, id))
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&canonical)
+        .with_context(|| format!("could not open {} read-only", canonical.display()))?;
+    let (id, _) = query_pinned_handle(&file, &canonical, false)?;
+    Ok((canonical, id))
 }
 
-#[cfg(not(any(windows, unix)))]
-pub(crate) fn query_pinned_dir(_file: &File, _expected: &Path) -> Result<FileId> {
-    bail!("unsupported platform")
+/// Retained read-only file handle denying both `FILE_SHARE_WRITE` and
+/// `FILE_SHARE_DELETE`. Keeps executables, manifests, and PG closure assets
+/// immutable on disk from verification through every process launch and exit.
+pub(crate) struct PinnedFile {
+    pub(crate) canonical: PathBuf,
+    pub(crate) dos_path: PathBuf,
+    pub(crate) len: u64,
+    pub(crate) sha256: String,
+    handle: File,
+    id: FileId,
+    parent_dir: Option<OwnedDir>,
 }
 
-#[cfg(not(any(windows, unix)))]
-pub(crate) fn open_pinned_dir(_path: &Path) -> Result<(File, FileId)> {
-    bail!("unsupported platform")
+impl PinnedFile {
+    fn open_internal(
+        path: &Path,
+        pin_parent_dir: bool,
+        capture_bytes_limit: Option<u64>,
+    ) -> Result<(Self, Option<Vec<u8>>)> {
+        ensure!(
+            path.is_absolute(),
+            "file path must be absolute: {}",
+            path.display()
+        );
+        ensure!(
+            !path.components().any(|c| matches!(c, Component::ParentDir)),
+            "file path traversal refused: {}",
+            path.display()
+        );
+        let raw_parent = path
+            .parent()
+            .with_context(|| format!("file has no parent directory: {}", path.display()))?;
+        verify_directory_trust(raw_parent)?;
+        let expected_stat_len = plain_regular_file(path)?;
+        let canonical = path
+            .canonicalize()
+            .with_context(|| format!("could not canonicalize {}", path.display()))?;
+        let canon_parent = canonical
+            .parent()
+            .with_context(|| format!("canonical file has no parent: {}", canonical.display()))?;
+        let parent_dir = if pin_parent_dir {
+            Some(OwnedDir::open_existing_verified(canon_parent)?)
+        } else {
+            verify_directory_trust(canon_parent)?;
+            None
+        };
+        let mut handle = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&canonical)
+            .with_context(|| format!("could not pin file read-only {}", canonical.display()))?;
+        let (id, handle_len) = query_pinned_handle(&handle, &canonical, false)?;
+        ensure!(
+            handle_len == expected_stat_len,
+            "file size changed while opening {}",
+            canonical.display()
+        );
+        if let Some(max_bytes) = capture_bytes_limit {
+            ensure!(
+                handle_len <= max_bytes,
+                "file {} ({handle_len} bytes) exceeds read bound ({max_bytes} bytes)",
+                canonical.display()
+            );
+        }
+
+        let mut hasher = Sha256::new();
+        let mut captured = capture_bytes_limit.map(|_| Vec::with_capacity(handle_len as usize));
+        let mut buf = [0u8; 64 * 1024];
+        let mut total = 0u64;
+        loop {
+            let n = handle.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            if let Some(ref mut out) = captured {
+                out.extend_from_slice(&buf[..n]);
+            }
+            total = total.saturating_add(n as u64);
+            if let Some(max_bytes) = capture_bytes_limit {
+                ensure!(total <= max_bytes, "file exceeded read bound while reading");
+            }
+        }
+        ensure!(
+            total == handle_len,
+            "file size changed while hashing {}",
+            canonical.display()
+        );
+        let (post_id, post_len) = query_pinned_handle(&handle, &canonical, false)?;
+        ensure!(
+            post_id == id && post_len == handle_len,
+            "pinned file identity changed during hash: {}",
+            canonical.display()
+        );
+        let dos_path = strip_verbatim_prefix(&canonical)?;
+        ensure!(
+            dos_path.canonicalize()? == canonical,
+            "DOS path {} does not resolve to pinned {}",
+            dos_path.display(),
+            canonical.display()
+        );
+        let sha256 = hex::encode(hasher.finalize());
+        Ok((
+            Self {
+                canonical,
+                dos_path,
+                len: handle_len,
+                sha256,
+                handle,
+                id,
+                parent_dir,
+            },
+            captured,
+        ))
+    }
+
+    pub(crate) fn open_and_hash_verified(path: &Path, pin_parent_dir: bool) -> Result<Self> {
+        let (pinned, _) = Self::open_internal(path, pin_parent_dir, None)?;
+        Ok(pinned)
+    }
+
+    /// Open and pin a regular file directly inside an already-verified,
+    /// handle-pinned `OwnedDir` (denying `FILE_SHARE_WRITE` and
+    /// `FILE_SHARE_DELETE`). Avoids re-walking ancestor DACLs on every file in
+    /// large verified closures while still verifying exact parent membership,
+    /// non-reparse attributes, handle identity, and SHA-256 from one handle.
+    pub(crate) fn open_in_verified_dir(parent: &OwnedDir, name: &OsStr) -> Result<Self> {
+        let path = parent.canonical.join(name);
+        let expected_stat_len = plain_regular_file(&path)?;
+        let canonical = path
+            .canonicalize()
+            .with_context(|| format!("could not canonicalize {}", path.display()))?;
+        ensure!(
+            canonical.parent() == Some(parent.canonical.as_path())
+                && canonical.file_name() == Some(name),
+            "file {} escaped verified parent {}",
+            canonical.display(),
+            parent.canonical.display()
+        );
+        let mut handle = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&canonical)
+            .with_context(|| format!("could not pin file read-only {}", canonical.display()))?;
+        let (id, handle_len) = query_pinned_handle(&handle, &canonical, false)?;
+        ensure!(
+            handle_len == expected_stat_len,
+            "file size changed while opening {}",
+            canonical.display()
+        );
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; 64 * 1024];
+        let mut total = 0u64;
+        loop {
+            let n = handle.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            total = total.saturating_add(n as u64);
+        }
+        ensure!(
+            total == handle_len,
+            "file size changed while hashing {}",
+            canonical.display()
+        );
+        let (post_id, post_len) = query_pinned_handle(&handle, &canonical, false)?;
+        ensure!(
+            post_id == id && post_len == handle_len,
+            "pinned file identity changed during hash: {}",
+            canonical.display()
+        );
+        let dos_path = strip_verbatim_prefix(&canonical)?;
+        ensure!(
+            dos_path.canonicalize()? == canonical,
+            "DOS path {} does not resolve to pinned {}",
+            dos_path.display(),
+            canonical.display()
+        );
+        Ok(Self {
+            canonical,
+            dos_path,
+            len: handle_len,
+            sha256: hex::encode(hasher.finalize()),
+            handle,
+            id,
+            parent_dir: None,
+        })
+    }
+
+    /// Open ONCE read-only, verify handle & trust, hash and return full bytes
+    /// from that exact handle (never re-reading from disk).
+    pub(crate) fn open_read_bytes_and_hash(path: &Path, max_bytes: u64) -> Result<(Self, Vec<u8>)> {
+        let (pinned, bytes) = Self::open_internal(path, false, Some(max_bytes))?;
+        Ok((pinned, bytes.unwrap_or_default()))
+    }
+
+    pub(crate) fn id(&self) -> FileId {
+        self.id
+    }
+
+    pub(crate) fn verify_live(&self) -> Result<()> {
+        if let Some(ref parent) = self.parent_dir {
+            parent.verify_live()?;
+        } else if let Some(parent) = self.canonical.parent() {
+            verify_directory_trust(parent)?;
+        }
+        let (retained_id, retained_len) =
+            query_pinned_handle(&self.handle, &self.canonical, false)?;
+        ensure!(
+            retained_id == self.id && retained_len == self.len,
+            "retained file identity changed: {}",
+            self.canonical.display()
+        );
+        let (live_canon, live_id) = probe_regular_file_identity(&self.dos_path)?;
+        ensure!(
+            live_canon == self.canonical && live_id == self.id,
+            "live file path drifted from pinned handle: {}",
+            self.canonical.display()
+        );
+        Ok(())
+    }
+
+    /// Re-verify pinned and live identities and re-hash directly from the
+    /// retained handle at offset 0.
+    pub(crate) fn verify_live_and_rehash(&mut self) -> Result<String> {
+        self.verify_live()?;
+        self.handle.seek(SeekFrom::Start(0))?;
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; 64 * 1024];
+        let mut total = 0u64;
+        loop {
+            let n = self.handle.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            total = total.saturating_add(n as u64);
+        }
+        ensure!(
+            total == self.len,
+            "pinned file byte length drifted on rehash: {}",
+            self.canonical.display()
+        );
+        self.verify_live()?;
+        Ok(hex::encode(hasher.finalize()))
+    }
 }
 
 pub(crate) struct OwnedDir {
@@ -502,13 +676,11 @@ pub(crate) struct OwnedDir {
 
 impl OwnedDir {
     pub(crate) fn open_existing_verified(path: &Path) -> Result<Self> {
-        check_ancestors_plain(path)?;
+        verify_directory_trust(path)?;
         let canonical = path
             .canonicalize()
             .with_context(|| format!("could not canonicalize {}", path.display()))?;
-        check_ancestors_plain(&canonical)?;
         let (handle, id) = open_pinned_dir(&canonical)?;
-        verify_directory_trust(&canonical)?;
         let out = Self {
             canonical,
             handle,
@@ -536,11 +708,6 @@ impl OwnedDir {
                 child_path.display()
             )
         })?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&child_path, std::fs::Permissions::from_mode(0o700))?;
-        }
         let child = Self::open_existing_verified(&child_path)?;
         ensure!(
             child.canonical.parent() == Some(parent.canonical.as_path())
@@ -564,6 +731,29 @@ impl OwnedDir {
         Ok(std::fs::read_dir(&self.canonical)?.next().is_none())
     }
 
+    pub(crate) fn verify_exact_children(&self, expected_names: &[&str]) -> Result<()> {
+        self.verify_live()?;
+        let mut actual = Vec::new();
+        for entry in std::fs::read_dir(&self.canonical)? {
+            let entry = entry?;
+            let name = entry.file_name().into_string().map_err(|_| {
+                anyhow::anyhow!("non-UTF-8 child entry inside {}", self.canonical.display())
+            })?;
+            actual.push(name);
+        }
+        actual.sort();
+        let mut expected: Vec<String> = expected_names.iter().map(|s| (*s).to_owned()).collect();
+        expected.sort();
+        ensure!(
+            actual == expected,
+            "directory {} children drifted: expected {:?}, got {:?}",
+            self.canonical.display(),
+            expected,
+            actual
+        );
+        Ok(())
+    }
+
     pub(crate) fn plain_dos_path(&self) -> Result<PathBuf> {
         let plain = strip_verbatim_prefix(&self.canonical)?;
         ensure!(
@@ -576,13 +766,12 @@ impl OwnedDir {
     }
 
     pub(crate) fn verify_live(&self) -> Result<()> {
-        check_ancestors_plain(&self.canonical)?;
+        verify_directory_trust(&self.canonical)?;
         ensure!(
             self.canonical.canonicalize()? == self.canonical,
             "directory canonical path changed: {}",
             self.canonical.display()
         );
-        verify_directory_trust(&self.canonical)?;
         let retained = query_pinned_dir(&self.handle, &self.canonical)?;
         ensure!(
             retained == self.id,
@@ -628,8 +817,8 @@ impl OwnedDir {
 }
 
 /// Atomically create a brand-new regular file inside a trusted, link-free
-/// parent directory (`create_new(true)` / `O_CREAT | O_EXCL`, mode `0600` on
-/// Unix). Refuses path traversal or overwriting any existing entry/link.
+/// parent directory (`create_new(true)`). Refuses path traversal or overwriting
+/// any existing entry or link.
 pub(crate) fn write_exclusive_new_file(path: &Path, bytes: &[u8]) -> Result<()> {
     ensure!(
         path.is_absolute(),
@@ -645,14 +834,9 @@ pub(crate) fn write_exclusive_new_file(path: &Path, bytes: &[u8]) -> Result<()> 
         .parent()
         .with_context(|| format!("output file has no parent directory: {}", path.display()))?;
     verify_directory_trust(parent)?;
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut file = opts
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
         .open(path)
         .with_context(|| format!("could not exclusively create {}", path.display()))?;
     file.write_all(bytes)?;
@@ -672,15 +856,11 @@ pub(crate) fn remove_children_no_reparse(dir: &Path, depth: usize) -> Result<()>
             "refusing symlink during cleanup: {}",
             path.display()
         );
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            ensure!(
-                meta.file_attributes() & (0x400 | 0x1000 | 0x40000 | 0x400000) == 0,
-                "refusing reparse point or placeholder during cleanup: {}",
-                path.display()
-            );
-        }
+        ensure!(
+            meta.file_attributes() & DISALLOWED_ATTRS == 0,
+            "refusing reparse point or placeholder during cleanup: {}",
+            path.display()
+        );
         if meta.is_dir() {
             remove_children_no_reparse(&path, depth + 1)?;
             std::fs::remove_dir(&path)?;
@@ -733,7 +913,7 @@ impl ExclusiveRunRoots {
             pg_tmp,
             pg_secrets,
         };
-        roots.verify_all_live()?;
+        roots.verify_all_pristine()?;
         Ok(roots)
     }
 
@@ -745,6 +925,25 @@ impl ExclusiveRunRoots {
         self.pg_log.verify_live()?;
         self.pg_tmp.verify_live()?;
         self.pg_secrets.verify_live()?;
+        Ok(())
+    }
+
+    /// Revalidate that every directory handle is live and trusted, no stray
+    /// entries were created inside `parent` or `pg`, and all five leaf roots
+    /// remain completely empty (called after creation and after `--list`).
+    pub(crate) fn verify_all_pristine(&self) -> Result<()> {
+        self.verify_all_live()?;
+        self.parent.verify_exact_children(&["engine", "pg"])?;
+        self.pg
+            .verify_exact_children(&["data", "log", "secrets", "tmp"])?;
+        ensure!(self.engine.is_empty()?, "engine root is no longer empty");
+        ensure!(self.pg_data.is_empty()?, "pg/data root is no longer empty");
+        ensure!(self.pg_log.is_empty()?, "pg/log root is no longer empty");
+        ensure!(self.pg_tmp.is_empty()?, "pg/tmp root is no longer empty");
+        ensure!(
+            self.pg_secrets.is_empty()?,
+            "pg/secrets root is no longer empty"
+        );
         Ok(())
     }
 
@@ -768,7 +967,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exclusive_run_roots_create_verify_and_remove_cleanly() {
+    fn exclusive_run_roots_create_verify_pristine_and_remove_cleanly() {
         let base = std::env::temp_dir().join(format!(
             "ot-sup-fs-unit-{}",
             hex::encode(rand::random::<[u8; 8]>())
@@ -777,17 +976,20 @@ mod tests {
         let run_id = format!("run-{}", hex::encode(rand::random::<[u8; 8]>()));
         let roots = ExclusiveRunRoots::create_under(&base, &run_id).unwrap();
         let run_path = roots.parent.canonical.clone();
-        assert!(roots.engine.is_empty().unwrap());
-        assert!(roots.pg_data.is_empty().unwrap());
+        assert!(roots.verify_all_pristine().is_ok());
 
         // Creating the exact same exclusive run_id again must fail closed.
         assert!(ExclusiveRunRoots::create_under(&base, &run_id).is_err());
 
-        // Write nested disposable files inside engine & pg_tmp, verify full cleanup.
+        // Stray file in pg_tmp breaks pristine check (e.g. after --list).
+        let stray = roots.pg_tmp.canonical.join("stray.tmp");
+        std::fs::write(&stray, b"stray").unwrap();
+        assert!(roots.verify_all_pristine().is_err());
+
+        // Nested disposable files inside engine & pg_tmp still clean cleanly.
         let nested = roots.engine.canonical.join("uploads").join("sub");
         std::fs::create_dir_all(&nested).unwrap();
         std::fs::write(nested.join("f.bin"), b"test").unwrap();
-        std::fs::write(roots.pg_tmp.canonical.join("t.tmp"), b"tmp").unwrap();
 
         roots.verify_and_cleanup().unwrap();
         assert!(!run_path.exists());
@@ -796,15 +998,48 @@ mod tests {
     }
 
     #[test]
+    fn pinned_file_blocks_write_and_delete_while_held_and_rehashes_cleanly() {
+        let base = std::env::temp_dir().join(format!(
+            "ot-sup-pin-unit-{}",
+            hex::encode(rand::random::<[u8; 8]>())
+        ));
+        std::fs::create_dir(&base).unwrap();
+        let file_path = base.join("sample.bin");
+        write_exclusive_new_file(&file_path, b"pinned-payload-bytes").unwrap();
+        // Existing file cannot be overwritten by write_exclusive_new_file.
+        assert!(write_exclusive_new_file(&file_path, b"overwrite").is_err());
+
+        let mut pinned = PinnedFile::open_and_hash_verified(&file_path, true).unwrap();
+        // While PinnedFile holds FILE_SHARE_READ only, write/delete must fail.
+        assert!(OpenOptions::new().write(true).open(&file_path).is_err());
+        assert!(std::fs::remove_file(&file_path).is_err());
+        // Read-only opens (like OS loader / probe) continue to succeed.
+        let (canon, id) = probe_regular_file_identity(&file_path).unwrap();
+        assert_eq!(canon, pinned.canonical);
+        assert_eq!(id, pinned.id());
+        let rehash = pinned.verify_live_and_rehash().unwrap();
+        assert_eq!(rehash, pinned.sha256);
+
+        drop(pinned);
+        std::fs::remove_file(&file_path).unwrap();
+        std::fs::remove_dir(&base).unwrap();
+    }
+
+    #[test]
     fn strip_verbatim_refuses_unc_paths() {
         assert!(strip_verbatim_prefix(Path::new(r"\\?\UNC\server\share\dir")).is_err());
-        let sample = if cfg!(windows) {
-            r"\\?\C:\Windows"
-        } else {
-            "/tmp"
-        };
-        let stripped = strip_verbatim_prefix(Path::new(sample)).unwrap();
+        let stripped = strip_verbatim_prefix(Path::new(r"\\?\C:\Windows")).unwrap();
         assert!(stripped.is_absolute());
         assert!(!stripped.to_string_lossy().starts_with(r"\\?\"));
+    }
+
+    #[test]
+    fn zeroize_clears_bytes_and_strings() {
+        let mut raw = [0xAAu8; 32];
+        zeroize_bytes(&mut raw);
+        assert_eq!(raw, [0u8; 32]);
+        let mut s = "secret-hex-value".to_owned();
+        zeroize_string(&mut s);
+        assert!(s.is_empty());
     }
 }

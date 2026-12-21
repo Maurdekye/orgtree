@@ -1,28 +1,27 @@
-//! Read-only integrity verification of the approved local pinned PostgreSQL
-//! 18.6-4 toolchain before any PG binary may execute.
+//! Read-only integrity verification and handle retention for the approved local
+//! pinned Windows x64 PostgreSQL 18.6-4 toolchain before any PG binary executes.
 //!
-//! Mirrors `tools/postgres-runtime-pin.json`, `tools/postgres-layout.mjs`, and
-//! `tools/p03/fetch-postgresql.ps1`. Never downloads anything, never consults
-//! PATH or ambient `PG*` / `ORGTREE_P03_PG_BIN` environment variables.
+//! Embeds `tools/postgres-runtime-pin.json` directly as the single source of
+//! archive pin metadata, mirrors `tools/postgres-layout.mjs` and
+//! `tools/p03/fetch-postgresql.ps1`, reads each manifest ONCE from a pinned
+//! read-only handle, and retains read-only `PinnedFile` handles (denying write
+//! and delete) plus `OwnedDir` handles (denying delete) across the entire
+//! 1,585-file closure for the lifetime of the supervisor. Never downloads
+//! anything and never consults `PATH` or ambient `PG*`/`ORGTREE_P03_PG_BIN`.
 
-use crate::fs_guard::{
-    check_ancestors_plain, hash_regular_file, plain_directory, plain_regular_file,
-    strip_verbatim_prefix,
-};
+use crate::fs_guard::{verify_directory_trust, OwnedDir, PinnedFile};
 use anyhow::{bail, ensure, Context, Result};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::ffi::OsString;
+use std::os::windows::fs::MetadataExt;
+use std::path::Path;
 
-pub(crate) const APPROVED_PG_VERSION: &str = "18.6-4";
-const APPROVED_ARCHIVE_URL: &str =
-    "https://get.enterprisedb.com/postgresql/postgresql-18.6-4-windows-x64-binaries.zip";
-const APPROVED_ARCHIVE_BYTES: u64 = 382_815_572;
-const APPROVED_ARCHIVE_SHA256: &str =
-    "1df55002afe95b945d934c078b13e82c1603fa546731e511d068aa983b4ead28";
+const EMBEDDED_PG_PIN_JSON: &str = include_str!("../../postgres-runtime-pin.json");
 const APPROVED_V2_SCHEMA: &str = "orgtree.postgres-runtime/v2";
+const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
+const DISALLOWED_ATTRS: u32 = 0x400 | 0x1000 | 0x40000 | 0x400000;
 
 // Exact SHA-256 of `artifacts/p03-postgresql/18.6-4.manifest.sha256` produced by
 // `tools/p03/fetch-postgresql.ps1` from the pinned 18.6-4 Windows x64 archive.
@@ -68,16 +67,59 @@ const REQUIRED_RELATIVE_FILES: &[&str] = &[
     "commandlinetools_3rd_party_licenses.txt",
 ];
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EmbeddedPgPin {
+    pub(crate) version: String,
+    pub(crate) url: String,
+    pub(crate) bytes: u64,
+    pub(crate) sha256: String,
+}
+
+pub(crate) fn embedded_pg_pin() -> Result<EmbeddedPgPin> {
+    let pin: EmbeddedPgPin = serde_json::from_str(EMBEDDED_PG_PIN_JSON)
+        .context("embedded tools/postgres-runtime-pin.json is invalid")?;
+    ensure!(
+        !pin.version.is_empty()
+            && pin.url.starts_with("https://")
+            && pin.bytes > 0
+            && is_lower_hex64(&pin.sha256),
+        "embedded tools/postgres-runtime-pin.json failed sanity validation"
+    );
+    Ok(pin)
+}
+
+/// Verified, handle-pinned PostgreSQL 18.6-4 closure. Retaining read-only
+/// handles (`FILE_SHARE_READ` only) on every file and non-deletable handles on
+/// every directory prevents post-verification tampering or directory swaps
+/// across every `initdb`, `postgres`, and `pg_ctl` launch.
 pub(crate) struct VerifiedPgToolchain {
     pub(crate) layout: &'static str,
-    pub(crate) version: &'static str,
+    pub(crate) version: String,
     pub(crate) manifest_sha256: String,
     pub(crate) closure_sha256: String,
     pub(crate) file_count: usize,
-    pub(crate) initdb: PathBuf,
-    pub(crate) postgres: PathBuf,
-    pub(crate) pg_ctl: PathBuf,
+    pub(crate) initdb: PinnedFile,
+    pub(crate) postgres: PinnedFile,
+    pub(crate) pg_ctl: PinnedFile,
+    pinned_manifest: PinnedFile,
+    pinned_dirs: Vec<OwnedDir>,
+    _pinned_other_files: Vec<PinnedFile>,
+}
+
+impl VerifiedPgToolchain {
+    /// Re-verify live directory handles, trust, manifest handle, and all three
+    /// pinned executable handles right before launching any PG child process.
+    pub(crate) fn verify_live_for_launch(&self) -> Result<()> {
+        for dir in &self.pinned_dirs {
+            dir.verify_live()?;
+        }
+        self.pinned_manifest.verify_live()?;
+        self.initdb.verify_live()?;
+        self.postgres.verify_live()?;
+        self.pg_ctl.verify_live()?;
+        Ok(())
+    }
 }
 
 pub(crate) fn closure_digest(records: &BTreeMap<String, (u64, String)>) -> String {
@@ -107,13 +149,23 @@ fn valid_relative_manifest_path(rel: &str) -> bool {
         .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
 }
 
-fn walk_plain_files(root: &Path, prefix: &str, out: &mut BTreeMap<String, PathBuf>) -> Result<()> {
-    plain_directory(root)?;
-    for entry in std::fs::read_dir(root)? {
+fn walk_and_pin_closure(
+    root: &Path,
+    prefix: &str,
+    pinned_dirs: &mut Vec<OwnedDir>,
+    files_out: &mut BTreeMap<String, (usize, OsString)>,
+) -> Result<()> {
+    let dir_guard = OwnedDir::open_existing_verified(root)?;
+    let canon = dir_guard.canonical.clone();
+    let dir_idx = pinned_dirs.len();
+    pinned_dirs.push(dir_guard);
+
+    for entry in std::fs::read_dir(&canon)? {
         let entry = entry?;
         let path = entry.path();
-        let name = entry
-            .file_name()
+        let raw_name = entry.file_name();
+        let name = raw_name
+            .clone()
             .into_string()
             .map_err(|_| anyhow::anyhow!("non-UTF-8 entry in PG payload: {}", path.display()))?;
         let rel = if prefix.is_empty() {
@@ -127,20 +179,16 @@ fn walk_plain_files(root: &Path, prefix: &str, out: &mut BTreeMap<String, PathBu
             "symlink refused in PG payload: {}",
             path.display()
         );
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            ensure!(
-                meta.file_attributes() & (0x400 | 0x1000 | 0x40000 | 0x400000) == 0,
-                "reparse point refused in PG payload: {}",
-                path.display()
-            );
-        }
+        ensure!(
+            meta.file_attributes() & DISALLOWED_ATTRS == 0,
+            "reparse point or placeholder refused in PG payload: {}",
+            path.display()
+        );
         if meta.is_dir() {
-            walk_plain_files(&path, &rel, out)?;
+            walk_and_pin_closure(&path, &rel, pinned_dirs, files_out)?;
         } else if meta.is_file() {
             ensure!(
-                out.insert(rel.clone(), path).is_none(),
+                files_out.insert(rel.clone(), (dir_idx, raw_name)).is_none(),
                 "duplicate file path in PG payload: {rel}"
             );
         } else {
@@ -151,28 +199,6 @@ fn walk_plain_files(root: &Path, prefix: &str, out: &mut BTreeMap<String, PathBu
         }
     }
     Ok(())
-}
-
-fn hash_file_bytes(path: &Path) -> Result<(u64, String)> {
-    let expected_len = plain_regular_file(path)?;
-    let mut f = File::open(path).with_context(|| format!("could not open {}", path.display()))?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    let mut total = 0u64;
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-        total = total.saturating_add(n as u64);
-    }
-    ensure!(
-        total == expected_len,
-        "PG payload file changed while hashing: {}",
-        path.display()
-    );
-    Ok((total, hex::encode(hasher.finalize())))
 }
 
 fn parse_p03_manifest(text: &str) -> Result<BTreeMap<String, (u64, String)>> {
@@ -221,7 +247,10 @@ fn parse_p03_manifest(text: &str) -> Result<BTreeMap<String, (u64, String)>> {
     Ok(records)
 }
 
-fn parse_v2_runtime_manifest(raw: &[u8]) -> Result<BTreeMap<String, (u64, String)>> {
+fn parse_v2_runtime_manifest(
+    raw: &[u8],
+    pin: &EmbeddedPgPin,
+) -> Result<BTreeMap<String, (u64, String)>> {
     let v: serde_json::Value =
         serde_json::from_slice(raw).context("postgres-runtime-manifest.json is not valid JSON")?;
     let obj = v
@@ -240,13 +269,12 @@ fn parse_v2_runtime_manifest(raw: &[u8]) -> Result<BTreeMap<String, (u64, String
         .and_then(serde_json::Value::as_object)
         .context("PostgreSQL runtime manifest missing archive object")?;
     ensure!(
-        archive.get("version").and_then(serde_json::Value::as_str) == Some(APPROVED_PG_VERSION)
-            && archive.get("url").and_then(serde_json::Value::as_str) == Some(APPROVED_ARCHIVE_URL)
-            && archive.get("bytes").and_then(serde_json::Value::as_u64)
-                == Some(APPROVED_ARCHIVE_BYTES)
+        archive.get("version").and_then(serde_json::Value::as_str) == Some(pin.version.as_str())
+            && archive.get("url").and_then(serde_json::Value::as_str) == Some(pin.url.as_str())
+            && archive.get("bytes").and_then(serde_json::Value::as_u64) == Some(pin.bytes)
             && archive.get("sha256").and_then(serde_json::Value::as_str)
-                == Some(APPROVED_ARCHIVE_SHA256),
-        "PostgreSQL runtime manifest archive does not match approved 18.6-4 pin"
+                == Some(pin.sha256.as_str()),
+        "PostgreSQL runtime manifest archive does not match embedded tools/postgres-runtime-pin.json"
     );
     let files = obj
         .get("files")
@@ -284,11 +312,20 @@ fn parse_v2_runtime_manifest(raw: &[u8]) -> Result<BTreeMap<String, (u64, String
     Ok(records)
 }
 
-fn verify_closure_against_records(
+struct VerifiedClosureHandles {
+    closure_sha256: String,
+    initdb: PinnedFile,
+    postgres: PinnedFile,
+    pg_ctl: PinnedFile,
+    pinned_dirs: Vec<OwnedDir>,
+    other_files: Vec<PinnedFile>,
+}
+
+fn verify_and_pin_closure_against_records(
     closure_dir: &Path,
     records: &BTreeMap<String, (u64, String)>,
     enforce_exact_18_6_4_pin: bool,
-) -> Result<String> {
+) -> Result<VerifiedClosureHandles> {
     for req in REQUIRED_RELATIVE_FILES {
         ensure!(
             records.contains_key(*req),
@@ -300,7 +337,7 @@ fn verify_closure_against_records(
         ensure!(
             records.len() == APPROVED_CLOSURE_FILE_COUNT
                 && digest == APPROVED_CLOSURE_DIGEST_SHA256,
-            "PostgreSQL closure digest mismatch (count={}, digest={digest}); expected approved 18.6-4 closure ({APPROVED_CLOSURE_FILE_COUNT} files, {APPROVED_CLOSURE_DIGEST_SHA256})",
+            "PostgreSQL closure digest mismatch (count={}, digest={digest}); expected approved 18.6-4 closure ({APPROVED_CLOSURE_FILE_COUNT} files)",
             records.len()
         );
         for (rel, exp_bytes, exp_sha) in PINNED_EXECUTABLES {
@@ -313,40 +350,67 @@ fn verify_closure_against_records(
             );
         }
     }
+
+    let mut pinned_dirs = Vec::new();
     let mut actual = BTreeMap::new();
-    walk_plain_files(closure_dir, "", &mut actual)?;
+    walk_and_pin_closure(closure_dir, "", &mut pinned_dirs, &mut actual)?;
     ensure!(
         actual.len() == records.len() && actual.keys().eq(records.keys()),
         "PostgreSQL directory file set differs from manifest ({} actual vs {} expected)",
         actual.len(),
         records.len()
     );
-    for (rel, path) in &actual {
+
+    let mut initdb: Option<PinnedFile> = None;
+    let mut postgres: Option<PinnedFile> = None;
+    let mut pg_ctl: Option<PinnedFile> = None;
+    let mut other_files = Vec::with_capacity(actual.len().saturating_sub(3));
+
+    for (rel, (dir_idx, raw_name)) in &actual {
         let (exp_bytes, exp_sha) = &records[rel];
-        let (got_bytes, got_sha) = hash_file_bytes(path)?;
+        let pinned = PinnedFile::open_in_verified_dir(&pinned_dirs[*dir_idx], raw_name)?;
         ensure!(
-            got_bytes == *exp_bytes && got_sha == *exp_sha,
+            pinned.len == *exp_bytes && pinned.sha256 == *exp_sha,
             "PostgreSQL payload integrity mismatch on {rel}"
         );
+        match rel.as_str() {
+            "bin/initdb.exe" => initdb = Some(pinned),
+            "bin/postgres.exe" => postgres = Some(pinned),
+            "bin/pg_ctl.exe" => pg_ctl = Some(pinned),
+            _ => other_files.push(pinned),
+        }
     }
-    Ok(digest)
+
+    let initdb = initdb.context("pinned bin/initdb.exe missing")?;
+    let postgres = postgres.context("pinned bin/postgres.exe missing")?;
+    let pg_ctl = pg_ctl.context("pinned bin/pg_ctl.exe missing")?;
+
+    // Re-check every pinned directory once all file handles are held so no file
+    // was inserted or renamed while walking.
+    for dir in &pinned_dirs {
+        dir.verify_live()?;
+    }
+
+    Ok(VerifiedClosureHandles {
+        closure_sha256: digest,
+        initdb,
+        postgres,
+        pg_ctl,
+        pinned_dirs,
+        other_files,
+    })
 }
 
-/// Verify that `pg_root` points to one of the two approved local pinned
+/// Verify and retain read-only handles for one of the two approved local pinned
 /// PostgreSQL 18.6-4 closures:
 /// - Layout A (`orgtree.postgres-runtime/v2`): `<pg_root>/postgres-runtime-manifest.json` + `<pg_root>/postgresql/`
 /// - Layout B (`p03-18.6-4`): `<pg_root>` = `.../18.6-4` beside `18.6-4.manifest.sha256`
 ///   (or `<pg_root>` = `.../p03-postgresql` containing `18.6-4/` + `18.6-4.manifest.sha256`).
 pub(crate) fn verify_pinned_pg_root(pg_root: &Path) -> Result<VerifiedPgToolchain> {
-    ensure!(
-        cfg!(windows),
-        "approved local pinned PostgreSQL 18.6-4 toolchain (tools/postgres-runtime-pin.json) is Windows x64 only"
-    );
-    check_ancestors_plain(pg_root)?;
-    let canonical_root = pg_root
-        .canonicalize()
-        .with_context(|| format!("could not canonicalize pg_root {}", pg_root.display()))?;
-    check_ancestors_plain(&canonical_root)?;
+    let pin = embedded_pg_pin()?;
+    verify_directory_trust(pg_root)?;
+    let root_guard = OwnedDir::open_existing_verified(pg_root)?;
+    let canonical_root = root_guard.canonical.clone();
 
     // Layout A: orgtree.postgres-runtime/v2
     let v2_manifest = canonical_root.join("postgres-runtime-manifest.json");
@@ -356,42 +420,51 @@ pub(crate) fn verify_pinned_pg_root(pg_root: &Path) -> Result<VerifiedPgToolchai
             v2_dir.is_dir(),
             "postgres-runtime-manifest.json present without postgresql/ directory"
         );
-        let (m_canon, _m_len, manifest_sha256) = hash_regular_file(&v2_manifest)?;
-        let raw = std::fs::read(&m_canon)?;
-        let records = parse_v2_runtime_manifest(&raw)?;
-        let closure_sha256 = verify_closure_against_records(&v2_dir, &records, true)?;
-        let bin = strip_verbatim_prefix(&v2_dir.canonicalize()?)?.join("bin");
-        return Ok(VerifiedPgToolchain {
+        let (pinned_manifest, raw) =
+            PinnedFile::open_read_bytes_and_hash(&v2_manifest, MAX_MANIFEST_BYTES)?;
+        let manifest_sha256 = pinned_manifest.sha256.clone();
+        let records = parse_v2_runtime_manifest(&raw, &pin)?;
+        let mut closure = verify_and_pin_closure_against_records(&v2_dir, &records, true)?;
+        closure.pinned_dirs.insert(0, root_guard);
+        let tc = VerifiedPgToolchain {
             layout: "orgtree.postgres-runtime/v2",
-            version: APPROVED_PG_VERSION,
+            version: pin.version,
             manifest_sha256,
-            closure_sha256,
+            closure_sha256: closure.closure_sha256,
             file_count: records.len(),
-            initdb: bin.join("initdb.exe"),
-            postgres: bin.join("postgres.exe"),
-            pg_ctl: bin.join("pg_ctl.exe"),
-        });
+            initdb: closure.initdb,
+            postgres: closure.postgres,
+            pg_ctl: closure.pg_ctl,
+            pinned_manifest,
+            pinned_dirs: closure.pinned_dirs,
+            _pinned_other_files: closure.other_files,
+        };
+        tc.verify_live_for_launch()?;
+        return Ok(tc);
     }
 
     // Layout B: artifacts/p03-postgresql/18.6-4 + 18.6-4.manifest.sha256
-    let (closure_dir, manifest_path) = if canonical_root.join("18.6-4.manifest.sha256").exists() {
+    let (closure_dir, manifest_path, extra_parent_guard) = if canonical_root
+        .join("18.6-4.manifest.sha256")
+        .exists()
+    {
         (
             canonical_root.join("18.6-4"),
             canonical_root.join("18.6-4.manifest.sha256"),
+            None,
         )
     } else if canonical_root.file_name().and_then(|n| n.to_str()) == Some("18.6-4") {
         let parent = canonical_root
             .parent()
             .context("18.6-4 directory has no parent")?;
-        (
-            canonical_root.clone(),
-            parent.join("18.6-4.manifest.sha256"),
-        )
+        let parent_guard = OwnedDir::open_existing_verified(parent)?;
+        let mpath = parent_guard.canonical.join("18.6-4.manifest.sha256");
+        (canonical_root.clone(), mpath, Some(parent_guard))
     } else {
         bail!(
-            "pg_root {} is neither an orgtree.postgres-runtime/v2 root nor an approved p03 18.6-4 closure",
-            canonical_root.display()
-        );
+                "pg_root {} is neither an orgtree.postgres-runtime/v2 root nor an approved p03 18.6-4 closure",
+                canonical_root.display()
+            );
     };
 
     ensure!(
@@ -399,25 +472,35 @@ pub(crate) fn verify_pinned_pg_root(pg_root: &Path) -> Result<VerifiedPgToolchai
         "approved p03 18.6-4 closure and 18.6-4.manifest.sha256 must both exist under {}",
         canonical_root.display()
     );
-    let (m_canon, _m_len, manifest_sha256) = hash_regular_file(&manifest_path)?;
+    let (pinned_manifest, raw) =
+        PinnedFile::open_read_bytes_and_hash(&manifest_path, MAX_MANIFEST_BYTES)?;
+    let manifest_sha256 = pinned_manifest.sha256.clone();
     ensure!(
         manifest_sha256 == APPROVED_P03_MANIFEST_SHA256,
         "18.6-4.manifest.sha256 hash mismatch: got {manifest_sha256}, expected {APPROVED_P03_MANIFEST_SHA256}"
     );
-    let text = std::fs::read_to_string(&m_canon)?;
+    let text = String::from_utf8(raw).context("18.6-4.manifest.sha256 is not valid UTF-8")?;
     let records = parse_p03_manifest(&text)?;
-    let closure_sha256 = verify_closure_against_records(&closure_dir, &records, true)?;
-    let bin = strip_verbatim_prefix(&closure_dir.canonicalize()?)?.join("bin");
-    Ok(VerifiedPgToolchain {
+    let mut closure = verify_and_pin_closure_against_records(&closure_dir, &records, true)?;
+    closure.pinned_dirs.insert(0, root_guard);
+    if let Some(pg) = extra_parent_guard {
+        closure.pinned_dirs.insert(0, pg);
+    }
+    let tc = VerifiedPgToolchain {
         layout: "p03-18.6-4",
-        version: APPROVED_PG_VERSION,
+        version: pin.version,
         manifest_sha256,
-        closure_sha256,
+        closure_sha256: closure.closure_sha256,
         file_count: records.len(),
-        initdb: bin.join("initdb.exe"),
-        postgres: bin.join("postgres.exe"),
-        pg_ctl: bin.join("pg_ctl.exe"),
-    })
+        initdb: closure.initdb,
+        postgres: closure.postgres,
+        pg_ctl: closure.pg_ctl,
+        pinned_manifest,
+        pinned_dirs: closure.pinned_dirs,
+        _pinned_other_files: closure.other_files,
+    };
+    tc.verify_live_for_launch()?;
+    Ok(tc)
 }
 
 #[cfg(test)]
@@ -425,14 +508,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn v2_manifest_parser_enforces_exact_18_6_4_pin_and_rejects_tampering() {
+    fn embedded_pg_pin_matches_repo_json() {
+        let pin = embedded_pg_pin().unwrap();
+        assert_eq!(pin.version, "18.6-4");
+        assert_eq!(pin.bytes, 382_815_572);
+        assert_eq!(
+            pin.sha256,
+            "1df55002afe95b945d934c078b13e82c1603fa546731e511d068aa983b4ead28"
+        );
+    }
+
+    #[test]
+    fn v2_manifest_parser_enforces_embedded_pin_and_rejects_tampering() {
+        let pin = embedded_pg_pin().unwrap();
         let good = serde_json::json!({
             "schema": APPROVED_V2_SCHEMA,
             "archive": {
-                "version": APPROVED_PG_VERSION,
-                "url": APPROVED_ARCHIVE_URL,
-                "bytes": APPROVED_ARCHIVE_BYTES,
-                "sha256": APPROVED_ARCHIVE_SHA256,
+                "version": pin.version,
+                "url": pin.url,
+                "bytes": pin.bytes,
+                "sha256": pin.sha256,
             },
             "files": {
                 "postgresql/bin/postgres.exe": {
@@ -441,11 +536,10 @@ mod tests {
                 }
             }
         });
-        let parsed = parse_v2_runtime_manifest(&serde_json::to_vec(&good).unwrap()).unwrap();
+        let parsed = parse_v2_runtime_manifest(&serde_json::to_vec(&good).unwrap(), &pin).unwrap();
         assert_eq!(parsed.len(), 1);
         assert!(parsed.contains_key("bin/postgres.exe"));
 
-        // Wrong schema, retired custodian, wrong archive hash, or path traversal refused.
         for mutate in [
             |v: &mut serde_json::Value| {
                 v["schema"] = serde_json::json!("orgtree.postgres-runtime/v1")
@@ -464,7 +558,7 @@ mod tests {
         ] {
             let mut bad = good.clone();
             mutate(&mut bad);
-            assert!(parse_v2_runtime_manifest(&serde_json::to_vec(&bad).unwrap()).is_err());
+            assert!(parse_v2_runtime_manifest(&serde_json::to_vec(&bad).unwrap(), &pin).is_err());
         }
     }
 
@@ -497,7 +591,7 @@ mod tests {
     }
 
     #[test]
-    fn closure_verification_detects_missing_extra_and_tampered_files() {
+    fn closure_verification_pins_handles_and_detects_missing_extra_and_tampered_files() {
         let base = std::env::temp_dir().join(format!(
             "ot-sup-pgpin-unit-{}",
             hex::encode(rand::random::<[u8; 8]>())
@@ -512,26 +606,33 @@ mod tests {
             let sha = hex::encode(Sha256::digest(content.as_bytes()));
             records.insert((*rel).to_owned(), (content.len() as u64, sha));
         }
-        // Matches with exact 18.6-4 closure pin disabled (synthetic files).
-        let synthetic_digest = verify_closure_against_records(&base, &records, false).unwrap();
-        assert!(is_lower_hex64(&synthetic_digest));
+        // Matches with exact 18.6-4 closure pin disabled (synthetic files), and
+        // retains read-only handles blocking modification while held.
+        let handles = verify_and_pin_closure_against_records(&base, &records, false).unwrap();
+        assert!(is_lower_hex64(&handles.closure_sha256));
+        assert!(std::fs::OpenOptions::new()
+            .write(true)
+            .open(base.join("bin/postgres.exe"))
+            .is_err());
+        drop(handles);
+
         // Fails when real 18.6-4 closure digest & exe hashes are enforced.
-        assert!(verify_closure_against_records(&base, &records, true).is_err());
+        assert!(verify_and_pin_closure_against_records(&base, &records, true).is_err());
 
         // Changing any manifest entry changes the closure digest deterministically.
         let mut altered = records.clone();
         altered.insert("bin/libpq.dll".to_owned(), (4096, "ff".repeat(32)));
-        assert_ne!(closure_digest(&altered), synthetic_digest);
+        assert_ne!(closure_digest(&altered), closure_digest(&records));
 
         // Extra unmanifested file fails closed.
         let extra = base.join("bin").join("rogue.dll");
         std::fs::write(&extra, b"rogue").unwrap();
-        assert!(verify_closure_against_records(&base, &records, false).is_err());
+        assert!(verify_and_pin_closure_against_records(&base, &records, false).is_err());
         std::fs::remove_file(&extra).unwrap();
 
         // Tampered byte fails closed.
         std::fs::write(base.join("bin/postgres.exe"), b"tampered-bytes!!").unwrap();
-        assert!(verify_closure_against_records(&base, &records, false).is_err());
+        assert!(verify_and_pin_closure_against_records(&base, &records, false).is_err());
 
         std::fs::remove_dir_all(&base).unwrap();
     }
