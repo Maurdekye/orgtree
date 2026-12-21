@@ -2217,6 +2217,43 @@ const listScale = (list: HTMLElement, box: DOMRect): number => {
   const h = list.offsetHeight, k = h > 0 ? box.height / h : 1
   return k > 0 && Math.abs(k - 1) >= 0.01 ? k : 1
 }
+/** ⚠ NO OLDER PAGE LANDS UNDER A HELD SCROLLBAR THUMB (USER 2026-12-19 m9f017a6b686f; docket
+ *  orgtree-desk-transcript-scrolling-up-past-the-lo). A thumb maps the pointer to an absolute place in the content:
+ *  when a page lands above the reader the feed puts their row back, and the very next move of the held thumb sets the
+ *  view from the pointer again, in content that has just grown by the page, so the view leaps into it (measured in
+ *  real Chromium, tests/desk-older-proof.mjs: 906 px at every page, while the wheel, a smooth scroll, a scaled desk
+ *  and event-driven refreshes stayed within 105 px). Nothing a page can write survives that move, so the desk asks
+ *  for no older page while the thumb is held and asks on its release. A press on the scroller ITSELF is its scrollbar
+ *  (the rows wrapper covers the rest; its padding, if pressed, only waits the same way). `onRelease` runs once per
+ *  press: on the button's release, a cancelled pointer, the window losing focus, or a move with no button down (an
+ *  engine that reports no release after a scrollbar drag). Returns the detach. */
+export function watchThumbHold(el: HTMLElement, held: { current: boolean }, onRelease: () => void): () => void {
+  const win = el.ownerDocument.defaultView ?? window
+  let end: (() => void) | null = null
+  const down = (e: MouseEvent) => {
+    if (held.current || e.target !== el || e.button !== 0 || (e as PointerEvent).pointerType === 'touch') return
+    held.current = true
+    const up = () => {
+      if (!end) return
+      end(); end = null
+      held.current = false
+      onRelease()
+    }
+    const move = (ev: PointerEvent) => { if (ev.pointerType !== 'touch' && ev.buttons === 0) up() }
+    win.addEventListener('pointerup', up, true); win.addEventListener('mouseup', up, true)
+    win.addEventListener('pointercancel', up, true); win.addEventListener('blur', up); win.addEventListener('pointermove', move, true)
+    end = () => {
+      win.removeEventListener('pointerup', up, true); win.removeEventListener('mouseup', up, true)
+      win.removeEventListener('pointercancel', up, true); win.removeEventListener('blur', up); win.removeEventListener('pointermove', move, true)
+    }
+  }
+  el.addEventListener('pointerdown', down); el.addEventListener('mousedown', down)
+  return () => {
+    el.removeEventListener('pointerdown', down); el.removeEventListener('mousedown', down)
+    end?.(); end = null
+    held.current = false
+  }
+}
 /** This transcript's row that holds `target` (a row itself, or anything inside one). A live wrapper stands for its
  *  first child, which is the row (FOLLOW_ROWS). */
 export function followRowOf(list: HTMLElement, target: Element): HTMLElement | null {
@@ -3209,11 +3246,17 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
   const calcPinRef = useRef(calcPin)
   calcPinRef.current = calcPin
   const roRef = useRef<ResizeObserver | null>(null)
+  // the scrollbar thumb is held: no older page is asked for until it is released (watchThumbHold)
+  const thumbHeld = useRef(false)
+  const thumbOff = useRef<(() => void) | null>(null)
   const attachScroller = useCallback((el: HTMLDivElement | null) => {
     roRef.current?.disconnect()
     roRef.current = null
+    thumbOff.current?.()
+    thumbOff.current = null
     scroller.current = el
     bindScroller(el)
+    if (el) thumbOff.current = watchThumbHold(el, thumbHeld, () => afterThumbRef.current())
     // no ResizeObserver (a pre-2020 browser): the layout effect below still
     // covers every React-driven change
     if (!el || typeof ResizeObserver === 'undefined') return
@@ -3279,13 +3322,25 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
     if (!el) return
     syncFollowing()
     scheduleCalcPin()
-    // a reader within a screen of the top: page in the previous window
+    pageNearTop(el)
+  }
+  /** a reader within a screen of the top: page in the previous window (not under a held scrollbar thumb) */
+  const pageNearTop = (el: HTMLElement) => {
+    if (thumbHeld.current) return
     if (feedState()?.mode === 'reading' && el.scrollTop < Math.min(240, el.clientHeight / 2) && hasOlder && !convo.olderError) loadOlder()
+  }
+  // the thumb let go: what its drag did not ask for is asked now, and the page lands under no held thumb
+  const afterThumbRef = useRef<() => void>(() => {})
+  afterThumbRef.current = () => {
+    const el = scroller.current
+    if (!el) return
+    pageNearTop(el)
+    fillViewportRef.current()
   }
   const fillViewportRef = useRef<() => void>(() => {})
   fillViewportRef.current = () => {
     const el = scroller.current
-    if (!historyVisible || !el || !hasOlder || loadingOlder || convo.olderError) return
+    if (!historyVisible || !el || !hasOlder || loadingOlder || convo.olderError || thumbHeld.current) return
     // O(1) fast path when the scroller already holds more than two viewports
     // plus status-bar headroom, avoiding per-row offsetHeight walks.
     if (el.clientHeight <= 0 || el.scrollHeight >= el.clientHeight * 2 + 64) return
