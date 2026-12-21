@@ -891,4 +891,22 @@ mod effort_tests {
         assert_eq!(antigravity_effort("pro", "persistent"), "high");
         assert_eq!(antigravity_effort("carbon", "persistent"), "high");
     }
+
+    /// USER 2026-12-21 ma6591d571ef9 "also we got claude and sonnet 5.6 out", m12f20cb0d38d "put those in an alpha
+    /// pronto": Opus 5.6 and Sonnet 5.6 are the latest Opus and Sonnet; 5.5 stays a version a seat may pin.
+    #[test]
+    fn opus_and_sonnet_5_6_are_latest_and_5_5_stays_pinnable() {
+        for (tier, latest, older) in [("opus", "claude-opus-5-6", "claude-opus-5-5"), ("sonnet", "claude-sonnet-5-6", "claude-sonnet-5-5")] {
+            let t = super::tier(tier).unwrap();
+            assert_eq!(t.model, latest, "{tier}: a seat on latest runs 5.6");
+            assert_eq!(t.versions.first(), Some(&("5.6", latest)), "{tier}: 5.6 leads the versions");
+            assert_eq!(model_for(tier, None), latest);
+            assert_eq!(version_choice(tier, &serde_json::json!("5.5")), Ok(Some("5.5".to_string())), "{tier}: 5.5 may be pinned");
+            assert_eq!(model_for(tier, Some("5.5")), older, "{tier}: a 5.5 pin keeps running 5.5");
+            assert_eq!(model_for(tier, Some("5.6")), latest);
+        }
+        // Haiku and Fable got no 5.6: unchanged
+        assert_eq!(super::tier("haiku").unwrap().model, "claude-haiku-5-5");
+        assert_eq!(super::tier("fable").unwrap().model, "claude-fable-5-2");
+    }
 }
