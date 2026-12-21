@@ -51,11 +51,16 @@ pub static TIERS: &[Tier] = &[
     Tier { tier: "mythos", provider: CLAUDE, seat: 8.0, model: "claude-mythos-5-2",
         versions: &[("5.2", "claude-mythos-5-2"), ("5.1", "claude-mythos-5-1"), ("5", "claude-mythos-5")], letter: "M",
         context: Some(1_000_000), live_effort: true, legacy: false, conditional: true, prices: None },
-    Tier { tier: "opus", provider: CLAUDE, seat: 4.0, model: "claude-opus-5-5",
-        versions: &[("5.5", "claude-opus-5-5"), ("5", "claude-opus-5"), ("4.8", "claude-opus-4-8")], letter: "O",
+    // Opus 5.6 and Sonnet 5.6 are the latest (USER 2026-12-21 ma6591d571ef9, m12f20cb0d38d). MEASURED 2026-12-21
+    // (Anthropic's model pages): ids claude-opus-5-6 / claude-sonnet-5-6, 1M context, adaptive thinking, default effort
+    // medium, prices equal to 5.5's ($4/$20, $2/$10), so seats and efforts stay. Both ids answered a one-word turn on
+    // claude-5 through Claude Code 2.1.330, which logs `unrecognized_model` and completes, as Sonnet 5.5 did on 2.1.13.
+    // Seats on latest move to 5.6 at their next start; 5.5 stays pinnable.
+    Tier { tier: "opus", provider: CLAUDE, seat: 4.0, model: "claude-opus-5-6",
+        versions: &[("5.6", "claude-opus-5-6"), ("5.5", "claude-opus-5-5"), ("5", "claude-opus-5"), ("4.8", "claude-opus-4-8")], letter: "O",
         context: Some(1_000_000), live_effort: true, legacy: false, conditional: false, prices: None },
-    Tier { tier: "sonnet", provider: CLAUDE, seat: 2.0, model: "claude-sonnet-5-5",
-        versions: &[("5.5", "claude-sonnet-5-5"), ("5", "claude-sonnet-5")], letter: "S",
+    Tier { tier: "sonnet", provider: CLAUDE, seat: 2.0, model: "claude-sonnet-5-6",
+        versions: &[("5.6", "claude-sonnet-5-6"), ("5.5", "claude-sonnet-5-5"), ("5", "claude-sonnet-5")], letter: "S",
         context: Some(1_000_000), live_effort: true, legacy: false, conditional: false, prices: None },
     Tier { tier: "haiku", provider: CLAUDE, seat: 0.5, model: "claude-haiku-5-5",
         versions: &[("5.5", "claude-haiku-5-5"), ("4.5", "claude-haiku-4-5")], letter: "H",

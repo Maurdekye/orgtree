@@ -2184,7 +2184,8 @@ mod conditional_tests {
     fn static_provider_tier_rows_include_catalog_display_names_and_versions() {
         let opus = super::tier_rows(super::catalog::CLAUDE, false).into_iter()
             .find(|row| row["tier"] == "opus").unwrap();
-        assert_eq!(opus["display_name"], "Claude Opus 5.5");
+        assert_eq!(opus["display_name"], "Claude Opus 5.6");
+        assert_eq!(opus["display_versions"]["5.5"], "Claude Opus 5.5");
         assert_eq!(opus["display_versions"]["5"], "Claude Opus 5");
 
         let sol = super::tier_rows(super::catalog::OPENAI, false).into_iter()
