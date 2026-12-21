@@ -717,7 +717,11 @@ export const setCatalogTiers = (catalog: CatalogPayload | null | undefined): voi
   replaceArray(ANTIGRAVITY_TIERS, google.map((t) => t.tier))
   replaceRecord(ANTIGRAVITY_TIER_LETTER, Object.fromEntries(google.map((t) => [t.tier, t.letter])))
   replaceRecord(ANTIGRAVITY_TIER_SEAT, Object.fromEntries(google.map((t) => [t.tier, t.seat])))
-  replaceArray(CONDITIONAL_ANTIGRAVITY_TIERS, google.filter((t) => t.conditional).map((t) => t.tier))
+  const condAgyRaw = google.filter((t) => t.conditional || Boolean(t.setting_gated)).map((t) => t.tier)
+  replaceArray(CONDITIONAL_ANTIGRAVITY_TIERS, [
+    ...SHIPPED_SNAPSHOT.CONDITIONAL_ANTIGRAVITY_TIERS.filter((t) => condAgyRaw.includes(t)),
+    ...condAgyRaw.filter((t) => !SHIPPED_SNAPSHOT.CONDITIONAL_ANTIGRAVITY_TIERS.includes(t)),
+  ])
 
   replaceArray(MUSE_TIERS, muse.map((t) => t.tier))
   replaceRecord(MUSE_TIER_LETTER, Object.fromEntries(muse.map((t) => [t.tier, t.letter])))
