@@ -12,7 +12,7 @@ mod lifecycle;
 mod outcomes;
 mod schema;
 
-const HUBS: [&str; 2] = [
+pub(super) const HUBS: [&str; 2] = [
     "95ab826a-1406-46a2-b5be-dfb138ae3d98",
     "2a7169e3-4577-4c22-b259-ce157f130718",
 ];
@@ -36,19 +36,19 @@ async fn withdrawal_pg() {
 }
 
 #[nolog]
-async fn checked(pool: &Pool) -> Result<Object> {
+pub(super) async fn checked(pool: &Pool) -> Result<Object> {
     Ok(timeout(Duration::from_secs(12), pool.get()).await??)
 }
 
 #[nolog]
-async fn pid(c: &Client) -> Result<i32> {
+pub(super) async fn pid(c: &Client) -> Result<i32> {
     Ok(c.query_one("SELECT pg_backend_pid()", &[])
         .await?
         .try_get(0)?)
 }
 
 #[nolog]
-async fn snapshot(c: &mut Client, org: Org) -> Result<Snapshot> {
+pub(super) async fn snapshot(c: &mut Client, org: Org) -> Result<Snapshot> {
     let tx = c.transaction().await?;
     let s = read_org_snapshot(&tx, org).await?;
     tx.rollback().await?;
@@ -58,7 +58,7 @@ async fn snapshot(c: &mut Client, org: Org) -> Result<Snapshot> {
 // One synthetic row per table. Compare every field, including unsent debt.
 // Trust integers never pass through this independent custody projection.
 #[nolog]
-async fn custody(c: &Client) -> Result<Vec<String>> {
+pub(super) async fn custody(c: &Client) -> Result<Vec<String>> {
     let mut rows = Vec::new();
     for table in [
         "net_received",
@@ -82,7 +82,11 @@ async fn custody(c: &Client) -> Result<Vec<String>> {
 }
 
 #[nolog]
-async fn prepare(observer: &mut Client, id: i64, hub: Uuid) -> Result<(Org, Org, Vec<String>)> {
+pub(super) async fn prepare(
+    observer: &mut Client,
+    id: i64,
+    hub: Uuid,
+) -> Result<(Org, Org, Vec<String>)> {
     let tx = observer.transaction().await?;
     let org = Org {
         id,
@@ -174,7 +178,11 @@ async fn insert_target(tx: &Transaction<'_>, org: Org, slot: &str, hub: Uuid) ->
 }
 
 #[nolog]
-async fn seed(c: &mut Client, org: Org, entries: &[(Uuid, &[&str])]) -> Result<Snapshot> {
+pub(super) async fn seed(
+    c: &mut Client,
+    org: Org,
+    entries: &[(Uuid, &[&str])],
+) -> Result<Snapshot> {
     let tx = c.transaction().await?;
     let empty = read_org_snapshot(&tx, org).await?;
     ensure!(!empty.trashed && empty.anchors.is_empty() && empty.targets.is_empty());
@@ -250,7 +258,7 @@ async fn seed(c: &mut Client, org: Org, entries: &[(Uuid, &[&str])]) -> Result<S
 // A known SQLSTATE is required. A timeout or a bad statement cannot count
 // as evidence for a projection constraint or a lock conflict.
 #[nolog]
-async fn rejects(
+pub(super) async fn rejects(
     tx: &Transaction<'_>,
     sql: &str,
     params: &[&(dyn ToSql + Sync)],

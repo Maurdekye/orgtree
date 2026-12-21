@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 use tokio_postgres::{Row, Transaction};
 use uuid::Uuid;
 
+mod denial;
+
 #[cfg(test)]
 mod tests;
 
