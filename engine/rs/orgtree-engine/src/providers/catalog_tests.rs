@@ -1,9 +1,31 @@
 use super::*;
 
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("orgtree-catalog-{tag}-{}", crate::util::random_hex(6)));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("orgtree-catalog-{tag}-{}", crate::util::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl std::ops::Deref for TempDir {
+    type Target = Path;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn temp_dir(tag: &str) -> TempDir {
+    TempDir::new(tag)
 }
 
 #[test]
@@ -406,8 +428,6 @@ fn atomic_validation_rejects_bad_config_with_explicit_diagnostics_and_falls_back
     assert!(loaded.tier("valid-tier").is_none(), "atomic fallback must not apply partial valid tiers");
     assert_eq!(loaded.tiers().len(), 24);
     assert!(loaded.resolve_launch_model("valid-tier", None).unwrap_err().contains("validation errors at startup"));
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -436,8 +456,6 @@ fn load_from_data_root_handles_absent_and_valid_overlay_files() {
     assert!(reloaded.diagnostics.is_empty());
     assert_eq!(reloaded.model_for("opus", None), "claude-opus-5-6");
     assert_eq!(reloaded.model_for("opus", Some("5.5")), "claude-opus-5-5");
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -445,6 +463,7 @@ fn engine_providers_payload_exposes_overlay_tiers_versions_and_live_conditional_
     let dir = temp_dir("engine-overlay");
     let overlay = serde_json::json!({
         "schema_version": 1,
+        "mode": "overlay",
         "tiers": [
             {
                 "tier": "opus",
@@ -459,9 +478,10 @@ fn engine_providers_payload_exposes_overlay_tiers_versions_and_live_conditional_
                 "display_family": "Gemini Xenon",
                 "group": "gemini",
                 "model": "gemini-5-xenon",
+                "versions": [{ "key": "5", "model": "gemini-5-xenon" }],
                 "color": "#55c2ff",
                 "context": 1000000,
-                "availability": { "mode": "provider_listed_exact" },
+                "availability": { "mode": "provider_listed", "match": "exact" },
                 "effort": { "source": "static", "levels": ["low", "medium", "high", "xhigh"] },
                 "pricing": { "input": 2.0, "cached_input": 0.2, "output": 12.0 }
             },
@@ -477,34 +497,103 @@ fn engine_providers_payload_exposes_overlay_tiers_versions_and_live_conditional_
     });
     std::fs::write(dir.join(CATALOG_FILE), overlay.to_string()).unwrap();
 
-    let engine = crate::engine::Engine::for_tests(dir.clone());
+    let engine = crate::engine::Engine::for_tests(dir.to_path_buf());
+    engine.providers.state.rcu(|cur| {
+        let mut st = crate::providers::State::clone(cur);
+        st.claude.installed = true;
+        st.claude.connected = true;
+        st.agy.installed = true;
+        st.agy.connected = true;
+        st.agy_signed_out = Some(false);
+        st
+    });
     assert_eq!(engine.catalog.source, CatalogSource::Overlay);
     assert!(crate::providers::fast_mode::supported(&engine.providers.state.load(), "opus", Some("5.6")));
-    assert_eq!(crate::providers::effort_names(&engine.providers.state.load(), "xenon").as_deref(),
-        Some(&["low".to_string(), "medium".to_string(), "high".to_string(), "xhigh".to_string()][..]));
+    assert_eq!(
+        crate::providers::effort_names(&engine.providers.state.load(), "xenon").as_deref(),
+        Some(&["low".to_string(), "medium".to_string(), "high".to_string(), "xhigh".to_string()][..]),
+    );
 
-    // Before Xenon is offered by the Antigravity CLI, Neon is active (not legacy).
+    // Before Xenon is offered by the Antigravity CLI, Neon is active (not legacy) and Xenon is absent from live Google tiers.
+    assert!(!crate::providers::agy_offered(&engine, "xenon"));
     let before = crate::providers::payload(&engine);
+    assert_eq!(before["catalog"]["schema_version"], json!(1));
     assert_eq!(before["catalog"]["valid"], true);
     assert_eq!(before["catalog"]["source"], "overlay");
     assert!(before["catalog"]["errors"].as_array().unwrap().is_empty());
+
     let tiers_before = before["catalog"]["tiers"].as_array().unwrap();
+    assert_eq!(tiers_before.len(), 25);
     let opus_before = tiers_before.iter().find(|t| t["tier"] == "opus").unwrap();
     assert_eq!(opus_before["model"], "claude-opus-5-6");
-    assert!(opus_before["versions"].as_array().unwrap().iter().any(|v| v["key"] == "5.6"));
-    assert!(tiers_before.iter().any(|t| t["tier"] == "xenon"));
+    assert_eq!(opus_before["allow_version_pin"], true);
+    assert_eq!(opus_before["versions"], json!(["5.6", "5.5", "5", "4.8"]));
+    assert_eq!(opus_before["color"], json!({ "hex": "#dcb0f5" }));
+
+    let xenon_before = tiers_before.iter().find(|t| t["tier"] == "xenon").unwrap();
+    assert_eq!(xenon_before["provider"], GOOGLE);
+    assert_eq!(xenon_before["group"], "gemini");
+    assert_eq!(xenon_before["seat"].as_f64(), Some(5.0));
+    assert_eq!(xenon_before["letter"], "X");
+    assert_eq!(xenon_before["display_family"], "Gemini Xenon");
+    assert_eq!(xenon_before["model"], "gemini-5-xenon");
+    assert_eq!(xenon_before["versions"], json!(["5"]));
+    assert_eq!(xenon_before["allow_version_pin"], true);
+    assert_eq!(xenon_before["conditional"], true);
+    assert_eq!(xenon_before["setting_gated"], false);
+    assert_eq!(xenon_before["color"], json!({ "hex": "#55c2ff" }));
+    assert_eq!(xenon_before["context"].as_i64(), Some(1_000_000));
+    assert_eq!(xenon_before["legacy"], "none");
+    assert_eq!(xenon_before["effective_legacy"], "none");
+
     let neon_before = tiers_before.iter().find(|t| t["tier"] == "neon").unwrap();
+    assert_eq!(neon_before["legacy"], "conditional");
     assert_eq!(neon_before["effective_legacy"], "none");
 
-    // Once the trusted CLI model list advertises Xenon, Neon flips to effective opt-in legacy live.
-    crate::providers::seed_agy_models_for_tests(&engine, vec!["gemini-5-xenon-high".into()]);
+    let providers_before = before["providers"].as_array().unwrap();
+    let claude_before = providers_before.iter().find(|p| p["id"] == CLAUDE).unwrap();
+    let opus_provider_row = claude_before["tiers"].as_array().unwrap().iter().find(|t| t["tier"] == "opus").unwrap();
+    assert_eq!(opus_provider_row["model"], "claude-opus-5-6");
+    assert_eq!(opus_provider_row["display_name"], "Claude Opus 5.6");
+    assert_eq!(opus_provider_row["display_versions"]["5.6"], "Claude Opus 5.6");
+    assert_eq!(opus_provider_row["display_versions"]["5.5"], "Claude Opus 5.5");
+    assert_eq!(opus_provider_row["fast_mode"], true);
+    assert_eq!(opus_provider_row["fast_mode_versions"]["5.6"], true);
+    assert_eq!(opus_provider_row["fast_mode_versions"]["5.5"], true);
+
+    let google_before = providers_before.iter().find(|p| p["id"] == GOOGLE).unwrap();
+    assert!(!google_before["tiers"].as_array().unwrap().iter().any(|t| t["tier"] == "xenon"));
+    assert!(google_before["preview_tiers"].as_array().unwrap().iter().any(|t| t.as_str() == Some("xenon")));
+
+    // Once the trusted CLI model list advertises Xenon, Google offers Xenon and Neon flips to effective opt-in legacy live.
+    crate::providers::seed_agy_models_for_tests(&engine, vec!["gemini-4-neon-high".into(), "gemini-5-xenon-high".into()]);
+    assert!(crate::providers::agy_offered(&engine, "xenon"));
     let after = crate::providers::payload(&engine);
     let tiers_after = after["catalog"]["tiers"].as_array().unwrap();
     let neon_after = tiers_after.iter().find(|t| t["tier"] == "neon").unwrap();
+    assert_eq!(neon_after["legacy"], "conditional");
     assert_eq!(neon_after["effective_legacy"], "opt_in");
-    assert_eq!(after["google"]["conditional_tiers"]["xenon"], true);
 
-    let _ = std::fs::remove_dir_all(&dir);
+    let google_after = after["providers"].as_array().unwrap().iter().find(|p| p["id"] == GOOGLE).unwrap();
+    let google_tiers_after = google_after["tiers"].as_array().unwrap();
+    let xenon_row = google_tiers_after.iter().find(|t| t["tier"] == "xenon").unwrap();
+    assert_eq!(xenon_row["provider"], GOOGLE);
+    assert_eq!(xenon_row["seat"].as_f64(), Some(5.0));
+    assert_eq!(xenon_row["letter"], "X");
+    assert_eq!(xenon_row["model"], "gemini-5-xenon");
+    assert_eq!(xenon_row["display_name"], "Gemini Xenon 5");
+    assert_eq!(xenon_row["display_versions"]["5"], "Gemini Xenon 5");
+    assert!(google_tiers_after.iter().any(|t| t["tier"] == "neon"));
+
+    // When the trusted CLI model list stops advertising Xenon, Xenon leaves Google tiers and Neon reverts to non-legacy.
+    crate::providers::seed_agy_models_for_tests(&engine, vec!["gemini-4-neon-high".into()]);
+    assert!(!crate::providers::agy_offered(&engine, "xenon"));
+    let reverted = crate::providers::payload(&engine);
+    let neon_reverted = reverted["catalog"]["tiers"].as_array().unwrap().iter().find(|t| t["tier"] == "neon").unwrap();
+    assert_eq!(neon_reverted["legacy"], "conditional");
+    assert_eq!(neon_reverted["effective_legacy"], "none");
+    let google_reverted = reverted["providers"].as_array().unwrap().iter().find(|p| p["id"] == GOOGLE).unwrap();
+    assert!(!google_reverted["tiers"].as_array().unwrap().iter().any(|t| t["tier"] == "xenon"));
 }
 
 #[test]
@@ -512,15 +601,23 @@ fn engine_providers_payload_surfaces_bad_catalog_diagnostics_and_preserves_shipp
     let dir = temp_dir("engine-invalid");
     std::fs::write(dir.join(CATALOG_FILE), r#"{ "schema_version": 1, "tiers": [{ "tier": "opus", "color": "not-a-color" }] }"#).unwrap();
 
-    let engine = crate::engine::Engine::for_tests(dir.clone());
+    let engine = crate::engine::Engine::for_tests(dir.to_path_buf());
     assert_eq!(engine.catalog.source, CatalogSource::ShippedFallback);
     let payload = crate::providers::payload(&engine);
     assert_eq!(payload["catalog"]["valid"], false);
     assert_eq!(payload["catalog"]["source"], "shipped_fallback");
+    assert!(payload["catalog"]["path"].as_str().unwrap_or("").ends_with(CATALOG_FILE));
     let errs = payload["catalog"]["errors"].as_array().unwrap();
     assert!(!errs.is_empty());
-    assert!(errs.iter().any(|e| e["message"].as_str().unwrap_or("").contains("invalid color")));
-    assert_eq!(payload["catalog"]["tiers"].as_array().unwrap().len(), 24);
-
-    let _ = std::fs::remove_dir_all(&dir);
+    assert!(errs.iter().any(|e| {
+        e["tier"] == "opus"
+            && e["path"].as_str().unwrap_or("").contains("color")
+            && e["message"].as_str().unwrap_or("").contains("invalid color")
+    }));
+    let tiers = payload["catalog"]["tiers"].as_array().unwrap();
+    assert_eq!(tiers.len(), 24);
+    let opus = tiers.iter().find(|t| t["tier"] == "opus").unwrap();
+    assert_eq!(opus["model"], "claude-opus-5-5");
+    assert_eq!(opus["versions"], json!(["5.5", "5", "4.8"]));
+    assert_eq!(opus["color"], json!({ "hex": "#dcb0f5" }));
 }
