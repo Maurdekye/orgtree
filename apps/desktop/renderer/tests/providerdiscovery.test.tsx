@@ -123,3 +123,36 @@ test('Settings displays the last discovery before its slow refresh completes', a
     assert.doesNotMatch(view.el.textContent!, /Showing the last result/)
   } finally { await view.unmount(); globalThis.fetch = old; clearProviderDiscovery() }
 })
+
+// GitHub #12 (@ticket:orgtree/github-12-opencode-harness-vllm-linux-deb-gets-n): with only OpenCode installed and
+// a vLLM server whose models it runs, Providers said "No supported harness was found" although agents run. A
+// language model server or OpenRouter route the engine reports runnable (a model offered on an installed harness;
+// a key with an installed harness) is a supported way to run agents; the warning names OpenCode when nothing runs.
+test('no-harness warning: an OpenCode route to a language model server or OpenRouter counts, the warning names OpenCode', async t => {
+  clearProviderDiscovery()
+  const old = globalThis.fetch
+  t.after(() => { globalThis.fetch = old; clearProviderDiscovery() })
+  const absent = ['claude', 'openai', 'google', 'muse'].map(id => ({ id, label: id, cli: id, tiers: [], hire_enabled: false,
+    status: { installed: false, connected: false } }))
+  const lms = (connected: boolean) => ({ id: 'langserver', label: 'Language model servers', cli: 'language model server',
+    hire_enabled: true, status: { installed: true, connected },
+    tiers: connected ? [{ tier: 'ls-vllm-qwen', provider: 'langserver', seat: 1, model: 'qwen', name: 'qwen · vLLM' }] : [] })
+  const router = { id: 'openrouter', label: 'OpenRouter', cli: 'openrouter', hire_enabled: true,
+    status: { installed: true, connected: true }, tiers: [{ tier: 'or-x', provider: 'openrouter', seat: 1, model: 'x', name: 'x' }] }
+  const warning = async (providers: unknown[]) => {
+    clearProviderDiscovery()
+    globalThis.fetch = async url => response(String(url) === '/api/providers' ? { providers }
+      : String(url).includes('/accounts') ? { accounts: [], aliases: {} } : {})
+    const view = await mountView(<AccountsPanel close={() => {}} toast={() => {}} />, el => el)
+    await inAct(async () => { await flush(10) })
+    const text = [...view.el.querySelectorAll('#app-settings-panel-providers .ask-warn')].map(el => el.textContent ?? '')
+      .find(s => /No supported harness/.test(s))
+    view.unmount()
+    return text
+  }
+  assert.equal(await warning([...absent, lms(true)]), undefined, 'OpenCode running a vLLM model is a supported harness')
+  assert.equal(await warning([...absent, router]), undefined, 'an OpenRouter key with an installed harness runs agents')
+  const none = await warning([...absent, lms(false)])
+  assert.ok(none, 'a server with no runnable model and no subscription harness still warns')
+  assert.match(none!, /OpenCode/, 'the warning names OpenCode with the subscription harnesses')
+})
