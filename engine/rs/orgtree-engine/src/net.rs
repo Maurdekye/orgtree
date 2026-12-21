@@ -1008,6 +1008,12 @@ fn short_error(e: &reqwest::Error) -> String {
     }
 }
 
+/// The organization's saved hub list changed: keys of hubs no longer on it are forgotten (`payload::live`).
+#[logged]
+pub(crate) async fn forget_removed_hub_keys(c: &impl tokio_postgres::GenericClient, org_id: i64) -> Result<()> {
+    payload::live::forget_removed(c, org_id).await
+}
+
 /// One long poll per hub address that has a registered member; a change in
 /// the members restarts it at once (a parked poll covers only the members it
 /// was opened with).
@@ -1088,6 +1094,7 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
         let sessions: Vec<_> = members.iter().map(|(p, h)| payload::capture(&engine, p, h, &addr)).collect();
         let epochs: Vec<_> = sessions.iter().map(|s| s.as_ref().map(|s| s.epoch)).collect();
         let sent_cancels = cancels::attach_poll(&engine, &members, &addr, &mut ask, &sent, asker.refused(), &epochs).await;
+        payload::live::attach_poll(&members, &sessions, &mut ask);
         // hub feeds (Mail hub 2.11.0): feed news for the members holding a subscription there, unless this hub
         // refused it lately
         let sent_feeds = if feeds_refused.is_some_and(|t| t.elapsed() < FEEDS_REFUSED_FOR) {
@@ -1252,8 +1259,7 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
                 if m["thread"].is_string() && !whole.contains(&p.org_id) {
                     continue;
                 }
-                if payload::marked(m) {
-                    let Some(scope) = session else { continue };
+                if let Some(scope) = session.as_ref().filter(|s| payload::live::verifiable(s, p, &data, m)) {
                     if members.iter().filter(|(peer, _)| peer.net_slug == p.net_slug).count() != 1 { continue; }
                     let result = tokio::select! {
                         _ = stop.cancelled() => return,

@@ -836,3 +836,174 @@ async fn late_lockdown_reserves_set_aside_for_the_winning_stage() {
     assert!(w.c.query_one("SELECT hub='h1' AND set_aside_at IS NOT NULL FROM ot.org_inbox WHERE org_id=$1 AND net_id=$2", &[&w.org,&mid]).await.unwrap().get::<_,bool>(0));
     assert!(w.front_rx.try_recv().is_err());
 }
+
+// ---------------------------------------------------------------- a hub's key on a live connection
+
+struct HubKey(ring::signature::Ed25519KeyPair, u64);
+
+#[nolog]
+impl HubKey {
+    fn new(seed: u8, version: u64) -> Self {
+        Self(ring::signature::Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap(), version)
+    }
+    fn b64(b: &[u8]) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)
+    }
+    fn public(&self) -> String {
+        use ring::signature::KeyPair;
+        Self::b64(self.0.public_key().as_ref())
+    }
+    fn wire(&self) -> Value {
+        json!({"version": self.1.to_string(), "public_key": self.public()})
+    }
+    /// `next` as this key endorses it.
+    fn endorses(&self, hub: &str, next: &HubKey) -> Value {
+        let mut w = next.wire();
+        let input = json!(["mailhub/rotation/v1", hub, self.1.to_string(), next.1.to_string(), next.public()]);
+        w["previous"] = json!(self.1.to_string());
+        w["endorsement"] = json!(Self::b64(self.0.sign(&canonical(input)).as_ref()));
+        w
+    }
+}
+
+#[nolog]
+fn health_of(hub: &str, keys: &[Value]) -> Value {
+    let last = keys.last().unwrap();
+    json!({"ok": true, "secure": false, "hub_id": hub, "max_message_bytes": 1_000_000,
+        "features": ["message_copies_v1", "route_facts_v1"], "route_keys": keys,
+        "route_key": {"version": last["version"], "public_key": last["public_key"]}})
+}
+
+#[nolog]
+async fn saved_keys(w: &World, instance: &str) -> Option<(Value, String)> {
+    let id: uuid::Uuid = instance.parse().unwrap();
+    w.c.query_opt("SELECT keys, accepted FROM ot.net_hub_keys WHERE org_id=$1 AND hub='h1' AND instance=$2", &[&w.org, &id])
+        .await
+        .unwrap()
+        .map(|r| (r.get(0), r.get(1)))
+}
+
+/// Coordinator decision 2026-12-21 m7d8731b3f91a: the key is remembered on the first connection, later keys need the
+/// old key's signature, and a refused key leaves the saved one alone and the hub on single-hub delivery.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_hubs_key_is_remembered_on_first_connection_and_changes_only_when_signed() {
+    let (w, h) = pair().await;
+    let (hub, addr) = (UUIDS[0], h[0].addr.as_str());
+    let observe = |health: Value| {
+        let (e, org) = (w.engine.clone(), w.org);
+        async move { payload::live::observe(&e, org, "h1", addr, &health, None).await }
+    };
+    let session = || payload::capture(&w.engine, &w.part, "h1", addr);
+    let (one, two, other) = (HubKey::new(1, 1), HubKey::new(2, 2), HubKey::new(3, 2));
+    // a hub that offers no copies opens nothing and saves nothing
+    let mut plain = health_of(hub, &[one.wire()]);
+    plain["features"] = json!(["cancel_send"]);
+    observe(plain.clone()).await;
+    assert!(session().is_none() && saved_keys(&w, hub).await.is_none());
+    // the first connection remembers the key and opens the session
+    observe(health_of(hub, &[one.wire()])).await;
+    let first = session().expect("a session opens on the first connection");
+    assert_eq!(saved_keys(&w, hub).await.unwrap(), (json!({"1": one.public()}), "first_use".into()));
+    // the same answer again keeps the session as it is
+    observe(health_of(hub, &[one.wire()])).await;
+    assert_eq!(session().unwrap().epoch, first.epoch);
+    // only for the hub that answered: the org's other hub has none
+    assert!(payload::capture(&w.engine, &w.part, "h2", &h[1].addr).is_none());
+    // the hub is told that this org shows a message once
+    let members = [(w.part.clone(), "h1".to_string())];
+    let mut ask = None;
+    payload::live::attach_poll(&members, &[session()], &mut ask);
+    assert_eq!(ask.unwrap()["receiver_dedup_v1"], json!({ (RECIPIENT_SLUG): true }));
+    let mut ask = None;
+    payload::live::attach_poll(&members, &[None], &mut ask);
+    assert!(ask.is_none(), "a hub without a session is polled as before");
+    // an unsigned change is refused: the saved key stays and the session closes
+    for bad in [vec![other.wire()], vec![one.wire(), { let mut x = other.wire(); x["previous"] = json!("1"); x["endorsement"] = json!(HubKey::b64(&[0; 64])); x }], vec![HubKey::new(9, 1).wire()]] {
+        observe(health_of(hub, &bad)).await;
+        assert!(session().is_none(), "{bad:?}");
+        assert_eq!(saved_keys(&w, hub).await.unwrap().0, json!({"1": one.public()}));
+    }
+    // the hub with its own key again is taken back, and a change that key signed is accepted and saved
+    observe(health_of(hub, &[one.wire()])).await;
+    assert!(session().is_some());
+    observe(health_of(hub, &[one.wire(), one.endorses(hub, &two)])).await;
+    assert!(session().is_some());
+    assert_eq!(saved_keys(&w, hub).await.unwrap().0, json!({"1": one.public(), "2": two.public()}));
+    // going back to the old key alone is no longer accepted
+    observe(health_of(hub, &[one.wire()])).await;
+    assert!(session().is_none());
+    assert_eq!(saved_keys(&w, hub).await.unwrap().0, json!({"1": one.public(), "2": two.public()}));
+    // an answer that names another instance than the connection's opens nothing
+    observe(health_of(UUIDS[1], &[one.wire()])).await;
+    assert!(session().is_none() && saved_keys(&w, UUIDS[1]).await.is_none());
+    // the hub turned the feature off
+    observe(health_of(hub, &[one.wire(), one.endorses(hub, &two)])).await;
+    assert!(session().is_some());
+    observe(plain).await;
+    assert!(session().is_none());
+    // taken off the org's list, its key is forgotten; what is still on it stays
+    w.c.execute("UPDATE ot.orgs SET net = net || '{\"hubs\":[{\"id\":\"h1\"},{\"id\":\"h2\"}]}' WHERE id=$1", &[&w.org]).await.unwrap();
+    forget_removed_hub_keys(&w.c, w.org).await.unwrap();
+    assert!(saved_keys(&w, hub).await.is_some());
+    w.c.execute("UPDATE ot.orgs SET net = net || '{\"hubs\":[{\"id\":\"h2\"}]}' WHERE id=$1", &[&w.org]).await.unwrap();
+    forget_removed_hub_keys(&w.c, w.org).await.unwrap();
+    assert!(saved_keys(&w, hub).await.is_none());
+    observe(health_of(hub, &[other.wire()])).await;
+    assert!(session().is_some(), "added again, the hub starts with the key it has now");
+}
+
+/// Mail keeps flowing: a signed copy whose hub has no session is ordinary mail of that hub, once, and a copy whose
+/// proof does not hold up never enters the verified path.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_copy_without_a_session_or_with_a_bad_proof_is_ordinary_mail_once() {
+    let (w, h) = pair().await;
+    let (hub, key) = (UUIDS[0], HubKey::new(1, 1));
+    payload::live::observe(&w.engine, w.org, "h1", &h[0].addr, &health_of(hub, &[key.wire()]), None).await;
+    let session = payload::capture(&w.engine, &w.part, "h1", &h[0].addr).unwrap();
+    let wire: Value = serde_json::from_str(include_str!("routing-wire-v1.json")).unwrap();
+    let (sender, recipient) = (wire["viewer"].as_str().unwrap(), receiver::owner(&w.part));
+    let poll = json!({"roster": [{"slug": SENDER_SLUG, "picture_owner": sender}, {"slug": RECIPIENT_SLUG, "picture_owner": recipient}]});
+    w.engine.net.rosters.pin().insert(h[0].addr.clone(), Arc::new(poll["roster"].as_array().unwrap().clone()));
+    let copy = |mid: &str| {
+        let mut m = message(mid);
+        let digest = sha(&canonical(json!(["mailhub/content/v1", sender, recipient, "main", mid, m["kind"], m["sent_at"], null, m["reply_to"], m["meta"],
+            sha(m["body"].as_str().unwrap().as_bytes()), []])));
+        let at = "2026-12-21T00:00:00.000Z";
+        let signed = json!(["mailhub/fact/v1", hub, "Public", mid, sender, recipient, digest, at, "1"]);
+        m["attachments"] = json!([]);
+        m["conversation"] = json!("main");
+        m["content_digest"] = json!(digest);
+        m["received_at"] = json!(at);
+        m["route_facts"] = json!({"generation": "1", "settled": false, "facts": [{"hub_id": hub, "name": "Public", "id": mid, "from_owner": sender,
+            "to_owner": recipient, "content_digest": digest, "accepted_at": at, "key_version": "1", "signature": HubKey::b64(key.0.sign(&canonical(signed)).as_ref())}]});
+        m
+    };
+    // POSITIVE CONTROL: a good copy takes the verified path and becomes one entry with a holder
+    let good = copy("good");
+    assert!(payload::live::verifiable(&session, &w.part, &poll, &good));
+    assert_eq!(payload::receive(&w.engine, &w.part, &session, &poll, &good).await.unwrap().as_deref(), Some("good"));
+    publish(&w).await;
+    assert_eq!(count(&w, "good").await, (1, 1));
+    // the same message through a hub without a session adds nothing
+    assert_eq!(deliver_inbound(&w.engine, &w.part, "h2", &h[1].addr, &good).await.unwrap().as_deref(), Some("good"));
+    assert_eq!(count(&w, "good").await, (1, 1));
+    // a proof that does not hold up: ordinary mail, delivered once
+    let mut bad = copy("bad");
+    bad["route_facts"]["facts"][0]["signature"] = json!(HubKey::b64(&[0; 64]));
+    assert!(!payload::live::verifiable(&session, &w.part, &poll, &bad));
+    for _ in 0..2 {
+        assert_eq!(deliver_inbound(&w.engine, &w.part, "h1", &h[0].addr, &bad).await.unwrap().as_deref(), Some("bad"));
+    }
+    assert_eq!(count(&w, "bad").await, (1, 1));
+    // a verified copy that comes after it adds nothing either
+    assert_eq!(payload::receive(&w.engine, &w.part, &session, &poll, &copy("bad")).await.unwrap().as_deref(), Some("bad"));
+    publish(&w).await;
+    assert_eq!(count(&w, "bad").await, (1, 1));
+    // unmarked mail never takes the verified path
+    assert!(!payload::live::verifiable(&session, &w.part, &poll, &message("plain")));
+}

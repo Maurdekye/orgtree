@@ -1,0 +1,135 @@
+//! Live sessions. A hub's signing key is remembered the first time this
+//! organization is connected to that hub instance (coordinator decision
+//! 2026-12-21 m7d8731b3f91a, on multi-hub-routing-r4 section 6: the key is
+//! advertised on authenticated health and pinned per known instance).
+//!
+//! - The key comes only from the hub's own `/healthz` answer on a connection
+//!   the organization is registered on. A message, a receipt or another hub
+//!   never supplies one.
+//! - A later key needs the remembered key's endorsement (`Keys::negotiated`).
+//!   Anything else leaves the remembered key as it is and closes the session:
+//!   that hub's mail then arrives as ordinary single-hub mail (`verifiable`).
+//! - Removing the hub from the organization forgets its keys (`forget_removed`).
+use super::*;
+
+/// The most one copy may hold here, whatever its hub allows.
+const CEILING: u64 = (1 << 53) - 1;
+
+/// A hub's health answer, read with `credential` on this connection. Called
+/// after its features and instance are published (`presence`).
+#[nolog]
+pub(in crate::net) async fn observe(
+    e: &Engine,
+    org: i64,
+    hub: &str,
+    address: &str,
+    health: &Value,
+    credential: Option<[u8; 32]>,
+) {
+    let slot = (org, hub.to_owned());
+    let offered = ["message_copies_v1", "route_facts_v1"]
+        .iter()
+        .all(|f| health["features"].as_array().is_some_and(|l| l.iter().any(|v| v == f)));
+    if !offered {
+        e.net.payload.sessions.pin().remove(&slot);
+        return;
+    }
+    let part = e.net.parts.load().iter().find(|p| p.org_id == org).cloned();
+    let Some(p) = part else { return };
+    // The answer belongs to the credential it was asked with.
+    if credential != e.net.tokens.token_fingerprint(e, address) || e.net.tokens.is_held(address) {
+        return;
+    }
+    match bind(e, &p, hub, address, health, credential).await {
+        Ok(()) => {}
+        Err(error) => {
+            e.net.payload.sessions.pin().remove(&slot);
+            tracing::warn!(org = %p.slug, hub = %address, error = %format!("{error:#}"),
+                "this hub's signing key was not accepted; its mail is taken as single-hub mail");
+        }
+    }
+}
+
+#[nolog]
+async fn bind(e: &Engine, p: &Part, hub: &str, address: &str, health: &Value, credential: Option<[u8; 32]>) -> Result<()> {
+    let id = text(health, "hub_id")?;
+    let instance = uuid::Uuid::parse_str(id)?;
+    ensure!(!instance.is_nil() && instance.to_string() == id, "bad hub id");
+    ensure!(receiver::active(e, p, hub, address, instance), "not connected to this hub instance");
+    let client = e.db.get().await?;
+    let saved: Option<Value> = client
+        .query_opt("SELECT keys FROM ot.net_hub_keys WHERE org_id=$1 AND hub=$2 AND instance=$3", &[&p.org_id, &hub, &instance])
+        .await?
+        .map(|r| r.get(0));
+    let known = match &saved {
+        Some(keys) => trust::Keys::restore(instance, keys)?,
+        None => trust::Keys::first(instance, &health["route_key"])?,
+    };
+    let (keys, limit) = known.negotiated(health, credential, CEILING)?;
+    let now = keys.stored();
+    if saved.as_ref() != Some(&now) {
+        // Two reads may race: never drop or replace a key already saved.
+        let wrote = client
+            .execute(
+                "INSERT INTO ot.net_hub_keys AS k (org_id,hub,instance,keys,accepted) VALUES ($1,$2,$3,$4,'first_use')
+                 ON CONFLICT (org_id,hub,instance) DO UPDATE SET keys=EXCLUDED.keys, changed_at=now()
+                 WHERE EXCLUDED.keys @> k.keys",
+                &[&p.org_id, &hub, &instance, &now],
+            )
+            .await?;
+        ensure!(wrote == 1, "another key was saved for this hub");
+    }
+    ensure!(receiver::active(e, p, hub, address, instance), "the hub connection changed");
+    let session = Session {
+        epoch: uuid::Uuid::new_v4(),
+        org: p.org_id,
+        hub: hub.into(),
+        address: address.into(),
+        recipient: receiver::owner(p),
+        keys,
+        credential,
+        limit,
+    };
+    // An unchanged session keeps its epoch: cancel cursors and holders are bound to it.
+    if capture(e, p, hub, address).is_some_and(|old| old.keys == session.keys && old.limit == session.limit) {
+        return Ok(());
+    }
+    e.net.payload.sessions.pin().insert((p.org_id, hub.to_owned()), Arc::new(session));
+    Ok(())
+}
+
+/// May this message go through the verified path? When its proof does not hold
+/// up (or its hub has no session at all) it is ordinary mail of the hub that delivered
+/// it, which the message ID still keeps to one entry.
+#[nolog]
+pub(in crate::net) fn verifiable(s: &Session, p: &Part, poll: &Value, m: &Value) -> bool {
+    marked(m)
+        && poll["roster"]
+            .as_array()
+            .is_some_and(|roster| envelope::inspect(&s.keys, s.limit, &p.net_slug, &s.recipient, roster, m).is_ok())
+}
+
+/// Tell each hub with a session that this organization shows a message once,
+/// whichever hubs bring it (`receiver_dedup_v1`, multi-hub-v1 section 2).
+#[nolog]
+pub(in crate::net) fn attach_poll(members: &[(Part, String)], sessions: &[Option<Arc<Session>>], ask: &mut Option<Value>) {
+    let safe: serde_json::Map<String, Value> =
+        members.iter().zip(sessions).filter(|(_, s)| s.is_some()).map(|((p, _), _)| (p.net_slug.clone(), json!(true))).collect();
+    if !safe.is_empty() {
+        ask.get_or_insert_with(|| json!({}))["receiver_dedup_v1"] = Value::Object(safe);
+    }
+}
+
+/// The organization's hub list was saved: a hub that is not in it any more is
+/// forgotten, so adding it again starts with the key it has then.
+#[nolog]
+pub(in crate::net) async fn forget_removed(c: &impl tokio_postgres::GenericClient, org: i64) -> Result<()> {
+    c.execute(
+        "DELETE FROM ot.net_hub_keys k USING ot.orgs o WHERE o.id=$1 AND k.org_id=$1
+          AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(o.net->'hubs')='array' THEN o.net->'hubs' ELSE '[]' END) h
+                           WHERE h->>'id' = k.hub)",
+        &[&org],
+    )
+    .await?;
+    Ok(())
+}

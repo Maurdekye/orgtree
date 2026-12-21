@@ -1,5 +1,5 @@
-//! Private receiver adapter. No live enrollment, capability advertisement
-//! or sender. Neither a health key nor a poll can populate the session map.
+//! Verified copies of one message through several mail hubs. `live` opens a
+//! session with a hub that offers them; a poll can never do so.
 use super::*;
 use anyhow::{ensure, Context};
 use orgtree_mailhub_routing::wire::{canonical, parse_unique, sha256};
@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 mod bytes;
 mod envelope;
+pub(super) mod live;
 #[cfg(test)]
 mod tests;
 mod trust;

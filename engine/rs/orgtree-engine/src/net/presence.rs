@@ -542,9 +542,10 @@ pub(crate) async fn hub_features_known(engine: &Engine, org_id: i64, hub_id: &st
             return cached.map(|c| c.features);
         }
         let asked_ms = chrono::Utc::now().timestamp_millis();
+        let token = engine.net.tokens.token_fingerprint(engine, addr);
         let health = super::transport::healthz_for(engine, addr, FEATURES_TIMEOUT).await;
         let answered_ms = chrono::Utc::now().timestamp_millis();
-        let (read, read_version, read_hub_id) = match health {
+        let (read, read_version, read_hub_id) = match &health {
             Some(health) => {
                 if let Some((off, true)) = super::record_clock_offset(engine, addr, health["now"].as_i64(), (asked_ms + answered_ms) / 2) {
                     if let Ok(c) = engine.db.get().await {
@@ -552,7 +553,7 @@ pub(crate) async fn hub_features_known(engine: &Engine, org_id: i64, hub_id: &st
                     }
                 }
                 let ver = health["version"].as_str().filter(|v| !v.is_empty()).map(str::to_string);
-                (Some(features_of(&health)), ver, hub_id_of(&health))
+                (Some(features_of(health)), ver, hub_id_of(health))
             }
             None => (None, None, None),
         };
@@ -577,6 +578,10 @@ pub(crate) async fn hub_features_known(engine: &Engine, org_id: i64, hub_id: &st
                 return None;
             }
             PublishOutcome::Published { known, news } => {
+                // the hub's signing key, for copies of one message through several hubs
+                if let Some(health) = &health {
+                    super::payload::live::observe(engine, org_id, hub_id, addr, health, token).await;
+                }
                 // the feed's hub rows carry them (`net::block`): the desktop reads again when they are first known or have
                 // changed, and hears nothing of a refresh that says the same
                 if news {

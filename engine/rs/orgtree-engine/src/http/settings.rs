@@ -499,6 +499,8 @@ pub async fn save_org(State(e): State<Arc<Engine>>, Path(slug): Path<String>, Js
         client
             .execute("UPDATE ot.orgs SET net = net || $2 WHERE id = $1", &[&o.id, &Value::Object(net)])
             .await?;
+        // a hub taken off the list is forgotten, its signing key too
+        crate::net::forget_removed_hub_keys(&*client, o.id).await?;
         crate::net::kick(&e);
     }
     client

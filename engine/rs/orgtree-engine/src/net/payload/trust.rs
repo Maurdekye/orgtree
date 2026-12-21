@@ -34,6 +34,7 @@ fn verify(key: &[u8; 32], message: Value, signature: &str) -> Result<()> {
         .map_err(|_| anyhow::anyhow!("signature did not verify"))
 }
 
+#[derive(PartialEq, Eq)]
 pub(super) struct Keys {
     pub instance: uuid::Uuid,
     trusted: BTreeMap<u64, [u8; 32]>,
@@ -41,7 +42,32 @@ pub(super) struct Keys {
 
 #[nolog]
 impl Keys {
-    // No production enrollment path. The caller owns the independent pin,
+    /// The key a hub advertises when this organization first connects to that
+    /// instance (`live`): the one place a health answer starts trust.
+    pub(super) fn first(instance: uuid::Uuid, current: &Value) -> Result<Self> {
+        Ok(Self {
+            instance,
+            trusted: BTreeMap::from([(decimal(&current["version"])?, decode_fixed(text(current, "public_key")?)?)]),
+        })
+    }
+
+    /// The remembered keys, `{version: public key}`.
+    pub(super) fn restore(instance: uuid::Uuid, saved: &Value) -> Result<Self> {
+        let trusted = saved
+            .as_object()
+            .context("no saved keys")?
+            .iter()
+            .map(|(v, k)| Ok((decimal(&json!(v))?, decode_fixed(k.as_str().context("bad saved key")?)?)))
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        ensure!(!trusted.is_empty(), "no saved keys");
+        Ok(Self { instance, trusted })
+    }
+
+    pub(super) fn stored(&self) -> Value {
+        self.trusted.iter().map(|(v, k)| (v.to_string(), json!(URL_SAFE_NO_PAD.encode(k)))).collect::<serde_json::Map<_, _>>().into()
+    }
+
+    // For the offline controls. The caller owns the independent pin,
     // its historical confirmations and the high-water mark across sessions.
     #[cfg(test)]
     pub(super) fn pinned(pin: &Value) -> Result<Self> {
@@ -68,7 +94,6 @@ impl Keys {
         })
     }
 
-    #[cfg(test)]
     pub(super) fn negotiated(
         mut self,
         health: &Value,
