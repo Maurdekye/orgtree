@@ -40,6 +40,8 @@ pub mod tree;
 pub mod usermcp;
 pub mod viewer;
 #[cfg(test)]
+pub(crate) mod receiver_verification;
+#[cfg(test)]
 pub(crate) mod viewer_tests;
 
 use std::sync::Arc;
@@ -468,6 +470,8 @@ pub fn local_origin(engine: &Engine) -> crate::caller::Origin {
 
 /// Bodies the log never holds: private template traffic, uploads, downloads, UI, sockets.
 fn quiet_body(path: &str, headers: &axum::http::HeaderMap) -> bool {
+    #[cfg(test)]
+    if receiver_verification::private(path) { return true; }
     !path.starts_with("/api/")
         || private_apps_path(path)
         // A newly created client secret is shown once; omit bodies even on
@@ -594,7 +598,10 @@ async fn guarded(engine: Arc<Engine>, req: Request, next: Next) -> Response {
     let remote = if door { crate::remote::relay::Decision::Local } else { crate::remote::relay::decide(&engine, &path, req.headers()) };
     let remote_window = if door { None } else { crate::remote::relay::window(&engine, req.headers()) };
     let quiet = quiet_body(&path, req.headers()) || remote.is_relay();
-    let headers: Option<serde_json::Map<String, serde_json::Value>> = crate::trace::verbose().then(|| {
+    let verbose_headers = crate::trace::verbose();
+    #[cfg(test)]
+    let verbose_headers = log_headers(&path, verbose_headers);
+    let headers: Option<serde_json::Map<String, serde_json::Value>> = verbose_headers.then(|| {
         req.headers()
             .iter()
             // The desktop/standalone token never reaches the log, verbose or not.
@@ -704,7 +711,15 @@ async fn guarded(engine: Arc<Engine>, req: Request, next: Next) -> Response {
     Response::from_parts(parts, axum::body::Body::from(bytes))
 }
 
+#[cfg(test)]
+#[nolog]
+fn log_headers(path: &str, verbose: bool) -> bool {
+    verbose && !receiver_verification::private(path)
+}
+
 fn request_target_for_log(path: &str, uri: &axum::http::Uri, verbose: bool) -> String {
+    #[cfg(test)]
+    if receiver_verification::private(path) { return "[receiver verification]".to_string(); }
     if path == "/api/markdown-image" || private_apps_path(path) {
         // Query values contain local paths or full remote image URLs.
         path.to_string()

@@ -5,6 +5,11 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use ring::signature::{UnparsedPublicKey, ED25519};
 use std::collections::BTreeMap;
 
+// No route, session installation or key store. Exercise the local comparison
+// protocol separately from the fixture binder and the ordinary receiver.
+#[cfg(test)]
+mod enrollment;
+
 #[nolog]
 fn decode_fixed<const N: usize>(s: &str) -> Result<[u8; N]> {
     ensure!(s.len() == (N * 8).div_ceil(6), "bad encoded length");
