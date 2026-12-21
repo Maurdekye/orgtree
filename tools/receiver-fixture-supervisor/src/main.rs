@@ -1,7 +1,8 @@
-//! Smallest separate Windows test-only supervisor for the two guarded ignored
-//! Orgtree engine receiver DB fixtures on frozen `b88ad1c`:
+//! Windows test-only supervisor. The original `all` selection stays limited to
+//! the two guarded ignored Orgtree engine receiver DB fixtures:
 //!   1. `attachment_fails_closed_and_surviving_holder_uses_own_locator`
 //!   2. `review_delayed_cancel_reply_keeps_poll_identity`
+//! Storage withdrawal requires its own explicit `--case withdrawal_pg`.
 //!
 //! Each invocation pins the approved local Windows x64 PostgreSQL 18.6-4
 //! closure and target test binary with read-only handles (denying write/delete),
@@ -48,6 +49,11 @@ const CASE_CANCEL: &str = "review_delayed_cancel_reply_keeps_poll_identity";
 const FULL_ATTACHMENT: &str =
     "net::receiver_tests::attachment_fails_closed_and_surviving_holder_uses_own_locator";
 const FULL_CANCEL: &str = "net::receiver_tests::review_delayed_cancel_reply_keeps_poll_identity";
+const CASE_WITHDRAWAL: &str = "withdrawal_pg";
+const WITHDRAWAL_ONLY: [AllowedCase; 1] = [AllowedCase {
+    short_name: CASE_WITHDRAWAL,
+    full_test_name: "net::payload::trust::storage::tests::withdrawal_pg",
+}];
 
 const MAX_SETUP_SECS: u64 = 120;
 const MAX_FINISH_SECS: u64 = 270;
@@ -62,6 +68,7 @@ enum CaseSelection {
     Attachment,
     Cancel,
     All,
+    Withdrawal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +94,7 @@ impl CaseSelection {
             CaseSelection::Attachment => &ALLOWED_CASES[0..1],
             CaseSelection::Cancel => &ALLOWED_CASES[1..2],
             CaseSelection::All => &ALLOWED_CASES[..],
+            CaseSelection::Withdrawal => &WITHDRAWAL_ONLY,
         }
     }
 }
@@ -228,10 +236,9 @@ where
                 selection = Some(match v.as_str() {
                     CASE_ATTACHMENT => CaseSelection::Attachment,
                     CASE_CANCEL => CaseSelection::Cancel,
+                    CASE_WITHDRAWAL => CaseSelection::Withdrawal,
                     "all" => CaseSelection::All,
-                    _ => bail!(
-                        "unsupported --case {v:?}; only the two guarded receiver DB cases or 'all' are allowed"
-                    ),
+                    _ => bail!("unsupported --case {v:?}"),
                 });
             }
             "--receipt" => {
@@ -958,6 +965,27 @@ mod tests {
             "--case".into(),
             case.into(),
         ]
+    }
+
+    #[test]
+    fn withdrawal_requires_its_exact_short_name_and_keeps_all_unchanged() {
+        let w = parse_args(sample_args("withdrawal_pg")).unwrap();
+        assert_eq!(w.selection, CaseSelection::Withdrawal);
+        assert_eq!(w.selection.cases().len(), 1);
+        let case = w.selection.cases()[0];
+        assert_eq!(case.short_name, "withdrawal_pg");
+        assert_eq!(
+            case.full_test_name,
+            "net::payload::trust::storage::tests::withdrawal_pg"
+        );
+        for rejected in [case.full_test_name, "withdrawal", "withdrawal_pg ", "*"] {
+            assert!(parse_args(sample_args(rejected)).is_err());
+        }
+        let all = parse_args(sample_args("all")).unwrap();
+        let cases = all.selection.cases();
+        assert_eq!(cases.len(), 2);
+        assert_eq!(cases[0].full_test_name, FULL_ATTACHMENT);
+        assert_eq!(cases[1].full_test_name, FULL_CANCEL);
     }
 
     #[test]
