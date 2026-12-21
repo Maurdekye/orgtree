@@ -4,6 +4,7 @@ use super::binding::Subject;
 use super::*;
 use std::collections::BTreeMap;
 
+mod adapter;
 mod controls;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
