@@ -449,7 +449,9 @@ async fn mail_of_a_bound_thread_goes_to_its_binder_alone() {
         // another contact's thread of the same name is another thread
         assert!(crate::domain::orginbox::deliver_inbound_in(&w.e, w.org, "@net:bob.1", "same name", vec![], "in-other", HUB, &[], Some("auth-fix")).await.unwrap());
         assert_eq!(w.got("in-other").await, vec!["front"], "a binding is for one contact's thread");
-        // unbound again: the next mail binds it anew, to the mailbox's holder
+        // unbound again: the next mail binds it anew, to the mailbox's holder (kid read its mail first: an unread
+        // copy would go on to the next binder at once, `a_rebind_hands_the_old_binders_undelivered_mail_...`)
+        w.c.execute("UPDATE ot.mail SET state='delivered', delivered_at=now() WHERE org_id=$1 AND recipient_agent_id=$2 AND net_id='in-thread'", &[&w.org, &w.kid]).await.unwrap();
         w.run(&Actor::User, json!({"action": "revoke", "peer": PEER, "thread": "auth-fix", "agent": "kid"})).await.unwrap();
         assert_eq!(w.binder("auth-fix").await, None, "POSITIVE CONTROL: the revoke left it without a binder");
         assert!(crate::domain::orginbox::deliver_inbound_in(&w.e, w.org, PEER, "still there?", vec![], "in-after", HUB, &[], Some("auth-fix")).await.unwrap());
