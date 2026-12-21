@@ -1,0 +1,42 @@
+[package]
+name = "orgtree-receiver-fixture-supervisor"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "Test-only supervisor for the two guarded ignored Orgtree engine receiver DB fixtures (never shipped)"
+
+[[bin]]
+name = "orgtree-receiver-fixture-supervisor"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+hex = "0.4"
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["macros", "net", "rt", "time"] }
+tokio-postgres = "0.7"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Standalone test-only workspace: never part of engine/rs, never packaged.
+[workspace]
+
+[profile.dev]
+opt-level = 1
+debug = 0
