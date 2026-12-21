@@ -1005,8 +1005,11 @@ export function AccountsPanel({ toast, close, initialTab, target }: {
           </button>
         </div>
       )}
-      {providers && !providers.some(p => !gateway(p.id) && p.status.installed) &&
-        <p className="ask-warn">No supported harness was found. Install and sign in to Claude Code, Codex, Antigravity or Muse Code to run agents.</p>}
+      {/* A gateway counts when the engine reports it runnable: a language model server offering a model on an
+          installed harness (OpenCode, say), or an OpenRouter key with one (GitHub #12: an OpenCode + vLLM setup
+          was told no harness was found). */}
+      {providers && !providers.some(p => gateway(p.id) ? p.status.installed && p.status.connected === true : p.status.installed) &&
+        <p className="ask-warn">No supported harness was found. Install and sign in to Claude Code, Codex, Antigravity or Muse Code, or install OpenCode for a language model server or OpenRouter, to run agents.</p>}
       {providers?.filter(p => !gateway(p.id)).sort((a, b) => providerRank(a.id) - providerRank(b.id)).map(p => <div key={p.id} className='set-group acct-provider-group'>
         <div className={'set-group-head acct-provider-head prov-' + p.id}>
           <ProviderHeaderText provider={p} />
