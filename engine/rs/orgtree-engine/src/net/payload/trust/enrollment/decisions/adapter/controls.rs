@@ -1,9 +1,13 @@
 //! Supplied identities, observations, and deterministic interleavings.
 //! No current server response represents the independent attestation.
-use super::super::super::tests::{health, response, scoped_owner, Fixture, ORIGIN, SLOT};
+use super::super::super::tests::{
+    health, response, scoped_owner, Fixture, INITIAL, ORIGIN, ROTATED, SLOT,
+};
 use super::account::{Attestation, Hub, Purpose as Operation, Rejection, Ticket};
-use super::comparison::{Choice, Compared, Listing, Round};
+use super::comparison::{Choice, Compared, Round};
 use super::*;
+
+mod operator;
 
 const TOKEN: &[u8] = b"synthetic-external";
 const INSTANCE: &str = "95ab826a-1406-46a2-b5be-dfb138ae3d98";
@@ -126,15 +130,12 @@ fn choice(v: &View<'_>, offered: &Round<Offer>) -> Choice {
         place: v.place.clone(),
         owner: owner(v, Action::Confirm),
         handle: Handle(offered.offer().handle.0),
-        listing: Listing {
-            origin: v.location.origin.clone(),
-            hub: INSTANCE.into(),
-            role: "current".into(),
-            version: "1".into(),
-            fingerprint:
-                "ed25519-sha256:f0d6045a9513f956bb108ae09e6a390befc561e70bb2fe4fa44e68428ffc3a16"
-                    .into(),
+        operator_origin: match v.place.slot.as_str() {
+            SLOT => ORIGIN.into(),
+            "alias" => "https://alias.test".into(),
+            _ => unreachable!(),
         },
+        document: INITIAL.to_vec(),
     }
 }
 
@@ -142,7 +143,7 @@ fn choice(v: &View<'_>, offered: &Round<Offer>) -> Choice {
 fn compared(a: &mut Adapter, v: &View<'_>, h: &Value, now: Instant) -> Round<Compared> {
     let offered = offer(a, v, h, now).unwrap();
     let yes = choice(v, &offered);
-    a.compare(v, offered, yes, now).unwrap()
+    a.compare(v, &mut Some(offered), yes, now).unwrap()
 }
 
 #[nolog]
@@ -325,19 +326,28 @@ fn choice_is_independent_scoped_and_single_use() {
         let r = offer(&mut a, &v, &h, f.now).unwrap();
         let mut c = choice(&v, &r);
         match i {
-            0 => c.listing.origin.push('/'),
-            1 => c.listing.hub.clear(),
-            2 => c.listing.role = "historical".into(),
-            3 => c.listing.version = "01".into(),
-            4 => {
-                c.listing.fingerprint.pop();
+            0 => c.operator_origin.push('/'),
+            1..=4 => {
+                let mut l = decode(INITIAL).unwrap();
+                match i {
+                    1 => l["hub_id"] = json!(""),
+                    2 => l["keys"][0]["role"] = json!("historical"),
+                    3 => l["keys"][0]["version"] = json!("01"),
+                    _ => {
+                        let fp = l["keys"][0]["fingerprint"].as_str().unwrap();
+                        l["keys"][0]["fingerprint"] = json!(&fp[..fp.len() - 1]);
+                    }
+                }
+                c.document = serde_json::to_vec(&l).unwrap();
             }
             5 => c.place.org.1 = Uuid::new_v4(),
             6 => c.place.slot = "alias".into(),
             7 => c.owner = scoped_owner(1, SLOT, 8, Action::Confirm),
             _ => c = old.take().unwrap(),
         }
-        assert!(a.compare(&v, r, c, f.now).is_none());
+        let mut pending = Some(r);
+        assert!(a.compare(&v, &mut pending, c, f.now).is_none());
+        assert_eq!(pending.is_some(), i >= 5);
         assert!(a.image == before);
     }
     let second = compared(&mut a, &v, &h, f.now);

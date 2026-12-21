@@ -1,7 +1,9 @@
 //! Serialized interleavings, synthetic health and supplied saved snapshots.
 //! Restart recreates the client over the same simulated ledger.
 use super::super::binding::Channel;
-use super::super::tests::{health, response, scoped_owner, Fixture, ORIGIN, SLOT};
+use super::super::tests::{
+    health, response, scoped_owner, Fixture, INITIAL, ORIGIN, ROTATED, SLOT,
+};
 use super::*;
 
 #[nolog]
@@ -25,20 +27,32 @@ fn reply<'a>(s: &'a Saved<'_>, raw: &'a [u8]) -> Response<'a> {
 }
 
 #[nolog]
-fn ticket(g: &mut Gate, s: &Saved<'_>, raw: &[u8], now: Instant) -> Option<(Offer, Second)> {
+fn ticket(
+    g: &mut Gate,
+    s: &Saved<'_>,
+    raw: &[u8],
+    document: &[u8],
+    now: Instant,
+) -> Option<(Offer, Second)> {
     let begin = scoped_owner(g.org, &g.slot, 7, Action::Begin);
     let first = g.begin(begin, s)?;
     let offer = g.offer(first, s, &reply(s, raw), now)?;
     let confirm = scoped_owner(g.org, &g.slot, 7, Action::Confirm);
-    let second = g.confirm(confirm, s, &offer, true, now)?;
+    let origin = match g.slot.as_str() {
+        SLOT => ORIGIN,
+        "alias" => "https://alias.test",
+        "different" => "https://different.test",
+        _ => return None,
+    };
+    let second = g.confirm(confirm, s, &offer, origin, document, now)?;
     Some((offer, second))
 }
 
 #[nolog]
-fn enroll(g: &mut Gate, s: &Saved<'_>, h: &Value) -> bool {
+fn enroll(g: &mut Gate, s: &Saved<'_>, h: &Value, document: &[u8]) -> bool {
     let now = Instant::now();
     let raw = h.to_string();
-    let Some((offer, second)) = ticket(g, s, raw.as_bytes(), now) else {
+    let Some((offer, second)) = ticket(g, s, raw.as_bytes(), document, now) else {
         return false;
     };
     let result = g.finish(second, s, &reply(s, raw.as_bytes()), || now);
@@ -48,7 +62,8 @@ fn enroll(g: &mut Gate, s: &Saved<'_>, h: &Value) -> bool {
 #[nolog]
 fn prepare(g: &mut Gate, s: &Saved<'_>, now: Instant, rotated: bool) -> (Offer, Final) {
     let raw = health(rotated).to_string();
-    let (offer, second) = ticket(g, s, raw.as_bytes(), now).unwrap();
+    let document = if rotated { ROTATED } else { INITIAL };
+    let (offer, second) = ticket(g, s, raw.as_bytes(), document, now).unwrap();
     let staged = g.prepare(second, s, &reply(s, raw.as_bytes())).unwrap();
     (offer, staged)
 }
@@ -64,7 +79,7 @@ fn refresh(g: &Gate, s: &Saved<'_>, h: &Value, fault: Fault) -> Outcome {
 #[nolog]
 fn confirmed(f: &Fixture) -> Gate {
     let mut g = Gate::new(1, SLOT);
-    assert!(enroll(&mut g, &f.saved(), &health(false)));
+    assert!(enroll(&mut g, &f.saved(), &health(false), INITIAL));
     g
 }
 
@@ -72,7 +87,7 @@ fn confirmed(f: &Fixture) -> Gate {
 fn alias(g: &Gate) -> (Gate, Fixture) {
     let f = Fixture::at(1, "alias", "https://alias.test");
     let mut other = client(g, 1, "alias");
-    assert!(enroll(&mut other, &f.saved(), &health(false)));
+    assert!(enroll(&mut other, &f.saved(), &health(false), INITIAL));
     (other, f)
 }
 
@@ -85,10 +100,10 @@ fn headless_refresh_never_bootstraps_or_promotes_uncompared_history() {
     let id = s.registered_instance;
     let h = health(true);
     s.desktop_session = Uuid::nil();
-    assert!(!enroll(&mut g, &s, &h));
+    assert!(!enroll(&mut g, &s, &h, ROTATED));
     assert!(refresh(&g, &s, &h, Fault::None) == Outcome::Denied);
     assert!(book(&g) == Book::default());
-    assert!(enroll(&mut g, &f.saved(), &h));
+    assert!(enroll(&mut g, &f.saved(), &h, ROTATED));
     let b = book(&g);
     // These patterns deliberately name every stored field.
     let Book {
@@ -113,7 +128,7 @@ fn headless_refresh_never_bootstraps_or_promotes_uncompared_history() {
     let a = Fixture::at(1, "alias", "https://alias.test");
     assert!(refresh(&other, &a.saved(), &h, Fault::None) == Outcome::Denied);
     assert!(book(&g) == b);
-    assert!(enroll(&mut g, &f.saved(), &h));
+    assert!(enroll(&mut g, &f.saved(), &h, ROTATED));
     assert!(book(&g).anchors[&id].keys == b.anchors[&id].keys);
 }
 
@@ -201,8 +216,8 @@ fn rotation_survives_restart_and_rollback_requires_selected_reconfirmation() {
     assert!(suspended.anchors[&id].keys == b.anchors[&id].keys);
     assert!(refresh(&other, &a.saved(), &health(true), Fault::None) == Outcome::Denied);
     assert!(book(&g) == suspended);
-    assert!(!enroll(&mut restarted, &s, &health(false)));
-    assert!(enroll(&mut restarted, &s, &health(true)));
+    assert!(!enroll(&mut restarted, &s, &health(false), INITIAL));
+    assert!(enroll(&mut restarted, &s, &health(true), ROTATED));
     let restored = book(&g);
     assert!(restored.anchors[&id].suspended.is_none());
     assert!(restored.slots.len() == 1 && restored.slots.contains_key(SLOT));
@@ -212,7 +227,7 @@ fn rotation_survives_restart_and_rollback_requires_selected_reconfirmation() {
 // Use a synthetic root for two independently valid paths. This separates a
 // missing trusted version from a malformed or unauthenticated history.
 #[nolog]
-fn path(v: &str) -> Value {
+fn path(v: &str) -> (Value, Vec<u8>) {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine as _};
     use orgtree_mailhub_routing::wire::canonical;
     use ring::signature::{Ed25519KeyPair, KeyPair};
@@ -228,7 +243,17 @@ fn path(v: &str) -> Value {
         }));
         h["route_key"] = json!({"version":v,"public_key":key});
     }
-    h
+    // The pre-existing synthetic issuer also supplies its own public
+    // reference, independent of the health bytes and challenge.
+    let mut listing = decode(if v == "1" { INITIAL } else { ROTATED }).unwrap();
+    listing["keys"][0]["fingerprint"] = json!(format!(
+        "ed25519-sha256:{}",
+        sha256(root.public_key().as_ref())
+    ));
+    if v != "1" {
+        listing["keys"][1]["version"] = json!(v);
+    }
+    (h, serde_json::to_vec(&listing).unwrap())
 }
 
 #[test]
@@ -240,18 +265,19 @@ fn a_valid_link_skipping_a_trusted_version_suspends_all_aliases() {
     let mut g = Gate::new(1, SLOT);
     let mut other = client(&g, 1, "alias");
     let a = Fixture::at(1, "alias", "https://alias.test");
-    assert!(enroll(&mut g, &s, &path("1")));
-    assert!(enroll(&mut other, &a.saved(), &path("1")));
-    assert!(refresh(&g, &s, &path("2"), Fault::None) == Outcome::Applied);
+    let (initial, independent) = path("1");
+    assert!(enroll(&mut g, &s, &initial, &independent));
+    assert!(enroll(&mut other, &a.saved(), &initial, &independent));
+    assert!(refresh(&g, &s, &path("2").0, Fault::None) == Outcome::Applied);
     let prior = book(&g);
-    let skipped = path("3");
+    let (skipped, document) = path("3");
     let b = Binding::capture(&s, SLOT).unwrap();
     assert!(inspect(&b, &response(skipped.to_string().as_bytes())).is_some());
     assert!(refresh(&g, &s, &skipped, Fault::None) == Outcome::Denied);
     let after = book(&g);
     assert!(after.slots.is_empty() && after.anchors[&id].suspended == Some(Suspension::Continuity));
     assert!(after.anchors[&id].keys == prior.anchors[&id].keys);
-    assert!(!enroll(&mut g, &s, &skipped));
+    assert!(!enroll(&mut g, &s, &skipped, &document));
 }
 
 #[test]
@@ -269,20 +295,28 @@ fn second_alias_conflict_suspends_only_the_matching_org_and_uuid() {
     let mut different = client(&g, 1, "different");
     let mut h = health(false);
     h["hub_id"] = json!(d.registered_instance.to_string());
-    assert!(enroll(&mut different, &d, &h));
+    let mut reference = decode(INITIAL).unwrap();
+    reference["hub_id"] = json!(Uuid::from_u128(90).to_string());
+    assert!(enroll(
+        &mut different,
+        &d,
+        &h,
+        &serde_json::to_vec(&reference).unwrap()
+    ));
     let mut sibling = client(&g, 2, SLOT);
     let f2 = Fixture::at(2, SLOT, ORIGIN);
-    assert!(enroll(&mut sibling, &f2.saved(), &health(false)));
+    assert!(enroll(&mut sibling, &f2.saved(), &health(false), INITIAL));
     let before = book(&g);
     let untouched = book(&sibling);
     let (_, second) = ticket(
         &mut other,
         &a.saved(),
         health(false).to_string().as_bytes(),
+        INITIAL,
         f.now,
     )
     .unwrap();
-    let changed = path("1");
+    let (changed, document) = path("1");
     let raw = changed.to_string();
     assert!(other
         .finish(
@@ -299,7 +333,7 @@ fn second_alias_conflict_suspends_only_the_matching_org_and_uuid() {
     assert!(after.anchors[&d.registered_instance] == before.anchors[&d.registered_instance]);
     assert!(after.anchors[&id].suspended == Some(Suspension::Continuity));
     assert!(after.anchors[&id].keys == before.anchors[&id].keys);
-    assert!(!enroll(&mut other, &a.saved(), &changed));
+    assert!(!enroll(&mut other, &a.saved(), &changed, &document));
     assert!(book(&sibling) == untouched);
 }
 
@@ -407,7 +441,7 @@ fn competing_insert_update_and_slot_retirement_win_before_commit() {
         assert_eq!(x.confirmation.is_some(), case != 0);
         let mut winner = client(&g, 1, SLOT);
         match case {
-            0 => assert!(enroll(&mut winner, &s, &health(true))),
+            0 => assert!(enroll(&mut winner, &s, &health(true), ROTATED)),
             1 => assert!(refresh(&winner, &s, &health(true), Fault::None) == Outcome::Applied),
             _ => assert!(winner.lifecycle(Lifecycle::Remove) == Outcome::Applied),
         }
@@ -476,7 +510,7 @@ fn unknown_commit_requires_readback_then_new_validation() {
         ));
         let mut restart = client(&g, 1, SLOT);
         assert!(restart.begin_refresh(&s).is_none());
-        assert!(!enroll(&mut restart, &s, &health(true)));
+        assert!(!enroll(&mut restart, &s, &health(true), ROTATED));
         let expected = if committed { after } else { before };
         assert!(book(&g) == expected);
         assert!(!g.ledger.borrow_mut().retry_denial(1));
@@ -525,10 +559,10 @@ fn failed_or_uncertain_suspension_freezes_until_the_whole_write_is_read_back() {
             assert!(g.ledger.borrow_mut().retry_denial(1));
         }
         assert!(book(&g) == expected && expected.slots.is_empty());
-        assert!(!enroll(&mut g, &s, &health(true)));
+        assert!(!enroll(&mut g, &s, &health(true), ROTATED));
         assert!(g.ledger.borrow_mut().readback(1).as_ref() == Some(&expected));
         assert!(g.begin_refresh(&s).is_none());
-        assert!(enroll(&mut g, &s, &health(true)));
+        assert!(enroll(&mut g, &s, &health(true), ROTATED));
         assert!(other.begin_refresh(&a.saved()).is_none());
     }
 }
@@ -574,7 +608,7 @@ fn offline_revoke_requires_a_scoped_owner_and_fences_alias_commits() {
     ));
     assert!(refresh(&other, &a.saved(), &health(true), Fault::None) == Outcome::Denied);
     assert!(book(&g) == revoked);
-    assert!(enroll(&mut other, &a.saved(), &health(true)));
+    assert!(enroll(&mut other, &a.saved(), &health(true), ROTATED));
     assert!(book(&g).slots.len() == 1 && book(&g).slots.contains_key("alias"));
 }
 
@@ -633,11 +667,16 @@ fn removal_disable_and_trash_preserve_high_water_without_restoring_trust() {
             let mut sibling = client(&g, 2, SLOT);
             let replacement = Fixture::at(2, SLOT, ORIGIN);
             assert!(book(&sibling) == Book::default());
-            assert!(enroll(&mut sibling, &replacement.saved(), &health(false)));
+            assert!(enroll(
+                &mut sibling,
+                &replacement.saved(),
+                &health(false),
+                INITIAL
+            ));
             assert!(book(&g) == after);
         }
-        assert!(!enroll(&mut restarted, &s, &health(false)));
-        assert!(enroll(&mut restarted, &s, &health(true)));
+        assert!(!enroll(&mut restarted, &s, &health(false), INITIAL));
+        assert!(enroll(&mut restarted, &s, &health(true), ROTATED));
         assert!(book(&restarted).slots.contains_key(SLOT));
     }
 }

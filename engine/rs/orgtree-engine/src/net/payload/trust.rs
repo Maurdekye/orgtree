@@ -5,6 +5,10 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use ring::signature::{UnparsedPublicKey, ED25519};
 use std::collections::BTreeMap;
 
+// Deliberately uncalled outside offline comparison controls.
+#[cfg_attr(not(test), allow(dead_code))]
+mod operator;
+
 // No route, session installation or key store. Exercise the local comparison
 // protocol separately from the fixture binder and the ordinary receiver.
 #[cfg(test)]

@@ -18,15 +18,8 @@ pub(super) struct Choice {
     pub place: Place,
     pub owner: Owner,
     pub handle: Handle,
-    pub listing: Listing,
-}
-
-pub(super) struct Listing {
-    pub origin: String,
-    pub hub: String,
-    pub role: String,
-    pub version: String,
-    pub fingerprint: String,
+    pub operator_origin: String,
+    pub document: Vec<u8>,
 }
 
 // Constructed only after operator fields, the exact offer and caller match.
@@ -45,14 +38,18 @@ impl<T> Round<T> {
         }
     }
 
-    fn rejoin(&mut self, a: &Adapter, v: &View<'_>) -> Option<Open> {
-        let current = a.join(v).filter(|opened| {
+    fn joined(&self, a: &Adapter, v: &View<'_>) -> Option<Open> {
+        a.join(v).filter(|opened| {
             a.operation == self.operation
                 && self.version == a.image.version
                 && self.live == opened.live
                 && Binding::headless(&opened.saved(v), &v.place.slot).as_ref()
                     == Some(&self.binding)
-        });
+        })
+    }
+
+    fn rejoin(&mut self, a: &Adapter, v: &View<'_>) -> Option<Open> {
+        let current = self.joined(a, v);
         if current.is_none() {
             self.gate.invalidate();
         }
@@ -99,7 +96,7 @@ impl Round<Offer> {
 
 #[nolog]
 impl Adapter {
-    fn round(&mut self, v: &View<'_>) -> Option<(Round<()>, Open)> {
+    fn round(&self, v: &View<'_>) -> Option<(Round<()>, Open)> {
         let opened = self.join(v)?;
         let binding = Binding::headless(&opened.saved(v), &v.place.slot)?;
         let p = &v.place;
@@ -110,7 +107,7 @@ impl Adapter {
             .insert(p.org.0, self.image.book(p.org));
         Some((
             Round {
-                operation: self.issue(),
+                operation: self.operation,
                 version: self.image.version,
                 live: opened.live.clone(),
                 binding,
@@ -138,6 +135,8 @@ impl Adapter {
     pub(super) fn begin(&mut self, v: &View<'_>, owner: Owner) -> Option<Round<First>> {
         let (mut r, opened) = self.round(v)?;
         let first = r.gate.begin(owner, &opened.saved(v))?;
+        // A refused begin must not supersede another owner's pending offer.
+        r.operation = self.issue();
         Some(r.advance(first))
     }
 
@@ -172,33 +171,38 @@ impl Adapter {
         })
     }
 
+    // Borrow the offered round until caller scope and handle are checked.
+    // A foreign request must not discard another operator's live challenge.
     pub(super) fn compare(
         &self,
         v: &View<'_>,
-        mut r: Round<Offer>,
+        offered: &mut Option<Round<Offer>>,
         choice: Choice,
         now: Instant,
     ) -> Option<Round<Compared>> {
-        let opened = r.rejoin(self, v)?;
-        let offer = &r.token;
-        let shown = &offer.display;
-        let l = choice.listing;
+        let r = offered.as_mut()?;
         if choice.place != v.place
-            || !offer.handle.matches(&choice.handle)
-            || l.origin != shown.origin
-            || l.hub != shown.hub_id
-            || l.role != "current"
-            || l.role != shown.role
-            || l.version != shown.version
-            || l.fingerprint != shown.fingerprint
+            || choice.place != r.live.record.scope.place
+            || !r.token.handle.matches(&choice.handle)
         {
-            r.gate.invalidate();
             return None;
         }
-        let second = r
-            .gate
-            .confirm(choice.owner, &opened.saved(v), offer, true, now)?;
-        Some(r.advance(Compared(second)))
+        let opened = r.joined(self, v)?;
+        let result = r.gate.confirm(
+            choice.owner,
+            &opened.saved(v),
+            &r.token,
+            &choice.operator_origin,
+            &choice.document,
+            now,
+        );
+        if r.gate.pending.is_none() {
+            // An authorized but unsuccessful comparison spent the attempt.
+            *offered = None;
+            return None;
+        }
+        let second = result?;
+        Some(offered.take()?.advance(Compared(second)))
     }
 
     pub(super) fn finish(
@@ -233,8 +237,9 @@ impl Adapter {
         if !v.session.is_nil() {
             return None;
         }
-        let (r, opened) = self.round(v)?;
+        let (mut r, opened) = self.round(v)?;
         let request = r.gate.begin_refresh(&opened.saved(v))?;
+        r.operation = self.issue();
         Some(r.advance(request))
     }
 

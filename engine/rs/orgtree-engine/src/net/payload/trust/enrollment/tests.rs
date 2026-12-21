@@ -10,6 +10,33 @@ pub(super) const ORIGIN: &str = "https://receiver.test";
 pub(super) const SLOT: &str = "external";
 const TOKEN: &str = "synthetic-external";
 
+// Independent public route-key-comparison-v1 vectors. The CLI emits no origin.
+pub(super) const INITIAL: &[u8] = br#"{
+  "hub_id": "95ab826a-1406-46a2-b5be-dfb138ae3d98",
+  "keys": [
+    {
+      "version": "1",
+      "role": "current",
+      "fingerprint": "ed25519-sha256:f0d6045a9513f956bb108ae09e6a390befc561e70bb2fe4fa44e68428ffc3a16"
+    }
+  ]
+}"#;
+pub(super) const ROTATED: &[u8] = br#"{
+  "hub_id": "95ab826a-1406-46a2-b5be-dfb138ae3d98",
+  "keys": [
+    {
+      "version": "1",
+      "role": "historical",
+      "fingerprint": "ed25519-sha256:f0d6045a9513f956bb108ae09e6a390befc561e70bb2fe4fa44e68428ffc3a16"
+    },
+    {
+      "version": "2",
+      "role": "current",
+      "fingerprint": "ed25519-sha256:f409e893d64c9ede330b24aa1eff430112a8e4469bd9cadbe11bb0af5a5b67e0"
+    }
+  ]
+}"#;
+
 #[nolog]
 fn owner_for(session: u128, action: Action) -> Owner {
     scoped_owner(1, SLOT, session, action)
@@ -116,7 +143,18 @@ impl Fixture {
     }
 
     fn confirm(&self, gate: &mut Gate, offer: &Offer) -> Option<Second> {
-        gate.confirm(owner(Action::Confirm), &self.saved(), offer, true, self.now)
+        self.confirm_with(gate, offer, INITIAL)
+    }
+
+    fn confirm_with(&self, gate: &mut Gate, offer: &Offer, document: &[u8]) -> Option<Second> {
+        gate.confirm(
+            owner(Action::Confirm),
+            &self.saved(),
+            offer,
+            ORIGIN,
+            document,
+            self.now,
+        )
     }
 }
 
@@ -177,7 +215,8 @@ fn current_only_matches_independent_public_vectors() {
         assert_eq!(offer.display.hub_id, "95ab826a-1406-46a2-b5be-dfb138ae3d98");
         assert_eq!(offer.display.version, version);
         assert_eq!(offer.display.fingerprint, fingerprint);
-        let second = f.confirm(&mut gate, &offer).unwrap();
+        let document = if rotated { ROTATED } else { INITIAL };
+        let second = f.confirm_with(&mut gate, &offer, document).unwrap();
         h["now"] = json!(1234);
         let result = gate.finish(
             second,
@@ -186,7 +225,7 @@ fn current_only_matches_independent_public_vectors() {
             || f.now + DEADLINE - Duration::from_millis(1),
         );
         assert!(result.as_ref() == Some(&offer.display));
-        assert!(f.confirm(&mut gate, &offer).is_none());
+        assert!(f.confirm_with(&mut gate, &offer, document).is_none());
     }
 }
 
@@ -318,7 +357,7 @@ fn reject_incomplete_or_ambiguous_health_at_either_probe() {
         let first = g.begin(owner(Action::Begin), &f.saved()).unwrap();
         assert!(g.offer(first, &f.saved(), &response(body), f.now).is_none());
         let (mut gate, offer) = f.start(good.as_bytes());
-        let second = f.confirm(&mut gate, &offer).unwrap();
+        let second = f.confirm_with(&mut gate, &offer, ROTATED).unwrap();
         assert!(gate
             .finish(second, &f.saved(), &response(body), || f.now)
             .is_none());
@@ -418,7 +457,14 @@ fn independent_match_and_every_display_field_required() {
             _ => {}
         }
         assert!(gate
-            .confirm(owner(Action::Confirm), &f.saved(), &offer, case != 5, f.now)
+            .confirm(
+                owner(Action::Confirm),
+                &f.saved(),
+                &offer,
+                ORIGIN,
+                if case == 5 { INITIAL } else { ROTATED },
+                f.now
+            )
             .is_none());
         assert!(gate.pending.is_none());
     }
@@ -436,7 +482,8 @@ fn single_consumer_cancel_during_probe_and_expire_at_final_decision() {
             owner_for(8, Action::Confirm),
             &f.saved(),
             &offer,
-            true,
+            ORIGIN,
+            INITIAL,
             f.now
         )
         .is_none());
@@ -455,7 +502,8 @@ fn single_consumer_cancel_during_probe_and_expire_at_final_decision() {
             owner(Action::Confirm),
             &f.saved(),
             &offer,
-            true,
+            ORIGIN,
+            INITIAL,
             f.now + DEADLINE
         )
         .is_none());
@@ -530,7 +578,7 @@ fn every_mutation_fences_first_probe_confirmation_and_final_comparison() {
         assert!(gate.offer(first, &s, &reply, f.now).is_none());
         let (mut gate, offer) = f.start(raw.as_bytes());
         assert!(gate
-            .confirm(owner(Action::Confirm), &s, &offer, true, f.now)
+            .confirm(owner(Action::Confirm), &s, &offer, ORIGIN, INITIAL, f.now)
             .is_none());
         let (mut gate, offer) = f.start(raw.as_bytes());
         let second = f.confirm(&mut gate, &offer).unwrap();

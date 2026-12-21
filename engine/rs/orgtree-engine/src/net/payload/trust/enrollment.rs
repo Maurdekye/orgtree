@@ -303,19 +303,23 @@ impl Gate {
         })
     }
 
-    // Explicit independent comparison is a human action. An echo on its own
-    // does not count. Consume before returning a ticket for the second probe.
+    // Only the scoped owner may spend an offer. A matched handle authorizes
+    // one comparison attempt, never the comparison result itself.
     fn confirm(
         &mut self,
         owner: Owner,
         saved: &Saved<'_>,
         offer: &Offer,
-        matched: bool,
+        operator_origin: &str,
+        document: &[u8],
         now: Instant,
     ) -> Option<Second> {
         let session = owner.session(self.org, &self.slot, Action::Confirm)?;
         let pending = self.pending.as_ref()?;
         if session != pending.session
+            || session != saved.desktop_session
+            || saved.org != self.org
+            || pending.binding != Binding::capture(saved, &self.slot)?
             || !matches!(&pending.phase,
             Phase::Offered { handle, .. } if handle.matches(&offer.handle))
         {
@@ -333,13 +337,16 @@ impl Gate {
         else {
             return None;
         };
-        if !matched
-            || now >= deadline
-            || evidence.display != offer.display
-            || attempt.binding != Binding::capture(saved, &self.slot)?
-        {
+        if now >= deadline || evidence.display != offer.display {
             return None;
         }
+        super::operator::compare(
+            operator_origin,
+            document,
+            &evidence.display.origin,
+            &evidence.display.hub_id,
+            &evidence.keys,
+        )?;
         let second = Second(attempt.generation.clone());
         attempt.phase = Phase::Confirming {
             handle,
