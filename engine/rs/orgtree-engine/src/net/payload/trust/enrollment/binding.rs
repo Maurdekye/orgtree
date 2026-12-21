@@ -28,12 +28,12 @@ pub(super) struct External<'a> {
     pub held: bool,
 }
 
-pub(super) struct Saved<'a> {
+pub(super) struct Saved<'a, Instance = Uuid> {
     pub org: i64,
     pub desktop_session: Uuid,
     // Evidence from the current registration generation. net.state stores
     // address and time only. Never fill this from the comparison reply.
-    pub registered_instance: Uuid,
+    pub registered_instance: Instance,
     // Stable across restart, replaced even if the textual ID is reused.
     pub slot_incarnation: Uuid,
     pub registration_id: Uuid,
@@ -80,7 +80,7 @@ pub(super) struct Binding {
 // Compare with the input *before* URL normalization. No discovery, path,
 // credentials, escaped authority, permissive loopback aliases or proxy retry.
 #[nolog]
-fn origin(input: &str, saved: &Saved<'_>) -> Option<String> {
+fn origin<I>(input: &str, saved: &Saved<'_, I>) -> Option<String> {
     let url = reqwest::Url::parse(input).ok()?;
     let canonical = url.origin().ascii_serialization();
     let port = url.port_or_known_default()?;
@@ -148,13 +148,14 @@ impl Binding {
         Self::headless(s, slot)
     }
 
-    pub(super) fn headless(s: &Saved<'_>, slot: &str) -> Option<Self> {
+    // Before the hub is known Saved carries () instead of a made-up UUID.
+    // This validator never produces a Subject or a usable binding.
+    pub(super) fn headless_candidate<I>(s: &Saved<'_, I>, slot: &str) -> Option<String> {
         let part = s.part;
         if slot.is_empty()
             || slot == LOCAL_HUB_ID
             || s.slot_incarnation.is_nil()
             || s.registration_id.is_nil()
-            || s.registered_instance.is_nil()
             || !s.active_inbox
             || part.org_id != s.org
             || s.root_id.is_empty()
@@ -209,6 +210,16 @@ impl Binding {
         if tokens::validate_token_input(raw).ok()? != raw {
             return None;
         }
+        text(current, "registered_at").ok()?;
+        Some(endpoint)
+    }
+
+    pub(super) fn headless(s: &Saved<'_>, slot: &str) -> Option<Self> {
+        let endpoint = Self::headless_candidate(s, slot)?;
+        if s.registered_instance.is_nil() {
+            return None;
+        }
+        let entry = s.external.as_ref()?;
         Some(Self {
             subject: Subject {
                 org: s.org,
@@ -218,14 +229,16 @@ impl Binding {
                 registered_instance: s.registered_instance,
                 origin: endpoint,
 
-                owner: receiver::owner(part),
-                registered_at: text(current, "registered_at").ok()?.to_owned(),
+                owner: receiver::owner(s.part),
+                registered_at: text(&s.net["state"][slot], "registered_at")
+                    .ok()?
+                    .to_owned(),
                 root_id: s.root_id.to_owned(),
                 installation: entry.installation,
                 entry_generation: entry.entry_generation,
             },
             desktop_session: s.desktop_session,
-            credential: Sha256::digest(raw.as_bytes()).into(),
+            credential: Sha256::digest(entry.token.expose().as_bytes()).into(),
             changes: s.revisions.clone(),
             fixture: s.fixture,
             ceiling: s.ceiling,
@@ -237,23 +250,31 @@ impl Binding {
             && evidence.origin == self.subject.origin
             && evidence.credential == self.credential
             && evidence.carrier == self.changes.carrier
-            && match (self.fixture, evidence.channel) {
-                (Some(owned), Channel::OwnedLoopback(peer)) => owned == peer,
-                (None, Channel::DirectVerifiedTls(peer)) => {
-                    !peer.ip().to_canonical().is_loopback()
-                        && !peer.ip().to_canonical().is_unspecified()
-                        && reqwest::Url::parse(&self.subject.origin).is_ok_and(|url| {
-                            url.port_or_known_default() == Some(peer.port())
-                                && url.host_str().is_some_and(|host| {
-                                    match host.trim_matches(['[', ']']).parse::<IpAddr>() {
-                                        Ok(ip) => ip.to_canonical() == peer.ip().to_canonical(),
-                                        Err(_) => true,
-                                    }
-                                })
-                        })
-                }
-                _ => false,
+            && Self::channel_accepts(&self.subject.origin, self.fixture, evidence.channel)
+    }
+
+    pub(super) fn channel_accepts(
+        origin: &str,
+        fixture: Option<SocketAddr>,
+        channel: Channel,
+    ) -> bool {
+        match (fixture, channel) {
+            (Some(owned), Channel::OwnedLoopback(peer)) => owned == peer,
+            (None, Channel::DirectVerifiedTls(peer)) => {
+                !peer.ip().to_canonical().is_loopback()
+                    && !peer.ip().to_canonical().is_unspecified()
+                    && reqwest::Url::parse(origin).is_ok_and(|url| {
+                        url.port_or_known_default() == Some(peer.port())
+                            && url.host_str().is_some_and(|host| {
+                                match host.trim_matches(['[', ']']).parse::<IpAddr>() {
+                                    Ok(ip) => ip.to_canonical() == peer.ip().to_canonical(),
+                                    Err(_) => true,
+                                }
+                            })
+                    })
             }
+            _ => false,
+        }
     }
 }
 

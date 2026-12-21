@@ -2,6 +2,7 @@
 //! net.state and Part here are the proposed local registration view. Even a
 //! matching roster and successful member health cannot mint an attestation.
 use super::*;
+pub(super) mod exchange;
 
 pub(super) struct View<'a> {
     pub place: Place,
@@ -42,6 +43,7 @@ pub(super) struct Record {
     pub scope: Scope,
     pub hub: Hub,
     pub registration: Uuid,
+    pub account_incarnation: Uuid,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -58,70 +60,114 @@ pub(super) struct Open {
 }
 
 #[nolog]
-impl Open {
-    pub(super) fn saved<'a>(&'a self, v: &'a View<'_>) -> Saved<'a> {
-        let r = &self.live.record;
-        let scope = &r.scope;
-        Saved {
-            org: scope.place.org.0,
-            desktop_session: v.session,
-            registered_instance: r.hub.instance,
-            slot_incarnation: scope.incarnation,
-            registration_id: r.registration,
-            active_inbox: v.active,
-            net: v.net,
-            part: v.part,
-            root_id: &scope.root,
-            external: Some(External {
-                origin: &scope.origin,
-                token: &self.token,
-                installation: scope.installation,
-                entry_generation: scope.generation,
-                held: v.held,
-            }),
-            hosted: v.hosted,
-            configured_port: v.configured_port,
-            revisions: v.changes.clone(),
-            ceiling: v.ceiling,
-            fixture: None,
-        }
+fn saved<'a, I>(
+    v: &'a View<'_>,
+    s: &'a Scope,
+    registration: Uuid,
+    instance: I,
+    token: &'a tokens::SecretToken,
+) -> Saved<'a, I> {
+    Saved {
+        org: s.place.org.0,
+        desktop_session: v.session,
+        registered_instance: instance,
+        slot_incarnation: s.incarnation,
+        registration_id: registration,
+        active_inbox: v.active,
+        net: v.net,
+        part: v.part,
+        root_id: &s.root,
+        external: Some(External {
+            origin: &s.origin,
+            token,
+            installation: s.installation,
+            entry_generation: s.generation,
+            held: v.held,
+        }),
+        hosted: v.hosted,
+        configured_port: v.configured_port,
+        revisions: v.changes.clone(),
+        ceiling: v.ceiling,
+        fixture: None,
     }
 }
 
-// This represents a separate account-authenticated assertion. There is
-// deliberately no conversion from JSON, Response, roster or local state.
-pub(super) struct Attestation {
-    pub request: Uuid,
-    pub origin: String,
-    pub slug: String,
-    pub owner: String,
-    pub hub: Hub,
-    pub channel: Channel,
-    pub carrier: u64,
-    pub generation: Uuid,
-    pub fingerprint: [u8; 32],
+#[nolog]
+impl Open {
+    pub(super) fn saved<'a>(&'a self, v: &'a View<'_>) -> Saved<'a> {
+        let r = &self.live.record;
+        saved(v, &r.scope, r.registration, r.hub.instance, &self.token)
+    }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Purpose {
     Register,
     Revalidate,
+}
+
+// Volatile only. A registration candidate has no instance, member or health
+// assertion. The opened token never leaves the local check or enters Ticket.
+#[derive(PartialEq, Eq)]
+struct Candidate {
+    scope: Scope,
+    registration: Uuid,
+    session: Uuid,
+    channel: Channel,
+    hosted: Option<String>,
+    configured_port: u16,
+    ceiling: u64,
+    changes: Revisions,
+    fingerprint: [u8; 32],
+}
+
+#[nolog]
+impl Candidate {
+    fn binding(&self, v: &View<'_>, token: &tokens::SecretToken, hub: &Hub) -> Option<Binding> {
+        if !exchange::member(&hub.member)
+            || !Binding::channel_accepts(&self.scope.origin, None, self.channel)
+        {
+            return None;
+        }
+        Binding::headless(
+            &saved(v, &self.scope, self.registration, hub.instance, token),
+            &v.place.slot,
+        )
+    }
+
+    fn prior(&self, v: &View<'_>, token: &tokens::SecretToken, r: &Record) -> Option<Binding> {
+        if r.scope != self.scope
+            || self.registration != r.registration
+            || !exchange::v4(r.account_incarnation)
+        {
+            return None;
+        }
+        self.binding(v, token, &r.hub)
+    }
+
+    fn live(self, hub: Hub, account_incarnation: Uuid) -> Live {
+        Live {
+            record: Record {
+                scope: self.scope,
+                registration: self.registration,
+                hub,
+                account_incarnation,
+            },
+            channel: self.channel,
+            changes: self.changes,
+            fingerprint: self.fingerprint,
+        }
+    }
 }
 
 pub(super) struct Ticket {
     request: Uuid,
     purpose: Purpose,
     prior: Option<Record>,
+    prior_binding: Option<Binding>,
     version: u64,
-    admission: Live,
-    binding: Binding,
-}
-
-#[nolog]
-impl Ticket {
-    pub(super) fn request(&self) -> Uuid {
-        self.request
-    }
+    candidate: Candidate,
+    stream: Option<exchange::Stream>,
 }
 
 pub(super) struct PendingClear {
@@ -137,7 +183,11 @@ pub(super) enum Rejection {
 
 #[nolog]
 impl Adapter {
-    fn open(&self, v: &View<'_>, hub: &Hub, registration: Uuid) -> Option<Open> {
+    fn open_candidate(
+        &self,
+        v: &View<'_>,
+        registration: Uuid,
+    ) -> Option<(Candidate, tokens::SecretToken)> {
         let p = &v.place;
         let row = self.image.rows.get(p)?;
         let r = &v.changes;
@@ -149,9 +199,6 @@ impl Adapter {
             || p.org.1.is_nil()
             || row.incarnation.is_nil()
             || registration.is_nil()
-            || hub.instance.is_nil()
-            || hub.member.is_empty()
-            || !hub.member.bytes().all(|b| b.is_ascii_graphic())
             || [
                 r.settings,
                 r.registration,
@@ -190,120 +237,174 @@ impl Adapter {
                 .ok()?
                 .to_owned(),
         };
-        if scope.registered_at.trim().is_empty() {
+        if scope.registered_at.trim().is_empty()
+            || !exchange::slug(&scope.slug)
+            || !Binding::channel_accepts(&scope.origin, None, v.channel)
+        {
             return None;
         }
-        let live = Live {
-            record: Record {
-                scope,
-                hub: hub.clone(),
-                registration,
-            },
+        Binding::headless_candidate(&saved(v, &scope, registration, (), &token), &p.slot)?;
+        let candidate = Candidate {
+            scope,
+            registration,
             channel: v.channel,
+            session: v.session,
+            hosted: v.hosted.map(str::to_owned),
+            configured_port: v.configured_port,
+            ceiling: v.ceiling,
             changes: v.changes.clone(),
             fingerprint: Sha256::digest(token.expose().as_bytes()).into(),
         };
-        let opened = Open { live, token };
-        Binding::headless(&opened.saved(v), &p.slot)?;
-        Some(opened)
+        Some((candidate, token))
     }
 
-    // An initiating observation pins a candidate only. Binding::accepts,
-    // inside classify, independently checks the peer, scheme, port, channel,
-    // opened token and carrier before any account statement can be used.
-    pub(super) fn initiate(
-        &mut self,
-        v: &View<'_>,
-        purpose: Purpose,
-        hub: Hub,
-        admission: &Response<'_>,
-    ) -> Option<Ticket> {
+    fn open(&self, v: &View<'_>, record: &Record) -> Option<Open> {
+        let (c, token) = self.open_candidate(v, record.registration)?;
+        c.prior(v, &token, record)?;
+        Some(Open {
+            live: c.live(record.hub.clone(), record.account_incarnation),
+            token,
+        })
+    }
+
+    pub(super) fn initiate_observe(&mut self, v: &View<'_>, purpose: Purpose) -> Option<Ticket> {
         let prior = self.image.rows.get(&v.place)?.registration.clone();
         let registration = match purpose {
             Purpose::Register => Uuid::new_v4(),
             Purpose::Revalidate => prior.as_ref()?.registration,
         };
-        let opened = self.open(v, &hub, registration)?;
-        if matches!(purpose, Purpose::Revalidate) && prior.as_ref() != Some(&opened.live.record) {
-            return None;
-        }
-        let binding = Binding::headless(&opened.saved(v), &v.place.slot)?;
-        if admission.channel != v.channel
-            || !matches!(
-                classify(&binding, admission, Some(&hub.member)),
-                Observation::Valid(_)
-            )
-        {
-            return None;
-        }
-        // A lost or refused account attestation cannot fall back to the
-        // previous volatile witness, even on the same connection.
+        let (candidate, token) = self.open_candidate(v, registration)?;
+        let prior_binding = match purpose {
+            Purpose::Register => None,
+            Purpose::Revalidate => Some(candidate.prior(v, &token, prior.as_ref()?)?),
+        };
         self.live.remove(&v.place);
         Some(Ticket {
             request: self.issue(),
             purpose,
             prior,
+            prior_binding,
             version: self.image.version,
-            admission: opened.live,
-            binding,
+            candidate,
+            stream: None,
         })
     }
 
-    pub(super) fn accept(
+    fn current(&self, v: &View<'_>, t: &Ticket) -> Option<tokens::SecretToken> {
+        if t.request != self.operation
+            || t.version != self.image.version
+            || self.image.rows.get(&v.place)?.registration != t.prior
+        {
+            return None;
+        }
+        let (current, token) = self.open_candidate(v, t.candidate.registration)?;
+        if current != t.candidate {
+            return None;
+        }
+        if t.purpose == Purpose::Revalidate
+            && Some(current.prior(v, &token, t.prior.as_ref()?)?) != t.prior_binding
+        {
+            return None;
+        }
+        Some(token)
+    }
+
+    // Only entry for observe completions. Moving the private ticket spends
+    // it even when stale or denied. No need to issue away a newer operation.
+    pub(super) fn complete_observe(
         &mut self,
         v: &View<'_>,
         t: Ticket,
-        proof: Attestation,
+        exchange: Option<exchange::Exchange>,
         fault: Fault,
     ) -> Outcome {
-        if t.request != self.operation || t.version != self.image.version {
+        let Some(token) = self.current(v, &t) else {
             return Outcome::Stale;
-        }
-        self.issue();
-        let live = &t.admission;
-        let r = &live.record;
-        let s = &r.scope;
-        let Some(opened) = self.open(v, &r.hub, r.registration) else {
-            return Outcome::Denied;
         };
-        if &opened.live != live
-            || Binding::headless(&opened.saved(v), &v.place.slot).as_ref() != Some(&t.binding)
-            || self.image.rows[&v.place].registration != t.prior
-        {
-            return Outcome::Stale;
+        match exchange.and_then(|x| x.verify(&t)) {
+            None => Outcome::Denied,
+            Some(exchange::ObservationProof::Positive(proof)) => {
+                self.accept(v, t, &token, proof, fault)
+            }
+            Some(exchange::ObservationProof::Adverse(proof)) => self.reject(v, proof, fault),
         }
-        if proof.request != t.request
-            || proof.origin != s.origin
-            || proof.slug != s.slug
-            || proof.owner != s.owner
-            || proof.hub != r.hub
-            || proof.channel != live.channel
-            || proof.carrier != live.changes.carrier
-            || proof.generation != s.generation
-            || proof.fingerprint != live.fingerprint
-        {
+    }
+
+    fn accept(
+        &mut self,
+        v: &View<'_>,
+        t: Ticket,
+        token: &tokens::SecretToken,
+        proof: exchange::Attestation,
+        fault: Fault,
+    ) -> Outcome {
+        if t.candidate.binding(v, token, &proof.hub).is_none() {
             return Outcome::Denied;
         }
-
-        if matches!(t.purpose, Purpose::Register) {
-            let mut next = self.image.clone();
-            if next.retire(&v.place, false).is_none() {
-                return Outcome::Denied;
+        let live = t.candidate.live(proof.hub, proof.incarnation);
+        if t.purpose == Purpose::Revalidate {
+            if t.prior.as_ref() != Some(&live.record) {
+                return match self.retire_registration(v, None, fault) {
+                    Outcome::Applied => Outcome::Retired,
+                    other => other,
+                };
             }
-            next.rows.get_mut(&v.place).unwrap().registration = Some(r.clone());
-            self.live.remove(&v.place);
-            let result = self.apply(next, &s.origin, fault);
-            if result != Outcome::Applied {
-                return result;
+            self.issue();
+        } else {
+            let outcome = self.retire_registration(v, Some(live.record.clone()), fault);
+            if outcome != Outcome::Applied {
+                return outcome;
             }
         }
-        self.live.insert(v.place.clone(), t.admission);
+        self.live.insert(v.place.clone(), live);
         Outcome::Applied
+    }
+
+    fn retire_registration(
+        &mut self,
+        v: &View<'_>,
+        registration: Option<Record>,
+        fault: Fault,
+    ) -> Outcome {
+        let mut next = self.image.clone();
+        if next.retire(&v.place, false).is_none() {
+            return Outcome::Denied;
+        }
+        let Some(row) = next.rows.get_mut(&v.place) else {
+            return Outcome::Stale;
+        };
+        row.registration = registration;
+        self.live.remove(&v.place);
+        self.apply(next, &v.location.origin, fault)
+    }
+
+    fn reject(
+        &mut self,
+        v: &View<'_>,
+        proof: exchange::AdverseObservation,
+        fault: Fault,
+    ) -> Outcome {
+        // A ticket already dropped its Live witness. Neither an observation
+        // after restart nor a first registration can require begin_clear.
+        self.apply_refusal(v, proof.reason, fault)
+    }
+
+    fn apply_refusal(&mut self, v: &View<'_>, reason: Rejection, fault: Fault) -> Outcome {
+        match reason {
+            Rejection::Account401 => self.retire_registration(v, None, fault),
+            Rejection::Member403 => {
+                let origin = &v.location.origin;
+                let mut next = self.image.clone();
+                next.held.insert(origin.clone());
+                self.live.retain(|_, l| l.record.scope.origin != *origin);
+                self.apply(next, origin, fault)
+            }
+        }
     }
 
     pub(super) fn join(&self, v: &View<'_>) -> Option<Open> {
         let record = self.image.rows.get(&v.place)?.registration.as_ref()?;
-        let opened = self.open(v, &record.hub, record.registration)?;
+        let opened = self.open(v, record)?;
         if &opened.live.record != record || self.live.get(&v.place)? != &opened.live {
             return None;
         }
@@ -339,21 +440,6 @@ impl Adapter {
         {
             return Outcome::Stale;
         }
-        let mut next = self.image.clone();
-        let origin = &t.live.record.scope.origin;
-        match reason {
-            Rejection::Account401 => {
-                if next.retire(&v.place, false).is_none() {
-                    return Outcome::Denied;
-                }
-                next.rows.get_mut(&v.place).unwrap().registration = None;
-                self.live.remove(&v.place);
-            }
-            Rejection::Member403 => {
-                next.held.insert(origin.clone());
-                self.live.retain(|_, l| l.record.scope.origin != *origin);
-            }
-        }
-        self.apply(next, origin, fault)
+        self.apply_refusal(v, reason, fault)
     }
 }

@@ -189,6 +189,8 @@ enum Fault {
 #[derive(PartialEq, Eq)]
 enum Outcome {
     Applied,
+    // Authentic account drift committed a retirement, never a renewal.
+    Retired,
     Denied,
     Stale,
     Failed,

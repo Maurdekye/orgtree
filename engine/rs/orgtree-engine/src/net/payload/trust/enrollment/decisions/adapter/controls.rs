@@ -1,17 +1,36 @@
 //! Supplied identities, observations, and deterministic interleavings.
 //! No current server response represents the independent attestation.
 use super::super::super::tests::{
-    health, response, scoped_owner, Fixture, INITIAL, ORIGIN, ROTATED, SLOT,
+    health as base_health, response as base_response, scoped_owner, Fixture, INITIAL, ORIGIN,
+    ROTATED, SLOT,
 };
-use super::account::{Attestation, Hub, Purpose as Operation, Rejection, Ticket};
+use super::account::{Hub, Purpose as Operation, Rejection, Ticket};
 use super::comparison::{Choice, Compared, Round};
 use super::*;
 
+mod observe;
 mod operator;
+use observe::Wire;
 
-const TOKEN: &[u8] = b"synthetic-external";
+const TOKEN: &[u8] = b"mht1_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+const OTHER_TOKEN: &[u8] = b"mht1_BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const INSTANCE: &str = "95ab826a-1406-46a2-b5be-dfb138ae3d98";
-const MEMBER: &str = "synthetic-member";
+const MEMBER: &str = "tok_1234567890abcdef";
+const OTHER_MEMBER: &str = "tok_fedcba0987654321";
+
+#[nolog]
+fn health(rotated: bool) -> Value {
+    let mut h = base_health(rotated);
+    h["token"]["id"] = json!(MEMBER);
+    h
+}
+
+#[nolog]
+fn response(raw: &[u8]) -> Response<'_> {
+    let mut r = base_response(raw);
+    r.credential = Sha256::digest(TOKEN).into();
+    r
+}
 
 #[nolog]
 fn hub() -> Hub {
@@ -72,34 +91,14 @@ fn blank(v: &View<'_>) -> Adapter {
 
 #[nolog]
 fn request(a: &mut Adapter, v: &View<'_>, op: Operation) -> Ticket {
-    let raw = health(false).to_string();
-    let mut r = response(raw.as_bytes());
-    r.origin = &v.location.origin;
-    a.initiate(v, op, hub(), &r).unwrap()
-}
-
-// Model a separate authority's fixture. Only correlation comes from the
-// request. Never read hub/member/owner fields from the observed health.
-#[nolog]
-fn statement(a: &Adapter, v: &View<'_>, ticket: &Ticket) -> Attestation {
-    Attestation {
-        request: ticket.request(),
-        origin: v.location.origin.clone(),
-        slug: "demo".into(),
-        owner: receiver::owner(&Fixture::new(ORIGIN).part),
-        hub: hub(),
-        channel: Channel::DirectVerifiedTls("192.0.2.1:443".parse().unwrap()),
-        carrier: 1,
-        generation: a.files[&v.location.origin].label.generation,
-        fingerprint: Sha256::digest(TOKEN).into(),
-    }
+    a.initiate_observe(v, op).unwrap()
 }
 
 #[nolog]
 fn authenticate(a: &mut Adapter, v: &View<'_>, op: Operation) {
     let t = request(a, v, op);
-    let proof = statement(a, v, &t);
-    assert!(a.accept(v, t, proof, Fault::None) == Outcome::Applied);
+    let wire = Wire::new(a, v, &t);
+    assert!(wire.complete(a, v, t, Fault::None) == Outcome::Applied);
     assert!(a.join(v).is_some());
 }
 
@@ -168,33 +167,35 @@ fn registration_needs_an_independent_scoped_attestation() {
     let mut a = blank(&v);
     let before = a.image.clone();
     for i in 0..11 {
-        let t = request(&mut a, &v, Operation::Register);
-        let mut proof = statement(&a, &v, &t);
+        let mut t = request(&mut a, &v, Operation::Register);
+        let mut wire = Wire::new(&a, &v, &t);
         match i {
-            0 => proof.request = Uuid::new_v4(),
-            1 => proof.origin.push('x'),
-            2 => proof.slug.push('x'),
-            3 => proof.owner.clear(),
-            4 => proof.hub.instance = Uuid::new_v4(),
-            5 => proof.hub.member.push('x'),
-            6 => proof.channel = Channel::Unverified,
-            7 => proof.carrier += 1,
-            8 => proof.generation = Uuid::new_v4(),
-            9 => proof.fingerprint[0] ^= 1,
+            0 => wire.field("request_id", json!(Uuid::new_v4().to_string())),
+            1 => wire.origin.push('x'),
+            2 => wire.field("slug", json!("wrong")),
+            3 => wire.field("owner", json!("")),
+            // No instance or member is known before the first observation.
+            4 => wire.field("hub_id", json!(Uuid::nil().to_string())),
+            5 => wire.field("member_id", json!("bad")),
+            6 => wire.channel = Channel::Unverified,
+            7 => wire.carrier += 1,
+            8 => wire.generation = Uuid::new_v4(),
+            9 => wire.set_token(OTHER_TOKEN),
             _ => {
-                // Realistic gap: registration state plus admitted health only.
                 assert!(a.join(&v).is_none() && a.begin(&v, owner(&v, Action::Begin)).is_none());
+                assert!(a.complete_observe(&v, t, None, Fault::None) == Outcome::Denied);
                 continue;
             }
         }
-        assert!(a.accept(&v, t, proof, Fault::None) == Outcome::Denied);
+        let proof = wire.send(&mut t);
+        assert!(a.complete_observe(&v, t, proof, Fault::None) == Outcome::Denied);
         assert!(a.image == before && a.join(&v).is_none());
     }
     authenticate(&mut a, &v, Operation::Register);
-    let t = request(&mut a, &v, Operation::Revalidate);
-    let proof = statement(&a, &v, &t);
+    let mut t = request(&mut a, &v, Operation::Revalidate);
+    let proof = Wire::new(&a, &v, &t).send(&mut t);
     a.restart();
-    assert!(a.accept(&v, t, proof, Fault::None) == Outcome::Stale);
+    assert!(a.complete_observe(&v, t, proof, Fault::None) == Outcome::Stale);
     assert!(a.join(&v).is_none());
     authenticate(&mut a, &v, Operation::Revalidate);
 }
@@ -206,17 +207,15 @@ fn ticket_checks_peer_opened_bytes_and_current_slot_before_admission() {
     let mut a = blank(&view(&f));
     for i in 0..13 {
         let mut v = view(&f);
-        let mut admitted = hub();
-        let raw = health(false).to_string();
-        let mut r = response(raw.as_bytes());
+        // No health or candidate hub identity is used for initiation.
         match i {
             0 => v.channel = Channel::Unverified,
             1 => v.channel = Channel::DirectVerifiedTls("192.0.2.1:444".parse().unwrap()),
             2 => v.channel = Channel::DirectVerifiedTls("127.0.0.1:443".parse().unwrap()),
-            3 => r.credential[31] ^= 1,
-            4 => admitted.member.clear(),
-            5 => admitted.member.push(' '),
-            6 => admitted.instance = Uuid::nil(),
+            3 => v.place.org.0 = 0,
+            4 => v.active = false,
+            5 => v.channel = Channel::OwnedLoopback("127.0.0.1:444".parse().unwrap()),
+            6 => v.channel = Channel::DirectVerifiedTls("0.0.0.0:443".parse().unwrap()),
             7 => v.place.org.1 = Uuid::nil(),
             8 => v.changes.carrier = u64::MAX,
             9 => v.location.root.push('x'),
@@ -224,18 +223,12 @@ fn ticket_checks_peer_opened_bytes_and_current_slot_before_admission() {
             11 => v.held = true,
             _ => v.hosted = Some(ORIGIN),
         }
-        r.channel = v.channel;
-        assert!(a.initiate(&v, Operation::Register, admitted, &r).is_none());
+        assert!(a.initiate_observe(&v, Operation::Register).is_none());
     }
     let mut no_time = Fixture::new(ORIGIN);
     no_time.net["state"][SLOT]["registered_at"] = json!("");
     assert!(a
-        .initiate(
-            &view(&no_time),
-            Operation::Register,
-            hub(),
-            &response(health(false).to_string().as_bytes())
-        )
+        .initiate_observe(&view(&no_time), Operation::Register)
         .is_none());
 }
 
@@ -246,8 +239,8 @@ fn replaced_or_superseded_requests_cannot_set_clear_or_hold() {
     let v = view(&f);
     let mut a = blank(&v);
     for i in 0..10 {
-        let t = request(&mut a, &v, Operation::Register);
-        let proof = statement(&a, &v, &t);
+        let mut t = request(&mut a, &v, Operation::Register);
+        let proof = Wire::new(&a, &v, &t).send(&mut t);
         let mut other = view(&f);
         let r = &mut other.changes;
         match i {
@@ -265,7 +258,7 @@ fn replaced_or_superseded_requests_cannot_set_clear_or_hold() {
             _ => authenticate(&mut a, &v, Operation::Register),
         }
         let before = a.image.clone();
-        assert!(a.accept(&other, t, proof, Fault::None) == Outcome::Stale);
+        assert!(a.complete_observe(&other, t, proof, Fault::None) == Outcome::Stale);
         assert!(a.image == before);
     }
     for reason in [Rejection::Account401, Rejection::Member403] {
@@ -289,7 +282,7 @@ fn registration_pins_member_and_instance_starting_at_first_offer() {
     for which in 0..2 {
         let mut h = health(false);
         if which == 0 {
-            h["token"]["id"] = json!("replacement");
+            h["token"]["id"] = json!(OTHER_MEMBER);
         } else {
             h["hub_id"] = json!(Uuid::new_v4().to_string());
         }
@@ -414,7 +407,7 @@ fn refresh_retires_changed_members_and_suspends_only_current_bad_history() {
     enroll(&mut a, &v);
     let request = a.start_refresh(&bg).unwrap();
     let mut wrong = health(false);
-    wrong["token"]["id"] = json!("other");
+    wrong["token"]["id"] = json!(OTHER_MEMBER);
     assert!(a.refresh(&bg, request, &response(wrong.to_string().as_bytes())) == Outcome::Denied);
     assert!(a.image.book(v.place.org).slots.is_empty() && a.join(&v).is_none());
     authenticate(&mut a, &v, Operation::Revalidate);
@@ -520,18 +513,14 @@ fn sealed_scope_is_authenticated_even_with_a_recomputed_outer_digest() {
     // A different well-formed token at this address still has to match
     // the actual request. A matching generation label cannot substitute.
     let x = a
-        .propose(v.location.clone(), Kind::Active, b"different")
+        .propose(v.location.clone(), Kind::Active, OTHER_TOKEN)
         .unwrap();
     assert!(a.start_save(&x, Fault::None) == Outcome::Applied && a.replace(&x));
     assert!(a.finalize(&x, Fault::None) == Outcome::Applied);
-    assert!(a
-        .initiate(
-            &v,
-            Operation::Register,
-            hub(),
-            &response(health(false).to_string().as_bytes())
-        )
-        .is_none());
+    let t = request(&mut a, &v, Operation::Register);
+    let wire = Wire::new(&a, &v, &t);
+    assert!(wire.complete(&mut a, &v, t, Fault::None) == Outcome::Denied);
+    assert!(a.join(&v).is_none());
 }
 
 #[test]
@@ -575,14 +564,7 @@ fn same_token_save_retires_all_origin_users_but_preserves_other_slots() {
     assert!(a.join(&other).is_some() && a.image.book(v.place.org).slots.contains_key("alias"));
     assert!(a.finalize(&intent, Fault::None) == Outcome::Denied);
     assert!(a.replace(&intent));
-    assert!(a
-        .initiate(
-            &v,
-            Operation::Register,
-            hub(),
-            &response(health(false).to_string().as_bytes())
-        )
-        .is_none());
+    assert!(a.initiate_observe(&v, Operation::Register).is_none());
     assert!(a.finalize(&intent, Fault::None) == Outcome::Applied);
     authenticate(&mut a, &v, Operation::Register);
     assert!(a.clear(&v, stale, Rejection::Member403, Fault::None) == Outcome::Stale);
@@ -596,23 +578,9 @@ fn same_token_save_retires_all_origin_users_but_preserves_other_slots() {
     assert!(a.start_save(&deletion, Fault::None) == Outcome::Applied && a.replace(&deletion));
     assert!(a.finalize(&deletion, Fault::None) == Outcome::Applied);
     assert!(!a.replace(&intent));
-    assert!(a
-        .initiate(
-            &v,
-            Operation::Register,
-            hub(),
-            &response(health(false).to_string().as_bytes())
-        )
-        .is_none());
+    assert!(a.initiate_observe(&v, Operation::Register).is_none());
     a.files.insert(ORIGIN.into(), fresh);
-    assert!(a
-        .initiate(
-            &v,
-            Operation::Register,
-            hub(),
-            &response(health(false).to_string().as_bytes())
-        )
-        .is_none());
+    assert!(a.initiate_observe(&v, Operation::Register).is_none());
 }
 
 #[nolog]
@@ -653,9 +621,9 @@ fn registration_lost_reply_requires_exact_readback_then_fresh_account() {
         let mut a = registered(&v);
         enroll(&mut a, &v);
         let t = request(&mut a, &v, Operation::Register);
-        let proof = statement(&a, &v, &t);
+        let wire = Wire::new(&a, &v, &t);
         let before = a.image.clone();
-        assert!(a.accept(&v, t, proof, lost(committed)) == Outcome::Uncertain);
+        assert!(wire.complete(&mut a, &v, t, lost(committed)) == Outcome::Uncertain);
         reconcile_exact(&mut a, &v, &before, committed, true);
         let prior = before.rows[&v.place].registration.as_ref().unwrap();
         let current = a.image.rows[&v.place].registration.as_ref().unwrap();
@@ -684,19 +652,12 @@ fn uncertain_clear_blocks_the_old_registration_even_without_restart() {
             assert!(a.image.rows[&v.place].registration.is_none() == committed);
             assert!(a.image.book(v.place.org).slots.is_empty() == committed);
             if committed {
-                assert!(a
-                    .initiate(
-                        &v,
-                        Operation::Revalidate,
-                        hub(),
-                        &response(health(false).to_string().as_bytes())
-                    )
-                    .is_none());
+                assert!(a.initiate_observe(&v, Operation::Revalidate).is_none());
             } else {
                 let t = request(&mut a, &v, Operation::Revalidate);
-                let mut wrong = statement(&a, &v, &t);
-                wrong.hub.member.push('x');
-                assert!(a.accept(&v, t, wrong, Fault::None) == Outcome::Denied);
+                let mut wrong = Wire::new(&a, &v, &t);
+                wrong.field("member_id", json!("malformed"));
+                assert!(wrong.complete(&mut a, &v, t, Fault::None) == Outcome::Denied);
                 assert!(a.join(&v).is_none());
                 authenticate(&mut a, &v, Operation::Revalidate);
             }
@@ -746,14 +707,7 @@ fn save_finalization_lost_reply_and_newer_writer_reject_stale_recovery() {
         reconcile_exact(&mut a, &v, &before, committed, true);
         if !committed {
             assert!(a.image.fences[ORIGIN] == Fence::Pending(intent.blob.target()));
-            assert!(a
-                .initiate(
-                    &v,
-                    Operation::Register,
-                    hub(),
-                    &response(health(false).to_string().as_bytes())
-                )
-                .is_none());
+            assert!(a.initiate_observe(&v, Operation::Register).is_none());
             assert!(a.finalize(&intent, Fault::None) == Outcome::Applied);
         }
         assert!(a.image.fences[ORIGIN] == Fence::Finalized(intent.blob.target()));
