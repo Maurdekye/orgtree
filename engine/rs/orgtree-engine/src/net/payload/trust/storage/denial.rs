@@ -6,22 +6,22 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 
-mod facts;
-mod journal;
+pub(super) mod facts;
+pub(super) mod journal;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use facts::{capture, lock_store, Image};
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Store {
-    installation: Uuid,
-    root: String,
-    hosted: Option<String>,
+pub(super) struct Store {
+    pub(super) installation: Uuid,
+    pub(super) root: String,
+    pub(super) hosted: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-enum Kind {
+pub(super) enum Kind {
     Revoke(Uuid),
     Continuity(Uuid),
     Account401,
@@ -30,13 +30,13 @@ enum Kind {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Request {
-    org: i64,
-    uuid: Uuid,
-    slot: String,
-    incarnation: Uuid,
-    origin: String,
-    kind: Kind,
+pub(super) struct Request {
+    pub(super) org: i64,
+    pub(super) uuid: Uuid,
+    pub(super) slot: String,
+    pub(super) incarnation: Uuid,
+    pub(super) origin: String,
+    pub(super) kind: Kind,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,9 +81,9 @@ struct OriginStep {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Plan {
+pub(super) struct Plan {
     store: Store,
-    operation: Uuid,
+    pub(super) operation: Uuid,
     request: Request,
     orgs: Vec<OrgStep>,
     origin: Option<OriginStep>,
@@ -96,7 +96,7 @@ struct Plan {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Stage {
+pub(super) enum Stage {
     Pending,
     Applied,
     Settled,
@@ -105,13 +105,13 @@ enum Stage {
 // Only a future trusted local boundary may supply current Owner / verified
 // observation evidence. No decoder, status code, or public construction here.
 // A stale preimage cannot be rebased on a new registration by reserve().
-struct Authorized {
+pub(super) struct Authorized {
     plan: Plan,
     before: Vec<u8>,
 }
 
 #[nolog]
-fn v4(id: Uuid) -> Result<Uuid> {
+pub(super) fn v4(id: Uuid) -> Result<Uuid> {
     ensure!(
         id.as_bytes()[6] >> 4 == 4 && id.as_bytes()[8] >> 6 == 2,
         "invalid denial UUID"

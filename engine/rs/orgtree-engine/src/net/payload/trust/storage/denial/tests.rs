@@ -10,6 +10,27 @@ use tokio_postgres::Client;
 mod proofs;
 mod schema;
 
+#[nolog]
+pub(in super::super) fn ddl() -> &'static str {
+    schema::DDL
+}
+
+#[nolog]
+pub(in super::super) async fn authorize(
+    c: &mut Client,
+    store: &Store,
+    q: &Request,
+) -> Result<(Uuid, Authorized)> {
+    let tx = c.transaction().await?;
+    lock_store(&tx, store).await?;
+    let image = capture(&tx, store, q).await?;
+    let op = Uuid::new_v4();
+    let plan = Plan::derive(store, op, q, &image)?;
+    let before = image.bytes()?;
+    tx.rollback().await?;
+    Ok((op, Authorized { plan, before }))
+}
+
 #[tokio::test]
 #[ignore = "requires a separate allowlisted --case denial_pg in the one-shot receiver supervisor"]
 #[nolog]

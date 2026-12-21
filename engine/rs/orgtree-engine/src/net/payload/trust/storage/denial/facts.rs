@@ -3,32 +3,32 @@ use super::*;
 use crate::net::payload::trust::operator::external;
 
 #[derive(Serialize)]
-pub(super) struct Registration {
-    pub id: Uuid,
-    pub hub: Uuid,
-    member: String,
-    account: Uuid,
-    generation: Uuid,
+pub(in super::super) struct Registration {
+    pub(in super::super) id: Uuid,
+    pub(in super::super) hub: Uuid,
+    pub(in super::super) member: String,
+    pub(in super::super) account: Uuid,
+    pub(in super::super) generation: Uuid,
 }
 
 #[derive(Serialize)]
-pub(super) struct Slot {
-    pub incarnation: Uuid,
-    origin: String,
-    pub enabled: bool,
-    pub version: u64,
-    slug: String,
-    owner: String,
-    registered_at: String,
-    pub record: Option<Registration>,
+pub(in super::super) struct Slot {
+    pub(in super::super) incarnation: Uuid,
+    pub(in super::super) origin: String,
+    pub(in super::super) enabled: bool,
+    pub(in super::super) version: u64,
+    pub(in super::super) slug: String,
+    pub(in super::super) owner: String,
+    pub(in super::super) registered_at: String,
+    pub(in super::super) record: Option<Registration>,
 }
 
-pub(super) struct OrgImage {
-    pub d1: Snapshot,
-    pub slots: BTreeMap<String, Slot>,
-    pub revision: u64,
-    pub barrier: u64,
-    pub busy: Option<Uuid>,
+pub(in super::super) struct OrgImage {
+    pub(in super::super) d1: Snapshot,
+    pub(in super::super) slots: BTreeMap<String, Slot>,
+    pub(in super::super) revision: u64,
+    pub(in super::super) barrier: u64,
+    pub(in super::super) busy: Option<Uuid>,
 }
 
 pub(super) struct Origin {
@@ -126,14 +126,14 @@ impl Image {
 }
 
 #[nolog]
-pub(super) fn address(s: &str, store: &Store) -> Result<()> {
+pub(in super::super) fn address(s: &str, store: &Store) -> Result<()> {
     external(s).context("noncanonical origin")?;
     ensure!(store.hosted.as_deref() != Some(s), "hosted origin");
     Ok(())
 }
 
 #[nolog]
-pub(super) async fn lock_store(tx: &Transaction<'_>, s: &Store) -> Result<()> {
+pub(in super::super) async fn lock_store(tx: &Transaction<'_>, s: &Store) -> Result<()> {
     v4(s.installation)?;
     ensure!(!s.root.trim().is_empty());
     if let Some(h) = &s.hosted {
@@ -219,7 +219,11 @@ fn parse_slot(r: Row, store: &Store) -> Result<(String, Slot)> {
 }
 
 #[nolog]
-fn linked(store: &Store, d1: &Snapshot, slots: &BTreeMap<String, Slot>) -> Result<()> {
+pub(in super::super) fn linked(
+    store: &Store,
+    d1: &Snapshot,
+    slots: &BTreeMap<String, Slot>,
+) -> Result<()> {
     for (name, t) in &d1.targets {
         let s = slots.get(name).context("orphan target")?;
         ensure!(
@@ -251,7 +255,7 @@ fn linked(store: &Store, d1: &Snapshot, slots: &BTreeMap<String, Slot>) -> Resul
 // The parent lock serializes all cooperating writers. Bound D1 cardinality
 // and variable-width columns before asking D1 for its complete projection.
 #[nolog]
-async fn bounded(tx: &Transaction<'_>, id: i64) -> Result<()> {
+pub(in super::super) async fn bounded(tx: &Transaction<'_>, id: i64) -> Result<()> {
     let r=tx.query_one("SELECT
         (SELECT count(*)<=32 FROM (SELECT 1 FROM ot.receiver_anchor WHERE org_id=$1 LIMIT 33) a)
         AND (SELECT count(*)<=256 FROM (SELECT 1 FROM ot.receiver_key WHERE org_id=$1 LIMIT 257) k)
@@ -269,7 +273,11 @@ async fn bounded(tx: &Transaction<'_>, id: i64) -> Result<()> {
 // Strict fixture projection of configured external slots. Never fetch the
 // identity secret or the rest of ot.orgs.net. No inferred legacy membership.
 #[nolog]
-async fn members(tx: &Transaction<'_>, store: &Store, d1: Snapshot) -> Result<OrgImage> {
+pub(in super::super) async fn members(
+    tx: &Transaction<'_>,
+    store: &Store,
+    d1: Snapshot,
+) -> Result<OrgImage> {
     let id = d1.org.id;
     let r = tx
         .query_one(

@@ -129,7 +129,7 @@ async fn count_reservations(tx: &Transaction<'_>, plan: &Plan, release: bool) ->
 // TX1. A matching typed preimage is necessary but cannot grant authority.
 // No method here mints Authorized. The isolated fixture supplies its own.
 #[nolog]
-pub(super) async fn reserve(tx: &Transaction<'_>, proof: &Authorized) -> Result<()> {
+pub(in super::super) async fn reserve(tx: &Transaction<'_>, proof: &Authorized) -> Result<()> {
     let p = &proof.plan;
     lock_store(tx, &p.store).await?;
     room(tx, &p.store).await?;
@@ -250,7 +250,10 @@ async fn apply(tx: &Transaction<'_>, p: &Plan, mut image: Image) -> Result<Vec<u
 }
 
 #[nolog]
-pub(super) async fn outstanding(tx: &Transaction<'_>, store: &Store) -> Result<Vec<Uuid>> {
+pub(in super::super) async fn outstanding(
+    tx: &Transaction<'_>,
+    store: &Store,
+) -> Result<Vec<Uuid>> {
     lock_store(tx, store).await?;
     let rows = tx
         .query(
@@ -275,7 +278,11 @@ pub(super) async fn outstanding(tx: &Transaction<'_>, store: &Store) -> Result<V
 // TX2 or TX3, exactly one step selected from durable state. A historical
 // read is keyed by operation and never touches current reservations or Live.
 #[nolog]
-pub(super) async fn resume(tx: &Transaction<'_>, store: &Store, op: Uuid) -> Result<(Stage, Plan)> {
+pub(in super::super) async fn resume(
+    tx: &Transaction<'_>,
+    store: &Store,
+    op: Uuid,
+) -> Result<(Stage, Plan)> {
     lock_store(tx, store).await?;
     v4(op)?;
     let id = store.installation;
@@ -402,7 +409,7 @@ pub(super) async fn resume(tx: &Transaction<'_>, store: &Store, op: Uuid) -> Res
 // use or overlapping mutation, including additions with no old slot. Passing
 // this check supplies neither membership nor registration nor boot authority.
 #[nolog]
-pub(super) async fn blocked(
+pub(in super::super) async fn blocked(
     tx: &Transaction<'_>,
     store: &Store,
     org: Org,

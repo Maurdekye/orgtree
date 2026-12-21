@@ -10,6 +10,7 @@ use tokio_postgres::{Row, Transaction};
 use uuid::Uuid;
 
 mod denial;
+mod fence;
 
 #[cfg(test)]
 mod tests;
