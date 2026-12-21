@@ -2699,3 +2699,186 @@ async fn descendant_queue_actions_through_inbox() {
         }
     })).await;
 }
+
+// ------------------------------------------------------------------ re-binding hands on undelivered mail
+//
+// USER 2026-12-20 08:40Z (docket threads-mail-left-undelivered-for-an-agent-that-c): "if a thread has messages sent
+// but undelivered to an agent who cant read them (frozen, halted, etc.), and then the thread is re-bound to one that
+// can, those undelivered messages are stranged and undelivered, and readable by nobody". On every re-bind the mail
+// the old binder never got goes to whoever takes the thread, in arrival order; what it got stays its history.
+
+impl World {
+    /// The hub ids of the thread mail `agent` holds and has not got yet (pending), oldest first.
+    #[nolog]
+    async fn unread(&self, agent: i64) -> Vec<String> {
+        self.c
+            .query("SELECT net_id FROM ot.mail WHERE org_id=$1 AND recipient_agent_id=$2 AND state='pending' AND net_id IS NOT NULL ORDER BY id", &[&self.org, &agent])
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get(0))
+            .collect()
+    }
+    /// Who holds a copy of the arrived mail that is still to be read or was read (not retracted), sorted.
+    #[nolog]
+    async fn holds(&self, net_id: &str) -> Vec<String> {
+        let mut names: Vec<String> = self.c.query("SELECT recipient_name FROM ot.mail WHERE org_id=$1 AND net_id=$2 AND state <> 'retracted'", &[&self.org, &net_id]).await.unwrap().iter().map(|r| r.get(0)).collect();
+        names.sort();
+        names
+    }
+    #[nolog]
+    async fn freeze(&self, id: i64, on: bool) {
+        let f = if on { Some(json!({"limit": true})) } else { None };
+        self.c.execute("UPDATE ot.agents SET frozen = $2 WHERE id = $1", &[&id, &f]).await.unwrap();
+    }
+    /// What the binder read: its copy of this arrived mail is delivered.
+    #[nolog]
+    async fn read_it(&self, agent: i64, net_id: &str) {
+        self.c.execute("UPDATE ot.mail SET state='delivered', delivered_at=now() WHERE org_id=$1 AND recipient_agent_id=$2 AND net_id=$3", &[&self.org, &agent, &net_id]).await.unwrap();
+    }
+}
+
+/// The ticket's red case: bind to A, freeze A, the contact sends 2, re-bind to B: B gets both, in order, A neither;
+/// what A had already read stays A's; A thawed later gets nothing twice.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_rebind_hands_the_old_binders_undelivered_mail_to_the_new_one_in_order() {
+    faked(vec![], async {
+        let w = world().await;
+        let boss = who(w.boss, "boss");
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "ops", "agent": "kid"})).await.unwrap();
+        w.known("31", "ops", true, 1).await;
+        w.arrive("r0", "ops", &[]).await;
+        w.read_it(w.kid, "r0").await;
+        w.freeze(w.kid, true).await;
+        w.arrive("r1", "ops", &[]).await;
+        w.arrive("r2", "ops", &[]).await;
+        assert_eq!(w.unread(w.kid).await, vec!["r1", "r2"], "POSITIVE CONTROL: the frozen binder's copies wait for it");
+        w.run(&boss, json!({"action": "grant", "peer": PEER, "thread": "ops", "agent": "leaf"})).await.unwrap();
+        assert_eq!(w.binder("ops").await.as_deref(), Some("leaf"));
+        assert_eq!(w.unread(w.leaf).await, vec!["r1", "r2"], "the new binder gets the undelivered mail, in arrival order");
+        assert_eq!(w.holds("r1").await, vec!["leaf"], "the old binder keeps no copy to read later");
+        assert_eq!(w.holds("r2").await, vec!["leaf"]);
+        assert_eq!(w.holds("r0").await, vec!["kid"], "what the old binder read stays its history and is not sent again");
+        // later mail goes on in order behind it
+        w.arrive("r3", "ops", &[]).await;
+        assert_eq!(w.unread(w.leaf).await, vec!["r1", "r2", "r3"]);
+        // the old binder thawed: nothing is delivered twice
+        w.freeze(w.kid, false).await;
+        assert!(w.unread(w.kid).await.is_empty(), "the thawed old binder has none of the moved mail");
+        let delivered: Value = w.c.query_one("SELECT delivered_to FROM ot.org_inbox WHERE org_id=$1 AND net_id='r1'", &[&w.org]).await.unwrap().get(0);
+        assert_eq!(delivered, json!(["leaf"]), "the record says who has it now");
+    })
+    .await;
+}
+
+/// A halted binder retired (or archived): its undelivered thread mail goes to whoever the thread is bound to next,
+/// in order, and the mail that arrives after the retire waits behind it.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_retired_binders_undelivered_mail_goes_to_the_next_binder_in_order() {
+    faked(vec![], async {
+        let w = world().await;
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "ops", "agent": "kid"})).await.unwrap();
+        w.known("32", "ops", true, 1).await;
+        w.halt(w.kid, true).await;
+        w.arrive("h1", "ops", &[]).await;
+        w.arrive("h2", "ops", &[]).await;
+        assert_eq!(w.unread(w.kid).await, vec!["h1", "h2"], "POSITIVE CONTROL: the halted binder's copies wait for it");
+        {
+            let mut c = w.e.db.get().await.unwrap();
+            let tx = c.transaction().await.unwrap();
+            tx.execute("UPDATE ot.agents SET state='archived', archived_at=now() WHERE id=$1", &[&w.kid]).await.unwrap();
+            nodes_gone(&tx, w.org, &[w.kid], "its node was retired").await.unwrap();
+            tx.commit().await.unwrap();
+        }
+        // mail that comes before the next network pass does not overtake it
+        w.arrive("h3", "ops", &[]).await;
+        hub_threads::sweep_held(&w.e).await.unwrap();
+        assert_eq!(w.binder("ops").await.as_deref(), Some("front"), "bound again in the usual order: the mailbox's holder");
+        assert_eq!(w.unread(w.front).await.into_iter().filter(|n| n.starts_with('h')).collect::<Vec<_>>(), vec!["h1", "h2", "h3"]);
+        assert_eq!(w.holds("h1").await, vec!["front"]);
+        assert!(w.unread(w.kid).await.is_empty(), "the retired binder keeps nothing to be delivered on a rehire");
+    })
+    .await;
+}
+
+/// The binder's link ended before this fix (or by any path that left the copies behind): the contact's next
+/// message binds the thread, and the stranded mail goes to the new binder before it, in order.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn the_next_message_binds_the_thread_and_brings_the_stranded_mail_first() {
+    faked(vec![], async {
+        let w = world().await;
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "ops", "agent": "kid"})).await.unwrap();
+        w.known("33", "ops", true, 1).await;
+        w.freeze(w.kid, true).await;
+        w.arrive("s1", "ops", &[]).await;
+        w.arrive("s2", "ops", &[]).await;
+        // as the engine before the fix left it: the link ended, the copies still wait for the old binder
+        w.c.execute("UPDATE ot.hub_thread_links SET ended_at=now(), ended_why='fixture' WHERE org_id=$1 AND node_id=$2", &[&w.org, &w.kid]).await.unwrap();
+        assert_eq!(w.binder("ops").await, None, "POSITIVE CONTROL: unbound, the mail stranded");
+        w.arrive("s3", "ops", &[]).await;
+        hub_threads::sweep_held(&w.e).await.unwrap();
+        assert_eq!(w.binder("ops").await.as_deref(), Some("front"));
+        assert_eq!(w.unread(w.front).await.into_iter().filter(|n| n.starts_with('s')).collect::<Vec<_>>(), vec!["s1", "s2", "s3"]);
+        w.freeze(w.kid, false).await;
+        assert!(w.unread(w.kid).await.is_empty(), "nothing waits for the old binder any more");
+    })
+    .await;
+}
+
+/// An unbind (the binder gives the thread up, or is unbound) while its mail waits: the waiting mail binds the
+/// thread again in the usual order and goes to that binder; with a frozen binder giving it up, nobody loses it.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn an_unbind_hands_the_waiting_mail_to_the_next_binder() {
+    faked(vec![], async {
+        let w = world().await;
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "ops", "agent": "kid"})).await.unwrap();
+        w.known("34", "ops", true, 1).await;
+        w.freeze(w.kid, true).await;
+        w.arrive("u1", "ops", &[]).await;
+        w.run(&Actor::User, json!({"action": "revoke", "peer": PEER, "thread": "ops", "agent": "kid"})).await.unwrap();
+        hub_threads::sweep_held(&w.e).await.unwrap();
+        assert_eq!(w.binder("ops").await.as_deref(), Some("front"));
+        assert_eq!(w.holds("u1").await, vec!["front"]);
+        w.freeze(w.kid, false).await;
+        assert!(w.unread(w.kid).await.is_empty());
+    })
+    .await;
+}
+
+/// Several binders: a binder that can run already got the mail, so a frozen one leaving moves nothing (no second
+/// copy); mail only the frozen one held (every binder was frozen) goes to those left.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn with_several_binders_only_mail_nobody_else_got_moves() {
+    faked(vec![], async {
+        let w = world().await;
+        w.multi(true).await;
+        let boss = who(w.boss, "boss");
+        w.run(&Actor::User, json!({"action": "create", "peer": PEER, "thread": "ops", "agent": "kid"})).await.unwrap();
+        w.known("35", "ops", true, 1).await;
+        w.run(&boss, json!({"action": "grant", "peer": PEER, "thread": "ops", "agent": "leaf"})).await.unwrap();
+        assert_eq!(w.binders("ops").await, vec!["kid", "leaf"], "POSITIVE CONTROL: two binders");
+        w.freeze(w.kid, true).await;
+        w.arrive("m1", "ops", &[]).await;
+        assert_eq!(w.holds("m1").await, vec!["leaf"], "POSITIVE CONTROL: the binder that can run got it");
+        w.freeze(w.leaf, true).await;
+        w.arrive("m2", "ops", &[]).await;
+        assert_eq!(w.holds("m2").await, vec!["kid", "leaf"], "POSITIVE CONTROL: none can run, every binder waits for it");
+        w.run(&Actor::User, json!({"action": "revoke", "peer": PEER, "thread": "ops", "agent": "kid"})).await.unwrap();
+        hub_threads::sweep_held(&w.e).await.unwrap();
+        assert_eq!(w.holds("m1").await, vec!["leaf"], "nothing doubled");
+        assert_eq!(w.holds("m2").await, vec!["leaf"], "the leaving binder's copy is gone; the one left still has its own");
+        w.freeze(w.kid, false).await;
+        assert!(w.unread(w.kid).await.is_empty());
+    })
+    .await;
+}
