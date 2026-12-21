@@ -1163,8 +1163,8 @@ pub(crate) struct Stranded {
 ///
 /// Called right after the binding changed, in the same transaction. Every UNREAD (`pending`) direct copy of a row
 /// of TODAY's thread held by an agent that was once its binder and is not one now is taken back (`retracted`, with
-/// `extra.thread_moved`), and its name leaves the row's `delivered_to`. A row nobody else got is then kept back
-/// (`thread_held`), so the existing held path hands it on in arrival order to whoever the thread goes to now
+/// `extra.thread_moved`), and its name leaves the row's delivery record (`orginbox::undelivered`). A row nobody else
+/// got is then kept back (`thread_held`), so the existing held path hands it on in arrival order to whoever the thread goes to now
 /// (`release_held`, the network pass's `sweep_held`), binding it first when it has no binder, and later mail of
 /// the thread waits behind it (`route_in`). Read or delivered copies stay where they are, as history; passive
 /// copies (`thread_copy`) and rows pulled, read, set aside or held for Do not disturb are left alone. A copy taken
@@ -1198,17 +1198,8 @@ pub(crate) async fn hold_stranded(c: &impl GenericClient, org: i64, peer: &str, 
     let mut out = Stranded::default();
     for r in &taken {
         let (uid, names, agents): (String, Vec<String>, Vec<i64>) = (r.get(0), r.get(1), r.get(2));
-        let held: bool = c
-            .query_one(
-                "UPDATE ot.org_inbox SET delivered_to = COALESCE((SELECT jsonb_agg(v ORDER BY n) FROM jsonb_array_elements(delivered_to) WITH ORDINALITY AS d(v, n)
-                                                                   WHERE NOT (v #>> '{}' = ANY($2))), '[]'::jsonb)
-                  WHERE uid = $1 RETURNING delivered_to = '[]'::jsonb",
-                &[&uid, &names],
-            )
-            .await?
-            .get(0);
+        let held = crate::domain::orginbox::undelivered(c, &uid, &names).await?;
         if held {
-            c.execute("UPDATE ot.org_inbox SET thread_held = true WHERE uid = $1", &[&uid]).await?;
             out.held += 1;
         }
         for a in agents {

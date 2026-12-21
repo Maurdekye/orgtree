@@ -1572,6 +1572,19 @@ pub(crate) async fn record_delivered(tx:&tokio_postgres::Transaction<'_>,row:&Va
     Ok(())
 }
 
+/// These agents' copies of the row were taken back unread (`hub_threads::hold_stranded`: its thread was re-bound):
+/// their names leave `delivered_to`, in the same transaction. A row nobody else got is kept back for its thread
+/// (`thread_held`) so the held path hands it on in order; returns whether it was.
+#[logged]
+pub(crate) async fn undelivered(c:&impl tokio_postgres::GenericClient,uid:&str,names:&[String]) -> Result<bool> {
+    let empty:bool=c.query_one(
+        "UPDATE ot.org_inbox SET delivered_to=COALESCE((SELECT jsonb_agg(v ORDER BY n) FROM jsonb_array_elements(delivered_to) WITH ORDINALITY AS d(v,n)
+                                                         WHERE NOT (v #>> '{}' = ANY($2))),'[]'::jsonb)
+          WHERE uid=$1 RETURNING delivered_to='[]'::jsonb",&[&uid,&names]).await?.get(0);
+    if empty { c.execute("UPDATE ot.org_inbox SET thread_held=true WHERE uid=$1",&[&uid]).await?; }
+    Ok(empty)
+}
+
 /// The rows a release pass hands out: held by Do not disturb, or WAITING. Waiting mail is an unread
 /// inbound row nobody got a copy of (`delivered_to` empty) and no one pulled: it arrived while no
 /// org-mailbox holder existed (USER 2026-11-09 m01535356a9d7; docket
