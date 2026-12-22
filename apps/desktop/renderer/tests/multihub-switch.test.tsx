@@ -29,7 +29,7 @@ test('the switch is off by default, sits with the hosting settings and is saved 
     if (url === '/api/desktop/hub/access') return json({ tokens: [], invites: [] })
     return json({ rows: [], recent: {} })
   }
-  const view = await mountView(<HostHub active />)
+  const view = await mountView(<HostHub active />, el => el)
   await flush()
   const box = () => view.el.querySelector<HTMLInputElement>('input[type="checkbox"][aria-label="Deliver through several hubs"]')
   const shown = () => { const b = box(); assert.ok(b, 'the switch is shown'); return b.checked }
