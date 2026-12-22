@@ -56,7 +56,15 @@ named mail/delivery file checks run before the media branch. There is no new
 filesystem bridge, direct `file://` access, remote media URL or permission grant.
 Electron sandbox, context isolation and no-Node settings remain in force.
 
-The ordinary Download path is unchanged. Playback refuses nonregular files,
+A file received through a mail hub is `uploads/<org>/@org-inbox/<incoming id>/<n>.part` on disk, so its own
+path has no format. The route takes the name it was sent under from the engine's records (`http/received_file.rs`:
+the arrival's `ot.net_downloads` row, else the org's own mail that names the file), after the same access checks.
+The name comes from the sender, so it only picks from the fixed lists: a media type for playback, a picture type for
+an ordinary read. Every other received file is `application/octet-stream`, with its own name for the download, and an
+SVG carries a sandboxing `Content-Security-Policy`. The page can't name a format. Rig proof:
+`tools/rig/proofs/received-media.mjs`.
+
+The ordinary Download path is otherwise unchanged. Playback refuses nonregular files,
 unknown extensions and files over the ceiling, then streams from one opened
 handle in at most 64 KiB chunks with a size snapshot/take bound. Full reads return
 200; one bounded/open-ended/suffix byte range returns 206. Invalid, multipart or
@@ -94,3 +102,12 @@ its route integration. The isolated renderer capture generates synthetic WebM,
 WAV and PNG files and exercises Chromium playback. It does not use live data,
 an actual hub or the installed app. Full placement and platform hands-on checks
 remain phase-2 release work.
+
+## Pictures in an agent's turn
+
+`runtime/attached_image.rs` decides which attachments every program is shown as pictures: PNG, JPEG, GIF and WebP by
+the file's extension, and for a file received through a mail hub (`@org-inbox/<incoming id>/<n>.part`) by the name it
+was sent under, when the file's first bytes agree. The bytes give the type. A file that only claims to be a picture
+stays a file. The 5 MiB limit is the same for both. The agent's `[ATTACHED FILE: ...]` line names what a received file
+was sent as. Mid-turn delivery is text only for every picture; for a received one the line also says to copy it to a
+name with the picture's extension, because tools that open pictures go by it.

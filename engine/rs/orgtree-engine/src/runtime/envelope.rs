@@ -642,10 +642,11 @@ fn relationship(m: &Mail, rels: &HashMap<String, String>) -> String {
     }
 }
 
+/// A sender's file name for the attachment line: one line, no brackets (it can't close or fake the engine's own
+/// `[...]` framing), at most 120 characters.
 #[nolog]
-fn is_image(path: &str) -> bool {
-    let l = path.to_lowercase();
-    [".png", ".jpg", ".jpeg", ".gif", ".webp"].iter().any(|e| l.ends_with(e))
+fn plain_name(name: &str) -> String {
+    name.chars().map(|c| if c.is_control() || matches!(c, '[' | ']' | '\u{2028}' | '\u{2029}') { ' ' } else { c }).take(120).collect::<String>().trim().to_string()
 }
 
 /// The variants 3.x delivered through the notice box (`Org._notify_ev`)
@@ -836,18 +837,24 @@ pub fn mail_block(mail: &[&Mail], rels: &HashMap<String, String>, turn_start: bo
             };
             // a sketch's pin notes ride inside its PNG and reach the agent here, never as message text
             // (user 2026-12-07 ma72307ab8a62; envelope/pinnotes.rs)
-            let notes = pinnotes::sketch_pin_notes(Path::new(path)).map(|n| format!(" — pin notes: {n}")).unwrap_or_default();
-            b.push_str(&format!("\n[ATTACHED FILE: {path} ({size}){notes} — read it from there]"));
-            if !is_image(path) {
-                continue;
-            }
+            let picture = super::attached_image::media_type(a);
+            let notes = (picture == Some("image/png")).then(|| pinnotes::sketch_pin_notes(Path::new(path))).flatten()
+                .map(|n| format!(" — pin notes: {n}")).unwrap_or_default();
+            // a file received through a mail hub is `<n>.part` on disk: what it was sent as
+            let sent = super::attached_image::sent_name(a).map(|n| format!(", sent as {}", plain_name(n))).unwrap_or_default();
+            b.push_str(&format!("\n[ATTACHED FILE: {path} ({size}{sent}){notes} — read it from there]"));
+            let Some(picture) = picture else { continue };
+            // tools that open a picture go by the extension
+            let copy = if sent.is_empty() { String::new() } else {
+                format!(" Its name has no picture extension: copy it to one ending in .{} first.", picture.trim_start_matches("image/"))
+            };
             if !turn_start {
                 b.push_str(&format!(
                     "\n  ↳ an IMAGE. Mid-turn delivery is text-only, so it was NOT loaded into your context and will NOT load later \
-                     — this message has already been delivered. Read {path} now if you need to see it."
+                     — this message has already been delivered. Read {path} now if you need to see it.{copy}"
                 ));
             } else if bytes.map(|n| n >= IMAGE_MAX).unwrap_or(true) {
-                b.push_str("\n  ↳ an IMAGE, NOT loaded into your context: it is unreadable or larger than 5 MB. Read it if you need it.");
+                b.push_str(&format!("\n  ↳ an IMAGE, NOT loaded into your context: it is unreadable or larger than 5 MB. Read it if you need it.{copy}"));
             }
         }
         blocks.push(b);

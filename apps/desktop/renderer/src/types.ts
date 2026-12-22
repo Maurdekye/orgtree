@@ -82,6 +82,9 @@ export interface ToolGrant {
   orgtree?: Partial<Record<OrgtreeToolGroup, boolean>>
 }
 
+/** `raise_tools` of a settings save or a hire: the tools the user turned on although the superior lacks them */
+export type RaiseTools = Partial<Pick<ToolGrant, 'bash' | 'web' | 'edit' | 'subagents' | 'orgtree_disabled' | 'mcp' | 'orgtree'>>
+
 // schema.py NodeScope — permission_mode / org_visibility are `str` there, so
 // they stay `string` here (old docs may carry values outside today's literals)
 export interface NodeScope {
@@ -3027,6 +3030,8 @@ export interface ScopeRequest {
   peer_mail?: boolean
   add_dirs?: DirGrant[] | null
   tools?: Partial<ToolGrant> | null
+  /** tools turned on although the superior lacks them: the superiors get them too */
+  raise_tools?: RaiseTools
   org_visibility?: string | null
   permission_mode?: string | null
   charter?: string | null

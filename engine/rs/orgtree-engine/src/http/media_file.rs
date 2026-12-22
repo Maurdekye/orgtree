@@ -51,9 +51,11 @@ fn byte_range(raw: &str, size: u64) -> Option<(u64, u64)> {
     (start < size && start <= end).then_some((start, end))
 }
 
+/// `name` decides the format: the file's own path, or the recorded name of a file received through a mail hub
+/// (`received_file`), whose name on disk has none.
 #[cfg_attr(not(test), orgtree_logged::nolog)]
-pub async fn serve(path: &Path, range: Option<&str>) -> Result<Response, StatusCode> {
-    let mime = media_type(path).ok_or(StatusCode::UNSUPPORTED_MEDIA_TYPE)?;
+pub async fn serve(path: &Path, name: &Path, range: Option<&str>) -> Result<Response, StatusCode> {
+    let mime = media_type(name).ok_or(StatusCode::UNSUPPORTED_MEDIA_TYPE)?;
     if !tokio::fs::metadata(path)
         .await
         .map_err(|_| StatusCode::NOT_FOUND)?
@@ -205,7 +207,7 @@ mod tests {
     #[tokio::test]
     async fn partial_stream_has_exact_bytes_and_private_headers() {
         let f = Fixture::new("webm", b"0123456789");
-        let r = serve(&f.0, Some("bytes=2-5")).await.unwrap();
+        let r = serve(&f.0, &f.0, Some("bytes=2-5")).await.unwrap();
         assert_eq!(r.status(), 206);
         assert_eq!(r.headers()[header::CONTENT_RANGE], "bytes 2-5/10");
         assert_eq!(r.headers()[header::CONTENT_TYPE], "video/webm");
@@ -219,7 +221,7 @@ mod tests {
     #[tokio::test]
     async fn full_stream_stops_at_the_opened_size_snapshot() {
         let f = Fixture::new("wav", b"original");
-        let r = serve(&f.0, None).await.unwrap();
+        let r = serve(&f.0, &f.0, None).await.unwrap();
         std::fs::OpenOptions::new()
             .append(true)
             .open(&f.0)
@@ -236,7 +238,7 @@ mod tests {
     #[tokio::test]
     async fn empty_and_invalid_ranges_return_416_without_body() {
         let f = Fixture::new("mp3", b"");
-        let r = serve(&f.0, Some("bytes=0-")).await.unwrap();
+        let r = serve(&f.0, &f.0, Some("bytes=0-")).await.unwrap();
         assert_eq!(r.status(), 416);
         assert_eq!(r.headers()[header::CONTENT_RANGE], "bytes */0");
         assert!(r.into_body().collect().await.unwrap().to_bytes().is_empty());
@@ -251,16 +253,16 @@ mod tests {
             .set_len(MAX_BYTES + 1)
             .unwrap();
         assert_eq!(
-            serve(&f.0, None).await.unwrap_err(),
+            serve(&f.0, &f.0, None).await.unwrap_err(),
             StatusCode::PAYLOAD_TOO_LARGE
         );
         let wrong = Fixture::new("html", b"<script>never execute</script>");
         assert_eq!(
-            serve(&wrong.0, None).await.unwrap_err(),
+            serve(&wrong.0, &wrong.0, None).await.unwrap_err(),
             StatusCode::UNSUPPORTED_MEDIA_TYPE
         );
         assert_eq!(
-            serve(&f.0.with_extension("webm"), None).await.unwrap_err(),
+            serve(&f.0.with_extension("webm"), &f.0, None).await.unwrap_err(),
             StatusCode::NOT_FOUND
         );
     }

@@ -28,7 +28,8 @@ const LINE_MAX: usize = 1500;
 /// no pin with a note, or anything malformed).
 #[nolog]
 pub(crate) fn sketch_pin_notes(path: &Path) -> Option<String> {
-    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
+    // a `.part` came through a mail hub (`attached_image`)
+    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png") || e == "part") {
         return None;
     }
     let text = sketch_text(&mut File::open(path).ok()?)?;

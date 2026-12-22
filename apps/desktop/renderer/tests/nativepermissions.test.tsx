@@ -6,16 +6,16 @@ import { NativeReplacementToggle, nativeToolCoverage } from '../src/canvas/nativ
 import { AskCard } from '../src/canvas/asks'
 import { elicitationFixture } from './elicitation-fixture'
 
-test('native replacement toggle is off initially, respects a blocked superior and submits the explicit choice', async () => {
+test('native replacement toggle is off initially, says when the superior lacks it and submits the explicit choice', async () => {
   const changed: boolean[] = []
-  const blocked = await mountView(<NativeReplacementToggle checked={false} disabled harness="claude-code"
+  const blocked = await mountView(<NativeReplacementToggle checked={false} missing harness="claude-code"
     onChange={next => changed.push(next)} />, el => el)
   try {
     const input = blocked.el.querySelector<HTMLInputElement>('input[type="checkbox"]')!
-    assert.equal(input.checked, false); assert.equal(input.disabled, true)
+    assert.equal(input.checked, false); assert.equal(input.disabled, false, 'not a wall for the user (USER 2026-12-22 mf3c8f7904769)')
     await inAct(async () => { input.click(); await flush(1) })
-    assert.equal(changed.length, 0)
-    assert.equal(blocked.el.textContent!.includes('superior does not have'), true)
+    assert.deepEqual(changed, [true]); changed.length = 0
+    assert.match(blocked.el.textContent!, /superior does not have this permission. Turning it on gives it to the superiors too/)
   } finally { await blocked.unmount() }
   function Editable() {
     const [enabled, setEnabled] = useState(false)

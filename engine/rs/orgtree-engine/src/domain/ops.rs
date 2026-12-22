@@ -1652,6 +1652,21 @@ mod hire_folder_raise_tests {
         assert!(hire_dirs_grant(&json!({ "add_dirs": "S:/x" })).is_err());
     }
 
+    /// USER 2026-12-22 medf4b2b4b619: a tool turned on in a draft goes to every superior that lacks it, as folders do.
+    #[test]
+    fn a_user_hire_raises_the_superiors_to_the_tools_turned_on_for_it_and_an_agents_hire_never_does() {
+        let mut team = team();
+        for n in &mut team { n.scope["tools"] = json!({ "bash": true, "web": n.name == "boss", "edit": true, "subagents": true, "mcp": [] }); }
+        let req = json!({ "raise_tools": { "web": true } });
+        let sc = json!({ "tools": { "bash": true, "web": true, "edit": true, "subagents": true, "mcp": ["voice"] } });
+        let granted = json!({ "tools": hire_tools_grant(&Actor::User, &req, &sc).expect("the user turned web on") });
+        let plan = raise_plan(&Actor::User, &team, &granted);
+        assert_eq!(plan.iter().map(|(i, _)| team[*i].name.as_str()).collect::<Vec<_>>(), ["lead", "dev"], "boss has it, the project is skipped");
+        assert!(plan.iter().all(|(_, s)| s["tools"]["web"] == true && s["tools"]["mcp"] == json!([])), "nothing else goes up: {plan:?}");
+        assert_eq!(hire_tools_grant(&Actor::User, &json!({ "tools": { "web": true } }), &sc), None, "a hire that names nothing is clamped as before");
+        assert_eq!(hire_tools_grant(&Actor::Agent { id: 2, name: "lead".into() }, &req, &sc), None);
+    }
+
     /// The post-hire path's authority, unchanged: an agent grants only inside what it holds itself, and raises
     /// only the agents between itself and the hire.
     #[test]
@@ -1708,7 +1723,8 @@ mod parent_hire_tests {
 /// only folders inside its own, and cannot pass on
 /// a tool or MCP server the hire's superior does not hold. A user's hire (or
 /// a default) is clamped to the superior's tools and visibility instead,
-/// with a warning; an agent asking for more visibility than the superior
+/// with a warning, except the tools the user turned on in the draft, which the
+/// superiors get too (`hire_tools_grant`); an agent asking for more visibility than the superior
 /// holds is refused (D-021). Returns the warnings.
 #[logged]
 async fn hire_scope_rules(tx: &Transaction<'_>, actor: &Actor, parent: Option<&Node>, caps: &OrgCaps, req: &Value, sc: &mut Value) -> Result<Vec<String>> {
@@ -1763,14 +1779,19 @@ async fn hire_scope_rules(tx: &Transaction<'_>, actor: &Actor, parent: Option<&N
     let mut warnings = Vec::new();
     if let Some(h) = &holder {
         if !agent {
+            // the tools the user turned on in the draft go to the superiors too (`hire` raises them): nothing to clamp
+            let held_tools = match hire_tools_grant(actor, req, sc) {
+                Some(granted) => scope::raise(h, &json!({ "tools": granted }))["tools"].clone(),
+                None => h["tools"].clone(),
+            };
             let mut lost: Vec<String> = Vec::new();
             for k in ["bash", "web", "edit", "subagents"] {
-                if sc["tools"][k] == json!(true) && h["tools"][k] != json!(true) {
+                if sc["tools"][k] == json!(true) && held_tools[k] != json!(true) {
                     sc["tools"][k] = json!(false);
                     lost.push(k.to_string());
                 }
             }
-            let held: Vec<Value> = h["tools"]["mcp"].as_array().cloned().unwrap_or_default();
+            let held: Vec<Value> = held_tools["mcp"].as_array().cloned().unwrap_or_default();
             if !held.contains(&json!("*")) {
                 let want: Vec<Value> = sc["tools"]["mcp"].as_array().cloned().unwrap_or_default();
                 if want.contains(&json!("*")) {
@@ -1812,6 +1833,15 @@ fn hire_dirs_grant(req: &Value) -> Result<Option<Value>> {
     }
 }
 
+/// The tools the user turned on for a hire although its superior lacks them (`raise_tools`, from the draft's
+/// settings), as far as the hire has them: they are passed up, as a later grant is (USER 2026-12-22 medf4b2b4b619).
+/// Anything else beyond the superior's own is clamped, as are defaults. An agent's hire passes no tool up.
+#[nolog]
+fn hire_tools_grant(actor: &Actor, req: &Value, sc: &Value) -> Option<Value> {
+    if !matches!(actor, Actor::User) { return None; }
+    scope::tool_grant(None, &sc["tools"], &req["raise_tools"])
+}
+
 /// Whoever creates a hire grants its folders: the user grants anything, an agent only inside what it holds
 /// itself (`own`, its capability), with the refusal a later grant gets (`scope::require_grant`).
 #[nolog]
@@ -1840,11 +1870,11 @@ fn raise_plan(actor: &Actor, ancestors: &[Node], granted: &Value) -> Vec<(usize,
 
 /// Raise the agents above a node to an explicit grant made for it (`for_name`): a folder, tool or level granted
 /// to an agent enters every superior that lacks it, and a user's grant the org's defaults too. One path for a
-/// grant after the hire (retool) and for the folders a hire is created with. Returns the raised agents' names
+/// grant after the hire (retool) and for the folders and tools a hire is created with. Returns the raised agents' names
 /// and the folders each gained.
 #[logged]
-async fn raise_ancestors(tx: &Transaction<'_>, org: &Arc<OrgHandle>, actor: &Actor, ancestors: &[Node], granted: &Value, for_name: &str,
-                         settings: &Value, fx: &mut Effects) -> Result<(Vec<String>, Vec<Value>)> {
+async fn raise_ancestors(tx: &Transaction<'_>, org: &Arc<OrgHandle>, actor: &Actor, ancestors: &[Node], granted: &Value,
+                         org_grant: Option<&Value>, for_name: &str, settings: &Value, fx: &mut Effects) -> Result<(Vec<String>, Vec<Value>)> {
     let mut cascaded = Vec::new();
     let mut raised_dirs = Vec::new();
     for (i, raised) in raise_plan(actor, ancestors, granted) {
@@ -1864,8 +1894,8 @@ async fn raise_ancestors(tx: &Transaction<'_>, org: &Arc<OrgHandle>, actor: &Act
         fx.reconfigure.extend(descendants);
         event(tx,org.id,"retool",actor,Some(a.id),json!({"node":a.name,"change":granted,"cascade_for":for_name,"notice":gained}),fx).await?;
     }
-    // A user grant reaching the top level enters the org's defaults too.
-    if matches!(actor, Actor::User) {
+    // A user grant reaching the top level enters the org's defaults too (`org_grant`: the part that does).
+    if let (Actor::User, Some(granted)) = (actor, org_grant) {
         let stored: Value = tx.query_one("SELECT settings FROM ot.orgs WHERE id=$1 FOR NO KEY UPDATE", &[&org.id]).await?.get(0);
         let base = json!({"add_dirs":settings["dirs"],"tools":settings["default_tools"],"org_visibility":settings["default_visibility"],"permission_mode":settings["permission_mode"]});
         let raised = scope::raise(&base,granted);
@@ -1886,6 +1916,7 @@ async fn hire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>, 
     if agent { super::hire_requirements::require_hire(req)?; }
     ordering::index(req, agent)?;
     super::tool_groups::validate(&req["tools"])?;
+    super::tool_groups::validate(&req["raise_tools"])?;
     let name = valid_name(str_arg(req, "name").unwrap_or(""))?;
     let tier = str_arg(req, "tier").unwrap_or("").to_string();
     let seat = seat_of(engine, &tier)?;
@@ -2029,10 +2060,15 @@ async fn hire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>, 
     } else {
         let mut sc = hire_scope(&caps, req);
         warnings = hire_scope_rules(tx, actor, parent.as_ref(), &caps, req, &mut sc).await?;
-        // the folders the hire names enter every superior that lacks them, as a later grant would (retool)
-        if let (Some(p), Some(granted)) = (parent.as_ref(), hire_dirs_grant(req)?) {
+        // the folders the hire names, and the tools the user turned on for it, enter every superior that lacks
+        // them, as a later grant would (retool). The org's defaults take the folders alone: they bound every
+        // agent, while a tool for one hire is no default for the next
+        let dirs = hire_dirs_grant(req)?;
+        let mut granted = dirs.clone().unwrap_or_else(|| json!({}));
+        if let Some(tools) = hire_tools_grant(actor, req, &sc) { granted["tools"] = tools; }
+        if let Some(p) = parent.as_ref().filter(|_| granted.as_object().is_some_and(|o| !o.is_empty())) {
             let above = chain(tx, p.id).await?;
-            let (cascaded, raised) = raise_ancestors(tx, org, actor, &above, &granted, &name, &caps.settings, fx).await?;
+            let (cascaded, raised) = raise_ancestors(tx, org, actor, &above, &granted, dirs.as_ref(), &name, &caps.settings, fx).await?;
             if !cascaded.is_empty() { warnings.push(format!("cascaded permission increase to agents {}", cascaded.join(", "))); }
             scope_raised = raised;
         }
@@ -5380,7 +5416,7 @@ async fn retool(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
     let mut clamped = Vec::new();
     if granted.as_object().is_some_and(|o| !o.is_empty()) {
         let above: Vec<Node> = chain(tx, n.id).await?.into_iter().filter(|a| a.id != n.id).collect();
-        (cascaded, raised_dirs) = raise_ancestors(tx, org, actor, &above, &granted, &n.name, &settings, fx).await?;
+        (cascaded, raised_dirs) = raise_ancestors(tx, org, actor, &above, &granted, Some(&granted), &n.name, &settings, fx).await?;
     }
     let charter = str_arg(req, "charter").map(str::to_string);
     let team = str_arg(req, "team_charter").map(str::to_string);

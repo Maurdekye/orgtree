@@ -57,7 +57,7 @@ integ/hubchat-1.7.0 e86b17c). Change both apps together.
   The menu opens at once (a name the sheet gives, `isSketchName`, guesses Edit sketch) and is corrected when the head
   is read. Nothing is fetched until a picture's menu or viewer opens.
 - Pin notes are never written into the message box (user 2026-12-07 ma72307ab8a62). They travel in the PNG's shapes
-  chunk, and the engine's attachment line for an agent carries them: `[ATTACHED FILE: <path> (51 KB) — pin notes: 1: …;
+  chunk, and the engine's attachment line for an agent carries them (also for a sketch received through a mail hub): `[ATTACHED FILE: <path> (51 KB) — pin notes: 1: …;
   2: … — read it from there]` (`runtime/envelope/pinnotes.rs`: only chunk headers up to that chunk, at most 64, never
   past the image data, CRC checked, text capped at 512 KiB; notes 1..999 of at most 120 characters, at most 40 and
   1500 characters on one line, brackets turned into parentheses so they never close the line's framing).

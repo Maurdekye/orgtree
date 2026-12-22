@@ -24,6 +24,7 @@ pub mod mention_navigation;
 pub mod mention_candidates;
 pub mod markdown_image;
 pub mod media_file;
+mod received_file;
 pub mod nodes;
 pub mod reply_sources;
 pub mod portable;

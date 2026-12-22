@@ -1212,6 +1212,7 @@ pub(crate) async fn apply_user_scope_in_tx_with_pre_clamp(
             effort_change:None,structural:false,org_folders_changed:false,out:json!({"ok":true,"peer_mail":enabled,"cascaded":[]}) });
     }
     crate::domain::tool_groups::validate(&b["tools"])?;
+    crate::domain::tool_groups::validate(&b["raise_tools"])?;
     // what the agents below see before this save, for their notices
     let ceiling_before = ceiling_of(tx, a.parent_id, &crate::feed::groups::effective_settings(&stored, &e.settings.defaults())).await?;
     let below_before = effective_below(tx, a.id, &before, &ceiling_before).await?;
@@ -1361,11 +1362,24 @@ pub(crate) async fn apply_user_scope_in_tx_with_pre_clamp(
     )
     .await?;
     // a grant the chain above does not hold is raised on the way up (the
-    // user grants it; every ancestor gets at least as much)
-    let (cascaded, raised) = cascade_up(&tx, a.parent_id, &sc).await?;
+    // user grants it; every ancestor gets at least as much). Only what this
+    // save grants: something stored that has no effect today, because a
+    // superior lacks it, is not passed up by saving anything else (USER
+    // 2026-12-22 medf4b2b4b619, @coordinator-opus m3671021e9b96)
+    let was = scope::normalize(&before);
+    let mut granted = json!({ "add_dirs": granted_dirs });
+    if let Some(tools) = scope::tool_grant(Some(&was["tools"]), &sc["tools"], &b["raise_tools"]) {
+        granted["tools"] = tools;
+    }
+    for level in ["org_visibility", "permission_mode"] {
+        // an approved request names what it grants, also when it was stored already
+        if b.get(level).is_some_and(Value::is_string) && (approved_dirs.is_some() || was[level] != sc[level]) {
+            granted[level] = sc[level].clone();
+        }
+    }
+    let (cascaded, raised) = cascade_up(&tx, a.parent_id, &granted).await?;
     // What this save really changed. `change` is what was sent, and an older window sends its whole form, the
     // unchanged instructions included: whose a field's value is, is read from `changed` (`domain/expect.rs`).
-    let was = scope::normalize(&before);
     let mut really_changed: Vec<&str> = SCOPE_FIELDS.iter().copied().filter(|key| was.get(*key) != sc.get(*key)).collect();
     if crate::domain::peer_mail::enabled(&was) != crate::domain::peer_mail::enabled(&sc) {
         really_changed.push("peer_mail");
@@ -1458,11 +1472,11 @@ pub(crate) async fn apply_scope_effects(e: &Arc<Engine>, org: &Arc<OrgHandle>, f
     out
 }
 
-/// Raise each ancestor's configured scope to cover `child` (tools, MCP
-/// servers, folders, permission mode, visibility). Returns who changed, and
-/// each one's notice parts.
+/// Raise each ancestor's configured scope to cover a grant (`scope::raise`:
+/// tools, MCP servers, folders, permission mode, visibility, each only when
+/// the grant names it). Returns who changed, and each one's notice parts.
 #[logged]
-async fn cascade_up(tx: &tokio_postgres::Transaction<'_>, mut parent: Option<i64>, child: &Value)
+async fn cascade_up(tx: &tokio_postgres::Transaction<'_>, mut parent: Option<i64>, granted: &Value)
     -> anyhow::Result<(Vec<String>, Vec<(i64, Map<String, Value>)>)> {
     let mut changed = Vec::new();
     let mut notices = Vec::new();
@@ -1479,56 +1493,7 @@ async fn cascade_up(tx: &tokio_postgres::Transaction<'_>, mut parent: Option<i64
         if r.get::<_, String>(3) == crate::domain::projects::KIND { continue; }
         let name: String = r.get(0);
         let cur = scope::normalize(&r.get::<_, Value>(1));
-        let mut next = cur.clone();
-        let o = next.as_object_mut().unwrap();
-        // tools
-        let mut tools = o.get("tools").cloned().unwrap_or_else(scope::default_tools);
-        for k in ["bash", "web", "edit", "subagents"] {
-            if child["tools"][k].as_bool().unwrap_or(true) && !tools[k].as_bool().unwrap_or(true) {
-                tools[k] = json!(true);
-            }
-        }
-        if child["tools"]["orgtree_disabled"] == true { tools["orgtree_disabled"] = json!(true); }
-        for group in crate::domain::tool_groups::GROUPS {
-            if crate::domain::tool_groups::enabled(&child["tools"], group) {
-                tools["orgtree"][*group] = json!(true);
-            }
-        }
-        let mut mcp: Vec<String> = tools["mcp"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
-        if !mcp.iter().any(|m| m == "*") {
-            for m in child["tools"]["mcp"].as_array().cloned().unwrap_or_default() {
-                if let Some(s) = m.as_str() {
-                    if !mcp.iter().any(|x| x == s) {
-                        mcp.push(s.to_string());
-                    }
-                }
-            }
-        }
-        mcp.sort();
-        tools["mcp"] = json!(mcp);
-        o.insert("tools".into(), tools);
-        // folders: the child's must lie within the parent's
-        let mut dirs = o.get("add_dirs").and_then(Value::as_array).cloned().unwrap_or_default();
-        for d in child["add_dirs"].as_array().cloned().unwrap_or_default() {
-            let Some(p) = d["path"].as_str() else { continue };
-            let covered = dirs.iter().any(|x| {
-                x["path"].as_str().map(|xp| scope::path_within(p, xp)).unwrap_or(false)
-                    && (d["mode"] == "ro" || x["mode"] != "ro")
-            });
-            if !covered {
-                dirs.retain(|x| !(x["path"].as_str().map(|xp| scope::path_within(xp, p)).unwrap_or(false)));
-                dirs.push(json!({ "path": p, "mode": d["mode"].as_str().unwrap_or("rw") }));
-            }
-        }
-        o.insert("add_dirs".into(), Value::Array(dirs));
-        let cpm = child["permission_mode"].as_str().unwrap_or("acceptEdits");
-        if scope::pm_rank(cpm) > scope::pm_rank(o["permission_mode"].as_str().unwrap_or("acceptEdits")) {
-            o.insert("permission_mode".into(), json!(cpm));
-        }
-        let cv = child["org_visibility"].as_str().unwrap_or("subtree");
-        if scope::vis_rank(cv) > scope::vis_rank(o["org_visibility"].as_str().unwrap_or("subtree")) {
-            o.insert("org_visibility".into(), json!(cv));
-        }
+        let next = scope::raise(&cur, granted);
         if next != cur {
             tx.execute("UPDATE ot.agents SET scope = $2, row_version = row_version + 1 WHERE id = $1", &[&pid, &next]).await?;
             changed.push(name);
@@ -1630,8 +1595,10 @@ pub async fn file(
     // Inbox uploads and downloaded parts share uploads/<owner>/@org-inbox.
     // Authorize against that owner, not the unrelated org in the URL. Resolve
     // the root as well as the file so spelling/relative aliases cannot bypass it.
+    let mut received = None;
     if let Ok(root) = std::fs::canonicalize(e.cfg.path("uploads")) {
         let root = crate::config::strip_verbatim(&root);
+        received = super::received_file::part_of(&root, &canon);
         if scope::path_within(&canon.to_string_lossy(), &root.to_string_lossy()) {
             let mut relative = canon.components().skip(root.components().count());
             let owner = relative.next().map(|c| c.as_os_str().to_string_lossy().to_string());
@@ -1663,21 +1630,30 @@ pub async fn file(
             .await?;
         allowed = named.get(0);
     }
-    drop(client);
     if !allowed {
         return Err(ApiError::forbidden("that file is outside this organization's folders"));
     }
+    // a file received through a mail hub is `<n>.part` on disk: the name it was sent under says what it is
+    let name = match &received {
+        Some(part) => super::received_file::recorded_name(&**client, org.id, part, &[q.path.clone(), canon.to_string_lossy().into_owned()]).await?,
+        None => None,
+    };
+    drop(client);
     if q.media.unwrap_or(false) {
         let mut ranges = headers.get_all(header::RANGE).iter();
         let range = ranges.next().map(|r| r.to_str().unwrap_or(""));
         let range = if ranges.next().is_some() { Some("") } else { range };
-        return super::media_file::serve(&canon, range).await.map_err(|status| {
+        return super::media_file::serve(&canon, name.as_deref().map_or(canon.as_path(), FsPath::new), range).await.map_err(|status| {
             ApiError::new(status, if status == axum::http::StatusCode::PAYLOAD_TOO_LARGE {
                 "Playback is limited to 256 MiB; download the file instead"
             } else { "Media preview unavailable; download the file instead" })
         });
     }
-    stream_download(&canon).await
+    let mut response = stream_download(&canon).await?;
+    if let Some(name) = name {
+        super::received_file::describe(response.headers_mut(), &name);
+    }
+    Ok(response)
 }
 
 /// The file as a STREAMED body: a delivery can be tens of GB, so it is never read

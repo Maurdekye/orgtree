@@ -11,29 +11,14 @@ use crate::runtime::agy_acp::{self, AgyAcpProc, SessionEvent, SpawnError};
 pub(super) fn acp_images_for(mails: &[Mail]) -> Vec<Value> {
     use base64::Engine as _;
     let mut out = Vec::new();
-    for m in mails {
-        for a in m.attachments.as_array().cloned().unwrap_or_default() {
-            let Some(path) = a.get("path").and_then(Value::as_str) else { continue };
-            let lower = path.to_lowercase();
-            let mime = if lower.ends_with(".png") {
-                "image/png"
-            } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
-                "image/jpeg"
-            } else if lower.ends_with(".gif") {
-                "image/gif"
-            } else if lower.ends_with(".webp") {
-                "image/webp"
-            } else {
-                continue;
-            };
-            if let Ok(bytes) = std::fs::read(path) {
-                if bytes.len() < 5 * 1024 * 1024 {
-                    out.push(json!({
-                        "type": "image",
-                        "mimeType": mime,
-                        "data": base64::engine::general_purpose::STANDARD.encode(bytes)
-                    }));
-                }
+    for (path, mime) in attached_pictures(mails) {
+        if let Ok(bytes) = std::fs::read(path) {
+            if bytes.len() < 5 * 1024 * 1024 {
+                out.push(json!({
+                    "type": "image",
+                    "mimeType": mime,
+                    "data": base64::engine::general_purpose::STANDARD.encode(bytes)
+                }));
             }
         }
     }

@@ -58,6 +58,7 @@ test('①  no useState is seeded from server data, except where documented',
       // deliberate exception, and re-deriving would overwrite staged edits)
       /canvas\/modals\.tsx:\d+ const \[dirs, setDirs\]/,
       /canvas\/modals\.tsx:\d+ const \[tools, setTools\]/,
+      /canvas\/modals\.tsx:\d+ const \[raise, setRaise\]/,
       /canvas\/modals\.tsx:\d+ const \[vis, setVis\] = useState\(base\.org_visibility\)/,
       /canvas\/modals\.tsx:\d+ const \[effort, setEffort\] = useState\(base\.effort/,
       // 4.4.5 extends the same pre-hire proposal (D-32) across the draft's
