@@ -574,6 +574,7 @@ fn set_status(engine: &Engine, org_id: i64, hub_id: &str, connected: bool, error
         engine.net.presence.forget(org_id, hub_id);
         // nor is what the other side said of its threads there known any longer (`net/threads.rs`)
         engine.net.threads.forget(org_id, hub_id);
+        payload::routes::lost(engine, org_id, hub_id);
     }
     if prev.connected != connected {crate::runtime::watchdogs::events::emit(engine,crate::runtime::watchdogs::events::event(if connected{"hub.up"}else{"hub.down"},crate::runtime::watchdogs::events::Scope::Org(org_id),json!({"hub":hub_id})));}
     if changed {
@@ -1120,6 +1121,12 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
             p = carrier.poll_with_token(&addr, &auth, hub_token.as_deref(), wait, ask.as_ref()) => p,
             _ = stop.cancelled() => break,
         };
+        if carrier.take_dropped() {
+            // this answer was asked for on the old connection: what it says of who is there is not taken
+            for (p, hid) in &members {
+                payload::routes::lost(&engine, p.org_id, hid);
+            }
+        }
         let (code, data) = match polled {
             stream::Polled::Answer(code, data) => (code, Some(data)),
             stream::Polled::Http => {
@@ -1571,26 +1578,28 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
             let ways: Vec<payload::routes::Way> = p
                 .hubs
                 .iter()
-                .filter(|(id, addr)| {
-                    (thread.is_none() || refs.contains_key(id))
-                        && p.registered.contains(id)
-                        && connected(engine, org_id, id)
-                        && !backed_off(engine, addr)
-                        && engine.net.tokens.hold_for(addr).is_none()
-                        && threads::lists(engine, addr, &peer)
-                })
+                // a hub that is down is owed a copy when only it reached one of the contact's devices
+                .filter(|(id, addr)| (thread.is_none() || refs.contains_key(id)) && threads::lists(engine, addr, &peer))
                 .map(|(id, addr)| payload::routes::Way {
                     hub: id.clone(),
                     address: addr.clone(),
+                    away: engine.net.status.pin().get(&(org_id, id.clone())).is_some_and(|s| !s.connected && s.error.as_deref().is_none_or(|e| !e.starts_with("HTTP"))),
+                    up: p.registered.contains(id) && connected(engine, org_id, id) && !backed_off(engine, addr) && engine.net.tokens.hold_for(addr).is_none(),
                     quoted: reply_hub.as_ref() == Some(id),
                     recent: last_in_hub.as_ref().or(main_hub.as_ref()) == Some(id),
                 })
                 .collect();
-            match payload::routes::choose(engine, p, &peer, &ways) {
+            let base = outgoing_payload(&r, &net_id, &p.net_slug, Vec::new(), None)?;
+            match payload::routes::choose(engine, p, &peer, &ways, base["body"].as_str().map_or(0, |b| b.len() as u64)) {
                 payload::routes::Choice::AsBefore => {}
+                payload::routes::Choice::Wait => {
+                    if !ways.iter().any(|w| w.up) {
+                        stamp(engine, org_id, row_id, last_err.as_deref(), "no mail hub can be reached now; retrying", false).await?;
+                    }
+                    continue;
+                }
                 payload::routes::Choice::One(hub) => only = Some(hub),
                 payload::routes::Choice::Several(chosen) => {
-                    let base = outgoing_payload(&r, &net_id, &p.net_slug, Vec::new(), None)?;
                     if legs::queue(engine, org_id, row_id, &base, &chosen, thread.as_deref(), &refs).await? {
                         continue;
                     }

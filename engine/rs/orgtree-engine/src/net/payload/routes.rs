@@ -1,16 +1,13 @@
 //! What each hub says of who can be reached there, for choosing hubs
-//! (multi-hub-v1 section 2). Kept in memory per organization and hub, dropped
-//! with its session, and never logged: the values only mean something to the
-//! planner.
+//! (multi-hub-v1 sections 2 and 3). The rules are the shared crate's
+//! (`orgtree_mailhub_routing::sender`), the same as Hubchat's; this file gives it
+//! the engine's hubs, sessions and clocks. Kept in memory per organization and
+//! never logged or stored: it shows which devices a contact has.
 use super::*;
-use orgtree_mailhub_routing::observations::{assign_browser_push, Browser, Observations, Receiver, Selectors};
-use orgtree_mailhub_routing::{Mode, Plan, Planner, Progress, Rank, Route, Safety};
-use std::collections::BTreeMap;
+use orgtree_mailhub_routing::observations::Selectors;
+use orgtree_mailhub_routing::sender;
+use std::num::NonZeroU64;
 use std::time::Instant;
-
-const DAY_MS: i64 = 86_400_000;
-/// A hub that could not answer (a clock near midnight, too much to say) is asked again after this.
-const PAUSE: Duration = Duration::from_secs(60);
 
 static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
 
@@ -19,45 +16,35 @@ fn now_ms() -> u64 {
     START.elapsed().as_millis() as u64
 }
 
-#[derive(Default)]
-struct Seen {
-    /// the session these answers belong to
-    epoch: uuid::Uuid,
-    routes: Observations<Receiver>,
-    paused: Option<Instant>,
-}
+/// A hub that is back is known again (its features, its session) within this time. Until
+/// then a message that could need several hubs waits.
+const READY: Duration = Duration::from_secs(30);
 
+/// Per organization; a hub goes by its id in the organization's list.
 #[derive(Default)]
 pub(super) struct Book {
-    seen: HashMap<(i64, String), Seen>,
-    /// per organization, by hub: the shape `assign_browser_push` reads
-    push: HashMap<i64, BTreeMap<String, Observations<Browser>>>,
+    orgs: HashMap<i64, sender::Book>,
+    /// connected, but its session is not ready yet, since
+    unready: HashMap<(i64, String), Instant>,
+}
+
+#[nolog]
+fn book(e: &Engine) -> std::sync::MutexGuard<'_, Book> {
+    e.net.payload.book.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// The day both sides name their answers by, from the hubs' clocks.
 #[nolog]
-fn day(e: &Engine, addresses: &[&str]) -> u64 {
-    let offsets = e.net.clock_offsets.pin();
-    let mut known: Vec<i64> = addresses.iter().filter_map(|a| offsets.get(*a).copied()).collect();
-    known.sort_unstable();
-    let skew = known.get(known.len() / 2).copied().unwrap_or(0);
-    ((chrono::Utc::now().timestamp_millis() + skew).max(0) / DAY_MS) as u64
-}
-
-#[nolog]
 fn day_of(e: &Engine, p: &Part) -> u64 {
-    day(e, &p.hubs.iter().map(|(_, a)| a.as_str()).collect::<Vec<_>>())
+    let offsets = e.net.clock_offsets.pin();
+    sender::day(chrono::Utc::now().timestamp_millis(), p.hubs.iter().filter_map(|(_, a)| offsets.get(a).copied()).collect())
 }
 
 /// What a poll asked for, to read its answer by.
 pub(in crate::net) struct Asked {
     slug: String,
     org: i64,
-    hub: String,
-    epoch: uuid::Uuid,
-    day: u64,
-    at: u64,
-    push: bool,
+    asked: sender::Asked,
 }
 
 /// Name this organization to the hub as one receiver, and ask who else can be reached there.
@@ -68,45 +55,29 @@ pub(in crate::net) fn attach_poll(
     sessions: &[Option<Arc<Session>>],
     ask: &mut Option<Value>,
 ) -> Vec<Asked> {
+    use base64::Engine as _;
     let mut asked = Vec::new();
-    let mut book = e.net.payload.book.lock().unwrap_or_else(|p| p.into_inner());
-    let book = &mut *book;
+    let mut book = book(e);
     for ((p, hub), session) in members.iter().zip(sessions) {
-        let key = (p.org_id, hub.clone());
-        let Some(s) = session.as_ref().filter(|s| s.route.is_some()) else {
-            book.seen.remove(&key);
-            book.push.entry(p.org_id).or_default().remove(hub);
+        let device = session.as_ref().and_then(|s| {
+            let route = s.route.as_ref()?;
+            let nonce: [u8; 16] = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(&route.nonce).ok()?.try_into().ok()?;
+            Some((s.epoch.as_u64_pair().0, nonce, NonZeroU64::new(u64::try_from(route.generation).ok()?)?, route.push))
+        });
+        let book = book.orgs.entry(p.org_id).or_default();
+        let Some((session, nonce, generation, push)) = device else {
+            // the connection is not ready yet, or the hub no longer says who is there
+            book.lost(hub, now_ms());
             continue;
         };
-        let Some(route) = &s.route else { continue };
-        let seen = book.seen.entry(key).or_default();
-        let hints = book.push.entry(p.org_id).or_default().entry(hub.clone()).or_default();
-        if seen.epoch != s.epoch {
-            *seen = Seen { epoch: s.epoch, ..Default::default() };
-            hints.invalidate();
-        }
-        let day = day_of(e, p);
-        let want = seen.paused.is_none_or(|t| t.elapsed() >= PAUSE);
-        let cursor = |rev: Option<&str>, next: Option<&str>| {
-            let mut v = json!({"want": true, "epoch": day});
-            match (next, rev) {
-                (Some(n), _) => v["next"] = json!(n),
-                (None, Some(r)) => v["rev"] = json!(r),
-                _ => {}
-            }
-            v
-        };
-        let mut routes = if want { cursor(seen.routes.revision(), seen.routes.continuation()) } else { json!({}) };
-        routes["advertise"] = json!(route.nonce);
-        routes["generation"] = json!(route.generation.to_string());
+        let (members, question) = book.ask(hub, session, sender::Device { nonce: &nonce, generation }, push, day_of(e, p), now_ms());
         let body = ask.get_or_insert_with(|| json!({}));
-        body["routes"][&p.net_slug] = routes;
-        if want {
-            if route.push {
-                body["push_dedup"][&p.net_slug] = cursor(hints.revision(), hints.continuation());
+        for section in ["routes", "push_dedup"] {
+            if let Some(v) = members.get(section) {
+                body[section][&p.net_slug] = v.clone();
             }
-            asked.push(Asked { slug: p.net_slug.clone(), org: p.org_id, hub: hub.clone(), epoch: s.epoch, day, at: now_ms(), push: route.push });
         }
+        asked.push(Asked { slug: p.net_slug.clone(), org: p.org_id, asked: question });
     }
     asked
 }
@@ -114,33 +85,39 @@ pub(in crate::net) fn attach_poll(
 /// Take what the answer says; true when the hub has more to say at once.
 #[nolog]
 pub(in crate::net) fn heard(e: &Engine, data: &Value, asked: &[Asked]) -> bool {
-    let mut book = e.net.payload.book.lock().unwrap_or_else(|p| p.into_inner());
-    let book = &mut *book;
-    let now = now_ms();
+    let mut book = book(e);
     let mut more = false;
     for a in asked {
-        let Some(seen) = book.seen.get_mut(&(a.org, a.hub.clone())).filter(|s| s.epoch == a.epoch) else { continue };
-        let mut failed = false;
-        // a section the hub left out is taken again with the next poll
-        if let Some(v) = data["routes"].get(&a.slug) {
-            failed |= seen.routes.apply(v, a.day, a.at, now).is_err();
-            more |= seen.routes.continuation().is_some();
-        }
-        if a.push {
-            if let (Some(v), Some(h)) = (data["push_dedup"].get(&a.slug), book.push.get_mut(&a.org).and_then(|m| m.get_mut(&a.hub))) {
-                failed |= h.apply(v, a.day, a.at, now).is_err();
-                more |= h.continuation().is_some();
-            }
-        }
-        seen.paused = failed.then(Instant::now);
+        let Some(book) = book.orgs.get_mut(&a.org) else { continue };
+        more |= book.heard(&a.asked, data["routes"].get(&a.slug), data["push_dedup"].get(&a.slug), now_ms());
     }
     more
+}
+
+/// The connection to this hub was lost. Who was there still counts for a while.
+#[nolog]
+pub(in crate::net) fn lost(e: &Engine, org: i64, hub: &str) {
+    if let Some(book) = book(e).orgs.get_mut(&org) {
+        book.lost(hub, now_ms());
+    }
+}
+
+/// The last session with a hub, also while it is down. Never for receiving or for
+/// sending now: `capture` is.
+#[nolog]
+fn remembered(e: &Engine, p: &Part, hub: &str, address: &str) -> Option<Arc<Session>> {
+    let s = e.net.payload.sessions.pin().get(&(p.org_id, hub.to_owned())).cloned()?;
+    (s.address == address && s.recipient == receiver::owner(p) && s.route.is_some()).then_some(s)
 }
 
 /// One hub a message could take.
 pub(in crate::net) struct Way {
     pub hub: String,
     pub address: String,
+    /// connected now
+    pub up: bool,
+    /// the connection is gone; not merely refused by a hub that answers
+    pub away: bool,
     pub quoted: bool,
     pub recent: bool,
 }
@@ -149,9 +126,12 @@ pub(in crate::net) struct Way {
 pub(in crate::net) enum Choice {
     /// nothing is known that changes how this message goes today
     AsBefore,
-    /// one hub reaches everyone who can be reached
+    /// no hub can take it, or one is just back and not known yet. Sent now, it could go
+    /// through that hub alone and miss the devices of the others
+    Wait,
+    /// one hub reaches everyone who can be reached, or as many as one message may
     One(String),
-    /// several, in rank order
+    /// several, in rank order, those that are down last
     Several(Vec<Leg>),
 }
 
@@ -162,84 +142,95 @@ pub(in crate::net) struct Leg {
     pub push: Selectors,
     pub from_owner: String,
     pub to_owner: String,
+    /// the hub is down: its copy goes when it is back
+    pub owed: bool,
 }
 
-/// Choose from the hubs this message may take. Several hubs are chosen only
-/// when each has a session, all name the same recipient, everyone there shows a
-/// message once, and each browser is given to one of them.
+/// Choose from the hubs this message may take. `size` is its text and files together.
+/// Several hubs are chosen only when each has a session, all name the same recipient,
+/// everyone there shows a message once, and each browser is given to one of them.
 #[nolog]
-pub(in crate::net) fn choose(e: &Engine, p: &Part, peer: &str, ways: &[Way]) -> Choice {
-    let from = receiver::owner(p);
-    let mut to: Option<String> = None;
+pub(in crate::net) fn choose(e: &Engine, p: &Part, peer: &str, ways: &[Way], size: u64) -> Choice {
+    struct Hub<'a> {
+        way: &'a Way,
+        session: Option<Arc<Session>>,
+        usable: bool,
+        owner: Option<String>,
+    }
+    let mut wait = false;
+    let mut book = book(e);
     let mut taken = HashSet::new();
-    let mut routes = Vec::new();
-    let mut legs = HashMap::new();
-    let mut book = e.net.payload.book.lock().unwrap_or_else(|x| x.into_inner());
-    let (day, now) = (day_of(e, p), now_ms());
-    for (i, w) in ways.iter().enumerate() {
-        let session = capture(e, p, &w.hub, &w.address).filter(|s| s.route.is_some());
-        let instance = e.net.presence.hub_id_read(p.org_id, &w.hub).unwrap_or_else(|| w.hub.clone());
-        // two addresses of one hub are one way
-        if !taken.insert(instance) {
-            continue;
-        }
-        let mut safety = Safety::default();
-        let mut snapshot = None;
-        if let Some(s) = &session {
-            let owner = e.net.rosters.pin().get(&w.address).and_then(|r| envelope::owner(r, peer).ok().map(str::to_owned));
-            let Some(owner) = owner else { continue };
-            // the contact is somebody else on one of the hubs: nothing is combined
-            if to.get_or_insert_with(|| owner.clone()) != &owner {
-                return Choice::AsBefore;
+    let mut hubs: Vec<Hub<'_>> = Vec::new();
+    for up in [true, false] {
+        for w in ways.iter().filter(|w| w.up == up) {
+            let live = capture(e, p, &w.hub, &w.address).filter(|s| w.up && s.route.is_some());
+            let mut session = live.clone().or_else(|| remembered(e, p, &w.hub, &w.address));
+            let key = (p.org_id, w.hub.clone());
+            if live.is_some() || !w.up || session.is_none() {
+                wait |= w.away && session.is_some();
+                book.unready.remove(&key);
+            } else if book.unready.entry(key).or_insert_with(Instant::now).elapsed() < READY {
+                wait = true;
+            } else {
+                session = None;
             }
-            if let Some(seen) = book.seen.get(&(p.org_id, w.hub.clone())).filter(|x| x.epoch == s.epoch) {
-                let row = seen.routes.get(&owner, day, now);
-                snapshot = row.map(|r| r.snapshot());
-                safety = Safety {
-                    single_only: false,
-                    unsafe_to: row.is_none_or(|r| r.unsafe_live),
-                    unsafe_from: seen.routes.get(&from, day, now).is_none_or(|r| r.unsafe_live),
-                };
+            if session.is_none() && !w.up {
+                continue;
             }
-            legs.insert(w.hub.clone(), (w.address.clone(), s.keys.instance));
+            // two addresses of one hub are one way
+            let instance = session
+                .as_ref()
+                .map(|s| s.keys.instance.to_string())
+                .or_else(|| e.net.presence.hub_id_read(p.org_id, &w.hub))
+                .unwrap_or_else(|| w.hub.clone());
+            if !taken.insert(instance) {
+                continue;
+            }
+            let owner = match &session {
+                None => None,
+                Some(_) => match e.net.rosters.pin().get(&w.address).and_then(|r| envelope::owner(r, peer).ok().map(str::to_owned)) {
+                    Some(owner) => Some(owner),
+                    None => continue,
+                },
+            };
+            hubs.push(Hub { way: w, usable: live.is_some() || session.is_none(), session, owner });
         }
-        routes.push(Route {
-            hub: w.hub.clone(),
-            endpoint: w.address.clone(),
-            rank: Rank { quoted: w.quoted, recent: w.recent, automatic: i as u32 },
-            eligible: true,
-            safety,
-            snapshot,
-        });
     }
-    let Some(to) = to else { return Choice::AsBefore };
-    let mut planner = Planner::new(&routes, None, day, now);
-    let plan: Plan = match planner.step(50_000) {
-        Progress::Ready(plan) => plan,
-        // far more hubs than anyone has: one hub, as before
-        Progress::Pending { .. } => return Choice::AsBefore,
-    };
-    if plan.mode != Mode::Cover {
-        return Choice::AsBefore;
-    }
-    if let [only] = plan.selected.as_slice() {
-        return Choice::One(only.hub.clone());
-    }
-    let hints = book.push.entry(p.org_id).or_default();
-    let Some(push) = assign_browser_push(&plan, hints, &from, &to, day, now).filter(|a| a.complete) else {
-        // a browser could be left without its notification
-        return Choice::AsBefore;
-    };
-    let mut assigned = push.legs;
-    let chosen: Option<Vec<Leg>> = plan
-        .selected
+    let list: Vec<_> = hubs
         .iter()
-        .map(|t| {
-            let (address, instance) = legs.remove(&t.hub)?;
-            Some(Leg { hub: t.hub.clone(), address, instance, push: assigned.remove(&t.hub)?, from_owner: from.clone(), to_owner: to.clone() })
+        .map(|h| sender::Way {
+            hub: &h.way.hub,
+            endpoint: &h.way.address,
+            usable: h.usable,
+            quoted: h.way.quoted,
+            recent: h.way.recent,
+            to_owner: h.owner.as_deref(),
+            limit: Some(h.session.as_ref().map_or(u64::MAX, |s| s.limit)),
         })
         .collect();
-    chosen.map_or(Choice::AsBefore, Choice::Several)
+    // with one hub there is nothing to choose, and it is sent as ever
+    if wait && hubs.len() > 1 && !hubs.iter().any(|h| h.usable) {
+        return Choice::Wait;
+    }
+    let Some(book) = book.orgs.get(&p.org_id) else { return Choice::AsBefore };
+    match book.choose(&list, size, None, &receiver::owner(p), day_of(e, p), now_ms()) {
+        sender::Choice::Usual => Choice::AsBefore,
+        sender::Choice::One { hub, .. } => Choice::One(hub),
+        sender::Choice::Several { legs, .. } => Choice::Several(
+            legs.into_iter()
+                .filter_map(|l| {
+                    let instance = hubs.iter().find(|h| h.way.hub == l.hub)?.session.as_ref()?.keys.instance;
+                    Some(Leg { hub: l.hub, address: l.endpoint, instance, push: l.push, from_owner: l.from_owner, to_owner: l.to_owner, owed: l.owed })
+                })
+                .collect(),
+        ),
+    }
+}
+
+/// The browsers a copy owed to `hub` alerts, now that the hub is back. None: not known.
+#[nolog]
+pub(in crate::net) fn late_push(e: &Engine, p: &Part, hub: &str, others: &[&str], from_owner: &str, to_owner: &str) -> Option<Selectors> {
+    book(e).orgs.get(&p.org_id)?.late_push(hub, others, from_owner, to_owner, day_of(e, p), now_ms())
 }
 
 /// The routing number of this organization and a new generation of it, for a new session.

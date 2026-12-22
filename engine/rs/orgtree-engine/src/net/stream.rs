@@ -70,6 +70,8 @@ pub(super) struct Carrier {
     version: Option<String>,
     probed_at: Option<Instant>,
     conn: Option<Conn>,
+    /// the stream broke since the poller last asked (`take_dropped`)
+    dropped: bool,
     next_id: u64,
     /// no stream attempt before this while long polling
     next_attempt: Option<Instant>,
@@ -177,6 +179,7 @@ impl Carrier {
             version: None,
             probed_at: None,
             conn: None,
+            dropped: false,
             next_id: 0,
             next_attempt: None,
             probe_step: 0,
@@ -195,6 +198,12 @@ impl Carrier {
         let mut c = Carrier::new();
         c.div = div.max(1);
         c
+    }
+
+    /// Whether the stream broke since the last call. A quick reconnect answers the poll all
+    /// the same, but the hub may have restarted in between.
+    pub(super) fn take_dropped(&mut self) -> bool {
+        std::mem::take(&mut self.dropped)
     }
 
     fn scaled(&self, d: Duration) -> Duration {
@@ -487,6 +496,7 @@ impl Carrier {
     /// The stream ended (spec 9.3, 9.4): decide what the poll does next.
     fn dropped(&mut self, close: Option<(u16, String)>) -> Trip {
         let conn = self.conn.take();
+        self.dropped = true;
         match close {
             Some((4401, _)) => {
                 if self.unauthorized_once {
