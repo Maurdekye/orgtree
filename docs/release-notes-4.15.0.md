@@ -20,7 +20,9 @@ so it still arrives if one is down. The contact sees it once and the agent is wo
 - A new thread made in Orgtree goes on every shared hub with multi-hub delivery on. Older threads, and threads the
   contact makes in Hubchat, stay on the hub they were made on.
 - Reading a message on one device clears it on another only when the two share a hub.
-- A device that is connected only to a stopped hub misses what is sent meanwhile. A device on both hubs misses nothing.
+- A device whose only hub is down gets what was sent meanwhile when that hub is back, for up to seven days. If Orgtree
+  itself restarts while the hub is down, it doesn't know that hub's devices until the hub is back.
+- If every shared hub is down, a message waits and goes out within about 30 seconds of the first one coming back.
 
 ## The mail hub's database is saved before its upgrade
 
