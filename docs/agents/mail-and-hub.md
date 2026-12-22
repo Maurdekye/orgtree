@@ -88,13 +88,14 @@ exactly as before.
   known devices until it is back. [decided: @coordinator-opus 2026-12-22
   mf71c73b42e98, mfcdee94036de]
 - **A closed device.** A hub names the devices of the last 30 days that aren't
-  shown as open in a list of their own (`closed`, and `closed_legacy` for an old
-  app; closed and Invisible look the same there). Every hub that names one which no chosen hub
-  has open also gets a copy. It never makes another hub unnecessary, because the
+  shown as open in a list of their own (`closed`, and `closed_legacy` when it
+  can't name one: an old app, or a device not seen since the hub was updated).
+  Closed and Invisible look the same there. Every hub that names one which no
+  chosen hub has open, or that can't name one, also gets a copy. It never makes another hub unnecessary, because the
   device may have left that hub for good. Those hubs come after the ones where
   somebody is, also for files. With an old app closed on two hubs, that app may
   show the message twice: better than another device missing it. [decided:
-  @coordinator-opus 2026-12-22 m911d5642affa, m1768d526ef38]
+  @coordinator-opus 2026-12-22 m911d5642affa, m1768d526ef38, mff7e01460a44]
 - **A hub that goes silent** (`legs::stand_in`). When one hub is enough but
   another could take over, a text goes as a copy whose plan has room for one
   more hub. If its hub gives no clear answer within 10 seconds, or is gone, the
