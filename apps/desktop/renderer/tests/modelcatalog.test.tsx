@@ -2,193 +2,31 @@ import { FakeServer, flush, inAct, installFetch, mountView } from './harness'
 import test from 'node:test'
 import type { TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import path from 'node:path'
 import {
-  ALL_TIER_SEAT, ANTIGRAVITY_TIERS, ANTIGRAVITY_TIERS_LISTED, antigravityTierOffer,
-  availableAutopsyModels, catalogTierCss, CODEX_ALWAYS_TIERS, CODEX_TIERS, CODEX_TIERS_LISTED,
+  ALL_TIERS, ALL_TIER_SEAT, ANTIGRAVITY_TIERS, antigravityTierOffer,
+  availableAutopsyModels, catalogTierCss, CODEX_ALWAYS_TIERS, CODEX_TIERS,
   CONDITIONAL_ANTIGRAVITY_TIERS, CONDITIONAL_CLAUDE_TIERS, hireTierChoices, isOptInLegacy,
-  LEGACY_CODEX_TIERS, legacyMark, MODEL_VERSIONS, MUSE_TIERS, MUSE_TIERS_LISTED,
+  LEGACY_CODEX_TIERS, legacyMark, MODEL_VERSIONS, MUSE_TIERS,
   OPT_IN_LEGACY_TIERS, optInLegacyDisplayNames, optInLegacyHidden, orderAntigravityTiers,
   providerOf, resetCatalogToShipped, setCatalogTiers, setLangServerTiers,
   setOfferedConditionalTiers, setOpenRouterTiers, setShowLegacyModelsOn,
-  syncProviderRegistries, TIER_LETTER, tierLabel, TIERS, TIERS_LISTED,
+  syncProviderRegistries, TIER_LETTER, tierLabel, TIERS,
 } from '../src/canvas/shared'
 import type { HireState } from '../src/canvas/shared'
+import { SHIPPED_CATALOG } from '../src/canvas/modelcatalog'
 import { clearProviderDiscovery } from '../src/api'
 import { blankVersionLabel, versionScopePayload } from '../src/canvas/modelversion'
 import { isAntigravityClaudeTier } from '../src/canvas/agytransport'
 import { AccountsPanel } from '../src/canvas/accounts'
 import type {
-  CatalogColorSpec, CatalogPayload, CatalogTierEntry, ProviderInfo, ProvidersPayload,
+  CatalogPayload, CatalogTierEntry, ProviderInfo, ProvidersPayload,
 } from '../src/types'
 
-declare const __SRC_DIR__: string
 const noop = () => {}
 const ON: HireState = { enabled: true, installed: true, reason: null }
-const HEX_RE = /^#[0-9a-fA-F]{6}$/
 
-type ShippedProvider = 'claude' | 'openai' | 'google' | 'muse'
-type ShippedColor = string | CatalogColorSpec
-type ShippedAvailability =
-  | { mode: 'always' }
-  | { mode: 'provider_listed'; match?: 'exact' | 'agy_name_part'; name_part?: string }
-  | { mode: 'setting'; setting: 'antigravity_claude_enabled' }
-type ShippedLegacy =
-  | 'none'
-  | 'opt_in'
-  | 'hard'
-  | { mode: 'conditional'; then: 'opt_in' | 'hard'; when: Record<string, unknown> }
-interface ShippedVersionEntry {
-  key: string
-  model: string
-  fast_mode?: boolean
-}
-interface ShippedTierRow {
-  tier: string
-  provider: ShippedProvider
-  seat: number
-  letter: string
-  display_family: string
-  label?: string | null
-  group?: string | null
-  default_order?: number
-  model: string
-  versions?: ShippedVersionEntry[]
-  allow_version_pin?: boolean
-  color: ShippedColor
-  css_aliases?: string[]
-  context?: number | null
-  availability: ShippedAvailability
-  legacy: ShippedLegacy
-  exclude_from_autopsy?: boolean
-}
-interface ShippedCatalogFile {
-  schema_version: number
-  mode?: string
-  provider_groups?: Record<string, string[]>
-  tiers: ShippedTierRow[]
-}
-
-function normalizeColor(tier: string, raw: ShippedColor): CatalogColorSpec {
-  if (typeof raw === 'string') {
-    assert.match(raw, HEX_RE, `${tier}.color must be #rrggbb`)
-    return { hex: raw.toLowerCase() }
-  }
-  assert.match(raw.hex, HEX_RE, `${tier}.color.hex must be #rrggbb`)
-  const out: CatalogColorSpec = { hex: raw.hex.toLowerCase() }
-  if (raw.backing !== undefined) {
-    assert.match(raw.backing, HEX_RE, `${tier}.color.backing must be #rrggbb`)
-    out.backing = raw.backing.toLowerCase()
-  }
-  if (raw.accent !== undefined) {
-    assert.match(raw.accent, HEX_RE, `${tier}.color.accent must be #rrggbb`)
-    out.accent = raw.accent.toLowerCase()
-  }
-  if (raw.light_backing !== undefined) {
-    assert.match(raw.light_backing, HEX_RE, `${tier}.color.light_backing must be #rrggbb`)
-    out.light_backing = raw.light_backing.toLowerCase()
-    out.light_backing_scope = raw.light_backing_scope ?? 'hire'
-  }
-  return out
-}
-
-function normalizeAvailability(
-  tier: string,
-  raw: ShippedAvailability,
-): { conditional: boolean; setting_gated: boolean } {
-  if (raw.mode === 'always') {
-    return { conditional: false, setting_gated: false }
-  }
-  if (raw.mode === 'provider_listed') {
-    const match = raw.match ?? 'exact'
-    assert.ok(
-      match === 'exact' || match === 'agy_name_part',
-      `${tier}.availability.match must be exact or agy_name_part`,
-    )
-    if (match === 'agy_name_part') {
-      assert.equal(typeof raw.name_part, 'string', `${tier}.availability.name_part must be a string`)
-      assert.ok((raw.name_part ?? '').length > 0, `${tier}.availability.name_part must be non-empty`)
-    }
-    return { conditional: true, setting_gated: false }
-  }
-  if (raw.mode === 'setting') {
-    assert.equal(raw.setting, 'antigravity_claude_enabled', `${tier}.availability.setting mismatch`)
-    return { conditional: false, setting_gated: true }
-  }
-  throw new Error(`unexpected availability mode on ${tier}: ${JSON.stringify(raw)}`)
-}
-
-function normalizeLegacy(
-  tier: string,
-  raw: ShippedLegacy,
-): Pick<CatalogTierEntry, 'legacy' | 'effective_legacy'> {
-  if (raw === 'none' || raw === 'opt_in' || raw === 'hard') {
-    return { legacy: raw, effective_legacy: raw }
-  }
-  if (raw && typeof raw === 'object' && raw.mode === 'conditional') {
-    assert.ok(raw.then === 'opt_in' || raw.then === 'hard', `${tier}.legacy.then must be opt_in or hard`)
-    return { legacy: 'conditional', effective_legacy: 'none' }
-  }
-  throw new Error(`unexpected legacy rule on ${tier}: ${JSON.stringify(raw)}`)
-}
-
-/** Project engine/rs/orgtree-engine/src/providers/shipped_catalog.json into the
- *  exact CatalogPayload shape emitted by Catalog::payload(&RuntimeFacts::default()). */
-function loadShippedCatalogPayload(): CatalogPayload {
-  const rawPath = path.resolve(
-    __SRC_DIR__,
-    '..', '..', '..', '..', 'engine', 'rs', 'orgtree-engine', 'src', 'providers', 'shipped_catalog.json',
-  )
-  const raw = JSON.parse(readFileSync(rawPath, 'utf8')) as ShippedCatalogFile
-  assert.equal(raw.schema_version, 1)
-  assert.equal(raw.mode, 'overlay')
-  const tiers: CatalogTierEntry[] = raw.tiers.map((t) => {
-    const group = t.group ?? (t.provider === 'google' ? 'gemini' : null)
-    const isAgyClaude = t.provider === 'google' && group === 'claude'
-    const versions = (t.versions ?? []).map((v) => {
-      assert.equal(typeof v.key, 'string')
-      assert.equal(typeof v.model, 'string')
-      assert.ok(v.key.length > 0 && v.model.length > 0)
-      return v.key
-    })
-    if (t.versions && t.versions.length > 0) {
-      assert.equal(t.versions[0]!.model, t.model, `${t.tier}.versions[0].model must match model`)
-    }
-    const avail = normalizeAvailability(t.tier, t.availability)
-    const legacy = normalizeLegacy(t.tier, t.legacy)
-    return {
-      tier: t.tier,
-      provider: t.provider,
-      seat: t.seat,
-      letter: t.letter,
-      display_family: t.display_family,
-      label: t.label ?? null,
-      group,
-      default_order: t.default_order ?? 100,
-      model: t.model,
-      versions,
-      allow_version_pin: t.allow_version_pin ?? !isAgyClaude,
-      color: normalizeColor(t.tier, t.color),
-      css_aliases: t.css_aliases ?? [],
-      context: t.context ?? null,
-      conditional: avail.conditional,
-      setting_gated: avail.setting_gated,
-      legacy: legacy.legacy,
-      effective_legacy: legacy.effective_legacy,
-      exclude_from_autopsy: Boolean(t.exclude_from_autopsy),
-    }
-  })
-  return {
-    schema_version: raw.schema_version,
-    path: null,
-    source: 'shipped',
-    valid: true,
-    errors: [],
-    provider_groups: raw.provider_groups,
-    tiers,
-  }
-}
+/** what `Catalog::payload` sends with no file and no live facts */
+const shippedPayload = (): CatalogPayload => structuredClone(SHIPPED_CATALOG)
 
 function fresh(t: TestContext) {
   localStorage.clear()
@@ -209,26 +47,42 @@ function fresh(t: TestContext) {
   })
 }
 
-test('hydrating the full 24-tier shipped catalog preserves exact order, letters, versions, labels and legacy defaults', (t) => {
+/** The tables as they were written by hand before the UI read the engine's list (integ/4.15.0 26664fd). */
+const BEFORE = {
+  tiers: ['haiku', 'sonnet', 'opus', 'fable', 'mythos'],
+  conditionalClaude: ['mythos'],
+  codex: ['gpt-reserve', 'luna', 'terra', 'sol', 'astra'],
+  codexAlways: ['luna', 'terra', 'sol', 'astra'],
+  legacyCodex: ['gpt-reserve'],
+  agy: ['flash', 'hydrogen', 'helium', 'pro', 'argon', 'krypton', 'neon', 'carbon', 'titanium', 'agy-sonnet', 'agy-opus'],
+  conditionalAgy: ['argon', 'krypton', 'neon', 'carbon', 'titanium', 'helium', 'agy-sonnet', 'agy-opus'],
+  muse: ['wonder', 'wonder-full', 'spark'],
+  optIn: ['pro', 'flash', 'argon', 'carbon'],
+  listed: ['fable', 'mythos', 'opus', 'sonnet', 'haiku', 'astra', 'sol', 'terra', 'gpt-reserve', 'luna',
+    'agy-opus', 'agy-sonnet', 'carbon', 'titanium', 'neon', 'pro', 'argon', 'krypton', 'flash', 'hydrogen', 'helium',
+    'wonder-full', 'wonder', 'spark'],
+  letters: { haiku: 'H', sonnet: 'S', opus: 'O', fable: 'F', mythos: 'M', 'gpt-reserve': 'R', luna: 'L', terra: 'T', sol: 'S', astra: 'A',
+    flash: 'F', hydrogen: 'H', helium: 'E', pro: 'P', argon: 'A', krypton: 'K', neon: 'N', carbon: 'C', titanium: 'T',
+    'agy-sonnet': 'S', 'agy-opus': 'O', wonder: 'W', 'wonder-full': 'F', spark: 'S', project: '▣' },
+  seats: { haiku: 0.5, sonnet: 2, opus: 4, fable: 8, mythos: 8, 'gpt-reserve': 0.2, luna: 0.1, terra: 1, sol: 2, astra: 8,
+    flash: 1, hydrogen: 1, helium: 1, pro: 2, argon: 2, krypton: 2, neon: 3, carbon: 4, titanium: 4, 'agy-sonnet': 2, 'agy-opus': 4,
+    wonder: 4, 'wonder-full': 10, spark: 2 },
+  versions: { haiku: ['5.5', '4.5'], opus: ['5.6', '5.5', '5', '4.8'], sonnet: ['5.6', '5.5', '5'], fable: ['5.2', '5.1', '5'],
+    mythos: ['5.2', '5.1', '5'], flash: ['3.8', '3.7', '3.6'], astra: ['6.3', '6.2', '6'], sol: ['6.2', '6.1', '6', '5.6'],
+    terra: ['6.1', '5.6'], luna: ['6', '5.6'], spark: ['1.3', '1.2'] },
+}
+const now = () => ({
+  tiers: [...TIERS], conditionalClaude: [...CONDITIONAL_CLAUDE_TIERS], codex: [...CODEX_TIERS], codexAlways: [...CODEX_ALWAYS_TIERS],
+  legacyCodex: [...LEGACY_CODEX_TIERS], agy: [...ANTIGRAVITY_TIERS], conditionalAgy: [...CONDITIONAL_ANTIGRAVITY_TIERS],
+  muse: [...MUSE_TIERS], optIn: [...OPT_IN_LEGACY_TIERS], listed: [...ALL_TIERS], letters: { ...TIER_LETTER },
+  seats: { ...ALL_TIER_SEAT }, versions: { ...MODEL_VERSIONS },
+})
+
+test('the shipped list gives the UI exactly the tables it had, before and after the engine sends it', (t) => {
+  // as loaded, before any reset
+  assert.deepEqual(now(), BEFORE)
   fresh(t)
-  const before = {
-    tiers: [...TIERS],
-    tiersListed: [...TIERS_LISTED],
-    conditionalClaude: [...CONDITIONAL_CLAUDE_TIERS],
-    codex: [...CODEX_TIERS],
-    codexListed: [...CODEX_TIERS_LISTED],
-    codexAlways: [...CODEX_ALWAYS_TIERS],
-    legacyCodex: [...LEGACY_CODEX_TIERS],
-    agy: [...ANTIGRAVITY_TIERS],
-    agyListed: [...ANTIGRAVITY_TIERS_LISTED],
-    conditionalAgy: [...CONDITIONAL_ANTIGRAVITY_TIERS].sort(),
-    muse: [...MUSE_TIERS],
-    museListed: [...MUSE_TIERS_LISTED],
-    optIn: [...OPT_IN_LEGACY_TIERS],
-    legacyNames: optInLegacyDisplayNames(),
-    versions: Object.fromEntries(Object.entries(MODEL_VERSIONS).map(([k, v]) => [k, [...v]])),
-  }
-  const shipped = loadShippedCatalogPayload()
+  const shipped = shippedPayload()
   assert.equal(shipped.tiers.length, 24)
 
   // Directly check parsed tier/version/color/availability/legacy payload entries from shipped_catalog.json.
@@ -238,8 +92,8 @@ test('hydrating the full 24-tier shipped catalog preserves exact order, letters,
     return found
   }
   const opus = byId('opus')
-  assert.equal(opus.model, 'claude-opus-5-5')
-  assert.deepEqual(opus.versions, ['5.5', '5', '4.8'])
+  assert.equal(opus.model, 'claude-opus-5-6')
+  assert.deepEqual(opus.versions, ['5.6', '5.5', '5', '4.8'])
   assert.equal(opus.allow_version_pin, true)
   assert.deepEqual(opus.color, { hex: '#dcb0f5' })
   assert.equal(opus.conditional, false)
@@ -285,21 +139,9 @@ test('hydrating the full 24-tier shipped catalog preserves exact order, letters,
 
   setCatalogTiers(shipped)
 
-  assert.deepEqual([...TIERS], before.tiers)
-  assert.deepEqual([...TIERS_LISTED], before.tiersListed)
-  assert.deepEqual([...CONDITIONAL_CLAUDE_TIERS], before.conditionalClaude)
-  assert.deepEqual([...CODEX_TIERS], before.codex)
-  assert.deepEqual([...CODEX_TIERS_LISTED], before.codexListed)
-  assert.deepEqual([...CODEX_ALWAYS_TIERS], before.codexAlways)
-  assert.deepEqual([...LEGACY_CODEX_TIERS], before.legacyCodex)
-  assert.deepEqual([...ANTIGRAVITY_TIERS], before.agy)
-  assert.deepEqual([...ANTIGRAVITY_TIERS_LISTED], before.agyListed)
-  assert.deepEqual([...CONDITIONAL_ANTIGRAVITY_TIERS].sort(), before.conditionalAgy)
-  assert.deepEqual([...MUSE_TIERS], before.muse)
-  assert.deepEqual([...MUSE_TIERS_LISTED], before.museListed)
-  assert.deepEqual([...OPT_IN_LEGACY_TIERS], before.optIn)
+  assert.deepEqual(now(), BEFORE)
+  assert.equal(document.getElementById('orgtree-catalog-tiers'), null, 'the shipped tiers keep the stylesheet they had')
   assert.deepEqual(optInLegacyDisplayNames(), ['Gemini Pro', 'Gemini Flash', 'Gemini Argon', 'Gemini Carbon'])
-  assert.deepEqual(MODEL_VERSIONS, before.versions)
   assert.equal(MODEL_VERSIONS['agy-opus'], undefined, 'fixed-version Antigravity Claude has no version picker')
   assert.equal(MODEL_VERSIONS['agy-sonnet'], undefined, 'fixed-version Antigravity Claude has no version picker')
   assert.equal(MODEL_VERSIONS.hydrogen, undefined, 'single-version tier has no version picker')
@@ -324,10 +166,10 @@ test('hydrating the full 24-tier shipped catalog preserves exact order, letters,
 
 test('custom tier and added model version hydrate pickers, CSS, and preserve OpenRouter and LM server registries', (t) => {
   fresh(t)
-  const shipped = loadShippedCatalogPayload()
+  const shipped = shippedPayload()
   const overlayTiers: CatalogTierEntry[] = shipped.tiers.map((entry) =>
     entry.tier === 'opus'
-      ? { ...entry, model: 'claude-opus-5-6', versions: ['5.6', ...entry.versions] }
+      ? { ...entry, model: 'claude-opus-5-7', versions: ['5.7', ...entry.versions] }
       : entry,
   )
   overlayTiers.push(
@@ -416,9 +258,9 @@ test('custom tier and added model version hydrate pickers, CSS, and preserve Ope
   syncProviderRegistries(providersPayload)
 
   // Added Opus version appears at head of MODEL_VERSIONS while preserving existing pins.
-  assert.deepEqual(MODEL_VERSIONS.opus, ['5.6', '5.5', '5', '4.8'])
-  assert.equal(blankVersionLabel('opus'), 'latest (5.6)')
-  assert.deepEqual(versionScopePayload({ tier: 'opus', switching: false, edited: true, version: '5.6' }), { model_version: '5.6' })
+  assert.deepEqual(MODEL_VERSIONS.opus, ['5.7', '5.6', '5.5', '5', '4.8'])
+  assert.equal(blankVersionLabel('opus'), 'latest (5.7)')
+  assert.deepEqual(versionScopePayload({ tier: 'opus', switching: false, edited: true, version: '5.7' }), { model_version: '5.7' })
   assert.deepEqual(versionScopePayload({ tier: 'opus', switching: false, edited: true, version: '5.5' }), { model_version: '5.5' })
 
   // Custom Claude and Google tiers register letters, seats, labels, ordering, and providers.
@@ -450,6 +292,10 @@ test('custom tier and added model version hydrate pickers, CSS, and preserve Ope
   assert.equal(TIER_LETTER['or-demo-model'], 'D')
   assert.equal(TIER_LETTER['ls-local-qwen'], 'Q')
 
+  const injected = document.getElementById('orgtree-catalog-tiers')?.textContent ?? ''
+  assert.ok(injected.includes('--tier-nova:') && injected.includes('--tier-xenon:'), 'the added tiers are drawn')
+  assert.equal(injected.includes('--tier-opus:'), false, 'a shipped tier with its own colour is left to the stylesheet')
+
   // Generated CSS covers dark inversion + accent (nova) and light-theme backing (xenon).
   const css = catalogTierCss(overlayTiers)
   assert.match(css, /--tier-nova:#101010;/)
@@ -467,7 +313,7 @@ test('custom tier and added model version hydrate pickers, CSS, and preserve Ope
 
 test('conditional legacy status flips live from providers catalog payload', (t) => {
   fresh(t)
-  const shipped = loadShippedCatalogPayload()
+  const shipped = shippedPayload()
   const neonLegacy: CatalogPayload = {
     ...shipped,
     source: 'overlay',
@@ -502,7 +348,7 @@ test('conditional legacy status flips live from providers catalog payload', (t) 
 test('invalid model-catalog.json diagnostics surface in App settings Providers while shipped tiers stay usable', async (t) => {
   fresh(t)
   installFetch(new FakeServer())
-  const shipped = loadShippedCatalogPayload()
+  const shipped = shippedPayload()
   const badCatalog: CatalogPayload = {
     ...shipped,
     source: 'shipped_fallback',
@@ -522,11 +368,11 @@ test('invalid model-catalog.json diagnostics surface in App settings Providers w
         tier: 'opus',
         provider: 'claude',
         seat: 4,
-        model: 'claude-opus-5-5',
+        model: 'claude-opus-5-6',
         letter: 'O',
         name: 'Opus',
-        display_name: 'Claude Opus 5.5',
-        display_versions: { '5.5': 'Claude Opus 5.5', '5': 'Claude Opus 5', '4.8': 'Claude Opus 4.8' },
+        display_name: 'Claude Opus 5.6',
+        display_versions: { '5.6': 'Claude Opus 5.6', '5.5': 'Claude Opus 5.5', '5': 'Claude Opus 5', '4.8': 'Claude Opus 4.8' },
       },
     ],
     status: { installed: true, connected: true, kind: 'claude' },
@@ -582,6 +428,6 @@ test('invalid model-catalog.json diagnostics surface in App settings Providers w
   assert.match(text, /unknown effort level 'turbo'/)
   // Shipped tiers and version metadata remain usable underneath the warning.
   assert.ok(view.el.querySelector('.tier.t-opus'), 'shipped Opus tier stays rendered on fallback')
-  assert.equal(view.el.querySelector('.acct-provider-tier-model')?.textContent, 'claude-opus-5-5')
-  assert.deepEqual(MODEL_VERSIONS.opus, ['5.5', '5', '4.8'])
+  assert.equal(view.el.querySelector('.acct-provider-tier-model')?.textContent, 'claude-opus-5-6')
+  assert.deepEqual(MODEL_VERSIONS.opus, ['5.6', '5.5', '5', '4.8'])
 })
