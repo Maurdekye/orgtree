@@ -139,6 +139,12 @@ fn alias(n: u8) -> String {
 /// Each hub says which of the contact's devices it reaches; `old`: also one that may show a message twice.
 #[nolog]
 fn reach(w: &World, devices: [&[u8]; 2], old: [bool; 2]) {
+    reach_closed(w, devices, [&[], &[]], old);
+}
+
+/// As `reach`; `closed`: the contact's devices each hub knows that aren't open.
+#[nolog]
+fn reach_closed(w: &World, devices: [&[u8]; 2], closed: [&[u8]; 2], old: [bool; 2]) {
     for (i, (id, addr)) in w.part.hubs.iter().enumerate() {
         let members = [(w.part.clone(), id.clone())];
         let sessions = [payload::capture(&w.engine, &w.part, id, addr)];
@@ -148,15 +154,16 @@ fn reach(w: &World, devices: [&[u8]; 2], old: [bool; 2]) {
         let mine = &ask["routes"][RECIPIENT_SLUG];
         assert!(mine["advertise"].as_str().is_some_and(|n| n.len() == 22) && mine["generation"].is_string(), "{ask}");
         let day = mine["epoch"].clone();
-        let row = |owner: &str, on: &[u8], old: bool| {
+        let row = |owner: &str, on: &[u8], shut: &[u8], old: bool| {
             json!({"address": "x", "owner": owner, "ttl_ms": 60_000, "legacy_present": old, "all_duplicate_safe": !old,
+                "closed": shut.iter().map(|n| alias(*n)).collect::<Vec<_>>(),
                 "devices": on.iter().map(|n| json!({"alias": alias(*n), "ttl_ms": 60_000})).collect::<Vec<_>>()})
         };
         let me = receiver::owner(&w.part);
         let rev = format!("r{}", uuid::Uuid::new_v4().simple());
         let page = |peers: Value| json!({ (RECIPIENT_SLUG): {"epoch": day, "rev": rev, "reset": true, "next": null, "peers": peers} });
         let data = json!({
-            "routes": page(json!([row(OWNER, devices[i], old[i]), row(&me, &[200], false)])),
+            "routes": page(json!([row(OWNER, devices[i], closed[i], old[i]), row(&me, &[200], &[], false)])),
             "push_dedup": page(json!([{"address": "x", "owner": OWNER, "ttl_ms": 60_000, "entries": [{"group": alias(100), "selector": alias(110 + i as u8)}]},
                 {"address": "x", "owner": me, "ttl_ms": 60_000, "entries": []}])),
         });
@@ -564,6 +571,36 @@ async fn a_device_only_on_a_hub_that_gets_the_thread_later_still_gets_the_messag
     let row = write_in(&mut w, "alone").await;
     thread_pass(&w).await;
     assert_eq!(state(&w, row).await, ("sent".into(), Some("h1".into()), vec![]));
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_closed_device_on_another_hub_gets_the_message_and_its_files() {
+    let (mut w, h) = two().await;
+    // the contact's PC is open on the first hub, the phone is closed and only on the second
+    reach_closed(&w, [&[1], &[]], [&[], &[2]], [false, false]);
+    let row = write(&w, "hello").await;
+    pass(&w).await;
+    assert_eq!(state(&w, row).await, ("sent".into(), Some("h1".into()), vec![leg("h1", "accepted"), leg("h2", "accepted")]));
+    assert_eq!(h[0].sends()[0]["id"], h[1].sends()[0]["id"], "one message");
+    // a large file goes to the hub where somebody is there first, however many are closed elsewhere
+    h.iter().for_each(Hub::clear);
+    reach_closed(&w, [&[1], &[]], [&[], &[2, 3, 4]], [false, false]);
+    let row = write_files(&mut w, "large", &[("big.bin", BIG)]).await;
+    planned(&w, row).await;
+    assert_eq!(transfers::upload_one(&w.engine).await.unwrap().as_deref(), Some("h1"));
+    pass(&w).await;
+    assert_eq!(state(&w, row).await.0, "sent");
+    assert_eq!(transfers::upload_one(&w.engine).await.unwrap().as_deref(), Some("h2"));
+    pass(&w).await;
+    assert_eq!(state(&w, row).await.2, vec![leg("h1", "accepted"), leg("h2", "accepted")]);
+    // POSITIVE CONTROL: the phone signed out there, so one hub is enough
+    h.iter().for_each(Hub::clear);
+    reach(&w, [&[1], &[]], [false, false]);
+    write(&w, "alone").await;
+    pass(&w).await;
+    assert_eq!((h[0].sends().len(), h[1].sends().len()), (1, 0));
 }
 
 // ---------------------------------------------------------------- files
