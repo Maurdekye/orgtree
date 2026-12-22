@@ -2,7 +2,7 @@
 // under. A loopback fake hub serves generated files (silent recordings, a test
 // picture); the engine downloads them its real way (uploads/<org>/@org-inbox/<id>/<n>.part)
 // and the real file route answers for them. With a renderer bundle, the players are
-// opened in the agent's transcript and the org inbox.
+// opened in the agent's transcript and the org inbox. The agent's own turn gets the picture as a picture.
 // Run: node tools/rig/rig.mjs run tools/rig/proofs/received-media.mjs [--ui <bundle>] [--ffmpeg <exe>]
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -78,6 +78,10 @@ export default async function (rig, { flags }) {
     await rig.api('POST', `/api/orgs/${rig.org}/settings`, { org_inbox_enabled: false })
     proof.check('with the org inbox off, a received recording is refused as before', (await get(at(voice), '&media=true')).status === 403)
     await rig.api('POST', `/api/orgs/${rig.org}/settings`, { org_inbox_enabled: true })
+
+    const turn = await rig.waitFor(() => rig.fakeLog('rhea').filter(l => l.line?.method === 'turn/start').map(l => ({ prompt: l.line.params.input.map(x => x.text ?? '').join(' '), images: l.line.params.input.filter(x => x.type === 'localImage').map(x => x.path) })).find(t => t.prompt.includes('Files from the hub')), { what: 'the turn with the files', timeout: 60000 }).catch(e => { proof.note(e.message); return null })
+    proof.check('the picture is in the turn as a picture, and no other file is', turn?.images?.length === 1 && turn.images[0] === at('picture.png'), turn?.images)
+    proof.check('the message says what each file was sent as', names.every(n => turn?.prompt.includes(`sent as ${n}`)), turn?.prompt?.match(/\[ATTACHED FILE[^\]]*\]/g))
 
     if (rig.run.ui) {
       await rig.waitFor(() => rig.one("SELECT 1 AS yes FROM ot.mail WHERE net_id='received-media' AND state='delivered'"), { what: 'the message in the agent\'s transcript', timeout: 60000 }).catch(e => proof.note(e.message))
