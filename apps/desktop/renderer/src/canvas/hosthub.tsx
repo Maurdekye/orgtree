@@ -155,7 +155,9 @@ function LocalHubConnections({ revision }: { revision: number }) {
 
 /** A switch that saves itself: which one was flipped last, and how that went. */
 type FlipOf = 'multihub' | 'door' | 'translate' | 'agents'
-interface Flip { of?: FlipOf; busy?: boolean; note?: string; error?: string }
+interface Flip { of?: FlipOf; busy?: boolean; want?: boolean; note?: string; error?: string }
+/** What a switch shows: the state just chosen while it is being saved, else the real one. */
+const shown = (flip: Flip, of: FlipOf, real: boolean): boolean => flip.busy && flip.of === of ? flip.want === true : real
 function FlipNote({ flip, of }: { flip: Flip; of: FlipOf }) {
   if (flip.of !== of) return null
   if (flip.error) return <SetBlock><p role="alert" className="ask-warn">{flip.error}</p></SetBlock>
@@ -206,8 +208,8 @@ export function HostHub({ active = true, phone }: { active?: boolean; phone?: Re
     setConfig(c => c && { ...c, multihub: now.multihub, public_listener: now.public_listener, public_scope: now.public_scope,
       secure: now.secure, status: now.status, error: now.error, translation: { ...(c.translation ?? TRANSLATION_DEFAULT), enabled, translate_agents } })
   }
-  const flipSwitch = async (of: FlipOf, patch: object, done: string, after?: () => Promise<string>) => {
-    setBusy(true); setFlip({ of, busy: true }); setSaved(''); setError('')
+  const flipSwitch = async (of: FlipOf, want: boolean, patch: object, done: string, after?: () => Promise<string>) => {
+    setBusy(true); setFlip({ of, busy: true, want }); setSaved(''); setError('')
     try {
       take(readHosting(await req<HubHosting>(route, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(patch) })))
@@ -287,8 +289,8 @@ export function HostHub({ active = true, phone }: { active?: boolean; phone?: Re
               <option value="0.0.0.0">This computer and the local network</option>
             </select>
           </SetRow>
-          <SetToggle label="Deliver through several hubs" checked={config.multihub === true}
-            onChange={next => { void flipSwitch('multihub', { multihub: next }, next
+          <SetToggle label="Deliver through several hubs" checked={shown(flip, 'multihub', config.multihub === true)}
+            onChange={next => { void flipSwitch('multihub', next, { multihub: next }, next
               ? "Saved. This computer's hub now takes part in delivery through several hubs."
               : "Saved. This computer's hub no longer takes part in delivery through several hubs.") }}
             hint="On by default. Messages can go through more than one hub, so they still arrive if one is down. New messages can then also go through a public hub you share with a contact, and whoever runs it can see them. Every hub involved needs this on. Changing it is saved at once and restarts this computer's hub." />
@@ -315,8 +317,8 @@ export function HostHub({ active = true, phone }: { active?: boolean; phone?: Re
         </SetGroup>
         <SetGroup title="Public access">
           <SetToggle label={`Also serve a relay-only door on port ${config.public_listener_port || 7371}`}
-            checked={config.public_listener}
-            onChange={next => { void flipSwitch('door', { public_listener: next }, next ? 'Saved. The door is on.' : 'Saved. The door is off.',
+            checked={shown(flip, 'door', config.public_listener)}
+            onChange={next => { void flipSwitch('door', next, { public_listener: next }, next ? 'Saved. The door is on.' : 'Saved. The door is off.',
               // the door just closed: its firewall rule goes too (one admin prompt)
               next ? undefined : removePhoneRuleAfterOff) }}
             hint={config.public_listener && config.public_scope === 'tailnet'
@@ -327,7 +329,7 @@ export function HostHub({ active = true, phone }: { active?: boolean; phone?: Re
           <FlipNote flip={flip} of="door" />
         </SetGroup>
         <TranslationGroup config={config} setConfig={setConfig} running={!!running} flip={flip}
-          onSwitch={(of, patch, done) => { void flipSwitch(of, { translation: { ...translationSaved.current, ...patch } }, done) }}
+          onSwitch={(of, want, patch, done) => { void flipSwitch(of, want, { translation: { ...translationSaved.current, ...patch } }, done) }}
           keyDraft={keyDraft} setKeyDraft={setKeyDraft} forgetKey={forgetKey} setForgetKey={setForgetKey} />
         <p className="dim">The switches are saved as soon as you flip them. Everything else above is saved with this button.</p>
         <div className="row">
@@ -389,8 +391,10 @@ function AccessControlGroup({ config, take, running, revision, onChanged }: {
     return () => { alive = false }
   }, [running, supports, revision])
 
+  // the state just chosen, shown while it is being saved
+  const [chosen, setChosen] = useState<boolean | null>(null)
   const setSecure = async (next: boolean) => {
-    setBusy(true); setError(''); setNote('')
+    setBusy(true); setChosen(next); setError(''); setNote('')
     try {
       const updated = readHosting(await req<HubHosting>(route, {
         method: 'PUT',
@@ -401,7 +405,7 @@ function AccessControlGroup({ config, take, running, revision, onChanged }: {
       onChanged()
       setNote(next ? 'Access tokens are now required on this hub.' : 'Access token enforcement is now off.')
     } catch (e) { setError((e as Error).message) }
-    finally { setBusy(false) }
+    finally { setBusy(false); setChosen(null) }
   }
 
   const doRevokeToken = async (tok: HubAccessToken) => {
@@ -431,7 +435,7 @@ function AccessControlGroup({ config, take, running, revision, onChanged }: {
 
   return <SetGroup title="Access control">
     <SetToggle label="Require access tokens (secure hub)"
-      checked={!!config.secure}
+      checked={chosen ?? !!config.secure}
       disabled={busy || !running || !supports}
       onChange={next => {
         if (next) setConfirmEnable(true)
@@ -652,7 +656,7 @@ function TranslationGroup({ config, setConfig, running, flip, onSwitch, keyDraft
   setConfig: (c: HubHosting) => void
   running: boolean
   flip: Flip
-  onSwitch: (of: FlipOf, patch: Partial<HubTranslation>, done: string) => void
+  onSwitch: (of: FlipOf, want: boolean, patch: Partial<HubTranslation>, done: string) => void
   keyDraft: string
   setKeyDraft: (k: string) => void
   forgetKey: boolean
@@ -667,12 +671,12 @@ function TranslationGroup({ config, setConfig, running, flip, onSwitch, keyDraft
   const share = spent !== null && limit ? spent / limit : null
   const known = LANGUAGES.some(([tag]) => tag === t.default_language)
   return <SetGroup title="Translation">
-    <SetToggle label="Translate messages between people" checked={t.enabled}
-      onChange={enabled => onSwitch('translate', { enabled }, enabled ? 'Saved. Translation is on.' : 'Saved. Translation is off.')}
+    <SetToggle label="Translate messages between people" checked={shown(flip, 'translate', t.enabled)}
+      onChange={enabled => onSwitch('translate', enabled, { enabled }, enabled ? 'Saved. Translation is on.' : 'Saved. Translation is off.')}
       hint="Mail to a contact who chose a different reading language is translated for them by Anthropic's Claude, after it is delivered. Message text leaves this computer to be translated. Agents and organizations always get the original unless the switch below is turned on; on Mail hub 2.9.0 and later, mail to system clients is never translated so commands arrive verbatim. The two switches here are saved at once; nothing in this group restarts the hub." />
     <FlipNote flip={flip} of="translate" />
-    <SetToggle label="Translate messages from agents" checked={t.translate_agents}
-      onChange={translate_agents => onSwitch('agents', { translate_agents },
+    <SetToggle label="Translate messages from agents" checked={shown(flip, 'agents', t.translate_agents)}
+      onChange={translate_agents => onSwitch('agents', translate_agents, { translate_agents },
         translate_agents ? "Saved. Agents' messages are translated too." : "Saved. Agents' messages stay untranslated.")}
       hint="Agents and organizations (base kind agent or agent/org) handle languages themselves, so their mail stays untranslated by default. Turn this on to translate mail to and from agents too (on Mail hub 2.9.0 and later, mail to system clients stays untranslated)." />
     <FlipNote flip={flip} of="agents" />
