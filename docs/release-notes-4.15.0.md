@@ -6,8 +6,8 @@ When an organization and its contact share more than one mail hub, a message can
 it still arrives if one is down. The contact sees it once and the agent is woken once.
 
 - **On by default,** also after an update. Every hub involved needs it on, and a hub elsewhere needs Mail hub 2.12.0.
-- **To turn it off:** clear App settings > Mail hub > **Deliver through several hubs** and save; only that hub restarts. A
-  hub elsewhere takes `HUB_MULTIHUB=0`.
+- **To turn it off:** clear App settings > Mail hub > **Deliver through several hubs**. The switch is saved at once,
+  without **Save hosting settings**, and only that hub restarts. A hub elsewhere takes `HUB_MULTIHUB=0`.
 - **If you used 4.15.0-alpha.1 to alpha.3,** check the switch once. Those versions saved it as off together with any
   other mail hub setting, and a saved off stays off.
 - **Who can see your messages:** if you and a contact share a private hub and a public one, new messages can go through

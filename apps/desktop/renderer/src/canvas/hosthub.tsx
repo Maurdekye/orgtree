@@ -186,6 +186,24 @@ export function HostHub({ active = true, phone }: { active?: boolean; phone?: Re
       if (next.retention_days !== null) setKeepDays(next.retention_days)
     } catch (e) { setError((e as Error).message) } finally { setBusy(false) }
   }
+  // "Deliver through several hubs" saves by itself, alone: the form's unsaved edits stay as typed. The engine
+  // answers when the hub runs again, and puts the old setting back when it does not start.
+  const [flip, setFlip] = useState<{ busy?: boolean; note?: string; error?: string }>({})
+  const setMultihub = async (next: boolean) => {
+    setBusy(true); setFlip({ busy: true })
+    const take = (now: HubHosting) => setConfig(c => c && { ...c, multihub: now.multihub, status: now.status, error: now.error })
+    try {
+      take(readHosting(await req<HubHosting>(route, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ multihub: next }) })))
+      setReads(n => n + 1)
+      setFlip({ note: next ? "Saved. This computer's hub now takes part in delivery through several hubs."
+        : "Saved. This computer's hub no longer takes part in delivery through several hubs." })
+    } catch (e) {
+      setFlip({ error: (e as Error).message })
+      // what is really set now, when the engine still answers
+      try { take(readHosting(await req<HubHosting>(route))) } catch { /* the switch keeps its last known state */ }
+    } finally { setBusy(false) }
+  }
   const opened = useRef(false)
   useEffect(() => {
     if (!active || opened.current) return
@@ -218,7 +236,7 @@ export function HostHub({ active = true, phone }: { active?: boolean; phone?: Re
           body: JSON.stringify({ version: 2, port: config.port, bind: config.bind,
             name: config.name.trim(), retention_days: config.retention_days,
             max_attachment_bytes: config.max_attachment_bytes,
-            public_listener: config.public_listener, multihub: config.multihub === true,
+            public_listener: config.public_listener,
             translation: config.translation ?? TRANSLATION_DEFAULT }) }))
         // the key alone, through its own route (its body is never logged)
         const key = forgetKey ? '' : keyDraft.trim()
@@ -260,8 +278,11 @@ export function HostHub({ active = true, phone }: { active?: boolean; phone?: Re
             </select>
           </SetRow>
           <SetToggle label="Deliver through several hubs" checked={config.multihub === true}
-            onChange={next => setConfig({ ...config, multihub: next })}
-            hint="On by default. Messages can go through more than one hub, so they still arrive if one is down. New messages can then also go through a public hub you share with a contact, and whoever runs it can see them. Every hub involved needs this on. Saving a change restarts this computer's hub." />
+            onChange={next => { void setMultihub(next) }}
+            hint="On by default. Messages can go through more than one hub, so they still arrive if one is down. New messages can then also go through a public hub you share with a contact, and whoever runs it can see them. Every hub involved needs this on. Changing it is saved at once and restarts this computer's hub." />
+          {flip.busy && <SetBlock><p role="status">Restarting this computer's hub…</p></SetBlock>}
+          {flip.error && <SetBlock><p role="alert" className="ask-warn">{flip.error}</p></SetBlock>}
+          {flip.note && <SetBlock><p role="status">{flip.note}</p></SetBlock>}
           {exposed && <SetBlock><p className="ask-warn">{config.secure
             ? 'Access tokens gate API connections and the operator view on this hub, so unauthorized machines cannot connect. The hub still uses plain HTTP without TLS; put Tailscale or an HTTPS reverse proxy in front on untrusted networks.'
             : 'Anyone who can reach the hub can read all mail on its page — that page is the operator view and has no login. Share it only on a network where every machine is trusted. The hub does not provide TLS; put a reverse proxy in front if you need encryption.'}</p></SetBlock>}

@@ -64,7 +64,7 @@ test('flipping the switch saves it alone, at once, and keeps unsaved edits elsew
   await flush()
   assert.equal(box().checked, false)
   assert.ok(!box().matches(':disabled'))
-  assert.match(text(), /Saved\. The hub now takes part in delivery through one hub only\./)
+  assert.match(text(), /Saved\. This computer's hub no longer takes part in delivery through several hubs\./)
   assert.equal(name().value, 'half typed', 'not lost')
   // Save then sends the edit, and leaves the switch alone
   await save()
