@@ -98,6 +98,8 @@ async fn n(w: &World, sql: &str, p: &[&(dyn tokio_postgres::types::ToSql + Sync)
 #[nolog]
 async fn two_real_hubs_carry_one_message_even_when_one_goes_down_mid_send() {
     let mut w = setup_world("http://127.0.0.1:9").await;
+    // received mail is stored by the transfer worker, which the app starts with the engine
+    transfers::start(&w.engine);
     let mut hubs = [RealHub::new(&w, 1).await, RealHub::new(&w, 2).await];
     let entry = |i: usize| json!({"id": format!("h{}", i + 1), "address": hubs[i].addr, "enabled": true});
     let (one, both) = (json!([entry(0)]), json!([entry(0), entry(1)]));
