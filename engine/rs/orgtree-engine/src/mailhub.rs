@@ -51,6 +51,15 @@ const HUB_DB_POOL: &str = "8";
 pub struct HubDb {
     url: String,
     password: String,
+    /// the PostgreSQL programs, for the copy made before an upgrade (`hub_backup`)
+    bin: PathBuf,
+}
+
+impl HubDb {
+    #[nolog]
+    fn source(&self) -> crate::hub_backup::Source<'_> {
+        crate::hub_backup::Source { url: &self.url, password: &self.password, bin: &self.bin }
+    }
 }
 
 impl std::fmt::Debug for HubDb {
@@ -191,7 +200,7 @@ async fn ensure_database(cluster: &crate::pg::Cluster) -> anyhow::Result<HubDb> 
                 .await?;
         }
         client.batch_execute(&format!("REVOKE CONNECT ON DATABASE {} FROM PUBLIC", crate::pg::ENGINE_DB)).await?;
-        anyhow::Ok(HubDb { url: format!("postgres://{HUB_ROLE}@127.0.0.1:{}/{HUB_DB}", cluster.port), password })
+        anyhow::Ok(HubDb { url: format!("postgres://{HUB_ROLE}@127.0.0.1:{}/{HUB_DB}", cluster.port), password, bin: cluster.bin.clone() })
     }
     .await;
     drop(client);
@@ -202,7 +211,7 @@ async fn ensure_database(cluster: &crate::pg::Cluster) -> anyhow::Result<HubDb> 
 fn default_config() -> Value {
     json!({ "version": 2, "port": DEFAULT_PORT, "bind": "127.0.0.1", "name": "", "retention_days": null,
             "org_retention_days": 45, "public_listener": false, "public_scope": "all", "max_attachment_bytes": DEFAULT_ATTACHMENT_MAX,
-            "secure": false, "translation": default_translation() })
+            "secure": false, "multihub": false, "translation": default_translation() })
 }
 
 /// Off, English for senders who set no language, Claude Haiku 5.5, $5 a
@@ -319,10 +328,14 @@ pub fn validate(raw: &Value) -> Result<Value, String> {
         None => false,
         Some(v) => v.as_bool().ok_or("secure must be a boolean")?,
     };
+    let multihub = match o.get("multihub") {
+        None => false,
+        Some(v) => v.as_bool().ok_or("multihub must be a boolean")?,
+    };
     let translation = validate_translation(o.get("translation"))?;
     let mut out = json!({ "version": 2, "port": port, "bind": bind, "name": name, "retention_days": retention,
                           "org_retention_days": org_retention, "public_listener": public, "public_scope": scope,
-                          "max_attachment_bytes": attachment_max, "secure": secure, "translation": translation });
+                          "max_attachment_bytes": attachment_max, "secure": secure, "multihub": multihub, "translation": translation });
     if let Some(m) = o.get("migrated").filter(|m| m.is_object()) {
         out["migrated"] = m.clone();
     }
@@ -555,6 +568,30 @@ async fn start_now(engine: &Arc<Engine>) {
         hub.set(|s| s.error = Some(format!("could not create the hub's data folder: {e}")));
         return;
     }
+    // a newer hub upgrades its database for good: keep a copy first, or do not start it
+    let mut upgrading = false;
+    match crate::hub_backup::owed(&db.source()).await {
+        Ok(false) => {}
+        _ => {
+            hub.set(|s| s.error = Some("saving a copy of the mail hub's mail before its upgrade; the hub starts when that is done".into()));
+            let saved = crate::hub_backup::before_upgrade(&db.source(), &engine.cfg.path("mailhub-backups"), crate::domain::docs::free_bytes).await;
+            match saved {
+                Ok(copy) => {
+                    if let Some(p) = copy {
+                        upgrading = true;
+                        tracing::info!(copy = %p.display(), "the mail hub's database was saved before its upgrade");
+                    }
+                    hub.set(|s| s.error = None);
+                }
+                Err(e) => {
+                    let why = format!("the mail hub was not started: its mail could not be saved before the upgrade ({e:#}). Nothing was changed. Fix this and restart Orgtree.");
+                    tracing::warn!(error = %why, "mail hub upgrade held");
+                    hub.set(|s| s.error = Some(why.clone()));
+                    return;
+                }
+            }
+        }
+    }
     let log_path = data.join("hub.log");
     if std::fs::metadata(&log_path).map(|m| m.len() > LOG_ROTATE_BYTES).unwrap_or(false) {
         let _ = std::fs::rename(&log_path, data.join("hub.log.1"));
@@ -579,6 +616,8 @@ async fn start_now(engine: &Arc<Engine>) {
         .env("HUB_RUNTIME_CONFIG_FILE", engine.cfg.path("mailhub-upload-limit.json"))
         // Mail hub 2.10.0: access token enforcement (off by default)
         .env("HUB_SECURE", if cfg["secure"].as_bool().unwrap_or(false) { "1" } else { "0" })
+        // Mail hub 2.12.0: delivery through several hubs (off by default)
+        .env("HUB_MULTIHUB", if cfg["multihub"].as_bool().unwrap_or(false) { "1" } else { "0" })
         // Mail hub 2.4.0: where its translation key is (read at each call; absent: no translation)
         .env("HUB_TRANSLATE_KEY_FILE", translate_key_path(engine))
         .env("HUB_DATABASE_URL", &db.url)
@@ -668,7 +707,9 @@ async fn start_now(engine: &Arc<Engine>) {
         }
     });
     let address = format!("http://127.0.0.1:{port}");
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    // upgrading a hub that keeps years of mail takes longer than starting one
+    let patience = if upgrading { 600 } else { 20 };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(patience);
     loop {
         if run.exited.is_cancelled() {
             return;
@@ -686,7 +727,7 @@ async fn start_now(engine: &Arc<Engine>) {
             return;
         }
         if tokio::time::Instant::now() >= deadline {
-            hub.set(|s| s.error = Some("the hub did not answer /healthz within 20s — see mailhub/hub.log".into()));
+            hub.set(|s| s.error = Some(format!("the hub did not answer /healthz within {patience}s — see mailhub/hub.log")));
             return;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
@@ -750,6 +791,7 @@ pub async fn hosting(engine: &Arc<Engine>) -> Value {
         "org_retention_days": cfg["org_retention_days"], "public_listener": cfg["public_listener"],
         "public_scope": cfg["public_scope"], "max_attachment_bytes": cfg["max_attachment_bytes"],
         "secure": cfg["secure"].as_bool().unwrap_or(false),
+        "multihub": cfg["multihub"].as_bool().unwrap_or(false),
         "translation": cfg["translation"], "translation_key_set": translate_key_set(&translate_key_path(engine)),
         "public_listener_port": PUBLIC_LISTENER_PORT,
         "status": {
@@ -758,6 +800,8 @@ pub async fn hosting(engine: &Arc<Engine>) -> Value {
             "hub_name": h["name"], "hub_version": h["version"], "hub_id": h["hub_id"],
             "orgs": h["orgs"], "queued": h["queued"],
             "secure": h["secure"], "supports_secure_hubs": supports_secure_hubs,
+            // delivery through several hubs is on in the running hub (Mail hub 2.12.0)
+            "multihub": h["features"].as_array().is_some_and(|fs| fs.iter().any(|f| f == "message_copies_v1")),
             // Mail hub 2.4.0's own count: state (ok, no_key, key_refused, off) and this month's spend
             "translation": h["translation"],
             "door": st.door, "door_waiting": st.door_waiting,
@@ -906,6 +950,10 @@ async fn cli_json(engine: &Engine, args: &[String]) -> Result<Value, String> {
             .unwrap_or_else(|| "the mail hub's database is not ready".into());
         return Err(why);
     };
+    // any command of a newer hub may upgrade the database: only a start does, after its copy is made
+    if crate::hub_backup::owed(&db.source()).await.unwrap_or(true) {
+        return Err("the mail hub's mail is not saved yet for its upgrade; see the Mail hub settings".into());
+    }
     let data = data_dir(engine);
     let mut cmd = Command::new(&bin);
     cmd.args(args)
@@ -1278,6 +1326,15 @@ mod translation_tests {
         // and agents' mail untranslated (user 2026-11-01 16:12Z)
         assert_eq!(d["translation"], json!({ "enabled": false, "default_language": "en", "model": "claude-haiku-5-5", "monthly_limit_usd": 5.0, "translate_agents": false }));
         assert_eq!(default_config()["translation"], d["translation"]);
+    }
+
+    /// Delivery through several hubs is off until the user turns it on (coordinator 2026-12-21 me938339677e8).
+    #[test]
+    fn hosting_keeps_delivery_through_several_hubs_and_starts_off() {
+        assert_eq!(default_config()["multihub"], json!(false));
+        assert_eq!(validate(&json!({ "version": 2 })).unwrap()["multihub"], json!(false), "settings saved before it existed");
+        assert_eq!(validate(&json!({ "version": 2, "multihub": true })).unwrap()["multihub"], json!(true));
+        assert!(validate(&json!({ "version": 2, "multihub": "yes" })).is_err());
     }
 
     #[test]

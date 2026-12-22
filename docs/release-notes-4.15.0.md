@@ -1,0 +1,32 @@
+# Orgtree 4.15.0
+
+## Messages can go through several mail hubs
+
+When an organization and its contact share more than one mail hub, a text message can now go through several of them,
+so it still arrives if one is down. The contact sees it once and the agent is woken once.
+
+- **Off by default.** Every hub involved needs it on. For this computer's hub: App settings > Mail hub > **Deliver
+  through several hubs**; saving restarts only that hub. For a hub elsewhere: Mail hub 2.12.0 with `HUB_MULTIHUB=1`.
+- Orgtree uses as few hubs as reach all of the contact's devices, so most messages still take one.
+- If a hub is down, the message goes through the others at once. A copy that was already on its way to the stopped hub
+  is sent when that hub is back, for up to seven days.
+- An organization remembers each hub's signing key when it first connects. A key that changes without the old key's
+  signature is not accepted, and that hub is then used as a single hub. Removing the hub and adding it again forgets
+  the key.
+
+### Known limits
+
+- Messages with files go through one hub.
+- A new thread is made on one hub, so its messages go through that hub only.
+- Reading a message on one device clears it on another only when the two share a hub.
+- A device that is connected only to a stopped hub misses what is sent meanwhile. A device on both hubs misses nothing.
+
+## The mail hub's database is saved before its upgrade
+
+This version includes Mail hub 2.12.0, which upgrades the hub's database at its first start. An earlier Orgtree cannot
+run its mail hub on the upgraded database. Before that first start, Orgtree saves the database in the `mailhub-backups`
+folder of its data folder. If it cannot, for example because the disk is full, the hub is not started, nothing is
+changed, and the Mail hub settings say why.
+
+**Going back to an earlier Orgtree:** install it, start it, and run `restore-mail-hub.ps1` from `mailhub-backups`. Then
+restart Orgtree. Mail that arrived after the copy was made is not in it. Copies are never deleted for you.

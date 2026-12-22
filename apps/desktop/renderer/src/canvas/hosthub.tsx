@@ -78,6 +78,8 @@ export interface HubHosting {
   max_attachment_bytes?: number
   /** Mail hub 2.10.0: require access tokens to connect, register and send (off by default). */
   secure?: boolean
+  /** Mail hub 2.12.0: messages may go through several hubs (off by default). */
+  multihub?: boolean
   translation?: HubTranslation
   /** whether an Anthropic API key is stored (the key itself never comes back) */
   translation_key_set?: boolean
@@ -108,6 +110,7 @@ export const readHosting = (value: HubHosting): HubHosting => {
     retention_days: value.retention_days, org_retention_days: value.org_retention_days,
     max_attachment_bytes: value.max_attachment_bytes ?? 1024 ** 3,
     secure: value.secure === true,
+    multihub: value.multihub === true,
     translation: readTranslation(value.translation), translation_key_set: value.translation_key_set === true,
     public_listener: value.public_listener, public_listener_port: value.public_listener_port, public_scope: value.public_scope,
     status: value.status, error: value.error, migrated: value.migrated,
@@ -215,7 +218,7 @@ export function HostHub({ active = true, phone }: { active?: boolean; phone?: Re
           body: JSON.stringify({ version: 2, port: config.port, bind: config.bind,
             name: config.name.trim(), retention_days: config.retention_days,
             max_attachment_bytes: config.max_attachment_bytes,
-            public_listener: config.public_listener,
+            public_listener: config.public_listener, multihub: config.multihub === true,
             translation: config.translation ?? TRANSLATION_DEFAULT }) }))
         // the key alone, through its own route (its body is never logged)
         const key = forgetKey ? '' : keyDraft.trim()
@@ -256,6 +259,9 @@ export function HostHub({ active = true, phone }: { active?: boolean; phone?: Re
               <option value="0.0.0.0">This computer and the local network</option>
             </select>
           </SetRow>
+          <SetToggle label="Deliver through several hubs" checked={config.multihub === true}
+            onChange={next => setConfig({ ...config, multihub: next })}
+            hint="Messages can go through more than one hub, so they still arrive if one is down. Every hub involved needs this on. Saving restarts this computer's hub." />
           {exposed && <SetBlock><p className="ask-warn">{config.secure
             ? 'Access tokens gate API connections and the operator view on this hub, so unauthorized machines cannot connect. The hub still uses plain HTTP without TLS; put Tailscale or an HTTPS reverse proxy in front on untrusted networks.'
             : 'Anyone who can reach the hub can read all mail on its page — that page is the operator view and has no login. Share it only on a network where every machine is trusted. The hub does not provide TLS; put a reverse proxy in front if you need encryption.'}</p></SetBlock>}

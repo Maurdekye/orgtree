@@ -57,6 +57,7 @@ mod live_feed;
 mod lsproxy;
 mod launch;
 mod local_orgs;
+mod hub_backup;
 mod mailhub;
 mod migrate;
 mod mqtt;
