@@ -47,7 +47,9 @@ changed, and the Mail hub settings say why.
 
 **Going back to an earlier Orgtree:** install it, start it, and run `restore-mail-hub.ps1` from `mailhub-backups`. Then
 restart Orgtree. Mail that arrived after the copy was made is not in it.
-With **Deliver through several hubs** on, updating again later gives the hub a new signing key, and others then use it as a single hub until they remove its connection and add it again. Copies are never deleted for you.
+The script also keeps the hub's signing key, so contacts notice nothing when you update again later. If it can't, it
+says so: after that update, others use the hub as a single hub until they remove its connection and add it again. Copies
+are never deleted for you.
 
 ## Add models and versions yourself
 

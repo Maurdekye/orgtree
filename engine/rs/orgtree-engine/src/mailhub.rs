@@ -582,7 +582,7 @@ async fn start_now(engine: &Arc<Engine>) {
     // a newer hub upgrades its database for good: keep a copy first, or do not start it
     let mut upgrading = false;
     match crate::hub_backup::owed(&db.source()).await {
-        Ok(false) => {}
+        Ok(false) => crate::hub_backup::refresh_script(&engine.cfg.path("mailhub-backups")),
         _ => {
             hub.set(|s| s.error = Some("saving a copy of the mail hub's mail before its upgrade; the hub starts when that is done".into()));
             let saved = crate::hub_backup::before_upgrade(&db.source(), &engine.cfg.path("mailhub-backups"), crate::domain::docs::free_bytes).await;

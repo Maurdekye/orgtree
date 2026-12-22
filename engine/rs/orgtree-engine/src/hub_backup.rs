@@ -141,9 +141,17 @@ async fn tool(s: &Source<'_>, name: &str, args: impl FnOnce(&mut Command)) -> Re
     Ok(())
 }
 
-/// Nothing yet: the script stays as it was written.
+/// A script written by an earlier version is replaced with this one, which
+/// also keeps the hub's signing key (4.15.0-alpha.1 to alpha.3 did not).
 #[logged]
-pub fn refresh_script(_dir: &Path) {}
+pub fn refresh_script(dir: &Path) {
+    let file = dir.join("restore-mail-hub.ps1");
+    if std::fs::read_to_string(&file).is_ok_and(|have| have != RESTORE) {
+        if let Err(error) = std::fs::write(&file, RESTORE) {
+            tracing::warn!(%error, "the mail hub's restore script could not be brought up to date");
+        }
+    }
+}
 
 /// Puts a saved copy back. Beside the copies, so it is there when an earlier
 /// Orgtree is installed again. It needs that Orgtree running (its PostgreSQL),

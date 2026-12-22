@@ -4,7 +4,8 @@
 # is newer than it understands. Orgtree must be running.
 #   Right-click this file, "Run with PowerShell".
 # Mail that arrived after the copy was made is not in the copy. The newer
-# database is kept under another name; nothing is deleted.
+# database is kept under another name; nothing is deleted. The hub keeps its
+# signing key, so that a later update goes on with it.
 param([string]$Copy = '', [string]$PgBin = '', [switch]$Yes)
 $ErrorActionPreference = 'Stop'
 $code = 1
@@ -44,10 +45,32 @@ try {
     Sql 'postgres' "CREATE DATABASE $new OWNER $hub TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'" | Out-Null
     & (Join-Path $PgBin 'pg_restore.exe') @to --no-owner --role=$hub --exit-on-error -d $new $Copy
     if ($LASTEXITCODE -ne 0) { Sql 'postgres' "DROP DATABASE $new" | Out-Null; throw 'The copy could not be loaded; nothing was replaced.' }
+    # The signing key the newer hub made: other apps know this hub by it. Both of its tables or neither, and only
+    # for the same hub; the mail is put back either way.
+    $key = 'none'
+    $file = Join-Path $here "signing-key-$stamp.tmp"
+    try {
+        $tables = "SELECT to_regclass('mailhub.route_signing') IS NOT NULL AND to_regclass('mailhub.route_public_keys') IS NOT NULL"
+        if ((Sql $hub $tables) -eq 't' -and [int](Sql $hub 'SELECT count(*) FROM mailhub.route_signing') -gt 0) {
+            $key = 'lost'
+            $id = "SELECT v #>> '{}' FROM mailhub.hub_meta WHERE k = 'hub_id'"
+            $was = Sql $hub $id
+            if ($was -and $was -eq (Sql $new $id)) {
+                & (Join-Path $PgBin 'pg_dump.exe') @to --format=custom --table=mailhub.route_signing --table=mailhub.route_public_keys --file $file -d $hub
+                if ($LASTEXITCODE -eq 0) {
+                    & (Join-Path $PgBin 'pg_restore.exe') @to --no-owner --no-acl --role=$hub --clean --if-exists --single-transaction --exit-on-error -d $new $file
+                    if ($LASTEXITCODE -eq 0) { $key = 'kept' }
+                }
+            }
+        }
+    } catch { $key = 'lost' }
+    finally { if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force } }
     Sql 'postgres' "ALTER DATABASE $hub RENAME TO ${hub}_newer_$stamp" | Out-Null
     try { Sql 'postgres' "ALTER DATABASE $new RENAME TO $hub" | Out-Null }
     catch { Sql 'postgres' "ALTER DATABASE ${hub}_newer_$stamp RENAME TO $hub" | Out-Null; throw }
     Say "Done. The newer database is kept as ${hub}_newer_$stamp."
+    if ($key -eq 'kept') { Say "The hub's signing key is kept for a later update." }
+    if ($key -eq 'lost') { Say "The hub's signing key could not be kept. After a later update, others use this hub as a single hub until they remove its connection and add it again." }
     Say 'Restart Orgtree: its mail hub starts on the restored database.'
     $code = 0
 } catch { Say "Not done: $($_.Exception.Message)" }
