@@ -8,6 +8,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import net from 'node:net'
 import path from 'node:path'
 import readline from 'node:readline'
 
@@ -24,6 +25,7 @@ export class HubWorld {
     this.dir = path.join(rigHome(), 'tmp', `${name}-${Date.now()}`)
     this.hubs = []
     this.devices = []
+    this.ways = []
     process.once('exit', () => this.stop())
   }
 
@@ -71,6 +73,13 @@ export class HubWorld {
     return () => { c.stdin.end('ROLLBACK;\n') }
   }
 
+  /** One app's own way to `hub`, which can go quiet just as that app hands over a message. */
+  async way(hub) {
+    const w = await new Way(hub).listen()
+    this.ways.push(w)
+    return w
+  }
+
   device(exe, person, name) {
     const d = new Device(exe, person, name, path.join(this.dir, `device-${person.id}-${name}`))
     this.devices.push(d)
@@ -78,7 +87,7 @@ export class HubWorld {
   }
 
   stop() {
-    for (const c of [...this.devices, ...this.hubs]) c.stop()
+    for (const c of [...this.devices, ...this.ways, ...this.hubs]) c.stop()
     if (!this.pg) return
     spawnSync(this.bin('pg_ctl'), ['stop', '-m', 'immediate', '-D', path.join(this.dir, 'pg')], { windowsHide: true, timeout: 30000 })
     this.pg.kill()
@@ -124,6 +133,52 @@ class RealHub {
     if (r.status !== 200) throw new Error(`hub ${this.name} ${route}: HTTP ${r.status} ${JSON.stringify(r.json)}`)
     return r.json
   }
+}
+
+/** A TCP relay. `quiet(how)` waits for the next message the app sends this way, and then
+ *   never  nothing moves any more, the message included: the hub doesn't get it
+ *   lost   the message reaches the hub, and nothing comes back
+ *   down   the hub is stopped and the connections break
+ * Connections stay open and new ones are taken without an answer, as with a hub that
+ * hangs. `go()` ends it: the app has to connect again. */
+class Way {
+  constructor(hub) { Object.assign(this, { hub, how: null, since: null, pairs: new Set() }) }
+
+  listen() {
+    this.server = net.createServer(c => this.take(c))
+    this.server.unref()
+    return new Promise((yes, no) => {
+      this.server.once('error', no)
+      this.server.listen(0, '127.0.0.1', () => { this.url = `http://127.0.0.1:${this.server.address().port}`; yes(this) })
+    })
+  }
+
+  take(c) {
+    const pair = { c, h: null, sending: false }
+    this.pairs.add(pair)
+    const end = () => { c.destroy(); pair.h?.destroy(); this.pairs.delete(pair) }
+    c.on('error', end); c.on('close', end)
+    if (this.since) { c.resume(); return }
+    const h = pair.h = net.connect(this.hub.port, '127.0.0.1')
+    h.on('error', end); h.on('close', () => { if (!this.since || this.how === 'down') end() })
+    c.on('data', d => {
+      if (this.how && !this.since && /POST \/api\/(threads\/)?send /.test(d.toString('latin1'))) {
+        this.since = Date.now()
+        pair.sending = true
+        if (this.how === 'down') { this.hub.stop(); this.drop(); return }
+      }
+      if (!this.since || (this.how === 'lost' && pair.sending)) h.write(d)
+    })
+    h.on('data', d => { if (!this.since) c.write(d) })
+  }
+
+  drop() { for (const p of [...this.pairs]) { p.c.destroy(); p.h?.destroy() } this.pairs.clear() }
+
+  quiet(how) { this.how = how; this.since = null }
+
+  go() { this.how = null; this.since = null; this.drop() }
+
+  stop() { this.server?.close(); this.drop() }
 }
 
 export function person(id) {
