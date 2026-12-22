@@ -18,10 +18,10 @@ import { NodeSquare } from '../src/canvas/cards'
 declare const __SRC_DIR__: string
 const noop = () => {}
 const SEATS = { haiku: 1, sonnet: 2, opus: 4, fable: 10, 'gpt-reserve': 0.2,
-  luna: 0.1, terra: 2, sol: 2, astra: 10, hydrogen: 1, pro: 2, titanium: 4 }
+  luna: 0.1, terra: 2, sol: 2, astra: 10, helium: 1, pro: 2, titanium: 4 }
 const ON: HireState = { enabled: true, installed: true, reason: null }
 const google = (titanium: boolean): HireState =>
-  ({ ...ON, offeredTiers: titanium ? ['hydrogen', 'titanium'] : ['hydrogen'] })
+  ({ ...ON, offeredTiers: titanium ? ['helium', 'titanium'] : ['helium'] })
 
 function fresh(t: TestContext) {
   localStorage.clear()
@@ -82,7 +82,7 @@ test('canvas hire chips: no Titanium chip until the payload offers it', async (t
     [...el.querySelectorAll<HTMLButtonElement>('.hsof button')].find((b) => hasClass(b, 't-' + tier))
   const off = await card(agent(), google(false))
   t.after(() => off.unmount())
-  assert.ok(chip(off.el, 'hydrogen'), 'positive control: the Antigravity row rendered')
+  assert.ok(chip(off.el, 'helium'), 'positive control: the Antigravity row rendered')
   assert.equal(Boolean(chip(off.el, 'titanium')), false)
   await off.unmount()
   const on = await card(agent(), google(true))

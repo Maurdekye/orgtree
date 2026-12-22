@@ -37,7 +37,7 @@ const provider = (id: 'claude' | 'openai' | 'google', on = true,
     { tier: 'terra', provider: id, seat: 1, model: 'gpt-6.1-terra', letter: 'T', name: 'Terra' },
     { tier: 'sol', provider: id, seat: 5, model: 'gpt-5.6-sol', letter: 'S', name: 'Sol' },
   ] : [
-    { tier: 'hydrogen', provider: id, seat: 1, model: 'antigravity-hydrogen', letter: 'H', name: 'Hydrogen' },
+    { tier: 'helium', provider: id, seat: 1, model: 'antigravity-helium', letter: 'E', name: 'Helium' },
     { tier: 'pro', provider: id, seat: 2, model: 'antigravity-pro', letter: 'P', name: 'Pro' },
   ],
   status: { installed, connected: installed, source: 'path' },
@@ -302,7 +302,7 @@ test('§3 provider rows present status and model-tier detail', async () => {
       ['Claude model tiers', 'Codex model tiers', 'Antigravity model tiers'])
     assert.match(panel.textContent ?? '', /Haiku/)
     assert.match(panel.textContent ?? '', /Luna/)
-    assert.match(panel.textContent ?? '', /Hydrogen/)
+    assert.match(panel.textContent ?? '', /Helium/)
     assert.match(panel.textContent ?? '', /gpt-5\.6/)
     assert.match(panel.textContent ?? '', /seat 2/)
   } finally { await view.unmount(); delete g.fetch }
@@ -311,7 +311,7 @@ test('§3 provider rows present status and model-tier detail', async () => {
 test('§3a Antigravity settings group Claude tiers before Gemini tiers', async () => {
   localStorage.clear()
   const tiers = [
-    { tier: 'hydrogen', provider: 'google', seat: 1, model: 'antigravity-hydrogen', letter: 'H', name: 'Hydrogen' },
+    { tier: 'helium', provider: 'google', seat: 1, model: 'antigravity-helium', letter: 'E', name: 'Helium' },
     { tier: 'agy-sonnet', provider: 'google', seat: 2, model: 'antigravity-sonnet', letter: 'S', name: 'Sonnet' },
     { tier: 'argon', provider: 'google', seat: 2, model: 'antigravity-argon', letter: 'A', name: 'Argon' },
     { tier: 'agy-opus', provider: 'google', seat: 4, model: 'antigravity-opus', letter: 'O', name: 'Opus' },
@@ -331,7 +331,7 @@ test('§3a Antigravity settings group Claude tiers before Gemini tiers', async (
     assert.deepEqual(rendered, [
       // by seat within each group: Neon (3, USER 2026-11-25 meb8ff6987262) before Krypton (2); legacy Argon and
       // Carbon (USER 2026-12-18 m4d51625d1e65) are left out with "Show legacy models" off
-      'agy-opus', 'agy-sonnet', 'neon', 'krypton', 'hydrogen',
+      'agy-opus', 'agy-sonnet', 'neon', 'krypton', 'helium',
     ], 'Claude-backed tiers stay together before Gemini-backed tiers')
   } finally { await view.unmount(); delete g.fetch }
 })

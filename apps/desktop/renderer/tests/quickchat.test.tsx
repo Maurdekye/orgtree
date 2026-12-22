@@ -171,24 +171,24 @@ test('Quick chat falls back from a hidden argon preference and restores it when 
   localStorage.clear()
   setOfferedConditionalTiers([{ tier: 'argon' }])
   rememberTier('org', 'argon')
-  providers(['google'], ['argon', 'hydrogen', 'krypton'].map(tier => ({
+  providers(['google'], ['argon', 'helium', 'krypton'].map(tier => ({
     tier, provider: 'google', seat: 2, efforts: ['low', 'high'], accounts: [], default_ok: true,
   })))
   const ops: OpRequest[] = []
   const view = await mount(ops, [])
   try {
-    assert.equal(shown(view.el).model, 'hydrogen')
+    assert.equal(shown(view.el).model, 'helium')
     const box = view.el.querySelector<HTMLInputElement>('.quickchat-input')!
     await type(box, 'Hire the fallback model')
     await enter(box)
-    assert.deepEqual(ops.map(op => op.tier), ['hydrogen'])
+    assert.deepEqual(ops.map(op => op.tier), ['helium'])
     assert.equal(readQuickChat('org').tier, 'argon', 'the fallback hire preserves the preference')
 
     await inAct(() => setShowLegacyModelsOn(true))
     assert.equal(shown(view.el).model, 'argon')
     await type(box, 'Hire the remembered model')
     await enter(box)
-    assert.deepEqual(ops.map(op => op.tier), ['hydrogen', 'argon'])
+    assert.deepEqual(ops.map(op => op.tier), ['helium', 'argon'])
   } finally {
     await view.unmount()
     setOfferedConditionalTiers([])
@@ -202,7 +202,7 @@ test('Quick chat leaves legacy Carbon out with legacy models off: a Carbon prefe
   localStorage.clear()
   setOfferedConditionalTiers([{ tier: 'argon' }, { tier: 'carbon' }, { tier: 'neon' }])
   rememberTier('org', 'carbon')
-  providers(['google'], ['argon', 'carbon', 'neon', 'hydrogen', 'krypton'].map(tier => ({
+  providers(['google'], ['argon', 'carbon', 'neon', 'helium', 'krypton'].map(tier => ({
     tier, provider: 'google', seat: tier === 'carbon' ? 4 : tier === 'neon' ? 3 : 2,
     efforts: ['low', 'medium', 'high'], accounts: [], default_ok: true,
   })))

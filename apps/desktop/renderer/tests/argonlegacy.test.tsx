@@ -21,7 +21,7 @@ import type { LineageEntry, OpResult, ProviderInfo, TreePayload } from '../src/t
 const noop = () => {}
 const SEATS = {
   haiku: 1, sonnet: 2, opus: 4, fable: 8, 'gpt-reserve': 0.2,
-  luna: 0.1, terra: 1, sol: 2, astra: 8, hydrogen: 1, pro: 2, argon: 2, krypton: 2, neon: 3, carbon: 4,
+  luna: 0.1, terra: 1, sol: 2, astra: 8, helium: 1, pro: 2, argon: 2, krypton: 2, neon: 3, carbon: 4,
 }
 const ON: HireState = { enabled: true, installed: true, reason: null }
 const hire = (...offeredTiers: string[]): HireState => ({
@@ -35,7 +35,7 @@ const agyRows = (...tiers: string[]) => tiers.map((tier) => ({
   name: tier[0]!.toUpperCase() + tier.slice(1),
 }))
 
-function agent(tier = 'hydrogen', lineage: LineageEntry[] = []): CanvasNode {
+function agent(tier = 'helium', lineage: LineageEntry[] = []): CanvasNode {
   return {
     id: 'agent', title: 'agent', state: 'live', tier, model_id: tier,
     parent: USER, children: [], seat: 1, grant: 20, free: 20,
@@ -57,7 +57,7 @@ function fresh(t: TestContext) {
 test('Carbon is legacy like Argon: hidden with the checkbox off while Neon is offered', (t) => {
   fresh(t)
   offered('argon', 'carbon', 'neon')
-  const h = hire('hydrogen', 'argon', 'carbon', 'neon')
+  const h = hire('helium', 'argon', 'carbon', 'neon')
   assert.equal('carbon' in SUCCEEDED_LEGACY_TIERS, false)
   assert.equal(isOptInLegacy('carbon'), true)
   assert.equal(optInLegacyHidden('carbon'), true)
@@ -73,7 +73,7 @@ test('Carbon is legacy like Argon: hidden with the checkbox off while Neon is of
 test('Carbon is left out of the hire, model switch, rehire and settings pickers with legacy off; Neon stays', async (t) => {
   fresh(t)
   offered('argon', 'carbon', 'neon')
-  const googleHire = hire('hydrogen', 'argon', 'carbon', 'neon')
+  const googleHire = hire('helium', 'argon', 'carbon', 'neon')
 
   // 1. Canvas hire chips
   const chipView = await mountView(
@@ -116,10 +116,10 @@ test('Carbon is left out of the hire, model switch, rehire and settings pickers 
   const tree = { slug: 'org', dirs: [], tiers: SEATS, max_top_grant: 100,
     default_effort: '', effort_default: 'high', cascade_hire: true } as unknown as TreePayload
   const agyProvider: ProviderInfo = { id: 'google', label: 'Antigravity', cli: 'agy',
-    tiers: agyRows('hydrogen', 'argon', 'neon', 'carbon'),
+    tiers: agyRows('helium', 'argon', 'neon', 'carbon'),
     status: { installed: true, connected: true, kind: 'google' },
     hire_enabled: true, user_enabled: true, reason: null } as unknown as ProviderInfo
-  const node = agent('hydrogen')
+  const node = agent('helium')
   const cfgView = await mountView(
     <NodeConfig node={node} map={new Map([[node.id, node]])} tree={tree} slug="org"
       op={() => Promise.resolve({} as OpResult)} toast={noop}
@@ -134,8 +134,8 @@ test('Carbon is left out of the hire, model switch, rehire and settings pickers 
   await cfgView.unmount()
 
   // 4. Lineage rehire list
-  const linNode = agent('hydrogen', [{ id: 'agent@1', generation: 1, state: 'archived',
-    bearer_state: 'knowledge', tier: 'hydrogen' } as LineageEntry])
+  const linNode = agent('helium', [{ id: 'agent@1', generation: 1, state: 'archived',
+    bearer_state: 'knowledge', tier: 'helium' } as LineageEntry])
   const linView = await mountView(
     <LineagePanel node={linNode} slug="org" close={noop}
       op={() => Promise.resolve({} as OpResult)} />, el => el)
@@ -191,7 +191,7 @@ test('signed-out Antigravity keeps Neon greyed while legacy Argon and Carbon lea
   offered('argon', 'carbon', 'neon')
   const h: HireState = {
     enabled: false, installed: true, reason: 'sign in to Antigravity', signedOut: true,
-    previewTiers: ['hydrogen', 'argon', 'neon', 'carbon'], offeredTiers: [],
+    previewTiers: ['helium', 'argon', 'neon', 'carbon'], offeredTiers: [],
   }
   assert.equal(antigravityTierOffer(h, 'carbon'), 'hide')
   assert.equal(antigravityTierOffer(h, 'neon'), 'disable')

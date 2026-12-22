@@ -57,7 +57,7 @@ const BEFORE = {
   agy: ['flash', 'hydrogen', 'helium', 'pro', 'argon', 'krypton', 'neon', 'carbon', 'titanium', 'agy-sonnet', 'agy-opus'],
   conditionalAgy: ['argon', 'krypton', 'neon', 'carbon', 'titanium', 'helium', 'agy-sonnet', 'agy-opus'],
   muse: ['wonder', 'wonder-full', 'spark'],
-  optIn: ['pro', 'flash', 'argon', 'carbon'],
+  optIn: ['pro', 'flash', 'argon', 'carbon', 'hydrogen'], // Hydrogen: USER 2026-12-22 m6d3676ab0671
   listed: ['fable', 'mythos', 'opus', 'sonnet', 'haiku', 'astra', 'sol', 'terra', 'gpt-reserve', 'luna',
     'agy-opus', 'agy-sonnet', 'carbon', 'titanium', 'neon', 'pro', 'argon', 'krypton', 'flash', 'hydrogen', 'helium',
     'wonder-full', 'wonder', 'spark'],
@@ -113,7 +113,7 @@ test('the shipped list gives the UI exactly the tables it had, before and after 
   assert.equal(reserve.legacy, 'hard')
   assert.equal(reserve.effective_legacy, 'hard')
 
-  for (const id of ['pro', 'flash']) {
+  for (const id of ['pro', 'flash', 'hydrogen']) {
     const entry = byId(id)
     assert.equal(entry.conditional, false, id)
     assert.equal(entry.legacy, 'opt_in', id)

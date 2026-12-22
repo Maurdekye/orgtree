@@ -32,7 +32,7 @@ const prov = (id: 'claude' | 'openai' | 'google', label: string): ProviderInfo =
   label,
   cli: `${label} CLI`,
   tiers: id === 'google' ? [
-    { tier: 'hydrogen', provider: 'google', seat: 1, model: 'gemini-4-hydrogen', letter: 'H', name: 'Hydrogen' },
+    { tier: 'helium', provider: 'google', seat: 1, model: 'gemini-4-helium', letter: 'E', name: 'Helium' },
     { tier: 'neon', provider: 'google', seat: 3, model: 'gemini-4-neon', letter: 'N', name: 'Neon' },
     { tier: 'agy-sonnet', provider: 'google', seat: 2, model: 'claude-sonnet-5-5', letter: 'S', name: 'Sonnet' },
   ] : [],
@@ -73,7 +73,7 @@ function makeTree(extra: Partial<TreePayload> = {}): TreePayload {
   return {
     slug: 'org',
     dirs: [],
-    tiers: { opus: 5, sol: 5, hydrogen: 1, neon: 3, 'agy-sonnet': 2 },
+    tiers: { opus: 5, sol: 5, helium: 1, neon: 3, 'agy-sonnet': 2 },
     max_top_grant: 100,
     default_effort: '',
     effort_default: 'high',

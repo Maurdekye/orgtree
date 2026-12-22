@@ -1,7 +1,7 @@
 // helium.test.tsx — Gemini Helium is a light conditional Antigravity tier: no chooser offers it until the payload's
 // Antigravity rows list it, which the engine does only while agy lists `gemini-helium` (USER 2026-12-18
 // m95b52e782358 "light hydrogen tier model. it likely replaces hydrogen, but dont replace it yet. only wben listed").
-// Hydrogen's seat; Hydrogen stays always offered. Same rendering as the other Gemini tiers.
+// Hydrogen's seat, and since USER 2026-12-22 m6d3676ab0671 ("also please mark hydrogen as legacy") its successor. Same rendering as the other Gemini tiers.
 import { FakeServer, installFetch, mountView } from './harness'
 import test from 'node:test'
 import type { TestContext } from 'node:test'
@@ -19,10 +19,10 @@ import { NodeSquare } from '../src/canvas/cards'
 declare const __SRC_DIR__: string
 const noop = () => {}
 const SEATS = { haiku: 1, sonnet: 2, opus: 4, fable: 10, 'gpt-reserve': 0.2,
-  luna: 0.1, terra: 2, sol: 2, astra: 10, hydrogen: 1, pro: 2, helium: 1 }
+  luna: 0.1, terra: 2, sol: 2, astra: 10, hydrogen: 1, pro: 2, krypton: 2, helium: 1 }
 const ON: HireState = { enabled: true, installed: true, reason: null }
 const google = (helium: boolean): HireState =>
-  ({ ...ON, offeredTiers: helium ? ['hydrogen', 'helium'] : ['hydrogen'] })
+  ({ ...ON, offeredTiers: helium ? ['krypton', 'helium'] : ['krypton'] })
 
 function fresh(t: TestContext) {
   localStorage.clear()
@@ -44,7 +44,7 @@ function agent(tier = 'haiku'): CanvasNode {
 
 const hasClass = (el: Element, c: string) => el.className.split(/\s+/).includes(c)
 
-test('helium is a conditional Antigravity tier at the seat of Hydrogen, and Hydrogen stays always offered', (t: TestContext) => {
+test('helium is a conditional Antigravity tier at the seat of Hydrogen, and replaces it', (t: TestContext) => {
   fresh(t)
   assert.ok(ANTIGRAVITY_TIERS.includes('helium'))
   assert.ok(CONDITIONAL_ANTIGRAVITY_TIERS.includes('helium'))
@@ -59,9 +59,9 @@ test('helium is a conditional Antigravity tier at the seat of Hydrogen, and Hydr
   setOfferedConditionalTiers([{ tier: 'helium' }])
   assert.equal(conditionalTierHidden('helium'), false)
   assert.equal(isOptInLegacy('helium'), false)
-  // not a replacement: Hydrogen is still offered with no list and is not legacy
+  // Hydrogen is legacy now; it still waits on no list
   assert.ok(!CONDITIONAL_ANTIGRAVITY_TIERS.includes('hydrogen'))
-  assert.equal(isOptInLegacy('hydrogen'), false)
+  assert.equal(isOptInLegacy('hydrogen'), true)
 })
 
 function card(node: CanvasNode, antigravityHire: HireState) {
@@ -87,7 +87,8 @@ test('canvas hire chips: no Helium chip until the payload offers it', async (t: 
     [...el.querySelectorAll<HTMLButtonElement>('.hsof button')].find((b) => hasClass(b, 't-' + tier))
   const off = await card(agent(), google(false))
   t.after(() => off.unmount())
-  assert.ok(chip(off.el, 'hydrogen'), 'positive control: the Antigravity row rendered')
+  assert.ok(chip(off.el, 'krypton'), 'positive control: the Antigravity row rendered')
+  assert.equal(Boolean(chip(off.el, 'hydrogen')), false, 'Hydrogen does not stand in for it')
   assert.equal(Boolean(chip(off.el, 'helium')), false)
   await off.unmount()
   const on = await card(agent(), google(true))
@@ -95,7 +96,7 @@ test('canvas hire chips: no Helium chip until the payload offers it', async (t: 
   const he = chip(on.el, 'helium')
   assert.ok(he, 'no Helium chip once the payload offers it')
   assert.equal(he!.textContent, 'E')
-  assert.ok(chip(on.el, 'hydrogen'), 'Hydrogen stays beside it')
+  assert.equal(Boolean(chip(on.el, 'hydrogen')), false, 'legacy Hydrogen is not beside it')
 })
 
 test('Helium has a colour on every Gemini surface', () => {

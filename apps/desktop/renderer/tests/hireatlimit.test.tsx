@@ -257,7 +257,7 @@ test('QuickChat keeps all-limited signed-in tiers (registered and native) hireab
   const tree = { slug: 'galaxy', name: 'Galaxy', roots: [], default_top_grant: 50 } as unknown as TreePayload
   const nativeOnlyOpts = {
     tiers: [{
-      tier: 'hydrogen', provider: 'google', seat: 1, efforts: ['high'],
+      tier: 'helium', provider: 'google', seat: 1, efforts: ['high'],
       default_ok: true, native_ok: false, by_room: ['google/primary'], accounts: [],
       native_limit_warning: AGY_WARN, limit_warnings: [AGY_WARN],
     }],

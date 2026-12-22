@@ -28,19 +28,19 @@ function legacyOn(t: TestContext) {
 test('signed out, with "Show legacy models" on: the legacy Gemini tokens are hidden, current ones greyed', (t) => {
   legacyOn(t)
   const h: HireState = { enabled: false, installed: true, reason: 'sign in to Antigravity', signedOut: true,
-    previewTiers: ['flash', 'hydrogen', 'pro', 'argon', 'krypton', 'carbon'], offeredTiers: [] }
+    previewTiers: ['flash', 'helium', 'pro', 'argon', 'krypton', 'carbon'], offeredTiers: [] }
   for (const legacy of ['flash', 'pro', 'argon', 'carbon']) assert.equal(antigravityTierOffer(h, legacy), 'hide', legacy)
-  for (const current of ['hydrogen', 'krypton']) assert.equal(antigravityTierOffer(h, current), 'disable', `POSITIVE CONTROL: ${current}`)
+  for (const current of ['helium', 'krypton']) assert.equal(antigravityTierOffer(h, current), 'disable', `POSITIVE CONTROL: ${current}`)
   const listed = hireTierChoices({ antigravityHire: h }).map(c => c.tier)
   assert.deepEqual(['flash', 'pro', 'argon', 'carbon'].filter(x => listed.includes(x)), [], 'the shared hire choices agree')
-  assert.ok(listed.includes('hydrogen'), 'POSITIVE CONTROL: a current tier stays, greyed')
+  assert.ok(listed.includes('helium'), 'POSITIVE CONTROL: a current tier stays, greyed')
 })
 
 test('a harness installed but not enabled: legacy tokens hidden there too, by the shared verdict', (t) => {
   legacyOn(t)
   const h: HireState = { enabled: false, installed: true, reason: 'not enabled', offeredTiers: ['argon', 'krypton', 'carbon'] }
   for (const legacy of ['flash', 'pro', 'argon', 'carbon']) assert.equal(modelTierOffer('antigravity', h, legacy), 'hide', legacy)
-  assert.equal(modelTierOffer('antigravity', h, 'hydrogen'), 'disable', 'POSITIVE CONTROL: current stays greyed')
+  assert.equal(modelTierOffer('antigravity', h, 'helium'), 'disable', 'POSITIVE CONTROL: current stays greyed')
 })
 
 test('POSITIVE CONTROL: a signed-in harness still offers the legacy tiers with the checkbox on', (t) => {

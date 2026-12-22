@@ -1,13 +1,14 @@
-// hydrogen.test.tsx — Gemini 4 Hydrogen takes Gemini 3.8 Flash's place.
+// hydrogen.test.tsx — Gemini 4 Hydrogen, a legacy model like Gemini 3.8 Flash since USER 2026-12-22 m6d3676ab0671
+// ("also please mark hydrogen as legacy"); Gemini Helium took its place.
 //
 // USER 2026-11-12 m6b3dbb2cfa71: add gemini-4-hydrogen; Flash moves behind the legacy-models toggle.
 // USER 2026-11-13 md16909f83245: Flash goes behind the toggle NOW; Hydrogen's price is shown as an estimate.
 // USER 2026-11-13 m6258781910ea: "make hydrogen always available unconditionally regardless of the check".
 // USER 2026-11-12 m7941d5c20ccc: colour "Near-white / pale silver".
 //
-//   §1 the rule: Hydrogen is an always-offered Antigravity tier (never conditional); Flash is opt-in legacy
-//   §2 the hire chips and the hire sheet: Hydrogen without any payload row; Flash only with the toggle, marked
-//   §3 an agent already on Flash keeps its own tier in the switch, its F token and its colour
+//   §1 the rule: Hydrogen and Flash are opt-in legacy; neither waits on a list
+//   §2 the hire chips and the hire sheet: both only with the toggle, marked, and then without any payload row
+//   §3 an agent already on Flash or Hydrogen keeps its own tier in the switch, its token and its colour
 //   §4 the colour: near-white on every tier surface, with a dark backing on the light themes' hire button
 //   §5 the spend badge marks a total that includes an estimated turn
 import { FakeServer, flush, installFetch, mountView } from './harness'
@@ -18,7 +19,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import {
   ANTIGRAVITY_TIERS, ANTIGRAVITY_TIERS_LISTED, ANTIGRAVITY_TIER_SEAT, antigravityTierOffer,
-  CONDITIONAL_ANTIGRAVITY_TIERS, conditionalTierHidden, legacyMark, OPT_IN_LEGACY_TIERS, optInLegacyHidden,
+  CONDITIONAL_ANTIGRAVITY_TIERS, conditionalTierHidden, legacyMark, optInLegacyDisplayNames, OPT_IN_LEGACY_TIERS, optInLegacyHidden,
   setOfferedConditionalTiers, setShowLegacyModelsOn, TIER_LETTER, USER,
 } from '../src/canvas/shared'
 import type { CanvasNode, HireState } from '../src/canvas/shared'
@@ -59,34 +60,34 @@ const hasClass = (el: Element, c: string) => el.className.split(/\s+/).includes(
 
 /* ── §1 the rule ─────────────────────────────────────────────────────────── */
 
-test('§1 hydrogen is always offered, never conditional; flash is an opt-in legacy tier', (t: TestContext) => {
+test('§1 hydrogen and flash are opt-in legacy tiers and wait on no list', (t: TestContext) => {
   fresh(t)
   assert.ok(ANTIGRAVITY_TIERS.includes('hydrogen'))
-  assert.equal(CONDITIONAL_ANTIGRAVITY_TIERS.includes('hydrogen'), false, 'Hydrogen is offered whatever agy lists')
+  assert.equal(CONDITIONAL_ANTIGRAVITY_TIERS.includes('hydrogen'), false, 'Hydrogen waits on no list')
   assert.equal(TIER_LETTER.hydrogen, 'H')
   assert.equal(ANTIGRAVITY_TIER_SEAT.hydrogen, 1, 'the $1.5 input band, like Flash')
-  // right after Flash in the default order, so it takes Flash's place while Flash is hidden
+  // right after Flash in the default order; Helium, right after it, is the one a default takes
   assert.equal(ANTIGRAVITY_TIERS.indexOf('hydrogen'), ANTIGRAVITY_TIERS.indexOf('flash') + 1)
   // cheapest, listed last but for Helium (USER 2026-12-18 m95b52e782358), its seat-1 peer declared after it
   assert.deepEqual(ANTIGRAVITY_TIERS_LISTED.slice(-2), ['hydrogen', 'helium'], 'cheapest, listed last with Helium')
-  // offered with no payload evidence at all, where the conditional tiers hide
-  assert.equal(antigravityTierOffer(ON, 'hydrogen'), 'offer')
-  assert.equal(antigravityTierOffer(BARE, 'hydrogen'), 'offer')
+  // hidden by default, back with the toggle, marked legacy like Gemini Pro
+  assert.deepEqual(OPT_IN_LEGACY_TIERS, ['pro', 'flash', 'argon', 'carbon', 'hydrogen']) // Carbon: USER 2026-12-18 m4d51625d1e65
+  assert.deepEqual(optInLegacyDisplayNames(), ['Gemini Pro', 'Gemini Flash', 'Gemini Argon', 'Gemini Carbon', 'Gemini Hydrogen'], 'the setting names them')
+  for (const tier of ['flash', 'hydrogen']) {
+    setShowLegacyModelsOn(false)
+    assert.equal(conditionalTierHidden(tier), false, tier)
+    assert.equal(optInLegacyHidden(tier), true, tier)
+    assert.equal(antigravityTierOffer(ON, tier), 'hide', tier)
+    assert.equal(legacyMark(tier), ' · legacy', tier)
+    setShowLegacyModelsOn(true)
+    assert.equal(optInLegacyHidden(tier), false, tier)
+    // offered with no payload evidence at all, where the conditional tiers hide
+    assert.equal(antigravityTierOffer(ON, tier), 'offer', tier)
+    assert.equal(antigravityTierOffer(BARE, tier), 'offer', tier)
+    // the family verdict still applies: a legacy tier with no harness is hidden, not greyed
+    assert.equal(antigravityTierOffer({ ...BARE, userEnabled: false }, tier), 'hide', tier)
+  }
   assert.equal(antigravityTierOffer(BARE, 'carbon'), 'hide', 'control: a conditional tier needs its row')
-  assert.equal(conditionalTierHidden('hydrogen'), false)
-  // the family verdict still applies
-  assert.equal(antigravityTierOffer({ ...BARE, enabled: false }, 'hydrogen'), 'disable')
-  assert.equal(antigravityTierOffer({ ...BARE, userEnabled: false }, 'hydrogen'), 'hide')
-  // Flash: hidden by default, back with the toggle, marked legacy like Gemini Pro
-  assert.deepEqual(OPT_IN_LEGACY_TIERS, ['pro', 'flash', 'argon', 'carbon']) // Carbon: USER 2026-12-18 m4d51625d1e65
-  assert.equal(optInLegacyHidden('flash'), true)
-  assert.equal(antigravityTierOffer(ON, 'flash'), 'hide')
-  assert.equal(legacyMark('flash'), ' · legacy')
-  assert.equal(legacyMark('hydrogen'), '')
-  setShowLegacyModelsOn(true)
-  assert.equal(optInLegacyHidden('flash'), false)
-  assert.equal(antigravityTierOffer(ON, 'flash'), 'offer')
-  assert.equal(antigravityTierOffer(ON, 'hydrogen'), 'offer', 'the toggle does not touch Hydrogen')
 })
 
 /* ── §2 the hire surfaces ───────────────────────────────────────────────── */
@@ -108,28 +109,26 @@ function card(node: CanvasNode, antigravityHire: HireState) {
     (el) => el)
 }
 
-test('§2 canvas hire chips: a Hydrogen chip with no payload row; a Flash chip only with the toggle', async (t: TestContext) => {
+test('§2 canvas hire chips: a Hydrogen and a Flash chip only with the toggle, then with no payload row', async (t: TestContext) => {
   fresh(t)
   const chip = (el: HTMLElement, tier: string) =>
     [...el.querySelectorAll<HTMLButtonElement>('.hsof button')].find((b) => hasClass(b, 't-' + tier))
   const off = await card(agent(), BARE)
-  const hydrogen = chip(off.el, 'hydrogen')
-  assert.equal(Boolean(hydrogen), true, 'no Hydrogen chip on an account whose agy lists nothing')
-  assert.equal(hydrogen!.disabled, false)
-  assert.equal(hydrogen!.textContent, 'H')
-  assert.equal(Boolean(chip(off.el, 'flash')), false, 'a Flash chip rendered with "show legacy models" off')
+  for (const tier of ['hydrogen', 'flash']) assert.equal(Boolean(chip(off.el, tier)), false, `a ${tier} chip rendered with "show legacy models" off`)
   await off.unmount()
   setShowLegacyModelsOn(true)
   const on = await card(agent(), BARE)
   t.after(() => on.unmount())
-  const flash = chip(on.el, 'flash')
-  assert.equal(Boolean(flash), true, 'no Flash chip with "show legacy models" on')
-  assert.equal(hasClass(flash!, 'legacy'), true, 'the Flash chip is not marked legacy')
-  assert.equal(Boolean(chip(on.el, 'hydrogen')), true)
-  assert.equal(hasClass(chip(on.el, 'hydrogen')!, 'legacy'), false)
+  for (const [tier, letter] of [['hydrogen', 'H'], ['flash', 'F']] as const) {
+    const c = chip(on.el, tier)
+    assert.equal(Boolean(c), true, `no ${tier} chip with "show legacy models" on`)
+    assert.equal(c!.disabled, false)
+    assert.equal(c!.textContent, letter)
+    assert.equal(hasClass(c!, 'legacy'), true, `the ${tier} chip is not marked legacy`)
+  }
 })
 
-test('§2 hire sheet: a Hydrogen button with no payload row; a Flash button only with the toggle, labelled legacy', async (t: TestContext) => {
+test('§2 hire sheet: a Hydrogen and a Flash button only with the toggle, labelled legacy', async (t: TestContext) => {
   fresh(t)
   const btn = (tier: string) => [...document.querySelectorAll<HTMLButtonElement>('.hs-tier')]
     .find((b) => hasClass(b, 't-' + tier))
@@ -139,44 +138,44 @@ test('§2 hire sheet: a Hydrogen button with no payload row; a Flash button only
       onHire={noop} onClose={noop} />, (el) => el)
   const off = await sheet()
   await flush()
-  assert.equal(Boolean(btn('hydrogen')), true, 'the sheet did not offer Hydrogen')
-  assert.equal(btn('hydrogen')!.disabled, false)
-  assert.doesNotMatch(btn('hydrogen')!.title, /legacy/)
-  assert.equal(Boolean(btn('flash')), false, 'the sheet offered Flash with the toggle off')
+  for (const tier of ['hydrogen', 'flash']) assert.equal(Boolean(btn(tier)), false, `the sheet offered ${tier} with the toggle off`)
   await off.unmount()
   setShowLegacyModelsOn(true)
   const on = await sheet()
   t.after(() => on.unmount())
   await flush()
-  assert.equal(Boolean(btn('flash')), true, 'the sheet did not offer Flash with the toggle on')
-  assert.match(btn('flash')!.title, /legacy/)
+  for (const tier of ['hydrogen', 'flash']) {
+    assert.equal(Boolean(btn(tier)), true, `the sheet did not offer ${tier} with the toggle on`)
+    assert.equal(btn(tier)!.disabled, false)
+    assert.match(btn(tier)!.title, /legacy/)
+  }
 })
 
 /* ── §3 an agent already on Flash ───────────────────────────────────────── */
 
-test('§3 an agent already on Flash keeps its own tier in the switch and its F token', async (t: TestContext) => {
+for (const [tier, letter] of [['flash', 'F'], ['hydrogen', 'H']] as const) test(`§3 an agent already on ${tier} keeps its own tier in the switch and its ${letter} token`, async (t: TestContext) => {
   fresh(t)
   const tree = { slug: 'org', dirs: [], tiers: SEATS, max_top_grant: 100,
     default_effort: '', effort_default: 'high', cascade_hire: true } as unknown as TreePayload
   const google: ProviderInfo = { id: 'google', label: 'Antigravity', cli: 'agy',
-    tiers: [{ tier: 'hydrogen', provider: 'google', seat: 1, model: 'gemini-4-hydrogen', letter: 'H' }],
+    tiers: [{ tier: 'helium', provider: 'google', seat: 1, model: 'gemini-helium', letter: 'E' }],
     status: { installed: true, connected: true, kind: 'google' }, hire_enabled: true, reason: null } as unknown as ProviderInfo
-  const node = agent('flash')
+  const node = agent(tier)
   const cfg = await mountView(
     <NodeConfig node={node} map={new Map([[node.id, node]])} tree={tree} slug="org"
       op={() => Promise.resolve({} as OpResult)} toast={noop}
       codexProvider={null} antigravityProvider={google} close={noop} />, (el) => el)
   const sel = cfg.el.querySelector<HTMLSelectElement>('.model-switch')!
   const values = [...sel.options].map((o) => o.value)
-  assert.equal(values.includes('flash'), true, 'a Flash agent\'s own tier left its settings')
-  assert.equal(sel.value, 'flash')
-  assert.equal(values.includes('hydrogen'), true, 'Hydrogen is a choice for it')
+  assert.equal(values.includes(tier), true, `a ${tier} agent's own tier left its settings`)
+  assert.equal(sel.value, tier)
+  assert.equal(values.includes(tier === 'flash' ? 'hydrogen' : 'flash'), false, 'the other legacy model is no choice for it')
   await cfg.unmount()
-  const v = await card(agent('flash'), BARE)
+  const v = await card(agent(tier), BARE)
   t.after(() => v.unmount())
-  const token = [...v.el.querySelectorAll('.tier.t-flash')].find((e) => !e.closest('.hsof'))
-  assert.equal(Boolean(token), true, 'the Flash agent\'s card has no t-flash tier token')
-  assert.equal(token!.textContent, 'F')
+  const token = [...v.el.querySelectorAll('.tier.t-' + tier)].find((e) => !e.closest('.hsof'))
+  assert.equal(Boolean(token), true, `the card has no t-${tier} tier token`)
+  assert.equal(token!.textContent, letter)
 })
 
 /* ── §4 the colour ──────────────────────────────────────────────────────── */

@@ -227,7 +227,7 @@ test('a text being edited says so at once when the stored text changes underneat
 
 const antigravityProvider = (): ProviderInfo => ({ id: 'google', label: 'Antigravity', cli: 'Antigravity CLI',
   tiers: [
-    { tier: 'hydrogen', provider: 'google', seat: 1, model: 'gemini-hydrogen', letter: 'H' },
+    { tier: 'helium', provider: 'google', seat: 1, model: 'gemini-helium', letter: 'E' },
     { tier: 'neon', provider: 'google', seat: 3, model: 'gemini-4-neon', letter: 'N' },
   ],
   status: { installed: true, connected: true, kind: 'api-key' }, hire_enabled: true, reason: null }) as unknown as ProviderInfo
