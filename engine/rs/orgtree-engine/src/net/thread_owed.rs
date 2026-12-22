@@ -11,6 +11,7 @@ use std::collections::HashMap;
 
 /// The longest one pass waits: mail that follows goes out regardless.
 const PASS: Duration = Duration::from_secs(5);
+const CHANGED: &str = "the thread changed there in the meantime";
 
 /// The thread was just made on hub `on`: every other hub of the organization owes a copy
 /// until it is made there, or the hub turns out not to need one.
@@ -52,17 +53,17 @@ pub(crate) async fn made(engine: &Engine, org: i64, peer: &str, name: &str, on: 
 }
 
 /// The thread is `open` now on at least one hub. `hubs` could not be told and are told later;
-/// what any hub was owed before is replaced by this decision.
+/// what any hub was owed before is replaced by this decision, made at `decided`.
 #[logged]
-pub(super) async fn state(engine: &Engine, org: i64, peer: &str, name: &str, open: bool, hubs: &[String]) -> Result<()> {
+pub(super) async fn state(engine: &Engine, org: i64, peer: &str, name: &str, open: bool, decided: chrono::DateTime<chrono::Utc>, hubs: &[String]) -> Result<()> {
     let mut c = engine.db.get().await?;
     let tx = c.transaction().await?;
     tx.execute("DELETE FROM ot.hub_thread_owed WHERE org_id = $1 AND peer = $2 AND name = $3 AND kind = 'state'", &[&org, &peer, &name]).await?;
     tx.execute(
-        "INSERT INTO ot.hub_thread_owed (org_id, hub, peer, name, kind, thread_of, open)
-         SELECT org_id, hub, peer, name, 'state', thread_of, $4 FROM ot.hub_threads
+        "INSERT INTO ot.hub_thread_owed (org_id, hub, peer, name, kind, thread_of, open, decided_at)
+         SELECT org_id, hub, peer, name, 'state', thread_of, $4, $6 FROM ot.hub_threads
           WHERE org_id = $1 AND peer = $2 AND name = $3 AND hub = ANY($5)",
-        &[&org, &peer, &name, &open, &hubs],
+        &[&org, &peer, &name, &open, &hubs, &decided],
     )
     .await?;
     tx.commit().await?;
@@ -79,6 +80,7 @@ struct Owed {
     /// Some: a close or reopen; None: make the thread there
     open: Option<bool>,
     decided_at: chrono::DateTime<chrono::Utc>,
+    last_err: Option<String>,
     part: Part,
 }
 
@@ -118,7 +120,7 @@ async fn pass(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
         .get()
         .await?
         .query(
-            "SELECT org_id, hub, peer, name, thread_of, op, open, decided_at FROM ot.hub_thread_owed
+            "SELECT org_id, hub, peer, name, thread_of, op, open, decided_at, last_err FROM ot.hub_thread_owed
               WHERE next_at <= now() AND org_id = ANY($1) ORDER BY decided_at LIMIT 100",
             &[&orgs],
         )
@@ -128,7 +130,7 @@ async fn pass(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
         let part = parts.iter().find(|p| p.org_id == org)?.clone();
         let address = part.hubs.iter().find(|(h, _)| *h == hub)?.1.clone();
         let up = part.registered.contains(&hub) && connected(engine, org, &hub) && !backed_off(engine, &address) && engine.net.tokens.hold_for(&address).is_none();
-        up.then(|| Owed { hub, address, peer: r.get(2), name: r.get(3), thread_of: r.get(4), op: r.get(5), open: r.get(6), decided_at: r.get(7), part })
+        up.then(|| Owed { hub, address, peer: r.get(2), name: r.get(3), thread_of: r.get(4), op: r.get(5), open: r.get(6), decided_at: r.get(7), last_err: r.get(8), part })
     });
     futures::stream::iter(due)
         .for_each_concurrent(8, |o| async move {
@@ -219,10 +221,12 @@ async fn tell(engine: &Arc<Engine>, o: &Owed, open: bool, held: &[Held]) -> Resu
     if mine.open == open || newer {
         return Ok(After::Forget);
     }
-    Ok(match threads::say_state(engine, &o.part, &o.hub, &o.address, &o.peer, &o.name, &mine.hub_ref, mine.rev, open).await? {
+    Ok(match threads::say_state(engine, &o.part, &o.hub, &o.address, &o.peer, &o.name, &mine.hub_ref, mine.rev, open, o.decided_at).await? {
         Said::Done | Said::Gone | Said::Refused(_) => After::Forget,
-        // its state is in the catalog now, and the next pass judges by it
-        Said::Changed(_) => After::Later("the thread changed there in the meantime".into()),
+        // its state is in the catalog now, and the next pass judges by it. A second time, the hub itself found
+        // something newer than this decision
+        Said::Changed(_) if o.last_err.as_deref() == Some(CHANGED) => After::Forget,
+        Said::Changed(_) => After::Later(CHANGED.into()),
         Said::Later(why) => After::Later(why),
     })
 }
@@ -274,7 +278,8 @@ async fn make(engine: &Arc<Engine>, o: &Owed, held: &[Held]) -> Result<After> {
     Ok(After::Forget)
 }
 
-/// `made_at`: when the hub made the copy; the close comes after it, whatever the two clocks say.
+/// `made_at`: when the hub made the copy. The close is dated a second later, so it is newer there even when
+/// the two clocks are compared a little wrong.
 #[nolog]
 async fn close_copy(engine: &Engine, o: &Owed, made_at: Option<chrono::DateTime<chrono::Utc>>) -> Result<()> {
     engine
@@ -282,7 +287,7 @@ async fn close_copy(engine: &Engine, o: &Owed, made_at: Option<chrono::DateTime<
         .get()
         .await?
         .execute(
-            "INSERT INTO ot.hub_thread_owed (org_id, hub, peer, name, kind, thread_of, open, decided_at) VALUES ($1, $2, $3, $4, 'state', $5, false, greatest(now(), $6))
+            "INSERT INTO ot.hub_thread_owed (org_id, hub, peer, name, kind, thread_of, open, decided_at) VALUES ($1, $2, $3, $4, 'state', $5, false, greatest(now(), $6) + interval '1 second')
              ON CONFLICT (org_id, peer, name, hub, kind) DO NOTHING",
             &[&o.part.org_id, &o.hub, &o.peer, &o.name, &o.thread_of, &made_at],
         )

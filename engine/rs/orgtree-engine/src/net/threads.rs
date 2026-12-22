@@ -747,14 +747,17 @@ pub(super) enum Said {
     Refused(String),
 }
 
-/// Ask one hub to close or reopen its copy (`hub_ref`, at revision `rev`). What it answers of the thread is in
-/// the catalog before this returns.
+/// Ask one hub to close or reopen its copy (`hub_ref`, at revision `rev`), decided at `decided` by this machine's
+/// clock. What it answers of the thread is in the catalog before this returns.
 #[nolog]
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn say_state(engine: &Arc<Engine>, p: &Part, hid: &str, addr: &str, peer: &str, name: &str, hub_ref: &str, rev: i64, open: bool) -> Result<Said> {
+pub(super) async fn say_state(engine: &Arc<Engine>, p: &Part, hid: &str, addr: &str, peer: &str, name: &str, hub_ref: &str, rev: i64, open: bool, decided: DateTime<Utc>) -> Result<Said> {
     let org_id = p.org_id;
     let address = peer.trim_start_matches("@net:");
-    let mut ask = json!({ "with": address, "thread": name, "state": if open { "open" } else { "closed" }, "slug": p.net_slug });
+    // how long ago it was decided: the hub dates the change by that, and refuses it when something newer happened
+    // there (Mail hub 2.12.0; an older hub ignores it and goes by `if_rev`)
+    let age = (Utc::now() - decided).num_milliseconds().max(0);
+    let mut ask = json!({ "with": address, "thread": name, "state": if open { "open" } else { "closed" }, "slug": p.net_slug, "age_ms": age });
     // (a hub's revisions start at 1: 0 is a row whose revision was never heard)
     if rev > 0 {
         ask["if_rev"] = json!(rev);
@@ -848,6 +851,7 @@ pub async fn set_state(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str
         crate::refuse!(Unprocessable, "no mail hub is connected for this organization (its org mailbox is closed, or no hub is enabled); nothing was changed");
     };
     let word = if open { "open" } else { "closed" };
+    let decided = Utc::now();
     let mut done = 0usize;
     let mut failed: Vec<String> = Vec::new();
     // (hub, label, why): told later
@@ -865,7 +869,7 @@ pub async fn set_state(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str
             failed.push(format!("{label} (it has no thread support: threads need Mail hub 2.7.0 or later)"));
             continue;
         }
-        match say_state(engine, p, hid, addr, &peer, name, hub_ref, *rev, open).await? {
+        match say_state(engine, p, hid, addr, &peer, name, hub_ref, *rev, open, decided).await? {
             Said::Done => done += 1,
             Said::Changed(now) => {
                 let now = match now {
@@ -885,7 +889,7 @@ pub async fn set_state(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str
         crate::refuse!(Unprocessable, "thread {name} with {peer} was not {verb}: {}", failed.join("; "));
     }
     let hubs: Vec<String> = away.iter().map(|(hid, _, _)| hid.clone()).collect();
-    super::thread_owed::state(engine, org_id, &peer, name, open, &hubs).await?;
+    super::thread_owed::state(engine, org_id, &peer, name, open, decided, &hubs).await?;
     let labels: Vec<String> = away.into_iter().map(|(_, label, _)| label).collect();
     if failed.is_empty() {
         return Ok(labels);

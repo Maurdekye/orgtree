@@ -480,7 +480,9 @@ What the organization owes a hub about a thread is a row in `ot.hub_thread_owed`
   closed while the copy is being made, the copy is closed too.
 - **A close or reopen** (`kind = 'state'`) that at least one hub took is repeated on the hubs that could not be
   reached. It is dropped when any hub's copy was changed the other way after the decision (each hub's `state_at` on
-  this machine's clock), and replaced by the next decision. When no hub took it, it is refused and nothing is kept.
+  this machine's clock), and replaced by the next decision. Every such call says how long ago it was decided (`age_ms`),
+  so a Mail hub 2.12.0 dates the change by the decision, not by when it heard of it, and refuses it when something newer
+  happened there. When no hub took it, it is refused and nothing is kept.
 - **A removed copy is not made again**, and nothing is moved.
 - **Pictures.** A copy gets the thread's picture when it is made, once. If that fails, that hub's copy has no picture.
 - **Late mail.** Each copy of a message says how long ago it was written (`copy.age_ms`, `net/legs.rs`), so a copy
