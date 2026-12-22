@@ -65,6 +65,7 @@ test('flipping the switch saves it alone, at once, and keeps unsaved edits elsew
   assert.deepEqual(hub.puts, [{ multihub: false }], 'only the switch, without Save')
   assert.match(text(), /Restarting this computer's hub/)
   assert.ok(box().matches(':disabled'), 'not flipped twice')
+  assert.equal(box().checked, false, 'the chosen state shows at once, not when the hub is back')
   hub.hold = null
   await inAct(() => { go() })
   await flush()
@@ -84,9 +85,14 @@ test('a refused flip shows the real state and why, and keeps unsaved edits', asy
   const { hub, box, name, rename, text } = await page(false)
   await rename('half typed')
   hub.refuse = 'the hub process exited (code 1): no'
+  let go = () => {}
+  hub.hold = new Promise(r => { go = r })
   await inAct(() => { box().click() })
+  assert.equal(box().checked, true, 'the chosen state while it is tried')
+  hub.hold = null
+  await inAct(() => { go() })
   await flush()
-  assert.equal(box().checked, false)
+  assert.equal(box().checked, false, 'and the real one when it is refused')
   assert.match(text(), /the hub process exited \(code 1\): no/)
   assert.equal(name().value, 'half typed')
   hub.refuse = ''
@@ -124,7 +130,12 @@ test('a translation switch saves with the saved language, model and limit, not t
     Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(limit(), '40')
     limit().dispatchEvent(new window.Event('input', { bubbles: true }))
   })
+  let go = () => {}
+  hub.hold = new Promise(r => { go = r })
   await inAct(() => { box('Translate messages between people').click() })
+  assert.equal(box('Translate messages between people').checked, true, 'the chosen state shows at once')
+  hub.hold = null
+  await inAct(() => { go() })
   await flush()
   await inAct(() => { box('Translate messages from agents').click() })
   await flush()
@@ -145,7 +156,12 @@ test('requiring access tokens, on or off, keeps unsaved edits', async () => {
   await inAct(() => { box().click() })
   await flush()
   assert.equal(box('Require access tokens (secure hub)').checked, true)
+  let go = () => {}
+  hub.hold = new Promise(r => { go = r })
   await inAct(() => { box('Require access tokens (secure hub)').click() })
+  assert.equal(box('Require access tokens (secure hub)').checked, false, 'the chosen state shows at once')
+  hub.hold = null
+  await inAct(() => { go() })
   await flush()
   assert.deepEqual(hub.puts[1], { secure: false })
   assert.equal(box('Require access tokens (secure hub)').checked, false)
