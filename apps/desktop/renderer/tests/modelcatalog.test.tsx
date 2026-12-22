@@ -352,6 +352,7 @@ test('invalid model-catalog.json diagnostics surface in App settings Providers w
   const badCatalog: CatalogPayload = {
     ...shipped,
     source: 'shipped_fallback',
+    missing: [{ tier: 'nova', why: 'gone', agents: [{ org: 'acme', name: 'ann' }, { org: 'acme', name: 'bob' }] }],
     path: 'S:/orgtree/appdata/model-catalog.json',
     valid: false,
     errors: [
@@ -421,13 +422,24 @@ test('invalid model-catalog.json diagnostics surface in App settings Providers w
   assert.ok(banner, 'Providers settings tab must render model catalog diagnostics banner')
   assert.equal(banner.getAttribute('role'), 'alert')
   const text = banner.textContent ?? ''
-  assert.match(text, /Model catalog configuration error/i)
+  assert.match(text, /The model list file has an error and was not applied\. The models that come with Orgtree are in use\./)
   assert.match(text, /model-catalog\.json/)
   assert.match(text, /tiers\[0\] \(opus\)\.color/)
   assert.match(text, /invalid color 'not-a-hex'/)
   assert.match(text, /unknown effort level 'turbo'/)
+  const gone = view.el.querySelector('[data-testid="model-catalog-missing"]')?.textContent ?? ''
+  assert.match(gone, /nova: ann \(acme\), bob \(acme\)/, 'the agents that cannot start are named')
   // Shipped tiers and version metadata remain usable underneath the warning.
   assert.ok(view.el.querySelector('.tier.t-opus'), 'shipped Opus tier stays rendered on fallback')
   assert.equal(view.el.querySelector('.acct-provider-tier-model')?.textContent, 'claude-opus-5-6')
   assert.deepEqual(MODEL_VERSIONS.opus, ['5.6', '5.5', '5', '4.8'])
+})
+
+test('an agent whose pinned version left the list says so in its tooltip', async (t) => {
+  fresh(t)
+  const { agentTooltipInfo } = await import('../src/canvas/OrgCanvas')
+  const node = { id: 'a', parent: null, state: 'live', tier: 'opus', model_id: 'claude-opus-5-6', children: [], scope: { model_version: '5.7' } }
+  const note = "5.7 isn't in the list, running latest (5.6)"
+  assert.equal(agentTooltipInfo({ ...node, model_version_note: note } as never)?.title, `claude-opus-5-6 · ${note}`)
+  assert.equal(agentTooltipInfo(node as never)?.title, 'claude-opus-5-6')
 })

@@ -1481,6 +1481,7 @@ export interface CanvasNode {
   grant?: number
   free?: number | null
   model_id?: string
+  model_version_note?: string
   scope?: CanvasScope
   /** the agent's own (unclamped) choices: what its ⚙ edits */
   configured_scope?: CanvasScope

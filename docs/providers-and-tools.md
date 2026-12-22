@@ -56,9 +56,10 @@ When a provider introduces a new model ID, adds a new version inside an existing
 - **Compatibility and safety guardrails.**
   - Built-in tier IDs always remain representable; retired tiers can be marked `"legacy": "opt_in"` or `"legacy": "hard"` while existing seats keep their identity.
   - Existing pinned version keys keep their exact wire model IDs; conflicting remappings for an existing version key, provider changes on an existing tier, or switching a Google tier between the `claude` and `gemini` adapter groups are rejected.
-  - If a saved agent's custom tier or pinned `model_version` is removed from `model-catalog.json`, Orgtree refuses launch or rehire with a clear unavailable error rather than silently starting a different model.
+  - If a pinned version is removed from `model-catalog.json`, agents pinned to it run the tier's latest version. The agent's tooltip and settings say so, and the saved pin applies again when the version is back.
+  - If a tier you added is removed, its agents can't start until you put it back or move them to another model. **App settings > Providers** names them. Shipped tiers can't be removed.
   - Authentication, launch transport/process boundaries (including keeping Antigravity Claude tiers on `stream-json`), and account/quota enforcement stay code-owned; the JSON catalog only supplies validated model metadata mapped to existing supported adapters and trusted runtime facts.
-- **Atomic validation and error reporting.** Orgtree validates the entire file before applying any entry. If any field is invalid (bad hex color, unknown effort level, conflicting version pin, unsupported provider, or invalid legacy condition), the whole overlay is rejected, shipped defaults remain active, and every field-scoped error appears in **App settings > Providers**.
+- **A mistake in the file never stops Orgtree or its agents.** Orgtree checks the whole file when it starts. If anything is wrong, none of it is applied: Orgtree keeps using the last version that worked (its own copy, `model-catalog.last-good.json`), or the shipped models if there is none. **App settings > Providers** shows what is wrong and where. Fix the file and restart Orgtree.
 
 ### Editable `model-catalog.json` example
 

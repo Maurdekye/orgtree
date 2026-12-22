@@ -699,6 +699,8 @@ export interface TreeNode {
   title: string
   tier: string
   model_id: string
+  /** the agent's pinned version isn't in the model list: what it runs instead */
+  model_version_note?: string
   /** multi-account: the bound account id, a missing:<provider> park, or
    *  absent pre-cutover */
   account?: string | null
@@ -2471,10 +2473,12 @@ export interface CatalogDiagnostic {
 export interface CatalogPayload {
   schema_version: number
   path?: string | null
-  source: 'shipped' | 'overlay' | 'shipped_fallback'
+  source: 'shipped' | 'overlay' | 'last_good' | 'shipped_fallback'
   valid: boolean
   errors: CatalogDiagnostic[]
   provider_groups?: Record<string, string[]>
+  /** live agents on a tier the list doesn't hold, as Orgtree found them when it started */
+  missing?: { tier: string; why: string; agents: { org: string; name: string }[] }[]
   tiers: CatalogTierEntry[]
 }
 

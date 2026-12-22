@@ -182,6 +182,9 @@ pub fn agent_body(raw: &Value, effective: &Value, parent_key: Option<i64>, ctx: 
     o.insert("title".into(), raw["title"].clone());
     o.insert("tier".into(), json!(tier));
     o.insert("model_id".into(), json!(ctx.catalog.model_for(tier, model_version)));
+    if let Some(note) = ctx.catalog.missing_version(tier, model_version) {
+        o.insert("model_version_note".into(), json!(note));
+    }
     if let Some(acc) = account {
         o.insert("account".into(), json!(acc));
         if let Some(info) = ctx.accounts.get(acc) {

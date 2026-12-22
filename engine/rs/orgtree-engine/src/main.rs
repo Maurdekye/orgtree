@@ -340,6 +340,9 @@ async fn run_with_cluster(
     // request, every start: discovery (a CLI probe) fills the rest later
     providers::refresh_openrouter(&engine);
     providers::start(&engine);
+    if let Err(e) = providers::find_missing_tiers(&engine).await {
+        tracing::warn!(error = %format!("{e:#}"), "the agents whose model is not in the model list could not be read");
+    }
     // the built-in organization templates, as files in the templates folder
     tokio::task::spawn_blocking(|| {
         if let Err(e) = domain::templates::seed() {

@@ -119,8 +119,7 @@ struct Ctx {
     tier: String,
     model: String,
     provider: String,
-    /// Clear error when a seat's stored tier or pinned model_version no longer resolves
-    /// in the active catalog; fails closed before launch so a different model never starts.
+    /// Why this seat cannot start: the model list doesn't hold its tier.
     tier_error: Option<String>,
     account: Option<String>,
     api_key: Option<String>,
@@ -3284,6 +3283,7 @@ impl Actor {
         let configured = scope::normalize(&r.get::<_, Value>(4));
         let tier: String = r.get(2);
         let pinned_version = configured.get("model_version").and_then(Value::as_str);
+        self.engine.catalog.log_missing_version(&format!("{}/{}", r.get::<_, String>(16), r.get::<_, String>(0)), &tier, pinned_version);
         let (model, tier_error) = match self.engine.catalog.resolve_launch_model(&tier, pinned_version) {
             Ok(Some(m)) => (m, None),
             Ok(None) => (String::new(), None),

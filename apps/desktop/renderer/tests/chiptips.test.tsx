@@ -92,15 +92,12 @@ function uiTest(name: string,
  *  hire. If that table moves, this test moves with it or fails loudly; it can
  *  no longer quietly agree with a stale copy of itself. */
 declare const __SRC_DIR__: string
-// 4.x: the backend is the Rust engine; its tier table is providers/catalog.rs (the Python ledger is frozen)
-const LEDGER = path.join(__SRC_DIR__, '..', '..', '..', '..', 'engine', 'rs', 'orgtree-engine', 'src', 'providers', 'catalog.rs')
+// 4.x: the backend is the Rust engine; its tier table is providers/shipped_catalog.json (the Python ledger is frozen)
+const LEDGER = path.join(__SRC_DIR__, '..', '..', '..', '..', 'engine', 'rs', 'orgtree-engine', 'src', 'providers', 'shipped_catalog.json')
 
 function backendSeats(): Record<string, number> {
-  const src = readFileSync(LEDGER, 'utf8')
-  const out: Record<string, number> = {}
-  for (const [, k, v] of src.matchAll(/Tier \{ tier: "([\w-]+)", provider: \w+, seat: (\d+(?:\.\d+)?)/g)) {
-    out[k!] = Number(v)
-  }
+  const { tiers } = JSON.parse(readFileSync(LEDGER, 'utf8')) as { tiers: { tier: string; seat: number }[] }
+  const out = Object.fromEntries(tiers.map(t => [t.tier, t.seat]))
   assert.ok(Object.keys(out).length >= 3,
     `parsed only ${JSON.stringify(out)} from the backend tier table ${LEDGER} — this test must not `
     + 'fall back to a guess, because a guess is the bug it exists to prevent')
@@ -453,39 +450,14 @@ test('§8 the frontend’s fallback tier table matches the backend’s', async (
 // and CODEX_TIER_SEAT sat at the old 1 until a rehire panel rendered
 // "seat 1" in a test that happened to assert the number. That was precisely
 // the drift §8's own comment warned about, in the table §8 did not read.
-// Parsed as SOURCE: these are literals, the agreement with `ledger.TIERS` is
-// a property of the text, and importing them would prove only that the
-// module loads. (§8 imports the MERGE for a different reason — a merge that
-// silently drops a family is a value bug, not a text one.)
+// Since the model catalog (2026-12-22) shared.ts fills them from the engine's own file, so the VALUES are read here,
+// and the source only to hold that no literal table comes back beside it.
 
-test('§8b every static seat table in shared.ts matches the backend’s', () => {
+test('§8b every family seat table in shared.ts matches the backend’s', async () => {
+  const m = await import('../src/canvas/shared')
   const src = readFileSync(path.join(__SRC_DIR__, 'canvas', 'shared.ts'), 'utf8')
-  const table = (name: string): Record<string, number> => {
-    // ⚠ ANCHORED ON `export const`, not on the bare name: `TIER_SEAT` is a
-    // SUBSTRING of `CODEX_TIER_SEAT`, `ANTIGRAVITY_TIER_SEAT` and
-    // `ALL_TIER_SEAT`, so an unanchored pattern reads whichever declaration
-    // happens to come first in the file and would start silently measuring a
-    // different table the day these are reordered.
-    const m = new RegExp(
-      `export const ${name}:\\s*Record<string,\\s*number>\\s*=\\s*\\{([^}]*)\\}`)
-      .exec(src)
-    assert.ok(m, `shared.ts no longer declares ${name} as a literal record — `
-      + 'if it moved or was derived, update this check; do not delete it '
-      + 'without replacing the guarantee')
-    const out: Record<string, number> = {}
-    // `[\d.]+`, as in §8: a seat may be fractional below $1/M
-    for (const [, k, v] of m![1]!.matchAll(/["']?([\w-]+)["']?\s*:\s*([\d.]+)/g)) {
-      out[k!] = Number(v)
-    }
-    return out
-  }
-  const merged = {
-    ...table('TIER_SEAT'),
-    ...table('CODEX_TIER_SEAT'),
-    ...table('ANTIGRAVITY_TIER_SEAT'),
-    // Muse's family table (seats approved by the user 2026-10-12 20:31Z)
-    ...table('MUSE_TIER_SEAT'),
-  }
+  assert.doesNotMatch(src, /TIER_SEAT[^=\n]*=\s*\{\s*['"\w]/, 'a seat table written into shared.ts is a second price list')
+  const merged = { ...m.TIER_SEAT, ...m.CODEX_TIER_SEAT, ...m.ANTIGRAVITY_TIER_SEAT, ...m.MUSE_TIER_SEAT }
   assert.deepEqual(merged, SEATS,
     'the seat tables in src/canvas/shared.ts disagree with ledger.TIERS.\n'
     + `  frontend tables: ${JSON.stringify(merged)}\n`

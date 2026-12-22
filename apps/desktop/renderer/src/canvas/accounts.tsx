@@ -989,17 +989,27 @@ export function AccountsPanel({ toast, close, initialTab, target }: {
       {registry.error && <p className="ask-warn" role="alert">Could not load the account list: {registry.error} <button onClick={() => { void registry.reload() }}>Retry</button></p>}
       {catalogStatus && !catalogStatus.valid && catalogStatus.errors.length > 0 && (
         <div className="ask-warn" role="alert" data-testid="model-catalog-errors">
-          <strong>Model catalog configuration error — using shipped defaults</strong>
+          <strong>The model list file has an error and was not applied. {catalogStatus.source === 'last_good'
+            ? 'The last version that worked is in use.' : 'The models that come with Orgtree are in use.'}</strong>
           {catalogStatus.path && <div className="mono">{catalogStatus.path}</div>}
           <ul>
             {catalogStatus.errors.map((d, i) => (
-              <li key={`${d.path}-${i}`}>
-                <code>{d.path}</code>
-                {d.tier ? ` (${d.tier})` : ''}: {d.message}
-              </li>
+              <li key={`${d.path}-${i}`}><code>{d.path}</code>: {d.message}</li>
             ))}
           </ul>
-          <div>Fix model-catalog.json and restart Orgtree to apply your custom catalog.</div>
+          <div>Fix the file, then restart Orgtree.</div>
+        </div>
+      )}
+      {!!catalogStatus?.missing?.length && (
+        <div className="ask-warn" role="alert" data-testid="model-catalog-missing">
+          <strong>Some agents can’t start: their model isn’t in the model list.</strong>
+          <ul>
+            {catalogStatus.missing.map((m) => (
+              <li key={m.tier}><code>{m.tier}</code>: {m.agents.map((a) => `${a.name} (${a.org})`).join(', ')}</li>
+            ))}
+          </ul>
+          <div>Put the model back in {catalogStatus.path ? <span className="mono">{catalogStatus.path}</span> : 'model-catalog.json'} and
+            restart Orgtree, or move these agents to another model.</div>
         </div>
       )}
       {!providers && !error && <p className="dim">Detecting harnesses…</p>}

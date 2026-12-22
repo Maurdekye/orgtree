@@ -28,6 +28,9 @@ pub const LANGSERVER: &str = "langserver";
 pub const MUSE: &str = "muse";
 
 pub const CATALOG_FILE: &str = "model-catalog.json";
+/// Orgtree's own copy of the last `model-catalog.json` that loaded without errors: used while the file has an error,
+/// so a typo never stops an agent (coordinator 2026-12-22 m82eab43f0366).
+pub const LAST_GOOD_FILE: &str = "model-catalog.last-good.json";
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_CATALOG_BYTES: usize = 1024 * 1024;
 const SHIPPED_CATALOG_JSON: &str = include_str!("shipped_catalog.json");
@@ -263,6 +266,8 @@ pub struct CatalogDiagnostic {
 pub enum CatalogSource {
     Shipped,
     Overlay,
+    /// the file has an error: the last list that loaded properly is in use
+    LastGood,
     ShippedFallback,
 }
 
@@ -287,6 +292,8 @@ pub struct Catalog {
     pub file_path: Option<PathBuf>,
     pub diagnostics: Vec<CatalogDiagnostic>,
     builtin_tiers: HashSet<String>,
+    /// the seats whose missing version was logged already (`log_missing_version`)
+    logged: Arc<std::sync::Mutex<HashSet<String>>>,
 }
 
 /// Static embedded default catalog parsed once from `shipped_catalog.json`.
@@ -304,86 +311,82 @@ pub fn shipped_arc() -> Arc<Catalog> {
     Arc::new(shipped().clone())
 }
 
-/// Load the effective catalog from `<data_root>/model-catalog.json` at engine start.
-/// Absent file -> embedded shipped defaults. Invalid file -> fail-closed atomic fallback to
-/// shipped defaults with explicit structured diagnostics surfaced through `/api/providers`.
+/// Load the effective catalog from `<data_root>/model-catalog.json` at engine start. No file: the shipped list. A
+/// file with an error: the last one that loaded properly (`LAST_GOOD_FILE`), else the shipped list, with every error
+/// in `/api/providers`. Never an error of its own: Orgtree starts whatever the file holds.
 #[logged]
 pub fn load_from_data_root(data_root: &Path) -> Arc<Catalog> {
     if data_root.as_os_str().is_empty() {
         return shipped_arc();
     }
     let path = data_root.join(CATALOG_FILE);
-    let bytes = match std::fs::read(&path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+    let last_good = data_root.join(LAST_GOOD_FILE);
+    let errors = match read_overlay(&path) {
+        Ok(None) => {
             let mut cat = shipped().clone();
             cat.file_path = Some(path);
             return Arc::new(cat);
         }
-        Err(e) => {
-            let diags = vec![CatalogDiagnostic {
-                path: CATALOG_FILE.to_string(),
-                tier: None,
-                message: format!("could not read {}: {e}", path.display()),
-            }];
-            tracing::warn!(path = %path.display(), error = %e, "model-catalog.json could not be read; keeping shipped defaults");
-            return Arc::new(Catalog::shipped_fallback(path, diags));
+        Ok(Some((raw, cat))) => {
+            tracing::info!(path = %path.display(), tiers = cat.tiers.len(), "loaded editable model catalog overlay");
+            if let Err(e) = keep_last_good(&last_good, &raw) {
+                tracing::warn!(path = %last_good.display(), error = %e, "the working model catalog could not be copied; an error in the file would fall back to an older one");
+            }
+            return Arc::new(cat);
         }
+        Err(errors) => errors,
+    };
+    for d in &errors {
+        tracing::warn!(path = %path.display(), field = %d.path, tier = ?d.tier, message = %d.message, "model-catalog.json has an error");
+    }
+    // the copy is checked again too: a newer Orgtree may ship what it adds
+    let mut cat = match read_overlay(&last_good) {
+        Ok(Some((_, cat))) => {
+            tracing::warn!(path = %path.display(), errors = errors.len(), "model-catalog.json was not applied; the last working one is in use");
+            Catalog { source: CatalogSource::LastGood, ..cat }
+        }
+        _ => {
+            tracing::warn!(path = %path.display(), errors = errors.len(), "model-catalog.json was not applied; the shipped models are in use");
+            Catalog { source: CatalogSource::ShippedFallback, ..shipped().clone() }
+        }
+    };
+    cat.file_path = Some(path);
+    cat.diagnostics = errors;
+    Arc::new(cat)
+}
+
+/// One catalog file, read and checked whole; None when there is none.
+#[nolog]
+fn read_overlay(path: &Path) -> Result<Option<(String, Catalog)>, Vec<CatalogDiagnostic>> {
+    let fail = |message: String| vec![CatalogDiagnostic { path: CATALOG_FILE.to_string(), tier: None, message }];
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(fail(format!("could not read {}: {e}", path.display()))),
     };
     if bytes.len() > MAX_CATALOG_BYTES {
-        let diags = vec![CatalogDiagnostic {
-            path: CATALOG_FILE.to_string(),
-            tier: None,
-            message: format!("file is {} bytes, exceeding the {MAX_CATALOG_BYTES}-byte limit", bytes.len()),
-        }];
-        tracing::warn!(path = %path.display(), bytes = bytes.len(), "model-catalog.json exceeds size limit; keeping shipped defaults");
-        return Arc::new(Catalog::shipped_fallback(path, diags));
+        return Err(fail(format!("file is {} bytes, exceeding the {MAX_CATALOG_BYTES}-byte limit", bytes.len())));
     }
-    let raw = match String::from_utf8(bytes) {
-        Ok(s) => s,
-        Err(e) => {
-            let diags = vec![CatalogDiagnostic {
-                path: CATALOG_FILE.to_string(),
-                tier: None,
-                message: format!("file is not valid UTF-8: {e}"),
-            }];
-            tracing::warn!(path = %path.display(), error = %e, "model-catalog.json is not valid UTF-8; keeping shipped defaults");
-            return Arc::new(Catalog::shipped_fallback(path, diags));
-        }
-    };
-    match Catalog::from_overlay_json(&raw, Some(path.clone())) {
-        Ok(cat) => {
-            tracing::info!(
-                path = %path.display(),
-                tiers = cat.tiers.len(),
-                "loaded editable model catalog overlay"
-            );
-            Arc::new(cat)
-        }
-        Err(diags) => {
-            for d in &diags {
-                tracing::warn!(path = %path.display(), field = %d.path, tier = ?d.tier, message = %d.message, "model-catalog.json validation error");
-            }
-            tracing::warn!(
-                path = %path.display(),
-                errors = diags.len(),
-                "model-catalog.json failed atomic validation; keeping shipped defaults"
-            );
-            Arc::new(Catalog::shipped_fallback(path, diags))
-        }
+    // Notepad and PowerShell may save a byte order mark first
+    let raw = String::from_utf8(bytes).map_err(|e| fail(format!("file is not valid UTF-8: {e}")))?;
+    let raw = raw.trim_start_matches('\u{feff}').to_string();
+    let cat = Catalog::from_overlay_json(&raw, Some(path.to_path_buf()))?;
+    Ok(Some((raw, cat)))
+}
+
+/// Copy a file that loaded, whole or not at all.
+#[nolog]
+fn keep_last_good(path: &Path, raw: &str) -> std::io::Result<()> {
+    if std::fs::read(path).is_ok_and(|have| have == raw.as_bytes()) {
+        return Ok(());
     }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, raw)?;
+    std::fs::File::options().write(true).open(&tmp)?.sync_all()?;
+    std::fs::rename(&tmp, path)
 }
 
 impl Catalog {
-    #[nolog]
-    fn shipped_fallback(path: PathBuf, diagnostics: Vec<CatalogDiagnostic>) -> Self {
-        let mut cat = shipped().clone();
-        cat.source = CatalogSource::ShippedFallback;
-        cat.file_path = Some(path);
-        cat.diagnostics = diagnostics;
-        cat
-    }
-
     #[nolog]
     fn finalize(
         tiers: Vec<Tier>,
@@ -413,6 +416,7 @@ impl Catalog {
             file_path,
             diagnostics,
             builtin_tiers,
+            logged: Default::default(),
         }
     }
 
@@ -427,6 +431,7 @@ impl Catalog {
             file_path: None,
             diagnostics: Vec::new(),
             builtin_tiers: HashSet::new(),
+            logged: Default::default(),
         };
         let mut cat = parse_and_merge(&empty, raw, None, true)?;
         cat.source = CatalogSource::Shipped;
@@ -533,7 +538,7 @@ impl Catalog {
     }
 
     /// The model id a node on `tier` (optionally pinned to `version`) runs for display/non-launch reads.
-    /// Launch paths MUST use `resolve_launch_model` so disappeared tiers/versions fail closed.
+    /// Launch paths use `resolve_launch_model`, which refuses a tier the list does not hold.
     #[nolog]
     pub fn model_for(&self, tier: &str, version: Option<&str>) -> String {
         if let Some(t) = self.tier(tier) {
@@ -547,38 +552,50 @@ impl Catalog {
         tier.to_string()
     }
 
-    /// Strict resolution for agent turn launch, warming, and rehire.
-    /// - Returns `Ok(None)` for OpenRouter (`or-*`) and Language model server (`ls-*`) tiers.
-    /// - Returns `Err(reason)` if a tier or explicit pinned version is missing from the active
-    ///   catalog — never silently substitutes a different model.
+    /// The model a turn, warming or rehire starts.
+    /// - `Ok(None)` for OpenRouter (`or-*`) and Language model server (`ls-*`) tiers.
+    /// - A pinned version that is not in the list (any more) runs the tier's latest, and the pin stays saved, so putting
+    ///   the version back restores it (`missing_version` says so where the model is shown).
+    /// - `Err` only for a tier the list doesn't hold: there is no model to run. A shipped tier is always held.
     #[nolog]
     pub fn resolve_launch_model(&self, tier: &str, version: Option<&str>) -> Result<Option<String>, String> {
         if is_openrouter(tier) || is_langserver(tier) {
             return Ok(None);
         }
-        let diag_hint = if !self.diagnostics.is_empty() {
-            format!(" ({CATALOG_FILE} had validation errors at startup; shipped defaults are active)")
-        } else {
-            String::new()
-        };
-        let Some(t) = self.tier(tier) else {
-            return Err(format!(
-                "model tier '{tier}' is unavailable in the active model catalog (check {CATALOG_FILE} or switch this agent to an available model){diag_hint}"
-            ));
-        };
-        let pin = version.map(str::trim).filter(|v| !v.is_empty() && *v != LATEST);
-        if !t.allow_version_pin {
-            return Ok(Some(t.model.clone()));
+        if self.tier(tier).is_none() {
+            return Err(self.missing_tier(tier));
         }
-        match pin {
-            None => Ok(Some(t.model.clone())),
-            Some(v) => match t.versions.iter().find(|e| e.key == v) {
-                Some(entry) => Ok(Some(entry.model.clone())),
-                None => Err(format!(
-                    "model version '{v}' for tier '{tier}' is unavailable in the active model catalog (check {CATALOG_FILE} or switch this agent's model version){diag_hint}"
-                )),
-            },
+        Ok(Some(self.model_for(tier, version)))
+    }
+
+    /// Why an agent on `tier`, which the list doesn't hold, cannot start, and what to do.
+    #[nolog]
+    pub fn missing_tier(&self, tier: &str) -> String {
+        let file = self.file_path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| CATALOG_FILE.to_string());
+        let error = if self.diagnostics.is_empty() { "" } else { " (that file has an error now: see App settings > Providers)" };
+        format!("the model '{tier}' is not in the model list. Put it back in {file}{error} and restart Orgtree, or move this agent to another model")
+    }
+
+    /// The words for a seat pinned to a version its tier no longer lists: what it runs instead.
+    #[nolog]
+    pub fn missing_version(&self, tier: &str, version: Option<&str>) -> Option<String> {
+        let pin = version.map(str::trim).filter(|v| !v.is_empty() && *v != LATEST)?;
+        let t = self.tier(tier).filter(|t| t.allow_version_pin && !t.versions.is_empty())?;
+        if t.versions.iter().any(|v| v.key == pin) {
+            return None;
         }
+        Some(format!("{pin} isn't in the list, running latest ({})", t.versions[0].key))
+    }
+
+    /// Log a seat's missing version, once per seat and version while Orgtree runs.
+    #[nolog]
+    pub fn log_missing_version(&self, seat: &str, tier: &str, version: Option<&str>) -> bool {
+        let Some(note) = self.missing_version(tier, version) else { return false };
+        let first = self.logged.lock().unwrap_or_else(|e| e.into_inner()).insert(format!("{seat}/{tier}/{}", version.unwrap_or("")));
+        if first {
+            tracing::warn!(seat, tier, "pinned model version: {note}");
+        }
+        first
     }
 
     /// Validate a requested `model_version` for hire, rehire, switch_model, or retool.
@@ -623,27 +640,24 @@ impl Catalog {
     }
 
     /// How a seat's version reads (`state_inspect`): its setting ("latest" or the pin),
-    /// the version that resolves to now, and the model id it runs. If a custom tier or
-    /// pinned version disappeared, marks it unavailable rather than silently resolving another model.
+    /// the version that resolves to now, and the model id it runs. A pin the list no longer
+    /// holds says what runs instead; a tier it doesn't hold is unavailable.
     #[nolog]
     pub fn version_view(&self, tier: &str, pin: Option<&str>) -> Value {
         let clean_pin = pin.map(str::trim).filter(|v| !v.is_empty() && *v != LATEST);
-        if !is_openrouter(tier) && !is_langserver(tier) {
-            if let Err(why) = self.resolve_launch_model(tier, clean_pin) {
-                return json!({
-                    "model_version": clean_pin.unwrap_or(LATEST),
-                    "resolved_version": Value::Null,
-                    "model_id": Value::Null,
-                    "unavailable": true,
-                    "error": why,
-                });
-            }
+        if let Err(why) = self.resolve_launch_model(tier, clean_pin) {
+            return json!({ "model_version": clean_pin.unwrap_or(LATEST), "resolved_version": Value::Null, "model_id": Value::Null,
+                "unavailable": true, "error": why });
         }
         let model = self.model_for(tier, clean_pin);
         let resolved = self
             .tier(tier)
             .and_then(|t| t.versions.iter().find(|e| e.model == model).map(|e| e.key.as_str()));
-        json!({ "model_version": clean_pin.unwrap_or(LATEST), "resolved_version": resolved, "model_id": model })
+        let mut out = json!({ "model_version": clean_pin.unwrap_or(LATEST), "resolved_version": resolved, "model_id": model });
+        if let Some(note) = self.missing_version(tier, clean_pin) {
+            out["model_version_note"] = json!(note);
+        }
+        out
     }
 
     /// Clamp inherited Antigravity effort to the tier's configured vocabulary.

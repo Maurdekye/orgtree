@@ -123,6 +123,32 @@ pub struct Providers {
     /// the checked sign-in (login and credential) the registry was last re-read
     /// for on its own, after a sign-in change: at most one such read each
     agy_models_rechecked: std::sync::Mutex<Option<agy_auth::CatalogIdentity>>,
+    /// live agents on a tier the model list doesn't hold, as this start found them (`find_missing_tiers`)
+    missing_tiers: ArcSwap<Vec<Value>>,
+}
+
+/// At start: the live agents that cannot run because the model list doesn't hold their tier (one the user added to
+/// `model-catalog.json` and took out again). Logged, and shown with the file's errors in App settings > Providers.
+#[logged]
+pub async fn find_missing_tiers(engine: &Engine) -> anyhow::Result<()> {
+    let rows = engine.db.get().await?.query(
+        "SELECT a.tier, o.slug, a.name FROM ot.agents a JOIN ot.orgs o ON o.id = a.org_id
+          WHERE a.state = 'live' AND a.kind <> 'project' AND o.state = 'active' ORDER BY 1, 2, 3", &[]).await?;
+    let found = missing_tiers_of(&engine.catalog, rows.iter().map(|r| (r.get(0), r.get(1), r.get(2))));
+    for m in &found {
+        tracing::warn!(tier = %m["tier"], agents = %m["agents"], "agents cannot start: their model is not in the model list");
+    }
+    engine.providers.missing_tiers.store(Arc::new(found));
+    Ok(())
+}
+
+#[nolog]
+fn missing_tiers_of(cat: &catalog::Catalog, seats: impl Iterator<Item = (String, String, String)>) -> Vec<Value> {
+    let mut by: std::collections::BTreeMap<String, Vec<Value>> = Default::default();
+    for (tier, org, name) in seats.filter(|(t, ..)| cat.tier_provider(t).is_none()) {
+        by.entry(tier).or_default().push(json!({ "org": org, "name": name }));
+    }
+    by.into_iter().map(|(tier, agents)| json!({ "tier": tier, "why": cat.missing_tier(&tier), "agents": agents })).collect()
 }
 
 /// One registered Muse login's catalog as its own metadata read last saw it.
@@ -1561,7 +1587,11 @@ pub fn payload(engine: &Engine) -> Value {
         "checking": !st.probed,
         "apikey_fallback": map("apikey_fallback", false),
         "subscription_inference": map("subscription_inference", true),
-        "catalog": cat.payload(&facts),
+        "catalog": {
+            let mut c = cat.payload(&facts);
+            c["missing"] = json!(&*engine.providers.missing_tiers.load_full());
+            c
+        },
     })
 }
 

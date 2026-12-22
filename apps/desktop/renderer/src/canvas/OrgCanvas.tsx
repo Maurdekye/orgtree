@@ -493,7 +493,7 @@ export function agentTooltipInfo(n: CanvasNode | undefined,
     ? accountName === 'default' ? 'default account' : accountName
     : undefined
   const fast = n.scope?.fast_mode && fastModeSupported(n.tier, version, catalogTier) ? 'fast' : undefined
-  const values = [model ? model + (retired ? ' (retired)' : '') : undefined, effort, account, fast]
+  const values = [model ? model + (retired ? ' (retired)' : '') : undefined, n.model_version_note, effort, account, fast]
     .filter((value): value is string => !!value?.trim())
   return values.length ? { title: values.join(' · ') } : null
 }

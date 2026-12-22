@@ -315,19 +315,101 @@ fn conditional_legacy_rules_evaluate_from_trusted_runtime_facts() {
     assert_eq!(cat.effective_legacy(krypton, &facts), LegacyKind::OptIn);
 }
 
+fn with_opus_57_and_nova() -> String {
+    serde_json::json!({ "schema_version": 1, "tiers": [
+        { "tier": "opus", "versions": [{ "key": "5.7", "model": "claude-opus-5-7" }] },
+        { "tier": "nova", "provider": "claude", "seat": 3.0, "letter": "V", "display_family": "Claude Nova", "model": "claude-nova-1", "color": "#33ccff" }
+    ] }).to_string()
+}
+
+/// coordinator 2026-12-22 m078ffd9f421d: a pin the list lost runs the latest, says so, and comes back with the version.
 #[test]
-fn disappeared_custom_tier_or_version_returns_clear_unavailable_error_never_falls_back() {
+fn a_pinned_version_taken_out_runs_latest_with_a_note_and_comes_back_with_the_version() {
+    let dir = temp_dir("pin");
+    let file = dir.join(CATALOG_FILE);
+    std::fs::write(&file, with_opus_57_and_nova()).unwrap();
+    let cat = load_from_data_root(&dir);
+    assert_eq!(cat.resolve_launch_model("opus", Some("5.7")), Ok(Some("claude-opus-5-7".into())));
+    assert_eq!(cat.missing_version("opus", Some("5.7")), None);
+    assert_eq!(cat.model_for("opus", None), "claude-opus-5-6", "a version added without \"model\" is a choice, not the latest");
+
+    std::fs::write(&file, r#"{ "schema_version": 1, "tiers": [] }"#).unwrap();
+    let cat = load_from_data_root(&dir);
+    assert_eq!(cat.resolve_launch_model("opus", Some("5.7")), Ok(Some("claude-opus-5-6".into())));
+    let note = "5.7 isn't in the list, running latest (5.6)";
+    assert_eq!(cat.missing_version("opus", Some("5.7")).as_deref(), Some(note));
+    let view = cat.version_view("opus", Some("5.7"));
+    assert_eq!((&view["model_version"], &view["resolved_version"], &view["model_id"]), (&json!("5.7"), &json!("5.6"), &json!("claude-opus-5-6")), "the saved pin stays");
+    assert_eq!(view["model_version_note"], note);
+    assert!(cat.log_missing_version("org/a", "opus", Some("5.7")) && !cat.log_missing_version("org/a", "opus", Some("5.7")), "logged once");
+    assert!(cat.log_missing_version("org/b", "opus", Some("5.7")), "for each agent");
+    for (tier, pin) in [("opus", None), ("opus", Some("latest")), ("opus", Some("5.5")), ("agy-opus", Some("4.8")), ("or-x", Some("1"))] {
+        assert_eq!(cat.missing_version(tier, pin), None, "{tier} {pin:?}");
+    }
+    assert!(cat.version_choice("opus", &json!("5.7")).is_err(), "a new pin still names a listed version");
+
+    std::fs::write(&file, with_opus_57_and_nova()).unwrap();
+    assert_eq!(load_from_data_root(&dir).resolve_launch_model("opus", Some("5.7")), Ok(Some("claude-opus-5-7".into())), "back with the version");
+}
+
+/// coordinator 2026-12-22 m82eab43f0366: an error in the file leaves the last working list in use, over restarts too.
+#[test]
+fn a_broken_file_keeps_the_last_working_list_and_says_where_the_error_is() {
+    let dir = temp_dir("last-good");
+    let file = dir.join(CATALOG_FILE);
+    std::fs::write(&file, with_opus_57_and_nova()).unwrap();
+    let running = load_from_data_root(&dir);
+    assert_eq!(running.source, CatalogSource::Overlay);
+
+    // broken while Orgtree runs: the list in use is the one it started with
+    std::fs::write(&file, with_opus_57_and_nova().replace("\"letter\"", "\n\"letter")).unwrap();
+    assert_eq!(running.resolve_launch_model("nova", None), Ok(Some("claude-nova-1".into())));
+    // and at the next starts
+    for _ in 0..2 {
+        let cat = load_from_data_root(&dir);
+        assert_eq!(cat.source, CatalogSource::LastGood);
+        assert_eq!(cat.resolve_launch_model("nova", None), Ok(Some("claude-nova-1".into())));
+        assert_eq!(cat.resolve_launch_model("opus", Some("5.7")), Ok(Some("claude-opus-5-7".into())));
+        assert_eq!(cat.file_path.as_deref(), Some(file.as_path()), "the user's file is the one to fix");
+        assert!(cat.diagnostics[0].message.contains("line 2"), "{:?}", cat.diagnostics);
+        let pay = cat.payload(&RuntimeFacts::default());
+        assert_eq!((&pay["valid"], &pay["source"]), (&json!(false), &json!("last_good")));
+    }
+    // a byte order mark is no error, and a repaired file is in use again and becomes the copy
+    std::fs::write(&file, format!("\u{feff}{}", with_opus_57_and_nova().replace("claude-nova-1", "claude-nova-2"))).unwrap();
+    assert_eq!(load_from_data_root(&dir).model_for("nova", None), "claude-nova-2");
+    std::fs::write(&file, "{").unwrap();
+    assert_eq!(load_from_data_root(&dir).model_for("nova", None), "claude-nova-2");
+    // no working copy: the shipped list
+    std::fs::remove_file(dir.join(LAST_GOOD_FILE)).unwrap();
+    let cat = load_from_data_root(&dir);
+    assert_eq!((cat.source, cat.tiers().len(), cat.diagnostics.is_empty()), (CatalogSource::ShippedFallback, 24, false));
+}
+
+#[test]
+fn a_shipped_tier_cannot_be_taken_out_and_an_added_one_can_with_its_agents_named() {
+    let dir = temp_dir("removed");
+    let file = dir.join(CATALOG_FILE);
+    std::fs::write(&file, with_opus_57_and_nova()).unwrap();
+    load_from_data_root(&dir);
+    std::fs::write(&file, r#"{ "schema_version": 1, "tiers": [] }"#).unwrap();
+    let cat = load_from_data_root(&dir);
+    assert_eq!(cat.source, CatalogSource::Overlay, "taking a tier out is no error");
+    for t in shipped().tiers() {
+        assert_eq!(cat.resolve_launch_model(&t.tier, None), Ok(Some(t.model.clone())), "{}", t.tier);
+    }
+    let why = cat.resolve_launch_model("nova", None).unwrap_err();
+    assert!(why.contains("'nova'") && why.contains(&file.display().to_string()) && why.contains("another model"), "{why}");
+    assert_eq!(cat.version_view("nova", None)["unavailable"], true);
+    let seat = |t: &str, n: &str| (t.to_string(), "org".to_string(), n.to_string());
+    let missing = crate::providers::missing_tiers_of(&cat, [seat("nova", "a"), seat("nova", "b"), seat("opus", "c"), seat("or-x", "d"), seat("ls-y", "e")].into_iter());
+    assert_eq!(missing.len(), 1);
+    assert_eq!((&missing[0]["tier"], &missing[0]["agents"]), (&json!("nova"), &json!([{ "org": "org", "name": "a" }, { "org": "org", "name": "b" }])));
+}
+
+#[test]
+fn runtime_registries_and_fixed_version_tiers_resolve_as_before() {
     let cat = shipped();
-    let missing_tier = cat.resolve_launch_model("xenon", None).unwrap_err();
-    assert!(missing_tier.contains("xenon") && missing_tier.contains("unavailable"), "{missing_tier}");
-
-    let missing_ver = cat.resolve_launch_model("opus", Some("5.7")).unwrap_err();
-    assert!(missing_ver.contains("5.7") && missing_ver.contains("opus") && missing_ver.contains("unavailable"), "{missing_ver}");
-
-    let vv = cat.version_view("opus", Some("5.7"));
-    assert_eq!(vv["unavailable"], true);
-    assert!(vv["model_id"].is_null());
-
     // Dynamic registries remain deferred to their own route checks.
     assert_eq!(cat.resolve_launch_model("or-demo", None), Ok(None));
     assert_eq!(cat.resolve_launch_model("ls-local-qwen", None), Ok(None));
@@ -427,7 +509,7 @@ fn atomic_validation_rejects_bad_config_with_explicit_diagnostics_and_falls_back
     assert!(!loaded.diagnostics.is_empty());
     assert!(loaded.tier("valid-tier").is_none(), "atomic fallback must not apply partial valid tiers");
     assert_eq!(loaded.tiers().len(), 24);
-    assert!(loaded.resolve_launch_model("valid-tier", None).unwrap_err().contains("validation errors at startup"));
+    assert!(loaded.resolve_launch_model("valid-tier", None).unwrap_err().contains("has an error now"));
 }
 
 #[test]
@@ -617,7 +699,7 @@ fn engine_providers_payload_surfaces_bad_catalog_diagnostics_and_preserves_shipp
     let tiers = payload["catalog"]["tiers"].as_array().unwrap();
     assert_eq!(tiers.len(), 24);
     let opus = tiers.iter().find(|t| t["tier"] == "opus").unwrap();
-    assert_eq!(opus["model"], "claude-opus-5-5");
+    assert_eq!(opus["model"], "claude-opus-5-6");
     assert_eq!(opus["versions"], json!(["5.6", "5.5", "5", "4.8"]));
     assert_eq!(opus["color"], json!({ "hex": "#dcb0f5" }));
 }
