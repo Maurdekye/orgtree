@@ -211,7 +211,7 @@ async fn ensure_database(cluster: &crate::pg::Cluster) -> anyhow::Result<HubDb> 
 fn default_config() -> Value {
     json!({ "version": 2, "port": DEFAULT_PORT, "bind": "127.0.0.1", "name": "", "retention_days": null,
             "org_retention_days": 45, "public_listener": false, "public_scope": "all", "max_attachment_bytes": DEFAULT_ATTACHMENT_MAX,
-            "secure": false, "multihub": false, "translation": default_translation() })
+            "secure": false, "multihub": true, "translation": default_translation() })
 }
 
 /// Off, English for senders who set no language, Claude Haiku 5.5, $5 a
@@ -329,7 +329,7 @@ pub fn validate(raw: &Value) -> Result<Value, String> {
         Some(v) => v.as_bool().ok_or("secure must be a boolean")?,
     };
     let multihub = match o.get("multihub") {
-        None => false,
+        None => true, // never chosen (user 2026-12-22 m63f8e2d31af7)
         Some(v) => v.as_bool().ok_or("multihub must be a boolean")?,
     };
     let translation = validate_translation(o.get("translation"))?;
@@ -375,12 +375,17 @@ fn exit_reason(log_path: &Path, start: u64) -> Option<String> {
     Some(crate::trace::cut(&why, 300).to_string())
 }
 
-/// The settings a saved file gives: the defaults when it does not pass.
+/// The settings a saved file gives. When it does not pass: the defaults, but
+/// delivery through several hubs stays off if the file says so.
 #[logged]
 fn config_from(saved: &Value) -> Value {
     validate(saved).unwrap_or_else(|e| {
         tracing::warn!(error = %e, "mailhub-hosting.json is invalid; using the defaults until it is saved again");
-        default_config()
+        let mut config = default_config();
+        if saved["multihub"] == json!(false) {
+            config["multihub"] = json!(false);
+        }
+        config
     })
 }
 
@@ -622,8 +627,8 @@ async fn start_now(engine: &Arc<Engine>) {
         .env("HUB_RUNTIME_CONFIG_FILE", engine.cfg.path("mailhub-upload-limit.json"))
         // Mail hub 2.10.0: access token enforcement (off by default)
         .env("HUB_SECURE", if cfg["secure"].as_bool().unwrap_or(false) { "1" } else { "0" })
-        // Mail hub 2.12.0: delivery through several hubs (off by default)
-        .env("HUB_MULTIHUB", if cfg["multihub"].as_bool().unwrap_or(false) { "1" } else { "0" })
+        // Mail hub 2.12.0: delivery through several hubs (on by default, so an off is always said)
+        .env("HUB_MULTIHUB", if cfg["multihub"].as_bool().unwrap_or(true) { "1" } else { "0" })
         // Mail hub 2.4.0: where its translation key is (read at each call; absent: no translation)
         .env("HUB_TRANSLATE_KEY_FILE", translate_key_path(engine))
         .env("HUB_DATABASE_URL", &db.url)
@@ -797,7 +802,7 @@ pub async fn hosting(engine: &Arc<Engine>) -> Value {
         "org_retention_days": cfg["org_retention_days"], "public_listener": cfg["public_listener"],
         "public_scope": cfg["public_scope"], "max_attachment_bytes": cfg["max_attachment_bytes"],
         "secure": cfg["secure"].as_bool().unwrap_or(false),
-        "multihub": cfg["multihub"].as_bool().unwrap_or(false),
+        "multihub": cfg["multihub"].as_bool().unwrap_or(true),
         "translation": cfg["translation"], "translation_key_set": translate_key_set(&translate_key_path(engine)),
         "public_listener_port": PUBLIC_LISTENER_PORT,
         "status": {
