@@ -204,3 +204,12 @@ test('transcript segment attachments cover every approved container and preserve
   assert.ok(v.el.querySelector('a[download="archive.zip"]'))
   assert.ok(v.el.textContent?.includes('missing.mp4'))
 })
+
+test('a recording in the transcript says how the agent was given it', async t => {
+  mediaMocks(t)
+  const row = (name: string, given?: string) => ({ name, path: name, bytes: 20, given })
+  const v = await mountView(<SegmentAttachments slug="synthetic" nid="agent" values={[row('a.m4a', 'sound'), row('b.m4a', 'file'), row('c.m4a')]} />, el => el)
+  t.after(() => v.unmount())
+  assert.deepEqual([...v.el.querySelectorAll('.mediacard')].map(c => c.querySelector('.fc-note')?.textContent ?? ''),
+    ['Given to the agent as sound', 'Given to the agent as a file, not as sound', ''])
+})

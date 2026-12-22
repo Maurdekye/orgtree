@@ -59,6 +59,8 @@ export function authoredUserLabel(segments: unknown, profile: EventProfile): str
   // the words without Markdown or rich formatting, read with the message's own lines (plainMd)
   return label === null ? null : plainMd(label).slice(0, 600)
 }
+/** What the engine recorded about a recording's delivery (`given`, runtime/attached_sound.rs). */
+const GIVEN: Record<string, string> = { sound: 'Given to the agent as sound', file: 'Given to the agent as a file, not as sound' }
 export function SegmentAttachments({ values, slug, nid }: { values?: unknown[]; slug: string; nid: string }) {
   const files = (values ?? []).filter(record)
   if (!files.length) return null
@@ -69,7 +71,7 @@ export function SegmentAttachments({ values, slug, nid }: { values?: unknown[]; 
     const meta = bytes !== undefined ? fmtBytes(bytes) : undefined
     if (!path) return <span key={i} className="attach-chip">{name}</span>
     const href = fileUrl(slug, nid, path)
-    return mediaFormat(name) ? <MediaCard key={i} href={href} name={name} bytes={bytes} />
+    return mediaFormat(name) ? <MediaCard key={i} href={href} name={name} bytes={bytes} note={typeof file.given === 'string' ? GIVEN[file.given] : null} />
       : isImg(name) ? <AttachThumb key={i} href={href} name={name} meta={meta} />
       : <a key={i} className="attach-chip" href={href} download={name}><DownloadIcon fontSize="inherit" /> {name}<span className="dim">{meta}</span></a>
   })}</div>
