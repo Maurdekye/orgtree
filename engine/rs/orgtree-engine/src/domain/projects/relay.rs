@@ -116,6 +116,7 @@ pub(super) async fn hand(tx: &impl GenericClient, org_id: i64, project: i64, pna
     chain.push(json!(project));
     let mut extra = json!({ "relayed_from": { "project": project, "name": pname, "job": job_uid, "dog": w.uid, "chain": chain } });
     if let Some(o) = org_inbox { extra["org_inbox"] = o; }
+    if let Some(files) = m.get::<_, Option<Value>>(24) { extra["shared_files"] = files; }
     let j2 = uid("m");
     tx.execute(
         "INSERT INTO ot.mail (uid, org_id, sender, sender_agent_id, sender_generation, recipient_kind, recipient_agent_id, recipient_name,

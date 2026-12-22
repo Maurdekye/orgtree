@@ -806,6 +806,8 @@ pub(super) async fn send_one(engine: &Arc<Engine>, letter: &Letter, to: &str, si
                 let path = crate::domain::docs::attachable(&presenter, raw)?;
                 if !path.is_file() { crate::refuse!(BadRequest, "attachment is not a file"); }
                 refs.push(local_attachment_reference(&path));
+                // the path is what is shared; a recording or picture also reaches the recipient's context
+                out.shared_files.extend(crate::runtime::shared_files::noted(&path));
             }
             out.body = append_path_references(&out.body, &refs);
         }

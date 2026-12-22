@@ -341,6 +341,9 @@ pub struct Outgoing {
     pub thread: Option<String>,
     /// Structured Hubchat question-card answers (`net_cards::CardAnswer`; USER 2026-12-14 `md9a6749b878c` + `m771222695ed3`).
     pub answers: Vec<crate::net::cards::CardAnswer>,
+    /// Recordings and pictures shared by path with a local agent (`runtime/shared_files.rs`): stored as
+    /// `extra.shared_files`, read when the mail is delivered.
+    pub shared_files: Vec<Value>,
 }
 
 #[logged]
@@ -372,6 +375,7 @@ impl Outgoing {
             forward: None,
             thread: None,
             answers: Vec::new(),
+            shared_files: Vec::new(),
         }
     }
 
@@ -390,6 +394,7 @@ impl Outgoing {
         else if self.desk { extra["surface"] = json!("desk"); }
         if let Some(m) = &self.megaphone { extra["megaphone"] = m.clone(); }
         if let Some(f) = &self.forward { extra["forward"] = f.clone(); }
+        if !self.shared_files.is_empty() { extra["shared_files"] = json!(self.shared_files); }
         extra
     }
 }

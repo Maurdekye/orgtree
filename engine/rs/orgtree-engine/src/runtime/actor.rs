@@ -5276,7 +5276,9 @@ impl Actor {
         };
         let mut claimed_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
         while !raw.is_empty() || !rx_preview.ids.is_empty() {
-            let mails: Vec<Mail> = raw.iter().map(mail_of).collect();
+            let mut given = raw.clone();
+            crate::runtime::shared_files::add(&self.engine, self.org_id, self.id, &mut given).await;
+            let mails: Vec<Mail> = given.iter().map(mail_of).collect();
             let rels = if mails.is_empty() { HashMap::new() } else { self.rels_of(&mails).await };
             let formatted = if rx_preview.notice_lines.is_empty() {
                 prompt::batch(&mails, "", &rels, None, 128_000, true)?
@@ -5452,6 +5454,7 @@ impl Actor {
                 _ => &raw[..],
             };
             let mut given = window.to_vec();
+            crate::runtime::shared_files::add(&self.engine, self.org_id, self.id, &mut given).await;
             crate::runtime::attached_sound::give(&mut given, senses, true);
             let mails: Vec<Mail> = given.iter().map(mail_of).collect();
             let rels = if mails.is_empty() { HashMap::new() } else { self.rels_of(&mails).await };
@@ -5543,6 +5546,7 @@ impl Actor {
                 return Ok(None);
             }
             let mut claimed_raw: Vec<Value> = rows.into_iter().map(|(_, m)| m).collect();
+            crate::runtime::shared_files::add(&self.engine, self.org_id, self.id, &mut claimed_raw).await;
             crate::runtime::attached_sound::give(&mut claimed_raw, senses, true);
             if claimed_raw.len() == selected_ids.len() && claimed_rx.ids == rx_preview.ids {
                 return Ok(Some(MidturnBatch {
@@ -5627,6 +5631,7 @@ impl Actor {
                 return Ok(None);
             }
             let mut given = raw.clone();
+            crate::runtime::shared_files::add(&self.engine, self.org_id, self.id, &mut given).await;
             crate::runtime::attached_sound::give(&mut given, senses, false);
             let mails: Vec<Mail> = given.iter().map(mail_of).collect();
             let rels = self.rels_of(&mails).await;
@@ -5733,6 +5738,7 @@ impl Actor {
                 return Ok(None);
             }
             let mut claimed_raw: Vec<Value> = rows.into_iter().map(|(_, m)| m).collect();
+            crate::runtime::shared_files::add(&self.engine, self.org_id, self.id, &mut claimed_raw).await;
             crate::runtime::attached_sound::give(&mut claimed_raw, senses, false);
             if claimed_raw.len() == selected_ids.len() {
                 return Ok(Some((claimed_raw, batch)));

@@ -778,7 +778,7 @@ async fn hand_batch_in(tx: &impl GenericClient, org_id: i64, project: i64, limit
                     extra->'relayed_from', extra->'org_inbox',
                     -- the mail's own wait starts at its arrival, or when it last went back in the queue
                     coalesce((extra->>'queued_at')::timestamptz, created_at),
-                    COALESCE(extra->>'hub_read_claimed'='true', false)
+                    COALESCE(extra->>'hub_read_claimed'='true', false), extra->'shared_files'
                FROM ot.mail WHERE recipient_agent_id = $1 AND state = 'pending'
                  AND (NOT $2 OR EXISTS (SELECT 1 FROM unnest($3::bigint[]) AS o(id) WHERE sender_agent_id IS DISTINCT FROM o.id)
                       OR ($4 AND sender <> '@user'))
@@ -838,6 +838,7 @@ async fn hand_batch_in(tx: &impl GenericClient, org_id: i64, project: i64, limit
                                             "waited_from": iso(waited_from), "mail_waited_from": iso(mail_waited_from) } });
         if m.get::<_,Option<Value>>(18).is_some_and(|v|v==true) { via["one_time"]=json!(true); }
         if m.get::<_, bool>(23) { via["hub_read_claimed"] = json!(true); }
+        if let Some(files) = m.get::<_, Option<Value>>(24) { via["shared_files"] = files; }
         // The hub thread the job lies in, if any (`orginbox_jobs::insert_job` keeps it in `extra.org_inbox`; USER
         // 2026-12-03 m3bdf028e3871): `(peer, name, bound)`, bound when the job came by the thread's project binding.
         let job_thread: Option<(String, String, bool)> = m.get::<_, Option<Value>>(21).and_then(|o| {
