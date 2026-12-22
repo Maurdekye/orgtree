@@ -7288,7 +7288,7 @@
     },
     {
      "file": "apps/desktop/renderer/src/canvas/modals.tsx",
-     "component": "AgentConfig",
+     "component": "McpSwitches",
      "label": "s"
     }
    ]

@@ -55,7 +55,7 @@ existing confirmation dialogs are unchanged.
 | file editing (Write / Edit / notebooks) | **Edit files** |
 | ephemeral subagents (Task / Agent tool) | **Use helper agents** |
 | MCP servers (from your global registry); multi-sentence restart explanation | **Connected tools** — Choose tools from the shared registry; changes restart this agent. |
-| parent doesn't hold it | The superior does not have this permission/tool. |
+| parent doesn't hold it | The superior does not have this permission/tool. Turning it on gives it to the superiors too. (selectable since 4.15.0, USER 2026-12-22) |
 | org-structure visibility; prompt/cache explanation | **Visible agents** — Choose how much of the organization this agent can see. |
 | self / team / subtree / full (default) | Only this agent / Its team / Its team and all reports / Everyone |
 | permission mode — bypassPermissions is the ONLY mode… | **File and command access** — Unrestricted access removes approval prompts, including for shared skill files. |

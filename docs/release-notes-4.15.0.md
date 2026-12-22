@@ -55,3 +55,11 @@ When a provider releases a new model or version, you can add it without waiting 
 - Pictures received this way go straight into the agent's context at the start of a turn, as pictures attached in
   Orgtree do. The agent used to get only the file.
 - SVG pictures received this way show, and every received file downloads under its own name.
+
+## Tools can be granted past the superior
+
+- In an agent's settings and in a new hire's draft, you can turn on a tool, Orgtree tool group or MCP server that the
+  agent's superior doesn't have. The superiors get it too, as with folders, and Orgtree shows which ones before you save
+  or hire.
+- Saving another setting no longer passes up folders, tools or access levels that were stored on the agent without
+  having any effect.

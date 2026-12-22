@@ -39,6 +39,8 @@ Permission modes form the engine hierarchy plan < default < acceptEdits < bypass
 
 On the Claude/Codex lanes whose startup instructions describe the sensitive-path gate, writable grants alone do not clear protected components such as .git, .claude, .cargo and .vscode. A required approval can fail headlessly at a non-bypass mode. Use normal git operations for git's own internals, not manual lock-file manipulation or path respelling. This is not a universal claim about every harness's protected-path system; read the active lane's instructions.
 
+The user can grant an agent a folder, tool, tool group or MCP server its superiors lack; the superiors get it too (tools since 4.15.0). An agent can grant only what it holds.
+
 For a genuinely needed missing capability, use [request scope](../../user/tool-request-scope/SKILL.md) when that tool is available. Without its user group, ask your superior to grant the scope; do not work around the restriction. User settings are explained in `orgtree-agent-visibility-access` (orgtree-app › agent-settings), `orgtree-agent-folders-tab` (orgtree-app › agent-settings) and `orgtree-agent-tools-tab` (orgtree-app › agent-settings).
 
 ## See also
