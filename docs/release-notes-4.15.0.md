@@ -17,7 +17,8 @@ so it still arrives if one is down. The contact sees it once and the agent is wo
 ### Known limits
 
 - Messages with files go through one hub.
-- A new thread is made on one hub, so its messages go through that hub only.
+- A new thread made in Orgtree goes on every shared hub with multi-hub delivery on. Older threads, and threads the
+  contact makes in Hubchat, stay on the hub they were made on.
 - Reading a message on one device clears it on another only when the two share a hub.
 - A device that is connected only to a stopped hub misses what is sent meanwhile. A device on both hubs misses nothing.
 
