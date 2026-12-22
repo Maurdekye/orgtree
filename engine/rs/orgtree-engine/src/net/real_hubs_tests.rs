@@ -75,7 +75,9 @@ impl RealHub {
 /// Run the engine's own pass until `done`, bringing owed retries forward.
 #[nolog]
 async fn until<F: std::future::Future<Output = bool>>(w: &World, what: &str, done: impl Fn() -> F) {
-    for _ in 0..240 {
+    // a hub names a device for 90 seconds after its last answer to it, so a step that waits
+    // for one to be gone needs longer than that
+    for _ in 0..480 {
         w.c.batch_execute("UPDATE ot.net_sent_legs SET next_at=now(); UPDATE ot.net_received_holders SET next_at=now()").await.unwrap();
         super::pass(&w.engine).await.unwrap();
         if done().await {
