@@ -15,7 +15,7 @@ use tokio::process::Command;
 
 /// The schema the bundled hub brings its database to (its newest migration:
 /// `the_schema_is_the_bundled_hubs` checks it against the pinned source).
-pub const HUB_SCHEMA: i64 = 36;
+pub const HUB_SCHEMA: i64 = 37;
 /// Free space left over after the copy.
 const SPARE: u64 = 1024 * 1024 * 1024;
 
@@ -228,7 +228,7 @@ mod tests {
         refresh_script(&dir.join("none"));
         assert!(!dir.join("none").exists());
         // upgraded: nothing more to save
-        c.batch_execute("UPDATE mailhub.hub_meta SET v = '36'").await.unwrap();
+        c.batch_execute("UPDATE mailhub.hub_meta SET v = '37'").await.unwrap();
         assert!(!owed(&s).await.unwrap());
         assert_eq!(before_upgrade(&s, &dir, plenty).await.unwrap(), None);
     }
