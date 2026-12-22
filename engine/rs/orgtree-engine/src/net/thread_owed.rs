@@ -115,10 +115,14 @@ pub(super) async fn drain(engine: &Arc<Engine>, parts: &[Part]) {
 async fn pass(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
     use futures::StreamExt;
     let orgs: Vec<i64> = parts.iter().map(|p| p.org_id).collect();
-    let rows = engine
-        .db
-        .get()
-        .await?
+    let c = engine.db.get().await?;
+    // a hub removed from the organization is owed nothing; one that is only switched off still is
+    c.execute(
+        &format!("DELETE FROM ot.hub_thread_owed w WHERE w.org_id = ANY($1) AND NOT {}", listed("w")),
+        &[&orgs],
+    )
+    .await?;
+    let rows = c
         .query(
             "SELECT org_id, hub, peer, name, thread_of, op, open, decided_at, last_err FROM ot.hub_thread_owed
               WHERE next_at <= now() AND org_id = ANY($1) ORDER BY decided_at LIMIT 100",

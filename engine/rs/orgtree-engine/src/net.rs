@@ -584,6 +584,15 @@ fn set_status(engine: &Engine, org_id: i64, hub_id: &str, connected: bool, error
     }
 }
 
+/// SQL: the row's hub (`{t}.org_id`, `{t}.hub`) is in its organization's list, switched on or not.
+#[nolog]
+fn listed(t: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM ot.orgs lo, jsonb_array_elements(CASE WHEN jsonb_typeof(lo.net->'hubs')='array' THEN lo.net->'hubs' ELSE '[]' END) lh
+                  WHERE lo.id={t}.org_id AND lh->>'id'={t}.hub)"
+    )
+}
+
 /// Whether this org's connection to this hub is up.
 #[nolog]
 fn connected(engine: &Engine, org_id: i64, hub_id: &str) -> bool {

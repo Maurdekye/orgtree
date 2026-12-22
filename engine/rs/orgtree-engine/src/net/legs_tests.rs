@@ -1,6 +1,6 @@
 //! One message through several hubs, against two small hubs that record what
 //! they are asked. Same disposable database as `receiver_tests`.
-use super::cancel_recipient_tests::{setup_world, World, RECIPIENT_SLUG};
+use super::cancel_recipient_tests::{configured, setup_world, World, RECIPIENT_SLUG};
 use super::*;
 use axum::{extract::State as Ax, http::StatusCode, response::IntoResponse, routing::any, Json, Router};
 use std::sync::Mutex as StdMutex;
@@ -68,6 +68,7 @@ async fn two() -> (World, [Hub; 2]) {
     let mut w = setup_world(&hubs[0].addr).await;
     w.part.hubs.push(("h2".into(), hubs[1].addr.clone()));
     w.part.registered.insert("h2".into());
+    configured(&w, &w.part.hubs).await;
     w.engine.net.parts.store(Arc::new(vec![w.part.clone()]));
     let roster = json!([{"slug": PEER, "picture_owner": OWNER}, {"slug": RECIPIENT_SLUG, "picture_owner": receiver::owner(&w.part)}]);
     for (i, h) in hubs.iter().enumerate() {
@@ -283,6 +284,16 @@ async fn a_hub_that_is_down_gets_the_copy_for_its_device_when_it_is_back() {
     pass(&w).await;
     assert_eq!((h[0].sends().len(), h[1].sends().len()), (1, 0));
     assert_eq!(state(&w, row).await, ("sent".into(), Some("h1".into()), vec![]));
+    // the hub is removed while it is owed a copy: nothing waits for it any more
+    comes_back(&w, 1).await;
+    reach(&w, [&[1], &[2]], [false, false]);
+    goes_down(&w, 1);
+    let row = write(&w, "removed").await;
+    pass(&w).await;
+    assert_eq!(state(&w, row).await.2, vec![leg("h1", "accepted"), leg("h2", "queued")]);
+    configured(&w, &w.part.hubs[..1]).await;
+    pass(&w).await;
+    assert_eq!(state(&w, row).await.2, vec![leg("h1", "accepted"), leg("h2", "refused")]);
 }
 
 #[tokio::test]

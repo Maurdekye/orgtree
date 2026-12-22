@@ -1,6 +1,6 @@
 //! One thread on several hubs, against small hubs that keep threads as a mail
 //! hub does. Same disposable database as `receiver_tests`.
-use super::cancel_recipient_tests::{setup_world, World, RECIPIENT_SLUG};
+use super::cancel_recipient_tests::{configured, setup_world, World, RECIPIENT_SLUG};
 use super::*;
 use axum::{extract::State as Ax, http::StatusCode, response::IntoResponse, routing::any, Json, Router};
 use std::collections::HashMap;
@@ -105,6 +105,7 @@ async fn net(n: usize) -> Net {
         w.engine.net.rosters.pin().insert(a.clone(), Arc::new(vec![json!({"slug": PEER, "picture_owner": OWNER})]));
         set_status(&w.engine, w.org, &id, true, None);
     }
+    configured(&w, &w.part.hubs).await;
     w.engine.net.parts.store(Arc::new(vec![w.part.clone()]));
     Net { w, hubs }
 }
@@ -269,5 +270,37 @@ async fn a_close_no_hub_took_is_refused_and_nothing_is_kept() {
         h.lock().unwrap().codes = vec![503];
     }
     assert!(n.close("busy").await.unwrap_err().to_string().contains("was not closed"));
+    assert!(n.owed().await.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_hub_removed_from_the_organization_is_owed_nothing() {
+    let mut n = net(3).await;
+    for name in ["was-closed", "is-closed"] {
+        n.thread(name).await;
+    }
+    n.pass().await;
+    n.hubs[1].lock().unwrap().codes = vec![503];
+    assert_eq!(n.close("was-closed").await.unwrap().len(), 1);
+    n.hubs[2].lock().unwrap().codes = vec![503; 9];
+    n.thread("new").await;
+    n.pass().await;
+    assert_eq!(n.owed().await, vec![owes("h3", "make")], "the close arrived; the new thread is still to be made on the third");
+    n.up(1, false);
+    n.up(2, false);
+    n.w.part.registered = ["h1".to_string()].into();
+    n.w.engine.net.parts.store(Arc::new(vec![n.w.part.clone()]));
+    // POSITIVE CONTROL: only switched off or not connected, a hub is still owed
+    assert_eq!(n.close("new").await.unwrap().len(), 1);
+    assert_eq!(n.owed().await, vec![owes("h2", "state"), owes("h3", "make")]);
+    // both are removed
+    n.w.part.hubs.truncate(1);
+    configured(&n.w, &n.w.part.hubs).await;
+    n.w.engine.net.parts.store(Arc::new(vec![n.w.part.clone()]));
+    n.pass().await;
+    assert!(n.owed().await.is_empty());
+    assert!(n.close("is-closed").await.unwrap().is_empty(), "nobody is told that a removed hub follows later");
     assert!(n.owed().await.is_empty());
 }

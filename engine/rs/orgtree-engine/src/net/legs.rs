@@ -111,6 +111,12 @@ pub(super) async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
             &[&orgs],
         )
         .await?;
+        c.execute(
+            &format!("UPDATE ot.net_sent_legs l SET state='refused', last_err='this mail hub was removed from the organization'
+                       WHERE l.state='queued' AND l.org_id=ANY($1) AND NOT {}", listed("l")),
+            &[&orgs],
+        )
+        .await?;
         c.query(
             "SELECT l.inbox_id, l.org_id, l.hub, l.instance, l.payload, l.tries, i.peer, i.hub_thread,
                     greatest(0, extract(epoch FROM now() - i.at) * 1000)::bigint,

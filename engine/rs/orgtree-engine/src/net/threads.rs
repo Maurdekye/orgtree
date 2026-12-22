@@ -842,7 +842,8 @@ pub async fn set_state(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str
     // keeps the state it has, and the caller is told
     let held: Vec<(String, String, i64)> = {
         let c = engine.db.get().await?;
-        c.query("SELECT hub, hub_ref, rev FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3 ORDER BY hub", &[&org_id, &peer, &name])
+        // a hub removed from the organization is not asked, now or later
+        c.query(&format!("SELECT hub, hub_ref, rev FROM ot.hub_threads t WHERE org_id = $1 AND peer = $2 AND name = $3 AND {} ORDER BY hub", super::listed("t")), &[&org_id, &peer, &name])
             .await?
             .iter()
             .map(|r| (r.get(0), r.get(1), r.get(2)))
