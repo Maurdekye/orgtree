@@ -12,6 +12,8 @@
 //   4  a message written before a close and arriving after it leaves the thread closed
 //   5  threads from when both sides had one hub stay there
 //   6  C: as today, and no copies on it
+//   --lost  the apps keep a lost hub's devices: no wait after a hub is back, and
+//      a hub removed from the organization is owed nothing
 //   7  a thread bound to an agent wakes that agent alone, once; the reply is in it
 // Run: node tools/rig/rig.mjs run tools/rig/proofs/multihub-threads.mjs
 //   --hub <orgtree-mailhub.exe built with multihub> --device <e2e_device.exe> --hub-pg <HUB_TEST_PG folder>
@@ -22,8 +24,6 @@ import { Proof } from '../proof.mjs'
 import { HubWorld, person, sha256 } from '../realhubs.mjs'
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
-/** Until both apps know again who is on a hub that came back. */
-const RETURN = 15000
 let world, A, B, C
 
 export async function setup(flags) {
@@ -47,6 +47,8 @@ export default async function (rig, { flags }) {
 }
 
 async function proof(rig, p, flags) {
+  /** Apps that forget a lost hub's devices need this long to know them again. */
+  const RETURN = flags.lost ? 0 : 15000
   const q = s => String(s).replace(/'/g, "''")
   const wait = async (what, timeout, fn) => { try { return await rig.waitFor(fn, { what, timeout }) } catch (e) { p.note(e.message); return null } }
   const useHubs = async hubs => {
@@ -292,5 +294,17 @@ async function proof(rig, p, flags) {
 
   const owed = rig.sql('SELECT hub, name, kind, open, tries, last_err FROM ot.hub_thread_owed')
   p.check('at the end Orgtree owes no hub anything', owed.length === 0, owed)
+
+  if (flags.lost) {
+    await useHubs([A, C])
+    await must('rhea closes from-org', thread('close', pat, 'from-org'))
+    await must('rhea makes a thread after the removal', thread('create', pat, 'after-removal'))
+    await write('finn', rob, 'after the removal', 'late-org')
+    await sleep(15000)
+    const left = rig.sql('SELECT hub, name, kind, open FROM ot.hub_thread_owed')
+    const copies = rig.sql(`SELECT l.hub, l.state FROM ot.net_sent_legs l JOIN ot.org_inbox i ON i.id = l.inbox_id WHERE i.body = 'after the removal'`)
+    const at = { from_org: await states(pat, 'from-org'), after: await states(pat, 'after-removal') }
+    p.check('hub B removed from the organization: closing a thread and making one work on A, and nothing is owed to B', left.length === 0 && copies.length <= 1 && at.from_org.a === 'closed' && at.after.a === 'open' && at.after.b === 'none', { left, copies, at })
+  }
   return p.summary()
 }

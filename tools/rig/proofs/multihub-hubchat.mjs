@@ -20,6 +20,9 @@
 //      phone on B: Hubchat sends through both, each device shows it once
 //   8  (--priority) Pat's desk has hub B as rhea's priority hub; B stops: the
 //      message still reaches her through A, once, also after B is back
+//   9  (--lost) a device whose only hub is down, or just back, misses nothing:
+//      one message while B is down and ten from the moment it answers again,
+//      from rhea and (with --sending) from Hubchat; then 3's limit is gone
 // Files and reactions are left out.
 // Run: node tools/rig/rig.mjs run tools/rig/proofs/multihub-hubchat.mjs
 //   --hub <orgtree-mailhub.exe built with multihub> --device <e2e_device.exe> --hub-pg <HUB_TEST_PG folder>
@@ -128,6 +131,25 @@ async function proof(rig, p, flags) {
     return false
   }
 
+  /** `send` to a person with one device on A and one on B alone, around a stop of B. */
+  const lostHub = async (who, send, devices, chat) => {
+    B.stop()
+    await sleep(8000)
+    const bodies = [`NINE: ${who}, while B is down`]
+    await send(bodies[0])
+    await sleep(3000)
+    await B.start()
+    for (let i = 1; i <= 10; i++) { bodies.push(`NINE: ${who}, B just back ${i}`); await send(bodies[i]); await sleep(1000) }
+    await wait('the last of them on both devices', 120000, async () => {
+      for (const d of devices) for (const b of bodies) if ((await d.shown(chat, b)).times === 0) return null
+      return true
+    })
+    await sleep(8000)
+    const off = []
+    for (const b of bodies) for (const d of devices) { const s = await d.shown(chat, b); if (s.times !== 1 || s.alerts !== 1) off.push([b, d.name, s.times, s.alerts]) }
+    p.check(`9: from ${who}: one message while hub B is down and ten from the moment it is back: each on both devices, once, with one alert`, off.length === 0, { not_so: off })
+  }
+
   // ---- 1
   if (!p.check('1: once both devices have announced themselves, the engine sends through both hubs', await planned())) return p.summary()
   const m1 = 'ONE: from the agent through both hubs'
@@ -209,7 +231,11 @@ async function proof(rig, p, flags) {
   const all = {}
   for (const d of [desk, phone]) for (const b of [m1, m2, m3a, m3b, m3c]) all[`${d.name}: ${b.split(':')[0]} ${b.slice(-14)}`] = (await d.shown(org.address, b)).times
   p.check('3: nothing is lost or shown twice', Object.values(all).every(n => n === 1) && (await desk.shown(org.address, m3x)).times === 1, all)
-  p.note('3, known limit: the message sent while B was down, on the phone that has only B', { times: (await phone.shown(org.address, m3x)).times, legs: legs(m3x) })
+  if (flags.lost) {
+    await arrives(phone, m3x, org.address, 90000)
+    await once('9: the message sent while B was down reaches the phone, which has only B, once', [desk, phone], m3x)
+    await lostHub('rhea', body => write(pat, body), [desk, phone], org.address)
+  } else p.note('3, known limit: the message sent while B was down, on the phone that has only B', { times: (await phone.shown(org.address, m3x)).times, legs: legs(m3x) })
 
   // ---- 5
   const before = { desk: (await desk.shown(org.address, m1)).unread, phone: (await phone.shown(org.address, m1)).unread }
@@ -243,6 +269,7 @@ async function proof(rig, p, flags) {
     const back = 'SEVEN: Rob answers from his phone'
     await fromHubchat(r2, back, pat.address)
     await once('7: his answer shows once on the desk and the phone of Pat', [desk, phone], back, rob.address)
+    if (flags.lost) await lostHub('Hubchat', body => fromHubchat(desk, body, rob.address), [r1, r2], pat.address)
   }
 
   // ---- 3 again, both devices on both hubs
