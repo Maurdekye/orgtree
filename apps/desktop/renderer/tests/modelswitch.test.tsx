@@ -150,7 +150,7 @@ for (const [tier, seat, latest, older] of [
   })
 }
 
-configTest('Opus offers 5.5 as latest and saves an explicit older version',
+configTest('Opus offers 5.6 as latest and saves an explicit older version',
   async (mount) => {
     const { el, ops } = await mount({ node: { ...node('opus'), seat: 4 },
       tree: tree({ tiers: { haiku: 1, sonnet: 2, opus: 4, fable: 10 } }) })
@@ -161,7 +161,7 @@ configTest('Opus offers 5.5 as latest and saves an explicit older version',
       .find((s) => [...s.options].some((o) => o.textContent === 'opus 5.5'))!
     assert.ok(versions, 'Opus version selector is visible')
     assert.deepEqual([...versions.options].map((o) => [o.value, o.textContent]),
-      [['', 'latest (5.5)'], ['5.5', 'opus 5.5'], ['5', 'opus 5'], ['4.8', 'opus 4.8']])
+      [['', 'latest (5.6)'], ['5.6', 'opus 5.6'], ['5.5', 'opus 5.5'], ['5', 'opus 5'], ['4.8', 'opus 4.8']])
     assert.equal(versions.value, '')
     await act(async () => {
       versions.value = '5'
@@ -185,7 +185,7 @@ configTest('Opus offers 5.5 as latest and saves an explicit older version',
     assert.equal(ops.some((o) => o.op === 'switch_model'), false)
   })
 
-configTest('Sonnet offers 5.5 as latest and shows a migrated agent pinned to 5',
+configTest('Sonnet offers 5.6 as latest and shows a migrated agent pinned to 5',
   async (mount) => {
     const base = node('sonnet')
     const { el } = await mount({
@@ -196,7 +196,7 @@ configTest('Sonnet offers 5.5 as latest and shows a migrated agent pinned to 5',
       .find((s) => [...s.options].some((o) => o.textContent === 'sonnet 5.5'))!
     assert.ok(versions, 'Sonnet version selector is visible')
     assert.deepEqual([...versions.options].map((o) => [o.value, o.textContent]),
-      [['', 'latest (5.5)'], ['5.5', 'sonnet 5.5'], ['5', 'sonnet 5']])
+      [['', 'latest (5.6)'], ['5.6', 'sonnet 5.6'], ['5.5', 'sonnet 5.5'], ['5', 'sonnet 5']])
     assert.equal(versions.value, '5', 'the pin is shown, not the default')
   })
 
