@@ -19,8 +19,18 @@ pub(super) use self::bytes::read_body;
 pub(super) struct State {
     sessions: papaya::HashMap<(i64, String), Arc<Session>>,
     book: std::sync::Mutex<routes::Book>,
+    /// what each hub last offered, until a session is opened with it (`live::open`)
+    offers: papaya::HashMap<(i64, String), Arc<live::Offer>>,
     #[cfg(test)]
     history: std::sync::Mutex<HashMap<(i64, String), Arc<Session>>>,
+}
+
+#[cfg(test)]
+impl State {
+    #[nolog]
+    pub(super) fn close_for_test(&self, org: i64, hub: &str) {
+        self.sessions.pin().remove(&(org, hub.to_owned()));
+    }
 }
 
 /// How the organization shows itself on a hub that tells senders who can be reached there.

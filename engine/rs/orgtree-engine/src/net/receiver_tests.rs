@@ -920,6 +920,16 @@ async fn a_hubs_key_is_remembered_on_first_connection_and_changes_only_when_sign
     let mut ask = None;
     payload::live::attach_poll(&members, &[None], &mut ask);
     assert!(ask.is_none(), "a hub without a session is polled as before");
+    // read before the org is registered there (registering reads the hub's features), an offer waits for that
+    let mut early = w.part.clone();
+    early.registered.remove("h1");
+    w.engine.net.payload.close_for_test(w.org, "h1");
+    w.engine.net.parts.store(Arc::new(vec![early]));
+    observe(health_of(hub, &[one.wire()])).await;
+    w.engine.net.parts.store(Arc::new(vec![w.part.clone()]));
+    assert!(session().is_none());
+    payload::live::open(&w.engine, &w.part, "h1", addr).await;
+    assert!(session().is_some(), "opened with the first poll after registering");
     // an unsigned change is refused: the saved key stays and the session closes
     for bad in [vec![other.wire()], vec![one.wire(), { let mut x = other.wire(); x["previous"] = json!("1"); x["endorsement"] = json!(HubKey::b64(&[0; 64])); x }], vec![HubKey::new(9, 1).wire()]] {
         observe(health_of(hub, &bad)).await;

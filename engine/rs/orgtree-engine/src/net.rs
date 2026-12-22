@@ -1093,6 +1093,9 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
         let sent_reactions = reactions::attach_poll(&engine, &members, &addr, &mut ask, &sent, asker.refused()).await;
         // One binding per member for both cancellation news and copies,
         // captured before selecting cursors or dispatching either transport.
+        for (p, h) in &members {
+            payload::live::open(&engine, p, h, &addr).await;
+        }
         let sessions: Vec<_> = members.iter().map(|(p, h)| payload::capture(&engine, p, h, &addr)).collect();
         let epochs: Vec<_> = sessions.iter().map(|s| s.as_ref().map(|s| s.epoch)).collect();
         let sent_cancels = cancels::attach_poll(&engine, &members, &addr, &mut ask, &sent, asker.refused(), &epochs).await;

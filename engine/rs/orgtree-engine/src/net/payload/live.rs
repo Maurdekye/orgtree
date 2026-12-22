@@ -15,8 +15,16 @@ use super::*;
 /// The most one copy may hold here, whatever its hub allows.
 const CEILING: u64 = (1 << 53) - 1;
 
+/// A health answer that offers copies, and the credential it was asked with.
+pub(super) struct Offer {
+    health: Value,
+    credential: Option<[u8; 32]>,
+}
+
 /// A hub's health answer, read with `credential` on this connection. Called
-/// after its features and instance are published (`presence`).
+/// after its features and instance are published (`presence`). The answer may
+/// come before the organization is registered there (registering reads the
+/// features too), so what it offers is kept for the poller (`open`).
 #[nolog]
 pub(in crate::net) async fn observe(
     e: &Engine,
@@ -32,15 +40,29 @@ pub(in crate::net) async fn observe(
         .all(|f| health["features"].as_array().is_some_and(|l| l.iter().any(|v| v == f)));
     if !offered {
         e.net.payload.sessions.pin().remove(&slot);
+        e.net.payload.offers.pin().remove(&slot);
         return;
     }
+    e.net.payload.offers.pin().insert(slot, Arc::new(Offer { health: health.clone(), credential }));
     let part = e.net.parts.load().iter().find(|p| p.org_id == org).cloned();
-    let Some(p) = part else { return };
-    // The answer belongs to the credential it was asked with.
-    if credential != e.net.tokens.token_fingerprint(e, address) || e.net.tokens.is_held(address) {
+    if let Some(p) = part {
+        open(e, &p, hub, address).await;
+    }
+}
+
+/// Take up what the hub last offered, once the organization is registered on
+/// that very instance with the credential the offer was read with. The poller
+/// asks before each poll; an offer is taken up, or refused, once.
+#[nolog]
+pub(in crate::net) async fn open(e: &Engine, p: &Part, hub: &str, address: &str) {
+    let slot = (p.org_id, hub.to_owned());
+    let Some(offer) = e.net.payload.offers.pin().get(&slot).cloned() else { return };
+    let registered = offer.health["hub_id"].as_str().and_then(|s| uuid::Uuid::parse_str(s).ok()).is_none_or(|i| receiver::active(e, p, hub, address, i));
+    if !registered || offer.credential != e.net.tokens.token_fingerprint(e, address) || e.net.tokens.is_held(address) {
         return;
     }
-    match bind(e, &p, hub, address, health, credential).await {
+    e.net.payload.offers.pin().remove(&slot);
+    match bind(e, p, hub, address, &offer.health, offer.credential).await {
         Ok(()) => {}
         Err(error) => {
             e.net.payload.sessions.pin().remove(&slot);
