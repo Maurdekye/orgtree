@@ -130,7 +130,7 @@ test('mail hosting speaks the hub\'s own model, warns on exposure, and retains e
     // (the relay-only public listener moved to the phone-link panel, canvas/phonelink.tsx)
     await click(v.el, 'Save hosting settings')
     assert.deepEqual(writes[0], { version: 2, port: 7380, bind: '0.0.0.0',
-      name: 'office desk', retention_days: 45, public_listener: false,
+      name: 'office desk', retention_days: 45,
       max_attachment_bytes: 1073741824,
       translation: { enabled: false, default_language: 'en', model: 'claude-haiku-5-5', monthly_limit_usd: 5, translate_agents: false } })
     assert.match(v.el.textContent!, /Running at http:\/\/127\.0\.0\.1:7380/)
@@ -146,7 +146,7 @@ test('mail hosting speaks the hub\'s own model, warns on exposure, and retains e
 
 // Mail hub 2.4.0 translation (docket mail-hub-hubchat-automatic-translation-between-u,
 // USER 2026-11-01 12:15Z answers + 12:16Z "Build it"): the Hosting tab's
-// Translation group sends its settings with the others, and the API key alone
+// Translation group sends its fields with the others, its switches by themselves, and the API key alone
 // through its own route; the key never comes back.
 test('mail hosting turns translation on, keeps the key write-only, and says what this month cost', async () => {
   localStorage.clear()
@@ -202,8 +202,10 @@ test('mail hosting turns translation on, keeps the key write-only, and says what
     await type(q<HTMLInputElement>('[aria-label="Monthly translation limit (USD)"]'), '2.5')
     await inAct(async () => { q<HTMLInputElement>('[aria-label="Translate messages from agents"]').click(); await flush(2) })
     await type(key, 'sk-test-not-real')
+    assert.match(group.textContent!, /Save the Anthropic API key to start translating/, 'the switch is on already, the key is only typed')
     await click(v.el, 'Save hosting settings')
-    assert.equal(writes.length, 2, 'the settings, then the key')
+    assert.equal(writes.length, 4, 'the two switches, the settings, then the key')
+    writes.splice(0, 2)
     assert.equal(writes[0].url, '/api/desktop/hub')
     assert.deepEqual(writes[0].body.translation, { enabled: true, default_language: 'he', model: 'claude-haiku-5-5', monthly_limit_usd: 2.5, translate_agents: true })
     assert.doesNotMatch(JSON.stringify(writes[0].body), /sk-test/, 'the key never goes with the other settings')

@@ -1,4 +1,4 @@
-// "Deliver through several hubs": this computer's mail hub, on by default, saved by itself as soon as it is
+// The switches of this computer's mail hub save themselves. "Deliver through several hubs": on by default, saved by itself as soon as it is
 // flipped (user 2026-12-22 mb6f20378a410)
 // (user 2026-12-22 m63f8e2d31af7; @ticket:orgtree/multi-hub-delivery-is-on-by-default-in-orgtree-s).
 import { flush, inAct, mountView } from './harness'
@@ -15,7 +15,7 @@ const json = (v: unknown) => new Response(JSON.stringify(v), { headers: { 'Conte
 
 /** The settings page on a hub whose switch is `on`; `refuse` makes the next save of the switch fail. */
 async function page(on: boolean) {
-  const hub = { on, refuse: '', puts: [] as Record<string, unknown>[], hold: null as Promise<void> | null }
+  const hub = { on, more: {} as Record<string, unknown>, refuse: '', puts: [] as Record<string, unknown>[], hold: null as Promise<void> | null }
   ;(globalThis as unknown as Record<string, unknown>).fetch = async (input: unknown, init?: RequestInit) => {
     const url = String(input)
     if (url === '/api/desktop/hub' && init?.method === 'PUT') {
@@ -23,16 +23,18 @@ async function page(on: boolean) {
       hub.puts.push(body)
       if (hub.hold) await hub.hold
       if (hub.refuse) return new Response(JSON.stringify({ error: hub.refuse }), { status: 400, headers: { 'Content-Type': 'application/json' } })
-      if (typeof body.multihub === 'boolean') hub.on = body.multihub
+      const { multihub, ...rest } = body
+      if (typeof multihub === 'boolean') hub.on = multihub
+      hub.more = { ...hub.more, ...rest }
     }
-    if (url === '/api/desktop/hub') return json({ ...HUB, multihub: hub.on })
+    if (url === '/api/desktop/hub') return json({ ...HUB, multihub: hub.on, ...hub.more })
     if (url === '/api/desktop/hub/access') return json({ tokens: [], invites: [] })
     return json({ rows: [], recent: {} })
   }
   const view = await mountView(<HostHub active />, el => el)
   await flush()
-  const box = () => {
-    const b = view.el.querySelector<HTMLInputElement>('input[type="checkbox"][aria-label="Deliver through several hubs"]')
+  const box = (label = 'Deliver through several hubs') => {
+    const b = view.el.querySelector<HTMLInputElement>(`input[type="checkbox"][aria-label="${label}"]`)
     assert.ok(b, 'the switch is shown')
     return b
   }
@@ -88,4 +90,60 @@ test('a refused flip shows the real state and why, and keeps unsaved edits', asy
   await flush()
   assert.equal(box().checked, true)
   assert.ok(!/exited/.test(text()), 'the old error is gone')
+})
+
+test('the relay-only door saves itself, alone', async () => {
+  const { hub, box, name, rename, save, text } = await page(true)
+  const door = 'Also serve a relay-only door on port 7371'
+  await rename('half typed')
+  await inAct(() => { box(door).click() })
+  await flush()
+  assert.deepEqual(hub.puts, [{ public_listener: true }])
+  assert.equal(box(door).checked, true)
+  assert.equal(name().value, 'half typed')
+  hub.refuse = 'could not bind the door'
+  await inAct(() => { box(door).click() })
+  await flush()
+  assert.equal(box(door).checked, true, 'still on')
+  assert.match(text(), /could not bind the door/)
+  hub.refuse = ''
+  await save()
+  await flush()
+  assert.ok(!('public_listener' in hub.puts[2]))
+})
+
+test('a translation switch saves with the saved language, model and limit, not the edited ones', async () => {
+  const { hub, view, box } = await page(true)
+  const saved = { enabled: false, default_language: 'en', model: 'claude-haiku-5-5', monthly_limit_usd: 5, translate_agents: false }
+  const limit = () => view.el.querySelector<HTMLInputElement>('input[aria-label="Monthly translation limit (USD)"]')!
+  await inAct(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(limit(), '40')
+    limit().dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await inAct(() => { box('Translate messages between people').click() })
+  await flush()
+  await inAct(() => { box('Translate messages from agents').click() })
+  await flush()
+  assert.deepEqual(hub.puts, [
+    { translation: { ...saved, enabled: true } },
+    { translation: { ...saved, enabled: true, translate_agents: true } },
+  ])
+  assert.equal(limit().value, '40', 'not lost')
+  assert.equal(box('Translate messages between people').checked, true)
+  assert.equal(box('Translate messages from agents').checked, true)
+})
+
+test('requiring access tokens, on or off, keeps unsaved edits', async () => {
+  const { hub, box, name, rename } = await page(true)
+  await rename('half typed')
+  hub.more = { secure: true, status: { ...HUB.status, supports_secure_hubs: true } }
+  // the hub is read again, with its access tokens on
+  await inAct(() => { box().click() })
+  await flush()
+  assert.equal(box('Require access tokens (secure hub)').checked, true)
+  await inAct(() => { box('Require access tokens (secure hub)').click() })
+  await flush()
+  assert.deepEqual(hub.puts[1], { secure: false })
+  assert.equal(box('Require access tokens (secure hub)').checked, false)
+  assert.equal(name().value, 'half typed')
 })
