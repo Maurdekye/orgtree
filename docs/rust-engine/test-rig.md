@@ -548,6 +548,11 @@ actual `prepareFixture` with file/compiler seams mocked, including short-lived
 fresh Node imports across two generations using fictional roots: no live-folder
 access, real keeper, engine or database is needed.
 
+**A packaged engine always sees the real Windows profile** (4.14.4 hands-on, 2026-12-22): it
+asks Windows for the profile folder, so changing `HOME`, `USERPROFILE` or `APPDATA` does not
+isolate it, and it reads the signed-in accounts and shared skills. For hands-on checks of an
+engine, use a debug rig build or a container, never a packaged engine started by hand.
+
 ## Fixtures
 
 `up --fixture <name|file|none>` (default `tools/rig/fixtures/basic.json`): boss (opus) → alice
