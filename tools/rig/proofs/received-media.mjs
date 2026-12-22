@@ -2,7 +2,8 @@
 // under. A loopback fake hub serves generated files (silent recordings, a test
 // picture); the engine downloads them its real way (uploads/<org>/@org-inbox/<id>/<n>.part)
 // and the real file route answers for them. With a renderer bundle, the players are
-// opened in the agent's transcript and the org inbox. The agent's own turn gets the picture as a picture.
+// opened in the agent's transcript and its Inbox tab. (The org mailbox lists files by name only.) The agent's own turn gets the picture as a picture.
+// The org's slug is `rig`, because the rig's hub-mail route stores for an org of that name.
 // Run: node tools/rig/rig.mjs run tools/rig/proofs/received-media.mjs [--ui <bundle>] [--ffmpeg <exe>]
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -21,7 +22,7 @@ const MEDIA = {
 const VIDEO = { 'clip.mp4': ['video/mp4', '-c:v', 'libx264', '-pix_fmt', 'yuv420p'], 'clip.webm': ['video/webm', '-c:v', 'libvpx'] }
 
 export async function setup() {
-  return { fixture: { org: { name: 'Received media' }, agents: [{ name: 'rhea', tier: 'luna', grant: 4 }],
+  return { fixture: { org: { name: 'Rig' }, agents: [{ name: 'rhea', tier: 'luna', grant: 4 }],
     scenario: { default: { turns: [{ steps: [{ text: 'OK.' }] }] } } } }
 }
 
@@ -88,7 +89,7 @@ export default async function (rig, { flags }) {
       const ui = await runDesktop(rig, path.join(path.dirname(fileURLToPath(import.meta.url)), '../desktop/received-media.cjs'),
         { out: path.join(proof.dir, 'desktop'), preset: 'tall', timeout: 120000, args: { voice, media: [...Object.keys(MEDIA), ...Object.keys(VIDEO)], pictures: ['picture.png', 'drawing.svg'] } })
       proof.file('desktop-result.json', ui)
-      proof.check('the transcript and the org inbox show working players and pictures', ui.ok, ui.error ?? ui.value)
+      proof.check('the transcript and the Inbox tab show working players and pictures', ui.ok, ui.error ?? ui.value)
     }
 
     // a message that gave up its hub ID to a verified copy loses its download record; its mail still names the file

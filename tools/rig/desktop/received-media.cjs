@@ -1,8 +1,8 @@
 // The window half of tools/rig/proofs/received-media.mjs: the message with files received through a
-// mail hub, in the agent's transcript and in the org inbox. Every player must have read its recording
+// mail hub, in the agent's transcript and in its Inbox tab. Every player must have read its recording
 // (a duration, no error) and every picture must have been decoded.
 // args: { voice, media: [names], pictures: [names] }
-module.exports = async (page, { args }) => {
+module.exports = async (page, { org, args }) => {
   const look = root => page.eval(root => {
     const box = document.querySelector(root) ?? document
     return {
@@ -32,18 +32,22 @@ module.exports = async (page, { args }) => {
     return seen
   }
   const bad = seen => Object.entries(seen).filter(([, v]) => !v || v.note || v.error).map(([k]) => k)
-  await page.waitFor('.sq.orginbox', { timeout: 30000 })
-  await page.click('.sq.orginbox')
-  await page.waitFor('.mailer-list .mailrow', { timeout: 30000 })
-  await page.click('.mailer-list .mailrow')
-  const inbox = await check('.mailer-read', 'org-inbox')
-  await page.press('Escape')
-  await page.waitFor('[data-first-use-agent="rhea"]')
-  await page.rightClick('[data-first-use-agent="rhea"]')
-  await page.click({ selector: 'button.ctxmenu-item', text: 'Focus' })
-  await page.sleep(1500)
+  const desk = async () => {
+    await page.waitFor('[data-first-use-agent="rhea"]', { timeout: 30000 })
+    await page.rightClick('[data-first-use-agent="rhea"]')
+    await page.click({ selector: 'button.ctxmenu-item', text: 'Focus' })
+    await page.sleep(1500)
+  }
+  await desk()
   const transcript = await check('.msgs', 'transcript')
-  const failed = { inbox: bad(inbox), transcript: bad(transcript) }
+  // bringing cards into view scrolls the desk itself too: start afresh
+  await page.goto('/o/' + org)
+  await desk()
+  await page.click('.cc-tabs [data-tab="inbox"]')
+  await page.waitFor('.desk-tabpanel .mailrow', { timeout: 30000 })
+  await page.click('.desk-tabpanel .mailrow')
+  const inbox = await check('.desk-tabpanel', 'agent-inbox')
+  const failed = { transcript: bad(transcript), inbox: bad(inbox) }
   if (failed.inbox.length || failed.transcript.length) throw new Error('not shown: ' + JSON.stringify({ failed, inbox, transcript }))
   return { inbox, transcript }
 }
