@@ -32,7 +32,7 @@ pause, seek and volume; scrolling the card out of view, hiding the window or cha
 chat stops and releases playback. Returning does not restart it (a video reopens paused). Composer staging stays compact.
 
 A recording in an agent's transcript says **Given to the agent as sound** when its
-model heard it (Astra 6.3: M4A, MP3, WAV or Ogg, up to 5 MiB and 10 minutes), or
+model heard it (Astra 6.3 and Gemini models: M4A, MP3, WAV or Ogg, up to 5 MiB and 10 minutes), or
 **Given to the agent as a file, not as sound** when such a model couldn't be given
 this one. Without either, the model can't hear and got the file. Orgtree makes no
 transcripts.

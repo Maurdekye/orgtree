@@ -139,10 +139,13 @@ Scrolling the card out of view, hiding the window or changing chats stops
 playback and releases the file; the video reopens, paused, when you return.
 Images keep their inline picture and click-to-view behavior.
 
-An agent on Astra 6.3 is given a voice note or other recording as sound: M4A, MP3, WAV or Ogg, up to 5 MB and 10
+An agent on Astra 6.3 or a Gemini model is given a voice note or other recording as sound: M4A, MP3, WAV or Ogg, up to 5 MB and 10
 minutes. In its transcript the player says **Given to the agent as sound**. A longer or larger one stays a file. Other
 models can't hear recordings through Orgtree; the agent gets the file and is told that it is a recording. Orgtree makes
 no transcripts itself.
+
+This also counts for a recording or picture that one agent attaches to mail for another, when the recipient may read
+the file itself. The mail still names the file's path.
 
 Playback supports MP4/WebM video and MP3/WAV/Ogg/M4A/AAC/FLAC audio where Chromium
 supports the codec, up to 256 MiB per file. Larger, unsupported or unavailable
