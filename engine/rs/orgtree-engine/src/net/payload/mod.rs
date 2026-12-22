@@ -133,6 +133,12 @@ impl Session {
     }
 }
 
+/// The owner a hub's roster gives this address; None when it lists none, or two.
+#[nolog]
+pub(super) fn owner_at(e: &Engine, address: &str, slug: &str) -> Option<String> {
+    e.net.rosters.pin().get(address).and_then(|r| envelope::owner(r, slug).ok().map(str::to_owned))
+}
+
 #[nolog]
 pub(super) fn capture(e: &Engine, p: &Part, hub: &str, address: &str) -> Option<Arc<Session>> {
     let session = e.net.payload.sessions.pin().get(&(p.org_id, hub.to_owned())).cloned()?;

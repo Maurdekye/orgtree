@@ -75,6 +75,21 @@ exactly as before.
   same request, for up to seven days. When every leg has its outcome, each hub
   that has the message gets the full list of receipts. If every hub refuses the
   copies, the message goes once more through one hub under the same ID.
+- **A hub that is down** (`net/payload/routes.rs`, migration 0113). Losing a
+  connection says nothing about who is on that hub. What it last said counts for
+  24 hours, and for 5 minutes after its first answer when it is back, because a
+  restarted hub knows nobody until each device asks it again. A device only that
+  hub reached gets its copy when the hub is back (`net_sent_legs.owed`); the
+  message is sent with the first hub that is there. While every hub is
+  away, a message waits, and then up to 30 seconds more until the first one that
+  is back is known again: sent sooner, it could go through that hub alone. The
+  rules are in the shared crate (`orgtree_mailhub_routing::sender`), the same as
+  Hubchat's. In memory only: after a restart of the app, a hub that is down has no
+  known devices until it is back. [decided: @coordinator-opus 2026-12-22
+  mf71c73b42e98, mfcdee94036de]
+- **Threads** made here are put on every shared multi-hub hub, and a close or
+  reopen is repeated on a hub that was down (`net/thread_owed.rs`, migration
+  0112; [hub-threads.md](../rust-engine/hub-threads.md) section 17).
 - **Several hubs are not used** when a message has files, when the contact is
   somebody else on one of the hubs, when an older app that may show a message
   twice is reachable on more than one of them, or when the hubs have not said

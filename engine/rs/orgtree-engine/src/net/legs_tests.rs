@@ -1,6 +1,6 @@
 //! One message through several hubs, against two small hubs that record what
 //! they are asked. Same disposable database as `receiver_tests`.
-use super::cancel_recipient_tests::{setup_world, World, RECIPIENT_SLUG};
+use super::cancel_recipient_tests::{configured, setup_world, World, RECIPIENT_SLUG};
 use super::*;
 use axum::{extract::State as Ax, http::StatusCode, response::IntoResponse, routing::any, Json, Router};
 use std::sync::Mutex as StdMutex;
@@ -68,6 +68,7 @@ async fn two() -> (World, [Hub; 2]) {
     let mut w = setup_world(&hubs[0].addr).await;
     w.part.hubs.push(("h2".into(), hubs[1].addr.clone()));
     w.part.registered.insert("h2".into());
+    configured(&w, &w.part.hubs).await;
     w.engine.net.parts.store(Arc::new(vec![w.part.clone()]));
     let roster = json!([{"slug": PEER, "picture_owner": OWNER}, {"slug": RECIPIENT_SLUG, "picture_owner": receiver::owner(&w.part)}]);
     for (i, h) in hubs.iter().enumerate() {
@@ -212,8 +213,11 @@ async fn a_leg_that_fails_is_repeated_alone_and_a_message_all_hubs_refuse_goes_t
     reach(&w, [&[1, 2], &[]], [false, false]);
     w.c.execute("UPDATE ot.net_sent_legs SET next_at=now()", &[]).await.unwrap();
     pass(&w).await;
-    let sent = h[1].sends();
+    let mut sent = h[1].sends();
     assert_eq!(sent.len(), 2);
+    // only how long ago it was written differs, and grows
+    let ages: Vec<i64> = sent.iter_mut().map(|m| m["copy"].as_object_mut().unwrap().remove("age_ms").unwrap().as_i64().unwrap()).collect();
+    assert!(ages[0] >= 0 && ages[1] >= ages[0], "{ages:?}");
     assert_eq!(sent[0], sent[1], "the very same request again");
     assert_eq!(h[0].sends().len(), 1, "the hub that has it is not asked again");
     assert_eq!(state(&w, row).await.2, vec![leg("h1", "accepted"), leg("h2", "accepted")]);
@@ -230,4 +234,92 @@ async fn a_leg_that_fails_is_repeated_alone_and_a_message_all_hubs_refuse_goes_t
     assert_eq!((a.len(), b.len()), (2, 1));
     assert!(a[1].get("copy").is_none() && a[1]["id"] == a[0]["id"]);
     assert_eq!(state(&w, row).await.0, "sent");
+}
+
+// ---------------------------------------------------------------- a hub that is down
+
+#[nolog]
+fn goes_down(w: &World, i: usize) {
+    set_status(&w.engine, w.org, &w.part.hubs[i].0, false, Some("unreachable".into()));
+}
+
+/// Connected; who the hub is comes with its health answer.
+#[nolog]
+async fn comes_back(w: &World, i: usize) {
+    let (id, addr) = &w.part.hubs[i];
+    set_status(&w.engine, w.org, id, true, None);
+    presence::hub_features_known(&w.engine, w.org, id, addr).await.unwrap();
+    assert!(payload::capture(&w.engine, &w.part, id, addr).is_some());
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_hub_that_is_down_gets_the_copy_for_its_device_when_it_is_back() {
+    let (w, h) = two().await;
+    reach(&w, [&[1], &[2]], [false, false]);
+    goes_down(&w, 1);
+    let row = write(&w, "while it is down").await;
+    pass(&w).await;
+    assert_eq!((h[0].sends().len(), h[1].sends().len()), (1, 0));
+    assert_eq!(state(&w, row).await, ("sent".into(), Some("h1".into()), vec![leg("h1", "accepted"), leg("h2", "queued")]), "sent, and the other still owed");
+    let first = h[0].sends()[0].clone();
+    assert_eq!(first["copy"]["intended_legs"], 2);
+    comes_back(&w, 1).await;
+    pass(&w).await;
+    assert_eq!(h[1].sends().len(), 1);
+    assert_eq!((&h[1].sends()[0]["id"], &h[1].sends()[0]["copy"]["content_digest"]), (&first["id"], &first["copy"]["content_digest"]));
+    assert_eq!(state(&w, row).await.2, vec![leg("h1", "accepted"), leg("h2", "accepted")]);
+    // just back: the hub knows nobody until each device asks it again
+    h.iter().for_each(Hub::clear);
+    reach(&w, [&[1], &[]], [false, false]);
+    write(&w, "the moment it is back").await;
+    pass(&w).await;
+    assert_eq!((h[0].sends().len(), h[1].sends().len()), (1, 1));
+    // POSITIVE CONTROL: a device both reach needs no second hub, down or not
+    h.iter().for_each(Hub::clear);
+    reach(&w, [&[1, 2], &[2]], [false, false]);
+    goes_down(&w, 1);
+    let row = write(&w, "reached here").await;
+    pass(&w).await;
+    assert_eq!((h[0].sends().len(), h[1].sends().len()), (1, 0));
+    assert_eq!(state(&w, row).await, ("sent".into(), Some("h1".into()), vec![]));
+    // the hub is removed while it is owed a copy: nothing waits for it any more
+    comes_back(&w, 1).await;
+    reach(&w, [&[1], &[2]], [false, false]);
+    goes_down(&w, 1);
+    let row = write(&w, "removed").await;
+    pass(&w).await;
+    assert_eq!(state(&w, row).await.2, vec![leg("h1", "accepted"), leg("h2", "queued")]);
+    configured(&w, &w.part.hubs[..1]).await;
+    pass(&w).await;
+    assert_eq!(state(&w, row).await.2, vec![leg("h1", "accepted"), leg("h2", "refused")]);
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn after_an_outage_of_our_own_nothing_leaves_before_the_first_hub_is_known_again() {
+    let (w, h) = two().await;
+    reach(&w, [&[1], &[2]], [false, false]);
+    goes_down(&w, 0);
+    goes_down(&w, 1);
+    let row = write(&w, "offline").await;
+    pass(&w).await;
+    assert_eq!(state(&w, row).await.0, "queued");
+    assert!(h.iter().all(|h| h.sends().is_empty()), "nothing is tried on a hub that may be back at any moment");
+    set_status(&w.engine, w.org, "h1", true, None);
+    pass(&w).await;
+    assert!(h[0].sends().is_empty(), "connected, but nobody knows yet which hub it is");
+    comes_back(&w, 0).await;
+    pass(&w).await;
+    assert_eq!(state(&w, row).await, ("sent".into(), Some("h1".into()), vec![leg("h1", "accepted"), leg("h2", "queued")]));
+    // the hub that is there refuses the copy: an ordinary message, which doesn't wait for the other
+    h.iter().for_each(Hub::clear);
+    *h[0].codes.lock().unwrap() = vec![422];
+    let row = write(&w, "refused").await;
+    pass(&w).await;
+    pass(&w).await;
+    assert_eq!(state(&w, row).await.0, "sent");
+    assert!(h[0].sends()[1].get("copy").is_none());
 }

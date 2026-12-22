@@ -903,6 +903,13 @@ pub(crate) struct World {
     pub(crate) front_rx: tokio::sync::mpsc::UnboundedReceiver<crate::runtime::Envelope>,
 }
 
+/// The organization's own list of hubs.
+#[nolog]
+pub(crate) async fn configured(w: &World, hubs: &[(String, String)]) {
+    let list: Vec<Value> = hubs.iter().map(|(id, address)| json!({"id": id, "address": address, "enabled": true})).collect();
+    w.c.execute("UPDATE ot.orgs SET net=jsonb_set(net,'{hubs}',$2) WHERE id=$1", &[&w.org, &json!(list)]).await.unwrap();
+}
+
 #[nolog]
 pub(crate) async fn setup_world(hub_addr: &str) -> World {
     let url = std::env::var("ORGTREE_ORGINBOX_TEST_URL").expect("explicit synthetic fixture URL");

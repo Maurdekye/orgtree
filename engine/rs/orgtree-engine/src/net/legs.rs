@@ -2,7 +2,7 @@
 //! chooses the hubs; each gets the same message under the same ID with its own
 //! signed-copy request, kept in `ot.net_sent_legs` before anything is sent.
 //! The message counts as sent when the first hub accepts it; the other legs go
-//! on by themselves. Text only: a message with files goes through one hub.
+//! on by themselves, also to a hub that was down and comes back within seven days. Text only: a message with files goes through one hub.
 use super::*;
 use orgtree_mailhub_routing::wire::{sha256, Content};
 use payload::routes::Leg;
@@ -69,8 +69,8 @@ pub(super) async fn queue(
     }
     for (rank, (leg, body)) in legs.iter().zip(&bodies).enumerate() {
         tx.execute(
-            "INSERT INTO ot.net_sent_legs (inbox_id,org_id,hub,instance,rank,payload) VALUES ($1,$2,$3,$4,$5,$6)",
-            &[&row, &org, &leg.hub, &leg.instance, &(rank as i32), body],
+            "INSERT INTO ot.net_sent_legs (inbox_id,org_id,hub,instance,rank,payload,owed) VALUES ($1,$2,$3,$4,$5,$6,$7)",
+            &[&row, &org, &leg.hub, &leg.instance, &(rank as i32), body, &leg.owed],
         )
         .await?;
     }
@@ -87,6 +87,9 @@ struct Due {
     tries: i32,
     peer: String,
     thread: Option<String>,
+    age_ms: i64,
+    /// the message's other hubs, when this one was down and has not been asked yet
+    others: Option<Vec<String>>,
 }
 
 enum Outcome {
@@ -108,8 +111,16 @@ pub(super) async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
             &[&orgs],
         )
         .await?;
+        c.execute(
+            &format!("UPDATE ot.net_sent_legs l SET state='refused', last_err='this mail hub was removed from the organization'
+                       WHERE l.state='queued' AND l.org_id=ANY($1) AND NOT {}", listed("l")),
+            &[&orgs],
+        )
+        .await?;
         c.query(
-            "SELECT l.inbox_id, l.org_id, l.hub, l.instance, l.payload, l.tries, i.peer, i.hub_thread
+            "SELECT l.inbox_id, l.org_id, l.hub, l.instance, l.payload, l.tries, i.peer, i.hub_thread,
+                    greatest(0, extract(epoch FROM now() - i.at) * 1000)::bigint,
+                    CASE WHEN l.owed AND l.tries=0 THEN ARRAY(SELECT o.hub FROM ot.net_sent_legs o WHERE o.inbox_id=l.inbox_id AND o.hub<>l.hub) END
                FROM ot.net_sent_legs l JOIN ot.org_inbox i ON i.id=l.inbox_id
               WHERE l.state='queued' AND l.next_at<=now() AND l.org_id=ANY($1) ORDER BY l.inbox_id, l.rank LIMIT 100",
             &[&orgs],
@@ -124,7 +135,7 @@ pub(super) async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
                 && !backed_off(engine, &address)
                 && engine.net.tokens.hold_for(&address).is_none();
             let peer = r.get::<_, String>(6).trim_start_matches("@net:").to_string();
-            ready.then(|| Due { row: r.get(0), hub, address, part, payload: r.get(4), tries: r.get(5), peer, thread: r.get(7) })
+            ready.then(|| Due { row: r.get(0), hub, address, part, payload: r.get(4), tries: r.get(5), peer, thread: r.get(7), age_ms: r.get(8), others: r.get(9) })
         })
         .collect()
     };
@@ -139,13 +150,42 @@ pub(super) async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
     settle(engine, parts).await
 }
 
+/// The hub was down when the message was written, so which browsers it alerts is settled
+/// now, before it is first asked: those no other hub of the message knows.
+#[nolog]
+async fn alerts(engine: &Engine, d: &Due, body: &mut Value) -> Result<()> {
+    let Some(others) = &d.others else { return Ok(()) };
+    let others: Vec<&str> = others.iter().map(String::as_str).collect();
+    let owner = |k: &str| d.payload["copy"][k].as_str().unwrap_or_default();
+    let Some(push) = payload::routes::late_push(engine, &d.part, &d.hub, &others, owner("from_owner"), owner("to_owner")) else { return Ok(()) };
+    let push = json!(push);
+    // a later try repeats the same request
+    engine
+        .db
+        .get()
+        .await?
+        .execute(
+            "UPDATE ot.net_sent_legs SET payload=jsonb_set(payload,'{copy,push_selectors}',$3) WHERE inbox_id=$1 AND hub=$2 AND state='queued'",
+            &[&d.row, &d.hub, &push],
+        )
+        .await?;
+    body["copy"]["push_selectors"] = push;
+    Ok(())
+}
+
 #[nolog]
 async fn send(engine: &Arc<Engine>, d: &Due) -> Outcome {
+    // said anew at each attempt: a copy written before the thread was closed doesn't reopen it
+    let mut body = d.payload.clone();
+    body["copy"]["age_ms"] = json!(d.age_ms);
+    if let Err(e) = alerts(engine, d, &mut body).await {
+        return Outcome::Later(crate::util::gist(&format!("{e:#}"), 200));
+    }
     let url = if d.thread.is_some() { "threads/send" } else { "send" };
     let res = request(
         engine,
         &[d.part.org_id],
-        HTTP.post(format!("{}/api/{url}", d.address)).timeout(Duration::from_secs(30)).header("X-Org-Auth", d.part.auth()).json(&d.payload),
+        HTTP.post(format!("{}/api/{url}", d.address)).timeout(Duration::from_secs(30)).header("X-Org-Auth", d.part.auth()).json(&body),
     )
     .await;
     let resp = match res {
@@ -224,6 +264,13 @@ async fn record(engine: &Arc<Engine>, d: &Due, outcome: Outcome) -> Result<()> {
             let c = engine.db.get().await?;
             c.execute("UPDATE ot.net_sent_legs SET state='refused', last_err=$3 WHERE inbox_id=$1 AND hub=$2 AND state='queued'", &[&d.row, &d.hub, &crate::util::gist(&why, 200)])
                 .await?;
+            // no hub that is there took it: it goes as an ordinary message, and doesn't wait for one that is down
+            c.execute(
+                "UPDATE ot.net_sent_legs l SET state='refused', last_err='the message went as an ordinary one' WHERE l.inbox_id=$1 AND l.state='queued' AND l.owed AND l.tries=0
+                    AND NOT EXISTS (SELECT 1 FROM ot.net_sent_legs o WHERE o.inbox_id=l.inbox_id AND (o.state='accepted' OR (o.state='queued' AND NOT (o.owed AND o.tries=0))))",
+                &[&d.row],
+            )
+            .await?;
             let left: i64 = c.query_one("SELECT count(*) FROM ot.net_sent_legs WHERE inbox_id=$1 AND state<>'refused'", &[&d.row]).await?.get(0);
             drop(c);
             if left == 0 && why == "blocked" {

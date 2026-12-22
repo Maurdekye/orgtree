@@ -461,3 +461,31 @@ while the old hub is down), Orgtree follows automatically with no new UI:
   resolve `open` across hubs by the latest clock-offset-normalized `state_at` (`open` wins exact ties; rows without
   `state_at` stay open while any hub says so), so closing a thread on Hub B while Hub A is offline converges cleanly
   to closed.
+
+## 17. One thread on several mail hubs (2026-12-22)
+
+[decided: @coordinator-opus 2026-12-22 m6f14d9278975; docket threads-on-several-mail-hubs. Copying threads that
+already existed is the user's open question and is not built.]
+
+What the organization owes a hub about a thread is a row in `ot.hub_thread_owed` (migration 0112), done by
+`net/thread_owed.rs` in each network pass, before the mail, for at most 5 seconds. A row names the thread by its
+`thread_of`, so a later thread of the same name is never meant.
+
+- **A new thread** (`kind = 'make'`). When the thread tool or the desktop makes a thread, it is made on the usual hub
+  as before. Every other hub of the organization then owes a copy, made under one stable operation id. It is made when
+  the hub can be reached, has `threads` and `message_copies_v1`, and lists the same verified contact (the owner token,
+  never the name alone). The shared rule is `orgtree_mailhub_routing::threads::need`. A hub that lacks one of these, or
+  refuses, is not asked again. A thread the contact makes is not copied by this organization.
+- **A closed thread is not copied**: a new copy is open and would reopen it. The row waits until it is open. If it is
+  closed while the copy is being made, the copy is closed too.
+- **A close or reopen** (`kind = 'state'`) that at least one hub took is repeated on the hubs that could not be
+  reached. It is dropped when any hub's copy was changed the other way after the decision (each hub's `state_at` on
+  this machine's clock), and replaced by the next decision. Every such call says how long ago it was decided (`age_ms`),
+  so a Mail hub 2.12.0 dates the change by the decision, not by when it heard of it, and refuses it when something newer
+  happened there. A copy of a thread is made with the age of the thread's state in the same way. When no hub took it, it is refused and nothing is kept.
+- **A removed copy is not made again**, and nothing is moved.
+- **Pictures.** A copy gets the thread's picture when it is made, once. If that fails, that hub's copy has no picture.
+- **Late mail.** Each copy of a message says how long ago it was written (`copy.age_ms`, `net/legs.rs`), so a copy
+  written before the close doesn't reopen the thread (Mail hub `docs/multi-hub-v1.md`). Older hubs ignore it.
+
+[source: the files named above; tests `net/thread_owed_tests.rs`]
