@@ -24,8 +24,8 @@ it still arrives if one is down. The contact sees it once and the agent is woken
 
 ### Known limits
 
-- New threads go on every shared hub that has this on; for threads a contact makes, that needs Hubchat 1.10.0. Threads
-  you already had stay on the hub they were made on.
+- New threads go on every shared hub that has this on. A thread you already had goes on the others when somebody in the
+  organization next writes in it; its older messages stay on the hub they are on.
 - A message with files waits for its hub if that hub is running but doesn't answer.
 - Reading a message on one device clears it on another only when the two share a hub.
 - A device whose only hub is down gets what was sent meanwhile when that hub is back, for up to seven days. If Orgtree

@@ -284,7 +284,7 @@ Use the built-in hub when one PC is a suitable host. **App settings > Mail hub >
 
 For now:
 
-- Threads that already existed stay on the hub they were made on, and so do their messages.
+- A thread that already existed goes on the other shared hubs when somebody in the organization next writes in it. Its older messages stay on the hub they are on.
 - Reading a message on one device clears it on another only when both are on the same hub.
 - A device connected only to a stopped hub gets what was sent meanwhile when that hub is back, for up to seven days.
 - Orgtree remembers a hub's signing key when it first connects. If a hub's key changes without the old key's approval, for example after its database was made anew under the same identity, Orgtree keeps the old key and uses that hub on its own. Removing the hub and adding it again accepts the new key.
