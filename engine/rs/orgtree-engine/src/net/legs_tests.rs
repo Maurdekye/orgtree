@@ -212,8 +212,11 @@ async fn a_leg_that_fails_is_repeated_alone_and_a_message_all_hubs_refuse_goes_t
     reach(&w, [&[1, 2], &[]], [false, false]);
     w.c.execute("UPDATE ot.net_sent_legs SET next_at=now()", &[]).await.unwrap();
     pass(&w).await;
-    let sent = h[1].sends();
+    let mut sent = h[1].sends();
     assert_eq!(sent.len(), 2);
+    // only how long ago it was written differs, and grows
+    let ages: Vec<i64> = sent.iter_mut().map(|m| m["copy"].as_object_mut().unwrap().remove("age_ms").unwrap().as_i64().unwrap()).collect();
+    assert!(ages[0] >= 0 && ages[1] >= ages[0], "{ages:?}");
     assert_eq!(sent[0], sent[1], "the very same request again");
     assert_eq!(h[0].sends().len(), 1, "the hub that has it is not asked again");
     assert_eq!(state(&w, row).await.2, vec![leg("h1", "accepted"), leg("h2", "accepted")]);

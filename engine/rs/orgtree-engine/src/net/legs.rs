@@ -87,6 +87,7 @@ struct Due {
     tries: i32,
     peer: String,
     thread: Option<String>,
+    age_ms: i64,
 }
 
 enum Outcome {
@@ -109,7 +110,8 @@ pub(super) async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
         )
         .await?;
         c.query(
-            "SELECT l.inbox_id, l.org_id, l.hub, l.instance, l.payload, l.tries, i.peer, i.hub_thread
+            "SELECT l.inbox_id, l.org_id, l.hub, l.instance, l.payload, l.tries, i.peer, i.hub_thread,
+                    greatest(0, extract(epoch FROM now() - i.at) * 1000)::bigint
                FROM ot.net_sent_legs l JOIN ot.org_inbox i ON i.id=l.inbox_id
               WHERE l.state='queued' AND l.next_at<=now() AND l.org_id=ANY($1) ORDER BY l.inbox_id, l.rank LIMIT 100",
             &[&orgs],
@@ -124,7 +126,7 @@ pub(super) async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
                 && !backed_off(engine, &address)
                 && engine.net.tokens.hold_for(&address).is_none();
             let peer = r.get::<_, String>(6).trim_start_matches("@net:").to_string();
-            ready.then(|| Due { row: r.get(0), hub, address, part, payload: r.get(4), tries: r.get(5), peer, thread: r.get(7) })
+            ready.then(|| Due { row: r.get(0), hub, address, part, payload: r.get(4), tries: r.get(5), peer, thread: r.get(7), age_ms: r.get(8) })
         })
         .collect()
     };
@@ -141,11 +143,14 @@ pub(super) async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
 
 #[nolog]
 async fn send(engine: &Arc<Engine>, d: &Due) -> Outcome {
+    // said anew at each attempt: a copy written before the thread was closed doesn't reopen it
+    let mut body = d.payload.clone();
+    body["copy"]["age_ms"] = json!(d.age_ms);
     let url = if d.thread.is_some() { "threads/send" } else { "send" };
     let res = request(
         engine,
         &[d.part.org_id],
-        HTTP.post(format!("{}/api/{url}", d.address)).timeout(Duration::from_secs(30)).header("X-Org-Auth", d.part.auth()).json(&d.payload),
+        HTTP.post(format!("{}/api/{url}", d.address)).timeout(Duration::from_secs(30)).header("X-Org-Auth", d.part.auth()).json(&body),
     )
     .await;
     let resp = match res {
