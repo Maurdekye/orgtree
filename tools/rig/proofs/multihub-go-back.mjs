@@ -9,11 +9,15 @@
 //   back     the older engine starts on the upgraded data; its hub refuses the
 //            newer database; restore-mail-hub.ps1 puts the copy back; after a
 //            restart the older hub runs and mail flows both ways
-//   again    the newer Orgtree once more: a second copy, and mail flows
+//   again    the newer Orgtree once more: a second copy, the hub's signing key is
+//            the one it had before going back, and mail flows
+//   no key   going back when the key cannot be kept: the mail is put back all the
+//            same and the script says so; the hub then makes a new key
 // Run: node tools/rig/rig.mjs run tools/rig/proofs/multihub-go-back.mjs --engine <older debug orgtree-engine.exe>
 //   --from <older orgtree-mailhub.exe> --to <newer orgtree-mailhub.exe> [--to-engine <newer debug engine>]
 
 import { spawnSync } from 'node:child_process'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -48,6 +52,7 @@ export default async function (rig, { flags }) {
   const healthy = () => rig.waitFor(async () => { const h = await hosting(); return h.status?.healthy ? h : null }, { what: 'the hosted hub to be healthy', timeout: 120000 })
   const failed = () => rig.waitFor(async () => { const h = await hosting(); return !h.status?.running && h.error && !/^saving a copy/.test(h.error) ? h : null }, { what: 'the hub to give up', timeout: 120000 })
   const features = async () => (await (await fetch(rig.hubUrl + '/healthz', { signal: AbortSignal.timeout(10000) })).json()).features ?? []
+  const keys = async () => JSON.stringify((await (await fetch(rig.hubUrl + '/healthz', { signal: AbortSignal.timeout(10000) })).json()).route_keys ?? null)
   const backups = path.join(rig.data, 'mailhub-backups')
   const copies = () => { try { return fs.readdirSync(backups).filter(f => f.endsWith('.dump')) } catch { return [] } }
 
@@ -115,6 +120,8 @@ export default async function (rig, { flags }) {
   p.check('the switch turns it on again', on.status?.multihub === true, on.failed)
   await joined()
   await mail('after the update, switch on')
+  const key = await keys()
+  p.check('the hub has a signing key', key.includes('public_key'), key)
 
   // --------------------------------------------------------------- back
   await rig.restart(OLD)
@@ -125,6 +132,7 @@ export default async function (rig, { flags }) {
   p.file('restore-output.txt', script.stdout + script.stderr)
   p.check('restore-mail-hub.ps1 puts the copy back: the older schema and every message sent before the update', script.status === 0 && schema() === old && JSON.stringify(msgs()) === JSON.stringify(sent0),
     { exit: script.status, said: script.stdout.trim(), schema: schema(), messages: msgs().length })
+  p.check('the script says the signing key is kept, and leaves no file of it behind', /signing key is kept/.test(script.stdout) && !fs.readdirSync(backups).some(f => /key/.test(f)), fs.readdirSync(backups))
   await rig.restart()
   await healthy(); await joined()
   p.check('after a restart the older hub is healthy and both organizations keep their addresses', schema() === old && JSON.stringify([netSlug(A), netSlug(B)]) === JSON.stringify(names), names)
@@ -137,7 +145,18 @@ export default async function (rig, { flags }) {
   await rig.restart(NEW)
   await healthy(); await joined()
   p.check('the newer Orgtree again: a second copy is saved and the first is kept', schema() > old && copies().length === 2, copies())
+  p.check("the hub's signing key is the one from before going back", await keys() === key, { before: key, after: await keys() })
   await mail('updated again')
+
+  // ------------------------------------------------------------- no key
+  await rig.restart(OLD)
+  await failed()
+  const kept = schema()
+  hubSql(`UPDATE mailhub.hub_meta SET v = to_jsonb('${crypto.randomUUID()}'::text) WHERE k = 'hub_id'`)
+  const other = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(backups, 'restore-mail-hub.ps1'), '-Yes'],
+    { encoding: 'utf8', windowsHide: true, timeout: 300000, env: cleanEnv() })
+  p.check('a key of another hub identity is not taken: the mail is put back and the script says the key is not kept',
+    kept > old && other.status === 0 && schema() === old && /signing key could not be kept/.test(other.stdout), { exit: other.status, said: other.stdout.trim() })
 
   p.keep(rig, { agents: ['boss', 'zoe'], grep: /mail hub|network|hub/i })
   return p.summary()

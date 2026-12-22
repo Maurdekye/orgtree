@@ -141,6 +141,10 @@ async fn tool(s: &Source<'_>, name: &str, args: impl FnOnce(&mut Command)) -> Re
     Ok(())
 }
 
+/// Nothing yet: the script stays as it was written.
+#[logged]
+pub fn refresh_script(_dir: &Path) {}
+
 /// Puts a saved copy back. Beside the copies, so it is there when an earlier
 /// Orgtree is installed again. It needs that Orgtree running (its PostgreSQL),
 /// keeps the newer database under another name, and changes nothing until the
@@ -208,6 +212,13 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
         let two = before_upgrade(&s, &dir, plenty).await.unwrap().unwrap();
         assert!(two != one && one.is_file());
+        // a script from an earlier version is replaced, and none is made where there are no copies
+        let script = dir.join("restore-mail-hub.ps1");
+        std::fs::write(&script, "older").unwrap();
+        refresh_script(&dir);
+        assert_eq!(std::fs::read_to_string(&script).unwrap(), RESTORE);
+        refresh_script(&dir.join("none"));
+        assert!(!dir.join("none").exists());
         // upgraded: nothing more to save
         c.batch_execute("UPDATE mailhub.hub_meta SET v = '36'").await.unwrap();
         assert!(!owed(&s).await.unwrap());
