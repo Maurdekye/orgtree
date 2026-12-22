@@ -698,7 +698,7 @@ impl Content {
         let row = self.handle.block_on(client.query_one("SELECT tier, account, extra, generation FROM ot.agents WHERE id = $1", &[&self.ids[at]]))?;
         let (tier, account, extra, generation): (String, Option<String>, Value, i32) = (row.get(0), row.get(1), row.get(2), row.get(3));
         // only onto the harness that wrote it
-        if super::sessions::harness_of(&tier, &extra) != session.harness {
+        if super::sessions::harness_of_in(&self.engine.catalog, &tier, &extra) != session.harness {
             return Ok(false);
         }
         // a new id, except in a store that is the agent's own (`sessions::keeps_id`)
@@ -723,7 +723,7 @@ impl Content {
         // as the actor records a session it has just learned (`runtime::actor`, "a new session"): the
         // id, and the provider it belongs to. A Codex thread is resumed only when that provider is
         // the seat's own, so a session without it would never be gone on with.
-        let provider = crate::providers::catalog::provider_of(&tier).to_string();
+        let provider = self.engine.catalog.provider_of(&tier).to_string();
         let taken = self.handle.block_on(client.execute(
             // `ported.carried_session`: this session was placed by an import and has not been gone on with here yet.
             // The actor reads it when the CLI cannot open the session, and takes it away at the first start.

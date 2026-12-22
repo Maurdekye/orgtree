@@ -168,11 +168,11 @@ async fn thaw_for_fresh_usage(
         if frozen_at >= observed {
             continue;
         }
-        if !crate::usage::fresh_reading_has_room(provider, &tier, value) {
+        if !crate::usage::fresh_reading_has_room_in(&engine.catalog, provider, &tier, value) {
             continue;
         }
         if let Some(acct_id) = account.as_deref() {
-            if view.get(acct_id).is_some_and(|a| a.limited_for(&tier, now).is_some()) {
+            if view.get(acct_id).is_some_and(|a| a.limited_for_in(&engine.catalog, &tier, now).is_some()) {
                 continue;
             }
         }
@@ -290,7 +290,7 @@ pub async fn success(engine: &Engine, account: &str, provider: &str, tier: &str,
     let result: anyhow::Result<u64> = async {
         let client = engine.db.get().await?;
         let legacy_pool = match provider {
-            "google" => format!("agy:{}", crate::providers::catalog::antigravity_pool(tier)),
+            "google" => format!("agy:{}", engine.catalog.antigravity_pool(tier)),
             // a Muse tier's own pool only: another model's limit stays marked
             "muse" => crate::providers::catalog::muse_pool(tier),
             "openai" => "openai-plan".into(), "claude" => "pooled".into(), _ => "default".into()

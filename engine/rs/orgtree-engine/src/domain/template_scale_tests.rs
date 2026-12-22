@@ -22,7 +22,7 @@ fn nested_wire_has_no_node_or_depth_ceiling_and_drops_on_a_small_stack() {
     std::thread::Builder::new().stack_size(256*1024).spawn(|| {
         for (count,depth,near_cap) in [(1000,20,false),(1000,1000,false),(5000,5000,false),(12000,12000,true)] {
             let input=rows(count,depth);let clock=std::time::Instant::now();
-            let mut saved=from_rows("scale","Scale",None,&input,None,None,&json!({}),&Include::default()).unwrap();
+            let mut saved=from_rows(crate::providers::catalog::shipped(), "scale","Scale",None,&input,None,None,&json!({}),&Include::default()).unwrap();
             if near_cap {
                 let size=saved.body().unwrap().len();
                 saved.root["description"]=json!("x".repeat(FILE_MAX as usize-size-128));
@@ -53,7 +53,7 @@ fn project_policy_speed_and_explicit_harness_pin_round_trip() {
     let mut input=rows(3,3);
     input[0].scope=json!({"mail_queue":"ack","mail_queue_exclude_sender":true,"mail_queue_ack_timeout":false,"mail_queue_max_attempts":7,"mail_queue_ack_reminders":4,"mail_queue_turn_end_reminder":true,"event_listeners":true,"slots_capacity":3,"peer_mail":true});
     input[2].tier="or-test-model".into();input[2].scope=json!({"fast_mode":false});input[2].extra=json!({"harness":"opencode","harness_pin":true});
-    let body=from_rows("x","X",None,&input,None,None,&json!({}),&Include::default()).unwrap().body().unwrap();
+    let body=from_rows(crate::providers::catalog::shipped(), "x","X",None,&input,None,None,&json!({}),&Include::default()).unwrap().body().unwrap();
     let t=parse(&body).unwrap();assert!(validate(&t).is_empty(),"{:?}",validate(&t));
     assert_eq!(t.agents[0].settings.as_ref().unwrap()["ack_reminders"],4);
     let mut av=available();av.tiers.insert("or-test-model".into(),Offer {seat:0.0,provider:"openrouter".into(),accounts:vec![],apikeys:HashSet::new(),default_ok:true,readings:HashMap::new(),limited:HashMap::new(),limit_warnings:HashMap::new()});
@@ -63,8 +63,8 @@ fn project_policy_speed_and_explicit_harness_pin_round_trip() {
     let req=hire_request(&p[2],false);assert_eq!(req["fast_mode"],false);assert_eq!(req["harness"],"opencode");
     let config=creation_requests(&p[0],false);assert_eq!(config[1]["settings"]["mail_queue"],"ack");assert_eq!(config[1]["settings"]["slots"],3);
     input[2].extra["harness_pin"]=json!(false);
-    let saved=from_rows("x","X",None,&input,None,None,&json!({}),&Include::default()).unwrap();assert!(saved.nodes[2].get("harness").is_none());
-    let inc=Include {effort:false,settings:false,..Include::default()};let saved=from_rows("x","X",None,&input,None,None,&json!({}),&inc).unwrap();
+    let saved=from_rows(crate::providers::catalog::shipped(), "x","X",None,&input,None,None,&json!({}),&Include::default()).unwrap();assert!(saved.nodes[2].get("harness").is_none());
+    let inc=Include {effort:false,settings:false,..Include::default()};let saved=from_rows(crate::providers::catalog::shipped(), "x","X",None,&input,None,None,&json!({}),&inc).unwrap();
     assert!(saved.nodes.iter().all(|s|s.get("settings").is_none()&&s.get("fast_mode").is_none()&&s.get("harness").is_none()));
     let speedy=parse(r#"{"id":"x","name":"X","agents":[{"name":"speedy","tier":"sol","fast_mode":true}]}"#).unwrap();
     let (_,b)=plan(&speedy,&Choices::default(),&available(),&[]).unwrap();assert_eq!(b,["speedy"]);

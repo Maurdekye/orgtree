@@ -57,14 +57,19 @@ impl AccountInfo {
     /// Google model groups have independent quota; a Muse limit is marked
     /// per tier, because Muse does not say which models share one (user
     /// ruling 2026-10-12). Unknown/default marks remain conservative.
-    pub fn limited_for(&self, tier: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    pub fn limited_for_in(&self, cat: &crate::providers::catalog::Catalog, tier: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         let (prefix, pool) = match self.provider.as_str() {
-            crate::providers::catalog::GOOGLE => ("agy:", format!("agy:{}", crate::providers::catalog::antigravity_pool(tier))),
+            crate::providers::catalog::GOOGLE => ("agy:", format!("agy:{}", cat.antigravity_pool(tier))),
             crate::providers::catalog::MUSE => ("muse:", crate::providers::catalog::muse_pool(tier)),
             _ => return self.limited(now),
         };
         self.marks.iter().filter(|(k, _)| !k.starts_with(prefix) || **k == pool)
             .map(|(_, (u, _))| *u).filter(|u| *u > now).max()
+    }
+    #[cfg(test)]
+    #[nolog]
+    pub fn limited_for(&self, tier: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        self.limited_for_in(crate::providers::catalog::shipped(), tier, now)
     }
     #[nolog]
     pub fn is_apikey(&self) -> bool {
@@ -91,9 +96,18 @@ impl AccountInfo {
     }
 }
 
-#[derive(Default)]
 pub struct Inner {
     pub by_id: HashMap<String, AccountInfo>,
+    pub catalog: Arc<crate::providers::catalog::Catalog>,
+}
+
+impl Default for Inner {
+    fn default() -> Self {
+        Self {
+            by_id: HashMap::new(),
+            catalog: crate::providers::catalog::shipped_arc(),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -113,7 +127,8 @@ impl AccountsView {
     }
     /// Other usable accounts of `provider` a frozen agent could continue on.
     pub fn continue_candidates(&self, tier: &str, current: Option<&str>, org_slug: &str) -> Vec<String> {
-        let provider = crate::providers::catalog::provider_of(tier);
+        let cat = &self.0.catalog;
+        let provider = cat.provider_of(tier);
         let now = Utc::now();
         // an unbound OpenRouter seat is on the first key: not a move to it
         let first = (provider == crate::providers::catalog::OPENROUTER && current.is_none())
@@ -130,7 +145,7 @@ impl AccountsView {
                     && Some(a.id.as_str()) != current
                     && a.enabled
                     && a.auth != "unauthenticated"
-                    && a.limited_for(tier, now).is_none()
+                    && a.limited_for_in(cat, tier, now).is_none()
             })
             .map(|a| a.id.clone())
             .collect()
@@ -144,19 +159,27 @@ pub struct Accounts {
 
 #[logged]
 impl Accounts {
+    #[nolog]
+    pub fn with_catalog(catalog: Arc<crate::providers::catalog::Catalog>) -> Self {
+        Self { snap: ArcSwap::from_pointee(Inner { by_id: HashMap::new(), catalog }) }
+    }
+
     #[cfg(test)]
     #[nolog]
     pub(crate) fn for_tests(rows: Vec<AccountInfo>) -> Self {
         Self { snap: ArcSwap::from_pointee(Inner {
             by_id: rows.into_iter().map(|a| (a.id.clone(), a)).collect(),
+            catalog: crate::providers::catalog::shipped_arc(),
         }) }
     }
 
     #[cfg(test)]
     #[nolog]
     pub(crate) fn replace_for_tests(&self, rows: Vec<AccountInfo>) {
+        let catalog = self.snap.load().catalog.clone();
         self.snap.store(Arc::new(Inner {
             by_id: rows.into_iter().map(|a| (a.id.clone(), a)).collect(),
+            catalog,
         }));
     }
 
@@ -207,7 +230,7 @@ impl Accounts {
                 a.marks.insert(m.get(1), (m.get(2), m.get(3)));
             }
         }
-        let next=Arc::new(Inner { by_id });
+        let next=Arc::new(Inner { by_id, catalog: engine.catalog.clone() });
         let old=self.snap.swap(next.clone());
         crate::runtime::watchdogs::events::accounts(engine,&old,&next);
         Ok(())

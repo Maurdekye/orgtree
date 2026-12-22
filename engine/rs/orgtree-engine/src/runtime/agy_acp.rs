@@ -168,12 +168,17 @@ pub async fn installed_version(engine: &Engine, exe: &Path) -> Option<String> {
 /// separate canary is approved (`m2a3ea7cfc5d2` #2b).
 #[nolog]
 pub fn effective_transport(engine: &Engine, tier: &str, extra: &Value) -> &'static str {
-    effective_transport_for(&engine.settings, tier, extra)
+    effective_transport_for_in(&engine.catalog, &engine.settings, tier, extra)
 }
 
 #[nolog]
-pub fn effective_transport_for(settings: &crate::settings::AppSettings, tier: &str, extra: &Value) -> &'static str {
-    if catalog::antigravity_claude(tier) {
+pub fn effective_transport_for_in(
+    cat: &catalog::Catalog,
+    settings: &crate::settings::AppSettings,
+    tier: &str,
+    extra: &Value,
+) -> &'static str {
+    if cat.antigravity_claude(tier) {
         return "stream-json";
     }
     match extra.get("antigravity_transport").and_then(Value::as_str) {
@@ -181,6 +186,12 @@ pub fn effective_transport_for(settings: &crate::settings::AppSettings, tier: &s
         Some("stream-json") => "stream-json",
         _ => settings.antigravity_transport(),
     }
+}
+
+#[cfg(test)]
+#[nolog]
+pub fn effective_transport_for(settings: &crate::settings::AppSettings, tier: &str, extra: &Value) -> &'static str {
+    effective_transport_for_in(catalog::shipped(), settings, tier, extra)
 }
 
 /// Whether a Google seat is eligible for native `/compact` via Antigravity ACP
@@ -501,8 +512,8 @@ pub struct AgyAcpUsage {
 
 #[nolog]
 impl AgyAcpUsage {
-    /// Observe one `usage_update` frame. Returns `(used, size)` if present.
-    pub fn observe_update(&mut self, update: &Value, model: &str, priced: bool) -> (Option<i64>, Option<i64>) {
+    /// Observe one `usage_update` frame using the active catalog. Returns `(used, size)` if present.
+    pub fn observe_update_with(&mut self, cat: &catalog::Catalog, update: &Value, model: &str, priced: bool) -> (Option<i64>, Option<i64>) {
         let used = update["used"].as_i64().filter(|n| *n >= 0);
         let size = update["size"].as_i64().filter(|n| *n > 0);
         if let Some(u) = used {
@@ -532,10 +543,15 @@ impl AgyAcpUsage {
             self.delta_output += dout;
             if priced && (di > 0 || dcr > 0 || dcw > 0 || dout > 0) {
                 let band = used.unwrap_or(di + dcr + dcw);
-                self.band_cost += agy::request_cost_in_band(model, di + dcw, dcr, dout, band);
+                self.band_cost += agy::request_cost_in_band_with(cat, model, di + dcw, dcr, dout, band);
             }
         }
         (used, size)
+    }
+
+    #[cfg(test)]
+    pub fn observe_update(&mut self, update: &Value, model: &str, priced: bool) -> (Option<i64>, Option<i64>) {
+        self.observe_update_with(catalog::shipped(), update, model, priced)
     }
 
     /// Steering takeover restarts CLI `turnUsage` from zero (Handoff §4.6).
@@ -562,8 +578,8 @@ impl AgyAcpUsage {
     }
 
     /// Finalize turn usage from the exact sum of answered prompts' `usage` objects
-    /// plus any per-call band pricing already computed from `turnUsage` diffs.
-    pub fn finalize(&mut self, prompt_usages: &[Value], model: &str, priced: bool) -> Value {
+    /// plus any per-call band pricing already computed from `turnUsage` diffs, using the active catalog.
+    pub fn finalize_with(&mut self, cat: &catalog::Catalog, prompt_usages: &[Value], model: &str, priced: bool) -> Value {
         let mut sum_i = 0i64;
         let mut sum_cr = 0i64;
         let mut sum_cw = 0i64;
@@ -590,7 +606,7 @@ impl AgyAcpUsage {
             let total_cost = if priced {
                 let extra = if rem_i > 0 || rem_cr > 0 || rem_cw > 0 || rem_out > 0 {
                     let band = self.max_used.max(sum_i + sum_cr + sum_cw);
-                    agy::request_cost_in_band(model, rem_i + rem_cw, rem_cr, rem_out, band)
+                    agy::request_cost_in_band_with(cat, model, rem_i + rem_cw, rem_cr, rem_out, band)
                 } else {
                     0.0
                 };
@@ -624,6 +640,11 @@ impl AgyAcpUsage {
             obj["context_window"] = json!(w);
         }
         obj
+    }
+
+    #[cfg(test)]
+    pub fn finalize(&mut self, prompt_usages: &[Value], model: &str, priced: bool) -> Value {
+        self.finalize_with(catalog::shipped(), prompt_usages, model, priced)
     }
 }
 

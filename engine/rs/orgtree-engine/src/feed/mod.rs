@@ -461,7 +461,7 @@ impl Actor {
         let continue_primaries = crate::runtime::freeze::primary_tiers(&self.engine, slug);
         let muse = crate::providers::muse_catalogs(&self.engine);
         let claude = crate::providers::claude_lists(&self.engine);
-        let ctx = TreeCtx { org_settings: &settings, now, accounts: &accounts, continue_primaries: &continue_primaries, muse: &muse, claude: &claude, audiences_held: &self.audiences_held, org_slug: slug };
+        let ctx = TreeCtx { org_settings: &settings, now, accounts: &accounts, catalog: &self.engine.catalog, continue_primaries: &continue_primaries, muse: &muse, claude: &claude, audiences_held: &self.audiences_held, org_slug: slug };
         let mut changed = Vec::new();
         for (_, id) in ordered {
             let raw = &self.live_raw[&id];
@@ -652,6 +652,7 @@ impl Actor {
             org_settings: &settings,
             now: chrono::Utc::now(),
             accounts: &accounts,
+            catalog: &self.engine.catalog,
             continue_primaries: &HashSet::new(),
             muse: &crate::providers::muse_catalogs(&self.engine),
             claude: &crate::providers::claude_lists(&self.engine),
@@ -1274,6 +1275,7 @@ async fn read_sub(
         org_settings: &settings,
         now: chrono::Utc::now(),
         accounts: &accounts,
+        catalog: &engine.catalog,
         continue_primaries: &continue_primaries,
         muse: &muse,
         claude: &claude,

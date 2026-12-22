@@ -166,7 +166,13 @@ pub fn pin_target(pinned: bool, pin_to: Option<&str>, stamp: Option<&str>) -> Op
 /// (`langserver::seat_choices`); any other tier runs on its own CLI.
 /// `server` is the tier's server, when it has one.
 #[nolog]
-pub fn seat_refusal(tier: &str, server: Option<&Value>, id: &str, installed: &dyn Fn(&str) -> bool) -> Option<String> {
+pub fn seat_refusal_in(
+    cat: &catalog::Catalog,
+    tier: &str,
+    server: Option<&Value>,
+    id: &str,
+    installed: &dyn Fn(&str) -> bool,
+) -> Option<String> {
     let names = |provider: &str| selectable_for(provider).iter().map(|h| h.id).collect::<Vec<_>>().join(", ");
     if catalog::is_openrouter(tier) {
         if !selectable_for(catalog::OPENROUTER).iter().any(|h| h.id == id) {
@@ -176,7 +182,7 @@ pub fn seat_refusal(tier: &str, server: Option<&Value>, id: &str, installed: &dy
     }
     if !catalog::is_langserver(tier) {
         return Some(format!("{tier} runs on {}: a harness is chosen only for OpenRouter and language model server agents",
-            catalog::provider_label(catalog::provider_of(tier))));
+            catalog::provider_label(cat.provider_of(tier))));
     }
     let Some(server) = server else {
         return Some(format!("{tier} is not a model of any language model server this app knows"));
@@ -188,11 +194,17 @@ pub fn seat_refusal(tier: &str, server: Option<&Value>, id: &str, installed: &dy
     }
 }
 
+#[cfg(test)]
+#[nolog]
+pub fn seat_refusal(tier: &str, server: Option<&Value>, id: &str, installed: &dyn Fn(&str) -> bool) -> Option<String> {
+    seat_refusal_in(catalog::shipped(), tier, server, id, installed)
+}
+
 /// `seat_refusal` with what is installed here, as a refusal.
 #[logged]
 pub fn require_seat_choice(engine: &Engine, tier: &str, id: &str) -> Result<()> {
     let server = crate::langserver::route_of(engine, tier).map(|(s, _)| s);
-    if let Some(why) = seat_refusal(tier, server.as_ref(), id, &|h| installed(engine, h)) {
+    if let Some(why) = seat_refusal_in(&engine.catalog, tier, server.as_ref(), id, &|h| installed(engine, h)) {
         crate::refuse!(BadRequest, "{why}");
     }
     Ok(())
@@ -259,7 +271,7 @@ pub async fn seat_row(engine: &Engine, id: i64, tier: Option<&str>) -> Result<Va
     let runs: String = r.get::<_, Option<Value>>(3).and_then(|p| p["tier"].as_str().map(str::to_string)).unwrap_or_else(|| r.get(0));
     let tier = tier.map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).unwrap_or_else(|| runs.clone());
     let extra: Value = r.get(2);
-    let stays = catalog::provider_of(&tier) == catalog::provider_of(&runs);
+    let stays = engine.catalog.provider_of(&tier) == engine.catalog.provider_of(&runs);
     let server_of = |t: &str| crate::langserver::route_of(engine, t).and_then(|(s, _)| s["id"].as_str().map(str::to_string));
     let moves = tier != runs && (!stays || (catalog::is_langserver(&tier) && server_of(&tier) != server_of(&runs)));
     let pin = if stays { seat_pin(&extra) } else { None };

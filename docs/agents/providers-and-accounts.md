@@ -1,5 +1,18 @@
 # Providers and accounts
 
+## Configurable local model catalog (`model-catalog.json`, 2026-12-20)
+
+Provider model tiers and versions are now data-driven from embedded shipped defaults (`engine/rs/orgtree-engine/src/providers/shipped_catalog.json`, all 24 shipped tiers) plus an optional additive local overlay at `<data_root>/model-catalog.json`, loaded atomically at engine startup (`providers::catalog::load_from_data_root` → `Engine::catalog` + `providers::State::catalog` + `accounts::Inner::catalog`).
+
+- **Schema & compatibility**: `schema_version: 1`, `mode: "overlay"` only (no replace mode, no reload/export endpoint, no env override). Existing built-in tier IDs always stay representable; existing version pins cannot be remapped to a different model ID; existing tiers cannot switch `provider` or Google `claude` vs `gemini` adapter group. OpenRouter (`or-*`) and Language model server (`ls-*`) dynamic registries remain separate and reserved.
+- **Missing versions and tiers** (coordinator 2026-12-22): a pin the list no longer holds runs the tier's latest (`resolve_launch_model`), stays saved, is logged once per seat and sent as `model_version_note`. A tier it doesn't hold (only a user-added one can go) refuses to start with `Catalog::missing_tier`; `find_missing_tiers` lists the live agents at start (`catalog.missing`).
+- **Errors**: any error leaves the whole file unapplied. The last file that loaded is kept as `model-catalog.last-good.json` and used instead (`source: "last_good"`), else the shipped list (`"shipped_fallback"`); errors go out as `catalog.errors` in `/api/providers` and show in **App settings > Providers**.
+- **One list**: the desktop reads the same `shipped_catalog.json` (`canvas/modelcatalog.ts`) until the engine sends the list in effect. Never write a tier or version into the renderer.
+- **Conditional legacy & trusted boundaries**: Supports unconditional (`none`, `opt_in`, `hard`) and data-driven conditional legacy rules evaluated strictly against trusted `RuntimeFacts` (`any_tier_offered`, `all_tiers_offered`, `provider_lists_model`, `provider_lists_name_part`, `setting_equals: antigravity_claude_enabled`, `any_of`). Auth, launch transport/process boundaries, and account/quota enforcement remain strictly code-owned.
+- **Desktop hydration**: `canvas/shared.ts::syncProviderRegistries` / `setCatalogTiers` hydrates family lists, `TIER_LETTER`, `MODEL_VERSIONS`, labels, autopsy exclusions, Antigravity groups/Claude transport pins, opt-in legacy state, `ShowLegacyModelsToggle` display names, and `#orgtree-catalog-tiers` CSS (preserving shipped `styles.css` rules and `or-*`/`ls-*` registries).
+
+[decided: USER `m9872c6cfc2a3`, `m1483b7a38722`; verified source: `providers/{shipped_catalog.json,catalog.rs,catalog_tests.rs,mod.rs,fast_mode.rs,claude_models.rs,agy_profiles.rs}`, `runtime/{actor,agy,agy_acp,freeze,usage_reset}.rs`, `domain/{ops,staffing,tree,templates,account_removal,compaction,lifecycle,undo}.rs`, `canvas/{shared.ts,accounts.tsx,agytransport.tsx,OrgCanvas.tsx}`, `tests/modelcatalog.test.tsx`]
+
 ## Switching a usage-limit frozen agent's account runs continue_on (2026-12-13, 4.12.0)
 
 On a tier change, `orgtree_switch_model` accepts the destination `account` in the same transaction. The named account is checked against the target tier even when that provider's native login is inactive. `orgtree_retool` refuses a tier argument. See [the switch tool](../skills/orgtree-working/team/tool-switch-model/SKILL.md). [verified 2026-12-20, tools/defs.rs and domain/ops.rs]

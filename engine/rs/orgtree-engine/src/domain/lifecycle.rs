@@ -8,15 +8,15 @@ use tokio_postgres::Transaction;
 #[derive(Debug)]
 struct Seat {
     name: String, parent: Option<i64>, parent_name: Option<String>,
-    generation: i32, tier: String, seat: f64, grant: f64, project: bool,
+    generation: i32, tier: String, provider: Option<String>, seat: f64, grant: f64, project: bool,
 }
 
 #[logged]
 async fn seat(tx: &Transaction<'_>, id: i64) -> Result<Seat> {
-    let r = tx.query_one("SELECT a.id,a.name,p.id,p.name,a.generation,a.tier,a.seat::float8,a.grant_credits::float8,a.kind='project'
+    let r = tx.query_one("SELECT a.id,a.name,p.id,p.name,a.generation,a.tier,a.provider,a.seat::float8,a.grant_credits::float8,a.kind='project'
         FROM ot.agents a LEFT JOIN ot.agents p ON p.id=ot.superior_of(a.id) WHERE a.id=$1", &[&id]).await?;
     Ok(Seat { name:r.get(1), parent:r.get(2), parent_name:r.get(3),
-              generation:r.get(4), tier:r.get(5), seat:r.get(6), grant:r.get(7), project:r.get(8) })
+              generation:r.get(4), tier:r.get(5), provider:r.get(6), seat:r.get(7), grant:r.get(8), project:r.get(9) })
 }
 
 /// Current live peers, read in bounded pages so large orgs lose no recipients.
@@ -216,8 +216,8 @@ pub async fn record(tx: &Transaction<'_>, org: i64, op: &str, by: &str, subject:
             "cheap_compact" => ("lifecycle.cheap_compacted",json!({"node":n.name,"relation":role,"by":by,"predecessor":d["old_session"],"team_note":null,"request_note":null})),
             "switch_model" => {
                 let old=d["from"].as_str().unwrap_or("");
-                let old_provider=crate::providers::catalog::provider_of(old);
-                let new_provider=crate::providers::catalog::provider_of(&n.tier);
+                let old_provider=d["old_provider"].as_str().unwrap_or("");
+                let new_provider=d["new_provider"].as_str().or(n.provider.as_deref()).unwrap_or("");
                 ("lifecycle.model_switched",json!({"node":n.name,"relation":role,"old":old,"new":n.tier,"seat_old":d["seat_old"],"seat_new":n.seat,"by":by,"queued":false,"crossed":old_provider!=new_provider,"old_provider":old_provider,"new_provider":new_provider,"predecessor":d["old_session"]}))
             }
             "reallocate" => {

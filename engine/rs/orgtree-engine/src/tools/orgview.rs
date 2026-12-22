@@ -124,7 +124,7 @@ async fn rows(engine: &Engine, org_id: i64, archived: bool) -> Result<Vec<Row>> 
                 let tier: String = r.get(4);
                 let scope: Value = r.get(16);
                 let pin = scope.get("model_version").and_then(Value::as_str).filter(|v| !v.is_empty());
-                let model = catalog::model_for(&tier, pin);
+                let model = engine.catalog.model_for(&tier, pin);
                 chart_effort(&scope, &settings, crate::providers::model_effort_names(&providers, &tier, &model).as_deref())
             },
             audiences: audiences.get(&r.get::<_, String>(1)).cloned().unwrap_or_default(),
@@ -522,17 +522,18 @@ pub async fn state_inspect(engine: &Arc<Engine>, caller: &Caller, args: &Value) 
         if row["kind"] != "project" {
             let tier = row["tier"].as_str().unwrap_or("");
             let pin = scopes[&*id].1.get("model_version").and_then(Value::as_str).filter(|v| !v.is_empty());
-            let model = catalog::model_for(tier, pin);
+            let model = engine.catalog.model_for(tier, pin);
             let offered = crate::providers::model_effort_names(&providers, tier, &model);
             row["effort"] = effort_view(&scopes[&*id].1, &settings, offered.as_deref(), live.as_deref());
         }
     }
     let (caller_id, caller_name) = (caller.agent_id, caller.name.clone());
+    let catalog = engine.catalog.clone();
     // The snapshot is coherent and owned. CPU work and verbose scope logging
     // cannot occupy a Tokio async worker or retain a database-pool client.
     let span = tracing::Span::current();
     let wanted = if activity.is_some() { names.first().cloned() } else { None };
-    let done = tokio::task::spawn_blocking(move || span.in_scope(|| inspection_projection(caller_id, caller_name, archived, names, scopes, reporting, records, ceiling, activity.is_some()))).await??;
+    let done = tokio::task::spawn_blocking(move || span.in_scope(|| inspection_projection_in(&catalog, caller_id, caller_name, archived, names, scopes, reporting, records, ceiling, activity.is_some()))).await??;
     let (Some(req), Some(name)) = (activity, wanted) else { return Ok(done) };
     // the history is a second, fresh read after the visibility snapshot (two reads, not one transaction): the row is
     // already known to be visible, and an agent archived in between still gets its first page
@@ -546,7 +547,7 @@ pub async fn state_inspect(engine: &Arc<Engine>, caller: &Caller, args: &Value) 
 }
 
 #[logged]
-fn inspection_projection(caller_id: i64, caller_name: String, archived: bool, names: Vec<String>,
+fn inspection_projection_in(cat: &catalog::Catalog, caller_id: i64, caller_name: String, archived: bool, names: Vec<String>,
     scopes: HashMap<i64, (Option<i64>, Value)>, reporting: HashMap<i64, Option<i64>>, records: Vec<(i64, Value)>, ceiling: Value,
     activity: bool) -> Result<Done> {
     // Rank the complete live sibling set before visibility/name filtering.
@@ -575,7 +576,7 @@ fn inspection_projection(caller_id: i64, caller_name: String, archived: bool, na
         row["live_sibling_count"] = json!(siblings.get(&scopes[&id].0).map(Vec::len).unwrap_or(0));
         row["live_child_count"] = json!(siblings.get(&Some(id)).map(Vec::len).unwrap_or(0));
         let effective = inspection_scope(id, &scopes, &ceiling, &mut cache)?;
-        let provider = catalog::provider_of(row["tier"].as_str().unwrap_or("")).to_string();
+        let provider = cat.provider_of(row["tier"].as_str().unwrap_or("")).to_string();
         row["provider"] = json!(provider);
         row["account_binding"]["provider"] = json!(provider);
         // the folders are the effective ones, as its CLI is started with them
@@ -586,7 +587,7 @@ fn inspection_projection(caller_id: i64, caller_name: String, archived: bool, na
         // the version it runs: "latest" and what that is now, or its pin, and the model id (a project has none)
         if row["kind"] != "project" {
             let pin = scopes[&id].1.get("model_version").and_then(Value::as_str).filter(|v| !v.is_empty());
-            if let Some(o) = catalog::version_view(row["tier"].as_str().unwrap_or(""), pin).as_object() {
+            if let Some(o) = cat.version_view(row["tier"].as_str().unwrap_or(""), pin).as_object() {
                 for (k, v) in o { row[k.as_str()] = v.clone(); }
             }
         }
@@ -603,6 +604,14 @@ fn inspection_projection(caller_id: i64, caller_name: String, archived: bool, na
     tracing::info!(snapshot_agents=scopes.len(), evaluated_scopes=cache.len(), returned_agents=out.len(),
         "state inspection scope projection complete");
     Done::json(&json!({"actor":caller_name,"visibility":visibility,"nodes":out}))
+}
+
+#[cfg(test)]
+#[nolog]
+fn inspection_projection(caller_id: i64, caller_name: String, archived: bool, names: Vec<String>,
+    scopes: HashMap<i64, (Option<i64>, Value)>, reporting: HashMap<i64, Option<i64>>, records: Vec<(i64, Value)>, ceiling: Value,
+    activity: bool) -> Result<Done> {
+    inspection_projection_in(catalog::shipped(), caller_id, caller_name, archived, names, scopes, reporting, records, ceiling, activity)
 }
 
 #[cfg(test)]
@@ -660,12 +669,13 @@ pub async fn list_tiers(engine: &Arc<Engine>, args: &Value) -> Result<Done> {
         crate::providers::refresh_agy_models(engine).await;
     }
     let mut out = Vec::new();
-    for t in catalog::listed().iter().copied().filter(|t| !t.legacy) {
-        if catalog::antigravity_claude(t.tier) && !engine.settings.antigravity_claude_enabled() { continue; }
+    let facts = crate::providers::runtime_facts(engine);
+    for t in engine.catalog.listed().into_iter().filter(|t| !engine.catalog.effective_legacy(t, &facts).is_legacy()) {
+        if engine.catalog.antigravity_claude(&t.tier) && !engine.settings.antigravity_claude_enabled() { continue; }
         // Argon, Krypton, Neon, Carbon: only while the account's `agy models` lists them
-        if t.provider == catalog::GOOGLE && !crate::providers::agy_offered(engine, t.tier) { continue; }
+        if t.provider == catalog::GOOGLE && !crate::providers::agy_offered(engine, &t.tier) { continue; }
         // Mythos: only while a signed-in Claude login's own model list names it
-        if t.provider == catalog::CLAUDE && !crate::providers::claude_somewhere(engine, t.tier) { continue; }
+        if t.provider == catalog::CLAUDE && !crate::providers::claude_somewhere(engine, &t.tier) { continue; }
         if !engine.settings.provider_enabled(t.provider) {
             continue;
         }

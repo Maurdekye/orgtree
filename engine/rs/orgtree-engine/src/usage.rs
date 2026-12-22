@@ -160,15 +160,15 @@ mod continuation_auth_tests {
 #[logged]
 pub fn antigravity_limit(engine: &Engine, tier: &str) -> Option<String> {
     use crate::providers::catalog;
-    if catalog::provider_of(tier) != catalog::GOOGLE {
+    if engine.catalog.provider_of(tier) != catalog::GOOGLE {
         return None;
     }
-    let pool = catalog::antigravity_pool(tier);
-    let own = catalog::antigravity_own_bucket(tier).map(|m| format!(" and its own {m} windows")).unwrap_or_default();
+    let pool = engine.catalog.antigravity_pool(tier);
+    let own = engine.catalog.antigravity_own_bucket(tier).map(|m| format!(" and its own {m} windows")).unwrap_or_default();
     let data = engine.usage.peek("agy", catalog::GOOGLE);
     let limits = data["limits"].as_array()?;
     limits.iter().find(|l| {
-        agy_spends(tier, l["group"].as_str().unwrap_or(""))
+        agy_spends_in(&engine.catalog, tier, l["group"].as_str().unwrap_or(""))
             && l["percent"].as_f64().is_some_and(|p| p >= 100.0)
             && !l["resets_at"].as_str().and_then(|s| DateTime::parse_from_rfc3339(s).ok())
                 .is_some_and(|t| t <= Utc::now())
@@ -181,11 +181,10 @@ pub fn antigravity_limit(engine: &Engine, tier: &str) -> Option<String> {
 /// 2026-10-27 m878126ccd5ef: "Argon's own weekly bucket must count toward
 /// Argon's limit"). Another model's bucket never applies.
 #[nolog]
-fn agy_spends(tier: &str, group: &str) -> bool {
-    use crate::providers::catalog;
-    let pool = catalog::antigravity_pool(tier);
+fn agy_spends_in(cat: &crate::providers::catalog::Catalog, tier: &str, group: &str) -> bool {
+    let pool = cat.antigravity_pool(tier);
     group == format!("{pool}-5h") || group == format!("{pool}-weekly")
-        || catalog::antigravity_own_bucket(tier).is_some_and(|own| group.split('-').any(|part| part == own))
+        || cat.antigravity_own_bucket(tier).is_some_and(|own| group.split('-').any(|part| part == own))
 }
 
 // ------------------------------------------------------------ the 100% rule
@@ -275,7 +274,7 @@ fn freeze_cached(usage: &Usage, provider: &str, account: Option<&crate::accounts
 /// models share it, so another model's reading is no evidence for this one;
 /// user ruling 2026-10-12: never assume Wonder and Wonder Full share a pool).
 #[nolog]
-pub(crate) fn spends(provider: &str, tier: &str, w: &Value) -> bool {
+pub(crate) fn spends_in(cat: &crate::providers::catalog::Catalog, provider: &str, tier: &str, w: &Value) -> bool {
     use crate::providers::catalog;
     match provider {
         catalog::CLAUDE => match w["kind"].as_str().unwrap_or("") {
@@ -287,12 +286,18 @@ pub(crate) fn spends(provider: &str, tier: &str, w: &Value) -> bool {
             _ => false,
         },
         catalog::OPENAI => w["model"].as_str().map(str::trim).unwrap_or("").is_empty(),
-        catalog::GOOGLE => w["group"].as_str().is_some_and(|g| agy_spends(tier, g)),
+        catalog::GOOGLE => w["group"].as_str().is_some_and(|g| agy_spends_in(cat, tier, g)),
         // every OpenRouter tier spends its key's one credit row
         catalog::OPENROUTER => w["group"] == "credits",
-        catalog::MUSE => w["observed_model"].as_str().is_some_and(|m| catalog::runs_model(tier, m)),
+        catalog::MUSE => w["observed_model"].as_str().is_some_and(|m| cat.runs_model(tier, m)),
         _ => false,
     }
+}
+
+#[cfg(test)]
+#[nolog]
+pub(crate) fn spends(provider: &str, tier: &str, w: &Value) -> bool {
+    spends_in(crate::providers::catalog::shipped(), provider, tier, w)
 }
 
 /// Structured details of why a login is currently at a usage limit for a tier.
@@ -735,12 +740,12 @@ fn board_observation(c: &Cached, now: DateTime<Utc>) -> (&'static str, String) {
 /// (staleness weakens evidence, never frees). OpenAI extra credits count as room.
 #[nolog]
 pub fn at_limit(engine: &Engine, account: Option<&crate::accounts::AccountInfo>, tier: &str) -> Option<String> {
-    let provider = crate::providers::catalog::provider_of(tier);
+    let provider = engine.catalog.provider_of(tier);
     let v = reading_of(engine, provider, account)?;
     if openai_has_credits(provider, &v) {
         return None;
     }
-    v["limits"].as_array()?.iter().filter(|w| spends(provider, tier, w)).find_map(|w| spent_window(provider, w))
+    v["limits"].as_array()?.iter().filter(|w| spends_in(&engine.catalog, provider, tier, w)).find_map(|w| spent_window(provider, w))
 }
 
 /// Structured limit warning for one login (cached usage bar >= 100% or unexpired capacity mark).
@@ -752,18 +757,18 @@ pub fn account_limit_detail(
     tier: &str,
     now: DateTime<Utc>,
 ) -> Option<LimitDetail> {
-    let provider = crate::providers::catalog::provider_of(tier);
+    let provider = engine.catalog.provider_of(tier);
     let acct_id = account
         .map(|a| a.id.clone())
         .unwrap_or_else(|| crate::org_accounts::primary(provider));
-    let mark_until = account.and_then(|a| a.limited_for(tier, now));
+    let mark_until = account.and_then(|a| a.limited_for_in(&engine.catalog, tier, now));
     let mut from_usage: Option<LimitDetail> = reading_of(engine, provider, account).and_then(|v| {
         if openai_has_credits(provider, &v) {
             return None;
         }
         let limits = v["limits"].as_array()?;
         let mut best: Option<(Option<DateTime<Utc>>, LimitDetail)> = None;
-        for w in limits.iter().filter(|w| spends(provider, tier, w)) {
+        for w in limits.iter().filter(|w| spends_in(&engine.catalog, provider, tier, w)) {
             let detail = if provider == crate::providers::catalog::OPENROUTER && w["is_active"] == json!(true) {
                 Some(LimitDetail {
                     account: acct_id.clone(),
@@ -828,7 +833,7 @@ pub fn account_limit_detail(
 /// Whether a fresh provider usage reading proves room for `tier` (used to thaw limit-frozen seats).
 /// Unlike cached `has_room`, a fresh 0% reset window may omit `resets_at` and still prove room.
 #[nolog]
-pub(crate) fn fresh_reading_has_room(provider: &str, tier: &str, value: &Value) -> bool {
+pub(crate) fn fresh_reading_has_room_in(cat: &crate::providers::catalog::Catalog, provider: &str, tier: &str, value: &Value) -> bool {
     use crate::providers::catalog;
     if value["available"] != true || !value["error"].is_null() || value["reauth_required"] == true {
         return false;
@@ -839,7 +844,7 @@ pub(crate) fn fresh_reading_has_room(provider: &str, tier: &str, value: &Value) 
     let Some(limits) = value["limits"].as_array() else { return false };
     let spent: Vec<&Value> = limits
         .iter()
-        .filter(|w| spends(provider, tier, w) || (provider == catalog::MUSE && w["observed_model"].is_null()))
+        .filter(|w| spends_in(cat, provider, tier, w) || (provider == catalog::MUSE && w["observed_model"].is_null()))
         .collect();
     let needed: &[&str] = match (provider, tier) {
         (catalog::CLAUDE, "fable") => &["session", "weekly_all", "weekly_scoped"],
@@ -863,6 +868,12 @@ pub(crate) fn fresh_reading_has_room(provider: &str, tier: &str, value: &Value) 
     })
 }
 
+#[cfg(test)]
+#[nolog]
+pub(crate) fn fresh_reading_has_room(provider: &str, tier: &str, value: &Value) -> bool {
+    fresh_reading_has_room_in(crate::providers::catalog::shipped(), provider, tier, value)
+}
+
 /// Why one usage row `at_limit` read is spent, or None.
 #[nolog]
 fn spent_window(provider: &str, w: &Value) -> Option<String> {
@@ -883,9 +894,9 @@ fn spent_window(provider: &str, w: &Value) -> Option<String> {
 /// used. None without a cached reading (never a fetch).
 #[logged]
 pub fn balance_reading(engine: &Engine, account: Option<&crate::accounts::AccountInfo>, tier: &str) -> Option<crate::domain::templates::Reading> {
-    let provider = crate::providers::catalog::provider_of(tier);
+    let provider = engine.catalog.provider_of(tier);
     let v = reading_of(engine, provider, account)?;
-    let spent: Vec<&Value> = v["limits"].as_array()?.iter().filter(|w| spends(provider, tier, w)).collect();
+    let spent: Vec<&Value> = v["limits"].as_array()?.iter().filter(|w| spends_in(&engine.catalog, provider, tier, w)).collect();
     let reset = spent.iter().filter_map(|w| w["resets_at"].as_str().and_then(crate::util::parse_ts)).max();
     let used = spent.iter().filter_map(|w| w["percent"].as_f64().filter(|p| p.is_finite())).reduce(f64::max);
     (reset.is_some() || used.is_some()).then_some(crate::domain::templates::Reading { reset, used })
@@ -897,13 +908,13 @@ pub fn balance_reading(engine: &Engine, account: Option<&crate::accounts::Accoun
 /// the standard weekly, and Fable's own weekly for fable).
 #[logged]
 pub fn has_room(engine: &Engine, account: Option<&crate::accounts::AccountInfo>, tier: &str) -> bool {
-    let provider = crate::providers::catalog::provider_of(tier);
+    let provider = engine.catalog.provider_of(tier);
     let Some(v) = reading_of(engine, provider, account) else { return false };
     if openai_has_credits(provider, &v) {
         return true;
     }
     let Some(limits) = v["limits"].as_array() else { return false };
-    room_in(provider, tier, limits, Utc::now())
+    room_in_catalog(&engine.catalog, provider, tier, limits, Utc::now())
 }
 
 /// `has_room` over one reading's windows. Muse reports one account-wide
@@ -913,10 +924,10 @@ pub fn has_room(engine: &Engine, account: Option<&crate::accounts::AccountInfo>,
 /// If the tier's pool refuses anyway, its typed quota marks that pool and
 /// the fallback moves on.
 #[nolog]
-fn room_in(provider: &str, tier: &str, limits: &[Value], now: DateTime<Utc>) -> bool {
+fn room_in_catalog(cat: &crate::providers::catalog::Catalog, provider: &str, tier: &str, limits: &[Value], now: DateTime<Utc>) -> bool {
     use crate::providers::catalog;
     let spent: Vec<&Value> = limits.iter()
-        .filter(|w| spends(provider, tier, w) || (provider == catalog::MUSE && w["observed_model"].is_null()))
+        .filter(|w| spends_in(cat, provider, tier, w) || (provider == catalog::MUSE && w["observed_model"].is_null()))
         .collect();
     let needed: &[&str] = match (provider, tier) {
         (catalog::CLAUDE, "fable") => &["session", "weekly_all", "weekly_scoped"],
@@ -939,6 +950,12 @@ fn room_in(provider: &str, tier: &str, limits: &[Value], now: DateTime<Utc>) -> 
             && !w["is_active"].as_bool().unwrap_or(false)
             && w["resets_at"].as_str().and_then(crate::util::parse_ts).is_some_and(|t| t > now)
     })
+}
+
+#[cfg(test)]
+#[nolog]
+fn room_in(provider: &str, tier: &str, limits: &[Value], now: DateTime<Utc>) -> bool {
+    room_in_catalog(crate::providers::catalog::shipped(), provider, tier, limits, now)
 }
 
 #[derive(Clone)]
@@ -3161,8 +3178,8 @@ fn turn_board_parts(engine: &Engine, provider: &str, account: Option<&str>, tier
         for l in limits {
             let marked = lane_account.and_then(|a| {
                 match (a.provider.as_str(), l["group"].as_str().unwrap_or("")) {
-                    ("google", "3p-5h" | "3p-weekly") => a.limited_for("agy-sonnet", now),
-                    ("google", "gemini-5h" | "gemini-weekly") => a.limited_for("flash", now),
+                    ("google", "3p-5h" | "3p-weekly") => a.limited_for_in(&engine.catalog, "agy-sonnet", now),
+                    ("google", "gemini-5h" | "gemini-weekly") => a.limited_for_in(&engine.catalog, "flash", now),
                     _ => a.limited(now),
                 }
             }).is_some();
@@ -3186,7 +3203,7 @@ fn turn_board_parts(engine: &Engine, provider: &str, account: Option<&str>, tier
                 Some(p) => p >= 100.0,
                 None => l["is_active"].as_bool().unwrap_or(false),
             };
-            let covered_by_credits = has_openai_credits && spends(lane_provider, "", &l);
+            let covered_by_credits = has_openai_credits && spends_in(&engine.catalog, lane_provider, "", &l);
             let state = if key.starts_with("muse:") && pct.is_none()
                 && l["resets_at"].as_str().and_then(crate::util::parse_ts).is_some_and(|t| t <= now) {
                 "reset; awaiting reading"
@@ -3331,8 +3348,8 @@ Your turns run on {selected_lane} (tier {tier}): the user's own model server. It
     } else if provider == crate::providers::catalog::MUSE {
         text.push_str(&format!("\nYour turns run on {selected_lane} (tier {tier}) and draw on its windows above; Muse reports one window set per account and does not say which models share it."));
     } else if provider == crate::providers::catalog::GOOGLE {
-        let pool = crate::providers::catalog::antigravity_pool(tier);
-        let own = crate::providers::catalog::antigravity_own_bucket(tier).map(|m| format!(", and its own {m} windows")).unwrap_or_default();
+        let pool = engine.catalog.antigravity_pool(tier);
+        let own = engine.catalog.antigravity_own_bucket(tier).map(|m| format!(", and its own {m} windows")).unwrap_or_default();
         text.push_str(&format!("\nThis turn spends: {tier} on {selected_lane} → session:{pool}-5h and weekly_scoped:{pool}-weekly{own}. Other model groups' windows do not apply to this tier."));
     } else {
         text.push_str(&format!("\nYour turns run on {selected_lane} (tier {tier}) and draw on its windows above."));

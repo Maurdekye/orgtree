@@ -68,7 +68,7 @@ import {
 } from '../icons'
 import {
   ALL_TIER_SEAT, hireTierOffer, anyTierSeat, attentionPip, setOfferedConditionalTiers, setOfferedClaudeTiers, setMuseProvider, useMuseHire, MUSE_TIERS, bySeatDesc, orderAntigravityTiers, MUSE_TIER_LETTER, MUSE_TIER_SEAT, CODEX_TIER_LETTER, CODEX_TIER_SEAT, CODEX_TIERS, DOG_H, DOG_W, DRAFT, ease, edgeJumpPlacement, type EJForm, EXTERN, EXTERN_WEAK, familyOffer, inboxDropAction, inboxDropHint, type InboxDragMode, isTopLevel, orgInboxLines, orgInboxTileTitle, orgInboxActingLine, providersWithAccounts, flatten, fmtCredits, ANTIGRAVITY_TIER_LETTER, ANTIGRAVITY_TIER_SEAT, ANTIGRAVITY_TIERS, hireOf, INBOX, INBOX_H, modelChoiceLabel, modelChoiceTitle, useShowLegacyModels, jumpTo, layout, NODE_H, NODE_W, noteTierModels, langserverTierIds, openrouterTierIds, orgPxc, presenceOfHires, segD, setLangServerTiers, setOpenRouterTiers,
-  cardFurniture, draftOpeningGrant, placeOrgInbox, providerOf, PROVIDER_LABEL, savedView, saveView, segPoint, sizeOf, smooth, SPRING_C, SPRING_K, startView, startZoomOn, TIER_LETTER, TIER_SEAT, tierLabel, TIERS, chartLayoutOf, useChartLayout, useCrowdPiles, useHideRetired, USER, USER_H,
+  cardFurniture, draftOpeningGrant, placeOrgInbox, providerOf, PROVIDER_LABEL, savedView, saveView, segPoint, setCatalogTiers, sizeOf, smooth, SPRING_C, SPRING_K, startView, startZoomOn, TIER_LETTER, TIER_SEAT, tierLabel, TIERS, chartLayoutOf, useChartLayout, useCrowdPiles, useHideRetired, USER, USER_H,
   canvasOwner, fairQueueLinks, peerLinkPairs, peerOrder, ringInsertSide, treeParents, USER_W, withDraftTree, withPendingMoves, Z_DESK, Z_MAX, Z_MINI, EJ_FULL, EJ_H, type EJRect,
 } from './shared'
 import type {
@@ -493,7 +493,7 @@ export function agentTooltipInfo(n: CanvasNode | undefined,
     ? accountName === 'default' ? 'default account' : accountName
     : undefined
   const fast = n.scope?.fast_mode && fastModeSupported(n.tier, version, catalogTier) ? 'fast' : undefined
-  const values = [model ? model + (retired ? ' (retired)' : '') : undefined, effort, account, fast]
+  const values = [model ? model + (retired ? ' (retired)' : '') : undefined, n.model_version_note, effort, account, fast]
     .filter((value): value is string => !!value?.trim())
   return values.length ? { title: values.join(' · ') } : null
 }
@@ -784,6 +784,8 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   // tiers (the user's favorites) that every hire surface draws from the
   // shared registry — adopted here, on the canvas's own poll, so the chips
   // and the generated tier CSS follow the settings panel within one poll
+  useEffect(() => { setCatalogTiers(providerPayload?.catalog) },
+    [providerPayload?.catalog])
   const openrouterProvider = providerEntries.find(
     (v) => v.id === 'openrouter') ?? null
   useEffect(() => { setOpenRouterTiers(openrouterProvider?.tiers) },

@@ -17,7 +17,7 @@ async fn seed(State(e):State<Arc<Engine>>,Json(b):Json<Value>)->ApiResult<Json<V
     if b["near_cap"]==true {
         let raw=c.query("SELECT id,parent_id,name,tier,account,seat::float8,grant_credits::float8,charter,team_charter,scope,extra FROM ot.agents WHERE org_id=$1 ORDER BY id",&[&id]).await?;
         let rows:Vec<Row>=raw.iter().map(|r|Row{id:r.get(0),parent:r.get(1),name:r.get(2),tier:r.get(3),account:r.get(4),seat:r.get(5),grant:r.get(6),charter:r.get(7),team_charter:r.get(8),scope:r.get(9),extra:r.get(10)}).collect();
-        let size=from_rows("x","X",None,&rows,None,None,&json!({"max_top_grant":0}),&Include::default()).unwrap().body().unwrap().len();
+        let size=from_rows(crate::providers::catalog::shipped(), "x","X",None,&rows,None,None,&json!({"max_top_grant":0}),&Include::default()).unwrap().body().unwrap().len();
         std::fs::create_dir_all(e.cfg.workspace_dir(&slug)).unwrap();
         std::fs::write(e.cfg.workspace_dir(&slug).join("org.md"),"x".repeat(FILE_MAX as usize-size-1024)).unwrap();
     }

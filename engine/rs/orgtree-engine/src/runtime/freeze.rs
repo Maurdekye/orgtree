@@ -288,7 +288,7 @@ pub async fn recover(engine: &Arc<Engine>) {
 #[logged]
 pub async fn pick_fallback(engine: &Arc<Engine>, tier: &str, version: Option<&str>, current: Option<&str>, org_slug: &str,
     own_login: bool) -> Option<String> {
-    let provider = crate::providers::catalog::provider_of(tier);
+    let provider = engine.catalog.provider_of(tier);
     pick_fallback_with_native(engine, tier, version, current, org_slug, own_login, async {
         match provider {
             crate::providers::catalog::CLAUDE => crate::usage::claude(engine, None, false).await,
@@ -303,7 +303,7 @@ pub async fn pick_fallback(engine: &Arc<Engine>, tier: &str, version: Option<&st
 #[nolog]
 async fn pick_fallback_with_native(engine: &Arc<Engine>, tier: &str, version: Option<&str>, current: Option<&str>, org_slug: &str,
     own_login: bool, native_read: impl std::future::Future<Output = Value>) -> Option<String> {
-    let provider = crate::providers::catalog::provider_of(tier);
+    let provider = engine.catalog.provider_of(tier);
     let view = engine.accounts.view();
     let subs = engine.settings.subscription_inference(provider);
     let keys = engine.settings.apikey_fallback(provider);
@@ -394,7 +394,7 @@ pub(crate) async fn muse_login_offers(engine: &Engine, a: &crate::accounts::Acco
     } else {
         None
     };
-    let model = crate::providers::catalog::model_for(tier, version);
+    let model = engine.catalog.model_for(tier, version);
     matches!(
         tokio::time::timeout(FALLBACK_READ, crate::providers::muse_model_for(engine, Some(a), key.as_deref(), &model)).await,
         Ok(Ok(Some(_)))
@@ -447,7 +447,7 @@ async fn muse_read_target(engine: &Arc<Engine>, org_slug: &str, org_id: i64, age
         let row = client.query_opt("SELECT tier FROM ot.agents WHERE id = $1 AND org_id = $2", &[&agent_id, &org_id]).await.ok()??;
         Some(row.get(0))
     }.await;
-    if !tier.as_deref().is_some_and(crate::providers::catalog::is_muse) {
+    if !tier.as_deref().is_some_and(|t| engine.catalog.is_muse(t)) {
         return;
     }
     match crate::accounts::choice(Some(account)) {
@@ -476,7 +476,7 @@ pub(crate) async fn muse_primary_takes(engine: &Arc<Engine>, tier: &str, version
         tracing::info!(tier, "account fallback: Muse's own login's usage read timed out; no proven room");
         return false;
     }
-    let model = crate::providers::catalog::model_for(tier, version);
+    let model = engine.catalog.model_for(tier, version);
     if engine.providers.muse_model(&model).is_none() {
         tracing::info!(tier, model = %model, "Muse's own login does not offer the seat's model");
         return false;
@@ -498,7 +498,7 @@ pub(crate) async fn muse_primary_takes(engine: &Arc<Engine>, tier: &str, version
 /// a login's catalog.
 #[logged]
 pub async fn muse_pin(engine: &Engine, tier: &str, agent_id: i64) -> Option<String> {
-    if crate::providers::catalog::provider_of(tier) != crate::providers::catalog::MUSE {
+    if engine.catalog.provider_of(tier) != crate::providers::catalog::MUSE {
         return None;
     }
     let client = engine.db.get().await.ok()?;
@@ -612,7 +612,7 @@ pub(crate) async fn continue_on_in_tx(
     // before the binding, the freeze, a queued account or any mail changes
     let target = continuation::resolve(engine, org_slug, &tier, account)?;
     continuation::muse_offered(engine, &tier, version.as_deref(), &target)?;
-    let provider = crate::providers::catalog::provider_of(&tier);
+    let provider = engine.catalog.provider_of(&tier);
     let previous_lane = opts.previous_lane.unwrap_or_else(|| {
         previous.as_deref().and_then(|a| engine.accounts.view().get(a).map(crate::org_accounts::lane_of))
             .unwrap_or_else(|| crate::org_accounts::seat_lane(engine, &tier, previous.as_deref())

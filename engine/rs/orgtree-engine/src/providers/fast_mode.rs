@@ -2,21 +2,32 @@
 use serde_json::Value;
 use super::{catalog, State};
 
-/// Only exact first-party Opus families verified in installed Claude Code 2.1.292, and Fable 5.2 (its published
-/// metadata in Claude Code 2.1.321 offers fast mode; 5.1 does not).
+/// Whether a Claude wire model ID supports fast mode according to `cat`.
+#[nolog]
+pub fn claude_model_in(cat: &catalog::Catalog, model: &str) -> bool {
+    cat.claude_fast_mode(model)
+}
+
+#[cfg(test)]
 #[nolog]
 pub fn claude_model(model: &str) -> bool {
-    model.starts_with("claude-opus-5") || model.starts_with("claude-opus-4-8") || model == "claude-fable-5-2" || model == "claude-mythos-5-2"
+    claude_model_in(catalog::shipped(), model)
 }
 
 #[nolog]
 pub fn supported(st: &State, tier: &str, version: Option<&str>) -> bool {
-    let Some(t) = catalog::tier(tier) else { return false };
-    let model = catalog::model_for(tier, version);
-    match t.provider {
-        catalog::CLAUDE => claude_model(&model),
-        catalog::OPENAI => st.codex_fast_modes.contains_key(&model),
-        _ => false,
+    let Some(t) = st.catalog.tier(tier) else { return false };
+    let model = match version.map(str::trim).filter(|v| !v.is_empty() && *v != catalog::LATEST) {
+        Some(v) if t.allow_version_pin => match t.versions.iter().find(|e| e.key == v) {
+            Some(e) => e.model.as_str(),
+            None => return false,
+        },
+        _ => t.model.as_str(),
+    };
+    match t.fast_mode {
+        catalog::FastModeSource::Static => st.catalog.claude_fast_mode(model),
+        catalog::FastModeSource::ProviderCatalog => st.codex_fast_modes.contains_key(model),
+        catalog::FastModeSource::None => false,
     }
 }
 
@@ -40,7 +51,7 @@ pub fn validate_defaults(st: &State, value: &Value) -> anyhow::Result<Value> {
         crate::refuse!(BadRequest, "default_fast_mode must be an object of at most 64 tier booleans")
     };
     for (tier, enabled) in rows {
-        if catalog::tier(tier).is_none() { crate::refuse!(BadRequest, "unknown fast-mode tier {tier}"); }
+        if st.catalog.tier(tier).is_none() { crate::refuse!(BadRequest, "unknown fast-mode tier {tier}"); }
         // a default applies to FUTURE hires, which start on the tier's latest version
         validate(st,tier,None,enabled)?;
     }

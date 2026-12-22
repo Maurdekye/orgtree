@@ -169,7 +169,7 @@ fn checked(e: &Engine, org: Option<&str>, key: &str, v: &Value) -> ApiResult<Val
         },
         "default_fast_mode" => Ok(crate::providers::fast_mode::validate_defaults(&e.providers.state.load(),v)?),
         // Quick chat's starting choices in this org (set by a template)
-        "quick_chat" => crate::domain::templates::quick_chat(v).map_err(ApiError::unprocessable),
+        "quick_chat" => crate::domain::templates::quick_chat_in(&e.catalog, v).map_err(ApiError::unprocessable),
         // the lanes this org may not use (Org settings › Accounts)
         "disabled_accounts" => match v.as_array() {
             Some(ids) if ids.len() <= crate::org_accounts::MAX_IDS

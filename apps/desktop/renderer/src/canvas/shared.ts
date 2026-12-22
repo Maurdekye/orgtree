@@ -33,10 +33,11 @@ import { formatLimitWarnings, hireTierLimitWarnings } from './staffingoptions'
 import { ringArcCentres } from './ringarcs'
 import { settleRingSprings, type SpringRing } from './ringsprings'
 import { onLiveBump } from '../livebus'
+import { CATALOG_TIER_RE, catalogTables, isCatalogTier, restyledTiers, SHIPPED_CATALOG, SHIPPED_TABLES } from './modelcatalog'
 import { fmtFull, fmtWhen, localizeStamps } from '../timefmt'
 import type { DependencyList } from 'react'
 import type {
-  AccountRegistryRow, ActivityInfo, AskInfo, CacheForecast, CodexRouteInfo, DirGrant, MailEntry, NodeState,
+  AccountRegistryRow, ActivityInfo, AskInfo, CacheForecast, CatalogPayload, CatalogTierEntry, CodexRouteInfo, DirGrant, MailEntry, NodeState,
   MuseLoginDoc, MuseModelLevels, NodeStatus, OpRequest, OpResult, PendingSwitch, ProviderInfo, ProviderTier, ReserveInfo,
   ServingAccount, ToolGrant, TreeNode, TreePayload, Watchdog,
 } from '../types'
@@ -57,34 +58,34 @@ const sanitizeMarkdown = (html: string): string => {
     : candidate(window).sanitize(html, config)
 }
 
+// THE MODEL TABLES below are filled from the engine's catalog (modelcatalog.ts), never written here: first from the
+// shipped list, then from the one the engine sends (`setCatalogTiers`), changed in place so every reader follows.
+let catalogNow = SHIPPED_TABLES
+const pick = <T,>(ids: readonly string[], from: Record<string, T>): Record<string, T> =>
+  Object.fromEntries(ids.map((t) => [t, from[t]!]))
 // One display alphabet for every provider-backed tier. Keeping the Codex rows
 // out of this shared map made every generic card/header caller fall through to
 // `?` even though the hire sheet had a separate Codex-only map.
 export const TIER_LETTER: Record<string, string> = {
-  haiku: 'H', sonnet: 'S', opus: 'O', fable: 'F', mythos: 'M',
-  'gpt-reserve': 'R', luna: 'L', terra: 'T', sol: 'S', astra: 'A',
   // flash shares F with fable by the same accepted collision as sol/sonnet's
-  // S — the chip class carries the family
-  // hydrogen shares H with haiku, the same accepted collision
-  flash: 'F', hydrogen: 'H', helium: 'E', pro: 'P', argon: 'A', krypton: 'K', neon: 'N', carbon: 'C', titanium: 'T',
-  'agy-sonnet': 'S', 'agy-opus': 'O',
-  wonder: 'W', 'wonder-full': 'F', spark: 'S',
+  // S — the chip class carries the family; hydrogen shares H with haiku
+  ...SHIPPED_TABLES.letters,
   // a project node's sentinel tier (docs/rust-engine/PROJECT-NODES.md): not a
   // model, so a square mark wherever a row draws a node's tier chip
   project: '▣',
 }
-export const TIERS = ['haiku', 'sonnet', 'opus', 'fable', 'mythos']
+export const TIERS = [...SHIPPED_TABLES.family.claude]
 /** seat cost per tier — mirrors ledger.TIERS. One table; the
  *  frontend had four copies of this before. Fable costs 8 (user 2026-11-13 md539ddd936f9).
  *  Mythos (USER 2026-11-19 m4f7e7e8c6694): 8, by the input-price rule ($8 per million, measured 2026-11-19),
  *  level with Fable 5.2, the same model. Declared after Fable: equal seats keep this order where tiers are listed. */
 export const TIER_SEAT: Record<string, number> =
-  { haiku: 0.5, sonnet: 2, opus: 4, fable: 8, mythos: 8 }
+  pick(TIERS, SHIPPED_TABLES.seats)
 /** Claude tiers offered only while a signed-in Claude login provides them (USER 2026-11-19 m8c9e34510689 "only
  *  show it if mythos is provided by a signed in claude account"): the engine lists the tier in the Claude
  *  provider's payload rows only while a login's own CLI lists the model. No row, no offer. Mirrors the catalog's
  *  `conditional` Claude rows. */
-export const CONDITIONAL_CLAUDE_TIERS = ['mythos']
+export const CONDITIONAL_CLAUDE_TIERS = [...SHIPPED_TABLES.conditionalClaude]
 /** Model VERSIONS inside a tier — mirrors ledger.MODEL_VERSIONS. A version is
  *  a subcategory of the tier (user ruling 2026-08-04): it never changes the
  *  seat cost and never appears as a chip, only in the gear. A tier absent
@@ -94,10 +95,7 @@ export const CONDITIONAL_CLAUDE_TIERS = ['mythos']
  *  the head, or the menu reads as though the node is pinned to the older
  *  version it is merely listing. */
 export const MODEL_VERSIONS: Record<string, string[]> =
-  { haiku: ['5.5', '4.5'], opus: ['5.6', '5.5', '5', '4.8'], sonnet: ['5.6', '5.5', '5'], fable: ['5.2', '5.1', '5'],
-    mythos: ['5.2', '5.1', '5'],
-    flash: ['3.8', '3.7', '3.6'], astra: ['6.3', '6.2', '6'], sol: ['6.2', '6.1', '6', '5.6'], terra: ['6.1', '5.6'], luna: ['6', '5.6'],
-    spark: ['1.3', '1.2'] }
+  Object.fromEntries(Object.entries(SHIPPED_TABLES.versions).map(([t, v]) => [t, [...v]]))
 /** The codex family (FR-15 preview) — ChatGPT/OpenAI tiers. A
  *  SEPARATE list, never merged into TIERS: every existing surface iterates
  *  TIERS, and a family that cannot be hired yet must not grow chips there by
@@ -111,7 +109,9 @@ export const MODEL_VERSIONS: Record<string, string[]> =
  *  available. Astra joined it on 2026-09-24 (user: "can you make astra a
  *  given? not only conditionally present") — it no longer waits for the
  *  account's live model list. Mirrors providers._CODEX_ALWAYS_TIER_NAMES. */
-export const CODEX_ALWAYS_TIERS = ['luna', 'terra', 'sol', 'astra']
+const codexLegacy = (): string[] => catalogNow.family.openai.filter((t) => catalogNow.hardLegacy.includes(t))
+const codexAlways = (): string[] => catalogNow.family.openai.filter((t) => !catalogNow.hardLegacy.includes(t))
+export const CODEX_ALWAYS_TIERS = codexAlways()
 /** LEGACY Codex tokens (user ruling 2026-09-04, audit item 12): known to the
  *  axis so a node that already wears one keeps its letter, colour, seat and
  *  provider class — but NEVER offered by any hire or switch surface
@@ -120,7 +120,7 @@ export const CODEX_ALWAYS_TIERS = ['luna', 'terra', 'sol', 'astra']
  *  first and fall back to the direct lane; GPT-6 Luna runs direct. The backend's route receipt
  *  (`TreeNode.codex_route`) says which one a turn actually ran on. Mirrors
  *  providers.LEGACY_CODEX_TIERS. */
-export const LEGACY_CODEX_TIERS = ['gpt-reserve']
+export const LEGACY_CODEX_TIERS = codexLegacy()
 /** OPT-IN LEGACY tiers (user 2026-09-30: "keep it as a legacy option but
  *  remove it by default"). Still real, hireable tiers — the backend accepts
  *  them and a node wearing one keeps its letter, colour and seat — but no
@@ -135,7 +135,7 @@ export const LEGACY_CODEX_TIERS = ['gpt-reserve']
  *  the current tiers, and Flash is offered only with "show legacy models" on. */
 // Argon joined on 2026-11-19 (USER me5cc210883ca). Carbon joined permanently on 2026-12-18 (USER m4d51625d1e65 "mark
 // carbon as legacy again, fully this time, like argon"), superseding 2026-12-13 m07b40268a72a. Mirrors catalog.rs legacy.
-export const OPT_IN_LEGACY_TIERS = ['pro', 'flash', 'argon', 'carbon']
+export const OPT_IN_LEGACY_TIERS = [...SHIPPED_TABLES.optInLegacy]
 /** A tier that becomes opt-in legacy while its successor is offered (introduced for Argon
  *  under USER 2026-11-17 m32a4af643c1c; Argon moved permanently into OPT_IN_LEGACY_TIERS on
  *  2026-11-19 me5cc210883ca / 2026-12-01 m01c92487688f). Carbon left this table under
@@ -147,11 +147,9 @@ export const SUCCEEDED_LEGACY_TIERS: Record<string, string> = {}
  *  the always-offered hireable family. A future rollout tier would be listed
  *  here but not in `CODEX_ALWAYS_TIERS`; `codexTierOffer` would then require
  *  it in the backend's live account-scoped tier rows. None exists today. */
-export const CODEX_TIERS = [...LEGACY_CODEX_TIERS, ...CODEX_ALWAYS_TIERS]
-export const CODEX_TIER_LETTER: Record<string, string> = {
-  'gpt-reserve': 'R', luna: 'L', terra: 'T', sol: 'S', astra: 'A' }
-export const CODEX_TIER_SEAT: Record<string, number> = {
-  'gpt-reserve': 0.2, luna: 0.1, terra: 1, sol: 2, astra: 8 }
+export const CODEX_TIERS = [...SHIPPED_TABLES.family.openai]
+export const CODEX_TIER_LETTER = pick(CODEX_TIERS, SHIPPED_TABLES.letters)
+export const CODEX_TIER_SEAT = pick(CODEX_TIERS, SHIPPED_TABLES.seats)
 /** The antigravity family (D-189, re-walked for the Antigravity CLI
  *  2026-09-02) — Google tiers served by `agy`: flash (3.8-flash, with 3.7 and
  *  3.6 in the version menu) and pro (3.1-pro). Same separate-list rule as the
@@ -164,17 +162,15 @@ export const CODEX_TIER_SEAT: Record<string, number> = {
  *  input-price rule ($1.5 per million), a placeholder like its letter until a real turn. */
 /** Helium (`gemini-helium`, USER 2026-12-18 m95b52e782358) stands right after Hydrogen: a light model in its class at
  *  its seat 1, CONDITIONAL (offered only while agy lists it); Hydrogen is not replaced. Letter E: H is Hydrogen's. */
-export const ANTIGRAVITY_TIERS = ['flash', 'hydrogen', 'helium', 'pro', 'argon', 'krypton', 'neon', 'carbon', 'titanium', 'agy-sonnet', 'agy-opus']
-export const ANTIGRAVITY_TIER_LETTER: Record<string, string> =
-  { flash: 'F', hydrogen: 'H', helium: 'E', pro: 'P', argon: 'A', krypton: 'K', neon: 'N', carbon: 'C', titanium: 'T', 'agy-sonnet': 'S', 'agy-opus': 'O' }
+export const ANTIGRAVITY_TIERS = [...SHIPPED_TABLES.family.google]
+export const ANTIGRAVITY_TIER_LETTER = pick(ANTIGRAVITY_TIERS, SHIPPED_TABLES.letters)
 /** Argon and Krypton seats are PLACEHOLDERS copied from pro (coordinator ruling
  *  2026-10-01; Krypton took Barium's row, user 2026-11-11). Carbon costs 4 by the
  *  user's ruling (2026-11-12 "change carbon's credit cost to 4"); it was the same
  *  placeholder 2 before. Mirrors catalog.rs. */
 // Neon: speculative (USER 2026-11-18 mcfdf1e158062); seat 3 by the user's ruling 2026-11-25 meb8ff6987262.
 // Titanium (USER 2026-12-16 m1a4cebc3624c): Carbon's seat 4, an estimate (no public price); 'T' shares Terra's letter.
-export const ANTIGRAVITY_TIER_SEAT: Record<string, number> =
-  { flash: 1, hydrogen: 1, helium: 1, pro: 2, argon: 2, krypton: 2, neon: 3, carbon: 4, titanium: 4, 'agy-sonnet': 2, 'agy-opus': 4 }
+export const ANTIGRAVITY_TIER_SEAT = pick(ANTIGRAVITY_TIERS, SHIPPED_TABLES.seats)
 /** CONDITIONAL antigravity tiers — Gemini 4 Argon (`gemini-4-argon`, user
  *  2026-10-01), Krypton (`gemini-4-krypton`, user 2026-11-11, in Barium's place) and
  *  Neon (`gemini-4-neon`, speculative USER 2026-11-18 mcfdf1e158062) and
@@ -185,7 +181,7 @@ export const ANTIGRAVITY_TIER_SEAT: Record<string, number> =
  *  the account's live `agy models` list contains that id. Mirrors
  *  providers.CONDITIONAL_ANTIGRAVITY_TIERS. */
 // The Claude tiers depend on the Runtime opt-in. They have no version picker.
-export const CONDITIONAL_ANTIGRAVITY_TIERS = ['argon', 'krypton', 'neon', 'carbon', 'titanium', 'helium', 'agy-sonnet', 'agy-opus']
+export const CONDITIONAL_ANTIGRAVITY_TIERS = [...SHIPPED_TABLES.conditionalGoogle]
 /** The Muse Code family (2026-10-12) — Muse Wonder, Muse Wonder Full and
  *  Muse Spark (1.3, with 1.2 in the version menu). EVERY ONE IS CONDITIONAL:
  *  offered only while the providers payload's Muse tier rows list it, which
@@ -193,9 +189,9 @@ export const CONDITIONAL_ANTIGRAVITY_TIERS = ['argon', 'krypton', 'neon', 'carbo
  *  lists the tier's model (a bundled catalog row never counts; user
  *  2026-10-12). Seats approved by the user 2026-10-12: wonder 4, wonder-full
  *  10, spark 2. Mirrors catalog.rs. */
-export const MUSE_TIERS = ['wonder', 'wonder-full', 'spark']
-export const MUSE_TIER_LETTER: Record<string, string> = { wonder: 'W', 'wonder-full': 'F', spark: 'S' }
-export const MUSE_TIER_SEAT: Record<string, number> = { wonder: 4, 'wonder-full': 10, spark: 2 }
+export const MUSE_TIERS = [...SHIPPED_TABLES.family.muse]
+export const MUSE_TIER_LETTER = pick(MUSE_TIERS, SHIPPED_TABLES.letters)
+export const MUSE_TIER_SEAT = pick(MUSE_TIERS, SHIPPED_TABLES.seats)
 /** THE ONE LISTING RULE (user 2026-10-13): wherever the tiers of a provider
  *  are listed together — hire sheet and chips, switch-model menu, context
  *  menus, the rehire list, the header inventory — the dearest seat comes
@@ -213,23 +209,27 @@ export const bySeatDesc = (tiers: readonly string[], seatOf: (tier: string) => n
   tiers.map((tier, at) => ({ tier, at, seat: Number.isFinite(seatOf(tier)) ? seatOf(tier) : 0 }))
     .sort((a, b) => b.seat - a.seat || a.at - b.at)
     .map((e) => e.tier)
-/** Antigravity tier lists group Claude-backed tiers before Gemini tiers
- *  tiers. Keep that group order shared across surfaces; each surface supplies
+/** Antigravity tier lists group Claude-backed tiers before Gemini tiers.
+ *  Keep that group order shared across surfaces; each surface supplies
  *  its own seat direction, and equal seats retain their incoming order. */
-const ANTIGRAVITY_GROUP_ORDER = ['claude', 'gemini'] as const
-const antigravityGroup = (tier: string): typeof ANTIGRAVITY_GROUP_ORDER[number] =>
-  tier.startsWith('agy-') ? 'claude' : 'gemini'
+const antigravityGroup = (tier: string): string =>
+  catalogNow.entries.get(tier)?.group ?? (tier.startsWith('agy-') ? 'claude' : 'gemini')
 export const orderAntigravityTiers = (
   tiers: readonly string[], seatOf: (tier: string) => number, direction: 'asc' | 'desc',
 ): string[] => {
-  const groupRank = new Map(ANTIGRAVITY_GROUP_ORDER.map((group, index) => [group, index]))
+  const order = catalogNow.googleGroups
+  const groupRank = new Map(order.map((group, index) => [group, index]))
   return tiers.map((tier, at) => ({ tier, at,
-    group: groupRank.get(antigravityGroup(tier))!,
+    group: groupRank.get(antigravityGroup(tier)) ?? order.length,
     seat: Number.isFinite(seatOf(tier)) ? seatOf(tier) : 0,
   })).sort((a, b) => a.group - b.group
     || (direction === 'asc' ? a.seat - b.seat : b.seat - a.seat)
     || a.at - b.at).map(({ tier }) => tier)
 }
+export const isCatalogAntigravityClaudeTier = (tier: string): boolean =>
+  catalogNow.entries.get(tier)?.provider === 'google' && catalogNow.entries.get(tier)?.group === 'claude'
+export const optInLegacyDisplayNames = (): string[] =>
+  OPT_IN_LEGACY_TIERS.map((t) => catalogNow.entries.get(t)?.display_family || tierLabel(t))
 export const TIERS_LISTED = bySeatDesc(TIERS, (t) => TIER_SEAT[t] ?? 0)
 export const CODEX_TIERS_LISTED = bySeatDesc(CODEX_TIERS, (t) => CODEX_TIER_SEAT[t] ?? 0)
 export const ANTIGRAVITY_TIERS_LISTED = orderAntigravityTiers(
@@ -495,17 +495,186 @@ export const setLangServerTiers = (tiers: ProviderTier[] | null | undefined): vo
   }
   el.textContent = langserverTierCss(lsTiers)
 }
-/** Both runtime tier registries from one providers payload. The app feed
- *  calls this before any consumer re-renders (appfeed.ts `onAppValue`), so
- *  every tier picker sees a newly offered model in the same render as the
- *  payload that offers it; the component effects that also call the two
- *  setters stay for an engine without the feed. */
+/* ── THE EDITABLE MODEL CATALOG ──────────────────────────────────────────
+ * The engine sends the list in effect (`catalog` in /api/providers); the tables above, and the colours of the tiers
+ * the app's stylesheet does not draw, follow it. OpenRouter's and the servers' registries stay their own. */
+const CATALOG_STYLE_ID = 'orgtree-catalog-tiers'
+let catalogStatus: CatalogPayload | null = null
+let catalogDigest = ''
+let catalogRevision = 0
+const catalogSubs = new Set<() => void>()
+
+const replaceArray = (target: string[], next: readonly string[]): void => {
+  target.splice(0, target.length, ...next)
+}
+
+const replaceRecord = <T,>(target: Record<string, T>, next: Record<string, T>, keepKey?: (k: string) => boolean): void => {
+  for (const k of Object.keys(target)) {
+    if (!keepKey?.(k)) delete target[k]
+  }
+  for (const [k, v] of Object.entries(next)) {
+    target[k] = v
+  }
+}
+
+const rebuildListedAndTotals = (): void => {
+  replaceArray(TIERS_LISTED, bySeatDesc(TIERS, (t) => TIER_SEAT[t] ?? 0))
+  replaceArray(CODEX_TIERS_LISTED, bySeatDesc(CODEX_TIERS, (t) => CODEX_TIER_SEAT[t] ?? 0))
+  replaceArray(ANTIGRAVITY_TIERS_LISTED, orderAntigravityTiers(ANTIGRAVITY_TIERS, (t) => ANTIGRAVITY_TIER_SEAT[t] ?? 0, 'desc'))
+  replaceArray(MUSE_TIERS_LISTED, bySeatDesc(MUSE_TIERS, (t) => MUSE_TIER_SEAT[t] ?? 0))
+  replaceArray(ALL_TIERS, [...TIERS_LISTED, ...CODEX_TIERS_LISTED, ...ANTIGRAVITY_TIERS_LISTED, ...MUSE_TIERS_LISTED])
+  replaceRecord(ALL_TIER_SEAT, { ...TIER_SEAT, ...CODEX_TIER_SEAT, ...ANTIGRAVITY_TIER_SEAT, ...MUSE_TIER_SEAT })
+}
+
+const notifyCatalogChange = (): void => {
+  catalogRevision++
+  for (const fn of [...catalogSubs]) fn()
+  for (const fn of [...conditionalSubs]) fn()
+  for (const fn of [...showLegacySubs]) fn()
+}
+
+export const catalogTierCss = (tiers: readonly CatalogTierEntry[]): string => {
+  const vars: string[] = []
+  const rules: string[] = []
+  for (const t of tiers) {
+    if (!isCatalogTier(t)) continue
+    const hex = t.color?.hex
+    if (!hex || !OR_COLOR_RE.test(hex)) continue
+    const id = t.tier
+    const backing = t.color.backing && OR_COLOR_RE.test(t.color.backing) ? t.color.backing : null
+    const accent = t.color.accent && OR_COLOR_RE.test(t.color.accent) ? t.color.accent : null
+    const lightBacking = t.color.light_backing && OR_COLOR_RE.test(t.color.light_backing) ? t.color.light_backing : null
+    const lightScope = t.color.light_backing_scope === 'token_and_hire' ? 'token_and_hire' : 'hire'
+    vars.push(`--tier-${id}:${hex};`)
+    if (backing) vars.push(`--tier-${id}-backing:${backing};`)
+    const colorRef = `var(--tier-${id})`
+    const mix = (pct: number) => `color-mix(in srgb,${colorRef} ${pct}%,var(--line))`
+    const classes = [id, ...(t.css_aliases ?? []).filter((a) => CATALOG_TIER_RE.test(a) && !isOpenRouterTier(a) && !isLangServerTier(a))]
+    for (const cls of classes) {
+      if (backing) {
+        const bgRef = `var(--tier-${id}-backing)`
+        rules.push(
+          `.tier.t-${cls}{color:${colorRef};background:${bgRef};border-color:${mix(45)}}`,
+          `.hsof button.t-${cls}{color:${colorRef};background:${bgRef};border-color:${mix(45)}}`,
+          `.hsof button.t-${cls}:hover:not(:disabled){border-color:${colorRef}}`,
+          `:root:is(.contrast-light,.contrast-solarized-light) :is(.tier.t-${cls},.hsof button.t-${cls}){color:${colorRef};background:${bgRef}}`,
+          `.chip.agents b.t-${cls}{color:${colorRef};background:${bgRef};border-radius:2px;padding:0 2px}`,
+          `.sq.tier-${cls}{--tier-accent:${colorRef};border-top-color:${mix(55)}}`,
+          `.sq.mini.tier-${cls}{--mini-tier:${colorRef}}`,
+          `.sq.prov-${t.provider}.desk.tier-${cls}{border-top-color:${colorRef}}`,
+        )
+      } else if (isDarkTierColor(hex)) {
+        const rim = accent ?? 'color-mix(in srgb,var(--ink) 40%,var(--line))'
+        const fill = `color:var(--ink-strong);background:${colorRef};border-color:${rim}`
+        rules.push(
+          `.tier.t-${cls}{${fill}}`,
+          `.hsof button.t-${cls}{${fill}}`,
+          `.hsof button.t-${cls}:hover:not(:disabled){border-color:var(--ink-strong)}`,
+          `.chip.agents b.t-${cls}{${fill};border:1px solid ${rim};border-radius:3px;padding:0 3px}`,
+          `.sq.tier-${cls}{--tier-accent:${colorRef};border-top-color:${colorRef}}`,
+          `.sq.mini.tier-${cls}{--mini-tier:${colorRef}}`,
+          `.sq.prov-${t.provider}.desk.tier-${cls}{border-top-color:${colorRef}}`,
+        )
+      } else {
+        rules.push(
+          `.tier.t-${cls}{color:${colorRef};border-color:${mix(45)}}`,
+          `.hsof button.t-${cls}{color:${colorRef};border-color:${mix(45)}}`,
+          `.chip.agents b.t-${cls}{color:${colorRef}}`,
+          `.sq.tier-${cls}{--tier-accent:${colorRef};border-top-color:${mix(55)}}`,
+          `.sq.mini.tier-${cls}{--mini-tier:${colorRef}}`,
+          `.sq.prov-${t.provider}.desk.tier-${cls}{border-top-color:${colorRef}}`,
+        )
+        if (lightBacking) {
+          if (lightScope === 'token_and_hire') {
+            rules.push(`:root:is(.contrast-light,.contrast-solarized-light) :is(.tier.t-${cls},.hsof button.t-${cls}){color:${colorRef};background:${lightBacking}}`)
+          } else {
+            rules.push(`:root:is(.contrast-light,.contrast-solarized-light) .hsof button.t-${cls}{color:${colorRef};background:${lightBacking}}`)
+          }
+        }
+      }
+    }
+  }
+  if (!vars.length && !rules.length) return ''
+  return `:root{${vars.join('')}}\n${rules.join('\n')}`
+}
+
+export const getCatalogStatus = (): CatalogPayload | null => catalogStatus
+const subscribeCatalog = (fn: () => void): (() => void) => {
+  catalogSubs.add(fn)
+  return () => { catalogSubs.delete(fn) }
+}
+export const useCatalogStatus = (): CatalogPayload | null =>
+  useSyncExternalStore(subscribeCatalog, getCatalogStatus)
+
+/** Take `catalog` as the list in effect, everywhere. */
+const applyCatalog = (catalog: CatalogPayload): void => {
+  const t = catalogTables(catalog)
+  catalogNow = t
+  const { claude, openai, google, muse } = t.family
+  replaceArray(TIERS, claude)
+  replaceRecord(TIER_SEAT, pick(claude, t.seats))
+  replaceArray(CONDITIONAL_CLAUDE_TIERS, t.conditionalClaude)
+  replaceArray(LEGACY_CODEX_TIERS, codexLegacy())
+  replaceArray(CODEX_ALWAYS_TIERS, codexAlways())
+  replaceArray(CODEX_TIERS, openai)
+  replaceRecord(CODEX_TIER_LETTER, pick(openai, t.letters))
+  replaceRecord(CODEX_TIER_SEAT, pick(openai, t.seats))
+  replaceArray(ANTIGRAVITY_TIERS, google)
+  replaceRecord(ANTIGRAVITY_TIER_LETTER, pick(google, t.letters))
+  replaceRecord(ANTIGRAVITY_TIER_SEAT, pick(google, t.seats))
+  replaceArray(CONDITIONAL_ANTIGRAVITY_TIERS, t.conditionalGoogle)
+  replaceArray(MUSE_TIERS, muse)
+  replaceRecord(MUSE_TIER_LETTER, pick(muse, t.letters))
+  replaceRecord(MUSE_TIER_SEAT, pick(muse, t.seats))
+  replaceArray(OPT_IN_LEGACY_TIERS, t.optInLegacy)
+  replaceRecord(TIER_LETTER, t.letters, (k) => k === 'project' || isOpenRouterTier(k) || isLangServerTier(k))
+  replaceRecord(MODEL_VERSIONS, t.versions)
+  rebuildListedAndTotals()
+  if (typeof document !== 'undefined') {
+    const css = catalogTierCss(restyledTiers(catalog.tiers))
+    let el = document.getElementById(CATALOG_STYLE_ID)
+    if (!css) el?.remove()
+    else {
+      if (!el) {
+        el = document.createElement('style')
+        el.id = CATALOG_STYLE_ID
+        document.head.appendChild(el)
+      }
+      el.textContent = css
+    }
+  }
+  notifyCatalogChange()
+}
+
+export const setCatalogTiers = (catalog: CatalogPayload | null | undefined): void => {
+  if (!catalog || !Array.isArray(catalog.tiers) || !catalog.tiers.length) return
+  const digest = JSON.stringify(catalog)
+  if (digest === catalogDigest) return
+  catalogDigest = digest
+  catalogStatus = catalog
+  applyCatalog(catalog)
+}
+
+/** Back to the shipped list, as before the engine answered (tests). */
+export const resetCatalogToShipped = (): void => {
+  catalogStatus = null
+  catalogDigest = ''
+  applyCatalog(SHIPPED_CATALOG)
+}
+
+/** Hydrate the editable model catalog and both runtime tier registries from
+ *  one providers payload. The app feed calls this before any consumer
+ *  re-renders (appfeed.ts `onAppValue`), so every tier picker sees custom
+ *  tiers, new model versions, and live conditional legacy changes in the same
+ *  render as the payload that carries them. */
 export const syncProviderRegistries = (payload: unknown): void => {
-  const providers = (payload as { providers?: { id?: string; tiers?: ProviderTier[] }[] } | null)?.providers
+  const p = payload as { catalog?: CatalogPayload; providers?: { id?: string; tiers?: ProviderTier[] }[] } | null
+  if (p?.catalog) setCatalogTiers(p.catalog)
+  const providers = p?.providers
   if (!Array.isArray(providers)) return
   syncFastModes(providers)
-  setOpenRouterTiers(providers.find((p) => p.id === 'openrouter')?.tiers)
-  setLangServerTiers(providers.find((p) => p.id === 'langserver')?.tiers)
+  setOpenRouterTiers(providers.find((x) => x.id === 'openrouter')?.tiers)
+  setLangServerTiers(providers.find((x) => x.id === 'langserver')?.tiers)
 }
 export const langserverTiers = (): ProviderTier[] => lsTiers
 export const langserverTierIds = (keep?: string | null): string[] => {
@@ -551,8 +720,8 @@ export const noteTierModels = (
  *  remembered tier→model table, else (a tier nothing has ever described)
  *  the slug without its `or-` prefix. */
 export const tierLabel = (tier: string): string => {
-  if (tier === 'agy-sonnet') return 'sonnet (antigravity)'
-  if (tier === 'agy-opus') return 'opus (antigravity)'
+  const label = catalogNow.entries.get(tier)?.label
+  if (label) return label
   if (isLangServerTier(tier)) {
     const l = langserverTier(tier)
     if (l) return l.name ?? l.label ?? l.model
@@ -998,7 +1167,8 @@ const subscribeConditional = (fn: () => void): (() => void) => {
   conditionalSubs.add(fn)
   return () => { conditionalSubs.delete(fn) }
 }
-const offeredConditionalKey = (): string => offeredConditional.join(',') + '|' + offeredClaude.join(',')
+const offeredConditionalKey = (): string =>
+  offeredConditional.join(',') + '|' + offeredClaude.join(',') + '|' + catalogRevision
 export const useOfferedConditionalTiers = (): string =>
   useSyncExternalStore(subscribeConditional, offeredConditionalKey)
 /** Re-read the account's `agy models` list each time a model choice opens
@@ -1214,13 +1384,17 @@ export function availableAutopsyModels(
   payload: { providers: ProviderInfo[] } | null | undefined,
   currentValue?: string | null,
 ): AutopsyModelGroup[] {
+  const excluded = (tier: string): boolean =>
+    catalogNow.entries.get(tier)?.exclude_from_autopsy === true || tier === 'fable' || tier === 'mythos'
   const normCurrent = currentValue && currentValue !== 'fable' ? currentValue : null
   if (!payload?.providers) {
-    const defaultModels: AutopsyModelOption[] = ['opus', 'sonnet', 'haiku'].map((t) => ({
-      tier: t,
-      label: tierLabel(t),
-      seat: anyTierSeat(t),
-    }))
+    const defaultModels: AutopsyModelOption[] = TIERS_LISTED
+      .filter((t) => !excluded(t) && !tierHiddenAsLegacy(t))
+      .map((t) => ({
+        tier: t,
+        label: tierLabel(t),
+        seat: anyTierSeat(t),
+      }))
     return [{ label: 'Claude', models: defaultModels }]
   }
 
@@ -1231,7 +1405,7 @@ export function availableAutopsyModels(
     if (!p.hire_enabled) continue
     const models: AutopsyModelOption[] = []
     for (const t of p.tiers || []) {
-      if (t.tier === 'fable' || t.tier === 'mythos') continue // ⚠ FABLE NOT SELECTABLE (ruling 2026-09-03), NOR MYTHOS
+      if (excluded(t.tier)) continue // ⚠ FABLE NOT SELECTABLE (ruling 2026-09-03), NOR MYTHOS
       // not a tier any more (gpt-reserve), or an opt-in legacy tier with the
       // toggle off — but a CONFIGURED value is kept, like every other list
       if (tierHiddenAsLegacy(t.tier) && t.tier !== normCurrent) continue
@@ -1307,6 +1481,7 @@ export interface CanvasNode {
   grant?: number
   free?: number | null
   model_id?: string
+  model_version_note?: string
   scope?: CanvasScope
   /** the agent's own (unclamped) choices: what its ⚙ edits */
   configured_scope?: CanvasScope
@@ -1988,13 +2163,13 @@ const subscribeShowLegacy = (fn: () => void): (() => void) => {
   return () => { showLegacySubs.delete(fn); window.removeEventListener('storage', fn) }
 }
 const showLegacySnapshot = (): string =>
-  (showLegacyModelsOn() ? '1' : '0') + ':' + succeededLegacyKey()
+  (showLegacyModelsOn() ? '1' : '0') + ':' + succeededLegacyKey() + ':' + catalogRevision
 export const useShowLegacyModels = (): boolean =>
   useSyncExternalStore(subscribeShowLegacy, showLegacySnapshot).startsWith('1')
-/** Is this tier kept out of choosers as legacy? gpt-reserve always; the
- *  opt-in legacy tiers unless "show legacy models" is on. */
+/** Is this tier kept out of choosers as legacy? Hard-legacy tiers (e.g.
+ *  gpt-reserve) always; opt-in legacy tiers unless "show legacy models" is on. */
 export const tierHiddenAsLegacy = (tier: string): boolean =>
-  LEGACY_CODEX_TIERS.includes(tier) || optInLegacyHidden(tier)
+  catalogNow.hardLegacy.includes(tier) || optInLegacyHidden(tier)
 /** only the opt-in half: an opt-in legacy tier while the toggle is off */
 export const optInLegacyHidden = (tier: string): boolean =>
   isOptInLegacy(tier) && !showLegacyModelsOn()

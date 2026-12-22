@@ -1490,7 +1490,7 @@ mod tests {
             account("claude-2", "claude", "managed", Some("C:/data/profiles/claude-ab"), false),
         ];
         let view = crate::accounts::AccountsView(std::sync::Arc::new(crate::accounts::Inner {
-            by_id: rows.into_iter().map(|a| (a.id.clone(), a)).collect(),
+            by_id: rows.into_iter().map(|a| (a.id.clone(), a)).collect(), ..Default::default()
         }));
         assert_eq!(login_of(&view, Some("google-2")),
             Login::Profile { id: "google-2".into(), home: PathBuf::from("C:/data/profiles/google-ab") });

@@ -699,6 +699,8 @@ export interface TreeNode {
   title: string
   tier: string
   model_id: string
+  /** the agent's pinned version isn't in the model list: what it runs instead */
+  model_version_note?: string
   /** multi-account: the bound account id, a missing:<provider> park, or
    *  absent pre-cutover */
   account?: string | null
@@ -2432,8 +2434,59 @@ export interface CodexCliVersion {
   update_available: boolean | null
   evidence: string
 }
+export interface CatalogColorSpec {
+  hex: string
+  backing?: string
+  accent?: string
+  light_backing?: string
+  light_backing_scope?: 'hire' | 'token_and_hire'
+}
+
+export interface CatalogTierEntry {
+  tier: string
+  provider: 'claude' | 'openai' | 'google' | 'muse'
+  seat: number
+  letter: string
+  display_family: string
+  label?: string | null
+  group?: string | null
+  default_order: number
+  model: string
+  versions: string[]
+  allow_version_pin: boolean
+  color: CatalogColorSpec
+  css_aliases?: string[]
+  context?: number | null
+  conditional: boolean
+  setting_gated?: boolean
+  legacy: 'none' | 'opt_in' | 'hard' | 'conditional'
+  effective_legacy: 'none' | 'opt_in' | 'hard'
+  exclude_from_autopsy?: boolean
+}
+
+export interface CatalogDiagnostic {
+  path: string
+  tier?: string | null
+  message: string
+}
+
+export interface CatalogPayload {
+  schema_version: number
+  path?: string | null
+  source: 'shipped' | 'overlay' | 'last_good' | 'shipped_fallback'
+  valid: boolean
+  errors: CatalogDiagnostic[]
+  provider_groups?: Record<string, string[]>
+  /** live agents on a tier the list doesn't hold, as Orgtree found them when it started */
+  missing?: { tier: string; why: string; agents: { org: string; name: string }[] }[]
+  tiers: CatalogTierEntry[]
+}
+
 export interface ProvidersPayload {
   providers: ProviderInfo[]
+  /** Effective model-tier catalog loaded at engine startup (shipped defaults + optional
+   *  data-directory model-catalog.json overlay) plus atomic validation diagnostics. */
+  catalog?: CatalogPayload
   /** the engine's first sign-in check has not landed: a provider that is
    *  absent or signed out has not been checked yet */
   checking?: boolean

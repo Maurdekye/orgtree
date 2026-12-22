@@ -1599,6 +1599,8 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
   // against the node's current tier on every read anyway.
   const modelVersion = val('modelVersion', scope.model_version ?? '')
   const setModelVersion = set<string>('modelVersion', modelVersion)
+  // the saved pin is not in the model list any more: the agent runs the latest, and the pin stays until it is changed
+  const lostPin = model === node.tier && !!node.model_version_note && !!modelVersion && modelVersion === scope.model_version
   const versions = MODEL_VERSIONS[model] ?? []
   // a seat with no pin runs its tier's latest version, which decides fast mode
   const supportsFastMode = useFastMode(model, versions.includes(modelVersion) ? modelVersion : undefined)
@@ -2045,10 +2047,12 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
             ))}
         </select></SetRow>
 
-        {versions.length > 1 && (
+        {(versions.length > 1 || lostPin) && (
           <>
-            <SetRow label="Model version" hint="Choose a specific version or use the latest."><select value={versions.includes(modelVersion) ? modelVersion : ''}
+            <SetRow label="Model version" hint={lostPin ? `${node.model_version_note}. The choice is kept: it applies again when the version is back in the model list.`
+              : 'Choose a specific version or use the latest.'}><select value={versions.includes(modelVersion) || lostPin ? modelVersion : ''}
               onChange={(e) => setModelVersion(e.target.value)}>
+              {lostPin && <option value={modelVersion}>{`${modelVersion} (not in the list)`}</option>}
               <option value="">{blankVersionLabel(model)}</option>
               {versions.map((v) => (
                 <option key={v} value={v}>{`${tierLabel(model)} ${v}`}</option>

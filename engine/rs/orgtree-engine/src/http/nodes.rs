@@ -1078,7 +1078,7 @@ pub(crate) async fn prepare_user_scope(e: &Arc<Engine>, org: &Arc<OrgHandle>, ni
         let muse = {
             let client = e.db.get().await?;
             client.query_opt("SELECT tier FROM ot.agents WHERE org_id = $1 AND name = $2 AND state <> 'deleted' LIMIT 1", &[&org.id, &nid])
-                .await?.is_some_and(|r| crate::providers::catalog::is_muse(&r.get::<_, String>(0)))
+                .await?.is_some_and(|r| e.catalog.is_muse(&r.get::<_, String>(0)))
         };
         if muse {
             crate::providers::muse_logins_refresh(e, &org.slug).await;
@@ -1267,12 +1267,12 @@ pub(crate) async fn apply_user_scope_in_tx_with_pre_clamp(
         }
     }
     if let Some(v) = b.get("model_version") {
-        if crate::providers::catalog::antigravity_claude(&tier) && v.as_str().is_some_and(|s| !s.is_empty() && s != crate::providers::catalog::LATEST) {
+        if e.catalog.antigravity_claude(&tier) && v.as_str().is_some_and(|s| !s.is_empty() && s != crate::providers::catalog::LATEST) {
             crate::refuse!(BadRequest, "Antigravity Claude tiers are fixed at 5.5 and have no version choice");
         }
         // a Muse pin must be a model the seat's own login offers
-        if crate::providers::catalog::is_muse(&tier) && version.is_some() {
-            match crate::providers::muse_offer(e, seat_login, &crate::providers::catalog::model_for(&tier, version.as_deref())) {
+        if e.catalog.is_muse(&tier) && version.is_some() {
+            match crate::providers::muse_offer(e, seat_login, &e.catalog.model_for(&tier, version.as_deref())) {
                 crate::providers::MuseOffer::Offered(_) => {}
                 crate::providers::MuseOffer::NotOffered(why) => crate::refuse!(Conflict, "{why}, so it cannot be pinned"),
                 crate::providers::MuseOffer::Unknown(why) => crate::refuse!(Conflict, "{why}: the version is not pinned on a login whose catalog is unknown; try again in a moment"),

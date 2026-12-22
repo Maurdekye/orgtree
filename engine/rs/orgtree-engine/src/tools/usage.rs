@@ -192,15 +192,15 @@ fn row(
         for w in windows {
             let marked = lane.account.as_ref().is_some_and(|a| {
                 match (lane.provider.as_str(), w["group"].as_str().unwrap_or("")) {
-                    ("google", "3p-5h" | "3p-weekly") => a.limited_for("agy-sonnet", now).is_some(),
+                    ("google", "3p-5h" | "3p-weekly") => a.limited_for_in(&engine.catalog, "agy-sonnet", now).is_some(),
                     ("google", "gemini-5h" | "gemini-weekly") => {
-                        a.limited_for("flash", now).is_some()
+                        a.limited_for_in(&engine.catalog, "flash", now).is_some()
                     }
                     _ => a.limited(now).is_some(),
                 }
             });
             let covered_by_credits =
-                openai_credits && crate::usage::spends(&lane.provider, "", w);
+                openai_credits && crate::usage::spends_in(&engine.catalog, &lane.provider, "", w);
             w["marked"] = json!(marked);
             w["state"] = json!(if w["limited"] == true && !covered_by_credits {
                 "limited"

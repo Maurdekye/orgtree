@@ -58,11 +58,11 @@ pub struct Found {
 /// The harness an agent's session runs on: its stamp (an OpenRouter or language model
 /// server seat has one), else its provider's own CLI.
 #[nolog]
-pub fn harness_of(tier: &str, extra: &Value) -> String {
+pub fn harness_of_in(cat: &catalog::Catalog, tier: &str, extra: &Value) -> String {
     if let Some(stamp) = extra["harness"].as_str().filter(|s| !s.is_empty()) {
         return stamp.to_string();
     }
-    match catalog::provider_of(tier) {
+    match cat.provider_of(tier) {
         catalog::CLAUDE => CLAUDE,
         catalog::OPENAI => CODEX,
         catalog::GOOGLE => AGY,
@@ -70,6 +70,12 @@ pub fn harness_of(tier: &str, extra: &Value) -> String {
         _ => "",
     }
     .to_string()
+}
+
+#[cfg(test)]
+#[nolog]
+pub fn harness_of(tier: &str, extra: &Value) -> String {
+    harness_of_in(catalog::shipped(), tier, extra)
 }
 
 /// Every Claude config folder a session of this computer can lie in: each account's, the
@@ -220,7 +226,7 @@ pub struct Seat {
 #[nolog]
 pub fn find(engine: &Engine, seat: Seat, tier: &str, account: Option<&str>, session: Option<&str>, extra: &Value, scratch: &Path) -> Option<Found> {
     let session = session.filter(|s| plain_id(s))?;
-    match harness_of(tier, extra).as_str() {
+    match harness_of_in(&engine.catalog, tier, extra).as_str() {
         OPENCODE => {
             let profile = opencode_profile(engine, seat.org, seat.agent, seat.generation);
             let mut files = Vec::new();

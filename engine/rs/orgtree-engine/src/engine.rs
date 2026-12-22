@@ -38,6 +38,7 @@ pub struct Engine {
     /// the instructions for all orgs (App settings > Runtime)
     pub app_instructions: crate::app_instructions::AppInstructions,
     pub accounts: crate::accounts::Accounts,
+    pub catalog: Arc<crate::providers::catalog::Catalog>,
     pub providers: crate::providers::Providers,
     pub hub: crate::mailhub::MailHub,
     pub phone: crate::phone::Phone,
@@ -83,6 +84,8 @@ impl Engine {
         let db = Pool::builder(mgr).max_size(1).runtime(Runtime::Tokio1).build().expect("an unconnected pool");
         let remotes = crate::remote::Remotes::open(&data_root);
         let access = crate::remote_access::RemoteAccess::open(&data_root);
+        let catalog = crate::providers::catalog::load_from_data_root(&data_root);
+        let providers = crate::providers::Providers::with_catalog(catalog.clone());
         let cfg = Config { data_root, data_root_id: String::new(), desktop_token: String::new(), ui_dir: None, parent_pid: None,
             pg_bin: None, exe_dir: std::path::PathBuf::new(), pg_bootstrap: false,
             standalone: false, bind: std::net::IpAddr::from([127, 0, 0, 1]), port: None, standalone_generated_token: false };
@@ -103,8 +106,9 @@ impl Engine {
             settings: crate::settings::AppSettings::new(serde_json::json!({})),
             langserver_probes: Default::default(),
             app_instructions: Default::default(),
-            accounts: Default::default(),
-            providers: Default::default(),
+            accounts: crate::accounts::Accounts::with_catalog(catalog.clone()),
+            catalog,
+            providers,
             hub: Default::default(),
             phone: Default::default(),
             dogs: Default::default(),

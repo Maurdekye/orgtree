@@ -109,14 +109,20 @@ pub fn canonical_lane(engine: &Engine, provider: &str, tier: &str, account: Opti
 
 /// Quota pool key matching `actor.rs` (`agy:gemini`, `agy:3p`, `muse:<tier>`, `default`).
 #[nolog]
-pub fn account_pool(provider: &str, tier: &str) -> String {
+pub fn account_pool_in(cat: &catalog::Catalog, provider: &str, tier: &str) -> String {
     if provider == catalog::GOOGLE {
-        format!("agy:{}", catalog::antigravity_pool(tier))
+        format!("agy:{}", cat.antigravity_pool(tier))
     } else if provider == catalog::MUSE {
         catalog::muse_pool(if tier.is_empty() { "wonder" } else { tier })
     } else {
         "default".to_string()
     }
+}
+
+#[cfg(test)]
+#[nolog]
+pub fn account_pool(provider: &str, tier: &str) -> String {
+    account_pool_in(catalog::shipped(), provider, tier)
 }
 
 /// Resolved cost, provenance source, estimated flag, and agent `cost_unknown` bit for one completed turn.
@@ -131,7 +137,9 @@ pub struct TurnCostResolution {
 /// Single source of truth for per-turn cost & provenance across every provider/harness,
 /// including Q7a: pricing OpenRouter seats on OpenCode ACP from `openrouter::prices`.
 #[nolog]
-pub fn resolve_turn_cost(
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_turn_cost_in(
+    cat: &catalog::Catalog,
     provider: &str,
     serving_tier: &str,
     acp: bool,
@@ -183,7 +191,7 @@ pub fn resolve_turn_cost(
             mark_agent_cost_unknown: true,
         };
     }
-    if muse || (agy && catalog::antigravity_claude(serving_tier)) {
+    if muse || (agy && cat.antigravity_claude(serving_tier)) {
         return TurnCostResolution {
             cost_usd: 0.0,
             cost_source: "unknown",
@@ -204,13 +212,47 @@ pub fn resolve_turn_cost(
         };
     }
     let cost_source = if codex || agy || openrouter { "priced" } else { "cli" };
-    let estimated = agy && catalog::cost_is_estimate(serving_tier);
+    let estimated = agy && cat.cost_is_estimate(serving_tier);
     TurnCostResolution {
         cost_usd: if raw_cost.is_finite() && raw_cost >= 0.0 { raw_cost } else { 0.0 },
         cost_source,
         estimated,
         mark_agent_cost_unknown: false,
     }
+}
+
+#[cfg(test)]
+#[nolog]
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_turn_cost(
+    provider: &str,
+    serving_tier: &str,
+    acp: bool,
+    codex: bool,
+    agy: bool,
+    muse: bool,
+    raw_cost: f64,
+    input: i64,
+    cache_read: i64,
+    cache_write: i64,
+    output: i64,
+    openrouter_prices: Option<(f64, f64, f64)>,
+) -> TurnCostResolution {
+    resolve_turn_cost_in(
+        catalog::shipped(),
+        provider,
+        serving_tier,
+        acp,
+        codex,
+        agy,
+        muse,
+        raw_cost,
+        input,
+        cache_read,
+        cache_write,
+        output,
+        openrouter_prices,
+    )
 }
 
 /// Cache-discounted token weight used as fallback denominator when a lane is unpriced

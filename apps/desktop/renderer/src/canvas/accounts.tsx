@@ -60,9 +60,9 @@ import { ModalOverlapSettings, PinFrame } from './modalpin'
 import { CanvasAnchorSettings } from './canvasanchor'
 import { FitAroundPinsSetting } from './fitpins'
 import {
-  setAgentShortcutsOn, useAgentShortcuts, setPinSnapOn, usePinSnap, setJumpFoldOn, useJumpFold, setCrowdPilesOn, setDeskDpi, setHideRetiredOn, setLangServerTiers, setOpenRouterTiers, setShowLegacyModelsOn, setStartView, setStartZoomOn,
-  legacyMark, optInLegacyHidden, orderProviderTiers, providersWithAccounts, TIER_LETTER, tierLabel,
-  setChartLayout, useAgyModelsRefresh, useChartLayout, useCrowdPiles, useDeskDpi, useHideRetired, useShowLegacyModels, useStartView, useStartZoom,
+  setAgentShortcutsOn, useAgentShortcuts, setPinSnapOn, usePinSnap, setJumpFoldOn, useJumpFold, setCrowdPilesOn, setDeskDpi, setHideRetiredOn, setShowLegacyModelsOn, setStartView, setStartZoomOn,
+  legacyMark, optInLegacyDisplayNames, optInLegacyHidden, orderProviderTiers, providersWithAccounts, syncProviderRegistries, TIER_LETTER, tierLabel,
+  setChartLayout, useAgyModelsRefresh, useCatalogStatus, useChartLayout, useCrowdPiles, useDeskDpi, useHideRetired, useShowLegacyModels, useStartView, useStartZoom,
 } from './shared'
 import { fmtWhen } from '../timefmt'
 import type { StartView } from './shared'
@@ -512,9 +512,11 @@ function AgentShortcutsToggle() {
    2026-12-18 (USER m4d51625d1e65 "like argon"). */
 function ShowLegacyModelsToggle() {
   const on = useShowLegacyModels()
+  const names = optInLegacyDisplayNames()
+  const label = names.length ? `Show legacy models (${names.join(', ')})` : 'Show legacy models'
   return (
     <SetGroup title="Legacy models">
-      <SetToggle label="Show legacy models (Gemini Pro, Gemini Flash, Gemini Argon, Gemini Carbon)" checked={on}
+      <SetToggle label={label} checked={on}
         onChange={setShowLegacyModelsOn}
         hint={'Off: hire and model choices, and the model tier lists, leave the legacy models out. '
           + 'Agents already on a legacy model keep running and show their model either way.'} />
@@ -886,25 +888,24 @@ export function AccountsPanel({ toast, close, initialTab, target }: {
   const [dataLocationDialogOpen, setDataLocationDialogOpen] = useState(false)
   const [discovering, setDiscovering] = useState(true)
   const pushedProviders = useAppValue<ProvidersPayload>('providers')
+  const catalogStatus = useCatalogStatus() ?? pushedProviders?.catalog ?? null
   const enterKey = useAppValue<EnterKeyBehavior>('enter_key_behavior')
   const wrapMentions = useAppValue<boolean>('wrap_object_mentions')
   useEffect(() => {
     if (!pushedProviders) return
+    syncProviderRegistries(pushedProviders)
     setProviders(pushedProviders.providers)
     setLanes({ apikey_fallback: pushedProviders.apikey_fallback,
       subscription_inference: pushedProviders.subscription_inference })
-    setOpenRouterTiers(pushedProviders.providers.find(p => p.id === 'openrouter')?.tiers)
-    setLangServerTiers(pushedProviders.providers.find(p => p.id === 'langserver')?.tiers)
     setDiscovering(false)
   }, [pushedProviders])
   const loadProviders = (force = false) => {
     setDiscovering(true)
     return getProviders(force).then(p => {
+      syncProviderRegistries(p)
       setProviders(p.providers)
       setLanes({ apikey_fallback: p.apikey_fallback,
                  subscription_inference: p.subscription_inference })
-      setOpenRouterTiers(p.providers.find(p => p.id === 'openrouter')?.tiers)
-      setLangServerTiers(p.providers.find(p => p.id === 'langserver')?.tiers)
       setError('')
     }).catch((e: Error) => setError(e.message))
       .finally(() => setDiscovering(false))
@@ -986,6 +987,31 @@ export function AccountsPanel({ toast, close, initialTab, target }: {
     </SettingsTabPanel>
     <SettingsTabPanel id="providers" idBase="app-settings" active={tab === 'providers'}>
       {registry.error && <p className="ask-warn" role="alert">Could not load the account list: {registry.error} <button onClick={() => { void registry.reload() }}>Retry</button></p>}
+      {catalogStatus && !catalogStatus.valid && catalogStatus.errors.length > 0 && (
+        <div className="ask-warn" role="alert" data-testid="model-catalog-errors">
+          <strong>The model list file has an error and was not applied. {catalogStatus.source === 'last_good'
+            ? 'The last version that worked is in use.' : 'The models that come with Orgtree are in use.'}</strong>
+          {catalogStatus.path && <div className="mono">{catalogStatus.path}</div>}
+          <ul>
+            {catalogStatus.errors.map((d, i) => (
+              <li key={`${d.path}-${i}`}><code>{d.path}</code>: {d.message}</li>
+            ))}
+          </ul>
+          <div>Fix the file, then restart Orgtree.</div>
+        </div>
+      )}
+      {!!catalogStatus?.missing?.length && (
+        <div className="ask-warn" role="alert" data-testid="model-catalog-missing">
+          <strong>Some agents can’t start: their model isn’t in the model list.</strong>
+          <ul>
+            {catalogStatus.missing.map((m) => (
+              <li key={m.tier}><code>{m.tier}</code>: {m.agents.map((a) => `${a.name} (${a.org})`).join(', ')}</li>
+            ))}
+          </ul>
+          <div>Put the model back in {catalogStatus.path ? <span className="mono">{catalogStatus.path}</span> : 'model-catalog.json'} and
+            restart Orgtree, or move these agents to another model.</div>
+        </div>
+      )}
       {!providers && !error && <p className="dim">Detecting harnesses…</p>}
       {providers && (
         <div className="acct-providers-bar" role="status">

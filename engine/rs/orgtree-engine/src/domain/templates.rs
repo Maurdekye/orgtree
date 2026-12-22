@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -220,11 +221,16 @@ pub struct Avail {
     pub checking: bool,
     pub fast_tiers: HashSet<String>,
     pub harnesses: Vec<String>,
+    /// Active catalog snapshot and currently-legacy tier IDs (including conditional legacy).
+    pub catalog: Arc<catalog::Catalog>,
+    pub legacy_tiers: HashSet<String>,
 }
 
 impl Default for Avail {
     fn default() -> Self {
-        Avail { tiers: HashMap::new(), order: Vec::new(), default_account: None, now: chrono::Utc::now(), checking: false, fast_tiers: HashSet::new(), harnesses: Vec::new() }
+        let catalog = catalog::shipped_arc();
+        let legacy_tiers = catalog.tiers().iter().filter(|t| t.legacy).map(|t| t.tier.clone()).collect();
+        Avail { tiers: HashMap::new(), order: Vec::new(), default_account: None, now: chrono::Utc::now(), checking: false, fast_tiers: HashSet::new(), harnesses: Vec::new(), catalog, legacy_tiers }
     }
 }
 
@@ -236,8 +242,13 @@ impl Avail {
     pub fn listed(&self) -> Vec<(&String, &Offer)> {
         let mut out: Vec<(&String, &Offer)> = self.tiers.iter().collect();
         let at = |k: &String| self.order.iter().position(|o| o == k).unwrap_or(usize::MAX);
-        out.sort_by(|a, b| at(a.0).cmp(&at(b.0)).then(catalog::listed_rank(a.0).cmp(&catalog::listed_rank(b.0))).then(a.0.cmp(b.0)));
+        out.sort_by(|a, b| at(a.0).cmp(&at(b.0)).then(self.catalog.listed_rank(a.0).cmp(&self.catalog.listed_rank(b.0))).then(a.0.cmp(b.0)));
         out
+    }
+
+    #[nolog]
+    pub fn is_legacy(&self, tier: &str) -> bool {
+        self.legacy_tiers.contains(tier) || self.catalog.tier(tier).is_some_and(|t| t.legacy)
     }
 }
 
@@ -446,11 +457,11 @@ pub fn parse(s: &str) -> Result<Template, String> {
 
 /// The usable template with this id.
 #[logged]
-pub fn find(id: &str) -> Result<Template, String> {
+pub fn find(cat: &catalog::Catalog, id: &str) -> Result<Template, String> {
     for (t, _, _) in list() {
         if let Ok(t) = t {
             if t.id == id {
-                let problems = validate(&t);
+                let problems = validate_in(cat, &t);
                 if !problems.is_empty() {
                     return Err(format!("template '{id}' cannot be used: {}", problems.join("; ")));
                 }
@@ -471,9 +482,9 @@ fn walk<'a>(slots: &'a [Slot], depth: usize, parent: Option<&'a str>, out: &mut 
     }
 }
 
-/// Problems that make a template unusable on any machine.
+/// Problems that make a template unusable on any machine, checked against `cat`.
 #[logged]
-pub fn validate(t: &Template) -> Vec<String> {
+pub fn validate_in(cat: &catalog::Catalog, t: &Template) -> Vec<String> {
     let mut p = Vec::new();
     for d in &t.watchdogs {
         if let Err(e) = super::template_links::validate(d) { p.push(e); }
@@ -517,7 +528,7 @@ pub fn validate(t: &Template) -> Vec<String> {
             p.push(format!("{}: template audiences must be user or extern (at most 64)", s.name));
         }
         for tier in std::iter::once(&s.tier).chain(&s.fallback).filter(|_| !s.project()) {
-            if catalog::tier(tier).is_none() && !catalog::is_openrouter(tier) && !catalog::is_langserver(tier) {
+            if cat.tier(tier).is_none() && !catalog::is_openrouter(tier) && !catalog::is_langserver(tier) {
                 p.push(format!("{}: unknown tier '{tier}'", s.name));
             }
         }
@@ -539,7 +550,7 @@ pub fn validate(t: &Template) -> Vec<String> {
         p.push(format!("standing notes exceed {} bytes in total", super::template_notes::TOTAL_MAX));
     }
     if let Some(q) = &t.quick_chat {
-        if let Err(e) = quick_chat(q) {
+        if let Err(e) = quick_chat_in(cat, q) {
             p.push(e);
         }
     }
@@ -551,11 +562,17 @@ pub fn validate(t: &Template) -> Vec<String> {
     p
 }
 
+#[cfg(test)]
+#[nolog]
+pub fn validate(t: &Template) -> Vec<String> {
+    validate_in(catalog::shipped(), t)
+}
+
 /// Quick chat defaults as stored (an org setting, a template field): an
 /// object holding only the fields that are set. `superior` null = top level
 /// and `effort` '' = the org's default effort are real choices, kept.
 #[logged]
-pub fn quick_chat(v: &Value) -> Result<Value, String> {
+pub fn quick_chat_in(cat: &catalog::Catalog, v: &Value) -> Result<Value, String> {
     let o = v.as_object().ok_or("quick_chat is an object of superior, tier and effort")?;
     let mut out = serde_json::Map::new();
     for (k, x) in o {
@@ -571,7 +588,7 @@ pub fn quick_chat(v: &Value) -> Result<Value, String> {
                 _ => return Err("quick_chat superior is an agent name or null (top level)".into()),
             },
             "tier" => match x.as_str() {
-                Some(t) if catalog::tier(t).is_some() || catalog::is_openrouter(t) || catalog::is_langserver(t) => {
+                Some(t) if cat.tier(t).is_some() || catalog::is_openrouter(t) || catalog::is_langserver(t) => {
                     out.insert(k.clone(), json!(t));
                 }
                 Some(t) => return Err(format!("quick_chat: unknown tier '{t}'")),
@@ -589,17 +606,29 @@ pub fn quick_chat(v: &Value) -> Result<Value, String> {
     Ok(Value::Object(out))
 }
 
+#[cfg(test)]
+#[nolog]
+pub fn quick_chat(v: &Value) -> Result<Value, String> {
+    quick_chat_in(catalog::shipped(), v)
+}
+
 /// A template's Quick chat defaults for the org created from it: the
 /// superior follows its slot's final name, and one the layout no longer
 /// holds (removed, or never in it) is top level.
 #[logged]
-pub fn quick_chat_for(t: &Template, planned: &[Planned]) -> Option<Value> {
-    let mut q = quick_chat(t.quick_chat.as_ref()?).ok()?;
+pub fn quick_chat_for_in(cat: &catalog::Catalog, t: &Template, planned: &[Planned]) -> Option<Value> {
+    let mut q = quick_chat_in(cat, t.quick_chat.as_ref()?).ok()?;
     if let Some(s) = q.get("superior").and_then(Value::as_str).map(str::to_string) {
         let found = planned.iter().find(|p| p.slot.name.eq_ignore_ascii_case(&s)).map(|p| p.name.clone());
         q["superior"] = found.map_or(Value::Null, |n| json!(n));
     }
     Some(q)
+}
+
+#[cfg(test)]
+#[nolog]
+pub fn quick_chat_for(t: &Template, planned: &[Planned]) -> Option<Value> {
+    quick_chat_for_in(catalog::shipped(), t, planned)
 }
 
 /// What this machine can staff now, from the staffing options every hire
@@ -651,8 +680,13 @@ pub fn avail(engine: &Engine, org_slug: &str) -> Avail {
     let st = engine.providers.state.load();
     let fast_tiers = tiers.keys().filter(|t| crate::providers::fast_mode::supported(&st, t, None)).cloned().collect();
     let harnesses = crate::harnesses::choices(engine, catalog::OPENROUTER).into_iter().map(|h| h.to_string()).collect();
+    let facts = crate::providers::runtime_facts(engine);
+    let legacy_tiers = engine.catalog.tiers().iter()
+        .filter(|t| engine.catalog.effective_legacy(t, &facts).is_legacy())
+        .map(|t| t.tier.clone())
+        .collect();
     Avail { tiers, order, fast_tiers, harnesses, default_account: eff["default_account"].as_str().filter(|s| !s.is_empty()).map(str::to_string), now: chrono::Utc::now(),
-            checking: opts["loading"].as_bool().unwrap_or(false) }
+            checking: opts["loading"].as_bool().unwrap_or(false), catalog: engine.catalog.clone(), legacy_tiers }
 }
 
 /// One planned hire.
@@ -705,20 +739,16 @@ fn key_only_note(tier: &str) -> String {
 /// sign-in check has not landed and the tier needs a signed-in CLI.
 #[nolog]
 fn checking(av: &Avail, tier: &str) -> bool {
-    av.checking && matches!(catalog::provider_of(tier), catalog::CLAUDE | catalog::OPENAI)
+    av.checking && matches!(av.catalog.provider_of(tier), catalog::CLAUDE | catalog::OPENAI)
 }
-
-/// A legacy tier (Argon since USER 2026-12-01 m01c92487688f) is never offered, whatever the sign-in.
-#[nolog]
-fn is_legacy(tier: &str) -> bool { catalog::tier(tier).is_some_and(|t| t.legacy) }
 
 /// The planner's reason for a legacy tier, chosen or stored (@coordinator-opus mc642bc04cc1f).
 #[nolog]
 fn legacy_note(tier: &str) -> String { format!("{tier} is a legacy model and is no longer offered") }
 
 #[nolog]
-fn checking_note(tier: &str) -> String {
-    format!("{tier}: checking the {} sign-in; this updates in a moment", catalog::provider_label(catalog::provider_of(tier)))
+fn checking_note(av: &Avail, tier: &str) -> String {
+    format!("{tier}: checking the {} sign-in; this updates in a moment", catalog::provider_label(av.catalog.provider_of(tier)))
 }
 
 /// Resolve a template against what this machine can run. Each slot takes
@@ -764,23 +794,23 @@ pub fn plan(t: &Template, choices: &Choices, av: &Avail, org_dirs: &[Value]) -> 
             let (tier, note) = match ch.tier.as_deref().filter(|x| !x.is_empty()) {
                 Some(x) if staffable(x) => (Some(x.to_string()), (x != s.tier).then(|| "chosen by you".to_string())),
                 Some(x) if av.tiers.contains_key(x) => (None, Some(key_only_note(x))),
-                Some(x) if is_legacy(x) => (None, Some(legacy_note(x))),
-                Some(x) if checking(av, x) => (None, Some(checking_note(x))),
+                Some(x) if av.is_legacy(x) => (None, Some(legacy_note(x))),
+                Some(x) if checking(av, x) => (None, Some(checking_note(av, x))),
                 Some(x) => (None, Some(format!("{x} cannot run on this computer now"))),
                 None => match std::iter::once(&s.tier).chain(&s.fallback).find(|x| staffable(x)) {
                     Some(x) if *x == s.tier => (Some(x.clone()), None),
                     // a legacy stored tier still takes the template's own fallback, like any unavailable tier; the note says why
-                    Some(x) if is_legacy(&s.tier) => (Some(x.clone()), Some(format!("{} → {x}: {}", s.tier, legacy_note(&s.tier)))),
+                    Some(x) if av.is_legacy(&s.tier) => (Some(x.clone()), Some(format!("{} → {x}: {}", s.tier, legacy_note(&s.tier)))),
                     Some(x) => (Some(x.clone()), Some(format!("{} → {x}: {} is not available", s.tier, s.tier))),
                     None if av.tiers.contains_key(&s.tier) => (None, Some(key_only_note(&s.tier))),
                     None if catalog::is_langserver(&s.tier) => (None, Some(format!(
                         "{} cannot run on this computer now (no language model server here offers it, or its server is turned off)", s.tier))),
                     // a legacy tier (Argon since USER 2026-12-01 m01c92487688f) is no offer whatever the sign-in: say so
                     // (@coordinator-opus mc642bc04cc1f) rather than blame a sign-in that may be fine
-                    None if is_legacy(&s.tier) => (None, Some(legacy_note(&s.tier))),
-                    None if checking(av, &s.tier) => (None, Some(checking_note(&s.tier))),
+                    None if av.is_legacy(&s.tier) => (None, Some(legacy_note(&s.tier))),
+                    None if checking(av, &s.tier) => (None, Some(checking_note(av, &s.tier))),
                     None => (None, Some(format!("{} cannot run on this computer now ({} is not signed in or turned off)",
-                        s.tier, catalog::provider_label(catalog::provider_of(&s.tier))))),
+                        s.tier, catalog::provider_label(av.catalog.provider_of(&s.tier))))),
                 },
             };
             let offer = tier.as_ref().and_then(|x| av.tiers.get(x));
@@ -970,15 +1000,15 @@ pub(crate) async fn create_nodes(engine: &std::sync::Arc<Engine>, org: &std::syn
     Ok((hired, projects))
 }
 
-/// The preview the picker shows.
+/// The preview the picker shows, using `cat`.
 #[logged]
-pub fn plan_json(t: &Template, planned: &[Planned], blocked: &[String]) -> Value {
+pub fn plan_json_in(cat: &catalog::Catalog, t: &Template, planned: &[Planned], blocked: &[String]) -> Value {
     let links = super::template_links::plan(t, planned);
     let rows: Vec<Value> = planned.iter().map(|p| {
         let mut row = json!({
             "slot": p.slot.name, "name": p.name, "parent": p.parent, "depth": p.depth,
             "tier": p.tier, "requested_tier": p.slot.tier, "note": p.note, "account": p.account,
-            "provider": p.tier.as_deref().filter(|_| !p.slot.project()).map(catalog::provider_of),
+            "provider": p.tier.as_deref().filter(|_| !p.slot.project()).map(|tier| cat.provider_of(tier)),
             "seat": p.seat, "grant": p.grant, "fast_mode": p.slot.fast_mode, "harness": p.slot.harness,
             "charter": match (&p.slot.charter.preset, &p.slot.charter.text) {
                 (Some(n), _) => format!("preset: {n}"), (None, Some(_)) => "text".to_string(), _ => "none".to_string() },
@@ -1001,6 +1031,12 @@ pub fn plan_json(t: &Template, planned: &[Planned], blocked: &[String]) -> Value
     out
 }
 
+#[cfg(test)]
+#[nolog]
+pub fn plan_json(t: &Template, planned: &[Planned], blocked: &[String]) -> Value {
+    plan_json_in(catalog::shipped(), t, planned, blocked)
+}
+
 /// A nonempty preset is unavailable only after checking, with no offered slot.
 #[nolog]
 pub fn unusable_here(planned: &[Planned], checking: bool) -> bool {
@@ -1011,14 +1047,14 @@ pub fn unusable_here(planned: &[Planned], checking: bool) -> bool {
 /// Add machine availability without changing file validation or ordering.
 #[logged]
 pub fn summary_with_availability(t: &Result<Template, String>, source: &str, path: &str, av: &Avail) -> Value {
-    let mut out = summary(t, source, path);
+    let mut out = summary_in(&av.catalog, t, source, path);
     if let Ok(t) = t {
-        if validate(t).is_empty() {
+        if validate_in(&av.catalog, t).is_empty() {
             if let Ok((planned, _)) = plan(t, &Choices::default(), av, &[]) {
                 let unusable = unusable_here(&planned, av.checking);
                 let providers: BTreeMap<String, ()> = planned.iter().filter(|p| !p.slot.project()).flat_map(|p|
                     std::iter::once(&p.slot.tier).chain(&p.slot.fallback))
-                    .map(|tier| (catalog::provider_label(catalog::provider_of(tier)).to_string(), ())).collect();
+                    .map(|tier| (catalog::provider_label(av.catalog.provider_of(tier)).to_string(), ())).collect();
                 let reason = unusable.then(|| format!("needs {}", providers.keys().cloned().collect::<Vec<_>>().join(" or ")));
                 out["availability"] = json!({ "unusable": unusable, "checking": av.checking, "reason": reason });
             }
@@ -1028,18 +1064,24 @@ pub fn summary_with_availability(t: &Result<Template, String>, source: &str, pat
 }
 
 #[logged]
-pub fn summary(t: &Result<Template, String>, source: &str, path: &str) -> Value {
+pub fn summary_in(cat: &catalog::Catalog, t: &Result<Template, String>, source: &str, path: &str) -> Value {
     match t {
         Ok(t) => {
             let mut all = Vec::new();
             walk(&t.agents, 0, None, &mut all);
             let agents: Vec<Value> = all.iter().map(|(s, d, p)| json!({ "name": s.name, "tier": s.tier, "depth": d, "parent": p })).collect();
             json!({ "id": t.id, "name": t.name, "description": t.description, "source": source, "path": path,
-                    "agents": agents, "apps":t.apps.len(), "problems": validate(t) })
+                    "agents": agents, "apps":t.apps.len(), "problems": validate_in(cat, t) })
         }
         Err(e) => json!({ "id": null, "name": path.rsplit(['/', '\\']).next().unwrap_or(path), "source": source, "path": path,
                           "agents": [], "problems": [e] }),
     }
+}
+
+#[cfg(test)]
+#[nolog]
+pub fn summary(t: &Result<Template, String>, source: &str, path: &str) -> Value {
+    summary_in(catalog::shipped(), t, source, path)
 }
 
 /// What "Save as template" copies from an org. The tree, names and tiers
@@ -1115,7 +1157,7 @@ pub struct Row {
 /// whose superior is not live is placed at the top level.
 #[logged]
 pub fn from_rows(
-    id: &str, name: &str, description: Option<&str>, rows: &[Row], org_md: Option<String>, quick: Option<&Value>, settings: &Value,
+    cat: &catalog::Catalog, id: &str, name: &str, description: Option<&str>, rows: &[Row], org_md: Option<String>, quick: Option<&Value>, settings: &Value,
     inc: &Include,
 ) -> Result<super::template_wire::Export, String> {
     let ids: HashMap<_, _> = rows.iter().enumerate().map(|(i,r)| (r.id,i)).collect();
@@ -1187,7 +1229,7 @@ pub fn from_rows(
         }
     }
     // a superior the saved layout does not hold is saved as top level
-    if let Some(mut q) = quick.filter(|_| inc.quick_chat).and_then(|q| quick_chat(q).ok()) {
+    if let Some(mut q) = quick.filter(|_| inc.quick_chat).and_then(|q| quick_chat_in(cat, q).ok()) {
         if let Some(s) = q.get("superior").and_then(Value::as_str) {
             if !rows.iter().any(|r| r.name == s) {
                 q["superior"] = Value::Null;
@@ -1248,7 +1290,7 @@ pub fn write(id: &str, body: &str, replace: bool) -> Result<PathBuf, (u16, Strin
 mod tests {
     use super::*;
     fn from_rows(id:&str,name:&str,description:Option<&str>,rows:&[Row],md:Option<String>,quick:Option<&Value>,settings:&Value,inc:&Include)->Value {
-        serde_json::from_str(&super::from_rows(id,name,description,rows,md,quick,settings,inc).unwrap().body().unwrap()).unwrap()
+        serde_json::from_str(&super::from_rows(catalog::shipped(),id,name,description,rows,md,quick,settings,inc).unwrap().body().unwrap()).unwrap()
     }
 
     #[test]

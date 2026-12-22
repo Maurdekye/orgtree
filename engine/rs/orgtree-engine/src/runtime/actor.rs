@@ -119,6 +119,8 @@ struct Ctx {
     tier: String,
     model: String,
     provider: String,
+    /// Why this seat cannot start: the model list doesn't hold its tier.
+    tier_error: Option<String>,
     account: Option<String>,
     api_key: Option<String>,
     effective: Value,
@@ -1250,7 +1252,7 @@ async fn claude_spec_for(engine: &Arc<Engine>, id: i64, org_id: i64, ctx: &Ctx, 
     let (identity_file, settings_file, mcp_file) =
         claude::write_launch_files(&ctx.scratch, &plan.identity, &{
             let mut settings = plan.settings.clone();
-            if ctx.provider == catalog::CLAUDE && crate::providers::fast_mode::claude_model(&ctx.model) {
+            if ctx.provider == catalog::CLAUDE && crate::providers::fast_mode::claude_model_in(&engine.catalog, &ctx.model) {
                 settings["fastMode"] = json!(ctx.effective["fast_mode"].as_bool().unwrap_or(false));
             }
             settings
@@ -1633,6 +1635,7 @@ impl Actor {
         });
         let sent_print = stored.as_ref().and_then(|r| Fingerprint::from_json(&r["print"]));
         let client = crate::trace::agent_client(handle.id, &name);
+        let provider = engine.catalog.provider_of(&tier).to_string();
         Ok(Actor {
             span: crate::trace::request(&client),
             client,
@@ -1692,7 +1695,7 @@ impl Actor {
             agy_acp_fallback_noticed: false,
             agy_acp_last_transport_pref: None,
             board_sent: None,
-            provider: catalog::provider_of(&tier).to_string(),
+            provider,
             codex_total: None,
             tasks: Default::default(),
             helpers: Default::default(),
@@ -2176,11 +2179,11 @@ impl Actor {
     /// Claude through Antigravity, a registered account's own login, and while no list is confirmed.
     #[nolog]
     fn agy_model_listed(&self, t: &Turn) -> Option<bool> {
-        if t.serving_provider != catalog::GOOGLE || catalog::antigravity_claude(&t.serving_tier)
+        if t.serving_provider != catalog::GOOGLE || self.engine.catalog.antigravity_claude(&t.serving_tier)
             || t.serving_account.as_deref().is_some_and(|a| a != "primary") {
             return None;
         }
-        crate::providers::agy_lists(&self.engine, catalog::tier(&t.serving_tier)?.model)
+        crate::providers::agy_lists(&self.engine, &self.engine.catalog.tier(&t.serving_tier)?.model)
     }
 
     /// The turn went silent. When it is a Muse turn waiting on tool calls,
@@ -2649,7 +2652,7 @@ impl Actor {
             return out;
         }
         let next = |reason: &str| json!({ "delivery": "next_turn", "effort": level, "reason": reason });
-        let live = catalog::tier(&ctx.tier).map(|t| t.live_effort).unwrap_or(false);
+        let live = self.engine.catalog.tier(&ctx.tier).map(|t| t.live_effort).unwrap_or(false);
         if ctx.provider == catalog::CLAUDE && live {
             let sent = crate::providers::launch_effort(&self.engine, &ctx.tier, &ctx.model, &level).0;
             let running = self.turn.is_some();
@@ -2782,6 +2785,9 @@ impl Actor {
         if ctx.state != "live" || ctx.halted || ctx.frozen || ctx.killswitch {
             self.drop_launch();
             return Ok(false);
+        }
+        if let Some(why) = &ctx.tier_error {
+            return Err(anyhow!("{why}"));
         }
         self.session_settle(&ctx.session_pref, Settling::Warm).await;
         if self.engine.shutdown.is_cancelled() {
@@ -3277,10 +3283,20 @@ impl Actor {
         }
         let configured = scope::normalize(&r.get::<_, Value>(4));
         let tier: String = r.get(2);
-        let model = catalog::model_for(&tier, configured.get("model_version").and_then(Value::as_str));
+        let pinned_version = configured.get("model_version").and_then(Value::as_str);
+        self.engine.catalog.log_missing_version(&format!("{}/{}", r.get::<_, String>(16), r.get::<_, String>(0)), &tier, pinned_version);
+        let (model, tier_error) = match self.engine.catalog.resolve_launch_model(&tier, pinned_version) {
+            Ok(Some(m)) => (m, None),
+            Ok(None) => (String::new(), None),
+            Err(why) => (String::new(), Some(why)),
+        };
         // a tier found by name (Titanium) runs the id the account's agy list gives
         let account: Option<String> = r.get(3);
-        let model = crate::providers::agy_run_model(&self.engine, &tier, model, account.as_deref());
+        let model = if tier_error.is_none() {
+            crate::providers::agy_run_model(&self.engine, &tier, model, account.as_deref())
+        } else {
+            model
+        };
         // an OpenRouter tier runs its favorite's model id
         let openrouter = catalog::is_openrouter(&tier);
         let model = if openrouter {
@@ -3311,7 +3327,7 @@ impl Actor {
         let local_window = local.as_ref().map(|(_, m)| crate::langserver::context_of(m) as i32);
         let effort = catalog::effective_effort(&configured, &settings);
         // a tier found by name keeps to the levels its listed id carries (a saved max runs as the nearest listed)
-        let effort = if catalog::agy_named(&tier).is_some() && !effort.is_empty() {
+        let effort = if tier_error.is_none() && self.engine.catalog.agy_named(&tier).is_some() && !effort.is_empty() {
             crate::providers::launch_effort(&self.engine, &tier, &model, &effort).0
         } else {
             effort
@@ -3382,12 +3398,18 @@ impl Actor {
                 }
             })
             .collect();
+        let provider = if self.engine.catalog.tier(&tier).is_some() || openrouter || local.is_some() {
+            self.engine.catalog.provider_of(&tier).to_string()
+        } else {
+            r.get::<_, Option<String>>(7).unwrap_or_default()
+        };
         Ok(Ctx {
             name,
             title: r.get(1),
-            provider: catalog::provider_of(&tier).to_string(),
+            provider,
             tier,
             model,
+            tier_error,
             account,
             api_key: r.get(19),
             effective: eff,
@@ -3423,7 +3445,7 @@ impl Actor {
             // a language model server model's window is the one the CLI is told (its setting can change any time)
             context_window: local_window
                 .or_else(|| r.get::<_, Option<i32>>(26))
-                .or_else(|| catalog::tier(&r.get::<_, String>(2)).and_then(|t| t.context).map(|c| c as i32)),
+                .or_else(|| self.engine.catalog.tier(&r.get::<_, String>(2)).and_then(|t| t.context).map(|c| c as i32)),
             context_measured: !r.get::<_, bool>(27) && !r.get::<_, bool>(28),
             limit_locked: r.get(29),
             handoff_due: r.get(21),
@@ -3803,11 +3825,14 @@ impl Actor {
     /// Pre-turn usage-limit refusals are intentionally omitted: every provider
     /// tries its turn and freezes on a real provider refusal.
     fn account_gate(&self, ctx: &Ctx, route: Option<&OrRoute>) -> Result<()> {
+        if let Some(why) = &ctx.tier_error {
+            return Err(anyhow!("{why}"));
+        }
         // an OpenRouter seat bills the stored key, not an account
         if route.is_some() {
             return Ok(());
         }
-        if catalog::antigravity_claude(&ctx.tier) && !self.engine.settings.antigravity_claude_enabled() {
+        if self.engine.catalog.antigravity_claude(&ctx.tier) && !self.engine.settings.antigravity_claude_enabled() {
             return Err(anyhow!("Claude models through Antigravity are turned off in App settings > Runtime"));
         }
         let agy_login = self.agy_login(ctx);
@@ -4030,7 +4055,7 @@ impl Actor {
         let window:Option<i32>=r.get(2);
         let org_threshold=crate::feed::groups::compact_frac(&r.get::<_,Option<Value>>(7).unwrap_or(Value::Null));
         let tier:String=r.get(9);
-        let provider=catalog::tier(&tier).map(|t|t.provider).unwrap_or("");
+        let provider=self.engine.catalog.tier(&tier).map(|t|t.provider).unwrap_or("");
         let threshold=super::context_reset::size_threshold(provider,window,org_threshold);
         let state:String=r.get(4);
         let status:Option<String>=r.get(6);
@@ -4134,6 +4159,9 @@ impl Actor {
     }
 
     async fn ensure_proc(&mut self, ctx: &Ctx) -> Result<()> {
+        if let Some(why) = &ctx.tier_error {
+            return Err(anyhow!("{why}"));
+        }
         // The S4U boot warning comes from the cached credential context
         // (probed at start and on session change), never a probe per spawn.
         let route = if ctx.provider == catalog::OPENROUTER {
@@ -4546,7 +4574,7 @@ impl Actor {
             config.push(roots);
         }
         // the org's compaction threshold (Org settings › Basic), in tokens
-        let window = catalog::tier(&ctx.tier).and_then(|t| t.context).map(|c| c as f64).or_else(|| {
+        let window = self.engine.catalog.tier(&ctx.tier).and_then(|t| t.context).map(|c| c as f64).or_else(|| {
             crate::openrouter::favorite(&self.engine, &ctx.tier).and_then(|f| f["context"].as_f64()).filter(|c| *c > 0.0)
         });
         if let Some(w) = window.filter(|_| local.is_none()) {
@@ -4751,8 +4779,8 @@ impl Actor {
         let spec = AgySpec {
             exe,
             cwd: ctx.scratch.clone(),
-            model: catalog::antigravity_model(&ctx.tier, &ctx.model, &ctx.effort),
-            effort: Some(catalog::antigravity_effort(&ctx.tier, &ctx.effort).to_string()),
+            model: self.engine.catalog.antigravity_model(&ctx.tier, &ctx.model, &ctx.effort),
+            effort: Some(self.engine.catalog.antigravity_effort(&ctx.tier, &ctx.effort).to_string()),
             conversation,
             identity: plan.identity.clone(),
             notes_from: plan.rules_len,
@@ -6347,7 +6375,7 @@ impl Actor {
         } else { None };
         let sent = match self.proc.as_ref() {
             Some(Proc::Claude(p)) => {
-                if ctx.provider == catalog::CLAUDE && crate::providers::fast_mode::claude_model(&ctx.model) {
+                if ctx.provider == catalog::CLAUDE && crate::providers::fast_mode::claude_model_in(&self.engine.catalog, &ctx.model) {
                     match Box::pin(p.set_fast_mode(fast)).await {
                         Ok(()) => p.send_user(&text, images_for(&mails)),
                         Err(e) => { refused = Some(e.to_string()); false },
@@ -6435,7 +6463,7 @@ impl Actor {
         turn.fast_mode = match self.proc.as_ref() {
             Some(Proc::Codex(_)) if service_tier.is_some() => Some(fast),
             Some(Proc::Claude(_)) if ctx.provider == catalog::CLAUDE
-                && crate::providers::fast_mode::claude_model(&ctx.model) => Some(fast),
+                && crate::providers::fast_mode::claude_model_in(&self.engine.catalog, &ctx.model) => Some(fast),
             _ => None,
         };
         turn.codex_turn = codex_turn;
@@ -6744,7 +6772,7 @@ impl Actor {
                             Some(Proc::Claude(p)) => p.model.clone(),
                             _ => String::new(),
                         };
-                        if let Some(why) = crate::providers::claude_models::substituted(&asked, v["model"].as_str().unwrap_or("")) {
+                        if let Some(why) = crate::providers::claude_models::substituted_in(&self.engine.catalog, &asked, v["model"].as_str().unwrap_or("")) {
                             self.kill_proc().await;
                             self.end_turn(Some(why), Value::Null).await?;
                             return Ok(());
@@ -8002,8 +8030,8 @@ impl Actor {
                         acc["input"] = json!(acc["input"].as_i64().unwrap_or(0) + inp);
                         acc["cached"] = json!(acc["cached"].as_i64().unwrap_or(0) + cached);
                         acc["output"] = json!(acc["output"].as_i64().unwrap_or(0) + out);
-                        if !catalog::antigravity_claude(&t.serving_tier) {
-                            acc["cost"] = json!(acc["cost"].as_f64().unwrap_or(0.0) + agyrt::request_cost(&model, inp, cached, out));
+                        if !self.engine.catalog.antigravity_claude(&t.serving_tier) {
+                            acc["cost"] = json!(acc["cost"].as_f64().unwrap_or(0.0) + agyrt::request_cost_with(&self.engine.catalog, &model, inp, cached, out));
                         }
                         if let Some(input)=u["input_tokens"].as_i64().filter(|n|*n>=0) {
                             let cache=u.get("cache_read_tokens").map(Value::as_i64).unwrap_or(Some(0)).filter(|n|*n>=0);
@@ -9200,7 +9228,7 @@ impl Actor {
             return Ok(());
         }
         let ctx = self.load_ctx().await?;
-        if ctx.state != "live" || ctx.halted || ctx.frozen || ctx.killswitch || ctx.limit_locked || ctx.provider != catalog::CLAUDE {
+        if ctx.state != "live" || ctx.halted || ctx.frozen || ctx.killswitch || ctx.limit_locked || ctx.tier_error.is_some() || ctx.provider != catalog::CLAUDE {
             return Ok(());
         }
         let Some(session) = ctx.session_id.clone() else { return Ok(()) };
@@ -9391,7 +9419,7 @@ impl Actor {
                 ],
             )
             .await?;
-            let pool = crate::agent_usage_history::account_pool(&k.provider, &k.tier);
+            let pool = crate::agent_usage_history::account_pool_in(&self.engine.catalog, &k.provider, &k.tier);
             crate::agent_usage_history::record_hourly_in_tx(
                 &tx,
                 k.account_lane.as_deref(),
@@ -9684,9 +9712,9 @@ impl Actor {
         // an Antigravity model this account cannot run says so plainly (Hydrogen is offered whether or not the
         // account has it, user 2026-11-13 m6258781910ea); what happened stays in brackets
         if agy && !turn.interrupted {
-            if let (Some(e), Some(t)) = (error.as_deref(), catalog::tier(&turn.serving_tier).filter(|t| !catalog::antigravity_claude(t.tier))) {
-                let display = catalog::display_name(t, None).unwrap_or_else(|| t.tier.to_string());
-                if let Some(plain) = agyrt::unavailable_model_error(&display, t.model, self.agy_model_listed(&turn), e) {
+            if let (Some(e), Some(t)) = (error.as_deref(), self.engine.catalog.tier(&turn.serving_tier).filter(|t| !self.engine.catalog.antigravity_claude(&t.tier))) {
+                let display = catalog::display_name(t, None).unwrap_or_else(|| t.tier.clone());
+                if let Some(plain) = agyrt::unavailable_model_error(&display, &t.model, self.agy_model_listed(&turn), e) {
                     error = Some(plain);
                 }
             }
@@ -9721,8 +9749,8 @@ impl Actor {
             let d = |k: &str| (n(total, k) - n(&base, k)).max(0);
             let (inp, cached, out) = (d("inputTokens"), d("cachedInputTokens").min(d("inputTokens")), d("outputTokens"));
             let tier = self.tier().await;
-            let cost = catalog::tier(&tier)
-                .and_then(|t| t.prices)
+            let cost = self.engine.catalog.tier(&tier)
+                .and_then(|t| t.prices())
                 .or_else(|| crate::openrouter::prices(&self.engine, &tier))
                 .map(|(pi, pc, po)| ((inp - cached) as f64 * pi + cached as f64 * pc + out as f64 * po) / 1e6)
                 .unwrap_or(0.0);
@@ -9766,7 +9794,8 @@ impl Actor {
         } else {
             None
         };
-        let resolved_cost = crate::agent_usage_history::resolve_turn_cost(
+        let resolved_cost = crate::agent_usage_history::resolve_turn_cost_in(
+            &self.engine.catalog,
             &serving_provider,
             &turn.serving_tier,
             turn.acp,
@@ -9803,7 +9832,7 @@ impl Actor {
             Some(e) if codex && !turn.interrupted && !turn.killed && !turn.session_ended && !prompt::input_length_refusal(e) => {
                 let window_full = turn.limit_signal
                     || crate::usage::freeze_reading(&self.engine, &turn.serving_provider, turn.serving_account.as_deref())
-                        .is_some_and(|reading| super::usage_reset::cached_reset(&turn.serving_provider, &turn.serving_tier, None,
+                        .is_some_and(|reading| super::usage_reset::cached_reset_in(&self.engine.catalog, &turn.serving_provider, &turn.serving_tier, None,
                             &reading, chrono::DateTime::<Utc>::MIN_UTC, Utc::now()).is_some());
                 super::rate_limit::rate_limited(e, &res["codex_error"], window_full)
             }
@@ -9828,7 +9857,7 @@ impl Actor {
         }
         if let Some(r) = reset.as_mut() {
             if let Some(reading) = crate::usage::freeze_reading(&self.engine, &turn.serving_provider, turn.serving_account.as_deref()) {
-                if let Some(cached) = super::usage_reset::cached_reset(&turn.serving_provider, &turn.serving_tier,
+                if let Some(cached) = super::usage_reset::cached_reset_in(&self.engine.catalog, &turn.serving_provider, &turn.serving_tier,
                     super::usage_reset::window(turn.rate_limit.as_ref()), &reading, refusal_at, Utc::now()) {
                     r.until = r.until.max(cached);
                 }
@@ -10139,7 +10168,7 @@ impl Actor {
             .await?
             .map(|r| (r.get(0), r.get(1)));
         let thread_bumped = if let Some((started_at, ended_at)) = turn_times {
-            let pool = crate::agent_usage_history::account_pool(&serving_provider, &turn.serving_tier);
+            let pool = crate::agent_usage_history::account_pool_in(&self.engine.catalog, &serving_provider, &turn.serving_tier);
             let cost_known = resolved_cost.cost_source != "unknown";
             crate::agent_usage_history::record_hourly_in_tx(
                 &tx,
@@ -10171,7 +10200,7 @@ impl Actor {
         let tier_now = self.tier_of(&client).await;
         // a language model server's model has the window its server gives it (App
         // settings › Providers), which the user can change: always the latest
-        let window = catalog::tier(&tier_now).and_then(|t| t.context).map(|c| c as i32).or_else(|| {
+        let window = self.engine.catalog.tier(&tier_now).and_then(|t| t.context).map(|c| c as i32).or_else(|| {
             langserver
                 .then(|| crate::langserver::route_of(&self.engine, &tier_now))
                 .flatten()
@@ -10216,7 +10245,7 @@ impl Actor {
             if let Some(until) = limit {
                 let win = super::usage_reset::window(turn.rate_limit.as_ref()).map(str::to_string);
                 let pool = if agy {
-                    format!("agy:{}", catalog::antigravity_pool(&turn.serving_tier))
+                    format!("agy:{}", self.engine.catalog.antigravity_pool(&turn.serving_tier))
                 } else if muse {
                     catalog::muse_pool(&turn.serving_tier)
                 } else { "default".to_string() };
