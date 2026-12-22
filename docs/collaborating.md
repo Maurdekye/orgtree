@@ -282,7 +282,7 @@ Use the built-in hub when one PC is a suitable host. **App settings > Mail hub >
 
 - Messages with files go through one hub, and so do the messages of a thread made on one hub.
 - Reading a message on one device clears it on another only when both are on the same hub.
-- A device connected only to a stopped hub misses what is sent meanwhile; one connected to both misses nothing.
+- A device connected only to a stopped hub gets what was sent meanwhile when that hub is back, for up to seven days.
 - Orgtree remembers a hub's signing key when it first connects. If a hub's key changes without the old key's approval, for example after its database was made anew under the same identity, Orgtree keeps the old key and uses that hub on its own. Removing the hub and adding it again accepts the new key.
 
 Share the relay-only client address. The main operator page has no login and can expose all stored mail if you bind it to the network. The hub itself does not provide TLS; use the intended private network or an appropriate TLS proxy. Manually enabling the relay does not automatically restrict it to Tailscale. Phone setup manages its narrower scope.
