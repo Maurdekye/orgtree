@@ -41,12 +41,14 @@ async fn facts(s: &Source<'_>) -> Result<Option<Facts>> {
     let (c, conn) = cfg.connect(tokio_postgres::NoTls).await?;
     let task = tokio::spawn(conn);
     let read = async {
-        // a hub that never started has nothing to keep
-        if c.query_one("SELECT to_regclass('hub_meta') IS NULL", &[]).await?.get::<_, bool>(0) {
+        // a hub that never started has nothing to keep; its tables are in a schema of its own
+        if c.query_one("SELECT to_regnamespace('mailhub') IS NULL", &[]).await?.get::<_, bool>(0) {
             return anyhow::Ok(None);
         }
-        let Some(r) = c.query_opt("SELECT (v #>> '{}')::bigint FROM hub_meta WHERE k = 'schema_version'", &[]).await? else { return Ok(None) };
-        let schema: i64 = r.get(0);
+        let schema = c
+            .query_opt("SELECT (v #>> '{}')::bigint FROM mailhub.hub_meta WHERE k = 'schema_version'", &[])
+            .await?
+            .map_or(0, |r| r.get::<_, i64>(0));
         let r = c
             .query_one(
                 "SELECT coalesce(sum(n_tup_ins + n_tup_upd + n_tup_del), 0)::text, pg_database_size(current_database())::bigint FROM pg_stat_user_tables",
@@ -186,8 +188,8 @@ mod tests {
         let plenty = |_: &Path| Some(u64::MAX);
         // never started: nothing to save
         assert_eq!(before_upgrade(&s, &dir, plenty).await.unwrap(), None);
-        c.batch_execute("CREATE TABLE hub_meta (k text PRIMARY KEY, v jsonb); CREATE TABLE messages (n int, body text);
-            INSERT INTO hub_meta VALUES ('schema_version', '28'); INSERT INTO messages SELECT i, 'mail ' || i FROM generate_series(1, 500) i; SELECT pg_stat_force_next_flush();")
+        c.batch_execute("CREATE SCHEMA mailhub; CREATE TABLE mailhub.hub_meta (k text PRIMARY KEY, v jsonb); CREATE TABLE mailhub.messages (n int, body text);
+            INSERT INTO mailhub.hub_meta VALUES ('schema_version', '28'); INSERT INTO mailhub.messages SELECT i, 'mail ' || i FROM generate_series(1, 500) i; SELECT pg_stat_force_next_flush();")
             .await
             .unwrap();
         assert!(owed(&s).await.unwrap());
@@ -202,12 +204,12 @@ mod tests {
         // the same database again (its hub did not start): that copy
         assert_eq!(before_upgrade(&s, &dir, plenty).await.unwrap(), Some(one.clone()));
         // written to since: a new copy, and the first stays
-        c.batch_execute("INSERT INTO messages VALUES (501, 'later'); SELECT pg_stat_force_next_flush();").await.unwrap();
+        c.batch_execute("INSERT INTO mailhub.messages VALUES (501, 'later'); SELECT pg_stat_force_next_flush();").await.unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
         let two = before_upgrade(&s, &dir, plenty).await.unwrap().unwrap();
         assert!(two != one && one.is_file());
         // upgraded: nothing more to save
-        c.batch_execute("UPDATE hub_meta SET v = '36'").await.unwrap();
+        c.batch_execute("UPDATE mailhub.hub_meta SET v = '36'").await.unwrap();
         assert!(!owed(&s).await.unwrap());
         assert_eq!(before_upgrade(&s, &dir, plenty).await.unwrap(), None);
     }
