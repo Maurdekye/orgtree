@@ -1580,6 +1580,8 @@ pub fn payload(engine: &Engine) -> Value {
         }
         Value::Object(m)
     };
+    let mut listed = cat.payload(&facts);
+    listed["missing"] = json!(&*engine.providers.missing_tiers.load_full());
     json!({
         "providers": providers,
         // the first sign-in check has not landed: an absent or signed-out
@@ -1587,11 +1589,7 @@ pub fn payload(engine: &Engine) -> Value {
         "checking": !st.probed,
         "apikey_fallback": map("apikey_fallback", false),
         "subscription_inference": map("subscription_inference", true),
-        "catalog": {
-            let mut c = cat.payload(&facts);
-            c["missing"] = json!(&*engine.providers.missing_tiers.load_full());
-            c
-        },
+        "catalog": listed,
     })
 }
 

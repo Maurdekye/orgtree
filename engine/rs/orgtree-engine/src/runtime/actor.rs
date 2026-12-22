@@ -1635,6 +1635,7 @@ impl Actor {
         });
         let sent_print = stored.as_ref().and_then(|r| Fingerprint::from_json(&r["print"]));
         let client = crate::trace::agent_client(handle.id, &name);
+        let provider = engine.catalog.provider_of(&tier).to_string();
         Ok(Actor {
             span: crate::trace::request(&client),
             client,
@@ -1694,7 +1695,7 @@ impl Actor {
             agy_acp_fallback_noticed: false,
             agy_acp_last_transport_pref: None,
             board_sent: None,
-            provider: engine.catalog.provider_of(&tier).to_string(),
+            provider,
             codex_total: None,
             tasks: Default::default(),
             helpers: Default::default(),

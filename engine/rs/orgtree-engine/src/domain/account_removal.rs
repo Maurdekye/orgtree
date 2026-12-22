@@ -613,8 +613,8 @@ mod tests {
         assert_eq!(requeue(&switch, None), json!({ "tier": "wonder-full", "seq": 4, "by": "@user" }));
         let moved = json!({ "account": "muse-7", "from": "muse-1" });
         assert_eq!(requeue(&moved, Some("muse/primary".into()))["account"], "muse/primary");
-        assert_eq!(rebound_queue(&json!({ "account": "claude-2" }), "claude-2", "claude/primary", false), json!({ "account": "claude/primary" }));
-        assert_eq!(rebound_queue(&json!({ "account": "claude-3" }), "claude-2", "claude/primary", false), json!({ "account": "claude-3" }));
+        assert_eq!(rebound_queue(crate::providers::catalog::shipped(), &json!({ "account": "claude-2" }), "claude-2", "claude/primary", false), json!({ "account": "claude/primary" }));
+        assert_eq!(rebound_queue(crate::providers::catalog::shipped(), &json!({ "account": "claude-3" }), "claude-2", "claude/primary", false), json!({ "account": "claude-3" }));
     }
 
     /// A freeze a removal releases gives back the request it held: only a

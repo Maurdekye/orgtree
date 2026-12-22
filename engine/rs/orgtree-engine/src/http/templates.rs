@@ -80,7 +80,7 @@ pub fn org_dirs(dirs: &[String]) -> Vec<Value> {
 #[logged]
 pub fn plan_pick(e: &Engine, pick: &Pick, slug: &str, dirs: &[Value])
     -> ApiResult<(templates::Template, Vec<templates::Planned>, Vec<String>)> {
-    let t = templates::find(&pick.id).map_err(ApiError::unprocessable)?;
+    let t = templates::find(&e.catalog, &pick.id).map_err(ApiError::unprocessable)?;
     let av = templates::avail(e, slug);
     let (planned, blocked) = templates::plan(&t, &pick.choices, &av, dirs).map_err(ApiError::unprocessable)?;
     Ok((t, planned, blocked))
@@ -157,7 +157,7 @@ pub async fn save(State(e): State<Arc<Engine>>, Path(slug): Path<String>, Json(b
     }).collect();
     let org_md = std::fs::read(e.cfg.workspace_dir(&o.slug).join("org.md")).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
     let settings: Value = e.db.get().await?.query_one("SELECT settings FROM ot.orgs WHERE id = $1", &[&o.id]).await?.get(0);
-    let mut t = templates::from_rows(&id, &name, b.description.as_deref(), &rows, org_md, b.quick_chat.as_ref(), &settings, &b.include).map_err(ApiError::unprocessable)?;
+    let mut t = templates::from_rows(&e.catalog, &id, &name, b.description.as_deref(), &rows, org_md, b.quick_chat.as_ref(), &settings, &b.include).map_err(ApiError::unprocessable)?;
     crate::domain::template_links::capture(&e, o.id, &rows, &b.include, &mut t.root).await?;
     // Hub threads (USER 2026-12-03 m3bdf028e3871, plan section 4.9): "Include threads" keeps presets, a thread's name and
     // the saved nodes it links for each open thread linked to one; at most 25; never a contact or anything from a hub.

@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -456,11 +457,11 @@ pub fn parse(s: &str) -> Result<Template, String> {
 
 /// The usable template with this id.
 #[logged]
-pub fn find(id: &str) -> Result<Template, String> {
+pub fn find(cat: &catalog::Catalog, id: &str) -> Result<Template, String> {
     for (t, _, _) in list() {
         if let Ok(t) = t {
             if t.id == id {
-                let problems = validate(&t);
+                let problems = validate_in(cat, &t);
                 if !problems.is_empty() {
                     return Err(format!("template '{id}' cannot be used: {}", problems.join("; ")));
                 }
@@ -1156,7 +1157,7 @@ pub struct Row {
 /// whose superior is not live is placed at the top level.
 #[logged]
 pub fn from_rows(
-    id: &str, name: &str, description: Option<&str>, rows: &[Row], org_md: Option<String>, quick: Option<&Value>, settings: &Value,
+    cat: &catalog::Catalog, id: &str, name: &str, description: Option<&str>, rows: &[Row], org_md: Option<String>, quick: Option<&Value>, settings: &Value,
     inc: &Include,
 ) -> Result<super::template_wire::Export, String> {
     let ids: HashMap<_, _> = rows.iter().enumerate().map(|(i,r)| (r.id,i)).collect();
@@ -1228,7 +1229,7 @@ pub fn from_rows(
         }
     }
     // a superior the saved layout does not hold is saved as top level
-    if let Some(mut q) = quick.filter(|_| inc.quick_chat).and_then(|q| quick_chat(q).ok()) {
+    if let Some(mut q) = quick.filter(|_| inc.quick_chat).and_then(|q| quick_chat_in(cat, q).ok()) {
         if let Some(s) = q.get("superior").and_then(Value::as_str) {
             if !rows.iter().any(|r| r.name == s) {
                 q["superior"] = Value::Null;
@@ -1289,7 +1290,7 @@ pub fn write(id: &str, body: &str, replace: bool) -> Result<PathBuf, (u16, Strin
 mod tests {
     use super::*;
     fn from_rows(id:&str,name:&str,description:Option<&str>,rows:&[Row],md:Option<String>,quick:Option<&Value>,settings:&Value,inc:&Include)->Value {
-        serde_json::from_str(&super::from_rows(id,name,description,rows,md,quick,settings,inc).unwrap().body().unwrap()).unwrap()
+        serde_json::from_str(&super::from_rows(catalog::shipped(),id,name,description,rows,md,quick,settings,inc).unwrap().body().unwrap()).unwrap()
     }
 
     #[test]
