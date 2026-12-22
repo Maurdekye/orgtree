@@ -109,5 +109,6 @@ remain phase-2 release work.
 the file's extension, and for a file received through a mail hub (`@org-inbox/<incoming id>/<n>.part`) by the name it
 was sent under, when the file's first bytes agree. The bytes give the type. A file that only claims to be a picture
 stays a file. The 5 MiB limit is the same for both. The agent's `[ATTACHED FILE: ...]` line names what a received file
-was sent as. Mid-turn delivery is text only for every picture; for a received one the line also says to copy it to a
-name with the picture's extension, because tools that open pictures go by it.
+was sent as. Whether a picture joins a running turn, and recordings as sound: [recordings and pictures in an agent's
+context](voice-attachments.md). Where it can't, the line says so, and for a received one also to copy it to a name with
+the picture's extension, because tools that open pictures go by it.

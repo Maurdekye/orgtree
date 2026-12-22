@@ -88,6 +88,18 @@ Gemini Helium takes Hydrogen's place at the same seat cost and price. Hydrogen i
   Orgtree do. The agent used to get only the file.
 - SVG pictures received this way show, and every received file downloads under its own name.
 
+## Agents can hear voice notes
+
+- Agents on Astra 6.3 are given voice notes and other recordings as sound, in chats, threads and mail between agents,
+  also while they are working. It works for M4A, MP3, WAV and Ogg up to 5 MB and 10 minutes.
+- Other models can't hear them through Orgtree yet. Those agents get the file and are told that it is a recording, so
+  they can transcribe it with something they already have, or say that they can't listen to it. Orgtree makes no
+  transcripts itself.
+- The transcript shows what an agent was given as sound.
+- If the provider refuses a recording, the agent goes on and gets the message again with the file.
+- Pictures sent to a working agent go straight into its context on Codex and on Antigravity's Gemini models. They used
+  to wait as files.
+
 ## Tools can be granted past the superior
 
 - In an agent's settings and in a new hire's draft, you can turn on a tool, Orgtree tool group or MCP server that the
