@@ -1,8 +1,7 @@
 //! One thread on several mail hubs: what the organization still owes a hub
 //! (`ot.hub_thread_owed`; docs/rust-engine/hub-threads.md section 17). A thread
-//! made here goes on every other multi-hub hub it shares with the contact, and a
-//! close or reopen reaches a hub that was down once it's back. A thread a hub
-//! removed is never made there again.
+//! made or written in here goes on every other multi-hub hub it shares with the
+//! contact, and a close or reopen reaches a hub that was down once it's back.
 use super::threads::{self, Said};
 use super::*;
 use crate::domain::hub_threads;
@@ -70,6 +69,45 @@ pub(super) async fn state(engine: &Engine, org: i64, peer: &str, name: &str, ope
     Ok(())
 }
 
+/// Somebody writes in the thread: every hub of the organization that doesn't hold it owes a
+/// copy, also one that dropped its own. In the message's transaction, so the message never
+/// leaves without it.
+#[nolog]
+pub(super) async fn written(tx: &tokio_postgres::Transaction<'_>, engine: &Engine, org: i64, peer: &str, name: &str) -> Result<()> {
+    let hubs: Vec<String> =
+        engine.net.parts.load().iter().find(|p| p.org_id == org).map(|p| p.hubs.iter().map(|(h, _)| h.clone()).collect()).unwrap_or_default();
+    if hubs.len() < 2 {
+        return Ok(());
+    }
+    tx.execute(
+        "INSERT INTO ot.hub_thread_owed (org_id, hub, peer, name, kind, thread_of)
+         SELECT $1, h, $2, $3, 'make', t.thread_of
+           FROM (SELECT thread_of FROM ot.hub_threads WHERE org_id = $1 AND peer = $2 AND name = $3 AND hub_ref <> '' AND thread_of <> '' ORDER BY created_at NULLS LAST, hub LIMIT 1) t,
+                unnest($4::text[]) h
+          WHERE NOT EXISTS (SELECT 1 FROM ot.hub_threads x WHERE x.org_id = $1 AND x.peer = $2 AND x.name = $3 AND x.hub = h AND x.hub_ref <> '')
+         ON CONFLICT (org_id, peer, name, hub, kind) DO UPDATE
+            SET thread_of = EXCLUDED.thread_of, op = EXCLUDED.op, tries = 0, next_at = now(), last_err = NULL, refused = false
+          WHERE hub_thread_owed.thread_of <> EXCLUDED.thread_of",
+        &[&org, &peer, &name, &hubs],
+    )
+    .await?;
+    Ok(())
+}
+
+/// The hubs that are still to get the thread. A message in it can be owed to them meanwhile.
+#[nolog]
+pub(super) async fn coming(engine: &Engine, org: i64, peer: &str, name: &str) -> Result<Vec<String>> {
+    Ok(engine
+        .db
+        .get()
+        .await?
+        .query("SELECT hub FROM ot.hub_thread_owed WHERE org_id = $1 AND peer = $2 AND name = $3 AND kind = 'make' AND NOT refused", &[&org, &peer, &name])
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect())
+}
+
 struct Owed {
     hub: String,
     address: String,
@@ -88,6 +126,8 @@ enum After {
     /// done, or it no longer applies
     Forget,
     Later(String),
+    /// the hub's own no: asked again after a day
+    Refused(String),
 }
 
 /// One hub's copy of the thread, as the catalog has it.
@@ -169,9 +209,10 @@ async fn one(engine: &Arc<Engine>, o: &Owed) -> Result<()> {
         Some(open) => tell(engine, o, open, &held).await?,
         None => make(engine, o, &held).await?,
     };
-    let (gone, why) = match after {
-        After::Forget => (true, None),
-        After::Later(why) => (false, Some(crate::util::gist(&why, 200))),
+    let (gone, why, refused) = match after {
+        After::Forget => (true, None, false),
+        After::Later(why) => (false, Some(crate::util::gist(&why, 200)), false),
+        After::Refused(why) => (false, Some(crate::util::gist(&why, 200)), true),
     };
     // `op` differs when somebody decided again meanwhile: that row stays as it is
     let c = engine.db.get().await?;
@@ -180,8 +221,8 @@ async fn one(engine: &Arc<Engine>, o: &Owed) -> Result<()> {
         c.execute("DELETE FROM ot.hub_thread_owed WHERE org_id = $1 AND hub = $2 AND peer = $3 AND name = $4 AND kind = $5 AND op = $6", &key).await?;
     } else {
         c.execute(
-            "UPDATE ot.hub_thread_owed SET last_err = $7 WHERE org_id = $1 AND hub = $2 AND peer = $3 AND name = $4 AND kind = $5 AND op = $6",
-            &[&org, &o.hub, &o.peer, &o.name, &kind, &o.op, &why],
+            "UPDATE ot.hub_thread_owed SET last_err = $7, refused = $8, next_at = CASE WHEN $8 THEN now() + interval '1 day' ELSE next_at END WHERE org_id = $1 AND hub = $2 AND peer = $3 AND name = $4 AND kind = $5 AND op = $6",
+            &[&org, &o.hub, &o.peer, &o.name, &kind, &o.op, &why, &refused],
         )
         .await?;
     }
@@ -263,7 +304,7 @@ async fn make(engine: &Arc<Engine>, o: &Owed, held: &[Held]) -> Result<After> {
         // the hub's own no: a block, or as many threads as it keeps for two addresses
         Err(e) if e.downcast_ref::<crate::domain::UserError>().is_some() => {
             tracing::info!(org_id = org, hub = %o.hub, why = %e, "a mail hub took no copy of a thread");
-            return Ok(After::Forget);
+            return Ok(After::Refused(e.to_string()));
         }
         Err(e) => return Err(e),
     }

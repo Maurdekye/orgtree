@@ -30,7 +30,7 @@ async fn answer(Ax((id, seen, codes, uploads, limit)): Ax<Shared>, uri: axum::ht
         // any 32 bytes: these tests verify no signature
         let key = json!({"version": "1", "public_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"});
         return Json(json!({"ok": true, "secure": false, "hub_id": id, "version": "2.12.0", "max_message_bytes": *limit.lock().unwrap(), "route_key": key, "route_keys": [key],
-            "features": ["message_copies_v1", "route_facts_v1", "device_routes_v1", "push_ids_v1"]})).into_response();
+            "features": ["threads", "message_copies_v1", "route_facts_v1", "device_routes_v1", "push_ids_v1"]})).into_response();
     }
     if uri.path() == "/api/attachments" {
         let mut seen = seen.lock().unwrap();
@@ -44,6 +44,12 @@ async fn answer(Ax((id, seen, codes, uploads, limit)): Ax<Shared>, uri: axum::ht
     }
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     seen.lock().unwrap().push((uri.path().to_string(), body.clone()));
+    if uri.path() == "/api/threads" {
+        // `uploads` says what it answers here too
+        let mut left = uploads.lock().unwrap();
+        let code = if left.is_empty() { 200 } else { left.remove(0) };
+        return (StatusCode::from_u16(code).unwrap(), Json(json!({"detail": "said no", "thread": thread(&id, &body["thread"], "open", 1)}))).into_response();
+    }
     let code = {
         let mut left = codes.lock().unwrap();
         if uri.path() == "/api/send" && !left.is_empty() { left.remove(0) } else { 200 }
@@ -58,6 +64,13 @@ async fn answer(Ax((id, seen, codes, uploads, limit)): Ax<Shared>, uri: axum::ht
         out["route_facts"] = json!({"generation": "1", "settled": false, "facts": [{"hub_id": id, "id": body["id"]}]});
     }
     (StatusCode::from_u16(code).unwrap(), Json(out)).into_response()
+}
+
+/// A hub's own copy of a thread.
+#[nolog]
+fn thread(hub: &str, name: &Value, state: &str, rev: i64) -> Value {
+    json!({"id": format!("{}-{}", &hub[..4], name.as_str().unwrap_or_default()), "with": PEER, "peer_owner": OWNER, "thread": name, "state": state, "rev": rev,
+        "created_by": PEER, "created_at": "2026-12-01T00:00:00.000Z", "state_by": PEER, "state_at": crate::util::iso(chrono::Utc::now())})
 }
 
 #[nolog]
@@ -456,6 +469,101 @@ async fn a_text_moves_on_when_its_hub_is_gone_and_waits_where_somebody_could_see
     pass(&w).await;
     assert_eq!((state(&w, row).await.0.as_str(), h[1].sends().len()), ("queued", 0));
     assert!(h[0].sends().iter().all(|m| m.get("copy").is_none()));
+}
+
+// ---------------------------------------------------------------- a thread that a hub is still to get
+
+/// The first hub says this of the thread.
+#[nolog]
+async fn told(w: &World, name: &str, state: &str, rev: i64) {
+    use crate::domain::hub_threads::{hear_news, News};
+    let t = threads::parse(&thread(UUIDS[0], &json!(name), state, rev)).unwrap();
+    hear_news(&w.engine, w.org, "h1", RECIPIENT_SLUG, &[News::Is(t)], None).await.unwrap();
+}
+
+/// A message in the thread, queued as `queue_row` does.
+#[nolog]
+async fn write_in(w: &mut World, name: &str) -> i64 {
+    let row = write(w, &format!("in {name}")).await;
+    let at = format!("@net:{PEER}");
+    let tx = w.c.transaction().await.unwrap();
+    tx.execute(
+        "UPDATE ot.org_inbox SET hub_thread=$2, thread_refs=(SELECT jsonb_object_agg(hub,hub_ref) FROM ot.hub_threads WHERE name=$2),
+            thread_of=(SELECT min(thread_of) FROM ot.hub_threads WHERE name=$2) WHERE id=$1",
+        &[&row, &name],
+    )
+    .await
+    .unwrap();
+    thread_owed::written(&tx, &w.engine, w.org, &at, name).await.unwrap();
+    tx.commit().await.unwrap();
+    row
+}
+
+#[nolog]
+async fn thread_pass(w: &World) {
+    w.c.execute("UPDATE ot.hub_thread_owed SET next_at=now() WHERE NOT refused", &[]).await.unwrap();
+    thread_owed::drain(&w.engine, std::slice::from_ref(&w.part)).await;
+    pass(w).await;
+}
+
+#[nolog]
+fn in_threads(h: &Hub) -> Vec<Value> {
+    h.seen.lock().unwrap().iter().filter(|(p, _)| p == "/api/threads/send").map(|(_, b)| b.clone()).collect()
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_device_only_on_a_hub_that_gets_the_thread_later_still_gets_the_message() {
+    let (mut w, h) = two().await;
+    reach(&w, [&[1], &[2]], [false, false]);
+    // the other hub is quick: both at once, each under its own id of the thread
+    told(&w, "quick", "open", 1).await;
+    let row = write_in(&mut w, "quick").await;
+    thread_pass(&w).await;
+    assert_eq!(state(&w, row).await.2, vec![leg("h1", "accepted"), leg("h2", "accepted")]);
+    assert_eq!((&in_threads(&h[0])[0]["thread_ref"], &in_threads(&h[1])[0]["thread_ref"]), (&json!("95ab-quick"), &json!("2a71-quick")));
+    // it fails for now: the message goes out through the hub that has the thread, and is owed to the other
+    h.iter().for_each(Hub::clear);
+    told(&w, "slow", "open", 1).await;
+    *h[1].uploads.lock().unwrap() = vec![503];
+    let row = write_in(&mut w, "slow").await;
+    thread_pass(&w).await;
+    assert_eq!(state(&w, row).await, ("sent".into(), Some("h1".into()), vec![leg("h1", "accepted"), leg("h2", "queued")]));
+    assert_eq!((in_threads(&h[0])[0]["copy"]["intended_legs"].clone(), in_threads(&h[1]).len()), (json!(2), 0));
+    thread_pass(&w).await;
+    assert_eq!(state(&w, row).await.2, vec![leg("h1", "accepted"), leg("h2", "accepted")]);
+    let late = in_threads(&h[1]);
+    assert_eq!((late.len(), &late[0]["thread_ref"], &late[0]["id"]), (1, &json!("2a71-slow"), &in_threads(&h[0])[0]["id"]));
+    // a closed thread: the message reopens it, and only then it is copied
+    h.iter().for_each(Hub::clear);
+    told(&w, "closed", "closed", 1).await;
+    let row = write_in(&mut w, "closed").await;
+    thread_pass(&w).await;
+    assert_eq!(state(&w, row).await.2, vec![leg("h1", "accepted"), leg("h2", "queued")]);
+    assert!(!h[1].seen.lock().unwrap().iter().any(|(p, _)| p == "/api/threads"));
+    told(&w, "closed", "open", 2).await;
+    thread_pass(&w).await;
+    assert_eq!(state(&w, row).await.2, vec![leg("h1", "accepted"), leg("h2", "accepted")]);
+    // the hub will never have it: the copy is dropped, and the message is settled with the one that has it
+    h.iter().for_each(Hub::clear);
+    told(&w, "never", "open", 1).await;
+    *h[1].uploads.lock().unwrap() = vec![503, 422];
+    let row = write_in(&mut w, "never").await;
+    thread_pass(&w).await;
+    assert_eq!(state(&w, row).await.2, vec![leg("h1", "accepted"), leg("h2", "queued")]);
+    thread_pass(&w).await;
+    pass(&w).await;
+    assert_eq!(state(&w, row).await.2, vec![leg("h1", "accepted"), leg("h2", "refused")]);
+    let id = in_threads(&h[0])[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(h[0].settled(&id).len(), 1);
+    // POSITIVE CONTROL: nobody is only on the other hub, so nothing is owed there
+    reach(&w, [&[1], &[]], [false, false]);
+    told(&w, "alone", "open", 1).await;
+    *h[1].uploads.lock().unwrap() = vec![503];
+    let row = write_in(&mut w, "alone").await;
+    thread_pass(&w).await;
+    assert_eq!(state(&w, row).await, ("sent".into(), Some("h1".into()), vec![]));
 }
 
 // ---------------------------------------------------------------- files

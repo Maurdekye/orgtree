@@ -338,7 +338,7 @@ async fn views(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>, na
     }
     let rows = c
         .query(
-            "SELECT peer, name, hub, open, created_by, state_by, state_at, peer_active_now, peer_active_at, picture_meta
+            "SELECT peer, name, hub, open, created_by, state_by, state_at, peer_active_now, peer_active_at, picture_meta, created_at
                FROM ot.hub_threads WHERE org_id = $1 AND ($2::text IS NULL OR peer = $2) AND ($3::text IS NULL OR name = $3)
               ORDER BY peer, name, hub",
             &[&org, &peer, &name],
@@ -346,6 +346,7 @@ async fn views(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>, na
         .await?;
     let mut out: BTreeMap<(String, String), ThreadView> = BTreeMap::new();
     let mut best_pics: BTreeMap<(String, String), crate::profile_pictures::wire::PictureMeta> = BTreeMap::new();
+    let mut best_created: BTreeMap<(String, String), Option<DateTime<Utc>>> = BTreeMap::new();
     let mut best_open_at: BTreeMap<(String, String), Option<DateTime<Utc>>> = BTreeMap::new();
     let mut best_state_at: BTreeMap<(String, String), Option<DateTime<Utc>>> = BTreeMap::new();
     for r in &rows {
@@ -407,8 +408,16 @@ async fn views(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>, na
         }
         merge_peer_activity(&hub, &key.0, active, active_at, &effective_ctx, &mut v.peer_active_now, &mut v.peer_active_at);
         v.hubs.push(hub);
-        if v.created_by.is_none() {
+        // a copy on another hub says who copied it: the first hub that had the thread says who made it
+        let created_at = normalized_state_at(v.hubs.last().map_or("", String::as_str), r.get(10), &effective_ctx.clock_offsets_ms);
+        let earlier = match (created_at, best_created.get(&key).copied().flatten()) {
+            (Some(n), Some(b)) => n < b,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        if v.created_by.is_none() || (earlier && created_by.is_some()) {
             v.created_by = created_by;
+            best_created.insert(key.clone(), created_at);
         }
     }
     for (key, meta) in best_pics {

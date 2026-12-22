@@ -127,7 +127,12 @@ fn requests(base: &Value, legs: &[&Leg], thread: Option<&str>, refs: &serde_json
         .map(|l| {
             let mut m = base.clone();
             if thread.is_some() {
-                m["thread_ref"] = json!(refs.get(&l.hub)?.as_str().filter(|r| !r.is_empty())?);
+                match refs.get(&l.hub).and_then(Value::as_str).filter(|r| !r.is_empty()) {
+                    Some(id) => m["thread_ref"] = json!(id),
+                    // the hub is still to get the thread: its id is read when it has (`drain`)
+                    None if l.owed => {}
+                    None => return None,
+                }
             }
             m["copy"] = json!({"v": 1, "from_owner": l.from_owner, "to_owner": l.to_owner, "conversation": conversation,
                 "content_digest": digest, "generation": "1", "intended_legs": legs.len().max(OPEN_LEGS), "push_selectors": l.push});
@@ -233,6 +238,8 @@ struct Due {
     age_ms: i64,
     /// the hubs before this one in the plan: they alert the browsers they know
     before: Vec<String>,
+    /// this hub's id of the thread
+    thread_ref: Option<String>,
     /// what this hub calls the message's files
     files: Value,
 }
@@ -262,6 +269,15 @@ pub(super) async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
             &[&orgs],
         )
         .await?;
+        c.execute(
+            // no copy of the thread came, and none will
+            "UPDATE ot.net_sent_legs l SET state='refused', last_err='this mail hub did not get the thread' FROM ot.org_inbox i
+              WHERE i.id=l.inbox_id AND l.state='queued' AND l.org_id=ANY($1) AND i.hub_thread IS NOT NULL AND l.payload->>'thread_ref' IS NULL
+                AND NOT EXISTS (SELECT 1 FROM ot.hub_threads t WHERE t.org_id=i.org_id AND t.peer=i.peer AND t.name=i.hub_thread AND t.hub=l.hub AND t.hub_ref<>'')
+                AND NOT EXISTS (SELECT 1 FROM ot.hub_thread_owed w WHERE w.org_id=i.org_id AND w.peer=i.peer AND w.name=i.hub_thread AND w.hub=l.hub AND w.kind='make' AND NOT w.refused)",
+            &[&orgs],
+        )
+        .await?;
         drop(c);
         sweep(engine, &orgs).await?;
         let c = engine.db.get().await?;
@@ -269,7 +285,9 @@ pub(super) async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
             "SELECT l.inbox_id, l.org_id, l.hub, l.instance, l.payload, l.tries, i.peer, i.hub_thread,
                     greatest(0, extract(epoch FROM now() - i.at) * 1000)::bigint,
                     ARRAY(SELECT o.hub FROM ot.net_sent_legs o WHERE o.inbox_id=l.inbox_id AND o.rank<l.rank AND o.state<>'refused' ORDER BY o.rank),
-                    COALESCE((SELECT jsonb_agg(f.result_id ORDER BY f.file_no) FROM ot.net_leg_files f WHERE f.inbox_id=l.inbox_id AND f.hub=l.hub), '[]')
+                    COALESCE((SELECT jsonb_agg(f.result_id ORDER BY f.file_no) FROM ot.net_leg_files f WHERE f.inbox_id=l.inbox_id AND f.hub=l.hub), '[]'),
+                    CASE WHEN i.hub_thread IS NOT NULL THEN COALESCE(l.payload->>'thread_ref', (SELECT t.hub_ref FROM ot.hub_threads t
+                      WHERE t.org_id=i.org_id AND t.peer=i.peer AND t.name=i.hub_thread AND t.hub=l.hub AND t.hub_ref<>'' AND (i.thread_of IS NULL OR t.thread_of=i.thread_of))) END
                FROM ot.net_sent_legs l JOIN ot.org_inbox i ON i.id=l.inbox_id
               WHERE l.state='queued' AND l.next_at<=now() AND l.org_id=ANY($1)
                 AND NOT EXISTS (SELECT 1 FROM ot.net_leg_files f WHERE f.inbox_id=l.inbox_id AND f.hub=l.hub AND f.state<>'complete') ORDER BY l.inbox_id, l.rank LIMIT 100",
@@ -281,11 +299,13 @@ pub(super) async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
             let (org, hub, instance): (i64, String, uuid::Uuid) = (r.get(1), r.get(2), r.get(3));
             let part = parts.iter().find(|p| p.org_id == org)?.clone();
             let address = part.hubs.iter().find(|(h, _)| *h == hub).map(|(_, a)| a.clone())?;
-            let ready = receiver::active(engine, &part, &hub, &address, instance)
+            let (thread, thread_ref): (Option<String>, Option<String>) = (r.get(7), r.get(11));
+            let ready = (thread.is_none() || thread_ref.is_some())
+                && receiver::active(engine, &part, &hub, &address, instance)
                 && !backed_off(engine, &address)
                 && engine.net.tokens.hold_for(&address).is_none();
             let peer = r.get::<_, String>(6).trim_start_matches("@net:").to_string();
-            ready.then(|| Due { row: r.get(0), hub, address, part, payload: r.get(4), tries: r.get(5), peer, thread: r.get(7), age_ms: r.get(8), before: r.get(9), files: r.get(10) })
+            ready.then(|| Due { row: r.get(0), hub, address, part, payload: r.get(4), tries: r.get(5), peer, thread, age_ms: r.get(8), before: r.get(9), files: r.get(10), thread_ref })
         })
         .collect()
     };
@@ -335,7 +355,7 @@ async fn stand_in(engine: &Engine, parts: &[Part]) -> Result<()> {
         let refs = r.get::<_, Option<Value>>(4).and_then(|v| v.as_object().cloned()).unwrap_or_default();
         let legs: Value = r.get(5);
         let legs = legs.as_array().map(Vec::as_slice).unwrap_or_default();
-        let ways = ways(engine, p, &peer, thread.is_some().then_some(&refs), None, None);
+        let ways = ways(engine, p, &peer, thread.is_some().then_some(&refs), &[], None, None);
         // every chosen hub was asked in vain, or can't be asked
         let silent = |l: &Value| l[1] != "queued" || l[2].as_i64() > Some(0) || !ways.iter().any(|w| w.up && l[0] == w.hub);
         if !legs.iter().all(silent) {
@@ -405,6 +425,9 @@ async fn send(engine: &Arc<Engine>, d: &Due) -> Outcome {
         body["copy"]["push_selectors"] = json!(push);
     }
     body["attachments"] = d.files.clone();
+    if let Some(id) = &d.thread_ref {
+        body["thread_ref"] = json!(id);
+    }
     let url = if d.thread.is_some() { "threads/send" } else { "send" };
     // a hub that says nothing holds up a text for 10 seconds, then others are asked as well (`stand_in`).
     // Later tries have the time a slow connection may need

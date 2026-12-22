@@ -1586,7 +1586,11 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
         let atts = r.get::<_, Value>(5).as_array().cloned().unwrap_or_default();
         // a file that is only on a hub stays with that hub
         if pinned.is_none() && !r.get::<_, bool>("tried_copies") && atts.iter().all(|a| a["hub_id"].is_null()) {
-            let ways = ways(engine, p, &peer, thread.is_some().then_some(&refs), reply_hub.as_deref(), last_in_hub.as_deref().or(main_hub.as_deref()));
+            let coming = match &thread {
+                Some(name) => thread_owed::coming(engine, org_id, &format!("@net:{peer}"), name).await?,
+                None => Vec::new(),
+            };
+            let ways = ways(engine, p, &peer, thread.is_some().then_some(&refs), &coming, reply_hub.as_deref(), last_in_hub.as_deref().or(main_hub.as_deref()));
             let base = outgoing_payload(&r, &net_id, &p.net_slug, Vec::new(), None)?;
             let size = base["body"].as_str().map_or(0, |b| b.len() as u64) + atts.iter().filter(|a| a["transfer_removed"] != true).filter_map(|a| a["bytes"].as_u64()).sum::<u64>();
             match payload::routes::choose(engine, p, &peer, &ways, size) {
@@ -1750,18 +1754,20 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
     Ok(())
 }
 
-/// The hubs a message to `peer` could take now, or could be owed to. `refs`: only those that hold its thread.
+/// The hubs a message to `peer` could take now, or could be owed to. `refs`: only those that hold its thread,
+/// and as if they were down those that are still to get it (`coming`).
 #[nolog]
-fn ways(engine: &Engine, p: &Part, peer: &str, refs: Option<&serde_json::Map<String, Value>>, quoted: Option<&str>, recent: Option<&str>) -> Vec<payload::routes::Way> {
+fn ways(engine: &Engine, p: &Part, peer: &str, refs: Option<&serde_json::Map<String, Value>>, coming: &[String], quoted: Option<&str>, recent: Option<&str>) -> Vec<payload::routes::Way> {
+    let holds = |id: &str| refs.is_none_or(|r| r.contains_key(id));
     p.hubs
         .iter()
         // a hub that is down is owed a copy when only it reached one of the contact's devices
-        .filter(|(id, addr)| refs.is_none_or(|r| r.contains_key(id)) && threads::lists(engine, addr, peer))
+        .filter(|(id, addr)| (holds(id) || coming.contains(id)) && threads::lists(engine, addr, peer))
         .map(|(id, addr)| payload::routes::Way {
             hub: id.clone(),
             address: addr.clone(),
-            away: engine.net.status.pin().get(&(p.org_id, id.clone())).is_some_and(|s| !s.connected && s.error.as_deref().is_none_or(|e| !e.starts_with("HTTP"))),
-            up: p.registered.contains(id) && connected(engine, p.org_id, id) && !backed_off(engine, addr) && engine.net.tokens.hold_for(addr).is_none(),
+            away: holds(id) && engine.net.status.pin().get(&(p.org_id, id.clone())).is_some_and(|s| !s.connected && s.error.as_deref().is_none_or(|e| !e.starts_with("HTTP"))),
+            up: holds(id) && p.registered.contains(id) && connected(engine, p.org_id, id) && !backed_off(engine, addr) && engine.net.tokens.hold_for(addr).is_none(),
             quoted: quoted == Some(id.as_str()),
             recent: recent == Some(id.as_str()),
         })
@@ -2119,6 +2125,10 @@ async fn queue_row(
             &[&uid, &org_id, &to, &crate::util::pg_text(body).as_ref(), &by, &net_id, &crate::util::pg_json(&Value::Array(attachments.to_vec())).as_ref(), &kind, &reply, &thread_of, &sender_id, &sender_generation, &json!(replies), &via_job, &via_weak, &hub_thread, &thread_weak, &thread_refs, &answers_json],
         )
         .await?;
+    // an older thread is on one hub only: the others get it now (docs/rust-engine/hub-threads.md section 17)
+    if let Some(name) = hub_thread {
+        thread_owed::written(&tx, engine, org_id, &to, name).await?;
+    }
     let ids = transfers::plan(&tx, org_id, row.get(0), "", "", attachments).await?;
     let copied = match thread {
         Some(plan) => crate::domain::hub_threads::copy_to_binder(&*tx, org_id, plan, by, sender_id, &uid, &copy_body, attachments).await?,
