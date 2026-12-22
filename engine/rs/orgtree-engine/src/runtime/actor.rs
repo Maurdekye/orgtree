@@ -6402,7 +6402,7 @@ impl Actor {
                 Ok(id) => { codex_turn = Some(id); true },
                 Err(e) => { refused = Some(e.to_string()); false },
             },
-            Some(Proc::Muse(p)) => match p.start_turn(&text, musert::images(&attachment_paths(&mails))).await {
+            Some(Proc::Muse(p)) => match p.start_turn(&text, musert::images(&attached_pictures(&mails))).await {
                 Ok((t, disposition)) => {
                     if disposition != "started" {
                         // the host was busy with a turn Orgtree did not start: ours waits behind it
@@ -11570,26 +11570,11 @@ mod context_retry_transcript_tests {
 fn images_for(mails: &[Mail]) -> Vec<Value> {
     use base64::Engine as _;
     let mut out = Vec::new();
-    for m in mails {
-        for a in m.attachments.as_array().cloned().unwrap_or_default() {
-            let Some(path) = a.get("path").and_then(Value::as_str) else { continue };
-            let lower = path.to_lowercase();
-            let media = if lower.ends_with(".png") {
-                "image/png"
-            } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
-                "image/jpeg"
-            } else if lower.ends_with(".gif") {
-                "image/gif"
-            } else if lower.ends_with(".webp") {
-                "image/webp"
-            } else {
-                continue;
-            };
-            if let Ok(bytes) = std::fs::read(path) {
-                if bytes.len() < 5 * 1024 * 1024 {
-                    out.push(json!({ "type": "image", "source": { "type": "base64", "media_type": media,
-                        "data": base64::engine::general_purpose::STANDARD.encode(bytes) } }));
-                }
+    for (path, media) in attached_pictures(mails) {
+        if let Ok(bytes) = std::fs::read(path) {
+            if bytes.len() < 5 * 1024 * 1024 {
+                out.push(json!({ "type": "image", "source": { "type": "base64", "media_type": media,
+                    "data": base64::engine::general_purpose::STANDARD.encode(bytes) } }));
             }
         }
     }
@@ -11626,29 +11611,19 @@ fn patch_of(v: &Value) -> Option<Value> {
     Some(d)
 }
 
-/// The image attachments' paths (Muse sends each one's bytes, `musert::images`).
-#[logged]
-fn attachment_paths(mails: &[Mail]) -> Vec<String> {
-    mails
-        .iter()
-        .flat_map(|m| m.attachments.as_array().cloned().unwrap_or_default())
-        .filter_map(|a| a.get("path").and_then(Value::as_str).map(str::to_string))
-        .collect()
+/// The attached pictures, as (path, media type) (Muse sends each one's bytes, `musert::images`).
+#[nolog]
+fn attached_pictures(mails: &[Mail]) -> Vec<(String, &'static str)> {
+    mails.iter().flat_map(|m| crate::runtime::attached_image::pictures(&m.attachments)).collect()
 }
 
-/// Image attachments as Codex input items.
+/// Image attachments as Codex input items. Codex reads the file by its content, so a received `.part` is fine.
 fn codex_images(mails: &[Mail]) -> Vec<Value> {
-    let mut out = Vec::new();
-    for m in mails {
-        for a in m.attachments.as_array().cloned().unwrap_or_default() {
-            let Some(path) = a.get("path").and_then(Value::as_str) else { continue };
-            let lower = path.to_lowercase();
-            if [".png", ".jpg", ".jpeg", ".gif", ".webp"].iter().any(|e| lower.ends_with(e)) && std::path::Path::new(path).is_file() {
-                out.push(json!({ "type": "localImage", "path": path }));
-            }
-        }
-    }
-    out
+    attached_pictures(mails)
+        .into_iter()
+        .filter(|(path, _)| std::path::Path::new(path).is_file())
+        .map(|(path, _)| json!({ "type": "localImage", "path": path }))
+        .collect()
 }
 
 /// A Codex tool item as (chip name, argument object).
@@ -12669,6 +12644,10 @@ mod agy_soft_end_tests {
         assert!(soft_allowed(&racy, reject), "status timestamped after steer delivery survives commit_agy_steer");
     }
 }
+
+#[cfg(test)]
+#[path = "received_picture_tests.rs"]
+mod received_picture_tests;
 
 #[cfg(test)]
 #[path = "actor_read_claim_tests.rs"]

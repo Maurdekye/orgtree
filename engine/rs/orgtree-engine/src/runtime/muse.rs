@@ -1177,22 +1177,10 @@ fn remember(asked: &mut HashMap<String, Asked>, id: &str, a: Asked) {
 
 /// Image attachments as MSP image parts (base64), capped like the Claude lane.
 #[nolog] // bulk image bytes
-pub fn images(paths: &[String]) -> Vec<Value> {
+pub fn images(pictures: &[(String, &'static str)]) -> Vec<Value> {
     use base64::Engine as _;
     let mut out = Vec::new();
-    for path in paths {
-        let lower = path.to_lowercase();
-        let media = if lower.ends_with(".png") {
-            "image/png"
-        } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
-            "image/jpeg"
-        } else if lower.ends_with(".gif") {
-            "image/gif"
-        } else if lower.ends_with(".webp") {
-            "image/webp"
-        } else {
-            continue;
-        };
+    for (path, media) in pictures {
         if let Ok(bytes) = std::fs::read(path) {
             if !bytes.is_empty() && bytes.len() < 5 * 1024 * 1024 {
                 out.push(json!({ "type": "image", "mediaType": media, "base64Data": base64::engine::general_purpose::STANDARD.encode(bytes) }));
