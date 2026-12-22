@@ -249,7 +249,7 @@
       "context": 1000000,
       "effort": { "source": "static", "levels": ["low", "medium", "high", "xhigh"] },
       "availability": { "mode": "always" },
-      "legacy": "none",
+      "legacy": "opt_in",
       "pricing": { "input": 1.5, "cached_input": 0.15, "output": 7.5, "estimated": true }
     },
     {

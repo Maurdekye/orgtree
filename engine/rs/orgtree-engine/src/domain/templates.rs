@@ -42,6 +42,8 @@ const SHIPPED_EARLIER: &[(&str, &[&str])] = &[
         "92e68a608d7e7879b94a52ece90e6d8d37f75cf0c00b11455b831150ac04fdc8",
         // before Carbon became legacy (USER 2026-12-18 m4d51625d1e65): its implementer was Carbon
         "562e7c0e19bbfd9c43ebeee998edc1a4e17a7437f34f4546cfa4b995cf01cf83",
+        // before Hydrogen became legacy (USER 2026-12-22 m6d3676ab0671): coordinator, redteam, curator and Quick chat
+        "7489c36e1ca6a1e19e1ce2fcb465f3de9ef7fb525ab1c5500677f5ca71c40138",
     ]),
     ("heavy-dev-shop.json", &[
         // before Argon became legacy (USER 2026-12-01 m01c92487688f): its developer-argon seat

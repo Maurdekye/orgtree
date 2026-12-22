@@ -1,17 +1,17 @@
 {
   "id": "devteam-antigravity",
   "name": "devteam (antigravity)",
-  "description": "A small development team on Antigravity: a coordinator (Hydrogen) who plans and reviews, an implementer (Neon) who builds, a redteam reviewer (Hydrogen) who tries to break the work, and a curator (Hydrogen) who keeps notes and docs tidy.",
+  "description": "A small development team on Antigravity: a coordinator (Helium) who plans and reviews, an implementer (Neon) who builds, a redteam reviewer (Helium) who tries to break the work, and a curator (Helium) who keeps notes and docs tidy.",
   "version": 1,
-  "quick_chat": { "superior": "coordinator", "tier": "hydrogen" },
+  "quick_chat": { "superior": "coordinator", "tier": "helium" },
   "agents": [
     {
-      "name": "coordinator", "tier": "hydrogen", "charter": { "preset": "coordinator" }, "spare": 10,
+      "name": "coordinator", "tier": "helium", "charter": { "preset": "coordinator" }, "spare": 10,
       "kickoff": "Introduce yourself and your team to the user, and ask what we are building first.",
       "reports": [
         { "name": "implementer", "tier": "neon", "charter": { "preset": "implementer" }, "spare": 0 },
-        { "name": "redteam", "tier": "hydrogen", "charter": { "preset": "redteam" }, "spare": 0 },
-        { "name": "curator", "tier": "hydrogen", "charter": { "preset": "curator" }, "spare": 0 }
+        { "name": "redteam", "tier": "helium", "charter": { "preset": "redteam" }, "spare": 0 },
+        { "name": "curator", "tier": "helium", "charter": { "preset": "curator" }, "spare": 0 }
       ]
     }
   ]
