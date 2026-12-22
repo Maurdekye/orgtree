@@ -1016,9 +1016,7 @@ mod hire_at_limit_tests {
         // Antigravity native exhausted with no profile: helium stays offered with native_limit_warning.
         let reset = crate::util::iso(Utc::now() + chrono::Duration::hours(12));
         let (e_agy, org_agy) = codex_engine(true, vec![]);
-        let mut st = (*e_agy.providers.state.load_full()).clone();
-        st.agy_models = vec!["gemini-helium-low".into()];
-        e_agy.providers.state.store(Arc::new(st));
+        crate::providers::seed_agy_models_for_tests(&e_agy, vec!["gemini-helium-low".into()]);
         e_agy.usage.put_for_tests("agy", &json!({
             "available": true,
             "limits": [{ "group": "gemini-5h", "label": "Gemini Models · Five Hour", "percent": 100.0, "resets_at": reset }]

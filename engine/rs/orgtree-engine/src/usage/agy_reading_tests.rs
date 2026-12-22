@@ -60,7 +60,15 @@ async fn the_board_shows_a_google_profile_from_its_own_reading() {
 #[tokio::test]
 // the Gemini-pool model staffing lists is Hydrogen: Flash is legacy since 2026-11-13
 async fn staffing_offers_profile_capacity_when_native_is_exhausted() {
-    let engine = placement_engine(100, 12);
+    // a user's own model list that keeps Hydrogen current (shipped as legacy since USER 2026-12-22 m6d3676ab0671):
+    // a tier that waits on no login's list, so only the readings decide
+    let current = |native, own| {
+        let mut engine = placement_engine(native, own);
+        let file = json!({ "schema_version": 1, "tiers": [{ "tier": "hydrogen", "legacy": "none" }] }).to_string();
+        Arc::get_mut(&mut engine).unwrap().catalog = Arc::new(crate::providers::catalog::Catalog::from_overlay_json(&file, None).expect("valid list"));
+        engine
+    };
+    let engine = current(100, 12);
     let options = crate::domain::staffing::options(&engine, "synthetic-agy-placement");
     let tier = options["tiers"].as_array().unwrap().iter().find(|t| t["tier"] == "hydrogen")
         .expect("profile capacity must keep the model available for placement");
@@ -70,7 +78,7 @@ async fn staffing_offers_profile_capacity_when_native_is_exhausted() {
     assert_eq!(tier["by_room"], json!(["google-2", "google/primary"]), "profile with room ranks ahead of exhausted native");
     assert_eq!(tier["accounts"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap()).collect::<Vec<_>>(), vec!["google-2"]);
 
-    let engine = placement_engine(4, 100);
+    let engine = current(4, 100);
     let options = crate::domain::staffing::options(&engine, "synthetic-agy-placement");
     let tier = options["tiers"].as_array().unwrap().iter().find(|t| t["tier"] == "hydrogen").unwrap();
     assert_eq!(tier["default_ok"], true);

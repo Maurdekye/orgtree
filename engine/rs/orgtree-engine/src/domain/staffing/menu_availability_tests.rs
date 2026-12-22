@@ -25,13 +25,15 @@ fn fixture() -> (Arc<Engine>, String) {
     // The test binary is merely an existing file for installed(); it is never launched.
     let cli = CliStatus { installed: true, connected: false, path: Some(std::env::current_exe().unwrap()), ..Default::default() };
     let mut st = State { claude: cli.clone(), codex: cli.clone(), agy: cli.clone(), muse: cli.clone(),
-        opencode: cli, probed: true, agy_models: vec!["gemini-helium-low".into()], ..Default::default() };
+        opencode: cli, probed: true, ..Default::default() };
     st.openrouter.push(("or-fixture".into(), 1.0, "fixture/model".into(), "fixture".into(), "".into(), "F".into(), "fixture".into()));
     st.muse_probe = Some(MuseDiscovery { at: Utc::now(), probe: MuseProbe {
         catalog: Some(MuseCatalog { source: "providerCatalog".into(), models: vec![MuseModel {
             id: catalog::model_for("wonder", None), is_default: true, variants: vec!["high".into()],
             default_effort: None, context: None, output: None, account_row: true }] }), ..Default::default() } });
     e.providers.state.store(Arc::new(st));
+    // the login's own confirmed list: every current Gemini tier waits for it
+    crate::providers::seed_agy_models_for_tests(&e, vec!["gemini-helium-low".into()]);
     (e, format!("menu-{}", uuid::Uuid::new_v4()))
 }
 fn offers(e: &Engine, org: &str, tier: &str) -> bool {
@@ -76,9 +78,7 @@ off_case!(langserver_org_off, "langserver", "ls-fixture-model");
 /// Gemini Pro, also when agy lists them. Helium takes Hydrogen's place where agy lists it.
 #[test] fn legacy_flash_and_hydrogen_left_the_staffing_options_and_helium_is_there_when_listed() {
     let (e, org) = fixture();
-    let mut st = (*e.providers.state.load_full()).clone();
-    st.agy_models = ["gemini-helium-low", "gemini-4-hydrogen-low", "gemini-3.8-flash"].map(String::from).to_vec();
-    e.providers.state.store(Arc::new(st));
+    crate::providers::seed_agy_models_for_tests(&e, ["gemini-helium-low", "gemini-4-hydrogen-low", "gemini-3.8-flash"].map(String::from).to_vec());
     let tiers: Vec<String> = options(&e, &org)["tiers"].as_array().unwrap().iter().map(|t| t["tier"].as_str().unwrap().to_string()).collect();
     assert!(tiers.iter().any(|t| t == "helium"), "{tiers:?}");
     for hidden in ["hydrogen", "flash", "pro", "carbon", "argon", "krypton", "neon", "titanium"] { assert!(!tiers.iter().any(|t| t == hidden), "{hidden}: {tiers:?}"); }
@@ -86,8 +86,7 @@ off_case!(langserver_org_off, "langserver", "ls-fixture-model");
     assert_eq!((row["seat"].as_f64(), row["provider"].as_str()), (Some(1.0), Some("google")));
     // user 2026-11-13 m39ddd2612ce5: xhigh is selectable wherever the hire menu's efforts are read
     assert_eq!(row["efforts"], json!(["low", "medium", "high", "xhigh"]));
-    let mut st = (*e.providers.state.load_full()).clone(); st.agy_models.clear();
-    e.providers.state.store(Arc::new(st));
+    crate::providers::seed_agy_models_for_tests(&e, vec!["gemini-4-hydrogen-low".into()]);
     assert!(!offers(&e, &org, "helium") && !offers(&e, &org, "hydrogen"), "where agy does not list Helium, nothing stands in for it");
 }
 

@@ -2734,7 +2734,7 @@ mod effort_tests {
                 .map(|t| t.tier.as_str()).collect()
         };
         assert_eq!(seen(GOOGLE, &["agy-sonnet", "agy-opus"]), ["agy-opus", "agy-sonnet"]);
-        assert_eq!(seen(GOOGLE, &["helium"]), ["helium"]);
+        assert_eq!(seen(GOOGLE, &["agy-sonnet", "agy-opus", "helium"]), ["agy-opus", "agy-sonnet", "helium"]);
         assert_eq!(seen(OPENAI, &[]), ["astra", "sol", "terra", "luna"]);
         assert_eq!(seen(CLAUDE, &[]), ["fable", "opus", "sonnet", "haiku"]);
         assert_eq!(seen(CLAUDE, &["mythos"]), ["fable", "mythos", "opus", "sonnet", "haiku"]);
