@@ -52,4 +52,6 @@ When a provider releases a new model or version, you can add it without waiting 
 
 - Voice notes, other audio and video received through a mail hub play in Orgtree. They showed "Preview unavailable".
   Files you already received play too.
+- Pictures received this way go straight into the agent's context at the start of a turn, as pictures attached in
+  Orgtree do. The agent used to get only the file.
 - SVG pictures received this way show, and every received file downloads under its own name.
