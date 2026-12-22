@@ -1051,3 +1051,142 @@ async fn a_copy_without_a_session_or_with_a_bad_proof_is_ordinary_mail_once() {
     // unmarked mail never takes the verified path
     assert!(!payload::live::verifiable(&session, &w.part, &poll, &message("plain")));
 }
+
+// ---------------------------------------------------------------- files of verified copies
+
+/// Two hubs with a session each, and what their polls say of who is there.
+#[nolog]
+async fn signed_pair() -> (World, [FakeHub290; 2], Value) {
+    let (w, h) = pair().await;
+    let wire: Value = serde_json::from_str(include_str!("routing-wire-v1.json")).unwrap();
+    let poll = json!({"roster": [{"slug": SENDER_SLUG, "picture_owner": wire["viewer"]}, {"slug": RECIPIENT_SLUG, "picture_owner": receiver::owner(&w.part)}]});
+    for (i, hub) in h.iter().enumerate() {
+        w.engine.net.rosters.pin().insert(hub.addr.clone(), Arc::new(poll["roster"].as_array().unwrap().clone()));
+        let key = HubKey::new(i as u8 + 1, 1);
+        payload::live::observe(&w.engine, w.org, &w.part.hubs[i].0, &hub.addr, &health_of(UUIDS[i], &[key.wire()]), None).await;
+    }
+    (w, h, poll)
+}
+
+/// Hub `i`'s own copy of the message with one file, which it calls `{mid}-{i}`.
+#[nolog]
+async fn receive_file(w: &World, poll: &Value, i: usize, mid: &str, bytes: &[u8]) -> Option<String> {
+    let (hub, key) = (UUIDS[i], HubKey::new(i as u8 + 1, 1));
+    let (sender, recipient) = (poll["roster"][0]["picture_owner"].as_str().unwrap(), receiver::owner(&w.part));
+    let mut m = message(mid);
+    let digest = sha(&canonical(json!(["mailhub/content/v1", sender, recipient, "main", mid, m["kind"], m["sent_at"], null, m["reply_to"], m["meta"],
+        sha(m["body"].as_str().unwrap().as_bytes()), [["one.txt", bytes.len(), sha(bytes)]]])));
+    let at = "2026-12-22T00:00:00.000Z";
+    let signed = json!(["mailhub/fact/v1", hub, "Public", mid, sender, recipient, digest, at, "1"]);
+    m["attachments"] = json!([{"id": file_id(mid, i), "name": "one.txt", "bytes": bytes.len(), "sha256": sha(bytes)}]);
+    m["conversation"] = json!("main");
+    m["content_digest"] = json!(digest);
+    m["received_at"] = json!(at);
+    m["route_facts"] = json!({"generation": "1", "settled": false, "facts": [{"hub_id": hub, "name": "Public", "id": mid, "from_owner": sender,
+        "to_owner": recipient, "content_digest": digest, "accepted_at": at, "key_version": "1", "signature": HubKey::b64(key.0.sign(&canonical(signed)).as_ref())}]});
+    let session = payload::capture(&w.engine, &w.part, &w.part.hubs[i].0, &w.part.hubs[i].1).unwrap();
+    assert!(payload::live::verifiable(&session, &w.part, poll, &m));
+    payload::receive(&w.engine, &w.part, &session, poll, &m).await.unwrap()
+}
+
+/// 32 hex digits, as a hub names files.
+#[nolog]
+fn file_id(mid: &str, i: usize) -> String {
+    sha(format!("{mid}-{i}").as_bytes())[..32].into()
+}
+
+/// Run the next download to its end, whatever it is.
+#[nolog]
+async fn download(w: &World) -> Option<String> {
+    let (job, p) = incoming::claim(&w.engine, &HashSet::new()).await.unwrap()?;
+    let outcome = incoming::run(&w.engine, &p, &job).await;
+    incoming::settle(&w.engine, &job, outcome).await.unwrap();
+    Some(job.hub)
+}
+
+#[nolog]
+async fn job_state(w: &World, mid: &str) -> (String, String) {
+    let r = w.c.query_one("SELECT hub, state FROM ot.net_incoming WHERE org_id=$1 AND net_id=$2", &[&w.org, &mid]).await.unwrap();
+    (r.get(0), r.get(1))
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_verified_files_download_waits_for_nobody_and_happens_once() {
+    let (mut w, h, poll) = signed_pair().await;
+    // neither hub has the file yet: taking the message doesn't ask for it
+    assert_eq!(receive_file(&w, &poll, 0, "one", b"abc").await.as_deref(), Some("one"));
+    assert_eq!(count(&w, "one").await, (0, 0), "not shown before its file is here");
+    h[0].state.lock().unwrap().attachments.insert(file_id("one", 0), b"abc".to_vec());
+    assert_eq!(download(&w).await.as_deref(), Some("h1"));
+    assert_eq!(count(&w, "one").await, (1, 1));
+    assert!(w.front_rx.try_recv().is_ok());
+    let file: String = w.c.query_one("SELECT attachments->0->>'path' FROM ot.org_inbox WHERE org_id=$1 AND net_id='one'", &[&w.org]).await.unwrap().get(0);
+    assert_eq!(std::fs::read(file).unwrap(), b"abc");
+    // the second hub's copy is recognized by its signed content; that hub doesn't even have the file
+    assert_eq!(receive_file(&w, &poll, 1, "one", b"abc").await.as_deref(), Some("one"));
+    assert_eq!(download(&w).await, None);
+    assert_eq!(count(&w, "one").await, (1, 1));
+    assert_eq!(w.c.query_one("SELECT count(*) FROM ot.net_received_holders WHERE net_id='one'", &[]).await.unwrap().get::<_, i64>(0), 2);
+    assert!(w.front_rx.try_recv().is_err());
+    // POSITIVE CONTROL: wrong bytes never pass
+    receive_file(&w, &poll, 0, "bad", b"abc").await;
+    h[0].state.lock().unwrap().attachments.insert(file_id("bad", 0), b"xyz".to_vec());
+    download(&w).await;
+    assert_eq!((count(&w, "bad").await, job_state(&w, "bad").await), ((0, 0), ("h1".into(), "failed".into())));
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_file_one_hub_cannot_give_comes_from_the_next_hub_that_has_it() {
+    let (mut w, h, poll) = signed_pair().await;
+    let age = "UPDATE ot.net_incoming SET updated_at=now()-interval '1 minute', next_at=now()";
+    // the first hub no longer has it
+    receive_file(&w, &poll, 0, "gone", b"abc").await;
+    receive_file(&w, &poll, 1, "gone", b"abc").await;
+    h[1].state.lock().unwrap().attachments.insert(file_id("gone", 1), b"abc".to_vec());
+    assert_eq!(download(&w).await.as_deref(), Some("h1"));
+    assert_eq!(job_state(&w, "gone").await, ("h2".into(), "queued".into()));
+    assert_eq!(download(&w).await.as_deref(), Some("h2"));
+    assert_eq!(count(&w, "gone").await, (1, 1));
+    assert!(w.front_rx.try_recv().is_ok() && w.front_rx.try_recv().is_err());
+    // it had already failed when the other hub's copy came
+    receive_file(&w, &poll, 0, "late", b"abc").await;
+    download(&w).await;
+    assert_eq!(job_state(&w, "late").await, ("h1".into(), "failed".into()));
+    receive_file(&w, &poll, 1, "late", b"abc").await;
+    h[1].state.lock().unwrap().attachments.insert(file_id("late", 1), b"abc".to_vec());
+    w.c.batch_execute(age).await.unwrap();
+    incoming::reroute(&w.engine).await.unwrap();
+    assert_eq!(download(&w).await.as_deref(), Some("h2"));
+    assert_eq!(count(&w, "late").await, (1, 1));
+    assert_eq!(w.c.query_one("SELECT count(*) FROM ot.net_transfer_failures WHERE NOT resolved", &[]).await.unwrap().get::<_, i64>(0), 0);
+    // neither has it: it fails once, and does not go round
+    receive_file(&w, &poll, 0, "none", b"abc").await;
+    receive_file(&w, &poll, 1, "none", b"abc").await;
+    assert_eq!((download(&w).await.as_deref(), download(&w).await.as_deref(), download(&w).await), (Some("h1"), Some("h2"), None));
+    assert_eq!(job_state(&w, "none").await, ("h2".into(), "failed".into()));
+    // somebody retries it: both are asked again
+    let id: String = w.c.query_one("SELECT id FROM ot.net_incoming WHERE net_id='none'", &[]).await.unwrap().get(0);
+    h[0].state.lock().unwrap().attachments.insert(file_id("none", 0), b"abc".to_vec());
+    control::change(&w.engine, w.org, None, &id, "retry").await.unwrap();
+    assert_eq!((download(&w).await.as_deref(), download(&w).await.as_deref()), (Some("h2"), Some("h1")));
+    assert_eq!(count(&w, "none").await, (1, 1));
+    // the first hub goes away: not at once, then from the other
+    receive_file(&w, &poll, 0, "away", b"abc").await;
+    receive_file(&w, &poll, 1, "away", b"abc").await;
+    h[1].state.lock().unwrap().attachments.insert(file_id("away", 1), b"abc".to_vec());
+    w.c.batch_execute(age).await.unwrap();
+    incoming::reroute(&w.engine).await.unwrap();
+    assert_eq!(job_state(&w, "away").await.0, "h1", "the hub is there: nothing moves");
+    w.engine.net.payload.close_for_test(w.org, "h1");
+    w.c.batch_execute("UPDATE ot.net_incoming SET updated_at=now()").await.unwrap();
+    incoming::reroute(&w.engine).await.unwrap();
+    assert_eq!(job_state(&w, "away").await.0, "h1", "a short break moves nothing");
+    w.c.batch_execute(age).await.unwrap();
+    incoming::reroute(&w.engine).await.unwrap();
+    assert_eq!(download(&w).await.as_deref(), Some("h2"));
+    assert_eq!(count(&w, "away").await, (1, 1));
+}

@@ -233,7 +233,7 @@ pub(super) async fn accept_inner(
     // only publication attempt, including phone, forwarding and thread effects.
     if let Some(r) = prepared.as_deref_mut() {
         if known.is_none() {
-            incoming::enqueue_ready(e, &tx, org, &p.slug, hub, address, m, Some(r.job_id())).await?;
+            incoming::enqueue_ready(e, &tx, org, &p.slug, hub, address, m, Some((r.job_id(), r.fetched()))).await?;
         }
         ensure!(r.current(e,p), "copy session changed before commit");
         if known.is_none() { r.retain(); }
@@ -585,57 +585,150 @@ pub(crate) async fn cancel(
         return Ok(Some(anchor));
     };
     if hub == anchor && !row.get::<_, bool>(1) {
-        // The original source went away before publication. Rebuild its download
-        // plan with the sibling's handles, never the old offsets or old file paths.
-        let next: String = other.get(0);
-        if let Some(stage) = tx
-            .query_opt(
-                "DELETE FROM ot.net_incoming WHERE org_id=$1 AND net_id=$2 AND hub=$3
-             AND state IN ('queued','retry_wait','failed','downloading','delivering','cancelled')
-             RETURNING envelope,id,state,cancelled_by,error,created_at",
-                &[&org, &mid, &hub],
-            )
-            .await?
-        {
-            replaced.push(stage.get(1));
-            let mut envelope: Value = stage.get(0);
-            let source = other.get::<_, Option<Value>>(3).unwrap_or(Value::Null);
-            if source.is_object() {
-                // This holder may expose a different preview, full-body
-                // locator, thread reference and file handles. Start at zero.
-                ensure!(source["v"] == 1 && source["envelope"]["id"] == mid);
-                envelope = source["envelope"].clone();
-            } else {
-                envelope["attachments"] = source;
-                envelope["thread_ref"] = Value::from(other.get::<_, Option<String>>(2));
-            }
-            incoming::enqueue(e, tx, org, slug, &next, other.get(1), &envelope).await?;
-            if stage.get::<_, &str>(2) == "cancelled" {
-                // A local pause belongs to the message. Move it atomically
-                // with the anchor, using a new ID so the retired writer and
-                // its cleanup cannot race the replacement's files or Retry.
-                let old: &str = stage.get(1);
-                let new: String = tx.query_one(
-                    "UPDATE ot.net_incoming SET state='cancelled',cancelled_by=$4,error=$5,created_at=$6
-                     WHERE org_id=$1 AND net_id=$2 AND hub=$3 AND state='queued' RETURNING id",
-                    &[&org, &mid, &next, &stage.get::<_, Option<String>>(3), &stage.get::<_, Option<String>>(4),
-                      &stage.get::<_, chrono::DateTime<chrono::Utc>>(5)],
-                ).await?.get(0);
-                // A pending agent-cancel notice must resolve on the new ID.
-                tx.execute(
-                    "UPDATE ot.net_transfer_failures SET message_key=$3,detail=jsonb_set(detail,'{transfer_id}',to_jsonb($3::text))
-                     WHERE org_id=$1 AND message_key=$2 AND NOT resolved",
-                    &[&org, &old, &new],
-                ).await?;
-            }
-            tx.execute(
-                "UPDATE ot.net_received SET anchor=$3 WHERE org_id=$1 AND net_id=$2",
-                &[&org, &mid, &next],
-            )
-            .await?;
-        }
+        // The original source went away before publication.
+        replaced.extend(restage(e, tx, org, slug, mid, hub, &other).await?);
     }
     Ok(None)
+}
+
+/// Rebuild an unpublished message's download plan with another holder's handles
+/// (`other`: hub, address, thread_ref, files), never the old offsets or old file
+/// paths. Returns the retired stage; its worker and files are the caller's to stop
+/// and clean after the commit.
+#[nolog]
+async fn restage(
+    e: &Engine,
+    tx: &Transaction<'_>,
+    org: i64,
+    slug: &str,
+    mid: &str,
+    hub: &str,
+    other: &tokio_postgres::Row,
+) -> Result<Option<String>> {
+    let next: String = other.get(0);
+    let Some(stage) = tx
+        .query_opt(
+            "DELETE FROM ot.net_incoming WHERE org_id=$1 AND net_id=$2 AND hub=$3
+             AND state IN ('queued','retry_wait','failed','downloading','delivering','cancelled')
+             RETURNING envelope,id,state,cancelled_by,error,created_at",
+            &[&org, &mid, &hub],
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    let old: String = stage.get(1);
+    let mut envelope: Value = stage.get(0);
+    let source = other.get::<_, Option<Value>>(3).unwrap_or(Value::Null);
+    if source.is_object() {
+        // This holder may expose a different preview, full-body
+        // locator, thread reference and file handles. Start at zero.
+        ensure!(source["v"] == 1 && source["envelope"]["id"] == mid);
+        envelope = source["envelope"].clone();
+    } else {
+        envelope["attachments"] = source;
+        envelope["thread_ref"] = Value::from(other.get::<_, Option<String>>(2));
+    }
+    incoming::enqueue(e, tx, org, slug, &next, other.get(1), &envelope).await?;
+    // The sender's later messages still wait for this one.
+    let new: String = tx
+        .query_one(
+            "UPDATE ot.net_incoming SET created_at=$4 WHERE org_id=$1 AND net_id=$2 AND hub=$3 AND state='queued' RETURNING id",
+            &[&org, &mid, &next, &stage.get::<_, chrono::DateTime<chrono::Utc>>(5)],
+        )
+        .await?
+        .get(0);
+    if stage.get::<_, &str>(2) == "cancelled" {
+        // A local pause belongs to the message. Move it atomically
+        // with the anchor, using a new ID so the retired writer and
+        // its cleanup cannot race the replacement's files or Retry.
+        tx.execute(
+            "UPDATE ot.net_incoming SET state='cancelled',cancelled_by=$2,error=$3 WHERE id=$1",
+            &[&new, &stage.get::<_, Option<String>>(3), &stage.get::<_, Option<String>>(4)],
+        )
+        .await?;
+        // A pending agent-cancel notice must resolve on the new ID.
+        tx.execute(
+            "UPDATE ot.net_transfer_failures SET message_key=$3,detail=jsonb_set(detail,'{transfer_id}',to_jsonb($3::text))
+             WHERE org_id=$1 AND message_key=$2 AND NOT resolved",
+            &[&org, &old, &new],
+        )
+        .await?;
+    }
+    tx.execute("UPDATE ot.net_received SET anchor=$3 WHERE org_id=$1 AND net_id=$2", &[&org, &mid, &next]).await?;
+    Ok(Some(old))
+}
+
+/// Why a verified message is to be fetched from another hub that has it.
+pub(super) enum Move {
+    /// this hub could not give it
+    Failed,
+    /// this hub can't be asked now
+    Away,
+}
+
+/// Fetch a verified message from the next hub that has it. False: there is none, and
+/// the job stays as it is. A hub that failed is not tried again until somebody retries
+/// the download; the files start again from zero, and are checked like the first time.
+#[nolog]
+pub(super) async fn next_holder(e: &Engine, job: &incoming::Job, why: Move) -> Result<bool> {
+    let Some(org) = e.orgs.by_id(job.org) else { return Ok(false) };
+    let mid = job.envelope["id"].as_str().unwrap_or_default();
+    let mut c = e.db.get().await?;
+    let tx = c.transaction().await?;
+    orginbox::admit(&tx, &[job.org]).await?;
+    let failed = matches!(why, Move::Failed);
+    // still this job, unpublished and anchored here
+    let mine = tx
+        .query_opt(
+            "SELECT 1 FROM ot.net_incoming n JOIN ot.net_received m ON m.org_id=n.org_id AND m.net_id=n.net_id AND m.anchor=n.hub
+              WHERE n.id=$1 AND n.org_id=$2 AND n.hub=$3 AND m.published_at IS NULL
+                AND (n.state IN ('queued','retry_wait') OR ($4 AND n.state IN ('downloading','failed'))) FOR UPDATE OF n",
+            &[&job.id, &job.org, &job.hub, &failed],
+        )
+        .await?
+        .is_some();
+    if !mine {
+        return Ok(false);
+    }
+    if failed {
+        tx.execute("UPDATE ot.net_received_holders SET source_failed=true WHERE org_id=$1 AND net_id=$2 AND hub=$3", &[&job.org, &mid, &job.hub]).await?;
+    }
+    let others = tx
+        .query(
+            "SELECT hub,address,thread_ref,files FROM ot.net_received_holders
+              WHERE org_id=$1 AND net_id=$2 AND hub<>$3 AND NOT cancelled AND NOT source_failed AND jsonb_typeof(files)='object'
+              ORDER BY fetched_at,hub",
+            &[&job.org, &mid, &job.hub],
+        )
+        .await?;
+    let usable = |r: &tokio_postgres::Row| usable(e, job.org, r.get(0), r.get(1));
+    let next = match others.iter().find(|r| usable(r)) {
+        Some(r) => Some(r),
+        // the only other hub is away as well: wait for it, unless this one may still come back
+        None => others.first().filter(|_| failed),
+    };
+    let Some(next) = next else {
+        tx.commit().await?;
+        return Ok(false);
+    };
+    let old = restage(e, &tx, job.org, &org.slug, mid, &job.hub, next).await?;
+    if let Some(old) = &old {
+        super::failures::resolve(&tx, old, false).await?;
+    }
+    tx.commit().await?;
+    drop(c);
+    orginbox::clean_cancelled_stages(e, &org.slug, old.as_slice()).await;
+    crate::changes::notify_id(e, job.org, vec![crate::changes::Change::OrgInbox]);
+    kick(e);
+    Ok(true)
+}
+
+/// Can this hub be asked for a verified message's files now?
+#[nolog]
+pub(super) fn usable(e: &Engine, org: i64, hub: &str, address: &str) -> bool {
+    !super::backed_off(e, address)
+        && e.net.parts.load().iter().any(|p| p.org_id == org && payload::capture(e, p, hub, address).is_some())
 }
 
 // Return a decision only for a verified inbound ID. Legacy candidates use

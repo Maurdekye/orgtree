@@ -31,12 +31,12 @@ pub(super) async fn enqueue(e: &Engine, tx: &tokio_postgres::Transaction<'_>, or
     enqueue_ready(e,tx,org,slug,hub,address,m,None).await
 }
 
-/// Only the verified adapter can supply an already synced, private job.
+/// Only the verified adapter can supply a private job; its first `prepared.1` parts are already synced.
 #[allow(clippy::too_many_arguments)]
 #[nolog]
-pub(super) async fn enqueue_ready(e: &Engine, tx: &tokio_postgres::Transaction<'_>, org: i64, slug: &str, hub: &str, address: &str, m: &Value, prepared: Option<&str>) -> Result<()> {
+pub(super) async fn enqueue_ready(e: &Engine, tx: &tokio_postgres::Transaction<'_>, org: i64, slug: &str, hub: &str, address: &str, m: &Value, prepared: Option<(&str, usize)>) -> Result<()> {
     let mid = m["id"].as_str().unwrap_or("");
-    let id = prepared.map(String::from).unwrap_or_else(|| crate::util::uid("incoming"));
+    let id = prepared.map(|(id, _)| id.to_owned()).unwrap_or_else(|| crate::util::uid("incoming"));
     let mut files = Vec::new();
     if let Some(total) = m["body_bytes"].as_u64() {
         files.push((json!(["api", "messages", mid, "body"]), "message.txt".to_owned(), Some(total), true));
@@ -56,7 +56,6 @@ pub(super) async fn enqueue_ready(e: &Engine, tx: &tokio_postgres::Transaction<'
         .await?;
     anyhow::ensure!(prepared.is_none() || added == 1, "copy lost staging admission");
     if added > 0 {
-        let count = files.len();
         for (index, (route, name, total, body)) in files.into_iter().enumerate() {
             let total = total.map(i64::try_from).transpose()?;
             let path = e.cfg.path("uploads").join(slug).join("@org-inbox").join(&id).join(format!("{index}.part"));
@@ -75,11 +74,11 @@ pub(super) async fn enqueue_ready(e: &Engine, tx: &tokio_postgres::Transaction<'
             )
             .await?;
         }
-        if prepared.is_some() {
+        if let Some((_, fetched)) = prepared {
             let complete = tx.execute(
                 "UPDATE ot.net_downloads SET processed=total,confirmed=total,complete=true
-                  WHERE incoming_id=$1 AND total IS NOT NULL", &[&id]).await?;
-            anyhow::ensure!(complete == count as u64, "incomplete copy staging plan");
+                  WHERE incoming_id=$1 AND file_no<$2 AND total IS NOT NULL", &[&id, &i32::try_from(fetched)?]).await?;
+            anyhow::ensure!(complete == fetched as u64, "incomplete copy staging plan");
         }
     }
     Ok(())
@@ -349,8 +348,42 @@ pub(super) async fn run(e: &Arc<Engine>, p: &Part, job: &Job) -> Result<String> 
     Ok(job.envelope["id"].as_str().unwrap_or("").to_owned())
 }
 
+/// A verified message whose hub can't be asked, or could not give it before another hub
+/// had it, is fetched from another hub that has it.
+/// Not at once: a short break must not throw away a half-finished large file.
+#[nolog]
+pub(super) async fn reroute(e: &Engine) -> Result<()> {
+    let orgs: Vec<i64> = e.net.parts.load().iter().map(|p| p.org_id).collect();
+    let rows = e
+        .db
+        .get()
+        .await?
+        .query(
+            "SELECT n.id,n.org_id,n.hub,n.address,n.envelope,n.attempt,n.state='failed' FROM ot.net_incoming n
+               JOIN ot.net_received m ON m.org_id=n.org_id AND m.net_id=n.net_id AND m.anchor=n.hub AND m.published_at IS NULL
+              WHERE n.state IN ('queued','retry_wait','failed') AND n.org_id=ANY($1) AND n.updated_at<now()-interval '15 seconds'
+                AND EXISTS (SELECT 1 FROM ot.net_received_holders h WHERE h.org_id=n.org_id AND h.net_id=n.net_id AND h.hub<>n.hub
+                             AND NOT h.cancelled AND NOT h.source_failed AND jsonb_typeof(h.files)='object')
+              ORDER BY n.created_at LIMIT 50",
+            &[&orgs],
+        )
+        .await?;
+    for r in rows {
+        let job = Job { id: r.get(0), org: r.get(1), hub: r.get(2), address: r.get(3), envelope: r.get(4), attempt: r.get(5) };
+        if r.get(6) {
+            receiver::next_holder(e, &job, receiver::Move::Failed).await?;
+        } else if !receiver::usable(e, job.org, &job.hub, &job.address) {
+            receiver::next_holder(e, &job, receiver::Move::Away).await?;
+        }
+    }
+    Ok(())
+}
+
 #[logged]
 pub(super) async fn settle(e: &Engine, job: &Job, outcome: Result<String>) -> Result<()> {
+    if outcome.as_ref().is_err_and(|err| err.is::<transfers::Permanent>()) && receiver::next_holder(e, job, receiver::Move::Failed).await? {
+        return Ok(());
+    }
     let (state, error) = match outcome {
         Ok(_) => ("complete", None),
         Err(err) => {

@@ -144,6 +144,8 @@ pub(in crate::net) struct Leg {
     pub to_owner: String,
     /// the hub is down: its copy goes when it is back
     pub owed: bool,
+    /// how many of the contact's devices this hub reaches
+    pub reaches: usize,
 }
 
 /// Choose from the hubs this message may take. `size` is its text and files together.
@@ -220,7 +222,7 @@ pub(in crate::net) fn choose(e: &Engine, p: &Part, peer: &str, ways: &[Way], siz
             legs.into_iter()
                 .filter_map(|l| {
                     let instance = hubs.iter().find(|h| h.way.hub == l.hub)?.session.as_ref()?.keys.instance;
-                    Some(Leg { hub: l.hub, address: l.endpoint, instance, push: l.push, from_owner: l.from_owner, to_owner: l.to_owner, owed: l.owed })
+                    Some(Leg { hub: l.hub, address: l.endpoint, instance, push: l.push, from_owner: l.from_owner, to_owner: l.to_owner, owed: l.owed, reaches: l.reaches })
                 })
                 .collect(),
         ),

@@ -90,12 +90,32 @@ exactly as before.
 - **Threads** made here are put on every shared multi-hub hub, and a close or
   reopen is repeated on a hub that was down (`net/thread_owed.rs`, migration
   0112; [hub-threads.md](../rust-engine/hub-threads.md) section 17).
-- **Several hubs are not used** when a message has files, when the contact is
+- **Sending files** (`net/legs.rs`, `net/transfers.rs`, migration 0114). Each
+  chosen hub gets its own upload (`ot.net_leg_files`); its leg is sent once that
+  hub has every file. `ot.net_transfers` stays the one entry per file that people
+  see and control, and shows how far the first hub is. The files are hashed off
+  the send pass, because the signed content names each file's size, hash and
+  stored name (`wire::file_name`). Up to 8 MB together go to every hub at once.
+  A larger message goes first to the hub that reaches the most devices; the
+  others get it after it is sent, one file at a time. A hub whose
+  `max_message_bytes` is too small is left out. A hub that refuses an upload or
+  is full (507) counts as refused, and no other hub is looked for (first
+  version). A file can be held or removed until the first hub is asked to take
+  the message (`net_sent_legs.asked`).
+- **Receiving files** (`payload::receive`, `net/incoming.rs`). A verified copy's
+  files are never fetched in the poll: a large one would hold up all mail from
+  that hub. The hub signed each file's size and hash, and the transfer worker
+  checks the bytes before the message is shown. A second hub's copy with the
+  same signed content downloads nothing. When a hub can't give a file, or can't
+  be asked for 15 seconds, the next hub that has the message is used, from zero
+  (`receiver::next_holder`). Each hub is tried once until somebody retries.
+  [decided: @coordinator-opus 2026-12-22 m8170f74a07ff, m3945940e69a8]
+- **Several hubs are not used** when a file is only on a hub (a forward), when the contact is
   somebody else on one of the hubs, when an older app that may show a message
   twice is reachable on more than one of them, or when the hubs have not said
   which of them notifies each browser.
 
-[source: the files named above; tests `net/legs_tests.rs` and the last two in
+[source: the files named above; tests `net/legs_tests.rs` and the last four in
 `net/receiver_tests.rs`]
 
 ### Preparing the negotiated receiver (2026-12-20, private)

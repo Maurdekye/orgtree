@@ -1535,7 +1535,7 @@ pub(crate) async fn cancel_inbound_from(engine: &Engine, org_id: i64, hub: &str,
 }
 
 #[nolog]
-async fn clean_cancelled_stages(engine: &Engine, slug: &str, staged_ids: &[String]) {
+pub(crate) async fn clean_cancelled_stages(engine: &Engine, slug: &str, staged_ids: &[String]) {
     for sid in staged_ids {
         if let Some(tok) = engine.net.transfer_stops.pin().get(sid) {
             tok.cancel();

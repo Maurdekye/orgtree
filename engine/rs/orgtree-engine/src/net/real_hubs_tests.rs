@@ -129,16 +129,27 @@ async fn two_real_hubs_carry_one_message_even_when_one_goes_down_mid_send() {
             assert_eq!(r.status().as_u16(), 200);
         }
     };
-    let queue = |body: &'static str| {
+    let queue = |body: &'static str, file: Option<Value>| {
         let c = &w.c;
         async move {
-            c.query_one(
+            let row = c.query_one(
                 "INSERT INTO ot.org_inbox (uid,org_id,dir,peer,body,state,kind) VALUES ($1,$2,'out',$3,$4,'queued','message') RETURNING id",
                 &[&crate::util::uid("o"), &bob, &format!("@net:{ACME}"), &body],
             )
             .await
             .unwrap()
-            .get::<_, i64>(0)
+            .get::<_, i64>(0);
+            if let Some(f) = file {
+                // as `queue_row` writes them, in one transaction with the message
+                c.execute(
+                    "WITH m AS (UPDATE ot.org_inbox SET attachments=jsonb_build_array($3::jsonb) WHERE id=$2)
+                     INSERT INTO ot.net_transfers (id,org_id,inbox_id,file_no,hub,address,source,total) VALUES ($4,$1,$2,0,'','',$3,$5)",
+                    &[&bob, &row, &f, &crate::util::uid("transfer"), &f["bytes"].as_i64().unwrap()],
+                )
+                .await
+                .unwrap();
+            }
+            row
         }
     };
     // both hubs have answered who can be reached there
@@ -157,7 +168,7 @@ async fn two_real_hubs_carry_one_message_even_when_one_goes_down_mid_send() {
     .await;
 
     // ---- both hubs up: one message, a copy on each
-    let row = queue("through both").await;
+    let row = queue("through both", None).await;
     until(&w, "both hubs have it and know where it went", || async {
         n(&w, "SELECT count(*) FROM ot.net_sent_legs WHERE inbox_id=$1 AND state='accepted' AND settled", &[&row]).await == 2
     })
@@ -186,6 +197,38 @@ async fn two_real_hubs_carry_one_message_even_when_one_goes_down_mid_send() {
     })
     .await;
 
+    // ---- a file, larger than what goes to every hub at once
+    w.c.execute("UPDATE ot.orgs SET net=jsonb_set(net,'{hubs}',$2) WHERE id=$1", &[&w.org, &one]).await.unwrap();
+    until(&w, "each hub reaches a device the other does not, before the file", || async {
+        here(second.clone()).await;
+        known()
+    })
+    .await;
+    let content: Vec<u8> = (0..9_000_000_u32).map(|n| (n % 251) as u8).collect();
+    let path = w.engine.cfg.path("nine-megabytes");
+    std::fs::write(&path, &content).unwrap();
+    // a name the two kinds of hub would cut off differently
+    let file = json!({"path": path.to_string_lossy(), "name": "c:notes\\nine.bin", "bytes": content.len()});
+    let row = queue("with a file", Some(file)).await;
+    until(&w, "both hubs have the message with its file", || async {
+        n(&w, "SELECT count(*) FROM ot.net_sent_legs WHERE inbox_id=$1 AND state='accepted' AND settled", &[&row]).await == 2
+    })
+    .await;
+    until(&w, "it arrived with its file", || async { n(&w, arrived, &[&w.org, &"with a file"]).await == 1 }).await;
+    let got: Value = w.c.query_one("SELECT attachments->0 FROM ot.org_inbox WHERE org_id=$1 AND dir='in' AND body='with a file'", &[&w.org]).await.unwrap().get(0);
+    assert_eq!(got["name"], "nine.bin");
+    assert!(std::fs::read(got["path"].as_str().unwrap()).unwrap() == content, "the very bytes");
+    let id: String = w.c.query_one("SELECT net_id FROM ot.org_inbox WHERE id=$1", &[&row]).await.unwrap().get(0);
+    w.c.execute("UPDATE ot.orgs SET net=jsonb_set(net,'{hubs}',$2) WHERE id=$1", &[&w.org, &both]).await.unwrap();
+    until(&w, "the second copy of it is recognized", || async { n(&w, holders, &[&w.org, &id]).await == 2 }).await;
+    assert_eq!(n(&w, arrived, &[&w.org, &"with a file"]).await, 1);
+    assert_eq!(n(&w, "SELECT count(*) FROM ot.net_downloads d JOIN ot.net_incoming i ON i.id=d.incoming_id WHERE i.org_id=$1 AND i.net_id=$2", &[&w.org, &id]).await, 1, "downloaded once");
+    let mut wakes = 0;
+    while w.front_rx.try_recv().is_ok() {
+        wakes += 1;
+    }
+    assert_eq!(wakes, 1, "one wake for the file");
+
     // ---- the receiver leaves the second hub again, and that hub goes down with a message on its way
     w.c.execute("UPDATE ot.orgs SET net=jsonb_set(net,'{hubs}',$2) WHERE id=$1", &[&w.org, &one]).await.unwrap();
     until(&w, "each hub again reaches a device the other does not", || async {
@@ -194,7 +237,7 @@ async fn two_real_hubs_carry_one_message_even_when_one_goes_down_mid_send() {
     })
     .await;
     // the plan is made while both answer; the hub dies before its copy is sent
-    let row = queue("one hub down").await;
+    let row = queue("one hub down", None).await;
     let parts = w.engine.net.parts.load_full();
     super::drain(&w.engine, &parts).await.unwrap();
     assert_eq!(n(&w, "SELECT count(*) FROM ot.net_sent_legs WHERE inbox_id=$1 AND state='queued'", &[&row]).await, 2);

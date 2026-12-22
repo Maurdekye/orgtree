@@ -2,21 +2,111 @@
 //! chooses the hubs; each gets the same message under the same ID with its own
 //! signed-copy request, kept in `ot.net_sent_legs` before anything is sent.
 //! The message counts as sent when the first hub accepts it; the other legs go
-//! on by themselves, also to a hub that was down and comes back within seven days. Text only: a message with files goes through one hub.
+//! on by themselves, also to a hub that was down and comes back within seven days.
+//! Files are uploaded to each chosen hub (`ot.net_leg_files`, by the transfer
+//! worker); a leg is sent once its hub has them all.
 use super::*;
-use orgtree_mailhub_routing::wire::{sha256, Content};
+use orgtree_mailhub_routing::wire::{file_name, sha256, Content, FileDigest};
 use payload::routes::Leg;
 
 /// A leg a hub never took is given up after this long.
 const KEEP: &str = "7 days";
+/// Files up to this many bytes together go to every hub at once. Larger ones go to one
+/// hub first, so that a slow connection is not shared before the message is sent.
+const AT_ONCE: u64 = 8 * 1024 * 1024;
+
+/// A file of a queued message, under the name every hub stores it as.
+pub(super) struct Sent {
+    no: i32,
+    name: String,
+    bytes: u64,
+    sha: String,
+}
+
+pub(super) enum Files {
+    Ready(Vec<Sent>),
+    /// their hashes are being worked out; the message is looked at again after that
+    Wait,
+    /// one of them is held or failed; the message waits for the person
+    Held(String),
+    /// they can't be sent as copies: one is only on a hub, or can't be read
+    No,
+}
+
+/// The files of a queued message, for its signed content.
+#[nolog]
+pub(super) async fn files(engine: &Arc<Engine>, row: i64, attached: usize) -> Result<Files> {
+    if attached == 0 {
+        return Ok(Files::Ready(Vec::new()));
+    }
+    let rows = engine
+        .db
+        .get()
+        .await?
+        .query("SELECT id,file_no,state,source,total,sha256,error FROM ot.net_transfers WHERE inbox_id=$1 ORDER BY file_no", &[&row])
+        .await?;
+    if rows.len() != attached {
+        return Ok(Files::No);
+    }
+    if let Some(r) = rows.iter().find(|r| matches!(r.get(2), "failed" | "cancelled" | "paused")) {
+        // it stays unbound, so that it can still go through several hubs when it is taken up again
+        return Ok(Files::Held(r.get::<_, Option<String>>(6).unwrap_or_else(|| "attachment transfer is held; retry or remove the file".into())));
+    }
+    let (mut ready, mut unread) = (Vec::new(), Vec::new());
+    for r in rows.iter().filter(|r| r.get::<_, &str>(2) != "removed") {
+        let source: Value = r.get(3);
+        let total: i64 = r.get(4);
+        let (Some(path), "queued") = (source["path"].as_str(), r.get::<_, &str>(2)) else { return Ok(Files::No) };
+        if source["hub_id"].is_string() {
+            return Ok(Files::No);
+        }
+        match r.get::<_, Option<String>>(5) {
+            Some(sha) => ready.push(Sent { no: r.get(1), name: file_name(source["name"].as_str().unwrap_or("file")), bytes: total as u64, sha }),
+            None => unread.push((r.get::<_, String>(0), path.to_owned(), total as u64)),
+        }
+    }
+    if ready.len() + unread.len() > 10 {
+        return Ok(Files::No);
+    }
+    if unread.is_empty() {
+        return Ok(Files::Ready(ready));
+    }
+    match engine.net.payload.hashing.lock().unwrap_or_else(|p| p.into_inner()).entry(row) {
+        std::collections::hash_map::Entry::Occupied(x) => return Ok(if *x.get() { Files::Wait } else { Files::No }),
+        std::collections::hash_map::Entry::Vacant(x) => x.insert(true),
+    };
+    let e = engine.clone();
+    tokio::spawn(async move {
+        let done = hash(&e, unread).await;
+        let mut hashing = e.net.payload.hashing.lock().unwrap_or_else(|p| p.into_inner());
+        match done {
+            Ok(()) => hashing.remove(&row),
+            // it goes through one hub, whose upload says what is wrong with the file
+            Err(_) => hashing.insert(row, false),
+        };
+        drop(hashing);
+        kick(&e);
+    });
+    Ok(Files::Wait)
+}
+
+#[nolog]
+async fn hash(e: &Engine, unread: Vec<(String, String, u64)>) -> Result<()> {
+    for (id, path, bytes) in unread {
+        let sha = transfers::digest(std::path::Path::new(&path), bytes).await?;
+        e.db.get().await?.execute("UPDATE ot.net_transfers SET sha256=$2 WHERE id=$1 AND sha256 IS NULL", &[&id, &sha]).await?;
+    }
+    Ok(())
+}
 
 /// The request for each chosen hub, or None when the message cannot be sent as
 /// signed copies (it then goes through one hub).
 #[nolog]
-fn requests(base: &Value, legs: &[Leg], thread: Option<&str>, refs: &serde_json::Map<String, Value>) -> Option<Vec<Value>> {
+fn requests(base: &Value, legs: &[&Leg], thread: Option<&str>, refs: &serde_json::Map<String, Value>, files: &[Sent]) -> Option<Vec<Value>> {
     let text = |k: &str| base[k].as_str();
     let conversation = thread.map_or_else(|| "main".to_string(), |t| format!("thread:{t}"));
     let first = legs.first()?;
+    let files: Vec<_> = files.iter().map(|f| FileDigest { name: &f.name, bytes: f.bytes, sha256: &f.sha }).collect();
     let digest = Content {
         id: text("id")?,
         from_owner: &first.from_owner,
@@ -28,7 +118,7 @@ fn requests(base: &Value, legs: &[Leg], thread: Option<&str>, refs: &serde_json:
         reply_to: text("reply_to"),
         meta: &base["meta"],
         body_sha256: &sha256(text("body")?.as_bytes()),
-        files: &[],
+        files: &files,
     }
     .digest()
     .ok()?;
@@ -46,6 +136,7 @@ fn requests(base: &Value, legs: &[Leg], thread: Option<&str>, refs: &serde_json:
 }
 
 /// Write the legs of one queued message. False: it goes through one hub.
+#[allow(clippy::too_many_arguments)]
 #[nolog]
 pub(super) async fn queue(
     engine: &Engine,
@@ -55,8 +146,15 @@ pub(super) async fn queue(
     legs: &[Leg],
     thread: Option<&str>,
     refs: &serde_json::Map<String, Value>,
+    files: &[Sent],
 ) -> Result<bool> {
-    let Some(bodies) = requests(base, legs, thread, refs) else { return Ok(false) };
+    let mut legs: Vec<&Leg> = legs.iter().collect();
+    if !files.is_empty() {
+        // the hub that reaches the most devices gets the files first, one that is down last
+        legs.sort_by_key(|l| (l.owed, std::cmp::Reverse(l.reaches)));
+    }
+    let in_turn = files.iter().map(|f| f.bytes).sum::<u64>() > AT_ONCE;
+    let Some(bodies) = requests(base, &legs, thread, refs, files) else { return Ok(false) };
     let id = base["id"].as_str().unwrap_or_default();
     let mut c = engine.db.get().await?;
     let tx = c.transaction().await?;
@@ -73,9 +171,52 @@ pub(super) async fn queue(
             &[&row, &org, &leg.hub, &leg.instance, &(rank as i32), body, &leg.owed],
         )
         .await?;
+        for f in files {
+            tx.execute(
+                "INSERT INTO ot.net_leg_files (id,org_id,inbox_id,hub,address,file_no,name,total,sha256,in_turn) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+                &[&crate::util::uid("transfer"), &org, &row, &leg.hub, &leg.address, &f.no, &f.name, &(f.bytes as i64), &f.sha, &in_turn],
+            )
+            .await?;
+        }
     }
     tx.commit().await?;
     Ok(true)
+}
+
+/// The person holds or changes a file of a message that may go through several hubs:
+/// its copies are dropped, and it is planned again when it can go. False: a hub was
+/// already asked to take it. Returns the uploads to stop after the commit.
+#[nolog]
+pub(super) async fn withdraw(tx: &tokio_postgres::Transaction<'_>, row: i64) -> Result<Option<Vec<String>>> {
+    let legs = tx.query("SELECT asked FROM ot.net_sent_legs WHERE inbox_id=$1 AND state<>'refused' FOR UPDATE", &[&row]).await?;
+    if legs.iter().any(|r| r.get(0)) {
+        return Ok(None);
+    }
+    let stop = tx.query("DELETE FROM ot.net_leg_files WHERE inbox_id=$1 RETURNING id", &[&row]).await?.iter().map(|r| r.get(0)).collect();
+    tx.execute("DELETE FROM ot.net_sent_legs WHERE inbox_id=$1 AND state<>'refused'", &[&row]).await?;
+    Ok(Some(stop))
+}
+
+/// Uploads of legs that are finished: nothing asks for them again.
+#[nolog]
+async fn sweep(engine: &Engine, orgs: &[i64]) -> Result<()> {
+    let gone = engine
+        .db
+        .get()
+        .await?
+        .query(
+            "DELETE FROM ot.net_leg_files f USING ot.net_sent_legs l
+              WHERE l.inbox_id=f.inbox_id AND l.hub=f.hub AND l.state<>'queued' AND f.org_id=ANY($1) RETURNING f.id",
+            &[&orgs],
+        )
+        .await?;
+    let stops = engine.net.transfer_stops.pin();
+    for r in gone {
+        if let Some(stop) = stops.get(&r.get::<_, String>(0)) {
+            stop.cancel();
+        }
+    }
+    Ok(())
 }
 
 struct Due {
@@ -90,6 +231,8 @@ struct Due {
     age_ms: i64,
     /// the message's other hubs, when this one was down and has not been asked yet
     others: Option<Vec<String>>,
+    /// what this hub calls the message's files
+    files: Value,
 }
 
 enum Outcome {
@@ -117,12 +260,17 @@ pub(super) async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
             &[&orgs],
         )
         .await?;
+        drop(c);
+        sweep(engine, &orgs).await?;
+        let c = engine.db.get().await?;
         c.query(
             "SELECT l.inbox_id, l.org_id, l.hub, l.instance, l.payload, l.tries, i.peer, i.hub_thread,
                     greatest(0, extract(epoch FROM now() - i.at) * 1000)::bigint,
-                    CASE WHEN l.owed AND l.tries=0 THEN ARRAY(SELECT o.hub FROM ot.net_sent_legs o WHERE o.inbox_id=l.inbox_id AND o.hub<>l.hub) END
+                    CASE WHEN l.owed AND l.tries=0 THEN ARRAY(SELECT o.hub FROM ot.net_sent_legs o WHERE o.inbox_id=l.inbox_id AND o.hub<>l.hub) END,
+                    COALESCE((SELECT jsonb_agg(f.result_id ORDER BY f.file_no) FROM ot.net_leg_files f WHERE f.inbox_id=l.inbox_id AND f.hub=l.hub), '[]')
                FROM ot.net_sent_legs l JOIN ot.org_inbox i ON i.id=l.inbox_id
-              WHERE l.state='queued' AND l.next_at<=now() AND l.org_id=ANY($1) ORDER BY l.inbox_id, l.rank LIMIT 100",
+              WHERE l.state='queued' AND l.next_at<=now() AND l.org_id=ANY($1)
+                AND NOT EXISTS (SELECT 1 FROM ot.net_leg_files f WHERE f.inbox_id=l.inbox_id AND f.hub=l.hub AND f.state<>'complete') ORDER BY l.inbox_id, l.rank LIMIT 100",
             &[&orgs],
         )
         .await?
@@ -135,12 +283,18 @@ pub(super) async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
                 && !backed_off(engine, &address)
                 && engine.net.tokens.hold_for(&address).is_none();
             let peer = r.get::<_, String>(6).trim_start_matches("@net:").to_string();
-            ready.then(|| Due { row: r.get(0), hub, address, part, payload: r.get(4), tries: r.get(5), peer, thread: r.get(7), age_ms: r.get(8), others: r.get(9) })
+            ready.then(|| Due { row: r.get(0), hub, address, part, payload: r.get(4), tries: r.get(5), peer, thread: r.get(7), age_ms: r.get(8), others: r.get(9), files: r.get(10) })
         })
         .collect()
     };
     futures::stream::iter(due)
         .for_each_concurrent(8, |d| async move {
+            match asked(engine, &d).await {
+                Ok(true) => {}
+                // withdrawn meanwhile, or asked again at the next pass
+                Ok(false) => return,
+                Err(e) => return tracing::warn!(org_id = d.part.org_id, row_id = d.row, error = %format!("{e:#}"), "a copy waits for the database"),
+            }
             let outcome = send(engine, &d).await;
             if let Err(e) = record(engine, &d, outcome).await {
                 tracing::warn!(org_id = d.part.org_id, row_id = d.row, error = %format!("{e:#}"), "a copy's outcome could not be kept; it is sent again under the same ID");
@@ -174,6 +328,12 @@ async fn alerts(engine: &Engine, d: &Due, body: &mut Value) -> Result<()> {
 }
 
 #[nolog]
+async fn asked(engine: &Engine, d: &Due) -> Result<bool> {
+    let n = engine.db.get().await?.execute("UPDATE ot.net_sent_legs SET asked=true WHERE inbox_id=$1 AND hub=$2 AND state='queued'", &[&d.row, &d.hub]).await?;
+    Ok(n == 1)
+}
+
+#[nolog]
 async fn send(engine: &Arc<Engine>, d: &Due) -> Outcome {
     // said anew at each attempt: a copy written before the thread was closed doesn't reopen it
     let mut body = d.payload.clone();
@@ -181,6 +341,7 @@ async fn send(engine: &Arc<Engine>, d: &Due) -> Outcome {
     if let Err(e) = alerts(engine, d, &mut body).await {
         return Outcome::Later(crate::util::gist(&format!("{e:#}"), 200));
     }
+    body["attachments"] = d.files.clone();
     let url = if d.thread.is_some() { "threads/send" } else { "send" };
     let res = request(
         engine,
@@ -214,7 +375,8 @@ async fn send(engine: &Arc<Engine>, d: &Due) -> Outcome {
             None if answer["blocked_by"].is_string() || answer["blocking"].is_string() || answer["locked"].is_string() => Outcome::Refused("blocked".into(), answer),
             None => Outcome::Later("HTTP 403".into()),
         },
-        404 | 409 | 422 => {
+        // 507: its disk is full. No other hub is looked for (first version).
+        404 | 409 | 413 | 422 | 507 => {
             let why = answer["detail"].as_str().map(str::to_string).unwrap_or_else(|| format!("HTTP {code}"));
             Outcome::Refused(why, answer)
         }
@@ -227,6 +389,17 @@ async fn record(engine: &Arc<Engine>, d: &Due, outcome: Outcome) -> Result<()> {
     let org = d.part.org_id;
     match outcome {
         Outcome::Accepted(answer) => {
+            // each file as people see it is with the first hub that took the message
+            engine
+                .db
+                .get()
+                .await?
+                .execute(
+                    "UPDATE ot.net_transfers t SET state='complete',processed=t.total,confirmed=t.total,hub=f.hub,address=f.address,result_id=f.result_id,error=NULL,updated_at=now()
+                       FROM ot.net_leg_files f WHERE f.inbox_id=$1 AND f.hub=$2 AND t.inbox_id=f.inbox_id AND t.file_no=f.file_no AND t.state='queued'",
+                    &[&d.row, &d.hub],
+                )
+                .await?;
             let fact = answer["route_facts"]["facts"].as_array().and_then(|f| f.first()).cloned();
             engine
                 .db
@@ -261,18 +434,7 @@ async fn record(engine: &Arc<Engine>, d: &Due, outcome: Outcome) -> Result<()> {
             stamp_waiting(engine, org, d.row, &why).await
         }
         Outcome::Refused(why, answer) => {
-            let c = engine.db.get().await?;
-            c.execute("UPDATE ot.net_sent_legs SET state='refused', last_err=$3 WHERE inbox_id=$1 AND hub=$2 AND state='queued'", &[&d.row, &d.hub, &crate::util::gist(&why, 200)])
-                .await?;
-            // no hub that is there took it: it goes as an ordinary message, and doesn't wait for one that is down
-            c.execute(
-                "UPDATE ot.net_sent_legs l SET state='refused', last_err='the message went as an ordinary one' WHERE l.inbox_id=$1 AND l.state='queued' AND l.owed AND l.tries=0
-                    AND NOT EXISTS (SELECT 1 FROM ot.net_sent_legs o WHERE o.inbox_id=l.inbox_id AND (o.state='accepted' OR (o.state='queued' AND NOT (o.owed AND o.tries=0))))",
-                &[&d.row],
-            )
-            .await?;
-            let left: i64 = c.query_one("SELECT count(*) FROM ot.net_sent_legs WHERE inbox_id=$1 AND state<>'refused'", &[&d.row]).await?.get(0);
-            drop(c);
+            let left = refused(engine, d.row, &d.hub, &why).await?;
             if left == 0 && why == "blocked" {
                 return blocks::refused(engine, org, d.row, &d.peer, &answer).await;
             }
@@ -280,6 +442,22 @@ async fn record(engine: &Arc<Engine>, d: &Due, outcome: Outcome) -> Result<()> {
             stamp_waiting(engine, org, d.row, &why).await
         }
     }
+}
+
+/// This hub does not get the message. Returns how many legs are left.
+#[nolog]
+pub(super) async fn refused(engine: &Engine, row: i64, hub: &str, why: &str) -> Result<i64> {
+    let c = engine.db.get().await?;
+    c.execute("UPDATE ot.net_sent_legs SET state='refused', last_err=$3 WHERE inbox_id=$1 AND hub=$2 AND state='queued'", &[&row, &hub, &crate::util::gist(why, 200)])
+        .await?;
+    // no hub that is there took it: it goes as an ordinary message, and doesn't wait for one that is down
+    c.execute(
+        "UPDATE ot.net_sent_legs l SET state='refused', last_err='the message went as an ordinary one' WHERE l.inbox_id=$1 AND l.state='queued' AND l.owed AND l.tries=0
+            AND NOT EXISTS (SELECT 1 FROM ot.net_sent_legs o WHERE o.inbox_id=l.inbox_id AND (o.state='accepted' OR (o.state='queued' AND NOT (o.owed AND o.tries=0))))",
+        &[&row],
+    )
+        .await?;
+    Ok(c.query_one("SELECT count(*) FROM ot.net_sent_legs WHERE inbox_id=$1 AND state<>'refused'", &[&row]).await?.get(0))
 }
 
 #[nolog]

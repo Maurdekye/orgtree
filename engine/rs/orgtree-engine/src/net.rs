@@ -1583,7 +1583,9 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
         // the hubs that reach everyone this contact can be reached on now, when they say so
         // (docs/agents/mail-and-hub.md, "Sending through several hubs"); otherwise it goes as it always did
         let mut only: Option<String> = None;
-        if pinned.is_none() && !r.get::<_, bool>("tried_copies") && r.get::<_, Value>(5).as_array().is_none_or(|a| a.is_empty()) {
+        let atts = r.get::<_, Value>(5).as_array().cloned().unwrap_or_default();
+        // a file that is only on a hub stays with that hub
+        if pinned.is_none() && !r.get::<_, bool>("tried_copies") && atts.iter().all(|a| a["hub_id"].is_null()) {
             let ways: Vec<payload::routes::Way> = p
                 .hubs
                 .iter()
@@ -1599,7 +1601,8 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
                 })
                 .collect();
             let base = outgoing_payload(&r, &net_id, &p.net_slug, Vec::new(), None)?;
-            match payload::routes::choose(engine, p, &peer, &ways, base["body"].as_str().map_or(0, |b| b.len() as u64)) {
+            let size = base["body"].as_str().map_or(0, |b| b.len() as u64) + atts.iter().filter(|a| a["transfer_removed"] != true).filter_map(|a| a["bytes"].as_u64()).sum::<u64>();
+            match payload::routes::choose(engine, p, &peer, &ways, size) {
                 payload::routes::Choice::AsBefore => {}
                 payload::routes::Choice::Wait => {
                     if !ways.iter().any(|w| w.up) {
@@ -1608,11 +1611,20 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
                     continue;
                 }
                 payload::routes::Choice::One(hub) => only = Some(hub),
-                payload::routes::Choice::Several(chosen) => {
-                    if legs::queue(engine, org_id, row_id, &base, &chosen, thread.as_deref(), &refs).await? {
+                payload::routes::Choice::Several(chosen) => match legs::files(engine, row_id, atts.len()).await? {
+                    legs::Files::Wait => continue,
+                    legs::Files::Held(why) => {
+                        stamp(engine, org_id, row_id, last_err.as_deref(), &why, false).await?;
                         continue;
                     }
-                }
+                    legs::Files::Ready(files) => {
+                        if legs::queue(engine, org_id, row_id, &base, &chosen, thread.as_deref(), &refs, &files).await? {
+                            // the transfer worker has the uploads now; without files the legs go with this pass
+                            continue;
+                        }
+                    }
+                    legs::Files::No => {}
+                },
             }
         }
         let only = only.and_then(|id| p.hubs.iter().find(|(h, _)| *h == id).cloned());
@@ -1654,7 +1666,6 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
         }
         // Durable workers own the file I/O. Control mail and receipts never
         // await a large upload, and a missing file holds the whole message.
-        let atts = r.get::<_, Value>(5).as_array().cloned().unwrap_or_default();
         let att_ids = match transfers::ready_for(engine,org_id,row_id,&hid,&addr,&atts,thread.is_some()).await {
             Ok(Some(ids)) => ids,
             Ok(None) => continue,

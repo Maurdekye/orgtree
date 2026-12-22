@@ -21,6 +21,8 @@ pub(super) struct State {
     book: std::sync::Mutex<routes::Book>,
     /// what each hub last offered, until a session is opened with it (`live::open`)
     offers: papaya::HashMap<(i64, String), Arc<live::Offer>>,
+    /// messages whose files are being read for their hashes; false: one could not be read
+    pub(super) hashing: std::sync::Mutex<HashMap<i64, bool>>,
     #[cfg(test)]
     history: std::sync::Mutex<HashMap<(i64, String), Arc<Session>>>,
 }
@@ -197,6 +199,23 @@ pub(super) struct Prepared<'a> {
     scratch: bytes::Scratch,
 }
 
+/// The long text of an earlier verified copy of this very message: its hash and preview.
+#[nolog]
+async fn known_text(e: &Engine, p: &Part, mid: &str, fact: &Value) -> Result<Option<(String, String)>> {
+    let row = e
+        .db
+        .get()
+        .await?
+        .query_opt(
+            "SELECT h.files->>'body_sha256', h.files->'envelope'->>'body' FROM ot.net_received m
+               JOIN ot.net_received_holders h USING (org_id,net_id)
+              WHERE m.org_id=$1 AND m.net_id=$2 AND m.digest=$3 AND NOT h.cancelled AND jsonb_typeof(h.files)='object' LIMIT 1",
+            &[&p.org_id, &mid, &text(fact, "content_digest")?],
+        )
+        .await?;
+    Ok(row.and_then(|r| Some((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?))))
+}
+
 #[nolog]
 impl Prepared<'_> {
     pub fn epoch(&self) -> uuid::Uuid {
@@ -205,6 +224,11 @@ impl Prepared<'_> {
 
     pub fn job_id(&self) -> &str {
         &self.scratch.id
+    }
+
+    /// How many of the message's parts are already on disk: the long text, when there is one.
+    pub fn fetched(&self) -> usize {
+        self.scratch.created()
     }
 
     pub fn retain(&mut self) {
@@ -239,6 +263,10 @@ pub(super) fn retained(e: &Engine, p: &Part, hub: &str, address: &str, mid: &str
         })
 }
 
+/// Take one copy. The hub signed the digest of the whole content, which names each
+/// file's size and hash, so the files themselves are not fetched here: a large one
+/// would hold up everything else this hub has for us. The transfer worker fetches and
+/// checks them before the message is shown (`incoming::run`).
 #[nolog]
 pub(super) async fn receive(
     e: &Engine,
@@ -295,7 +323,14 @@ pub(super) async fn receive(
         tx.commit().await?;
     }
     let mut scratch = bytes::Scratch::new();
-    let (body_hash, display) = if let Some(size) = direct.external {
+    let known = match direct.external {
+        Some(_) => known_text(e, p, id, direct.fact).await?,
+        None => None,
+    };
+    let (body_hash, display) = if let Some(known) = known {
+        // checked below against this hub's own signed digest
+        known
+    } else if let Some(size) = direct.external {
         isolation::run(
             e,
             &[p.org_id],
@@ -308,17 +343,6 @@ pub(super) async fn receive(
     };
     let projected = envelope::project(m, &display)?;
     envelope::check_digest(&projected, direct.fact, &body_hash)?;
-    for file in projected["attachments"].as_array().context("no file list")? {
-        let handle = text(file, "id")?;
-        let size = file["bytes"].as_u64().context("missing file size")?;
-        let (hash, _) = isolation::run(
-            e,
-            &[p.org_id],
-            scratch.fetch(e, p, session, &["api", "attachments", handle], size, false),
-        )
-        .await?;
-        ensure!(file["sha256"] == hash, "wrong attachment bytes");
-    }
     let verified = receiver::Verified {
         envelope: &projected,
         instance: session.keys.instance,

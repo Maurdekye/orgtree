@@ -46,9 +46,12 @@ pub async fn page(e: &Engine, org: i64, actor: Option<i64>, id: Option<&str>, cu
     let rows = e.db.get().await?.query(
         "SELECT value,history,created_at,id FROM (
           SELECT t.created_at,t.id,(t.state IN ('complete','removed')) AS history,jsonb_build_object('id',t.id,'direction','upload','message_id',i.uid,
-            'peer',i.peer,'state',t.state,'name',t.source->>'name','total',t.total,'processed',t.processed,
-            'confirmed',t.confirmed,'attempt',t.attempt,'error',t.error,'updated_at',t.updated_at) AS value
+            'peer',i.peer,'state',COALESCE(f.state,t.state),'name',t.source->>'name','total',t.total,'processed',COALESCE(f.processed,t.processed),
+            'confirmed',COALESCE(f.confirmed,t.confirmed),'attempt',COALESCE(f.attempt,t.attempt),'error',COALESCE(f.error,t.error),'updated_at',COALESCE(f.updated_at,t.updated_at)) AS value
           FROM ot.net_transfers t JOIN ot.org_inbox i ON i.id=t.inbox_id
+          -- one entry per file: while it goes to several hubs, how far the first of them is
+          LEFT JOIN LATERAL (SELECT f.state,f.processed,f.confirmed,f.attempt,f.error,f.updated_at FROM ot.net_leg_files f JOIN ot.net_sent_legs l USING (inbox_id,hub)
+            WHERE t.state='queued' AND f.inbox_id=t.inbox_id AND f.file_no=t.file_no AND l.state='queued' ORDER BY f.confirmed DESC,l.rank LIMIT 1) f ON true
           WHERE t.org_id=$1 AND ($3::text IS NULL OR t.id=$3)
             AND ($2::bigint IS NULL OR EXISTS(SELECT 1 FROM ot.agents a WHERE a.id=$2 AND a.org_id=$1
                 AND a.state='live' AND i.sender_agent_id=a.id AND i.sender_generation=a.generation))
@@ -72,7 +75,7 @@ pub async fn page(e: &Engine, org: i64, actor: Option<i64>, id: Option<&str>, cu
 
 #[logged]
 pub(super) async fn running(e: &Engine, id: &str) -> Result<bool> {
-    Ok(e.db.get().await?.query_one("SELECT EXISTS(SELECT 1 FROM ot.net_transfers WHERE id=$1 AND state IN ('preparing','uploading','confirming') UNION ALL SELECT 1 FROM ot.net_incoming WHERE id=$1 AND state='downloading')", &[&id]).await?.get(0))
+    Ok(e.db.get().await?.query_one("SELECT EXISTS(SELECT 1 FROM ot.net_transfers WHERE id=$1 AND state IN ('preparing','uploading','confirming') UNION ALL SELECT 1 FROM ot.net_leg_files WHERE id=$1 AND state IN ('preparing','uploading','confirming') UNION ALL SELECT 1 FROM ot.net_incoming WHERE id=$1 AND state='downloading')", &[&id]).await?.get(0))
 }
 
 #[logged]
@@ -110,17 +113,37 @@ pub async fn change(e: &Engine, org: i64, actor: Option<i64>, id: &str, action: 
     };
     let mut c = e.db.get().await?;
     let tx = c.transaction().await?;
+    let mut stop = vec![id.to_owned()];
+    if upload && action == "cancel" {
+        let row: i64 = tx.query_one("SELECT inbox_id FROM ot.net_transfers WHERE id=$1 AND org_id=$2", &[&id,&org]).await?.get(0);
+        match legs::withdraw(&tx,row).await? {
+            Some(uploads) => stop.extend(uploads),
+            None => crate::refuse!(BadRequest,"a mail hub is already taking this message; its files can't be changed any more"),
+        }
+    }
     let by = actor.map(|n| format!("agent:{n}")).unwrap_or_else(|| "user".into());
-    let n = if action == "cancel" { tx.execute(sql,&[&id,&org,&by]).await? }
+    let mut n = if action == "cancel" { tx.execute(sql,&[&id,&org,&by]).await? }
         else { tx.execute(sql,&[&id,&org]).await? };
+    if upload && action == "retry" {
+        // on its way to several hubs: those waiting for their next try go now
+        n += tx.execute("UPDATE ot.net_leg_files f SET next_at=now(),updated_at=now() FROM ot.net_transfers t WHERE t.id=$1 AND t.org_id=$2 AND f.inbox_id=t.inbox_id AND f.file_no=t.file_no AND f.state='retry_wait'",&[&id,&org]).await?;
+    }
     if n == 0 { crate::refuse!(BadRequest,"transfer is already complete, delivering, or not available for this action"); }
     if action == "cancel" && actor.is_some() {
         failures::record(&tx,org,id,upload,"cancelled by an agent").await?;
-    } else if action == "retry" { failures::resolve(&tx,id,upload).await?; }
+    } else if action == "retry" {
+        failures::resolve(&tx,id,upload).await?;
+        // every hub that has the message may be asked again
+        if !upload {
+            tx.execute("UPDATE ot.net_received_holders h SET source_failed=false FROM ot.net_incoming n WHERE n.id=$1 AND h.org_id=n.org_id AND h.net_id=n.net_id AND h.source_failed", &[&id]).await?;
+        }
+    }
     tx.commit().await?;
     drop(c);
     if action == "cancel" {
-        if let Some(stop) = e.net.transfer_stops.pin().get(id) { stop.cancel(); }
+        for id in &stop {
+            if let Some(stop) = e.net.transfer_stops.pin().get(id) { stop.cancel(); }
+        }
     }
     changes::notify_id(e,org,vec![Change::OrgInbox]);
     kick(e);

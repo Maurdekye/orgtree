@@ -2,6 +2,7 @@
 //! they are asked. Same disposable database as `receiver_tests`.
 use super::cancel_recipient_tests::{configured, setup_world, World, RECIPIENT_SLUG};
 use super::*;
+use orgtree_mailhub_routing::wire::{sha256, Content, FileDigest};
 use axum::{extract::State as Ax, http::StatusCode, response::IntoResponse, routing::any, Json, Router};
 use std::sync::Mutex as StdMutex;
 
@@ -14,17 +15,32 @@ struct Hub {
     seen: Arc<StdMutex<Vec<(String, Value)>>>,
     /// what the next sends answer; 200 when empty
     codes: Arc<StdMutex<Vec<u16>>>,
+    /// the same for uploads
+    uploads: Arc<StdMutex<Vec<u16>>>,
+    /// the most one message may hold
+    limit: Arc<StdMutex<u64>>,
 }
 
-type Shared = (String, Arc<StdMutex<Vec<(String, Value)>>>, Arc<StdMutex<Vec<u16>>>);
+type Codes = Arc<StdMutex<Vec<u16>>>;
+type Shared = (String, Arc<StdMutex<Vec<(String, Value)>>>, Codes, Codes, Arc<StdMutex<u64>>);
 
 #[nolog]
-async fn answer(Ax((id, seen, codes)): Ax<Shared>, uri: axum::http::Uri, body: axum::body::Bytes) -> axum::response::Response {
+async fn answer(Ax((id, seen, codes, uploads, limit)): Ax<Shared>, uri: axum::http::Uri, body: axum::body::Bytes) -> axum::response::Response {
     if uri.path() == "/healthz" {
         // any 32 bytes: these tests verify no signature
         let key = json!({"version": "1", "public_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"});
-        return Json(json!({"ok": true, "secure": false, "hub_id": id, "version": "2.12.0", "max_message_bytes": 1_000_000, "route_key": key, "route_keys": [key],
+        return Json(json!({"ok": true, "secure": false, "hub_id": id, "version": "2.12.0", "max_message_bytes": *limit.lock().unwrap(), "route_key": key, "route_keys": [key],
             "features": ["message_copies_v1", "route_facts_v1", "device_routes_v1", "push_ids_v1"]})).into_response();
+    }
+    if uri.path() == "/api/attachments" {
+        let mut seen = seen.lock().unwrap();
+        let no = seen.iter().filter(|(p, _)| p == "/api/attachments").count();
+        let name = reqwest::Url::parse(&format!("http://x{uri}")).unwrap().query_pairs().find(|(k, _)| k == "name").map(|(_, v)| v.to_string());
+        let file = format!("{}-file-{no}", &id[..4]);
+        seen.push((uri.path().to_string(), json!({"name": name, "bytes": body.len(), "id": file})));
+        let mut left = uploads.lock().unwrap();
+        let code = if left.is_empty() { 200 } else { left.remove(0) };
+        return (StatusCode::from_u16(code).unwrap(), Json(json!({"id": file}))).into_response();
     }
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     seen.lock().unwrap().push((uri.path().to_string(), body.clone()));
@@ -41,17 +57,24 @@ async fn answer(Ax((id, seen, codes)): Ax<Shared>, uri: axum::http::Uri, body: a
 #[nolog]
 async fn hub(id: &str) -> Hub {
     let (seen, codes) = (Arc::new(StdMutex::new(Vec::new())), Arc::new(StdMutex::new(Vec::new())));
-    let app = Router::new().fallback(any(answer)).with_state((id.to_string(), seen.clone(), codes.clone()));
+    let (uploads, limit) = (Codes::default(), Arc::new(StdMutex::new(100_000_000)));
+    let app = Router::new()
+        .fallback(any(answer))
+        .layer(axum::extract::DefaultBodyLimit::disable())
+        .with_state((id.to_string(), seen.clone(), codes.clone(), uploads.clone(), limit.clone()));
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = format!("http://{}", l.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-    Hub { addr, seen, codes }
+    Hub { addr, seen, codes, uploads, limit }
 }
 
 #[nolog]
 impl Hub {
     fn sends(&self) -> Vec<Value> {
         self.seen.lock().unwrap().iter().filter(|(p, _)| p == "/api/send").map(|(_, b)| b.clone()).collect()
+    }
+    fn uploaded(&self) -> Vec<Value> {
+        self.seen.lock().unwrap().iter().filter(|(p, _)| p == "/api/attachments").map(|(_, b)| b.clone()).collect()
     }
     fn settled(&self, id: &str) -> Vec<Value> {
         let path = format!("/api/messages/{id}/routes");
@@ -64,7 +87,14 @@ impl Hub {
 
 #[nolog]
 async fn two() -> (World, [Hub; 2]) {
+    two_with(100_000_000).await
+}
+
+/// `limit`: the most the first hub takes in one message.
+#[nolog]
+async fn two_with(limit: u64) -> (World, [Hub; 2]) {
     let hubs = [hub(UUIDS[0]).await, hub(UUIDS[1]).await];
+    *hubs[0].limit.lock().unwrap() = limit;
     let mut w = setup_world(&hubs[0].addr).await;
     w.part.hubs.push(("h2".into(), hubs[1].addr.clone()));
     w.part.registered.insert("h2".into());
@@ -322,4 +352,194 @@ async fn after_an_outage_of_our_own_nothing_leaves_before_the_first_hub_is_known
     pass(&w).await;
     assert_eq!(state(&w, row).await.0, "sent");
     assert!(h[0].sends()[1].get("copy").is_none());
+}
+
+// ---------------------------------------------------------------- files
+
+/// Queue a message with files of these sizes, as `queue_row` does.
+#[nolog]
+async fn write_files(w: &mut World, body: &str, files: &[(&str, u64)]) -> i64 {
+    let mut list = Vec::new();
+    for (name, bytes) in files {
+        let path = w.engine.cfg.path(&crate::util::uid("file"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::File::create(&path).unwrap().set_len(*bytes).unwrap();
+        list.push(json!({"path": path.to_string_lossy(), "name": name, "bytes": bytes}));
+    }
+    let row = write(w, body).await;
+    let tx = w.c.transaction().await.unwrap();
+    tx.execute("UPDATE ot.org_inbox SET attachments=$2 WHERE id=$1", &[&row, &json!(list)]).await.unwrap();
+    transfers::plan(&tx, w.org, row, "", "", &list).await.unwrap();
+    tx.commit().await.unwrap();
+    row
+}
+
+/// Pass until the message's legs are written: its files are read for their hashes first.
+#[nolog]
+async fn planned(w: &World, row: i64) {
+    for _ in 0..200 {
+        pass(w).await;
+        if !state(w, row).await.2.is_empty() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("no legs");
+}
+
+#[nolog]
+async fn shown(w: &World, row: i64) -> Vec<(String, i64)> {
+    let page = control::page(&w.engine, w.org, None, None, None).await.unwrap();
+    let uid: String = w.c.query_one("SELECT uid FROM ot.org_inbox WHERE id=$1", &[&row]).await.unwrap().get(0);
+    let mut all: Vec<_> = page["transfers"].as_array().unwrap().iter().filter(|t| t["message_id"] == uid).map(|t| (t["state"].as_str().unwrap().into(), t["confirmed"].as_i64().unwrap())).collect();
+    all.sort();
+    all
+}
+
+const BIG: u64 = 9 * 1024 * 1024;
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn small_files_go_to_every_chosen_hub_and_the_message_names_each_hubs_own() {
+    let (mut w, h) = two().await;
+    reach(&w, [&[1], &[2]], [false, false]);
+    let row = write_files(&mut w, "two files", &[("a\\b.txt", 5), ("c.bin", 7)]).await;
+    planned(&w, row).await;
+    assert_eq!(shown(&w, row).await, vec![("queued".into(), 0); 2], "one entry per file, not per hub");
+    assert!(h.iter().all(|h| h.sends().is_empty()), "no message before its files");
+    let mut to = Vec::new();
+    while let Some(hub) = transfers::upload_one(&w.engine).await.unwrap() {
+        to.push(hub);
+    }
+    to.sort();
+    assert_eq!(to, ["h1", "h1", "h2", "h2"], "both hubs before the message is sent");
+    pass(&w).await;
+    for hub in &h {
+        let up = hub.uploaded();
+        assert_eq!(up.iter().map(|u| (u["name"].as_str().unwrap(), u["bytes"].as_u64().unwrap())).collect::<Vec<_>>(), [("b.txt", 5), ("c.bin", 7)]);
+        assert_eq!(hub.sends().len(), 1);
+        assert_eq!(hub.sends()[0]["attachments"], json!([up[0]["id"], up[1]["id"]]));
+    }
+    let (a, b) = (&h[0].sends()[0], &h[1].sends()[0]);
+    assert_ne!(a["attachments"], b["attachments"]);
+    assert_eq!(a["copy"]["content_digest"], b["copy"]["content_digest"]);
+    // the digest is of the files too
+    let zeros = |n: usize| sha256(&vec![0; n]);
+    let (one, two) = (zeros(5), zeros(7));
+    let files = [FileDigest { name: "b.txt", bytes: 5, sha256: &one }, FileDigest { name: "c.bin", bytes: 7, sha256: &two }];
+    let want = Content {
+        id: a["id"].as_str().unwrap(),
+        from_owner: a["copy"]["from_owner"].as_str().unwrap(),
+        to_owner: OWNER,
+        conversation: "main",
+        sent_at: a["sent_at"].as_str().unwrap(),
+        kind: a["kind"].as_str(),
+        thread_id: None,
+        reply_to: None,
+        meta: &a["meta"],
+        body_sha256: &sha256(a["body"].as_str().unwrap().as_bytes()),
+        files: &files,
+    };
+    assert_eq!(a["copy"]["content_digest"], json!(want.digest().unwrap()));
+    let (sent, _, legs) = state(&w, row).await;
+    assert_eq!((sent.as_str(), legs), ("sent", vec![leg("h1", "accepted"), leg("h2", "accepted")]));
+    assert_eq!(shown(&w, row).await, vec![("complete".into(), 5), ("complete".into(), 7)]);
+    pass(&w).await;
+    assert_eq!(w.c.query_one("SELECT count(*) FROM ot.net_leg_files", &[]).await.unwrap().get::<_, i64>(0), 0);
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_large_file_goes_to_the_hub_with_the_most_devices_first_and_to_the_next_one_when_that_is_full() {
+    let (mut w, h) = two().await;
+    reach(&w, [&[1], &[2, 3]], [false, false]);
+    let row = write_files(&mut w, "large", &[("big.bin", BIG)]).await;
+    planned(&w, row).await;
+    assert_eq!(transfers::upload_one(&w.engine).await.unwrap().as_deref(), Some("h2"));
+    assert_eq!(transfers::upload_one(&w.engine).await.unwrap(), None, "the other hub waits until the message is sent");
+    pass(&w).await;
+    assert_eq!((h[0].sends().len(), h[1].sends().len()), (0, 1));
+    assert_eq!(state(&w, row).await, ("sent".into(), Some("h2".into()), vec![leg("h1", "queued"), leg("h2", "accepted")]));
+    assert_eq!(shown(&w, row).await, vec![("complete".into(), BIG as i64)]);
+    assert_eq!(transfers::upload_one(&w.engine).await.unwrap().as_deref(), Some("h1"));
+    pass(&w).await;
+    assert_eq!(h[0].sends().len(), 1);
+    assert_eq!(state(&w, row).await.2, vec![leg("h1", "accepted"), leg("h2", "accepted")]);
+    // the first hub's disk is full: the message goes through the other one, and nobody is told of a failure
+    h.iter().for_each(Hub::clear);
+    reach(&w, [&[1], &[2, 3]], [false, false]);
+    *h[1].uploads.lock().unwrap() = vec![507];
+    let row = write_files(&mut w, "full", &[("big.bin", BIG)]).await;
+    planned(&w, row).await;
+    assert_eq!(transfers::upload_one(&w.engine).await.unwrap().as_deref(), Some("h2"));
+    assert_eq!(state(&w, row).await.2, vec![leg("h1", "queued"), leg("h2", "refused")]);
+    assert_eq!(transfers::upload_one(&w.engine).await.unwrap().as_deref(), Some("h1"));
+    pass(&w).await;
+    assert_eq!((h[0].sends().len(), h[1].sends().len()), (1, 0));
+    assert_eq!(state(&w, row).await, ("sent".into(), Some("h1".into()), vec![leg("h1", "accepted"), leg("h2", "refused")]));
+    assert_eq!(w.c.query_one("SELECT count(*) FROM ot.net_transfer_failures", &[]).await.unwrap().get::<_, i64>(0), 0);
+    // both are full: it goes on as an ordinary message, whose own upload says what is wrong
+    reach(&w, [&[1], &[2, 3]], [false, false]);
+    h.iter().for_each(|h| *h.uploads.lock().unwrap() = vec![507]);
+    let row = write_files(&mut w, "all full", &[("s.bin", 3)]).await;
+    planned(&w, row).await;
+    while transfers::upload_one(&w.engine).await.unwrap().is_some() {}
+    assert_eq!(state(&w, row).await.2, vec![leg("h1", "refused"), leg("h2", "refused")]);
+    pass(&w).await;
+    assert!(transfers::upload_one(&w.engine).await.unwrap().is_some());
+    pass(&w).await;
+    assert_eq!(state(&w, row).await.0, "sent");
+    assert!(h.iter().flat_map(|h| h.sends()).any(|m| m["body"] == "all full" && m.get("copy").is_none()));
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_hub_too_small_for_the_files_is_left_out() {
+    let (mut w, h) = two_with(1_000_000).await;
+    reach(&w, [&[1, 3], &[2]], [false, false]);
+    let row = write_files(&mut w, "too big for one", &[("b.bin", 2_000_000)]).await;
+    pass(&w).await;
+    assert_eq!(transfers::upload_one(&w.engine).await.unwrap().as_deref(), Some("h2"));
+    pass(&w).await;
+    assert_eq!((h[0].uploaded().len(), h[0].sends().len(), h[1].sends().len()), (0, 0, 1));
+    assert_eq!(state(&w, row).await, ("sent".into(), Some("h2".into()), vec![]));
+    // POSITIVE CONTROL: a file that fits goes to both
+    reach(&w, [&[1, 3], &[2]], [false, false]);
+    let row = write_files(&mut w, "fits", &[("b.bin", 2_000)]).await;
+    planned(&w, row).await;
+    assert_eq!(state(&w, row).await.2.len(), 2);
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_file_can_be_held_until_a_hub_is_asked_to_take_the_message() {
+    let (mut w, h) = two().await;
+    reach(&w, [&[1], &[2]], [false, false]);
+    let row = write_files(&mut w, "held", &[("a.txt", 3)]).await;
+    planned(&w, row).await;
+    let id: String = w.c.query_one("SELECT id FROM ot.net_transfers WHERE inbox_id=$1", &[&row]).await.unwrap().get(0);
+    transfers::upload_one(&w.engine).await.unwrap().unwrap();
+    control::change(&w.engine, w.org, None, &id, "cancel").await.unwrap();
+    assert_eq!(shown(&w, row).await, vec![("cancelled".into(), 0)]);
+    assert_eq!(transfers::upload_one(&w.engine).await.unwrap(), None);
+    pass(&w).await;
+    assert_eq!(state(&w, row).await, ("queued".into(), None, vec![]), "held, and no copy of it is left");
+    // taken up again: planned again, and sent once through each
+    control::change(&w.engine, w.org, None, &id, "retry").await.unwrap();
+    planned(&w, row).await;
+    while transfers::upload_one(&w.engine).await.unwrap().is_some() {}
+    h.iter().for_each(|h| *h.codes.lock().unwrap() = vec![503]);
+    pass(&w).await;
+    assert_eq!(state(&w, row).await.0, "queued");
+    // a hub may have it now, although its answer was an error
+    let err = control::change(&w.engine, w.org, None, &id, "cancel").await.unwrap_err();
+    assert!(err.to_string().contains("already taking"), "{err}");
+    w.c.execute("UPDATE ot.net_sent_legs SET next_at=now()", &[]).await.unwrap();
+    pass(&w).await;
+    let (sent, _, legs) = state(&w, row).await;
+    assert_eq!((sent.as_str(), legs), ("sent", vec![leg("h1", "accepted"), leg("h2", "accepted")]));
 }

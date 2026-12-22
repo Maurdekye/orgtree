@@ -93,6 +93,9 @@ impl Scratch {
             created: 0,
         }
     }
+    pub fn created(&self) -> usize {
+        self.created
+    }
     pub fn retain(&mut self) {
         // The DB commit may already have succeeded if its response is lost.
         self.dir = None;
