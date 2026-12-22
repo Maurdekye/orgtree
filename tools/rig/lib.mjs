@@ -757,17 +757,19 @@ async function launchKeeper(dir, timeout = 240000) {
  * and cluster (what quitting and reopening the app does to the engine).
  * `hub`: while the engine is down, the run's hosted hub binary is replaced
  * with that one (named as for `up --hub`), as installing another Orgtree
- * replaces the bundled hub. */
-export async function restartRun(dir, { timeout = 240000, hub } = {}) {
+ * replaces the bundled hub. `engine`: the same for the engine itself (a debug build). */
+export async function restartRun(dir, { timeout = 240000, hub, engine } = {}) {
   const nextHub = hub ? hubExe(hub) : null
+  const nextEngine = engine ? engineExe(engine) : null
   if (nextHub && !readRun(dir)?.hub) throw new Error('this run hosts no mail hub (start it with up --hub)')
   // the run is down on purpose until its new keeper is up: other agents' cleanup must not take it
   writeRun(dir, { busy: new Date().toISOString() })
   await stopRun(dir, { keep: true })
-  if (nextHub) {
-    // the old hub's file can stay locked a moment after its process is gone
+  for (const [from, to] of [[nextHub, readRun(dir)?.hub], [nextEngine, path.join(dir, 'bin', 'orgtree-engine.exe')]]) {
+    if (!from) continue
+    // the old file can stay locked a moment after its process is gone
     for (let i = 0; ; i++) {
-      try { fs.copyFileSync(nextHub, readRun(dir).hub); break } catch (e) { if (i >= 20) throw e; await sleep(500) }
+      try { fs.copyFileSync(from, to); break } catch (e) { if (i >= 20) throw e; await sleep(500) }
     }
   }
   fs.rmSync(path.join(dir, 'stop'), { force: true })

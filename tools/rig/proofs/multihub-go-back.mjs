@@ -1,0 +1,139 @@
+// Proof: updating to the Orgtree whose mail hub delivers through several hubs,
+// and going back to the one before it (4.15.0 and 4.14.4). One data folder:
+//   before   the older engine and its hub: two orgs register, mail flows
+//   blocked  the newer Orgtree cannot save the hub's database (its
+//            mailhub-backups folder cannot be made): the newer hub is not
+//            started, the database is untouched and the error says why
+//   update   it can: a copy is saved, the hub upgrades, the switch turns
+//            multi-hub delivery on and off, mail flows
+//   back     the older engine starts on the upgraded data; its hub refuses the
+//            newer database; restore-mail-hub.ps1 puts the copy back; after a
+//            restart the older hub runs and mail flows both ways
+//   again    the newer Orgtree once more: a second copy, and mail flows
+// Run: node tools/rig/rig.mjs run tools/rig/proofs/multihub-go-back.mjs --engine <older debug orgtree-engine.exe>
+//   --from <older orgtree-mailhub.exe> --to <newer orgtree-mailhub.exe> [--to-engine <newer debug engine>]
+
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+
+import { cleanEnv, engineExe, hubExe } from '../lib.mjs'
+import { Proof } from '../proof.mjs'
+import { SEED_SETTLE_TIMEOUT } from '../seed-settle.mjs'
+
+const COPIES = 'message_copies_v1'
+
+export async function setup(flags) {
+  for (const k of ['engine', 'from', 'to']) if (typeof flags[k] !== 'string') throw new Error(`--${k} <path> is needed; see the top of this file`)
+  return { engine: path.resolve(flags.engine), hub: path.resolve(flags.from) }
+}
+
+export default async function (rig, { flags }) {
+  const p = new Proof('multihub-go-back')
+  const OLD = { engine: engineExe(path.resolve(flags.engine)), hub: hubExe(path.resolve(flags.from)) }
+  const NEW = { engine: engineExe(typeof flags['to-engine'] === 'string' ? path.resolve(flags['to-engine']) : undefined), hub: hubExe(path.resolve(flags.to)) }
+  const says = exe => spawnSync(exe, ['--version'], { encoding: 'utf8', windowsHide: true, timeout: 20000 }).stdout.trim()
+  p.note(`from ${says(OLD.engine)} with ${says(OLD.hub)} to ${says(NEW.engine)} with ${says(NEW.hub)}`)
+  rig.scenario({ default: { turns: [{ steps: [{ text: 'OK.' }] }] } })
+  const settle = () => rig.waitFor(() => rig.sql('SELECT 1 FROM ot.turns WHERE ended_at IS NULL').length === 0, { what: 'turns to settle', timeout: SEED_SETTLE_TIMEOUT })
+  await settle()
+
+  const q = s => s.replace(/'/g, "''")
+  const orgId = slug => rig.one(`SELECT id FROM ot.orgs WHERE slug = '${q(slug)}' AND state = 'active'`).id
+  const netSlug = slug => rig.one(`SELECT net->'identity'->>'slug' AS s FROM ot.orgs WHERE slug = '${q(slug)}' AND state = 'active'`).s
+  const hubSql = query => rig.sql(query, { db: 'orgtree_mailhub' })
+  const schema = () => Number(hubSql(`SELECT (v #>> '{}')::bigint AS v FROM mailhub.hub_meta WHERE k = 'schema_version'`)[0]?.v)
+  const msgs = () => hubSql('SELECT id FROM mailhub.messages ORDER BY id').map(m => m.id)
+  const hosting = () => rig.api('GET', '/api/desktop/hub')
+  const healthy = () => rig.waitFor(async () => { const h = await hosting(); return h.status?.healthy ? h : null }, { what: 'the hosted hub to be healthy', timeout: 120000 })
+  const failed = () => rig.waitFor(async () => { const h = await hosting(); return !h.status?.running && h.error && !/^saving a copy/.test(h.error) ? h : null }, { what: 'the hub to give up', timeout: 120000 })
+  const features = async () => (await (await fetch(rig.hubUrl + '/healthz', { signal: AbortSignal.timeout(10000) })).json()).features ?? []
+  const backups = path.join(rig.data, 'mailhub-backups')
+  const copies = () => { try { return fs.readdirSync(backups).filter(f => f.endsWith('.dump')) } catch { return [] } }
+
+  const A = rig.org
+  const B = (await rig.api('POST', '/api/orgs', { name: 'Rig Hub Peer', dirs: [] })).slug
+  await rig.op({ op: 'hire', name: 'zoe', tier: 'haiku', title: 'B lead', grant: 5 }, { org: B })
+  await settle()
+  await rig.api('POST', `/api/orgs/${A}/settings`, { net_autoconnect: true })
+  const joined = async () => {
+    for (const slug of [A, B]) {
+      await rig.waitFor(async () => ((await rig.api('GET', `/api/orgs/${slug}`)).net?.hubs ?? []).some(h => h.connected) || null, { what: `${slug} to connect to the hub`, timeout: 120000 })
+    }
+  }
+  const arrived = (slug, body) => rig.sql(`SELECT id FROM ot.org_inbox WHERE org_id = ${orgId(slug)} AND dir = 'in' AND body = '${q(body)}'`).length
+  const wentRead = (slug, body) => rig.waitFor(() => rig.one(`SELECT state FROM ot.org_inbox WHERE org_id = ${orgId(slug)} AND dir = 'out' AND body = '${q(body)}' ORDER BY id DESC LIMIT 1`)?.state === 'read' || null,
+    { what: `"${body}" to go read`, timeout: 90000 })
+  /** One message each way: it arrives once, and its receipts come back. */
+  const mail = async when => {
+    const r = []
+    for (const [from, who, to] of [[A, 'boss', B], [B, 'zoe', A]]) {
+      const body = `${when}, ${from} to ${to}`
+      const s = await rig.tool(who, 'orgtree_message', { to: `@net:${netSlug(to)}`, body }, { org: from })
+      if (!s.ok) { r.push({ body, refused: s.text }); continue }
+      try {
+        await rig.waitFor(() => arrived(to, body) || null, { what: `"${body}" to arrive`, timeout: 60000 })
+        await wentRead(from, body)
+      } catch (e) { r.push({ body, error: e.message }); continue }
+      r.push({ body, times: arrived(to, body) })
+    }
+    return p.check(`${when}: mail flows both ways, arrives once and its receipts go read`, r.every(x => x.times === 1), r)
+  }
+
+  // ------------------------------------------------------------- before
+  await healthy(); await joined()
+  const names = [netSlug(A), netSlug(B)]
+  const old = schema()
+  await mail('before the update')
+  const sent0 = msgs()
+
+  // ------------------------------------------------------------ blocked
+  fs.writeFileSync(backups, 'in the way')
+  await rig.restart(NEW)
+  const held = await failed()
+  p.file('error-when-the-copy-fails.txt', held.error)
+  p.check('the copy cannot be made: the newer hub is not started, the database is untouched and the error says why',
+    /could not be saved before the upgrade/.test(held.error) && schema() === old && JSON.stringify(msgs()) === JSON.stringify(sent0), { error: held.error, schema: schema() })
+
+  // ------------------------------------------------------------- update
+  fs.rmSync(backups)
+  await rig.restart(NEW)
+  const up = await healthy(); await joined()
+  p.check('the hub upgrades after one copy was saved, and multi-hub delivery is off', schema() > old && copies().length === 1 && up.multihub === false && !(await features()).includes(COPIES),
+    { from: old, to: schema(), copies: copies() })
+  const put = async multihub => {
+    const { config_error, migrated, error, status, public_listener_port, translation_key_set, ...h } = await hosting()
+    await rig.api('PUT', '/api/desktop/hub', { ...h, version: 2, multihub })
+    return rig.waitFor(async () => { const n = await hosting(); return n.status?.healthy && n.multihub === multihub && (await features()).includes(COPIES) === multihub ? n : null }, { what: `the switch ${multihub}`, timeout: 60000 }).catch(e => ({ failed: e.message }))
+  }
+  const on = await put(true)
+  p.check('the switch turns multi-hub delivery on in the hub', on.status?.multihub === true, on.failed)
+  await joined()
+  await mail('after the update, switch on')
+
+  // --------------------------------------------------------------- back
+  await rig.restart(OLD)
+  const refused = await failed()
+  p.check('the older engine starts on the upgraded data, and its hub refuses the newer database', /newer than this hub understands/.test(refused.error), refused.error)
+  const script = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(backups, 'restore-mail-hub.ps1'), '-Yes'],
+    { encoding: 'utf8', windowsHide: true, timeout: 300000, env: cleanEnv() })
+  p.file('restore-output.txt', script.stdout + script.stderr)
+  p.check('restore-mail-hub.ps1 puts the copy back: the older schema and every message sent before the update', script.status === 0 && schema() === old && JSON.stringify(msgs()) === JSON.stringify(sent0),
+    { exit: script.status, said: script.stdout.trim(), schema: schema(), messages: msgs().length })
+  await rig.restart()
+  await healthy(); await joined()
+  p.check('after a restart the older hub is healthy and both organizations keep their addresses', schema() === old && JSON.stringify([netSlug(A), netSlug(B)]) === JSON.stringify(names), names)
+  const again = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(backups, 'restore-mail-hub.ps1'), '-Yes'],
+    { encoding: 'utf8', windowsHide: true, timeout: 300000, env: cleanEnv() })
+  p.check('the script refuses while the hub runs', again.status === 1 && schema() === old, again.stdout.trim())
+  await mail('back on the older Orgtree')
+
+  // -------------------------------------------------------------- again
+  await rig.restart(NEW)
+  await healthy(); await joined()
+  p.check('the newer Orgtree again: a second copy is saved and the first is kept', schema() > old && copies().length === 2, copies())
+  await mail('updated again')
+
+  p.keep(rig, { agents: ['boss', 'zoe'], grep: /mail hub|network|hub/i })
+  return p.summary()
+}
