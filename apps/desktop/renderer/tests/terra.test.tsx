@@ -72,7 +72,7 @@ async function flip(on: boolean) {
 test('§1 terra follows the Codex family verdict like sol, with the legacy toggle off or on',
   (t: TestContext) => {
     fresh(t)
-    assert.deepEqual(OPT_IN_LEGACY_TIERS, ['pro', 'flash', 'argon', 'carbon'], 'the always-opt-in legacy tiers (Carbon since USER 2026-12-18 m4d51625d1e65)')
+    assert.deepEqual(OPT_IN_LEGACY_TIERS, ['pro', 'flash', 'argon', 'carbon', 'hydrogen'], 'the always-opt-in legacy tiers (Carbon since USER 2026-12-18 m4d51625d1e65, Hydrogen since USER 2026-12-22 m6d3676ab0671)')
     assert.equal(showLegacyModelsOn(), false, 'off by default')
     for (const on of [false, true]) {
       setShowLegacyModelsOn(on)

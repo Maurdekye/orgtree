@@ -27,7 +27,7 @@ import type { TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   ALL_PRESENT, familyOffer, hireOf, presenceOf, presenceOfPayload,
-  providerShown, tierShown, USER,
+  providerShown, setOfferedConditionalTiers, tierShown, USER,
 } from '../src/canvas/shared'
 import type { CanvasNode, HireState, ProviderPresence } from '../src/canvas/shared'
 import { NodeConfig } from '../src/canvas/modals'
@@ -278,8 +278,14 @@ configTest('§2 the node KEEPS ITS OWN TIER when its provider vanished',
 configTest('§2 the default (no presence prop) offers everything', async (mount) => {
   // a caller that has not resolved the payload behaves exactly as before —
   // the same optimism as `providerShown(null)`, asserted at the surface.
+  // Antigravity has no group until its own list names a current Gemini model (Hydrogen, the last one that waited
+  // on no list, is legacy since USER 2026-12-22 m6d3676ab0671).
   const el = await mount({ presence: ALL_PRESENT })
-  assert.deepEqual(groups(el), ['Claude', 'Codex', 'Antigravity'])
+  assert.deepEqual(groups(el), ['Claude', 'Codex'])
+  setOfferedConditionalTiers([{ tier: 'helium' }])
+  try {
+    assert.deepEqual(groups(await mount({ presence: ALL_PRESENT })), ['Claude', 'Codex', 'Antigravity'])
+  } finally { setOfferedConditionalTiers([]) }
 })
 
 // ============================================== §3 the lineage rehire panel
