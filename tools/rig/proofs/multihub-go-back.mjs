@@ -127,10 +127,14 @@ export default async function (rig, { flags }) {
   await rig.restart(OLD)
   const refused = await failed()
   p.check('the older engine starts on the upgraded data, and its hub refuses the newer database', /newer than this hub understands/.test(refused.error), refused.error)
+  // a later copy that this hub cannot open either, as an update from one test version to the next leaves
+  const later = path.join(backups, 'mail-hub-schema-99-20991231-000000.dump')
+  fs.writeFileSync(later, 'not for this hub')
   const script = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(backups, 'restore-mail-hub.ps1'), '-Yes'],
     { encoding: 'utf8', windowsHide: true, timeout: 300000, env: cleanEnv() })
   p.file('restore-output.txt', script.stdout + script.stderr)
-  p.check('restore-mail-hub.ps1 puts the copy back: the older schema and every message sent before the update', script.status === 0 && schema() === old && JSON.stringify(msgs()) === JSON.stringify(sent0),
+  fs.rmSync(later)
+  p.check('restore-mail-hub.ps1 puts back the copy this hub can open: the older schema and every message sent before the update', script.status === 0 && schema() === old && JSON.stringify(msgs()) === JSON.stringify(sent0),
     { exit: script.status, said: script.stdout.trim(), schema: schema(), messages: msgs().length })
   p.check('the script says the signing key is kept, and leaves no file of it behind', /signing key is kept/.test(script.stdout) && !fs.readdirSync(backups).some(f => /key/.test(f)), fs.readdirSync(backups))
   await rig.restart()
