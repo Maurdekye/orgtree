@@ -25,6 +25,12 @@ pub(super) fn acp_images_for(mails: &[Mail]) -> Vec<Value> {
     out
 }
 
+/// The pictures of a running turn's delivery (`attached_sound::give` marked them), as prompt blocks.
+#[nolog]
+fn acp_given_images(mails: &[Mail]) -> Vec<Value> {
+    acp_images_for(&given_pictures(mails))
+}
+
 /// Pure eligibility predicate for idle in-place Antigravity ACP reconfigure
 /// (`Actor::try_agy_acp_inplace_reconfigure`). A stale default Antigravity
 /// sign-in (`agy_login_stale`) always returns `false` so the old login's warm
@@ -407,7 +413,7 @@ impl Actor {
         let tokens = self.sent_tokens(&batch.text, batch.own.clone(), batch.extras.clone()).await;
         let steer_id = steer_handoff_id(turn_id, &ids, &reaction_ids);
         let steered = match self.proc.as_ref() {
-            Some(Proc::AgyAcp(p)) => p.steer(&acp_turn, &steer_id, &batch.text).await,
+            Some(Proc::AgyAcp(p)) => p.steer(&acp_turn, &steer_id, &batch.text, acp_given_images(&batch.mail)).await,
             _ => Err(anyhow!("no Antigravity ACP process")),
         };
         if let Err(e) = steered {

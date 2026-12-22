@@ -554,6 +554,8 @@ struct Turn {
     codex_row: Option<String>,
     /// Codex: the last error the server reported (it ends with `turn/completed`)
     codex_error: Option<String>,
+    /// Codex: this turn was given a recording as sound
+    sound: bool,
     /// Codex: that error's `codexErrorInfo` and `additionalDetails` (`{"info", "details"}`), for the 429 verdict
     codex_error_extra: Value,
     /// Muse: the turn's typed failure (kind, the host's retry judgment)
@@ -773,6 +775,7 @@ impl Turn {
             codex_row: None,
             codex_error: None,
             codex_error_extra: Value::Null,
+            sound: false,
             muse_error: None,
             muse_quota: None,
             rate_limit: None,
@@ -5441,13 +5444,16 @@ impl Actor {
             };
             (raw, rx_preview)
         };
+        let senses = self.senses();
         let mut claimed_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
         while !raw.is_empty() || !rx_preview.ids.is_empty() {
             let window = match max_rows {
                 Some(cap) if raw.len() > cap => &raw[..cap],
                 _ => &raw[..],
             };
-            let mails: Vec<Mail> = window.iter().map(mail_of).collect();
+            let mut given = window.to_vec();
+            crate::runtime::attached_sound::give(&mut given, senses, true);
+            let mails: Vec<Mail> = given.iter().map(mail_of).collect();
             let rels = if mails.is_empty() { HashMap::new() } else { self.rels_of(&mails).await };
             let budget = self.mail_input_budget();
             let batch = prompt::batch_with_notices(&mails, "", &rels, None, &rx_preview.notice_lines, budget, true)?;
@@ -5536,7 +5542,8 @@ impl Actor {
             if rows.is_empty() && claimed_rx.ids.is_empty() {
                 return Ok(None);
             }
-            let claimed_raw: Vec<Value> = rows.into_iter().map(|(_, m)| m).collect();
+            let mut claimed_raw: Vec<Value> = rows.into_iter().map(|(_, m)| m).collect();
+            crate::runtime::attached_sound::give(&mut claimed_raw, senses, true);
             if claimed_raw.len() == selected_ids.len() && claimed_rx.ids == rx_preview.ids {
                 return Ok(Some(MidturnBatch {
                     raw: claimed_raw,
@@ -5556,6 +5563,19 @@ impl Actor {
             }));
         }
         Ok(None)
+    }
+
+    /// What this agent's running program and model take besides words. Sound: only a Codex model whose provider lists
+    /// it; Antigravity takes sound too but doesn't report which of its models hear, so it stays off there. Muse:
+    /// whether a running turn takes pictures is not known.
+    #[nolog]
+    fn senses(&self) -> crate::runtime::attached_sound::Senses {
+        use crate::runtime::attached_sound::Senses;
+        match self.proc.as_ref() {
+            Some(Proc::Codex(p)) => Senses { pictures_mid_turn: true, sound: self.engine.providers.state.load().codex_hears.contains(&p.model) },
+            Some(Proc::AgyAcp(p)) => Senses { pictures_mid_turn: p.caps.image, sound: false },
+            _ => Senses::default(),
+        }
     }
 
     /// Child-module entry point (`actor/agy_acp.rs`) for `prepare_midturn_batch`.
@@ -5583,6 +5603,7 @@ impl Actor {
         extra_notices: &[(String, String)],
         budget: usize,
     ) -> Result<Option<(Vec<Value>, prompt::Batch)>> {
+        let senses = self.senses();
         let is_waking = |m: &Value| {
             !m["notice"].as_bool().unwrap_or(false)
                 || m["extra"]["input_budget_deferred"] == true
@@ -5605,7 +5626,9 @@ impl Actor {
             if !raw.iter().any(is_waking) {
                 return Ok(None);
             }
-            let mails: Vec<Mail> = raw.iter().map(mail_of).collect();
+            let mut given = raw.clone();
+            crate::runtime::attached_sound::give(&mut given, senses, false);
+            let mails: Vec<Mail> = given.iter().map(mail_of).collect();
             let rels = self.rels_of(&mails).await;
             let batch = prompt::batch_with_notices(&mails, context, &rels, handoff, extra_notices, budget, false)?;
             let take = batch.mail.len();
@@ -5709,7 +5732,8 @@ impl Actor {
             if rows.is_empty() {
                 return Ok(None);
             }
-            let claimed_raw: Vec<Value> = rows.into_iter().map(|(_, m)| m).collect();
+            let mut claimed_raw: Vec<Value> = rows.into_iter().map(|(_, m)| m).collect();
+            crate::runtime::attached_sound::give(&mut claimed_raw, senses, false);
             if claimed_raw.len() == selected_ids.len() {
                 return Ok(Some((claimed_raw, batch)));
             }
@@ -5737,9 +5761,13 @@ impl Actor {
             if let Some(t)=self.turn.as_mut(){t.alert_turn=Some(guard);}
         }
         let tokens = self.sent_tokens(&batch.text, batch.own.clone(), batch.extras.clone()).await;
+        let mut media = codex_images(&given_pictures(&batch.mail));
+        let sounds = codex_sounds(&batch.mail);
+        if let (Some(t), false) = (self.turn.as_mut(), sounds.is_empty()) { t.sound = true; }
+        media.extend(sounds);
         let text = batch.text;
         let steered = match &self.proc {
-            Some(Proc::Codex(p)) => p.steer(&codex_turn, &text).await,
+            Some(Proc::Codex(p)) => p.steer(&codex_turn, &text, media).await,
             Some(Proc::Muse(p)) => p.steer(&codex_turn, &text).await,
             _ => Err(anyhow!("no Codex or Muse process")),
         };
@@ -6358,6 +6386,7 @@ impl Actor {
         let alert_turn = crate::runtime::watchdogs::events::alert_turn(&self.engine,self.org_id,self.id,&self.name,&raw);
         let tokens = self.sent_tokens(&batch.text, batch.own.clone(), batch.extras.clone()).await;
         let mails = batch.mail;
+        let sound = raw.iter().any(|m| m["attachments"].as_array().is_some_and(|l| l.iter().any(|a| a["given"] == "sound")));
         let text = batch.text;
         let followup: Vec<String> = mails.iter().filter(|m| self.followup_mail.contains(&m.uid))
             .map(|m| m.uid.clone()).collect();
@@ -6387,7 +6416,7 @@ impl Actor {
                 Ok(id) => { codex_turn = Some(id); true },
                 Err(e) => { refused = Some(format!("{e:#}")); false },
             },
-            Some(Proc::Codex(p)) => match p.start_turn(&text, codex_images(&mails), service_tier.as_deref()).await {
+            Some(Proc::Codex(p)) => match p.start_turn(&text, { let mut media = codex_images(&mails); media.extend(codex_sounds(&mails)); media }, service_tier.as_deref()).await {
                 Ok(t) => {
                     codex_turn = Some(t);
                     true
@@ -6443,6 +6472,7 @@ impl Actor {
             }
         }
         let mut turn = Turn::new(turn_id, false);
+        turn.sound = sound;
         turn.alert_turn = alert_turn;
         turn.input_shape = Some((text.len(), text.chars().count(), budget));
         turn.opening_mail = raw.iter().filter_map(|m| m["id"].as_i64()).collect();
@@ -8494,7 +8524,7 @@ impl Actor {
 
         // No database connection or transaction crosses the provider request.
         let delivered = match (&self.proc, codex_turn.as_deref()) {
-            (Some(Proc::Codex(p)), Some(turn)) => p.steer(turn, text).await,
+            (Some(Proc::Codex(p)), Some(turn)) => p.steer(turn, text, Vec::new()).await,
             _ => Err(anyhow!("no running Codex turn")),
         };
         match delivered {
@@ -10008,7 +10038,24 @@ impl Actor {
                 boxed(|| super::context_reset::retry(&self.engine,self.org_id,self.id,turn.id,e)).await?
             } else {false}
         } else {false};
-        if native_retry { classified=true; self.receipt=None; self.sent_print=None; self.reconfigured=true; }
+        // a recording the provider refused: on without it, not into the same refusal every turn
+        let sound_retry = match (error.as_deref(), turn.codex_turn.as_deref()) {
+            (Some(e), Some(failed)) if turn.serving_provider == catalog::OPENAI && !native_retry && !classified && freeze_rec.is_none()
+                && !turn.interrupted && !turn.killed && !turn.session_ended && !turn.compact && !self.stopping
+                && crate::runtime::attached_sound::refusal(e, turn.sound) => {
+                let fork = match &self.proc {
+                    Some(Proc::Codex(p)) if turn.sound => p.fork_before(failed).await.map_err(|e| {
+                        tracing::warn!(agent = %self.name, error = %format!("{e:#}"), "the conversation could not go on without the refused recording; starting fresh");
+                    }).ok(),
+                    _ => None,
+                };
+                boxed(|| super::context_reset::sound_refused(&self.engine, self.org_id, self.id, turn.id, e, fork.as_deref())).await?
+            }
+            _ => false,
+        };
+        // either way the turn is tried again, in another session
+        let retried = native_retry || sound_retry;
+        if retried { classified=true; self.receipt=None; self.sent_print=None; self.reconfigured=true; }
         // Antigravity: bounded one-time automatic resume on a mid-turn
         // INVALID_ARGUMENT (code 400) or NOT_FOUND (code 404), mirroring
         // `plan_agy_tool_hang_resume`.
@@ -10206,9 +10253,9 @@ impl Actor {
                 .flatten()
                 .map(|(_, m)| crate::langserver::context_of(&m) as i32)
         });
-        let size = super::context_reset::size_write(occupancy, turn.compact, turn.cli_compacted, turn.post_compact_size, native_retry);
+        let size = super::context_reset::size_write(occupancy, turn.compact, turn.cli_compacted, turn.post_compact_size, retried);
         let (occupancy, measured) = (size.occupancy, size.measured);
-        let session=session.filter(|_|!native_retry);
+        let session=session.filter(|_|!retried);
         client
             .execute(
                 "UPDATE ot.agents SET cost_usd = cost_usd + $2::float8::numeric,
@@ -10283,8 +10330,10 @@ impl Actor {
                 "tokens": token_counts::not_counted(token_counts::NOT_SENT),
             });
             let _ = self.convo.append(&client, row).await;
-        } else if native_retry {
-            let row=json!({"role":"system","kind":"error","ts":now_iso(),"tokens":token_counts::not_counted(token_counts::NOT_SENT),"text":format!("Turn {} exceeded its context; one recovery attempt is queued.",turn.id)});
+        } else if retried {
+            let why = if sound_retry { "The provider refused a recording given as sound. The agent goes on without it and gets the file instead.".into() }
+                else { format!("Turn {} exceeded its context; one recovery attempt is queued.",turn.id) };
+            let row=json!({"role":"system","kind":"error","ts":now_iso(),"tokens":token_counts::not_counted(token_counts::NOT_SENT),"text":why});
             let _=self.convo.append(&client,row).await;
         } else if let Some(e) = &error {
             let door_field = agy_door.as_deref().unwrap_or("turn");
@@ -10301,7 +10350,7 @@ impl Actor {
                 tracing::warn!(agent = %self.name, error = %format!("{e:#}"), "no fresh session after the context filled");
             }
         }
-        if !native_retry && (cache_read > 0 || cache_write > 0) {
+        if !retried && (cache_read > 0 || cache_write > 0) {
             self.receipt = Some((Utc::now(), ttl as i64));
             self.save_receipt().await;
         }
@@ -10365,7 +10414,7 @@ impl Actor {
             self.close_proc().await;
             let _ = self.engine.accounts.reload(&self.engine).await;
             crate::accounts::publish(&self.engine);
-        } else if native_retry || soft_trailing_err.is_some() {
+        } else if retried || soft_trailing_err.is_some() {
             self.close_proc().await;
         } else if self.reconfigured {
             self.replace_idle_process().await;
@@ -10443,7 +10492,7 @@ impl Actor {
             return Ok(());
         }
         let agy_repeat_hang_stop = turn.agy_stuck_tool.is_some() && !turn.agy_hung_auto_resume;
-        if native_retry || agy_400_auto_resume || error.is_none() || (!agy_repeat_hang_stop && !agy_400_repeat_stop && !native_full && !self.followup_mail.is_empty() && !error.as_deref().is_some_and(prompt::input_length_refusal)) {
+        if retried || agy_400_auto_resume || error.is_none() || (!agy_repeat_hang_stop && !agy_400_repeat_stop && !native_full && !self.followup_mail.is_empty() && !error.as_deref().is_some_and(prompt::input_length_refusal)) {
             // All lanes share normal halt/freeze/killswitch and slot admission.
             // Confirmed boundary mail is no longer pending, so is not replayed.
             self.on_wake().await?;
@@ -11381,7 +11430,9 @@ pub(super) fn mail_row_with_reactions(raw: &[Value], reaction_rows: &[Value], re
     let mut segments=Vec::new();
     if !refs.is_empty() {
         let ids=refs.iter().filter_map(|r|r["id"].as_str()).collect::<Vec<_>>().join(", ");
-        let reference=format!("Context-full recovery: re-admitted original mail {ids}. Its authored message remains above; its request is provided to the fresh session.");
+        let silenced=raw.iter().filter(repeated).any(|m|m["extra"]["no_sound"]==m["extra"]["context_retry_original"]);
+        let reference=if silenced {format!("The provider refused the recording: mail {ids} was given again, with its file only. The message itself remains above.")}
+            else {format!("Context-full recovery: re-admitted original mail {ids}. Its authored message remains above; its request is provided to the fresh session.")};
         segments.push(json!({"kind":"text","text":reference}));
         text=format!("{reference}\n\n{text}");
     }
@@ -11446,7 +11497,7 @@ mod context_retry_transcript_tests {
         let (client,connection)=cfg.connect(tokio_postgres::NoTls).await.unwrap();
         let connection=tokio::spawn(async move { connection.await.unwrap() });
         client.batch_execute("CREATE SCHEMA ot;
-            CREATE TABLE ot.agents(id bigint PRIMARY KEY,name text,session_id text,state text DEFAULT 'live',
+            CREATE TABLE ot.agents(id bigint PRIMARY KEY,name text,session_id text,state text DEFAULT 'live',generation int DEFAULT 1,provider text DEFAULT 'openai',
                 extra jsonb DEFAULT '{}',occupancy int,occupancy_est bool,compacted_unrun bool,
                 inflight_at timestamptz,row_version bigint DEFAULT 0);
             CREATE TABLE ot.turns(id bigint PRIMARY KEY,ended_at timestamptz,error text);
@@ -11454,7 +11505,7 @@ mod context_retry_transcript_tests {
                 recipient_kind text,recipient_agent_id bigint,recipient_name text,kind text DEFAULT 'message',
                 notice bool DEFAULT false,body text,attachments jsonb DEFAULT '[]',ev jsonb DEFAULT '{}',
                 state text,extra jsonb DEFAULT '{}',turn_id bigint);
-            CREATE TABLE ot.agent_sessions(agent_id bigint,session_id text,ended_at timestamptz,end_reason text);
+            CREATE TABLE ot.agent_sessions(agent_id bigint,generation int,provider text,session_id text,ended_at timestamptz,end_reason text);
             CREATE TABLE ot.opencode_mail_batches(mail_ids bigint[]);
             INSERT INTO ot.agents(id,name,session_id,occupancy,occupancy_est,compacted_unrun)
                 VALUES(1,'summary-seat','old-summary',270000,false,false),(2,'step-seat','old-step',270000,false,false);
@@ -11494,6 +11545,20 @@ mod context_retry_transcript_tests {
         assert!(body.contains("fresh session") && body.contains("synthetic request to continue") && body.contains("original-11"));
         let untouched:bool=client.query_one("SELECT ended_at IS NULL FROM ot.turns WHERE id=12",&[]).await.unwrap().get(0);
         assert!(untouched);
+        // A refused recording: on in the conversation without the failed turn, or a fresh one; once per turn.
+        client.batch_execute("INSERT INTO ot.turns(id) VALUES(22),(23); INSERT INTO ot.mail(uid,org_id,sender,recipient_agent_id,body,state,turn_id,extra)
+            VALUES('heard-1',1,'@user',2,'given earlier in the turn','delivered',22,'{}'),('heard-2',1,'@user',2,'not taken yet','delivering',22,'{\"kept\":1}');").await.unwrap();
+        for _ in 0..2 { assert!(super::super::context_reset::sound_refused(&engine,1,2,22,"refused",Some("forked")).await.unwrap()); }
+        let row=client.query_one("SELECT session_id,extra ? 'handoff_due',(SELECT count(*) FROM ot.agent_sessions WHERE agent_id=2),(SELECT end_reason FROM ot.agent_sessions WHERE session_id='old-step') FROM ot.agents WHERE id=2",&[]).await.unwrap();
+        assert_eq!((row.get::<_,Option<String>>(0).as_deref(),row.get::<_,bool>(1),row.get::<_,i64>(2),row.get::<_,Option<String>>(3).as_deref()),(Some("forked"),false,2,Some("recording refused")));
+        let back=client.query_one("SELECT state,turn_id IS NULL,extra FROM ot.mail WHERE uid='heard-2'",&[]).await.unwrap();
+        assert_eq!((back.get::<_,String>(0),back.get::<_,bool>(1),back.get::<_,Value>(2)),("pending".into(),true,json!({"kept":1,"context_retry_original":22,"no_sound":22})));
+        let wake=client.query_one("SELECT count(*),min(body) FROM ot.mail WHERE recipient_agent_id=2 AND extra ? 'sound_retry_turn'",&[]).await.unwrap();
+        let body:String=wake.get(1);
+        assert!(wake.get::<_,i64>(0)==1 && body.contains("given earlier in the turn") && !body.contains("not taken yet"),"{body}");
+        assert!(super::super::context_reset::sound_refused(&engine,1,2,23,"refused",None).await.unwrap());
+        let row=client.query_one("SELECT session_id,extra ? 'handoff_due' FROM ot.agents WHERE id=2",&[]).await.unwrap();
+        assert!(row.get::<_,Option<String>>(0).is_none() && row.get::<_,bool>(1),"no conversation to go back to: a fresh one with a handoff");
         drop(engine);
         drop(client);
         connection.await.unwrap();
@@ -11508,6 +11573,11 @@ mod context_retry_transcript_tests {
         assert_eq!(row["context_retry_refs"],json!([{"id":"original","failed_turn":7}]));
         assert_eq!(row["segments"][0]["kind"],"text");
         assert_eq!(row["segments"][1]["rows"][0]["id"],"wake");
+        assert!(row["segments"][0]["text"].as_str().unwrap().starts_with("Context-full recovery"));
+        let mut refused=original.clone();refused["extra"]["no_sound"]=json!(7);
+        assert!(mail_row(&[refused.clone()],None)["segments"][0]["text"].as_str().unwrap().starts_with("The provider refused the recording"));
+        refused["extra"]["context_retry_original"]=json!(8);
+        assert!(mail_row(&[refused],None)["segments"][0]["text"].as_str().unwrap().starts_with("Context-full recovery"),"a later retry for another reason");
         // Normal authored mail is unchanged, and prompt composition retains
         // the original body despite the transcript-only reference.
         let mut normal=original.clone();normal["extra"]=json!({});
@@ -11615,6 +11685,22 @@ fn patch_of(v: &Value) -> Option<Value> {
 #[nolog]
 fn attached_pictures(mails: &[Mail]) -> Vec<(String, &'static str)> {
     mails.iter().flat_map(|m| crate::runtime::attached_image::pictures(&m.attachments)).collect()
+}
+
+/// Only the pictures marked for a running turn (`attached_sound::give`), each message with just those.
+#[nolog]
+fn given_pictures(mails: &[Mail]) -> Vec<Mail> {
+    mails.iter().map(|m| {
+        let mut m = m.clone();
+        if let Some(list) = m.attachments.as_array_mut() { list.retain(|a| a["given"] == "picture"); }
+        m
+    }).collect()
+}
+
+/// The recordings given as sound, as Codex input items.
+#[nolog]
+fn codex_sounds(mails: &[Mail]) -> Vec<Value> {
+    mails.iter().flat_map(|m| crate::runtime::attached_sound::codex_items(&m.attachments)).collect()
 }
 
 /// Image attachments as Codex input items. Codex reads the file by its content, so a received `.part` is fine.

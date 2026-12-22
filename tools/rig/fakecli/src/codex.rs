@@ -1,7 +1,7 @@
 //! The Codex stand-in: `codex app-server`, JSON-RPC 2.0 over stdio, as the
 //! engine drives it (src/runtime/codex.rs): initialize, thread/start or
 //! thread/resume (a rollout file under CODEX_HOME/sessions, so a resume finds
-//! it), turn/start, turn/steer (mid-turn mail), turn/interrupt, model/list and
+//! it), thread/fork (the conversation before one turn), turn/start, turn/steer (mid-turn mail), turn/interrupt, model/list and
 //! the account reads. A turn plays the same scenario steps as the Claude
 //! stand-in: text and thinking become agentMessage and reasoning items with
 //! their deltas, an `orgtree_*` tool becomes a dynamicToolCall answered by the
@@ -36,6 +36,8 @@ pub const VERSION: &str = "codex-cli 0.999.0 (Codex fake)";
 
 /// What `model/list` offers: the engine's Codex tiers' models, every effort.
 const MODELS: &[&str] = &["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-reserve"];
+/// the only one that hears (measured, Codex 0.177.3)
+const HEARS: &str = "gpt-6.3-astra";
 const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 struct Thread {
@@ -145,6 +147,18 @@ impl Srv {
         }
     }
 
+    /// Codex keeps the sound it was given in the conversation and sends it with every later turn.
+    fn hear(&self, input: &Value) {
+        if input.as_array().is_some_and(|a| a.iter().any(|x| x["type"] == "audio" || x["type"] == "localAudio")) {
+            self.rollout("sound", json!({}));
+        }
+    }
+
+    fn holds_sound(&self) -> bool {
+        let path = self.thread.lock().unwrap().as_ref().map(|t| t.path.clone());
+        path.and_then(|p| std::fs::read_to_string(p).ok()).is_some_and(|s| s.contains("\"type\":\"sound\""))
+    }
+
     /// Mid-turn input the engine steered in, taken (the model "reads" it).
     fn take_steers(&self) -> Vec<String> {
         self.steers.lock().unwrap().drain(..).collect()
@@ -218,6 +232,18 @@ fn handle(srv: &Srv, id: &Value, method: &str, p: &Value, tx: &mpsc::Sender<Job>
                 }
             }
         }
+        "thread/fork" => {
+            let from = p["threadId"].as_str().unwrap_or("").to_string();
+            if find_rollout(&srv.home, &from).is_none() {
+                srv.fail(id, -32600, &format!("no rollout found for thread id {from}"));
+                return;
+            }
+            let tid = srv.uid();
+            let path = new_rollout(&srv.home, &tid);
+            let _ = std::fs::write(&path, format!("{}\n", json!({ "timestamp": iso_now(), "type": "session_meta", "payload": { "id": tid, "forked_from": from } })));
+            srv.log("thread", json!({ "action": "fork", "thread": tid, "from": from, "before": p["beforeTurnId"] }));
+            srv.respond(id, json!({ "thread": { "id": tid, "path": path, "preview": "", "modelProvider": "openai" } }));
+        }
         "turn/start" => {
             if srv.thread.lock().unwrap().is_none() {
                 srv.fail(id, -32600, "no thread: start or resume one first");
@@ -242,6 +268,7 @@ fn handle(srv: &Srv, id: &Value, method: &str, p: &Value, tx: &mpsc::Sender<Job>
             let turn = format!("turn-{}", srv.next());
             *srv.turn.lock().unwrap() = Some(turn.clone());
             srv.steers.lock().unwrap().clear();
+            srv.hear(&p["input"]);
             srv.respond(id, json!({ "turn": { "id": turn, "status": "inProgress", "items": [], "error": null } }));
             let _ = tx.send(Job { turn, prompt, script, steps });
         }
@@ -253,6 +280,7 @@ fn handle(srv: &Srv, id: &Value, method: &str, p: &Value, tx: &mpsc::Sender<Job>
                         .as_array()
                         .map(|a| a.iter().filter_map(|x| x["text"].as_str()).collect::<Vec<_>>().join("\n"))
                         .unwrap_or_default();
+                    srv.hear(&p["input"]);
                     srv.steers.lock().unwrap().push_back(text.clone());
                     srv.log("steer", json!({ "turn": t, "text": text }));
                     srv.respond(id, json!({ "turnId": t }));
@@ -270,7 +298,8 @@ fn handle(srv: &Srv, id: &Value, method: &str, p: &Value, tx: &mpsc::Sender<Job>
                 .iter()
                 .enumerate()
                 .map(|(i, m)| {
-                    json!({ "id": m, "model": m, "displayName": m, "hidden": false, "isDefault": i == 0, "defaultReasoningEffort": "high",
+                    let takes = if *m == HEARS { json!(["text", "image", "audio"]) } else { json!(["text", "image"]) };
+                    json!({ "id": m, "model": m, "inputModalities": takes, "displayName": m, "hidden": false, "isDefault": i == 0, "defaultReasoningEffort": "high",
                             "supportedReasoningEfforts": EFFORTS.iter().map(|e| json!({ "reasoningEffort": e, "description": "" })).collect::<Vec<_>>() })
                 })
                 .collect();
@@ -503,6 +532,15 @@ fn run_turn(srv: &Srv, job: &Job, totals: &mut Tokens) {
             if !retry {
                 status = "failed".into();
                 error = e.clone();
+                break;
+            }
+        } else if step["refuse_sound"].as_bool() == Some(true) {
+            // the provider's answer to a recording it can't use, for as long as the conversation holds one
+            if srv.holds_sound() {
+                let e = json!({ "message": "Invalid audio data Please remove or replace the affected audio attachment and try again.", "codexErrorInfo": "badRequest" });
+                srv.notify("error", json!({ "threadId": th, "turnId": turn, "error": e, "willRetry": false }));
+                status = "failed".into();
+                error = e;
                 break;
             }
         } else if let Some(r) = step.get("result") {

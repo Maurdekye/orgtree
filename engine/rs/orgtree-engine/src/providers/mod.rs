@@ -54,6 +54,8 @@ pub struct State {
     pub agy_model_principal: Option<agy_auth::Principal>,
     pub codex_efforts: std::collections::BTreeMap<String, Vec<String>>,
     pub codex_fast_modes: std::collections::BTreeMap<String, String>,
+    /// Codex models that take sound (`model/list` input modalities)
+    pub codex_hears: std::collections::BTreeSet<String>,
     pub codex_efforts_error: Option<String>,
     pub muse: CliStatus,
     /// Completed OpenCode discovery requires ACP negotiation. Before that first
@@ -82,6 +84,7 @@ impl Default for State {
             agy_model_principal: None,
             codex_efforts: Default::default(),
             codex_fast_modes: Default::default(),
+            codex_hears: Default::default(),
             codex_efforts_error: None,
             muse: Default::default(),
             opencode: Default::default(),
@@ -492,15 +495,11 @@ async fn probe_codex_capabilities(
     engine: &Engine,
     exe: &Path,
     primary_connected: bool,
-) -> (
-    std::collections::BTreeMap<String, Vec<String>>,
-    std::collections::BTreeMap<String, String>,
-    Option<String>,
-) {
+) -> (codex_models::Capabilities, Option<String>) {
     let primary_err = if primary_connected {
         match codex_models::probe(exe, None).await {
             Ok(capabilities) if !capabilities.efforts.is_empty() => {
-                return (capabilities.efforts, capabilities.fast_modes, None);
+                return (capabilities, None);
             }
             Ok(_) => Some("Codex model/list returned no models".to_string()),
             Err(e) => Some(e.to_string()),
@@ -516,7 +515,7 @@ async fn probe_codex_capabilities(
                     primary_connected,
                     "Codex capability discovery used registered OpenAI account fallback"
                 );
-                return (capabilities.efforts, capabilities.fast_modes, None);
+                return (capabilities, None);
             }
             Ok(_) => {
                 let msg = match primary_err {
@@ -527,14 +526,14 @@ async fn probe_codex_capabilities(
                         "Codex model capabilities unavailable (fallback {account_id}): Codex model/list returned no models"
                     ),
                 };
-                return (Default::default(), Default::default(), Some(msg));
+                return (Default::default(), Some(msg));
             }
             Err(e) => {
                 let msg = match primary_err {
                     Some(pe) => format!("Codex model capabilities unavailable: {pe}; fallback {account_id}: {e}"),
                     None => format!("Codex model capabilities unavailable (fallback {account_id}): {e}"),
                 };
-                return (Default::default(), Default::default(), Some(msg));
+                return (Default::default(), Some(msg));
             }
         }
     }
@@ -542,7 +541,7 @@ async fn probe_codex_capabilities(
         Some(e) => format!("Codex model capabilities unavailable: {e}"),
         None => "Codex model capabilities unavailable: primary login is signed out".to_string(),
     };
-    (Default::default(), Default::default(), Some(err))
+    (Default::default(), Some(err))
 }
 
 /// Same checks as periodic discovery, shared with explicit refresh and login verification.
@@ -575,12 +574,14 @@ async fn discover_status(engine: &Arc<Engine>, scope: status_refresh::Scope) {
         st.codex = CliStatus::default();
         st.codex_efforts.clear();
         st.codex_fast_modes.clear();
+        st.codex_hears.clear();
         st.codex_efforts_error = None;
         if let Some((p, src)) = locate_codex() {
             let (connected, email, kind) = codex_identity(None);
-            let (efforts, fast_modes, error) = probe_codex_capabilities(engine, &p, connected).await;
-            st.codex_efforts = efforts;
-            st.codex_fast_modes = fast_modes;
+            let (capabilities, error) = probe_codex_capabilities(engine, &p, connected).await;
+            st.codex_efforts = capabilities.efforts;
+            st.codex_fast_modes = capabilities.fast_modes;
+            st.codex_hears = capabilities.hears;
             st.codex_efforts_error = error;
             st.codex =
                 CliStatus { installed: true, version: version_of(&p).await, path: Some(p), source: src, connected, email, kind };
@@ -2798,7 +2799,7 @@ mod codex_probe_fallback_tests {
     }
 
     fn write_fake_codex(root: &Path, primary_codex_dir: &Path, log_path: &Path) -> PathBuf {
-        let model_list_ok = r#"{"jsonrpc":"2.0","id":2,"result":{"data":[{"id":"gpt-6.3-astra","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"},{"reasoningEffort":"xhigh"},{"reasoningEffort":"max"},{"reasoningEffort":"persistent"}],"serviceTiers":[{"id":"default"},{"id":"priority"}]},{"id":"gpt-6.2-astra","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"},{"reasoningEffort":"xhigh"},{"reasoningEffort":"max"}]},{"id":"gpt-6.2-sol","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"},{"reasoningEffort":"xhigh"},{"reasoningEffort":"max"}],"serviceTiers":[{"id":"priority"}]}],"nextCursor":null}}"#;
+        let model_list_ok = r#"{"jsonrpc":"2.0","id":2,"result":{"data":[{"id":"gpt-6.3-astra","inputModalities":["text","image","audio"],"supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"},{"reasoningEffort":"xhigh"},{"reasoningEffort":"max"},{"reasoningEffort":"persistent"}],"serviceTiers":[{"id":"default"},{"id":"priority"}]},{"id":"gpt-6.2-astra","inputModalities":["text","image"],"supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"},{"reasoningEffort":"xhigh"},{"reasoningEffort":"max"}]},{"id":"gpt-6.2-sol","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"},{"reasoningEffort":"xhigh"},{"reasoningEffort":"max"}],"serviceTiers":[{"id":"priority"}]}],"nextCursor":null}}"#;
         #[cfg(windows)]
         {
             // cmd.exe `set /p` buffers up to 1024 bytes per ReadFile and drops any
@@ -3013,6 +3014,7 @@ mod codex_probe_fallback_tests {
         assert_eq!(st.codex_fast_modes.get("gpt-6.3-astra").map(String::as_str), Some("priority"));
         assert_eq!(st.codex_fast_modes.get("gpt-6.2-sol").map(String::as_str), Some("priority"));
         assert_eq!(st.codex_efforts_error, None, "successful fallback clears capability error");
+        assert_eq!(st.codex_hears.iter().collect::<Vec<_>>(), ["gpt-6.3-astra"], "only a model that lists audio hears");
         assert_eq!(
             read_log(&log_path),
             vec![dir_first.to_string_lossy().to_string()],

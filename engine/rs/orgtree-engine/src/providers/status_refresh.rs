@@ -34,6 +34,7 @@ pub(super) fn merge_status(current: &super::State, checked: &super::State, scope
         next.codex = checked.codex.clone();
         next.codex_efforts = checked.codex_efforts.clone();
         next.codex_fast_modes = checked.codex_fast_modes.clone();
+        next.codex_hears = checked.codex_hears.clone();
         next.codex_efforts_error = checked.codex_efforts_error.clone();
     }
     if scope.includes(Scope::Google) { next.agy = checked.agy.clone(); next.agy_signed_out = checked.agy_signed_out; }
@@ -70,8 +71,9 @@ mod tests {
         current.probed = true;
         let mut checked = super::super::State::default();
         checked.codex.connected = true;
+        checked.codex_hears.insert("hears".into());
         let next = merge_status(&current, &checked, Scope::Codex);
-        assert!(next.codex.connected);
+        assert!(next.codex.connected && next.codex_hears.contains("hears"));
         assert!(next.muse.connected);
         assert_eq!(next.agy.email, current.agy.email);
         assert_eq!(next.agy_models, current.agy_models);

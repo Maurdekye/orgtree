@@ -123,6 +123,7 @@ enum WorkerCmd {
         turn: String,
         steer_id: String,
         text: String,
+        images: Vec<Value>,
         reply: oneshot::Sender<Result<()>>,
     },
 }
@@ -1059,12 +1060,13 @@ impl AgyAcpProc {
     /// Send one mid-turn steering prompt into the active turn. Waits briefly for
     /// the local session worker to confirm the prompt was placed on the wire
     /// (preventing false ambiguity when the turn already ended in the worker).
-    pub async fn steer(&self, turn: &str, steer_id: &str, text: &str) -> Result<()> {
+    pub async fn steer(&self, turn: &str, steer_id: &str, text: &str, images: Vec<Value>) -> Result<()> {
         let (reply_tx, reply_rx) = oneshot::channel();
         let cmd = WorkerCmd::Steer {
             turn: turn.to_string(),
             steer_id: steer_id.to_string(),
             text: text.to_string(),
+            images,
             reply: reply_tx,
         };
         self.commands
@@ -1612,7 +1614,7 @@ fn spawn_worker(
                         ));
                         primary_active = true;
                     }
-                    Some(WorkerCmd::Steer { turn, steer_id, text, reply }) => {
+                    Some(WorkerCmd::Steer { turn, steer_id, text, images, reply }) => {
                         if current_turn.as_deref() != Some(turn.as_str())
                             || !primary_active
                             || steering_id.is_some()
@@ -1624,14 +1626,11 @@ fn spawn_worker(
                         }
                         let c = client.clone();
                         let sid = session_id.clone();
-                        steering = Box::pin(async move {
-                            c.request(
-                                "session/prompt",
-                                json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": text }] }),
-                                Duration::from_secs(24 * 60 * 60),
-                            )
-                            .await
-                        });
+                        let has_images = !images.is_empty();
+                        let mut blocks = vec![json!({ "type": "text", "text": text })];
+                        blocks.extend(images);
+                        let fallback = if has_images { format!("{text}\n\n[Orgtree: the pictures could not be sent along; read their files.]") } else { text };
+                        steering = Box::pin(send_prompt_with_image_fallback(c, sid, blocks, fallback, has_images));
                         steering_id = Some(steer_id);
                         let _ = reply.send(Ok(()));
                     }

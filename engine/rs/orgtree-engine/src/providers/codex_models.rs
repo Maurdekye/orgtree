@@ -12,6 +12,8 @@ use tokio::process::{ChildStdin, ChildStdout, Command};
 pub struct Capabilities {
     pub efforts: BTreeMap<String, Vec<String>>,
     pub fast_modes: BTreeMap<String, String>,
+    /// models whose `inputModalities` list audio
+    pub hears: std::collections::BTreeSet<String>,
 }
 
 #[logged]
@@ -142,6 +144,9 @@ pub async fn probe(exe: &Path, codex_home: Option<&Path>) -> Result<Capabilities
                     .map(|e| (*e).to_string())
                     .collect();
                 models.efforts.insert(id.to_string(), efforts);
+                if row["inputModalities"].as_array().is_some_and(|m| m.iter().any(|x| x == "audio")) {
+                    models.hears.insert(id.to_string());
+                }
                 if let Some(tier) = super::fast_mode::advertised_tier(row) {
                     models.fast_modes.insert(id.to_string(), tier);
                 }

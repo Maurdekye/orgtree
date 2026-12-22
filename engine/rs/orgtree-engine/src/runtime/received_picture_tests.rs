@@ -101,6 +101,6 @@ fn the_attachment_line_says_what_a_received_file_was_sent_as() {
     assert!(start.contains("plain.png (19 B) — read it from there]"), "an ordinary file's line is unchanged: {start}");
     assert!(!start.contains("an IMAGE"), "it is in the turn: {start}");
     let mid = block(false);
-    assert_eq!(mid.matches("↳ an IMAGE. Mid-turn delivery is text-only").count(), 2, "{mid}");
+    assert_eq!(mid.matches("↳ an IMAGE. This mid-turn delivery is text-only").count(), 2, "{mid}");
     assert_eq!(mid.matches("copy it to one ending in .png first").count(), 1, "only the received one: {mid}");
 }

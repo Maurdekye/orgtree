@@ -457,14 +457,25 @@ impl CodexProc {
     }
 
     /// Mid-turn input; an error means it did not reach the turn.
-    pub async fn steer(&self, turn_id: &str, text: &str) -> Result<()> {
+    pub async fn steer(&self, turn_id: &str, text: &str, media: Vec<Value>) -> Result<()> {
+        let mut input = vec![json!({ "type": "text", "text": text })];
+        input.extend(media);
         self.request(
             "turn/steer",
-            json!({ "threadId": self.session_id, "expectedTurnId": turn_id, "input": [{ "type": "text", "text": text }] }),
+            json!({ "threadId": self.session_id, "expectedTurnId": turn_id, "input": input }),
             Duration::from_secs(30),
         )
         .await
         .map(|_| ())
+    }
+
+    /// The conversation as it was before `turn_id`, as a thread of its own; returns its id. Codex has no way to take
+    /// one item back out of a thread.
+    pub async fn fork_before(&self, turn_id: &str) -> Result<String> {
+        let r = self
+            .request("thread/fork", json!({ "threadId": self.session_id, "beforeTurnId": turn_id, "excludeTurns": true }), Duration::from_secs(30))
+            .await?;
+        thread_id_of(&r).filter(|id| *id != self.session_id).ok_or_else(|| anyhow!("thread/fork returned no new thread"))
     }
 
     /// Ask the server to stop the turn (the answer arrives as `turn/completed`).

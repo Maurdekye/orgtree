@@ -740,6 +740,8 @@ pub fn notices_block(notices: &[(String, String)]) -> String {
 #[nolog]
 pub fn mail_block(mail: &[&Mail], rels: &HashMap<String, String>, turn_start: bool) -> String {
     let mut blocks: Vec<String> = Vec::new();
+    // the sounds sent along are numbered through the whole delivery (`attached_sound`)
+    let mut sounds = 0;
     for m in mail {
         let from = if m.sender == "@user" { "user" } else if m.sender == "@system" { "orgtree" } else { m.sender.as_str() };
         let tag = if m.sender == "@user" { " ⚠ THE USER — user instructions outrank your chain" } else { "" };
@@ -828,6 +830,7 @@ pub fn mail_block(mail: &[&Mail], rels: &HashMap<String, String>, turn_start: bo
         b.push('\n');
         b.push_str(text_of(m).trim_end());
         for a in m.attachments.as_array().map(Vec::as_slice).unwrap_or(&[]) {
+            let sound = super::attached_sound::line(a, &mut sounds);
             let path = a.get("path").and_then(Value::as_str).unwrap_or("");
             let bytes = a.get("bytes").and_then(Value::as_u64).or_else(|| std::fs::metadata(Path::new(path)).ok().map(|m| m.len()));
             let size = match bytes {
@@ -843,14 +846,19 @@ pub fn mail_block(mail: &[&Mail], rels: &HashMap<String, String>, turn_start: bo
             // a file received through a mail hub is `<n>.part` on disk: what it was sent as
             let sent = super::attached_image::sent_name(a).map(|n| format!(", sent as {}", plain_name(n))).unwrap_or_default();
             b.push_str(&format!("\n[ATTACHED FILE: {path} ({size}{sent}){notes} — read it from there]"));
+            if let Some(line) = sound { b.push_str(&line); }
             let Some(picture) = picture else { continue };
+            if a["given"] == "picture" {
+                b.push_str("\n  ↳ an IMAGE, sent along with this delivery.");
+                continue;
+            }
             // tools that open a picture go by the extension
             let copy = if sent.is_empty() { String::new() } else {
                 format!(" Its name has no picture extension: copy it to one ending in .{} first.", picture.trim_start_matches("image/"))
             };
             if !turn_start {
                 b.push_str(&format!(
-                    "\n  ↳ an IMAGE. Mid-turn delivery is text-only, so it was NOT loaded into your context and will NOT load later \
+                    "\n  ↳ an IMAGE. This mid-turn delivery is text-only, so it was NOT loaded into your context and will NOT load later \
                      — this message has already been delivered. Read {path} now if you need to see it.{copy}"
                 ));
             } else if bytes.map(|n| n >= IMAGE_MAX).unwrap_or(true) {

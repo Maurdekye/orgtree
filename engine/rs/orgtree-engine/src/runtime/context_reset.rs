@@ -117,6 +117,54 @@ pub async fn retry(engine: &Engine, org: i64, agent: i64, turn: i64, error: &str
     Ok(true)
 }
 
+/// The provider refused a recording given as sound, and Codex would send it again with every later turn
+/// (`attached_sound::refusal`). In one step: the agent goes on in `fork`, its conversation without the failed turn, or
+/// in a fresh session when there is none; messages it hadn't taken come again with their files only; one wake tells it
+/// what happened and repeats what it had been given.
+#[nolog]
+pub async fn sound_refused(engine: &Engine, org: i64, agent: i64, turn: i64, error: &str, fork: Option<&str>) -> Result<bool> {
+    let mut client=engine.db.get().await?;
+    let tx=client.transaction().await?;
+    let row=tx.query_one("SELECT name,session_id,state FROM ot.agents WHERE id=$1 FOR UPDATE", &[&agent]).await?;
+    let uid=format!("sound-retry-{turn}");
+    if tx.query_opt("SELECT 1 FROM ot.mail WHERE uid=$1 AND recipient_agent_id=$2", &[&uid,&agent]).await?.is_some() {
+        tx.commit().await?; return Ok(true);
+    }
+    if row.get::<_,String>(2)!="live" { return Ok(false); }
+    let name:String=row.get(0);
+    let session:Option<String>=row.get(1);
+    let originals=tx.query("SELECT to_jsonb(m.*) FROM ot.mail m WHERE recipient_agent_id=$1 AND turn_id=$2 AND state IN ('delivered','read') ORDER BY id", &[&agent,&turn]).await?;
+    let mail:Vec<_>=originals.iter().map(|r|super::actor::mail_of(&r.get::<_,Value>(0))).collect();
+    let mut body=format!("Your provider refused a recording that you were given as sound, so turn {turn} stopped, and it is no longer in your conversation. \
+        You now have the recording as a file only: transcribe it with something you already have and may use, or say that you can't listen to it. \
+        Anything you had already done in that turn still counts: check with orgtree_read_transcript before you repeat it.");
+    if !mail.is_empty() {
+        body.push_str("\n\nThese messages were already delivered to you in that turn. They are repeated here with their original IDs and senders; they are not new:\n\n");
+        body.push_str(&super::prompt::turn_text(&mail,"",&Default::default(),None));
+    }
+    let mut ev=crate::events::typed("ordinary.message","@system",Value::Null,json!({}));
+    ev["body"]=json!(&body);
+    tx.execute("UPDATE ot.mail SET state='pending',turn_id=NULL,extra=extra || jsonb_build_object('context_retry_original',$2::bigint,'no_sound',$2::bigint)
+        WHERE recipient_agent_id=$1 AND turn_id=$2 AND state='delivering'", &[&agent,&turn]).await?;
+    tx.execute("INSERT INTO ot.mail(uid,org_id,sender,recipient_kind,recipient_agent_id,recipient_name,kind,notice,body,attachments,ev,state,extra) VALUES($1,$2,'@system','agent',$3,$4,'system',false,$5,'[]'::jsonb,$6,'pending',jsonb_build_object('sound_retry_turn',$7::bigint)) ON CONFLICT(uid) DO NOTHING", &[&uid,&org,&agent,&name,&body,&ev,&turn]).await?;
+    tx.execute("UPDATE ot.turns SET ended_at=now(),error=$2 WHERE id=$1", &[&turn,&error]).await?;
+    if let Some(session)=session {
+        tx.execute("UPDATE ot.agent_sessions SET ended_at=now(),end_reason='recording refused' WHERE agent_id=$1 AND session_id=$2 AND ended_at IS NULL", &[&agent,&session]).await?;
+    }
+    match fork {
+        Some(id) => {
+            tx.execute("UPDATE ot.agents SET session_id=$2,inflight_at=NULL,extra=extra-'cache_receipt',row_version=row_version+1 WHERE id=$1", &[&agent,&id]).await?;
+            tx.execute("INSERT INTO ot.agent_sessions(agent_id,generation,provider,session_id) SELECT id,generation,provider,$2 FROM ot.agents WHERE id=$1", &[&agent,&id]).await?;
+        }
+        None => {
+            tx.execute("UPDATE ot.agents SET session_id=NULL,occupancy=NULL,occupancy_est=true,compacted_unrun=true,inflight_at=NULL,extra=(extra-'cache_receipt') || jsonb_build_object('handoff_due','your provider refused a recording in your conversation'),row_version=row_version+1 WHERE id=$1", &[&agent]).await?;
+        }
+    }
+    tx.commit().await?;
+    tracing::info!(agent,turn,forked=fork.is_some(),"refused recording: recovery wake committed");
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -58,6 +58,13 @@ pub(crate) fn media_type(attachment: &Value) -> Option<&'static str> {
     }
 }
 
+/// A picture small enough to be put into a context (the actor's limit for every program).
+#[nolog]
+pub(crate) fn loadable(attachment: &Value) -> bool {
+    media_type(attachment).is_some()
+        && attachment.get("path").and_then(Value::as_str).and_then(|p| std::fs::metadata(p).ok()).is_some_and(|m| m.len() < 5 * 1024 * 1024)
+}
+
 /// The pictures among one message's attachments, as (path, media type).
 #[nolog]
 pub(crate) fn pictures(attachments: &Value) -> Vec<(String, &'static str)> {

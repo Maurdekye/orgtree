@@ -11,6 +11,7 @@ pub mod agy;
 pub mod agy_acp;
 pub mod agy_thinking;
 pub(crate) mod attached_image;
+pub(crate) mod attached_sound;
 pub mod claude;
 pub mod claude_thinking;
 pub mod codex;
