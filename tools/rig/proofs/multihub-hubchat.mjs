@@ -6,8 +6,9 @@
 //   Pat      two devices running Hubchat's real core: desk on A, phone on B
 //   Quinn    two devices, both on C
 //   1  rhea writes to Pat: a copy through each hub, each device shows it once
-//   2  Pat writes to rhea through both hubs: she wakes once. Hubchat cannot
-//      send through several hubs yet, so this goes through the hubs' own API
+//   2  Pat writes to rhea: she wakes once. Through both hubs by the hubs' own
+//      API, since Hubchat uses one hub for an agent (one hub reaches her); with
+//      --sending also from Hubchat itself
 //   3  hub B stops with a copy on its way to it and comes back. A phone that has
 //      only B misses what is sent while B is down: a known limit, recorded, not
 //      judged (@coordinator-opus mb04d8f1f1ada)
@@ -15,6 +16,10 @@
 //      apps make a thread on one hub)
 //   5  the desk joins B, meets the second copy, reads; the phone's badge clears
 //   6  C: one hub, no copies, read clears on the other device, as before
+//   7  (--sending) Pat's desk, on A and B, writes to Rob, whose desk is on A and
+//      phone on B: Hubchat sends through both, each device shows it once
+//   8  (--priority) Pat's desk has hub B as rhea's priority hub; B stops: the
+//      message still reaches her through A, once, also after B is back
 // Files and reactions are left out.
 // Run: node tools/rig/rig.mjs run tools/rig/proofs/multihub-hubchat.mjs
 //   --hub <orgtree-mailhub.exe built with multihub> --device <e2e_device.exe> --hub-pg <HUB_TEST_PG folder>
@@ -124,7 +129,7 @@ async function proof(rig, p, flags) {
   }
 
   // ---- 1
-  p.check('1: once both devices have announced themselves, the engine sends through both hubs', await planned())
+  if (!p.check('1: once both devices have announced themselves, the engine sends through both hubs', await planned())) return p.summary()
   const m1 = 'ONE: from the agent through both hubs'
   await write(pat, m1)
   await once('1: agent to person: the desk (hub A) and the phone (hub B) each show it once, with one alert', [desk, phone], m1)
@@ -139,11 +144,23 @@ async function proof(rig, p, flags) {
   const echo = { desk: await desk.shown(org.address, m2), phone: await phone.shown(org.address, m2) }
   p.check('2 (sent through the hub API): Pat\'s own message shows once on each device, without an alert', Object.values(echo).every(s => s.times === 1 && s.alerts === 0), echo)
 
+  const fromHubchat = async (d, body, to = org.address) => { await d.ask('send', { id: crypto.randomUUID(), peer: to, body }) }
+  if (flags.sending) {
+    const m2b = 'TWO: from the person, sent by Hubchat'
+    await fromHubchat(desk, m2b)
+    await wokenOnce('2: sent by Hubchat itself: rhea wakes once and has it once', m2b)
+    p.note('2, known limit: what the desk sent, on the phone, which shares no hub with it', { desk: (await desk.shown(org.address, m2b)).times, phone: (await phone.shown(org.address, m2b)).times })
+  }
+
   // ---- 4 before 3: both hubs are up and the devices still apart
   const topic = 'two-hubs', refs = {}
   for (const h of [A, B]) refs[h.name] = (await h.ok('POST', '/api/threads', pat, { with: org.address, thread: topic, op: crypto.randomUUID() })).thread.id
   const chat = `${org.address}/${topic}`
   await wait('the thread on both devices', 60000, async () => ((await desk.ask('threads')).some(t => t.key === chat) && (await phone.ask('threads')).some(t => t.key === chat)) || null)
+  const bind = () => rig.tool('rhea', 'orgtree_thread', { action: 'grant', peer: `@net:${pat.address}`, thread: topic, agent: 'rhea' })
+  let bound = null
+  await wait('the engine to know the thread and bind rhea', 60000, async () => { bound = await bind(); return bound.ok || null })
+  p.check('4: rhea is bound to the thread', !!bound?.ok, bound)
   p.check('4: in the thread too, the engine sends through both hubs', await planned(topic))
   const m4 = 'FOUR: from the agent in the thread'
   await write(pat, m4, topic)
@@ -154,7 +171,22 @@ async function proof(rig, p, flags) {
   await sendCopies(pat, [A, B], m4b, topic, refs)
   await wokenOnce('4 (reply sent through the hub API): the reply in the thread wakes rhea once', m4b)
 
+  if (flags.sending) {
+    const m4c = 'FOUR: the reply in the thread, sent by Hubchat'
+    await fromHubchat(desk, m4c, chat)
+    await wokenOnce('4: a reply in the thread sent by Hubchat itself wakes rhea once', m4c)
+    p.check('4: and it is in the thread', rig.sql(`SELECT id FROM ot.org_inbox WHERE dir = 'in' AND body = '${q(m4c)}' AND hub_thread = '${topic}'`).length === 1)
+  }
+
   // ---- 3, the devices apart
+  // what a hub says of who can be reached lasts 90 s: no moment of it may fall back to one hub
+  const sweep = Array.from({ length: 20 }, (_, i) => `SWEEP ${String(i + 1).padStart(2, '0')}`)
+  for (const body of sweep) { await write(pat, body); await sleep(5000) }
+  await sleep(6000)
+  const swept = []
+  for (const body of sweep) swept.push([body, legs(body).length, (await desk.shown(org.address, body)).times, (await phone.shown(org.address, body)).times])
+  const off = swept.filter(([, l, d, f]) => l !== 2 || d !== 1 || f !== 1)
+  p.check('3: 20 messages over 100 s, one every 5 s: each goes through both hubs and shows once on each device', off.length === 0, { sent: swept.length, not_so: off })
   const m3a = 'THREE: before the hub stops', m3b = 'THREE: on its way as the hub stops', m3x = 'THREE: while the hub is down', m3c = 'THREE: after it came back'
   await write(pat, m3a)
   await once('3: before the stop, each device shows it once', [desk, phone], m3a)
@@ -197,16 +229,49 @@ async function proof(rig, p, flags) {
   await desk.ask('read', { peer: org.address })
   p.check('5: read on the desk, cleared on the phone', !!await wait('the phone to clear', 30000, async () => (await phone.shown(org.address, m5)).unread === 0 || null), await phone.shown(org.address, m5))
 
+  // ---- 7, while Pat's desk is on both hubs
+  if (flags.sending) {
+    const rob = person('rob')
+    const r1 = world.device(flags.device, rob, 'rob-desk'), r2 = world.device(flags.device, rob, 'rob-phone')
+    await join(r1, A); await join(r2, B)
+    await sleep(10000)
+    const m7 = 'SEVEN: Hubchat to Hubchat through both hubs'
+    await fromHubchat(desk, m7, rob.address)
+    await once('7: Hubchat to Hubchat, his devices on different hubs: each shows it once, with one alert', [r1, r2], m7, pat.address)
+    const mine = await desk.shown(rob.address, m7)
+    p.check('7: the sender shows it once', mine.times === 1, mine)
+    const back = 'SEVEN: Rob answers from his phone'
+    await fromHubchat(r2, back, pat.address)
+    await once('7: his answer shows once on the desk and the phone of Pat', [desk, phone], back, rob.address)
+  }
+
   // ---- 3 again, both devices on both hubs
   await join(phone, A)
+  if (flags.priority) await desk.ask('send_hub', { peer: org.address, hub: B.url })
   await sleep(8000)
   B.stop()
   const m3d = 'THREE: down again, devices on both hubs'
   await write(pat, m3d)
   await once('3: with both devices on both hubs, a stopped hub costs nothing', [desk, phone], m3d)
+  const m8 = 'EIGHT: the priority hub is down'
+  if (flags.priority) {
+    await fromHubchat(desk, m8)
+    await wokenOnce('8: the priority hub is stopped: the message reaches rhea through the other hub, once', m8)
+  }
   await B.start()
   await sleep(15000)
   await once('3: and its return shows nothing twice', [desk, phone], m3d)
+  if (flags.priority) {
+    await wokenOnce('8: and it stays one message, one wake, after the priority hub is back', m8)
+    const at = await desk.shown(org.address, m8)
+    p.check('8: the sending device shows it once', at.times === 1, at)
+    const m8b = 'EIGHT: the priority hub is up again'
+    await fromHubchat(desk, m8b)
+    await wokenOnce('8: with the priority hub up, the next message reaches rhea once', m8b)
+    const used = (await desk.shown(org.address, m8b)).hubs
+    p.check('8: and it goes through the priority hub alone, which reaches her', used.length === 1 && used[0].startsWith(B.url), used)
+    await desk.ask('send_hub', { peer: org.address, hub: null })
+  }
 
   // ---- 6
   const m6 = 'SIX: from the agent on a hub without it'
