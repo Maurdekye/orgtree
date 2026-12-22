@@ -13,7 +13,10 @@ it still arrives if one is down. The contact sees it once and the agent is woken
 - **Who can see your messages:** if you and a contact share a private hub and a public one, new messages can go through
   both, and whoever runs the public hub can see them. To keep an organization's mail on your own hub, remove its
   connection to the public one.
-- Orgtree uses as few hubs as reach all of the contact's devices, so most messages still take one.
+- Orgtree uses as few hubs as reach all of the contact's devices, so most messages still take one. A device that is
+  closed counts too, if it was used on that hub in the last 30 days.
+- **Update Hubchat on every device** to 1.10.0. An older Hubchat that is connected to several hubs may show some messages
+  twice.
 - Files go the same way. If one hub can't deliver a file, it's fetched from another that has it.
 - If a hub is down, the message goes through the others at once. If a hub doesn't answer, a text goes through another one
   after 10 seconds. A copy that was already on its way to the stopped hub is sent when that hub is back, for up to
