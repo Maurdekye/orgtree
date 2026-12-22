@@ -25,10 +25,18 @@ pub(super) fn acp_images_for(mails: &[Mail]) -> Vec<Value> {
     out
 }
 
-/// The pictures of a running turn's delivery (`attached_sound::give` marked them), as prompt blocks.
+/// The recordings given as sound (`attached_sound::give` marked them), as prompt blocks.
 #[nolog]
-fn acp_given_images(mails: &[Mail]) -> Vec<Value> {
-    acp_images_for(&given_pictures(mails))
+pub(super) fn acp_sounds_for(mails: &[Mail]) -> Vec<Value> {
+    mails.iter().flat_map(|m| crate::runtime::attached_sound::acp_blocks(&m.attachments)).collect()
+}
+
+/// What a running turn's delivery gives as itself, as prompt blocks.
+#[nolog]
+fn acp_given_media(mails: &[Mail]) -> Vec<Value> {
+    let mut media = acp_images_for(&given_pictures(mails));
+    media.extend(acp_sounds_for(mails));
+    media
 }
 
 /// Pure eligibility predicate for idle in-place Antigravity ACP reconfigure
@@ -413,7 +421,7 @@ impl Actor {
         let tokens = self.sent_tokens(&batch.text, batch.own.clone(), batch.extras.clone()).await;
         let steer_id = steer_handoff_id(turn_id, &ids, &reaction_ids);
         let steered = match self.proc.as_ref() {
-            Some(Proc::AgyAcp(p)) => p.steer(&acp_turn, &steer_id, &batch.text, acp_given_images(&batch.mail)).await,
+            Some(Proc::AgyAcp(p)) => p.steer(&acp_turn, &steer_id, &batch.text, acp_given_media(&batch.mail)).await,
             _ => Err(anyhow!("no Antigravity ACP process")),
         };
         if let Err(e) = steered {
@@ -605,6 +613,7 @@ impl Actor {
                         t.agy_on_input_delivered(Utc::now());
                         t.codex_row = None;
                         t.acp_text = None;
+                        t.sound = t.agy_acp_steer.as_ref().is_some_and(|s| given_sound(&s.raw));
                         t.agy_acp_steer.take().map(|s| (t.id, s))
                     } else {
                         None

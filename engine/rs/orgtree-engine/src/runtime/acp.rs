@@ -24,6 +24,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 const MAX_FRAME: usize = 8 * 1024 * 1024;
+/// What is sent may hold a delivery's pictures and recordings in base64 (Antigravity 1.6.1 reads 22 MB in one line).
+const MAX_SENT_FRAME: usize = 24 * 1024 * 1024;
 const MAX_PENDING: usize = 32;
 const QUEUE: usize = 512;
 const MAX_STDERR_BUF: usize = 64 * 1024;
@@ -447,7 +449,7 @@ fn format_rpc_error(method: &str, err: &Value, include_detail: bool) -> anyhow::
 #[nolog]
 async fn frame<W: AsyncWrite + Unpin>(write: &mut W, value: Value) -> Result<()> {
     let mut bytes = serde_json::to_vec(&value)?;
-    if bytes.len() > MAX_FRAME { return Err(anyhow!("ACP outgoing frame too large")); }
+    if bytes.len() > MAX_SENT_FRAME { return Err(anyhow!("ACP outgoing frame too large")); }
     bytes.push(b'\n');
     tokio::time::timeout(Duration::from_secs(5), async {
         write.write_all(&bytes).await?;

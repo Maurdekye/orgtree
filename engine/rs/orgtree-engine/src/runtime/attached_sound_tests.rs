@@ -123,6 +123,8 @@ fn codex_is_given_the_bytes_with_their_type() {
     assert_eq!(items.len(), 2);
     assert_eq!(items[1], json!({ "type": "audio", "url": "data:audio/mpeg;base64,SUQzLi4u" }));
     assert!(items[0]["url"].as_str().unwrap().starts_with("data:audio/mp4;base64,"));
+    let blocks = acp_blocks(&rows[0]["attachments"]);
+    assert_eq!((blocks.len(), &blocks[1]), (2, &json!({ "type": "audio", "mimeType": "audio/mpeg", "data": "SUQzLi4u" })), "Antigravity");
 }
 
 #[test]
@@ -144,5 +146,8 @@ fn only_a_refused_recording_counts_as_one() {
     let codex = "Invalid audio data Please remove or replace the affected audio attachment and try again.";
     assert!(refusal(codex, true) && refusal(codex, false), "Codex keeps it: it may come from an earlier turn");
     assert!(refusal("Audio duration exceeds the limit: too long", true) && !refusal("Audio duration exceeds the limit: too long", false));
+    let bare = "INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+    assert!(agy_refusal(bare, true, true) && !agy_refusal(bare, true, false) && !agy_refusal(bare, false, true), "only straight after it was given");
+    assert!(agy_refusal("unsupported mime type \"audio/mp4\"", true, false));
     for other in ["Prompt is too long", "You have hit your usage limit", "invalid request", "the audio service is busy"] { assert!(!refusal(other, true), "{other}"); }
 }

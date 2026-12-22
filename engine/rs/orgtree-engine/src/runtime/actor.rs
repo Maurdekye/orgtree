@@ -554,7 +554,7 @@ struct Turn {
     codex_row: Option<String>,
     /// Codex: the last error the server reported (it ends with `turn/completed`)
     codex_error: Option<String>,
-    /// Codex: this turn was given a recording as sound
+    /// Codex and Antigravity: this turn was given a recording as sound (Antigravity: by its last delivery)
     sound: bool,
     /// Codex: that error's `codexErrorInfo` and `additionalDetails` (`{"info", "details"}`), for the 429 verdict
     codex_error_extra: Value,
@@ -5565,15 +5565,15 @@ impl Actor {
         Ok(None)
     }
 
-    /// What this agent's running program and model take besides words. Sound: only a Codex model whose provider lists
-    /// it; Antigravity takes sound too but doesn't report which of its models hear, so it stays off there. Muse:
+    /// What this agent's running program and model take besides words. Sound: a Codex model whose provider lists it,
+    /// and every Gemini model on Antigravity's ACP (USER 2026-12-22 m71febbd40bb4; Antigravity doesn't say). Muse:
     /// whether a running turn takes pictures is not known.
     #[nolog]
     fn senses(&self) -> crate::runtime::attached_sound::Senses {
         use crate::runtime::attached_sound::Senses;
         match self.proc.as_ref() {
             Some(Proc::Codex(p)) => Senses { pictures_mid_turn: true, sound: self.engine.providers.state.load().codex_hears.contains(&p.model) },
-            Some(Proc::AgyAcp(p)) => Senses { pictures_mid_turn: p.caps.image, sound: false },
+            Some(Proc::AgyAcp(p)) => Senses { pictures_mid_turn: p.caps.image, sound: p.caps.audio && p.model.starts_with("gemini") },
             _ => Senses::default(),
         }
     }
@@ -6386,7 +6386,7 @@ impl Actor {
         let alert_turn = crate::runtime::watchdogs::events::alert_turn(&self.engine,self.org_id,self.id,&self.name,&raw);
         let tokens = self.sent_tokens(&batch.text, batch.own.clone(), batch.extras.clone()).await;
         let mails = batch.mail;
-        let sound = raw.iter().any(|m| m["attachments"].as_array().is_some_and(|l| l.iter().any(|a| a["given"] == "sound")));
+        let sound = given_sound(&raw);
         let text = batch.text;
         let followup: Vec<String> = mails.iter().filter(|m| self.followup_mail.contains(&m.uid))
             .map(|m| m.uid.clone()).collect();
@@ -6412,7 +6412,7 @@ impl Actor {
                 } else { p.send_user(&text, images_for(&mails)) }
             },
             Some(Proc::Agy(p)) => p.send_user(&text),
-            Some(Proc::AgyAcp(p)) => match p.start_turn(&text, agy_acp::acp_images_for(&mails)) {
+            Some(Proc::AgyAcp(p)) => match p.start_turn(&text, { let mut media = agy_acp::acp_images_for(&mails); media.extend(agy_acp::acp_sounds_for(&mails)); media }) {
                 Ok(id) => { codex_turn = Some(id); true },
                 Err(e) => { refused = Some(format!("{e:#}")); false },
             },
@@ -10040,9 +10040,10 @@ impl Actor {
         } else {false};
         // a recording the provider refused: on without it, not into the same refusal every turn
         let sound_retry = match (error.as_deref(), turn.codex_turn.as_deref()) {
-            (Some(e), Some(failed)) if turn.serving_provider == catalog::OPENAI && !native_retry && !classified && freeze_rec.is_none()
+            (Some(e), Some(failed)) if matches!(turn.serving_provider.as_str(), catalog::OPENAI | catalog::GOOGLE) && !native_retry && !classified && freeze_rec.is_none()
                 && !turn.interrupted && !turn.killed && !turn.session_ended && !turn.compact && !self.stopping
-                && crate::runtime::attached_sound::refusal(e, turn.sound) => {
+                && (if turn.agy_acp { crate::runtime::attached_sound::agy_refusal(e, turn.sound, acp_silent(&turn)) }
+                    else { turn.serving_provider == catalog::OPENAI && crate::runtime::attached_sound::refusal(e, turn.sound) }) => {
                 let fork = match &self.proc {
                     Some(Proc::Codex(p)) if turn.sound => p.fork_before(failed).await.map_err(|e| {
                         tracing::warn!(agent = %self.name, error = %format!("{e:#}"), "the conversation could not go on without the refused recording; starting fresh");
@@ -11695,6 +11696,20 @@ fn given_pictures(mails: &[Mail]) -> Vec<Mail> {
         if let Some(list) = m.attachments.as_array_mut() { list.retain(|a| a["given"] == "picture"); }
         m
     }).collect()
+}
+
+/// Was anything in these messages given as sound?
+#[nolog]
+fn given_sound(raw: &[Value]) -> bool {
+    raw.iter().any(|m| m["attachments"].as_array().is_some_and(|l| l.iter().any(|a| a["given"] == "sound")))
+}
+
+/// An Antigravity ACP turn that has answered nothing since its last delivery. The API's error may be its only text.
+#[nolog]
+fn acp_silent(turn: &Turn) -> bool {
+    let text = turn.acp_text.as_deref().and_then(|id| turn.rows.get(id)).and_then(|(_, row)| row["text"].as_str()).unwrap_or("");
+    turn.codex_row.as_deref().is_none_or(|id| turn.acp_text.as_deref() == Some(id))
+        && (text.trim().is_empty() || (text.trim().lines().count() == 1 && agyrt::agy_api_error_in_text(text).is_some()))
 }
 
 /// The recordings given as sound, as Codex input items.

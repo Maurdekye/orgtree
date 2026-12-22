@@ -1400,6 +1400,7 @@ pub fn run(raw: &[String]) -> i32 {
                 let agent_name = fixture["agentName"].as_str().unwrap_or("Antigravity ACP Server");
                 let proto = fixture["protocolVersion"].as_i64().unwrap_or(1);
                 let img_cap = fixture["imageCapability"].as_bool().unwrap_or(true);
+                let snd_cap = fixture["audioCapability"].as_bool().unwrap_or(true);
                 let load_cap = fixture["loadSession"].as_bool().unwrap_or(true);
                 let sess_caps = fixture.get("sessionCapabilities").filter(|v| v.is_object()).cloned().unwrap_or_else(|| {
                     json!({ "resume": {}, "close": {}, "load": {}, "list": {}, "additionalDirectories": {}, "fork": {} })
@@ -1409,7 +1410,7 @@ pub fn run(raw: &[String]) -> i32 {
                     "agentCapabilities": {
                         "loadSession": load_cap,
                         "load_session": load_cap,
-                        "promptCapabilities": { "image": img_cap, "audio": true, "embeddedContext": true },
+                        "promptCapabilities": { "image": img_cap, "audio": snd_cap, "embeddedContext": true },
                         "sessionCapabilities": sess_caps,
                         "session_capabilities": sess_caps,
                         "mcpCapabilities": { "http": true },
@@ -1747,6 +1748,15 @@ pub fn run(raw: &[String]) -> i32 {
                 let image_mimes: Vec<String> = images.iter().filter_map(|b| b["mimeType"].as_str().map(str::to_string)).collect();
                 let image_bytes: Vec<usize> = images.iter().filter_map(|b| b["data"].as_str().map(str::len)).collect();
 
+                // recordings: their type, and the first bytes of what they hold
+                let sounds: Vec<Value> = blocks.iter().filter(|b| b["type"] == "audio")
+                    .map(|b| json!({ "mime": b["mimeType"], "data": b["data"].as_str().map(|d| d.chars().take(24).collect::<String>()) })).collect();
+                if !sounds.is_empty() && fixture["rejectSound"].as_bool() == Some(true) {
+                    peer.log("prompt_received", json!({ "id": id, "text": text, "sounds": sounds, "rejected_sound": true }));
+                    peer.error(&id, -32602, "Invalid audio payload: malformed media");
+                    continue;
+                }
+
                 if !images.is_empty() && fixture["rejectImage"].as_bool() == Some(true) {
                     peer.log("prompt_received", json!({
                         "id": id, "text": text, "image_count": images.len(), "image_mimes": image_mimes,
@@ -1762,7 +1772,7 @@ pub fn run(raw: &[String]) -> i32 {
                     let steer_mode = fixture["steerMode"].as_str().unwrap_or("takeover");
                     peer.log("prompt_received", json!({
                         "id": id, "text": text, "image_count": images.len(), "image_mimes": image_mimes,
-                        "image_bytes": image_bytes, "active_turn": true, "steer_mode": steer_mode,
+                        "image_bytes": image_bytes, "sounds": sounds, "active_turn": true, "steer_mode": steer_mode,
                         "model": st.active_model, "effort": st.active_effort
                     }));
                     match steer_mode {
@@ -1848,6 +1858,8 @@ pub fn run(raw: &[String]) -> i32 {
                     "image_count": images.len(),
                     "image_mimes": image_mimes,
                     "image_bytes": image_bytes,
+                    "sounds": sounds,
+                    "session": req_sid,
                     "active_turn": false,
                     "model": turn_model,
                     "effort": turn_effort

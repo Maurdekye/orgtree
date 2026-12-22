@@ -55,6 +55,7 @@ pub struct Capabilities {
     pub version: String,
     pub load_session: bool,
     pub image: bool,
+    pub audio: bool,
 }
 
 /// Parsed view of ACP `configOptions` returned by `session/new`, `session/resume`,
@@ -117,13 +118,13 @@ enum WorkerCmd {
         turn: String,
         blocks: Vec<Value>,
         fallback_text: String,
-        has_images: bool,
+        has_media: bool,
     },
     Steer {
         turn: String,
         steer_id: String,
         text: String,
-        images: Vec<Value>,
+        media: Vec<Value>,
         reply: oneshot::Sender<Result<()>>,
     },
 }
@@ -269,10 +270,13 @@ pub fn compatible(init: &Value) -> Result<Capabilities> {
     let load_session = caps["loadSession"] == true || caps["load_session"] == true;
     let image = caps.pointer("/promptCapabilities/image") == Some(&json!(true))
         || caps.pointer("/prompt_capabilities/image") == Some(&json!(true));
+    let audio = caps.pointer("/promptCapabilities/audio") == Some(&json!(true))
+        || caps.pointer("/prompt_capabilities/audio") == Some(&json!(true));
     Ok(Capabilities {
         version: version.to_string(),
         load_session,
         image,
+        audio,
     })
 }
 
@@ -1027,23 +1031,24 @@ impl AgyAcpProc {
         })
     }
 
-    /// Start a new turn prompt (with optional inline ACP image blocks).
-    pub fn start_turn(&self, text: &str, images: Vec<Value>) -> Result<String> {
+    /// Start a new turn prompt (with optional inline ACP image and audio blocks).
+    pub fn start_turn(&self, text: &str, media: Vec<Value>) -> Result<String> {
         ensure!(
             self.active.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok(),
             "Antigravity ACP already has a turn in flight"
         );
         let turn = uuid::Uuid::new_v4().to_string();
-        let has_images = self.caps.image && !images.is_empty();
+        let media: Vec<Value> = media.into_iter().filter(|b| if b["type"] == "audio" { self.caps.audio } else { self.caps.image }).collect();
+        let has_media = !media.is_empty();
+        // a turn's start says of a recording that it was given, of a picture nothing
+        let fallback_text = if media.iter().any(|b| b["type"] == "audio") { without_media(text) } else { text.to_string() };
         let mut blocks = vec![json!({ "type": "text", "text": text })];
-        if has_images {
-            blocks.extend(images);
-        }
+        blocks.extend(media);
         let cmd = WorkerCmd::StartPrompt {
             turn: turn.clone(),
             blocks,
-            fallback_text: text.to_string(),
-            has_images,
+            fallback_text,
+            has_media,
         };
         if self.commands.try_send(cmd).is_err() {
             self.active.store(false, Ordering::Release);
@@ -1060,13 +1065,13 @@ impl AgyAcpProc {
     /// Send one mid-turn steering prompt into the active turn. Waits briefly for
     /// the local session worker to confirm the prompt was placed on the wire
     /// (preventing false ambiguity when the turn already ended in the worker).
-    pub async fn steer(&self, turn: &str, steer_id: &str, text: &str, images: Vec<Value>) -> Result<()> {
+    pub async fn steer(&self, turn: &str, steer_id: &str, text: &str, media: Vec<Value>) -> Result<()> {
         let (reply_tx, reply_rx) = oneshot::channel();
         let cmd = WorkerCmd::Steer {
             turn: turn.to_string(),
             steer_id: steer_id.to_string(),
             text: text.to_string(),
-            images,
+            media,
             reply: reply_tx,
         };
         self.commands
@@ -1309,12 +1314,21 @@ async fn wait_for_tools(mut ready: watch::Receiver<bool>, timeout: Duration, set
 type PromptFut = Pin<Box<dyn Future<Output = Result<Value>> + Send>>;
 
 #[nolog]
-async fn send_prompt_with_image_fallback(
+/// What an agent reads when Antigravity refused the media of a delivery (`-32602`, before it reached the conversation):
+/// the text names them as sent along.
+#[nolog]
+fn without_media(text: &str) -> String {
+    format!("{text}\n\n[Orgtree: Antigravity refused the pictures and recordings of this delivery, so you were NOT given them, \
+        whatever is said above. Use their files.]")
+}
+
+#[nolog]
+async fn send_prompt_with_media_fallback(
     client: acp::Client,
     session_id: String,
     blocks: Vec<Value>,
     fallback_text: String,
-    has_images: bool,
+    has_media: bool,
 ) -> Result<Value> {
     let res = client
         .request(
@@ -1323,11 +1337,11 @@ async fn send_prompt_with_image_fallback(
             Duration::from_secs(24 * 60 * 60),
         )
         .await;
-    if has_images {
+    if has_media {
         if let Err(ref e) = res {
             let msg = format!("{e:#}");
             if msg.contains("-32602") {
-                tracing::info!("Antigravity ACP refused inline image (-32602); retrying prompt with attachment path fallback");
+                tracing::info!("Antigravity ACP refused inline media (-32602); retrying prompt with attachment path fallback");
                 return client
                     .request(
                         "session/prompt",
@@ -1589,7 +1603,7 @@ fn spawn_worker(
                 // 4. Actor commands (new prompt or mid-turn steer).
                 cmd = cmd_rx.recv() => match cmd {
                     None => break,
-                    Some(WorkerCmd::StartPrompt { turn, blocks, fallback_text, has_images }) => {
+                    Some(WorkerCmd::StartPrompt { turn, blocks, fallback_text, has_media }) => {
                         if current_turn.is_some() {
                             let _ = actor.post(AgentMsg::AgyAcp(
                                 process,
@@ -1605,16 +1619,16 @@ fn spawn_worker(
                         prompt_usages.clear();
                         last_primary_err = None;
                         unacked_steer = None;
-                        primary = Box::pin(send_prompt_with_image_fallback(
+                        primary = Box::pin(send_prompt_with_media_fallback(
                             client.clone(),
                             session_id.clone(),
                             blocks,
                             fallback_text,
-                            has_images,
+                            has_media,
                         ));
                         primary_active = true;
                     }
-                    Some(WorkerCmd::Steer { turn, steer_id, text, images, reply }) => {
+                    Some(WorkerCmd::Steer { turn, steer_id, text, media, reply }) => {
                         if current_turn.as_deref() != Some(turn.as_str())
                             || !primary_active
                             || steering_id.is_some()
@@ -1626,11 +1640,11 @@ fn spawn_worker(
                         }
                         let c = client.clone();
                         let sid = session_id.clone();
-                        let has_images = !images.is_empty();
+                        let has_media = !media.is_empty();
                         let mut blocks = vec![json!({ "type": "text", "text": text })];
-                        blocks.extend(images);
-                        let fallback = if has_images { format!("{text}\n\n[Orgtree: the pictures could not be sent along; read their files.]") } else { text };
-                        steering = Box::pin(send_prompt_with_image_fallback(c, sid, blocks, fallback, has_images));
+                        blocks.extend(media);
+                        let fallback = if has_media { without_media(&text) } else { text };
+                        steering = Box::pin(send_prompt_with_media_fallback(c, sid, blocks, fallback, has_media));
                         steering_id = Some(steer_id);
                         let _ = reply.send(Ok(()));
                     }
@@ -1667,14 +1681,14 @@ mod tests {
             "agentInfo": { "name": "Antigravity ACP Server", "version": "1.5.30" },
             "agentCapabilities": {
                 "loadSession": true,
-                "promptCapabilities": { "image": true },
+                "promptCapabilities": { "image": true, "audio": true },
                 "sessionCapabilities": { "resume": {}, "close": {} }
             }
         });
         let caps = compatible(&ok).expect("1.5.30 valid");
         assert_eq!(caps.version, "1.5.30");
         assert!(caps.load_session);
-        assert!(caps.image);
+        assert!(caps.image && caps.audio);
 
         let mut old = ok.clone();
         old["agentInfo"]["version"] = json!("1.5.29");

@@ -23,7 +23,7 @@ pub(crate) const SECONDS_MAX: u64 = 600;
 pub(crate) struct Senses {
     /// pictures go into a running turn too (at its start they always did, where the program takes any)
     pub pictures_mid_turn: bool,
-    /// the model hears, by what its provider reports
+    /// the model hears: by what Codex reports, and every Gemini model (USER 2026-12-22 m71febbd40bb4)
     pub sound: bool,
 }
 
@@ -134,13 +134,24 @@ pub(crate) fn give(rows: &mut [Value], senses: Senses, mid_turn: bool) {
     }
 }
 
-/// Codex input items for the recordings marked by `give`: the bytes with their type, because Codex goes by the
-/// extension for a file it is only pointed to, and a received file has none.
+/// The recordings marked by `give`: their type and their bytes in base64.
+#[nolog] // recordings
+fn marked(attachments: &Value) -> impl Iterator<Item = (&'static str, String)> + '_ {
+    attachments.as_array().into_iter().flatten().filter(|a| a["given"] == "sound").filter_map(readable)
+        .map(|(mime, bytes)| (mime, base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
+/// Codex input items: the bytes with their type, because Codex goes by the extension for a file it is only pointed
+/// to, and a received file has none.
 #[nolog] // recordings
 pub(crate) fn codex_items(attachments: &Value) -> Vec<Value> {
-    attachments.as_array().into_iter().flatten().filter(|a| a["given"] == "sound").filter_map(readable)
-        .map(|(mime, bytes)| json!({ "type": "audio", "url": format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)) }))
-        .collect()
+    marked(attachments).map(|(mime, data)| json!({ "type": "audio", "url": format!("data:{mime};base64,{data}") })).collect()
+}
+
+/// ACP prompt blocks (Antigravity).
+#[nolog] // recordings
+pub(crate) fn acp_blocks(attachments: &Value) -> Vec<Value> {
+    marked(attachments).map(|(mime, data)| json!({ "type": "audio", "mimeType": mime, "data": data })).collect()
 }
 
 /// The line under an attached recording: its place among the sounds sent along, or that it isn't one of them.
@@ -166,6 +177,13 @@ pub(crate) fn line(attachment: &Value, number: &mut usize) -> Option<String> {
 pub(crate) fn refusal(error: &str, given: bool) -> bool {
     let e = error.to_lowercase();
     e.contains("affected audio attachment") || (given && e.contains("audio") && ["invalid", "unsupported", "too large", "too long", "duration"].iter().any(|w| e.contains(w)))
+}
+
+/// The same for Antigravity. It checks media before it takes them, so what is left is the model's own refusal, a bare
+/// `INVALID_ARGUMENT`: about the recording when nothing was answered since it was given (`silent`).
+#[nolog]
+pub(crate) fn agy_refusal(error: &str, given: bool, silent: bool) -> bool {
+    given && (refusal(error, true) || (silent && super::agy::is_agy_invalid_argument_400(error)))
 }
 
 #[cfg(test)]
