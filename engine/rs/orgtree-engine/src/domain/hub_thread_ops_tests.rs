@@ -2396,6 +2396,74 @@ async fn status_report_catches_up_saved_worker_and_holder_turns_excluding_recove
     );
 }
 
+/// The report runs in every network pass: with a thread bound to a project and one nobody is bound to, it
+/// finds the workers' last turns without reading `ot.mail` from end to end, and says the same times.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn status_report_never_reads_the_whole_mail_table() {
+    let w = world().await;
+    let ts = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc);
+    let project: i64 = w
+        .c
+        .query_one("INSERT INTO ot.agents(org_id,name,kind,tier,state,scope,born) VALUES($1,'intake','project','project','live','{}','2026-12-03') RETURNING id", &[&w.org])
+        .await
+        .unwrap()
+        .get(0);
+    w.c.execute(
+        "INSERT INTO ot.hub_threads (org_id, hub, peer, name, hub_ref, open, rev, created_at)
+         VALUES ($1, $2, $3, 'bound', '1', true, 1, $4), ($1, $2, $3, 'free', '2', true, 1, $4)",
+        &[&w.org, &HUB, &PEER, &ts("2026-12-01T00:00:00.000Z")],
+    )
+    .await
+    .unwrap();
+    let link: i64 = w
+        .c
+        .query_one(
+            "INSERT INTO ot.hub_thread_links (org_id, peer, name, node_id, role, granted_by, granted_at, pending)
+             VALUES ($1, $2, 'bound', $3, 'primary', '@user', $4, false) RETURNING id",
+            &[&w.org, &PEER, &project, &ts("2026-12-01T00:00:00.000Z")],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    // a year of ordinary mail; 2000 turns each of two workers, a minute apart; 2000 finished jobs of the
+    // project, each acked in one of them: scout's of the bound thread, kid's of the mailbox's own mail
+    w.c.batch_execute(&format!(
+        "INSERT INTO ot.mail (uid, org_id, sender, recipient_kind, recipient_agent_id, recipient_name, body, state)
+           SELECT 'filler-' || g, {org}, 'x', 'agent', {front}, 'front', repeat('word ', 60), 'read' FROM generate_series(1, 150000) g;
+         INSERT INTO ot.turns (agent_id, started_at, ended_at)
+           SELECT a, '2026-12-02T00:00Z'::timestamptz + g * interval '1 minute', '2026-12-02T00:00:30Z'::timestamptz + g * interval '1 minute'
+             FROM generate_series(1, 2000) g, unnest(ARRAY[{scout}, {kid}]::bigint[]) a;
+         INSERT INTO ot.mail (uid, org_id, sender, recipient_kind, recipient_agent_id, recipient_name, body, state, extra)
+           SELECT 'job-' || a || '-' || g, {org}, 'x', 'agent', {project}, 'intake', 'job', 'read', jsonb_build_object(
+                    'org_inbox', CASE WHEN a = {scout} THEN jsonb_build_object('thread_link', {link}) ELSE '{{\"uid\":\"o\"}}' END,
+                    'claimed', jsonb_build_object('by_id', a, 'ack', true, 'at', '2026-12-02T00:00:10Z'::timestamptz + g * interval '1 minute',
+                                                  'acked_at', '2026-12-02T00:00:20Z'::timestamptz + g * interval '1 minute'))
+             FROM generate_series(1, 1000) g, unnest(ARRAY[{scout}, {kid}]::bigint[]) a;
+         ANALYZE;",
+        org = w.org, front = w.front, scout = w.scout, kid = w.kid,
+    ))
+    .await
+    .unwrap();
+    // other sessions' counts arrive within ten idle seconds
+    let counted = || async {
+        tokio::time::sleep(std::time::Duration::from_secs(12)).await;
+        w.c.query_one("SELECT seq_tup_read FROM pg_stat_user_tables WHERE schemaname = 'ot' AND relname = 'mail'", &[]).await.unwrap().get::<_, i64>(0)
+    };
+    let before = counted().await;
+    let t = std::time::Instant::now();
+    let report = hub_threads::status_report(&w.e, w.org).await.unwrap();
+    let took = t.elapsed();
+    let read = counted().await - before;
+    let payload = report.active_for_hub(HUB);
+    // the turn each worker acked its last job in, not its later turns
+    let last = json!(crate::util::iso(ts("2026-12-02T16:40:30.000Z")));
+    assert_eq!((&payload[WITH]["bound"]["active_at"], &payload[WITH]["free"]["active_at"]), (&last, &last), "{payload}");
+    eprintln!("status_report took {took:?} and read {read} mail rows in table scans");
+    assert!(read < 1000, "{read} rows of ot.mail read in table scans, in {took:?}");
+}
+
 /// Follow-up #8a: `our_side` must read all primary thread bindings in bounded queries rather than
 /// stopping at `LIMIT 2000`, so the 2,001st binding's live binder is never dropped to the idle mailbox default.
 #[tokio::test]

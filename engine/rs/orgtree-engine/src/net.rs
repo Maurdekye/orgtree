@@ -3106,6 +3106,9 @@ mod real_hubs_tests;
 #[path = "net/thread_owed_tests.rs"]
 mod thread_owed_tests;
 #[cfg(test)]
+#[path = "net/pass_tests.rs"]
+mod pass_tests;
+#[cfg(test)]
 #[path = "net/legs_tests.rs"]
 mod legs_tests;
 #[cfg(test)]
