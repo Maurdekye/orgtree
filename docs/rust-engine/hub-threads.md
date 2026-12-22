@@ -474,8 +474,8 @@ What the organization owes a hub about a thread is a row in `ot.hub_thread_owed`
 - **A new thread** (`kind = 'make'`). When the thread tool or the desktop makes a thread, it is made on the usual hub
   as before. Every other hub of the organization then owes a copy, made under one stable operation id. It is made when
   the hub can be reached, has `threads` and `message_copies_v1`, and lists the same verified contact (the owner token,
-  never the name alone). The shared rule is `orgtree_mailhub_routing::threads::need`. A hub that lacks one of these, or
-  refuses, is not asked again by itself.
+  never the name alone). The shared rule is `orgtree_mailhub_routing::threads::need`. A hub that lacks one of these
+  is not asked again by itself; one that refuses is asked again after a day.
 - **A thread from before, or one the contact made,** is on fewer hubs. When somebody here writes in it, every hub of
   the organization without it owes a copy (`thread_owed::written`, in the message's transaction), also a hub that
   dropped its own copy. A hub's final no (`refused`) stands for a day. Older messages stay where they are, and the
