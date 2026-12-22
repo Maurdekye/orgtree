@@ -758,7 +758,10 @@ async fn hub_create(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str, o
         }
     }
     Ok(match crate::net::threads::create(engine, org_id, peer, name, on, op, again).await? {
-        crate::net::threads::Created::Made(_) => (Made::New, String::new()),
+        crate::net::threads::Created::Made(_) => {
+            crate::net::thread_owed::made(engine, org_id, peer, name, on).await;
+            (Made::New, String::new())
+        }
         crate::net::threads::Created::Exists(_) => (Made::Exists, String::new()),
         crate::net::threads::Created::Unknown(why) => (Made::Unknown, why),
     })
@@ -776,11 +779,11 @@ async fn sent_to(engine: &Arc<Engine>, noted: &[i64], hub: &str) -> Result<()> {
 }
 
 #[nolog]
-async fn hub_set_state(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str, open: bool) -> Result<()> {
+async fn hub_set_state(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str, open: bool) -> Result<Vec<String>> {
     #[cfg(test)]
     {
         if FAKE_HUB.try_with(|_| ()).is_ok() {
-            return Ok(());
+            return Ok(Vec::new());
         }
     }
     crate::net::threads::set_state(engine, org_id, peer, name, open).await
@@ -1492,13 +1495,14 @@ async fn set_open(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &str, 
             return Ok(json!({"changed": false, "peer": peer, "thread": name, "open": open, "note": format!("The thread is already {}.", if open { "open" } else { "closed" })}));
         }
     }
-    hub_set_state(engine, org_id, peer, name, open).await?;
+    let away = hub_set_state(engine, org_id, peer, name, open).await?;
     let c = engine.db.get().await?;
     let c: &tokio_postgres::Client = &c;
     audit(c, org_id, if open { "thread_reopen" } else { "thread_close" }, &label(actor), None, json!({"peer": peer, "thread": name})).await?;
     changes::notify_id(engine, org_id, vec![Change::OrgInbox, Change::Events]);
     Ok(json!({"changed": true, "peer": peer, "thread": name, "open": open,
-        "note": if open { "Open again for both sides." } else { "Closed for both sides; nothing is deleted, the links stay, and a new message reopens it." }}))
+        "note": format!("{}{}", if open { "Open again for both sides." } else { "Closed for both sides; nothing is deleted, the links stay, and a new message reopens it." },
+            if away.is_empty() { String::new() } else { format!(" {} can't be reached now and follows when it's back.", away.join(" and ")) })}))
 }
 
 // ------------------------------------------------------------------ thread picture

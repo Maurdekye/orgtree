@@ -714,6 +714,12 @@ pub async fn create(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str, h
             kick(engine);
             crate::refuse!(Unprocessable, "the mail hub did not recognize this organization; it is registering again, try again shortly. Nothing was created");
         }
+        403 if again && super::tokens::parse_hub_token_error(403, &answer).is_some() => {
+            if let Some((tcode, detail)) = super::tokens::parse_hub_token_error(403, &answer) {
+                super::record_token_hold(engine, &addr, &tcode, &detail).await;
+            }
+            Ok(Created::Unknown("the mail hub does not take this organization's token now".to_string()))
+        }
         403 => crate::refuse!(Forbidden, "{}; nothing was created", forbidden(&address, &answer)),
         404 => crate::refuse!(Unprocessable, "{} has no thread support: threads need Mail hub 2.7.0 or later; nothing was created", hub_label(engine, &p, &hid)),
         429 => crate::refuse!(
@@ -729,12 +735,94 @@ pub async fn create(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str, h
     }
 }
 
-/// Close or reopen a thread on every hub that holds it. The ones that can be reached are done; a hub that
-/// cannot be reached, or that refuses, is named in the refusal.
+/// What one hub said to a close or reopen.
+pub(super) enum Said {
+    Done,
+    /// it changed there since this organization last heard of it, and is open (or not) now
+    Changed(Option<bool>),
+    /// the hub has no such thread any more
+    Gone,
+    /// not reached, or not now
+    Later(String),
+    Refused(String),
+}
+
+/// Ask one hub to close or reopen its copy (`hub_ref`, at revision `rev`). What it answers of the thread is in
+/// the catalog before this returns.
+#[nolog]
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn say_state(engine: &Arc<Engine>, p: &Part, hid: &str, addr: &str, peer: &str, name: &str, hub_ref: &str, rev: i64, open: bool) -> Result<Said> {
+    let org_id = p.org_id;
+    let address = peer.trim_start_matches("@net:");
+    let mut ask = json!({ "with": address, "thread": name, "state": if open { "open" } else { "closed" }, "slug": p.net_slug });
+    // (a hub's revisions start at 1: 0 is a row whose revision was never heard)
+    if rev > 0 {
+        ask["if_rev"] = json!(rev);
+    }
+    // and the id of the thread this organization knows there: a thread made later under the same name is
+    // another one, and is not changed by a decision about this one
+    if !hub_ref.is_empty() {
+        ask["thread_ref"] = json!(hub_ref);
+    }
+    let res = request(
+        engine,
+        &[org_id],
+        HTTP.post(format!("{addr}/api/threads/state")).timeout(Duration::from_secs(15)).header("X-Org-Auth", p.auth()).json(&ask),
+    )
+    .await;
+    let resp = match res {
+        Ok(r) => r,
+        Err(e) => return Ok(Said::Later(request_error(&e))),
+    };
+    let code = resp.status().as_u16();
+    let answer = resp.json::<Value>().await.unwrap_or(Value::Null);
+    let detail = || answer["detail"].as_str().map(|d| crate::util::gist(d, 200)).unwrap_or_else(|| format!("HTTP {code}"));
+    Ok(match code {
+        200 => match parse(&answer["thread"]) {
+            Some(t) => {
+                hub_threads::hear_news(engine, org_id, hid, &p.net_slug, &[News::Was(t)], None).await?;
+                Said::Done
+            }
+            None => Said::Refused("its answer named no thread".to_string()),
+        },
+        // the hub's state stays, and is recorded
+        409 => match parse(&answer["thread"]) {
+            Some(t) => {
+                let now = t.open;
+                hub_threads::hear_news(engine, org_id, hid, &p.net_slug, &[News::Was(t)], None).await?;
+                Said::Changed(Some(now))
+            }
+            None => Said::Changed(None),
+        },
+        // the hub no longer has it: on that hub it is gone
+        422 if answer["unknown_thread"].is_string() => {
+            let gone = News::Gone { id: hub_ref.to_string(), with: address.to_string(), thread: name.to_string() };
+            hub_threads::hear_news(engine, org_id, hid, &p.net_slug, &[gone], None).await?;
+            Said::Gone
+        }
+        401 => {
+            let _ = set_registered(engine, org_id, hid, None).await;
+            kick(engine);
+            Said::Later("it did not recognize this organization; registering again".to_string())
+        }
+        403 => match super::tokens::parse_hub_token_error(403, &answer) {
+            Some((tcode, detail)) => {
+                super::record_token_hold(engine, addr, &tcode, &detail).await;
+                Said::Later(detail)
+            }
+            None => Said::Refused(forbidden(address, &answer)),
+        },
+        429 | 500..=599 => Said::Later(detail()),
+        _ => Said::Refused(detail()),
+    })
+}
+
+/// Close or reopen a thread on every hub that holds it. Once one hub did it, a hub that cannot be reached now is
+/// told when it is back (`net/thread_owed.rs`), and the labels of those hubs are returned. A hub that refuses is
+/// named in the refusal; when no hub did it, nothing is kept for later.
 #[logged]
-pub async fn set_state(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str, open: bool) -> Result<()> {
+pub async fn set_state(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str, open: bool) -> Result<Vec<String>> {
     let peer = hub_threads::peer_of(peer)?;
-    let address = peer.trim_start_matches("@net:").to_string();
     if !hub_threads::valid_name(name) {
         crate::refuse!(BadRequest, "{}", hub_threads::NAME_RULE);
     }
@@ -762,10 +850,12 @@ pub async fn set_state(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str
     let word = if open { "open" } else { "closed" };
     let mut done = 0usize;
     let mut failed: Vec<String> = Vec::new();
+    // (hub, label, why): told later
+    let mut away: Vec<(String, String, String)> = Vec::new();
     for (hid, hub_ref, rev) in &held {
         let label = hub_label(engine, p, hid);
         let Some((_, addr)) = p.hubs.iter().find(|(h, _)| h == hid).filter(|(h, _)| p.registered.contains(h)) else {
-            failed.push(format!("{label} (not connected)"));
+            away.push((hid.clone(), label, "not connected".to_string()));
             continue;
         };
         // a hub that says it has no threads is not asked (USER 2026-12-04 mbbad86631ed1; review, @threads-astra:
@@ -775,74 +865,33 @@ pub async fn set_state(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str
             failed.push(format!("{label} (it has no thread support: threads need Mail hub 2.7.0 or later)"));
             continue;
         }
-        let mut ask = json!({ "with": address, "thread": name, "state": word, "slug": p.net_slug });
-        // (a hub's revisions start at 1: 0 is a row whose revision was never heard)
-        if *rev > 0 {
-            ask["if_rev"] = json!(rev);
-        }
-        // and the id of the thread this organization knows there: a thread made later under the same name is
-        // another one, and is not changed by a decision about this one
-        if !hub_ref.is_empty() {
-            ask["thread_ref"] = json!(hub_ref);
-        }
-        let res = request(
-            engine,
-            &[org_id],
-            HTTP.post(format!("{addr}/api/threads/state")).timeout(Duration::from_secs(15)).header("X-Org-Auth", p.auth()).json(&ask),
-        )
-        .await;
-        let resp = match res {
-            Ok(r) => r,
-            Err(e) => {
-                failed.push(format!("{label} ({})", request_error(&e)));
-                continue;
-            }
-        };
-        let code = resp.status().as_u16();
-        let answer = resp.json::<Value>().await.unwrap_or(Value::Null);
-        match code {
-            200 => match parse(&answer["thread"]) {
-                Some(t) => {
-                    hub_threads::hear_news(engine, org_id, hid, &p.net_slug, &[News::Was(t)], None).await?;
-                    done += 1;
-                }
-                None => failed.push(format!("{label} (its answer named no thread)")),
-            },
-            // it changed there since this organization last heard of it: the hub's state stays, and is recorded
-            409 => {
-                let now = match parse(&answer["thread"]) {
-                    Some(t) => {
-                        let word = if t.open { "open" } else { "closed" };
-                        hub_threads::hear_news(engine, org_id, hid, &p.net_slug, &[News::Was(t)], None).await?;
-                        format!("it is {word} now")
-                    }
+        match say_state(engine, p, hid, addr, &peer, name, hub_ref, *rev, open).await? {
+            Said::Done => done += 1,
+            Said::Changed(now) => {
+                let now = match now {
+                    Some(open) => format!("it is {} now", if open { "open" } else { "closed" }),
                     None => "orgtree_thread action=list shows its state".to_string(),
                 };
                 failed.push(format!("{label} (the thread changed there in the meantime, so nothing was changed: {now}. Ask again if you still want it {word})"));
             }
-            // the hub no longer has it: on that hub it is gone
-            422 if answer["unknown_thread"].is_string() => {
-                let gone = News::Gone { id: hub_ref.clone(), with: address.clone(), thread: name.to_string() };
-                hub_threads::hear_news(engine, org_id, hid, &p.net_slug, &[gone], None).await?;
-                failed.push(format!("{label} (it has no such thread any more)"));
-            }
-            401 => {
-                let _ = set_registered(engine, org_id, hid, None).await;
-                kick(engine);
-                failed.push(format!("{label} (it did not recognize this organization; registering again)"));
-            }
-            403 => failed.push(format!("{label} ({})", forbidden(&address, &answer))),
-            _ => failed.push(format!("{label} ({})", answer["detail"].as_str().map(|d| crate::util::gist(d, 200)).unwrap_or_else(|| format!("HTTP {code}")))),
+            Said::Gone => failed.push(format!("{label} (it has no such thread any more)")),
+            Said::Later(why) => away.push((hid.clone(), label, why)),
+            Said::Refused(why) => failed.push(format!("{label} ({why})")),
         }
-    }
-    if failed.is_empty() {
-        return Ok(());
     }
     let verb = if open { "reopened" } else { "closed" };
     if done == 0 {
+        failed.extend(away.iter().map(|(_, label, why)| format!("{label} ({why})")));
         crate::refuse!(Unprocessable, "thread {name} with {peer} was not {verb}: {}", failed.join("; "));
     }
-    crate::refuse!(Unprocessable, "thread {name} with {peer} was {verb} on {done} mail hub(s), but not on: {}", failed.join("; "));
+    let hubs: Vec<String> = away.iter().map(|(hid, _, _)| hid.clone()).collect();
+    super::thread_owed::state(engine, org_id, &peer, name, open, &hubs).await?;
+    let labels: Vec<String> = away.into_iter().map(|(_, label, _)| label).collect();
+    if failed.is_empty() {
+        return Ok(labels);
+    }
+    let later = if labels.is_empty() { String::new() } else { format!(". On {} it follows when that hub can be reached", labels.join(" and ")) };
+    crate::refuse!(Unprocessable, "thread {name} with {peer} was {verb} on {done} mail hub(s), but not on: {}{later}", failed.join("; "));
 }
 
 // ------------------------------------------------------------ thread pictures
@@ -1114,13 +1163,85 @@ pub async fn get_picture(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &s
     Ok(None)
 }
 
+/// Give one hub's copy of a thread this picture. The inner error says why the hub has not got it.
+#[nolog]
+#[allow(clippy::too_many_arguments)]
+async fn put_picture(engine: &Arc<Engine>, p: &Part, hid: &str, addr: &str, peer: &str, name: &str, hub_ref: &str, peer_owner: &str, picture: &PictureRecord) -> Result<std::result::Result<PictureRecord, String>> {
+    let org_id = p.org_id;
+    let address = peer.trim_start_matches("@net:");
+    let mut ask = json!({ "with": address, "thread": name, "slug": p.net_slug, "picture": picture });
+    if !hub_ref.is_empty() {
+        ask["thread_ref"] = json!(hub_ref);
+    }
+    let res = request(
+        engine,
+        &[org_id],
+        HTTP.post(format!("{addr}/api/threads/picture")).timeout(Duration::from_secs(15)).header("X-Org-Auth", p.auth()).json(&ask),
+    )
+    .await;
+    let resp = match res {
+        Ok(r) => r,
+        Err(e) => return Ok(Err(request_error(&e))),
+    };
+    let (code, answer) = match read_bounded_json(resp).await {
+        Ok(v) => v,
+        Err(e) => return Ok(Err(e.to_string())),
+    };
+    Ok(Err(match code {
+        200 => match accept_picture(&answer, hub_ref, (!peer_owner.is_empty()).then_some(peer_owner), None) {
+            Ok(Some((record, bytes))) => {
+                if let Some(t) = parse(&answer["thread"]) {
+                    hub_threads::hear_news(engine, org_id, hid, &p.net_slug, &[News::Was(t)], None).await?;
+                }
+                let owner = if peer_owner.is_empty() { answer["peer_owner"].as_str().unwrap_or("") } else { peer_owner };
+                cache_picture(engine, org_id, hid, peer, name, hub_ref, owner, &record.meta, bytes.as_deref()).await?;
+                return Ok(Ok(record));
+            }
+            _ => "its answer carried no valid thread picture".to_string(),
+        },
+        404 => "it has no thread picture support: thread pictures need a mail hub with the thread_pictures feature".to_string(),
+        422 if answer["unknown_thread"].is_string() => {
+            let gone = News::Gone { id: hub_ref.to_string(), with: address.to_string(), thread: name.to_string() };
+            hub_threads::hear_news(engine, org_id, hid, &p.net_slug, &[gone], None).await?;
+            "it has no such thread any more".to_string()
+        }
+        401 => {
+            let _ = set_registered(engine, org_id, hid, None).await;
+            kick(engine);
+            "it did not recognize this organization; registering again".to_string()
+        }
+        403 => forbidden(address, &answer),
+        _ => answer["detail"].as_str().map(|d| crate::util::gist(d, 200)).unwrap_or_else(|| format!("HTTP {code}")),
+    }))
+}
+
+/// Give a hub's new copy of a thread the picture the thread has on the other hubs.
+#[nolog]
+pub(super) async fn copy_picture(engine: &Arc<Engine>, p: &Part, hid: &str, addr: &str, peer: &str, name: &str) -> Result<()> {
+    if presence::hub_features_known(engine, p.org_id, hid, addr).await.is_none_or(|f| !f.thread_pictures) {
+        return Ok(());
+    }
+    let Some(picture) = get_picture(engine, p.org_id, peer, name).await?.filter(|r| r.meta.sha256.is_some()) else { return Ok(()) };
+    let mine: Option<(String, String)> = engine
+        .db
+        .get()
+        .await?
+        .query_opt("SELECT hub_ref, coalesce(peer_owner, '') FROM ot.hub_threads WHERE org_id = $1 AND hub = $2 AND peer = $3 AND name = $4", &[&p.org_id, &hid, &peer, &name])
+        .await?
+        .map(|r| (r.get(0), r.get(1)));
+    let Some((hub_ref, owner)) = mine else { return Ok(()) };
+    if let Err(why) = put_picture(engine, p, hid, addr, peer, name, &hub_ref, &owner, &picture).await? {
+        anyhow::bail!(why);
+    }
+    Ok(())
+}
+
 /// Set or remove a thread's picture on every hub that holds the thread, minting a logical LWW revision strictly
 /// above every observed revision and storing the verified winning result in `ot.hub_threads` and
 /// `ot.hub_thread_pictures`.
 #[nolog]
 pub async fn set_picture(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str, mut prepared: PictureRecord) -> Result<PictureRecord> {
     let peer = hub_threads::peer_of(peer)?;
-    let address = peer.trim_start_matches("@net:").to_string();
     if !hub_threads::valid_name(name) {
         crate::refuse!(BadRequest, "{}", hub_threads::NAME_RULE);
     }
@@ -1179,65 +1300,14 @@ pub async fn set_picture(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &s
             failed.push(format!("{label} (it has no thread picture support: thread pictures need a mail hub with the thread_pictures feature)"));
             continue;
         }
-        let mut ask = json!({ "with": address, "thread": name, "slug": p.net_slug, "picture": &prepared });
-        if !hub_ref.is_empty() {
-            ask["thread_ref"] = json!(hub_ref);
-        }
-        let res = request(
-            engine,
-            &[org_id],
-            HTTP.post(format!("{addr}/api/threads/picture")).timeout(Duration::from_secs(15)).header("X-Org-Auth", p.auth()).json(&ask),
-        )
-        .await;
-        let resp = match res {
-            Ok(r) => r,
-            Err(e) => {
-                failed.push(format!("{label} ({})", request_error(&e)));
-                continue;
-            }
-        };
-        let (code, answer) = match read_bounded_json(resp).await {
-            Ok(v) => v,
-            Err(e) => {
-                failed.push(format!("{label} ({e})"));
-                continue;
-            }
-        };
-        match code {
-            200 => {
-                let expected_owner = (!peer_owner.is_empty()).then_some(peer_owner.as_str());
-                match accept_picture(&answer, hub_ref, expected_owner, None) {
-                    Ok(Some((record, bytes))) => {
-                        if let Some(t) = parse(&answer["thread"]) {
-                            hub_threads::hear_news(engine, org_id, hid, &p.net_slug, &[News::Was(t)], None).await?;
-                        }
-                        let effective_owner = if peer_owner.is_empty() {
-                            answer["peer_owner"].as_str().unwrap_or("")
-                        } else {
-                            peer_owner.as_str()
-                        };
-                        cache_picture(engine, org_id, hid, &peer, name, hub_ref, effective_owner, &record.meta, bytes.as_deref()).await?;
-                        if record.meta.revision >= winning.meta.revision {
-                            winning = record;
-                        }
-                        done += 1;
-                    }
-                    _ => failed.push(format!("{label} (its answer carried no valid thread picture)")),
+        match put_picture(engine, p, hid, addr, &peer, name, hub_ref, peer_owner, &prepared).await? {
+            Ok(record) => {
+                if record.meta.revision >= winning.meta.revision {
+                    winning = record;
                 }
+                done += 1;
             }
-            404 => failed.push(format!("{label} (it has no thread picture support: thread pictures need a mail hub with the thread_pictures feature)")),
-            422 if answer["unknown_thread"].is_string() => {
-                let gone = News::Gone { id: hub_ref.clone(), with: address.clone(), thread: name.to_string() };
-                hub_threads::hear_news(engine, org_id, hid, &p.net_slug, &[gone], None).await?;
-                failed.push(format!("{label} (it has no such thread any more)"));
-            }
-            401 => {
-                let _ = set_registered(engine, org_id, hid, None).await;
-                kick(engine);
-                failed.push(format!("{label} (it did not recognize this organization; registering again)"));
-            }
-            403 => failed.push(format!("{label} ({})", forbidden(&address, &answer))),
-            _ => failed.push(format!("{label} ({})", answer["detail"].as_str().map(|d| crate::util::gist(d, 200)).unwrap_or_else(|| format!("HTTP {code}")))),
+            Err(why) => failed.push(format!("{label} ({why})")),
         }
     }
     if failed.is_empty() {

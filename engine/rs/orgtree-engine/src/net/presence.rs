@@ -509,6 +509,9 @@ pub(crate) struct Features {
     pub offline: bool,
     /// `feeds` (Mail hub 2.11.0): open boards on the hub (`net/feeds.rs`, `domain::hub_feeds`)
     pub feeds: bool,
+    /// `message_copies_v1` (multi-hub delivery): a message and a thread may be on this hub and others. Not in
+    /// `names`: nothing on screen depends on it
+    pub message_copies: bool,
     /// `max_feed_history` beside `feeds` (contract A1): the hub's cap on posts per read; None: not reported,
     /// which is unknown, never a value of the client's own
     pub max_feed_history: Option<u32>,
@@ -621,6 +624,7 @@ pub(crate) fn features_of(health: &Value) -> Features {
         cancel_send: lists("cancel_send"),
         offline: lists("offline"),
         feeds,
+        message_copies: lists("message_copies_v1"),
         max_feed_history: if feeds { health["max_feed_history"].as_u64().filter(|n| *n > 0).and_then(|n| u32::try_from(n).ok()) } else { None },
     }
 }

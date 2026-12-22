@@ -39,6 +39,7 @@ pub mod threads;
 pub(crate) mod feeds;
 mod incoming;
 mod legs;
+pub(crate) mod thread_owed;
 mod payload;
 pub(crate) mod receiver;
 pub mod control;
@@ -904,6 +905,8 @@ async fn pass(engine: &Arc<Engine>) -> Result<()> {
     // hub threads: forget what was heard over lost connections, hand on mail held for a settled create-and-bind
     threads::pass(engine).await;
     presence::declare(engine, &parts).await;
+    // before the mail, so a new thread's first message can already take every hub
+    thread_owed::drain(engine, &parts).await;
     drain(engine, &parts).await?;
     legs::drain(engine, &parts).await?;
     reactions::drain(engine, &parts).await;
@@ -2986,6 +2989,9 @@ pub(crate) mod cancel_recipient_tests;
 #[cfg(test)]
 #[path = "net/real_hubs_tests.rs"]
 mod real_hubs_tests;
+#[cfg(test)]
+#[path = "net/thread_owed_tests.rs"]
+mod thread_owed_tests;
 #[cfg(test)]
 #[path = "net/legs_tests.rs"]
 mod legs_tests;
