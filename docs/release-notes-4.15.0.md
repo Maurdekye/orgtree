@@ -32,6 +32,12 @@ it still arrives if one is down. The contact sees it once and the agent is woken
   itself restarts while the hub is down, it doesn't know that hub's devices until the hub is back.
 - If every shared hub is down, a message waits and goes out within about 30 seconds of the first one coming back.
 
+## Mail hub switches save themselves
+
+In App settings > Mail hub, the switches for delivery through several hubs, the relay-only door and translation are saved
+as soon as you flip them. Text fields, lists and the API key still wait for **Save hosting settings**. Flipping any
+switch there, **Require access tokens** included, keeps what you typed elsewhere and didn't save yet.
+
 ## The mail hub's database is saved before its upgrade
 
 This version includes Mail hub 2.12.0, which upgrades the hub's database at its first start. An earlier Orgtree cannot

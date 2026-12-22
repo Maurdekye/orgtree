@@ -153,6 +153,16 @@ function LocalHubConnections({ revision }: { revision: number }) {
   </>
 }
 
+/** A switch that saves itself: which one was flipped last, and how that went. */
+type FlipOf = 'multihub' | 'door' | 'translate' | 'agents'
+interface Flip { of?: FlipOf; busy?: boolean; note?: string; error?: string }
+function FlipNote({ flip, of }: { flip: Flip; of: FlipOf }) {
+  if (flip.of !== of) return null
+  if (flip.error) return <SetBlock><p role="alert" className="ask-warn">{flip.error}</p></SetBlock>
+  const text = flip.busy ? (of === 'multihub' || of === 'door' ? "Restarting this computer's hub…" : 'Saving…') : flip.note
+  return text ? <SetBlock><p role="status">{text}</p></SetBlock> : null
+}
+
 /** Hosting settings and live status for this installation's own hub.
  *
  *  `active` is false while another App settings tab is showing. Every panel in
@@ -171,8 +181,8 @@ export function HostHub({ active = true, phone }: { active?: boolean; phone?: Re
   // retention is presented as a choice, not a magic number: the integrated
   // hub defaults to keeping mail forever (user ruling 2026-09-15)
   const [keepDays, setKeepDays] = useState(30)
-  // the door as last loaded or saved (turning it off removes the firewall rule)
-  const doorWas = useRef(false)
+  // the translation settings as saved: a switch goes with these, not with unsaved edits
+  const translationSaved = useRef<HubTranslation>(TRANSLATION_DEFAULT)
   // the translation key as typed (never read back), or Forget it
   const [keyDraft, setKeyDraft] = useState('')
   const [forgetKey, setForgetKey] = useState(false)
@@ -182,24 +192,30 @@ export function HostHub({ active = true, phone }: { active?: boolean; phone?: Re
       const next = readHosting(await req<HubHosting>(route))
       setConfig(next)
       setReads(n => n + 1)
-      doorWas.current = next.public_listener
+      translationSaved.current = next.translation ?? TRANSLATION_DEFAULT
       if (next.retention_days !== null) setKeepDays(next.retention_days)
     } catch (e) { setError((e as Error).message) } finally { setBusy(false) }
   }
-  // "Deliver through several hubs" saves by itself, alone: the form's unsaved edits stay as typed. The engine
-  // answers when the hub runs again, and puts the old setting back when it does not start.
-  const [flip, setFlip] = useState<{ busy?: boolean; note?: string; error?: string }>({})
-  const setMultihub = async (next: boolean) => {
-    setBusy(true); setFlip({ busy: true })
-    const take = (now: HubHosting) => setConfig(c => c && { ...c, multihub: now.multihub, status: now.status, error: now.error })
+  // The switches save by themselves, each alone (user 2026-12-22 mb6f20378a410): the form's unsaved edits stay
+  // as typed. The engine answers when the hub runs again, and puts the old setting back when it does not start.
+  const [flip, setFlip] = useState<Flip>({})
+  /** What the engine says is set: the switches and the status. The typed fields stay. */
+  const take = (now: HubHosting) => {
+    translationSaved.current = now.translation ?? TRANSLATION_DEFAULT
+    const { enabled, translate_agents } = translationSaved.current
+    setConfig(c => c && { ...c, multihub: now.multihub, public_listener: now.public_listener, public_scope: now.public_scope,
+      secure: now.secure, status: now.status, error: now.error, translation: { ...(c.translation ?? TRANSLATION_DEFAULT), enabled, translate_agents } })
+  }
+  const flipSwitch = async (of: FlipOf, patch: object, done: string, after?: () => Promise<string>) => {
+    setBusy(true); setFlip({ of, busy: true }); setSaved(''); setError('')
     try {
       take(readHosting(await req<HubHosting>(route, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ multihub: next }) })))
+        body: JSON.stringify(patch) })))
       setReads(n => n + 1)
-      setFlip({ note: next ? "Saved. This computer's hub now takes part in delivery through several hubs."
-        : "Saved. This computer's hub no longer takes part in delivery through several hubs." })
+      const more = after ? await after() : ''
+      setFlip({ of, note: more ? `${done} ${more}` : done })
     } catch (e) {
-      setFlip({ error: (e as Error).message })
+      setFlip({ of, error: (e as Error).message })
       // what is really set now, when the engine still answers
       try { take(readHosting(await req<HubHosting>(route))) } catch { /* the switch keeps its last known state */ }
     } finally { setBusy(false) }
@@ -230,13 +246,12 @@ export function HostHub({ active = true, phone }: { active?: boolean; phone?: Re
     </SetGroup>
     {phone}
     {config && <form onSubmit={async e => {
-      e.preventDefault(); setBusy(true); setError(''); setSaved('')
+      e.preventDefault(); setBusy(true); setError(''); setSaved(''); setFlip({})
       try {
         const next = readHosting(await req<HubHosting>(route, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ version: 2, port: config.port, bind: config.bind,
             name: config.name.trim(), retention_days: config.retention_days,
             max_attachment_bytes: config.max_attachment_bytes,
-            public_listener: config.public_listener,
             translation: config.translation ?? TRANSLATION_DEFAULT }) }))
         // the key alone, through its own route (its body is never logged)
         const key = forgetKey ? '' : keyDraft.trim()
@@ -246,12 +261,7 @@ export function HostHub({ active = true, phone }: { active?: boolean; phone?: Re
           : next
         setKeyDraft(''); setForgetKey(false)
         setConfig(stored); setReads(n => n + 1); setSaved('Hosting settings saved.')
-        // the door just closed: its firewall rule goes too (one admin prompt)
-        if (doorWas.current && !next.public_listener) {
-          const note = await removePhoneRuleAfterOff()
-          if (note) setSaved(`Hosting settings saved. ${note}`)
-        }
-        doorWas.current = next.public_listener
+        translationSaved.current = stored.translation ?? TRANSLATION_DEFAULT
       } catch (e) { setError((e as Error).message) } finally { setBusy(false) }
     }}>
       <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0 }}>
@@ -278,11 +288,11 @@ export function HostHub({ active = true, phone }: { active?: boolean; phone?: Re
             </select>
           </SetRow>
           <SetToggle label="Deliver through several hubs" checked={config.multihub === true}
-            onChange={next => { void setMultihub(next) }}
+            onChange={next => { void flipSwitch('multihub', { multihub: next }, next
+              ? "Saved. This computer's hub now takes part in delivery through several hubs."
+              : "Saved. This computer's hub no longer takes part in delivery through several hubs.") }}
             hint="On by default. Messages can go through more than one hub, so they still arrive if one is down. New messages can then also go through a public hub you share with a contact, and whoever runs it can see them. Every hub involved needs this on. Changing it is saved at once and restarts this computer's hub." />
-          {flip.busy && <SetBlock><p role="status">Restarting this computer's hub…</p></SetBlock>}
-          {flip.error && <SetBlock><p role="alert" className="ask-warn">{flip.error}</p></SetBlock>}
-          {flip.note && <SetBlock><p role="status">{flip.note}</p></SetBlock>}
+          <FlipNote flip={flip} of="multihub" />
           {exposed && <SetBlock><p className="ask-warn">{config.secure
             ? 'Access tokens gate API connections and the operator view on this hub, so unauthorized machines cannot connect. The hub still uses plain HTTP without TLS; put Tailscale or an HTTPS reverse proxy in front on untrusted networks.'
             : 'Anyone who can reach the hub can read all mail on its page — that page is the operator view and has no login. Share it only on a network where every machine is trusted. The hub does not provide TLS; put a reverse proxy in front if you need encryption.'}</p></SetBlock>}
@@ -306,15 +316,20 @@ export function HostHub({ active = true, phone }: { active?: boolean; phone?: Re
         <SetGroup title="Public access">
           <SetToggle label={`Also serve a relay-only door on port ${config.public_listener_port || 7371}`}
             checked={config.public_listener}
-            onChange={next => setConfig({ ...config, public_listener: next })}
+            onChange={next => { void flipSwitch('door', { public_listener: next }, next ? 'Saved. The door is on.' : 'Saved. The door is off.',
+              // the door just closed: its firewall rule goes too (one admin prompt)
+              next ? undefined : removePhoneRuleAfterOff) }}
             hint={config.public_listener && config.public_scope === 'tailnet'
               ? 'On — turned on by Connect your phone, for your Tailscale network only.'
               : config.public_listener && config.public_scope === 'lan'
                 ? 'On — turned on by Connect your phone, for your home network.'
-                : "For peers outside your network: it carries mail only — no mail page — and every caller must present its own organization's secret. Tunnel or forward that port, never the main one."} />
+                : "For peers outside your network: it carries mail only — no mail page — and every caller must present its own organization's secret. Tunnel or forward that port, never the main one. Changing this is saved at once and restarts this computer's hub."} />
+          <FlipNote flip={flip} of="door" />
         </SetGroup>
-        <TranslationGroup config={config} setConfig={setConfig} running={!!running}
+        <TranslationGroup config={config} setConfig={setConfig} running={!!running} flip={flip}
+          onSwitch={(of, patch, done) => { void flipSwitch(of, { translation: { ...translationSaved.current, ...patch } }, done) }}
           keyDraft={keyDraft} setKeyDraft={setKeyDraft} forgetKey={forgetKey} setForgetKey={setForgetKey} />
+        <p className="dim">The switches are saved as soon as you flip them. Everything else above is saved with this button.</p>
         <div className="row">
           <button type="submit">Save hosting settings</button>
           <button type="button" className="iconbtn" aria-label="Refresh hub status" title="Refresh hub status" onClick={() => { void load() }}><AutorenewIcon fontSize="inherit" /></button>
@@ -323,7 +338,7 @@ export function HostHub({ active = true, phone }: { active?: boolean; phone?: Re
       {saved && <p role="status">{saved}</p>}
       {running && <p className="dim">The hub's own mail page (the operator view of every message it carries): <a href={config.status.address} target="_blank" rel="noreferrer">{config.status.address}</a></p>}
     </form>}
-    {config && <AccessControlGroup config={config} setConfig={setConfig} running={!!running} revision={reads}
+    {config && <AccessControlGroup config={config} take={take} running={!!running} revision={reads}
       onChanged={() => setReads(n => n + 1)} />}
   </section>
 }
@@ -337,9 +352,10 @@ const fmtDate = (iso?: string | null): string => {
 /** Mail hub 2.10.0 access control (docket mail-hub-secure-hubs-optional-access-tokens-requ):
  *  require access tokens (off by default), plus CLI-backed invite & token
  *  management available even while open for staged rollout. */
-function AccessControlGroup({ config, setConfig, running, revision, onChanged }: {
+function AccessControlGroup({ config, take, running, revision, onChanged }: {
   config: HubHosting
-  setConfig: (c: HubHosting) => void
+  /** the engine's answer, leaving the form's unsaved edits alone */
+  take: (c: HubHosting) => void
   running: boolean
   revision: number
   onChanged: () => void
@@ -381,7 +397,7 @@ function AccessControlGroup({ config, setConfig, running, revision, onChanged }:
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ secure: next }),
       }))
-      setConfig(updated)
+      take(updated)
       onChanged()
       setNote(next ? 'Access tokens are now required on this hub.' : 'Access token enforcement is now off.')
     } catch (e) { setError((e as Error).message) }
@@ -631,10 +647,12 @@ function CreateTokenDialog({ close }: { close: () => void }) {
  *  answers): on or off, the language taken for senders who set none, the
  *  model, the month's limit and the Anthropic API key (write-only, as a
  *  language server's key). All of it applies without restarting the hub. */
-function TranslationGroup({ config, setConfig, running, keyDraft, setKeyDraft, forgetKey, setForgetKey }: {
+function TranslationGroup({ config, setConfig, running, flip, onSwitch, keyDraft, setKeyDraft, forgetKey, setForgetKey }: {
   config: HubHosting
   setConfig: (c: HubHosting) => void
   running: boolean
+  flip: Flip
+  onSwitch: (of: FlipOf, patch: Partial<HubTranslation>, done: string) => void
   keyDraft: string
   setKeyDraft: (k: string) => void
   forgetKey: boolean
@@ -649,10 +667,15 @@ function TranslationGroup({ config, setConfig, running, keyDraft, setKeyDraft, f
   const share = spent !== null && limit ? spent / limit : null
   const known = LANGUAGES.some(([tag]) => tag === t.default_language)
   return <SetGroup title="Translation">
-    <SetToggle label="Translate messages between people" checked={t.enabled} onChange={enabled => edit({ enabled })}
-      hint="Mail to a contact who chose a different reading language is translated for them by Anthropic's Claude, after it is delivered. Message text leaves this computer to be translated. Agents and organizations always get the original unless the switch below is turned on; on Mail hub 2.9.0 and later, mail to system clients is never translated so commands arrive verbatim. Changes here apply without restarting the hub." />
-    <SetToggle label="Translate messages from agents" checked={t.translate_agents} onChange={translate_agents => edit({ translate_agents })}
+    <SetToggle label="Translate messages between people" checked={t.enabled}
+      onChange={enabled => onSwitch('translate', { enabled }, enabled ? 'Saved. Translation is on.' : 'Saved. Translation is off.')}
+      hint="Mail to a contact who chose a different reading language is translated for them by Anthropic's Claude, after it is delivered. Message text leaves this computer to be translated. Agents and organizations always get the original unless the switch below is turned on; on Mail hub 2.9.0 and later, mail to system clients is never translated so commands arrive verbatim. The two switches here are saved at once; nothing in this group restarts the hub." />
+    <FlipNote flip={flip} of="translate" />
+    <SetToggle label="Translate messages from agents" checked={t.translate_agents}
+      onChange={translate_agents => onSwitch('agents', { translate_agents },
+        translate_agents ? "Saved. Agents' messages are translated too." : "Saved. Agents' messages stay untranslated.")}
       hint="Agents and organizations (base kind agent or agent/org) handle languages themselves, so their mail stays untranslated by default. Turn this on to translate mail to and from agents too (on Mail hub 2.9.0 and later, mail to system clients stays untranslated)." />
+    <FlipNote flip={flip} of="agents" />
     <SetRow label="Default language" hint="Taken as the language of people who haven't chosen one, and of agents when their messages are translated.">
       <select aria-label="Default language" value={t.default_language} onChange={e => edit({ default_language: e.target.value })}>
         {!known && <option value={t.default_language}>{languageName(t.default_language)}</option>}
@@ -677,6 +700,7 @@ function TranslationGroup({ config, setConfig, running, keyDraft, setKeyDraft, f
           onChange={e => { setForgetKey(e.target.checked); setKeyDraft('') }} /> Forget it</label>}
     </SetRow>
     {t.enabled && !keySet && !keyDraft.trim() && <SetBlock><p className="ask-warn">Add an Anthropic API key to start translating.</p></SetBlock>}
+    {t.enabled && !keySet && keyDraft.trim() && <SetBlock><p className="ask-warn">Save the Anthropic API key to start translating.</p></SetBlock>}
     {t.enabled && count?.state === 'key_refused' && <SetBlock><p role="alert" className="ask-warn">Translation stopped: Anthropic refused the API key. Paste a working key.</p></SetBlock>}
     {t.enabled && spent !== null && limit !== null && <SetBlock><p role="status">
       {usd(spent)} of {usd(limit)} this month · {(count?.messages ?? 0).toLocaleString('en-US')} messages translated
