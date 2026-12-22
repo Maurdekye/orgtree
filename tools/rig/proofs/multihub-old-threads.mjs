@@ -19,6 +19,9 @@
 //   6  a thread hub B cleaned up (closed for 30 days, without mail there) goes on it
 //      again once it is reopened and written in (@coordinator-opus m355955e00022)
 //   7  C gets no thread
+//   8  finn writes in 34 old threads at once, and a hub takes 30 new threads a minute:
+//      the desk has every message soon, the phone, on B alone, every one once
+//      (@coordinator-opus m6f14e4d81f6b)
 // Run: node tools/rig/rig.mjs run tools/rig/proofs/multihub-old-threads.mjs
 //   --hub <orgtree-mailhub.exe built with multihub> --device <e2e_device.exe> --hub-pg <HUB_TEST_PG folder>
 
@@ -134,6 +137,13 @@ async function proof(rig, p, flags) {
     await say(`EARLIER in ${n}`, n, kDesk, rob.address)
     await arrives(rDesk, `EARLIER in ${n}`, n, 60000, kim.address)
   }
+  // a hub takes 30 new threads a minute, so in two parts
+  const many = Array.from({ length: 34 }, (_, i) => `many-${i + 1}`)
+  for (const n of many) {
+    if (n === 'many-18') await sleep(65000)
+    await must(`rhea makes ${n}`, thread('create', pat, n, { agent: 'finn' }))
+  }
+  await wait('Pat to have all of them', 60000, async () => { const t = await desk.ask('threads'); return many.every(n => t.some(x => x.thread === n)) || null })
   await must('rhea closes shut-write', thread('close', pat, 'shut-write'))
   await kDesk.ask('set_thread_open', { peer: rob.address, thread: 'shut-kim', open: false })
   await must('rhea closes shut-org', thread('close', pat, 'shut-org'))
@@ -280,6 +290,29 @@ async function proof(rig, p, flags) {
   await sleep(20000)
   const c = await states(quinn, 'plain', [A, C])
   p.check('7: hub C, without multi-hub delivery, gets no copy of the thread', c.a === 'open' && c.c === 'none', c)
+
+  // ---- 8
+  await sleep(60000)
+  const before = await Promise.all(many.map(async n => (await states(pat, n)).b))
+  p.check('8: the 34 old threads are on hub A alone', before.every(s => s === 'none'), before.filter(s => s !== 'none').length)
+  const m8 = n => `EIGHT: finn in ${n}.`
+  const have = async d => (await Promise.all(many.map(n => shown(d, m8(n), n)))).map(s => ({ times: s.times, alerts: s.alerts }))
+  const all = v => v.every(s => s.times > 0)
+  t0 = Date.now()
+  await Promise.all(many.map(n => write(m8(n), n)))
+  const wrote = Date.now() - t0
+  await wait('the desk to show all 34', 120000, async () => all(await have(desk)) || null)
+  const onDesk = Date.now() - t0
+  const early = (await Promise.all(many.map(async n => (await states(pat, n)).b))).filter(s => s === 'open').length
+  p.check('8: finn writes in all 34 within a minute, and the desk shows them without waiting for hub B', wrote < 60000 && onDesk < wrote + 30000 && all(await have(desk)), { wrote_ms: wrote, desk_ms: onDesk })
+  p.note('8: hub B then has this many of the 34 threads', early)
+  await wait('the phone to show all 34', 600000, async () => all(await have(phone)) || null)
+  const onPhone = Date.now() - t0
+  await sleep(6000)
+  for (const d of [desk, phone]) {
+    const v = await have(d)
+    p.check(`8: ${d.name} shows each of the 34 once, with one alert`, v.every(s => s.times === 1 && s.alerts === 1), { ms: d === desk ? onDesk : onPhone, missing: many.filter((_, i) => !v[i].times), twice: many.filter((_, i) => v[i].times > 1 || v[i].alerts > 1) })
+  }
 
   const owed = rig.sql('SELECT hub, name, kind, open, tries, last_err FROM ot.hub_thread_owed')
   p.check('at the end Orgtree owes no hub anything', owed.length === 0, owed)
