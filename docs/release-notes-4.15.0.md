@@ -34,3 +34,16 @@ changed, and the Mail hub settings say why.
 **Going back to an earlier Orgtree:** install it, start it, and run `restore-mail-hub.ps1` from `mailhub-backups`. Then
 restart Orgtree. Mail that arrived after the copy was made is not in it.
 If **Deliver through several hubs** was on, updating again later gives the hub a new signing key, and others then use it as a single hub until they remove its connection and add it again. Copies are never deleted for you.
+
+## Add models and versions yourself
+
+When a provider releases a new model or version, you can add it without waiting for an Orgtree update: put a
+`model-catalog.json` file in Orgtree's data folder and restart Orgtree. The format, with an example, is under
+**Customize model tiers and versions** in [Providers and tools](providers-and-tools.md).
+
+- The file adds to the models that come with Orgtree. Those can't be removed.
+- If the file has a mistake, Orgtree keeps using the last version that worked and shows what is wrong in **App settings >
+  Providers**.
+- If you remove a version that an agent is set to, the agent runs the latest one and says so. Its choice applies again
+  when the version is back.
+- If you remove a model you added, agents on it can't start until you put it back or move them to another model.
